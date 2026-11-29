@@ -136,6 +136,7 @@ uses
   PasClaw.JSON,
   PasClaw.Utils,
   PasClaw.Projects.Store,
+  PasClaw.Projects.Links,  { NoteProjectWork -- this chat is building that project }
   PasClaw.Apps,            { the app manifest, its path rules, AppAuthoringRules }
   PasClaw.Apps.Runner,     { AppStatusJSON -- what action="app" answers }
   PasClaw.Desktop.Events,
@@ -575,7 +576,9 @@ begin
     Man.Free;
   end;
 
-  { The board shows the app. }
+  { This conversation built it: link the two, and tell anything showing
+    the app to reload it. }
+  NoteProjectWork(Name_, True);
   PublishProject(Name_);
 
   Res := TJsonObject.Create;
@@ -631,6 +634,8 @@ begin
         ErrMsg := Err;
         Exit;
       end;
+      { This conversation is building it: link the two. }
+      NoteProjectWork(Name_, False);
       Result := 'Created project "' + Name_ + '". Write its app with ' +
                 'project action="app" name="' + Name_ + '" (it goes in ' +
                 'projects/' + Name_ + '/app/); bigger work can be broken ' +

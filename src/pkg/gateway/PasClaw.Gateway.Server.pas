@@ -307,9 +307,12 @@ type
                            const Doc: string): Boolean;
     { GET /v1/desktop/events -- SSE feed of board changes (jobs, tasks, app
       state, pages). Parks until the client disconnects, exactly like
-      HandleLogs; the desktop clients subscribe instead of polling. }
+      HandleLogs; the desktop clients subscribe instead of polling.
+      ?passive=1 subscribes a watcher that is not a desktop (the web UI's
+      chat): see DesktopSubscribe. }
     procedure HandleDesktopEvents(AContext: TIdContext;
-                                  AResp: TIdHTTPResponseInfo);
+                                  AResp: TIdHTTPResponseInfo;
+                                  Passive: Boolean);
     procedure HandleCronList(AResp: TIdHTTPResponseInfo);
     { /v1/background and /v1/background/<handle>[/cancel|/message]: the
       background jobs of every chat (PasClaw.Gateway.Background). }
@@ -825,6 +828,7 @@ uses
   PasClaw.Agents,           { standing agents: roster, mailbox, run state }
   PasClaw.Agents.Tools,     { SetCallingAgent -- who a `send` is from }
   PasClaw.Projects.Store,   { job/task records the desktop callbacks write }
+  PasClaw.Projects.Links,   { ConversationProject -- a session's "project" }
   PasClaw.Apps,             { AppAuthoringRules -- a task run's app rules }
   PasClaw.Apps.Runner,      { StopAllApps on shutdown }
   PasClaw.Pages,            { BuildPagePrompt / TPageKind }
@@ -2201,7 +2205,8 @@ begin
       It runs INSIDE the auth gate above, so every desktop route is
       bearer-protected exactly like the rest of /v1/*. }
     if (ARequest.Command = 'GET') and (Doc = '/v1/desktop/events') then
-      HandleDesktopEvents(AContext, AResponse)
+      HandleDesktopEvents(AContext, AResponse,
+        Trim(ARequest.Params.Values['passive']) = '1')
     else if HandleDesktop(ARequest, AResponse, Doc) then
       { handled }
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/health')  then HandleHealth(AResponse)
@@ -5051,6 +5056,8 @@ end;
 function SessionMetaJSON(const Meta: TSessionMeta): TJsonObject;
 { Compact metadata view for the session list + lifecycle responses --
   enough for the web UI sidebar without shipping the whole transcript. }
+var
+  Proj: string;
 begin
   Result := TJsonObject.Create;
   Result.PutStr('id',         Meta.Id);
@@ -5059,6 +5066,11 @@ begin
   Result.PutInt('updated_at', Meta.UpdatedAt);
   Result.PutStr('model',      Meta.Model);
   Result.PutStr('provider',   Meta.Provider);
+  { The project this conversation is building (PasClaw.Projects.Links):
+    its newest link, else desktop-<project>'s own. Absent when none, so
+    a client shows an app beside exactly the chats that have one. }
+  Proj := ConversationProject(Meta.Id, Meta.Project);
+  if Proj <> '' then Result.PutStr('project', Proj);
 end;
 
 { One entry of the web UI's tool_details array as raw JSON. Entries are
@@ -6748,7 +6760,7 @@ begin
 end;
 
 procedure TGatewayServer.HandleDesktopEvents(AContext: TIdContext;
-  AResp: TIdHTTPResponseInfo);
+  AResp: TIdHTTPResponseInfo; Passive: Boolean);
 { Same shape as HandleLogs: emit SSE headers through the shared helper (so
   Indy's Content-Length/Transfer-Encoding bug doesn't poison the feed for
   strict proxies), then park, draining the subscriber's queue as events
@@ -6767,7 +6779,7 @@ begin
 
   Writer := TLogStreamWriter.Create;
   Writer.Conn := AContext.Connection;
-  Sub := DesktopSubscribe;
+  Sub := DesktopSubscribe(Passive);
   Idle := 0;
   (* A desktop is running, so the `desktop` tool is the one it needs. That
      tool is in the built-in long tail (its schema withheld behind
@@ -6780,7 +6792,7 @@ begin
      registry-wide and lasts the process, exactly as the model's own
      tool_search would; this only saves that turn. No-op when the tool is
      not deferred (builtin_progressive_disclosure off) or not registered. *)
-  if FRegistry <> nil then FRegistry.Reveal('desktop');
+  if (FRegistry <> nil) and not Passive then FRegistry.Reveal('desktop');
   try
     { Tell the client it is connected before anything happens, so a UI can
       show "live" without waiting for the first board change. }

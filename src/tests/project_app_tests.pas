@@ -13,6 +13,11 @@ program project_app_tests;
       unknown kind, a new app with no kind, and an entry that is not
       there; and a refused call writes nothing;
     - a project that does not exist yet is made;
+    - in a conversation, `project app` and a file tool writing into the
+      app folder link the conversation to the project (a session's file
+      carries it after its next save) and publish session-project and
+      app-updated on the desktop feed; a passive reader of that feed is
+      not counted as a desktop;
     - the rules every chat gets are in the tool's description and name
       what the gateway enforces (the CSP, pasclaw.js).
 *)
@@ -30,6 +35,7 @@ uses
   PasClaw.Session.Store,
   PasClaw.Projects.Store,
   PasClaw.Projects.Tools,
+  PasClaw.Projects.Links,
   PasClaw.Apps,
   PasClaw.Desktop.Events,
   PasClaw.Tools.Types,
@@ -288,6 +294,94 @@ begin
      'its state: runnable, with its permissions and the command it would run: ' + Copy(Out_, 1, 400));
 end;
 
+procedure TestLinks;
+var
+  Sub, Watcher: TEventSubscriber;
+  Ev, Err, Out_: string;
+  S: TSession;
+  R: TToolRegistry;
+  Cfg: TToolLoopConfig;
+  Disp: IToolDispatcher;
+  Policy: TSandboxPolicy;
+begin
+  WriteLn('-- the conversation that builds an app is linked to its project, and the feed says so');
+  Watcher := DesktopSubscribe(True);
+  Sub := DesktopSubscribe;
+  try
+    Ok(DesktopSubscriberCount = 1, 'a passive reader is not counted as a desktop');
+    Ok(DesktopPrimaryClient = Sub.ClientId, 'nor can it be the desktop a command names');
+    Ok(Watcher.ClientId = '', 'and has no client id');
+
+    { Through the tool loop, as a chat turn runs it: the session is the
+      loop's SteeringKey. }
+    R := TToolRegistry.Create;
+    try
+      RegisterProjectTools(R, True);
+      RegisterFSTools(R);
+      Cfg := Default(TToolLoopConfig);
+      Cfg.Registry := R; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
+      Cfg.SteeringKey := 'chat-one';
+      Disp := MakeLoopDispatcher(Cfg);
+      Out_ := Disp.Dispatch('project', '{"action":"app","name":"notes-app","files":{"index.html":"<p>v3</p>"}}', Err);
+      Ok(Err = '', 'project app runs in an ordinary chat, unasked: ' + Err + ' ' + Copy(Out_, 1, 120));
+      Ok(PendingSessionProject('chat-one') = 'notes-app', 'the chat is linked to the project');
+      Ev := DrainAll(Watcher);
+      Ok(Has(Ev, '"type":"session-project","project":"notes-app","session":"chat-one"'),
+         'session-project is published: ' + Ev);
+      Ok(Has(Ev, '"type":"app-updated","project":"notes-app","session":"chat-one"'),
+         'app-updated is published, a passive reader gets it too');
+      DrainAll(Sub);
+
+      { A file tool writing into another project's app folder: the newest
+        link wins. }
+      Policy := Default(TSandboxPolicy);
+      ConfigureSandbox(Policy, ActiveWorkspaceRoot);
+      Out_ := Disp.Dispatch('write_file',
+        '{"path":"projects/tally-app/app/extra.py","content":"x = 1\n"}', Err);
+      Ok(Err = '', 'write_file into an app folder: ' + Err);
+      Ok(FileExists(AppFile('tally-app', 'extra.py')), 'the file is there');
+      Ok(PendingSessionProject('chat-one') = 'tally-app', 'the newest project wins');
+      Ev := DrainAll(Watcher);
+      Ok(Has(Ev, '"type":"app-updated","project":"tally-app","session":"chat-one"'),
+         'and its app-updated is published: ' + Ev);
+      Out_ := Disp.Dispatch('write_file', '{"path":"notes/plain.txt","content":"x"}', Err);
+      Ev := DrainAll(Watcher);
+      Ok((PendingSessionProject('chat-one') = 'tally-app') and not Has(Ev, 'app-updated'),
+         'a file outside any app folder links nothing');
+    finally
+      R.Free;
+    end;
+
+    { The session file carries it from its next save. }
+    S := TSession.Create('chat-one');
+    try
+      S.Save;
+    finally
+      S.Free;
+    end;
+    Ok(Has(ReadFileText(SessionPath('chat-one')), '"tally-app"'),
+       'the session''s saved meta names the project');
+    S := TSession.Create('chat-one');
+    try
+      Ok(S.Meta.Project = 'tally-app', 'and reads back');
+    finally
+      S.Free;
+    end;
+    Ok(ConversationProject('chat-one', '') = 'tally-app', 'ConversationProject reports the link');
+    Ok(ConversationProject('desktop-notes-app', '') = 'notes-app',
+       'a desktop-<project> chat is its project''s, implicitly');
+    Ok((ConversationProject('desktop-shell', '') = '') and
+       (ConversationProject('desktop-no-such-project', '') = '') and
+       (ConversationProject('plain-chat', '') = ''),
+       'the shell, a missing project and a plain chat have none');
+    Ok(AppProjectOfPath('projects/notes-app/app') = 'notes-app', 'the app folder itself is the app''s');
+    Ok(AppProjectOfPath('projects/notes-app/project.json') = '', 'the project''s manifest is not its app');
+  finally
+    DesktopUnsubscribe(Sub);
+    DesktopUnsubscribe(Watcher);
+  end;
+end;
+
 procedure TestRules;
 var
   R: TToolRegistry;
@@ -319,6 +413,7 @@ begin
   TestMerge;
   TestRefusals;
   TestKindsAndCreate;
+  TestLinks;
   TestRules;
   if Failures > 0 then
   begin
