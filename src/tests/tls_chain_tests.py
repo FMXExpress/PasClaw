@@ -33,6 +33,7 @@ import ctypes
 import http.server
 import os
 import shutil
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -123,6 +124,50 @@ def openssl(cwd, *argv):
         sys.exit(1)
 
 
+def start_connect_proxy(target_port=None):
+    """An HTTP proxy that accepts every CONNECT with "200 Connection
+    established". With target_port it tunnels to that port on this machine
+    whatever host was asked for; without, it answers with bytes that are not
+    TLS, so the handshake with the origin behind it fails. Returns its port."""
+    def pump(a, b):
+        try:
+            while True:
+                chunk = a.recv(65536)
+                if not chunk:
+                    break
+                b.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    class Tunnel(socketserver.BaseRequestHandler):
+        def handle(self):
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+            if target_port is None:
+                self.request.sendall(b'this is not TLS\r\n' * 8)
+                return
+            upstream = socket.create_connection(('127.0.0.1', target_port))
+            back = threading.Thread(target=pump, args=(upstream, self.request), daemon=True)
+            back.start()
+            pump(self.request, upstream)
+            back.join(30)
+            upstream.close()
+    proxy = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Tunnel)
+    proxy.daemon_threads = True
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    return proxy.server_address[1]
+
+
 def make_ca_and_server(work):
     with open(os.path.join(work, 'server.ext'), 'w') as f:
         f.write('subjectAltName=DNS:localhost,IP:127.0.0.1\n'
@@ -181,6 +226,8 @@ def main():
     work = tempfile.mkdtemp(prefix='pasclaw-tls-chain-')
     try:
         ca, server = make_ca_and_server(work)
+        proxy_port = start_connect_proxy()
+        tunnel_port = start_connect_proxy(server.server_address[1])
         base = 'https://localhost:%d' % server.server_address[1]
         empty = os.path.join(work, 'empty')
         os.makedirs(empty)
@@ -240,6 +287,21 @@ def main():
             out = run({'PASCLAW_TLS': backend, 'PASCLAW_TLS_INSECURE': '1'}, 'get', base + '/hello')
             check(backend + ': PASCLAW_TLS_INSECURE=1 skips the check',
                   line(out, 'GET').startswith('GET 200'), out)
+            # Through a proxy whose CONNECT succeeds and whose tunnel then
+            # fails the handshake: the proxy's 200 is not the origin's.
+            out = run(dict(trusted, PASCLAW_TLS=backend,
+                           HTTPS_PROXY='http://127.0.0.1:%d' % proxy_port),
+                      'get', 'https://origin.test/hello')
+            err = line(out, 'GET-ERR').split()
+            check(backend + ': a failed handshake behind a proxy\'s CONNECT reports no status',
+                  len(err) >= 2 and err[1].lstrip('-').isdigit() and int(err[1]) <= 0, out)
+            # ... and through one that tunnels to the server, the origin's own
+            # answer (the name is not on the certificate, hence INSECURE).
+            out = run({'PASCLAW_TLS': backend, 'PASCLAW_TLS_INSECURE': '1',
+                       'HTTPS_PROXY': 'http://127.0.0.1:%d' % tunnel_port},
+                      'get', 'https://origin.test/hello')
+            check(backend + ': through a tunnelling proxy, the origin\'s 200 and body',
+                  line(out, 'GET').startswith('GET 200 hello over'), out)
 
             dl = os.path.join(work, backend + '-file.bin')
             cut = os.path.join(work, backend + '-cut.bin')

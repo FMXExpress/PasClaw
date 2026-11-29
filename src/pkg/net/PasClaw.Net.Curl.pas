@@ -122,6 +122,7 @@ const
   CURLOPT_CAPATH               = 10097;
   CURLOPT_NOSIGNAL             = 99;
   CURLOPT_POSTFIELDSIZE_LARGE  = 30120;
+  CURLOPT_SUPPRESS_CONNECT_HEADERS = 265;   { libcurl 7.54.0 and later }
 
   CURLINFO_RESPONSE_CODE       = $200002;
   CURLINFO_REDIRECT_URL        = $10001F;
@@ -441,7 +442,7 @@ var
   Status: NativeInt;
   RedirectURL: PAnsiChar;
   CurrentURL, Method, FirstOrigin, Reason, S: string;
-  SendBody, DropCredentials, Allow: Boolean;
+  SendBody, DropCredentials, Allow, ConnectHidden: Boolean;
   UA, Line, Tmp: RawByteString;
   Strings: array of RawByteString;   { keeps the option strings alive for the hop }
 
@@ -531,6 +532,12 @@ begin
         end;
         { '' turns libcurl's own reading of the proxy variables off. }
         curl_easy_setopt(H, CURLOPT_PROXY, Keep(X.Proxy));
+        { A proxy's answer to CONNECT ("200 Connection established") is not
+          the origin's: keep it out of the header callback, whose status is
+          the fallback below. A libcurl too old to hide it (before 7.54)
+          gets no fallback behind a proxy. }
+        ConnectHidden := (X.Proxy = '') or
+          (curl_easy_setopt(H, CURLOPT_SUPPRESS_CONNECT_HEADERS, NativeInt(1)) = CURLE_OK);
         if X.UserAgent <> '' then
           UA := RawByteString(X.UserAgent)
         else
@@ -569,7 +576,7 @@ begin
 
         Status := 0;
         curl_easy_getinfo(H, CURLINFO_RESPONSE_CODE, @Status);
-        if (Status = 0) and (Hop.Status > 0) then Status := Hop.Status;
+        if (Status = 0) and (Hop.Status > 0) and ConnectHidden then Status := Hop.Status;
         if Code <> CURLE_OK then
         begin
           if Hop.SinkError <> '' then
