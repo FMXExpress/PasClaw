@@ -297,9 +297,10 @@ begin
          the board flag meant a fresh install answered "tile the open
          windows" with a model that had no way to do it. *)
       RegisterDesktopTool(Reg);
-      (* project/task/rule and agent: always for a standing agent's turn
-         (a team is those tools; starting one is the opt-in), and for an
-         ordinary chat's model only when its flag is on. See Cmd.Gateway. *)
+      (* task/rule and agent: always for a standing agent's turn (a team
+         is those tools; starting one is the opt-in), and for an ordinary
+         chat's model only when its flag is on; project is every chat's.
+         See Cmd.Gateway. *)
       RegisterProjectTools(Reg, not Cfg.DesktopToolsEnabled);
       RegisterAgentTools(Reg, not Cfg.AgentToolsEnabled);
       SetTeamActionsAllowed(Cfg.AgentToolsEnabled);

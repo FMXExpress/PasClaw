@@ -9,8 +9,14 @@
 
   Two tools rather than five, because a tool list is prompt budget:
 
-    project  action = list | create | get | update
+    project  action = list | create | get | update | app
     task     action = list | create | update | job | submit | verdict
+
+  `project action=app` is how any chat builds an app: files and manifest
+  fields in one call, merged into app.json, checked before anything is
+  written (ProjectApp). The tool's description carries the app rules
+  (PasClaw.Apps.AppAuthoringRules), so it is registered for every chat --
+  the board tools below stay a standing agent's that a chat asks for.
 
   `task action=job` is how a run reports itself: status/summary against a job
   the runtime opened. Jobs are created by the runtime (PasClaw.Projects.Store
@@ -130,6 +136,8 @@ uses
   PasClaw.JSON,
   PasClaw.Utils,
   PasClaw.Projects.Store,
+  PasClaw.Apps,            { the app manifest, its path rules, AppAuthoringRules }
+  PasClaw.Apps.Runner,     { AppStatusJSON -- what action="app" answers }
   PasClaw.Desktop.Events,
   PasClaw.Agents,          { AgentSend -- a submit tells its reviewers }
   PasClaw.Agents.Tools,    { CallingAgent -- who is asking }
@@ -231,6 +239,357 @@ begin
   Result := S;
 end;
 
+const
+  MaxAppFileBytes = 2 * 1024 * 1024;   { one file of a generated app }
+  MaxAppFiles     = 64;                { files in one call }
+
+(* project action="app": write an app's files and merge its app.json.
+
+   The manifest is MERGED: an existing app.json is the base and only the
+   fields this call names change -- so "change the colour" can send one file
+   and nothing else, and a manifest field nobody mentioned (a build line, a
+   permission) survives. Everything is checked before anything is written:
+   every path must stay inside app/ by its text (IsSafeAppRelPath, the rule
+   the /apps/ route serves by) and must not pass through a link
+   (AppPathCrossesLink), every write must pass the sandbox (CanWritePath --
+   the workspace boundary and an agent's lanes), the kind must be one of the
+   five, and the entry must name a file that will be there. A refusal
+   writes nothing.
+
+   The answer is the app's state as GET /v1/apps/<p> reports it
+   (AppStatusJSON), plus the files written. *)
+function ProjectApp(Obj: TJsonObject; out Err: string): string;
+var
+  Name_, Title, AppDir, ManPath, Rel, Full, Reason, KindStr, Entry, S: string;
+  Man, Win, Perm, Files, NewWin, NewPerm, Res: TJsonObject;
+  Arr, Written: TJsonArray;
+  Keys: TStringList;
+  Kind: TAppKind;
+  I: Integer;
+  EntryComing: Boolean;
+
+  { A fresh copy of the "network"/"env" list in Src (an array of strings,
+    or one comma-separated string) as a JSON array -- nil when absent. }
+  function ListArg(Src: TJsonObject; const Key: string): TJsonArray;
+  var
+    A: TJsonArray;
+    J: Integer;
+    Parts: TStringList;
+  begin
+    Result := nil;
+    if (Src = nil) or not Src.Has(Key) then Exit;
+    Result := TJsonArray.Create;
+    A := Src.ChildArray(Key);
+    if A <> nil then
+    begin
+      try
+        for J := 0 to A.Count - 1 do
+          if Trim(A.ItemStr(J, '')) <> '' then Result.AddStr(Trim(A.ItemStr(J, '')));
+      finally
+        A.Free;
+      end;
+      Exit;
+    end;
+    Parts := TStringList.Create;
+    try
+      Parts.CommaText := Src.GetStr(Key, '');
+      for J := 0 to Parts.Count - 1 do
+        if Trim(Parts[J]) <> '' then Result.AddStr(Trim(Parts[J]));
+    finally
+      Parts.Free;
+    end;
+  end;
+
+begin
+  Err := '';
+  Result := '';
+  Man := nil; Files := nil; Keys := nil; Written := nil;
+  Name_ := Trim(Obj.GetStr('name', ''));
+  Title := Trim(Obj.GetStr('title', ''));
+  if Name_ = '' then
+  begin
+    Err := 'project action="app" needs a "name" (the project slug)';
+    Exit;
+  end;
+  if not IsSafeName(Name_) then
+  begin
+    Err := '"' + Name_ + '" is not a project slug: lowercase letters, digits ' +
+           'and "-" (try "' + SanitizeName(Name_) + '")';
+    Exit;
+  end;
+  { The app is the project's: a call for a project that is not there yet
+    makes it, rather than costing a round trip to say "create it first". }
+  if not ProjectExists(Name_) then
+  begin
+    S := Title;
+    if S = '' then S := Name_;
+    if CreateProject(S, Name_, Obj.GetStr('description', ''), Reason) = '' then
+    begin
+      Err := Reason;
+      Exit;
+    end;
+  end;
+  AppDir := ProjectAppDir(Name_);
+  ManPath := JoinPath(AppDir, 'app.json');
+
+  { Every refusal below is an Exit: the finally frees what was made, and
+    nothing has been written yet. }
+  try
+    { ---- the manifest: the one on disk, with this call's fields over it ---- }
+    if FileExists(ManPath) then
+      Man := JsonTryParse(ReadFileText(ManPath));
+    if Man = nil then Man := TJsonObject.Create;
+
+    if Title <> '' then Man.PutStr('name', Title)
+    else if Trim(Man.GetStr('name', '')) = '' then
+      Man.PutStr('name', Name_);
+
+    KindStr := Trim(Obj.GetStr('kind', ''));
+    if KindStr <> '' then
+    begin
+      if StrToAppKind(KindStr) = akNone then
+      begin
+        Err := 'unknown app kind "' + KindStr + '" -- use page, html, python, ' +
+               'fpc or delphi';
+        Exit;
+      end;
+      Man.PutStr('kind', AppKindToStr(StrToAppKind(KindStr)));
+      Man.Remove('type');
+    end;
+    Kind := StrToAppKind(Man.GetStr('kind', ''));
+    if Kind = akNone then Kind := StrToAppKind(Man.GetStr('type', ''));
+    if Kind = akNone then
+    begin
+      if Man.Has('kind') or Man.Has('type') then
+        Err := 'app.json names an unknown kind "' +
+               Man.GetStr('kind', Man.GetStr('type', '')) +
+               '" -- give "kind": page, html, python, fpc or delphi'
+      else
+        Err := 'a new app needs a "kind": page, html, python, fpc or delphi';
+      Exit;
+    end;
+    Man.PutStr('kind', AppKindToStr(Kind));
+
+    if Obj.Has('entry') then Man.PutStr('entry', Trim(Obj.GetStr('entry', '')));
+    if Obj.Has('run')   then Man.PutStr('run',   Obj.GetStr('run', ''));
+    if Obj.Has('build') then Man.PutStr('build', Obj.GetStr('build', ''));
+
+    { window: merged key by key, so a size change keeps the icon. }
+    Win := Man.ChildObject('window');
+    NewWin := TJsonObject.Create;
+    try
+      if Win <> nil then
+      begin
+        if Win.Has('width')  then NewWin.PutInt('width',  Win.GetInt('width', 640));
+        if Win.Has('height') then NewWin.PutInt('height', Win.GetInt('height', 480));
+        if Win.Has('icon')   then NewWin.PutStr('icon',   Win.GetStr('icon', ''));
+      end;
+    finally
+      Win.Free;
+    end;
+    Win := Obj.ChildObject('window');
+    if Win <> nil then
+      try
+        if Win.Has('width')  then NewWin.PutInt('width',  Win.GetInt('width', 640));
+        if Win.Has('height') then NewWin.PutInt('height', Win.GetInt('height', 480));
+        if Win.Has('icon')   then NewWin.PutStr('icon',   Win.GetStr('icon', ''));
+      finally
+        Win.Free;
+      end;
+    if Obj.Has('width')  then NewWin.PutInt('width',  Obj.GetInt('width', 640));
+    if Obj.Has('height') then NewWin.PutInt('height', Obj.GetInt('height', 480));
+    if Obj.Has('icon')   then NewWin.PutStr('icon',   Trim(Obj.GetStr('icon', '')));
+    if (NewWin.GetInt('width', 640) < 120) or (NewWin.GetInt('width', 640) > 4096) or
+       (NewWin.GetInt('height', 480) < 80) or (NewWin.GetInt('height', 480) > 4096) then
+    begin
+      NewWin.Free;
+      Err := 'window size out of range (width 120-4096, height 80-4096)';
+      Exit;
+    end;
+    Man.PutObject('window', NewWin);
+
+    { permissions: the lists this call names replace the stored ones. }
+    Perm := Obj.ChildObject('permissions');
+    if Perm <> nil then
+      try
+        NewPerm := Man.ChildObject('permissions');
+        try
+          Res := TJsonObject.Create;
+          if NewPerm <> nil then
+          begin
+            Arr := ListArg(NewPerm, 'network');
+            if Arr <> nil then Res.PutArray('network', Arr);
+            Arr := ListArg(NewPerm, 'env');
+            if Arr <> nil then Res.PutArray('env', Arr);
+          end;
+          Arr := ListArg(Perm, 'network');
+          if Arr <> nil then Res.PutArray('network', Arr);
+          Arr := ListArg(Perm, 'env');
+          if Arr <> nil then Res.PutArray('env', Arr);
+          Man.PutObject('permissions', Res);
+        finally
+          NewPerm.Free;
+        end;
+      finally
+        Perm.Free;
+      end;
+
+    { The entry: named, or the kind's usual one, and safe by its text. }
+    Entry := Trim(Man.GetStr('entry', ''));
+    if Entry = '' then
+      case Kind of
+        akPage, akHtml: Entry := 'index.html';
+        akPython:       Entry := 'main.py';
+      end;
+    if Entry = '' then
+    begin
+      Err := 'a ' + AppKindToStr(Kind) + ' app needs an "entry" (the file it builds or runs)';
+      Exit;
+    end;
+    if not IsSafeAppRelPath(Entry) then
+    begin
+      Err := 'entry "' + Entry + '" must be a path inside the app folder ' +
+             '(relative, no "..")';
+      Exit;
+    end;
+    Man.PutStr('entry', Entry);
+    if (Kind in [akFpc, akDelphi]) and (Trim(Man.GetStr('run', '')) = '') then
+    begin
+      Err := 'a ' + AppKindToStr(Kind) + ' app needs a "run" command (and ' +
+             'usually a "build")';
+      Exit;
+    end;
+
+    { ---- the files: every one checked before any is written ---- }
+    Files := Obj.ChildObject('files');
+    if (Files = nil) and Obj.Has('files') then
+    begin
+      Err := '"files" must be an object: {"relative/path": "full text", ...}';
+      Exit;
+    end;
+    EntryComing := False;
+    if Files <> nil then
+    begin
+      Keys := Files.Keys;
+      if Keys.Count > MaxAppFiles then
+      begin
+        Err := Format('too many files in one call (%d, the limit is %d) -- ' +
+                      'send the rest in another', [Keys.Count, MaxAppFiles]);
+        Exit;
+      end;
+      for I := 0 to Keys.Count - 1 do
+      begin
+        Rel := Keys[I];
+        while (Rel <> '') and (Copy(Rel, 1, 2) = './') do Delete(Rel, 1, 2);
+        if not IsSafeAppRelPath(Rel) then
+        begin
+          Err := 'refused "' + Keys[I] + '": app files are paths inside the ' +
+                 'app folder -- relative, "/"-separated, no "..", no absolute ' +
+                 'paths';
+          Exit;
+        end;
+        if SameText(Rel, 'app.json') then
+        begin
+          Err := 'leave app.json out of "files": send kind, entry, window, ' +
+                 'run and permissions as fields and the manifest is merged';
+          Exit;
+        end;
+        if SameText(Rel, 'state.json') or SameText(Rel, '.env') then
+        begin
+          Err := 'refused "' + Rel + '": that file is the user''s (the app''s ' +
+                 'saved data / its secrets), not the app''s source';
+          Exit;
+        end;
+        if AppPathCrossesLink(Name_, Rel) then
+        begin
+          Err := 'refused "' + Rel + '": it goes through a link out of the ' +
+                 'app folder';
+          Exit;
+        end;
+        if Copy(TrimLeft(Files.GetRaw(Keys[I], '')), 1, 1) <> '"' then
+        begin
+          Err := 'refused "' + Rel + '": a file''s content is its full text, ' +
+                 'as a string';
+          Exit;
+        end;
+        if Length(Files.GetStr(Keys[I], '')) > MaxAppFileBytes then
+        begin
+          Err := 'refused "' + Rel + '": larger than ' +
+                 IntToStr(MaxAppFileBytes div (1024 * 1024)) + ' MiB';
+          Exit;
+        end;
+        Full := JoinPath(AppDir, StringReplace(Rel, '/', PathDelim, [rfReplaceAll]));
+        if not CanWritePath(Full, Reason) then
+        begin
+          Err := Reason;
+          Exit;
+        end;
+        if Rel = Entry then EntryComing := True;
+      end;
+    end;
+    if not CanWritePath(ManPath, Reason) then
+    begin
+      Err := Reason;
+      Exit;
+    end;
+    if AppPathCrossesLink(Name_, 'app.json') then
+    begin
+      Err := 'refused: the app folder goes through a link';
+      Exit;
+    end;
+    if (Kind in [akPage, akHtml, akPython]) and not EntryComing and
+       not FileExists(JoinPath(AppDir, StringReplace(Entry, '/', PathDelim, [rfReplaceAll]))) then
+    begin
+      Err := 'the entry "' + Entry + '" is not in the app folder -- send it ' +
+             'in "files" (or name the file that is the entry)';
+      Exit;
+    end;
+
+    { ---- write ---- }
+    Written := TJsonArray.Create;
+    try
+      EnsureDir(AppDir);
+      if Keys <> nil then
+        for I := 0 to Keys.Count - 1 do
+        begin
+          Rel := Keys[I];
+          while (Rel <> '') and (Copy(Rel, 1, 2) = './') do Delete(Rel, 1, 2);
+          Full := JoinPath(AppDir, StringReplace(Rel, '/', PathDelim, [rfReplaceAll]));
+          EnsureDir(ExtractFileDir(Full));
+          WriteFileText(Full, Files.GetStr(Keys[I], ''));
+          Written.AddStr(Rel);
+        end;
+      WriteFileText(ManPath, Man.ToJSON);
+      Written.AddStr('app.json');
+    except
+      on E: Exception do
+      begin
+        Err := 'could not write the app: ' + E.Message;
+        FreeAndNil(Written);
+        Exit;
+      end;
+    end;
+  finally
+    Keys.Free;
+    Files.Free;
+    Man.Free;
+  end;
+
+  { The board shows the app. }
+  PublishProject(Name_);
+
+  Res := TJsonObject.Create;
+  try
+    Res.PutStr('project', Name_);
+    Res.PutArray('written', Written);
+    S := AppStatusJSON(Name_);
+    if S <> '' then Res.PutRaw('app', S);
+    Result := Res.ToJSON;
+  finally
+    Res.Free;
+  end;
+end;
+
 function Tool_Project(const ArgsJSON: string; out ErrMsg: string): string;
 var
   Obj: TJsonObject;
@@ -272,9 +631,16 @@ begin
         ErrMsg := Err;
         Exit;
       end;
-      Result := 'Created project "' + Name_ + '". Its app goes in projects/' +
-                Name_ + '/app/. Break the work into tasks with ' +
-                'task action="create" project="' + Name_ + '".';
+      Result := 'Created project "' + Name_ + '". Write its app with ' +
+                'project action="app" name="' + Name_ + '" (it goes in ' +
+                'projects/' + Name_ + '/app/); bigger work can be broken ' +
+                'into tasks with task action="create" project="' + Name_ + '".';
+      Exit;
+    end;
+
+    if Action = 'app' then
+    begin
+      Result := ProjectApp(Obj, ErrMsg);
       Exit;
     end;
 
@@ -298,7 +664,7 @@ begin
       Exit;
     end;
 
-    ErrMsg := 'unknown action "' + Action + '" (use list, create, get or update)';
+    ErrMsg := 'unknown action "' + Action + '" (use list, create, get, update or app)';
   finally
     Obj.Free;
   end;
@@ -2063,19 +2429,30 @@ begin
 
   T.Name        := 'project';
   T.Description :=
-    'Manage the projects on the desktop board. A project is a thing you are ' +
-    'building for the user -- its app lives in projects/<name>/app/. ' +
-    'action="list" shows every project; action="create" needs a "title" ' +
-    '(optional "name" slug, "description"); action="get" needs a "name" and ' +
-    'shows its tasks; action="update" edits title/description/icon. Create a ' +
-    'project before building anything the user will want to keep or re-open.';
+    'Manage the user''s projects and build their apps. A project is a thing ' +
+    'you are building for the user. action="list" shows every project; ' +
+    'action="create" needs a "title" (optional "name" slug, "description"); ' +
+    'action="get" needs a "name" and shows its tasks; action="update" edits ' +
+    'title/description/icon; action="app" writes the app of project "name" ' +
+    '(made if missing) and answers with its state. When the user asks for an ' +
+    'app, a tool, a game or a page to keep, build it as a project''s app. ' +
+    AppAuthoringRules;
   T.Schema      :=
     '{"type":"object","properties":{' +
-    '"action":{"type":"string","enum":["list","create","get","update"]},' +
-    '"name":{"type":"string","description":"Project slug (get/update; optional on create)."},' +
-    '"title":{"type":"string","description":"Display title (create/update)."},' +
+    '"action":{"type":"string","enum":["list","create","get","update","app"]},' +
+    '"name":{"type":"string","description":"Project slug (get/update/app; optional on create)."},' +
+    '"title":{"type":"string","description":"Display title (create/update); the app''s name (app)."},' +
     '"description":{"type":"string","description":"What the project is for."},' +
-    '"icon":{"type":"string","description":"Desktop icon hint, e.g. Mail (update)."}' +
+    '"kind":{"type":"string","enum":["page","html","python","fpc","delphi"],"description":"The app''s kind (app; needed for a new app)."},' +
+    '"files":{"type":"object","additionalProperties":{"type":"string"},' +
+      '"description":"App files to write, relative path to full text, e.g. {\"index.html\": \"<!doctype html>...\"} (app). Unnamed files stay as they are."},' +
+    '"entry":{"type":"string","description":"The file the app opens or runs, relative to app/ (app; default index.html, main.py for python)."},' +
+    '"window":{"type":"object","properties":{"width":{"type":"integer"},"height":{"type":"integer"}},"description":"Window size (app)."},' +
+    '"icon":{"type":"string","description":"Icon hint, e.g. Mail (update/app)."},' +
+    '"run":{"type":"string","description":"Process apps: the command; {port} is an assigned port (app)."},' +
+    '"build":{"type":"string","description":"Process apps: run before run, e.g. fpc main.pas (app)."},' +
+    '"permissions":{"type":"object","properties":{"network":{"type":"array","items":{"type":"string"}},' +
+      '"env":{"type":"array","items":{"type":"string"}}},"description":"Process apps: host:port they reach, env var names they read (app)."}' +
     '},"required":["action"]}';
   T.Handler     := Tool_Project;
   T.HandlerObj  := nil;
@@ -2083,7 +2460,14 @@ begin
   T.Category    := tcMutating;
   T.IsDeferred  := False;
   T.Hidden      := False;
-  Add(T);
+  (* Every chat's, never the "ask outside agents" kind the board tools
+     below are. Building an app is something any conversation is asked
+     for, and the rules above have to be in front of the model to be
+     followed -- a tool found only through tool_search is not. Nor does
+     `project` reach further than the file tools already do: it writes the
+     user's own projects/ folder under the same sandbox check, and it
+     wakes nobody. task and rule assign work to a team and stay asked. *)
+  R.Register(T);
 
   T.Name        := 'task';
   T.Description :=

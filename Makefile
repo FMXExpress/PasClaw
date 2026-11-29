@@ -198,7 +198,7 @@ FPCFLAGS = -MDelphi -Sh -O2 -Xs -XX \
 
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 
-.PHONY: all clean run test test-all test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-mail test-desktop-routes test-desktop test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-shell-cwd-report lint-studio test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy get-taurustls test-tls-chain webui-res browser test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e
+.PHONY: all clean run test test-all test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-project-app test-mail test-desktop-routes test-desktop test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-shell-cwd-report lint-studio test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy get-taurustls test-tls-chain webui-res browser test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e
 
 all: $(WEBUI_RES) $(BIN)
 
@@ -623,6 +623,15 @@ test-apps: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/apps_tests.pas -o$(BUILDDIR)/apps_tests
 	@PASCLAW_HOME=$(BUILDDIR)/apps-test-home $(BUILDDIR)/apps_tests
 
+# The `project` tool's action="app": files + a merged app.json, the path
+# refusals (.., absolute, a link out of the folder), kinds and entry, the
+# answer GET /v1/apps/<p> gives, and the app rules in its description.
+test-project-app: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	@rm -rf $(BUILDDIR)/project-app-test-home
+	$(TEST_FPC) src/tests/project_app_tests.pas -o$(BUILDDIR)/project_app_tests
+	@PASCLAW_HOME=$(BUILDDIR)/project-app-test-home $(BUILDDIR)/project_app_tests
+
 # A shape check for the units no CI here can compile -- chiefly the
 # FireMonkey client, which needs Delphi. It catches a method implemented but
 # never declared, which is the mistake that survives review and dies at the
@@ -701,7 +710,7 @@ test-client-api: $(BIN) | $(BUILDDIR)
 		rm -f $(BUILDDIR)/client-api.pid; exit $$rc
 
 # Everything the desktop client depends on, in dependency order.
-test-desktop: lint-pascal-shape test-workspaces test-projects test-tool-schema test-teams test-team-review test-team-board test-apps test-mail test-workspace-isolation test-desktop-routes test-client-markdown test-client-api
+test-desktop: lint-pascal-shape test-workspaces test-projects test-tool-schema test-teams test-team-review test-team-board test-apps test-project-app test-mail test-workspace-isolation test-desktop-routes test-client-markdown test-client-api
 
 # Provider catalog rows + ChatPath override (Perplexity uses /chat/completions).
 test-provider-catalog: | $(BUILDDIR)

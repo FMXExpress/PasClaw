@@ -825,6 +825,7 @@ uses
   PasClaw.Agents,           { standing agents: roster, mailbox, run state }
   PasClaw.Agents.Tools,     { SetCallingAgent -- who a `send` is from }
   PasClaw.Projects.Store,   { job/task records the desktop callbacks write }
+  PasClaw.Apps,             { AppAuthoringRules -- a task run's app rules }
   PasClaw.Apps.Runner,      { StopAllApps on shutdown }
   PasClaw.Pages,            { BuildPagePrompt / TPageKind }
   PasClaw.Gateway.Auth,     { CheckGatewayAuth -- bearer-token middleware
@@ -8229,14 +8230,14 @@ begin
   end;
   if Trim(Task) = '' then Task := 'Work the current task.';
 
+  { The app rules are the same text the `project` tool carries
+    (AppAuthoringRules), so a task run and an ordinary chat build apps to
+    one standard. }
   Sys := 'You are working inside the PasClaw Desktop project "' + FProject +
     '", on task ' + FTask + '.' + #10 +
-    'Deliverables are APPS, not essays. Write the app into projects/' +
-    FProject + '/app/ in the workspace and maintain its app.json ' +
-    '(name, kind of page|html|python, entry, window size).' + #10 +
-    'An html app persists data through the desktop SDK: include ' +
-    '<script src="pasclaw.js">' + '</scr' + 'ipt> and call ' +
-    'pasclaw.getJSON / pasclaw.setJSON. Do not fetch the API directly.' + #10 +
+    'Deliverables are APPS, not essays: this project''s app is projects/' +
+    FProject + '/app/ (project action="app" name="' + FProject + '").' + #10 +
+    AppAuthoringRules + #10 +
     'When you finish, report with the task tool: ' +
     'task action="job" project="' + FProject + '" id="' + FTask +
     '" status="done" summary="...".';
