@@ -198,7 +198,14 @@ The check is constant-time. For higher-assurance auth, terminate TLS + mTLS at a
 
 ## TLS
 
-All HTTPS provider and MCP calls go through Indy's OpenSSL IO handler. PasClaw refuses to connect to TLS endpoints if OpenSSL isn't loadable — there's no plaintext fallback path that could be misconfigured into a downgrade.
+All HTTPS provider and MCP calls go through `PasClaw.Providers.HTTP`. PasClaw refuses to connect to TLS endpoints when no TLS library loads — there's no plaintext fallback path that could be misconfigured into a downgrade.
+
+**Linux (FPC builds).** At the first HTTPS request the process picks a TLS backend, once (`PasClaw.Net.TLS`): the system's OpenSSL 3 or 4 through [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS) (`openssl3`), else an OpenSSL 1.0.2 pair next to the binary or in `PASCLAW_OPENSSL_DIR` through Indy's own handler (`openssl10`), else the system's libcurl (`curl`, opened at run time; for everything that goes through `PasClaw.Providers.HTTP` — the relay worker, `agent --attach` and the email channel are Indy's own connections and use openssl3 or openssl10). `PASCLAW_TLS` names the backends to try and their order (default `openssl3,openssl10,curl`); `pasclaw doctor` reports the one in use.
+
+- **openssl3 and curl**: TLS 1.2 or 1.3. The server's certificate chain is checked against the system's CA store (OpenSSL's default verify paths; libcurl's default), and its host name with it. `PASCLAW_CA_FILE` or `SSL_CERT_FILE` names a PEM file to trust **instead** of the system store (a private CA, a TLS-intercepting proxy). `PASCLAW_TLS_INSECURE=1` turns the checks off. A `PASCLAW_C2W` build has them off unless a CA file is named: its in-browser proxy re-signs every site.
+- **openssl10**: TLS 1.2, and — as before — **no certificate check**: Indy's handler does not verify the server.
+
+**Windows, macOS and Delphi builds** (every target, Delphi's Linux64 included), DOS, XP: Indy's handler on OpenSSL 1.0.2, TLS 1.2, no certificate check — unchanged. FreePascalOS: its `libtls`, with certificate checks (`SSL_CERT_FILE` / `PASCLAW_CA_FILE`, `PASCLAW_TLS_INSECURE`).
 
 ## Channel sender identity
 

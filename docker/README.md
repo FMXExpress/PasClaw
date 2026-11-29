@@ -83,7 +83,7 @@ A `docker-compose.yml` shipping multiple services under one image (gateway / age
 
 The Dockerfile fetches `libssl1.0.2_1.0.2u-1~deb9u7` from `snapshot.debian.org`'s frozen `debian-archive` (an immutable archive, won't rot), bundles `libssl.so.1.0.2` + `libcrypto.so.1.0.2` next to the binary in `/opt/pasclaw/`, and sets `RPATH=$ORIGIN` on the binary via `patchelf` so the bundled `.so` files resolve before `/usr/lib/x86_64-linux-gnu/`. ~5 MB extra. The verify step at the end of the builder stage (`build/pasclaw version`) doesn't exercise TLS — first real TLS use is a provider call, which manual smoke or a follow-up CI job will cover.
 
-When Indy lands OpenSSL 3 support upstream, drop the `openssl-1.0` stage entirely, switch to `libssl3` from the base image, and `RPATH` becomes unnecessary.
+Since 2026-11-29 the binary prefers the image's own OpenSSL 3 (`libssl3`, which `ca-certificates` pulls in) through [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS), with certificate checks; the bundled 1.0.2 is the fallback, then libcurl (`docs/security.md#tls`; `PASCLAW_TLS` reorders them, `pasclaw doctor` says which one runs). The builder fetches TaurusTLS with `make get-taurustls`. The bundled pair can go once nothing needs the fallback.
 
 ## Image layout
 
