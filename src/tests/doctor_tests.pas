@@ -9,6 +9,10 @@ program doctor_tests;
   The contract worth pinning is the exit code: 0 when nothing FAILs, 1
   otherwise. Anything reading `pasclaw doctor` in CI keys on that, and text
   wording is free to change.
+
+  On Linux (FPC builds) there is a seventh check, tls: the TLS backend
+  this process would use (PasClaw.Net.TLS), or a WARN naming what each
+  one answered when none loads.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -32,8 +36,10 @@ begin
   if not Cond then Fail_(Msg);
 end;
 
-{ Run `pasclaw doctor <Args>` under Home; return the exit code, fill Output. }
-function RunDoctor(const Home, Args: string; out Output: string): Integer;
+{ Run `pasclaw doctor <Args>` under Home (plus the NAME=value in Env, if
+  any); return the exit code, fill Output. }
+function RunDoctor(const Home, Args: string; out Output: string;
+                   const Env: string = ''): Integer;
 var
   P: TProcess;
   M: TMemoryStream;
@@ -52,6 +58,7 @@ begin
     P.Environment.Add('PASCLAW_HOME=' + Home);
     P.Environment.Add('PATH=' + GetEnvironmentVariable('PATH'));
     P.Environment.Add('HOME=' + GetEnvironmentVariable('HOME'));
+    if Env <> '' then P.Environment.Add(Env);
     P.Options := [poUsePipes, poStderrToOutPut];
     P.Execute;
     while P.Running or (P.Output.NumBytesAvailable > 0) do
@@ -93,7 +100,7 @@ begin
   AssertTrue(Code = 0, 'a writable workspace with no config does not FAIL');
 end;
 
-procedure TestJsonModeParsesAndCarriesSixChecks;
+procedure TestJsonModeParsesAndCarriesEveryCheck;
 var
   Home, Out_: string;
   Code, i, Count_: Integer;
@@ -105,12 +112,45 @@ begin
   Count_ := 0;
   for i := 1 to Length(Out_) - 6 do
     if Copy(Out_, i, 7) = '"check"' then Inc(Count_);
+  {$IFDEF LINUX}
+  AssertTrue(Count_ = 7, 'seven checks in the JSON array, tls the seventh (got ' +
+                         IntToStr(Count_) + ')');
+  {$ELSE}
   AssertTrue(Count_ = 6, 'six checks in the JSON array (got ' +
                          IntToStr(Count_) + ')');
+  {$ENDIF}
   AssertTrue(Pos('"level"', Out_) > 0,  '--json carries a level per check');
   AssertTrue(Pos('"reason"', Out_) > 0, '--json carries a reason per check');
   AssertTrue(Code = 0, '--json uses the same exit-code contract');
 end;
+
+{$IFDEF LINUX}
+{ The tls check names the backend this process would use, with its
+  library's version; when none loads it is a WARN (a local provider over
+  http needs none) that says what each one answered. PASCLAW_TLS=bogus
+  makes "none" happen on any machine. }
+procedure TestTLSCheckNamesTheBackend;
+var
+  Home, Out_: string;
+  Code: Integer;
+begin
+  Home := JoinPath(TmpRoot, 'home-tls');
+  ForceDirectories(JoinPath(Home, 'workspace'));
+  Code := RunDoctor(Home, '', Out_);
+  AssertTrue((Pos('tls       openssl3 (OpenSSL ', Out_) > 0) or
+             (Pos('tls       openssl10 (OpenSSL ', Out_) > 0) or
+             (Pos('tls       curl (libcurl/', Out_) > 0) or
+             (Pos('tls       no TLS backend loads', Out_) > 0),
+             'the tls check names the backend and its version: ' + Out_);
+  AssertTrue(Code = 0, 'the tls check does not FAIL the run');
+  Code := RunDoctor(Home, '', Out_, 'PASCLAW_TLS=bogus');
+  AssertTrue(Pos('WARN  tls       no TLS backend loads', Out_) > 0,
+             'no backend loading is a WARN: ' + Out_);
+  AssertTrue(Pos('bogus: not a TLS backend', Out_) > 0,
+             'the WARN says what was tried: ' + Out_);
+  AssertTrue(Code = 0, 'no TLS backend is a WARN, not a FAIL');
+end;
+{$ENDIF}
 
 procedure TestMissingWorkspaceFails;
 var
@@ -139,7 +179,10 @@ begin
   ForceDirectories(TmpRoot);
   try
     TestTextModeReportsEveryCheck;
-    TestJsonModeParsesAndCarriesSixChecks;
+    TestJsonModeParsesAndCarriesEveryCheck;
+    {$IFDEF LINUX}
+    TestTLSCheckNamesTheBackend;
+    {$ENDIF}
     TestMissingWorkspaceFails;
     WriteLn('doctor_tests: OK');
   finally

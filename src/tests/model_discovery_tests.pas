@@ -10,6 +10,8 @@ program model_discovery_tests;
     - Anthropic-shape parser handles ISO-8601 created_at correctly
     - Gemini-shape parser filters out non-generateContent models
     - HumanAge buckets behave on the boundaries
+    - a fetch that gets no HTTP answer at all says why (the transport's
+      reason -- for HTTPS with no TLS library, the help text), not "→ -1"
 
   When any of these break it's almost always because somebody touched
   the parser without thinking about the cache format -- exactly the
@@ -20,6 +22,7 @@ program model_discovery_tests;
 {$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}   { the live-fetch test goes through Indy }
   SysUtils, DateUtils,
   PasClaw.Config,
   PasClaw.Providers.Catalog,
@@ -274,6 +277,38 @@ begin
   end;
 end;
 
+{ `pasclaw onboard` printed "(live fetch failed: GET <url> → -1)" when
+  the request never got an answer -- the -1 was Indy's "no response", and
+  the reason (no TLS library, connection refused) was dropped. Port 1 on
+  loopback refuses the connection on any machine. }
+procedure TestFailedFetchSaysWhyNotMinusOne;
+var
+  Cfg: TConfig;
+  Spec: TProviderSpec;
+  Base, Key, Err: string;
+  R: TModelDiscoveryResult;
+begin
+  Cfg := TConfig.Create;
+  try
+    SetLength(Cfg.Providers, 1);
+    Cfg.Providers[0].Name   := 'openai';
+    Cfg.Providers[0].APIKey := 'sk-test';
+    if not ResolveProviderSpecForName(Cfg, 'openai', Spec, Base, Key, Err) then
+      Fail('openai should resolve (err=' + Err + ')');
+  finally
+    Cfg.Free;
+  end;
+  R := DiscoverModels(Spec, 'http://127.0.0.1:1', 'sk-test', 5);
+  if R.Ok then
+    Fail('a fetch from a closed port should fail');
+  if Pos('→ -1', R.ErrMsg) > 0 then
+    Fail('a fetch with no answer reports a bare -1: ' + R.ErrMsg);
+  if Pos('GET http://127.0.0.1:1/v1/models failed: ', R.ErrMsg) <> 1 then
+    Fail('a fetch with no answer says it failed and why: ' + R.ErrMsg);
+  if Length(R.ErrMsg) <= Length('GET http://127.0.0.1:1/v1/models failed: ') then
+    Fail('the reason is missing: ' + R.ErrMsg);
+end;
+
 begin
   TestLoadMissingCacheReturnsFalse;
   TestCacheRoundTrip;
@@ -282,5 +317,6 @@ begin
   TestCacheKeysDontCollideAcrossNames;
   TestKindNormalisationMatchesFactory;
   TestResolveProviderSpecForName;
+  TestFailedFetchSaysWhyNotMinusOne;
   WriteLn('model_discovery_tests: OK');
 end.

@@ -615,6 +615,7 @@ uses
   DateUtils,                 { MilliSecondsBetween -- request timing }
   IdHTTP, IdGlobal,
   {$IFNDEF FREEPASCALOS}IdSSLOpenSSL,{$ENDIF}   { FreePascalOS: no OpenSSL, see NewHttp }
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   IdComponent;
 
 function ParseChatMessages(const ArrayJSON: string): TChatMessages;
@@ -1203,8 +1204,12 @@ begin
   end;
 end;
 
-function NewHttp(const Token: string; ReadTimeoutMs: Integer;
+function NewHttp(const BaseURL, Token: string; ReadTimeoutMs: Integer;
   ConnectTimeoutMs: Integer = 15000): TIdHTTP;
+{$IF DEFINED(FPC) AND DEFINED(LINUX)}
+var
+  TLSErr: string;
+{$IFEND}
 begin
   Result := TIdHTTP.Create(nil);
   Result.HandleRedirects := True;
@@ -1219,7 +1224,16 @@ begin
     OpenSSL for Indy's: there the client speaks http only, and an https
     URL fails with Indy's "IOHandler value is not valid". }
   {$IFNDEF FREEPASCALOS}
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  { Linux FPC: TaurusTLS on OpenSSL 3/4, or Indy's handler on 1.0.2,
+    picked at the first https use (PasClaw.Net.TLS) -- so an http
+    gateway does not pick one. When neither loads, the handler fails
+    the request with the help text. }
+  if (Length(BaseURL) >= 8) and SameText(Copy(BaseURL, 1, 8), 'https://') then
+    Result.IOHandler := NewTLSClientIOHandler(Result, TLSErr);
+  {$ELSE}
   Result.IOHandler := TIdSSLIOHandlerSocketOpenSSL.Create(Result);
+  {$IFEND}
   {$ENDIF}
 end;
 
@@ -1315,7 +1329,7 @@ var
 begin
   FLastError := '';
   Sink := TLogStream.Create(OnLine);
-  Http := NewHttp(FToken, 0);
+  Http := NewHttp(FBaseURL, FToken, 0);
   try
     { Same deal as WatchEvents: an open, mostly-idle connection. }
     Http.ReadTimeout := 0;
@@ -1524,7 +1538,7 @@ begin
   Total := 0;
   FLastError := '';
   Started := Now;
-  Http := NewHttp(FToken, FTimeoutMs);
+  Http := NewHttp(FBaseURL, FToken, FTimeoutMs);
   TrackHttp(Http);
   Mem  := TMemoryStream.Create;
   try
@@ -1567,7 +1581,7 @@ var
 begin
   FLastError := '';
   Sink := TEventStream.Create(OnEvent);
-  Http := NewHttp(FToken, 0);
+  Http := NewHttp(FBaseURL, FToken, 0);
   try
     { No read timeout: this connection is SUPPOSED to stay open and quiet.
       Which means nothing here will ever end this call on its own -- see the
@@ -1648,7 +1662,7 @@ begin
   Result := '';
   FLastError := '';
   Started := Now;
-  Http := NewHttp(FToken, TimeoutMs);
+  Http := NewHttp(FBaseURL, FToken, TimeoutMs);
   { Registered for the length of the call so a shutdown can cut it. }
   TrackHttp(Http);
   Req  := nil;
@@ -2556,7 +2570,7 @@ begin
     Which is exactly why it is registered: with no read timeout there is
     nothing else that will ever end this call, so a shutdown has to be able
     to reach the socket. }
-  Http := NewHttp(FToken, 0);
+  Http := NewHttp(FBaseURL, FToken, 0);
   TrackHttp(Http);
   try
     Http.Request.Accept := 'text/event-stream';

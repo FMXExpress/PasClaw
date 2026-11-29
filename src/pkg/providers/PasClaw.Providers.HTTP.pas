@@ -5,10 +5,15 @@
 
     Indy (default everywhere)
       - TIdHTTP + TIdSSLIOHandlerSocketOpenSSL.
-      - HTTPS needs OpenSSL DLLs: libssl-dev / libssl.so.3 on Linux;
-        libeay32.dll + ssleay32.dll next to pasclaw.exe on Windows
-        (or under $PASCLAW_OPENSSL_DIR). EnsureOpenSSL probes both.
+      - HTTPS needs OpenSSL 1.0.2 DLLs: libeay32.dll + ssleay32.dll next
+        to pasclaw.exe on Windows (or under $PASCLAW_OPENSSL_DIR).
+        EnsureOpenSSL probes both.
       - Works on FPC and Delphi -- the only path FPC supports.
+      - Linux FPC builds pick a TLS backend at the first https request
+        instead (PasClaw.Net.TLS): the system's OpenSSL 3/4 through
+        TaurusTLS, else a bundled OpenSSL 1.0.2 through Indy's handler,
+        else libcurl -- in which case https requests go through
+        libcurl (CurlRequest below) and plain http stays on Indy.
 
     TNetHTTPClient (Delphi-only, opt-in)
       - THTTPClient via System.Net.HttpClient.
@@ -166,6 +171,9 @@ uses
   System.Net.URLClient, System.Net.HttpClient;
 {$ELSE}
   IdHTTP, IdSSLOpenSSL, IdSSLOpenSSLHeaders,
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  PasClaw.Net.TLS, PasClaw.Net.Curl,
+  {$IFEND}
   IdGlobal, IdExceptionCore, IdException;
 {$IFEND}
 
@@ -917,6 +925,15 @@ begin
   end;
 end;
 
+{$IF DEFINED(FPC) AND DEFINED(LINUX)}
+{ Linux FPC: True when any TLS backend loads -- OpenSSL 3/4 (TaurusTLS),
+  OpenSSL 1.0.2 (Indy's handler) or libcurl; ErrMsg says what each one
+  answered otherwise. PasClaw.Net.TLS decides, once per process. }
+function EnsureOpenSSL(out ErrMsg: string): Boolean;
+begin
+  Result := TLSAvailable(ErrMsg);
+end;
+{$ELSE}
 var
   GSSLProbed: Boolean = False;
   GSSLAvailable: Boolean = False;
@@ -1014,6 +1031,7 @@ begin
   Result := GSSLAvailable;
   if Result then ErrMsg := '' else ErrMsg := OpenSSLHelpMessage;
 end;
+{$IFEND}
 
 function EnvNoProxy: string;
 begin
@@ -1082,8 +1100,10 @@ end;
 
 function NewClient(TimeoutSeconds: Integer; const URL: string;
                    out ErrMsg: string): TIdHTTP;
+{$IF NOT (DEFINED(FPC) AND DEFINED(LINUX))}
 var
   SSL: TIdSSLIOHandlerSocketOpenSSL;
+{$IFEND}
 begin
   ErrMsg := '';
   Result := TIdHTTP.Create(nil);
@@ -1096,13 +1116,152 @@ begin
   ApplyEnvProxy(Result, URL);
   if MakeHTTPS(URL) then
   begin
+    {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+    { TaurusTLS on OpenSSL 3/4, or Indy's handler on 1.0.2; when neither
+      loads, ErrMsg is the help text (the caller returns it). }
+    Result.IOHandler := NewTLSClientIOHandler(Result, ErrMsg);
+    {$ELSE}
     if not EnsureOpenSSL(ErrMsg) then Exit;
     SSL := TIdSSLIOHandlerSocketOpenSSL.Create(Result);
     SSL.SSLOptions.Method  := sslvTLSv1_2;
     SSL.SSLOptions.SSLVersions := [sslvTLSv1_2];
     Result.IOHandler := SSL;
+    {$IFEND}
   end;
 end;
+
+{$IF DEFINED(FPC) AND DEFINED(LINUX)}
+(* ------------------------------------------------------------
+   libcurl, the last TLS backend on Linux FPC builds. An https request
+   goes here when PasClaw.Net.TLS chose curl (neither OpenSSL 3/4 nor a
+   bundled 1.0.2 loads); plain http stays on Indy. Mirrors the
+   FreePascalOS backend: one request through PasClaw.Net.Curl, the body
+   streamed into the caller's stream as it arrives, redirects followed
+   hop by hop past the caller's guard.
+   ------------------------------------------------------------ *)
+
+function UseCurl(const URL: string): Boolean;
+begin
+  Result := MakeHTTPS(URL) and (TLSBackend = tlsCurl);
+end;
+
+{ The proxy for an https URL, by ApplyEnvProxy's rules: HTTPS_PROXY,
+  host[:port] only (port 80 when none), '' when NO_PROXY or loopback
+  says to go direct. }
+function CurlProxyFor(const URL: string): string;
+var
+  Raw: string;
+  P: Integer;
+begin
+  Result := '';
+  Raw := SysUtils.GetEnvironmentVariable('HTTPS_PROXY');
+  if Raw = '' then Raw := SysUtils.GetEnvironmentVariable('https_proxy');
+  if Raw = '' then Exit;
+  if HostBypassesProxy(ExtractURLHost(URL), EnvNoProxy) then Exit;
+  P := Pos('://', Raw);
+  if P > 0 then Raw := Copy(Raw, P + 3, MaxInt);
+  P := Pos('/', Raw);
+  if P > 0 then Raw := Copy(Raw, 1, P - 1);
+  P := Pos('@', Raw);
+  if P > 0 then Raw := Copy(Raw, P + 1, MaxInt);
+  if Raw = '' then Exit;
+  P := Pos(':', Raw);
+  if P = 0 then Raw := Raw + ':80'
+  else if (P = 1) or (StrToIntDef(Copy(Raw, P + 1, MaxInt), 0) <= 0) then Exit;
+  Result := 'http://' + Raw;
+end;
+
+{ One request. The body of a 2xx answer goes to RespStream when there is
+  one, else into Result.Body; any other answer's body is in Result.Body
+  either way (where Indy's EIdHTTPProtocolException.ErrorMessage has it). }
+function CurlRequest(const Method, URL: string; HasBody: Boolean;
+                     const Body, ContentType: string;
+                     const Headers: array of THeaderPair;
+                     TimeoutSeconds: Integer;
+                     const UserAgent, Accept: string;
+                     OnRedirect: THTTPRedirectGuard;
+                     RespStream: TStream): THTTPResult;
+var
+  X: TCurlExchange;
+  Mem: TMemoryStream;
+  Raw: RawByteString;
+  i: Integer;
+begin
+  Result.StatusCode  := 0;
+  Result.Body        := '';
+  Result.ContentType := '';
+  Result.ErrorMsg    := '';
+  SetLength(Result.RespHeaders, 0);
+  X := CurlNewExchange(Method, URL, TimeoutSeconds);
+  for i := 0 to High(Headers) do
+    CurlAddHeader(X, Headers[i].Name, Headers[i].Value);
+  X.HasBody := HasBody;
+  if HasBody then
+  begin
+    { string is UTF-8 throughout PasClaw's FPC builds: the bytes go as is. }
+    X.Body := RawByteString(Body);
+    X.ContentType := ContentType;
+  end;
+  X.UserAgent  := UserAgent;
+  X.Accept     := Accept;
+  X.OnRedirect := OnRedirect;
+  X.Proxy      := CurlProxyFor(URL);
+  X.CAFile     := TLSCAFile;
+  X.Insecure   := TLSInsecure;
+  Mem := nil;
+  if RespStream = nil then Mem := TMemoryStream.Create;
+  try
+    if RespStream <> nil then
+      CurlHttpExecute(X, RespStream)
+    else
+      CurlHttpExecute(X, Mem);
+    Result.StatusCode  := X.StatusCode;
+    { As the Indy backend: -1 when no answer came at all. }
+    if Result.StatusCode = 0 then Result.StatusCode := -1;
+    Result.ContentType := X.RespContentType;
+    Result.ErrorMsg    := X.ErrorMsg;
+    SetLength(Result.RespHeaders, Length(X.RespNames));
+    for i := 0 to High(X.RespNames) do
+    begin
+      Result.RespHeaders[i].Name  := X.RespNames[i];
+      Result.RespHeaders[i].Value := X.RespValues[i];
+    end;
+    if (Mem <> nil) and (Mem.Size > 0) then
+    begin
+      SetString(Raw, PAnsiChar(Mem.Memory), Mem.Size);
+      Result.Body := string(Raw);
+    end
+    else if X.ErrorBody <> '' then
+      Result.Body := string(X.ErrorBody);
+    TagUTF8(Result.Body);
+  finally
+    Mem.Free;
+  end;
+end;
+
+function CurlPostJSONToStream(const URL, JSON: string; RespStream: TStream;
+                              const Headers: array of THeaderPair;
+                              TimeoutSeconds: Integer;
+                              const UserAgent, Accept: string;
+                              out StatusCode: Integer;
+                              out ErrMsg: string): Boolean;
+var
+  R: THTTPResult;
+  A: string;
+begin
+  A := Accept;
+  if A = '' then A := 'application/json';
+  R := CurlRequest('POST', URL, True, JSON, 'application/json; charset=utf-8',
+                   Headers, TimeoutSeconds, UserAgent, A, nil, RespStream);
+  StatusCode := R.StatusCode;
+  ErrMsg := R.ErrorMsg;
+  { As the Indy backend: an error answer's body is the provider's own
+    explanation, so it is the message. }
+  if (R.Body <> '') and ((StatusCode < 200) or (StatusCode >= 300)) then
+    ErrMsg := R.Body;
+  Result := (StatusCode >= 200) and (StatusCode < 300);
+end;
+{$IFEND}
 
 function PostJSON(const URL, JSON: string;
                   const Headers: array of THeaderPair;
@@ -1112,6 +1271,11 @@ var
   Req: TStringStream;
   SSLErr: string;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlRequest('POST', URL, True, JSON, 'application/json; charset=utf-8',
+                     Headers, TimeoutSeconds, '', 'application/json', nil, nil));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1143,6 +1307,11 @@ var
   Req, Resp: TStringStream;
   SSLErr: string;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlRequest('PUT', URL, True, JSON, 'application/json; charset=utf-8',
+                     Headers, TimeoutSeconds, '', 'application/json', nil, nil));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1196,6 +1365,11 @@ var
   Http: TIdHTTP;
   SSLErr: string;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlRequest('GET', URL, False, '', '', Headers, TimeoutSeconds,
+                     '', 'application/json', nil, nil));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1262,6 +1436,11 @@ var
   SSLErr: string;
   Adapter: TRedirectAdapter;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlRequest('GET', URL, False, '', '', Headers, TimeoutSeconds,
+                     UserAgent, Accept, OnRedirect, nil));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1300,6 +1479,11 @@ var
   Req: TStringStream;
   SSLErr: string;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlRequest('POST', URL, True, Body, ContentType + '; charset=utf-8',
+                     Headers, TimeoutSeconds, UserAgent, Accept, nil, nil));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1340,6 +1524,11 @@ begin
   Result := False;
   StatusCode := 0;
   ErrMsg := '';
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+    Exit(CurlPostJSONToStream(URL, JSON, RespStream, Headers, TimeoutSeconds,
+                              UserAgent, Accept, StatusCode, ErrMsg));
+  {$IFEND}
   Http := NewClient(TimeoutSeconds, URL, SSLErr);
   if SSLErr <> '' then
   begin
@@ -1388,6 +1577,15 @@ var
   Http: TIdHTTP;
   SSLErr: string;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+  begin
+    Result := CurlRequest('GET', URL, False, '', '', Headers, TimeoutSeconds,
+                          '', '*/*', nil, Stream);
+    Result.Body := '';
+    Exit;
+  end;
+  {$IFEND}
   Result.StatusCode  := 0;
   Result.Body        := '';
   Result.ContentType := '';
@@ -1435,6 +1633,15 @@ var
   SSLErr: string;
   Adapter: TRedirectAdapter;
 begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  if UseCurl(URL) then
+  begin
+    Result := CurlRequest('GET', URL, False, '', '', Headers, TimeoutSeconds,
+                          UserAgent, Accept, OnRedirect, RespStream);
+    Result.Body := '';
+    Exit;
+  end;
+  {$IFEND}
   Result.StatusCode  := 0;
   Result.Body        := '';
   Result.ContentType := '';

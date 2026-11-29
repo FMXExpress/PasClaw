@@ -71,6 +71,7 @@ uses
   PasClaw.Projects.Store
   {$IFNDEF FREEPASCALOS}   { FreePascalOS: no OpenSSL for Indy's TLS, so no IMAP (see FetchHeaders) }
   , IdIMAP4, IdMessage, IdText, IdSSLOpenSSL, IdExplicitTLSClientServerBase
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}, IdSSL, PasClaw.Net.TLS{$IFEND}
   {$ENDIF};
 
 const
@@ -168,7 +169,7 @@ end;
 function FetchHeaders(out Items: TMailItems; out Err: string): Boolean;
 var
   IMAP: TIdIMAP4;
-  SSL: TIdSSLIOHandlerSocketOpenSSL;
+  SSL: {$IF DEFINED(FPC) AND DEFINED(LINUX)}TIdSSLIOHandlerSocketBase{$ELSE}TIdSSLIOHandlerSocketOpenSSL{$IFEND};
   Msg: TIdMessage;
   Total, First, I, N: Integer;
 begin
@@ -182,10 +183,23 @@ begin
   end;
 
   IMAP := TIdIMAP4.Create(nil);
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  { TaurusTLS on OpenSSL 3/4, or Indy's handler on 1.0.2. }
+  SSL  := NewTLSClientIOHandler(nil, Err);
+  {$ELSE}
   SSL  := TIdSSLIOHandlerSocketOpenSSL.Create(nil);
+  {$IFEND}
   try
+    {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+    if Err <> '' then
+    begin
+      Err := 'IMAP: ' + Err;
+      Exit;   { the finally frees SSL and IMAP }
+    end;
+    {$ELSE}
     SSL.SSLOptions.Method := sslvTLSv1_2;
     SSL.SSLOptions.SSLVersions := [sslvTLSv1_2];
+    {$IFEND}
     IMAP.IOHandler := SSL;
     IMAP.UseTLS := utUseImplicitTLS;
     IMAP.Host := GetEnvironmentVariable('PASCLAW_EMAIL_IMAP_HOST');

@@ -347,7 +347,28 @@ begin
   end;
   Status := Resp.StatusCode;
   Body   := Resp.Body;
+  { No HTTP answer at all (DNS, connect, TLS -- no TLS library included):
+    the reason is in ErrorMsg, and the status is a bare -1. }
+  if (Status <= 0) and (Resp.ErrorMsg <> '') then
+    Body := Resp.ErrorMsg;
   Result := (Resp.StatusCode >= 200) and (Resp.StatusCode < 300);
+end;
+
+{ What a failed /models fetch reports: the status and the server's body
+  for an HTTP answer; the transport's own reason when none came, rather
+  than "→ -1". }
+function FetchFailure(const URL: string; Status: Integer; const Body: string): string;
+begin
+  if Status <= 0 then
+  begin
+    Result := 'GET ' + URL + ' failed';
+    if Body <> '' then Result := Result + ': ' + Body;
+  end
+  else
+  begin
+    Result := Format('GET %s → %d', [URL, Status]);
+    if Body <> '' then Result := Result + ' (' + Body + ')';
+  end;
 end;
 
 { Parse an ISO-8601 timestamp to unix seconds. Returns 0 on any failure
@@ -609,8 +630,7 @@ begin
 
   if not FetchURL(URL, Headers, TimeoutSec, Body, Status) then
   begin
-    R.ErrMsg := Format('GET %s → %d', [URL, Status]);
-    if Body <> '' then R.ErrMsg := R.ErrMsg + ' (' + Body + ')';
+    R.ErrMsg := FetchFailure(URL, Status, Body);
     Exit;
   end;
   ParseOpenAIShape(Body, R);
@@ -632,8 +652,7 @@ begin
 
   if not FetchURL(URL, Headers, TimeoutSec, Body, Status) then
   begin
-    R.ErrMsg := Format('GET %s → %d', [URL, Status]);
-    if Body <> '' then R.ErrMsg := R.ErrMsg + ' (' + Body + ')';
+    R.ErrMsg := FetchFailure(URL, Status, Body);
     Exit;
   end;
   ParseAnthropicShape(Body, R);
@@ -657,8 +676,7 @@ begin
 
   if not FetchURL(URL, Headers, TimeoutSec, Body, Status) then
   begin
-    R.ErrMsg := Format('GET %s → %d', [URL, Status]);
-    if Body <> '' then R.ErrMsg := R.ErrMsg + ' (' + Body + ')';
+    R.ErrMsg := FetchFailure(URL, Status, Body);
     Exit;
   end;
   ParseGeminiShape(Body, R);
