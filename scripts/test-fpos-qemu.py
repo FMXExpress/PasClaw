@@ -20,7 +20,7 @@ over the serial port the way the system's own tests do
   - the session that turn was told to keep is saved on the system's disk;
   - `pasclaw memory provision` against a stand-in for huggingface.co whose
     vocab.txt is cut off after a 200: the download fails and leaves no
-    part of the file (fphttpclient over libhttp);
+    part of the file (PasClaw's HTTP layer over libhttp);
   - over HTTPS too, to a server whose certificate comes from a CA made
     for the run: refused without that CA (libtls checks the chain and
     the name), answered with it (SSL_CERT_FILE);

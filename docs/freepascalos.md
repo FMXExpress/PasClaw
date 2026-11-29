@@ -65,9 +65,9 @@ Indy over the system's sockets.
 >   (a TCP connection to the turn's tool server) and writes a file.
 > - `pasclaw memory provision` against stand-ins for huggingface.co and
 >   github.com (TLS, on the host): a `vocab.txt` answered 200 whose body is
->   cut off fails the download (`fphttpclient` over `libhttp` checks the
->   body arrived whole), and no part of the file is left to pass for it on
->   the next run.
+>   cut off fails the download (PasClaw's HTTP layer over `libhttp` checks
+>   the body arrived whole), and no part of the file is left to pass for it
+>   on the next run.
 > - `pasclaw serve` (the OpenAI-compatible server), started in the
 >   background with a home of its own and asked through a second forwarded
 >   port: `GET /v1/health`, a `POST /v1/chat/completions` answered through
@@ -312,7 +312,7 @@ system in its way, but has not been run there yet.
 | `PasClaw.HTTP.FreePascalOS` | HTTP and HTTPS through `libhttp`'s `THttpClient`; the body goes to the caller's stream as it arrives; redirects are followed hop by hop so a guard sees each one; credentials are not carried to another origin |
 | `PasClaw.Cmd.Unavailable` | the command left out (`tui`), saying why |
 | `PasClaw.Compare.FreePascalOS` | exact string comparisons. FreePascalOS's SysUtils compares text by the Unicode collation algorithm, whose root collation gives punctuation and spaces no weight: `AnsiCompareText('X-Foo', 'XFoo')` is 0 there, and so every `TStringList` lookup, sort and duplicate check could match names that differ only by punctuation (the gateway took `?to-ken=` as `?token=`; Indy read `GET /x HTTP/1.1` as the path `/x HTTP/1`). This unit, the program's first, swaps the string manager's comparisons for exact ones before any other unit starts: bytes for case-sensitive ones, the same after Unicode upper-casing for case-insensitive ones |
-| `fphttpclient`, `opensslsockets`, `dynlibs`, `dos`, `masks` | the small parts of FPC and Lazarus units PasClaw's units name that have no FreePascalOS version (`TFPHTTPClient.Get` over `libhttp`; FPC's dynlibs without its per-OS include; `GetFAttr` for paszlib's gzio; `MatchesMask`) |
+| `dynlibs`, `dos`, `masks` | the small parts of FPC and Lazarus units PasClaw's units name that have no FreePascalOS version (FPC's dynlibs without its per-OS include; `GetFAttr` for paszlib's gzio; `MatchesMask`). The model downloads go through `PasClaw.Providers.HTTP` (`PasClaw.Net.Download`), so no `fphttpclient` is needed |
 | `fpospackages` | the list of FPC package units to compile first |
 
 `src/fpos/indy/`, Indy for FreePascalOS, ahead of `vendor/Indy` on the

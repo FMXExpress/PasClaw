@@ -15,8 +15,9 @@ unit LocalVector.Downloader;
   spec, into a local models directory.
 
   HTTP is provided by the Delphi RTL (System.Net.HttpClient, TLS via SChannel)
-  or, under Free Pascal, by fphttpclient + opensslsockets (needs the OpenSSL
-  runtime libraries to be present). }
+  or, under Free Pascal, by PasClaw's HTTP layer (PasClaw.Net.Download, a
+  PasClaw change: upstream used fphttpclient + opensslsockets, whose FPC
+  3.2.2 OpenSSL loader stops at 1.1 and fails on OpenSSL 3 systems). }
 
 {$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
@@ -56,7 +57,7 @@ implementation
 
 uses
   {$IFDEF FPC}
-  fphttpclient, opensslsockets
+  PasClaw.Net.Download
   {$ELSE}
   System.Net.HttpClient, System.Net.URLClient
   {$ENDIF};
@@ -95,30 +96,24 @@ end;
 {$IFDEF FPC}
 procedure TModelDownloader.DownloadTo(const AUrl, ADestPath: string);
 var
-  Client: TFPHTTPClient;
   FS: TFileStream;
 begin
   WriteLn(ErrOutput, '[localvector] downloading ', ExtractFileName(ADestPath), ' ...');
   WriteLn(ErrOutput, '[localvector]   from ', AUrl);
-  Client := TFPHTTPClient.Create(nil);
+  FS := TFileStream.Create(ADestPath, fmCreate);
   try
-    Client.AllowRedirect := True; // HF resolve/ URLs redirect to a CDN
-    Client.AddHeader('User-Agent', 'localvector/1.0');
-    FS := TFileStream.Create(ADestPath, fmCreate);
     try
-      try
-        Client.Get(AUrl, FS);
-      finally
-        FS.Free;
-      end;
-    except
-      { What arrived must not pass for the whole file: EnsureFiles skips a
-        vocabulary file that exists. }
-      DeleteFile(ADestPath);
-      raise;
+      { Redirects followed (HF resolve/ URLs redirect to a CDN); raises
+        unless the whole file arrived. }
+      DownloadURLToStream(AUrl, FS, 'localvector/1.0');
+    finally
+      FS.Free;
     end;
-  finally
-    Client.Free;
+  except
+    { What arrived must not pass for the whole file: EnsureFiles skips a
+      vocabulary file that exists. }
+    DeleteFile(ADestPath);
+    raise;
   end;
   WriteLn(ErrOutput, '[localvector]   saved ', ADestPath, ' (',
           FileSizeOf(ADestPath), ' bytes)');

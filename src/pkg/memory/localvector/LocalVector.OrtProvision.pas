@@ -46,7 +46,7 @@ implementation
 uses
   onnxruntime_pas_api, onnxruntime, LocalVector.Runtime
 {$IFDEF FPC}
-  , fphttpclient, opensslsockets, zipper
+  , PasClaw.Net.Download, zipper   { PasClaw: was fphttpclient + opensslsockets }
 {$ELSE}
   , System.Net.HttpClient, System.Net.URLClient, System.Zip
 {$ENDIF};
@@ -66,23 +66,10 @@ end;
 
 {$IFDEF FPC}
 procedure DownloadFile(const AUrl, ADest: string);
-var
-  C: TFPHTTPClient;
-  FS: TFileStream;
 begin
-  C := TFPHTTPClient.Create(nil);
-  try
-    C.AllowRedirect := True;
-    C.AddHeader('User-Agent', 'localvector/1.0');
-    FS := TFileStream.Create(ADest, fmCreate);
-    try
-      C.Get(AUrl, FS);
-    finally
-      FS.Free;
-    end;
-  finally
-    C.Free;
-  end;
+  { PasClaw's HTTP layer: redirects followed, raises (leaving no file)
+    unless the whole file arrived. }
+  DownloadURLToFile(AUrl, ADest, 'localvector/1.0');
 end;
 {$ELSE}
 procedure DownloadFile(const AUrl, ADest: string);

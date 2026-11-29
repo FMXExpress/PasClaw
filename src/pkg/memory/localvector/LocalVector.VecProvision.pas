@@ -50,7 +50,7 @@ implementation
 
 uses
   {$IFDEF FPC}
-  fphttpclient, opensslsockets, zstream
+  PasClaw.Net.Download, zstream   { PasClaw: was fphttpclient + opensslsockets }
   {$ELSE}
   System.Net.HttpClient, System.Net.URLClient, System.ZLib
   {$ENDIF};
@@ -82,23 +82,10 @@ end;
 
 procedure DownloadFile(const AUrl, ADest: string);
 {$IFDEF FPC}
-var
-  C: TFPHTTPClient;
-  FS: TFileStream;
 begin
-  C := TFPHTTPClient.Create(nil);
-  try
-    C.AllowRedirect := True;
-    C.AddHeader('User-Agent', 'localvector/1.0');
-    FS := TFileStream.Create(ADest, fmCreate);
-    try
-      C.Get(AUrl, FS);
-    finally
-      FS.Free;
-    end;
-  finally
-    C.Free;
-  end;
+  { PasClaw's HTTP layer: redirects followed, raises (leaving no file)
+    unless the whole file arrived. }
+  DownloadURLToFile(AUrl, ADest, 'localvector/1.0');
 end;
 {$ELSE}
 var
