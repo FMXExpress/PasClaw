@@ -618,11 +618,14 @@ leaves the board without review.
 
 ## Flags: none — it asks
 
-Nothing to set. A team's members always have the board tools (`project`,
-`task`, `rule`) and the `agent` tool: a team *is* those tools, and starting
-one is your opt-in to agents that manage a board and message each other.
+Nothing to set. A team's members always have the board tools (`task`,
+`rule`, and `project`, which every chat has) and the `agent` tool: a team
+*is* those tools, and starting one is your opt-in to agents that manage a
+board and message each other.
 
-An **ordinary chat** — the CLI, a project chat, Ask PasClaw — gets them by
+An **ordinary chat** — the CLI, a project chat, Ask PasClaw — has `project`
+outright, because it is how any chat builds an app
+([desktop](./desktop.md#making-an-app-from-any-chat)), and gets the others by
 **asking you**. They are not in a chat's tool list (no schema bytes until
 wanted); `tool_search` finds them, and the call waits for your answer —
 **Allow once**, **Allow for this session**, or **Deny** — in **Needs you**
