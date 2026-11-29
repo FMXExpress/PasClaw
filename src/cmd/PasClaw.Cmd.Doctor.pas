@@ -2,7 +2,8 @@ unit PasClaw.Cmd.Doctor;
 (*
   PasClaw.Cmd.Doctor -- `pasclaw doctor`, an install diagnostic.
 
-  Six checks, each reporting PASS / WARN / FAIL plus a one-line reason:
+  Six checks (seven on Linux FPC builds), each reporting PASS / WARN /
+  FAIL plus a one-line reason:
 
     config      config.json exists, parses, and names a resolvable
                 default provider
@@ -12,12 +13,15 @@ unit PasClaw.Cmd.Doctor;
     profile     the profile this process resolved, and whether it applied
     toolchain   fpc on PATH -- skills may build code
     sessions    how many sessions are saved, and whether the newest parses
+    tls         (Linux FPC builds only) the TLS backend https
+                uses in this process -- openssl3, openssl10 or curl, with
+                the library's version -- or WARN when none loads
 
   Exit code is 0 when nothing FAILs, 1 otherwise. A WARN never fails the
   run: it is the level for "works, but you are missing something optional"
   (no SCARS.md yet, no compiler when you may never build).
 
-  --json emits the same six results as a JSON array instead of text, so a
+  --json emits the same results as a JSON array instead of text, so a
   CI step or the desktop UI can consume it without scraping.
 *)
 
@@ -38,6 +42,7 @@ uses
   PasClaw.CliUI,
   PasClaw.JSON,
   PasClaw.Workspaces,
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   PasClaw.Session.Store;
 
 type
@@ -275,6 +280,28 @@ begin
   end;
 end;
 
+{$IF DEFINED(FPC) AND DEFINED(LINUX)}
+{ The backend this process would use for https, decided here as it would
+  be at the first https request (PasClaw.Net.TLS). A WARN, not a FAIL: a
+  local provider over http needs none. }
+procedure CheckTLS(var Arr: TCheckResultArray);
+var
+  Err, Note: string;
+begin
+  if not TLSAvailable(Err) then
+  begin
+    AddResult(Arr, 'tls', clWarn,
+              'no TLS backend loads, so https fails (' + TLSFailures +
+              ') -- install OpenSSL 3 or libcurl; see docs/troubleshooting.md');
+    Exit;
+  end;
+  Note := TLSBackendDescription;
+  if TLSIndyBackend = tlsNone then
+    Note := Note + '; relay, agent --attach and email need OpenSSL 3 or 1.0.2';
+  AddResult(Arr, 'tls', clPass, Note);
+end;
+{$IFEND}
+
 function EmitJSON(const Arr: TCheckResultArray): string;
 var
   A: TJsonArray;
@@ -313,7 +340,12 @@ begin
       PrintLn('usage: pasclaw doctor [--json]');
       PrintLn;
       PrintLn('Diagnoses this install: config, workspace, memory, profile,');
+      {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+      PrintLn('toolchain, sessions and the TLS backend. Exits 1 when any');
+      PrintLn('check FAILs.');
+      {$ELSE}
       PrintLn('toolchain and sessions. Exits 1 when any check FAILs.');
+      {$IFEND}
       Exit(0);
     end;
 
@@ -326,6 +358,9 @@ begin
     CheckProfile(Results_, Cfg);
     CheckToolchain(Results_);
     CheckSessions(Results_);
+    {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+    CheckTLS(Results_);
+    {$IFEND}
   finally
     Cfg.Free;
   end;

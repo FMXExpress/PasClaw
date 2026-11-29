@@ -89,6 +89,7 @@ uses
   System.Net.HttpClient, System.Net.URLClient,
 {$ELSE}
   IdHTTP, {$IFNDEF FREEPASCALOS}IdSSLOpenSSL,{$ENDIF} IdException, IdExceptionCore,
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}IdSSL, PasClaw.Net.TLS,{$IFEND}
 {$IFEND}
   PasClaw.CliUI, PasClaw.Logger, PasClaw.Utils,
   PasClaw.JSON, PasClaw.Config,
@@ -612,7 +613,11 @@ var
   Http: TIdHTTP;
   Stream: TSSEStream;
   {$IFNDEF FREEPASCALOS}
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  SSL: TIdSSLIOHandlerSocketBase;
+  {$ELSE}
   SSL: TIdSSLIOHandlerSocketOpenSSL;
+  {$IFEND}
   SSLErr: string;
   {$ENDIF}
   URL: string;
@@ -646,6 +651,17 @@ begin
                 'needs OpenSSL); reach it over http, e.g. through an SSH tunnel';
       Exit;
       {$ELSE}
+      {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+      { TaurusTLS on OpenSSL 3/4, or Indy's handler on 1.0.2 -- not
+        libcurl: this long poll is Indy's own connection. }
+      SSL := NewTLSClientIOHandler(Http, SSLErr);
+      if SSLErr <> '' then
+      begin
+        ErrMsg := SSLErr;
+        Exit;
+      end;
+      Http.IOHandler := SSL;
+      {$ELSE}
       if not EnsureOpenSSL(SSLErr) then
       begin
         ErrMsg := SSLErr;
@@ -655,6 +671,7 @@ begin
       SSL.SSLOptions.Method      := sslvTLSv1_2;
       SSL.SSLOptions.SSLVersions := [sslvTLSv1_2];
       Http.IOHandler := SSL;
+      {$IFEND}
       {$ENDIF}
     end;
 

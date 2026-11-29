@@ -207,9 +207,11 @@ jobs:
       # bookworm's lazarus-src installs to /usr/lib/lazarus/2.2.6/, not the
       # Makefile's 3.0 default (see docker/Dockerfile).
       LAZUTILS_DIR: /usr/lib/lazarus/2.2.6/components/lazutils
-      # Indy master's TLS path only speaks to OpenSSL 1.0.x; modern distros
-      # ship 3.x, so we bundle the last 1.0.2 next to the binary (RPATH=$ORIGIN),
-      # exactly like the Docker image. Immutable snapshot.debian.org archive.
+      # Indy master's TLS path only speaks to OpenSSL 1.0.x. The binary uses
+      # the system's OpenSSL 3/4 through TaurusTLS first (make get-taurustls),
+      # then the last 1.0.2 bundled next to it (RPATH=$ORIGIN) as the Docker
+      # image does, then libcurl (docs/security.md#tls). Immutable
+      # snapshot.debian.org archive.
       OPENSSL_SNAPSHOT: 20240331T102506Z
       OPENSSL_DEB_VERSION: 1.0.2u-1~deb9u7
     steps:
@@ -227,7 +229,7 @@ jobs:
       - name: Build pasclaw (FPC)
         run: |
           git config --global --add safe.directory '*'
-          make get-indy
+          make get-indy get-taurustls
           make VERSION='${{ needs.meta.outputs.version }}' LAZUTILS_DIR="$LAZUTILS_DIR"
           test -x build/pasclaw
           ./build/pasclaw version

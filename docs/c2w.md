@@ -25,7 +25,11 @@ deployment and **nothing else** — it is off in every normal build:
 - `src/pkg/providers/PasClaw.Providers.HTTP.pas` — routes `TIdHTTP` through the
   `HTTP_PROXY` / `HTTPS_PROXY` proxy (`ApplyBrowserProxy`, called from the
   single `NewClient` factory). Indy does not verify the server certificate by
-  default, so the proxy's MITM cert is accepted with no extra CA wiring.
+  default, so the proxy's MITM cert is accepted with no extra CA wiring. The
+  OpenSSL 3 (TaurusTLS) and libcurl backends a Linux build now prefers do
+  check certificates; in a `PASCLAW_C2W` build they skip the check unless
+  `SSL_CERT_FILE` / `PASCLAW_CA_FILE` names the proxy's CA, which they then
+  trust (`PasClaw.Net.TLS`).
 - `src/pkg/providers/PasClaw.Providers.Anthropic.pas` — adds the
   `anthropic-dangerous-direct-browser-access: true` request header, which
   Anthropic requires before it will return the CORS headers the in-browser

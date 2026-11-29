@@ -31,7 +31,7 @@ implementation
 
 uses
   {$IFDEF FPC}
-  SysUtils, Classes, fphttpclient, opensslsockets;
+  SysUtils, Classes, PasClaw.Net.Download;
   {$ELSE}
   System.SysUtils, System.Classes, System.Net.HttpClient, System.Net.URLClient
   {$IFNDEF MSWINDOWS}, Posix.Base{$ENDIF};   { libc / _PU for the system() bind below }
@@ -74,18 +74,12 @@ end;
 
 function HttpDownload(const Url, Dest: string): Boolean;
 {$IFDEF FPC}
-var C: TFPHTTPClient;
 begin
-  Result := False;
-  C := TFPHTTPClient.Create(nil);
-  try
-    C.AllowRedirect := True;
-    C.AddHeader('User-Agent', 'pasclaw');
-    C.Get(Url, Dest);
-    Result := FileExists(Dest);
-  finally
-    C.Free;
-  end;
+  { PasClaw's HTTP layer, so the TLS backend every request uses (OpenSSL
+    3/4, a bundled 1.0.2 or libcurl on Linux); raises, leaving no file,
+    unless the whole archive arrived. }
+  DownloadURLToFile(Url, Dest, 'pasclaw');
+  Result := FileExists(Dest);
 end;
 {$ELSE}
 var C: THTTPClient; FS: TFileStream;

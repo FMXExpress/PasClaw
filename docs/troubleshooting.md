@@ -23,6 +23,10 @@ On macOS Homebrew: `brew install lazarus`; the Makefile autodetects `<prefix>/sh
 
 Run `make get-indy`. One-time clone of `IndySockets/Indy` into `vendor/Indy`. Delphi builds skip this — Indy ships with RAD Studio.
 
+### `TaurusTLS not found at vendor/TaurusTLS`
+
+Run `make get-taurustls`. One-time clone of [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS) (Indy's TLS handler for OpenSSL 3 and 4), pinned to the commit the Makefile names, into `vendor/TaurusTLS`. Only native Linux builds need it; Windows, macOS, cross, XP, DOS and FreePascalOS builds never compile it.
+
 ### `Fatal: Syntax error, BEGIN expected but - found` near a comment block
 
 Pascal `{ ... }` comments **don't nest**. If a comment block contains `{` or `}` (e.g. JSON examples, traceparent format `00-{trace}-{span}`), the first `}` closes the comment and the rest is parsed as code. Fix: use `(* ... *)` for blocks that contain literal `{` / `}`. See `PasClaw.Otel.pas` for examples.
@@ -98,13 +102,26 @@ SysUtils, Classes, ...
 
 Without it, calling `TThread.Create` results in undefined behaviour. The smoke test and every test program already does this.
 
-### `EIdOSSLCouldNotLoadSSLLibrary`
+### `HTTPS needs a TLS library and none of the ones tried could be loaded`
 
-OpenSSL isn't loadable from the PasClaw binary's load path. Fixes:
+Also seen as `TLS support requires OpenSSL but the libraries could not be loaded`, `EIdOSSLCouldNotLoadSSLLibrary`, `Could not initialize OpenSSL library` (from `pasclaw memory provision` before 2026-11-29), or onboarding's `(live fetch failed: GET … → -1)`.
 
-- Linux: `sudo apt install libssl3 libssl-dev` (or distro equivalent).
-- macOS: `brew install openssl` and re-link, or `export DYLD_LIBRARY_PATH=$(brew --prefix openssl)/lib`.
-- Windows: drop `libssl-3-x64.dll` and `libcrypto-3-x64.dll` next to `pasclaw.exe`. Indy's required minor version is documented at https://github.com/IndySockets/IndyOpenSSL.
+**Linux (FPC builds: source builds, the release archives, the Docker image).** At the first HTTPS request PasClaw picks one of three TLS backends, in this order, once per process, and the message lists what each one answered:
+
+1. **openssl3** — the system's OpenSSL 3 or 4, through TaurusTLS. Most systems have it: `libssl3` on Debian and Ubuntu, `openssl-libs` on Fedora and RHEL, `openssl` on Arch and Alpine.
+2. **openssl10** — an OpenSSL 1.0.2 pair (`libssl.so.1.0.2`, `libcrypto.so.1.0.2`, with `libssl.so` / `libcrypto.so` links to them) next to the `pasclaw` binary or in `PASCLAW_OPENSSL_DIR`, through Indy's own handler. The release archives ship it; `make openssl-1.0` fetches it into the build directory.
+3. **curl** — the system's libcurl (`libcurl.so.4`: `libcurl4` on Debian and Ubuntu), for provider calls, MCP over HTTP, `web_fetch` and the downloads. The relay worker, `agent --attach` and the email channel are Indy's own connections and need one of the first two.
+
+Any one of them fixes it. `pasclaw doctor` shows which one this install uses and its version. `PASCLAW_TLS` picks and orders them (`PASCLAW_TLS=curl`, `PASCLAW_TLS=openssl10,openssl3`; default `openssl3,openssl10,curl`). Installing OpenSSL 3 does not help an older build, whose Indy handler refuses anything newer than 1.0.2; update PasClaw.
+
+**Windows, macOS and Delphi builds** keep Indy's handler, which takes OpenSSL **1.0.2** and refuses 1.1 and 3.x:
+
+- Windows: `libeay32.dll` and `ssleay32.dll` (1.0.2, from github.com/IndySockets/OpenSSL-Binaries) next to `pasclaw.exe`, or in a directory named by `PASCLAW_OPENSSL_DIR`.
+- macOS: `libssl.1.0.2.dylib` and `libcrypto.1.0.2.dylib` (MacPorts `openssl10`, or a local build) next to the binary or in `PASCLAW_OPENSSL_DIR`. LibreSSL also works: try `PASCLAW_OPENSSL_DIR=/usr/lib` first. Do not run `make openssl-1.0` there (it fetches Linux `.so` files).
+
+### `certificate verify failed` / `SSL certificate problem: unable to get local issuer certificate`
+
+On Linux, the openssl3 and curl backends check the server's certificate and host name against the system's CA store. A proxy that intercepts TLS (a corporate one, a sandbox's) re-signs every site with its own CA: point `PASCLAW_CA_FILE` (or `SSL_CERT_FILE`) at that CA's PEM file, which is then trusted instead of the system store. `PASCLAW_TLS_INSECURE=1` turns the checks off; use it only to diagnose. The openssl10 backend, and Windows, macOS and Delphi builds, do not check certificates (Indy's handler never has).
 
 ### `Killed` mid-turn with no obvious error
 
@@ -245,7 +262,7 @@ Then re-search. The lazy-sync also covers `workspace/sessions/.search.db` for `s
 
 ### `pasclaw memory provision` fails to download artifacts
 
-Provisioning fetches sqlite-vec + ONNX Runtime + MiniLM from GitHub Releases. Behind a corporate proxy:
+Provisioning fetches sqlite-vec + ONNX Runtime + MiniLM from GitHub Releases and Hugging Face, through the same HTTP layer and TLS backend as provider calls (see the TLS entry above if it says no TLS library loads). A download that is cut off fails and leaves no part of the file behind. Behind a corporate proxy:
 
 ```sh
 export HTTPS_PROXY=http://proxy:8080

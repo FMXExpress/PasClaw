@@ -362,6 +362,18 @@ Env values win over `web_search.api_key` so secrets stay out of `config.json`.
 | `PASCLAW_MATRIX_HOMESERVER` / `PASCLAW_MATRIX_TOKEN` | Matrix homeserver URL + access token. |
 | `PASCLAW_IRC_SERVER` / `PASCLAW_IRC_PORT` / `PASCLAW_IRC_NICK` / `PASCLAW_IRC_CHANNEL` / `PASCLAW_IRC_PASSWORD` | IRC bot. |
 
+### TLS
+
+| Variable | Purpose |
+|---|---|
+| `PASCLAW_TLS` | Linux (FPC builds): the TLS backends to try and their order, comma-separated: `openssl3` (the system's OpenSSL 3/4, through TaurusTLS), `openssl10` (an OpenSSL 1.0.2 pair, through Indy's handler), `curl` (the system's libcurl). Default `openssl3,openssl10,curl`. Chosen once, at the first HTTPS request; `pasclaw doctor` shows the result. |
+| `PASCLAW_OPENSSL_DIR` | Where the OpenSSL 1.0.2 libraries are (default: the binary's own directory). The `openssl10` backend on Linux; Indy's only one on Windows and macOS. |
+| `PASCLAW_CA_FILE` / `SSL_CERT_FILE` | A PEM file of CA certificates to trust instead of the system store (openssl3 and curl on Linux; FreePascalOS). `PASCLAW_CA_FILE` wins when both are set. |
+| `PASCLAW_TLS_INSECURE` | `1` turns certificate and host-name checks off (openssl3 and curl on Linux; FreePascalOS). Diagnosis only. |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | Proxy for outbound requests (lowercase forms too). Loopback never goes through it; `NO_PROXY` takes `*`, hosts and domain suffixes. |
+
+See [Security › TLS](./security.md#tls) for what each backend checks.
+
 ### OpenTelemetry (standard SDK contract)
 
 | Variable | Purpose |

@@ -75,6 +75,20 @@ BIN      ?= $(BUILDDIR)/pasclaw
 INDY_DIR     ?= vendor/Indy
 INDY_REPO    ?= https://github.com/IndySockets/Indy.git
 
+# TaurusTLS: the Indy TLS handler for OpenSSL 3.x and 4.x (Modified BSD /
+# MPL 1.1 dual licence; PasClaw uses it under the BSD terms -- see README's
+# License section). The vendored Indy's own handler stops at OpenSSL 1.0.2,
+# so a Linux FPC build uses TaurusTLS first when the system has OpenSSL 3
+# or 4 (PasClaw.Net.TLS). `make get-taurustls` clones it, pinned, into
+# vendor/TaurusTLS. Only native Linux builds compile it, so only they need
+# it: Windows, macOS, cross, XP, DOS and FreePascalOS builds never see it.
+TAURUS_DIR    ?= vendor/TaurusTLS
+TAURUS_REPO   ?= https://github.com/JPeterMugaas/TaurusTLS.git
+TAURUS_COMMIT ?= dfbc70aec4c8ca982dee3d7596bf9ac3325b9804
+ifeq ($(CROSS_TARGET)$(UNAME_S),Linux)
+  TAURUS_NEEDED = $(TAURUS_DIR)
+endif
+
 # ZPAQ vendor: Free Pascal port of libzpaq 7.15 (Xelitan), MIT-licensed.
 # Vendored permanently under src/pkg/vendor/zpaq/ (only ~180 KB total)
 # so a fresh clone Just Builds without a separate fetch step. The port
@@ -151,6 +165,11 @@ INDY_UNIT_DIRS = \
 
 INDY_INC_DIRS = $(INDY_UNIT_DIRS)
 
+# TaurusTLS unit + include dirs. On every FPC build's path (a directory
+# that is not there is ignored), referenced only from {$IF DEFINED(FPC)
+# AND DEFINED(LINUX)} code.
+TAURUS_UNIT_DIRS = $(TAURUS_DIR)/Source $(TAURUS_DIR)/Source/Extra
+
 # zpaq vendor unit dir (FPC only; the port is {$mode objfpc} so it won't
 # compile under Delphi). PasClaw.Checkpoints.Zpaq wraps it; the wrapper
 # gates the `uses ZpaqClasses` import on {$IFDEF FPC} so Delphi builds
@@ -171,6 +190,7 @@ FPCFLAGS = -MDelphi -Sh -O2 -Xs -XX \
 	$(foreach d,$(UNIT_DIRS),-Fu$(d)) \
 	$(foreach d,$(INDY_UNIT_DIRS),-Fu$(d)) \
 	$(foreach d,$(INDY_INC_DIRS),-Fi$(d)) \
+	$(foreach d,$(TAURUS_UNIT_DIRS),-Fu$(d)) -Fi$(TAURUS_DIR)/Source \
 	$(foreach d,$(ZPAQ_UNIT_DIRS),-Fu$(d)) \
 	-Fu$(ICONVENC_DIR) \
 	-FE$(BUILDDIR) \
@@ -178,7 +198,7 @@ FPCFLAGS = -MDelphi -Sh -O2 -Xs -XX \
 
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 
-.PHONY: all clean run test test-all test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-mail test-desktop-routes test-desktop test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-shell-cwd-report lint-studio test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy webui-res browser test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e
+.PHONY: all clean run test test-all test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-mail test-desktop-routes test-desktop test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-shell-cwd-report lint-studio test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy get-taurustls test-tls-chain webui-res browser test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e
 
 all: $(WEBUI_RES) $(BIN)
 
@@ -232,13 +252,30 @@ TEST_FPC = rm -rf $(BUILDDIR)/lib/t/$@ && mkdir -p $(BUILDDIR)/lib/t/$@ && \
 # version string. The empty rule keeps make quiet if the file is missing.
 $(BUILDDIR)/lib/.sweep-version: ;
 
-$(BIN): $(WEBUI_RES) $(PASCLAW_SOURCES) $(BUILDDIR)/lib/.sweep-version | $(BUILDDIR) $(INDY_DIR)
+$(BIN): $(WEBUI_RES) $(PASCLAW_SOURCES) $(BUILDDIR)/lib/.sweep-version | $(BUILDDIR) $(INDY_DIR) $(TAURUS_NEEDED)
 	@mkdir -p $(BUILDDIR)/lib
 	PASCLAW_VERSION='$(VERSION)' $(FPC) $(FPCFLAGS) src/pasclaw/PasClaw.dpr -o$(BIN)
 
 $(INDY_DIR):
 	@echo "Indy not found at $(INDY_DIR); run 'make get-indy' to clone it."
 	@false
+
+$(TAURUS_DIR):
+	@echo "TaurusTLS not found at $(TAURUS_DIR); run 'make get-taurustls' to clone it."
+	@false
+
+# Clones TaurusTLS at TAURUS_COMMIT (fetching that one commit, no history).
+get-taurustls:
+	@if [ ! -d $(TAURUS_DIR) ]; then \
+	  mkdir -p $(TAURUS_DIR) && \
+	  echo "Cloning TaurusTLS $(TAURUS_COMMIT) into $(TAURUS_DIR)..." && \
+	  git -C $(TAURUS_DIR) init -q && \
+	  git -C $(TAURUS_DIR) fetch -q --depth 1 $(TAURUS_REPO) $(TAURUS_COMMIT) && \
+	  git -C $(TAURUS_DIR) -c advice.detachedHead=false checkout -q FETCH_HEAD \
+	  || { rm -rf $(TAURUS_DIR); exit 1; }; \
+	else \
+	  echo "TaurusTLS already present at $(TAURUS_DIR)"; \
+	fi
 
 get-indy:
 	@if [ ! -d $(INDY_DIR) ]; then \
@@ -1532,6 +1569,21 @@ test-http-proxy: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/http_proxy_tests.pas -o$(BUILDDIR)/http_proxy_tests
 	@$(BUILDDIR)/http_proxy_tests
 
+# The TLS backends of a Linux FPC build (PasClaw.Net.TLS): openssl3
+# (TaurusTLS), openssl10 (Indy's handler on the 1.0.2 pair `make
+# openssl-1.0` fetches; skipped without it) and curl, each against a local
+# HTTPS server with a CA made for the run -- GET, a streamed POST, a
+# redirect, refused without the CA; the default order and the fall-through;
+# Indy's own connections through NewTLSClientIOHandler; and memory
+# provision's downloads (a whole file saved, a 200 cut off fails and
+# leaves no file). Linux only; needs the openssl command.
+test-tls-chain: | $(BUILDDIR)
+	@if [ "$(UNAME_S)" != Linux ] || [ -n "$(CROSS_TARGET)" ]; then \
+		echo "  skip: test-tls-chain is for native Linux builds"; \
+	else mkdir -p $(BUILDDIR)/lib && \
+		$(TEST_FPC) src/tests/tls_chain_client.pas -o$(BUILDDIR)/tls_chain_client && \
+		python3 -I src/tests/tls_chain_tests.py $(BUILDDIR)/tls_chain_client $(BUILDDIR); fi
+
 # Stream reliability: empty-turn retry, idle-timeout, tool-call repair.
 # Uses a scripted fake provider; one test sleeps a few seconds to verify
 # the idle-timeout watcher.
@@ -2053,7 +2105,7 @@ test-fs-grep-tier5-6: | $(BUILDDIR)
 # that falls back to the default home never writes to ~/.pasclaw.
 # `make test TEST_JOBS=1` runs them one at a time; `make test-all` runs
 # them with whatever -j you give it, without those steps.
-TEST_TARGETS = smoke test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-doctor test-provider-retry test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-gemini-schema-strip test-markdown-render test-json-utf8-roundtrip lint-utf8-file-io test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-relay-servertools test-shell-cwd-report test-shell-denylist-bypass test-skills-provenance test-ssrf-guard test-read-file-encoding test-db-tools test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-export test-execute-code test-session-stats test-auto-router test-gateway-stats-buckets test-session-list-filter test-session-endpoints test-config-secret-merge test-skills-install test-self-improving-skills test-loop-shaping-defaults test-prompt-batching test-workspace-listing test-steering-fastpath test-verify test-verify-routes test-turn-clock test-max-iter-notice test-tool-cancel test-delphi-iface-types test-plan-build-mode test-config-profile test-tool-rpc test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-session-search test-session-port test-subagent-bg test-subagent-default test-subagent-model-arg test-zip-pack test-http-proxy test-stream-reliability test-mcp-server test-mcp-hub-projection test-checkpoints test-condense-json test-goals-runner test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-tiers test-backup test-maintain test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-promptware test-orient test-condense-reversible test-heartbeat test-shell-backend test-env-inject test-run-timeout test-shell-output-decode test-fs-grep-tier1-4 test-fs-grep-tier5-6 test-fs-tool-naming test-code-outline test-workspace-paths test-guardfall test-skills-prompt test-mcp-result test-mcp-compact test-mcp-disclosure test-desktop-reveal test-config-mcp-flags test-workflow test-progress-ledger test-otel test-logger-level-quiet test-gateway-token test-gateway-local-only test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-acp test-streaming test-stale-units test-context-usage test-context-usage-e2e test-provider-error-e2e test-provider-usage test-usage-stats-e2e test-stats-reset-e2e test-oneshot-session-e2e test-fs-relative-path-e2e test-webui-sessions-e2e test-decision-models test-decision-models-e2e test-workflows-e2e test-dos test-dos-dosbox test-xp test-webui-markdown test-acp-e2e test-fs-secret-gate test-config-env-subst test-delphi-build test-desktop lint-version test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-fpos-build test-fpos-qemu
+TEST_TARGETS = smoke test-updater-versions test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-doctor test-provider-retry test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-gemini-schema-strip test-markdown-render test-json-utf8-roundtrip lint-utf8-file-io test-stats-attribution test-sqlite-hint test-memory-search-roundtrip test-relay-servertools test-shell-cwd-report test-shell-denylist-bypass test-skills-provenance test-ssrf-guard test-read-file-encoding test-db-tools test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-prune test-ansi-width test-shell-filters test-learn test-export test-execute-code test-session-stats test-auto-router test-gateway-stats-buckets test-session-list-filter test-session-endpoints test-config-secret-merge test-skills-install test-self-improving-skills test-loop-shaping-defaults test-prompt-batching test-workspace-listing test-steering-fastpath test-verify test-verify-routes test-turn-clock test-max-iter-notice test-tool-cancel test-delphi-iface-types test-plan-build-mode test-config-profile test-tool-rpc test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-session-search test-session-port test-subagent-bg test-subagent-default test-subagent-model-arg test-zip-pack test-http-proxy test-tls-chain test-stream-reliability test-mcp-server test-mcp-hub-projection test-checkpoints test-condense-json test-goals-runner test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-tiers test-backup test-maintain test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-promptware test-orient test-condense-reversible test-heartbeat test-shell-backend test-env-inject test-run-timeout test-shell-output-decode test-fs-grep-tier1-4 test-fs-grep-tier5-6 test-fs-tool-naming test-code-outline test-workspace-paths test-guardfall test-skills-prompt test-mcp-result test-mcp-compact test-mcp-disclosure test-desktop-reveal test-config-mcp-flags test-workflow test-progress-ledger test-otel test-logger-level-quiet test-gateway-token test-gateway-local-only test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-webui-model-picker-e2e test-acp test-streaming test-stale-units test-context-usage test-context-usage-e2e test-provider-error-e2e test-provider-usage test-usage-stats-e2e test-stats-reset-e2e test-oneshot-session-e2e test-fs-relative-path-e2e test-webui-sessions-e2e test-decision-models test-decision-models-e2e test-workflows-e2e test-dos test-dos-dosbox test-xp test-webui-markdown test-acp-e2e test-fs-secret-gate test-config-env-subst test-delphi-build test-desktop lint-version test-background-view test-background-view-e2e test-webui-background-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-cron-e2e test-webui-chat-e2e test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-fpos-build test-fpos-qemu
 TEST_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 # --output-sync is GNU make 4's; make 3.81 (macOS) interleaves instead.
 TEST_SYNC = $(if $(filter 3.%,$(MAKE_VERSION)),,--output-sync=target)

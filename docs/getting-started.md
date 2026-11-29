@@ -6,7 +6,7 @@ This page takes you from "I just cloned the repo" to "the agent is answering me"
 
 - **Free Pascal 3.2+ in Delphi mode**, OR **Delphi / RAD Studio 12+**.
 - **Indy** (`TIdHTTP`, `TIdHTTPServer`) for HTTP. Delphi ships it; FPC needs it vendored (see below).
-- **OpenSSL** runtime libraries on `PATH` for HTTPS provider / MCP calls.
+- **A TLS library** for HTTPS provider / MCP calls. Linux: the system's OpenSSL 3 (most distributions have it), libcurl, or the OpenSSL 1.0.2 pair `make openssl-1.0` fetches — whichever loads first ([Security › TLS](./security.md#tls)). Windows and macOS: OpenSSL 1.0.2 next to the binary.
 
 Optional, only when you use the relevant feature:
 - **SQLite** (FTS5 build) for `memory_search` / `session_search` / `kb_*`.
@@ -27,6 +27,7 @@ Or open `src/pasclaw/PasClaw.dproj` in the IDE and hit build. The project file c
 
 ```sh
 make get-indy   # one-time: clones IndySockets/Indy into vendor/Indy
+make get-taurustls   # Linux, one-time: TaurusTLS (Indy on OpenSSL 3/4) into vendor/TaurusTLS
 make            # builds build/pasclaw
 ```
 

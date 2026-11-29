@@ -104,6 +104,7 @@ implementation
 uses
   DateUtils,
   IdSMTP, IdIMAP4, IdMessage, IdSSLOpenSSL, IdExplicitTLSClientServerBase,
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}IdSSL, PasClaw.Net.TLS,{$IFEND}
   IdMessageBuilder, IdMessageParts, IdAttachmentFile,
   IdMailBox,  { TUInt32Array -- needed for the Unseen local in ProcessInbox
                 because IMAP.MailBox.SearchResult is declared as
@@ -269,7 +270,7 @@ function TEmailChannel.Push(const Recipient, Subject, Body: string;
                              out ErrMsg: string): Boolean;
 var
   SMTP: TIdSMTP;
-  SSL:  TIdSSLIOHandlerSocketOpenSSL;
+  SSL:  {$IF DEFINED(FPC) AND DEFINED(LINUX)}TIdSSLIOHandlerSocketBase{$ELSE}TIdSSLIOHandlerSocketOpenSSL{$IFEND};
   Msg:  TIdMessage;
 begin
   ErrMsg := '';
@@ -284,9 +285,16 @@ begin
   try
     if FSMTP.Mode <> esmPlain then
     begin
+      {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+      { TaurusTLS on OpenSSL 3/4, or Indy's handler on 1.0.2. }
+      SSL := NewTLSClientIOHandler(nil, ErrMsg);
+      if ErrMsg <> '' then
+        Exit(False);   { the finally frees SSL }
+      {$ELSE}
       SSL := TIdSSLIOHandlerSocketOpenSSL.Create(nil);
       SSL.SSLOptions.Method := sslvTLSv1_2;
       SSL.SSLOptions.SSLVersions := [sslvTLSv1_2];
+      {$IFEND}
       SMTP.IOHandler := SSL;
       if FSMTP.Mode = esmExplicitTLS then
         SMTP.UseTLS := utUseImplicitTLS
@@ -333,7 +341,8 @@ end;
 procedure TEmailChannel.ProcessInbox;
 var
   IMAP: TIdIMAP4;
-  SSL:  TIdSSLIOHandlerSocketOpenSSL;
+  SSL:  {$IF DEFINED(FPC) AND DEFINED(LINUX)}TIdSSLIOHandlerSocketBase{$ELSE}TIdSSLIOHandlerSocketOpenSSL{$IFEND};
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}TLSErr: string;{$IFEND}
   Msg:  TIdMessage;
   Unseen: TUInt32Array;
   Search: array of TIdIMAP4SearchRec;
@@ -351,10 +360,22 @@ begin
     Exit;
   end;
   IMAP := TIdIMAP4.Create(nil);
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  SSL  := NewTLSClientIOHandler(nil, TLSErr);
+  {$ELSE}
   SSL  := TIdSSLIOHandlerSocketOpenSSL.Create(nil);
+  {$IFEND}
   try
+    {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+    if TLSErr <> '' then
+    begin
+      LogWarn('email IMAP: ' + TLSErr);
+      Exit;   { the finally frees SSL and IMAP }
+    end;
+    {$ELSE}
     SSL.SSLOptions.Method := sslvTLSv1_2;
     SSL.SSLOptions.SSLVersions := [sslvTLSv1_2];
+    {$IFEND}
     IMAP.IOHandler := SSL;
     IMAP.UseTLS := utUseImplicitTLS;
     IMAP.Host := FIMAP.Host;

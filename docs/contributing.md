@@ -52,6 +52,7 @@ vendor/Indy/           Vendored Indy (FPC builds only — Delphi has Indy in RAD
 
 ```sh
 make get-indy        # one-time clone of IndySockets/Indy into vendor/Indy
+make get-taurustls   # Linux: one-time clone of TaurusTLS (Indy on OpenSSL 3/4) into vendor/TaurusTLS
 make smoke           # build + run a fast subset to catch obvious compile breaks
 make all             # build the binary
 make clean
