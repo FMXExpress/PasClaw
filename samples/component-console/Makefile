@@ -24,9 +24,10 @@
 #   make console    # just SampleConsole
 #   make server     # just SampleServer
 #
-# The first build needs Indy vendored under ../../vendor/Indy; the
-# top-level Makefile's `make get-indy` target handles that. Run it
-# once from the repository root before building the sample.
+# The first build needs Indy vendored under ../../vendor/Indy, and on
+# Linux TaurusTLS under ../../vendor/TaurusTLS; the top-level Makefile's
+# `make get-indy get-taurustls` handles that. Run it once from the
+# repository root before building the sample.
 #
 # Delphi / RAD Studio users have three project files alongside the
 # .dpr sources:
@@ -48,6 +49,8 @@ FPC      ?= fpc
 BUILDDIR ?= build
 
 INDY_DIR     ?= $(ROOT)/vendor/Indy
+# Indy's TLS handler for OpenSSL 3/4; Linux builds use it (PasClaw.Net.TLS).
+TAURUS_DIR   ?= $(ROOT)/vendor/TaurusTLS
 
 # OS / arch autodetect — same approach as the root Makefile so a
 # fresh Linux or Homebrew install picks up fcl-db, sqlite, iconvenc,
@@ -130,6 +133,7 @@ FPCFLAGS = -MDelphi -Sh -O2 -Xs -XX \
 	$(foreach d,$(UNIT_DIRS),-Fu$(d)) \
 	$(foreach d,$(INDY_UNIT_DIRS),-Fu$(d)) \
 	$(foreach d,$(INDY_UNIT_DIRS),-Fi$(d)) \
+	-Fu$(TAURUS_DIR)/Source -Fu$(TAURUS_DIR)/Source/Extra -Fi$(TAURUS_DIR)/Source \
 	-Fu$(ICONVENC_DIR) \
 	-FE$(BUILDDIR) \
 	-FU$(BUILDDIR)/lib

@@ -1,7 +1,8 @@
 # PasClaw container — multi-stage build.
 #
 # Builder stage:    debian:bookworm + apt-installed fpc 3.2.2 + units,
-#                   runs `make get-indy && make` to produce build/pasclaw.
+#                   runs `make get-indy get-taurustls && make` to produce
+#                   build/pasclaw.
 # openssl-1.0:      fetches libssl1.0.2_1.0.2u from snapshot.debian.org's
 #                   immutable debian-archive, picks the right arch via
 #                   $TARGETARCH for buildx multi-arch.
@@ -12,10 +13,10 @@
 #
 # Why bundled OpenSSL 1.0:
 #   IndySockets/Indy master (what `make get-indy` clones) targets OpenSSL
-#   0.9.8 / 1.0.x — its TLS path bails on 1.1+. Modern distros ship
-#   OpenSSL 3.x as libssl.so.3 only, so without bundled 1.0 the binary
-#   has no TLS at all. ~5 MB extra; deletes whenever Indy lands its
-#   long-awaited 1.1/3 support upstream.
+#   0.9.8 / 1.0.x — its TLS path bails on 1.1+. The binary now prefers the
+#   image's own OpenSSL 3 (libssl3, pulled in by ca-certificates) through
+#   TaurusTLS (`make get-taurustls`), and keeps the bundled 1.0.2 as its
+#   fallback, then libcurl (docs/security.md#tls). ~5 MB extra.
 #
 # Build:
 #   docker build -f docker/Dockerfile -t pasclaw:dev .
@@ -47,8 +48,8 @@ WORKDIR /src
 #   fp-units-misc      iconvenc, ssockets
 #   lazarus-src        lazutils (PasClaw's memory FTS5 link uses it)
 #   libsqlite3-dev     SQLite link symbols
-#   make, git, curl    build + `make get-indy` + Indy clone
-#   ca-certificates    HTTPS for the Indy clone
+#   make, git, curl    build + `make get-indy` / `make get-taurustls` clones
+#   ca-certificates    HTTPS for the Indy and TaurusTLS clones
 RUN apt-get update && apt-get install -y --no-install-recommends \
         fpc \
         fp-units-db fp-units-misc \
@@ -60,8 +61,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy source AFTER deps so dep-layer caching survives source edits.
 COPY . .
 
-# Vendor Indy + build. `make get-indy` clones IndySockets/Indy; `make`
-# produces build/pasclaw.
+# Vendor Indy + build. `make get-indy` clones IndySockets/Indy, `make
+# get-taurustls` TaurusTLS (Indy on OpenSSL 3/4); `make` produces
+# build/pasclaw.
 #
 # LAZUTILS_DIR override: bookworm's lazarus-src is 2.2.6+dfsg2-2 and
 # installs to /usr/lib/lazarus/2.2.6/, but the Makefile defaults to
@@ -76,7 +78,7 @@ ARG LAZUTILS_DIR=/usr/lib/lazarus/2.2.6/components/lazutils
 # c2w-net-proxy Fetch bridge. Off by default for normal native/container
 # images. See docs/c2w.md.
 ARG C2W=
-RUN make get-indy \
+RUN make get-indy get-taurustls \
     && make LAZUTILS_DIR="${LAZUTILS_DIR}" C2W="${C2W}" \
     && test -x build/pasclaw \
     && build/pasclaw version

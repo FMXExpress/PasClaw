@@ -18,9 +18,12 @@ Fetch Indy before the first FPC build:
 
 ```sh
 make get-indy
+make get-taurustls   # Linux builds
 ```
 
-This clones `IndySockets/Indy` into `vendor/Indy` unless that directory already exists. Override the location with `INDY_DIR=/path/to/Indy` when needed.
+`get-indy` clones `IndySockets/Indy` into `vendor/Indy` unless that directory already exists. Override the location with `INDY_DIR=/path/to/Indy` when needed.
+
+`get-taurustls` clones [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS), Indy's TLS handler for OpenSSL 3 and 4, at the commit the Makefile pins (`TAURUS_COMMIT`), into `vendor/TaurusTLS` (`TAURUS_DIR`). Native Linux builds need it: they use the system's OpenSSL 3/4 through it, falling back to an OpenSSL 1.0.2 pair next to the binary (`make openssl-1.0`) and then to libcurl (see `docs/security.md#tls`). Other targets never compile it.
 
 ## Embedded web UI resource
 

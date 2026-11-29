@@ -24,7 +24,7 @@ The image's entrypoint runs `pasclaw` for you, so pass only the subcommand (`age
 **Native binary** — build the single ~4–5 MB binary (no runtime deps beyond `libsqlite3` and OpenSSL):
 
 ```sh
-make get-indy && make          # FPC  -> build/pasclaw
+make get-indy get-taurustls && make   # FPC  -> build/pasclaw
 pasclaw onboard                # pick a provider, paste a key, choose options
 pasclaw agent                  # start chatting
 ```
@@ -506,6 +506,7 @@ Notable feature additions, newest first. Bug fixes and review follow-ups are in 
 - Indy (`TIdHTTP`, `TIdHTTPServer`) for HTTP clients, the gateway, and channel integrations.
   - FPC builds vendor Indy into `vendor/Indy`.
   - Delphi/RAD Studio ships Indy, so no vendored Indy checkout is required.
+- [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS) (Linux FPC builds): Indy's TLS handler for OpenSSL 3 and 4, vendored into `vendor/TaurusTLS` by `make get-taurustls`.
 
 ## Build
 
@@ -1301,3 +1302,15 @@ src/
 ## License
 
 MIT. See `LICENSE`.
+
+Linux FPC builds include [TaurusTLS](https://github.com/JPeterMugaas/TaurusTLS) (fetched by `make get-taurustls`), which is dual licensed; PasClaw uses it under the Modified BSD licence, whose notice follows:
+
+> Portions of this software are Copyright (c) 2024 TaurusTLS Developers – https://github.com/JPeterMugaas/TaurusTLS
+>
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+>
+> - Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation, about box and/or other materials provided with the distribution.
+> - No personal names or organizations names associated with the TaurusTLS project may be used to endorse or promote products derived from this software without specific prior written permission of the specific individual or organization.
+>
+> THIS SOFTWARE IS PROVIDED BY TaurusTLS Developers "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

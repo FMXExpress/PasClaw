@@ -49,7 +49,7 @@ build:
   run:
     # 1. Clone PasClaw + Indy
     - git clone https://github.com/FMXExpress/PasClaw.git /src
-    - cd /src && make get-indy
+    - cd /src && make get-indy get-taurustls
 
     # 2. Compile the PasClaw binary
     - cd /src && make LAZUTILS_DIR=/usr/lib/lazarus/2.2.6/components/lazutils

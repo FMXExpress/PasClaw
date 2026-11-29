@@ -166,7 +166,7 @@ end;
 
 ```sh
 cd samples/component-console
-make get-indy   # only needed once, from repo root
+make get-indy get-taurustls   # only needed once, from repo root (TaurusTLS: Linux)
 make            # builds all three: SampleConsole, SampleSimple, SampleServer
 make simple     # just the agent code-form sample
 make server     # just the server sample
