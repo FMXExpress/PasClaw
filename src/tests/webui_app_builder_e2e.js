@@ -1,0 +1,398 @@
+#!/usr/bin/env node
+/* Making apps from the web UI, against the real gateway.
+
+   A fake OpenAI-compatible provider plays the model. In a project's own
+   conversation (the top-level system field names the project) it answers
+   the first message by calling the `project` tool with action="app" and an
+   index.html -- after the test lets it go, so "Building…" can be seen; in
+   an ordinary chat "APP <slug>" does the same for that project. A process
+   app (python, serving a page on {port}) is set up through the gateway's
+   own routes and files. Through headless Chromium:
+
+     - New app (the empty chat's button): an inline form, not a prompt;
+       Create makes the project (POST /v1/projects), opens its conversation
+       desktop-<slug>, and sends the idea as the first message -- which
+       reaches the model with session_context, the project named, and the
+       desktop's title; the App pane says Building… while the turn runs,
+       then frames the app the model wrote, live, from the feed's
+       app-updated, before the turn has ended;
+     - the column's own New app opens the same form, and the App pane's
+       head has it too once a chat has an app;
+     - an ordinary chat whose model calls `project app` gets the App pane
+       when the gateway links it, and keeps it after a reload (the session
+       list reports the project);
+     - Projects lists the projects and opens one's conversation with its
+       app;
+     - a process app shows where it runs, its command, its declared network
+       and env, and Run: Run shows the EXACT command from the gateway's 409
+       and the permissions in an in-pane confirmation, Cancel runs nothing,
+       Run it runs it, the run log fills, and the page it serves opens in
+       the pane's frame; Stop stops it;
+     - phone width: the form and the pane fit, no sideways scroll.
+
+   Needs node with Playwright and a Chromium; skips without them.
+   APP_SHOTS=<dir> also writes screenshots there.
+   usage: node webui_app_builder_e2e.js <pasclaw-binary> */
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn, execFileSync } = require("child_process");
+
+let chromium;
+try { ({ chromium } = require("playwright")); }
+catch { console.log("  skip: webui_app_builder_e2e needs Playwright (require('playwright') failed)"); process.exit(0); }
+
+const binary = process.argv[2] && path.resolve(process.argv[2]);
+if (!binary || !fs.existsSync(binary)) { console.log("  skip: needs the pasclaw binary"); process.exit(0); }
+const shots = process.env.APP_SHOTS || "";
+let python = "";
+try { python = execFileSync("sh", ["-c", "command -v python3"]).toString().trim(); } catch {}
+
+let failures = 0, gwLog = "";
+const fail = msg => { console.log("FAIL: " + msg); failures++; };
+const ok = msg => console.log("  ok: " + msg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(50); }
+  throw new Error("timed out waiting for " + what);
+}
+function check(cond, good, bad) { if (cond) ok(good); else fail(bad); return !!cond; }
+
+/* ---------------------------------------------------------------- provider */
+const holds = new Map();       // project -> released?   (before its project call)
+const after = new Map();       // project -> released?   (before the reply that ends the turn)
+const chatBodies = [];
+const text = m => { const c = (m && m.content) || ""; return Array.isArray(c) ? c.map(p => p.text || "").join(" ") : c; };
+const clean = t => String(t).split("\n\n[current date/time")[0].trim();
+function call(id, name, args) { return { id, type: "function", function: { name, arguments: JSON.stringify(args) } }; }
+function sendReply(res, stream, message, finish) {
+  if (!stream) {
+    const out = JSON.stringify({ id: "c", object: "chat.completion", model: "m",
+      choices: [{ index: 0, finish_reason: finish, message }], usage: { prompt_tokens: 3, completion_tokens: 3 } });
+    res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(out) });
+    return res.end(out);
+  }
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  const frame = o => res.write("data: " + JSON.stringify(o) + "\n\n");
+  if (message.tool_calls)
+    frame({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: message.tool_calls.map((t, i) => Object.assign({ index: i }, t)) } }] });
+  else
+    frame({ choices: [{ index: 0, delta: { role: "assistant", content: message.content } }] });
+  frame({ choices: [{ index: 0, delta: {}, finish_reason: finish }] });
+  frame({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 3 } });
+  res.end("data: [DONE]\n\n");
+}
+const appHtml = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<style>body{font:15px system-ui,sans-serif;margin:0;padding:18px;background:#f7f4ec;color:#222}
+h1{font-size:20px;margin:0 0 10px}ul{padding-left:18px}li{margin:4px 0}.bag{color:#6a5a2a;font-size:12px}</style>
+</head><body><h1 id="t">${title}</h1>${body}</body></html>`;
+const provider = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", c => raw += c);
+  req.on("end", () => {
+    const body = JSON.parse(raw || "{}");
+    const msgs = body.messages || [];
+    const last = msgs[msgs.length - 1] || {};
+    const system = msgs.filter(m => m.role === "system").map(text).join(" ");
+    chatBodies.push(body);
+    const pm = /This conversation is the PasClaw project "([a-z0-9-]+)"/.exec(system);
+    if (last.role === "tool") {
+      const done = () => sendReply(res, body.stream, { role: "assistant", content: "Built it -- it is open beside this chat." }, "stop");
+      const key = pm && pm[1];
+      if (!key || !after.has(key)) return done();
+      const wait = () => { if (res.destroyed) return; if (after.get(key)) return done(); setTimeout(wait, 30); };
+      return wait();
+    }
+    const q = clean(text(last));
+    let build = "", title = "", content = "";
+    if (pm) { build = pm[1]; title = "Packing list"; content = `<p class="bag">Carry-on</p><ul><li>Passport</li><li>Charger</li></ul><p>${q.slice(0, 60)}</p>`; }
+    const am = /^APP ([a-z0-9-]+)$/.exec(q);
+    if (am) { build = am[1]; title = "Tip calculator"; content = "<p>Bill: 42.00 · Tip 15% · <b>48.30</b></p>"; }
+    if (!build) return sendReply(res, body.stream, { role: "assistant", content: "answer to " + q }, "stop");
+    const go = () => sendReply(res, body.stream, { role: "assistant", content: null,
+      tool_calls: [call("p" + chatBodies.length, "project", { action: "app", name: build, kind: "html", title,
+        files: { "index.html": appHtml(title, content) } })] }, "tool_calls");
+    if (!holds.has(build)) return go();
+    const wait = () => { if (res.destroyed) return; if (holds.get(build)) return go(); setTimeout(wait, 30); };
+    wait();
+  });
+});
+
+function freePort() {
+  return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+}
+
+/* The process app: a tiny HTTP server on the port the runner assigns. */
+const SERVE_PY = `import http.server, sys
+port = int(sys.argv[1])
+page = b"<!doctype html><title>Proc</title><body style='font:15px sans-serif;padding:14px'><h1 id=t>process app page</h1></body>"
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("content-type", "text/html"); self.end_headers(); self.wfile.write(page)
+    def log_message(self, *a): pass
+print("serving on", port, flush=True)
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+`;
+
+(async () => {
+  const pport = await freePort(), gport = await freePort();
+  await new Promise(r => provider.listen(pport, "127.0.0.1", r));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-apps-e2e-"));
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
+    providers: [{ name: "fake", kind: "openai", api_base: `http://127.0.0.1:${pport}/v1`, api_key: "sk-test", model: "m" }],
+    default_provider: "fake", default_model: "m", context_window: 64000,
+    gateway: { port: gport, bind_addr: "127.0.0.1" } }));
+  const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
+                   { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home }), stdio: ["ignore", "pipe", "pipe"] });
+  gw.stdout.on("data", d => gwLog += d); gw.stderr.on("data", d => gwLog += d);
+  const base = `http://127.0.0.1:${gport}`;
+  const api = async (p, opts) => {
+    const r = await fetch(base + p, opts);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(p + ": http " + r.status + " " + JSON.stringify(j));
+    return j;
+  };
+  const post = (p, body, headers) => api(p, { method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers || {}), body: JSON.stringify(body) });
+  await until(async () => (await fetch(base + "/v1/health")).ok, "the gateway");
+
+  /* ---- the process app ---- */
+  await post("/v1/projects", { title: "Mail Sorter", name: "mail-sorter", description: "Sorts the inbox into folders" });
+  const procDir = path.join(home, "workspace", "projects", "mail-sorter", "app");
+  fs.mkdirSync(procDir, { recursive: true });
+  fs.writeFileSync(path.join(procDir, "serve.py"), SERVE_PY);
+  fs.writeFileSync(path.join(procDir, "app.json"), JSON.stringify({ name: "Mail Sorter", kind: "python", entry: "serve.py",
+    run: `${python || "python3"} serve.py {port}`,
+    permissions: { network: ["imap.example.com:993"], env: ["IMAP_PASSWORD"] } }));
+  const procInfo = await api("/v1/apps/mail-sorter");
+  if (procInfo.servable || !procInfo.runnable) throw new Error("the process app: " + JSON.stringify(procInfo));
+
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
+  const page = await ctx.newPage();
+  page.on("pageerror", e => fail("page error: " + e.message));
+  let dialogs = 0;
+  page.on("dialog", d => { dialogs++; d.dismiss(); });
+  const button = async () => (await page.textContent("#b")).trim();
+  const colOpen = () => page.evaluate(() => !document.querySelector("#rc-col").classList.contains("collapsed"));
+  const appFrame = slug => page.frames().find(f => f.url().includes("/apps/" + slug + "/"));
+  /* After the transcript's entrance fade has settled. */
+  const shot = async (name, pg) => { if (shots) { await sleep(450); await (pg || page).screenshot({ path: path.join(shots, name + ".png") }); } };
+  const light = async (pg, on) => pg.evaluate(v => {
+    document.documentElement.classList.toggle("lite", v); document.documentElement.style.colorScheme = v ? "light" : "";
+  }, on);
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+
+  try {
+    await page.goto(base + "/");
+    await page.waitForSelector("#m");
+    await until(() => page.locator("#chat-empty").isVisible(), "the empty chat");
+    /* Tool cards folded, as a reader usually has them. */
+    if (await page.evaluate(() => document.querySelector("#tools-toggle").classList.contains("on"))) await page.click("#tools-toggle");
+
+    /* ---- New app, from the empty chat ---- */
+    check(await page.locator("#empty-new-app").isVisible() && await page.locator("#empty-projects").isVisible(),
+      "the empty chat offers New app and Projects", "the empty chat has no New app / Projects");
+    await page.click("#empty-new-app");
+    await until(() => page.locator("#newapp-sheet").isVisible(), "the New app form");
+    check(await page.evaluate(() => !!document.querySelector("#chat-empty #newapp-sheet")) && dialogs === 0,
+      "New app is an inline form in the empty chat, not a prompt", "the form is not inline in the empty chat");
+    await page.click("#newapp-go");
+    check(/name/i.test(await page.textContent("#newapp-err")), "an empty name is refused in the form",
+      "no error for an empty name: " + await page.textContent("#newapp-err"));
+    holds.set("packing-list", false);
+    after.set("packing-list", false);
+    await page.fill("#newapp-name", "Packing List");
+    await page.fill("#newapp-idea", "A checklist for trips, grouped by bag");
+    if (shots) { await shot("app-new-dark"); await light(page, true); await shot("app-new-light"); await light(page, false); }
+    const before = chatBodies.length;
+    await page.click("#newapp-go");
+    await until(async () => (await page.evaluate(() => activeSessionId)) === "desktop-packing-list", "the project's conversation");
+    ok("Create made the project and opened its conversation, desktop-packing-list");
+    const proj = await api("/v1/apps/packing-list");
+    check(proj && proj.exists === false, "the project exists, with no app yet", "GET /v1/apps/packing-list: " + JSON.stringify(proj));
+    await until(async () => chatBodies.length > before, "the idea to reach the model");
+    const first = chatBodies.slice(before).find(b => (b.messages || []).some(m => clean(text(m)) === "A checklist for trips, grouped by bag"));
+    check(!!first, "the idea is sent as the first message", "the idea did not reach the model");
+    await until(() => page.locator("#rc-app-empty").isVisible(), "Building…");
+    check(/Building/.test(await page.textContent("#rc-app-empty")) && await colOpen(),
+      "the column opens on the App pane, which says Building… while the agent works",
+      "the App pane while building: " + await page.textContent("#rc-app-empty"));
+    if (shots) await shot("app-building-dark");
+    holds.set("packing-list", true);
+    await until(() => page.locator("#rc-app-wrap iframe").count(), "the app frame", 15000);
+    await until(async () => { const f = appFrame("packing-list"); return f && /Packing list/.test(await f.textContent("#t")); }, "the app's page");
+    check((await button()) !== "Send", "the App pane frames the app the model wrote with `project app`, live -- before the turn has ended",
+      "the app showed only after the turn ended");
+    after.set("packing-list", true);
+    await until(async () => (await button()) === "Send", "the turn to end");
+    const sent = await page.evaluate(() => document.querySelector("#rc-app-wrap iframe").getAttribute("sandbox"));
+    check(sent === "allow-scripts allow-forms", "the frame keeps the desktop's sandbox", "frame sandbox: " + sent);
+    const lst = await api("/v1/sessions");
+    const srow = (lst.sessions || []).find(s => s.id === "desktop-packing-list");
+    check(srow && srow.title === "Desktop: packing-list" && srow.project === "packing-list",
+      "the conversation is filed like the desktop's, and reports its project", "the session row: " + JSON.stringify(srow));
+    /* The second turn goes the desktop's way too: just the new message. */
+    const b2 = chatBodies.length;
+    await page.fill("#m", "make the bags collapsible"); await page.press("#m", "Enter");
+    await until(async () => chatBodies.length > b2 && (await button()) === "Send", "the second turn");
+    const users = (chatBodies[b2].messages || []).filter(m => m.role === "user").map(m => clean(text(m)));
+    check(users.includes("make the bags collapsible") && users.includes("A checklist for trips, grouped by bag"),
+      "a later turn sends only the new message; the server supplies the rest (session_context)",
+      "the second request's user turns: " + JSON.stringify(users));
+    if (shots) {
+      await shot("app-built-dark");
+      await light(page, true); await sleep(150); await shot("app-built-light"); await light(page, false);
+      await page.locator("#rc-pane-app").screenshot({ path: path.join(shots, "app-pane.png") });
+    }
+
+    /* ---- New app in the column, and in the App pane's head ---- */
+    check(await page.locator("#rc-app-new").isVisible() && !(await page.locator("#rc-new-app").isVisible()),
+      "with an app showing, New app sits in the App pane's head (the column's own steps aside)",
+      "New app buttons: pane " + await page.locator("#rc-app-new").isVisible() + ", column " + await page.locator("#rc-new-app").isVisible());
+    await page.click("#rc-app-new");
+    await sleep(50);
+    check(await page.evaluate(() => !!document.querySelector("#rc-col #newapp-sheet:not([hidden])")),
+      "the App pane's New app opens the form in the column", "the form did not open in the column");
+    await page.keyboard.press("Escape");
+    check(!(await page.locator("#newapp-sheet").isVisible()), "Escape puts it away", "the form stayed open after Escape");
+
+    /* ---- an ordinary chat that builds an app gets the pane ---- */
+    await page.click("#session-new");
+    await until(() => page.evaluate(() => document.querySelector("#rc-pane-app").hidden), "a plain chat without the App pane");
+    check(await page.locator("#rc-new-app").isVisible(), "a plain chat's column has New app in its head",
+      "no New app in the column's head for a plain chat");
+    await page.fill("#m", "APP tip-calc"); await page.press("#m", "Enter");
+    await until(() => page.evaluate(() => !document.querySelector("#rc-pane-app").hidden), "the App pane for the ordinary chat");
+    await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the tip-calc app");
+    ok("an ordinary chat whose model calls `project app` gets the App pane, with the app");
+    await until(async () => (await button()) === "Send", "the turn to end");
+    const plainId = await page.evaluate(() => activeSessionId);
+    check(/^\d{8}T/.test(plainId || ""), "it is an ordinary chat id (" + plainId + "), not desktop-<slug>", "the chat id: " + plainId);
+    await page.reload(); await page.waitForSelector("#m");
+    await page.evaluate(id => activateSession(id), plainId);
+    if (!(await colOpen())) await page.click("#rc-toggle");
+    await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the app after a reload")
+      .then(() => ok("after a reload the chat still shows its app (the session list reports the link)"), e => fail(e.message));
+
+    /* ---- Projects ---- */
+    await page.click("#rc-app-projects");
+    await until(() => page.locator("#projects-list .rc-proj").count(), "the project list");
+    const names = await page.locator("#projects-list .rc-proj .t b").allTextContents();
+    check(["Packing list", "Tip calculator", "Mail Sorter"].every(n => names.some(x => x.toLowerCase() === n.toLowerCase())),
+      "Projects lists the projects (" + names.join(", ") + ")", "the picker lists " + JSON.stringify(names));
+    if (shots) await shot("app-projects-dark");
+    await page.locator("#projects-list .rc-proj", { hasText: "Mail Sorter" }).click();
+    await until(async () => (await page.evaluate(() => activeSessionId)) === "desktop-mail-sorter", "the project's conversation");
+    ok("a project opens its conversation, desktop-mail-sorter");
+
+    /* ---- a process app ---- */
+    await until(() => page.locator("#rc-app-proc").isVisible(), "the process app panel");
+    const facts = await page.textContent("#rc-app-proc");
+    check(/Runs as a process on the PasClaw host/.test(facts) && /imap\.example\.com:993/.test(facts) &&
+          /IMAP_PASSWORD/.test(facts) && /app\/\.env/.test(facts) && /serve\.py <port>/.test(facts),
+      "the pane says where it runs, its declared network and env, and its command",
+      "the process panel: " + facts.slice(0, 300));
+    check(!/PasClaw Desktop/.test(facts), "and does not send you to PasClaw Desktop", "the panel mentions PasClaw Desktop");
+    const runBtn = page.locator('#rc-app-proc [data-act="run"]');
+    check(await runBtn.isVisible() && await runBtn.isEnabled(), "Run is offered", "no Run button");
+    await runBtn.click();
+    await until(() => page.locator('#rc-app-proc [data-f="confirm"]').isVisible(), "the run confirmation");
+    const conf = await page.textContent('#rc-app-proc [data-f="confirm"]');
+    const planned = (procInfo.run_command || "").trim();
+    check(dialogs === 0 && conf.includes(planned) && /<port>/.test(conf) && /imap\.example\.com:993/.test(conf) &&
+          /directly on that machine/.test(conf),
+      "Run asks in the pane, showing the exact command from the 409 and the declared network",
+      "the confirmation: " + conf + " (planned " + planned + ", dialogs " + dialogs + ")");
+    if (shots) await shot("app-process-confirm-dark");
+    await page.click('#rc-app-proc [data-ans="no"]');
+    await sleep(400);
+    check((await api("/v1/apps/mail-sorter")).run_state !== "running", "Cancel runs nothing", "Cancel ran the app");
+    /* Run it. The runner hands out ports from 8700 up, free ones only, but
+       another test's app may take the same port a moment later: when ours
+       could not listen and exited, it is run again (on the next port). */
+    const procFrame = () => page.frames().find(f => /^http:\/\/127\.0\.0\.1:87\d\d\//.test(f.url()));
+    let served = false, runs = 0;
+    for (; runs < 3 && !served; runs++) {
+      await until(() => runBtn.isEnabled(), "Run to be offered", 10000);
+      await runBtn.click();
+      await until(() => page.locator('#rc-app-proc [data-ans="yes"]').isVisible(), "the confirmation again");
+      await page.click('#rc-app-proc [data-ans="yes"]');
+      await until(async () => ["running", "exited", "failed"].includes((await api("/v1/apps/mail-sorter")).run_state),
+        "the app to start", 10000);
+      try {
+        await until(async () => { const f = procFrame(); return f && /process app page/.test(await f.textContent("#t")); },
+          "the served page in the pane", 15000);
+        served = true;
+      } catch {
+        if ((await api("/v1/apps/mail-sorter")).run_state === "running") break;
+      }
+    }
+    check(served, "Run it runs it, and the page it serves opens in the pane's frame" + (runs > 1 ? " (run " + runs + ")" : ""),
+      "the served page never showed in the pane: " + JSON.stringify(await api("/v1/apps/mail-sorter")));
+    const pf = await page.evaluate(() => {
+      const f = document.querySelector('#rc-app-proc [data-f="wrap"] iframe');
+      return f ? { sandbox: f.getAttribute("sandbox"), tab: document.querySelector('#rc-app-proc [data-f="tab"]').href } : null;
+    });
+    check(pf && pf.sandbox === null && /^http:\/\/127\.0\.0\.1:87\d\d\/$/.test(pf.tab),
+      "a server the user chose to run is not framed as an app; Open in a new tab links it", "the run frame: " + JSON.stringify(pf));
+    await until(async () => /serving on/.test(await page.textContent('#rc-app-proc [data-f="log"]')), "the run log", 8000)
+      .then(() => ok("the run log fills"), e => fail(e.message));
+    check(/running · port 87\d\d/.test(await page.textContent('#rc-app-proc [data-f="state"]')),
+      "the state line reads running, with its port", "the state line: " + await page.textContent('#rc-app-proc [data-f="state"]'));
+    if (shots) {
+      await shot("app-process-dark");
+      await light(page, true); await sleep(150); await shot("app-process-light"); await light(page, false);
+    }
+    await page.click('#rc-app-proc [data-act="stop"]');
+    await until(async () => (await api("/v1/apps/mail-sorter")).run_state !== "running", "the app to stop", 8000)
+      .then(() => ok("Stop stops it"), e => fail(e.message));
+    /* Polling stops when the pane is not on screen. */
+    await page.click("#rc-close");
+    const polls = await page.evaluate(() => !!rc.procTimer);
+    check(!polls, "the run panel stops polling when the column closes", "the run panel still polls with the column closed");
+
+    /* ---- phone ---- */
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", isMobile: true, hasTouch: true });
+    const pp = await phone.newPage();
+    pp.on("pageerror", e => fail("phone page error: " + e.message));
+    await pp.goto(base + "/");
+    await pp.waitForSelector("#m");
+    await pp.click("#session-new").catch(() => pp.evaluate(() => newSession()));
+    await pp.evaluate(() => newSession());
+    await until(() => pp.locator("#empty-new-app").isVisible(), "the phone's empty chat");
+    await pp.click("#empty-new-app");
+    await until(() => pp.locator("#newapp-sheet").isVisible(), "the phone's form");
+    await pp.fill("#newapp-name", "Habit tracker");
+    await pp.fill("#newapp-idea", "Tick off habits each day and see streaks");
+    const sx = await pp.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(sx <= 0, "on a phone the form fits, with no sideways scroll", "phone sideways scroll " + sx);
+    if (shots) { await shot("app-new-phone-dark", pp); await light(pp, true); await shot("app-new-phone-light", pp); await light(pp, false); }
+    await pp.evaluate(id => activateSession(id), "desktop-packing-list");
+    await pp.click("#rc-toggle");
+    await until(async () => { const f = pp.frames().find(x => x.url().includes("/apps/packing-list/")); return f && /Packing list/.test(await f.textContent("#t")); },
+      "the phone's app pane", 8000).catch(e => fail(e.message));
+    const psx = await pp.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(psx <= 0, "on a phone the App pane is in the drawer, with no sideways scroll", "phone sideways scroll " + psx);
+    if (shots) { await shot("app-built-phone-dark", pp); await light(pp, true); await sleep(150); await shot("app-built-phone-light", pp); }
+    await phone.close();
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    try { await fetch(base + "/v1/apps/mail-sorter/stop", { method: "POST" }); } catch {}
+    await browser.close();
+    gw.kill();
+    provider.close();
+    for (const h of holds.keys()) holds.set(h, true);
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch {}
+  }
+  if (failures) {
+    console.log("--- gateway log (tail) ---\n" + gwLog.split("\n").slice(-30).join("\n"));
+    console.log("webui app builder e2e: " + failures + " failure(s)");
+    process.exit(1);
+  }
+  console.log("webui app builder e2e: all checks passed");
+  process.exit(0);
+})();
