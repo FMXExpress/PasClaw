@@ -315,6 +315,34 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
           said(chatBodies[b4], "user", "A checklist for trips, grouped by bag") === 1,
       "Edit in a project chat: the edited question replaces the old one on the gateway too",
       "the edited request: " + JSON.stringify((chatBodies[b4].messages || []).map(m => [m.role, clean(text(m))])));
+    /* An edit whose request never reaches the gateway, then Retry: the
+       gateway still holds the question the edit replaces, so the retried
+       turn must still replace it -- worked out again at the send, not lost
+       with the failed request. */
+    await page.route("**/v1/chat/completions", r => r.abort(), { times: 1 });
+    await clickAction("edit");
+    await page.fill("#m", "make the bags collapsible, lightest first"); await page.press("#m", "Enter");
+    await until(async () => (await page.evaluate(() => activeTurns.some(t => t.role === "e"))) && (await button()) === "Send",
+      "the edit's request to fail");
+    const b5 = chatBodies.length;
+    await clickAction("retry");
+    await until(async () => chatBodies.length > b5 && (await button()) === "Send", "the retried turn");
+    check(said(chatBodies[b5], "user", "make the bags collapsible, heaviest first") === 0 &&
+          said(chatBodies[b5], "user", "make the bags collapsible, lightest first") === 1 &&
+          said(chatBodies[b5], "user", "A checklist for trips, grouped by bag") === 1,
+      "an edit whose request failed, retried: it still replaces the old question on the gateway",
+      "the retried request: " + JSON.stringify((chatBodies[b5].messages || []).map(m => [m.role, clean(text(m))])));
+    /* The rule itself, for what the browser cannot easily stage. */
+    const rw = await page.evaluate(() => [
+      rcRewindFor(["a"], ["a", "b", "c"]),          // Regenerate an earlier exchange, later turns on the gateway
+      rcRewindFor(["a", "b", "c"], ["b", "c", "x"]), // the gateway's copy compacted at the front
+      rcRewindFor(["a", "b"], ["a", "b"]),           // nothing replaced
+      rcRewindFor([], ["a", "b"]),                   // the first question edited
+      rcRewindFor(["q"], ["z", "y"]),                // the two disagree: cut nothing
+    ]);
+    check(JSON.stringify(rw) === JSON.stringify([{ from: "b", count: 2 }, { from: "x", count: 1 }, null, { from: "a", count: 2 }, null]),
+      "the rewind rule: an earlier exchange, a compacted front, nothing to replace, the first question, a disagreement",
+      "rcRewindFor: " + JSON.stringify(rw));
 
     /* ---- New app in the column, and in the App pane's head ---- */
     check(await page.locator("#rc-app-new").isVisible() && !(await page.locator("#rc-new-app").isVisible()),
