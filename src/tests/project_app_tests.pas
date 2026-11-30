@@ -221,6 +221,38 @@ begin
     WriteLn('  ok: ' + Msg);
 end;
 
+{ A lane that keeps the agent out of projects/, as a team agent's would. }
+function NoProjectsLane(const CanonPath: string; out Reason: string): Boolean;
+begin
+  Result := Pos(PathDelim + 'projects' + PathDelim, CanonPath) = 0;
+  if Result then Reason := '' else Reason := 'refused: outside this agent''s lane';
+end;
+
+procedure TestRefusalsLeaveNoProject;
+begin
+  WriteLn('-- a refused call for a new project leaves no project behind');
+  ExpectRefused('{"action":"app","name":"ghost-kind","kind":"webapp"}',
+                'unknown app kind', 'an unknown kind, for a new project, is refused');
+  Ok(not ProjectExists('ghost-kind') and not DirectoryExists(ProjectDir('ghost-kind')),
+     'and no project was made');
+  ExpectRefused('{"action":"app","name":"ghost-path","kind":"html","files":{"../x.html":"x"}}',
+                'inside the app folder', 'a path out of the folder, for a new project, is refused');
+  Ok(not ProjectExists('ghost-path') and not DirectoryExists(ProjectDir('ghost-path')),
+     'and no project was made');
+  ExpectRefused('{"action":"app","name":"ghost-entry","kind":"html","files":{"other.html":"x"}}',
+                'is not in the app folder', 'a missing entry, for a new project, is refused');
+  Ok(not ProjectExists('ghost-entry'), 'and no project was made');
+  OnLaneCheck := NoProjectsLane;
+  try
+    ExpectRefused('{"action":"app","name":"ghost-lane","kind":"html","files":{"index.html":"<p>x</p>"}}',
+                  'lane', 'an agent whose lane keeps it out of projects/ is refused');
+    Ok(not ProjectExists('ghost-lane') and not DirectoryExists(ProjectDir('ghost-lane')),
+       'and no project record was made outside its lane');
+  finally
+    OnLaneCheck := nil;
+  end;
+end;
+
 procedure TestRefusals;
 var
   Before, Outside, Link, Err: string;
@@ -419,6 +451,7 @@ begin
   TestWriteAndAnswer;
   TestMerge;
   TestRefusals;
+  TestRefusalsLeaveNoProject;
   TestKindsAndCreate;
   TestLinks;
   TestRules;
