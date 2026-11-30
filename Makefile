@@ -1231,7 +1231,8 @@ test-webui-chat-column-e2e: $(BIN)
 # fake model that builds through the `project` tool: New app (an inline
 # form) makes the project, opens desktop-<slug> and sends the idea; the App
 # pane says Building... then frames the app live from the feed's
-# app-updated; an ordinary chat that builds an app gets the pane; Projects
+# app-updated; an ordinary chat that builds an app gets the pane; tool cards
+# (a project chat's, an ordinary chat's) survive a reload; Projects
 # opens a project's conversation; a process app's Run shows the exact
 # command from the 409 and its permissions in the pane, runs, and frames
 # the page it serves; an app written as ES modules (a module pasclaw.js, an

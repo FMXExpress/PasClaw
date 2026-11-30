@@ -21,6 +21,10 @@
      - an ordinary chat whose model calls `project app` gets the App pane
        when the gateway links it, and keeps it after a reload (the session
        list reports the project);
+     - tool cards survive a reload: a project chat's (its transcript is the
+       gateway's, so the cards come from the stored tool_calls and tool
+       turns), an ordinary chat's whose last turn used a tool, and the same
+       chat's after one more turn;
      - Projects lists the projects and opens one's conversation with its
        app;
      - a process app shows where it runs, its command, its declared network
@@ -318,10 +322,47 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     const plainId = await page.evaluate(() => activeSessionId);
     check(/^\d{8}T/.test(plainId || ""), "it is an ordinary chat id (" + plainId + "), not desktop-<slug>", "the chat id: " + plainId);
     await page.reload(); await page.waitForSelector("#m");
+
+    /* ---- tool cards after a reload ----
+       A project chat's transcript is the gateway's (session_context): the
+       tool work is stored as assistant tool_calls and tool turns, and the
+       cards are rebuilt from that record -- the same title, the full args
+       and result as the body, one reply per question. */
+    const cardsNow = () => page.evaluate(() => [...document.querySelectorAll("#log details.tool-card")].map(d => ({
+      call: d.querySelector(".tc-call").textContent, body: d.querySelector(".tc-body").textContent })));
+    const projectCard = (c, slug) => c.call === "project(app " + slug + ")" && /^args/.test(c.body) &&
+      /"action": "app"/.test(c.body) && c.body.includes('"name": "' + slug + '"') && /result\S/.test(c.body);
+    await page.evaluate(id => activateSession(id), "desktop-packing-list");
+    await until(async () => (await cardsNow()).length >= 2, "the project chat's tool cards after a reload", 6000).catch(() => {});
+    const pcards = await cardsNow();
+    const pturns = await page.evaluate(() => activeTurns.map(t => t.role).join(""));
+    check(pcards.length === 2 && pcards.every(c => projectCard(c, "packing-list")) && pturns === "uaua",
+      "after a reload a project chat keeps its tool cards: project(app packing-list), with its args and result, one reply per question",
+      "the project chat after a reload: turns " + pturns + ", cards " + JSON.stringify(pcards).slice(0, 400));
+
     await page.evaluate(id => activateSession(id), plainId);
     if (!(await colOpen())) await page.click("#rc-toggle");
     await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the app after a reload")
       .then(() => ok("after a reload the chat still shows its app (the session list reports the link)"), e => fail(e.message));
+    /* An ordinary chat whose last turn used a tool: the gateway stored that
+       turn as structure too. And after one more turn, which resends it as
+       plain history, the card keeps its body from the saved tool_details. */
+    const plainCards = async what => {
+      await until(async () => (await cardsNow()).length >= 1, what, 6000).catch(() => {});
+      const c = await cardsNow();
+      return c.length === 1 && projectCard(c[0], "tip-calc") ? "" : JSON.stringify(c).slice(0, 300);
+    };
+    let bad = await plainCards("the ordinary chat's tool card after a reload");
+    check(!bad, "an ordinary chat keeps its tool card after a reload, when the tool turn was its last",
+      "the ordinary chat's cards after a reload: " + bad);
+    await page.fill("#m", "thanks"); await page.press("#m", "Enter");
+    await until(async () => (await page.evaluate(() => activeTurns.length)) === 4 && (await button()) === "Send", "the reply to thanks");
+    await page.reload(); await page.waitForSelector("#m");
+    await page.evaluate(id => activateSession(id), plainId);
+    bad = await plainCards("the ordinary chat's tool card after another turn and a reload");
+    check(!bad, "and after another turn and a reload", "the ordinary chat's cards after another turn: " + bad);
+    if (!(await colOpen())) await page.click("#rc-toggle");
+    await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the app again");
 
     /* ---- Projects ---- */
     await page.click("#rc-app-projects");

@@ -4511,6 +4511,69 @@ function renderActive() {
   rcSyncChat();
 }
 
+/* A stored transcript as the chat draws it: each user turn, then ONE
+   assistant turn holding everything the agent did for it -- the same shape
+   a turn has while it streams.
+
+   A transcript the gateway wrote (any turn sent with X-PasClaw-Session; a
+   project chat's whole transcript, since session_context leaves it to the
+   gateway; a CLI or desktop chat) keeps a turn's tool work as structure:
+   assistant turns carrying tool_calls, tool turns carrying the results,
+   joined by tool_call_id, and a final assistant turn with the answer. The
+   cards are rebuilt from that record -- each call's line and its result's
+   line as the gateway streamed them (it hands both over, `line`), and the
+   full args and result as the card's body -- so they survive a reload with
+   no help from this page. Reading only the role/content pairs drew such a
+   turn as an empty reply and then the answer, with no cards at all.
+
+   A turn this page saved itself (an ordinary chat's earlier turns, which it
+   resends as history) is plain: the ⏺/⎿ lines are in its text, and the
+   card bodies come from the tool_details blob saved beside it. That blob is
+   index-aligned to the stored messages once the gateway has merged it into
+   a structured transcript, and to the user/assistant turns otherwise; its
+   length says which. It is used only for such plain turns -- the record is
+   the authority for a turn that has one. */
+function turnsFromRecord(msgs, td) {
+  const out = [];
+  const results = new Map();
+  for (const m of msgs) if (m && m.role === "tool" && m.tool_call_id) results.set(m.tool_call_id, m);
+  const blob = Array.isArray(td) ? td : null;
+  const byMessage = !!blob && blob.length === msgs.length;
+  const callLines = s => String(s).split(/\r\n?|\n|\u2028|\u2029/)
+    .filter(ln => ln.replace(/^\s+/, "").startsWith("⏺")).length;
+  let flat = 0, reply = null;
+  msgs.forEach((m, i) => {
+    /* Tool turns are drawn through their calls; system turns not at all. */
+    if (!m || (m.role !== "user" && m.role !== "assistant")) return;
+    const saved = blob ? blob[byMessage ? i : flat] : null;
+    flat++;
+    if (m.role === "user") { reply = null; out.push({ role: "u", text: m.content || "" }); return; }
+    if (!reply) { reply = { role: "a", text: "", tools: [] }; out.push(reply); }
+    const said = m.content || "", calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+    /* Cards already written into the text (a plain turn) take the blob's
+       bodies, one per card, so the cards after them stay aligned. */
+    const own = !calls.length && Array.isArray(saved) ? saved : [];
+    for (let k = 0, n = callLines(said); k < n; k++) reply.tools.push(own[k] || null);
+    reply.text += said;
+    if (!calls.length) return;
+    /* As streamed: every call of a batch, then every result in call order. */
+    for (const c of calls) reply.text += "\n" + (c.line || "⏺ " + (c.name || "tool") + "()") + "\n";
+    for (const c of calls) {
+      const r = results.get(c.id);
+      const detail = { name: c.name || "", args: c.args || "" };
+      if (r) {
+        const body = r.content || "";
+        if (body.startsWith("ERROR: ")) detail.err = body.slice(7); else detail.result = body;
+      }
+      reply.tools.push(detail);
+      reply.text += (r && r.line ? r.line : "  ⎿ " + (r ? "(result)" : "(no result)")) + "\n";
+    }
+  });
+  for (const t of out) if (t.tools && !t.tools.some(Boolean)) delete t.tools;
+  /* A reply with nothing in it (a turn stopped before any word or call). */
+  return out.filter(t => t.role !== "a" || t.text.trim() || t.tools);
+}
+
 /* Switch to a stored session: pull its transcript and show it. Allowed
    while a turn runs -- in this chat or another: a chat with a turn in
    flight (or still being saved) is shown from that turn's own copy, which
@@ -4540,19 +4603,7 @@ async function activateSession(id) {
        sessions while this request was in flight, drop the late response
        rather than overwriting the now-active conversation. */
     if (activeSessionId !== id) return;
-    for (const msg of (j.messages || [])) {
-      if (msg.role === "user") loaded.push({ role: "u", text: msg.content || "" });
-      else if (msg.role === "assistant") loaded.push({ role: "a", text: msg.content || "" });
-      /* tool/system turns aren't shown in the web transcript */
-    }
-    /* Rehydrate the expandable tool-card bodies from the server's opaque
-       tool_details blob (index-aligned to this same user/assistant sequence).
-       Absent for TUI/agent-created sessions -> cards fall back to the ⎿
-       summary embedded in the content, as before. */
-    const td = j.tool_details;
-    if (Array.isArray(td))
-      for (let i = 0; i < loaded.length && i < td.length; i++)
-        if (td[i]) loaded[i].tools = td[i];
+    loaded = turnsFromRecord(j.messages || [], j.tool_details);
   } catch { /* leave empty on a failed load */ }
   if (activeSessionId !== id) return;   // switched away during the await
   activeTurns = loaded;
