@@ -137,6 +137,35 @@ function AssetContentType(const Path: string): string;
    store even by editing its own copy of the SDK -- the broker re-checks. *)
 function AppSDK(const Project: string): string;
 
+(* The frame key: a per-project capability in the URL the operator's UI
+   frames an app from, /apps/<project>/~<key>/.
+
+   An app frame is sandboxed without allow-same-origin, so its origin is
+   opaque, and everything it loads as a CORS request -- an ES module, an
+   import, a <script crossorigin>, a fetch() of its own files -- goes out
+   with `Origin: null`. A gateway with no token refuses that origin (any
+   other site's sandboxed frame sends it too), and the browser takes no
+   answer without Access-Control-Allow-Origin anyway. The key is what tells
+   the app's own frame apart: the hex of the first 16 bytes of
+   HMAC-SHA256(secret, project), the secret 32 random bytes made once per
+   process. Only the operator's UI is handed it (GET /v1/apps/<p>'s url), so
+   another site cannot build the URL, and a restart retires every key handed
+   out. '' when the system has no random source -- then there are no keyed
+   URLs, and apps are framed from /apps/<p>/ as before. *)
+function AppFrameKey(const Project: string): string;
+
+(* Where the operator's UI frames Project's app from: /apps/<p>/~<key>/,
+   or /apps/<p>/ when there is no key. *)
+function AppFrameURL(const Project: string): string;
+
+(* Is Seg a key segment by its shape: '~' and 32 hex digits? An /apps/ path
+   whose third segment has this shape is a keyed path, served only with
+   the right key; any other segment is an ordinary path inside the app. *)
+function IsAppFrameKeySegment(const Seg: string): Boolean;
+
+(* Is Seg ('~' + key) Project's frame key? Compared in constant time. *)
+function AppFrameKeyMatches(const Project, Seg: string): Boolean;
+
 { Content-Security-Policy for served app content. `page` kind gets a
   script-free policy; `html` may run its own inline scripts but may not
   reach any other origin. Neither may be framed by a foreign site.
@@ -185,8 +214,11 @@ function ImportBlueprint(const BlueprintJSON, PreferredName: string;
 implementation
 
 uses
+  SyncObjs,
   PasClaw.Utils,
   PasClaw.JSON,
+  PasClaw.Crypto.HMAC,      { HMAC-SHA256 + ConstantTimeEqual -- the frame key }
+  PasClaw.Crypto.Random,    { GetRandomBytes -- the frame key's secret }
   PasClaw.Projects.Store;
 
 const
@@ -637,7 +669,11 @@ begin
     'images, no fetch elsewhere), forms cannot post (handle submit in ' +
     'script) and there is no localStorage or cookies -- so write ' +
     'self-contained CSS and JS with system fonts and inline SVG, and vendor ' +
-    'a library into the app folder only when one is truly needed. To keep ' +
+    'a library into the app folder only when one is truly needed. Scripts ' +
+    'may be classic or ES modules (<script type="module">, import of the ' +
+    'app''s own files by relative path, e.g. import "./game.js"), and fetch() ' +
+    'of the app''s own files works; refer to them by relative URL, never ' +
+    '/apps/... . To keep ' +
     'data an html app includes <script src="pasclaw.js"></script> and calls ' +
     'await pasclaw.getJSON(key, fallback) / pasclaw.setJSON(key, value); it ' +
     'never calls the PasClaw API itself. A process app declares what it ' +
@@ -785,6 +821,81 @@ begin
     '    return _set(k, v).then(function (r) { dirty(false); return r; });' + #10 +
     '  };' + #10 +
     '})();' + #10;
+end;
+
+{ ------------------------------------------------------------- frame key -- }
+
+const
+  FrameKeyHexLen = 32;      { 16 bytes of HMAC-SHA256, as hex }
+  FrameSecretLen = 32;
+
+var
+  GFrameKeyLock: TCriticalSection;
+  GFrameSecret: TBytes;
+
+{ The process's secret, made on first use (Indy serves on worker threads,
+  hence the lock). False when there is no random source to make it from:
+  a key from a guessable secret would be no key at all. }
+function FrameSecret(out Secret: TBytes): Boolean;
+begin
+  GFrameKeyLock.Enter;
+  try
+    if Length(GFrameSecret) = 0 then
+    begin
+      try
+        GFrameSecret := GetRandomBytes(FrameSecretLen);
+      except
+        SetLength(GFrameSecret, 0);
+      end;
+    end;
+    Secret := GFrameSecret;
+    Result := Length(Secret) = FrameSecretLen;
+  finally
+    GFrameKeyLock.Leave;
+  end;
+end;
+
+function AppFrameKey(const Project: string): string;
+var
+  Secret: TBytes;
+begin
+  Result := '';
+  if (Project = '') or not FrameSecret(Secret) then Exit;
+  Result := Copy(HMACSHA256HexLower(Secret, StringToBytes(Project)), 1,
+                 FrameKeyHexLen);
+end;
+
+function AppFrameURL(const Project: string): string;
+var
+  Key: string;
+begin
+  Key := AppFrameKey(Project);
+  if Key = '' then
+    Result := '/apps/' + Project + '/'
+  else
+    Result := '/apps/' + Project + '/~' + Key + '/';
+end;
+
+function IsAppFrameKeySegment(const Seg: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (Length(Seg) <> FrameKeyHexLen + 1) or (Seg[1] <> '~') then Exit;
+  for I := 2 to Length(Seg) do
+    if not CharInSet(Seg[I], ['0'..'9', 'a'..'f', 'A'..'F']) then Exit;
+  Result := True;
+end;
+
+function AppFrameKeyMatches(const Project, Seg: string): Boolean;
+var
+  Key: string;
+begin
+  Result := False;
+  if not IsAppFrameKeySegment(Seg) then Exit;
+  Key := AppFrameKey(Project);
+  if Key = '' then Exit;
+  Result := ConstantTimeEqual(Copy(Seg, 2, MaxInt), Key);
 end;
 
 procedure SetFrameParentOrigin(const Origin: string);
@@ -1183,5 +1294,11 @@ begin
     Root.Free;
   end;
 end;
+
+initialization
+  GFrameKeyLock := TCriticalSection.Create;
+
+finalization
+  FreeAndNil(GFrameKeyLock);
 
 end.

@@ -313,14 +313,21 @@ itself (send the fields), `state.json` and `.env` (the user's), a kind that
 is not one of the five, a new app with no kind, an entry that is not in the
 folder after the write, a compiled app with no `run`, and a write the
 sandbox refuses. The answer is the app's state as `GET /v1/apps/<p>`
-reports it -- `servable`, `ready`, `url` (`/apps/<p>/`), `runnable`, the
-planned command -- plus the files written.
+reports it -- `servable`, `ready`, `url`, `runnable`, the planned command
+-- plus the files written. One field differs on purpose: the tool's `url`
+is the plain `/apps/<p>/`, where the route answers the
+[keyed URL](#the-frame-key) the operator's UI frames the app from. The
+model has no use for the key, a tool result goes to the model's provider
+and into the saved transcript, and the key dies with the gateway process,
+while `/apps/<p>/` stays a link the model can give the user.
 
 The rules an author needs ride in the tool's description, so every chat
 has them: the kinds, lightest first; that a served app runs in a sandboxed
 frame under a CSP that loads nothing from another origin (no CDN scripts,
 styles, fonts or images, no fetch elsewhere), lets no form post and leaves
-it no `localStorage`; that it keeps data through `pasclaw.js`
+it no `localStorage`; that its scripts may be classic or ES modules
+(`<script type="module">`, `import "./game.js"`), and `fetch()` of its own
+files works, all by relative URL; that it keeps data through `pasclaw.js`
 (`pasclaw.getJSON` / `pasclaw.setJSON`) and never calls the API itself; and
 that a process app declares its network and env and runs only when the
 user confirms. They are one text (`AppAuthoringRules` in `PasClaw.Apps`),
@@ -456,6 +463,10 @@ generates per project:
 </script>
 ```
 
+It works as an ES module too (`<script type="module" src="pasclaw.js">`), so
+an app written as modules -- a WebGPU game importing its own `./game.js` --
+needs nothing special; see [The frame key](#the-frame-key).
+
 The SDK also exposes a **narrow read window** onto the agent's own surfaces,
 which is what the Calendar, Library and Cookbook suite apps are built on:
 
@@ -516,6 +527,40 @@ makes the call **scoped to the project the frame actually belongs to** — an
 app cannot name another project's store. Opened standalone (a plain tab, the
 native client's browser window) the page is genuinely same-origin and the SDK
 falls back to `fetch`. Same two calls either way.
+
+#### The frame key
+
+That opaque origin has one more consequence. A classic `<script src>` is
+fetched without CORS and sends no `Origin`, but everything else an app loads
+as a CORS request -- an ES module (`<script type="module" src>`, `import
+"./x.js"`), a `<script crossorigin>`, a `fetch()` of its own `data.json` --
+goes out with `Origin: null`. A gateway with no token refuses that origin
+(any other site's sandboxed frame sends it too; see
+[Gateway § Authentication](./gateway.md#authentication)), and the browser
+would not hand such an answer to the frame without
+`Access-Control-Allow-Origin` anyway. A model-written game built on modules
+showed a black canvas: `pasclaw is not defined`.
+
+So the operator's UI frames an app from a **keyed URL**,
+`/apps/<project>/~<key>/`, where `<key>` is the hex of the first 16 bytes of
+HMAC-SHA256(secret, project), the secret 32 random bytes made once per
+gateway process. The route serves it exactly as `/apps/<project>/`, so the
+app's relative URLs resolve under the key; a key that is not the project's
+is a 404. A `GET` under a valid keyed path that comes with `Origin: null`
+is the one request a token-less gateway does not refuse for its origin, and its answer carries `Access-Control-Allow-Origin: null` and
+`Vary: Origin`. Nothing else is waived: the `Host` check still applies, and
+with a token the main port still wants it (the `--apps-port` listener serves
+keyed paths like any other `/apps/*`).
+
+The key is handed out only where the operator's UI reads it:
+`GET /v1/apps/<project>` answers `"url": "/apps/<project>/~<key>/"` (and
+`POST /v1/pages/<id>/promote` the same, plus `index.html`), a route behind
+the token, or without one behind the refusal of other sites -- so another
+site cannot build the URL. The web UI's App pane, its probe and **Open in a
+new tab**, and the desktop's app windows all use that `url`. The plain
+`/apps/<project>/` keeps working as before -- classic scripts, a link the
+model wrote, the native client's browser window -- and a restart retires
+every key, which the UIs read afresh when they load or reload an app.
 
 ### Containment
 
@@ -1046,6 +1091,7 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | GET/PUT | `/v1/desktop/state` | the workspace's window layout |
 | POST | `/v1/pages/<id>/promote` | page -> app |
 | GET | `/apps/<project>/…` | app assets (+ virtual `pasclaw.js`) |
+| GET | `/apps/<project>/~<key>/…` | the same, under the [frame key](#the-frame-key) (CORS for the app's own frame) |
 | GET/POST | `/v1/pages` | history / generate |
 | GET/DELETE | `/v1/pages/<id>` | inspect / remove |
 | GET | `/pages/<id>/` | rendered document |

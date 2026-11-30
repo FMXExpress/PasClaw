@@ -122,6 +122,25 @@ function IsDesktopPath(const Doc: string): Boolean;
    project board, or the desktop's stored token. *)
 function IsAppScopedPath(const Doc: string): Boolean;
 
+(* A keyed app path: /apps/<project>/~<key>[/...] carrying that project's
+   frame key (PasClaw.Apps.AppFrameKey, compared in constant time). The
+   route serves it exactly as /apps/<project>/[...]; a wrong key is a 404.
+   A third segment that is not '~' and 32 hex digits is no key at all, just
+   a path inside the app. *)
+function IsKeyedAppPath(const Doc: string): Boolean;
+
+(* The one exception the gateway makes for an app frame's own requests:
+   a GET or HEAD of a keyed app path sent with `Origin: null`. That is what
+   the app's sandboxed, opaque-origin frame sends for an ES module, an
+   import, a <script crossorigin> or a fetch() of its own files -- and what
+   any other site's sandboxed frame sends too, which the key tells apart.
+   For such a request a gateway with no token does not refuse the opaque
+   origin, and the answer carries Access-Control-Allow-Origin: null, which
+   the browser needs before it hands a CORS answer to the frame. Nothing
+   else is waived: the Host is still checked (DNS rebinding), and with a
+   token the bearer still is. *)
+function IsAppFrameRequest(const Method, Doc, Origin: string): Boolean;
+
 { Handle a request. Returns False when the path isn't ours. Method is
   'GET'/'POST'/'PATCH'/'DELETE'; Doc is the path with no query string;
   Query is the raw query string; Body is the request body; Host is the
@@ -634,6 +653,28 @@ begin
   finally
     Segs.Free;
   end;
+end;
+
+function IsKeyedAppPath(const Doc: string): Boolean;
+var
+  Segs: TStringList;
+begin
+  Result := False;
+  if not HasPrefix(Doc, '/apps/') then Exit;
+  Segs := PathSegments(Doc);
+  try
+    { apps / <project> / ~<key> [/ ...] }
+    Result := (Segs.Count >= 3) and IsSafeName(Segs[1]) and
+              AppFrameKeyMatches(Segs[1], Segs[2]);
+  finally
+    Segs.Free;
+  end;
+end;
+
+function IsAppFrameRequest(const Method, Doc, Origin: string): Boolean;
+begin
+  Result := ((Method = 'GET') or (Method = 'HEAD')) and
+            (Trim(Origin) = 'null') and IsKeyedAppPath(Doc);
 end;
 
 function IsDesktopPath(const Doc: string): Boolean;
@@ -3546,8 +3587,12 @@ begin
         Exit;
       end;
       { One builder for this answer and the `project` tool's (AppStatusJSON,
-        PasClaw.Apps.Runner), so the two cannot drift apart. }
-      Val := AppStatusJSON(Project);
+        PasClaw.Apps.Runner), so the two cannot drift apart -- but here
+        `url` is the keyed one the operator's UI frames the app from
+        (AppFrameURL). This route is behind the gateway's own checks (the
+        token, or with none the refusal of other sites), so no other page
+        can read the key from it. }
+      Val := AppStatusJSON(Project, True);
       if Val = '' then
       begin
         ReplyErr(Resp, 404, 'no such project');
@@ -3933,13 +3978,23 @@ begin
             [Project, Hosts]);
 end;
 
-{ GET /apps/<project>/<path...> -- serve the app's own files. }
+(* GET /apps/<project>/<path...> -- serve the app's own files.
+
+   Also under /apps/<project>/~<key>/<path...>, the URL the operator's UI
+   frames an app from (AppFrameURL): the same files, so the app's relative
+   URLs resolve under the key and its own module scripts, imports and
+   fetches can be told apart from another site's (IsAppFrameRequest, which
+   the gateway checks before it gets here). A key that is not the
+   project's is a 404, as an unknown file is. Keyed answers say they vary
+   by Origin: the gateway adds Access-Control-Allow-Origin only for the
+   frame's opaque one, and a cache must not hand that answer to anyone
+   else, or the other answer to the frame. *)
 function RouteAppAsset(const Method, Doc, Host: string;
   out Resp: TDesktopResponse): Boolean;
 var
   Segs: TStringList;
-  Project, Rel, Full: string;
-  I: Integer;
+  Project, Rel, Full, Vary: string;
+  I, First: Integer;
   Info: TAppInfo;
 begin
   Result := True;
@@ -3961,8 +4016,20 @@ begin
       ReplyErr(Resp, 404, 'not found');
       Exit;
     end;
+    First := 2;
+    Vary := '';
+    if (Segs.Count > 2) and IsAppFrameKeySegment(Segs[2]) then
+    begin
+      if not AppFrameKeyMatches(Project, Segs[2]) then
+      begin
+        ReplyErr(Resp, 404, 'not found');
+        Exit;
+      end;
+      First := 3;
+      Vary := #13#10'Vary: Origin';
+    end;
     Rel := '';
-    for I := 2 to Segs.Count - 1 do
+    for I := First to Segs.Count - 1 do
     begin
       if Rel <> '' then Rel := Rel + '/';
       Rel := Rel + Segs[I];
@@ -3991,7 +4058,7 @@ begin
       Resp.ContentType := 'application/javascript; charset=utf-8';
       Resp.Body        := AppSDK(Project);
       Resp.FilePath    := '';
-      Resp.Headers     := 'X-Content-Type-Options: nosniff';
+      Resp.Headers     := 'X-Content-Type-Options: nosniff' + Vary;
       Exit;
     end;
     if Full = '' then
@@ -4009,7 +4076,7 @@ begin
     Resp.Headers     := 'Content-Security-Policy: ' +
                         AppContentSecurityPolicy(Info.Kind, Host) + #13#10 +
                         'X-Content-Type-Options: nosniff' + #13#10 +
-                        'Referrer-Policy: no-referrer';
+                        'Referrer-Policy: no-referrer' + Vary;
 
     { The CSP above makes an off-origin reference FAIL SILENTLY: an app
       styled from a CDN just renders bare, in every PasClaw viewer, while
@@ -4172,7 +4239,7 @@ begin
       Root := TJsonObject.Create;
       try
         Root.PutStr('project', Slug);
-        Root.PutStr('url', '/apps/' + Slug + '/index.html');
+        Root.PutStr('url', AppFrameURL(Slug) + 'index.html');
         ReplyJSON(Resp, 200, Root.ToJSON);
       finally
         Root.Free;

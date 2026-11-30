@@ -1365,10 +1365,18 @@ const S = {
   host: "",
 };
 
+/* The path an app is served from for this page: the url its manifest
+   (GET /v1/apps/<p>) carries, /apps/<p>/~<key>/. An app frame's origin is
+   opaque, so the app's ES modules, imports and fetches of its own files go
+   out with Origin: null; the gateway lets those through only under the
+   project's key, which only the operator's pages are handed. */
+function appPath(project, app) {
+  return app && /^\/apps\/[^/?#~]+\/(~[0-9a-f]{32}\/)?$/.test(app.url || "")
+    ? app.url : "/apps/" + encodeURIComponent(project) + "/";
+}
 /* Absolute URL for an app's content, honouring the apps origin. */
-function appURL(project, suffix) {
-  return (S.appsOrigin || "") + "/apps/" + encodeURIComponent(project) +
-         "/" + (suffix || "");
+function appURL(project, app) {
+  return (S.appsOrigin || "") + appPath(project, app);
 }
 
 const $  = (s, r = document) => r.querySelector(s);
@@ -5289,7 +5297,7 @@ function buildChatUI(project) {
            it still runs the live app, it just cannot show history. */
         let body = "";
         try {
-          const r = await fetch(`/apps/${project}/${app.entry}`);
+          const r = await fetch(appPath(project, app) + app.entry);
           if (r.ok) body = await r.text();
         } catch {}
         addArtifact(app.kind, app.name || project, () => openApp(project), body);
@@ -5497,6 +5505,9 @@ function builderPrompt(project) {
     `served and the sandbox allows them. Prefer inline over vendored,`,
     `vendored over nothing at all -- and keep vendored files small and`,
     `few; never hot-link.`,
+    `Scripts may be classic or ES modules (<script type="module">, import`,
+    `"./game.js"), and fetch() of the app's own files works: refer to them`,
+    `by relative URL, never /apps/... .`,
     ``,
     `Keep the board current with the project and task tools as you work:`,
     `create tasks for the steps, and report each job when it finishes.`,
@@ -5858,7 +5869,7 @@ async function openApp(project, opts) {
   frame.addEventListener("load", () => {
     if (frame.contentWindow) FRAME_PROJECT.set(frame.contentWindow, project);
   });
-  frame.src = appURL(project) + "?t=" + Date.now();
+  frame.src = appURL(project, app) + "?t=" + Date.now();
 
   /* [chat][grip][app]: the editing conversation lives INSIDE the app
      window, on the left, hidden until asked for. The app is the thing
@@ -5900,8 +5911,11 @@ async function openApp(project, opts) {
   const doReload = () => {
     APP_DIRTY.delete(project);
     setUpdated(false);
-    frame.src = appURL(project) + "?t=" + Date.now();
-    if (frame.contentWindow) FRAME_PROJECT.set(frame.contentWindow, project);
+    /* The manifest afresh: its keyed url is new after a gateway restart. */
+    api("/v1/apps/" + project).then(a => { if (a && a.url) app = a; }, () => {}).then(() => {
+      frame.src = appURL(project, app) + "?t=" + Date.now();
+      if (frame.contentWindow) FRAME_PROJECT.set(frame.contentWindow, project);
+    });
   };
   /* Clicking Reload is a decision, so it just reloads -- but it says what
      it costs when there is something to lose. */

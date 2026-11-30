@@ -28,6 +28,12 @@
        and the permissions in an in-pane confirmation, Cancel runs nothing,
        Run it runs it, the run log fills, and the page it serves opens in
        the pane's frame; Stop stops it;
+     - an app written as ES modules -- pasclaw.js as a module, an inline
+       module importing its own ./main.js, a fetch() of its own data.json,
+       then pasclaw.getJSON -- runs in the App pane and in a PasClaw
+       Desktop window: the frame's origin is opaque, so all of those are
+       CORS requests with Origin: null, which this token-less gateway lets
+       through only under the keyed url GET /v1/apps hands the page;
      - phone width: the form and the pane fit, no sideways scroll.
 
    Needs node with Playwright and a Chromium; skips without them.
@@ -123,6 +129,20 @@ const provider = http.createServer((req, res) => {
 function freePort() {
   return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 }
+
+/* An app as a WebGPU game would be written: modules all the way down. */
+const MODULE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Module App</title></head>
+<body style="font:15px system-ui,sans-serif;padding:14px"><h1 id="t">Module App</h1><p id="msg">loading</p>
+<script type="module" src="pasclaw.js"></script>
+<script type="module">
+import { start } from "./main.js";
+const msg = document.getElementById("msg");
+try {
+  const data = await (await fetch("data.json")).json();
+  const best = await pasclaw.getJSON("best", 0);
+  msg.textContent = start() + " · level " + data.level + " · best " + best;
+} catch (e) { msg.textContent = "failed: " + e; }
+</script></body></html>`;
 
 /* The process app: a tiny HTTP server on the port the runner assigns. */
 const SERVE_PY = `import http.server, sys
@@ -379,6 +399,42 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     await page.click("#rc-close");
     const polls = await page.evaluate(() => !!rc.procTimer);
     check(!polls, "the run panel stops polling when the column closes", "the run panel still polls with the column closed");
+
+    /* ---- an app written as ES modules ---- */
+    await post("/v1/projects", { title: "Module App", name: "module-app" });
+    const modDir = path.join(home, "workspace", "projects", "module-app", "app");
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(path.join(modDir, "index.html"), MODULE_HTML);
+    fs.writeFileSync(path.join(modDir, "main.js"), 'export function start() { return "module ran"; }\n');
+    fs.writeFileSync(path.join(modDir, "data.json"), JSON.stringify({ level: 3 }));
+    fs.writeFileSync(path.join(modDir, "app.json"), JSON.stringify({ name: "Module App", kind: "html", entry: "index.html" }));
+    await api("/v1/apps/module-app/state/best", { method: "PUT", body: "42" });
+    const modInfo = await api("/v1/apps/module-app");
+    check(/^\/apps\/module-app\/~[0-9a-f]{32}\/$/.test(modInfo.url || ""),
+      "GET /v1/apps hands the page the app's keyed url (" + modInfo.url + ")", "the module app's url: " + JSON.stringify(modInfo));
+    const modText = async pg => {
+      const f = pg.frames().find(x => x.url().includes("/apps/module-app/"));
+      return f ? await f.textContent("#msg") : "(no frame)";
+    };
+    const modWant = "module ran · level 3 · best 42";
+    await page.evaluate(() => rcOpenProject("module-app"));
+    await until(async () => (await modText(page)) === modWant, "the module app in the App pane", 10000)
+      .then(() => ok("a module app runs in the App pane: its module SDK, an import of ./main.js and a fetch of " +
+                     "its own data.json load, and the SDK answers"),
+            async e => fail(e.message + " -- #msg: " + await modText(page).catch(() => "?")));
+    const modSrc = await page.getAttribute("#rc-app-wrap iframe", "src");
+    check(modSrc.startsWith(modInfo.url + "?"), "the pane frames it from that keyed url", "the frame's src: " + modSrc);
+    if (shots) await shot("app-module-dark");
+    const desk = await ctx.newPage();
+    desk.on("pageerror", e => fail("desktop page error: " + e.message));
+    desk.on("dialog", d => d.dismiss());
+    await desk.goto(base + "/desktop");
+    await until(() => desk.evaluate(() => typeof openApp === "function"), "the desktop");
+    await desk.evaluate(() => openApp("module-app"));
+    await until(async () => (await modText(desk)) === modWant, "the module app in a desktop window", 10000)
+      .then(() => ok("and in a PasClaw Desktop window"),
+            async e => fail(e.message + " -- #msg: " + await modText(desk).catch(() => "?")));
+    await desk.close();
 
     /* ---- phone ---- */
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", isMobile: true, hasTouch: true });

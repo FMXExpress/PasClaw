@@ -2028,7 +2028,8 @@ var
   IsChatCompletionsStream: Boolean;
   ResponseStarted: Boolean;
   HttpSpan: TOtelSpan;
-  ParentTP, LocalRefusal, FetchSite: string;
+  ParentTP, LocalRefusal, FetchSite, RefusalOrigin: string;
+  AppFrame: Boolean;
 begin
   Doc := ARequest.Document;
   IsChatCompletionsStream := False;
@@ -2090,15 +2091,28 @@ begin
      credential, which the sandboxed in-tab worker sends from an opaque
      origin. (That surface's CORS preflights never get here:
      OnCommandOther answers them first.) PUT and DELETE do:
-     OnCommandOther hands them to this method. *)
+     OnCommandOther hands them to this method.
+
+     And one for app frames (IsAppFrameRequest): a GET of an app's own file
+     under its keyed URL, /apps/<p>/~<key>/..., with `Origin: null` -- an ES
+     module, an import or a fetch() from the app's sandboxed frame, whose
+     origin is opaque. The key, which only the operator's UI is handed, is
+     what tells that frame from another site's; for it the Origin is not
+     held against the request. The Host still is. *)
+  AppFrame := IsAppFrameRequest(ARequest.Command, Doc,
+                                ARequest.RawHeaders.Values['Origin']);
   if (GetEffectiveGatewayToken(FCfg) = '') and
      not IsExemptRoute(ARequest.Command, Doc) and
      not RelayTokenAuthorises(Doc,
                               ARequest.RawHeaders.Values['Authorization'],
                               ARequest.Params.Values['token']) then
   begin
+    if AppFrame then
+      RefusalOrigin := ''
+    else
+      RefusalOrigin := ARequest.RawHeaders.Values['Origin'];
     LocalRefusal := LocalRequestRefusal(ARequest.RawHeaders.Values['Host'],
-                                        ARequest.RawHeaders.Values['Origin'],
+                                        RefusalOrigin,
                                         FCfg.Gateway.AllowedHosts);
     FetchSite := LowerCase(Trim(ARequest.RawHeaders.Values['Sec-Fetch-Site']));
     if (LocalRefusal = '') and HasPrefix(Doc, '/v1/relay/') and
@@ -2150,6 +2164,13 @@ begin
               '{"error":"unauthorized","message":"missing or invalid bearer token"}');
     Exit;
   end;
+
+  { An app frame's own module, import or fetch (IsAppFrameRequest, above):
+    a CORS request from an opaque origin, which the browser hands to the
+    frame only when the answer names that origin. The route says the
+    answer varies by Origin. }
+  if AppFrame then
+    AResponse.CustomHeaders.AddValue('Access-Control-Allow-Origin', 'null');
 
   { MCP-only listener: when this gateway was spun up as the
     --mcp-port companion, the only routes it honours are the

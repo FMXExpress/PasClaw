@@ -22,8 +22,9 @@
        pane, runs, and finishes there; a job of another chat does not;
        a job opens on the Background tab; a new chat says "No background
        work in this chat";
-     - the Desktop project chat shows its app, framed from /apps/demo-app/
-       with the desktop's sandbox (no allow-same-origin), and the app's
+     - the Desktop project chat shows its app, framed from the keyed url
+       GET /v1/apps answers, /apps/demo-app/~<key>/, with the desktop's
+       sandbox (no allow-same-origin), and the app's
        state store answers through the column; a plain chat has no App
        pane;
      - at 1280 px both columns fit beside the transcript; at 1024 px
@@ -329,7 +330,8 @@ pasclaw.set("greeting", "hello from the state store")
                pane: !document.querySelector("#rc-pane-app").hidden,
                order: [...document.querySelectorAll("#rc-panes .rc-pane")].filter(s => !s.hidden).map(s => s.dataset.pane).join(",") };
     });
-    check(fr.pane && /^\/apps\/demo-app\/(\?|$)/.test(fr.src), "the project chat shows its app, framed from /apps/demo-app/",
+    check(fr.pane && fr.src.startsWith(appInfo.url + "?") && /^\/apps\/demo-app\/~[0-9a-f]{32}\/$/.test(appInfo.url),
+      "the project chat shows its app, framed from its keyed url " + appInfo.url,
       "the app frame: " + JSON.stringify(fr));
     check(fr.sandbox === "allow-scripts allow-forms" && !/same-origin/.test(fr.sandbox),
       "the frame is sandboxed like the desktop's, never same-origin", "the frame's sandbox is " + JSON.stringify(fr.sandbox));

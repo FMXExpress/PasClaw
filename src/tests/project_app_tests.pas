@@ -148,6 +148,10 @@ begin
   Ok((AppField(Out_, 'servable') = 'true') and (AppField(Out_, 'ready') = 'true') and
      (AppField(Out_, 'url') = '/apps/notes-app/') and (AppField(Out_, 'kind') = 'html'),
      'the answer is the app''s state: servable, ready, its url');
+  { The keyed URL the operator's UI frames an app from is not the model's
+    business, and would not outlive the gateway process anyway. }
+  Ok(not Has(Out_, AppFrameKey('notes-app')),
+     'the url is the plain one -- the frame key stays out of the tool answer');
   Ok((AppField(Out_, 'runnable') = 'false') and Has(Out_, '"written"') and Has(Out_, 'app.css'),
      'and says what was written, and that a page app is not run: ' + Copy(Out_, 1, 300));
 end;
@@ -400,6 +404,9 @@ begin
   Ok(Has(AppAuthoringRules, 'pasclaw.js') and Has(AppAuthoringRules, 'pasclaw.getJSON') and
      Has(AppAuthoringRules, 'another origin') and Has(AppAuthoringRules, 'projects/<name>/app/'),
      'the rules name the SDK, the CSP''s one-origin rule and where an app lives');
+  Ok(Has(AppAuthoringRules, 'type="module"') and Has(AppAuthoringRules, 'import "./') and
+     Has(AppAuthoringRules, 'fetch()'),
+     'and say ES modules, imports and fetches of the app''s own files work');
 end;
 
 begin

@@ -10,7 +10,9 @@ projects/<project>/app/. A passive reader is subscribed to
   - every chat's tool list carries `project`, and its description carries
     the app rules (pasclaw.js, the one-origin rule);
   - a turn in session S whose model calls `project app` writes the app
-    (GET /v1/apps/<p> servable and ready, /apps/<p>/ serves the page),
+    (GET /v1/apps/<p> servable and ready, with the keyed url the UI frames
+    it from, /apps/<p>/~<key>/, which serves the page as /apps/<p>/ does;
+    the tool result the model sees says /apps/<p>/, without the key),
     and links S to the project: GET /v1/sessions/S and the session list
     report "project", and the feed carries session-project and app-updated
     for S;
@@ -26,6 +28,7 @@ usage: app_link_e2e.py <pasclaw-binary>
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -216,12 +219,21 @@ def main():
         # ---- project app links the session ----
         turn("chat-s1", "BUILD link-demo")
         st, app = call("GET", "/v1/apps/link-demo")
-        if st != 200 or not (app.get("servable") and app.get("ready") and app.get("url") == "/apps/link-demo/"):
+        url = app.get("url", "") if isinstance(app, dict) else ""
+        if st != 200 or not (app.get("servable") and app.get("ready") and
+                             re.match(r"^/apps/link-demo/~[0-9a-f]{32}/$", url)):
             fail("the app after the turn: %s %r" % (st, app))
-        st, page = call("GET", "/apps/link-demo/")
-        if st != 200 or "linked app v1" not in str(page):
-            fail("/apps/link-demo/ serves: %s %r" % (st, str(page)[:200]))
-        ok("the model's `project app` wrote a servable app, served at /apps/link-demo/")
+        for path in ("/apps/link-demo/", url):
+            st, page = call("GET", path)
+            if st != 200 or "linked app v1" not in str(page):
+                fail("%s serves: %s %r" % (path, st, str(page)[:200]))
+        ok("the model's `project app` wrote a servable app, served at /apps/link-demo/ and at the "
+           "keyed url GET /v1/apps answers (%s)" % url)
+        seen = [m.get("content") or "" for b in REQUESTS for m in (b.get("messages") or [])
+                if m.get("role") == "tool" and "link-demo" in str(m.get("content"))]
+        if not seen or '"/apps/link-demo/"' not in str(seen[-1]) or url.split("/")[3] in str(seen[-1]):
+            fail("the tool result the model saw: %r" % (seen[-1:] or "none"))
+        ok("the tool result the model sees has the plain /apps/link-demo/, not the frame key")
         st, s1 = call("GET", "/v1/sessions/chat-s1")
         if st != 200 or s1.get("project") != "link-demo":
             fail("GET /v1/sessions/chat-s1 project: %s %r" % (st, {k: s1.get(k) for k in ("id", "project", "error")}))

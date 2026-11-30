@@ -1234,7 +1234,9 @@ test-webui-chat-column-e2e: $(BIN)
 # app-updated; an ordinary chat that builds an app gets the pane; Projects
 # opens a project's conversation; a process app's Run shows the exact
 # command from the 409 and its permissions in the pane, runs, and frames
-# the page it serves. Needs node with Playwright; skips without them.
+# the page it serves; an app written as ES modules (a module pasclaw.js, an
+# import of its own file, a fetch of its own data) runs in the pane and in a
+# PasClaw Desktop window. Needs node with Playwright; skips without them.
 test-webui-app-builder-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_app_builder_e2e.js $(BIN); \
 	else echo "  skip: test-webui-app-builder-e2e needs node"; fi
@@ -2028,8 +2030,10 @@ test-gateway-token: | $(BUILDDIR)
 # The token-less gateway's browser guard, through live HTTP: a page from
 # another site (Origin) and a DNS-rebound name (Host) are refused; local
 # clients, IP addresses, iframes and proxies are not; an unset
-# ${PASCLAW_GATEWAY_TOKEN} marker is no token. Starts two gateways on spare
-# ports and stops them.
+# ${PASCLAW_GATEWAY_TOKEN} marker is no token; an app frame's own module or
+# fetch (Origin null) is let through, with Access-Control-Allow-Origin, under
+# the keyed URL GET /v1/apps hands the UI -- on the apps port too -- and
+# nowhere else. Starts two gateways on spare ports and stops them.
 test-gateway-local-only: $(BIN) | $(BUILDDIR)
 	@sh src/tests/gateway_local_only_test.sh $(BIN) $(BUILDDIR)/gateway-local-only
 

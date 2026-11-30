@@ -13791,10 +13791,11 @@ function initContext() {
    files a project's conversation as `desktop-<project slug>` (desktop.html,
    docs/desktop.md "Conversations live on the server"); `desktop-shell` is
    the desktop's shell, not a project. The app comes from GET
-   /v1/apps/<slug> and is framed from the gateway's own app route,
-   /apps/<slug>/ (on the apps origin when the gateway has one), with the
-   desktop's sandbox: scripts and forms, never same-origin, so the app's
-   code cannot reach this page or its token. The frame's pasclaw.js asks
+   /v1/apps/<slug> and is framed from the gateway's own app route, at the
+   url that answer carries, /apps/<slug>/~<key>/ (on the apps origin when
+   the gateway has one; rcAppURL), with the desktop's sandbox: scripts and
+   forms, never same-origin, so the app's code cannot reach this page or
+   its token. The frame's pasclaw.js asks
    its parent for its state store; that broker is here too, scoped to this
    frame's project exactly as the desktop's is. */
 const RC_OPEN_KEY = "pasclaw.rc.open", RC_WIDTH_KEY = "pasclaw.rc.width", RC_PANES_KEY = "pasclaw.rc.panes";
@@ -13980,7 +13981,16 @@ function rcDesktopProject(id) {
   return m && m[1] !== "shell" && m[1].length <= 64 ? m[1] : "";
 }
 function rcActiveId() { try { return activeSessionId || ""; } catch { return ""; } }
-function rcAppURL(p) { return (rc.appsOrigin || "") + "/apps/" + encodeURIComponent(p) + "/"; }
+/* Where an app is framed from: the url its manifest (GET /v1/apps/<p>)
+   carries, /apps/<p>/~<key>/, on the apps origin when there is one. The
+   frame's origin is opaque, so its ES modules, imports and fetches of its
+   own files go out with Origin: null, and the gateway lets those through
+   only under the project's key, which only this page is handed. */
+function rcAppURL(p, app) {
+  const u = app && /^\/apps\/[^/?#~]+\/(~[0-9a-f]{32}\/)?$/.test(app.url || "")
+    ? app.url : "/apps/" + encodeURIComponent(p) + "/";
+  return (rc.appsOrigin || "") + u;
+}
 function rcDropApp() {
   rc.project = ""; rc.frame = null; rc.dirty = false; rc.view = ""; rc.app = null; rc.proc = null;
   rcProcStop();
@@ -14056,14 +14066,14 @@ async function rcLoadApp(force) {
   open.hidden = false;
   /* Opened as a top-level page an app is same-origin with this gateway --
      it could read the token -- unless apps have an origin of their own. */
-  if (rc.appsOrigin) { open.href = rcAppURL(p); open.title = "Open the app in its own tab"; }
+  if (rc.appsOrigin) { open.href = rcAppURL(p, app); open.title = "Open the app in its own tab"; }
   else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
   reload.disabled = false;
   /* A frame cannot send the bearer token: on a token-gated gateway the app
      route answers 401 unless apps are served from their own origin. */
   if (gwToken() && !rc.appsOrigin) {
     let st = 0;
-    try { st = (await fetch(rcAppURL(p), { cache: "no-store", credentials: "omit" })).status; } catch {}
+    try { st = (await fetch(rcAppURL(p, app), { cache: "no-store", credentials: "omit" })).status; } catch {}
     if (seq !== rc.appSeq) return;
     if (st === 401) {
       $("#rc-app-wrap").replaceChildren(); rc.frame = null; rc.view = "note";
@@ -14079,7 +14089,7 @@ async function rcLoadApp(force) {
   /* Model-authored code: the desktop's sandbox, never allow-same-origin. */
   f.setAttribute("sandbox", "allow-scripts allow-forms");
   f.setAttribute("referrerpolicy", "no-referrer");
-  f.src = rcAppURL(p) + "?t=" + Date.now();
+  f.src = rcAppURL(p, app) + "?t=" + Date.now();
   rc.frame = f; rc.dirty = false;
   $("#rc-app-wrap").replaceChildren(f);
 }
