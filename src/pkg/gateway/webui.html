@@ -14825,6 +14825,10 @@ rcInit();
 if (location.hash.slice(1)) showTab(location.hash.slice(1));
 (async () => {
   await refreshSessions();
+  /* The newest chat is only the default: a chat opened while the list was
+     loading (a click, a project's conversation) stays open, and so does a
+     message already typed and sent into the new one. */
+  if (activeSessionId !== null || activeTurns.length) return;
   if (sessions.length > 0) activateSession(sessions[0].id);
   else newSession();
 })();

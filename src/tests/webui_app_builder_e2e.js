@@ -339,6 +339,10 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     await until(async () => (await button()) === "Send", "the turn to end");
     const plainId = await page.evaluate(() => activeSessionId);
     check(/^\d{8}T/.test(plainId || ""), "it is an ordinary chat id (" + plainId + "), not desktop-<slug>", "the chat id: " + plainId);
+    /* The chat list held back on this reload, so the project chat below is
+       opened before it arrives: the page's default (the newest chat, the one
+       just used) must not take over when it does. */
+    await page.route("**/v1/sessions", async r => { await sleep(800); r.continue().catch(() => {}); });
     await reloadLater(page);
 
     /* ---- tool cards after a reload ----
@@ -351,6 +355,11 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     const projectCard = (c, slug) => c.call === "project(app " + slug + ")" && /^args/.test(c.body) &&
       /"action": "app"/.test(c.body) && c.body.includes('"name": "' + slug + '"') && /result\S/.test(c.body);
     await page.evaluate(id => activateSession(id), "desktop-packing-list");
+    await sleep(1200);
+    await page.unroute("**/v1/sessions");
+    check(await page.evaluate(() => activeSessionId) === "desktop-packing-list",
+      "a chat opened while the chat list is still loading stays open when the list arrives",
+      "the newest chat took over: " + await page.evaluate(() => activeSessionId));
     await until(async () => (await cardsNow()).length >= 2, "the project chat's tool cards after a reload", 6000).catch(() => {});
     const pcards = await cardsNow();
     const pturns = await page.evaluate(() => activeTurns.map(t => t.role).join(""));
