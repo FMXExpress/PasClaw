@@ -188,6 +188,10 @@ if (require.main !== module) return;
       await shot("checkpoints-after-undo-dark.png");
       await page.click("#cp-redo");
       await until(async () => read() === "version two", "Redo to put notes.txt back");
+      /* The file is back as soon as the gateway has done it; the page's
+         note follows when the answer reaches it -- wait for that, or the
+         dismissal below can come first and the note reappear after it. */
+      await until(async () => /Redid/.test(await page.textContent("#ckp-note")), "the Redo note");
       ok("Undo rewinds the file on disk and names it; Redo puts it back");
     } else ok("Undo rewinds the file on disk and names it (redo needs the zpaq backend)");
 
