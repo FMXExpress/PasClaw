@@ -393,6 +393,7 @@
         <DCCReference Include="..\pkg\projects\PasClaw.Workspaces.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Projects.Store.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Projects.Tools.pas"/>
+        <DCCReference Include="..\pkg\projects\PasClaw.Projects.Links.pas"/>
         <DCCReference Include="..\pkg\acp\PasClaw.ACP.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Apps.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Apps.Runner.pas"/>

@@ -97,6 +97,26 @@ function AppIsRunnable(const Info: TAppInfo): Boolean;
   files, the path escapes the app dir, or the extension isn't servable. }
 function ResolveAssetPath(const Project, RelPath: string): string;
 
+(* Is P a path that stays inside an app directory, judged on its text
+   alone: relative, '/'-separated, no '.', '..' or empty segments, no
+   backslash, drive letter or NUL. The rule the /apps/ route serves by,
+   exposed for the `project` tool's writes. *)
+function IsSafeAppRelPath(const P: string): Boolean;
+
+(* Would writing RelPath in Project's app directory go through a link?
+   True when the app directory itself, or any part of RelPath that already
+   exists, is a symbolic link (a junction on Windows): text that passes
+   IsSafeAppRelPath can still land outside the folder through one, and the
+   text check cannot see it. *)
+function AppPathCrossesLink(const Project, RelPath: string): Boolean;
+
+(* What an app author has to know, in one place: where an app lives, the
+   kinds, and what the gateway enforces on what it serves -- the CSP of
+   AppContentSecurityPolicy, the sandboxed frame, and the pasclaw.js state
+   store of AppSDK. The `project` tool's description carries it, so every
+   chat knows it, and the desktop's task runs put it in their prompt. *)
+function AppAuthoringRules: string;
+
 { MIME type for a served asset. }
 function AssetContentType(const Path: string): string;
 
@@ -545,6 +565,85 @@ begin
   if not HasPrefix(NormalizePathSep(Full), DirNorm) then Exit;
   if not FileExists(Full) then Exit;
   Result := Full;
+end;
+
+function IsSafeAppRelPath(const P: string): Boolean;
+begin
+  Result := IsSafeRelPath(P);
+end;
+
+{ A symbolic link (or, on Windows, any reparse point -- a junction) at
+  exactly Path. FindFirst on the bare name rather than a stat call, so it
+  reads the same on every target this unit is compiled for; faSymLink in
+  the mask is what makes the Unix RTL lstat the entry instead of
+  following it. }
+function IsLinkEntry(const Path: string): Boolean;
+var
+  SR: TSearchRec;
+begin
+  Result := False;
+  if FindFirst(Path, faAnyFile or faSymLink, SR) = 0 then
+    try
+      Result := (SR.Attr and faSymLink) <> 0;
+    finally
+      FindClose(SR);
+    end;
+end;
+
+function AppPathCrossesLink(const Project, RelPath: string): Boolean;
+var
+  Dir, Cur: string;
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := True;
+  Dir := ProjectAppDir(Project);
+  if Dir = '' then Exit;
+  { The folders above app/ are the store's own (projects/<name>); the app
+    directory is where a model could have planted one. }
+  if IsLinkEntry(ExcludeTrailingPathDelimiter(Dir)) then Exit;
+  Parts := SplitToList(RelPath, '/');
+  try
+    Cur := Dir;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      Cur := JoinPath(Cur, Parts[I]);
+      if not FileExists(Cur) and not DirectoryExists(Cur) and
+         not IsLinkEntry(Cur) then
+        Break;                      { nothing there yet: nothing further can be a link }
+      if IsLinkEntry(Cur) then Exit;
+    end;
+  finally
+    Parts.Free;
+  end;
+  Result := False;
+end;
+
+function AppAuthoringRules: string;
+begin
+  { Compact on purpose: this rides in the tool list of every turn. Each
+    clause is something the gateway enforces or the SDK provides, so a
+    change to AppContentSecurityPolicy or AppSDK belongs here too. }
+  Result :=
+    'App rules: an app lives in projects/<name>/app/, described by app.json; ' +
+    'write it with project action="app" (files plus manifest fields in one ' +
+    'call; later calls merge, so send only what changed). Kinds, lightest that ' +
+    'works first: "page" (one static HTML document, no script at all -- an ' +
+    'onclick= attribute counts), "html" (a page with its own scripts), ' +
+    '"python" (a program; run defaults to python3 <entry>, put {port} in run ' +
+    'to serve HTTP), "fpc" or "delphi" (compiled: give build and run). page ' +
+    'and html apps are served in a sandboxed frame under a strict CSP: ' +
+    'nothing loads from another origin (no CDN scripts, styles, fonts or ' +
+    'images, no fetch elsewhere), forms cannot post (handle submit in ' +
+    'script) and there is no localStorage or cookies -- so write ' +
+    'self-contained CSS and JS with system fonts and inline SVG, and vendor ' +
+    'a library into the app folder only when one is truly needed. To keep ' +
+    'data an html app includes <script src="pasclaw.js"></script> and calls ' +
+    'await pasclaw.getJSON(key, fallback) / pasclaw.setJSON(key, value); it ' +
+    'never calls the PasClaw API itself. A process app declares what it ' +
+    'needs in permissions {"network":["host:port"],"env":["NAME"]} (values ' +
+    'come from app/.env, which the user writes), and the user confirms ' +
+    'before it runs.';
 end;
 
 function AssetContentType(const Path: string): string;

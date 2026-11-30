@@ -1964,6 +1964,23 @@ onDesktopEvent("project",  refreshBoardSoon);
 onDesktopEvent("task",     refreshBoardSoon);
 onDesktopEvent("job",      refreshBoardSoon);
 
+/* The agent changed an app's files -- through the project tool or a file
+   tool, in any conversation: this desktop's chats, the web UI's, a
+   channel's. An open window of that app reloads in place, deferring to
+   unsaved work the way the end of a turn does (__reloadApp). Settled for
+   a moment first: one call writes several files, and a burst of events
+   is one reload, not five. */
+const APP_UPDATE_TIMERS = new Map();
+onDesktopEvent("app-updated", ev => {
+  if (!ev.project) return;
+  clearTimeout(APP_UPDATE_TIMERS.get(ev.project));
+  APP_UPDATE_TIMERS.set(ev.project, setTimeout(() => {
+    APP_UPDATE_TIMERS.delete(ev.project);
+    const aw = WINS.get("app:" + ev.project);
+    if (aw && aw.__reloadApp) aw.__reloadApp();
+  }, 400));
+});
+
 
 /* ==========================================================================
    Desktop state -- the arrangement belongs to the workspace

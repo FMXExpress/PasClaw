@@ -383,12 +383,14 @@ begin
          the board flag meant a fresh install answered "tile the open
          windows" with a model that had no way to do it. *)
       RegisterDesktopTool(Reg);
-      (* project/task/rule -- the BOARD -- and agent, the mailbox between
-         standing agents. A standing agent always has them: a team is
-         those tools, and starting one is the operator's opt-in. The flags
-         decide whether an ORDINARY chat's model has them too -- managing
-         the board, creating colleagues -- which stays opt-in; off, the
-         tools are offered to standing agents' turns only. *)
+      (* project -- every chat's: it builds the user's apps (action="app")
+         and carries the app rules. task/rule -- the BOARD -- and agent,
+         the mailbox between standing agents: a standing agent always has
+         them, since a team is those tools and starting one is the
+         operator's opt-in. The flags decide whether an ORDINARY chat's
+         model has those too -- managing the board, creating colleagues --
+         which stays opt-in; off, it finds them with tool_search and is
+         asked before it uses one. *)
       RegisterProjectTools(Reg, not Cfg.DesktopToolsEnabled);
       RegisterAgentTools(Reg, not Cfg.AgentToolsEnabled);
       { Same flag gates the desktop tool's team_up: seeding standing

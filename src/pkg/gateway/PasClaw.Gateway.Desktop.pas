@@ -3513,7 +3513,7 @@ function RouteAppAPI(const Method, Doc, Query, Body: string;
 var
   Segs: TStringList;
   Project, Key, Val, Err, Path: string;
-  Info, App: TAppInfo;
+  App: TAppInfo;
   Root: TJsonObject;
   Obj: TJsonObject;
   Arr: TJsonArray;
@@ -3545,49 +3545,15 @@ begin
         ReplyErr(Resp, 405, 'method not allowed');
         Exit;
       end;
-      if not ProjectExists(Project) or not GetApp(Project, Info) then
+      { One builder for this answer and the `project` tool's (AppStatusJSON,
+        PasClaw.Apps.Runner), so the two cannot drift apart. }
+      Val := AppStatusJSON(Project);
+      if Val = '' then
       begin
         ReplyErr(Resp, 404, 'no such project');
         Exit;
       end;
-      Root := TJsonObject.Create;
-      try
-        Root.PutBool('exists', Info.Exists);
-        Root.PutStr ('name',   Info.Name);
-        Root.PutStr ('kind',   AppKindToStr(Info.Kind));
-        Root.PutStr ('entry',  Info.Entry);
-        Root.PutInt ('width',  Info.Width);
-        Root.PutInt ('height', Info.Height);
-        Root.PutStr ('icon',   Info.Icon);
-        Root.PutBool('ready',  Info.EntryExists);
-        Root.PutBool('servable', AppIsServable(Info));
-        { What the runner would ACTUALLY do. A client that decides from
-          `kind` alone offers Run for a process app with no command and
-          gets a 400 the user can do nothing with. }
-        Root.PutBool('runnable', AppIsRunnable(Info));
-        { Declared permissions travel to the client so the desktop can show
-          them before the user opens or runs the app. }
-        Root.PutStr ('network', Info.Network);
-        Root.PutStr ('env',     Info.EnvKeys);
-        if AppIsServable(Info) then
-          Root.PutStr('url', '/apps/' + Project + '/');
-        { Process kinds carry their run state here so the desktop can render
-          a Run / Stop button without a second round trip. }
-        if Info.Exists and not AppIsServable(Info) then
-        begin
-          Run := AppRunInfo(Project);
-          Root.PutStr('run_backend', Run.Backend);
-          Root.PutStr('run_state', RunStateToStr(Run.State));
-          Root.PutInt('run_port',  Run.Port);
-          Root.PutStr('run_command', PlannedCommand(Project, Err));
-          if Run.Port > 0 then
-            Root.PutStr('run_url',
-              'http://127.0.0.1:' + IntToStr(Run.Port) + '/');
-        end;
-        ReplyJSON(Resp, 200, Root.ToJSON);
-      finally
-        Root.Free;
-      end;
+      ReplyJSON(Resp, 200, Val);
       Exit;
     end;
 

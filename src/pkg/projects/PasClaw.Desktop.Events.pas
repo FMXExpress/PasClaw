@@ -70,8 +70,16 @@ type
     function WaitFor(TimeoutMs: Cardinal): Boolean;
   end;
 
-function DesktopSubscribe: TEventSubscriber;
+(* Passive: a reader that only watches -- the web UI's chat, which reloads
+   an app pane on app-updated. It receives every event, but it is not a
+   desktop: it gets no client id, so it is never the one screen a desktop
+   command names to carry out its side effects (DesktopPrimaryClient), and
+   it is not counted by DesktopSubscriberCount, so a permission question
+   with nobody to show it to is still refused at once rather than left
+   waiting on a reader that does not draw questions. *)
+function DesktopSubscribe(Passive: Boolean = False): TEventSubscriber;
 procedure DesktopUnsubscribe(Sub: TEventSubscriber);
+{ Connected desktops -- passive readers are not counted. }
 function DesktopSubscriberCount: Integer;
 
 { Publish a raw JSON object (without the trailing newline). Adds seq + ts. }
@@ -146,6 +154,16 @@ procedure PublishAgent(const Name: string);
    pattern as page-progress, same bus. *)
 procedure PublishAgentActivity(const Name, Tool, Detail: string);
 
+(* A project's app changed through the agent -- the `project` tool's
+   action="app", or a file tool writing into projects/<p>/app/ -- in the
+   conversation Session ('' when the turn named none). A window or pane
+   showing that app reloads it. *)
+procedure PublishAppUpdated(const Project, Session: string);
+
+(* Conversation Session is now linked to Project (TSessionMeta.Project): a
+   client showing that conversation shows the project's app beside it. *)
+procedure PublishSessionProject(const Project, Session: string);
+
 implementation
 
 uses
@@ -213,13 +231,16 @@ end;
 
 { --------------------------------------------------------------- fan-out -- }
 
-function DesktopSubscribe: TEventSubscriber;
+function DesktopSubscribe(Passive: Boolean): TEventSubscriber;
 begin
   Result := TEventSubscriber.Create;
   GLock.Acquire;
   try
-    Inc(GClientSeq);
-    Result.ClientId := 'd' + IntToStr(GClientSeq);
+    if not Passive then
+    begin
+      Inc(GClientSeq);
+      Result.ClientId := 'd' + IntToStr(GClientSeq);
+    end;
     GSubs.Add(Result);
   finally
     GLock.Release;
@@ -242,10 +263,14 @@ begin
 end;
 
 function DesktopSubscriberCount: Integer;
+var
+  I: Integer;
 begin
+  Result := 0;
   GLock.Acquire;
   try
-    Result := GSubs.Count;
+    for I := 0 to GSubs.Count - 1 do
+      if TEventSubscriber(GSubs[I]).ClientId <> '' then Inc(Result);
   finally
     GLock.Release;
   end;
@@ -418,6 +443,18 @@ end;
 procedure PublishAgent(const Name: string);
 begin
   PublishRaw('{"type":"agent","name":"' + Esc(Name) + '"}');
+end;
+
+procedure PublishAppUpdated(const Project, Session: string);
+begin
+  PublishRaw('{"type":"app-updated","project":"' + Esc(Project) +
+             '","session":"' + Esc(Session) + '"}');
+end;
+
+procedure PublishSessionProject(const Project, Session: string);
+begin
+  PublishRaw('{"type":"session-project","project":"' + Esc(Project) +
+             '","session":"' + Esc(Session) + '"}');
 end;
 
 procedure PublishAgentActivity(const Name, Tool, Detail: string);

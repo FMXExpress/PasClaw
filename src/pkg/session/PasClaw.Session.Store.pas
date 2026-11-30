@@ -128,6 +128,12 @@ type
     LogPending:           Boolean;
     WorkingState:         TWorkingState;
     Stats:                TSessionStats;
+    (* The PasClaw project (projects/<name>) this conversation last worked
+       on: the agent created it, wrote its app with the `project` tool, or
+       wrote a file into its app/ folder. The newest one wins; '' when
+       none. Set through LinkSessionProject, which takes effect on the
+       next Load or Save of the session -- see there. *)
+    Project:              string;
   end;
   TSessionMetaArray = array of TSessionMeta;
   { For callers that hold a reference into a live TSession.Meta --
@@ -198,6 +204,28 @@ function ChatBodyToMessages(const Body: string;
    tool-using conversations breaks. Exposed so the gateway's /v1/sessions
    PUT can refuse (409) and the web UI fork instead. *)
 function SessionHasRichTurns(const Msgs: TMessageArray): Boolean;
+
+(* Link a conversation to a project (TSessionMeta.Project), from the
+   middle of one of its turns.
+
+   A turn's session object is loaded before the turn and saved after it,
+   so a link written to the file while a tool runs would be overwritten
+   by that save -- and a session the turn has not created yet has no file
+   to write to. So the link is held in this process, keyed by the
+   session's file, and applied by every Load and Save of that session:
+   the turn's own save persists it, and a reader sees it at once. The
+   newest link wins; '' leaves the session as it is. *)
+procedure LinkSessionProject(const Id, Project: string);
+
+{ The link LinkSessionProject holds for Id in this process, '' when none
+  -- the stored meta is the answer then. }
+function PendingSessionProject(const Id: string): string;
+
+(* The file paths a patch body names: apply_patch's envelope ("*** Add
+   File: p", "*** Update File: p", "*** Move to: p", and with
+   IncludeDeletes "*** Delete File: p") and the hashline header. *)
+procedure CollectPatchPaths(const PatchText: string; out Paths: TEditedFilesArray;
+                            IncludeDeletes: Boolean = False);
 
 function NewSessionId: string;
 { True when Id is a safe filename component for a session file -- see
@@ -437,6 +465,25 @@ procedure UpdateWorkingStateAfterTurn(var Meta: TSessionMeta;
    turn, including a system message if they chose to send one -- that
    is the caller speaking now, and the handler decides what it means. *)
 function MergeSessionContext(const Stored, Fresh: TMessageArray): TMessageArray;
+
+(* Cut a stored conversation back for a session-context turn that REPLACES
+   part of it: Regenerate, Retry or Edit in a client that sends only the new
+   message. The client has dropped its last Count user turns (and everything
+   after them) and is sending a replacement; FromText is what the first of
+   those dropped turns said.
+
+   Without this the stored copy keeps the old question and answer, and the
+   re-sent message lands after them: the model sees the question twice.
+
+   The cut happens only when the Count-th user message from the end reads
+   FromText, so a client whose idea of the conversation differs from the
+   store cuts nothing rather than the wrong thing -- a retried turn that
+   failed before it was ever stored is the case in point: the store has no
+   copy to drop, and its last user message is the previous turn's. Counted
+   from the end, so a compaction of the older part does not move the mark.
+   Count <= 0 or an empty FromText: Stored unchanged. *)
+function RewindSessionContext(const Stored: TMessageArray; const FromText: string;
+                              Count: Integer): TMessageArray;
 
 (* Format the working state as a system-prompt prefix block the
    next turn can prepend so the model picks up where it left off.
@@ -949,6 +996,64 @@ end;
 var
   GTurnLocks: TStringList = nil;          { Id -> TCriticalSection }
   GTurnLocksLock: TCriticalSection = nil;
+  { Session file -> project, for LinkSessionProject. Keyed by the file
+    rather than the id: desktop-<project> ids repeat across workspaces. }
+  GSessionProjects: TStringList = nil;
+  GSessionProjectsLock: TCriticalSection = nil;
+
+procedure LinkSessionProject(const Id, Project: string);
+var
+  Path: string;
+begin
+  if Trim(Project) = '' then Exit;
+  Path := SessionPath(Id);
+  if Path = '' then Exit;
+  GSessionProjectsLock.Enter;
+  try
+    GSessionProjects.Values[Path] := Project;
+  finally
+    GSessionProjectsLock.Leave;
+  end;
+end;
+
+function PendingSessionProject(const Id: string): string;
+var
+  Path: string;
+begin
+  Result := '';
+  Path := SessionPath(Id);
+  if Path = '' then Exit;
+  GSessionProjectsLock.Enter;
+  try
+    Result := GSessionProjects.Values[Path];
+  finally
+    GSessionProjectsLock.Leave;
+  end;
+end;
+
+procedure ForgetSessionProject(const Id: string);
+var
+  Path: string;
+  I: Integer;
+begin
+  Path := SessionPath(Id);
+  if Path = '' then Exit;
+  GSessionProjectsLock.Enter;
+  try
+    I := GSessionProjects.IndexOfName(Path);
+    if I >= 0 then GSessionProjects.Delete(I);
+  finally
+    GSessionProjectsLock.Leave;
+  end;
+end;
+
+procedure ApplyPendingProject(var Meta: TSessionMeta);
+var
+  P: string;
+begin
+  P := PendingSessionProject(Meta.Id);
+  if P <> '' then Meta.Project := P;
+end;
 
 function SessionTurnLock(const Id: string): TCriticalSection;
 var
@@ -1240,11 +1345,13 @@ begin
   end;
 end;
 
-procedure CollectPatchPaths(const PatchText: string; out Paths: TStringArray);
+procedure CollectPatchPaths(const PatchText: string; out Paths: TEditedFilesArray;
+                            IncludeDeletes: Boolean);
 { Pull file paths out of a patch body, covering both formats the file
   tools emit: apply_patch's envelope ("*** Add File: p" / "*** Update
   File: p" / "*** Move to: p") and the hashline patch header ("|p#hash").
-  Deletes are skipped -- the file is gone, nothing to record as edited. }
+  Deletes are skipped unless asked for -- for the working state the file
+  is gone, nothing to record as edited. }
 var
   Lines: TStringList;
   i: Integer;
@@ -1273,6 +1380,9 @@ begin
         Add(Copy(L, Length('*** Update File: ') + 1, MaxInt))
       else if Copy(L, 1, Length('*** Move to: ')) = '*** Move to: ' then
         Add(Copy(L, Length('*** Move to: ') + 1, MaxInt))
+      else if IncludeDeletes and
+              (Copy(L, 1, Length('*** Delete File: ')) = '*** Delete File: ') then
+        Add(Copy(L, Length('*** Delete File: ') + 1, MaxInt))
       else if Copy(L, 1, Length(HL_FILE_PREFIX)) = HL_FILE_PREFIX then
       begin
         { hashline patch header: <prefix>path<sep>hash (e.g. ¶src/x.pas#a1b2) }
@@ -1316,7 +1426,7 @@ var
   i, k, pp: Integer;
   Call: TToolCall;
   Path, Cmd, Body: string;
-  PatchPaths: TStringArray;
+  PatchPaths: TEditedFilesArray;
   Changed: Boolean;
 begin
   Changed := False;
@@ -1422,6 +1532,29 @@ begin
   SetLength(Result, Kept + Length(Fresh));
 end;
 
+function RewindSessionContext(const Stored: TMessageArray; const FromText: string;
+                              Count: Integer): TMessageArray;
+var
+  i, Seen, Cut: Integer;
+begin
+  Result := Copy(Stored, 0, Length(Stored));
+  if (Count <= 0) or (Trim(FromText) = '') then Exit;
+  Seen := 0;
+  Cut := -1;
+  for i := High(Stored) downto 0 do
+    if Stored[i].Role = mrUser then
+    begin
+      Inc(Seen);
+      if Seen = Count then
+      begin
+        Cut := i;
+        Break;
+      end;
+    end;
+  if (Cut < 0) or (Trim(Stored[Cut].Content) <> Trim(FromText)) then Exit;
+  SetLength(Result, Cut);
+end;
+
 function FormatWorkingStateBlock(const Meta: TSessionMeta): string;
 var
   i: Integer;
@@ -1501,6 +1634,7 @@ begin
       a JSON byte-identical to the pre-feature schema. }
     if Meta.LoggedCount > 0 then MetaObj.PutInt('logged_count', Meta.LoggedCount);
     if Meta.LogPending then MetaObj.PutBool('log_pending', True);
+    if Meta.Project <> '' then MetaObj.PutStr('project', Meta.Project);
     WriteWorkingStateJSON(MetaObj, Meta.WorkingState);
     WriteSessionStatsJSON(MetaObj, Meta.Stats);
     Root.PutObject('meta', MetaObj);
@@ -1561,6 +1695,7 @@ begin
     the directory the tools resolve against, which is the one a resume
     should return to; '' before ConfigureSandbox (embedders) stays ''. }
   if Meta.Location = '' then Meta.Location := CurrentWorkspace;
+  ApplyPendingProject(Meta);
   EnsureSessionsDir;
 
   { Atomic write: tmp file + rename. A crash partway through
@@ -1599,6 +1734,7 @@ begin
     without an encoding decodes BOM-less UTF-8 as ANSI on Delphi, so a
     correctly written transcript came back as mojibake. }
   if LoadFromText(ReadFileText(Path)) then FExists := True;
+  ApplyPendingProject(Meta);
 end;
 
 function TSession.LoadFromText(const Text: string): Boolean;
@@ -1633,6 +1769,7 @@ begin
         Meta.SystemPromptOverride := MetaObj.GetStr('system_prompt_override', '');
         Meta.LoggedCount          := MetaObj.GetInt('logged_count',           0);
         Meta.LogPending           := MetaObj.GetBool('log_pending',           False);
+        Meta.Project              := MetaObj.GetStr('project',                '');
         ReadWorkingStateJSON(MetaObj, Meta.WorkingState);
         ReadSessionStatsJSON (MetaObj, Meta.Stats);
       finally
@@ -1825,6 +1962,7 @@ begin
     LogP := SessionLogPath(Id);
     if (LogP <> '') and FileExists(LogP) then
       SysUtils.DeleteFile(LogP);
+    ForgetSessionProject(Id);
     LogInfo('session %s deleted', [Id]);
   end;
 end;
@@ -1886,5 +2024,7 @@ initialization
   GTurnLocks := TStringList.Create;
   GTurnLocks.Sorted := True;          { binary lookup; ids are few but hot }
   GTurnLocks.Duplicates := dupError;
+  GSessionProjectsLock := TCriticalSection.Create;
+  GSessionProjects := TStringList.Create;
 
 end.

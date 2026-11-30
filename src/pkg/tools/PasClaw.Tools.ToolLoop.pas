@@ -364,6 +364,25 @@ type
   to the session that started it. }
 function CurrentDispatchDrainKey: string;
 
+(* The conversation the dispatch in flight on the calling thread belongs
+   to: the loop's SteeringKey, which every surface sets to the session id
+   (the gateway to X-PasClaw-Session, the CLI to its session), else its
+   BackgroundDrainKey. '' outside a tool loop's own dispatch, or for a
+   loop that names no conversation. *)
+function CurrentDispatchSessionKey: string;
+
+type
+  (* Told about a tool call that ran and did not fail, on the dispatching
+     thread while the call is still current -- so CurrentDispatchSessionKey
+     answers for it. For a side effect that follows a successful call (a
+     file written into a project's app links the conversation to the
+     project); it must be cheap and must not raise. Refused calls and
+     failed ones are not reported. *)
+  TToolDispatchedHook = procedure(const ToolName, ArgsJSON: string);
+
+var
+  OnToolDispatched: TToolDispatchedHook = nil;
+
 (* The conversation of the turn dispatching on this thread, for a tool that
    reads the work so far rather than the outside world -- the advisor, which
    hands it to a second model. Hist is a copy of the loop's running history:
@@ -938,6 +957,13 @@ begin
   else Result := GDispatchingCfg^.BackgroundDrainKey;
 end;
 
+function CurrentDispatchSessionKey: string;
+begin
+  if GDispatchingCfg = nil then Exit('');
+  Result := GDispatchingCfg^.SteeringKey;
+  if Result = '' then Result := GDispatchingCfg^.BackgroundDrainKey;
+end;
+
 function CurrentDispatchHistory(out Hist: TMessageArray): Boolean;
 var
   T: TDispatchTurn;
@@ -1203,6 +1229,15 @@ begin
     else
       D.Err := 'format_error: unable to canonicalize patch for deterministic retry; regenerate patch intent or use safer apply-patch/unified-diff edit path. original=' + D.Err;
   end;
+  { Still inside the dispatch: GDispatchingCfg names this call's
+    conversation for the hook. }
+  if (D.Err = '') and Assigned(OnToolDispatched) then
+    try
+      OnToolDispatched(D.Call.Func.Name, RetryArgs);
+    except
+      on E: Exception do
+        LogWarn('tool hook after %s: %s', [D.Call.Func.Name, E.Message]);
+    end;
   finally
     SetDispatchGatePassed(SavedGate);
     if Cfg.Workspace <> '' then SetThreadSandboxWorkspace(SavedWs);

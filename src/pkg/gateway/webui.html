@@ -261,6 +261,84 @@
     overflow-wrap:anywhere}
   .rc-bg-l2.mono{font-family:var(--mono);font-size:11.5px}
   .rc-bg-empty{font-size:12.5px;color:var(--text-3);padding:.3rem .1rem}
+  /* Making apps: New app and Projects, in the column's head -- or, once the
+     open chat has an app, in the App pane's head, never both. */
+  .rc-head .rc-mk .lbl{font-size:12px}
+  .rc-col:has(#rc-pane-app:not([hidden])) .rc-head .rc-mk{display:none}
+  /* An app being built: no app.json yet. */
+  .rc-app-empty{display:flex;flex-direction:column;align-items:center;gap:.3rem;text-align:center;
+    padding:1.3rem .9rem 1.2rem;border:1px dashed var(--border-strong);border-radius:8px;
+    font-size:12.5px;line-height:1.5;color:var(--text-2)}
+  .rc-app-empty[hidden]{display:none}
+  .rc-app-empty b{font-size:13px;font-weight:600;color:var(--text)}
+  .rc-app-empty .typing{padding:.1rem 0 .2rem}
+  .rc-app-upd{display:flex;align-items:center;gap:.5rem;margin:0 0 .45rem;padding:.35rem .5rem .35rem .65rem;
+    border:1px solid var(--accent-line);border-radius:var(--radius);background:var(--accent-soft);
+    font-size:12px;color:var(--text)}
+  .rc-app-upd[hidden]{display:none}
+  .rc-app-upd span{flex:1;min-width:0}
+  /* A process app: where it runs, what it needs, Run / Stop / Open, its
+     output -- the desktop's Run window, in the pane. */
+  .rc-proc{display:flex;flex-direction:column;gap:.55rem;font-size:12.5px}
+  .rc-proc[hidden]{display:none}
+  .rc-proc-where{color:var(--text-2);line-height:1.45}
+  .rc-proc-where .sub{display:block;color:var(--text-3);font-size:12px}
+  .rc-proc-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.25rem .75rem;margin:0}
+  .rc-proc-facts dt{color:var(--text-3)}
+  .rc-proc-facts dd{margin:0;min-width:0;overflow-wrap:anywhere;color:var(--text)}
+  .rc-proc-facts dd.mono{font-family:var(--mono);font-size:11.5px;white-space:pre-wrap}
+  .rc-proc-facts dd .sub{color:var(--text-3)}
+  .rc-proc-state{display:flex;align-items:center;gap:.45rem;min-width:0}
+  .rc-proc-state .bg-chip.stopped,.rc-proc-state .bg-chip.exited{background:var(--surface-3);color:var(--text-2)}
+  .rc-proc-bar{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+  .rc-proc-bar button{display:inline-flex;align-items:center;gap:.3rem}
+  .rc-proc-bar button svg.ic{width:13px;height:13px}
+  .rc-proc .ask-card pre{margin:.3rem 0;padding:.45rem .55rem;border-radius:var(--radius);background:var(--code);
+    border:1px solid var(--border);font-size:11.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .rc-proc .ask-card[hidden]{display:none}
+  .rc-proc-view{display:flex;flex-direction:column;gap:.3rem}
+  .rc-proc-view[hidden]{display:none}
+  .rc-proc-view .rc-app-wrap{height:min(40vh,24rem)}
+  .rc-proc-view a{align-self:flex-start;font-size:12px}
+  .rc-proc-log{margin:0;max-height:11rem;overflow:auto;padding:.5rem .6rem;border-radius:var(--radius);
+    background:var(--code);border:1px solid var(--border);color:var(--text-2);
+    font:11.5px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+  .rc-proc-log:empty::before{content:"No output yet.";color:var(--text-3);font-family:var(--sans)}
+  .rc-proc-err{color:var(--danger);font-size:12px}
+  .rc-proc-err:empty{display:none}
+  /* New app and the project picker: one sheet at a time, at the top of the
+     column, or in the middle of an empty chat. */
+  .rc-sheet{margin:.1rem .6rem .75rem;padding:.7rem .8rem .8rem;border:1px solid var(--border-strong);
+    border-radius:var(--radius-lg);background:var(--surface)}
+  .rc-sheet[hidden]{display:none}
+  .rc-sheet-h{display:flex;align-items:center;gap:.4rem;margin:0 0 .55rem}
+  .rc-sheet-h b{margin-right:auto;font-size:13px;font-weight:600}
+  .rc-sheet-h .icon-btn{border-color:transparent;padding:.15rem .25rem}
+  .rc-sheet form{display:flex;flex-direction:column;gap:.6rem}
+  .rc-sheet .pf{display:flex;flex-direction:column;gap:.25rem;font-size:12px;font-weight:500;color:var(--text-2)}
+  .rc-sheet .pf input,.rc-sheet .pf textarea{font-weight:400}
+  .rc-sheet .pf textarea{resize:vertical;min-height:4.6rem}
+  .rc-sheet .rc-sheet-btns{display:flex;justify-content:flex-end;gap:.4rem}
+  .rc-sheet .rc-sheet-err{font-size:12px;color:var(--danger)}
+  .rc-sheet .rc-sheet-err:empty{display:none}
+  .rc-sheet .rc-sheet-sub{margin:-.25rem 0 .55rem;font-size:12px;color:var(--text-3);line-height:1.45}
+  .rc-projs{display:flex;flex-direction:column;gap:.1rem;max-height:18rem;overflow:auto;margin:0 -.3rem}
+  .rc-proj{display:flex;align-items:center;gap:.5rem;width:100%;text-align:left;background:none;
+    border:1px solid transparent;border-radius:var(--radius);padding:.4rem .45rem;color:var(--text);font-size:12.5px}
+  .rc-proj:hover{background:var(--surface-2);border-color:var(--border)}
+  .rc-proj.on{background:var(--accent-soft);border-color:transparent}
+  .rc-proj .t{flex:1;min-width:0;display:flex;flex-direction:column}
+  .rc-proj .t b{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rc-proj .t span{font-size:11.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rc-proj .k{flex:none;font-size:11px;color:var(--text-3);border:1px solid var(--border);border-radius:999px;
+    padding:0 .45rem}
+  .rc-projs-empty{font-size:12.5px;color:var(--text-3);padding:.3rem .3rem}
+  /* The empty chat's way into the same two. */
+  .chat-empty-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:.45rem;margin:.55rem 0 0}
+  .chat-empty-acts .icon-btn{padding:.3rem .75rem;font-size:13px}
+  .chat-empty .rc-sheets{width:min(26rem,100%);margin-top:.6rem;text-align:left}
+  .chat-empty .rc-sheet{margin:0;box-shadow:var(--shadow-pop)}
+  #empty-sheet-host:not(:has(.rc-sheet:not([hidden]))){display:none}
   /* Parameters and context, now panes of the column. */
   .chat-params,.ctx-panel{display:flex;flex-direction:column}
   .chat-params{gap:.6rem}
@@ -440,7 +518,7 @@
      Drawn in place of the empty transcript (#log:empty), never while a
      chat's transcript is being fetched. */
   .chat-empty{display:none;flex:1;min-height:0;overflow:auto;flex-direction:column;align-items:center;
-    justify-content:center;gap:.55rem;padding:2rem 1.25rem;text-align:center}
+    justify-content:center;justify-content:safe center;gap:.55rem;padding:2rem 1.25rem;text-align:center}
   #log:empty:not([data-loading]){display:none}
   #log:empty:not([data-loading])~.chat-empty{display:flex}
   .chat-empty-mark{display:grid;place-items:center;width:44px;height:44px;margin-bottom:.35rem;
@@ -2755,6 +2833,7 @@
   <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2.5v7.5M4.75 7 8 10.25 11.25 7M3 13.25h10"/></symbol>
   <symbol id="i-upload" viewBox="0 0 16 16"><path d="M8 10.5V3M4.75 6 8 2.75 11.25 6M3 13.25h10"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></symbol>
+  <symbol id="i-app" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.25"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.25"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.25"/><path d="M11.25 9v4.5M9 11.25h4.5"/></symbol>
   <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.25 9.6A5.6 5.6 0 0 1 6.4 2.75a5.6 5.6 0 1 0 6.85 6.85Z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.75"/><path d="M8 1.5V3M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.05 1.05M11.55 11.55l1.05 1.05M3.4 12.6l1.05-1.05M11.55 4.45l1.05-1.05"/></symbol>
   <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.25" cy="10.75" r="2.75"/><path d="M7.2 8.8 13 3M10.75 5.25l1.75 1.75"/></symbol>
@@ -2869,6 +2948,11 @@
           <li><kbd>/</kbd> commands</li>
           <li><kbd>&uarr;</kbd> previous message</li>
         </ul>
+        <div class="chat-empty-acts">
+          <button class="icon-btn" id="empty-new-app" type="button" data-mk="new" data-where="empty" aria-expanded="false" title="Name an app, say what it should do, and the agent builds it beside this chat"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New app</button>
+          <button class="icon-btn" id="empty-projects" type="button" data-mk="projects" data-where="empty" aria-expanded="false" title="Open a project's conversation and its app"><svg class="ic" aria-hidden="true"><use href="#i-app"/></svg>Projects</button>
+        </div>
+        <div class="rc-sheets" id="empty-sheet-host"></div>
       </div>
       <form class="send" id="f">
         <button type="button" id="chat-jump" class="chat-jump" hidden><svg class="ic" aria-hidden="true"><use href="#i-chat-down"/></svg>Latest</button>
@@ -2903,17 +2987,50 @@
     <aside class="rc-col collapsed" id="rc-col" aria-label="Chat details">
       <header class="rc-head">
         <span class="title">Details</span>
+        <button class="icon-btn rc-mk" id="rc-projects" type="button" data-mk="projects" aria-expanded="false" title="Projects: open a project's conversation and its app"><svg class="ic" aria-hidden="true"><use href="#i-app"/></svg><span class="lbl">Projects</span></button>
+        <button class="icon-btn rc-mk" id="rc-new-app" type="button" data-mk="new" aria-expanded="false" title="New app: name it, say what it should do, and the agent builds it"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span class="lbl">New app</span></button>
         <button class="icon-btn" id="rc-close" type="button" aria-label="Close the details column" title="Close (Ctrl+.)"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
       </header>
       <div class="rc-panes" id="rc-panes">
+        <!-- New app / Projects. Moved into the empty chat when opened from there. -->
+        <div class="rc-sheets" id="rc-sheet-host">
+          <div class="rc-sheets" id="app-sheets">
+            <section class="rc-sheet" id="newapp-sheet" hidden aria-labelledby="newapp-h">
+              <div class="rc-sheet-h"><b id="newapp-h">New app</b>
+                <button class="icon-btn" type="button" data-close aria-label="Cancel" title="Cancel"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+              <p class="rc-sheet-sub">A project of its own, with a conversation where the agent builds it. The app shows beside the chat as it is written.</p>
+              <form id="newapp-form" novalidate>
+                <label class="pf">Name<input id="newapp-name" type="text" maxlength="80" autocomplete="off" placeholder="Packing list"></label>
+                <label class="pf">What should it do?<textarea id="newapp-idea" rows="4" placeholder="A checklist for trips, grouped by bag, that remembers what I ticked."></textarea></label>
+                <div class="rc-sheet-err" id="newapp-err" role="alert"></div>
+                <div class="rc-sheet-btns">
+                  <button type="button" data-close>Cancel</button>
+                  <button type="submit" class="primary" id="newapp-go">Create and build</button>
+                </div>
+              </form>
+            </section>
+            <section class="rc-sheet" id="projects-sheet" hidden aria-labelledby="projects-h">
+              <div class="rc-sheet-h"><b id="projects-h">Projects</b>
+                <button class="icon-btn" type="button" id="projects-new" title="New app"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New app</button>
+                <button class="icon-btn" type="button" data-close aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+              <div class="rc-projs" id="projects-list"></div>
+            </section>
+          </div>
+        </div>
         <section class="rc-pane" data-pane="app" id="rc-pane-app" hidden>
           <h3 class="rc-pane-h">
             <button type="button" class="rc-pane-btn" aria-expanded="true" aria-controls="rc-body-app">App<span class="rc-pane-meta" id="rc-app-name"></span></button>
             <button type="button" class="icon-btn rc-ibtn" id="rc-app-reload" aria-label="Reload the app" title="Reload the app"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
             <a class="icon-btn rc-ibtn" id="rc-app-open" href="/desktop" target="_blank" rel="noopener noreferrer" aria-label="Open in a window" title="Open in a window (PasClaw Desktop)"><svg class="ic" aria-hidden="true"><use href="#i-vlt-link"/></svg></a>
+            <button type="button" class="icon-btn rc-ibtn" id="rc-app-projects" data-mk="projects" aria-expanded="false" aria-label="Projects" title="Projects: open another project's conversation"><svg class="ic" aria-hidden="true"><use href="#i-app"/></svg></button>
+            <button type="button" class="icon-btn rc-ibtn" id="rc-app-new" data-mk="new" aria-expanded="false" aria-label="New app" title="New app"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
           </h3>
           <div class="rc-pane-body" id="rc-body-app">
+            <div class="rc-app-upd" id="rc-app-upd" hidden><span>The agent changed the app. You have unsaved input in it.</span>
+              <button type="button" class="icon-btn" id="rc-app-upd-go">Reload</button></div>
+            <div class="rc-app-empty" id="rc-app-empty" hidden></div>
             <div class="rc-app-wrap" id="rc-app-wrap"></div>
+            <div class="rc-proc" id="rc-app-proc" hidden></div>
             <div class="rc-note" id="rc-app-note" hidden></div>
           </div>
         </section>
@@ -4416,7 +4533,9 @@ async function activateSession(id) {
   log.dataset.loading = "1";   // not the empty-chat welcome while it loads
   let loaded = [];
   try {
-    const j = await (await gwFetch("/v1/sessions/" + encodeURIComponent(id))).json();
+    /* if_absent=empty: a project's conversation (desktop-<slug>) opened
+       before its first turn is new, not missing. */
+    const j = await (await gwFetch("/v1/sessions/" + encodeURIComponent(id) + "?if_absent=empty")).json();
     /* Guard against a stale load winning a race: if the operator switched
        sessions while this request was in flight, drop the late response
        rather than overwriting the now-active conversation. */
@@ -4746,6 +4865,9 @@ function attachActions(row, role, index) {
    the user clicked regenerate on an assistant turn or after an edit. */
 function regenerateAt(index) {
   if (streaming) return;
+  let u = index - 1;
+  while (u > 0 && activeTurns[u].role !== "u") u--;
+  rcNoteRewind(activeTurns, u);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   streamAssistant();   // persists on completion
@@ -4757,6 +4879,7 @@ function retryAt(index) {
   if (streaming) return;
   let k = index;
   while (k > 0 && activeTurns[k - 1].role !== "u") k--;
+  rcNoteRewind(activeTurns, k - 1);
   activeTurns = activeTurns.slice(0, k);
   renderActive();
   streamAssistant();
@@ -4769,6 +4892,7 @@ function editTurn(index) {
   const t = activeTurns[index];
   if (!t) return;
   m.value = t.text; autosizeMsg();
+  rcNoteRewind(activeTurns, index);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   persistActive();
@@ -4938,6 +5062,7 @@ async function streamAssistant() {
      X-PasClaw-Session and is checkpoint-scoped to this chat (not the workspace
      fallback). No-op once a session id exists. */
   const sid = await ensureSession();
+  rcEvents();   /* the turn may link this chat to a project; the feed says so live */
   const run = { sid, turns, abort: new AbortController(), text: "", tools: [], asks: [],
                 askRow: null, error: "", bub: null, done: false, discard: false, raf: false };
   runs.add(run);
@@ -4953,7 +5078,8 @@ async function streamAssistant() {
      surface as content deltas (the gateway emits ⏺/⎿ markers per
      PasClaw.Gateway.ToolView). Built from this chat's own turns and sent
      under its own session id, whatever is open by the time it goes. */
-  const body = Object.assign({ stream: true }, chatRequestBody(turns));
+  /* A project's own conversation goes the way the desktop sends it. */
+  const body = rcProjectTurn(Object.assign({ stream: true }, chatRequestBody(turns)), sid);
   /* X-PasClaw-Asks: this page draws a question for the operator in the
      chat (renderRunAsks), so the gateway sends it down this stream. */
   const headers = { "content-type": "application/json", "accept": "text/event-stream",
@@ -5068,6 +5194,8 @@ async function streamAssistant() {
     runs.delete(run);
     refreshApprovals();   /* the turn may have staged something */
     renderSessions();
+    /* The turn may have linked this chat to a project (it built an app). */
+    rcAfterTurn(sid);
     if (shown && activeTurns === turns) m.focus();
   }
 }
@@ -13642,7 +13770,9 @@ function initContext() {
    The left column's mirror, holding what is about the open chat rather
    than the list of chats, in vertical panes:
 
-     App         a Desktop project chat's app, live (hidden for other chats);
+     App         the app of the project the chat is building, live (hidden
+                 for a chat with none): framed, "Building…" until it
+                 exists, or a process app's Run panel;
      Background  this chat's background jobs, live, each opening on the
                  Background tab;
      Context     the breakdown the context button used to drop down;
@@ -13655,8 +13785,10 @@ function initContext() {
    transcript; between that and a wide window, opening one column puts the
    other away.
 
-   A chat belongs to a Desktop project by its session id: the desktop files
-   a project's conversation as `desktop-<project slug>` (desktop.html,
+   A chat belongs to a project when the gateway linked it -- the agent made
+   the project or wrote its app in this chat; GET /v1/sessions reports it
+   and the desktop feed announces it -- or by its session id: the desktop
+   files a project's conversation as `desktop-<project slug>` (desktop.html,
    docs/desktop.md "Conversations live on the server"); `desktop-shell` is
    the desktop's shell, not a project. The app comes from GET
    /v1/apps/<slug> and is framed from the gateway's own app route,
@@ -13668,7 +13800,10 @@ function initContext() {
 const RC_OPEN_KEY = "pasclaw.rc.open", RC_WIDTH_KEY = "pasclaw.rc.width", RC_PANES_KEY = "pasclaw.rc.panes";
 const RC_PANES = ["app", "background", "context", "params"];
 const rc = { chat: undefined, project: "", frame: null, dirty: false, appSeq: 0, appsOrigin: null,
-             folded: {}, bgSig: "", hidLeft: false };
+             folded: {}, bgSig: "", hidLeft: false,
+             /* session id -> project, from the feed and New app, ahead of the list */
+             links: {}, view: "", app: null, proc: null, procTimer: null, updTimer: 0, host: "",
+             want: "" /* the project the last rcLoadApp asked for */ };
 
 function rcGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function rcPut(k, v) { try { localStorage.setItem(k, v); } catch {} }
@@ -13704,6 +13839,7 @@ function rcSetOpen(open, remember) {
     if (!rcIsOverlay() && aside) { aside.classList.remove("collapsed"); if (lsp) lsp.classList.remove("collapsed"); }
   }
   rcSyncButtons();
+  rcProcEnsure();
   if (open && !was) {
     rcSyncChat();
     if (rcPaneShown("context")) ctxPaneShown();
@@ -13728,6 +13864,7 @@ function rcFold(name, folded, remember) {
   $("#rc-body-" + name).hidden = !!folded;
   if (remember !== false) rcPut(RC_PANES_KEY, JSON.stringify(rc.folded));
   rcSyncButtons();
+  if (name === "app") rcProcEnsure();
   if (folded || !rcOpen()) return;
   if (name === "context") ctxPaneShown();
   if (name === "background") { rc.bgSig = ""; rcRenderBg(); bgPoke(); }
@@ -13761,7 +13898,12 @@ function rcSyncChat() {
   if (!rcOpen()) { rc.chat = undefined; return; }   // read afresh on open
   let id = "";
   try { id = activeSessionId || ""; } catch { return; }
-  if (id === rc.chat) return;
+  if (id === rc.chat) {
+    /* Same chat, newer facts: the list that says which project it is
+       building can arrive after the chat was opened. */
+    if (rcProjectOf(id) !== rc.want) rcLoadApp(false);
+    return;
+  }
   rc.chat = id;
   rc.bgSig = "";
   rcRenderBg();
@@ -13817,16 +13959,36 @@ function rcRenderBg() {
   }));
 }
 
-/* ---- App: a Desktop project chat's app ---- */
+/* ---- App: the open chat's project and its app ----
+   A chat shows a project's app when it is linked to the project: the agent
+   created the project, wrote its app with the project tool, or wrote a file
+   into projects/<p>/app/ in this chat (GET /v1/sessions reports "project",
+   and the desktop feed says so live with session-project), or when it is
+   the project's own conversation, desktop-<project>. An app with no
+   app.json yet shows "Building…"; a page or html app is framed; a process
+   app (python, fpc, delphi) gets the desktop's Run window in the pane. */
 function rcProjectOf(id) {
+  if (!id) return "";
+  if (rc.links[id]) return rc.links[id];
+  const s = (sessions || []).find(x => x.id === id);
+  if (s && s.project) return s.project;
+  return rcDesktopProject(id);
+}
+/* The desktop's own project conversations: desktop-<slug>. */
+function rcDesktopProject(id) {
   const m = /^desktop-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(id || "");
   return m && m[1] !== "shell" && m[1].length <= 64 ? m[1] : "";
 }
+function rcActiveId() { try { return activeSessionId || ""; } catch { return ""; } }
 function rcAppURL(p) { return (rc.appsOrigin || "") + "/apps/" + encodeURIComponent(p) + "/"; }
 function rcDropApp() {
-  rc.project = ""; rc.frame = null; rc.dirty = false;
-  const wrap = $("#rc-app-wrap");
+  rc.project = ""; rc.frame = null; rc.dirty = false; rc.view = ""; rc.app = null; rc.proc = null;
+  rcProcStop();
+  const wrap = $("#rc-app-wrap"), proc = $("#rc-app-proc"), empty = $("#rc-app-empty"), upd = $("#rc-app-upd");
   if (wrap) wrap.replaceChildren();
+  if (proc) { proc.replaceChildren(); proc.hidden = true; }
+  if (empty) { empty.replaceChildren(); empty.hidden = true; }
+  if (upd) upd.hidden = true;
 }
 function rcAppNote(text) {
   const n = $("#rc-app-note");
@@ -13834,42 +13996,69 @@ function rcAppNote(text) {
   n.textContent = text || "";
   n.hidden = !text;
 }
+/* The gateway's app origin and host name, read once. */
+async function rcDesktopConfig() {
+  if (rc.appsOrigin !== null) return;
+  try {
+    const c = await (await gwFetch("/v1/desktop/config", { noPrompt: true })).json();
+    rc.appsOrigin = c && c.apps_isolated && /^https?:\/\/[^/]+$/.test(c.apps_origin || "") ? c.apps_origin : "";
+    rc.host = (c && c.host) || "";
+  } catch { rc.appsOrigin = ""; }
+}
 async function rcLoadApp(force) {
   const pane = $("#rc-pane-app");
   if (!pane) return;
-  let id = "";
-  try { id = activeSessionId || ""; } catch {}
-  const p = rcProjectOf(id), seq = ++rc.appSeq;
+  const id = rcActiveId(), p = rcProjectOf(id), seq = ++rc.appSeq;
+  rc.want = p;
   if (!p) { rcDropApp(); pane.hidden = true; rcSyncButtons(); return; }
-  if (!force && p === rc.project && rc.frame) { pane.hidden = false; return; }
+  rcEvents();
+  if (!force && p === rc.project && rc.view) { pane.hidden = false; rcProcEnsure(); return; }
   let app = null;
   try {
     const r = await gwFetch("/v1/apps/" + encodeURIComponent(p), { noPrompt: true });
     if (r.ok) app = await r.json();
   } catch {}
   if (seq !== rc.appSeq) return;
-  if (!app || !app.exists) { rcDropApp(); pane.hidden = true; return; }
-  if (rc.appsOrigin === null) {
-    try {
-      const c = await (await gwFetch("/v1/desktop/config", { noPrompt: true })).json();
-      rc.appsOrigin = c && c.apps_isolated && /^https?:\/\/[^/]+$/.test(c.apps_origin || "") ? c.apps_origin : "";
-    } catch { rc.appsOrigin = ""; }
-    if (seq !== rc.appSeq) return;
-  }
+  /* No such project (it was deleted, or the gateway is away): no pane. */
+  if (!app) { rcDropApp(); pane.hidden = true; rcSyncButtons(); return; }
+  await rcDesktopConfig();
+  if (seq !== rc.appSeq) return;
+  const changed = rc.project !== p;
+  if (changed) rcDropApp();
+  rc.project = p; rc.app = app;
   pane.hidden = false;
-  $("#rc-app-name").textContent = app.name && app.name !== p ? app.name : p;
-  /* Opened as a top-level page an app is same-origin with this gateway --
-     it could read the token -- unless apps have an origin of their own. */
-  const open = $("#rc-app-open");
-  if (rc.appsOrigin && app.servable) { open.href = rcAppURL(p); open.title = "Open the app in its own tab"; }
-  else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
-  $("#rc-app-reload").disabled = !app.servable;
-  if (!app.servable) {
-    rcDropApp();
-    rcAppNote("This app is a " + (app.kind || "process") + " program: it runs on the gateway's machine rather " +
-              "than in a page, so it does not show here. Run it from PasClaw Desktop.");
+  $("#rc-app-name").textContent = app.exists && app.name && app.name !== p ? app.name : p;
+  rcSyncButtons();
+  const open = $("#rc-app-open"), reload = $("#rc-app-reload");
+  $("#rc-app-upd").hidden = true;
+  if (!app.exists) {
+    /* The project is there, its app is not yet: the agent is (or is about
+       to be) writing it. It appears here when it lands (app-updated). */
+    rcDropApp(); rc.project = p; rc.app = app; rc.view = "building";
+    open.hidden = true; reload.disabled = true;
+    const run = runForSession(id), busy = !!(run && !run.done);
+    const empty = $("#rc-app-empty");
+    empty.innerHTML = busy
+      ? `${TYPING_HTML}<b>Building…</b><span>The app shows here as soon as the agent writes it.</span>`
+      : `<b>No app yet</b><span>Say what it should do in this chat, and the agent builds it here.</span>`;
+    empty.hidden = false;
+    rcAppNote("");
     return;
   }
+  $("#rc-app-empty").hidden = true;
+  if (!app.servable) {
+    if (rc.frame) { rc.frame = null; $("#rc-app-wrap").replaceChildren(); }
+    rcAppNote("");
+    rcProcShow(p, app, changed || rc.view !== "proc");
+    return;
+  }
+  if (rc.view === "proc") { rcDropApp(); rc.project = p; rc.app = app; }
+  open.hidden = false;
+  /* Opened as a top-level page an app is same-origin with this gateway --
+     it could read the token -- unless apps have an origin of their own. */
+  if (rc.appsOrigin) { open.href = rcAppURL(p); open.title = "Open the app in its own tab"; }
+  else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
+  reload.disabled = false;
   /* A frame cannot send the bearer token: on a token-gated gateway the app
      route answers 401 unless apps are served from their own origin. */
   if (gwToken() && !rc.appsOrigin) {
@@ -13877,14 +14066,14 @@ async function rcLoadApp(force) {
     try { st = (await fetch(rcAppURL(p), { cache: "no-store", credentials: "omit" })).status; } catch {}
     if (seq !== rc.appSeq) return;
     if (st === 401) {
-      rcDropApp();
+      $("#rc-app-wrap").replaceChildren(); rc.frame = null; rc.view = "note";
       rcAppNote("This gateway needs its token, which an app frame cannot send. Start it with " +
                 "--apps-port to show apps here.");
       return;
     }
   }
   rcAppNote(app.ready === false ? "The app has no entry page yet." : "");
-  rc.project = p;
+  rc.view = "frame";
   const f = document.createElement("iframe");
   f.title = "App: " + (app.name || p);
   /* Model-authored code: the desktop's sandbox, never allow-same-origin. */
@@ -13893,6 +14082,407 @@ async function rcLoadApp(force) {
   f.src = rcAppURL(p) + "?t=" + Date.now();
   rc.frame = f; rc.dirty = false;
   $("#rc-app-wrap").replaceChildren(f);
+}
+
+/* Show Project's app in the column: open it where there is room (not over
+   a phone's transcript, and not from another tab), unfold the App pane,
+   and load. */
+function rcShowApp(p) {
+  if (!p) return;
+  if (rcChatTabActive() && !rcIsOverlay() && !rcOpen()) rcSetOpen(true);
+  if (rc.folded.app) rcFold("app", false);
+  rcLoadApp(true);
+}
+
+/* A conversation was linked to a project -- by the feed, by New app, or by
+   the list after a turn. The open chat shows it at once. */
+function rcLinked(sid, p) {
+  if (!sid || !p) return;
+  const was = rcProjectOf(sid);
+  rc.links[sid] = p;
+  const s = (sessions || []).find(x => x.id === sid);
+  if (s) s.project = p;
+  if (sid === rcActiveId() && (was !== p || rc.project !== p)) rcShowApp(p);
+}
+
+/* The agent changed Project's app: reload what the pane shows of it, a
+   moment after the last change (one call writes several files). Unsaved
+   input in the app holds the reload and offers it instead. */
+function rcAppUpdated(p) {
+  if (!p) return;
+  clearTimeout(rc.updTimer);
+  rc.updTimer = setTimeout(() => {
+    if (rc.project !== p) {
+      if (rcProjectOf(rcActiveId()) === p) rcLoadApp(true);
+      return;
+    }
+    if (rc.view === "frame" && rc.dirty) { $("#rc-app-upd").hidden = false; return; }
+    if (rc.view === "proc") { rcProcRefresh(); rcLoadApp(true); return; }
+    rcLoadApp(true);
+  }, 350);
+}
+
+/* After a turn in Sid: the list knows what the turn linked. Without the
+   live feed, this is also when the pane catches up with the app. */
+async function rcAfterTurn(sid) {
+  if (!sid) return;
+  const before = rcProjectOf(sid);
+  await refreshSessions();
+  if (sid !== rcActiveId()) return;
+  const now = rcProjectOf(sid);
+  if (now && now !== before) rcShowApp(now);
+  else if (now && (!rcEv.live || rc.view === "building")) rcLoadApp(true);
+}
+
+/* ---- The desktop feed, read passively ----
+   GET /v1/desktop/events?passive=1: every event, but this page is not a
+   desktop -- it is never the screen a desktop command runs on, and a
+   permission question is not left waiting on it. Connected on first need
+   (a turn, an app on screen, New app / Projects) rather than at load, so a
+   page that never chats holds no connection open. */
+const rcEv = { src: null, live: false };
+function rcEvents() {
+  if (rcEv.src || !window.EventSource) return;
+  let src;
+  try { src = new EventSource(gwSseUrl("/v1/desktop/events?passive=1")); } catch { return; }
+  rcEv.src = src;
+  src.addEventListener("open", () => { rcEv.live = true; });
+  src.addEventListener("error", () => { rcEv.live = false; });
+  src.addEventListener("message", e => {
+    let ev;
+    try { ev = JSON.parse(e.data); } catch { return; }
+    if (!ev || !ev.type) return;
+    if (ev.type === "hello") rcEv.live = true;
+    else if (ev.type === "session-project") rcLinked(ev.session, ev.project);
+    else if (ev.type === "app-updated") {
+      if (ev.session) rcLinked(ev.session, ev.project);
+      rcAppUpdated(ev.project);
+    }
+    else if (ev.type === "app" && ev.project === rc.project && rc.view === "proc") rcProcRefresh();
+    else if (ev.type === "gap") refreshSessions();
+  });
+}
+
+/* ---- A process app's run panel ----
+   The desktop's Run window (desktop.html openProcessApp), in the pane:
+   where it runs, what it declares, its command, Run / Stop / Open, and its
+   output. Run asks the gateway first WITHOUT consent: the 409 carries the
+   exact command, and that -- not a guess -- is what the confirmation
+   shows. Polled every 3 s while the pane shows it. */
+function rcProcStop() { if (rc.procTimer) { clearInterval(rc.procTimer); rc.procTimer = null; } }
+function rcProcVisible() {
+  return rc.view === "proc" && !!rc.proc && rcChatTabActive() && rcPaneShown("app") && !document.hidden;
+}
+function rcProcEnsure() {
+  if (!rcProcVisible()) { rcProcStop(); return; }
+  if (!rc.procTimer) {
+    rc.procTimer = setInterval(() => { if (rcProcVisible()) rcProcRefresh(); else rcProcStop(); }, 3000);
+    rcProcRefresh();
+  }
+}
+function rcProcWhere(app) {
+  const remote = app.run_backend === "docker-remote", docker = app.run_backend === "docker" || remote;
+  return {
+    remote, docker,
+    where: remote ? "Runs in a container on a remote Docker host"
+         : docker ? "Runs in a container on the PasClaw host"
+                  : "Runs as a process on the PasClaw host",
+    sub: remote ? "Its files are copied in, not mounted, and it cannot publish a port back to this machine — console apps only."
+       : docker ? ""
+                : "Set shell_backend to \"docker\" to run apps in a container instead.",
+  };
+}
+function rcProcShow(p, app, rebuild) {
+  const box = $("#rc-app-proc");
+  rc.view = "proc";
+  $("#rc-app-reload").disabled = false;
+  if (rebuild || !rc.proc || rc.proc.project !== p) {
+    const w = rcProcWhere(app);
+    const host = !w.remote && rc.host ? `: <b>${escapeHtml(rc.host)}</b>` : "";
+    box.innerHTML =
+        `<div class="rc-proc-where">${escapeHtml(w.where)}${host}`
+      + (w.sub ? `<span class="sub">${escapeHtml(w.sub)}</span>` : "") + `</div>`
+      + `<dl class="rc-proc-facts"><dt>Kind</dt><dd>${escapeHtml(app.kind || "process")}</dd>`
+      + `<dt>Command</dt><dd class="mono" data-f="cmd"></dd>`
+      + (app.network ? `<dt>Network</dt><dd>${escapeHtml(app.network)}</dd>` : "")
+      + (app.env ? `<dt>Env</dt><dd>${escapeHtml(app.env)} <span class="sub">— put these in the project's app/.env</span></dd>` : "")
+      + `</dl>`
+      + `<div class="rc-proc-state"><span class="bg-chip stopped" data-f="state">stopped</span></div>`
+      + `<div class="rc-proc-bar"><button type="button" class="primary" data-act="run">${icon("play")}Run</button>`
+      + `<button type="button" class="icon-btn" data-act="stop">${icon("stop")}Stop</button>`
+      + `<button type="button" class="icon-btn" data-act="open">${icon("browser")}Open</button></div>`
+      + `<div class="ask-card" data-f="confirm" hidden></div>`
+      + `<div class="rc-proc-err" data-f="err"></div>`
+      + `<div class="rc-proc-view" data-f="view" hidden><div class="rc-app-wrap" data-f="wrap"></div>`
+      + `<a data-f="tab" href="#" target="_blank" rel="noopener noreferrer">Open in a new tab</a></div>`
+      + `<pre class="rc-proc-log" data-f="log" tabindex="0" aria-label="Run log"></pre>`;
+    const q = f => box.querySelector(`[data-f="${f}"]`);
+    rc.proc = { project: p, app, url: "", q, busy: false };
+    box.querySelector('[data-act="run"]').addEventListener("click", () => rcProcRun(p));
+    box.querySelector('[data-act="stop"]').addEventListener("click", () => rcProcStopApp(p));
+    box.querySelector('[data-act="open"]').addEventListener("click", () => rcProcOpen(p));
+  }
+  rc.proc.app = app;
+  box.hidden = false;
+  const open = $("#rc-app-open");
+  open.hidden = !rc.proc.url;
+  if (rc.proc.url) { open.href = rc.proc.url; open.title = "Open the running app in a new tab"; }
+  rcProcRender({ state: app.run_state || "stopped", port: app.run_port || 0,
+                 command: app.run_command, url: app.run_url });
+  rcProcEnsure();
+}
+function rcProcRender(info) {
+  const P = rc.proc;
+  if (!P) return;
+  const st = info.state || "stopped", chip = P.q("state");
+  chip.className = "bg-chip " + (st === "running" ? "running" : st === "failed" ? "failed" : st === "building" ? "stopping" : st);
+  chip.textContent = st + (info.port ? " · port " + info.port : "");
+  P.q("cmd").textContent = info.command || P.app.run_command || "(none)";
+  const box = $("#rc-app-proc");
+  box.querySelector('[data-act="run"]').disabled = P.busy || st === "running" || st === "building";
+  box.querySelector('[data-act="stop"]').disabled = st !== "running";
+  P.url = info.url || (info.port && st === "running" ? `http://127.0.0.1:${info.port}/` : "");
+  box.querySelector('[data-act="open"]').disabled = !P.url;
+  const open = $("#rc-app-open");
+  open.hidden = !P.url;
+  if (P.url) { open.href = P.url; open.title = "Open the running app in a new tab"; }
+  if (!P.url) { const v = P.q("view"); if (!v.hidden) { v.hidden = true; P.q("wrap").replaceChildren(); } }
+}
+async function rcProcRefresh() {
+  const P = rc.proc;
+  if (!P || rc.view !== "proc") return;
+  const p = P.project, enc = encodeURIComponent(p);
+  try {
+    const m = await (await gwFetch("/v1/apps/" + enc, { noPrompt: true })).json();
+    if (rc.proc !== P) return;
+    P.app = Object.assign({}, P.app, m);
+    rcProcRender({ state: m.run_state || "stopped", port: m.run_port || 0, command: m.run_command, url: m.run_url });
+    const l = await (await gwFetch("/v1/apps/" + enc + "/runlog", { noPrompt: true })).json();
+    if (rc.proc !== P) return;
+    const log = P.q("log");
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.textContent = (l && l.log) || "";
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  } catch {}
+}
+async function rcProcRun(p) {
+  const P = rc.proc;
+  if (!P || P.project !== p || P.busy) return;
+  P.busy = true; P.q("err").textContent = "";
+  const btn = $("#rc-app-proc").querySelector('[data-act="run"]');
+  btn.disabled = true;
+  const base = "/v1/apps/" + encodeURIComponent(p) + "/run";
+  /* Asked first WITHOUT confirm: the 409 names the exact command. Consent
+     to a hidden command is not consent. */
+  let planned = P.app.run_command || "";
+  try {
+    const r = await gwFetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 409 && j.command) planned = j.command;
+    else if (!r.ok && j.error) { P.q("err").textContent = j.error; }
+  } catch (e) { P.q("err").textContent = String(e.message || e); }
+  if (rc.proc !== P) return;
+  const w = rcProcWhere(P.app), card = P.q("confirm");
+  card.innerHTML =
+      `<div class="ask-title">Run this app?</div>`
+    + `<pre>${escapeHtml(planned || "(command unknown)")}</pre>`
+    + `<div class="ask-why">${escapeHtml(rc.host
+        ? `It runs on the PasClaw host (${rc.host}), not necessarily on this machine.`
+        : "It runs on the PasClaw host, not necessarily on this machine.")}</div>`
+    + (P.app.network ? `<div class="ask-why">It declares network access to: ${escapeHtml(P.app.network)}</div>` : "")
+    + (P.app.env ? `<div class="ask-why">It reads: ${escapeHtml(P.app.env)} (from the project's app/.env)</div>` : "")
+    + `<div class="ask-why">${escapeHtml(w.remote
+        ? "It runs inside a container on a REMOTE Docker host; its files are copied there."
+        : w.docker ? "It runs inside a container; only its app/ directory is mounted."
+        : "It runs directly on that machine, with the same reach you have.")}</div>`
+    + `<div class="ask-btns"><button type="button" class="primary" data-ans="yes">Run it</button>`
+    + `<button type="button" data-ans="no">Cancel</button></div>`;
+  card.hidden = false;
+  const done = () => { card.hidden = true; card.replaceChildren(); P.busy = false; rcProcRefresh(); };
+  card.querySelector('[data-ans="no"]').addEventListener("click", () => { done(); btn.focus(); });
+  card.querySelector('[data-ans="yes"]').addEventListener("click", async () => {
+    card.querySelectorAll("button").forEach(b => b.disabled = true);
+    try {
+      const r = await gwFetch(base, { method: "POST", headers: { "content-type": "application/json" },
+                                      body: JSON.stringify({ confirm: true }) });
+      const info = await r.json().catch(() => ({}));
+      if (!r.ok) { P.q("err").textContent = info.error || ("http " + r.status); done(); return; }
+      card.hidden = true; card.replaceChildren(); P.busy = false;
+      rcProcRender(info);
+      /* An app that serves HTTP opens straight away, here -- once it answers:
+         "started" is not "listening", and a frame loaded a moment early
+         shows a connection error that nothing would replace. */
+      if (info.url) { await rcProcReachable(info.url); if (rc.proc === P) rcProcOpen(p); }
+    } catch (e) { P.q("err").textContent = String(e.message || e); done(); return; }
+    rcProcRefresh();
+  });
+  card.querySelector('[data-ans="yes"]').focus();
+}
+async function rcProcStopApp(p) {
+  const P = rc.proc;
+  if (!P || P.project !== p) return;
+  try { await gwFetch("/v1/apps/" + encodeURIComponent(p) + "/stop", { method: "POST" }); } catch {}
+  rcProcRefresh();
+}
+/* Wait (up to ~6 s) until Url answers at all. no-cors: the answer is
+   opaque, but it resolves once something listens and rejects while
+   nothing does. */
+async function rcProcReachable(url) {
+  for (let i = 0; i < 24; i++) {
+    try { await fetch(url, { mode: "no-cors", cache: "no-store", credentials: "omit" }); return true; } catch {}
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return false;
+}
+/* A process app that serves HTTP opens IN the pane: the pane is its window.
+   Not sandboxed as an app frame -- it is a server the user chose to run, on
+   a port only they reach. Opening again points the same frame at the
+   (possibly new) url, and reloads it. */
+function rcProcOpen(p) {
+  const P = rc.proc;
+  if (!P || P.project !== p || !P.url) return;
+  const view = P.q("view"), wrap = P.q("wrap");
+  let f = wrap.querySelector("iframe");
+  if (!f) {
+    f = document.createElement("iframe");
+    f.title = "Running app: " + (P.app.name || p);
+    wrap.replaceChildren(f);
+  }
+  /* Set every time: Open again reloads it, at its (possibly new) url. */
+  f.setAttribute("src", P.url);
+  P.q("tab").href = P.url;
+  view.hidden = false;
+}
+
+/* ---- New app, and the project picker ----
+   One sheet at a time, at the top of the column -- or in the middle of an
+   empty chat, when opened from there. New app makes the project (POST
+   /v1/projects), opens its conversation (desktop-<slug>, the desktop's
+   name for it) and sends the idea as the first message; the agent builds
+   the app with the project tool while the pane shows "Building…". */
+function rcSheet(which, where) {
+  rcEvents();
+  const host = where === "empty" ? $("#empty-sheet-host") : $("#rc-sheet-host");
+  const sheets = $("#app-sheets"), na = $("#newapp-sheet"), pj = $("#projects-sheet");
+  const cur = !na.hidden ? "new" : !pj.hidden ? "projects" : "";
+  if (cur === which && sheets.parentNode === host) { rcSheetClose(); return; }
+  if (where !== "empty") {
+    if (!rcChatTabActive()) showTab("chat");
+    rcSetOpen(true);
+    $("#rc-panes").scrollTo({ top: 0 });
+  }
+  if (sheets.parentNode !== host) host.appendChild(sheets);
+  na.hidden = which !== "new";
+  pj.hidden = which !== "projects";
+  $$('[data-mk]').forEach(b => b.setAttribute("aria-expanded", String(b.dataset.mk === which &&
+    (b.dataset.where === "empty") === (where === "empty"))));
+  if (which === "new") {
+    $("#newapp-err").textContent = "";
+    setTimeout(() => $("#newapp-name").focus(), 0);
+  } else rcProjectsLoad();
+  /* In the empty chat the sheet is below the welcome: bring it into view. */
+  if (where === "empty") setTimeout(() => sheets.scrollIntoView({ block: "nearest" }), 0);
+}
+function rcSheetClose() {
+  $("#newapp-sheet").hidden = true;
+  $("#projects-sheet").hidden = true;
+  $$('[data-mk]').forEach(b => b.setAttribute("aria-expanded", "false"));
+}
+async function rcProjectsLoad() {
+  const box = $("#projects-list");
+  box.innerHTML = `<div class="rc-projs-empty">Loading…</div>`;
+  let list = null;
+  try {
+    const r = await gwFetch("/v1/projects", { noPrompt: true });
+    if (r.ok) list = ((await r.json()).projects) || [];
+  } catch {}
+  if (!list) { box.innerHTML = `<div class="rc-projs-empty">The projects could not be loaded.</div>`; return; }
+  if (!list.length) {
+    box.innerHTML = `<div class="rc-projs-empty">No projects yet. New app makes one.</div>`;
+    return;
+  }
+  const cur = rcProjectOf(rcActiveId());
+  box.innerHTML = list.map(p => {
+    const kind = p.has_app ? (p.app_kind || "app") : "no app";
+    const sub = p.description || p.name;
+    return `<button type="button" class="rc-proj${p.name === cur ? " on" : ""}" data-p="${escapeHtml(p.name)}" `
+         + `title="Open ${escapeHtml(p.title || p.name)}'s conversation">`
+         + `<span class="t"><b>${escapeHtml(p.title || p.name)}</b><span>${escapeHtml(sub)}</span></span>`
+         + `<span class="k">${escapeHtml(kind)}</span></button>`;
+  }).join("");
+  box.querySelectorAll(".rc-proj").forEach(b => b.addEventListener("click", () => rcOpenProject(b.dataset.p)));
+}
+/* A project's own conversation, desktop-<slug> -- the one the desktop keeps
+   for it -- with its app beside it. */
+async function rcOpenProject(slug) {
+  if (!slug) return;
+  rcSheetClose();
+  const sid = "desktop-" + slug;
+  rc.links[sid] = slug;
+  if (!rcChatTabActive()) showTab("chat");
+  if (rcIsOverlay()) rcSetOpen(false, false);
+  await activateSession(sid);
+  rcShowApp(slug);
+}
+async function rcNewAppSubmit(e) {
+  e.preventDefault();
+  const name = $("#newapp-name").value.trim(), idea = $("#newapp-idea").value.trim();
+  const err = $("#newapp-err"), go = $("#newapp-go");
+  err.textContent = "";
+  if (!name) { err.textContent = "Give it a name."; $("#newapp-name").focus(); return; }
+  if (!idea) { err.textContent = "Say what it should do -- that is the agent's first message."; $("#newapp-idea").focus(); return; }
+  go.disabled = true;
+  let slug = "";
+  try {
+    const r = await gwFetch("/v1/projects", { method: "POST", headers: { "content-type": "application/json" },
+                                              body: JSON.stringify({ title: name, description: idea }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.name) { err.textContent = j.error || ("The project could not be made (http " + r.status + ")."); return; }
+    slug = j.name;
+  } catch (ex) { err.textContent = String(ex.message || ex); return; }
+  finally { go.disabled = false; }
+  $("#newapp-name").value = ""; $("#newapp-idea").value = "";
+  await rcOpenProject(slug);
+  /* The idea is the conversation's first message: the agent builds from it. */
+  submitUser(idea);
+  rcLoadApp(true);
+}
+
+/* A project conversation's turn goes the way the desktop sends one: just the
+   new message, the server holding the rest (session_context), filed under
+   the desktop's title, with the project named in the top-level system
+   field so the agent knows which app it is building. */
+/* A project conversation's transcript is the gateway's, so a turn that
+   REPLACES earlier ones -- Regenerate, Retry, Edit -- has to say so: the
+   stored copy still holds the old question and answer, and the model would
+   see the question twice. The client notes it when it cuts its own view
+   (`from`: what the first replaced user turn said; `count`: how many user
+   turns from that one on the gateway holds, counting cuts not yet sent), and
+   the next turn carries it as `session_rewind`. The gateway cuts only where
+   its copy agrees, so a retried turn that was never stored cuts nothing. */
+const rcRewind = new Map();
+function rcNoteRewind(turns, from) {
+  const sid = activeSessionId, t = turns[from];
+  if (!sid || !rcDesktopProject(sid) || !t || t.role !== "u") return;
+  const pending = rcRewind.get(sid);
+  const count = turns.slice(from).filter(x => x.role === "u").length + (pending ? pending.count : 0);
+  rcRewind.set(sid, { from: t.text, count });
+}
+
+function rcProjectTurn(body, sid) {
+  const p = rcDesktopProject(sid);
+  if (!p) return body;
+  const rw = rcRewind.get(sid);
+  if (rw) { body.session_rewind = rw; rcRewind.delete(sid); }
+  const msgs = body.messages || [];
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  body.messages = msgs.filter(m => m.role === "system").concat(last && last.role === "user" ? [last] : []);
+  body.session_context = true;
+  body.session_title = "Desktop: " + p;
+  body.system = `This conversation is the PasClaw project "${p}". Its app lives in projects/${p}/app/. ` +
+    `When the user asks for something, build or change that app with the project tool ` +
+    `(action="app", name="${p}") so it opens beside this chat, and keep the reply short -- the app is the answer.`;
+  return body;
 }
 /* The app's SDK (pasclaw.js) asks its parent for its state, actions and
    reads. Only this column's frame is answered, and only for its project. */
@@ -13944,15 +14534,39 @@ function rcInit() {
   $("#ctx-toggle").addEventListener("click", () => rcPaneButton("context"));
   $("#rc-bg-all").addEventListener("click", () => { if (rcIsOverlay()) rcSetOpen(false); showTab("background"); });
   $("#rc-app-reload").addEventListener("click", () => {
-    if (rc.dirty && !confirm("Reload the app?\n\nYou have unsaved changes in it, and reloading discards them.")) return;
+    if (rc.view === "frame" && rc.dirty && !confirm("Reload the app?\n\nYou have unsaved changes in it, and reloading discards them.")) return;
     rcLoadApp(true);
   });
+  $("#rc-app-upd-go").addEventListener("click", () => rcLoadApp(true));
+  /* New app and Projects: the column's head, the App pane's head, the empty chat. */
+  $$("[data-mk]").forEach(b => b.addEventListener("click", e => {
+    e.stopPropagation();
+    rcSheet(b.dataset.mk, b.dataset.where || "column");
+  }));
+  $$("#app-sheets [data-close]").forEach(b => b.addEventListener("click", rcSheetClose));
+  $("#projects-new").addEventListener("click", () => {
+    const sheets = $("#app-sheets");
+    rcSheet("new", sheets.parentNode === $("#empty-sheet-host") ? "empty" : "column");
+  });
+  $("#newapp-form").addEventListener("submit", rcNewAppSubmit);
+  $$("#newapp-name,#newapp-idea").forEach(f => f.addEventListener("input", () => { $("#newapp-err").textContent = ""; }));
+  $("#app-sheets").addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.id === "newapp-idea")
+      $("#newapp-form").requestSubmit();
+  });
+  document.addEventListener("visibilitychange", rcProcEnsure);
+  tabHooks.chat = Object.assign(tabHooks.chat || {}, { show: () => rcProcEnsure() });
   for (const name of RC_PANES)
     $("#rc-pane-" + name + " .rc-pane-btn").addEventListener("click", () => rcFold(name, !rc.folded[name]));
 
   /* Ctrl+. (Cmd+. on a Mac) on the Chat tab; Escape puts the phone drawer away. */
   document.addEventListener("keydown", e => {
     if (!rcChatTabActive()) return;
+    /* Escape puts an open New app / Projects sheet away first. */
+    if (e.key === "Escape" && (!$("#newapp-sheet").hidden || !$("#projects-sheet").hidden)) {
+      rcSheetClose();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ".") {
       e.preventDefault();
       rcSetOpen(!rcOpen());

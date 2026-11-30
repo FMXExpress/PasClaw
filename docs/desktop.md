@@ -108,10 +108,13 @@ pasclaw project new "Spam Filter"
 pasclaw project show spam-filter
 ```
 
-A standing agent — a team's member — always has the board tools below. An
-ordinary chat's model finds them with `tool_search` and **asks you** before
-using them, in Needs you ([teams](./teams.md#flags-none--it-asks)); the old
-switch below says yes for every chat in advance:
+Every chat has `project` -- it is how any conversation builds an app (see
+[Making an app from any chat](#making-an-app-from-any-chat)). A standing
+agent — a team's member — always has the board tools below as well. An
+ordinary chat's model finds `task` and `rule` with `tool_search` and **asks
+you** before using them, in Needs you
+([teams](./teams.md#flags-none--it-asks)); the old switch below says yes for
+every chat in advance:
 
 ```json
 { "desktop_tools_enabled": true }
@@ -119,16 +122,15 @@ switch below says yes for every chat in advance:
 
 | Tool | Actions |
 |---|---|
-| `project` | `list`, `create`, `get`, `update` |
+| `project` | `list`, `create`, `get`, `update`, `app` -- every chat's |
 | `task` | `list`, `create`, `update`, `next`, `job`, `submit`, `verdict` |
 | `rule` | `draft`, `list` -- a proven held-out check for a repeated reject cause |
 
-The desktop does not need them — both clients drive the board over HTTP, and
-everything in this document works with the flag off. They exist for when you
-want the *model* to open and close its own tasks. Off by default on purpose:
-PasClaw's behaviour should not change for someone who never opens a desktop,
-and two extra tools in the schema is two extra tools the model reads every
-turn. Same opt-in shape as `cron_tool_enabled`.
+The desktop does not need `task` and `rule` — both clients drive the board
+over HTTP, and everything in this document works with the flag off. They
+exist for when you want the *model* to open and close its own tasks. Off by
+default on purpose: PasClaw's behaviour should not change for someone who
+never opens a desktop. Same opt-in shape as `cron_tool_enabled`.
 
 **Software Factory** (Start menu, or **Build with a team** in Ask PasClaw)
 starts a team on a sentence and opens its factory window — the conversation
@@ -286,6 +288,56 @@ Five kinds, cheapest first:
 
 `permissions.network` and `permissions.env` are **shown to the user before
 the app opens**, not buried in a file nobody reads.
+
+### Making an app from any chat
+
+Apps are not only the desktop's. Any conversation -- the web UI's chat, the
+CLI, a channel -- can build one, because every chat has the `project` tool
+and its **`action="app"`**:
+
+```json
+{"action": "app", "name": "packing-list", "kind": "html", "title": "Packing list",
+ "files": {"index.html": "<!doctype html>...", "style.css": "..."},
+ "window": {"width": 480, "height": 640}, "icon": "List",
+ "permissions": {"network": ["api.example.com:443"], "env": ["API_KEY"]}}
+```
+
+`files` maps paths relative to `app/` to their full text; `run` and `build`
+are the process kinds' commands (`{port}` is the port the runner assigns).
+The project is made when it does not exist yet. A later call **merges** into
+`app.json`: send one changed file, or one window field, and everything else
+-- a hand-written `build` line, the declared permissions -- stays. Refused,
+and nothing written: a path that leaves `app/` (`..`, an absolute path, a
+drive letter, a backslash, or a symbolic link inside the folder), `app.json`
+itself (send the fields), `state.json` and `.env` (the user's), a kind that
+is not one of the five, a new app with no kind, an entry that is not in the
+folder after the write, a compiled app with no `run`, and a write the
+sandbox refuses. The answer is the app's state as `GET /v1/apps/<p>`
+reports it -- `servable`, `ready`, `url` (`/apps/<p>/`), `runnable`, the
+planned command -- plus the files written.
+
+The rules an author needs ride in the tool's description, so every chat
+has them: the kinds, lightest first; that a served app runs in a sandboxed
+frame under a CSP that loads nothing from another origin (no CDN scripts,
+styles, fonts or images, no fetch elsewhere), lets no form post and leaves
+it no `localStorage`; that it keeps data through `pasclaw.js`
+(`pasclaw.getJSON` / `pasclaw.setJSON`) and never calls the API itself; and
+that a process app declares its network and env and runs only when the
+user confirms. They are one text (`AppAuthoringRules` in `PasClaw.Apps`),
+which the desktop's **Run Task** jobs put in their prompt too.
+
+The conversation that builds an app is **linked** to its project -- by
+`project` `create` or `app`, or a file tool writing into `app/` -- and the
+gateway reports the link (`"project"` on `/v1/sessions`) and announces it
+on the feed (`session-project`, then `app-updated` whenever the app
+changes); see [Gateway → Conversations linked to projects](./gateway.md#conversations-linked-to-projects).
+The web UI's chat shows the linked project's app in its right column and
+reloads it as the agent writes; its **New app** button makes a project from
+a name and an idea and starts the agent on it in the project's own
+conversation (`desktop-<slug>`, the one this desktop opens), and
+**Projects** opens any project's conversation. A process app gets the Run
+window there too: the exact command from the gateway's 409, the declared
+permissions, Run / Stop / Open and the log.
 
 ### Running the process kinds
 
@@ -551,9 +603,16 @@ poll. Events are small JSON objects with a monotonic `seq`:
  "task":"T0001","id":"J0001","status":"running"}
 ```
 
-Types: `projects`, `project`, `task`, `job`, `joblog`, `app`, `page`,
+Types: `projects`, `project`, `task`, `job`, `joblog`, `app`, `app-updated`
+(the agent changed an app's files -- an open window of it reloads),
+`session-project` (a conversation is now linked to a project), `page`,
 `workspace`, `turn-queued`, `agent`, plus `hello` on connect, `ping` on an idle
 feed, and `gap` after an overflow.
+
+`?passive=1` subscribes a reader that is not a desktop -- the web UI's chat.
+It gets every event, but no client id, so it is never the screen a
+`desktop-command` names to run its side effects, and it does not count as
+someone who can answer a permission question.
 
 **The feed proves it is alive, and the client checks.** After ~15s of
 quiet the gateway sends `{"type":"ping"}` — a data frame, not an SSE
@@ -982,7 +1041,7 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | POST | `/v1/agents/<n>/run` | give it a turn now |
 | GET | `/v1/agents/<n>/messages` | what it was told |
 | POST | `/v1/agents/supervise` | one supervision pass |
-| GET | `/v1/desktop/events` | SSE: board changes |
+| GET | `/v1/desktop/events` | SSE: board changes (`?passive=1`: a watcher, not a desktop) |
 | GET | `/v1/desktop/config` | how apps are served (origin, isolation) |
 | GET/PUT | `/v1/desktop/state` | the workspace's window layout |
 | POST | `/v1/pages/<id>/promote` | page -> app |
@@ -1047,8 +1106,12 @@ Covers the workspace layer (including the back-compat path), the project
 store and tools, the app factory (with the full path-traversal suite at both
 the resolver and the routing layer), the `docker run` argv the runner builds,
 the HTTP surface including the action allowlist, the mail bridge's triage
-rules and its idempotent merge, and blueprint data hygiene. It also runs as
-part of plain `make test`. `test-client-api` additionally exercises the
+rules and its idempotent merge, and blueprint data hygiene -- and
+`test-project-app`, the `project` tool's action `app` (its writes, the
+merge, every refusal) and the conversation link. It also runs as part of
+plain `make test`, with `test-app-link-e2e` (the link and its events over
+HTTP, against the binary) and `test-webui-app-builder-e2e` (New app,
+Projects, the App pane and a process app's Run, in Chromium). `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
 `PASCLAW_TEST_GATEWAY` is set, and skips itself otherwise.
 

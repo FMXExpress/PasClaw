@@ -58,9 +58,11 @@ The sandbox above says what is *possible*. The permissions list says what the ag
 
 The file is re-read whenever its modification time **or size** changes, and a read that cannot be used — unreadable, truncated, not JSON, no `permissions` array — **keeps the rules already in force** rather than clearing them. That matters because the file a team gateway owns is the file that gets rewritten under a running agent: a non-atomic write must not open a window with no denies in it. `pasclaw permissions list` warns when what is in force is not what is on disk. The two ways to clear the rules are both explicit: an empty array, or deleting the file.
 
-**Built in: a standing agent's tools ask.** The board tools (`project`,
-`task`, `rule`), the `agent` tool and the desktop tool's `team_up` action are
-a team's own; on a turn that is not a standing agent's, a call to one that
+**Built in: a standing agent's tools ask.** The board tools (`task`,
+`rule`), the `agent` tool and the desktop tool's `team_up` action are
+a team's own (`project` is not: it is how any chat builds the user's apps,
+it writes only their `projects/` folder through the same sandbox check as
+the file tools, and the rules above apply to it as to them); on a turn that is not a standing agent's, a call to one that
 no rule has an opinion on is treated as `ask`, with the reason saying what
 the chat wants. `team_up` is asked on every turn, a standing agent's
 included. An `allow` rule (or the old `desktop_tools_enabled` /

@@ -92,6 +92,15 @@ function AppRunInfo(const Project: string): TRunInfo;
 { Combined stdout+stderr captured so far (capped). }
 function AppRunLog(const Project: string): string;
 
+(* What GET /v1/apps/<project> answers, as JSON: the manifest (name,
+   kind, entry, window, icon), whether it is ready (the entry exists),
+   servable (page/html, with url /apps/<project>/) or runnable, its
+   declared network and env, and for a process app its run backend,
+   state, port and planned command. '' when the project does not exist.
+   One builder, so the route and the `project` tool's answer cannot drift
+   apart. *)
+function AppStatusJSON(const Project: string): string;
+
 { Every project we currently hold a child for. }
 function RunningApps: TStringList;   { caller frees }
 
@@ -125,6 +134,7 @@ uses
   PasClaw.Shell.Backend,   { TShellBackendKind -- which boundary we run in }
   PasClaw.Projects.Store,
   PasClaw.Desktop.Events,  { so an app that dies on its own says so }
+  PasClaw.JSON,            { AppStatusJSON }
   IdTCPClient;
 
 const
@@ -1088,6 +1098,57 @@ begin
   R.Free;
   LogInfo('app %s stopped', [Project]);
   Result := True;
+end;
+
+function AppStatusJSON(const Project: string): string;
+var
+  Info: TAppInfo;
+  Run: TRunInfo;
+  Root: TJsonObject;
+  Err: string;
+begin
+  Result := '';
+  if not IsSafeName(Project) or not ProjectExists(Project) or
+     not GetApp(Project, Info) then
+    Exit;
+  Root := TJsonObject.Create;
+  try
+    Root.PutBool('exists', Info.Exists);
+    Root.PutStr ('name',   Info.Name);
+    Root.PutStr ('kind',   AppKindToStr(Info.Kind));
+    Root.PutStr ('entry',  Info.Entry);
+    Root.PutInt ('width',  Info.Width);
+    Root.PutInt ('height', Info.Height);
+    Root.PutStr ('icon',   Info.Icon);
+    Root.PutBool('ready',  Info.EntryExists);
+    Root.PutBool('servable', AppIsServable(Info));
+    { What the runner would ACTUALLY do. A client that decides from
+      `kind` alone offers Run for a process app with no command and
+      gets a 400 the user can do nothing with. }
+    Root.PutBool('runnable', AppIsRunnable(Info));
+    { Declared permissions travel to the client so the desktop can show
+      them before the user opens or runs the app. }
+    Root.PutStr ('network', Info.Network);
+    Root.PutStr ('env',     Info.EnvKeys);
+    if AppIsServable(Info) then
+      Root.PutStr('url', '/apps/' + Project + '/');
+    { Process kinds carry their run state here so the desktop can render
+      a Run / Stop button without a second round trip. }
+    if Info.Exists and not AppIsServable(Info) then
+    begin
+      Run := AppRunInfo(Project);
+      Root.PutStr('run_backend', Run.Backend);
+      Root.PutStr('run_state', RunStateToStr(Run.State));
+      Root.PutInt('run_port',  Run.Port);
+      Root.PutStr('run_command', PlannedCommand(Project, Err));
+      if Run.Port > 0 then
+        Root.PutStr('run_url',
+          'http://127.0.0.1:' + IntToStr(Run.Port) + '/');
+    end;
+    Result := Root.ToJSON;
+  finally
+    Root.Free;
+  end;
 end;
 
 function AppRunInfo(const Project: string): TRunInfo;

@@ -555,13 +555,12 @@ begin
     autonomy. In `agent` there's no live scheduler, so additions apply the
     next time serve/gateway runs. }
   if EnableCron then RegisterCronTool(Result);
-  (* project/task: the desktop board. For an ORDINARY chat, opt-in
+  (* task/rule: the desktop board. For an ORDINARY chat, opt-in
      (Cfg.DesktopToolsEnabled): the desktop clients drive the board over
-     HTTP, the tools are only for when you want the model to manage it,
-     and PasClaw's behaviour should not change for someone who never opens
-     a desktop -- two extra tools in the schema is two extra tools the
-     model reads every turn. A standing agent's turn has them whatever the
-     flag says: a team is these tools, and starting one is the opt-in. *)
+     HTTP, and the tools are only for when you want the model to manage
+     it. A standing agent's turn has them whatever the flag says: a team is
+     these tools, and starting one is the opt-in. `project` is every
+     chat's either way -- it is how any conversation builds an app. *)
   RegisterProjectTools(Result, not EnableDesktopTools);
   (* agent: standing agents and the mailbox between them. Gates itself on
      the loaded config rather than taking a parameter -- the same shape
