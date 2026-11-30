@@ -4556,8 +4556,6 @@ function renderActive() {
    the authority for a turn that has one. */
 function turnsFromRecord(msgs, td) {
   const out = [];
-  const results = new Map();
-  for (const m of msgs) if (m && m.role === "tool" && m.tool_call_id) results.set(m.tool_call_id, m);
   const blob = Array.isArray(td) ? td : null;
   const byMessage = !!blob && blob.length === msgs.length;
   const callLines = s => String(s).split(/\r\n?|\n|\u2028|\u2029/)
@@ -4577,10 +4575,25 @@ function turnsFromRecord(msgs, td) {
     for (let k = 0, n = callLines(said); k < n; k++) reply.tools.push(own[k] || null);
     reply.text += said;
     if (!calls.length) return;
+    /* A batch's results are the tool turns right after it. Matched there
+       and nowhere else, each used once: an id need not be unique in the
+       session -- Gemini's are made up per response (gemini_call_<name>_<n>)
+       -- and a transcript-wide match gave every call the last result. A
+       call with no id takes the batch's next unused result. */
+    const batch = [];
+    for (let j = i + 1; j < msgs.length && msgs[j] && msgs[j].role === "tool"; j++) batch.push(msgs[j]);
+    const used = new Set();
+    const resultFor = c => {
+      let k = c.id ? batch.findIndex((r, x) => !used.has(x) && r.tool_call_id === c.id) : -1;
+      if (k < 0 && !c.id) k = batch.findIndex((r, x) => !used.has(x));
+      if (k < 0) return null;
+      used.add(k);
+      return batch[k];
+    };
     /* As streamed: every call of a batch, then every result in call order. */
     for (const c of calls) reply.text += "\n" + (c.line || "⏺ " + (c.name || "tool") + "()") + "\n";
     for (const c of calls) {
-      const r = results.get(c.id);
+      const r = resultFor(c);
       const detail = { name: c.name || "", args: c.args || "" };
       if (r) {
         const body = r.content || "";

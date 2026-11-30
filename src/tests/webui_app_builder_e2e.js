@@ -343,6 +343,32 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     check(JSON.stringify(rw) === JSON.stringify([{ from: "b", count: 2 }, { from: "x", count: 1 }, null, { from: "a", count: 2 }, null]),
       "the rewind rule: an earlier exchange, a compacted front, nothing to replace, the first question, a disagreement",
       "rcRewindFor: " + JSON.stringify(rw));
+    /* Rebuilding cards from a stored transcript whose call ids repeat (as
+       Gemini's made-up ones do, per response): each call gets the result
+       that answered its own batch -- not the last one with that id. */
+    const cards = await page.evaluate(() => {
+      const call = (id, args) => ({ id, name: "fs_read", args });
+      const msgs = [
+        { role: "user", content: "read a" },
+        { role: "assistant", content: "", tool_calls: [call("gemini_call_fs_read_0", '{"path":"a.txt"}')] },
+        { role: "tool", tool_call_id: "gemini_call_fs_read_0", content: "contents of A" },
+        { role: "assistant", content: "A read" },
+        { role: "user", content: "read b" },
+        { role: "assistant", content: "", tool_calls: [call("gemini_call_fs_read_0", '{"path":"b.txt"}')] },
+        { role: "tool", tool_call_id: "gemini_call_fs_read_0", content: "ERROR: no such file b.txt" },
+        { role: "assistant", content: "B failed" },
+        { role: "user", content: "read c and d" },
+        { role: "assistant", content: "", tool_calls: [call("dup", "c"), call("dup", "d")] },
+        { role: "tool", tool_call_id: "dup", content: "C" },
+        { role: "tool", tool_call_id: "dup", content: "D" },
+        { role: "assistant", content: "done" },
+      ];
+      return turnsFromRecord(msgs, null).filter(t => t.role === "a")
+        .map(t => (t.tools || []).map(d => d.result !== undefined ? d.result : "ERR:" + d.err));
+    });
+    check(JSON.stringify(cards) === JSON.stringify([["contents of A"], ["ERR:no such file b.txt"], ["C", "D"]]),
+      "rebuilt cards: a call id repeated across responses (Gemini's), or within one, keeps each call's own result",
+      "the cards' results: " + JSON.stringify(cards));
 
     /* ---- New app in the column, and in the App pane's head ---- */
     check(await page.locator("#rc-app-new").isVisible() && !(await page.locator("#rc-new-app").isVisible()),
