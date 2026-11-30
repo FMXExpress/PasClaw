@@ -1104,6 +1104,10 @@ begin
 
   { --- state store --- }
   ExpectStatus('PUT', '/v1/apps/spam-filter/state/rules', '["a","b"]', 200, 'state put');
+  { Now that state.json exists, it still is not an asset -- plain or keyed. }
+  ExpectNoFile('/apps/spam-filter/state.json', 'the saved state is not served as a file');
+  ExpectNoFile('/apps/spam-filter/~' + AppFrameKey('spam-filter') + '/state.json',
+               'nor under the frame key');
   ExpectField('GET', '/v1/apps/spam-filter/state/rules', '', 'value', '["a","b"]',
               'state round-trips verbatim');
   { An unset key answers 200 with exists:false -- an app's first run reads

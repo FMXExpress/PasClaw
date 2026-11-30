@@ -588,6 +588,10 @@ begin
   end;
   if not IsSafeRelPath(Rel) then Exit;
   if not IsServableExt(ExtractFileExt(Rel)) then Exit;
+  { The app's state store is data, not an asset: what pasclaw.setJSON
+    saved goes out only through the state API, and an export leaves it
+    behind for the same reason. Its .json extension would serve it. }
+  if SameText(NormalizePathSep(Rel), 'state.json') then Exit;
 
   Full := JoinPath(Dir, Rel);
   { Second barrier: whatever the path text did, the result must still sit
