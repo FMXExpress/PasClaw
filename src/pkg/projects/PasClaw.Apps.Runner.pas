@@ -98,8 +98,17 @@ function AppRunLog(const Project: string): string;
    declared network and env, and for a process app its run backend,
    state, port and planned command. '' when the project does not exist.
    One builder, so the route and the `project` tool's answer cannot drift
-   apart. *)
-function AppStatusJSON(const Project: string): string;
+   apart.
+
+   They differ in one field on purpose. FrameURL makes `url` the keyed URL
+   the operator's UI frames the app from (AppFrameURL, /apps/<p>/~<key>/) --
+   what the route answers, behind the gateway's own checks. Without it
+   `url` is the plain /apps/<p>/, which is what the `project` tool reports:
+   the model has no use for the key, a key in a tool result travels to the
+   model's provider and into the saved transcript, and it dies with the
+   gateway process, while /apps/<p>/ stays a working link the model can
+   give the user. *)
+function AppStatusJSON(const Project: string; FrameURL: Boolean = False): string;
 
 { Every project we currently hold a child for. }
 function RunningApps: TStringList;   { caller frees }
@@ -1100,7 +1109,7 @@ begin
   Result := True;
 end;
 
-function AppStatusJSON(const Project: string): string;
+function AppStatusJSON(const Project: string; FrameURL: Boolean): string;
 var
   Info: TAppInfo;
   Run: TRunInfo;
@@ -1131,7 +1140,12 @@ begin
     Root.PutStr ('network', Info.Network);
     Root.PutStr ('env',     Info.EnvKeys);
     if AppIsServable(Info) then
-      Root.PutStr('url', '/apps/' + Project + '/');
+    begin
+      if FrameURL then
+        Root.PutStr('url', AppFrameURL(Project))
+      else
+        Root.PutStr('url', '/apps/' + Project + '/');
+    end;
     { Process kinds carry their run state here so the desktop can render
       a Run / Stop button without a second round trip. }
     if Info.Exists and not AppIsServable(Info) then

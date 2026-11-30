@@ -688,6 +688,108 @@ begin
   ExpectTrue(not IsDesktopPath('/v1/decisionsx'), 'and not a path that only starts like one');
 end;
 
+(* The keyed URL an app is framed from (AppFrameURL, /apps/<p>/~<key>/).
+   An app frame's origin is opaque, so its ES modules, imports and fetches
+   of its own files arrive with Origin: null, which a token-less gateway
+   refuses from anyone else. Pinned here: the keyed URL serves exactly what
+   the plain one does, a wrong key is a 404, GET /v1/apps/<p> hands the key
+   to the operator's UI while the `project` tool's answer leaves it out,
+   and IsKeyedAppPath / IsAppFrameRequest -- what the gateway checks before
+   it lets the opaque origin through -- hold for the app's own key only.
+   Needs the spam-filter html app. *)
+procedure TestKeyedAppFrames;
+var
+  R: TDesktopResponse;
+  Key, OtherKey, Base, Wrong, Err: string;
+  I: Integer;
+  Hex: Boolean;
+begin
+  Key := AppFrameKey('spam-filter');
+  Hex := Length(Key) = 32;
+  for I := 1 to Length(Key) do
+    if not CharInSet(Key[I], ['0'..'9', 'a'..'f']) then Hex := False;
+  ExpectTrue(Hex, 'the frame key is 32 hex digits: "' + Key + '"');
+  ExpectStr(AppFrameKey('spam-filter'), Key, 'and stays the same while the gateway runs');
+  CreateProject('Frame Other', 'frame-other', '', Err);
+  WriteFileText(JoinPath(ProjectAppDir('frame-other'), 'app.json'),
+    '{"name":"Frame Other","kind":"html","entry":"index.html"}');
+  WriteFileText(JoinPath(ProjectAppDir('frame-other'), 'index.html'), '<h1>other</h1>');
+  OtherKey := AppFrameKey('frame-other');
+  ExpectTrue((OtherKey <> '') and (OtherKey <> Key), 'each project has a key of its own');
+  Base  := '/apps/spam-filter/~' + Key + '/';
+  Wrong := '/apps/spam-filter/~' + StringOfChar('0', 32) + '/';
+
+  { Handed to the operator's UI, not to the model. }
+  ExpectField('GET', '/v1/apps/spam-filter', '', 'url', Base,
+              'GET /v1/apps/<p> answers the keyed url the UI frames the app from');
+  ExpectTrue((Pos('"url":"/apps/spam-filter/"', Squeeze(AppStatusJSON('spam-filter'))) > 0) and
+             (Pos(Key, AppStatusJSON('spam-filter')) = 0),
+             'the `project` tool''s answer keeps the plain url, without the key: ' +
+             AppStatusJSON('spam-filter'));
+
+  { The keyed URL serves what the plain one does. }
+  if Req('GET', Base + 'index.html', '', R) then
+  begin
+    ExpectTrue((R.Status = 200) and (R.FilePath <> ''),
+               'the keyed URL serves the app''s file (' + IntToStr(R.Status) + ')');
+    ExpectTrue(Pos('Content-Security-Policy', R.Headers) > 0, 'under the same CSP');
+    ExpectTrue(Pos('Vary: Origin', R.Headers) > 0,
+               'and says the answer varies by Origin: ' + R.Headers);
+  end
+  else
+    Fail_('keyed asset route not handled');
+  ExpectStatus('GET', Base, '', 200, 'the keyed directory serves the entry');
+  if Req('GET', Base + 'pasclaw.js', '', R) then
+  begin
+    ExpectTrue(R.Status = 200, 'the keyed URL serves the virtual SDK (' + IntToStr(R.Status) + ')');
+    ExpectTrue(Pos('"spam-filter"', R.Body) > 0, 'scoped to its project');
+    ExpectTrue(Pos('Vary: Origin', R.Headers) > 0, 'and varying by Origin too');
+  end
+  else
+    Fail_('keyed SDK route not handled');
+  if Req('GET', '/apps/spam-filter/index.html', '', R) then
+    ExpectTrue((R.Status = 200) and (Pos('Vary', R.Headers) = 0),
+               'the plain URL is served as before')
+  else
+    Fail_('plain asset route not handled');
+
+  { A key that is not the project's opens nothing. }
+  ExpectStatus('GET', Wrong + 'index.html', '', 404, 'a wrong key is a 404');
+  ExpectStatus('GET', Wrong + 'pasclaw.js', '', 404, 'for the virtual SDK too');
+  ExpectStatus('GET', Wrong, '', 404, 'and for the entry');
+  ExpectStatus('GET', '/apps/spam-filter/~' + OtherKey + '/index.html', '', 404,
+               'another project''s key is a 404');
+  ExpectStatus('GET', '/apps/spam-filter/~' + UpperCase(Key) + '/index.html', '', 404,
+               'the key is not case-folded');
+  ExpectNoFile(Base + '../project.json', 'traversal under the key');
+  ExpectNoFile(Base + '%2e%2e/project.json', 'encoded traversal under the key');
+  ExpectNoFile('/apps/spam-filter/~' + Key + '/../../frame-other/app/index.html',
+               'out of the app under the key');
+
+  { The check the gateway makes. }
+  ExpectTrue(IsKeyedAppPath(Base + 'pasclaw.js'), 'a keyed path with the right key');
+  ExpectTrue(IsKeyedAppPath('/apps/spam-filter/~' + Key), 'the key alone');
+  ExpectTrue(not IsKeyedAppPath(Wrong + 'pasclaw.js'), 'a wrong key is no keyed path');
+  ExpectTrue(not IsKeyedAppPath('/apps/spam-filter/pasclaw.js'), 'nor is a missing one');
+  ExpectTrue(not IsKeyedAppPath('/apps/spam-filter/~/pasclaw.js'), 'nor an empty one');
+  ExpectTrue(not IsKeyedAppPath('/apps/spam-filter/~' + OtherKey + '/pasclaw.js'),
+             'nor another project''s key');
+  ExpectTrue(not IsKeyedAppPath('/apps/frame-other/~' + Key + '/pasclaw.js'),
+             'nor this key on another project');
+  ExpectTrue(not IsKeyedAppPath('/apps/~' + Key + '/pasclaw.js'), 'nor a key in the project slot');
+  ExpectTrue(not IsKeyedAppPath('/v1/apps/spam-filter/~' + Key + '/state'), 'only under /apps/');
+  ExpectTrue(IsAppFrameRequest('GET', Base + 'main.js', 'null'),
+             'an app frame''s own module: GET, keyed, Origin null');
+  ExpectTrue(IsAppFrameRequest('HEAD', Base + 'main.js', 'null'), 'HEAD too');
+  ExpectTrue(not IsAppFrameRequest('POST', Base + 'main.js', 'null'), 'not a POST');
+  ExpectTrue(not IsAppFrameRequest('GET', Base + 'main.js', ''), 'not without the opaque Origin');
+  ExpectTrue(not IsAppFrameRequest('GET', Base + 'main.js', 'https://evil.example'),
+             'not another site''s Origin');
+  ExpectTrue(not IsAppFrameRequest('GET', '/apps/spam-filter/main.js', 'null'), 'not unkeyed');
+  ExpectTrue(not IsAppFrameRequest('GET', Wrong + 'main.js', 'null'), 'not with a wrong key');
+  ExpectTrue(not IsAppFrameRequest('GET', '/v1/apps/spam-filter/state/k', 'null'), 'not the API');
+end;
+
 var
   R: TDesktopResponse;
   Err, AppDir, Slug, Blueprint: string;
@@ -1002,6 +1104,10 @@ begin
 
   { --- state store --- }
   ExpectStatus('PUT', '/v1/apps/spam-filter/state/rules', '["a","b"]', 200, 'state put');
+  { Now that state.json exists, it still is not an asset -- plain or keyed. }
+  ExpectNoFile('/apps/spam-filter/state.json', 'the saved state is not served as a file');
+  ExpectNoFile('/apps/spam-filter/~' + AppFrameKey('spam-filter') + '/state.json',
+               'nor under the frame key');
   ExpectField('GET', '/v1/apps/spam-filter/state/rules', '', 'value', '["a","b"]',
               'state round-trips verbatim');
   { An unset key answers 200 with exists:false -- an app's first run reads
@@ -1280,6 +1386,8 @@ begin
   end
   else
     Fail_('SDK route not handled');
+
+  TestKeyedAppFrames;
 
   { ------------------------------------------------------------ blueprints -- }
   if Req('GET', '/v1/projects/spam-filter/blueprint', '', R) then
@@ -1624,8 +1732,15 @@ begin
                      '<h2>Open bugs</h2><p>Four over 30 days.</p>', Sources, Err);
   ExpectTrue(PageId <> '', 'a page to promote');
 
-  ExpectStatus('POST', '/v1/pages/' + PageId + '/promote', '', 200,
-               'a page promotes to an app');
+  if Req('POST', '/v1/pages/' + PageId + '/promote', '', R) then
+  begin
+    ExpectTrue(R.Status = 200, 'a page promotes to an app (' + IntToStr(R.Status) + ')');
+    ExpectTrue(Pos(Squeeze('"url":"' + AppFrameURL('open-bugs-by-age') + 'index.html"'),
+                   Squeeze(R.Body)) > 0,
+               'and answers the keyed url the UI frames it from: ' + R.Body);
+  end
+  else
+    Fail_('promote not handled');
   ExpectTrue(ProjectExists('open-bugs-by-age'), 'and lands as a real project');
   ExpectTrue(GetApp('open-bugs-by-age', AppInfo) and AppInfo.Exists,
              'with an app manifest');

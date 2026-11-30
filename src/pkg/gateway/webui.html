@@ -272,6 +272,19 @@
   .rc-app-empty[hidden]{display:none}
   .rc-app-empty b{font-size:13px;font-weight:600;color:var(--text)}
   .rc-app-empty .typing{padding:.1rem 0 .2rem}
+  /* An app the pane does not start by itself: Start automatically is off
+     for it, or it was starting when the page last stopped. */
+  .rc-app-start{gap:.4rem}
+  .rc-app-start b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rc-app-start span:empty{display:none}
+  .rc-app-start button{display:inline-flex;align-items:center;gap:.35rem;margin-top:.2rem}
+  .rc-app-start button svg.ic{width:13px;height:13px}
+  .rc-app-auto{display:flex;align-items:center;gap:.5rem;margin:.5rem 0 0;font-size:12px;color:var(--text-2)}
+  .rc-app-auto[hidden]{display:none}
+  .rc-app-auto label{cursor:pointer}
+  .rc-app-auto .switch{width:28px;height:16px}
+  .rc-app-auto .switch>span::after{width:10px;height:10px}
+  .rc-app-auto .switch input:checked+span::after{transform:translateX(12px)}
   .rc-app-upd{display:flex;align-items:center;gap:.5rem;margin:0 0 .45rem;padding:.35rem .5rem .35rem .65rem;
     border:1px solid var(--accent-line);border-radius:var(--radius);background:var(--accent-soft);
     font-size:12px;color:var(--text)}
@@ -3029,8 +3042,16 @@
             <div class="rc-app-upd" id="rc-app-upd" hidden><span>The agent changed the app. You have unsaved input in it.</span>
               <button type="button" class="icon-btn" id="rc-app-upd-go">Reload</button></div>
             <div class="rc-app-empty" id="rc-app-empty" hidden></div>
+            <div class="rc-app-empty rc-app-start" id="rc-app-start" hidden>
+              <b id="rc-app-start-name"></b><span id="rc-app-start-why"></span>
+              <button type="button" class="primary" id="rc-app-start-go"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Start</button>
+            </div>
             <div class="rc-app-wrap" id="rc-app-wrap"></div>
             <div class="rc-proc" id="rc-app-proc" hidden></div>
+            <div class="rc-app-auto" id="rc-app-auto" hidden>
+              <span class="switch"><input type="checkbox" role="switch" id="rc-app-autostart" checked><span></span></span>
+              <label for="rc-app-autostart">Start automatically</label>
+            </div>
             <div class="rc-note" id="rc-app-note" hidden></div>
           </div>
         </section>
@@ -4511,6 +4532,82 @@ function renderActive() {
   rcSyncChat();
 }
 
+/* A stored transcript as the chat draws it: each user turn, then ONE
+   assistant turn holding everything the agent did for it -- the same shape
+   a turn has while it streams.
+
+   A transcript the gateway wrote (any turn sent with X-PasClaw-Session; a
+   project chat's whole transcript, since session_context leaves it to the
+   gateway; a CLI or desktop chat) keeps a turn's tool work as structure:
+   assistant turns carrying tool_calls, tool turns carrying the results,
+   joined by tool_call_id, and a final assistant turn with the answer. The
+   cards are rebuilt from that record -- each call's line and its result's
+   line as the gateway streamed them (it hands both over, `line`), and the
+   full args and result as the card's body -- so they survive a reload with
+   no help from this page. Reading only the role/content pairs drew such a
+   turn as an empty reply and then the answer, with no cards at all.
+
+   A turn this page saved itself (an ordinary chat's earlier turns, which it
+   resends as history) is plain: the ⏺/⎿ lines are in its text, and the
+   card bodies come from the tool_details blob saved beside it. That blob is
+   index-aligned to the stored messages once the gateway has merged it into
+   a structured transcript, and to the user/assistant turns otherwise; its
+   length says which. It is used only for such plain turns -- the record is
+   the authority for a turn that has one. */
+function turnsFromRecord(msgs, td) {
+  const out = [];
+  const blob = Array.isArray(td) ? td : null;
+  const byMessage = !!blob && blob.length === msgs.length;
+  const callLines = s => String(s).split(/\r\n?|\n|\u2028|\u2029/)
+    .filter(ln => ln.replace(/^\s+/, "").startsWith("⏺")).length;
+  let flat = 0, reply = null;
+  msgs.forEach((m, i) => {
+    /* Tool turns are drawn through their calls; system turns not at all. */
+    if (!m || (m.role !== "user" && m.role !== "assistant")) return;
+    const saved = blob ? blob[byMessage ? i : flat] : null;
+    flat++;
+    if (m.role === "user") { reply = null; out.push({ role: "u", text: m.content || "" }); return; }
+    if (!reply) { reply = { role: "a", text: "", tools: [] }; out.push(reply); }
+    const said = m.content || "", calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+    /* Cards already written into the text (a plain turn) take the blob's
+       bodies, one per card, so the cards after them stay aligned. */
+    const own = !calls.length && Array.isArray(saved) ? saved : [];
+    for (let k = 0, n = callLines(said); k < n; k++) reply.tools.push(own[k] || null);
+    reply.text += said;
+    if (!calls.length) return;
+    /* A batch's results are the tool turns right after it. Matched there
+       and nowhere else, each used once: an id need not be unique in the
+       session -- Gemini's are made up per response (gemini_call_<name>_<n>)
+       -- and a transcript-wide match gave every call the last result. A
+       call with no id takes the batch's next unused result. */
+    const batch = [];
+    for (let j = i + 1; j < msgs.length && msgs[j] && msgs[j].role === "tool"; j++) batch.push(msgs[j]);
+    const used = new Set();
+    const resultFor = c => {
+      let k = c.id ? batch.findIndex((r, x) => !used.has(x) && r.tool_call_id === c.id) : -1;
+      if (k < 0 && !c.id) k = batch.findIndex((r, x) => !used.has(x));
+      if (k < 0) return null;
+      used.add(k);
+      return batch[k];
+    };
+    /* As streamed: every call of a batch, then every result in call order. */
+    for (const c of calls) reply.text += "\n" + (c.line || "⏺ " + (c.name || "tool") + "()") + "\n";
+    for (const c of calls) {
+      const r = resultFor(c);
+      const detail = { name: c.name || "", args: c.args || "" };
+      if (r) {
+        const body = r.content || "";
+        if (body.startsWith("ERROR: ")) detail.err = body.slice(7); else detail.result = body;
+      }
+      reply.tools.push(detail);
+      reply.text += (r && r.line ? r.line : "  ⎿ " + (r ? "(result)" : "(no result)")) + "\n";
+    }
+  });
+  for (const t of out) if (t.tools && !t.tools.some(Boolean)) delete t.tools;
+  /* A reply with nothing in it (a turn stopped before any word or call). */
+  return out.filter(t => t.role !== "a" || t.text.trim() || t.tools);
+}
+
 /* Switch to a stored session: pull its transcript and show it. Allowed
    while a turn runs -- in this chat or another: a chat with a turn in
    flight (or still being saved) is shown from that turn's own copy, which
@@ -4527,6 +4624,9 @@ async function activateSession(id) {
     return;
   }
   activeTurns = [];
+  /* Another tab may have added to a project chat: what the gateway holds is
+     read again at its next send. */
+  rcStored.delete(id);
   syncStreaming();
   renderSessions();
   clearLog();
@@ -4540,19 +4640,7 @@ async function activateSession(id) {
        sessions while this request was in flight, drop the late response
        rather than overwriting the now-active conversation. */
     if (activeSessionId !== id) return;
-    for (const msg of (j.messages || [])) {
-      if (msg.role === "user") loaded.push({ role: "u", text: msg.content || "" });
-      else if (msg.role === "assistant") loaded.push({ role: "a", text: msg.content || "" });
-      /* tool/system turns aren't shown in the web transcript */
-    }
-    /* Rehydrate the expandable tool-card bodies from the server's opaque
-       tool_details blob (index-aligned to this same user/assistant sequence).
-       Absent for TUI/agent-created sessions -> cards fall back to the ⎿
-       summary embedded in the content, as before. */
-    const td = j.tool_details;
-    if (Array.isArray(td))
-      for (let i = 0; i < loaded.length && i < td.length; i++)
-        if (td[i]) loaded[i].tools = td[i];
+    loaded = turnsFromRecord(j.messages || [], j.tool_details);
   } catch { /* leave empty on a failed load */ }
   if (activeSessionId !== id) return;   // switched away during the await
   activeTurns = loaded;
@@ -4865,9 +4953,6 @@ function attachActions(row, role, index) {
    the user clicked regenerate on an assistant turn or after an edit. */
 function regenerateAt(index) {
   if (streaming) return;
-  let u = index - 1;
-  while (u > 0 && activeTurns[u].role !== "u") u--;
-  rcNoteRewind(activeTurns, u);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   streamAssistant();   // persists on completion
@@ -4879,7 +4964,6 @@ function retryAt(index) {
   if (streaming) return;
   let k = index;
   while (k > 0 && activeTurns[k - 1].role !== "u") k--;
-  rcNoteRewind(activeTurns, k - 1);
   activeTurns = activeTurns.slice(0, k);
   renderActive();
   streamAssistant();
@@ -4892,7 +4976,6 @@ function editTurn(index) {
   const t = activeTurns[index];
   if (!t) return;
   m.value = t.text; autosizeMsg();
-  rcNoteRewind(activeTurns, index);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   persistActive();
@@ -5078,8 +5161,16 @@ async function streamAssistant() {
      surface as content deltas (the gateway emits ⏺/⎿ markers per
      PasClaw.Gateway.ToolView). Built from this chat's own turns and sent
      under its own session id, whatever is open by the time it goes. */
-  /* A project's own conversation goes the way the desktop sends it. */
-  const body = rcProjectTurn(Object.assign({ stream: true }, chatRequestBody(turns)), sid);
+  /* A project's own conversation goes the way the desktop sends it, with
+     what this turn replaces of the gateway's copy (rcRewindFor). */
+  let rewind = null;
+  if (rcDesktopProject(sid)) {
+    const users = rcUserTexts(turns), sent = users.pop();
+    const stored = await rcStoredUsers(sid);
+    rewind = stored ? rcRewindFor(users, stored) : null;
+    run.proj = { users, sent };
+  }
+  const body = rcProjectTurn(Object.assign({ stream: true }, chatRequestBody(turns)), sid, rewind);
   /* X-PasClaw-Asks: this page draws a question for the operator in the
      chat (renderRunAsks), so the gateway sends it down this stream. */
   const headers = { "content-type": "application/json", "accept": "text/event-stream",
@@ -5155,6 +5246,14 @@ async function streamAssistant() {
     if (err && err.name !== "AbortError") run.error = String(err);
   } finally {
     run.done = true;
+    /* What the gateway holds now -- set before Send comes back, since a
+       Regenerate right after reads it: after a finished turn, the questions
+       kept plus this one; after a failed or stopped one it is not known (the
+       gateway may or may not have saved it), so the next send reads it. */
+    if (run.proj) {
+      if (!run.error && !run.abort.signal.aborted) rcStored.set(sid, run.proj.users.concat([run.proj.sent]));
+      else rcStored.delete(sid);
+    }
     const shown = activeTurns === turns;   // its chat is the one on screen
     if (!run.discard) {
       if (run.text) {
@@ -13791,10 +13890,11 @@ function initContext() {
    files a project's conversation as `desktop-<project slug>` (desktop.html,
    docs/desktop.md "Conversations live on the server"); `desktop-shell` is
    the desktop's shell, not a project. The app comes from GET
-   /v1/apps/<slug> and is framed from the gateway's own app route,
-   /apps/<slug>/ (on the apps origin when the gateway has one), with the
-   desktop's sandbox: scripts and forms, never same-origin, so the app's
-   code cannot reach this page or its token. The frame's pasclaw.js asks
+   /v1/apps/<slug> and is framed from the gateway's own app route, at the
+   url that answer carries, /apps/<slug>/~<key>/ (on the apps origin when
+   the gateway has one; rcAppURL), with the desktop's sandbox: scripts and
+   forms, never same-origin, so the app's code cannot reach this page or
+   its token. The frame's pasclaw.js asks
    its parent for its state store; that broker is here too, scoped to this
    frame's project exactly as the desktop's is. */
 const RC_OPEN_KEY = "pasclaw.rc.open", RC_WIDTH_KEY = "pasclaw.rc.width", RC_PANES_KEY = "pasclaw.rc.panes";
@@ -13803,10 +13903,77 @@ const rc = { chat: undefined, project: "", frame: null, dirty: false, appSeq: 0,
              folded: {}, bgSig: "", hidLeft: false,
              /* session id -> project, from the feed and New app, ahead of the list */
              links: {}, view: "", app: null, proc: null, procTimer: null, updTimer: 0, host: "",
-             want: "" /* the project the last rcLoadApp asked for */ };
+             want: "", /* the project the last rcLoadApp asked for */
+             started: "", /* the project whose app the pane has started, since it last showed another */
+             settle: 0, loadedAt: 0, crashed: "",
+             page: Math.random().toString(36).slice(2) + Date.now().toString(36) };
 
 function rcGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function rcPut(k, v) { try { localStorage.setItem(k, v); } catch {} }
+function rcDel(k) { try { localStorage.removeItem(k); } catch {} }
+
+/* ---- Starting an app: Start automatically, and the crash guard ----
+   An app is model-written code, and some of it is heavy: a WebGPU game can
+   take the tab's renderer down with it, and a pane that frames the app on
+   every load then does it again on every reload -- the tab stays blank,
+   while a new one is fine. So:
+
+     Start automatically  per app, remembered here (on by default): off, the
+                          pane shows the app's name and Start instead of
+                          the frame.
+     The crash guard      just before the pane frames an app it records
+                          {project, at, page} as "starting", and clears it
+                          once the page has stayed alive and drawing for
+                          RC_SETTLE_MS after the frame loaded (or is closed
+                          normally after that long). A page that loads and
+                          finds the record still there for the app it is
+                          about to show -- the last one died, or was
+                          reloaded, while that app was starting -- shows
+                          Start and says why, rather than starting it again.
+                          One record: the last app framed.
+
+   A frame the pane takes down itself (another chat, another app) clears its
+   own record: that app is no longer running. Process apps are started by an
+   explicit Run already and are not affected. */
+const RC_AUTO_KEY = "pasclaw.rc.autostart", RC_STARTING_KEY = "pasclaw.rc.starting", RC_SETTLE_MS = 8000;
+function rcAutoMap() {
+  try { const m = JSON.parse(rcGet(RC_AUTO_KEY) || "{}"); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; }
+  catch { return {}; }
+}
+function rcAutoStart(p) { return rcAutoMap()[p] !== false; }
+function rcSetAutoStart(p, on) {
+  const m = rcAutoMap();
+  if (on) delete m[p]; else m[p] = false;
+  if (Object.keys(m).length) rcPut(RC_AUTO_KEY, JSON.stringify(m)); else rcDel(RC_AUTO_KEY);
+}
+function rcStarting() {
+  try {
+    const r = JSON.parse(rcGet(RC_STARTING_KEY) || "null");
+    return r && typeof r === "object" && typeof r.project === "string" ? r : null;
+  } catch { return null; }
+}
+/* Clear the record, but only this page's own for that project: another
+   tab may be starting an app too. */
+function rcStartingDone(p) {
+  const r = rcStarting();
+  if (r && r.page === rc.page && (!p || r.project === p)) rcDel(RC_STARTING_KEY);
+}
+/* Arm the clear: once the frame has loaded and RC_SETTLE_MS have passed,
+   and the page has drawn a frame after that (a page that is not drawing
+   has not survived the app yet; a hidden tab clears when it shows again). */
+function rcSettleArm(f, p) {
+  f.addEventListener("load", () => {
+    if (rc.frame !== f) return;
+    rc.loadedAt = Date.now();
+    clearTimeout(rc.settle);
+    rc.settle = setTimeout(() => requestAnimationFrame(() => { if (rc.frame === f) rcStartingDone(p); }), RC_SETTLE_MS);
+  });
+}
+window.addEventListener("pagehide", () => {
+  if (rc.frame && rc.started && rc.loadedAt && Date.now() - rc.loadedAt >= RC_SETTLE_MS) rcStartingDone(rc.started);
+});
+/* Read once, at load: a record left by an earlier page. */
+(() => { const r = rcStarting(); if (r && r.page !== rc.page) rc.crashed = r.project; })();
 function rcChatTabActive() { const t = $("#tab-chat"); return !!t && t.classList.contains("active"); }
 /* The phone layout, where both columns are drawers (the left's test). */
 function rcIsOverlay() { return sidebarIsOverlay(); }
@@ -13980,8 +14147,21 @@ function rcDesktopProject(id) {
   return m && m[1] !== "shell" && m[1].length <= 64 ? m[1] : "";
 }
 function rcActiveId() { try { return activeSessionId || ""; } catch { return ""; } }
-function rcAppURL(p) { return (rc.appsOrigin || "") + "/apps/" + encodeURIComponent(p) + "/"; }
+/* Where an app is framed from: the url its manifest (GET /v1/apps/<p>)
+   carries, /apps/<p>/~<key>/, on the apps origin when there is one. The
+   frame's origin is opaque, so its ES modules, imports and fetches of its
+   own files go out with Origin: null, and the gateway lets those through
+   only under the project's key, which only this page is handed. */
+function rcAppURL(p, app) {
+  const u = app && /^\/apps\/[^/?#~]+\/(~[0-9a-f]{32}\/)?$/.test(app.url || "")
+    ? app.url : "/apps/" + encodeURIComponent(p) + "/";
+  return (rc.appsOrigin || "") + u;
+}
 function rcDropApp() {
+  /* The app this pane started is no longer running: its record goes too. */
+  if (rc.started) rcStartingDone(rc.started);
+  clearTimeout(rc.settle);
+  rc.started = ""; rc.loadedAt = 0;
   rc.project = ""; rc.frame = null; rc.dirty = false; rc.view = ""; rc.app = null; rc.proc = null;
   rcProcStop();
   const wrap = $("#rc-app-wrap"), proc = $("#rc-app-proc"), empty = $("#rc-app-empty"), upd = $("#rc-app-upd");
@@ -13989,6 +14169,9 @@ function rcDropApp() {
   if (proc) { proc.replaceChildren(); proc.hidden = true; }
   if (empty) { empty.replaceChildren(); empty.hidden = true; }
   if (upd) upd.hidden = true;
+  const start = $("#rc-app-start"), auto = $("#rc-app-auto");
+  if (start) start.hidden = true;
+  if (auto) auto.hidden = true;
 }
 function rcAppNote(text) {
   const n = $("#rc-app-note");
@@ -14005,7 +14188,10 @@ async function rcDesktopConfig() {
     rc.host = (c && c.host) || "";
   } catch { rc.appsOrigin = ""; }
 }
-async function rcLoadApp(force) {
+/* `start`: the user asked for the app (Start). Otherwise an app the pane
+   has not started yet starts only when Start automatically is on for it
+   and it was not starting when the last page stopped. */
+async function rcLoadApp(force, start) {
   const pane = $("#rc-pane-app");
   if (!pane) return;
   const id = rcActiveId(), p = rcProjectOf(id), seq = ++rc.appSeq;
@@ -14046,8 +14232,13 @@ async function rcLoadApp(force) {
     return;
   }
   $("#rc-app-empty").hidden = true;
+  const startCard = $("#rc-app-start"), auto = $("#rc-app-auto");
   if (!app.servable) {
-    if (rc.frame) { rc.frame = null; $("#rc-app-wrap").replaceChildren(); }
+    if (rc.frame) {
+      rcStartingDone(rc.started); clearTimeout(rc.settle);
+      rc.started = ""; rc.frame = null; $("#rc-app-wrap").replaceChildren();
+    }
+    startCard.hidden = true; auto.hidden = true;
     rcAppNote("");
     rcProcShow(p, app, changed || rc.view !== "proc");
     return;
@@ -14056,17 +14247,39 @@ async function rcLoadApp(force) {
   open.hidden = false;
   /* Opened as a top-level page an app is same-origin with this gateway --
      it could read the token -- unless apps have an origin of their own. */
-  if (rc.appsOrigin) { open.href = rcAppURL(p); open.title = "Open the app in its own tab"; }
+  if (rc.appsOrigin) { open.href = rcAppURL(p, app); open.title = "Open the app in its own tab"; }
   else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
+  $("#rc-app-autostart").checked = rcAutoStart(p);
+  auto.hidden = false;
+  /* Not started in this pane yet, and not asked for: Start, instead of the
+     frame, when Start automatically is off for it or it was starting when
+     the last page stopped. A live reload (app-updated) lands here too, so it
+     reloads only a frame that was started. */
+  if (rc.started !== p && !start) {
+    const crashed = rc.crashed === p;
+    if (crashed || !rcAutoStart(p)) {
+      if (rc.frame) { clearTimeout(rc.settle); rc.frame = null; $("#rc-app-wrap").replaceChildren(); }
+      rc.view = "start";
+      reload.disabled = true;
+      $("#rc-app-start-name").textContent = app.name || p;
+      $("#rc-app-start-why").textContent = crashed
+        ? "This app was starting when the page last stopped. Start it again?" : "";
+      startCard.hidden = false;
+      rcAppNote("");
+      return;
+    }
+  }
+  startCard.hidden = true;
   reload.disabled = false;
   /* A frame cannot send the bearer token: on a token-gated gateway the app
      route answers 401 unless apps are served from their own origin. */
   if (gwToken() && !rc.appsOrigin) {
     let st = 0;
-    try { st = (await fetch(rcAppURL(p), { cache: "no-store", credentials: "omit" })).status; } catch {}
+    try { st = (await fetch(rcAppURL(p, app), { cache: "no-store", credentials: "omit" })).status; } catch {}
     if (seq !== rc.appSeq) return;
     if (st === 401) {
       $("#rc-app-wrap").replaceChildren(); rc.frame = null; rc.view = "note";
+      auto.hidden = true;
       rcAppNote("This gateway needs its token, which an app frame cannot send. Start it with " +
                 "--apps-port to show apps here.");
       return;
@@ -14074,13 +14287,18 @@ async function rcLoadApp(force) {
   }
   rcAppNote(app.ready === false ? "The app has no entry page yet." : "");
   rc.view = "frame";
+  if (rc.crashed === p) rc.crashed = "";
   const f = document.createElement("iframe");
   f.title = "App: " + (app.name || p);
   /* Model-authored code: the desktop's sandbox, never allow-same-origin. */
   f.setAttribute("sandbox", "allow-scripts allow-forms");
   f.setAttribute("referrerpolicy", "no-referrer");
-  f.src = rcAppURL(p) + "?t=" + Date.now();
-  rc.frame = f; rc.dirty = false;
+  f.src = rcAppURL(p, app) + "?t=" + Date.now();
+  rc.frame = f; rc.dirty = false; rc.started = p; rc.loadedAt = 0;
+  clearTimeout(rc.settle);
+  rcSettleArm(f, p);
+  /* The crash guard: recorded just before the frame goes in. */
+  rcPut(RC_STARTING_KEY, JSON.stringify({ project: p, at: Date.now(), page: rc.page }));
   $("#rc-app-wrap").replaceChildren(f);
 }
 
@@ -14455,25 +14673,47 @@ async function rcNewAppSubmit(e) {
 /* A project conversation's transcript is the gateway's, so a turn that
    REPLACES earlier ones -- Regenerate, Retry, Edit -- has to say so: the
    stored copy still holds the old question and answer, and the model would
-   see the question twice. The client notes it when it cuts its own view
-   (`from`: what the first replaced user turn said; `count`: how many user
-   turns from that one on the gateway holds, counting cuts not yet sent), and
-   the next turn carries it as `session_rewind`. The gateway cuts only where
-   its copy agrees, so a retried turn that was never stored cuts nothing. */
-const rcRewind = new Map();
-function rcNoteRewind(turns, from) {
-  const sid = activeSessionId, t = turns[from];
-  if (!sid || !rcDesktopProject(sid) || !t || t.role !== "u") return;
-  const pending = rcRewind.get(sid);
-  const count = turns.slice(from).filter(x => x.role === "u").length + (pending ? pending.count : 0);
-  rcRewind.set(sid, { from: t.text, count });
+   see the question twice. It is worked out at each send, not remembered
+   from the gesture: from the questions still on screen and the ones the
+   gateway holds (rcStored: known after a finished turn; read from the
+   stored transcript when not -- a new page, or after a failed or stopped
+   turn, which the gateway may or may not have saved). So a replacement
+   whose request failed is still a replacement on Retry. The turn carries
+   it as `session_rewind`; the gateway cuts only where its copy agrees. */
+const rcStored = new Map();   // session id -> the user messages the gateway holds
+function rcUserTexts(turns) { return turns.filter(t => t.role === "u").map(t => t.text); }
+async function rcStoredUsers(sid) {
+  if (rcStored.has(sid)) return rcStored.get(sid);
+  try {
+    const r = await gwFetch("/v1/sessions/" + encodeURIComponent(sid) + "?if_absent=empty", { noPrompt: true });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const u = rcUserTexts(turnsFromRecord(j.messages || [], j.tool_details));
+    rcStored.set(sid, u);
+    return u;
+  } catch { return null; }
+}
+/* What the turn replaces: the fewest of the gateway's last questions to
+   drop so that the rest ends the way the questions still on screen end
+   (compared from the end, so a compaction that dropped the front of the
+   stored copy does not matter). Nothing lining up while questions remain
+   on screen means the two disagree, and then nothing is cut. */
+function rcRewindFor(kept, stored) {
+  for (let d = 0; d <= stored.length; d++) {
+    const head = stored.slice(0, stored.length - d);
+    if (head.length > kept.length) continue;
+    if (!head.length && kept.length && stored.length) return null;
+    const tail = kept.slice(kept.length - head.length);
+    if (head.every((x, i) => x === tail[i]))
+      return d ? { from: stored[stored.length - d], count: d } : null;
+  }
+  return null;
 }
 
-function rcProjectTurn(body, sid) {
+function rcProjectTurn(body, sid, rewind) {
   const p = rcDesktopProject(sid);
   if (!p) return body;
-  const rw = rcRewind.get(sid);
-  if (rw) { body.session_rewind = rw; rcRewind.delete(sid); }
+  if (rewind) body.session_rewind = rewind;
   const msgs = body.messages || [];
   const last = msgs.length ? msgs[msgs.length - 1] : null;
   body.messages = msgs.filter(m => m.role === "system").concat(last && last.role === "user" ? [last] : []);
@@ -14538,6 +14778,8 @@ function rcInit() {
     rcLoadApp(true);
   });
   $("#rc-app-upd-go").addEventListener("click", () => rcLoadApp(true));
+  $("#rc-app-start-go").addEventListener("click", () => rcLoadApp(true, true));
+  $("#rc-app-autostart").addEventListener("change", e => { if (rc.project) rcSetAutoStart(rc.project, e.target.checked); });
   /* New app and Projects: the column's head, the App pane's head, the empty chat. */
   $$("[data-mk]").forEach(b => b.addEventListener("click", e => {
     e.stopPropagation();
@@ -14632,6 +14874,10 @@ rcInit();
 if (location.hash.slice(1)) showTab(location.hash.slice(1));
 (async () => {
   await refreshSessions();
+  /* The newest chat is only the default: a chat opened while the list was
+     loading (a click, a project's conversation) stays open, and so does a
+     message already typed and sent into the new one. */
+  if (activeSessionId !== null || activeTurns.length) return;
   if (sessions.length > 0) activateSession(sessions[0].id);
   else newSession();
 })();

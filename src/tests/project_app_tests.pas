@@ -148,6 +148,10 @@ begin
   Ok((AppField(Out_, 'servable') = 'true') and (AppField(Out_, 'ready') = 'true') and
      (AppField(Out_, 'url') = '/apps/notes-app/') and (AppField(Out_, 'kind') = 'html'),
      'the answer is the app''s state: servable, ready, its url');
+  { The keyed URL the operator's UI frames an app from is not the model's
+    business, and would not outlive the gateway process anyway. }
+  Ok(not Has(Out_, AppFrameKey('notes-app')),
+     'the url is the plain one -- the frame key stays out of the tool answer');
   Ok((AppField(Out_, 'runnable') = 'false') and Has(Out_, '"written"') and Has(Out_, 'app.css'),
      'and says what was written, and that a page app is not run: ' + Copy(Out_, 1, 300));
 end;
@@ -215,6 +219,38 @@ begin
     Fail_(Msg + ' -- err "' + Err + '", out ' + Copy(Out_, 1, 200))
   else
     WriteLn('  ok: ' + Msg);
+end;
+
+{ A lane that keeps the agent out of projects/, as a team agent's would. }
+function NoProjectsLane(const CanonPath: string; out Reason: string): Boolean;
+begin
+  Result := Pos(PathDelim + 'projects' + PathDelim, CanonPath) = 0;
+  if Result then Reason := '' else Reason := 'refused: outside this agent''s lane';
+end;
+
+procedure TestRefusalsLeaveNoProject;
+begin
+  WriteLn('-- a refused call for a new project leaves no project behind');
+  ExpectRefused('{"action":"app","name":"ghost-kind","kind":"webapp"}',
+                'unknown app kind', 'an unknown kind, for a new project, is refused');
+  Ok(not ProjectExists('ghost-kind') and not DirectoryExists(ProjectDir('ghost-kind')),
+     'and no project was made');
+  ExpectRefused('{"action":"app","name":"ghost-path","kind":"html","files":{"../x.html":"x"}}',
+                'inside the app folder', 'a path out of the folder, for a new project, is refused');
+  Ok(not ProjectExists('ghost-path') and not DirectoryExists(ProjectDir('ghost-path')),
+     'and no project was made');
+  ExpectRefused('{"action":"app","name":"ghost-entry","kind":"html","files":{"other.html":"x"}}',
+                'is not in the app folder', 'a missing entry, for a new project, is refused');
+  Ok(not ProjectExists('ghost-entry'), 'and no project was made');
+  OnLaneCheck := NoProjectsLane;
+  try
+    ExpectRefused('{"action":"app","name":"ghost-lane","kind":"html","files":{"index.html":"<p>x</p>"}}',
+                  'lane', 'an agent whose lane keeps it out of projects/ is refused');
+    Ok(not ProjectExists('ghost-lane') and not DirectoryExists(ProjectDir('ghost-lane')),
+       'and no project record was made outside its lane');
+  finally
+    OnLaneCheck := nil;
+  end;
 end;
 
 procedure TestRefusals;
@@ -400,6 +436,9 @@ begin
   Ok(Has(AppAuthoringRules, 'pasclaw.js') and Has(AppAuthoringRules, 'pasclaw.getJSON') and
      Has(AppAuthoringRules, 'another origin') and Has(AppAuthoringRules, 'projects/<name>/app/'),
      'the rules name the SDK, the CSP''s one-origin rule and where an app lives');
+  Ok(Has(AppAuthoringRules, 'type="module"') and Has(AppAuthoringRules, 'import "./') and
+     Has(AppAuthoringRules, 'fetch()'),
+     'and say ES modules, imports and fetches of the app''s own files work');
 end;
 
 begin
@@ -412,6 +451,7 @@ begin
   TestWriteAndAnswer;
   TestMerge;
   TestRefusals;
+  TestRefusalsLeaveNoProject;
   TestKindsAndCreate;
   TestLinks;
   TestRules;

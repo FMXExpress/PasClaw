@@ -267,7 +267,7 @@ var
   Keys: TStringList;
   Kind: TAppKind;
   I: Integer;
-  EntryComing: Boolean;
+  EntryComing, NewProject: Boolean;
 
   { A fresh copy of the "network"/"env" list in Src (an array of strings,
     or one comma-separated string) as a JSON array -- nil when absent. }
@@ -319,17 +319,10 @@ begin
     Exit;
   end;
   { The app is the project's: a call for a project that is not there yet
-    makes it, rather than costing a round trip to say "create it first". }
-  if not ProjectExists(Name_) then
-  begin
-    S := Title;
-    if S = '' then S := Name_;
-    if CreateProject(S, Name_, Obj.GetStr('description', ''), Reason) = '' then
-    begin
-      Err := Reason;
-      Exit;
-    end;
-  end;
+    makes it, rather than costing a round trip to say "create it first" --
+    but only once everything below has been checked, just before the first
+    write, so a refused call leaves no project behind. }
+  NewProject := not ProjectExists(Name_);
   AppDir := ProjectAppDir(Name_);
   ManPath := JoinPath(AppDir, 'app.json');
 
@@ -544,6 +537,20 @@ begin
       Err := 'the entry "' + Entry + '" is not in the app folder -- send it ' +
              'in "files" (or name the file that is the entry)';
       Exit;
+    end;
+    { Every check has passed -- the app's files and app.json, which sit in
+      the project's folder, through CanWritePath, so an agent whose lane
+      keeps it out of projects/ was refused above -- and only now is a new
+      project made, just before the first write. }
+    if NewProject then
+    begin
+      S := Title;
+      if S = '' then S := Name_;
+      if CreateProject(S, Name_, Obj.GetStr('description', ''), Reason) = '' then
+      begin
+        Err := Reason;
+        Exit;
+      end;
     end;
 
     { ---- write ---- }

@@ -745,7 +745,8 @@ function ComposeChatSystem(Cfg: TConfig; const UserSys, WorkState: string;
 function ResolveResponsesToolChoice(Req: TJsonObject): string;
 
 { One transcript message as the session routes serialise it -- role,
-  content, and the tool work (flattened calls + tool_call_id) a client
+  content, and the tool work (flattened calls + tool_call_id, each call
+  and tool turn with the one-line summary the live stream showed) a client
   needs to rebuild tool cards on reload. Public because the SHAPE is the
   contract the desktop's reopened chats depend on, and a shape only a
   live socket can observe is a shape no test can pin. }
@@ -2028,7 +2029,8 @@ var
   IsChatCompletionsStream: Boolean;
   ResponseStarted: Boolean;
   HttpSpan: TOtelSpan;
-  ParentTP, LocalRefusal, FetchSite: string;
+  ParentTP, LocalRefusal, FetchSite, RefusalOrigin: string;
+  AppFrame: Boolean;
 begin
   Doc := ARequest.Document;
   IsChatCompletionsStream := False;
@@ -2090,15 +2092,28 @@ begin
      credential, which the sandboxed in-tab worker sends from an opaque
      origin. (That surface's CORS preflights never get here:
      OnCommandOther answers them first.) PUT and DELETE do:
-     OnCommandOther hands them to this method. *)
+     OnCommandOther hands them to this method.
+
+     And one for app frames (IsAppFrameRequest): a GET of an app's own file
+     under its keyed URL, /apps/<p>/~<key>/..., with `Origin: null` -- an ES
+     module, an import or a fetch() from the app's sandboxed frame, whose
+     origin is opaque. The key, which only the operator's UI is handed, is
+     what tells that frame from another site's; for it the Origin is not
+     held against the request. The Host still is. *)
+  AppFrame := IsAppFrameRequest(ARequest.Command, Doc,
+                                ARequest.RawHeaders.Values['Origin']);
   if (GetEffectiveGatewayToken(FCfg) = '') and
      not IsExemptRoute(ARequest.Command, Doc) and
      not RelayTokenAuthorises(Doc,
                               ARequest.RawHeaders.Values['Authorization'],
                               ARequest.Params.Values['token']) then
   begin
+    if AppFrame then
+      RefusalOrigin := ''
+    else
+      RefusalOrigin := ARequest.RawHeaders.Values['Origin'];
     LocalRefusal := LocalRequestRefusal(ARequest.RawHeaders.Values['Host'],
-                                        ARequest.RawHeaders.Values['Origin'],
+                                        RefusalOrigin,
                                         FCfg.Gateway.AllowedHosts);
     FetchSite := LowerCase(Trim(ARequest.RawHeaders.Values['Sec-Fetch-Site']));
     if (LocalRefusal = '') and HasPrefix(Doc, '/v1/relay/') and
@@ -2150,6 +2165,13 @@ begin
               '{"error":"unauthorized","message":"missing or invalid bearer token"}');
     Exit;
   end;
+
+  { An app frame's own module, import or fetch (IsAppFrameRequest, above):
+    a CORS request from an opaque origin, which the browser hands to the
+    frame only when the answer names that origin. The route says the
+    answer varies by Origin. }
+  if AppFrame then
+    AResponse.CustomHeaders.AddValue('Access-Control-Allow-Origin', 'null');
 
   { MCP-only listener: when this gateway was spun up as the
     --mcp-port companion, the only routes it honours are the
@@ -5272,8 +5294,19 @@ end;
    The calls are flattened to {id, name, args}: the nested OpenAI
    function shape exists for providers, and a reader rendering a card
    should not need to know it. provider_signature stays private -- it is
-   plumbing between us and Gemini, not part of the conversation. *)
+   plumbing between us and Gemini, not part of the conversation.
+
+   Each call, and each tool turn, also carries `line`: the one-line
+   summary the live stream showed for it ("⏺ project(app notes)",
+   "  ⎿ wrote 3 files"), made by the same ToolView functions. A reader
+   that redraws a reopened turn then titles its cards exactly as they
+   were titled while the turn ran, instead of keeping its own copy of
+   how each tool is summarised. A failed call's result is stored as
+   "ERROR: <why>" (the tool loop's form), and is summarised as the
+   failure it was. *)
 function TranscriptMessageJSON(const M: TMessage): TJsonObject;
+const
+  ErrPrefix = 'ERROR: ';
 var
   Calls: TJsonArray;
   C: TJsonObject;
@@ -5293,9 +5326,19 @@ begin
       C.PutStr('id',   M.ToolCalls[i].Id);
       C.PutStr('name', M.ToolCalls[i].Func.Name);
       C.PutStr('args', M.ToolCalls[i].Func.Arguments);
+      C.PutStr('line', FormatToolCallLine(M.ToolCalls[i].Func.Name,
+                                          M.ToolCalls[i].Func.Arguments));
       Calls.AddObject(C);
     end;
     Result.PutArray('tool_calls', Calls);
+  end;
+  if M.Role = mrTool then
+  begin
+    if Copy(M.Content, 1, Length(ErrPrefix)) = ErrPrefix then
+      Result.PutStr('line', FormatToolResultLine(M.Name, '',
+        Copy(M.Content, Length(ErrPrefix) + 1, MaxInt)))
+    else
+      Result.PutStr('line', FormatToolResultLine(M.Name, M.Content, ''));
   end;
 end;
 

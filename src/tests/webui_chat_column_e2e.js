@@ -22,8 +22,9 @@
        pane, runs, and finishes there; a job of another chat does not;
        a job opens on the Background tab; a new chat says "No background
        work in this chat";
-     - the Desktop project chat shows its app, framed from /apps/demo-app/
-       with the desktop's sandbox (no allow-same-origin), and the app's
+     - the Desktop project chat shows its app, framed from the keyed url
+       GET /v1/apps answers, /apps/demo-app/~<key>/, with the desktop's
+       sandbox (no allow-same-origin), and the app's
        state store answers through the column; a plain chat has no App
        pane;
      - at 1280 px both columns fit beside the transcript; at 1024 px
@@ -173,6 +174,15 @@ pasclaw.set("greeting", "hello from the state store")
   };
   const colOpen = () => page.evaluate(() => !document.querySelector("#rc-col").classList.contains("collapsed")
                                             && document.querySelector("#rc-col").getBoundingClientRect().width > 0);
+  /* Each reload here reopens the newest chat, the project's, whose app the
+     pane frames when the column is open; reloaded at once, the App pane's
+     crash guard would (rightly) hold the app back on the next load. These
+     reloads stand for ordinary ones long after the app started, when the
+     guard's record is gone: drop it first. */
+  const reload = async () => {
+    await page.evaluate(() => localStorage.removeItem("pasclaw.rc.starting"));
+    await page.reload(); await page.waitForSelector("#m");
+  };
   const openChat = async title => {
     await page.locator("#session-list li", { hasText: title }).first().click();
     await until(async () => !(await page.evaluate(() => document.querySelector("#log").dataset.loading)), "chat " + title + " to load");
@@ -197,11 +207,11 @@ pasclaw.set("greeting", "hello from the state store")
       .filter(s => !s.hidden).map(s => s.dataset.pane));
     check(panes.join(",") === "background,context,params", "a plain chat's panes: Background, Context, Parameters",
       "panes shown for a plain chat: " + panes.join(","));
-    await page.reload(); await page.waitForSelector("#m");
+    await reload();
     check(await colOpen(), "a reload keeps the column open", "the column did not stay open across a reload");
     await page.click("#rc-close");
     check(!(await colOpen()), "the close button closes it", "the close button did not close the column");
-    await page.reload(); await page.waitForSelector("#m");
+    await reload();
     check(!(await colOpen()), "a reload keeps it closed", "the column came back open after it was closed");
     await page.focus("#m");
     await page.keyboard.press("Control+.");
@@ -211,7 +221,7 @@ pasclaw.set("greeting", "hello from the state store")
     /* A folded pane stays folded. */
     await page.click("#rc-toggle");
     await page.click("#rc-pane-params .rc-pane-btn");
-    await page.reload(); await page.waitForSelector("#m");
+    await reload();
     const folded = await page.evaluate(() => ({
       exp: document.querySelector("#rc-pane-params .rc-pane-btn").getAttribute("aria-expanded"),
       hid: document.querySelector("#rc-body-params").hidden }));
@@ -329,7 +339,8 @@ pasclaw.set("greeting", "hello from the state store")
                pane: !document.querySelector("#rc-pane-app").hidden,
                order: [...document.querySelectorAll("#rc-panes .rc-pane")].filter(s => !s.hidden).map(s => s.dataset.pane).join(",") };
     });
-    check(fr.pane && /^\/apps\/demo-app\/(\?|$)/.test(fr.src), "the project chat shows its app, framed from /apps/demo-app/",
+    check(fr.pane && fr.src.startsWith(appInfo.url + "?") && /^\/apps\/demo-app\/~[0-9a-f]{32}\/$/.test(appInfo.url),
+      "the project chat shows its app, framed from its keyed url " + appInfo.url,
       "the app frame: " + JSON.stringify(fr));
     check(fr.sandbox === "allow-scripts allow-forms" && !/same-origin/.test(fr.sandbox),
       "the frame is sandboxed like the desktop's, never same-origin", "the frame's sandbox is " + JSON.stringify(fr.sandbox));

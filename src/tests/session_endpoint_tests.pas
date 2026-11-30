@@ -32,6 +32,7 @@ uses
   PasClaw.JSON,
   PasClaw.Providers.Types,
   PasClaw.Gateway.Server,   { TranscriptMessageJSON -- the reload contract }
+  PasClaw.Gateway.ToolView, { the live stream's one-line summaries }
   PasClaw.Session.Store;
 
 procedure Fail_(const Msg: string);
@@ -442,7 +443,12 @@ end;
    tool turns joined by tool_call_id, all on disk and all dropped at
    the route. TranscriptMessageJSON is that route's per-message shape;
    this pins the fields the desktop pairs cards from -- and that the
-   Gemini plumbing field stays private. *)
+   Gemini plumbing field stays private.
+
+   And the `line` each call and tool turn carries: the summary the live
+   stream showed for it, so the web UI titles a reopened card exactly as
+   it did while the turn ran (a stored "ERROR: ..." result reads as the
+   failure it was). *)
 procedure TestTranscriptMessageCarriesToolWork;
 var
   M: TMessage;
@@ -471,6 +477,9 @@ begin
       AssertEqS(C.GetStr('id', ''),   'c1',           'paired by id');
       AssertEqS(C.GetStr('name', ''), 'list_dir',     'named');
       AssertEqS(C.GetStr('args', ''), '{"path":"."}', 'with its arguments');
+      AssertEqS(C.GetStr('line', ''), FormatToolCallLine('list_dir', '{"path":"."}'),
+        'and the line the live stream showed for the call');
+      AssertTrue(Pos('list_dir(.)', C.GetStr('line', '')) > 0, 'which names the call: ' + C.GetStr('line', ''));
       AssertTrue(Pos('SECRET-SIG', Obj.ToJSON) = 0,
         'provider_signature stays private -- it is plumbing between us ' +
         'and Gemini, not part of the conversation');
@@ -493,6 +502,22 @@ begin
     AssertEqS(Obj.GetStr('tool_call_id', ''), 'c1',        'joined to its call');
     AssertEqS(Obj.GetStr('name', ''),         'list_dir',  'and named');
     AssertEqS(Obj.GetStr('content', ''),      'd desktop', 'carrying the result');
+    AssertEqS(Obj.GetStr('line', ''), FormatToolResultLine('list_dir', 'd desktop', ''),
+      'and the line the live stream showed for the result');
+  finally
+    Obj.Free;
+  end;
+
+  { A failed call's result, as the tool loop stores it. }
+  M := Default(TMessage);
+  M.Role := mrTool;
+  M.Content := 'ERROR: no such file';
+  M.ToolCallId := 'c2';
+  Obj := TranscriptMessageJSON(M);
+  try
+    AssertEqS(Obj.GetStr('line', ''), FormatToolResultLine('', '', 'no such file'),
+      'a stored failure is summarised as a failure');
+    AssertTrue(Pos(TV_ERROR_GLYPH, Obj.GetStr('line', '')) > 0, 'marked as one');
   finally
     Obj.Free;
   end;
@@ -506,6 +531,7 @@ begin
   try
     AssertTrue(Pos('tool_calls', Obj.ToJSON) = 0, 'no tool work, no field');
     AssertTrue(Pos('tool_call_id', Obj.ToJSON) = 0, 'and no dangling ids');
+    AssertTrue(Pos('"line"', Obj.ToJSON) = 0, 'and no summary line');
   finally
     Obj.Free;
   end;

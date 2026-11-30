@@ -21,6 +21,10 @@
      - an ordinary chat whose model calls `project app` gets the App pane
        when the gateway links it, and keeps it after a reload (the session
        list reports the project);
+     - tool cards survive a reload: a project chat's (its transcript is the
+       gateway's, so the cards come from the stored tool_calls and tool
+       turns), an ordinary chat's whose last turn used a tool, and the same
+       chat's after one more turn;
      - Projects lists the projects and opens one's conversation with its
        app;
      - a process app shows where it runs, its command, its declared network
@@ -28,7 +32,23 @@
        and the permissions in an in-pane confirmation, Cancel runs nothing,
        Run it runs it, the run log fills, and the page it serves opens in
        the pane's frame; Stop stops it;
-     - phone width: the form and the pane fit, no sideways scroll.
+     - an app written as ES modules -- pasclaw.js as a module, an inline
+       module importing its own ./main.js, a fetch() of its own data.json,
+       then pasclaw.getJSON -- runs in the App pane and in a PasClaw
+       Desktop window: the frame's origin is opaque, so all of those are
+       CORS requests with Origin: null, which this token-less gateway lets
+       through only under the keyed url GET /v1/apps hands the page;
+     - Start automatically: on by default, the pane frames an app as it
+       shows; off (remembered per app in this browser), a reload shows the
+       app's name and Start and no frame, an app-updated does not start it,
+       and Start does; turned back on, it is forgotten;
+     - the crash guard: a "starting" record left by an earlier page for the
+       app the pane is about to show makes it show Start and say why,
+       instead of framing it; Start records it for this page, the record
+       clears once the page has stayed up a while, and a reload after that
+       frames the app by itself again;
+     - phone width: the form, the pane and its Start fit, no sideways
+       scroll.
 
    Needs node with Playwright and a Chromium; skips without them.
    APP_SHOTS=<dir> also writes screenshots there.
@@ -124,6 +144,20 @@ function freePort() {
   return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 }
 
+/* An app as a WebGPU game would be written: modules all the way down. */
+const MODULE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Module App</title></head>
+<body style="font:15px system-ui,sans-serif;padding:14px"><h1 id="t">Module App</h1><p id="msg">loading</p>
+<script type="module" src="pasclaw.js"></script>
+<script type="module">
+import { start } from "./main.js";
+const msg = document.getElementById("msg");
+try {
+  const data = await (await fetch("data.json")).json();
+  const best = await pasclaw.getJSON("best", 0);
+  msg.textContent = start() + " · level " + data.level + " · best " + best;
+} catch (e) { msg.textContent = "failed: " + e; }
+</script></body></html>`;
+
 /* The process app: a tiny HTTP server on the port the runner assigns. */
 const SERVE_PY = `import http.server, sys
 port = int(sys.argv[1])
@@ -184,6 +218,14 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     document.documentElement.classList.toggle("lite", v); document.documentElement.style.colorScheme = v ? "light" : "";
   }, on);
   if (shots) fs.mkdirSync(shots, { recursive: true });
+  /* A reload long after the app on screen started. By then the crash
+     guard's record is gone (it clears once the page has stayed up 8 s after
+     the frame loaded), so a check that reloads at once drops it first
+     rather than waiting; the guard itself is tested on its own below. */
+  const reloadLater = async pg => {
+    await pg.evaluate(() => localStorage.removeItem("pasclaw.rc.starting"));
+    await pg.reload(); await pg.waitForSelector("#m");
+  };
 
   try {
     await page.goto(base + "/");
@@ -273,6 +315,60 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
           said(chatBodies[b4], "user", "A checklist for trips, grouped by bag") === 1,
       "Edit in a project chat: the edited question replaces the old one on the gateway too",
       "the edited request: " + JSON.stringify((chatBodies[b4].messages || []).map(m => [m.role, clean(text(m))])));
+    /* An edit whose request never reaches the gateway, then Retry: the
+       gateway still holds the question the edit replaces, so the retried
+       turn must still replace it -- worked out again at the send, not lost
+       with the failed request. */
+    await page.route("**/v1/chat/completions", r => r.abort(), { times: 1 });
+    await clickAction("edit");
+    await page.fill("#m", "make the bags collapsible, lightest first"); await page.press("#m", "Enter");
+    await until(async () => (await page.evaluate(() => activeTurns.some(t => t.role === "e"))) && (await button()) === "Send",
+      "the edit's request to fail");
+    const b5 = chatBodies.length;
+    await clickAction("retry");
+    await until(async () => chatBodies.length > b5 && (await button()) === "Send", "the retried turn");
+    check(said(chatBodies[b5], "user", "make the bags collapsible, heaviest first") === 0 &&
+          said(chatBodies[b5], "user", "make the bags collapsible, lightest first") === 1 &&
+          said(chatBodies[b5], "user", "A checklist for trips, grouped by bag") === 1,
+      "an edit whose request failed, retried: it still replaces the old question on the gateway",
+      "the retried request: " + JSON.stringify((chatBodies[b5].messages || []).map(m => [m.role, clean(text(m))])));
+    /* The rule itself, for what the browser cannot easily stage. */
+    const rw = await page.evaluate(() => [
+      rcRewindFor(["a"], ["a", "b", "c"]),          // Regenerate an earlier exchange, later turns on the gateway
+      rcRewindFor(["a", "b", "c"], ["b", "c", "x"]), // the gateway's copy compacted at the front
+      rcRewindFor(["a", "b"], ["a", "b"]),           // nothing replaced
+      rcRewindFor([], ["a", "b"]),                   // the first question edited
+      rcRewindFor(["q"], ["z", "y"]),                // the two disagree: cut nothing
+    ]);
+    check(JSON.stringify(rw) === JSON.stringify([{ from: "b", count: 2 }, { from: "x", count: 1 }, null, { from: "a", count: 2 }, null]),
+      "the rewind rule: an earlier exchange, a compacted front, nothing to replace, the first question, a disagreement",
+      "rcRewindFor: " + JSON.stringify(rw));
+    /* Rebuilding cards from a stored transcript whose call ids repeat (as
+       Gemini's made-up ones do, per response): each call gets the result
+       that answered its own batch -- not the last one with that id. */
+    const cards = await page.evaluate(() => {
+      const call = (id, args) => ({ id, name: "fs_read", args });
+      const msgs = [
+        { role: "user", content: "read a" },
+        { role: "assistant", content: "", tool_calls: [call("gemini_call_fs_read_0", '{"path":"a.txt"}')] },
+        { role: "tool", tool_call_id: "gemini_call_fs_read_0", content: "contents of A" },
+        { role: "assistant", content: "A read" },
+        { role: "user", content: "read b" },
+        { role: "assistant", content: "", tool_calls: [call("gemini_call_fs_read_0", '{"path":"b.txt"}')] },
+        { role: "tool", tool_call_id: "gemini_call_fs_read_0", content: "ERROR: no such file b.txt" },
+        { role: "assistant", content: "B failed" },
+        { role: "user", content: "read c and d" },
+        { role: "assistant", content: "", tool_calls: [call("dup", "c"), call("dup", "d")] },
+        { role: "tool", tool_call_id: "dup", content: "C" },
+        { role: "tool", tool_call_id: "dup", content: "D" },
+        { role: "assistant", content: "done" },
+      ];
+      return turnsFromRecord(msgs, null).filter(t => t.role === "a")
+        .map(t => (t.tools || []).map(d => d.result !== undefined ? d.result : "ERR:" + d.err));
+    });
+    check(JSON.stringify(cards) === JSON.stringify([["contents of A"], ["ERR:no such file b.txt"], ["C", "D"]]),
+      "rebuilt cards: a call id repeated across responses (Gemini's), or within one, keeps each call's own result",
+      "the cards' results: " + JSON.stringify(cards));
 
     /* ---- New app in the column, and in the App pane's head ---- */
     check(await page.locator("#rc-app-new").isVisible() && !(await page.locator("#rc-new-app").isVisible()),
@@ -297,11 +393,57 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     await until(async () => (await button()) === "Send", "the turn to end");
     const plainId = await page.evaluate(() => activeSessionId);
     check(/^\d{8}T/.test(plainId || ""), "it is an ordinary chat id (" + plainId + "), not desktop-<slug>", "the chat id: " + plainId);
-    await page.reload(); await page.waitForSelector("#m");
+    /* The chat list held back on this reload, so the project chat below is
+       opened before it arrives: the page's default (the newest chat, the one
+       just used) must not take over when it does. */
+    await page.route("**/v1/sessions", async r => { await sleep(800); r.continue().catch(() => {}); });
+    await reloadLater(page);
+
+    /* ---- tool cards after a reload ----
+       A project chat's transcript is the gateway's (session_context): the
+       tool work is stored as assistant tool_calls and tool turns, and the
+       cards are rebuilt from that record -- the same title, the full args
+       and result as the body, one reply per question. */
+    const cardsNow = () => page.evaluate(() => [...document.querySelectorAll("#log details.tool-card")].map(d => ({
+      call: d.querySelector(".tc-call").textContent, body: d.querySelector(".tc-body").textContent })));
+    const projectCard = (c, slug) => c.call === "project(app " + slug + ")" && /^args/.test(c.body) &&
+      /"action": "app"/.test(c.body) && c.body.includes('"name": "' + slug + '"') && /result\S/.test(c.body);
+    await page.evaluate(id => activateSession(id), "desktop-packing-list");
+    await sleep(1200);
+    await page.unroute("**/v1/sessions");
+    check(await page.evaluate(() => activeSessionId) === "desktop-packing-list",
+      "a chat opened while the chat list is still loading stays open when the list arrives",
+      "the newest chat took over: " + await page.evaluate(() => activeSessionId));
+    await until(async () => (await cardsNow()).length >= 2, "the project chat's tool cards after a reload", 6000).catch(() => {});
+    const pcards = await cardsNow();
+    const pturns = await page.evaluate(() => activeTurns.map(t => t.role).join(""));
+    check(pcards.length === 2 && pcards.every(c => projectCard(c, "packing-list")) && pturns === "uaua",
+      "after a reload a project chat keeps its tool cards: project(app packing-list), with its args and result, one reply per question",
+      "the project chat after a reload: turns " + pturns + ", cards " + JSON.stringify(pcards).slice(0, 400));
+
     await page.evaluate(id => activateSession(id), plainId);
     if (!(await colOpen())) await page.click("#rc-toggle");
     await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the app after a reload")
       .then(() => ok("after a reload the chat still shows its app (the session list reports the link)"), e => fail(e.message));
+    /* An ordinary chat whose last turn used a tool: the gateway stored that
+       turn as structure too. And after one more turn, which resends it as
+       plain history, the card keeps its body from the saved tool_details. */
+    const plainCards = async what => {
+      await until(async () => (await cardsNow()).length >= 1, what, 6000).catch(() => {});
+      const c = await cardsNow();
+      return c.length === 1 && projectCard(c[0], "tip-calc") ? "" : JSON.stringify(c).slice(0, 300);
+    };
+    let bad = await plainCards("the ordinary chat's tool card after a reload");
+    check(!bad, "an ordinary chat keeps its tool card after a reload, when the tool turn was its last",
+      "the ordinary chat's cards after a reload: " + bad);
+    await page.fill("#m", "thanks"); await page.press("#m", "Enter");
+    await until(async () => (await page.evaluate(() => activeTurns.length)) === 4 && (await button()) === "Send", "the reply to thanks");
+    await reloadLater(page);
+    await page.evaluate(id => activateSession(id), plainId);
+    bad = await plainCards("the ordinary chat's tool card after another turn and a reload");
+    check(!bad, "and after another turn and a reload", "the ordinary chat's cards after another turn: " + bad);
+    if (!(await colOpen())) await page.click("#rc-toggle");
+    await until(async () => { const f = appFrame("tip-calc"); return f && /Tip calculator/.test(await f.textContent("#t")); }, "the app again");
 
     /* ---- Projects ---- */
     await page.click("#rc-app-projects");
@@ -380,10 +522,136 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     const polls = await page.evaluate(() => !!rc.procTimer);
     check(!polls, "the run panel stops polling when the column closes", "the run panel still polls with the column closed");
 
+    /* ---- an app written as ES modules ---- */
+    await post("/v1/projects", { title: "Module App", name: "module-app" });
+    const modDir = path.join(home, "workspace", "projects", "module-app", "app");
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(path.join(modDir, "index.html"), MODULE_HTML);
+    fs.writeFileSync(path.join(modDir, "main.js"), 'export function start() { return "module ran"; }\n');
+    fs.writeFileSync(path.join(modDir, "data.json"), JSON.stringify({ level: 3 }));
+    fs.writeFileSync(path.join(modDir, "app.json"), JSON.stringify({ name: "Module App", kind: "html", entry: "index.html" }));
+    await api("/v1/apps/module-app/state/best", { method: "PUT", body: "42" });
+    const modInfo = await api("/v1/apps/module-app");
+    check(/^\/apps\/module-app\/~[0-9a-f]{32}\/$/.test(modInfo.url || ""),
+      "GET /v1/apps hands the page the app's keyed url (" + modInfo.url + ")", "the module app's url: " + JSON.stringify(modInfo));
+    const modText = async pg => {
+      const f = pg.frames().find(x => x.url().includes("/apps/module-app/"));
+      return f ? await f.textContent("#msg") : "(no frame)";
+    };
+    const modWant = "module ran · level 3 · best 42";
+    await page.evaluate(() => rcOpenProject("module-app"));
+    await until(async () => (await modText(page)) === modWant, "the module app in the App pane", 10000)
+      .then(() => ok("a module app runs in the App pane: its module SDK, an import of ./main.js and a fetch of " +
+                     "its own data.json load, and the SDK answers"),
+            async e => fail(e.message + " -- #msg: " + await modText(page).catch(() => "?")));
+    const modSrc = await page.getAttribute("#rc-app-wrap iframe", "src");
+    check(modSrc.startsWith(modInfo.url + "?"), "the pane frames it from that keyed url", "the frame's src: " + modSrc);
+    if (shots) await shot("app-module-dark");
+    const desk = await ctx.newPage();
+    desk.on("pageerror", e => fail("desktop page error: " + e.message));
+    desk.on("dialog", d => d.dismiss());
+    await desk.goto(base + "/desktop");
+    await until(() => desk.evaluate(() => typeof openApp === "function"), "the desktop");
+    await desk.evaluate(() => openApp("module-app"));
+    await until(async () => (await modText(desk)) === modWant, "the module app in a desktop window", 10000)
+      .then(() => ok("and in a PasClaw Desktop window"),
+            async e => fail(e.message + " -- #msg: " + await modText(desk).catch(() => "?")));
+    await desk.close();
+
+    /* ---- Start automatically, and the crash guard ----
+       The pane frames an app as soon as it shows -- unless Start
+       automatically is off for that app (remembered in this browser), or
+       the app was starting when the last page stopped: a heavy app (a WebGPU
+       game) can take the tab down, and starting it again on every load
+       keeps it down. Then the pane shows the app's name and Start. */
+    const startCard = pg => pg.evaluate(() => {
+      const c = document.querySelector("#rc-app-start");
+      return c.hidden ? null : { name: c.querySelector("b").textContent, why: c.querySelector("span").textContent,
+        frames: document.querySelectorAll("#rc-app-wrap iframe").length,
+        reload: document.querySelector("#rc-app-reload").disabled, auto: document.querySelector("#rc-app-autostart").checked };
+    });
+    const packingUp = pg => async () => { const f = pg.frames().find(x => x.url().includes("/apps/packing-list/"));
+      return f && /Packing list/.test(await f.textContent("#t")); };
+    const autoMap = pg => pg.evaluate(() => JSON.parse(localStorage.getItem("pasclaw.rc.autostart") || "{}"));
+    await page.evaluate(() => rcOpenProject("packing-list"));
+    await until(packingUp(page), "the packing list, started as the pane showed it");
+    check(await page.locator("#rc-app-auto").isVisible() && await page.isChecked("#rc-app-autostart"),
+      "the App pane has Start automatically, on by default, and frames the app at once", "no Start automatically switch, or it is off");
+    await page.click('#rc-app-auto label');
+    check((await autoMap(page))["packing-list"] === false, "turned off, it is remembered for this app",
+      "the switch stored " + JSON.stringify(await autoMap(page)));
+    await reloadLater(page);
+    await page.evaluate(id => activateSession(id), "desktop-packing-list");
+    if (!(await colOpen())) await page.click("#rc-toggle");
+    await until(async () => !!(await startCard(page)), "Start, with Start automatically off", 8000).catch(() => {});
+    await sleep(600);
+    let sc = await startCard(page);
+    check(sc && sc.frames === 0 && /Packing list/i.test(sc.name) && !sc.why && sc.reload && !sc.auto && !appFrame("packing-list"),
+      "with Start automatically off, after a reload the pane shows the app's name and Start -- no frame -- and the switch is still off",
+      "the pane with Start automatically off: " + JSON.stringify(sc) + ", frame " + !!appFrame("packing-list"));
+    /* The agent changes the app: a live reload applies to a started frame only. */
+    await page.fill("#m", "add a sun hat"); await page.press("#m", "Enter");
+    await sleep(150);
+    await until(async () => (await button()) === "Send", "the turn that changes the app");
+    await sleep(900);
+    sc = await startCard(page);
+    check(sc && sc.frames === 0 && !appFrame("packing-list"), "an app-updated while it is not started does not start it",
+      "after the agent changed the app: " + JSON.stringify(sc));
+    await page.click("#rc-app-start-go");
+    await until(packingUp(page), "the app after Start", 8000)
+      .then(() => ok("Start frames it"), e => fail(e.message));
+    check(!(await startCard(page)) && !(await page.evaluate(() => document.querySelector("#rc-app-reload").disabled)),
+      "and Reload works again once it is started", "after Start: " + JSON.stringify(await startCard(page)));
+    await page.click('#rc-app-auto label');
+    check(!("packing-list" in await autoMap(page)), "turned back on, the app starts by itself again",
+      "the switch stored " + JSON.stringify(await autoMap(page)));
+
+    /* The crash guard: a "starting" record left by a page that died (or was
+       reloaded) while the app was starting. */
+    const gp = await ctx.newPage();
+    gp.on("pageerror", e => fail("guard page error: " + e.message));
+    await gp.addInitScript(() => {
+      if (window !== window.top) return;   // not in the app's sandboxed frame
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem("pasclaw.rc.starting", JSON.stringify({ project: "packing-list", at: Date.now() - 2000, page: "an-earlier-page" }));
+    });
+    await gp.goto(base + "/"); await gp.waitForSelector("#m");
+    await gp.evaluate(id => activateSession(id), "desktop-packing-list");
+    if (!(await gp.evaluate(() => !document.querySelector("#rc-col").classList.contains("collapsed")))) await gp.click("#rc-toggle");
+    await until(async () => !!(await startCard(gp)), "Start, after a page that stopped while the app was starting", 8000).catch(() => {});
+    await sleep(600);
+    sc = await startCard(gp);
+    check(sc && sc.frames === 0 && /was starting when the page last stopped\. Start it again\?/.test(sc.why) && sc.auto &&
+          !gp.frames().some(x => x.url().includes("/apps/packing-list/")),
+      "a stale starting record: the pane does not start the app, it shows Start and says why",
+      "the pane after a stale record: " + JSON.stringify(sc));
+    if (shots) { await sleep(300); await gp.screenshot({ path: path.join(shots, "app-start-dark.png") }); }
+    await gp.click("#rc-app-start-go");
+    await until(packingUp(gp), "the app after Start", 8000);
+    const rec = await gp.evaluate(() => JSON.parse(localStorage.getItem("pasclaw.rc.starting") || "null"));
+    check(rec && rec.project === "packing-list" && rec.page !== "an-earlier-page",
+      "Start records the app as starting, for this page", "the record after Start: " + JSON.stringify(rec));
+    await until(() => gp.evaluate(() => !localStorage.getItem("pasclaw.rc.starting")), "the record to clear", 14000)
+      .then(() => ok("once the page has stayed up a while after the app loaded, the record is cleared"), e => fail(e.message));
+    await gp.reload(); await gp.waitForSelector("#m");
+    await gp.evaluate(id => activateSession(id), "desktop-packing-list");
+    await until(packingUp(gp), "the app after a later reload", 8000)
+      .then(async () => check(!(await startCard(gp)), "and a reload after that starts the app by itself again", "Start is shown after a later reload"),
+            e => fail(e.message));
+    await gp.close();
+
     /* ---- phone ---- */
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", isMobile: true, hasTouch: true });
     const pp = await phone.newPage();
     pp.on("pageerror", e => fail("phone page error: " + e.message));
+    /* This phone's last page stopped while the packing list was starting. */
+    await pp.addInitScript(() => {
+      if (window !== window.top) return;   // not in the app's sandboxed frame
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem("pasclaw.rc.starting", JSON.stringify({ project: "packing-list", at: Date.now(), page: "an-earlier-page" }));
+    });
     await pp.goto(base + "/");
     await pp.waitForSelector("#m");
     await pp.click("#session-new").catch(() => pp.evaluate(() => newSession()));
@@ -398,6 +666,13 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     if (shots) { await shot("app-new-phone-dark", pp); await light(pp, true); await shot("app-new-phone-light", pp); await light(pp, false); }
     await pp.evaluate(id => activateSession(id), "desktop-packing-list");
     await pp.click("#rc-toggle");
+    await until(async () => !!(await startCard(pp)), "Start in the phone's drawer", 8000).catch(() => {});
+    const psc = await startCard(pp), pssx = await pp.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(psc && psc.frames === 0 && /was starting/.test(psc.why) && pssx <= 0,
+      "on a phone the crash guard's Start fits the drawer, with no sideways scroll",
+      "the phone's pane: " + JSON.stringify(psc) + ", sideways scroll " + pssx);
+    if (shots) await shot("app-start-phone-dark", pp);
+    await pp.click("#rc-app-start-go");
     await until(async () => { const f = pp.frames().find(x => x.url().includes("/apps/packing-list/")); return f && /Packing list/.test(await f.textContent("#t")); },
       "the phone's app pane", 8000).catch(e => fail(e.message));
     const psx = await pp.evaluate(() => document.documentElement.scrollWidth - innerWidth);
