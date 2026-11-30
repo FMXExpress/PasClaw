@@ -339,7 +339,10 @@ gateway reports the link (`"project"` on `/v1/sessions`) and announces it
 on the feed (`session-project`, then `app-updated` whenever the app
 changes); see [Gateway → Conversations linked to projects](./gateway.md#conversations-linked-to-projects).
 The web UI's chat shows the linked project's app in its right column and
-reloads it as the agent writes; its **New app** button makes a project from
+reloads it as the agent writes -- framed as soon as the pane shows it, or,
+when **Start automatically** is off for that app or it was starting when the
+page last stopped (a heavy app can take the tab down), behind a **Start**
+button; its **New app** button makes a project from
 a name and an idea and starts the agent on it in the project's own
 conversation (`desktop-<slug>`, the one this desktop opens), and
 **Projects** opens any project's conversation. A process app gets the Run

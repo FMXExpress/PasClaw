@@ -272,6 +272,19 @@
   .rc-app-empty[hidden]{display:none}
   .rc-app-empty b{font-size:13px;font-weight:600;color:var(--text)}
   .rc-app-empty .typing{padding:.1rem 0 .2rem}
+  /* An app the pane does not start by itself: Start automatically is off
+     for it, or it was starting when the page last stopped. */
+  .rc-app-start{gap:.4rem}
+  .rc-app-start b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rc-app-start span:empty{display:none}
+  .rc-app-start button{display:inline-flex;align-items:center;gap:.35rem;margin-top:.2rem}
+  .rc-app-start button svg.ic{width:13px;height:13px}
+  .rc-app-auto{display:flex;align-items:center;gap:.5rem;margin:.5rem 0 0;font-size:12px;color:var(--text-2)}
+  .rc-app-auto[hidden]{display:none}
+  .rc-app-auto label{cursor:pointer}
+  .rc-app-auto .switch{width:28px;height:16px}
+  .rc-app-auto .switch>span::after{width:10px;height:10px}
+  .rc-app-auto .switch input:checked+span::after{transform:translateX(12px)}
   .rc-app-upd{display:flex;align-items:center;gap:.5rem;margin:0 0 .45rem;padding:.35rem .5rem .35rem .65rem;
     border:1px solid var(--accent-line);border-radius:var(--radius);background:var(--accent-soft);
     font-size:12px;color:var(--text)}
@@ -3029,8 +3042,16 @@
             <div class="rc-app-upd" id="rc-app-upd" hidden><span>The agent changed the app. You have unsaved input in it.</span>
               <button type="button" class="icon-btn" id="rc-app-upd-go">Reload</button></div>
             <div class="rc-app-empty" id="rc-app-empty" hidden></div>
+            <div class="rc-app-empty rc-app-start" id="rc-app-start" hidden>
+              <b id="rc-app-start-name"></b><span id="rc-app-start-why"></span>
+              <button type="button" class="primary" id="rc-app-start-go"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Start</button>
+            </div>
             <div class="rc-app-wrap" id="rc-app-wrap"></div>
             <div class="rc-proc" id="rc-app-proc" hidden></div>
+            <div class="rc-app-auto" id="rc-app-auto" hidden>
+              <span class="switch"><input type="checkbox" role="switch" id="rc-app-autostart" checked><span></span></span>
+              <label for="rc-app-autostart">Start automatically</label>
+            </div>
             <div class="rc-note" id="rc-app-note" hidden></div>
           </div>
         </section>
@@ -13855,10 +13876,77 @@ const rc = { chat: undefined, project: "", frame: null, dirty: false, appSeq: 0,
              folded: {}, bgSig: "", hidLeft: false,
              /* session id -> project, from the feed and New app, ahead of the list */
              links: {}, view: "", app: null, proc: null, procTimer: null, updTimer: 0, host: "",
-             want: "" /* the project the last rcLoadApp asked for */ };
+             want: "", /* the project the last rcLoadApp asked for */
+             started: "", /* the project whose app the pane has started, since it last showed another */
+             settle: 0, loadedAt: 0, crashed: "",
+             page: Math.random().toString(36).slice(2) + Date.now().toString(36) };
 
 function rcGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function rcPut(k, v) { try { localStorage.setItem(k, v); } catch {} }
+function rcDel(k) { try { localStorage.removeItem(k); } catch {} }
+
+/* ---- Starting an app: Start automatically, and the crash guard ----
+   An app is model-written code, and some of it is heavy: a WebGPU game can
+   take the tab's renderer down with it, and a pane that frames the app on
+   every load then does it again on every reload -- the tab stays blank,
+   while a new one is fine. So:
+
+     Start automatically  per app, remembered here (on by default): off, the
+                          pane shows the app's name and Start instead of
+                          the frame.
+     The crash guard      just before the pane frames an app it records
+                          {project, at, page} as "starting", and clears it
+                          once the page has stayed alive and drawing for
+                          RC_SETTLE_MS after the frame loaded (or is closed
+                          normally after that long). A page that loads and
+                          finds the record still there for the app it is
+                          about to show -- the last one died, or was
+                          reloaded, while that app was starting -- shows
+                          Start and says why, rather than starting it again.
+                          One record: the last app framed.
+
+   A frame the pane takes down itself (another chat, another app) clears its
+   own record: that app is no longer running. Process apps are started by an
+   explicit Run already and are not affected. */
+const RC_AUTO_KEY = "pasclaw.rc.autostart", RC_STARTING_KEY = "pasclaw.rc.starting", RC_SETTLE_MS = 8000;
+function rcAutoMap() {
+  try { const m = JSON.parse(rcGet(RC_AUTO_KEY) || "{}"); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; }
+  catch { return {}; }
+}
+function rcAutoStart(p) { return rcAutoMap()[p] !== false; }
+function rcSetAutoStart(p, on) {
+  const m = rcAutoMap();
+  if (on) delete m[p]; else m[p] = false;
+  if (Object.keys(m).length) rcPut(RC_AUTO_KEY, JSON.stringify(m)); else rcDel(RC_AUTO_KEY);
+}
+function rcStarting() {
+  try {
+    const r = JSON.parse(rcGet(RC_STARTING_KEY) || "null");
+    return r && typeof r === "object" && typeof r.project === "string" ? r : null;
+  } catch { return null; }
+}
+/* Clear the record, but only this page's own for that project: another
+   tab may be starting an app too. */
+function rcStartingDone(p) {
+  const r = rcStarting();
+  if (r && r.page === rc.page && (!p || r.project === p)) rcDel(RC_STARTING_KEY);
+}
+/* Arm the clear: once the frame has loaded and RC_SETTLE_MS have passed,
+   and the page has drawn a frame after that (a page that is not drawing
+   has not survived the app yet; a hidden tab clears when it shows again). */
+function rcSettleArm(f, p) {
+  f.addEventListener("load", () => {
+    if (rc.frame !== f) return;
+    rc.loadedAt = Date.now();
+    clearTimeout(rc.settle);
+    rc.settle = setTimeout(() => requestAnimationFrame(() => { if (rc.frame === f) rcStartingDone(p); }), RC_SETTLE_MS);
+  });
+}
+window.addEventListener("pagehide", () => {
+  if (rc.frame && rc.started && rc.loadedAt && Date.now() - rc.loadedAt >= RC_SETTLE_MS) rcStartingDone(rc.started);
+});
+/* Read once, at load: a record left by an earlier page. */
+(() => { const r = rcStarting(); if (r && r.page !== rc.page) rc.crashed = r.project; })();
 function rcChatTabActive() { const t = $("#tab-chat"); return !!t && t.classList.contains("active"); }
 /* The phone layout, where both columns are drawers (the left's test). */
 function rcIsOverlay() { return sidebarIsOverlay(); }
@@ -14043,6 +14131,10 @@ function rcAppURL(p, app) {
   return (rc.appsOrigin || "") + u;
 }
 function rcDropApp() {
+  /* The app this pane started is no longer running: its record goes too. */
+  if (rc.started) rcStartingDone(rc.started);
+  clearTimeout(rc.settle);
+  rc.started = ""; rc.loadedAt = 0;
   rc.project = ""; rc.frame = null; rc.dirty = false; rc.view = ""; rc.app = null; rc.proc = null;
   rcProcStop();
   const wrap = $("#rc-app-wrap"), proc = $("#rc-app-proc"), empty = $("#rc-app-empty"), upd = $("#rc-app-upd");
@@ -14050,6 +14142,9 @@ function rcDropApp() {
   if (proc) { proc.replaceChildren(); proc.hidden = true; }
   if (empty) { empty.replaceChildren(); empty.hidden = true; }
   if (upd) upd.hidden = true;
+  const start = $("#rc-app-start"), auto = $("#rc-app-auto");
+  if (start) start.hidden = true;
+  if (auto) auto.hidden = true;
 }
 function rcAppNote(text) {
   const n = $("#rc-app-note");
@@ -14066,7 +14161,10 @@ async function rcDesktopConfig() {
     rc.host = (c && c.host) || "";
   } catch { rc.appsOrigin = ""; }
 }
-async function rcLoadApp(force) {
+/* `start`: the user asked for the app (Start). Otherwise an app the pane
+   has not started yet starts only when Start automatically is on for it
+   and it was not starting when the last page stopped. */
+async function rcLoadApp(force, start) {
   const pane = $("#rc-pane-app");
   if (!pane) return;
   const id = rcActiveId(), p = rcProjectOf(id), seq = ++rc.appSeq;
@@ -14107,8 +14205,13 @@ async function rcLoadApp(force) {
     return;
   }
   $("#rc-app-empty").hidden = true;
+  const startCard = $("#rc-app-start"), auto = $("#rc-app-auto");
   if (!app.servable) {
-    if (rc.frame) { rc.frame = null; $("#rc-app-wrap").replaceChildren(); }
+    if (rc.frame) {
+      rcStartingDone(rc.started); clearTimeout(rc.settle);
+      rc.started = ""; rc.frame = null; $("#rc-app-wrap").replaceChildren();
+    }
+    startCard.hidden = true; auto.hidden = true;
     rcAppNote("");
     rcProcShow(p, app, changed || rc.view !== "proc");
     return;
@@ -14119,6 +14222,27 @@ async function rcLoadApp(force) {
      it could read the token -- unless apps have an origin of their own. */
   if (rc.appsOrigin) { open.href = rcAppURL(p, app); open.title = "Open the app in its own tab"; }
   else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
+  $("#rc-app-autostart").checked = rcAutoStart(p);
+  auto.hidden = false;
+  /* Not started in this pane yet, and not asked for: Start, instead of the
+     frame, when Start automatically is off for it or it was starting when
+     the last page stopped. A live reload (app-updated) lands here too, so it
+     reloads only a frame that was started. */
+  if (rc.started !== p && !start) {
+    const crashed = rc.crashed === p;
+    if (crashed || !rcAutoStart(p)) {
+      if (rc.frame) { clearTimeout(rc.settle); rc.frame = null; $("#rc-app-wrap").replaceChildren(); }
+      rc.view = "start";
+      reload.disabled = true;
+      $("#rc-app-start-name").textContent = app.name || p;
+      $("#rc-app-start-why").textContent = crashed
+        ? "This app was starting when the page last stopped. Start it again?" : "";
+      startCard.hidden = false;
+      rcAppNote("");
+      return;
+    }
+  }
+  startCard.hidden = true;
   reload.disabled = false;
   /* A frame cannot send the bearer token: on a token-gated gateway the app
      route answers 401 unless apps are served from their own origin. */
@@ -14128,6 +14252,7 @@ async function rcLoadApp(force) {
     if (seq !== rc.appSeq) return;
     if (st === 401) {
       $("#rc-app-wrap").replaceChildren(); rc.frame = null; rc.view = "note";
+      auto.hidden = true;
       rcAppNote("This gateway needs its token, which an app frame cannot send. Start it with " +
                 "--apps-port to show apps here.");
       return;
@@ -14135,13 +14260,18 @@ async function rcLoadApp(force) {
   }
   rcAppNote(app.ready === false ? "The app has no entry page yet." : "");
   rc.view = "frame";
+  if (rc.crashed === p) rc.crashed = "";
   const f = document.createElement("iframe");
   f.title = "App: " + (app.name || p);
   /* Model-authored code: the desktop's sandbox, never allow-same-origin. */
   f.setAttribute("sandbox", "allow-scripts allow-forms");
   f.setAttribute("referrerpolicy", "no-referrer");
   f.src = rcAppURL(p, app) + "?t=" + Date.now();
-  rc.frame = f; rc.dirty = false;
+  rc.frame = f; rc.dirty = false; rc.started = p; rc.loadedAt = 0;
+  clearTimeout(rc.settle);
+  rcSettleArm(f, p);
+  /* The crash guard: recorded just before the frame goes in. */
+  rcPut(RC_STARTING_KEY, JSON.stringify({ project: p, at: Date.now(), page: rc.page }));
   $("#rc-app-wrap").replaceChildren(f);
 }
 
@@ -14599,6 +14729,8 @@ function rcInit() {
     rcLoadApp(true);
   });
   $("#rc-app-upd-go").addEventListener("click", () => rcLoadApp(true));
+  $("#rc-app-start-go").addEventListener("click", () => rcLoadApp(true, true));
+  $("#rc-app-autostart").addEventListener("change", e => { if (rc.project) rcSetAutoStart(rc.project, e.target.checked); });
   /* New app and Projects: the column's head, the App pane's head, the empty chat. */
   $$("[data-mk]").forEach(b => b.addEventListener("click", e => {
     e.stopPropagation();

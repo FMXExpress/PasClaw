@@ -1237,7 +1237,8 @@ test-webui-chat-column-e2e: $(BIN)
 # command from the 409 and its permissions in the pane, runs, and frames
 # the page it serves; an app written as ES modules (a module pasclaw.js, an
 # import of its own file, a fetch of its own data) runs in the pane and in a
-# PasClaw Desktop window. Needs node with Playwright; skips without them.
+# PasClaw Desktop window; Start automatically off shows Start, not the frame,
+# and a "starting" record an earlier page left does too, until it settles. Needs node with Playwright; skips without them.
 test-webui-app-builder-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_app_builder_e2e.js $(BIN); \
 	else echo "  skip: test-webui-app-builder-e2e needs node"; fi
