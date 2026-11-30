@@ -4865,6 +4865,9 @@ function attachActions(row, role, index) {
    the user clicked regenerate on an assistant turn or after an edit. */
 function regenerateAt(index) {
   if (streaming) return;
+  let u = index - 1;
+  while (u > 0 && activeTurns[u].role !== "u") u--;
+  rcNoteRewind(activeTurns, u);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   streamAssistant();   // persists on completion
@@ -4876,6 +4879,7 @@ function retryAt(index) {
   if (streaming) return;
   let k = index;
   while (k > 0 && activeTurns[k - 1].role !== "u") k--;
+  rcNoteRewind(activeTurns, k - 1);
   activeTurns = activeTurns.slice(0, k);
   renderActive();
   streamAssistant();
@@ -4888,6 +4892,7 @@ function editTurn(index) {
   const t = activeTurns[index];
   if (!t) return;
   m.value = t.text; autosizeMsg();
+  rcNoteRewind(activeTurns, index);
   activeTurns = activeTurns.slice(0, index);
   renderActive();
   persistActive();
@@ -14447,9 +14452,28 @@ async function rcNewAppSubmit(e) {
    new message, the server holding the rest (session_context), filed under
    the desktop's title, with the project named in the top-level system
    field so the agent knows which app it is building. */
+/* A project conversation's transcript is the gateway's, so a turn that
+   REPLACES earlier ones -- Regenerate, Retry, Edit -- has to say so: the
+   stored copy still holds the old question and answer, and the model would
+   see the question twice. The client notes it when it cuts its own view
+   (`from`: what the first replaced user turn said; `count`: how many user
+   turns from that one on the gateway holds, counting cuts not yet sent), and
+   the next turn carries it as `session_rewind`. The gateway cuts only where
+   its copy agrees, so a retried turn that was never stored cuts nothing. */
+const rcRewind = new Map();
+function rcNoteRewind(turns, from) {
+  const sid = activeSessionId, t = turns[from];
+  if (!sid || !rcDesktopProject(sid) || !t || t.role !== "u") return;
+  const pending = rcRewind.get(sid);
+  const count = turns.slice(from).filter(x => x.role === "u").length + (pending ? pending.count : 0);
+  rcRewind.set(sid, { from: t.text, count });
+}
+
 function rcProjectTurn(body, sid) {
   const p = rcDesktopProject(sid);
   if (!p) return body;
+  const rw = rcRewind.get(sid);
+  if (rw) { body.session_rewind = rw; rcRewind.delete(sid); }
   const msgs = body.messages || [];
   const last = msgs.length ? msgs[msgs.length - 1] : null;
   body.messages = msgs.filter(m => m.role === "system").concat(last && last.role === "user" ? [last] : []);

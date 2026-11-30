@@ -248,6 +248,32 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
       await page.locator("#rc-pane-app").screenshot({ path: path.join(shots, "app-pane.png") });
     }
 
+    /* Regenerate and Edit in a project conversation: the gateway holds the
+       transcript, so the turn says what it replaces (session_rewind) and the
+       model sees the question once -- not the old answer and then the
+       question again. */
+    const clickAction = label => page.evaluate(l => {
+      const bs = [...document.querySelectorAll("#log .msg-actions button")].filter(x => x.textContent === l);
+      bs[bs.length - 1].click();
+    }, label);
+    const said = (b, role, t) => (b.messages || []).filter(m => m.role === role && clean(text(m)) === t).length;
+    const b3 = chatBodies.length;
+    await clickAction("regenerate");
+    await until(async () => chatBodies.length > b3 && (await button()) === "Send", "the regenerated turn");
+    check(said(chatBodies[b3], "user", "make the bags collapsible") === 1 &&
+          said(chatBodies[b3], "assistant", "Built it -- it is open beside this chat.") === 1,
+      "Regenerate in a project chat: the model sees the question once, and not the answer it replaces",
+      "the regenerated request: " + JSON.stringify((chatBodies[b3].messages || []).map(m => [m.role, clean(text(m))])));
+    const b4 = chatBodies.length;
+    await clickAction("edit");
+    await page.fill("#m", "make the bags collapsible, heaviest first"); await page.press("#m", "Enter");
+    await until(async () => chatBodies.length > b4 && (await button()) === "Send", "the edited turn");
+    check(said(chatBodies[b4], "user", "make the bags collapsible") === 0 &&
+          said(chatBodies[b4], "user", "make the bags collapsible, heaviest first") === 1 &&
+          said(chatBodies[b4], "user", "A checklist for trips, grouped by bag") === 1,
+      "Edit in a project chat: the edited question replaces the old one on the gateway too",
+      "the edited request: " + JSON.stringify((chatBodies[b4].messages || []).map(m => [m.role, clean(text(m))])));
+
     /* ---- New app in the column, and in the App pane's head ---- */
     check(await page.locator("#rc-app-new").isVisible() && !(await page.locator("#rc-new-app").isVisible()),
       "with an app showing, New app sits in the App pane's head (the column's own steps aside)",

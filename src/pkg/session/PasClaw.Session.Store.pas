@@ -466,6 +466,25 @@ procedure UpdateWorkingStateAfterTurn(var Meta: TSessionMeta;
    is the caller speaking now, and the handler decides what it means. *)
 function MergeSessionContext(const Stored, Fresh: TMessageArray): TMessageArray;
 
+(* Cut a stored conversation back for a session-context turn that REPLACES
+   part of it: Regenerate, Retry or Edit in a client that sends only the new
+   message. The client has dropped its last Count user turns (and everything
+   after them) and is sending a replacement; FromText is what the first of
+   those dropped turns said.
+
+   Without this the stored copy keeps the old question and answer, and the
+   re-sent message lands after them: the model sees the question twice.
+
+   The cut happens only when the Count-th user message from the end reads
+   FromText, so a client whose idea of the conversation differs from the
+   store cuts nothing rather than the wrong thing -- a retried turn that
+   failed before it was ever stored is the case in point: the store has no
+   copy to drop, and its last user message is the previous turn's. Counted
+   from the end, so a compaction of the older part does not move the mark.
+   Count <= 0 or an empty FromText: Stored unchanged. *)
+function RewindSessionContext(const Stored: TMessageArray; const FromText: string;
+                              Count: Integer): TMessageArray;
+
 (* Format the working state as a system-prompt prefix block the
    next turn can prepend so the model picks up where it left off.
    Returns '' when no fields are populated -- callers concat
@@ -1511,6 +1530,29 @@ begin
   for i := 0 to High(Fresh) do
     Result[Kept + i] := Fresh[i];
   SetLength(Result, Kept + Length(Fresh));
+end;
+
+function RewindSessionContext(const Stored: TMessageArray; const FromText: string;
+                              Count: Integer): TMessageArray;
+var
+  i, Seen, Cut: Integer;
+begin
+  Result := Copy(Stored, 0, Length(Stored));
+  if (Count <= 0) or (Trim(FromText) = '') then Exit;
+  Seen := 0;
+  Cut := -1;
+  for i := High(Stored) downto 0 do
+    if Stored[i].Role = mrUser then
+    begin
+      Inc(Seen);
+      if Seen = Count then
+      begin
+        Cut := i;
+        Break;
+      end;
+    end;
+  if (Cut < 0) or (Trim(Stored[Cut].Content) <> Trim(FromText)) then Exit;
+  SetLength(Result, Cut);
 end;
 
 function FormatWorkingStateBlock(const Meta: TSessionMeta): string;

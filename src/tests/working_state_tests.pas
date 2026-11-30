@@ -371,6 +371,63 @@ begin
   AssertEqStr(Merged[2].Content, 'two', 'the new turn is still last');
 end;
 
+(* ---- RewindSessionContext: Regenerate / Retry / Edit on a server-held
+   conversation. The client sends only the replacement turn, so the store
+   must drop what it replaces -- and only when the store agrees what that
+   is, so a client that is out of step cuts nothing rather than the wrong
+   thing. *)
+
+function RewindFixture: TMessageArray;
+begin
+  Result := nil;
+  SetLength(Result, 6);
+  Result[0] := Msg(mrUser, 'one');
+  Result[1] := Msg(mrAssistant, 'reply one');
+  Result[2] := Msg(mrUser, 'two');
+  Result[3] := Msg(mrAssistant, '');            { the call to a tool }
+  Result[4] := Msg(mrTool, 'tool result');
+  Result[5] := Msg(mrAssistant, 'reply two');
+end;
+
+procedure TestRewindRegenerateDropsTheLastExchange;
+var
+  R, Fresh: TMessageArray;
+begin
+  R := RewindSessionContext(RewindFixture, 'two', 1);
+  AssertTrue(Length(R) = 2, 'regenerate: the last question, its tool turns and answer go');
+  AssertEqStr(R[1].Content, 'reply one', 'regenerate: the exchange before it stays');
+  SetLength(Fresh, 1);
+  Fresh[0] := Msg(mrUser, 'two');
+  R := MergeSessionContext(R, Fresh);
+  AssertTrue(Length(R) = 3, 'regenerate: the merged turn asks "two" once');
+end;
+
+procedure TestRewindEditCutsFromTheEditedTurn;
+var
+  R: TMessageArray;
+begin
+  R := RewindSessionContext(RewindFixture, 'one', 2);
+  AssertTrue(Length(R) = 0, 'edit of the first turn: everything from it goes');
+  R := RewindSessionContext(RewindFixture, ' two ', 1);
+  AssertTrue(Length(R) = 2, 'surrounding space does not stop the match');
+end;
+
+procedure TestRewindCutsNothingWhenTheStoreDisagrees;
+begin
+  { A retried turn that failed before it was stored: the store's last
+    question is the previous turn's, which must not be dropped. }
+  AssertTrue(Length(RewindSessionContext(RewindFixture, 'three', 1)) = 6,
+    'a turn the store never had cuts nothing');
+  AssertTrue(Length(RewindSessionContext(RewindFixture, 'two', 2)) = 6,
+    'the count and the text must agree');
+  AssertTrue(Length(RewindSessionContext(RewindFixture, 'one', 5)) = 6,
+    'more turns than the store holds cuts nothing');
+  AssertTrue(Length(RewindSessionContext(RewindFixture, '', 1)) = 6,
+    'no text: nothing to rewind');
+  AssertTrue(Length(RewindSessionContext(RewindFixture, 'two', 0)) = 6,
+    'count 0: nothing to rewind');
+end;
+
 procedure TestMergeKeepsToolTurns;
 var
   Stored, Fresh, Merged: TMessageArray;
@@ -647,6 +704,9 @@ end;
 begin
   TestMergePutsStoredFirst;
   TestMergeDropsStoredSystemTurns;
+  TestRewindRegenerateDropsTheLastExchange;
+  TestRewindEditCutsFromTheEditedTurn;
+  TestRewindCutsNothingWhenTheStoreDisagrees;
   TestMergeKeepsToolTurns;
   TestMergeOnAnEmptySession;
   TestLogRecordsEachTurnOnce;

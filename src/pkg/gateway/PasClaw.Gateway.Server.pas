@@ -9141,7 +9141,8 @@ var
   Body, ReqModel, FinishReason, CompId, ReqSession: string;
   Bytes: TBytes;
   Req: TJsonObject;
-  Msgs, NewMsgs: TMessageArray;
+  Msgs, NewMsgs, StoredMsgs: TMessageArray;
+  RewindObj: TJsonObject;
   Stored: TSession;
   SessionCtx: Boolean;
   SessionTitle, WorkState: string;
@@ -9318,7 +9319,25 @@ begin
       NewMsgs := Copy(Msgs, 0, Length(Msgs));
       Stored := TSession.Create(ReqSession);
       try
-        Msgs := MergeSessionContext(Stored.Messages, NewMsgs);
+        (* "session_rewind": {"from": text, "count": n} -- the client
+           replaced its last n user turns (Regenerate, Retry, Edit) and is
+           sending the replacement. Cut the stored copy back first, or the
+           model sees the old question and answer and then the question
+           again. RewindSessionContext cuts only where the store agrees. *)
+        RewindObj := Req.ChildObject('session_rewind');
+        if RewindObj <> nil then
+        try
+          StoredMsgs := RewindSessionContext(Stored.Messages,
+            RewindObj.GetStr('from', ''), Integer(RewindObj.GetInt('count', 0)));
+          if FDebugIO then
+            LogDebug('chat/completions: session %s rewound %d stored message(s)',
+                     [ReqSession, Length(Stored.Messages) - Length(StoredMsgs)]);
+        finally
+          RewindObj.Free;
+        end
+        else
+          StoredMsgs := Stored.Messages;
+        Msgs := MergeSessionContext(StoredMsgs, NewMsgs);
         Kept := Length(Msgs) - Length(NewMsgs);
         { Read while the session is open. This is what a compaction
           leaves behind -- see TCompactFlush -- and a session-context
