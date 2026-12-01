@@ -44,6 +44,52 @@ type
     ResolveFallbacks with E2010. }
   TLLMProviderArray = array of ILLMProvider;
 
+  (* Which config.json provider entry a provider was made from -- its
+     "name", which is also what its cached model list is filed under
+     (PasClaw.Providers.Models.ModelCachePath). GetName cannot say: two
+     vLLM endpoints both answer "vllm". The factory sets it; a provider
+     made another way (a test's fake) need not implement it. *)
+  IProviderEntry = interface
+    ['{6F1E1A1B-7B0E-4B53-B6E3-71D9F1F1A002}']
+    function GetEntryName: string;
+    procedure SetEntryName(const Name: string);
+  end;
+
+  { What the built-in providers descend from: carries the entry name. }
+  TProviderBase = class(TInterfacedObject, IProviderEntry)
+  private
+    FEntryName: string;
+  public
+    function GetEntryName: string;
+    procedure SetEntryName(const Name: string);
+  end;
+
+(* P's identity for per-provider bookkeeping (the context windows a list
+   gave or an overflow taught): its config entry's name when it carries
+   one, else GetName; lowercase. '' for nil. *)
+function ProviderEntryName(const P: ILLMProvider): string;
+
 implementation
+
+function TProviderBase.GetEntryName: string;
+begin
+  Result := FEntryName;
+end;
+
+procedure TProviderBase.SetEntryName(const Name: string);
+begin
+  FEntryName := Name;
+end;
+
+function ProviderEntryName(const P: ILLMProvider): string;
+var
+  E: IProviderEntry;
+begin
+  Result := '';
+  if P = nil then Exit;
+  if Supports(P, IProviderEntry, E) then Result := E.GetEntryName;
+  if Result = '' then Result := P.GetName;
+  Result := LowerCase(Trim(Result));
+end;
 
 end.

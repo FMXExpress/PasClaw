@@ -2520,7 +2520,7 @@ var
   Mode: TPasClawMode;
   ReqWindow: Int64;
   i, Known: Integer;
-  KnownSrc: string;
+  KnownSrc, PanelProv: string;
   PanelCompact: TCompactOptions;
 begin
   Body := ReadRequestBody(ARequest);
@@ -2583,7 +2583,15 @@ begin
       model's window when nothing else knows it), else the config's,
       else what the provider's model list or an overflow refusal said --
       the refusal beating the config when it said less, as in the loop. }
-    Known := KnownContextWindow(Input.Model, KnownSrc);
+    { The windows are per provider: the primary's, as a turn's loop
+      looks them up. }
+    FApplyLock.Acquire;
+    try
+      PanelProv := ProviderEntryName(FProvider);
+    finally
+      FApplyLock.Release;
+    end;
+    Known := KnownContextWindow(PanelProv, Input.Model, KnownSrc);
     ReqWindow := Req.GetInt('context_window', 0);
     if ReqWindow > 0 then
     begin
@@ -2611,7 +2619,7 @@ begin
     PanelCompact.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
     PanelCompact.WindowTokens       := FCfg.ContextWindow;
     Input.CompactThreshold :=
-      ResolveLoopCompactOptions(PanelCompact, Input.Model, '').ThresholdTokens;
+      ResolveLoopCompactOptions(PanelCompact, PanelProv, Input.Model, '').ThresholdTokens;
     Input.WithText         := Req.GetBool('text', False);
 
     Report := BuildContextUsage(Input);

@@ -49,6 +49,7 @@ type
   public
     TurnCalls, SummaryCalls: Integer;
     OverflowFirst: Boolean;
+    EntryName: string;   { what GetName answers; 'fake' when empty }
     OverflowText: string;
     function Chat(const Messages: array of TMessage;
                   const Tools:    array of TToolDefinition;
@@ -102,7 +103,10 @@ begin
 end;
 
 function TFakeProvider.GetDefaultModel: string;        begin Result := 'fake'; end;
-function TFakeProvider.GetName: string;                begin Result := 'fake'; end;
+function TFakeProvider.GetName: string;
+begin
+  if EntryName <> '' then Result := EntryName else Result := 'fake';
+end;
 function TFakeProvider.SupportsThinking: Boolean;      begin Result := False; end;
 function TFakeProvider.SupportsNativeSearch: Boolean;  begin Result := False; end;
 function TFakeProvider.SupportsStreaming: Boolean;     begin Result := False; end;
@@ -225,16 +229,16 @@ begin
   RunTurn('small-server-model', 0, 13, 20000, P);     { ~65K, under 80K }
   Check(P.SummaryCalls = 1, 'is compacted reactively');
   Check(P.TurnCalls = 2, 'and the call retried');
-  Check(KnownContextWindow('small-server-model', Src) = 50000,
+  Check(KnownContextWindow('fake', 'small-server-model', Src) = 50000,
         'the model''s window is now known: 50000');
   Check(Src = 'learned', 'learned from the refusal');
   P._Release;
 
   Opts := DefaultCompactOptions;
-  Check(ResolveLoopCompactOptions(Opts, 'small-server-model', '').ThresholdTokens = 33616,
+  Check(ResolveLoopCompactOptions(Opts, 'fake', 'small-server-model', '').ThresholdTokens = 33616,
         'the next turn compacts at 50000 less its reserve');
   Opts.WindowTokens := 200000;
-  Check(ResolveLoopCompactOptions(Opts, 'small-server-model', '').ThresholdTokens = 33616,
+  Check(ResolveLoopCompactOptions(Opts, 'fake', 'small-server-model', '').ThresholdTokens = 33616,
         'even where the config claimed 200K: the server''s limit is the one it enforces');
 
   P := TFakeProvider.Create;
@@ -242,6 +246,64 @@ begin
   Check(P.SummaryCalls = 1, 'and a later turn at ~37.5K compacts before the limit');
   Check(P.TurnCalls = 1, 'without meeting the refusal again');
   P._Release;
+end;
+
+{ The same model id behind two providers with different limits: each
+  provider's list and each provider's refusal count for it alone (the
+  Codex P2 on #668). }
+procedure TestPerProvider;
+var
+  R: TModelDiscoveryResult;
+  P: TFakeProvider;
+  Opts: TCompactOptions;
+begin
+  WriteLn('one model id, two endpoints');
+  R := Default(TModelDiscoveryResult);
+  R.Ok := True;
+  R.Source := 'live';
+  R.FetchedAt := 1717700000;
+  SetLength(R.Models, 1);
+  R.Models[0].Id := 'two-endpoint-model';
+  R.Models[0].ContextWindow := 200000;
+  SaveCachedModels('endpoint-big', R);
+  R.Models[0].ContextWindow := 32000;
+  SaveCachedModels('endpoint-small', R);
+  Opts := DefaultCompactOptions;
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-big', 'two-endpoint-model', '').ThresholdTokens = 160000,
+        'the 200K endpoint compacts at 160K');
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-small', 'two-endpoint-model', '').ThresholdTokens = 16000,
+        'the 32K endpoint at 16K, not the other''s 160K');
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-other', 'two-endpoint-model', '').ThresholdTokens = 16000,
+        'an endpoint with no list of its own takes the smaller window');
+
+  P := TFakeProvider.Create;
+  P.EntryName := 'endpoint-big';
+  RunTurn('two-endpoint-model', 0, 11, 36400, P);     { ~100K }
+  Check(P.SummaryCalls = 0, 'a turn on the big endpoint is not compacted at ~100K');
+  P._Release;
+  P := TFakeProvider.Create;
+  P.EntryName := 'endpoint-small';
+  RunTurn('two-endpoint-model', 0, 11, 36400, P);
+  Check(P.SummaryCalls = 1, 'the same turn on the small endpoint is');
+  P._Release;
+
+  { One endpoint's refusal teaches that endpoint only. }
+  P := TFakeProvider.Create;
+  P.EntryName := 'endpoint-refuses';
+  P.OverflowFirst := True;
+  P.OverflowText := '{"error":{"message":"This model''s maximum context length is ' +
+                    '50000 tokens.","code":"context_length_exceeded"}}';
+  RunTurn('unlisted-two-endpoint', 0, 13, 20000, P);
+  P._Release;
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-refuses', 'unlisted-two-endpoint', '').ThresholdTokens = 33616,
+        'the endpoint that refused compacts below its 50K');
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-fine', 'unlisted-two-endpoint', '').ThresholdTokens = 80000,
+        'another endpoint serving the same id keeps 80K');
+  Opts.WindowTokens := 200000;
+  Check(ResolveLoopCompactOptions(Opts, 'endpoint-fine', 'unlisted-two-endpoint', '').ThresholdTokens = 160000,
+        'and its configured window is not overridden by the other''s refusal');
+  DeleteFile(ModelCachePath('endpoint-big'));
+  DeleteFile(ModelCachePath('endpoint-small'));
 end;
 
 begin
@@ -255,6 +317,7 @@ begin
   TestConfigWindowWins;
   TestUnknownWindow;
   TestLearnedFromOverflow;
+  TestPerProvider;
   DeleteFile(ModelCachePath('test.compact-window'));
   WriteLn;
   if Failures = 0 then WriteLn('compact_window_tests: OK')

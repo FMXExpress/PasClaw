@@ -2032,7 +2032,8 @@ begin
         CompactOptsLocal.OnBefore           := Handlers.OnBeforeCompact;
         { The loop's own resolution (retention, the summariser's cap),
           then the slice forced. }
-        CompactOptsLocal := ResolveLoopCompactOptions(CompactOptsLocal, Model, Model);
+        CompactOptsLocal := ResolveLoopCompactOptions(CompactOptsLocal,
+          ProviderEntryName(Provider), Model, Model);
         CompactOptsLocal.ThresholdTokens := 1;  { force the slice }
         CompactedLiveOpts := DefaultChatOptions;
         ApplyPromptCacheConfig(CompactedLiveOpts, Cfg.PromptCache);

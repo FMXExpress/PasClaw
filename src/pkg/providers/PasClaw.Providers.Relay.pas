@@ -85,7 +85,7 @@ uses
   PasClaw.Gateway.RelayQueue;
 
 type
-  TRelayProvider = class(TInterfacedObject, ILLMProvider)
+  TRelayProvider = class(TProviderBase, ILLMProvider)
   private
     FDefaultModel:  string;
     FDisplayName:   string;

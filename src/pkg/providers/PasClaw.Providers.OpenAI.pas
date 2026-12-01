@@ -31,7 +31,7 @@ type
     WebSearch: Boolean;
   end;
 
-  TOpenAIProvider = class(TInterfacedObject, ILLMProvider)
+  TOpenAIProvider = class(TProviderBase, ILLMProvider)
   private
     FAPIKey:       string;
     FAPIBase:      string;

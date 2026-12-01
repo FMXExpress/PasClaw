@@ -33,6 +33,7 @@ uses
   PasClaw.Config,
   PasClaw.Providers.Catalog,
   PasClaw.Providers.Factory,
+  PasClaw.Providers.Intf,
   PasClaw.Providers.Models;
 
 procedure Fail(const Msg: string);
@@ -170,18 +171,44 @@ begin
   SaveCachedModels('test.windows', R);
   AssertTrue(LoadCachedModels('test.windows', Loaded), 'the list is cached');
   AssertEqInt(Loaded.Models[0].ContextWindow, 200000, 'context_window round-trips the cache');
-  AssertEqInt(KnownContextWindow('window-test-a', Src), 200000,
-              'a cached list''s window is known, matched without case');
+  AssertEqInt(KnownContextWindow('test.windows', 'window-test-a', Src), 200000,
+              'a cached list''s window is known for its provider, matched without case');
   AssertEqStr(Src, 'provider', 'and said to come from the provider');
-  AssertEqInt(KnownContextWindow('no-such-window-model', Src), 0, 'an unlisted model: 0');
+  AssertEqInt(KnownContextWindow('another-provider', 'window-test-a', Src), 200000,
+              'a provider with no list of its own gets what a list says');
+  AssertEqInt(KnownContextWindow('test.windows', 'no-such-window-model', Src), 0, 'an unlisted model: 0');
   AssertEqStr(Src, '', 'with no source');
   R.Models[1].ContextWindow := 128000;
   SaveCachedModels('test.windows', R);
-  AssertEqInt(KnownContextWindow('window-test-b', Src), 128000, 'a changed list is re-read');
-  NoteContextLimit('window-test-a', 100000);
-  AssertEqInt(KnownContextWindow('window-test-a', Src), 100000,
+  AssertEqInt(KnownContextWindow('test.windows', 'window-test-b', Src), 128000, 'a changed list is re-read');
+  NoteContextLimit('test.windows', 'window-test-a', 100000);
+  AssertEqInt(KnownContextWindow('test.windows', 'window-test-a', Src), 100000,
               'what an overflow refusal said beats the list');
   AssertEqStr(Src, 'learned', 'and says so');
+  AssertEqInt(KnownContextWindow('another-provider', 'window-test-a', Src), 200000,
+              'another provider''s refusal does not move this one');
+  AssertEqStr(Src, 'provider', 'which still has the list''s');
+
+  { Two endpoints serving one model id with different limits (two vLLM
+    servers, different max_model_len): each keeps its own, and a provider
+    with no list of its own gets the smaller. }
+  R.Models[0].Id := 'shared-window-model';
+  R.Models[0].ContextWindow := 32768;
+  SetLength(R.Models, 1);
+  SaveCachedModels('test.vllm-big', R);
+  R.Models[0].ContextWindow := 8192;
+  SaveCachedModels('test.vllm-small', R);
+  AssertEqInt(KnownContextWindow('test.vllm-big', 'shared-window-model', Src), 32768,
+              'the big endpoint: its own list''s window');
+  AssertEqInt(KnownContextWindow('Test.VLLM-Small', 'shared-window-model', Src), 8192,
+              'the small endpoint: its own, the provider matched without case');
+  AssertEqInt(KnownContextWindow('test.unlisted', 'shared-window-model', Src), 8192,
+              'a provider with no list of its own: the smaller of the two');
+  NoteContextLimit('test.vllm-small', 'shared-window-model', 6000);
+  AssertEqInt(KnownContextWindow('test.vllm-big', 'shared-window-model', Src), 32768,
+              'the small endpoint''s refusal leaves the big one alone');
+  DeleteFile(ModelCachePath('test.vllm-big'));
+  DeleteFile(ModelCachePath('test.vllm-small'));
   DeleteFile(ModelCachePath('test.windows'));
   WriteLn('ok   context windows from the lists, the cache and overflows');
 end;
@@ -373,6 +400,35 @@ begin
     Fail('the reason is missing: ' + R.ErrMsg);
 end;
 
+procedure TestProviderEntryName;
+{ A provider built from a config entry carries the entry's name: two vLLM
+  entries both GetName "vllm", and their windows are filed apart by it. }
+var
+  Cfg: TConfig;
+  A, B: ILLMProvider;
+  Err: string;
+begin
+  Cfg := TConfig.Create;
+  try
+    SetLength(Cfg.Providers, 2);
+    Cfg.Providers[0].Name := 'vllm-big';
+    Cfg.Providers[0].Kind := 'vllm';
+    Cfg.Providers[0].APIBase := 'http://127.0.0.1:1';
+    Cfg.Providers[1].Name := 'vllm-small';
+    Cfg.Providers[1].Kind := 'vllm';
+    Cfg.Providers[1].APIBase := 'http://127.0.0.1:2';
+    AssertTrue(NewProviderFromConfig(Cfg, 'vllm-big', A, Err), 'vllm-big builds: ' + Err);
+    AssertTrue(NewProviderFromConfig(Cfg, 'vllm-small', B, Err), 'vllm-small builds: ' + Err);
+    AssertEqStr(A.GetName, B.GetName, 'both answer GetName alike');
+    AssertEqStr(ProviderEntryName(A), 'vllm-big', 'the first carries its entry name');
+    AssertEqStr(ProviderEntryName(B), 'vllm-small', 'the second its own');
+    AssertEqStr(ProviderEntryName(nil), '', 'nil has none');
+  finally
+    Cfg.Free;
+  end;
+  WriteLn('ok   a provider carries its config entry''s name');
+end;
+
 begin
   TestLoadMissingCacheReturnsFalse;
   TestCacheRoundTrip;
@@ -383,5 +439,6 @@ begin
   TestResolveProviderSpecForName;
   TestFailedFetchSaysWhyNotMinusOne;
   TestListedWindows;
+  TestProviderEntryName;
   WriteLn('model_discovery_tests: OK');
 end.

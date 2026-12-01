@@ -411,15 +411,17 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
                      var Messages: array of TMessage;
                      out Loop: TToolLoopResult): Boolean;
 
-(* The compaction options a loop calling Model runs with, CompactModel
-   writing the summary ('' = Model): Opts resolved (ResolveCompactOptions)
-   against the windows the provider's model list or an overflow refusal
-   gave (PasClaw.Providers.Models.KnownContextWindow). Opts.WindowTokens,
+(* The compaction options a loop calling Model on Provider runs with,
+   CompactModel writing the summary on the same provider ('' = Model):
+   Opts resolved (ResolveCompactOptions) against the windows Provider's
+   model list or its overflow refusal gave
+   (PasClaw.Providers.Models.KnownContextWindow; Provider is the entry
+   name, PasClaw.Providers.Intf.ProviderEntryName). Opts.WindowTokens,
    the operator's context_window, wins -- except where the server's own
    refusal said less, which is the limit it enforces. What the loop runs
    every iteration, and what /v1/context reports. *)
 function ResolveLoopCompactOptions(const Opts: TCompactOptions;
-                                   const Model, CompactModel: string): TCompactOptions;
+                                   const Provider, Model, CompactModel: string): TCompactOptions;
 
 { The textual result of a finished loop. Loop.Content is the final assistant
   text, but it is EMPTY when the loop ended on a tool-call round or hit
@@ -2026,14 +2028,14 @@ begin
 end;
 
 function ResolveLoopCompactOptions(const Opts: TCompactOptions;
-                                   const Model, CompactModel: string): TCompactOptions;
+                                   const Provider, Model, CompactModel: string): TCompactOptions;
 var
   O: TCompactOptions;
   W, SW: Integer;
   Src, SumSrc: string;
 begin
   O := Opts;
-  W := KnownContextWindow(Model, Src);
+  W := KnownContextWindow(Provider, Model, Src);
   if (Src = 'learned') and (O.WindowTokens > W) then O.WindowTokens := W;
   if (Trim(CompactModel) = '') or SameText(CompactModel, Model) then
   begin
@@ -2041,7 +2043,7 @@ begin
     if SW <= 0 then SW := W;
   end
   else
-    SW := KnownContextWindow(CompactModel, SumSrc);
+    SW := KnownContextWindow(Provider, CompactModel, SumSrc);
   Result := ResolveCompactOptions(O, W, SW);
 end;
 
@@ -2049,7 +2051,8 @@ end;
   an overflow earlier in the turn may just have taught the window. }
 function CompactOptsOf(const Cfg: TToolLoopConfig): TCompactOptions;
 begin
-  Result := ResolveLoopCompactOptions(Cfg.CompactOpts, Cfg.Model, CompactModelOf(Cfg));
+  Result := ResolveLoopCompactOptions(Cfg.CompactOpts, ProviderEntryName(Cfg.Provider),
+                                      Cfg.Model, CompactModelOf(Cfg));
 end;
 
 { ----------------------- gated dispatch for the tool RPC ----------------- }
@@ -2288,6 +2291,7 @@ var
   ForcedCompactOpts: TCompactOptions;
   LoopCompactOpts: TCompactOptions;   { CompactOptsOf, this iteration }
   CallModel: string;                  { the model whose answer Resp is }
+  CallProvider: string;               { and the provider entry that served it }
   LearnedWindow: Integer;             { what an overflow refusal stated }
   PreCompactLen: Integer;
   InContext: string;       { tool output cap (#PR new): in-context
@@ -2722,6 +2726,7 @@ begin
        to fall through to the no-tool-call nudge path and get retried by
        accident. Bounded, with the backoff doubling per attempt. *)
     CallModel := Cfg.Model;   { whose answer Resp is -- a fallback's, after the walk }
+    CallProvider := ProviderEntryName(Cfg.Provider);
     RetryAttempt := 0;
     while IsTransientHttpStatus(Resp.StatusCode)
           and (RetryAttempt < Cfg.ProviderRetryAttempts) do
@@ -2765,6 +2770,7 @@ begin
         LogDebug('fallback %d: trying %s with model=%s',
                  [fbi, Cfg.Fallbacks[fbi].GetName, FallbackModel]);
         CallModel := FallbackModel;
+        CallProvider := ProviderEntryName(Cfg.Fallbacks[fbi]);
         try
           { CallHist, not Hist: a fallback answers the turn just as the
             primary would, and dropping the clock here would lose it during
@@ -2840,9 +2846,10 @@ begin
       if LearnedWindow = 0 then LearnedWindow := ParseContextLimit(LastProviderErrText);
       if LearnedWindow > 0 then
       begin
-        NoteContextLimit(CallModel, LearnedWindow);
-        LogInfo('compact: %s refused over its %d-token window -- compacting ' +
-                'below that from now on', [CallModel, LearnedWindow]);
+        NoteContextLimit(CallProvider, CallModel, LearnedWindow);
+        LogInfo('compact: %s on %s refused over its %d-token window -- ' +
+                'compacting below that from now on',
+                [CallModel, CallProvider, LearnedWindow]);
       end;
       ForcedCompactOpts := CompactOptsOf(Cfg);
       ForcedCompactOpts.ThresholdTokens := 1;

@@ -145,24 +145,33 @@ function ResolveProviderSpecForName(const Cfg: TConfig; const Name: string;
                                     out Base, Key: string;
                                     out ErrMsg: string): Boolean;
 
-(* The context window, in tokens, for Model, and who said so:
-     'learned'   an overflow error from this process stated it
-                 (NoteContextLimit) -- the server's own limit, so it
-                 beats a list (an Ollama or LM Studio model is often
-                 loaded with less than its nominal window);
-     'provider'  a provider's model list says it: the lists cached
-                 under cache/models/ (any provider's -- the cache is
-                 written whenever a list is fetched, by onboarding, the
-                 model picker or `pasclaw model refresh`), re-read when
-                 a file there changes. Nothing is fetched here.
-   0 and Source '' when neither knows. Model is matched without case. *)
-function KnownContextWindow(const Model: string; out Source: string): Integer;
+(* The context window, in tokens, for Model as Provider serves it, and
+   who said so. Provider is the serving provider's config entry name
+   (PasClaw.Providers.Intf.ProviderEntryName) -- the same model id can be
+   two endpoints with two limits (two vLLM servers loaded with different
+   max_model_len), so both sources are kept per provider:
+     'learned'   an overflow error from this provider, in this process,
+                 stated it (NoteContextLimit) -- the server's own limit,
+                 so it beats a list (an Ollama or LM Studio model is often
+                 loaded with less than its nominal window). Only this
+                 provider's own refusal counts.
+     'provider'  this provider's cached model list says it (the list
+                 filed under its entry name in cache/models/, written
+                 whenever a list is fetched: onboarding, the model picker,
+                 `pasclaw model refresh`; re-read when a file there
+                 changes). When this provider has no list naming the
+                 model, the SMALLEST window any other cached list gives
+                 it -- compacting early is safe, overflowing is not.
+   Nothing is fetched here. 0 and Source '' when neither knows. Matched
+   without case. *)
+function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
 
-(* Remember Tokens as Model's window for the rest of the process --
-   what an overflow error said (PasClaw.Agent.Compact.ParseContextLimit),
-   so the next pass compacts before the limit instead of after it.
-   Tokens <= 0 is ignored. *)
-procedure NoteContextLimit(const Model: string; Tokens: Integer);
+(* Remember Tokens as Model's window, as Provider serves it, for the rest
+   of the process -- what an overflow error said
+   (PasClaw.Agent.Compact.ParseContextLimit), so the next pass compacts
+   before the limit instead of after it. Another provider serving the
+   same model id is not affected. Tokens <= 0 is ignored. *)
+procedure NoteContextLimit(const Provider, Model: string; Tokens: Integer);
 
 (* Human-readable "5 days ago" / "23 minutes ago" / "just now" for
    the cache freshness annotation. Caps at "1+ year ago" so old
@@ -870,9 +879,15 @@ end;
 
 var
   GWindowGuard: TCriticalSection;
-  GLearned:     TStringList;   { lowercase model -> tokens (Objects) }
-  GListed:      TStringList;   { lowercase model -> tokens, from the cache }
+  GLearned:     TStringList;   { "provider|model" -> tokens (Objects), lowercase }
+  GListed:      TStringList;   { "provider|model" -> tokens, from that provider's cached list }
+  GListedAny:   TStringList;   { "model" -> the smallest window any cached list gives }
   GListedStamp: string;        { the cache files' names and ages it came from }
+
+function WindowKey(const Provider, Model: string): string;
+begin
+  Result := LowerCase(Trim(Provider)) + '|' + LowerCase(Trim(Model));
+end;
 
 { Names and ages of the cached lists, sorted, as one string: a change in
   any file -- or a file added or gone -- changes it. Paths into Files. }
@@ -902,14 +917,17 @@ end;
 
 procedure RebuildListed(Files: TStringList);
 var
-  i, j: Integer;
-  Path, Body, Key: string;
+  i, j, W, Idx: Integer;
+  Path, Body, Prov, Key: string;
   R: TModelDiscoveryResult;
 begin
   GListed.Clear;
+  GListedAny.Clear;
   for i := 0 to Files.Count - 1 do
   begin
     Path := Copy(Files[i], 1, Pos('|', Files[i]) - 1);
+    { The list is filed under its provider's entry name (ModelCachePath). }
+    Prov := ChangeFileExt(ExtractFileName(Path), '');
     try
       Body := ReadFileText(Path);
     except
@@ -917,16 +935,23 @@ begin
     end;
     if not DeserializeCache(Body, R) then Continue;
     for j := 0 to High(R.Models) do
-      if (R.Models[j].ContextWindow > 0) and (R.Models[j].Id <> '') then
-      begin
-        Key := LowerCase(R.Models[j].Id);
-        if GListed.IndexOf(Key) < 0 then
-          GListed.AddObject(Key, TObject(NativeInt(R.Models[j].ContextWindow)));
-      end;
+    begin
+      W := R.Models[j].ContextWindow;
+      if (W <= 0) or (R.Models[j].Id = '') then Continue;
+      Key := WindowKey(Prov, R.Models[j].Id);
+      if GListed.IndexOf(Key) < 0 then
+        GListed.AddObject(Key, TObject(NativeInt(W)));
+      Key := LowerCase(Trim(R.Models[j].Id));
+      Idx := GListedAny.IndexOf(Key);
+      if Idx < 0 then
+        GListedAny.AddObject(Key, TObject(NativeInt(W)))
+      else if W < Integer(NativeInt(GListedAny.Objects[Idx])) then
+        GListedAny.Objects[Idx] := TObject(NativeInt(W));
+    end;
   end;
 end;
 
-function KnownContextWindow(const Model: string; out Source: string): Integer;
+function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
 var
   Key, Stamp: string;
   Files: TStringList;
@@ -934,8 +959,8 @@ var
 begin
   Result := 0;
   Source := '';
-  Key := LowerCase(Trim(Model));
-  if Key = '' then Exit;
+  if Trim(Model) = '' then Exit;
+  Key := WindowKey(Provider, Model);
   GWindowGuard.Enter;
   try
     Idx := GLearned.IndexOf(Key);
@@ -959,20 +984,28 @@ begin
     if Idx >= 0 then
     begin
       Source := 'provider';
-      Result := Integer(NativeInt(GListed.Objects[Idx]));
+      Exit(Integer(NativeInt(GListed.Objects[Idx])));
+    end;
+    { This provider's own list does not name it: the smallest window any
+      list gives the model, so a guess never compacts late. }
+    Idx := GListedAny.IndexOf(LowerCase(Trim(Model)));
+    if Idx >= 0 then
+    begin
+      Source := 'provider';
+      Result := Integer(NativeInt(GListedAny.Objects[Idx]));
     end;
   finally
     GWindowGuard.Leave;
   end;
 end;
 
-procedure NoteContextLimit(const Model: string; Tokens: Integer);
+procedure NoteContextLimit(const Provider, Model: string; Tokens: Integer);
 var
   Key: string;
   Idx: Integer;
 begin
-  Key := LowerCase(Trim(Model));
-  if (Key = '') or (Tokens <= 0) then Exit;
+  if (Trim(Model) = '') or (Tokens <= 0) then Exit;
+  Key := WindowKey(Provider, Model);
   GWindowGuard.Enter;
   try
     Idx := GLearned.IndexOf(Key);
@@ -1003,11 +1036,14 @@ initialization
   GLearned.Sorted := True;
   GListed := TStringList.Create;
   GListed.Sorted := True;
+  GListedAny := TStringList.Create;
+  GListedAny.Sorted := True;
 
 finalization
   FreeFetchLocks;
   FreeAndNil(GLearned);
   FreeAndNil(GListed);
+  FreeAndNil(GListedAny);
   FreeAndNil(GWindowGuard);
 
 end.
