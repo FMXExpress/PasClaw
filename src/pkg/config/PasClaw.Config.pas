@@ -187,7 +187,8 @@ type
     block to the call sites. }
   TCompactionConfig = record
     Enabled:            Boolean;
-    ThresholdTokens:    Integer;   { trigger: compact above this estimate }
+    ThresholdTokens:    Integer;   { trigger: compact above this estimate;
+                                     0 (default) = from the model's window }
     RetainBudgetTokens: Integer;   { retention: recent history kept verbatim }
     KeepRecentTurns:    Integer;   { floor: never keep fewer messages }
     SummaryBudget:      Integer;   { the summariser is told to stay under }
@@ -911,12 +912,14 @@ type
        configured 0 keeps PasClaw on the built-in default so a future
        bump to the constant flows through without operator action. *)
     RelayWaitTimeoutMs: Integer;
-    (* The model's context window in tokens, for the gateway's context
-       breakdown (/v1/context, the web UI's Context panel). PasClaw has
-       no per-model table to look it up in, so 0 (the default) draws the
-       breakdown against the compaction threshold instead -- the point
-       the loop summarises the history, which is the limit PasClaw itself
-       acts on. Display only: nothing else reads it. *)
+    (* The model's context window in tokens, as the operator states it.
+       Compaction's threshold follows it (the window less a reserve,
+       PasClaw.Agent.Compact.ThresholdForWindow) unless
+       compaction.threshold_tokens is set, and the gateway's context
+       breakdown (/v1/context, the web UI's Context panel) draws against
+       it. 0 (the default): not stated -- the provider's model list is
+       asked (PasClaw.Providers.Models.KnownContextWindow), and with no
+       answer compaction uses 80K and the breakdown draws against that. *)
     ContextWindow: Integer;
     (* On-by-default: when True, memory_search uses a hybrid keyword
        (FTS5 BM25) + vector (sqlite-vec ANN) index over
@@ -1537,7 +1540,7 @@ begin
   DesktopToolsEnabled  := False; { off by default -- see the field comment: the desktop works without it. }
   AgentToolsEnabled    := False; { off by default -- standing agents are an opt-in autonomy step. }
   TeamsClaimLeaseMinutes := 120;
-  ContextWindow        := 0;     { 0 = unknown; the context breakdown uses the compaction threshold }
+  ContextWindow        := 0;     { 0 = unknown: compaction asks the provider's model list, else uses 80K; the context breakdown draws against the threshold }
   RelayWaitTimeoutMs   := 0;     { 0 = use the Pascal-side RelayDefaultWaitTimeoutMs (5 min). Operators set higher for flaky workers, lower for fast fallback. }
   MCPCompactResults := True;  { on by default: the conversion is refused unless the result is rectangular, all-scalar and genuinely shorter, so the failure mode is "no change" rather than a mangled result. Flip off if a server's rows must reach the model as literal JSON. }
   { Compaction defaults MUST match DefaultCompactOptions in
@@ -1546,7 +1549,7 @@ begin
     mean behaviour depends on which path built the options. Asserted
     by compact_tests. }
   Compaction.Enabled            := True;
-  Compaction.ThresholdTokens    := 80000;
+  Compaction.ThresholdTokens    := 0;      { auto: from the model's window }
   Compaction.RetainBudgetTokens := 20000;
   Compaction.KeepRecentTurns    := 8;
   Compaction.SummaryBudget      := 800;
@@ -2334,7 +2337,7 @@ begin
     end;
 
     if (not Compaction.Enabled) or
-       (Compaction.ThresholdTokens    <> 80000) or
+       (Compaction.ThresholdTokens    <> 0) or
        (Compaction.RetainBudgetTokens <> 20000) or
        (Compaction.KeepRecentTurns    <> 8) or
        (Compaction.SummaryBudget      <> 800) then

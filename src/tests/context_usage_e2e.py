@@ -19,7 +19,9 @@ the model received:
   - no_tools leaves the tools and the skill catalog out;
   - session_context counts the stored turns the server will add;
   - the categories add up to the total, and the window is the request's,
-    the config's or the compaction threshold.
+    the config's, the provider's model list's, or the compaction
+    threshold; compaction.threshold_tokens is the one the turn's loop
+    uses -- the window less its reserve, or 80K with no window known.
 
 usage: context_usage_e2e.py <pasclaw-binary>
 """
@@ -92,8 +94,15 @@ def free_port():
 
 
 class Gateway:
-    def __init__(self, binary):
+    def __init__(self, binary, window=50000, listed=None):
         self.home = tempfile.mkdtemp(prefix="pasclaw-context-e2e-")
+        if listed:
+            # A provider's model list as discovery caches it.
+            cache = os.path.join(self.home, "cache", "models")
+            os.makedirs(cache)
+            with open(os.path.join(cache, "listing.json"), "w") as f:
+                json.dump({"fetched_at": 1717700000,
+                           "models": [{"id": m, "context_window": w} for m, w in listed]}, f)
         self.ws = os.path.join(self.home, "ws")
         os.makedirs(self.ws)
         os.makedirs(os.path.join(self.home, "workspace", "memory"))
@@ -118,8 +127,9 @@ class Gateway:
             "mcp_progressive_disclosure": False,
             "mcp_servers": [{"name": "stub", "cmd": sys.executable,
                              "args": "-I " + stub, "codemode": False}],
-            "context_window": 50000,
         }
+        if window:
+            cfg["context_window"] = window
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump(cfg, f)
         env = dict(os.environ, PASCLAW_HOME=self.home)
@@ -312,6 +322,10 @@ def main():
             fail("tool categories do not add up to tools.tokens")
         if rep["window"] != {"tokens": 50000, "source": "config"}:
             fail("window %s, want the config's 50000" % rep["window"])
+        # 50000 less the 16384 reserve: what the loop compacts at.
+        if rep["compaction"]["threshold_tokens"] != 33616:
+            fail("compaction threshold %s, want 33616 for the config's 50K window"
+                 % rep["compaction"]["threshold_tokens"])
         if rep["free_tokens"] != 50000 - rep["total_tokens"]:
             fail("free_tokens %d, want %d" % (rep["free_tokens"], 50000 - rep["total_tokens"]))
         # The last user message is the largest as sent -- it carries the
@@ -385,6 +399,24 @@ def main():
         if rep["messages"]["count"] != 0 or rep["system"]["tokens"] <= 0:
             fail("an empty chat should be all system prompt and tools: %s" % rep["messages"])
         print("  ok: the request's window wins; an empty chat is system prompt and tools")
+    finally:
+        gw.stop()
+
+    # ---- no config window: the provider's list, else 80K ----
+    gw = Gateway(os.path.abspath(sys.argv[1]), window=None,
+                 listed=[("listed-200k", 200000)])
+    try:
+        rep = gw.post("/v1/context", {"model": "listed-200k"})
+        if rep["window"] != {"tokens": 200000, "source": "provider"}:
+            fail("listed window: %s" % rep["window"])
+        if rep["compaction"]["threshold_tokens"] != 160000:
+            fail("a listed 200K window compacts at %s, want 160000"
+                 % rep["compaction"]["threshold_tokens"])
+        rep = gw.post("/v1/context", {"model": "claude-router"})
+        if rep["window"] != {"tokens": 80000, "source": "compaction"} or \
+                rep["compaction"]["threshold_tokens"] != 80000:
+            fail("no window known: %s / %s" % (rep["window"], rep["compaction"]))
+        print("  ok: a listed 200K window compacts at 160K; none known, at 80K")
     finally:
         gw.stop()
     print("context usage e2e: all checks passed")

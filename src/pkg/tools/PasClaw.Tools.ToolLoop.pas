@@ -411,6 +411,16 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
                      var Messages: array of TMessage;
                      out Loop: TToolLoopResult): Boolean;
 
+(* The compaction options a loop calling Model runs with, CompactModel
+   writing the summary ('' = Model): Opts resolved (ResolveCompactOptions)
+   against the windows the provider's model list or an overflow refusal
+   gave (PasClaw.Providers.Models.KnownContextWindow). Opts.WindowTokens,
+   the operator's context_window, wins -- except where the server's own
+   refusal said less, which is the limit it enforces. What the loop runs
+   every iteration, and what /v1/context reports. *)
+function ResolveLoopCompactOptions(const Opts: TCompactOptions;
+                                   const Model, CompactModel: string): TCompactOptions;
+
 { The textual result of a finished loop. Loop.Content is the final assistant
   text, but it is EMPTY when the loop ended on a tool-call round or hit
   MaxIterations without a closing text turn -- which makes a subagent's
@@ -533,6 +543,7 @@ uses
                               CurrentWorkspace -- the scenarios' cwd }
   PasClaw.Shell.Backend,    { SetThreadShellSessionId -- Cfg.ShellSessionId per dispatch }
   PasClaw.Utils,            { NowStampWithZone -- the per-turn clock }
+  PasClaw.Providers.Models, { KnownContextWindow / NoteContextLimit -- compaction's window }
   PasClaw.Otel;             (* agent.turn / chat / execute_tool spans.
                                All helpers are no-ops when OTel is
                                disabled, so the wiring costs ~5 ns per
@@ -2014,6 +2025,33 @@ begin
   else Result := Cfg.Model;
 end;
 
+function ResolveLoopCompactOptions(const Opts: TCompactOptions;
+                                   const Model, CompactModel: string): TCompactOptions;
+var
+  O: TCompactOptions;
+  W, SW: Integer;
+  Src, SumSrc: string;
+begin
+  O := Opts;
+  W := KnownContextWindow(Model, Src);
+  if (Src = 'learned') and (O.WindowTokens > W) then O.WindowTokens := W;
+  if (Trim(CompactModel) = '') or SameText(CompactModel, Model) then
+  begin
+    SW := O.WindowTokens;
+    if SW <= 0 then SW := W;
+  end
+  else
+    SW := KnownContextWindow(CompactModel, SumSrc);
+  Result := ResolveCompactOptions(O, W, SW);
+end;
+
+{ This loop's compaction options, looked up every iteration: cheap, and
+  an overflow earlier in the turn may just have taught the window. }
+function CompactOptsOf(const Cfg: TToolLoopConfig): TCompactOptions;
+begin
+  Result := ResolveLoopCompactOptions(Cfg.CompactOpts, Cfg.Model, CompactModelOf(Cfg));
+end;
+
 { ----------------------- gated dispatch for the tool RPC ----------------- }
 
 type
@@ -2248,6 +2286,9 @@ var
   PruneInfo: TPruneResult;
   PruneEvery: Integer;
   ForcedCompactOpts: TCompactOptions;
+  LoopCompactOpts: TCompactOptions;   { CompactOptsOf, this iteration }
+  CallModel: string;                  { the model whose answer Resp is }
+  LearnedWindow: Integer;             { what an overflow refusal stated }
   PreCompactLen: Integer;
   InContext: string;       { tool output cap (#PR new): in-context
                              body that lands in Hist after the
@@ -2438,11 +2479,14 @@ begin
                             Cfg.PruneOpts, PruneInfo);
     end;
 
-    if Cfg.CompactEnabled and
-       NeedsCompact(Hist, LiveOptions.SystemPrompt,
-                    Cfg.CompactOpts.ThresholdTokens) then
-      Hist := CompactMessages(Cfg.Provider, CompactModelOf(Cfg), Hist,
-                               LiveOptions, Cfg.CompactOpts);
+    if Cfg.CompactEnabled then
+    begin
+      LoopCompactOpts := CompactOptsOf(Cfg);
+      if NeedsCompact(Hist, LiveOptions.SystemPrompt,
+                      LoopCompactOpts.ThresholdTokens) then
+        Hist := CompactMessages(Cfg.Provider, CompactModelOf(Cfg), Hist,
+                                 LiveOptions, LoopCompactOpts);
+    end;
 
     { Snapshot the persistent SystemPrompt so we can restore it
       after Provider.Chat -- everything compaction did above is
@@ -2677,6 +2721,7 @@ begin
        on it wastes a healthy primary and, with no fallbacks configured, used
        to fall through to the no-tool-call nudge path and get retried by
        accident. Bounded, with the backoff doubling per attempt. *)
+    CallModel := Cfg.Model;   { whose answer Resp is -- a fallback's, after the walk }
     RetryAttempt := 0;
     while IsTransientHttpStatus(Resp.StatusCode)
           and (RetryAttempt < Cfg.ProviderRetryAttempts) do
@@ -2719,6 +2764,7 @@ begin
         end;
         LogDebug('fallback %d: trying %s with model=%s',
                  [fbi, Cfg.Fallbacks[fbi].GetName, FallbackModel]);
+        CallModel := FallbackModel;
         try
           { CallHist, not Hist: a fallback answers the turn just as the
             primary would, and dropping the clock here would lose it during
@@ -2787,7 +2833,18 @@ begin
         IsContextOverflowError(Resp.StatusCode, LastProviderErrText)) then
     begin
       Inc(OverflowRetries);
-      ForcedCompactOpts := Cfg.CompactOpts;
+      { The refusal usually states the limit: remember it for the model
+        that refused, so the proactive check compacts before it from
+        now on instead of meeting it again. }
+      LearnedWindow := ParseContextLimit(Resp.Content);
+      if LearnedWindow = 0 then LearnedWindow := ParseContextLimit(LastProviderErrText);
+      if LearnedWindow > 0 then
+      begin
+        NoteContextLimit(CallModel, LearnedWindow);
+        LogInfo('compact: %s refused over its %d-token window -- compacting ' +
+                'below that from now on', [CallModel, LearnedWindow]);
+      end;
+      ForcedCompactOpts := CompactOptsOf(Cfg);
       ForcedCompactOpts.ThresholdTokens := 1;
       { Same model choice as the proactive pass above. }
       PreCompactLen := Length(Hist);

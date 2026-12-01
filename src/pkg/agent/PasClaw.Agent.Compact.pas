@@ -86,14 +86,22 @@
     summarisation (they're the least relevant by recency
     anyway).
 
-  Defaults match what most Claude / GPT-4 deployments tolerate:
-    ThresholdTokens     80_000   (compact well before the 100/200K cap)
-    RetainBudgetTokens  20_000   (recent history kept verbatim)
+  The threshold follows the model's window (ResolveCompactOptions):
+    A fixed number is wrong for every model but one -- 80K is 40% of a
+    200K window, and it overflows an 8K or 32K local model outright. So
+    ThresholdTokens 0 (the default) means "the window less a reserve"
+    (ThresholdForWindow), with the window taken from the config's
+    context_window, the provider's own model list, or what an overflow
+    error said; with no window known it is 80K, as it always was. A
+    number the operator sets is used as given.
+
+  Defaults, used when the config's "compaction" block is absent:
+    ThresholdTokens     0        (auto: from the window, else 80_000)
+    RetainBudgetTokens  20_000   (recent history kept verbatim; at most
+                                  half the threshold)
     KeepRecentTurns     8        (floor: never keep fewer messages)
     SummaryBudget       800      (tokens; the summariser is told to
                                   stay under this)
-  All four are configurable via the "compaction" block in config.json;
-  these are the values used when the block is absent.
 *)
 unit PasClaw.Agent.Compact;
 
@@ -111,14 +119,69 @@ type
   TCompactBeforeCallback = procedure(const Messages: array of TMessage) of object;
 
   TCompactOptions = record
+    { Compact above this estimate. 0 = from the model's window
+      (ResolveCompactOptions); NeedsCompact itself treats 0 as off, so
+      every caller resolves first. }
     ThresholdTokens:    Integer;
     RetainBudgetTokens: Integer;
     KeepRecentTurns:    Integer;
     SummaryBudget:      Integer;
+    { The model's context window as the operator stated it (config
+      context_window); 0 = not stated, ask the provider's list. }
+    WindowTokens:       Integer;
+    { The most the summariser is sent. 0 = SUMMARY_INPUT_CAP_TOKENS;
+      ResolveCompactOptions sets it from the summarising model's window
+      when that is known, so a big window's prefix is summarised whole
+      instead of losing its oldest part to a cap made for 80K. }
+    SummaryInputCap:    Integer;
     OnBefore:           TCompactBeforeCallback;
   end;
 
+const
+  { The threshold when nothing says how big the model's window is --
+    the old fixed default, safe under a 100K window. }
+  UnknownWindowCompactThreshold = 80000;
+
 function DefaultCompactOptions: TCompactOptions;
+
+(* The compaction threshold for a model whose context window is Window
+   tokens: the window less a reserve of a fifth of it, at least 16K, at
+   most half. 200K -> 160K, 128K -> 102.4K, 1M -> 800K, 32K -> 16K,
+   8K -> 4K. 0 when Window <= 0.
+
+   A fifth, not the tenth a tokenizer-exact harness can afford: the
+   trigger's measure is chars/4, which runs some 20-25% LOW on code and
+   JSON (most of an agent's history), and it leaves out the tool
+   schemas, which are sent on every call too. The reply needs room on
+   top. The reactive pass catches the rest, at the cost of a refused
+   call. *)
+function ThresholdForWindow(Window: Integer): Integer;
+
+(* The options one compaction pass runs with. Opts as configured, with:
+     ThresholdTokens  kept when the operator set it (> 0); else from the
+                      window -- Opts.WindowTokens when stated, else
+                      Window (what the provider's list or an overflow
+                      error said) -- else UnknownWindowCompactThreshold;
+     RetainBudgetTokens  at most half the threshold: a tail bigger than
+                      that leaves a pass too little to cut, and on a
+                      small model the 20K default would be the whole
+                      threshold;
+     SummaryInputCap  from SummaryWindow (the window of the model that
+                      writes the summary) when known and not set.
+   Window / SummaryWindow 0 = unknown. Pure. *)
+function ResolveCompactOptions(const Opts: TCompactOptions;
+                               Window, SummaryWindow: Integer): TCompactOptions;
+
+(* The context window, in tokens, a provider's overflow error states --
+   "maximum context length is 128000 tokens" (OpenAI and most
+   compatible servers), "prompt is too long: 208310 tokens > 200000
+   maximum" (Anthropic), "the maximum number of tokens allowed
+   (1048576)" (Gemini), "with 131072 maximum context length"
+   (Mistral), "maximum prompt length is 131072" (xAI), "context length
+   of only 4096 tokens" (LM Studio), "available context size (8192
+   tokens)" (llama.cpp). 0 when the text names none, or a number
+   outside 1K..100M. *)
+function ParseContextLimit(const ErrText: string): Integer;
 
 (* True iff the combined message bodies PLUS the system prompt
    estimate above ThresholdTokens. Cheap -- uses the existing
@@ -213,11 +276,129 @@ const
 
 function DefaultCompactOptions: TCompactOptions;
 begin
-  Result.ThresholdTokens    := 80000;
+  Result.ThresholdTokens    := 0;      { auto: from the window }
   Result.RetainBudgetTokens := 20000;
   Result.KeepRecentTurns    := 8;
   Result.SummaryBudget      := 800;
+  Result.WindowTokens       := 0;
+  Result.SummaryInputCap    := 0;
   Result.OnBefore           := nil;
+end;
+
+function ThresholdForWindow(Window: Integer): Integer;
+var
+  Reserve: Integer;
+begin
+  if Window <= 0 then Exit(0);
+  Reserve := Window div 5;
+  if Reserve < 16384 then Reserve := 16384;
+  if Reserve > Window div 2 then Reserve := Window div 2;
+  Result := Window - Reserve;
+end;
+
+function ResolveCompactOptions(const Opts: TCompactOptions;
+                               Window, SummaryWindow: Integer): TCompactOptions;
+var
+  W: Integer;
+begin
+  Result := Opts;
+  W := Opts.WindowTokens;
+  if W <= 0 then W := Window;
+  if Result.ThresholdTokens <= 0 then
+  begin
+    if W > 0 then Result.ThresholdTokens := ThresholdForWindow(W)
+    else Result.ThresholdTokens := UnknownWindowCompactThreshold;
+  end;
+  if Result.RetainBudgetTokens > Result.ThresholdTokens div 2 then
+    Result.RetainBudgetTokens := Result.ThresholdTokens div 2;
+  if (Result.SummaryInputCap <= 0) and (SummaryWindow > 0) then
+  begin
+    Result.SummaryInputCap := ThresholdForWindow(SummaryWindow) - Result.SummaryBudget;
+    if Result.SummaryInputCap < 1000 then Result.SummaryInputCap := 1000;
+  end;
+end;
+
+{ The digits starting at or after position P of T (spaces, "(", ":",
+  "~" and "about " skipped first), commas and underscores between them
+  ignored. -1 when no digit comes. }
+function NumberFrom(const T: string; P: Integer): Int64;
+var
+  Digits: Integer;
+begin
+  Result := -1;
+  while (P <= Length(T)) and CharInSet(T[P], [' ', '(', ':', '~']) do Inc(P);
+  if Copy(T, P, 6) = 'about ' then Inc(P, 6);
+  Digits := 0;
+  Result := 0;
+  while (P <= Length(T)) and (CharInSet(T[P], ['0'..'9', ',', '_'])) do
+  begin
+    if CharInSet(T[P], ['0'..'9']) then
+    begin
+      if Result < 1000000000000 then
+        Result := Result * 10 + Ord(T[P]) - Ord('0');
+      Inc(Digits);
+    end;
+    Inc(P);
+  end;
+  if Digits = 0 then Result := -1;
+end;
+
+{ The number that ends just before position P of T (spaces skipped
+  back first). -1 when none does. }
+function NumberBefore(const T: string; P: Integer): Int64;
+var
+  E: Integer;
+begin
+  Result := -1;
+  Dec(P);
+  while (P >= 1) and (T[P] = ' ') do Dec(P);
+  E := P;
+  while (P >= 1) and CharInSet(T[P], ['0'..'9', ',', '_']) do Dec(P);
+  if E > P then Result := NumberFrom(T, P + 1);
+end;
+
+function ParseContextLimit(const ErrText: string): Integer;
+const
+  { Phrases the limit FOLLOWS. }
+  After: array[0..6] of string = (
+    'maximum context length is',             { OpenAI, vLLM, DeepSeek, OpenRouter, Groq }
+    'maximum prompt length is',              { xAI }
+    'maximum number of tokens allowed',      { Gemini }
+    'context length of only',                { LM Studio }
+    'available context size',                { llama.cpp server }
+    'context window of',                     { generic }
+    'tokens >');                             { Anthropic: "N tokens > LIMIT maximum" }
+  { Phrases the limit PRECEDES. }
+  Before: array[0..0] of string = (
+    'maximum context length');                { Mistral: "model with N maximum context length" }
+var
+  T: string;
+  P, i: Integer;
+  N: Int64;
+begin
+  Result := 0;
+  T := LowerCase(ErrText);
+  N := -1;
+  for i := 0 to High(After) do
+  begin
+    P := Pos(After[i], T);
+    if P > 0 then
+    begin
+      N := NumberFrom(T, P + Length(After[i]));
+      if N > 0 then Break;
+    end;
+  end;
+  if N <= 0 then
+    for i := 0 to High(Before) do
+    begin
+      P := Pos(Before[i], T);
+      if P > 0 then
+      begin
+        N := NumberBefore(T, P);
+        if N > 0 then Break;
+      end;
+    end;
+  if (N >= 1024) and (N <= 100000000) then Result := Integer(N);
 end;
 
 function CompactMeasure(const Messages: array of TMessage;
@@ -368,25 +549,26 @@ begin
 end;
 
 (* Drop oldest messages from Prefix until the estimated token total
-   fits SUMMARY_INPUT_CAP_TOKENS. The oldest messages are the
-   least relevant by recency, so trimming them is preferable to
-   sending an oversized summariser call. *)
-function CapPrefix(const Prefix: array of TMessage): TMessageArray;
+   fits Cap (SUMMARY_INPUT_CAP_TOKENS when Cap <= 0). The oldest
+   messages are the least relevant by recency, so trimming them is
+   preferable to sending an oversized summariser call. *)
+function CapPrefix(const Prefix: array of TMessage; Cap: Integer): TMessageArray;
 var
   Total, Drop, i: Integer;
 begin
+  if Cap <= 0 then Cap := SUMMARY_INPUT_CAP_TOKENS;
   Total := 0;
   for i := 0 to High(Prefix) do
     Total := Total + EstimateTokens(Prefix[i].Content) + 4;
   Drop := 0;
-  while (Total > SUMMARY_INPUT_CAP_TOKENS) and (Drop < Length(Prefix)) do
+  while (Total > Cap) and (Drop < Length(Prefix)) do
   begin
     Total := Total - (EstimateTokens(Prefix[Drop].Content) + 4);
     Inc(Drop);
   end;
   if Drop > 0 then
     LogWarn('compact: prefix ~%d tokens; dropping %d oldest msgs to fit summariser cap %d',
-            [Total + Drop * 4, Drop, SUMMARY_INPUT_CAP_TOKENS]);
+            [Total + Drop * 4, Drop, Cap]);
   SetLength(Result, Length(Prefix) - Drop);
   for i := 0 to High(Result) do
     Result[i] := Prefix[Drop + i];
@@ -503,7 +685,7 @@ begin
 
   SetLength(Prefix, Cut);
   for i := 0 to Cut - 1 do Prefix[i] := Body[i];
-  CappedPrefix := CapPrefix(Prefix);
+  CappedPrefix := CapPrefix(Prefix, Opts.SummaryInputCap);
   if Length(CappedPrefix) = 0 then
   begin
     { Prefix entirely dropped to fit the cap -- nothing to summarise. }

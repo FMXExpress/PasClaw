@@ -3073,7 +3073,7 @@
             <div id="ctx-panel" class="ctx-panel">
               <div class="ctx-head">
                 <span id="ctx-total" class="ctx-total">counting…</span>
-                <label class="ctx-win" title="The model's context window in tokens. Empty = the gateway's context_window setting, else the compaction point.">Window
+                <label class="ctx-win" title="The model's context window in tokens, for this panel. Empty = the gateway's: its context_window setting or the provider's model list, else the compaction point.">Window
                   <input id="ctx-window" type="number" min="1000" step="1000" placeholder="auto"></label>
               </div>
               <div class="ctx-barwrap"><div id="ctx-bar" class="ctx-bar" role="img"></div></div>
@@ -7566,7 +7566,7 @@ const SET_SECTIONS = [
         SET_F("fast_model", "model", "Fast model", "For work that does not need the main model, such as answer pages. Blank picks one: the router's easy tier, else a known small model, else the main model.", { def: "" }),
         SET_F("plan_model", "model", "Plan model", "For planning (`pasclaw plan`) and the context pruner. Blank uses the main model.", { def: "" }),
         SET_F("background_model", "model", "Background model", "For work outside your turn: fact distillation, compaction, the heartbeat, the goals judge. Blank uses the fast model, else the main model.", { def: "" }),
-        SET_F("context_window", "num", "Context window", "The model's window, for the context breakdown only. 0 draws it against the compaction threshold.", { def: 0, min: 0, unit: "tokens" }),
+        SET_F("context_window", "num", "Context window", "The model's window. Compaction follows it (the window less a fifth) and the context breakdown draws against it. 0 asks the provider's model list; with no answer, compaction is at 80K.", { def: 0, min: 0, unit: "tokens" }),
       ] },
       { title: "Auto-router", fields: [
         SET_F("auto_router.enabled", "bool", "Route easy turns", "Send short, simple turns to a cheaper tier. Does nothing until an easy provider is set.", { live: 1, def: true }),
@@ -7605,7 +7605,7 @@ const SET_SECTIONS = [
       ] },
       { title: "Context", fields: [
         SET_F("compaction.enabled", "bool", "Compaction", "Summarise older history when the conversation grows past the threshold.", { def: true }),
-        SET_F("compaction.threshold_tokens", "num", "Compact above", "History plus system prompt, estimated.", { def: 80000, min: 0, unit: "tokens" }),
+        SET_F("compaction.threshold_tokens", "num", "Compact above", "History plus system prompt, estimated. 0 follows the model's window (the window less a fifth), 80K when it is not known.", { def: 0, min: 0, unit: "tokens" }),
         SET_F("compaction.retain_budget_tokens", "num", "Keep verbatim", "Recent history kept word for word.", { def: 20000, min: 0, unit: "tokens" }),
         SET_F("compaction.recent_turns", "num", "Keep at least", "Never keep fewer recent messages than this.", { def: 8, min: 0, unit: "messages" }),
         SET_F("compaction.summary_budget", "num", "Summary budget", "What the summariser is asked to stay under.", { def: 800, min: 0, unit: "tokens" }),
@@ -13722,7 +13722,8 @@ function renderContext(rep) {
     if (src === "compaction")
       t = "No context window is set for this model, so the bar is drawn against the " +
           "compaction point (<b>" + fmtTok(win) + "</b>). Put the model's window in the box above " +
-          "(or <code>context_window</code> in config.json) to see all of it. ";
+          "to see all of it, or set <code>context_window</code> in config.json, which compaction " +
+          "follows too. ";
     else if (src === "unknown")
       t = "No context window is set for this model and compaction is off. ";
     if (cmp.enabled)

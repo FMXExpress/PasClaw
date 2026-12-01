@@ -255,11 +255,11 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 | `prune.preview_chars` | `400` | Head and tail characters shown per candidate. |
 | `prune.min_iterations` | `8` | Loop iterations between passes — the "not every turn" gate. |
 | `compaction.enabled` | `true` | Conversation-history compaction. See [Sessions](./sessions.md#compaction). |
-| `compaction.threshold_tokens` | `80000` | Trigger compaction when history + system prompt estimate above this. |
-| `compaction.retain_budget_tokens` | `20000` | Recent history kept verbatim, by token budget. |
+| `compaction.threshold_tokens` | `0` | Trigger compaction when history + system prompt estimate above this. `0`: from the model's context window — the window less a fifth (at least 16K, at most half), so 200K → 160K, 128K → 102.4K, 1M → 800K, 32K → 16K — or `80000` when no window is known. See [Sessions](./sessions.md#compaction). |
+| `compaction.retain_budget_tokens` | `20000` | Recent history kept verbatim, by token budget; at most half the threshold. |
 | `compaction.recent_turns` | `8` | Floor: never keep fewer than this many recent messages. |
 | `compaction.summary_budget` | `800` | Token budget the summariser is told to stay under. |
-| `context_window` | `0` | The model's context window in tokens, for the context breakdown (`/v1/context`, the web UI's Context panel). `0` = not known: the breakdown is drawn against `compaction.threshold_tokens` instead. Display only. |
+| `context_window` | `0` | The model's context window in tokens. Compaction's threshold follows it (unless `compaction.threshold_tokens` is set), and the context breakdown (`/v1/context`, the web UI's Context panel) draws against it. `0` = not stated: the window the provider's model list gives (Gemini, OpenRouter, Groq, Mistral, vLLM and Anthropic lists say it; the list is cached when onboarding, the model picker or `pasclaw model refresh` fetches it), else what an overflow refusal stated, else none. |
 | `allow_senders` | `[]` | Identity allowlist for inbound channel messages. See [Channels](./channels.md). |
 | `decision_models` | none | Decision model backends (`google`, `systemone`), which decision point uses which (`points`), and `require_bench` (default `true`: a backend is used at a point only after a recorded bench showed it beats what the point does without it). Not the operator `decisions` block above. See [Decision models](./decision-models.md). |
 
