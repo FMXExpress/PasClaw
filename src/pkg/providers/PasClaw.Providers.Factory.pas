@@ -127,6 +127,7 @@ var
   ServerTools: TAnthropicServerTools;
   OAIServerTools: TOpenAIServerTools;
   GeminiSrvTools: TGeminiServerTools;
+  Entry: IProviderEntry;
 begin
   Provider := nil;
   ErrMsg := '';
@@ -224,6 +225,10 @@ begin
     ErrMsg := 'provider "' + Spec.DisplayName + '" has no protocol family wired up';
     Exit(False);
   end;
+  { Which entry it is: per-provider state (its context window) is filed
+    under this name, which GetName does not give. }
+  if Supports(Provider, IProviderEntry, Entry) then
+    Entry.SetEntryName(Cfg.Providers[Idx].Name);
   Result := True;
 end;
 

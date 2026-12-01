@@ -102,13 +102,22 @@ Survives `/quit`-and-resume, compaction, and `pasclaw agent --session <id>` so t
 
 ## Compaction
 
-When the running history — system prompt included — estimates above `compaction.threshold_tokens` (default `80000`), `RunToolLoop` summarises the older portion via the same provider and folds the result into the system prompt as a `[Conversation summary so far]` block, keeping the newest messages verbatim. Falls back to verbatim on summariser failure — no silent context loss.
+When the running history — system prompt included — estimates above the compaction threshold, `RunToolLoop` summarises the older portion via the same provider and folds the result into the system prompt as a `[Conversation summary so far]` block, keeping the newest messages verbatim. Falls back to verbatim on summariser failure — no silent context loss.
+
+The threshold **follows the model's context window**: the window less a fifth of it, at least 16K and at most half — 200K → 160K, 128K → 102.4K, 1M → 800K, 32K → 16K, 8K → 4K. The reserve is a fifth rather than the tenth a tokenizer-exact harness can afford because the trigger's measure is chars/4, which runs some 20–25% low on code and JSON, and it leaves out the tool schemas, which are sent on every call too. The window comes from, in order:
+
+1. `context_window` in the config — the operator's word;
+2. what an overflow refusal from that provider stated for that model, once one has happened in this process (`maximum context length is 128000 tokens`, `prompt is too long: … > 200000 maximum`, Gemini's `maximum number of tokens allowed (…)`, and the Mistral, xAI, LM Studio and llama.cpp wordings) — the limit the server enforces, so it beats the config when it says less;
+3. the provider's model list: Gemini's `inputTokenLimit`, OpenRouter's and Together's `context_length`, Groq's `context_window`, Mistral's `max_context_length`, vLLM's `max_model_len`, Anthropic's `max_input_tokens`. The list is the one cached under `cache/models/` whenever onboarding, the model picker or `pasclaw model refresh` fetches it; nothing is fetched for compaction. Each provider's own list counts for it: two endpoints serving the same model id with different limits (two vLLM servers loaded with different `max_model_len`) each get their own, and a provider with no list naming the model takes the smallest window any cached list gives it. OpenAI's, Ollama's and LM Studio's `/v1/models` say nothing, so for those set `context_window` or let the first refusal teach it (Ollama truncates instead of refusing, so set it there);
+4. none of these: `80000`, as before.
+
+`threshold_tokens` set to a number is used as given. `retain_budget_tokens` is capped at half the threshold, so a small model is not left keeping all of it, and the summariser's input cap follows the summarising model's window when that is known, so a big window's older history is summarised whole instead of its oldest part being dropped by a cap made for 80K.
 
 The summary is a **rolling record**: a later compaction replaces the block rather than appending a second one, and the old record is fed to the summariser as the head of its input, so one block always covers the whole dropped history. The summariser writes a sectioned handoff note — Goal, Progress, Key decisions, Errors encountered, Open questions.
 
 Retention is a **token budget**, not a message count: `retain_budget_tokens` (default `20000`) decides how much recent history survives verbatim, walking back from the newest message. `recent_turns` (default `8`) is a floor — however large the recent messages are, at least that many are kept. The cut never splits a tool_call from its tool_results.
 
-There is also a **reactive** pass: when a provider rejects a call because the context window overflowed (the token estimate ran low — dense content does that), the loop compacts with the threshold forced and retries the call once. If the retry still overflows, the error surfaces.
+There is also a **reactive** pass: when a provider rejects a call because the context window overflowed (the token estimate ran low — dense content does that), the loop compacts with the threshold forced and retries the call once. If the retry still overflows, the error surfaces. When the refusal states the limit, it is remembered for that model on that provider for the rest of the process, so later turns compact before it; another provider serving the same model id is not affected.
 
 `/compact` forces the pass manually. The resulting summary lands in `meta.system_prompt_override` so a `/quit`-and-resume picks up the compacted shape.
 
@@ -117,7 +126,7 @@ Configuration (all optional; these are the defaults):
 ```json
 "compaction": {
   "enabled":              true,
-  "threshold_tokens":     80000,
+  "threshold_tokens":     0,
   "retain_budget_tokens": 20000,
   "recent_turns":         8,
   "summary_budget":       800

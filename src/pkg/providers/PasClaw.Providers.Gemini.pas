@@ -49,7 +49,7 @@ type
     GoogleSearch: Boolean;
   end;
 
-  TGeminiProvider = class(TInterfacedObject, ILLMProvider)
+  TGeminiProvider = class(TProviderBase, ILLMProvider)
   private
     FAPIKey:       string;
     FAPIBase:      string;

@@ -2519,7 +2519,9 @@ var
   SysPrompt: string;
   Mode: TPasClawMode;
   ReqWindow: Int64;
-  i: Integer;
+  i, Known: Integer;
+  KnownSrc, PanelProv: string;
+  PanelCompact: TCompactOptions;
 begin
   Body := ReadRequestBody(ARequest);
   if Trim(Body) = '' then Body := '{}';
@@ -2578,7 +2580,18 @@ begin
     Input.Model := Req.GetStr('model', FCfg.DefaultModel);
     Input.Mode  := ModeName(Mode);
     { The window: what the request says (the panel lets a person set the
-      model's window when the config does not), else the config's. }
+      model's window when nothing else knows it), else the config's,
+      else what the provider's model list or an overflow refusal said --
+      the refusal beating the config when it said less, as in the loop. }
+    { The windows are per provider: the primary's, as a turn's loop
+      looks them up. }
+    FApplyLock.Acquire;
+    try
+      PanelProv := ProviderEntryName(FProvider);
+    finally
+      FApplyLock.Release;
+    end;
+    Known := KnownContextWindow(PanelProv, Input.Model, KnownSrc);
     ReqWindow := Req.GetInt('context_window', 0);
     if ReqWindow > 0 then
     begin
@@ -2586,13 +2599,27 @@ begin
       Input.ContextWindow := Integer(ReqWindow);
       Input.WindowSource := 'request';
     end
-    else if FCfg.ContextWindow > 0 then
+    else if (FCfg.ContextWindow > 0) and
+            not ((KnownSrc = 'learned') and (Known < FCfg.ContextWindow)) then
     begin
       Input.ContextWindow := FCfg.ContextWindow;
       Input.WindowSource := 'config';
+    end
+    else if Known > 0 then
+    begin
+      Input.ContextWindow := Known;
+      Input.WindowSource := KnownSrc;
     end;
     Input.CompactEnabled   := FCfg.Compaction.Enabled;
-    Input.CompactThreshold := FCfg.Compaction.ThresholdTokens;
+    { The threshold the turn's loop would compact at, by the loop's own
+      resolution -- the request's window is the panel's alone, so it is
+      not part of it. }
+    PanelCompact := DefaultCompactOptions;
+    PanelCompact.ThresholdTokens    := FCfg.Compaction.ThresholdTokens;
+    PanelCompact.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
+    PanelCompact.WindowTokens       := FCfg.ContextWindow;
+    Input.CompactThreshold :=
+      ResolveLoopCompactOptions(PanelCompact, PanelProv, Input.Model, '').ThresholdTokens;
     Input.WithText         := Req.GetBool('text', False);
 
     Report := BuildContextUsage(Input);
@@ -7462,6 +7489,7 @@ begin
   LoopCfg.CompactOpts.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
+  LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -7754,6 +7782,7 @@ begin
   LoopCfg.CompactOpts.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
+  LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -7903,6 +7932,7 @@ begin
   LoopCfg.CompactOpts.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
+  LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -9479,6 +9509,7 @@ begin
     LoopCfg.CompactOpts.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
     LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
     LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
+    LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
     LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
     LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
     LoopCfg.PruneOpts          := DefaultPruneOptions;

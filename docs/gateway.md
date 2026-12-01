@@ -317,7 +317,8 @@ curl -s -X POST http://127.0.0.1:8088/v1/context \
 
 - **Estimates.** Every count is about 4 characters per token, the rule compaction itself uses — right for "which part is big", not your provider's exact bill.
 - **Categories** add up to `total_tokens` and come in a fixed order with stable ids. Memory is `MEMORY.md` and the remembered facts; project rules are `AGENTS.md` and the `instructions` files.
-- **`window`** is what the total is drawn against: the request's `context_window`, else the config's `context_window` (source `"request"` / `"config"`), else the compaction threshold (`"compaction"`), since PasClaw has no per-model table of window sizes.
+- **`window`** is what the total is drawn against: the request's `context_window`, else the config's `context_window`, else what an overflow refusal from this model on the primary provider stated, else that provider's model list (source `"request"` / `"config"` / `"learned"` / `"provider"`; see [Sessions → Compaction](./sessions.md#compaction)), else the compaction threshold (`"compaction"`).
+- **`compaction.threshold_tokens`** is the threshold the turn's loop compacts at — the window less its reserve, `compaction.threshold_tokens` when set, `80000` with no window known. The request's own `context_window` is the panel's alone and does not change it.
 - **`compaction.counted_tokens`** is the exact number the compaction trigger measures — system prompt and message bodies, not tool schemas or the turn clock — so `remaining_tokens` is how far the conversation is from being summarised.
 - **A caller's own system message** replaces PasClaw's prompt (as on the chat route): `system.source` is `"caller"` and it is counted as the system prompt, not as a message.
 - **`text: true`** adds each section's `text`, so a reader can see what the memory or rules section actually holds.

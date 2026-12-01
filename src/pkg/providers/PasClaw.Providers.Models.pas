@@ -69,6 +69,14 @@ type
     CreatedAt: Int64;        { unix seconds; 0 when the provider doesn't
                                expose creation time. Used for sort order
                                in the onboarding picker -- newest first. }
+    ContextWindow: Integer;  { input tokens the list says the model takes
+                               (Gemini inputTokenLimit, OpenRouter /
+                               Together context_length, Groq
+                               context_window, Mistral max_context_length,
+                               vLLM max_model_len, Anthropic
+                               max_input_tokens); 0 when it doesn't say.
+                               Compaction's threshold follows it
+                               (KnownContextWindow). }
   end;
   TModelInfoArray = array of TModelInfo;
 
@@ -107,6 +115,10 @@ function DiscoverModels(const Spec: TProviderSpec;
                         const APIBase, APIKey: string;
                         TimeoutSec: Integer = 10): TModelDiscoveryResult;
 
+(* The list a family's model-list answer holds: the parser DiscoverModels
+   runs on the body, without the fetch. Exposed for tests. *)
+function ParseModelList(const Spec: TProviderSpec; const Body: string): TModelDiscoveryResult;
+
 (* The provider's cached list (Source 'cache'); with none, or with Refresh,
    a live fetch, saved to the cache when it lists any models. One live
    fetch per provider at a time: a caller that finds a fetch of the same
@@ -132,6 +144,34 @@ function ResolveProviderSpecForName(const Cfg: TConfig; const Name: string;
                                     out Spec: TProviderSpec;
                                     out Base, Key: string;
                                     out ErrMsg: string): Boolean;
+
+(* The context window, in tokens, for Model as Provider serves it, and
+   who said so. Provider is the serving provider's config entry name
+   (PasClaw.Providers.Intf.ProviderEntryName) -- the same model id can be
+   two endpoints with two limits (two vLLM servers loaded with different
+   max_model_len), so both sources are kept per provider:
+     'learned'   an overflow error from this provider, in this process,
+                 stated it (NoteContextLimit) -- the server's own limit,
+                 so it beats a list (an Ollama or LM Studio model is often
+                 loaded with less than its nominal window). Only this
+                 provider's own refusal counts.
+     'provider'  this provider's cached model list says it (the list
+                 filed under its entry name in cache/models/, written
+                 whenever a list is fetched: onboarding, the model picker,
+                 `pasclaw model refresh`; re-read when a file there
+                 changes). When this provider has no list naming the
+                 model, the SMALLEST window any other cached list gives
+                 it -- compacting early is safe, overflowing is not.
+   Nothing is fetched here. 0 and Source '' when neither knows. Matched
+   without case. *)
+function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
+
+(* Remember Tokens as Model's window, as Provider serves it, for the rest
+   of the process -- what an overflow error said
+   (PasClaw.Agent.Compact.ParseContextLimit), so the next pass compacts
+   before the limit instead of after it. Another provider serving the
+   same model id is not affected. Tokens <= 0 is ignored. *)
+procedure NoteContextLimit(const Provider, Model: string; Tokens: Integer);
 
 (* Human-readable "5 days ago" / "23 minutes ago" / "just now" for
    the cache freshness annotation. Caps at "1+ year ago" so old
@@ -171,6 +211,36 @@ end;
 
 { ============================ cache IO ============================ }
 
+(* The context window a model-list row states, under whichever name its
+   provider uses; 0 when none. OpenRouter also nests it under
+   top_provider. *)
+function ListedWindow(Item: TJsonObject): Integer;
+const
+  Keys: array[0..6] of string = ('context_window', 'context_length',
+    'max_context_length', 'max_model_len', 'max_input_tokens',
+    'inputTokenLimit', 'max_context_window');
+var
+  i: Integer;
+  N: Int64;
+  Top: TJsonObject;
+begin
+  Result := 0;
+  if Item = nil then Exit;
+  for i := 0 to High(Keys) do
+  begin
+    N := Item.GetInt(Keys[i], 0);
+    if (N > 0) and (N <= MaxInt) then Exit(Integer(N));
+  end;
+  Top := Item.ChildObject('top_provider');
+  if Top <> nil then
+  try
+    N := Top.GetInt('context_length', 0);
+    if (N > 0) and (N <= MaxInt) then Result := Integer(N);
+  finally
+    Top.Free;
+  end;
+end;
+
 function SerializeCache(const R: TModelDiscoveryResult): string;
 var
   Root, Item: TJsonObject;
@@ -189,6 +259,8 @@ begin
         Item.PutStr('display', R.Models[i].Display);
       if R.Models[i].CreatedAt > 0 then
         Item.PutInt('created_at', R.Models[i].CreatedAt);
+      if R.Models[i].ContextWindow > 0 then
+        Item.PutInt('context_window', R.Models[i].ContextWindow);
       Arr.AddObject(Item);
     end;
     Root.PutArray('models', Arr);
@@ -227,6 +299,7 @@ begin
           M.Id        := Item.GetStr('id', '');
           M.Display   := Item.GetStr('display', M.Id);
           M.CreatedAt := Item.GetInt('created_at', 0);
+          M.ContextWindow := ListedWindow(Item);
           R.Models[i] := M;
         finally
           Item.Free;
@@ -454,6 +527,7 @@ begin
           M.Id        := Item.GetStr('id', '');
           M.Display   := M.Id;             { OpenAI-shape never exposes display name }
           M.CreatedAt := Item.GetInt('created', 0);
+          M.ContextWindow := ListedWindow(Item);
           R.Models[i] := M;
         finally
           Item.Free;
@@ -508,6 +582,7 @@ begin
           M.Id        := Item.GetStr('id', '');
           M.Display   := Item.GetStr('display_name', M.Id);
           M.CreatedAt := ParseISO8601(Item.GetStr('created_at', ''));
+          M.ContextWindow := ListedWindow(Item);
           R.Models[i] := M;
         finally
           Item.Free;
@@ -587,6 +662,7 @@ begin
           M.Id        := StripModelsPrefix(Item.GetStr('name', ''));
           M.Display   := Item.GetStr('displayName', M.Id);
           M.CreatedAt := 0;           { Gemini doesn't expose creation time }
+          M.ContextWindow := ListedWindow(Item);
           R.Models[Kept] := M;
           Inc(Kept);
         finally
@@ -683,6 +759,17 @@ begin
 end;
 
 { ============================ entry point ============================ }
+
+function ParseModelList(const Spec: TProviderSpec; const Body: string): TModelDiscoveryResult;
+begin
+  Result := Default(TModelDiscoveryResult);
+  case Spec.Family of
+    pfAnthropic: ParseAnthropicShape(Body, Result);
+    pfGemini:    ParseGeminiShape(Body, Result);
+  else
+    ParseOpenAIShape(Body, Result);
+  end;
+end;
 
 function DiscoverModels(const Spec: TProviderSpec;
                         const APIBase, APIKey: string;
@@ -788,6 +875,147 @@ begin
   Result := True;
 end;
 
+{ ============================ context windows ============================ }
+
+var
+  GWindowGuard: TCriticalSection;
+  GLearned:     TStringList;   { "provider|model" -> tokens (Objects), lowercase }
+  GListed:      TStringList;   { "provider|model" -> tokens, from that provider's cached list }
+  GListedAny:   TStringList;   { "model" -> the smallest window any cached list gives }
+  GListedStamp: string;        { the cache files' names and ages it came from }
+
+function WindowKey(const Provider, Model: string): string;
+begin
+  Result := LowerCase(Trim(Provider)) + '|' + LowerCase(Trim(Model));
+end;
+
+{ Names and ages of the cached lists, sorted, as one string: a change in
+  any file -- or a file added or gone -- changes it. Paths into Files. }
+function ListedStamp(Files: TStringList): string;
+var
+  SR: TSearchRec;
+  Dt: TDateTime;
+  Path: string;
+begin
+  Files.Clear;
+  Files.Sorted := True;
+  if FindFirst(JoinPath(CacheDir, '*.json'), faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Attr and faDirectory) <> 0 then Continue;
+      Path := JoinPath(CacheDir, SR.Name);
+      if not FileAge(Path, Dt) then Dt := 0;
+      { The size too: a refresh in the same second as the last write
+        has the same age. }
+      Files.Add(Path + '|' + FloatToStr(Dt) + '|' + IntToStr(SR.Size));
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  Result := Files.Text;
+end;
+
+procedure RebuildListed(Files: TStringList);
+var
+  i, j, W, Idx: Integer;
+  Path, Body, Prov, Key: string;
+  R: TModelDiscoveryResult;
+begin
+  GListed.Clear;
+  GListedAny.Clear;
+  for i := 0 to Files.Count - 1 do
+  begin
+    Path := Copy(Files[i], 1, Pos('|', Files[i]) - 1);
+    { The list is filed under its provider's entry name (ModelCachePath). }
+    Prov := ChangeFileExt(ExtractFileName(Path), '');
+    try
+      Body := ReadFileText(Path);
+    except
+      Continue;
+    end;
+    if not DeserializeCache(Body, R) then Continue;
+    for j := 0 to High(R.Models) do
+    begin
+      W := R.Models[j].ContextWindow;
+      if (W <= 0) or (R.Models[j].Id = '') then Continue;
+      Key := WindowKey(Prov, R.Models[j].Id);
+      if GListed.IndexOf(Key) < 0 then
+        GListed.AddObject(Key, TObject(NativeInt(W)));
+      Key := LowerCase(Trim(R.Models[j].Id));
+      Idx := GListedAny.IndexOf(Key);
+      if Idx < 0 then
+        GListedAny.AddObject(Key, TObject(NativeInt(W)))
+      else if W < Integer(NativeInt(GListedAny.Objects[Idx])) then
+        GListedAny.Objects[Idx] := TObject(NativeInt(W));
+    end;
+  end;
+end;
+
+function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
+var
+  Key, Stamp: string;
+  Files: TStringList;
+  Idx: Integer;
+begin
+  Result := 0;
+  Source := '';
+  if Trim(Model) = '' then Exit;
+  Key := WindowKey(Provider, Model);
+  GWindowGuard.Enter;
+  try
+    Idx := GLearned.IndexOf(Key);
+    if Idx >= 0 then
+    begin
+      Source := 'learned';
+      Exit(Integer(NativeInt(GLearned.Objects[Idx])));
+    end;
+    Files := TStringList.Create;
+    try
+      Stamp := ListedStamp(Files);
+      if Stamp <> GListedStamp then
+      begin
+        RebuildListed(Files);
+        GListedStamp := Stamp;
+      end;
+    finally
+      Files.Free;
+    end;
+    Idx := GListed.IndexOf(Key);
+    if Idx >= 0 then
+    begin
+      Source := 'provider';
+      Exit(Integer(NativeInt(GListed.Objects[Idx])));
+    end;
+    { This provider's own list does not name it: the smallest window any
+      list gives the model, so a guess never compacts late. }
+    Idx := GListedAny.IndexOf(LowerCase(Trim(Model)));
+    if Idx >= 0 then
+    begin
+      Source := 'provider';
+      Result := Integer(NativeInt(GListedAny.Objects[Idx]));
+    end;
+  finally
+    GWindowGuard.Leave;
+  end;
+end;
+
+procedure NoteContextLimit(const Provider, Model: string; Tokens: Integer);
+var
+  Key: string;
+  Idx: Integer;
+begin
+  if (Trim(Model) = '') or (Tokens <= 0) then Exit;
+  Key := WindowKey(Provider, Model);
+  GWindowGuard.Enter;
+  try
+    Idx := GLearned.IndexOf(Key);
+    if Idx >= 0 then GLearned.Objects[Idx] := TObject(NativeInt(Tokens))
+    else GLearned.AddObject(Key, TObject(NativeInt(Tokens)));
+  finally
+    GWindowGuard.Leave;
+  end;
+end;
+
 procedure FreeFetchLocks;
 var
   i: Integer;
@@ -803,8 +1031,19 @@ initialization
   GFetchLocks := TStringList.Create;
   GFetchLocks.Sorted := True;
   GFetchLocks.Duplicates := dupIgnore;
+  GWindowGuard := TCriticalSection.Create;
+  GLearned := TStringList.Create;
+  GLearned.Sorted := True;
+  GListed := TStringList.Create;
+  GListed.Sorted := True;
+  GListedAny := TStringList.Create;
+  GListedAny.Sorted := True;
 
 finalization
   FreeFetchLocks;
+  FreeAndNil(GLearned);
+  FreeAndNil(GListed);
+  FreeAndNil(GListedAny);
+  FreeAndNil(GWindowGuard);
 
 end.

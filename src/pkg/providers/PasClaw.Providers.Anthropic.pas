@@ -31,7 +31,7 @@ type
     WebFetchMaxUses:  Integer;
   end;
 
-  TAnthropicProvider = class(TInterfacedObject, ILLMProvider)
+  TAnthropicProvider = class(TProviderBase, ILLMProvider)
   private
     FAPIKey:  string;
     FAPIBase: string;

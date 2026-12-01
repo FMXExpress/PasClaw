@@ -23,6 +23,13 @@ program compact_tests;
        TCompactionConfig values into TCompactOptions, and two
        disagreeing defaults would make behaviour depend on which path
        built the options.
+    6. The threshold follows the model's window: the window less a
+       fifth (16K at least, half at most), the config's window before a
+       listed one, a set threshold as given, 80K when nothing is known;
+       retention at most half the threshold; the summariser's input cap
+       from its model's window, so a big window's prefix is summarised
+       whole. And the window an overflow refusal states is read out of
+       each provider's wording.
 *)
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
 {$H+}
@@ -149,7 +156,7 @@ end;
 var
   Stub:     TStubProvider;
   Provider: ILLMProvider;
-  Opts:     TCompactOptions;
+  Opts, R:  TCompactOptions;
   ChatOpts: TChatOptions;
   Msgs, Tail: TMessageArray;
   Cfg:      TConfig;
@@ -300,6 +307,96 @@ begin
   Stub.Reply := 'sum';
   Tail := CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
   ExpectEq(Length(Tail), 3, 'a body at the floor is not sliced');
+
+  { ---------------------------- the window decides the threshold -- }
+  ExpectEq(ThresholdForWindow(200000), 160000, 'a 200K window compacts at 160K');
+  ExpectEq(ThresholdForWindow(128000), 102400, 'a 128K window at 102.4K');
+  ExpectEq(ThresholdForWindow(1000000), 800000, 'a 1M window at 800K');
+  ExpectEq(ThresholdForWindow(32768), 16384, 'a 32K window at 16K (the 16K reserve floor)');
+  ExpectEq(ThresholdForWindow(8192), 4096, 'an 8K window at 4K (the reserve capped at half)');
+  ExpectEq(ThresholdForWindow(0), 0, 'no window, no number');
+
+  Opts := DefaultCompactOptions;
+  ExpectEq(Opts.ThresholdTokens, 0, 'the default threshold is auto');
+  ExpectEq(ResolveCompactOptions(Opts, 0, 0).ThresholdTokens, 80000,
+           'with no window known it is 80K, as it always was');
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 0).ThresholdTokens, 160000,
+           'a listed 200K window gives 160K');
+  Opts.WindowTokens := 128000;
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 0).ThresholdTokens, 102400,
+           'the config''s window beats a listed one');
+  Opts := DefaultCompactOptions;
+  Opts.ThresholdTokens := 50000;
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 0).ThresholdTokens, 50000,
+           'a threshold the operator set is used as given');
+  Opts := DefaultCompactOptions;
+  ExpectEq(ResolveCompactOptions(Opts, 8192, 0).RetainBudgetTokens, 2048,
+           'on a small model retention is at most half the threshold');
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 0).RetainBudgetTokens, 20000,
+           'a big one keeps the configured 20K');
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 0).SummaryInputCap, 0,
+           'the summariser''s window unknown: the default cap');
+  ExpectEq(ResolveCompactOptions(Opts, 200000, 200000).SummaryInputCap, 159200,
+           'known: its own threshold less the summary''s budget');
+
+  { A 200K model: not at 100K (the old fixed 80K did), yes at 165K. }
+  R := ResolveCompactOptions(DefaultCompactOptions, 200000, 200000);
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(11, 36400);                 { ~100K by the estimate }
+  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+             'a 200K model does not compact at ~100K');
+  ExpectTrue(NeedsCompact(Msgs, '', UnknownWindowCompactThreshold),
+             '(the old fixed 80K would have)');
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(31, 20000);                 { ~155K }
+  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+             'nor at ~155K');
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(37, 20000);                 { ~185K }
+  ExpectTrue(NeedsCompact(Msgs, '', R.ThresholdTokens),
+             'and does at ~185K');
+
+  { ------------------------ the window an overflow refusal states -- }
+  ExpectEq(ParseContextLimit('This model''s maximum context length is 128000 tokens. ' +
+           'However, your messages resulted in 130512 tokens.'), 128000, 'OpenAI wording');
+  ExpectEq(ParseContextLimit('{"type":"error","error":{"type":"invalid_request_error",' +
+           '"message":"prompt is too long: 208310 tokens > 200000 maximum"}}'), 200000,
+           'Anthropic wording');
+  ExpectEq(ParseContextLimit('The input token count (1196265) exceeds the maximum ' +
+           'number of tokens allowed (1048576).'), 1048576, 'Gemini wording');
+  ExpectEq(ParseContextLimit('Prompt contains 140000 tokens and 0 draft tokens, too ' +
+           'large for model with 131072 maximum context length'), 131072, 'Mistral wording');
+  ExpectEq(ParseContextLimit('This model''s maximum prompt length is 131072 but the ' +
+           'request contains 140000 tokens.'), 131072, 'xAI wording');
+  ExpectEq(ParseContextLimit('Trying to keep the first 9000 tokens when context the ' +
+           'overflows. However, the model is loaded with context length of only 4096 ' +
+           'tokens, which is not enough.'), 4096, 'LM Studio wording');
+  ExpectEq(ParseContextLimit('the request exceeds the available context size ' +
+           '(8192 tokens)'), 8192, 'llama.cpp wording');
+  ExpectEq(ParseContextLimit('This endpoint''s maximum context length is 200,000 tokens.'),
+           200000, 'digits grouped with commas');
+  ExpectEq(ParseContextLimit('invalid api key'), 0, 'no limit in an unrelated error');
+  ExpectEq(ParseContextLimit('maximum context length is 12 tokens'), 0,
+           'an implausible number is no window');
+
+  { -------------------------- the summariser's cap follows the window -- }
+  Opts := DefaultCompactOptions;
+  Opts.ThresholdTokens := 1;
+  Opts.KeepRecentTurns := 2;
+  Opts.RetainBudgetTokens := 0;
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(14, 40000);                 { a ~120K prefix }
+  Stub.Reply := 'big summary';
+  ChatOpts := DefaultChatOptions;
+  ChatOpts.SystemPrompt := 'base';
+  CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectTrue(Pos('msg0 ', Stub.LastPrompt) = 0,
+             'the default 60K cap drops the oldest of a ~120K prefix');
+  Opts.SummaryInputCap := 150000;
+  ChatOpts.SystemPrompt := 'base';
+  CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectTrue(Pos('msg0 ', Stub.LastPrompt) > 0,
+             'a cap from a known big window summarises it whole');
 
   { ------------------------- config defaults match code defaults -- }
   Cfg := TConfig.Create;   { constructor applies the defaults }

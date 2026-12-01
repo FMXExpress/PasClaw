@@ -763,6 +763,7 @@ begin
   Result.CompactOpts.RetainBudgetTokens := Cfg.Compaction.RetainBudgetTokens;
   Result.CompactOpts.KeepRecentTurns    := Cfg.Compaction.KeepRecentTurns;
   Result.CompactOpts.SummaryBudget      := Cfg.Compaction.SummaryBudget;
+  Result.CompactOpts.WindowTokens       := Cfg.ContextWindow;
   { Before a compaction drops the transcript's older half, refresh
     the session's working state from it -- the paths edited and
     commands run in that half would otherwise vanish from both the
@@ -2023,10 +2024,16 @@ begin
           Continue;
         end;
         CompactOptsLocal := DefaultCompactOptions;
+        CompactOptsLocal.ThresholdTokens    := Cfg.Compaction.ThresholdTokens;
         CompactOptsLocal.RetainBudgetTokens := Cfg.Compaction.RetainBudgetTokens;
         CompactOptsLocal.KeepRecentTurns    := Cfg.Compaction.KeepRecentTurns;
         CompactOptsLocal.SummaryBudget      := Cfg.Compaction.SummaryBudget;
+        CompactOptsLocal.WindowTokens       := Cfg.ContextWindow;
         CompactOptsLocal.OnBefore           := Handlers.OnBeforeCompact;
+        { The loop's own resolution (retention, the summariser's cap),
+          then the slice forced. }
+        CompactOptsLocal := ResolveLoopCompactOptions(CompactOptsLocal,
+          ProviderEntryName(Provider), Model, Model);
         CompactOptsLocal.ThresholdTokens := 1;  { force the slice }
         CompactedLiveOpts := DefaultChatOptions;
         ApplyPromptCacheConfig(CompactedLiveOpts, Cfg.PromptCache);
