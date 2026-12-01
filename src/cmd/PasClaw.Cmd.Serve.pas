@@ -335,6 +335,8 @@ begin
     if (Reg <> nil) and ((Length(Cfg.Crons) > 0) or Cfg.CronToolEnabled) then
     begin
       Scheduler := TCronScheduler.Create(Cfg, Reg);
+      { Its reloads after a config change keep this process's --profile. }
+      Scheduler.Profile := ProfileName;
       Scheduler.Start;
     end;
 

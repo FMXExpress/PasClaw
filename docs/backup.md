@@ -47,4 +47,4 @@ Members are validated against the destination before extraction (no absolute pat
 
 ## Scheduling
 
-`pasclaw maintain --backup`, or `"maintenance": { "backup": true }` with a nightly `@maintain` cron entry, runs a backup at the end of each [maintenance pass](./maintenance.md). There is no remote target built in: the directory can be a mount, and copying a directory elsewhere is a solved problem with better tools than this one.
+`pasclaw maintain --backup`, or `"maintenance": { "backup": true }`, runs a backup at the end of each [maintenance pass](./maintenance.md), including the one the gateway runs every night. There is no remote target built in: the directory can be a mount, and copying a directory elsewhere is a solved problem with better tools than this one.

@@ -7758,7 +7758,9 @@ const SET_SECTIONS = [
         SET_F("heartbeat.content_path", "path", "Heartbeat file", "Blank uses workspace/heartbeat.md. Relative paths are under the PasClaw home.", { def: "" }),
         SET_F("heartbeat.channel", "channel", "Post the reply to", "Blank only logs it.", { def: "", none: "Nowhere (log only)" }),
       ] },
-      { title: "Maintenance pass", desc: "Run by `pasclaw maintain`, or by a cron job whose skill is `@maintain`.", fields: [
+      { title: "Maintenance pass", desc: "The gateway runs it once a night on its own. `pasclaw maintain` runs it now; a cron job whose skill is `@maintain` takes the schedule over.", fields: [
+        SET_F("maintenance.auto", "bool", "Run nightly", "Once a day at the time below, or at the first chance after it if the gateway was off then.", { live: 2, def: true }),
+        SET_F("maintenance.at", "text", "At", "Local time, HH:MM.", { live: 2, def: "03:00", mono: 1 }),
         SET_F("maintenance.keep_superseded_days", "num", "Keep superseded facts", "Older ones are deleted. 0 keeps them forever.", { def: 30, min: 0, unit: "days" }),
         SET_F("maintenance.unused_skill_days", "num", "Unused skill window", "Skills no session used in this window are listed as unused, never removed.", { def: 30, min: 0, unit: "days" }),
         SET_F("maintenance.review", "bool", "Daily review", "Ask the background model for a short critique of the day. One model call.", { def: false }),

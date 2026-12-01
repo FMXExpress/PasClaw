@@ -17,7 +17,7 @@ The main `README.md` at the repo root is the landing page. These docs go deeper.
 - [Advisor](./advisor.md) — a second model the agent consults mid-task through the `advisor` tool: `advisor.*` config, `--advisor` / `--no-advisor`, `/advisor`, what it is sent, the per-turn cap.
 - [Web search](./web-search.md) — `web_search` / `web_fetch` providers and configuration.
 - [Memory](./memory.md) — the three tiers, the always-loaded budget, `workspace/memory/`, FTS5 + hybrid vector backend, `memory_fetch`.
-- [Maintenance](./maintenance.md) — `pasclaw maintain`: the nightly pass that sweeps facts, sizes the core memory, audits skills and reviews the day.
+- [Maintenance](./maintenance.md) — the nightly pass the gateway runs on its own (and `pasclaw maintain` by hand): sweeps facts, sizes the core memory, audits skills and reviews the day.
 - [Backup](./backup.md) — `pasclaw backup` / `restore`: archives with a redacted config and restore notes inside, rotated 7 / 4 / 6.
 - [Knowledgebase](./knowledgebase.md) — `pasclaw kb` for indexing reference documents (markdown / source code / HTML).
 - [Skills](./skills.md) — `$PASCLAW_HOME/workspace/skills/`, GitHub + ClawHub install, SKILL.md format.

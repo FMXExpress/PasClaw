@@ -40,11 +40,13 @@
                     the searchable tier and never in the always-loaded one.
 
   Entry points: RunMaintenance for the CLI (`pasclaw maintain`) and
-  RunMaintenanceForCron for the gateway scheduler, which fires it when a
-  cron entry names the reserved skill "@maintain". The pure pieces --
-  the report renderer, the overlap finder -- are exported so they can be
-  tested without a model or a clock; the failure heuristic is
-  PasClaw.Learn's.
+  RunMaintenanceForCron for the gateway scheduler. The scheduler runs it
+  on its own once a night (maintenance.auto, at maintenance.at; see
+  ShouldAutoMaintain), or when a cron entry names the reserved skill
+  "@maintain", which then owns the schedule. The pure pieces -- the
+  report renderer, the overlap finder, the "is it due" rule -- are
+  exported so they can be tested without a model or a clock; the failure
+  heuristic is PasClaw.Learn's.
 *)
 unit PasClaw.Maintain;
 
@@ -149,11 +151,35 @@ function RenderMaintenanceReport(const O: TMaintainOptions;
 function SkillOverlapPairs(const Skills: TSkillSpecArray;
                            Threshold: Double): TArray<string>;
 
-{ What the gateway's cron scheduler calls for an "@maintain" entry: build
-  options from Cfg (with a provider when maintenance.review is on), run,
-  and return a one-paragraph summary for the cron sinks. Err set when the
-  pass could not run. }
-function RunMaintenanceForCron(Cfg: TConfig; out Err: string): string;
+{ What the gateway's cron scheduler calls, for an "@maintain" entry and
+  for the automatic nightly pass: build options from Cfg (with a provider
+  when maintenance.review is on), run, and return a one-paragraph summary
+  for the cron sinks. At, when given, is the clock the pass dates its
+  report by. Err set when the pass could not run. }
+function RunMaintenanceForCron(Cfg: TConfig; out Err: string;
+                               At: TDateTime = 0): string;
+
+{ maintenance.at as minutes after midnight: "H:MM" or "HH:MM", 00:00 to
+  23:59. False for anything else. }
+function ParseMaintainAt(const S: string; out Minutes: Integer): Boolean;
+
+{ Whether the automatic pass is due at Now_. Pure. Not when it is off,
+  not when a cron entry runs the pass for this workspace (that entry owns
+  the schedule), not before AtMinutes on Now_'s day, and not when the
+  last pass was today (LastRunDate 'YYYY-MM-DD', '' for never). So a
+  machine that was asleep at the hour runs it at its first tick after,
+  and never twice in a day. }
+function ShouldAutoMaintain(Now_: TDateTime; AtMinutes: Integer;
+                            const LastRunDate: string;
+                            HasCronEntry, Auto: Boolean): Boolean;
+
+{ The day of the last pass in the workspace rooted at WsRoot: the stamp
+  the automatic pass leaves before it runs, or Today when today's report
+  is already there (a `pasclaw maintain` by hand). '' for never. }
+function LastMaintenanceDate(const WsRoot, Today: string): string;
+
+{ Record Date as the day of the last pass in WsRoot (cron/maintain.last). }
+procedure StampMaintenance(const WsRoot, Date: string);
 
 implementation
 
@@ -758,7 +784,8 @@ begin
   Result := True;
 end;
 
-function RunMaintenanceForCron(Cfg: TConfig; out Err: string): string;
+function RunMaintenanceForCron(Cfg: TConfig; out Err: string;
+                               At: TDateTime): string;
 var
   O: TMaintainOptions;
   R: TMaintainReport;
@@ -768,6 +795,11 @@ begin
   Result := '';
   Err := '';
   O := DefaultMaintainOptions(Cfg);
+  if At > 0 then
+  begin
+    O.Today   := FormatDateTime('yyyy-mm-dd', At);
+    O.NowUnix := DateTimeToUnix(At, False);
+  end;
   if O.Review then
   begin
     if (Cfg = nil) or not NewProviderFromConfig(Cfg, Cfg.DefaultProvider, Prov, PErr) then
@@ -788,6 +820,61 @@ begin
   if R.ReportPath <> '' then Result := Result + '; report ' + R.ReportPath;
   if Length(R.Warnings) > 0 then
     Result := Result + Format('; %d warning(s), see report', [Length(R.Warnings)]);
+end;
+
+{ ---------------------------------------------------- the nightly rule }
+
+function ParseMaintainAt(const S: string; out Minutes: Integer): Boolean;
+var
+  T: string;
+  P, H, M: Integer;
+begin
+  Result := False;
+  Minutes := 0;
+  T := Trim(S);
+  P := Pos(':', T);
+  if (P < 2) or (P > 3) or (Length(T) <> P + 2) then Exit;
+  if not TryStrToInt(Copy(T, 1, P - 1), H) then Exit;
+  if not TryStrToInt(Copy(T, P + 1, 2), M) then Exit;
+  { TryStrToInt takes "+3" and " 3"; a time is digits. }
+  if not CharInSet(T[1], ['0'..'9']) or not CharInSet(T[P + 1], ['0'..'9']) then Exit;
+  if (H < 0) or (H > 23) or (M < 0) or (M > 59) then Exit;
+  Minutes := H * 60 + M;
+  Result := True;
+end;
+
+function ShouldAutoMaintain(Now_: TDateTime; AtMinutes: Integer;
+                            const LastRunDate: string;
+                            HasCronEntry, Auto: Boolean): Boolean;
+begin
+  Result := False;
+  if (not Auto) or HasCronEntry then Exit;
+  if MinuteOfTheDay(Now_) < AtMinutes then Exit;
+  { >=, not =: a stamp from a clock that ran ahead must not make today
+    run twice once the clock is put back. }
+  if (LastRunDate <> '') and (LastRunDate >= FormatDateTime('yyyy-mm-dd', Now_)) then Exit;
+  Result := True;
+end;
+
+function MaintenanceStampPath(const WsRoot: string): string;
+begin
+  Result := JoinPath(JoinPath(WsRoot, 'cron'), 'maintain.last');
+end;
+
+function LastMaintenanceDate(const WsRoot, Today: string): string;
+begin
+  Result := '';
+  if FileExists(MaintenanceStampPath(WsRoot)) then
+    Result := Trim(ReadFileText(MaintenanceStampPath(WsRoot)));
+  if (Result < Today) and
+     FileExists(JoinPath(JoinPath(JoinPath(WsRoot, 'memory'), 'maintenance'), Today + '.md')) then
+    Result := Today;
+end;
+
+procedure StampMaintenance(const WsRoot, Date: string);
+begin
+  EnsureDir(JoinPath(WsRoot, 'cron'));
+  WriteFileText(MaintenanceStampPath(WsRoot), Date + #10);
 end;
 
 end.

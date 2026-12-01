@@ -193,6 +193,8 @@ begin
   try
     AssertEqInt(A.MemoryCoreBudgetBytes, 16384, 'default core budget');
     AssertEqInt(A.Maintenance.KeepSupersededDays, 30, 'default keep_superseded_days');
+    AssertTrue(A.Maintenance.Auto, 'the nightly pass runs on its own by default');
+    AssertEqStr(A.Maintenance.At, '03:00', 'default maintenance.at');
     AssertEqInt(A.Backup.KeepDaily, 7, 'default keep_daily');
     AssertTrue(A.Backup.IncludeSecrets, 'backups include secrets by default');
     { Defaults do not emit the keys. }
@@ -216,9 +218,27 @@ begin
     AssertTrue(B.Maintenance.Review, 'maintenance.review round-trips');
     AssertEqInt(B.Maintenance.KeepSupersededDays, 7, 'keep_superseded_days round-trips');
     AssertEqInt(B.Maintenance.UnusedSkillDays, 30, 'untouched maintenance default survives');
+    AssertTrue(B.Maintenance.Auto, 'untouched maintenance.auto stays on');
+    AssertEqStr(B.Maintenance.At, '03:00', 'untouched maintenance.at survives');
+    AssertNotContains(J, '"auto"', 'maintenance.auto at its default is not emitted');
+    AssertNotContains(J, '"at"', 'maintenance.at at its default is not emitted');
     AssertEqStr(B.Backup.Dir, '/mnt/backups', 'backup.dir round-trips');
     AssertEqInt(B.Backup.KeepMonthly, 12, 'keep_monthly round-trips');
     AssertEqInt(B.Backup.KeepWeekly, 4, 'untouched backup default survives');
+
+    { Turned off, at another hour: both round-trip, and the block is
+      written for them alone. }
+    A.Free;
+    A := TConfig.Create;
+    A.Maintenance.Auto := False;
+    A.Maintenance.At := '22:30';
+    J := A.ToJSON;
+    AssertContains(J, '"maintenance"', 'a changed auto/at writes the block');
+    B.Free;
+    B := TConfig.Create;
+    B.FromJSON(J);
+    AssertTrue(not B.Maintenance.Auto, 'maintenance.auto: false round-trips');
+    AssertEqStr(B.Maintenance.At, '22:30', 'maintenance.at round-trips');
   finally
     A.Free;
     B.Free;
