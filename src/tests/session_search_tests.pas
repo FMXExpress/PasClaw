@@ -498,6 +498,7 @@ begin
     SetLength(S.Messages, 2);
     S.Messages[0] := MakeMessage(mrUser,      'what should we do next');
     S.Messages[1] := MakeMessage(mrAssistant, 'ship the release candidate');
+    S.Meta.LoggedCount := 2;   { the live tail is in the log below }
     S.Touch;
     S.Save;
   finally
@@ -557,6 +558,109 @@ begin
   WriteLn('  ok: a compacted conversation''s record is searched and read message by message');
 end;
 
+function ToolCallMsg(const CallId, Name: string): TMessage;
+begin
+  Result := MakeMessage(mrAssistant, '');
+  SetLength(Result.ToolCalls, 1);
+  Result.ToolCalls[0].Id := CallId;
+  Result.ToolCalls[0].Kind := 'function';
+  Result.ToolCalls[0].Func.Name := Name;
+  Result.ToolCalls[0].Func.Arguments := '{}';
+end;
+
+function ToolResultMsg(const CallId, Text: string): TMessage;
+begin
+  Result := MakeMessage(mrTool, Text);
+  Result.ToolCallId := CallId;
+end;
+
+procedure TestLogAfterMidTurnCompaction;
+(* The record across a compaction that happens mid-turn: the hook logs
+   the full history and marks the count pending; the turn goes on with
+   the kept tail plus more tool work and a reply; the end-of-turn log
+   appends exactly that new work -- nothing twice, nothing lost. *)
+var
+  Meta: TSessionMeta;
+  Full, Live, Rec: TMessageArray;
+  Total, i: Integer;
+begin
+  WipeStore;
+  Meta := Default(TSessionMeta);
+  Meta.Id := 'sess-midturn';
+  SetLength(Full, 6);
+  Full[0] := MakeMessage(mrUser, 'old question one');
+  Full[1] := MakeMessage(mrAssistant, 'old answer one');
+  Full[2] := MakeMessage(mrUser, 'now refactor the parser');
+  Full[3] := ToolCallMsg('call_a', 'read_file');
+  Full[4] := ToolResultMsg('call_a', 'parser source text');
+  Full[5] := ToolCallMsg('call_b', 'edit_file');
+  { the compaction hook }
+  LogSessionTurn(Meta, Full);
+  Meta.LogPending := True;
+  AssertEqInt(SessionLogCount('sess-midturn'), 6, 'the hook logs the full history');
+  { the turn goes on: the kept tail (call_b), then more work and a reply }
+  SetLength(Live, 5);
+  Live[0] := Full[5];
+  Live[1] := ToolResultMsg('call_b', 'edited');
+  Live[2] := ToolCallMsg('call_c', 'shell_exec');
+  Live[3] := ToolResultMsg('call_c', 'tests pass');
+  Live[4] := MakeMessage(mrAssistant, 'refactor done, tests pass');
+  LogSessionTurn(Meta, Live);
+  Rec := ReadSessionLog('sess-midturn', 0, 0, Total);
+  AssertEqInt(Total, 10, 'the four messages after the compaction are appended, the kept one is not repeated');
+  AssertTrue(Rec[6].ToolCallId = 'call_b', 'in order: the result of the kept call first');
+  AssertTrue(Rec[9].Content = 'refactor done, tests pass', 'the reply last');
+  for i := 0 to High(Rec) do
+    AssertTrue((i = 5) or (Length(Rec[i].ToolCalls) = 0) or (Rec[i].ToolCalls[0].Id <> 'call_b'),
+               'the kept call is in the record once');
+  AssertTrue(not Meta.LogPending and (Meta.LoggedCount = 5), 'and the count follows the live array');
+  WriteLn('  ok: a mid-turn compaction leaves the rest of the turn in the record');
+end;
+
+procedure TestUnloggedLiveTurnsStayInRecord;
+(* A session with a log whose later turns were saved without logging
+   them (the CLI before it logged): the live file's messages past
+   LoggedCount are the record's end, searchable and readable. *)
+var
+  S: TSession;
+  Log: TMessageArray;
+  Idx: ISessionSearchIndex;
+  Hits: TSessionHitArray;
+begin
+  WipeStore;
+  SetLength(Log, 2);
+  Log[0] := MakeMessage(mrUser, 'first from the gateway');
+  Log[1] := MakeMessage(mrAssistant, 'gateway answer');
+  AssertEqInt(AppendSessionLog('sess-cli-later', Log), 2, 'the gateway logged its turn');
+  S := TSession.Create('sess-cli-later');
+  try
+    S.Meta.Title := 'Mixed surfaces';
+    SetLength(S.Messages, 4);
+    S.Messages[0] := Log[0];
+    S.Messages[1] := Log[1];
+    S.Messages[2] := MakeMessage(mrUser, 'a cli question about the zebra migration');
+    S.Messages[3] := MakeMessage(mrAssistant, 'the zebra migration runs nightly');
+    S.Meta.LoggedCount := 2;
+    S.Touch;
+    S.Save;
+  finally
+    S.Free;
+  end;
+  AssertEqInt(Length(SessionRecord('sess-cli-later')), 4, 'the record ends with the unlogged turn');
+  Idx := NewSessionSearchIndex;
+  AssertTrue(Idx.Open(IndexPath), 'index opens');
+  try
+    Idx.Sync;
+    Hits := Idx.Search('zebra migration', 5);
+    AssertTrue((Length(Hits) >= 1) and (Hits[0].Id = 'sess-cli-later') and
+               ((Hits[0].Msg = 3) or (Hits[0].Msg = 4)),
+               'a turn the log never got is still found, at its number');
+  finally
+    Idx := nil;
+  end;
+  WriteLn('  ok: turns saved without logging stay in the record');
+end;
+
 begin
   TestSearchFindsByContent;
   TestHitCarriesIdAndTitle;
@@ -567,5 +671,7 @@ begin
   TestGatewayBucketsExcluded;
   TestSessionReadTool;
   TestRecordAfterCompaction;
+  TestLogAfterMidTurnCompaction;
+  TestUnloggedLiveTurnsStayInRecord;
   WriteLn('session_search_tests: OK');
 end.

@@ -1139,6 +1139,50 @@ begin
   end;
 end;
 
+{ Two messages are the same entry of the record: role, text, and the tool
+  call they make or answer. }
+function SameLoggedMessage(const A, B: TMessage): Boolean;
+var
+  i: Integer;
+begin
+  Result := (A.Role = B.Role) and (A.Content = B.Content) and
+            (A.ToolCallId = B.ToolCallId) and
+            (Length(A.ToolCalls) = Length(B.ToolCalls));
+  if Result then
+    for i := 0 to High(A.ToolCalls) do
+      if A.ToolCalls[i].Id <> B.ToolCalls[i].Id then Exit(False);
+end;
+
+(* After a compaction: how many messages at the start of Live are the
+   record's last messages -- the tail the compaction kept, which the
+   hook logged with the full history just before. The largest such
+   count; 0 when none line up. *)
+function LoggedPrefixAfterCompaction(const Id: string; const Live: TMessageArray): Integer;
+var
+  Total, N, K, i: Integer;
+  Tail: TMessageArray;
+  Same: Boolean;
+begin
+  Result := 0;
+  Total := SessionLogCount(Id);
+  N := Length(Live);
+  if N > Total then N := Total;
+  if N = 0 then Exit;
+  Tail := ReadSessionLog(Id, Total - N, N, Total);
+  N := Length(Tail);
+  for K := N downto 1 do
+  begin
+    Same := True;
+    for i := 0 to K - 1 do
+      if not SameLoggedMessage(Live[i], Tail[N - K + i]) then
+      begin
+        Same := False;
+        Break;
+      end;
+    if Same then Exit(K);
+  end;
+end;
+
 procedure LogSessionTurn(var Meta: TSessionMeta; const Messages: TMessageArray);
 var
   Fresh: TMessageArray;
@@ -1148,14 +1192,19 @@ begin
 
   (* A compaction happened since the last save: the live array was
      rebuilt around a summary, so the old count indexes an array that
-     no longer exists. Everything alive now is either already logged or
-     the summary itself, so the count re-anchors to the new length and
-     nothing is written twice. *)
+     no longer exists. What survived the cut is a tail of the history
+     the compaction hook logged just before it, so it is already in the
+     record, at its end; what follows it in the live array came after
+     the compaction -- the rest of that turn's tool calls and results,
+     the reply -- and is not. So the count re-anchors to how much of
+     the live array's start matches the record's end, and the rest is
+     appended below. Before, the re-anchor took everything alive as
+     logged, and a turn that kept working after a mid-turn compaction
+     lost those messages from the record. *)
   if Meta.LogPending then
   begin
-    Meta.LoggedCount := Length(Messages);
+    Meta.LoggedCount := LoggedPrefixAfterCompaction(Meta.Id, Messages);
     Meta.LogPending  := False;
-    Exit;
   end;
 
   Start := Meta.LoggedCount;

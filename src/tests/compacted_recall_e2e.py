@@ -17,6 +17,9 @@ is scripted. One server-held conversation (session_context):
      the hit names, and answers with the fact.
   5. The gateway restarted, "ASKPORT" again: a conversation compacted in an
      earlier process still has the summary, the pointer and the tools.
+  6. `pasclaw agent --session <id> -m` on the same conversation, in a turn
+     that compacts: the CLI's turn reaches the transcript log once, with
+     its reply, and nothing already there is written again.
 
 The scripted model only searches when the pointer and the tools are in the
 request, so the answer is right only when all three parts work: the record
@@ -255,6 +258,31 @@ def main():
     finally:
         gw.terminate()
         gw.wait(timeout=20)
+    # The CLI on the same conversation (pasclaw agent --session <id> -m),
+    # in a turn big enough to compact: its turn reaches the record, and
+    # nothing already there is written again.
+    env = dict(os.environ, PASCLAW_HOME=home, NO_COLOR="1")
+    r = subprocess.run([binary, "agent", "--session", SESSION, "-m",
+                        "CLITURN zebra-marker " + "lorem ipsum dolor sit amet " * 160],
+                       cwd=home, env=env, capture_output=True, text=True, timeout=180)
+    out = r.stdout + r.stderr
+    if r.returncode != 0:
+        fail("the CLI turn failed: %s" % out[-600:])
+    if "compact:" not in out:
+        fail("the CLI turn did not compact; this check needs its compaction hook: %s" % out[-400:])
+    lines = [json.loads(l) for l in open(record, errors="replace") if l.strip()]
+    texts = [text(m) for m in lines]
+    if sum(1 for t in texts if "zebra-marker" in t) != 1:
+        fail("the CLI turn is not in the record exactly once: %d" % sum(1 for t in texts if "zebra-marker" in t))
+    for needle in ("REMEMBER this", "ASKPORT once more"):
+        n = sum(1 for t in texts if t.startswith(needle))
+        if n != 1:
+            fail("%r is in the record %d times after the CLI turn" % (needle, n))
+    after = texts[[i for i, t in enumerate(texts) if "zebra-marker" in t][0] + 1:]
+    if not any(t.strip() for t in after):
+        fail("the CLI turn's reply is not in the record after its question")
+    ok("a CLI turn on the conversation, compacting, is in the record once, with its reply; "
+       "nothing earlier is written twice")
     print("compacted recall e2e: all checks passed")
 
 

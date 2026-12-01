@@ -281,6 +281,24 @@ begin
   SetLength(Arr, Length(Messages));
   for i := 0 to High(Messages) do Arr[i] := Messages[i];
   UpdateWorkingStateAfterTurn(MetaRef^, Arr);
+  { And the record, as the gateway's compaction hook keeps it: the full
+    history goes to the transcript log now, while it still exists, and
+    the count is marked stale so the end-of-turn save (RecordAndSave)
+    re-anchors on the compacted array instead of indexing the old one. }
+  LogSessionTurn(MetaRef^, Arr);
+  MetaRef^.LogPending := True;
+end;
+
+(* Save a session the CLI ran a turn on, with its record: the messages the
+   transcript log does not hold yet are appended first. The log is what
+   session_search and session_read read, so a turn saved without it
+   would be missing from both once the session has a log (from the
+   gateway or the TUI). *)
+procedure RecordAndSave(S: TSession);
+begin
+  if S = nil then Exit;
+  LogSessionTurn(S.Meta, S.Messages);
+  S.Save;
 end;
 
 (* Fired by PruneMessages just before it deletes anything.
@@ -1138,7 +1156,7 @@ begin
                             Loop.TruncatedBytesSaved);
       PersistedSession.AutoTitle;
       PersistedSession.Touch;
-      PersistedSession.Save;
+      RecordAndSave(PersistedSession);
     end;
   finally
     CloseShellSession(OneShotSessionId);
@@ -1431,7 +1449,7 @@ begin
   if Provider <> nil then Session.Meta.Provider := Provider.GetName;
   Session.AutoTitle;
   Session.Touch;
-  Session.Save;
+  RecordAndSave(Session);
 end;
 
 function TGoalCmdCallbacks.TurnFn(const UserMsg: string;
@@ -1568,7 +1586,7 @@ var
     if Provider <> nil then Session.Meta.Provider := Provider.GetName;
     Session.AutoTitle;
     Session.Touch;
-    Session.Save;
+    RecordAndSave(Session);
   end;
 
   procedure RewireCheckpoints;
@@ -2711,7 +2729,7 @@ begin
     St.Session.AutoTitle;
     St.Session.Touch;
     try
-      St.Session.Save;
+      RecordAndSave(St.Session);
     except
       on E: Exception do LogWarn('acp: could not save session %s: %s', [S.Id, E.Message]);
     end;

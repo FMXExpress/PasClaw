@@ -318,20 +318,34 @@ end;
 
 function SessionRecord(const Id: string): TMessageArray;
 var
-  Total: Integer;
+  Total, From, N, i: Integer;
   S: TSession;
-  i: Integer;
 begin
   Result := nil;
   if HasSessionLog(Id) then
-  begin
     Result := ReadSessionLog(Id, 0, 0, Total);
-    if Length(Result) > 0 then Exit;
-  end;
   S := TSession.Create(Id);
   try
-    SetLength(Result, Length(S.Messages));
-    for i := 0 to High(S.Messages) do Result[i] := S.Messages[i];
+    if Length(Result) = 0 then
+    begin
+      SetLength(Result, Length(S.Messages));
+      for i := 0 to High(S.Messages) do Result[i] := S.Messages[i];
+      Exit;
+    end;
+    (* The live file's messages the log has not taken yet -- past its
+       LoggedCount -- belong at the record's end: a turn saved by a
+       surface that did not log it (the CLI before it did) stays
+       searchable and readable instead of hiding behind an older log.
+       Not while a compaction's re-anchor is pending: then the count
+       indexes an array that no longer exists. *)
+    From := S.Meta.LoggedCount;
+    if (not S.Meta.LogPending) and (From >= 0) and (From < Length(S.Messages)) then
+    begin
+      N := Length(Result);
+      SetLength(Result, N + Length(S.Messages) - From);
+      for i := From to High(S.Messages) do
+        Result[N + i - From] := S.Messages[i];
+    end;
   finally
     S.Free;
   end;
