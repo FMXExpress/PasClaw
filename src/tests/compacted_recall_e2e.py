@@ -145,6 +145,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# Compaction counts what a call sends -- the system prompt (~2K) and the
+# tool definitions (~5K) as well as the history -- so the threshold sits
+# above those, and the history is what crosses it.
 def main():
     global LOG
     binary = os.path.abspath(sys.argv[1])
@@ -161,7 +164,7 @@ def main():
                                       "api_base": "http://127.0.0.1:%d/v1" % pport,
                                       "api_key": "sk-test", "model": "m"}],
                        "default_provider": "fake", "default_model": "m",
-                       "compaction": {"threshold_tokens": 4000, "recent_turns": 2,
+                       "compaction": {"threshold_tokens": 10000, "recent_turns": 2,
                                       "retain_budget_tokens": 400},
                        "gateway": {"port": gport, "bind_addr": "127.0.0.1"}}, f)
         env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN="")
@@ -263,7 +266,7 @@ def main():
     # nothing already there is written again.
     env = dict(os.environ, PASCLAW_HOME=home, NO_COLOR="1")
     r = subprocess.run([binary, "agent", "--session", SESSION, "-m",
-                        "CLITURN zebra-marker " + "lorem ipsum dolor sit amet " * 160],
+                        "CLITURN zebra-marker " + "lorem ipsum dolor sit amet " * 420],
                        cwd=home, env=env, capture_output=True, text=True, timeout=180)
     out = r.stdout + r.stderr
     if r.returncode != 0:
