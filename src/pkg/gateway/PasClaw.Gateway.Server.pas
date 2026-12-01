@@ -8285,9 +8285,9 @@ begin
   end;
   if Trim(Task) = '' then Task := 'Work the current task.';
 
-  { The app rules are the same text the `project` tool carries
-    (AppAuthoringRules), so a task run and an ordinary chat build apps to
-    one standard. }
+  { The app rules are the same text the `project` tool hands an ordinary
+    chat when it asks (AppAuthoringRules), so a task run and an ordinary
+    chat build apps to one standard. }
   Sys := 'You are working inside the PasClaw Desktop project "' + FProject +
     '", on task ' + FTask + '.' + #10 +
     'Deliverables are APPS, not essays: this project''s app is projects/' +
