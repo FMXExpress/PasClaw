@@ -56,6 +56,7 @@ type
     FBadAtLogged:  string;         { the bad "at" already warned about }
     FSkipLogged:   TStringList;    { "date|workspace" skip lines already logged }
     FClock:        TCronClock;
+    FProfile:      string;
     procedure ReloadCronsIfChanged;
     procedure RunAutoMaintenance(const Now_: TDateTime);
   public
@@ -72,6 +73,12 @@ type
       maintenance.auto is on). The gateway's does; `serve`'s does not, so
       one home with both running gets one pass. }
     property NightlyMaintenance: Boolean read FNightly write FNightly;
+    { The profile the owning process booted under (`--profile`, or what
+      the environment and config.json resolved to then). Every config the
+      scheduler re-reads -- the crons and maintenance settings after a
+      change, the nightly pass's own -- is loaded under it, so the pass
+      runs with the settings the gateway runs with. '' = none. }
+    property Profile: string read FProfile write FProfile;
   end;
 
 implementation
@@ -177,7 +184,7 @@ begin
   Mtime := 0;
   if not FileAge(FCronsPath, Mtime) then Exit;   { file gone -- keep current }
   if (FCronsMtime <> 0) and (Mtime <= FCronsMtime) then Exit;
-  Fresh := LoadConfig;
+  Fresh := LoadConfig(FProfile);
   try
     CopyCronEntries(Fresh.Crons, FCrons);
     FAutoMaintain := Fresh.Maintenance.Auto;
@@ -284,6 +291,11 @@ begin
          the binary that is already running. *)
       if SameText(Entry.Skill, MaintenanceCronSkill) then
         Output := RunMaintenanceForCron(FCfg, Err)
+      else if FRegistry = nil then
+        { A gateway started with --no-tools has no skills to run; it still
+          runs a scheduler, for the maintenance pass. }
+        Err := 'not run: this process has no tools (--no-tools), so only ' +
+               MaintenanceCronSkill + ' runs from the schedule'
       else
         Output := RunSkill(FRegistry, Entry.Skill, Entry.Args, Err);
     finally
@@ -401,7 +413,7 @@ begin
     LogInfo('maintain: nightly pass for %s (maintenance.at %s)', [Ws[i].Name, FMaintainAt]);
     SetThreadWorkspace(Ws[i].Name);
     try
-      Cfg := LoadConfig;
+      Cfg := LoadConfig(FProfile);
       try
         Output := RunMaintenanceForCron(Cfg, Err, Now_);
       finally

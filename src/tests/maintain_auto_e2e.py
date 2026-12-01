@@ -5,7 +5,10 @@ A real `pasclaw gateway` on a fresh home with no cron entries:
     today's report lands in workspace/memory/maintenance/, the day is
     stamped in workspace/cron/maintain.last, and the log says so;
   - restarted the same day: no second pass;
-  - maintenance.auto false: no pass.
+  - maintenance.auto false: no pass;
+  - started with --no-tools: the pass still runs;
+  - started with --profile: the pass runs with the profile's settings
+    (a keep_superseded_days only the profile sets shows in the report).
 
 usage: maintain_auto_e2e.py <pasclaw binary>
 """
@@ -22,14 +25,14 @@ def free_port():
     return p
 
 
-def gateway(home, seconds):
+def gateway(home, seconds, extra=()):
     """Run the gateway for a few seconds; return its log."""
     port = free_port()
     cfg = json.load(open(os.path.join(home, "config.json")))
     cfg["gateway"] = {"port": port, "bind_addr": "127.0.0.1"}
     json.dump(cfg, open(os.path.join(home, "config.json"), "w"))
     env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN="")
-    p = subprocess.Popen([BIN, "gateway", "--port", str(port), "--addr", "127.0.0.1", "--no-mcp"],
+    p = subprocess.Popen([BIN, "gateway", "--port", str(port), "--addr", "127.0.0.1", "--no-mcp", *extra],
                          cwd=home, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(seconds)
     p.terminate()
@@ -69,4 +72,16 @@ home = home_with({"at": "00:00", "auto": False})
 gateway(home, 3)
 check(not os.path.isdir(os.path.join(home, "workspace", "memory", "maintenance")),
       "maintenance.auto false: no pass")
+home = home_with({"at": "00:00"})
+report = os.path.join(home, "workspace", "memory", "maintenance", today + ".md")
+gateway(home, 4, ["--no-tools"])
+check(os.path.isfile(report), "a gateway started with --no-tools still runs the pass")
+
+home = home_with({"at": "00:00"})
+os.makedirs(os.path.join(home, "profiles"))
+json.dump({"maintenance": {"keep_superseded_days": 7}}, open(os.path.join(home, "profiles", "keep7.json"), "w"))
+report = os.path.join(home, "workspace", "memory", "maintenance", today + ".md")
+gateway(home, 4, ["--profile", "keep7"])
+check(os.path.isfile(report) and "superseded for more than 7 days" in open(report).read(),
+      "a gateway started with --profile runs the pass with the profile's settings")
 print("PASS")

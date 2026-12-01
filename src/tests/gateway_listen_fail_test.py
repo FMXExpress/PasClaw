@@ -9,6 +9,7 @@ was up and had written one when the second listener failed).
 
 usage: gateway_listen_fail_test.py <pasclaw binary>
 """
+import json
 import os
 import shutil
 import socket
@@ -43,6 +44,10 @@ def main():
         for name, args, want in cases:
             home = tempfile.mkdtemp(prefix="pasclaw-listen-fail-")
             try:
+                # The nightly pass is always due: a gateway that cannot
+                # bind must exit without having started it.
+                with open(os.path.join(home, "config.json"), "w") as f:
+                    json.dump({"maintenance": {"at": "00:00"}}, f)
                 env = dict(os.environ, PASCLAW_HOME=home, NO_COLOR="1")
                 try:
                     r = subprocess.run([binary, "gateway", "--addr", "127.0.0.1", "--no-tools"] + args,
@@ -62,6 +67,8 @@ def main():
                     problems.append("an unhandled-exception dump")
                 if os.path.exists(os.path.join(home, "run")) and os.listdir(os.path.join(home, "run")):
                     problems.append("a run file left behind: %r" % os.listdir(os.path.join(home, "run")))
+                if os.path.isdir(os.path.join(home, "workspace", "memory", "maintenance")):
+                    problems.append("the nightly pass ran in a gateway that could not listen")
                 if problems:
                     print("FAIL: %s: %s\n----\n%s" % (name, "; ".join(problems), out[-1500:]))
                     fails += 1

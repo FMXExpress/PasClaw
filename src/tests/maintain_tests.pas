@@ -622,10 +622,101 @@ begin
   WriteLn('  ok: the scheduler runs the nightly pass on its own');
 end;
 
+{ The scheduler re-reads config.json under the profile its process booted
+  with (`gateway --profile`): the pass's own settings, and the auto/at it
+  reloads after a change. And a scheduler with no tool registry (a
+  `--no-tools` gateway) still runs the pass. }
+procedure TestSchedulerProfileAndNoTools;
+var
+  Cfg: TConfig;
+  Sch: TCronScheduler;
+  CfgPath, Rep: string;
+begin
+  CfgPath := JoinPath(GetHome, 'config.json');
+  EnsureDir(JoinPath(GetHome, 'profiles'));
+  WriteF(JoinPath(JoinPath(GetHome, 'profiles'), 'keep7.json'),
+         '{"maintenance":{"keep_superseded_days":7}}');
+  WriteF(JoinPath(JoinPath(GetHome, 'profiles'), 'off.json'),
+         '{"maintenance":{"auto":false}}');
+  WriteF(CfgPath, '{"maintenance":{"at":"03:00"}}');
+  try
+    { The pass's settings are the profile's: config.json leaves
+      keep_superseded_days alone, so the profile's 7 holds. }
+    Cfg := LoadConfig('keep7');
+    try
+      AssertEqInt(Cfg.Maintenance.KeepSupersededDays, 7, 'the profile sets 7 days');
+      GClock := EncodeDateTime(2031, 5, 18, 4, 0, 0, 0);
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        Sch.NightlyMaintenance := True;
+        Sch.Profile := 'keep7';
+        Sch.RunOnce;
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+    Rep := ReportOf('workspace', 2031, 5, 18);
+    AssertTrue(FileExists(Rep), 'a scheduler with no tool registry (--no-tools) runs the pass');
+    AssertContains(ReadFileText(Rep), 'superseded for more than 7 days',
+                   'and the pass runs under the gateway''s profile');
+
+    { A config change is re-read under the profile too: "off" turns auto
+      off, and the bare config.json would have turned it back on. }
+    Cfg := LoadConfig('off');
+    try
+      AssertTrue(not Cfg.Maintenance.Auto, 'the off profile turns auto off');
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        Sch.NightlyMaintenance := True;
+        Sch.Profile := 'off';
+        WriteF(CfgPath, '{"maintenance":{"at":"03:30"}}');
+        AssertTrue(FileSetDate(CfgPath, DateTimeToFileDate(IncMinute(Now, 5))) = 0, 'touch config.json');
+        GClock := EncodeDateTime(2031, 5, 19, 4, 0, 0, 0);
+        Sch.RunOnce;
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 19)),
+               'a config change re-read under the profile keeps auto off');
+
+    { A skill job with no registry is reported, not run. }
+    Cfg := LoadConfig('');
+    try
+      SetLength(Cfg.Crons, 1);
+      Cfg.Crons[0].Id := 'every-minute';
+      Cfg.Crons[0].Spec := '* * * * *';
+      Cfg.Crons[0].Skill := 'hello';
+      Cfg.Crons[0].Enabled := True;
+      Cfg.Maintenance.Auto := False;
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        GClock := EncodeDateTime(2031, 5, 20, 4, 0, 0, 0);
+        Sch.RunOnce;   { must not crash; logs "not run: ... --no-tools" }
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+  finally
+    DeleteFile(CfgPath);
+  end;
+  WriteLn('  ok: the scheduler keeps the gateway''s profile, and runs with no tools');
+end;
+
 begin
   TestHeuristics;
   TestPass;
   TestNightlyRule;
   TestScheduler;
+  TestSchedulerProfileAndNoTools;
   WriteLn('PASS');
 end.

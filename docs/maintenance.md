@@ -10,6 +10,8 @@ The difference between an agent that gets worse with use and one that gets bette
 - **Once a day:** the day is recorded in `<workspace>/cron/maintain.last` before the pass starts, so a pass that fails is not retried every tick. A report for today from a `pasclaw maintain` run by hand also counts.
 - **Turn it off:** `"maintenance": { "auto": false }`, or **Settings → Maintenance pass → Run nightly** in the web UI.
 - **Move it:** `"maintenance": { "at": "22:30" }`. Both settings apply without a restart.
+- **Under a profile:** a gateway started with `--profile <name>` runs the pass with that profile's settings, and re-reads `config.json` under it after a change.
+- **With `--no-tools`:** the pass still runs. Cron entries that name a skill don't, and the log says so; an `@maintain` entry does.
 - **Your own schedule:** a cron entry whose skill is `@maintain` takes the schedule over for the workspace it runs in, and the automatic pass stands aside. Its one-line summary goes to the daily note and to the entry's channel like any cron output; the full report is on disk.
 
 **By hand,** any time:

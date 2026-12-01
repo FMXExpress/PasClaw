@@ -432,14 +432,16 @@ begin
       the ones the cron tool or the settings page add later), it runs the
       nightly maintenance pass (maintenance.auto, at maintenance.at), and
       a setting turned on later has to find it running. A tick is a
-      config mtime check every 30 s. }
-    Scheduler := nil;
-    if Reg <> nil then
-    begin
-      Scheduler := TCronScheduler.Create(Cfg, Reg);
-      Scheduler.NightlyMaintenance := True;
-      Scheduler.Start;
-    end;
+      config mtime check every 30 s. With --no-tools there is no registry:
+      it still runs, for the pass, and says so for a skill job.
+
+      It re-reads config.json under the profile this process booted with,
+      so the pass runs with the gateway's settings, not the bare file's.
+      Made here, started once the listeners are up (below): a gateway
+      that cannot bind its port exits without having begun a pass. }
+    Scheduler := TCronScheduler.Create(Cfg, Reg);
+    Scheduler.Profile := GBootProfile;
+    Scheduler.NightlyMaintenance := True;
 
     Server := TGatewayServer.Create(Cfg, Provider, Reg);
     Server.SetMCPAllowMutating(Args.MCPAllowWrite);
@@ -574,6 +576,9 @@ begin
         SetFrameParentOrigin(Format('http://%s:%d', [Args.Addr, Args.Port]));
         SetFrameParentPort(Args.Port);
       end;
+
+      { Every listener is up: the crons and the nightly pass may start. }
+      Scheduler.Start;
 
       PrintLn(Ansi.Bold + 'Gateway up.' + Ansi.Reset);
       PrintLn(Format('  http://%s:%d/v1/health', [Args.Addr, Args.Port]));
