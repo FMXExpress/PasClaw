@@ -571,10 +571,13 @@ begin
   Meta.LogPending := True;
 
   { the drop, then the persist's first step: re-anchor on the rebuilt
-    array, still without the reply }
-  SetLength(Live, 2);
+    array, still without the reply. A compaction keeps a SUFFIX of the
+    history (the cut keeps everything after it), so the kept tail ends
+    where the flushed record ends. }
+  SetLength(Live, 3);
   Live[0] := LogMsg(mrUser, 'SUMMARY');
   Live[1] := LogMsg(mrUser, 'q8');
+  Live[2] := LogMsg(mrAssistant, 'a9');
   LogSessionTurn(Meta, Live);
 
   { the persist's second step: the reply, appended on its own }
@@ -589,10 +592,10 @@ begin
     'the compacting turn''s ANSWER is in the record');
 
   { and the next ordinary turn still diffs from the right place }
-  SetLength(Live, 4);
-  Live[2] := LogMsg(mrAssistant, 'THE-REPLY');
-  Live[3] := LogMsg(mrUser, 'next question');
-  { live is [SUMMARY, q8, THE-REPLY, next question]; LoggedCount = 3 }
+  SetLength(Live, 5);
+  Live[3] := LogMsg(mrAssistant, 'THE-REPLY');
+  Live[4] := LogMsg(mrUser, 'next question');
+  { live is [SUMMARY, q8, a9, THE-REPLY, next question]; LoggedCount = 4 }
   LogSessionTurn(Meta, Live);
   Back := ReadSessionLog(Meta.Id, 0, 0, Total);
   AssertTrue(Total = 12, 'the next turn appends once, not twice');

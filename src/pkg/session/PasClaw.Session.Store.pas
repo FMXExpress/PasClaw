@@ -1153,13 +1153,19 @@ begin
       if A.ToolCalls[i].Id <> B.ToolCalls[i].Id then Exit(False);
 end;
 
-(* After a compaction: how many messages at the start of Live are the
-   record's last messages -- the tail the compaction kept, which the
-   hook logged with the full history just before. The largest such
-   count; 0 when none line up. *)
+(* After a compaction: how many messages at the start of Live the record
+   already accounts for. The tail the compaction kept was logged with the
+   full history just before, so it is the record's END; anything in Live
+   ahead of it is what the compaction put there in place of the dropped
+   turns (a summary message, in the shape that keeps one in the array),
+   never a message of its own. So: the first place in Live where a run
+   matches the record's last messages, and the count up to that run's
+   end -- the longest run at the earliest place. 0 when nothing lines up,
+   and then everything alive is appended: a duplicate in the record is
+   the lesser harm next to a lost message. *)
 function LoggedPrefixAfterCompaction(const Id: string; const Live: TMessageArray): Integer;
 var
-  Total, N, K, i: Integer;
+  Total, N, S, K, i: Integer;
   Tail: TMessageArray;
   Same: Boolean;
 begin
@@ -1170,17 +1176,19 @@ begin
   if N = 0 then Exit;
   Tail := ReadSessionLog(Id, Total - N, N, Total);
   N := Length(Tail);
-  for K := N downto 1 do
-  begin
-    Same := True;
-    for i := 0 to K - 1 do
-      if not SameLoggedMessage(Live[i], Tail[N - K + i]) then
-      begin
-        Same := False;
-        Break;
-      end;
-    if Same then Exit(K);
-  end;
+  for S := 0 to High(Live) do
+    for K := N downto 1 do
+    begin
+      if S + K > Length(Live) then Continue;
+      Same := True;
+      for i := 0 to K - 1 do
+        if not SameLoggedMessage(Live[S + i], Tail[N - K + i]) then
+        begin
+          Same := False;
+          Break;
+        end;
+      if Same then Exit(S + K);
+    end;
 end;
 
 procedure LogSessionTurn(var Meta: TSessionMeta; const Messages: TMessageArray);
