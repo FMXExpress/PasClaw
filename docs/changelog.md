@@ -4,6 +4,10 @@ Notable feature additions, newest first. Bug fixes and review follow-ups are in 
 
 This file mirrors the changelog section at the top of the root `README.md`. When a PR ships a feature worth surfacing here, append a one-line entry with the date and a PR link.
 
+## 2026-12
+
+- **2026-12-01** — The `project` tool costs about 270 tokens per model call instead of about 1,000. It is in every chat's tool list, so its description is now a few lines and its schema names the app fields bare; the app rules (the kinds, every field, the sandboxed frame and its one-origin CSP, `pasclaw.js`, a process app's permissions) come back from the tool when they are needed: `action="app"` with only `name` answers with them and writes nothing (the description asks for this call before a new app), a `create` adds them, and a new app's first write adds them as `"rules"` for a conversation that skipped that call. A conversation is sent them once. The first request of a web UI chat drops from about 6.8k to 6.1k tokens, `pasclaw agent`'s from 7.3k to 6.6k. See [Making an app from any chat](desktop.md#making-an-app-from-any-chat). Covered by `make test-project-app` and `make test-app-link-e2e`.
+
 ## 2026-11
 
 - **2026-11-30** — The web UI's App pane starts an app only when it is safe to. A heavy app -- a WebGPU game -- can take the tab down, and a pane that frames the app on every load kept it down across reloads. **Start automatically**, a switch under the app remembered per project in the browser, is on by default; off, the pane shows the app's name and **Start** instead of the frame, and the agent's live changes reload only an app that was started. And a crash guard: just before the pane frames an app it records it as starting, and clears that once the page has stayed up and drawing for 8 s after the frame loaded; a page that loads to find the record for the app it is about to show -- the last one died or was reloaded while that app was starting -- shows **Start** and says so instead of starting it again. Process apps keep their explicit **Run**. See [Gateway → Embedded web UI](gateway.md#embedded-web-ui). Covered by `make test-webui-app-builder-e2e`.

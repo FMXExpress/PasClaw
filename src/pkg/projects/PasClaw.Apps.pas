@@ -657,17 +657,26 @@ end;
 
 function AppAuthoringRules: string;
 begin
-  { Compact on purpose: this rides in the tool list of every turn. Each
-    clause is something the gateway enforces or the SDK provides, so a
-    change to AppContentSecurityPolicy or AppSDK belongs here too. }
+  { The whole of what an app author needs, field meanings included: the
+    `project` tool hands this out on demand (an app call with just a name,
+    a create, a new app's first write) rather than carrying it in every
+    turn's tool list, and its schema names the fields bare. Each clause is
+    something the gateway enforces or the SDK provides, so a change to
+    AppContentSecurityPolicy or AppSDK belongs here too. }
   Result :=
-    'App rules: an app lives in projects/<name>/app/, described by app.json; ' +
-    'write it with project action="app" (files plus manifest fields in one ' +
-    'call; later calls merge, so send only what changed). Kinds, lightest that ' +
+    'App rules: an app lives in projects/<name>/app/, described by app.json. ' +
+    'Write it with project action="app" name="<slug>": "files" maps paths ' +
+    'inside app/ to their full text, and the manifest goes in as fields -- ' +
+    'kind, title (the app''s name), entry, window {width,height}, icon (a ' +
+    'hint, e.g. Mail), run, build, permissions. Later calls merge, so send ' +
+    'only what changed; files you do not name stay as they are, and ' +
+    'app.json, state.json and .env are never "files". Kinds, lightest that ' +
     'works first: "page" (one static HTML document, no script at all -- an ' +
-    'onclick= attribute counts), "html" (a page with its own scripts), ' +
-    '"python" (a program; run defaults to python3 <entry>, put {port} in run ' +
-    'to serve HTTP), "fpc" or "delphi" (compiled: give build and run). page ' +
+    'onclick= attribute counts), "html" (a page with its own scripts; entry ' +
+    'defaults to index.html for both), "python" (a program; entry defaults ' +
+    'to main.py and run to python3 <entry>; put {port} in run to serve HTTP ' +
+    'on a port PasClaw assigns), "fpc" or "delphi" (compiled: give build, ' +
+    'e.g. fpc main.pas, which runs before run, and run). page ' +
     'and html apps are served in a sandboxed frame under a strict CSP: ' +
     'nothing loads from another origin (no CDN scripts, styles, fonts or ' +
     'images, no fetch elsewhere), forms cannot post (handle submit in ' +

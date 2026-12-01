@@ -321,8 +321,24 @@ model has no use for the key, a tool result goes to the model's provider
 and into the saved transcript, and the key dies with the gateway process,
 while `/apps/<p>/` stays a link the model can give the user.
 
-The rules an author needs ride in the tool's description, so every chat
-has them: the kinds, lightest first; that a served app runs in a sandboxed
+The tool rides in every chat's tool list, so its description is kept to a
+few lines (about 270 tokens with its schema). The rules an author needs
+come back from the tool when they are needed:
+
+- **`action="app"` with only `name`** answers with where the project and
+  its app stand, then the rules, and writes nothing. The description tells
+  the model to make this call before it writes a new app.
+- **`action="create"`** adds them to its answer.
+- **A new app's first write** adds them as `"rules"` to its answer, for a
+  conversation that skipped the call above, so its next call can fix what
+  breaks them.
+
+A conversation is sent them once (the second create, or a write after the
+rules call, comes back without them). A call that belongs to no
+conversation (a one-shot, an MCP call) always gets them on a new app.
+
+The rules cover every app field and these points: the kinds, lightest
+first; that a served app runs in a sandboxed
 frame under a CSP that loads nothing from another origin (no CDN scripts,
 styles, fonts or images, no fetch elsewhere), lets no form post and leaves
 it no `localStorage`; that its scripts may be classic or ES modules
