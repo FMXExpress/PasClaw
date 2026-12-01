@@ -424,19 +424,39 @@ var
   M: TMessageArray;
   Sys: string;
   N: Integer;
+  Tools: TToolDefinitionArray;
 begin
   SetLength(M, 3);
   M[0] := MakeMessage(mrUser, StringOfChar('u', 37));
   M[1] := MakeMessage(mrAssistant, StringOfChar('a', 401));
   M[2] := MakeMessage(mrTool, '');
   Sys := StringOfChar('s', 999);
-  N := CompactMeasure(M, Sys);
+  N := CompactMeasure(M, Sys, []);
   CheckEq(N, 250 + (10 + 4) + (101 + 4) + (0 + 4), 'the measure');
-  Check(NeedsCompact(M, Sys, N), 'compacts at exactly the measure');
-  Check(not NeedsCompact(M, Sys, N + 1), 'not one token below it');
-  Check(not NeedsCompact(M, Sys, 0), 'a zero threshold never compacts');
-  Check(NeedsCompact(M, Sys, 250), 'the system prompt alone can trigger it');
-  WriteLn('  ok: CompactMeasure is what NeedsCompact triggers on');
+  Check(NeedsCompact(M, Sys, [], N), 'compacts at exactly the measure');
+  Check(not NeedsCompact(M, Sys, [], N + 1), 'not one token below it');
+  Check(not NeedsCompact(M, Sys, [], 0), 'a zero threshold never compacts');
+  Check(NeedsCompact(M, Sys, [], 250), 'the system prompt alone can trigger it');
+
+  { What the call sends counts: the tool definitions, and a tool call's
+    name and arguments (a written file's whole text rides there). }
+  SetLength(Tools, 2);
+  Tools[0].Name := 'read_file'; Tools[0].Description := StringOfChar('d', 200);
+  Tools[0].Schema := '{"type":"object"}';
+  Tools[1].Name := 'write_file'; Tools[1].Description := StringOfChar('d', 400);
+  Tools[1].Schema := '{"type":"object"}';
+  CheckEq(CompactMeasure(M, Sys, Tools), N + ToolDefTokens(Tools[0]) + ToolDefTokens(Tools[1]),
+          'the tool definitions sent are counted');
+  Check(not NeedsCompact(M, Sys, [], N + 100) and NeedsCompact(M, Sys, Tools, N + 100),
+        'and can be what crosses the threshold');
+  SetLength(M, 4);
+  M[3] := MakeMessage(mrAssistant, '');
+  SetLength(M[3].ToolCalls, 1);
+  M[3].ToolCalls[0].Func.Name := 'write_file';
+  M[3].ToolCalls[0].Func.Arguments := '{"path":"a.txt","content":"' + StringOfChar('x', 4000) + '"}';
+  CheckEq(CompactMeasure(M, Sys, []), N + MessageTokens(M[3]), 'a tool call counts its arguments');
+  Check(MessageTokens(M[3]) > 1000, 'a 4000-char file write is over 1000 tokens of the measure');
+  WriteLn('  ok: CompactMeasure is what NeedsCompact triggers on, the tools and tool calls included');
 end;
 
 begin

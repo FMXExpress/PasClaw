@@ -104,7 +104,7 @@ Survives `/quit`-and-resume, compaction, and `pasclaw agent --session <id>` so t
 
 When the running history — system prompt included — estimates above the compaction threshold, `RunToolLoop` summarises the older portion via the same provider and folds the result into the system prompt as a `[Conversation summary so far]` block, keeping the newest messages verbatim. Falls back to verbatim on summariser failure — no silent context loss.
 
-The threshold **follows the model's context window**: the window less a fifth of it, at least 16K and at most half — 200K → 160K, 128K → 102.4K, 1M → 800K, 32K → 16K, 8K → 4K. The reserve is a fifth rather than the tenth a tokenizer-exact harness can afford because the trigger's measure is chars/4, which runs some 20–25% low on code and JSON, and it leaves out the tool schemas, which are sent on every call too. The window comes from, in order:
+The threshold **follows the model's context window**: the window less a fifth of it, at least 16K and at most half — 200K → 160K, 128K → 102.4K, 1M → 800K, 32K → 16K, 8K → 4K. The reserve is a fifth rather than the tenth a tokenizer-exact harness can afford because the trigger's measure is chars/4, which runs some 20–25% low on code and JSON, and on prose a little high, so the margin covers the estimate. The trigger counts what each call sends: the system prompt, the messages with their tool calls' arguments (a written file's whole text rides there), and the tool definitions, the same measure as the web UI's Context panel. The window comes from, in order:
 
 1. `context_window` in the config — the operator's word;
 2. what an overflow refusal from that provider stated for that model, once one has happened in this process (`maximum context length is 128000 tokens`, `prompt is too long: … > 200000 maximum`, Gemini's `maximum number of tokens allowed (…)`, and the Mistral, xAI, LM Studio and llama.cpp wordings) — the limit the server enforces, so it beats the config when it says less;
@@ -119,7 +119,9 @@ Retention is a **token budget**, not a message count: `retain_budget_tokens` (de
 
 There is also a **reactive** pass: when a provider rejects a call because the context window overflowed (the token estimate ran low — dense content does that), the loop compacts with the threshold forced and retries the call once. If the retry still overflows, the error surfaces. When the refusal states the limit, it is remembered for that model on that provider for the rest of the process, so later turns compact before it; another provider serving the same model id is not affected.
 
-`/compact` forces the pass manually. The resulting summary lands in `meta.system_prompt_override` so a `/quit`-and-resume picks up the compacted shape.
+`/compact` forces the pass manually. The resulting summary lands in `meta.system_prompt_override` so a `/quit`-and-resume picks up the compacted shape. A server-held gateway conversation (`session_context`) carries the summary into its next turn's prompt too, after the [working-state snapshot](#working-state-snapshot), so the next compaction rolls it up. Before, only the snapshot came back, and a later turn lost what the summary said.
+
+**The summarised turns are still reachable.** Every message is also appended to the conversation's transcript log, `<id>.log.jsonl`, and compaction never touches that. The summary ends with a pointer to it, under `[Earlier turns, word for word]`. The pointer names the conversation's id and tells the model to use `session_search`, which covers this conversation too and says which message matched, or `session_read` on its id. After a compaction, and on any later turn of a compacted conversation (one whose prompt carries the summary, even after a restart), those two tools are loaded instead of waiting behind `tool_search`. So a detail the summary left out, such as an exact value, a path or an error message, can be looked up instead of guessed. A turn that keeps working after a mid-turn compaction keeps that work in the record as well: the end-of-turn write matches the live history's start against the record's end and appends only what came after. The pointer is written fresh by each compaction and is never fed to the summariser. A conversation with no saved session of its own (a gateway stats bucket, an unnamed loop) gets no pointer.
 
 Configuration (all optional; these are the defaults):
 
@@ -219,9 +221,11 @@ Currently only CLI sessions wire `SteeringKey`; channels can opt in by passing t
 
 ## Session search
 
-`session_search(query, k?)` is a model-facing tool that searches the full text of every saved session under `workspace/sessions/`. Returns session id + title + snippet + BM25 score with a `pasclaw resume <id>` hint per hit.
+`session_search(query, k?)` is a model-facing tool that searches every saved session under `workspace/sessions/`, **message by message**. Each hit is one message: the session id and title, the message's number, its role, a snippet and a BM25 score, plus the `session_read` call that opens it (`session_read session_id="<id>" start=<number>`).
 
-Index lives at `workspace/sessions/.search.db`, lazily rebuilt from the JSON transcripts (reindexes a session only when its `UpdatedAt` advances). Reuses `memory_search`'s FTS query normaliser so both tools treat a query identically. Gateway stat buckets (`_gateway_v1_chat.json`, etc.) are excluded.
+What it searches is each session's **record**: its transcript log (`<id>.log.jsonl`) when it has one, else the live file. Every surface writes the log: the gateway, the TUI, and the CLI (`pasclaw agent`, `resume`, ACP), at each save and, through the compaction hook, just before a compaction drops anything. Live-file messages the log has not taken (past the session's `logged_count`, as a turn saved before the CLI logged would be) are added at the record's end. So a compacted conversation's earlier turns are found, its own included. `session_read` reads the same record, so a hit's number is the number `session_read` shows. Messages are numbered from 1 over the non-system messages from the start of the conversation, the title is row 0, and the numbering is stable across calls.
+
+Index lives at `workspace/sessions/.search.db`, lazily rebuilt (a session is reindexed when its `UpdatedAt` advances or the live file's or the log's size changes). An index from before per-message rows is dropped and rebuilt on first use. Reuses `memory_search`'s FTS query normaliser so both tools treat a query identically. Gateway stat buckets (`_gateway_v1_chat.json`, etc.) are excluded.
 
 ## Auto-allocation defaults
 

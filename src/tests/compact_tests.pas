@@ -165,14 +165,14 @@ var
 begin
   { -------------------------------------------------- the trigger -- }
   Msgs := MakeBody(4, 40);
-  ExpectTrue(not NeedsCompact(Msgs, '', 1000),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], 1000),
              'a small history does not trip the threshold');
-  ExpectTrue(NeedsCompact(Msgs, '', 20),
+  ExpectTrue(NeedsCompact(Msgs, '', [], 20),
              'a large one does');
-  ExpectTrue(NeedsCompact(Msgs, StringOfChar('s', 4000), 1000),
+  ExpectTrue(NeedsCompact(Msgs, StringOfChar('s', 4000), [], 1000),
              'the system prompt counts toward the trigger -- the summary ' +
              'lives there and must not be invisible to it');
-  ExpectTrue(not NeedsCompact(Msgs, StringOfChar('s', 4000), 0),
+  ExpectTrue(not NeedsCompact(Msgs, StringOfChar('s', 4000), [], 0),
              'threshold 0 disables the feature entirely');
 
   { -------------------------------------- the overflow classifier -- }
@@ -232,6 +232,36 @@ begin
             '...because it went INTO the summariser input instead');
   ExpectHas(ChatOpts.SystemPrompt, 'You are a test agent.',
             'the base prompt survives repeat compactions');
+
+  { ------------------------- the pointer to the conversation's record -- }
+  ExpectTrue(CompactRecordNote('') = '', 'no session, no pointer');
+  ExpectHas(CompactRecordNote('chat-7'), 'session_read session_id="chat-7"',
+            'the pointer names the conversation for session_read');
+  ExpectHas(CompactRecordNote('chat-7'), 'session_search',
+            'and session_search');
+  ChatOpts := DefaultChatOptions;
+  ChatOpts.SystemPrompt := 'You are a test agent.';
+  Opts.RecordNote := CompactRecordNote('chat-7');
+  Stub.Reply := 'first summary with a record.';
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(10, 40);
+  Tail := CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectTrue(HasCompactionSummary(ChatOpts.SystemPrompt), 'HasCompactionSummary sees the block');
+  ExpectTrue(not HasCompactionSummary('You are a test agent.'), 'and not a plain prompt');
+  ExpectTrue(Pos('first summary with a record.', ChatOpts.SystemPrompt) <
+             Pos('session_read session_id="chat-7"', ChatOpts.SystemPrompt),
+             'the pointer comes after the summary');
+  Stub.Reply := 'second summary with a record.';
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(10, 40);
+  Tail := CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectEq(CountOf(ChatOpts.SystemPrompt, 'session_read session_id="chat-7"'), 1,
+           'one pointer after two compactions -- written fresh, not stacked');
+  ExpectTrue(Pos('session_read', Stub.LastPrompt) = 0,
+             'and the pointer is not fed to the summariser as summary');
+  ExpectHas(Stub.LastPrompt, 'first summary with a record.',
+            'while the previous summary is');
+  Opts.RecordNote := '';
 
   { ------------------------------- caller system messages, verbatim -- }
   ChatOpts := DefaultChatOptions;   { gateway shape: no SystemPrompt }
@@ -343,17 +373,17 @@ begin
   R := ResolveCompactOptions(DefaultCompactOptions, 200000, 200000);
   SetLength(Msgs, 0);
   Msgs := MakeBody(11, 36400);                 { ~100K by the estimate }
-  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'a 200K model does not compact at ~100K');
-  ExpectTrue(NeedsCompact(Msgs, '', UnknownWindowCompactThreshold),
+  ExpectTrue(NeedsCompact(Msgs, '', [], UnknownWindowCompactThreshold),
              '(the old fixed 80K would have)');
   SetLength(Msgs, 0);
   Msgs := MakeBody(31, 20000);                 { ~155K }
-  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'nor at ~155K');
   SetLength(Msgs, 0);
   Msgs := MakeBody(37, 20000);                 { ~185K }
-  ExpectTrue(NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'and does at ~185K');
 
   { ------------------------ the window an overflow refusal states -- }

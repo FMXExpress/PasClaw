@@ -83,7 +83,7 @@ Inspired by [chopratejas/headroom](https://github.com/chopratejas/headroom)'s cr
 
 ## `session_search`
 
-FTS5 keyword search over the full text of every **saved** session, not just the current one. Index at `workspace/sessions/.search.db`, lazily rebuilt (reindexes a session only when its `UpdatedAt` advances). Returns session id + title + snippet + BM25 score with a `pasclaw resume <id>` hint per hit. Gateway stat buckets (`_gateway_v1_chat.json` et al.) are excluded.
+FTS5 keyword search over every **saved** session, message by message: past conversations, and the turns compaction summarised out of the current one. Each session is indexed from its record (the transcript log `<id>.log.jsonl`, or the live file when there is no log), one row per message. A hit gives the session id, title, the message's number, role, snippet and BM25 score, and the `session_read` call that opens it at that number. Index at `workspace/sessions/.search.db`, lazily rebuilt (a session is reindexed when its `UpdatedAt` advances or its files' sizes change). Gateway stat buckets (`_gateway_v1_chat.json` et al.) are excluded. See [Sessions → Compaction](./sessions.md#compaction) for how a compacted conversation is pointed at it.
 
 Reuses `memory_search`'s FTS query normaliser so both tools treat a query identically.
 

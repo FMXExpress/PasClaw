@@ -3,15 +3,17 @@
   session_read tools.
 
   session_search lets the model search the text of EVERY saved session,
-  not just the current conversation. Backed by PasClaw.Session.Search's
-  FTS5 index over $PASCLAW_HOME/workspace/sessions/*.json. Returns
-  session id + title + snippet + bm25 score; the model can then
-  suggest the operator resume that session (`pasclaw resume <id>`)
-  or surface the recalled fact directly.
+  message by message -- past conversations, and the turns compaction
+  summarised out of this one. Backed by PasClaw.Session.Search's FTS5
+  index over each session's record (its transcript log, or the live
+  file when it has none). Returns session id + title + the message's
+  number + snippet + bm25 score; the model reads the message, and what
+  is around it, with session_read at that number.
 
   session_read is the second half of the loop: given a session id from
-  session_search, pull that conversation's messages into the current
-  context (optionally filtered by a substring, windowed by start/count,
+  session_search, pull that conversation's messages -- from its whole
+  record, so a compacted conversation's earlier turns too -- into the
+  current context (optionally filtered by a substring, windowed by start/count,
   each message capped). Together they make past sessions usable as
   extra context windows: search -> read, the same grep -> read pattern
   the model already knows from files.
@@ -154,14 +156,23 @@ begin
 
   Lines := TStringList.Create;
   try
-    Lines.Add(Format('%d past session(s) match %s:', [Length(Hits), Query]));
+    Lines.Add(Format('%d message(s) match %s:', [Length(Hits), Query]));
     Lines.Add('');
     for i := 0 to High(Hits) do
     begin
-      Lines.Add(Format('%s  "%s"  (bm25=%.3f)',
-                       [Hits[i].Id, Hits[i].Title, Hits[i].Score]));
+      if Hits[i].Msg > 0 then
+        Lines.Add(Format('%s  "%s"  message [%d] (%s)  (bm25=%.3f)',
+                         [Hits[i].Id, Hits[i].Title, Hits[i].Msg, Hits[i].Role,
+                          Hits[i].Score]))
+      else
+        Lines.Add(Format('%s  "%s"  (the title)  (bm25=%.3f)',
+                         [Hits[i].Id, Hits[i].Title, Hits[i].Score]));
       Lines.Add('  ' + Hits[i].Snippet);
-      Lines.Add('  resume with: pasclaw resume ' + Hits[i].Id);
+      if Hits[i].Msg > 0 then
+        Lines.Add(Format('  read it: session_read session_id="%s" start=%d',
+                         [Hits[i].Id, Hits[i].Msg]))
+      else
+        Lines.Add(Format('  read it: session_read session_id="%s"', [Hits[i].Id]));
       if i < High(Hits) then Lines.Add('');
     end;
     Result := Lines.Text;
@@ -182,6 +193,7 @@ var
   Id, Query, QueryLC, Body, RoleStr: string;
   Start, Count, CapChars, i, j, Shown, Matched, ConvIdx: Integer;
   S: TSession;
+  Msgs: TMessageArray;    { the whole record: the log, or the live file }
   Lines: TStringList;
   Idx:  array of Integer;  { message indexes surviving the role/query filter }
   Ords: array of Integer;  { each survivor's ORIGINAL conversation ordinal }
@@ -218,6 +230,12 @@ begin
       Exit;
     end;
 
+    { The whole record: the transcript log, which keeps every message as it
+      happened -- the turns compaction summarised out of the live file
+      too -- or the live file for a session without a log. The same
+      numbering session_search's hits give. }
+    Msgs := SessionRecord(Id);
+
     { Filter pass: skip system turns (compacted prompt blobs, not
       conversation), apply the optional substring query over content. Each
       survivor keeps its ORIGINAL conversation ordinal (position among all
@@ -226,12 +244,12 @@ begin
     SetLength(Idx, 0);
     SetLength(Ords, 0);
     ConvIdx := 0;
-    for i := 0 to High(S.Messages) do
+    for i := 0 to High(Msgs) do
     begin
-      if S.Messages[i].Role = mrSystem then Continue;
+      if Msgs[i].Role = mrSystem then Continue;
       Inc(ConvIdx);
       if (QueryLC <> '') and
-         (Pos(QueryLC, LowerCase(S.Messages[i].Content)) = 0) then Continue;
+         (Pos(QueryLC, LowerCase(Msgs[i].Content)) = 0) then Continue;
       SetLength(Idx, Length(Idx) + 1);
       Idx[High(Idx)] := i;
       SetLength(Ords, Length(Ords) + 1);
@@ -260,12 +278,12 @@ begin
       begin
         if Shown >= Count then Break;
         i := Idx[j];
-        RoleStr := MsgRoleToString(S.Messages[i].Role);
-        Body := S.Messages[i].Content;
+        RoleStr := MsgRoleToString(Msgs[i].Role);
+        Body := Msgs[i].Content;
         { An assistant tool-call turn often has empty content -- surface the
           call itself so the transcript stays readable. }
-        if (Body = '') and (Length(S.Messages[i].ToolCalls) > 0) then
-          Body := '(tool call: ' + S.Messages[i].ToolCalls[0].Func.Name + ')';
+        if (Body = '') and (Length(Msgs[i].ToolCalls) > 0) then
+          Body := '(tool call: ' + Msgs[i].ToolCalls[0].Func.Name + ')';
         if Length(Body) > CapChars then
           Body := Utf8SafeTruncate(Body, CapChars) + '...[truncated]';
         Lines.Add(Format('[%d] %s: %s', [Ords[j], RoleStr, Body]));
@@ -293,14 +311,14 @@ begin
   if R = nil then Exit;
   T.Name        := 'session_search';
   T.Description :=
-    'Search the full text of your PAST conversations (saved sessions), not ' +
-    'just the current one. Use this when the user refers to something from ' +
-    'an earlier chat ("like we set up last week", "the command that worked ' +
-    'before", "my deploy preferences") that isn''t in the current context. ' +
-    'Returns up to k matches as session-id + title + snippet + score ' +
-    '(smaller score = stronger match), each with the `pasclaw resume` ' +
-    'command to reopen that session. To actually READ a matched ' +
-    'conversation, follow up with session_read on its session-id.';
+    'Search the full text of your conversations, message by message: past ' +
+    'chats, and the earlier turns of THIS one that were summarised out of ' +
+    'your context (the whole record is kept). Use it when the user refers ' +
+    'to something not in front of you ("like we set up last week", "the ' +
+    'port we picked earlier", "my deploy preferences"). Returns up to k ' +
+    'matches: session id, title, the message''s number and a snippet ' +
+    '(smaller score = stronger match). Read a match, and what is around ' +
+    'it, with session_read at that session id and start=<number>.';
   T.Schema      :=
     '{"type":"object",' +
     '"properties":{' +
@@ -316,13 +334,14 @@ begin
 
   T.Name        := 'session_read';
   T.Description :=
-    'Read the messages of a PAST saved session by id -- your other context ' +
-    'windows. Use after session_search points at a conversation ("check the ' +
-    'session where we set up the deploy"): pass its session_id to pull the ' +
-    'actual exchange into this context. Optional "query" filters to messages ' +
-    'containing a substring; "start"/"count" page through long sessions ' +
-    '(message numbering is stable across calls). System turns are skipped; ' +
-    'long messages are truncated to max_chars.';
+    'Read the messages of a saved conversation by id -- a past session, or ' +
+    'this one''s earlier turns that a summary replaced (its whole record is ' +
+    'kept). Use after session_search points at a message, or when the ' +
+    'summary leaves out a detail: pass the session_id and start=<message ' +
+    'number>. Optional "query" filters to messages containing a substring; ' +
+    '"start"/"count" page through long sessions (message numbering, from ' +
+    'the start of the conversation, is stable across calls). System turns ' +
+    'are skipped; long messages are truncated to max_chars.';
   T.Schema      :=
     '{"type":"object",' +
     '"properties":{' +

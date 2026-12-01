@@ -31,6 +31,7 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Providers.Models,
   PasClaw.Agent.Compact,
+  PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop;
 
@@ -128,9 +129,21 @@ begin
 end;
 
 { One turn on Model over History(N, Chars); the fake's counts after. }
+var
+  { A tool with a description this long is registered for RunTurn's loop
+    (0 = none): its definition goes out with the call. }
+  BigToolChars: Integer = 0;
+
+function NoopTool(const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  ErrMsg := '';
+  Result := 'ok';
+end;
+
 procedure RunTurn(const Model: string; ConfigWindow, N, Chars: Integer;
                   P: TFakeProvider);
 var
+  BigTool: TTool;
   Prov: ILLMProvider;
   Reg: TToolRegistry;
   Cfg: TToolLoopConfig;
@@ -141,6 +154,16 @@ begin
   P._AddRef;   { the caller still reads it after Prov goes }
   Reg := TToolRegistry.Create;
   try
+    if BigToolChars > 0 then
+    begin
+      BigTool := Default(TTool);
+      BigTool.Name := 'big_tool';
+      BigTool.Description := StringOfChar('d', BigToolChars);
+      BigTool.Schema := '{"type":"object","properties":{}}';
+      BigTool.Handler := NoopTool;
+      BigTool.Category := tcReadOnly;
+      Reg.Register(BigTool);
+    end;
     Cfg := Default(TToolLoopConfig);
     Cfg.Provider      := Prov;
     Cfg.Registry      := Reg;
@@ -306,6 +329,26 @@ begin
   DeleteFile(ModelCachePath('endpoint-small'));
 end;
 
+{ The trigger counts what the call sends, the tool definitions included
+  (the Context panel's measure): a history under the threshold on its own
+  compacts once the tools it goes out with put it over. }
+procedure TestToolsCount;
+var
+  P: TFakeProvider;
+begin
+  WriteLn('the tool definitions count');
+  P := TFakeProvider.Create;
+  RunTurn('unlisted-model', 0, 15, 20400, P);         { ~76.5K, under 80K }
+  Check(P.SummaryCalls = 0, 'a ~76.5K history with no tools is not compacted');
+  P._Release;
+  BigToolChars := 24000;                               { ~6K of tool definition }
+  P := TFakeProvider.Create;
+  RunTurn('unlisted-model', 0, 15, 20400, P);
+  Check(P.SummaryCalls = 1, 'the same history sent with ~6K of tool definitions is');
+  P._Release;
+  BigToolChars := 0;
+end;
+
 begin
   if GetEnvironmentVariable('PASCLAW_HOME') = '' then
   begin
@@ -318,6 +361,7 @@ begin
   TestUnknownWindow;
   TestLearnedFromOverflow;
   TestPerProvider;
+  TestToolsCount;
   DeleteFile(ModelCachePath('test.compact-window'));
   WriteLn;
   if Failures = 0 then WriteLn('compact_window_tests: OK')

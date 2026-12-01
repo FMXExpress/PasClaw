@@ -546,6 +546,7 @@ uses
   PasClaw.Shell.Backend,    { SetThreadShellSessionId -- Cfg.ShellSessionId per dispatch }
   PasClaw.Utils,            { NowStampWithZone -- the per-turn clock }
   PasClaw.Providers.Models, { KnownContextWindow / NoteContextLimit -- compaction's window }
+  PasClaw.Session.Store,    { IsSafeSessionId -- whether a loop has a saved record to point at }
   PasClaw.Otel;             (* agent.turn / chat / execute_tool spans.
                                All helpers are no-ops when OTel is
                                disabled, so the wiring costs ~5 ns per
@@ -2047,12 +2048,36 @@ begin
   Result := ResolveCompactOptions(O, W, SW);
 end;
 
+(* The saved conversation this loop belongs to, for the compaction
+   summary's pointer to its record: the loop's SteeringKey, which every
+   surface sets to the session id. '' when it has none of its own (a
+   gateway stats bucket, an unnamed loop). *)
+function RecordSessionOf(const Cfg: TToolLoopConfig): string;
+begin
+  Result := Cfg.SteeringKey;
+  if (Result = '') or (not IsSafeSessionId(Result)) or
+     IsGatewayBucketSessionId(Result) then
+    Result := '';
+end;
+
+(* A compacted conversation's earlier turns are in its record, and the
+   summary says so; the two tools that reach the record are loaded rather
+   than left behind tool_search, so the model can act on the pointer at
+   once. Revealing is a no-op for a tool that is not deferred. *)
+procedure RevealRecordTools(const Cfg: TToolLoopConfig);
+begin
+  if (Cfg.Registry = nil) or (RecordSessionOf(Cfg) = '') then Exit;
+  Cfg.Registry.Reveal('session_search');
+  Cfg.Registry.Reveal('session_read');
+end;
+
 { This loop's compaction options, looked up every iteration: cheap, and
   an overflow earlier in the turn may just have taught the window. }
 function CompactOptsOf(const Cfg: TToolLoopConfig): TCompactOptions;
 begin
   Result := ResolveLoopCompactOptions(Cfg.CompactOpts, ProviderEntryName(Cfg.Provider),
                                       Cfg.Model, CompactModelOf(Cfg));
+  Result.RecordNote := CompactRecordNote(RecordSessionOf(Cfg));
 end;
 
 { ----------------------- gated dispatch for the tool RPC ----------------- }
@@ -2366,6 +2391,10 @@ begin
     caller's const Cfg. The provider call uses LiveOptions, not
     Cfg.Options, from here on. }
   LiveOptions := Cfg.Options;
+  { A conversation compacted in an earlier turn (its summary is in the
+    prompt it resumes with) keeps the tools that reach its record. }
+  if HasCompactionSummary(LiveOptions.SystemPrompt) then
+    RevealRecordTools(Cfg);
 
   if Cfg.Registry <> nil then
     Tools := Cfg.Registry.ToProviderDefs
@@ -2486,10 +2515,14 @@ begin
     if Cfg.CompactEnabled then
     begin
       LoopCompactOpts := CompactOptsOf(Cfg);
-      if NeedsCompact(Hist, LiveOptions.SystemPrompt,
+      if NeedsCompact(Hist, LiveOptions.SystemPrompt, Tools,
                       LoopCompactOpts.ThresholdTokens) then
+      begin
         Hist := CompactMessages(Cfg.Provider, CompactModelOf(Cfg), Hist,
                                  LiveOptions, LoopCompactOpts);
+        if HasCompactionSummary(LiveOptions.SystemPrompt) then
+          RevealRecordTools(Cfg);
+      end;
     end;
 
     { Snapshot the persistent SystemPrompt so we can restore it
@@ -2859,6 +2892,7 @@ begin
                                LiveOptions, ForcedCompactOpts);
       if Length(Hist) < PreCompactLen then
       begin
+        RevealRecordTools(Cfg);
         LogWarn('compact: reactive pass after context overflow (status=%d), ' +
                 '%d -> %d msgs -- retrying the call',
                 [Resp.StatusCode, PreCompactLen, Length(Hist)]);

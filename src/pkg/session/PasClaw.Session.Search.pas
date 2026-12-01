@@ -15,13 +15,15 @@
   $PASCLAW_HOME/workspace/sessions/. This DB is a derived,
   lazily-rebuilt cache, same contract as PasClaw.Memory.Index.
 
-  What gets indexed: per session, the concatenated text of every
-  user / assistant / tool message (Content fields), prefixed with
-  the session title. Tool-call argument JSON and metadata are NOT
-  indexed -- they're noise for a "what did we talk about" search
-  and would dilute BM25 ranking. The session id + title come back
-  with each hit so the model (or operator) can resume the right
-  one.
+  What gets indexed: every session's RECORD, one row per message --
+  the append-only transcript log (<id>.log.jsonl) when there is one,
+  which keeps the turns compaction summarised out of the live file, or
+  the live file for a session that has no log. Each row is a user /
+  assistant / tool message's Content with its number, counted from 1
+  over the non-system messages exactly as session_read numbers them, so
+  a hit names the message to read. The title is row 0. Tool-call
+  argument JSON and metadata are NOT indexed -- they're noise for a
+  "what did we talk about" search and would dilute BM25 ranking.
 
   Reuses PasClaw.Memory.Index.SanitizeFtsQuery for query
   normalisation so session_search and memory_search treat the same
@@ -32,9 +34,13 @@
     - {$ELSE}: FireDAC TFDConnection + TFDQuery.
 
   Schema:
-    session_files(rowid PK, id TEXT UNIQUE, mtime INTEGER, indexed_at INTEGER)
-    session_fts USING fts5(id UNINDEXED, title UNINDEXED, content,
-                           tokenize='porter unicode61')
+    session_index(rowid PK, id TEXT UNIQUE, mtime INTEGER, size INTEGER,
+                  indexed_at INTEGER)  -- what each session was indexed at
+    session_msgs USING fts5(id UNINDEXED, title UNINDEXED, msg UNINDEXED,
+                            role UNINDEXED, content,
+                            tokenize='porter unicode61')
+  An index from before per-message rows (session_files / session_fts)
+  is dropped on open and rebuilt.
 *)
 unit PasClaw.Session.Search;
 
@@ -44,12 +50,15 @@ unit PasClaw.Session.Search;
 interface
 
 uses
-  SysUtils, Classes;
+  SysUtils, Classes,
+  PasClaw.Providers.Types;
 
 type
   TSessionHit = record
     Id:      string;    { session id, so the operator can resume it }
     Title:   string;    { human-readable session title }
+    Msg:     Integer;   { the message's number, as session_read numbers it; 0 = the title }
+    Role:    string;    { user / assistant / tool; '' for the title }
     Snippet: string;    { FTS5 snippet around the match }
     Score:   Double;    { bm25; smaller = better }
   end;
@@ -69,6 +78,12 @@ type
 
 function NewSessionSearchIndex: ISessionSearchIndex;
 
+(* A session's whole record, oldest first: its transcript log when it has
+   one -- every message as it happened, the turns compaction summarised
+   out of the live file included -- else the live file's messages. What
+   the index rows and session_read number from. *)
+function SessionRecord(const Id: string): TMessageArray;
+
 implementation
 
 uses
@@ -81,7 +96,6 @@ uses
   {$ENDIF}
   PasClaw.Utils,
   PasClaw.Logger,
-  PasClaw.Providers.Types,
   PasClaw.Session.Store,
   PasClaw.Memory.Index;   { for SanitizeFtsQuery }
 
@@ -136,32 +150,21 @@ end;
 
 procedure TSessionSearchImpl.EnsureSchema;
 begin
+  { The index before per-message rows: one row per session, built from
+    the live file. Its rows cannot be reused (and would hide behind the
+    new signatures), so it goes; Sync rebuilds everything once. }
+  ExecSQL('DROP TABLE IF EXISTS session_fts');
+  ExecSQL('DROP TABLE IF EXISTS session_files');
   ExecSQL(
-    'CREATE TABLE IF NOT EXISTS session_files (' +
+    'CREATE TABLE IF NOT EXISTS session_index (' +
     '  rowid INTEGER PRIMARY KEY AUTOINCREMENT,' +
     '  id TEXT UNIQUE NOT NULL,' +
     '  mtime INTEGER NOT NULL,' +
     '  size INTEGER NOT NULL DEFAULT 0,' +
     '  indexed_at INTEGER NOT NULL)');
-  { Migration for indexes built before the size column existed.
-    SQLite ALTER TABLE ADD COLUMN with DEFAULT 0 is cheap; existing
-    rows get size=0 and reindex on first Sync (their on-disk size
-    won't match 0). The IF NOT EXISTS guard is via try/except --
-    SQLite errors if the column already exists. Codex P2 on PR #209:
-    we added size as a same-second-save tiebreaker so transcripts
-    updated twice within one wall-clock second still get reindexed. }
-  try
-    ExecSQL('ALTER TABLE session_files ADD COLUMN size INTEGER NOT NULL DEFAULT 0');
-  except
-    on E: Exception do
-      { Column already present -- this is the normal path on second
-        Open. Don't log every time. }
-      if Pos('duplicate', LowerCase(E.Message)) = 0 then
-        LogDebug('session.search: size column migration: %s', [E.Message]);
-  end;
   ExecSQL(
-    'CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(' +
-    '  id UNINDEXED, title UNINDEXED, content,' +
+    'CREATE VIRTUAL TABLE IF NOT EXISTS session_msgs USING fts5(' +
+    '  id UNINDEXED, title UNINDEXED, msg UNINDEXED, role UNINDEXED, content,' +
     '  tokenize=''porter unicode61'')');
 end;
 
@@ -232,18 +235,11 @@ begin
   FOpen := False;
 end;
 
-function GetSessionFileSize(const Id: string): Int64;
-{ Direct stat of the session JSON file. We use this alongside
-  Meta.UpdatedAt as a same-second-save tiebreaker: two writes in
-  the same wall-clock second leave UpdatedAt unchanged but almost
-  always touch the file size. TFileStream on read-share so a
-  concurrent agent loop save doesn't fail the stat. }
+function FileSizeOf(const Path: string): Int64;
 var
-  Path: string;
   Fs: TFileStream;
 begin
   Result := 0;
-  Path := SessionPath(Id);
   if not FileExists(Path) then Exit;
   try
     Fs := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
@@ -254,10 +250,18 @@ begin
     end;
   except
     { Concurrent rename/delete -- treat as size-unknown so the caller
-      reindexes defensively. Memory.Index has the same race window;
-      not addressing it here. }
+      reindexes defensively. }
     Result := 0;
   end;
+end;
+
+function GetSessionFileSize(const Id: string): Int64;
+{ The live file's size plus the transcript log's, alongside Meta.UpdatedAt
+  as a same-second-save tiebreaker: two writes in the same wall-clock
+  second leave UpdatedAt unchanged but almost always touch a size, and
+  the log only grows. Read-share so a concurrent save doesn't fail it. }
+begin
+  Result := FileSizeOf(SessionPath(Id)) + FileSizeOf(SessionLogPath(Id));
 end;
 
 function TSessionSearchImpl.IndexedSignature(const Id: string;
@@ -272,7 +276,7 @@ begin
   Q := TSQLQuery.Create(nil);
   try
     Q.Database := FConn;
-    Q.SQL.Text := 'SELECT mtime, size FROM session_files WHERE id = :p';
+    Q.SQL.Text := 'SELECT mtime, size FROM session_index WHERE id = :p';
     Q.Params.ParamByName('p').AsString := Id;
     Q.Open;
     if not Q.EOF then
@@ -296,7 +300,7 @@ begin
   Q := TFDQuery.Create(nil);
   try
     Q.Connection := FConn;
-    Q.SQL.Text := 'SELECT mtime, size FROM session_files WHERE id = :p';
+    Q.SQL.Text := 'SELECT mtime, size FROM session_index WHERE id = :p';
     Q.ParamByName('p').AsString := Id;
     Q.Open;
     if not Q.Eof then
@@ -312,114 +316,160 @@ begin
 end;
 {$ENDIF}
 
-function ExtractSessionText(const Sess: TSession): string;
-{ Concatenate the human-meaningful text of a session into one
-  blob for FTS indexing: title + every message's Content. Tool-call
-  JSON args and message metadata are skipped -- they're search
-  noise. Newline-separated so the FTS5 snippet function has clean
-  boundaries to window around. }
+function SessionRecord(const Id: string): TMessageArray;
 var
-  Sl: TStringList;
-  i: Integer;
+  Total, From, N, i: Integer;
+  S: TSession;
 begin
-  Sl := TStringList.Create;
+  Result := nil;
+  if HasSessionLog(Id) then
+    Result := ReadSessionLog(Id, 0, 0, Total);
+  S := TSession.Create(Id);
   try
-    if Sess.Meta.Title <> '' then Sl.Add(Sess.Meta.Title);
-    for i := 0 to High(Sess.Messages) do
-      if Trim(Sess.Messages[i].Content) <> '' then
-        Sl.Add(Sess.Messages[i].Content);
-    Result := Sl.Text;
+    if Length(Result) = 0 then
+    begin
+      SetLength(Result, Length(S.Messages));
+      for i := 0 to High(S.Messages) do Result[i] := S.Messages[i];
+      Exit;
+    end;
+    (* The live file's messages the log has not taken yet -- past its
+       LoggedCount -- belong at the record's end: a turn saved by a
+       surface that did not log it (the CLI before it did) stays
+       searchable and readable instead of hiding behind an older log.
+       Not while a compaction's re-anchor is pending: then the count
+       indexes an array that no longer exists. *)
+    From := S.Meta.LoggedCount;
+    if (not S.Meta.LogPending) and (From >= 0) and (From < Length(S.Messages)) then
+    begin
+      N := Length(Result);
+      SetLength(Result, N + Length(S.Messages) - From);
+      for i := From to High(S.Messages) do
+        Result[N + i - From] := S.Messages[i];
+    end;
   finally
-    Sl.Free;
+    S.Free;
   end;
+end;
+
+type
+  TIndexRow = record
+    Msg:     Integer;
+    Role:    string;
+    Content: string;
+  end;
+  TIndexRows = array of TIndexRow;
+
+{ The rows a session is indexed as: its title (row 0), then each non-system
+  message of its record with text, numbered as session_read numbers them. }
+function SessionRows(const Meta: TSessionMeta): TIndexRows;
+var
+  Msgs: TMessageArray;
+  i, N, Ord_: Integer;
+begin
+  Msgs := SessionRecord(Meta.Id);
+  SetLength(Result, Length(Msgs) + 1);
+  N := 0;
+  if Trim(Meta.Title) <> '' then
+  begin
+    Result[N].Msg := 0;
+    Result[N].Role := '';
+    Result[N].Content := Meta.Title;
+    Inc(N);
+  end;
+  Ord_ := 0;
+  for i := 0 to High(Msgs) do
+  begin
+    if Msgs[i].Role = mrSystem then Continue;
+    Inc(Ord_);
+    if Trim(Msgs[i].Content) = '' then Continue;
+    Result[N].Msg := Ord_;
+    Result[N].Role := MsgRoleToString(Msgs[i].Role);
+    Result[N].Content := Msgs[i].Content;
+    Inc(N);
+  end;
+  SetLength(Result, N);
 end;
 
 procedure TSessionSearchImpl.ReindexSession(const Meta: TSessionMeta;
                                             FileSize_: Int64);
 var
-  Sess: TSession;
-  Content: string;
+  Rows: TIndexRows;
   Now_: Int64;
+  i: Integer;
 {$IFDEF FPC}
   Q: TSQLQuery;
 {$ELSE}
   Q: TFDQuery;
 {$ENDIF}
 begin
-  Sess := TSession.Create(Meta.Id);
+  if not FileExists(SessionPath(Meta.Id)) then Exit;
+  Rows := SessionRows(Meta);
+  Now_ := DateTimeToUnix(Now, False);
+
+  {$IFDEF FPC}
+  Q := TSQLQuery.Create(nil);
   try
-    if not Sess.MetaExists then Exit;
-    Content := ExtractSessionText(Sess);
-    Now_ := DateTimeToUnix(Now, False);
-
-    {$IFDEF FPC}
-    Q := TSQLQuery.Create(nil);
-    try
-      Q.Database := FConn;
-      Q.SQL.Text :=
-        'DELETE FROM session_fts WHERE rowid IN (SELECT rowid FROM session_files WHERE id = :p)';
-      Q.Params.ParamByName('p').AsString := Meta.Id;
+    Q.Database := FConn;
+    Q.SQL.Text := 'DELETE FROM session_msgs WHERE id = :p';
+    Q.Params.ParamByName('p').AsString := Meta.Id;
+    Q.ExecSQL;
+    Q.SQL.Text := 'DELETE FROM session_index WHERE id = :p';
+    Q.Params.ParamByName('p').AsString := Meta.Id;
+    Q.ExecSQL;
+    Q.SQL.Text :=
+      'INSERT INTO session_index (id, mtime, size, indexed_at) VALUES (:p, :m, :s, :i)';
+    Q.Params.ParamByName('p').AsString   := Meta.Id;
+    Q.Params.ParamByName('m').AsLargeInt := Meta.UpdatedAt;
+    Q.Params.ParamByName('s').AsLargeInt := FileSize_;
+    Q.Params.ParamByName('i').AsLargeInt := Now_;
+    Q.ExecSQL;
+    Q.SQL.Text :=
+      'INSERT INTO session_msgs (id, title, msg, role, content) VALUES (:p, :t, :n, :r, :c)';
+    for i := 0 to High(Rows) do
+    begin
+      Q.Params.ParamByName('p').AsString  := Meta.Id;
+      Q.Params.ParamByName('t').AsString  := Meta.Title;
+      Q.Params.ParamByName('n').AsInteger := Rows[i].Msg;
+      Q.Params.ParamByName('r').AsString  := Rows[i].Role;
+      Q.Params.ParamByName('c').AsString  := Rows[i].Content;
       Q.ExecSQL;
-
-      Q.SQL.Text := 'DELETE FROM session_files WHERE id = :p';
-      Q.Params.ParamByName('p').AsString := Meta.Id;
-      Q.ExecSQL;
-
-      Q.SQL.Text :=
-        'INSERT INTO session_files (id, mtime, size, indexed_at) VALUES (:p, :m, :s, :i)';
-      Q.Params.ParamByName('p').AsString   := Meta.Id;
-      Q.Params.ParamByName('m').AsLargeInt := Meta.UpdatedAt;
-      Q.Params.ParamByName('s').AsLargeInt := FileSize_;
-      Q.Params.ParamByName('i').AsLargeInt := Now_;
-      Q.ExecSQL;
-
-      Q.SQL.Text :=
-        'INSERT INTO session_fts (rowid, id, title, content) ' +
-        'VALUES ((SELECT rowid FROM session_files WHERE id = :p), :p, :t, :c)';
-      Q.Params.ParamByName('p').AsString := Meta.Id;
-      Q.Params.ParamByName('t').AsString := Meta.Title;
-      Q.Params.ParamByName('c').AsString := Content;
-      Q.ExecSQL;
-
-      FTx.CommitRetaining;
-    finally
-      Q.Free;
     end;
-    {$ELSE}
-    Q := TFDQuery.Create(nil);
-    try
-      Q.Connection := FConn;
-      Q.SQL.Text :=
-        'DELETE FROM session_fts WHERE rowid IN (SELECT rowid FROM session_files WHERE id = :p)';
-      Q.ParamByName('p').AsString := Meta.Id;
-      Q.ExecSQL;
-
-      Q.SQL.Text := 'DELETE FROM session_files WHERE id = :p';
-      Q.ParamByName('p').AsString := Meta.Id;
-      Q.ExecSQL;
-
-      Q.SQL.Text :=
-        'INSERT INTO session_files (id, mtime, size, indexed_at) VALUES (:p, :m, :s, :i)';
-      Q.ParamByName('p').AsString   := Meta.Id;
-      Q.ParamByName('m').AsLargeInt := Meta.UpdatedAt;
-      Q.ParamByName('s').AsLargeInt := FileSize_;
-      Q.ParamByName('i').AsLargeInt := Now_;
-      Q.ExecSQL;
-
-      Q.SQL.Text :=
-        'INSERT INTO session_fts (rowid, id, title, content) ' +
-        'VALUES ((SELECT rowid FROM session_files WHERE id = :p), :p, :t, :c)';
-      Q.ParamByName('p').AsString := Meta.Id;
-      Q.ParamByName('t').AsString := Meta.Title;
-      Q.ParamByName('c').AsString := Content;
-      Q.ExecSQL;
-    finally
-      Q.Free;
-    end;
-    {$ENDIF}
+    FTx.CommitRetaining;
   finally
-    Sess.Free;
+    Q.Free;
   end;
+  {$ELSE}
+  Q := TFDQuery.Create(nil);
+  try
+    Q.Connection := FConn;
+    Q.SQL.Text := 'DELETE FROM session_msgs WHERE id = :p';
+    Q.ParamByName('p').AsString := Meta.Id;
+    Q.ExecSQL;
+    Q.SQL.Text := 'DELETE FROM session_index WHERE id = :p';
+    Q.ParamByName('p').AsString := Meta.Id;
+    Q.ExecSQL;
+    Q.SQL.Text :=
+      'INSERT INTO session_index (id, mtime, size, indexed_at) VALUES (:p, :m, :s, :i)';
+    Q.ParamByName('p').AsString   := Meta.Id;
+    Q.ParamByName('m').AsLargeInt := Meta.UpdatedAt;
+    Q.ParamByName('s').AsLargeInt := FileSize_;
+    Q.ParamByName('i').AsLargeInt := Now_;
+    Q.ExecSQL;
+    Q.SQL.Text :=
+      'INSERT INTO session_msgs (id, title, msg, role, content) VALUES (:p, :t, :n, :r, :c)';
+    for i := 0 to High(Rows) do
+    begin
+      Q.ParamByName('p').AsString  := Meta.Id;
+      Q.ParamByName('t').AsString  := Meta.Title;
+      Q.ParamByName('n').AsInteger := Rows[i].Msg;
+      Q.ParamByName('r').AsString  := Rows[i].Role;
+      Q.ParamByName('c').AsString  := Rows[i].Content;
+      Q.ExecSQL;
+    end;
+  finally
+    Q.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TSessionSearchImpl.DropMissing(const KnownIds: TStringList);
@@ -434,7 +484,7 @@ begin
     Q := TSQLQuery.Create(nil);
     try
       Q.Database := FConn;
-      Q.SQL.Text := 'SELECT id FROM session_files';
+      Q.SQL.Text := 'SELECT id FROM session_index';
       Q.Open;
       while not Q.EOF do
       begin
@@ -446,10 +496,10 @@ begin
       for Id in Stale do
       begin
         Q.SQL.Text :=
-          'DELETE FROM session_fts WHERE rowid IN (SELECT rowid FROM session_files WHERE id = :p)';
+          'DELETE FROM session_msgs WHERE id = :p';
         Q.Params.ParamByName('p').AsString := Id;
         Q.ExecSQL;
-        Q.SQL.Text := 'DELETE FROM session_files WHERE id = :p';
+        Q.SQL.Text := 'DELETE FROM session_index WHERE id = :p';
         Q.Params.ParamByName('p').AsString := Id;
         Q.ExecSQL;
       end;
@@ -472,7 +522,7 @@ begin
     Q := TFDQuery.Create(nil);
     try
       Q.Connection := FConn;
-      Q.SQL.Text := 'SELECT id FROM session_files';
+      Q.SQL.Text := 'SELECT id FROM session_index';
       Q.Open;
       while not Q.Eof do
       begin
@@ -484,10 +534,10 @@ begin
       for Id in Stale do
       begin
         Q.SQL.Text :=
-          'DELETE FROM session_fts WHERE rowid IN (SELECT rowid FROM session_files WHERE id = :p)';
+          'DELETE FROM session_msgs WHERE id = :p';
         Q.ParamByName('p').AsString := Id;
         Q.ExecSQL;
-        Q.SQL.Text := 'DELETE FROM session_files WHERE id = :p';
+        Q.SQL.Text := 'DELETE FROM session_index WHERE id = :p';
         Q.ParamByName('p').AsString := Id;
         Q.ExecSQL;
       end;
@@ -555,9 +605,10 @@ begin
   try
     Q.Database := FConn;
     Q.SQL.Text :=
-      'SELECT id, title, snippet(session_fts, 2, ''['', '']'', ''...'', 12) AS snip, ' +
-      '       bm25(session_fts) AS score ' +
-      'FROM session_fts WHERE session_fts MATCH :q ' +
+      'SELECT id, title, msg, role, ' +
+      '       snippet(session_msgs, 4, ''['', '']'', ''...'', 16) AS snip, ' +
+      '       bm25(session_msgs) AS score ' +
+      'FROM session_msgs WHERE session_msgs MATCH :q ' +
       'ORDER BY score LIMIT :k';
     Q.Params.ParamByName('q').AsString  := Sanitized;
     Q.Params.ParamByName('k').AsInteger := K;
@@ -568,6 +619,8 @@ begin
       SetLength(Result, N + 1);
       Result[N].Id      := Q.FieldByName('id').AsString;
       Result[N].Title   := Q.FieldByName('title').AsString;
+      Result[N].Msg     := Q.FieldByName('msg').AsInteger;
+      Result[N].Role    := Q.FieldByName('role').AsString;
       Result[N].Snippet := Q.FieldByName('snip').AsString;
       Result[N].Score   := Q.FieldByName('score').AsFloat;
       Inc(N);
@@ -596,9 +649,10 @@ begin
   try
     Q.Connection := FConn;
     Q.SQL.Text :=
-      'SELECT id, title, snippet(session_fts, 2, ''['', '']'', ''...'', 12) AS snip, ' +
-      '       bm25(session_fts) AS score ' +
-      'FROM session_fts WHERE session_fts MATCH :q ' +
+      'SELECT id, title, msg, role, ' +
+      '       snippet(session_msgs, 4, ''['', '']'', ''...'', 16) AS snip, ' +
+      '       bm25(session_msgs) AS score ' +
+      'FROM session_msgs WHERE session_msgs MATCH :q ' +
       'ORDER BY score LIMIT :k';
     Q.ParamByName('q').AsString  := Sanitized;
     Q.ParamByName('k').AsInteger := K;
@@ -609,6 +663,8 @@ begin
       SetLength(Result, N + 1);
       Result[N].Id      := Q.FieldByName('id').AsString;
       Result[N].Title   := Q.FieldByName('title').AsString;
+      Result[N].Msg     := Q.FieldByName('msg').AsInteger;
+      Result[N].Role    := Q.FieldByName('role').AsString;
       Result[N].Snippet := Q.FieldByName('snip').AsString;
       Result[N].Score   := Q.FieldByName('score').AsFloat;
       Inc(N);
