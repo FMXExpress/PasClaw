@@ -18,7 +18,7 @@ PasClaw exposes a fixed set of tools to the model on every turn (plus MCP-bridge
 | `memory_search` | SQLite FTS5 BM25 (+ optional hybrid vector) over `workspace/memory/*.md` and `MEMORY.md`, plus the distilled fact store. |
 | `memory_write` | Record one durable fact in the distilled-memory store. Mutating: refused in plan mode, and off the MCP surface unless `--mcp-allow-write`. |
 | `memory_fetch` | Fetch a URL and write it to `workspace/memory/fetched-*.md` (URL auto-dedup within 24h). |
-| `session_search` | FTS5 over the full text of every saved session under `workspace/sessions/`. |
+| `session_search` | FTS5 over every saved session under `workspace/sessions/`, one row per message of its record (the transcript log, so a compacted conversation's earlier turns too). A hit names the session, the message's number and a snippet; `session_read` opens it there. |
 | `kb_search` | FTS5 + optional vector over the operator-curated knowledgebase. |
 | `kb_get` | Expand a `kb_search` citation into full chunk text ± neighbouring chunks. |
 | `vault_search` / `vault_get` | Search + read pasclaw.dev Code Vault entries (Object Pascal samples). Opt-in. |

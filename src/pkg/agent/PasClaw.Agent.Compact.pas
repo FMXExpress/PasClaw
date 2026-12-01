@@ -134,6 +134,11 @@ type
       when that is known, so a big window's prefix is summarised whole
       instead of losing its oldest part to a cap made for 80K. }
     SummaryInputCap:    Integer;
+    (* Where the summarised turns can still be read word for word --
+       CompactRecordNote for the conversation's saved record. Goes after
+       the summary under its own heading (RecordMarker), and is never
+       fed to the next compaction's summariser. '' = no record, none. *)
+    RecordNote:         string;
     OnBefore:           TCompactBeforeCallback;
   end;
 
@@ -216,6 +221,24 @@ function CompactMeasure(const Messages: array of TMessage;
 function IsContextOverflowError(StatusCode: Integer;
                                 const ErrText: string): Boolean;
 
+(* What a compacted conversation is told about the turns its summary
+   replaced: they are kept word for word in its saved record (the
+   transcript log, PasClaw.Session.Store), which session_search and
+   session_read reach. SessionId is the conversation's own id. *)
+function CompactRecordNote(const SessionId: string): string;
+
+{ True when SystemPrompt carries a compaction summary -- the conversation
+  it belongs to has been compacted, now or in an earlier turn. }
+function HasCompactionSummary(const SystemPrompt: string): Boolean;
+
+(* The summary block a compaction left at the end of SystemPrompt -- the
+   summary and the pointer to the record, from the summary's heading on --
+   or '' when there is none. For a surface that rebuilds the prompt each
+   turn and has to carry the block over itself (the gateway's
+   server-held conversations): appended LAST, it is again the block the
+   next compaction rolls up. *)
+function CompactionSummaryBlock(const SystemPrompt: string): string;
+
 (* Returns a compacted message list AND updates Options.SystemPrompt
    to carry the summary + caller's preserved system instructions.
    Logic:
@@ -274,6 +297,11 @@ const
     everything after the marker as the summary. }
   SummaryMarker = '[Conversation summary so far]';
 
+  { The pointer to the record (Opts.RecordNote) sits after the summary
+    under this heading, so SplitSummaryBlock can leave it out of the next
+    summariser's input and the rebuild writes it fresh. }
+  RecordMarker = '[Earlier turns, word for word]';
+
 function DefaultCompactOptions: TCompactOptions;
 begin
   Result.ThresholdTokens    := 0;      { auto: from the window }
@@ -282,6 +310,7 @@ begin
   Result.SummaryBudget      := 800;
   Result.WindowTokens       := 0;
   Result.SummaryInputCap    := 0;
+  Result.RecordNote         := '';
   Result.OnBefore           := nil;
 end;
 
@@ -527,7 +556,40 @@ begin
     Exit;
   end;
   Base := TrimRight(Copy(SystemPrompt, 1, P - 1));
-  PrevSummary := Trim(Copy(SystemPrompt, P + Length(SummaryMarker), MaxInt));
+  PrevSummary := Copy(SystemPrompt, P + Length(SummaryMarker), MaxInt);
+  { The pointer to the record is not summary: the rebuild writes it again. }
+  P := Pos(RecordMarker, PrevSummary);
+  if P > 0 then PrevSummary := Copy(PrevSummary, 1, P - 1);
+  PrevSummary := Trim(PrevSummary);
+end;
+
+function CompactRecordNote(const SessionId: string): string;
+begin
+  Result := '';
+  if Trim(SessionId) = '' then Exit;
+  Result :=
+    'The turns this summary replaces are not lost: this conversation''s ' +
+    'saved record keeps every message word for word. For a detail the ' +
+    'summary leaves out -- an exact value, a path, an error message, what ' +
+    'was decided -- search the record with session_search (it covers this ' +
+    'conversation too, and says which message matched), or read it with ' +
+    'session_read session_id="' + SessionId + '" (messages are numbered ' +
+    'from the start of the conversation; "start" goes to one, "query" ' +
+    'finds the ones containing a word).';
+end;
+
+function HasCompactionSummary(const SystemPrompt: string): Boolean;
+begin
+  Result := Pos(SummaryMarker, SystemPrompt) > 0;
+end;
+
+function CompactionSummaryBlock(const SystemPrompt: string): string;
+var
+  P: Integer;
+begin
+  P := Pos(SummaryMarker, SystemPrompt);
+  if P = 0 then Exit('');
+  Result := Trim(Copy(SystemPrompt, P, MaxInt));
 end;
 
 (* Returns the slice of NonSystem starting at the cut where every
@@ -762,6 +824,9 @@ begin
   end;
   if NewSystem <> '' then NewSystem := NewSystem + sLineBreak + sLineBreak;
   NewSystem := NewSystem + SummaryMarker + sLineBreak + Summary;
+  if Opts.RecordNote <> '' then
+    NewSystem := NewSystem + sLineBreak + sLineBreak + RecordMarker +
+                 sLineBreak + Opts.RecordNote;
   Options.SystemPrompt := NewSystem;
 
   { New body = preserved tail only (no system messages -- they live

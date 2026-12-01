@@ -1377,6 +1377,24 @@ begin
     SystemPrompt := TrimRight(SystemPrompt) + sLineBreak + sLineBreak + WorkState;
 end;
 
+(* What a server-held conversation carries into its next turn's prompt,
+   after PasClaw's own sections: the working-state snapshot, then the
+   summary block its last compaction left (the summary and the pointer to
+   its record), LAST -- so the loop's next compaction finds it and rolls
+   it up, and the loop sees the conversation was compacted. Before, only
+   the snapshot came back: the summary was saved with the session and
+   never read again, so a later turn lost what it said. *)
+function SessionCarryBlock(const Meta: TSessionMeta): string;
+var
+  Summary: string;
+begin
+  Result := FormatWorkingStateBlock(Meta);
+  Summary := CompactionSummaryBlock(Meta.SystemPromptOverride);
+  if Summary = '' then Exit;
+  if Result <> '' then Result := TrimRight(Result) + sLineBreak + sLineBreak;
+  Result := Result + Summary;
+end;
+
 function CheckpointSessionId(const ReqSession: string): string;
 { Per-chat checkpoint timeline, ALWAYS namespaced by the workspace. Sessions are
   global under $PASCLAW_HOME/workspace/sessions, but checkpoint snapshots store
@@ -2546,7 +2564,7 @@ begin
       try
         Msgs := MergeSessionContext(Stored.Messages, NewMsgs);
         Input.FromSession := Length(Msgs) - Length(NewMsgs);
-        Input.WorkState := FormatWorkingStateBlock(Stored.Meta);
+        Input.WorkState := SessionCarryBlock(Stored.Meta);
       finally
         Stored.Free;
       end;
@@ -9415,7 +9433,7 @@ begin
         { Read while the session is open. This is what a compaction
           leaves behind -- see TCompactFlush -- and a session-context
           turn is the one case where nobody else can supply it. }
-        WorkState := FormatWorkingStateBlock(Stored.Meta);
+        WorkState := SessionCarryBlock(Stored.Meta);
         if FDebugIO then
           LogDebug('chat/completions: session %s supplied %d stored turn(s)',
                    [ReqSession, Kept]);

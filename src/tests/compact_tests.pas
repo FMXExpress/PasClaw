@@ -233,6 +233,36 @@ begin
   ExpectHas(ChatOpts.SystemPrompt, 'You are a test agent.',
             'the base prompt survives repeat compactions');
 
+  { ------------------------- the pointer to the conversation's record -- }
+  ExpectTrue(CompactRecordNote('') = '', 'no session, no pointer');
+  ExpectHas(CompactRecordNote('chat-7'), 'session_read session_id="chat-7"',
+            'the pointer names the conversation for session_read');
+  ExpectHas(CompactRecordNote('chat-7'), 'session_search',
+            'and session_search');
+  ChatOpts := DefaultChatOptions;
+  ChatOpts.SystemPrompt := 'You are a test agent.';
+  Opts.RecordNote := CompactRecordNote('chat-7');
+  Stub.Reply := 'first summary with a record.';
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(10, 40);
+  Tail := CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectTrue(HasCompactionSummary(ChatOpts.SystemPrompt), 'HasCompactionSummary sees the block');
+  ExpectTrue(not HasCompactionSummary('You are a test agent.'), 'and not a plain prompt');
+  ExpectTrue(Pos('first summary with a record.', ChatOpts.SystemPrompt) <
+             Pos('session_read session_id="chat-7"', ChatOpts.SystemPrompt),
+             'the pointer comes after the summary');
+  Stub.Reply := 'second summary with a record.';
+  SetLength(Msgs, 0);
+  Msgs := MakeBody(10, 40);
+  Tail := CompactMessages(Provider, 'stub-1', Msgs, ChatOpts, Opts);
+  ExpectEq(CountOf(ChatOpts.SystemPrompt, 'session_read session_id="chat-7"'), 1,
+           'one pointer after two compactions -- written fresh, not stacked');
+  ExpectTrue(Pos('session_read', Stub.LastPrompt) = 0,
+             'and the pointer is not fed to the summariser as summary');
+  ExpectHas(Stub.LastPrompt, 'first summary with a record.',
+            'while the previous summary is');
+  Opts.RecordNote := '';
+
   { ------------------------------- caller system messages, verbatim -- }
   ChatOpts := DefaultChatOptions;   { gateway shape: no SystemPrompt }
   SetLength(Msgs, 0);

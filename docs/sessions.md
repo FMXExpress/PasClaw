@@ -119,7 +119,9 @@ Retention is a **token budget**, not a message count: `retain_budget_tokens` (de
 
 There is also a **reactive** pass: when a provider rejects a call because the context window overflowed (the token estimate ran low — dense content does that), the loop compacts with the threshold forced and retries the call once. If the retry still overflows, the error surfaces. When the refusal states the limit, it is remembered for that model on that provider for the rest of the process, so later turns compact before it; another provider serving the same model id is not affected.
 
-`/compact` forces the pass manually. The resulting summary lands in `meta.system_prompt_override` so a `/quit`-and-resume picks up the compacted shape.
+`/compact` forces the pass manually. The resulting summary lands in `meta.system_prompt_override` so a `/quit`-and-resume picks up the compacted shape. A server-held gateway conversation (`session_context`) carries the summary into its next turn's prompt too, after the [working-state snapshot](#working-state-snapshot), so the next compaction rolls it up. Before, only the snapshot came back, and a later turn lost what the summary said.
+
+**The summarised turns are still reachable.** Every message is also appended to the conversation's transcript log, `<id>.log.jsonl`, and compaction never touches that. The summary ends with a pointer to it, under `[Earlier turns, word for word]`. The pointer names the conversation's id and tells the model to use `session_search`, which covers this conversation too and says which message matched, or `session_read` on its id. After a compaction, and on any later turn of a compacted conversation (one whose prompt carries the summary, even after a restart), those two tools are loaded instead of waiting behind `tool_search`. So a detail the summary left out, such as an exact value, a path or an error message, can be looked up instead of guessed. The pointer is written fresh by each compaction and is never fed to the summariser. A conversation with no saved session of its own (a gateway stats bucket, an unnamed loop) gets no pointer.
 
 Configuration (all optional; these are the defaults):
 
@@ -219,9 +221,11 @@ Currently only CLI sessions wire `SteeringKey`; channels can opt in by passing t
 
 ## Session search
 
-`session_search(query, k?)` is a model-facing tool that searches the full text of every saved session under `workspace/sessions/`. Returns session id + title + snippet + BM25 score with a `pasclaw resume <id>` hint per hit.
+`session_search(query, k?)` is a model-facing tool that searches every saved session under `workspace/sessions/`, **message by message**. Each hit is one message: the session id and title, the message's number, its role, a snippet and a BM25 score, plus the `session_read` call that opens it (`session_read session_id="<id>" start=<number>`).
 
-Index lives at `workspace/sessions/.search.db`, lazily rebuilt from the JSON transcripts (reindexes a session only when its `UpdatedAt` advances). Reuses `memory_search`'s FTS query normaliser so both tools treat a query identically. Gateway stat buckets (`_gateway_v1_chat.json`, etc.) are excluded.
+What it searches is each session's **record**: its transcript log (`<id>.log.jsonl`) when it has one, else the live file. So a compacted conversation's earlier turns are found, its own included. `session_read` reads the same record, so a hit's number is the number `session_read` shows. Messages are numbered from 1 over the non-system messages from the start of the conversation, the title is row 0, and the numbering is stable across calls.
+
+Index lives at `workspace/sessions/.search.db`, lazily rebuilt (a session is reindexed when its `UpdatedAt` advances or the live file's or the log's size changes). An index from before per-message rows is dropped and rebuilt on first use. Reuses `memory_search`'s FTS query normaliser so both tools treat a query identically. Gateway stat buckets (`_gateway_v1_chat.json`, etc.) are excluded.
 
 ## Auto-allocation defaults
 
