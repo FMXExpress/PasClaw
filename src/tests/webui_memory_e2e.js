@@ -262,7 +262,8 @@ const FACTS = ["The user's name is Sam.", "Deploys go out on Thursdays.", EVIL_F
     ok("phone width: the list above the note, no sideways scroll, close gives the height back");
 
     /* ---- empty ---- */
-    for (const f of fs.readdirSync(mem)) fs.rmSync(path.join(mem, f), { force: true });
+    /* recursive: the gateway's nightly pass leaves memory/maintenance/ */
+    for (const f of fs.readdirSync(mem)) fs.rmSync(path.join(mem, f), { recursive: true, force: true });
     for (const f of (await getJ("/v1/memory/facts")).facts) await fetch(base + "/v1/memory/facts/" + f.id, { method: "DELETE" });
     await page.click("#mem-refresh");
     await until(async () => /No notes yet/.test(await page.textContent("#mem-list") || ""), "the notes empty state");

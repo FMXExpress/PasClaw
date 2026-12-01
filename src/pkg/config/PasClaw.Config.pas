@@ -47,6 +47,9 @@ const
      recovers the full text. 0 disables. *)
   DefaultToolOutputCap = 24576;
 
+  { maintenance.at: when the gateway runs the nightly pass on its own. }
+  DefaultMaintenanceAt = '03:00';
+
 type
   TGatewayConfig = record
     LogLevel: string;
@@ -312,11 +315,17 @@ type
     Enabled: Boolean;
   end;
 
-  (* The nightly maintenance pass -- `pasclaw maintain`, or the reserved
-     cron skill name "@maintain" which runs the same thing inside the
-     gateway's scheduler. Everything here is a knob on what that pass
-     does; none of it runs on its own until a cron entry names it. *)
+  (* The nightly maintenance pass. The gateway's scheduler runs it on its
+     own once a day (Auto, at At local time, or at the first tick after it
+     when the machine was asleep then); `pasclaw maintain` runs it by
+     hand, and a cron entry naming the reserved skill "@maintain" takes
+     the schedule over. The other fields are knobs on what a pass does. *)
   TMaintenanceConfig = record
+    (* Run the pass nightly in the gateway without a cron entry. *)
+    Auto:               Boolean;
+    (* When, as local "HH:MM". A gateway that was down then runs it at
+       its first tick after this time, never twice in one day. *)
+    At:                 string;
     (* Superseded facts are kept for history; after this many days they
        are deleted. Expired facts are deleted on every pass regardless.
        0 keeps superseded rows forever. *)
@@ -1578,6 +1587,8 @@ begin
   MemoryFactsBudget      := 2000;  { ~30 facts injected wholesale when distill on. }
   MemoryCoreBudgetBytes  := 16384; { per always-injected memory file; 0 = uncapped. }
   BackgroundModel        := '';    { empty = fast_model, then the main model. }
+  Maintenance.Auto               := True;
+  Maintenance.At                 := DefaultMaintenanceAt;
   Maintenance.KeepSupersededDays := 30;
   Maintenance.UnusedSkillDays    := 30;
   Maintenance.Review             := False;
@@ -2029,10 +2040,15 @@ begin
       Root.PutArray('instructions', Arr);
     end;
     if (Maintenance.KeepSupersededDays <> 30) or (Maintenance.UnusedSkillDays <> 30)
-       or Maintenance.Review or Maintenance.Backup then
+       or Maintenance.Review or Maintenance.Backup or not Maintenance.Auto
+       or (Maintenance.At <> DefaultMaintenanceAt) then
     begin
       Tmp := TJsonObject.Create;
       try
+        if not Maintenance.Auto then
+          Tmp.PutBool('auto', False);
+        if Maintenance.At <> DefaultMaintenanceAt then
+          Tmp.PutStr('at', Maintenance.At);
         Tmp.PutInt ('keep_superseded_days', Maintenance.KeepSupersededDays);
         Tmp.PutInt ('unused_skill_days',    Maintenance.UnusedSkillDays);
         Tmp.PutBool('review',               Maintenance.Review);
@@ -2860,6 +2876,9 @@ begin
       Maintenance.UnusedSkillDays    := Integer(Obj.GetInt('unused_skill_days',    Maintenance.UnusedSkillDays));
       Maintenance.Review             := Obj.GetBool('review', Maintenance.Review);
       Maintenance.Backup             := Obj.GetBool('backup', Maintenance.Backup);
+      Maintenance.Auto               := Obj.GetBool('auto', Maintenance.Auto);
+      Maintenance.At                 := Trim(Obj.GetStr('at', Maintenance.At));
+      if Maintenance.At = '' then Maintenance.At := DefaultMaintenanceAt;
     finally
       Obj.Free;
     end;

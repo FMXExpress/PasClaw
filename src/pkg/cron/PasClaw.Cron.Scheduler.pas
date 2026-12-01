@@ -6,6 +6,12 @@
   configured arguments, capture its output, write it to the memory store
   for the cron session, and optionally post to a channel.
 
+  Every tick also checks the nightly maintenance pass (PasClaw.Maintain):
+  maintenance.auto runs it once a day at maintenance.at without any cron
+  entry, in the active workspace and in any other that had sessions in
+  the last day. A cron entry naming "@maintain" takes that workspace's
+  schedule over.
+
   Lifecycle: Start spins up a TThread that loops; RequestStop sets a flag
   and pulses an event so the loop wakes immediately.
 *)
@@ -28,6 +34,9 @@ type
     /v1/cron handler also reads). See ReloadCronsIfChanged. }
   TCronEntryArray = array of TCronEntry;
 
+  { The scheduler's clock. nil is Now; tests set one. }
+  TCronClock = function: TDateTime;
+
   TCronScheduler = class
   private
     FCfg:      TConfig;
@@ -39,14 +48,37 @@ type
     FCrons:      TCronEntryArray;  { private copy RunOnce iterates }
     FCronsPath:  string;           { config.json path we watch }
     FCronsMtime: TDateTime;        { last-seen config mtime; 0 = unknown }
+    { maintenance.auto / maintenance.at, re-read with the crons so a
+      settings change applies without a restart. }
+    FAutoMaintain: Boolean;
+    FMaintainAt:   string;
+    FNightly:      Boolean;        { this process runs the nightly pass }
+    FBadAtLogged:  string;         { the bad "at" already warned about }
+    FSkipLogged:   TStringList;    { "date|workspace" skip lines already logged }
+    FClock:        TCronClock;
+    FProfile:      string;
     procedure ReloadCronsIfChanged;
-    procedure RunOnce;
+    procedure RunAutoMaintenance(const Now_: TDateTime);
   public
     constructor Create(Cfg: TConfig; Registry: TToolRegistry);
     destructor  Destroy; override;
     procedure Start;
     procedure RequestStop;
     procedure WaitForStop;
+    { One tick: fire the due cron entries, then the nightly pass when it
+      is due. The thread calls it every ~30 s; tests call it directly. }
+    procedure RunOnce;
+    property Clock: TCronClock read FClock write FClock;
+    { Whether this scheduler runs the nightly maintenance pass (when
+      maintenance.auto is on). The gateway's does; `serve`'s does not, so
+      one home with both running gets one pass. }
+    property NightlyMaintenance: Boolean read FNightly write FNightly;
+    { The profile the owning process booted under (`--profile`, or what
+      the environment and config.json resolved to then). Every config the
+      scheduler re-reads -- the crons and maintenance settings after a
+      change, the nightly pass's own -- is loaded under it, so the pass
+      runs with the settings the gateway runs with. '' = none. }
+    property Profile: string read FProfile write FProfile;
   end;
 
 implementation
@@ -59,6 +91,7 @@ uses
   PasClaw.Cron.State,
   PasClaw.Cron.Sinks,
   PasClaw.Maintain,
+  PasClaw.Utils,
   PasClaw.Skills.Loader;
 
 type
@@ -125,6 +158,9 @@ begin
     config file's mtime so ReloadCronsIfChanged can pick up later edits
     (the model's cron tool writes config.json). }
   CopyCronEntries(Cfg.Crons, FCrons);
+  FAutoMaintain := Cfg.Maintenance.Auto;
+  FMaintainAt   := Cfg.Maintenance.At;
+  FSkipLogged   := TStringList.Create;
   FCronsPath  := GetConfigPath;
   FCronsMtime := 0;
   FileAge(FCronsPath, FCronsMtime);
@@ -148,9 +184,11 @@ begin
   Mtime := 0;
   if not FileAge(FCronsPath, Mtime) then Exit;   { file gone -- keep current }
   if (FCronsMtime <> 0) and (Mtime <= FCronsMtime) then Exit;
-  Fresh := LoadConfig;
+  Fresh := LoadConfig(FProfile);
   try
     CopyCronEntries(Fresh.Crons, FCrons);
+    FAutoMaintain := Fresh.Maintenance.Auto;
+    FMaintainAt   := Fresh.Maintenance.At;
     FCronsMtime := Mtime;
     LogInfo('cron: reloaded %d entr(ies) after config change', [Length(FCrons)]);
   finally
@@ -164,6 +202,7 @@ begin
   WaitForStop;
   FStopEvt.Free;
   FState.Free;
+  FSkipLogged.Free;
   inherited Destroy;
 end;
 
@@ -201,7 +240,7 @@ var
   Entry: TCronEntry;
   State: TCronState;
 begin
-  Now_  := Now;
+  if Assigned(FClock) then Now_ := FClock() else Now_ := Now;
   State := TCronState(FState);
   Dirty := False;
 
@@ -252,6 +291,11 @@ begin
          the binary that is already running. *)
       if SameText(Entry.Skill, MaintenanceCronSkill) then
         Output := RunMaintenanceForCron(FCfg, Err)
+      else if FRegistry = nil then
+        { A gateway started with --no-tools has no skills to run; it still
+          runs a scheduler, for the maintenance pass. }
+        Err := 'not run: this process has no tools (--no-tools), so only ' +
+               MaintenanceCronSkill + ' runs from the schedule'
       else
         Output := RunSkill(FRegistry, Entry.Skill, Entry.Args, Err);
     finally
@@ -283,6 +327,106 @@ begin
   end;
 
   if Dirty then State.Save;
+
+  RunAutoMaintenance(Now_);
+end;
+
+{ True when an enabled cron entry runs "@maintain" in workspace Ws: one
+  tagged with it, or an untagged one while Ws is the active workspace
+  (an untagged entry fires in whatever workspace is active). }
+function CronRunsMaintenance(const Crons: TCronEntryArray; const Ws, Active: string): Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Crons) do
+    if Crons[i].Enabled and SameText(Crons[i].Skill, MaintenanceCronSkill) and
+       ((Crons[i].Workspace = Ws) or ((Crons[i].Workspace = '') and (Ws = Active))) then
+      Exit(True);
+  Result := False;
+end;
+
+{ Whether any saved session in WsRoot changed after Since. }
+function SessionsChangedSince(const WsRoot: string; Since: TDateTime): Boolean;
+var
+  Rec: TSearchRec;
+  Dir: string;
+begin
+  Result := False;
+  Dir := JoinPath(WsRoot, 'sessions');
+  if FindFirst(JoinPath(Dir, '*.json'), faAnyFile, Rec) <> 0 then Exit;
+  try
+    repeat
+      if ((Rec.Attr and faDirectory) = 0) and (FileDateToDateTime(Rec.Time) > Since) then
+        Exit(True);
+    until FindNext(Rec) <> 0;
+  finally
+    FindClose(Rec);
+  end;
+end;
+
+procedure TCronScheduler.RunAutoMaintenance(const Now_: TDateTime);
+var
+  AtMin, i: Integer;
+  Today, Active, Last, Output, Err, Key: string;
+  Ws: TWorkspaceInfoArray;
+  Cfg: TConfig;
+begin
+  if not (FNightly and FAutoMaintain) then Exit;
+  if not ParseMaintainAt(FMaintainAt, AtMin) then
+  begin
+    if FBadAtLogged <> FMaintainAt then
+    begin
+      LogWarn('maintain: maintenance.at "%s" is not HH:MM; using %s',
+              [FMaintainAt, DefaultMaintenanceAt]);
+      FBadAtLogged := FMaintainAt;
+    end;
+    ParseMaintainAt(DefaultMaintenanceAt, AtMin);
+  end;
+  { Before the hour nothing is due anywhere: skip the directory walk. }
+  if MinuteOfTheDay(Now_) < AtMin then Exit;
+
+  Today  := FormatDateTime('yyyy-mm-dd', Now_);
+  Active := ActiveWorkspaceName;
+  Ws := ListWorkspaces;
+  for i := 0 to High(Ws) do
+  begin
+    if not DirectoryExists(Ws[i].Path) then Continue;
+    { The active workspace every night; another only after a day with
+      sessions in it, so an idle desktop does not collect a report a day. }
+    if (Ws[i].Name <> Active) and not SessionsChangedSince(Ws[i].Path, IncDay(Now_, -1)) then
+      Continue;
+    Last := LastMaintenanceDate(Ws[i].Path, Today);
+    if not ShouldAutoMaintain(Now_, AtMin, Last, CronRunsMaintenance(FCrons, Ws[i].Name, Active), True) then
+    begin
+      Key := Today + '|' + Ws[i].Name;
+      if (Last >= Today) and (FSkipLogged.IndexOf(Key) < 0) then
+      begin
+        LogInfo('maintain: %s already had its pass today; next after %s tomorrow',
+                [Ws[i].Name, FMaintainAt]);
+        FSkipLogged.Add(Key);
+      end;
+      Continue;
+    end;
+
+    { Claim the day first: a pass that fails is not retried every tick. }
+    StampMaintenance(Ws[i].Path, Today);
+    LogInfo('maintain: nightly pass for %s (maintenance.at %s)', [Ws[i].Name, FMaintainAt]);
+    SetThreadWorkspace(Ws[i].Name);
+    try
+      Cfg := LoadConfig(FProfile);
+      try
+        Output := RunMaintenanceForCron(Cfg, Err, Now_);
+      finally
+        Cfg.Free;
+      end;
+    finally
+      SetThreadWorkspace('');
+    end;
+    if Err <> '' then
+      LogWarn('maintain: nightly pass for %s failed: %s', [Ws[i].Name, Err])
+    else
+      LogInfo('maintain: %s', [Output]);
+  end;
 end;
 
 end.

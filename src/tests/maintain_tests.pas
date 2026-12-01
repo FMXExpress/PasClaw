@@ -21,6 +21,14 @@ program maintain_tests;
     - DryRun: nothing deleted, no report file, counts still reported.
     - RenderMaintenanceReport mentions the six-months test only when a
       core file is over budget.
+    - The nightly rule: ParseMaintainAt, ShouldAutoMaintain (before the
+      hour, after it, already ran, catch-up after a missed night, a cron
+      entry owns the schedule, auto off).
+    - The scheduler, on a test clock: RunOnce runs the pass after
+      maintenance.at and not before, once a day even when its report is
+      gone, catches up after a night it missed, skips when auto is off or
+      an "@maintain" cron entry exists, and runs another workspace only
+      after a day with sessions in it.
 
   The Makefile points PASCLAW_HOME at a fresh temp dir for this binary.
 *)
@@ -40,12 +48,17 @@ uses
   PasClaw.Memory.Distill,
   PasClaw.Memory.Facts,
   PasClaw.Learn,
+  PasClaw.Workspaces,
+  PasClaw.Tools.Registry,
+  PasClaw.Cron.Scheduler,
   PasClaw.Maintain;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
 procedure AssertTrue(Cond: Boolean; const Msg: string); begin if not Cond then Fail_(Msg); end;
 procedure AssertEqInt(Got, Want: Integer; const Msg: string);
 begin if Got <> Want then Fail_(Format('%s (got %d, want %d)', [Msg, Got, Want])); end;
+procedure AssertEqStr(const Got, Want, Msg: string);
+begin if Got <> Want then Fail_(Format('%s (got "%s", want "%s")', [Msg, Got, Want])); end;
 procedure AssertContains(const Hay, Needle, Msg: string);
 begin if Pos(Needle, Hay) = 0 then Fail_(Msg + ' -- expected "' + Needle + '"'); end;
 procedure AssertNotContains(const Hay, Needle, Msg: string);
@@ -456,8 +469,254 @@ begin
   WriteLn('  ok: sweep / core sizes / sessions / skills / backup / report / dry run');
 end;
 
+procedure TestNightlyRule;
+var
+  M: Integer;
+  D: TDateTime;
+begin
+  AssertTrue(ParseMaintainAt('03:00', M) and (M = 180), '03:00 is minute 180');
+  AssertTrue(ParseMaintainAt('3:05', M) and (M = 185), 'one-digit hour');
+  AssertTrue(ParseMaintainAt('23:59', M) and (M = 1439), '23:59');
+  AssertTrue(not ParseMaintainAt('24:00', M), '24:00 refused');
+  AssertTrue(not ParseMaintainAt('3:5', M), 'one-digit minute refused');
+  AssertTrue(not ParseMaintainAt('nightly', M), 'words refused');
+  AssertTrue(not ParseMaintainAt('', M), 'empty refused');
+  AssertTrue(not ParseMaintainAt('-1:00', M), 'negative refused');
+
+  D := EncodeDateTime(2031, 5, 10, 2, 59, 0, 0);
+  AssertTrue(not ShouldAutoMaintain(D, 180, '', False, True), 'not before the hour');
+  D := EncodeDateTime(2031, 5, 10, 3, 0, 0, 0);
+  AssertTrue(ShouldAutoMaintain(D, 180, '', False, True), 'due at the hour, never run');
+  AssertTrue(ShouldAutoMaintain(D, 180, '2031-05-09', False, True), 'due: last ran yesterday');
+  AssertTrue(not ShouldAutoMaintain(D, 180, '2031-05-10', False, True), 'not twice in a day');
+  AssertTrue(not ShouldAutoMaintain(D, 180, '2031-05-11', False, True), 'not after a stamp from a clock that ran ahead');
+  D := EncodeDateTime(2031, 5, 12, 14, 0, 0, 0);
+  AssertTrue(ShouldAutoMaintain(D, 180, '2031-05-10', False, True), 'catch-up: asleep on the 11th, runs on the 12th');
+  AssertTrue(not ShouldAutoMaintain(D, 180, '', True, True), 'a cron entry owns the schedule');
+  AssertTrue(not ShouldAutoMaintain(D, 180, '', False, False), 'auto off');
+  WriteLn('  ok: the nightly rule');
+end;
+
+var
+  GClock: TDateTime;
+
+function TestClock: TDateTime;
+begin
+  Result := GClock;
+end;
+
+function ReportOf(const WsName: string; Y, Mo, D: Word): string;
+begin
+  Result := JoinPath(JoinPath(JoinPath(JoinPath(GetHome, WsName), 'memory'), 'maintenance'),
+                     FormatDateTime('yyyy-mm-dd', EncodeDate(Y, Mo, D)) + '.md');
+end;
+
+{ One tick of a fresh scheduler on Cfg at the given time. }
+procedure Tick(Cfg: TConfig; const At: TDateTime);
+var
+  Sch: TCronScheduler;
+  Reg: TToolRegistry;
+begin
+  GClock := At;
+  Reg := TToolRegistry.Create;
+  Sch := TCronScheduler.Create(Cfg, Reg);
+  try
+    Sch.Clock := TestClock;
+    Sch.NightlyMaintenance := True;
+    Sch.RunOnce;
+  finally
+    Sch.Free;
+    Reg.Free;
+  end;
+end;
+
+procedure TestScheduler;
+var
+  Cfg: TConfig;
+  Sch: TCronScheduler;
+  Reg: TToolRegistry;
+  Ws2, Sess: string;
+begin
+  AssertTrue(DirectoryExists(JoinPath(GetHome, 'workspace')), 'the pass test left a workspace');
+  Cfg := TConfig.Create;
+  try
+    AssertTrue(Cfg.Maintenance.Auto, 'auto by default');
+
+    { Before maintenance.at: nothing. }
+    Tick(Cfg, EncodeDateTime(2031, 5, 10, 2, 0, 0, 0));
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 10)), 'no pass before 03:00');
+
+    { After it, in one scheduler over two ticks: one pass. }
+    Reg := TToolRegistry.Create;
+    Sch := TCronScheduler.Create(Cfg, Reg);
+    try
+      Sch.Clock := TestClock;
+      { A scheduler that is not the gateway's (serve's) leaves it alone. }
+      GClock := EncodeDateTime(2031, 5, 10, 4, 0, 0, 0);
+      Sch.RunOnce;
+      AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 10)), 'not from a scheduler without NightlyMaintenance');
+      Sch.NightlyMaintenance := True;
+      Sch.RunOnce;
+      AssertTrue(FileExists(ReportOf('workspace', 2031, 5, 10)), 'the pass ran after 03:00 with no cron entry');
+      AssertEqStr(LastMaintenanceDate(JoinPath(GetHome, 'workspace'), '2031-05-10'), '2031-05-10',
+                  'the day is stamped');
+      { The report gone, the stamp still says today: a second tick, or a
+        restarted gateway, does not run it again. }
+      DeleteFile(ReportOf('workspace', 2031, 5, 10));
+      GClock := EncodeDateTime(2031, 5, 10, 4, 1, 0, 0);
+      Sch.RunOnce;
+      AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 10)), 'not twice in one scheduler');
+    finally
+      Sch.Free;
+      Reg.Free;
+    end;
+    Tick(Cfg, EncodeDateTime(2031, 5, 10, 23, 0, 0, 0));
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 10)), 'not twice after a restart');
+
+    { Asleep through the 11th: the first tick on the 12th runs it. }
+    Tick(Cfg, EncodeDateTime(2031, 5, 12, 9, 30, 0, 0));
+    AssertTrue(FileExists(ReportOf('workspace', 2031, 5, 12)), 'catch-up the morning after');
+
+    { maintenance.auto off. }
+    Cfg.Maintenance.Auto := False;
+    Tick(Cfg, EncodeDateTime(2031, 5, 13, 4, 0, 0, 0));
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 13)), 'auto off: no pass');
+    Cfg.Maintenance.Auto := True;
+
+    { An "@maintain" cron entry owns the schedule: no automatic pass (and
+      the entry itself is not due at 04:00 for a 03:00 spec it never saw). }
+    SetLength(Cfg.Crons, 1);
+    Cfg.Crons[0].Id := 'nightly';
+    Cfg.Crons[0].Spec := '0 3 * * *';
+    Cfg.Crons[0].Skill := MaintenanceCronSkill;
+    Cfg.Crons[0].Enabled := True;
+    Tick(Cfg, EncodeDateTime(2031, 5, 14, 4, 0, 0, 0));
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 14)), 'a cron entry owns the schedule');
+    SetLength(Cfg.Crons, 0);
+
+    { maintenance.at moves it. }
+    Cfg.Maintenance.At := '22:30';
+    Tick(Cfg, EncodeDateTime(2031, 5, 15, 22, 0, 0, 0));
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 15)), 'not before 22:30');
+    Tick(Cfg, EncodeDateTime(2031, 5, 15, 22, 31, 0, 0));
+    AssertTrue(FileExists(ReportOf('workspace', 2031, 5, 15)), 'after 22:30');
+    Cfg.Maintenance.At := '03:00';
+
+    { Another workspace: only after a day with sessions in it. }
+    Ws2 := JoinPath(GetHome, 'workspace2');
+    EnsureDir(JoinPath(Ws2, 'sessions'));
+    EnsureDir(JoinPath(Ws2, 'memory'));
+    Tick(Cfg, EncodeDateTime(2031, 5, 16, 4, 0, 0, 0));
+    AssertTrue(FileExists(ReportOf('workspace', 2031, 5, 16)), 'the active workspace runs');
+    AssertTrue(not FileExists(ReportOf('workspace2', 2031, 5, 16)), 'an idle workspace does not');
+    Sess := JoinPath(JoinPath(Ws2, 'sessions'), '20310516T030000-aaaaaaaa.json');
+    WriteF(Sess, '{"id":"20310516T030000-aaaaaaaa","messages":[]}');
+    AssertTrue(FileSetDate(Sess, DateTimeToFileDate(EncodeDateTime(2031, 5, 17, 1, 0, 0, 0))) = 0,
+               'date the session');
+    Tick(Cfg, EncodeDateTime(2031, 5, 17, 4, 0, 0, 0));
+    AssertTrue(FileExists(ReportOf('workspace2', 2031, 5, 17)), 'a workspace used in the last day runs');
+    AssertTrue(FileExists(ReportOf('workspace', 2031, 5, 17)), 'and the active one too');
+  finally
+    Cfg.Free;
+  end;
+  WriteLn('  ok: the scheduler runs the nightly pass on its own');
+end;
+
+{ The scheduler re-reads config.json under the profile its process booted
+  with (`gateway --profile`): the pass's own settings, and the auto/at it
+  reloads after a change. And a scheduler with no tool registry (a
+  `--no-tools` gateway) still runs the pass. }
+procedure TestSchedulerProfileAndNoTools;
+var
+  Cfg: TConfig;
+  Sch: TCronScheduler;
+  CfgPath, Rep: string;
+begin
+  CfgPath := JoinPath(GetHome, 'config.json');
+  EnsureDir(JoinPath(GetHome, 'profiles'));
+  WriteF(JoinPath(JoinPath(GetHome, 'profiles'), 'keep7.json'),
+         '{"maintenance":{"keep_superseded_days":7}}');
+  WriteF(JoinPath(JoinPath(GetHome, 'profiles'), 'off.json'),
+         '{"maintenance":{"auto":false}}');
+  WriteF(CfgPath, '{"maintenance":{"at":"03:00"}}');
+  try
+    { The pass's settings are the profile's: config.json leaves
+      keep_superseded_days alone, so the profile's 7 holds. }
+    Cfg := LoadConfig('keep7');
+    try
+      AssertEqInt(Cfg.Maintenance.KeepSupersededDays, 7, 'the profile sets 7 days');
+      GClock := EncodeDateTime(2031, 5, 18, 4, 0, 0, 0);
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        Sch.NightlyMaintenance := True;
+        Sch.Profile := 'keep7';
+        Sch.RunOnce;
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+    Rep := ReportOf('workspace', 2031, 5, 18);
+    AssertTrue(FileExists(Rep), 'a scheduler with no tool registry (--no-tools) runs the pass');
+    AssertContains(ReadFileText(Rep), 'superseded for more than 7 days',
+                   'and the pass runs under the gateway''s profile');
+
+    { A config change is re-read under the profile too: "off" turns auto
+      off, and the bare config.json would have turned it back on. }
+    Cfg := LoadConfig('off');
+    try
+      AssertTrue(not Cfg.Maintenance.Auto, 'the off profile turns auto off');
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        Sch.NightlyMaintenance := True;
+        Sch.Profile := 'off';
+        WriteF(CfgPath, '{"maintenance":{"at":"03:30"}}');
+        AssertTrue(FileSetDate(CfgPath, DateTimeToFileDate(IncMinute(Now, 5))) = 0, 'touch config.json');
+        GClock := EncodeDateTime(2031, 5, 19, 4, 0, 0, 0);
+        Sch.RunOnce;
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+    AssertTrue(not FileExists(ReportOf('workspace', 2031, 5, 19)),
+               'a config change re-read under the profile keeps auto off');
+
+    { A skill job with no registry is reported, not run. }
+    Cfg := LoadConfig('');
+    try
+      SetLength(Cfg.Crons, 1);
+      Cfg.Crons[0].Id := 'every-minute';
+      Cfg.Crons[0].Spec := '* * * * *';
+      Cfg.Crons[0].Skill := 'hello';
+      Cfg.Crons[0].Enabled := True;
+      Cfg.Maintenance.Auto := False;
+      Sch := TCronScheduler.Create(Cfg, nil);
+      try
+        Sch.Clock := TestClock;
+        GClock := EncodeDateTime(2031, 5, 20, 4, 0, 0, 0);
+        Sch.RunOnce;   { must not crash; logs "not run: ... --no-tools" }
+      finally
+        Sch.Free;
+      end;
+    finally
+      Cfg.Free;
+    end;
+  finally
+    DeleteFile(CfgPath);
+  end;
+  WriteLn('  ok: the scheduler keeps the gateway''s profile, and runs with no tools');
+end;
+
 begin
   TestHeuristics;
   TestPass;
+  TestNightlyRule;
+  TestScheduler;
+  TestSchedulerProfileAndNoTools;
   WriteLn('PASS');
 end.

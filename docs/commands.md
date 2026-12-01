@@ -492,10 +492,10 @@ Polls `workspace/heartbeat.md` every `heartbeat.interval_mins` minutes, runs the
 pasclaw maintain                          # today's pass, settings from config.json
 pasclaw maintain --since 7 --review       # a week's sessions, plus the model's critique
 pasclaw maintain --dry-run                # report only: delete nothing, call nothing
-pasclaw cron add nightly "0 3 * * *" @maintain   # schedule it (runs inside `pasclaw gateway`)
+pasclaw cron add nightly "0 3 * * *" @maintain   # your own schedule, instead of the automatic one
 ```
 
-One pass: sweep expired facts and superseded facts older than `maintenance.keep_superseded_days`; size `SOUL.md` / `USER.md` / `MEMORY.md` / the two daily notes against `memory_core_budget_bytes`; walk the last N days of sessions (turns, tool calls, failures with samples, tokens); list what went wrong the same way in two or more sessions of the last 30 days and add the new patterns to `SCARS.md`; list callable skills nothing invoked in `maintenance.unused_skill_days` and pairs that look like the same skill twice; optionally ask `background_model` for a short critique; optionally back up. The report lands in `workspace/memory/maintenance/<date>.md`, in the searchable tier, never the always-loaded one. Exit code 2 when the report carries warnings. See [Maintenance](./maintenance.md).
+`pasclaw gateway` runs the pass on its own every night at `maintenance.at` (default `03:00`, or at its first chance after that if it was off then); `maintenance.auto: false` turns that off. One pass: sweep expired facts and superseded facts older than `maintenance.keep_superseded_days`; size `SOUL.md` / `USER.md` / `MEMORY.md` / the two daily notes against `memory_core_budget_bytes`; walk the last N days of sessions (turns, tool calls, failures with samples, tokens); list what went wrong the same way in two or more sessions of the last 30 days and add the new patterns to `SCARS.md`; list callable skills nothing invoked in `maintenance.unused_skill_days` and pairs that look like the same skill twice; optionally ask `background_model` for a short critique; optionally back up. The report lands in `workspace/memory/maintenance/<date>.md`, in the searchable tier, never the always-loaded one. Exit code 2 when the report carries warnings. See [Maintenance](./maintenance.md).
 
 ## backup
 
