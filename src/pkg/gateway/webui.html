@@ -7605,7 +7605,7 @@ const SET_SECTIONS = [
       ] },
       { title: "Context", fields: [
         SET_F("compaction.enabled", "bool", "Compaction", "Summarise older history when the conversation grows past the threshold.", { def: true }),
-        SET_F("compaction.threshold_tokens", "num", "Compact above", "History plus system prompt, estimated. 0 follows the model's window (the window less a fifth), 80K when it is not known.", { def: 0, min: 0, unit: "tokens" }),
+        SET_F("compaction.threshold_tokens", "num", "Compact above", "What a call sends (system prompt, tools and history), estimated. 0 follows the model's window (the window less a fifth), 80K when it is not known.", { def: 0, min: 0, unit: "tokens" }),
         SET_F("compaction.retain_budget_tokens", "num", "Keep verbatim", "Recent history kept word for word.", { def: 20000, min: 0, unit: "tokens" }),
         SET_F("compaction.recent_turns", "num", "Keep at least", "Never keep fewer recent messages than this.", { def: 8, min: 0, unit: "messages" }),
         SET_F("compaction.summary_budget", "num", "Summary budget", "What the summariser is asked to stay under.", { def: 800, min: 0, unit: "tokens" }),
@@ -13729,12 +13729,11 @@ function renderContext(rep) {
     else if (src === "unknown")
       t = "No context window is set for this model and compaction is off. ";
     if (cmp.enabled)
-      t += "PasClaw summarises older messages once the system prompt and messages pass <b>" +
+      t += "PasClaw summarises older messages once what a call sends (system prompt, tools and messages) passes <b>" +
            fmtTok(cmp.threshold_tokens) + "</b>" + (ticked ? " (the tick on the bar)" : "") +
            ": <b>" + fmtTok(cmp.counted_tokens) + "</b> counted now, " +
            (cmp.remaining_tokens > 0 ? "<b>" + fmtTok(cmp.remaining_tokens) + "</b> to go."
-                                     : "<b>the next turn compacts</b>.") +
-           " Tool schemas do not count toward it.";
+                                     : "<b>the next turn compacts</b>.");
     note.innerHTML = t;
   }
 

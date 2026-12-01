@@ -2582,15 +2582,16 @@ begin
       session can hold one. }
     if FCfg.StreamReliability.ToolCallRepairEnabled then
       RepairOrphanedToolCalls(Msgs);
-    { The trigger's own measure, on the history the loop holds; the model
-      gets that history with the turn clock on the last user message. }
-    Input.CompactCounted := CompactMeasure(Msgs, SysPrompt);
-    Input.Messages := HistWithTurnClock(Msgs, NowStampWithZone);
     if Input.ToolsEnabled then
     begin
       Input.Tools := FRegistry.ToProviderDefs;
       Input.Deferred := FRegistry.DeferredNames;
     end;
+    { The trigger's own measure, on the history the loop holds and the
+      tools the call sends; the model gets that history with the turn
+      clock on the last user message. }
+    Input.CompactCounted := CompactMeasure(Msgs, SysPrompt, Input.Tools);
+    Input.Messages := HistWithTurnClock(Msgs, NowStampWithZone);
     SetLength(Input.MCPServers, Length(FCfg.MCPServers));
     for i := 0 to High(FCfg.MCPServers) do
       Input.MCPServers[i] := FCfg.MCPServers[i].Name;

@@ -11,7 +11,10 @@ the model received:
   - the tools it lists are exactly the tools the model was offered, with
     the MCP one under its server and counted as MCP;
   - compaction.counted_tokens is exactly what compaction measures for that
-    request (chars/4 of the system prompt, plus each message body + 4);
+    request (chars/4 of the system prompt, each message body + 4 with its
+    tool calls, and each tool definition sent), and it is the report's
+    total less the turn clock: the panel and the trigger measure the same
+    thing;
   - the system prompt sections add up to the system prompt the model got,
     and memory / project rules / skills are where they should be;
   - a caller's own system message replaces PasClaw's prompt and is counted
@@ -220,13 +223,44 @@ def sent_system(env):
 CLOCK = re.compile(r"\n\n\[current date/time: [^\]]*\]")
 
 
+def json_escape(text):
+    """PasClaw.JSON.JsonEscape: quotes, backslashes and control characters."""
+    out = []
+    for ch in text:
+        if ch == '"': out.append('\\"')
+        elif ch == "\\": out.append("\\\\")
+        elif ch == "\b": out.append("\\b")
+        elif ch == "\t": out.append("\\t")
+        elif ch == "\n": out.append("\\n")
+        elif ch == "\f": out.append("\\f")
+        elif ch == "\r": out.append("\\r")
+        elif ord(ch) < 32: out.append("\\u%04X" % ord(ch))
+        else: out.append(ch)
+    return "".join(out)
+
+
+def tool_def_tokens(t):
+    """PasClaw.Agent.Compact.ToolDefTokens: the OpenAI function-tool object."""
+    schema = (t.get("parameters") or "").strip() or "{}"
+    return est('{"type":"function","function":{"name":"' + json_escape(t.get("name") or "") +
+               '","description":"' + json_escape(t.get("description") or "") +
+               '","parameters":' + schema + "}}")
+
+
 def compaction_measure(env):
-    """NeedsCompact's sum for the request the model got. The loop measures
-    its history before it stamps the turn clock on the last user message
-    (the stamp is never stored), so the stamp comes off first."""
+    """NeedsCompact's sum for the request the model got: the system prompt,
+    each message (its text + 4, and each tool call's name and arguments
+    + 4), and each tool definition sent. The loop measures its history
+    before it stamps the turn clock on the last user message (the stamp is
+    never stored), so the stamp comes off first."""
     total = est(sent_system(env))
     for m in env["messages"]:
         total += est(CLOCK.sub("", m.get("content") or "")) + 4
+        for tc in m.get("tool_calls") or []:
+            f = tc.get("function") or {}
+            total += est(f.get("name") or "") + est(f.get("arguments") or "") + 4
+    for t in env.get("tools") or []:
+        total += tool_def_tokens(t)
     return total
 
 
@@ -245,6 +279,13 @@ def check_common(name, rep, env):
     if rep["compaction"]["counted_tokens"] != want:
         fail("%s: compaction counted %d, the request the model got measures %d"
              % (name, rep["compaction"]["counted_tokens"], want))
+    # The panel's total is what the trigger counts, but for the turn clock
+    # on the last user message (sent, never stored) and the rounding of
+    # each prompt section: the two cannot drift apart again.
+    gap = rep["total_tokens"] - rep["compaction"]["counted_tokens"]
+    if not 0 <= gap <= 40:
+        fail("%s: the total (%d) and what compaction counts (%d) differ by %d"
+             % (name, rep["total_tokens"], rep["compaction"]["counted_tokens"], gap))
     got_tools = sorted(t["name"] for t in env.get("tools") or [])
     rep_tools = sorted(t["name"] for t in rep["tools"]["items"])
     if got_tools != rep_tools:

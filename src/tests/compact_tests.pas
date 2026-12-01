@@ -165,14 +165,14 @@ var
 begin
   { -------------------------------------------------- the trigger -- }
   Msgs := MakeBody(4, 40);
-  ExpectTrue(not NeedsCompact(Msgs, '', 1000),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], 1000),
              'a small history does not trip the threshold');
-  ExpectTrue(NeedsCompact(Msgs, '', 20),
+  ExpectTrue(NeedsCompact(Msgs, '', [], 20),
              'a large one does');
-  ExpectTrue(NeedsCompact(Msgs, StringOfChar('s', 4000), 1000),
+  ExpectTrue(NeedsCompact(Msgs, StringOfChar('s', 4000), [], 1000),
              'the system prompt counts toward the trigger -- the summary ' +
              'lives there and must not be invisible to it');
-  ExpectTrue(not NeedsCompact(Msgs, StringOfChar('s', 4000), 0),
+  ExpectTrue(not NeedsCompact(Msgs, StringOfChar('s', 4000), [], 0),
              'threshold 0 disables the feature entirely');
 
   { -------------------------------------- the overflow classifier -- }
@@ -373,17 +373,17 @@ begin
   R := ResolveCompactOptions(DefaultCompactOptions, 200000, 200000);
   SetLength(Msgs, 0);
   Msgs := MakeBody(11, 36400);                 { ~100K by the estimate }
-  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'a 200K model does not compact at ~100K');
-  ExpectTrue(NeedsCompact(Msgs, '', UnknownWindowCompactThreshold),
+  ExpectTrue(NeedsCompact(Msgs, '', [], UnknownWindowCompactThreshold),
              '(the old fixed 80K would have)');
   SetLength(Msgs, 0);
   Msgs := MakeBody(31, 20000);                 { ~155K }
-  ExpectTrue(not NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(not NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'nor at ~155K');
   SetLength(Msgs, 0);
   Msgs := MakeBody(37, 20000);                 { ~185K }
-  ExpectTrue(NeedsCompact(Msgs, '', R.ThresholdTokens),
+  ExpectTrue(NeedsCompact(Msgs, '', [], R.ThresholdTokens),
              'and does at ~185K');
 
   { ------------------------ the window an overflow refusal states -- }

@@ -31,9 +31,10 @@
     compaction             {enabled, threshold_tokens, counted_tokens,
                            remaining_tokens}. counted_tokens is what
                            NeedsCompact measures (CompactMeasure: system
-                           prompt and message bodies, not tool schemas,
-                           not the turn clock), so it is the number that
-                           triggers compaction.
+                           prompt, messages with their tool calls, and
+                           the tool definitions -- the total above, from
+                           the same estimators), so it is the number
+                           that triggers compaction.
     categories[]           {id, label, tokens} in drawing order:
                            system, memory, project, skills, tools, mcp,
                            messages. Ids are stable.
@@ -128,6 +129,7 @@ implementation
 
 uses
   PasClaw.Tokenizer,
+  PasClaw.Agent.Compact,   { ToolDefTokens / MessageTokens -- the trigger's estimators }
   PasClaw.Tools.ToolLoop;  { StripTurnClock -- previews show what was said }
 
 const
@@ -176,26 +178,16 @@ begin
   if P > 1 then Result := Copy(ToolName, 1, P - 1);
 end;
 
+{ The compaction trigger's own estimators (PasClaw.Agent.Compact), so the
+  breakdown's total and the trigger's measure are one sum. }
 function ToolDefTokens(const T: TToolDefinition): Integer;
-var
-  Schema: string;
 begin
-  Schema := Trim(T.Schema);
-  if Schema = '' then Schema := '{}';
-  Result := EstimateTokens(
-    '{"type":"function","function":{"name":"' + JsonEscape(T.Name) +
-    '","description":"' + JsonEscape(T.Description) +
-    '","parameters":' + Schema + '}}');
+  Result := PasClaw.Agent.Compact.ToolDefTokens(T);
 end;
 
 function MessageTokens(const M: TMessage): Integer;
-var
-  i: Integer;
 begin
-  Result := EstimateTokens(M.Content) + 4;
-  for i := 0 to High(M.ToolCalls) do
-    Result := Result + EstimateTokens(M.ToolCalls[i].Func.Name) +
-              EstimateTokens(M.ToolCalls[i].Func.Arguments) + 4;
+  Result := PasClaw.Agent.Compact.MessageTokens(M);
 end;
 
 function OneLine(const S: string): string;

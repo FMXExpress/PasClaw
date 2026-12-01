@@ -2515,7 +2515,7 @@ begin
     if Cfg.CompactEnabled then
     begin
       LoopCompactOpts := CompactOptsOf(Cfg);
-      if NeedsCompact(Hist, LiveOptions.SystemPrompt,
+      if NeedsCompact(Hist, LiveOptions.SystemPrompt, Tools,
                       LoopCompactOpts.ThresholdTokens) then
       begin
         Hist := CompactMessages(Cfg.Provider, CompactModelOf(Cfg), Hist,

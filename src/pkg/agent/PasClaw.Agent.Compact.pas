@@ -199,14 +199,31 @@ function ParseContextLimit(const ErrText: string): Integer;
    call. *)
 function NeedsCompact(const Messages: array of TMessage;
                       const SystemPrompt: string;
+                      const Tools: array of TToolDefinition;
                       Threshold: Integer): Boolean;
 
-{ The number NeedsCompact compares with the threshold: chars/4 of the
-  system prompt, plus each message body and its 4-token envelope. Public
-  so the context breakdown (/v1/context) reports the trigger's own
-  measure instead of a second estimate that could drift from it. }
+(* The number NeedsCompact compares with the threshold: what the call
+   sends, estimated chars/4 -- the system prompt, each message (its text,
+   its 4-token envelope, and the name and arguments of each tool call it
+   makes), and the definition of each tool sent with it. Tools is the
+   list the next call will send ([] when none). Public so the context
+   breakdown (/v1/context) reports the trigger's own measure; it draws
+   its total from the same two estimators, so the two agree. Before, the
+   trigger left out the tool definitions and tool-call arguments -- a
+   few thousand tokens of schemas on every call, and a written file's
+   whole text -- and the panel showed a conversation past "the
+   compaction point" that had not compacted. *)
 function CompactMeasure(const Messages: array of TMessage;
-                        const SystemPrompt: string): Integer;
+                        const SystemPrompt: string;
+                        const Tools: array of TToolDefinition): Integer;
+
+{ The tokens one tool's definition costs: its wire form, the OpenAI
+  function-tool object every provider adapter starts from. }
+function ToolDefTokens(const T: TToolDefinition): Integer;
+
+{ The tokens one message costs: its text, the 4-token envelope the
+  tokenizer charges every message, and any tool calls it carries. }
+function MessageTokens(const M: TMessage): Integer;
 
 (* True when a provider response says the CONTEXT WINDOW overflowed --
    the request was too big, as opposed to failed. Matched on the error
@@ -282,6 +299,7 @@ implementation
 
 uses
   PasClaw.Tokenizer,
+  PasClaw.JSON,      { JsonEscape -- a tool definition's wire form }
   PasClaw.Logger;
 
 const
@@ -430,23 +448,50 @@ begin
   if (N >= 1024) and (N <= 100000000) then Result := Integer(N);
 end;
 
+function ToolDefTokens(const T: TToolDefinition): Integer;
+var
+  Schema: string;
+begin
+  Schema := Trim(T.Schema);
+  if Schema = '' then Schema := '{}';
+  Result := EstimateTokens(
+    '{"type":"function","function":{"name":"' + JsonEscape(T.Name) +
+    '","description":"' + JsonEscape(T.Description) +
+    '","parameters":' + Schema + '}}');
+end;
+
+function MessageTokens(const M: TMessage): Integer;
+var
+  i: Integer;
+begin
+  Result := EstimateTokens(M.Content) + 4;   { envelope }
+  for i := 0 to High(M.ToolCalls) do
+    Result := Result + EstimateTokens(M.ToolCalls[i].Func.Name) +
+              EstimateTokens(M.ToolCalls[i].Func.Arguments) + 4;
+end;
+
 function CompactMeasure(const Messages: array of TMessage;
-                        const SystemPrompt: string): Integer;
+                        const SystemPrompt: string;
+                        const Tools: array of TToolDefinition): Integer;
 var
   i: Integer;
 begin
   Result := EstimateTokens(SystemPrompt);
   for i := 0 to High(Messages) do
-    Result := Result + EstimateTokens(Messages[i].Content) + 4;   { envelope }
+    Result := Result + MessageTokens(Messages[i]);
+  for i := 0 to High(Tools) do
+    Result := Result + ToolDefTokens(Tools[i]);
 end;
 
 function NeedsCompact(const Messages: array of TMessage;
                       const SystemPrompt: string;
+                      const Tools: array of TToolDefinition;
                       Threshold: Integer): Boolean;
 begin
   { Every term is >= 0, so the running total crosses the threshold
     exactly when the whole sum does. }
-  Result := (Threshold > 0) and (CompactMeasure(Messages, SystemPrompt) >= Threshold);
+  Result := (Threshold > 0) and
+            (CompactMeasure(Messages, SystemPrompt, Tools) >= Threshold);
 end;
 
 function IsContextOverflowError(StatusCode: Integer;
