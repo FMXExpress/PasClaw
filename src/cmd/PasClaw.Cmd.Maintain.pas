@@ -11,11 +11,13 @@
   report to <workspace>/memory/maintenance/<date>.md.
 
   Defaults come from config.json's "maintenance" block; the flags override
-  for one run. Schedule it nightly with the reserved cron skill:
+  for one run. `pasclaw gateway` already runs the pass every night on its
+  own (maintenance.auto, at maintenance.at; PasClaw.Cron.Scheduler), so
+  this command is for a pass now. A cron entry with the reserved skill
 
     pasclaw cron add nightly "0 3 * * *" @maintain
 
-  which the gateway's scheduler runs in-process (PasClaw.Maintain).
+  takes the nightly schedule over, in-process in the gateway.
 *)
 unit PasClaw.Cmd.Maintain;
 
@@ -58,7 +60,11 @@ begin
   PrintLn('                leave SCARS.md alone');
   PrintLn('  --quiet       print only the report path');
   PrintLn;
-  PrintLn('Schedule it: pasclaw cron add nightly "0 3 * * *" ' + MaintenanceCronSkill);
+  PrintLn('`pasclaw gateway` runs this pass every night on its own: at');
+  PrintLn('maintenance.at (default 03:00), or at its first chance after that if it was');
+  PrintLn('off then. "maintenance": {"auto": false} turns that off; a cron entry such as');
+  PrintLn('  pasclaw cron add nightly "0 3 * * *" ' + MaintenanceCronSkill);
+  PrintLn('takes the schedule over.');
 end;
 
 function Cmd_Maintain_Run(const Argv: array of string): Integer;

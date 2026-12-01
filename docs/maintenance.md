@@ -1,16 +1,26 @@
 # Maintenance
 
-The difference between an agent that gets worse with use and one that gets better is whether anything looks at the day's work after the fact. Facts outlive their expiry, skills accumulate that nothing calls, `MEMORY.md` swells past the always-loaded budget, and the operator notices when the prompt is mostly noise. `pasclaw maintain` is the pass that looks.
+The difference between an agent that gets worse with use and one that gets better is whether anything looks at the day's work after the fact. Facts outlive their expiry, skills accumulate that nothing calls, `MEMORY.md` swells past the always-loaded budget, and the operator notices when the prompt is mostly noise. The maintenance pass is what looks, and `pasclaw gateway` runs it on its own every night.
+
+## When it runs
+
+**Nightly, on its own.** While `pasclaw gateway` runs, its scheduler runs the pass once a day at `maintenance.at` (local time, default `03:00`). The scheduler checks every 30 seconds, so a gateway that was off or asleep at that time (a laptop overnight) runs the pass within 30 seconds of the first check after it, and never twice in one day. The pass runs in the scheduler's thread, off the request path. The log says when it runs (`maintain: nightly pass for workspace`), what it found, and when the day's pass had already happened. `pasclaw serve` does not run it, so a home with both running gets one pass.
+
+- **Which workspaces:** the active workspace every night, and any other [workspace](./desktop.md#workspaces) that had a session saved in the last day. A workspace nobody used gets no report.
+- **Once a day:** the day is recorded in `<workspace>/cron/maintain.last` before the pass starts, so a pass that fails is not retried every tick. A report for today from a `pasclaw maintain` run by hand also counts.
+- **Turn it off:** `"maintenance": { "auto": false }`, or **Settings → Maintenance pass → Run nightly** in the web UI.
+- **Move it:** `"maintenance": { "at": "22:30" }`. Both settings apply without a restart.
+- **Your own schedule:** a cron entry whose skill is `@maintain` takes the schedule over for the workspace it runs in, and the automatic pass stands aside. Its one-line summary goes to the daily note and to the entry's channel like any cron output; the full report is on disk.
+
+**By hand,** any time:
 
 ```sh
 pasclaw maintain                          # today's pass, settings from config.json
 pasclaw maintain --since 7 --review       # a week's sessions, plus the model's critique
 pasclaw maintain --backup                 # and a backup at the end
 pasclaw maintain --dry-run                # report only: delete nothing, call nothing
-pasclaw cron add nightly "0 3 * * *" @maintain   # schedule it
+pasclaw cron add nightly "0 3 * * *" @maintain   # your own schedule (and channel)
 ```
-
-The cron form runs inside `pasclaw gateway`, in-process, from one reserved skill name. Its one-line summary goes to the daily note and to the entry's channel like any cron output; the full report is on disk.
 
 ## What one pass does
 
@@ -29,6 +39,8 @@ The cron form runs inside `pasclaw gateway`, in-process, from one reserved skill
 
 ```json
 "maintenance": {
+  "auto": true,
+  "at": "03:00",
   "keep_superseded_days": 30,
   "unused_skill_days": 30,
   "review": false,
@@ -37,7 +49,7 @@ The cron form runs inside `pasclaw gateway`, in-process, from one reserved skill
 "background_model": "claude-haiku-4-5-20251001"
 ```
 
-The flags override the block for one run. `background_model` is what the review runs on; empty falls back to `fast_model`, then the main model (see [Configuration](./configuration.md)).
+`auto` and `at` are when the gateway runs the pass on its own (see [When it runs](#when-it-runs)). The flags override the other keys for one run. `background_model` is what the review runs on; empty falls back to `fast_model`, then the main model (see [Configuration](./configuration.md)).
 
 ## What it will not do
 
@@ -45,4 +57,4 @@ The flags override the block for one run. `background_model` is what the review 
 - Remove a skill. Same reason.
 - Change an entry in `SCARS.md`. It adds anchors for patterns the file lacks; Root cause, Do and Do NOT are the operator's to fill in.
 - Delete active facts, however old. Only expiry and supersession retire a fact.
-- Run on its own. Nothing in PasClaw schedules work the operator did not ask for; the cron line above is the opt-in.
+- Spend money on its own. The nightly pass makes no model call and takes no backup unless `review` or `backup` is on.

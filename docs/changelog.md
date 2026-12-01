@@ -4,6 +4,10 @@ Notable feature additions, newest first. Bug fixes and review follow-ups are in 
 
 This file mirrors the changelog section at the top of the root `README.md`. When a PR ships a feature worth surfacing here, append a one-line entry with the date and a PR link.
 
+## 2026-12
+
+- **2026-12-01** — The nightly maintenance pass runs on its own. It used to run only from `pasclaw maintain` or an `@maintain` cron entry, so in practice it did not run. Now `pasclaw gateway` runs it once a day at `maintenance.at` (local `HH:MM`, default `03:00`): in the active workspace, and in any other workspace that had a session in the last day. A gateway that was off at that time runs it at its first check after, and never twice in a day (the day is recorded in `<workspace>/cron/maintain.last` before the pass starts). `maintenance.auto: false` turns it off, an `@maintain` cron entry takes the schedule over for its workspace, and both settings are in the web UI's Settings → Maintenance pass and apply without a restart. Review and backup stay off unless configured. See [Maintenance → When it runs](./maintenance.md#when-it-runs). Covered by `make test-maintain` and `make test-memory-tiers`.
+
 ## 2026-11
 
 - **2026-11-30** — The web UI's App pane starts an app only when it is safe to. A heavy app -- a WebGPU game -- can take the tab down, and a pane that frames the app on every load kept it down across reloads. **Start automatically**, a switch under the app remembered per project in the browser, is on by default; off, the pane shows the app's name and **Start** instead of the frame, and the agent's live changes reload only an app that was started. And a crash guard: just before the pane frames an app it records it as starting, and clears that once the page has stayed up and drawing for 8 s after the frame loaded; a page that loads to find the record for the app it is about to show -- the last one died or was reloaded while that app was starting -- shows **Start** and says so instead of starting it again. Process apps keep their explicit **Run**. See [Gateway → Embedded web UI](gateway.md#embedded-web-ui). Covered by `make test-webui-app-builder-e2e`.
