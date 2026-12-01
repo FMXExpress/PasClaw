@@ -7,8 +7,11 @@ answers "BUILD <project>" by calling the `project` tool with action="app"
 projects/<project>/app/. A passive reader is subscribed to
 /v1/desktop/events?passive=1 the whole time. Checked:
 
-  - every chat's tool list carries `project`, and its description carries
-    the app rules (pasclaw.js, the one-origin rule);
+  - every chat's tool list carries `project`, short, and nothing in an
+    ordinary chat's request carries the app rules (pasclaw.js, the
+    one-origin rule); a chat whose model asks the tool for them ("ASK
+    <project>": an app call with only a name) gets them in the tool
+    result, then writes an app by them that is served;
   - a turn in session S whose model calls `project app` writes the app
     (GET /v1/apps/<p> servable and ready, with the keyed url the UI frames
     it from, /apps/<p>/~<key>/, which serves the page as /apps/<p>/ does;
@@ -41,6 +44,9 @@ import urllib.request
 
 LOG = None
 APP_HTML = "<!doctype html><title>Link demo</title><p id=v>linked app v1</p>"
+RULES_APP_HTML = ('<!doctype html><title>Rules demo</title><p id=n>rules app</p>'
+                  '<script src="pasclaw.js"></script>'
+                  '<script>pasclaw.getJSON("n", 0).then(n => pasclaw.setJSON("n", n + 1))</script>')
 REQUESTS = []
 
 
@@ -77,7 +83,18 @@ class Provider(http.server.BaseHTTPRequestHandler):
         REQUESTS.append(body)
         msgs = body.get("messages") or [{}]
         last = msgs[-1]
-        if last.get("role") == "tool":
+        asked = [text(m) for m in msgs if m.get("role") == "user"][-1:] or [""]
+        verb0, _, proj0 = asked[0].partition(" ")
+        if last.get("role") == "tool" and verb0 == "ASK" and "App rules:" in text(last):
+            # The model asked for the rules, has them, and writes the app
+            # they describe: data kept through pasclaw.js.
+            args = {"action": "app", "name": proj0, "kind": "html", "title": "Rules Demo",
+                    "files": {"index.html": RULES_APP_HTML}}
+            msg = {"role": "assistant", "content": None,
+                   "tool_calls": [{"id": "c%d" % len(REQUESTS), "type": "function",
+                                   "function": {"name": "project", "arguments": json.dumps(args)}}]}
+            fin = "tool_calls"
+        elif last.get("role") == "tool":
             msg, fin = {"role": "assistant", "content": "done: " + text(last)[:60]}, "stop"
         else:
             q = text(last)
@@ -86,6 +103,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 args = {"action": "app", "name": proj, "kind": "html", "title": "Link Demo",
                         "files": {"index.html": APP_HTML}}
                 call = {"name": "project", "arguments": json.dumps(args)}
+            elif verb == "ASK":
+                # What the tool's description asks for before a new app:
+                # an app call with only a name.
+                call = {"name": "project", "arguments": json.dumps({"action": "app", "name": proj})}
             elif verb == "LIST":
                 call = {"name": "list_dir", "arguments": json.dumps({"path": "."})}
             elif verb == "WRITE":
@@ -204,17 +225,48 @@ def main():
                 time.sleep(0.05)
             fail("no %s on the feed; got %r" % (what, [e for e in events if e.get("type") != "ping"]))
 
-        # ---- the tool and its rules in every chat ----
+        # ---- the tool in every chat; the rules only when asked for ----
         turn("plain-chat", "hello")
-        tools = (REQUESTS[-1].get("tools") or [])
+        first = REQUESTS[-1]
+        tools = (first.get("tools") or [])
         proj = [t for t in tools if (t.get("function") or {}).get("name") == "project"]
         if not proj:
             fail("an ordinary chat's tool list has no project tool: %r" %
                  [(t.get("function") or {}).get("name") for t in tools])
         desc = proj[0]["function"].get("description", "")
-        if "pasclaw.js" not in desc or "another origin" not in desc or '"app"' not in json.dumps(proj[0]):
-            fail("the project tool does not carry the app rules: %r" % desc[:300])
-        ok("every chat is offered `project`, with the app rules in its description")
+        if 'action="app" with only "name"' not in desc or '"app"' not in json.dumps(proj[0]):
+            fail("the project tool does not say how to get the app rules: %r" % desc[:300])
+        if len(json.dumps(proj[0])) > 1300:
+            fail("the project tool is %d chars on the wire; it rides in every call" % len(json.dumps(proj[0])))
+        for needle in ("pasclaw.getJSON", "another origin"):
+            if needle in json.dumps(first):
+                fail("the app rules (%r) are in an ordinary chat's request" % needle)
+        ok("every chat is offered `project` (%d chars), and nothing in the request carries the app rules"
+           % len(json.dumps(proj[0])))
+
+        # A chat with no rules in its prompt builds an app: it asks the tool,
+        # the rules come back in the tool result, and it writes by them.
+        n0 = len(REQUESTS)
+        turn("chat-rules", "ASK rules-e2e")
+        mine = REQUESTS[n0:]
+        if len(mine) < 3:
+            fail("the ASK turn made %d model calls, wanted ask, write, answer" % len(mine))
+        if any(n in json.dumps(mine[0]) for n in ("pasclaw.getJSON", "another origin")):
+            fail("the rules were in the ASK turn's first request")
+        got = text(mine[1]["messages"][-1])
+        if mine[1]["messages"][-1].get("role") != "tool" or "pasclaw.getJSON" not in got \
+                or "another origin" not in got or "Nothing was written" not in got:
+            fail("the app call with only a name did not answer with the rules: %r" % got[:300])
+        st, app = call("GET", "/v1/apps/rules-e2e")
+        if st != 200 or not (app.get("servable") and app.get("ready")):
+            fail("the app written after the rules: %s %r" % (st, app))
+        st, page = call("GET", "/apps/rules-e2e/")
+        if st != 200 or 'src="pasclaw.js"' not in str(page):
+            fail("/apps/rules-e2e/ serves: %s %r" % (st, str(page)[:200]))
+        if '"rules"' in text(mine[2]["messages"][-1]):
+            fail("the write after the rules call was sent the rules again")
+        ok("a chat with no rules in its prompt asks `project app` for them, gets them in the tool "
+           "result, and writes a servable app that keeps data through pasclaw.js -- not sent the rules twice")
 
         # ---- project app links the session ----
         turn("chat-s1", "BUILD link-demo")

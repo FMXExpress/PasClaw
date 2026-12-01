@@ -14,9 +14,11 @@
 
   `project action=app` is how any chat builds an app: files and manifest
   fields in one call, merged into app.json, checked before anything is
-  written (ProjectApp). The tool's description carries the app rules
-  (PasClaw.Apps.AppAuthoringRules), so it is registered for every chat --
-  the board tools below stay a standing agent's that a chat asks for.
+  written (ProjectApp). It is registered for every chat -- the board tools
+  below stay a standing agent's that a chat asks for -- so its description
+  is kept short, and the app rules (PasClaw.Apps.AppAuthoringRules) come
+  back from the tool when they are needed: an app call with just a name,
+  a create, and a new app's first write.
 
   `task action=job` is how a run reports itself: status/summary against a job
   the runtime opened. Jobs are created by the runtime (PasClaw.Projects.Store
@@ -148,10 +150,81 @@ uses
   PasClaw.Projects.Snapshots,  { what a rule is proven against }
   PasClaw.Config,          { GetHome -- where drafts are kept }
   PasClaw.Workspaces,      { ActiveWorkspaceName }
-  PasClaw.Tools.Sandbox;   { OnLaneCheck -- lanes bind the file tools }
+  PasClaw.Tools.Sandbox,   { OnLaneCheck -- lanes bind the file tools }
+  SyncObjs,
+  PasClaw.Session.Store,   { IsSafeSessionId, IsGatewayBucketSessionId }
+  PasClaw.Tools.ToolLoop;  { CurrentDispatchSessionKey -- whose call this is }
 
 var
   GTeamActionsAllowed: Boolean = False;
+
+  (* The conversations this process has handed the app rules to, so a
+     conversation gets them once: on the app call with just a name its
+     tool description asks for, or else on a create or a new app's first
+     write. Tool calls arrive on many threads, hence the lock. *)
+  GRulesLock: TCriticalSection = nil;
+  GRulesSent: TStringList = nil;
+
+{ The conversation a call belongs to, for the rules bookkeeping. '' when it
+  has none of its own -- a one-shot, an MCP call, the gateway's shared
+  bucket -- and such a call is always given the rules. }
+function RulesKey: string;
+begin
+  Result := CurrentDispatchSessionKey;
+  if (Result <> '') and
+     ((not IsSafeSessionId(Result)) or IsGatewayBucketSessionId(Result)) then
+    Result := '';
+end;
+
+function RulesSent: Boolean;
+var
+  K: string;
+begin
+  Result := False;
+  K := RulesKey;
+  if K = '' then Exit;
+  GRulesLock.Enter;
+  try
+    Result := GRulesSent.IndexOf(K) >= 0;
+  finally
+    GRulesLock.Leave;
+  end;
+end;
+
+procedure NoteRulesSent;
+var
+  K: string;
+begin
+  K := RulesKey;
+  if K = '' then Exit;
+  GRulesLock.Enter;
+  try
+    { Bounded: a long-lived gateway forgets, and a forgotten conversation
+      is only sent the rules once more. }
+    if GRulesSent.Count >= 2000 then GRulesSent.Clear;
+    if GRulesSent.IndexOf(K) < 0 then GRulesSent.Add(K);
+  finally
+    GRulesLock.Leave;
+  end;
+end;
+
+(* What `project action="app"` with only a name answers: where the
+   project and its app stand, then the app rules. Writes nothing. *)
+function AppRulesAnswer(const Name_: string): string;
+var
+  S: string;
+begin
+  if not ProjectExists(Name_) then
+    S := 'There is no project "' + Name_ + '" yet; the first action="app" ' +
+         'call with "kind" and "files" makes it. Nothing was written.'
+  else if not FileExists(JoinPath(ProjectAppDir(Name_), 'app.json')) then
+    S := 'Project "' + Name_ + '" has no app yet. Nothing was written.'
+  else
+    S := 'Project "' + Name_ + '" has an app; send only what changes. ' +
+         'Its state: ' + AppStatusJSON(Name_);
+  NoteRulesSent;
+  Result := S + #10#10 + AppAuthoringRules;
+end;
 
 procedure SetTeamActionsAllowed(Allowed: Boolean);
 begin
@@ -267,7 +340,7 @@ var
   Keys: TStringList;
   Kind: TAppKind;
   I: Integer;
-  EntryComing, NewProject: Boolean;
+  EntryComing, NewProject, NewApp: Boolean;
 
   { A fresh copy of the "network"/"env" list in Src (an array of strings,
     or one comma-separated string) as a JSON array -- nil when absent. }
@@ -318,6 +391,16 @@ begin
            'and "-" (try "' + SanitizeName(Name_) + '")';
     Exit;
   end;
+  { Just a name: the call the tool's description asks for before a new
+    app is written. Answer with the app rules and write nothing. }
+  if not (Obj.Has('files') or Obj.Has('kind') or Obj.Has('title') or
+          Obj.Has('entry') or Obj.Has('window') or Obj.Has('width') or
+          Obj.Has('height') or Obj.Has('icon') or Obj.Has('run') or
+          Obj.Has('build') or Obj.Has('permissions')) then
+  begin
+    Result := AppRulesAnswer(Name_);
+    Exit;
+  end;
   { The app is the project's: a call for a project that is not there yet
     makes it, rather than costing a round trip to say "create it first" --
     but only once everything below has been checked, just before the first
@@ -325,6 +408,7 @@ begin
   NewProject := not ProjectExists(Name_);
   AppDir := ProjectAppDir(Name_);
   ManPath := JoinPath(AppDir, 'app.json');
+  NewApp := not FileExists(ManPath);
 
   { Every refusal below is an Exit: the finally frees what was made, and
     nothing has been written yet. }
@@ -594,6 +678,15 @@ begin
     Res.PutArray('written', Written);
     S := AppStatusJSON(Name_);
     if S <> '' then Res.PutRaw('app', S);
+    { A new app written by a conversation that skipped the rules call:
+      the rules now, so the next call can fix what breaks them. }
+    if NewApp and not RulesSent then
+    begin
+      Res.PutStr('rules', 'This conversation had not been given the app ' +
+        'rules. Check what you wrote against them and fix anything that ' +
+        'breaks them. ' + AppAuthoringRules);
+      NoteRulesSent;
+    end;
     Result := Res.ToJSON;
   finally
     Res.Free;
@@ -647,6 +740,11 @@ begin
                 'project action="app" name="' + Name_ + '" (it goes in ' +
                 'projects/' + Name_ + '/app/); bigger work can be broken ' +
                 'into tasks with task action="create" project="' + Name_ + '".';
+      if not RulesSent then
+      begin
+        Result := Result + #10#10 + AppAuthoringRules;
+        NoteRulesSent;
+      end;
       Exit;
     end;
 
@@ -2439,32 +2537,28 @@ var
 begin
   if R = nil then Exit;
 
+  (* Short on purpose: this rides in every chat's tool list on every model
+     call, and most chats never build an app. The app rules -- which also
+     say what each app field means -- come back from the tool when they
+     are needed: an app call with just a name, a create, and the first
+     write of a new app (AppRulesNote). *)
   T.Name        := 'project';
   T.Description :=
-    'Manage the user''s projects and build their apps. A project is a thing ' +
-    'you are building for the user. action="list" shows every project; ' +
-    'action="create" needs a "title" (optional "name" slug, "description"); ' +
-    'action="get" needs a "name" and shows its tasks; action="update" edits ' +
-    'title/description/icon; action="app" writes the app of project "name" ' +
-    '(made if missing) and answers with its state. When the user asks for an ' +
-    'app, a tool, a game or a page to keep, build it as a project''s app. ' +
-    AppAuthoringRules;
+    'Manage the user''s projects and build their apps. action: list; ' +
+    'create (title); get (name); update (name; title, description, icon); ' +
+    'app (name; writes the project''s app, making the project if missing). ' +
+    'When the user asks for an app, game, tool or page to keep, make it a ' +
+    'project''s app: first call action="app" with only "name" to get the ' +
+    'app rules, then follow them.';
   T.Schema      :=
     '{"type":"object","properties":{' +
     '"action":{"type":"string","enum":["list","create","get","update","app"]},' +
-    '"name":{"type":"string","description":"Project slug (get/update/app; optional on create)."},' +
-    '"title":{"type":"string","description":"Display title (create/update); the app''s name (app)."},' +
-    '"description":{"type":"string","description":"What the project is for."},' +
-    '"kind":{"type":"string","enum":["page","html","python","fpc","delphi"],"description":"The app''s kind (app; needed for a new app)."},' +
-    '"files":{"type":"object","additionalProperties":{"type":"string"},' +
-      '"description":"App files to write, relative path to full text, e.g. {\"index.html\": \"<!doctype html>...\"} (app). Unnamed files stay as they are."},' +
-    '"entry":{"type":"string","description":"The file the app opens or runs, relative to app/ (app; default index.html, main.py for python)."},' +
-    '"window":{"type":"object","properties":{"width":{"type":"integer"},"height":{"type":"integer"}},"description":"Window size (app)."},' +
-    '"icon":{"type":"string","description":"Icon hint, e.g. Mail (update/app)."},' +
-    '"run":{"type":"string","description":"Process apps: the command; {port} is an assigned port (app)."},' +
-    '"build":{"type":"string","description":"Process apps: run before run, e.g. fpc main.pas (app)."},' +
-    '"permissions":{"type":"object","properties":{"network":{"type":"array","items":{"type":"string"}},' +
-      '"env":{"type":"array","items":{"type":"string"}}},"description":"Process apps: host:port they reach, env var names they read (app)."}' +
+    '"name":{"type":"string"},"title":{"type":"string"},' +
+    '"description":{"type":"string"},"kind":{"type":"string"},' +
+    '"files":{"type":"object","additionalProperties":{"type":"string"}},' +
+    '"entry":{"type":"string"},"icon":{"type":"string"},' +
+    '"window":{"type":"object"},"run":{"type":"string"},' +
+    '"build":{"type":"string"},"permissions":{"type":"object"}' +
     '},"required":["action"]}';
   T.Handler     := Tool_Project;
   T.HandlerObj  := nil;
@@ -2474,8 +2568,8 @@ begin
   T.Hidden      := False;
   (* Every chat's, never the "ask outside agents" kind the board tools
      below are. Building an app is something any conversation is asked
-     for, and the rules above have to be in front of the model to be
-     followed -- a tool found only through tool_search is not. Nor does
+     for, and a model has to see the tool to think of building one -- a
+     tool found only through tool_search is not seen. Nor does
      `project` reach further than the file tools already do: it writes the
      user's own projects/ folder under the same sandbox check, and it
      wakes nobody. task and rule assign work to a team and stay asked. *)
@@ -2614,5 +2708,12 @@ initialization
   OnLaneCheck := LaneCheck;
   ConsentProbe := DesktopConsent;
   AddDecisionAnsweredListener(RuleDecisionAnswered);
+  GRulesLock := TCriticalSection.Create;
+  GRulesSent := TStringList.Create;
+  GRulesSent.Sorted := True;
+
+finalization
+  FreeAndNil(GRulesSent);
+  FreeAndNil(GRulesLock);
 
 end.

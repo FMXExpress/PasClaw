@@ -18,8 +18,10 @@ program project_app_tests;
       carries it after its next save) and publish session-project and
       app-updated on the desktop feed; a passive reader of that feed is
       not counted as a desktop;
-    - the rules every chat gets are in the tool's description and name
-      what the gateway enforces (the CSP, pasclaw.js).
+    - the tool is in every chat's list with a short description; the app
+      rules -- which name what the gateway enforces (the CSP, pasclaw.js)
+      -- come back from it when needed: an app call with only a name, a
+      create, a new app's first write, once per conversation.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -422,17 +424,88 @@ procedure TestRules;
 var
   R: TToolRegistry;
   T: TTool;
+  Cfg: TToolLoopConfig;
+  Disp: IToolDispatcher;
+  Out_, Err, Before: string;
+  Ans: TJsonObject;
 begin
-  WriteLn('-- every chat has the rules: in the project tool''s description');
+  WriteLn('-- every chat has the project tool; the app rules come from it when needed');
   R := TToolRegistry.Create;
   try
     RegisterProjectTools(R, True);
-    Ok(R.Find('project', T) and not T.AskOutsideAgents, 'project is an ordinary tool, not asked outside agents');
-    Ok(Has(T.Description, AppAuthoringRules), 'its description carries the app rules');
+    Ok(R.Find('project', T) and not T.AskOutsideAgents and not T.IsDeferred,
+       'project is an ordinary tool in every chat''s list, not asked outside agents');
+    { It rides in every model call of every chat: about 250 tokens, where
+      carrying the rules made it about 1,000. 4 chars a token. }
+    Ok(Length(T.Description) + Length(T.Schema) <= 1100,
+       Format('its description and schema stay short: %d chars',
+              [Length(T.Description) + Length(T.Schema)]));
+    Ok(not Has(T.Description, 'pasclaw.getJSON') and not Has(T.Description, 'another origin'),
+       'and leave the app rules out');
+    Ok(Has(T.Description, 'action="app" with only "name"'),
+       'it says how to get them: an app call with only a name');
     Ok(R.Find('task', T) and T.AskOutsideAgents, 'task still asks outside a standing agent');
+
+    { As a chat runs it: the conversation is the loop's SteeringKey. }
+    RegisterFSTools(R);
+    Cfg := Default(TToolLoopConfig);
+    Cfg.Registry := R; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
+    Cfg.SteeringKey := 'rules-chat';
+    Disp := MakeLoopDispatcher(Cfg);
+
+    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-demo"}', Err);
+    Ok((Err = '') and Has(Out_, AppAuthoringRules),
+       'an app call with only a name answers with the app rules: ' + Err + Copy(Out_, 1, 120));
+    Ok(Has(Out_, 'no project "rules-demo" yet') and not ProjectExists('rules-demo'),
+       'says there is no project yet, and makes none');
+
+    Before := ReadFileText(AppFile('notes-app', 'app.json'));
+    Out_ := Disp.Dispatch('project', '{"action":"app","name":"notes-app"}', Err);
+    Ok((Err = '') and Has(Out_, AppAuthoringRules) and Has(Out_, '"servable"'),
+       'for an app that exists: its state, then the rules');
+    Ok(ReadFileText(AppFile('notes-app', 'app.json')) = Before, 'and nothing is written');
+
+    { Having had them, this conversation's first write is not sent them again. }
+    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-demo","kind":"html",' +
+      '"files":{"index.html":"<p>hi</p>"}}', Err);
+    Ok((Err = '') and ProjectExists('rules-demo') and not Has(Out_, '"rules"'),
+       'a conversation given the rules writes its new app without being sent them again: ' + Copy(Out_, 1, 200));
+
+    { A conversation that skipped the rules call: its new app's first write
+      brings them, once. }
+    Cfg.SteeringKey := 'skipped-rules';
+    Disp := MakeLoopDispatcher(Cfg);
+    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-late","kind":"html",' +
+      '"files":{"index.html":"<p>hi</p>"}}', Err);
+    Ans := JsonTryParse(Out_);
+    try
+      Ok((Err = '') and (Ans <> nil) and Has(Ans.GetStr('rules', ''), AppAuthoringRules),
+         'a conversation that skipped them gets the rules with its new app''s first write: ' + Copy(Out_, 1, 200));
+      Ok((Ans <> nil) and (Ans.GetStr('project', '') = 'rules-late'),
+         'and the answer is still the app''s JSON state');
+    finally
+      Ans.Free;
+    end;
+    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-late",' +
+      '"files":{"index.html":"<p>hi again</p>"}}', Err);
+    Ok((Err = '') and not Has(Out_, '"rules"'), 'but not with the next write');
+
+    { create brings them too, to a conversation that has not had them. }
+    Cfg.SteeringKey := 'create-chat';
+    Disp := MakeLoopDispatcher(Cfg);
+    Out_ := Disp.Dispatch('project', '{"action":"create","title":"Rules Create"}', Err);
+    Ok((Err = '') and Has(Out_, 'Created project') and Has(Out_, AppAuthoringRules),
+       'a create answers with the app rules: ' + Copy(Out_, 1, 120));
+    Out_ := Disp.Dispatch('project', '{"action":"create","title":"Rules Create Two"}', Err);
+    Ok((Err = '') and not Has(Out_, AppAuthoringRules), 'once per conversation');
   finally
     R.Free;
   end;
+
+  { A call with no conversation of its own (a one-shot, MCP): always. }
+  Out_ := Call('{"action":"app","name":"rules-nosession","kind":"html",' +
+    '"files":{"index.html":"<p>x</p>"}}', Err);
+  Ok((Err = '') and Has(Out_, '"rules"'), 'a call outside any conversation always gets them on a new app');
   Ok(Has(AppAuthoringRules, 'pasclaw.js') and Has(AppAuthoringRules, 'pasclaw.getJSON') and
      Has(AppAuthoringRules, 'another origin') and Has(AppAuthoringRules, 'projects/<name>/app/'),
      'the rules name the SDK, the CSP''s one-origin rule and where an app lives');
