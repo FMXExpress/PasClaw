@@ -29,6 +29,11 @@ unit PasclawText;
       line), each line's level, the level and text filter, where a
       reconnect's replay of the gateway's buffer stops repeating what is
       shown, a line as the view prints it.
+    - The MCP tab: a server's state in words, its card line, what is
+      waiting for a restart and why, which server a tool belongs to;
+      environment variables one per line instead of "A=1;B=2"; what is
+      wrong with a name, a command or a variable; what a save did; a
+      catalog entry's variables.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -377,6 +382,137 @@ function FormatLogLine(const Level, Msg, TimeText: string): string;
 (* "1,234 lines" style counts are grouped by the caller; this says "120
    lines" or "12 of 120 lines shown". *)
 function LogCountText(Shown, Total: Integer): string;
+
+const
+  { What GET /v1/config shows in place of a saved secret. Sent back as it
+    is, the gateway puts the saved value back (matched by server name and
+    variable name). }
+{$IFDEF FPC}
+  SECRET_MASK = #$E2#$80#$A2#$E2#$80#$A2#$E2#$80#$A2;
+{$ELSE}
+  SECRET_MASK = #$2022#$2022#$2022;
+{$ENDIF}
+
+type
+  (* A server as GET /v1/mcp lists it: what config.json says, and what the
+     running gateway's connection to it negotiated (State '' when this
+     gateway never started it). Apply 'restart': config.json and the
+     running server differ until the gateway restarts. Removed: running,
+     but no longer in config.json. *)
+  TMcpServer = record
+    Name: string;
+    Cmd: string;
+    Args: string;
+    Enabled: Boolean;
+    State: string;
+    Error: string;
+    ProtocolVersion: string;
+    Negotiation: string;
+    ServerName: string;
+    ServerVersion: string;
+    Apply: string;
+    Removed: Boolean;
+  end;
+  TMcpServers = array of TMcpServer;
+
+  (* A tool as GET /v1/mcp/tools lists it, with the server it belongs to
+     (McpToolServer) and its description without the bridge's tag. *)
+  TMcpTool = record
+    Name: string;
+    Server: string;
+    Description: string;
+    Schema: string;
+  end;
+  TMcpTools = array of TMcpTool;
+
+  (* An entry of the bundled catalog, GET /v1/mcp/catalog. *)
+  TMcpCatalogEntry = record
+    Name: string;
+    Description: string;
+    Transport: string;
+    Cmd: string;
+    Args: string;
+    EnvVar: string;
+    AuthFormat: string;
+    RequiresOAuth: Boolean;
+  end;
+  TMcpCatalog = array of TMcpCatalogEntry;
+
+(* cmd as a URL (http:// or https://): the HTTP transport; anything else is
+   a command spoken to over stdin and stdout. *)
+function McpIsUrl(const Cmd: string): Boolean;
+
+(* ready, connecting or failed from the connection; disabled when
+   config.json turns it off; idle when this gateway hasn't started it. *)
+function McpStateOf(const S: TMcpServer): string;
+function McpStateLabel(const State: string): string;
+
+(* The command line a card shows. A URL server's args are its
+   Authorization header: never shown. *)
+function McpCommandText(const Cmd, Args: string): string;
+
+(* The server a tool belongs to: the one whose name plus "__" starts the
+   tool's name, the longest such name (names can hold "__"); '' for none.
+   McpToolShort is the rest of the name; McpToolDesc drops the
+   "[mcp:server] " the bridge puts before each description. *)
+function McpToolServer(const ToolName: string; const Servers: TMcpServers): string;
+function McpToolShort(const ToolName, Server: string): string;
+function McpToolDesc(const Desc, Server: string): string;
+
+(* A card's second line: "stdio · npx -y @x/y · 12 tools"; for a failed
+   server, why it couldn't connect. *)
+function McpServerLine(const S: TMcpServer; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+
+(* "Protocol 2025-06-18 via initialize · Server github-mcp 1.2": what the
+   connection negotiated, '' before it has. *)
+function McpServerFacts(const S: TMcpServer): string;
+
+(* What a server's state means and what to do about it: waiting for a
+   restart, why it failed, still starting, turned off, not connected.
+   LiveApply: the gateway connects servers saved through it at once. *)
+function McpServerNote(const S: TMcpServer; LiveApply: Boolean): string;
+
+(* "3 servers · 2 ready · 1 failed · 24 tools". *)
+function McpSummary(const Servers: TMcpServers; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+
+(* An enabled server still connecting: worth checking again soon. *)
+function McpAnyConnecting(const Servers: TMcpServers): Boolean;
+
+(* The names of the servers that differ from config.json until the
+   gateway restarts, joined with "and"; '' for none. *)
+function McpRestartNames(const Servers: TMcpServers): string;
+
+(* env is "A=1;B=2" in config.json. The editor shows one variable a line
+   (LF between them); a line may also hold several, split at ";". *)
+function McpEnvToLines(const Env: string): string;
+function McpEnvFromLines(const Text: string): string;
+
+(* What is wrong with the variables, '' for nothing. SavedEnv is the env
+   as loaded: a NAME=<mask> line keeps its saved value only under a name
+   the saved env has. *)
+function McpEnvProblem(const Text, SavedEnv: string): string;
+
+(* A name: letters, digits, - and _, starting with a letter or digit, at
+   most 48 characters, not another server's (case ignored). *)
+function McpNameProblem(const Name: string; const Others: array of string): string;
+
+(* A command, or a full http(s) URL. *)
+function McpCmdProblem(const Cmd: string): string;
+
+function McpHasMask(const S: string): Boolean;
+
+(* What a save did beyond config.json, from PUT /v1/config's "mcp":
+   " Connecting a now. Restart the gateway to apply it." *)
+function McpApplyText(const Name: string; const Connected,
+  Restart: array of string): string;
+
+(* A catalog entry's env: a ${VAR} marker naming where the token is read
+   from when the gateway starts, never the token. *)
+function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
+function McpCatalogNote(RequiresOAuth: Boolean; const Name,
+  EnvVar: string): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1893,6 +2029,427 @@ begin
     Result := CountNoun(Total, 'line', 'lines')
   else
     Result := IntToStr(Shown) + ' of ' + CountNoun(Total, 'line', 'lines') + ' shown';
+end;
+
+{ ---- the MCP tab ---- }
+
+function McpIsUrl(const Cmd: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Trim(Cmd));
+  Result := (Copy(L, 1, 7) = 'http://') or (Copy(L, 1, 8) = 'https://');
+end;
+
+function McpStateOf(const S: TMcpServer): string;
+begin
+  if not S.Enabled then
+    Result := 'disabled'
+  else if (S.State = 'ready') or (S.State = 'connecting') or (S.State = 'failed') then
+    Result := S.State
+  else
+    Result := 'idle';
+end;
+
+function McpStateLabel(const State: string): string;
+begin
+  if State = 'ready' then
+    Result := 'Ready'
+  else if State = 'connecting' then
+    Result := 'Connecting'
+  else if State = 'failed' then
+    Result := 'Failed'
+  else if State = 'disabled' then
+    Result := 'Disabled'
+  else
+    Result := 'Not connected';
+end;
+
+function McpCommandText(const Cmd, Args: string): string;
+begin
+  if (Trim(Args) = '') or McpIsUrl(Cmd) then
+    Result := Trim(Cmd)
+  else
+    Result := Trim(Cmd) + ' ' + Trim(Args);
+end;
+
+function McpToolServer(const ToolName: string; const Servers: TMcpServers): string;
+var
+  i: Integer;
+  N: string;
+begin
+  Result := '';
+  for i := 0 to High(Servers) do
+  begin
+    N := Servers[i].Name;
+    if (N <> '') and (Length(N) > Length(Result)) and
+      (Length(ToolName) > Length(N) + 2) and
+      (Copy(ToolName, 1, Length(N) + 2) = N + '__') then
+      Result := N;
+  end;
+end;
+
+function McpToolShort(const ToolName, Server: string): string;
+begin
+  if (Server <> '') and (Length(ToolName) > Length(Server) + 2) and
+    (Copy(ToolName, 1, Length(Server) + 2) = Server + '__') then
+    Result := Copy(ToolName, Length(Server) + 3, MaxInt)
+  else
+    Result := ToolName;
+end;
+
+function McpToolDesc(const Desc, Server: string): string;
+var
+  Tag: string;
+begin
+  Tag := '[mcp:' + Server + '] ';
+  if (Server <> '') and (Copy(Desc, 1, Length(Tag)) = Tag) then
+    Result := Copy(Desc, Length(Tag) + 1, MaxInt)
+  else
+    Result := Desc;
+end;
+
+function McpServerLine(const S: TMcpServer; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+var
+  St: string;
+begin
+  St := McpStateOf(S);
+  if St = 'failed' then
+  begin
+    if Trim(S.Error) <> '' then
+      Result := 'Couldn''t connect: ' + OneLineSnippet(S.Error, 200)
+    else
+      Result := 'Couldn''t connect';
+    Exit;
+  end;
+  if S.Removed then
+    Result := 'Removed from config.json'
+  else
+  begin
+    if McpIsUrl(S.Cmd) then
+      Result := 'HTTP'
+    else
+      Result := 'stdio';
+    if Trim(S.Cmd) <> '' then
+      Result := Result + META_SEP + McpCommandText(S.Cmd, S.Args);
+  end;
+  if ToolsKnown and ((ToolCount > 0) or (St = 'ready')) then
+    Result := Result + META_SEP + CountNoun(ToolCount, 'tool', 'tools');
+end;
+
+function McpServerFacts(const S: TMcpServer): string;
+begin
+  Result := '';
+  if S.ProtocolVersion <> '' then
+  begin
+    Result := 'Protocol ' + S.ProtocolVersion;
+    if S.Negotiation <> '' then
+      Result := Result + ' via ' + S.Negotiation;
+  end;
+  if Trim(S.ServerName + S.ServerVersion) <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + 'Server ' + Trim(Trim(S.ServerName) + ' ' + Trim(S.ServerVersion));
+  end;
+end;
+
+function McpServerNote(const S: TMcpServer; LiveApply: Boolean): string;
+var
+  A, B, St: string;
+  Restart: Boolean;
+begin
+  St := McpStateOf(S);
+  Restart := S.Apply = 'restart';
+  A := '';
+  if S.Removed then
+    A := 'Removed from config.json. It keeps running until the gateway restarts.'
+  else if Restart and (S.State <> '') and not S.Enabled then
+    A := 'Turned off in config.json. It keeps running until the gateway restarts.'
+  else if Restart and (S.State <> '') then
+    A := 'Changed in config.json. It runs as it was started until the gateway restarts.';
+  B := '';
+  if St = 'failed' then
+  begin
+    B := 'Couldn''t connect.';
+    if Trim(S.Error) <> '' then
+      B := B + ' ' + Trim(S.Error);
+  end
+  else if St = 'connecting' then
+    B := 'Starting up. Studio checks again every few seconds.'
+  else if (St = 'disabled') and (S.State = '') then
+    B := 'Turned off, so the gateway doesn''t start it.'
+  else if St = 'idle' then
+  begin
+    if LiveApply then
+      B := 'This gateway hasn''t connected to it: it was added to config.json ' +
+        'without going through the gateway. Restart the gateway to connect it.'
+    else
+      B := 'This gateway hasn''t connected to it. It runs without MCP ' +
+        '(--no-mcp), or the server was added since it started: restart the ' +
+        'gateway to connect it.';
+  end;
+  if (A <> '') and (B <> '') then
+    Result := A + ' ' + B
+  else
+    Result := A + B;
+end;
+
+function McpSummary(const Servers: TMcpServers; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+var
+  i, Ready, Connecting, Failed, Restart: Integer;
+  St: string;
+begin
+  if Length(Servers) = 0 then
+    Exit('No MCP servers configured');
+  Ready := 0;
+  Connecting := 0;
+  Failed := 0;
+  Restart := 0;
+  for i := 0 to High(Servers) do
+  begin
+    St := McpStateOf(Servers[i]);
+    if St = 'ready' then
+      Inc(Ready)
+    else if St = 'connecting' then
+      Inc(Connecting)
+    else if St = 'failed' then
+      Inc(Failed);
+    if Servers[i].Apply = 'restart' then
+      Inc(Restart);
+  end;
+  Result := CountNoun(Length(Servers), 'server', 'servers');
+  if Ready > 0 then
+    Result := Result + META_SEP + IntToStr(Ready) + ' ready';
+  if Connecting > 0 then
+    Result := Result + META_SEP + IntToStr(Connecting) + ' connecting';
+  if Failed > 0 then
+    Result := Result + META_SEP + IntToStr(Failed) + ' failed';
+  if ToolsKnown then
+    Result := Result + META_SEP + CountNoun(ToolCount, 'tool', 'tools');
+  if Restart > 0 then
+    Result := Result + META_SEP + IntToStr(Restart) + ' waiting for a restart';
+end;
+
+function McpAnyConnecting(const Servers: TMcpServers): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(Servers) do
+    if Servers[i].Enabled and (Servers[i].State = 'connecting') then
+      Exit(True);
+end;
+
+function McpRestartNames(const Servers: TMcpServers): string;
+var
+  i: Integer;
+  Names: array of string;
+begin
+  SetLength(Names, 0);
+  for i := 0 to High(Servers) do
+    if Servers[i].Apply = 'restart' then
+    begin
+      SetLength(Names, Length(Names) + 1);
+      Names[High(Names)] := Servers[i].Name;
+    end;
+  Result := JoinAnd(Names);
+end;
+
+(* The variables of an env: CR, LF and ";" all separate; trimmed, blanks
+   out. *)
+function McpEnvParts(const Text: string): TTextArray;
+var
+  All, Part: string;
+  i, Start: Integer;
+begin
+  SetLength(Result, 0);
+  All := StringReplace(StringReplace(Text, #13, #10, [rfReplaceAll]), ';', #10,
+    [rfReplaceAll]) + #10;
+  Start := 1;
+  for i := 1 to Length(All) do
+    if All[i] = #10 then
+    begin
+      Part := Trim(Copy(All, Start, i - Start));
+      if Part <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Part;
+      end;
+      Start := i + 1;
+    end;
+end;
+
+function McpEnvToLines(const Env: string): string;
+var
+  i: Integer;
+  Parts: TTextArray;
+begin
+  Parts := McpEnvParts(Env);
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then
+      Result := Result + #10;
+    Result := Result + Parts[i];
+  end;
+end;
+
+function McpEnvFromLines(const Text: string): string;
+var
+  i: Integer;
+  Parts: TTextArray;
+begin
+  Parts := McpEnvParts(Text);
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then
+      Result := Result + ';';
+    Result := Result + Parts[i];
+  end;
+end;
+
+function McpEnvKeyOk(const K: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := K <> '';
+  for i := 1 to Length(K) do
+    if not (((K[i] >= 'A') and (K[i] <= 'Z')) or ((K[i] >= 'a') and (K[i] <= 'z')) or
+      (K[i] = '_') or ((i > 1) and IsDigitChar(K[i]))) then
+      Exit(False);
+end;
+
+function McpEnvProblem(const Text, SavedEnv: string): string;
+var
+  i, j, p: Integer;
+  Keys, Parts, Saved: TTextArray;
+  K, V: string;
+  Known: Boolean;
+begin
+  Result := '';
+  Parts := McpEnvParts(Text);
+  Saved := McpEnvParts(SavedEnv);
+  SetLength(Keys, 0);
+  for i := 0 to High(Parts) do
+  begin
+    if Parts[i] = SECRET_MASK then
+      Continue;   { the whole env saved and masked as one: kept as it is }
+    p := Pos('=', Parts[i]);
+    if p < 1 then
+      Exit('Write each variable as NAME=value: "' + Parts[i] + '" has no "=".');
+    K := Trim(Copy(Parts[i], 1, p - 1));
+    V := Copy(Parts[i], p + 1, MaxInt);
+    if not McpEnvKeyOk(K) then
+      Exit('"' + K + '" isn''t a variable name: letters, digits and _, not ' +
+        'starting with a digit.');
+    for j := 0 to High(Keys) do
+      if Keys[j] = K then
+        Exit('"' + K + '" is set twice.');
+    SetLength(Keys, Length(Keys) + 1);
+    Keys[High(Keys)] := K;
+    if V = SECRET_MASK then
+    begin
+      Known := False;
+      for j := 0 to High(Saved) do
+        if Copy(Saved[j], 1, Length(K) + 1) = K + '=' then
+          Known := True;
+      if not Known then
+        Exit('Enter the value of "' + K + '" again: a renamed variable doesn''t ' +
+          'keep its saved value.');
+    end;
+  end;
+end;
+
+function McpNameProblem(const Name: string; const Others: array of string): string;
+var
+  i: Integer;
+  N: string;
+  C: Char;
+begin
+  Result := '';
+  N := Trim(Name);
+  if N = '' then
+    Exit('Give the server a name.');
+  for i := 1 to Length(N) do
+  begin
+    C := N[i];
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+      IsDigitChar(C) or ((i > 1) and ((C = '_') or (C = '-')))) then
+      Exit('Use letters, digits, - and _ only, starting with a letter or digit. ' +
+        'The name begins each of its tools'' names.');
+  end;
+  if Length(N) > 48 then
+    Exit('Use 48 characters or fewer.');
+  for i := 0 to High(Others) do
+    if SameText(Trim(Others[i]), N) then
+      Exit('Another server is already called "' + N + '".');
+end;
+
+function McpCmdProblem(const Cmd: string): string;
+var
+  C, Rest: string;
+  p: Integer;
+begin
+  Result := '';
+  C := Trim(Cmd);
+  if C = '' then
+    Exit('Enter the command that starts the server, or its URL.');
+  if not McpIsUrl(C) then
+    Exit;
+  p := Pos('://', C);
+  Rest := Copy(C, p + 3, MaxInt);
+  if (Rest = '') or (Rest[1] = '/') or (Pos(' ', C) > 0) then
+    Result := 'Enter a full URL, such as https://example.com/mcp.';
+end;
+
+function McpHasMask(const S: string): Boolean;
+begin
+  Result := Pos(SECRET_MASK, S) > 0;
+end;
+
+function McpApplyText(const Name: string; const Connected,
+  Restart: array of string): string;
+begin
+  Result := '';
+  if Length(Connected) > 0 then
+    Result := ' Connecting ' + JoinAnd(Connected) + ' now.';
+  if Length(Restart) > 0 then
+  begin
+    if (Length(Restart) = 1) and (Restart[0] = Name) then
+      Result := Result + ' Restart the gateway to apply it.'
+    else
+      Result := Result + ' Restart the gateway to apply ' + JoinAnd(Restart) + '.';
+  end;
+end;
+
+function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
+begin
+  Result := '';
+  if not McpEnvKeyOk(EnvVar) then
+    Exit;
+  if Transport = 'http' then
+  begin
+    if AuthFormat <> '' then
+      Result := 'Authorization=' + StringReplace(AuthFormat, '%s',
+        '${' + EnvVar + '}', []);
+  end
+  else
+    Result := EnvVar + '=${' + EnvVar + '}';
+end;
+
+function McpCatalogNote(RequiresOAuth: Boolean; const Name,
+  EnvVar: string): string;
+begin
+  if RequiresOAuth then
+    Result := 'Needs pasclaw mcp auth ' + Name + ' once it is added.'
+  else if EnvVar <> '' then
+    Result := 'Reads its token from $' + EnvVar + ' on the gateway.'
+  else
+    Result := '';
 end;
 
 { ---- Markdown as text ---- }

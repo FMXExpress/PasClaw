@@ -32,7 +32,10 @@ program studio_text_tests;
       three states, a worker's models, ages, the online / stale line;
     - the Logs tab: SSE lines across chunk boundaries, JSON unescaping,
       the level prefix, the filter, a reconnect's replay, the printed line,
-      the count.
+      the count;
+    - the MCP tab: states, the card line and facts, the notes, the summary,
+      tools to their server, env lines and their problems, names, commands,
+      what a save did, catalog entries.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -622,6 +625,176 @@ begin
   CheckEq(LogCountText(12, 120), '12 of 120 lines shown', 'filtered');
 end;
 
+function McpSrv(const Name, Cmd, Args, State, Apply: string;
+  Enabled: Boolean): TMcpServer;
+begin
+  Result := Default(TMcpServer);
+  Result.Name := Name;
+  Result.Cmd := Cmd;
+  Result.Args := Args;
+  Result.Enabled := Enabled;
+  Result.State := State;
+  Result.Error := '';
+  Result.ProtocolVersion := '';
+  Result.Negotiation := '';
+  Result.ServerName := '';
+  Result.ServerVersion := '';
+  Result.Apply := Apply;
+  Result.Removed := False;
+end;
+
+procedure TestMcp;
+var
+  S: TMcpServer;
+  L: TMcpServers;
+begin
+  WriteLn('the MCP tab');
+  Check(McpIsUrl(' HTTPS://x.dev/mcp'), 'a URL, any case, spaces around');
+  Check(McpIsUrl('http://localhost:3000'), 'http too');
+  Check(not McpIsUrl('npx'), 'a command');
+  Check(not McpIsUrl('httpie'), 'not a URL just for starting with http');
+
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'ready', '', False)), 'disabled', 'off in config.json: disabled, running or not');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'failed', '', True)), 'failed', 'failed');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'connecting', '', True)), 'connecting', 'connecting');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', '', '', True)), 'idle', 'never started: idle');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'weird', '', True)), 'idle', 'an unknown state: idle');
+  CheckEq(McpStateLabel('idle'), 'Not connected', 'idle in words');
+  CheckEq(McpStateLabel('disabled'), 'Disabled', 'disabled in words');
+
+  CheckEq(McpCommandText('npx', '-y @x/y'), 'npx -y @x/y', 'a command and its args');
+  CheckEq(McpCommandText('https://x.dev/mcp', 'Bearer ' + SECRET_MASK), 'https://x.dev/mcp', 'a URL''s header is not shown');
+  CheckEq(McpCommandText(' uvx ', ''), 'uvx', 'no args');
+
+  SetLength(L, 3);
+  L[0] := McpSrv('git', 'npx', '', 'ready', '', True);
+  L[1] := McpSrv('git__hub', 'npx', '', 'ready', '', True);
+  L[2] := McpSrv('fs', 'npx', '', 'ready', '', True);
+  CheckEq(McpToolServer('git__hub__search', L), 'git__hub', 'the longest name that starts it');
+  CheckEq(McpToolServer('git__status', L), 'git', 'the shorter name when only it fits');
+  CheckEq(McpToolServer('fs__', L), '', 'nothing after the "__": no server');
+  CheckEq(McpToolServer('web_fetch', L), '', 'a built-in tool');
+  CheckEq(McpToolShort('git__hub__search', 'git__hub'), 'search', 'the tool''s own name');
+  CheckEq(McpToolShort('web_fetch', ''), 'web_fetch', 'no server: the whole name');
+  CheckEq(McpToolDesc('[mcp:fs] Read a file', 'fs'), 'Read a file', 'the bridge''s tag dropped');
+  CheckEq(McpToolDesc('[mcp:git] x', 'fs'), '[mcp:git] x', 'another server''s tag kept');
+
+  S := McpSrv('fs', 'npx', '-y @m/fs /tmp', 'ready', '', True);
+  CheckEq(McpServerLine(S, 12, True), 'stdio' + META_SEP + 'npx -y @m/fs /tmp' + META_SEP + '12 tools', 'a ready stdio server');
+  CheckEq(McpServerLine(S, 0, True), 'stdio' + META_SEP + 'npx -y @m/fs /tmp' + META_SEP + '0 tools', 'ready with none: says 0');
+  CheckEq(McpServerLine(S, 0, False), 'stdio' + META_SEP + 'npx -y @m/fs /tmp', 'tools unknown: left out');
+  S := McpSrv('gh', 'https://api.x/mcp', 'Bearer ' + SECRET_MASK, '', '', True);
+  CheckEq(McpServerLine(S, 0, True), 'HTTP' + META_SEP + 'https://api.x/mcp', 'a URL server not started: no count');
+  S := McpSrv('gh', 'npx', '', 'failed', '', True);
+  S.Error := 'spawn npx'#10'ENOENT';
+  CheckEq(McpServerLine(S, 0, True), 'Couldn''t connect: spawn npx ENOENT', 'failed: why, on one line');
+  S.Removed := True;
+  S.State := 'ready';
+  CheckEq(McpServerLine(S, 3, True), 'Removed from config.json' + META_SEP + '3 tools', 'removed but running');
+
+  S := McpSrv('gh', 'npx', '', 'ready', '', True);
+  CheckEq(McpServerFacts(S), '', 'nothing negotiated yet');
+  S.ProtocolVersion := '2025-06-18';
+  S.Negotiation := 'initialize';
+  S.ServerName := 'github-mcp';
+  S.ServerVersion := '1.2';
+  CheckEq(McpServerFacts(S), 'Protocol 2025-06-18 via initialize' + META_SEP + 'Server github-mcp 1.2', 'protocol and server');
+  S.ProtocolVersion := '';
+  S.ServerName := '';
+  CheckEq(McpServerFacts(S), 'Server 1.2', 'a version alone');
+
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', '', True), True), '', 'ready: nothing to say');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', 'restart', True), True),
+    'Changed in config.json. It runs as it was started until the gateway restarts.', 'changed while running');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', 'restart', False), True),
+    'Turned off in config.json. It keeps running until the gateway restarts.', 'turned off while running');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', '', '', False), True),
+    'Turned off, so the gateway doesn''t start it.', 'off and not running');
+  S := McpSrv('a', 'npx', '', 'failed', 'restart', True);
+  S.Error := 'exit 1';
+  CheckEq(McpServerNote(S, True), 'Changed in config.json. It runs as it was started until the ' +
+    'gateway restarts. Couldn''t connect. exit 1', 'changed, and failed: both');
+  Check(Pos('--no-mcp', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), False)) > 0,
+    'not connected, no live apply: names --no-mcp');
+  Check(Pos('without going through the gateway', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), True)) > 0,
+    'not connected under live apply: added by hand');
+  Check(Pos('Changed', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), True)) = 0,
+    'added since the gateway started: not running, so not "changed"');
+  Check(Pos('Starting up', McpServerNote(McpSrv('a', 'npx', '', 'connecting', '', True), True)) = 1, 'connecting');
+  S := McpSrv('old', '', '', 'ready', 'restart', True);
+  S.Removed := True;
+  CheckEq(McpServerNote(S, True), 'Removed from config.json. It keeps running until the gateway restarts.', 'removed');
+
+  SetLength(L, 0);
+  CheckEq(McpSummary(L, 0, True), 'No MCP servers configured', 'none');
+  SetLength(L, 4);
+  L[0] := McpSrv('a', 'npx', '', 'ready', '', True);
+  L[1] := McpSrv('b', 'npx', '', 'ready', 'restart', True);
+  L[2] := McpSrv('c', 'npx', '', 'failed', '', True);
+  L[3] := McpSrv('d', 'npx', '', 'connecting', '', False);
+  CheckEq(McpSummary(L, 24, True), '4 servers' + META_SEP + '2 ready' + META_SEP + '1 failed' + META_SEP +
+    '24 tools' + META_SEP + '1 waiting for a restart', 'counts; a disabled one isn''t connecting');
+  CheckEq(McpSummary(L, 0, False), '4 servers' + META_SEP + '2 ready' + META_SEP + '1 failed' + META_SEP +
+    '1 waiting for a restart', 'tools unknown: left out');
+  Check(not McpAnyConnecting(L), 'a disabled server connecting doesn''t count');
+  L[3].Enabled := True;
+  Check(McpAnyConnecting(L), 'an enabled one does');
+  CheckEq(McpRestartNames(L), 'b', 'what waits for a restart');
+  L[2].Apply := 'restart';
+  CheckEq(McpRestartNames(L), 'b and c', 'two');
+
+  CheckEq(McpEnvToLines('A=1; B=2;;C=' + SECRET_MASK + ';'), 'A=1'#10'B=2'#10'C=' + SECRET_MASK, 'one a line, blanks out');
+  CheckEq(McpEnvFromLines('A=1'#13#10#13#10' B=2 '#10'C=3;D=4'#13#10), 'A=1;B=2;C=3;D=4', 'lines back, CRLF and ";" both split');
+  CheckEq(McpEnvFromLines(''), '', 'none');
+  CheckEq(McpEnvFromLines('A=1'#13'B=2'), 'A=1;B=2', 'a lone CR separates too');
+  CheckEq(McpEnvProblem('A=1'#10'B_2=x', ''), '', 'fine');
+  CheckEq(McpEnvProblem('TOKEN', ''), 'Write each variable as NAME=value: "TOKEN" has no "=".', 'no =');
+  CheckEq(McpEnvProblem('2X=1', ''), '"2X" isn''t a variable name: letters, digits and _, not starting with a digit.', 'a digit first');
+  CheckEq(McpEnvProblem('A-B=1', ''), '"A-B" isn''t a variable name: letters, digits and _, not starting with a digit.', 'a dash');
+  CheckEq(McpEnvProblem('A=1'#10'A=2', ''), '"A" is set twice.', 'twice');
+  CheckEq(McpEnvProblem('TOKEN=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK), '', 'a saved value kept under its name');
+  CheckEq(McpEnvProblem('KEY=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK),
+    'Enter the value of "KEY" again: a renamed variable doesn''t keep its saved value.', 'a renamed saved value');
+  CheckEq(McpEnvProblem('TOK=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK),
+    'Enter the value of "TOK" again: a renamed variable doesn''t keep its saved value.', 'a name that only starts the saved one');
+  CheckEq(McpEnvProblem(SECRET_MASK, SECRET_MASK), '', 'the whole env masked: kept');
+  CheckEq(McpEnvProblem('A=${HOME}', ''), '', 'a ${VAR} marker is a value');
+
+  CheckEq(McpNameProblem('', []), 'Give the server a name.', 'no name');
+  CheckEq(McpNameProblem('git-hub_2', ['fs']), '', 'a good name');
+  CheckEq(McpNameProblem('_x', []), 'Use letters, digits, - and _ only, starting with a letter or digit. ' +
+    'The name begins each of its tools'' names.', '_ first');
+  CheckEq(McpNameProblem('a b', []), 'Use letters, digits, - and _ only, starting with a letter or digit. ' +
+    'The name begins each of its tools'' names.', 'a space');
+  CheckEq(McpNameProblem(StringOfChar('a', 48), []), '', '48 characters');
+  CheckEq(McpNameProblem(StringOfChar('a', 49), []), 'Use 48 characters or fewer.', '49');
+  CheckEq(McpNameProblem('GitHub', ['github']), 'Another server is already called "GitHub".', 'taken, case ignored');
+
+  CheckEq(McpCmdProblem(' '), 'Enter the command that starts the server, or its URL.', 'nothing');
+  CheckEq(McpCmdProblem('npx'), '', 'a command');
+  CheckEq(McpCmdProblem('https://x.dev/mcp'), '', 'a URL');
+  CheckEq(McpCmdProblem('https://'), 'Enter a full URL, such as https://example.com/mcp.', 'no host');
+  CheckEq(McpCmdProblem('http:///mcp'), 'Enter a full URL, such as https://example.com/mcp.', 'an empty host');
+  CheckEq(McpCmdProblem('https://x.dev/a b'), 'Enter a full URL, such as https://example.com/mcp.', 'a space');
+
+  Check(McpHasMask('Bearer ' + SECRET_MASK), 'a mask');
+  Check(not McpHasMask('Bearer abc'), 'no mask');
+
+  CheckEq(McpApplyText('fs', [], []), '', 'nothing beyond config.json');
+  CheckEq(McpApplyText('fs', ['fs'], []), ' Connecting fs now.', 'connected at once');
+  CheckEq(McpApplyText('fs', [], ['fs']), ' Restart the gateway to apply it.', 'this one waits');
+  CheckEq(McpApplyText('fs', ['fs'], ['git', 'db']), ' Connecting fs now. Restart the gateway to apply git and db.', 'others wait');
+
+  CheckEq(McpCatalogEnv('stdio', 'GITHUB_TOKEN', ''), 'GITHUB_TOKEN=${GITHUB_TOKEN}', 'a command''s token variable');
+  CheckEq(McpCatalogEnv('http', 'LINEAR_KEY', 'Bearer %s'), 'Authorization=Bearer ${LINEAR_KEY}', 'a URL''s header');
+  CheckEq(McpCatalogEnv('http', 'X', ''), '', 'a URL with no header format');
+  CheckEq(McpCatalogEnv('stdio', '', ''), '', 'no variable');
+  CheckEq(McpCatalogEnv('stdio', 'BAD-NAME', ''), '', 'not a variable name');
+  CheckEq(McpCatalogNote(True, 'notion', 'X'), 'Needs pasclaw mcp auth notion once it is added.', 'OAuth first');
+  CheckEq(McpCatalogNote(False, 'gh', 'GITHUB_TOKEN'), 'Reads its token from $GITHUB_TOKEN on the gateway.', 'a token');
+  CheckEq(McpCatalogNote(False, 'fs', ''), '', 'nothing needed');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -709,6 +882,7 @@ begin
   TestStats;
   TestRelay;
   TestLogs;
+  TestMcp;
   TestMarkdown;
   if Failures > 0 then
   begin

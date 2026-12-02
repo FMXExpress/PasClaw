@@ -211,6 +211,31 @@ type
     FMcpTabs: TTabControl;
     FMcpToolArgsMemo: TMemo;
     FMcpToolCombo: TComboBox;
+    { The servers and tools of the last load, and whether the tool list
+      came (without it, counts are left out rather than shown as 0). }
+    FMcpServers: TMcpServers;
+    FMcpTools: TMcpTools;
+    FMcpToolsKnown: Boolean;
+    FMcpLiveApply: Boolean;
+    FMcpLoadSeq: Integer;
+    FMcpOpenSeq: Integer;
+    FMcpPollTimer: TTimer;
+    FMcpSummaryLabel: TLabel;
+    FMcpServerStateLabel: TLabel;
+    FMcpServerNoteLabel: TLabel;
+    FMcpCodeModeCombo: TComboBox;
+    FMcpCatalogCombo: TComboBox;
+    FMcpCatalog: TMcpCatalog;
+    FMcpCatalogTried: Boolean;
+    { The server the form edits ('' for a new one), and its cmd and env as
+      config.json has them: a rename or a changed command is checked, an
+      odd value saved before is not; a masked variable keeps its saved
+      value only under a name the saved env has. FMcpFormNote: what the
+      catalog prefilled. }
+    FMcpEditName: string;
+    FMcpEditCmd: string;
+    FMcpEditEnv: string;
+    FMcpFormNote: string;
     FLoadingChatParams: Boolean;
     FParamsResetButton: TButton;
     FParamsSummaryLabel: TLabel;
@@ -712,7 +737,19 @@ type
     procedure McpServerSaveClick(Sender: TObject);
     procedure McpToolChange(Sender: TObject);
     procedure McpToolInvokeClick(Sender: TObject);
-    procedure McpToolsClick(Sender: TObject);
+    procedure McpListChange(Sender: TObject);
+    procedure McpOpenServer(const Name: string);
+    procedure McpRenderServers;
+    procedure McpShowServerState;
+    procedure McpFillToolCombo;
+    procedure McpPollTick(Sender: TObject);
+    procedure McpCatalogLoad;
+    procedure McpCatalogChange(Sender: TObject);
+    function McpFindServer(const Name: string; out S: TMcpServer): Boolean;
+    function McpTabShown: Boolean;
+    function McpPutServers(const Base, Token, SessionId: string;
+      const Change: TProc<TJSONArray, TJSONArray>; out Connected,
+      Restart: TArray<string>; out SavedText: string): string;
     procedure NavButtonClick(Sender: TObject);
     procedure NavComboChange(Sender: TObject);
     procedure NewSessionClick(Sender: TObject);
@@ -6627,19 +6664,14 @@ begin
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
 
+  { One Refresh: the servers, their state and their tools come together
+    (was Load Servers and Load Tools, which took turns filling one list). }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := 124;
-  Btn.Text := 'Load Tools';
-  Btn.OnClick := McpToolsClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 132;
-  Btn.Text := 'Load Servers';
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.Hint := 'Load the servers, their state and their tools again';
   Btn.OnClick := McpRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -6658,12 +6690,25 @@ begin
   SetControlMargins(LeftPane, 0, 0, GAP_S, 0);
   SetControlPadding(LeftPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(LeftPane, True);
-  AddSectionHeader(LeftPane, 'Registry');
+  AddSectionHeader(LeftPane, 'Servers');
+
+  { "3 servers · 2 ready · 1 failed · 24 tools", and what waits for a
+    restart. }
+  FMcpSummaryLabel := TLabel.Create(Self);
+  FMcpSummaryLabel.Parent := LeftPane;
+  FMcpSummaryLabel.Align := TAlignLayout.Top;
+  FMcpSummaryLabel.Height := 36;
+  FMcpSummaryLabel.WordWrap := True;
+  FMcpSummaryLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpSummaryLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpSummaryLabel.Text := '';
+  StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpSummaryLabel, 0, 0, 0, GAP_XS);
 
   FMcpList := TListBox.Create(Self);
   FMcpList.Parent := LeftPane;
   FMcpList.Align := TAlignLayout.Client;
-  FMcpList.OnChange := McpToolChange;
+  FMcpList.OnChange := McpListChange;
 
   FMcpSplitter := AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -6691,22 +6736,64 @@ begin
     Fields on the grid, actions on their own bar. The action row goes LAST so
     the form reads top-down as name, command, args, then what to do with
     them. }
+  { The selected server's state and what it means (why it failed, what
+    waits for a restart), above its fields. }
+  FMcpServerStateLabel := TLabel.Create(Self);
+  FMcpServerStateLabel.Parent := ServerTab;
+  FMcpServerStateLabel.Align := TAlignLayout.Top;
+  FMcpServerStateLabel.Height := 22;
+  FMcpServerStateLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  SetControlMargins(FMcpServerStateLabel, 0, GAP_S, 0, 0);
+
+  FMcpServerNoteLabel := TLabel.Create(Self);
+  FMcpServerNoteLabel.Parent := ServerTab;
+  FMcpServerNoteLabel.Align := TAlignLayout.Top;
+  FMcpServerNoteLabel.Height := 36;
+  FMcpServerNoteLabel.WordWrap := True;
+  FMcpServerNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpServerNoteLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMcpServerNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpServerNoteLabel, 0, 0, 0, GAP_S);
+
+  FMcpCatalogCombo := TComboBox.Create(Self);
+  FMcpCatalogCombo.Items.Add('Start from the catalog (loading' + TEXT_ELLIPSIS + ')');
+  FMcpCatalogCombo.ItemIndex := 0;
+  FMcpCatalogCombo.Hint := 'Fill the form from a server PasClaw knows; Save adds it';
+  FMcpCatalogCombo.OnChange := McpCatalogChange;
+  AddFormRow(ServerTab, 'Catalog', FMcpCatalogCombo);
+
   FMcpServerNameEdit := TEdit.Create(Self);
-  FMcpServerNameEdit.TextPrompt := 'MCP server name';
+  FMcpServerNameEdit.TextPrompt := 'github';
+  FMcpServerNameEdit.Hint := 'Letters, digits, - and _. Its tools are called name__tool.';
   AddFormRow(ServerTab, 'Name', FMcpServerNameEdit);
 
   FMcpServerCmdEdit := TEdit.Create(Self);
-  FMcpServerCmdEdit.TextPrompt := 'command';
+  FMcpServerCmdEdit.TextPrompt := 'npx, or a URL such as https://example.com/mcp';
+  FMcpServerCmdEdit.Hint := 'The program that starts the server (spoken to over stdin ' +
+    'and stdout), or its URL (Streamable HTTP)';
   AddFormRow(ServerTab, 'Command', FMcpServerCmdEdit);
 
   FMcpServerArgsEdit := TEdit.Create(Self);
-  FMcpServerArgsEdit.TextPrompt := 'args';
+  FMcpServerArgsEdit.TextPrompt := '-y @modelcontextprotocol/server-github';
+  FMcpServerArgsEdit.Hint := 'Split like a shell would. For a URL, the Authorization ' +
+    'header pasclaw mcp install wrote, shown masked and kept when left as it is.';
   AddFormRow(ServerTab, 'Args', FMcpServerArgsEdit);
 
   FMcpServerEnabledCheck := TCheckBox.Create(Self);
   FMcpServerEnabledCheck.Text := 'Enabled';
+  FMcpServerEnabledCheck.Hint := 'Off: kept in config.json, not started';
   FMcpServerEnabledCheck.IsChecked := True;
   AddFormRow(ServerTab, 'State', FMcpServerEnabledCheck, 140);
+
+  FMcpCodeModeCombo := TComboBox.Create(Self);
+  FMcpCodeModeCombo.Items.Add('Follow the default');
+  FMcpCodeModeCombo.Items.Add('Code Mode');
+  FMcpCodeModeCombo.Items.Add('Classic tools');
+  FMcpCodeModeCombo.ItemIndex := 0;
+  FMcpCodeModeCombo.Hint := 'Code Mode: its tools are called from execute_code scripts. ' +
+    'Classic: they are sent to the model as tools.';
+  AddFormRow(ServerTab, 'Tools', FMcpCodeModeCombo, 220);
 
   Row := TLayout.Create(Self);
   Row.Parent := ServerTab;
@@ -6737,13 +6824,14 @@ begin
   Btn.Text := 'Remove';
   Btn.OnClick := McpServerRemoveClick;
 
-  AddSectionHeader(ServerTab, 'Environment');
+  AddSectionHeader(ServerTab, 'Environment variables');
 
   FMcpServerEnvMemo := TMemo.Create(Self);
   FMcpServerEnvMemo.Parent := ServerTab;
   FMcpServerEnvMemo.Align := TAlignLayout.Client;
   FMcpServerEnvMemo.WordWrap := False;
-  FMcpServerEnvMemo.TextPrompt := 'env string, JSON, or KEY=VALUE lines';
+  FMcpServerEnvMemo.TextPrompt := 'One a line: NAME=value. A saved value shows as ' +
+    SECRET_MASK + ' and is kept; ${VAR} reads VAR from the gateway''s environment.';
   SetControlMargins(FMcpServerEnvMemo, 0, GAP_XS, 0, 0);
 
   ToolTab := TTabItem.Create(Self);
@@ -6849,7 +6937,14 @@ begin
   AddCardListItem(FMcpResultList, 'No result yet',
     'Invoke a selected MCP tool to see native result cards.', '', 48, False);
 
+  { While a server is connecting, the tab looks again every 3 s. }
+  FMcpPollTimer := TTimer.Create(Self);
+  FMcpPollTimer.Interval := 3000;
+  FMcpPollTimer.Enabled := False;
+  FMcpPollTimer.OnTimer := McpPollTick;
+
   Tabs.TabIndex := 0;
+  McpShowServerState;
 end;
 
 procedure TMasterDetailForm.BuildSkillsPanel(AParent: TFmxObject);
@@ -21496,30 +21591,107 @@ begin
   FileDownloadClick(Sender);
 end;
 
+function McpEntryFromForm(Old: TJSONObject; const NameText, CmdText, ArgsText,
+  EnvText: string; Enabled: Boolean; const CodeMode: string): TJSONObject;
+{ The mcp_servers entry the form describes. Old (nil for a new server):
+  its keys keep their order, and the ones the form doesn't know keep their
+  values. CodeMode '' takes codemode out: the default. }
+const
+  Keys: array[0..5] of string = ('name', 'cmd', 'args', 'env', 'enabled',
+    'codemode');
+var
+  Done: array[0..5] of Boolean;
+  I: Integer;
+  K: Integer;
+  Pair: TJSONPair;
+  Values: array[0..5] of TJSONValue;
+begin
+  Values[0] := TJSONString.Create(NameText);
+  Values[1] := TJSONString.Create(CmdText);
+  Values[2] := TJSONString.Create(ArgsText);
+  Values[3] := TJSONString.Create(EnvText);
+  if Enabled then
+    Values[4] := TJSONTrue.Create
+  else
+    Values[4] := TJSONFalse.Create;
+  if CodeMode = 'true' then
+    Values[5] := TJSONTrue.Create
+  else if CodeMode = 'false' then
+    Values[5] := TJSONFalse.Create
+  else
+    Values[5] := nil;
+  for K := 0 to 5 do
+    Done[K] := False;
+  Result := TJSONObject.Create;
+  if Old <> nil then
+    for Pair in Old do
+    begin
+      K := -1;
+      for I := 0 to 5 do
+        if Pair.JsonString.Value = Keys[I] then
+          K := I;
+      if K < 0 then
+        Result.AddPair(Pair.JsonString.Value, CloneJsonValue(Pair.JsonValue))
+      else if not Done[K] then
+      begin
+        Done[K] := True;
+        if Values[K] <> nil then
+          Result.AddPair(Keys[K], Values[K]);
+      end;
+    end;
+  for K := 0 to 5 do
+    if (not Done[K]) and (Values[K] <> nil) then
+      Result.AddPair(Keys[K], Values[K]);
+end;
+
 procedure TMasterDetailForm.McpRefreshClick(Sender: TObject);
+{ GET /v1/mcp (each server in config.json and, once this gateway started
+  it, what its connection negotiated) and GET /v1/mcp/tools (the tools
+  they registered; without it the rows leave counts out). Only the latest
+  load lands. While a server is connecting and this tab is open, it looks
+  again every 3 s. }
 var
   Base: string;
-  Token: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('loading MCP servers...');
+  Inc(FMcpLoadSeq);
+  Seq := FMcpLoadSeq;
+  if FMcpPollTimer <> nil then
+    FMcpPollTimer.Enabled := False;
+  if Sender <> nil then
+    SetStatus('loading MCP servers...');
   if (FMcpList <> nil) and (FMcpList.Count = 0) then
-    SetListMessage(FMcpList, 'Loading...');
+    SetListMessage(FMcpList, 'Loading' + TEXT_ELLIPSIS);
+  if not FMcpCatalogTried then
+    McpCatalogLoad;
   TTask.Run(
     procedure
     var
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
+      ToolsStatus: Integer;
+      ToolsText: string;
     begin
+      ToolsText := '';
+      ToolsStatus := 0;
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp', '',
           '', 'application/json', Status);
         if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('mcp HTTP %d: %s', [Status, ResponseText]);
+          ErrorText := Format('HTTP %d', [Status])
+        else
+          try
+            ToolsText := HttpText(Base, Token, SessionId, 'GET',
+              '/v1/mcp/tools', '', '', 'application/json', ToolsStatus);
+          except
+            ToolsStatus := 0;
+          end;
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -21528,25 +21700,855 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          DetailText: string;
           I: Integer;
-          Memo: TMemo;
+          K: Integer;
+          Known: Boolean;
+          Live: Boolean;
+          Root: TJSONValue;
+          Row: TJSONObject;
+          S: TMcpServer;
+          Schema: TJSONValue;
+          Servers: TMcpServers;
+          T: TMcpTool;
+          Tools: TMcpTools;
+          Value: TJSONValue;
+        begin
+          if Seq <> FMcpLoadSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetStatus('MCP failed: ' + ErrorText);
+            SetLength(FMcpServers, 0);
+            SetListMessage(FMcpList, 'Couldn''t load the MCP servers: ' + ErrorText);
+            ShowLoadNotice('mcp', 'Couldn''t load the MCP servers: ' + ErrorText);
+            if FMcpSummaryLabel <> nil then
+              FMcpSummaryLabel.Text := '';
+            Exit;
+          end;
+          ClearLoadNotice('mcp');
+          SetLength(Servers, 0);
+          Live := False;
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+            begin
+              Live := JsonAsBool(TJSONObject(Root), 'live_apply');
+              Value := TJSONObject(Root).GetValue('servers');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    S.Name := JsonAsString(Row, 'name');
+                    S.Cmd := JsonAsString(Row, 'cmd');
+                    S.Args := JsonAsString(Row, 'args');
+                    S.Enabled := JsonAsBool(Row, 'enabled');
+                    S.State := JsonAsString(Row, 'state');
+                    S.Error := JsonAsString(Row, 'error');
+                    S.ProtocolVersion := JsonAsString(Row, 'protocol_version');
+                    S.Negotiation := JsonAsString(Row, 'negotiation');
+                    S.ServerName := JsonAsString(Row, 'server_name');
+                    S.ServerVersion := JsonAsString(Row, 'server_version');
+                    S.Apply := JsonAsString(Row, 'apply');
+                    S.Removed := JsonAsBool(Row, 'removed');
+                    K := Length(Servers);
+                    SetLength(Servers, K + 1);
+                    Servers[K] := S;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+
+          Known := False;
+          SetLength(Tools, 0);
+          if IsHttpOk(ToolsStatus) then
+          begin
+            Root := TJSONObject.ParseJSONValue(ToolsText);
+            try
+              if Root is TJSONObject then
+              begin
+                Value := TJSONObject(Root).GetValue('tools');
+                if Value is TJSONArray then
+                begin
+                  Known := True;
+                  Arr := TJSONArray(Value);
+                  for I := 0 to Arr.Count - 1 do
+                    if Arr.Items[I] is TJSONObject then
+                    begin
+                      Row := TJSONObject(Arr.Items[I]);
+                      T.Name := JsonAsString(Row, 'name');
+                      if T.Name = '' then
+                        Continue;
+                      T.Server := McpToolServer(T.Name, Servers);
+                      T.Description := McpToolDesc(JsonAsString(Row,
+                        'description'), T.Server);
+                      Schema := Row.GetValue('schema');
+                      if Schema = nil then
+                        Schema := Row.GetValue('input_schema');
+                      if Schema = nil then
+                        Schema := Row.GetValue('parameters');
+                      if Schema = nil then
+                        T.Schema := '{}'
+                      else
+                        T.Schema := JsonPretty(Schema);
+                      K := Length(Tools);
+                      SetLength(Tools, K + 1);
+                      Tools[K] := T;
+                    end;
+                end;
+              end;
+            finally
+              Root.Free;
+            end;
+          end;
+
+          FMcpServers := Servers;
+          FMcpTools := Tools;
+          FMcpToolsKnown := Known;
+          FMcpLiveApply := Live;
+          McpRenderServers;
+          McpFillToolCombo;
+          if McpAnyConnecting(FMcpServers) and McpTabShown and
+            (FMcpPollTimer <> nil) then
+            FMcpPollTimer.Enabled := True;
+          SetStatus('MCP servers loaded');
+        end);
+    end);
+end;
+
+function TMasterDetailForm.McpTabShown: Boolean;
+begin
+  Result := (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, 'MCP');
+end;
+
+procedure TMasterDetailForm.McpPollTick(Sender: TObject);
+begin
+  if FMcpPollTimer <> nil then
+    FMcpPollTimer.Enabled := False;
+  if McpTabShown then
+    McpRefreshClick(nil);
+end;
+
+function TMasterDetailForm.McpFindServer(const Name: string;
+  out S: TMcpServer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FMcpServers) do
+    if FMcpServers[I].Name = Name then
+    begin
+      S := FMcpServers[I];
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+procedure TMasterDetailForm.McpRenderServers;
+{ A card a server: its name and state ("Restart to apply" when
+  config.json and the running server differ), then its transport, command
+  and tools, or why it failed; the note on hover. The selected server
+  stays selected, and the form isn't reloaded under the user. }
+var
+  Count: Integer;
+  HintText: string;
+  I: Integer;
+  Item: TListBoxItem;
+  J: Integer;
+  N: Integer;
+  Restart: string;
+  St: string;
+  Title: string;
+begin
+  if FMcpList = nil then
+    Exit;
+  FMcpList.OnChange := nil;
+  try
+    FMcpList.Clear;
+    if Length(FMcpServers) = 0 then
+      SetListMessage(FMcpList, 'No MCP servers configured. A server gives the ' +
+        'agent tools it doesn''t have built in, such as a browser, a database ' +
+        'or an issue tracker: add one with New, or start from the catalog.')
+    else
+      for I := 0 to High(FMcpServers) do
+      begin
+        St := McpStateOf(FMcpServers[I]);
+        N := 0;
+        for J := 0 to High(FMcpTools) do
+          if FMcpTools[J].Server = FMcpServers[I].Name then
+            Inc(N);
+        Title := FMcpServers[I].Name + META_SEP + McpStateLabel(St);
+        if FMcpServers[I].Apply = 'restart' then
+          Title := Title + META_SEP + 'Restart to apply';
+        Item := AddCardListItem(FMcpList, Title,
+          McpServerLine(FMcpServers[I], N, FMcpToolsKnown),
+          'server' + #9 + FMcpServers[I].Name, 60, St = 'ready');
+        HintText := McpServerNote(FMcpServers[I], FMcpLiveApply);
+        if McpServerFacts(FMcpServers[I]) <> '' then
+          HintText := Trim(HintText + sLineBreak + McpServerFacts(FMcpServers[I]));
+        SetCardHint(Item, HintText);
+        if (FMcpEditName <> '') and (FMcpServers[I].Name = FMcpEditName) then
+          FMcpList.ItemIndex := FMcpList.Count - 1;
+      end;
+  finally
+    FMcpList.OnChange := McpListChange;
+  end;
+
+  if FMcpSummaryLabel <> nil then
+  begin
+    Count := 0;
+    for J := 0 to High(FMcpTools) do
+      if FMcpTools[J].Server <> '' then
+        Inc(Count);
+    Restart := McpRestartNames(FMcpServers);
+    FMcpSummaryLabel.Text := McpSummary(FMcpServers, Count, FMcpToolsKnown);
+    if Restart <> '' then
+    begin
+      FMcpSummaryLabel.Text := FMcpSummaryLabel.Text + sLineBreak +
+        'Restart the gateway to apply the changes to ' + Restart + '.';
+      StyleLabel(FMcpSummaryLabel, UI_WARN, TXT_BODY, False);
+    end
+    else
+      StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
+    FMcpSummaryLabel.Hint := FMcpSummaryLabel.Text;
+  end;
+  McpShowServerState;
+end;
+
+procedure TMasterDetailForm.McpShowServerState;
+{ Above the form: the server's name, state, what it negotiated and its
+  tool count, then what that means -- or, for a new server, how to start. }
+var
+  Facts: string;
+  J: Integer;
+  N: Integer;
+  Note: string;
+  S: TMcpServer;
+  St: string;
+  Text: string;
+begin
+  if (FMcpServerStateLabel = nil) or (FMcpServerNoteLabel = nil) then
+    Exit;
+  if FMcpEditName = '' then
+  begin
+    Text := 'New server';
+    if FMcpFormNote <> '' then
+      Note := FMcpFormNote
+    else
+      Note := 'Give it a name and the command that starts it, or its URL, ' +
+        'or start from the catalog. Save adds it to config.json.';
+    StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end
+  else if not McpFindServer(FMcpEditName, S) then
+  begin
+    Text := FMcpEditName;
+    Note := 'The gateway didn''t list this server. Refresh to look again.';
+    StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end
+  else
+  begin
+    St := McpStateOf(S);
+    N := 0;
+    for J := 0 to High(FMcpTools) do
+      if FMcpTools[J].Server = S.Name then
+        Inc(N);
+    Text := S.Name + META_SEP + McpStateLabel(St);
+    Facts := McpServerFacts(S);
+    if Facts <> '' then
+      Text := Text + META_SEP + Facts;
+    if FMcpToolsKnown and ((N > 0) or (St = 'ready')) then
+      Text := Text + META_SEP + CountNoun(N, 'tool', 'tools');
+    Note := McpServerNote(S, FMcpLiveApply);
+    if S.Removed then
+      Note := Note + ' There is nothing in config.json to edit.';
+    if (St = 'failed') or (S.Apply = 'restart') then
+      StyleLabel(FMcpServerStateLabel, UI_WARN, TXT_TITLE, True)
+    else
+      StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end;
+  FMcpServerStateLabel.Text := Text;
+  FMcpServerStateLabel.Hint := Text;
+  FMcpServerNoteLabel.Text := Note;
+  FMcpServerNoteLabel.Hint := Note;
+end;
+
+procedure TMasterDetailForm.McpFillToolCombo;
+{ The Tool tab's list, keeping the picked tool (and its filled-in form)
+  when it is still there. }
+var
+  I: Integer;
+  Keep: string;
+begin
+  if FMcpToolCombo = nil then
+    Exit;
+  Keep := ComboSelectedText(FMcpToolCombo);
+  FMcpToolCombo.OnChange := nil;
+  try
+    FMcpToolCombo.Items.Clear;
+    for I := 0 to High(FMcpTools) do
+      FMcpToolCombo.Items.Add(FMcpTools[I].Name);
+    FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Keep);
+    if (FMcpToolCombo.ItemIndex < 0) and (FMcpToolCombo.Items.Count > 0) then
+      FMcpToolCombo.ItemIndex := 0;
+  finally
+    FMcpToolCombo.OnChange := McpToolChange;
+  end;
+  if ComboSelectedText(FMcpToolCombo) <> Keep then
+    McpToolChange(FMcpToolCombo);
+end;
+
+procedure TMasterDetailForm.McpListChange(Sender: TObject);
+var
+  Parts: TArray<string>;
+begin
+  if (FMcpList = nil) or (FMcpList.Selected = nil) then
+    Exit;
+  Parts := FMcpList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or not SameText(Parts[0], 'server') then
+    Exit;
+  if FMcpTabs <> nil then
+    FMcpTabs.TabIndex := 0;
+  McpOpenServer(Parts[1]);
+end;
+
+procedure TMasterDetailForm.McpOpenServer(const Name: string);
+{ The form from config.json as saved (secrets masked). GET /v1/mcp leaves
+  out env and codemode: a form filled from it saved the server back
+  without its variables. A server running but no longer in config.json
+  has nothing to edit. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FMcpOpenSeq);
+  Seq := FMcpOpenSeq;
+  FMcpEditName := Name;
+  FMcpEditCmd := '';
+  FMcpEditEnv := '';
+  FMcpFormNote := '';
+  McpShowServerState;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+          '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Entry: string;
+          I: Integer;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if Seq <> FMcpOpenSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t read config.json to open "' + Name +
+              '": ' + ErrorText);
+            Exit;
+          end;
+          Entry := '';
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('mcp_servers');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if (Arr.Items[I] is TJSONObject) and
+                    (JsonAsString(TJSONObject(Arr.Items[I]), 'name') = Name) then
+                  begin
+                    Entry := Arr.Items[I].ToJSON;
+                    Break;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          if Entry <> '' then
+            McpServerLoadFromJson(Entry)
+          else
+          begin
+            FMcpServerNameEdit.Text := Name;
+            FMcpServerCmdEdit.Text := '';
+            FMcpServerArgsEdit.Text := '';
+            FMcpServerEnvMemo.Lines.Clear;
+          end;
+          McpShowServerState;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerClearClick(Sender: TObject);
+{ New: an empty form for a server to add. }
+begin
+  Inc(FMcpOpenSeq);   { an open still loading doesn't land over it }
+  FMcpEditName := '';
+  FMcpEditCmd := '';
+  FMcpEditEnv := '';
+  FMcpFormNote := '';
+  if FMcpServerNameEdit <> nil then
+    FMcpServerNameEdit.Text := '';
+  if FMcpServerCmdEdit <> nil then
+    FMcpServerCmdEdit.Text := '';
+  if FMcpServerArgsEdit <> nil then
+    FMcpServerArgsEdit.Text := '';
+  if FMcpServerEnvMemo <> nil then
+    FMcpServerEnvMemo.Lines.Clear;
+  if FMcpServerEnabledCheck <> nil then
+    FMcpServerEnabledCheck.IsChecked := True;
+  if FMcpCodeModeCombo <> nil then
+    FMcpCodeModeCombo.ItemIndex := 0;
+  if FMcpList <> nil then
+  begin
+    FMcpList.OnChange := nil;
+    FMcpList.ItemIndex := -1;
+    FMcpList.OnChange := McpListChange;
+  end;
+  if FMcpTabs <> nil then
+    FMcpTabs.TabIndex := 0;
+  McpShowServerState;
+  SetStatus('new MCP server');
+end;
+
+procedure TMasterDetailForm.McpServerLoadFromJson(const JsonText: string);
+{ The form from an mcp_servers entry as config.json has it (secrets
+  masked); env one variable a line. A missing enabled means on, as the
+  gateway reads it. }
+var
+  Obj: TJSONObject;
+  Root: TJSONValue;
+  Value: TJSONValue;
+begin
+  Root := TJSONObject.ParseJSONValue(JsonText);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Obj := TJSONObject(Root);
+    FMcpEditCmd := JsonAsString(Obj, 'cmd');
+    FMcpEditEnv := JsonAsString(Obj, 'env');
+    if FMcpServerNameEdit <> nil then
+      FMcpServerNameEdit.Text := JsonAsString(Obj, 'name');
+    if FMcpServerCmdEdit <> nil then
+      FMcpServerCmdEdit.Text := FMcpEditCmd;
+    if FMcpServerArgsEdit <> nil then
+      FMcpServerArgsEdit.Text := JsonAsString(Obj, 'args');
+    if FMcpServerEnvMemo <> nil then
+      FMcpServerEnvMemo.Lines.Text := McpEnvToLines(FMcpEditEnv);
+    if FMcpServerEnabledCheck <> nil then
+      FMcpServerEnabledCheck.IsChecked := (Obj.GetValue('enabled') = nil) or
+        JsonAsBool(Obj, 'enabled');
+    if FMcpCodeModeCombo <> nil then
+    begin
+      Value := Obj.GetValue('codemode');
+      if Value is TJSONTrue then
+        FMcpCodeModeCombo.ItemIndex := 1
+      else if Value is TJSONFalse then
+        FMcpCodeModeCombo.ItemIndex := 2
+      else
+        FMcpCodeModeCombo.ItemIndex := 0;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TMasterDetailForm.McpPutServers(const Base, Token, SessionId: string;
+  const Change: TProc<TJSONArray, TJSONArray>; out Connected,
+  Restart: TArray<string>; out SavedText: string): string;
+{ Off the UI thread: config.json as saved (secrets masked), its
+  mcp_servers rebuilt by Change (from the old array, nil when there is
+  none, into the new one; it raises to refuse), PUT back -- the request
+  Settings sends, so masks elsewhere go back as masks and are kept.
+  Returns '' or what went wrong; Connected and Restart are what the
+  gateway did with the servers. }
+
+  procedure ReadNames(Obj: TJSONObject; const Key: string;
+    var Names: TArray<string>);
+  var
+    I: Integer;
+    V: TJSONValue;
+  begin
+    SetLength(Names, 0);
+    V := Obj.GetValue(Key);
+    if V is TJSONArray then
+      for I := 0 to TJSONArray(V).Count - 1 do
+        if TJSONArray(V).Items[I] is TJSONString then
+        begin
+          SetLength(Names, Length(Names) + 1);
+          Names[High(Names)] := TJSONString(TJSONArray(V).Items[I]).Value;
+        end;
+  end;
+
+var
+  Config: TJSONObject;
+  Mcp: TJSONValue;
+  NewServers: TJSONArray;
+  Old: TJSONValue;
+  Resp: TJSONValue;
+  Root: TJSONValue;
+  Status: Integer;
+  Text: string;
+begin
+  Result := '';
+  SetLength(Connected, 0);
+  SetLength(Restart, 0);
+  SavedText := '';
+  Root := nil;
+  Resp := nil;
+  NewServers := nil;
+  try
+    try
+      Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+        '', '', 'application/json', Status);
+      if not IsHttpOk(Status) then
+        raise Exception.CreateFmt('couldn''t read config.json (HTTP %d)', [Status]);
+      Root := TJSONObject.ParseJSONValue(Text);
+      if not (Root is TJSONObject) then
+        raise Exception.Create('config.json as saved isn''t a JSON object');
+      Config := TJSONObject(Root);
+      Old := Config.GetValue('mcp_servers');
+      NewServers := TJSONArray.Create;
+      if Old is TJSONArray then
+        Change(TJSONArray(Old), NewServers)
+      else
+        Change(nil, NewServers);
+      Config.RemovePair('mcp_servers').Free;
+      Config.AddPair('mcp_servers', NewServers);
+      NewServers := nil;
+      SavedText := Config.ToJSON;
+      Text := HttpText(Base, Token, SessionId, 'PUT', '/v1/config', SavedText,
+        'application/json', 'application/json', Status);
+      Resp := TJSONObject.ParseJSONValue(Text);
+      if not IsHttpOk(Status) or not (Resp is TJSONObject) or
+        not JsonAsBool(TJSONObject(Resp), 'saved') then
+      begin
+        if (Resp is TJSONObject) and (JsonAsString(TJSONObject(Resp), 'error') <> '') then
+          raise Exception.Create(JsonAsString(TJSONObject(Resp), 'error'));
+        raise Exception.CreateFmt('the gateway didn''t save it (HTTP %d)', [Status]);
+      end;
+      Mcp := TJSONObject(Resp).GetValue('mcp');
+      if Mcp is TJSONObject then
+      begin
+        ReadNames(TJSONObject(Mcp), 'connected', Connected);
+        ReadNames(TJSONObject(Mcp), 'restart', Restart);
+      end;
+    except
+      on E: Exception do
+        Result := E.Message;
+    end;
+  finally
+    NewServers.Free;
+    Resp.Free;
+    Root.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.McpServerSaveClick(Sender: TObject);
+{ Adds the server, or saves the one opened: config.json as saved, this
+  one mcp_servers entry changed (its other keys, and the other servers,
+  as they are), PUT back. Masked values go back as masks and the gateway
+  keeps them -- matched by name, so a rename with saved values is refused.
+  The notice says what connected at once and what waits for a restart. }
+var
+  ArgsText: string;
+  Base: string;
+  CmdText: string;
+  CodeMode: string;
+  Enabled: Boolean;
+  EnvText: string;
+  I: Integer;
+  IsNew: Boolean;
+  NameText: string;
+  OldName: string;
+  Others: TArray<string>;
+  Problem: string;
+  Renamed: Boolean;
+  SessionId: string;
+  Token: string;
+begin
+  NameText := Trim(FMcpServerNameEdit.Text);
+  CmdText := Trim(FMcpServerCmdEdit.Text);
+  ArgsText := Trim(FMcpServerArgsEdit.Text);
+  EnvText := McpEnvFromLines(FMcpServerEnvMemo.Lines.Text);
+  Enabled := (FMcpServerEnabledCheck = nil) or FMcpServerEnabledCheck.IsChecked;
+  CodeMode := '';
+  if FMcpCodeModeCombo <> nil then
+    case FMcpCodeModeCombo.ItemIndex of
+      1: CodeMode := 'true';
+      2: CodeMode := 'false';
+    end;
+  OldName := FMcpEditName;
+  IsNew := OldName = '';
+  Renamed := (not IsNew) and (NameText <> OldName);
+
+  { What the gateway would refuse or quietly lose, before asking it. A
+    field is checked when it is new or changed: an odd value already in
+    config.json is not this form's to refuse. }
+  Problem := '';
+  if IsNew or Renamed then
+  begin
+    SetLength(Others, 0);
+    for I := 0 to High(FMcpServers) do
+      if (not FMcpServers[I].Removed) and (FMcpServers[I].Name <> OldName) then
+      begin
+        SetLength(Others, Length(Others) + 1);
+        Others[High(Others)] := FMcpServers[I].Name;
+      end;
+    Problem := McpNameProblem(NameText, Others);
+    if (Problem = '') and Renamed and (McpHasMask(EnvText) or McpHasMask(ArgsText)) then
+      Problem := 'The saved values belong to "' + OldName + '". Enter them again ' +
+        'to rename it, or keep the old name.';
+  end;
+  if (Problem = '') and (IsNew or (CmdText <> Trim(FMcpEditCmd))) then
+    Problem := McpCmdProblem(CmdText);
+  if Problem = '' then
+    Problem := McpEnvProblem(FMcpServerEnvMemo.Lines.Text, FMcpEditEnv);
+  if Problem <> '' then
+  begin
+    ShowTabNotice('mcp', 'Not saved: ' + Problem);
+    SetStatus('MCP server not saved');
+    Exit;
+  end;
+
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('saving MCP server...');
+  TTask.Run(
+    procedure
+    var
+      Connected: TArray<string>;
+      ErrorText: string;
+      Restart: TArray<string>;
+      SavedText: string;
+    begin
+      ErrorText := McpPutServers(Base, Token, SessionId,
+        procedure(OldArr, NewArr: TJSONArray)
+        var
+          Found: Boolean;
+          J: Integer;
+          Item: TJSONValue;
+          ItemName: string;
+        begin
+          Found := False;
+          if OldArr <> nil then
+            for J := 0 to OldArr.Count - 1 do
+            begin
+              Item := OldArr.Items[J];
+              ItemName := '';
+              if Item is TJSONObject then
+                ItemName := JsonAsString(TJSONObject(Item), 'name');
+              if (not IsNew) and (not Found) and (Item is TJSONObject) and
+                (ItemName = OldName) then
+              begin
+                Found := True;
+                NewArr.AddElement(McpEntryFromForm(TJSONObject(Item), NameText,
+                  CmdText, ArgsText, EnvText, Enabled, CodeMode));
+              end
+              else
+              begin
+                if (IsNew or Renamed) and SameText(ItemName, NameText) then
+                  raise Exception.Create('another server is already called "' +
+                    NameText + '"');
+                NewArr.AddElement(CloneJsonValue(Item));
+              end;
+            end;
+          if (not IsNew) and not Found then
+            raise Exception.Create('"' + OldName + '" is no longer in config.json');
+          if IsNew then
+            NewArr.AddElement(McpEntryFromForm(nil, NameText, CmdText, ArgsText,
+              EnvText, Enabled, CodeMode));
+        end, Connected, Restart, SavedText);
+
+      TThread.Queue(nil,
+        procedure
+        var
+          BodyMemo: TMemo;
+          Verb: string;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t save "' + NameText + '": ' + ErrorText);
+            SetStatus('MCP server save failed');
+            Exit;
+          end;
+          if IsNew then
+            Verb := 'Added'
+          else
+            Verb := 'Saved';
+          ShowTabNotice('mcp', Verb + ' "' + NameText + '" in config.json.' +
+            McpApplyText(NameText, Connected, Restart), False);
+          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
+            BodyMemo.Lines.Text := SavedText;
+          ConfigRenderEditor;
+          McpOpenServer(NameText);   { the form again, secrets masked }
+          McpRefreshClick(nil);
+          SetStatus('MCP server saved');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerRemoveClick(Sender: TObject);
+{ Takes the opened server out of config.json, after asking. A running
+  server keeps running until the gateway restarts, and the question says
+  so. }
+var
+  Base: string;
+  NameText: string;
+  Question: string;
+  S: TMcpServer;
+  SessionId: string;
+  Token: string;
+begin
+  NameText := FMcpEditName;
+  if NameText = '' then
+  begin
+    SetStatus('select an MCP server to remove');
+    Exit;
+  end;
+  if McpFindServer(NameText, S) and (S.State <> '') then
+    Question := Format('Remove the MCP server "%s"? It is taken out of ' +
+      'config.json. It keeps running until the gateway restarts.', [NameText])
+  else
+    Question := Format('Remove the MCP server "%s"? It is taken out of ' +
+      'config.json, and its tools with it.', [NameText]);
+  if not ConfirmAction(Question) then
+    Exit;
+
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('removing MCP server...');
+  TTask.Run(
+    procedure
+    var
+      Connected: TArray<string>;
+      ErrorText: string;
+      Restart: TArray<string>;
+      SavedText: string;
+    begin
+      ErrorText := McpPutServers(Base, Token, SessionId,
+        procedure(OldArr, NewArr: TJSONArray)
+        var
+          Found: Boolean;
+          J: Integer;
+        begin
+          Found := False;
+          if OldArr <> nil then
+            for J := 0 to OldArr.Count - 1 do
+              if (not Found) and (OldArr.Items[J] is TJSONObject) and
+                (JsonAsString(TJSONObject(OldArr.Items[J]), 'name') = NameText) then
+                Found := True
+              else
+                NewArr.AddElement(CloneJsonValue(OldArr.Items[J]));
+          if not Found then
+            raise Exception.Create('"' + NameText + '" is no longer in config.json');
+        end, Connected, Restart, SavedText);
+
+      TThread.Queue(nil,
+        procedure
+        var
+          BodyMemo: TMemo;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t remove "' + NameText + '": ' + ErrorText);
+            SetStatus('MCP server remove failed');
+            Exit;
+          end;
+          ShowTabNotice('mcp', 'Removed "' + NameText + '" from config.json.' +
+            McpApplyText(NameText, Connected, Restart), False);
+          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
+            BodyMemo.Lines.Text := SavedText;
+          McpServerClearClick(nil);
+          ConfigRenderEditor;
+          McpRefreshClick(nil);
+          SetStatus('MCP server removed');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpCatalogLoad;
+{ The bundled catalog (GET /v1/mcp/catalog) into the Catalog list, once a
+  run; a failed load is tried again with the next refresh. }
+var
+  Base: string;
+  SessionId: string;
+  Token: string;
+begin
+  if FMcpCatalogCombo = nil then
+    Exit;
+  FMcpCatalogTried := True;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp/catalog', '',
+          '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Cat: TMcpCatalog;
+          Entry: TMcpCatalogEntry;
+          I: Integer;
           Root: TJSONValue;
           Row: TJSONObject;
           Value: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP failed: ' + ErrorText);
-            SetListMessage(FMcpList, 'Could not load the MCP servers: ' + ErrorText);
-            ShowLoadNotice('mcp', 'Could not load the MCP servers: ' + ErrorText);
-            Exit;
-          end;
-          ClearLoadNotice('mcp');
-          if FMcpList <> nil then
-          begin
-            FMcpList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+          FMcpCatalogCombo.OnChange := nil;
+          try
+            FMcpCatalogCombo.Items.Clear;
+            if ErrorText <> '' then
+            begin
+              FMcpCatalogTried := False;
+              FMcpCatalogCombo.Items.Add('The catalog isn''t available (' +
+                ErrorText + ')');
+              FMcpCatalogCombo.ItemIndex := 0;
+              Exit;
+            end;
+            SetLength(Cat, 0);
+            Root := TJSONObject.ParseJSONValue(Text);
             try
               if Root is TJSONObject then
               begin
@@ -21558,535 +22560,100 @@ begin
                     if Arr.Items[I] is TJSONObject then
                     begin
                       Row := TJSONObject(Arr.Items[I]);
-                      if JsonAsString(Row, 'cmd') <> '' then
-                        DetailText := JsonAsString(Row, 'cmd') + ' ' +
-                          JsonAsString(Row, 'args')
-                      else
-                        DetailText := 'MCP server';
-                      if JsonAsBool(Row, 'enabled') then
-                        AddCardListItem(FMcpList,
-                          JsonAsString(Row, 'name') + '  enabled', DetailText,
-                          'server' + #9 + JsonPretty(Row), 60, True)
-                      else
-                        AddCardListItem(FMcpList,
-                          JsonAsString(Row, 'name') + '  disabled', DetailText,
-                          'server' + #9 + JsonPretty(Row), 60, False);
+                      Entry.Name := JsonAsString(Row, 'name');
+                      Entry.Description := JsonAsString(Row, 'description');
+                      Entry.Transport := JsonAsString(Row, 'transport');
+                      Entry.Cmd := JsonAsString(Row, 'cmd');
+                      Entry.Args := JsonAsString(Row, 'args');
+                      Entry.EnvVar := JsonAsString(Row, 'env_var');
+                      Entry.AuthFormat := JsonAsString(Row, 'auth_format');
+                      Entry.RequiresOAuth := JsonAsBool(Row, 'requires_oauth');
+                      if Entry.Name = '' then
+                        Continue;
+                      SetLength(Cat, Length(Cat) + 1);
+                      Cat[High(Cat)] := Entry;
                     end;
                 end;
               end;
             finally
               Root.Free;
             end;
-          end;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'GET /v1/mcp' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatMcpText(ResponseText);
-          SetStatus('MCP servers loaded');
-        end);
-    end);
-end;
-
-procedure TMasterDetailForm.McpToolsClick(Sender: TObject);
-var
-  Base: string;
-  Token: string;
-  SessionId: string;
-begin
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('loading MCP tools...');
-  TTask.Run(
-    procedure
-    var
-      ErrorText: string;
-      ResponseText: string;
-      Status: Integer;
-    begin
-      try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/mcp/tools', '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('mcp tools HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-      TThread.Queue(nil,
-        procedure
-        var
-          Arr: TJSONArray;
-          Description: string;
-          I: Integer;
-          Memo: TMemo;
-          Name: string;
-          Root: TJSONValue;
-          Row: TJSONObject;
-          Schema: TJSONValue;
-          SchemaText: string;
-          Value: TJSONValue;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP tools failed: ' + ErrorText);
-            Exit;
-          end;
-          if FMcpList <> nil then
-            FMcpList.Clear;
-          if FMcpToolCombo <> nil then
-          begin
-            FMcpToolCombo.OnChange := nil;
-            FMcpToolCombo.Items.Clear;
-          end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
-          try
-            if Root is TJSONObject then
-            begin
-              Value := TJSONObject(Root).GetValue('tools');
-              if Value is TJSONArray then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
-                  begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Name := JsonAsString(Row, 'name');
-                    if Name = '' then
-                      Continue;
-                    if FMcpToolCombo <> nil then
-                      FMcpToolCombo.Items.Add(Name);
-                    if FMcpList <> nil then
-                    begin
-                      Description := JsonAsString(Row, 'description');
-                      if Description = '' then
-                        Description := 'Schema-driven MCP tool';
-                      Schema := Row.GetValue('schema');
-                      if Schema = nil then
-                        Schema := Row.GetValue('input_schema');
-                      if Schema = nil then
-                        Schema := Row.GetValue('parameters');
-                      if Schema = nil then
-                        SchemaText := '{}'
-                      else
-                        SchemaText := JsonPretty(Schema);
-                      AddCardListItem(FMcpList, Name, Description,
-                        Name + #9 + JsonAsString(Row, 'description') + #9 +
-                        SchemaText, 66, False);
-                    end;
-                  end;
-              end;
-            end;
-          finally
-            Root.Free;
-          end;
-          if FMcpToolCombo <> nil then
-          begin
-            if FMcpToolCombo.Items.Count > 0 then
-              FMcpToolCombo.ItemIndex := 0
+            FMcpCatalog := Cat;
+            if Length(Cat) = 0 then
+              FMcpCatalogCombo.Items.Add('The catalog is empty')
             else
-              FMcpToolCombo.ItemIndex := -1;
-            FMcpToolCombo.OnChange := McpToolChange;
+              FMcpCatalogCombo.Items.Add(Format('Start from the catalog (%d)',
+                [Length(Cat)]));
+            for I := 0 to High(Cat) do
+              FMcpCatalogCombo.Items.Add(Cat[I].Name + META_SEP +
+                OneLineSnippet(Cat[I].Description, 90));
+            FMcpCatalogCombo.ItemIndex := 0;
+          finally
+            FMcpCatalogCombo.OnChange := McpCatalogChange;
           end;
-          if (FMcpToolCombo <> nil) and (FMcpToolCombo.ItemIndex >= 0) then
-            McpToolChange(FMcpToolCombo);
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'GET /v1/mcp/tools' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatMcpText(ResponseText);
-          SetStatus('MCP tools loaded');
         end);
     end);
 end;
 
-procedure TMasterDetailForm.McpServerClearClick(Sender: TObject);
-begin
-  if FMcpServerNameEdit <> nil then
-    FMcpServerNameEdit.Text := '';
-  if FMcpServerCmdEdit <> nil then
-    FMcpServerCmdEdit.Text := '';
-  if FMcpServerArgsEdit <> nil then
-    FMcpServerArgsEdit.Text := '';
-  if FMcpServerEnvMemo <> nil then
-    FMcpServerEnvMemo.Lines.Clear;
-  if FMcpServerEnabledCheck <> nil then
-    FMcpServerEnabledCheck.IsChecked := True;
-  if FMcpList <> nil then
-    FMcpList.ItemIndex := -1;
-  SetStatus('new MCP server');
-end;
-
-procedure TMasterDetailForm.McpServerLoadFromJson(const JsonText: string);
+procedure TMasterDetailForm.McpCatalogChange(Sender: TObject);
+(* A catalog pick fills a new server's form. A token is never asked for
+   here: a ${VAR} marker names the variable the gateway reads it from when
+   it starts. *)
 var
-  Memo: TMemo;
-  Obj: TJSONObject;
-  Root: TJSONValue;
+  Entry: TMcpCatalogEntry;
+  Env: string;
+  I: Integer;
+  Note: string;
 begin
-  Root := TJSONObject.ParseJSONValue(JsonText);
-  try
-    if not (Root is TJSONObject) then
-      Exit;
-    Obj := TJSONObject(Root);
-    if FMcpServerNameEdit <> nil then
-      FMcpServerNameEdit.Text := JsonAsString(Obj, 'name');
-    if FMcpServerCmdEdit <> nil then
-      FMcpServerCmdEdit.Text := JsonAsString(Obj, 'cmd');
-    if FMcpServerArgsEdit <> nil then
-      FMcpServerArgsEdit.Text := JsonAsString(Obj, 'args');
-    if FMcpServerEnvMemo <> nil then
-      FMcpServerEnvMemo.Lines.Text := JsonAsString(Obj, 'env');
-    if FMcpServerEnabledCheck <> nil then
-      FMcpServerEnabledCheck.IsChecked := JsonAsBool(Obj, 'enabled');
-
-    if FPaneMemos.TryGetValue('mcp', Memo) then
-      Memo.Lines.Text := 'MCP Server' + sLineBreak + sLineBreak +
-        Format('%-10s %s', ['Name', JsonAsString(Obj, 'name')]) +
-        sLineBreak + Format('%-10s %s', ['Enabled',
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True)]) + sLineBreak +
-        Format('%-10s %s', ['Command', JsonAsString(Obj, 'cmd')]) +
-        sLineBreak + Format('%-10s %s', ['Args', JsonAsString(Obj, 'args')]) +
-        sLineBreak + sLineBreak + 'Env:' + sLineBreak +
-        JsonAsString(Obj, 'env');
-  finally
-    Root.Free;
-  end;
-end;
-
-procedure TMasterDetailForm.McpServerSaveClick(Sender: TObject);
-var
-  ArgsText: string;
-  Base: string;
-  BodyText: string;
-  CmdText: string;
-  EnvText: string;
-  NameText: string;
-  ServerObj: TJSONObject;
-  SessionId: string;
-  Token: string;
-begin
-  NameText := Trim(FMcpServerNameEdit.Text);
-  CmdText := Trim(FMcpServerCmdEdit.Text);
-  ArgsText := Trim(FMcpServerArgsEdit.Text);
-  EnvText := '';
-  if FMcpServerEnvMemo <> nil then
-    EnvText := FMcpServerEnvMemo.Lines.Text;
-  if NameText = '' then
-  begin
-    SetStatus('MCP server name is required');
+  if FMcpCatalogCombo = nil then
     Exit;
-  end;
-  if CmdText = '' then
-  begin
-    SetStatus('MCP server command is required');
+  I := FMcpCatalogCombo.ItemIndex - 1;
+  if (I < 0) or (I > High(FMcpCatalog)) then
     Exit;
-  end;
-
-  ServerObj := TJSONObject.Create;
-  try
-    ServerObj.AddPair('name', NameText);
-    ServerObj.AddPair('cmd', CmdText);
-    ServerObj.AddPair('args', ArgsText);
-    ServerObj.AddPair('env', EnvText);
-    AddJsonBool(ServerObj, 'enabled',
-      (FMcpServerEnabledCheck = nil) or FMcpServerEnabledCheck.IsChecked);
-    BodyText := ServerObj.ToJSON;
-  finally
-    ServerObj.Free;
-  end;
-
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('saving MCP server...');
-
-  TTask.Run(
-    procedure
-    var
-      Config: TJSONObject;
-      ConfigText: string;
-      ErrorText: string;
-      I: Integer;
-      Item: TJSONValue;
-      NewServers: TJSONArray;
-      Pair: TJSONPair;
-      ResponseText: string;
-      Root: TJSONValue;
-      Row: TJSONObject;
-      SavedConfigText: string;
-      ServerValue: TJSONValue;
-      Status: Integer;
-      Value: TJSONValue;
-      Replaced: Boolean;
-    begin
-      Root := nil;
-      NewServers := nil;
-      try
-        try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
-          '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
-
-        Root := TJSONObject.ParseJSONValue(ConfigText);
-        if Root is TJSONObject then
-          Config := TJSONObject(Root)
-        else
-        begin
-          Root.Free;
-          Config := TJSONObject.Create;
-          Root := Config;
-        end;
-
-        NewServers := TJSONArray.Create;
-        Replaced := False;
-        Value := Config.GetValue('mcp_servers');
-        if Value is TJSONArray then
-          for I := 0 to TJSONArray(Value).Count - 1 do
-          begin
-            Item := TJSONArray(Value).Items[I];
-            if Item is TJSONObject then
-            begin
-              Row := TJSONObject(Item);
-              if SameText(JsonAsString(Row, 'name'), NameText) then
-              begin
-                ServerValue := TJSONObject.ParseJSONValue(BodyText);
-                if ServerValue <> nil then
-                  NewServers.AddElement(ServerValue);
-                Replaced := True;
-              end
-              else
-                NewServers.AddElement(CloneJsonValue(Item));
-            end;
-          end;
-        if not Replaced then
-        begin
-          ServerValue := TJSONObject.ParseJSONValue(BodyText);
-          if ServerValue <> nil then
-            NewServers.AddElement(ServerValue);
-        end;
-
-        Pair := Config.RemovePair('mcp_servers');
-        Pair.Free;
-        Config.AddPair('mcp_servers', NewServers);
-        NewServers := nil;
-        SavedConfigText := Config.ToJSON;
-
-        ResponseText := HttpText(Base, Token, SessionId, 'PUT', '/v1/config',
-          SavedConfigText, 'application/json', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config save HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-
-      TThread.Queue(nil,
-        procedure
-        var
-          BodyMemo: TMemo;
-          Memo: TMemo;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP server save failed: ' + ErrorText);
-            Exit;
-          end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedConfigText;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              'Saved MCP server: ' + NameText;
-          ConfigRenderEditor;
-          McpRefreshClick(nil);
-          SetStatus('MCP server saved');
-        end);
-    finally
-      NewServers.Free;
-      Root.Free;
-    end;
-    end);
-end;
-
-procedure TMasterDetailForm.McpServerRemoveClick(Sender: TObject);
-var
-  Base: string;
-  NameText: string;
-  SessionId: string;
-  Token: string;
-begin
-  NameText := Trim(FMcpServerNameEdit.Text);
-  if NameText = '' then
-  begin
-    SetStatus('select or enter an MCP server name');
-    Exit;
-  end;
-  if not ConfirmAction(Format('Remove the MCP server "%s" from the config? Its tools go with it.', [NameText])) then
-    Exit;
-
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('removing MCP server...');
-
-  TTask.Run(
-    procedure
-    var
-      Config: TJSONObject;
-      ConfigText: string;
-      ErrorText: string;
-      I: Integer;
-      Item: TJSONValue;
-      NewServers: TJSONArray;
-      Pair: TJSONPair;
-      ResponseText: string;
-      Root: TJSONValue;
-      Row: TJSONObject;
-      SavedConfigText: string;
-      Status: Integer;
-      Value: TJSONValue;
-      Removed: Boolean;
-    begin
-      Root := nil;
-      NewServers := nil;
-      try
-        try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
-            '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
-
-        Root := TJSONObject.ParseJSONValue(ConfigText);
-        if Root is TJSONObject then
-          Config := TJSONObject(Root)
-        else
-          raise Exception.Create('config JSON root is not an object');
-
-        NewServers := TJSONArray.Create;
-        Removed := False;
-        Value := Config.GetValue('mcp_servers');
-        if Value is TJSONArray then
-          for I := 0 to TJSONArray(Value).Count - 1 do
-          begin
-            Item := TJSONArray(Value).Items[I];
-            if Item is TJSONObject then
-            begin
-              Row := TJSONObject(Item);
-              if SameText(JsonAsString(Row, 'name'), NameText) then
-                Removed := True
-              else
-                NewServers.AddElement(CloneJsonValue(Item));
-            end;
-          end;
-        if not Removed then
-          raise Exception.Create('MCP server not found: ' + NameText);
-
-        Pair := Config.RemovePair('mcp_servers');
-        Pair.Free;
-        Config.AddPair('mcp_servers', NewServers);
-        NewServers := nil;
-        SavedConfigText := Config.ToJSON;
-
-        ResponseText := HttpText(Base, Token, SessionId, 'PUT', '/v1/config',
-          SavedConfigText, 'application/json', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config save HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-
-      TThread.Queue(nil,
-        procedure
-        var
-          BodyMemo: TMemo;
-          Memo: TMemo;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP server remove failed: ' + ErrorText);
-            Exit;
-          end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedConfigText;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              'Removed MCP server: ' + NameText;
-          McpServerClearClick(nil);
-          ConfigRenderEditor;
-          McpRefreshClick(nil);
-          SetStatus('MCP server removed');
-        end);
-    finally
-      NewServers.Free;
-      Root.Free;
-    end;
-    end);
+  Entry := FMcpCatalog[I];
+  McpServerClearClick(nil);
+  Env := McpCatalogEnv(Entry.Transport, Entry.EnvVar, Entry.AuthFormat);
+  FMcpServerNameEdit.Text := Entry.Name;
+  FMcpServerCmdEdit.Text := Entry.Cmd;
+  FMcpServerArgsEdit.Text := Entry.Args;
+  FMcpServerEnvMemo.Lines.Text := McpEnvToLines(Env);
+  Note := 'Prefilled from the catalog: ' + Entry.Name + '.';
+  if Env <> '' then
+    Note := Note + ' The token isn''t stored here: ' +
+      Copy(Env, Pos('=', Env) + 1, MaxInt) + ' is read when the gateway starts.';
+  if Entry.RequiresOAuth or (Env = '') then
+    if McpCatalogNote(Entry.RequiresOAuth, Entry.Name, Entry.EnvVar) <> '' then
+      Note := Note + ' ' + McpCatalogNote(Entry.RequiresOAuth, Entry.Name,
+        Entry.EnvVar);
+  Note := Note + ' Save to add it.';
+  FMcpFormNote := Note;
+  McpShowServerState;
+  FMcpCatalogCombo.OnChange := nil;
+  FMcpCatalogCombo.ItemIndex := 0;
+  FMcpCatalogCombo.OnChange := McpCatalogChange;
+  SetStatus('catalog entry ' + Entry.Name + ' in the form');
 end;
 
 procedure TMasterDetailForm.McpToolChange(Sender: TObject);
+{ The picked tool's form, from its schema (the tools come with each
+  refresh; they no longer stand in for the server list). }
 var
   I: Integer;
-  Memo: TMemo;
   Name: string;
-  Parts: TArray<string>;
 begin
-  Name := '';
-  if Sender = FMcpList then
-  begin
-    if (FMcpList <> nil) and (FMcpList.Selected <> nil) then
-    begin
-      Parts := FMcpList.Selected.TagString.Split([#9]);
-      if (Length(Parts) > 0) and SameText(Parts[0], 'server') then
-      begin
-        if FMcpTabs <> nil then
-          FMcpTabs.TabIndex := 0;
-        if Length(Parts) > 1 then
-          McpServerLoadFromJson(Parts[1]);
-        Exit;
-      end;
-      if Length(Parts) > 0 then
-        Name := Parts[0];
-      if (FMcpToolCombo <> nil) and (Name <> '') then
-        FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Name);
-    end;
-  end
-  else
-    Name := ComboSelectedText(FMcpToolCombo);
-
-  if (Name = '') or (FMcpList = nil) then
+  Name := ComboSelectedText(FMcpToolCombo);
+  if Name = '' then
     Exit;
-  for I := 0 to FMcpList.Count - 1 do
-  begin
-    Parts := FMcpList.ListItems[I].TagString.Split([#9]);
-    if (Length(Parts) > 0) and SameText(Parts[0], Name) then
+  for I := 0 to High(FMcpTools) do
+    if SameText(FMcpTools[I].Name, Name) then
     begin
-      if FMcpTabs <> nil then
-        FMcpTabs.TabIndex := 1;
       if FMcpToolArgsMemo <> nil then
         FMcpToolArgsMemo.Lines.Text := '{}';
-      if (FMcpSchemaForm <> nil) and (Length(Parts) > 2) then
-        BuildSchemaForm(FMcpSchemaForm, Parts[2], '{}', False);
-      if FPaneMemos.TryGetValue('mcp', Memo) then
-      begin
-        Memo.Lines.Text := 'MCP Tool' + sLineBreak + sLineBreak +
-          'Name: ' + Parts[0] + sLineBreak;
-        if Length(Parts) > 1 then
-          Memo.Lines.Add('Description: ' + Parts[1]);
-        if Length(Parts) > 2 then
-        begin
-          Memo.Lines.Add('');
-          Memo.Lines.Add('Schema:');
-          Memo.Lines.Add(Parts[2]);
-        end;
-      end;
+      if FMcpSchemaForm <> nil then
+        BuildSchemaForm(FMcpSchemaForm, FMcpTools[I].Schema, '{}', False);
+      FMcpToolCombo.Hint := FMcpTools[I].Description;
       Break;
     end;
-  end;
 end;
 
 procedure TMasterDetailForm.McpSchemaApplyClick(Sender: TObject);
@@ -28030,7 +28597,7 @@ begin
   if Cmd = 'mcp' then
   begin
     SelectTabByText('MCP');
-    FetchEndpoint('mcp', 'GET', '/v1/mcp', '');
+    McpRefreshClick(nil);
     Exit;
   end;
 

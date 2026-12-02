@@ -186,7 +186,31 @@ Studio gets the same pass, one PR per step, measured against
      30 s, with the reason on the state line (a 401/403 names the token);
      Stop keeps it closed, and opening the tab doesn't reopen it, until
      Tail. A chunk from a stream since stopped is dropped.
-11. MCP: each server's state and error, catalog, restart prompt.
+11. ✅ **MCP.**
+   - One Refresh loads the servers and their tools together (Load Servers
+     and Load Tools took turns filling one list, and a tool's form worked
+     only while that list held tools).
+   - A card a server: name and state (Ready, Connecting, Failed, Disabled,
+     Not connected; "Restart to apply" when config.json and the running
+     server differ), then stdio or HTTP, its command (never a URL's
+     header) and tool count, or why it couldn't connect. Above the list,
+     "3 servers · 2 ready · 1 failed · 24 tools" and, in warning ink,
+     which servers wait for a gateway restart.
+   - The selected server's state, what it negotiated (protocol, server
+     name and version) and what that means sit above its form. While one
+     is connecting the tab looks again every 3 s.
+   - The form is filled from config.json as saved, not from GET /v1/mcp,
+     which leaves env and codemode out: saving a server from Studio used
+     to wipe its environment variables. Variables are one a line (they
+     were saved back with line breaks inside the env string); a saved
+     value shows masked and is kept; a rename that would lose saved
+     values is refused, as in the web UI. Tool exposure (Code Mode or
+     classic) is on the form, and other keys of the entry are kept.
+   - Name, command or URL and variables are checked before saving. The
+     notice after a save says what connected at once and what waits for
+     a restart.
+   - A catalog list fills a new server's form, with a ${VAR} marker for
+     its token rather than the token.
 12. Vault: suggested queries instead of searching "delphi" on open; entry
     facts; rendered Markdown.
 13. Workflow: saved workflows as rows (Run / Open / Delete), pending
