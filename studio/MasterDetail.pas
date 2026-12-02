@@ -660,6 +660,8 @@ type
     procedure AddListEmptyState(List: TListBox; const Msg: string);
     procedure SetListMessage(List: TListBox; const Msg: string);
     procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
+    procedure ShowLoadNotice(const Key, Text: string);
+    procedure ClearLoadNotice(const Key: string);
     function ConfirmAction(const Question: string): Boolean;
     procedure ConfigSaveClick(Sender: TObject);
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
@@ -816,6 +818,14 @@ implementation
 
 const
   DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
+
+  { config.json as saved, secrets masked. Everything that edits the config
+    and PUTs it back starts from this, never from the running copy (plain
+    /v1/config): a setting saved earlier that waits for a restart is only
+    in the file, and a save built on the running copy would put the old
+    value back. The web UI's Settings does the same. }
+  CONFIG_SAVED_ENDPOINT = '/v1/config?source=file';
+
   UI_ACCENT = $FF3BA7FF;
   UI_ACCENT_DIM = $FF1D3347;
   UI_BG = $FF111316;
@@ -2006,16 +2016,39 @@ begin
   begin
     Notice.Text := '';
     Notice.Hint := '';
+    Notice.TagString := '';
     Notice.Visible := False;
     Exit;
   end;
   Notice.Text := Text;
   Notice.Hint := Text;
+  Notice.TagString := '';
   if IsError then
     StyleLabel(Notice, UI_WARN, TXT_BODY, False)
   else
     StyleLabel(Notice, UI_MUTED, TXT_BODY, False);
   Notice.Visible := True;
+end;
+
+procedure TMasterDetailForm.ShowLoadNotice(const Key, Text: string);
+{ A list load's failure. Marked as such, so the next load that succeeds
+  clears it (ClearLoadNotice) -- and only it: a failed Install or Remove
+  shown since stays until something replaces it. }
+var
+  Notice: TLabel;
+begin
+  ShowTabNotice(Key, Text);
+  if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) then
+    Notice.TagString := 'load';
+end;
+
+procedure TMasterDetailForm.ClearLoadNotice(const Key: string);
+var
+  Notice: TLabel;
+begin
+  if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) and
+    Notice.Visible and (Notice.TagString = 'load') then
+    ShowTabNotice(Key, '', False);
 end;
 
 function TMasterDetailForm.ConfirmAction(const Question: string): Boolean;
@@ -3979,7 +4012,7 @@ begin
     'Workers that run models on their own hardware and pull this gateway''s requests.');
   BuildRelayPanel(EndpointBar.Parent);
 
-  EndpointBar := BuildEndpointTab('settings', 'Settings', '/v1/config',
+  EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
     'The gateway connection, model providers, and every config setting under Advanced.');
 
   NativeBar := TLayout.Create(Self);
@@ -8410,6 +8443,21 @@ begin
   SetStatus('config section not found: ' + Path);
 end;
 
+function ConfigSaveNote(const Body: string): string;
+var
+  Root: TJSONValue;
+begin
+  Result := 'Saved.';
+  Root := TJSONObject.ParseJSONValue(Body);
+  try
+    if (Root is TJSONObject) and
+      (TJSONObject(Root).GetValue('note') is TJSONString) then
+      Result := 'Saved: ' + TJSONObject(Root).GetValue('note').Value;
+  finally
+    Root.Free;
+  end;
+end;
+
 procedure TMasterDetailForm.ConfigSaveClick(Sender: TObject);
 var
   BodyMemo: TMemo;
@@ -8433,8 +8481,10 @@ begin
   finally
     Root.Free;
   end;
-  { Secrets come back masked from GET /v1/config; the gateway keeps the
-    stored value for a field that still holds the mask. }
+  { The editor holds the saved file (CONFIG_SAVED_ENDPOINT), so a setting
+    saved elsewhere and waiting for a restart is kept. Secrets come back
+    masked; the gateway keeps the stored value for a field that still holds
+    the mask. }
   SetStatus('saving config...');
   FetchEndpoint('settings', 'PUT', '/v1/config', ConfigText);
 end;
@@ -8447,7 +8497,7 @@ begin
     (Trim(BodyMemo.Lines.Text) <> '') then
     ConfigRenderEditor
   else
-    FetchEndpoint('settings', 'GET', '/v1/config', '');
+    FetchEndpoint('settings', 'GET', CONFIG_SAVED_ENDPOINT, '');
 end;
 
 procedure TMasterDetailForm.ConfigListChange(Sender: TObject);
@@ -9066,7 +9116,7 @@ begin
       FallbacksList := nil;
       FallbackModelsList := nil;
       try
-        ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config', '',
+        ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '',
           '', 'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
@@ -10122,9 +10172,10 @@ begin
           begin
             SetStatus('memory files failed: ' + ErrorText);
             SetListMessage(FMemoryFileList, 'Could not load the memory notes: ' + ErrorText);
-            ShowTabNotice('memory', 'Could not load the memory notes: ' + ErrorText);
+            ShowLoadNotice('memory', 'Could not load the memory notes: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('memory');
           if FMemoryFileList <> nil then
           begin
             FMemoryFileList.Clear;
@@ -17023,7 +17074,7 @@ begin
       NewCrons := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
             '', '', 'application/json', Status);
           if not IsHttpOk(Status) then
             raise Exception.CreateFmt('config HTTP %d: %s', [Status,
@@ -17165,7 +17216,7 @@ begin
       NewCrons := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
             '', '', 'application/json', Status);
           if not IsHttpOk(Status) then
             raise Exception.CreateFmt('config HTTP %d: %s', [Status,
@@ -18783,9 +18834,10 @@ begin
           begin
             SetStatus('files failed: ' + ErrorText);
             SetListMessage(FFileList, 'Could not load this folder: ' + ErrorText);
-            ShowTabNotice('files', 'Could not load this folder: ' + ErrorText);
+            ShowLoadNotice('files', 'Could not load this folder: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('files');
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -19439,9 +19491,10 @@ begin
           begin
             SetStatus('MCP failed: ' + ErrorText);
             SetListMessage(FMcpList, 'Could not load the MCP servers: ' + ErrorText);
-            ShowTabNotice('mcp', 'Could not load the MCP servers: ' + ErrorText);
+            ShowLoadNotice('mcp', 'Could not load the MCP servers: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('mcp');
           if FMcpList <> nil then
           begin
             FMcpList.Clear;
@@ -19722,7 +19775,7 @@ begin
       NewServers := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
           '', '', 'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
@@ -19852,7 +19905,7 @@ begin
       NewServers := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
             '', '', 'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
@@ -20256,9 +20309,10 @@ begin
           begin
             SetStatus('skills failed: ' + ErrorText);
             SetListMessage(FSkillList, 'Could not load the skills: ' + ErrorText);
-            ShowTabNotice('skills', 'Could not load the skills: ' + ErrorText);
+            ShowLoadNotice('skills', 'Could not load the skills: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('skills');
           if FSkillList <> nil then
           begin
             FSkillList.Clear;
@@ -20751,9 +20805,10 @@ begin
           begin
             SetStatus('vault search failed: ' + ErrorText);
             SetListMessage(FVaultList, 'Could not load the Vault: ' + ErrorText);
-            ShowTabNotice('vault', 'Could not load the Vault: ' + ErrorText);
+            ShowLoadNotice('vault', 'Could not load the Vault: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('vault');
           FVaultCurrentSlug := '';
           if FVaultList <> nil then
           begin
@@ -21133,9 +21188,10 @@ begin
           begin
             SetStatus('KB sources failed: ' + ErrorText);
             SetListMessage(FKBSourceList, 'Could not load the KB sources: ' + ErrorText);
-            ShowTabNotice('kb', 'Could not load the KB sources: ' + ErrorText);
+            ShowLoadNotice('kb', 'Could not load the KB sources: ' + ErrorText);
             Exit;
           end;
+          ClearLoadNotice('kb');
 
           if FKBSourceList <> nil then
             FKBSourceList.Clear;
@@ -25469,7 +25525,7 @@ begin
   if (Cmd = 'settings') or (Cmd = 'config') then
   begin
     SelectTabByText('Settings');
-    FetchEndpoint('settings', 'GET', '/v1/config', '');
+    FetchEndpoint('settings', 'GET', CONFIG_SAVED_ENDPOINT, '');
     Exit;
   end;
 
@@ -25920,7 +25976,8 @@ begin
           begin
             DisplayText := ResponseText;
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
-              IsHttpOk(Status) and SameText(Endpoint, '/v1/config') then
+              IsHttpOk(Status) and (SameText(Endpoint, '/v1/config') or
+              SameText(Endpoint, CONFIG_SAVED_ENDPOINT)) then
               DisplayText := FormatConfigText(ResponseText)
             else if SameText(Key, 'settings') and SameText(Method, 'GET') and
               IsHttpOk(Status) and SameText(Endpoint, '/v1/status') then
@@ -25999,16 +26056,26 @@ begin
               SameText(Endpoint, '/v1/mcp/rpc') then
               McpRenderInvokeResult(ResponseText, Status);
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
-              SameText(Endpoint, '/v1/config') and
+              SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
+              UpdateSandboxLabelFromConfig(ResponseText);
+            { Only the saved file becomes the editor's baseline: the
+              running copy (a plain GET /v1/config from the request bar) is
+              shown, not loaded, so a Save can't be built on it. }
+            if SameText(Key, 'settings') and SameText(Method, 'GET') and
+              SameText(Endpoint, CONFIG_SAVED_ENDPOINT) and IsHttpOk(Status) and
               FEndpointBodyMemos.TryGetValue(Key, BodyMemo) then
             begin
-              UpdateSandboxLabelFromConfig(ResponseText);
               BodyMemo.Lines.Text := ResponseText;
               ConfigRenderEditor;
             end;
             if SameText(Key, 'settings') and SameText(Method, 'PUT') and
               SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
+            begin
               ConfigRenderEditor;
+              { What the gateway did with it: applied live, or waiting for a
+                restart. }
+              ShowTabNotice(Key, ConfigSaveNote(ResponseText), False);
+            end;
             if (Key = 'settings') and (Endpoint = '/v1/status') and
               IsHttpOk(Status) then
               SetStatus('connected');
