@@ -195,6 +195,10 @@ type
     RetainBudgetTokens: Integer;   { retention: recent history kept verbatim }
     KeepRecentTurns:    Integer;   { floor: never keep fewer messages }
     SummaryBudget:      Integer;   { the summariser is told to stay under }
+    { Before compacting a conversation, ask the summarising model for what
+      is worth keeping beyond it and append that to today's daily note
+      (PasClaw.Memory.Flush). One call per compaction. Default on. }
+    MemoryFlush:        Boolean;
   end;
 
   (* LLM-guided context pruning -- deletion-based compaction. A strong
@@ -958,7 +962,11 @@ type
     (* Second-stage reranking of memory_search / kb_search candidates by a
        local ONNX cross-encoder (PasClaw.Memory.Rerank). Off by default: it
        needs the reranker model provisioned (`pasclaw memory provision
-       --rerank`) and adds a per-query scoring pass over the candidate pool.
+       --rerank`, or the web UI's Memory setup) and adds a per-query scoring
+       pass over the candidate pool -- about half a second on a CPU -- for
+       a small gain: on the 60-question set over PasClaw's own docs
+       (docs/decision-models.md#results) bge-reranker-base took MRR from
+       BM25's 0.651 to 0.707.
        When on, retrieval widens the first-stage (RRF) pool, rescores each
        (query, candidate) pair with the cross-encoder, and truncates back to
        K -- more precise ordering than the bi-encoder cosine alone. Falls
@@ -1569,6 +1577,7 @@ begin
   Compaction.RetainBudgetTokens := 20000;
   Compaction.KeepRecentTurns    := 8;
   Compaction.SummaryBudget      := 800;
+  Compaction.MemoryFlush        := True;
   { Prune defaults MUST match DefaultPruneOptions in PasClaw.Agent.Prune,
     for the same reason the compaction ones must -- asserted by
     prune_tests. }
@@ -2363,10 +2372,12 @@ begin
        (Compaction.ThresholdTokens    <> 0) or
        (Compaction.RetainBudgetTokens <> 20000) or
        (Compaction.KeepRecentTurns    <> 8) or
-       (Compaction.SummaryBudget      <> 800) then
+       (Compaction.SummaryBudget      <> 800) or
+       (not Compaction.MemoryFlush) then
     begin
       Tmp := TJsonObject.Create;
       Tmp.PutBool('enabled',              Compaction.Enabled);
+      Tmp.PutBool('memory_flush',         Compaction.MemoryFlush);
       Tmp.PutInt ('threshold_tokens',     Compaction.ThresholdTokens);
       Tmp.PutInt ('retain_budget_tokens', Compaction.RetainBudgetTokens);
       Tmp.PutInt ('recent_turns',         Compaction.KeepRecentTurns);
@@ -2776,6 +2787,7 @@ begin
       Compaction.RetainBudgetTokens := Integer(Obj.GetInt('retain_budget_tokens', Compaction.RetainBudgetTokens));
       Compaction.KeepRecentTurns    := Integer(Obj.GetInt('recent_turns',         Compaction.KeepRecentTurns));
       Compaction.SummaryBudget      := Integer(Obj.GetInt('summary_budget',       Compaction.SummaryBudget));
+      Compaction.MemoryFlush        := Obj.GetBool('memory_flush',               Compaction.MemoryFlush);
     finally
       Obj.Free;
     end;

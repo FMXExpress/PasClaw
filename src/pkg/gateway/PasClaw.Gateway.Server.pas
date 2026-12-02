@@ -790,6 +790,7 @@ uses
   PasClaw.Skills.PasClawHub, { SearchPasClawHub -- catalog search (pasclaw.dev) }
   PasClaw.KB.Index,        { IKBIndex -- /v1/kb list / upload / search }
   PasClaw.Memory.Index,    { IMemoryIndex / NewMemoryIndex -- /v1/memory/search }
+  PasClaw.Memory.Rank,     { /v1/memory/search ranks as memory_search does }
   PasClaw.Memory.Vector,   { NewVectorMemoryIndex -- hybrid memory search }
   { PasClaw.Gateway.RelayQueue is in the interface uses clause -- needed
     there because TGatewayServer's FRelayQueue field references the
@@ -3881,6 +3882,7 @@ var
   Hits: TMemoryHitArray;
   Root, Item: TJsonObject;
   Arr: TJsonArray;
+  KeywordOnly: Boolean;
 begin
   Query := Trim(ARequest.Params.Values['q']);
   if Query = '' then
@@ -3904,10 +3906,12 @@ begin
     the operator opted in, else the FTS5-only index. Separate DB files so
     flipping vector_search_enabled doesn't cross-talk schemas. }
   Idx := nil;
+  KeywordOnly := True;
   if FCfg.VectorSearchEnabled then
   begin
     Idx := NewVectorMemoryIndex;
-    if not Idx.Open(DbBase + '.vec') then Idx := nil;
+    if Idx.Open(DbBase + '.vec') then KeywordOnly := False
+                                  else Idx := nil;
   end;
   if Idx = nil then
   begin
@@ -3922,12 +3926,15 @@ begin
       Exit;
     end;
   end;
+  { The same ordering the memory_search tool gives the model: a wider
+    pool, then recency decay and duplicate filtering down to K. }
   try
     Idx.SyncDir(Dir);
-    Hits := Idx.Search(Query, K);
+    Hits := Idx.Search(Query, MemorySearchPool(K));
   finally
     Idx := nil;   { IInterface release closes the DB }
   end;
+  Hits := RankMemoryHits(Hits, KeywordOnly, Date, K);
 
   Root := TJsonObject.Create;
   try

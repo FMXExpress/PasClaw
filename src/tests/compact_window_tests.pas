@@ -31,6 +31,7 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Providers.Models,
   PasClaw.Agent.Compact,
+  PasClaw.Agent.Mode,
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop;
@@ -48,7 +49,7 @@ type
     OverflowFirst: the first turn call is refused with OverflowText. }
   TFakeProvider = class(TInterfacedObject, ILLMProvider)
   public
-    TurnCalls, SummaryCalls: Integer;
+    TurnCalls, SummaryCalls, FlushCalls: Integer;
     OverflowFirst: Boolean;
     EntryName: string;   { what GetName answers; 'fake' when empty }
     OverflowText: string;
@@ -81,6 +82,13 @@ begin
   begin
     Inc(SummaryCalls);
     Result.Content := 'Goal: test. Progress: long history.';
+    Exit;
+  end;
+  if (Length(Messages) = 1) and
+     (Pos('about to be summarised and dropped', Messages[0].Content) > 0) then
+  begin
+    Inc(FlushCalls);   { the memory flush; nothing to keep }
+    Result.Content := 'NO_REPLY';
     Exit;
   end;
   Inc(TurnCalls);
@@ -133,6 +141,9 @@ var
   { A tool with a description this long is registered for RunTurn's loop
     (0 = none): its definition goes out with the call. }
   BigToolChars: Integer = 0;
+  { The loop's conversation and mode, for the memory flush. }
+  RunSession: string = '';
+  RunPlan: Boolean = False;
 
 function NoopTool(const ArgsJSON: string; out ErrMsg: string): string;
 begin
@@ -174,6 +185,8 @@ begin
     Cfg.CompactOpts    := DefaultCompactOptions;
     Cfg.CompactOpts.WindowTokens := ConfigWindow;
     Cfg.DisableProgressLedger := True;
+    Cfg.SteeringKey := RunSession;
+    if RunPlan then Cfg.Mode := pmPlan;
     Msgs := History(N, Chars);
     RunToolLoop(Cfg, Msgs, Loop);
   finally
@@ -349,6 +362,33 @@ begin
   BigToolChars := 0;
 end;
 
+(* The memory flush, from a real loop's compaction: a conversation's turns
+   go to the flush before the summary; not in plan mode, and not for a loop
+   with no conversation of its own. *)
+procedure TestMemoryFlush;
+var
+  P: TFakeProvider;
+begin
+  WriteLn('the memory flush in the loop');
+  RunSession := 'conv-window';
+  P := TFakeProvider.Create;
+  RunTurn('unlisted-model', 0, 15, 24000, P);         { ~90K, over 80K }
+  Check((P.SummaryCalls = 1) and (P.FlushCalls = 1),
+        'a conversation''s compaction flushes once (flush ' + IntToStr(P.FlushCalls) + ')');
+  P._Release;
+  RunPlan := True;
+  P := TFakeProvider.Create;
+  RunTurn('unlisted-model', 0, 15, 24000, P);
+  Check((P.SummaryCalls = 1) and (P.FlushCalls = 0), 'plan mode: compacts, does not flush');
+  P._Release;
+  RunPlan := False;
+  RunSession := '';
+  P := TFakeProvider.Create;
+  RunTurn('unlisted-model', 0, 15, 24000, P);
+  Check((P.SummaryCalls = 1) and (P.FlushCalls = 0), 'no conversation of its own: no flush');
+  P._Release;
+end;
+
 begin
   if GetEnvironmentVariable('PASCLAW_HOME') = '' then
   begin
@@ -362,6 +402,7 @@ begin
   TestLearnedFromOverflow;
   TestPerProvider;
   TestToolsCount;
+  TestMemoryFlush;
   DeleteFile(ModelCachePath('test.compact-window'));
   WriteLn;
   if Failures = 0 then WriteLn('compact_window_tests: OK')

@@ -37,7 +37,7 @@ Memory that stays useful for months is split by how it reaches the model, not by
 
 | Tool | Purpose |
 |---|---|
-| `memory_search(query, k?)` | FTS5 BM25 (+ optional hybrid vector) over `workspace/memory/*.md` and `MEMORY.md`, plus the distilled fact store. |
+| `memory_search(query, k?)` | FTS5 BM25 (+ hybrid vector, and optional reranking, once provisioned) over `workspace/memory/*.md` and `MEMORY.md`, recency-decayed and de-duplicated, plus the distilled fact store. |
 | `memory_write(text, kind?, scope?, expires?, event_date?, source?)` | Record one durable fact in the fact store. Mutating — plan mode refuses it, and MCP exposes it only under `--mcp-allow-write`. |
 | `memory_fetch(url, name?)` | Fetch a URL and write it to `workspace/memory/fetched-<sanitised>.md`. Registered when `web_fetch_enabled: true`. |
 | `session_search(query, k?)` | FTS5 over the full text of every saved session under `workspace/sessions/`. Indexed separately at `workspace/sessions/.search.db`. |
@@ -48,7 +48,16 @@ Memory that stays useful for months is split by how it reaches the model, not by
 memory_search({"q": "anthropic streaming retry", "k": 5})
 ```
 
-Returns up to `k` snippets ranked by BM25. With `vector_search_enabled: true` (default) and the local embedding runtime provisioned (`pasclaw memory provision`), ranking switches to hybrid keyword + vector with Reciprocal Rank Fusion. Embeddings are computed locally and never leave the host. Falls back to FTS-only silently when the runtime artifacts aren't yet provisioned under `$PASCLAW_HOME/cache/localvector/`.
+Returns up to `k` snippets. Retrieval is keyword (FTS5, BM25), or, once the local search models are provisioned, hybrid keyword + vector with Reciprocal Rank Fusion, optionally rescored by the local cross-encoder reranker (see [Hybrid vector backend](#hybrid-vector-backend)). Embeddings are computed locally and never leave the host.
+
+What comes back is then ordered for a memory directory, which is mostly daily notes repeating themselves:
+
+- **A wider pool.** The backend is asked for three times `k` (at least 15, at most 50).
+- **Noise dropped.** A hit scoring under 2% of the best one goes. With the reranker on, an unrelated note scores about 0, and a list with fewer relevant notes than `k` used to be padded with them.
+- **Recency decay.** A dated daily note (`2026-12-01.md`, `2026-12-01-standup.md`) loses half its weight every 30 days. `MEMORY.md`, `USER.md`, `SOUL.md` and any undated note are evergreen. Applied after the noise cut, so an old match is weighted down, never dropped for its age.
+- **Duplicates filtered.** A hit whose words overlap a better-placed one's by 90% or more is dropped, and the rest are picked by maximal marginal relevance (λ 0.7): a distinct, slightly weaker note beats a third copy of the top one.
+
+Each hit's `relevance` is that final score, 0 to 1. The web UI's Memory search (`/v1/memory/search`) ranks the same way.
 
 The FTS5 query normaliser strips punctuation, lowercases, and folds Unicode whitespace. Same normaliser `session_search` uses, so both tools treat a query identically.
 
@@ -122,10 +131,18 @@ Inspired by [Abbasi-Alain/atlas](https://github.com/Abbasi-Alain/atlas)'s `orien
 
 ## Hybrid vector backend
 
+Web onboarding's memory-search step and the web UI's Memory setup download it with one click. From a shell:
+
 ```sh
 pasclaw memory provision     # fetch sqlite-vec + ONNX Runtime + MiniLM into cache/localvector/
 pasclaw memory status        # show provisioned artifact state
 ```
+
+A download is written to `<file>.part` and renamed when whole, so a download stopped halfway leaves nothing that looks installed. When ONNX Runtime can't be fetched (Linux and macOS take it from GitHub releases), the log says why.
+
+**Reranking is opt-in** (`rerank_search_enabled: false`). It needs the bge reranker (~280 MB, the Memory setup's reranking option or `pasclaw memory provision --rerank`), rescores up to 50 candidates per `memory_search` / `kb_search` (about half a second a search on a CPU), and never falls back to the chat model. The gain is small: on the 60-question set over PasClaw's own docs it took MRR from BM25's 0.651 to 0.707 ([Decision models → Results](./decision-models.md#results)).
+
+**The index follows the notes.** The vector index records what it was built from: each note's path, size and modification time, in `<index>.sync` next to it. A search with nothing changed re-embeds nothing, and a change rebuilds the index from the notes. Before, every search appended every note's chunks again, so the index held each note once per search ever run.
 
 Provisioning artifacts land under `$PASCLAW_HOME/cache/localvector/`:
 
@@ -138,7 +155,7 @@ Provisioning artifacts land under `$PASCLAW_HOME/cache/localvector/`:
 
 The embedder runs **locally**. Embeddings never leave the host — no provider API key required for vector search.
 
-Toggle: `vector_search_enabled: true` (default). When provisioning hasn't happened yet, `memory_search` and `kb_search` fall back to FTS5-only silently.
+Toggle: `vector_search_enabled: true` (default). Until the models are provisioned, `memory_search` and `kb_search` are FTS5-only.
 
 ### The static tier — vectors without provisioning
 

@@ -292,9 +292,12 @@ begin
   if not RetrievalRerankActive(HomeDir) then
     Exit(AStore.Search(Query, AEmbedding, AMode, K));
 
-  { Widen the first-stage pool so the reranker has candidates to promote. }
+  { Widen the first-stage pool so the reranker has candidates to promote,
+    within what a cross-encoder scores on a CPU in about a second. }
   FetchK := K * 4;
   if FetchK < 20 then FetchK := 20;
+  if FetchK > 50 then FetchK := 50;
+  if FetchK < K then FetchK := K;
   Result := AStore.Search(Query, AEmbedding, AMode, FetchK);
   if Length(Result) > 1 then
   begin

@@ -58,6 +58,7 @@ function NewVectorMemoryIndex: IMemoryIndex;
 implementation
 
 uses
+  {$IFDEF FPC}SyncObjs,{$ELSE}System.SyncObjs,{$ENDIF}
   LocalVector.VectorStore,
   LocalVector.Embedder,
   LocalVector.Tokenizer,
@@ -83,6 +84,8 @@ type
     FModelSpec: TModelSpec;
     FOpen:      Boolean;
     FLastError: string;
+    FDbPath:    string;
+    procedure OpenStoreAt(const DbPath: string);
     function CacheDir: string;
     function VecExtPath: string;
     function ModelOnnxPath: string;
@@ -215,9 +218,7 @@ begin
     FEmbedder  := TEmbedder.Create(ModelOnnxPath);
     FEmbedder.Load({AVerbose=} False);
 
-    FStore := CreateVectorStore;
-    FStore.OpenStore(DbPath, VecExtPath);
-    FStore.InitSchema(FModelSpec.Dim, FModelSpec.Key);
+    OpenStoreAt(DbPath);
 
     FOpen  := True;
     Result := True;
@@ -250,6 +251,43 @@ begin
   FOpen := False;
 end;
 
+procedure TVectorMemoryIndex.OpenStoreAt(const DbPath: string);
+begin
+  FDbPath := DbPath;
+  FStore := CreateVectorStore;
+  FStore.OpenStore(DbPath, VecExtPath);
+  FStore.InitSchema(FModelSpec.Dim, FModelSpec.Key);
+end;
+
+var
+  { One sync at a time in this process: a rebuild deletes the store file
+    another search may be about to fill. }
+  GSyncLock: TCriticalSection;
+
+{ What the index was built from: each note's path, size and modification
+  time, one per line, sorted. Equal signatures, nothing to redo. }
+function NotesSignature(Files: TStringList): string;
+var
+  i: Integer;
+  Dt: TDateTime;
+  Size: Int64;
+  Sr: TSearchRec;
+begin
+  Result := '';
+  for i := 0 to Files.Count - 1 do
+  begin
+    Size := -1;
+    if FindFirst(Files[i], faAnyFile, Sr) = 0 then
+    begin
+      Size := Sr.Size;
+      FindClose(Sr);
+    end;
+    if not FileAge(Files[i], Dt) then Dt := 0;
+    Result := Result + Files[i] + '|' + IntToStr(Size) + '|' +
+              FormatDateTime('yyyymmddhhnnsszzz', Dt) + #10;
+  end;
+end;
+
 procedure InternalFindMdFiles(L: TStringList; const Dir: string);
 { Recursively collect *.md files. Standalone inside this unit --
   PasClaw.Memory.Index doesn't expose its own walker and reusing it
@@ -276,25 +314,68 @@ end;
 procedure TVectorMemoryIndex.SyncDir(const Dir: string);
 { Walk *.md files in Dir; chunk, embed, batch-add into the store.
 
-  Phase 2 takes the simple sledgehammer approach -- wipe + rebuild on
-  every SyncDir. Embedding is slow (MiniLM is ~5 ms/chunk on a modern
-  CPU; a memory dir with hundreds of small notes is still well under
-  a second) so this is acceptable short-term. A future pass adds an
-  mtime-tracked incremental path similar to PasClaw.Memory.Index. }
+  Rebuilt from scratch when the notes changed, left alone when they did
+  not. The store has no per-file delete, so the rebuild is a new file:
+  the old one is deleted and every note embedded again (MiniLM is ~5 ms
+  a chunk; a memory dir of hundreds of small notes is well under a
+  second). What it was built from -- each note's path, size and mtime --
+  is kept next to the store (<db>.sync), so a search with nothing new
+  re-embeds nothing.
+
+  This once appended every note's chunks on EVERY call, and memory_search
+  calls it on every search: the store held each note once per search
+  ever run, the copies crowded everything else out of the candidate
+  pool, and each search re-embedded the whole directory. }
 var
   Files: TStringList;
   i, j: Integer;
-  Body: string;
+  Body, Sig, SigPath: string;
   Chunks: TArray<string>;
   Emb: TArray<Single>;
+  Skipped: Boolean;
 begin
   if not FOpen then Exit;
 
+  GSyncLock.Enter;
   Files := TStringList.Create;
   try
+    { Open was outside the lock: another search may have rebuilt the store
+      since, deleting the file this connection holds. A signature it wrote
+      describes the NEW file, so reconnect before trusting one (Codex P2,
+      PR #671). }
+    try FStore.CloseStore; except end;
+    FStore := nil;
+    OpenStoreAt(FDbPath);
+
     if DirectoryExists(Dir) then
       InternalFindMdFiles(Files, Dir);
+    Files.Sort;
+    Sig := NotesSignature(Files);
+    SigPath := FDbPath + '.sync';
+    if FileExists(SigPath) then
+      try
+        if ReadFileText(SigPath) = Sig then Exit;   { nothing changed }
+      except
+        { unreadable: rebuild }
+      end;
 
+    { Start over in a fresh file. A store another process still holds
+      open can't be deleted on Windows: keep it, rebuild next time. }
+    try FStore.CloseStore; except end;
+    FStore := nil;
+    DeleteFile(FDbPath + '-wal');
+    DeleteFile(FDbPath + '-shm');
+    DeleteFile(FDbPath + '-journal');
+    DeleteFile(SigPath);
+    if FileExists(FDbPath) and not DeleteFile(FDbPath) then
+    begin
+      LogDebug('vector memory: %s is in use -- rebuilding on a later search', [FDbPath]);
+      OpenStoreAt(FDbPath);
+      Exit;
+    end;
+    OpenStoreAt(FDbPath);
+
+    Skipped := False;
     FStore.BeginBatch;
     try
       for i := 0 to Files.Count - 1 do
@@ -309,6 +390,7 @@ begin
           begin
             LogDebug('vector memory: skipping %s -- %s',
                      [Files[i], E.Message]);
+            Skipped := True;
             Continue;
           end;
         end;
@@ -320,12 +402,20 @@ begin
             FStore.AddChunk(Files[i], j, Chunks[j], Emb);
           except
             on E: Exception do
+            begin
               LogDebug('vector memory: skipping chunk %d of %s -- %s',
                        [j, Files[i], E.Message]);
+              Skipped := True;
+            end;
           end;
         end;
       end;
       FStore.CommitBatch;
+      { Recorded only once the whole build is in: one with a note or a
+        chunk left out (unreadable, an embedding that failed) is redone on
+        the next search instead of standing as complete (Codex P2, PR #671). }
+      if not Skipped then
+        try WriteFileText(SigPath, Sig); except end;
     except
       on E: Exception do
       begin
@@ -335,6 +425,7 @@ begin
     end;
   finally
     Files.Free;
+    GSyncLock.Leave;
   end;
 end;
 
@@ -374,5 +465,11 @@ function NewVectorMemoryIndex: IMemoryIndex;
 begin
   Result := TVectorMemoryIndex.Create;
 end;
+
+initialization
+  GSyncLock := TCriticalSection.Create;
+
+finalization
+  GSyncLock.Free;
 
 end.

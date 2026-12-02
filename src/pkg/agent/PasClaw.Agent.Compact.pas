@@ -139,6 +139,13 @@ type
        the summary under its own heading (RecordMarker), and is never
        fed to the next compaction's summariser. '' = no record, none. *)
     RecordNote:         string;
+    (* The conversation whose turns are being summarised, for the memory
+       flush (PasClaw.Memory.Flush): before the summary, the model is asked
+       what in them is worth keeping beyond this conversation, and that is
+       appended to today's daily note under this name. '' = no flush -- a
+       loop with no conversation of its own, plan mode. The flush is also
+       off when compaction.memory_flush is. *)
+    MemoryFlushTag:     string;
     OnBefore:           TCompactBeforeCallback;
   end;
 
@@ -300,7 +307,8 @@ implementation
 uses
   PasClaw.Tokenizer,
   PasClaw.JSON,      { JsonEscape -- a tool definition's wire form }
-  PasClaw.Logger;
+  PasClaw.Logger,
+  PasClaw.Memory.Flush;   { save what matters before the turns go }
 
 const
   (* Hard cap on the summariser's input -- well below most model
@@ -329,6 +337,7 @@ begin
   Result.WindowTokens       := 0;
   Result.SummaryInputCap    := 0;
   Result.RecordNote         := '';
+  Result.MemoryFlushTag     := '';
   Result.OnBefore           := nil;
 end;
 
@@ -544,19 +553,27 @@ end;
    goes first, as record rather than transcript, and the instruction is
    to fold, not to append: the output must be one record, under one
    budget, covering both. *)
-function BuildSummaryPrompt(const PrevSummary: string;
-                             const Slice: array of TMessage;
-                             Budget: Integer): string;
+{ The turns as the summariser and the memory flush read them: each a
+  [role] line, then its text. }
+function RenderTurns(const Slice: array of TMessage): string;
 var
   i: Integer;
-  Lines: string;
 begin
-  Lines := '';
+  Result := '';
   for i := 0 to High(Slice) do
   begin
-    Lines := Lines + '[' + FormatRole(Slice[i].Role) + ']' + sLineBreak;
-    Lines := Lines + Trim(Slice[i].Content) + sLineBreak + sLineBreak;
+    Result := Result + '[' + FormatRole(Slice[i].Role) + ']' + sLineBreak;
+    Result := Result + Trim(Slice[i].Content) + sLineBreak + sLineBreak;
   end;
+end;
+
+function BuildSummaryPrompt(const PrevSummary: string;
+                            const Slice: array of TMessage;
+                            Budget: Integer): string;
+var
+  Lines: string;
+begin
+  Lines := RenderTurns(Slice);
   Result :=
     'Update the running record of this conversation -- a handoff ' +
     'briefing from this stretch of work to the next. Write these ' +
@@ -805,6 +822,19 @@ begin
     leaves Options untouched -- BasePrompt/PrevSummary are locals
     until the rebuild. }
   SplitSummaryBlock(Options.SystemPrompt, BasePrompt, PrevSummary);
+
+  { The memory flush: the turns about to be summarised, once more to the
+    same model, for what should outlive this conversation. Never in the
+    way -- it logs its own failures and compaction goes on. }
+  if Opts.MemoryFlushTag <> '' then
+  begin
+    CallOptions := DefaultChatOptions;
+    CallOptions.CacheEnabled := Options.CacheEnabled;
+    CallOptions.CacheTTL     := Options.CacheTTL;
+    CallOptions.MaxTokens    := 800;
+    FlushMemoryForCompaction(Provider, Model, RenderTurns(CappedPrefix),
+                             Opts.MemoryFlushTag, CallOptions);
+  end;
 
   SetLength(OneCall, 1);
   OneCall[0] := MakeMessage(mrUser,

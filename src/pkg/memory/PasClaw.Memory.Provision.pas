@@ -211,7 +211,8 @@ begin
       if not OrtLoadable(FHome) then
       begin
         {$IFNDEF MSWINDOWS}
-        EnsurePosixOrt(Cache, OrtMsg);
+        if not EnsurePosixOrt(Cache, OrtMsg) then
+          LogWarn('mem-provision: ONNX Runtime: %s', [OrtMsg]);
         {$ENDIF}
         try EnsureOnnxRuntime(Cache, {AAllowDownload=} True, {AVerbose=} False); except on E: Exception do
           LogWarn('mem-provision: ort: %s', [E.Message]); end;

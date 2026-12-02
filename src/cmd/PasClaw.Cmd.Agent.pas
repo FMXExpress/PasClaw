@@ -2053,6 +2053,10 @@ begin
         CompactOptsLocal := ResolveLoopCompactOptions(CompactOptsLocal,
           ProviderEntryName(Provider), Model, Model);
         CompactOptsLocal.ThresholdTokens := 1;  { force the slice }
+        { /compact flushes like the loop's own compaction: this
+          conversation's durable facts to today's note, not in plan mode. }
+        if (Session <> nil) and (A.Mode <> pmPlan) then
+          CompactOptsLocal.MemoryFlushTag := Session.Meta.Id;
         CompactedLiveOpts := DefaultChatOptions;
         ApplyPromptCacheConfig(CompactedLiveOpts, Cfg.PromptCache);
         if SystemPromptOverride <> '' then
