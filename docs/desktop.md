@@ -1013,7 +1013,7 @@ The builder prompt teaches it, so no model change is needed.
 Each style also carries a short **voice** appended to the system prompt —
 Apple System answers like a 1984 Macintosh, Win95 like a wizard, Synthwave
 with a little neon. It costs one sentence and is what makes the style picker
-feel like it changes the machine rather than the paint.
+feel like it changes the machine rather than the paint. The default PasClaw style has none.
 
 ---
 
@@ -1168,7 +1168,39 @@ count:
 
 ## Styles
 
-Both clients take their palettes from the **same source**: the `PALETTES`
+The web desktop opens in the **PasClaw** style: the web UI's own look — its
+colours, font, corner radii, flat bordered panels and buttons, menus, list
+rows, tool cards and code blocks — in a dark and a light theme. Its colours
+are the web UI's design tokens, value for value.
+
+Light or dark follows the web UI's rule, with the web UI's setting (the
+browser's `pasclaw.theme.v1`, shared because both pages come from the same
+gateway):
+
+- the choice made with the web UI's theme button, or in the desktop's
+  Menu → **Display Properties** → **Appearance** (Match the system, Light or
+  Dark);
+- without one, the operating system's setting, followed live.
+
+A change made in either page shows in the other at once, the Agent Console
+window included. **Match the system** clears the choice.
+
+**Display Properties** switches the style: PasClaw first, then the 27 retro
+styles. A pick is remembered in that browser (`pasclaw.desktop.style.v2`);
+without one the desktop opens in PasClaw. A style picked before PasClaw was
+the default is kept. The one exception is Synthwave: the old default, which
+the desktop saved for every browser that opened it, so a saved Synthwave from
+then means "never picked" and opens in PasClaw now. Pick it again to keep it.
+The Appearance row shows only under PasClaw; each retro style is one palette.
+
+The PasClaw style is written by hand in `desktop.html`, after the generated
+palettes, and it is web-only: it is not in the styles repo, so the
+FireMonkey client does not have it. It has no
+[voice](#period-native-output) either: the builder prompt goes out as it is.
+
+### Retro palettes
+
+Both clients take their retro palettes from the **same source**: the `PALETTES`
 table in the styles repo's `tools/generate_retro_styles.py`, which is what the
 `.style` files themselves are generated from. The web client's CSS is
 extracted from it, never hand-copied:
@@ -1181,6 +1213,7 @@ scripts/export-retro-palettes.py \
 That rewrites the block between the `BEGIN/END GENERATED PALETTES` markers in
 `src/pkg/gateway/desktop.html`. Re-run it after changing a style's palette;
 the committed page already contains all 27, so a fresh clone needs nothing.
+The PasClaw style sits outside those markers, so a re-run leaves it alone.
 
 ---
 
@@ -1199,10 +1232,13 @@ rules and its idempotent merge, and blueprint data hygiene -- and
 merge, every refusal) and the conversation link. It also runs as part of
 plain `make test`, with `test-app-link-e2e` (the link and its events over
 HTTP, against the binary), `test-webui-app-builder-e2e` (New app,
-Projects, the App pane and a process app's Run, in Chromium) and
+Projects, the App pane and a process app's Run, in Chromium),
 `test-webui-desktop-open-e2e` (the App pane's **Open in a window**, followed
 into the desktop, and `/desktop?open=` for a process app, a missing
-project and a project with no app). `test-client-api` additionally exercises the
+project and a project with no app) and
+`test-desktop-style-e2e` (the PasClaw style: the default, saved picks, the
+web UI's colours on the desktop in both themes, and the light/dark setting
+shared with the web UI, in Chromium). `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
 `PASCLAW_TEST_GATEWAY` is set, and skips itself otherwise.
 
