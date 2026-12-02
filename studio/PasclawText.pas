@@ -34,6 +34,10 @@ unit PasclawText;
       environment variables one per line instead of "A=1;B=2"; what is
       wrong with a name, a command or a variable; what a save did; a
       catalog entry's variables.
+    - The Vault tab: the searches it suggests, a result's title and line,
+      how many matched, an entry's tags, warning, facts and text (its
+      description as readable text, not Markdown source), and what Build
+      With hands the chat.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -513,6 +517,69 @@ function McpApplyText(const Name: string; const Connected,
 function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
 function McpCatalogNote(RequiresOAuth: Boolean; const Name,
   EnvVar: string): string;
+
+const
+  { What the Vault tab offers before a search, as the web UI does. }
+  VAULT_SUGGESTIONS: array[0..4] of string = ('JSON', 'REST client', 'SQLite',
+    'FireMonkey', 'Indy');
+
+type
+  (* An entry as GET /v1/vault/<slug> gives it: the registry's public
+     listing, all of it a third party's text. *)
+  TVaultEntry = record
+    Slug: string;
+    DisplayName: string;
+    Summary: string;
+    DescriptionMarkdown: string;
+    Category: string;
+    Tags: string;
+    RepoUrl: string;
+    HomepageUrl: string;
+    License: string;
+    DelphiVersions: string;
+    PackageManager: string;
+    InstallSnippet: string;
+    LatestVersion: string;
+    ViewCount: Int64;
+    Blocked: Boolean;
+    Suspicious: Boolean;
+  end;
+
+(* An http(s) URL with nothing odd in it: one a person may follow. *)
+function VaultIsWeb(const U: string): Boolean;
+
+(* "https://github.com/a/b.git" as "github.com/a/b"; anything not a web
+   URL as it is. *)
+function VaultShortUrl(const U: string): string;
+
+(* A result's title: "SuperObject · JSON · v1.2" (the name, else the
+   slug). *)
+function VaultResultTitle(const DisplayName, Slug, Category,
+  Version: string): string;
+
+(* A result's second line: its summary, else where its code lives. *)
+function VaultResultLine(const Summary, RepoUrl: string): string;
+
+(* '12 entries for "JSON"', or 'No entries match "x"'. *)
+function VaultCountText(N: Integer; const Query: string): string;
+
+function VaultEntryName(const E: TVaultEntry): string;
+
+(* "JSON · v1.2 · Blocked". *)
+function VaultEntryMeta(const E: TVaultEntry): string;
+
+(* Why to be careful with an entry pasclaw.dev blocked or flagged; ''. *)
+function VaultEntryNote(const E: TVaultEntry): string;
+
+(* The entry to read: its summary, the facts (repository, homepage,
+   license, Delphi versions, package manager, tags, views, slug), how to
+   install it and its description, as readable text (LF lines). *)
+function VaultEntryText(const E: TVaultEntry): string;
+
+(* What Build With attaches to the chat, and the prompt it starts with,
+   as the web UI's. *)
+function VaultBuildContext(const E: TVaultEntry): string;
+function VaultBuildPrompt(const E: TVaultEntry): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -2450,6 +2517,206 @@ begin
     Result := 'Reads its token from $' + EnvVar + ' on the gateway.'
   else
     Result := '';
+end;
+
+{ ---- the Vault tab ---- }
+
+function VaultIsWeb(const U: string): Boolean;
+var
+  i: Integer;
+  L: string;
+begin
+  L := LowerCase(U);
+  if Copy(L, 1, 8) = 'https://' then
+    Result := Length(L) > 8
+  else if Copy(L, 1, 7) = 'http://' then
+    Result := Length(L) > 7
+  else
+    Exit(False);
+  for i := 1 to Length(U) do
+    if U[i] <= ' ' then
+      Exit(False);
+end;
+
+function VaultShortUrl(const U: string): string;
+var
+  i: Integer;
+begin
+  if not VaultIsWeb(U) then
+    Exit(U);
+  Result := Copy(U, Pos('://', U) + 3, MaxInt);
+  for i := 1 to Length(Result) do
+    if (Result[i] = '?') or (Result[i] = '#') then
+    begin
+      SetLength(Result, i - 1);
+      Break;
+    end;
+  if LowerCase(Copy(Result, Length(Result) - 3, 4)) = '.git' then
+    SetLength(Result, Length(Result) - 4);
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function VaultVersionLabel(const V: string): string;
+begin
+  if V = '' then
+    Result := ''
+  else if ((V[1] = 'v') or (V[1] = 'V')) and (Length(V) > 1) and IsDigitChar(V[2]) then
+    Result := V
+  else
+    Result := 'v' + V;
+end;
+
+function VaultResultTitle(const DisplayName, Slug, Category,
+  Version: string): string;
+begin
+  Result := Trim(DisplayName);
+  if Result = '' then
+    Result := Slug;
+  if Trim(Category) <> '' then
+    Result := Result + META_SEP + Trim(Category);
+  if Trim(Version) <> '' then
+    Result := Result + META_SEP + VaultVersionLabel(Trim(Version));
+end;
+
+function VaultResultLine(const Summary, RepoUrl: string): string;
+begin
+  if Trim(Summary) <> '' then
+    Result := OneLineSnippet(Summary, 240)
+  else
+    Result := VaultShortUrl(Trim(RepoUrl));
+end;
+
+function VaultCountText(N: Integer; const Query: string): string;
+begin
+  if N = 0 then
+    Result := 'No entries match "' + Query + '"'
+  else if N = 1 then
+    Result := '1 entry for "' + Query + '"'
+  else
+    Result := IntToStr(N) + ' entries for "' + Query + '"';
+end;
+
+function VaultEntryName(const E: TVaultEntry): string;
+begin
+  Result := Trim(E.DisplayName);
+  if Result = '' then
+    Result := E.Slug;
+end;
+
+function VaultEntryMeta(const E: TVaultEntry): string;
+begin
+  Result := Trim(E.Category);
+  if Trim(E.LatestVersion) <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + VaultVersionLabel(Trim(E.LatestVersion));
+  end;
+  if E.Blocked or E.Suspicious then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    if E.Blocked then
+      Result := Result + 'Blocked'
+    else
+      Result := Result + 'Flagged';
+  end;
+end;
+
+function VaultEntryNote(const E: TVaultEntry): string;
+begin
+  if E.Blocked then
+    Result := 'pasclaw.dev has blocked this entry, so Build With is off. Do not ' +
+      'install it.'
+  else if E.Suspicious then
+    Result := 'pasclaw.dev has flagged this entry for review. Read the repository ' +
+      'before you use it.'
+  else
+    Result := '';
+end;
+
+function GroupThousands(N: Int64): string;
+var
+  Digits: string;
+  i, k: Integer;
+begin
+  Digits := IntToStr(Abs(N));
+  Result := '';
+  k := 0;
+  for i := Length(Digits) downto 1 do
+  begin
+    if (k > 0) and (k mod 3 = 0) then
+      Result := ',' + Result;
+    Result := Digits[i] + Result;
+    Inc(k);
+  end;
+  if N < 0 then
+    Result := '-' + Result;
+end;
+
+function VaultEntryText(const E: TVaultEntry): string;
+var
+  Facts, Md: string;
+
+  procedure Fact(const Name, Value: string);
+  var
+    Pad: string;
+  begin
+    if Trim(Value) = '' then
+      Exit;
+    Pad := Name;
+    while Length(Pad) < 17 do
+      Pad := Pad + ' ';
+    Facts := Facts + Pad + Trim(Value) + #10;
+  end;
+
+begin
+  Result := '';
+  if Trim(E.Summary) <> '' then
+    Result := Trim(E.Summary) + #10#10;
+  Facts := '';
+  Fact('Repository', E.RepoUrl);
+  if Trim(E.HomepageUrl) <> Trim(E.RepoUrl) then
+    Fact('Homepage', E.HomepageUrl);
+  Fact('License', E.License);
+  Fact('Delphi versions', E.DelphiVersions);
+  Fact('Package manager', E.PackageManager);
+  Fact('Tags', E.Tags);
+  if E.ViewCount > 0 then
+    Fact('Views', GroupThousands(E.ViewCount));
+  Fact('Slug', E.Slug);
+  if Facts <> '' then
+    Result := Result + Facts + #10;
+  Md := '';
+  if Trim(E.InstallSnippet) <> '' then
+    Md := '## Install'#10'```'#10 + E.InstallSnippet + #10'```'#10#10;
+  if Trim(E.DescriptionMarkdown) <> '' then
+    Md := Md + '## About'#10 + E.DescriptionMarkdown;
+  if Md <> '' then
+    Result := Result + MarkdownReadingText(Md);
+  Result := TrimRight(Result);
+end;
+
+function VaultBuildContext(const E: TVaultEntry): string;
+var
+  Body: string;
+begin
+  Result := '# ' + VaultEntryName(E);
+  if E.RepoUrl <> '' then
+    Result := Result + #10'Repo: ' + E.RepoUrl;
+  if E.InstallSnippet <> '' then
+    Result := Result + #10#10'Install:'#10'```'#10 + E.InstallSnippet + #10'```';
+  Body := E.DescriptionMarkdown;
+  if Body = '' then
+    Body := E.Summary;
+  Result := Result + #10#10 + Body;
+end;
+
+function VaultBuildPrompt(const E: TVaultEntry): string;
+begin
+  Result := 'Help me build a small Object Pascal example using ' +
+    VaultEntryName(E) + '. Use the attached library reference for install/setup.';
 end;
 
 { ---- Markdown as text ---- }

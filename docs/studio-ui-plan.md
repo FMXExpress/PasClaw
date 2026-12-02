@@ -211,8 +211,24 @@ Studio gets the same pass, one PR per step, measured against
      a restart.
    - A catalog list fills a new server's form, with a ${VAR} marker for
      its token rather than the token.
-12. Vault: suggested queries instead of searching "delphi" on open; entry
-    facts; rendered Markdown.
+12. ✅ **Vault.**
+   - Opening the tab no longer searches "delphi" (a request to pasclaw.dev
+     on every visit, over the last search): the list says what the vault
+     is and offers the web UI's five searches (JSON, REST client, SQLite,
+     FireMonkey, Indy); a click runs one. Enter searches, Esc clears;
+     /vault searches only what it is given.
+   - A result's title carries its category and version, its line the
+     summary (or the short repository address); "12 entries for "JSON"".
+     Only the latest search or open lands.
+   - The entry: name, "JSON · v1.2 · Flagged", a warning in warning ink
+     for an entry pasclaw.dev blocked or flagged, then its text -- the
+     summary, the facts (repository, homepage, license, Delphi versions,
+     package manager, tags, views, slug), the install snippet as code and
+     the description as readable text instead of Markdown source.
+   - Build With and Copy Link sit with the entry and wait for it to load;
+     Build With uses the entry already loaded (it fetched it again) and is
+     off for a blocked entry (it was offered). The attachment and prompt
+     are the web UI's.
 13. Workflow: saved workflows as rows (Run / Open / Delete), pending
     approvals, unsaved-changes marker.
 14. Settings: sections, search, model pickers.

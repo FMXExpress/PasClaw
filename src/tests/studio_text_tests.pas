@@ -35,7 +35,9 @@ program studio_text_tests;
       the count;
     - the MCP tab: states, the card line and facts, the notes, the summary,
       tools to their server, env lines and their problems, names, commands,
-      what a save did, catalog entries.
+      what a save did, catalog entries;
+    - the Vault tab: web URLs and their short form, a result's title, line
+      and count, an entry's tags, warning and text, Build With's context.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -795,6 +797,98 @@ begin
   CheckEq(McpCatalogNote(False, 'fs', ''), '', 'nothing needed');
 end;
 
+procedure TestVault;
+var
+  E: TVaultEntry;
+  T: string;
+begin
+  WriteLn('the Vault tab');
+  Check(Length(VAULT_SUGGESTIONS) = 5, 'five suggested searches, as the web UI');
+  Check(VaultIsWeb('https://github.com/a/b'), 'https');
+  Check(VaultIsWeb('HTTP://x.org'), 'http, any case');
+  Check(not VaultIsWeb('https://'), 'no host');
+  Check(not VaultIsWeb('javascript:alert(1)'), 'not the web');
+  Check(not VaultIsWeb('https://x.org/a b'), 'a space');
+  Check(not VaultIsWeb('git@github.com:a/b.git'), 'an ssh remote');
+
+  CheckEq(VaultShortUrl('https://github.com/a/b.git'), 'github.com/a/b', 'scheme and .git off');
+  CheckEq(VaultShortUrl('https://github.com/a/b.GIT/'), 'github.com/a/b.GIT', '.git only at the very end, then slashes');
+  CheckEq(VaultShortUrl('https://gitlab.com/a/b//'), 'gitlab.com/a/b', 'trailing slashes');
+  CheckEq(VaultShortUrl('https://x.org/p?ref=y#top'), 'x.org/p', 'query and fragment off');
+  CheckEq(VaultShortUrl('git@github.com:a/b.git'), 'git@github.com:a/b.git', 'not a web URL: as it is');
+
+  CheckEq(VaultResultTitle('SuperObject', 'superobject', 'JSON', '1.2'),
+    'SuperObject' + META_SEP + 'JSON' + META_SEP + 'v1.2', 'name, category, version');
+  CheckEq(VaultResultTitle('', 'x-lib', '', 'v2.0'), 'x-lib' + META_SEP + 'v2.0', 'the slug; a v not doubled');
+  CheckEq(VaultResultTitle('X', 'x', '', 'vNext'), 'X' + META_SEP + 'vvNext', 'a v that isn''t a version prefix stays');
+  CheckEq(VaultResultLine('  Fast'#10'JSON  ', 'https://g.com/a'), 'Fast JSON', 'the summary on one line');
+  CheckEq(VaultResultLine('', 'https://github.com/a/b.git'), 'github.com/a/b', 'no summary: the short repo');
+  CheckEq(VaultCountText(0, 'zz'), 'No entries match "zz"', 'none');
+  CheckEq(VaultCountText(1, 'json'), '1 entry for "json"', 'one');
+  CheckEq(VaultCountText(12, 'json'), '12 entries for "json"', 'many');
+
+  E := Default(TVaultEntry);
+  E.Slug := 'superobject';
+  CheckEq(VaultEntryName(E), 'superobject', 'no name: the slug');
+  CheckEq(VaultEntryMeta(E), '', 'nothing to tag');
+  E.DisplayName := 'SuperObject';
+  E.Category := 'JSON';
+  E.LatestVersion := '1.2';
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2', 'category and version');
+  E.Suspicious := True;
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2' + META_SEP + 'Flagged', 'flagged');
+  Check(Pos('flagged this entry', VaultEntryNote(E)) > 0, 'a flagged entry''s note');
+  E.Blocked := True;
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2' + META_SEP + 'Blocked', 'blocked wins');
+  CheckEq(VaultEntryNote(E), 'pasclaw.dev has blocked this entry, so Build With is off. Do not install it.', 'a blocked entry''s note');
+  E.Blocked := False;
+  E.Suspicious := False;
+  CheckEq(VaultEntryNote(E), '', 'nothing to warn about');
+
+  E.Summary := 'Fast JSON.';
+  E.RepoUrl := 'https://github.com/a/so';
+  E.HomepageUrl := 'https://github.com/a/so';
+  E.License := 'MIT';
+  E.ViewCount := 1234567;
+  T := VaultEntryText(E);
+  Check(Pos('Fast JSON.'#10#10, T) = 1, 'the summary first');
+  Check(Pos('Repository       https://github.com/a/so'#10, T) > 0, 'a fact, its name padded');
+  Check(Pos('Homepage', T) = 0, 'a homepage that is the repository: once');
+  Check(Pos('Views            1,234,567', T) > 0, 'views grouped');
+  Check(Pos('Slug             superobject', T) > 0, 'the slug');
+  Check(Pos('Install', T) = 0, 'no install snippet: no heading');
+  E.HomepageUrl := 'https://so.dev';
+  E.ViewCount := 0;
+  E.InstallSnippet := 'boss install so';
+  E.DescriptionMarkdown := 'Use **TSuperObject** for [docs](https://so.dev).';
+  T := VaultEntryText(E);
+  Check(Pos('Homepage         https://so.dev', T) > 0, 'a homepage of its own');
+  Check(Pos('Views', T) = 0, 'no views: left out');
+  Check(Pos('    boss install so', T) > 0, 'the snippet as code');
+  Check(Pos('Use TSuperObject for docs (https://so.dev).', T) > 0, 'the description read, not its Markdown');
+  Check(Pos('**', T) = 0, 'no Markdown markers left');
+  Check(T[Length(T)] <> #10, 'no trailing blank line');
+  E := Default(TVaultEntry);
+  E.Slug := 'x';
+  CheckEq(VaultEntryText(E), 'Slug             x', 'an entry with only a slug');
+
+  E := Default(TVaultEntry);
+  E.Slug := 'so';
+  E.DisplayName := 'SuperObject';
+  E.RepoUrl := 'https://g.com/so';
+  E.InstallSnippet := 'boss install so';
+  E.DescriptionMarkdown := '# SO';
+  CheckEq(VaultBuildContext(E), '# SuperObject'#10'Repo: https://g.com/so'#10#10'Install:'#10'```'#10 +
+    'boss install so'#10'```'#10#10'# SO', 'the reference attached');
+  E.RepoUrl := '';
+  E.InstallSnippet := '';
+  E.DescriptionMarkdown := '';
+  E.Summary := 'Fast.';
+  CheckEq(VaultBuildContext(E), '# SuperObject'#10#10'Fast.', 'no repo or install: the summary');
+  CheckEq(VaultBuildPrompt(E), 'Help me build a small Object Pascal example using SuperObject. ' +
+    'Use the attached library reference for install/setup.', 'the prompt');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -883,6 +977,7 @@ begin
   TestRelay;
   TestLogs;
   TestMcp;
+  TestVault;
   TestMarkdown;
   if Failures > 0 then
   begin

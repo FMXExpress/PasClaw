@@ -381,6 +381,17 @@ type
     FVaultList: TListBox;
     FVaultSearchEdit: TEdit;
     FVaultTitleLabel: TLabel;
+    { The entry open (FVaultEntryLoaded once it came), the last search, and
+      sequences so only the latest search or open lands. }
+    FVaultEntry: TVaultEntry;
+    FVaultEntryLoaded: Boolean;
+    FVaultQuery: string;
+    FVaultSearchSeq: Integer;
+    FVaultOpenSeq: Integer;
+    FVaultCountLabel: TLabel;
+    FVaultNoteLabel: TLabel;
+    FVaultBuildButton: TButton;
+    FVaultLinkButton: TButton;
     FChatAbort: Boolean;
     FChatCopyButton: TButton;
     FChatFilesList: TListBox;
@@ -926,6 +937,13 @@ type
     procedure VaultDetailCopyClick(Sender: TObject);
     procedure VaultListChange(Sender: TObject);
     procedure VaultSearchClick(Sender: TObject);
+    procedure VaultSearch(const Query: string);
+    procedure VaultShowWelcome;
+    procedure VaultOpen(const Slug: string);
+    procedure VaultShowEntry;
+    procedure VaultLinkCopyClick(Sender: TObject);
+    procedure VaultSearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     procedure WorkflowAddEdgeClick(Sender: TObject);
     function WorkflowAddEdgeByIds(const FromId, ToId: string): Boolean;
     procedure WorkflowAddNodeClick(Sender: TObject);
@@ -5125,10 +5143,7 @@ begin
     Exit;
   end;
   if SameText(ActiveCaption, 'Vault') then
-  begin
-    VaultSearchClick(nil);
-    Exit;
-  end;
+    Exit;   { nothing to load: the tab suggests searches until one is run }
   if SameText(ActiveCaption, 'Logs') then
   begin
     if not FLogsUserStopped then
@@ -7172,23 +7187,19 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Build With';
-  Btn.OnClick := VaultBuildWithClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
   Btn.Text := 'Search';
   Btn.OnClick := VaultSearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Empty until a search: the tab used to search "delphi" each time it
+    opened. Enter searches, Esc clears. }
   FVaultSearchEdit := TEdit.Create(Self);
   FVaultSearchEdit.Parent := Row;
   FVaultSearchEdit.Align := TAlignLayout.Client;
-  FVaultSearchEdit.Text := 'delphi';
-  FVaultSearchEdit.TextPrompt := 'search Code Vault';
+  FVaultSearchEdit.Text := '';
+  FVaultSearchEdit.TextPrompt := 'Search the Code Vault: a library, a file format, ' +
+    'a protocol or a task';
+  FVaultSearchEdit.OnKeyDown := VaultSearchKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -7203,7 +7214,16 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Search results');
+  AddSectionHeader(ListPane, 'Code Vault');
+
+  FVaultCountLabel := TLabel.Create(Self);
+  FVaultCountLabel.Parent := ListPane;
+  FVaultCountLabel.Align := TAlignLayout.Top;
+  FVaultCountLabel.Height := 20;
+  FVaultCountLabel.Text := '';
+  FVaultCountLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FVaultCountLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FVaultCountLabel, 0, 0, 0, GAP_XS);
 
   FVaultList := TListBox.Create(Self);
   FVaultList.Parent := ListPane;
@@ -7223,17 +7243,29 @@ begin
   FVaultTitleLabel.Parent := DetailPane;
   FVaultTitleLabel.Align := TAlignLayout.Top;
   FVaultTitleLabel.Height := H_INPUT;
-  FVaultTitleLabel.Text := 'Select a vault entry';
+  FVaultTitleLabel.Text := 'No entry open';
   FVaultTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FVaultTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FVaultTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
+  { "JSON · v1.2 · Flagged" }
   FVaultMetaLabel := TLabel.Create(Self);
   FVaultMetaLabel.Parent := DetailPane;
   FVaultMetaLabel.Align := TAlignLayout.Top;
-  FVaultMetaLabel.Height := ROW_BAR;
-  FVaultMetaLabel.Text := 'Search Code Vault and choose a result.';
-  FVaultMetaLabel.WordWrap := True;
+  FVaultMetaLabel.Height := 20;
+  FVaultMetaLabel.Text := 'Search, then pick a result to read it here.';
+  FVaultMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FVaultMetaLabel, UI_MUTED, TXT_BODY, False);
+
+  { Why to be careful: an entry pasclaw.dev blocked or flagged. }
+  FVaultNoteLabel := TLabel.Create(Self);
+  FVaultNoteLabel.Parent := DetailPane;
+  FVaultNoteLabel.Align := TAlignLayout.Top;
+  FVaultNoteLabel.Height := 34;
+  FVaultNoteLabel.WordWrap := True;
+  FVaultNoteLabel.Visible := False;
+  StyleLabel(FVaultNoteLabel, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FVaultNoteLabel, 0, GAP_XS, 0, 0);
 
   Row := TLayout.Create(Self);
   Row.Parent := DetailPane;
@@ -7246,12 +7278,33 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the entry as shown';
   Btn.OnClick := VaultDetailCopyClick;
+
+  FVaultLinkButton := TButton.Create(Self);
+  FVaultLinkButton.Parent := Row;
+  FVaultLinkButton.Align := TAlignLayout.Right;
+  FVaultLinkButton.Width := BTN_W_M;
+  FVaultLinkButton.Text := 'Copy Link';
+  FVaultLinkButton.Hint := 'Copy the repository address (or the homepage''s)';
+  FVaultLinkButton.Enabled := False;
+  FVaultLinkButton.OnClick := VaultLinkCopyClick;
+  SetControlMargins(FVaultLinkButton, 0, 0, GAP_S, 0);
+
+  FVaultBuildButton := TButton.Create(Self);
+  FVaultBuildButton.Parent := Row;
+  FVaultBuildButton.Align := TAlignLayout.Right;
+  FVaultBuildButton.Width := BTN_W_M;
+  FVaultBuildButton.Text := 'Build With';
+  FVaultBuildButton.Hint := 'Start a chat set up to build with this library';
+  FVaultBuildButton.Enabled := False;
+  FVaultBuildButton.OnClick := VaultBuildWithClick;
+  SetControlMargins(FVaultBuildButton, 0, 0, GAP_S, 0);
 
   Title := TLabel.Create(Self);
   Title.Parent := Row;
   Title.Align := TAlignLayout.Client;
-  Title.Text := 'Detail';
+  Title.Text := 'Entry';
   Title.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
@@ -7263,6 +7316,7 @@ begin
   FVaultDetailMemo.Lines.Text := '';
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
+  VaultShowWelcome;
 end;
 
 procedure TMasterDetailForm.BuildMemorySetupPanel(AParent: TFmxObject);
@@ -23581,40 +23635,96 @@ begin
 end;
 
 procedure TMasterDetailForm.VaultSearchClick(Sender: TObject);
+begin
+  if FVaultSearchEdit <> nil then
+    VaultSearch(FVaultSearchEdit.Text);
+end;
+
+procedure TMasterDetailForm.VaultSearchKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    VaultSearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FVaultSearchEdit.Text := '';
+  end;
+end;
+
+procedure TMasterDetailForm.VaultShowWelcome;
+{ Before a search: what the vault is, and searches to start from (a click
+  runs one). }
+var
+  I: Integer;
+  Item: TListBoxItem;
+begin
+  if FVaultList = nil then
+    Exit;
+  FVaultList.OnChange := nil;
+  try
+    FVaultList.Clear;
+    AddCardListItem(FVaultList, 'Search the Code Vault',
+      'Open-source Object Pascal libraries, components and samples from ' +
+      'pasclaw.dev. Look for one by name, a file format, a protocol or a task, ' +
+      'or start from one of these:', '', 62, False);
+    for I := 0 to High(VAULT_SUGGESTIONS) do
+    begin
+      Item := AddCardListItem(FVaultList, VAULT_SUGGESTIONS[I],
+        'Search for "' + VAULT_SUGGESTIONS[I] + '"',
+        'q' + #9 + VAULT_SUGGESTIONS[I], 48, False);
+      SetCardHint(Item, 'Search the Code Vault for ' + VAULT_SUGGESTIONS[I]);
+    end;
+  finally
+    FVaultList.OnChange := VaultListChange;
+  end;
+  if FVaultCountLabel <> nil then
+    FVaultCountLabel.Text := '';
+end;
+
+procedure TMasterDetailForm.VaultSearch(const Query: string);
+{ GET /v1/vault?q= through the gateway's read-only proxy. Only the latest
+  search lands; the first result opens. A failure keeps the search box as
+  it was and says why. }
 var
   Base: string;
-  Query: string;
-  Token: string;
+  Q: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
-  Query := '';
-  if FVaultSearchEdit <> nil then
-    Query := Trim(FVaultSearchEdit.Text);
-  if Query = '' then
+  Q := Trim(Query);
+  if Q = '' then
   begin
-    SetStatus('enter a vault search');
+    if FVaultSearchEdit <> nil then
+      FVaultSearchEdit.SetFocus;
+    SetStatus('type what to look for in the Code Vault');
     Exit;
   end;
+  Inc(FVaultSearchSeq);
+  Seq := FVaultSearchSeq;
+  FVaultQuery := Q;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('searching vault...');
-  if (FVaultList <> nil) and (FVaultList.Count = 0) then
-    SetListMessage(FVaultList, 'Loading...');
+  SetStatus('searching the Code Vault...');
+  if FVaultCountLabel <> nil then
+    FVaultCountLabel.Text := 'Searching for "' + Q + '"' + TEXT_ELLIPSIS;
   TTask.Run(
     procedure
     var
-      Endpoint: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
     begin
-      Endpoint := '/v1/vault?q=' + UrlEncode(Query);
       try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault HTTP %d: %s', [Status, ResponseText]);
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/vault?q=' + UrlEncode(Q), '', '', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -23623,63 +23733,80 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          DetailText: string;
           I: Integer;
-          Memo: TMemo;
+          Item: TListBoxItem;
+          N: Integer;
           Root: TJSONValue;
           Row: TJSONObject;
-          Title: string;
+          Slug: string;
           Value: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('vault search failed: ' + ErrorText);
-            SetListMessage(FVaultList, 'Could not load the Vault: ' + ErrorText);
-            ShowLoadNotice('vault', 'Could not load the Vault: ' + ErrorText);
+          if Seq <> FVaultSearchSeq then
             Exit;
-          end;
-          ClearLoadNotice('vault');
-          FVaultCurrentSlug := '';
-          if FVaultList <> nil then
+          Root := nil;
+          if ErrorText = '' then
           begin
-            FVaultList.Clear;
             Root := TJSONObject.ParseJSONValue(ResponseText);
+            if not IsHttpOk(Status) or not (Root is TJSONObject) then
+            begin
+              if (Root is TJSONObject) and (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                ErrorText := JsonAsString(TJSONObject(Root), 'error')
+              else
+                ErrorText := Format('HTTP %d', [Status]);
+            end;
+          end;
+          try
+            if ErrorText <> '' then
+            begin
+              SetStatus('Code Vault search failed');
+              if FVaultCountLabel <> nil then
+                FVaultCountLabel.Text := '';
+              SetListMessage(FVaultList, 'The search failed. pasclaw.dev may be ' +
+                'out of reach: ' + ErrorText);
+              ShowLoadNotice('vault', 'The Code Vault search failed: ' + ErrorText);
+              Exit;
+            end;
+            ClearLoadNotice('vault');
+            N := 0;
+            FVaultList.OnChange := nil;
             try
-              if Root is TJSONObject then
+              FVaultList.Clear;
+              Value := TJSONObject(Root).GetValue('results');
+              if Value is TJSONArray then
               begin
-                Value := TJSONObject(Root).GetValue('results');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Title := JsonAsString(Row, 'displayName');
-                      if Title = '' then
-                        Title := JsonAsString(Row, 'slug');
-                      DetailText := JsonAsString(Row, 'summary');
-                      if DetailText = '' then
-                        DetailText := JsonAsString(Row, 'repoUrl');
-                      AddCardListItem(FVaultList, Title, DetailText,
-                        JsonAsString(Row, 'slug') + #9 + JsonPretty(Row), 62,
-                        False);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    Slug := JsonAsString(Row, 'slug');
+                    if Slug = '' then
+                      Continue;
+                    Item := AddCardListItem(FVaultList,
+                      VaultResultTitle(JsonAsString(Row, 'displayName'), Slug,
+                        JsonAsString(Row, 'category'), JsonAsString(Row, 'version')),
+                      VaultResultLine(JsonAsString(Row, 'summary'),
+                        JsonAsString(Row, 'repoUrl')),
+                      'e' + #9 + Slug, 62, False);
+                    SetCardHint(Item, Trim(JsonAsString(Row, 'summary') + sLineBreak +
+                      JsonAsString(Row, 'repoUrl')));
+                    Inc(N);
+                  end;
               end;
             finally
-              Root.Free;
+              FVaultList.OnChange := VaultListChange;
             end;
-            if FVaultList.Count > 0 then
-              FVaultList.ItemIndex := 0;
+            if FVaultCountLabel <> nil then
+              FVaultCountLabel.Text := VaultCountText(N, Q);
+            if N = 0 then
+              SetListMessage(FVaultList, 'Try a shorter or broader term: a ' +
+                'library''s name, a format or a task.')
+            else
+              FVaultList.ItemIndex := 0;   { opens the first }
+            SetStatus('Code Vault search done');
+          finally
+            Root.Free;
           end;
-          if FPaneMemos.TryGetValue('vault', Memo) then
-            Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatVaultSearchText(ResponseText);
-          AddListEmptyState(FVaultList,
-            'No vault matches. Try a broader search term.');
-          SetStatus('vault search loaded');
         end);
     end);
 end;
@@ -23690,55 +23817,103 @@ var
 begin
   if (FVaultDetailMemo = nil) or (Trim(FVaultDetailMemo.Lines.Text) = '') then
   begin
-    SetStatus('no vault detail to copy');
+    SetStatus('no Code Vault entry to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
     Clipboard.SetClipboard(TValue.From<string>(FVaultDetailMemo.Lines.Text));
-    SetStatus('vault detail copied');
+    SetStatus('Code Vault entry copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
+end;
+
+procedure TMasterDetailForm.VaultLinkCopyClick(Sender: TObject);
+{ The repository's address, else the homepage's: only a web URL. }
+var
+  Clipboard: IFMXClipboardService;
+  Url: string;
+begin
+  Url := '';
+  if FVaultEntryLoaded then
+  begin
+    if VaultIsWeb(FVaultEntry.RepoUrl) then
+      Url := FVaultEntry.RepoUrl
+    else if VaultIsWeb(FVaultEntry.HomepageUrl) then
+      Url := FVaultEntry.HomepageUrl;
+  end;
+  if Url = '' then
+  begin
+    SetStatus('this entry has no web address');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(Url));
+    SetStatus('copied ' + Url);
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.VaultListChange(Sender: TObject);
+{ A suggestion runs its search; a result opens. }
 var
-  Base: string;
   Parts: TArray<string>;
-  Slug: string;
-  Token: string;
-  SessionId: string;
 begin
   if (FVaultList = nil) or (FVaultList.Selected = nil) then
     Exit;
   Parts := FVaultList.Selected.TagString.Split([#9]);
-  if Length(Parts) = 0 then
+  if Length(Parts) < 2 then
     Exit;
-  Slug := Parts[0];
-  if Slug = '' then
-    Exit;
+  if Parts[0] = 'q' then
+  begin
+    if FVaultSearchEdit <> nil then
+      FVaultSearchEdit.Text := Parts[1];
+    VaultSearch(Parts[1]);
+  end
+  else if Parts[0] = 'e' then
+    VaultOpen(Parts[1]);
+end;
+
+procedure TMasterDetailForm.VaultOpen(const Slug: string);
+{ GET /v1/vault/<slug>. Only the latest open lands; until it does, Build
+  With and Copy Link wait. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FVaultOpenSeq);
+  Seq := FVaultOpenSeq;
   FVaultCurrentSlug := Slug;
+  FVaultEntryLoaded := False;
+  if FVaultBuildButton <> nil then
+    FVaultBuildButton.Enabled := False;
+  if FVaultLinkButton <> nil then
+    FVaultLinkButton.Enabled := False;
+  if FVaultTitleLabel <> nil then
+    FVaultTitleLabel.Text := Slug;
+  if FVaultMetaLabel <> nil then
+    FVaultMetaLabel.Text := 'Loading the entry' + TEXT_ELLIPSIS;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('loading vault detail...');
+  SetStatus('loading Code Vault entry...');
   TTask.Run(
     procedure
     var
-      Endpoint: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
     begin
-      Endpoint := '/v1/vault/' + UrlEncode(Slug);
       try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault detail HTTP %d: %s', [Status,
-            ResponseText]);
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/vault/' + UrlEncode(Slug), '', '', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -23746,140 +23921,129 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          DetailText: string;
-          DisplayName: string;
-          Memo: TMemo;
+          E: TVaultEntry;
           Obj: TJSONObject;
-          RepoUrl: string;
           Root: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            if FVaultTitleLabel <> nil then
-              FVaultTitleLabel.Text := Slug;
-            if FVaultMetaLabel <> nil then
-              FVaultMetaLabel.Text := 'Detail failed: ' + ErrorText;
-            SetStatus('vault detail failed: ' + ErrorText);
+          if Seq <> FVaultOpenSeq then
             Exit;
-          end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
+          Root := nil;
           try
-            if Root is TJSONObject then
+            if ErrorText = '' then
             begin
-              Obj := TJSONObject(Root);
-              DisplayName := JsonAsString(Obj, 'displayName');
-              if DisplayName = '' then
-                DisplayName := Slug;
-              RepoUrl := JsonAsString(Obj, 'repoUrl');
-              if FVaultTitleLabel <> nil then
-                FVaultTitleLabel.Text := DisplayName;
-              if FVaultMetaLabel <> nil then
-                FVaultMetaLabel.Text := Slug + IfThen(RepoUrl <> '',
-                  '  |  ' + RepoUrl, '');
-              DetailText := '';
-              if JsonAsString(Obj, 'summary') <> '' then
-                DetailText := DetailText + JsonAsString(Obj, 'summary') +
-                  sLineBreak + sLineBreak;
-              if JsonAsString(Obj, 'installSnippet') <> '' then
-                DetailText := DetailText + 'Install' + sLineBreak +
-                  JsonAsString(Obj, 'installSnippet') + sLineBreak +
-                  sLineBreak;
-              if JsonAsString(Obj, 'descriptionMarkdown') <> '' then
-                DetailText := DetailText + JsonAsString(Obj,
-                  'descriptionMarkdown')
-              else if JsonAsString(Obj, 'description') <> '' then
-                DetailText := DetailText + JsonAsString(Obj, 'description');
-              if FVaultDetailMemo <> nil then
-                FVaultDetailMemo.Lines.Text := Trim(DetailText);
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              if not IsHttpOk(Status) or not (Root is TJSONObject) then
+              begin
+                if (Root is TJSONObject) and
+                  (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                  ErrorText := JsonAsString(TJSONObject(Root), 'error')
+                else
+                  ErrorText := Format('HTTP %d', [Status]);
+              end;
             end;
+            if ErrorText <> '' then
+            begin
+              if FVaultMetaLabel <> nil then
+              begin
+                if (Status = 404) or SameText(ErrorText, 'not found') then
+                  FVaultMetaLabel.Text := 'This entry is no longer in the vault.'
+                else
+                  FVaultMetaLabel.Text := 'The entry couldn''t be loaded: ' + ErrorText;
+              end;
+              if FVaultNoteLabel <> nil then
+                FVaultNoteLabel.Visible := False;
+              if FVaultDetailMemo <> nil then
+                FVaultDetailMemo.Lines.Clear;
+              SetStatus('Code Vault entry failed');
+              Exit;
+            end;
+            Obj := TJSONObject(Root);
+            E := Default(TVaultEntry);
+            E.Slug := JsonAsString(Obj, 'slug');
+            if E.Slug = '' then
+              E.Slug := Slug;
+            E.DisplayName := JsonAsString(Obj, 'displayName');
+            E.Summary := JsonAsString(Obj, 'summary');
+            E.DescriptionMarkdown := JsonAsString(Obj, 'descriptionMarkdown');
+            E.Category := JsonAsString(Obj, 'category');
+            E.Tags := JsonAsString(Obj, 'tags');
+            E.RepoUrl := JsonAsString(Obj, 'repoUrl');
+            E.HomepageUrl := JsonAsString(Obj, 'homepageUrl');
+            E.License := JsonAsString(Obj, 'license');
+            E.DelphiVersions := JsonAsString(Obj, 'delphiVersions');
+            E.PackageManager := JsonAsString(Obj, 'packageManager');
+            E.InstallSnippet := JsonAsString(Obj, 'installSnippet');
+            E.LatestVersion := JsonAsString(Obj, 'latestVersion');
+            E.ViewCount := JsonAsInt64(Obj, 'viewCount');
+            E.Blocked := JsonAsBool(Obj, 'blocked');
+            E.Suspicious := JsonAsBool(Obj, 'suspicious');
+            FVaultEntry := E;
+            FVaultEntryLoaded := True;
+            VaultShowEntry;
+            SetStatus('Code Vault entry loaded');
           finally
             Root.Free;
           end;
-          if FPaneMemos.TryGetValue('vault', Memo) then
-            Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatVaultDetailText(ResponseText);
-          SetStatus('vault detail loaded');
         end);
     end);
 end;
 
-procedure TMasterDetailForm.VaultBuildWithClick(Sender: TObject);
+procedure TMasterDetailForm.VaultShowEntry;
+{ The open entry: its name, tags, any warning, and its text -- facts,
+  install and description as readable text, not Markdown source. A
+  blocked entry can't be built with. }
 var
-  Base: string;
-  Slug: string;
-  Token: string;
-  SessionId: string;
+  Note: string;
 begin
-  Slug := FVaultCurrentSlug;
-  if Slug = '' then
+  if not FVaultEntryLoaded then
+    Exit;
+  if FVaultTitleLabel <> nil then
   begin
-    SetStatus('select a vault entry');
+    FVaultTitleLabel.Text := VaultEntryName(FVaultEntry);
+    FVaultTitleLabel.Hint := FVaultTitleLabel.Text;
+  end;
+  if FVaultMetaLabel <> nil then
+    FVaultMetaLabel.Text := VaultEntryMeta(FVaultEntry);
+  Note := VaultEntryNote(FVaultEntry);
+  if FVaultNoteLabel <> nil then
+  begin
+    FVaultNoteLabel.Text := Note;
+    FVaultNoteLabel.Hint := Note;
+    FVaultNoteLabel.Visible := Note <> '';
+  end;
+  if FVaultDetailMemo <> nil then
+  begin
+    FVaultDetailMemo.Lines.Text := VaultEntryText(FVaultEntry);
+    FVaultDetailMemo.GoToTextBegin;
+  end;
+  if FVaultBuildButton <> nil then
+    FVaultBuildButton.Enabled := not FVaultEntry.Blocked;
+  if FVaultLinkButton <> nil then
+    FVaultLinkButton.Enabled := VaultIsWeb(FVaultEntry.RepoUrl) or
+      VaultIsWeb(FVaultEntry.HomepageUrl);
+end;
+
+procedure TMasterDetailForm.VaultBuildWithClick(Sender: TObject);
+{ The open entry's reference (repository, install snippet, description)
+  goes to the chat as an attachment, with a prompt to start from -- the
+  web UI's Build with this. Not for an entry pasclaw.dev blocked. }
+begin
+  if not FVaultEntryLoaded then
+  begin
+    SetStatus('open a Code Vault entry first');
     Exit;
   end;
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('preparing vault attachment...');
-  TTask.Run(
-    procedure
-    var
-      ContextText: string;
-      DisplayName: string;
-      Endpoint: string;
-      ErrorText: string;
-      Obj: TJSONObject;
-      ResponseText: string;
-      Root: TJSONValue;
-      Status: Integer;
-    begin
-      Endpoint := '/v1/vault/' + UrlEncode(Slug);
-      try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault detail HTTP %d: %s', [Status,
-            ResponseText]);
-        Root := TJSONObject.ParseJSONValue(ResponseText);
-        try
-          if Root is TJSONObject then
-          begin
-            Obj := TJSONObject(Root);
-            DisplayName := JsonAsString(Obj, 'displayName');
-            if DisplayName = '' then
-              DisplayName := Slug;
-            ContextText := '# ' + DisplayName + sLineBreak + sLineBreak +
-              'Repo: ' + JsonAsString(Obj, 'repoUrl') + sLineBreak +
-              'Install:' + sLineBreak + JsonAsString(Obj, 'installSnippet') +
-              sLineBreak + sLineBreak +
-              JsonAsString(Obj, 'descriptionMarkdown');
-          end
-          else
-            ContextText := ResponseText;
-        finally
-          Root.Free;
-        end;
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-      TThread.Queue(nil,
-        procedure
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('vault build-with failed: ' + ErrorText);
-            Exit;
-          end;
-          AddAttachment(Slug + '.md', ContextText);
-          if FPromptMemo <> nil then
-            FPromptMemo.Lines.Text := 'Help me build a small Object Pascal example using ' +
-              DisplayName + '. Use the attached library reference for install/setup.';
-          RenderAttachments;
-          SelectTabByText('Chat');
-          SetStatus('vault reference attached');
-        end);
-    end);
+  if FVaultEntry.Blocked then
+  begin
+    SetStatus('pasclaw.dev has blocked this entry');
+    Exit;
+  end;
+  AddAttachment(FVaultEntry.Slug + '.md', VaultBuildContext(FVaultEntry));
+  if FPromptMemo <> nil then
+    FPromptMemo.Lines.Text := VaultBuildPrompt(FVaultEntry);
+  RenderAttachments;
+  SelectTabByText('Chat');
+  SetStatus('Code Vault reference attached');
 end;
 
 procedure TMasterDetailForm.FileDownloadClick(Sender: TObject);
@@ -28639,9 +28803,11 @@ begin
   begin
     SelectTabByText('Vault');
     if Arg <> '' then
-      FetchEndpoint('vault', 'GET', '/v1/vault?q=' + UrlEncode(Arg), '')
-    else
-      FetchEndpoint('vault', 'GET', '/v1/vault?q=delphi', '');
+    begin
+      if FVaultSearchEdit <> nil then
+        FVaultSearchEdit.Text := Arg;
+      VaultSearch(Arg);
+    end;
     Exit;
   end;
 
