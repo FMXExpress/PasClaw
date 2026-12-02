@@ -85,7 +85,24 @@ type
     FFilePreviewImage: TImage;
     FFileRootsList: TListBox;
     FFileViewerPane: TLayout;
-    FFileViewerStatusLabel: TLabel;
+    { The folder shown, as the gateway names it, and the roots it reports;
+      its entries (folders first); the breadcrumb and the count under the
+      list. }
+    FFilesCwd: string;
+    FFilesWorkspaceRoot: string;
+    FFilesLaunchRoot: string;
+    FFileEntries: TFsEntries;
+    FFileCrumbBar: TLayout;
+    FFilesCountLabel: TLabel;
+    { The entry to select once a folder loads: the one Up or a crumb came
+      from. }
+    FFilesSelectAfterLoad: string;
+    { The text file in the viewer, as read (Copy copies it), and counts that
+      let only the latest folder load or file open land. }
+    FFileOpenPath: string;
+    FFileOpenText: string;
+    FFilesLoadSeq: Integer;
+    FFilesViewSeq: Integer;
     FConnectionRow: TLayout;
     { the one-pixel rule under the title bar; held so ApplyTheme can repaint
       it, since a raw TRectangle brush is invisible to the restyle walk }
@@ -521,6 +538,14 @@ type
     procedure FilesHexNextClick(Sender: TObject);
     procedure FilesHexPrevClick(Sender: TObject);
     procedure FilesListChange(Sender: TObject);
+    procedure FilesOpenSelected;
+    procedure FilesRowClick(Sender: TObject);
+    procedure FilesListKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure FilesUp;
+    procedure FilesRenderCrumb;
+    procedure FilesCrumbClick(Sender: TObject);
+    procedure FilesCrumbResize(Sender: TObject);
     procedure FilesOpenPath(const Path: string);
     procedure FilesPeekPath(const Path: string; Offset: Int64);
     procedure FilesPreviewImagePath(const Path: string);
@@ -713,6 +738,8 @@ type
     procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
     procedure ShowLoadNotice(const Key, Text: string;
       const Source: string = 'load');
+    procedure ShowTaggedNotice(const Key, Text, Source: string;
+      IsError: Boolean);
     procedure ClearLoadNotice(const Key: string;
       const Source: string = 'load');
     function ConfirmAction(const Question: string): Boolean;
@@ -1229,18 +1256,13 @@ begin
     Result := Trim(Copy(Result, 1, P - 1));
 end;
 
+{ A gateway path's folder, in the gateway's own separator: this used
+  Studio's (ExtractFileDir), as the Files list's joins used TPath.Combine,
+  so a Studio on one OS browsing a gateway on another built paths the
+  gateway could not open. }
 function FsParentPath(const Path: string): string;
 begin
-  Result := ExcludeTrailingPathDelimiter(Path);
-  Result := ExtractFileDir(Result);
-end;
-
-function FsJoinPath(const Base, Name: string): string;
-begin
-  if Base = '' then
-    Result := Name
-  else
-    Result := System.IOUtils.TPath.Combine(Base, Name);
+  Result := FsParent(Path);
 end;
 
 function FsFileName(const Path: string): string;
@@ -2093,10 +2115,18 @@ procedure TMasterDetailForm.ShowLoadNotice(const Key, Text: string;
   list that succeeds clears it (ClearLoadNotice) -- and only it: a failed
   Install or Remove shown since, or another list's failure on the same tab
   (Memory has notes and facts), stays until something replaces it. }
+begin
+  ShowTaggedNotice(Key, Text, Source, True);
+end;
+
+procedure TMasterDetailForm.ShowTaggedNotice(const Key, Text, Source: string;
+  IsError: Boolean);
+{ A notice that ClearLoadNotice(Key, Source) can take back: a load's
+  failure, or a note about what is open (a file shown only in part). }
 var
   Notice: TLabel;
 begin
-  ShowTabNotice(Key, Text);
+  ShowTabNotice(Key, Text, IsError);
   if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) then
     Notice.TagString := Source;
 end;
@@ -4971,6 +5001,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Up';
+  Btn.Hint := 'The folder this one is in (Backspace in the list)';
   Btn.OnClick := FilesBrowseClick;
   Btn.TagString := 'up';
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -5010,21 +5041,33 @@ begin
   FFileRootsList.Height := 76;
   FFileRootsList.OnChange := FilesRootClick;
 
-  FFileViewerStatusLabel := TLabel.Create(Self);
-  FFileViewerStatusLabel.Parent := LeftPane;
-  FFileViewerStatusLabel.Align := TAlignLayout.Top;
-  FFileViewerStatusLabel.Height := H_INPUT;
-  FFileViewerStatusLabel.Text := '(home)';
-  FFileViewerStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FFileViewerStatusLabel.StyledSettings := FFileViewerStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FFileViewerStatusLabel);
-  SetControlMargins(FFileViewerStatusLabel, 0, GAP_S, 0, 2);
+  { Where the list is: Workspace / src / pkg, each step opening its
+    folder. Rebuilt on a resize, so the current folder always shows. }
+  FFileCrumbBar := TLayout.Create(Self);
+  FFileCrumbBar.Parent := LeftPane;
+  FFileCrumbBar.Align := TAlignLayout.Top;
+  FFileCrumbBar.Height := H_INPUT;
+  FFileCrumbBar.ClipChildren := True;
+  FFileCrumbBar.OnResize := FilesCrumbResize;
+  SetControlMargins(FFileCrumbBar, 0, GAP_S, 0, 2);
 
+  { "3 folders, 12 files" }
+  FFilesCountLabel := TLabel.Create(Self);
+  FFilesCountLabel.Parent := LeftPane;
+  FFilesCountLabel.Align := TAlignLayout.Bottom;
+  FFilesCountLabel.Height := ROW_TEXT;
+  FFilesCountLabel.Text := '';
+  FFilesCountLabel.TextSettings.VertAlign := TTextAlign.Center;
+  SetControlMargins(FFilesCountLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FFilesCountLabel, UI_MUTED, TXT_BODY, False);
+
+  { A click opens a folder or a file; the arrow keys only move, Enter
+    opens, Backspace or Left goes up (FilesListKeyDown). }
   FFileList := TListBox.Create(Self);
   FFileList.Parent := LeftPane;
   FFileList.Align := TAlignLayout.Client;
   FFileList.OnChange := FilesListChange;
+  FFileList.OnKeyDown := FilesListKeyDown;
 
   FFilePaneSplitter := AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -5117,7 +5160,9 @@ begin
   FFileDetailMemo.Align := TAlignLayout.Client;
   FFileDetailMemo.ReadOnly := True;
   FFileDetailMemo.WordWrap := False;
-  FFileDetailMemo.Lines.Text := 'Select a file from the browser to preview text, images, or binary hex pages here.';
+  FFileDetailMemo.Lines.Text := 'Pick a file to read it here. Text opens ' +
+    'with line numbers; an image shows as a picture, a binary file as a ' +
+    'hex dump.';
   SetControlMargins(FFileDetailMemo, 0, GAP_S, 0, 0);
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
@@ -10282,6 +10327,20 @@ begin
   for I := 0 to Item.ChildrenCount - 1 do
     if Item.Children[I] is TRectangle then
       TRectangle(Item.Children[I]).Hint := Text;
+end;
+
+procedure SetCardClick(Item: TListBoxItem; Handler: TNotifyEvent);
+{ A card row's click. The card covers the row and takes the click, so it
+  needs the handler as much as the row does. }
+var
+  I: Integer;
+begin
+  if Item = nil then
+    Exit;
+  Item.OnClick := Handler;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+      TRectangle(Item.Children[I]).OnClick := Handler;
 end;
 
 procedure TMasterDetailForm.MemoryFileDetailCopyClick(Sender: TObject);
@@ -19175,10 +19234,16 @@ begin
 end;
 
 procedure TMasterDetailForm.FileDetailCopyClick(Sender: TObject);
+{ An open text file as read, without the line numbers; anything else as
+  the viewer shows it. }
 var
   Clipboard: IFMXClipboardService;
+  Text: string;
 begin
-  if (FFileDetailMemo = nil) or (Trim(FFileDetailMemo.Lines.Text) = '') then
+  Text := FFileOpenText;
+  if (Text = '') and (FFileDetailMemo <> nil) then
+    Text := FFileDetailMemo.Lines.Text;
+  if Trim(Text) = '' then
   begin
     SetStatus('no file detail to copy');
     Exit;
@@ -19186,17 +19251,21 @@ begin
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FFileDetailMemo.Lines.Text));
-    SetStatus('file detail copied');
+    Clipboard.SetClipboard(TValue.From<string>(Text));
+    SetStatus('file copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.FilesOpenPath(const Path: string);
+{ A folder: its entries, folders first then by name, each with its size
+  and age; the breadcrumb; the count. The open file stays in the viewer.
+  Only the latest load fills the list. }
 var
   Base: string;
   Endpoint: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -19208,11 +19277,10 @@ begin
     Endpoint := Endpoint + '?path=' + UrlEncode(Trim(Path));
   if FEndpointEdits.ContainsKey('files') then
     FEndpointEdits['files'].Text := Endpoint;
-  if FFilePreviewImage <> nil then
-    FFilePreviewImage.Visible := False;
   SetStatus('loading files...');
-  if (FFileList <> nil) and (FFileList.Count = 0) then
-    SetListMessage(FFileList, 'Loading...');
+  SetListMessage(FFileList, 'Loading...');
+  Inc(FFilesLoadSeq);
+  Seq := FFilesLoadSeq;
 
   TTask.Run(
     procedure
@@ -19236,190 +19304,282 @@ begin
         var
           Arr: TJSONArray;
           CurrentPath: string;
-          CwdRoot: string;
+          Detail: string;
+          Entries: TFsEntries;
           FullPath: string;
           I: Integer;
           Item: TListBoxItem;
           Memo: TMemo;
+          NDirs: Integer;
+          NFiles: Integer;
           Obj: TJSONObject;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
           Value: TJSONValue;
-          WorkspaceRoot: string;
-          procedure AddFileRow(const DisplayName, TargetPath, KindText,
-            SizeDisplay, SizeRaw: string);
-          var
-            Card: TRectangle;
-            MetaLabel: TLabel;
-            MetaText: string;
-            NameLabel: TLabel;
-            RowItem: TListBoxItem;
+
+          procedure AddRoot(const Caption, RootPath: string);
           begin
-            if FFileList = nil then
-              Exit;
-            RowItem := TListBoxItem.Create(FFileList);
-            RowItem.Parent := FFileList;
-            RowItem.Text := '';
-            RowItem.TagString := TargetPath + #9 + KindText + #9 + SizeRaw;
-            RowItem.Height := 68;
-            RowItem.HitTest := True;
-            RowItem.OnClick := CardListItemClick;
-
-            Card := TRectangle.Create(RowItem);
-            Card.Parent := RowItem;
-            Card.Align := TAlignLayout.Client;
-            StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, True);
-            Card.OnClick := CardListItemClick;
-            SetControlMargins(Card, 0, 3, 0, 3);
-            SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-            NameLabel := TLabel.Create(Card);
-            NameLabel.Parent := Card;
-            NameLabel.Align := TAlignLayout.Top;
-            NameLabel.HitTest := False;
-            NameLabel.Height := ROW_TEXT;
-            NameLabel.Text := DisplayName;
-            NameLabel.StyledSettings := NameLabel.StyledSettings -
-              [TStyledSetting.FontColor, TStyledSetting.Style];
-            UseStyledLabelColor(NameLabel);
-            NameLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-
-            MetaText := KindText;
-            if SameText(KindText, 'dir') then
-              MetaText := 'directory'
-            else if SizeDisplay <> '' then
-              MetaText := 'file | ' + SizeDisplay;
-            if TargetPath <> '' then
-              MetaText := MetaText + ' | ' + TargetPath;
-
-            MetaLabel := TLabel.Create(Card);
-            MetaLabel.Parent := Card;
-            MetaLabel.Align := TAlignLayout.Client;
-            MetaLabel.HitTest := False;
-            MetaLabel.Text := MetaText;
-            MetaLabel.WordWrap := True;
-            MetaLabel.StyledSettings := MetaLabel.StyledSettings -
-              [TStyledSetting.Size];
-            UseStyledLabelColor(MetaLabel);
-            MetaLabel.TextSettings.Font.Size := TXT_BODY;
+            Item := TListBoxItem.Create(FFileRootsList);
+            Item.Parent := FFileRootsList;
+            if SameText(FsNorm(CurrentPath), FsNorm(RootPath)) then
+              Item.Text := '[' + Caption + ']  ' + RootPath
+            else
+              Item.Text := Caption + '  ' + RootPath;
+            Item.TagString := RootPath;
+            Item.Hint := RootPath;
+            Item.Height := ROW_FORM;
+            Item.HitTest := True;
+            Item.OnClick := CardListItemClick;
           end;
+
         begin
+          if Seq <> FFilesLoadSeq then
+            Exit;   { a later folder owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('files failed: ' + ErrorText);
             SetListMessage(FFileList, 'Could not load this folder: ' + ErrorText);
             ShowLoadNotice('files', 'Could not load this folder: ' + ErrorText);
+            if FFilesCountLabel <> nil then
+              FFilesCountLabel.Text := '';
+            FFilesSelectAfterLoad := '';
             Exit;
           end;
           ClearLoadNotice('files');
+          SetLength(Entries, 0);
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
               CurrentPath := JsonAsString(Obj, 'path');
+              FFilesCwd := CurrentPath;
+              FFilesWorkspaceRoot := JsonAsString(Obj, 'workspace_root');
+              FFilesLaunchRoot := JsonAsString(Obj, 'cwd_root');
               if FFilePathEdit <> nil then
                 FFilePathEdit.Text := CurrentPath;
               if FFileRootsList <> nil then
               begin
                 FFileRootsList.Clear;
-                WorkspaceRoot := JsonAsString(Obj, 'workspace_root');
-                CwdRoot := JsonAsString(Obj, 'cwd_root');
-                if WorkspaceRoot <> '' then
-                begin
-                  Item := TListBoxItem.Create(FFileRootsList);
-                  Item.Parent := FFileRootsList;
-                  if SameText(CurrentPath, WorkspaceRoot) then
-                    Item.Text := '[Workspace]  ' + WorkspaceRoot
-                  else
-                    Item.Text := 'Workspace  ' + WorkspaceRoot;
-                  Item.TagString := WorkspaceRoot;
-                  Item.Height := ROW_FORM;
-                  Item.HitTest := True;
-                  Item.OnClick := CardListItemClick;
-                end;
-                if (CwdRoot <> '') and (not SameText(CwdRoot,
-                  WorkspaceRoot)) then
-                begin
-                  Item := TListBoxItem.Create(FFileRootsList);
-                  Item.Parent := FFileRootsList;
-                  if SameText(CurrentPath, CwdRoot) then
-                    Item.Text := '[Launch]  ' + CwdRoot
-                  else
-                    Item.Text := 'Launch  ' + CwdRoot;
-                  Item.TagString := CwdRoot;
-                  Item.Height := ROW_FORM;
-                  Item.HitTest := True;
-                  Item.OnClick := CardListItemClick;
-                end;
+                if FFilesWorkspaceRoot <> '' then
+                  AddRoot('Workspace', FFilesWorkspaceRoot);
+                if (FFilesLaunchRoot <> '') and
+                  (FsNorm(FFilesLaunchRoot) <> FsNorm(FFilesWorkspaceRoot)) then
+                  AddRoot('Launch dir', FFilesLaunchRoot);
               end;
-              if FFileList <> nil then
+              Value := Obj.GetValue('entries');
+              if Value is TJSONArray then
               begin
-                FFileList.Clear;
-                if CurrentPath <> '' then
-                begin
-                  AddFileRow('../', FsParentPath(CurrentPath), 'dir', '', '0');
-                end;
-                Value := Obj.GetValue('entries');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      FullPath := FsJoinPath(CurrentPath,
-                        JsonAsString(Row, 'name'));
-                      if JsonAsBool(Row, 'dir') then
-                        AddFileRow('[dir]  ' + JsonAsString(Row, 'name'),
-                          FullPath, 'dir', '', '0')
-                      else
-                        AddFileRow(JsonAsString(Row, 'name'), FullPath, 'file',
-                          FormatBytes(JsonAsInt64(Row, 'size')),
-                          JsonAsInt64(Row, 'size').ToString);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Entries, Length(Entries) + 1);
+                    Entries[High(Entries)].Name := JsonAsString(Row, 'name');
+                    Entries[High(Entries)].IsDir := JsonAsBool(Row, 'dir');
+                    Entries[High(Entries)].Size := JsonAsInt64(Row, 'size');
+                    Entries[High(Entries)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
             end;
           finally
             Root.Free;
           end;
+          SortFsEntries(Entries);
+          FFileEntries := Entries;
+
+          NDirs := 0;
+          NFiles := 0;
+          Sel := -1;
+          if FFileList <> nil then
+          begin
+            FFileList.BeginUpdate;
+            try
+              FFileList.Clear;
+              for I := 0 to High(FFileEntries) do
+              begin
+                FullPath := FsJoin(CurrentPath, FFileEntries[I].Name);
+                if FFileEntries[I].IsDir then
+                begin
+                  Inc(NDirs);
+                  Detail := 'folder';
+                end
+                else
+                begin
+                  Inc(NFiles);
+                  Detail := FormatBytes(FFileEntries[I].Size);
+                end;
+                if FFileEntries[I].Mtime > 0 then
+                  Detail := Detail + META_SEP + 'modified ' +
+                    FriendlyAge(IntToStr(FFileEntries[I].Mtime));
+                if FFileEntries[I].IsDir then
+                  Item := AddCardListItem(FFileList, FFileEntries[I].Name + '/',
+                    Detail, FullPath + #9 + 'dir' + #9 + '0', ROW_CARD, False)
+                else
+                  Item := AddCardListItem(FFileList, FFileEntries[I].Name,
+                    Detail, FullPath + #9 + 'file' + #9 +
+                    IntToStr(FFileEntries[I].Size), ROW_CARD, False);
+                SetCardClick(Item, FilesRowClick);
+                if FFileEntries[I].Mtime > 0 then
+                  SetCardHint(Item, FullPath + sLineBreak + 'Modified ' +
+                    LocalStampText(FFileEntries[I].Mtime))
+                else
+                  SetCardHint(Item, FullPath);
+                { The folder Up or a crumb came from, else the open file. }
+                if FFilesSelectAfterLoad <> '' then
+                begin
+                  if FFileEntries[I].Name = FFilesSelectAfterLoad then
+                    Sel := I;
+                end
+                else if (FFileOpenPath <> '') and (FullPath = FFileOpenPath) then
+                  Sel := I;
+              end;
+            finally
+              FFileList.EndUpdate;
+            end;
+            AddListEmptyState(FFileList, 'This folder is empty. Files the ' +
+              'agent writes here show up after a refresh.');
+            if Sel >= 0 then
+              FFileList.ItemIndex := Sel;
+          end;
+          FFilesSelectAfterLoad := '';
+          if FFilesCountLabel <> nil then
+            FFilesCountLabel.Text := FsCountText(NDirs, NFiles);
+          FilesRenderCrumb;
           if FPaneMemos.TryGetValue('files', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatFilesText(ResponseText);
-          if FFilePreviewImage <> nil then
-            FFilePreviewImage.Visible := False;
-          if FFileHexToolbar <> nil then
-            FFileHexToolbar.Visible := False;
-          if FFileDetailMemo <> nil then
-          begin
-            FFileDetailMemo.Visible := True;
-            FFileDetailMemo.Lines.Text := 'Select a file from the browser to preview text, images, or binary hex pages here.';
-          end;
-          if FFileHexLabel <> nil then
-          begin
-            if CurrentPath <> '' then
-              FFileHexLabel.Text := CurrentPath
-            else
-              FFileHexLabel.Text := 'Files';
-          end;
-          if FFileViewerStatusLabel <> nil then
-          begin
-            if CurrentPath <> '' then
-              FFileViewerStatusLabel.Text := CurrentPath
-            else
-              FFileViewerStatusLabel.Text := '(home)';
-          end;
           SetStatus('files loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.FilesCrumbResize(Sender: TObject);
+begin
+  FilesRenderCrumb;
+end;
+
+procedure TMasterDetailForm.FilesRenderCrumb;
+{ The breadcrumb, rebuilt: inside the workspace it starts at Workspace,
+  elsewhere at the root. Too long for the bar, the middle gives way to an
+  ellipsis; the current folder always shows. Widths are estimated from
+  the characters -- close enough to decide what fits. }
+const
+  CHAR_W = 7;
+  PAD_W = 10;
+  SEP_W = 14;
+var
+  Crumbs: TFsCrumbs;
+  I: Integer;
+  Idx: Integer;
+  Show: TIntArray;
+  Widths: array of Integer;
+
+  procedure AddPart(const Text, Path: string; Current: Boolean; W: Single);
+  var
+    L: TLabel;
+  begin
+    L := TLabel.Create(FFileCrumbBar);
+    L.Parent := FFileCrumbBar;
+    L.Align := TAlignLayout.Left;
+    L.Width := W;
+    L.Text := Text;
+    L.TextSettings.VertAlign := TTextAlign.Center;
+    L.TextSettings.HorzAlign := TTextAlign.Center;
+    L.TextSettings.Trimming := TTextTrimming.Character;
+    L.TagString := Path;
+    if Path <> '' then
+    begin
+      L.Hint := Path;
+      if not Current then
+      begin
+        L.HitTest := True;
+        L.Cursor := crHandPoint;
+        L.OnClick := FilesCrumbClick;
+      end;
+    end;
+    if Current then
+      StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, True)
+    else
+      StyleLabel(L, UI_MUTED, TXT_BODY, False);
+  end;
+
+begin
+  if FFileCrumbBar = nil then
+    Exit;
+  while FFileCrumbBar.ChildrenCount > 0 do
+    FFileCrumbBar.Children[0].Free;
+  Crumbs := FsCrumbs(FFilesCwd, FFilesWorkspaceRoot, FFilesLaunchRoot);
+  if Length(Crumbs) = 0 then
+    Exit;
+  SetLength(Widths, Length(Crumbs));
+  for I := 0 to High(Crumbs) do
+    Widths[I] := PAD_W + CHAR_W * Length(Crumbs[I].Caption) + SEP_W;
+  Show := FitCrumbs(Widths, Trunc(FFileCrumbBar.Width), PAD_W + CHAR_W + SEP_W);
+  for I := 0 to High(Show) do
+  begin
+    Idx := Show[I];
+    { a separator between steps, but not after a root that is one ('/') }
+    if (I > 0) and not ((I = 1) and (Show[0] = 0) and
+      ((Crumbs[0].Caption = '/') or (Crumbs[0].Caption = ''))) then
+      AddPart('/', '', False, SEP_W);
+    if Idx < 0 then
+      AddPart(TEXT_ELLIPSIS, '', False, PAD_W + CHAR_W)
+    else
+      AddPart(Crumbs[Idx].Caption, Crumbs[Idx].Path, Idx = High(Crumbs),
+        PAD_W + CHAR_W * Length(Crumbs[Idx].Caption));
+  end;
+end;
+
+procedure TMasterDetailForm.FilesCrumbClick(Sender: TObject);
+{ A step of the breadcrumb: its folder, with the one we came down through
+  selected. }
+var
+  I: Integer;
+  Segs: TFsCrumbs;
+  Target: string;
+begin
+  if not (Sender is TLabel) then
+    Exit;
+  Target := TLabel(Sender).TagString;
+  if Target = '' then
+    Exit;
+  Segs := FsSegments(FFilesCwd);
+  for I := 0 to High(Segs) - 1 do
+    if FsNorm(Segs[I].Path) = FsNorm(Target) then
+    begin
+      FFilesSelectAfterLoad := Segs[I + 1].Caption;
+      Break;
+    end;
+  FilesOpenPath(Target);
+end;
+
+procedure TMasterDetailForm.FilesUp;
+{ The folder this one is in, with this one selected. }
+var
+  Parent: string;
+begin
+  Parent := FsParent(FFilesCwd);
+  if Parent = '' then
+  begin
+    SetStatus('already at the top');
+    Exit;
+  end;
+  FFilesSelectAfterLoad := FsLastName(FFilesCwd);
+  FilesOpenPath(Parent);
+end;
+
 procedure TMasterDetailForm.FilesReadPath(const Path: string);
+{ A text file, with line numbers; a binary one goes to the hex view. A
+  file cut at the gateway's preview cap says so in the tab. A reply for a
+  file no longer wanted is dropped. }
 var
   Base: string;
   Endpoint: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -19435,13 +19595,21 @@ begin
     FFilePreviewImage.Visible := False;
   if FFileHexToolbar <> nil then
     FFileHexToolbar.Visible := False;
+  FFileOpenPath := Path;
+  FFileOpenText := '';
   if FFileDetailMemo <> nil then
   begin
     FFileDetailMemo.Visible := True;
-    FFileDetailMemo.Lines.Text := 'Loading ' + Path + '...';
+    FFileDetailMemo.Lines.Text := 'Loading...';
   end;
   if FFileHexLabel <> nil then
-    FFileHexLabel.Text := 'Reading: ' + Path;
+  begin
+    FFileHexLabel.Text := NoteBaseName(Path);
+    FFileHexLabel.Hint := Path;
+  end;
+  ClearLoadNotice('files', 'note:file');
+  Inc(FFilesViewSeq);
+  Seq := FFilesViewSeq;
   SetStatus('reading file...');
   TTask.Run(
     procedure
@@ -19466,42 +19634,69 @@ begin
           Memo: TMemo;
           Obj: TJSONObject;
           Root: TJSONValue;
+          Size: Int64;
+          Truncated: Boolean;
         begin
+          if Seq <> FFilesViewSeq then
+            Exit;   { another file was opened since }
           if ErrorText <> '' then
           begin
             SetStatus('file read failed: ' + ErrorText);
+            FFileOpenPath := '';
+            if FFileDetailMemo <> nil then
+              FFileDetailMemo.Lines.Text := 'Could not open this file: ' +
+                ErrorText;
+            ShowTabNotice('files', 'Could not open ' + NoteBaseName(Path) +
+              ': ' + ErrorText);
             Exit;
           end;
           if FPaneMemos.TryGetValue('files', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatFilesReadText(ResponseText);
-          if FFilePreviewImage <> nil then
-            FFilePreviewImage.Visible := False;
-          if FFileHexToolbar <> nil then
-            FFileHexToolbar.Visible := False;
-          if FFileDetailMemo <> nil then
-          begin
-            FFileDetailMemo.Visible := True;
-            FFileDetailMemo.Lines.Text := FormatFilesReadText(ResponseText);
-          end;
-          if FFileHexLabel <> nil then
-            FFileHexLabel.Text := Path;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
               ContentText := JsonAsString(Obj, 'content');
+              Size := JsonAsInt64(Obj, 'size');
+              Truncated := JsonAsBool(Obj, 'truncated');
               if JsonAsBool(Obj, 'binary') or LooksBinaryText(ContentText) then
               begin
+                { No text to show: the hex view, a page at a time. }
+                FFileOpenText := '';
                 FFileHexPath := Path;
                 FFileHexOffset := 0;
-                FFileHexTotal := JsonAsInt64(Obj, 'size');
+                FFileHexTotal := Size;
                 if FEndpointEdits.ContainsKey('files') then
                   FEndpointEdits['files'].Text := '/v1/fs/peek?path=' +
                     UrlEncode(Path) + '&offset=0&len=' + FFileHexPageSize.ToString;
                 FilesPeekPath(Path, 0);
+              end
+              else
+              begin
+                FFileOpenText := ContentText;
+                if FFileDetailMemo <> nil then
+                begin
+                  FFileDetailMemo.Visible := True;
+                  if ContentText = '' then
+                    FFileDetailMemo.Lines.Text := 'This file is empty.'
+                  else
+                    FFileDetailMemo.Lines.Text := NumberLines(ContentText);
+                end;
+                if FFileHexLabel <> nil then
+                begin
+                  if Size > 0 then
+                    FFileHexLabel.Text := NoteBaseName(Path) + META_SEP +
+                      FormatBytes(Size)
+                  else
+                    FFileHexLabel.Text := NoteBaseName(Path);
+                end;
+                if Truncated then
+                  ShowTaggedNotice('files', 'Large file: showing the first ' +
+                    'part of ' + FormatBytes(Size) + '. Download it to see ' +
+                    'the rest.', 'note:file', False);
               end;
             end;
           finally
@@ -19527,6 +19722,11 @@ begin
   Endpoint := '/v1/fs/download?path=' + UrlEncode(Path);
   if FEndpointEdits.ContainsKey('files') then
     FEndpointEdits['files'].Text := Endpoint;
+  { Not a text file: a text read still on its way must not land here. }
+  Inc(FFilesViewSeq);
+  FFileOpenPath := Path;
+  FFileOpenText := '';
+  ClearLoadNotice('files', 'note:file');
   if FFilePreviewImage <> nil then
     FFilePreviewImage.Visible := False;
   if FFileHexToolbar <> nil then
@@ -19641,6 +19841,12 @@ begin
   SessionId := FActiveSessionId;
   FFileHexPath := Path;
   FFileHexOffset := Offset;
+  { The hex view replaces any text file: a text read still on its way must
+    not land over it, and Copy copies what is shown. }
+  if not SameText(Path, FFileOpenPath) or (FFileOpenText <> '') then
+    Inc(FFilesViewSeq);
+  FFileOpenPath := Path;
+  FFileOpenText := '';
   Endpoint := '/v1/fs/peek?path=' + UrlEncode(Path) + '&offset=' +
     Offset.ToString + '&len=' + FFileHexPageSize.ToString;
   if FEndpointEdits.ContainsKey('files') then
@@ -19762,7 +19968,7 @@ begin
   if FFilePathEdit <> nil then
     Path := Trim(FFilePathEdit.Text);
   if Action = 'up' then
-    FilesOpenPath(FsParentPath(Path))
+    FilesUp
   else if Action = 'peek' then
     FilesPeekPath(Path, 0)
   else if Action = 'read' then
@@ -19834,6 +20040,69 @@ begin
 end;
 
 procedure TMasterDetailForm.FilesListChange(Sender: TObject);
+{ The selection moved (a click, or the arrow keys): the path box follows,
+  for Preview, Hex and Download. Opening is a click or Enter. }
+var
+  Parts: TArray<string>;
+begin
+  if (FFileList = nil) or (FFileList.Selected = nil) then
+    Exit;
+  Parts := FFileList.Selected.TagString.Split([#9]);
+  if (Length(Parts) >= 2) and (FFilePathEdit <> nil) then
+    FFilePathEdit.Text := Parts[0];
+end;
+
+procedure TMasterDetailForm.FilesRowClick(Sender: TObject);
+var
+  Node: TFmxObject;
+begin
+  if not (Sender is TFmxObject) or (FFileList = nil) then
+    Exit;
+  Node := TFmxObject(Sender);
+  while (Node <> nil) and not (Node is TListBoxItem) do
+    Node := Node.Parent;
+  if Node = nil then
+    Exit;
+  if FFileList.ItemIndex <> TListBoxItem(Node).Index then
+    FFileList.ItemIndex := TListBoxItem(Node).Index;
+  FilesOpenSelected;
+end;
+
+procedure TMasterDetailForm.FilesListKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Up / Down / Home / End / Page keys move (the list's own); Enter opens;
+  Right opens a folder; Backspace or Left goes up a folder. }
+var
+  Parts: TArray<string>;
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FilesOpenSelected;
+  end
+  else if (Key = vkBack) or (Key = vkLeft) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FilesUp;
+  end
+  else if (Key = vkRight) and (FFileList <> nil) and
+    (FFileList.Selected <> nil) then
+  begin
+    Parts := FFileList.Selected.TagString.Split([#9]);
+    if (Length(Parts) >= 2) and SameText(Parts[1], 'dir') then
+    begin
+      Key := 0;
+      KeyChar := #0;
+      FilesOpenSelected;
+    end;
+  end;
+end;
+
+procedure TMasterDetailForm.FilesOpenSelected;
+{ The selected entry: a folder opens in the list, a file in the viewer
+  (an image as a picture, unless it is too large). }
 var
   Item: TListBoxItem;
   Parts: TArray<string>;
@@ -19856,6 +20125,9 @@ begin
       SizeRaw := StrToInt64Def(Parts[2], 0);
     if SizeRaw > 25 * 1024 * 1024 then
     begin
+      Inc(FFilesViewSeq);
+      FFileOpenPath := Parts[0];
+      FFileOpenText := '';
       if FFilePreviewImage <> nil then
         FFilePreviewImage.Visible := False;
       if FFileHexToolbar <> nil then
@@ -19863,13 +20135,13 @@ begin
       if FFileDetailMemo <> nil then
       begin
         FFileDetailMemo.Visible := True;
-        FFileDetailMemo.Lines.Text := FormatBytes(SizeRaw) +
-          ' image - too large to preview inline.' + sLineBreak +
-          'Use Download to save the file.' + sLineBreak + sLineBreak +
-          'Path: ' + Parts[0];
+        FFileDetailMemo.Lines.Text := 'This image is ' + FormatBytes(SizeRaw) +
+          ', too large to preview. Download it to view it.' + sLineBreak +
+          sLineBreak + 'Path: ' + Parts[0];
       end;
       if FFileHexLabel <> nil then
-        FFileHexLabel.Text := 'Image too large: ' + Parts[0];
+        FFileHexLabel.Text := NoteBaseName(Parts[0]) + META_SEP +
+          FormatBytes(SizeRaw);
       SetStatus('image too large to preview; use Download');
     end
     else

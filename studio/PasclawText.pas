@@ -10,6 +10,10 @@ unit PasclawText;
     - The KB tab's documents: sorted by their path inside their source,
       the source shown short (workspace/kb-files), a hit's score as a
       share of the best one's.
+    - The Files tab's paths, in the gateway's separator rather than
+      Studio's own (a Mac Studio browsing a Windows gateway): joining,
+      the parent, the breadcrumb and how much of it fits; folders before
+      files; a text with its line numbers.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -28,6 +32,12 @@ const
 {$ELSE}
   META_SEP = ' ' + #$00B7 + ' ';
 {$ENDIF}
+  { One character, U+2026, standing in for what was left out. }
+{$IFDEF FPC}
+  TEXT_ELLIPSIS = #$E2#$80#$A6;
+{$ELSE}
+  TEXT_ELLIPSIS = #$2026;
+{$ENDIF}
 
 type
   TMemoryNote = record
@@ -45,6 +55,23 @@ type
     Mtime: Int64;   { Unix seconds, UTC; 0 when unknown }
   end;
   TKbDocs = array of TKbDoc;
+
+  TFsEntry = record
+    Name: string;
+    IsDir: Boolean;
+    Size: Int64;
+    Mtime: Int64;   { Unix seconds, UTC; 0 when unknown }
+  end;
+  TFsEntries = array of TFsEntry;
+
+  { A breadcrumb step: what it says and the folder it opens. }
+  TFsCrumb = record
+    Caption: string;
+    Path: string;
+  end;
+  TFsCrumbs = array of TFsCrumb;
+
+  TIntArray = array of Integer;
 
 (* Newest first. Notes modified in the same second, or with no time, by
    name: case ignored, a run of digits compared as a number, so
@@ -101,6 +128,48 @@ function FindKbDoc(const Docs: TKbDocs; const Path: string): Integer;
    negative and fused ones positive, so magnitudes are compared; 0 when
    Best is not above 0, at most 100. *)
 function ScoreShare(Score, Best: Double): Integer;
+
+(* The separator a gateway path uses: '\' for a path with backslashes
+   and no slash (Windows), '/' otherwise. *)
+function FsSep(const Path: string): Char;
+
+(* Path without trailing separators, except a root ('/', 'C:\'). *)
+function FsNorm(const Path: string): string;
+
+(* Name inside folder Dir, in Dir's own separator. *)
+function FsJoin(const Dir, Name: string): string;
+
+(* An absolute path as breadcrumb steps from its root: '/home/u' is
+   '/', 'home', 'u'; 'C:\x' is 'C:', 'x'. Each opens its own folder. *)
+function FsSegments(const Path: string): TFsCrumbs;
+
+(* The folder Path is in; '' at a root. *)
+function FsParent(const Path: string): string;
+
+(* Path's last step ('' at a root). *)
+function FsLastName(const Path: string): string;
+
+(* The breadcrumb for Path: inside the workspace or the launch folder it
+   starts at that folder's name ('Workspace', 'Launch dir'); elsewhere at
+   the root. *)
+function FsCrumbs(const Path, WorkspaceRoot, LaunchRoot: string): TFsCrumbs;
+
+(* Which crumbs to show in Avail pixels, given each one's width: all when
+   they fit (or Avail is not known, <= 0); otherwise the first, an
+   ellipsis (-1) and as many of the last as fit -- the current folder
+   always. *)
+function FitCrumbs(const Widths: array of Integer; Avail,
+  EllipsisWidth: Integer): TIntArray;
+
+(* Folders first, then by name: case ignored, numbers as numbers. *)
+procedure SortFsEntries(var Entries: TFsEntries);
+
+(* "3 folders, 12 files", "1 folder", "" for none. *)
+function FsCountText(Folders, Files: Integer): string;
+
+(* Text with a line number before each line, right-aligned to the widest
+   number: "  9  ...", " 10  ...". One trailing line break is not a line. *)
+function NumberLines(const Text: string): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -394,6 +463,286 @@ begin
     Result := 100;
   if Result < 0 then
     Result := 0;
+end;
+
+{ ---- the Files tab ---- }
+
+function IsSepChar(C: Char): Boolean; inline;
+begin
+  Result := (C = '/') or (C = '\');
+end;
+
+function FsSep(const Path: string): Char;
+begin
+  if (Pos('/', Path) = 0) and (Pos('\', Path) > 0) then
+    Result := '\'
+  else
+    Result := '/';
+end;
+
+function FsNorm(const Path: string): string;
+begin
+  Result := Path;
+  while (Length(Result) > 1) and IsSepChar(Result[Length(Result)]) and
+    not ((Length(Result) = 3) and (Result[2] = ':')) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function FsJoin(const Dir, Name: string): string;
+begin
+  if Dir = '' then
+    Result := Name
+  else if IsSepChar(Dir[Length(Dir)]) then
+    Result := Dir + Name
+  else
+    Result := Dir + FsSep(Dir) + Name;
+end;
+
+function FsSegments(const Path: string): TFsCrumbs;
+var
+  Sep: Char;
+  Parts: array of string;
+  Acc, Part: string;
+  i, Start: Integer;
+  Segs: TFsCrumbs;
+
+  procedure Add(const Caption, P: string);
+  begin
+    SetLength(Segs, Length(Segs) + 1);
+    Segs[High(Segs)].Caption := Caption;
+    Segs[High(Segs)].Path := P;
+  end;
+
+begin
+  SetLength(Result, 0);
+  SetLength(Segs, 0);
+  if Path = '' then
+    Exit;
+  Sep := FsSep(Path);
+  { Split on runs of either separator; a leading one leaves an empty first
+    part, the root. }
+  SetLength(Parts, 0);
+  Start := 1;
+  i := 1;
+  while i <= Length(Path) + 1 do
+  begin
+    if (i > Length(Path)) or IsSepChar(Path[i]) then
+    begin
+      SetLength(Parts, Length(Parts) + 1);
+      Parts[High(Parts)] := Copy(Path, Start, i - Start);
+      while (i <= Length(Path)) and IsSepChar(Path[i]) do
+        Inc(i);
+      Start := i;
+      if i > Length(Path) then
+        Break;
+    end
+    else
+      Inc(i);
+  end;
+  Acc := '';
+  for i := 0 to High(Parts) do
+  begin
+    Part := Parts[i];
+    if i = 0 then
+    begin
+      if Part = '' then
+      begin
+        Acc := Sep;
+        Add(Sep, Acc);
+      end
+      else
+      begin
+        Acc := Part + Sep;
+        Add(Part, Acc);
+      end;
+    end
+    else if Part <> '' then
+    begin
+      if IsSepChar(Acc[Length(Acc)]) then
+        Acc := Acc + Part
+      else
+        Acc := Acc + Sep + Part;
+      Add(Part, Acc);
+    end;
+  end;
+  Result := Segs;
+end;
+
+function FsParent(const Path: string): string;
+var
+  Segs: TFsCrumbs;
+begin
+  Segs := FsSegments(Path);
+  if Length(Segs) > 1 then
+    Result := Segs[High(Segs) - 1].Path
+  else
+    Result := '';
+end;
+
+function FsLastName(const Path: string): string;
+var
+  Segs: TFsCrumbs;
+begin
+  Segs := FsSegments(Path);
+  if Length(Segs) > 1 then
+    Result := Segs[High(Segs)].Caption
+  else
+    Result := '';
+end;
+
+function FsCrumbs(const Path, WorkspaceRoot, LaunchRoot: string): TFsCrumbs;
+var
+  Segs: TFsCrumbs;
+  Roots: array[0..1] of string;
+  Names: array[0..1] of string;
+  i, j, Skip: Integer;
+  C, R: string;
+begin
+  Segs := FsSegments(Path);
+  Result := Segs;
+  Roots[0] := WorkspaceRoot;  Names[0] := 'Workspace';
+  Roots[1] := LaunchRoot;     Names[1] := 'Launch dir';
+  C := FsNorm(Path);
+  for i := 0 to 1 do
+  begin
+    if Roots[i] = '' then
+      Continue;
+    R := FsNorm(Roots[i]);
+    if (C = R) or ((Length(C) > Length(R)) and (Copy(C, 1, Length(R)) = R) and
+      (IsSepChar(C[Length(R) + 1]) or IsSepChar(R[Length(R)]))) then
+    begin
+      Skip := Length(FsSegments(Roots[i]));
+      SetLength(Result, 1 + Length(Segs) - Skip);
+      Result[0].Caption := Names[i];
+      Result[0].Path := Roots[i];
+      for j := Skip to High(Segs) do
+        Result[1 + j - Skip] := Segs[j];
+      Exit;
+    end;
+  end;
+end;
+
+function FitCrumbs(const Widths: array of Integer; Avail,
+  EllipsisWidth: Integer): TIntArray;
+var
+  N, i, k, Total, Used: Integer;
+begin
+  SetLength(Result, 0);
+  N := Length(Widths);
+  if N = 0 then
+    Exit;
+  Total := 0;
+  for i := 0 to N - 1 do
+    Inc(Total, Widths[i]);
+  if (Avail <= 0) or (Total <= Avail) or (N = 1) then
+  begin
+    SetLength(Result, N);
+    for i := 0 to N - 1 do
+      Result[i] := i;
+    Exit;
+  end;
+  { The first, an ellipsis, the last -- then more of the tail while it fits. }
+  Used := Widths[0] + EllipsisWidth + Widths[N - 1];
+  if (N = 2) or (Used > Avail) then
+  begin
+    SetLength(Result, 2);
+    Result[0] := -1;
+    Result[1] := N - 1;
+    Exit;
+  end;
+  k := N - 1;
+  while (k - 1 >= 1) and (Used + Widths[k - 1] <= Avail) do
+  begin
+    Dec(k);
+    Inc(Used, Widths[k]);
+  end;
+  SetLength(Result, 1);
+  Result[0] := 0;
+  if k > 1 then
+  begin
+    SetLength(Result, 2);
+    Result[1] := -1;
+  end;
+  for i := k to N - 1 do
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := i;
+  end;
+end;
+
+function FsEntryBefore(const X, Y: TFsEntry): Boolean;
+begin
+  if X.IsDir <> Y.IsDir then
+    Exit(X.IsDir);
+  Result := NaturalCompareText(X.Name, Y.Name) < 0;
+end;
+
+procedure SortFsEntries(var Entries: TFsEntries);
+var
+  i, j: Integer;
+  T: TFsEntry;
+begin
+  for i := 1 to High(Entries) do
+  begin
+    T := Entries[i];
+    j := i - 1;
+    while (j >= 0) and FsEntryBefore(T, Entries[j]) do
+    begin
+      Entries[j + 1] := Entries[j];
+      Dec(j);
+    end;
+    Entries[j + 1] := T;
+  end;
+end;
+
+function FsCountText(Folders, Files: Integer): string;
+begin
+  Result := '';
+  if Folders > 0 then
+    Result := CountNoun(Folders, 'folder', 'folders');
+  if Files > 0 then
+  begin
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + CountNoun(Files, 'file', 'files');
+  end;
+end;
+
+function NumberLines(const Text: string): string;
+var
+  Body, Num, Line: string;
+  i, Start, Count, Width, LineNo: Integer;
+  Acc: string;
+begin
+  Result := '';
+  if Text = '' then
+    Exit;
+  Body := StringReplace(Text, #13#10, #10, [rfReplaceAll]);
+  Body := StringReplace(Body, #13, #10, [rfReplaceAll]);
+  if Body[Length(Body)] = #10 then
+    SetLength(Body, Length(Body) - 1);
+  Count := 1;
+  for i := 1 to Length(Body) do
+    if Body[i] = #10 then
+      Inc(Count);
+  Width := Length(IntToStr(Count));
+  Acc := '';
+  LineNo := 0;
+  Start := 1;
+  for i := 1 to Length(Body) + 1 do
+    if (i > Length(Body)) or (Body[i] = #10) then
+    begin
+      Inc(LineNo);
+      Line := Copy(Body, Start, i - Start);
+      Num := IntToStr(LineNo);
+      while Length(Num) < Width do
+        Num := ' ' + Num;
+      if LineNo > 1 then
+        Acc := Acc + sLineBreak;
+      Acc := Acc + Num + '  ' + Line;
+      Start := i + 1;
+    end;
+  Result := Acc;
 end;
 
 { ---- Markdown as text ---- }

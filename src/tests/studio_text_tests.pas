@@ -14,7 +14,10 @@ program studio_text_tests;
       and what must be left alone: 2 * 3, snake_case, a lone star;
     - the KB tab: a document's path inside its source, its folder, the
       uploads folder shown short, documents by path, a hit found among the
-      documents, a score as a share of the best.
+      documents, a score as a share of the best;
+    - the Files tab: the gateway's separator, joining, the parent, the
+      breadcrumb inside a root and outside, how much of it fits, folders
+      first, the count line, line numbers.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -195,6 +198,112 @@ begin
   Check(ScoreShare(-20, 13) = 100, 'never above 100');
 end;
 
+function Crumbs(const C: TFsCrumbs): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(C) do
+  begin
+    if i > 0 then Result := Result + ' | ';
+    Result := Result + C[i].Caption + '=' + C[i].Path;
+  end;
+end;
+
+function Ints(const A: TIntArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(A) do
+  begin
+    if i > 0 then Result := Result + ',';
+    Result := Result + IntToStr(A[i]);
+  end;
+end;
+
+function Entry(const Name: string; IsDir: Boolean): TFsEntry;
+begin
+  Result.Name := Name;
+  Result.IsDir := IsDir;
+  Result.Size := 0;
+  Result.Mtime := 0;
+end;
+
+procedure TestFiles;
+var
+  E: TFsEntries;
+  Names: string;
+  i: Integer;
+begin
+  WriteLn('the Files tab');
+  Check(FsSep('/home/u') = '/', 'a slash path: /');
+  Check(FsSep('C:\Users\u') = '\', 'a Windows path: \');
+  Check(FsSep('C:/Users/u') = '/', 'a Windows path written with slashes: /');
+  CheckEq(FsJoin('/home/u', 'a.txt'), '/home/u/a.txt', 'join, slash');
+  CheckEq(FsJoin('C:\Users\u', 'a.txt'), 'C:\Users\u\a.txt',
+    'join in the gateway''s separator, whatever Studio runs on');
+  CheckEq(FsJoin('/', 'etc'), '/etc', 'join under the root');
+  CheckEq(FsNorm('/home/u/'), '/home/u', 'trailing separators go');
+  CheckEq(FsNorm('/'), '/', 'the root stays');
+  CheckEq(FsNorm('C:\'), 'C:\', 'a drive root stays');
+
+  CheckEq(Crumbs(FsSegments('/home/u/src')),
+    '/=/ | home=/home | u=/home/u | src=/home/u/src', 'segments of a slash path');
+  CheckEq(Crumbs(FsSegments('C:\Users\u')),
+    'C:=C:\ | Users=C:\Users | u=C:\Users\u', 'segments of a Windows path');
+  CheckEq(Crumbs(FsSegments('/home//u/')), '/=/ | home=/home | u=/home/u',
+    'doubled and trailing separators');
+  CheckEq(FsParent('/home/u'), '/home', 'the parent');
+  CheckEq(FsParent('/home'), '/', 'the parent of a top folder is the root');
+  CheckEq(FsParent('/'), '', 'the root has none');
+  CheckEq(FsParent('C:\Users'), 'C:\', 'a drive''s top folder: the drive');
+  CheckEq(FsLastName('/home/u/src/'), 'src', 'the last step');
+  CheckEq(FsLastName('/'), '', 'the root has no name');
+
+  CheckEq(Crumbs(FsCrumbs('/p/ws/src/pkg', '/p/ws', '/q')),
+    'Workspace=/p/ws | src=/p/ws/src | pkg=/p/ws/src/pkg',
+    'inside the workspace: from its name');
+  CheckEq(Crumbs(FsCrumbs('/p/ws', '/p/ws/', '')), 'Workspace=/p/ws/',
+    'the workspace itself');
+  CheckEq(Crumbs(FsCrumbs('/q/x', '/p/ws', '/q')), 'Launch dir=/q | x=/q/x',
+    'inside the launch folder');
+  CheckEq(Crumbs(FsCrumbs('/p/wsx/a', '/p/ws', '')), '/=/ | p=/p | wsx=/p/wsx | a=/p/wsx/a',
+    'a folder whose name only starts like the workspace is outside it');
+  CheckEq(Crumbs(FsCrumbs('C:\w\a', 'C:\w', '')), 'Workspace=C:\w | a=C:\w\a',
+    'inside a Windows workspace');
+
+  CheckEq(Ints(FitCrumbs([40, 30, 30], 200, 20)), '0,1,2', 'all fit');
+  CheckEq(Ints(FitCrumbs([40, 30, 30], 0, 20)), '0,1,2', 'width unknown: all');
+  CheckEq(Ints(FitCrumbs([40, 50, 50, 30, 30], 150, 20)), '0,-1,3,4',
+    'too wide: the first, an ellipsis, the tail that fits');
+  CheckEq(Ints(FitCrumbs([80, 50, 90], 100, 20)), '-1,2',
+    'very narrow: an ellipsis and the current folder');
+  CheckEq(Ints(FitCrumbs([40, 50, 30], 100, 20)), '0,-1,2', 'the middle goes first');
+
+  SetLength(E, 5);
+  E[0] := Entry('zeta.txt', False);
+  E[1] := Entry('src', True);
+  E[2] := Entry('file10.txt', False);
+  E[3] := Entry('Docs', True);
+  E[4] := Entry('file2.txt', False);
+  SortFsEntries(E);
+  Names := '';
+  for i := 0 to High(E) do Names := Names + E[i].Name + ' ';
+  CheckEq(Names, 'Docs src file2.txt file10.txt zeta.txt ',
+    'folders first, then files; by name, 2 before 10, case ignored');
+  CheckEq(FsCountText(3, 12), '3 folders, 12 files', 'folders and files');
+  CheckEq(FsCountText(1, 0), '1 folder', 'one folder');
+  CheckEq(FsCountText(0, 1), '1 file', 'one file');
+  CheckEq(FsCountText(0, 0), '', 'an empty folder: nothing');
+
+  CheckEq(NumberLines('a'#10'b'#10), L(['1  a', '2  b']), 'numbered; a final line break is not a line');
+  CheckEq(NumberLines('x'#13#10#13#10'y'), L(['1  x', '2  ', '3  y']), 'CRLF; an empty line keeps its number');
+  CheckEq(Copy(NumberLines('1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'9'#10'10'), 1, 4), ' 1  ',
+    'numbers right-aligned to the widest');
+  CheckEq(NumberLines(''), '', 'an empty file: nothing');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -275,6 +384,7 @@ begin
   TestFacts;
   TestSnippet;
   TestKb;
+  TestFiles;
   TestMarkdown;
   if Failures > 0 then
   begin

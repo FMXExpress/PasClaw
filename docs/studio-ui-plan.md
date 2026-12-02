@@ -69,7 +69,23 @@ Studio gets the same pass, one PR per step, measured against
      **Open in Files** opens the file, or a source's folder.
    - Enter searches, Esc clears. An upload says what it indexed and is
      selected in Documents. Only the latest load or search fills a list.
-4. Files: breadcrumb, folders first, modified times, line numbers, keyboard.
+4. ✅ **Files.**
+   - Paths are built in the gateway's separator, not Studio's: joining and
+     going up used `TPath.Combine` / `ExtractFileDir`, so a Studio on one
+     OS browsing a gateway on another built paths the gateway could not
+     open.
+   - A breadcrumb over the list (Workspace / src / pkg inside the
+     workspace or launch folder, the root elsewhere), each step opening
+     its folder with the one we came from selected; too long, the middle
+     gives way to an ellipsis.
+   - Folders first, then by name (2 before 10); each row with its size or
+     "folder" and its age, the exact time on hover; "3 folders, 12 files"
+     under the list. The `../` row is gone (Up, Backspace and the crumb).
+   - Keyboard: the arrows only move; Enter opens; Right opens a folder;
+     Backspace or Left goes up. A click opens, as before.
+   - Text opens with line numbers (Copy copies it without); a file cut at
+     the preview cap says so in the tab. Opening a folder keeps the open
+     file in the viewer. Only the latest folder load or file open lands.
 5. Skills: description, source and kind on each row; `SKILL.md` details;
    filter.
 6. Cron: the schedule in words, the last run.
