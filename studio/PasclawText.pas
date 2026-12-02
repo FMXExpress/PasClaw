@@ -14,6 +14,9 @@ unit PasclawText;
       Studio's own (a Mac Studio browsing a Windows gateway): joining,
       the parent, the breadcrumb and how much of it fits; folders before
       files; a text with its line numbers.
+    - The Skills tab's words for a skill: its kind, where it came from,
+      whether its files changed since install, what a staged change does;
+      the details a row opens to; the filter.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -72,6 +75,24 @@ type
   TFsCrumbs = array of TFsCrumb;
 
   TIntArray = array of Integer;
+
+  { An installed skill as GET /v1/skills lists it. The provenance fields
+    are empty when the install kept no record (HasProvenance False). }
+  TSkillInfo = record
+    Id: string;
+    Name: string;
+    Kind: string;
+    Description: string;
+    Path: string;
+    Integrity: string;
+    HasProvenance: Boolean;
+    Source: string;
+    Slug: string;
+    Version: string;
+    InstalledAt: string;
+    Sha256: string;
+  end;
+  TSkillInfos = array of TSkillInfo;
 
 (* Newest first. Notes modified in the same second, or with no time, by
    name: case ignored, a run of digits compared as a number, so
@@ -170,6 +191,52 @@ function FsCountText(Folders, Files: Integer): string;
 (* Text with a line number before each line, right-aligned to the widest
    number: "  9  ...", " 10  ...". One trailing line break is not a line. *)
 function NumberLines(const Text: string): string;
+
+(* A skill's kind as a word: Knowledge (also for ''), Prompt, Shell; any
+   other kind as given. *)
+function SkillKindLabel(const Kind: string): string;
+
+(* What that kind does, in a sentence; '' for one PasClaw doesn't know. *)
+function SkillKindTip(const Kind: string): string;
+
+(* Where a skill came from: ClawHub, pasclaw.dev, GitHub, Local; any other
+   source as given. *)
+function SkillSourceLabel(const Source: string): string;
+
+(* "v1.2" for "1.2" or "v1.2"; '' for ''. *)
+function SkillVersionLabel(const Version: string): string;
+
+(* Whether its files still match the install record, in words, and what
+   that means; '' when nothing was recorded. *)
+function SkillIntegrityLabel(const Status: string): string;
+function SkillIntegrityTip(const Status: string): string;
+
+(* True when there is nothing to warn about: no record, or 'ok'. *)
+function SkillIntegrityOk(const Status: string): Boolean;
+
+(* A staged change as words: New skill, Rewrite, Edit; else as given. *)
+function SkillActionLabel(const Action: string): string;
+
+(* The row's details line: "Knowledge · ClawHub v1.2 · Changed since
+   install" -- the source only when recorded, the integrity only when
+   there is something to say. *)
+function SkillMeta(const S: TSkillInfo): string;
+
+(* The facts a selected skill shows, one per line: kind, file, source,
+   installed, archive digest, files. *)
+function SkillFacts(const S: TSkillInfo): string;
+
+(* Whether the filter Query (trimmed, case ignored) is in the skill's name,
+   id or description. An empty query matches everything. *)
+function SkillMatches(const S: TSkillInfo; const Query: string): Boolean;
+
+(* The install target for a catalog hit: clawhub:<slug> for ClawHub,
+   hub:<slug> for pasclaw.dev. *)
+function CatalogTarget(const Source, Slug: string): string;
+
+(* Whether a catalog slug is installed already: as a skill's id, or as the
+   slug its install record names. *)
+function SkillInstalled(const Skills: TSkillInfos; const Slug: string): Boolean;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -743,6 +810,233 @@ begin
       Start := i + 1;
     end;
   Result := Acc;
+end;
+
+{ ---- the Skills tab ---- }
+
+function SkillKindLabel(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if (K = '') or (K = 'knowledge') then
+    Result := 'Knowledge'
+  else if K = 'prompt' then
+    Result := 'Prompt'
+  else if K = 'shell' then
+    Result := 'Shell'
+  else
+    Result := Kind;
+end;
+
+function SkillKindTip(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if (K = '') or (K = 'knowledge') then
+    Result := 'Instructions the agent reads when the task comes up. Adds no tool.'
+  else if K = 'prompt' then
+    Result := 'A prompt the agent can run as a tool, and you as a slash command.'
+  else if K = 'shell' then
+    Result := 'A shell command the agent can call as a tool.'
+  else
+    Result := '';
+end;
+
+function SkillSourceLabel(const Source: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Source));
+  if K = 'clawhub' then
+    Result := 'ClawHub'
+  else if (K = 'pasclawhub') or (K = 'hub') then
+    Result := 'pasclaw.dev'
+  else if K = 'github' then
+    Result := 'GitHub'
+  else if K = 'local' then
+    Result := 'Local'
+  else
+    Result := Source;
+end;
+
+function SkillVersionLabel(const Version: string): string;
+begin
+  if Version = '' then
+    Result := ''
+  else if (Version[1] = 'v') or (Version[1] = 'V') then
+    Result := Version
+  else
+    Result := 'v' + Version;
+end;
+
+function SkillIntegrityLabel(const Status: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  if K = '' then
+    Result := ''
+  else if K = 'ok' then
+    Result := 'Unchanged since install'
+  else if K = 'modified' then
+    Result := 'Changed since install'
+  else if K = 'incomplete' then
+    Result := 'Files missing'
+  else if K = 'extra files' then
+    Result := 'Extra files'
+  else if K = 'unreadable record' then
+    Result := 'Install record damaged'
+  else
+    Result := Status;
+end;
+
+function SkillIntegrityTip(const Status: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  if K = 'ok' then
+    Result := 'Every file matches the digest recorded when it was installed.'
+  else if K = 'modified' then
+    Result := 'A file''s contents changed after it was installed.'
+  else if K = 'incomplete' then
+    Result := 'A file recorded at install is gone.'
+  else if K = 'extra files' then
+    Result := 'A file was added after it was installed.'
+  else if K = 'unreadable record' then
+    Result := 'Its .provenance.json could not be read.'
+  else
+    Result := Status;
+end;
+
+function SkillIntegrityOk(const Status: string): Boolean;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  Result := (K = '') or (K = 'ok');
+end;
+
+function SkillActionLabel(const Action: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Action));
+  if K = 'create' then
+    Result := 'New skill'
+  else if K = 'edit' then
+    Result := 'Rewrite'
+  else if K = 'patch' then
+    Result := 'Edit'
+  else if K = '' then
+    Result := 'Change'
+  else
+    Result := Action;
+end;
+
+function JoinNonEmpty(const Parts: array of string; const Sep: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Parts) do
+    if Parts[i] <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + Sep;
+      Result := Result + Parts[i];
+    end;
+end;
+
+function SkillMeta(const S: TSkillInfo): string;
+var
+  Src, Integ: string;
+begin
+  Src := '';
+  if S.HasProvenance and (S.Source <> '') then
+    Src := JoinNonEmpty([SkillSourceLabel(S.Source), SkillVersionLabel(S.Version)], ' ');
+  Integ := '';
+  if not SkillIntegrityOk(S.Integrity) then
+    Integ := SkillIntegrityLabel(S.Integrity);
+  Result := JoinNonEmpty([SkillKindLabel(S.Kind), Src, Integ], META_SEP);
+end;
+
+function SkillFacts(const S: TSkillInfo): string;
+var
+  Lines: array of string;
+
+  procedure Add(const Line: string);
+  begin
+    SetLength(Lines, Length(Lines) + 1);
+    Lines[High(Lines)] := Line;
+  end;
+
+var
+  Tip, F: string;
+  i: Integer;
+begin
+  SetLength(Lines, 0);
+  Tip := SkillKindTip(S.Kind);
+  if Tip <> '' then
+    Add('Kind: ' + SkillKindLabel(S.Kind) + '. ' + Tip)
+  else
+    Add('Kind: ' + SkillKindLabel(S.Kind));
+  if S.Path <> '' then
+    Add('File: ' + S.Path);
+  if S.HasProvenance then
+  begin
+    Add('Source: ' + JoinNonEmpty([SkillSourceLabel(S.Source), S.Slug,
+      SkillVersionLabel(S.Version)], META_SEP));
+    if S.InstalledAt <> '' then
+      Add('Installed: ' + S.InstalledAt);
+    if S.Sha256 <> '' then
+      Add('Archive SHA-256: ' + S.Sha256);
+    if S.Integrity <> '' then
+      Add('Files: ' + SkillIntegrityTip(S.Integrity));
+  end
+  else
+    Add('Source: Not recorded. ClawHub installs keep a record of where a ' +
+      'skill came from; others do not.');
+  F := '';
+  for i := 0 to High(Lines) do
+  begin
+    if i > 0 then
+      F := F + sLineBreak;
+    F := F + Lines[i];
+  end;
+  Result := F;
+end;
+
+function SkillMatches(const S: TSkillInfo; const Query: string): Boolean;
+var
+  Q: string;
+begin
+  Q := LowerCase(Trim(Query));
+  Result := (Q = '') or (Pos(Q, LowerCase(S.Name)) > 0) or
+    (Pos(Q, LowerCase(S.Id)) > 0) or (Pos(Q, LowerCase(S.Description)) > 0);
+end;
+
+function CatalogTarget(const Source, Slug: string): string;
+begin
+  if SameText(Trim(Source), 'clawhub') then
+    Result := 'clawhub:' + Slug
+  else
+    Result := 'hub:' + Slug;
+end;
+
+function SkillInstalled(const Skills: TSkillInfos; const Slug: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  if Slug = '' then
+    Exit;
+  for i := 0 to High(Skills) do
+    if SameText(Skills[i].Id, Slug) or
+      (Skills[i].HasProvenance and SameText(Skills[i].Slug, Slug)) then
+      Exit(True);
 end;
 
 { ---- Markdown as text ---- }

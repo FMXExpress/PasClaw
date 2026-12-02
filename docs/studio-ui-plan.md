@@ -86,8 +86,25 @@ Studio gets the same pass, one PR per step, measured against
    - Text opens with line numbers (Copy copies it without); a file cut at
      the preview cap says so in the tab. Opening a folder keeps the open
      file in the viewer. Only the latest folder load or file open lands.
-5. Skills: description, source and kind on each row; `SKILL.md` details;
-   filter.
+5. ✅ **Skills.**
+   - Installed rows: the name, then its kind (Knowledge, Prompt, Shell),
+     where it came from and its version (when the install kept a record),
+     and a warning when its files changed since install; then its
+     description. A filter narrows them by name, id or description; the
+     header counts ("Installed (3 of 12)").
+   - Selecting one shows its description, its facts (kind and what that
+     means, file, source, when installed, archive digest, whether its
+     files still match), then its SKILL.md, read through the gateway.
+   - Waiting for review: what the change is (New skill, Rewrite, Edit)
+     and when it was staged; selecting one shows the SKILL.md it would
+     save. Approve is the primary button.
+   - Catalog hits: where from and the version, how each installs
+     (`clawhub:` / `hub:`), the summary; one already installed says so,
+     and Install doesn't fetch it again.
+   - Enter searches the catalog or installs a typed name; Esc clears the
+     search. Install, Remove, Approve and Reject say what happened (and
+     that a restart loads it) in the tab; Remove and Reject ask in the
+     web UI's words. Only the latest load or search fills a list.
 6. Cron: the schedule in words, the last run.
 7. Checkpoints: relative times, Added / Changed, relative paths.
 8. Stats: Reset, last refresh, thousands separators.

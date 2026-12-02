@@ -253,6 +253,16 @@ type
     FSkillPendingPane: TLayout;
     FSkillSearchEdit: TEdit;
     FSkillSplitter: TSplitter;
+    { The installed skills as last loaded, the filter over them, and the
+      section headers that carry the counts. }
+    FSkills: TSkillInfos;
+    FSkillFilterEdit: TEdit;
+    FSkillInstalledHeader: TLabel;
+    FSkillPendingHeader: TLabel;
+    FSkillCatalogHeader: TLabel;
+    FSkillsLoadSeq: Integer;
+    FSkillsSearchSeq: Integer;
+    FSkillDetailSeq: Integer;
     FSessionToggleButton: TButton;
     FSessionDrawer: TMultiView;
     FSessionDrawerWidth: Single;
@@ -780,6 +790,11 @@ type
     procedure SkillsApproveClick(Sender: TObject);
     procedure SkillsInstallClick(Sender: TObject);
     procedure SkillsListChange(Sender: TObject);
+    procedure SkillsRenderInstalled;
+    procedure SkillsFilterChange(Sender: TObject);
+    procedure SkillsEditKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure SkillsShowSkillMd(const Path: string);
     procedure SkillsRefreshClick(Sender: TObject);
     procedure SkillsRejectClick(Sender: TObject);
     procedure SkillsRemoveClick(Sender: TObject);
@@ -6637,7 +6652,8 @@ begin
   FSkillInstallEdit := TEdit.Create(Self);
   FSkillInstallEdit.Parent := Row;
   FSkillInstallEdit.Align := TAlignLayout.Client;
-  FSkillInstallEdit.TextPrompt := 'install: owner/repo, hub:slug, clawhub:slug, or bare slug';
+  FSkillInstallEdit.TextPrompt := 'Install by name (Enter): owner/repo from GitHub, clawhub:slug, hub:slug';
+  FSkillInstallEdit.OnKeyDown := SkillsEditKeyDown;
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -6648,8 +6664,9 @@ begin
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := 108;
-  Btn.Text := 'Install Selected';
+  Btn.Width := 116;
+  Btn.Text := 'Install selected';
+  Btn.Hint := 'Install the catalog skill selected below';
   Btn.OnClick := SkillsInstallClick;
   Btn.TagString := 'catalog';
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -6665,7 +6682,8 @@ begin
   FSkillSearchEdit := TEdit.Create(Self);
   FSkillSearchEdit.Parent := Row;
   FSkillSearchEdit.Align := TAlignLayout.Client;
-  FSkillSearchEdit.TextPrompt := 'search skill catalog';
+  FSkillSearchEdit.TextPrompt := 'Search the catalog: ClawHub and pasclaw.dev (Enter); Esc clears';
+  FSkillSearchEdit.OnKeyDown := SkillsEditKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -6687,7 +6705,7 @@ begin
   PendingPane.Height := 190;
   FSkillPendingPane := PendingPane;
   SetControlMargins(PendingPane, 0, GAP_S, 0, 0);
-  AddSectionHeader(PendingPane, 'Pending approvals');
+  FSkillPendingHeader := AddSectionHeader(PendingPane, 'Waiting for review');
 
   Row := TLayout.Create(Self);
   Row.Parent := PendingPane;
@@ -6707,7 +6725,9 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Approve';
+  Btn.Hint := 'Save it to workspace/skills/. It loads when the gateway restarts.';
   Btn.OnClick := SkillsApproveClick;
+  StyleButton(Btn, True);
 
   FSkillPendingList := TListBox.Create(Self);
   FSkillPendingList.Parent := PendingPane;
@@ -6719,7 +6739,16 @@ begin
   InstalledPane.Parent := LeftPane;
   InstalledPane.Align := TAlignLayout.Client;
   FSkillInstalledPane := InstalledPane;
-  AddSectionHeader(InstalledPane, 'Installed');
+  FSkillInstalledHeader := AddSectionHeader(InstalledPane, 'Installed');
+
+  { Narrows the list by name, id or description as you type. }
+  FSkillFilterEdit := TEdit.Create(Self);
+  FSkillFilterEdit.Parent := InstalledPane;
+  FSkillFilterEdit.Align := TAlignLayout.Top;
+  FSkillFilterEdit.Height := H_INPUT;
+  FSkillFilterEdit.TextPrompt := 'Filter installed skills';
+  FSkillFilterEdit.OnChangeTracking := SkillsFilterChange;
+  SetControlMargins(FSkillFilterEdit, 0, 0, 0, GAP_XS);
 
   FSkillList := TListBox.Create(Self);
   FSkillList.Parent := InstalledPane;
@@ -6734,12 +6763,14 @@ begin
   FSkillCatalogPane := CatalogPane;
   SetControlPadding(CatalogPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(CatalogPane, True);
-  AddSectionHeader(CatalogPane, 'Catalog results');
+  FSkillCatalogHeader := AddSectionHeader(CatalogPane, 'Catalog');
 
+  { The selected skill -- installed, waiting, or from the catalog: what it
+    is, where it came from, and its SKILL.md. }
   FSkillDetailMemo := TMemo.Create(Self);
   FSkillDetailMemo.Parent := CatalogPane;
   FSkillDetailMemo.Align := TAlignLayout.Bottom;
-  FSkillDetailMemo.Height := 130;
+  FSkillDetailMemo.Height := 220;
   FSkillDetailMemo.ReadOnly := True;
   FSkillDetailMemo.WordWrap := True;
   FSkillDetailMemo.Lines.Text := '';
@@ -6749,15 +6780,16 @@ begin
   FSkillDetailMetaLabel.Parent := CatalogPane;
   FSkillDetailMetaLabel.Align := TAlignLayout.Bottom;
   FSkillDetailMetaLabel.Height := ROW_TEXT;
-  FSkillDetailMetaLabel.Text := 'Select a skill';
+  FSkillDetailMetaLabel.Text := 'Select a skill to see what it is and its SKILL.md';
   FSkillDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FSkillDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FSkillDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FSkillDetailTitleLabel := TLabel.Create(Self);
   FSkillDetailTitleLabel.Parent := CatalogPane;
   FSkillDetailTitleLabel.Align := TAlignLayout.Bottom;
   FSkillDetailTitleLabel.Height := H_INPUT;
-  FSkillDetailTitleLabel.Text := 'Skill Detail';
+  FSkillDetailTitleLabel.Text := 'No skill selected';
   FSkillDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(FSkillDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
@@ -6765,6 +6797,8 @@ begin
   FSkillCatalogList.Parent := CatalogPane;
   FSkillCatalogList.Align := TAlignLayout.Client;
   FSkillCatalogList.OnChange := SkillsListChange;
+  SetListMessage(FSkillCatalogList, 'Search above to find skills on ClawHub ' +
+    'and pasclaw.dev; install one with Install selected.');
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
 end;
@@ -21010,8 +21044,12 @@ begin
 end;
 
 procedure TMasterDetailForm.SkillsRefreshClick(Sender: TObject);
+{ The installed skills and those waiting for review. A gateway without
+  staged skills (the route fails) shows an empty review list, not an
+  error. Only the latest load fills the lists. }
 var
   Base: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -21021,6 +21059,8 @@ begin
   SetStatus('loading skills...');
   if (FSkillList <> nil) and (FSkillList.Count = 0) then
     SetListMessage(FSkillList, 'Loading...');
+  Inc(FSkillsLoadSeq);
+  Seq := FSkillsLoadSeq;
   TTask.Run(
     procedure
     var
@@ -21037,6 +21077,8 @@ begin
           raise Exception.CreateFmt('skills HTTP %d: %s', [Status, SkillsText]);
         PendingText := HttpText(Base, Token, SessionId, 'GET',
           '/v1/skills/pending', '', '', 'application/json', StatusPending);
+        if not IsHttpOk(StatusPending) then
+          PendingText := '';
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -21045,103 +21087,250 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Created: string;
+          Detail: string;
           I: Integer;
+          Info: TSkillInfo;
+          Item: TListBoxItem;
           Memo: TMemo;
+          Prov: TJSONValue;
           Root: TJSONValue;
           Row: TJSONObject;
+          Skills: TSkillInfos;
           Value: TJSONValue;
         begin
+          if Seq <> FSkillsLoadSeq then
+            Exit;   { a later load owns the lists }
           if ErrorText <> '' then
           begin
             SetStatus('skills failed: ' + ErrorText);
             SetListMessage(FSkillList, 'Could not load the skills: ' + ErrorText);
             ShowLoadNotice('skills', 'Could not load the skills: ' + ErrorText);
+            if FSkillInstalledHeader <> nil then
+              FSkillInstalledHeader.Text := 'Installed';
             Exit;
           end;
           ClearLoadNotice('skills');
-          if FSkillList <> nil then
-          begin
-            FSkillList.Clear;
-            Root := TJSONObject.ParseJSONValue(SkillsText);
-            try
-              if Root is TJSONObject then
+          SetLength(Skills, 0);
+          Root := TJSONObject.ParseJSONValue(SkillsText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('skills');
+              if Value is TJSONArray then
               begin
-                Value := TJSONObject(Root).GetValue('skills');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    Info.Id := JsonAsString(Row, 'id');
+                    Info.Name := JsonAsString(Row, 'name');
+                    if Info.Name = '' then
+                      Info.Name := Info.Id;
+                    Info.Kind := JsonAsString(Row, 'kind');
+                    Info.Description := JsonAsString(Row, 'description');
+                    Info.Path := JsonAsString(Row, 'path');
+                    if Info.Path = '' then
+                      Info.Path := JsonAsString(Row, 'dir');
+                    Info.Integrity := JsonAsString(Row, 'integrity');
+                    Prov := Row.GetValue('provenance');
+                    Info.HasProvenance := Prov is TJSONObject;
+                    Info.Source := '';
+                    Info.Slug := '';
+                    Info.Version := '';
+                    Info.InstalledAt := '';
+                    Info.Sha256 := '';
+                    if Info.HasProvenance then
                     begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FSkillList, JsonAsString(Row, 'name'),
-                        'Installed ' + JsonAsString(Row, 'kind'),
-                        JsonAsString(Row, 'id') + #9 + JsonPretty(Row), 58,
-                        False);
+                      Info.Source := JsonAsString(TJSONObject(Prov), 'source');
+                      Info.Slug := JsonAsString(TJSONObject(Prov), 'slug');
+                      Info.Version := JsonAsString(TJSONObject(Prov), 'version');
+                      Info.InstalledAt := JsonAsString(TJSONObject(Prov), 'installed_at');
+                      Info.Sha256 := JsonAsString(TJSONObject(Prov), 'archive_sha256');
                     end;
-                end;
+                    SetLength(Skills, Length(Skills) + 1);
+                    Skills[High(Skills)] := Info;
+                  end;
               end;
-            finally
-              Root.Free;
             end;
+          finally
+            Root.Free;
           end;
+          FSkills := Skills;
+          SkillsRenderInstalled;
+
           if FSkillPendingList <> nil then
           begin
-            FSkillPendingList.Clear;
-            Root := TJSONObject.ParseJSONValue(PendingText);
+            FSkillPendingList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('pending');
-                if Value is TJSONArray then
+              FSkillPendingList.Clear;
+              Root := TJSONObject.ParseJSONValue(PendingText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FSkillPendingList,
-                        JsonAsString(Row, 'name'),
-                        'Pending ' + JsonAsString(Row, 'action'),
-                        JsonAsString(Row, 'id') + #9 + JsonPretty(Row), 58,
-                        True);
-                    end;
+                  Value := TJSONObject(Root).GetValue('pending');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Detail := SkillActionLabel(JsonAsString(Row, 'action'));
+                        Created := JsonAsString(Row, 'created');
+                        if Created <> '' then
+                          Detail := Detail + META_SEP + 'staged ' +
+                            FriendlyAge(Created);
+                        Item := AddCardListItem(FSkillPendingList,
+                          JsonAsString(Row, 'name'), Detail,
+                          JsonAsString(Row, 'id') + #9 + JsonPretty(Row),
+                          ROW_CARD, True);
+                        SetCardHint(Item, 'Select it to read the SKILL.md ' +
+                          'it would save');
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FSkillPendingList.EndUpdate;
             end;
+            if FSkillPendingHeader <> nil then
+            begin
+              if FSkillPendingList.Count > 0 then
+                FSkillPendingHeader.Text := 'Waiting for review (' +
+                  IntToStr(FSkillPendingList.Count) + ')'
+              else
+                FSkillPendingHeader.Text := 'Waiting for review';
+            end;
+            AddListEmptyState(FSkillPendingList, 'Nothing waiting. Skills ' +
+              'the agent writes show up here for you to approve.');
           end;
           if FPaneMemos.TryGetValue('skills', Memo) then
             Memo.Lines.Text := 'Installed skills:' + sLineBreak +
               SkillsText + sLineBreak + sLineBreak +
               'Pending approval:' + sLineBreak + PendingText;
-          AddListEmptyState(FSkillList,
-            'No skills installed. Open the catalog below and install one.');
           SetStatus('skills loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.SkillsRenderInstalled;
+{ FSkills through the filter: each row its name, then its kind, where it
+  came from and whether its files changed, then its description. }
+var
+  Count: Integer;
+  I: Integer;
+  Item: TListBoxItem;
+  Query: string;
+  Desc: string;
+begin
+  if FSkillList = nil then
+    Exit;
+  Query := '';
+  if FSkillFilterEdit <> nil then
+    Query := Trim(FSkillFilterEdit.Text);
+  Count := 0;
+  FSkillList.BeginUpdate;
+  try
+    FSkillList.Clear;
+    for I := 0 to High(FSkills) do
+    begin
+      if not SkillMatches(FSkills[I], Query) then
+        Continue;
+      Inc(Count);
+      Desc := FSkills[I].Description;
+      if Desc = '' then
+        Desc := 'No description.';
+      Item := AddCardListItem(FSkillList, FSkills[I].Name,
+        SkillMeta(FSkills[I]) + sLineBreak + OneLineSnippet(Desc, 0),
+        FSkills[I].Id, 72, False);
+      SetCardHint(Item, FSkills[I].Description);
+    end;
+  finally
+    FSkillList.EndUpdate;
+  end;
+  if FSkillInstalledHeader <> nil then
+  begin
+    if Length(FSkills) = 0 then
+      FSkillInstalledHeader.Text := 'Installed'
+    else if Query <> '' then
+      FSkillInstalledHeader.Text := Format('Installed (%d of %d)',
+        [Count, Length(FSkills)])
+    else
+      FSkillInstalledHeader.Text := Format('Installed (%d)', [Length(FSkills)]);
+  end;
+  if Length(FSkills) = 0 then
+    AddListEmptyState(FSkillList, 'No skills installed. Find one in the ' +
+      'catalog (search above), or install one by name: owner/repo from ' +
+      'GitHub, clawhub:slug from ClawHub. The agent can also write skills ' +
+      'for you to approve.')
+  else
+    AddListEmptyState(FSkillList, 'No installed skill matches "' + Query + '".');
+end;
+
+procedure TMasterDetailForm.SkillsFilterChange(Sender: TObject);
+begin
+  SkillsRenderInstalled;
+end;
+
+procedure TMasterDetailForm.SkillsEditKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Enter in the catalog search searches, in the install box installs; Esc in
+  the search clears it and the results. }
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender = FSkillSearchEdit then
+      SkillsSearchClick(nil)
+    else
+      SkillsInstallClick(nil);
+  end
+  else if (Key = vkEscape) and (Sender = FSkillSearchEdit) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FSkillSearchEdit.Text := '';
+    SkillsSearchClick(nil);
+  end;
+end;
+
 procedure TMasterDetailForm.SkillsSearchClick(Sender: TObject);
+{ The catalog: each hit its name, where it is from and its version, how it
+  installs, its summary; one already installed says so. An empty search
+  clears the results. Only the latest search fills the list. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
   Query := '';
   if FSkillSearchEdit <> nil then
     Query := Trim(FSkillSearchEdit.Text);
+  Inc(FSkillsSearchSeq);
+  Seq := FSkillsSearchSeq;
   if Query = '' then
   begin
-    SetStatus('enter a skill search');
+    if FSkillCatalogHeader <> nil then
+      FSkillCatalogHeader.Text := 'Catalog';
+    SetListMessage(FSkillCatalogList, 'Search above to find skills on ' +
+      'ClawHub and pasclaw.dev; install one with Install selected.');
+    ClearLoadNotice('skills', 'load:search');
     Exit;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('searching skills...');
+  if FSkillCatalogHeader <> nil then
+    FSkillCatalogHeader.Text := 'Catalog';
+  SetListMessage(FSkillCatalogList, 'Searching the catalog...');
   TTask.Run(
     procedure
     var
@@ -21165,53 +21354,89 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          I: Integer;
+          Count: Integer;
+          Detail: string;
           DisplayName: string;
+          Have: Boolean;
+          I: Integer;
           Memo: TMemo;
           Root: TJSONValue;
           Row: TJSONObject;
           Source: string;
+          Summary: string;
           Target: string;
           Value: TJSONValue;
         begin
+          if Seq <> FSkillsSearchSeq then
+            Exit;   { a later search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('skill search failed: ' + ErrorText);
+            SetListMessage(FSkillCatalogList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('skills', 'Catalog search failed: ' + ErrorText,
+              'load:search');
             Exit;
           end;
+          ClearLoadNotice('skills', 'load:search');
+          Count := 0;
           if FSkillCatalogList <> nil then
           begin
-            FSkillCatalogList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            FSkillCatalogList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('results');
-                if Value is TJSONArray then
+              FSkillCatalogList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Source := JsonAsString(Row, 'source');
-                      if SameText(Source, 'clawhub') then
-                        Target := 'clawhub:' + JsonAsString(Row, 'slug')
-                      else
-                        Target := 'hub:' + JsonAsString(Row, 'slug');
-                      DisplayName := JsonAsString(Row, 'display_name');
-                      if DisplayName = '' then
-                        DisplayName := JsonAsString(Row, 'slug');
-                      AddCardListItem(FSkillCatalogList, DisplayName,
-                        'Catalog source: ' + Source, Target + #9 +
-                        JsonPretty(Row), 58, False);
-                    end;
+                  Value := TJSONObject(Root).GetValue('results');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Source := JsonAsString(Row, 'source');
+                        Target := CatalogTarget(Source, JsonAsString(Row, 'slug'));
+                        Have := SkillInstalled(FSkills, JsonAsString(Row, 'slug'));
+                        DisplayName := JsonAsString(Row, 'display_name');
+                        if DisplayName = '' then
+                          DisplayName := JsonAsString(Row, 'slug');
+                        Detail := SkillSourceLabel(Source);
+                        if SkillVersionLabel(JsonAsString(Row, 'version')) <> '' then
+                          Detail := Detail + ' ' +
+                            SkillVersionLabel(JsonAsString(Row, 'version'));
+                        if Have then
+                          Detail := 'Installed' + META_SEP + Detail
+                        else
+                          Detail := Detail + META_SEP + 'installs as ' + Target;
+                        Summary := JsonAsString(Row, 'summary');
+                        if Summary = '' then
+                          Summary := 'No description.';
+                        Inc(Count);
+                        AddCardListItem(FSkillCatalogList, DisplayName,
+                          Detail + sLineBreak + OneLineSnippet(Summary, 0),
+                          Target + #9 + JsonPretty(Row), 72, False);
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FSkillCatalogList.EndUpdate;
             end;
           end;
+          if FSkillCatalogHeader <> nil then
+          begin
+            if Count > 0 then
+              FSkillCatalogHeader.Text := Format('Catalog: %d for "%s"',
+                [Count, Query])
+            else
+              FSkillCatalogHeader.Text := 'Catalog';
+          end;
+          AddListEmptyState(FSkillCatalogList, 'No catalog skill matches "' +
+            Query + '".');
           if FPaneMemos.TryGetValue('skills', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
@@ -21240,8 +21465,18 @@ begin
   if Target = '' then
   begin
     SetStatus('enter or select a skill target');
+    ShowTabNotice('skills', 'Type a skill to install (owner/repo, ' +
+      'clawhub:slug, hub:slug), or pick one in the catalog.', False);
     Exit;
   end;
+  if (Pos(':', Target) > 0) and
+    SkillInstalled(FSkills, Copy(Target, Pos(':', Target) + 1, MaxInt)) then
+  begin
+    ShowTabNotice('skills', Target + ' is installed already.', False);
+    Exit;
+  end;
+  ShowTabNotice('skills', 'Installing ' + Target + '... fetching it from ' +
+    'the hub or GitHub.', False);
   Obj := TJSONObject.Create;
   try
     Obj.AddPair('target', Target);
@@ -21269,7 +21504,9 @@ begin
   Id := Parts[0];
   if Id = '' then
     Exit;
-  if not ConfirmAction(Format('Remove the skill "%s"? Its files are deleted.', [Id])) then
+  if not ConfirmAction(Format('Remove "%s"? Its files in workspace/skills/ ' +
+    'are deleted, which cannot be undone. The agent stops seeing it when ' +
+    'the gateway restarts.', [Id])) then
     Exit;
   FetchEndpoint('skills', 'DELETE', '/v1/skills/' + UrlEncode(Id), '');
 end;
@@ -21315,7 +21552,9 @@ begin
   if Length(Parts) = 0 then
     Exit;
   Id := Parts[0];
-  if not ConfirmAction(Format('Reject the skill "%s"? The draft is discarded.', [Id])) then
+  if not ConfirmAction(Format('Reject "%s"? The staged SKILL.md is ' +
+    'deleted and nothing is saved. The agent can propose it again later.',
+    [Id])) then
     Exit;
   Obj := TJSONObject.Create;
   try
@@ -21329,171 +21568,181 @@ begin
 end;
 
 procedure TMasterDetailForm.SkillsListChange(Sender: TObject);
+{ The selected skill, under the catalog:
+    installed -- its description and facts (kind, file, source, install
+                 record), then its SKILL.md, read from the gateway;
+    waiting   -- what the change is, when it was staged, and the SKILL.md
+                 it would save;
+    catalog   -- where it is from, how it installs, its summary.
+  A row's TagString is its id or install target, a tab, then its JSON (an
+  installed row: just its id). }
 var
-  Context: string;
+  Created: string;
+  Idx: Integer;
+  Info: TSkillInfo;
   Memo: TMemo;
+  Obj: TJSONObject;
   Parts: TArray<string>;
+  Root: TJSONValue;
+  Text: string;
+  I: Integer;
 
-  function FormatSkillSelection(const Target, JsonText, SelectionContext: string): string;
-  var
-    Obj: TJSONObject;
-    Root: TJSONValue;
-    Text: TStringBuilder;
-    Value: TJSONValue;
-
-    procedure AddField(const LabelText, JsonName: string);
-    var
-      FieldValue: string;
-    begin
-      FieldValue := JsonAsString(Obj, JsonName);
-      if FieldValue <> '' then
-        Text.AppendLine(Format('%-14s %s', [LabelText, FieldValue]));
-    end;
-
-    procedure AddJsonSection(const TitleText, JsonName: string);
-    begin
-      Value := Obj.GetValue(JsonName);
-      if Value <> nil then
-      begin
-        Text.AppendLine;
-        Text.AppendLine(TitleText);
-        Text.AppendLine(StringOfChar('-', Length(TitleText)));
-        Text.AppendLine(JsonPretty(Value));
-      end;
-    end;
-
+  procedure ShowDetail(const Title, Meta, Body: string);
   begin
-    Result := JsonText;
-    Root := TJSONObject.ParseJSONValue(JsonText);
-    try
-      if not (Root is TJSONObject) then
-        Exit;
-      Obj := TJSONObject(Root);
-      Text := TStringBuilder.Create;
-      try
-        Text.AppendLine(SelectionContext);
-        Text.AppendLine(StringOfChar('=', Length(SelectionContext)));
-        Text.AppendLine;
-        if Target <> '' then
-          Text.AppendLine(Format('%-14s %s', ['Target', Target]));
-        AddField('ID', 'id');
-        AddField('Name', 'name');
-        AddField('Display', 'display_name');
-        AddField('Display', 'displayName');
-        AddField('Slug', 'slug');
-        AddField('Kind', 'kind');
-        AddField('Source', 'source');
-        AddField('Action', 'action');
-        AddField('Status', 'status');
-        AddField('Version', 'version');
-        AddField('Repo', 'repo');
-        AddField('URL', 'url');
-        AddField('Path', 'path');
-        if JsonAsString(Obj, 'summary') <> '' then
-        begin
-          Text.AppendLine;
-          Text.AppendLine('Summary:');
-          Text.AppendLine(JsonAsString(Obj, 'summary'));
-        end;
-        if JsonAsString(Obj, 'description') <> '' then
-        begin
-          Text.AppendLine;
-          Text.AppendLine('Description:');
-          Text.AppendLine(JsonAsString(Obj, 'description'));
-        end;
-        AddJsonSection('Permissions', 'permissions');
-        AddJsonSection('Tools', 'tools');
-        AddJsonSection('Files', 'files');
-        AddJsonSection('Manifest', 'manifest');
-        Text.AppendLine;
-        Text.AppendLine('Raw JSON:');
-        Text.Append(JsonText);
-        Result := Text.ToString;
-      finally
-        Text.Free;
-      end;
-    finally
-      Root.Free;
+    if FSkillDetailTitleLabel <> nil then
+      FSkillDetailTitleLabel.Text := Title;
+    if FSkillDetailMetaLabel <> nil then
+    begin
+      FSkillDetailMetaLabel.Text := Meta;
+      FSkillDetailMetaLabel.Hint := Meta;
     end;
-  end;
-
-  procedure UpdateNativeSkillDetail(const Target, JsonText,
-    SelectionContext: string);
-  var
-    BodyText: string;
-    DisplayText: string;
-    MetaText: string;
-    Obj: TJSONObject;
-    Root: TJSONValue;
-  begin
-    Root := TJSONObject.ParseJSONValue(JsonText);
-    try
-      if not (Root is TJSONObject) then
-        Exit;
-      Obj := TJSONObject(Root);
-      DisplayText := JsonAsString(Obj, 'display_name');
-      if DisplayText = '' then
-        DisplayText := JsonAsString(Obj, 'displayName');
-      if DisplayText = '' then
-        DisplayText := JsonAsString(Obj, 'name');
-      if DisplayText = '' then
-        DisplayText := Target;
-      MetaText := SelectionContext;
-      if JsonAsString(Obj, 'kind') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'kind');
-      if JsonAsString(Obj, 'source') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'source');
-      if JsonAsString(Obj, 'action') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'action');
-      BodyText := JsonAsString(Obj, 'summary');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'description');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'repo');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'url');
-      if FSkillDetailTitleLabel <> nil then
-        FSkillDetailTitleLabel.Text := DisplayText;
-      if FSkillDetailMetaLabel <> nil then
-        FSkillDetailMetaLabel.Text := MetaText;
-      if FSkillDetailMemo <> nil then
-        FSkillDetailMemo.Lines.Text := BodyText;
-    finally
-      Root.Free;
-    end;
+    if FSkillDetailMemo <> nil then
+      FSkillDetailMemo.Lines.Text := Body;
   end;
 
 begin
-  if not FPaneMemos.TryGetValue('skills', Memo) then
-    Exit;
-  Context := 'Skill';
+  Memo := nil;
+  FPaneMemos.TryGetValue('skills', Memo);
+  Inc(FSkillDetailSeq);   { a SKILL.md still on its way is for another row }
+
   if (Sender = FSkillList) and (FSkillList.Selected <> nil) then
   begin
-    Parts := FSkillList.Selected.TagString.Split([#9]);
-    Context := 'Installed Skill';
-  end
+    Idx := -1;
+    for I := 0 to High(FSkills) do
+      if FSkills[I].Id = FSkillList.Selected.TagString then
+      begin
+        Idx := I;
+        Break;
+      end;
+    if Idx < 0 then
+      Exit;
+    Info := FSkills[Idx];
+    Text := Info.Description;
+    if Text = '' then
+      Text := 'No description.';
+    Text := Text + sLineBreak + sLineBreak + SkillFacts(Info);
+    ShowDetail(Info.Name, SkillMeta(Info), Text);
+    if Memo <> nil then
+      Memo.Lines.Text := 'Installed skill' + sLineBreak + sLineBreak + Text;
+    if Info.Path <> '' then
+      SkillsShowSkillMd(Info.Path);
+    SetStatus('installed skill: ' + Info.Id);
+    Exit;
+  end;
+
+  if (Sender = FSkillPendingList) and (FSkillPendingList.Selected <> nil) then
+    Parts := FSkillPendingList.Selected.TagString.Split([#9], 2)
   else if (Sender = FSkillCatalogList) and (FSkillCatalogList.Selected <> nil) then
-  begin
-    Parts := FSkillCatalogList.Selected.TagString.Split([#9]);
-    Context := 'Catalog Skill';
-  end
-  else if (Sender = FSkillPendingList) and (FSkillPendingList.Selected <> nil) then
-  begin
-    Parts := FSkillPendingList.Selected.TagString.Split([#9]);
-    Context := 'Pending Skill';
-  end
+    Parts := FSkillCatalogList.Selected.TagString.Split([#9], 2)
   else
     Exit;
-  if Length(Parts) > 1 then
-  begin
-    Memo.Lines.Text := FormatSkillSelection(Parts[0], Parts[1], Context);
-    UpdateNativeSkillDetail(Parts[0], Parts[1], Context);
+  if Length(Parts) < 2 then
+    Exit;
+  Root := TJSONObject.ParseJSONValue(Parts[1]);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Obj := TJSONObject(Root);
+    if Sender = FSkillPendingList then
+    begin
+      Text := SkillActionLabel(JsonAsString(Obj, 'action'));
+      Created := JsonAsString(Obj, 'created');
+      if Created <> '' then
+        Text := Text + META_SEP + 'staged ' + FriendlyAge(Created);
+      if JsonAsString(Obj, 'content') <> '' then
+        ShowDetail(JsonAsString(Obj, 'name'), Text,
+          'The SKILL.md it would save:' + sLineBreak + sLineBreak +
+          JsonAsString(Obj, 'content'))
+      else
+        ShowDetail(JsonAsString(Obj, 'name'), Text,
+          'The staged SKILL.md could not be read.');
+      SetStatus('waiting skill: ' + Parts[0]);
+    end
+    else
+    begin
+      Text := SkillSourceLabel(JsonAsString(Obj, 'source'));
+      if SkillVersionLabel(JsonAsString(Obj, 'version')) <> '' then
+        Text := Text + ' ' + SkillVersionLabel(JsonAsString(Obj, 'version'));
+      if SkillInstalled(FSkills, JsonAsString(Obj, 'slug')) then
+        Text := 'Installed' + META_SEP + Text
+      else
+        Text := Text + META_SEP + 'installs as ' + Parts[0];
+      if JsonAsString(Obj, 'display_name') <> '' then
+        ShowDetail(JsonAsString(Obj, 'display_name'), Text,
+          JsonAsString(Obj, 'summary'))
+      else
+        ShowDetail(JsonAsString(Obj, 'slug'), Text, JsonAsString(Obj, 'summary'));
+      if FSkillInstallEdit <> nil then
+        FSkillInstallEdit.Text := Parts[0];
+      SetStatus('catalog skill: ' + Parts[0]);
+    end;
+    if Memo <> nil then
+      Memo.Lines.Text := Parts[1];
+  finally
+    Root.Free;
   end;
-  if (Sender = FSkillCatalogList) and (Length(Parts) > 0) and
-    (FSkillInstallEdit <> nil) then
-    FSkillInstallEdit.Text := Parts[0];
-  if Length(Parts) > 0 then
-    SetStatus(Context + ': ' + Parts[0]);
+end;
+
+procedure TMasterDetailForm.SkillsShowSkillMd(const Path: string);
+{ An installed skill's SKILL.md under its facts, read through the gateway
+  (GET /v1/fs/read). A failure adds a line, not an error: the facts stand
+  on their own. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Seq := FSkillDetailSeq;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/fs/read?path=' + UrlEncode(Path), '', '', 'application/json',
+          Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Content: string;
+          Root: TJSONValue;
+        begin
+          if (Seq <> FSkillDetailSeq) or (FSkillDetailMemo = nil) then
+            Exit;   { another row was selected since }
+          Content := '';
+          if ErrorText = '' then
+          begin
+            Root := TJSONObject.ParseJSONValue(ResponseText);
+            try
+              if Root is TJSONObject then
+                Content := JsonAsString(TJSONObject(Root), 'content');
+            finally
+              Root.Free;
+            end;
+          end;
+          if Content <> '' then
+            FSkillDetailMemo.Lines.Text := FSkillDetailMemo.Lines.Text +
+              sLineBreak + 'SKILL.md' + sLineBreak + '--------' + sLineBreak +
+              Content
+          else
+            FSkillDetailMemo.Lines.Text := FSkillDetailMemo.Lines.Text +
+              sLineBreak + 'SKILL.md could not be read' +
+              IfThen(ErrorText <> '', ' (' + ErrorText + ')', '') + '.';
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.VaultSearchClick(Sender: TObject);
@@ -26931,6 +27180,34 @@ end;
 { What a failed gateway response says, for one line: the JSON "error"
   (a string, or an object's "message") when there is one, else the body's
   start. FetchEndpoint has put "HTTP <status>" on the first line. }
+function SkillActionNote(const Method, Endpoint, Body: string): string;
+{ What a successful skills request did, for the tab's notice. }
+var
+  Root: TJSONValue;
+  Installed: string;
+begin
+  if SameText(Method, 'DELETE') then
+    Exit('Removed. Restart the gateway to drop it from the agent''s tools.');
+  if EndsText('/pending/approve', Endpoint) then
+    Exit('Approved: it is saved, and loads when the gateway restarts.');
+  if EndsText('/pending/reject', Endpoint) then
+    Exit('Rejected: nothing was saved.');
+  Installed := '';
+  Root := TJSONObject.ParseJSONValue(Body);
+  try
+    if (Root is TJSONObject) and
+      (TJSONObject(Root).GetValue('installed') <> nil) then
+      Installed := TJSONObject(Root).GetValue('installed').Value;
+  finally
+    Root.Free;
+  end;
+  if Installed <> '' then
+    Result := 'Installed ' + Installed + '. Restart the gateway to load it ' +
+      'into the agent''s tools.'
+  else
+    Result := 'Installed. Restart the gateway to load it into the agent''s tools.';
+end;
+
 function GatewayErrorText(const Body: string): string;
 var
   P: Integer;
@@ -27148,6 +27425,8 @@ begin
               if SameText(Method, 'POST') and SameText(Endpoint, '/v1/skills') and
                 (FSkillInstallEdit <> nil) then
                 FSkillInstallEdit.Text := '';
+              ShowTabNotice(Key, SkillActionNote(Method, Endpoint,
+                ResponseText), False);
               SkillsRefreshClick(nil);
             end;
             if SameText(Key, 'cron') and IsHttpOk(Status) and

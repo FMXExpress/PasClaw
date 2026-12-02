@@ -17,7 +17,11 @@ program studio_text_tests;
       documents, a score as a share of the best;
     - the Files tab: the gateway's separator, joining, the parent, the
       breadcrumb inside a root and outside, how much of it fits, folders
-      first, the count line, line numbers.
+      first, the count line, line numbers;
+    - the Skills tab: kinds, sources, versions, integrity and staged
+      actions in words; a row's details line and facts, with and without
+      an install record; the filter; catalog targets; whether a catalog
+      hit is installed already.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -304,6 +308,88 @@ begin
   CheckEq(NumberLines(''), '', 'an empty file: nothing');
 end;
 
+function Skill(const Id, Name, Kind, Desc: string): TSkillInfo;
+begin
+  Result.Id := Id;
+  Result.Name := Name;
+  Result.Kind := Kind;
+  Result.Description := Desc;
+  Result.Path := '';
+  Result.Integrity := '';
+  Result.HasProvenance := False;
+  Result.Source := '';
+  Result.Slug := '';
+  Result.Version := '';
+  Result.InstalledAt := '';
+  Result.Sha256 := '';
+end;
+
+procedure TestSkills;
+var
+  S, P: TSkillInfo;
+  All: TSkillInfos;
+begin
+  WriteLn('the Skills tab');
+  CheckEq(SkillKindLabel(''), 'Knowledge', 'no kind: Knowledge');
+  CheckEq(SkillKindLabel('PROMPT'), 'Prompt', 'a kind, case ignored');
+  CheckEq(SkillKindLabel('wasm'), 'wasm', 'an unknown kind as given');
+  Check(SkillKindTip('shell') <> '', 'a known kind has a sentence');
+  CheckEq(SkillKindTip('wasm'), '', 'an unknown one has none');
+  CheckEq(SkillSourceLabel('pasclawhub'), 'pasclaw.dev', 'the hub''s two names');
+  CheckEq(SkillSourceLabel('hub'), 'pasclaw.dev', 'the hub''s two names, again');
+  CheckEq(SkillSourceLabel('gitea'), 'gitea', 'an unknown source as given');
+  CheckEq(SkillVersionLabel('1.2'), 'v1.2', 'a version gets its v');
+  CheckEq(SkillVersionLabel('v2'), 'v2', 'once');
+  CheckEq(SkillVersionLabel(''), '', 'no version: nothing');
+  CheckEq(SkillIntegrityLabel('modified'), 'Changed since install', 'integrity in words');
+  CheckEq(SkillIntegrityLabel(''), '', 'no record: nothing to say');
+  Check(SkillIntegrityOk('') and SkillIntegrityOk('OK') and not SkillIntegrityOk('incomplete'),
+    'only a change is a warning');
+  CheckEq(SkillActionLabel('patch'), 'Edit', 'a staged patch is an edit');
+  CheckEq(SkillActionLabel('create'), 'New skill', 'a staged create is a new skill');
+
+  S := Skill('pdf', 'PDF tools', 'shell', 'Fill and merge PDFs.');
+  CheckEq(SkillMeta(S), 'Shell', 'no record: just the kind');
+  CheckEq(SkillFacts(S), L(['Kind: Shell. A shell command the agent can call as a tool.',
+    'Source: Not recorded. ClawHub installs keep a record of where a skill came from; others do not.']),
+    'facts without a record');
+
+  P := Skill('weather', 'Weather', '', '');
+  P.Path := '/w/skills/weather/SKILL.md';
+  P.HasProvenance := True;
+  P.Source := 'clawhub';
+  P.Slug := 'weather';
+  P.Version := '1.4.0';
+  P.InstalledAt := '2026-11-30T10:00:00Z';
+  P.Sha256 := 'abc123';
+  P.Integrity := 'ok';
+  CheckEq(SkillMeta(P), 'Knowledge' + META_SEP + 'ClawHub v1.4.0',
+    'with a record: the source and version; an unchanged skill says nothing more');
+  P.Integrity := 'modified';
+  CheckEq(SkillMeta(P), 'Knowledge' + META_SEP + 'ClawHub v1.4.0' + META_SEP +
+    'Changed since install', 'a changed skill says so on its row');
+  CheckEq(SkillFacts(P), L([
+    'Kind: Knowledge. Instructions the agent reads when the task comes up. Adds no tool.',
+    'File: /w/skills/weather/SKILL.md',
+    'Source: ClawHub' + META_SEP + 'weather' + META_SEP + 'v1.4.0',
+    'Installed: 2026-11-30T10:00:00Z',
+    'Archive SHA-256: abc123',
+    'Files: A file''s contents changed after it was installed.']), 'facts with a record');
+
+  Check(SkillMatches(S, '  pdf ') and SkillMatches(S, 'MERGE') and SkillMatches(S, ''),
+    'the filter: name, description, case ignored, empty matches');
+  Check(not SkillMatches(S, 'weather'), 'the filter leaves out the rest');
+  CheckEq(CatalogTarget('clawhub', 'x'), 'clawhub:x', 'a ClawHub hit installs as clawhub:');
+  CheckEq(CatalogTarget('pasclawhub', 'x'), 'hub:x', 'a pasclaw.dev hit as hub:');
+  SetLength(All, 2);
+  All[0] := S;
+  All[1] := P;
+  All[1].Id := 'weather-local';
+  Check(SkillInstalled(All, 'pdf'), 'installed: by id');
+  Check(SkillInstalled(All, 'weather'), 'installed: by the slug its record names');
+  Check(not SkillInstalled(All, 'maps'), 'not installed');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -385,6 +471,7 @@ begin
   TestSnippet;
   TestKb;
   TestFiles;
+  TestSkills;
   TestMarkdown;
   if Failures > 0 then
   begin
