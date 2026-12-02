@@ -7935,8 +7935,10 @@ function applyStyle(id, picked) {
   document.documentElement.setAttribute("data-style", id);
   S.style = id;
   if (picked) try { localStorage.setItem(STYLE_KEY, id); } catch {}
+  /* "flex", not "": clearing display would drop the row's own flex
+     layout (set in its cssText) and run the label into the select. */
   const row = $("#theme-row");
-  if (row) row.style.display = id === DEFAULT_STYLE ? "" : "none";
+  if (row) row.style.display = id === DEFAULT_STYLE ? "flex" : "none";
 }
 
 function openDisplay() {
@@ -7969,9 +7971,10 @@ function openDisplay() {
   row.style.cssText = "flex:0 0 auto;display:flex;gap:8px;align-items:center;margin:3px 6px 8px";
   const lbl = el("label", "muted", "Appearance");
   lbl.htmlFor = "theme-pick";
-  lbl.style.flex = "1 1 auto";
+  lbl.style.cssText = "flex:0 0 auto;margin-right:4px;white-space:nowrap";
   const theme = el("select", "fld");
   theme.id = "theme-pick";
+  theme.style.cssText = "flex:1 1 auto;min-width:0";
   [["", "Match the system"], ["lite", "Light"], ["dark", "Dark"]].forEach(([v, t]) => {
     const o = el("option", null, t); o.value = v; theme.appendChild(o);
   });

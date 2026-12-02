@@ -162,8 +162,18 @@ function readDesktop() {
         "Display Properties' first rows: " + JSON.stringify(rows.slice(0, 3)));
       check(rows.length >= 28 && rows.slice(1).every(r => / Vibes$/.test(r.t)),
         "the " + (rows.length - 1) + " retro styles are still listed after it", "the style list: " + JSON.stringify(rows.map(r => r.t)));
-      check(await page.evaluate(() => getComputedStyle(document.querySelector("#theme-row")).display !== "none"),
-        "the Appearance row shows for the PasClaw style", "the Appearance row is hidden under PasClaw");
+      check(await page.evaluate(() => getComputedStyle(document.querySelector("#theme-row")).display === "flex"),
+        "the Appearance row shows for the PasClaw style, laid out as a row",
+        "the Appearance row is hidden under PasClaw, or lost its flex layout");
+      /* The label and the select side by side with room between them,
+         the select taking the rest of the row. */
+      check(await page.evaluate(() => {
+        const row = document.querySelector("#theme-row").getBoundingClientRect();
+        const l = document.querySelector("#theme-row label").getBoundingClientRect();
+        const s = document.querySelector("#theme-pick").getBoundingClientRect();
+        return s.left - l.right >= 8 && Math.abs(s.right - row.right) <= 1;
+      }), "the Appearance label and its select are spaced, the select filling the row",
+        "the Appearance label runs into its select");
       await ctx.close();
     }
 
