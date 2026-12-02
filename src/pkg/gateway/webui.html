@@ -14251,9 +14251,11 @@ async function rcLoadApp(force, start) {
   if (rc.view === "proc") { rcDropApp(); rc.project = p; rc.app = app; }
   open.hidden = false;
   /* Opened as a top-level page an app is same-origin with this gateway --
-     it could read the token -- unless apps have an origin of their own. */
+     it could read the token -- unless apps have an origin of their own.
+     Otherwise it opens in a window on the desktop, which reads ?open= once
+     it has loaded and opens that project's app (desktop.html openFromLink). */
   if (rc.appsOrigin) { open.href = rcAppURL(p, app); open.title = "Open the app in its own tab"; }
-  else { open.href = "/desktop"; open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
+  else { open.href = "/desktop?open=" + encodeURIComponent(p); open.title = "Open in a window: PasClaw Desktop (" + p + ")"; }
   $("#rc-app-autostart").checked = rcAutoStart(p);
   auto.hidden = false;
   /* Not started in this pane yet, and not asked for: Start, instead of the
