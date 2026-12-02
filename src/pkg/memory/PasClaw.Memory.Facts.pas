@@ -260,7 +260,7 @@ uses
   SyncObjs,          { TCriticalSection -- guards the embedder triple }
   PasClaw.Workspaces,
   {$IFDEF FPC}
-  sqldb, sqlite3conn,
+  sqldb, sqlite3conn, sqlite3dyn,
   {$ELSE}
   FireDAC.Comp.Client, FireDAC.Phys.SQLite, FireDAC.Stan.Def,
   FireDAC.Stan.Async, FireDAC.Stan.Param, FireDAC.DApt,
@@ -1042,6 +1042,11 @@ begin
   Result := FLastError;
 end;
 
+const
+  { How long a statement waits for another connection's lock on facts.db
+    before it gives up with "database is locked". }
+  FACTS_BUSY_TIMEOUT_MS = 5000;
+
 function TFactStoreImpl.Open(const DbPath: string): Boolean;
 begin
   Result := False;
@@ -1056,6 +1061,13 @@ begin
     FConn.Transaction  := FTx;
     FTx.Database       := FConn;
     FConn.Open;
+    { FPC's connection sets no busy handler, so a statement that meets
+      another connection's lock fails at once -- and EnsureSchema's
+      CREATE TABLE with it, failing the whole Open. Two openers at once
+      are ordinary (the gateway's requests, a turn's facts block), so the
+      gateway answered POST /v1/memory/facts with 500 when they met. Wait
+      for the lock instead, as FireDAC does by default (its BusyTimeout). }
+    sqlite3_busy_timeout(FConn.Handle, FACTS_BUSY_TIMEOUT_MS);
     FTx.StartTransaction;
     {$ELSE}
     FConn := TFDConnection.Create(nil);

@@ -1,0 +1,4112 @@
+unit PasclawText;
+(*
+  PasclawText - text helpers for Studio's tabs that need no FMX, kept out
+  of MasterDetail.pas so FPC can compile and test them
+  (make test-studio-text); Studio itself builds only with Delphi.
+
+    - The Memory tab's note list: newest first, then by name with numbers
+      compared as numbers; the total size; "3 notes".
+    - A fact's line of details: kind, scope, id, event date, expiry.
+    - The KB tab's documents: sorted by their path inside their source,
+      the source shown short (workspace/kb-files), a hit's score as a
+      share of the best one's.
+    - The Files tab's paths, in the gateway's separator rather than
+      Studio's own (a Mac Studio browsing a Windows gateway): joining,
+      the parent, the breadcrumb and how much of it fits; folders before
+      files; a text with its line numbers.
+    - The Skills tab's words for a skill: its kind, where it came from,
+      whether its files changed since install, what a staged change does;
+      the details a row opens to; the filter.
+    - The Cron tab's schedule in words ("Weekdays at 09:00"), what a job
+      runs and where it posts.
+    - The Checkpoints tab: the folder every file is under, so a row shows
+      src/main.pas; Added / Changed; what an Undo restored; the gateway's
+      local timestamps, and how long ago.
+    - The Stats tab: a row's share of its table, and what a Reset did.
+    - The Relay tab: which relay provider sends work to the workers, a
+      worker's models, how long since it was heard from, online or stale.
+    - The Logs tab: the SSE stream cut into lines (a chunk can end mid-
+      line), each line's level, the level and text filter, where a
+      reconnect's replay of the gateway's buffer stops repeating what is
+      shown, a line as the view prints it.
+    - The MCP tab: a server's state in words, its card line, what is
+      waiting for a restart and why, which server a tool belongs to;
+      environment variables one per line instead of "A=1;B=2"; what is
+      wrong with a name, a command or a variable; what a save did; a
+      catalog entry's variables.
+    - The Vault tab: the searches it suggests, a result's title and line,
+      how many matched, an entry's tags, warning, facts and text (its
+      description as readable text, not Markdown source), and what Build
+      With hands the chat.
+    - The Workflow tab: the tool name agents call a workflow by, saved and
+      waiting workflows as rows, sorted by name; Saved / Unsaved changes;
+      what to say before throwing edits away, or when a save is refused.
+    - The Settings tab's config editor: which section a key belongs to
+      (the web UI's sections), which entries a search or a section shows,
+      where the selection goes when its entry is gone, which values are
+      models (they get a picker), the entry count and the state line.
+    - The Background tab: a job's state and how long it ran, its row, its
+      facts, its transcript; what a Stop or a follow-up message did.
+    - Chat's Context panel: token counts as the web UI writes them (12k,
+      1.5M), shares, the total against the window, each part's line and
+      how far compaction is.
+    - Chat's App pane: the project a chat belongs to, the address its app
+      is shown from, what to say when it can't be, and the question before
+      a program app runs.
+    - MarkdownReadingText: a note as formatted text for a plain TMemo --
+      headings underlined, bullets as bullets, **, `, [text](url) and
+      the like taken out -- so a note reads as text, not as Markdown
+      source. The Memory tab's Source button shows the file as saved.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$H+}
+
+interface
+
+const
+  { The separator between the parts of a details line: "2.1 KB · 3h ago". }
+{$IFDEF FPC}
+  META_SEP = ' ' + #$C2#$B7 + ' ';
+{$ELSE}
+  META_SEP = ' ' + #$00B7 + ' ';
+{$ENDIF}
+  { One character, U+2026, standing in for what was left out. }
+{$IFDEF FPC}
+  TEXT_ELLIPSIS = #$E2#$80#$A6;
+{$ELSE}
+  TEXT_ELLIPSIS = #$2026;
+{$ENDIF}
+
+type
+  TMemoryNote = record
+    Name: string;
+    Size: Int64;
+    Mtime: Int64;   { Unix seconds, UTC; 0 when the gateway did not say }
+  end;
+  TMemoryNotes = array of TMemoryNote;
+
+  TKbDoc = record
+    Path: string;   { as indexed }
+    Root: string;   { the source folder it was indexed from }
+    Rel: string;    { Path inside Root (KbRelPath) }
+    Chunks: Int64;
+    Mtime: Int64;   { Unix seconds, UTC; 0 when unknown }
+  end;
+  TKbDocs = array of TKbDoc;
+
+  TFsEntry = record
+    Name: string;
+    IsDir: Boolean;
+    Size: Int64;
+    Mtime: Int64;   { Unix seconds, UTC; 0 when unknown }
+  end;
+  TFsEntries = array of TFsEntry;
+
+  { A breadcrumb step: what it says and the folder it opens. }
+  TFsCrumb = record
+    Caption: string;
+    Path: string;
+  end;
+  TFsCrumbs = array of TFsCrumb;
+
+  TIntArray = array of Integer;
+  TTextArray = array of string;
+
+  { A line of the Logs view: as it came (Raw, to match the gateway's
+    replay against), its level and message (ParseLogLine), and the time
+    Studio received it ('' for a line that was already in the buffer). }
+  TLogEntry = record
+    Raw: string;
+    Level: string;
+    Msg: string;
+    TimeText: string;
+  end;
+  TLogEntries = array of TLogEntry;
+
+  { An installed skill as GET /v1/skills lists it. The provenance fields
+    are empty when the install kept no record (HasProvenance False). }
+  TSkillInfo = record
+    Id: string;
+    Name: string;
+    Kind: string;
+    Description: string;
+    Path: string;
+    Integrity: string;
+    HasProvenance: Boolean;
+    Source: string;
+    Slug: string;
+    Version: string;
+    InstalledAt: string;
+    Sha256: string;
+  end;
+  TSkillInfos = array of TSkillInfo;
+
+(* Newest first. Notes modified in the same second, or with no time, by
+   name: case ignored, a run of digits compared as a number, so
+   note-2.md comes before note-10.md. *)
+procedure SortNotesNewestFirst(var Notes: TMemoryNotes);
+
+(* <0, 0, >0 as A sorts before, with, after B: case ignored, digit runs
+   compared by value. *)
+function NaturalCompareText(const A, B: string): Integer;
+
+function NotesTotalSize(const Notes: TMemoryNotes): Int64;
+
+(* The note's index in Notes by name (case ignored), -1 when absent. *)
+function FindNote(const Notes: TMemoryNotes; const Name: string): Integer;
+
+(* "1 note", "3 notes". *)
+function CountNoun(N: Int64; const One, Many: string): string;
+
+(* A path's last part, after the last / or \ -- whichever the gateway's
+   platform used. *)
+function NoteBaseName(const Path: string): string;
+
+(* A distilled fact's details on one line: kind, scope, #id, the event
+   date and the expiry, each only when present, joined by a middle dot. *)
+function MemoryFactMeta(const Kind, Scope, Id, EventDate,
+  Expires: string): string;
+
+(* A search snippet on one line: runs of whitespace and line breaks
+   become one space; cut at MaxLen characters with an ellipsis. *)
+function OneLineSnippet(const S: string; MaxLen: Integer): string;
+
+(* A KB document's path inside its source: guides/install.md for
+   /docs/guides/install.md under /docs. Its base name when Root is empty or
+   not a prefix of Path at a folder boundary. *)
+function KbRelPath(const Path, Root: string): string;
+
+(* The folder a path is in ('' for a bare name), either slash. *)
+function KbDirOf(const Path: string): string;
+
+(* A source folder as shown: uploads land in <workspace>/kb-files, which
+   reads as workspace/kb-files; any other root as it is. *)
+function KbRootLabel(const Root: string): string;
+
+(* True for the uploads folder, <workspace>/kb-files. *)
+function KbIsUploads(const Root: string): Boolean;
+
+(* By Rel: case ignored, numbers as numbers. *)
+procedure SortKbDocsByPath(var Docs: TKbDocs);
+
+(* The document indexed as Path, -1 when it is not in Docs. *)
+function FindKbDoc(const Docs: TKbDocs; const Path: string): Integer;
+
+(* A hit's score as a whole percentage of the best hit's. BM25 scores are
+   negative and fused ones positive, so magnitudes are compared; 0 when
+   Best is not above 0, at most 100. *)
+function ScoreShare(Score, Best: Double): Integer;
+
+(* The separator a gateway path uses: '\' for a path with backslashes
+   and no slash (Windows), '/' otherwise. *)
+function FsSep(const Path: string): Char;
+
+(* Path without trailing separators, except a root ('/', 'C:\'). *)
+function FsNorm(const Path: string): string;
+
+(* Name inside folder Dir, in Dir's own separator. *)
+function FsJoin(const Dir, Name: string): string;
+
+(* An absolute path as breadcrumb steps from its root: '/home/u' is
+   '/', 'home', 'u'; 'C:\x' is 'C:', 'x'. Each opens its own folder. *)
+function FsSegments(const Path: string): TFsCrumbs;
+
+(* The folder Path is in; '' at a root. *)
+function FsParent(const Path: string): string;
+
+(* Path's last step ('' at a root). *)
+function FsLastName(const Path: string): string;
+
+(* The breadcrumb for Path: inside the workspace or the launch folder it
+   starts at that folder's name ('Workspace', 'Launch dir'); elsewhere at
+   the root. *)
+function FsCrumbs(const Path, WorkspaceRoot, LaunchRoot: string): TFsCrumbs;
+
+(* Which crumbs to show in Avail pixels, given each one's width: all when
+   they fit (or Avail is not known, <= 0); otherwise the first, an
+   ellipsis (-1) and as many of the last as fit -- the current folder
+   always. *)
+function FitCrumbs(const Widths: array of Integer; Avail,
+  EllipsisWidth: Integer): TIntArray;
+
+(* Folders first, then by name: case ignored, numbers as numbers. *)
+procedure SortFsEntries(var Entries: TFsEntries);
+
+(* "3 folders, 12 files", "1 folder", "" for none. *)
+function FsCountText(Folders, Files: Integer): string;
+
+(* Text with a line number before each line, right-aligned to the widest
+   number: "  9  ...", " 10  ...". One trailing line break is not a line. *)
+function NumberLines(const Text: string): string;
+
+(* A skill's kind as a word: Knowledge (also for ''), Prompt, Shell; any
+   other kind as given. *)
+function SkillKindLabel(const Kind: string): string;
+
+(* What that kind does, in a sentence; '' for one PasClaw doesn't know. *)
+function SkillKindTip(const Kind: string): string;
+
+(* Where a skill came from: ClawHub, pasclaw.dev, GitHub, Local; any other
+   source as given. *)
+function SkillSourceLabel(const Source: string): string;
+
+(* "v1.2" for "1.2" or "v1.2"; '' for ''. *)
+function SkillVersionLabel(const Version: string): string;
+
+(* Whether its files still match the install record, in words, and what
+   that means; '' when nothing was recorded. *)
+function SkillIntegrityLabel(const Status: string): string;
+function SkillIntegrityTip(const Status: string): string;
+
+(* True when there is nothing to warn about: no record, or 'ok'. *)
+function SkillIntegrityOk(const Status: string): Boolean;
+
+(* A staged change as words: New skill, Rewrite, Edit; else as given. *)
+function SkillActionLabel(const Action: string): string;
+
+(* The row's details line: "Knowledge · ClawHub v1.2 · Changed since
+   install" -- the source only when recorded, the integrity only when
+   there is something to say. *)
+function SkillMeta(const S: TSkillInfo): string;
+
+(* The facts a selected skill shows, one per line: kind, file, source,
+   installed, archive digest, files. *)
+function SkillFacts(const S: TSkillInfo): string;
+
+(* Whether the filter Query (trimmed, case ignored) is in the skill's name,
+   id or description. An empty query matches everything. *)
+function SkillMatches(const S: TSkillInfo; const Query: string): Boolean;
+
+(* The install target for a catalog hit: clawhub:<slug> for ClawHub,
+   hub:<slug> for pasclaw.dev. *)
+function CatalogTarget(const Source, Slug: string): string;
+
+(* Whether a catalog slug is installed already: as a skill's id, or as the
+   slug its install record names. *)
+function SkillInstalled(const Skills: TSkillInfos; const Slug: string): Boolean;
+
+(* A cron expression in words, for the shapes where words are exact:
+   "*/5 * * * *" is "Every 5 minutes", "0 9 * * 1-5" "Weekdays at 09:00",
+   "0 9 1 * *" "Monthly on day 1 at 09:00". A step is read only when it
+   divides the hour or the day evenly (*/7 restarts at :00, so it is not
+   "every 7 minutes"). Anything else is '' and the expression stands
+   alone -- the same reading the web UI's Cron tab gives. *)
+function CronReading(const Spec: string): string;
+
+(* The number of whitespace-separated fields in a cron expression; a
+   schedule has five. *)
+function CronFieldCount(const Spec: string): Integer;
+
+(* Where a job posts its result, as words: Discord, Slack, Teams, a
+   webhook, LINE, WhatsApp; any other kind as given. *)
+function CronChannelLabel(const Kind: string): string;
+
+(* What a job does: "Runs skill daily-brief, posts the result to Slack";
+   @maintain is the nightly maintenance pass. *)
+function CronRunsText(const Skill, ChannelKind: string): string;
+
+(* The folder every path is under, with '/' separators ('' when there is
+   none, or it is just the root) -- so a list can show src/app/main.pas
+   instead of the whole absolute path. *)
+function CommonDir(const Paths: array of string): string;
+
+(* Path with '/' separators, inside Root when it is under it (as CommonDir
+   gives it), else whole. *)
+function RelUnder(const Path, Root: string): string;
+
+(* A checkpointed file as a word: Added when the turn created it, Changed
+   otherwise; Edited on the legacy backend, which doesn't record which. *)
+function CheckpointFileKind(const Backend: string; Created: Boolean): string;
+
+(* What an Undo, Redo or Restore did: "Undone. Restored 2 files: a.pas and
+   b.pas." -- up to six names (inside Root), then "and 3 more"; "No files
+   needed restoring." when none. *)
+function RestoredNote(const Done: string; const Paths: array of string;
+  const Root: string): string;
+
+(* A gateway timestamp in its local wall-clock form, 2026-12-02T06:10:00
+   (or with a space, or without seconds), as a TDateTime. *)
+function ParseLocalStamp(const S: string; out D: TDateTime): Boolean;
+
+(* An age in Studio's short form: just now, 5m ago, 3h ago, 2d ago. '' for
+   a time more than a minute ahead (a clock that disagrees). *)
+function ShortAge(Seconds: Int64): string;
+
+(* Part's share of Total as a whole percentage: "37%", "<1%" for a share
+   above zero that rounds to nothing, "0%" when Total is 0. *)
+function SharePercentText(Part, Total: Int64): string;
+
+(* What POST /v1/stats/reset did: "Totals reset.", or which sessions kept
+   their counters because a turn was running in them. *)
+function StatsResetNote(Skipped: Int64): string;
+
+const
+  { A worker the gateway hasn't heard from for longer is shown stale --
+    the web UI's Relay tab uses the same 30 s. }
+  RELAY_STALE_MS = 30000;
+
+(* "a", "a and b", "a, b and c". *)
+function JoinAnd(const Names: array of string): string;
+
+(* The Relay tab's provider line: whether a provider of kind relay is
+   configured and is the default (State 'ok'), configured but not the
+   default ('info'), or missing ('warn'), in a sentence. *)
+function RelayProviderText(const RelayNames: array of string;
+  const DefaultName: string; out State: string): string;
+
+(* A worker's models, comma-separated; "Any model" when it names none. *)
+function RelayModelsText(const Caps: array of string): string;
+
+(* How long since the gateway heard from a worker: just now, 12s ago,
+   5m ago, 3h ago, 2d ago. *)
+function RelayAgeText(AgeMs: Int64): string;
+
+(* Online / stale counts as a line: "2 workers online · 1 stale",
+   "1 worker online", "No workers online". *)
+function RelayWorkersSummary(Online, Stale: Integer): string;
+
+(* The data of each complete SSE event in Buffer + Chunk, in order; what
+   follows the last line break stays in Buffer for the next chunk. A
+   "data:" line's payload is JSON-unescaped (the gateway's /v1/logs sends
+   each line JSON-escaped, without quotes). Other lines are skipped. *)
+function SseTakeData(var Buffer: string; const Chunk: string): TTextArray;
+
+(* A JSON string body without its quotes, unescaped: \" \\ \/ \b \f \n \r
+   \t and \uXXXX. *)
+function JsonUnescapeText(const S: string): string;
+
+(* "[warn] message" as level 'warn' and the message; a line without a
+   [level] prefix has level ''. *)
+procedure ParseLogLine(const Raw: string; out Level, Msg: string);
+
+(* Whether a line shows under the level toggles and the filter text (case
+   ignored, against the level and the message). A level outside the four
+   shows whatever the toggles say. *)
+function LogLineMatches(const Level, Msg, Needle: string; ShowError, ShowWarn,
+  ShowInfo, ShowDebug: Boolean): Boolean;
+
+(* Where the new lines start in Replay -- the gateway's buffer, sent again
+   on every connect -- given Tail, the last lines already shown: the index
+   after the last line of Tail found at the end of a run matching Tail's
+   end. -1 when Replay doesn't contain Tail's last line (the gateway
+   restarted, or its buffer moved past what was shown); 0 when Tail is
+   empty. *)
+function ReplayNewFrom(const Tail, Replay: TTextArray): Integer;
+
+(* A line as the Logs view prints it: "14:05:09  WARN   message". TimeText
+   '' (a line from the gateway's buffer) leaves the time's room blank. *)
+function FormatLogLine(const Level, Msg, TimeText: string): string;
+
+(* "1,234 lines" style counts are grouped by the caller; this says "120
+   lines" or "12 of 120 lines shown". *)
+function LogCountText(Shown, Total: Integer): string;
+
+const
+  { What GET /v1/config shows in place of a saved secret. Sent back as it
+    is, the gateway puts the saved value back (matched by server name and
+    variable name). }
+{$IFDEF FPC}
+  SECRET_MASK = #$E2#$80#$A2#$E2#$80#$A2#$E2#$80#$A2;
+{$ELSE}
+  SECRET_MASK = #$2022#$2022#$2022;
+{$ENDIF}
+
+type
+  (* A server as GET /v1/mcp lists it: what config.json says, and what the
+     running gateway's connection to it negotiated (State '' when this
+     gateway never started it). Apply 'restart': config.json and the
+     running server differ until the gateway restarts. Removed: running,
+     but no longer in config.json. *)
+  TMcpServer = record
+    Name: string;
+    Cmd: string;
+    Args: string;
+    Enabled: Boolean;
+    State: string;
+    Error: string;
+    ProtocolVersion: string;
+    Negotiation: string;
+    ServerName: string;
+    ServerVersion: string;
+    Apply: string;
+    Removed: Boolean;
+  end;
+  TMcpServers = array of TMcpServer;
+
+  (* A tool as GET /v1/mcp/tools lists it, with the server it belongs to
+     (McpToolServer) and its description without the bridge's tag. *)
+  TMcpTool = record
+    Name: string;
+    Server: string;
+    Description: string;
+    Schema: string;
+  end;
+  TMcpTools = array of TMcpTool;
+
+  (* An entry of the bundled catalog, GET /v1/mcp/catalog. *)
+  TMcpCatalogEntry = record
+    Name: string;
+    Description: string;
+    Transport: string;
+    Cmd: string;
+    Args: string;
+    EnvVar: string;
+    AuthFormat: string;
+    RequiresOAuth: Boolean;
+  end;
+  TMcpCatalog = array of TMcpCatalogEntry;
+
+(* cmd as a URL (http:// or https://): the HTTP transport; anything else is
+   a command spoken to over stdin and stdout. *)
+function McpIsUrl(const Cmd: string): Boolean;
+
+(* ready, connecting or failed from the connection; disabled when
+   config.json turns it off; idle when this gateway hasn't started it. *)
+function McpStateOf(const S: TMcpServer): string;
+function McpStateLabel(const State: string): string;
+
+(* The command line a card shows. A URL server's args are its
+   Authorization header: never shown. *)
+function McpCommandText(const Cmd, Args: string): string;
+
+(* The server a tool belongs to: the one whose name plus "__" starts the
+   tool's name, the longest such name (names can hold "__"); '' for none.
+   McpToolShort is the rest of the name; McpToolDesc drops the
+   "[mcp:server] " the bridge puts before each description. *)
+function McpToolServer(const ToolName: string; const Servers: TMcpServers): string;
+function McpToolShort(const ToolName, Server: string): string;
+function McpToolDesc(const Desc, Server: string): string;
+
+(* A card's second line: "stdio · npx -y @x/y · 12 tools"; for a failed
+   server, why it couldn't connect. *)
+function McpServerLine(const S: TMcpServer; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+
+(* "Protocol 2025-06-18 via initialize · Server github-mcp 1.2": what the
+   connection negotiated, '' before it has. *)
+function McpServerFacts(const S: TMcpServer): string;
+
+(* What a server's state means and what to do about it: waiting for a
+   restart, why it failed, still starting, turned off, not connected.
+   LiveApply: the gateway connects servers saved through it at once. *)
+function McpServerNote(const S: TMcpServer; LiveApply: Boolean): string;
+
+(* "3 servers · 2 ready · 1 failed · 24 tools". *)
+function McpSummary(const Servers: TMcpServers; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+
+(* An enabled server still connecting: worth checking again soon. *)
+function McpAnyConnecting(const Servers: TMcpServers): Boolean;
+
+(* The names of the servers that differ from config.json until the
+   gateway restarts, joined with "and"; '' for none. *)
+function McpRestartNames(const Servers: TMcpServers): string;
+
+(* env is "A=1;B=2" in config.json. The editor shows one variable a line
+   (LF between them); a line may also hold several, split at ";". *)
+function McpEnvToLines(const Env: string): string;
+function McpEnvFromLines(const Text: string): string;
+
+(* What is wrong with the variables, '' for nothing. SavedEnv is the env
+   as loaded: a NAME=<mask> line keeps its saved value only under a name
+   the saved env has. *)
+function McpEnvProblem(const Text, SavedEnv: string): string;
+
+(* A name: letters, digits, - and _, starting with a letter or digit, at
+   most 48 characters, not another server's (case ignored). *)
+function McpNameProblem(const Name: string; const Others: array of string): string;
+
+(* A command, or a full http(s) URL. *)
+function McpCmdProblem(const Cmd: string): string;
+
+function McpHasMask(const S: string): Boolean;
+
+(* What a save did beyond config.json, from PUT /v1/config's "mcp":
+   " Connecting a now. Restart the gateway to apply it." *)
+function McpApplyText(const Name: string; const Connected,
+  Restart: array of string): string;
+
+(* A catalog entry's env: a ${VAR} marker naming where the token is read
+   from when the gateway starts, never the token. *)
+function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
+function McpCatalogNote(RequiresOAuth: Boolean; const Name,
+  EnvVar: string): string;
+
+const
+  { What the Vault tab offers before a search, as the web UI does. }
+  VAULT_SUGGESTIONS: array[0..4] of string = ('JSON', 'REST client', 'SQLite',
+    'FireMonkey', 'Indy');
+
+type
+  (* An entry as GET /v1/vault/<slug> gives it: the registry's public
+     listing, all of it a third party's text. *)
+  TVaultEntry = record
+    Slug: string;
+    DisplayName: string;
+    Summary: string;
+    DescriptionMarkdown: string;
+    Category: string;
+    Tags: string;
+    RepoUrl: string;
+    HomepageUrl: string;
+    License: string;
+    DelphiVersions: string;
+    PackageManager: string;
+    InstallSnippet: string;
+    LatestVersion: string;
+    ViewCount: Int64;
+    Blocked: Boolean;
+    Suspicious: Boolean;
+  end;
+
+(* An http(s) URL with nothing odd in it: one a person may follow. *)
+function VaultIsWeb(const U: string): Boolean;
+
+(* "https://github.com/a/b.git" as "github.com/a/b"; anything not a web
+   URL as it is. *)
+function VaultShortUrl(const U: string): string;
+
+(* A result's title: "SuperObject · JSON · v1.2" (the name, else the
+   slug). *)
+function VaultResultTitle(const DisplayName, Slug, Category,
+  Version: string): string;
+
+(* A result's second line: its summary, else where its code lives. *)
+function VaultResultLine(const Summary, RepoUrl: string): string;
+
+(* '12 entries for "JSON"', or 'No entries match "x"'. *)
+function VaultCountText(N: Integer; const Query: string): string;
+
+function VaultEntryName(const E: TVaultEntry): string;
+
+(* "JSON · v1.2 · Blocked". *)
+function VaultEntryMeta(const E: TVaultEntry): string;
+
+(* Why to be careful with an entry pasclaw.dev blocked or flagged; ''. *)
+function VaultEntryNote(const E: TVaultEntry): string;
+
+(* The entry to read: its summary, the facts (repository, homepage,
+   license, Delphi versions, package manager, tags, views, slug), how to
+   install it and its description, as readable text (LF lines). *)
+function VaultEntryText(const E: TVaultEntry): string;
+
+(* What Build With attaches to the chat, and the prompt it starts with,
+   as the web UI's. *)
+function VaultBuildContext(const E: TVaultEntry): string;
+function VaultBuildPrompt(const E: TVaultEntry): string;
+
+type
+  (* A workflow as GET /v1/workflows lists it, or as GET
+     /v1/workflows/pending lists one the agent saved and nobody has
+     approved yet (Sha256 to approve exactly what was listed, Replaces,
+     what it needs that this machine lacks, its steps). *)
+  TWorkflowSummary = record
+    Id: string;
+    Name: string;
+    Description: string;
+    Nodes: Integer;
+    Sha256: string;
+    Replaces: Boolean;
+    Missing: string;
+    Steps: string;
+    StepsDetail: string;
+  end;
+  TWorkflowSummaries = array of TWorkflowSummary;
+
+(* The tool agents call a workflow by: "wf_" and its id, anything but
+   letters, digits, _ and - made _, at most 64 characters -- the web UI's
+   rule. *)
+function WorkflowToolName(const Id: string): string;
+
+(* By name (the id when it has none), case ignored. *)
+procedure SortWorkflowsByName(var W: TWorkflowSummaries);
+
+(* "4 workflows · 1 waiting for approval", or "No workflows yet". *)
+function WorkflowSummaryText(Saved, Pending: Integer): string;
+
+(* A saved workflow's row: "Digest · 3 steps", then "wf_digest · what it
+   does". *)
+function WorkflowRowTitle(const W: TWorkflowSummary): string;
+function WorkflowRowLine(const W: TWorkflowSummary): string;
+
+(* A waiting workflow's row: "Digest · 3 steps · Replaces the saved one",
+   then what it needs that is missing here, then its steps. *)
+function WorkflowPendingTitle(const W: TWorkflowSummary): string;
+function WorkflowPendingLine(const W: TWorkflowSummary): string;
+
+(* "fetch: web_fetch · sum: llm" from the steps' ids and tools. *)
+function WorkflowStepsLine(const Ids, Tools: array of string): string;
+
+(* Unsaved changes / Saved / New, not saved. *)
+function WorkflowStateText(Dirty, HasSaved: Boolean): string;
+
+(* The question before edits are thrown away. *)
+function WorkflowLeaveText(const Name: string): string;
+
+(* Why a save was refused: the validation's detail when there is one. *)
+function WorkflowSaveFailText(const Error, Detail: string): string;
+
+const
+  { The web UI's Settings sections, in its order, then Other for keys it
+    has no place for. CONFIG_SECTION_KEYS[i] lists section i's top-level
+    config keys, space-separated. }
+  CONFIG_SECTION_COUNT = 11;
+  CONFIG_SECTION_TITLES: array[0..CONFIG_SECTION_COUNT] of string = (
+    'Models & providers',
+    'Agent',
+    'Tools & sandbox',
+    'Memory & knowledge',
+    'MCP servers',
+    'Gateway & security',
+    'Channels',
+    'Scheduling',
+    'Diagnostics',
+    'Backup & transfer',
+    'Advanced',
+    'Other');
+  CONFIG_SECTION_KEYS: array[0..CONFIG_SECTION_COUNT - 1] of string = (
+    'default_provider default_model providers fallbacks fast_model plan_model background_model context_window auto_router advisor prompt_cache anthropic_server_tools openai_server_tools gemini_server_tools relay_wait_timeout_ms',
+    'subagents_enabled subagents background_jobs_max compaction prune tool_output_cap condense_reversible instructions orient_task_aware hashline_enabled promptware_enabled render_markdown verification teams decisions checkpoints_enabled checkpoints_keep_last',
+    'sandbox shell_backend shell_timeout_sec shell_backend_docker permissions permissions_ask_timeout_sec web_fetch_enabled web_search vault_tools_enabled cron_tool_enabled desktop_tools_enabled agent_tools_enabled builtin_progressive_disclosure workflows_enabled workflows_auto_approve worktree skills self_improving_skills',
+    'vector_search_enabled rerank_search_enabled rerank_backend rerank_model memory_distill_enabled memory_facts_budget memory_core_budget_bytes',
+    'mcp_servers mcp_codemode_default mcp_progressive_disclosure mcp_compact_results mcp_oauth_client_metadata_url',
+    'gateway cli',
+    'channels allow_senders',
+    'crons heartbeat maintenance',
+    'stats_collection_enabled diagnostics',
+    'backup',
+    'profile stream_reliability decision_models database');
+
+type
+  TBoolArray = array of Boolean;
+
+  (* An entry of the config tree: its path ("auto_router/easy_model",
+     "providers/0/name"; '' for the root), its caption, JSON kind, a short
+     preview of its value, and how deep it sits. *)
+  TConfigNode = record
+    Path: string;
+    Caption: string;
+    Kind: string;
+    Preview: string;
+    Depth: Integer;
+  end;
+  TConfigNodes = array of TConfigNode;
+
+(* The section a path belongs to, by its first segment: 0 ..
+   CONFIG_SECTION_COUNT - 1, or CONFIG_SECTION_COUNT (Other); -1 for the
+   root. *)
+function ConfigSectionOf(const Path: string): Integer;
+
+(* Which entries to show: those in Section (-1: all) that match Needle
+   (case ignored, against the path written with dots or slashes and the
+   entry's text), with their ancestors and descendants, so a match keeps
+   its place and its contents. The root shows only unfiltered. *)
+function ConfigVisibleNodes(const Paths, Texts: TTextArray;
+  const Needle: string; Section: Integer): TBoolArray;
+
+(* "a/b/0" -> "a/b"; "a" -> ''. *)
+function ConfigParentPath(const Path: string): string;
+
+(* Where the selection goes: Keep's index in Paths, else its nearest
+   ancestor's, else -1. *)
+function ConfigPickPath(const Paths: TTextArray; const Keep: string): Integer;
+
+(* A value that names a model: default_model, fast_model, plan_model,
+   background_model, auto_router/easy_model, advisor/model, the skills
+   distiller's model, a provider's, a subagent's or a decision backend's. *)
+function ConfigIsModelPath(const Path: string): Boolean;
+
+(* "340 entries", "12 of 340 entries". *)
+function ConfigCountText(Shown, Total: Integer): string;
+
+(* The editor's state: not loaded, unsaved changes, or as saved. *)
+function ConfigStateText(Loaded, Dirty: Boolean): string;
+
+type
+  (* A background job as GET /v1/background lists it: a subagent
+     (spawn_background) or a shell command (shell_background), from any
+     chat. ExitCode -1: none. *)
+  TBgJob = record
+    Handle: string;
+    Kind: string;
+    Agent: string;
+    Prompt: string;
+    State: string;
+    Stopping: Boolean;
+    StartedAt: string;
+    FinishedAt: string;
+    ElapsedSec: Int64;
+    Session: string;
+    ResultPreview: string;
+    Error: string;
+    ExitCode: Integer;
+    Delivered: Boolean;
+    CanCancel: Boolean;
+    CanMessage: Boolean;
+    ContinuedFrom: string;
+    ContinuedBy: string;
+    Worktree: string;
+  end;
+  TBgJobs = array of TBgJob;
+
+(* 45s, 2m 05s, 1h 02m. *)
+function BgDurationText(Sec: Int64): string;
+
+(* Running, Stopping (cancelled, its call still finishing), Done, Failed,
+   Cancelled. *)
+function BgStateLabel(const State: string; Stopping: Boolean): string;
+
+(* A row: "researcher · Running · 2m 05s" ("Subagent" when it names no
+   agent, "Shell" for a command), then what it was asked or what came of
+   it. *)
+function BgJobTitle(const J: TBgJob): string;
+function BgJobLine(const J: TBgJob): string;
+
+(* The detail's facts: handle, its chat, started, finished, exit code,
+   delivered or not, continued from / by, worktree. *)
+function BgJobFacts(const J: TBgJob): string;
+
+(* "3 jobs · 1 running", or, with none, "No background jobs" (ThisChat:
+   "... in this chat"). *)
+function BgSummaryText(Total, Running: Integer; ThisChat: Boolean): string;
+
+(* A transcript message as the detail prints it: the task with "> ", the
+   reply as written, each tool call "  -> " its line, a tool's result
+   "  <- " its line; a system message is left out. *)
+function BgTranscriptEntry(const Role, Content, ToolLine: string;
+  const CallLines: array of string): string;
+
+(* What a follow-up message did, from the route's status. *)
+function BgMessageReplyText(Status: Integer; const NewHandle, Error: string): string;
+
+(* Token counts the web UI's way: 950, 1.2k, 12k, 1.5M. *)
+function FmtTokens(N: Int64): string;
+
+(* N as a share of OfN: "6%", "2.5%", "<0.1%"; '' without a whole. *)
+function TokenPercent(N, OfN: Int64): string;
+
+(* The Context button's glance: "12k · 6%", or "12k" with no window. *)
+function ContextGlance(Total, Window: Int64): string;
+
+(* "12k of 200k tokens · 6%", "... of the compaction point", or
+   "12k tokens". *)
+function ContextTotalText(Total, Window: Int64; const Source: string): string;
+
+(* A part's line: "System prompt · 4,210 tokens · 2%". *)
+function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
+
+(* What the counts are measured against, and how far compaction is. *)
+function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
+  Threshold, Counted, Remaining: Int64): string;
+
+(* The project a chat belongs to: the one GET /v1/sessions links it to,
+   else the desktop's own project conversations, desktop-<slug> (not
+   desktop-shell); '' for none. *)
+function AppProjectOfSession(const SessionId, Linked: string): string;
+
+(* An apps origin GET /v1/desktop/config may name: http(s)://host[:port],
+   nothing after it. *)
+function AppsOriginOk(const S: string): Boolean;
+
+(* Where an app's page is shown from: the url its manifest carries
+   (/apps/<p>/ or /apps/<p>/~<key>/; anything else is ignored for
+   /apps/<p>/), on the apps origin when the gateway has one, else on the
+   gateway itself. *)
+function AppPageUrl(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+
+(* What the pane says instead of (or above) the app: none yet (or being
+   built, while a turn runs), no entry page, a program that runs rather than
+   a page, its run state. '' when the page simply shows. *)
+function AppStateNote(Exists, Servable, Ready, Runnable, Working: Boolean;
+  const Kind, RunState: string): string;
+
+(* The question before a program app runs, with the command it runs. *)
+function AppRunQuestion(const Name, Command: string): string;
+
+(* Markdown as readable text for a plain text box. Line by line:
+     # / ## heading      the text, underlined (double / single line);
+                         ### and deeper: the text alone, after a blank line
+     - * + item          a bullet, two spaces per level of indent;
+                         [ ] / [x] become an empty / ticked box
+     1. / 1) item        the number and a dot, indented the same way
+     > quote             a bar, then the text
+     --- *** ___         a short rule
+     ```code```          the code as written, indented four spaces
+     | table |           the row; the |---| line under the header goes
+   Inline: `code`, **bold**, *em*, ~~struck~~ lose their markers (not in
+   code); [text](url) becomes "text (url)", ![alt](src) its alt text,
+   <https://...> the address; \* and the like the character. Runs of blank
+   lines become one. Anything else is passed through. *)
+function MarkdownReadingText(const Md: string): string;
+
+implementation
+
+uses
+  {$IFDEF FPC}SysUtils{$ELSE}System.SysUtils{$ENDIF};
+
+const
+  { Glyphs, encoded for each compiler's string type -- the same split as
+    PasClaw.Markdown.Render: FPC's string is bytes (UTF-8 here), Delphi's
+    UTF-16, and no one literal is right for both. }
+{$IFDEF FPC}
+  G_BULLET  = #$E2#$80#$A2;   { U+2022 bullet }
+  G_RULE    = #$E2#$94#$80;   { U+2500 light horizontal }
+  G_DRULE   = #$E2#$95#$90;   { U+2550 double horizontal }
+  G_BAR     = #$E2#$94#$82;   { U+2502 light vertical }
+  G_BOX     = #$E2#$98#$90;   { U+2610 ballot box }
+  G_BOXDONE = #$E2#$98#$91;   { U+2611 ballot box with check }
+  G_ELLIPSIS = #$E2#$80#$A6;  { U+2026 }
+{$ELSE}
+  G_BULLET  = #$2022;
+  G_RULE    = #$2500;
+  G_DRULE   = #$2550;
+  G_BAR     = #$2502;
+  G_BOX     = #$2610;
+  G_BOXDONE = #$2611;
+  G_ELLIPSIS = #$2026;
+{$ENDIF}
+  RULE_WIDTH = 24;
+  UNDERLINE_MAX = 60;
+
+{ ---- the note list ---- }
+
+function IsDigitChar(C: Char): Boolean; inline;
+begin
+  Result := (C >= '0') and (C <= '9');
+end;
+
+function NaturalCompareText(const A, B: string): Integer;
+var
+  i, j, si, sj, li, lj, k: Integer;
+  ca, cb: Char;
+begin
+  i := 1;
+  j := 1;
+  while (i <= Length(A)) and (j <= Length(B)) do
+  begin
+    if IsDigitChar(A[i]) and IsDigitChar(B[j]) then
+    begin
+      { Digit runs: leading zeros skipped, then the longer run is the
+        bigger number, then digit by digit. }
+      while (i <= Length(A)) and (A[i] = '0') do Inc(i);
+      while (j <= Length(B)) and (B[j] = '0') do Inc(j);
+      si := i;
+      sj := j;
+      while (i <= Length(A)) and IsDigitChar(A[i]) do Inc(i);
+      while (j <= Length(B)) and IsDigitChar(B[j]) do Inc(j);
+      li := i - si;
+      lj := j - sj;
+      if li <> lj then
+        Exit(li - lj);
+      for k := 0 to li - 1 do
+        if A[si + k] <> B[sj + k] then
+          Exit(Ord(A[si + k]) - Ord(B[sj + k]));
+      Continue;
+    end;
+    ca := A[i];
+    cb := B[j];
+    if (ca >= 'A') and (ca <= 'Z') then ca := Chr(Ord(ca) + 32);
+    if (cb >= 'A') and (cb <= 'Z') then cb := Chr(Ord(cb) + 32);
+    if ca <> cb then
+      Exit(Ord(ca) - Ord(cb));
+    Inc(i);
+    Inc(j);
+  end;
+  Result := (Length(A) - i) - (Length(B) - j);
+end;
+
+function NoteBefore(const X, Y: TMemoryNote): Boolean;
+begin
+  if X.Mtime <> Y.Mtime then
+    Exit(X.Mtime > Y.Mtime);
+  Result := NaturalCompareText(X.Name, Y.Name) < 0;
+end;
+
+procedure SortNotesNewestFirst(var Notes: TMemoryNotes);
+var
+  i, j: Integer;
+  T: TMemoryNote;
+begin
+  { Insertion sort: stable, and a memory directory is hundreds of notes,
+    not millions. }
+  for i := 1 to High(Notes) do
+  begin
+    T := Notes[i];
+    j := i - 1;
+    while (j >= 0) and NoteBefore(T, Notes[j]) do
+    begin
+      Notes[j + 1] := Notes[j];
+      Dec(j);
+    end;
+    Notes[j + 1] := T;
+  end;
+end;
+
+function NotesTotalSize(const Notes: TMemoryNotes): Int64;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(Notes) do
+    if Notes[i].Size > 0 then
+      Inc(Result, Notes[i].Size);
+end;
+
+function FindNote(const Notes: TMemoryNotes; const Name: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Notes) do
+    if SameText(Notes[i].Name, Name) then
+      Exit(i);
+  Result := -1;
+end;
+
+function CountNoun(N: Int64; const One, Many: string): string;
+begin
+  if N = 1 then
+    Result := '1 ' + One
+  else
+    Result := IntToStr(N) + ' ' + Many;
+end;
+
+function NoteBaseName(const Path: string): string;
+var
+  i: Integer;
+begin
+  for i := Length(Path) downto 1 do
+    if (Path[i] = '/') or (Path[i] = '\') then
+      Exit(Copy(Path, i + 1, MaxInt));
+  Result := Path;
+end;
+
+function MemoryFactMeta(const Kind, Scope, Id, EventDate,
+  Expires: string): string;
+var
+  Acc: string;
+
+  procedure Add(const Part: string);
+  begin
+    if Part = '' then
+      Exit;
+    if Acc <> '' then
+      Acc := Acc + META_SEP;
+    Acc := Acc + Part;
+  end;
+
+begin
+  Acc := '';
+  Add(Trim(Kind));
+  Add(Trim(Scope));
+  if Trim(Id) <> '' then
+    Add('#' + Trim(Id));
+  if Trim(EventDate) <> '' then
+    Add('event ' + Trim(EventDate));
+  if Trim(Expires) <> '' then
+    Add('until ' + Trim(Expires));
+  Result := Acc;
+end;
+
+function OneLineSnippet(const S: string; MaxLen: Integer): string;
+var
+  i: Integer;
+  Space: Boolean;
+begin
+  Result := '';
+  Space := False;
+  for i := 1 to Length(S) do
+    if (S[i] = ' ') or (S[i] = #9) or (S[i] = #10) or (S[i] = #13) then
+      Space := Result <> ''
+    else
+    begin
+      if Space then
+        Result := Result + ' ';
+      Space := False;
+      Result := Result + S[i];
+    end;
+  if (MaxLen > 0) and (Length(Result) > MaxLen) then
+    Result := TrimRight(Copy(Result, 1, MaxLen)) + G_ELLIPSIS;
+end;
+
+{ ---- the KB tab ---- }
+
+function StripTrailingSlashes(const S: string): string;
+begin
+  Result := S;
+  while (Result <> '') and ((Result[Length(Result)] = '/') or
+    (Result[Length(Result)] = '\')) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function KbRelPath(const Path, Root: string): string;
+var
+  R: string;
+begin
+  R := StripTrailingSlashes(Root);
+  if (R <> '') and (Length(Path) > Length(R) + 1) and
+    (Copy(Path, 1, Length(R)) = R) and
+    ((Path[Length(R) + 1] = '/') or (Path[Length(R) + 1] = '\')) then
+    Result := Copy(Path, Length(R) + 2, MaxInt)
+  else
+    Result := NoteBaseName(Path);
+end;
+
+function KbDirOf(const Path: string): string;
+var
+  i: Integer;
+begin
+  for i := Length(Path) downto 2 do
+    if (Path[i] = '/') or (Path[i] = '\') then
+      Exit(Copy(Path, 1, i - 1));
+  Result := '';
+end;
+
+function KbIsUploads(const Root: string): Boolean;
+begin
+  Result := NoteBaseName(StripTrailingSlashes(Root)) = 'kb-files';
+end;
+
+function KbRootLabel(const Root: string): string;
+var
+  Parent: string;
+begin
+  Result := Root;
+  if not KbIsUploads(Root) then
+    Exit;
+  Parent := NoteBaseName(KbDirOf(StripTrailingSlashes(Root)));
+  if Parent <> '' then
+    Result := Parent + '/kb-files';
+end;
+
+procedure SortKbDocsByPath(var Docs: TKbDocs);
+var
+  i, j: Integer;
+  T: TKbDoc;
+begin
+  for i := 1 to High(Docs) do
+  begin
+    T := Docs[i];
+    j := i - 1;
+    while (j >= 0) and (NaturalCompareText(T.Rel, Docs[j].Rel) < 0) do
+    begin
+      Docs[j + 1] := Docs[j];
+      Dec(j);
+    end;
+    Docs[j + 1] := T;
+  end;
+end;
+
+function FindKbDoc(const Docs: TKbDocs; const Path: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Docs) do
+    if Docs[i].Path = Path then
+      Exit(i);
+  Result := -1;
+end;
+
+function ScoreShare(Score, Best: Double): Integer;
+begin
+  if Best <= 0 then
+    Exit(0);
+  Result := Round(Abs(Score) / Best * 100);
+  if Result > 100 then
+    Result := 100;
+  if Result < 0 then
+    Result := 0;
+end;
+
+{ ---- the Files tab ---- }
+
+function IsSepChar(C: Char): Boolean; inline;
+begin
+  Result := (C = '/') or (C = '\');
+end;
+
+function FsSep(const Path: string): Char;
+begin
+  if (Pos('/', Path) = 0) and (Pos('\', Path) > 0) then
+    Result := '\'
+  else
+    Result := '/';
+end;
+
+function FsNorm(const Path: string): string;
+begin
+  Result := Path;
+  while (Length(Result) > 1) and IsSepChar(Result[Length(Result)]) and
+    not ((Length(Result) = 3) and (Result[2] = ':')) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function FsJoin(const Dir, Name: string): string;
+begin
+  if Dir = '' then
+    Result := Name
+  else if IsSepChar(Dir[Length(Dir)]) then
+    Result := Dir + Name
+  else
+    Result := Dir + FsSep(Dir) + Name;
+end;
+
+function FsSegments(const Path: string): TFsCrumbs;
+var
+  Sep: Char;
+  Parts: array of string;
+  Acc, Part: string;
+  i, Start: Integer;
+  Segs: TFsCrumbs;
+
+  procedure Add(const Caption, P: string);
+  begin
+    SetLength(Segs, Length(Segs) + 1);
+    Segs[High(Segs)].Caption := Caption;
+    Segs[High(Segs)].Path := P;
+  end;
+
+begin
+  SetLength(Result, 0);
+  SetLength(Segs, 0);
+  if Path = '' then
+    Exit;
+  Sep := FsSep(Path);
+  { Split on runs of either separator; a leading one leaves an empty first
+    part, the root. }
+  SetLength(Parts, 0);
+  Start := 1;
+  i := 1;
+  while i <= Length(Path) + 1 do
+  begin
+    if (i > Length(Path)) or IsSepChar(Path[i]) then
+    begin
+      SetLength(Parts, Length(Parts) + 1);
+      Parts[High(Parts)] := Copy(Path, Start, i - Start);
+      while (i <= Length(Path)) and IsSepChar(Path[i]) do
+        Inc(i);
+      Start := i;
+      if i > Length(Path) then
+        Break;
+    end
+    else
+      Inc(i);
+  end;
+  Acc := '';
+  for i := 0 to High(Parts) do
+  begin
+    Part := Parts[i];
+    if i = 0 then
+    begin
+      if Part = '' then
+      begin
+        Acc := Sep;
+        Add(Sep, Acc);
+      end
+      else
+      begin
+        Acc := Part + Sep;
+        Add(Part, Acc);
+      end;
+    end
+    else if Part <> '' then
+    begin
+      if IsSepChar(Acc[Length(Acc)]) then
+        Acc := Acc + Part
+      else
+        Acc := Acc + Sep + Part;
+      Add(Part, Acc);
+    end;
+  end;
+  Result := Segs;
+end;
+
+function FsParent(const Path: string): string;
+var
+  Segs: TFsCrumbs;
+begin
+  Segs := FsSegments(Path);
+  if Length(Segs) > 1 then
+    Result := Segs[High(Segs) - 1].Path
+  else
+    Result := '';
+end;
+
+function FsLastName(const Path: string): string;
+var
+  Segs: TFsCrumbs;
+begin
+  Segs := FsSegments(Path);
+  if Length(Segs) > 1 then
+    Result := Segs[High(Segs)].Caption
+  else
+    Result := '';
+end;
+
+function FsCrumbs(const Path, WorkspaceRoot, LaunchRoot: string): TFsCrumbs;
+var
+  Segs: TFsCrumbs;
+  Roots: array[0..1] of string;
+  Names: array[0..1] of string;
+  i, j, Skip: Integer;
+  C, R: string;
+begin
+  Segs := FsSegments(Path);
+  Result := Segs;
+  Roots[0] := WorkspaceRoot;  Names[0] := 'Workspace';
+  Roots[1] := LaunchRoot;     Names[1] := 'Launch dir';
+  C := FsNorm(Path);
+  for i := 0 to 1 do
+  begin
+    if Roots[i] = '' then
+      Continue;
+    R := FsNorm(Roots[i]);
+    if (C = R) or ((Length(C) > Length(R)) and (Copy(C, 1, Length(R)) = R) and
+      (IsSepChar(C[Length(R) + 1]) or IsSepChar(R[Length(R)]))) then
+    begin
+      Skip := Length(FsSegments(Roots[i]));
+      SetLength(Result, 1 + Length(Segs) - Skip);
+      Result[0].Caption := Names[i];
+      Result[0].Path := Roots[i];
+      for j := Skip to High(Segs) do
+        Result[1 + j - Skip] := Segs[j];
+      Exit;
+    end;
+  end;
+end;
+
+function FitCrumbs(const Widths: array of Integer; Avail,
+  EllipsisWidth: Integer): TIntArray;
+var
+  N, i, k, Total, Used: Integer;
+begin
+  SetLength(Result, 0);
+  N := Length(Widths);
+  if N = 0 then
+    Exit;
+  Total := 0;
+  for i := 0 to N - 1 do
+    Inc(Total, Widths[i]);
+  if (Avail <= 0) or (Total <= Avail) or (N = 1) then
+  begin
+    SetLength(Result, N);
+    for i := 0 to N - 1 do
+      Result[i] := i;
+    Exit;
+  end;
+  { The first, an ellipsis, the last -- then more of the tail while it fits. }
+  Used := Widths[0] + EllipsisWidth + Widths[N - 1];
+  if (N = 2) or (Used > Avail) then
+  begin
+    SetLength(Result, 2);
+    Result[0] := -1;
+    Result[1] := N - 1;
+    Exit;
+  end;
+  k := N - 1;
+  while (k - 1 >= 1) and (Used + Widths[k - 1] <= Avail) do
+  begin
+    Dec(k);
+    Inc(Used, Widths[k]);
+  end;
+  SetLength(Result, 1);
+  Result[0] := 0;
+  if k > 1 then
+  begin
+    SetLength(Result, 2);
+    Result[1] := -1;
+  end;
+  for i := k to N - 1 do
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := i;
+  end;
+end;
+
+function FsEntryBefore(const X, Y: TFsEntry): Boolean;
+begin
+  if X.IsDir <> Y.IsDir then
+    Exit(X.IsDir);
+  Result := NaturalCompareText(X.Name, Y.Name) < 0;
+end;
+
+procedure SortFsEntries(var Entries: TFsEntries);
+var
+  i, j: Integer;
+  T: TFsEntry;
+begin
+  for i := 1 to High(Entries) do
+  begin
+    T := Entries[i];
+    j := i - 1;
+    while (j >= 0) and FsEntryBefore(T, Entries[j]) do
+    begin
+      Entries[j + 1] := Entries[j];
+      Dec(j);
+    end;
+    Entries[j + 1] := T;
+  end;
+end;
+
+function FsCountText(Folders, Files: Integer): string;
+begin
+  Result := '';
+  if Folders > 0 then
+    Result := CountNoun(Folders, 'folder', 'folders');
+  if Files > 0 then
+  begin
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + CountNoun(Files, 'file', 'files');
+  end;
+end;
+
+function NumberLines(const Text: string): string;
+var
+  Body, Num, Line: string;
+  i, Start, Count, Width, LineNo: Integer;
+  Acc: string;
+begin
+  Result := '';
+  if Text = '' then
+    Exit;
+  Body := StringReplace(Text, #13#10, #10, [rfReplaceAll]);
+  Body := StringReplace(Body, #13, #10, [rfReplaceAll]);
+  if Body[Length(Body)] = #10 then
+    SetLength(Body, Length(Body) - 1);
+  Count := 1;
+  for i := 1 to Length(Body) do
+    if Body[i] = #10 then
+      Inc(Count);
+  Width := Length(IntToStr(Count));
+  Acc := '';
+  LineNo := 0;
+  Start := 1;
+  for i := 1 to Length(Body) + 1 do
+    if (i > Length(Body)) or (Body[i] = #10) then
+    begin
+      Inc(LineNo);
+      Line := Copy(Body, Start, i - Start);
+      Num := IntToStr(LineNo);
+      while Length(Num) < Width do
+        Num := ' ' + Num;
+      if LineNo > 1 then
+        Acc := Acc + sLineBreak;
+      Acc := Acc + Num + '  ' + Line;
+      Start := i + 1;
+    end;
+  Result := Acc;
+end;
+
+{ ---- the Skills tab ---- }
+
+function SkillKindLabel(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if (K = '') or (K = 'knowledge') then
+    Result := 'Knowledge'
+  else if K = 'prompt' then
+    Result := 'Prompt'
+  else if K = 'shell' then
+    Result := 'Shell'
+  else
+    Result := Kind;
+end;
+
+function SkillKindTip(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if (K = '') or (K = 'knowledge') then
+    Result := 'Instructions the agent reads when the task comes up. Adds no tool.'
+  else if K = 'prompt' then
+    Result := 'A prompt the agent can run as a tool, and you as a slash command.'
+  else if K = 'shell' then
+    Result := 'A shell command the agent can call as a tool.'
+  else
+    Result := '';
+end;
+
+function SkillSourceLabel(const Source: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Source));
+  if K = 'clawhub' then
+    Result := 'ClawHub'
+  else if (K = 'pasclawhub') or (K = 'hub') then
+    Result := 'pasclaw.dev'
+  else if K = 'github' then
+    Result := 'GitHub'
+  else if K = 'local' then
+    Result := 'Local'
+  else
+    Result := Source;
+end;
+
+function SkillVersionLabel(const Version: string): string;
+begin
+  if Version = '' then
+    Result := ''
+  else if (Version[1] = 'v') or (Version[1] = 'V') then
+    Result := Version
+  else
+    Result := 'v' + Version;
+end;
+
+function SkillIntegrityLabel(const Status: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  if K = '' then
+    Result := ''
+  else if K = 'ok' then
+    Result := 'Unchanged since install'
+  else if K = 'modified' then
+    Result := 'Changed since install'
+  else if K = 'incomplete' then
+    Result := 'Files missing'
+  else if K = 'extra files' then
+    Result := 'Extra files'
+  else if K = 'unreadable record' then
+    Result := 'Install record damaged'
+  else
+    Result := Status;
+end;
+
+function SkillIntegrityTip(const Status: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  if K = 'ok' then
+    Result := 'Every file matches the digest recorded when it was installed.'
+  else if K = 'modified' then
+    Result := 'A file''s contents changed after it was installed.'
+  else if K = 'incomplete' then
+    Result := 'A file recorded at install is gone.'
+  else if K = 'extra files' then
+    Result := 'A file was added after it was installed.'
+  else if K = 'unreadable record' then
+    Result := 'Its .provenance.json could not be read.'
+  else
+    Result := Status;
+end;
+
+function SkillIntegrityOk(const Status: string): Boolean;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Status));
+  Result := (K = '') or (K = 'ok');
+end;
+
+function SkillActionLabel(const Action: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Action));
+  if K = 'create' then
+    Result := 'New skill'
+  else if K = 'edit' then
+    Result := 'Rewrite'
+  else if K = 'patch' then
+    Result := 'Edit'
+  else if K = '' then
+    Result := 'Change'
+  else
+    Result := Action;
+end;
+
+function JoinNonEmpty(const Parts: array of string; const Sep: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Parts) do
+    if Parts[i] <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + Sep;
+      Result := Result + Parts[i];
+    end;
+end;
+
+function SkillMeta(const S: TSkillInfo): string;
+var
+  Src, Integ: string;
+begin
+  Src := '';
+  if S.HasProvenance and (S.Source <> '') then
+    Src := JoinNonEmpty([SkillSourceLabel(S.Source), SkillVersionLabel(S.Version)], ' ');
+  Integ := '';
+  if not SkillIntegrityOk(S.Integrity) then
+    Integ := SkillIntegrityLabel(S.Integrity);
+  Result := JoinNonEmpty([SkillKindLabel(S.Kind), Src, Integ], META_SEP);
+end;
+
+function SkillFacts(const S: TSkillInfo): string;
+var
+  Lines: array of string;
+
+  procedure Add(const Line: string);
+  begin
+    SetLength(Lines, Length(Lines) + 1);
+    Lines[High(Lines)] := Line;
+  end;
+
+var
+  Tip, F: string;
+  i: Integer;
+begin
+  SetLength(Lines, 0);
+  Tip := SkillKindTip(S.Kind);
+  if Tip <> '' then
+    Add('Kind: ' + SkillKindLabel(S.Kind) + '. ' + Tip)
+  else
+    Add('Kind: ' + SkillKindLabel(S.Kind));
+  if S.Path <> '' then
+    Add('File: ' + S.Path);
+  if S.HasProvenance then
+  begin
+    Add('Source: ' + JoinNonEmpty([SkillSourceLabel(S.Source), S.Slug,
+      SkillVersionLabel(S.Version)], META_SEP));
+    if S.InstalledAt <> '' then
+      Add('Installed: ' + S.InstalledAt);
+    if S.Sha256 <> '' then
+      Add('Archive SHA-256: ' + S.Sha256);
+    if S.Integrity <> '' then
+      Add('Files: ' + SkillIntegrityTip(S.Integrity));
+  end
+  else
+    Add('Source: Not recorded. ClawHub installs keep a record of where a ' +
+      'skill came from; others do not.');
+  F := '';
+  for i := 0 to High(Lines) do
+  begin
+    if i > 0 then
+      F := F + sLineBreak;
+    F := F + Lines[i];
+  end;
+  Result := F;
+end;
+
+function SkillMatches(const S: TSkillInfo; const Query: string): Boolean;
+var
+  Q: string;
+begin
+  Q := LowerCase(Trim(Query));
+  Result := (Q = '') or (Pos(Q, LowerCase(S.Name)) > 0) or
+    (Pos(Q, LowerCase(S.Id)) > 0) or (Pos(Q, LowerCase(S.Description)) > 0);
+end;
+
+function CatalogTarget(const Source, Slug: string): string;
+begin
+  if SameText(Trim(Source), 'clawhub') then
+    Result := 'clawhub:' + Slug
+  else
+    Result := 'hub:' + Slug;
+end;
+
+function SkillInstalled(const Skills: TSkillInfos; const Slug: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  if Slug = '' then
+    Exit;
+  for i := 0 to High(Skills) do
+    if SameText(Skills[i].Id, Slug) or
+      (Skills[i].HasProvenance and SameText(Skills[i].Slug, Slug)) then
+      Exit(True);
+end;
+
+{ ---- the Cron tab ---- }
+
+function CronFields(const Spec: string): TTextArray;
+{ The whitespace-separated fields. }
+var
+  i, Start: Integer;
+  S: string;
+begin
+  SetLength(Result, 0);
+  S := Trim(Spec);
+  i := 1;
+  while i <= Length(S) do
+  begin
+    while (i <= Length(S)) and ((S[i] = ' ') or (S[i] = #9)) do
+      Inc(i);
+    if i > Length(S) then
+      Break;
+    Start := i;
+    while (i <= Length(S)) and (S[i] <> ' ') and (S[i] <> #9) do
+      Inc(i);
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Copy(S, Start, i - Start);
+  end;
+end;
+
+function CronFieldCount(const Spec: string): Integer;
+begin
+  Result := Length(CronFields(Spec));
+end;
+
+{ A field that is one or two digits, lo..hi; its value in V. }
+function CronNum(const F: string; Lo, Hi: Integer; out V: Integer): Boolean;
+begin
+  Result := False;
+  V := 0;
+  if (Length(F) < 1) or (Length(F) > 2) then
+    Exit;
+  if not IsDigitChar(F[1]) or ((Length(F) = 2) and not IsDigitChar(F[2])) then
+    Exit;
+  V := StrToInt(F);
+  Result := (V >= Lo) and (V <= Hi);
+end;
+
+{ */N with N dividing Whole evenly, 1 <= N < Whole: N; else 0. }
+function CronStep(const F: string; Whole: Integer): Integer;
+var
+  N: Integer;
+begin
+  Result := 0;
+  if (Length(F) < 3) or (Copy(F, 1, 2) <> '*/') then
+    Exit;
+  if not CronNum(Copy(F, 3, MaxInt), 0, 99, N) then
+    Exit;
+  if (N >= 1) and (N < Whole) and (Whole mod N = 0) then
+    Result := N;
+end;
+
+function Pad2(V: Integer): string;
+begin
+  Result := IntToStr(V);
+  if Length(Result) < 2 then
+    Result := '0' + Result;
+end;
+
+function CronReading(const Spec: string): string;
+const
+  DayNames: array[0..6] of string = ('Sunday', 'Monday', 'Tuesday',
+    'Wednesday', 'Thursday', 'Friday', 'Saturday');
+var
+  F: TTextArray;
+  Mi, Ho, Dom, Mon, Dow, At, Every: string;
+  M, H, D, Ms, Hs, i, Count: Integer;
+  Have: array[0..6] of Boolean;
+  Days: array of Integer;
+begin
+  Result := '';
+  F := CronFields(Spec);
+  if Length(F) <> 5 then
+    Exit;
+  Mi := F[0];
+  Ho := F[1];
+  Dom := F[2];
+  Mon := F[3];
+  Dow := F[4];
+  if Mon <> '*' then
+    Exit;
+  if Dom <> '*' then
+  begin
+    if (Dow = '*') and CronNum(Dom, 1, 31, D) and CronNum(Mi, 0, 59, M) and
+      CronNum(Ho, 0, 23, H) then
+      Result := 'Monthly on day ' + IntToStr(D) + ' at ' + Pad2(H) + ':' + Pad2(M);
+    Exit;
+  end;
+  if Dow = '*' then
+  begin
+    if (Mi = '*') and (Ho = '*') then
+      Exit('Every minute');
+    Ms := CronStep(Mi, 60);
+    if (Ms > 0) and (Ho = '*') then
+    begin
+      if Ms = 1 then
+        Exit('Every minute');
+      Exit('Every ' + IntToStr(Ms) + ' minutes');
+    end;
+    if CronNum(Mi, 0, 59, M) and (Ho = '*') then
+    begin
+      if M = 0 then
+        Exit('Every hour, on the hour');
+      Exit('Every hour at :' + Pad2(M));
+    end;
+    Hs := CronStep(Ho, 24);
+    if CronNum(Mi, 0, 59, M) and (Hs > 0) then
+    begin
+      if Hs = 1 then
+        Every := 'Every hour'
+      else
+        Every := 'Every ' + IntToStr(Hs) + ' hours';
+      if M = 0 then
+        Exit(Every + ', on the hour');
+      Exit(Every + ' at :' + Pad2(M));
+    end;
+  end;
+  if not CronNum(Mi, 0, 59, M) or not CronNum(Ho, 0, 23, H) then
+    Exit;
+  At := 'at ' + Pad2(H) + ':' + Pad2(M);
+  if Dow = '*' then
+    Exit('Every day ' + At);
+  if Dow = '1-5' then
+    Exit('Weekdays ' + At);
+  { A list of single days, 0-7 (7 is Sunday again). }
+  for i := 0 to 6 do
+    Have[i] := False;
+  i := 1;
+  while i <= Length(Dow) do
+  begin
+    if not ((Dow[i] >= '0') and (Dow[i] <= '7')) then
+      Exit;
+    Have[(Ord(Dow[i]) - Ord('0')) mod 7] := True;
+    Inc(i);
+    if i <= Length(Dow) then
+    begin
+      if (Dow[i] <> ',') or (i = Length(Dow)) then
+        Exit;
+      Inc(i);
+    end;
+  end;
+  SetLength(Days, 0);
+  for i := 0 to 6 do
+    if Have[i] then
+    begin
+      SetLength(Days, Length(Days) + 1);
+      Days[High(Days)] := i;
+    end;
+  Count := Length(Days);
+  if Count = 0 then
+    Exit;
+  if Count = 7 then
+    Exit('Every day ' + At);
+  if (Count = 2) and (Days[0] = 0) and (Days[1] = 6) then
+    Exit('Weekends ' + At);
+  if Count = 1 then
+    Exit('Every ' + DayNames[Days[0]] + ' ' + At);
+  Result := '';
+  for i := 0 to Count - 2 do
+  begin
+    if i > 0 then
+      Result := Result + ', ';
+    Result := Result + Copy(DayNames[Days[i]], 1, 3);
+  end;
+  Result := Result + ' and ' + Copy(DayNames[Days[Count - 1]], 1, 3) + ' ' + At;
+end;
+
+function CronChannelLabel(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if K = 'discord' then
+    Result := 'Discord'
+  else if K = 'slack' then
+    Result := 'Slack'
+  else if K = 'teams' then
+    Result := 'Teams'
+  else if K = 'webhook' then
+    Result := 'a webhook'
+  else if K = 'line' then
+    Result := 'LINE'
+  else if K = 'whatsapp' then
+    Result := 'WhatsApp'
+  else
+    Result := Kind;
+end;
+
+function CronRunsText(const Skill, ChannelKind: string): string;
+begin
+  if SameText(Trim(Skill), '@maintain') then
+    Result := 'Runs the nightly maintenance pass (@maintain)'
+  else if Trim(Skill) = '' then
+    Result := 'Runs skill (none)'
+  else
+    Result := 'Runs skill ' + Skill;
+  if Trim(ChannelKind) <> '' then
+    Result := Result + ', posts the result to ' + CronChannelLabel(ChannelKind);
+end;
+
+{ ---- the Checkpoints tab ---- }
+
+function SlashPath(const P: string): string;
+begin
+  Result := StringReplace(P, '\', '/', [rfReplaceAll]);
+end;
+
+function CommonDir(const Paths: array of string): string;
+var
+  i, Cut: Integer;
+  Dir, Pre: string;
+  First: Boolean;
+begin
+  Pre := '';
+  First := True;
+  for i := 0 to High(Paths) do
+  begin
+    Dir := KbDirOf(SlashPath(Paths[i]));
+    if First then
+    begin
+      Pre := Dir;
+      First := False;
+      Continue;
+    end;
+    { Shorten Pre to the folders it shares with Dir. }
+    while (Pre <> '') and not ((Dir = Pre) or
+      ((Length(Dir) > Length(Pre)) and (Copy(Dir, 1, Length(Pre)) = Pre) and
+      (Dir[Length(Pre) + 1] = '/'))) do
+    begin
+      Cut := Length(Pre);
+      while (Cut > 0) and (Pre[Cut] <> '/') do
+        Dec(Cut);
+      if Cut <= 0 then
+        Pre := ''
+      else
+        Pre := Copy(Pre, 1, Cut - 1);
+    end;
+  end;
+  if Length(Pre) > 1 then
+    Result := Pre
+  else
+    Result := '';
+end;
+
+function RelUnder(const Path, Root: string): string;
+var
+  N: string;
+begin
+  N := SlashPath(Path);
+  if (Root <> '') and (Length(N) > Length(Root) + 1) and
+    (Copy(N, 1, Length(Root)) = Root) and (N[Length(Root) + 1] = '/') then
+    Result := Copy(N, Length(Root) + 2, MaxInt)
+  else
+    Result := N;
+end;
+
+function CheckpointFileKind(const Backend: string; Created: Boolean): string;
+begin
+  if SameText(Backend, 'legacy') then
+    Result := 'Edited'
+  else if Created then
+    Result := 'Added'
+  else
+    Result := 'Changed';
+end;
+
+function RestoredNote(const Done: string; const Paths: array of string;
+  const Root: string): string;
+var
+  i, Shown: Integer;
+begin
+  Result := Done + '. ';
+  if Length(Paths) = 0 then
+    Exit(Result + 'No files needed restoring.');
+  Result := Result + 'Restored ' + CountNoun(Length(Paths), 'file', 'files') + ': ';
+  Shown := Length(Paths);
+  if Shown > 6 then
+    Shown := 6;
+  for i := 0 to Shown - 1 do
+  begin
+    if i > 0 then
+    begin
+      if (i = Shown - 1) and (Shown = Length(Paths)) then
+        Result := Result + ' and '
+      else
+        Result := Result + ', ';
+    end;
+    Result := Result + RelUnder(Paths[i], Root);
+  end;
+  if Length(Paths) > Shown then
+    Result := Result + ' and ' + IntToStr(Length(Paths) - Shown) + ' more';
+  Result := Result + '.';
+end;
+
+function ParseLocalStamp(const S: string; out D: TDateTime): Boolean;
+var
+  T: string;
+  Y, Mo, Dd, H, Mi, Se: Integer;
+  DatePart, TimePart: TDateTime;
+
+  function Num(const Part: string; out V: Integer): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := Part <> '';
+    for k := 1 to Length(Part) do
+      if not IsDigitChar(Part[k]) then
+        Result := False;
+    if Result then
+      V := StrToInt(Part)
+    else
+      V := 0;
+  end;
+
+begin
+  Result := False;
+  D := 0;
+  T := Trim(S);
+  { yyyy-mm-dd, then T or a space, then hh:nn, then :ss if there }
+  if (Length(T) < 16) or (T[5] <> '-') or (T[8] <> '-') or
+    not ((T[11] = 'T') or (T[11] = ' ')) or (T[14] <> ':') then
+    Exit;
+  if not Num(Copy(T, 1, 4), Y) or not Num(Copy(T, 6, 2), Mo) or
+    not Num(Copy(T, 9, 2), Dd) or not Num(Copy(T, 12, 2), H) or
+    not Num(Copy(T, 15, 2), Mi) then
+    Exit;
+  Se := 0;
+  if (Length(T) >= 19) and (T[17] = ':') and not Num(Copy(T, 18, 2), Se) then
+    Exit;
+  if not TryEncodeDate(Y, Mo, Dd, DatePart) or
+    not TryEncodeTime(H, Mi, Se, 0, TimePart) then
+    Exit;
+  D := DatePart + TimePart;
+  Result := True;
+end;
+
+function ShortAge(Seconds: Int64): string;
+var
+  M: Int64;
+begin
+  if Seconds < -60 then
+    Exit('');
+  M := Seconds div 60;
+  if M < 1 then
+    Result := 'just now'
+  else if M < 60 then
+    Result := IntToStr(M) + 'm ago'
+  else if M < 60 * 24 then
+    Result := IntToStr(M div 60) + 'h ago'
+  else
+    Result := IntToStr(M div (60 * 24)) + 'd ago';
+end;
+
+{ ---- the Stats tab ---- }
+
+function SharePercentText(Part, Total: Int64): string;
+var
+  Pct: Double;
+begin
+  if (Total <= 0) or (Part <= 0) then
+    Exit('0%');
+  Pct := Part * 100.0 / Total;
+  if Pct < 0.5 then
+    Result := '<1%'
+  else
+    Result := IntToStr(Round(Pct)) + '%';
+end;
+
+function StatsResetNote(Skipped: Int64): string;
+begin
+  if Skipped <= 0 then
+    Result := 'Totals reset.'
+  else if Skipped = 1 then
+    Result := 'Totals reset, except 1 session that is in use right now. ' +
+      'Reset again once it is idle.'
+  else
+    Result := 'Totals reset, except ' + IntToStr(Skipped) + ' sessions ' +
+      'that are in use right now. Reset again once they are idle.';
+end;
+
+{ ---- the Relay tab ---- }
+
+function JoinAnd(const Names: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Names) do
+  begin
+    if i > 0 then
+    begin
+      if i = High(Names) then
+        Result := Result + ' and '
+      else
+        Result := Result + ', ';
+    end;
+    Result := Result + Names[i];
+  end;
+end;
+
+function RelayProviderText(const RelayNames: array of string;
+  const DefaultName: string; out State: string): string;
+var
+  i, DefIdx: Integer;
+  Others: array of string;
+begin
+  DefIdx := -1;
+  for i := 0 to High(RelayNames) do
+    if SameText(RelayNames[i], DefaultName) then
+    begin
+      DefIdx := i;
+      Break;
+    end;
+  if DefIdx >= 0 then
+  begin
+    State := 'ok';
+    Result := 'Relay provider ' + RelayNames[DefIdx] + ' is configured and is ' +
+      'the default, so chats run on these workers.';
+    SetLength(Others, 0);
+    for i := 0 to High(RelayNames) do
+      if i <> DefIdx then
+      begin
+        SetLength(Others, Length(Others) + 1);
+        Others[High(Others)] := RelayNames[i];
+      end;
+    if Length(Others) > 0 then
+      Result := Result + ' Also configured: ' + JoinAnd(Others) + '.';
+  end
+  else if Length(RelayNames) > 0 then
+  begin
+    State := 'info';
+    if Length(RelayNames) = 1 then
+      Result := 'Relay provider ' + RelayNames[0] + ' is configured, but it ' +
+        'isn''t the default'
+    else
+      Result := 'Relay providers ' + JoinAnd(RelayNames) + ' are configured, ' +
+        'but none is the default';
+    if DefaultName <> '' then
+      Result := Result + ' (' + DefaultName + ' is)';
+    if Length(RelayNames) = 1 then
+      Result := Result + ', so only chats that choose it run here.'
+    else
+      Result := Result + ', so only chats that choose one of them run here.';
+  end
+  else
+  begin
+    State := 'warn';
+    Result := 'No relay provider is configured, so connected workers get no ' +
+      'requests. Add a provider of kind relay in Settings.';
+  end;
+end;
+
+function RelayModelsText(const Caps: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Caps) do
+    if Trim(Caps[i]) <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + ', ';
+      Result := Result + Trim(Caps[i]);
+    end;
+  if Result = '' then
+    Result := 'Any model';
+end;
+
+function RelayAgeText(AgeMs: Int64): string;
+var
+  S, M, H: Int64;
+begin
+  if AgeMs < 0 then
+    AgeMs := 0;
+  S := (AgeMs + 500) div 1000;
+  if S < 5 then
+    Exit('just now');
+  if S < 60 then
+    Exit(IntToStr(S) + 's ago');
+  M := S div 60;
+  if M < 60 then
+    Exit(IntToStr(M) + 'm ago');
+  H := M div 60;
+  if H < 24 then
+    Result := IntToStr(H) + 'h ago'
+  else
+    Result := IntToStr(H div 24) + 'd ago';
+end;
+
+function RelayWorkersSummary(Online, Stale: Integer): string;
+begin
+  if Online = 0 then
+    Result := 'No workers online'
+  else if Online = 1 then
+    Result := '1 worker online'
+  else
+    Result := IntToStr(Online) + ' workers online';
+  if Stale > 0 then
+    Result := Result + META_SEP + IntToStr(Stale) + ' stale';
+end;
+
+{ ---- the Logs tab ---- }
+
+function HexVal(C: Char): Integer;
+begin
+  if (C >= '0') and (C <= '9') then
+    Result := Ord(C) - Ord('0')
+  else if (C >= 'a') and (C <= 'f') then
+    Result := Ord(C) - Ord('a') + 10
+  else if (C >= 'A') and (C <= 'F') then
+    Result := Ord(C) - Ord('A') + 10
+  else
+    Result := -1;
+end;
+
+function CodePointText(Cp: Integer): string;
+begin
+  {$IFDEF FPC}
+  { FPC's string is bytes here: the code point as UTF-8. }
+  if Cp < $80 then
+    Result := Chr(Cp)
+  else if Cp < $800 then
+    Result := Chr($C0 or (Cp shr 6)) + Chr($80 or (Cp and $3F))
+  else
+    Result := Chr($E0 or (Cp shr 12)) + Chr($80 or ((Cp shr 6) and $3F)) +
+      Chr($80 or (Cp and $3F));
+  {$ELSE}
+  { Delphi's string is UTF-16: one code unit (a surrogate pair arrives as
+    two \u escapes and is two code units). }
+  Result := Char(Cp);
+  {$ENDIF}
+end;
+
+function JsonUnescapeText(const S: string): string;
+var
+  i, k, Cp, H: Integer;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '\') and (i < Length(S)) then
+    begin
+      case S[i + 1] of
+        '"': Result := Result + '"';
+        '\': Result := Result + '\';
+        '/': Result := Result + '/';
+        'b': Result := Result + #8;
+        'f': Result := Result + #12;
+        'n': Result := Result + #10;
+        'r': Result := Result + #13;
+        't': Result := Result + #9;
+        'u':
+          begin
+            Cp := 0;
+            if i + 5 <= Length(S) then
+              for k := i + 2 to i + 5 do
+              begin
+                H := HexVal(S[k]);
+                if H < 0 then
+                begin
+                  Cp := -1;
+                  Break;
+                end;
+                Cp := Cp * 16 + H;
+              end
+            else
+              Cp := -1;
+            if Cp >= 0 then
+            begin
+              Result := Result + CodePointText(Cp);
+              Inc(i, 6);
+              Continue;
+            end;
+            Result := Result + '\u';
+          end;
+      else
+        Result := Result + S[i + 1];
+      end;
+      Inc(i, 2);
+      Continue;
+    end;
+    Result := Result + S[i];
+    Inc(i);
+  end;
+end;
+
+function SseTakeData(var Buffer: string; const Chunk: string): TTextArray;
+var
+  All, Line: string;
+  i, Start: Integer;
+begin
+  SetLength(Result, 0);
+  All := Buffer + Chunk;
+  Start := 1;
+  for i := 1 to Length(All) do
+    if All[i] = #10 then
+    begin
+      Line := Copy(All, Start, i - Start);
+      if (Line <> '') and (Line[Length(Line)] = #13) then
+        SetLength(Line, Length(Line) - 1);
+      if Copy(Line, 1, 5) = 'data:' then
+      begin
+        Line := Copy(Line, 6, MaxInt);
+        if (Line <> '') and (Line[1] = ' ') then
+          Line := Copy(Line, 2, MaxInt);
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := JsonUnescapeText(Line);
+      end;
+      Start := i + 1;
+    end;
+  Buffer := Copy(All, Start, MaxInt);
+end;
+
+procedure ParseLogLine(const Raw: string; out Level, Msg: string);
+var
+  i: Integer;
+begin
+  Level := '';
+  Msg := Raw;
+  if (Raw = '') or (Raw[1] <> '[') then
+    Exit;
+  i := 2;
+  while (i <= Length(Raw)) and (((Raw[i] >= 'a') and (Raw[i] <= 'z')) or
+    ((Raw[i] >= 'A') and (Raw[i] <= 'Z'))) do
+    Inc(i);
+  if (i = 2) or (i > Length(Raw)) or (Raw[i] <> ']') then
+    Exit;
+  Level := LowerCase(Copy(Raw, 2, i - 2));
+  Msg := Copy(Raw, i + 1, MaxInt);
+  if (Msg <> '') and (Msg[1] = ' ') then
+    Msg := Copy(Msg, 2, MaxInt);
+end;
+
+function LogLineMatches(const Level, Msg, Needle: string; ShowError, ShowWarn,
+  ShowInfo, ShowDebug: Boolean): Boolean;
+var
+  N: string;
+begin
+  if Level = 'error' then
+    Result := ShowError
+  else if Level = 'warn' then
+    Result := ShowWarn
+  else if Level = 'info' then
+    Result := ShowInfo
+  else if Level = 'debug' then
+    Result := ShowDebug
+  else
+    Result := True;
+  N := LowerCase(Trim(Needle));
+  if Result and (N <> '') then
+    Result := Pos(N, LowerCase(Level + ' ' + Msg)) > 0;
+end;
+
+function ReplayNewFrom(const Tail, Replay: TTextArray): Integer;
+var
+  p, k, Best, Run: Integer;
+begin
+  if Length(Tail) = 0 then
+    Exit(0);
+  { The last place in Replay where Tail's last line appears, preferring
+    the one that agrees with the most of Tail's lines before it. }
+  Result := -1;
+  Best := 0;
+  for p := High(Replay) downto 0 do
+    if Replay[p] = Tail[High(Tail)] then
+    begin
+      Run := 0;
+      k := 0;
+      while (p - k >= 0) and (High(Tail) - k >= 0) and
+        (Replay[p - k] = Tail[High(Tail) - k]) do
+      begin
+        Inc(Run);
+        Inc(k);
+      end;
+      if Run > Best then
+      begin
+        Best := Run;
+        Result := p + 1;
+        if (Run = Length(Tail)) or (p - k < 0) then
+          Break;   { all of Tail, or all of Replay before it: certain }
+      end;
+    end;
+end;
+
+function FormatLogLine(const Level, Msg, TimeText: string): string;
+var
+  T, L: string;
+begin
+  T := TimeText;
+  if T = '' then
+    T := '        ';
+  if Level = '' then
+    L := 'LOG'
+  else
+    L := UpperCase(Level);
+  while Length(L) < 5 do
+    L := L + ' ';
+  Result := T + '  ' + L + '  ' + Msg;
+end;
+
+function LogCountText(Shown, Total: Integer): string;
+begin
+  if Total = 0 then
+    Result := ''
+  else if Shown = Total then
+    Result := CountNoun(Total, 'line', 'lines')
+  else
+    Result := IntToStr(Shown) + ' of ' + CountNoun(Total, 'line', 'lines') + ' shown';
+end;
+
+{ ---- the MCP tab ---- }
+
+function McpIsUrl(const Cmd: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Trim(Cmd));
+  Result := (Copy(L, 1, 7) = 'http://') or (Copy(L, 1, 8) = 'https://');
+end;
+
+function McpStateOf(const S: TMcpServer): string;
+begin
+  if not S.Enabled then
+    Result := 'disabled'
+  else if (S.State = 'ready') or (S.State = 'connecting') or (S.State = 'failed') then
+    Result := S.State
+  else
+    Result := 'idle';
+end;
+
+function McpStateLabel(const State: string): string;
+begin
+  if State = 'ready' then
+    Result := 'Ready'
+  else if State = 'connecting' then
+    Result := 'Connecting'
+  else if State = 'failed' then
+    Result := 'Failed'
+  else if State = 'disabled' then
+    Result := 'Disabled'
+  else
+    Result := 'Not connected';
+end;
+
+function McpCommandText(const Cmd, Args: string): string;
+begin
+  if (Trim(Args) = '') or McpIsUrl(Cmd) then
+    Result := Trim(Cmd)
+  else
+    Result := Trim(Cmd) + ' ' + Trim(Args);
+end;
+
+function McpToolServer(const ToolName: string; const Servers: TMcpServers): string;
+var
+  i: Integer;
+  N: string;
+begin
+  Result := '';
+  for i := 0 to High(Servers) do
+  begin
+    N := Servers[i].Name;
+    if (N <> '') and (Length(N) > Length(Result)) and
+      (Length(ToolName) > Length(N) + 2) and
+      (Copy(ToolName, 1, Length(N) + 2) = N + '__') then
+      Result := N;
+  end;
+end;
+
+function McpToolShort(const ToolName, Server: string): string;
+begin
+  if (Server <> '') and (Length(ToolName) > Length(Server) + 2) and
+    (Copy(ToolName, 1, Length(Server) + 2) = Server + '__') then
+    Result := Copy(ToolName, Length(Server) + 3, MaxInt)
+  else
+    Result := ToolName;
+end;
+
+function McpToolDesc(const Desc, Server: string): string;
+var
+  Tag: string;
+begin
+  Tag := '[mcp:' + Server + '] ';
+  if (Server <> '') and (Copy(Desc, 1, Length(Tag)) = Tag) then
+    Result := Copy(Desc, Length(Tag) + 1, MaxInt)
+  else
+    Result := Desc;
+end;
+
+function McpServerLine(const S: TMcpServer; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+var
+  St: string;
+begin
+  St := McpStateOf(S);
+  if St = 'failed' then
+  begin
+    if Trim(S.Error) <> '' then
+      Result := 'Couldn''t connect: ' + OneLineSnippet(S.Error, 200)
+    else
+      Result := 'Couldn''t connect';
+    Exit;
+  end;
+  if S.Removed then
+    Result := 'Removed from config.json'
+  else
+  begin
+    if McpIsUrl(S.Cmd) then
+      Result := 'HTTP'
+    else
+      Result := 'stdio';
+    if Trim(S.Cmd) <> '' then
+      Result := Result + META_SEP + McpCommandText(S.Cmd, S.Args);
+  end;
+  if ToolsKnown and ((ToolCount > 0) or (St = 'ready')) then
+    Result := Result + META_SEP + CountNoun(ToolCount, 'tool', 'tools');
+end;
+
+function McpServerFacts(const S: TMcpServer): string;
+begin
+  Result := '';
+  if S.ProtocolVersion <> '' then
+  begin
+    Result := 'Protocol ' + S.ProtocolVersion;
+    if S.Negotiation <> '' then
+      Result := Result + ' via ' + S.Negotiation;
+  end;
+  if Trim(S.ServerName + S.ServerVersion) <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + 'Server ' + Trim(Trim(S.ServerName) + ' ' + Trim(S.ServerVersion));
+  end;
+end;
+
+function McpServerNote(const S: TMcpServer; LiveApply: Boolean): string;
+var
+  A, B, St: string;
+  Restart: Boolean;
+begin
+  St := McpStateOf(S);
+  Restart := S.Apply = 'restart';
+  A := '';
+  if S.Removed then
+    A := 'Removed from config.json. It keeps running until the gateway restarts.'
+  else if Restart and (S.State <> '') and not S.Enabled then
+    A := 'Turned off in config.json. It keeps running until the gateway restarts.'
+  else if Restart and (S.State <> '') then
+    A := 'Changed in config.json. It runs as it was started until the gateway restarts.';
+  B := '';
+  if St = 'failed' then
+  begin
+    B := 'Couldn''t connect.';
+    if Trim(S.Error) <> '' then
+      B := B + ' ' + Trim(S.Error);
+  end
+  else if St = 'connecting' then
+    B := 'Starting up. Studio checks again every few seconds.'
+  else if (St = 'disabled') and (S.State = '') then
+    B := 'Turned off, so the gateway doesn''t start it.'
+  else if St = 'idle' then
+  begin
+    if LiveApply then
+      B := 'This gateway hasn''t connected to it: it was added to config.json ' +
+        'without going through the gateway. Restart the gateway to connect it.'
+    else
+      B := 'This gateway hasn''t connected to it. It runs without MCP ' +
+        '(--no-mcp), or the server was added since it started: restart the ' +
+        'gateway to connect it.';
+  end;
+  if (A <> '') and (B <> '') then
+    Result := A + ' ' + B
+  else
+    Result := A + B;
+end;
+
+function McpSummary(const Servers: TMcpServers; ToolCount: Integer;
+  ToolsKnown: Boolean): string;
+var
+  i, Ready, Connecting, Failed, Restart: Integer;
+  St: string;
+begin
+  if Length(Servers) = 0 then
+    Exit('No MCP servers configured');
+  Ready := 0;
+  Connecting := 0;
+  Failed := 0;
+  Restart := 0;
+  for i := 0 to High(Servers) do
+  begin
+    St := McpStateOf(Servers[i]);
+    if St = 'ready' then
+      Inc(Ready)
+    else if St = 'connecting' then
+      Inc(Connecting)
+    else if St = 'failed' then
+      Inc(Failed);
+    if Servers[i].Apply = 'restart' then
+      Inc(Restart);
+  end;
+  Result := CountNoun(Length(Servers), 'server', 'servers');
+  if Ready > 0 then
+    Result := Result + META_SEP + IntToStr(Ready) + ' ready';
+  if Connecting > 0 then
+    Result := Result + META_SEP + IntToStr(Connecting) + ' connecting';
+  if Failed > 0 then
+    Result := Result + META_SEP + IntToStr(Failed) + ' failed';
+  if ToolsKnown then
+    Result := Result + META_SEP + CountNoun(ToolCount, 'tool', 'tools');
+  if Restart > 0 then
+    Result := Result + META_SEP + IntToStr(Restart) + ' waiting for a restart';
+end;
+
+function McpAnyConnecting(const Servers: TMcpServers): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(Servers) do
+    if Servers[i].Enabled and (Servers[i].State = 'connecting') then
+      Exit(True);
+end;
+
+function McpRestartNames(const Servers: TMcpServers): string;
+var
+  i: Integer;
+  Names: array of string;
+begin
+  SetLength(Names, 0);
+  for i := 0 to High(Servers) do
+    if Servers[i].Apply = 'restart' then
+    begin
+      SetLength(Names, Length(Names) + 1);
+      Names[High(Names)] := Servers[i].Name;
+    end;
+  Result := JoinAnd(Names);
+end;
+
+(* The variables of an env: CR, LF and ";" all separate; trimmed, blanks
+   out. *)
+function McpEnvParts(const Text: string): TTextArray;
+var
+  All, Part: string;
+  i, Start: Integer;
+begin
+  SetLength(Result, 0);
+  All := StringReplace(StringReplace(Text, #13, #10, [rfReplaceAll]), ';', #10,
+    [rfReplaceAll]) + #10;
+  Start := 1;
+  for i := 1 to Length(All) do
+    if All[i] = #10 then
+    begin
+      Part := Trim(Copy(All, Start, i - Start));
+      if Part <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Part;
+      end;
+      Start := i + 1;
+    end;
+end;
+
+function McpEnvToLines(const Env: string): string;
+var
+  i: Integer;
+  Parts: TTextArray;
+begin
+  Parts := McpEnvParts(Env);
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then
+      Result := Result + #10;
+    Result := Result + Parts[i];
+  end;
+end;
+
+function McpEnvFromLines(const Text: string): string;
+var
+  i: Integer;
+  Parts: TTextArray;
+begin
+  Parts := McpEnvParts(Text);
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then
+      Result := Result + ';';
+    Result := Result + Parts[i];
+  end;
+end;
+
+function McpEnvKeyOk(const K: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := K <> '';
+  for i := 1 to Length(K) do
+    if not (((K[i] >= 'A') and (K[i] <= 'Z')) or ((K[i] >= 'a') and (K[i] <= 'z')) or
+      (K[i] = '_') or ((i > 1) and IsDigitChar(K[i]))) then
+      Exit(False);
+end;
+
+function McpEnvProblem(const Text, SavedEnv: string): string;
+var
+  i, j, p: Integer;
+  Keys, Parts, Saved: TTextArray;
+  K, V: string;
+  Known: Boolean;
+begin
+  Result := '';
+  Parts := McpEnvParts(Text);
+  Saved := McpEnvParts(SavedEnv);
+  SetLength(Keys, 0);
+  for i := 0 to High(Parts) do
+  begin
+    if Parts[i] = SECRET_MASK then
+      Continue;   { the whole env saved and masked as one: kept as it is }
+    p := Pos('=', Parts[i]);
+    if p < 1 then
+      Exit('Write each variable as NAME=value: "' + Parts[i] + '" has no "=".');
+    K := Trim(Copy(Parts[i], 1, p - 1));
+    V := Copy(Parts[i], p + 1, MaxInt);
+    if not McpEnvKeyOk(K) then
+      Exit('"' + K + '" isn''t a variable name: letters, digits and _, not ' +
+        'starting with a digit.');
+    for j := 0 to High(Keys) do
+      if Keys[j] = K then
+        Exit('"' + K + '" is set twice.');
+    SetLength(Keys, Length(Keys) + 1);
+    Keys[High(Keys)] := K;
+    if V = SECRET_MASK then
+    begin
+      Known := False;
+      for j := 0 to High(Saved) do
+        if Copy(Saved[j], 1, Length(K) + 1) = K + '=' then
+          Known := True;
+      if not Known then
+        Exit('Enter the value of "' + K + '" again: a renamed variable doesn''t ' +
+          'keep its saved value.');
+    end;
+  end;
+end;
+
+function McpNameProblem(const Name: string; const Others: array of string): string;
+var
+  i: Integer;
+  N: string;
+  C: Char;
+begin
+  Result := '';
+  N := Trim(Name);
+  if N = '' then
+    Exit('Give the server a name.');
+  for i := 1 to Length(N) do
+  begin
+    C := N[i];
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+      IsDigitChar(C) or ((i > 1) and ((C = '_') or (C = '-')))) then
+      Exit('Use letters, digits, - and _ only, starting with a letter or digit. ' +
+        'The name begins each of its tools'' names.');
+  end;
+  if Length(N) > 48 then
+    Exit('Use 48 characters or fewer.');
+  for i := 0 to High(Others) do
+    if SameText(Trim(Others[i]), N) then
+      Exit('Another server is already called "' + N + '".');
+end;
+
+function McpCmdProblem(const Cmd: string): string;
+var
+  C, Rest: string;
+  p: Integer;
+begin
+  Result := '';
+  C := Trim(Cmd);
+  if C = '' then
+    Exit('Enter the command that starts the server, or its URL.');
+  if not McpIsUrl(C) then
+    Exit;
+  p := Pos('://', C);
+  Rest := Copy(C, p + 3, MaxInt);
+  if (Rest = '') or (Rest[1] = '/') or (Pos(' ', C) > 0) then
+    Result := 'Enter a full URL, such as https://example.com/mcp.';
+end;
+
+function McpHasMask(const S: string): Boolean;
+begin
+  Result := Pos(SECRET_MASK, S) > 0;
+end;
+
+function McpApplyText(const Name: string; const Connected,
+  Restart: array of string): string;
+begin
+  Result := '';
+  if Length(Connected) > 0 then
+    Result := ' Connecting ' + JoinAnd(Connected) + ' now.';
+  if Length(Restart) > 0 then
+  begin
+    if (Length(Restart) = 1) and (Restart[0] = Name) then
+      Result := Result + ' Restart the gateway to apply it.'
+    else
+      Result := Result + ' Restart the gateway to apply ' + JoinAnd(Restart) + '.';
+  end;
+end;
+
+function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
+begin
+  Result := '';
+  if not McpEnvKeyOk(EnvVar) then
+    Exit;
+  if Transport = 'http' then
+  begin
+    if AuthFormat <> '' then
+      Result := 'Authorization=' + StringReplace(AuthFormat, '%s',
+        '${' + EnvVar + '}', []);
+  end
+  else
+    Result := EnvVar + '=${' + EnvVar + '}';
+end;
+
+function McpCatalogNote(RequiresOAuth: Boolean; const Name,
+  EnvVar: string): string;
+begin
+  if RequiresOAuth then
+    Result := 'Needs pasclaw mcp auth ' + Name + ' once it is added.'
+  else if EnvVar <> '' then
+    Result := 'Reads its token from $' + EnvVar + ' on the gateway.'
+  else
+    Result := '';
+end;
+
+{ ---- the Vault tab ---- }
+
+function VaultIsWeb(const U: string): Boolean;
+var
+  i: Integer;
+  L: string;
+begin
+  L := LowerCase(U);
+  if Copy(L, 1, 8) = 'https://' then
+    Result := Length(L) > 8
+  else if Copy(L, 1, 7) = 'http://' then
+    Result := Length(L) > 7
+  else
+    Exit(False);
+  for i := 1 to Length(U) do
+    if U[i] <= ' ' then
+      Exit(False);
+end;
+
+function VaultShortUrl(const U: string): string;
+var
+  i: Integer;
+begin
+  if not VaultIsWeb(U) then
+    Exit(U);
+  Result := Copy(U, Pos('://', U) + 3, MaxInt);
+  for i := 1 to Length(Result) do
+    if (Result[i] = '?') or (Result[i] = '#') then
+    begin
+      SetLength(Result, i - 1);
+      Break;
+    end;
+  if LowerCase(Copy(Result, Length(Result) - 3, 4)) = '.git' then
+    SetLength(Result, Length(Result) - 4);
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function VaultVersionLabel(const V: string): string;
+begin
+  if V = '' then
+    Result := ''
+  else if ((V[1] = 'v') or (V[1] = 'V')) and (Length(V) > 1) and IsDigitChar(V[2]) then
+    Result := V
+  else
+    Result := 'v' + V;
+end;
+
+function VaultResultTitle(const DisplayName, Slug, Category,
+  Version: string): string;
+begin
+  Result := Trim(DisplayName);
+  if Result = '' then
+    Result := Slug;
+  if Trim(Category) <> '' then
+    Result := Result + META_SEP + Trim(Category);
+  if Trim(Version) <> '' then
+    Result := Result + META_SEP + VaultVersionLabel(Trim(Version));
+end;
+
+function VaultResultLine(const Summary, RepoUrl: string): string;
+begin
+  if Trim(Summary) <> '' then
+    Result := OneLineSnippet(Summary, 240)
+  else
+    Result := VaultShortUrl(Trim(RepoUrl));
+end;
+
+function VaultCountText(N: Integer; const Query: string): string;
+begin
+  if N = 0 then
+    Result := 'No entries match "' + Query + '"'
+  else if N = 1 then
+    Result := '1 entry for "' + Query + '"'
+  else
+    Result := IntToStr(N) + ' entries for "' + Query + '"';
+end;
+
+function VaultEntryName(const E: TVaultEntry): string;
+begin
+  Result := Trim(E.DisplayName);
+  if Result = '' then
+    Result := E.Slug;
+end;
+
+function VaultEntryMeta(const E: TVaultEntry): string;
+begin
+  Result := Trim(E.Category);
+  if Trim(E.LatestVersion) <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + VaultVersionLabel(Trim(E.LatestVersion));
+  end;
+  if E.Blocked or E.Suspicious then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    if E.Blocked then
+      Result := Result + 'Blocked'
+    else
+      Result := Result + 'Flagged';
+  end;
+end;
+
+function VaultEntryNote(const E: TVaultEntry): string;
+begin
+  if E.Blocked then
+    Result := 'pasclaw.dev has blocked this entry, so Build With is off. Do not ' +
+      'install it.'
+  else if E.Suspicious then
+    Result := 'pasclaw.dev has flagged this entry for review. Read the repository ' +
+      'before you use it.'
+  else
+    Result := '';
+end;
+
+function GroupThousands(N: Int64): string;
+var
+  Digits: string;
+  i, k: Integer;
+begin
+  Digits := IntToStr(Abs(N));
+  Result := '';
+  k := 0;
+  for i := Length(Digits) downto 1 do
+  begin
+    if (k > 0) and (k mod 3 = 0) then
+      Result := ',' + Result;
+    Result := Digits[i] + Result;
+    Inc(k);
+  end;
+  if N < 0 then
+    Result := '-' + Result;
+end;
+
+function VaultEntryText(const E: TVaultEntry): string;
+var
+  Facts, Md: string;
+
+  procedure Fact(const Name, Value: string);
+  var
+    Pad: string;
+  begin
+    if Trim(Value) = '' then
+      Exit;
+    Pad := Name;
+    while Length(Pad) < 17 do
+      Pad := Pad + ' ';
+    Facts := Facts + Pad + Trim(Value) + #10;
+  end;
+
+begin
+  Result := '';
+  if Trim(E.Summary) <> '' then
+    Result := Trim(E.Summary) + #10#10;
+  Facts := '';
+  Fact('Repository', E.RepoUrl);
+  if Trim(E.HomepageUrl) <> Trim(E.RepoUrl) then
+    Fact('Homepage', E.HomepageUrl);
+  Fact('License', E.License);
+  Fact('Delphi versions', E.DelphiVersions);
+  Fact('Package manager', E.PackageManager);
+  Fact('Tags', E.Tags);
+  if E.ViewCount > 0 then
+    Fact('Views', GroupThousands(E.ViewCount));
+  Fact('Slug', E.Slug);
+  if Facts <> '' then
+    Result := Result + Facts + #10;
+  Md := '';
+  if Trim(E.InstallSnippet) <> '' then
+    Md := '## Install'#10'```'#10 + E.InstallSnippet + #10'```'#10#10;
+  if Trim(E.DescriptionMarkdown) <> '' then
+    Md := Md + '## About'#10 + E.DescriptionMarkdown;
+  if Md <> '' then
+    Result := Result + MarkdownReadingText(Md);
+  Result := TrimRight(Result);
+end;
+
+function VaultBuildContext(const E: TVaultEntry): string;
+var
+  Body: string;
+begin
+  Result := '# ' + VaultEntryName(E);
+  if E.RepoUrl <> '' then
+    Result := Result + #10'Repo: ' + E.RepoUrl;
+  if E.InstallSnippet <> '' then
+    Result := Result + #10#10'Install:'#10'```'#10 + E.InstallSnippet + #10'```';
+  Body := E.DescriptionMarkdown;
+  if Body = '' then
+    Body := E.Summary;
+  Result := Result + #10#10 + Body;
+end;
+
+function VaultBuildPrompt(const E: TVaultEntry): string;
+begin
+  Result := 'Help me build a small Object Pascal example using ' +
+    VaultEntryName(E) + '. Use the attached library reference for install/setup.';
+end;
+
+{ ---- the Workflow tab ---- }
+
+function WorkflowToolName(const Id: string): string;
+var
+  i: Integer;
+  C: Char;
+begin
+  Result := 'wf_' + Id;
+  for i := 1 to Length(Result) do
+  begin
+    C := Result[i];
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+      IsDigitChar(C) or (C = '_') or (C = '-')) then
+      Result[i] := '_';
+  end;
+  if Length(Result) > 64 then
+    SetLength(Result, 64);
+end;
+
+function WorkflowSortKey(const W: TWorkflowSummary): string;
+begin
+  Result := W.Name;
+  if Result = '' then
+    Result := W.Id;
+end;
+
+procedure SortWorkflowsByName(var W: TWorkflowSummaries);
+var
+  i, j: Integer;
+  T: TWorkflowSummary;
+  C: Integer;
+begin
+  for i := 1 to High(W) do
+  begin
+    T := W[i];
+    j := i - 1;
+    while j >= 0 do
+    begin
+      C := CompareText(WorkflowSortKey(W[j]), WorkflowSortKey(T));
+      if (C < 0) or ((C = 0) and (CompareStr(W[j].Id, T.Id) <= 0)) then
+        Break;
+      W[j + 1] := W[j];
+      Dec(j);
+    end;
+    W[j + 1] := T;
+  end;
+end;
+
+function WorkflowSummaryText(Saved, Pending: Integer): string;
+begin
+  if (Saved = 0) and (Pending = 0) then
+    Exit('No workflows yet');
+  Result := CountNoun(Saved, 'workflow', 'workflows');
+  if Pending > 0 then
+    Result := Result + META_SEP + IntToStr(Pending) + ' waiting for approval';
+end;
+
+function WorkflowRowTitle(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowSortKey(W) + META_SEP + CountNoun(W.Nodes, 'step', 'steps');
+end;
+
+function WorkflowRowLine(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowToolName(W.Id);
+  if Trim(W.Description) <> '' then
+    Result := Result + META_SEP + OneLineSnippet(W.Description, 200);
+end;
+
+function WorkflowPendingTitle(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowRowTitle(W);
+  if W.Replaces then
+    Result := Result + META_SEP + 'Replaces the saved one';
+end;
+
+function WorkflowPendingLine(const W: TWorkflowSummary): string;
+begin
+  Result := '';
+  if W.Missing <> '' then
+    Result := 'Missing here: ' + W.Missing;
+  if W.Steps <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + W.Steps;
+  end
+  else if Result = '' then
+    Result := 'No steps';
+end;
+
+function WorkflowStepsLine(const Ids, Tools: array of string): string;
+var
+  i: Integer;
+  Part: string;
+begin
+  Result := '';
+  for i := 0 to High(Ids) do
+  begin
+    Part := Ids[i];
+    if (i <= High(Tools)) and (Tools[i] <> '') then
+      Part := Part + ': ' + Tools[i];
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + Part;
+  end;
+end;
+
+function WorkflowStateText(Dirty, HasSaved: Boolean): string;
+begin
+  if Dirty then
+    Result := 'Unsaved changes'
+  else if HasSaved then
+    Result := 'Saved'
+  else
+    Result := 'New, not saved';
+end;
+
+function WorkflowLeaveText(const Name: string): string;
+begin
+  if Trim(Name) <> '' then
+    Result := 'The workflow ' + Trim(Name) + ' has unsaved changes.'
+  else
+    Result := 'This new workflow isn''t saved.';
+end;
+
+function WorkflowSaveFailText(const Error, Detail: string): string;
+begin
+  if Trim(Detail) <> '' then
+    Result := 'Couldn''t save: ' + Trim(Detail)
+  else if Trim(Error) <> '' then
+    Result := 'Couldn''t save: ' + Trim(Error)
+  else
+    Result := 'Couldn''t save.';
+end;
+
+{ ---- the Settings tab ---- }
+
+function ConfigFirstSegment(const Path: string): string;
+var
+  p: Integer;
+begin
+  p := Pos('/', Path);
+  if p > 0 then
+    Result := Copy(Path, 1, p - 1)
+  else
+    Result := Path;
+end;
+
+function ConfigSectionOf(const Path: string): Integer;
+var
+  i: Integer;
+  Top: string;
+begin
+  if Path = '' then
+    Exit(-1);
+  Top := ' ' + ConfigFirstSegment(Path) + ' ';
+  for i := 0 to CONFIG_SECTION_COUNT - 1 do
+    if Pos(Top, ' ' + CONFIG_SECTION_KEYS[i] + ' ') > 0 then
+      Exit(i);
+  Result := CONFIG_SECTION_COUNT;
+end;
+
+function ConfigIsUnder(const Child, Ancestor: string): Boolean;
+begin
+  Result := (Ancestor <> '') and (Copy(Child, 1, Length(Ancestor) + 1) = Ancestor + '/');
+end;
+
+function ConfigVisibleNodes(const Paths, Texts: TTextArray;
+  const Needle: string; Section: Integer): TBoolArray;
+var
+  i, j: Integer;
+  InSection, Match: TBoolArray;
+  N, Hay: string;
+begin
+  SetLength(Result, Length(Paths));
+  SetLength(InSection, Length(Paths));
+  SetLength(Match, Length(Paths));
+  N := LowerCase(Trim(Needle));
+  for i := 0 to High(Paths) do
+  begin
+    if Paths[i] = '' then
+      InSection[i] := (Section < 0) and (N = '')
+    else
+      InSection[i] := (Section < 0) or (ConfigSectionOf(Paths[i]) = Section);
+    Match[i] := False;
+    if InSection[i] and (N <> '') and (Paths[i] <> '') then
+    begin
+      Hay := LowerCase(Paths[i] + ' ' + StringReplace(Paths[i], '/', '.', [rfReplaceAll]));
+      if i <= High(Texts) then
+        Hay := Hay + ' ' + LowerCase(Texts[i]);
+      Match[i] := Pos(N, Hay) > 0;
+    end;
+  end;
+  for i := 0 to High(Paths) do
+  begin
+    Result[i] := InSection[i];
+    if Result[i] and (N <> '') then
+    begin
+      Result[i] := Match[i];
+      if not Result[i] then
+        for j := 0 to High(Paths) do
+          if Match[j] and (ConfigIsUnder(Paths[i], Paths[j]) or
+            ConfigIsUnder(Paths[j], Paths[i])) then
+          begin
+            Result[i] := True;
+            Break;
+          end;
+    end;
+  end;
+end;
+
+function ConfigParentPath(const Path: string): string;
+var
+  i: Integer;
+begin
+  for i := Length(Path) downto 1 do
+    if Path[i] = '/' then
+      Exit(Copy(Path, 1, i - 1));
+  Result := '';
+end;
+
+function ConfigPickPath(const Paths: TTextArray; const Keep: string): Integer;
+var
+  i: Integer;
+  K: string;
+begin
+  K := Keep;
+  while True do
+  begin
+    for i := 0 to High(Paths) do
+      if Paths[i] = K then
+        Exit(i);
+    if K = '' then
+      Exit(-1);
+    K := ConfigParentPath(K);
+  end;
+end;
+
+function ConfigIsModelPath(const Path: string): Boolean;
+const
+  Known: array[0..9] of string = ('default_model', 'fast_model', 'plan_model',
+    'background_model', 'auto_router/easy_model', 'advisor/model',
+    'self_improving_skills/distiller/model', 'providers/*/model',
+    'subagents/*/model', 'decision_models/backends/*/model');
+var
+  i, Start: Integer;
+  Norm, Seg: string;
+  AllDigits: Boolean;
+  k: Integer;
+begin
+  Norm := '';
+  Start := 1;
+  for i := 1 to Length(Path) + 1 do
+    if (i > Length(Path)) or (Path[i] = '/') then
+    begin
+      Seg := Copy(Path, Start, i - Start);
+      AllDigits := Seg <> '';
+      for k := 1 to Length(Seg) do
+        if not IsDigitChar(Seg[k]) then
+          AllDigits := False;
+      if AllDigits then
+        Seg := '*';
+      if Norm <> '' then
+        Norm := Norm + '/';
+      Norm := Norm + Seg;
+      Start := i + 1;
+    end;
+  for i := 0 to High(Known) do
+    if Norm = Known[i] then
+      Exit(True);
+  Result := False;
+end;
+
+function ConfigCountText(Shown, Total: Integer): string;
+begin
+  if Shown = Total then
+    Result := CountNoun(Total, 'entry', 'entries')
+  else
+    Result := IntToStr(Shown) + ' of ' + CountNoun(Total, 'entry', 'entries');
+end;
+
+function ConfigStateText(Loaded, Dirty: Boolean): string;
+begin
+  if not Loaded then
+    Result := 'config.json not loaded yet'
+  else if Dirty then
+    Result := 'Unsaved changes: Save sends them'
+  else
+    Result := 'As saved in config.json';
+end;
+
+{ ---- the Background tab ---- }
+
+function BgDurationText(Sec: Int64): string;
+var
+  M, S: Int64;
+begin
+  if Sec < 0 then
+    Sec := 0;
+  if Sec < 60 then
+    Exit(IntToStr(Sec) + 's');
+  M := Sec div 60;
+  S := Sec mod 60;
+  if M < 60 then
+  begin
+    Result := IntToStr(M) + 'm ';
+    if S < 10 then
+      Result := Result + '0';
+    Exit(Result + IntToStr(S) + 's');
+  end;
+  Result := IntToStr(M div 60) + 'h ';
+  if M mod 60 < 10 then
+    Result := Result + '0';
+  Result := Result + IntToStr(M mod 60) + 'm';
+end;
+
+function BgStateLabel(const State: string; Stopping: Boolean): string;
+begin
+  if Stopping and (State = 'running') then
+    Result := 'Stopping'
+  else if State = 'running' then
+    Result := 'Running'
+  else if State = 'done' then
+    Result := 'Done'
+  else if State = 'failed' then
+    Result := 'Failed'
+  else if State = 'cancelled' then
+    Result := 'Cancelled'
+  else if State = '' then
+    Result := 'Unknown'
+  else
+    Result := UpperCase(Copy(State, 1, 1)) + Copy(State, 2, MaxInt);
+end;
+
+function BgJobTitle(const J: TBgJob): string;
+begin
+  if J.Kind = 'shell' then
+    Result := 'Shell'
+  else if Trim(J.Agent) <> '' then
+    Result := Trim(J.Agent)
+  else
+    Result := 'Subagent';
+  Result := Result + META_SEP + BgStateLabel(J.State, J.Stopping) + META_SEP +
+    BgDurationText(J.ElapsedSec);
+end;
+
+function BgJobLine(const J: TBgJob): string;
+begin
+  if (J.State = 'failed') and (Trim(J.Error) <> '') then
+    Result := 'Failed: ' + OneLineSnippet(J.Error, 200)
+  else if (J.State <> 'running') and (Trim(J.ResultPreview) <> '') then
+    Result := OneLineSnippet(J.ResultPreview, 200)
+  else if J.Kind = 'shell' then
+    Result := '$ ' + OneLineSnippet(J.Prompt, 200)
+  else
+    Result := OneLineSnippet(J.Prompt, 200);
+end;
+
+function BgJobFacts(const J: TBgJob): string;
+
+  procedure Add(var S: string; const Part: string);
+  begin
+    if Part = '' then
+      Exit;
+    if S <> '' then
+      S := S + META_SEP;
+    S := S + Part;
+  end;
+
+var
+  S: string;
+begin
+  S := '';
+  Add(S, J.Handle);
+  if J.Session <> '' then
+    Add(S, 'chat ' + J.Session)
+  else
+    Add(S, 'no chat');
+  if J.StartedAt <> '' then
+    Add(S, 'started ' + J.StartedAt);
+  if J.FinishedAt <> '' then
+    Add(S, 'finished ' + J.FinishedAt);
+  if J.ExitCode >= 0 then
+    Add(S, 'exit code ' + IntToStr(J.ExitCode));
+  if J.State <> 'running' then
+  begin
+    if J.Delivered then
+      Add(S, 'its chat has the result')
+    else
+      Add(S, 'its chat hasn''t read the result yet');
+  end;
+  if J.ContinuedFrom <> '' then
+    Add(S, 'continues ' + J.ContinuedFrom);
+  if J.ContinuedBy <> '' then
+    Add(S, 'continued by ' + J.ContinuedBy);
+  if J.Worktree <> '' then
+    Add(S, 'worktree ' + J.Worktree);
+  Result := S;
+end;
+
+function BgSummaryText(Total, Running: Integer; ThisChat: Boolean): string;
+begin
+  if Total = 0 then
+  begin
+    if ThisChat then
+      Result := 'No background jobs in this chat'
+    else
+      Result := 'No background jobs';
+    Exit;
+  end;
+  Result := CountNoun(Total, 'job', 'jobs');
+  if Running > 0 then
+    Result := Result + META_SEP + IntToStr(Running) + ' running';
+end;
+
+function BgTranscriptEntry(const Role, Content, ToolLine: string;
+  const CallLines: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  if Role = 'system' then
+    Exit;
+  if Role = 'user' then
+    Result := '> ' + Trim(Content)
+  else if Role = 'tool' then
+  begin
+    if ToolLine <> '' then
+      Result := '  <- ' + ToolLine
+    else
+      Result := '  <- ' + OneLineSnippet(Content, 200);
+  end
+  else
+  begin
+    Result := Trim(Content);
+    for i := 0 to High(CallLines) do
+    begin
+      if Result <> '' then
+        Result := Result + #10;
+      Result := Result + '  -> ' + CallLines[i];
+    end;
+  end;
+end;
+
+function BgMessageReplyText(Status: Integer; const NewHandle, Error: string): string;
+begin
+  case Status of
+    202:
+      Result := 'Sent. It continues as a new job, ' + NewHandle + '.';
+    409:
+      if Error <> '' then
+        Result := 'Not sent: ' + Error
+      else
+        Result := 'Not sent: the job is still running.';
+    429:
+      Result := 'Not sent: as many background jobs as allowed are running. Try ' +
+        'again when one finishes.';
+  else
+    if Error <> '' then
+      Result := 'Not sent: ' + Error
+    else
+      Result := 'Not sent (HTTP ' + IntToStr(Status) + ').';
+  end;
+end;
+
+{ ---- Chat's Context panel ---- }
+
+function FmtTokens(N: Int64): string;
+var
+  T: Int64;
+begin
+  if N < 0 then
+    N := 0;
+  if N < 1000 then
+    Exit(IntToStr(N));
+  if N < 10000 then
+  begin
+    T := (N + 50) div 100;
+    if T mod 10 = 0 then
+      Exit(IntToStr(T div 10) + 'k');
+    Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + 'k');
+  end;
+  if N < 1000000 then
+    Exit(IntToStr((N + 500) div 1000) + 'k');
+  T := (N + 50000) div 100000;
+  if T mod 10 = 0 then
+    Result := IntToStr(T div 10) + 'M'
+  else
+    Result := IntToStr(T div 10) + '.' + IntToStr(T mod 10) + 'M';
+end;
+
+function TokenPercent(N, OfN: Int64): string;
+var
+  P: Double;
+  T: Int64;
+begin
+  if OfN <= 0 then
+    Exit('');
+  P := N * 100.0 / OfN;
+  if (P > 0) and (P < 0.1) then
+    Exit('<0.1%');
+  if P < 10 then
+  begin
+    T := Trunc(P * 10 + 0.5);
+    if T mod 10 = 0 then
+      Exit(IntToStr(T div 10) + '%');
+    Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + '%');
+  end;
+  Result := IntToStr(Trunc(P + 0.5)) + '%';
+end;
+
+function ContextGlance(Total, Window: Int64): string;
+begin
+  Result := FmtTokens(Total);
+  if Window > 0 then
+    Result := Result + META_SEP + TokenPercent(Total, Window);
+end;
+
+function ContextTotalText(Total, Window: Int64; const Source: string): string;
+begin
+  if Window <= 0 then
+    Exit(FmtTokens(Total) + ' tokens');
+  Result := FmtTokens(Total) + ' of ' + FmtTokens(Window) + ' tokens' + META_SEP +
+    TokenPercent(Total, Window);
+  if Source = 'compaction' then
+    Result := Result + ' of the compaction point';
+end;
+
+function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
+begin
+  Result := Name + META_SEP + GroupThousands(Tokens) + ' tokens';
+  if Whole > 0 then
+    Result := Result + META_SEP + TokenPercent(Tokens, Whole);
+end;
+
+function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
+  Threshold, Counted, Remaining: Int64): string;
+begin
+  Result := '';
+  if Source = 'compaction' then
+    Result := 'No context window is set for this model, so this is measured ' +
+      'against the compaction point (' + FmtTokens(Window) + '). Set context_window ' +
+      'in config.json to see all of it. '
+  else if Source = 'unknown' then
+    Result := 'No context window is set for this model and compaction is off. ';
+  if CmpEnabled then
+  begin
+    Result := Result + 'PasClaw summarises older messages once a call sends more ' +
+      'than ' + FmtTokens(Threshold) + ': ' + FmtTokens(Counted) + ' counted now, ';
+    if Remaining > 0 then
+      Result := Result + FmtTokens(Remaining) + ' to go.'
+    else
+      Result := Result + 'so the next turn compacts.';
+  end;
+  Result := Trim(Result);
+end;
+
+{ ---- chat's App pane ---- }
+
+function IsSlugPart(C: Char): Boolean;
+begin
+  Result := ((C >= 'a') and (C <= 'z')) or IsDigitChar(C);
+end;
+
+function AppProjectOfSession(const SessionId, Linked: string): string;
+var
+  i: Integer;
+  Slug: string;
+  Ok: Boolean;
+begin
+  if SessionId = '' then
+    Exit('');
+  if Trim(Linked) <> '' then
+    Exit(Trim(Linked));
+  Result := '';
+  if Copy(SessionId, 1, 8) <> 'desktop-' then
+    Exit;
+  Slug := Copy(SessionId, 9, MaxInt);
+  if (Slug = '') or (Slug = 'shell') or (Length(Slug) > 64) then
+    Exit;
+  { [a-z0-9]+(-[a-z0-9]+)*: no leading (the loop's i > 1), trailing or
+    doubled dash }
+  Ok := IsSlugPart(Slug[Length(Slug)]);
+  for i := 1 to Length(Slug) do
+    if not (IsSlugPart(Slug[i]) or ((Slug[i] = '-') and (i > 1) and (Slug[i - 1] <> '-'))) then
+      Ok := False;
+  if Ok then
+    Result := Slug;
+end;
+
+function AppsOriginOk(const S: string): Boolean;
+var
+  Rest: string;
+  i: Integer;
+begin
+  if Copy(S, 1, 8) = 'https://' then
+    Rest := Copy(S, 9, MaxInt)
+  else if Copy(S, 1, 7) = 'http://' then
+    Rest := Copy(S, 8, MaxInt)
+  else
+    Exit(False);
+  Result := Rest <> '';
+  for i := 1 to Length(Rest) do
+    if (Rest[i] = '/') or (Rest[i] <= ' ') or (Rest[i] = '?') or (Rest[i] = '#') then
+      Exit(False);
+end;
+
+function AppManifestUrlOk(const U: string): Boolean;
+var
+  i, p: Integer;
+  Rest: string;
+begin
+  Result := False;
+  if Copy(U, 1, 6) <> '/apps/' then
+    Exit;
+  Rest := Copy(U, 7, MaxInt);
+  p := Pos('/', Rest);
+  if p <= 1 then
+    Exit;
+  for i := 1 to p - 1 do
+    if CharInSet(Rest[i], ['?', '#', '~']) then
+      Exit;
+  Rest := Copy(Rest, p + 1, MaxInt);
+  if Rest = '' then
+    Exit(True);
+  { ~ and 32 lowercase hex digits, then the closing slash }
+  if (Length(Rest) <> 34) or (Rest[1] <> '~') or (Rest[34] <> '/') then
+    Exit;
+  for i := 2 to 33 do
+    if not (IsDigitChar(Rest[i]) or ((Rest[i] >= 'a') and (Rest[i] <= 'f'))) then
+      Exit;
+  Result := True;
+end;
+
+function AppPageUrl(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+var
+  Host, U: string;
+begin
+  if AppManifestUrlOk(ManifestUrl) then
+    U := ManifestUrl
+  else
+    U := '/apps/' + Project + '/';
+  if AppsOriginOk(AppsOrigin) then
+    Host := AppsOrigin
+  else
+    Host := Base;
+  while (Host <> '') and (Host[Length(Host)] = '/') do
+    SetLength(Host, Length(Host) - 1);
+  Result := Host + U;
+end;
+
+function AppStateNote(Exists, Servable, Ready, Runnable, Working: Boolean;
+  const Kind, RunState: string): string;
+begin
+  if (not Exists) and Working then
+    Exit('Building' + TEXT_ELLIPSIS + ' The app shows here as soon as the agent writes it.');
+  if not Exists then
+    Exit('No app yet. Say what it should do in this chat, and the agent builds it here.');
+  if Servable then
+  begin
+    if Ready then
+      Result := ''
+    else
+      Result := 'The app has no entry page yet.';
+    Exit;
+  end;
+  if not Runnable then
+    Exit('This app (' + Kind + ') has nothing to run yet: its manifest names no command.');
+  if RunState = 'running' then
+    Result := ''
+  else if RunState = 'building' then
+    Result := 'Building' + TEXT_ELLIPSIS
+  else if RunState = 'failed' then
+    Result := 'It failed to start. What it printed is below; Run tries again.'
+  else if RunState = 'exited' then
+    Result := 'It has stopped. What it printed is below; Run starts it again.'
+  else
+    Result := 'This app is a program (' + Kind + '), not a page. Run starts it on the ' +
+      'gateway''s machine; a page it serves shows here, and what it prints below.';
+end;
+
+function AppRunQuestion(const Name, Command: string): string;
+begin
+  Result := 'Run the app ' + Name + '? It runs on the gateway''s machine';
+  if Trim(Command) <> '' then
+    Result := Result + ':' + #10#10 + Trim(Command)
+  else
+    Result := Result + '.';
+end;
+
+{ ---- Markdown as text ---- }
+
+function CodePoints(const S: string): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 1 to Length(S) do
+    {$IFDEF FPC}
+    if (Ord(S[i]) and $C0) <> $80 then   { not a UTF-8 continuation byte }
+    {$ELSE}
+    if (Ord(S[i]) < $DC00) or (Ord(S[i]) > $DFFF) then   { not a low surrogate }
+    {$ENDIF}
+      Inc(Result);
+end;
+
+function RepeatStr(const S: string; N: Integer): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 1 to N do
+    Result := Result + S;
+end;
+
+function IsWordChar(C: Char): Boolean; inline;
+begin
+  Result := ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+    IsDigitChar(C) or (Ord(C) >= 128);
+end;
+
+function IsAsciiPunct(C: Char): Boolean; inline;
+begin
+  Result := (Ord(C) > 32) and (Ord(C) < 127) and not IsWordChar(C);
+end;
+
+function StartsWithAt(const S: string; i: Integer; const Sub: string): Boolean;
+begin
+  Result := (Sub <> '') and (i >= 1) and (i + Length(Sub) - 1 <= Length(S)) and
+    (Copy(S, i, Length(Sub)) = Sub);
+end;
+
+function FindFrom(const Sub, S: string; From: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := From to Length(S) - Length(Sub) + 1 do
+    if StartsWithAt(S, i, Sub) then
+      Exit(i);
+  Result := 0;
+end;
+
+function CleanInline(const S: string): string; forward;
+
+{ [text](url) or ![alt](src) starting at S[i] = '['. True with the text
+  and url and the index after the ')'. }
+function ParseLink(const S: string; i: Integer; out Text, Url: string;
+  out After: Integer): Boolean;
+var
+  Close, Depth, j: Integer;
+begin
+  Result := False;
+  Close := FindFrom(']', S, i + 1);
+  if (Close = 0) or (Close + 1 > Length(S)) or (S[Close + 1] <> '(') then
+    Exit;
+  Depth := 0;
+  j := Close + 2;
+  while j <= Length(S) do
+  begin
+    if S[j] = '(' then
+      Inc(Depth)
+    else if S[j] = ')' then
+    begin
+      if Depth = 0 then
+        Break;
+      Dec(Depth);
+    end;
+    Inc(j);
+  end;
+  if j > Length(S) then
+    Exit;
+  Text := Copy(S, i + 1, Close - i - 1);
+  Url := Trim(Copy(S, Close + 2, j - Close - 2));
+  { a title: [text](url "title") }
+  if (Pos(' ', Url) > 0) then
+    Url := Copy(Url, 1, Pos(' ', Url) - 1);
+  if (Length(Url) >= 2) and (Url[1] = '<') and (Url[Length(Url)] = '>') then
+    Url := Copy(Url, 2, Length(Url) - 2);
+  After := j + 1;
+  Result := True;
+end;
+
+{ A delimited span -- **x**, ~~x~~ -- starting at S[i]: the inner text and
+  the index after the closing marker. The inner text must not start or end
+  with a space, so "2 ** 3 ** 4" is left alone. }
+function ParsePair(const S: string; i: Integer; const Mark: string;
+  out Inner: string; out After: Integer): Boolean;
+var
+  j: Integer;
+begin
+  Result := False;
+  j := FindFrom(Mark, S, i + Length(Mark));
+  if j = 0 then
+    Exit;
+  Inner := Copy(S, i + Length(Mark), j - i - Length(Mark));
+  if (Inner = '') or (Inner[1] = ' ') or (Inner[Length(Inner)] = ' ') then
+    Exit;
+  After := j + Length(Mark);
+  Result := True;
+end;
+
+{ *em*: opened by a * not after a word character and not before a space,
+  closed by the next * not after a space and not before a word character.
+  a*b*c, 2 * 3 and a lone * stay as written. }
+function ParseEm(const S: string; i: Integer; out Inner: string;
+  out After: Integer): Boolean;
+var
+  j: Integer;
+begin
+  Result := False;
+  if (i > 1) and IsWordChar(S[i - 1]) then
+    Exit;
+  if (i + 1 > Length(S)) or (S[i + 1] = ' ') or (S[i + 1] = '*') then
+    Exit;
+  j := i + 2;
+  while j <= Length(S) do
+  begin
+    if (S[j] = '*') and (S[j - 1] <> ' ') and
+      ((j = Length(S)) or not IsWordChar(S[j + 1])) then
+    begin
+      Inner := Copy(S, i + 1, j - i - 1);
+      After := j + 1;
+      Exit(True);
+    end;
+    Inc(j);
+  end;
+end;
+
+function CleanInline(const S: string): string;
+var
+  i, j, n, After: Integer;
+  Inner, Text, Url, Tick: string;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    { \* and friends: the character itself }
+    if (S[i] = '\') and (i < Length(S)) and IsAsciiPunct(S[i + 1]) then
+    begin
+      Result := Result + S[i + 1];
+      Inc(i, 2);
+      Continue;
+    end;
+    { `code`, ``co`de``: the text inside, untouched }
+    if S[i] = '`' then
+    begin
+      n := 0;
+      while (i + n <= Length(S)) and (S[i + n] = '`') do
+        Inc(n);
+      Tick := RepeatStr('`', n);
+      j := FindFrom(Tick, S, i + n);
+      if j > 0 then
+      begin
+        Inner := Copy(S, i + n, j - i - n);
+        if (Length(Inner) >= 2) and (Inner[1] = ' ') and
+          (Inner[Length(Inner)] = ' ') then
+          Inner := Copy(Inner, 2, Length(Inner) - 2);
+        Result := Result + Inner;
+        i := j + n;
+      end
+      else
+      begin
+        Result := Result + Tick;
+        Inc(i, n);
+      end;
+      Continue;
+    end;
+    { ![alt](src): the alt text }
+    if (S[i] = '!') and (i < Length(S)) and (S[i + 1] = '[') and
+      ParseLink(S, i + 1, Text, Url, After) then
+    begin
+      Result := Result + CleanInline(Text);
+      i := After;
+      Continue;
+    end;
+    { [text](url): "text (url)", or the url alone when that is the text }
+    if (S[i] = '[') and ParseLink(S, i, Text, Url, After) then
+    begin
+      Text := CleanInline(Text);
+      if Url = '' then
+        Result := Result + Text
+      else if (Text = '') or (Text = Url) then
+        Result := Result + Url
+      else
+        Result := Result + Text + ' (' + Url + ')';
+      i := After;
+      Continue;
+    end;
+    { <https://...>: the address }
+    if S[i] = '<' then
+    begin
+      j := FindFrom('>', S, i + 1);
+      if j > 0 then
+      begin
+        Inner := Copy(S, i + 1, j - i - 1);
+        if (Pos(' ', Inner) = 0) and (StartsWithAt(Inner, 1, 'http://') or
+          StartsWithAt(Inner, 1, 'https://') or
+          StartsWithAt(Inner, 1, 'mailto:')) then
+        begin
+          Result := Result + Inner;
+          i := j + 1;
+          Continue;
+        end;
+      end;
+    end;
+    { **bold**, ~~struck~~ }
+    if StartsWithAt(S, i, '**') and ParsePair(S, i, '**', Inner, After) then
+    begin
+      Result := Result + CleanInline(Inner);
+      i := After;
+      Continue;
+    end;
+    if StartsWithAt(S, i, '~~') and ParsePair(S, i, '~~', Inner, After) then
+    begin
+      Result := Result + CleanInline(Inner);
+      i := After;
+      Continue;
+    end;
+    { *em* }
+    if (S[i] = '*') and ParseEm(S, i, Inner, After) then
+    begin
+      Result := Result + CleanInline(Inner);
+      i := After;
+      Continue;
+    end;
+    Result := Result + S[i];
+    Inc(i);
+  end;
+end;
+
+{ Leading indent in list levels: two spaces or a tab a level, at most 6. }
+function IndentLevel(const Raw: string): Integer;
+var
+  i, Spaces: Integer;
+begin
+  Spaces := 0;
+  for i := 1 to Length(Raw) do
+    if Raw[i] = ' ' then
+      Inc(Spaces)
+    else if Raw[i] = #9 then
+      Inc(Spaces, 2)
+    else
+      Break;
+  Result := Spaces div 2;
+  if Result > 6 then
+    Result := 6;
+end;
+
+{ ---, ***, ___ (spaces allowed): three or more of one of them, nothing else. }
+function IsRuleLine(const T: string): Boolean;
+var
+  i, Count: Integer;
+  Mark: Char;
+begin
+  Result := False;
+  if T = '' then
+    Exit;
+  Mark := T[1];
+  if not ((Mark = '-') or (Mark = '*') or (Mark = '_')) then
+    Exit;
+  Count := 0;
+  for i := 1 to Length(T) do
+    if T[i] = Mark then
+      Inc(Count)
+    else if T[i] <> ' ' then
+      Exit;
+  Result := Count >= 3;
+end;
+
+{ |---|:--:| -- the line under a table's header. }
+function IsTableRule(const T: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := (T <> '') and (T[1] = '|') and (Pos('-', T) > 0);
+  if Result then
+    for i := 1 to Length(T) do
+      if not ((T[i] = '|') or (T[i] = '-') or (T[i] = ':') or (T[i] = ' ')) then
+        Exit(False);
+end;
+
+function MarkdownReadingText(const Md: string): string;
+var
+  Lines: array of string;
+  Body, Raw, T, Item, Fence, Num: string;
+  i, n, p, Level, Start: Integer;
+  InCode, PendingBlank: Boolean;
+  Acc: string;
+
+  procedure Emit(const Line: string);
+  begin
+    if PendingBlank and (Acc <> '') then
+      Acc := Acc + sLineBreak;
+    PendingBlank := False;
+    if Acc <> '' then
+      Acc := Acc + sLineBreak;
+    Acc := Acc + Line;
+  end;
+
+  procedure Blank;
+  begin
+    PendingBlank := Acc <> '';
+  end;
+
+begin
+  Result := '';
+  Acc := '';
+  if Md = '' then
+    Exit;
+  Body := StringReplace(Md, #13#10, #10, [rfReplaceAll]);
+  Body := StringReplace(Body, #13, #10, [rfReplaceAll]);
+  SetLength(Lines, 0);
+  Start := 1;
+  for i := 1 to Length(Body) + 1 do
+    if (i > Length(Body)) or (Body[i] = #10) then
+    begin
+      SetLength(Lines, Length(Lines) + 1);
+      Lines[High(Lines)] := Copy(Body, Start, i - Start);
+      Start := i + 1;
+    end;
+
+  PendingBlank := False;
+  InCode := False;
+  Fence := '';
+  for i := 0 to High(Lines) do
+  begin
+    Raw := Lines[i];
+    T := Trim(Raw);
+
+    { fenced code: the fence lines go, the code stays as written }
+    if InCode then
+    begin
+      if StartsWithAt(T, 1, Fence) then
+      begin
+        InCode := False;
+        Blank;
+      end
+      else
+        Emit('    ' + TrimRight(Raw));
+      Continue;
+    end;
+    if StartsWithAt(T, 1, '```') or StartsWithAt(T, 1, '~~~') then
+    begin
+      InCode := True;
+      Fence := Copy(T, 1, 3);
+      Blank;
+      Continue;
+    end;
+
+    if T = '' then
+    begin
+      Blank;
+      Continue;
+    end;
+
+    { # heading }
+    if T[1] = '#' then
+    begin
+      n := 0;
+      while (n < Length(T)) and (T[n + 1] = '#') do
+        Inc(n);
+      if (n <= 6) and ((n = Length(T)) or (T[n + 1] = ' ')) then
+      begin
+        Item := Trim(Copy(T, n + 1, MaxInt));
+        { a closing run: ## Title ## }
+        p := Length(Item);
+        while (p >= 1) and (Item[p] = '#') do
+          Dec(p);
+        if (p < Length(Item)) and ((p = 0) or (Item[p] = ' ')) then
+          Item := TrimRight(Copy(Item, 1, p));
+        Item := CleanInline(Item);
+        Blank;
+        Emit(Item);
+        if (n <= 2) and (Item <> '') then
+        begin
+          p := CodePoints(Item);
+          if p > UNDERLINE_MAX then
+            p := UNDERLINE_MAX;
+          if n = 1 then
+            Emit(RepeatStr(G_DRULE, p))
+          else
+            Emit(RepeatStr(G_RULE, p));
+        end;
+        Continue;
+      end;
+    end;
+
+    if IsRuleLine(T) then
+    begin
+      Blank;
+      Emit(RepeatStr(G_RULE, RULE_WIDTH));
+      Blank;
+      Continue;
+    end;
+
+    { > quote }
+    if T[1] = '>' then
+    begin
+      Item := Trim(Copy(T, 2, MaxInt));
+      if Item = '' then
+        Emit(G_BAR)
+      else
+        Emit(G_BAR + ' ' + CleanInline(Item));
+      Continue;
+    end;
+
+    Level := IndentLevel(Raw);
+
+    { - item, * item, + item }
+    if (Length(T) >= 2) and ((T[1] = '-') or (T[1] = '*') or (T[1] = '+')) and
+      (T[2] = ' ') then
+    begin
+      Item := TrimLeft(Copy(T, 3, MaxInt));
+      if StartsWithAt(Item, 1, '[ ] ') or (Item = '[ ]') then
+        Item := G_BOX + ' ' + CleanInline(Trim(Copy(Item, 4, MaxInt)))
+      else if StartsWithAt(Item, 1, '[x] ') or StartsWithAt(Item, 1, '[X] ') or
+        (Item = '[x]') or (Item = '[X]') then
+        Item := G_BOXDONE + ' ' + CleanInline(Trim(Copy(Item, 4, MaxInt)))
+      else
+        Item := G_BULLET + ' ' + CleanInline(Item);
+      Emit(RepeatStr('  ', Level) + TrimRight(Item));
+      Continue;
+    end;
+
+    { 1. item, 1) item }
+    p := 1;
+    while (p <= Length(T)) and (p <= 9) and IsDigitChar(T[p]) do
+      Inc(p);
+    if (p > 1) and (p < Length(T)) and ((T[p] = '.') or (T[p] = ')')) and
+      (T[p + 1] = ' ') then
+    begin
+      Num := Copy(T, 1, p - 1);
+      Emit(RepeatStr('  ', Level) + Num + '. ' +
+        CleanInline(TrimLeft(Copy(T, p + 2, MaxInt))));
+      Continue;
+    end;
+
+    if IsTableRule(T) then
+      Continue;
+
+    Emit(CleanInline(T));
+  end;
+  Result := Acc;
+end;
+
+end.
