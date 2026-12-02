@@ -7445,6 +7445,9 @@ function initTheme() {
     applyTheme();
   });
   if (osLight && osLight.addEventListener) osLight.addEventListener("change", applyTheme);
+  /* The desktop (/desktop) sets the same key from Display Properties, and
+     shows this page as its Agent Console window: follow it at once. */
+  window.addEventListener("storage", e => { if (e.key === THEME_KEY || e.key === null) applyTheme(); });
   applyTheme();
 }
 
