@@ -5,6 +5,55 @@ plus a control-by-control audit of `studio/MasterDetail.pas`. Items marked ✅
 are implemented in the PR that introduced this document; unmarked items are
 the follow-on work, ordered inside each section.
 
+## Web UI parity pass (2026-12)
+
+The web UI went through a tab-by-tab pass that made every tab read alike: a
+line on what the tab is, counts, rows with relative times (the exact time
+on hover), filters, empty / loading / error states, deletes that ask first.
+Studio gets the same pass, one PR per step, measured against
+[gateway.md → Embedded web UI](./gateway.md#embedded-web-ui).
+
+1. ✅ **Fixes and shared pieces.**
+   - Every tab opens with a one-line intro (the label was built and hidden),
+     and has a notice line under it.
+   - A failed request in any tab says so in that tab: `FetchEndpoint`
+     writes to the tab's notice. Before, results went only to the hidden
+     response memo, so a failed Install / Remove / Approve / Reject / Save
+     said nothing.
+   - KB: the selected hit or source shows in a detail pane (it went only to
+     the hidden memo).
+   - Settings › Advanced: a **Save** that sends the edited config with
+     `PUT /v1/config`. Apply / Add Item / Delete pointed at a Save that did
+     not exist.
+   - Workflow: opening the tab no longer reloads the open workflow from the
+     gateway over unsaved edits.
+   - Forget, Delete workflow, Remove cron job / MCP server / skill, Reject,
+     Delete chat and Restore checkpoint ask first (`ConfirmAction`).
+   - Memory notes, KB sources, Files, MCP, Skills and Vault show Loading…
+     on a first load, and a failure in the list and the notice instead of
+     leaving the old rows.
+   - Detail and form titles in chrome ink, not accent (the run status keeps
+     it: it is live state).
+2. Memory: modified times, newest first, rendered Markdown with Source,
+   fact dates.
+3. KB: a Documents list; hits with rank, score share, folder, marked words.
+4. Files: breadcrumb, folders first, modified times, line numbers, keyboard.
+5. Skills: description, source and kind on each row; `SKILL.md` details;
+   filter.
+6. Cron: the schedule in words, the last run.
+7. Checkpoints: relative times, Added / Changed, relative paths.
+8. Stats: Reset, last refresh, thousands separators.
+9. Relay: provider line, model chips, online / stale, token eye toggle.
+10. Logs: level chips, filter, Pause / Resume, Latest, a ring buffer.
+11. MCP: each server's state and error, catalog, restart prompt.
+12. Vault: suggested queries instead of searching "delphi" on open; entry
+    facts; rendered Markdown.
+13. Workflow: saved workflows as rows (Run / Open / Delete), pending
+    approvals, unsaved-changes marker.
+14. Settings: sections, search, model pickers.
+15. Chat: the right column (App, Background, Context, Parameters) and a
+    Background tab -- routes Studio does not call yet.
+
 ## Principles (the rules every tab is judged against)
 
 1. **The content is the interface.** Chrome (toolbars, headers, borders,

@@ -10,7 +10,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms,
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
   FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation,
-  FMX.ScrollBox, FMX.MultiView, FMX.Objects,
+  FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync,
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux;
 
 type
@@ -160,6 +160,10 @@ type
     FPresetNameEdit: TEdit;
     FNewSessionButton: TButton;
     FPaneMemos: TDictionary<string, TMemo>;
+    { the one-line notice under each tab's intro: the outcome of the last
+      request that tab made, so a failure says so in the tab itself }
+    FTabNotices: TDictionary<string, TLabel>;
+    FKBDetailMemo: TMemo;
     FPromptMemo: TMemo;
     FPromptPresetCombo: TComboBox;
     FPresetSaveButton: TButton;
@@ -654,6 +658,10 @@ type
     function AddPaneSplitter(AParent: TFmxObject; AAlign: TAlignLayout): TSplitter;
     function AddSectionHeader(AParent: TFmxObject; const Text: string): TLabel;
     procedure AddListEmptyState(List: TListBox; const Msg: string);
+    procedure SetListMessage(List: TListBox; const Msg: string);
+    procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
+    function ConfirmAction(const Question: string): Boolean;
+    procedure ConfigSaveClick(Sender: TObject);
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
       Control: TControl; ControlWidth: Single = 0): TLayout; overload;
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
@@ -1601,6 +1609,7 @@ begin
   FEndpointEdits := TDictionary<string, TEdit>.Create;
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
   FPaneMemos := TDictionary<string, TMemo>.Create;
+  FTabNotices := TDictionary<string, TLabel>.Create;
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
@@ -1662,6 +1671,7 @@ begin
   FStyleBookTexts.Free;
   FNavButtons.Free;
   FPaneMemos.Free;
+  FTabNotices.Free;
   FEndpointMethodCombos.Free;
   FEndpointEdits.Free;
   FEndpointBodyMemos.Free;
@@ -1963,6 +1973,58 @@ begin
   Cap.Text := Msg;
   SetControlMargins(Cap, 10, GAP_S, 10, GAP_S);
   StyleLabel(Cap, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.SetListMessage(List: TListBox;
+  const Msg: string);
+{ A list's loading or failed state: the rows go and one muted line says
+  why. A failed load used to leave the previous rows in place, which read
+  as current data. }
+begin
+  if List = nil then
+    Exit;
+  List.BeginUpdate;
+  try
+    List.Clear;
+  finally
+    List.EndUpdate;
+  end;
+  AddListEmptyState(List, Msg);
+end;
+
+procedure TMasterDetailForm.ShowTabNotice(const Key, Text: string;
+  IsError: Boolean);
+{ The tab's own notice line, under its intro. '' hides it. One line,
+  trimmed, the whole text on hover: a long gateway error must not push the
+  tab's content around. }
+var
+  Notice: TLabel;
+begin
+  if (FTabNotices = nil) or not FTabNotices.TryGetValue(Key, Notice) then
+    Exit;
+  if Text = '' then
+  begin
+    Notice.Text := '';
+    Notice.Hint := '';
+    Notice.Visible := False;
+    Exit;
+  end;
+  Notice.Text := Text;
+  Notice.Hint := Text;
+  if IsError then
+    StyleLabel(Notice, UI_WARN, TXT_BODY, False)
+  else
+    StyleLabel(Notice, UI_MUTED, TXT_BODY, False);
+  Notice.Visible := True;
+end;
+
+function TMasterDetailForm.ConfirmAction(const Question: string): Boolean;
+{ Asks before anything that cannot be taken back: a delete, a remove, a
+  reject, a rewind. No is the default button. }
+begin
+  Result := TDialogServiceSync.MessageDialog(Question,
+    TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo],
+    TMsgDlgBtn.mbNo, 0) = mrYes;
 end;
 
 function TMasterDetailForm.AddFormRow(AParent: TFmxObject;
@@ -3798,7 +3860,7 @@ begin
   BuildChatTab;
 
   EndpointBar := BuildEndpointTab('memory', 'Memory', '/v1/memory',
-    'Browse workspace memory files, facts, search results, and local reranking setup.');
+    'What the agent keeps between chats: notes in workspace/memory/, distilled facts, and the search setup.');
   MemoryTabs := TTabControl.Create(Self);
   FMemoryTabs := MemoryTabs;
   MemoryTabs.Parent := EndpointBar.Parent;
@@ -3823,35 +3885,35 @@ begin
   MemoryTabs.TabIndex := 0;
 
   EndpointBar := BuildEndpointTab('kb', 'KB', '/v1/kb',
-    'Knowledge-base sources and search. Edit the endpoint to /v1/kb/search?q=term.');
+    'Documents the agent searches with kb_search: index a folder or upload a file, then search it here.');
   BuildKbPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('files', 'Files', '/v1/fs',
-    'Workspace and launch-directory browser. Edit to /v1/fs/read?path=... for a file preview.');
+    'Browse the workspace and the folders the sandbox lets you read; open a file to preview it.');
   BuildFilesBrowserPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('mcp', 'MCP', '/v1/mcp',
-    'Configured MCP servers and available tools.');
+    'MCP servers give the agent more tools. Configure a server here, then load its tools and try one.');
   BuildMcpPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('cron', 'Cron', '/v1/cron',
-    'Scheduled skill and workflow jobs.');
+    'Scheduled jobs: a skill or workflow run on a cron schedule, its result posted to a channel.');
   BuildCronPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('skills', 'Skills', '/v1/skills',
-    'Installed and pending skills. Search with /v1/skills/search?q=term.');
+    'Skills are instructions and tools the agent loads when needed. Install from the catalog, or approve ones the agent wrote.');
   BuildSkillsPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('workflow', 'Workflow', '/v1/workflows',
-    'Workflow definitions. Run a workflow from chat or edit the endpoint manually.');
+    'A workflow is a saved chain of tool calls; each one is also a tool the agent can call.');
   BuildWorkflowEditorPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('vault', 'Vault', '/v1/vault?q=delphi',
-    'Search the pasclaw.dev Code Vault for Delphi and Object Pascal libraries.');
+    'The pasclaw.dev Code Vault: open-source Object Pascal libraries, components and samples.');
   BuildVaultPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('logs', 'Logs', '/v1/logs',
-    'Tail the same /v1/logs Server-Sent Events stream used by the Web UI.');
+    'The gateway''s live log. Tail follows new lines; Clear empties this view only.');
 
   NativeBar := TLayout.Create(Self);
   NativeBar.Parent := EndpointBar.Parent;
@@ -3905,20 +3967,20 @@ begin
   end;
 
   EndpointBar := BuildEndpointTab('stats', 'Stats', '/v1/stats',
-    'Token, turn, tool-call, provider, and model aggregate stats.');
+    'Tokens, turns and tool calls the gateway has counted, by provider and by model.');
   BuildStatsPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('checkpoints', 'Checkpoints',
     '/v1/checkpoints',
-    'Workspace undo and redo state scoped by X-PasClaw-Session when a chat is active.');
+    'File snapshots taken each turn of the open chat. Undo, Redo and Restore rewind the workspace.');
   BuildCheckpointPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('relay', 'Relay', '/v1/relay/status',
-    'Outbound relay worker status and queue depth.');
+    'Workers that run models on their own hardware and pull this gateway''s requests.');
   BuildRelayPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('settings', 'Settings', '/v1/config',
-    'Raw gateway config. The native client reads config here and sends chat settings per request.');
+    'The gateway connection, model providers, and every config setting under Advanced.');
 
   NativeBar := TLayout.Create(Self);
   NativeBar.Parent := EndpointBar.Parent;
@@ -4468,6 +4530,7 @@ var
   Info: TLabel;
   MethodCombo: TComboBox;
   Memo: TMemo;
+  Notice: TLabel;
   ResponseLabel: TLabel;
   ResponsePanel: TLayout;
   Tab: TTabItem;
@@ -4479,16 +4542,36 @@ begin
 
   { no chrome rect around the tab body: a border around an entire tab is a
     box around boxes -- borders mark interactive or elevated surfaces only }
+  { A line on what the tab is, as every web UI tab opens with. One line,
+    trimmed, the whole of it on hover. }
   Info := TLabel.Create(Self);
   Info.Parent := Tab;
   Info.Align := TAlignLayout.Top;
-  Info.Height := 0;
-  Info.Visible := False;
+  Info.Height := ROW_TEXT;
   Info.Text := Description;
-  Info.WordWrap := True;
+  Info.Hint := Description;
+  Info.ShowHint := True;
+  Info.WordWrap := False;
+  Info.TextSettings.Trimming := TTextTrimming.Character;
   Info.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Info, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(Info, 0, 0, 0, 0);
+  SetControlMargins(Info, GAP_M, GAP_S, GAP_M, 0);
+
+  { The outcome of the tab's last request when it needs saying -- a failure,
+    an unsaved edit. Hidden otherwise (ShowTabNotice). }
+  Notice := TLabel.Create(Self);
+  Notice.Parent := Tab;
+  Notice.Align := TAlignLayout.Top;
+  Notice.Height := ROW_TEXT;
+  Notice.Visible := False;
+  Notice.Text := '';
+  Notice.ShowHint := True;
+  Notice.WordWrap := False;
+  Notice.TextSettings.Trimming := TTextTrimming.Character;
+  Notice.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Notice, UI_WARN, TXT_BODY, False);
+  SetControlMargins(Notice, GAP_M, 0, GAP_M, 0);
+  FTabNotices.AddOrSetValue(Key, Notice);
 
   Bar := TLayout.Create(Self);
   Bar.Parent := Tab;
@@ -4682,7 +4765,11 @@ begin
   end;
   if SameText(ActiveCaption, 'Workflow') then
   begin
-    WorkflowLoadClick(nil);
+    { Load only when nothing is open. Reloading the open workflow from the
+      gateway on every visit replaced the canvas, unsaved edits and all;
+      Load still does that on purpose. }
+    if (FWorkflowNameEdit = nil) or (Trim(FWorkflowNameEdit.Text) = '') then
+      WorkflowLoadClick(nil);
     Exit;
   end;
   if SameText(ActiveCaption, 'Vault') then
@@ -5198,6 +5285,17 @@ begin
   Btn.OnClick := KbResultOpenFileClick;
   SetControlMargins(Btn, 0, GAP_S, 0, 0);
 
+  { The selected hit or source, read here. Both used to be written only to
+    the tab's hidden response memo, so selecting one changed nothing. }
+  FKBDetailMemo := TMemo.Create(Self);
+  FKBDetailMemo.Parent := ResultsPane;
+  FKBDetailMemo.Align := TAlignLayout.Bottom;
+  FKBDetailMemo.Height := 150;
+  FKBDetailMemo.ReadOnly := True;
+  FKBDetailMemo.WordWrap := True;
+  FKBDetailMemo.TextPrompt := 'Select a result or a source to read it here.';
+  SetControlMargins(FKBDetailMemo, 0, GAP_S, 0, 0);
+
   SourcesPane := TLayout.Create(Self);
   SourcesPane.Parent := Body;
   SourcesPane.Align := TAlignLayout.Right;
@@ -5375,7 +5473,7 @@ begin
   FCronDetailTitleLabel.Height := H_INPUT;
   FCronDetailTitleLabel.Text := 'Cron Detail';
   FCronDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FCronDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FCronDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FCronDetailMetaLabel := TLabel.Create(Self);
   FCronDetailMetaLabel.Parent := EditorPane;
@@ -5828,7 +5926,7 @@ begin
   FRelayWorkerDetailTitleLabel.Height := H_INPUT;
   FRelayWorkerDetailTitleLabel.Text := 'Worker Detail';
   FRelayWorkerDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FRelayWorkerDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FRelayWorkerDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FRelayWorkersList := TListBox.Create(Self);
   FRelayWorkersList.Parent := RightPane;
@@ -6232,7 +6330,7 @@ begin
   FMcpResultStatusLabel.Align := TAlignLayout.Client;
   FMcpResultStatusLabel.Text := 'MCP invoke result';
   FMcpResultStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FMcpResultStatusLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FMcpResultDetailMemo := TMemo.Create(Self);
   FMcpResultDetailMemo.Parent := ResultPanel;
@@ -6424,7 +6522,7 @@ begin
   FSkillDetailTitleLabel.Height := H_INPUT;
   FSkillDetailTitleLabel.Text := 'Skill Detail';
   FSkillDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FSkillDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FSkillDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FSkillCatalogList := TListBox.Create(Self);
   FSkillCatalogList.Parent := CatalogPane;
@@ -6512,7 +6610,7 @@ begin
   FVaultTitleLabel.Height := H_INPUT;
   FVaultTitleLabel.Text := 'Select a vault entry';
   FVaultTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FVaultTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FVaultTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FVaultMetaLabel := TLabel.Create(Self);
   FVaultMetaLabel.Parent := DetailPane;
@@ -6540,7 +6638,7 @@ begin
   Title.Align := TAlignLayout.Client;
   Title.Text := 'Detail';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FVaultDetailMemo := TMemo.Create(Self);
   FVaultDetailMemo.Parent := DetailPane;
@@ -6675,6 +6773,19 @@ begin
   Row.Parent := Panel;
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
+
+  { Apply, Add Item and Delete change the config held here; Save sends it.
+    There was no Save, so those edits could never reach the gateway. }
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Save';
+  Btn.Hint := 'Send the config to the gateway';
+  Btn.ShowHint := True;
+  Btn.OnClick := ConfigSaveClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  StyleButton(Btn, True);
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -7184,7 +7295,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Nodes';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FWorkflowNodesList := TListBox.Create(Self);
   FWorkflowNodesList.Parent := LeftPane;
@@ -7215,7 +7326,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Node editor';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
 
   FWorkflowToolCombo := TComboBox.Create(Self);
@@ -7280,7 +7391,7 @@ begin
   FWorkflowInspectorModeLabel.Height := ROW_TEXT;
   FWorkflowInspectorModeLabel.Text := 'LLM inspector';
   FWorkflowInspectorModeLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FWorkflowInspectorModeLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FWorkflowInspectorModeLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   { provider + model each on a labelled row; Apply/Providers move to a bar
     at the bottom of the inspector rather than crowding the provider row }
@@ -7367,7 +7478,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Node args JSON';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
 
   FWorkflowNodeArgsMemo := TMemo.Create(Self);
@@ -7453,7 +7564,7 @@ begin
   Title.Align := TAlignLayout.Client;
   Title.Text := 'Run inputs';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FWorkflowRunInputsMemo := TMemo.Create(Self);
   FWorkflowRunInputsMemo.Parent := RightPane;
@@ -7498,7 +7609,7 @@ begin
   Title.Align := TAlignLayout.Client;
   Title.Text := 'Selected result';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   { ORDER MATTERS, and it is the whole bug here. FMX aligns children in
     child-index order, each one shrinking the rect left for the next, so a
@@ -7525,7 +7636,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Graph summary';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
   FWorkflowGraphLabel := Title;
 
@@ -8299,6 +8410,35 @@ begin
   SetStatus('config section not found: ' + Path);
 end;
 
+procedure TMasterDetailForm.ConfigSaveClick(Sender: TObject);
+var
+  BodyMemo: TMemo;
+  ConfigText: string;
+  Root: TJSONValue;
+begin
+  if not FEndpointBodyMemos.TryGetValue('settings', BodyMemo) or
+    (Trim(BodyMemo.Lines.Text) = '') then
+  begin
+    ShowTabNotice('settings', 'Nothing to save yet: Refresh loads the config.');
+    Exit;
+  end;
+  ConfigText := BodyMemo.Lines.Text;
+  Root := TJSONObject.ParseJSONValue(ConfigText);
+  try
+    if not (Root is TJSONObject) then
+    begin
+      ShowTabNotice('settings', 'The config is not a JSON object, so it was not saved.');
+      Exit;
+    end;
+  finally
+    Root.Free;
+  end;
+  { Secrets come back masked from GET /v1/config; the gateway keeps the
+    stored value for a field that still holds the mask. }
+  SetStatus('saving config...');
+  FetchEndpoint('settings', 'PUT', '/v1/config', ConfigText);
+end;
+
 procedure TMasterDetailForm.ConfigRefreshClick(Sender: TObject);
 var
   BodyMemo: TMemo;
@@ -8452,7 +8592,8 @@ begin
       end;
     end;
     ConfigRenderEditor;
-    SetStatus('config value applied; use Save to update gateway');
+    SetStatus('config value applied; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     NewValue.Free;
     Root.Free;
@@ -8500,7 +8641,8 @@ begin
     Arr.AddElement(TJSONObject.Create);
     BodyMemo.Lines.Text := Root.ToJSON;
     ConfigRenderEditor;
-    SetStatus('array item added; use Save to update gateway');
+    SetStatus('array item added; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     Root.Free;
   end;
@@ -8569,7 +8711,8 @@ begin
     end;
     BodyMemo.Lines.Text := Root.ToJSON;
     ConfigRenderEditor;
-    SetStatus('config value deleted; use Save to update gateway');
+    SetStatus('config value deleted; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     Root.Free;
   end;
@@ -9943,6 +10086,8 @@ begin
   if FEndpointEdits.ContainsKey('memory') then
     FEndpointEdits['memory'].Text := '/v1/memory';
   SetStatus('loading memory files...');
+  if (FMemoryFileList <> nil) and (FMemoryFileList.Count = 0) then
+    SetListMessage(FMemoryFileList, 'Loading...');
 
   TTask.Run(
     procedure
@@ -9976,6 +10121,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('memory files failed: ' + ErrorText);
+            SetListMessage(FMemoryFileList, 'Could not load the memory notes: ' + ErrorText);
+            ShowTabNotice('memory', 'Could not load the memory notes: ' + ErrorText);
             Exit;
           end;
           if FMemoryFileList <> nil then
@@ -10390,6 +10537,8 @@ begin
   end;
   Id := Trim(FMemoryFactsList.Selected.TagString);
   if Id = '' then
+    Exit;
+  if not ConfirmAction('Forget this fact? The agent will no longer see it.') then
     Exit;
 
   Base := GatewayBaseUrl;
@@ -11324,7 +11473,7 @@ begin
     FWorkflowNodeFormTitle.Parent := Row;
     FWorkflowNodeFormTitle.Align := TAlignLayout.Client;
     FWorkflowNodeFormTitle.TextSettings.VertAlign := TTextAlign.Center;
-    StyleLabel(FWorkflowNodeFormTitle, UI_ACCENT, TXT_TITLE, True);
+    StyleLabel(FWorkflowNodeFormTitle, UI_CHROME_TEXT, TXT_TITLE, True);
 
     FWorkflowNodeFormIdEdit := TEdit.Create(Self);
     AddFormRow(FWorkflowNodeFormPanel, 'Node id', FWorkflowNodeFormIdEdit);
@@ -13938,6 +14087,8 @@ begin
     WorkflowNewClick(nil);
     Exit;
   end;
+  if not ConfirmAction(Format('Delete the workflow "%s"? It is removed from the gateway, and so is its tool.', [Name])) then
+    Exit;
   SetStatus('deleting workflow...');
   FetchEndpoint('workflow', 'DELETE', '/v1/workflows/' + UrlEncode(Name), '');
 end;
@@ -16983,6 +17134,8 @@ begin
     SetStatus('select or enter a cron id');
     Exit;
   end;
+  if not ConfirmAction(Format('Remove the cron job "%s"? It will not run again.', [IdText])) then
+    Exit;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -17662,6 +17815,8 @@ begin
       SetStatus('checkpoint is not before current turn');
       Exit;
     end;
+    if not ConfirmAction(Format('Rewind the workspace to before turn %d? Files changed since then go back to how they were.', [Turn])) then
+      Exit;
     Endpoint := '/v1/checkpoints/undo?n=' + N.ToString;
   end
   else if (Kind = 'undo') or (Kind = 'redo') then
@@ -18531,6 +18686,8 @@ begin
   if FFilePreviewImage <> nil then
     FFilePreviewImage.Visible := False;
   SetStatus('loading files...');
+  if (FFileList <> nil) and (FFileList.Count = 0) then
+    SetListMessage(FFileList, 'Loading...');
 
   TTask.Run(
     procedure
@@ -18625,6 +18782,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('files failed: ' + ErrorText);
+            SetListMessage(FFileList, 'Could not load this folder: ' + ErrorText);
+            ShowTabNotice('files', 'Could not load this folder: ' + ErrorText);
             Exit;
           end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
@@ -19247,6 +19406,8 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading MCP servers...');
+  if (FMcpList <> nil) and (FMcpList.Count = 0) then
+    SetListMessage(FMcpList, 'Loading...');
   TTask.Run(
     procedure
     var
@@ -19277,6 +19438,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('MCP failed: ' + ErrorText);
+            SetListMessage(FMcpList, 'Could not load the MCP servers: ' + ErrorText);
+            ShowTabNotice('mcp', 'Could not load the MCP servers: ' + ErrorText);
             Exit;
           end;
           if FMcpList <> nil then
@@ -19659,6 +19822,8 @@ begin
     SetStatus('select or enter an MCP server name');
     Exit;
   end;
+  if not ConfirmAction(Format('Remove the MCP server "%s" from the config? Its tools go with it.', [NameText])) then
+    Exit;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -20055,6 +20220,8 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading skills...');
+  if (FSkillList <> nil) and (FSkillList.Count = 0) then
+    SetListMessage(FSkillList, 'Loading...');
   TTask.Run(
     procedure
     var
@@ -20088,6 +20255,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('skills failed: ' + ErrorText);
+            SetListMessage(FSkillList, 'Could not load the skills: ' + ErrorText);
+            ShowTabNotice('skills', 'Could not load the skills: ' + ErrorText);
             Exit;
           end;
           if FSkillList <> nil then
@@ -20300,6 +20469,8 @@ begin
   Id := Parts[0];
   if Id = '' then
     Exit;
+  if not ConfirmAction(Format('Remove the skill "%s"? Its files are deleted.', [Id])) then
+    Exit;
   FetchEndpoint('skills', 'DELETE', '/v1/skills/' + UrlEncode(Id), '');
 end;
 
@@ -20344,6 +20515,8 @@ begin
   if Length(Parts) = 0 then
     Exit;
   Id := Parts[0];
+  if not ConfirmAction(Format('Reject the skill "%s"? The draft is discarded.', [Id])) then
+    Exit;
   Obj := TJSONObject.Create;
   try
     Obj.AddPair('id', Id);
@@ -20542,6 +20715,8 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('searching vault...');
+  if (FVaultList <> nil) and (FVaultList.Count = 0) then
+    SetListMessage(FVaultList, 'Loading...');
   TTask.Run(
     procedure
     var
@@ -20575,6 +20750,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('vault search failed: ' + ErrorText);
+            SetListMessage(FVaultList, 'Could not load the Vault: ' + ErrorText);
+            ShowTabNotice('vault', 'Could not load the Vault: ' + ErrorText);
             Exit;
           end;
           FVaultCurrentSlug := '';
@@ -20921,6 +21098,8 @@ begin
   if FEndpointEdits.ContainsKey('kb') then
     FEndpointEdits['kb'].Text := '/v1/kb';
   SetStatus('loading KB sources...');
+  if (FKBSourceList <> nil) and (FKBSourceList.Count = 0) then
+    SetListMessage(FKBSourceList, 'Loading...');
 
   TTask.Run(
     procedure
@@ -20953,6 +21132,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('KB sources failed: ' + ErrorText);
+            SetListMessage(FKBSourceList, 'Could not load the KB sources: ' + ErrorText);
+            ShowTabNotice('kb', 'Could not load the KB sources: ' + ErrorText);
             Exit;
           end;
 
@@ -21109,6 +21290,9 @@ begin
   Parts := FKBResultsList.Selected.TagString.Split([#9]);
   if Length(Parts) < 3 then
     Exit;
+  if FKBDetailMemo <> nil then
+    FKBDetailMemo.Lines.Text := Parts[0] + '  (chunk ' + Parts[1] + ')' +
+      sLineBreak + sLineBreak + Parts[2];
   if FPaneMemos.TryGetValue('kb', Memo) then
     Memo.Lines.Text := 'KB Result' + sLineBreak +
       sLineBreak + 'Path:  ' + Parts[0] + sLineBreak + 'Chunk: ' + Parts[1] +
@@ -21156,8 +21340,8 @@ var
 begin
   if (FKBSourceList = nil) or (FKBSourceList.Selected = nil) then
     Exit;
-  if not FPaneMemos.TryGetValue('kb', Memo) then
-    Exit;
+  Memo := nil;
+  FPaneMemos.TryGetValue('kb', Memo);
 
   Root := TJSONObject.ParseJSONValue(FKBSourceList.Selected.TagString);
   try
@@ -21173,10 +21357,13 @@ begin
       Text.AppendLine(Format('%-10s %d', ['Chunks', JsonAsInt64(Obj, 'chunks')]));
       if JsonAsString(Obj, 'updated_at') <> '' then
         Text.AppendLine(Format('%-10s %s', ['Updated', JsonAsString(Obj, 'updated_at')]));
+      if FKBDetailMemo <> nil then
+        FKBDetailMemo.Lines.Text := Text.ToString;
       Text.AppendLine;
       Text.AppendLine('Raw JSON:');
       Text.Append(Obj.ToJSON);
-      Memo.Lines.Text := Text.ToString;
+      if Memo <> nil then
+        Memo.Lines.Text := Text.ToString;
     finally
       Text.Free;
     end;
@@ -21819,6 +22006,8 @@ begin
     SetStatus('no session selected');
     Exit;
   end;
+  if not ConfirmAction('Delete this chat? Its messages are removed from the gateway.') then
+    Exit;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -25620,6 +25809,51 @@ begin
   FetchEndpoint(Key, Method, Endpoint, Body);
 end;
 
+{ What a failed gateway response says, for one line: the JSON "error"
+  (a string, or an object's "message") when there is one, else the body's
+  start. FetchEndpoint has put "HTTP <status>" on the first line. }
+function GatewayErrorText(const Body: string): string;
+var
+  P: Integer;
+  Root: TJSONValue;
+  S: string;
+  V: TJSONValue;
+begin
+  S := Trim(Body);
+  if StartsText('HTTP ', S) then
+  begin
+    P := Pos(#10, S);
+    if P > 0 then
+      S := Trim(Copy(S, P + 1, MaxInt))
+    else
+      S := '';
+  end;
+  Result := S;
+  Root := TJSONObject.ParseJSONValue(S);
+  try
+    if Root is TJSONObject then
+    begin
+      V := TJSONObject(Root).GetValue('error');
+      if V is TJSONString then
+        Result := TJSONString(V).Value
+      else if V is TJSONObject then
+      begin
+        V := TJSONObject(V).GetValue('message');
+        if V is TJSONString then
+          Result := TJSONString(V).Value;
+      end;
+    end;
+  finally
+    Root.Free;
+  end;
+  Result := Trim(StringReplace(StringReplace(Result, #13, ' ', [rfReplaceAll]),
+    #10, ' ', [rfReplaceAll]));
+  if Length(Result) > 200 then
+    Result := Copy(Result, 1, 197) + '...';
+  if Result = '' then
+    Result := 'no details';
+end;
+
 procedure TMasterDetailForm.FetchEndpoint(const Key, Method, Endpoint,
   Body: string);
 var
@@ -25660,6 +25894,15 @@ begin
           BodyMemo: TMemo;
           DisplayText: string;
         begin
+          { The response memos are hidden; without this a failed Install,
+            Remove, Approve or Save in any tab said nothing at all. }
+          if ErrorText <> '' then
+            ShowTabNotice(Key, Method + ' ' + Endpoint + ' failed: ' + ErrorText)
+          else if not IsHttpOk(Status) then
+            ShowTabNotice(Key, Format('%s %s failed (HTTP %d): %s',
+              [Method, Endpoint, Status, GatewayErrorText(ResponseText)]))
+          else
+            ShowTabNotice(Key, '', False);
           if ErrorText <> '' then
           begin
             Memo.Lines.Text := Method + ' ' + Endpoint + sLineBreak +
