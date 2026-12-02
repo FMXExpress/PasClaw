@@ -159,6 +159,30 @@ type
     FLogsAbort: Boolean;
     FLogsRunning: Boolean;
     FLogsStatusLabel: TLabel;
+    { The view's lines (the newest LOGS_CAP), lines held while paused, and
+      how many fell off the top. }
+    FLogs: TLogEntries;
+    FLogsHeld: TLogEntries;
+    FLogsDropped: Integer;
+    FLogsPaused: Boolean;
+    FLogsUserStopped: Boolean;
+    { The stream: the unfinished line of the last chunk, and a generation
+      that lets a chunk from a stream since replaced be dropped. }
+    FLogsSseBuffer: string;
+    FLogsGen: Integer;
+    { On every connect the gateway first replays its buffer: lines that
+      come in the first moment are held here, matched against what is
+      shown, and only what is new is added (LogsFlushReplay). }
+    FLogsInReplay: Boolean;
+    FLogsReplayBatch: TTextArray;
+    FLogsReplayTimer: TTimer;
+    FLogsRetryTimer: TTimer;
+    FLogsRetryN: Integer;
+    FLogsLevelChecks: array[0..3] of TCheckBox;
+    FLogsFilterEdit: TEdit;
+    FLogsPauseButton: TButton;
+    FLogsFollowCheck: TCheckBox;
+    FLogsCountLabel: TLabel;
     FMaxTokensEdit: TEdit;
     FMode: string;
     FModeButton: TButton;
@@ -710,7 +734,21 @@ type
     procedure ProviderSaveClick(Sender: TObject);
     procedure ProviderSecondaryComboChange(Sender: TObject);
     procedure QueueAssistantUpdate(const Text: string);
-    procedure QueueLogAppend(const Text: string);
+    procedure QueueLogAppend(const Text: string; Gen: Integer);
+    procedure LogsStart;
+    procedure LogsAccept(const Raw: string; Live: Boolean);
+    procedure LogsAdd(const E: TLogEntry);
+    procedure LogsAddMany(const Items: TLogEntries);
+    procedure LogsHold(const E: TLogEntry);
+    procedure LogsRender;
+    procedure LogsUpdateCounts;
+    procedure LogsSetState(const Text: string; IsError: Boolean = False);
+    procedure LogsFlushReplay(Sender: TObject);
+    procedure LogsRetryTick(Sender: TObject);
+    procedure LogsFilterChange(Sender: TObject);
+    procedure LogsPauseClick(Sender: TObject);
+    procedure LogsLatestClick(Sender: TObject);
+    procedure LogsCopyClick(Sender: TObject);
     procedure RefreshClick(Sender: TObject);
     procedure RelayRefreshClick(Sender: TObject);
     procedure RelayBuildMetrics;
@@ -954,6 +992,9 @@ const
     in the file, and a save built on the running copy would put the old
     value back. The web UI's Settings does the same. }
   CONFIG_SAVED_ENDPOINT = '/v1/config?source=file';
+
+  { The Logs view holds the newest this many lines, as the web UI does. }
+  LOGS_CAP = 2000;
 
   MEMORY_VIEWER_HELP = 'Pick a note to read it here, or search across all ' +
     'of them. Notes are shown formatted; Source shows the text as saved.';
@@ -3741,6 +3782,7 @@ var
   Chrome: TRectangle;
   DrawerHeader: TLayout;
   EndpointBar: TLayout;
+  I: Integer;
   LabelControl: TLabel;
   GatewayBody: TLayout;
   GatewayTab: TTabItem;
@@ -4094,7 +4136,7 @@ begin
   BuildVaultPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('logs', 'Logs', '/v1/logs',
-    'The gateway''s live log. Tail follows new lines; Clear empties this view only.');
+    'The gateway''s live log. Pick levels, filter, pause; Clear empties this view only.');
 
   NativeBar := TLayout.Create(Self);
   NativeBar.Parent := EndpointBar.Parent;
@@ -4107,6 +4149,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Clear';
+  Btn.Hint := 'Empty this view; the gateway keeps its own log';
   Btn.OnClick := LogsClearClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -4114,7 +4157,35 @@ begin
   Btn.Parent := NativeBar;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
+  Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the lines shown';
+  Btn.OnClick := LogsCopyClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Latest';
+  Btn.Hint := 'Jump to the newest line and keep following';
+  Btn.OnClick := LogsLatestClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FLogsPauseButton := TButton.Create(Self);
+  FLogsPauseButton.Parent := NativeBar;
+  FLogsPauseButton.Align := TAlignLayout.Right;
+  FLogsPauseButton.Width := BTN_W_S;
+  FLogsPauseButton.Text := 'Pause';
+  FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  FLogsPauseButton.OnClick := LogsPauseClick;
+  SetControlMargins(FLogsPauseButton, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
   Btn.Text := 'Stop';
+  Btn.Hint := 'Close the stream (Tail opens it again)';
   Btn.TagString := 'stop';
   Btn.OnClick := LogsClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -4124,26 +4195,89 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Tail';
+  Btn.Hint := 'Open the stream';
   Btn.TagString := 'start';
   Btn.OnClick := LogsClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Live, Paused · 12 new, Stopped, or why the stream is down. }
   FLogsStatusLabel := TLabel.Create(Self);
   FLogsStatusLabel.Parent := NativeBar;
   FLogsStatusLabel.Align := TAlignLayout.Client;
   FLogsStatusLabel.Height := H_INPUT;
-  FLogsStatusLabel.Text := 'disconnected';
+  FLogsStatusLabel.Text := 'Not connected';
   FLogsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FLogsStatusLabel.StyledSettings := FLogsStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FLogsStatusLabel);
+  FLogsStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
   SetControlMargins(FLogsStatusLabel, GAP_S, 0, GAP_S, GAP_XS);
+
+  { Levels (with their counts), the filter, follow. }
+  NativeBar := TLayout.Create(Self);
+  NativeBar.Parent := EndpointBar.Parent;
+  NativeBar.Align := TAlignLayout.Top;
+  NativeBar.Height := ROW_FORM;
+  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+
+  FLogsFollowCheck := TCheckBox.Create(Self);
+  FLogsFollowCheck.Parent := NativeBar;
+  FLogsFollowCheck.Align := TAlignLayout.Right;
+  FLogsFollowCheck.Width := 76;
+  FLogsFollowCheck.Text := 'Follow';
+  FLogsFollowCheck.Hint := 'Keep the newest line in view';
+  FLogsFollowCheck.IsChecked := True;
+  SetControlMargins(FLogsFollowCheck, GAP_S, 0, 0, 0);
+
+  FLogsCountLabel := TLabel.Create(Self);
+  FLogsCountLabel.Parent := NativeBar;
+  FLogsCountLabel.Align := TAlignLayout.Right;
+  FLogsCountLabel.Width := 170;
+  FLogsCountLabel.Text := '';
+  FLogsCountLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogsCountLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FLogsCountLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsCountLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FLogsCountLabel, GAP_S, 0, 0, 0);
+
+  for I := 0 to 3 do
+  begin
+    FLogsLevelChecks[I] := TCheckBox.Create(Self);
+    FLogsLevelChecks[I].Parent := NativeBar;
+    FLogsLevelChecks[I].Align := TAlignLayout.Left;
+    FLogsLevelChecks[I].Width := 104;
+    FLogsLevelChecks[I].IsChecked := True;
+    FLogsLevelChecks[I].OnChange := LogsFilterChange;
+    SetControlMargins(FLogsLevelChecks[I], 0, 0, GAP_XS, 0);
+  end;
+  FLogsLevelChecks[0].Text := 'Error';
+  FLogsLevelChecks[1].Text := 'Warn';
+  FLogsLevelChecks[2].Text := 'Info';
+  FLogsLevelChecks[3].Text := 'Debug';
+  FLogsLevelChecks[3].Hint := 'Debug lines come only when gateway.log_level is debug';
+
+  FLogsFilterEdit := TEdit.Create(Self);
+  FLogsFilterEdit.Parent := NativeBar;
+  FLogsFilterEdit.Align := TAlignLayout.Client;
+  FLogsFilterEdit.TextPrompt := 'Filter the lines';
+  FLogsFilterEdit.OnChangeTracking := LogsFilterChange;
+  SetControlMargins(FLogsFilterEdit, GAP_S, 0, 0, 0);
+
+  FLogsReplayTimer := TTimer.Create(Self);
+  FLogsReplayTimer.Interval := 800;
+  FLogsReplayTimer.Enabled := False;
+  FLogsReplayTimer.OnTimer := LogsFlushReplay;
+
+  FLogsRetryTimer := TTimer.Create(Self);
+  FLogsRetryTimer.Enabled := False;
+  FLogsRetryTimer.OnTimer := LogsRetryTick;
 
   if FPaneMemos.TryGetValue('logs', LogMemo) then
   begin
     LogMemo.Parent := EndpointBar.Parent;
     LogMemo.Align := TAlignLayout.Client;
     LogMemo.Visible := True;
+    LogMemo.ReadOnly := True;
+    LogMemo.WordWrap := False;
+    LogMemo.Lines.Clear;
     SetControlMargins(LogMemo, GAP_M, 0, GAP_M, 10);
   end;
 
@@ -4960,7 +5094,8 @@ begin
   end;
   if SameText(ActiveCaption, 'Logs') then
   begin
-    LogsClick(nil);
+    if not FLogsUserStopped then
+      LogsStart;
     Exit;
   end;
   if SameText(ActiveCaption, 'Stats') then
@@ -15337,74 +15472,104 @@ begin
 end;
 
 procedure TMasterDetailForm.LogsClearClick(Sender: TObject);
+{ Empties this view (and what Pause held); the gateway keeps its log. }
 var
   Memo: TMemo;
 begin
+  SetLength(FLogs, 0);
+  SetLength(FLogsHeld, 0);
+  FLogsDropped := 0;
   if FPaneMemos.TryGetValue('logs', Memo) then
     Memo.Lines.Clear;
-  if FLogsStatusLabel <> nil then
-    FLogsStatusLabel.Text := 'cleared';
+  LogsUpdateCounts;
+  if FLogsCountLabel <> nil then
+    FLogsCountLabel.Text := 'View cleared';
   SetStatus('logs cleared');
 end;
 
 procedure TMasterDetailForm.LogsClick(Sender: TObject);
+{ Tail opens the stream, Stop closes it and keeps it closed (no reconnect,
+  and opening the tab doesn't reopen it) until Tail. }
 var
   Action: string;
-  Base: string;
-  Memo: TMemo;
-  SessionId: string;
-  Token: string;
 begin
   Action := '';
   if Sender is TButton then
     Action := TButton(Sender).TagString;
-
   if SameText(Action, 'stop') then
   begin
+    FLogsUserStopped := True;
+    if FLogsRetryTimer <> nil then
+      FLogsRetryTimer.Enabled := False;
     FLogsAbort := True;
-    if FLogsStatusLabel <> nil then
-      FLogsStatusLabel.Text := 'stopping';
-    SetStatus('stopping logs...');
+    Inc(FLogsGen);   { what the closing stream still sends is dropped }
+    FLogsRunning := False;
+    if FLogsInReplay then
+      LogsFlushReplay(nil);
+    LogsSetState('Stopped');
+    SetStatus('logs stopped');
     Exit;
   end;
+  FLogsUserStopped := False;
+  FLogsRetryN := 0;
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
+  if not FLogsRunning then
+    SetStatus('tailing logs...');
+  LogsStart;
+end;
 
+procedure TMasterDetailForm.LogsStart;
+{ Opens GET /v1/logs. Its first moment is the gateway's buffer replayed
+  (LogsFlushReplay sorts out what is new); a stream that ends or fails
+  without Stop is opened again after 2, 4, 8, 16, then 30 s. }
+var
+  Base: string;
+  Gen: Integer;
+  SessionId: string;
+  Token: string;
+begin
   if FLogsRunning then
-  begin
-    if FLogsStatusLabel <> nil then
-      FLogsStatusLabel.Text := 'tailing';
-    SetStatus('logs already running');
     Exit;
-  end;
-
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   FLogsAbort := False;
   FLogsRunning := True;
-  if FLogsStatusLabel <> nil then
-    FLogsStatusLabel.Text := 'tailing';
-  SetStatus('tailing logs...');
-  if FPaneMemos.TryGetValue('logs', Memo) then
-    Memo.Lines.Text := 'GET /v1/logs' + sLineBreak;
+  Inc(FLogsGen);
+  Gen := FLogsGen;
+  FLogsSseBuffer := '';
+  FLogsInReplay := True;
+  SetLength(FLogsReplayBatch, 0);
+  if FLogsReplayTimer <> nil then
+    FLogsReplayTimer.Enabled := False;   { QueueLogAppend starts it }
+  LogsSetState('Connecting to the gateway''s log...');
 
   TTask.Run(
     procedure
     var
       ErrorText: string;
-      ResponseText: string;
       Status: Integer;
     begin
       try
-        ResponseText := HttpTextStreaming(Base, Token, SessionId, 'GET',
+        HttpTextStreaming(Base, Token, SessionId, 'GET',
           '/v1/logs', '', '', 'text/event-stream',
           procedure(const ChunkText: string; var Abort: Boolean)
           begin
-            Abort := FLogsAbort;
-            if ChunkText <> '' then
-              QueueLogAppend(ChunkText);
+            Abort := FLogsAbort or (Gen <> FLogsGen);
+            if (ChunkText <> '') and not Abort then
+              QueueLogAppend(ChunkText, Gen);
           end, Status);
         if (not FLogsAbort) and not IsHttpOk(Status) then
-          ErrorText := Format('logs HTTP %d: %s', [Status, ResponseText]);
+        begin
+          if (Status = 401) or (Status = 403) then
+            ErrorText := Format('HTTP %d, the gateway token is missing or ' +
+              'wrong', [Status])
+          else
+            ErrorText := Format('HTTP %d', [Status]);
+        end;
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -15413,26 +15578,372 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          Memo: TMemo;
+          Delay: Integer;
         begin
+          if Gen <> FLogsGen then
+            Exit;   { Stop, or a newer stream, took over }
           FLogsRunning := False;
           FLogsAbort := False;
+          if FLogsInReplay then
+            LogsFlushReplay(nil);
+          if FLogsUserStopped then
+          begin
+            LogsSetState('Stopped');
+            Exit;
+          end;
+          { Down without Stop: try again, waiting longer each time. }
+          Inc(FLogsRetryN);
+          Delay := 2;
+          if FLogsRetryN >= 2 then Delay := 4;
+          if FLogsRetryN >= 3 then Delay := 8;
+          if FLogsRetryN >= 4 then Delay := 16;
+          if FLogsRetryN >= 5 then Delay := 30;
           if ErrorText <> '' then
           begin
-            if FPaneMemos.TryGetValue('logs', Memo) then
-              Memo.Lines.Add('Error: ' + ErrorText);
-            if FLogsStatusLabel <> nil then
-              FLogsStatusLabel.Text := 'error';
-            SetStatus('logs failed');
+            LogsSetState(Format('Can''t open the log stream: %s. Trying again ' +
+              'in %d s.', [ErrorText, Delay]), True);
+            ShowLoadNotice('logs', 'Can''t open the log stream: ' + ErrorText +
+              '. The gateway may have stopped, or it needs a token.');
           end
           else
+            LogsSetState(Format('The stream closed. Reconnecting in %d s.',
+              [Delay]));
+          if FLogsRetryTimer <> nil then
           begin
-            if FLogsStatusLabel <> nil then
-              FLogsStatusLabel.Text := 'stopped';
-            SetStatus('logs stopped');
+            FLogsRetryTimer.Interval := Delay * 1000;
+            FLogsRetryTimer.Enabled := True;
           end;
         end);
     end);
+end;
+
+procedure TMasterDetailForm.LogsRetryTick(Sender: TObject);
+begin
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
+  if not FLogsUserStopped then
+    LogsStart;
+end;
+
+procedure TMasterDetailForm.LogsSetState(const Text: string; IsError: Boolean);
+begin
+  if FLogsStatusLabel = nil then
+    Exit;
+  FLogsStatusLabel.Text := Text;
+  FLogsStatusLabel.Hint := Text;
+  if IsError then
+    StyleLabel(FLogsStatusLabel, UI_WARN, TXT_BODY, False)
+  else
+    StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.LogsFlushReplay(Sender: TObject);
+{ The stream's first moment is the gateway's buffer: what this view
+  already has (shown or held) is skipped, the rest added without a time
+  (it was written before this connected). A buffer with none of those
+  lines (the gateway restarted) is added whole, after a line saying so.
+  A stream still up when this runs is a good connection: the retry wait
+  starts over. }
+var
+  All: TLogEntries;
+  E: TLogEntry;
+  From: Integer;
+  I: Integer;
+  Items: TLogEntries;
+  K: Integer;
+  Tail: TTextArray;
+begin
+  if FLogsReplayTimer <> nil then
+    FLogsReplayTimer.Enabled := False;
+  if not FLogsInReplay then
+    Exit;
+  FLogsInReplay := False;
+  { The newest 50 lines that came from the gateway (not the marker). }
+  All := Copy(FLogs);
+  for I := 0 to High(FLogsHeld) do
+  begin
+    SetLength(All, Length(All) + 1);
+    All[High(All)] := FLogsHeld[I];
+  end;
+  SetLength(Tail, 0);
+  I := High(All);
+  while (I >= 0) and (Length(Tail) < 50) do
+  begin
+    if All[I].Raw <> '' then
+      Insert(All[I].Raw, Tail, 0);
+    Dec(I);
+  end;
+  From := ReplayNewFrom(Tail, FLogsReplayBatch);
+  SetLength(Items, 0);
+  if From < 0 then
+  begin
+    if Length(Tail) > 0 then
+    begin
+      E.Raw := '';
+      E.Level := '';
+      E.Msg := '-- reconnected: lines written while this view was away may be missing --';
+      E.TimeText := FormatDateTime('hh:nn:ss', Now);
+      SetLength(Items, 1);
+      Items[0] := E;
+    end;
+    From := 0;
+  end;
+  for I := From to High(FLogsReplayBatch) do
+  begin
+    E.Raw := FLogsReplayBatch[I];
+    ParseLogLine(E.Raw, E.Level, E.Msg);
+    E.TimeText := '';
+    K := Length(Items);
+    SetLength(Items, K + 1);
+    Items[K] := E;
+  end;
+  SetLength(FLogsReplayBatch, 0);
+  if FLogsPaused then
+  begin
+    for I := 0 to High(Items) do
+      LogsHold(Items[I]);
+    LogsUpdateCounts;
+  end
+  else
+    LogsAddMany(Items);
+  if FLogsRunning then
+  begin
+    ClearLoadNotice('logs');
+    FLogsRetryN := 0;
+    if FLogsPaused then
+      LogsSetState('Paused' + META_SEP + IntToStr(Length(FLogsHeld)) + ' new')
+    else
+      LogsSetState('Live');
+  end;
+end;
+
+procedure TMasterDetailForm.LogsAccept(const Raw: string; Live: Boolean);
+{ One line from the stream: held while paused, else added. A line that
+  came live gets the time it arrived (the route carries none). }
+var
+  E: TLogEntry;
+begin
+  E.Raw := Raw;
+  ParseLogLine(Raw, E.Level, E.Msg);
+  if Live then
+    E.TimeText := FormatDateTime('hh:nn:ss', Now)
+  else
+    E.TimeText := '';
+  if FLogsPaused then
+    LogsHold(E)
+  else
+    LogsAdd(E);
+end;
+
+procedure TMasterDetailForm.LogsHold(const E: TLogEntry);
+{ Paused: kept for Resume, the newest LOGS_CAP of them. }
+begin
+  SetLength(FLogsHeld, Length(FLogsHeld) + 1);
+  FLogsHeld[High(FLogsHeld)] := E;
+  if Length(FLogsHeld) > LOGS_CAP then
+    Delete(FLogsHeld, 0, Length(FLogsHeld) - LOGS_CAP);
+end;
+
+procedure TMasterDetailForm.LogsAdd(const E: TLogEntry);
+{ Into the ring and, when it matches the levels and filter, onto the
+  view. Past the cap by 200, the oldest go and the view is redrawn once. }
+var
+  Memo: TMemo;
+  N: Integer;
+begin
+  SetLength(FLogs, Length(FLogs) + 1);
+  FLogs[High(FLogs)] := E;
+  if Length(FLogs) > LOGS_CAP + 200 then
+  begin
+    N := Length(FLogs) - LOGS_CAP;
+    Delete(FLogs, 0, N);
+    Inc(FLogsDropped, N);
+    LogsRender;
+    Exit;
+  end;
+  if not FPaneMemos.TryGetValue('logs', Memo) then
+    Exit;
+  if (FLogsFilterEdit = nil) or LogLineMatches(E.Level, E.Msg,
+    FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+    FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+    FLogsLevelChecks[3].IsChecked) then
+  begin
+    Memo.Lines.Add(FormatLogLine(E.Level, E.Msg, E.TimeText));
+    if (FLogsFollowCheck = nil) or FLogsFollowCheck.IsChecked then
+      Memo.GoToTextEnd;
+  end;
+end;
+
+procedure TMasterDetailForm.LogsAddMany(const Items: TLogEntries);
+{ A batch (a replay, what Pause held) into the ring, then one redraw
+  rather than a line at a time. }
+var
+  I: Integer;
+  N: Integer;
+begin
+  if Length(Items) = 0 then
+  begin
+    LogsUpdateCounts;
+    Exit;
+  end;
+  for I := 0 to High(Items) do
+  begin
+    SetLength(FLogs, Length(FLogs) + 1);
+    FLogs[High(FLogs)] := Items[I];
+  end;
+  if Length(FLogs) > LOGS_CAP then
+  begin
+    N := Length(FLogs) - LOGS_CAP;
+    Delete(FLogs, 0, N);
+    Inc(FLogsDropped, N);
+  end;
+  LogsRender;
+end;
+
+procedure TMasterDetailForm.LogsRender;
+{ The view again from the ring, through the levels and the filter. }
+var
+  I: Integer;
+  Memo: TMemo;
+begin
+  if not FPaneMemos.TryGetValue('logs', Memo) then
+    Exit;
+  Memo.Lines.BeginUpdate;
+  try
+    Memo.Lines.Clear;
+    for I := 0 to High(FLogs) do
+      if (FLogsFilterEdit = nil) or LogLineMatches(FLogs[I].Level, FLogs[I].Msg,
+        FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+        FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+        FLogsLevelChecks[3].IsChecked) then
+        Memo.Lines.Add(FormatLogLine(FLogs[I].Level, FLogs[I].Msg,
+          FLogs[I].TimeText));
+  finally
+    Memo.Lines.EndUpdate;
+  end;
+  if (FLogsFollowCheck = nil) or FLogsFollowCheck.IsChecked then
+    Memo.GoToTextEnd;
+  LogsUpdateCounts;
+end;
+
+procedure TMasterDetailForm.LogsUpdateCounts;
+{ Each level's count on its toggle, and lines shown of held -- or, with
+  none, what to expect. }
+const
+  Names: array[0..3] of string = ('Error', 'Warn', 'Info', 'Debug');
+  Levels: array[0..3] of string = ('error', 'warn', 'info', 'debug');
+var
+  Counts: array[0..3] of Integer;
+  I: Integer;
+  J: Integer;
+  Shown: Integer;
+begin
+  for J := 0 to 3 do
+    Counts[J] := 0;
+  Shown := 0;
+  for I := 0 to High(FLogs) do
+  begin
+    for J := 0 to 3 do
+      if FLogs[I].Level = Levels[J] then
+        Inc(Counts[J]);
+    if (FLogsFilterEdit = nil) or LogLineMatches(FLogs[I].Level, FLogs[I].Msg,
+      FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+      FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+      FLogsLevelChecks[3].IsChecked) then
+      Inc(Shown);
+  end;
+  for J := 0 to 3 do
+    if FLogsLevelChecks[J] <> nil then
+      FLogsLevelChecks[J].Text := Names[J] + ' (' + GroupedInt(Counts[J]) + ')';
+  if FLogsCountLabel = nil then
+    Exit;
+  if Length(FLogs) = 0 then
+  begin
+    FLogsCountLabel.Text := 'No lines yet';
+    FLogsCountLabel.Hint := 'Lines appear as the gateway writes them. Debug ' +
+      'lines come only when gateway.log_level is debug.';
+  end
+  else if Shown = 0 then
+  begin
+    FLogsCountLabel.Text := 'No lines match';
+    FLogsCountLabel.Hint := 'Nothing in this view matches the levels and ' +
+      'filter picked.';
+  end
+  else
+  begin
+    FLogsCountLabel.Text := LogCountText(Shown, Length(FLogs));
+    if FLogsDropped > 0 then
+      FLogsCountLabel.Hint := 'Holding the newest ' + GroupedInt(LOGS_CAP) +
+        ' lines; older ones left this view. Times are when Studio received ' +
+        'a line; lines without one were already in the gateway''s buffer.'
+    else
+      FLogsCountLabel.Hint := 'Times are when Studio received a line; lines ' +
+        'without one were already in the gateway''s buffer.';
+  end;
+end;
+
+procedure TMasterDetailForm.LogsFilterChange(Sender: TObject);
+begin
+  LogsRender;
+end;
+
+procedure TMasterDetailForm.LogsPauseClick(Sender: TObject);
+{ Pause keeps the stream open and holds new lines; Resume shows them. }
+var
+  Held: TLogEntries;
+begin
+  FLogsPaused := not FLogsPaused;
+  if FLogsPaused then
+  begin
+    if FLogsPauseButton <> nil then
+    begin
+      FLogsPauseButton.Text := 'Resume';
+      FLogsPauseButton.Hint := 'Show the lines that came in while paused, and keep going';
+    end;
+    if FLogsRunning then
+      LogsSetState('Paused');
+    Exit;
+  end;
+  if FLogsPauseButton <> nil then
+  begin
+    FLogsPauseButton.Text := 'Pause';
+    FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  end;
+  Held := FLogsHeld;
+  SetLength(FLogsHeld, 0);
+  LogsAddMany(Held);
+  if FLogsRunning then
+    LogsSetState('Live');
+end;
+
+procedure TMasterDetailForm.LogsLatestClick(Sender: TObject);
+var
+  Memo: TMemo;
+begin
+  if FLogsFollowCheck <> nil then
+    FLogsFollowCheck.IsChecked := True;
+  if FPaneMemos.TryGetValue('logs', Memo) then
+    Memo.GoToTextEnd;
+end;
+
+procedure TMasterDetailForm.LogsCopyClick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+  Memo: TMemo;
+begin
+  if not FPaneMemos.TryGetValue('logs', Memo) or (Memo.Lines.Count = 0) then
+  begin
+    SetStatus('no log lines to copy');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(Memo.Lines.Text));
+    SetStatus('log lines copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.ModeClick(Sender: TObject);
@@ -26626,23 +27137,41 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.QueueLogAppend(const Text: string);
+procedure TMasterDetailForm.QueueLogAppend(const Text: string; Gen: Integer);
+{ A chunk of the log stream, on the UI thread: cut into complete lines
+  (SseTakeData keeps a half line for the next chunk). While the replay
+  window is open they are held for LogsFlushReplay; after it, each is
+  added as it comes. A chunk from a stream since stopped or replaced is
+  dropped. }
 begin
   TThread.Queue(nil,
     procedure
     var
-      Memo: TMemo;
+      I: Integer;
+      Lines: TTextArray;
     begin
-      if not FPaneMemos.TryGetValue('logs', Memo) then
+      if Gen <> FLogsGen then
         Exit;
-      Memo.Lines.BeginUpdate;
-      try
-        Memo.Lines.Text := Memo.Lines.Text + Text;
-        while Memo.Lines.Count > 1500 do
-          Memo.Lines.Delete(0);
-      finally
-        Memo.Lines.EndUpdate;
+      if FLogsInReplay and (FLogsReplayTimer <> nil) and
+        not FLogsReplayTimer.Enabled then
+        FLogsReplayTimer.Enabled := True;
+      Lines := SseTakeData(FLogsSseBuffer, Text);
+      if Length(Lines) = 0 then
+        Exit;
+      if FLogsInReplay then
+      begin
+        for I := 0 to High(Lines) do
+        begin
+          SetLength(FLogsReplayBatch, Length(FLogsReplayBatch) + 1);
+          FLogsReplayBatch[High(FLogsReplayBatch)] := Lines[I];
+        end;
+        Exit;
       end;
+      for I := 0 to High(Lines) do
+        LogsAccept(Lines[I], True);
+      LogsUpdateCounts;
+      if FLogsPaused and FLogsRunning then
+        LogsSetState('Paused' + META_SEP + IntToStr(Length(FLogsHeld)) + ' new');
     end);
 end;
 

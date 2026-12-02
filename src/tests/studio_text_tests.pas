@@ -29,7 +29,10 @@ program studio_text_tests;
       short age;
     - the Stats tab: a share as a percentage, the reset note;
     - the Relay tab: names joined with "and", the provider line in its
-      three states, a worker's models, ages, the online / stale line.
+      three states, a worker's models, ages, the online / stale line;
+    - the Logs tab: SSE lines across chunk boundaries, JSON unescaping,
+      the level prefix, the filter, a reconnect's replay, the printed line,
+      the count.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -545,6 +548,80 @@ begin
   CheckEq(RelayWorkersSummary(2, 1), '2 workers online' + META_SEP + '1 stale', 'two, one stale');
 end;
 
+function Txt(const Parts: array of string): TTextArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(Parts));
+  for i := 0 to High(Parts) do
+    Result[i] := Parts[i];
+end;
+
+function Joined(const A: TTextArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(A) do
+  begin
+    if i > 0 then Result := Result + '|';
+    Result := Result + A[i];
+  end;
+end;
+
+procedure TestLogs;
+var
+  Buf, Lv, Msg: string;
+  Got: TTextArray;
+begin
+  WriteLn('the Logs tab');
+  Buf := '';
+  Got := SseTakeData(Buf, 'data: [info] one'#10#10'data: [warn] tw');
+  CheckEq(Joined(Got), '[info] one', 'a complete event; the rest waits');
+  Got := SseTakeData(Buf, 'o'#10#10'data: [error] three'#13#10#13#10);
+  CheckEq(Joined(Got), '[warn] two|[error] three', 'a line finished by the next chunk; CRLF');
+  CheckEq(Buf, '', 'nothing left over');
+  Got := SseTakeData(Buf, ': keep-alive'#10#10'event: x'#10'data:[debug] tight'#10#10);
+  CheckEq(Joined(Got), '[debug] tight', 'comments and other fields skipped; data: without a space');
+  Got := SseTakeData(Buf, 'data: say \"hi\" at C:\\temp\n2\u00e9'#10);
+  CheckEq(Joined(Got), 'say "hi" at C:\temp'#10'2' + #$C3#$A9, 'JSON escapes, \u as UTF-8');
+  CheckEq(JsonUnescapeText('bad \u12 end'), 'bad \u12 end', 'a short \u is kept as written');
+
+  ParseLogLine('[WARN] disk low', Lv, Msg);
+  Check((Lv = 'warn') and (Msg = 'disk low'), 'a level, lower-cased, and the message');
+  ParseLogLine('[info]tight', Lv, Msg);
+  Check((Lv = 'info') and (Msg = 'tight'), 'no space after the bracket');
+  ParseLogLine('plain line', Lv, Msg);
+  Check((Lv = '') and (Msg = 'plain line'), 'no level');
+  ParseLogLine('[not a level] x', Lv, Msg);
+  Check((Lv = '') and (Msg = '[not a level] x'), 'a bracket that is not a level');
+
+  Check(LogLineMatches('warn', 'Disk low', '', True, True, True, True), 'all on: shown');
+  Check(not LogLineMatches('debug', 'x', '', True, True, True, False), 'debug off: hidden');
+  Check(not LogLineMatches('warn', 'x', '', True, False, True, True), 'warn off: hidden');
+  Check(LogLineMatches('trace', 'x', '', False, False, False, False), 'another level: shown');
+  Check(LogLineMatches('warn', 'Disk low', 'DISK', True, True, True, True), 'the filter, case ignored');
+  Check(LogLineMatches('warn', 'Disk low', 'warn', True, True, True, True), 'the filter sees the level');
+  Check(not LogLineMatches('info', 'Disk low', 'cpu', True, True, True, True), 'the filter hides the rest');
+
+  CheckEq(IntToStr(ReplayNewFrom(Txt([]), Txt(['a', 'b']))), '0', 'nothing shown yet: all of it is new');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['a', 'b', 'c']), Txt(['a', 'b', 'c', 'd', 'e']))), '3',
+    'the replay repeats what was shown, then the new lines');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['x', 'b', 'c']), Txt(['b', 'c', 'd']))), '2',
+    'the buffer has dropped the oldest shown lines');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['ok', 'ok']), Txt(['ok', 'ok', 'new', 'ok', 'tick']))), '2',
+    'a repeated line: the run that matches most of what was shown');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['q', 'x']), Txt(['z', 'x', 'a', 'z', 'x', 'b']))), '5',
+    'two runs as good as each other: the newer one');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['z']), Txt(['a', 'b']))), '-1', 'no overlap: -1');
+
+  CheckEq(FormatLogLine('warn', 'disk low', '14:05:09'), '14:05:09  WARN   disk low', 'a line with its time');
+  CheckEq(FormatLogLine('', 'plain', ''), '          LOG    plain', 'from the buffer, no level');
+  CheckEq(LogCountText(0, 0), '', 'no lines');
+  CheckEq(LogCountText(120, 120), '120 lines', 'all shown');
+  CheckEq(LogCountText(12, 120), '12 of 120 lines shown', 'filtered');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -631,6 +708,7 @@ begin
   TestCheckpoints;
   TestStats;
   TestRelay;
+  TestLogs;
   TestMarkdown;
   if Failures > 0 then
   begin

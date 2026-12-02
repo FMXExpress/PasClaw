@@ -25,6 +25,10 @@ unit PasclawText;
     - The Stats tab: a row's share of its table, and what a Reset did.
     - The Relay tab: which relay provider sends work to the workers, a
       worker's models, how long since it was heard from, online or stale.
+    - The Logs tab: the SSE stream cut into lines (a chunk can end mid-
+      line), each line's level, the level and text filter, where a
+      reconnect's replay of the gateway's buffer stops repeating what is
+      shown, a line as the view prints it.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -84,6 +88,17 @@ type
 
   TIntArray = array of Integer;
   TTextArray = array of string;
+
+  { A line of the Logs view: as it came (Raw, to match the gateway's
+    replay against), its level and message (ParseLogLine), and the time
+    Studio received it ('' for a line that was already in the buffer). }
+  TLogEntry = record
+    Raw: string;
+    Level: string;
+    Msg: string;
+    TimeText: string;
+  end;
+  TLogEntries = array of TLogEntry;
 
   { An installed skill as GET /v1/skills lists it. The provenance fields
     are empty when the install kept no record (HasProvenance False). }
@@ -326,6 +341,42 @@ function RelayAgeText(AgeMs: Int64): string;
 (* Online / stale counts as a line: "2 workers online · 1 stale",
    "1 worker online", "No workers online". *)
 function RelayWorkersSummary(Online, Stale: Integer): string;
+
+(* The data of each complete SSE event in Buffer + Chunk, in order; what
+   follows the last line break stays in Buffer for the next chunk. A
+   "data:" line's payload is JSON-unescaped (the gateway's /v1/logs sends
+   each line JSON-escaped, without quotes). Other lines are skipped. *)
+function SseTakeData(var Buffer: string; const Chunk: string): TTextArray;
+
+(* A JSON string body without its quotes, unescaped: \" \\ \/ \b \f \n \r
+   \t and \uXXXX. *)
+function JsonUnescapeText(const S: string): string;
+
+(* "[warn] message" as level 'warn' and the message; a line without a
+   [level] prefix has level ''. *)
+procedure ParseLogLine(const Raw: string; out Level, Msg: string);
+
+(* Whether a line shows under the level toggles and the filter text (case
+   ignored, against the level and the message). A level outside the four
+   shows whatever the toggles say. *)
+function LogLineMatches(const Level, Msg, Needle: string; ShowError, ShowWarn,
+  ShowInfo, ShowDebug: Boolean): Boolean;
+
+(* Where the new lines start in Replay -- the gateway's buffer, sent again
+   on every connect -- given Tail, the last lines already shown: the index
+   after the last line of Tail found at the end of a run matching Tail's
+   end. -1 when Replay doesn't contain Tail's last line (the gateway
+   restarted, or its buffer moved past what was shown); 0 when Tail is
+   empty. *)
+function ReplayNewFrom(const Tail, Replay: TTextArray): Integer;
+
+(* A line as the Logs view prints it: "14:05:09  WARN   message". TimeText
+   '' (a line from the gateway's buffer) leaves the time's room blank. *)
+function FormatLogLine(const Level, Msg, TimeText: string): string;
+
+(* "1,234 lines" style counts are grouped by the caller; this says "120
+   lines" or "12 of 120 lines shown". *)
+function LogCountText(Shown, Total: Integer): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1632,6 +1683,216 @@ begin
     Result := IntToStr(Online) + ' workers online';
   if Stale > 0 then
     Result := Result + META_SEP + IntToStr(Stale) + ' stale';
+end;
+
+{ ---- the Logs tab ---- }
+
+function HexVal(C: Char): Integer;
+begin
+  if (C >= '0') and (C <= '9') then
+    Result := Ord(C) - Ord('0')
+  else if (C >= 'a') and (C <= 'f') then
+    Result := Ord(C) - Ord('a') + 10
+  else if (C >= 'A') and (C <= 'F') then
+    Result := Ord(C) - Ord('A') + 10
+  else
+    Result := -1;
+end;
+
+function CodePointText(Cp: Integer): string;
+begin
+  {$IFDEF FPC}
+  { FPC's string is bytes here: the code point as UTF-8. }
+  if Cp < $80 then
+    Result := Chr(Cp)
+  else if Cp < $800 then
+    Result := Chr($C0 or (Cp shr 6)) + Chr($80 or (Cp and $3F))
+  else
+    Result := Chr($E0 or (Cp shr 12)) + Chr($80 or ((Cp shr 6) and $3F)) +
+      Chr($80 or (Cp and $3F));
+  {$ELSE}
+  { Delphi's string is UTF-16: one code unit (a surrogate pair arrives as
+    two \u escapes and is two code units). }
+  Result := Char(Cp);
+  {$ENDIF}
+end;
+
+function JsonUnescapeText(const S: string): string;
+var
+  i, k, Cp, H: Integer;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '\') and (i < Length(S)) then
+    begin
+      case S[i + 1] of
+        '"': Result := Result + '"';
+        '\': Result := Result + '\';
+        '/': Result := Result + '/';
+        'b': Result := Result + #8;
+        'f': Result := Result + #12;
+        'n': Result := Result + #10;
+        'r': Result := Result + #13;
+        't': Result := Result + #9;
+        'u':
+          begin
+            Cp := 0;
+            if i + 5 <= Length(S) then
+              for k := i + 2 to i + 5 do
+              begin
+                H := HexVal(S[k]);
+                if H < 0 then
+                begin
+                  Cp := -1;
+                  Break;
+                end;
+                Cp := Cp * 16 + H;
+              end
+            else
+              Cp := -1;
+            if Cp >= 0 then
+            begin
+              Result := Result + CodePointText(Cp);
+              Inc(i, 6);
+              Continue;
+            end;
+            Result := Result + '\u';
+          end;
+      else
+        Result := Result + S[i + 1];
+      end;
+      Inc(i, 2);
+      Continue;
+    end;
+    Result := Result + S[i];
+    Inc(i);
+  end;
+end;
+
+function SseTakeData(var Buffer: string; const Chunk: string): TTextArray;
+var
+  All, Line: string;
+  i, Start: Integer;
+begin
+  SetLength(Result, 0);
+  All := Buffer + Chunk;
+  Start := 1;
+  for i := 1 to Length(All) do
+    if All[i] = #10 then
+    begin
+      Line := Copy(All, Start, i - Start);
+      if (Line <> '') and (Line[Length(Line)] = #13) then
+        SetLength(Line, Length(Line) - 1);
+      if Copy(Line, 1, 5) = 'data:' then
+      begin
+        Line := Copy(Line, 6, MaxInt);
+        if (Line <> '') and (Line[1] = ' ') then
+          Line := Copy(Line, 2, MaxInt);
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := JsonUnescapeText(Line);
+      end;
+      Start := i + 1;
+    end;
+  Buffer := Copy(All, Start, MaxInt);
+end;
+
+procedure ParseLogLine(const Raw: string; out Level, Msg: string);
+var
+  i: Integer;
+begin
+  Level := '';
+  Msg := Raw;
+  if (Raw = '') or (Raw[1] <> '[') then
+    Exit;
+  i := 2;
+  while (i <= Length(Raw)) and (((Raw[i] >= 'a') and (Raw[i] <= 'z')) or
+    ((Raw[i] >= 'A') and (Raw[i] <= 'Z'))) do
+    Inc(i);
+  if (i = 2) or (i > Length(Raw)) or (Raw[i] <> ']') then
+    Exit;
+  Level := LowerCase(Copy(Raw, 2, i - 2));
+  Msg := Copy(Raw, i + 1, MaxInt);
+  if (Msg <> '') and (Msg[1] = ' ') then
+    Msg := Copy(Msg, 2, MaxInt);
+end;
+
+function LogLineMatches(const Level, Msg, Needle: string; ShowError, ShowWarn,
+  ShowInfo, ShowDebug: Boolean): Boolean;
+var
+  N: string;
+begin
+  if Level = 'error' then
+    Result := ShowError
+  else if Level = 'warn' then
+    Result := ShowWarn
+  else if Level = 'info' then
+    Result := ShowInfo
+  else if Level = 'debug' then
+    Result := ShowDebug
+  else
+    Result := True;
+  N := LowerCase(Trim(Needle));
+  if Result and (N <> '') then
+    Result := Pos(N, LowerCase(Level + ' ' + Msg)) > 0;
+end;
+
+function ReplayNewFrom(const Tail, Replay: TTextArray): Integer;
+var
+  p, k, Best, Run: Integer;
+begin
+  if Length(Tail) = 0 then
+    Exit(0);
+  { The last place in Replay where Tail's last line appears, preferring
+    the one that agrees with the most of Tail's lines before it. }
+  Result := -1;
+  Best := 0;
+  for p := High(Replay) downto 0 do
+    if Replay[p] = Tail[High(Tail)] then
+    begin
+      Run := 0;
+      k := 0;
+      while (p - k >= 0) and (High(Tail) - k >= 0) and
+        (Replay[p - k] = Tail[High(Tail) - k]) do
+      begin
+        Inc(Run);
+        Inc(k);
+      end;
+      if Run > Best then
+      begin
+        Best := Run;
+        Result := p + 1;
+        if (Run = Length(Tail)) or (p - k < 0) then
+          Break;   { all of Tail, or all of Replay before it: certain }
+      end;
+    end;
+end;
+
+function FormatLogLine(const Level, Msg, TimeText: string): string;
+var
+  T, L: string;
+begin
+  T := TimeText;
+  if T = '' then
+    T := '        ';
+  if Level = '' then
+    L := 'LOG'
+  else
+    L := UpperCase(Level);
+  while Length(L) < 5 do
+    L := L + ' ';
+  Result := T + '  ' + L + '  ' + Msg;
+end;
+
+function LogCountText(Shown, Total: Integer): string;
+begin
+  if Total = 0 then
+    Result := ''
+  else if Shown = Total then
+    Result := CountNoun(Total, 'line', 'lines')
+  else
+    Result := IntToStr(Shown) + ' of ' + CountNoun(Total, 'line', 'lines') + ' shown';
 end;
 
 { ---- Markdown as text ---- }

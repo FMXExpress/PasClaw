@@ -166,7 +166,26 @@ Studio gets the same pass, one PR per step, measured against
    - The worker token is fetched with the tab; Reveal / Hide is enabled
      only once there is one; a failed fetch says so. A relay that is off
      (503) says so instead of an error code.
-10. Logs: level chips, filter, Pause / Resume, Latest, a ring buffer.
+10. ✅ **Logs.**
+   - Lines are parsed (the route sends `data: "[level] message"` as JSON
+     text), not pasted raw: "14:05:09  WARN   disk low", with the time
+     Studio received a live line and a blank time for lines that were
+     already in the gateway's buffer.
+   - Error / Warn / Info / Debug toggles with their counts, and a filter
+     that also matches the level; "12 of 120 lines shown".
+   - Pause holds new lines (the state reads "Paused · 12 new"); Resume
+     adds them in one redraw. Follow keeps the newest line in view; Latest
+     jumps there and turns Follow back on. Copy copies the lines shown.
+   - The newest 2,000 lines are kept (a ring trimmed 200 at a time, one
+     redraw each), so a long tail no longer grows the memo without end.
+   - Every connect replays the gateway's buffer: lines already shown or
+     held are skipped, and a buffer with none of them (a restarted
+     gateway) is added after a "reconnected" line instead of doubling
+     the view.
+   - A stream that fails or closes is opened again after 2, 4, 8, 16, then
+     30 s, with the reason on the state line (a 401/403 names the token);
+     Stop keeps it closed, and opening the tab doesn't reopen it, until
+     Tail. A chunk from a stream since stopped is dropped.
 11. MCP: each server's state and error, catalog, restart prompt.
 12. Vault: suggested queries instead of searching "delphi" on open; entry
     facts; rendered Markdown.
