@@ -11,7 +11,10 @@ program studio_text_tests;
     - a note as readable text: headings, bullets and boxes, numbers,
       quotes, rules, code kept as written, a table's rule line gone, the
       inline markers out (not inside code), links with their address,
-      and what must be left alone: 2 * 3, snake_case, a lone star.
+      and what must be left alone: 2 * 3, snake_case, a lone star;
+    - the KB tab: a document's path inside its source, its folder, the
+      uploads folder shown short, documents by path, a hit found among the
+      documents, a score as a share of the best.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -139,6 +142,59 @@ begin
   CheckEq(OneLineSnippet('short', 40), 'short', 'short enough: unchanged');
 end;
 
+function Doc(const Path, Root: string): TKbDoc;
+begin
+  Result.Path := Path;
+  Result.Root := Root;
+  Result.Rel := KbRelPath(Path, Root);
+  Result.Chunks := 1;
+  Result.Mtime := 0;
+end;
+
+procedure TestKb;
+var
+  D: TKbDocs;
+  Rels: string;
+  i: Integer;
+begin
+  WriteLn('the KB tab');
+  CheckEq(KbRelPath('/docs/guides/install.md', '/docs'), 'guides/install.md',
+    'a path inside its source');
+  CheckEq(KbRelPath('/docs/guides/install.md', '/docs/'), 'guides/install.md',
+    'a source with a trailing slash');
+  CheckEq(KbRelPath('C:\kb\a\b.txt', 'C:\kb'), 'a\b.txt', 'backslashes');
+  CheckEq(KbRelPath('/docs2/x.md', '/docs'), 'x.md',
+    'a prefix that stops mid-name is not the source: the base name');
+  CheckEq(KbRelPath('/elsewhere/x.md', ''), 'x.md', 'no source: the base name');
+  CheckEq(KbDirOf('/docs/guides/install.md'), '/docs/guides', 'the folder');
+  CheckEq(KbDirOf('C:\kb\a.txt'), 'C:\kb', 'the folder, backslashes');
+  CheckEq(KbDirOf('a.txt'), '', 'a bare name has no folder');
+  CheckEq(KbRootLabel('/home/u/.pasclaw/workspace/kb-files'), 'workspace/kb-files',
+    'the uploads folder, short');
+  CheckEq(KbRootLabel('C:\Users\u\.pasclaw\work\kb-files\'), 'work/kb-files',
+    'the uploads folder of another workspace, backslashes, trailing slash');
+  CheckEq(KbRootLabel('/srv/docs'), '/srv/docs', 'any other source as it is');
+  Check(KbIsUploads('/x/workspace/kb-files') and not KbIsUploads('/x/kb-files-old'),
+    'only kb-files itself is the uploads folder');
+
+  SetLength(D, 4);
+  D[0] := Doc('/docs/ch10.md', '/docs');
+  D[1] := Doc('/docs/Ch2.md', '/docs');
+  D[2] := Doc('/w/kb-files/notes.txt', '/w/kb-files');
+  D[3] := Doc('/docs/a/z.md', '/docs');
+  SortKbDocsByPath(D);
+  Rels := '';
+  for i := 0 to High(D) do Rels := Rels + D[i].Rel + ' ';
+  CheckEq(Rels, 'a/z.md Ch2.md ch10.md notes.txt ', 'documents by path, 2 before 10, case ignored');
+  Check(FindKbDoc(D, '/docs/ch10.md') = 2, 'a hit is found among the documents by its path');
+  Check(FindKbDoc(D, '/docs/missing.md') = -1, 'a hit beyond the first 500 is not');
+
+  Check(ScoreShare(-6.5, 13.0) = 50, 'a BM25 score: half the best');
+  Check(ScoreShare(0.032, 0.032) = 100, 'the best hit is 100');
+  Check(ScoreShare(1, 0) = 0, 'no best: 0, not a division by zero');
+  Check(ScoreShare(-20, 13) = 100, 'never above 100');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -218,6 +274,7 @@ begin
   TestNotes;
   TestFacts;
   TestSnippet;
+  TestKb;
   TestMarkdown;
   if Failures > 0 then
   begin

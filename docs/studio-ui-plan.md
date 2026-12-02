@@ -54,7 +54,21 @@ Studio gets the same pass, one PR per step, measured against
    - The parts FPC can check are in `studio/PasclawText.pas`
      (`make test-studio-text`): note order, fact details, snippets, and
      Markdown as text.
-3. KB: a Documents list; hits with rank, score share, folder, marked words.
+3. ✅ **KB.**
+   - A line under the search counts what is indexed: documents, chunks,
+     sources, and Hybrid or Keyword search (what each means on hover).
+   - **Documents** (the first 500, by path inside their source, 2 before
+     10): each with its source (uploads read as `workspace/kb-files`),
+     chunks and age; "Showing the first 500 of …" when there are more.
+     **Sources** under them: documents, chunks, when added. Counts in both
+     headers.
+   - Hits: rank, the document inside its source, chunk, the score as a
+     share of the best hit's, the folder, the snippet on one line with its
+     matched words in guillemets. "3 results for …", or what to try.
+   - Selecting a hit, a document or a source shows it under the results;
+     **Open in Files** opens the file, or a source's folder.
+   - Enter searches, Esc clears. An upload says what it indexed and is
+     selected in Documents. Only the latest load or search fills a list.
 4. Files: breadcrumb, folders first, modified times, line numbers, keyboard.
 5. Skills: description, source and kind on each row; `SKILL.md` details;
    filter.

@@ -7,6 +7,9 @@ unit PasclawText;
     - The Memory tab's note list: newest first, then by name with numbers
       compared as numbers; the total size; "3 notes".
     - A fact's line of details: kind, scope, id, event date, expiry.
+    - The KB tab's documents: sorted by their path inside their source,
+      the source shown short (workspace/kb-files), a hit's score as a
+      share of the best one's.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -33,6 +36,15 @@ type
     Mtime: Int64;   { Unix seconds, UTC; 0 when the gateway did not say }
   end;
   TMemoryNotes = array of TMemoryNote;
+
+  TKbDoc = record
+    Path: string;   { as indexed }
+    Root: string;   { the source folder it was indexed from }
+    Rel: string;    { Path inside Root (KbRelPath) }
+    Chunks: Int64;
+    Mtime: Int64;   { Unix seconds, UTC; 0 when unknown }
+  end;
+  TKbDocs = array of TKbDoc;
 
 (* Newest first. Notes modified in the same second, or with no time, by
    name: case ignored, a run of digits compared as a number, so
@@ -63,6 +75,32 @@ function MemoryFactMeta(const Kind, Scope, Id, EventDate,
 (* A search snippet on one line: runs of whitespace and line breaks
    become one space; cut at MaxLen characters with an ellipsis. *)
 function OneLineSnippet(const S: string; MaxLen: Integer): string;
+
+(* A KB document's path inside its source: guides/install.md for
+   /docs/guides/install.md under /docs. Its base name when Root is empty or
+   not a prefix of Path at a folder boundary. *)
+function KbRelPath(const Path, Root: string): string;
+
+(* The folder a path is in ('' for a bare name), either slash. *)
+function KbDirOf(const Path: string): string;
+
+(* A source folder as shown: uploads land in <workspace>/kb-files, which
+   reads as workspace/kb-files; any other root as it is. *)
+function KbRootLabel(const Root: string): string;
+
+(* True for the uploads folder, <workspace>/kb-files. *)
+function KbIsUploads(const Root: string): Boolean;
+
+(* By Rel: case ignored, numbers as numbers. *)
+procedure SortKbDocsByPath(var Docs: TKbDocs);
+
+(* The document indexed as Path, -1 when it is not in Docs. *)
+function FindKbDoc(const Docs: TKbDocs; const Path: string): Integer;
+
+(* A hit's score as a whole percentage of the best hit's. BM25 scores are
+   negative and fused ones positive, so magnitudes are compared; 0 when
+   Best is not above 0, at most 100. *)
+function ScoreShare(Score, Best: Double): Integer;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -267,6 +305,95 @@ begin
     end;
   if (MaxLen > 0) and (Length(Result) > MaxLen) then
     Result := TrimRight(Copy(Result, 1, MaxLen)) + G_ELLIPSIS;
+end;
+
+{ ---- the KB tab ---- }
+
+function StripTrailingSlashes(const S: string): string;
+begin
+  Result := S;
+  while (Result <> '') and ((Result[Length(Result)] = '/') or
+    (Result[Length(Result)] = '\')) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function KbRelPath(const Path, Root: string): string;
+var
+  R: string;
+begin
+  R := StripTrailingSlashes(Root);
+  if (R <> '') and (Length(Path) > Length(R) + 1) and
+    (Copy(Path, 1, Length(R)) = R) and
+    ((Path[Length(R) + 1] = '/') or (Path[Length(R) + 1] = '\')) then
+    Result := Copy(Path, Length(R) + 2, MaxInt)
+  else
+    Result := NoteBaseName(Path);
+end;
+
+function KbDirOf(const Path: string): string;
+var
+  i: Integer;
+begin
+  for i := Length(Path) downto 2 do
+    if (Path[i] = '/') or (Path[i] = '\') then
+      Exit(Copy(Path, 1, i - 1));
+  Result := '';
+end;
+
+function KbIsUploads(const Root: string): Boolean;
+begin
+  Result := NoteBaseName(StripTrailingSlashes(Root)) = 'kb-files';
+end;
+
+function KbRootLabel(const Root: string): string;
+var
+  Parent: string;
+begin
+  Result := Root;
+  if not KbIsUploads(Root) then
+    Exit;
+  Parent := NoteBaseName(KbDirOf(StripTrailingSlashes(Root)));
+  if Parent <> '' then
+    Result := Parent + '/kb-files';
+end;
+
+procedure SortKbDocsByPath(var Docs: TKbDocs);
+var
+  i, j: Integer;
+  T: TKbDoc;
+begin
+  for i := 1 to High(Docs) do
+  begin
+    T := Docs[i];
+    j := i - 1;
+    while (j >= 0) and (NaturalCompareText(T.Rel, Docs[j].Rel) < 0) do
+    begin
+      Docs[j + 1] := Docs[j];
+      Dec(j);
+    end;
+    Docs[j + 1] := T;
+  end;
+end;
+
+function FindKbDoc(const Docs: TKbDocs; const Path: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Docs) do
+    if Docs[i].Path = Path then
+      Exit(i);
+  Result := -1;
+end;
+
+function ScoreShare(Score, Best: Double): Integer;
+begin
+  if Best <= 0 then
+    Exit(0);
+  Result := Round(Abs(Score) / Best * 100);
+  if Result > 100 then
+    Result := 100;
+  if Result < 0 then
+    Result := 0;
 end;
 
 { ---- Markdown as text ---- }

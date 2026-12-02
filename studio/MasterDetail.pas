@@ -328,6 +328,24 @@ type
     FKBSourceList: TListBox;
     FKBSourcesPane: TLayout;
     FKBStatusLabel: TLabel;
+    { The indexed documents as last loaded (the first 500, by path), the
+      list showing them, and the counts in the section headers. }
+    FKBDocs: TKbDocs;
+    FKBDocList: TListBox;
+    FKBDocsHeader: TLabel;
+    FKBDocsFootLabel: TLabel;
+    FKBSourcesHeader: TLabel;
+    FKBResultsHeader: TLabel;
+    FKBOpenButton: TButton;
+    FKBSplitter: TSplitter;
+    { What Open in Files opens: the selected hit's or document's file, or
+      the selected source's folder. }
+    FKBSelectedPath: string;
+    FKBSelectedIsDir: Boolean;
+    { An upload's name, selected in Documents once the list reloads. }
+    FKBFreshDoc: string;
+    FKBLoadSeq: Integer;
+    FKBSearchSeq: Integer;
     FOnboardingDismissed: Boolean;
     FOnboardingCard: TRectangle;
     FOnboardingOverlay: TLayout;
@@ -552,6 +570,11 @@ type
     procedure KbResultsChange(Sender: TObject);
     procedure KbResultOpenFileClick(Sender: TObject);
     procedure KbSearchClick(Sender: TObject);
+    procedure KbSearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure KbClearResults;
+    procedure KbDocsChange(Sender: TObject);
+    procedure KbSelectPath(const Path: string; IsDir: Boolean);
     procedure KbSourcesChange(Sender: TObject);
     procedure KbSourcesLoadClick(Sender: TObject);
     procedure UpdateToolsToggleCaption;
@@ -3227,21 +3250,26 @@ begin
     SetControlMargins(FKBResultsPane, 0, 0, IfThen(Narrow, 0, 8),
       IfThen(Narrow, 8, 0));
   end;
+  { The Documents pane (Sources inside it, at its foot): beside the
+    results, or under them in a narrow window, where the splitter between
+    the two has nothing to resize. }
   if FKBSourcesPane <> nil then
   begin
     if Narrow then
     begin
       FKBSourcesPane.Align := TAlignLayout.Bottom;
-      FKBSourcesPane.Height := 104;
+      FKBSourcesPane.Height := 320;
       SetControlMargins(FKBSourcesPane, 0, GAP_S, 0, 0);
     end
     else
     begin
       FKBSourcesPane.Align := TAlignLayout.Right;
-      FKBSourcesPane.Width := IfThen(Compact, 260, 330);
+      FKBSourcesPane.Width := IfThen(Compact, 300, 360);
       SetControlMargins(FKBSourcesPane, 0, 0, 0, 0);
     end;
   end;
+  if FKBSplitter <> nil then
+    FKBSplitter.Visible := not Narrow;
   if FVaultListPane <> nil then
   begin
     if Compact then
@@ -5329,13 +5357,17 @@ begin
 end;
 
 procedure TMasterDetailForm.BuildKbPanel(AParent: TFmxObject);
+{ KB: the search on top (Enter searches, Esc clears) and a line counting
+  what is indexed; results on the left, best first, the selected one read
+  under them; the documents and their sources on the right. }
 var
   Body: TLayout;
   Btn: TButton;
+  DocsPane: TLayout;
   Panel: TLayout;
   ResultsPane: TLayout;
   Row: TLayout;
-  SourcesPane: TLayout;
+  SourcesBox: TLayout;
 begin
   Panel := TLayout.Create(Self);
   Panel.Parent := AParent;
@@ -5353,6 +5385,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Upload';
+  Btn.Hint := 'Add a file to workspace/kb-files and index it';
   Btn.OnClick := KbUploadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -5360,7 +5393,7 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Sources';
+  Btn.Text := 'Refresh';
   Btn.OnClick := KbSourcesLoadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -5375,22 +5408,63 @@ begin
   FKBSearchEdit := TEdit.Create(Self);
   FKBSearchEdit.Parent := Row;
   FKBSearchEdit.Align := TAlignLayout.Client;
-  FKBSearchEdit.TextPrompt := 'search the knowledge base';
+  FKBSearchEdit.TextPrompt := 'Search the documents (Enter); Esc clears';
+  FKBSearchEdit.OnKeyDown := KbSearchKeyDown;
 
+  { "12 documents · 340 chunks · 2 sources · Hybrid search" }
   FKBStatusLabel := TLabel.Create(Self);
   FKBStatusLabel.Parent := Panel;
   FKBStatusLabel.Align := TAlignLayout.Top;
   FKBStatusLabel.Height := ROW_TEXT;
-  FKBStatusLabel.Text := 'Load KB sources or run a search.';
+  FKBStatusLabel.Text := '';
   FKBStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FKBStatusLabel.StyledSettings := FKBStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FKBStatusLabel);
+  FKBStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FKBStatusLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FKBStatusLabel, UI_MUTED, TXT_BODY, False);
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
   Body.Align := TAlignLayout.Client;
   SetControlMargins(Body, 0, GAP_XS, 0, 0);
+
+  { Documents, and under them the sources they came from. }
+  DocsPane := TLayout.Create(Self);
+  DocsPane.Parent := Body;
+  DocsPane.Align := TAlignLayout.Right;
+  DocsPane.Width := 360;
+  FKBSourcesPane := DocsPane;
+  SetControlPadding(DocsPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(DocsPane, True);
+  FKBDocsHeader := AddSectionHeader(DocsPane, 'Documents');
+
+  SourcesBox := TLayout.Create(Self);
+  SourcesBox.Parent := DocsPane;
+  SourcesBox.Align := TAlignLayout.Bottom;
+  SourcesBox.Height := 150;
+  SetControlMargins(SourcesBox, 0, GAP_S, 0, 0);
+  FKBSourcesHeader := AddSectionHeader(SourcesBox, 'Sources');
+
+  FKBSourceList := TListBox.Create(Self);
+  FKBSourceList.Parent := SourcesBox;
+  FKBSourceList.Align := TAlignLayout.Client;
+  FKBSourceList.OnChange := KbSourcesChange;
+
+  { "Showing the first 500 of 1,234 documents, by path." }
+  FKBDocsFootLabel := TLabel.Create(Self);
+  FKBDocsFootLabel.Parent := DocsPane;
+  FKBDocsFootLabel.Align := TAlignLayout.Bottom;
+  FKBDocsFootLabel.Height := ROW_TEXT;
+  FKBDocsFootLabel.Visible := False;
+  FKBDocsFootLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FKBDocsFootLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FKBDocsFootLabel, UI_MUTED, TXT_BODY, False);
+
+  FKBDocList := TListBox.Create(Self);
+  FKBDocList.Parent := DocsPane;
+  FKBDocList.Align := TAlignLayout.Client;
+  FKBDocList.OnChange := KbDocsChange;
+
+  FKBSplitter := AddPaneSplitter(Body, TAlignLayout.Right);
 
   ResultsPane := TLayout.Create(Self);
   ResultsPane.Parent := Body;
@@ -5399,48 +5473,35 @@ begin
   SetControlMargins(ResultsPane, 0, 0, GAP_S, 0);
   SetControlPadding(ResultsPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ResultsPane, True);
-  AddSectionHeader(ResultsPane, 'Search results');
+  FKBResultsHeader := AddSectionHeader(ResultsPane, 'Results');
 
   FKBResultsList := TListBox.Create(Self);
   FKBResultsList.Parent := ResultsPane;
   FKBResultsList.Align := TAlignLayout.Client;
   FKBResultsList.OnChange := KbResultsChange;
 
-  { Click-through parity with the web UI: a hit is only useful if you can get
-    to the file it came from. Opens the Files tab at the hit's path. }
-  Btn := TButton.Create(Self);
-  Btn.Parent := ResultsPane;
-  Btn.Align := TAlignLayout.Bottom;
-  Btn.Height := ROW_FORM;
-  Btn.Text := 'Open in Files';
-  Btn.OnClick := KbResultOpenFileClick;
-  SetControlMargins(Btn, 0, GAP_S, 0, 0);
+  { Click-through parity with the web UI: the selected hit's or document's
+    file, or a source's folder, in the Files tab. }
+  FKBOpenButton := TButton.Create(Self);
+  FKBOpenButton.Parent := ResultsPane;
+  FKBOpenButton.Align := TAlignLayout.Bottom;
+  FKBOpenButton.Height := ROW_FORM;
+  FKBOpenButton.Text := 'Open in Files';
+  FKBOpenButton.Enabled := False;
+  FKBOpenButton.OnClick := KbResultOpenFileClick;
+  SetControlMargins(FKBOpenButton, 0, GAP_S, 0, 0);
 
-  { The selected hit or source, read here. Both used to be written only to
-    the tab's hidden response memo, so selecting one changed nothing. }
+  { The selected hit, document or source, read here. }
   FKBDetailMemo := TMemo.Create(Self);
   FKBDetailMemo.Parent := ResultsPane;
   FKBDetailMemo.Align := TAlignLayout.Bottom;
   FKBDetailMemo.Height := 150;
   FKBDetailMemo.ReadOnly := True;
   FKBDetailMemo.WordWrap := True;
-  FKBDetailMemo.TextPrompt := 'Select a result or a source to read it here.';
+  FKBDetailMemo.TextPrompt := 'Select a result, a document or a source to read it here.';
   SetControlMargins(FKBDetailMemo, 0, GAP_S, 0, 0);
 
-  SourcesPane := TLayout.Create(Self);
-  SourcesPane.Parent := Body;
-  SourcesPane.Align := TAlignLayout.Right;
-  SourcesPane.Width := 330;
-  FKBSourcesPane := SourcesPane;
-  SetControlPadding(SourcesPane, GAP_S, GAP_S, GAP_S, GAP_S);
-  AddPanelChrome(SourcesPane, True);
-  AddSectionHeader(SourcesPane, 'Indexed sources');
-
-  FKBSourceList := TListBox.Create(Self);
-  FKBSourceList.Parent := SourcesPane;
-  FKBSourceList.Align := TAlignLayout.Client;
-  FKBSourceList.OnChange := KbSourcesChange;
-
+  KbClearResults;
   AddPaneSplitter(AParent, TAlignLayout.Top);
 end;
 
@@ -21554,9 +21615,27 @@ begin
     end);
 end;
 
+function GroupedInt(N: Int64): string;
+{ 1234567 as "1,234,567", in the system's digit grouping. }
+begin
+  Result := FormatFloat('#,##0', N);
+end;
+
+function GroupedCount(N: Int64; const One, Many: string): string;
+begin
+  if N = 1 then
+    Result := '1 ' + One
+  else
+    Result := GroupedInt(N) + ' ' + Many;
+end;
+
 procedure TMasterDetailForm.KbSourcesLoadClick(Sender: TObject);
+{ Everything GET /v1/kb lists: the counts, the documents (the first 500,
+  by path) and the sources. Refresh, the tab opening and an upload come
+  here. Only the latest load fills the lists. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -21565,9 +21644,13 @@ begin
   SessionId := FActiveSessionId;
   if FEndpointEdits.ContainsKey('kb') then
     FEndpointEdits['kb'].Text := '/v1/kb';
-  SetStatus('loading KB sources...');
+  SetStatus('loading the knowledge base...');
+  if (FKBDocList <> nil) and (FKBDocList.Count = 0) then
+    SetListMessage(FKBDocList, 'Loading...');
   if (FKBSourceList <> nil) and (FKBSourceList.Count = 0) then
     SetListMessage(FKBSourceList, 'Loading...');
+  Inc(FKBLoadSeq);
+  Seq := FKBLoadSeq;
 
   TTask.Run(
     procedure
@@ -21589,25 +21672,55 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Added: Int64;
           Arr: TJSONArray;
+          Detail: string;
+          Docs: TKbDocs;
+          Fresh: Integer;
           I: Integer;
+          Item: TListBoxItem;
           Memo: TMemo;
+          NChunks: Int64;
+          NFiles: Int64;
+          NSources: Int64;
           Root: TJSONValue;
           Row: TJSONObject;
+          SourceCount: Integer;
           Stats: TJSONObject;
           Value: TJSONValue;
+          VectorReady: Boolean;
         begin
+          if Seq <> FKBLoadSeq then
+            Exit;   { a later load owns the lists }
           if ErrorText <> '' then
           begin
-            SetStatus('KB sources failed: ' + ErrorText);
-            SetListMessage(FKBSourceList, 'Could not load the KB sources: ' + ErrorText);
-            ShowLoadNotice('kb', 'Could not load the KB sources: ' + ErrorText);
+            SetStatus('KB failed: ' + ErrorText);
+            SetListMessage(FKBDocList, 'Could not load the knowledge base: ' + ErrorText);
+            SetListMessage(FKBSourceList, 'Not loaded.');
+            ShowLoadNotice('kb', 'Could not load the knowledge base: ' + ErrorText);
+            if FKBStatusLabel <> nil then
+              FKBStatusLabel.Text := '';
+            if FKBDocsHeader <> nil then
+              FKBDocsHeader.Text := 'Documents';
+            if FKBSourcesHeader <> nil then
+              FKBSourcesHeader.Text := 'Sources';
+            if FKBDocsFootLabel <> nil then
+              FKBDocsFootLabel.Visible := False;
             Exit;
           end;
           ClearLoadNotice('kb');
 
+          NFiles := 0;
+          NChunks := 0;
+          NSources := 0;
+          VectorReady := False;
+          SourceCount := 0;
+          SetLength(Docs, 0);
           if FKBSourceList <> nil then
+          begin
+            FKBSourceList.BeginUpdate;
             FKBSourceList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -21616,12 +21729,27 @@ begin
               if Value is TJSONObject then
               begin
                 Stats := TJSONObject(Value);
-                if FKBStatusLabel <> nil then
-                  FKBStatusLabel.Text := Format('%d source(s), %d file(s), %d chunk(s)%s',
-                    [JsonAsInt64(Stats, 'sources'),
-                    JsonAsInt64(Stats, 'files'),
-                    JsonAsInt64(Stats, 'chunks'),
-                    IfThen(JsonAsBool(Stats, 'vector_ready'), ' with vector index', '')]);
+                NFiles := JsonAsInt64(Stats, 'files');
+                NChunks := JsonAsInt64(Stats, 'chunks');
+                NSources := JsonAsInt64(Stats, 'sources');
+                VectorReady := JsonAsBool(Stats, 'vector_ready');
+              end;
+              Value := TJSONObject(Root).GetValue('documents');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Docs, Length(Docs) + 1);
+                    Docs[High(Docs)].Path := JsonAsString(Row, 'path');
+                    Docs[High(Docs)].Root := JsonAsString(Row, 'root');
+                    Docs[High(Docs)].Rel := KbRelPath(Docs[High(Docs)].Path,
+                      Docs[High(Docs)].Root);
+                    Docs[High(Docs)].Chunks := JsonAsInt64(Row, 'chunks');
+                    Docs[High(Docs)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
               Value := TJSONObject(Root).GetValue('sources');
               if (Value is TJSONArray) and (FKBSourceList <> nil) then
@@ -21631,38 +21759,172 @@ begin
                   if Arr.Items[I] is TJSONObject then
                   begin
                     Row := TJSONObject(Arr.Items[I]);
-                    AddCardListItem(FKBSourceList, JsonAsString(Row, 'root'),
-                      Format('%d file(s), %d chunk(s)',
-                      [JsonAsInt64(Row, 'files'), JsonAsInt64(Row, 'chunks')]),
-                      JsonPretty(Row), 58, False);
+                    Inc(SourceCount);
+                    Added := JsonAsInt64(Row, 'added_at');
+                    Detail := GroupedCount(JsonAsInt64(Row, 'files'),
+                      'document', 'documents') + META_SEP +
+                      GroupedCount(JsonAsInt64(Row, 'chunks'), 'chunk', 'chunks');
+                    if Added > 0 then
+                      Detail := Detail + META_SEP + 'added ' +
+                        FriendlyAge(IntToStr(Added));
+                    Item := AddCardListItem(FKBSourceList,
+                      KbRootLabel(JsonAsString(Row, 'root')), Detail,
+                      JsonPretty(Row), ROW_CARD, False);
+                    if Added > 0 then
+                      SetCardHint(Item, JsonAsString(Row, 'root') + sLineBreak +
+                        'Added ' + LocalStampText(Added))
+                    else
+                      SetCardHint(Item, JsonAsString(Row, 'root'));
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FKBSourceList <> nil then
+              FKBSourceList.EndUpdate;
           end;
+          SortKbDocsByPath(Docs);
+          FKBDocs := Docs;
+
+          if FKBStatusLabel <> nil then
+          begin
+            if (NFiles = 0) and (SourceCount = 0) then
+            begin
+              FKBStatusLabel.Text := 'Nothing indexed yet.';
+              FKBStatusLabel.Hint := '';
+            end
+            else
+            begin
+              FKBStatusLabel.Text := GroupedCount(NFiles, 'document',
+                'documents') + META_SEP + GroupedCount(NChunks, 'chunk',
+                'chunks') + META_SEP + GroupedCount(NSources, 'source',
+                'sources') + META_SEP + IfThen(VectorReady, 'Hybrid search',
+                'Keyword search');
+              if VectorReady then
+                FKBStatusLabel.Hint := 'Keyword (BM25) and vector search, ' +
+                  'fused: the local embedder is provisioned and ' +
+                  'vector_search_enabled is on.'
+              else
+                FKBStatusLabel.Hint := 'Keyword (BM25) search. Provision the ' +
+                  'local embedder (Memory > Setup) and turn on ' +
+                  'vector_search_enabled for hybrid search.';
+            end;
+          end;
+          if FKBDocsHeader <> nil then
+          begin
+            if NFiles > 0 then
+              FKBDocsHeader.Text := 'Documents (' + GroupedInt(NFiles) + ')'
+            else
+              FKBDocsHeader.Text := 'Documents';
+          end;
+          if FKBSourcesHeader <> nil then
+          begin
+            if SourceCount > 0 then
+              FKBSourcesHeader.Text := 'Sources (' + GroupedInt(SourceCount) + ')'
+            else
+              FKBSourcesHeader.Text := 'Sources';
+          end;
+
+          Fresh := -1;
+          if FKBDocList <> nil then
+          begin
+            FKBDocList.BeginUpdate;
+            try
+              FKBDocList.Clear;
+              for I := 0 to High(FKBDocs) do
+              begin
+                Detail := KbRootLabel(FKBDocs[I].Root) + META_SEP +
+                  GroupedCount(FKBDocs[I].Chunks, 'chunk', 'chunks');
+                if FKBDocs[I].Mtime > 0 then
+                  Detail := Detail + META_SEP + 'modified ' +
+                    FriendlyAge(IntToStr(FKBDocs[I].Mtime));
+                Item := AddCardListItem(FKBDocList, FKBDocs[I].Rel, Detail,
+                  'doc' + #9 + FKBDocs[I].Path, ROW_CARD, False);
+                SetCardHint(Item, FKBDocs[I].Path);
+                if (FKBFreshDoc <> '') and KbIsUploads(FKBDocs[I].Root) and
+                  SameText(FKBDocs[I].Rel, FKBFreshDoc) then
+                  Fresh := I;
+              end;
+            finally
+              FKBDocList.EndUpdate;
+            end;
+            AddListEmptyState(FKBDocList, 'No documents yet. Upload a file, ' +
+              'or run "pasclaw kb add <folder>" to index a folder where it ' +
+              'is. The agent can search whatever is indexed here.');
+            { The upload just made: selected, so its details show. }
+            if Fresh >= 0 then
+              FKBDocList.ItemIndex := Fresh;
+          end;
+          FKBFreshDoc := '';
+          if FKBDocsFootLabel <> nil then
+          begin
+            FKBDocsFootLabel.Visible := (Length(FKBDocs) > 0) and
+              (NFiles > Length(FKBDocs));
+            if FKBDocsFootLabel.Visible then
+              FKBDocsFootLabel.Text := 'Showing the first ' +
+                GroupedInt(Length(FKBDocs)) + ' of ' + GroupedInt(NFiles) +
+                ' documents, by path.';
+          end;
+          AddListEmptyState(FKBSourceList,
+            'None yet. The first upload adds workspace/kb-files.');
+
           if FPaneMemos.TryGetValue('kb', Memo) then
             Memo.Lines.Text := 'GET /v1/kb' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatKbSourcesText(ResponseText);
-          SetStatus('KB sources loaded');
+          SetStatus('knowledge base loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.KbSearchKeyDown(Sender: TObject;
+  var Key: Word; var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    KbSearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FKBSearchEdit <> nil then
+      FKBSearchEdit.Text := '';
+    KbSearchClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.KbClearResults;
+begin
+  if FKBResultsHeader <> nil then
+    FKBResultsHeader.Text := 'Results';
+  SetListMessage(FKBResultsList,
+    'Search the documents above: results show here, best first.');
+end;
+
 procedure TMasterDetailForm.KbSearchClick(Sender: TObject);
+{ The search in the box; an empty box clears the results. Each hit: its
+  rank, the document (inside its source when the list has it), the chunk,
+  the score as a share of the best hit's, the folder, the snippet with its
+  matched words in guillemets. Only the latest search fills the list. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
   Query := '';
   if FKBSearchEdit <> nil then
     Query := Trim(FKBSearchEdit.Text);
+  Inc(FKBSearchSeq);
+  Seq := FKBSearchSeq;
   if Query = '' then
   begin
-    SetStatus('KB query is required');
+    KbClearResults;
+    ClearLoadNotice('kb', 'load:search');
     Exit;
   end;
 
@@ -21672,6 +21934,9 @@ begin
   if FEndpointEdits.ContainsKey('kb') then
     FEndpointEdits['kb'].Text := '/v1/kb/search?q=' + UrlEncode(Query);
   SetStatus('searching KB...');
+  if FKBResultsHeader <> nil then
+    FKBResultsHeader.Text := 'Results';
+  SetListMessage(FKBResultsList, 'Searching for "' + Query + '"...');
 
   TTask.Run(
     procedure
@@ -21696,20 +21961,40 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Best: Double;
+          Chunk: Int64;
+          Count: Integer;
+          DocIdx: Integer;
           I: Integer;
+          Item: TListBoxItem;
           Memo: TMemo;
+          Name: string;
+          Path: string;
           Root: TJSONValue;
           Row: TJSONObject;
+          Score: Double;
+          Scores: TArray<Double>;
+          Share: Integer;
           Snippet: string;
           Value: TJSONValue;
+          Where: string;
         begin
+          if Seq <> FKBSearchSeq then
+            Exit;   { a later search, or a cleared box, owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('KB search failed: ' + ErrorText);
+            SetListMessage(FKBResultsList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('kb', 'KB search failed: ' + ErrorText, 'load:search');
             Exit;
           end;
+          ClearLoadNotice('kb', 'load:search');
+          Count := 0;
           if FKBResultsList <> nil then
+          begin
+            FKBResultsList.BeginUpdate;
             FKBResultsList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -21718,90 +22003,172 @@ begin
               if (Value is TJSONArray) and (FKBResultsList <> nil) then
               begin
                 Arr := TJSONArray(Value);
+                { The best score first: each hit is shown as a share of it. }
+                SetLength(Scores, Arr.Count);
+                Best := 0;
+                for I := 0 to Arr.Count - 1 do
+                begin
+                  Scores[I] := 0;
+                  if (Arr.Items[I] is TJSONObject) and
+                    (TJSONObject(Arr.Items[I]).GetValue('score') is TJSONNumber) then
+                    Scores[I] := TJSONNumber(TJSONObject(Arr.Items[I]).GetValue('score')).AsDouble;
+                  if Abs(Scores[I]) > Best then
+                    Best := Abs(Scores[I]);
+                end;
                 for I := 0 to Arr.Count - 1 do
                   if Arr.Items[I] is TJSONObject then
                   begin
                     Row := TJSONObject(Arr.Items[I]);
-                    Snippet := JsonAsString(Row, 'snippet');
-                    AddCardListItem(FKBResultsList, JsonAsString(Row, 'path'),
-                      Format('chunk %d, score %s%s%s',
-                      [JsonAsInt64(Row, 'chunk'), JsonAsString(Row, 'score'),
-                      sLineBreak, Copy(Snippet, 1, 180)]),
-                      JsonAsString(Row, 'path') + #9 + JsonAsString(Row,
-                      'chunk') + #9 + Snippet, 76, False);
+                    Path := JsonAsString(Row, 'path');
+                    Chunk := JsonAsInt64(Row, 'chunk');
+                    Score := Scores[I];
+                    DocIdx := FindKbDoc(FKBDocs, Path);
+                    if DocIdx >= 0 then
+                    begin
+                      Name := FKBDocs[DocIdx].Rel;
+                      Where := KbRootLabel(FKBDocs[DocIdx].Root);
+                    end
+                    else
+                    begin
+                      Name := NoteBaseName(Path);
+                      Where := KbDirOf(Path);
+                    end;
+                    Share := ScoreShare(Score, Best);
+                    Snippet := OneLineSnippet(JsonAsString(Row, 'snippet'), 0);
+                    Inc(Count);
+                    Item := AddCardListItem(FKBResultsList,
+                      IntToStr(Count) + '. ' + Name,
+                      'chunk ' + IntToStr(Chunk + 1) + META_SEP +
+                      IntToStr(Share) + '% of the best' + META_SEP + Where +
+                      sLineBreak + Snippet,
+                      Path + #9 + IntToStr(Chunk) + #9 + IntToStr(Share) + #9 +
+                      Where + #9 + Snippet, 76, False);
+                    SetCardHint(Item, Path + sLineBreak + 'Score ' +
+                      FormatFloat('0.###', Score) + ': ' + IntToStr(Share) +
+                      '% of the best match''s');
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FKBResultsList <> nil then
+              FKBResultsList.EndUpdate;
           end;
-          if FKBStatusLabel <> nil then
-            FKBStatusLabel.Text := Format('%d KB hit(s)',
-              [IfThen(FKBResultsList <> nil, FKBResultsList.Count, 0)]);
+          if FKBResultsHeader <> nil then
+          begin
+            if Count = 0 then
+              FKBResultsHeader.Text := 'Results'
+            else
+              FKBResultsHeader.Text := GroupedCount(Count, 'result', 'results') +
+                ' for "' + Query + '"';
+            FKBResultsHeader.Hint := FKBResultsHeader.Text;
+          end;
+          if Length(FKBDocs) > 0 then
+            AddListEmptyState(FKBResultsList, 'No matches for "' + Query +
+              '". Try fewer words, or a word the documents use.')
+          else
+            AddListEmptyState(FKBResultsList, 'Nothing to search yet. Upload ' +
+              'a document, or index a folder, then search it here.');
           if FPaneMemos.TryGetValue('kb', Memo) then
             Memo.Lines.Text := 'GET /v1/kb/search?q=' + Query +
               sLineBreak + 'HTTP ' + Status.ToString + sLineBreak +
               sLineBreak + FormatKbSearchText(ResponseText);
-          AddListEmptyState(FKBResultsList,
-            'No results. Index sources on this tab, then search again.');
           SetStatus('KB search complete');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.KbSelectPath(const Path: string; IsDir: Boolean);
+begin
+  FKBSelectedPath := Path;
+  FKBSelectedIsDir := IsDir;
+  if FKBOpenButton <> nil then
+    FKBOpenButton.Enabled := Path <> '';
+end;
+
 procedure TMasterDetailForm.KbResultsChange(Sender: TObject);
+{ A hit: its document, the chunk, its score's share, the folder, the
+  snippet. TagString is path, chunk, share, folder, snippet, tab-separated
+  (the snippet is on one line, so it holds no tab). }
 var
   Memo: TMemo;
   Parts: TArray<string>;
+  Chunk: Int64;
 begin
   if (FKBResultsList = nil) or (FKBResultsList.Selected = nil) then
     Exit;
   Parts := FKBResultsList.Selected.TagString.Split([#9]);
-  if Length(Parts) < 3 then
+  if Length(Parts) < 5 then
     Exit;
+  Chunk := StrToInt64Def(Parts[1], 0);
+  KbSelectPath(Parts[0], False);
   if FKBDetailMemo <> nil then
-    FKBDetailMemo.Lines.Text := Parts[0] + '  (chunk ' + Parts[1] + ')' +
-      sLineBreak + sLineBreak + Parts[2];
+    FKBDetailMemo.Lines.Text := Parts[0] + sLineBreak + 'chunk ' +
+      IntToStr(Chunk + 1) + ' of this document' + META_SEP + Parts[2] +
+      '% of the best match' + META_SEP + Parts[3] + sLineBreak + sLineBreak +
+      Parts[4];
   if FPaneMemos.TryGetValue('kb', Memo) then
     Memo.Lines.Text := 'KB Result' + sLineBreak +
       sLineBreak + 'Path:  ' + Parts[0] + sLineBreak + 'Chunk: ' + Parts[1] +
-      sLineBreak + sLineBreak + Parts[2];
+      sLineBreak + sLineBreak + Parts[4];
+end;
+
+procedure TMasterDetailForm.KbDocsChange(Sender: TObject);
+{ A document: where it is, its source, its chunks, when it changed. }
+var
+  Doc: TKbDoc;
+  Idx: Integer;
+  Parts: TArray<string>;
+  Text: string;
+begin
+  if (FKBDocList = nil) or (FKBDocList.Selected = nil) then
+    Exit;
+  Parts := FKBDocList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or (Parts[0] <> 'doc') then
+    Exit;
+  Idx := FindKbDoc(FKBDocs, Parts[1]);
+  if Idx < 0 then
+    Exit;
+  Doc := FKBDocs[Idx];
+  KbSelectPath(Doc.Path, False);
+  Text := Doc.Rel + sLineBreak + 'Source: ' + Doc.Root + sLineBreak +
+    'Path: ' + Doc.Path + sLineBreak + GroupedCount(Doc.Chunks, 'chunk',
+    'chunks');
+  if Doc.Mtime > 0 then
+    Text := Text + META_SEP + 'modified ' + FriendlyAge(IntToStr(Doc.Mtime)) +
+      ' (' + LocalStampText(Doc.Mtime) + ')';
+  if FKBDetailMemo <> nil then
+    FKBDetailMemo.Lines.Text := Text;
 end;
 
 procedure TMasterDetailForm.KbResultOpenFileClick(Sender: TObject);
-{ Jump from a KB search hit to the file it came from -- the web UI's
-  result-card click-through. TagString is path<TAB>chunk<TAB>text. }
+{ Jump from the selected hit or document to its file, or from a source to
+  its folder -- the web UI's result-card click-through. }
 var
-  Parts: TArray<string>;
   PathText: string;
 begin
-  if (FKBResultsList = nil) or (FKBResultsList.Selected = nil) then
-  begin
-    SetStatus('select a KB result first');
-    Exit;
-  end;
-  Parts := FKBResultsList.Selected.TagString.Split([#9]);
-  if Length(Parts) < 1 then
-    Exit;
-  PathText := Trim(Parts[0]);
+  PathText := Trim(FKBSelectedPath);
   if PathText = '' then
   begin
-    SetStatus('this result has no source path');
+    SetStatus('select a result, a document or a source first');
     Exit;
   end;
   SelectTabByText('Files');
-  { A KB hit is a FILE path. FilesOpenPath drives /v1/fs, the directory
-    listing, which the gateway 404s for a non-directory -- so the button
-    switched tabs and then failed. Use the same read/preview dispatch the
-    Files tab's own 'read' action uses. }
-  if IsPreviewImagePath(PathText) then
+  if FKBSelectedIsDir then
+    FilesOpenPath(PathText)
+  { A file: FilesOpenPath drives /v1/fs, the directory listing, which the
+    gateway 404s for a non-directory. Use the same read/preview dispatch
+    the Files tab's own 'read' action uses. }
+  else if IsPreviewImagePath(PathText) then
     FilesPreviewImagePath(PathText)
   else
     FilesReadPath(PathText);
 end;
 
 procedure TMasterDetailForm.KbSourcesChange(Sender: TObject);
+{ A source: its folder, how much of it is indexed, when it was added. }
 var
+  Added: Int64;
   Memo: TMemo;
   Obj: TJSONObject;
   Root: TJSONValue;
@@ -21817,15 +22184,20 @@ begin
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
+    KbSelectPath(JsonAsString(Obj, 'root'), True);
+    Added := JsonAsInt64(Obj, 'added_at');
     Text := TStringBuilder.Create;
     try
-      Text.AppendLine('KB Source');
+      Text.AppendLine(JsonAsString(Obj, 'root'));
+      Text.Append(GroupedCount(JsonAsInt64(Obj, 'files'), 'document',
+        'documents') + META_SEP + GroupedCount(JsonAsInt64(Obj, 'chunks'),
+        'chunk', 'chunks'));
+      if Added > 0 then
+        Text.Append(META_SEP + 'added ' + FriendlyAge(IntToStr(Added)) + ' (' +
+          LocalStampText(Added) + ')');
       Text.AppendLine;
-      Text.AppendLine(Format('%-10s %s', ['Root', JsonAsString(Obj, 'root')]));
-      Text.AppendLine(Format('%-10s %d', ['Files', JsonAsInt64(Obj, 'files')]));
-      Text.AppendLine(Format('%-10s %d', ['Chunks', JsonAsInt64(Obj, 'chunks')]));
-      if JsonAsString(Obj, 'updated_at') <> '' then
-        Text.AppendLine(Format('%-10s %s', ['Updated', JsonAsString(Obj, 'updated_at')]));
+      if KbIsUploads(JsonAsString(Obj, 'root')) then
+        Text.AppendLine('Uploads land here.');
       if FKBDetailMemo <> nil then
         FKBDetailMemo.Lines.Text := Text.ToString;
       Text.AppendLine;
@@ -21863,6 +22235,8 @@ begin
   if TFile.GetSize(FilePath) > 30 * 1024 * 1024 then
   begin
     SetStatus('KB file too large: max 30 MB');
+    ShowTabNotice('kb', ExtractFileName(FilePath) +
+      ' is over 30 MB, the most the KB takes in one upload.');
     Exit;
   end;
 
@@ -21931,9 +22305,10 @@ begin
                   sLineBreak + 'Indexed files: ' + Files.ToString +
                   sLineBreak + 'Indexed chunks: ' + Chunks.ToString +
                   sLineBreak + sLineBreak + 'Raw JSON:' + sLineBreak + ResponseText;
-                if FKBStatusLabel <> nil then
-                  FKBStatusLabel.Text := Format('indexed %s: %d file(s), %d chunk(s)',
-                    [Uploaded, Files, Chunks]);
+                { Said in the tab; the list reloads below and selects it. }
+                ShowTabNotice('kb', 'Indexed ' + Uploaded + ': ' +
+                  GroupedCount(Chunks, 'chunk', 'chunks') + '.', False);
+                FKBFreshDoc := Uploaded;
               end;
             finally
               Root.Free;
@@ -21949,7 +22324,10 @@ begin
                 'HTTP ' + Status.ToString + sLineBreak + sLineBreak + Summary;
           end;
           if ErrorText <> '' then
-            SetStatus('KB upload failed')
+          begin
+            SetStatus('KB upload failed');
+            ShowTabNotice('kb', 'Upload failed: ' + ErrorText);
+          end
           else
           begin
             SetStatus('KB upload complete');
