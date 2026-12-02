@@ -154,7 +154,6 @@ type
     FRestyling: Boolean;          { re-entrancy guard for RestyleCoreControls }
     { last payload each auto-refresh rendered, so an unchanged tick is a
       no-op instead of a clear-and-rebuild -- see StatsTimerTick }
-    FLastRelayPayload: string;
     FLastStatsPayload: string;
     FLastActivatedTab: string;
     FLogsAbort: Boolean;
@@ -245,6 +244,16 @@ type
     FRelayWorkerProviderEdit: TEdit;
     FRelayWorkerTimer: TTimer;
     FRelayWorkersList: TListBox;
+    { Which relay provider sends work to the workers, as a sentence. }
+    FRelayProviderLabel: TLabel;
+    { The five numbers, built once and rewritten in place: rebuilding the
+      cards every poll freed rows under the pointer. }
+    FRelayMetricLabels: array[0..4] of TLabel;
+    { The ids, models and counts the worker rows were built from: an equal
+      one on the next poll updates the rows' ages in place instead. }
+    FRelaySig: string;
+    FRelayLoadSeq: Integer;
+    FRelayTokenTried: Boolean;
     FSavedModel: string;
     FSending: Boolean;
     FSendButton: TButton;
@@ -704,6 +713,7 @@ type
     procedure QueueLogAppend(const Text: string);
     procedure RefreshClick(Sender: TObject);
     procedure RelayRefreshClick(Sender: TObject);
+    procedure RelayBuildMetrics;
     procedure RelayRenderSnippets(Sender: TObject);
     procedure RelaySnippetCopyClick(Sender: TObject);
     procedure RelayTimerTick(Sender: TObject);
@@ -6055,7 +6065,8 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := 112;
-  Btn.Text := 'Worker Token';
+  Btn.Text := 'Worker token';
+  Btn.Hint := 'Fetch the token a worker connects with (scoped to the relay)';
   Btn.OnClick := RelayTokenClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -6078,11 +6089,23 @@ begin
   FRelayStatusLabel := TLabel.Create(Self);
   FRelayStatusLabel.Parent := Row;
   FRelayStatusLabel.Align := TAlignLayout.Client;
-  FRelayStatusLabel.Text := 'Relay workers, scoped access, and local runtime setup.';
+  FRelayStatusLabel.Text := '';
   FRelayStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FRelayStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   FRelayStatusLabel.StyledSettings := FRelayStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
   UseStyledLabelColor(FRelayStatusLabel);
+
+  { "Relay provider lan is configured and is the default, so chats run on
+    these workers." -- or that none is, and what that means. }
+  FRelayProviderLabel := TLabel.Create(Self);
+  FRelayProviderLabel.Parent := Panel;
+  FRelayProviderLabel.Align := TAlignLayout.Top;
+  FRelayProviderLabel.Height := ROW_TEXT * 2;
+  FRelayProviderLabel.WordWrap := True;
+  FRelayProviderLabel.Text := '';
+  SetControlMargins(FRelayProviderLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FRelayProviderLabel, UI_MUTED, TXT_BODY, False);
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -6102,7 +6125,8 @@ begin
   FRelayShowTokenButton.Parent := Row;
   FRelayShowTokenButton.Align := TAlignLayout.Right;
   FRelayShowTokenButton.Width := 68;
-  FRelayShowTokenButton.Text := 'Show';
+  FRelayShowTokenButton.Text := 'Reveal';
+  FRelayShowTokenButton.Enabled := False;   { until there is a token }
   FRelayShowTokenButton.OnClick := RelayTokenToggleClick;
   SetControlMargins(FRelayShowTokenButton, GAP_S, 0, 0, 0);
 
@@ -6110,7 +6134,7 @@ begin
   FRelayTokenEdit.Parent := Row;
   FRelayTokenEdit.Align := TAlignLayout.Client;
   FRelayTokenEdit.Password := True;
-  FRelayTokenEdit.TextPrompt := 'relay-scoped token';
+  FRelayTokenEdit.TextPrompt := 'the worker token (Worker token fetches it)';
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -6202,7 +6226,7 @@ begin
   SetControlMargins(LeftPane, 0, 0, GAP_S, 0);
   SetControlPadding(LeftPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(LeftPane, True);
-  AddSectionHeader(LeftPane, 'Status and Setup');
+  AddSectionHeader(LeftPane, 'Status and setup');
 
   FRelaySnippetsMemo := TMemo.Create(Self);
   FRelaySnippetsMemo.Parent := LeftPane;
@@ -6229,6 +6253,7 @@ begin
   FRelayStatsList.Columns := 2;   { same 320px pane arithmetic as Stats }
   FRelayStatsList.Parent := LeftPane;
   FRelayStatsList.Align := TAlignLayout.Client;
+  RelayBuildMetrics;
 
   RelayRenderSnippets(nil);
 
@@ -6248,22 +6273,24 @@ begin
   FRelayWorkerDetailMemo.Height := 104;
   FRelayWorkerDetailMemo.ReadOnly := True;
   FRelayWorkerDetailMemo.WordWrap := True;
-  FRelayWorkerDetailMemo.Lines.Text := 'Select a worker to inspect activity and advertised capabilities.';
+  FRelayWorkerDetailMemo.Lines.Text := 'Select a worker to see its models, ' +
+    'when it was last heard from and how many requests it served.';
   SetControlMargins(FRelayWorkerDetailMemo, 0, GAP_S, 0, 0);
 
   FRelayWorkerDetailMetaLabel := TLabel.Create(Self);
   FRelayWorkerDetailMetaLabel.Parent := RightPane;
   FRelayWorkerDetailMetaLabel.Align := TAlignLayout.Bottom;
   FRelayWorkerDetailMetaLabel.Height := ROW_TEXT;
-  FRelayWorkerDetailMetaLabel.Text := 'Select a worker';
+  FRelayWorkerDetailMetaLabel.Text := '';
   FRelayWorkerDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FRelayWorkerDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FRelayWorkerDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FRelayWorkerDetailTitleLabel := TLabel.Create(Self);
   FRelayWorkerDetailTitleLabel.Parent := RightPane;
   FRelayWorkerDetailTitleLabel.Align := TAlignLayout.Bottom;
   FRelayWorkerDetailTitleLabel.Height := H_INPUT;
-  FRelayWorkerDetailTitleLabel.Text := 'Worker Detail';
+  FRelayWorkerDetailTitleLabel.Text := 'No worker selected';
   FRelayWorkerDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(FRelayWorkerDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
@@ -10476,6 +10503,31 @@ begin
   for I := 0 to Item.ChildrenCount - 1 do
     if Item.Children[I] is TRectangle then
       TRectangle(Item.Children[I]).OnClick := Handler;
+end;
+
+procedure SetCardDetail(Item: TListBoxItem; const Text: string);
+{ A card row's second line, rewritten in place (AddCardListItem's detail
+  label is the card's Client-aligned label). }
+var
+  Card: TFmxObject;
+  I: Integer;
+  J: Integer;
+begin
+  if Item = nil then
+    Exit;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+    begin
+      Card := Item.Children[I];
+      for J := 0 to Card.ChildrenCount - 1 do
+        if (Card.Children[J] is TLabel) and
+          (TLabel(Card.Children[J]).Align = TAlignLayout.Client) then
+        begin
+          if TLabel(Card.Children[J]).Text <> Text then
+            TLabel(Card.Children[J]).Text := Text;
+          Exit;
+        end;
+    end;
 end;
 
 procedure TMasterDetailForm.MemoryFileDetailCopyClick(Sender: TObject);
@@ -19060,11 +19112,70 @@ begin
     RelayRefreshClick(nil);
 end;
 
-procedure TMasterDetailForm.RelayWorkerListChange(Sender: TObject);
+procedure TMasterDetailForm.RelayBuildMetrics;
+{ The five relay numbers as cards, once; RelayRefreshClick rewrites their
+  values. }
+const
+  Names: array[0..4] of string = ('Workers online', 'Waiting', 'In flight',
+    'Completed', 'Failed');
 var
-  Caps: string;
+  Card: TRectangle;
+  I: Integer;
+  It: TListBoxItem;
+  NameLabel: TLabel;
+  ValueLabel: TLabel;
+begin
+  if FRelayStatsList = nil then
+    Exit;
+  for I := 0 to High(Names) do
+  begin
+    It := TListBoxItem.Create(FRelayStatsList);
+    It.Parent := FRelayStatsList;
+    It.Text := '';
+    It.Height := ROW_CARD;
+    It.HitTest := False;
+
+    Card := TRectangle.Create(It);
+    Card.Parent := It;
+    Card.Align := TAlignLayout.Client;
+    Card.HitTest := False;
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, False);
+    SetControlMargins(Card, 0, 3, 0, 3);
+    SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
+
+    NameLabel := TLabel.Create(Card);
+    NameLabel.Parent := Card;
+    NameLabel.Align := TAlignLayout.Top;
+    NameLabel.Height := 18;
+    NameLabel.Text := Names[I];
+    NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
+    UseStyledLabelColor(NameLabel);
+    NameLabel.TextSettings.Font.Size := TXT_BODY;
+
+    ValueLabel := TLabel.Create(Card);
+    ValueLabel.Parent := Card;
+    ValueLabel.Align := TAlignLayout.Client;
+    ValueLabel.Text := '-';
+    ValueLabel.StyledSettings := ValueLabel.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+    UseStyledLabelColor(ValueLabel);
+    ValueLabel.TextSettings.Font.Size := TXT_DISPLAY;
+    ValueLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
+    ValueLabel.TextSettings.VertAlign := TTextAlign.Center;
+    FRelayMetricLabels[I] := ValueLabel;
+  end;
+end;
+
+procedure TMasterDetailForm.RelayWorkerListChange(Sender: TObject);
+{ A worker: online or stale, when the gateway last heard from it, how many
+  requests it served, its models. }
+var
+  AgeKnown: Boolean;
+  AgeMs: Int64;
+  Caps: TArray<string>;
   CapsArr: TJSONArray;
   I: Integer;
+  Models: string;
   Obj: TJSONObject;
   Root: TJSONValue;
   Value: TJSONValue;
@@ -19078,29 +19189,49 @@ begin
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
-    Caps := '';
+    SetLength(Caps, 0);
     Value := Obj.GetValue('caps');
     if Value is TJSONArray then
     begin
       CapsArr := TJSONArray(Value);
+      SetLength(Caps, CapsArr.Count);
       for I := 0 to CapsArr.Count - 1 do
-      begin
-        if Caps <> '' then
-          Caps := Caps + ', ';
-        Caps := Caps + CapsArr.Items[I].Value;
-      end;
+        Caps[I] := CapsArr.Items[I].Value;
     end;
-    if Caps = '' then
-      Caps := '(wildcard)';
+    Models := RelayModelsText(Caps);
+    AgeKnown := Obj.GetValue('last_seen_age_ms') is TJSONNumber;
+    AgeMs := JsonAsInt64(Obj, 'last_seen_age_ms');
 
     if FRelayWorkerDetailTitleLabel <> nil then
       FRelayWorkerDetailTitleLabel.Text := JsonAsString(Obj, 'id');
     if FRelayWorkerDetailMetaLabel <> nil then
-      FRelayWorkerDetailMetaLabel.Text := Caps;
+    begin
+      if AgeKnown and (AgeMs > RELAY_STALE_MS) then
+        FRelayWorkerDetailMetaLabel.Text := 'Stale' + META_SEP + Models
+      else
+        FRelayWorkerDetailMetaLabel.Text := 'Online' + META_SEP + Models;
+      FRelayWorkerDetailMetaLabel.Hint := Models;
+    end;
     if FRelayWorkerDetailMemo <> nil then
-      FRelayWorkerDetailMemo.Lines.Text := Format('Requests seen: %d%sLast seen: %s',
-        [JsonAsInt64(Obj, 'requests_seen'), sLineBreak,
-        JsonAsString(Obj, 'last_seen')]);
+    begin
+      if not AgeKnown then
+        FRelayWorkerDetailMemo.Lines.Text := 'Last seen: unknown (an older ' +
+          'gateway sends only its own clock time: ' +
+          JsonAsString(Obj, 'last_seen') + ').'
+      else if AgeMs > RELAY_STALE_MS then
+        FRelayWorkerDetailMemo.Lines.Text := 'Stale: the gateway hasn''t ' +
+          'heard from it for over 30 s (last ' + RelayAgeText(AgeMs) + ').'
+      else
+        FRelayWorkerDetailMemo.Lines.Text := 'Online: connected and waiting ' +
+          'for work (heard from ' + RelayAgeText(AgeMs) + ').';
+      FRelayWorkerDetailMemo.Lines.Add('Requests served: ' +
+        GroupedInt(JsonAsInt64(Obj, 'requests_seen')));
+      if Length(Caps) = 0 then
+        FRelayWorkerDetailMemo.Lines.Add('Models: it names none, so it ' +
+          'takes requests for any model.')
+      else
+        FRelayWorkerDetailMemo.Lines.Add('Models: ' + Models);
+    end;
     SetStatus('relay worker selected');
   finally
     Root.Free;
@@ -19108,8 +19239,15 @@ begin
 end;
 
 procedure TMasterDetailForm.RelayRefreshClick(Sender: TObject);
+{ The relay's numbers, its workers (online or stale, when last heard from,
+  requests served, models; the one this Studio runs marked), and which
+  provider sends work to them. Rows are rebuilt only when a worker, its
+  models or its count changed; otherwise each poll rewrites their ages in
+  place. Only the latest load lands. }
 var
   Base: string;
+  Mine: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -19121,177 +19259,303 @@ begin
   SessionId := FActiveSessionId;
   if FRelayUrlEdit <> nil then
     FRelayUrlEdit.Text := Base;
+  Mine := '';
+  if RelayWorkerRunning and (FRelayWorkerIdEdit <> nil) then
+    Mine := Trim(FRelayWorkerIdEdit.Text);
+  { The worker token, once, so Reveal and the snippets have it. }
+  if not FRelayTokenTried and (FRelayTokenJson = '') then
+  begin
+    FRelayTokenTried := True;
+    RelayTokenClick(nil);
+  end;
   SetStatus('loading relay status...');
+  Inc(FRelayLoadSeq);
+  Seq := FRelayLoadSeq;
 
   TTask.Run(
     procedure
     var
       ErrorText: string;
+      ProvidersText: string;
       ResponseText: string;
       Status: Integer;
+      StatusProviders: Integer;
     begin
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET',
           '/v1/relay/status', '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('relay HTTP %d: %s', [Status, ResponseText]);
+        if Status = 503 then
+          raise Exception.Create('The relay is turned off on this gateway.')
+        else if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('Couldn''t load the workers (HTTP %d).',
+            [Status]);
       except
         on E: Exception do
           ErrorText := E.Message;
+      end;
+      try
+        ProvidersText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/providers', '', '', 'application/json', StatusProviders);
+        if not IsHttpOk(StatusProviders) then
+          ProvidersText := '';
+      except
+        ProvidersText := '';
       end;
 
       TThread.Queue(nil,
         procedure
         var
+          Age: Int64;
           Arr: TJSONArray;
-          Caps: string;
           CapsArr: TJSONArray;
+          CapsList: TArray<string>;
+          DefaultName: string;
+          Details: TArray<string>;
           I: Integer;
+          Ids: TArray<string>;
+          Item: TListBoxItem;
           J: Integer;
+          Jsons: TArray<string>;
+          K: Integer;
+          Known: Boolean;
           Memo: TMemo;
+          ModelsText: string;
+          N: Integer;
           Obj: TJSONObject;
+          Online: Integer;
+          ProvState: string;
+          Relays: TArray<string>;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          SelId: string;
+          ServedN: Int64;
+          Sig: string;
+          StaleCount: Integer;
           Value: TJSONValue;
-          procedure AddMetric(const Name, ValueText: string);
-          var
-            Card: TRectangle;
-            It: TListBoxItem;
-            NameLabel: TLabel;
-            ValueLabel: TLabel;
+
+          procedure SetMetrics(const A, B, C, D, E: string);
           begin
-            It := TListBoxItem.Create(FRelayStatsList);
-            It.Parent := FRelayStatsList;
-            It.Text := '';
-            It.Height := ROW_CARD;
-
-            Card := TRectangle.Create(It);
-            Card.Parent := It;
-            Card.Align := TAlignLayout.Client;
-            StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, False);
-            SetControlMargins(Card, 0, 3, 0, 3);
-            SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-            NameLabel := TLabel.Create(Card);
-            NameLabel.Parent := Card;
-            NameLabel.Align := TAlignLayout.Top;
-            NameLabel.Height := 18;
-            NameLabel.Text := Name;
-            NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
-            UseStyledLabelColor(NameLabel);
-            NameLabel.TextSettings.Font.Size := TXT_BODY;
-
-            ValueLabel := TLabel.Create(Card);
-            ValueLabel.Parent := Card;
-            ValueLabel.Align := TAlignLayout.Client;
-            ValueLabel.Text := ValueText;
-            ValueLabel.StyledSettings := ValueLabel.StyledSettings -
-              [TStyledSetting.FontColor, TStyledSetting.Size,
-              TStyledSetting.Style];
-            UseStyledLabelColor(ValueLabel);
-            ValueLabel.TextSettings.Font.Size := TXT_DISPLAY;
-            ValueLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-            ValueLabel.TextSettings.VertAlign := TTextAlign.Center;
+            if FRelayMetricLabels[0] <> nil then FRelayMetricLabels[0].Text := A;
+            if FRelayMetricLabels[1] <> nil then FRelayMetricLabels[1].Text := B;
+            if FRelayMetricLabels[2] <> nil then FRelayMetricLabels[2].Text := C;
+            if FRelayMetricLabels[3] <> nil then FRelayMetricLabels[3].Text := D;
+            if FRelayMetricLabels[4] <> nil then FRelayMetricLabels[4].Text := E;
           end;
+
         begin
-          { see StatsRefreshClick: identical payload means identical UI, so
-            do not tear down and rebuild rows every 5-second tick }
-          if ErrorText + '|' + ResponseText = FLastRelayPayload then
+          if Seq <> FRelayLoadSeq then
+            Exit;   { a later poll owns the tab }
+
+          { The provider line, from GET /v1/providers. }
+          if FRelayProviderLabel <> nil then
           begin
-            SetStatus('relay unchanged');
-            Exit;
+            SetLength(Relays, 0);
+            DefaultName := '';
+            ProvState := 'warn';
+            Root := TJSONObject.ParseJSONValue(ProvidersText);
+            try
+              if Root is TJSONObject then
+              begin
+                DefaultName := JsonAsString(TJSONObject(Root), 'default');
+                Value := TJSONObject(Root).GetValue('providers');
+                if Value is TJSONArray then
+                  for I := 0 to TJSONArray(Value).Count - 1 do
+                    if (TJSONArray(Value).Items[I] is TJSONObject) and
+                      SameText(JsonAsString(TJSONObject(TJSONArray(Value).Items[I]),
+                      'kind'), 'relay') then
+                    begin
+                      SetLength(Relays, Length(Relays) + 1);
+                      Relays[High(Relays)] := JsonAsString(
+                        TJSONObject(TJSONArray(Value).Items[I]), 'name');
+                    end;
+                FRelayProviderLabel.Text := RelayProviderText(Relays,
+                  DefaultName, ProvState);
+              end
+              else
+                FRelayProviderLabel.Text := 'Couldn''t check which providers ' +
+                  'use the relay.';
+            finally
+              Root.Free;
+            end;
+            if ProvState = 'warn' then
+              StyleLabel(FRelayProviderLabel, UI_WARN, TXT_BODY, False)
+            else
+              StyleLabel(FRelayProviderLabel, UI_MUTED, TXT_BODY, False);
           end;
-          FLastRelayPayload := ErrorText + '|' + ResponseText;
-          if FRelayStatsList <> nil then
-            FRelayStatsList.Clear;
-          if FRelayWorkersList <> nil then
-          begin
-            { the rebuild below reselects row 0 and calls the change handler
-              itself; change events from a list mid-teardown act on dying
-              rows }
-            FRelayWorkersList.OnChange := nil;
-            FRelayWorkersList.Clear;
-          end;
+
           if ErrorText <> '' then
           begin
-            if FRelayStatusLabel <> nil then
-              FRelayStatusLabel.Text := 'Relay failed: ' + ErrorText;
             SetStatus('relay failed');
+            SetMetrics('-', '-', '-', '-', '-');
+            FRelaySig := '';
             if FRelayWorkersList <> nil then
-              FRelayWorkersList.OnChange := RelayWorkerListChange;
+            begin
+              FRelayWorkersList.OnChange := nil;
+              try
+                SetListMessage(FRelayWorkersList, ErrorText);
+              finally
+                FRelayWorkersList.OnChange := RelayWorkerListChange;
+              end;
+            end;
+            ShowLoadNotice('relay', ErrorText);
+            if FRelayStatusLabel <> nil then
+              FRelayStatusLabel.Text := '';
             Exit;
           end;
+          ClearLoadNotice('relay');
+
+          { The workers, and what each row says. }
+          N := 0;
+          Online := 0;
+          StaleCount := 0;
+          Sig := Mine;
+          SetLength(Ids, 0);
+          SetLength(Details, 0);
+          SetLength(Jsons, 0);
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
-            if Root is TJSONObject then
-            begin
-              Obj := TJSONObject(Root);
-              if FRelayStatsList <> nil then
-              begin
-                AddMetric('Workers', JsonAsInt64(Obj, 'connected_workers').ToString);
-                AddMetric('Pending', JsonAsInt64(Obj, 'pending_requests').ToString);
-                AddMetric('Inflight', JsonAsInt64(Obj, 'inflight_requests').ToString);
-                AddMetric('Completed', JsonAsInt64(Obj, 'total_completed').ToString);
-                AddMetric('Failed', JsonAsInt64(Obj, 'total_failed').ToString);
-              end;
-              if FRelayStatusLabel <> nil then
-                FRelayStatusLabel.Text := Format('%d worker(s), %d pending, %d inflight',
-                  [JsonAsInt64(Obj, 'connected_workers'),
-                  JsonAsInt64(Obj, 'pending_requests'),
-                  JsonAsInt64(Obj, 'inflight_requests')]);
-              Value := Obj.GetValue('workers');
-              if (Value is TJSONArray) and (FRelayWorkersList <> nil) then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            Arr := nil;
+            if Obj.GetValue('workers') is TJSONArray then
+              Arr := TJSONArray(Obj.GetValue('workers'));
+            if Arr <> nil then
+              for I := 0 to Arr.Count - 1 do
+                if Arr.Items[I] is TJSONObject then
+                begin
+                  Row := TJSONObject(Arr.Items[I]);
+                  SetLength(CapsList, 0);
+                  if Row.GetValue('caps') is TJSONArray then
                   begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Caps := '';
-                    Value := Row.GetValue('caps');
-                    if Value is TJSONArray then
-                    begin
-                      CapsArr := TJSONArray(Value);
-                      for J := 0 to CapsArr.Count - 1 do
-                      begin
-                        if Caps <> '' then
-                          Caps := Caps + ', ';
-                        Caps := Caps + CapsArr.Items[J].Value;
-                      end;
-                    end;
-                    if Caps = '' then
-                      Caps := '(wildcard)';
-                    AddCardListItem(FRelayWorkersList, JsonAsString(Row, 'id'),
-                      Format('%s  |  seen %d  |  last %s', [Caps,
-                      JsonAsInt64(Row, 'requests_seen'),
-                      JsonAsString(Row, 'last_seen')]), Row.ToJSON, 62,
-                      I = 0);
+                    CapsArr := TJSONArray(Row.GetValue('caps'));
+                    SetLength(CapsList, CapsArr.Count);
+                    for K := 0 to CapsArr.Count - 1 do
+                      CapsList[K] := CapsArr.Items[K].Value;
                   end;
-              end;
-              if FRelayWorkersList <> nil then
-                if FRelayWorkersList.Count > 0 then
-                begin
-                  FRelayWorkersList.ItemIndex := 0;
-                  RelayWorkerListChange(FRelayWorkersList);
-                end
-                else
-                begin
-                  AddCardListItem(FRelayWorkersList, 'No workers connected',
-                    'Start or connect a relay worker to serve local requests.',
-                    '', 58, False);
-                  if FRelayWorkerDetailTitleLabel <> nil then
-                    FRelayWorkerDetailTitleLabel.Text := 'No workers connected';
-                  if FRelayWorkerDetailMetaLabel <> nil then
-                    FRelayWorkerDetailMetaLabel.Text := 'Relay idle';
-                  if FRelayWorkerDetailMemo <> nil then
-                    FRelayWorkerDetailMemo.Lines.Text :=
-                      'Start or connect a relay worker to serve local requests.';
+                  ModelsText := RelayModelsText(CapsList);
+                  ServedN := JsonAsInt64(Row, 'requests_seen');
+                  Known := Row.GetValue('last_seen_age_ms') is TJSONNumber;
+                  Age := JsonAsInt64(Row, 'last_seen_age_ms');
+                  SetLength(Ids, N + 1);
+                  SetLength(Details, N + 1);
+                  SetLength(Jsons, N + 1);
+                  Ids[N] := JsonAsString(Row, 'id');
+                  if Known and (Age > RELAY_STALE_MS) then
+                  begin
+                    Inc(StaleCount);
+                    Details[N] := 'Stale';
+                  end
+                  else
+                  begin
+                    Inc(Online);
+                    Details[N] := 'Online';
+                  end;
+                  if Known then
+                    Details[N] := Details[N] + META_SEP + 'seen ' +
+                      RelayAgeText(Age)
+                  else
+                    Details[N] := Details[N] + META_SEP + 'last seen unknown';
+                  Details[N] := Details[N] + META_SEP + GroupedCount(ServedN,
+                    'request', 'requests') + sLineBreak + ModelsText;
+                  Jsons[N] := Row.ToJSON;
+                  Sig := Sig + #10 + Ids[N] + #9 + ModelsText + #9 +
+                    IntToStr(ServedN);
+                  Inc(N);
                 end;
-            end;
+            SetMetrics(GroupedInt(Online),
+              GroupedInt(JsonAsInt64(Obj, 'pending_requests')),
+              GroupedInt(JsonAsInt64(Obj, 'inflight_requests')),
+              GroupedInt(JsonAsInt64(Obj, 'total_completed')),
+              GroupedInt(JsonAsInt64(Obj, 'total_failed')));
+            if FRelayStatusLabel <> nil then
+              FRelayStatusLabel.Text := RelayWorkersSummary(Online, StaleCount) +
+                META_SEP + GroupedInt(JsonAsInt64(Obj, 'pending_requests')) +
+                ' waiting' + META_SEP +
+                GroupedInt(JsonAsInt64(Obj, 'inflight_requests')) + ' in flight';
           finally
             Root.Free;
-            if FRelayWorkersList <> nil then
-              FRelayWorkersList.OnChange := RelayWorkerListChange;
+          end;
+
+          if FRelayWorkersList <> nil then
+          begin
+            if (N > 0) and (Sig = FRelaySig) and (FRelayWorkersList.Count = N) then
+            begin
+              { The same workers: their states and ages, in place. }
+              for I := 0 to N - 1 do
+              begin
+                Item := FRelayWorkersList.ListItems[I];
+                SetCardDetail(Item, Details[I]);
+                Item.TagString := Jsons[I];
+              end;
+              if FRelayWorkersList.Selected <> nil then
+                RelayWorkerListChange(FRelayWorkersList);
+            end
+            else
+            begin
+              FRelaySig := Sig;
+              { The worker selected now, to select again. }
+              SelId := '';
+              if FRelayWorkersList.Selected <> nil then
+              begin
+                Root := TJSONObject.ParseJSONValue(FRelayWorkersList.Selected.TagString);
+                try
+                  if Root is TJSONObject then
+                    SelId := JsonAsString(TJSONObject(Root), 'id');
+                finally
+                  Root.Free;
+                end;
+              end;
+              Sel := -1;
+              { change events from a list mid-teardown act on dying rows }
+              FRelayWorkersList.OnChange := nil;
+              try
+                FRelayWorkersList.BeginUpdate;
+                try
+                  FRelayWorkersList.Clear;
+                  for J := 0 to N - 1 do
+                  begin
+                    if (Mine <> '') and (Ids[J] = Mine) then
+                      AddCardListItem(FRelayWorkersList, Ids[J] + META_SEP +
+                        'This Studio', Details[J], Jsons[J], 72, True)
+                    else
+                      AddCardListItem(FRelayWorkersList, Ids[J], Details[J],
+                        Jsons[J], 72, False);
+                    if (SelId <> '') and (Ids[J] = SelId) then
+                      Sel := J;
+                  end;
+                finally
+                  FRelayWorkersList.EndUpdate;
+                end;
+                if N = 0 then
+                  AddListEmptyState(FRelayWorkersList, 'No workers connected. A ' +
+                    'worker is a machine that runs models for this gateway: start ' +
+                    'one here with Connect, or run pasclaw relay on another ' +
+                    'machine. It shows up as soon as it connects.')
+                else
+                begin
+                  if Sel < 0 then
+                    Sel := 0;
+                  FRelayWorkersList.ItemIndex := Sel;
+                end;
+              finally
+                FRelayWorkersList.OnChange := RelayWorkerListChange;
+              end;
+              if N > 0 then
+                RelayWorkerListChange(FRelayWorkersList)
+              else
+              begin
+                if FRelayWorkerDetailTitleLabel <> nil then
+                  FRelayWorkerDetailTitleLabel.Text := 'No workers connected';
+                if FRelayWorkerDetailMetaLabel <> nil then
+                  FRelayWorkerDetailMetaLabel.Text := '';
+                if FRelayWorkerDetailMemo <> nil then
+                  FRelayWorkerDetailMemo.Lines.Text := 'Start a worker with ' +
+                    'Connect, or run pasclaw relay on another machine with the ' +
+                    'worker token.';
+              end;
+            end;
           end;
           if FPaneMemos.TryGetValue('relay', Memo) then
             Memo.Lines.Text := 'GET /v1/relay/status' + sLineBreak +
@@ -19312,7 +19576,7 @@ begin
   FRelayTokenEdit.Password := not FRelayTokenEdit.Password;
   if FRelayShowTokenButton <> nil then
     if FRelayTokenEdit.Password then
-      FRelayShowTokenButton.Text := 'Show'
+      FRelayShowTokenButton.Text := 'Reveal'
     else
       FRelayShowTokenButton.Text := 'Hide';
 
@@ -19360,6 +19624,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('relay token failed: ' + ErrorText);
+            ShowTabNotice('relay', 'Couldn''t fetch the worker token: ' +
+              ErrorText);
             Exit;
           end;
           RelayToken := '';
@@ -19375,6 +19641,9 @@ begin
             FRelayUrlEdit.Text := Base;
           if FRelayTokenEdit <> nil then
             FRelayTokenEdit.Text := RelayToken;
+          { Reveal has something to show only now. }
+          if FRelayShowTokenButton <> nil then
+            FRelayShowTokenButton.Enabled := RelayToken <> '';
           RelayRenderSnippets(nil);
           if FPaneMemos.TryGetValue('relay', Memo) then
             Memo.Lines.Text := FormatRelayTokenText(FRelayTokenJson);

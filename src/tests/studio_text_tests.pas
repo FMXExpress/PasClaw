@@ -27,7 +27,9 @@ program studio_text_tests;
     - the Checkpoints tab: the common folder, paths inside it, Added /
       Changed / Edited, the restored note, the gateway's timestamps, the
       short age;
-    - the Stats tab: a share as a percentage, the reset note.
+    - the Stats tab: a share as a percentage, the reset note;
+    - the Relay tab: names joined with "and", the provider line in its
+      three states, a worker's models, ages, the online / stale line.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -501,6 +503,48 @@ begin
     'Reset again once they are idle.', 'three did');
 end;
 
+procedure TestRelay;
+var
+  State: string;
+begin
+  WriteLn('the Relay tab');
+  CheckEq(JoinAnd([]), '', 'no names');
+  CheckEq(JoinAnd(['a']), 'a', 'one name');
+  CheckEq(JoinAnd(['a', 'b']), 'a and b', 'two names');
+  CheckEq(JoinAnd(['a', 'b', 'c']), 'a, b and c', 'three names');
+
+  CheckEq(RelayProviderText(['lan', 'gpu'], 'LAN', State),
+    'Relay provider lan is configured and is the default, so chats run on ' +
+    'these workers. Also configured: gpu.', 'the default is a relay (case ignored), another too');
+  Check(State = 'ok', 'that is good news');
+  CheckEq(RelayProviderText(['lan'], 'openai', State),
+    'Relay provider lan is configured, but it isn''t the default (openai is), ' +
+    'so only chats that choose it run here.', 'a relay that is not the default');
+  Check(State = 'info', 'that is worth knowing');
+  CheckEq(RelayProviderText(['a', 'b'], '', State),
+    'Relay providers a and b are configured, but none is the default, so only ' +
+    'chats that choose one of them run here.', 'two relays, no default named');
+  CheckEq(RelayProviderText([], 'openai', State),
+    'No relay provider is configured, so connected workers get no requests. ' +
+    'Add a provider of kind relay in Settings.', 'no relay provider');
+  Check(State = 'warn', 'that is a warning');
+
+  CheckEq(RelayModelsText(['llama3', ' ', 'qwen2']), 'llama3, qwen2', 'models, blanks skipped');
+  CheckEq(RelayModelsText([]), 'Any model', 'none named: any model');
+
+  CheckEq(RelayAgeText(1200), 'just now', 'a second');
+  CheckEq(RelayAgeText(-50), 'just now', 'a clock a little ahead');
+  CheckEq(RelayAgeText(12400), '12s ago', 'seconds');
+  CheckEq(RelayAgeText(5 * 60000), '5m ago', 'minutes');
+  CheckEq(RelayAgeText(3 * 3600000), '3h ago', 'hours');
+  CheckEq(RelayAgeText(50 * 3600000), '2d ago', 'days');
+  Check(RELAY_STALE_MS = 30000, 'stale after 30 s, as in the web UI');
+
+  CheckEq(RelayWorkersSummary(0, 0), 'No workers online', 'none');
+  CheckEq(RelayWorkersSummary(1, 0), '1 worker online', 'one');
+  CheckEq(RelayWorkersSummary(2, 1), '2 workers online' + META_SEP + '1 stale', 'two, one stale');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -586,6 +630,7 @@ begin
   TestCron;
   TestCheckpoints;
   TestStats;
+  TestRelay;
   TestMarkdown;
   if Failures > 0 then
   begin

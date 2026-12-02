@@ -151,7 +151,21 @@ Studio gets the same pass, one PR per step, measured against
      web UI counts.
    - Usage counters off: a notice naming the setting. Nothing counted
      yet: where totals come from. Only the latest refresh lands.
-9. Relay: provider line, model chips, online / stale, token eye toggle.
+9. ✅ **Relay.**
+   - A provider line: which provider of kind relay is configured and
+     whether it is the default (so chats run on these workers), or that
+     none is and workers get no requests (in warning ink).
+   - Workers: Online or Stale (nothing heard for 30 s, as the web UI),
+     "seen 12s ago", requests served, and their models ("Any model" when
+     they name none); the worker this Studio started is marked.
+     "2 workers online · 1 stale · 3 waiting · 1 in flight" above.
+   - The five numbers are built once and rewritten in place, and worker
+     rows are rebuilt only when a worker, its models or its count change:
+     each poll otherwise rewrites ages in place (the old rebuild-per-poll
+     freed rows under the pointer). The selected worker stays selected.
+   - The worker token is fetched with the tab; Reveal / Hide is enabled
+     only once there is one; a failed fetch says so. A relay that is off
+     (503) says so instead of an error code.
 10. Logs: level chips, filter, Pause / Resume, Latest, a ring buffer.
 11. MCP: each server's state and error, catalog, restart prompt.
 12. Vault: suggested queries instead of searching "delphi" on open; entry

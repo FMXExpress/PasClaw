@@ -23,6 +23,8 @@ unit PasclawText;
       src/main.pas; Added / Changed; what an Undo restored; the gateway's
       local timestamps, and how long ago.
     - The Stats tab: a row's share of its table, and what a Reset did.
+    - The Relay tab: which relay provider sends work to the workers, a
+      worker's models, how long since it was heard from, online or stale.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -299,6 +301,31 @@ function SharePercentText(Part, Total: Int64): string;
 (* What POST /v1/stats/reset did: "Totals reset.", or which sessions kept
    their counters because a turn was running in them. *)
 function StatsResetNote(Skipped: Int64): string;
+
+const
+  { A worker the gateway hasn't heard from for longer is shown stale --
+    the web UI's Relay tab uses the same 30 s. }
+  RELAY_STALE_MS = 30000;
+
+(* "a", "a and b", "a, b and c". *)
+function JoinAnd(const Names: array of string): string;
+
+(* The Relay tab's provider line: whether a provider of kind relay is
+   configured and is the default (State 'ok'), configured but not the
+   default ('info'), or missing ('warn'), in a sentence. *)
+function RelayProviderText(const RelayNames: array of string;
+  const DefaultName: string; out State: string): string;
+
+(* A worker's models, comma-separated; "Any model" when it names none. *)
+function RelayModelsText(const Caps: array of string): string;
+
+(* How long since the gateway heard from a worker: just now, 12s ago,
+   5m ago, 3h ago, 2d ago. *)
+function RelayAgeText(AgeMs: Int64): string;
+
+(* Online / stale counts as a line: "2 workers online · 1 stale",
+   "1 worker online", "No workers online". *)
+function RelayWorkersSummary(Online, Stale: Integer): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1484,6 +1511,127 @@ begin
   else
     Result := 'Totals reset, except ' + IntToStr(Skipped) + ' sessions ' +
       'that are in use right now. Reset again once they are idle.';
+end;
+
+{ ---- the Relay tab ---- }
+
+function JoinAnd(const Names: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Names) do
+  begin
+    if i > 0 then
+    begin
+      if i = High(Names) then
+        Result := Result + ' and '
+      else
+        Result := Result + ', ';
+    end;
+    Result := Result + Names[i];
+  end;
+end;
+
+function RelayProviderText(const RelayNames: array of string;
+  const DefaultName: string; out State: string): string;
+var
+  i, DefIdx: Integer;
+  Others: array of string;
+begin
+  DefIdx := -1;
+  for i := 0 to High(RelayNames) do
+    if SameText(RelayNames[i], DefaultName) then
+    begin
+      DefIdx := i;
+      Break;
+    end;
+  if DefIdx >= 0 then
+  begin
+    State := 'ok';
+    Result := 'Relay provider ' + RelayNames[DefIdx] + ' is configured and is ' +
+      'the default, so chats run on these workers.';
+    SetLength(Others, 0);
+    for i := 0 to High(RelayNames) do
+      if i <> DefIdx then
+      begin
+        SetLength(Others, Length(Others) + 1);
+        Others[High(Others)] := RelayNames[i];
+      end;
+    if Length(Others) > 0 then
+      Result := Result + ' Also configured: ' + JoinAnd(Others) + '.';
+  end
+  else if Length(RelayNames) > 0 then
+  begin
+    State := 'info';
+    if Length(RelayNames) = 1 then
+      Result := 'Relay provider ' + RelayNames[0] + ' is configured, but it ' +
+        'isn''t the default'
+    else
+      Result := 'Relay providers ' + JoinAnd(RelayNames) + ' are configured, ' +
+        'but none is the default';
+    if DefaultName <> '' then
+      Result := Result + ' (' + DefaultName + ' is)';
+    if Length(RelayNames) = 1 then
+      Result := Result + ', so only chats that choose it run here.'
+    else
+      Result := Result + ', so only chats that choose one of them run here.';
+  end
+  else
+  begin
+    State := 'warn';
+    Result := 'No relay provider is configured, so connected workers get no ' +
+      'requests. Add a provider of kind relay in Settings.';
+  end;
+end;
+
+function RelayModelsText(const Caps: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Caps) do
+    if Trim(Caps[i]) <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + ', ';
+      Result := Result + Trim(Caps[i]);
+    end;
+  if Result = '' then
+    Result := 'Any model';
+end;
+
+function RelayAgeText(AgeMs: Int64): string;
+var
+  S, M, H: Int64;
+begin
+  if AgeMs < 0 then
+    AgeMs := 0;
+  S := (AgeMs + 500) div 1000;
+  if S < 5 then
+    Exit('just now');
+  if S < 60 then
+    Exit(IntToStr(S) + 's ago');
+  M := S div 60;
+  if M < 60 then
+    Exit(IntToStr(M) + 'm ago');
+  H := M div 60;
+  if H < 24 then
+    Result := IntToStr(H) + 'h ago'
+  else
+    Result := IntToStr(H div 24) + 'd ago';
+end;
+
+function RelayWorkersSummary(Online, Stale: Integer): string;
+begin
+  if Online = 0 then
+    Result := 'No workers online'
+  else if Online = 1 then
+    Result := '1 worker online'
+  else
+    Result := IntToStr(Online) + ' workers online';
+  if Stale > 0 then
+    Result := Result + META_SEP + IntToStr(Stale) + ' stale';
 end;
 
 { ---- Markdown as text ---- }
