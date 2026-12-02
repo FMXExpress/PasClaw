@@ -18216,11 +18216,11 @@ begin
         var
           Exists: Boolean;
           Kind: string;
+          AppObj: TJSONObject;
+          AppRoot: TJSONValue;
           Log: TJSONValue;
           Note: string;
-          Obj: TJSONObject;
           Ready: Boolean;
-          Root: TJSONValue;
           RunUrl: string;
           Runnable: Boolean;
         begin
@@ -18244,23 +18244,23 @@ begin
             FAppNoteLabel.Visible := True;
             Exit;
           end;
-          Root := TJSONObject.ParseJSONValue(AppText);
+          AppRoot := TJSONObject.ParseJSONValue(AppText);
           try
-            if not (Root is TJSONObject) then
+            if not (AppRoot is TJSONObject) then
               Exit;
-            Obj := TJSONObject(Root);
-            Exists := JsonAsBool(Obj, 'exists');
-            Ready := JsonAsBool(Obj, 'ready');
-            Runnable := JsonAsBool(Obj, 'runnable');
-            Kind := JsonAsString(Obj, 'kind');
-            FAppName := JsonAsString(Obj, 'name');
+            AppObj := TJSONObject(AppRoot);
+            Exists := JsonAsBool(AppObj, 'exists');
+            Ready := JsonAsBool(AppObj, 'ready');
+            Runnable := JsonAsBool(AppObj, 'runnable');
+            Kind := JsonAsString(AppObj, 'kind');
+            FAppName := JsonAsString(AppObj, 'name');
             if FAppName = '' then
               FAppName := Proj;
-            FAppRunState := JsonAsString(Obj, 'run_state');
-            FAppRunCommand := JsonAsString(Obj, 'run_command');
-            RunUrl := JsonAsString(Obj, 'run_url');
+            FAppRunState := JsonAsString(AppObj, 'run_state');
+            FAppRunCommand := JsonAsString(AppObj, 'run_command');
+            RunUrl := JsonAsString(AppObj, 'run_url');
           finally
-            Root.Free;
+            AppRoot.Free;
           end;
           FAppTitleLabel.Text := FAppName;
           FAppTitleLabel.Hint := Proj;
