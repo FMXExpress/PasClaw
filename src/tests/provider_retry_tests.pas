@@ -1,7 +1,10 @@
 program provider_retry_tests;
 (*
   Covers the bounded same-provider retry added alongside the
-  "a dead provider is not a model turn" guard.
+  "a dead provider is not a model turn" guard, and the wait between
+  tries: a provider's own Retry-After / RetryInfo when it asks for
+  longer than our backoff, no retry when it asks for longer than
+  ProviderRetryMaxWaitMs, and a Stop that doesn't sit out the wait.
 
   Two behaviours, and the second matters as much as the first:
 
@@ -42,6 +45,7 @@ type
     Calls: Integer;
     FailStatus: Integer;
     FailTimes: Integer;
+    RetryAfterMs: Integer;   { what each failure asks the caller to wait }
     function Chat(const Messages: array of TMessage;
                   const Tools:    array of TToolDefinition;
                   const Model:    string;
@@ -69,6 +73,7 @@ begin
   begin
     Result.StatusCode := FailStatus;
     Result.Content    := 'transient';
+    Result.RetryAfterMs := RetryAfterMs;
     Exit;
   end;
   Result.StatusCode   := 200;
@@ -91,7 +96,27 @@ function TFlakyProvider.SupportsThinking: Boolean;     begin Result := False; en
 function TFlakyProvider.SupportsNativeSearch: Boolean; begin Result := False; end;
 function TFlakyProvider.SupportsStreaming: Boolean;    begin Result := False; end;
 
-function RunOnce(FailStatus, FailTimes, Attempts: Integer;
+type
+  { ShouldCancel for the loop: says yes once CancelAfterMs has passed. }
+  TCanceller = class
+    Start: QWord;
+    CancelAfterMs: Integer;
+    function ShouldCancel: Boolean;
+  end;
+
+function TCanceller.ShouldCancel: Boolean;
+begin
+  Result := (CancelAfterMs >= 0) and (GetTickCount64 - Start >= QWord(CancelAfterMs));
+end;
+
+var
+  LastElapsedMs: QWord;
+
+{ RetryAfterMs: what each failure asks for. MaxWaitMs: the loop's cap,
+  0 = its default. CancelAfterMs: Stop after this long, -1 = never.
+  LastElapsedMs is how long the loop took. }
+function RunWith(FailStatus, FailTimes, Attempts, RetryAfterMs, MaxWaitMs,
+                 CancelAfterMs: Integer;
                  out Calls: Integer; out Content: string): Boolean;
 var
   P: TFlakyProvider;
@@ -100,11 +125,15 @@ var
   Cfg: TToolLoopConfig;
   Loop: TToolLoopResult;
   Msgs: TMessageArray;
+  C: TCanceller;
 begin
   P := TFlakyProvider.Create;
   P.FailStatus := FailStatus;
   P.FailTimes  := FailTimes;
+  P.RetryAfterMs := RetryAfterMs;
   Prov := P;
+  C := TCanceller.Create;
+  C.CancelAfterMs := CancelAfterMs;
   Reg := TToolRegistry.Create;
   try
     Cfg := Default(TToolLoopConfig);
@@ -114,14 +143,25 @@ begin
     Cfg.MaxIterations := 4;
     Cfg.ProviderRetryAttempts  := Attempts;
     Cfg.ProviderRetryBackoffMs := 1;   { keep the suite fast }
+    Cfg.ProviderRetryMaxWaitMs := MaxWaitMs;
+    if CancelAfterMs >= 0 then Cfg.ShouldCancel := C.ShouldCancel;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'go');
+    C.Start := GetTickCount64;
     Result  := RunToolLoop(Cfg, Msgs, Loop);
+    LastElapsedMs := GetTickCount64 - C.Start;
     Calls   := P.Calls;
     Content := Loop.Content;
   finally
     Reg.Free;
+    C.Free;
   end;
+end;
+
+function RunOnce(FailStatus, FailTimes, Attempts: Integer;
+                 out Calls: Integer; out Content: string): Boolean;
+begin
+  Result := RunWith(FailStatus, FailTimes, Attempts, 0, 0, -1, Calls, Content);
 end;
 
 procedure TestTransientIsRetried;
@@ -158,7 +198,47 @@ begin
   Check(Calls = 1, 'no retry when attempts is 0 (got ' + IntToStr(Calls) + ')');
 end;
 
+procedure TestProviderWaitIsHonoured;
+var Calls: Integer; C: string;
 begin
+  WriteLn('a longer wait the provider asks for wins over the backoff');
+  RunWith(429, 1, 2, 600, 0, -1, Calls, C);
+  Check(Calls = 2, 'retried once (got ' + IntToStr(Calls) + ' calls)');
+  Check(C = 'recovered', 'and recovered');
+  Check(LastElapsedMs >= 550, 'after waiting the 600 ms asked for, not the 1 ms backoff (took ' +
+        IntToStr(LastElapsedMs) + ' ms)');
+end;
+
+procedure TestTooLongWaitIsNotRetried;
+var Calls: Integer; C: string;
+begin
+  WriteLn('a wait longer than the cap is not retried');
+  { Just over the default 60 s cap. (The daily cap asks for 34363 s;
+    a wait barely over the cap fails this in a minute should the cap
+    break, where the real one would hang the suite for hours.) }
+  RunWith(429, 99, 2, 61000, 0, -1, Calls, C);
+  Check(Calls = 1, 'a 61 s wait with the default 60 s cap: 1 call (got ' +
+        IntToStr(Calls) + ')');
+  Check(LastElapsedMs < 2000, 'and no sleeping (took ' + IntToStr(LastElapsedMs) + ' ms)');
+  RunWith(429, 99, 2, 500, 100, -1, Calls, C);
+  Check(Calls = 1, 'a 500 ms wait over a 100 ms cap: 1 call (got ' + IntToStr(Calls) + ')');
+end;
+
+procedure TestStopDuringWait;
+var Calls: Integer; C: string;
+begin
+  WriteLn('Stop does not sit out the wait');
+  RunWith(429, 1, 2, 5000, 0, 300, Calls, C);
+  Check(Calls = 1, 'cancelled during a 5 s wait: no second call (got ' +
+        IntToStr(Calls) + ')');
+  Check(LastElapsedMs < 2500, 'and the loop ended promptly (took ' +
+        IntToStr(LastElapsedMs) + ' ms)');
+end;
+
+begin
+  TestProviderWaitIsHonoured;
+  TestTooLongWaitIsNotRetried;
+  TestStopDuringWait;
   TestTransientIsRetried;
   TestRetryIsBounded;
   TestPermanentIsNotRetried;

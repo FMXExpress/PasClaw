@@ -103,6 +103,12 @@ pasclaw model list openai                    # show cached roster
 
 When the primary returns `429` / `5xx` / network / TLS error, PasClaw walks `fallbacks[]` in order, calling each `name` in turn until one returns `2xx` or all fail. Single-provider failure surfaces directly when `fallbacks[]` is empty.
 
+### Retries
+
+Before the fallback walk, a `408` / `429` / `5xx` from the primary is retried on the same provider, up to `provider_retry_attempts` times (default `2`; `0` turns it off). Network and TLS errors are not retried here: a missing gateway or an unresolvable host fails the same way again, and the fallback walk covers "this provider is down".
+
+The wait before each try is `provider_retry_backoff_ms` (default `750`, doubling each time), or what the provider asked for when that is longer: Gemini's `RetryInfo.retryDelay` in the error body, or a `Retry-After` / `retry-after-ms` header (OpenAI, Anthropic and compatible servers). A per-minute limit asks for seconds and gets them. A wait longer than `provider_retry_max_wait_ms` (default `60000`) gets no retry at all — a daily quota asks for hours — so the fallback walk, or the error, comes at once. Stop ends a wait in progress.
+
 For embedders the same chain is available code-driven via `Agent.SetProvider(...)`.
 
 ## Prompt caching
@@ -137,7 +143,7 @@ Each routed turn surfaces `(routed -> <provider>, auto-routed)` in the assistant
 
 Auto-detected per provider on supported routes:
 
-- **Gemini native search grounding** — server-side `google_search` tool, default-on for Gemini 3+ in the function-calling combo.
+- **Gemini native search grounding** — server-side `google_search` tool, default-on for Gemini 3+ in the function-calling combo. A free-tier key has no grounding, and Gemini refuses a grounded request from it with a `429` that names no quota; PasClaw then sends the request once more without `google_search`, and when that goes through it stops sending it for that key for the rest of the process (logged once). Set `gemini_server_tools.google_search` to `false` to skip the first try.
 - **Gemini 3 `thoughtSignature`** — round-tripped on `functionCall` parts for tool-use continuations; server-side `call_id` → signature cache on `/v1/responses` so stock OpenAI clients (Codex CLI etc.) keep signatures across turns.
 - **OpenAI `web_search_options`** — server-side web search, default-on for genuine OpenAI endpoints only (compatibility shims skip it).
 - **Perplexity Sonar citation collation** — one synthesised answer plus the source URLs the model consulted.

@@ -852,6 +852,12 @@ type
        already covers "this provider is down". *)
     ProviderRetryAttempts:  Integer;
     ProviderRetryBackoffMs: Integer;
+    (* The longest wait a provider may ask for before a retry (a 429's
+       Retry-After, Gemini's RetryInfo) that the retry still honours. A
+       per-minute limit asks for seconds and is worth the wait; a daily
+       quota asks for hours, and then there is no retry -- the fallback
+       walk or the error comes at once. Default 60000. *)
+    ProviderRetryMaxWaitMs: Integer;
     (* OFF by default: when True, the model gets a `cron` tool that can
        list/add/remove scheduled jobs by editing config.json's crons[].
        Bounded by design -- a cron entry only runs an EXISTING operator-
@@ -1542,7 +1548,8 @@ begin
   VaultToolsEnabled    := False; { off by default per the bench-grounded "stock = lean-edit shape" verdict (bench/swe/README.md). Vault entries are never called across the bench's 45+ cells -- the model has them as training data. Onboarding asks (default Y for operators who DO use the vault). }
   ProfileName          := '';    { filled in by LoadConfig once a profile's layers apply }
   ProviderRetryAttempts  := 2;    { matches StreamReliability.EmptyRetryAttempts }
-  ProviderRetryBackoffMs := 750;  { doubles per attempt: 750, 1500 }
+  ProviderRetryBackoffMs := 750;  { doubles per attempt: 750, 1500; a longer wait the provider asks for wins }
+  ProviderRetryMaxWaitMs := 60000; { a per-minute limit's wait, not a daily quota's }
   WebFetchEnabled      := True;  { on by default: the tool clearly documents that it returns readable plain text (HTML tags stripped, entities decoded) capped at max_chars (default 50000, save_to bypasses), so the model knows what it gets -- and a "read this URL" task shouldn't have to fall back to hand-rolled shell curl + HTML scraping. Also enables memory_fetch (RegisterMemoryFetchTool is gated on EnableWebFetch in NewBuiltinRegistry). Onboarding asks; operators wanting no outbound HTTP from the agent set web_fetch_enabled: false. }
   FastModel            := '';    { empty = resolve one; see TConfig.FastModel }
   CronToolEnabled      := False; { off by default -- model-scheduled background jobs are an opt-in autonomy step (runs existing skills only). }
@@ -2731,6 +2738,7 @@ begin
     WebFetchEnabled     := Root.GetBool('web_fetch_enabled',     WebFetchEnabled);
     ProviderRetryAttempts  := Integer(Root.GetInt('provider_retry_attempts',   ProviderRetryAttempts));
     ProviderRetryBackoffMs := Integer(Root.GetInt('provider_retry_backoff_ms', ProviderRetryBackoffMs));
+    ProviderRetryMaxWaitMs := Integer(Root.GetInt('provider_retry_max_wait_ms', ProviderRetryMaxWaitMs));
     CronToolEnabled     := Root.GetBool('cron_tool_enabled',     CronToolEnabled);
     FastModel           := Root.GetStr ('fast_model',            FastModel);
     DesktopToolsEnabled := Root.GetBool('desktop_tools_enabled', DesktopToolsEnabled);

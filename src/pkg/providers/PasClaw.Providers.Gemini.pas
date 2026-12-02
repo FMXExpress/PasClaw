@@ -109,12 +109,199 @@ function BuildRequest(const Messages: array of TMessage;
    Gemini's own 400 with a useful pointer. Exposed for tests. *)
 function SanitizeSchemaForGemini(const RawSchema: string): string;
 
+(* How long a Gemini error asked the caller to wait, in milliseconds:
+   the `retryDelay` of the body's google.rpc.RetryInfo detail ("37s",
+   "0.5s", "34363s" for a daily quota). 0 when the body names none. *)
+function GeminiRetryDelayMs(const ErrorBody: string): Integer;
+
+(* True when a refusal of a request that carried google_search reads as
+   the key refusing Google Search, so the same request without it may
+   go through. Free-tier keys have no grounding, and Gemini answers a
+   grounded request from one with a 429 that names no quota at all --
+   where a real rate limit names its quota (QuotaFailure.quotaId, e.g.
+   GenerateRequestsPerMinutePerProjectPerModel-FreeTier). So: a 429
+   naming no quota, or naming a search/grounding one; or a 400/403
+   whose text is about search or grounding. *)
+function GeminiRefusedGrounding(StatusCode: Integer;
+                                const ErrorBody: string): Boolean;
+
+(* Forget every key learned to lack grounding. For tests. *)
+procedure ResetGeminiGroundingMemory;
+
 implementation
 
 uses
+  SyncObjs,
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
   PasClaw.Logger;
+
+(* Keys that turned out to have no Google Search grounding, for the life
+   of the process -- once a key has refused it, every later request from
+   it goes without, instead of paying a refused round trip each time.
+   Held as fingerprints, not the keys. Process-wide rather than per
+   provider object because the gateway builds providers per request. *)
+var
+  GGroundingLock: TCriticalSection;
+  GNoGroundingKeys: TStringList;
+
+{ FNV-1a's multiply wraps by design. }
+{$IFOPT Q+}{$DEFINE GEMINI_Q_ON}{$Q-}{$ENDIF}
+{$IFOPT R+}{$DEFINE GEMINI_R_ON}{$R-}{$ENDIF}
+function KeyFingerprint(const Key: string): string;
+var
+  H: UInt64;
+  i: Integer;
+begin
+  { FNV-1a, 64-bit: enough to tell keys apart, and not the key. }
+  H := UInt64($CBF29CE484222325);
+  for i := 1 to Length(Key) do
+  begin
+    H := H xor UInt64(Ord(Key[i]));
+    H := H * UInt64($100000001B3);
+  end;
+  Result := IntToHex(Int64(H), 16);
+end;
+{$IFDEF GEMINI_Q_ON}{$Q+}{$ENDIF}
+{$IFDEF GEMINI_R_ON}{$R+}{$ENDIF}
+
+function KeyLacksGrounding(const Key: string): Boolean;
+begin
+  GGroundingLock.Enter;
+  try
+    Result := GNoGroundingKeys.IndexOf(KeyFingerprint(Key)) >= 0;
+  finally
+    GGroundingLock.Leave;
+  end;
+end;
+
+procedure MarkKeyLacksGrounding(const Key: string);
+var
+  Fresh: Boolean;
+begin
+  GGroundingLock.Enter;
+  try
+    Fresh := GNoGroundingKeys.IndexOf(KeyFingerprint(Key)) < 0;
+    if Fresh then GNoGroundingKeys.Add(KeyFingerprint(Key));
+  finally
+    GGroundingLock.Leave;
+  end;
+  if Fresh then
+    LogInfo('gemini: this API key has no Google Search grounding (free-tier ' +
+            'keys do not include it) -- sending requests without it from now ' +
+            'on. Set gemini_server_tools.google_search to false in ' +
+            'config.json to skip the first try.', []);
+end;
+
+procedure ResetGeminiGroundingMemory;
+begin
+  GGroundingLock.Enter;
+  try
+    GNoGroundingKeys.Clear;
+  finally
+    GGroundingLock.Leave;
+  end;
+end;
+
+function GeminiRetryDelayMs(const ErrorBody: string): Integer;
+var
+  Root, Err, D: TJsonObject;
+  Details: TJsonArray;
+  i, Code: Integer;
+  V: string;
+  Secs: Double;
+begin
+  Result := 0;
+  Root := nil;
+  try
+    Root := TJsonObject.Parse(ErrorBody);
+  except
+    Root := nil;
+  end;
+  if Root = nil then Exit;
+  try
+    Err := Root.ChildObject('error');
+    if Err = nil then Exit;
+    try
+      Details := Err.ChildArray('details');
+      if Details = nil then Exit;
+      try
+        for i := 0 to Details.Count - 1 do
+        begin
+          D := Details.ItemObject(i);
+          if D = nil then Continue;
+          try
+            if Pos('RetryInfo', D.GetStr('@type')) = 0 then Continue;
+            { A protobuf Duration in JSON: decimal seconds with an "s". }
+            V := Trim(D.GetStr('retryDelay'));
+            if (V = '') or (V[Length(V)] <> 's') then Continue;
+            Val(Copy(V, 1, Length(V) - 1), Secs, Code);
+            if (Code <> 0) or (Secs <= 0) then Continue;
+            if Secs * 1000 >= MaxInt then Result := MaxInt
+                                     else Result := Round(Secs * 1000);
+            Exit;
+          finally
+            D.Free;
+          end;
+        end;
+      finally
+        Details.Free;
+      end;
+    finally
+      Err.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+{ Every string value of a "<Key>" member anywhere in the JSON text,
+  lower-cased and joined with spaces -- enough to tell which quota a
+  Gemini error names without walking its nested shape. }
+function MemberValues(const Body, Key: string): string;
+var
+  P, Q, Start: Integer;
+  Needle: string;
+begin
+  Result := '';
+  Needle := '"' + Key + '"';
+  P := Pos(Needle, Body);
+  while P > 0 do
+  begin
+    Q := P + Length(Needle);
+    while (Q <= Length(Body)) and (Body[Q] in [' ', #9, #10, #13, ':']) do Inc(Q);
+    if (Q <= Length(Body)) and (Body[Q] = '"') then
+    begin
+      Start := Q + 1;
+      Q := Start;
+      while (Q <= Length(Body)) and (Body[Q] <> '"') do Inc(Q);
+      Result := Result + ' ' + LowerCase(Copy(Body, Start, Q - Start));
+    end;
+    P := Pos(Needle, Copy(Body, Q, MaxInt));
+    if P > 0 then P := P + Q - 1;
+  end;
+end;
+
+function GeminiRefusedGrounding(StatusCode: Integer;
+                                const ErrorBody: string): Boolean;
+var
+  Quotas, L: string;
+begin
+  Result := False;
+  if StatusCode = 429 then
+  begin
+    Quotas := MemberValues(ErrorBody, 'quotaId') +
+              MemberValues(ErrorBody, 'quotaMetric');
+    if Trim(Quotas) = '' then Exit(True);
+    Result := (Pos('search', Quotas) > 0) or (Pos('grounding', Quotas) > 0);
+  end
+  else if (StatusCode = 400) or (StatusCode = 403) then
+  begin
+    L := LowerCase(ErrorBody);
+    Result := (Pos('google_search', L) > 0) or (Pos('grounding', L) > 0) or
+              (Pos('google search', L) > 0);
+  end;
+end;
 
 function NoGeminiServerTools: TGeminiServerTools;
 begin
@@ -151,6 +338,16 @@ begin
   Result := (M[i] >= '3') and (M[i] <= '9');
 end;
 
+{ Whether google_search goes on the wire for this request: the toggle,
+  narrowed by the pre-Gemini-3 rule that it can't ride alongside
+  functionDeclarations (see BuildRequest). }
+function EmitsGoogleSearch(const ServerTools: TGeminiServerTools;
+                           ToolCount: Integer; const Model: string): Boolean;
+begin
+  Result := ServerTools.GoogleSearch and
+            ((ToolCount = 0) or IsGemini3OrLater(Model));
+end;
+
 constructor TGeminiProvider.Create(const APIKey, APIBase, DefaultModel: string;
                                    const ServerTools: TGeminiServerTools);
 begin
@@ -166,7 +363,13 @@ end;
 function TGeminiProvider.GetDefaultModel: string;     begin Result := FDefaultModel; end;
 function TGeminiProvider.GetName: string;             begin Result := 'gemini';      end;
 function TGeminiProvider.SupportsThinking: Boolean;   begin Result := False;         end;
-function TGeminiProvider.SupportsNativeSearch: Boolean; begin Result := FServerTools.GoogleSearch; end;
+{ Not once the key has refused grounding: callers that skip their own
+  search tools because the model grounds natively must not skip them for
+  a key that can't. }
+function TGeminiProvider.SupportsNativeSearch: Boolean;
+begin
+  Result := FServerTools.GoogleSearch and not KeyLacksGrounding(FAPIKey);
+end;
 function TGeminiProvider.SupportsStreaming: Boolean;  begin Result := False;         end;
 
 { Map TMsgRole to Gemini's content.role. Note tool/system are special
@@ -594,8 +797,7 @@ begin
            google_search ships.
 
        Codex P2 on PR #158. *)
-    EmitGoogleSearch := ServerTools.GoogleSearch and
-                       ((Length(Tools) = 0) or IsGemini3OrLater(Model));
+    EmitGoogleSearch := EmitsGoogleSearch(ServerTools, Length(Tools), Model);
     if ServerTools.GoogleSearch and (Length(Tools) > 0) and
        (not IsGemini3OrLater(Model)) then
       LogDebug('gemini: suppressing google_search for this turn -- model %s ' +
@@ -827,6 +1029,8 @@ var
   Body, URL, UseModel: string;
   Resp: THTTPResult;
   Headers: array of THeaderPair;
+  ServerTools: TGeminiServerTools;
+  Searched: Boolean;
 begin
   (* A function's record result is not cleared for it: without this a
      refused call returned the caller's leftover memory as its token
@@ -838,16 +1042,34 @@ begin
   { A caller can force server tools off for one call (e.g. the reranker, which
     must not trigger google_search grounding -- grounding returns empty text
     for a rank-these-passages prompt). }
-  if Options.DisableServerTools then
-    Body := BuildRequest(Messages, Tools, UseModel, Options, NoGeminiServerTools)
+  if Options.DisableServerTools or KeyLacksGrounding(FAPIKey) then
+    ServerTools := NoGeminiServerTools
   else
-    Body := BuildRequest(Messages, Tools, UseModel, Options, FServerTools);
+    ServerTools := FServerTools;
+  Searched := EmitsGoogleSearch(ServerTools, Length(Tools), UseModel);
+  Body := BuildRequest(Messages, Tools, UseModel, Options, ServerTools);
 
   SetLength(Headers, 1);
   Headers[0] := MakeHeader('x-goog-api-key', FAPIKey);
 
   LogDebug('gemini POST %s (model=%s, body=%d bytes)', [URL, UseModel, Length(Body)]);
   Resp := PostJSON(URL, Body, Headers, 120);
+
+  (* Google Search is on by default, and a free-tier key has none: every
+     grounded request from it is refused. Send the same request once
+     more without google_search. If that one goes through, the key is
+     the reason -- remember it, so later requests go without from the
+     start. If it fails too, its answer is the real error (a rate limit,
+     with the wait it asks for), and nothing is learned. *)
+  if Searched and GeminiRefusedGrounding(Resp.StatusCode, Resp.Body) then
+  begin
+    LogDebug('gemini: status %d on a request with google_search -- ' +
+             'trying it once without', [Resp.StatusCode]);
+    Body := BuildRequest(Messages, Tools, UseModel, Options, NoGeminiServerTools);
+    Resp := PostJSON(URL, Body, Headers, 120);
+    if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
+      MarkKeyLacksGrounding(FAPIKey);
+  end;
 
   Result.StatusCode := Resp.StatusCode;
   if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
@@ -861,6 +1083,10 @@ begin
   else
     Result.Content := Format('gemini error: status=%d msg=%s', [Resp.StatusCode, Resp.ErrorMsg]);
   Result.FinishReason := 'error';
+  { Gemini names the wait in the body; honour a Retry-After header too. }
+  Result.RetryAfterMs := GeminiRetryDelayMs(Resp.Body);
+  if Result.RetryAfterMs = 0 then
+    Result.RetryAfterMs := RetryAfterHeaderMs(Resp.RespHeaders);
 end;
 
 function TGeminiProvider.ChatStream(const Messages: array of TMessage;
@@ -878,5 +1104,13 @@ begin
     C.Kind := 'done'; C.Text := '';             OnChunk(C);
   end;
 end;
+
+initialization
+  GGroundingLock := TCriticalSection.Create;
+  GNoGroundingKeys := TStringList.Create;
+
+finalization
+  GNoGroundingKeys.Free;
+  GGroundingLock.Free;
 
 end.

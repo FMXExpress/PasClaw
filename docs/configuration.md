@@ -196,6 +196,9 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 | `default_provider` | `"anthropic"` | Name of the entry in `providers[]` used when nothing overrides. |
 | `default_model` | `"claude-opus-4-7"` | Default model id passed to the provider. |
 | `fallbacks` | `[]` | Names of provider entries to walk on `429`/`5xx`/network error from the primary. Edit the array in `config.json` directly. |
+| `provider_retry_attempts` | `2` | Same-provider retries on `408`/`429`/`5xx` before the fallback walk. `0` turns them off. See [Providers → Retries](./providers.md#retries). |
+| `provider_retry_backoff_ms` | `750` | Wait before the first retry, doubling each time; a longer wait the provider asks for (`Retry-After`, Gemini's `RetryInfo`) wins. |
+| `provider_retry_max_wait_ms` | `60000` | The longest wait a provider may ask for that is still waited out. A longer one (a daily quota's hours) gets no retry. |
 | `gateway.log_level` | `"info"` | Logger level. `--quiet`/`-q` clamps to `error` for the whole process. |
 | `gateway.bind_addr` | `"127.0.0.1"` | HTTP gateway bind. |
 | `gateway.port` | `8088` | HTTP gateway port. |

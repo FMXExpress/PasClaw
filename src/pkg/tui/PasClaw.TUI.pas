@@ -1618,6 +1618,7 @@ begin
   Cfg.ToolOutputCap := RouteConfig.ToolOutputCap;
   Cfg.ProviderRetryAttempts  := RouteConfig.ProviderRetryAttempts;
   Cfg.ProviderRetryBackoffMs := RouteConfig.ProviderRetryBackoffMs;
+  Cfg.ProviderRetryMaxWaitMs := RouteConfig.ProviderRetryMaxWaitMs;
   Cfg.Options.CacheEnabled := PromptCacheEnabled;
   Cfg.Options.CacheTTL     := PromptCacheTTL;
   if FSession <> nil then
@@ -3356,6 +3357,7 @@ begin
   Cfg.ToolOutputCap := RouteConfig.ToolOutputCap;
   Cfg.ProviderRetryAttempts  := RouteConfig.ProviderRetryAttempts;
   Cfg.ProviderRetryBackoffMs := RouteConfig.ProviderRetryBackoffMs;
+  Cfg.ProviderRetryMaxWaitMs := RouteConfig.ProviderRetryMaxWaitMs;
   Cfg.Options.CacheEnabled := PromptCacheEnabled;
   Cfg.Options.CacheTTL     := PromptCacheTTL;
   Cfg.OnText        := nil;

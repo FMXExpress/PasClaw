@@ -868,6 +868,7 @@ begin
   Cfg.ToolOutputCap := FConfig.ToolOutputCap;
   Cfg.ProviderRetryAttempts  := FConfig.ProviderRetryAttempts;
   Cfg.ProviderRetryBackoffMs := FConfig.ProviderRetryBackoffMs;
+  Cfg.ProviderRetryMaxWaitMs := FConfig.ProviderRetryMaxWaitMs;
   { Publish the live config into the loop so tools that would otherwise
     LoadConfig from disk (web_search/send_message/memory/kb) honour this
     agent's in-memory Config -- DispatchOneToolCall scopes it per dispatch
