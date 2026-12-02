@@ -474,13 +474,15 @@ harnesses do not.
 | Graph layer for entities/relations (GraphRAG) | Microsoft GraphRAG, MIT-licensed [S] | ❌ |
 | Agent chooses retrieval strategy per query | agentic RAG (GraphRAG vs VectorRAG selection) [S] | ❌ one path |
 | **Retrieval inside the loop** (re-query, rewrite, stop early) | Self-RAG, FLARE [S] | ✅ `memory_search`/`kb_search` are loop tools, not a front-end stage [P] |
-| Retrieve-50 → rerank-5 pipeline shape | production default [S] | ⚠️ components exist, pipeline not assembled [P] |
+| Retrieve-50 → rerank-5 pipeline shape | production default [S] | ✅ `RerankedStoreSearch`: fuse 4×k (20–50) candidates, rerank, keep the best; on by default since the gateway fetches the reranker itself (`memory_auto_provision`) [P] |
+| Recency decay, near-duplicate filtering (MMR), a relevance floor | OpenClaw memory search [S] | ✅ `PasClaw.Memory.Rank`: 30-day half-life on dated notes, evergreen `MEMORY.md`/`USER.md`, 90%-overlap drop then MMR λ 0.7, hits under 2% of the best dropped [P] |
+| Save memory before compaction | OpenClaw memory flush [S] | ✅ `PasClaw.Memory.Flush`: one tool-free call to the summarising model; PasClaw appends the new lines to today's note, de-duplicated and scanned [P] |
 
 The rerank row is a correction in PasClaw's favour: five passes of this
 survey nearly missed that it ships a real cross-encoder reranker with
-byte-exactness tests against HuggingFace. The gap is not the parts — it is
-that the parts are not composed into the retrieve→fuse→rerank pipeline the
-field treats as the default.
+byte-exactness tests against HuggingFace. The pipeline was assembled
+(`RerankedStoreSearch`), but the reranker was off by default and nothing
+fetched its model, so in practice nobody had it; both changed.
 
 ## 28. Code intelligence & terminal runtime
 

@@ -91,6 +91,7 @@ uses
   PasClaw.Cron.State,
   PasClaw.Cron.Sinks,
   PasClaw.Maintain,
+  PasClaw.Memory.Provision,   { the local search models, fetched in the background }
   PasClaw.Utils,
   PasClaw.Skills.Loader;
 
@@ -329,6 +330,18 @@ begin
   if Dirty then State.Save;
 
   RunAutoMaintenance(Now_);
+
+  { The local search models: once a day until they are all on disk. }
+  if FCfg <> nil then
+  try
+    MaybeAutoProvision(GetHome, FCfg.MemoryAutoProvision, FCfg.VectorSearchEnabled,
+                       FCfg.RerankSearchEnabled, FCfg.RerankModel,
+                       FormatDateTime('yyyy-mm-dd', Now_));
+  except
+    on E: Exception do
+      LogWarn('memory: automatic fetch of the search models failed to start: %s',
+              [E.Message]);
+  end;
 end;
 
 { True when an enabled cron entry runs "@maintain" in workspace Ws: one

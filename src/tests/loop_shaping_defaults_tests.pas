@@ -15,6 +15,9 @@ program loop_shaping_defaults_tests;
     RenderMarkdown        True
     ToolOutputCap         DefaultToolOutputCap (24576; 0 = explicit opt-out)
     OrientTaskAware       False   (off; opt in per-run with --orient)
+    RerankSearchEnabled   True    (on; a no-op until the local reranker is on disk)
+    MemoryAutoProvision   True    (the gateway fetches the local search models)
+    Compaction.MemoryFlush True   (save what matters before compaction)
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -47,7 +50,9 @@ begin
     AssertTrue(C.ToolOutputCap = DefaultToolOutputCap,
                'ToolOutputCap defaults to DefaultToolOutputCap (24576)');
     AssertTrue(not C.OrientTaskAware,   'OrientTaskAware stays False');
-    AssertTrue(not C.RerankSearchEnabled, 'RerankSearchEnabled defaults to False');
+    AssertTrue(C.RerankSearchEnabled,   'RerankSearchEnabled defaults to True');
+    AssertTrue(C.MemoryAutoProvision,   'MemoryAutoProvision defaults to True');
+    AssertTrue(C.Compaction.MemoryFlush,'Compaction.MemoryFlush defaults to True');
     AssertTrue(C.RerankModel = '',      'RerankModel defaults to empty (built-in default)');
     AssertTrue(C.RerankBackend = 'auto','RerankBackend defaults to auto (local, else LLM)');
     AssertTrue(not C.SelfImprovingSkills.SelfManage,
@@ -77,6 +82,8 @@ begin
     AssertTrue(Pos('tool_output_cap',     S) = 0, 'fresh ToJSON omits tool_output_cap');
     AssertTrue(Pos('orient_task_aware',   S) = 0, 'fresh ToJSON omits orient_task_aware');
     AssertTrue(Pos('rerank_search_enabled', S) = 0, 'fresh ToJSON omits rerank_search_enabled');
+    AssertTrue(Pos('memory_auto_provision', S) = 0, 'fresh ToJSON omits memory_auto_provision');
+    AssertTrue(Pos('memory_flush', S) = 0, 'fresh ToJSON omits compaction.memory_flush');
     AssertTrue(Pos('rerank_model',        S) = 0, 'fresh ToJSON omits rerank_model');
     AssertTrue(Pos('rerank_backend',      S) = 0, 'fresh ToJSON omits rerank_backend (default auto)');
   finally
@@ -102,7 +109,9 @@ begin
     C.CondenseReversible := True;
     C.OrientTaskAware    := True;
     C.ToolOutputCap      := 0;      { default 24576 -> explicit opt-OUT }
-    C.RerankSearchEnabled := True;  { default False -> opt-in }
+    C.RerankSearchEnabled := False; { default True -> opt-out }
+    C.MemoryAutoProvision := False; { default True -> opt-out }
+    C.Compaction.MemoryFlush := False;
     C.RerankModel        := 'ms-marco-minilm-l12';  { default '' -> custom }
     C.RerankBackend      := 'llm';  { default 'auto' -> custom }
     S := C.ToJSON;
@@ -116,7 +125,9 @@ begin
     AssertTrue(Pos('"condense_reversible"',   S) > 0, 'opt-in condense_reversible emitted');
     AssertTrue(Pos('"orient_task_aware"',     S) > 0, 'opt-in orient_task_aware emitted');
     AssertTrue(Pos('"tool_output_cap"',       S) > 0, 'opt-out tool_output_cap emitted');
-    AssertTrue(Pos('"rerank_search_enabled"', S) > 0, 'opt-in rerank_search_enabled emitted');
+    AssertTrue(Pos('"rerank_search_enabled"', S) > 0, 'opt-out rerank_search_enabled emitted');
+    AssertTrue(Pos('"memory_auto_provision"', S) > 0, 'opt-out memory_auto_provision emitted');
+    AssertTrue(Pos('"memory_flush"', S) > 0, 'opt-out compaction.memory_flush emitted');
     AssertTrue(Pos('"rerank_model"',          S) > 0, 'custom rerank_model emitted');
     AssertTrue(Pos('"rerank_backend"',        S) > 0, 'custom rerank_backend emitted');
   finally
@@ -134,7 +145,9 @@ begin
     AssertTrue(C2.CondenseReversible,       'CondenseReversible round-trips True');
     AssertTrue(C2.OrientTaskAware,          'OrientTaskAware round-trips True');
     AssertTrue(C2.ToolOutputCap = 0,        'ToolOutputCap round-trips the explicit 0 opt-out');
-    AssertTrue(C2.RerankSearchEnabled,      'RerankSearchEnabled round-trips True');
+    AssertTrue(not C2.RerankSearchEnabled,  'RerankSearchEnabled round-trips False');
+    AssertTrue(not C2.MemoryAutoProvision,  'MemoryAutoProvision round-trips False');
+    AssertTrue(not C2.Compaction.MemoryFlush, 'Compaction.MemoryFlush round-trips False');
     AssertTrue(C2.RerankModel = 'ms-marco-minilm-l12', 'RerankModel round-trips the custom key');
     AssertTrue(C2.RerankBackend = 'llm',    'RerankBackend round-trips the custom value');
   finally

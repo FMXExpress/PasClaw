@@ -18,9 +18,12 @@
     - memory_search opens the lazy FTS5 index over workspace/memory/,
       syncs it against the current files (rebuilding rows for any file
       whose mtime moved), and runs an FTS5 MATCH against the user's
-      query. Returns up to K hits as
-        path | bm25 score | highlighted snippet
-      one per line, smallest score first.
+      query (or the hybrid keyword + vector store, when provisioned).
+      A wider pool than K comes back, and PasClaw.Memory.Rank decays
+      dated daily notes by age and drops near-duplicates before the top
+      K are returned as
+        path | relevance 0..1 | snippet
+      best first.
 
   The DB lives at <home>/workspace/memory/.index.db. A failed open
   degrades to "memory_search: index unavailable" -- the rest of the
@@ -60,6 +63,7 @@ uses
   PasClaw.Logger,
   PasClaw.Memory.Index,
   PasClaw.Memory.Vector,
+  PasClaw.Memory.Rank,    { recency decay + duplicate filtering after retrieval }
   PasClaw.Memory.Facts,   { distilled-fact search (Phase 4b) + memory_write }
   PasClaw.Memory.Distill, { TFact -- the record memory_write builds }
   DateUtils,              { DateTimeToUnix for the fact's created_at }
@@ -127,7 +131,7 @@ var
   Lines: TStringList;
   Dir:   string;
   Cfg:   TConfig;
-  UseVector, DistillOn, IndexFailed: Boolean;
+  UseVector, DistillOn, IndexFailed, KeywordOnly: Boolean;
   MdText, FactText, OpenErr: string;
   FactHits: TStoredFactArray;
 begin
@@ -171,10 +175,13 @@ begin
     Cfg.Free;
   end;
 
+  KeywordOnly := True;
   if UseVector then
   begin
     Idx := NewVectorMemoryIndex;
-    if not Idx.Open(IndexDbPath + '.vec') then
+    if Idx.Open(IndexDbPath + '.vec') then
+      KeywordOnly := False
+    else
       Idx := nil;  { releases the interface; falls through to FTS }
   end;
 
@@ -203,13 +210,17 @@ begin
     end;
   end;
 
+  { A wider pool than K, then recency decay and duplicate filtering
+    (PasClaw.Memory.Rank) bring it down to K: daily notes repeat
+    themselves, and an old note must not tie with yesterday's. }
   if Idx <> nil then
   try
     Idx.SyncDir(Dir);
-    Hits := Idx.Search(Query, K);
+    Hits := Idx.Search(Query, MemorySearchPool(K));
   finally
     Idx := nil;  { IInterface release closes the DB }
   end;
+  Hits := RankMemoryHits(Hits, KeywordOnly, Date, K);
 
   { ----- .md note hits ----- }
   MdText := '';
@@ -221,7 +232,7 @@ begin
       Lines.Add('');
       for i := 0 to High(Hits) do
       begin
-        Lines.Add(Format('%s  (bm25=%.3f)', [Hits[i].Path, Hits[i].Score]));
+        Lines.Add(Format('%s  (relevance=%.2f)', [Hits[i].Path, Hits[i].Score]));
         Lines.Add('  ' + Hits[i].Snippet);
         if i < High(Hits) then Lines.Add('');
       end;

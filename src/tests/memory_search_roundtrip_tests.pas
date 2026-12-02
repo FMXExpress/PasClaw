@@ -12,7 +12,7 @@
   and the agent would carry on without its notes.
 
   What this covers: write markdown notes -> memory_search finds them
-  by keyword, returns the path and a bm25 score, and reports a clean
+  by keyword, returns the path and a relevance score, and reports a clean
   miss for a term that is absent. Also that LastError stays empty on
   a successful open, so no spurious reason leaks into a good result.
 
@@ -35,7 +35,7 @@ program memory_search_roundtrip_tests;
 {$H+}
 
 uses
-  SysUtils, Classes,
+  SysUtils, Classes, DateUtils,
   PasClaw.Utils,
   PasClaw.Config,
   PasClaw.Workspaces,
@@ -124,7 +124,7 @@ begin
   Check('no error', Err = '');
   Check('found at least one match', Pos('match(es)', Out_) > 0);
   Check('reports a source path', Pos('.md', Out_) > 0);
-  Check('reports a bm25 score', Pos('bm25=', Out_) > 0);
+  Check('reports a relevance score', Pos('relevance=', Out_) > 0);
   { Both files mention Alpine, so both should surface. }
   Check('MEMORY.md hit',   Pos('MEMORY.md', Out_) > 0);
   Check('daily note hit',  Pos('2026-08-21', Out_) > 0);
@@ -138,6 +138,43 @@ begin
   Check('no error (single-file term)', Err = '');
   Check('MEMORY.md matched', Pos('MEMORY.md', Out_) > 0);
   Check('daily note not matched', Pos('2026-08-21', Out_) = 0);
+end;
+
+(* Recency decay and duplicate filtering, through the real tool: the same
+   line in three old daily notes, and a different one from yesterday. Asked
+   for two, memory_search gives yesterday's note first and the old line
+   once -- not three copies of the stale one. *)
+procedure TestRecentAndDistinct;
+var
+  Err, Out_, MemDir, Recent: string;
+  Old: array[0..2] of string;
+  i, Copies: Integer;
+begin
+  MemDir := JoinPath(Home, ActiveWorkspaceName + '/memory');
+  for i := 0 to 2 do
+  begin
+    Old[i] := FormatDateTime('yyyy"-"mm"-"dd', IncDay(Date, -(100 - i))) + '.md';
+    WriteFile_(JoinPath(MemDir, Old[i]),
+      '- The staging server is called kestrel and runs Debian.'#10);
+  end;
+  Recent := FormatDateTime('yyyy"-"mm"-"dd', IncDay(Date, -1)) + '.md';
+  WriteFile_(JoinPath(MemDir, Recent),
+    '- kestrel was rebooted after the kernel upgrade.'#10);
+
+  Out_ := R.RunTool('memory_search', '{"query":"kestrel","k":2}', Err);
+  WriteLn('  --- output ---');
+  WriteLn(Out_);
+  WriteLn('  --------------');
+  Check('no error (kestrel)', Err = '');
+  Copies := 0;
+  for i := 0 to 2 do
+    if Pos(Old[i], Out_) > 0 then Inc(Copies);
+  Check('yesterday''s note is there', Pos(Recent, Out_) > 0);
+  Check('the old line comes back once, not three times (got ' + IntToStr(Copies) + ')',
+        Copies = 1);
+  for i := 0 to 2 do
+    if Pos(Old[i], Out_) > 0 then
+      Check('yesterday''s note is first', Pos(Recent, Out_) < Pos(Old[i], Out_));
 end;
 
 procedure TestCleanMissOnAbsentTerm;
@@ -239,6 +276,7 @@ begin
     TestFindsAKnownTerm;
     TestFindsATermInOneFileOnly;
     TestCleanMissOnAbsentTerm;
+    TestRecentAndDistinct;
     TestLastErrorEmptyOnSuccess;
     TestKbSearchReportsTheDriverReason;
   finally

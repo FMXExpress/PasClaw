@@ -2103,6 +2103,10 @@ begin
   Result := ResolveLoopCompactOptions(Cfg.CompactOpts, ProviderEntryName(Cfg.Provider),
                                       Cfg.Model, CompactModelOf(Cfg));
   Result.RecordNote := CompactRecordNote(RecordSessionOf(Cfg));
+  { The memory flush writes a note: not in plan mode, and only for a
+    conversation of its own -- a stats bucket or a subagent has none. }
+  if Cfg.Mode <> pmPlan then
+    Result.MemoryFlushTag := RecordSessionOf(Cfg);
 end;
 
 { ----------------------- gated dispatch for the tool RPC ----------------- }

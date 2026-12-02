@@ -123,6 +123,12 @@ There is also a **reactive** pass: when a provider rejects a call because the co
 
 **The summarised turns are still reachable.** Every message is also appended to the conversation's transcript log, `<id>.log.jsonl`, and compaction never touches that. The summary ends with a pointer to it, under `[Earlier turns, word for word]`. The pointer names the conversation's id and tells the model to use `session_search`, which covers this conversation too and says which message matched, or `session_read` on its id. After a compaction, and on any later turn of a compacted conversation (one whose prompt carries the summary, even after a restart), those two tools are loaded instead of waiting behind `tool_search`. So a detail the summary left out, such as an exact value, a path or an error message, can be looked up instead of guessed. A turn that keeps working after a mid-turn compaction keeps that work in the record as well: the end-of-turn write matches the live history's start against the record's end and appends only what came after. The pointer is written fresh by each compaction and is never fed to the summariser. A conversation with no saved session of its own (a gateway stats bucket, an unnamed loop) gets no pointer.
 
+**What matters is saved first.** Words survive compaction in the transcript log, but only within this conversation. So just before the summariser runs, the same model gets one more call, with no tools. It is shown the turns about to be summarised and what is already saved (today's note and `MEMORY.md`), and asked for what should outlive the conversation: what the user said about themselves, decisions and their reasons, facts about the project, anything the user asked to be remembered. It answers one line per item, or `NO_REPLY`.
+
+PasClaw, not the model, writes the result to today's daily note (`workspace/memory/YYYY-MM-DD.md`), under `## Saved before compaction (HH:MM, conversation <id>)`. Lines already in the note or in `MEMORY.md` are dropped, and so is a line the injection scanner flags. Today's note is in the always-loaded tier for two days, and `memory_search` finds it after that.
+
+The flush runs only for a conversation of its own, not a stats bucket or a subagent, and never in plan mode. `/compact` flushes too. A refused call or an unwritable note is logged and compaction goes on. One call per compaction; `compaction.memory_flush: false` turns it off. This is OpenClaw's "memory flush", without its silent agent turn: the model never gets a write tool for it.
+
 Configuration (all optional; these are the defaults):
 
 ```json
@@ -131,7 +137,8 @@ Configuration (all optional; these are the defaults):
   "threshold_tokens":     0,
   "retain_budget_tokens": 20000,
   "recent_turns":         8,
-  "summary_budget":       800
+  "summary_budget":       800,
+  "memory_flush":         true
 }
 ```
 

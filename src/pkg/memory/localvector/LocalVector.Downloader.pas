@@ -100,7 +100,11 @@ var
 begin
   WriteLn(ErrOutput, '[localvector] downloading ', ExtractFileName(ADestPath), ' ...');
   WriteLn(ErrOutput, '[localvector]   from ', AUrl);
-  FS := TFileStream.Create(ADestPath, fmCreate);
+  { Into <dest>.part, renamed when whole: a process stopped mid-download
+    (the gateway fetches these in the background) leaves a .part, never a
+    model.onnx that only looks present. }
+  DeleteFile(ADestPath + '.part');
+  FS := TFileStream.Create(ADestPath + '.part', fmCreate);
   try
     try
       { Redirects followed (HF resolve/ URLs redirect to a CDN); raises
@@ -109,10 +113,13 @@ begin
     finally
       FS.Free;
     end;
+    DeleteFile(ADestPath);
+    if not RenameFile(ADestPath + '.part', ADestPath) then
+      raise Exception.CreateFmt('could not rename %s.part into place', [ADestPath]);
   except
     { What arrived must not pass for the whole file: EnsureFiles skips a
       vocabulary file that exists. }
-    DeleteFile(ADestPath);
+    DeleteFile(ADestPath + '.part');
     raise;
   end;
   WriteLn(ErrOutput, '[localvector]   saved ', ADestPath, ' (',
@@ -131,7 +138,8 @@ begin
   try
     Client.ConnectionTimeout := 30000;
     Client.ResponseTimeout := 1800000; // up to 30 min for big models
-    FS := TFileStream.Create(ADestPath, fmCreate);
+    DeleteFile(ADestPath + '.part');
+    FS := TFileStream.Create(ADestPath + '.part', fmCreate);
     try
       try
         Response := Client.Get(AUrl, FS);
@@ -141,8 +149,11 @@ begin
       finally
         FS.Free;
       end;
+      DeleteFile(ADestPath);
+      if not RenameFile(ADestPath + '.part', ADestPath) then
+        raise Exception.CreateFmt('could not rename %s.part into place', [ADestPath]);
     except
-      DeleteFile(ADestPath);   { as above: no part passing for the whole }
+      DeleteFile(ADestPath + '.part');   { as above: no part passing for the whole }
       raise;
     end;
   finally
