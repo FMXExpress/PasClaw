@@ -122,7 +122,23 @@ Studio gets the same pass, one PR per step, measured against
      editor stays as saved.
    - Load, save and remove failures show in the tab; only the latest load
      fills the list.
-7. Checkpoints: relative times, Added / Changed, relative paths.
+7. ✅ **Checkpoints.**
+   - Whose timeline it is ("For <chat>", or the workspace's own with no
+     chat open), the backend, and "Redo available".
+   - Turns newest first, the newest marked Latest: each with its file
+     count, how long ago (the gateway machine's time, exact on hover), and
+     its first files as Added / Changed (Edited on the legacy backend),
+     inside the folder they all share; the count in the header; a foot
+     that names that folder and says Undo leaves created files alone.
+   - The selected turn: its time, every file, and what Restore does from
+     here (how many turns back). Revert is Restore, and asks with the
+     turn count.
+   - Undo, Redo and Restore are enabled only when they can do something
+     (Redo says it needs the zpaq backend on legacy), and report what they
+     restored in the tab. The selected turn stays selected across a
+     refresh.
+   - Off and empty states say why and what to do; a failed load says so in
+     the tab; only the latest load fills the list.
 8. Stats: Reset, last refresh, thousands separators.
 9. Relay: provider line, model chips, online / stale, token eye toggle.
 10. Logs: level chips, filter, Pause / Resume, Latest, a ring buffer.

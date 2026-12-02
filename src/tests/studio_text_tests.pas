@@ -23,7 +23,10 @@ program studio_text_tests;
       an install record; the filter; catalog targets; whether a catalog
       hit is installed already;
     - the Cron tab: a schedule in words (the web UI's cases and more),
-      the field count, what a job runs and where it posts.
+      the field count, what a job runs and where it posts;
+    - the Checkpoints tab: the common folder, paths inside it, Added /
+      Changed / Edited, the restored note, the gateway's timestamps, the
+      short age.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -435,6 +438,52 @@ begin
     'an unknown channel as given');
 end;
 
+procedure TestCheckpoints;
+var
+  D: TDateTime;
+begin
+  WriteLn('the Checkpoints tab');
+  CheckEq(CommonDir(['/w/src/a.pas', '/w/src/app/b.pas', '/w/README.md']), '/w',
+    'the folder every file is under');
+  CheckEq(CommonDir(['C:\w\src\a.pas', 'C:\w\src\b.pas']), 'C:/w/src',
+    'Windows paths, as slashes');
+  CheckEq(CommonDir(['/w/src/a.pas']), '/w/src', 'one file: its folder');
+  CheckEq(CommonDir(['/a/x', '/b/y']), '', 'only the root in common: none');
+  CheckEq(CommonDir(['/w/srcx/a', '/w/src/b']), '/w', 'a shared prefix that stops mid-name is not a folder');
+  CheckEq(CommonDir(['/w/src/b', '/w/srcx/a']), '/w', 'the same, the other way round');
+  CheckEq(CommonDir(['a/x', 'a/y']), '', 'a one-letter folder is not worth naming (as the web UI)');
+  CheckEq(CommonDir([]), '', 'no files: none');
+  CheckEq(RelUnder('/w/src/app/b.pas', '/w'), 'src/app/b.pas', 'a path inside the folder');
+  CheckEq(RelUnder('C:\w\src\a.pas', 'C:/w'), 'src/a.pas', 'a Windows path inside it');
+  CheckEq(RelUnder('/elsewhere/c.pas', '/w'), '/elsewhere/c.pas', 'outside it: whole');
+  CheckEq(RelUnder('/wx/c.pas', '/w'), '/wx/c.pas', 'a name that only starts like it: whole');
+
+  CheckEq(CheckpointFileKind('zpaq', True), 'Added', 'a created file');
+  CheckEq(CheckpointFileKind('zpaq', False), 'Changed', 'an edited file');
+  CheckEq(CheckpointFileKind('legacy', True), 'Edited', 'the legacy backend does not know');
+
+  CheckEq(RestoredNote('Undone', [], '/w'), 'Undone. No files needed restoring.', 'nothing restored');
+  CheckEq(RestoredNote('Undone', ['/w/a.pas'], '/w'), 'Undone. Restored 1 file: a.pas.', 'one file');
+  CheckEq(RestoredNote('Redone', ['/w/a.pas', '/w/b.pas', '/w/c.pas'], '/w'),
+    'Redone. Restored 3 files: a.pas, b.pas and c.pas.', 'three files');
+  CheckEq(RestoredNote('Restored', ['/w/1', '/w/2', '/w/3', '/w/4', '/w/5', '/w/6', '/w/7', '/w/8'], '/w'),
+    'Restored. Restored 8 files: 1, 2, 3, 4, 5, 6 and 2 more.', 'six names, then a count');
+
+  Check(ParseLocalStamp('2026-12-02T06:10:30', D) and
+    (FormatDateTime('yyyy-mm-dd hh:nn:ss', D) = '2026-12-02 06:10:30'), 'the gateway''s timestamp');
+  Check(ParseLocalStamp('2026-12-02 06:10', D) and
+    (FormatDateTime('hh:nn:ss', D) = '06:10:00'), 'a space, no seconds');
+  Check(not ParseLocalStamp('2026-13-02T06:10:00', D), 'month 13 is not a date');
+  Check(not ParseLocalStamp('yesterday', D) and not ParseLocalStamp('', D), 'not a timestamp');
+
+  CheckEq(ShortAge(30), 'just now', 'seconds');
+  CheckEq(ShortAge(-30), 'just now', 'a few seconds ahead');
+  CheckEq(ShortAge(-3600), '', 'an hour ahead: no age');
+  CheckEq(ShortAge(5 * 60), '5m ago', 'minutes');
+  CheckEq(ShortAge(3 * 3600 + 59), '3h ago', 'hours');
+  CheckEq(ShortAge(2 * 86400), '2d ago', 'days');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -518,6 +567,7 @@ begin
   TestFiles;
   TestSkills;
   TestCron;
+  TestCheckpoints;
   TestMarkdown;
   if Failures > 0 then
   begin

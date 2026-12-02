@@ -123,6 +123,17 @@ type
     FCheckpointListPane: TLayout;
     FCheckpointSplitter: TSplitter;
     FCheckpointStatusLabel: TLabel;
+    { The folder every listed file is under (rows show paths inside it),
+      the backend (legacy can't redo or tell Added from Changed), the
+      buttons whose state follows the timeline, the header and foot. }
+    FCheckpointRoot: string;
+    FCheckpointBackend: string;
+    FCheckpointUndoButton: TButton;
+    FCheckpointRedoButton: TButton;
+    FCheckpointRestoreButton: TButton;
+    FCheckpointHeader: TLabel;
+    FCheckpointFootLabel: TLabel;
+    FCheckpointLoadSeq: Integer;
     FChatParamsLayout: TLayout;
     FChatParamsVisible: Boolean;
     FChatStatsLabel: TLabel;
@@ -5891,28 +5902,37 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Revert';
+  Btn.Text := 'Restore';
+  Btn.Hint := 'Rewind the workspace to before the selected turn';
   Btn.TagString := 'revert';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointRestoreButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Redo';
+  Btn.Hint := 'Put back the last undone turn';
   Btn.TagString := 'redo';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointRedoButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Undo';
+  Btn.Hint := 'Put the files back as they were before the last turn';
   Btn.TagString := 'undo';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointUndoButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -5925,8 +5945,9 @@ begin
   FCheckpointStatusLabel := TLabel.Create(Self);
   FCheckpointStatusLabel.Parent := Row;
   FCheckpointStatusLabel.Align := TAlignLayout.Client;
-  FCheckpointStatusLabel.Text := 'Per-chat undo, redo, revert, and changed-file checkpoints.';
+  FCheckpointStatusLabel.Text := '';
   FCheckpointStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCheckpointStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   FCheckpointStatusLabel.StyledSettings :=
     FCheckpointStatusLabel.StyledSettings - [TStyledSetting.FontColor];
   UseStyledLabelColor(FCheckpointStatusLabel);
@@ -5944,7 +5965,18 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Checkpoint timeline');
+  FCheckpointHeader := AddSectionHeader(ListPane, 'Turns');
+
+  { Whose clock the times are, the folder the paths are under, what Undo
+    leaves alone. }
+  FCheckpointFootLabel := TLabel.Create(Self);
+  FCheckpointFootLabel.Parent := ListPane;
+  FCheckpointFootLabel.Align := TAlignLayout.Bottom;
+  FCheckpointFootLabel.Height := ROW_TEXT * 3;
+  FCheckpointFootLabel.WordWrap := True;
+  FCheckpointFootLabel.Visible := False;
+  SetControlMargins(FCheckpointFootLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FCheckpointFootLabel, UI_MUTED, TXT_BODY, False);
 
   FCheckpointList := TListBox.Create(Self);
   FCheckpointList.Parent := ListPane;
@@ -5959,14 +5991,15 @@ begin
   FCheckpointDetailPane := DetailPane;
   SetControlPadding(DetailPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(DetailPane, True);
-  AddSectionHeader(DetailPane, 'Selected checkpoint');
+  AddSectionHeader(DetailPane, 'Selected turn');
 
   FCheckpointDetailMemo := TMemo.Create(Self);
   FCheckpointDetailMemo.Parent := DetailPane;
   FCheckpointDetailMemo.Align := TAlignLayout.Client;
   FCheckpointDetailMemo.ReadOnly := True;
   FCheckpointDetailMemo.WordWrap := True;
-  FCheckpointDetailMemo.Lines.Text := 'Select a checkpoint to inspect changed files and metadata.';
+  FCheckpointDetailMemo.Lines.Text := 'Select a turn to see the files it ' +
+    'changed, and Restore to rewind to before it.';
 end;
 
 procedure TMasterDetailForm.BuildRelayPanel(AParent: TFmxObject);
@@ -18296,13 +18329,20 @@ begin
 end;
 
 procedure TMasterDetailForm.CheckpointListChange(Sender: TObject);
+{ A turn: when it was taken, the files it changed (Added / Changed, inside
+  the common folder), and what Restore would do from here. }
 var
+  Age: string;
+  BackN: Int64;
   FileArr: TJSONArray;
   FileObj: TJSONObject;
   I: Integer;
   Lines: TStringBuilder;
   Obj: TJSONObject;
   Root: TJSONValue;
+  Stamp: TDateTime;
+  Turn: Int64;
+  Ts: string;
   Value: TJSONValue;
 begin
   if (FCheckpointDetailMemo = nil) or (FCheckpointList = nil) or
@@ -18311,38 +18351,48 @@ begin
   Root := TJSONObject.ParseJSONValue(FCheckpointList.Selected.TagString);
   try
     if not (Root is TJSONObject) then
-    begin
-      FCheckpointDetailMemo.Lines.Text := FCheckpointList.Selected.TagString;
       Exit;
-    end;
     Obj := TJSONObject(Root);
+    Turn := JsonAsInt64(Obj, 'turn');
+    Ts := JsonAsString(Obj, 'ts');
+    Age := '';
+    if ParseLocalStamp(Ts, Stamp) then
+      Age := ShortAge(SecondsBetween(Now, Stamp) * IfThen(Stamp > Now, -1, 1));
+    BackN := FCheckpointCurrentTurn - Turn + 1;
+    if FCheckpointRestoreButton <> nil then
+      FCheckpointRestoreButton.Enabled := BackN >= 1;
     Lines := TStringBuilder.Create;
     try
-      Lines.AppendLine('Turn: ' + JsonAsInt64(Obj, 'turn').ToString);
-      Lines.AppendLine('Timestamp: ' + JsonAsString(Obj, 'ts'));
+      if Age <> '' then
+        Lines.AppendLine('Turn ' + IntToStr(Turn) + META_SEP + Age + ' (' +
+          StringReplace(Ts, 'T', ' ', []) + ', the gateway machine''s time)')
+      else
+        Lines.AppendLine('Turn ' + IntToStr(Turn) + META_SEP + Ts);
       Lines.AppendLine;
-      Lines.AppendLine('Files:');
       Value := Obj.GetValue('files');
-      if Value is TJSONArray then
+      if (Value is TJSONArray) and (TJSONArray(Value).Count > 0) then
       begin
         FileArr := TJSONArray(Value);
-        if FileArr.Count = 0 then
-          Lines.AppendLine('(none)')
-        else
-          for I := 0 to FileArr.Count - 1 do
-            if FileArr.Items[I] is TJSONObject then
-            begin
-              FileObj := TJSONObject(FileArr.Items[I]);
-              if JsonAsBool(FileObj, 'created') then
-                Lines.Append('+ ')
-              else
-                Lines.Append('~ ');
-              Lines.AppendLine(JsonAsString(FileObj, 'path'));
-            end;
+        for I := 0 to FileArr.Count - 1 do
+          if FileArr.Items[I] is TJSONObject then
+          begin
+            FileObj := TJSONObject(FileArr.Items[I]);
+            Lines.AppendLine(CheckpointFileKind(FCheckpointBackend,
+              JsonAsBool(FileObj, 'created')) + '  ' +
+              RelUnder(JsonAsString(FileObj, 'path'), FCheckpointRoot));
+          end;
       end
       else
-        Lines.AppendLine('(no files listed)');
-      FCheckpointDetailMemo.Lines.Text := Lines.ToString;
+        Lines.AppendLine('No files listed for this turn.');
+      Lines.AppendLine;
+      if BackN >= 1 then
+        Lines.AppendLine('Restore rewinds the workspace to before this turn: ' +
+          CountNoun(BackN, 'turn', 'turns') + ' back. Files the agent ' +
+          'created stay in place.')
+      else
+        Lines.AppendLine('This turn is past the current one, so there is ' +
+          'nothing to rewind to here.');
+      FCheckpointDetailMemo.Lines.Text := TrimRight(Lines.ToString);
     finally
       Lines.Free;
     end;
@@ -18352,8 +18402,14 @@ begin
 end;
 
 procedure TMasterDetailForm.CheckpointRefreshClick(Sender: TObject);
+{ The open chat's timeline (no chat open: the workspace's own), newest
+  turn first: each with its file count, how long ago, and the first files
+  as Added / Changed inside the folder they share. Undo, Redo and Restore
+  follow what the timeline allows. The selected turn stays selected.
+  Only the latest load fills the list. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -18361,6 +18417,10 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading checkpoints...');
+  if (FCheckpointList <> nil) and (FCheckpointList.Count = 0) then
+    SetListMessage(FCheckpointList, 'Loading...');
+  Inc(FCheckpointLoadSeq);
+  Seq := FCheckpointLoadSeq;
 
   TTask.Run(
     procedure
@@ -18383,152 +18443,279 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Age: string;
           Arr: TJSONArray;
+          CanRedo: Boolean;
+          ChatTitle: string;
+          Count: Integer;
+          Detail: string;
+          IsOn: Boolean;
           FileArr: TJSONArray;
-          FileCount: Integer;
-          Card: TRectangle;
-          FileLabel: TLabel;
           FileObj: TJSONObject;
-          FileText: string;
+          Files: string;
           I: Integer;
           Item: TListBoxItem;
           J: Integer;
+          K: Integer;
           Memo: TMemo;
-          MetaLabel: TLabel;
-          TurnLabel: TLabel;
           Obj: TJSONObject;
+          Order: TArray<Integer>;
+          Paths: TArray<string>;
+          PrevTurn: Int64;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          Stamp: TDateTime;
+          T: Integer;
+          Turns: TArray<Int64>;
           Value: TJSONValue;
+
+          procedure SetButtons(Undo, Redo: Boolean);
+          begin
+            if FCheckpointUndoButton <> nil then
+              FCheckpointUndoButton.Enabled := Undo;
+            if FCheckpointRedoButton <> nil then
+              FCheckpointRedoButton.Enabled := Redo;
+            if FCheckpointRestoreButton <> nil then
+              FCheckpointRestoreButton.Enabled := False;
+          end;
+
         begin
-          if FCheckpointList <> nil then
-            FCheckpointList.Clear;
+          if Seq <> FCheckpointLoadSeq then
+            Exit;   { a later load owns the list }
           if ErrorText <> '' then
           begin
-            if FCheckpointStatusLabel <> nil then
-              FCheckpointStatusLabel.Text := 'Checkpoints failed: ' +
-                ErrorText;
             SetStatus('checkpoints failed');
+            SetListMessage(FCheckpointList, 'Could not load the checkpoints: ' +
+              ErrorText);
+            ShowLoadNotice('checkpoints', 'Could not load the checkpoints: ' +
+              ErrorText);
+            SetButtons(False, False);
+            if FCheckpointStatusLabel <> nil then
+              FCheckpointStatusLabel.Text := '';
+            if FCheckpointFootLabel <> nil then
+              FCheckpointFootLabel.Visible := False;
             Exit;
           end;
+          ClearLoadNotice('checkpoints');
+
+          { The turn selected now, to select again. }
+          PrevTurn := -1;
+          if (FCheckpointList <> nil) and (FCheckpointList.Selected <> nil) then
+          begin
+            Root := TJSONObject.ParseJSONValue(FCheckpointList.Selected.TagString);
+            try
+              if Root is TJSONObject then
+                PrevTurn := JsonAsInt64(TJSONObject(Root), 'turn');
+            finally
+              Root.Free;
+            end;
+          end;
+
+          { Whose timeline this is. }
+          ChatTitle := '';
+          if FActiveSessionId <> '' then
+          begin
+            for I := 0 to FSessionCache.Count - 1 do
+              if FSessionCache[I].Id = FActiveSessionId then
+              begin
+                ChatTitle := FSessionCache[I].Title;
+                Break;
+              end;
+            if ChatTitle = '' then
+              ChatTitle := 'this chat';
+          end;
+
+          Count := 0;
+          Sel := -1;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
-            if Root is TJSONObject then
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            IsOn := JsonAsBool(Obj, 'enabled');
+            CanRedo := JsonAsBool(Obj, 'can_redo');
+            FCheckpointBackend := JsonAsString(Obj, 'backend');
+            FCheckpointCurrentTurn := JsonAsInt64(Obj, 'current_turn');
+
+            if FCheckpointStatusLabel <> nil then
             begin
-              Obj := TJSONObject(Root);
-              FCheckpointCurrentTurn := JsonAsInt64(Obj, 'current_turn');
-              if FCheckpointStatusLabel <> nil then
-                if JsonAsBool(Obj, 'enabled') then
-                  FCheckpointStatusLabel.Text := Format('backend %s, current turn %d, %d checkpoint(s)%s',
-                    [JsonAsString(Obj, 'backend'),
-                    JsonAsInt64(Obj, 'current_turn'),
-                    JsonAsInt64(Obj, 'count'),
-                    IfThen(JsonAsBool(Obj, 'can_redo'), ', redo available',
-                      '')])
-                else
-                  FCheckpointStatusLabel.Text := 'Checkpoints disabled';
-              Value := Obj.GetValue('turns');
-              if (Value is TJSONArray) and (FCheckpointList <> nil) then
+              if ChatTitle <> '' then
+                FCheckpointStatusLabel.Text := 'For ' + ChatTitle
+              else
+                FCheckpointStatusLabel.Text := 'No chat open: the workspace''s ' +
+                  'own timeline';
+              if not IsOn then
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + 'checkpoints are off'
+              else if SameText(FCheckpointBackend, 'legacy') then
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + 'legacy backend, no redo'
+              else
               begin
-                Arr := TJSONArray(Value);
-                for I := Arr.Count - 1 downto 0 do
-                  if Arr.Items[I] is TJSONObject then
-                  begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    FileCount := 0;
-                    FileText := '';
-                    Value := Row.GetValue('files');
-                    if Value is TJSONArray then
-                    begin
-                      FileArr := TJSONArray(Value);
-                      FileCount := FileArr.Count;
-                      for J := 0 to Min(FileArr.Count - 1, 3) do
-                        if FileArr.Items[J] is TJSONObject then
-                        begin
-                          FileObj := TJSONObject(FileArr.Items[J]);
-                          if FileText <> '' then
-                            FileText := FileText + sLineBreak;
-                          if JsonAsBool(FileObj, 'created') then
-                            FileText := FileText + '+ '
-                          else
-                            FileText := FileText + '~ ';
-                          FileText := FileText + JsonAsString(FileObj, 'path');
-                        end;
-                      if FileArr.Count > 4 then
-                        FileText := FileText + sLineBreak + Format('... %d more',
-                          [FileArr.Count - 4]);
-                    end;
-                    if FileText = '' then
-                      FileText := '(no files listed)';
-                    Item := TListBoxItem.Create(FCheckpointList);
-                    Item.Parent := FCheckpointList;
-                    Item.Text := '';
-                    Item.TagString := Row.ToJSON;
-                    Item.Height := 104;
-                    Item.HitTest := True;
-                    Item.OnClick := CardListItemClick;
-
-                    Card := TRectangle.Create(Item);
-                    Card.Parent := Item;
-                    Card.Align := TAlignLayout.Client;
-                    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, True);
-                    Card.OnClick := CardListItemClick;
-                    SetControlMargins(Card, 0, 3, 0, 3);
-                    SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-                    TurnLabel := TLabel.Create(Card);
-                    TurnLabel.Parent := Card;
-                    TurnLabel.Align := TAlignLayout.Top;
-                    TurnLabel.HitTest := False;
-                    TurnLabel.Height := ROW_TEXT;
-                    TurnLabel.Text := Format('Turn %d',
-                      [JsonAsInt64(Row, 'turn')]);
-                    TurnLabel.StyledSettings := TurnLabel.StyledSettings -
-                      [TStyledSetting.FontColor, TStyledSetting.Style];
-                    UseStyledLabelColor(TurnLabel);
-                    TurnLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-
-                    MetaLabel := TLabel.Create(Card);
-                    MetaLabel.Parent := Card;
-                    MetaLabel.Align := TAlignLayout.Top;
-                    MetaLabel.HitTest := False;
-                    MetaLabel.Height := 18;
-                    MetaLabel.Text := Format('%s  |  %d file(s)',
-                      [JsonAsString(Row, 'ts'), FileCount]);
-                    MetaLabel.StyledSettings := MetaLabel.StyledSettings -
-                      [TStyledSetting.Size];
-                    UseStyledLabelColor(MetaLabel);
-                    MetaLabel.TextSettings.Font.Size := TXT_BODY;
-
-                    FileLabel := TLabel.Create(Card);
-                    FileLabel.Parent := Card;
-                    FileLabel.Align := TAlignLayout.Client;
-                    FileLabel.HitTest := False;
-                    FileLabel.Text := FileText;
-                    FileLabel.WordWrap := True;
-                    FileLabel.StyledSettings := FileLabel.StyledSettings -
-                      [TStyledSetting.Size];
-                    UseStyledLabelColor(FileLabel);
-                    FileLabel.TextSettings.Font.Size := TXT_BODY;
-                  end;
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + FCheckpointBackend + ' backend';
+                if CanRedo then
+                  FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                    META_SEP + 'Redo available';
               end;
-              if (FCheckpointList <> nil) and (FCheckpointList.Count > 0) then
-              begin
-                FCheckpointList.ItemIndex := 0;
-                CheckpointListChange(FCheckpointList);
-              end
-              else if FCheckpointDetailMemo <> nil then
-                FCheckpointDetailMemo.Lines.Text := 'No checkpoints returned for this chat.';
+              FCheckpointStatusLabel.Hint := FCheckpointStatusLabel.Text;
+            end;
+            SetButtons(IsOn and (JsonAsInt64(Obj, 'count') > 0),
+              IsOn and CanRedo);
+            if FCheckpointRedoButton <> nil then
+            begin
+              if SameText(FCheckpointBackend, 'legacy') then
+                FCheckpointRedoButton.Hint := 'Redo needs the zpaq backend'
+              else
+                FCheckpointRedoButton.Hint := 'Put back the last undone turn';
+            end;
+
+            { The turns, newest first, and every file path for the folder
+              they share. }
+            Value := Obj.GetValue('turns');
+            Arr := nil;
+            if IsOn and (Value is TJSONArray) then
+              Arr := TJSONArray(Value);
+            SetLength(Order, 0);
+            SetLength(Turns, 0);
+            SetLength(Paths, 0);
+            if Arr <> nil then
+              for I := 0 to Arr.Count - 1 do
+                if Arr.Items[I] is TJSONObject then
+                begin
+                  Row := TJSONObject(Arr.Items[I]);
+                  T := Length(Order);
+                  SetLength(Order, T + 1);
+                  SetLength(Turns, T + 1);
+                  { insertion by turn, descending }
+                  J := T;
+                  while (J > 0) and (Turns[J - 1] < JsonAsInt64(Row, 'turn')) do
+                  begin
+                    Order[J] := Order[J - 1];
+                    Turns[J] := Turns[J - 1];
+                    Dec(J);
+                  end;
+                  Order[J] := I;
+                  Turns[J] := JsonAsInt64(Row, 'turn');
+                  Value := Row.GetValue('files');
+                  if Value is TJSONArray then
+                    for K := 0 to TJSONArray(Value).Count - 1 do
+                      if TJSONArray(Value).Items[K] is TJSONObject then
+                      begin
+                        SetLength(Paths, Length(Paths) + 1);
+                        Paths[High(Paths)] := JsonAsString(
+                          TJSONObject(TJSONArray(Value).Items[K]), 'path');
+                      end;
+                end;
+            FCheckpointRoot := CommonDir(Paths);
+
+            if FCheckpointList <> nil then
+            begin
+              FCheckpointList.BeginUpdate;
+              try
+                FCheckpointList.Clear;
+                for I := 0 to High(Order) do
+                begin
+                  Row := TJSONObject(Arr.Items[Order[I]]);
+                  FileArr := nil;
+                  if Row.GetValue('files') is TJSONArray then
+                    FileArr := TJSONArray(Row.GetValue('files'));
+                  Files := '';
+                  if FileArr <> nil then
+                    for J := 0 to Min(FileArr.Count - 1, 2) do
+                      if FileArr.Items[J] is TJSONObject then
+                      begin
+                        FileObj := TJSONObject(FileArr.Items[J]);
+                        if Files <> '' then
+                          Files := Files + ', ';
+                        Files := Files + CheckpointFileKind(FCheckpointBackend,
+                          JsonAsBool(FileObj, 'created')) + ' ' +
+                          RelUnder(JsonAsString(FileObj, 'path'), FCheckpointRoot);
+                      end;
+                  if (FileArr <> nil) and (FileArr.Count > 3) then
+                    Files := Files + ' and ' + IntToStr(FileArr.Count - 3) + ' more';
+                  if FileArr <> nil then
+                    Detail := CountNoun(FileArr.Count, 'file', 'files')
+                  else
+                    Detail := 'no files';
+                  Age := '';
+                  if ParseLocalStamp(JsonAsString(Row, 'ts'), Stamp) then
+                    Age := ShortAge(SecondsBetween(Now, Stamp) *
+                      IfThen(Stamp > Now, -1, 1));
+                  if Age <> '' then
+                    Detail := Detail + META_SEP + Age;
+                  if Files <> '' then
+                    Detail := Detail + sLineBreak + Files;
+                  if I = 0 then
+                    Item := AddCardListItem(FCheckpointList, 'Turn ' +
+                      IntToStr(Turns[I]) + META_SEP + 'Latest', Detail,
+                      Row.ToJSON, 72, True)
+                  else
+                    Item := AddCardListItem(FCheckpointList, 'Turn ' +
+                      IntToStr(Turns[I]), Detail, Row.ToJSON, 72, False);
+                  SetCardHint(Item, StringReplace(JsonAsString(Row, 'ts'),
+                    'T', ' ', []) + ' (the gateway machine''s time)');
+                  if Turns[I] = PrevTurn then
+                    Sel := I;
+                  Inc(Count);
+                end;
+              finally
+                FCheckpointList.EndUpdate;
+              end;
             end;
           finally
             Root.Free;
           end;
+
+          if FCheckpointHeader <> nil then
+          begin
+            if Count > 0 then
+              FCheckpointHeader.Text := 'Turns (' + IntToStr(Count) + ')'
+            else
+              FCheckpointHeader.Text := 'Turns';
+          end;
+          if FCheckpointFootLabel <> nil then
+          begin
+            FCheckpointFootLabel.Visible := Count > 0;
+            FCheckpointFootLabel.Text := 'Times are the gateway machine''s ' +
+              'local time.';
+            if FCheckpointRoot <> '' then
+              FCheckpointFootLabel.Text := FCheckpointFootLabel.Text +
+                ' Paths are under ' + FCheckpointRoot + '.';
+            FCheckpointFootLabel.Text := FCheckpointFootLabel.Text +
+              ' Undo and Restore leave files the agent created in place.';
+          end;
+
+          if not IsOn then
+            AddListEmptyState(FCheckpointList, 'Checkpoints are off. PasClaw ' +
+              'is not keeping copies of the files the agent edits, so there is ' +
+              'nothing to undo. Turn on edit checkpoints in Settings, then ' +
+              'restart the gateway.')
+          else if ChatTitle <> '' then
+            AddListEmptyState(FCheckpointList, 'No checkpoints yet. When the ' +
+              'agent edits a file, PasClaw saves a copy first and the turn ' +
+              'appears here, so you can rewind it. Nothing has been edited in ' +
+              'this chat yet.')
+          else
+            AddListEmptyState(FCheckpointList, 'No checkpoints yet. No chat ' +
+              'is open, so this is the workspace''s own timeline, and nothing ' +
+              'has been edited in it yet.');
+
+          if (FCheckpointList <> nil) and (Count > 0) then
+          begin
+            if Sel < 0 then
+              Sel := 0;
+            FCheckpointList.ItemIndex := Sel;
+            CheckpointListChange(FCheckpointList);
+          end
+          else if FCheckpointDetailMemo <> nil then
+            FCheckpointDetailMemo.Lines.Text := 'Select a turn to see the ' +
+              'files it changed, and Restore to rewind to before it.';
           if FPaneMemos.TryGetValue('checkpoints', Memo) then
             Memo.Lines.Text := 'GET /v1/checkpoints' + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               FormatCheckpointText(ResponseText);
-          AddListEmptyState(FCheckpointList,
-            'No checkpoints yet. They appear as the agent edits workspace files.');
           SetStatus('checkpoints loaded');
         end);
     end);
@@ -18573,7 +18760,9 @@ begin
       SetStatus('checkpoint is not before current turn');
       Exit;
     end;
-    if not ConfirmAction(Format('Rewind the workspace to before turn %d? Files changed since then go back to how they were.', [Turn])) then
+    if not ConfirmAction(Format('Rewind the workspace to before turn %d ' +
+      '(%s back)? Files changed since then go back to how they were; files ' +
+      'the agent created stay in place.', [Turn, CountNoun(N, 'turn', 'turns')])) then
       Exit;
     Endpoint := '/v1/checkpoints/undo?n=' + N.ToString;
   end
@@ -27322,6 +27511,51 @@ end;
 { What a failed gateway response says, for one line: the JSON "error"
   (a string, or an object's "message") when there is one, else the body's
   start. FetchEndpoint has put "HTTP <status>" on the first line. }
+function CheckpointActionNote(const Endpoint, Body, Root: string): string;
+{ What a successful Undo, Redo or Restore did, for the tab's notice:
+  "Undone. Restored 2 files: src/a.pas and b.pas." }
+var
+  Arr: TJSONValue;
+  Done: string;
+  I: Integer;
+  N: Integer;
+  Paths: TArray<string>;
+  RootValue: TJSONValue;
+begin
+  if Pos('/redo', Endpoint) > 0 then
+    Done := 'Redone'
+  else
+  begin
+    N := 1;
+    if Pos('n=', Endpoint) > 0 then
+      N := StrToIntDef(Copy(Endpoint, Pos('n=', Endpoint) + 2, MaxInt), 1);
+    if N > 1 then
+      Done := 'Rewound ' + IntToStr(N) + ' turns'
+    else
+      Done := 'Undone';
+  end;
+  SetLength(Paths, 0);
+  RootValue := TJSONObject.ParseJSONValue(Body);
+  try
+    if RootValue is TJSONObject then
+    begin
+      Arr := TJSONObject(RootValue).GetValue('files');
+      if Arr is TJSONArray then
+        for I := 0 to TJSONArray(Arr).Count - 1 do
+          if (TJSONArray(Arr).Items[I] is TJSONObject) and
+            (TJSONObject(TJSONArray(Arr).Items[I]).GetValue('path') <> nil) then
+          begin
+            SetLength(Paths, Length(Paths) + 1);
+            Paths[High(Paths)] :=
+              TJSONObject(TJSONArray(Arr).Items[I]).GetValue('path').Value;
+          end;
+    end;
+  finally
+    RootValue.Free;
+  end;
+  Result := RestoredNote(Done, Paths, Root);
+end;
+
 function SkillActionNote(const Method, Endpoint, Body: string): string;
 { What a successful skills request did, for the tab's notice. }
 var
@@ -27579,6 +27813,9 @@ begin
               StatsRefreshClick(nil)
             else if SameText(Key, 'checkpoints') and IsHttpOk(Status) then
             begin
+              if SameText(Method, 'POST') then
+                ShowTabNotice(Key, CheckpointActionNote(Endpoint, ResponseText,
+                  FCheckpointRoot), False);
               if SameText(Method, 'POST') or SameText(Method, 'GET') then
                 CheckpointRefreshClick(nil);
             end

@@ -19,6 +19,9 @@ unit PasclawText;
       the details a row opens to; the filter.
     - The Cron tab's schedule in words ("Weekdays at 09:00"), what a job
       runs and where it posts.
+    - The Checkpoints tab: the folder every file is under, so a row shows
+      src/main.pas; Added / Changed; what an Undo restored; the gateway's
+      local timestamps, and how long ago.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -260,6 +263,33 @@ function CronChannelLabel(const Kind: string): string;
 (* What a job does: "Runs skill daily-brief, posts the result to Slack";
    @maintain is the nightly maintenance pass. *)
 function CronRunsText(const Skill, ChannelKind: string): string;
+
+(* The folder every path is under, with '/' separators ('' when there is
+   none, or it is just the root) -- so a list can show src/app/main.pas
+   instead of the whole absolute path. *)
+function CommonDir(const Paths: array of string): string;
+
+(* Path with '/' separators, inside Root when it is under it (as CommonDir
+   gives it), else whole. *)
+function RelUnder(const Path, Root: string): string;
+
+(* A checkpointed file as a word: Added when the turn created it, Changed
+   otherwise; Edited on the legacy backend, which doesn't record which. *)
+function CheckpointFileKind(const Backend: string; Created: Boolean): string;
+
+(* What an Undo, Redo or Restore did: "Undone. Restored 2 files: a.pas and
+   b.pas." -- up to six names (inside Root), then "and 3 more"; "No files
+   needed restoring." when none. *)
+function RestoredNote(const Done: string; const Paths: array of string;
+  const Root: string): string;
+
+(* A gateway timestamp in its local wall-clock form, 2026-12-02T06:10:00
+   (or with a space, or without seconds), as a TDateTime. *)
+function ParseLocalStamp(const S: string; out D: TDateTime): Boolean;
+
+(* An age in Studio's short form: just now, 5m ago, 3h ago, 2d ago. '' for
+   a time more than a minute ahead (a clock that disagrees). *)
+function ShortAge(Seconds: Int64): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1265,6 +1295,159 @@ begin
     Result := 'Runs skill ' + Skill;
   if Trim(ChannelKind) <> '' then
     Result := Result + ', posts the result to ' + CronChannelLabel(ChannelKind);
+end;
+
+{ ---- the Checkpoints tab ---- }
+
+function SlashPath(const P: string): string;
+begin
+  Result := StringReplace(P, '\', '/', [rfReplaceAll]);
+end;
+
+function CommonDir(const Paths: array of string): string;
+var
+  i, Cut: Integer;
+  Dir, Pre: string;
+  First: Boolean;
+begin
+  Pre := '';
+  First := True;
+  for i := 0 to High(Paths) do
+  begin
+    Dir := KbDirOf(SlashPath(Paths[i]));
+    if First then
+    begin
+      Pre := Dir;
+      First := False;
+      Continue;
+    end;
+    { Shorten Pre to the folders it shares with Dir. }
+    while (Pre <> '') and not ((Dir = Pre) or
+      ((Length(Dir) > Length(Pre)) and (Copy(Dir, 1, Length(Pre)) = Pre) and
+      (Dir[Length(Pre) + 1] = '/'))) do
+    begin
+      Cut := Length(Pre);
+      while (Cut > 0) and (Pre[Cut] <> '/') do
+        Dec(Cut);
+      if Cut <= 0 then
+        Pre := ''
+      else
+        Pre := Copy(Pre, 1, Cut - 1);
+    end;
+  end;
+  if Length(Pre) > 1 then
+    Result := Pre
+  else
+    Result := '';
+end;
+
+function RelUnder(const Path, Root: string): string;
+var
+  N: string;
+begin
+  N := SlashPath(Path);
+  if (Root <> '') and (Length(N) > Length(Root) + 1) and
+    (Copy(N, 1, Length(Root)) = Root) and (N[Length(Root) + 1] = '/') then
+    Result := Copy(N, Length(Root) + 2, MaxInt)
+  else
+    Result := N;
+end;
+
+function CheckpointFileKind(const Backend: string; Created: Boolean): string;
+begin
+  if SameText(Backend, 'legacy') then
+    Result := 'Edited'
+  else if Created then
+    Result := 'Added'
+  else
+    Result := 'Changed';
+end;
+
+function RestoredNote(const Done: string; const Paths: array of string;
+  const Root: string): string;
+var
+  i, Shown: Integer;
+begin
+  Result := Done + '. ';
+  if Length(Paths) = 0 then
+    Exit(Result + 'No files needed restoring.');
+  Result := Result + 'Restored ' + CountNoun(Length(Paths), 'file', 'files') + ': ';
+  Shown := Length(Paths);
+  if Shown > 6 then
+    Shown := 6;
+  for i := 0 to Shown - 1 do
+  begin
+    if i > 0 then
+    begin
+      if (i = Shown - 1) and (Shown = Length(Paths)) then
+        Result := Result + ' and '
+      else
+        Result := Result + ', ';
+    end;
+    Result := Result + RelUnder(Paths[i], Root);
+  end;
+  if Length(Paths) > Shown then
+    Result := Result + ' and ' + IntToStr(Length(Paths) - Shown) + ' more';
+  Result := Result + '.';
+end;
+
+function ParseLocalStamp(const S: string; out D: TDateTime): Boolean;
+var
+  T: string;
+  Y, Mo, Dd, H, Mi, Se: Integer;
+  DatePart, TimePart: TDateTime;
+
+  function Num(const Part: string; out V: Integer): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := Part <> '';
+    for k := 1 to Length(Part) do
+      if not IsDigitChar(Part[k]) then
+        Result := False;
+    if Result then
+      V := StrToInt(Part)
+    else
+      V := 0;
+  end;
+
+begin
+  Result := False;
+  D := 0;
+  T := Trim(S);
+  { yyyy-mm-dd, then T or a space, then hh:nn, then :ss if there }
+  if (Length(T) < 16) or (T[5] <> '-') or (T[8] <> '-') or
+    not ((T[11] = 'T') or (T[11] = ' ')) or (T[14] <> ':') then
+    Exit;
+  if not Num(Copy(T, 1, 4), Y) or not Num(Copy(T, 6, 2), Mo) or
+    not Num(Copy(T, 9, 2), Dd) or not Num(Copy(T, 12, 2), H) or
+    not Num(Copy(T, 15, 2), Mi) then
+    Exit;
+  Se := 0;
+  if (Length(T) >= 19) and (T[17] = ':') and not Num(Copy(T, 18, 2), Se) then
+    Exit;
+  if not TryEncodeDate(Y, Mo, Dd, DatePart) or
+    not TryEncodeTime(H, Mi, Se, 0, TimePart) then
+    Exit;
+  D := DatePart + TimePart;
+  Result := True;
+end;
+
+function ShortAge(Seconds: Int64): string;
+var
+  M: Int64;
+begin
+  if Seconds < -60 then
+    Exit('');
+  M := Seconds div 60;
+  if M < 1 then
+    Result := 'just now'
+  else if M < 60 then
+    Result := IntToStr(M) + 'm ago'
+  else if M < 60 * 24 then
+    Result := IntToStr(M div 60) + 'h ago'
+  else
+    Result := IntToStr(M div (60 * 24)) + 'd ago';
 end;
 
 { ---- Markdown as text ---- }
