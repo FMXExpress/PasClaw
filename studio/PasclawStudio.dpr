@@ -7,7 +7,8 @@ uses
   MasterDetail in 'MasterDetail.pas' {MasterDetailForm},
   PasclawAccessibility in 'PasclawAccessibility.pas',
   PasclawAccessibilityMac in 'PasclawAccessibilityMac.pas',
-  PasclawAccessibilityLinux in 'PasclawAccessibilityLinux.pas';
+  PasclawAccessibilityLinux in 'PasclawAccessibilityLinux.pas',
+  PasclawText in 'PasclawText.pas';
 
 {$R *.res}
 

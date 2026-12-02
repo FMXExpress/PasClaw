@@ -9,9 +9,10 @@ uses
   System.IOUtils, System.StrUtils, System.Math, System.DateUtils,
   FMX.Types, FMX.Controls, FMX.Forms,
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
-  FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation,
-  FMX.ScrollBox, FMX.MultiView, FMX.Objects,
-  PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux;
+  FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
+  FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync,
+  PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
+  PasclawText;
 
 type
   TChatTurn = record
@@ -24,6 +25,8 @@ type
     Id: string;
     Title: string;
     UpdatedAt: string;
+    { The project GET /v1/sessions links the chat to ('' for none). }
+    Project: string;
   end;
 
   TChatAttachment = record
@@ -51,6 +54,17 @@ type
     FConfigListPane: TLayout;
     FConfigPathEdit: TEdit;
     FConfigValueMemo: TMemo;
+    { The config tree's entries; the text the editor last took as saved
+      (it holds changes not yet saved while the text differs); the section
+      and search that narrow the tree; the model picker. }
+    FConfigNodes: TConfigNodes;
+    FConfigSavedText: string;
+    FConfigSectionCombo: TComboBox;
+    FConfigFilterEdit: TEdit;
+    FConfigStateLabel: TLabel;
+    FConfigTreeLabel: TLabel;
+    FConfigModelRow: TLayout;
+    FConfigModelCombo: TComboBox;
     FCronArgsEdit: TEdit;
     FCronChannelKindEdit: TEdit;
     FCronChannelTargetEdit: TEdit;
@@ -66,6 +80,13 @@ type
     FCronSplitter: TSplitter;
     FCronSpecEdit: TEdit;
     FCronStatusLabel: TLabel;
+    { The editor's schedule in words, as it is typed. }
+    FCronSpecReadingLabel: TLabel;
+    FCronLoadSeq: Integer;
+    { Set by a save: the next list load leaves the editor alone. The list
+      shows the running jobs, so selecting the saved one would put its old
+      version back in the editor. }
+    FCronKeepEditor: Boolean;
     FDeleteSessionButton: TButton;
     FEndpointBodyMemos: TDictionary<string, TMemo>;
     FEndpointEdits: TDictionary<string, TEdit>;
@@ -84,7 +105,24 @@ type
     FFilePreviewImage: TImage;
     FFileRootsList: TListBox;
     FFileViewerPane: TLayout;
-    FFileViewerStatusLabel: TLabel;
+    { The folder shown, as the gateway names it, and the roots it reports;
+      its entries (folders first); the breadcrumb and the count under the
+      list. }
+    FFilesCwd: string;
+    FFilesWorkspaceRoot: string;
+    FFilesLaunchRoot: string;
+    FFileEntries: TFsEntries;
+    FFileCrumbBar: TLayout;
+    FFilesCountLabel: TLabel;
+    { The entry to select once a folder loads: the one Up or a crumb came
+      from. }
+    FFilesSelectAfterLoad: string;
+    { The text file in the viewer, as read (Copy copies it), and counts that
+      let only the latest folder load or file open land. }
+    FFileOpenPath: string;
+    FFileOpenText: string;
+    FFilesLoadSeq: Integer;
+    FFilesViewSeq: Integer;
     FConnectionRow: TLayout;
     { the one-pixel rule under the title bar; held so ApplyTheme can repaint
       it, since a raw TRectangle brush is invisible to the restyle walk }
@@ -98,8 +136,70 @@ type
     FCheckpointListPane: TLayout;
     FCheckpointSplitter: TSplitter;
     FCheckpointStatusLabel: TLabel;
+    { The folder every listed file is under (rows show paths inside it),
+      the backend (legacy can't redo or tell Added from Changed), the
+      buttons whose state follows the timeline, the header and foot. }
+    FCheckpointRoot: string;
+    FCheckpointBackend: string;
+    FCheckpointUndoButton: TButton;
+    FCheckpointRedoButton: TButton;
+    FCheckpointRestoreButton: TButton;
+    FCheckpointHeader: TLabel;
+    FCheckpointFootLabel: TLabel;
+    FCheckpointLoadSeq: Integer;
     FChatParamsLayout: TLayout;
     FChatParamsVisible: Boolean;
+    { Chat's Context panel (POST /v1/context) and its button's glance; the
+      Jobs button (this chat's background jobs). }
+    FChatContextVisible: Boolean;
+    FChatContextLayout: TLayout;
+    FContextToggleButton: TButton;
+    FContextTotalLabel: TLabel;
+    FContextList: TListBox;
+    FContextNoteLabel: TLabel;
+    FContextSeq: Integer;
+    FContextGlance: string;
+    FChatJobsButton: TButton;
+    { Chat's App pane: the chat's project app beside the transcript, in a
+      browser control made when first needed; a program app's Run / Stop
+      and what it prints. }
+    FAppPane: TLayout;
+    FAppSplitter: TSplitter;
+    FAppHost: TLayout;
+    FAppBrowser: TWebBrowser;
+    FAppTitleLabel: TLabel;
+    FAppNoteLabel: TLabel;
+    FAppLogMemo: TMemo;
+    FAppReloadButton: TButton;
+    FAppRunButton: TButton;
+    FAppToggleButton: TButton;
+    FAppVisible: Boolean;
+    FAppProject: string;
+    FAppName: string;
+    FAppShownUrl: string;
+    FAppRunCommand: string;
+    FAppRunState: string;
+    FAppSeq: Integer;
+    FAppsOrigin: string;
+    FAppsOriginKnown: Boolean;
+    FAppPollTimer: TTimer;
+    { The Background tab: every chat's background jobs, the one open. }
+    FBgList: TListBox;
+    FBgJobs: TBgJobs;
+    FBgScopeCombo: TComboBox;
+    FBgSummaryLabel: TLabel;
+    FBgTitleLabel: TLabel;
+    FBgMetaLabel: TLabel;
+    FBgDetailMemo: TMemo;
+    FBgDetailText: string;
+    FBgMessageEdit: TEdit;
+    FBgSendButton: TButton;
+    FBgStopButton: TButton;
+    FBgPollTimer: TTimer;
+    FBgListSeq: Integer;
+    FBgDetailSeq: Integer;
+    FBgOpenHandle: string;
+    FBgOpenRunning: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
     FIconButtons: Boolean;
@@ -118,12 +218,35 @@ type
     FRestyling: Boolean;          { re-entrancy guard for RestyleCoreControls }
     { last payload each auto-refresh rendered, so an unchanged tick is a
       no-op instead of a clear-and-rebuild -- see StatsTimerTick }
-    FLastRelayPayload: string;
     FLastStatsPayload: string;
     FLastActivatedTab: string;
     FLogsAbort: Boolean;
     FLogsRunning: Boolean;
     FLogsStatusLabel: TLabel;
+    { The view's lines (the newest LOGS_CAP), lines held while paused, and
+      how many fell off the top. }
+    FLogs: TLogEntries;
+    FLogsHeld: TLogEntries;
+    FLogsDropped: Integer;
+    FLogsPaused: Boolean;
+    FLogsUserStopped: Boolean;
+    { The stream: the unfinished line of the last chunk, and a generation
+      that lets a chunk from a stream since replaced be dropped. }
+    FLogsSseBuffer: string;
+    FLogsGen: Integer;
+    { On every connect the gateway first replays its buffer: lines that
+      come in the first moment are held here, matched against what is
+      shown, and only what is new is added (LogsFlushReplay). }
+    FLogsInReplay: Boolean;
+    FLogsReplayBatch: TTextArray;
+    FLogsReplayTimer: TTimer;
+    FLogsRetryTimer: TTimer;
+    FLogsRetryN: Integer;
+    FLogsLevelChecks: array[0..3] of TCheckBox;
+    FLogsFilterEdit: TEdit;
+    FLogsPauseButton: TButton;
+    FLogsFollowCheck: TCheckBox;
+    FLogsCountLabel: TLabel;
     FMaxTokensEdit: TEdit;
     FMode: string;
     FModeButton: TButton;
@@ -152,6 +275,31 @@ type
     FMcpTabs: TTabControl;
     FMcpToolArgsMemo: TMemo;
     FMcpToolCombo: TComboBox;
+    { The servers and tools of the last load, and whether the tool list
+      came (without it, counts are left out rather than shown as 0). }
+    FMcpServers: TMcpServers;
+    FMcpTools: TMcpTools;
+    FMcpToolsKnown: Boolean;
+    FMcpLiveApply: Boolean;
+    FMcpLoadSeq: Integer;
+    FMcpOpenSeq: Integer;
+    FMcpPollTimer: TTimer;
+    FMcpSummaryLabel: TLabel;
+    FMcpServerStateLabel: TLabel;
+    FMcpServerNoteLabel: TLabel;
+    FMcpCodeModeCombo: TComboBox;
+    FMcpCatalogCombo: TComboBox;
+    FMcpCatalog: TMcpCatalog;
+    FMcpCatalogTried: Boolean;
+    { The server the form edits ('' for a new one), and its cmd and env as
+      config.json has them: a rename or a changed command is checked, an
+      odd value saved before is not; a masked variable keeps its saved
+      value only under a name the saved env has. FMcpFormNote: what the
+      catalog prefilled. }
+    FMcpEditName: string;
+    FMcpEditCmd: string;
+    FMcpEditEnv: string;
+    FMcpFormNote: string;
     FLoadingChatParams: Boolean;
     FParamsResetButton: TButton;
     FParamsSummaryLabel: TLabel;
@@ -160,6 +308,10 @@ type
     FPresetNameEdit: TEdit;
     FNewSessionButton: TButton;
     FPaneMemos: TDictionary<string, TMemo>;
+    { the one-line notice under each tab's intro: the outcome of the last
+      request that tab made, so a failure says so in the tab itself }
+    FTabNotices: TDictionary<string, TLabel>;
+    FKBDetailMemo: TMemo;
     FPromptMemo: TMemo;
     FPromptPresetCombo: TComboBox;
     FPresetSaveButton: TButton;
@@ -205,6 +357,16 @@ type
     FRelayWorkerProviderEdit: TEdit;
     FRelayWorkerTimer: TTimer;
     FRelayWorkersList: TListBox;
+    { Which relay provider sends work to the workers, as a sentence. }
+    FRelayProviderLabel: TLabel;
+    { The five numbers, built once and rewritten in place: rebuilding the
+      cards every poll freed rows under the pointer. }
+    FRelayMetricLabels: array[0..4] of TLabel;
+    { The ids, models and counts the worker rows were built from: an equal
+      one on the next poll updates the rows' ages in place instead. }
+    FRelaySig: string;
+    FRelayLoadSeq: Integer;
+    FRelayTokenTried: Boolean;
     FSavedModel: string;
     FSending: Boolean;
     FSendButton: TButton;
@@ -231,6 +393,16 @@ type
     FSkillPendingPane: TLayout;
     FSkillSearchEdit: TEdit;
     FSkillSplitter: TSplitter;
+    { The installed skills as last loaded, the filter over them, and the
+      section headers that carry the counts. }
+    FSkills: TSkillInfos;
+    FSkillFilterEdit: TEdit;
+    FSkillInstalledHeader: TLabel;
+    FSkillPendingHeader: TLabel;
+    FSkillCatalogHeader: TLabel;
+    FSkillsLoadSeq: Integer;
+    FSkillsSearchSeq: Integer;
+    FSkillDetailSeq: Integer;
     FSessionToggleButton: TButton;
     FSessionDrawer: TMultiView;
     FSessionDrawerWidth: Single;
@@ -246,6 +418,10 @@ type
     FStatsStatusLabel: TLabel;
     FStatsSummaryList: TListBox;
     FStatsTimer: TTimer;
+    { "Updated 14:05:09": when the totals on screen were read. }
+    FStatsUpdatedLabel: TLabel;
+    FStatsLoadedAt: TDateTime;
+    FStatsLoadSeq: Integer;
     FStyleBook: TStyleBook;
     FLightStyleBook: TStyleBook;
     FDarkStyleEnabled: Boolean;
@@ -269,6 +445,17 @@ type
     FVaultList: TListBox;
     FVaultSearchEdit: TEdit;
     FVaultTitleLabel: TLabel;
+    { The entry open (FVaultEntryLoaded once it came), the last search, and
+      sequences so only the latest search or open lands. }
+    FVaultEntry: TVaultEntry;
+    FVaultEntryLoaded: Boolean;
+    FVaultQuery: string;
+    FVaultSearchSeq: Integer;
+    FVaultOpenSeq: Integer;
+    FVaultCountLabel: TLabel;
+    FVaultNoteLabel: TLabel;
+    FVaultBuildButton: TButton;
+    FVaultLinkButton: TButton;
     FChatAbort: Boolean;
     FChatCopyButton: TButton;
     FChatFilesList: TListBox;
@@ -299,12 +486,48 @@ type
     FMemorySearchEdit: TEdit;
     FMemoryStatusLabel: TLabel;
     FMemoryVectorCheck: TCheckBox;
+    { The Notes list as last loaded (newest first) -- the open note's size
+      and age come from it -- and the note in the viewer. }
+    FMemoryNotes: TMemoryNotes;
+    FMemoryNotesTab: TTabItem;
+    FMemoryNotesFootLabel: TLabel;
+    FMemoryNoteMetaLabel: TLabel;
+    FMemoryNoteSourceButton: TButton;
+    FMemoryNoteName: string;
+    FMemoryNoteText: string;
+    FMemoryNoteLoaded: Boolean;
+    FMemoryNoteShowSource: Boolean;
+    { The search the Notes list shows ('' for every note), and a count that
+      lets only the latest load or search fill the list. }
+    FMemorySearchTerm: string;
+    FMemoryListSeq: Integer;
+    FMemoryFactsTab: TTabItem;
+    FMemoryFactsOffLabel: TLabel;
+    FMemoryFactsExportButton: TButton;
     FKBResultsList: TListBox;
     FKBResultsPane: TLayout;
     FKBSearchEdit: TEdit;
     FKBSourceList: TListBox;
     FKBSourcesPane: TLayout;
     FKBStatusLabel: TLabel;
+    { The indexed documents as last loaded (the first 500, by path), the
+      list showing them, and the counts in the section headers. }
+    FKBDocs: TKbDocs;
+    FKBDocList: TListBox;
+    FKBDocsHeader: TLabel;
+    FKBDocsFootLabel: TLabel;
+    FKBSourcesHeader: TLabel;
+    FKBResultsHeader: TLabel;
+    FKBOpenButton: TButton;
+    FKBSplitter: TSplitter;
+    { What Open in Files opens: the selected hit's or document's file, or
+      the selected source's folder. }
+    FKBSelectedPath: string;
+    FKBSelectedIsDir: Boolean;
+    { An upload's name, selected in Documents once the list reloads. }
+    FKBFreshDoc: string;
+    FKBLoadSeq: Integer;
+    FKBSearchSeq: Integer;
     FOnboardingDismissed: Boolean;
     FOnboardingCard: TRectangle;
     FOnboardingOverlay: TLayout;
@@ -361,7 +584,31 @@ type
     FWorkflowHoverEdge: string;    { edge text under the cursor (idle hover) }
     FWorkflowRunNodeOk: TDictionary<string, Boolean>;
     FWorkflowRunNodePreview: TDictionary<string, string>;
-    FWorkflowSubTabs: TTabControl;  { Designer | Configure }
+    FWorkflowSubTabs: TTabControl;  { Workflows | Designer | Configure }
+    FWorkflowListTab: TTabItem;
+    FWorkflowDesignerTab: TTabItem;
+    FWorkflowConfigureTab: TTabItem;
+    { The Workflows tab: saved workflows and those waiting for approval. }
+    FWorkflowList: TListBox;
+    FWorkflowPendingList: TListBox;
+    FWorkflowPendingPane: TLayout;
+    FWorkflowSummaryLabel: TLabel;
+    FWorkflowSaved: TWorkflowSummaries;
+    FWorkflowPending: TWorkflowSummaries;
+    FWorkflowListSeq: Integer;
+    { The saved workflow the editor holds ('' for a new one), the name it
+      was opened or saved under, and what a save would have sent then:
+      the editor is changed while WorkflowSig differs. FWorkflowSession
+      moves on whenever the editor switches workflow, so a late answer
+      for the one before is left alone. }
+    FWorkflowCurrentId: string;
+    FWorkflowLoadedName: string;
+    FWorkflowSavedSig: string;
+    FWorkflowSigReady: Boolean;
+    FWorkflowSession: Integer;
+    FWorkflowSaving: Boolean;
+    FWorkflowStateLabel: TLabel;
+    FWorkflowStateTimer: TTimer;
     { The inline node form: a node's own fields, edited ON the canvas. Built
       once and re-populated per node -- rebuilding controls per open would
       churn the FMX tree on every double-click. }
@@ -452,13 +699,19 @@ type
     function ConfigFindValue(Root: TJSONValue; const Path: string;
       out Parent: TJSONValue; out Segment: string): TJSONValue;
     procedure ConfigListChange(Sender: TObject);
-    procedure ConfigQuickSectionClick(Sender: TObject);
     procedure ConfigRenderEditor;
+    procedure ConfigFillTree;
+    procedure ConfigFilterChange(Sender: TObject);
+    procedure ConfigModelPick(Sender: TObject);
+    procedure ConfigUpdateState;
+    procedure ConfigTakeSaved(const Text: string; Force: Boolean);
+    function ConfigIsDirty: Boolean;
     procedure ConfigRefreshClick(Sender: TObject);
     procedure CronClearClick(Sender: TObject);
     procedure CronListChange(Sender: TObject);
     procedure CronLoadFromJson(const JsonText: string);
     procedure CronRefreshClick(Sender: TObject);
+    procedure CronSpecChange(Sender: TObject);
     procedure CronRemoveClick(Sender: TObject);
     procedure CronSaveClick(Sender: TObject);
     procedure DeletePresetClick(Sender: TObject);
@@ -480,6 +733,14 @@ type
     procedure FilesHexNextClick(Sender: TObject);
     procedure FilesHexPrevClick(Sender: TObject);
     procedure FilesListChange(Sender: TObject);
+    procedure FilesOpenSelected;
+    procedure FilesRowClick(Sender: TObject);
+    procedure FilesListKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure FilesUp;
+    procedure FilesRenderCrumb;
+    procedure FilesCrumbClick(Sender: TObject);
+    procedure FilesCrumbResize(Sender: TObject);
     procedure FilesOpenPath(const Path: string);
     procedure FilesPeekPath(const Path: string; Offset: Int64);
     procedure FilesPreviewImagePath(const Path: string);
@@ -529,6 +790,11 @@ type
     procedure KbResultsChange(Sender: TObject);
     procedure KbResultOpenFileClick(Sender: TObject);
     procedure KbSearchClick(Sender: TObject);
+    procedure KbSearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure KbClearResults;
+    procedure KbDocsChange(Sender: TObject);
+    procedure KbSelectPath(const Path: string; IsDir: Boolean);
     procedure KbSourcesChange(Sender: TObject);
     procedure KbSourcesLoadClick(Sender: TObject);
     procedure UpdateToolsToggleCaption;
@@ -553,6 +819,15 @@ type
     procedure MemoryFilesLoadClick(Sender: TObject);
     procedure MemoryListChange(Sender: TObject);
     procedure MemorySearchClick(Sender: TObject);
+    procedure MemorySearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure MemoryTabsChange(Sender: TObject);
+    procedure MemoryNoteSourceClick(Sender: TObject);
+    procedure MemoryShowNotes;
+    procedure MemorySelectOpenNote(CloseIfGone: Boolean);
+    procedure MemoryCloseNote;
+    procedure MemoryRenderNote;
+    procedure MemoryRenderNoteMeta;
     procedure ModeClick(Sender: TObject);
     procedure ModelComboChange(Sender: TObject);
     procedure McpRefreshClick(Sender: TObject);
@@ -566,7 +841,19 @@ type
     procedure McpServerSaveClick(Sender: TObject);
     procedure McpToolChange(Sender: TObject);
     procedure McpToolInvokeClick(Sender: TObject);
-    procedure McpToolsClick(Sender: TObject);
+    procedure McpListChange(Sender: TObject);
+    procedure McpOpenServer(const Name: string);
+    procedure McpRenderServers;
+    procedure McpShowServerState;
+    procedure McpFillToolCombo;
+    procedure McpPollTick(Sender: TObject);
+    procedure McpCatalogLoad;
+    procedure McpCatalogChange(Sender: TObject);
+    function McpFindServer(const Name: string; out S: TMcpServer): Boolean;
+    function McpTabShown: Boolean;
+    function McpPutServers(const Base, Token, SessionId: string;
+      const Change: TProc<TJSONArray, TJSONArray>; out Connected,
+      Restart: TArray<string>; out SavedText: string): string;
     procedure NavButtonClick(Sender: TObject);
     procedure NavComboChange(Sender: TObject);
     procedure NewSessionClick(Sender: TObject);
@@ -578,6 +865,36 @@ type
     procedure OnboardingShowClick(Sender: TObject);
     procedure ShowOnboarding;
     procedure ParamsToggleClick(Sender: TObject);
+    procedure ContextToggleClick(Sender: TObject);
+    procedure ContextRefreshClick(Sender: TObject);
+    procedure RenderContextButton;
+    procedure ChatContextRefresh;
+    procedure ChatJobsClick(Sender: TObject);
+    procedure AppToggleClick(Sender: TObject);
+    procedure AppReloadClick(Sender: TObject);
+    procedure AppRunClick(Sender: TObject);
+    procedure AppPollTick(Sender: TObject);
+    procedure AppPaneRefresh(Reload: Boolean);
+    procedure AppShowUrl(const Url: string; Force: Boolean);
+    procedure AppHideBrowser;
+    procedure AppSyncBrowser;
+    procedure AppShowPane(Shown: Boolean);
+    procedure AppPaneResize(Sender: TObject);
+    procedure RenderAppButton;
+    function ChatProject: string;
+    procedure BuildBackgroundPanel(AParent: TFmxObject);
+    procedure BgRefresh;
+    procedure BgRender;
+    procedure BgOpen(const Handle: string);
+    procedure BgRefreshClick(Sender: TObject);
+    procedure BgListChange(Sender: TObject);
+    procedure BgScopeChange(Sender: TObject);
+    procedure BgPollTick(Sender: TObject);
+    procedure BgStopClick(Sender: TObject);
+    procedure BgSendClick(Sender: TObject);
+    procedure BgCopyClick(Sender: TObject);
+    procedure BgMessageKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     function ParseSessionTurns(const JsonText: string): TArray<TChatTurn>;
     procedure PromptChange(Sender: TObject);
     procedure PromptKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
@@ -588,9 +905,24 @@ type
     procedure ProviderSaveClick(Sender: TObject);
     procedure ProviderSecondaryComboChange(Sender: TObject);
     procedure QueueAssistantUpdate(const Text: string);
-    procedure QueueLogAppend(const Text: string);
+    procedure QueueLogAppend(const Text: string; Gen: Integer);
+    procedure LogsStart;
+    procedure LogsAccept(const Raw: string; Live: Boolean);
+    procedure LogsAdd(const E: TLogEntry);
+    procedure LogsAddMany(const Items: TLogEntries);
+    procedure LogsHold(const E: TLogEntry);
+    procedure LogsRender;
+    procedure LogsUpdateCounts;
+    procedure LogsSetState(const Text: string; IsError: Boolean = False);
+    procedure LogsFlushReplay(Sender: TObject);
+    procedure LogsRetryTick(Sender: TObject);
+    procedure LogsFilterChange(Sender: TObject);
+    procedure LogsPauseClick(Sender: TObject);
+    procedure LogsLatestClick(Sender: TObject);
+    procedure LogsCopyClick(Sender: TObject);
     procedure RefreshClick(Sender: TObject);
     procedure RelayRefreshClick(Sender: TObject);
+    procedure RelayBuildMetrics;
     procedure RelayRenderSnippets(Sender: TObject);
     procedure RelaySnippetCopyClick(Sender: TObject);
     procedure RelayTimerTick(Sender: TObject);
@@ -654,6 +986,16 @@ type
     function AddPaneSplitter(AParent: TFmxObject; AAlign: TAlignLayout): TSplitter;
     function AddSectionHeader(AParent: TFmxObject; const Text: string): TLabel;
     procedure AddListEmptyState(List: TListBox; const Msg: string);
+    procedure SetListMessage(List: TListBox; const Msg: string);
+    procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
+    procedure ShowLoadNotice(const Key, Text: string;
+      const Source: string = 'load');
+    procedure ShowTaggedNotice(const Key, Text, Source: string;
+      IsError: Boolean);
+    procedure ClearLoadNotice(const Key: string;
+      const Source: string = 'load');
+    function ConfirmAction(const Question: string): Boolean;
+    procedure ConfigSaveClick(Sender: TObject);
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
       Control: TControl; ControlWidth: Single = 0): TLayout; overload;
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
@@ -690,6 +1032,11 @@ type
     procedure SkillsApproveClick(Sender: TObject);
     procedure SkillsInstallClick(Sender: TObject);
     procedure SkillsListChange(Sender: TObject);
+    procedure SkillsRenderInstalled;
+    procedure SkillsFilterChange(Sender: TObject);
+    procedure SkillsEditKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure SkillsShowSkillMd(const Path: string);
     procedure SkillsRefreshClick(Sender: TObject);
     procedure SkillsRejectClick(Sender: TObject);
     procedure SkillsRemoveClick(Sender: TObject);
@@ -713,6 +1060,13 @@ type
     procedure VaultDetailCopyClick(Sender: TObject);
     procedure VaultListChange(Sender: TObject);
     procedure VaultSearchClick(Sender: TObject);
+    procedure VaultSearch(const Query: string);
+    procedure VaultShowWelcome;
+    procedure VaultOpen(const Slug: string);
+    procedure VaultShowEntry;
+    procedure VaultLinkCopyClick(Sender: TObject);
+    procedure VaultSearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     procedure WorkflowAddEdgeClick(Sender: TObject);
     function WorkflowAddEdgeByIds(const FromId, ToId: string): Boolean;
     procedure WorkflowAddNodeClick(Sender: TObject);
@@ -726,6 +1080,29 @@ type
     procedure WorkflowLoadInspectorFromNode(const Tool, Args: string);
     procedure WorkflowLoadToolsClick(Sender: TObject);
     procedure WorkflowNewClick(Sender: TObject);
+    procedure WorkflowListRefresh;
+    procedure WorkflowRenderLists;
+    procedure WorkflowSyncPicker;
+    procedure WorkflowOpen(const Id: string; RunAfter: Boolean);
+    procedure WorkflowSave(const AfterSave: TProc);
+    procedure WorkflowStartRun(const Body: string);
+    procedure WorkflowDelete(const Id, Name: string);
+    procedure WorkflowPendingAction(Approve: Boolean);
+    procedure WorkflowListOpenClick(Sender: TObject);
+    procedure WorkflowListRunClick(Sender: TObject);
+    procedure WorkflowListDeleteClick(Sender: TObject);
+    procedure WorkflowListRefreshClick(Sender: TObject);
+    procedure WorkflowPendingApproveClick(Sender: TObject);
+    procedure WorkflowPendingRejectClick(Sender: TObject);
+    procedure WorkflowStateTick(Sender: TObject);
+    procedure WorkflowUpdateState;
+    procedure WorkflowMarkSaved;
+    function WorkflowSig: string;
+    function WorkflowIsDirty: Boolean;
+    function WorkflowConfirmDiscard: Boolean;
+    function WorkflowSelected(List: TListBox; const Items: TWorkflowSummaries;
+      out W: TWorkflowSummary): Boolean;
+    function ActiveTabIs(const Caption: string): Boolean;
     procedure WorkflowNodeSelect(Sender: TObject);
     function WorkflowNodeIndexById(const NodeId: string): Integer;
     function WorkflowNodeIndexAtPoint(X, Y, CanvasWidth: Single;
@@ -792,6 +1169,7 @@ type
     procedure WorkflowUpdateNodeClick(Sender: TObject);
     procedure StatsRefreshClick(Sender: TObject);
     procedure StatsTimerTick(Sender: TObject);
+    procedure StatsResetClick(Sender: TObject);
     procedure WorkspaceExportClick(Sender: TObject);
     procedure WorkspaceImportClick(Sender: TObject);
   public
@@ -808,6 +1186,20 @@ implementation
 
 const
   DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
+
+  { config.json as saved, secrets masked. Everything that edits the config
+    and PUTs it back starts from this, never from the running copy (plain
+    /v1/config): a setting saved earlier that waits for a restart is only
+    in the file, and a save built on the running copy would put the old
+    value back. The web UI's Settings does the same. }
+  CONFIG_SAVED_ENDPOINT = '/v1/config?source=file';
+
+  { The Logs view holds the newest this many lines, as the web UI does. }
+  LOGS_CAP = 2000;
+
+  MEMORY_VIEWER_HELP = 'Pick a note to read it here, or search across all ' +
+    'of them. Notes are shown formatted; Source shows the text as saved.';
+
   UI_ACCENT = $FF3BA7FF;
   UI_ACCENT_DIM = $FF1D3347;
   UI_BG = $FF111316;
@@ -1155,18 +1547,13 @@ begin
     Result := Trim(Copy(Result, 1, P - 1));
 end;
 
+{ A gateway path's folder, in the gateway's own separator: this used
+  Studio's (ExtractFileDir), as the Files list's joins used TPath.Combine,
+  so a Studio on one OS browsing a gateway on another built paths the
+  gateway could not open. }
 function FsParentPath(const Path: string): string;
 begin
-  Result := ExcludeTrailingPathDelimiter(Path);
-  Result := ExtractFileDir(Result);
-end;
-
-function FsJoinPath(const Base, Name: string): string;
-begin
-  if Base = '' then
-    Result := Name
-  else
-    Result := System.IOUtils.TPath.Combine(Base, Name);
+  Result := FsParent(Path);
 end;
 
 function FsFileName(const Path: string): string;
@@ -1601,6 +1988,7 @@ begin
   FEndpointEdits := TDictionary<string, TEdit>.Create;
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
   FPaneMemos := TDictionary<string, TMemo>.Create;
+  FTabNotices := TDictionary<string, TLabel>.Create;
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
@@ -1662,6 +2050,7 @@ begin
   FStyleBookTexts.Free;
   FNavButtons.Free;
   FPaneMemos.Free;
+  FTabNotices.Free;
   FEndpointMethodCombos.Free;
   FEndpointEdits.Free;
   FEndpointBodyMemos.Free;
@@ -1859,6 +2248,7 @@ begin
   TitleLabel.HitTest := False;
   TitleLabel.Text := TitleText;
   TitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  TitleLabel.TextSettings.Trimming := TTextTrimming.Character;
   SetControlMargins(TitleLabel, 10, GAP_S, 10, 0);
   { regular weight: a list where every title is bold has no emphasis at all }
   StyleLabel(TitleLabel, UI_TEXT, TXT_TITLE, False);
@@ -1963,6 +2353,92 @@ begin
   Cap.Text := Msg;
   SetControlMargins(Cap, 10, GAP_S, 10, GAP_S);
   StyleLabel(Cap, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.SetListMessage(List: TListBox;
+  const Msg: string);
+{ A list's loading or failed state: the rows go and one muted line says
+  why. A failed load used to leave the previous rows in place, which read
+  as current data. }
+begin
+  if List = nil then
+    Exit;
+  List.BeginUpdate;
+  try
+    List.Clear;
+  finally
+    List.EndUpdate;
+  end;
+  AddListEmptyState(List, Msg);
+end;
+
+procedure TMasterDetailForm.ShowTabNotice(const Key, Text: string;
+  IsError: Boolean);
+{ The tab's own notice line, under its intro. '' hides it. One line,
+  trimmed, the whole text on hover: a long gateway error must not push the
+  tab's content around. }
+var
+  Notice: TLabel;
+begin
+  if (FTabNotices = nil) or not FTabNotices.TryGetValue(Key, Notice) then
+    Exit;
+  if Text = '' then
+  begin
+    Notice.Text := '';
+    Notice.Hint := '';
+    Notice.TagString := '';
+    Notice.Visible := False;
+    Exit;
+  end;
+  Notice.Text := Text;
+  Notice.Hint := Text;
+  Notice.TagString := '';
+  if IsError then
+    StyleLabel(Notice, UI_WARN, TXT_BODY, False)
+  else
+    StyleLabel(Notice, UI_MUTED, TXT_BODY, False);
+  Notice.Visible := True;
+end;
+
+procedure TMasterDetailForm.ShowLoadNotice(const Key, Text: string;
+  const Source: string);
+{ A list load's failure. Marked with its Source, so the next load of that
+  list that succeeds clears it (ClearLoadNotice) -- and only it: a failed
+  Install or Remove shown since, or another list's failure on the same tab
+  (Memory has notes and facts), stays until something replaces it. }
+begin
+  ShowTaggedNotice(Key, Text, Source, True);
+end;
+
+procedure TMasterDetailForm.ShowTaggedNotice(const Key, Text, Source: string;
+  IsError: Boolean);
+{ A notice that ClearLoadNotice(Key, Source) can take back: a load's
+  failure, or a note about what is open (a file shown only in part). }
+var
+  Notice: TLabel;
+begin
+  ShowTabNotice(Key, Text, IsError);
+  if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) then
+    Notice.TagString := Source;
+end;
+
+procedure TMasterDetailForm.ClearLoadNotice(const Key: string;
+  const Source: string);
+var
+  Notice: TLabel;
+begin
+  if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) and
+    Notice.Visible and (Notice.TagString = Source) then
+    ShowTabNotice(Key, '', False);
+end;
+
+function TMasterDetailForm.ConfirmAction(const Question: string): Boolean;
+{ Asks before anything that cannot be taken back: a delete, a remove, a
+  reject, a rewind. No is the default button. }
+begin
+  Result := TDialogServiceSync.MessageDialog(Question,
+    TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo],
+    TMsgDlgBtn.mbNo, 0) = mrYes;
 end;
 
 function TMasterDetailForm.AddFormRow(AParent: TFmxObject;
@@ -2394,6 +2870,7 @@ procedure TMasterDetailForm.ApplyChatMeasure;
   sits inside the scroll gutter, which is what scrolling content looks
   like. }
 var
+  AppW: Single;
   Avail: Single;
   FlowMargin: Single;
   MaxPad: Single;
@@ -2438,8 +2915,17 @@ begin
     time -- and when it is wrong it makes the composer NARROWER than the
     column, which reads as a defect. A gutter outside the text column is
     what scrolling content looks like everywhere. }
+  { with the App pane open the column ends at the pane, and so does the
+    composer below it }
+  AppW := 0;
+  if (FAppPane <> nil) and FAppPane.Visible then
+  begin
+    AppW := FAppPane.Width + FAppPane.Margins.Left + FAppPane.Margins.Right;
+    if (FAppSplitter <> nil) and FAppSplitter.Visible then
+      AppW := AppW + FAppSplitter.Width;
+  end;
   if FComposerLayout <> nil then
-    SetControlPadding(FComposerLayout, Pad, 6, Pad, 8);
+    SetControlPadding(FComposerLayout, Pad, 6, Pad + AppW, 8);
 end;
 
 procedure TMasterDetailForm.ApplyButtonIcon(Button: TButton);
@@ -2769,6 +3255,10 @@ begin
   W := ClientWidth;
   Narrow := W < UI_NARROW_W;
   Compact := W < 820;
+  { the App pane leaves the transcript at least its narrowest column }
+  if (FAppPane <> nil) and FAppPane.Visible and (FAppPane.Parent is TControl) then
+    FAppPane.Width := Max(220.0, Min(FAppPane.Width,
+      TControl(FAppPane.Parent).Width - CHAT_MIN_W - 16));
   ApplyChatMeasure;
   FTopBar.Height := ROW_CARD;
   FHeaderRow.Height := ROW_BAR;
@@ -2895,6 +3385,10 @@ begin
     FModelCombo.Width := IfThen(Narrow, 150, IfThen(Compact, 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
+  if FContextToggleButton <> nil then
+    SetButtonWidth(FContextToggleButton, IfThen(Narrow, 92, 150));
+  if FChatJobsButton <> nil then
+    FChatJobsButton.Visible := ChatW >= 640;
   if FToolsToggleButton <> nil then
   begin
     FToolsToggleButton.Visible := ChatW >= 560;
@@ -3095,21 +3589,26 @@ begin
     SetControlMargins(FKBResultsPane, 0, 0, IfThen(Narrow, 0, 8),
       IfThen(Narrow, 8, 0));
   end;
+  { The Documents pane (Sources inside it, at its foot): beside the
+    results, or under them in a narrow window, where the splitter between
+    the two has nothing to resize. }
   if FKBSourcesPane <> nil then
   begin
     if Narrow then
     begin
       FKBSourcesPane.Align := TAlignLayout.Bottom;
-      FKBSourcesPane.Height := 104;
+      FKBSourcesPane.Height := 320;
       SetControlMargins(FKBSourcesPane, 0, GAP_S, 0, 0);
     end
     else
     begin
       FKBSourcesPane.Align := TAlignLayout.Right;
-      FKBSourcesPane.Width := IfThen(Compact, 260, 330);
+      FKBSourcesPane.Width := IfThen(Compact, 300, 360);
       SetControlMargins(FKBSourcesPane, 0, 0, 0, 0);
     end;
   end;
+  if FKBSplitter <> nil then
+    FKBSplitter.Visible := not Narrow;
   if FVaultListPane <> nil then
   begin
     if Compact then
@@ -3502,6 +4001,7 @@ var
   Chrome: TRectangle;
   DrawerHeader: TLayout;
   EndpointBar: TLayout;
+  I: Integer;
   LabelControl: TLabel;
   GatewayBody: TLayout;
   GatewayTab: TTabItem;
@@ -3798,7 +4298,7 @@ begin
   BuildChatTab;
 
   EndpointBar := BuildEndpointTab('memory', 'Memory', '/v1/memory',
-    'Browse workspace memory files, facts, search results, and local reranking setup.');
+    'What the agent keeps between chats: notes in workspace/memory/, distilled facts, and the search setup.');
   MemoryTabs := TTabControl.Create(Self);
   FMemoryTabs := MemoryTabs;
   MemoryTabs.Parent := EndpointBar.Parent;
@@ -3809,11 +4309,13 @@ begin
   MemoryTab := TTabItem.Create(Self);
   MemoryTab.Parent := MemoryTabs;
   MemoryTab.Text := 'Notes';
+  FMemoryNotesTab := MemoryTab;
   BuildMemoryBrowserPanel(MemoryTab);
 
   MemoryTab := TTabItem.Create(Self);
   MemoryTab.Parent := MemoryTabs;
   MemoryTab.Text := 'Facts';
+  FMemoryFactsTab := MemoryTab;
   BuildMemoryFactsPanel(MemoryTab);
 
   MemoryTab := TTabItem.Create(Self);
@@ -3821,37 +4323,44 @@ begin
   MemoryTab.Text := 'Setup';
   BuildMemorySetupPanel(MemoryTab);
   MemoryTabs.TabIndex := 0;
+  { After the tabs exist: switching to Facts or Setup loads it. }
+  MemoryTabs.OnChange := MemoryTabsChange;
 
   EndpointBar := BuildEndpointTab('kb', 'KB', '/v1/kb',
-    'Knowledge-base sources and search. Edit the endpoint to /v1/kb/search?q=term.');
+    'Documents the agent searches with kb_search: index a folder or upload a file, then search it here.');
   BuildKbPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('files', 'Files', '/v1/fs',
-    'Workspace and launch-directory browser. Edit to /v1/fs/read?path=... for a file preview.');
+    'Browse the workspace and the folders the sandbox lets you read; open a file to preview it.');
   BuildFilesBrowserPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('mcp', 'MCP', '/v1/mcp',
-    'Configured MCP servers and available tools.');
+    'MCP servers give the agent more tools. Configure a server here, then load its tools and try one.');
   BuildMcpPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('cron', 'Cron', '/v1/cron',
-    'Scheduled skill and workflow jobs.');
+    'Scheduled jobs: a skill or workflow run on a cron schedule, its result posted to a channel.');
   BuildCronPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('skills', 'Skills', '/v1/skills',
-    'Installed and pending skills. Search with /v1/skills/search?q=term.');
+    'Skills are instructions and tools the agent loads when needed. Install from the catalog, or approve ones the agent wrote.');
   BuildSkillsPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('workflow', 'Workflow', '/v1/workflows',
-    'Workflow definitions. Run a workflow from chat or edit the endpoint manually.');
+    'A workflow is a saved chain of tool calls; each one is also a tool the agent can call.');
   BuildWorkflowEditorPanel(EndpointBar.Parent);
 
+  EndpointBar := BuildEndpointTab('background', 'Background', '/v1/background',
+    'Work the agent runs in the background: subagents (spawn_background) and commands ' +
+    '(shell_background), from every chat. Scheduled work is on the Cron tab.');
+  BuildBackgroundPanel(EndpointBar.Parent);
+
   EndpointBar := BuildEndpointTab('vault', 'Vault', '/v1/vault?q=delphi',
-    'Search the pasclaw.dev Code Vault for Delphi and Object Pascal libraries.');
+    'The pasclaw.dev Code Vault: open-source Object Pascal libraries, components and samples.');
   BuildVaultPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('logs', 'Logs', '/v1/logs',
-    'Tail the same /v1/logs Server-Sent Events stream used by the Web UI.');
+    'The gateway''s live log. Pick levels, filter, pause; Clear empties this view only.');
 
   NativeBar := TLayout.Create(Self);
   NativeBar.Parent := EndpointBar.Parent;
@@ -3864,6 +4373,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Clear';
+  Btn.Hint := 'Empty this view; the gateway keeps its own log';
   Btn.OnClick := LogsClearClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -3871,7 +4381,35 @@ begin
   Btn.Parent := NativeBar;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
+  Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the lines shown';
+  Btn.OnClick := LogsCopyClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Latest';
+  Btn.Hint := 'Jump to the newest line and keep following';
+  Btn.OnClick := LogsLatestClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FLogsPauseButton := TButton.Create(Self);
+  FLogsPauseButton.Parent := NativeBar;
+  FLogsPauseButton.Align := TAlignLayout.Right;
+  FLogsPauseButton.Width := BTN_W_S;
+  FLogsPauseButton.Text := 'Pause';
+  FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  FLogsPauseButton.OnClick := LogsPauseClick;
+  SetControlMargins(FLogsPauseButton, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
   Btn.Text := 'Stop';
+  Btn.Hint := 'Close the stream (Tail opens it again)';
   Btn.TagString := 'stop';
   Btn.OnClick := LogsClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -3881,44 +4419,107 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Tail';
+  Btn.Hint := 'Open the stream';
   Btn.TagString := 'start';
   Btn.OnClick := LogsClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Live, Paused · 12 new, Stopped, or why the stream is down. }
   FLogsStatusLabel := TLabel.Create(Self);
   FLogsStatusLabel.Parent := NativeBar;
   FLogsStatusLabel.Align := TAlignLayout.Client;
   FLogsStatusLabel.Height := H_INPUT;
-  FLogsStatusLabel.Text := 'disconnected';
+  FLogsStatusLabel.Text := 'Not connected';
   FLogsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FLogsStatusLabel.StyledSettings := FLogsStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FLogsStatusLabel);
+  FLogsStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
   SetControlMargins(FLogsStatusLabel, GAP_S, 0, GAP_S, GAP_XS);
+
+  { Levels (with their counts), the filter, follow. }
+  NativeBar := TLayout.Create(Self);
+  NativeBar.Parent := EndpointBar.Parent;
+  NativeBar.Align := TAlignLayout.Top;
+  NativeBar.Height := ROW_FORM;
+  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+
+  FLogsFollowCheck := TCheckBox.Create(Self);
+  FLogsFollowCheck.Parent := NativeBar;
+  FLogsFollowCheck.Align := TAlignLayout.Right;
+  FLogsFollowCheck.Width := 76;
+  FLogsFollowCheck.Text := 'Follow';
+  FLogsFollowCheck.Hint := 'Keep the newest line in view';
+  FLogsFollowCheck.IsChecked := True;
+  SetControlMargins(FLogsFollowCheck, GAP_S, 0, 0, 0);
+
+  FLogsCountLabel := TLabel.Create(Self);
+  FLogsCountLabel.Parent := NativeBar;
+  FLogsCountLabel.Align := TAlignLayout.Right;
+  FLogsCountLabel.Width := 170;
+  FLogsCountLabel.Text := '';
+  FLogsCountLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogsCountLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FLogsCountLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsCountLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FLogsCountLabel, GAP_S, 0, 0, 0);
+
+  for I := 0 to 3 do
+  begin
+    FLogsLevelChecks[I] := TCheckBox.Create(Self);
+    FLogsLevelChecks[I].Parent := NativeBar;
+    FLogsLevelChecks[I].Align := TAlignLayout.Left;
+    FLogsLevelChecks[I].Width := 104;
+    FLogsLevelChecks[I].IsChecked := True;
+    FLogsLevelChecks[I].OnChange := LogsFilterChange;
+    SetControlMargins(FLogsLevelChecks[I], 0, 0, GAP_XS, 0);
+  end;
+  FLogsLevelChecks[0].Text := 'Error';
+  FLogsLevelChecks[1].Text := 'Warn';
+  FLogsLevelChecks[2].Text := 'Info';
+  FLogsLevelChecks[3].Text := 'Debug';
+  FLogsLevelChecks[3].Hint := 'Debug lines come only when gateway.log_level is debug';
+
+  FLogsFilterEdit := TEdit.Create(Self);
+  FLogsFilterEdit.Parent := NativeBar;
+  FLogsFilterEdit.Align := TAlignLayout.Client;
+  FLogsFilterEdit.TextPrompt := 'Filter the lines';
+  FLogsFilterEdit.OnChangeTracking := LogsFilterChange;
+  SetControlMargins(FLogsFilterEdit, GAP_S, 0, 0, 0);
+
+  FLogsReplayTimer := TTimer.Create(Self);
+  FLogsReplayTimer.Interval := 800;
+  FLogsReplayTimer.Enabled := False;
+  FLogsReplayTimer.OnTimer := LogsFlushReplay;
+
+  FLogsRetryTimer := TTimer.Create(Self);
+  FLogsRetryTimer.Enabled := False;
+  FLogsRetryTimer.OnTimer := LogsRetryTick;
 
   if FPaneMemos.TryGetValue('logs', LogMemo) then
   begin
     LogMemo.Parent := EndpointBar.Parent;
     LogMemo.Align := TAlignLayout.Client;
     LogMemo.Visible := True;
+    LogMemo.ReadOnly := True;
+    LogMemo.WordWrap := False;
+    LogMemo.Lines.Clear;
     SetControlMargins(LogMemo, GAP_M, 0, GAP_M, 10);
   end;
 
   EndpointBar := BuildEndpointTab('stats', 'Stats', '/v1/stats',
-    'Token, turn, tool-call, provider, and model aggregate stats.');
+    'Tokens, turns and tool calls the gateway has counted, by provider and by model.');
   BuildStatsPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('checkpoints', 'Checkpoints',
     '/v1/checkpoints',
-    'Workspace undo and redo state scoped by X-PasClaw-Session when a chat is active.');
+    'File snapshots taken each turn of the open chat. Undo, Redo and Restore rewind the workspace.');
   BuildCheckpointPanel(EndpointBar.Parent);
 
   EndpointBar := BuildEndpointTab('relay', 'Relay', '/v1/relay/status',
-    'Outbound relay worker status and queue depth.');
+    'Workers that run models on their own hardware and pull this gateway''s requests.');
   BuildRelayPanel(EndpointBar.Parent);
 
-  EndpointBar := BuildEndpointTab('settings', 'Settings', '/v1/config',
-    'Raw gateway config. The native client reads config here and sends chat settings per request.');
+  EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
+    'The gateway connection, model providers, and every config setting under Advanced.');
 
   NativeBar := TLayout.Create(Self);
   NativeBar.Parent := EndpointBar.Parent;
@@ -4045,7 +4646,9 @@ end;
 
 procedure TMasterDetailForm.BuildChatTab;
 var
+  AppRow: TLayout;
   Btn: TButton;
+  ContextRow: TLayout;
   Chrome: TRectangle;
   Composer: TLayout;
   Params: TLayout;
@@ -4079,6 +4682,35 @@ begin
   FParamsToggleButton.OnClick := ParamsToggleClick;
   SetControlMargins(FParamsToggleButton, GAP_S, 0, 0, 0);
   RenderParamsButton;
+
+  { What the next turn puts in front of the model: its size on the button,
+    the parts in the panel it opens. }
+  FContextToggleButton := TButton.Create(Self);
+  FContextToggleButton.Parent := TopLine;
+  FContextToggleButton.Align := TAlignLayout.Right;
+  FContextToggleButton.Width := 150;
+  FContextToggleButton.OnClick := ContextToggleClick;
+  SetControlMargins(FContextToggleButton, GAP_S, 0, 0, 0);
+  RenderContextButton;
+
+  FChatJobsButton := TButton.Create(Self);
+  FChatJobsButton.Parent := TopLine;
+  FChatJobsButton.Align := TAlignLayout.Right;
+  FChatJobsButton.Width := BTN_W_M;
+  FChatJobsButton.Text := 'Jobs';
+  FChatJobsButton.Hint := 'This chat''s background jobs, on the Background tab';
+  FChatJobsButton.OnClick := ChatJobsClick;
+  SetControlMargins(FChatJobsButton, GAP_S, 0, 0, 0);
+
+  { Shown only for a chat that belongs to a project. }
+  FAppToggleButton := TButton.Create(Self);
+  FAppToggleButton.Parent := TopLine;
+  FAppToggleButton.Align := TAlignLayout.Right;
+  FAppToggleButton.Width := BTN_W_M;
+  FAppToggleButton.Visible := False;
+  FAppToggleButton.OnClick := AppToggleClick;
+  SetControlMargins(FAppToggleButton, GAP_S, 0, 0, 0);
+  RenderAppButton;
 
   FToolsToggleButton := TButton.Create(Self);
   FToolsToggleButton.Parent := TopLine;
@@ -4257,6 +4889,58 @@ begin
   FSystemMemo.OnChange := ChatParamsChanged;
   LoadPromptPresets;
 
+  { Context: the next turn's size by part, as the web UI's Context pane
+    counts it -- system prompt, tools, messages -- against the model's
+    window, and how far compaction is. }
+  FChatContextLayout := TLayout.Create(Self);
+  FChatContextLayout.Parent := Tab;
+  FChatContextLayout.Align := TAlignLayout.Top;
+  FChatContextLayout.Height := 0;
+  FChatContextLayout.Visible := False;
+  SetControlPadding(FChatContextLayout, 10, GAP_XS, 10, GAP_S);
+
+  Chrome := TRectangle.Create(Self);
+  Chrome.Parent := FChatContextLayout;
+  Chrome.Align := TAlignLayout.Contents;
+  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 6, False);
+  Chrome.SendToBack;
+
+  ContextRow := TLayout.Create(Self);
+  ContextRow.Parent := FChatContextLayout;
+  ContextRow.Align := TAlignLayout.Top;
+  ContextRow.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ContextRow;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Count Again';
+  Btn.OnClick := ContextRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FContextTotalLabel := TLabel.Create(Self);
+  FContextTotalLabel.Parent := ContextRow;
+  FContextTotalLabel.Align := TAlignLayout.Client;
+  FContextTotalLabel.Text := '';
+  FContextTotalLabel.Hint := 'Estimated at about 4 characters a token, the rule ' +
+    'PasClaw''s compaction uses; your provider''s count will differ somewhat.';
+  FContextTotalLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FContextTotalLabel, UI_TEXT, TXT_TITLE, True);
+
+  FContextNoteLabel := TLabel.Create(Self);
+  FContextNoteLabel.Parent := FChatContextLayout;
+  FContextNoteLabel.Align := TAlignLayout.Bottom;
+  FContextNoteLabel.Height := 34;
+  FContextNoteLabel.WordWrap := True;
+  FContextNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FContextNoteLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FContextNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FContextNoteLabel, 0, GAP_XS, 0, 0);
+
+  FContextList := TListBox.Create(Self);
+  FContextList.Parent := FChatContextLayout;
+  FContextList.Align := TAlignLayout.Client;
+
   { A window-level footer, not a tab child: 'below the composer' still left
     it inside the chat tab's padding, a little adrift. On the form's bottom
     edge it is unambiguously the last line on screen. It belongs to the
@@ -4290,6 +4974,81 @@ begin
   SetControlMargins(TranscriptBody, 10, 0, 10, GAP_S);
   { no chrome rect here: the transcript is open canvas, not a boxed panel --
     an outline around the scroll area just competes with the chat text }
+
+  { The App pane: the chat's project app, at the right of the transcript
+    (the composer stays full width below both). Hidden until opened. }
+  FAppPane := TLayout.Create(Self);
+  FAppPane.Parent := TranscriptBody;
+  FAppPane.Align := TAlignLayout.Right;
+  FAppPane.Width := 440;
+  FAppPane.Visible := False;
+  FAppPane.OnResize := AppPaneResize;
+  SetControlPadding(FAppPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(FAppPane, True);
+
+  AppRow := TLayout.Create(Self);
+  AppRow.Parent := FAppPane;
+  AppRow.Align := TAlignLayout.Top;
+  AppRow.Height := ROW_BAR;
+
+  FAppReloadButton := TButton.Create(Self);
+  FAppReloadButton.Parent := AppRow;
+  FAppReloadButton.Align := TAlignLayout.Right;
+  FAppReloadButton.Width := BTN_W_M;
+  FAppReloadButton.Text := 'Reload';
+  FAppReloadButton.Hint := 'Load the app again';
+  FAppReloadButton.OnClick := AppReloadClick;
+  SetControlMargins(FAppReloadButton, GAP_S, 0, 0, 0);
+
+  FAppRunButton := TButton.Create(Self);
+  FAppRunButton.Parent := AppRow;
+  FAppRunButton.Align := TAlignLayout.Right;
+  FAppRunButton.Width := BTN_W_M;
+  FAppRunButton.Text := 'Run';
+  FAppRunButton.Visible := False;
+  FAppRunButton.OnClick := AppRunClick;
+  SetControlMargins(FAppRunButton, GAP_S, 0, 0, 0);
+
+  FAppTitleLabel := TLabel.Create(Self);
+  FAppTitleLabel.Parent := AppRow;
+  FAppTitleLabel.Align := TAlignLayout.Client;
+  FAppTitleLabel.Text := 'App';
+  FAppTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FAppTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FAppTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  FAppNoteLabel := TLabel.Create(Self);
+  FAppNoteLabel.Parent := FAppPane;
+  FAppNoteLabel.Align := TAlignLayout.Top;
+  FAppNoteLabel.Height := 48;
+  FAppNoteLabel.WordWrap := True;
+  FAppNoteLabel.Visible := False;
+  FAppNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FAppNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FAppNoteLabel, 0, GAP_XS, 0, 0);
+
+  { What a program app prints. }
+  FAppLogMemo := TMemo.Create(Self);
+  FAppLogMemo.Parent := FAppPane;
+  FAppLogMemo.Align := TAlignLayout.Bottom;
+  FAppLogMemo.Height := 150;
+  FAppLogMemo.ReadOnly := True;
+  FAppLogMemo.WordWrap := True;
+  FAppLogMemo.Visible := False;
+  SetControlMargins(FAppLogMemo, 0, GAP_S, 0, 0);
+
+  FAppHost := TLayout.Create(Self);
+  FAppHost.Parent := FAppPane;
+  FAppHost.Align := TAlignLayout.Client;
+  SetControlMargins(FAppHost, 0, GAP_S, 0, 0);
+
+  FAppSplitter := AddPaneSplitter(TranscriptBody, TAlignLayout.Right);
+  FAppSplitter.Visible := False;
+
+  FAppPollTimer := TTimer.Create(Self);
+  FAppPollTimer.Interval := 2000;
+  FAppPollTimer.Enabled := False;
+  FAppPollTimer.OnTimer := AppPollTick;
 
   FChatTurnList := TListBox.Create(Self);
   FChatTurnList.Parent := TranscriptBody;
@@ -4468,6 +5227,7 @@ var
   Info: TLabel;
   MethodCombo: TComboBox;
   Memo: TMemo;
+  Notice: TLabel;
   ResponseLabel: TLabel;
   ResponsePanel: TLayout;
   Tab: TTabItem;
@@ -4479,16 +5239,36 @@ begin
 
   { no chrome rect around the tab body: a border around an entire tab is a
     box around boxes -- borders mark interactive or elevated surfaces only }
+  { A line on what the tab is, as every web UI tab opens with. One line,
+    trimmed, the whole of it on hover. }
   Info := TLabel.Create(Self);
   Info.Parent := Tab;
   Info.Align := TAlignLayout.Top;
-  Info.Height := 0;
-  Info.Visible := False;
+  Info.Height := ROW_TEXT;
   Info.Text := Description;
-  Info.WordWrap := True;
+  Info.Hint := Description;
+  Info.ShowHint := True;
+  Info.WordWrap := False;
+  Info.TextSettings.Trimming := TTextTrimming.Character;
   Info.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Info, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(Info, 0, 0, 0, 0);
+  SetControlMargins(Info, GAP_M, GAP_S, GAP_M, 0);
+
+  { The outcome of the tab's last request when it needs saying -- a failure,
+    an unsaved edit. Hidden otherwise (ShowTabNotice). }
+  Notice := TLabel.Create(Self);
+  Notice.Parent := Tab;
+  Notice.Align := TAlignLayout.Top;
+  Notice.Height := ROW_TEXT;
+  Notice.Visible := False;
+  Notice.Text := '';
+  Notice.ShowHint := True;
+  Notice.WordWrap := False;
+  Notice.TextSettings.Trimming := TTextTrimming.Character;
+  Notice.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Notice, UI_WARN, TXT_BODY, False);
+  SetControlMargins(Notice, GAP_M, 0, GAP_M, 0);
+  FTabNotices.AddOrSetValue(Key, Notice);
 
   Bar := TLayout.Create(Self);
   Bar.Parent := Tab;
@@ -4622,6 +5402,9 @@ begin
   UpdateNavButtons;
   UpdateFooterVisibility;
   ActivateCurrentTab(False);
+  AppSyncBrowser;
+  if FAppVisible and ActiveTabIs('Chat') then
+    AppPaneRefresh(False);
 end;
 
 procedure TMasterDetailForm.ActivateCurrentTab(AForce: Boolean);
@@ -4644,12 +5427,12 @@ begin
   end;
   if SameText(ActiveCaption, 'Memory') then
   begin
-    if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 1) then
-      MemoryFactsLoadClick(nil)
-    else if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 2) then
-      MemorySetupLoadClick(nil)
-    else
-      MemoryFilesLoadClick(nil);
+    { The notes (or the search still in the box) and the facts: each
+      sub-tab shows its count. }
+    MemorySearchClick(nil);
+    MemoryFactsLoadClick(nil);
+    if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 2) then
+      MemorySetupLoadClick(nil);
     Exit;
   end;
   if SameText(ActiveCaption, 'KB') then
@@ -4682,17 +5465,22 @@ begin
   end;
   if SameText(ActiveCaption, 'Workflow') then
   begin
-    WorkflowLoadClick(nil);
+    { The list only. Reloading the open workflow on every visit replaced
+      the canvas, unsaved edits and all; Load still does that on purpose. }
+    WorkflowListRefresh;
     Exit;
   end;
   if SameText(ActiveCaption, 'Vault') then
+    Exit;   { nothing to load: the tab suggests searches until one is run }
+  if SameText(ActiveCaption, 'Background') then
   begin
-    VaultSearchClick(nil);
+    BgRefresh;
     Exit;
   end;
   if SameText(ActiveCaption, 'Logs') then
   begin
-    LogsClick(nil);
+    if not FLogsUserStopped then
+      LogsStart;
     Exit;
   end;
   if SameText(ActiveCaption, 'Stats') then
@@ -4782,6 +5570,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Up';
+  Btn.Hint := 'The folder this one is in (Backspace in the list)';
   Btn.OnClick := FilesBrowseClick;
   Btn.TagString := 'up';
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -4821,21 +5610,33 @@ begin
   FFileRootsList.Height := 76;
   FFileRootsList.OnChange := FilesRootClick;
 
-  FFileViewerStatusLabel := TLabel.Create(Self);
-  FFileViewerStatusLabel.Parent := LeftPane;
-  FFileViewerStatusLabel.Align := TAlignLayout.Top;
-  FFileViewerStatusLabel.Height := H_INPUT;
-  FFileViewerStatusLabel.Text := '(home)';
-  FFileViewerStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FFileViewerStatusLabel.StyledSettings := FFileViewerStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FFileViewerStatusLabel);
-  SetControlMargins(FFileViewerStatusLabel, 0, GAP_S, 0, 2);
+  { Where the list is: Workspace / src / pkg, each step opening its
+    folder. Rebuilt on a resize, so the current folder always shows. }
+  FFileCrumbBar := TLayout.Create(Self);
+  FFileCrumbBar.Parent := LeftPane;
+  FFileCrumbBar.Align := TAlignLayout.Top;
+  FFileCrumbBar.Height := H_INPUT;
+  FFileCrumbBar.ClipChildren := True;
+  FFileCrumbBar.OnResize := FilesCrumbResize;
+  SetControlMargins(FFileCrumbBar, 0, GAP_S, 0, 2);
 
+  { "3 folders, 12 files" }
+  FFilesCountLabel := TLabel.Create(Self);
+  FFilesCountLabel.Parent := LeftPane;
+  FFilesCountLabel.Align := TAlignLayout.Bottom;
+  FFilesCountLabel.Height := ROW_TEXT;
+  FFilesCountLabel.Text := '';
+  FFilesCountLabel.TextSettings.VertAlign := TTextAlign.Center;
+  SetControlMargins(FFilesCountLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FFilesCountLabel, UI_MUTED, TXT_BODY, False);
+
+  { A click opens a folder or a file; the arrow keys only move, Enter
+    opens, Backspace or Left goes up (FilesListKeyDown). }
   FFileList := TListBox.Create(Self);
   FFileList.Parent := LeftPane;
   FFileList.Align := TAlignLayout.Client;
   FFileList.OnChange := FilesListChange;
+  FFileList.OnKeyDown := FilesListKeyDown;
 
   FFilePaneSplitter := AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -4928,13 +5729,19 @@ begin
   FFileDetailMemo.Align := TAlignLayout.Client;
   FFileDetailMemo.ReadOnly := True;
   FFileDetailMemo.WordWrap := False;
-  FFileDetailMemo.Lines.Text := 'Select a file from the browser to preview text, images, or binary hex pages here.';
+  FFileDetailMemo.Lines.Text := 'Pick a file to read it here. Text opens ' +
+    'with line numbers; an image shows as a picture, a binary file as a ' +
+    'hex dump.';
   SetControlMargins(FFileDetailMemo, 0, GAP_S, 0, 0);
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
 end;
 
 procedure TMasterDetailForm.BuildMemoryBrowserPanel(AParent: TFmxObject);
+{ Notes: the list on the left, newest first, with each note's size and
+  age and the total under it; search across them from the box (Enter
+  searches, Esc clears). The open note on the right, formatted, or as
+  saved with Source. }
 var
   Body: TLayout;
   Btn: TButton;
@@ -4962,18 +5769,20 @@ begin
   Btn.OnClick := MemorySearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Reloads what is shown: the notes, or the search in the box. }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Refresh';
-  Btn.OnClick := MemoryFilesLoadClick;
+  Btn.OnClick := MemorySearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
   FMemorySearchEdit := TEdit.Create(Self);
   FMemorySearchEdit.Parent := Row;
   FMemorySearchEdit.Align := TAlignLayout.Client;
-  FMemorySearchEdit.TextPrompt := 'Search notes, facts, and indexed memory';
+  FMemorySearchEdit.TextPrompt := 'Search the notes (Enter); Esc shows them all';
+  FMemorySearchEdit.OnKeyDown := MemorySearchKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -4988,7 +5797,18 @@ begin
   SetControlMargins(FilesPane, 0, 0, GAP_S, 0);
   SetControlPadding(FilesPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(FilesPane, True);
-  AddSectionHeader(FilesPane, 'Memory files');
+  AddSectionHeader(FilesPane, 'Notes');
+
+  { "12 notes · 48.2 KB", or "3 matches for ..." while searching. }
+  FMemoryNotesFootLabel := TLabel.Create(Self);
+  FMemoryNotesFootLabel.Parent := FilesPane;
+  FMemoryNotesFootLabel.Align := TAlignLayout.Bottom;
+  FMemoryNotesFootLabel.Height := ROW_TEXT;
+  FMemoryNotesFootLabel.Text := '';
+  FMemoryNotesFootLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMemoryNotesFootLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FMemoryNotesFootLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FMemoryNotesFootLabel, UI_MUTED, TXT_BODY, False);
 
   FMemoryFileList := TListBox.Create(Self);
   FMemoryFileList.Parent := FilesPane;
@@ -5009,29 +5829,52 @@ begin
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_FORM;
 
+  { Copies the note as saved, whichever view is showing. }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
   Btn.OnClick := MemoryFileDetailCopyClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  FMemoryNoteSourceButton := TButton.Create(Self);
+  FMemoryNoteSourceButton.Parent := Row;
+  FMemoryNoteSourceButton.Align := TAlignLayout.Right;
+  FMemoryNoteSourceButton.Width := BTN_W_M;
+  FMemoryNoteSourceButton.Text := 'Source';
+  FMemoryNoteSourceButton.Hint := 'Show the note as saved';
+  FMemoryNoteSourceButton.Visible := False;
+  FMemoryNoteSourceButton.OnClick := MemoryNoteSourceClick;
+  SetControlMargins(FMemoryNoteSourceButton, GAP_S, 0, 0, 0);
+
+  { The open note's name. }
   FMemoryNotesStatusLabel := TLabel.Create(Self);
   FMemoryNotesStatusLabel.Parent := Row;
   FMemoryNotesStatusLabel.Align := TAlignLayout.Client;
-  FMemoryNotesStatusLabel.Text := 'Select a file or run a search';
+  FMemoryNotesStatusLabel.Text := 'No note open';
   FMemoryNotesStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FMemoryNotesStatusLabel.StyledSettings :=
-    FMemoryNotesStatusLabel.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(FMemoryNotesStatusLabel);
+  FMemoryNotesStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMemoryNotesStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
   FMemoryBrowseStatusLabel := FMemoryNotesStatusLabel;
+
+  { "workspace/memory · 2.1 KB · modified 3h ago", the exact time on hover. }
+  FMemoryNoteMetaLabel := TLabel.Create(Self);
+  FMemoryNoteMetaLabel.Parent := ViewerPane;
+  FMemoryNoteMetaLabel.Align := TAlignLayout.Top;
+  FMemoryNoteMetaLabel.Height := ROW_TEXT;
+  FMemoryNoteMetaLabel.Text := '';
+  FMemoryNoteMetaLabel.Visible := False;
+  FMemoryNoteMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMemoryNoteMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMemoryNoteMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FMemoryFileDetailMemo := TMemo.Create(Self);
   FMemoryFileDetailMemo.Parent := ViewerPane;
   FMemoryFileDetailMemo.Align := TAlignLayout.Client;
   FMemoryFileDetailMemo.ReadOnly := True;
-  FMemoryFileDetailMemo.WordWrap := False;
-  FMemoryFileDetailMemo.Lines.Text := 'Select a memory file or search result to preview it here.';
+  FMemoryFileDetailMemo.WordWrap := True;
+  FMemoryFileDetailMemo.Lines.Text := MEMORY_VIEWER_HELP;
   SetControlMargins(FMemoryFileDetailMemo, 0, GAP_S, 0, 0);
 end;
 
@@ -5055,15 +5898,16 @@ begin
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Add';
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Remember';
   Btn.OnClick := MemoryFactAddClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  StyleButton(Btn, True);
 
   FMemoryFactEdit := TEdit.Create(Self);
   FMemoryFactEdit.Parent := Row;
   FMemoryFactEdit.Align := TAlignLayout.Client;
-  FMemoryFactEdit.TextPrompt := 'Add a fact PasClaw should remember';
+  FMemoryFactEdit.TextPrompt := 'Remember a fact, e.g. "Deploys go out on Thursdays"';
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -5085,7 +5929,9 @@ begin
   Btn.Width := BTN_W_M;
   Btn.Text := 'Export';
   Btn.OnClick := MemoryFactsExportClick;
+  Btn.Enabled := False;   { until there is a fact to export }
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FMemoryFactsExportButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -5098,11 +5944,25 @@ begin
   FMemoryFactsStatusLabel := TLabel.Create(Self);
   FMemoryFactsStatusLabel.Parent := Row;
   FMemoryFactsStatusLabel.Align := TAlignLayout.Client;
-  FMemoryFactsStatusLabel.Text := 'Distilled facts';
+  FMemoryFactsStatusLabel.Text := 'Facts';
   FMemoryFactsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FMemoryFactsStatusLabel.StyledSettings :=
     FMemoryFactsStatusLabel.StyledSettings - [TStyledSetting.FontColor];
   UseStyledLabelColor(FMemoryFactsStatusLabel);
+
+  { Distillation off: the agent neither collects facts nor sees them.
+    Studio has no switch for it, so the line names the setting. }
+  FMemoryFactsOffLabel := TLabel.Create(Self);
+  FMemoryFactsOffLabel.Parent := Panel;
+  FMemoryFactsOffLabel.Align := TAlignLayout.Top;
+  FMemoryFactsOffLabel.Height := ROW_TEXT * 2;
+  FMemoryFactsOffLabel.WordWrap := True;
+  FMemoryFactsOffLabel.Visible := False;
+  FMemoryFactsOffLabel.Text := 'Distillation is off, so the agent neither ' +
+    'collects facts nor puts these in its prompt. Turn it on with ' +
+    'memory_distill_enabled in Settings > Advanced.';
+  SetControlMargins(FMemoryFactsOffLabel, 0, GAP_S, 0, 0);
+  StyleLabel(FMemoryFactsOffLabel, UI_WARN, TXT_BODY, False);
 
   FMemoryFactsList := TListBox.Create(Self);
   FMemoryFactsList.Parent := Panel;
@@ -5111,13 +5971,17 @@ begin
 end;
 
 procedure TMasterDetailForm.BuildKbPanel(AParent: TFmxObject);
+{ KB: the search on top (Enter searches, Esc clears) and a line counting
+  what is indexed; results on the left, best first, the selected one read
+  under them; the documents and their sources on the right. }
 var
   Body: TLayout;
   Btn: TButton;
+  DocsPane: TLayout;
   Panel: TLayout;
   ResultsPane: TLayout;
   Row: TLayout;
-  SourcesPane: TLayout;
+  SourcesBox: TLayout;
 begin
   Panel := TLayout.Create(Self);
   Panel.Parent := AParent;
@@ -5135,6 +5999,7 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Upload';
+  Btn.Hint := 'Add a file to workspace/kb-files and index it';
   Btn.OnClick := KbUploadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -5142,7 +6007,7 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Sources';
+  Btn.Text := 'Refresh';
   Btn.OnClick := KbSourcesLoadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -5157,22 +6022,63 @@ begin
   FKBSearchEdit := TEdit.Create(Self);
   FKBSearchEdit.Parent := Row;
   FKBSearchEdit.Align := TAlignLayout.Client;
-  FKBSearchEdit.TextPrompt := 'search the knowledge base';
+  FKBSearchEdit.TextPrompt := 'Search the documents (Enter); Esc clears';
+  FKBSearchEdit.OnKeyDown := KbSearchKeyDown;
 
+  { "12 documents · 340 chunks · 2 sources · Hybrid search" }
   FKBStatusLabel := TLabel.Create(Self);
   FKBStatusLabel.Parent := Panel;
   FKBStatusLabel.Align := TAlignLayout.Top;
   FKBStatusLabel.Height := ROW_TEXT;
-  FKBStatusLabel.Text := 'Load KB sources or run a search.';
+  FKBStatusLabel.Text := '';
   FKBStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FKBStatusLabel.StyledSettings := FKBStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FKBStatusLabel);
+  FKBStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FKBStatusLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FKBStatusLabel, UI_MUTED, TXT_BODY, False);
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
   Body.Align := TAlignLayout.Client;
   SetControlMargins(Body, 0, GAP_XS, 0, 0);
+
+  { Documents, and under them the sources they came from. }
+  DocsPane := TLayout.Create(Self);
+  DocsPane.Parent := Body;
+  DocsPane.Align := TAlignLayout.Right;
+  DocsPane.Width := 360;
+  FKBSourcesPane := DocsPane;
+  SetControlPadding(DocsPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(DocsPane, True);
+  FKBDocsHeader := AddSectionHeader(DocsPane, 'Documents');
+
+  SourcesBox := TLayout.Create(Self);
+  SourcesBox.Parent := DocsPane;
+  SourcesBox.Align := TAlignLayout.Bottom;
+  SourcesBox.Height := 150;
+  SetControlMargins(SourcesBox, 0, GAP_S, 0, 0);
+  FKBSourcesHeader := AddSectionHeader(SourcesBox, 'Sources');
+
+  FKBSourceList := TListBox.Create(Self);
+  FKBSourceList.Parent := SourcesBox;
+  FKBSourceList.Align := TAlignLayout.Client;
+  FKBSourceList.OnChange := KbSourcesChange;
+
+  { "Showing the first 500 of 1,234 documents, by path." }
+  FKBDocsFootLabel := TLabel.Create(Self);
+  FKBDocsFootLabel.Parent := DocsPane;
+  FKBDocsFootLabel.Align := TAlignLayout.Bottom;
+  FKBDocsFootLabel.Height := ROW_TEXT;
+  FKBDocsFootLabel.Visible := False;
+  FKBDocsFootLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FKBDocsFootLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FKBDocsFootLabel, UI_MUTED, TXT_BODY, False);
+
+  FKBDocList := TListBox.Create(Self);
+  FKBDocList.Parent := DocsPane;
+  FKBDocList.Align := TAlignLayout.Client;
+  FKBDocList.OnChange := KbDocsChange;
+
+  FKBSplitter := AddPaneSplitter(Body, TAlignLayout.Right);
 
   ResultsPane := TLayout.Create(Self);
   ResultsPane.Parent := Body;
@@ -5181,37 +6087,35 @@ begin
   SetControlMargins(ResultsPane, 0, 0, GAP_S, 0);
   SetControlPadding(ResultsPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ResultsPane, True);
-  AddSectionHeader(ResultsPane, 'Search results');
+  FKBResultsHeader := AddSectionHeader(ResultsPane, 'Results');
 
   FKBResultsList := TListBox.Create(Self);
   FKBResultsList.Parent := ResultsPane;
   FKBResultsList.Align := TAlignLayout.Client;
   FKBResultsList.OnChange := KbResultsChange;
 
-  { Click-through parity with the web UI: a hit is only useful if you can get
-    to the file it came from. Opens the Files tab at the hit's path. }
-  Btn := TButton.Create(Self);
-  Btn.Parent := ResultsPane;
-  Btn.Align := TAlignLayout.Bottom;
-  Btn.Height := ROW_FORM;
-  Btn.Text := 'Open in Files';
-  Btn.OnClick := KbResultOpenFileClick;
-  SetControlMargins(Btn, 0, GAP_S, 0, 0);
+  { Click-through parity with the web UI: the selected hit's or document's
+    file, or a source's folder, in the Files tab. }
+  FKBOpenButton := TButton.Create(Self);
+  FKBOpenButton.Parent := ResultsPane;
+  FKBOpenButton.Align := TAlignLayout.Bottom;
+  FKBOpenButton.Height := ROW_FORM;
+  FKBOpenButton.Text := 'Open in Files';
+  FKBOpenButton.Enabled := False;
+  FKBOpenButton.OnClick := KbResultOpenFileClick;
+  SetControlMargins(FKBOpenButton, 0, GAP_S, 0, 0);
 
-  SourcesPane := TLayout.Create(Self);
-  SourcesPane.Parent := Body;
-  SourcesPane.Align := TAlignLayout.Right;
-  SourcesPane.Width := 330;
-  FKBSourcesPane := SourcesPane;
-  SetControlPadding(SourcesPane, GAP_S, GAP_S, GAP_S, GAP_S);
-  AddPanelChrome(SourcesPane, True);
-  AddSectionHeader(SourcesPane, 'Indexed sources');
+  { The selected hit, document or source, read here. }
+  FKBDetailMemo := TMemo.Create(Self);
+  FKBDetailMemo.Parent := ResultsPane;
+  FKBDetailMemo.Align := TAlignLayout.Bottom;
+  FKBDetailMemo.Height := 150;
+  FKBDetailMemo.ReadOnly := True;
+  FKBDetailMemo.WordWrap := True;
+  FKBDetailMemo.TextPrompt := 'Select a result, a document or a source to read it here.';
+  SetControlMargins(FKBDetailMemo, 0, GAP_S, 0, 0);
 
-  FKBSourceList := TListBox.Create(Self);
-  FKBSourceList.Parent := SourcesPane;
-  FKBSourceList.Align := TAlignLayout.Client;
-  FKBSourceList.OnChange := KbSourcesChange;
-
+  KbClearResults;
   AddPaneSplitter(AParent, TAlignLayout.Top);
 end;
 
@@ -5270,7 +6174,9 @@ begin
   FCronStatusLabel := TLabel.Create(Self);
   FCronStatusLabel.Parent := Row;
   FCronStatusLabel.Align := TAlignLayout.Client;
-  FCronStatusLabel.Text := 'Load, edit, save, and remove scheduled jobs.';
+  FCronStatusLabel.Text := '';
+  FCronStatusLabel.Hint := 'The jobs the gateway is running. A job saved ' +
+    'here runs after the gateway restarts.';
   FCronStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FCronStatusLabel.StyledSettings := FCronStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
@@ -5323,13 +6229,16 @@ begin
   FCronSpecEdit.Parent := Row;
   FCronSpecEdit.Align := TAlignLayout.Right;
   FCronSpecEdit.Width := 170;
-  FCronSpecEdit.TextPrompt := 'cron spec';
+  FCronSpecEdit.TextPrompt := 'schedule, e.g. 0 9 * * 1-5';
+  FCronSpecEdit.Hint := 'Five fields: minute, hour, day of month, month, ' +
+    'day of week';
+  FCronSpecEdit.OnChangeTracking := CronSpecChange;
   SetControlMargins(FCronSpecEdit, GAP_S, 0, 0, 0);
 
   FCronIdEdit := TEdit.Create(Self);
   FCronIdEdit.Parent := Row;
   FCronIdEdit.Align := TAlignLayout.Client;
-  FCronIdEdit.TextPrompt := 'job id';
+  FCronIdEdit.TextPrompt := 'job id, e.g. morning-brief';
 
   Row := TLayout.Create(Self);
   Row.Parent := EditorPane;
@@ -5341,13 +6250,13 @@ begin
   FCronArgsEdit.Parent := Row;
   FCronArgsEdit.Align := TAlignLayout.Right;
   FCronArgsEdit.Width := 310;
-  FCronArgsEdit.TextPrompt := 'args string or JSON text';
+  FCronArgsEdit.TextPrompt := 'arguments: text or JSON (optional)';
   SetControlMargins(FCronArgsEdit, GAP_S, 0, 0, 0);
 
   FCronSkillEdit := TEdit.Create(Self);
   FCronSkillEdit.Parent := Row;
   FCronSkillEdit.Align := TAlignLayout.Client;
-  FCronSkillEdit.TextPrompt := 'skill name or workflow id';
+  FCronSkillEdit.TextPrompt := 'skill name, a workflow id, or @maintain';
 
   Row := TLayout.Create(Self);
   Row.Parent := EditorPane;
@@ -5359,13 +6268,24 @@ begin
   FCronChannelKindEdit.Parent := Row;
   FCronChannelKindEdit.Align := TAlignLayout.Left;
   FCronChannelKindEdit.Width := 132;
-  FCronChannelKindEdit.TextPrompt := 'channel kind';
+  FCronChannelKindEdit.TextPrompt := 'post to: slack, discord...';
   SetControlMargins(FCronChannelKindEdit, 0, 0, GAP_S, 0);
 
   FCronChannelTargetEdit := TEdit.Create(Self);
   FCronChannelTargetEdit.Parent := Row;
   FCronChannelTargetEdit.Align := TAlignLayout.Client;
-  FCronChannelTargetEdit.TextPrompt := 'channel target';
+  FCronChannelTargetEdit.TextPrompt := 'its webhook URL or channel (optional)';
+
+  { The schedule in words while it is typed: "Weekdays at 09:00". }
+  FCronSpecReadingLabel := TLabel.Create(Self);
+  FCronSpecReadingLabel.Parent := EditorPane;
+  FCronSpecReadingLabel.Align := TAlignLayout.Top;
+  FCronSpecReadingLabel.Height := ROW_TEXT;
+  FCronSpecReadingLabel.Text := '';
+  FCronSpecReadingLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCronSpecReadingLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FCronSpecReadingLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FCronSpecReadingLabel, UI_MUTED, TXT_BODY, False);
 
   AddSectionHeader(EditorPane, 'Selected job');
 
@@ -5373,16 +6293,17 @@ begin
   FCronDetailTitleLabel.Parent := EditorPane;
   FCronDetailTitleLabel.Align := TAlignLayout.Top;
   FCronDetailTitleLabel.Height := H_INPUT;
-  FCronDetailTitleLabel.Text := 'Cron Detail';
+  FCronDetailTitleLabel.Text := 'No job selected';
   FCronDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FCronDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FCronDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FCronDetailMetaLabel := TLabel.Create(Self);
   FCronDetailMetaLabel.Parent := EditorPane;
   FCronDetailMetaLabel.Align := TAlignLayout.Top;
   FCronDetailMetaLabel.Height := ROW_TEXT;
-  FCronDetailMetaLabel.Text := 'Select a cron job';
+  FCronDetailMetaLabel.Text := 'Select a job to see its schedule and last run';
   FCronDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCronDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FCronDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FCronDetailMemo := TMemo.Create(Self);
@@ -5422,18 +6343,42 @@ begin
   Btn.Text := 'Refresh';
   Btn.OnClick := StatsRefreshClick;
 
+  { Every saved counter back to zero: totals only grow, so a wrong one stays
+    wrong and a fresh measurement has nowhere to start. Asks first. }
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Reset';
+  Btn.Hint := 'Set every usage total back to zero. Conversations are not touched.';
+  Btn.OnClick := StatsResetClick;
+  SetControlMargins(Btn, GAP_S, 0, GAP_S, 0);
+
+  FStatsUpdatedLabel := TLabel.Create(Self);
+  FStatsUpdatedLabel.Parent := Row;
+  FStatsUpdatedLabel.Align := TAlignLayout.Right;
+  FStatsUpdatedLabel.Width := 150;
+  FStatsUpdatedLabel.Text := '';
+  FStatsUpdatedLabel.Hint := 'Refreshes every 10 s while Auto refresh is on ' +
+    'and this tab is open';
+  FStatsUpdatedLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FStatsUpdatedLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  SetControlMargins(FStatsUpdatedLabel, GAP_S, 0, 0, 0);
+  StyleLabel(FStatsUpdatedLabel, UI_MUTED, TXT_BODY, False);
+
   FStatsAutoRefreshCheck := TCheckBox.Create(Self);
   FStatsAutoRefreshCheck.Parent := Row;
   FStatsAutoRefreshCheck.Align := TAlignLayout.Right;
   FStatsAutoRefreshCheck.Width := 118;
   FStatsAutoRefreshCheck.Text := 'Auto refresh';
+  FStatsAutoRefreshCheck.Hint := 'Every 10 s while this tab is open';
   FStatsAutoRefreshCheck.OnClick := StatsRefreshClick;
   SetControlMargins(FStatsAutoRefreshCheck, GAP_S, 0, 0, 0);
 
   FStatsStatusLabel := TLabel.Create(Self);
   FStatsStatusLabel.Parent := Row;
   FStatsStatusLabel.Align := TAlignLayout.Client;
-  FStatsStatusLabel.Text := 'Session, token, cache, provider, and model usage.';
+  FStatsStatusLabel.Text := '';
   FStatsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FStatsStatusLabel.StyledSettings := FStatsStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
@@ -5516,28 +6461,37 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Revert';
+  Btn.Text := 'Restore';
+  Btn.Hint := 'Rewind the workspace to before the selected turn';
   Btn.TagString := 'revert';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointRestoreButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Redo';
+  Btn.Hint := 'Put back the last undone turn';
   Btn.TagString := 'redo';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointRedoButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Undo';
+  Btn.Hint := 'Put the files back as they were before the last turn';
   Btn.TagString := 'undo';
+  Btn.Enabled := False;
   Btn.OnClick := CheckpointActionClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FCheckpointUndoButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -5550,8 +6504,9 @@ begin
   FCheckpointStatusLabel := TLabel.Create(Self);
   FCheckpointStatusLabel.Parent := Row;
   FCheckpointStatusLabel.Align := TAlignLayout.Client;
-  FCheckpointStatusLabel.Text := 'Per-chat undo, redo, revert, and changed-file checkpoints.';
+  FCheckpointStatusLabel.Text := '';
   FCheckpointStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCheckpointStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   FCheckpointStatusLabel.StyledSettings :=
     FCheckpointStatusLabel.StyledSettings - [TStyledSetting.FontColor];
   UseStyledLabelColor(FCheckpointStatusLabel);
@@ -5569,7 +6524,18 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Checkpoint timeline');
+  FCheckpointHeader := AddSectionHeader(ListPane, 'Turns');
+
+  { Whose clock the times are, the folder the paths are under, what Undo
+    leaves alone. }
+  FCheckpointFootLabel := TLabel.Create(Self);
+  FCheckpointFootLabel.Parent := ListPane;
+  FCheckpointFootLabel.Align := TAlignLayout.Bottom;
+  FCheckpointFootLabel.Height := ROW_TEXT * 3;
+  FCheckpointFootLabel.WordWrap := True;
+  FCheckpointFootLabel.Visible := False;
+  SetControlMargins(FCheckpointFootLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FCheckpointFootLabel, UI_MUTED, TXT_BODY, False);
 
   FCheckpointList := TListBox.Create(Self);
   FCheckpointList.Parent := ListPane;
@@ -5584,14 +6550,15 @@ begin
   FCheckpointDetailPane := DetailPane;
   SetControlPadding(DetailPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(DetailPane, True);
-  AddSectionHeader(DetailPane, 'Selected checkpoint');
+  AddSectionHeader(DetailPane, 'Selected turn');
 
   FCheckpointDetailMemo := TMemo.Create(Self);
   FCheckpointDetailMemo.Parent := DetailPane;
   FCheckpointDetailMemo.Align := TAlignLayout.Client;
   FCheckpointDetailMemo.ReadOnly := True;
   FCheckpointDetailMemo.WordWrap := True;
-  FCheckpointDetailMemo.Lines.Text := 'Select a checkpoint to inspect changed files and metadata.';
+  FCheckpointDetailMemo.Lines.Text := 'Select a turn to see the files it ' +
+    'changed, and Restore to rewind to before it.';
 end;
 
 procedure TMasterDetailForm.BuildRelayPanel(AParent: TFmxObject);
@@ -5618,7 +6585,8 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := 112;
-  Btn.Text := 'Worker Token';
+  Btn.Text := 'Worker token';
+  Btn.Hint := 'Fetch the token a worker connects with (scoped to the relay)';
   Btn.OnClick := RelayTokenClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -5641,11 +6609,23 @@ begin
   FRelayStatusLabel := TLabel.Create(Self);
   FRelayStatusLabel.Parent := Row;
   FRelayStatusLabel.Align := TAlignLayout.Client;
-  FRelayStatusLabel.Text := 'Relay workers, scoped access, and local runtime setup.';
+  FRelayStatusLabel.Text := '';
   FRelayStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FRelayStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   FRelayStatusLabel.StyledSettings := FRelayStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
   UseStyledLabelColor(FRelayStatusLabel);
+
+  { "Relay provider lan is configured and is the default, so chats run on
+    these workers." -- or that none is, and what that means. }
+  FRelayProviderLabel := TLabel.Create(Self);
+  FRelayProviderLabel.Parent := Panel;
+  FRelayProviderLabel.Align := TAlignLayout.Top;
+  FRelayProviderLabel.Height := ROW_TEXT * 2;
+  FRelayProviderLabel.WordWrap := True;
+  FRelayProviderLabel.Text := '';
+  SetControlMargins(FRelayProviderLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FRelayProviderLabel, UI_MUTED, TXT_BODY, False);
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -5665,7 +6645,8 @@ begin
   FRelayShowTokenButton.Parent := Row;
   FRelayShowTokenButton.Align := TAlignLayout.Right;
   FRelayShowTokenButton.Width := 68;
-  FRelayShowTokenButton.Text := 'Show';
+  FRelayShowTokenButton.Text := 'Reveal';
+  FRelayShowTokenButton.Enabled := False;   { until there is a token }
   FRelayShowTokenButton.OnClick := RelayTokenToggleClick;
   SetControlMargins(FRelayShowTokenButton, GAP_S, 0, 0, 0);
 
@@ -5673,7 +6654,7 @@ begin
   FRelayTokenEdit.Parent := Row;
   FRelayTokenEdit.Align := TAlignLayout.Client;
   FRelayTokenEdit.Password := True;
-  FRelayTokenEdit.TextPrompt := 'relay-scoped token';
+  FRelayTokenEdit.TextPrompt := 'the worker token (Worker token fetches it)';
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -5765,7 +6746,7 @@ begin
   SetControlMargins(LeftPane, 0, 0, GAP_S, 0);
   SetControlPadding(LeftPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(LeftPane, True);
-  AddSectionHeader(LeftPane, 'Status and Setup');
+  AddSectionHeader(LeftPane, 'Status and setup');
 
   FRelaySnippetsMemo := TMemo.Create(Self);
   FRelaySnippetsMemo.Parent := LeftPane;
@@ -5792,6 +6773,7 @@ begin
   FRelayStatsList.Columns := 2;   { same 320px pane arithmetic as Stats }
   FRelayStatsList.Parent := LeftPane;
   FRelayStatsList.Align := TAlignLayout.Client;
+  RelayBuildMetrics;
 
   RelayRenderSnippets(nil);
 
@@ -5811,24 +6793,26 @@ begin
   FRelayWorkerDetailMemo.Height := 104;
   FRelayWorkerDetailMemo.ReadOnly := True;
   FRelayWorkerDetailMemo.WordWrap := True;
-  FRelayWorkerDetailMemo.Lines.Text := 'Select a worker to inspect activity and advertised capabilities.';
+  FRelayWorkerDetailMemo.Lines.Text := 'Select a worker to see its models, ' +
+    'when it was last heard from and how many requests it served.';
   SetControlMargins(FRelayWorkerDetailMemo, 0, GAP_S, 0, 0);
 
   FRelayWorkerDetailMetaLabel := TLabel.Create(Self);
   FRelayWorkerDetailMetaLabel.Parent := RightPane;
   FRelayWorkerDetailMetaLabel.Align := TAlignLayout.Bottom;
   FRelayWorkerDetailMetaLabel.Height := ROW_TEXT;
-  FRelayWorkerDetailMetaLabel.Text := 'Select a worker';
+  FRelayWorkerDetailMetaLabel.Text := '';
   FRelayWorkerDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FRelayWorkerDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FRelayWorkerDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FRelayWorkerDetailTitleLabel := TLabel.Create(Self);
   FRelayWorkerDetailTitleLabel.Parent := RightPane;
   FRelayWorkerDetailTitleLabel.Align := TAlignLayout.Bottom;
   FRelayWorkerDetailTitleLabel.Height := H_INPUT;
-  FRelayWorkerDetailTitleLabel.Text := 'Worker Detail';
+  FRelayWorkerDetailTitleLabel.Text := 'No worker selected';
   FRelayWorkerDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FRelayWorkerDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FRelayWorkerDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FRelayWorkersList := TListBox.Create(Self);
   FRelayWorkersList.Parent := RightPane;
@@ -6028,19 +7012,14 @@ begin
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
 
+  { One Refresh: the servers, their state and their tools come together
+    (was Load Servers and Load Tools, which took turns filling one list). }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := 124;
-  Btn.Text := 'Load Tools';
-  Btn.OnClick := McpToolsClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 132;
-  Btn.Text := 'Load Servers';
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.Hint := 'Load the servers, their state and their tools again';
   Btn.OnClick := McpRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -6059,12 +7038,25 @@ begin
   SetControlMargins(LeftPane, 0, 0, GAP_S, 0);
   SetControlPadding(LeftPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(LeftPane, True);
-  AddSectionHeader(LeftPane, 'Registry');
+  AddSectionHeader(LeftPane, 'Servers');
+
+  { "3 servers · 2 ready · 1 failed · 24 tools", and what waits for a
+    restart. }
+  FMcpSummaryLabel := TLabel.Create(Self);
+  FMcpSummaryLabel.Parent := LeftPane;
+  FMcpSummaryLabel.Align := TAlignLayout.Top;
+  FMcpSummaryLabel.Height := 36;
+  FMcpSummaryLabel.WordWrap := True;
+  FMcpSummaryLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpSummaryLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpSummaryLabel.Text := '';
+  StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpSummaryLabel, 0, 0, 0, GAP_XS);
 
   FMcpList := TListBox.Create(Self);
   FMcpList.Parent := LeftPane;
   FMcpList.Align := TAlignLayout.Client;
-  FMcpList.OnChange := McpToolChange;
+  FMcpList.OnChange := McpListChange;
 
   FMcpSplitter := AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -6092,22 +7084,64 @@ begin
     Fields on the grid, actions on their own bar. The action row goes LAST so
     the form reads top-down as name, command, args, then what to do with
     them. }
+  { The selected server's state and what it means (why it failed, what
+    waits for a restart), above its fields. }
+  FMcpServerStateLabel := TLabel.Create(Self);
+  FMcpServerStateLabel.Parent := ServerTab;
+  FMcpServerStateLabel.Align := TAlignLayout.Top;
+  FMcpServerStateLabel.Height := 22;
+  FMcpServerStateLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  SetControlMargins(FMcpServerStateLabel, 0, GAP_S, 0, 0);
+
+  FMcpServerNoteLabel := TLabel.Create(Self);
+  FMcpServerNoteLabel.Parent := ServerTab;
+  FMcpServerNoteLabel.Align := TAlignLayout.Top;
+  FMcpServerNoteLabel.Height := 36;
+  FMcpServerNoteLabel.WordWrap := True;
+  FMcpServerNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpServerNoteLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMcpServerNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpServerNoteLabel, 0, 0, 0, GAP_S);
+
+  FMcpCatalogCombo := TComboBox.Create(Self);
+  FMcpCatalogCombo.Items.Add('Start from the catalog (loading' + TEXT_ELLIPSIS + ')');
+  FMcpCatalogCombo.ItemIndex := 0;
+  FMcpCatalogCombo.Hint := 'Fill the form from a server PasClaw knows; Save adds it';
+  FMcpCatalogCombo.OnChange := McpCatalogChange;
+  AddFormRow(ServerTab, 'Catalog', FMcpCatalogCombo);
+
   FMcpServerNameEdit := TEdit.Create(Self);
-  FMcpServerNameEdit.TextPrompt := 'MCP server name';
+  FMcpServerNameEdit.TextPrompt := 'github';
+  FMcpServerNameEdit.Hint := 'Letters, digits, - and _. Its tools are called name__tool.';
   AddFormRow(ServerTab, 'Name', FMcpServerNameEdit);
 
   FMcpServerCmdEdit := TEdit.Create(Self);
-  FMcpServerCmdEdit.TextPrompt := 'command';
+  FMcpServerCmdEdit.TextPrompt := 'npx, or a URL such as https://example.com/mcp';
+  FMcpServerCmdEdit.Hint := 'The program that starts the server (spoken to over stdin ' +
+    'and stdout), or its URL (Streamable HTTP)';
   AddFormRow(ServerTab, 'Command', FMcpServerCmdEdit);
 
   FMcpServerArgsEdit := TEdit.Create(Self);
-  FMcpServerArgsEdit.TextPrompt := 'args';
+  FMcpServerArgsEdit.TextPrompt := '-y @modelcontextprotocol/server-github';
+  FMcpServerArgsEdit.Hint := 'Split like a shell would. For a URL, the Authorization ' +
+    'header pasclaw mcp install wrote, shown masked and kept when left as it is.';
   AddFormRow(ServerTab, 'Args', FMcpServerArgsEdit);
 
   FMcpServerEnabledCheck := TCheckBox.Create(Self);
   FMcpServerEnabledCheck.Text := 'Enabled';
+  FMcpServerEnabledCheck.Hint := 'Off: kept in config.json, not started';
   FMcpServerEnabledCheck.IsChecked := True;
   AddFormRow(ServerTab, 'State', FMcpServerEnabledCheck, 140);
+
+  FMcpCodeModeCombo := TComboBox.Create(Self);
+  FMcpCodeModeCombo.Items.Add('Follow the default');
+  FMcpCodeModeCombo.Items.Add('Code Mode');
+  FMcpCodeModeCombo.Items.Add('Classic tools');
+  FMcpCodeModeCombo.ItemIndex := 0;
+  FMcpCodeModeCombo.Hint := 'Code Mode: its tools are called from execute_code scripts. ' +
+    'Classic: they are sent to the model as tools.';
+  AddFormRow(ServerTab, 'Tools', FMcpCodeModeCombo, 220);
 
   Row := TLayout.Create(Self);
   Row.Parent := ServerTab;
@@ -6138,13 +7172,14 @@ begin
   Btn.Text := 'Remove';
   Btn.OnClick := McpServerRemoveClick;
 
-  AddSectionHeader(ServerTab, 'Environment');
+  AddSectionHeader(ServerTab, 'Environment variables');
 
   FMcpServerEnvMemo := TMemo.Create(Self);
   FMcpServerEnvMemo.Parent := ServerTab;
   FMcpServerEnvMemo.Align := TAlignLayout.Client;
   FMcpServerEnvMemo.WordWrap := False;
-  FMcpServerEnvMemo.TextPrompt := 'env string, JSON, or KEY=VALUE lines';
+  FMcpServerEnvMemo.TextPrompt := 'One a line: NAME=value. A saved value shows as ' +
+    SECRET_MASK + ' and is kept; ${VAR} reads VAR from the gateway''s environment.';
   SetControlMargins(FMcpServerEnvMemo, 0, GAP_XS, 0, 0);
 
   ToolTab := TTabItem.Create(Self);
@@ -6232,7 +7267,7 @@ begin
   FMcpResultStatusLabel.Align := TAlignLayout.Client;
   FMcpResultStatusLabel.Text := 'MCP invoke result';
   FMcpResultStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FMcpResultStatusLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FMcpResultDetailMemo := TMemo.Create(Self);
   FMcpResultDetailMemo.Parent := ResultPanel;
@@ -6250,7 +7285,14 @@ begin
   AddCardListItem(FMcpResultList, 'No result yet',
     'Invoke a selected MCP tool to see native result cards.', '', 48, False);
 
+  { While a server is connecting, the tab looks again every 3 s. }
+  FMcpPollTimer := TTimer.Create(Self);
+  FMcpPollTimer.Interval := 3000;
+  FMcpPollTimer.Enabled := False;
+  FMcpPollTimer.OnTimer := McpPollTick;
+
   Tabs.TabIndex := 0;
+  McpShowServerState;
 end;
 
 procedure TMasterDetailForm.BuildSkillsPanel(AParent: TFmxObject);
@@ -6302,7 +7344,8 @@ begin
   FSkillInstallEdit := TEdit.Create(Self);
   FSkillInstallEdit.Parent := Row;
   FSkillInstallEdit.Align := TAlignLayout.Client;
-  FSkillInstallEdit.TextPrompt := 'install: owner/repo, hub:slug, clawhub:slug, or bare slug';
+  FSkillInstallEdit.TextPrompt := 'Install by name (Enter): owner/repo from GitHub, clawhub:slug, hub:slug';
+  FSkillInstallEdit.OnKeyDown := SkillsEditKeyDown;
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -6313,8 +7356,9 @@ begin
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := 108;
-  Btn.Text := 'Install Selected';
+  Btn.Width := 116;
+  Btn.Text := 'Install selected';
+  Btn.Hint := 'Install the catalog skill selected below';
   Btn.OnClick := SkillsInstallClick;
   Btn.TagString := 'catalog';
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
@@ -6330,7 +7374,8 @@ begin
   FSkillSearchEdit := TEdit.Create(Self);
   FSkillSearchEdit.Parent := Row;
   FSkillSearchEdit.Align := TAlignLayout.Client;
-  FSkillSearchEdit.TextPrompt := 'search skill catalog';
+  FSkillSearchEdit.TextPrompt := 'Search the catalog: ClawHub and pasclaw.dev (Enter); Esc clears';
+  FSkillSearchEdit.OnKeyDown := SkillsEditKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -6352,7 +7397,7 @@ begin
   PendingPane.Height := 190;
   FSkillPendingPane := PendingPane;
   SetControlMargins(PendingPane, 0, GAP_S, 0, 0);
-  AddSectionHeader(PendingPane, 'Pending approvals');
+  FSkillPendingHeader := AddSectionHeader(PendingPane, 'Waiting for review');
 
   Row := TLayout.Create(Self);
   Row.Parent := PendingPane;
@@ -6372,7 +7417,9 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Approve';
+  Btn.Hint := 'Save it to workspace/skills/. It loads when the gateway restarts.';
   Btn.OnClick := SkillsApproveClick;
+  StyleButton(Btn, True);
 
   FSkillPendingList := TListBox.Create(Self);
   FSkillPendingList.Parent := PendingPane;
@@ -6384,7 +7431,16 @@ begin
   InstalledPane.Parent := LeftPane;
   InstalledPane.Align := TAlignLayout.Client;
   FSkillInstalledPane := InstalledPane;
-  AddSectionHeader(InstalledPane, 'Installed');
+  FSkillInstalledHeader := AddSectionHeader(InstalledPane, 'Installed');
+
+  { Narrows the list by name, id or description as you type. }
+  FSkillFilterEdit := TEdit.Create(Self);
+  FSkillFilterEdit.Parent := InstalledPane;
+  FSkillFilterEdit.Align := TAlignLayout.Top;
+  FSkillFilterEdit.Height := H_INPUT;
+  FSkillFilterEdit.TextPrompt := 'Filter installed skills';
+  FSkillFilterEdit.OnChangeTracking := SkillsFilterChange;
+  SetControlMargins(FSkillFilterEdit, 0, 0, 0, GAP_XS);
 
   FSkillList := TListBox.Create(Self);
   FSkillList.Parent := InstalledPane;
@@ -6399,12 +7455,14 @@ begin
   FSkillCatalogPane := CatalogPane;
   SetControlPadding(CatalogPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(CatalogPane, True);
-  AddSectionHeader(CatalogPane, 'Catalog results');
+  FSkillCatalogHeader := AddSectionHeader(CatalogPane, 'Catalog');
 
+  { The selected skill -- installed, waiting, or from the catalog: what it
+    is, where it came from, and its SKILL.md. }
   FSkillDetailMemo := TMemo.Create(Self);
   FSkillDetailMemo.Parent := CatalogPane;
   FSkillDetailMemo.Align := TAlignLayout.Bottom;
-  FSkillDetailMemo.Height := 130;
+  FSkillDetailMemo.Height := 220;
   FSkillDetailMemo.ReadOnly := True;
   FSkillDetailMemo.WordWrap := True;
   FSkillDetailMemo.Lines.Text := '';
@@ -6414,22 +7472,25 @@ begin
   FSkillDetailMetaLabel.Parent := CatalogPane;
   FSkillDetailMetaLabel.Align := TAlignLayout.Bottom;
   FSkillDetailMetaLabel.Height := ROW_TEXT;
-  FSkillDetailMetaLabel.Text := 'Select a skill';
+  FSkillDetailMetaLabel.Text := 'Select a skill to see what it is and its SKILL.md';
   FSkillDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FSkillDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FSkillDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FSkillDetailTitleLabel := TLabel.Create(Self);
   FSkillDetailTitleLabel.Parent := CatalogPane;
   FSkillDetailTitleLabel.Align := TAlignLayout.Bottom;
   FSkillDetailTitleLabel.Height := H_INPUT;
-  FSkillDetailTitleLabel.Text := 'Skill Detail';
+  FSkillDetailTitleLabel.Text := 'No skill selected';
   FSkillDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FSkillDetailTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FSkillDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FSkillCatalogList := TListBox.Create(Self);
   FSkillCatalogList.Parent := CatalogPane;
   FSkillCatalogList.Align := TAlignLayout.Client;
   FSkillCatalogList.OnChange := SkillsListChange;
+  SetListMessage(FSkillCatalogList, 'Search above to find skills on ClawHub ' +
+    'and pasclaw.dev; install one with Install selected.');
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
 end;
@@ -6459,23 +7520,19 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := 'Build With';
-  Btn.OnClick := VaultBuildWithClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
   Btn.Text := 'Search';
   Btn.OnClick := VaultSearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Empty until a search: the tab used to search "delphi" each time it
+    opened. Enter searches, Esc clears. }
   FVaultSearchEdit := TEdit.Create(Self);
   FVaultSearchEdit.Parent := Row;
   FVaultSearchEdit.Align := TAlignLayout.Client;
-  FVaultSearchEdit.Text := 'delphi';
-  FVaultSearchEdit.TextPrompt := 'search Code Vault';
+  FVaultSearchEdit.Text := '';
+  FVaultSearchEdit.TextPrompt := 'Search the Code Vault: a library, a file format, ' +
+    'a protocol or a task';
+  FVaultSearchEdit.OnKeyDown := VaultSearchKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -6490,7 +7547,16 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Search results');
+  AddSectionHeader(ListPane, 'Code Vault');
+
+  FVaultCountLabel := TLabel.Create(Self);
+  FVaultCountLabel.Parent := ListPane;
+  FVaultCountLabel.Align := TAlignLayout.Top;
+  FVaultCountLabel.Height := 20;
+  FVaultCountLabel.Text := '';
+  FVaultCountLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FVaultCountLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FVaultCountLabel, 0, 0, 0, GAP_XS);
 
   FVaultList := TListBox.Create(Self);
   FVaultList.Parent := ListPane;
@@ -6510,17 +7576,29 @@ begin
   FVaultTitleLabel.Parent := DetailPane;
   FVaultTitleLabel.Align := TAlignLayout.Top;
   FVaultTitleLabel.Height := H_INPUT;
-  FVaultTitleLabel.Text := 'Select a vault entry';
+  FVaultTitleLabel.Text := 'No entry open';
   FVaultTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FVaultTitleLabel, UI_ACCENT, TXT_TITLE, True);
+  FVaultTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FVaultTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
+  { "JSON · v1.2 · Flagged" }
   FVaultMetaLabel := TLabel.Create(Self);
   FVaultMetaLabel.Parent := DetailPane;
   FVaultMetaLabel.Align := TAlignLayout.Top;
-  FVaultMetaLabel.Height := ROW_BAR;
-  FVaultMetaLabel.Text := 'Search Code Vault and choose a result.';
-  FVaultMetaLabel.WordWrap := True;
+  FVaultMetaLabel.Height := 20;
+  FVaultMetaLabel.Text := 'Search, then pick a result to read it here.';
+  FVaultMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FVaultMetaLabel, UI_MUTED, TXT_BODY, False);
+
+  { Why to be careful: an entry pasclaw.dev blocked or flagged. }
+  FVaultNoteLabel := TLabel.Create(Self);
+  FVaultNoteLabel.Parent := DetailPane;
+  FVaultNoteLabel.Align := TAlignLayout.Top;
+  FVaultNoteLabel.Height := 34;
+  FVaultNoteLabel.WordWrap := True;
+  FVaultNoteLabel.Visible := False;
+  StyleLabel(FVaultNoteLabel, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FVaultNoteLabel, 0, GAP_XS, 0, 0);
 
   Row := TLayout.Create(Self);
   Row.Parent := DetailPane;
@@ -6533,14 +7611,35 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the entry as shown';
   Btn.OnClick := VaultDetailCopyClick;
+
+  FVaultLinkButton := TButton.Create(Self);
+  FVaultLinkButton.Parent := Row;
+  FVaultLinkButton.Align := TAlignLayout.Right;
+  FVaultLinkButton.Width := BTN_W_M;
+  FVaultLinkButton.Text := 'Copy Link';
+  FVaultLinkButton.Hint := 'Copy the repository address (or the homepage''s)';
+  FVaultLinkButton.Enabled := False;
+  FVaultLinkButton.OnClick := VaultLinkCopyClick;
+  SetControlMargins(FVaultLinkButton, 0, 0, GAP_S, 0);
+
+  FVaultBuildButton := TButton.Create(Self);
+  FVaultBuildButton.Parent := Row;
+  FVaultBuildButton.Align := TAlignLayout.Right;
+  FVaultBuildButton.Width := BTN_W_M;
+  FVaultBuildButton.Text := 'Build With';
+  FVaultBuildButton.Hint := 'Start a chat set up to build with this library';
+  FVaultBuildButton.Enabled := False;
+  FVaultBuildButton.OnClick := VaultBuildWithClick;
+  SetControlMargins(FVaultBuildButton, 0, 0, GAP_S, 0);
 
   Title := TLabel.Create(Self);
   Title.Parent := Row;
   Title.Align := TAlignLayout.Client;
-  Title.Text := 'Detail';
+  Title.Text := 'Entry';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FVaultDetailMemo := TMemo.Create(Self);
   FVaultDetailMemo.Parent := DetailPane;
@@ -6550,6 +7649,7 @@ begin
   FVaultDetailMemo.Lines.Text := '';
 
   AddPaneSplitter(AParent, TAlignLayout.Top);
+  VaultShowWelcome;
 end;
 
 procedure TMasterDetailForm.BuildMemorySetupPanel(AParent: TFmxObject);
@@ -6658,16 +7758,17 @@ procedure TMasterDetailForm.BuildConfigEditorPanel(AParent: TFmxObject);
 var
   Body: TLayout;
   Btn: TButton;
+  I: Integer;
+  ModelLabel: TLabel;
   EditorPane: TLayout;
   ListPane: TLayout;
   Panel: TLayout;
   Row: TLayout;
-  Title: TLabel;
 begin
+  { The whole tab: it was 390 px tall with nothing below it. }
   Panel := TLayout.Create(Self);
   Panel.Parent := AParent;
-  Panel.Align := TAlignLayout.Top;
-  Panel.Height := 390;
+  Panel.Align := TAlignLayout.Client;
   SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
   AddPanelChrome(Panel, False);
 
@@ -6675,6 +7776,19 @@ begin
   Row.Parent := Panel;
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
+
+  { Apply, Add Item and Delete change the config held here; Save sends it.
+    There was no Save, so those edits could never reach the gateway. }
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Save';
+  Btn.Hint := 'Send the config to the gateway';
+  Btn.ShowHint := True;
+  Btn.OnClick := ConfigSaveClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  StyleButton(Btn, True);
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -6705,84 +7819,47 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Refresh';
+  Btn.Hint := 'Load config.json from the gateway again';
   Btn.OnClick := ConfigRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
-  Title := TLabel.Create(Self);
-  Title.Parent := Row;
-  Title.Align := TAlignLayout.Client;
-  Title.Text := 'Settings: edit gateway config values, secrets, providers, MCP servers, cron jobs, and sandbox policy.';
-  Title.TextSettings.VertAlign := TTextAlign.Center;
-  Title.StyledSettings := Title.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(Title);
+  { As saved / Unsaved changes / not loaded. }
+  FConfigStateLabel := TLabel.Create(Self);
+  FConfigStateLabel.Parent := Row;
+  FConfigStateLabel.Align := TAlignLayout.Client;
+  FConfigStateLabel.Text := ConfigStateText(False, False);
+  FConfigStateLabel.Hint := 'Apply, Add Item and Delete change the config held here; ' +
+    'Save sends it to the gateway.';
+  FConfigStateLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FConfigStateLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FConfigStateLabel, UI_MUTED, TXT_BODY, False);
 
+  { The web UI's sections, and a search over keys and values. They
+    replace six quick-section buttons that each jumped to one key. }
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
   SetControlMargins(Row, 0, GAP_S, 0, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Models';
-  Btn.TagString := 'default_model';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FConfigSectionCombo := TComboBox.Create(Self);
+  FConfigSectionCombo.Parent := Row;
+  FConfigSectionCombo.Align := TAlignLayout.Left;
+  FConfigSectionCombo.Width := 230;
+  FConfigSectionCombo.Items.Add('All sections');
+  for I := 0 to CONFIG_SECTION_COUNT do
+    FConfigSectionCombo.Items.Add(CONFIG_SECTION_TITLES[I]);
+  FConfigSectionCombo.ItemIndex := 0;
+  FConfigSectionCombo.Hint := 'Show one section of config.json, grouped as the web ' +
+    'UI''s Settings groups it';
+  FConfigSectionCombo.OnChange := ConfigFilterChange;
+  SetControlMargins(FConfigSectionCombo, 0, 0, GAP_S, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Router';
-  Btn.TagString := 'auto_router';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Sandbox';
-  Btn.TagString := 'sandbox';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Cron';
-  Btn.TagString := 'cron';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'MCP';
-  Btn.TagString := 'mcp_servers';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Providers';
-  Btn.TagString := 'providers';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Title := TLabel.Create(Self);
-  Title.Parent := Row;
-  Title.Align := TAlignLayout.Client;
-  Title.Text := 'Quick sections';
-  Title.TextSettings.VertAlign := TTextAlign.Center;
-  Title.StyledSettings := Title.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(Title);
+  FConfigFilterEdit := TEdit.Create(Self);
+  FConfigFilterEdit.Parent := Row;
+  FConfigFilterEdit.Align := TAlignLayout.Client;
+  FConfigFilterEdit.TextPrompt := 'Search settings: a key (auto_router.easy_model) or a value';
+  FConfigFilterEdit.OnChangeTracking := ConfigFilterChange;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -6797,7 +7874,7 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Config tree');
+  FConfigTreeLabel := AddSectionHeader(ListPane, 'Config tree');
 
   FConfigList := TListBox.Create(Self);
   FConfigList.Parent := ListPane;
@@ -6820,6 +7897,29 @@ begin
   FConfigPathEdit.Height := ROW_BAR;
   FConfigPathEdit.TextPrompt := 'selected config path';
   FConfigPathEdit.ReadOnly := True;
+
+  { For a value that names a model: the models the gateway lists (the
+    chat bar's list), so one needn't be typed from memory. }
+  FConfigModelRow := TLayout.Create(Self);
+  FConfigModelRow.Parent := EditorPane;
+  FConfigModelRow.Align := TAlignLayout.Top;
+  FConfigModelRow.Height := ROW_FORM;
+  FConfigModelRow.Visible := False;
+  SetControlMargins(FConfigModelRow, 0, GAP_S, 0, 0);
+
+  ModelLabel := TLabel.Create(Self);
+  ModelLabel.Parent := FConfigModelRow;
+  ModelLabel.Align := TAlignLayout.Left;
+  ModelLabel.Width := 60;
+  ModelLabel.Text := 'Model';
+  ModelLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(ModelLabel, UI_MUTED, TXT_BODY, False);
+
+  FConfigModelCombo := TComboBox.Create(Self);
+  FConfigModelCombo.Parent := FConfigModelRow;
+  FConfigModelCombo.Align := TAlignLayout.Client;
+  FConfigModelCombo.Hint := 'Pick a model, then Apply; Save sends it';
+  FConfigModelCombo.OnChange := ConfigModelPick;
 
   FConfigValueMemo := TMemo.Create(Self);
   FConfigValueMemo.Parent := EditorPane;
@@ -6976,6 +8076,10 @@ end;
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
 var
   Body: TLayout;
+  ListBar: TLayout;
+  ListTab: TTabItem;
+  PendingBar: TLayout;
+  PendingPane: TLayout;
   Btn: TButton;
   Chrome: TRectangle;
   EdgeRow: TLayout;
@@ -7035,6 +8139,8 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Load';
+  Btn.Hint := 'Open the workflow named here (its saved copy), or, with no name, ' +
+    'show them all';
   Btn.OnClick := WorkflowLoadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -7086,6 +8192,18 @@ begin
   FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
   SetControlMargins(FWorkflowPickerCombo, 0, 0, GAP_S, 0);
 
+  { Saved / Unsaved changes / New, not saved -- kept up to date while the
+    tab is open (WorkflowStateTick). }
+  FWorkflowStateLabel := TLabel.Create(Self);
+  FWorkflowStateLabel.Parent := Row;
+  FWorkflowStateLabel.Align := TAlignLayout.Right;
+  FWorkflowStateLabel.Width := 124;
+  FWorkflowStateLabel.Text := '';
+  FWorkflowStateLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FWorkflowStateLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FWorkflowStateLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FWorkflowStateLabel, GAP_S, 0, 0, 0);
+
   FWorkflowNameEdit := TEdit.Create(Self);
   FWorkflowNameEdit.Parent := Row;
   FWorkflowNameEdit.Align := TAlignLayout.Client;
@@ -7097,15 +8215,137 @@ begin
   FWorkflowSubTabs := WorkflowTabs;
   SetControlMargins(WorkflowTabs, 0, GAP_S, 0, 0);
 
+  { Workflows: the saved ones as rows (Open, Run, Delete) and those the
+    agent saved that wait for approval, as the web UI lists them. }
+  ListTab := TTabItem.Create(Self);
+  ListTab.Parent := WorkflowTabs;
+  ListTab.Text := 'Workflows';
+  FWorkflowListTab := ListTab;
+
+  ListBar := TLayout.Create(Self);
+  ListBar.Parent := ListTab;
+  ListBar.Align := TAlignLayout.Top;
+  ListBar.Height := ROW_BAR;
+  SetControlMargins(ListBar, 0, GAP_S, 0, GAP_S);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := WorkflowListRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'New';
+  Btn.Hint := 'Start a new workflow in the Designer';
+  Btn.OnClick := WorkflowNewClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Delete';
+  Btn.Hint := 'Delete the selected workflow (asks first)';
+  Btn.OnClick := WorkflowListDeleteClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Run';
+  Btn.Hint := 'Open the selected workflow and run it';
+  Btn.OnClick := WorkflowListRunClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Open';
+  Btn.Hint := 'Open the selected workflow in the Designer';
+  Btn.OnClick := WorkflowListOpenClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FWorkflowSummaryLabel := TLabel.Create(Self);
+  FWorkflowSummaryLabel.Parent := ListBar;
+  FWorkflowSummaryLabel.Align := TAlignLayout.Client;
+  FWorkflowSummaryLabel.Text := '';
+  FWorkflowSummaryLabel.Hint := 'Each saved workflow is also a tool agents can call.';
+  FWorkflowSummaryLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FWorkflowSummaryLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FWorkflowSummaryLabel, UI_MUTED, TXT_BODY, False);
+
+  PendingPane := TLayout.Create(Self);
+  PendingPane.Parent := ListTab;
+  PendingPane.Align := TAlignLayout.Bottom;
+  PendingPane.Height := 210;
+  PendingPane.Visible := False;
+  FWorkflowPendingPane := PendingPane;
+  SetControlMargins(PendingPane, 0, GAP_S, 0, 0);
+
+  PendingBar := TLayout.Create(Self);
+  PendingBar.Parent := PendingPane;
+  PendingBar.Align := TAlignLayout.Top;
+  PendingBar.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := PendingBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Reject';
+  Btn.Hint := 'Discard the selected workflow (asks first)';
+  Btn.OnClick := WorkflowPendingRejectClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := PendingBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Approve';
+  Btn.Hint := 'Save the selected workflow as listed; agents can then call it';
+  Btn.OnClick := WorkflowPendingApproveClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Title := TLabel.Create(Self);
+  Title.Parent := PendingBar;
+  Title.Align := TAlignLayout.Client;
+  Title.Text := 'Waiting for approval';
+  Title.Hint := 'Workflows the agent saved when nobody could be asked. Read each ' +
+    'step (hover a row) before approving.';
+  Title.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Title, UI_WARN, TXT_TITLE, True);
+
+  FWorkflowPendingList := TListBox.Create(Self);
+  FWorkflowPendingList.Parent := PendingPane;
+  FWorkflowPendingList.Align := TAlignLayout.Client;
+
+  FWorkflowList := TListBox.Create(Self);
+  FWorkflowList.Parent := ListTab;
+  FWorkflowList.Align := TAlignLayout.Client;
+
   DesignerTab := TTabItem.Create(Self);
   DesignerTab.Parent := WorkflowTabs;
   DesignerTab.Text := 'Designer';
+  FWorkflowDesignerTab := DesignerTab;
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := WorkflowTabs;
   { It is not a settings screen -- it is where a node's tool, model and args
     are configured, and calling it Settings is why nobody found it. }
   SettingsTab.Text := 'Configure';
+  FWorkflowConfigureTab := SettingsTab;
+  WorkflowTabs.ActiveTab := ListTab;
+
+  FWorkflowStateTimer := TTimer.Create(Self);
+  FWorkflowStateTimer.Interval := 700;
+  FWorkflowStateTimer.OnTimer := WorkflowStateTick;
+  FWorkflowStateTimer.Enabled := True;
 
   SettingsPane := TVertScrollBox.Create(Self);
   SettingsPane.Parent := SettingsTab;
@@ -7184,7 +8424,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Nodes';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FWorkflowNodesList := TListBox.Create(Self);
   FWorkflowNodesList.Parent := LeftPane;
@@ -7215,7 +8455,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Node editor';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
 
   FWorkflowToolCombo := TComboBox.Create(Self);
@@ -7280,7 +8520,7 @@ begin
   FWorkflowInspectorModeLabel.Height := ROW_TEXT;
   FWorkflowInspectorModeLabel.Text := 'LLM inspector';
   FWorkflowInspectorModeLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FWorkflowInspectorModeLabel, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(FWorkflowInspectorModeLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
   { provider + model each on a labelled row; Apply/Providers move to a bar
     at the bottom of the inspector rather than crowding the provider row }
@@ -7367,7 +8607,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Node args JSON';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
 
   FWorkflowNodeArgsMemo := TMemo.Create(Self);
@@ -7453,7 +8693,7 @@ begin
   Title.Align := TAlignLayout.Client;
   Title.Text := 'Run inputs';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   FWorkflowRunInputsMemo := TMemo.Create(Self);
   FWorkflowRunInputsMemo.Parent := RightPane;
@@ -7498,7 +8738,7 @@ begin
   Title.Align := TAlignLayout.Client;
   Title.Text := 'Selected result';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
   { ORDER MATTERS, and it is the whole bug here. FMX aligns children in
     child-index order, each one shrinking the rect left for the next, so a
@@ -7525,7 +8765,7 @@ begin
   Title.Height := ROW_TEXT;
   Title.Text := 'Graph summary';
   Title.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(Title, UI_ACCENT, TXT_TITLE, True);
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
   SetControlMargins(Title, 0, GAP_S, 0, 0);
   FWorkflowGraphLabel := Title;
 
@@ -8176,33 +9416,74 @@ begin
   end;
 end;
 
+procedure ConfigReplacePair(Obj: TJSONObject; const Key: string;
+  NewValue: TJSONValue);
+{ Key's value replaced where it stands, so config.json keeps its order
+  (removing and adding the pair moved the key to the end of its object).
+  Obj owns NewValue afterwards. }
+var
+  Done: Boolean;
+  K: string;
+  Keys: TList<string>;
+  P: TJSONPair;
+  Pair: TJSONPair;
+begin
+  Keys := TList<string>.Create;
+  try
+    for Pair in Obj do
+      Keys.Add(Pair.JsonString.Value);
+    Done := False;
+    for K in Keys do
+    begin
+      P := Obj.RemovePair(K);
+      if (K = Key) and not Done then
+      begin
+        P.Free;
+        Obj.AddPair(K, NewValue);
+        Done := True;
+      end
+      else if P <> nil then
+        Obj.AddPair(P);
+    end;
+    if not Done then
+      Obj.AddPair(Key, NewValue);
+  finally
+    Keys.Free;
+  end;
+end;
+
 procedure TMasterDetailForm.ConfigRenderEditor;
+{ The config held here as a tree of entries, then the list through the
+  section and the search. The selected entry stays selected, or its
+  nearest ancestor when it is gone (it went back to the root after every
+  Apply). }
 var
   BodyMemo: TMemo;
+  Counts: array[0..CONFIG_SECTION_COUNT] of Integer;
+  I: Integer;
+  Nodes: TConfigNodes;
   Root: TJSONValue;
+  Section: Integer;
 
   procedure AddNode(const Path, Caption: string; Value: TJSONValue;
     Depth: Integer);
   var
     Arr: TJSONArray;
     ChildPath: string;
-    I: Integer;
-    Item: TListBoxItem;
+    J: Integer;
+    Node: TConfigNode;
     Obj: TJSONObject;
     Pair: TJSONPair;
-    Prefix: string;
   begin
     if Value = nil then
       Exit;
-    Item := TListBoxItem.Create(FConfigList);
-    Item.Parent := FConfigList;
-    Prefix := StringOfChar(' ', Depth * 2);
-    Item.Text := Prefix + Caption + '  [' + JsonEditorKind(Value) + ']';
-    if JsonEditorPreview(Value) <> '' then
-      Item.Text := Item.Text + '  ' + JsonEditorPreview(Value);
-    Item.TagString := Path + #9 + JsonEditorKind(Value);
-    Item.Height := ROW_FORM;
-
+    Node.Path := Path;
+    Node.Caption := Caption;
+    Node.Kind := JsonEditorKind(Value);
+    Node.Preview := JsonEditorPreview(Value);
+    Node.Depth := Depth;
+    SetLength(Nodes, Length(Nodes) + 1);
+    Nodes[High(Nodes)] := Node;
     if Value is TJSONObject then
     begin
       Obj := TJSONObject(Value);
@@ -8218,101 +9499,320 @@ var
     else if Value is TJSONArray then
     begin
       Arr := TJSONArray(Value);
-      for I := 0 to Arr.Count - 1 do
+      for J := 0 to Arr.Count - 1 do
       begin
         if Path = '' then
-          ChildPath := I.ToString
+          ChildPath := J.ToString
         else
-          ChildPath := Path + '/' + I.ToString;
-        AddNode(ChildPath, '[' + I.ToString + ']', Arr.Items[I], Depth + 1);
+          ChildPath := Path + '/' + J.ToString;
+        AddNode(ChildPath, '[' + J.ToString + ']', Arr.Items[J], Depth + 1);
       end;
     end;
   end;
 
 begin
-  if FConfigList <> nil then
-    FConfigList.Clear;
-  if FConfigPathEdit <> nil then
-    FConfigPathEdit.Text := '';
-  if FConfigValueMemo <> nil then
-    FConfigValueMemo.Lines.Clear;
+  SetLength(Nodes, 0);
+  if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '') then
+  begin
+    Root := TJSONObject.ParseJSONValue(BodyMemo.Lines.Text);
+    try
+      if Root = nil then
+      begin
+        ShowTabNotice('settings', 'The config held here isn''t valid JSON. Refresh ' +
+          'loads config.json again.');
+        SetStatus('config editor: raw JSON is invalid');
+      end
+      else
+        AddNode('', '(root)', Root, 0);
+    finally
+      Root.Free;
+    end;
+  end;
+  FConfigNodes := Nodes;
 
+  { Each section's count of top-level keys, on the section list. }
+  if FConfigSectionCombo <> nil then
+  begin
+    for I := 0 to CONFIG_SECTION_COUNT do
+      Counts[I] := 0;
+    for I := 0 to High(FConfigNodes) do
+      if FConfigNodes[I].Depth = 1 then
+      begin
+        Section := ConfigSectionOf(FConfigNodes[I].Path);
+        if Section >= 0 then
+          Inc(Counts[Section]);
+      end;
+    FConfigSectionCombo.OnChange := nil;
+    try
+      for I := 0 to CONFIG_SECTION_COUNT do
+        FConfigSectionCombo.Items[I + 1] := CONFIG_SECTION_TITLES[I] + ' (' +
+          IntToStr(Counts[I]) + ')';
+    finally
+      FConfigSectionCombo.OnChange := ConfigFilterChange;
+    end;
+  end;
+  ConfigFillTree;
+  ConfigUpdateState;
+end;
+
+procedure TMasterDetailForm.ConfigFillTree;
+{ The entries the section and the search let through, indented under
+  their parents; the selection kept (else its nearest ancestor). }
+var
+  I: Integer;
+  Item: TListBoxItem;
+  K: Integer;
+  Keep: string;
+  Needle: string;
+  Paths: TTextArray;
+  Pick: Integer;
+  Section: Integer;
+  ShownPaths: TTextArray;
+  Text: string;
+  Texts: TTextArray;
+  Visible: TBoolArray;
+begin
+  if FConfigList = nil then
+    Exit;
+  Keep := '';
+  if FConfigPathEdit <> nil then
+    Keep := FConfigPathEdit.Text;
+  Section := -1;
+  if (FConfigSectionCombo <> nil) and (FConfigSectionCombo.ItemIndex > 0) then
+    Section := FConfigSectionCombo.ItemIndex - 1;
+  Needle := '';
+  if FConfigFilterEdit <> nil then
+    Needle := FConfigFilterEdit.Text;
+  SetLength(Paths, Length(FConfigNodes));
+  SetLength(Texts, Length(FConfigNodes));
+  for I := 0 to High(FConfigNodes) do
+  begin
+    Paths[I] := FConfigNodes[I].Path;
+    Texts[I] := FConfigNodes[I].Caption + ' ' + FConfigNodes[I].Preview;
+  end;
+  Visible := ConfigVisibleNodes(Paths, Texts, Needle, Section);
+  SetLength(ShownPaths, 0);
+  Pick := -1;
+  FConfigList.OnChange := nil;
+  try
+    FConfigList.Clear;
+    for I := 0 to High(FConfigNodes) do
+      if Visible[I] then
+      begin
+        Item := TListBoxItem.Create(FConfigList);
+        Item.Parent := FConfigList;
+        Text := StringOfChar(' ', FConfigNodes[I].Depth * 2) +
+          FConfigNodes[I].Caption + '  [' + FConfigNodes[I].Kind + ']';
+        if FConfigNodes[I].Preview <> '' then
+          Text := Text + '  ' + FConfigNodes[I].Preview;
+        Item.Text := Text;
+        Item.TagString := FConfigNodes[I].Path + #9 + FConfigNodes[I].Kind;
+        Item.Height := ROW_FORM;
+        K := Length(ShownPaths);
+        SetLength(ShownPaths, K + 1);
+        ShownPaths[K] := FConfigNodes[I].Path;
+      end;
+    if Length(FConfigNodes) = 0 then
+      SetListMessage(FConfigList, 'config.json isn''t loaded yet: Refresh loads it.')
+    else if Length(ShownPaths) = 0 then
+      SetListMessage(FConfigList, 'No setting matches. Try another word, or All sections.')
+    else
+    begin
+      Pick := ConfigPickPath(ShownPaths, Keep);
+      if Pick >= 0 then
+        FConfigList.ItemIndex := Pick;
+    end;
+  finally
+    FConfigList.OnChange := ConfigListChange;
+  end;
+  if FConfigTreeLabel <> nil then
+  begin
+    if Length(FConfigNodes) = 0 then
+      FConfigTreeLabel.Text := 'Config tree'
+    else
+      FConfigTreeLabel.Text := 'Config tree' + META_SEP +
+        ConfigCountText(Length(ShownPaths), Length(FConfigNodes));
+  end;
+  if Pick >= 0 then
+    ConfigListChange(FConfigList)
+  else
+  begin
+    if FConfigPathEdit <> nil then
+      FConfigPathEdit.Text := '';
+    if FConfigValueMemo <> nil then
+      FConfigValueMemo.Lines.Clear;
+    if FConfigModelRow <> nil then
+      FConfigModelRow.Visible := False;
+  end;
+end;
+
+procedure TMasterDetailForm.ConfigFilterChange(Sender: TObject);
+begin
+  ConfigFillTree;
+end;
+
+function TMasterDetailForm.ConfigIsDirty: Boolean;
+var
+  BodyMemo: TMemo;
+begin
+  Result := FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '') and (BodyMemo.Lines.Text <> FConfigSavedText);
+end;
+
+procedure TMasterDetailForm.ConfigUpdateState;
+var
+  BodyMemo: TMemo;
+  Dirty: Boolean;
+  Loaded: Boolean;
+begin
+  if FConfigStateLabel = nil then
+    Exit;
+  Loaded := FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '');
+  Dirty := ConfigIsDirty;
+  FConfigStateLabel.Text := ConfigStateText(Loaded, Dirty);
+  if Dirty then
+    StyleLabel(FConfigStateLabel, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(FConfigStateLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.ConfigTakeSaved(const Text: string; Force: Boolean);
+{ config.json as the gateway saved it becomes the editor's baseline --
+  unless the editor holds changes not saved yet: a save from another tab
+  (a provider, a cron job, an MCP server) used to replace them without a
+  word. Force (Refresh, after asking) replaces them. }
+var
+  BodyMemo: TMemo;
+begin
   if not FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
     Exit;
-  if Trim(BodyMemo.Lines.Text) = '' then
+  if ConfigIsDirty and not Force then
   begin
-    SetStatus('load /v1/config before using the config editor');
+    ShowTabNotice('settings', 'config.json was changed from another tab while ' +
+      'Advanced holds unsaved changes. Save here would put back what it holds ' +
+      'for those settings too; Refresh starts again from the gateway''s copy.');
+    ConfigUpdateState;
     Exit;
   end;
+  BodyMemo.Lines.Text := Text;
+  FConfigSavedText := BodyMemo.Lines.Text;
+  ConfigRenderEditor;
+end;
 
-  Root := TJSONObject.ParseJSONValue(BodyMemo.Lines.Text);
+procedure TMasterDetailForm.ConfigModelPick(Sender: TObject);
+begin
+  if (FConfigModelCombo = nil) or (FConfigModelCombo.ItemIndex <= 0) or
+    (FConfigValueMemo = nil) then
+    Exit;
+  FConfigValueMemo.Lines.Text := FConfigModelCombo.Items[FConfigModelCombo.ItemIndex];
+  SetStatus('model picked: Apply puts it in the config, Save sends it');
+end;
+
+function ConfigSaveNote(const Body: string): string;
+var
+  Root: TJSONValue;
+begin
+  Result := 'Saved.';
+  Root := TJSONObject.ParseJSONValue(Body);
   try
-    if Root = nil then
-    begin
-      SetStatus('config editor: raw JSON is invalid');
-      Exit;
-    end;
-    AddNode('', '(root)', Root, 0);
-    if (FConfigList <> nil) and (FConfigList.Count > 0) then
-      FConfigList.ItemIndex := 0;
-    SetStatus('config editor refreshed');
+    if (Root is TJSONObject) and
+      (TJSONObject(Root).GetValue('note') is TJSONString) then
+      Result := 'Saved: ' + TJSONObject(Root).GetValue('note').Value;
   finally
     Root.Free;
   end;
 end;
 
-procedure TMasterDetailForm.ConfigQuickSectionClick(Sender: TObject);
+procedure TMasterDetailForm.ConfigSaveClick(Sender: TObject);
 var
-  I: Integer;
-  ItemPath: string;
-  Parts: TArray<string>;
-  Path: string;
+  BodyMemo: TMemo;
+  ConfigText: string;
+  Root: TJSONValue;
 begin
-  if not (Sender is TButton) then
-    Exit;
-  Path := TButton(Sender).TagString;
-  if FConfigList = nil then
-    Exit;
-
-  if FConfigList.Count = 0 then
+  if not FEndpointBodyMemos.TryGetValue('settings', BodyMemo) or
+    (Trim(BodyMemo.Lines.Text) = '') then
   begin
-    ConfigRefreshClick(nil);
-    SetStatus('loading config before selecting ' + Path);
+    ShowTabNotice('settings', 'Nothing to save yet: Refresh loads the config.');
     Exit;
   end;
-
-  for I := 0 to FConfigList.Count - 1 do
-  begin
-    Parts := FConfigList.ListItems[I].TagString.Split([#9]);
-    ItemPath := '';
-    if Length(Parts) > 0 then
-      ItemPath := Parts[0];
-    if SameText(ItemPath, Path) then
+  ConfigText := BodyMemo.Lines.Text;
+  Root := TJSONObject.ParseJSONValue(ConfigText);
+  try
+    if not (Root is TJSONObject) then
     begin
-      FConfigList.ItemIndex := I;
-      ConfigListChange(FConfigList);
-      SetStatus('config section: ' + Path);
+      ShowTabNotice('settings', 'The config is not a JSON object, so it was not saved.');
       Exit;
     end;
+  finally
+    Root.Free;
   end;
-
-  SetStatus('config section not found: ' + Path);
+  { The editor holds the saved file (CONFIG_SAVED_ENDPOINT), so a setting
+    saved elsewhere and waiting for a restart is kept. Secrets come back
+    masked; the gateway keeps the stored value for a field that still holds
+    the mask. }
+  SetStatus('saving config...');
+  FetchEndpoint('settings', 'PUT', '/v1/config', ConfigText);
 end;
 
 procedure TMasterDetailForm.ConfigRefreshClick(Sender: TObject);
+{ config.json as saved, into the editor. Opening the tab loads it once
+  (it re-drew the tree on every visit, losing the selection); Refresh
+  loads it again, asking first when that throws away unsaved changes. }
 var
-  BodyMemo: TMemo;
+  Base: string;
+  Force: Boolean;
+  SessionId: string;
+  Token: string;
 begin
-  if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
-    (Trim(BodyMemo.Lines.Text) <> '') then
-    ConfigRenderEditor
-  else
-    FetchEndpoint('settings', 'GET', '/v1/config', '');
+  if (Sender = nil) and (FConfigSavedText <> '') then
+    Exit;
+  Force := Sender <> nil;
+  if Force and ConfigIsDirty and not ConfirmAction('Reload config.json from the ' +
+    'gateway? This throws away the unsaved changes here.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('loading config.json...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          CONFIG_SAVED_ENDPOINT, '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowLoadNotice('settings', 'Couldn''t load config.json: ' + ErrorText);
+            SetStatus('config load failed');
+            Exit;
+          end;
+          ClearLoadNotice('settings');
+          ConfigTakeSaved(ResponseText, Force);
+          SetStatus('config.json loaded');
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.ConfigListChange(Sender: TObject);
 var
   BodyMemo: TMemo;
+  I: Integer;
+  IsModel: Boolean;
   Kind: string;
   Parent: TJSONValue;
   Parts: TArray<string>;
@@ -8347,6 +9847,35 @@ begin
   finally
     Root.Free;
   end;
+  { A model value: the models the gateway lists, from the chat bar's list
+    (its first entry is "default model"). }
+  IsModel := ConfigIsModelPath(Path) and (SameText(Kind, 'string') or
+    SameText(Kind, 'null'));
+  if FConfigModelRow <> nil then
+    FConfigModelRow.Visible := IsModel;
+  if IsModel and (FConfigModelCombo <> nil) then
+  begin
+    FConfigModelCombo.OnChange := nil;
+    try
+      FConfigModelCombo.Items.Clear;
+      if (FModelCombo <> nil) and (FModelCombo.Items.Count > 1) then
+      begin
+        FConfigModelCombo.Items.Add('Pick a model the gateway lists');
+        for I := 1 to FModelCombo.Items.Count - 1 do
+          FConfigModelCombo.Items.Add(FModelCombo.Items[I]);
+        FConfigModelCombo.Enabled := True;
+      end
+      else
+      begin
+        FConfigModelCombo.Items.Add('No models listed yet: type one below');
+        FConfigModelCombo.Enabled := False;
+      end;
+      FConfigModelCombo.ItemIndex := Max(0, FConfigModelCombo.Items.IndexOf(
+        Trim(FConfigValueMemo.Lines.Text)));
+    finally
+      FConfigModelCombo.OnChange := ConfigModelPick;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.ConfigApplyValueClick(Sender: TObject);
@@ -8359,7 +9888,6 @@ var
   Kind: string;
   NewItems: TList<TJSONValue>;
   NewValue: TJSONValue;
-  Pair: TJSONPair;
   Parent: TJSONValue;
   Parts: TArray<string>;
   Path: string;
@@ -8404,9 +9932,7 @@ begin
       end;
       if Parent is TJSONObject then
       begin
-        Pair := TJSONObject(Parent).RemovePair(Segment);
-        Pair.Free;
-        TJSONObject(Parent).AddPair(Segment, NewValue);
+        ConfigReplacePair(TJSONObject(Parent), Segment, NewValue);
         NewValue := nil;
         BodyMemo.Lines.Text := Root.ToJSON;
       end
@@ -8452,7 +9978,8 @@ begin
       end;
     end;
     ConfigRenderEditor;
-    SetStatus('config value applied; use Save to update gateway');
+    SetStatus('config value applied; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     NewValue.Free;
     Root.Free;
@@ -8500,7 +10027,8 @@ begin
     Arr.AddElement(TJSONObject.Create);
     BodyMemo.Lines.Text := Root.ToJSON;
     ConfigRenderEditor;
-    SetStatus('array item added; use Save to update gateway');
+    SetStatus('array item added; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     Root.Free;
   end;
@@ -8569,7 +10097,8 @@ begin
     end;
     BodyMemo.Lines.Text := Root.ToJSON;
     ConfigRenderEditor;
-    SetStatus('config value deleted; use Save to update gateway');
+    SetStatus('config value deleted; Save sends it to the gateway');
+    ShowTabNotice('settings', 'Changed here only: Save sends the config to the gateway.', False);
   finally
     Root.Free;
   end;
@@ -8923,7 +10452,7 @@ begin
       FallbacksList := nil;
       FallbackModelsList := nil;
       try
-        ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config', '',
+        ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '',
           '', 'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
@@ -9083,8 +10612,7 @@ begin
             SetStatus('provider save failed: ' + ErrorText);
             Exit;
           end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := BodyText;
+          ConfigTakeSaved(BodyText, False);
           if FPaneMemos.TryGetValue('settings', Memo) then
             Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak + ResponseText;
@@ -9911,29 +11439,296 @@ begin
   FetchEndpoint('memory', 'POST', '/v1/memory/provision', Body);
 end;
 
+function GroupedInt(N: Int64): string;
+{ 1234567 as "1,234,567", in the system's digit grouping. }
+begin
+  Result := FormatFloat('#,##0', N);
+end;
+
+function GroupedCount(N: Int64; const One, Many: string): string;
+begin
+  if N = 1 then
+    Result := '1 ' + One
+  else
+    Result := GroupedInt(N) + ' ' + Many;
+end;
+
+function LocalStampText(Unix: Int64): string;
+{ A gateway time (Unix seconds, UTC) as local "2026-12-02 14:05". }
+begin
+  Result := FormatDateTime('yyyy"-"mm"-"dd hh":"nn',
+    TTimeZone.Local.ToLocalTime(UnixToDateTime(Unix)));
+end;
+
+procedure SetCardHint(Item: TListBoxItem; const Text: string);
+{ A card row's hover text. The card covers the row, so it needs the hint
+  as much as the row does. }
+var
+  I: Integer;
+begin
+  if Item = nil then
+    Exit;
+  Item.Hint := Text;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+      TRectangle(Item.Children[I]).Hint := Text;
+end;
+
+procedure SetCardClick(Item: TListBoxItem; Handler: TNotifyEvent);
+{ A card row's click. The card covers the row and takes the click, so it
+  needs the handler as much as the row does. }
+var
+  I: Integer;
+begin
+  if Item = nil then
+    Exit;
+  Item.OnClick := Handler;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+      TRectangle(Item.Children[I]).OnClick := Handler;
+end;
+
+procedure SetCardDetail(Item: TListBoxItem; const Text: string);
+{ A card row's second line, rewritten in place (AddCardListItem's detail
+  label is the card's Client-aligned label). }
+var
+  Card: TFmxObject;
+  I: Integer;
+  J: Integer;
+begin
+  if Item = nil then
+    Exit;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+    begin
+      Card := Item.Children[I];
+      for J := 0 to Card.ChildrenCount - 1 do
+        if (Card.Children[J] is TLabel) and
+          (TLabel(Card.Children[J]).Align = TAlignLayout.Client) then
+        begin
+          if TLabel(Card.Children[J]).Text <> Text then
+            TLabel(Card.Children[J]).Text := Text;
+          Exit;
+        end;
+    end;
+end;
+
 procedure TMasterDetailForm.MemoryFileDetailCopyClick(Sender: TObject);
+{ The note as saved, whichever view is showing. }
 var
   Clipboard: IFMXClipboardService;
 begin
-  if (FMemoryFileDetailMemo = nil) or
-    (Trim(FMemoryFileDetailMemo.Lines.Text) = '') then
+  if not FMemoryNoteLoaded or (FMemoryNoteText = '') then
   begin
-    SetStatus('no memory file detail to copy');
+    SetStatus('no note to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FMemoryFileDetailMemo.Lines.Text));
-    SetStatus('memory file detail copied');
+    Clipboard.SetClipboard(TValue.From<string>(FMemoryNoteText));
+    SetStatus('note copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
+procedure TMasterDetailForm.MemorySearchKeyDown(Sender: TObject;
+  var Key: Word; var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    MemorySearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FMemorySearchEdit <> nil then
+      FMemorySearchEdit.Text := '';
+    MemoryFilesLoadClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryTabsChange(Sender: TObject);
+begin
+  if FMemoryTabs = nil then
+    Exit;
+  case FMemoryTabs.TabIndex of
+    1: MemoryFactsLoadClick(nil);
+    2: MemorySetupLoadClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryNoteSourceClick(Sender: TObject);
+begin
+  FMemoryNoteShowSource := not FMemoryNoteShowSource;
+  MemoryRenderNote;
+end;
+
+procedure TMasterDetailForm.MemoryRenderNote;
+{ The open note in the viewer: formatted (MarkdownReadingText -- headings,
+  bullets, no Markdown markers), or with Source the text as saved. The
+  choice stays as notes are opened. }
+begin
+  if FMemoryNoteSourceButton <> nil then
+  begin
+    FMemoryNoteSourceButton.Visible := FMemoryNoteLoaded and
+      (FMemoryNoteText <> '');
+    if FMemoryNoteShowSource then
+    begin
+      FMemoryNoteSourceButton.Text := 'Formatted';
+      FMemoryNoteSourceButton.Hint := 'Show the note formatted';
+    end
+    else
+    begin
+      FMemoryNoteSourceButton.Text := 'Source';
+      FMemoryNoteSourceButton.Hint := 'Show the note as saved';
+    end;
+  end;
+  if FMemoryFileDetailMemo = nil then
+    Exit;
+  if FMemoryNoteName = '' then
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := MEMORY_VIEWER_HELP;
+  end
+  else if not FMemoryNoteLoaded then
+    { loading, or failed: the caller has said which }
+  else if FMemoryNoteText = '' then
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := 'This note is empty.';
+  end
+  else if FMemoryNoteShowSource then
+  begin
+    FMemoryFileDetailMemo.WordWrap := False;
+    FMemoryFileDetailMemo.Lines.Text := FMemoryNoteText;
+  end
+  else
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := MarkdownReadingText(FMemoryNoteText);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryRenderNoteMeta;
+{ The viewer's header: the open note's name, and under it where it lives,
+  its size and how long ago it changed (the exact time on hover), from the
+  last list load. }
+var
+  Idx: Integer;
+  Meta: string;
+begin
+  if FMemoryNotesStatusLabel <> nil then
+  begin
+    if FMemoryNoteName = '' then
+      FMemoryNotesStatusLabel.Text := 'No note open'
+    else
+      FMemoryNotesStatusLabel.Text := FMemoryNoteName;
+    FMemoryNotesStatusLabel.Hint := FMemoryNoteName;
+  end;
+  if FMemoryNoteMetaLabel = nil then
+    Exit;
+  FMemoryNoteMetaLabel.Visible := FMemoryNoteName <> '';
+  FMemoryNoteMetaLabel.Hint := '';
+  Meta := 'workspace/memory';
+  Idx := FindNote(FMemoryNotes, FMemoryNoteName);
+  if Idx >= 0 then
+  begin
+    Meta := Meta + META_SEP + FormatBytes(FMemoryNotes[Idx].Size);
+    if FMemoryNotes[Idx].Mtime > 0 then
+    begin
+      Meta := Meta + META_SEP + 'modified ' +
+        FriendlyAge(IntToStr(FMemoryNotes[Idx].Mtime));
+      FMemoryNoteMetaLabel.Hint := 'Modified ' +
+        LocalStampText(FMemoryNotes[Idx].Mtime);
+    end;
+  end;
+  FMemoryNoteMetaLabel.Text := Meta;
+end;
+
+procedure TMasterDetailForm.MemoryCloseNote;
+begin
+  FMemoryNoteName := '';
+  FMemoryNoteText := '';
+  FMemoryNoteLoaded := False;
+  MemoryRenderNoteMeta;
+  MemoryRenderNote;
+end;
+
+procedure TMasterDetailForm.MemorySelectOpenNote(CloseIfGone: Boolean);
+{ After the list is refilled: select the open note's row again, which
+  reads it again (a refresh shows its current text). Gone from the full
+  list, it was deleted: the viewer closes. }
+var
+  I: Integer;
+begin
+  if (FMemoryNoteName = '') or (FMemoryFileList = nil) then
+    Exit;
+  for I := 0 to FMemoryFileList.Count - 1 do
+    if FMemoryFileList.ListItems[I].TagString = 'file' + #9 + FMemoryNoteName then
+    begin
+      FMemoryFileList.ItemIndex := I;
+      Exit;
+    end;
+  if CloseIfGone then
+    MemoryCloseNote;
+end;
+
+procedure TMasterDetailForm.MemoryShowNotes;
+{ FMemoryNotes in the list: newest first, each with its size and age, the
+  count and total under it, the open note selected again. }
+var
+  I: Integer;
+  Detail: string;
+  Item: TListBoxItem;
+begin
+  if FMemoryNotesTab <> nil then
+    FMemoryNotesTab.Text := Format('Notes (%d)', [Length(FMemoryNotes)]);
+  if FMemoryNotesFootLabel <> nil then
+  begin
+    if Length(FMemoryNotes) = 0 then
+      FMemoryNotesFootLabel.Text := ''
+    else
+      FMemoryNotesFootLabel.Text := CountNoun(Length(FMemoryNotes), 'note',
+        'notes') + META_SEP + FormatBytes(NotesTotalSize(FMemoryNotes));
+  end;
+  MemoryRenderNoteMeta;
+  if FMemoryFileList = nil then
+    Exit;
+  FMemoryFileList.BeginUpdate;
+  try
+    FMemoryFileList.Clear;
+    for I := 0 to High(FMemoryNotes) do
+    begin
+      Detail := FormatBytes(FMemoryNotes[I].Size);
+      if FMemoryNotes[I].Mtime > 0 then
+        Detail := Detail + META_SEP + 'modified ' +
+          FriendlyAge(IntToStr(FMemoryNotes[I].Mtime));
+      Item := AddCardListItem(FMemoryFileList, FMemoryNotes[I].Name, Detail,
+        'file' + #9 + FMemoryNotes[I].Name, ROW_CARD, False);
+      if FMemoryNotes[I].Mtime > 0 then
+        SetCardHint(Item, FMemoryNotes[I].Name + sLineBreak + 'Modified ' +
+          LocalStampText(FMemoryNotes[I].Mtime));
+    end;
+  finally
+    FMemoryFileList.EndUpdate;
+  end;
+  AddListEmptyState(FMemoryFileList, 'No notes yet. The agent keeps its ' +
+    'notes here as Markdown: MEMORY.md, which it reads at the start of ' +
+    'every chat, and a note for each day. Ask it to remember something ' +
+    'and the note shows up here.');
+  MemorySelectOpenNote(True);
+end;
+
 procedure TMasterDetailForm.MemoryFilesLoadClick(Sender: TObject);
+{ Every note, newest first: what the Notes list shows with no search. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -9943,6 +11738,13 @@ begin
   if FEndpointEdits.ContainsKey('memory') then
     FEndpointEdits['memory'].Text := '/v1/memory';
   SetStatus('loading memory files...');
+  { From a search, the hits go now: they are not the notes. }
+  if (FMemoryFileList <> nil) and ((FMemoryFileList.Count = 0) or
+    (FMemorySearchTerm <> '')) then
+    SetListMessage(FMemoryFileList, 'Loading...');
+  FMemorySearchTerm := '';
+  Inc(FMemoryListSeq);
+  Seq := FMemoryListSeq;
 
   TTask.Run(
     procedure
@@ -9968,45 +11770,50 @@ begin
           Arr: TJSONArray;
           I: Integer;
           Memo: TMemo;
-          Obj: TJSONObject;
+          Notes: TMemoryNotes;
           Root: TJSONValue;
           Row: TJSONObject;
           Value: TJSONValue;
         begin
+          if Seq <> FMemoryListSeq then
+            Exit;   { a later load or search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('memory files failed: ' + ErrorText);
+            SetListMessage(FMemoryFileList, 'Could not load the memory notes: ' + ErrorText);
+            ShowLoadNotice('memory', 'Could not load the memory notes: ' +
+              ErrorText, 'load:notes');
+            if FMemoryNotesFootLabel <> nil then
+              FMemoryNotesFootLabel.Text := '';
             Exit;
           end;
-          if FMemoryFileList <> nil then
-          begin
-            FMemoryFileList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
-            try
-              if Root is TJSONObject then
+          ClearLoadNotice('memory', 'load:notes');
+          SetLength(Notes, 0);
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('files');
+              if Value is TJSONArray then
               begin
-                Obj := TJSONObject(Root);
-                Value := Obj.GetValue('files');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FMemoryFileList, JsonAsString(Row, 'name'),
-                        FormatBytes(JsonAsInt64(Row, 'size')), 'file' + #9 +
-                        JsonAsString(Row, 'name'), 58, False);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Notes, Length(Notes) + 1);
+                    Notes[High(Notes)].Name := JsonAsString(Row, 'name');
+                    Notes[High(Notes)].Size := JsonAsInt64(Row, 'size');
+                    Notes[High(Notes)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
-            finally
-              Root.Free;
             end;
+          finally
+            Root.Free;
           end;
-          if FMemoryNotesStatusLabel <> nil then
-            FMemoryNotesStatusLabel.Text := Format('%d memory file(s)',
-              [IfThen(FMemoryFileList <> nil, FMemoryFileList.Count, 0)]);
+          SortNotesNewestFirst(Notes);
+          FMemoryNotes := Notes;
+          MemoryShowNotes;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
@@ -10017,9 +11824,12 @@ begin
 end;
 
 procedure TMasterDetailForm.MemorySearchClick(Sender: TObject);
+{ The search in the box, across every note; an empty box lists the notes.
+  The Refresh button comes here too: it reloads whichever is shown. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -10039,6 +11849,12 @@ begin
     FEndpointEdits['memory'].Text := '/v1/memory/search?q=' +
       UrlEncode(Query);
   SetStatus('searching memory...');
+  FMemorySearchTerm := Query;
+  Inc(FMemoryListSeq);
+  Seq := FMemoryListSeq;
+  SetListMessage(FMemoryFileList, 'Searching for "' + Query + '"...');
+  if FMemoryNotesFootLabel <> nil then
+    FMemoryNotesFootLabel.Text := '';
 
   TTask.Run(
     procedure
@@ -10063,55 +11879,77 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Count: Integer;
           I: Integer;
           Memo: TMemo;
           Name: string;
           Path: string;
           Root: TJSONValue;
           Row: TJSONObject;
-          Snippet: string;
           Value: TJSONValue;
         begin
+          if Seq <> FMemoryListSeq then
+            Exit;   { a later load or search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('memory search failed: ' + ErrorText);
+            SetListMessage(FMemoryFileList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('memory', 'Memory search failed: ' + ErrorText,
+              'load:notes');
             Exit;
           end;
+          ClearLoadNotice('memory', 'load:notes');
           if FMemoryFileList <> nil then
           begin
-            FMemoryFileList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            FMemoryFileList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('hits');
-                if Value is TJSONArray then
+              FMemoryFileList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Path := JsonAsString(Row, 'path');
-                      Name := ExtractFileName(StringReplace(Path, '/',
-                        PathDelim, [rfReplaceAll]));
-                      if Name = '' then
-                        Name := Path;
-                      Snippet := JsonAsString(Row, 'snippet');
-                      AddCardListItem(FMemoryFileList, Name,
-                        'score ' + JsonAsString(Row, 'score') + sLineBreak +
-                        Copy(Snippet, 1, 140), 'file' + #9 + Path, 72,
-                        False);
-                    end;
+                  Value := TJSONObject(Root).GetValue('hits');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Path := JsonAsString(Row, 'path');
+                        { The gateway reads a note by its name: a hit's
+                          path may carry the folder, with either slash. }
+                        Name := NoteBaseName(Path);
+                        if Name = '' then
+                          Name := Path;
+                        AddCardListItem(FMemoryFileList, Name,
+                          OneLineSnippet(JsonAsString(Row, 'snippet'), 160),
+                          'file' + #9 + Name, 72, False);
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FMemoryFileList.EndUpdate;
             end;
           end;
-          if FMemoryNotesStatusLabel <> nil then
-            FMemoryNotesStatusLabel.Text := Format('%d memory hit(s)',
-              [IfThen(FMemoryFileList <> nil, FMemoryFileList.Count, 0)]);
+          Count := 0;
+          if FMemoryFileList <> nil then
+            Count := FMemoryFileList.Count;
+          if FMemoryNotesFootLabel <> nil then
+          begin
+            if Count = 0 then
+              FMemoryNotesFootLabel.Text := 'No matches for "' + Query + '"'
+            else
+              FMemoryNotesFootLabel.Text := CountNoun(Count, 'match',
+                'matches') + ' for "' + Query + '"';
+            FMemoryNotesFootLabel.Hint := FMemoryNotesFootLabel.Text;
+          end;
+          AddListEmptyState(FMemoryFileList, 'No note mentions "' + Query +
+            '". Try other words, or press Esc in the search box to see every note.');
+          MemorySelectOpenNote(False);
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/search?q=' + Query +
               sLineBreak + 'HTTP ' + Status.ToString + sLineBreak +
@@ -10122,6 +11960,9 @@ begin
 end;
 
 procedure TMasterDetailForm.MemoryListChange(Sender: TObject);
+{ Opens the selected note. Another note shows Loading... while it comes;
+  the same note again (a refresh) keeps its text until the new one
+  arrives. A reply for a note no longer open is dropped. }
 var
   Base: string;
   Name: string;
@@ -10137,6 +11978,17 @@ begin
   Name := Parts[1];
   if Name = '' then
     Exit;
+
+  if not SameText(Name, FMemoryNoteName) then
+  begin
+    FMemoryNoteName := Name;
+    FMemoryNoteText := '';
+    FMemoryNoteLoaded := False;
+    MemoryRenderNote;
+    if FMemoryFileDetailMemo <> nil then
+      FMemoryFileDetailMemo.Lines.Text := 'Loading...';
+  end;
+  MemoryRenderNoteMeta;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -10169,35 +12021,37 @@ begin
         var
           Content: string;
           Memo: TMemo;
-          Obj: TJSONObject;
           Root: TJSONValue;
         begin
+          if not SameText(Name, FMemoryNoteName) then
+            Exit;   { another note was opened since }
           if ErrorText <> '' then
           begin
             SetStatus('memory read failed: ' + ErrorText);
+            FMemoryNoteText := '';
+            FMemoryNoteLoaded := False;
+            MemoryRenderNote;
+            if FMemoryFileDetailMemo <> nil then
+              FMemoryFileDetailMemo.Lines.Text := 'Could not open this note: ' +
+                ErrorText;
+            ShowTabNotice('memory', 'Could not open ' + Name + ': ' + ErrorText);
             Exit;
           end;
           Content := ResponseText;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
-            begin
-              Obj := TJSONObject(Root);
-              Content := JsonAsString(Obj, 'content');
-              if Name = '' then
-                Name := JsonAsString(Obj, 'name');
-            end;
+              Content := JsonAsString(TJSONObject(Root), 'content');
           finally
             Root.Free;
           end;
+          FMemoryNoteText := Content;
+          FMemoryNoteLoaded := True;
+          MemoryRenderNote;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/' + Name + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               'Memory File: ' + Name + sLineBreak + sLineBreak + Content;
-          if FMemoryFileDetailMemo <> nil then
-            FMemoryFileDetailMemo.Lines.Text := 'Memory File: ' + Name +
-              sLineBreak + sLineBreak +
-              Content;
           SetStatus('memory file loaded');
         end);
     end);
@@ -10215,6 +12069,8 @@ begin
   if FEndpointEdits.ContainsKey('memory') then
     FEndpointEdits['memory'].Text := '/v1/memory/facts';
   SetStatus('loading memory facts...');
+  if (FMemoryFactsList <> nil) and (FMemoryFactsList.Count = 0) then
+    SetListMessage(FMemoryFactsList, 'Loading facts...');
 
   TTask.Run(
     procedure
@@ -10238,8 +12094,12 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Count: Integer;
           Enabled: Boolean;
+          HintText: string;
           I: Integer;
+          Item: TListBoxItem;
+          Kind: string;
           Memo: TMemo;
           Root: TJSONValue;
           Row: TJSONObject;
@@ -10249,11 +12109,22 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('facts failed: ' + ErrorText);
+            SetListMessage(FMemoryFactsList, 'Could not read the facts: ' + ErrorText);
+            ShowLoadNotice('memory', 'Could not read the facts: ' + ErrorText,
+              'load:facts');
+            if FMemoryFactsTab <> nil then
+              FMemoryFactsTab.Text := 'Facts';
+            if FMemoryFactsExportButton <> nil then
+              FMemoryFactsExportButton.Enabled := False;
             Exit;
           end;
+          ClearLoadNotice('memory', 'load:facts');
           Enabled := False;
           if FMemoryFactsList <> nil then
+          begin
+            FMemoryFactsList.BeginUpdate;
             FMemoryFactsList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -10268,31 +12139,54 @@ begin
                   begin
                     Row := TJSONObject(Arr.Items[I]);
                     Text := JsonAsString(Row, 'text');
-                    AddCardListItem(FMemoryFactsList,
-                      '#' + JsonAsString(Row, 'id') + '  ' +
-                      JsonAsString(Row, 'kind') + '/' + JsonAsString(Row,
-                      'scope'), Copy(Text, 1, 180), JsonAsString(Row, 'id'),
-                      72, False);
+                    Kind := JsonAsString(Row, 'kind');
+                    { The fact first, then what kind it is, its scope, its
+                      id and its dates. }
+                    Item := AddCardListItem(FMemoryFactsList,
+                      OneLineSnippet(Text, 0),
+                      MemoryFactMeta(Kind, JsonAsString(Row, 'scope'),
+                      JsonAsString(Row, 'id'), JsonAsString(Row, 'event_date'),
+                      JsonAsString(Row, 'expires')),
+                      JsonAsString(Row, 'id'), ROW_CARD, False);
+                    HintText := Text;
+                    if SameText(Kind, 'static') then
+                      HintText := HintText + sLineBreak + sLineBreak +
+                        'static: a stable trait, preference or decision'
+                    else if SameText(Kind, 'dynamic') then
+                      HintText := HintText + sLineBreak + sLineBreak +
+                        'dynamic: the current focus; may change';
+                    SetCardHint(Item, HintText);
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FMemoryFactsList <> nil then
+              FMemoryFactsList.EndUpdate;
           end;
+          Count := 0;
+          if FMemoryFactsList <> nil then
+            Count := FMemoryFactsList.Count;
           if FMemoryFactsStatusLabel <> nil then
-          begin
-            FMemoryFactsStatusLabel.Text := Format('%d active fact(s)',
-              [IfThen(FMemoryFactsList <> nil, FMemoryFactsList.Count, 0)]);
-            if not Enabled then
-              FMemoryFactsStatusLabel.Text :=
-                FMemoryFactsStatusLabel.Text + ' - distillation disabled';
-          end;
+            FMemoryFactsStatusLabel.Text := CountNoun(Count, 'fact', 'facts');
+          if FMemoryFactsTab <> nil then
+            FMemoryFactsTab.Text := Format('Facts (%d)', [Count]);
+          if FMemoryFactsOffLabel <> nil then
+            FMemoryFactsOffLabel.Visible := not Enabled;
+          if FMemoryFactsExportButton <> nil then
+            FMemoryFactsExportButton.Enabled := Count > 0;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/facts' + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               FormatMemoryText(ResponseText);
-          AddListEmptyState(FMemoryFactsList,
-            'No facts yet. The agent distils them from conversations, or add one below.');
+          if Enabled then
+            AddListEmptyState(FMemoryFactsList, 'No facts yet. The agent ' +
+              'adds a fact when a conversation turns up something lasting. ' +
+              'You can also add one above.')
+          else
+            AddListEmptyState(FMemoryFactsList, 'No facts yet. Add one ' +
+              'above. The agent collects facts, and uses them, only while ' +
+              'distillation is on.');
           SetStatus('memory facts loaded');
         end);
     end);
@@ -10366,10 +12260,12 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('add fact failed');
+            ShowTabNotice('memory', 'Could not save the fact: ' + ErrorText);
             Exit;
           end;
           if FMemoryFactEdit <> nil then
             FMemoryFactEdit.Text := '';
+          ShowTabNotice('memory', 'Remembered.', False);
           SetStatus('memory fact added');
           MemoryFactsLoadClick(nil);
         end);
@@ -10390,6 +12286,8 @@ begin
   end;
   Id := Trim(FMemoryFactsList.Selected.TagString);
   if Id = '' then
+    Exit;
+  if not ConfirmAction('Forget this fact? The agent will no longer see it.') then
     Exit;
 
   Base := GatewayBaseUrl;
@@ -10432,8 +12330,11 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('forget fact failed');
+            ShowTabNotice('memory', 'Could not forget fact #' + Id + ': ' +
+              ErrorText);
             Exit;
           end;
+          ShowTabNotice('memory', 'Forgot fact #' + Id + '.', False);
           SetStatus('memory fact forgotten');
           MemoryFactsLoadClick(nil);
         end);
@@ -10762,7 +12663,11 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowNewClick(Sender: TObject);
+{ An empty workflow in the Designer. From a button it asks first when
+  edits would be lost; called after a delete it doesn't. }
 begin
+  if (Sender <> nil) and not WorkflowConfirmDiscard then
+    Exit;
   if FWorkflowNameEdit <> nil then
     FWorkflowNameEdit.Text := '';
   if FWorkflowDescEdit <> nil then
@@ -10795,6 +12700,13 @@ begin
   if FWorkflowRunInputsMemo <> nil then
     FWorkflowRunInputsMemo.Lines.Text := '{"prompt": ""}';
   WorkflowRenderGraph;
+  FWorkflowCurrentId := '';
+  FWorkflowLoadedName := '';
+  Inc(FWorkflowSession);
+  WorkflowMarkSaved;
+  WorkflowSyncPicker;
+  if (Sender <> nil) and (FWorkflowSubTabs <> nil) then
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
   SetStatus('new workflow');
 end;
 
@@ -11324,7 +13236,7 @@ begin
     FWorkflowNodeFormTitle.Parent := Row;
     FWorkflowNodeFormTitle.Align := TAlignLayout.Client;
     FWorkflowNodeFormTitle.TextSettings.VertAlign := TTextAlign.Center;
-    StyleLabel(FWorkflowNodeFormTitle, UI_ACCENT, TXT_TITLE, True);
+    StyleLabel(FWorkflowNodeFormTitle, UI_CHROME_TEXT, TXT_TITLE, True);
 
     FWorkflowNodeFormIdEdit := TEdit.Create(Self);
     AddFormRow(FWorkflowNodeFormPanel, 'Node id', FWorkflowNodeFormIdEdit);
@@ -12705,7 +14617,7 @@ begin
       Note := 'select a node to configure';
   end;
   if FWorkflowSubTabs <> nil then
-    FWorkflowSubTabs.TabIndex := 1;   { Configure }
+    FWorkflowSubTabs.ActiveTab := FWorkflowConfigureTab;
   if (Focus <> nil) and Focus.CanFocus then
     Focus.SetFocus;
   SetStatus(Note);
@@ -12765,8 +14677,8 @@ procedure TMasterDetailForm.WorkflowAddNodeToolbarClick(Sender: TObject);
   gesture. It has to reach the Designer sub-tab first -- pressed from
   Settings it would otherwise pop the palette over an off-screen canvas. }
 begin
-  if (FWorkflowSubTabs <> nil) and (FWorkflowSubTabs.TabIndex <> 0) then
-    FWorkflowSubTabs.TabIndex := 0;
+  if (FWorkflowSubTabs <> nil) and (FWorkflowSubTabs.ActiveTab <> FWorkflowDesignerTab) then
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
   if FWorkflowCanvas = nil then
     Exit;
   WorkflowShowPalette(PointF(FWorkflowCanvas.Width / 2,
@@ -13068,12 +14980,26 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowPickerChange(Sender: TObject);
+{ Picking a saved workflow opens it, asking first when edits would be
+  lost. It used to only put the name in the box, over whatever the canvas
+  held -- and the tab picked the first workflow by itself on opening -- so
+  a Save overwrote that workflow with the canvas. }
 var
-  Name: string;
+  I: Integer;
 begin
-  Name := ComboSelectedText(FWorkflowPickerCombo);
-  if (Name <> '') and (FWorkflowNameEdit <> nil) then
-    FWorkflowNameEdit.Text := Name;
+  if FWorkflowPickerCombo = nil then
+    Exit;
+  I := FWorkflowPickerCombo.ItemIndex;
+  if (I < 0) or (I > High(FWorkflowSaved)) then
+    Exit;
+  if FWorkflowSaved[I].Id = FWorkflowCurrentId then
+    Exit;
+  if not WorkflowConfirmDiscard then
+  begin
+    WorkflowSyncPicker;
+    Exit;
+  end;
+  WorkflowOpen(FWorkflowSaved[I].Id, False);
 end;
 
 procedure TMasterDetailForm.WorkflowUpdateNodeClick(Sender: TObject);
@@ -13755,137 +15681,448 @@ begin
   WorkflowRenderGraph;
 end;
 
-procedure TMasterDetailForm.WorkflowSaveClick(Sender: TObject);
+function JsonErrorText(const Body: string; Status: Integer): string;
+{ The "error" of a gateway's JSON answer, else "HTTP <status>". }
 var
-  Body: string;
+  Root: TJSONValue;
 begin
+  Result := '';
+  Root := TJSONObject.ParseJSONValue(Body);
   try
-    Body := WorkflowBuildSpec;
-  except
-    on E: Exception do
-    begin
-      SetStatus('workflow save blocked: ' + E.Message);
-      Exit;
-    end;
+    if (Root is TJSONObject) and (TJSONObject(Root).GetValue('error') is TJSONString) then
+      Result := TJSONString(TJSONObject(Root).GetValue('error')).Value;
+  finally
+    Root.Free;
   end;
-  if FEndpointBodyMemos.ContainsKey('workflow') then
-    FEndpointBodyMemos['workflow'].Lines.Text := Body;
-  SetStatus('saving workflow...');
-  FetchEndpoint('workflow', 'POST', '/v1/workflows', Body);
+  if Result = '' then
+    Result := Format('HTTP %d', [Status]);
 end;
 
-procedure TMasterDetailForm.WorkflowLoadClick(Sender: TObject);
+function TMasterDetailForm.ActiveTabIs(const Caption: string): Boolean;
+begin
+  Result := (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, Caption);
+end;
+
+function TMasterDetailForm.WorkflowSig: string;
+{ Everything a save would send, read straight from the editor as one
+  string: the fields, each step (its text, its arguments -- normalised
+  when they parse, as typed when they don't -- and where it sits) and
+  each link. Not the canvas's view: its pan, or where the input and output
+  boxes sit, which are placed when first drawn. It doesn't go through
+  WorkflowBuildSpec, which raises for a nameless or half-typed workflow:
+  this runs every 700 ms. }
+var
+  Args: TJSONValue;
+  ArgsText: string;
+  I: Integer;
+  Id: string;
+  NodePos: TPointF;
+begin
+  Result := FWorkflowNameEdit.Text + #1 + FWorkflowDescEdit.Text + #1 +
+    FWorkflowInputsEdit.Text;
+  if FWorkflowOutputsMemo <> nil then
+    Result := Result + #1 + FWorkflowOutputsMemo.Lines.Text;
+  if FWorkflowLoopMemo <> nil then
+    Result := Result + #1 + FWorkflowLoopMemo.Lines.Text;
+  if FWorkflowOutputDirEdit <> nil then
+    Result := Result + #1 + FWorkflowOutputDirEdit.Text;
+  if FWorkflowNodesList <> nil then
+    for I := 0 to FWorkflowNodesList.Count - 1 do
+    begin
+      Id := WorkflowTextId(FWorkflowNodesList.ListItems[I].Text);
+      ArgsText := FWorkflowNodesList.ListItems[I].TagString;
+      Args := TJSONObject.ParseJSONValue(ArgsText);
+      try
+        if Args <> nil then
+          ArgsText := Args.ToJSON;
+      finally
+        Args.Free;
+      end;
+      Result := Result + #2 + FWorkflowNodesList.ListItems[I].Text + #3 + ArgsText;
+      { placed as a save would place it, so drawing it later moves nothing }
+      if FWorkflowCanvas <> nil then
+        WorkflowEnsureNodePosition(Id, I, FWorkflowCanvas.Width)
+      else
+        WorkflowEnsureNodePosition(Id, I, 360);
+      if (FWorkflowNodePositions <> nil) and
+        FWorkflowNodePositions.TryGetValue(Id, NodePos) then
+        Result := Result + #3 + IntToStr(Round(NodePos.X)) + ',' +
+          IntToStr(Round(NodePos.Y));
+    end;
+  if FWorkflowEdgesList <> nil then
+    for I := 0 to FWorkflowEdgesList.Count - 1 do
+      Result := Result + #2 + FWorkflowEdgesList.ListItems[I].Text;
+end;
+
+function TMasterDetailForm.WorkflowIsDirty: Boolean;
+begin
+  Result := FWorkflowSigReady and (WorkflowSig <> FWorkflowSavedSig);
+end;
+
+procedure TMasterDetailForm.WorkflowMarkSaved;
+begin
+  FWorkflowSavedSig := WorkflowSig;
+  FWorkflowSigReady := True;
+  WorkflowUpdateState;
+end;
+
+procedure TMasterDetailForm.WorkflowUpdateState;
+var
+  Dirty: Boolean;
+  Text: string;
+begin
+  if FWorkflowStateLabel = nil then
+    Exit;
+  if not FWorkflowSigReady then
+  begin
+    FWorkflowSavedSig := WorkflowSig;
+    FWorkflowSigReady := True;
+  end;
+  Dirty := WorkflowIsDirty;
+  Text := WorkflowStateText(Dirty, FWorkflowCurrentId <> '');
+  if FWorkflowStateLabel.Text = Text then
+    Exit;
+  FWorkflowStateLabel.Text := Text;
+  if Dirty then
+    StyleLabel(FWorkflowStateLabel, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(FWorkflowStateLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.WorkflowStateTick(Sender: TObject);
+begin
+  if ActiveTabIs('Workflow') then
+    WorkflowUpdateState;
+end;
+
+function TMasterDetailForm.WorkflowConfirmDiscard: Boolean;
+{ True to go ahead: nothing would be lost, or the user said so. }
+begin
+  Result := (not WorkflowIsDirty) or ConfirmAction(WorkflowLeaveText(
+    FWorkflowNameEdit.Text) + sLineBreak + sLineBreak + 'Discard the changes?');
+end;
+
+function TMasterDetailForm.WorkflowSelected(List: TListBox;
+  const Items: TWorkflowSummaries; out W: TWorkflowSummary): Boolean;
+var
+  I: Integer;
+  Parts: TArray<string>;
+begin
+  Result := False;
+  if (List = nil) or (List.Selected = nil) then
+    Exit;
+  Parts := List.Selected.TagString.Split([#9]);
+  if Length(Parts) < 2 then
+    Exit;
+  for I := 0 to High(Items) do
+    if Items[I].Id = Parts[1] then
+    begin
+      W := Items[I];
+      Exit(True);
+    end;
+end;
+
+procedure TMasterDetailForm.WorkflowListRefresh;
+{ GET /v1/workflows and GET /v1/workflows/pending into the Workflows tab.
+  The editor is left as it is. Only the latest load lands. }
 var
   Base: string;
-  Name: string;
-  Token: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-  begin
-    Base := GatewayBaseUrl;
-    Token := FTokenEdit.Text;
-    SessionId := FActiveSessionId;
-    SetStatus('loading workflow list...');
-    TTask.Run(
-      procedure
-      var
-        Arr: TJSONArray;
-        ErrorText: string;
-        I: Integer;
-        Item: TJSONValue;
-        ItemName: string;
-        Names: TArray<string>;
-        NamesList: TList<string>;
-        Obj: TJSONObject;
-        ResponseText: string;
-        Root: TJSONValue;
-        Status: Integer;
-        Value: TJSONValue;
-      begin
-        NamesList := TList<string>.Create;
-        try
+  Inc(FWorkflowListSeq);
+  Seq := FWorkflowListSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if (FWorkflowList <> nil) and (FWorkflowList.Count = 0) then
+    SetListMessage(FWorkflowList, 'Loading' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ListText: string;
+      PendStatus: Integer;
+      PendText: string;
+      Status: Integer;
+    begin
+      PendText := '';
+      PendStatus := 0;
+      try
+        ListText := HttpText(Base, Token, SessionId, 'GET', '/v1/workflows', '',
+          '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ListText, Status)
+        else
           try
-            ResponseText := HttpText(Base, Token, SessionId, 'GET',
-              '/v1/workflows', '', '', 'application/json', Status);
-            if not IsHttpOk(Status) then
-              raise Exception.CreateFmt('workflow list HTTP %d: %s', [Status,
-                ResponseText]);
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            PendText := HttpText(Base, Token, SessionId, 'GET',
+              '/v1/workflows/pending', '', '', 'application/json', PendStatus);
+          except
+            PendStatus := 0;
+          end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          I: Integer;
+          Ids: TArray<string>;
+          J: Integer;
+          Miss: TJSONValue;
+          NodeObj: TJSONObject;
+          Nodes: TJSONValue;
+          Pending: TWorkflowSummaries;
+          Root: TJSONValue;
+          Row: TJSONObject;
+          Saved: TWorkflowSummaries;
+          Spec: TJSONValue;
+          Tools: TArray<string>;
+          Value: TJSONValue;
+          W: TWorkflowSummary;
+        begin
+          if Seq <> FWorkflowListSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetLength(FWorkflowSaved, 0);
+            SetLength(FWorkflowPending, 0);
+            if Pos('disabled', ErrorText) > 0 then
+              SetListMessage(FWorkflowList, 'Workflows are turned off. Turn on ' +
+                'Workflows in Settings (workflows_enabled), then refresh.')
+            else
+            begin
+              SetListMessage(FWorkflowList, 'Couldn''t load the workflows: ' + ErrorText);
+              ShowLoadNotice('workflow', 'Couldn''t load the workflows: ' + ErrorText);
+            end;
+            if FWorkflowPendingPane <> nil then
+              FWorkflowPendingPane.Visible := False;
+            if FWorkflowSummaryLabel <> nil then
+              FWorkflowSummaryLabel.Text := '';
+            WorkflowSyncPicker;
+            Exit;
+          end;
+          ClearLoadNotice('workflow');
+
+          SetLength(Saved, 0);
+          Root := TJSONObject.ParseJSONValue(ListText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('workflows');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                begin
+                  W := Default(TWorkflowSummary);
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    W.Id := JsonAsString(Row, 'id');
+                    W.Name := JsonAsString(Row, 'name');
+                    W.Description := JsonAsString(Row, 'description');
+                    W.Nodes := JsonAsInt64(Row, 'nodes');
+                  end
+                  else if Arr.Items[I] is TJSONString then
+                    W.Id := TJSONString(Arr.Items[I]).Value;
+                  if W.Id = '' then
+                    W.Id := W.Name;
+                  if W.Id = '' then
+                    Continue;
+                  SetLength(Saved, Length(Saved) + 1);
+                  Saved[High(Saved)] := W;
+                end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+
+          SetLength(Pending, 0);
+          if IsHttpOk(PendStatus) then
+          begin
+            Root := TJSONObject.ParseJSONValue(PendText);
             try
               if Root is TJSONObject then
               begin
-                Value := TJSONObject(Root).GetValue('workflows');
+                Value := TJSONObject(Root).GetValue('pending');
                 if Value is TJSONArray then
                 begin
                   Arr := TJSONArray(Value);
                   for I := 0 to Arr.Count - 1 do
-                  begin
-                    Item := Arr.Items[I];
-                    if Item is TJSONObject then
+                    if Arr.Items[I] is TJSONObject then
                     begin
-                      Obj := TJSONObject(Item);
-                      ItemName := JsonAsString(Obj, 'id');
-                      if ItemName = '' then
-                        ItemName := JsonAsString(Obj, 'name');
-                    end
-                    else
-                      ItemName := Item.Value;
-                    if (ItemName <> '') and not NamesList.Contains(ItemName) then
-                      NamesList.Add(ItemName);
-                  end;
+                      Row := TJSONObject(Arr.Items[I]);
+                      W := Default(TWorkflowSummary);
+                      W.Id := JsonAsString(Row, 'id');
+                      if W.Id = '' then
+                        Continue;
+                      W.Name := JsonAsString(Row, 'name');
+                      W.Description := JsonAsString(Row, 'description');
+                      W.Nodes := JsonAsInt64(Row, 'nodes');
+                      W.Sha256 := JsonAsString(Row, 'sha256');
+                      W.Replaces := JsonAsBool(Row, 'replaces');
+                      Miss := Row.GetValue('missing');
+                      if Miss is TJSONArray then
+                        for J := 0 to TJSONArray(Miss).Count - 1 do
+                        begin
+                          if W.Missing <> '' then
+                            W.Missing := W.Missing + ', ';
+                          W.Missing := W.Missing + TJSONArray(Miss).Items[J].Value;
+                        end;
+                      { The steps, and on hover each with its arguments: what
+                        to read before approving. }
+                      SetLength(Ids, 0);
+                      SetLength(Tools, 0);
+                      Spec := Row.GetValue('spec');
+                      if Spec is TJSONObject then
+                      begin
+                        Nodes := TJSONObject(Spec).GetValue('nodes');
+                        if Nodes is TJSONArray then
+                          for J := 0 to TJSONArray(Nodes).Count - 1 do
+                            if TJSONArray(Nodes).Items[J] is TJSONObject then
+                            begin
+                              NodeObj := TJSONObject(TJSONArray(Nodes).Items[J]);
+                              SetLength(Ids, Length(Ids) + 1);
+                              Ids[High(Ids)] := JsonAsString(NodeObj, 'id');
+                              SetLength(Tools, Length(Tools) + 1);
+                              Tools[High(Tools)] := JsonAsString(NodeObj, 'tool');
+                              W.StepsDetail := W.StepsDetail + IntToStr(J + 1) + '. ' +
+                                JsonAsString(NodeObj, 'id') + ': ' +
+                                JsonAsString(NodeObj, 'tool');
+                              if NodeObj.GetValue('args') <> nil then
+                                W.StepsDetail := W.StepsDetail + ' ' +
+                                  NodeObj.GetValue('args').ToJSON;
+                              W.StepsDetail := W.StepsDetail + sLineBreak;
+                            end;
+                      end;
+                      W.Steps := WorkflowStepsLine(Ids, Tools);
+                      SetLength(Pending, Length(Pending) + 1);
+                      Pending[High(Pending)] := W;
+                    end;
                 end;
               end;
             finally
               Root.Free;
             end;
-          except
-            on E: Exception do
-              ErrorText := E.Message;
           end;
-          Names := NamesList.ToArray;
-        finally
-          NamesList.Free;
-        end;
 
-        TThread.Queue(nil,
-          procedure
-          var
-            I: Integer;
-            Memo: TMemo;
-          begin
-            if ErrorText <> '' then
-            begin
-              SetStatus('workflow list failed: ' + ErrorText);
-              Exit;
-            end;
-            if FWorkflowPickerCombo <> nil then
-            begin
-              FWorkflowPickerCombo.OnChange := nil;
-              FWorkflowPickerCombo.Items.BeginUpdate;
-              try
-                FWorkflowPickerCombo.Items.Clear;
-                for I := 0 to Length(Names) - 1 do
-                  FWorkflowPickerCombo.Items.Add(Names[I]);
-                if FWorkflowPickerCombo.Items.Count > 0 then
-                  FWorkflowPickerCombo.ItemIndex := 0;
-              finally
-                FWorkflowPickerCombo.Items.EndUpdate;
-                FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
-              end;
-              WorkflowPickerChange(nil);
-            end;
-            if FPaneMemos.TryGetValue('workflow', Memo) then
-              Memo.Lines.Text := 'GET /v1/workflows' + sLineBreak +
-                'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
-                ResponseText;
-            SetStatus('workflow list loaded');
-          end);
-      end);
-    Exit;
+          SortWorkflowsByName(Saved);
+          SortWorkflowsByName(Pending);
+          FWorkflowSaved := Saved;
+          FWorkflowPending := Pending;
+          WorkflowRenderLists;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowRenderLists;
+{ A row a workflow: its name and step count, the tool agents call it by
+  and what it does; the open one marked. Selections stay. }
+var
+  HintText: string;
+  I: Integer;
+  Item: TListBoxItem;
+  KeepPending: string;
+  KeepSaved: string;
+  W: TWorkflowSummary;
+begin
+  KeepSaved := '';
+  if WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+    KeepSaved := W.Id;
+  KeepPending := '';
+  if WorkflowSelected(FWorkflowPendingList, FWorkflowPending, W) then
+    KeepPending := W.Id;
+  if FWorkflowList <> nil then
+  begin
+    FWorkflowList.Clear;
+    if Length(FWorkflowSaved) = 0 then
+      SetListMessage(FWorkflowList, 'No workflows yet. Chain tools and models ' +
+        'into steps in the Designer, save, and run them here; agents can call ' +
+        'each one as a tool. The agent can build them too, with workflow_save.')
+    else
+      for I := 0 to High(FWorkflowSaved) do
+      begin
+        W := FWorkflowSaved[I];
+        Item := AddCardListItem(FWorkflowList, WorkflowRowTitle(W),
+          WorkflowRowLine(W), 's' + #9 + W.Id, 58, W.Id = FWorkflowCurrentId);
+        HintText := 'Agents call it as ' + WorkflowToolName(W.Id) + '.';
+        if Trim(W.Description) <> '' then
+          HintText := HintText + sLineBreak + Trim(W.Description);
+        SetCardHint(Item, HintText);
+        if W.Id = KeepSaved then
+          FWorkflowList.ItemIndex := FWorkflowList.Count - 1;
+      end;
   end;
+  if FWorkflowPendingPane <> nil then
+    FWorkflowPendingPane.Visible := Length(FWorkflowPending) > 0;
+  if FWorkflowPendingList <> nil then
+  begin
+    FWorkflowPendingList.Clear;
+    for I := 0 to High(FWorkflowPending) do
+    begin
+      W := FWorkflowPending[I];
+      Item := AddCardListItem(FWorkflowPendingList, WorkflowPendingTitle(W),
+        WorkflowPendingLine(W), 'p' + #9 + W.Id, 58, False);
+      SetCardHint(Item, Trim(W.StepsDetail));
+      if W.Id = KeepPending then
+        FWorkflowPendingList.ItemIndex := FWorkflowPendingList.Count - 1;
+    end;
+  end;
+  if FWorkflowSummaryLabel <> nil then
+    FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
+      Length(FWorkflowPending));
+  WorkflowSyncPicker;
+end;
 
+procedure TMasterDetailForm.WorkflowSyncPicker;
+{ The picker lists the saved workflows, showing the one open (none for a
+  new one); setting it opens nothing. }
+var
+  I: Integer;
+begin
+  if FWorkflowPickerCombo = nil then
+    Exit;
+  FWorkflowPickerCombo.OnChange := nil;
+  try
+    FWorkflowPickerCombo.Items.BeginUpdate;
+    try
+      FWorkflowPickerCombo.Items.Clear;
+      for I := 0 to High(FWorkflowSaved) do
+        if FWorkflowSaved[I].Name <> '' then
+          FWorkflowPickerCombo.Items.Add(FWorkflowSaved[I].Name)
+        else
+          FWorkflowPickerCombo.Items.Add(FWorkflowSaved[I].Id);
+    finally
+      FWorkflowPickerCombo.Items.EndUpdate;
+    end;
+    FWorkflowPickerCombo.ItemIndex := -1;
+    for I := 0 to High(FWorkflowSaved) do
+      if FWorkflowSaved[I].Id = FWorkflowCurrentId then
+        FWorkflowPickerCombo.ItemIndex := I;
+  finally
+    FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
+  end;
+end;
+
+procedure TMasterDetailForm.WorkflowOpen(const Id: string; RunAfter: Boolean);
+{ GET /v1/workflows/<id> into the Designer, as saved (callers ask first
+  when edits would be lost). RunAfter: run it once open -- at once when
+  it takes no inputs, else after they are filled in. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FWorkflowSession);
+  Seq := FWorkflowSession;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
@@ -13899,11 +16136,113 @@ begin
     begin
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/workflows/' + UrlEncode(Name), '', '', 'application/json',
-          Status);
+          '/v1/workflows/' + UrlEncode(Id), '', '', 'application/json', Status);
         if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('workflow HTTP %d: %s', [Status,
-            ResponseText]);
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if Seq <> FWorkflowSession then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t open ' + Id + ': ' + ErrorText);
+            SetStatus('workflow load failed');
+            Exit;
+          end;
+          WorkflowSetSpecFromJson(ResponseText);
+          FWorkflowCurrentId := Id;
+          FWorkflowLoadedName := Trim(FWorkflowNameEdit.Text);
+          WorkflowMarkSaved;
+          ShowTabNotice('workflow', '', False);
+          if FWorkflowSubTabs <> nil then
+            FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
+          WorkflowRenderLists;
+          SetStatus('workflow loaded');
+          if RunAfter then
+          begin
+            if Trim(FWorkflowInputsEdit.Text) = '' then
+              WorkflowRunClick(nil)
+            else
+            begin
+              WorkflowRunInputsClick(nil);
+              ShowTabNotice('workflow', 'Opened ' + FWorkflowLoadedName +
+                '. Fill in its run inputs, then Run.', False);
+            end;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowSave(const AfterSave: TProc);
+{ POST /v1/workflows. Editing a saved workflow under its own name keeps
+  its id, so one whose id isn't its name saves over itself, not beside
+  it. What is saved is what was sent: an edit made while the request is on
+  its way stays unsaved, and an editor that moved on to another workflow
+  is left alone (AfterSave then doesn't run). }
+var
+  Base: string;
+  Body: string;
+  Name: string;
+  Root: TJSONValue;
+  SentSig: string;
+  Session: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  if FWorkflowSaving then
+  begin
+    SetStatus('a save is already on its way');
+    Exit;
+  end;
+  try
+    Body := WorkflowBuildSpec;
+  except
+    on E: Exception do
+    begin
+      ShowTabNotice('workflow', 'Not saved: ' + E.Message);
+      SetStatus('workflow not saved');
+      Exit;
+    end;
+  end;
+  Name := Trim(FWorkflowNameEdit.Text);
+  if (FWorkflowCurrentId <> '') and (Name = FWorkflowLoadedName) then
+  begin
+    Root := TJSONObject.ParseJSONValue(Body);
+    try
+      if Root is TJSONObject then
+      begin
+        TJSONObject(Root).RemovePair('id').Free;
+        TJSONObject(Root).AddPair('id', FWorkflowCurrentId);
+        Body := Root.ToJSON;
+      end;
+    finally
+      Root.Free;
+    end;
+  end;
+  SentSig := WorkflowSig;
+  Session := FWorkflowSession;
+  FWorkflowSaving := True;
+  if FEndpointBodyMemos.ContainsKey('workflow') then
+    FEndpointBodyMemos['workflow'].Lines.Text := Body;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('saving workflow...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST', '/v1/workflows',
+          Body, 'application/json', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -13911,35 +16250,294 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          Memo: TMemo;
+          Detail: string;
+          Id: string;
+          Ok: Boolean;
+          Resp: TJSONValue;
         begin
-          if ErrorText <> '' then
+          FWorkflowSaving := False;
+          Ok := False;
+          Id := '';
+          Detail := '';
+          if ErrorText = '' then
           begin
-            SetStatus('workflow load failed: ' + ErrorText);
+            Resp := TJSONObject.ParseJSONValue(ResponseText);
+            try
+              if Resp is TJSONObject then
+              begin
+                Ok := IsHttpOk(Status) and JsonAsBool(TJSONObject(Resp), 'saved');
+                Id := JsonAsString(TJSONObject(Resp), 'id');
+                ErrorText := JsonAsString(TJSONObject(Resp), 'error');
+                Detail := JsonAsString(TJSONObject(Resp), 'detail');
+              end;
+            finally
+              Resp.Free;
+            end;
+            if (not Ok) and (ErrorText = '') then
+              ErrorText := Format('HTTP %d', [Status]);
+          end;
+          if not Ok then
+          begin
+            ShowTabNotice('workflow', WorkflowSaveFailText(ErrorText, Detail));
+            SetStatus('workflow not saved');
             Exit;
           end;
-          WorkflowSetSpecFromJson(ResponseText);
-          if FPaneMemos.TryGetValue('workflow', Memo) then
-            Memo.Lines.Text := 'GET /v1/workflows/' + Name + sLineBreak +
-              'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
-              ResponseText;
-          SetStatus('workflow loaded');
+          if Session = FWorkflowSession then
+          begin
+            if Id = '' then
+              Id := Name;
+            FWorkflowCurrentId := Id;
+            FWorkflowLoadedName := Name;
+            FWorkflowSavedSig := SentSig;
+            FWorkflowSigReady := True;
+            WorkflowUpdateState;
+            ShowTabNotice('workflow', 'Saved ' + Name + '. Agents can call it as ' +
+              WorkflowToolName(Id) + '.', False);
+          end;
+          WorkflowListRefresh;
+          SetStatus('workflow saved');
+          if Assigned(AfterSave) and (Session = FWorkflowSession) then
+            AfterSave();
         end);
     end);
 end;
 
-procedure TMasterDetailForm.WorkflowDeleteClick(Sender: TObject);
+procedure TMasterDetailForm.WorkflowSaveClick(Sender: TObject);
+begin
+  WorkflowSave(nil);
+end;
+
+procedure TMasterDetailForm.WorkflowLoadClick(Sender: TObject);
+{ Load: the workflow named in the box, as saved (asking first when edits
+  would be lost); with the box empty, the list of them all. }
 var
+  I: Integer;
+  Id: string;
   Name: string;
 begin
   Name := Trim(FWorkflowNameEdit.Text);
   if Name = '' then
   begin
-    WorkflowNewClick(nil);
+    if FWorkflowSubTabs <> nil then
+      FWorkflowSubTabs.ActiveTab := FWorkflowListTab;
+    WorkflowListRefresh;
     Exit;
   end;
+  Id := Name;
+  for I := 0 to High(FWorkflowSaved) do
+    if (FWorkflowSaved[I].Id = Name) or SameText(FWorkflowSaved[I].Name, Name) then
+    begin
+      Id := FWorkflowSaved[I].Id;
+      Break;
+    end;
+  if not WorkflowConfirmDiscard then
+    Exit;
+  WorkflowOpen(Id, False);
+end;
+
+procedure TMasterDetailForm.WorkflowDeleteClick(Sender: TObject);
+{ The open workflow; one never saved has nothing on the gateway to delete,
+  so it is cleared instead (asking first when edits would be lost). }
+begin
+  if FWorkflowCurrentId = '' then
+  begin
+    WorkflowNewClick(Sender);
+    Exit;
+  end;
+  WorkflowDelete(FWorkflowCurrentId, Trim(FWorkflowNameEdit.Text));
+end;
+
+procedure TMasterDetailForm.WorkflowDelete(const Id, Name: string);
+var
+  Base: string;
+  Shown: string;
+  SessionId: string;
+  Token: string;
+begin
+  Shown := Name;
+  if Shown = '' then
+    Shown := Id;
+  if not ConfirmAction(Format('Delete the workflow "%s"? Agents lose the tool %s. ' +
+    'This can''t be undone.', [Shown, WorkflowToolName(Id)])) then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
   SetStatus('deleting workflow...');
-  FetchEndpoint('workflow', 'DELETE', '/v1/workflows/' + UrlEncode(Name), '');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'DELETE',
+          '/v1/workflows/' + UrlEncode(Id), '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t delete ' + Shown + ': ' + ErrorText);
+            SetStatus('workflow delete failed');
+            Exit;
+          end;
+          if Id = FWorkflowCurrentId then
+            WorkflowNewClick(nil);
+          ShowTabNotice('workflow', 'Deleted ' + Shown + '. Agents can no longer call ' +
+            WorkflowToolName(Id) + '.', False);
+          WorkflowListRefresh;
+          SetStatus('workflow deleted');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowListOpenClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  if W.Id = FWorkflowCurrentId then
+  begin
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;   { already open, edits and all }
+    Exit;
+  end;
+  if WorkflowConfirmDiscard then
+    WorkflowOpen(W.Id, False);
+end;
+
+procedure TMasterDetailForm.WorkflowListRunClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  if W.Id = FWorkflowCurrentId then
+  begin
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
+    WorkflowRunClick(nil);
+    Exit;
+  end;
+  if WorkflowConfirmDiscard then
+    WorkflowOpen(W.Id, True);
+end;
+
+procedure TMasterDetailForm.WorkflowListDeleteClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  WorkflowDelete(W.Id, W.Name);
+end;
+
+procedure TMasterDetailForm.WorkflowListRefreshClick(Sender: TObject);
+begin
+  SetStatus('loading workflows...');
+  WorkflowListRefresh;
+end;
+
+procedure TMasterDetailForm.WorkflowPendingApproveClick(Sender: TObject);
+begin
+  WorkflowPendingAction(True);
+end;
+
+procedure TMasterDetailForm.WorkflowPendingRejectClick(Sender: TObject);
+begin
+  WorkflowPendingAction(False);
+end;
+
+procedure TMasterDetailForm.WorkflowPendingAction(Approve: Boolean);
+{ POST /v1/workflows/pending/approve or reject with the sha256 it was
+  listed with, so a version staged after the listing is refused, not
+  approved unseen. Reject asks first. }
+var
+  Base: string;
+  Body: string;
+  Endpoint: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Shown: string;
+  Token: string;
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowPendingList, FWorkflowPending, W) then
+  begin
+    SetStatus('select a workflow waiting for approval');
+    Exit;
+  end;
+  Shown := W.Name;
+  if Shown = '' then
+    Shown := W.Id;
+  if (not Approve) and not ConfirmAction(Format('Reject the workflow "%s"? ' +
+    'It is discarded.', [Shown])) then
+    Exit;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('id', W.Id);
+    Obj.AddPair('sha256', W.Sha256);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  if Approve then
+    Endpoint := '/v1/workflows/pending/approve'
+  else
+    Endpoint := '/v1/workflows/pending/reject';
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST', Endpoint, Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            if Approve then
+              ShowTabNotice('workflow', 'Couldn''t approve ' + Shown + ': ' + ErrorText)
+            else
+              ShowTabNotice('workflow', 'Couldn''t reject ' + Shown + ': ' + ErrorText);
+          end
+          else if Approve then
+            ShowTabNotice('workflow', 'Approved ' + Shown + '. Agents can call it as ' +
+              WorkflowToolName(W.Id) + '.', False)
+          else
+            ShowTabNotice('workflow', 'Rejected ' + Shown + '. It was discarded.', False);
+          WorkflowListRefresh;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.WorkflowRunInputsClick(Sender: TObject);
@@ -13990,17 +16588,13 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowRunClick(Sender: TObject);
+{ Runs the workflow in the editor. A run is of what the gateway has, so
+  one never saved, or with unsaved changes, is saved first -- the edits
+  would otherwise not be what ran. }
 var
   Body: string;
-  Name: string;
   Root: TJSONValue;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-  begin
-    SetStatus('save or name the workflow first');
-    Exit;
-  end;
   Body := Trim(FWorkflowRunInputsMemo.Lines.Text);
   if Body = '' then
     Body := '{}';
@@ -14008,17 +16602,32 @@ begin
   try
     if not (Root is TJSONObject) then
     begin
-      SetStatus('workflow inputs must be a JSON object');
+      ShowTabNotice('workflow', 'The run inputs must be a JSON object, such as ' +
+        '{"prompt": "..."}.');
       Exit;
     end;
   finally
     Root.Free;
   end;
+  if (FWorkflowCurrentId = '') or WorkflowIsDirty then
+    WorkflowSave(
+      procedure
+      begin
+        WorkflowStartRun(Body);
+      end)
+  else
+    WorkflowStartRun(Body);
+end;
+
+procedure TMasterDetailForm.WorkflowStartRun(const Body: string);
+begin
+  if FWorkflowCurrentId = '' then
+    Exit;
   if FEndpointBodyMemos.ContainsKey('workflow') then
     FEndpointBodyMemos['workflow'].Lines.Text := Body;
   SetStatus('running workflow...');
-  FetchEndpoint('workflow', 'POST', '/v1/workflows/' + UrlEncode(Name) + '/run',
-    Body);
+  FetchEndpoint('workflow', 'POST', '/v1/workflows/' + UrlEncode(FWorkflowCurrentId) +
+    '/run', Body);
 end;
 
 procedure TMasterDetailForm.WorkflowLoadToolsClick(Sender: TObject);
@@ -14417,74 +17026,104 @@ begin
 end;
 
 procedure TMasterDetailForm.LogsClearClick(Sender: TObject);
+{ Empties this view (and what Pause held); the gateway keeps its log. }
 var
   Memo: TMemo;
 begin
+  SetLength(FLogs, 0);
+  SetLength(FLogsHeld, 0);
+  FLogsDropped := 0;
   if FPaneMemos.TryGetValue('logs', Memo) then
     Memo.Lines.Clear;
-  if FLogsStatusLabel <> nil then
-    FLogsStatusLabel.Text := 'cleared';
+  LogsUpdateCounts;
+  if FLogsCountLabel <> nil then
+    FLogsCountLabel.Text := 'View cleared';
   SetStatus('logs cleared');
 end;
 
 procedure TMasterDetailForm.LogsClick(Sender: TObject);
+{ Tail opens the stream, Stop closes it and keeps it closed (no reconnect,
+  and opening the tab doesn't reopen it) until Tail. }
 var
   Action: string;
-  Base: string;
-  Memo: TMemo;
-  SessionId: string;
-  Token: string;
 begin
   Action := '';
   if Sender is TButton then
     Action := TButton(Sender).TagString;
-
   if SameText(Action, 'stop') then
   begin
+    FLogsUserStopped := True;
+    if FLogsRetryTimer <> nil then
+      FLogsRetryTimer.Enabled := False;
     FLogsAbort := True;
-    if FLogsStatusLabel <> nil then
-      FLogsStatusLabel.Text := 'stopping';
-    SetStatus('stopping logs...');
+    Inc(FLogsGen);   { what the closing stream still sends is dropped }
+    FLogsRunning := False;
+    if FLogsInReplay then
+      LogsFlushReplay(nil);
+    LogsSetState('Stopped');
+    SetStatus('logs stopped');
     Exit;
   end;
+  FLogsUserStopped := False;
+  FLogsRetryN := 0;
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
+  if not FLogsRunning then
+    SetStatus('tailing logs...');
+  LogsStart;
+end;
 
+procedure TMasterDetailForm.LogsStart;
+{ Opens GET /v1/logs. Its first moment is the gateway's buffer replayed
+  (LogsFlushReplay sorts out what is new); a stream that ends or fails
+  without Stop is opened again after 2, 4, 8, 16, then 30 s. }
+var
+  Base: string;
+  Gen: Integer;
+  SessionId: string;
+  Token: string;
+begin
   if FLogsRunning then
-  begin
-    if FLogsStatusLabel <> nil then
-      FLogsStatusLabel.Text := 'tailing';
-    SetStatus('logs already running');
     Exit;
-  end;
-
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   FLogsAbort := False;
   FLogsRunning := True;
-  if FLogsStatusLabel <> nil then
-    FLogsStatusLabel.Text := 'tailing';
-  SetStatus('tailing logs...');
-  if FPaneMemos.TryGetValue('logs', Memo) then
-    Memo.Lines.Text := 'GET /v1/logs' + sLineBreak;
+  Inc(FLogsGen);
+  Gen := FLogsGen;
+  FLogsSseBuffer := '';
+  FLogsInReplay := True;
+  SetLength(FLogsReplayBatch, 0);
+  if FLogsReplayTimer <> nil then
+    FLogsReplayTimer.Enabled := False;   { QueueLogAppend starts it }
+  LogsSetState('Connecting to the gateway''s log...');
 
   TTask.Run(
     procedure
     var
       ErrorText: string;
-      ResponseText: string;
       Status: Integer;
     begin
       try
-        ResponseText := HttpTextStreaming(Base, Token, SessionId, 'GET',
+        HttpTextStreaming(Base, Token, SessionId, 'GET',
           '/v1/logs', '', '', 'text/event-stream',
           procedure(const ChunkText: string; var Abort: Boolean)
           begin
-            Abort := FLogsAbort;
-            if ChunkText <> '' then
-              QueueLogAppend(ChunkText);
+            Abort := FLogsAbort or (Gen <> FLogsGen);
+            if (ChunkText <> '') and not Abort then
+              QueueLogAppend(ChunkText, Gen);
           end, Status);
         if (not FLogsAbort) and not IsHttpOk(Status) then
-          ErrorText := Format('logs HTTP %d: %s', [Status, ResponseText]);
+        begin
+          if (Status = 401) or (Status = 403) then
+            ErrorText := Format('HTTP %d, the gateway token is missing or ' +
+              'wrong', [Status])
+          else
+            ErrorText := Format('HTTP %d', [Status]);
+        end;
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -14493,26 +17132,372 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          Memo: TMemo;
+          Delay: Integer;
         begin
+          if Gen <> FLogsGen then
+            Exit;   { Stop, or a newer stream, took over }
           FLogsRunning := False;
           FLogsAbort := False;
+          if FLogsInReplay then
+            LogsFlushReplay(nil);
+          if FLogsUserStopped then
+          begin
+            LogsSetState('Stopped');
+            Exit;
+          end;
+          { Down without Stop: try again, waiting longer each time. }
+          Inc(FLogsRetryN);
+          Delay := 2;
+          if FLogsRetryN >= 2 then Delay := 4;
+          if FLogsRetryN >= 3 then Delay := 8;
+          if FLogsRetryN >= 4 then Delay := 16;
+          if FLogsRetryN >= 5 then Delay := 30;
           if ErrorText <> '' then
           begin
-            if FPaneMemos.TryGetValue('logs', Memo) then
-              Memo.Lines.Add('Error: ' + ErrorText);
-            if FLogsStatusLabel <> nil then
-              FLogsStatusLabel.Text := 'error';
-            SetStatus('logs failed');
+            LogsSetState(Format('Can''t open the log stream: %s. Trying again ' +
+              'in %d s.', [ErrorText, Delay]), True);
+            ShowLoadNotice('logs', 'Can''t open the log stream: ' + ErrorText +
+              '. The gateway may have stopped, or it needs a token.');
           end
           else
+            LogsSetState(Format('The stream closed. Reconnecting in %d s.',
+              [Delay]));
+          if FLogsRetryTimer <> nil then
           begin
-            if FLogsStatusLabel <> nil then
-              FLogsStatusLabel.Text := 'stopped';
-            SetStatus('logs stopped');
+            FLogsRetryTimer.Interval := Delay * 1000;
+            FLogsRetryTimer.Enabled := True;
           end;
         end);
     end);
+end;
+
+procedure TMasterDetailForm.LogsRetryTick(Sender: TObject);
+begin
+  if FLogsRetryTimer <> nil then
+    FLogsRetryTimer.Enabled := False;
+  if not FLogsUserStopped then
+    LogsStart;
+end;
+
+procedure TMasterDetailForm.LogsSetState(const Text: string; IsError: Boolean);
+begin
+  if FLogsStatusLabel = nil then
+    Exit;
+  FLogsStatusLabel.Text := Text;
+  FLogsStatusLabel.Hint := Text;
+  if IsError then
+    StyleLabel(FLogsStatusLabel, UI_WARN, TXT_BODY, False)
+  else
+    StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.LogsFlushReplay(Sender: TObject);
+{ The stream's first moment is the gateway's buffer: what this view
+  already has (shown or held) is skipped, the rest added without a time
+  (it was written before this connected). A buffer with none of those
+  lines (the gateway restarted) is added whole, after a line saying so.
+  A stream still up when this runs is a good connection: the retry wait
+  starts over. }
+var
+  All: TLogEntries;
+  E: TLogEntry;
+  From: Integer;
+  I: Integer;
+  Items: TLogEntries;
+  K: Integer;
+  Tail: TTextArray;
+begin
+  if FLogsReplayTimer <> nil then
+    FLogsReplayTimer.Enabled := False;
+  if not FLogsInReplay then
+    Exit;
+  FLogsInReplay := False;
+  { The newest 50 lines that came from the gateway (not the marker). }
+  All := Copy(FLogs);
+  for I := 0 to High(FLogsHeld) do
+  begin
+    SetLength(All, Length(All) + 1);
+    All[High(All)] := FLogsHeld[I];
+  end;
+  SetLength(Tail, 0);
+  I := High(All);
+  while (I >= 0) and (Length(Tail) < 50) do
+  begin
+    if All[I].Raw <> '' then
+      Insert(All[I].Raw, Tail, 0);
+    Dec(I);
+  end;
+  From := ReplayNewFrom(Tail, FLogsReplayBatch);
+  SetLength(Items, 0);
+  if From < 0 then
+  begin
+    if Length(Tail) > 0 then
+    begin
+      E.Raw := '';
+      E.Level := '';
+      E.Msg := '-- reconnected: lines written while this view was away may be missing --';
+      E.TimeText := FormatDateTime('hh:nn:ss', Now);
+      SetLength(Items, 1);
+      Items[0] := E;
+    end;
+    From := 0;
+  end;
+  for I := From to High(FLogsReplayBatch) do
+  begin
+    E.Raw := FLogsReplayBatch[I];
+    ParseLogLine(E.Raw, E.Level, E.Msg);
+    E.TimeText := '';
+    K := Length(Items);
+    SetLength(Items, K + 1);
+    Items[K] := E;
+  end;
+  SetLength(FLogsReplayBatch, 0);
+  if FLogsPaused then
+  begin
+    for I := 0 to High(Items) do
+      LogsHold(Items[I]);
+    LogsUpdateCounts;
+  end
+  else
+    LogsAddMany(Items);
+  if FLogsRunning then
+  begin
+    ClearLoadNotice('logs');
+    FLogsRetryN := 0;
+    if FLogsPaused then
+      LogsSetState('Paused' + META_SEP + IntToStr(Length(FLogsHeld)) + ' new')
+    else
+      LogsSetState('Live');
+  end;
+end;
+
+procedure TMasterDetailForm.LogsAccept(const Raw: string; Live: Boolean);
+{ One line from the stream: held while paused, else added. A line that
+  came live gets the time it arrived (the route carries none). }
+var
+  E: TLogEntry;
+begin
+  E.Raw := Raw;
+  ParseLogLine(Raw, E.Level, E.Msg);
+  if Live then
+    E.TimeText := FormatDateTime('hh:nn:ss', Now)
+  else
+    E.TimeText := '';
+  if FLogsPaused then
+    LogsHold(E)
+  else
+    LogsAdd(E);
+end;
+
+procedure TMasterDetailForm.LogsHold(const E: TLogEntry);
+{ Paused: kept for Resume, the newest LOGS_CAP of them. }
+begin
+  SetLength(FLogsHeld, Length(FLogsHeld) + 1);
+  FLogsHeld[High(FLogsHeld)] := E;
+  if Length(FLogsHeld) > LOGS_CAP then
+    Delete(FLogsHeld, 0, Length(FLogsHeld) - LOGS_CAP);
+end;
+
+procedure TMasterDetailForm.LogsAdd(const E: TLogEntry);
+{ Into the ring and, when it matches the levels and filter, onto the
+  view. Past the cap by 200, the oldest go and the view is redrawn once. }
+var
+  Memo: TMemo;
+  N: Integer;
+begin
+  SetLength(FLogs, Length(FLogs) + 1);
+  FLogs[High(FLogs)] := E;
+  if Length(FLogs) > LOGS_CAP + 200 then
+  begin
+    N := Length(FLogs) - LOGS_CAP;
+    Delete(FLogs, 0, N);
+    Inc(FLogsDropped, N);
+    LogsRender;
+    Exit;
+  end;
+  if not FPaneMemos.TryGetValue('logs', Memo) then
+    Exit;
+  if (FLogsFilterEdit = nil) or LogLineMatches(E.Level, E.Msg,
+    FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+    FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+    FLogsLevelChecks[3].IsChecked) then
+  begin
+    Memo.Lines.Add(FormatLogLine(E.Level, E.Msg, E.TimeText));
+    if (FLogsFollowCheck = nil) or FLogsFollowCheck.IsChecked then
+      Memo.GoToTextEnd;
+  end;
+end;
+
+procedure TMasterDetailForm.LogsAddMany(const Items: TLogEntries);
+{ A batch (a replay, what Pause held) into the ring, then one redraw
+  rather than a line at a time. }
+var
+  I: Integer;
+  N: Integer;
+begin
+  if Length(Items) = 0 then
+  begin
+    LogsUpdateCounts;
+    Exit;
+  end;
+  for I := 0 to High(Items) do
+  begin
+    SetLength(FLogs, Length(FLogs) + 1);
+    FLogs[High(FLogs)] := Items[I];
+  end;
+  if Length(FLogs) > LOGS_CAP then
+  begin
+    N := Length(FLogs) - LOGS_CAP;
+    Delete(FLogs, 0, N);
+    Inc(FLogsDropped, N);
+  end;
+  LogsRender;
+end;
+
+procedure TMasterDetailForm.LogsRender;
+{ The view again from the ring, through the levels and the filter. }
+var
+  I: Integer;
+  Memo: TMemo;
+begin
+  if not FPaneMemos.TryGetValue('logs', Memo) then
+    Exit;
+  Memo.Lines.BeginUpdate;
+  try
+    Memo.Lines.Clear;
+    for I := 0 to High(FLogs) do
+      if (FLogsFilterEdit = nil) or LogLineMatches(FLogs[I].Level, FLogs[I].Msg,
+        FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+        FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+        FLogsLevelChecks[3].IsChecked) then
+        Memo.Lines.Add(FormatLogLine(FLogs[I].Level, FLogs[I].Msg,
+          FLogs[I].TimeText));
+  finally
+    Memo.Lines.EndUpdate;
+  end;
+  if (FLogsFollowCheck = nil) or FLogsFollowCheck.IsChecked then
+    Memo.GoToTextEnd;
+  LogsUpdateCounts;
+end;
+
+procedure TMasterDetailForm.LogsUpdateCounts;
+{ Each level's count on its toggle, and lines shown of held -- or, with
+  none, what to expect. }
+const
+  Names: array[0..3] of string = ('Error', 'Warn', 'Info', 'Debug');
+  Levels: array[0..3] of string = ('error', 'warn', 'info', 'debug');
+var
+  Counts: array[0..3] of Integer;
+  I: Integer;
+  J: Integer;
+  Shown: Integer;
+begin
+  for J := 0 to 3 do
+    Counts[J] := 0;
+  Shown := 0;
+  for I := 0 to High(FLogs) do
+  begin
+    for J := 0 to 3 do
+      if FLogs[I].Level = Levels[J] then
+        Inc(Counts[J]);
+    if (FLogsFilterEdit = nil) or LogLineMatches(FLogs[I].Level, FLogs[I].Msg,
+      FLogsFilterEdit.Text, FLogsLevelChecks[0].IsChecked,
+      FLogsLevelChecks[1].IsChecked, FLogsLevelChecks[2].IsChecked,
+      FLogsLevelChecks[3].IsChecked) then
+      Inc(Shown);
+  end;
+  for J := 0 to 3 do
+    if FLogsLevelChecks[J] <> nil then
+      FLogsLevelChecks[J].Text := Names[J] + ' (' + GroupedInt(Counts[J]) + ')';
+  if FLogsCountLabel = nil then
+    Exit;
+  if Length(FLogs) = 0 then
+  begin
+    FLogsCountLabel.Text := 'No lines yet';
+    FLogsCountLabel.Hint := 'Lines appear as the gateway writes them. Debug ' +
+      'lines come only when gateway.log_level is debug.';
+  end
+  else if Shown = 0 then
+  begin
+    FLogsCountLabel.Text := 'No lines match';
+    FLogsCountLabel.Hint := 'Nothing in this view matches the levels and ' +
+      'filter picked.';
+  end
+  else
+  begin
+    FLogsCountLabel.Text := LogCountText(Shown, Length(FLogs));
+    if FLogsDropped > 0 then
+      FLogsCountLabel.Hint := 'Holding the newest ' + GroupedInt(LOGS_CAP) +
+        ' lines; older ones left this view. Times are when Studio received ' +
+        'a line; lines without one were already in the gateway''s buffer.'
+    else
+      FLogsCountLabel.Hint := 'Times are when Studio received a line; lines ' +
+        'without one were already in the gateway''s buffer.';
+  end;
+end;
+
+procedure TMasterDetailForm.LogsFilterChange(Sender: TObject);
+begin
+  LogsRender;
+end;
+
+procedure TMasterDetailForm.LogsPauseClick(Sender: TObject);
+{ Pause keeps the stream open and holds new lines; Resume shows them. }
+var
+  Held: TLogEntries;
+begin
+  FLogsPaused := not FLogsPaused;
+  if FLogsPaused then
+  begin
+    if FLogsPauseButton <> nil then
+    begin
+      FLogsPauseButton.Text := 'Resume';
+      FLogsPauseButton.Hint := 'Show the lines that came in while paused, and keep going';
+    end;
+    if FLogsRunning then
+      LogsSetState('Paused');
+    Exit;
+  end;
+  if FLogsPauseButton <> nil then
+  begin
+    FLogsPauseButton.Text := 'Pause';
+    FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  end;
+  Held := FLogsHeld;
+  SetLength(FLogsHeld, 0);
+  LogsAddMany(Held);
+  if FLogsRunning then
+    LogsSetState('Live');
+end;
+
+procedure TMasterDetailForm.LogsLatestClick(Sender: TObject);
+var
+  Memo: TMemo;
+begin
+  if FLogsFollowCheck <> nil then
+    FLogsFollowCheck.IsChecked := True;
+  if FPaneMemos.TryGetValue('logs', Memo) then
+    Memo.GoToTextEnd;
+end;
+
+procedure TMasterDetailForm.LogsCopyClick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+  Memo: TMemo;
+begin
+  if not FPaneMemos.TryGetValue('logs', Memo) or (Memo.Lines.Count = 0) then
+  begin
+    SetStatus('no log lines to copy');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(Memo.Lines.Text));
+    SetStatus('log lines copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.ModeClick(Sender: TObject);
@@ -14754,6 +17739,1402 @@ begin
     SetStatus('chat params shown')
   else
     SetStatus('chat params hidden');
+end;
+
+procedure TMasterDetailForm.RenderContextButton;
+var
+  Caption: string;
+begin
+  if FContextToggleButton = nil then
+    Exit;
+  Caption := 'Context';
+  if FContextGlance <> '' then
+    Caption := Caption + ' ' + FContextGlance;
+  if FChatContextVisible then
+    Caption := Caption + ' ' + #$25B4
+  else
+    Caption := Caption + ' ' + #$25BE;
+  FContextToggleButton.Text := Caption;
+  FContextToggleButton.Hint := 'What the next turn puts in front of the model, by part';
+end;
+
+procedure TMasterDetailForm.ContextToggleClick(Sender: TObject);
+begin
+  FChatContextVisible := not FChatContextVisible;
+  if FChatContextLayout <> nil then
+  begin
+    FChatContextLayout.Visible := FChatContextVisible;
+    if FChatContextVisible then
+      FChatContextLayout.Height := 190
+    else
+      FChatContextLayout.Height := 0;
+  end;
+  RenderContextButton;
+  if FChatContextVisible then
+    ChatContextRefresh;
+end;
+
+procedure TMasterDetailForm.ContextRefreshClick(Sender: TObject);
+begin
+  ChatContextRefresh;
+end;
+
+procedure TMasterDetailForm.ChatContextRefresh;
+{ POST /v1/context with the body the next turn would send -- the chat so
+  far, the system prompt, the model and the mode -- for its size by part.
+  Nothing runs on the gateway. The button shows the total; the panel the
+  parts and how far compaction is. Only the latest count lands. }
+var
+  Base: string;
+  Body: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FContextSeq);
+  Seq := FContextSeq;
+  Body := BuildChatPayload(SnapshotTurns, FSystemMemo.Lines.Text, CurrentModel, FMode,
+    '', '', False);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if FChatContextVisible and (FContextTotalLabel <> nil) and
+    (FContextTotalLabel.Text = '') then
+    FContextTotalLabel.Text := 'Counting' + TEXT_ELLIPSIS;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/context', Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Cat: TJSONObject;
+          Cmp: TJSONValue;
+          CmpOn: Boolean;
+          Counted: Int64;
+          I: Integer;
+          Item: TListBoxItem;
+          Obj: TJSONObject;
+          Remaining: Int64;
+          Root: TJSONValue;
+          Source: string;
+          Threshold: Int64;
+          Total: Int64;
+          Value: TJSONValue;
+          Whole: Int64;
+          Win: TJSONValue;
+          Window: Int64;
+        begin
+          if Seq <> FContextSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            FContextGlance := '';
+            RenderContextButton;
+            if FContextTotalLabel <> nil then
+              FContextTotalLabel.Text := 'Couldn''t count: ' + ErrorText;
+            Exit;
+          end;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            Total := JsonAsInt64(Obj, 'total_tokens');
+            Window := 0;
+            Source := 'unknown';
+            Win := Obj.GetValue('window');
+            if Win is TJSONObject then
+            begin
+              Window := JsonAsInt64(TJSONObject(Win), 'tokens');
+              Source := JsonAsString(TJSONObject(Win), 'source');
+            end;
+            FContextGlance := ContextGlance(Total, Window);
+            RenderContextButton;
+            if FContextTotalLabel <> nil then
+              FContextTotalLabel.Text := ContextTotalText(Total, Window, Source);
+            Whole := Max(Window, Total);
+            if FContextList <> nil then
+            begin
+              FContextList.Clear;
+              Value := Obj.GetValue('categories');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Cat := TJSONObject(Arr.Items[I]);
+                    if JsonAsInt64(Cat, 'tokens') <= 0 then
+                      Continue;
+                    Item := TListBoxItem.Create(FContextList);
+                    Item.Parent := FContextList;
+                    Item.Text := ContextCategoryLine(JsonAsString(Cat, 'label'),
+                      JsonAsInt64(Cat, 'tokens'), Whole);
+                    Item.Height := ROW_FORM;
+                  end;
+              end;
+              if Window > Total then
+              begin
+                Item := TListBoxItem.Create(FContextList);
+                Item.Parent := FContextList;
+                Item.Text := ContextCategoryLine('Free space', Window - Total, Whole);
+                Item.Height := ROW_FORM;
+              end;
+            end;
+            CmpOn := False;
+            Threshold := 0;
+            Counted := 0;
+            Remaining := 0;
+            Cmp := Obj.GetValue('compaction');
+            if Cmp is TJSONObject then
+            begin
+              CmpOn := JsonAsBool(TJSONObject(Cmp), 'enabled');
+              Threshold := JsonAsInt64(TJSONObject(Cmp), 'threshold_tokens');
+              Counted := JsonAsInt64(TJSONObject(Cmp), 'counted_tokens');
+              Remaining := JsonAsInt64(TJSONObject(Cmp), 'remaining_tokens');
+            end;
+            if FContextNoteLabel <> nil then
+            begin
+              FContextNoteLabel.Text := ContextNoteText(Source, Window, CmpOn,
+                Threshold, Counted, Remaining);
+              FContextNoteLabel.Hint := FContextNoteLabel.Text;
+            end;
+          finally
+            Root.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatJobsClick(Sender: TObject);
+begin
+  SelectTabByText('Background');
+  if FBgScopeCombo <> nil then
+    FBgScopeCombo.ItemIndex := 1;   { this chat }
+end;
+
+function TMasterDetailForm.ChatProject: string;
+var
+  I: Integer;
+  Linked: string;
+begin
+  Linked := '';
+  if FSessionCache <> nil then
+    for I := 0 to FSessionCache.Count - 1 do
+      if FSessionCache[I].Id = FActiveSessionId then
+      begin
+        Linked := FSessionCache[I].Project;
+        Break;
+      end;
+  Result := AppProjectOfSession(FActiveSessionId, Linked);
+end;
+
+procedure TMasterDetailForm.RenderAppButton;
+begin
+  if FAppToggleButton = nil then
+    Exit;
+  FAppToggleButton.Visible := ChatProject <> '';
+  if FAppVisible then
+  begin
+    FAppToggleButton.Text := 'Hide App';
+    FAppToggleButton.Hint := 'Put the app away';
+  end
+  else
+  begin
+    FAppToggleButton.Text := 'App';
+    FAppToggleButton.Hint := 'Show this chat''s project app beside the chat';
+  end;
+end;
+
+procedure TMasterDetailForm.AppSyncBrowser;
+{ TWebBrowser is a native control drawn above everything FMX draws: it is
+  hidden whenever its pane is, or the Chat tab isn't the one showing. }
+begin
+  if FAppBrowser = nil then
+    Exit;
+  FAppBrowser.Visible := FAppVisible and (FAppPane <> nil) and FAppPane.Visible and
+    (FAppShownUrl <> '') and ActiveTabIs('Chat');
+end;
+
+procedure TMasterDetailForm.AppShowPane(Shown: Boolean);
+{ The pane and its splitter together (the pane first: it is the outer of
+  the two right-aligned controls), then the transcript's measure, which is
+  taken from what the pane leaves it. }
+begin
+  if (FAppPane = nil) or (FAppSplitter = nil) or (FAppPane.Visible = Shown) then
+    Exit;
+  FAppPane.Visible := Shown;
+  FAppSplitter.Visible := Shown;
+  ApplyChatMeasure;
+end;
+
+procedure TMasterDetailForm.AppPaneResize(Sender: TObject);
+{ The splitter moved: the transcript's column follows. }
+begin
+  ApplyChatMeasure;
+end;
+
+procedure TMasterDetailForm.AppHideBrowser;
+begin
+  FAppShownUrl := '';
+  AppSyncBrowser;
+end;
+
+procedure TMasterDetailForm.AppShowUrl(const Url: string; Force: Boolean);
+{ The page in the browser control, made the first time: WebView2 on
+  Windows where it exists (the legacy engine renders a modern app badly),
+  chosen before Parent -- the engine is fixed when the handle is made, as
+  the desktop client found. A page already showing is loaded again only
+  when asked (Reload, or a turn that may have changed it). }
+var
+  Stamp: string;
+begin
+  if FAppHost = nil then
+    Exit;
+  if FAppBrowser = nil then
+  begin
+    FAppBrowser := TWebBrowser.Create(Self);
+{$IFDEF MSWINDOWS}
+    FAppBrowser.WindowsEngine := TWindowsEngine.EdgeIfAvailable;
+{$ENDIF}
+    FAppBrowser.Parent := FAppHost;
+    FAppBrowser.Align := TAlignLayout.Client;
+  end;
+  if Force or (Url <> FAppShownUrl) then
+  begin
+    FAppShownUrl := Url;
+    { a new address each time, so the control fetches the page again }
+    Stamp := 't=' + FormatDateTime('yyyymmddhhnnsszzz', Now);
+    if Pos('?', Url) > 0 then
+      FAppBrowser.URL := Url + '&' + Stamp
+    else
+      FAppBrowser.URL := Url + '?' + Stamp;
+  end;
+  AppSyncBrowser;
+end;
+
+procedure TMasterDetailForm.AppToggleClick(Sender: TObject);
+begin
+  FAppVisible := not FAppVisible;
+  RenderAppButton;
+  AppPaneRefresh(False);
+  ApplyResponsiveLayout;
+end;
+
+procedure TMasterDetailForm.AppReloadClick(Sender: TObject);
+begin
+  AppPaneRefresh(True);
+end;
+
+procedure TMasterDetailForm.AppPollTick(Sender: TObject);
+begin
+  if FAppPollTimer <> nil then
+    FAppPollTimer.Enabled := False;
+  if FAppVisible and ActiveTabIs('Chat') then
+    AppPaneRefresh(False);
+end;
+
+procedure TMasterDetailForm.AppPaneRefresh(Reload: Boolean);
+(* The open chat's project app, as the web UI's App pane shows it: GET
+   /v1/apps/<project> (and once GET /v1/desktop/config, for an apps
+   origin), then
+
+     a page app     the page in the browser control -- from the apps origin
+                    when the gateway has one; from the gateway itself when
+                    it has no token. A token-gated gateway without an apps
+                    origin can't serve it to a page that has no token (and
+                    the operator token never goes into an app's address,
+                    where the app's own code could read it), so the pane
+                    says how to make it work.
+     a program app  Run / Stop (Run asks first, showing the command), what
+                    it prints, and the page it serves once it is up.
+     none yet       what to say to get one.
+
+   Loads only while the pane is open; only the latest refresh lands. *)
+var
+  Base: string;
+  KnownOrigin: string;
+  NeedOrigin: Boolean;
+  Proj: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Proj := ChatProject;
+  RenderAppButton;
+  if (FAppPane = nil) or (FAppSplitter = nil) then
+    Exit;
+  if Proj = '' then
+  begin
+    FAppProject := '';
+    AppShowPane(False);
+    AppHideBrowser;
+    Exit;
+  end;
+  AppShowPane(FAppVisible);
+  if not FAppVisible then
+  begin
+    AppSyncBrowser;
+    Exit;
+  end;
+  if Proj <> FAppProject then
+  begin
+    FAppProject := Proj;
+    FAppName := Proj;
+    FAppRunState := '';
+    FAppRunCommand := '';
+    AppHideBrowser;
+    FAppTitleLabel.Text := Proj;
+    FAppNoteLabel.Text := 'Loading the app' + TEXT_ELLIPSIS;
+    FAppNoteLabel.Visible := True;
+    FAppLogMemo.Visible := False;
+    FAppRunButton.Visible := False;
+  end;
+  Inc(FAppSeq);
+  Seq := FAppSeq;
+  NeedOrigin := not FAppsOriginKnown;
+  KnownOrigin := FAppsOrigin;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      AppText: string;
+      Blocked: Boolean;
+      CfgStatus: Integer;
+      CfgText: string;
+      ErrorText: string;
+      LogStatus: Integer;
+      LogText: string;
+      ManifestUrl: string;
+      Obj: TJSONObject;
+      Origin: string;
+      OriginKnown: Boolean;
+      ProbeStatus: Integer;
+      Root: TJSONValue;
+      Servable: Boolean;
+      Status: Integer;
+    begin
+      Blocked := False;
+      Status := 0;
+      LogText := '';
+      Origin := '';
+      OriginKnown := False;
+      Servable := False;
+      ManifestUrl := '';
+      try
+        AppText := HttpText(Base, Token, SessionId, 'GET', '/v1/apps/' + UrlEncode(Proj),
+          '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+        if (ErrorText = '') and NeedOrigin then
+        begin
+          try
+            CfgText := HttpText(Base, Token, SessionId, 'GET', '/v1/desktop/config', '',
+              '', 'application/json', CfgStatus);
+          except
+            CfgStatus := 0;
+          end;
+          if IsHttpOk(CfgStatus) then
+          begin
+            OriginKnown := True;
+            Root := TJSONObject.ParseJSONValue(CfgText);
+            try
+              if (Root is TJSONObject) and JsonAsBool(TJSONObject(Root), 'apps_isolated') and
+                AppsOriginOk(JsonAsString(TJSONObject(Root), 'apps_origin')) then
+                Origin := JsonAsString(TJSONObject(Root), 'apps_origin');
+            finally
+              Root.Free;
+            end;
+          end;
+        end
+        else if not NeedOrigin then
+        begin
+          OriginKnown := True;
+          Origin := KnownOrigin;
+        end;
+        if ErrorText = '' then
+        begin
+          Root := TJSONObject.ParseJSONValue(AppText);
+          try
+            if Root is TJSONObject then
+            begin
+              Obj := TJSONObject(Root);
+              Servable := JsonAsBool(Obj, 'exists') and JsonAsBool(Obj, 'servable');
+              ManifestUrl := JsonAsString(Obj, 'url');
+              { what a program prints }
+              if JsonAsBool(Obj, 'exists') and not JsonAsBool(Obj, 'servable') and
+                JsonAsBool(Obj, 'runnable') then
+              begin
+                try
+                  LogText := HttpText(Base, Token, SessionId, 'GET', '/v1/apps/' +
+                    UrlEncode(Proj) + '/runlog', '', '', 'application/json', LogStatus);
+                except
+                  LogStatus := 0;
+                end;
+                if not IsHttpOk(LogStatus) then
+                  LogText := '';
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          { A page from the gateway itself, which wants a token: ask it
+            without one, as the page would be asked. }
+          if Servable and (Token <> '') and (Origin = '') then
+          begin
+            try
+              HttpText(Base, '', '', 'GET', '/apps/' + Proj + '/', '', '',
+                'text/html', ProbeStatus);
+            except
+              ProbeStatus := 0;
+            end;
+            Blocked := ProbeStatus = 401;
+          end;
+        end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Exists: Boolean;
+          Kind: string;
+          AppObj: TJSONObject;
+          AppRoot: TJSONValue;
+          Log: TJSONValue;
+          Note: string;
+          Ready: Boolean;
+          RunUrl: string;
+          Runnable: Boolean;
+        begin
+          if (Seq <> FAppSeq) or (Proj <> FAppProject) then
+            Exit;
+          if OriginKnown then
+          begin
+            FAppsOriginKnown := True;
+            FAppsOrigin := Origin;
+          end;
+          if ErrorText <> '' then
+          begin
+            AppHideBrowser;
+            FAppRunButton.Visible := False;
+            FAppLogMemo.Visible := False;
+            if Status = 404 then
+              FAppNoteLabel.Text := 'The gateway has no project ' + Proj + ' (it was ' +
+                'deleted, or this gateway doesn''t have it).'
+            else
+              FAppNoteLabel.Text := 'Couldn''t load the app: ' + ErrorText;
+            FAppNoteLabel.Visible := True;
+            Exit;
+          end;
+          AppRoot := TJSONObject.ParseJSONValue(AppText);
+          try
+            if not (AppRoot is TJSONObject) then
+              Exit;
+            AppObj := TJSONObject(AppRoot);
+            Exists := JsonAsBool(AppObj, 'exists');
+            Ready := JsonAsBool(AppObj, 'ready');
+            Runnable := JsonAsBool(AppObj, 'runnable');
+            Kind := JsonAsString(AppObj, 'kind');
+            FAppName := JsonAsString(AppObj, 'name');
+            if FAppName = '' then
+              FAppName := Proj;
+            FAppRunState := JsonAsString(AppObj, 'run_state');
+            FAppRunCommand := JsonAsString(AppObj, 'run_command');
+            RunUrl := JsonAsString(AppObj, 'run_url');
+          finally
+            AppRoot.Free;
+          end;
+          FAppTitleLabel.Text := FAppName;
+          FAppTitleLabel.Hint := Proj;
+          Note := AppStateNote(Exists, Servable, Ready, Runnable, FSending, Kind, FAppRunState);
+          FAppRunButton.Visible := Exists and (not Servable) and Runnable;
+          if (FAppRunState = 'running') or (FAppRunState = 'building') then
+            FAppRunButton.Text := 'Stop'
+          else
+            FAppRunButton.Text := 'Run';
+          FAppLogMemo.Visible := FAppRunButton.Visible;
+          if FAppLogMemo.Visible then
+          begin
+            Log := TJSONObject.ParseJSONValue(LogText);
+            try
+              if Log is TJSONObject then
+                FAppLogMemo.Lines.Text := JsonAsString(TJSONObject(Log), 'log')
+              else
+                FAppLogMemo.Lines.Clear;
+            finally
+              Log.Free;
+            end;
+            FAppLogMemo.GoToTextEnd;
+          end;
+          if Servable and Blocked then
+          begin
+            Note := 'This gateway wants its token, which the app''s page can''t send. ' +
+              'Start the gateway with --apps-port to show apps here.';
+            AppHideBrowser;
+          end
+          else if Servable then
+            AppShowUrl(AppPageUrl(Base, FAppsOrigin, Proj, ManifestUrl), Reload)
+          else if (FAppRunState = 'running') and (RunUrl <> '') then
+            AppShowUrl(RunUrl, Reload)
+          else
+            AppHideBrowser;
+          FAppNoteLabel.Text := Note;
+          FAppNoteLabel.Hint := Note;
+          FAppNoteLabel.Visible := Note <> '';
+          { building, or running with no page yet: look again shortly }
+          if (FAppPollTimer <> nil) and ((FAppRunState = 'building') or
+            ((FAppRunState = 'running') and (RunUrl = ''))) then
+            FAppPollTimer.Enabled := True;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.AppRunClick(Sender: TObject);
+(* Run: POST /v1/apps/<p>/run with {"confirm": true}, after asking with the
+   command it runs (the route refuses without that consent). Stop: POST
+   /v1/apps/<p>/stop, after asking. *)
+var
+  Base: string;
+  Body: string;
+  Endpoint: string;
+  Proj: string;
+  SessionId: string;
+  Stopping: Boolean;
+  Token: string;
+begin
+  Proj := FAppProject;
+  if Proj = '' then
+    Exit;
+  Stopping := (FAppRunState = 'running') or (FAppRunState = 'building');
+  if Stopping then
+  begin
+    if not ConfirmAction('Stop the app ' + FAppName + '?') then
+      Exit;
+    Endpoint := '/v1/apps/' + UrlEncode(Proj) + '/stop';
+    Body := '';
+  end
+  else
+  begin
+    if not ConfirmAction(AppRunQuestion(FAppName, FAppRunCommand)) then
+      Exit;
+    Endpoint := '/v1/apps/' + UrlEncode(Proj) + '/run';
+    Body := '{"confirm":true}';
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  FAppRunButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', Endpoint, Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Root: TJSONValue;
+        begin
+          FAppRunButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if (Root is TJSONObject) and (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+            if Stopping then
+              FAppNoteLabel.Text := 'Couldn''t stop it: ' + ErrorText
+            else
+              FAppNoteLabel.Text := 'Couldn''t run it: ' + ErrorText;
+            FAppNoteLabel.Visible := True;
+            Exit;
+          end;
+          AppPaneRefresh(True);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BuildBackgroundPanel(AParent: TFmxObject);
+var
+  ActionRow: TLayout;
+  Body: TLayout;
+  Btn: TButton;
+  DetailPane: TLayout;
+  ListPane: TLayout;
+  Panel: TLayout;
+  Row: TLayout;
+  SendRow: TLayout;
+  Title: TLabel;
+begin
+  Panel := TLayout.Create(Self);
+  Panel.Parent := AParent;
+  Panel.Align := TAlignLayout.Client;
+  SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
+  AddPanelChrome(Panel, False);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := Panel;
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := BgRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FBgScopeCombo := TComboBox.Create(Self);
+  FBgScopeCombo.Parent := Row;
+  FBgScopeCombo.Align := TAlignLayout.Left;
+  FBgScopeCombo.Width := 150;
+  FBgScopeCombo.Items.Add('All chats');
+  FBgScopeCombo.Items.Add('This chat');
+  FBgScopeCombo.ItemIndex := 0;
+  FBgScopeCombo.Hint := 'Every chat''s jobs, or only the open chat''s';
+  FBgScopeCombo.OnChange := BgScopeChange;
+  SetControlMargins(FBgScopeCombo, 0, 0, GAP_S, 0);
+
+  FBgSummaryLabel := TLabel.Create(Self);
+  FBgSummaryLabel.Parent := Row;
+  FBgSummaryLabel.Align := TAlignLayout.Client;
+  FBgSummaryLabel.Text := '';
+  FBgSummaryLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FBgSummaryLabel, UI_MUTED, TXT_BODY, False);
+
+  Body := TLayout.Create(Self);
+  Body.Parent := Panel;
+  Body.Align := TAlignLayout.Client;
+  SetControlMargins(Body, 0, GAP_S, 0, 0);
+
+  ListPane := TLayout.Create(Self);
+  ListPane.Parent := Body;
+  ListPane.Align := TAlignLayout.Left;
+  ListPane.Width := 380;
+  SetControlMargins(ListPane, 0, 0, GAP_S, 0);
+  SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(ListPane, True);
+  AddSectionHeader(ListPane, 'Jobs');
+
+  FBgList := TListBox.Create(Self);
+  FBgList.Parent := ListPane;
+  FBgList.Align := TAlignLayout.Client;
+  FBgList.OnChange := BgListChange;
+
+  AddPaneSplitter(Body, TAlignLayout.Left);
+
+  DetailPane := TLayout.Create(Self);
+  DetailPane.Parent := Body;
+  DetailPane.Align := TAlignLayout.Client;
+  SetControlPadding(DetailPane, 10, GAP_S, 10, GAP_S);
+  AddPanelChrome(DetailPane, True);
+
+  FBgTitleLabel := TLabel.Create(Self);
+  FBgTitleLabel.Parent := DetailPane;
+  FBgTitleLabel.Align := TAlignLayout.Top;
+  FBgTitleLabel.Height := H_INPUT;
+  FBgTitleLabel.Text := 'No job open';
+  FBgTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FBgTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FBgTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  FBgMetaLabel := TLabel.Create(Self);
+  FBgMetaLabel.Parent := DetailPane;
+  FBgMetaLabel.Align := TAlignLayout.Top;
+  FBgMetaLabel.Height := 36;
+  FBgMetaLabel.WordWrap := True;
+  FBgMetaLabel.Text := 'Pick a job to see what it was asked and what it did.';
+  FBgMetaLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FBgMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FBgMetaLabel, UI_MUTED, TXT_BODY, False);
+
+  ActionRow := TLayout.Create(Self);
+  ActionRow.Parent := DetailPane;
+  ActionRow.Align := TAlignLayout.Top;
+  ActionRow.Height := ROW_FORM;
+  SetControlMargins(ActionRow, 0, GAP_XS, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ActionRow;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Copy';
+  Btn.OnClick := BgCopyClick;
+
+  FBgStopButton := TButton.Create(Self);
+  FBgStopButton.Parent := ActionRow;
+  FBgStopButton.Align := TAlignLayout.Right;
+  FBgStopButton.Width := BTN_W_M;
+  FBgStopButton.Text := 'Stop';
+  FBgStopButton.Hint := 'Stop the job (asks first)';
+  FBgStopButton.Enabled := False;
+  FBgStopButton.OnClick := BgStopClick;
+  SetControlMargins(FBgStopButton, 0, 0, GAP_S, 0);
+
+  Title := TLabel.Create(Self);
+  Title.Parent := ActionRow;
+  Title.Align := TAlignLayout.Client;
+  Title.Text := 'Transcript';
+  Title.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  { A finished subagent can be asked something more: its conversation
+    goes on as a new job. }
+  SendRow := TLayout.Create(Self);
+  SendRow.Parent := DetailPane;
+  SendRow.Align := TAlignLayout.Bottom;
+  SendRow.Height := ROW_BAR;
+  SetControlMargins(SendRow, 0, GAP_S, 0, 0);
+
+  FBgSendButton := TButton.Create(Self);
+  FBgSendButton.Parent := SendRow;
+  FBgSendButton.Align := TAlignLayout.Right;
+  FBgSendButton.Width := BTN_W_M;
+  FBgSendButton.Text := 'Send';
+  FBgSendButton.Enabled := False;
+  FBgSendButton.OnClick := BgSendClick;
+  SetControlMargins(FBgSendButton, GAP_S, 0, 0, 0);
+
+  FBgMessageEdit := TEdit.Create(Self);
+  FBgMessageEdit.Parent := SendRow;
+  FBgMessageEdit.Align := TAlignLayout.Client;
+  FBgMessageEdit.TextPrompt := 'Follow up: a finished subagent goes on as a new job';
+  FBgMessageEdit.Enabled := False;
+  FBgMessageEdit.OnKeyDown := BgMessageKeyDown;
+
+  FBgDetailMemo := TMemo.Create(Self);
+  FBgDetailMemo.Parent := DetailPane;
+  FBgDetailMemo.Align := TAlignLayout.Client;
+  FBgDetailMemo.ReadOnly := True;
+  FBgDetailMemo.WordWrap := True;
+  SetControlMargins(FBgDetailMemo, 0, GAP_S, 0, 0);
+
+  FBgPollTimer := TTimer.Create(Self);
+  FBgPollTimer.Interval := 3000;
+  FBgPollTimer.Enabled := False;
+  FBgPollTimer.OnTimer := BgPollTick;
+end;
+
+function BgJobFromJson(Obj: TJSONObject): TBgJob;
+{ A job from GET /v1/background (or one job's detail): a command's text
+  comes as "command", a subagent's as "prompt". }
+var
+  V: TJSONValue;
+begin
+  Result := Default(TBgJob);
+  Result.ExitCode := -1;
+  V := Obj.GetValue('handle');
+  if V <> nil then
+    Result.Handle := V.Value;
+  V := Obj.GetValue('kind');
+  if V <> nil then
+    Result.Kind := V.Value;
+  V := Obj.GetValue('agent');
+  if V <> nil then
+    Result.Agent := V.Value;
+  V := Obj.GetValue('command');
+  if V = nil then
+    V := Obj.GetValue('prompt');
+  if V <> nil then
+    Result.Prompt := V.Value;
+  V := Obj.GetValue('state');
+  if V <> nil then
+    Result.State := V.Value;
+  Result.Stopping := Obj.GetValue('stopping') is TJSONTrue;
+  V := Obj.GetValue('started_at');
+  if V <> nil then
+    Result.StartedAt := V.Value;
+  V := Obj.GetValue('finished_at');
+  if V <> nil then
+    Result.FinishedAt := V.Value;
+  V := Obj.GetValue('elapsed_sec');
+  if V is TJSONNumber then
+    Result.ElapsedSec := TJSONNumber(V).AsInt64;
+  V := Obj.GetValue('session');
+  if V <> nil then
+    Result.Session := V.Value;
+  V := Obj.GetValue('result_preview');
+  if V <> nil then
+    Result.ResultPreview := V.Value;
+  V := Obj.GetValue('error');
+  if V <> nil then
+    Result.Error := V.Value;
+  V := Obj.GetValue('exit_code');
+  if V is TJSONNumber then
+    Result.ExitCode := TJSONNumber(V).AsInt;
+  Result.Delivered := Obj.GetValue('delivered') is TJSONTrue;
+  Result.CanCancel := Obj.GetValue('can_cancel') is TJSONTrue;
+  Result.CanMessage := Obj.GetValue('can_message') is TJSONTrue;
+  V := Obj.GetValue('continued_from');
+  if V <> nil then
+    Result.ContinuedFrom := V.Value;
+  V := Obj.GetValue('continued_by');
+  if V <> nil then
+    Result.ContinuedBy := V.Value;
+  V := Obj.GetValue('worktree');
+  if V <> nil then
+    Result.Worktree := V.Value;
+end;
+
+procedure TMasterDetailForm.BgRefresh;
+{ GET /v1/background: every chat's jobs, running first, then newest. It
+  fills the tab and the chat bar's Jobs count; while one runs and the tab
+  is open it looks again every 3 s, and the open job's transcript with it.
+  Only the latest load lands. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FBgListSeq);
+  Seq := FBgListSeq;
+  if FBgPollTimer <> nil then
+    FBgPollTimer.Enabled := False;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if (FBgList <> nil) and (FBgList.Count = 0) then
+    SetListMessage(FBgList, 'Loading' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/background', '', '',
+          'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          AnyRunning: Boolean;
+          I: Integer;
+          Jobs: TBgJobs;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if Seq <> FBgListSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetLength(FBgJobs, 0);
+            SetListMessage(FBgList, 'Couldn''t load the background jobs: ' + ErrorText);
+            ShowLoadNotice('background', 'Couldn''t load the background jobs: ' +
+              ErrorText + '. A gateway older than this Studio has no /v1/background.');
+            if FBgSummaryLabel <> nil then
+              FBgSummaryLabel.Text := '';
+            Exit;
+          end;
+          ClearLoadNotice('background');
+          SetLength(Jobs, 0);
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('jobs');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    SetLength(Jobs, Length(Jobs) + 1);
+                    Jobs[High(Jobs)] := BgJobFromJson(TJSONObject(Arr.Items[I]));
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          FBgJobs := Jobs;
+          BgRender;
+          AnyRunning := False;
+          for I := 0 to High(FBgJobs) do
+            if FBgJobs[I].State = 'running' then
+              AnyRunning := True;
+          { the open job: again while it runs, and once when it stops }
+          if (FBgOpenHandle <> '') and FBgOpenRunning then
+            BgOpen(FBgOpenHandle);
+          if AnyRunning and ActiveTabIs('Background') and (FBgPollTimer <> nil) then
+            FBgPollTimer.Enabled := True;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgRender;
+{ A card a job ("researcher · Running · 2m 05s", then what it was asked or
+  what came of it), all chats' or this chat's; the open one selected. The
+  chat bar's Jobs button counts this chat's running jobs. }
+var
+  ChatRunning: Integer;
+  I: Integer;
+  Item: TListBoxItem;
+  J: TBgJob;
+  N: Integer;
+  Running: Integer;
+  ThisChat: Boolean;
+begin
+  ThisChat := (FBgScopeCombo <> nil) and (FBgScopeCombo.ItemIndex = 1);
+  N := 0;
+  Running := 0;
+  ChatRunning := 0;
+  if FBgList <> nil then
+  begin
+    FBgList.OnChange := nil;
+    try
+      FBgList.Clear;
+      for I := 0 to High(FBgJobs) do
+      begin
+        J := FBgJobs[I];
+        if (J.State = 'running') and (J.Session <> '') and
+          (J.Session = FActiveSessionId) then
+          Inc(ChatRunning);
+        if ThisChat and ((FActiveSessionId = '') or (J.Session <> FActiveSessionId)) then
+          Continue;
+        Inc(N);
+        if J.State = 'running' then
+          Inc(Running);
+        Item := AddCardListItem(FBgList, BgJobTitle(J), BgJobLine(J),
+          'j' + #9 + J.Handle, 58, J.State = 'running');
+        SetCardHint(Item, BgJobFacts(J));
+        if J.Handle = FBgOpenHandle then
+          FBgList.ItemIndex := FBgList.Count - 1;
+      end;
+      if N = 0 then
+      begin
+        if ThisChat then
+          SetListMessage(FBgList, 'No background jobs in this chat. The agent ' +
+            'starts one with spawn_background (a subagent) or shell_background (a ' +
+            'command).')
+        else
+          SetListMessage(FBgList, 'No background jobs. The agent starts them with ' +
+            'spawn_background (a subagent) or shell_background (a command); they ' +
+            'show here with what they were asked and what came of them.');
+      end;
+    finally
+      FBgList.OnChange := BgListChange;
+    end;
+  end;
+  if FBgSummaryLabel <> nil then
+    FBgSummaryLabel.Text := BgSummaryText(N, Running, ThisChat);
+  if FChatJobsButton <> nil then
+  begin
+    if ChatRunning > 0 then
+      FChatJobsButton.Text := 'Jobs' + META_SEP + IntToStr(ChatRunning)
+    else
+      FChatJobsButton.Text := 'Jobs';
+  end;
+end;
+
+procedure TMasterDetailForm.BgOpen(const Handle: string);
+{ GET /v1/background/<handle>: the whole prompt or command, the transcript
+  (a subagent's messages and result) or the output (a command's), and
+  whether it can be stopped or followed up. The transcript is rewritten
+  only when it changed, so reading it while it runs isn't disturbed. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FBgDetailSeq);
+  Seq := FBgDetailSeq;
+  if Handle <> FBgOpenHandle then
+  begin
+    FBgOpenHandle := Handle;
+    FBgDetailText := '';
+    if FBgTitleLabel <> nil then
+      FBgTitleLabel.Text := Handle;
+    if FBgMetaLabel <> nil then
+      FBgMetaLabel.Text := 'Loading' + TEXT_ELLIPSIS;
+    if FBgDetailMemo <> nil then
+      FBgDetailMemo.Lines.Clear;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/background/' +
+          UrlEncode(Handle), '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          CallLines: TArray<string>;
+          Calls: TJSONValue;
+          Detail: string;
+          Entry: string;
+          I: Integer;
+          J: TBgJob;
+          K: Integer;
+          Msg: TJSONObject;
+          Obj: TJSONObject;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if (Seq <> FBgDetailSeq) or (Handle <> FBgOpenHandle) then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            FBgOpenRunning := False;
+            if FBgMetaLabel <> nil then
+            begin
+              if Status = 404 then
+                FBgMetaLabel.Text := 'This job is no longer listed: the gateway ' +
+                  'restarted, or it aged out of the history.'
+              else
+                FBgMetaLabel.Text := 'Couldn''t load this job: ' + ErrorText;
+            end;
+            FBgStopButton.Enabled := False;
+            FBgSendButton.Enabled := False;
+            FBgMessageEdit.Enabled := False;
+            Exit;
+          end;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            J := BgJobFromJson(Obj);
+            Detail := '';
+            if J.Kind = 'shell' then
+            begin
+              Detail := '$ ' + J.Prompt + sLineBreak + sLineBreak +
+                JsonAsString(Obj, 'output');
+              if JsonAsBool(Obj, 'output_truncated') then
+                Detail := Detail + sLineBreak + '(the start of the output was dropped)';
+            end
+            else
+            begin
+              if JsonAsBool(Obj, 'transcript_trimmed') then
+                Detail := '(older messages trimmed)' + sLineBreak + sLineBreak;
+              Value := Obj.GetValue('messages');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Msg := TJSONObject(Arr.Items[I]);
+                    SetLength(CallLines, 0);
+                    Calls := Msg.GetValue('tool_calls');
+                    if Calls is TJSONArray then
+                      for K := 0 to TJSONArray(Calls).Count - 1 do
+                        if TJSONArray(Calls).Items[K] is TJSONObject then
+                        begin
+                          SetLength(CallLines, Length(CallLines) + 1);
+                          CallLines[High(CallLines)] := JsonAsString(
+                            TJSONObject(TJSONArray(Calls).Items[K]), 'line');
+                        end;
+                    Entry := BgTranscriptEntry(JsonAsString(Msg, 'role'),
+                      JsonAsString(Msg, 'content'), JsonAsString(Msg, 'line'), CallLines);
+                    if Entry <> '' then
+                      Detail := Detail + Entry + sLineBreak + sLineBreak;
+                  end;
+              end
+              else if J.Prompt <> '' then
+                Detail := '> ' + J.Prompt + sLineBreak + sLineBreak;
+              if JsonAsString(Obj, 'result') <> '' then
+                Detail := Detail + 'Result' + sLineBreak + JsonAsString(Obj, 'result');
+            end;
+            if (J.State = 'failed') and (J.Error <> '') then
+              Detail := TrimRight(Detail) + sLineBreak + sLineBreak + 'Failed: ' + J.Error;
+            Detail := TrimRight(Detail);
+            if FBgTitleLabel <> nil then
+            begin
+              FBgTitleLabel.Text := BgJobTitle(J);
+              FBgTitleLabel.Hint := FBgTitleLabel.Text;
+            end;
+            if FBgMetaLabel <> nil then
+            begin
+              FBgMetaLabel.Text := BgJobFacts(J);
+              FBgMetaLabel.Hint := FBgMetaLabel.Text;
+            end;
+            if (FBgDetailMemo <> nil) and (Detail <> FBgDetailText) then
+            begin
+              FBgDetailText := Detail;
+              FBgDetailMemo.Lines.Text := Detail;
+              if J.State = 'running' then
+                FBgDetailMemo.GoToTextEnd;
+            end;
+            FBgStopButton.Enabled := J.CanCancel;
+            FBgSendButton.Enabled := J.CanMessage;
+            FBgMessageEdit.Enabled := J.CanMessage;
+            FBgOpenRunning := J.State = 'running';
+          finally
+            Root.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgRefreshClick(Sender: TObject);
+begin
+  SetStatus('loading background jobs...');
+  BgRefresh;
+  if FBgOpenHandle <> '' then
+    BgOpen(FBgOpenHandle);
+end;
+
+procedure TMasterDetailForm.BgListChange(Sender: TObject);
+var
+  Parts: TArray<string>;
+begin
+  if (FBgList = nil) or (FBgList.Selected = nil) then
+    Exit;
+  Parts := FBgList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or (Parts[0] <> 'j') then
+    Exit;
+  BgOpen(Parts[1]);
+end;
+
+procedure TMasterDetailForm.BgScopeChange(Sender: TObject);
+begin
+  BgRender;
+end;
+
+procedure TMasterDetailForm.BgPollTick(Sender: TObject);
+begin
+  if FBgPollTimer <> nil then
+    FBgPollTimer.Enabled := False;
+  if ActiveTabIs('Background') then
+    BgRefresh;
+end;
+
+procedure TMasterDetailForm.BgStopClick(Sender: TObject);
+{ POST /v1/background/<handle>/cancel, after asking. A subagent stops
+  after the model call it is in; a command is ended. }
+var
+  Base: string;
+  Handle: string;
+  SessionId: string;
+  Token: string;
+begin
+  Handle := FBgOpenHandle;
+  if Handle = '' then
+    Exit;
+  if not ConfirmAction('Stop the background job ' + FBgTitleLabel.Text + '? A ' +
+    'subagent stops after the model call it is in; a command is ended.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/background/' +
+          UrlEncode(Handle) + '/cancel', '', 'application/json', 'application/json',
+          Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Note: string;
+          Root: TJSONValue;
+        begin
+          Note := '';
+          Root := nil;
+          if ErrorText = '' then
+            Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              if IsHttpOk(Status) then
+                Note := JsonAsString(TJSONObject(Root), 'message')
+              else
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            end;
+            if (ErrorText = '') and not IsHttpOk(Status) then
+              ErrorText := Format('HTTP %d', [Status]);
+          finally
+            Root.Free;
+          end;
+          if ErrorText <> '' then
+            ShowTabNotice('background', 'Couldn''t stop it: ' + ErrorText)
+          else if Note <> '' then
+            ShowTabNotice('background', Note, False)
+          else
+            ShowTabNotice('background', 'Stopped.', False);
+          FBgOpenRunning := True;   { look once more, as it settles }
+          BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgSendClick(Sender: TObject);
+(* POST /v1/background/<handle>/message {"text"}: a finished subagent's
+   conversation goes on as a new job, which then opens. *)
+var
+  Base: string;
+  Body: string;
+  Handle: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Token: string;
+  Words: string;
+begin
+  Handle := FBgOpenHandle;
+  Words := Trim(FBgMessageEdit.Text);
+  if (Handle = '') or (Words = '') then
+  begin
+    SetStatus('type what to ask the subagent next');
+    Exit;
+  end;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('text', Words);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  FBgSendButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/background/' +
+          UrlEncode(Handle) + '/message', Body, 'application/json',
+          'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          NewHandle: string;
+          Reason: string;
+          Root: TJSONValue;
+        begin
+          FBgSendButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('background', 'Not sent: ' + ErrorText);
+            Exit;
+          end;
+          NewHandle := '';
+          Reason := '';
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              NewHandle := JsonAsString(TJSONObject(Root), 'handle');
+              Reason := JsonAsString(TJSONObject(Root), 'error');
+            end;
+          finally
+            Root.Free;
+          end;
+          ShowTabNotice('background', BgMessageReplyText(Status, NewHandle, Reason),
+            Status <> 202);
+          if Status = 202 then
+          begin
+            FBgMessageEdit.Text := '';
+            BgOpen(NewHandle);
+            FBgOpenRunning := True;
+            BgRefresh;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgMessageKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FBgSendButton.Enabled then
+      BgSendClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.BgCopyClick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+begin
+  if (FBgDetailMemo = nil) or (Trim(FBgDetailMemo.Lines.Text) = '') then
+  begin
+    SetStatus('no transcript to copy');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(FBgDetailMemo.Lines.Text));
+    SetStatus('transcript copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.RenderModeButton;
@@ -16591,14 +20972,18 @@ begin
     FCronChannelTargetEdit.Text := '';
   if FCronEnabledCheck <> nil then
     FCronEnabledCheck.IsChecked := True;
+  CronSpecChange(nil);
   if FCronList <> nil then
     FCronList.ItemIndex := -1;
   if FCronDetailTitleLabel <> nil then
-    FCronDetailTitleLabel.Text := 'New Cron Job';
+    FCronDetailTitleLabel.Text := 'New job';
   if FCronDetailMetaLabel <> nil then
-    FCronDetailMetaLabel.Text := 'Draft schedule';
+    FCronDetailMetaLabel.Text := 'Not saved yet';
   if FCronDetailMemo <> nil then
-    FCronDetailMemo.Lines.Text := 'Enter an id, cron spec, skill, args, and optional channel.';
+    FCronDetailMemo.Lines.Text := 'Give it an id, a schedule such as ' +
+      '0 9 * * 1-5 (weekdays at 09:00) and the skill to run; arguments ' +
+      'and a channel to post the result to are optional. Save writes it ' +
+      'to config.json, and it runs after the gateway restarts.';
   if FPaneMemos.TryGetValue('cron', Memo) then
     { the title label above this memo already says "New Cron Job" -- an
       ASCII-underlined repeat of it inside the memo is terminal dressing }
@@ -16634,62 +21019,98 @@ begin
   finally
     Root.Free;
   end;
+  CronSpecChange(nil);
+end;
+
+procedure TMasterDetailForm.CronSpecChange(Sender: TObject);
+{ The editor's schedule, read back as it is typed. }
+var
+  Reading: string;
+  Spec: string;
+begin
+  if (FCronSpecReadingLabel = nil) or (FCronSpecEdit = nil) then
+    Exit;
+  Spec := Trim(FCronSpecEdit.Text);
+  Reading := CronReading(Spec);
+  if Spec = '' then
+    FCronSpecReadingLabel.Text := ''
+  else if Reading <> '' then
+    FCronSpecReadingLabel.Text := 'Runs: ' + Reading
+  else if CronFieldCount(Spec) <> 5 then
+    FCronSpecReadingLabel.Text := 'A schedule has five fields: minute, ' +
+      'hour, day of month, month, day of week.'
+  else
+    FCronSpecReadingLabel.Text := 'Runs on this schedule as written.';
 end;
 
 procedure TMasterDetailForm.CronListChange(Sender: TObject);
+{ The selected job, in the editor and in words: its schedule, what it runs
+  and where it posts, its arguments, its last run. }
 var
   Args: string;
-  Channel: string;
+  Fired: Int64;
   Memo: TMemo;
   Obj: TJSONObject;
+  Reading: string;
   Root: TJSONValue;
   Text: TStringBuilder;
 begin
   if (FCronList = nil) or (FCronList.Selected = nil) then
     Exit;
   CronLoadFromJson(FCronList.Selected.TagString);
-  if not FPaneMemos.TryGetValue('cron', Memo) then
-    Exit;
+  Memo := nil;
+  FPaneMemos.TryGetValue('cron', Memo);
 
   Root := TJSONObject.ParseJSONValue(FCronList.Selected.TagString);
   try
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
-    Channel := '--';
-    if JsonAsString(Obj, 'channel_kind') <> '' then
-      Channel := JsonAsString(Obj, 'channel_kind') + ':' +
-        JsonAsString(Obj, 'channel_target');
+    Reading := CronReading(JsonAsString(Obj, 'spec'));
     Args := JsonAsString(Obj, 'args');
-    if Args = '' then
-      Args := '(none)';
+    Fired := JsonAsInt64(Obj, 'last_fired');
     if FCronDetailTitleLabel <> nil then
       FCronDetailTitleLabel.Text := JsonAsString(Obj, 'id');
     if FCronDetailMetaLabel <> nil then
-      FCronDetailMetaLabel.Text := JsonAsString(Obj, 'spec') + '  |  ' +
-        JsonAsString(Obj, 'skill') + '  |  ' + Channel;
-    if FCronDetailMemo <> nil then
-      FCronDetailMemo.Lines.Text := 'Enabled: ' +
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True) + sLineBreak +
-        'Args: ' + Args;
+    begin
+      if JsonAsBool(Obj, 'enabled') then
+        FCronDetailMetaLabel.Text := 'Enabled'
+      else
+        FCronDetailMetaLabel.Text := 'Disabled';
+      if Reading <> '' then
+        FCronDetailMetaLabel.Text := FCronDetailMetaLabel.Text + META_SEP +
+          Reading;
+    end;
 
     Text := TStringBuilder.Create;
     try
-      Text.AppendLine('Cron Job');
-      Text.AppendLine;
-      Text.AppendLine(Format('%-12s %s', ['Id', JsonAsString(Obj, 'id')]));
-      Text.AppendLine(Format('%-12s %s', ['Spec', JsonAsString(Obj, 'spec')]));
-      Text.AppendLine(Format('%-12s %s', ['Skill', JsonAsString(Obj, 'skill')]));
-      Text.AppendLine(Format('%-12s %s', ['Channel', Channel]));
-      Text.AppendLine(Format('%-12s %s', ['Enabled',
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True)]));
-      Text.AppendLine;
-      Text.AppendLine('Args:');
-      Text.AppendLine(Args);
+      if Reading <> '' then
+        Text.AppendLine('Schedule: ' + JsonAsString(Obj, 'spec') + ' (' +
+          Reading + ')')
+      else
+        Text.AppendLine('Schedule: ' + JsonAsString(Obj, 'spec'));
+      Text.AppendLine(CronRunsText(JsonAsString(Obj, 'skill'),
+        JsonAsString(Obj, 'channel_kind')) + '.');
+      if Args <> '' then
+        Text.AppendLine('Arguments: ' + Args);
+      if Fired > 0 then
+        Text.AppendLine('Last run: ' + FriendlyAge(IntToStr(Fired)) + ' (' +
+          LocalStampText(Fired) + ')')
+      else
+        Text.AppendLine('Last run: not yet');
+      if JsonAsString(Obj, 'channel_target') <> '' then
+      begin
+        Text.AppendLine;
+        Text.AppendLine('Its webhook URL or channel is kept by the gateway ' +
+          'and not shown; saving leaves it as it is.');
+      end;
+      if FCronDetailMemo <> nil then
+        FCronDetailMemo.Lines.Text := TrimRight(Text.ToString);
       Text.AppendLine;
       Text.AppendLine('Raw JSON:');
       Text.Append(Obj.ToJSON);
-      Memo.Lines.Text := Text.ToString;
+      if Memo <> nil then
+        Memo.Lines.Text := Text.ToString;
     finally
       Text.Free;
     end;
@@ -16700,8 +21121,13 @@ begin
 end;
 
 procedure TMasterDetailForm.CronRefreshClick(Sender: TObject);
+{ The jobs the gateway is running: each its id, its schedule and that
+  schedule in words, what it runs and where it posts, its last run. The
+  job in the editor is selected again; a draft is left alone. Only the
+  latest load fills the list. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -16709,6 +21135,10 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading cron...');
+  if (FCronList <> nil) and (FCronList.Count = 0) then
+    SetListMessage(FCronList, 'Loading...');
+  Inc(FCronLoadSeq);
+  Seq := FCronLoadSeq;
 
   TTask.Run(
     procedure
@@ -16731,63 +21161,115 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          Channel: string;
-          I: Integer;
+          Count: Integer;
           DetailText: string;
+          NEnabled: Integer;
+          Fired: Int64;
+          I: Integer;
+          Item: TListBoxItem;
+          KeepEditor: Boolean;
           Memo: TMemo;
+          Reading: string;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          Target: string;
           Value: TJSONValue;
         begin
-          if FCronList <> nil then
-            FCronList.Clear;
+          if Seq <> FCronLoadSeq then
+            Exit;   { a later load owns the list }
+          KeepEditor := FCronKeepEditor;
+          FCronKeepEditor := False;
           if ErrorText <> '' then
           begin
-            if FCronStatusLabel <> nil then
-              FCronStatusLabel.Text := 'Cron failed: ' + ErrorText;
             SetStatus('cron failed');
+            SetListMessage(FCronList, 'Could not load the jobs: ' + ErrorText);
+            ShowLoadNotice('cron', 'Could not load the jobs: ' + ErrorText);
+            if FCronStatusLabel <> nil then
+              FCronStatusLabel.Text := '';
             Exit;
           end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
-          try
-            if Root is TJSONObject then
-            begin
-              Value := TJSONObject(Root).GetValue('entries');
-              if (Value is TJSONArray) and (FCronList <> nil) then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
+          ClearLoadNotice('cron');
+          Count := 0;
+          NEnabled := 0;
+          Sel := -1;
+          Target := '';
+          if FCronIdEdit <> nil then
+            Target := Trim(FCronIdEdit.Text);
+          if FCronList <> nil then
+          begin
+            FCronList.BeginUpdate;
+            try
+              FCronList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
+                begin
+                  Value := TJSONObject(Root).GetValue('entries');
+                  if Value is TJSONArray then
                   begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Channel := '--';
-                    if JsonAsString(Row, 'channel_kind') <> '' then
-                      Channel := JsonAsString(Row, 'channel_kind') + ':' +
-                        JsonAsString(Row, 'channel_target');
-                    DetailText := JsonAsString(Row, 'spec') + '  |  ' +
-                      JsonAsString(Row, 'skill') + '  |  ' + Channel;
-                    if JsonAsString(Row, 'args') <> '' then
-                      DetailText := DetailText + '  |  args: ' +
-                        JsonAsString(Row, 'args');
-                    AddCardListItem(FCronList, JsonAsString(Row, 'id'),
-                      DetailText, Row.ToJSON, 62, JsonAsBool(Row, 'enabled'));
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Reading := CronReading(JsonAsString(Row, 'spec'));
+                        DetailText := JsonAsString(Row, 'spec');
+                        if Reading <> '' then
+                          DetailText := DetailText + META_SEP + Reading;
+                        DetailText := DetailText + sLineBreak;
+                        if not JsonAsBool(Row, 'enabled') then
+                          DetailText := DetailText + 'Disabled' + META_SEP
+                        else
+                          Inc(NEnabled);
+                        DetailText := DetailText + CronRunsText(
+                          JsonAsString(Row, 'skill'), JsonAsString(Row, 'channel_kind'));
+                        Fired := JsonAsInt64(Row, 'last_fired');
+                        if Fired > 0 then
+                          DetailText := DetailText + META_SEP + 'last run ' +
+                            FriendlyAge(IntToStr(Fired))
+                        else
+                          DetailText := DetailText + META_SEP + 'not run yet';
+                        Item := AddCardListItem(FCronList, JsonAsString(Row, 'id'),
+                          DetailText, Row.ToJSON, 72, JsonAsBool(Row, 'enabled'));
+                        if Fired > 0 then
+                          SetCardHint(Item, 'Last run ' + LocalStampText(Fired));
+                        if (Target <> '') and SameText(JsonAsString(Row, 'id'),
+                          Target) then
+                          Sel := Count;
+                        Inc(Count);
+                      end;
                   end;
+                end;
+              finally
+                Root.Free;
               end;
+            finally
+              FCronList.EndUpdate;
             end;
-          finally
-            Root.Free;
+            { The job in the editor, again; the first job only when the
+              editor is empty. A save leaves the editor as saved. }
+            if (Sel < 0) and (Target = '') and (Count > 0) then
+              Sel := 0;
+            if (Sel >= 0) and not KeepEditor then
+              FCronList.ItemIndex := Sel;
           end;
-          if (FCronList <> nil) and (FCronList.Count > 0) then
-            FCronList.ItemIndex := 0;
           if FCronStatusLabel <> nil then
-            FCronStatusLabel.Text := Format('%d cron entrie(s)',
-              [IfThen(FCronList <> nil, FCronList.Count, 0)]);
+          begin
+            if Count = 0 then
+              FCronStatusLabel.Text := ''
+            else
+              FCronStatusLabel.Text := CountNoun(Count, 'job', 'jobs') +
+                META_SEP + IntToStr(NEnabled) + ' enabled';
+          end;
           if FPaneMemos.TryGetValue('cron', Memo) then
             Memo.Lines.Text := 'GET /v1/cron' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatCronText(ResponseText);
-          AddListEmptyState(FCronList,
-            'No cron jobs yet. Fill in the editor and press Save to schedule one.');
+          AddListEmptyState(FCronList, 'No scheduled jobs. A job runs one of ' +
+            'your skills on a schedule, such as 0 9 * * 1-5 for weekdays at ' +
+            '09:00, and can post what it returns to a channel. Fill in the ' +
+            'editor and Save to add one.');
           SetStatus('cron loaded');
         end);
     end);
@@ -16816,16 +21298,21 @@ begin
   if IdText = '' then
   begin
     SetStatus('cron id is required');
+    ShowTabNotice('cron', 'Give the job an id, such as morning-brief.');
     Exit;
   end;
-  if SpecText = '' then
+  if CronFieldCount(SpecText) <> 5 then
   begin
     SetStatus('cron spec is required');
+    ShowTabNotice('cron', 'The schedule needs five fields: minute, hour, ' +
+      'day of month, month, day of week (0 9 * * 1-5 is weekdays at 09:00).');
     Exit;
   end;
   if SkillText = '' then
   begin
     SetStatus('cron skill is required');
+    ShowTabNotice('cron', 'Name the skill it runs (or a workflow id, or ' +
+      '@maintain).');
     Exit;
   end;
 
@@ -16872,7 +21359,7 @@ begin
       NewCrons := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
             '', '', 'application/json', Status);
           if not IsHttpOk(Status) then
             raise Exception.CreateFmt('config HTTP %d: %s', [Status,
@@ -16951,15 +21438,19 @@ begin
             if ErrorText <> '' then
             begin
               SetStatus('cron save failed: ' + ErrorText);
+              ShowTabNotice('cron', 'Could not save ' + IdText + ': ' + ErrorText);
               Exit;
             end;
-            if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-              BodyMemo.Lines.Text := SavedConfigText;
+            ConfigTakeSaved(SavedConfigText, False);
             if FPaneMemos.TryGetValue('cron', Memo) then
               Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
                 Status.ToString + sLineBreak + sLineBreak +
                 'Saved cron job: ' + IdText;
+            ShowTabNotice('cron', 'Saved ' + IdText + ' to config.json. It ' +
+              'runs after the gateway restarts; until then the list shows ' +
+              'the jobs it is running.', False);
             ConfigRenderEditor;
+            FCronKeepEditor := True;
             CronRefreshClick(nil);
             SetStatus('cron job saved');
           end);
@@ -16981,8 +21472,12 @@ begin
   if IdText = '' then
   begin
     SetStatus('select or enter a cron id');
+    ShowTabNotice('cron', 'Select the job to remove.', False);
     Exit;
   end;
+  if not ConfirmAction(Format('Remove the job "%s"? It is taken out of ' +
+    'config.json and stops running when the gateway restarts.', [IdText])) then
+    Exit;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -17012,7 +21507,7 @@ begin
       NewCrons := nil;
       try
         try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+          ConfigText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
             '', '', 'application/json', Status);
           if not IsHttpOk(Status) then
             raise Exception.CreateFmt('config HTTP %d: %s', [Status,
@@ -17078,10 +21573,13 @@ begin
             if ErrorText <> '' then
             begin
               SetStatus('cron remove failed: ' + ErrorText);
+              ShowTabNotice('cron', 'Could not remove ' + IdText + ': ' + ErrorText);
               Exit;
             end;
-            if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-              BodyMemo.Lines.Text := SavedConfigText;
+            ShowTabNotice('cron', 'Removed ' + IdText + ' from config.json. ' +
+              'It stops when the gateway restarts; until then the list still ' +
+              'shows it.', False);
+            ConfigTakeSaved(SavedConfigText, False);
             if FPaneMemos.TryGetValue('cron', Memo) then
               Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
                 Status.ToString + sLineBreak + sLineBreak +
@@ -17099,8 +21597,13 @@ begin
 end;
 
 procedure TMasterDetailForm.StatsRefreshClick(Sender: TObject);
+{ The totals: counts with digit grouping, each provider's and model's
+  tokens with its share. A failed refresh keeps the numbers on screen and
+  says they are from the last one; "Updated" says when that was. Only the
+  latest load lands. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -17111,6 +21614,8 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading stats...');
+  Inc(FStatsLoadSeq);
+  Seq := FStatsLoadSeq;
 
   TTask.Run(
     procedure
@@ -17225,73 +21730,120 @@ begin
 
             if Count = 0 then
             begin
-              AddCardListItem(Target, 'No data', 'No token rows returned', '',
-                48, False);
+              AddListEmptyState(Target, 'Nothing counted yet.');
               Exit;
             end;
 
             for I := 0 to Count - 1 do
             begin
-              DetailText := Tokens[I].ToString + ' tokens';
-              if TotalTokens > 0 then
-                DetailText := DetailText + Format('  -  %.1f%% of total',
-                  [Tokens[I] * 100.0 / TotalTokens]);
+              DetailText := GroupedInt(Tokens[I]) + ' tokens' + META_SEP +
+                SharePercentText(Tokens[I], TotalTokens) + ' of the total';
               AddCardListItem(Target, Names[I], DetailText, Names[I], 48,
                 I = 0);
             end;
           end;
         begin
+          if Seq <> FStatsLoadSeq then
+            Exit;   { a later refresh owns the tab }
+          { A failure keeps what is on screen: the numbers from the last
+            refresh are still the best there are, and the notice says so. }
+          if ErrorText <> '' then
+          begin
+            if FStatsLoadedAt > 0 then
+              ShowLoadNotice('stats', 'Couldn''t load the totals: ' + ErrorText +
+                '. The numbers below are from ' +
+                FormatDateTime('hh:nn:ss', FStatsLoadedAt) + '.')
+            else
+            begin
+              ShowLoadNotice('stats', 'Couldn''t load the totals: ' + ErrorText + '.');
+              if FStatsUpdatedLabel <> nil then
+                FStatsUpdatedLabel.Text := 'Not loaded';
+            end;
+            SetStatus('stats failed');
+            Exit;
+          end;
+          ClearLoadNotice('stats');
+          FStatsLoadedAt := Now;
+          if FStatsUpdatedLabel <> nil then
+            FStatsUpdatedLabel.Text := 'Updated ' +
+              FormatDateTime('hh:nn:ss', FStatsLoadedAt);
           { unchanged payload -> unchanged UI. Skipping the rebuild is what
             keeps an idle auto-refresh from freeing rows under the pointer
             every tick (see StatsTimerTick). }
-          if ErrorText + '|' + ResponseText = FLastStatsPayload then
+          if ResponseText = FLastStatsPayload then
           begin
             SetStatus('stats unchanged');
             Exit;
           end;
-          FLastStatsPayload := ErrorText + '|' + ResponseText;
+          FLastStatsPayload := ResponseText;
           if FStatsSummaryList <> nil then
             FStatsSummaryList.Clear;
           if FStatsProviderList <> nil then
             FStatsProviderList.Clear;
           if FStatsModelList <> nil then
             FStatsModelList.Clear;
-          if ErrorText <> '' then
-          begin
-            if FStatsStatusLabel <> nil then
-              FStatsStatusLabel.Text := 'Stats failed: ' + ErrorText;
-            SetStatus('stats failed');
-            Exit;
-          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
-              if FStatsStatusLabel <> nil then
-                if JsonAsBool(Obj, 'stats_collection_enabled') then
-                  FStatsStatusLabel.Text := 'Aggregating ' +
-                    JsonAsInt64(Obj, 'sessions').ToString + ' session(s)'
-                else
-                  FStatsStatusLabel.Text := 'Stats collection is disabled';
+              if JsonAsBool(Obj, 'stats_collection_enabled') then
+              begin
+                ClearLoadNotice('stats', 'note:off');
+                if FStatsStatusLabel <> nil then
+                  FStatsStatusLabel.Text := GroupedCount(JsonAsInt64(Obj,
+                    'sessions'), 'session', 'sessions') + ' counted';
+              end
+              else
+              begin
+                { New turns aren't counted; Studio has no switch for it, so
+                  the notice names the setting. }
+                ShowTaggedNotice('stats', 'Usage counters are off: new turns ' +
+                  'are not counted, so these totals stay where they are. Turn ' +
+                  'on stats_collection_enabled in Settings > Advanced.',
+                  'note:off', False);
+                if FStatsStatusLabel <> nil then
+                  FStatsStatusLabel.Text := 'Usage counters are off';
+              end;
               if FStatsSummaryList <> nil then
               begin
-                AddSummary('Sessions', JsonAsInt64(Obj, 'sessions').ToString);
-                AddSummary('Turns', JsonAsInt64(Obj, 'turns').ToString);
-                AddSummary('Tool calls', JsonAsInt64(Obj, 'tool_calls').ToString);
-                AddSummary('Input tokens', JsonAsInt64(Obj, 'input_tokens').ToString);
-                AddSummary('Output tokens', JsonAsInt64(Obj, 'output_tokens').ToString);
-                AddSummary('Cache read', JsonAsInt64(Obj, 'cache_read_tokens').ToString);
-                AddSummary('Cache created', JsonAsInt64(Obj, 'cache_created_tokens').ToString);
+                AddSummary('Sessions', GroupedInt(JsonAsInt64(Obj, 'sessions')));
+                AddSummary('Turns', GroupedInt(JsonAsInt64(Obj, 'turns')));
+                AddSummary('Tool calls', GroupedInt(JsonAsInt64(Obj, 'tool_calls')));
+                AddSummary('Input tokens', GroupedInt(JsonAsInt64(Obj, 'input_tokens')));
+                AddSummary('Output tokens', GroupedInt(JsonAsInt64(Obj, 'output_tokens')));
+                AddSummary('Cache read', GroupedInt(JsonAsInt64(Obj, 'cache_read_tokens')));
+                AddSummary('Cache created', GroupedInt(JsonAsInt64(Obj, 'cache_created_tokens')));
                 AddSummary('Bytes saved',
                   FormatBytes(JsonAsInt64(Obj, 'truncation_bytes_saved')));
+                AddSummary('Keep-warm pings',
+                  GroupedInt(JsonAsInt64(Obj, 'prompt_cache_warm_pings')));
               end;
               Value := Obj.GetValue('by_provider');
               if Value is TJSONArray then
-                AddTokenRows(FStatsProviderList, TJSONArray(Value), 'provider');
+                AddTokenRows(FStatsProviderList, TJSONArray(Value), 'provider')
+              else
+                AddListEmptyState(FStatsProviderList, 'Nothing counted yet.');
               Value := Obj.GetValue('by_model');
               if Value is TJSONArray then
-                AddTokenRows(FStatsModelList, TJSONArray(Value), 'model');
+                AddTokenRows(FStatsModelList, TJSONArray(Value), 'model')
+              else
+                AddListEmptyState(FStatsModelList, 'Nothing counted yet.');
+              { Nothing counted anywhere: say where totals come from. }
+              if (JsonAsInt64(Obj, 'turns') = 0) and
+                (JsonAsInt64(Obj, 'input_tokens') = 0) and
+                (JsonAsInt64(Obj, 'output_tokens') = 0) and
+                (FStatsModelList <> nil) and (FStatsModelList.Count <= 1) then
+              begin
+                FStatsModelList.Clear;
+                if JsonAsBool(Obj, 'stats_collection_enabled') then
+                  AddListEmptyState(FStatsModelList, 'Totals appear here after ' +
+                    'the first turn: from the Chat tab, the command line, or any ' +
+                    'client of this gateway''s API.')
+                else
+                  AddListEmptyState(FStatsModelList, 'Nothing is being counted. ' +
+                    'Turn usage counters on, and totals appear after the next turn.');
+              end;
             end;
           finally
             Root.Free;
@@ -17301,6 +21853,66 @@ begin
               Status.ToString + sLineBreak + sLineBreak +
               FormatStatsText(ResponseText);
           SetStatus('stats loaded');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.StatsResetClick(Sender: TObject);
+{ POST /v1/stats/reset: every saved counter to zero. Conversations stay; a
+  session with a turn running keeps its counters, and the notice says how
+  many did. }
+var
+  Base: string;
+  SessionId: string;
+  Token: string;
+begin
+  if not ConfirmAction('Reset every usage total to zero? Conversations are ' +
+    'not touched, but the totals can''t be brought back.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('resetting stats...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST',
+          '/v1/stats/reset', '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('HTTP %d: %s', [Status, ResponseText]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Root: TJSONValue;
+          Skipped: Int64;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('stats', 'Reset failed: ' + ErrorText);
+            SetStatus('stats reset failed');
+            Exit;
+          end;
+          Skipped := 0;
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+              Skipped := JsonAsInt64(TJSONObject(Root), 'sessions_skipped');
+          finally
+            Root.Free;
+          end;
+          FLastStatsPayload := '';
+          StatsRefreshClick(nil);
+          ShowTabNotice('stats', StatsResetNote(Skipped), False);
+          SetStatus('stats reset');
         end);
     end);
 end;
@@ -17385,13 +21997,20 @@ begin
 end;
 
 procedure TMasterDetailForm.CheckpointListChange(Sender: TObject);
+{ A turn: when it was taken, the files it changed (Added / Changed, inside
+  the common folder), and what Restore would do from here. }
 var
+  Age: string;
+  BackN: Int64;
   FileArr: TJSONArray;
   FileObj: TJSONObject;
   I: Integer;
   Lines: TStringBuilder;
   Obj: TJSONObject;
   Root: TJSONValue;
+  Stamp: TDateTime;
+  Turn: Int64;
+  Ts: string;
   Value: TJSONValue;
 begin
   if (FCheckpointDetailMemo = nil) or (FCheckpointList = nil) or
@@ -17400,38 +22019,48 @@ begin
   Root := TJSONObject.ParseJSONValue(FCheckpointList.Selected.TagString);
   try
     if not (Root is TJSONObject) then
-    begin
-      FCheckpointDetailMemo.Lines.Text := FCheckpointList.Selected.TagString;
       Exit;
-    end;
     Obj := TJSONObject(Root);
+    Turn := JsonAsInt64(Obj, 'turn');
+    Ts := JsonAsString(Obj, 'ts');
+    Age := '';
+    if ParseLocalStamp(Ts, Stamp) then
+      Age := ShortAge(SecondsBetween(Now, Stamp) * IfThen(Stamp > Now, -1, 1));
+    BackN := FCheckpointCurrentTurn - Turn + 1;
+    if FCheckpointRestoreButton <> nil then
+      FCheckpointRestoreButton.Enabled := BackN >= 1;
     Lines := TStringBuilder.Create;
     try
-      Lines.AppendLine('Turn: ' + JsonAsInt64(Obj, 'turn').ToString);
-      Lines.AppendLine('Timestamp: ' + JsonAsString(Obj, 'ts'));
+      if Age <> '' then
+        Lines.AppendLine('Turn ' + IntToStr(Turn) + META_SEP + Age + ' (' +
+          StringReplace(Ts, 'T', ' ', []) + ', the gateway machine''s time)')
+      else
+        Lines.AppendLine('Turn ' + IntToStr(Turn) + META_SEP + Ts);
       Lines.AppendLine;
-      Lines.AppendLine('Files:');
       Value := Obj.GetValue('files');
-      if Value is TJSONArray then
+      if (Value is TJSONArray) and (TJSONArray(Value).Count > 0) then
       begin
         FileArr := TJSONArray(Value);
-        if FileArr.Count = 0 then
-          Lines.AppendLine('(none)')
-        else
-          for I := 0 to FileArr.Count - 1 do
-            if FileArr.Items[I] is TJSONObject then
-            begin
-              FileObj := TJSONObject(FileArr.Items[I]);
-              if JsonAsBool(FileObj, 'created') then
-                Lines.Append('+ ')
-              else
-                Lines.Append('~ ');
-              Lines.AppendLine(JsonAsString(FileObj, 'path'));
-            end;
+        for I := 0 to FileArr.Count - 1 do
+          if FileArr.Items[I] is TJSONObject then
+          begin
+            FileObj := TJSONObject(FileArr.Items[I]);
+            Lines.AppendLine(CheckpointFileKind(FCheckpointBackend,
+              JsonAsBool(FileObj, 'created')) + '  ' +
+              RelUnder(JsonAsString(FileObj, 'path'), FCheckpointRoot));
+          end;
       end
       else
-        Lines.AppendLine('(no files listed)');
-      FCheckpointDetailMemo.Lines.Text := Lines.ToString;
+        Lines.AppendLine('No files listed for this turn.');
+      Lines.AppendLine;
+      if BackN >= 1 then
+        Lines.AppendLine('Restore rewinds the workspace to before this turn: ' +
+          CountNoun(BackN, 'turn', 'turns') + ' back. Files the agent ' +
+          'created stay in place.')
+      else
+        Lines.AppendLine('This turn is past the current one, so there is ' +
+          'nothing to rewind to here.');
+      FCheckpointDetailMemo.Lines.Text := TrimRight(Lines.ToString);
     finally
       Lines.Free;
     end;
@@ -17441,8 +22070,14 @@ begin
 end;
 
 procedure TMasterDetailForm.CheckpointRefreshClick(Sender: TObject);
+{ The open chat's timeline (no chat open: the workspace's own), newest
+  turn first: each with its file count, how long ago, and the first files
+  as Added / Changed inside the folder they share. Undo, Redo and Restore
+  follow what the timeline allows. The selected turn stays selected.
+  Only the latest load fills the list. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -17450,6 +22085,10 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading checkpoints...');
+  if (FCheckpointList <> nil) and (FCheckpointList.Count = 0) then
+    SetListMessage(FCheckpointList, 'Loading...');
+  Inc(FCheckpointLoadSeq);
+  Seq := FCheckpointLoadSeq;
 
   TTask.Run(
     procedure
@@ -17472,152 +22111,279 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Age: string;
           Arr: TJSONArray;
+          CanRedo: Boolean;
+          ChatTitle: string;
+          Count: Integer;
+          Detail: string;
+          IsOn: Boolean;
           FileArr: TJSONArray;
-          FileCount: Integer;
-          Card: TRectangle;
-          FileLabel: TLabel;
           FileObj: TJSONObject;
-          FileText: string;
+          Files: string;
           I: Integer;
           Item: TListBoxItem;
           J: Integer;
+          K: Integer;
           Memo: TMemo;
-          MetaLabel: TLabel;
-          TurnLabel: TLabel;
           Obj: TJSONObject;
+          Order: TArray<Integer>;
+          Paths: TArray<string>;
+          PrevTurn: Int64;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          Stamp: TDateTime;
+          T: Integer;
+          Turns: TArray<Int64>;
           Value: TJSONValue;
+
+          procedure SetButtons(Undo, Redo: Boolean);
+          begin
+            if FCheckpointUndoButton <> nil then
+              FCheckpointUndoButton.Enabled := Undo;
+            if FCheckpointRedoButton <> nil then
+              FCheckpointRedoButton.Enabled := Redo;
+            if FCheckpointRestoreButton <> nil then
+              FCheckpointRestoreButton.Enabled := False;
+          end;
+
         begin
-          if FCheckpointList <> nil then
-            FCheckpointList.Clear;
+          if Seq <> FCheckpointLoadSeq then
+            Exit;   { a later load owns the list }
           if ErrorText <> '' then
           begin
-            if FCheckpointStatusLabel <> nil then
-              FCheckpointStatusLabel.Text := 'Checkpoints failed: ' +
-                ErrorText;
             SetStatus('checkpoints failed');
+            SetListMessage(FCheckpointList, 'Could not load the checkpoints: ' +
+              ErrorText);
+            ShowLoadNotice('checkpoints', 'Could not load the checkpoints: ' +
+              ErrorText);
+            SetButtons(False, False);
+            if FCheckpointStatusLabel <> nil then
+              FCheckpointStatusLabel.Text := '';
+            if FCheckpointFootLabel <> nil then
+              FCheckpointFootLabel.Visible := False;
             Exit;
           end;
+          ClearLoadNotice('checkpoints');
+
+          { The turn selected now, to select again. }
+          PrevTurn := -1;
+          if (FCheckpointList <> nil) and (FCheckpointList.Selected <> nil) then
+          begin
+            Root := TJSONObject.ParseJSONValue(FCheckpointList.Selected.TagString);
+            try
+              if Root is TJSONObject then
+                PrevTurn := JsonAsInt64(TJSONObject(Root), 'turn');
+            finally
+              Root.Free;
+            end;
+          end;
+
+          { Whose timeline this is. }
+          ChatTitle := '';
+          if FActiveSessionId <> '' then
+          begin
+            for I := 0 to FSessionCache.Count - 1 do
+              if FSessionCache[I].Id = FActiveSessionId then
+              begin
+                ChatTitle := FSessionCache[I].Title;
+                Break;
+              end;
+            if ChatTitle = '' then
+              ChatTitle := 'this chat';
+          end;
+
+          Count := 0;
+          Sel := -1;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
-            if Root is TJSONObject then
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            IsOn := JsonAsBool(Obj, 'enabled');
+            CanRedo := JsonAsBool(Obj, 'can_redo');
+            FCheckpointBackend := JsonAsString(Obj, 'backend');
+            FCheckpointCurrentTurn := JsonAsInt64(Obj, 'current_turn');
+
+            if FCheckpointStatusLabel <> nil then
             begin
-              Obj := TJSONObject(Root);
-              FCheckpointCurrentTurn := JsonAsInt64(Obj, 'current_turn');
-              if FCheckpointStatusLabel <> nil then
-                if JsonAsBool(Obj, 'enabled') then
-                  FCheckpointStatusLabel.Text := Format('backend %s, current turn %d, %d checkpoint(s)%s',
-                    [JsonAsString(Obj, 'backend'),
-                    JsonAsInt64(Obj, 'current_turn'),
-                    JsonAsInt64(Obj, 'count'),
-                    IfThen(JsonAsBool(Obj, 'can_redo'), ', redo available',
-                      '')])
-                else
-                  FCheckpointStatusLabel.Text := 'Checkpoints disabled';
-              Value := Obj.GetValue('turns');
-              if (Value is TJSONArray) and (FCheckpointList <> nil) then
+              if ChatTitle <> '' then
+                FCheckpointStatusLabel.Text := 'For ' + ChatTitle
+              else
+                FCheckpointStatusLabel.Text := 'No chat open: the workspace''s ' +
+                  'own timeline';
+              if not IsOn then
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + 'checkpoints are off'
+              else if SameText(FCheckpointBackend, 'legacy') then
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + 'legacy backend, no redo'
+              else
               begin
-                Arr := TJSONArray(Value);
-                for I := Arr.Count - 1 downto 0 do
-                  if Arr.Items[I] is TJSONObject then
-                  begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    FileCount := 0;
-                    FileText := '';
-                    Value := Row.GetValue('files');
-                    if Value is TJSONArray then
-                    begin
-                      FileArr := TJSONArray(Value);
-                      FileCount := FileArr.Count;
-                      for J := 0 to Min(FileArr.Count - 1, 3) do
-                        if FileArr.Items[J] is TJSONObject then
-                        begin
-                          FileObj := TJSONObject(FileArr.Items[J]);
-                          if FileText <> '' then
-                            FileText := FileText + sLineBreak;
-                          if JsonAsBool(FileObj, 'created') then
-                            FileText := FileText + '+ '
-                          else
-                            FileText := FileText + '~ ';
-                          FileText := FileText + JsonAsString(FileObj, 'path');
-                        end;
-                      if FileArr.Count > 4 then
-                        FileText := FileText + sLineBreak + Format('... %d more',
-                          [FileArr.Count - 4]);
-                    end;
-                    if FileText = '' then
-                      FileText := '(no files listed)';
-                    Item := TListBoxItem.Create(FCheckpointList);
-                    Item.Parent := FCheckpointList;
-                    Item.Text := '';
-                    Item.TagString := Row.ToJSON;
-                    Item.Height := 104;
-                    Item.HitTest := True;
-                    Item.OnClick := CardListItemClick;
-
-                    Card := TRectangle.Create(Item);
-                    Card.Parent := Item;
-                    Card.Align := TAlignLayout.Client;
-                    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, True);
-                    Card.OnClick := CardListItemClick;
-                    SetControlMargins(Card, 0, 3, 0, 3);
-                    SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-                    TurnLabel := TLabel.Create(Card);
-                    TurnLabel.Parent := Card;
-                    TurnLabel.Align := TAlignLayout.Top;
-                    TurnLabel.HitTest := False;
-                    TurnLabel.Height := ROW_TEXT;
-                    TurnLabel.Text := Format('Turn %d',
-                      [JsonAsInt64(Row, 'turn')]);
-                    TurnLabel.StyledSettings := TurnLabel.StyledSettings -
-                      [TStyledSetting.FontColor, TStyledSetting.Style];
-                    UseStyledLabelColor(TurnLabel);
-                    TurnLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-
-                    MetaLabel := TLabel.Create(Card);
-                    MetaLabel.Parent := Card;
-                    MetaLabel.Align := TAlignLayout.Top;
-                    MetaLabel.HitTest := False;
-                    MetaLabel.Height := 18;
-                    MetaLabel.Text := Format('%s  |  %d file(s)',
-                      [JsonAsString(Row, 'ts'), FileCount]);
-                    MetaLabel.StyledSettings := MetaLabel.StyledSettings -
-                      [TStyledSetting.Size];
-                    UseStyledLabelColor(MetaLabel);
-                    MetaLabel.TextSettings.Font.Size := TXT_BODY;
-
-                    FileLabel := TLabel.Create(Card);
-                    FileLabel.Parent := Card;
-                    FileLabel.Align := TAlignLayout.Client;
-                    FileLabel.HitTest := False;
-                    FileLabel.Text := FileText;
-                    FileLabel.WordWrap := True;
-                    FileLabel.StyledSettings := FileLabel.StyledSettings -
-                      [TStyledSetting.Size];
-                    UseStyledLabelColor(FileLabel);
-                    FileLabel.TextSettings.Font.Size := TXT_BODY;
-                  end;
+                FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                  META_SEP + FCheckpointBackend + ' backend';
+                if CanRedo then
+                  FCheckpointStatusLabel.Text := FCheckpointStatusLabel.Text +
+                    META_SEP + 'Redo available';
               end;
-              if (FCheckpointList <> nil) and (FCheckpointList.Count > 0) then
-              begin
-                FCheckpointList.ItemIndex := 0;
-                CheckpointListChange(FCheckpointList);
-              end
-              else if FCheckpointDetailMemo <> nil then
-                FCheckpointDetailMemo.Lines.Text := 'No checkpoints returned for this chat.';
+              FCheckpointStatusLabel.Hint := FCheckpointStatusLabel.Text;
+            end;
+            SetButtons(IsOn and (JsonAsInt64(Obj, 'count') > 0),
+              IsOn and CanRedo);
+            if FCheckpointRedoButton <> nil then
+            begin
+              if SameText(FCheckpointBackend, 'legacy') then
+                FCheckpointRedoButton.Hint := 'Redo needs the zpaq backend'
+              else
+                FCheckpointRedoButton.Hint := 'Put back the last undone turn';
+            end;
+
+            { The turns, newest first, and every file path for the folder
+              they share. }
+            Value := Obj.GetValue('turns');
+            Arr := nil;
+            if IsOn and (Value is TJSONArray) then
+              Arr := TJSONArray(Value);
+            SetLength(Order, 0);
+            SetLength(Turns, 0);
+            SetLength(Paths, 0);
+            if Arr <> nil then
+              for I := 0 to Arr.Count - 1 do
+                if Arr.Items[I] is TJSONObject then
+                begin
+                  Row := TJSONObject(Arr.Items[I]);
+                  T := Length(Order);
+                  SetLength(Order, T + 1);
+                  SetLength(Turns, T + 1);
+                  { insertion by turn, descending }
+                  J := T;
+                  while (J > 0) and (Turns[J - 1] < JsonAsInt64(Row, 'turn')) do
+                  begin
+                    Order[J] := Order[J - 1];
+                    Turns[J] := Turns[J - 1];
+                    Dec(J);
+                  end;
+                  Order[J] := I;
+                  Turns[J] := JsonAsInt64(Row, 'turn');
+                  Value := Row.GetValue('files');
+                  if Value is TJSONArray then
+                    for K := 0 to TJSONArray(Value).Count - 1 do
+                      if TJSONArray(Value).Items[K] is TJSONObject then
+                      begin
+                        SetLength(Paths, Length(Paths) + 1);
+                        Paths[High(Paths)] := JsonAsString(
+                          TJSONObject(TJSONArray(Value).Items[K]), 'path');
+                      end;
+                end;
+            FCheckpointRoot := CommonDir(Paths);
+
+            if FCheckpointList <> nil then
+            begin
+              FCheckpointList.BeginUpdate;
+              try
+                FCheckpointList.Clear;
+                for I := 0 to High(Order) do
+                begin
+                  Row := TJSONObject(Arr.Items[Order[I]]);
+                  FileArr := nil;
+                  if Row.GetValue('files') is TJSONArray then
+                    FileArr := TJSONArray(Row.GetValue('files'));
+                  Files := '';
+                  if FileArr <> nil then
+                    for J := 0 to Min(FileArr.Count - 1, 2) do
+                      if FileArr.Items[J] is TJSONObject then
+                      begin
+                        FileObj := TJSONObject(FileArr.Items[J]);
+                        if Files <> '' then
+                          Files := Files + ', ';
+                        Files := Files + CheckpointFileKind(FCheckpointBackend,
+                          JsonAsBool(FileObj, 'created')) + ' ' +
+                          RelUnder(JsonAsString(FileObj, 'path'), FCheckpointRoot);
+                      end;
+                  if (FileArr <> nil) and (FileArr.Count > 3) then
+                    Files := Files + ' and ' + IntToStr(FileArr.Count - 3) + ' more';
+                  if FileArr <> nil then
+                    Detail := CountNoun(FileArr.Count, 'file', 'files')
+                  else
+                    Detail := 'no files';
+                  Age := '';
+                  if ParseLocalStamp(JsonAsString(Row, 'ts'), Stamp) then
+                    Age := ShortAge(SecondsBetween(Now, Stamp) *
+                      IfThen(Stamp > Now, -1, 1));
+                  if Age <> '' then
+                    Detail := Detail + META_SEP + Age;
+                  if Files <> '' then
+                    Detail := Detail + sLineBreak + Files;
+                  if I = 0 then
+                    Item := AddCardListItem(FCheckpointList, 'Turn ' +
+                      IntToStr(Turns[I]) + META_SEP + 'Latest', Detail,
+                      Row.ToJSON, 72, True)
+                  else
+                    Item := AddCardListItem(FCheckpointList, 'Turn ' +
+                      IntToStr(Turns[I]), Detail, Row.ToJSON, 72, False);
+                  SetCardHint(Item, StringReplace(JsonAsString(Row, 'ts'),
+                    'T', ' ', []) + ' (the gateway machine''s time)');
+                  if Turns[I] = PrevTurn then
+                    Sel := I;
+                  Inc(Count);
+                end;
+              finally
+                FCheckpointList.EndUpdate;
+              end;
             end;
           finally
             Root.Free;
           end;
+
+          if FCheckpointHeader <> nil then
+          begin
+            if Count > 0 then
+              FCheckpointHeader.Text := 'Turns (' + IntToStr(Count) + ')'
+            else
+              FCheckpointHeader.Text := 'Turns';
+          end;
+          if FCheckpointFootLabel <> nil then
+          begin
+            FCheckpointFootLabel.Visible := Count > 0;
+            FCheckpointFootLabel.Text := 'Times are the gateway machine''s ' +
+              'local time.';
+            if FCheckpointRoot <> '' then
+              FCheckpointFootLabel.Text := FCheckpointFootLabel.Text +
+                ' Paths are under ' + FCheckpointRoot + '.';
+            FCheckpointFootLabel.Text := FCheckpointFootLabel.Text +
+              ' Undo and Restore leave files the agent created in place.';
+          end;
+
+          if not IsOn then
+            AddListEmptyState(FCheckpointList, 'Checkpoints are off. PasClaw ' +
+              'is not keeping copies of the files the agent edits, so there is ' +
+              'nothing to undo. Turn on edit checkpoints in Settings, then ' +
+              'restart the gateway.')
+          else if ChatTitle <> '' then
+            AddListEmptyState(FCheckpointList, 'No checkpoints yet. When the ' +
+              'agent edits a file, PasClaw saves a copy first and the turn ' +
+              'appears here, so you can rewind it. Nothing has been edited in ' +
+              'this chat yet.')
+          else
+            AddListEmptyState(FCheckpointList, 'No checkpoints yet. No chat ' +
+              'is open, so this is the workspace''s own timeline, and nothing ' +
+              'has been edited in it yet.');
+
+          if (FCheckpointList <> nil) and (Count > 0) then
+          begin
+            if Sel < 0 then
+              Sel := 0;
+            FCheckpointList.ItemIndex := Sel;
+            CheckpointListChange(FCheckpointList);
+          end
+          else if FCheckpointDetailMemo <> nil then
+            FCheckpointDetailMemo.Lines.Text := 'Select a turn to see the ' +
+              'files it changed, and Restore to rewind to before it.';
           if FPaneMemos.TryGetValue('checkpoints', Memo) then
             Memo.Lines.Text := 'GET /v1/checkpoints' + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               FormatCheckpointText(ResponseText);
-          AddListEmptyState(FCheckpointList,
-            'No checkpoints yet. They appear as the agent edits workspace files.');
           SetStatus('checkpoints loaded');
         end);
     end);
@@ -17662,6 +22428,10 @@ begin
       SetStatus('checkpoint is not before current turn');
       Exit;
     end;
+    if not ConfirmAction(Format('Rewind the workspace to before turn %d ' +
+      '(%s back)? Files changed since then go back to how they were; files ' +
+      'the agent created stay in place.', [Turn, CountNoun(N, 'turn', 'turns')])) then
+      Exit;
     Endpoint := '/v1/checkpoints/undo?n=' + N.ToString;
   end
   else if (Kind = 'undo') or (Kind = 'redo') then
@@ -17801,11 +22571,70 @@ begin
     RelayRefreshClick(nil);
 end;
 
-procedure TMasterDetailForm.RelayWorkerListChange(Sender: TObject);
+procedure TMasterDetailForm.RelayBuildMetrics;
+{ The five relay numbers as cards, once; RelayRefreshClick rewrites their
+  values. }
+const
+  Names: array[0..4] of string = ('Workers online', 'Waiting', 'In flight',
+    'Completed', 'Failed');
 var
-  Caps: string;
+  Card: TRectangle;
+  I: Integer;
+  It: TListBoxItem;
+  NameLabel: TLabel;
+  ValueLabel: TLabel;
+begin
+  if FRelayStatsList = nil then
+    Exit;
+  for I := 0 to High(Names) do
+  begin
+    It := TListBoxItem.Create(FRelayStatsList);
+    It.Parent := FRelayStatsList;
+    It.Text := '';
+    It.Height := ROW_CARD;
+    It.HitTest := False;
+
+    Card := TRectangle.Create(It);
+    Card.Parent := It;
+    Card.Align := TAlignLayout.Client;
+    Card.HitTest := False;
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, False);
+    SetControlMargins(Card, 0, 3, 0, 3);
+    SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
+
+    NameLabel := TLabel.Create(Card);
+    NameLabel.Parent := Card;
+    NameLabel.Align := TAlignLayout.Top;
+    NameLabel.Height := 18;
+    NameLabel.Text := Names[I];
+    NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
+    UseStyledLabelColor(NameLabel);
+    NameLabel.TextSettings.Font.Size := TXT_BODY;
+
+    ValueLabel := TLabel.Create(Card);
+    ValueLabel.Parent := Card;
+    ValueLabel.Align := TAlignLayout.Client;
+    ValueLabel.Text := '-';
+    ValueLabel.StyledSettings := ValueLabel.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+    UseStyledLabelColor(ValueLabel);
+    ValueLabel.TextSettings.Font.Size := TXT_DISPLAY;
+    ValueLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
+    ValueLabel.TextSettings.VertAlign := TTextAlign.Center;
+    FRelayMetricLabels[I] := ValueLabel;
+  end;
+end;
+
+procedure TMasterDetailForm.RelayWorkerListChange(Sender: TObject);
+{ A worker: online or stale, when the gateway last heard from it, how many
+  requests it served, its models. }
+var
+  AgeKnown: Boolean;
+  AgeMs: Int64;
+  Caps: TArray<string>;
   CapsArr: TJSONArray;
   I: Integer;
+  Models: string;
   Obj: TJSONObject;
   Root: TJSONValue;
   Value: TJSONValue;
@@ -17819,29 +22648,49 @@ begin
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
-    Caps := '';
+    SetLength(Caps, 0);
     Value := Obj.GetValue('caps');
     if Value is TJSONArray then
     begin
       CapsArr := TJSONArray(Value);
+      SetLength(Caps, CapsArr.Count);
       for I := 0 to CapsArr.Count - 1 do
-      begin
-        if Caps <> '' then
-          Caps := Caps + ', ';
-        Caps := Caps + CapsArr.Items[I].Value;
-      end;
+        Caps[I] := CapsArr.Items[I].Value;
     end;
-    if Caps = '' then
-      Caps := '(wildcard)';
+    Models := RelayModelsText(Caps);
+    AgeKnown := Obj.GetValue('last_seen_age_ms') is TJSONNumber;
+    AgeMs := JsonAsInt64(Obj, 'last_seen_age_ms');
 
     if FRelayWorkerDetailTitleLabel <> nil then
       FRelayWorkerDetailTitleLabel.Text := JsonAsString(Obj, 'id');
     if FRelayWorkerDetailMetaLabel <> nil then
-      FRelayWorkerDetailMetaLabel.Text := Caps;
+    begin
+      if AgeKnown and (AgeMs > RELAY_STALE_MS) then
+        FRelayWorkerDetailMetaLabel.Text := 'Stale' + META_SEP + Models
+      else
+        FRelayWorkerDetailMetaLabel.Text := 'Online' + META_SEP + Models;
+      FRelayWorkerDetailMetaLabel.Hint := Models;
+    end;
     if FRelayWorkerDetailMemo <> nil then
-      FRelayWorkerDetailMemo.Lines.Text := Format('Requests seen: %d%sLast seen: %s',
-        [JsonAsInt64(Obj, 'requests_seen'), sLineBreak,
-        JsonAsString(Obj, 'last_seen')]);
+    begin
+      if not AgeKnown then
+        FRelayWorkerDetailMemo.Lines.Text := 'Last seen: unknown (an older ' +
+          'gateway sends only its own clock time: ' +
+          JsonAsString(Obj, 'last_seen') + ').'
+      else if AgeMs > RELAY_STALE_MS then
+        FRelayWorkerDetailMemo.Lines.Text := 'Stale: the gateway hasn''t ' +
+          'heard from it for over 30 s (last ' + RelayAgeText(AgeMs) + ').'
+      else
+        FRelayWorkerDetailMemo.Lines.Text := 'Online: connected and waiting ' +
+          'for work (heard from ' + RelayAgeText(AgeMs) + ').';
+      FRelayWorkerDetailMemo.Lines.Add('Requests served: ' +
+        GroupedInt(JsonAsInt64(Obj, 'requests_seen')));
+      if Length(Caps) = 0 then
+        FRelayWorkerDetailMemo.Lines.Add('Models: it names none, so it ' +
+          'takes requests for any model.')
+      else
+        FRelayWorkerDetailMemo.Lines.Add('Models: ' + Models);
+    end;
     SetStatus('relay worker selected');
   finally
     Root.Free;
@@ -17849,8 +22698,15 @@ begin
 end;
 
 procedure TMasterDetailForm.RelayRefreshClick(Sender: TObject);
+{ The relay's numbers, its workers (online or stale, when last heard from,
+  requests served, models; the one this Studio runs marked), and which
+  provider sends work to them. Rows are rebuilt only when a worker, its
+  models or its count changed; otherwise each poll rewrites their ages in
+  place. Only the latest load lands. }
 var
   Base: string;
+  Mine: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -17862,177 +22718,303 @@ begin
   SessionId := FActiveSessionId;
   if FRelayUrlEdit <> nil then
     FRelayUrlEdit.Text := Base;
+  Mine := '';
+  if RelayWorkerRunning and (FRelayWorkerIdEdit <> nil) then
+    Mine := Trim(FRelayWorkerIdEdit.Text);
+  { The worker token, once, so Reveal and the snippets have it. }
+  if not FRelayTokenTried and (FRelayTokenJson = '') then
+  begin
+    FRelayTokenTried := True;
+    RelayTokenClick(nil);
+  end;
   SetStatus('loading relay status...');
+  Inc(FRelayLoadSeq);
+  Seq := FRelayLoadSeq;
 
   TTask.Run(
     procedure
     var
       ErrorText: string;
+      ProvidersText: string;
       ResponseText: string;
       Status: Integer;
+      StatusProviders: Integer;
     begin
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET',
           '/v1/relay/status', '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('relay HTTP %d: %s', [Status, ResponseText]);
+        if Status = 503 then
+          raise Exception.Create('The relay is turned off on this gateway.')
+        else if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('Couldn''t load the workers (HTTP %d).',
+            [Status]);
       except
         on E: Exception do
           ErrorText := E.Message;
+      end;
+      try
+        ProvidersText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/providers', '', '', 'application/json', StatusProviders);
+        if not IsHttpOk(StatusProviders) then
+          ProvidersText := '';
+      except
+        ProvidersText := '';
       end;
 
       TThread.Queue(nil,
         procedure
         var
+          Age: Int64;
           Arr: TJSONArray;
-          Caps: string;
           CapsArr: TJSONArray;
+          CapsList: TArray<string>;
+          DefaultName: string;
+          Details: TArray<string>;
           I: Integer;
+          Ids: TArray<string>;
+          Item: TListBoxItem;
           J: Integer;
+          Jsons: TArray<string>;
+          K: Integer;
+          Known: Boolean;
           Memo: TMemo;
+          ModelsText: string;
+          N: Integer;
           Obj: TJSONObject;
+          Online: Integer;
+          ProvState: string;
+          Relays: TArray<string>;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          SelId: string;
+          ServedN: Int64;
+          Sig: string;
+          StaleCount: Integer;
           Value: TJSONValue;
-          procedure AddMetric(const Name, ValueText: string);
-          var
-            Card: TRectangle;
-            It: TListBoxItem;
-            NameLabel: TLabel;
-            ValueLabel: TLabel;
+
+          procedure SetMetrics(const A, B, C, D, E: string);
           begin
-            It := TListBoxItem.Create(FRelayStatsList);
-            It.Parent := FRelayStatsList;
-            It.Text := '';
-            It.Height := ROW_CARD;
-
-            Card := TRectangle.Create(It);
-            Card.Parent := It;
-            Card.Align := TAlignLayout.Client;
-            StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, False);
-            SetControlMargins(Card, 0, 3, 0, 3);
-            SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-            NameLabel := TLabel.Create(Card);
-            NameLabel.Parent := Card;
-            NameLabel.Align := TAlignLayout.Top;
-            NameLabel.Height := 18;
-            NameLabel.Text := Name;
-            NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
-            UseStyledLabelColor(NameLabel);
-            NameLabel.TextSettings.Font.Size := TXT_BODY;
-
-            ValueLabel := TLabel.Create(Card);
-            ValueLabel.Parent := Card;
-            ValueLabel.Align := TAlignLayout.Client;
-            ValueLabel.Text := ValueText;
-            ValueLabel.StyledSettings := ValueLabel.StyledSettings -
-              [TStyledSetting.FontColor, TStyledSetting.Size,
-              TStyledSetting.Style];
-            UseStyledLabelColor(ValueLabel);
-            ValueLabel.TextSettings.Font.Size := TXT_DISPLAY;
-            ValueLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-            ValueLabel.TextSettings.VertAlign := TTextAlign.Center;
+            if FRelayMetricLabels[0] <> nil then FRelayMetricLabels[0].Text := A;
+            if FRelayMetricLabels[1] <> nil then FRelayMetricLabels[1].Text := B;
+            if FRelayMetricLabels[2] <> nil then FRelayMetricLabels[2].Text := C;
+            if FRelayMetricLabels[3] <> nil then FRelayMetricLabels[3].Text := D;
+            if FRelayMetricLabels[4] <> nil then FRelayMetricLabels[4].Text := E;
           end;
+
         begin
-          { see StatsRefreshClick: identical payload means identical UI, so
-            do not tear down and rebuild rows every 5-second tick }
-          if ErrorText + '|' + ResponseText = FLastRelayPayload then
+          if Seq <> FRelayLoadSeq then
+            Exit;   { a later poll owns the tab }
+
+          { The provider line, from GET /v1/providers. }
+          if FRelayProviderLabel <> nil then
           begin
-            SetStatus('relay unchanged');
-            Exit;
+            SetLength(Relays, 0);
+            DefaultName := '';
+            ProvState := 'warn';
+            Root := TJSONObject.ParseJSONValue(ProvidersText);
+            try
+              if Root is TJSONObject then
+              begin
+                DefaultName := JsonAsString(TJSONObject(Root), 'default');
+                Value := TJSONObject(Root).GetValue('providers');
+                if Value is TJSONArray then
+                  for I := 0 to TJSONArray(Value).Count - 1 do
+                    if (TJSONArray(Value).Items[I] is TJSONObject) and
+                      SameText(JsonAsString(TJSONObject(TJSONArray(Value).Items[I]),
+                      'kind'), 'relay') then
+                    begin
+                      SetLength(Relays, Length(Relays) + 1);
+                      Relays[High(Relays)] := JsonAsString(
+                        TJSONObject(TJSONArray(Value).Items[I]), 'name');
+                    end;
+                FRelayProviderLabel.Text := RelayProviderText(Relays,
+                  DefaultName, ProvState);
+              end
+              else
+                FRelayProviderLabel.Text := 'Couldn''t check which providers ' +
+                  'use the relay.';
+            finally
+              Root.Free;
+            end;
+            if ProvState = 'warn' then
+              StyleLabel(FRelayProviderLabel, UI_WARN, TXT_BODY, False)
+            else
+              StyleLabel(FRelayProviderLabel, UI_MUTED, TXT_BODY, False);
           end;
-          FLastRelayPayload := ErrorText + '|' + ResponseText;
-          if FRelayStatsList <> nil then
-            FRelayStatsList.Clear;
-          if FRelayWorkersList <> nil then
-          begin
-            { the rebuild below reselects row 0 and calls the change handler
-              itself; change events from a list mid-teardown act on dying
-              rows }
-            FRelayWorkersList.OnChange := nil;
-            FRelayWorkersList.Clear;
-          end;
+
           if ErrorText <> '' then
           begin
-            if FRelayStatusLabel <> nil then
-              FRelayStatusLabel.Text := 'Relay failed: ' + ErrorText;
             SetStatus('relay failed');
+            SetMetrics('-', '-', '-', '-', '-');
+            FRelaySig := '';
             if FRelayWorkersList <> nil then
-              FRelayWorkersList.OnChange := RelayWorkerListChange;
+            begin
+              FRelayWorkersList.OnChange := nil;
+              try
+                SetListMessage(FRelayWorkersList, ErrorText);
+              finally
+                FRelayWorkersList.OnChange := RelayWorkerListChange;
+              end;
+            end;
+            ShowLoadNotice('relay', ErrorText);
+            if FRelayStatusLabel <> nil then
+              FRelayStatusLabel.Text := '';
             Exit;
           end;
+          ClearLoadNotice('relay');
+
+          { The workers, and what each row says. }
+          N := 0;
+          Online := 0;
+          StaleCount := 0;
+          Sig := Mine;
+          SetLength(Ids, 0);
+          SetLength(Details, 0);
+          SetLength(Jsons, 0);
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
-            if Root is TJSONObject then
-            begin
-              Obj := TJSONObject(Root);
-              if FRelayStatsList <> nil then
-              begin
-                AddMetric('Workers', JsonAsInt64(Obj, 'connected_workers').ToString);
-                AddMetric('Pending', JsonAsInt64(Obj, 'pending_requests').ToString);
-                AddMetric('Inflight', JsonAsInt64(Obj, 'inflight_requests').ToString);
-                AddMetric('Completed', JsonAsInt64(Obj, 'total_completed').ToString);
-                AddMetric('Failed', JsonAsInt64(Obj, 'total_failed').ToString);
-              end;
-              if FRelayStatusLabel <> nil then
-                FRelayStatusLabel.Text := Format('%d worker(s), %d pending, %d inflight',
-                  [JsonAsInt64(Obj, 'connected_workers'),
-                  JsonAsInt64(Obj, 'pending_requests'),
-                  JsonAsInt64(Obj, 'inflight_requests')]);
-              Value := Obj.GetValue('workers');
-              if (Value is TJSONArray) and (FRelayWorkersList <> nil) then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            Arr := nil;
+            if Obj.GetValue('workers') is TJSONArray then
+              Arr := TJSONArray(Obj.GetValue('workers'));
+            if Arr <> nil then
+              for I := 0 to Arr.Count - 1 do
+                if Arr.Items[I] is TJSONObject then
+                begin
+                  Row := TJSONObject(Arr.Items[I]);
+                  SetLength(CapsList, 0);
+                  if Row.GetValue('caps') is TJSONArray then
                   begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Caps := '';
-                    Value := Row.GetValue('caps');
-                    if Value is TJSONArray then
-                    begin
-                      CapsArr := TJSONArray(Value);
-                      for J := 0 to CapsArr.Count - 1 do
-                      begin
-                        if Caps <> '' then
-                          Caps := Caps + ', ';
-                        Caps := Caps + CapsArr.Items[J].Value;
-                      end;
-                    end;
-                    if Caps = '' then
-                      Caps := '(wildcard)';
-                    AddCardListItem(FRelayWorkersList, JsonAsString(Row, 'id'),
-                      Format('%s  |  seen %d  |  last %s', [Caps,
-                      JsonAsInt64(Row, 'requests_seen'),
-                      JsonAsString(Row, 'last_seen')]), Row.ToJSON, 62,
-                      I = 0);
+                    CapsArr := TJSONArray(Row.GetValue('caps'));
+                    SetLength(CapsList, CapsArr.Count);
+                    for K := 0 to CapsArr.Count - 1 do
+                      CapsList[K] := CapsArr.Items[K].Value;
                   end;
-              end;
-              if FRelayWorkersList <> nil then
-                if FRelayWorkersList.Count > 0 then
-                begin
-                  FRelayWorkersList.ItemIndex := 0;
-                  RelayWorkerListChange(FRelayWorkersList);
-                end
-                else
-                begin
-                  AddCardListItem(FRelayWorkersList, 'No workers connected',
-                    'Start or connect a relay worker to serve local requests.',
-                    '', 58, False);
-                  if FRelayWorkerDetailTitleLabel <> nil then
-                    FRelayWorkerDetailTitleLabel.Text := 'No workers connected';
-                  if FRelayWorkerDetailMetaLabel <> nil then
-                    FRelayWorkerDetailMetaLabel.Text := 'Relay idle';
-                  if FRelayWorkerDetailMemo <> nil then
-                    FRelayWorkerDetailMemo.Lines.Text :=
-                      'Start or connect a relay worker to serve local requests.';
+                  ModelsText := RelayModelsText(CapsList);
+                  ServedN := JsonAsInt64(Row, 'requests_seen');
+                  Known := Row.GetValue('last_seen_age_ms') is TJSONNumber;
+                  Age := JsonAsInt64(Row, 'last_seen_age_ms');
+                  SetLength(Ids, N + 1);
+                  SetLength(Details, N + 1);
+                  SetLength(Jsons, N + 1);
+                  Ids[N] := JsonAsString(Row, 'id');
+                  if Known and (Age > RELAY_STALE_MS) then
+                  begin
+                    Inc(StaleCount);
+                    Details[N] := 'Stale';
+                  end
+                  else
+                  begin
+                    Inc(Online);
+                    Details[N] := 'Online';
+                  end;
+                  if Known then
+                    Details[N] := Details[N] + META_SEP + 'seen ' +
+                      RelayAgeText(Age)
+                  else
+                    Details[N] := Details[N] + META_SEP + 'last seen unknown';
+                  Details[N] := Details[N] + META_SEP + GroupedCount(ServedN,
+                    'request', 'requests') + sLineBreak + ModelsText;
+                  Jsons[N] := Row.ToJSON;
+                  Sig := Sig + #10 + Ids[N] + #9 + ModelsText + #9 +
+                    IntToStr(ServedN);
+                  Inc(N);
                 end;
-            end;
+            SetMetrics(GroupedInt(Online),
+              GroupedInt(JsonAsInt64(Obj, 'pending_requests')),
+              GroupedInt(JsonAsInt64(Obj, 'inflight_requests')),
+              GroupedInt(JsonAsInt64(Obj, 'total_completed')),
+              GroupedInt(JsonAsInt64(Obj, 'total_failed')));
+            if FRelayStatusLabel <> nil then
+              FRelayStatusLabel.Text := RelayWorkersSummary(Online, StaleCount) +
+                META_SEP + GroupedInt(JsonAsInt64(Obj, 'pending_requests')) +
+                ' waiting' + META_SEP +
+                GroupedInt(JsonAsInt64(Obj, 'inflight_requests')) + ' in flight';
           finally
             Root.Free;
-            if FRelayWorkersList <> nil then
-              FRelayWorkersList.OnChange := RelayWorkerListChange;
+          end;
+
+          if FRelayWorkersList <> nil then
+          begin
+            if (N > 0) and (Sig = FRelaySig) and (FRelayWorkersList.Count = N) then
+            begin
+              { The same workers: their states and ages, in place. }
+              for I := 0 to N - 1 do
+              begin
+                Item := FRelayWorkersList.ListItems[I];
+                SetCardDetail(Item, Details[I]);
+                Item.TagString := Jsons[I];
+              end;
+              if FRelayWorkersList.Selected <> nil then
+                RelayWorkerListChange(FRelayWorkersList);
+            end
+            else
+            begin
+              FRelaySig := Sig;
+              { The worker selected now, to select again. }
+              SelId := '';
+              if FRelayWorkersList.Selected <> nil then
+              begin
+                Root := TJSONObject.ParseJSONValue(FRelayWorkersList.Selected.TagString);
+                try
+                  if Root is TJSONObject then
+                    SelId := JsonAsString(TJSONObject(Root), 'id');
+                finally
+                  Root.Free;
+                end;
+              end;
+              Sel := -1;
+              { change events from a list mid-teardown act on dying rows }
+              FRelayWorkersList.OnChange := nil;
+              try
+                FRelayWorkersList.BeginUpdate;
+                try
+                  FRelayWorkersList.Clear;
+                  for J := 0 to N - 1 do
+                  begin
+                    if (Mine <> '') and (Ids[J] = Mine) then
+                      AddCardListItem(FRelayWorkersList, Ids[J] + META_SEP +
+                        'This Studio', Details[J], Jsons[J], 72, True)
+                    else
+                      AddCardListItem(FRelayWorkersList, Ids[J], Details[J],
+                        Jsons[J], 72, False);
+                    if (SelId <> '') and (Ids[J] = SelId) then
+                      Sel := J;
+                  end;
+                finally
+                  FRelayWorkersList.EndUpdate;
+                end;
+                if N = 0 then
+                  AddListEmptyState(FRelayWorkersList, 'No workers connected. A ' +
+                    'worker is a machine that runs models for this gateway: start ' +
+                    'one here with Connect, or run pasclaw relay on another ' +
+                    'machine. It shows up as soon as it connects.')
+                else
+                begin
+                  if Sel < 0 then
+                    Sel := 0;
+                  FRelayWorkersList.ItemIndex := Sel;
+                end;
+              finally
+                FRelayWorkersList.OnChange := RelayWorkerListChange;
+              end;
+              if N > 0 then
+                RelayWorkerListChange(FRelayWorkersList)
+              else
+              begin
+                if FRelayWorkerDetailTitleLabel <> nil then
+                  FRelayWorkerDetailTitleLabel.Text := 'No workers connected';
+                if FRelayWorkerDetailMetaLabel <> nil then
+                  FRelayWorkerDetailMetaLabel.Text := '';
+                if FRelayWorkerDetailMemo <> nil then
+                  FRelayWorkerDetailMemo.Lines.Text := 'Start a worker with ' +
+                    'Connect, or run pasclaw relay on another machine with the ' +
+                    'worker token.';
+              end;
+            end;
           end;
           if FPaneMemos.TryGetValue('relay', Memo) then
             Memo.Lines.Text := 'GET /v1/relay/status' + sLineBreak +
@@ -18053,7 +23035,7 @@ begin
   FRelayTokenEdit.Password := not FRelayTokenEdit.Password;
   if FRelayShowTokenButton <> nil then
     if FRelayTokenEdit.Password then
-      FRelayShowTokenButton.Text := 'Show'
+      FRelayShowTokenButton.Text := 'Reveal'
     else
       FRelayShowTokenButton.Text := 'Hide';
 
@@ -18101,6 +23083,8 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('relay token failed: ' + ErrorText);
+            ShowTabNotice('relay', 'Couldn''t fetch the worker token: ' +
+              ErrorText);
             Exit;
           end;
           RelayToken := '';
@@ -18116,6 +23100,9 @@ begin
             FRelayUrlEdit.Text := Base;
           if FRelayTokenEdit <> nil then
             FRelayTokenEdit.Text := RelayToken;
+          { Reveal has something to show only now. }
+          if FRelayShowTokenButton <> nil then
+            FRelayShowTokenButton.Enabled := RelayToken <> '';
           RelayRenderSnippets(nil);
           if FPaneMemos.TryGetValue('relay', Memo) then
             Memo.Lines.Text := FormatRelayTokenText(FRelayTokenJson);
@@ -18399,9 +23386,11 @@ begin
   if FOnboardingOverlay <> nil then
     FOnboardingOverlay.Visible := False;
   SelectTabByText('Memory');
-  if FMemoryTabs <> nil then
-    FMemoryTabs.TabIndex := 2;
-  MemorySetupLoadClick(nil);
+  { Switching to Setup loads it (MemoryTabsChange); already there, load. }
+  if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex <> 2) then
+    FMemoryTabs.TabIndex := 2
+  else
+    MemorySetupLoadClick(nil);
   SetStatus('onboarding: memory setup');
 end;
 
@@ -18495,10 +23484,16 @@ begin
 end;
 
 procedure TMasterDetailForm.FileDetailCopyClick(Sender: TObject);
+{ An open text file as read, without the line numbers; anything else as
+  the viewer shows it. }
 var
   Clipboard: IFMXClipboardService;
+  Text: string;
 begin
-  if (FFileDetailMemo = nil) or (Trim(FFileDetailMemo.Lines.Text) = '') then
+  Text := FFileOpenText;
+  if (Text = '') and (FFileDetailMemo <> nil) then
+    Text := FFileDetailMemo.Lines.Text;
+  if Trim(Text) = '' then
   begin
     SetStatus('no file detail to copy');
     Exit;
@@ -18506,17 +23501,21 @@ begin
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FFileDetailMemo.Lines.Text));
-    SetStatus('file detail copied');
+    Clipboard.SetClipboard(TValue.From<string>(Text));
+    SetStatus('file copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.FilesOpenPath(const Path: string);
+{ A folder: its entries, folders first then by name, each with its size
+  and age; the breadcrumb; the count. The open file stays in the viewer.
+  Only the latest load fills the list. }
 var
   Base: string;
   Endpoint: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -18528,9 +23527,10 @@ begin
     Endpoint := Endpoint + '?path=' + UrlEncode(Trim(Path));
   if FEndpointEdits.ContainsKey('files') then
     FEndpointEdits['files'].Text := Endpoint;
-  if FFilePreviewImage <> nil then
-    FFilePreviewImage.Visible := False;
   SetStatus('loading files...');
+  SetListMessage(FFileList, 'Loading...');
+  Inc(FFilesLoadSeq);
+  Seq := FFilesLoadSeq;
 
   TTask.Run(
     procedure
@@ -18554,187 +23554,282 @@ begin
         var
           Arr: TJSONArray;
           CurrentPath: string;
-          CwdRoot: string;
+          Detail: string;
+          Entries: TFsEntries;
           FullPath: string;
           I: Integer;
           Item: TListBoxItem;
           Memo: TMemo;
+          NDirs: Integer;
+          NFiles: Integer;
           Obj: TJSONObject;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
           Value: TJSONValue;
-          WorkspaceRoot: string;
-          procedure AddFileRow(const DisplayName, TargetPath, KindText,
-            SizeDisplay, SizeRaw: string);
-          var
-            Card: TRectangle;
-            MetaLabel: TLabel;
-            MetaText: string;
-            NameLabel: TLabel;
-            RowItem: TListBoxItem;
+
+          procedure AddRoot(const Caption, RootPath: string);
           begin
-            if FFileList = nil then
-              Exit;
-            RowItem := TListBoxItem.Create(FFileList);
-            RowItem.Parent := FFileList;
-            RowItem.Text := '';
-            RowItem.TagString := TargetPath + #9 + KindText + #9 + SizeRaw;
-            RowItem.Height := 68;
-            RowItem.HitTest := True;
-            RowItem.OnClick := CardListItemClick;
-
-            Card := TRectangle.Create(RowItem);
-            Card.Parent := RowItem;
-            Card.Align := TAlignLayout.Client;
-            StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 4, True);
-            Card.OnClick := CardListItemClick;
-            SetControlMargins(Card, 0, 3, 0, 3);
-            SetControlPadding(Card, 10, GAP_S, 10, GAP_S);
-
-            NameLabel := TLabel.Create(Card);
-            NameLabel.Parent := Card;
-            NameLabel.Align := TAlignLayout.Top;
-            NameLabel.HitTest := False;
-            NameLabel.Height := ROW_TEXT;
-            NameLabel.Text := DisplayName;
-            NameLabel.StyledSettings := NameLabel.StyledSettings -
-              [TStyledSetting.FontColor, TStyledSetting.Style];
-            UseStyledLabelColor(NameLabel);
-            NameLabel.TextSettings.Font.Style := [TFontStyle.fsBold];
-
-            MetaText := KindText;
-            if SameText(KindText, 'dir') then
-              MetaText := 'directory'
-            else if SizeDisplay <> '' then
-              MetaText := 'file | ' + SizeDisplay;
-            if TargetPath <> '' then
-              MetaText := MetaText + ' | ' + TargetPath;
-
-            MetaLabel := TLabel.Create(Card);
-            MetaLabel.Parent := Card;
-            MetaLabel.Align := TAlignLayout.Client;
-            MetaLabel.HitTest := False;
-            MetaLabel.Text := MetaText;
-            MetaLabel.WordWrap := True;
-            MetaLabel.StyledSettings := MetaLabel.StyledSettings -
-              [TStyledSetting.Size];
-            UseStyledLabelColor(MetaLabel);
-            MetaLabel.TextSettings.Font.Size := TXT_BODY;
+            Item := TListBoxItem.Create(FFileRootsList);
+            Item.Parent := FFileRootsList;
+            if SameText(FsNorm(CurrentPath), FsNorm(RootPath)) then
+              Item.Text := '[' + Caption + ']  ' + RootPath
+            else
+              Item.Text := Caption + '  ' + RootPath;
+            Item.TagString := RootPath;
+            Item.Hint := RootPath;
+            Item.Height := ROW_FORM;
+            Item.HitTest := True;
+            Item.OnClick := CardListItemClick;
           end;
+
         begin
+          if Seq <> FFilesLoadSeq then
+            Exit;   { a later folder owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('files failed: ' + ErrorText);
+            SetListMessage(FFileList, 'Could not load this folder: ' + ErrorText);
+            ShowLoadNotice('files', 'Could not load this folder: ' + ErrorText);
+            if FFilesCountLabel <> nil then
+              FFilesCountLabel.Text := '';
+            FFilesSelectAfterLoad := '';
             Exit;
           end;
+          ClearLoadNotice('files');
+          SetLength(Entries, 0);
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
               CurrentPath := JsonAsString(Obj, 'path');
+              FFilesCwd := CurrentPath;
+              FFilesWorkspaceRoot := JsonAsString(Obj, 'workspace_root');
+              FFilesLaunchRoot := JsonAsString(Obj, 'cwd_root');
               if FFilePathEdit <> nil then
                 FFilePathEdit.Text := CurrentPath;
               if FFileRootsList <> nil then
               begin
                 FFileRootsList.Clear;
-                WorkspaceRoot := JsonAsString(Obj, 'workspace_root');
-                CwdRoot := JsonAsString(Obj, 'cwd_root');
-                if WorkspaceRoot <> '' then
-                begin
-                  Item := TListBoxItem.Create(FFileRootsList);
-                  Item.Parent := FFileRootsList;
-                  if SameText(CurrentPath, WorkspaceRoot) then
-                    Item.Text := '[Workspace]  ' + WorkspaceRoot
-                  else
-                    Item.Text := 'Workspace  ' + WorkspaceRoot;
-                  Item.TagString := WorkspaceRoot;
-                  Item.Height := ROW_FORM;
-                  Item.HitTest := True;
-                  Item.OnClick := CardListItemClick;
-                end;
-                if (CwdRoot <> '') and (not SameText(CwdRoot,
-                  WorkspaceRoot)) then
-                begin
-                  Item := TListBoxItem.Create(FFileRootsList);
-                  Item.Parent := FFileRootsList;
-                  if SameText(CurrentPath, CwdRoot) then
-                    Item.Text := '[Launch]  ' + CwdRoot
-                  else
-                    Item.Text := 'Launch  ' + CwdRoot;
-                  Item.TagString := CwdRoot;
-                  Item.Height := ROW_FORM;
-                  Item.HitTest := True;
-                  Item.OnClick := CardListItemClick;
-                end;
+                if FFilesWorkspaceRoot <> '' then
+                  AddRoot('Workspace', FFilesWorkspaceRoot);
+                if (FFilesLaunchRoot <> '') and
+                  (FsNorm(FFilesLaunchRoot) <> FsNorm(FFilesWorkspaceRoot)) then
+                  AddRoot('Launch dir', FFilesLaunchRoot);
               end;
-              if FFileList <> nil then
+              Value := Obj.GetValue('entries');
+              if Value is TJSONArray then
               begin
-                FFileList.Clear;
-                if CurrentPath <> '' then
-                begin
-                  AddFileRow('../', FsParentPath(CurrentPath), 'dir', '', '0');
-                end;
-                Value := Obj.GetValue('entries');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      FullPath := FsJoinPath(CurrentPath,
-                        JsonAsString(Row, 'name'));
-                      if JsonAsBool(Row, 'dir') then
-                        AddFileRow('[dir]  ' + JsonAsString(Row, 'name'),
-                          FullPath, 'dir', '', '0')
-                      else
-                        AddFileRow(JsonAsString(Row, 'name'), FullPath, 'file',
-                          FormatBytes(JsonAsInt64(Row, 'size')),
-                          JsonAsInt64(Row, 'size').ToString);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Entries, Length(Entries) + 1);
+                    Entries[High(Entries)].Name := JsonAsString(Row, 'name');
+                    Entries[High(Entries)].IsDir := JsonAsBool(Row, 'dir');
+                    Entries[High(Entries)].Size := JsonAsInt64(Row, 'size');
+                    Entries[High(Entries)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
             end;
           finally
             Root.Free;
           end;
+          SortFsEntries(Entries);
+          FFileEntries := Entries;
+
+          NDirs := 0;
+          NFiles := 0;
+          Sel := -1;
+          if FFileList <> nil then
+          begin
+            FFileList.BeginUpdate;
+            try
+              FFileList.Clear;
+              for I := 0 to High(FFileEntries) do
+              begin
+                FullPath := FsJoin(CurrentPath, FFileEntries[I].Name);
+                if FFileEntries[I].IsDir then
+                begin
+                  Inc(NDirs);
+                  Detail := 'folder';
+                end
+                else
+                begin
+                  Inc(NFiles);
+                  Detail := FormatBytes(FFileEntries[I].Size);
+                end;
+                if FFileEntries[I].Mtime > 0 then
+                  Detail := Detail + META_SEP + 'modified ' +
+                    FriendlyAge(IntToStr(FFileEntries[I].Mtime));
+                if FFileEntries[I].IsDir then
+                  Item := AddCardListItem(FFileList, FFileEntries[I].Name + '/',
+                    Detail, FullPath + #9 + 'dir' + #9 + '0', ROW_CARD, False)
+                else
+                  Item := AddCardListItem(FFileList, FFileEntries[I].Name,
+                    Detail, FullPath + #9 + 'file' + #9 +
+                    IntToStr(FFileEntries[I].Size), ROW_CARD, False);
+                SetCardClick(Item, FilesRowClick);
+                if FFileEntries[I].Mtime > 0 then
+                  SetCardHint(Item, FullPath + sLineBreak + 'Modified ' +
+                    LocalStampText(FFileEntries[I].Mtime))
+                else
+                  SetCardHint(Item, FullPath);
+                { The folder Up or a crumb came from, else the open file. }
+                if FFilesSelectAfterLoad <> '' then
+                begin
+                  if FFileEntries[I].Name = FFilesSelectAfterLoad then
+                    Sel := I;
+                end
+                else if (FFileOpenPath <> '') and (FullPath = FFileOpenPath) then
+                  Sel := I;
+              end;
+            finally
+              FFileList.EndUpdate;
+            end;
+            AddListEmptyState(FFileList, 'This folder is empty. Files the ' +
+              'agent writes here show up after a refresh.');
+            if Sel >= 0 then
+              FFileList.ItemIndex := Sel;
+          end;
+          FFilesSelectAfterLoad := '';
+          if FFilesCountLabel <> nil then
+            FFilesCountLabel.Text := FsCountText(NDirs, NFiles);
+          FilesRenderCrumb;
           if FPaneMemos.TryGetValue('files', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatFilesText(ResponseText);
-          if FFilePreviewImage <> nil then
-            FFilePreviewImage.Visible := False;
-          if FFileHexToolbar <> nil then
-            FFileHexToolbar.Visible := False;
-          if FFileDetailMemo <> nil then
-          begin
-            FFileDetailMemo.Visible := True;
-            FFileDetailMemo.Lines.Text := 'Select a file from the browser to preview text, images, or binary hex pages here.';
-          end;
-          if FFileHexLabel <> nil then
-          begin
-            if CurrentPath <> '' then
-              FFileHexLabel.Text := CurrentPath
-            else
-              FFileHexLabel.Text := 'Files';
-          end;
-          if FFileViewerStatusLabel <> nil then
-          begin
-            if CurrentPath <> '' then
-              FFileViewerStatusLabel.Text := CurrentPath
-            else
-              FFileViewerStatusLabel.Text := '(home)';
-          end;
           SetStatus('files loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.FilesCrumbResize(Sender: TObject);
+begin
+  FilesRenderCrumb;
+end;
+
+procedure TMasterDetailForm.FilesRenderCrumb;
+{ The breadcrumb, rebuilt: inside the workspace it starts at Workspace,
+  elsewhere at the root. Too long for the bar, the middle gives way to an
+  ellipsis; the current folder always shows. Widths are estimated from
+  the characters -- close enough to decide what fits. }
+const
+  CHAR_W = 7;
+  PAD_W = 10;
+  SEP_W = 14;
+var
+  Crumbs: TFsCrumbs;
+  I: Integer;
+  Idx: Integer;
+  Show: TIntArray;
+  Widths: array of Integer;
+
+  procedure AddPart(const Text, Path: string; Current: Boolean; W: Single);
+  var
+    L: TLabel;
+  begin
+    L := TLabel.Create(FFileCrumbBar);
+    L.Parent := FFileCrumbBar;
+    L.Align := TAlignLayout.Left;
+    L.Width := W;
+    L.Text := Text;
+    L.TextSettings.VertAlign := TTextAlign.Center;
+    L.TextSettings.HorzAlign := TTextAlign.Center;
+    L.TextSettings.Trimming := TTextTrimming.Character;
+    L.TagString := Path;
+    if Path <> '' then
+    begin
+      L.Hint := Path;
+      if not Current then
+      begin
+        L.HitTest := True;
+        L.Cursor := crHandPoint;
+        L.OnClick := FilesCrumbClick;
+      end;
+    end;
+    if Current then
+      StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, True)
+    else
+      StyleLabel(L, UI_MUTED, TXT_BODY, False);
+  end;
+
+begin
+  if FFileCrumbBar = nil then
+    Exit;
+  while FFileCrumbBar.ChildrenCount > 0 do
+    FFileCrumbBar.Children[0].Free;
+  Crumbs := FsCrumbs(FFilesCwd, FFilesWorkspaceRoot, FFilesLaunchRoot);
+  if Length(Crumbs) = 0 then
+    Exit;
+  SetLength(Widths, Length(Crumbs));
+  for I := 0 to High(Crumbs) do
+    Widths[I] := PAD_W + CHAR_W * Length(Crumbs[I].Caption) + SEP_W;
+  Show := FitCrumbs(Widths, Trunc(FFileCrumbBar.Width), PAD_W + CHAR_W + SEP_W);
+  for I := 0 to High(Show) do
+  begin
+    Idx := Show[I];
+    { a separator between steps, but not after a root that is one ('/') }
+    if (I > 0) and not ((I = 1) and (Show[0] = 0) and
+      ((Crumbs[0].Caption = '/') or (Crumbs[0].Caption = ''))) then
+      AddPart('/', '', False, SEP_W);
+    if Idx < 0 then
+      AddPart(TEXT_ELLIPSIS, '', False, PAD_W + CHAR_W)
+    else
+      AddPart(Crumbs[Idx].Caption, Crumbs[Idx].Path, Idx = High(Crumbs),
+        PAD_W + CHAR_W * Length(Crumbs[Idx].Caption));
+  end;
+end;
+
+procedure TMasterDetailForm.FilesCrumbClick(Sender: TObject);
+{ A step of the breadcrumb: its folder, with the one we came down through
+  selected. }
+var
+  I: Integer;
+  Segs: TFsCrumbs;
+  Target: string;
+begin
+  if not (Sender is TLabel) then
+    Exit;
+  Target := TLabel(Sender).TagString;
+  if Target = '' then
+    Exit;
+  Segs := FsSegments(FFilesCwd);
+  for I := 0 to High(Segs) - 1 do
+    if FsNorm(Segs[I].Path) = FsNorm(Target) then
+    begin
+      FFilesSelectAfterLoad := Segs[I + 1].Caption;
+      Break;
+    end;
+  FilesOpenPath(Target);
+end;
+
+procedure TMasterDetailForm.FilesUp;
+{ The folder this one is in, with this one selected. }
+var
+  Parent: string;
+begin
+  Parent := FsParent(FFilesCwd);
+  if Parent = '' then
+  begin
+    SetStatus('already at the top');
+    Exit;
+  end;
+  FFilesSelectAfterLoad := FsLastName(FFilesCwd);
+  FilesOpenPath(Parent);
+end;
+
 procedure TMasterDetailForm.FilesReadPath(const Path: string);
+{ A text file, with line numbers; a binary one goes to the hex view. A
+  file cut at the gateway's preview cap says so in the tab. A reply for a
+  file no longer wanted is dropped. }
 var
   Base: string;
   Endpoint: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -18750,13 +23845,21 @@ begin
     FFilePreviewImage.Visible := False;
   if FFileHexToolbar <> nil then
     FFileHexToolbar.Visible := False;
+  FFileOpenPath := Path;
+  FFileOpenText := '';
   if FFileDetailMemo <> nil then
   begin
     FFileDetailMemo.Visible := True;
-    FFileDetailMemo.Lines.Text := 'Loading ' + Path + '...';
+    FFileDetailMemo.Lines.Text := 'Loading...';
   end;
   if FFileHexLabel <> nil then
-    FFileHexLabel.Text := 'Reading: ' + Path;
+  begin
+    FFileHexLabel.Text := NoteBaseName(Path);
+    FFileHexLabel.Hint := Path;
+  end;
+  ClearLoadNotice('files', 'note:file');
+  Inc(FFilesViewSeq);
+  Seq := FFilesViewSeq;
   SetStatus('reading file...');
   TTask.Run(
     procedure
@@ -18781,42 +23884,69 @@ begin
           Memo: TMemo;
           Obj: TJSONObject;
           Root: TJSONValue;
+          Size: Int64;
+          Truncated: Boolean;
         begin
+          if Seq <> FFilesViewSeq then
+            Exit;   { another file was opened since }
           if ErrorText <> '' then
           begin
             SetStatus('file read failed: ' + ErrorText);
+            FFileOpenPath := '';
+            if FFileDetailMemo <> nil then
+              FFileDetailMemo.Lines.Text := 'Could not open this file: ' +
+                ErrorText;
+            ShowTabNotice('files', 'Could not open ' + NoteBaseName(Path) +
+              ': ' + ErrorText);
             Exit;
           end;
           if FPaneMemos.TryGetValue('files', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatFilesReadText(ResponseText);
-          if FFilePreviewImage <> nil then
-            FFilePreviewImage.Visible := False;
-          if FFileHexToolbar <> nil then
-            FFileHexToolbar.Visible := False;
-          if FFileDetailMemo <> nil then
-          begin
-            FFileDetailMemo.Visible := True;
-            FFileDetailMemo.Lines.Text := FormatFilesReadText(ResponseText);
-          end;
-          if FFileHexLabel <> nil then
-            FFileHexLabel.Text := Path;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
               ContentText := JsonAsString(Obj, 'content');
+              Size := JsonAsInt64(Obj, 'size');
+              Truncated := JsonAsBool(Obj, 'truncated');
               if JsonAsBool(Obj, 'binary') or LooksBinaryText(ContentText) then
               begin
+                { No text to show: the hex view, a page at a time. }
+                FFileOpenText := '';
                 FFileHexPath := Path;
                 FFileHexOffset := 0;
-                FFileHexTotal := JsonAsInt64(Obj, 'size');
+                FFileHexTotal := Size;
                 if FEndpointEdits.ContainsKey('files') then
                   FEndpointEdits['files'].Text := '/v1/fs/peek?path=' +
                     UrlEncode(Path) + '&offset=0&len=' + FFileHexPageSize.ToString;
                 FilesPeekPath(Path, 0);
+              end
+              else
+              begin
+                FFileOpenText := ContentText;
+                if FFileDetailMemo <> nil then
+                begin
+                  FFileDetailMemo.Visible := True;
+                  if ContentText = '' then
+                    FFileDetailMemo.Lines.Text := 'This file is empty.'
+                  else
+                    FFileDetailMemo.Lines.Text := NumberLines(ContentText);
+                end;
+                if FFileHexLabel <> nil then
+                begin
+                  if Size > 0 then
+                    FFileHexLabel.Text := NoteBaseName(Path) + META_SEP +
+                      FormatBytes(Size)
+                  else
+                    FFileHexLabel.Text := NoteBaseName(Path);
+                end;
+                if Truncated then
+                  ShowTaggedNotice('files', 'Large file: showing the first ' +
+                    'part of ' + FormatBytes(Size) + '. Download it to see ' +
+                    'the rest.', 'note:file', False);
               end;
             end;
           finally
@@ -18842,6 +23972,11 @@ begin
   Endpoint := '/v1/fs/download?path=' + UrlEncode(Path);
   if FEndpointEdits.ContainsKey('files') then
     FEndpointEdits['files'].Text := Endpoint;
+  { Not a text file: a text read still on its way must not land here. }
+  Inc(FFilesViewSeq);
+  FFileOpenPath := Path;
+  FFileOpenText := '';
+  ClearLoadNotice('files', 'note:file');
   if FFilePreviewImage <> nil then
     FFilePreviewImage.Visible := False;
   if FFileHexToolbar <> nil then
@@ -18956,6 +24091,12 @@ begin
   SessionId := FActiveSessionId;
   FFileHexPath := Path;
   FFileHexOffset := Offset;
+  { The hex view replaces any text file: a text read still on its way must
+    not land over it, and Copy copies what is shown. }
+  if not SameText(Path, FFileOpenPath) or (FFileOpenText <> '') then
+    Inc(FFilesViewSeq);
+  FFileOpenPath := Path;
+  FFileOpenText := '';
   Endpoint := '/v1/fs/peek?path=' + UrlEncode(Path) + '&offset=' +
     Offset.ToString + '&len=' + FFileHexPageSize.ToString;
   if FEndpointEdits.ContainsKey('files') then
@@ -19077,7 +24218,7 @@ begin
   if FFilePathEdit <> nil then
     Path := Trim(FFilePathEdit.Text);
   if Action = 'up' then
-    FilesOpenPath(FsParentPath(Path))
+    FilesUp
   else if Action = 'peek' then
     FilesPeekPath(Path, 0)
   else if Action = 'read' then
@@ -19149,6 +24290,69 @@ begin
 end;
 
 procedure TMasterDetailForm.FilesListChange(Sender: TObject);
+{ The selection moved (a click, or the arrow keys): the path box follows,
+  for Preview, Hex and Download. Opening is a click or Enter. }
+var
+  Parts: TArray<string>;
+begin
+  if (FFileList = nil) or (FFileList.Selected = nil) then
+    Exit;
+  Parts := FFileList.Selected.TagString.Split([#9]);
+  if (Length(Parts) >= 2) and (FFilePathEdit <> nil) then
+    FFilePathEdit.Text := Parts[0];
+end;
+
+procedure TMasterDetailForm.FilesRowClick(Sender: TObject);
+var
+  Node: TFmxObject;
+begin
+  if not (Sender is TFmxObject) or (FFileList = nil) then
+    Exit;
+  Node := TFmxObject(Sender);
+  while (Node <> nil) and not (Node is TListBoxItem) do
+    Node := Node.Parent;
+  if Node = nil then
+    Exit;
+  if FFileList.ItemIndex <> TListBoxItem(Node).Index then
+    FFileList.ItemIndex := TListBoxItem(Node).Index;
+  FilesOpenSelected;
+end;
+
+procedure TMasterDetailForm.FilesListKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Up / Down / Home / End / Page keys move (the list's own); Enter opens;
+  Right opens a folder; Backspace or Left goes up a folder. }
+var
+  Parts: TArray<string>;
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FilesOpenSelected;
+  end
+  else if (Key = vkBack) or (Key = vkLeft) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FilesUp;
+  end
+  else if (Key = vkRight) and (FFileList <> nil) and
+    (FFileList.Selected <> nil) then
+  begin
+    Parts := FFileList.Selected.TagString.Split([#9]);
+    if (Length(Parts) >= 2) and SameText(Parts[1], 'dir') then
+    begin
+      Key := 0;
+      KeyChar := #0;
+      FilesOpenSelected;
+    end;
+  end;
+end;
+
+procedure TMasterDetailForm.FilesOpenSelected;
+{ The selected entry: a folder opens in the list, a file in the viewer
+  (an image as a picture, unless it is too large). }
 var
   Item: TListBoxItem;
   Parts: TArray<string>;
@@ -19171,6 +24375,9 @@ begin
       SizeRaw := StrToInt64Def(Parts[2], 0);
     if SizeRaw > 25 * 1024 * 1024 then
     begin
+      Inc(FFilesViewSeq);
+      FFileOpenPath := Parts[0];
+      FFileOpenText := '';
       if FFilePreviewImage <> nil then
         FFilePreviewImage.Visible := False;
       if FFileHexToolbar <> nil then
@@ -19178,13 +24385,13 @@ begin
       if FFileDetailMemo <> nil then
       begin
         FFileDetailMemo.Visible := True;
-        FFileDetailMemo.Lines.Text := FormatBytes(SizeRaw) +
-          ' image - too large to preview inline.' + sLineBreak +
-          'Use Download to save the file.' + sLineBreak + sLineBreak +
-          'Path: ' + Parts[0];
+        FFileDetailMemo.Lines.Text := 'This image is ' + FormatBytes(SizeRaw) +
+          ', too large to preview. Download it to view it.' + sLineBreak +
+          sLineBreak + 'Path: ' + Parts[0];
       end;
       if FFileHexLabel <> nil then
-        FFileHexLabel.Text := 'Image too large: ' + Parts[0];
+        FFileHexLabel.Text := NoteBaseName(Parts[0]) + META_SEP +
+          FormatBytes(SizeRaw);
       SetStatus('image too large to preview; use Download');
     end
     else
@@ -19237,28 +24444,107 @@ begin
   FileDownloadClick(Sender);
 end;
 
+function McpEntryFromForm(Old: TJSONObject; const NameText, CmdText, ArgsText,
+  EnvText: string; Enabled: Boolean; const CodeMode: string): TJSONObject;
+{ The mcp_servers entry the form describes. Old (nil for a new server):
+  its keys keep their order, and the ones the form doesn't know keep their
+  values. CodeMode '' takes codemode out: the default. }
+const
+  Keys: array[0..5] of string = ('name', 'cmd', 'args', 'env', 'enabled',
+    'codemode');
+var
+  Done: array[0..5] of Boolean;
+  I: Integer;
+  K: Integer;
+  Pair: TJSONPair;
+  Values: array[0..5] of TJSONValue;
+begin
+  Values[0] := TJSONString.Create(NameText);
+  Values[1] := TJSONString.Create(CmdText);
+  Values[2] := TJSONString.Create(ArgsText);
+  Values[3] := TJSONString.Create(EnvText);
+  if Enabled then
+    Values[4] := TJSONTrue.Create
+  else
+    Values[4] := TJSONFalse.Create;
+  if CodeMode = 'true' then
+    Values[5] := TJSONTrue.Create
+  else if CodeMode = 'false' then
+    Values[5] := TJSONFalse.Create
+  else
+    Values[5] := nil;
+  for K := 0 to 5 do
+    Done[K] := False;
+  Result := TJSONObject.Create;
+  if Old <> nil then
+    for Pair in Old do
+    begin
+      K := -1;
+      for I := 0 to 5 do
+        if Pair.JsonString.Value = Keys[I] then
+          K := I;
+      if K < 0 then
+        Result.AddPair(Pair.JsonString.Value, CloneJsonValue(Pair.JsonValue))
+      else if not Done[K] then
+      begin
+        Done[K] := True;
+        if Values[K] <> nil then
+          Result.AddPair(Keys[K], Values[K]);
+      end;
+    end;
+  for K := 0 to 5 do
+    if (not Done[K]) and (Values[K] <> nil) then
+      Result.AddPair(Keys[K], Values[K]);
+end;
+
 procedure TMasterDetailForm.McpRefreshClick(Sender: TObject);
+{ GET /v1/mcp (each server in config.json and, once this gateway started
+  it, what its connection negotiated) and GET /v1/mcp/tools (the tools
+  they registered; without it the rows leave counts out). Only the latest
+  load lands. While a server is connecting and this tab is open, it looks
+  again every 3 s. }
 var
   Base: string;
-  Token: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('loading MCP servers...');
+  Inc(FMcpLoadSeq);
+  Seq := FMcpLoadSeq;
+  if FMcpPollTimer <> nil then
+    FMcpPollTimer.Enabled := False;
+  if Sender <> nil then
+    SetStatus('loading MCP servers...');
+  if (FMcpList <> nil) and (FMcpList.Count = 0) then
+    SetListMessage(FMcpList, 'Loading' + TEXT_ELLIPSIS);
+  if not FMcpCatalogTried then
+    McpCatalogLoad;
   TTask.Run(
     procedure
     var
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
+      ToolsStatus: Integer;
+      ToolsText: string;
     begin
+      ToolsText := '';
+      ToolsStatus := 0;
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp', '',
           '', 'application/json', Status);
         if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('mcp HTTP %d: %s', [Status, ResponseText]);
+          ErrorText := Format('HTTP %d', [Status])
+        else
+          try
+            ToolsText := HttpText(Base, Token, SessionId, 'GET',
+              '/v1/mcp/tools', '', '', 'application/json', ToolsStatus);
+          except
+            ToolsStatus := 0;
+          end;
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -19267,22 +24553,853 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          DetailText: string;
           I: Integer;
-          Memo: TMemo;
+          K: Integer;
+          Known: Boolean;
+          Live: Boolean;
+          Root: TJSONValue;
+          Row: TJSONObject;
+          S: TMcpServer;
+          Schema: TJSONValue;
+          Servers: TMcpServers;
+          T: TMcpTool;
+          Tools: TMcpTools;
+          Value: TJSONValue;
+        begin
+          if Seq <> FMcpLoadSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetStatus('MCP failed: ' + ErrorText);
+            SetLength(FMcpServers, 0);
+            SetListMessage(FMcpList, 'Couldn''t load the MCP servers: ' + ErrorText);
+            ShowLoadNotice('mcp', 'Couldn''t load the MCP servers: ' + ErrorText);
+            if FMcpSummaryLabel <> nil then
+              FMcpSummaryLabel.Text := '';
+            Exit;
+          end;
+          ClearLoadNotice('mcp');
+          SetLength(Servers, 0);
+          Live := False;
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+            begin
+              Live := JsonAsBool(TJSONObject(Root), 'live_apply');
+              Value := TJSONObject(Root).GetValue('servers');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    S.Name := JsonAsString(Row, 'name');
+                    S.Cmd := JsonAsString(Row, 'cmd');
+                    S.Args := JsonAsString(Row, 'args');
+                    S.Enabled := JsonAsBool(Row, 'enabled');
+                    S.State := JsonAsString(Row, 'state');
+                    S.Error := JsonAsString(Row, 'error');
+                    S.ProtocolVersion := JsonAsString(Row, 'protocol_version');
+                    S.Negotiation := JsonAsString(Row, 'negotiation');
+                    S.ServerName := JsonAsString(Row, 'server_name');
+                    S.ServerVersion := JsonAsString(Row, 'server_version');
+                    S.Apply := JsonAsString(Row, 'apply');
+                    S.Removed := JsonAsBool(Row, 'removed');
+                    K := Length(Servers);
+                    SetLength(Servers, K + 1);
+                    Servers[K] := S;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+
+          Known := False;
+          SetLength(Tools, 0);
+          if IsHttpOk(ToolsStatus) then
+          begin
+            Root := TJSONObject.ParseJSONValue(ToolsText);
+            try
+              if Root is TJSONObject then
+              begin
+                Value := TJSONObject(Root).GetValue('tools');
+                if Value is TJSONArray then
+                begin
+                  Known := True;
+                  Arr := TJSONArray(Value);
+                  for I := 0 to Arr.Count - 1 do
+                    if Arr.Items[I] is TJSONObject then
+                    begin
+                      Row := TJSONObject(Arr.Items[I]);
+                      T.Name := JsonAsString(Row, 'name');
+                      if T.Name = '' then
+                        Continue;
+                      T.Server := McpToolServer(T.Name, Servers);
+                      T.Description := McpToolDesc(JsonAsString(Row,
+                        'description'), T.Server);
+                      Schema := Row.GetValue('schema');
+                      if Schema = nil then
+                        Schema := Row.GetValue('input_schema');
+                      if Schema = nil then
+                        Schema := Row.GetValue('parameters');
+                      if Schema = nil then
+                        T.Schema := '{}'
+                      else
+                        T.Schema := JsonPretty(Schema);
+                      K := Length(Tools);
+                      SetLength(Tools, K + 1);
+                      Tools[K] := T;
+                    end;
+                end;
+              end;
+            finally
+              Root.Free;
+            end;
+          end;
+
+          FMcpServers := Servers;
+          FMcpTools := Tools;
+          FMcpToolsKnown := Known;
+          FMcpLiveApply := Live;
+          McpRenderServers;
+          McpFillToolCombo;
+          if McpAnyConnecting(FMcpServers) and McpTabShown and
+            (FMcpPollTimer <> nil) then
+            FMcpPollTimer.Enabled := True;
+          SetStatus('MCP servers loaded');
+        end);
+    end);
+end;
+
+function TMasterDetailForm.McpTabShown: Boolean;
+begin
+  Result := (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, 'MCP');
+end;
+
+procedure TMasterDetailForm.McpPollTick(Sender: TObject);
+begin
+  if FMcpPollTimer <> nil then
+    FMcpPollTimer.Enabled := False;
+  if McpTabShown then
+    McpRefreshClick(nil);
+end;
+
+function TMasterDetailForm.McpFindServer(const Name: string;
+  out S: TMcpServer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FMcpServers) do
+    if FMcpServers[I].Name = Name then
+    begin
+      S := FMcpServers[I];
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+procedure TMasterDetailForm.McpRenderServers;
+{ A card a server: its name and state ("Restart to apply" when
+  config.json and the running server differ), then its transport, command
+  and tools, or why it failed; the note on hover. The selected server
+  stays selected, and the form isn't reloaded under the user. }
+var
+  Count: Integer;
+  HintText: string;
+  I: Integer;
+  Item: TListBoxItem;
+  J: Integer;
+  N: Integer;
+  Restart: string;
+  St: string;
+  Title: string;
+begin
+  if FMcpList = nil then
+    Exit;
+  FMcpList.OnChange := nil;
+  try
+    FMcpList.Clear;
+    if Length(FMcpServers) = 0 then
+      SetListMessage(FMcpList, 'No MCP servers configured. A server gives the ' +
+        'agent tools it doesn''t have built in, such as a browser, a database ' +
+        'or an issue tracker: add one with New, or start from the catalog.')
+    else
+      for I := 0 to High(FMcpServers) do
+      begin
+        St := McpStateOf(FMcpServers[I]);
+        N := 0;
+        for J := 0 to High(FMcpTools) do
+          if FMcpTools[J].Server = FMcpServers[I].Name then
+            Inc(N);
+        Title := FMcpServers[I].Name + META_SEP + McpStateLabel(St);
+        if FMcpServers[I].Apply = 'restart' then
+          Title := Title + META_SEP + 'Restart to apply';
+        Item := AddCardListItem(FMcpList, Title,
+          McpServerLine(FMcpServers[I], N, FMcpToolsKnown),
+          'server' + #9 + FMcpServers[I].Name, 60, St = 'ready');
+        HintText := McpServerNote(FMcpServers[I], FMcpLiveApply);
+        if McpServerFacts(FMcpServers[I]) <> '' then
+          HintText := Trim(HintText + sLineBreak + McpServerFacts(FMcpServers[I]));
+        SetCardHint(Item, HintText);
+        if (FMcpEditName <> '') and (FMcpServers[I].Name = FMcpEditName) then
+          FMcpList.ItemIndex := FMcpList.Count - 1;
+      end;
+  finally
+    FMcpList.OnChange := McpListChange;
+  end;
+
+  if FMcpSummaryLabel <> nil then
+  begin
+    Count := 0;
+    for J := 0 to High(FMcpTools) do
+      if FMcpTools[J].Server <> '' then
+        Inc(Count);
+    Restart := McpRestartNames(FMcpServers);
+    FMcpSummaryLabel.Text := McpSummary(FMcpServers, Count, FMcpToolsKnown);
+    if Restart <> '' then
+    begin
+      FMcpSummaryLabel.Text := FMcpSummaryLabel.Text + sLineBreak +
+        'Restart the gateway to apply the changes to ' + Restart + '.';
+      StyleLabel(FMcpSummaryLabel, UI_WARN, TXT_BODY, False);
+    end
+    else
+      StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
+    FMcpSummaryLabel.Hint := FMcpSummaryLabel.Text;
+  end;
+  McpShowServerState;
+end;
+
+procedure TMasterDetailForm.McpShowServerState;
+{ Above the form: the server's name, state, what it negotiated and its
+  tool count, then what that means -- or, for a new server, how to start. }
+var
+  Facts: string;
+  J: Integer;
+  N: Integer;
+  Note: string;
+  S: TMcpServer;
+  St: string;
+  Text: string;
+begin
+  if (FMcpServerStateLabel = nil) or (FMcpServerNoteLabel = nil) then
+    Exit;
+  if FMcpEditName = '' then
+  begin
+    Text := 'New server';
+    if FMcpFormNote <> '' then
+      Note := FMcpFormNote
+    else
+      Note := 'Give it a name and the command that starts it, or its URL, ' +
+        'or start from the catalog. Save adds it to config.json.';
+    StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end
+  else if not McpFindServer(FMcpEditName, S) then
+  begin
+    Text := FMcpEditName;
+    Note := 'The gateway didn''t list this server. Refresh to look again.';
+    StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end
+  else
+  begin
+    St := McpStateOf(S);
+    N := 0;
+    for J := 0 to High(FMcpTools) do
+      if FMcpTools[J].Server = S.Name then
+        Inc(N);
+    Text := S.Name + META_SEP + McpStateLabel(St);
+    Facts := McpServerFacts(S);
+    if Facts <> '' then
+      Text := Text + META_SEP + Facts;
+    if FMcpToolsKnown and ((N > 0) or (St = 'ready')) then
+      Text := Text + META_SEP + CountNoun(N, 'tool', 'tools');
+    Note := McpServerNote(S, FMcpLiveApply);
+    if S.Removed then
+      Note := Note + ' There is nothing in config.json to edit.';
+    if (St = 'failed') or (S.Apply = 'restart') then
+      StyleLabel(FMcpServerStateLabel, UI_WARN, TXT_TITLE, True)
+    else
+      StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
+  end;
+  FMcpServerStateLabel.Text := Text;
+  FMcpServerStateLabel.Hint := Text;
+  FMcpServerNoteLabel.Text := Note;
+  FMcpServerNoteLabel.Hint := Note;
+end;
+
+procedure TMasterDetailForm.McpFillToolCombo;
+{ The Tool tab's list, keeping the picked tool (and its filled-in form)
+  when it is still there. }
+var
+  I: Integer;
+  Keep: string;
+begin
+  if FMcpToolCombo = nil then
+    Exit;
+  Keep := ComboSelectedText(FMcpToolCombo);
+  FMcpToolCombo.OnChange := nil;
+  try
+    FMcpToolCombo.Items.Clear;
+    for I := 0 to High(FMcpTools) do
+      FMcpToolCombo.Items.Add(FMcpTools[I].Name);
+    FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Keep);
+    if (FMcpToolCombo.ItemIndex < 0) and (FMcpToolCombo.Items.Count > 0) then
+      FMcpToolCombo.ItemIndex := 0;
+  finally
+    FMcpToolCombo.OnChange := McpToolChange;
+  end;
+  if ComboSelectedText(FMcpToolCombo) <> Keep then
+    McpToolChange(FMcpToolCombo);
+end;
+
+procedure TMasterDetailForm.McpListChange(Sender: TObject);
+var
+  Parts: TArray<string>;
+begin
+  if (FMcpList = nil) or (FMcpList.Selected = nil) then
+    Exit;
+  Parts := FMcpList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or not SameText(Parts[0], 'server') then
+    Exit;
+  if FMcpTabs <> nil then
+    FMcpTabs.TabIndex := 0;
+  McpOpenServer(Parts[1]);
+end;
+
+procedure TMasterDetailForm.McpOpenServer(const Name: string);
+{ The form from config.json as saved (secrets masked). GET /v1/mcp leaves
+  out env and codemode: a form filled from it saved the server back
+  without its variables. A server running but no longer in config.json
+  has nothing to edit. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FMcpOpenSeq);
+  Seq := FMcpOpenSeq;
+  FMcpEditName := Name;
+  FMcpEditCmd := '';
+  FMcpEditEnv := '';
+  FMcpFormNote := '';
+  McpShowServerState;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+          '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Entry: string;
+          I: Integer;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if Seq <> FMcpOpenSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t read config.json to open "' + Name +
+              '": ' + ErrorText);
+            Exit;
+          end;
+          Entry := '';
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('mcp_servers');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if (Arr.Items[I] is TJSONObject) and
+                    (JsonAsString(TJSONObject(Arr.Items[I]), 'name') = Name) then
+                  begin
+                    Entry := Arr.Items[I].ToJSON;
+                    Break;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          if Entry <> '' then
+            McpServerLoadFromJson(Entry)
+          else
+          begin
+            FMcpServerNameEdit.Text := Name;
+            FMcpServerCmdEdit.Text := '';
+            FMcpServerArgsEdit.Text := '';
+            FMcpServerEnvMemo.Lines.Clear;
+          end;
+          McpShowServerState;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerClearClick(Sender: TObject);
+{ New: an empty form for a server to add. }
+begin
+  Inc(FMcpOpenSeq);   { an open still loading doesn't land over it }
+  FMcpEditName := '';
+  FMcpEditCmd := '';
+  FMcpEditEnv := '';
+  FMcpFormNote := '';
+  if FMcpServerNameEdit <> nil then
+    FMcpServerNameEdit.Text := '';
+  if FMcpServerCmdEdit <> nil then
+    FMcpServerCmdEdit.Text := '';
+  if FMcpServerArgsEdit <> nil then
+    FMcpServerArgsEdit.Text := '';
+  if FMcpServerEnvMemo <> nil then
+    FMcpServerEnvMemo.Lines.Clear;
+  if FMcpServerEnabledCheck <> nil then
+    FMcpServerEnabledCheck.IsChecked := True;
+  if FMcpCodeModeCombo <> nil then
+    FMcpCodeModeCombo.ItemIndex := 0;
+  if FMcpList <> nil then
+  begin
+    FMcpList.OnChange := nil;
+    FMcpList.ItemIndex := -1;
+    FMcpList.OnChange := McpListChange;
+  end;
+  if FMcpTabs <> nil then
+    FMcpTabs.TabIndex := 0;
+  McpShowServerState;
+  SetStatus('new MCP server');
+end;
+
+procedure TMasterDetailForm.McpServerLoadFromJson(const JsonText: string);
+{ The form from an mcp_servers entry as config.json has it (secrets
+  masked); env one variable a line. A missing enabled means on, as the
+  gateway reads it. }
+var
+  Obj: TJSONObject;
+  Root: TJSONValue;
+  Value: TJSONValue;
+begin
+  Root := TJSONObject.ParseJSONValue(JsonText);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Obj := TJSONObject(Root);
+    FMcpEditCmd := JsonAsString(Obj, 'cmd');
+    FMcpEditEnv := JsonAsString(Obj, 'env');
+    if FMcpServerNameEdit <> nil then
+      FMcpServerNameEdit.Text := JsonAsString(Obj, 'name');
+    if FMcpServerCmdEdit <> nil then
+      FMcpServerCmdEdit.Text := FMcpEditCmd;
+    if FMcpServerArgsEdit <> nil then
+      FMcpServerArgsEdit.Text := JsonAsString(Obj, 'args');
+    if FMcpServerEnvMemo <> nil then
+      FMcpServerEnvMemo.Lines.Text := McpEnvToLines(FMcpEditEnv);
+    if FMcpServerEnabledCheck <> nil then
+      FMcpServerEnabledCheck.IsChecked := (Obj.GetValue('enabled') = nil) or
+        JsonAsBool(Obj, 'enabled');
+    if FMcpCodeModeCombo <> nil then
+    begin
+      Value := Obj.GetValue('codemode');
+      if Value is TJSONTrue then
+        FMcpCodeModeCombo.ItemIndex := 1
+      else if Value is TJSONFalse then
+        FMcpCodeModeCombo.ItemIndex := 2
+      else
+        FMcpCodeModeCombo.ItemIndex := 0;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TMasterDetailForm.McpPutServers(const Base, Token, SessionId: string;
+  const Change: TProc<TJSONArray, TJSONArray>; out Connected,
+  Restart: TArray<string>; out SavedText: string): string;
+{ Off the UI thread: config.json as saved (secrets masked), its
+  mcp_servers rebuilt by Change (from the old array, nil when there is
+  none, into the new one; it raises to refuse), PUT back -- the request
+  Settings sends, so masks elsewhere go back as masks and are kept.
+  Returns '' or what went wrong; Connected and Restart are what the
+  gateway did with the servers. }
+
+  procedure ReadNames(Obj: TJSONObject; const Key: string;
+    var Names: TArray<string>);
+  var
+    I: Integer;
+    V: TJSONValue;
+  begin
+    SetLength(Names, 0);
+    V := Obj.GetValue(Key);
+    if V is TJSONArray then
+      for I := 0 to TJSONArray(V).Count - 1 do
+        if TJSONArray(V).Items[I] is TJSONString then
+        begin
+          SetLength(Names, Length(Names) + 1);
+          Names[High(Names)] := TJSONString(TJSONArray(V).Items[I]).Value;
+        end;
+  end;
+
+var
+  Config: TJSONObject;
+  Mcp: TJSONValue;
+  NewServers: TJSONArray;
+  Old: TJSONValue;
+  Resp: TJSONValue;
+  Root: TJSONValue;
+  Status: Integer;
+  Text: string;
+begin
+  Result := '';
+  SetLength(Connected, 0);
+  SetLength(Restart, 0);
+  SavedText := '';
+  Root := nil;
+  Resp := nil;
+  NewServers := nil;
+  try
+    try
+      Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+        '', '', 'application/json', Status);
+      if not IsHttpOk(Status) then
+        raise Exception.CreateFmt('couldn''t read config.json (HTTP %d)', [Status]);
+      Root := TJSONObject.ParseJSONValue(Text);
+      if not (Root is TJSONObject) then
+        raise Exception.Create('config.json as saved isn''t a JSON object');
+      Config := TJSONObject(Root);
+      Old := Config.GetValue('mcp_servers');
+      NewServers := TJSONArray.Create;
+      if Old is TJSONArray then
+        Change(TJSONArray(Old), NewServers)
+      else
+        Change(nil, NewServers);
+      Config.RemovePair('mcp_servers').Free;
+      Config.AddPair('mcp_servers', NewServers);
+      NewServers := nil;
+      SavedText := Config.ToJSON;
+      Text := HttpText(Base, Token, SessionId, 'PUT', '/v1/config', SavedText,
+        'application/json', 'application/json', Status);
+      Resp := TJSONObject.ParseJSONValue(Text);
+      if not IsHttpOk(Status) or not (Resp is TJSONObject) or
+        not JsonAsBool(TJSONObject(Resp), 'saved') then
+      begin
+        if (Resp is TJSONObject) and (JsonAsString(TJSONObject(Resp), 'error') <> '') then
+          raise Exception.Create(JsonAsString(TJSONObject(Resp), 'error'));
+        raise Exception.CreateFmt('the gateway didn''t save it (HTTP %d)', [Status]);
+      end;
+      Mcp := TJSONObject(Resp).GetValue('mcp');
+      if Mcp is TJSONObject then
+      begin
+        ReadNames(TJSONObject(Mcp), 'connected', Connected);
+        ReadNames(TJSONObject(Mcp), 'restart', Restart);
+      end;
+    except
+      on E: Exception do
+        Result := E.Message;
+    end;
+  finally
+    NewServers.Free;
+    Resp.Free;
+    Root.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.McpServerSaveClick(Sender: TObject);
+{ Adds the server, or saves the one opened: config.json as saved, this
+  one mcp_servers entry changed (its other keys, and the other servers,
+  as they are), PUT back. Masked values go back as masks and the gateway
+  keeps them -- matched by name, so a rename with saved values is refused.
+  The notice says what connected at once and what waits for a restart. }
+var
+  ArgsText: string;
+  Base: string;
+  CmdText: string;
+  CodeMode: string;
+  Enabled: Boolean;
+  EnvText: string;
+  I: Integer;
+  IsNew: Boolean;
+  NameText: string;
+  OldName: string;
+  Others: TArray<string>;
+  Problem: string;
+  Renamed: Boolean;
+  SessionId: string;
+  Token: string;
+begin
+  NameText := Trim(FMcpServerNameEdit.Text);
+  CmdText := Trim(FMcpServerCmdEdit.Text);
+  ArgsText := Trim(FMcpServerArgsEdit.Text);
+  EnvText := McpEnvFromLines(FMcpServerEnvMemo.Lines.Text);
+  Enabled := (FMcpServerEnabledCheck = nil) or FMcpServerEnabledCheck.IsChecked;
+  CodeMode := '';
+  if FMcpCodeModeCombo <> nil then
+    case FMcpCodeModeCombo.ItemIndex of
+      1: CodeMode := 'true';
+      2: CodeMode := 'false';
+    end;
+  OldName := FMcpEditName;
+  IsNew := OldName = '';
+  Renamed := (not IsNew) and (NameText <> OldName);
+
+  { What the gateway would refuse or quietly lose, before asking it. A
+    field is checked when it is new or changed: an odd value already in
+    config.json is not this form's to refuse. }
+  Problem := '';
+  if IsNew or Renamed then
+  begin
+    SetLength(Others, 0);
+    for I := 0 to High(FMcpServers) do
+      if (not FMcpServers[I].Removed) and (FMcpServers[I].Name <> OldName) then
+      begin
+        SetLength(Others, Length(Others) + 1);
+        Others[High(Others)] := FMcpServers[I].Name;
+      end;
+    Problem := McpNameProblem(NameText, Others);
+    if (Problem = '') and Renamed and (McpHasMask(EnvText) or McpHasMask(ArgsText)) then
+      Problem := 'The saved values belong to "' + OldName + '". Enter them again ' +
+        'to rename it, or keep the old name.';
+  end;
+  if (Problem = '') and (IsNew or (CmdText <> Trim(FMcpEditCmd))) then
+    Problem := McpCmdProblem(CmdText);
+  if Problem = '' then
+    Problem := McpEnvProblem(FMcpServerEnvMemo.Lines.Text, FMcpEditEnv);
+  if Problem <> '' then
+  begin
+    ShowTabNotice('mcp', 'Not saved: ' + Problem);
+    SetStatus('MCP server not saved');
+    Exit;
+  end;
+
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('saving MCP server...');
+  TTask.Run(
+    procedure
+    var
+      Connected: TArray<string>;
+      ErrorText: string;
+      Restart: TArray<string>;
+      SavedText: string;
+    begin
+      ErrorText := McpPutServers(Base, Token, SessionId,
+        procedure(OldArr, NewArr: TJSONArray)
+        var
+          Found: Boolean;
+          J: Integer;
+          Item: TJSONValue;
+          ItemName: string;
+        begin
+          Found := False;
+          if OldArr <> nil then
+            for J := 0 to OldArr.Count - 1 do
+            begin
+              Item := OldArr.Items[J];
+              ItemName := '';
+              if Item is TJSONObject then
+                ItemName := JsonAsString(TJSONObject(Item), 'name');
+              if (not IsNew) and (not Found) and (Item is TJSONObject) and
+                (ItemName = OldName) then
+              begin
+                Found := True;
+                NewArr.AddElement(McpEntryFromForm(TJSONObject(Item), NameText,
+                  CmdText, ArgsText, EnvText, Enabled, CodeMode));
+              end
+              else
+              begin
+                if (IsNew or Renamed) and SameText(ItemName, NameText) then
+                  raise Exception.Create('another server is already called "' +
+                    NameText + '"');
+                NewArr.AddElement(CloneJsonValue(Item));
+              end;
+            end;
+          if (not IsNew) and not Found then
+            raise Exception.Create('"' + OldName + '" is no longer in config.json');
+          if IsNew then
+            NewArr.AddElement(McpEntryFromForm(nil, NameText, CmdText, ArgsText,
+              EnvText, Enabled, CodeMode));
+        end, Connected, Restart, SavedText);
+
+      TThread.Queue(nil,
+        procedure
+        var
+          BodyMemo: TMemo;
+          Verb: string;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t save "' + NameText + '": ' + ErrorText);
+            SetStatus('MCP server save failed');
+            Exit;
+          end;
+          if IsNew then
+            Verb := 'Added'
+          else
+            Verb := 'Saved';
+          ShowTabNotice('mcp', Verb + ' "' + NameText + '" in config.json.' +
+            McpApplyText(NameText, Connected, Restart), False);
+          ConfigTakeSaved(SavedText, False);
+          ConfigRenderEditor;
+          McpOpenServer(NameText);   { the form again, secrets masked }
+          McpRefreshClick(nil);
+          SetStatus('MCP server saved');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerRemoveClick(Sender: TObject);
+{ Takes the opened server out of config.json, after asking. A running
+  server keeps running until the gateway restarts, and the question says
+  so. }
+var
+  Base: string;
+  NameText: string;
+  Question: string;
+  S: TMcpServer;
+  SessionId: string;
+  Token: string;
+begin
+  NameText := FMcpEditName;
+  if NameText = '' then
+  begin
+    SetStatus('select an MCP server to remove');
+    Exit;
+  end;
+  if McpFindServer(NameText, S) and (S.State <> '') then
+    Question := Format('Remove the MCP server "%s"? It is taken out of ' +
+      'config.json. It keeps running until the gateway restarts.', [NameText])
+  else
+    Question := Format('Remove the MCP server "%s"? It is taken out of ' +
+      'config.json, and its tools with it.', [NameText]);
+  if not ConfirmAction(Question) then
+    Exit;
+
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('removing MCP server...');
+  TTask.Run(
+    procedure
+    var
+      Connected: TArray<string>;
+      ErrorText: string;
+      Restart: TArray<string>;
+      SavedText: string;
+    begin
+      ErrorText := McpPutServers(Base, Token, SessionId,
+        procedure(OldArr, NewArr: TJSONArray)
+        var
+          Found: Boolean;
+          J: Integer;
+        begin
+          Found := False;
+          if OldArr <> nil then
+            for J := 0 to OldArr.Count - 1 do
+              if (not Found) and (OldArr.Items[J] is TJSONObject) and
+                (JsonAsString(TJSONObject(OldArr.Items[J]), 'name') = NameText) then
+                Found := True
+              else
+                NewArr.AddElement(CloneJsonValue(OldArr.Items[J]));
+          if not Found then
+            raise Exception.Create('"' + NameText + '" is no longer in config.json');
+        end, Connected, Restart, SavedText);
+
+      TThread.Queue(nil,
+        procedure
+        var
+          BodyMemo: TMemo;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t remove "' + NameText + '": ' + ErrorText);
+            SetStatus('MCP server remove failed');
+            Exit;
+          end;
+          ShowTabNotice('mcp', 'Removed "' + NameText + '" from config.json.' +
+            McpApplyText(NameText, Connected, Restart), False);
+          ConfigTakeSaved(SavedText, False);
+          McpServerClearClick(nil);
+          ConfigRenderEditor;
+          McpRefreshClick(nil);
+          SetStatus('MCP server removed');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpCatalogLoad;
+{ The bundled catalog (GET /v1/mcp/catalog) into the Catalog list, once a
+  run; a failed load is tried again with the next refresh. }
+var
+  Base: string;
+  SessionId: string;
+  Token: string;
+begin
+  if FMcpCatalogCombo = nil then
+    Exit;
+  FMcpCatalogTried := True;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp/catalog', '',
+          '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Cat: TMcpCatalog;
+          Entry: TMcpCatalogEntry;
+          I: Integer;
           Root: TJSONValue;
           Row: TJSONObject;
           Value: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP failed: ' + ErrorText);
-            Exit;
-          end;
-          if FMcpList <> nil then
-          begin
-            FMcpList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+          FMcpCatalogCombo.OnChange := nil;
+          try
+            FMcpCatalogCombo.Items.Clear;
+            if ErrorText <> '' then
+            begin
+              FMcpCatalogTried := False;
+              FMcpCatalogCombo.Items.Add('The catalog isn''t available (' +
+                ErrorText + ')');
+              FMcpCatalogCombo.ItemIndex := 0;
+              Exit;
+            end;
+            SetLength(Cat, 0);
+            Root := TJSONObject.ParseJSONValue(Text);
             try
               if Root is TJSONObject then
               begin
@@ -19294,533 +25411,100 @@ begin
                     if Arr.Items[I] is TJSONObject then
                     begin
                       Row := TJSONObject(Arr.Items[I]);
-                      if JsonAsString(Row, 'cmd') <> '' then
-                        DetailText := JsonAsString(Row, 'cmd') + ' ' +
-                          JsonAsString(Row, 'args')
-                      else
-                        DetailText := 'MCP server';
-                      if JsonAsBool(Row, 'enabled') then
-                        AddCardListItem(FMcpList,
-                          JsonAsString(Row, 'name') + '  enabled', DetailText,
-                          'server' + #9 + JsonPretty(Row), 60, True)
-                      else
-                        AddCardListItem(FMcpList,
-                          JsonAsString(Row, 'name') + '  disabled', DetailText,
-                          'server' + #9 + JsonPretty(Row), 60, False);
+                      Entry.Name := JsonAsString(Row, 'name');
+                      Entry.Description := JsonAsString(Row, 'description');
+                      Entry.Transport := JsonAsString(Row, 'transport');
+                      Entry.Cmd := JsonAsString(Row, 'cmd');
+                      Entry.Args := JsonAsString(Row, 'args');
+                      Entry.EnvVar := JsonAsString(Row, 'env_var');
+                      Entry.AuthFormat := JsonAsString(Row, 'auth_format');
+                      Entry.RequiresOAuth := JsonAsBool(Row, 'requires_oauth');
+                      if Entry.Name = '' then
+                        Continue;
+                      SetLength(Cat, Length(Cat) + 1);
+                      Cat[High(Cat)] := Entry;
                     end;
                 end;
               end;
             finally
               Root.Free;
             end;
-          end;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'GET /v1/mcp' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatMcpText(ResponseText);
-          SetStatus('MCP servers loaded');
-        end);
-    end);
-end;
-
-procedure TMasterDetailForm.McpToolsClick(Sender: TObject);
-var
-  Base: string;
-  Token: string;
-  SessionId: string;
-begin
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('loading MCP tools...');
-  TTask.Run(
-    procedure
-    var
-      ErrorText: string;
-      ResponseText: string;
-      Status: Integer;
-    begin
-      try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/mcp/tools', '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('mcp tools HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-      TThread.Queue(nil,
-        procedure
-        var
-          Arr: TJSONArray;
-          Description: string;
-          I: Integer;
-          Memo: TMemo;
-          Name: string;
-          Root: TJSONValue;
-          Row: TJSONObject;
-          Schema: TJSONValue;
-          SchemaText: string;
-          Value: TJSONValue;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP tools failed: ' + ErrorText);
-            Exit;
-          end;
-          if FMcpList <> nil then
-            FMcpList.Clear;
-          if FMcpToolCombo <> nil then
-          begin
-            FMcpToolCombo.OnChange := nil;
-            FMcpToolCombo.Items.Clear;
-          end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
-          try
-            if Root is TJSONObject then
-            begin
-              Value := TJSONObject(Root).GetValue('tools');
-              if Value is TJSONArray then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
-                  begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Name := JsonAsString(Row, 'name');
-                    if Name = '' then
-                      Continue;
-                    if FMcpToolCombo <> nil then
-                      FMcpToolCombo.Items.Add(Name);
-                    if FMcpList <> nil then
-                    begin
-                      Description := JsonAsString(Row, 'description');
-                      if Description = '' then
-                        Description := 'Schema-driven MCP tool';
-                      Schema := Row.GetValue('schema');
-                      if Schema = nil then
-                        Schema := Row.GetValue('input_schema');
-                      if Schema = nil then
-                        Schema := Row.GetValue('parameters');
-                      if Schema = nil then
-                        SchemaText := '{}'
-                      else
-                        SchemaText := JsonPretty(Schema);
-                      AddCardListItem(FMcpList, Name, Description,
-                        Name + #9 + JsonAsString(Row, 'description') + #9 +
-                        SchemaText, 66, False);
-                    end;
-                  end;
-              end;
-            end;
-          finally
-            Root.Free;
-          end;
-          if FMcpToolCombo <> nil then
-          begin
-            if FMcpToolCombo.Items.Count > 0 then
-              FMcpToolCombo.ItemIndex := 0
+            FMcpCatalog := Cat;
+            if Length(Cat) = 0 then
+              FMcpCatalogCombo.Items.Add('The catalog is empty')
             else
-              FMcpToolCombo.ItemIndex := -1;
-            FMcpToolCombo.OnChange := McpToolChange;
+              FMcpCatalogCombo.Items.Add(Format('Start from the catalog (%d)',
+                [Length(Cat)]));
+            for I := 0 to High(Cat) do
+              FMcpCatalogCombo.Items.Add(Cat[I].Name + META_SEP +
+                OneLineSnippet(Cat[I].Description, 90));
+            FMcpCatalogCombo.ItemIndex := 0;
+          finally
+            FMcpCatalogCombo.OnChange := McpCatalogChange;
           end;
-          if (FMcpToolCombo <> nil) and (FMcpToolCombo.ItemIndex >= 0) then
-            McpToolChange(FMcpToolCombo);
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'GET /v1/mcp/tools' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatMcpText(ResponseText);
-          SetStatus('MCP tools loaded');
         end);
     end);
 end;
 
-procedure TMasterDetailForm.McpServerClearClick(Sender: TObject);
-begin
-  if FMcpServerNameEdit <> nil then
-    FMcpServerNameEdit.Text := '';
-  if FMcpServerCmdEdit <> nil then
-    FMcpServerCmdEdit.Text := '';
-  if FMcpServerArgsEdit <> nil then
-    FMcpServerArgsEdit.Text := '';
-  if FMcpServerEnvMemo <> nil then
-    FMcpServerEnvMemo.Lines.Clear;
-  if FMcpServerEnabledCheck <> nil then
-    FMcpServerEnabledCheck.IsChecked := True;
-  if FMcpList <> nil then
-    FMcpList.ItemIndex := -1;
-  SetStatus('new MCP server');
-end;
-
-procedure TMasterDetailForm.McpServerLoadFromJson(const JsonText: string);
+procedure TMasterDetailForm.McpCatalogChange(Sender: TObject);
+(* A catalog pick fills a new server's form. A token is never asked for
+   here: a ${VAR} marker names the variable the gateway reads it from when
+   it starts. *)
 var
-  Memo: TMemo;
-  Obj: TJSONObject;
-  Root: TJSONValue;
+  Entry: TMcpCatalogEntry;
+  Env: string;
+  I: Integer;
+  Note: string;
 begin
-  Root := TJSONObject.ParseJSONValue(JsonText);
-  try
-    if not (Root is TJSONObject) then
-      Exit;
-    Obj := TJSONObject(Root);
-    if FMcpServerNameEdit <> nil then
-      FMcpServerNameEdit.Text := JsonAsString(Obj, 'name');
-    if FMcpServerCmdEdit <> nil then
-      FMcpServerCmdEdit.Text := JsonAsString(Obj, 'cmd');
-    if FMcpServerArgsEdit <> nil then
-      FMcpServerArgsEdit.Text := JsonAsString(Obj, 'args');
-    if FMcpServerEnvMemo <> nil then
-      FMcpServerEnvMemo.Lines.Text := JsonAsString(Obj, 'env');
-    if FMcpServerEnabledCheck <> nil then
-      FMcpServerEnabledCheck.IsChecked := JsonAsBool(Obj, 'enabled');
-
-    if FPaneMemos.TryGetValue('mcp', Memo) then
-      Memo.Lines.Text := 'MCP Server' + sLineBreak + sLineBreak +
-        Format('%-10s %s', ['Name', JsonAsString(Obj, 'name')]) +
-        sLineBreak + Format('%-10s %s', ['Enabled',
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True)]) + sLineBreak +
-        Format('%-10s %s', ['Command', JsonAsString(Obj, 'cmd')]) +
-        sLineBreak + Format('%-10s %s', ['Args', JsonAsString(Obj, 'args')]) +
-        sLineBreak + sLineBreak + 'Env:' + sLineBreak +
-        JsonAsString(Obj, 'env');
-  finally
-    Root.Free;
-  end;
-end;
-
-procedure TMasterDetailForm.McpServerSaveClick(Sender: TObject);
-var
-  ArgsText: string;
-  Base: string;
-  BodyText: string;
-  CmdText: string;
-  EnvText: string;
-  NameText: string;
-  ServerObj: TJSONObject;
-  SessionId: string;
-  Token: string;
-begin
-  NameText := Trim(FMcpServerNameEdit.Text);
-  CmdText := Trim(FMcpServerCmdEdit.Text);
-  ArgsText := Trim(FMcpServerArgsEdit.Text);
-  EnvText := '';
-  if FMcpServerEnvMemo <> nil then
-    EnvText := FMcpServerEnvMemo.Lines.Text;
-  if NameText = '' then
-  begin
-    SetStatus('MCP server name is required');
+  if FMcpCatalogCombo = nil then
     Exit;
-  end;
-  if CmdText = '' then
-  begin
-    SetStatus('MCP server command is required');
+  I := FMcpCatalogCombo.ItemIndex - 1;
+  if (I < 0) or (I > High(FMcpCatalog)) then
     Exit;
-  end;
-
-  ServerObj := TJSONObject.Create;
-  try
-    ServerObj.AddPair('name', NameText);
-    ServerObj.AddPair('cmd', CmdText);
-    ServerObj.AddPair('args', ArgsText);
-    ServerObj.AddPair('env', EnvText);
-    AddJsonBool(ServerObj, 'enabled',
-      (FMcpServerEnabledCheck = nil) or FMcpServerEnabledCheck.IsChecked);
-    BodyText := ServerObj.ToJSON;
-  finally
-    ServerObj.Free;
-  end;
-
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('saving MCP server...');
-
-  TTask.Run(
-    procedure
-    var
-      Config: TJSONObject;
-      ConfigText: string;
-      ErrorText: string;
-      I: Integer;
-      Item: TJSONValue;
-      NewServers: TJSONArray;
-      Pair: TJSONPair;
-      ResponseText: string;
-      Root: TJSONValue;
-      Row: TJSONObject;
-      SavedConfigText: string;
-      ServerValue: TJSONValue;
-      Status: Integer;
-      Value: TJSONValue;
-      Replaced: Boolean;
-    begin
-      Root := nil;
-      NewServers := nil;
-      try
-        try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
-          '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
-
-        Root := TJSONObject.ParseJSONValue(ConfigText);
-        if Root is TJSONObject then
-          Config := TJSONObject(Root)
-        else
-        begin
-          Root.Free;
-          Config := TJSONObject.Create;
-          Root := Config;
-        end;
-
-        NewServers := TJSONArray.Create;
-        Replaced := False;
-        Value := Config.GetValue('mcp_servers');
-        if Value is TJSONArray then
-          for I := 0 to TJSONArray(Value).Count - 1 do
-          begin
-            Item := TJSONArray(Value).Items[I];
-            if Item is TJSONObject then
-            begin
-              Row := TJSONObject(Item);
-              if SameText(JsonAsString(Row, 'name'), NameText) then
-              begin
-                ServerValue := TJSONObject.ParseJSONValue(BodyText);
-                if ServerValue <> nil then
-                  NewServers.AddElement(ServerValue);
-                Replaced := True;
-              end
-              else
-                NewServers.AddElement(CloneJsonValue(Item));
-            end;
-          end;
-        if not Replaced then
-        begin
-          ServerValue := TJSONObject.ParseJSONValue(BodyText);
-          if ServerValue <> nil then
-            NewServers.AddElement(ServerValue);
-        end;
-
-        Pair := Config.RemovePair('mcp_servers');
-        Pair.Free;
-        Config.AddPair('mcp_servers', NewServers);
-        NewServers := nil;
-        SavedConfigText := Config.ToJSON;
-
-        ResponseText := HttpText(Base, Token, SessionId, 'PUT', '/v1/config',
-          SavedConfigText, 'application/json', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config save HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-
-      TThread.Queue(nil,
-        procedure
-        var
-          BodyMemo: TMemo;
-          Memo: TMemo;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP server save failed: ' + ErrorText);
-            Exit;
-          end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedConfigText;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              'Saved MCP server: ' + NameText;
-          ConfigRenderEditor;
-          McpRefreshClick(nil);
-          SetStatus('MCP server saved');
-        end);
-    finally
-      NewServers.Free;
-      Root.Free;
-    end;
-    end);
-end;
-
-procedure TMasterDetailForm.McpServerRemoveClick(Sender: TObject);
-var
-  Base: string;
-  NameText: string;
-  SessionId: string;
-  Token: string;
-begin
-  NameText := Trim(FMcpServerNameEdit.Text);
-  if NameText = '' then
-  begin
-    SetStatus('select or enter an MCP server name');
-    Exit;
-  end;
-
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('removing MCP server...');
-
-  TTask.Run(
-    procedure
-    var
-      Config: TJSONObject;
-      ConfigText: string;
-      ErrorText: string;
-      I: Integer;
-      Item: TJSONValue;
-      NewServers: TJSONArray;
-      Pair: TJSONPair;
-      ResponseText: string;
-      Root: TJSONValue;
-      Row: TJSONObject;
-      SavedConfigText: string;
-      Status: Integer;
-      Value: TJSONValue;
-      Removed: Boolean;
-    begin
-      Root := nil;
-      NewServers := nil;
-      try
-        try
-          ConfigText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
-            '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config HTTP %d: %s', [Status, ConfigText]);
-
-        Root := TJSONObject.ParseJSONValue(ConfigText);
-        if Root is TJSONObject then
-          Config := TJSONObject(Root)
-        else
-          raise Exception.Create('config JSON root is not an object');
-
-        NewServers := TJSONArray.Create;
-        Removed := False;
-        Value := Config.GetValue('mcp_servers');
-        if Value is TJSONArray then
-          for I := 0 to TJSONArray(Value).Count - 1 do
-          begin
-            Item := TJSONArray(Value).Items[I];
-            if Item is TJSONObject then
-            begin
-              Row := TJSONObject(Item);
-              if SameText(JsonAsString(Row, 'name'), NameText) then
-                Removed := True
-              else
-                NewServers.AddElement(CloneJsonValue(Item));
-            end;
-          end;
-        if not Removed then
-          raise Exception.Create('MCP server not found: ' + NameText);
-
-        Pair := Config.RemovePair('mcp_servers');
-        Pair.Free;
-        Config.AddPair('mcp_servers', NewServers);
-        NewServers := nil;
-        SavedConfigText := Config.ToJSON;
-
-        ResponseText := HttpText(Base, Token, SessionId, 'PUT', '/v1/config',
-          SavedConfigText, 'application/json', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config save HTTP %d: %s', [Status,
-            ResponseText]);
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-
-      TThread.Queue(nil,
-        procedure
-        var
-          BodyMemo: TMemo;
-          Memo: TMemo;
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('MCP server remove failed: ' + ErrorText);
-            Exit;
-          end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedConfigText;
-          if FPaneMemos.TryGetValue('mcp', Memo) then
-            Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              'Removed MCP server: ' + NameText;
-          McpServerClearClick(nil);
-          ConfigRenderEditor;
-          McpRefreshClick(nil);
-          SetStatus('MCP server removed');
-        end);
-    finally
-      NewServers.Free;
-      Root.Free;
-    end;
-    end);
+  Entry := FMcpCatalog[I];
+  McpServerClearClick(nil);
+  Env := McpCatalogEnv(Entry.Transport, Entry.EnvVar, Entry.AuthFormat);
+  FMcpServerNameEdit.Text := Entry.Name;
+  FMcpServerCmdEdit.Text := Entry.Cmd;
+  FMcpServerArgsEdit.Text := Entry.Args;
+  FMcpServerEnvMemo.Lines.Text := McpEnvToLines(Env);
+  Note := 'Prefilled from the catalog: ' + Entry.Name + '.';
+  if Env <> '' then
+    Note := Note + ' The token isn''t stored here: ' +
+      Copy(Env, Pos('=', Env) + 1, MaxInt) + ' is read when the gateway starts.';
+  if Entry.RequiresOAuth or (Env = '') then
+    if McpCatalogNote(Entry.RequiresOAuth, Entry.Name, Entry.EnvVar) <> '' then
+      Note := Note + ' ' + McpCatalogNote(Entry.RequiresOAuth, Entry.Name,
+        Entry.EnvVar);
+  Note := Note + ' Save to add it.';
+  FMcpFormNote := Note;
+  McpShowServerState;
+  FMcpCatalogCombo.OnChange := nil;
+  FMcpCatalogCombo.ItemIndex := 0;
+  FMcpCatalogCombo.OnChange := McpCatalogChange;
+  SetStatus('catalog entry ' + Entry.Name + ' in the form');
 end;
 
 procedure TMasterDetailForm.McpToolChange(Sender: TObject);
+{ The picked tool's form, from its schema (the tools come with each
+  refresh; they no longer stand in for the server list). }
 var
   I: Integer;
-  Memo: TMemo;
   Name: string;
-  Parts: TArray<string>;
 begin
-  Name := '';
-  if Sender = FMcpList then
-  begin
-    if (FMcpList <> nil) and (FMcpList.Selected <> nil) then
-    begin
-      Parts := FMcpList.Selected.TagString.Split([#9]);
-      if (Length(Parts) > 0) and SameText(Parts[0], 'server') then
-      begin
-        if FMcpTabs <> nil then
-          FMcpTabs.TabIndex := 0;
-        if Length(Parts) > 1 then
-          McpServerLoadFromJson(Parts[1]);
-        Exit;
-      end;
-      if Length(Parts) > 0 then
-        Name := Parts[0];
-      if (FMcpToolCombo <> nil) and (Name <> '') then
-        FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Name);
-    end;
-  end
-  else
-    Name := ComboSelectedText(FMcpToolCombo);
-
-  if (Name = '') or (FMcpList = nil) then
+  Name := ComboSelectedText(FMcpToolCombo);
+  if Name = '' then
     Exit;
-  for I := 0 to FMcpList.Count - 1 do
-  begin
-    Parts := FMcpList.ListItems[I].TagString.Split([#9]);
-    if (Length(Parts) > 0) and SameText(Parts[0], Name) then
+  for I := 0 to High(FMcpTools) do
+    if SameText(FMcpTools[I].Name, Name) then
     begin
-      if FMcpTabs <> nil then
-        FMcpTabs.TabIndex := 1;
       if FMcpToolArgsMemo <> nil then
         FMcpToolArgsMemo.Lines.Text := '{}';
-      if (FMcpSchemaForm <> nil) and (Length(Parts) > 2) then
-        BuildSchemaForm(FMcpSchemaForm, Parts[2], '{}', False);
-      if FPaneMemos.TryGetValue('mcp', Memo) then
-      begin
-        Memo.Lines.Text := 'MCP Tool' + sLineBreak + sLineBreak +
-          'Name: ' + Parts[0] + sLineBreak;
-        if Length(Parts) > 1 then
-          Memo.Lines.Add('Description: ' + Parts[1]);
-        if Length(Parts) > 2 then
-        begin
-          Memo.Lines.Add('');
-          Memo.Lines.Add('Schema:');
-          Memo.Lines.Add(Parts[2]);
-        end;
-      end;
+      if FMcpSchemaForm <> nil then
+        BuildSchemaForm(FMcpSchemaForm, FMcpTools[I].Schema, '{}', False);
+      FMcpToolCombo.Hint := FMcpTools[I].Description;
       Break;
     end;
-  end;
 end;
 
 procedure TMasterDetailForm.McpSchemaApplyClick(Sender: TObject);
@@ -20046,8 +25730,12 @@ begin
 end;
 
 procedure TMasterDetailForm.SkillsRefreshClick(Sender: TObject);
+{ The installed skills and those waiting for review. A gateway without
+  staged skills (the route fails) shows an empty review list, not an
+  error. Only the latest load fills the lists. }
 var
   Base: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
@@ -20055,6 +25743,10 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading skills...');
+  if (FSkillList <> nil) and (FSkillList.Count = 0) then
+    SetListMessage(FSkillList, 'Loading...');
+  Inc(FSkillsLoadSeq);
+  Seq := FSkillsLoadSeq;
   TTask.Run(
     procedure
     var
@@ -20071,6 +25763,8 @@ begin
           raise Exception.CreateFmt('skills HTTP %d: %s', [Status, SkillsText]);
         PendingText := HttpText(Base, Token, SessionId, 'GET',
           '/v1/skills/pending', '', '', 'application/json', StatusPending);
+        if not IsHttpOk(StatusPending) then
+          PendingText := '';
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -20079,100 +25773,250 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Created: string;
+          Detail: string;
           I: Integer;
+          Info: TSkillInfo;
+          Item: TListBoxItem;
           Memo: TMemo;
+          Prov: TJSONValue;
           Root: TJSONValue;
           Row: TJSONObject;
+          Skills: TSkillInfos;
           Value: TJSONValue;
         begin
+          if Seq <> FSkillsLoadSeq then
+            Exit;   { a later load owns the lists }
           if ErrorText <> '' then
           begin
             SetStatus('skills failed: ' + ErrorText);
+            SetListMessage(FSkillList, 'Could not load the skills: ' + ErrorText);
+            ShowLoadNotice('skills', 'Could not load the skills: ' + ErrorText);
+            if FSkillInstalledHeader <> nil then
+              FSkillInstalledHeader.Text := 'Installed';
             Exit;
           end;
-          if FSkillList <> nil then
-          begin
-            FSkillList.Clear;
-            Root := TJSONObject.ParseJSONValue(SkillsText);
-            try
-              if Root is TJSONObject then
+          ClearLoadNotice('skills');
+          SetLength(Skills, 0);
+          Root := TJSONObject.ParseJSONValue(SkillsText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('skills');
+              if Value is TJSONArray then
               begin
-                Value := TJSONObject(Root).GetValue('skills');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    Info.Id := JsonAsString(Row, 'id');
+                    Info.Name := JsonAsString(Row, 'name');
+                    if Info.Name = '' then
+                      Info.Name := Info.Id;
+                    Info.Kind := JsonAsString(Row, 'kind');
+                    Info.Description := JsonAsString(Row, 'description');
+                    Info.Path := JsonAsString(Row, 'path');
+                    if Info.Path = '' then
+                      Info.Path := JsonAsString(Row, 'dir');
+                    Info.Integrity := JsonAsString(Row, 'integrity');
+                    Prov := Row.GetValue('provenance');
+                    Info.HasProvenance := Prov is TJSONObject;
+                    Info.Source := '';
+                    Info.Slug := '';
+                    Info.Version := '';
+                    Info.InstalledAt := '';
+                    Info.Sha256 := '';
+                    if Info.HasProvenance then
                     begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FSkillList, JsonAsString(Row, 'name'),
-                        'Installed ' + JsonAsString(Row, 'kind'),
-                        JsonAsString(Row, 'id') + #9 + JsonPretty(Row), 58,
-                        False);
+                      Info.Source := JsonAsString(TJSONObject(Prov), 'source');
+                      Info.Slug := JsonAsString(TJSONObject(Prov), 'slug');
+                      Info.Version := JsonAsString(TJSONObject(Prov), 'version');
+                      Info.InstalledAt := JsonAsString(TJSONObject(Prov), 'installed_at');
+                      Info.Sha256 := JsonAsString(TJSONObject(Prov), 'archive_sha256');
                     end;
-                end;
+                    SetLength(Skills, Length(Skills) + 1);
+                    Skills[High(Skills)] := Info;
+                  end;
               end;
-            finally
-              Root.Free;
             end;
+          finally
+            Root.Free;
           end;
+          FSkills := Skills;
+          SkillsRenderInstalled;
+
           if FSkillPendingList <> nil then
           begin
-            FSkillPendingList.Clear;
-            Root := TJSONObject.ParseJSONValue(PendingText);
+            FSkillPendingList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('pending');
-                if Value is TJSONArray then
+              FSkillPendingList.Clear;
+              Root := TJSONObject.ParseJSONValue(PendingText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FSkillPendingList,
-                        JsonAsString(Row, 'name'),
-                        'Pending ' + JsonAsString(Row, 'action'),
-                        JsonAsString(Row, 'id') + #9 + JsonPretty(Row), 58,
-                        True);
-                    end;
+                  Value := TJSONObject(Root).GetValue('pending');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Detail := SkillActionLabel(JsonAsString(Row, 'action'));
+                        Created := JsonAsString(Row, 'created');
+                        if Created <> '' then
+                          Detail := Detail + META_SEP + 'staged ' +
+                            FriendlyAge(Created);
+                        Item := AddCardListItem(FSkillPendingList,
+                          JsonAsString(Row, 'name'), Detail,
+                          JsonAsString(Row, 'id') + #9 + JsonPretty(Row),
+                          ROW_CARD, True);
+                        SetCardHint(Item, 'Select it to read the SKILL.md ' +
+                          'it would save');
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FSkillPendingList.EndUpdate;
             end;
+            if FSkillPendingHeader <> nil then
+            begin
+              if FSkillPendingList.Count > 0 then
+                FSkillPendingHeader.Text := 'Waiting for review (' +
+                  IntToStr(FSkillPendingList.Count) + ')'
+              else
+                FSkillPendingHeader.Text := 'Waiting for review';
+            end;
+            AddListEmptyState(FSkillPendingList, 'Nothing waiting. Skills ' +
+              'the agent writes show up here for you to approve.');
           end;
           if FPaneMemos.TryGetValue('skills', Memo) then
             Memo.Lines.Text := 'Installed skills:' + sLineBreak +
               SkillsText + sLineBreak + sLineBreak +
               'Pending approval:' + sLineBreak + PendingText;
-          AddListEmptyState(FSkillList,
-            'No skills installed. Open the catalog below and install one.');
           SetStatus('skills loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.SkillsRenderInstalled;
+{ FSkills through the filter: each row its name, then its kind, where it
+  came from and whether its files changed, then its description. }
+var
+  Count: Integer;
+  I: Integer;
+  Item: TListBoxItem;
+  Query: string;
+  Desc: string;
+begin
+  if FSkillList = nil then
+    Exit;
+  Query := '';
+  if FSkillFilterEdit <> nil then
+    Query := Trim(FSkillFilterEdit.Text);
+  Count := 0;
+  FSkillList.BeginUpdate;
+  try
+    FSkillList.Clear;
+    for I := 0 to High(FSkills) do
+    begin
+      if not SkillMatches(FSkills[I], Query) then
+        Continue;
+      Inc(Count);
+      Desc := FSkills[I].Description;
+      if Desc = '' then
+        Desc := 'No description.';
+      Item := AddCardListItem(FSkillList, FSkills[I].Name,
+        SkillMeta(FSkills[I]) + sLineBreak + OneLineSnippet(Desc, 0),
+        FSkills[I].Id, 72, False);
+      SetCardHint(Item, FSkills[I].Description);
+    end;
+  finally
+    FSkillList.EndUpdate;
+  end;
+  if FSkillInstalledHeader <> nil then
+  begin
+    if Length(FSkills) = 0 then
+      FSkillInstalledHeader.Text := 'Installed'
+    else if Query <> '' then
+      FSkillInstalledHeader.Text := Format('Installed (%d of %d)',
+        [Count, Length(FSkills)])
+    else
+      FSkillInstalledHeader.Text := Format('Installed (%d)', [Length(FSkills)]);
+  end;
+  if Length(FSkills) = 0 then
+    AddListEmptyState(FSkillList, 'No skills installed. Find one in the ' +
+      'catalog (search above), or install one by name: owner/repo from ' +
+      'GitHub, clawhub:slug from ClawHub. The agent can also write skills ' +
+      'for you to approve.')
+  else
+    AddListEmptyState(FSkillList, 'No installed skill matches "' + Query + '".');
+end;
+
+procedure TMasterDetailForm.SkillsFilterChange(Sender: TObject);
+begin
+  SkillsRenderInstalled;
+end;
+
+procedure TMasterDetailForm.SkillsEditKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Enter in the catalog search searches, in the install box installs; Esc in
+  the search clears it and the results. }
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender = FSkillSearchEdit then
+      SkillsSearchClick(nil)
+    else
+      SkillsInstallClick(nil);
+  end
+  else if (Key = vkEscape) and (Sender = FSkillSearchEdit) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FSkillSearchEdit.Text := '';
+    SkillsSearchClick(nil);
+  end;
+end;
+
 procedure TMasterDetailForm.SkillsSearchClick(Sender: TObject);
+{ The catalog: each hit its name, where it is from and its version, how it
+  installs, its summary; one already installed says so. An empty search
+  clears the results. Only the latest search fills the list. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   Token: string;
   SessionId: string;
 begin
   Query := '';
   if FSkillSearchEdit <> nil then
     Query := Trim(FSkillSearchEdit.Text);
+  Inc(FSkillsSearchSeq);
+  Seq := FSkillsSearchSeq;
   if Query = '' then
   begin
-    SetStatus('enter a skill search');
+    if FSkillCatalogHeader <> nil then
+      FSkillCatalogHeader.Text := 'Catalog';
+    SetListMessage(FSkillCatalogList, 'Search above to find skills on ' +
+      'ClawHub and pasclaw.dev; install one with Install selected.');
+    ClearLoadNotice('skills', 'load:search');
     Exit;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('searching skills...');
+  if FSkillCatalogHeader <> nil then
+    FSkillCatalogHeader.Text := 'Catalog';
+  SetListMessage(FSkillCatalogList, 'Searching the catalog...');
   TTask.Run(
     procedure
     var
@@ -20196,53 +26040,89 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          I: Integer;
+          Count: Integer;
+          Detail: string;
           DisplayName: string;
+          Have: Boolean;
+          I: Integer;
           Memo: TMemo;
           Root: TJSONValue;
           Row: TJSONObject;
           Source: string;
+          Summary: string;
           Target: string;
           Value: TJSONValue;
         begin
+          if Seq <> FSkillsSearchSeq then
+            Exit;   { a later search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('skill search failed: ' + ErrorText);
+            SetListMessage(FSkillCatalogList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('skills', 'Catalog search failed: ' + ErrorText,
+              'load:search');
             Exit;
           end;
+          ClearLoadNotice('skills', 'load:search');
+          Count := 0;
           if FSkillCatalogList <> nil then
           begin
-            FSkillCatalogList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            FSkillCatalogList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('results');
-                if Value is TJSONArray then
+              FSkillCatalogList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Source := JsonAsString(Row, 'source');
-                      if SameText(Source, 'clawhub') then
-                        Target := 'clawhub:' + JsonAsString(Row, 'slug')
-                      else
-                        Target := 'hub:' + JsonAsString(Row, 'slug');
-                      DisplayName := JsonAsString(Row, 'display_name');
-                      if DisplayName = '' then
-                        DisplayName := JsonAsString(Row, 'slug');
-                      AddCardListItem(FSkillCatalogList, DisplayName,
-                        'Catalog source: ' + Source, Target + #9 +
-                        JsonPretty(Row), 58, False);
-                    end;
+                  Value := TJSONObject(Root).GetValue('results');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Source := JsonAsString(Row, 'source');
+                        Target := CatalogTarget(Source, JsonAsString(Row, 'slug'));
+                        Have := SkillInstalled(FSkills, JsonAsString(Row, 'slug'));
+                        DisplayName := JsonAsString(Row, 'display_name');
+                        if DisplayName = '' then
+                          DisplayName := JsonAsString(Row, 'slug');
+                        Detail := SkillSourceLabel(Source);
+                        if SkillVersionLabel(JsonAsString(Row, 'version')) <> '' then
+                          Detail := Detail + ' ' +
+                            SkillVersionLabel(JsonAsString(Row, 'version'));
+                        if Have then
+                          Detail := 'Installed' + META_SEP + Detail
+                        else
+                          Detail := Detail + META_SEP + 'installs as ' + Target;
+                        Summary := JsonAsString(Row, 'summary');
+                        if Summary = '' then
+                          Summary := 'No description.';
+                        Inc(Count);
+                        AddCardListItem(FSkillCatalogList, DisplayName,
+                          Detail + sLineBreak + OneLineSnippet(Summary, 0),
+                          Target + #9 + JsonPretty(Row), 72, False);
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FSkillCatalogList.EndUpdate;
             end;
           end;
+          if FSkillCatalogHeader <> nil then
+          begin
+            if Count > 0 then
+              FSkillCatalogHeader.Text := Format('Catalog: %d for "%s"',
+                [Count, Query])
+            else
+              FSkillCatalogHeader.Text := 'Catalog';
+          end;
+          AddListEmptyState(FSkillCatalogList, 'No catalog skill matches "' +
+            Query + '".');
           if FPaneMemos.TryGetValue('skills', Memo) then
             Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
@@ -20271,8 +26151,18 @@ begin
   if Target = '' then
   begin
     SetStatus('enter or select a skill target');
+    ShowTabNotice('skills', 'Type a skill to install (owner/repo, ' +
+      'clawhub:slug, hub:slug), or pick one in the catalog.', False);
     Exit;
   end;
+  if (Pos(':', Target) > 0) and
+    SkillInstalled(FSkills, Copy(Target, Pos(':', Target) + 1, MaxInt)) then
+  begin
+    ShowTabNotice('skills', Target + ' is installed already.', False);
+    Exit;
+  end;
+  ShowTabNotice('skills', 'Installing ' + Target + '... fetching it from ' +
+    'the hub or GitHub.', False);
   Obj := TJSONObject.Create;
   try
     Obj.AddPair('target', Target);
@@ -20299,6 +26189,10 @@ begin
     Exit;
   Id := Parts[0];
   if Id = '' then
+    Exit;
+  if not ConfirmAction(Format('Remove "%s"? Its files in workspace/skills/ ' +
+    'are deleted, which cannot be undone. The agent stops seeing it when ' +
+    'the gateway restarts.', [Id])) then
     Exit;
   FetchEndpoint('skills', 'DELETE', '/v1/skills/' + UrlEncode(Id), '');
 end;
@@ -20344,6 +26238,10 @@ begin
   if Length(Parts) = 0 then
     Exit;
   Id := Parts[0];
+  if not ConfirmAction(Format('Reject "%s"? The staged SKILL.md is ' +
+    'deleted and nothing is saved. The agent can propose it again later.',
+    [Id])) then
+    Exit;
   Obj := TJSONObject.Create;
   try
     Obj.AddPair('id', Id);
@@ -20356,206 +26254,274 @@ begin
 end;
 
 procedure TMasterDetailForm.SkillsListChange(Sender: TObject);
+{ The selected skill, under the catalog:
+    installed -- its description and facts (kind, file, source, install
+                 record), then its SKILL.md, read from the gateway;
+    waiting   -- what the change is, when it was staged, and the SKILL.md
+                 it would save;
+    catalog   -- where it is from, how it installs, its summary.
+  A row's TagString is its id or install target, a tab, then its JSON (an
+  installed row: just its id). }
 var
-  Context: string;
+  Created: string;
+  Idx: Integer;
+  Info: TSkillInfo;
   Memo: TMemo;
+  Obj: TJSONObject;
   Parts: TArray<string>;
+  Root: TJSONValue;
+  Text: string;
+  I: Integer;
 
-  function FormatSkillSelection(const Target, JsonText, SelectionContext: string): string;
-  var
-    Obj: TJSONObject;
-    Root: TJSONValue;
-    Text: TStringBuilder;
-    Value: TJSONValue;
-
-    procedure AddField(const LabelText, JsonName: string);
-    var
-      FieldValue: string;
-    begin
-      FieldValue := JsonAsString(Obj, JsonName);
-      if FieldValue <> '' then
-        Text.AppendLine(Format('%-14s %s', [LabelText, FieldValue]));
-    end;
-
-    procedure AddJsonSection(const TitleText, JsonName: string);
-    begin
-      Value := Obj.GetValue(JsonName);
-      if Value <> nil then
-      begin
-        Text.AppendLine;
-        Text.AppendLine(TitleText);
-        Text.AppendLine(StringOfChar('-', Length(TitleText)));
-        Text.AppendLine(JsonPretty(Value));
-      end;
-    end;
-
+  procedure ShowDetail(const Title, Meta, Body: string);
   begin
-    Result := JsonText;
-    Root := TJSONObject.ParseJSONValue(JsonText);
-    try
-      if not (Root is TJSONObject) then
-        Exit;
-      Obj := TJSONObject(Root);
-      Text := TStringBuilder.Create;
-      try
-        Text.AppendLine(SelectionContext);
-        Text.AppendLine(StringOfChar('=', Length(SelectionContext)));
-        Text.AppendLine;
-        if Target <> '' then
-          Text.AppendLine(Format('%-14s %s', ['Target', Target]));
-        AddField('ID', 'id');
-        AddField('Name', 'name');
-        AddField('Display', 'display_name');
-        AddField('Display', 'displayName');
-        AddField('Slug', 'slug');
-        AddField('Kind', 'kind');
-        AddField('Source', 'source');
-        AddField('Action', 'action');
-        AddField('Status', 'status');
-        AddField('Version', 'version');
-        AddField('Repo', 'repo');
-        AddField('URL', 'url');
-        AddField('Path', 'path');
-        if JsonAsString(Obj, 'summary') <> '' then
-        begin
-          Text.AppendLine;
-          Text.AppendLine('Summary:');
-          Text.AppendLine(JsonAsString(Obj, 'summary'));
-        end;
-        if JsonAsString(Obj, 'description') <> '' then
-        begin
-          Text.AppendLine;
-          Text.AppendLine('Description:');
-          Text.AppendLine(JsonAsString(Obj, 'description'));
-        end;
-        AddJsonSection('Permissions', 'permissions');
-        AddJsonSection('Tools', 'tools');
-        AddJsonSection('Files', 'files');
-        AddJsonSection('Manifest', 'manifest');
-        Text.AppendLine;
-        Text.AppendLine('Raw JSON:');
-        Text.Append(JsonText);
-        Result := Text.ToString;
-      finally
-        Text.Free;
-      end;
-    finally
-      Root.Free;
+    if FSkillDetailTitleLabel <> nil then
+      FSkillDetailTitleLabel.Text := Title;
+    if FSkillDetailMetaLabel <> nil then
+    begin
+      FSkillDetailMetaLabel.Text := Meta;
+      FSkillDetailMetaLabel.Hint := Meta;
     end;
-  end;
-
-  procedure UpdateNativeSkillDetail(const Target, JsonText,
-    SelectionContext: string);
-  var
-    BodyText: string;
-    DisplayText: string;
-    MetaText: string;
-    Obj: TJSONObject;
-    Root: TJSONValue;
-  begin
-    Root := TJSONObject.ParseJSONValue(JsonText);
-    try
-      if not (Root is TJSONObject) then
-        Exit;
-      Obj := TJSONObject(Root);
-      DisplayText := JsonAsString(Obj, 'display_name');
-      if DisplayText = '' then
-        DisplayText := JsonAsString(Obj, 'displayName');
-      if DisplayText = '' then
-        DisplayText := JsonAsString(Obj, 'name');
-      if DisplayText = '' then
-        DisplayText := Target;
-      MetaText := SelectionContext;
-      if JsonAsString(Obj, 'kind') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'kind');
-      if JsonAsString(Obj, 'source') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'source');
-      if JsonAsString(Obj, 'action') <> '' then
-        MetaText := MetaText + '  |  ' + JsonAsString(Obj, 'action');
-      BodyText := JsonAsString(Obj, 'summary');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'description');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'repo');
-      if BodyText = '' then
-        BodyText := JsonAsString(Obj, 'url');
-      if FSkillDetailTitleLabel <> nil then
-        FSkillDetailTitleLabel.Text := DisplayText;
-      if FSkillDetailMetaLabel <> nil then
-        FSkillDetailMetaLabel.Text := MetaText;
-      if FSkillDetailMemo <> nil then
-        FSkillDetailMemo.Lines.Text := BodyText;
-    finally
-      Root.Free;
-    end;
+    if FSkillDetailMemo <> nil then
+      FSkillDetailMemo.Lines.Text := Body;
   end;
 
 begin
-  if not FPaneMemos.TryGetValue('skills', Memo) then
-    Exit;
-  Context := 'Skill';
+  Memo := nil;
+  FPaneMemos.TryGetValue('skills', Memo);
+  Inc(FSkillDetailSeq);   { a SKILL.md still on its way is for another row }
+
   if (Sender = FSkillList) and (FSkillList.Selected <> nil) then
   begin
-    Parts := FSkillList.Selected.TagString.Split([#9]);
-    Context := 'Installed Skill';
-  end
+    Idx := -1;
+    for I := 0 to High(FSkills) do
+      if FSkills[I].Id = FSkillList.Selected.TagString then
+      begin
+        Idx := I;
+        Break;
+      end;
+    if Idx < 0 then
+      Exit;
+    Info := FSkills[Idx];
+    Text := Info.Description;
+    if Text = '' then
+      Text := 'No description.';
+    Text := Text + sLineBreak + sLineBreak + SkillFacts(Info);
+    ShowDetail(Info.Name, SkillMeta(Info), Text);
+    if Memo <> nil then
+      Memo.Lines.Text := 'Installed skill' + sLineBreak + sLineBreak + Text;
+    if Info.Path <> '' then
+      SkillsShowSkillMd(Info.Path);
+    SetStatus('installed skill: ' + Info.Id);
+    Exit;
+  end;
+
+  if (Sender = FSkillPendingList) and (FSkillPendingList.Selected <> nil) then
+    Parts := FSkillPendingList.Selected.TagString.Split([#9], 2)
   else if (Sender = FSkillCatalogList) and (FSkillCatalogList.Selected <> nil) then
-  begin
-    Parts := FSkillCatalogList.Selected.TagString.Split([#9]);
-    Context := 'Catalog Skill';
-  end
-  else if (Sender = FSkillPendingList) and (FSkillPendingList.Selected <> nil) then
-  begin
-    Parts := FSkillPendingList.Selected.TagString.Split([#9]);
-    Context := 'Pending Skill';
-  end
+    Parts := FSkillCatalogList.Selected.TagString.Split([#9], 2)
   else
     Exit;
-  if Length(Parts) > 1 then
-  begin
-    Memo.Lines.Text := FormatSkillSelection(Parts[0], Parts[1], Context);
-    UpdateNativeSkillDetail(Parts[0], Parts[1], Context);
+  if Length(Parts) < 2 then
+    Exit;
+  Root := TJSONObject.ParseJSONValue(Parts[1]);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Obj := TJSONObject(Root);
+    if Sender = FSkillPendingList then
+    begin
+      Text := SkillActionLabel(JsonAsString(Obj, 'action'));
+      Created := JsonAsString(Obj, 'created');
+      if Created <> '' then
+        Text := Text + META_SEP + 'staged ' + FriendlyAge(Created);
+      if JsonAsString(Obj, 'content') <> '' then
+        ShowDetail(JsonAsString(Obj, 'name'), Text,
+          'The SKILL.md it would save:' + sLineBreak + sLineBreak +
+          JsonAsString(Obj, 'content'))
+      else
+        ShowDetail(JsonAsString(Obj, 'name'), Text,
+          'The staged SKILL.md could not be read.');
+      SetStatus('waiting skill: ' + Parts[0]);
+    end
+    else
+    begin
+      Text := SkillSourceLabel(JsonAsString(Obj, 'source'));
+      if SkillVersionLabel(JsonAsString(Obj, 'version')) <> '' then
+        Text := Text + ' ' + SkillVersionLabel(JsonAsString(Obj, 'version'));
+      if SkillInstalled(FSkills, JsonAsString(Obj, 'slug')) then
+        Text := 'Installed' + META_SEP + Text
+      else
+        Text := Text + META_SEP + 'installs as ' + Parts[0];
+      if JsonAsString(Obj, 'display_name') <> '' then
+        ShowDetail(JsonAsString(Obj, 'display_name'), Text,
+          JsonAsString(Obj, 'summary'))
+      else
+        ShowDetail(JsonAsString(Obj, 'slug'), Text, JsonAsString(Obj, 'summary'));
+      if FSkillInstallEdit <> nil then
+        FSkillInstallEdit.Text := Parts[0];
+      SetStatus('catalog skill: ' + Parts[0]);
+    end;
+    if Memo <> nil then
+      Memo.Lines.Text := Parts[1];
+  finally
+    Root.Free;
   end;
-  if (Sender = FSkillCatalogList) and (Length(Parts) > 0) and
-    (FSkillInstallEdit <> nil) then
-    FSkillInstallEdit.Text := Parts[0];
-  if Length(Parts) > 0 then
-    SetStatus(Context + ': ' + Parts[0]);
 end;
 
-procedure TMasterDetailForm.VaultSearchClick(Sender: TObject);
+procedure TMasterDetailForm.SkillsShowSkillMd(const Path: string);
+{ An installed skill's SKILL.md under its facts, read through the gateway
+  (GET /v1/fs/read). A failure adds a line, not an error: the facts stand
+  on their own. }
 var
   Base: string;
-  Query: string;
-  Token: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
-  Query := '';
-  if FVaultSearchEdit <> nil then
-    Query := Trim(FVaultSearchEdit.Text);
-  if Query = '' then
-  begin
-    SetStatus('enter a vault search');
-    Exit;
-  end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('searching vault...');
+  Seq := FSkillDetailSeq;
   TTask.Run(
     procedure
     var
-      Endpoint: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
     begin
-      Endpoint := '/v1/vault?q=' + UrlEncode(Query);
       try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/fs/read?path=' + UrlEncode(Path), '', '', 'application/json',
+          Status);
         if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault HTTP %d: %s', [Status, ResponseText]);
+          raise Exception.CreateFmt('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Content: string;
+          Root: TJSONValue;
+        begin
+          if (Seq <> FSkillDetailSeq) or (FSkillDetailMemo = nil) then
+            Exit;   { another row was selected since }
+          Content := '';
+          if ErrorText = '' then
+          begin
+            Root := TJSONObject.ParseJSONValue(ResponseText);
+            try
+              if Root is TJSONObject then
+                Content := JsonAsString(TJSONObject(Root), 'content');
+            finally
+              Root.Free;
+            end;
+          end;
+          if Content <> '' then
+            FSkillDetailMemo.Lines.Text := FSkillDetailMemo.Lines.Text +
+              sLineBreak + 'SKILL.md' + sLineBreak + '--------' + sLineBreak +
+              Content
+          else
+            FSkillDetailMemo.Lines.Text := FSkillDetailMemo.Lines.Text +
+              sLineBreak + 'SKILL.md could not be read' +
+              IfThen(ErrorText <> '', ' (' + ErrorText + ')', '') + '.';
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VaultSearchClick(Sender: TObject);
+begin
+  if FVaultSearchEdit <> nil then
+    VaultSearch(FVaultSearchEdit.Text);
+end;
+
+procedure TMasterDetailForm.VaultSearchKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    VaultSearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    FVaultSearchEdit.Text := '';
+  end;
+end;
+
+procedure TMasterDetailForm.VaultShowWelcome;
+{ Before a search: what the vault is, and searches to start from (a click
+  runs one). }
+var
+  I: Integer;
+  Item: TListBoxItem;
+begin
+  if FVaultList = nil then
+    Exit;
+  FVaultList.OnChange := nil;
+  try
+    FVaultList.Clear;
+    AddCardListItem(FVaultList, 'Search the Code Vault',
+      'Open-source Object Pascal libraries, components and samples from ' +
+      'pasclaw.dev. Look for one by name, a file format, a protocol or a task, ' +
+      'or start from one of these:', '', 62, False);
+    for I := 0 to High(VAULT_SUGGESTIONS) do
+    begin
+      Item := AddCardListItem(FVaultList, VAULT_SUGGESTIONS[I],
+        'Search for "' + VAULT_SUGGESTIONS[I] + '"',
+        'q' + #9 + VAULT_SUGGESTIONS[I], 48, False);
+      SetCardHint(Item, 'Search the Code Vault for ' + VAULT_SUGGESTIONS[I]);
+    end;
+  finally
+    FVaultList.OnChange := VaultListChange;
+  end;
+  if FVaultCountLabel <> nil then
+    FVaultCountLabel.Text := '';
+end;
+
+procedure TMasterDetailForm.VaultSearch(const Query: string);
+{ GET /v1/vault?q= through the gateway's read-only proxy. Only the latest
+  search lands; the first result opens. A failure keeps the search box as
+  it was and says why. }
+var
+  Base: string;
+  Q: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Q := Trim(Query);
+  if Q = '' then
+  begin
+    if FVaultSearchEdit <> nil then
+      FVaultSearchEdit.SetFocus;
+    SetStatus('type what to look for in the Code Vault');
+    Exit;
+  end;
+  Inc(FVaultSearchSeq);
+  Seq := FVaultSearchSeq;
+  FVaultQuery := Q;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('searching the Code Vault...');
+  if FVaultCountLabel <> nil then
+    FVaultCountLabel.Text := 'Searching for "' + Q + '"' + TEXT_ELLIPSIS;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/vault?q=' + UrlEncode(Q), '', '', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -20564,60 +26530,80 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          DetailText: string;
           I: Integer;
-          Memo: TMemo;
+          Item: TListBoxItem;
+          N: Integer;
           Root: TJSONValue;
           Row: TJSONObject;
-          Title: string;
+          Slug: string;
           Value: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('vault search failed: ' + ErrorText);
+          if Seq <> FVaultSearchSeq then
             Exit;
-          end;
-          FVaultCurrentSlug := '';
-          if FVaultList <> nil then
+          Root := nil;
+          if ErrorText = '' then
           begin
-            FVaultList.Clear;
             Root := TJSONObject.ParseJSONValue(ResponseText);
+            if not IsHttpOk(Status) or not (Root is TJSONObject) then
+            begin
+              if (Root is TJSONObject) and (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                ErrorText := JsonAsString(TJSONObject(Root), 'error')
+              else
+                ErrorText := Format('HTTP %d', [Status]);
+            end;
+          end;
+          try
+            if ErrorText <> '' then
+            begin
+              SetStatus('Code Vault search failed');
+              if FVaultCountLabel <> nil then
+                FVaultCountLabel.Text := '';
+              SetListMessage(FVaultList, 'The search failed. pasclaw.dev may be ' +
+                'out of reach: ' + ErrorText);
+              ShowLoadNotice('vault', 'The Code Vault search failed: ' + ErrorText);
+              Exit;
+            end;
+            ClearLoadNotice('vault');
+            N := 0;
+            FVaultList.OnChange := nil;
             try
-              if Root is TJSONObject then
+              FVaultList.Clear;
+              Value := TJSONObject(Root).GetValue('results');
+              if Value is TJSONArray then
               begin
-                Value := TJSONObject(Root).GetValue('results');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Title := JsonAsString(Row, 'displayName');
-                      if Title = '' then
-                        Title := JsonAsString(Row, 'slug');
-                      DetailText := JsonAsString(Row, 'summary');
-                      if DetailText = '' then
-                        DetailText := JsonAsString(Row, 'repoUrl');
-                      AddCardListItem(FVaultList, Title, DetailText,
-                        JsonAsString(Row, 'slug') + #9 + JsonPretty(Row), 62,
-                        False);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    Slug := JsonAsString(Row, 'slug');
+                    if Slug = '' then
+                      Continue;
+                    Item := AddCardListItem(FVaultList,
+                      VaultResultTitle(JsonAsString(Row, 'displayName'), Slug,
+                        JsonAsString(Row, 'category'), JsonAsString(Row, 'version')),
+                      VaultResultLine(JsonAsString(Row, 'summary'),
+                        JsonAsString(Row, 'repoUrl')),
+                      'e' + #9 + Slug, 62, False);
+                    SetCardHint(Item, Trim(JsonAsString(Row, 'summary') + sLineBreak +
+                      JsonAsString(Row, 'repoUrl')));
+                    Inc(N);
+                  end;
               end;
             finally
-              Root.Free;
+              FVaultList.OnChange := VaultListChange;
             end;
-            if FVaultList.Count > 0 then
-              FVaultList.ItemIndex := 0;
+            if FVaultCountLabel <> nil then
+              FVaultCountLabel.Text := VaultCountText(N, Q);
+            if N = 0 then
+              SetListMessage(FVaultList, 'Try a shorter or broader term: a ' +
+                'library''s name, a format or a task.')
+            else
+              FVaultList.ItemIndex := 0;   { opens the first }
+            SetStatus('Code Vault search done');
+          finally
+            Root.Free;
           end;
-          if FPaneMemos.TryGetValue('vault', Memo) then
-            Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatVaultSearchText(ResponseText);
-          AddListEmptyState(FVaultList,
-            'No vault matches. Try a broader search term.');
-          SetStatus('vault search loaded');
         end);
     end);
 end;
@@ -20628,55 +26614,103 @@ var
 begin
   if (FVaultDetailMemo = nil) or (Trim(FVaultDetailMemo.Lines.Text) = '') then
   begin
-    SetStatus('no vault detail to copy');
+    SetStatus('no Code Vault entry to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
     Clipboard.SetClipboard(TValue.From<string>(FVaultDetailMemo.Lines.Text));
-    SetStatus('vault detail copied');
+    SetStatus('Code Vault entry copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
+end;
+
+procedure TMasterDetailForm.VaultLinkCopyClick(Sender: TObject);
+{ The repository's address, else the homepage's: only a web URL. }
+var
+  Clipboard: IFMXClipboardService;
+  Url: string;
+begin
+  Url := '';
+  if FVaultEntryLoaded then
+  begin
+    if VaultIsWeb(FVaultEntry.RepoUrl) then
+      Url := FVaultEntry.RepoUrl
+    else if VaultIsWeb(FVaultEntry.HomepageUrl) then
+      Url := FVaultEntry.HomepageUrl;
+  end;
+  if Url = '' then
+  begin
+    SetStatus('this entry has no web address');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(Url));
+    SetStatus('copied ' + Url);
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
 procedure TMasterDetailForm.VaultListChange(Sender: TObject);
+{ A suggestion runs its search; a result opens. }
 var
-  Base: string;
   Parts: TArray<string>;
-  Slug: string;
-  Token: string;
-  SessionId: string;
 begin
   if (FVaultList = nil) or (FVaultList.Selected = nil) then
     Exit;
   Parts := FVaultList.Selected.TagString.Split([#9]);
-  if Length(Parts) = 0 then
+  if Length(Parts) < 2 then
     Exit;
-  Slug := Parts[0];
-  if Slug = '' then
-    Exit;
+  if Parts[0] = 'q' then
+  begin
+    if FVaultSearchEdit <> nil then
+      FVaultSearchEdit.Text := Parts[1];
+    VaultSearch(Parts[1]);
+  end
+  else if Parts[0] = 'e' then
+    VaultOpen(Parts[1]);
+end;
+
+procedure TMasterDetailForm.VaultOpen(const Slug: string);
+{ GET /v1/vault/<slug>. Only the latest open lands; until it does, Build
+  With and Copy Link wait. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FVaultOpenSeq);
+  Seq := FVaultOpenSeq;
   FVaultCurrentSlug := Slug;
+  FVaultEntryLoaded := False;
+  if FVaultBuildButton <> nil then
+    FVaultBuildButton.Enabled := False;
+  if FVaultLinkButton <> nil then
+    FVaultLinkButton.Enabled := False;
+  if FVaultTitleLabel <> nil then
+    FVaultTitleLabel.Text := Slug;
+  if FVaultMetaLabel <> nil then
+    FVaultMetaLabel.Text := 'Loading the entry' + TEXT_ELLIPSIS;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
-  SetStatus('loading vault detail...');
+  SetStatus('loading Code Vault entry...');
   TTask.Run(
     procedure
     var
-      Endpoint: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
     begin
-      Endpoint := '/v1/vault/' + UrlEncode(Slug);
       try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault detail HTTP %d: %s', [Status,
-            ResponseText]);
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/vault/' + UrlEncode(Slug), '', '', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -20684,140 +26718,129 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          DetailText: string;
-          DisplayName: string;
-          Memo: TMemo;
+          E: TVaultEntry;
           Obj: TJSONObject;
-          RepoUrl: string;
           Root: TJSONValue;
         begin
-          if ErrorText <> '' then
-          begin
-            if FVaultTitleLabel <> nil then
-              FVaultTitleLabel.Text := Slug;
-            if FVaultMetaLabel <> nil then
-              FVaultMetaLabel.Text := 'Detail failed: ' + ErrorText;
-            SetStatus('vault detail failed: ' + ErrorText);
+          if Seq <> FVaultOpenSeq then
             Exit;
-          end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
+          Root := nil;
           try
-            if Root is TJSONObject then
+            if ErrorText = '' then
             begin
-              Obj := TJSONObject(Root);
-              DisplayName := JsonAsString(Obj, 'displayName');
-              if DisplayName = '' then
-                DisplayName := Slug;
-              RepoUrl := JsonAsString(Obj, 'repoUrl');
-              if FVaultTitleLabel <> nil then
-                FVaultTitleLabel.Text := DisplayName;
-              if FVaultMetaLabel <> nil then
-                FVaultMetaLabel.Text := Slug + IfThen(RepoUrl <> '',
-                  '  |  ' + RepoUrl, '');
-              DetailText := '';
-              if JsonAsString(Obj, 'summary') <> '' then
-                DetailText := DetailText + JsonAsString(Obj, 'summary') +
-                  sLineBreak + sLineBreak;
-              if JsonAsString(Obj, 'installSnippet') <> '' then
-                DetailText := DetailText + 'Install' + sLineBreak +
-                  JsonAsString(Obj, 'installSnippet') + sLineBreak +
-                  sLineBreak;
-              if JsonAsString(Obj, 'descriptionMarkdown') <> '' then
-                DetailText := DetailText + JsonAsString(Obj,
-                  'descriptionMarkdown')
-              else if JsonAsString(Obj, 'description') <> '' then
-                DetailText := DetailText + JsonAsString(Obj, 'description');
-              if FVaultDetailMemo <> nil then
-                FVaultDetailMemo.Lines.Text := Trim(DetailText);
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              if not IsHttpOk(Status) or not (Root is TJSONObject) then
+              begin
+                if (Root is TJSONObject) and
+                  (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                  ErrorText := JsonAsString(TJSONObject(Root), 'error')
+                else
+                  ErrorText := Format('HTTP %d', [Status]);
+              end;
             end;
+            if ErrorText <> '' then
+            begin
+              if FVaultMetaLabel <> nil then
+              begin
+                if (Status = 404) or SameText(ErrorText, 'not found') then
+                  FVaultMetaLabel.Text := 'This entry is no longer in the vault.'
+                else
+                  FVaultMetaLabel.Text := 'The entry couldn''t be loaded: ' + ErrorText;
+              end;
+              if FVaultNoteLabel <> nil then
+                FVaultNoteLabel.Visible := False;
+              if FVaultDetailMemo <> nil then
+                FVaultDetailMemo.Lines.Clear;
+              SetStatus('Code Vault entry failed');
+              Exit;
+            end;
+            Obj := TJSONObject(Root);
+            E := Default(TVaultEntry);
+            E.Slug := JsonAsString(Obj, 'slug');
+            if E.Slug = '' then
+              E.Slug := Slug;
+            E.DisplayName := JsonAsString(Obj, 'displayName');
+            E.Summary := JsonAsString(Obj, 'summary');
+            E.DescriptionMarkdown := JsonAsString(Obj, 'descriptionMarkdown');
+            E.Category := JsonAsString(Obj, 'category');
+            E.Tags := JsonAsString(Obj, 'tags');
+            E.RepoUrl := JsonAsString(Obj, 'repoUrl');
+            E.HomepageUrl := JsonAsString(Obj, 'homepageUrl');
+            E.License := JsonAsString(Obj, 'license');
+            E.DelphiVersions := JsonAsString(Obj, 'delphiVersions');
+            E.PackageManager := JsonAsString(Obj, 'packageManager');
+            E.InstallSnippet := JsonAsString(Obj, 'installSnippet');
+            E.LatestVersion := JsonAsString(Obj, 'latestVersion');
+            E.ViewCount := JsonAsInt64(Obj, 'viewCount');
+            E.Blocked := JsonAsBool(Obj, 'blocked');
+            E.Suspicious := JsonAsBool(Obj, 'suspicious');
+            FVaultEntry := E;
+            FVaultEntryLoaded := True;
+            VaultShowEntry;
+            SetStatus('Code Vault entry loaded');
           finally
             Root.Free;
           end;
-          if FPaneMemos.TryGetValue('vault', Memo) then
-            Memo.Lines.Text := 'GET ' + Endpoint + sLineBreak + 'HTTP ' +
-              Status.ToString + sLineBreak + sLineBreak +
-              FormatVaultDetailText(ResponseText);
-          SetStatus('vault detail loaded');
         end);
     end);
 end;
 
-procedure TMasterDetailForm.VaultBuildWithClick(Sender: TObject);
+procedure TMasterDetailForm.VaultShowEntry;
+{ The open entry: its name, tags, any warning, and its text -- facts,
+  install and description as readable text, not Markdown source. A
+  blocked entry can't be built with. }
 var
-  Base: string;
-  Slug: string;
-  Token: string;
-  SessionId: string;
+  Note: string;
 begin
-  Slug := FVaultCurrentSlug;
-  if Slug = '' then
+  if not FVaultEntryLoaded then
+    Exit;
+  if FVaultTitleLabel <> nil then
   begin
-    SetStatus('select a vault entry');
+    FVaultTitleLabel.Text := VaultEntryName(FVaultEntry);
+    FVaultTitleLabel.Hint := FVaultTitleLabel.Text;
+  end;
+  if FVaultMetaLabel <> nil then
+    FVaultMetaLabel.Text := VaultEntryMeta(FVaultEntry);
+  Note := VaultEntryNote(FVaultEntry);
+  if FVaultNoteLabel <> nil then
+  begin
+    FVaultNoteLabel.Text := Note;
+    FVaultNoteLabel.Hint := Note;
+    FVaultNoteLabel.Visible := Note <> '';
+  end;
+  if FVaultDetailMemo <> nil then
+  begin
+    FVaultDetailMemo.Lines.Text := VaultEntryText(FVaultEntry);
+    FVaultDetailMemo.GoToTextBegin;
+  end;
+  if FVaultBuildButton <> nil then
+    FVaultBuildButton.Enabled := not FVaultEntry.Blocked;
+  if FVaultLinkButton <> nil then
+    FVaultLinkButton.Enabled := VaultIsWeb(FVaultEntry.RepoUrl) or
+      VaultIsWeb(FVaultEntry.HomepageUrl);
+end;
+
+procedure TMasterDetailForm.VaultBuildWithClick(Sender: TObject);
+{ The open entry's reference (repository, install snippet, description)
+  goes to the chat as an attachment, with a prompt to start from -- the
+  web UI's Build with this. Not for an entry pasclaw.dev blocked. }
+begin
+  if not FVaultEntryLoaded then
+  begin
+    SetStatus('open a Code Vault entry first');
     Exit;
   end;
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
-  SetStatus('preparing vault attachment...');
-  TTask.Run(
-    procedure
-    var
-      ContextText: string;
-      DisplayName: string;
-      Endpoint: string;
-      ErrorText: string;
-      Obj: TJSONObject;
-      ResponseText: string;
-      Root: TJSONValue;
-      Status: Integer;
-    begin
-      Endpoint := '/v1/vault/' + UrlEncode(Slug);
-      try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', Endpoint, '',
-          '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('vault detail HTTP %d: %s', [Status,
-            ResponseText]);
-        Root := TJSONObject.ParseJSONValue(ResponseText);
-        try
-          if Root is TJSONObject then
-          begin
-            Obj := TJSONObject(Root);
-            DisplayName := JsonAsString(Obj, 'displayName');
-            if DisplayName = '' then
-              DisplayName := Slug;
-            ContextText := '# ' + DisplayName + sLineBreak + sLineBreak +
-              'Repo: ' + JsonAsString(Obj, 'repoUrl') + sLineBreak +
-              'Install:' + sLineBreak + JsonAsString(Obj, 'installSnippet') +
-              sLineBreak + sLineBreak +
-              JsonAsString(Obj, 'descriptionMarkdown');
-          end
-          else
-            ContextText := ResponseText;
-        finally
-          Root.Free;
-        end;
-      except
-        on E: Exception do
-          ErrorText := E.Message;
-      end;
-      TThread.Queue(nil,
-        procedure
-        begin
-          if ErrorText <> '' then
-          begin
-            SetStatus('vault build-with failed: ' + ErrorText);
-            Exit;
-          end;
-          AddAttachment(Slug + '.md', ContextText);
-          if FPromptMemo <> nil then
-            FPromptMemo.Lines.Text := 'Help me build a small Object Pascal example using ' +
-              DisplayName + '. Use the attached library reference for install/setup.';
-          RenderAttachments;
-          SelectTabByText('Chat');
-          SetStatus('vault reference attached');
-        end);
-    end);
+  if FVaultEntry.Blocked then
+  begin
+    SetStatus('pasclaw.dev has blocked this entry');
+    Exit;
+  end;
+  AddAttachment(FVaultEntry.Slug + '.md', VaultBuildContext(FVaultEntry));
+  if FPromptMemo <> nil then
+    FPromptMemo.Lines.Text := VaultBuildPrompt(FVaultEntry);
+  RenderAttachments;
+  SelectTabByText('Chat');
+  SetStatus('Code Vault reference attached');
 end;
 
 procedure TMasterDetailForm.FileDownloadClick(Sender: TObject);
@@ -20910,8 +26933,12 @@ begin
 end;
 
 procedure TMasterDetailForm.KbSourcesLoadClick(Sender: TObject);
+{ Everything GET /v1/kb lists: the counts, the documents (the first 500,
+  by path) and the sources. Refresh, the tab opening and an upload come
+  here. Only the latest load fills the lists. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -20920,7 +26947,13 @@ begin
   SessionId := FActiveSessionId;
   if FEndpointEdits.ContainsKey('kb') then
     FEndpointEdits['kb'].Text := '/v1/kb';
-  SetStatus('loading KB sources...');
+  SetStatus('loading the knowledge base...');
+  if (FKBDocList <> nil) and (FKBDocList.Count = 0) then
+    SetListMessage(FKBDocList, 'Loading...');
+  if (FKBSourceList <> nil) and (FKBSourceList.Count = 0) then
+    SetListMessage(FKBSourceList, 'Loading...');
+  Inc(FKBLoadSeq);
+  Seq := FKBLoadSeq;
 
   TTask.Run(
     procedure
@@ -20942,22 +26975,55 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Added: Int64;
           Arr: TJSONArray;
+          Detail: string;
+          Docs: TKbDocs;
+          Fresh: Integer;
           I: Integer;
+          Item: TListBoxItem;
           Memo: TMemo;
+          NChunks: Int64;
+          NFiles: Int64;
+          NSources: Int64;
           Root: TJSONValue;
           Row: TJSONObject;
+          SourceCount: Integer;
           Stats: TJSONObject;
           Value: TJSONValue;
+          VectorReady: Boolean;
         begin
+          if Seq <> FKBLoadSeq then
+            Exit;   { a later load owns the lists }
           if ErrorText <> '' then
           begin
-            SetStatus('KB sources failed: ' + ErrorText);
+            SetStatus('KB failed: ' + ErrorText);
+            SetListMessage(FKBDocList, 'Could not load the knowledge base: ' + ErrorText);
+            SetListMessage(FKBSourceList, 'Not loaded.');
+            ShowLoadNotice('kb', 'Could not load the knowledge base: ' + ErrorText);
+            if FKBStatusLabel <> nil then
+              FKBStatusLabel.Text := '';
+            if FKBDocsHeader <> nil then
+              FKBDocsHeader.Text := 'Documents';
+            if FKBSourcesHeader <> nil then
+              FKBSourcesHeader.Text := 'Sources';
+            if FKBDocsFootLabel <> nil then
+              FKBDocsFootLabel.Visible := False;
             Exit;
           end;
+          ClearLoadNotice('kb');
 
+          NFiles := 0;
+          NChunks := 0;
+          NSources := 0;
+          VectorReady := False;
+          SourceCount := 0;
+          SetLength(Docs, 0);
           if FKBSourceList <> nil then
+          begin
+            FKBSourceList.BeginUpdate;
             FKBSourceList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -20966,12 +27032,27 @@ begin
               if Value is TJSONObject then
               begin
                 Stats := TJSONObject(Value);
-                if FKBStatusLabel <> nil then
-                  FKBStatusLabel.Text := Format('%d source(s), %d file(s), %d chunk(s)%s',
-                    [JsonAsInt64(Stats, 'sources'),
-                    JsonAsInt64(Stats, 'files'),
-                    JsonAsInt64(Stats, 'chunks'),
-                    IfThen(JsonAsBool(Stats, 'vector_ready'), ' with vector index', '')]);
+                NFiles := JsonAsInt64(Stats, 'files');
+                NChunks := JsonAsInt64(Stats, 'chunks');
+                NSources := JsonAsInt64(Stats, 'sources');
+                VectorReady := JsonAsBool(Stats, 'vector_ready');
+              end;
+              Value := TJSONObject(Root).GetValue('documents');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Docs, Length(Docs) + 1);
+                    Docs[High(Docs)].Path := JsonAsString(Row, 'path');
+                    Docs[High(Docs)].Root := JsonAsString(Row, 'root');
+                    Docs[High(Docs)].Rel := KbRelPath(Docs[High(Docs)].Path,
+                      Docs[High(Docs)].Root);
+                    Docs[High(Docs)].Chunks := JsonAsInt64(Row, 'chunks');
+                    Docs[High(Docs)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
               Value := TJSONObject(Root).GetValue('sources');
               if (Value is TJSONArray) and (FKBSourceList <> nil) then
@@ -20981,38 +27062,172 @@ begin
                   if Arr.Items[I] is TJSONObject then
                   begin
                     Row := TJSONObject(Arr.Items[I]);
-                    AddCardListItem(FKBSourceList, JsonAsString(Row, 'root'),
-                      Format('%d file(s), %d chunk(s)',
-                      [JsonAsInt64(Row, 'files'), JsonAsInt64(Row, 'chunks')]),
-                      JsonPretty(Row), 58, False);
+                    Inc(SourceCount);
+                    Added := JsonAsInt64(Row, 'added_at');
+                    Detail := GroupedCount(JsonAsInt64(Row, 'files'),
+                      'document', 'documents') + META_SEP +
+                      GroupedCount(JsonAsInt64(Row, 'chunks'), 'chunk', 'chunks');
+                    if Added > 0 then
+                      Detail := Detail + META_SEP + 'added ' +
+                        FriendlyAge(IntToStr(Added));
+                    Item := AddCardListItem(FKBSourceList,
+                      KbRootLabel(JsonAsString(Row, 'root')), Detail,
+                      JsonPretty(Row), ROW_CARD, False);
+                    if Added > 0 then
+                      SetCardHint(Item, JsonAsString(Row, 'root') + sLineBreak +
+                        'Added ' + LocalStampText(Added))
+                    else
+                      SetCardHint(Item, JsonAsString(Row, 'root'));
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FKBSourceList <> nil then
+              FKBSourceList.EndUpdate;
           end;
+          SortKbDocsByPath(Docs);
+          FKBDocs := Docs;
+
+          if FKBStatusLabel <> nil then
+          begin
+            if (NFiles = 0) and (SourceCount = 0) then
+            begin
+              FKBStatusLabel.Text := 'Nothing indexed yet.';
+              FKBStatusLabel.Hint := '';
+            end
+            else
+            begin
+              FKBStatusLabel.Text := GroupedCount(NFiles, 'document',
+                'documents') + META_SEP + GroupedCount(NChunks, 'chunk',
+                'chunks') + META_SEP + GroupedCount(NSources, 'source',
+                'sources') + META_SEP + IfThen(VectorReady, 'Hybrid search',
+                'Keyword search');
+              if VectorReady then
+                FKBStatusLabel.Hint := 'Keyword (BM25) and vector search, ' +
+                  'fused: the local embedder is provisioned and ' +
+                  'vector_search_enabled is on.'
+              else
+                FKBStatusLabel.Hint := 'Keyword (BM25) search. Provision the ' +
+                  'local embedder (Memory > Setup) and turn on ' +
+                  'vector_search_enabled for hybrid search.';
+            end;
+          end;
+          if FKBDocsHeader <> nil then
+          begin
+            if NFiles > 0 then
+              FKBDocsHeader.Text := 'Documents (' + GroupedInt(NFiles) + ')'
+            else
+              FKBDocsHeader.Text := 'Documents';
+          end;
+          if FKBSourcesHeader <> nil then
+          begin
+            if SourceCount > 0 then
+              FKBSourcesHeader.Text := 'Sources (' + GroupedInt(SourceCount) + ')'
+            else
+              FKBSourcesHeader.Text := 'Sources';
+          end;
+
+          Fresh := -1;
+          if FKBDocList <> nil then
+          begin
+            FKBDocList.BeginUpdate;
+            try
+              FKBDocList.Clear;
+              for I := 0 to High(FKBDocs) do
+              begin
+                Detail := KbRootLabel(FKBDocs[I].Root) + META_SEP +
+                  GroupedCount(FKBDocs[I].Chunks, 'chunk', 'chunks');
+                if FKBDocs[I].Mtime > 0 then
+                  Detail := Detail + META_SEP + 'modified ' +
+                    FriendlyAge(IntToStr(FKBDocs[I].Mtime));
+                Item := AddCardListItem(FKBDocList, FKBDocs[I].Rel, Detail,
+                  'doc' + #9 + FKBDocs[I].Path, ROW_CARD, False);
+                SetCardHint(Item, FKBDocs[I].Path);
+                if (FKBFreshDoc <> '') and KbIsUploads(FKBDocs[I].Root) and
+                  SameText(FKBDocs[I].Rel, FKBFreshDoc) then
+                  Fresh := I;
+              end;
+            finally
+              FKBDocList.EndUpdate;
+            end;
+            AddListEmptyState(FKBDocList, 'No documents yet. Upload a file, ' +
+              'or run "pasclaw kb add <folder>" to index a folder where it ' +
+              'is. The agent can search whatever is indexed here.');
+            { The upload just made: selected, so its details show. }
+            if Fresh >= 0 then
+              FKBDocList.ItemIndex := Fresh;
+          end;
+          FKBFreshDoc := '';
+          if FKBDocsFootLabel <> nil then
+          begin
+            FKBDocsFootLabel.Visible := (Length(FKBDocs) > 0) and
+              (NFiles > Length(FKBDocs));
+            if FKBDocsFootLabel.Visible then
+              FKBDocsFootLabel.Text := 'Showing the first ' +
+                GroupedInt(Length(FKBDocs)) + ' of ' + GroupedInt(NFiles) +
+                ' documents, by path.';
+          end;
+          AddListEmptyState(FKBSourceList,
+            'None yet. The first upload adds workspace/kb-files.');
+
           if FPaneMemos.TryGetValue('kb', Memo) then
             Memo.Lines.Text := 'GET /v1/kb' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatKbSourcesText(ResponseText);
-          SetStatus('KB sources loaded');
+          SetStatus('knowledge base loaded');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.KbSearchKeyDown(Sender: TObject;
+  var Key: Word; var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    KbSearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FKBSearchEdit <> nil then
+      FKBSearchEdit.Text := '';
+    KbSearchClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.KbClearResults;
+begin
+  if FKBResultsHeader <> nil then
+    FKBResultsHeader.Text := 'Results';
+  SetListMessage(FKBResultsList,
+    'Search the documents above: results show here, best first.');
+end;
+
 procedure TMasterDetailForm.KbSearchClick(Sender: TObject);
+{ The search in the box; an empty box clears the results. Each hit: its
+  rank, the document (inside its source when the list has it), the chunk,
+  the score as a share of the best hit's, the folder, the snippet with its
+  matched words in guillemets. Only the latest search fills the list. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
   Query := '';
   if FKBSearchEdit <> nil then
     Query := Trim(FKBSearchEdit.Text);
+  Inc(FKBSearchSeq);
+  Seq := FKBSearchSeq;
   if Query = '' then
   begin
-    SetStatus('KB query is required');
+    KbClearResults;
+    ClearLoadNotice('kb', 'load:search');
     Exit;
   end;
 
@@ -21022,6 +27237,9 @@ begin
   if FEndpointEdits.ContainsKey('kb') then
     FEndpointEdits['kb'].Text := '/v1/kb/search?q=' + UrlEncode(Query);
   SetStatus('searching KB...');
+  if FKBResultsHeader <> nil then
+    FKBResultsHeader.Text := 'Results';
+  SetListMessage(FKBResultsList, 'Searching for "' + Query + '"...');
 
   TTask.Run(
     procedure
@@ -21046,20 +27264,40 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Best: Double;
+          Chunk: Int64;
+          Count: Integer;
+          DocIdx: Integer;
           I: Integer;
+          Item: TListBoxItem;
           Memo: TMemo;
+          Name: string;
+          Path: string;
           Root: TJSONValue;
           Row: TJSONObject;
+          Score: Double;
+          Scores: TArray<Double>;
+          Share: Integer;
           Snippet: string;
           Value: TJSONValue;
+          Where: string;
         begin
+          if Seq <> FKBSearchSeq then
+            Exit;   { a later search, or a cleared box, owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('KB search failed: ' + ErrorText);
+            SetListMessage(FKBResultsList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('kb', 'KB search failed: ' + ErrorText, 'load:search');
             Exit;
           end;
+          ClearLoadNotice('kb', 'load:search');
+          Count := 0;
           if FKBResultsList <> nil then
+          begin
+            FKBResultsList.BeginUpdate;
             FKBResultsList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -21068,87 +27306,172 @@ begin
               if (Value is TJSONArray) and (FKBResultsList <> nil) then
               begin
                 Arr := TJSONArray(Value);
+                { The best score first: each hit is shown as a share of it. }
+                SetLength(Scores, Arr.Count);
+                Best := 0;
+                for I := 0 to Arr.Count - 1 do
+                begin
+                  Scores[I] := 0;
+                  if (Arr.Items[I] is TJSONObject) and
+                    (TJSONObject(Arr.Items[I]).GetValue('score') is TJSONNumber) then
+                    Scores[I] := TJSONNumber(TJSONObject(Arr.Items[I]).GetValue('score')).AsDouble;
+                  if Abs(Scores[I]) > Best then
+                    Best := Abs(Scores[I]);
+                end;
                 for I := 0 to Arr.Count - 1 do
                   if Arr.Items[I] is TJSONObject then
                   begin
                     Row := TJSONObject(Arr.Items[I]);
-                    Snippet := JsonAsString(Row, 'snippet');
-                    AddCardListItem(FKBResultsList, JsonAsString(Row, 'path'),
-                      Format('chunk %d, score %s%s%s',
-                      [JsonAsInt64(Row, 'chunk'), JsonAsString(Row, 'score'),
-                      sLineBreak, Copy(Snippet, 1, 180)]),
-                      JsonAsString(Row, 'path') + #9 + JsonAsString(Row,
-                      'chunk') + #9 + Snippet, 76, False);
+                    Path := JsonAsString(Row, 'path');
+                    Chunk := JsonAsInt64(Row, 'chunk');
+                    Score := Scores[I];
+                    DocIdx := FindKbDoc(FKBDocs, Path);
+                    if DocIdx >= 0 then
+                    begin
+                      Name := FKBDocs[DocIdx].Rel;
+                      Where := KbRootLabel(FKBDocs[DocIdx].Root);
+                    end
+                    else
+                    begin
+                      Name := NoteBaseName(Path);
+                      Where := KbDirOf(Path);
+                    end;
+                    Share := ScoreShare(Score, Best);
+                    Snippet := OneLineSnippet(JsonAsString(Row, 'snippet'), 0);
+                    Inc(Count);
+                    Item := AddCardListItem(FKBResultsList,
+                      IntToStr(Count) + '. ' + Name,
+                      'chunk ' + IntToStr(Chunk + 1) + META_SEP +
+                      IntToStr(Share) + '% of the best' + META_SEP + Where +
+                      sLineBreak + Snippet,
+                      Path + #9 + IntToStr(Chunk) + #9 + IntToStr(Share) + #9 +
+                      Where + #9 + Snippet, 76, False);
+                    SetCardHint(Item, Path + sLineBreak + 'Score ' +
+                      FormatFloat('0.###', Score) + ': ' + IntToStr(Share) +
+                      '% of the best match''s');
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FKBResultsList <> nil then
+              FKBResultsList.EndUpdate;
           end;
-          if FKBStatusLabel <> nil then
-            FKBStatusLabel.Text := Format('%d KB hit(s)',
-              [IfThen(FKBResultsList <> nil, FKBResultsList.Count, 0)]);
+          if FKBResultsHeader <> nil then
+          begin
+            if Count = 0 then
+              FKBResultsHeader.Text := 'Results'
+            else
+              FKBResultsHeader.Text := GroupedCount(Count, 'result', 'results') +
+                ' for "' + Query + '"';
+            FKBResultsHeader.Hint := FKBResultsHeader.Text;
+          end;
+          if Length(FKBDocs) > 0 then
+            AddListEmptyState(FKBResultsList, 'No matches for "' + Query +
+              '". Try fewer words, or a word the documents use.')
+          else
+            AddListEmptyState(FKBResultsList, 'Nothing to search yet. Upload ' +
+              'a document, or index a folder, then search it here.');
           if FPaneMemos.TryGetValue('kb', Memo) then
             Memo.Lines.Text := 'GET /v1/kb/search?q=' + Query +
               sLineBreak + 'HTTP ' + Status.ToString + sLineBreak +
               sLineBreak + FormatKbSearchText(ResponseText);
-          AddListEmptyState(FKBResultsList,
-            'No results. Index sources on this tab, then search again.');
           SetStatus('KB search complete');
         end);
     end);
 end;
 
+procedure TMasterDetailForm.KbSelectPath(const Path: string; IsDir: Boolean);
+begin
+  FKBSelectedPath := Path;
+  FKBSelectedIsDir := IsDir;
+  if FKBOpenButton <> nil then
+    FKBOpenButton.Enabled := Path <> '';
+end;
+
 procedure TMasterDetailForm.KbResultsChange(Sender: TObject);
+{ A hit: its document, the chunk, its score's share, the folder, the
+  snippet. TagString is path, chunk, share, folder, snippet, tab-separated
+  (the snippet is on one line, so it holds no tab). }
 var
   Memo: TMemo;
   Parts: TArray<string>;
+  Chunk: Int64;
 begin
   if (FKBResultsList = nil) or (FKBResultsList.Selected = nil) then
     Exit;
   Parts := FKBResultsList.Selected.TagString.Split([#9]);
-  if Length(Parts) < 3 then
+  if Length(Parts) < 5 then
     Exit;
+  Chunk := StrToInt64Def(Parts[1], 0);
+  KbSelectPath(Parts[0], False);
+  if FKBDetailMemo <> nil then
+    FKBDetailMemo.Lines.Text := Parts[0] + sLineBreak + 'chunk ' +
+      IntToStr(Chunk + 1) + ' of this document' + META_SEP + Parts[2] +
+      '% of the best match' + META_SEP + Parts[3] + sLineBreak + sLineBreak +
+      Parts[4];
   if FPaneMemos.TryGetValue('kb', Memo) then
     Memo.Lines.Text := 'KB Result' + sLineBreak +
       sLineBreak + 'Path:  ' + Parts[0] + sLineBreak + 'Chunk: ' + Parts[1] +
-      sLineBreak + sLineBreak + Parts[2];
+      sLineBreak + sLineBreak + Parts[4];
+end;
+
+procedure TMasterDetailForm.KbDocsChange(Sender: TObject);
+{ A document: where it is, its source, its chunks, when it changed. }
+var
+  Doc: TKbDoc;
+  Idx: Integer;
+  Parts: TArray<string>;
+  Text: string;
+begin
+  if (FKBDocList = nil) or (FKBDocList.Selected = nil) then
+    Exit;
+  Parts := FKBDocList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or (Parts[0] <> 'doc') then
+    Exit;
+  Idx := FindKbDoc(FKBDocs, Parts[1]);
+  if Idx < 0 then
+    Exit;
+  Doc := FKBDocs[Idx];
+  KbSelectPath(Doc.Path, False);
+  Text := Doc.Rel + sLineBreak + 'Source: ' + Doc.Root + sLineBreak +
+    'Path: ' + Doc.Path + sLineBreak + GroupedCount(Doc.Chunks, 'chunk',
+    'chunks');
+  if Doc.Mtime > 0 then
+    Text := Text + META_SEP + 'modified ' + FriendlyAge(IntToStr(Doc.Mtime)) +
+      ' (' + LocalStampText(Doc.Mtime) + ')';
+  if FKBDetailMemo <> nil then
+    FKBDetailMemo.Lines.Text := Text;
 end;
 
 procedure TMasterDetailForm.KbResultOpenFileClick(Sender: TObject);
-{ Jump from a KB search hit to the file it came from -- the web UI's
-  result-card click-through. TagString is path<TAB>chunk<TAB>text. }
+{ Jump from the selected hit or document to its file, or from a source to
+  its folder -- the web UI's result-card click-through. }
 var
-  Parts: TArray<string>;
   PathText: string;
 begin
-  if (FKBResultsList = nil) or (FKBResultsList.Selected = nil) then
-  begin
-    SetStatus('select a KB result first');
-    Exit;
-  end;
-  Parts := FKBResultsList.Selected.TagString.Split([#9]);
-  if Length(Parts) < 1 then
-    Exit;
-  PathText := Trim(Parts[0]);
+  PathText := Trim(FKBSelectedPath);
   if PathText = '' then
   begin
-    SetStatus('this result has no source path');
+    SetStatus('select a result, a document or a source first');
     Exit;
   end;
   SelectTabByText('Files');
-  { A KB hit is a FILE path. FilesOpenPath drives /v1/fs, the directory
-    listing, which the gateway 404s for a non-directory -- so the button
-    switched tabs and then failed. Use the same read/preview dispatch the
-    Files tab's own 'read' action uses. }
-  if IsPreviewImagePath(PathText) then
+  if FKBSelectedIsDir then
+    FilesOpenPath(PathText)
+  { A file: FilesOpenPath drives /v1/fs, the directory listing, which the
+    gateway 404s for a non-directory. Use the same read/preview dispatch
+    the Files tab's own 'read' action uses. }
+  else if IsPreviewImagePath(PathText) then
     FilesPreviewImagePath(PathText)
   else
     FilesReadPath(PathText);
 end;
 
 procedure TMasterDetailForm.KbSourcesChange(Sender: TObject);
+{ A source: its folder, how much of it is indexed, when it was added. }
 var
+  Added: Int64;
   Memo: TMemo;
   Obj: TJSONObject;
   Root: TJSONValue;
@@ -21156,27 +27479,35 @@ var
 begin
   if (FKBSourceList = nil) or (FKBSourceList.Selected = nil) then
     Exit;
-  if not FPaneMemos.TryGetValue('kb', Memo) then
-    Exit;
+  Memo := nil;
+  FPaneMemos.TryGetValue('kb', Memo);
 
   Root := TJSONObject.ParseJSONValue(FKBSourceList.Selected.TagString);
   try
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
+    KbSelectPath(JsonAsString(Obj, 'root'), True);
+    Added := JsonAsInt64(Obj, 'added_at');
     Text := TStringBuilder.Create;
     try
-      Text.AppendLine('KB Source');
+      Text.AppendLine(JsonAsString(Obj, 'root'));
+      Text.Append(GroupedCount(JsonAsInt64(Obj, 'files'), 'document',
+        'documents') + META_SEP + GroupedCount(JsonAsInt64(Obj, 'chunks'),
+        'chunk', 'chunks'));
+      if Added > 0 then
+        Text.Append(META_SEP + 'added ' + FriendlyAge(IntToStr(Added)) + ' (' +
+          LocalStampText(Added) + ')');
       Text.AppendLine;
-      Text.AppendLine(Format('%-10s %s', ['Root', JsonAsString(Obj, 'root')]));
-      Text.AppendLine(Format('%-10s %d', ['Files', JsonAsInt64(Obj, 'files')]));
-      Text.AppendLine(Format('%-10s %d', ['Chunks', JsonAsInt64(Obj, 'chunks')]));
-      if JsonAsString(Obj, 'updated_at') <> '' then
-        Text.AppendLine(Format('%-10s %s', ['Updated', JsonAsString(Obj, 'updated_at')]));
+      if KbIsUploads(JsonAsString(Obj, 'root')) then
+        Text.AppendLine('Uploads land here.');
+      if FKBDetailMemo <> nil then
+        FKBDetailMemo.Lines.Text := Text.ToString;
       Text.AppendLine;
       Text.AppendLine('Raw JSON:');
       Text.Append(Obj.ToJSON);
-      Memo.Lines.Text := Text.ToString;
+      if Memo <> nil then
+        Memo.Lines.Text := Text.ToString;
     finally
       Text.Free;
     end;
@@ -21207,6 +27538,8 @@ begin
   if TFile.GetSize(FilePath) > 30 * 1024 * 1024 then
   begin
     SetStatus('KB file too large: max 30 MB');
+    ShowTabNotice('kb', ExtractFileName(FilePath) +
+      ' is over 30 MB, the most the KB takes in one upload.');
     Exit;
   end;
 
@@ -21275,9 +27608,10 @@ begin
                   sLineBreak + 'Indexed files: ' + Files.ToString +
                   sLineBreak + 'Indexed chunks: ' + Chunks.ToString +
                   sLineBreak + sLineBreak + 'Raw JSON:' + sLineBreak + ResponseText;
-                if FKBStatusLabel <> nil then
-                  FKBStatusLabel.Text := Format('indexed %s: %d file(s), %d chunk(s)',
-                    [Uploaded, Files, Chunks]);
+                { Said in the tab; the list reloads below and selects it. }
+                ShowTabNotice('kb', 'Indexed ' + Uploaded + ': ' +
+                  GroupedCount(Chunks, 'chunk', 'chunks') + '.', False);
+                FKBFreshDoc := Uploaded;
               end;
             finally
               Root.Free;
@@ -21293,7 +27627,10 @@ begin
                 'HTTP ' + Status.ToString + sLineBreak + sLineBreak + Summary;
           end;
           if ErrorText <> '' then
-            SetStatus('KB upload failed')
+          begin
+            SetStatus('KB upload failed');
+            ShowTabNotice('kb', 'Upload failed: ' + ErrorText);
+          end
           else
           begin
             SetStatus('KB upload complete');
@@ -21587,6 +27924,7 @@ begin
                     Session.Id := JsonAsString(ItemObj, 'id');
                     Session.Title := JsonAsString(ItemObj, 'title');
                     Session.UpdatedAt := JsonAsString(ItemObj, 'updated_at');
+                    Session.Project := JsonAsString(ItemObj, 'project');
                     if Session.Title = '' then
                       Session.Title := '(untitled)';
                     if Session.Id <> '' then
@@ -21607,6 +27945,7 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Before: string;
           I: Integer;
         begin
           if ErrorText <> '' then
@@ -21620,10 +27959,20 @@ begin
             not whatever the fields happen to hold now }
           FOnlineIdentity := Base + #1 + Token;
           RenderConnectButton;
+          Before := ChatProject;
           FSessionCache.Clear;
           for I := 0 to Length(Sessions) - 1 do
             FSessionCache.Add(Sessions[I]);
           RenderSessionList;
+          { A turn may have linked this chat to a project: its app shows at
+            once, as in the web UI -- where there is room for it. }
+          if ChatProject <> Before then
+          begin
+            if (ChatProject <> '') and (ClientWidth >= 820) then
+              FAppVisible := True;
+            AppPaneRefresh(False);
+            ApplyResponsiveLayout;
+          end;
           SetStatus('connected');
           { land in the newest conversation, not the empty placeholder card
             -- connecting should drop you into your chat like the web UI }
@@ -21802,6 +28151,8 @@ begin
   RenderQueue;
   RenderSessionList;
   RenderChat;
+  ChatContextRefresh;
+  AppPaneRefresh(False);
   SetStatus('new chat');
   SelectTabByText('Chat');
 end;
@@ -21819,6 +28170,8 @@ begin
     SetStatus('no session selected');
     Exit;
   end;
+  if not ConfirmAction('Delete this chat? Its messages are removed from the gateway.') then
+    Exit;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -22454,6 +28807,8 @@ begin
           RenderChat;
           LoadChatParams(SessionId);
           SetStatus('session loaded');
+          ChatContextRefresh;
+          AppPaneRefresh(False);
         end);
     end);
 end;
@@ -24326,23 +30681,41 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.QueueLogAppend(const Text: string);
+procedure TMasterDetailForm.QueueLogAppend(const Text: string; Gen: Integer);
+{ A chunk of the log stream, on the UI thread: cut into complete lines
+  (SseTakeData keeps a half line for the next chunk). While the replay
+  window is open they are held for LogsFlushReplay; after it, each is
+  added as it comes. A chunk from a stream since stopped or replaced is
+  dropped. }
 begin
   TThread.Queue(nil,
     procedure
     var
-      Memo: TMemo;
+      I: Integer;
+      Lines: TTextArray;
     begin
-      if not FPaneMemos.TryGetValue('logs', Memo) then
+      if Gen <> FLogsGen then
         Exit;
-      Memo.Lines.BeginUpdate;
-      try
-        Memo.Lines.Text := Memo.Lines.Text + Text;
-        while Memo.Lines.Count > 1500 do
-          Memo.Lines.Delete(0);
-      finally
-        Memo.Lines.EndUpdate;
+      if FLogsInReplay and (FLogsReplayTimer <> nil) and
+        not FLogsReplayTimer.Enabled then
+        FLogsReplayTimer.Enabled := True;
+      Lines := SseTakeData(FLogsSseBuffer, Text);
+      if Length(Lines) = 0 then
+        Exit;
+      if FLogsInReplay then
+      begin
+        for I := 0 to High(Lines) do
+        begin
+          SetLength(FLogsReplayBatch, Length(FLogsReplayBatch) + 1);
+          FLogsReplayBatch[High(FLogsReplayBatch)] := Lines[I];
+        end;
+        Exit;
       end;
+      for I := 0 to High(Lines) do
+        LogsAccept(Lines[I], True);
+      LogsUpdateCounts;
+      if FLogsPaused and FLogsRunning then
+        LogsSetState('Paused' + META_SEP + IntToStr(Length(FLogsHeld)) + ' new');
     end);
 end;
 
@@ -25201,7 +31574,7 @@ begin
   if Cmd = 'mcp' then
   begin
     SelectTabByText('MCP');
-    FetchEndpoint('mcp', 'GET', '/v1/mcp', '');
+    McpRefreshClick(nil);
     Exit;
   end;
 
@@ -25232,10 +31605,10 @@ begin
   if Cmd = 'workflow' then
   begin
     SelectTabByText('Workflow');
-    if Arg <> '' then
-      FetchEndpoint('workflow', 'GET', '/v1/workflows/' + UrlEncode(Arg), '')
-    else
-      FetchEndpoint('workflow', 'GET', '/v1/workflows', '');
+    if (Arg <> '') and WorkflowConfirmDiscard then
+      WorkflowOpen(Arg, False)
+    else if (Arg = '') and (FWorkflowSubTabs <> nil) then
+      FWorkflowSubTabs.ActiveTab := FWorkflowListTab;
     Exit;
   end;
 
@@ -25243,9 +31616,11 @@ begin
   begin
     SelectTabByText('Vault');
     if Arg <> '' then
-      FetchEndpoint('vault', 'GET', '/v1/vault?q=' + UrlEncode(Arg), '')
-    else
-      FetchEndpoint('vault', 'GET', '/v1/vault?q=delphi', '');
+    begin
+      if FVaultSearchEdit <> nil then
+        FVaultSearchEdit.Text := Arg;
+      VaultSearch(Arg);
+    end;
     Exit;
   end;
 
@@ -25280,7 +31655,7 @@ begin
   if (Cmd = 'settings') or (Cmd = 'config') then
   begin
     SelectTabByText('Settings');
-    FetchEndpoint('settings', 'GET', '/v1/config', '');
+    FetchEndpoint('settings', 'GET', CONFIG_SAVED_ENDPOINT, '');
     Exit;
   end;
 
@@ -25359,6 +31734,8 @@ begin
   FChatAbort := False;
   UpdateComposerState;
   SetStatus('PasClaw is working...');
+  if FAppVisible then
+    AppPaneRefresh(False);
 
   TTask.Run(
     procedure
@@ -25519,6 +31896,10 @@ begin
               SetStatus('ready');
           end;
           LoadSessions;
+          ChatContextRefresh;
+          BgRefresh;
+          { the agent may have changed the app in this turn }
+          AppPaneRefresh(True);
           if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
           begin
             NextPrompt := FQueuedPrompts.Dequeue;
@@ -25620,6 +32001,124 @@ begin
   FetchEndpoint(Key, Method, Endpoint, Body);
 end;
 
+{ What a failed gateway response says, for one line: the JSON "error"
+  (a string, or an object's "message") when there is one, else the body's
+  start. FetchEndpoint has put "HTTP <status>" on the first line. }
+function CheckpointActionNote(const Endpoint, Body, Root: string): string;
+{ What a successful Undo, Redo or Restore did, for the tab's notice:
+  "Undone. Restored 2 files: src/a.pas and b.pas." }
+var
+  Arr: TJSONValue;
+  Done: string;
+  I: Integer;
+  N: Integer;
+  Paths: TArray<string>;
+  RootValue: TJSONValue;
+begin
+  if Pos('/redo', Endpoint) > 0 then
+    Done := 'Redone'
+  else
+  begin
+    N := 1;
+    if Pos('n=', Endpoint) > 0 then
+      N := StrToIntDef(Copy(Endpoint, Pos('n=', Endpoint) + 2, MaxInt), 1);
+    if N > 1 then
+      Done := 'Rewound ' + IntToStr(N) + ' turns'
+    else
+      Done := 'Undone';
+  end;
+  SetLength(Paths, 0);
+  RootValue := TJSONObject.ParseJSONValue(Body);
+  try
+    if RootValue is TJSONObject then
+    begin
+      Arr := TJSONObject(RootValue).GetValue('files');
+      if Arr is TJSONArray then
+        for I := 0 to TJSONArray(Arr).Count - 1 do
+          if (TJSONArray(Arr).Items[I] is TJSONObject) and
+            (TJSONObject(TJSONArray(Arr).Items[I]).GetValue('path') <> nil) then
+          begin
+            SetLength(Paths, Length(Paths) + 1);
+            Paths[High(Paths)] :=
+              TJSONObject(TJSONArray(Arr).Items[I]).GetValue('path').Value;
+          end;
+    end;
+  finally
+    RootValue.Free;
+  end;
+  Result := RestoredNote(Done, Paths, Root);
+end;
+
+function SkillActionNote(const Method, Endpoint, Body: string): string;
+{ What a successful skills request did, for the tab's notice. }
+var
+  Root: TJSONValue;
+  Installed: string;
+begin
+  if SameText(Method, 'DELETE') then
+    Exit('Removed. Restart the gateway to drop it from the agent''s tools.');
+  if EndsText('/pending/approve', Endpoint) then
+    Exit('Approved: it is saved, and loads when the gateway restarts.');
+  if EndsText('/pending/reject', Endpoint) then
+    Exit('Rejected: nothing was saved.');
+  Installed := '';
+  Root := TJSONObject.ParseJSONValue(Body);
+  try
+    if (Root is TJSONObject) and
+      (TJSONObject(Root).GetValue('installed') <> nil) then
+      Installed := TJSONObject(Root).GetValue('installed').Value;
+  finally
+    Root.Free;
+  end;
+  if Installed <> '' then
+    Result := 'Installed ' + Installed + '. Restart the gateway to load it ' +
+      'into the agent''s tools.'
+  else
+    Result := 'Installed. Restart the gateway to load it into the agent''s tools.';
+end;
+
+function GatewayErrorText(const Body: string): string;
+var
+  P: Integer;
+  Root: TJSONValue;
+  S: string;
+  V: TJSONValue;
+begin
+  S := Trim(Body);
+  if StartsText('HTTP ', S) then
+  begin
+    P := Pos(#10, S);
+    if P > 0 then
+      S := Trim(Copy(S, P + 1, MaxInt))
+    else
+      S := '';
+  end;
+  Result := S;
+  Root := TJSONObject.ParseJSONValue(S);
+  try
+    if Root is TJSONObject then
+    begin
+      V := TJSONObject(Root).GetValue('error');
+      if V is TJSONString then
+        Result := TJSONString(V).Value
+      else if V is TJSONObject then
+      begin
+        V := TJSONObject(V).GetValue('message');
+        if V is TJSONString then
+          Result := TJSONString(V).Value;
+      end;
+    end;
+  finally
+    Root.Free;
+  end;
+  Result := Trim(StringReplace(StringReplace(Result, #13, ' ', [rfReplaceAll]),
+    #10, ' ', [rfReplaceAll]));
+  if Length(Result) > 200 then
+    Result := Copy(Result, 1, 197) + '...';
+  if Result = '' then
+    Result := 'no details';
+end;
+
 procedure TMasterDetailForm.FetchEndpoint(const Key, Method, Endpoint,
   Body: string);
 var
@@ -25660,6 +32159,15 @@ begin
           BodyMemo: TMemo;
           DisplayText: string;
         begin
+          { The response memos are hidden; without this a failed Install,
+            Remove, Approve or Save in any tab said nothing at all. }
+          if ErrorText <> '' then
+            ShowTabNotice(Key, Method + ' ' + Endpoint + ' failed: ' + ErrorText)
+          else if not IsHttpOk(Status) then
+            ShowTabNotice(Key, Format('%s %s failed (HTTP %d): %s',
+              [Method, Endpoint, Status, GatewayErrorText(ResponseText)]))
+          else
+            ShowTabNotice(Key, '', False);
           if ErrorText <> '' then
           begin
             Memo.Lines.Text := Method + ' ' + Endpoint + sLineBreak +
@@ -25677,7 +32185,8 @@ begin
           begin
             DisplayText := ResponseText;
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
-              IsHttpOk(Status) and SameText(Endpoint, '/v1/config') then
+              IsHttpOk(Status) and (SameText(Endpoint, '/v1/config') or
+              SameText(Endpoint, CONFIG_SAVED_ENDPOINT)) then
               DisplayText := FormatConfigText(ResponseText)
             else if SameText(Key, 'settings') and SameText(Method, 'GET') and
               IsHttpOk(Status) and SameText(Endpoint, '/v1/status') then
@@ -25756,16 +32265,28 @@ begin
               SameText(Endpoint, '/v1/mcp/rpc') then
               McpRenderInvokeResult(ResponseText, Status);
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
-              SameText(Endpoint, '/v1/config') and
+              SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
+              UpdateSandboxLabelFromConfig(ResponseText);
+            { Only the saved file becomes the editor's baseline: the
+              running copy (a plain GET /v1/config from the request bar) is
+              shown, not loaded, so a Save can't be built on it. }
+            if SameText(Key, 'settings') and SameText(Method, 'GET') and
+              SameText(Endpoint, CONFIG_SAVED_ENDPOINT) and IsHttpOk(Status) and
               FEndpointBodyMemos.TryGetValue(Key, BodyMemo) then
             begin
-              UpdateSandboxLabelFromConfig(ResponseText);
-              BodyMemo.Lines.Text := ResponseText;
-              ConfigRenderEditor;
+              ConfigTakeSaved(ResponseText, False);
             end;
             if SameText(Key, 'settings') and SameText(Method, 'PUT') and
               SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
+            begin
+              { what was sent is what is saved: an edit made while it was
+                on its way stays unsaved }
+              FConfigSavedText := Body;
               ConfigRenderEditor;
+              { What the gateway did with it: applied live, or waiting for a
+                restart. }
+              ShowTabNotice(Key, ConfigSaveNote(ResponseText), False);
+            end;
             if (Key = 'settings') and (Endpoint = '/v1/status') and
               IsHttpOk(Status) then
               SetStatus('connected');
@@ -25775,6 +32296,8 @@ begin
               if SameText(Method, 'POST') and SameText(Endpoint, '/v1/skills') and
                 (FSkillInstallEdit <> nil) then
                 FSkillInstallEdit.Text := '';
+              ShowTabNotice(Key, SkillActionNote(Method, Endpoint,
+                ResponseText), False);
               SkillsRefreshClick(nil);
             end;
             if SameText(Key, 'cron') and IsHttpOk(Status) and
@@ -25785,6 +32308,9 @@ begin
               StatsRefreshClick(nil)
             else if SameText(Key, 'checkpoints') and IsHttpOk(Status) then
             begin
+              if SameText(Method, 'POST') then
+                ShowTabNotice(Key, CheckpointActionNote(Endpoint, ResponseText,
+                  FCheckpointRoot), False);
               if SameText(Method, 'POST') or SameText(Method, 'GET') then
                 CheckpointRefreshClick(nil);
             end

@@ -1,0 +1,1319 @@
+program studio_text_tests;
+(*
+  Studio's FMX-free text helpers (studio/PasclawText.pas), the ones the
+  Memory tab is built on:
+
+    - the note list: newest first; same time by name, numbers as numbers;
+      the total; finding the open note again; "1 note" / "3 notes"; a
+      search hit's path to the note's name, either slash;
+    - a fact's details line, with only what the fact has;
+    - a search snippet on one line, cut with an ellipsis;
+    - a note as readable text: headings, bullets and boxes, numbers,
+      quotes, rules, code kept as written, a table's rule line gone, the
+      inline markers out (not inside code), links with their address,
+      and what must be left alone: 2 * 3, snake_case, a lone star;
+    - the KB tab: a document's path inside its source, its folder, the
+      uploads folder shown short, documents by path, a hit found among the
+      documents, a score as a share of the best;
+    - the Files tab: the gateway's separator, joining, the parent, the
+      breadcrumb inside a root and outside, how much of it fits, folders
+      first, the count line, line numbers;
+    - the Skills tab: kinds, sources, versions, integrity and staged
+      actions in words; a row's details line and facts, with and without
+      an install record; the filter; catalog targets; whether a catalog
+      hit is installed already;
+    - the Cron tab: a schedule in words (the web UI's cases and more),
+      the field count, what a job runs and where it posts;
+    - the Checkpoints tab: the common folder, paths inside it, Added /
+      Changed / Edited, the restored note, the gateway's timestamps, the
+      short age;
+    - the Stats tab: a share as a percentage, the reset note;
+    - the Relay tab: names joined with "and", the provider line in its
+      three states, a worker's models, ages, the online / stale line;
+    - the Logs tab: SSE lines across chunk boundaries, JSON unescaping,
+      the level prefix, the filter, a reconnect's replay, the printed line,
+      the count;
+    - the MCP tab: states, the card line and facts, the notes, the summary,
+      tools to their server, env lines and their problems, names, commands,
+      what a save did, catalog entries;
+    - the Vault tab: web URLs and their short form, a result's title, line
+      and count, an entry's tags, warning and text, Build With's context;
+    - the Workflow tab: tool names, sorting, the summary, rows saved and
+      waiting, steps, the state, the leave question, a refused save;
+    - the Settings tab: sections, what a search shows, parent paths, where
+      the selection goes, model paths, counts, the state line;
+    - the Background tab: durations, states, rows, facts, the summary,
+      transcript lines, follow-up replies;
+    - chat's Context panel: token counts, shares, the glance, the total,
+      a part's line, the note;
+    - chat's App pane: a chat's project, apps origins, the page address,
+      the notes, the run question.
+
+  Studio builds only with Delphi; this unit is the part FPC can check.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$H+}
+
+uses
+  SysUtils,
+  PasclawText;
+
+var Failures: Integer = 0;
+
+procedure Check(Cond: Boolean; const Msg: string);
+begin
+  if Cond then WriteLn('  ok   ', Msg)
+  else begin WriteLn('  FAIL ', Msg); Inc(Failures); end;
+end;
+
+procedure CheckEq(const Got, Want, Msg: string);
+begin
+  Check(Got = Want, Msg);
+  if Got <> Want then
+  begin
+    WriteLn('       want: ', StringReplace(Want, sLineBreak, '\n', [rfReplaceAll]));
+    WriteLn('       got:  ', StringReplace(Got, sLineBreak, '\n', [rfReplaceAll]));
+  end;
+end;
+
+const
+  BULLET  = #$E2#$80#$A2;
+  RULE    = #$E2#$94#$80;
+  DRULE   = #$E2#$95#$90;
+  BAR     = #$E2#$94#$82;
+  BOX     = #$E2#$98#$90;
+  BOXDONE = #$E2#$98#$91;
+  DOT     = #$C2#$B7;
+  ELLIPSIS = #$E2#$80#$A6;
+
+function Note(const Name: string; Size, Mtime: Int64): TMemoryNote;
+begin
+  Result.Name := Name;
+  Result.Size := Size;
+  Result.Mtime := Mtime;
+end;
+
+function L(const Parts: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then Result := Result + sLineBreak;
+    Result := Result + Parts[i];
+  end;
+end;
+
+function R(N: Integer; const G: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 1 to N do Result := Result + G;
+end;
+
+procedure TestNotes;
+var
+  N: TMemoryNotes;
+  Names: string;
+  i: Integer;
+begin
+  WriteLn('the note list');
+  SetLength(N, 6);
+  N[0] := Note('MEMORY.md',        900, 1000);
+  N[1] := Note('2026-12-01.md',    100, 3000);
+  N[2] := Note('note-10.md',        50, 2000);
+  N[3] := Note('Note-2.md',         70, 2000);
+  N[4] := Note('2026-12-02.md',    300, 5000);
+  N[5] := Note('undated.md',        10, 0);
+  SortNotesNewestFirst(N);
+  Names := '';
+  for i := 0 to High(N) do Names := Names + N[i].Name + ' ';
+  CheckEq(Names, '2026-12-02.md 2026-12-01.md Note-2.md note-10.md MEMORY.md undated.md ',
+    'newest first; the same second by name, 2 before 10, case ignored; no time last');
+  Check(NotesTotalSize(N) = 1430, 'the total is the sum of the sizes');
+  Check(FindNote(N, 'memory.md') = 4, 'the open note is found again by name, case ignored');
+  Check(FindNote(N, 'gone.md') = -1, 'a note no longer listed is not found');
+  SetLength(N, 0);
+  SortNotesNewestFirst(N);
+  Check(NotesTotalSize(N) = 0, 'no notes: nothing to sort, a total of 0');
+
+  Check(NaturalCompareText('a2', 'a10') < 0, 'a2 < a10');
+  Check(NaturalCompareText('a010', 'a10') = 0, 'leading zeros do not count');
+  Check(NaturalCompareText('ABC', 'abc') = 0, 'case is ignored');
+  Check(NaturalCompareText('abc', 'abcd') < 0, 'a prefix sorts first');
+  Check(NaturalCompareText('b', 'a10') > 0, 'letters still order letters');
+
+  CheckEq(CountNoun(1, 'note', 'notes'), '1 note', 'one note');
+  CheckEq(CountNoun(0, 'note', 'notes'), '0 notes', 'no notes');
+  CheckEq(CountNoun(12, 'match', 'matches'), '12 matches', 'twelve matches');
+
+  CheckEq(NoteBaseName('workspace/memory/2026-12-01.md'), '2026-12-01.md', 'a / path');
+  CheckEq(NoteBaseName('C:\pc\workspace\memory\MEMORY.md'), 'MEMORY.md', 'a \ path');
+  CheckEq(NoteBaseName('USER.md'), 'USER.md', 'a bare name');
+end;
+
+procedure TestFacts;
+begin
+  WriteLn('fact details');
+  CheckEq(MemoryFactMeta('static', 'global', '12', '2026-11-30', '2027-01-01'),
+    'static ' + DOT + ' global ' + DOT + ' #12 ' + DOT + ' event 2026-11-30 ' + DOT +
+    ' until 2027-01-01', 'everything a fact can have');
+  CheckEq(MemoryFactMeta('dynamic', '', '3', '', ''),
+    'dynamic ' + DOT + ' #3', 'only what the fact has');
+  CheckEq(MemoryFactMeta('', '', '', '', ''), '', 'nothing: an empty line');
+end;
+
+procedure TestSnippet;
+begin
+  WriteLn('search snippets');
+  CheckEq(OneLineSnippet('  the  staging'#10'server '#13#10' is «kestrel»  ', 0),
+    'the staging server is «kestrel»', 'whitespace and line breaks become single spaces');
+  CheckEq(OneLineSnippet('abcdef ghij', 7), 'abcdef' + ELLIPSIS, 'cut at the limit, with an ellipsis');
+  CheckEq(OneLineSnippet('short', 40), 'short', 'short enough: unchanged');
+end;
+
+function Doc(const Path, Root: string): TKbDoc;
+begin
+  Result.Path := Path;
+  Result.Root := Root;
+  Result.Rel := KbRelPath(Path, Root);
+  Result.Chunks := 1;
+  Result.Mtime := 0;
+end;
+
+procedure TestKb;
+var
+  D: TKbDocs;
+  Rels: string;
+  i: Integer;
+begin
+  WriteLn('the KB tab');
+  CheckEq(KbRelPath('/docs/guides/install.md', '/docs'), 'guides/install.md',
+    'a path inside its source');
+  CheckEq(KbRelPath('/docs/guides/install.md', '/docs/'), 'guides/install.md',
+    'a source with a trailing slash');
+  CheckEq(KbRelPath('C:\kb\a\b.txt', 'C:\kb'), 'a\b.txt', 'backslashes');
+  CheckEq(KbRelPath('/docs2/x.md', '/docs'), 'x.md',
+    'a prefix that stops mid-name is not the source: the base name');
+  CheckEq(KbRelPath('/elsewhere/x.md', ''), 'x.md', 'no source: the base name');
+  CheckEq(KbDirOf('/docs/guides/install.md'), '/docs/guides', 'the folder');
+  CheckEq(KbDirOf('C:\kb\a.txt'), 'C:\kb', 'the folder, backslashes');
+  CheckEq(KbDirOf('a.txt'), '', 'a bare name has no folder');
+  CheckEq(KbRootLabel('/home/u/.pasclaw/workspace/kb-files'), 'workspace/kb-files',
+    'the uploads folder, short');
+  CheckEq(KbRootLabel('C:\Users\u\.pasclaw\work\kb-files\'), 'work/kb-files',
+    'the uploads folder of another workspace, backslashes, trailing slash');
+  CheckEq(KbRootLabel('/srv/docs'), '/srv/docs', 'any other source as it is');
+  Check(KbIsUploads('/x/workspace/kb-files') and not KbIsUploads('/x/kb-files-old'),
+    'only kb-files itself is the uploads folder');
+
+  SetLength(D, 4);
+  D[0] := Doc('/docs/ch10.md', '/docs');
+  D[1] := Doc('/docs/Ch2.md', '/docs');
+  D[2] := Doc('/w/kb-files/notes.txt', '/w/kb-files');
+  D[3] := Doc('/docs/a/z.md', '/docs');
+  SortKbDocsByPath(D);
+  Rels := '';
+  for i := 0 to High(D) do Rels := Rels + D[i].Rel + ' ';
+  CheckEq(Rels, 'a/z.md Ch2.md ch10.md notes.txt ', 'documents by path, 2 before 10, case ignored');
+  Check(FindKbDoc(D, '/docs/ch10.md') = 2, 'a hit is found among the documents by its path');
+  Check(FindKbDoc(D, '/docs/missing.md') = -1, 'a hit beyond the first 500 is not');
+
+  Check(ScoreShare(-6.5, 13.0) = 50, 'a BM25 score: half the best');
+  Check(ScoreShare(0.032, 0.032) = 100, 'the best hit is 100');
+  Check(ScoreShare(1, 0) = 0, 'no best: 0, not a division by zero');
+  Check(ScoreShare(-20, 13) = 100, 'never above 100');
+end;
+
+function Crumbs(const C: TFsCrumbs): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(C) do
+  begin
+    if i > 0 then Result := Result + ' | ';
+    Result := Result + C[i].Caption + '=' + C[i].Path;
+  end;
+end;
+
+function Ints(const A: TIntArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(A) do
+  begin
+    if i > 0 then Result := Result + ',';
+    Result := Result + IntToStr(A[i]);
+  end;
+end;
+
+function Entry(const Name: string; IsDir: Boolean): TFsEntry;
+begin
+  Result.Name := Name;
+  Result.IsDir := IsDir;
+  Result.Size := 0;
+  Result.Mtime := 0;
+end;
+
+procedure TestFiles;
+var
+  E: TFsEntries;
+  Names: string;
+  i: Integer;
+begin
+  WriteLn('the Files tab');
+  Check(FsSep('/home/u') = '/', 'a slash path: /');
+  Check(FsSep('C:\Users\u') = '\', 'a Windows path: \');
+  Check(FsSep('C:/Users/u') = '/', 'a Windows path written with slashes: /');
+  CheckEq(FsJoin('/home/u', 'a.txt'), '/home/u/a.txt', 'join, slash');
+  CheckEq(FsJoin('C:\Users\u', 'a.txt'), 'C:\Users\u\a.txt',
+    'join in the gateway''s separator, whatever Studio runs on');
+  CheckEq(FsJoin('/', 'etc'), '/etc', 'join under the root');
+  CheckEq(FsNorm('/home/u/'), '/home/u', 'trailing separators go');
+  CheckEq(FsNorm('/'), '/', 'the root stays');
+  CheckEq(FsNorm('C:\'), 'C:\', 'a drive root stays');
+
+  CheckEq(Crumbs(FsSegments('/home/u/src')),
+    '/=/ | home=/home | u=/home/u | src=/home/u/src', 'segments of a slash path');
+  CheckEq(Crumbs(FsSegments('C:\Users\u')),
+    'C:=C:\ | Users=C:\Users | u=C:\Users\u', 'segments of a Windows path');
+  CheckEq(Crumbs(FsSegments('/home//u/')), '/=/ | home=/home | u=/home/u',
+    'doubled and trailing separators');
+  CheckEq(FsParent('/home/u'), '/home', 'the parent');
+  CheckEq(FsParent('/home'), '/', 'the parent of a top folder is the root');
+  CheckEq(FsParent('/'), '', 'the root has none');
+  CheckEq(FsParent('C:\Users'), 'C:\', 'a drive''s top folder: the drive');
+  CheckEq(FsLastName('/home/u/src/'), 'src', 'the last step');
+  CheckEq(FsLastName('/'), '', 'the root has no name');
+
+  CheckEq(Crumbs(FsCrumbs('/p/ws/src/pkg', '/p/ws', '/q')),
+    'Workspace=/p/ws | src=/p/ws/src | pkg=/p/ws/src/pkg',
+    'inside the workspace: from its name');
+  CheckEq(Crumbs(FsCrumbs('/p/ws', '/p/ws/', '')), 'Workspace=/p/ws/',
+    'the workspace itself');
+  CheckEq(Crumbs(FsCrumbs('/q/x', '/p/ws', '/q')), 'Launch dir=/q | x=/q/x',
+    'inside the launch folder');
+  CheckEq(Crumbs(FsCrumbs('/p/wsx/a', '/p/ws', '')), '/=/ | p=/p | wsx=/p/wsx | a=/p/wsx/a',
+    'a folder whose name only starts like the workspace is outside it');
+  CheckEq(Crumbs(FsCrumbs('C:\w\a', 'C:\w', '')), 'Workspace=C:\w | a=C:\w\a',
+    'inside a Windows workspace');
+
+  CheckEq(Ints(FitCrumbs([40, 30, 30], 200, 20)), '0,1,2', 'all fit');
+  CheckEq(Ints(FitCrumbs([40, 30, 30], 0, 20)), '0,1,2', 'width unknown: all');
+  CheckEq(Ints(FitCrumbs([40, 50, 50, 30, 30], 150, 20)), '0,-1,3,4',
+    'too wide: the first, an ellipsis, the tail that fits');
+  CheckEq(Ints(FitCrumbs([80, 50, 90], 100, 20)), '-1,2',
+    'very narrow: an ellipsis and the current folder');
+  CheckEq(Ints(FitCrumbs([40, 50, 30], 100, 20)), '0,-1,2', 'the middle goes first');
+
+  SetLength(E, 5);
+  E[0] := Entry('zeta.txt', False);
+  E[1] := Entry('src', True);
+  E[2] := Entry('file10.txt', False);
+  E[3] := Entry('Docs', True);
+  E[4] := Entry('file2.txt', False);
+  SortFsEntries(E);
+  Names := '';
+  for i := 0 to High(E) do Names := Names + E[i].Name + ' ';
+  CheckEq(Names, 'Docs src file2.txt file10.txt zeta.txt ',
+    'folders first, then files; by name, 2 before 10, case ignored');
+  CheckEq(FsCountText(3, 12), '3 folders, 12 files', 'folders and files');
+  CheckEq(FsCountText(1, 0), '1 folder', 'one folder');
+  CheckEq(FsCountText(0, 1), '1 file', 'one file');
+  CheckEq(FsCountText(0, 0), '', 'an empty folder: nothing');
+
+  CheckEq(NumberLines('a'#10'b'#10), L(['1  a', '2  b']), 'numbered; a final line break is not a line');
+  CheckEq(NumberLines('x'#13#10#13#10'y'), L(['1  x', '2  ', '3  y']), 'CRLF; an empty line keeps its number');
+  CheckEq(Copy(NumberLines('1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'9'#10'10'), 1, 4), ' 1  ',
+    'numbers right-aligned to the widest');
+  CheckEq(NumberLines(''), '', 'an empty file: nothing');
+end;
+
+function Skill(const Id, Name, Kind, Desc: string): TSkillInfo;
+begin
+  Result.Id := Id;
+  Result.Name := Name;
+  Result.Kind := Kind;
+  Result.Description := Desc;
+  Result.Path := '';
+  Result.Integrity := '';
+  Result.HasProvenance := False;
+  Result.Source := '';
+  Result.Slug := '';
+  Result.Version := '';
+  Result.InstalledAt := '';
+  Result.Sha256 := '';
+end;
+
+procedure TestSkills;
+var
+  S, P: TSkillInfo;
+  All: TSkillInfos;
+begin
+  WriteLn('the Skills tab');
+  CheckEq(SkillKindLabel(''), 'Knowledge', 'no kind: Knowledge');
+  CheckEq(SkillKindLabel('PROMPT'), 'Prompt', 'a kind, case ignored');
+  CheckEq(SkillKindLabel('wasm'), 'wasm', 'an unknown kind as given');
+  Check(SkillKindTip('shell') <> '', 'a known kind has a sentence');
+  CheckEq(SkillKindTip('wasm'), '', 'an unknown one has none');
+  CheckEq(SkillSourceLabel('pasclawhub'), 'pasclaw.dev', 'the hub''s two names');
+  CheckEq(SkillSourceLabel('hub'), 'pasclaw.dev', 'the hub''s two names, again');
+  CheckEq(SkillSourceLabel('gitea'), 'gitea', 'an unknown source as given');
+  CheckEq(SkillVersionLabel('1.2'), 'v1.2', 'a version gets its v');
+  CheckEq(SkillVersionLabel('v2'), 'v2', 'once');
+  CheckEq(SkillVersionLabel(''), '', 'no version: nothing');
+  CheckEq(SkillIntegrityLabel('modified'), 'Changed since install', 'integrity in words');
+  CheckEq(SkillIntegrityLabel(''), '', 'no record: nothing to say');
+  Check(SkillIntegrityOk('') and SkillIntegrityOk('OK') and not SkillIntegrityOk('incomplete'),
+    'only a change is a warning');
+  CheckEq(SkillActionLabel('patch'), 'Edit', 'a staged patch is an edit');
+  CheckEq(SkillActionLabel('create'), 'New skill', 'a staged create is a new skill');
+
+  S := Skill('pdf', 'PDF tools', 'shell', 'Fill and merge PDFs.');
+  CheckEq(SkillMeta(S), 'Shell', 'no record: just the kind');
+  CheckEq(SkillFacts(S), L(['Kind: Shell. A shell command the agent can call as a tool.',
+    'Source: Not recorded. ClawHub installs keep a record of where a skill came from; others do not.']),
+    'facts without a record');
+
+  P := Skill('weather', 'Weather', '', '');
+  P.Path := '/w/skills/weather/SKILL.md';
+  P.HasProvenance := True;
+  P.Source := 'clawhub';
+  P.Slug := 'weather';
+  P.Version := '1.4.0';
+  P.InstalledAt := '2026-11-30T10:00:00Z';
+  P.Sha256 := 'abc123';
+  P.Integrity := 'ok';
+  CheckEq(SkillMeta(P), 'Knowledge' + META_SEP + 'ClawHub v1.4.0',
+    'with a record: the source and version; an unchanged skill says nothing more');
+  P.Integrity := 'modified';
+  CheckEq(SkillMeta(P), 'Knowledge' + META_SEP + 'ClawHub v1.4.0' + META_SEP +
+    'Changed since install', 'a changed skill says so on its row');
+  CheckEq(SkillFacts(P), L([
+    'Kind: Knowledge. Instructions the agent reads when the task comes up. Adds no tool.',
+    'File: /w/skills/weather/SKILL.md',
+    'Source: ClawHub' + META_SEP + 'weather' + META_SEP + 'v1.4.0',
+    'Installed: 2026-11-30T10:00:00Z',
+    'Archive SHA-256: abc123',
+    'Files: A file''s contents changed after it was installed.']), 'facts with a record');
+
+  Check(SkillMatches(S, '  pdf ') and SkillMatches(S, 'MERGE') and SkillMatches(S, ''),
+    'the filter: name, description, case ignored, empty matches');
+  Check(not SkillMatches(S, 'weather'), 'the filter leaves out the rest');
+  CheckEq(CatalogTarget('clawhub', 'x'), 'clawhub:x', 'a ClawHub hit installs as clawhub:');
+  CheckEq(CatalogTarget('pasclawhub', 'x'), 'hub:x', 'a pasclaw.dev hit as hub:');
+  SetLength(All, 2);
+  All[0] := S;
+  All[1] := P;
+  All[1].Id := 'weather-local';
+  Check(SkillInstalled(All, 'pdf'), 'installed: by id');
+  Check(SkillInstalled(All, 'weather'), 'installed: by the slug its record names');
+  Check(not SkillInstalled(All, 'maps'), 'not installed');
+end;
+
+procedure TestCron;
+begin
+  WriteLn('the Cron tab');
+  { The web UI's own cases (webui_cron_e2e.js), word for word. }
+  CheckEq(CronReading('0 9 * * 1-5'), 'Weekdays at 09:00', 'weekdays');
+  CheckEq(CronReading('*/5 * * * *'), 'Every 5 minutes', 'every 5 minutes');
+  CheckEq(CronReading('0 17 * * 5'), 'Every Friday at 17:00', 'one day of the week');
+  CheckEq(CronReading('* * * * *'), 'Every minute', 'every minute');
+  CheckEq(CronReading('0 * * * *'), 'Every hour, on the hour', 'every hour');
+  CheckEq(CronReading('30 */6 * * *'), 'Every 6 hours at :30', 'every 6 hours');
+  CheckEq(CronReading('*/7 * * * *'), '', 'a step that does not divide the hour: no words');
+  CheckEq(CronReading('0 9 * * 0,6'), 'Weekends at 09:00', 'weekends');
+  CheckEq(CronReading('0 9 1 * *'), 'Monthly on day 1 at 09:00', 'monthly');
+  CheckEq(CronReading('0 9 * 1 *'), '', 'a month: no words');
+  CheckEq(CronReading('0 9 * * 1,3,5'), 'Mon, Wed and Fri at 09:00', 'a list of days');
+  CheckEq(CronReading('bad'), '', 'not an expression');
+  { And more. }
+  CheckEq(CronReading('  15   *  * * *  '), 'Every hour at :15', 'extra spaces');
+  CheckEq(CronReading('*/1 * * * *'), 'Every minute', 'a step of one');
+  CheckEq(CronReading('0 */1 * * *'), 'Every hour, on the hour', 'an hourly step of one');
+  CheckEq(CronReading('5 4 * * *'), 'Every day at 04:05', 'every day, padded');
+  CheckEq(CronReading('0 9 * * 7'), 'Every Sunday at 09:00', '7 is Sunday');
+  CheckEq(CronReading('0 9 * * 0,7'), 'Every Sunday at 09:00', '0 and 7 are one day');
+  CheckEq(CronReading('0 9 * * 0,1,2,3,4,5,6'), 'Every day at 09:00', 'all seven days');
+  CheckEq(CronReading('0 9 * * 1,'), '', 'a trailing comma: no words');
+  CheckEq(CronReading('0 9 * * mon'), '', 'day names: no words');
+  CheckEq(CronReading('60 9 * * *'), '', 'minute 60: no words');
+  CheckEq(CronReading('0 24 * * *'), '', 'hour 24: no words');
+  CheckEq(CronReading('0 9 32 * *'), '', 'day 32: no words');
+  CheckEq(CronReading('0 9 1 * 1'), '', 'a day of the month and of the week: no words');
+  CheckEq(CronReading('0 9 * * 1 extra'), '', 'six fields: no words');
+  Check((CronFieldCount('0 9 * * 1-5') = 5) and (CronFieldCount(' 0  9 ') = 2) and
+    (CronFieldCount('') = 0), 'the field count');
+
+  CheckEq(CronRunsText('daily-brief', 'slack'), 'Runs skill daily-brief, posts the result to Slack',
+    'a skill that posts');
+  CheckEq(CronRunsText('@Maintain', ''), 'Runs the nightly maintenance pass (@maintain)',
+    'the maintenance pass');
+  CheckEq(CronRunsText('x', 'webhook'), 'Runs skill x, posts the result to a webhook', 'a webhook');
+  CheckEq(CronRunsText('x', 'matrix'), 'Runs skill x, posts the result to matrix',
+    'an unknown channel as given');
+end;
+
+procedure TestCheckpoints;
+var
+  D: TDateTime;
+begin
+  WriteLn('the Checkpoints tab');
+  CheckEq(CommonDir(['/w/src/a.pas', '/w/src/app/b.pas', '/w/README.md']), '/w',
+    'the folder every file is under');
+  CheckEq(CommonDir(['C:\w\src\a.pas', 'C:\w\src\b.pas']), 'C:/w/src',
+    'Windows paths, as slashes');
+  CheckEq(CommonDir(['/w/src/a.pas']), '/w/src', 'one file: its folder');
+  CheckEq(CommonDir(['/a/x', '/b/y']), '', 'only the root in common: none');
+  CheckEq(CommonDir(['/w/srcx/a', '/w/src/b']), '/w', 'a shared prefix that stops mid-name is not a folder');
+  CheckEq(CommonDir(['/w/src/b', '/w/srcx/a']), '/w', 'the same, the other way round');
+  CheckEq(CommonDir(['a/x', 'a/y']), '', 'a one-letter folder is not worth naming (as the web UI)');
+  CheckEq(CommonDir([]), '', 'no files: none');
+  CheckEq(RelUnder('/w/src/app/b.pas', '/w'), 'src/app/b.pas', 'a path inside the folder');
+  CheckEq(RelUnder('C:\w\src\a.pas', 'C:/w'), 'src/a.pas', 'a Windows path inside it');
+  CheckEq(RelUnder('/elsewhere/c.pas', '/w'), '/elsewhere/c.pas', 'outside it: whole');
+  CheckEq(RelUnder('/wx/c.pas', '/w'), '/wx/c.pas', 'a name that only starts like it: whole');
+
+  CheckEq(CheckpointFileKind('zpaq', True), 'Added', 'a created file');
+  CheckEq(CheckpointFileKind('zpaq', False), 'Changed', 'an edited file');
+  CheckEq(CheckpointFileKind('legacy', True), 'Edited', 'the legacy backend does not know');
+
+  CheckEq(RestoredNote('Undone', [], '/w'), 'Undone. No files needed restoring.', 'nothing restored');
+  CheckEq(RestoredNote('Undone', ['/w/a.pas'], '/w'), 'Undone. Restored 1 file: a.pas.', 'one file');
+  CheckEq(RestoredNote('Redone', ['/w/a.pas', '/w/b.pas', '/w/c.pas'], '/w'),
+    'Redone. Restored 3 files: a.pas, b.pas and c.pas.', 'three files');
+  CheckEq(RestoredNote('Restored', ['/w/1', '/w/2', '/w/3', '/w/4', '/w/5', '/w/6', '/w/7', '/w/8'], '/w'),
+    'Restored. Restored 8 files: 1, 2, 3, 4, 5, 6 and 2 more.', 'six names, then a count');
+
+  Check(ParseLocalStamp('2026-12-02T06:10:30', D) and
+    (FormatDateTime('yyyy-mm-dd hh:nn:ss', D) = '2026-12-02 06:10:30'), 'the gateway''s timestamp');
+  Check(ParseLocalStamp('2026-12-02 06:10', D) and
+    (FormatDateTime('hh:nn:ss', D) = '06:10:00'), 'a space, no seconds');
+  Check(not ParseLocalStamp('2026-13-02T06:10:00', D), 'month 13 is not a date');
+  Check(not ParseLocalStamp('yesterday', D) and not ParseLocalStamp('', D), 'not a timestamp');
+
+  CheckEq(ShortAge(30), 'just now', 'seconds');
+  CheckEq(ShortAge(-30), 'just now', 'a few seconds ahead');
+  CheckEq(ShortAge(-3600), '', 'an hour ahead: no age');
+  CheckEq(ShortAge(5 * 60), '5m ago', 'minutes');
+  CheckEq(ShortAge(3 * 3600 + 59), '3h ago', 'hours');
+  CheckEq(ShortAge(2 * 86400), '2d ago', 'days');
+end;
+
+procedure TestStats;
+begin
+  WriteLn('the Stats tab');
+  CheckEq(SharePercentText(37, 100), '37%', 'a share');
+  CheckEq(SharePercentText(1, 300), '<1%', 'under half a percent: <1%');
+  CheckEq(SharePercentText(2, 300), '1%', 'two thirds of a percent rounds to 1%');
+  CheckEq(SharePercentText(5, 0), '0%', 'no total: 0%');
+  CheckEq(SharePercentText(0, 100), '0%', 'nothing: 0%');
+  CheckEq(SharePercentText(100, 100), '100%', 'all of it');
+  CheckEq(StatsResetNote(0), 'Totals reset.', 'a reset');
+  CheckEq(StatsResetNote(1), 'Totals reset, except 1 session that is in use right now. ' +
+    'Reset again once it is idle.', 'one session kept its counters');
+  CheckEq(StatsResetNote(3), 'Totals reset, except 3 sessions that are in use right now. ' +
+    'Reset again once they are idle.', 'three did');
+end;
+
+procedure TestRelay;
+var
+  State: string;
+begin
+  WriteLn('the Relay tab');
+  CheckEq(JoinAnd([]), '', 'no names');
+  CheckEq(JoinAnd(['a']), 'a', 'one name');
+  CheckEq(JoinAnd(['a', 'b']), 'a and b', 'two names');
+  CheckEq(JoinAnd(['a', 'b', 'c']), 'a, b and c', 'three names');
+
+  CheckEq(RelayProviderText(['lan', 'gpu'], 'LAN', State),
+    'Relay provider lan is configured and is the default, so chats run on ' +
+    'these workers. Also configured: gpu.', 'the default is a relay (case ignored), another too');
+  Check(State = 'ok', 'that is good news');
+  CheckEq(RelayProviderText(['lan'], 'openai', State),
+    'Relay provider lan is configured, but it isn''t the default (openai is), ' +
+    'so only chats that choose it run here.', 'a relay that is not the default');
+  Check(State = 'info', 'that is worth knowing');
+  CheckEq(RelayProviderText(['a', 'b'], '', State),
+    'Relay providers a and b are configured, but none is the default, so only ' +
+    'chats that choose one of them run here.', 'two relays, no default named');
+  CheckEq(RelayProviderText([], 'openai', State),
+    'No relay provider is configured, so connected workers get no requests. ' +
+    'Add a provider of kind relay in Settings.', 'no relay provider');
+  Check(State = 'warn', 'that is a warning');
+
+  CheckEq(RelayModelsText(['llama3', ' ', 'qwen2']), 'llama3, qwen2', 'models, blanks skipped');
+  CheckEq(RelayModelsText([]), 'Any model', 'none named: any model');
+
+  CheckEq(RelayAgeText(1200), 'just now', 'a second');
+  CheckEq(RelayAgeText(-50), 'just now', 'a clock a little ahead');
+  CheckEq(RelayAgeText(12400), '12s ago', 'seconds');
+  CheckEq(RelayAgeText(5 * 60000), '5m ago', 'minutes');
+  CheckEq(RelayAgeText(3 * 3600000), '3h ago', 'hours');
+  CheckEq(RelayAgeText(50 * 3600000), '2d ago', 'days');
+  Check(RELAY_STALE_MS = 30000, 'stale after 30 s, as in the web UI');
+
+  CheckEq(RelayWorkersSummary(0, 0), 'No workers online', 'none');
+  CheckEq(RelayWorkersSummary(1, 0), '1 worker online', 'one');
+  CheckEq(RelayWorkersSummary(2, 1), '2 workers online' + META_SEP + '1 stale', 'two, one stale');
+end;
+
+function Txt(const Parts: array of string): TTextArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(Parts));
+  for i := 0 to High(Parts) do
+    Result[i] := Parts[i];
+end;
+
+function Joined(const A: TTextArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(A) do
+  begin
+    if i > 0 then Result := Result + '|';
+    Result := Result + A[i];
+  end;
+end;
+
+procedure TestLogs;
+var
+  Buf, Lv, Msg: string;
+  Got: TTextArray;
+begin
+  WriteLn('the Logs tab');
+  Buf := '';
+  Got := SseTakeData(Buf, 'data: [info] one'#10#10'data: [warn] tw');
+  CheckEq(Joined(Got), '[info] one', 'a complete event; the rest waits');
+  Got := SseTakeData(Buf, 'o'#10#10'data: [error] three'#13#10#13#10);
+  CheckEq(Joined(Got), '[warn] two|[error] three', 'a line finished by the next chunk; CRLF');
+  CheckEq(Buf, '', 'nothing left over');
+  Got := SseTakeData(Buf, ': keep-alive'#10#10'event: x'#10'data:[debug] tight'#10#10);
+  CheckEq(Joined(Got), '[debug] tight', 'comments and other fields skipped; data: without a space');
+  Got := SseTakeData(Buf, 'data: say \"hi\" at C:\\temp\n2\u00e9'#10);
+  CheckEq(Joined(Got), 'say "hi" at C:\temp'#10'2' + #$C3#$A9, 'JSON escapes, \u as UTF-8');
+  CheckEq(JsonUnescapeText('bad \u12 end'), 'bad \u12 end', 'a short \u is kept as written');
+
+  ParseLogLine('[WARN] disk low', Lv, Msg);
+  Check((Lv = 'warn') and (Msg = 'disk low'), 'a level, lower-cased, and the message');
+  ParseLogLine('[info]tight', Lv, Msg);
+  Check((Lv = 'info') and (Msg = 'tight'), 'no space after the bracket');
+  ParseLogLine('plain line', Lv, Msg);
+  Check((Lv = '') and (Msg = 'plain line'), 'no level');
+  ParseLogLine('[not a level] x', Lv, Msg);
+  Check((Lv = '') and (Msg = '[not a level] x'), 'a bracket that is not a level');
+
+  Check(LogLineMatches('warn', 'Disk low', '', True, True, True, True), 'all on: shown');
+  Check(not LogLineMatches('debug', 'x', '', True, True, True, False), 'debug off: hidden');
+  Check(not LogLineMatches('warn', 'x', '', True, False, True, True), 'warn off: hidden');
+  Check(LogLineMatches('trace', 'x', '', False, False, False, False), 'another level: shown');
+  Check(LogLineMatches('warn', 'Disk low', 'DISK', True, True, True, True), 'the filter, case ignored');
+  Check(LogLineMatches('warn', 'Disk low', 'warn', True, True, True, True), 'the filter sees the level');
+  Check(not LogLineMatches('info', 'Disk low', 'cpu', True, True, True, True), 'the filter hides the rest');
+
+  CheckEq(IntToStr(ReplayNewFrom(Txt([]), Txt(['a', 'b']))), '0', 'nothing shown yet: all of it is new');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['a', 'b', 'c']), Txt(['a', 'b', 'c', 'd', 'e']))), '3',
+    'the replay repeats what was shown, then the new lines');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['x', 'b', 'c']), Txt(['b', 'c', 'd']))), '2',
+    'the buffer has dropped the oldest shown lines');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['ok', 'ok']), Txt(['ok', 'ok', 'new', 'ok', 'tick']))), '2',
+    'a repeated line: the run that matches most of what was shown');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['q', 'x']), Txt(['z', 'x', 'a', 'z', 'x', 'b']))), '5',
+    'two runs as good as each other: the newer one');
+  CheckEq(IntToStr(ReplayNewFrom(Txt(['z']), Txt(['a', 'b']))), '-1', 'no overlap: -1');
+
+  CheckEq(FormatLogLine('warn', 'disk low', '14:05:09'), '14:05:09  WARN   disk low', 'a line with its time');
+  CheckEq(FormatLogLine('', 'plain', ''), '          LOG    plain', 'from the buffer, no level');
+  CheckEq(LogCountText(0, 0), '', 'no lines');
+  CheckEq(LogCountText(120, 120), '120 lines', 'all shown');
+  CheckEq(LogCountText(12, 120), '12 of 120 lines shown', 'filtered');
+end;
+
+function McpSrv(const Name, Cmd, Args, State, Apply: string;
+  Enabled: Boolean): TMcpServer;
+begin
+  Result := Default(TMcpServer);
+  Result.Name := Name;
+  Result.Cmd := Cmd;
+  Result.Args := Args;
+  Result.Enabled := Enabled;
+  Result.State := State;
+  Result.Error := '';
+  Result.ProtocolVersion := '';
+  Result.Negotiation := '';
+  Result.ServerName := '';
+  Result.ServerVersion := '';
+  Result.Apply := Apply;
+  Result.Removed := False;
+end;
+
+procedure TestMcp;
+var
+  S: TMcpServer;
+  L: TMcpServers;
+begin
+  WriteLn('the MCP tab');
+  Check(McpIsUrl(' HTTPS://x.dev/mcp'), 'a URL, any case, spaces around');
+  Check(McpIsUrl('http://localhost:3000'), 'http too');
+  Check(not McpIsUrl('npx'), 'a command');
+  Check(not McpIsUrl('httpie'), 'not a URL just for starting with http');
+
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'ready', '', False)), 'disabled', 'off in config.json: disabled, running or not');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'failed', '', True)), 'failed', 'failed');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'connecting', '', True)), 'connecting', 'connecting');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', '', '', True)), 'idle', 'never started: idle');
+  CheckEq(McpStateOf(McpSrv('a', 'npx', '', 'weird', '', True)), 'idle', 'an unknown state: idle');
+  CheckEq(McpStateLabel('idle'), 'Not connected', 'idle in words');
+  CheckEq(McpStateLabel('disabled'), 'Disabled', 'disabled in words');
+
+  CheckEq(McpCommandText('npx', '-y @x/y'), 'npx -y @x/y', 'a command and its args');
+  CheckEq(McpCommandText('https://x.dev/mcp', 'Bearer ' + SECRET_MASK), 'https://x.dev/mcp', 'a URL''s header is not shown');
+  CheckEq(McpCommandText(' uvx ', ''), 'uvx', 'no args');
+
+  SetLength(L, 3);
+  L[0] := McpSrv('git', 'npx', '', 'ready', '', True);
+  L[1] := McpSrv('git__hub', 'npx', '', 'ready', '', True);
+  L[2] := McpSrv('fs', 'npx', '', 'ready', '', True);
+  CheckEq(McpToolServer('git__hub__search', L), 'git__hub', 'the longest name that starts it');
+  CheckEq(McpToolServer('git__status', L), 'git', 'the shorter name when only it fits');
+  CheckEq(McpToolServer('fs__', L), '', 'nothing after the "__": no server');
+  CheckEq(McpToolServer('web_fetch', L), '', 'a built-in tool');
+  CheckEq(McpToolShort('git__hub__search', 'git__hub'), 'search', 'the tool''s own name');
+  CheckEq(McpToolShort('web_fetch', ''), 'web_fetch', 'no server: the whole name');
+  CheckEq(McpToolDesc('[mcp:fs] Read a file', 'fs'), 'Read a file', 'the bridge''s tag dropped');
+  CheckEq(McpToolDesc('[mcp:git] x', 'fs'), '[mcp:git] x', 'another server''s tag kept');
+
+  S := McpSrv('fs', 'npx', '-y @m/fs /tmp', 'ready', '', True);
+  CheckEq(McpServerLine(S, 12, True), 'stdio' + META_SEP + 'npx -y @m/fs /tmp' + META_SEP + '12 tools', 'a ready stdio server');
+  CheckEq(McpServerLine(S, 0, True), 'stdio' + META_SEP + 'npx -y @m/fs /tmp' + META_SEP + '0 tools', 'ready with none: says 0');
+  CheckEq(McpServerLine(S, 0, False), 'stdio' + META_SEP + 'npx -y @m/fs /tmp', 'tools unknown: left out');
+  S := McpSrv('gh', 'https://api.x/mcp', 'Bearer ' + SECRET_MASK, '', '', True);
+  CheckEq(McpServerLine(S, 0, True), 'HTTP' + META_SEP + 'https://api.x/mcp', 'a URL server not started: no count');
+  S := McpSrv('gh', 'npx', '', 'failed', '', True);
+  S.Error := 'spawn npx'#10'ENOENT';
+  CheckEq(McpServerLine(S, 0, True), 'Couldn''t connect: spawn npx ENOENT', 'failed: why, on one line');
+  S.Removed := True;
+  S.State := 'ready';
+  CheckEq(McpServerLine(S, 3, True), 'Removed from config.json' + META_SEP + '3 tools', 'removed but running');
+
+  S := McpSrv('gh', 'npx', '', 'ready', '', True);
+  CheckEq(McpServerFacts(S), '', 'nothing negotiated yet');
+  S.ProtocolVersion := '2025-06-18';
+  S.Negotiation := 'initialize';
+  S.ServerName := 'github-mcp';
+  S.ServerVersion := '1.2';
+  CheckEq(McpServerFacts(S), 'Protocol 2025-06-18 via initialize' + META_SEP + 'Server github-mcp 1.2', 'protocol and server');
+  S.ProtocolVersion := '';
+  S.ServerName := '';
+  CheckEq(McpServerFacts(S), 'Server 1.2', 'a version alone');
+
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', '', True), True), '', 'ready: nothing to say');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', 'restart', True), True),
+    'Changed in config.json. It runs as it was started until the gateway restarts.', 'changed while running');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', 'ready', 'restart', False), True),
+    'Turned off in config.json. It keeps running until the gateway restarts.', 'turned off while running');
+  CheckEq(McpServerNote(McpSrv('a', 'npx', '', '', '', False), True),
+    'Turned off, so the gateway doesn''t start it.', 'off and not running');
+  S := McpSrv('a', 'npx', '', 'failed', 'restart', True);
+  S.Error := 'exit 1';
+  CheckEq(McpServerNote(S, True), 'Changed in config.json. It runs as it was started until the ' +
+    'gateway restarts. Couldn''t connect. exit 1', 'changed, and failed: both');
+  Check(Pos('--no-mcp', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), False)) > 0,
+    'not connected, no live apply: names --no-mcp');
+  Check(Pos('without going through the gateway', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), True)) > 0,
+    'not connected under live apply: added by hand');
+  Check(Pos('Changed', McpServerNote(McpSrv('a', 'npx', '', '', 'restart', True), True)) = 0,
+    'added since the gateway started: not running, so not "changed"');
+  Check(Pos('Starting up', McpServerNote(McpSrv('a', 'npx', '', 'connecting', '', True), True)) = 1, 'connecting');
+  S := McpSrv('old', '', '', 'ready', 'restart', True);
+  S.Removed := True;
+  CheckEq(McpServerNote(S, True), 'Removed from config.json. It keeps running until the gateway restarts.', 'removed');
+
+  SetLength(L, 0);
+  CheckEq(McpSummary(L, 0, True), 'No MCP servers configured', 'none');
+  SetLength(L, 4);
+  L[0] := McpSrv('a', 'npx', '', 'ready', '', True);
+  L[1] := McpSrv('b', 'npx', '', 'ready', 'restart', True);
+  L[2] := McpSrv('c', 'npx', '', 'failed', '', True);
+  L[3] := McpSrv('d', 'npx', '', 'connecting', '', False);
+  CheckEq(McpSummary(L, 24, True), '4 servers' + META_SEP + '2 ready' + META_SEP + '1 failed' + META_SEP +
+    '24 tools' + META_SEP + '1 waiting for a restart', 'counts; a disabled one isn''t connecting');
+  CheckEq(McpSummary(L, 0, False), '4 servers' + META_SEP + '2 ready' + META_SEP + '1 failed' + META_SEP +
+    '1 waiting for a restart', 'tools unknown: left out');
+  Check(not McpAnyConnecting(L), 'a disabled server connecting doesn''t count');
+  L[3].Enabled := True;
+  Check(McpAnyConnecting(L), 'an enabled one does');
+  CheckEq(McpRestartNames(L), 'b', 'what waits for a restart');
+  L[2].Apply := 'restart';
+  CheckEq(McpRestartNames(L), 'b and c', 'two');
+
+  CheckEq(McpEnvToLines('A=1; B=2;;C=' + SECRET_MASK + ';'), 'A=1'#10'B=2'#10'C=' + SECRET_MASK, 'one a line, blanks out');
+  CheckEq(McpEnvFromLines('A=1'#13#10#13#10' B=2 '#10'C=3;D=4'#13#10), 'A=1;B=2;C=3;D=4', 'lines back, CRLF and ";" both split');
+  CheckEq(McpEnvFromLines(''), '', 'none');
+  CheckEq(McpEnvFromLines('A=1'#13'B=2'), 'A=1;B=2', 'a lone CR separates too');
+  CheckEq(McpEnvProblem('A=1'#10'B_2=x', ''), '', 'fine');
+  CheckEq(McpEnvProblem('TOKEN', ''), 'Write each variable as NAME=value: "TOKEN" has no "=".', 'no =');
+  CheckEq(McpEnvProblem('2X=1', ''), '"2X" isn''t a variable name: letters, digits and _, not starting with a digit.', 'a digit first');
+  CheckEq(McpEnvProblem('A-B=1', ''), '"A-B" isn''t a variable name: letters, digits and _, not starting with a digit.', 'a dash');
+  CheckEq(McpEnvProblem('A=1'#10'A=2', ''), '"A" is set twice.', 'twice');
+  CheckEq(McpEnvProblem('TOKEN=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK), '', 'a saved value kept under its name');
+  CheckEq(McpEnvProblem('KEY=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK),
+    'Enter the value of "KEY" again: a renamed variable doesn''t keep its saved value.', 'a renamed saved value');
+  CheckEq(McpEnvProblem('TOK=' + SECRET_MASK, 'TOKEN=' + SECRET_MASK),
+    'Enter the value of "TOK" again: a renamed variable doesn''t keep its saved value.', 'a name that only starts the saved one');
+  CheckEq(McpEnvProblem(SECRET_MASK, SECRET_MASK), '', 'the whole env masked: kept');
+  CheckEq(McpEnvProblem('A=${HOME}', ''), '', 'a ${VAR} marker is a value');
+
+  CheckEq(McpNameProblem('', []), 'Give the server a name.', 'no name');
+  CheckEq(McpNameProblem('git-hub_2', ['fs']), '', 'a good name');
+  CheckEq(McpNameProblem('_x', []), 'Use letters, digits, - and _ only, starting with a letter or digit. ' +
+    'The name begins each of its tools'' names.', '_ first');
+  CheckEq(McpNameProblem('a b', []), 'Use letters, digits, - and _ only, starting with a letter or digit. ' +
+    'The name begins each of its tools'' names.', 'a space');
+  CheckEq(McpNameProblem(StringOfChar('a', 48), []), '', '48 characters');
+  CheckEq(McpNameProblem(StringOfChar('a', 49), []), 'Use 48 characters or fewer.', '49');
+  CheckEq(McpNameProblem('GitHub', ['github']), 'Another server is already called "GitHub".', 'taken, case ignored');
+
+  CheckEq(McpCmdProblem(' '), 'Enter the command that starts the server, or its URL.', 'nothing');
+  CheckEq(McpCmdProblem('npx'), '', 'a command');
+  CheckEq(McpCmdProblem('https://x.dev/mcp'), '', 'a URL');
+  CheckEq(McpCmdProblem('https://'), 'Enter a full URL, such as https://example.com/mcp.', 'no host');
+  CheckEq(McpCmdProblem('http:///mcp'), 'Enter a full URL, such as https://example.com/mcp.', 'an empty host');
+  CheckEq(McpCmdProblem('https://x.dev/a b'), 'Enter a full URL, such as https://example.com/mcp.', 'a space');
+
+  Check(McpHasMask('Bearer ' + SECRET_MASK), 'a mask');
+  Check(not McpHasMask('Bearer abc'), 'no mask');
+
+  CheckEq(McpApplyText('fs', [], []), '', 'nothing beyond config.json');
+  CheckEq(McpApplyText('fs', ['fs'], []), ' Connecting fs now.', 'connected at once');
+  CheckEq(McpApplyText('fs', [], ['fs']), ' Restart the gateway to apply it.', 'this one waits');
+  CheckEq(McpApplyText('fs', ['fs'], ['git', 'db']), ' Connecting fs now. Restart the gateway to apply git and db.', 'others wait');
+
+  CheckEq(McpCatalogEnv('stdio', 'GITHUB_TOKEN', ''), 'GITHUB_TOKEN=${GITHUB_TOKEN}', 'a command''s token variable');
+  CheckEq(McpCatalogEnv('http', 'LINEAR_KEY', 'Bearer %s'), 'Authorization=Bearer ${LINEAR_KEY}', 'a URL''s header');
+  CheckEq(McpCatalogEnv('http', 'X', ''), '', 'a URL with no header format');
+  CheckEq(McpCatalogEnv('stdio', '', ''), '', 'no variable');
+  CheckEq(McpCatalogEnv('stdio', 'BAD-NAME', ''), '', 'not a variable name');
+  CheckEq(McpCatalogNote(True, 'notion', 'X'), 'Needs pasclaw mcp auth notion once it is added.', 'OAuth first');
+  CheckEq(McpCatalogNote(False, 'gh', 'GITHUB_TOKEN'), 'Reads its token from $GITHUB_TOKEN on the gateway.', 'a token');
+  CheckEq(McpCatalogNote(False, 'fs', ''), '', 'nothing needed');
+end;
+
+procedure TestVault;
+var
+  E: TVaultEntry;
+  T: string;
+begin
+  WriteLn('the Vault tab');
+  Check(Length(VAULT_SUGGESTIONS) = 5, 'five suggested searches, as the web UI');
+  Check(VaultIsWeb('https://github.com/a/b'), 'https');
+  Check(VaultIsWeb('HTTP://x.org'), 'http, any case');
+  Check(not VaultIsWeb('https://'), 'no host');
+  Check(not VaultIsWeb('javascript:alert(1)'), 'not the web');
+  Check(not VaultIsWeb('https://x.org/a b'), 'a space');
+  Check(not VaultIsWeb('git@github.com:a/b.git'), 'an ssh remote');
+
+  CheckEq(VaultShortUrl('https://github.com/a/b.git'), 'github.com/a/b', 'scheme and .git off');
+  CheckEq(VaultShortUrl('https://github.com/a/b.GIT/'), 'github.com/a/b.GIT', '.git only at the very end, then slashes');
+  CheckEq(VaultShortUrl('https://gitlab.com/a/b//'), 'gitlab.com/a/b', 'trailing slashes');
+  CheckEq(VaultShortUrl('https://x.org/p?ref=y#top'), 'x.org/p', 'query and fragment off');
+  CheckEq(VaultShortUrl('git@github.com:a/b.git'), 'git@github.com:a/b.git', 'not a web URL: as it is');
+
+  CheckEq(VaultResultTitle('SuperObject', 'superobject', 'JSON', '1.2'),
+    'SuperObject' + META_SEP + 'JSON' + META_SEP + 'v1.2', 'name, category, version');
+  CheckEq(VaultResultTitle('', 'x-lib', '', 'v2.0'), 'x-lib' + META_SEP + 'v2.0', 'the slug; a v not doubled');
+  CheckEq(VaultResultTitle('X', 'x', '', 'vNext'), 'X' + META_SEP + 'vvNext', 'a v that isn''t a version prefix stays');
+  CheckEq(VaultResultLine('  Fast'#10'JSON  ', 'https://g.com/a'), 'Fast JSON', 'the summary on one line');
+  CheckEq(VaultResultLine('', 'https://github.com/a/b.git'), 'github.com/a/b', 'no summary: the short repo');
+  CheckEq(VaultCountText(0, 'zz'), 'No entries match "zz"', 'none');
+  CheckEq(VaultCountText(1, 'json'), '1 entry for "json"', 'one');
+  CheckEq(VaultCountText(12, 'json'), '12 entries for "json"', 'many');
+
+  E := Default(TVaultEntry);
+  E.Slug := 'superobject';
+  CheckEq(VaultEntryName(E), 'superobject', 'no name: the slug');
+  CheckEq(VaultEntryMeta(E), '', 'nothing to tag');
+  E.DisplayName := 'SuperObject';
+  E.Category := 'JSON';
+  E.LatestVersion := '1.2';
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2', 'category and version');
+  E.Suspicious := True;
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2' + META_SEP + 'Flagged', 'flagged');
+  Check(Pos('flagged this entry', VaultEntryNote(E)) > 0, 'a flagged entry''s note');
+  E.Blocked := True;
+  CheckEq(VaultEntryMeta(E), 'JSON' + META_SEP + 'v1.2' + META_SEP + 'Blocked', 'blocked wins');
+  CheckEq(VaultEntryNote(E), 'pasclaw.dev has blocked this entry, so Build With is off. Do not install it.', 'a blocked entry''s note');
+  E.Blocked := False;
+  E.Suspicious := False;
+  CheckEq(VaultEntryNote(E), '', 'nothing to warn about');
+
+  E.Summary := 'Fast JSON.';
+  E.RepoUrl := 'https://github.com/a/so';
+  E.HomepageUrl := 'https://github.com/a/so';
+  E.License := 'MIT';
+  E.ViewCount := 1234567;
+  T := VaultEntryText(E);
+  Check(Pos('Fast JSON.'#10#10, T) = 1, 'the summary first');
+  Check(Pos('Repository       https://github.com/a/so'#10, T) > 0, 'a fact, its name padded');
+  Check(Pos('Homepage', T) = 0, 'a homepage that is the repository: once');
+  Check(Pos('Views            1,234,567', T) > 0, 'views grouped');
+  Check(Pos('Slug             superobject', T) > 0, 'the slug');
+  Check(Pos('Install', T) = 0, 'no install snippet: no heading');
+  E.HomepageUrl := 'https://so.dev';
+  E.ViewCount := 0;
+  E.InstallSnippet := 'boss install so';
+  E.DescriptionMarkdown := 'Use **TSuperObject** for [docs](https://so.dev).';
+  T := VaultEntryText(E);
+  Check(Pos('Homepage         https://so.dev', T) > 0, 'a homepage of its own');
+  Check(Pos('Views', T) = 0, 'no views: left out');
+  Check(Pos('    boss install so', T) > 0, 'the snippet as code');
+  Check(Pos('Use TSuperObject for docs (https://so.dev).', T) > 0, 'the description read, not its Markdown');
+  Check(Pos('**', T) = 0, 'no Markdown markers left');
+  Check(T[Length(T)] <> #10, 'no trailing blank line');
+  E := Default(TVaultEntry);
+  E.Slug := 'x';
+  CheckEq(VaultEntryText(E), 'Slug             x', 'an entry with only a slug');
+
+  E := Default(TVaultEntry);
+  E.Slug := 'so';
+  E.DisplayName := 'SuperObject';
+  E.RepoUrl := 'https://g.com/so';
+  E.InstallSnippet := 'boss install so';
+  E.DescriptionMarkdown := '# SO';
+  CheckEq(VaultBuildContext(E), '# SuperObject'#10'Repo: https://g.com/so'#10#10'Install:'#10'```'#10 +
+    'boss install so'#10'```'#10#10'# SO', 'the reference attached');
+  E.RepoUrl := '';
+  E.InstallSnippet := '';
+  E.DescriptionMarkdown := '';
+  E.Summary := 'Fast.';
+  CheckEq(VaultBuildContext(E), '# SuperObject'#10#10'Fast.', 'no repo or install: the summary');
+  CheckEq(VaultBuildPrompt(E), 'Help me build a small Object Pascal example using SuperObject. ' +
+    'Use the attached library reference for install/setup.', 'the prompt');
+end;
+
+function Wf(const Id, Name: string; Nodes: Integer): TWorkflowSummary;
+begin
+  Result := Default(TWorkflowSummary);
+  Result.Id := Id;
+  Result.Name := Name;
+  Result.Nodes := Nodes;
+end;
+
+procedure TestWorkflow;
+var
+  L: TWorkflowSummaries;
+  W: TWorkflowSummary;
+begin
+  WriteLn('the Workflow tab');
+  CheckEq(WorkflowToolName('digest'), 'wf_digest', 'a plain id');
+  CheckEq(WorkflowToolName('my flow.v2'), 'wf_my_flow_v2', 'a space and a dot made _');
+  CheckEq(WorkflowToolName('a-b_c9'), 'wf_a-b_c9', '- _ and digits kept');
+  CheckEq(WorkflowToolName(StringOfChar('x', 80)), 'wf_' + StringOfChar('x', 61), 'at most 64');
+
+  SetLength(L, 4);
+  L[0] := Wf('b', 'beta', 1);
+  L[1] := Wf('a2', 'Alpha', 1);
+  L[2] := Wf('zeta', '', 1);
+  L[3] := Wf('a1', 'alpha', 1);
+  SortWorkflowsByName(L);
+  CheckEq(L[0].Id + ',' + L[1].Id + ',' + L[2].Id + ',' + L[3].Id, 'a1,a2,b,zeta',
+    'by name, case ignored, then id; no name sorts by its id');
+
+  CheckEq(WorkflowSummaryText(0, 0), 'No workflows yet', 'none');
+  CheckEq(WorkflowSummaryText(1, 0), '1 workflow', 'one');
+  CheckEq(WorkflowSummaryText(4, 1), '4 workflows' + META_SEP + '1 waiting for approval', 'saved and waiting');
+  CheckEq(WorkflowSummaryText(0, 2), '0 workflows' + META_SEP + '2 waiting for approval', 'only waiting');
+
+  W := Wf('digest', 'Daily digest', 3);
+  CheckEq(WorkflowRowTitle(W), 'Daily digest' + META_SEP + '3 steps', 'a row''s title');
+  CheckEq(WorkflowRowTitle(Wf('x', '', 1)), 'x' + META_SEP + '1 step', 'no name: the id; one step');
+  CheckEq(WorkflowRowLine(W), 'wf_digest', 'no description: the tool name');
+  W.Description := 'Mail'#10'me the news';
+  CheckEq(WorkflowRowLine(W), 'wf_digest' + META_SEP + 'Mail me the news', 'tool name and description on one line');
+
+  W := Wf('digest', 'Digest', 2);
+  CheckEq(WorkflowPendingTitle(W), 'Digest' + META_SEP + '2 steps', 'a new one');
+  W.Replaces := True;
+  CheckEq(WorkflowPendingTitle(W), 'Digest' + META_SEP + '2 steps' + META_SEP + 'Replaces the saved one', 'one that replaces');
+  CheckEq(WorkflowPendingLine(W), 'No steps', 'nothing to show');
+  W.Steps := WorkflowStepsLine(['fetch', 'sum'], ['web_fetch', 'llm']);
+  CheckEq(W.Steps, 'fetch: web_fetch' + META_SEP + 'sum: llm', 'the steps');
+  CheckEq(WorkflowPendingLine(W), 'fetch: web_fetch' + META_SEP + 'sum: llm', 'its steps');
+  W.Missing := 'replicate, github__search';
+  CheckEq(WorkflowPendingLine(W), 'Missing here: replicate, github__search' + META_SEP +
+    'fetch: web_fetch' + META_SEP + 'sum: llm', 'what is missing first');
+  CheckEq(WorkflowStepsLine(['a', 'b'], ['x']), 'a: x' + META_SEP + 'b', 'a step without a tool');
+  CheckEq(WorkflowStepsLine(['a', 'b'], ['x', '']), 'a: x' + META_SEP + 'b', 'a step whose tool is empty');
+  W.Steps := '';
+  CheckEq(WorkflowPendingLine(W), 'Missing here: replicate, github__search', 'missing tools and no steps: not "No steps"');
+
+  CheckEq(WorkflowStateText(True, True), 'Unsaved changes', 'changed');
+  CheckEq(WorkflowStateText(True, False), 'Unsaved changes', 'a new one, changed');
+  CheckEq(WorkflowStateText(False, True), 'Saved', 'saved');
+  CheckEq(WorkflowStateText(False, False), 'New, not saved', 'new');
+  CheckEq(WorkflowLeaveText(' digest '), 'The workflow digest has unsaved changes.', 'named');
+  CheckEq(WorkflowLeaveText(''), 'This new workflow isn''t saved.', 'unnamed');
+  CheckEq(WorkflowSaveFailText('validation failed', 'node "x": unknown tool'),
+    'Couldn''t save: node "x": unknown tool', 'the detail over the error');
+  CheckEq(WorkflowSaveFailText('HTTP 500', ''), 'Couldn''t save: HTTP 500', 'the error');
+  CheckEq(WorkflowSaveFailText('', ' '), 'Couldn''t save.', 'nothing said');
+end;
+
+function Txts(const A: array of string): TTextArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(A));
+  for i := 0 to High(A) do
+    Result[i] := A[i];
+end;
+
+function Shown(const V: TBoolArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(V) do
+    if V[i] then
+      Result := Result + '1'
+    else
+      Result := Result + '0';
+end;
+
+procedure TestSettings;
+var
+  P, T: TTextArray;
+begin
+  WriteLn('the Settings tab');
+  Check(CONFIG_SECTION_TITLES[0] = 'Models & providers', 'the web UI''s first section');
+  Check(CONFIG_SECTION_TITLES[CONFIG_SECTION_COUNT] = 'Other', 'Other last');
+  Check(ConfigSectionOf('') = -1, 'the root: no section');
+  Check(ConfigSectionOf('default_model') = 0, 'a model key');
+  Check(ConfigSectionOf('auto_router/easy_model') = 0, 'by its first segment');
+  Check(ConfigSectionOf('sandbox/allow_read_paths/2') = 2, 'tools and sandbox');
+  Check(ConfigSectionOf('mcp_servers/0/env') = 4, 'MCP servers');
+  Check(ConfigSectionOf('crons') = 7, 'scheduling');
+  Check(ConfigSectionOf('database') = 10, 'advanced');
+  Check(ConfigSectionOf('mcp') = CONFIG_SECTION_COUNT, 'a key that only starts a known one: Other');
+  Check(ConfigSectionOf('brand_new_key') = CONFIG_SECTION_COUNT, 'an unknown key: Other');
+
+  P := Txts(['', 'auto_router', 'auto_router/easy_model', 'auto_router/enabled', 'sandbox',
+    'sandbox/allow_read_paths', 'sandbox/allow_read_paths/0', 'default_model']);
+  T := Txts(['(root)', 'auto_router', 'easy_model "haiku"', 'enabled true', 'sandbox',
+    'allow_read_paths', '[0] "/srv/data"', 'default_model "opus"']);
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '', -1)), '11111111', 'no filter: everything');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '', 0)), '01110001', 'a section: its keys, not the root');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'EASY', -1)), '01100000', 'a match and its parent, case ignored');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'auto_router.easy', -1)), '01100000', 'a dotted path matches');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'sandbox', -1)), '00001110', 'a match keeps what is inside it');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '/srv', -1)), '00001110', 'a value matches; its ancestors show');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'opus', 2)), '00000000', 'a match outside the section: hidden');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'zzz', -1)), '00000000', 'nothing matches');
+  CheckEq(Shown(ConfigVisibleNodes(Txts(['providers', 'providers/0', 'providers/0/name']),
+    Txts(['providers', '[0] {"kind":"openrouter"}', 'name "main"']), 'openrouter', -1)), '111',
+    'an entry matched by its value keeps what is inside it');
+  CheckEq(Shown(ConfigVisibleNodes(Txts(['sandbox', 'sandbox_x']), Txts(['', '']), 'sandbox_x', -1)), '01',
+    'a key that starts another isn''t its parent');
+
+  CheckEq(ConfigParentPath('a/b/0'), 'a/b', 'a parent');
+  CheckEq(ConfigParentPath('a'), '', 'a top key: the root');
+  CheckEq(ConfigParentPath(''), '', 'the root');
+  Check(ConfigPickPath(P, 'auto_router/easy_model') = 2, 'kept where it was');
+  Check(ConfigPickPath(Txts(['', 'sandbox']), 'sandbox/allow_read_paths/3') = 1, 'gone: its nearest ancestor');
+  Check(ConfigPickPath(Txts(['x']), 'y/z') = -1, 'nothing to go to');
+  Check(ConfigPickPath(Txts(['x', '']), 'y/z') = 1, 'the root when shown');
+
+  Check(ConfigIsModelPath('default_model'), 'the default model');
+  Check(ConfigIsModelPath('auto_router/easy_model'), 'the router''s easy model');
+  Check(ConfigIsModelPath('providers/3/model'), 'a provider''s model, any index');
+  Check(ConfigIsModelPath('decision_models/backends/0/model'), 'a decision backend''s model');
+  Check(not ConfigIsModelPath('providers/x/model'), 'not an index');
+  Check(not ConfigIsModelPath('rerank_model'), 'a reranker is not a chat model');
+  Check(not ConfigIsModelPath('providers/0'), 'a provider, not its model');
+  Check(not ConfigIsModelPath('advisor/model/0'), 'deeper than a model');
+
+  CheckEq(ConfigCountText(340, 340), '340 entries', 'all');
+  CheckEq(ConfigCountText(12, 340), '12 of 340 entries', 'some');
+  CheckEq(ConfigCountText(1, 1), '1 entry', 'one');
+  CheckEq(ConfigStateText(False, True), 'config.json not loaded yet', 'not loaded');
+  CheckEq(ConfigStateText(True, True), 'Unsaved changes: Save sends them', 'changed');
+  CheckEq(ConfigStateText(True, False), 'As saved in config.json', 'as saved');
+end;
+
+procedure TestBackground;
+var
+  J: TBgJob;
+begin
+  WriteLn('the Background tab');
+  CheckEq(BgDurationText(45), '45s', 'seconds');
+  CheckEq(BgDurationText(-3), '0s', 'never negative');
+  CheckEq(BgDurationText(125), '2m 05s', 'minutes, seconds padded');
+  CheckEq(BgDurationText(600), '10m 00s', 'whole minutes');
+  CheckEq(BgDurationText(3725), '1h 02m', 'hours, minutes padded');
+  CheckEq(BgStateLabel('running', False), 'Running', 'running');
+  CheckEq(BgStateLabel('running', True), 'Stopping', 'cancelled, still finishing');
+  CheckEq(BgStateLabel('done', True), 'Done', 'stopping only while running');
+  CheckEq(BgStateLabel('cancelled', False), 'Cancelled', 'cancelled');
+  CheckEq(BgStateLabel('queued', False), 'Queued', 'a state not known yet: capitalised');
+
+  J := Default(TBgJob);
+  J.ExitCode := -1;
+  J.Handle := 'bg_7';
+  J.Kind := 'subagent';
+  J.State := 'running';
+  J.ElapsedSec := 125;
+  J.Prompt := 'Find the'#10'release notes';
+  CheckEq(BgJobTitle(J), 'Subagent' + META_SEP + 'Running' + META_SEP + '2m 05s', 'a subagent with no agent name');
+  J.Agent := 'researcher';
+  CheckEq(BgJobTitle(J), 'researcher' + META_SEP + 'Running' + META_SEP + '2m 05s', 'named');
+  CheckEq(BgJobLine(J), 'Find the release notes', 'running: what it was asked, on one line');
+  J.ResultPreview := 'partial';
+  CheckEq(BgJobLine(J), 'Find the release notes', 'running: not a partial result');
+  J.State := 'done';
+  CheckEq(BgJobLine(J), 'partial', 'done: what came of it');
+  J.State := 'failed';
+  J.Error := 'model refused';
+  CheckEq(BgJobLine(J), 'Failed: model refused', 'failed: why');
+  J := Default(TBgJob);
+  J.ExitCode := -1;
+  J.Kind := 'shell';
+  J.State := 'running';
+  J.Prompt := 'make test';
+  CheckEq(BgJobTitle(J), 'Shell' + META_SEP + 'Running' + META_SEP + '0s', 'a command');
+  CheckEq(BgJobLine(J), '$ make test', 'the command');
+
+  J.Handle := 'bg_3';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'no chat', 'running, no chat: nothing about delivery');
+  J.State := 'done';
+  J.Session := 'abc';
+  J.StartedAt := '10:00';
+  J.FinishedAt := '10:02';
+  J.ExitCode := 0;
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'exit code 0' + META_SEP + 'its chat hasn''t read the result yet',
+    'finished: times, exit code 0 shown, not delivered');
+  J.Delivered := True;
+  J.ExitCode := -1;
+  J.ContinuedBy := 'bg_4';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'its chat has the result' + META_SEP + 'continued by bg_4',
+    'delivered, continued');
+
+  CheckEq(BgSummaryText(0, 0, False), 'No background jobs', 'none');
+  CheckEq(BgSummaryText(0, 0, True), 'No background jobs in this chat', 'none in this chat');
+  CheckEq(BgSummaryText(3, 1, False), '3 jobs' + META_SEP + '1 running', 'some running');
+  CheckEq(BgSummaryText(1, 0, True), '1 job', 'one, done');
+
+  CheckEq(BgTranscriptEntry('system', 'You are', '', []), '', 'the system prompt left out');
+  CheckEq(BgTranscriptEntry('user', ' Find it ', '', []), '> Find it', 'the task');
+  CheckEq(BgTranscriptEntry('assistant', 'Looking.', '', ['web_search("x")', 'read_file("a")']),
+    'Looking.'#10'  -> web_search("x")'#10'  -> read_file("a")', 'a reply and its calls');
+  CheckEq(BgTranscriptEntry('assistant', '', '', ['ls()']), '  -> ls()', 'calls alone');
+  CheckEq(BgTranscriptEntry('tool', 'long'#10'output', 'ls: 3 files', []), '  <- ls: 3 files', 'a result''s line');
+  CheckEq(BgTranscriptEntry('tool', 'raw'#10'out', '', []), '  <- raw out', 'no line: the content, on one line');
+
+  CheckEq(BgMessageReplyText(202, 'bg_9', ''), 'Sent. It continues as a new job, bg_9.', 'started');
+  CheckEq(BgMessageReplyText(409, '', ''), 'Not sent: the job is still running.', 'still running');
+  CheckEq(BgMessageReplyText(409, '', 'no agent named x'), 'Not sent: no agent named x', 'the route''s reason');
+  Check(Pos('as many background jobs as allowed', BgMessageReplyText(429, '', 'cap')) > 0, 'at the cap');
+  CheckEq(BgMessageReplyText(500, '', ''), 'Not sent (HTTP 500).', 'anything else');
+end;
+
+procedure TestContext;
+begin
+  WriteLn('chat''s Context panel');
+  CheckEq(FmtTokens(950), '950', 'under a thousand');
+  CheckEq(FmtTokens(1000), '1k', 'a thousand, no .0');
+  CheckEq(FmtTokens(1249), '1.2k', 'one decimal');
+  CheckEq(FmtTokens(1250), '1.3k', 'half up');
+  CheckEq(FmtTokens(12400), '12k', 'tens of thousands');
+  CheckEq(FmtTokens(999400), '999k', 'just under a million');
+  CheckEq(FmtTokens(1500000), '1.5M', 'millions');
+  CheckEq(FmtTokens(2000000), '2M', 'whole millions');
+  CheckEq(TokenPercent(5, 0), '', 'no whole');
+  CheckEq(TokenPercent(1, 10000), '<0.1%', 'a sliver');
+  CheckEq(TokenPercent(0, 100), '0%', 'nothing');
+  CheckEq(TokenPercent(25, 1000), '2.5%', 'a decimal under 10%');
+  CheckEq(TokenPercent(30, 1000), '3%', 'no .0');
+  CheckEq(TokenPercent(126, 1000), '13%', 'whole above 10%');
+  CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
+  CheckEq(ContextGlance(12400, 0), '12k', 'no window');
+  CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');
+  CheckEq(ContextTotalText(12400, 100000, 'compaction'), '12k of 100k tokens' + META_SEP + '12% of the compaction point', 'against the compaction point');
+  CheckEq(ContextTotalText(12400, 0, 'unknown'), '12k tokens', 'nothing to measure against');
+  CheckEq(ContextCategoryLine('System prompt', 4210, 200000), 'System prompt' + META_SEP + '4,210 tokens' + META_SEP + '2.1%', 'a part');
+  CheckEq(ContextCategoryLine('Tools', 4210, 0), 'Tools' + META_SEP + '4,210 tokens', 'no whole');
+  CheckEq(ContextNoteText('config', 200000, True, 150000, 12000, 138000),
+    'PasClaw summarises older messages once a call sends more than 150k: 12k counted now, 138k to go.', 'compaction ahead');
+  CheckEq(ContextNoteText('config', 200000, True, 150000, 151000, 0),
+    'PasClaw summarises older messages once a call sends more than 150k: 151k counted now, so the next turn compacts.', 'compaction next');
+  CheckEq(ContextNoteText('unknown', 0, False, 0, 0, 0),
+    'No context window is set for this model and compaction is off.', 'nothing known');
+  Check(Pos('measured against the compaction point (100k)', ContextNoteText('compaction', 100000, True, 100000, 10, 99990)) > 0,
+    'the window is the compaction point');
+  CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
+end;
+
+procedure TestAppPane;
+begin
+  WriteLn('chat''s App pane');
+  CheckEq(AppProjectOfSession('', 'x'), '', 'no chat: no project');
+  CheckEq(AppProjectOfSession('s1', ' mail '), 'mail', 'the linked project');
+  CheckEq(AppProjectOfSession('desktop-packing-list', ''), 'packing-list', 'a desktop project conversation');
+  CheckEq(AppProjectOfSession('desktop-packing-list', 'other'), 'other', 'a link wins');
+  CheckEq(AppProjectOfSession('desktop-shell', ''), '', 'the desktop''s shell is no project');
+  CheckEq(AppProjectOfSession('desktop-', ''), '', 'no slug');
+  CheckEq(AppProjectOfSession('desktop-Bad', ''), '', 'capitals');
+  CheckEq(AppProjectOfSession('desktop--x', ''), '', 'a leading dash');
+  CheckEq(AppProjectOfSession('desktop-a--b', ''), '', 'a doubled dash');
+  CheckEq(AppProjectOfSession('desktop-a-', ''), '', 'a trailing dash');
+  CheckEq(AppProjectOfSession('desktop-' + StringOfChar('a', 65), ''), '', 'too long');
+  CheckEq(AppProjectOfSession('chat-1', ''), '', 'an ordinary chat');
+  CheckEq(AppProjectOfSession('session-mail', ''), '', 'another prefix of the same length');
+
+  Check(AppsOriginOk('http://127.0.0.1:8081'), 'an apps origin');
+  Check(AppsOriginOk('https://apps.example.com'), 'https');
+  Check(not AppsOriginOk('http://x/apps'), 'a path');
+  Check(not AppsOriginOk('http://'), 'no host');
+  Check(not AppsOriginOk('javascript:x'), 'not http');
+  Check(not AppsOriginOk(''), 'none');
+
+  CheckEq(AppPageUrl('http://127.0.0.1:18790/', '', 'mail', '/apps/mail/'),
+    'http://127.0.0.1:18790/apps/mail/', 'on the gateway, its slash once');
+  CheckEq(AppPageUrl('http://g', 'http://a:8081', 'mail', '/apps/mail/~0123456789abcdef0123456789abcdef/'),
+    'http://a:8081/apps/mail/~0123456789abcdef0123456789abcdef/', 'a keyed url on the apps origin');
+  CheckEq(AppPageUrl('http://g', '', 'mail', 'http://evil/'), 'http://g/apps/mail/', 'a foreign url ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/~XYZ/'), 'http://g/apps/mail/', 'a bad key ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/~0123456789ABCDEF0123456789abcdef/'),
+    'http://g/apps/mail/', 'a key in capitals ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/index.html'), 'http://g/apps/mail/', 'more than the app''s root ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/m~x/'), 'http://g/apps/mail/', 'a ~ in the name ignored');
+  CheckEq(AppPageUrl('http://g', 'http://a/x', 'mail', ''), 'http://g/apps/mail/', 'a bad apps origin: the gateway');
+
+  Check(Pos('No app yet', AppStateNote(False, False, False, False, False, '', '')) = 1, 'none yet');
+  CheckEq(AppStateNote(False, False, False, False, True, '', ''),
+    'Building' + TEXT_ELLIPSIS + ' The app shows here as soon as the agent writes it.', 'none yet, a turn running');
+  CheckEq(AppStateNote(True, True, True, False, True, 'html', ''), '', 'a turn running: the page still shows');
+  CheckEq(AppStateNote(True, True, True, False, False, 'html', ''), '', 'a page that shows');
+  CheckEq(AppStateNote(True, True, False, False, False, 'html', ''), 'The app has no entry page yet.', 'no entry page');
+  Check(Pos('nothing to run yet', AppStateNote(True, False, True, False, False, 'python', '')) > 0, 'a program with no command');
+  CheckEq(AppStateNote(True, False, True, True, False, 'python', 'running'), '', 'running');
+  CheckEq(AppStateNote(True, False, True, True, False, 'python', 'building'), 'Building' + TEXT_ELLIPSIS, 'building');
+  Check(Pos('failed to start', AppStateNote(True, False, True, True, False, 'python', 'failed')) > 0, 'failed');
+  Check(Pos('has stopped', AppStateNote(True, False, True, True, False, 'fpc', 'exited')) > 0, 'exited');
+  Check(Pos('a program (delphi)', AppStateNote(True, False, True, True, False, 'delphi', 'stopped')) > 0, 'stopped: what Run does');
+
+  CheckEq(AppRunQuestion('Mail', ' python app.py '), 'Run the app Mail? It runs on the gateway''s machine:'#10#10'python app.py', 'with its command');
+  CheckEq(AppRunQuestion('Mail', ''), 'Run the app Mail? It runs on the gateway''s machine.', 'no command known');
+end;
+
+procedure TestMarkdown;
+begin
+  WriteLn('a note as text');
+  CheckEq(MarkdownReadingText(''), '', 'empty in, empty out');
+  CheckEq(MarkdownReadingText('Just a line.'), 'Just a line.', 'plain text is unchanged');
+
+  CheckEq(MarkdownReadingText('# 2026-12-02'#10#10'## Saved before compaction'#10'- one'#10'- two'),
+    L(['2026-12-02', R(10, DRULE), '', 'Saved before compaction', R(23, RULE),
+       BULLET + ' one', BULLET + ' two']),
+    'headings underlined to their length, bullets as bullets');
+
+  CheckEq(MarkdownReadingText('Intro'#10'### Deeper ###'#10'text'),
+    L(['Intro', '', 'Deeper', 'text']),
+    '### : a blank line before, no underline; the closing #s go');
+
+  CheckEq(MarkdownReadingText('#hashtag is not a heading'), '#hashtag is not a heading',
+    '#word (no space) is not a heading');
+
+  CheckEq(MarkdownReadingText('- top'#10'  - nested'#10'    * deeper'#10'+ plus'),
+    L([BULLET + ' top', '  ' + BULLET + ' nested', '    ' + BULLET + ' deeper', BULLET + ' plus']),
+    'nested bullets: two spaces a level; -, * and + alike');
+
+  CheckEq(MarkdownReadingText('- [ ] todo'#10'- [x] done'#10'- [X] Done'),
+    L([BOX + ' todo', BOXDONE + ' done', BOXDONE + ' Done']), 'task boxes');
+
+  CheckEq(MarkdownReadingText('1. first'#10'2) second'#10'  10. tenth'),
+    L(['1. first', '2. second', '  10. tenth']), 'numbered items keep their number');
+
+  CheckEq(MarkdownReadingText('> quoted **text**'#10'>'),
+    L([BAR + ' quoted text', BAR]), 'a quote gets a bar; its markers go');
+
+  CheckEq(MarkdownReadingText('above'#10'---'#10'below'),
+    L(['above', '', R(24, RULE), '', 'below']), 'a rule');
+
+  CheckEq(MarkdownReadingText('Run:'#10'```bash'#10'echo **not bold** `x`'#10'```'#10'after'),
+    L(['Run:', '', '    echo **not bold** `x`', '', 'after']),
+    'code is kept as written, indented, its fences gone');
+
+  CheckEq(MarkdownReadingText('~~~'#10'  indented'#10'~~~'),
+    '      indented', '~~~ fences too; the code''s own indent is kept');
+
+  CheckEq(MarkdownReadingText('| a | b |'#10'|---|:-:|'#10'| 1 | 2 |'),
+    L(['| a | b |', '| 1 | 2 |']), 'a table keeps its rows; the rule under the header goes');
+
+  CheckEq(MarkdownReadingText('a'#10#10#10#10'b'#10#10), L(['a', '', 'b']),
+    'blank runs become one; none at the end');
+
+  CheckEq(MarkdownReadingText('a'#13#10'b'#13'c'), L(['a', 'b', 'c']), 'CRLF and CR line ends');
+
+  WriteLn('inline markers');
+  CheckEq(MarkdownReadingText('**bold**, *em*, ~~gone~~ and `code`'),
+    'bold, em, gone and code', 'bold, em, struck and code lose their markers');
+  CheckEq(MarkdownReadingText('`**kept**` and ``a`b``'), '**kept** and a`b',
+    'nothing inside code changes; double-tick spans');
+  CheckEq(MarkdownReadingText('see [the PR](https://example.com/pr/1 "title")'),
+    'see the PR (https://example.com/pr/1)', 'a link: its text, then the address');
+  CheckEq(MarkdownReadingText('[https://a.b](https://a.b) and <https://c.d>'),
+    'https://a.b and https://c.d', 'a link whose text is its address, and an autolink');
+  CheckEq(MarkdownReadingText('![diagram](img/d.png) here'), 'diagram here',
+    'an image: its alt text');
+  CheckEq(MarkdownReadingText('[[wiki]] and [a] (b)'), '[[wiki]] and [a] (b)',
+    'brackets that are not a link stay');
+  CheckEq(MarkdownReadingText('2 * 3 * 4, snake_case_name, a*b*c, a lone *'),
+    '2 * 3 * 4, snake_case_name, a*b*c, a lone *', 'arithmetic and identifiers are left alone');
+  CheckEq(MarkdownReadingText('x*y* z'), 'x*y* z',
+    'a * inside a word does not open emphasis');
+  CheckEq(MarkdownReadingText('\*not em\* and a\_b'), '*not em* and a_b', 'escapes: the character');
+  CheckEq(MarkdownReadingText('**unclosed and `unclosed'), '**unclosed and `unclosed',
+    'an unclosed marker stays');
+  CheckEq(MarkdownReadingText('## **Bold** heading'),
+    L(['Bold heading', R(12, RULE)]), 'a heading''s markers go before it is measured');
+  CheckEq(MarkdownReadingText('# Café'),
+    L(['Café', R(4, DRULE)]), 'the underline counts characters, not bytes');
+end;
+
+begin
+  TestNotes;
+  TestFacts;
+  TestSnippet;
+  TestKb;
+  TestFiles;
+  TestSkills;
+  TestCron;
+  TestCheckpoints;
+  TestStats;
+  TestRelay;
+  TestLogs;
+  TestMcp;
+  TestVault;
+  TestWorkflow;
+  TestSettings;
+  TestBackground;
+  TestContext;
+  TestAppPane;
+  TestMarkdown;
+  if Failures > 0 then
+  begin
+    WriteLn(Failures, ' failure(s)');
+    Halt(1);
+  end;
+  WriteLn('studio_text_tests: OK');
+end.
