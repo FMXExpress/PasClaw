@@ -332,12 +332,21 @@ var
   Body, Sig, SigPath: string;
   Chunks: TArray<string>;
   Emb: TArray<Single>;
+  Skipped: Boolean;
 begin
   if not FOpen then Exit;
 
   GSyncLock.Enter;
   Files := TStringList.Create;
   try
+    { Open was outside the lock: another search may have rebuilt the store
+      since, deleting the file this connection holds. A signature it wrote
+      describes the NEW file, so reconnect before trusting one (Codex P2,
+      PR #671). }
+    try FStore.CloseStore; except end;
+    FStore := nil;
+    OpenStoreAt(FDbPath);
+
     if DirectoryExists(Dir) then
       InternalFindMdFiles(Files, Dir);
     Files.Sort;
@@ -366,6 +375,7 @@ begin
     end;
     OpenStoreAt(FDbPath);
 
+    Skipped := False;
     FStore.BeginBatch;
     try
       for i := 0 to Files.Count - 1 do
@@ -380,6 +390,7 @@ begin
           begin
             LogDebug('vector memory: skipping %s -- %s',
                      [Files[i], E.Message]);
+            Skipped := True;
             Continue;
           end;
         end;
@@ -391,15 +402,20 @@ begin
             FStore.AddChunk(Files[i], j, Chunks[j], Emb);
           except
             on E: Exception do
+            begin
               LogDebug('vector memory: skipping chunk %d of %s -- %s',
                        [j, Files[i], E.Message]);
+              Skipped := True;
+            end;
           end;
         end;
       end;
       FStore.CommitBatch;
-      { Recorded only once the whole build is in: a failed one is
-        redone on the next search. }
-      try WriteFileText(SigPath, Sig); except end;
+      { Recorded only once the whole build is in: one with a note or a
+        chunk left out (unreadable, an embedding that failed) is redone on
+        the next search instead of standing as complete (Codex P2, PR #671). }
+      if not Skipped then
+        try WriteFileText(SigPath, Sig); except end;
     except
       on E: Exception do
       begin

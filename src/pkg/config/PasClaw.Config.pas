@@ -960,25 +960,19 @@ type
        config.json or answer 'n' at onboarding. *)
     VectorSearchEnabled: Boolean;
     (* Second-stage reranking of memory_search / kb_search candidates by a
-       local ONNX cross-encoder (PasClaw.Memory.Rerank). On by default: it
-       does nothing until the reranker model is on disk (the gateway fetches
-       it, see MemoryAutoProvision; or `pasclaw memory provision --rerank`),
-       never falls back to the chat model, and costs a per-query scoring
-       pass over the candidate pool (at most 50) once it is there.
+       local ONNX cross-encoder (PasClaw.Memory.Rerank). Off by default: it
+       needs the reranker model provisioned (`pasclaw memory provision
+       --rerank`, or the web UI's Memory setup) and adds a per-query scoring
+       pass over the candidate pool -- about half a second on a CPU -- for
+       a small gain: on the 60-question set over PasClaw's own docs
+       (docs/decision-models.md#results) bge-reranker-base took MRR from
+       BM25's 0.651 to 0.707.
        When on, retrieval widens the first-stage (RRF) pool, rescores each
        (query, candidate) pair with the cross-encoder, and truncates back to
        K -- more precise ordering than the bi-encoder cosine alone. Falls
        back silently to the RRF order when the reranker isn't loadable, so
        flipping this on without provisioning is a no-op, never an error. *)
     RerankSearchEnabled: Boolean;
-    (* The gateway fetches the local search runtime itself: sqlite-vec,
-       ONNX Runtime, the embedding model (~90 MB) and, when reranking is
-       on, the reranker (~280 MB), in the background once a day until they
-       are all on disk (PasClaw.Memory.Provision.MaybeAutoProvision). Until
-       then memory_search is keyword-only. Default on; off for a machine
-       that must not download, and PASCLAW_NO_AUTO_PROVISION=1 turns it
-       off for a process (the test suite sets it). *)
-    MemoryAutoProvision: Boolean;
     (* Reranker model id (registry key in PasClaw.Memory.Rerank, e.g.
        'ms-marco-minilm' or 'bge-reranker-base'). Empty = the built-in
        default (ms-marco-minilm). Selects which cross-encoder the /v1/rerank
@@ -1678,8 +1672,7 @@ begin
   SelfImprovingSkills.Distiller.Model        := '';
   Profile := '';   { PR #291: empty == no persisted profile selection }
   VectorSearchEnabled  := True;  { on by default; onboarding asks (default Y) -- see TConfig comment }
-  RerankSearchEnabled  := True;  { on: a no-op until the local reranker is on disk (fetched by memory_auto_provision); never the chat model }
-  MemoryAutoProvision  := True;  { the gateway fetches the local search models itself }
+  RerankSearchEnabled  := False; { opt-in: needs the reranker model provisioned }
   RerankModel          := '';    { empty == built-in default (ms-marco-minilm) }
   RerankBackend        := 'auto';{ local if provisioned, else the chat model }
   AnthropicServerTools.WebSearch        := False;
@@ -1970,12 +1963,10 @@ begin
       across SaveConfig + LoadConfig. }
     if not VectorSearchEnabled then
       Root.PutBool('vector_search_enabled', False);
-    { Reranking and fetching the local search models are on by default,
-      so -- as above -- only the explicit off is written. }
-    if not RerankSearchEnabled then
-      Root.PutBool('rerank_search_enabled', False);
-    if not MemoryAutoProvision then
-      Root.PutBool('memory_auto_provision', False);
+    { Reranking: opt-in, so only emit when enabled / customised (keeps the
+      default config.json unchanged for the common case). }
+    if RerankSearchEnabled then
+      Root.PutBool('rerank_search_enabled', True);
     if RerankModel <> '' then
       Root.PutStr('rerank_model', RerankModel);
     if (RerankBackend <> '') and (RerankBackend <> 'auto') then
@@ -2802,7 +2793,6 @@ begin
     end;
     RenderMarkdown      := Root.GetBool('render_markdown',       RenderMarkdown);
     VectorSearchEnabled := Root.GetBool('vector_search_enabled', VectorSearchEnabled);
-    MemoryAutoProvision := Root.GetBool('memory_auto_provision', MemoryAutoProvision);
     RerankSearchEnabled := Root.GetBool('rerank_search_enabled', RerankSearchEnabled);
     RerankModel         := Root.GetStr('rerank_model', RerankModel);
     RerankBackend       := LowerCase(Trim(Root.GetStr('rerank_backend', RerankBackend)));

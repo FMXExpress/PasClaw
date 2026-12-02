@@ -101,7 +101,7 @@ begin
   WriteLn(ErrOutput, '[localvector] downloading ', ExtractFileName(ADestPath), ' ...');
   WriteLn(ErrOutput, '[localvector]   from ', AUrl);
   { Into <dest>.part, renamed when whole: a process stopped mid-download
-    (the gateway fetches these in the background) leaves a .part, never a
+    (the web UI's Memory setup downloads on a background thread) leaves a .part, never a
     model.onnx that only looks present. }
   DeleteFile(ADestPath + '.part');
   FS := TFileStream.Create(ADestPath + '.part', fmCreate);

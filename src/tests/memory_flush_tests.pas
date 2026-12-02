@@ -265,6 +265,31 @@ begin
   Check((N = -1) and (ReadText(Note) = Text1), 'an exception: -1, nothing written, nothing raised');
 end;
 
+(* The note is appended to, never rewritten: what it held -- here with
+   non-ASCII text and no trailing newline -- is still its first bytes,
+   unchanged, after a flush. *)
+procedure TestAppendOnly;
+var
+  F: TFake;
+  P: ILLMProvider;
+  Note, Before, After: string;
+  N: Integer;
+begin
+  WriteLn('the note is appended to, not rewritten');
+  Note := JoinPath(MemDir, 'flushtest/append.md');
+  Before := '# Daily memory'#10'- Café opens at 7 — ünïcode kept.'#10'- last line, no newline';
+  WriteFileText(Note, Before);
+  F := TFake.Create;
+  P := F;
+  F.FlushReply := '- The boiler code is 4417.';
+  N := FlushMemoryToNote(P, 'm', '[user]'#10'the boiler code is 4417', 'conv-a', Note, '',
+                         DefaultChatOptions);
+  After := ReadText(Note);
+  Check(N = 1, 'one line written (got ' + IntToStr(N) + ')');
+  Check(Copy(After, 1, Length(Before)) = Before, 'what the note held is still there, byte for byte');
+  Check(Pos('- The boiler code is 4417.', After) > Length(Before), 'the new line comes after it');
+end;
+
 function Body(N: Integer): TMessageArray;
 var i: Integer;
 begin
@@ -367,6 +392,7 @@ begin
   TestNew;
   TestSection;
   TestToNote;
+  TestAppendOnly;
   TestInCompaction;
   WriteLn;
   if Failures = 0 then WriteLn('memory_flush_tests: OK')

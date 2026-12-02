@@ -46,25 +46,6 @@ function MemProvGet: TMemProvStatus;
 { True while a job is running. }
 function MemProvActive: Boolean;
 
-(* What HomeDir lacks for the search asked for: NeedEmbed when vector search
-   is wanted and the embedding side (sqlite-vec, ONNX Runtime, the model)
-   isn't all there; NeedRerank when reranking is wanted and the reranker
-   (model + runtime) isn't. Probes only. *)
-procedure MissingSearchArtifacts(const HomeDir: string; WantEmbed, WantRerank: Boolean;
-  const ARerankModel: string; out NeedEmbed, NeedRerank: Boolean);
-
-(* Nobody runs `pasclaw memory provision`, so the gateway does it: its
-   scheduler calls this every tick. At most once a day per process (a failed
-   fetch is tried again the next day), when AutoOn (memory_auto_provision)
-   and the environment doesn't say PASCLAW_NO_AUTO_PROVISION, it starts a
-   background MemProvStart for whatever MissingSearchArtifacts reports.
-   True when it started one. Not on FreePascalOS, which has no ONNX Runtime. *)
-function MaybeAutoProvision(const HomeDir: string; AutoOn, VectorOn, RerankOn: Boolean;
-  const ARerankModel, Today: string): Boolean;
-
-{ The day MaybeAutoProvision last looked, '' for never. For tests. }
-procedure ResetAutoProvisionDay;
-
 { ---- provisioned-state probes (no side effects) ---- }
 function EmbedArtifactsPresent(const HomeDir: string): Boolean;
 function RerankArtifactsPresent(const HomeDir, ARerankModel: string): Boolean;
@@ -276,69 +257,6 @@ begin
       LogWarn('mem-provision: failed: %s', [E.Message]);
     end;
   end;
-end;
-
-procedure MissingSearchArtifacts(const HomeDir: string; WantEmbed, WantRerank: Boolean;
-  const ARerankModel: string; out NeedEmbed, NeedRerank: Boolean);
-var
-  Ort: Boolean;
-begin
-  NeedEmbed := False;
-  NeedRerank := False;
-  if not (WantEmbed or WantRerank) then Exit;
-  Ort := OrtLoadable(HomeDir);
-  NeedEmbed  := WantEmbed and not (Ort and EmbedArtifactsPresent(HomeDir) and
-                                   VecExtPresent(HomeDir));
-  NeedRerank := WantRerank and not (Ort and RerankArtifactsPresent(HomeDir, ARerankModel));
-end;
-
-var
-  GAutoDay: string = '';
-
-procedure ResetAutoProvisionDay;
-begin
-  GLock.Acquire;
-  try
-    GAutoDay := '';
-  finally
-    GLock.Release;
-  end;
-end;
-
-function MaybeAutoProvision(const HomeDir: string; AutoOn, VectorOn, RerankOn: Boolean;
-  const ARerankModel, Today: string): Boolean;
-var
-  NeedEmbed, NeedRerank: Boolean;
-  Env, What: string;
-begin
-  Result := False;
-  {$IFDEF FREEPASCALOS}
-  Exit;
-  {$ENDIF}
-  if not AutoOn then Exit;
-  Env := Trim(GetEnvironmentVariable('PASCLAW_NO_AUTO_PROVISION'));
-  if (Env <> '') and (Env <> '0') then Exit;
-  GLock.Acquire;
-  try
-    if GAutoDay = Today then Exit;
-    GAutoDay := Today;   { looked today: once a day, whatever happens below }
-  finally
-    GLock.Release;
-  end;
-  if MemProvActive then Exit;
-  MissingSearchArtifacts(HomeDir, VectorOn, RerankOn, ARerankModel, NeedEmbed, NeedRerank);
-  if not (NeedEmbed or NeedRerank) then Exit;
-  What := '';
-  if NeedEmbed then What := 'embedding model ~90 MB, sqlite-vec, ONNX Runtime';
-  if NeedRerank then
-  begin
-    if What <> '' then What := What + '; ';
-    What := What + 'reranker ~280 MB';
-  end;
-  LogInfo('memory: fetching the local search models in the background (%s) -- ' +
-          'memory_search is keyword-only until they are in; set ' +
-          'memory_auto_provision: false to stop this', [What]);
-  Result := MemProvStart(HomeDir, NeedEmbed, NeedRerank, ARerankModel);
 end;
 
 function MemProvStart(const HomeDir: string; AEmbed, ARerank: Boolean;

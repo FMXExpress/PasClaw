@@ -208,18 +208,49 @@ begin
     Result := Result + '- ' + Lines[i] + sLineBreak;
 end;
 
-function ReadCapped(const Path: string; Cap: Integer; Tail: Boolean): string;
+{ Path's text, at most Cap characters (its end when Tail). '' when there
+  is no such file. A file that is there and cannot be read raises when
+  Strict -- today's note, which a flush appends to, must not pass for empty
+  (Codex P2, PR #671) -- and reads as '' otherwise (MEMORY.md, read only to
+  spot repeats). }
+function ReadCapped(const Path: string; Cap: Integer; Tail, Strict: Boolean): string;
 begin
   Result := '';
   if (Path = '') or not FileExists(Path) then Exit;
   try
     Result := ReadFileText(Path);
   except
+    if Strict then raise;
     Result := '';
   end;
   if Length(Result) > Cap then
     if Tail then Result := Copy(Result, Length(Result) - Cap + 1, Cap)
             else Result := Copy(Result, 1, Cap);
+end;
+
+{ Text added at the end of Path, which is created when absent. Never a
+  rewrite: what the note held stays byte for byte whatever was read. }
+procedure AppendText(const Path, Text: string);
+var
+  F: TFileStream;
+  Bytes: TBytes;
+  Tagged: string;
+begin
+  if not FileExists(Path) then
+  begin
+    WriteFileText(Path, Text);
+    Exit;
+  end;
+  Tagged := Text;
+  TagUTF8(Tagged);
+  Bytes := TEncoding.UTF8.GetBytes(Tagged);
+  F := TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyWrite);
+  try
+    F.Seek(Int64(0), soEnd);
+    if Length(Bytes) > 0 then F.WriteBuffer(Bytes[0], Length(Bytes));
+  finally
+    F.Free;
+  end;
 end;
 
 function FlushMemoryToNote(Provider: ILLMProvider; const Model, Transcript, Tag,
@@ -238,8 +269,8 @@ begin
   try
     if (Provider = nil) or (Trim(Transcript) = '') or (NotePath = '') then Exit(0);
     { The note's newest part and MEMORY.md's head: what a repeat would repeat. }
-    Note := ReadCapped(NotePath, FlushSavedCapChars, True);
-    MemoryMd := ReadCapped(MemoryMdPath, FlushSavedCapChars, False);
+    Note := ReadCapped(NotePath, FlushSavedCapChars, True, True);
+    MemoryMd := ReadCapped(MemoryMdPath, FlushSavedCapChars, False, False);
     Saved := Trim(MemoryMd);
     if Trim(Note) <> '' then
     begin
@@ -268,7 +299,7 @@ begin
     { Re-read: a turn in another conversation may have saved since. }
     GNoteLock.Enter;
     try
-      Note := ReadCapped(NotePath, MaxInt, True);
+      Note := ReadCapped(NotePath, MaxInt, True, True);
       Fresh := NewFlushLines(Lines, MemoryMd + sLineBreak + Note);
       SetLength(Clean, 0);
       for i := 0 to High(Fresh) do
@@ -285,10 +316,12 @@ begin
         Exit(0);
       end;
       EnsureDir(ExtractFilePath(NotePath));
-      if Note = '' then
-        Note := '# Daily memory ' +
-                ChangeFileExt(ExtractFileName(NotePath), '') + sLineBreak;
-      WriteFileText(NotePath, Note + FlushSection(Tag, Clean, Now));
+      if FileExists(NotePath) then
+        AppendText(NotePath, FlushSection(Tag, Clean, Now))
+      else
+        AppendText(NotePath, '# Daily memory ' +
+                   ChangeFileExt(ExtractFileName(NotePath), '') + sLineBreak +
+                   FlushSection(Tag, Clean, Now));
     finally
       GNoteLock.Leave;
     end;
