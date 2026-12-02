@@ -160,6 +160,8 @@ type
     FContextSeq: Integer;
     FContextGlance: string;
     FChatJobsButton: TButton;
+    { StackTop's last Y: the order Top-aligned rows were made in }
+    FTopStackY: Single;
     { Chat's App pane: the chat's project app beside the transcript, in a
       browser control made when first needed; a program app's Run / Stop
       and what it prints. }
@@ -985,6 +987,10 @@ type
     procedure AddPanelChrome(Control: TControl; Alt: Boolean = False);
     function AddPaneSplitter(AParent: TFmxObject; AAlign: TAlignLayout): TSplitter;
     function AddSectionHeader(AParent: TFmxObject; const Text: string): TLabel;
+    procedure ClipLabel(LabelControl: TLabel);
+    procedure UseCodeFont(Memo: TMemo);
+    procedure StackTop(Control: TControl);
+    procedure RestackTopRows(Root: TFmxObject);
     procedure AddListEmptyState(List: TListBox; const Msg: string);
     procedure SetListMessage(List: TListBox; const Msg: string);
     procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
@@ -1185,6 +1191,14 @@ implementation
 
 const
   DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
+  { the monospace face for code, JSON and logs }
+{$IF DEFINED(MSWINDOWS)}
+  CODE_FONT_FAMILY = 'Consolas';
+{$ELSEIF DEFINED(MACOS)}
+  CODE_FONT_FAMILY = 'Menlo';
+{$ELSE}
+  CODE_FONT_FAMILY = 'DejaVu Sans Mono';
+{$ENDIF}
 
   { config.json as saved, secrets masked. Everything that edits the config
     and PUTs it back starts from this, never from the running copy (plain
@@ -1955,8 +1969,13 @@ constructor TMasterDetailForm.Create(AOwner: TComponent);
 begin
   inherited;
   Caption := 'PasClaw Studio';
-  Width := 1180;
-  Height := 760;
+  { 1180 x 760 is the size everything is laid out to fit; on a larger
+    screen, take more of it (the tab row and the busier toolbars overflowed
+    at 1180), up to 1600 x 1000. LoadLocalSettings puts back the size the
+    window was left at. }
+  Width := StudioWindowSide(Round(Screen.WorkAreaWidth), 1180, 1600);
+  Height := StudioWindowSide(Round(Screen.WorkAreaHeight), 760, 1000);
+  Position := TFormPosition.ScreenCenter;
 
   FMode := 'build';
   { without this, TControl.Hint/ShowHint are inert -- the form gates hint
@@ -2000,6 +2019,7 @@ begin
 
   LoadStyleBooks;
   BuildInterface;
+  RestackTopRows(Self);
   { LoadStyleBooks' ApplyTheme runs BEFORE the UI exists, and the one inside
     BuildInterface fires partway through it, so neither walk reaches most
     controls. Re-apply once the full tree is built -- this is what actually
@@ -2470,6 +2490,7 @@ var
 begin
   Result := TLayout.Create(Self);
   Result.Parent := AParent;
+  StackTop(Result);
   Result.Align := TAlignLayout.Top;
   Result.Height := ROW_FORM;
   SetControlMargins(Result, 0, 0, 0, GAP_XS);
@@ -2536,11 +2557,90 @@ begin
   StyleLabel(MetaLabel, UI_MUTED, TXT_CAPTION, False);
 end;
 
+procedure TMasterDetailForm.RestackTopRows(Root: TFmxObject);
+{ Once the whole interface is built: in every container, the Top-aligned
+  children get Y positions in the order they were made, so they are laid
+  out in that order. FMX lays Top-aligned siblings out by Position.Y, and
+  a new control starts at Y = 0, so forms whose parent re-laid out while
+  they were built came out reversed or shuffled -- Settings > Gateway,
+  the MCP server form, the Cron editor. Every form here is written top
+  down, so the order of creation is the order meant. }
+var
+  Child: TFmxObject;
+  I: Integer;
+  Y: Single;
+begin
+  if Root = nil then
+    Exit;
+  { all of this level's positions first, then one layout: laid out after
+    each assignment, the parent re-sorted on half-moved rows, and a row
+    could still land out of place (MCP's Args, below Save) }
+  if Root is TControl then
+    TControl(Root).BeginUpdate;
+  try
+    Y := 0;
+    for I := 0 to Root.ChildrenCount - 1 do
+    begin
+      Child := Root.Children[I];
+      if (Child is TControl) and (TControl(Child).Align = TAlignLayout.Top) then
+      begin
+        TControl(Child).Position.Y := Y;
+        Y := Y + TControl(Child).Height + TControl(Child).Margins.Top +
+          TControl(Child).Margins.Bottom + 1;
+      end;
+    end;
+  finally
+    if Root is TControl then
+      TControl(Root).EndUpdate;
+  end;
+  for I := 0 to Root.ChildrenCount - 1 do
+    RestackTopRows(Root.Children[I]);
+end;
+
+procedure TMasterDetailForm.StackTop(Control: TControl);
+{ Top-aligned siblings are laid out by Position.Y, and every new control
+  starts at Y = 0 -- level with the first row, and placed ahead of it once
+  the parent lays out again. A form whose parent re-laid out after each row
+  came out upside down (Settings > Gateway: Connect first, its heading
+  last). A Y past every earlier row keeps rows in the order they are made.
+  Call it before Align. }
+begin
+  if Control = nil then
+    Exit;
+  FTopStackY := FTopStackY + 10000;
+  Control.Position.Y := FTopStackY;
+end;
+
+procedure TMasterDetailForm.UseCodeFont(Memo: TMemo);
+{ Code, JSON and logs in the platform's monospace face: they were set in
+  the UI font, so columns didn't line up and code read as prose. }
+begin
+  if Memo = nil then
+    Exit;
+  Memo.StyledSettings := Memo.StyledSettings - [TStyledSetting.Family];
+  Memo.TextSettings.Font.Family := CODE_FONT_FAMILY;
+end;
+
+procedure TMasterDetailForm.ClipLabel(LabelControl: TLabel);
+{ One line that ends in an ellipsis when it doesn't fit. TStyledSetting.Other
+  lets the style book's WordWrap and Trimming win over the label's own, so
+  setting Trimming alone did nothing: a long session title or tab intro was
+  cut mid-letter with no sign there was more. }
+begin
+  if LabelControl = nil then
+    Exit;
+  LabelControl.StyledSettings := LabelControl.StyledSettings - [TStyledSetting.Other];
+  LabelControl.WordWrap := False;
+  LabelControl.TextSettings.Trimming := TTextTrimming.Character;
+  LabelControl.TextSettings.VertAlign := TTextAlign.Center;
+end;
+
 function TMasterDetailForm.AddSectionHeader(AParent: TFmxObject;
   const Text: string): TLabel;
 begin
   Result := TLabel.Create(Self);
   Result.Parent := AParent;
+  StackTop(Result);
   Result.Align := TAlignLayout.Top;
   Result.Height := ROW_TEXT;
   Result.Text := Text;
@@ -4259,8 +4359,10 @@ begin
   FContentLayout.Parent := FBodyLayout;
   FContentLayout.Align := TAlignLayout.Client;
 
-  FTopBar.Parent := FContentLayout;
-  FTopBar.Align := TAlignLayout.Top;
+  { The top bar stays on the window, across its whole width, with the
+    sessions column under it -- the web UI's layout. It was moved into this
+    right-hand column, so the sessions ran up beside it to the window's
+    top edge. }
 
   NavHost := TLayout.Create(Self);
   NavHost.Parent := FContentLayout;
@@ -4607,6 +4709,7 @@ begin
 
   ActionRow := TLayout.Create(Self);
   ActionRow.Parent := GatewayBody;
+  StackTop(ActionRow);
   ActionRow.Align := TAlignLayout.Top;
   ActionRow.Height := ROW_BAR;
   SetControlMargins(ActionRow, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
@@ -5028,6 +5131,7 @@ begin
 
   { What a program app prints. }
   FAppLogMemo := TMemo.Create(Self);
+  UseCodeFont(FAppLogMemo);
   FAppLogMemo.Parent := FAppPane;
   FAppLogMemo.Align := TAlignLayout.Bottom;
   FAppLogMemo.Height := 150;
@@ -5096,6 +5200,12 @@ begin
     UI_ACCENT by VALUE, so classification alone records the wrong stroke
     role and a theme switch would repaint this border bright accent blue }
   SetChromeRoles(Chrome, 7, 8);
+  { A divider over the composer, not a frame. The rect is exactly the tab's
+    width and reaches its bottom, so a frame's sides and bottom fell on the
+    clip edge and only the top line and two corner stubs were drawn (seen
+    in Studio's first screenshots). The message box has its own border. }
+  Chrome.Sides := [TSide.Top];
+  Chrome.Corners := [];
   Chrome.SendToBack;
 
   FQueueLabel := TLabel.Create(Self);
@@ -5247,10 +5357,8 @@ begin
   Info.Text := Description;
   Info.Hint := Description;
   Info.ShowHint := True;
-  Info.WordWrap := False;
-  Info.TextSettings.Trimming := TTextTrimming.Character;
-  Info.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Info, UI_MUTED, TXT_BODY, False);
+  ClipLabel(Info);
   SetControlMargins(Info, GAP_M, GAP_S, GAP_M, 0);
 
   { The outcome of the tab's last request when it needs saying -- a failure,
@@ -5724,6 +5832,8 @@ begin
   SetControlMargins(FFilePreviewImage, 0, GAP_S, 0, 0);
 
   FFileDetailMemo := TMemo.Create(Self);
+
+  UseCodeFont(FFileDetailMemo);
   FFileDetailMemo.Parent := RightPane;
   FFileDetailMemo.Align := TAlignLayout.Client;
   FFileDetailMemo.ReadOnly := True;
@@ -6320,7 +6430,9 @@ var
   Body: TLayout;
   Btn: TButton;
   LeftPane: TLayout;
+  ModelBox: TLayout;
   Panel: TLayout;
+  ProviderBox: TLayout;
   RightPane: TLayout;
   Row: TLayout;
 begin
@@ -6417,17 +6529,27 @@ begin
   FStatsRightPane := RightPane;
   SetControlPadding(RightPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(RightPane, True);
-  AddSectionHeader(RightPane, 'Tokens by provider');
+  { Each heading and its list in a box of their own: four Top-aligned
+    siblings in one parent are stacked by position, not by the order they
+    were made, and Studio showed "Tokens by model" over the providers. }
+  ProviderBox := TLayout.Create(Self);
+  ProviderBox.Parent := RightPane;
+  ProviderBox.Align := TAlignLayout.Top;
+  ProviderBox.Height := ROW_TEXT + GAP_XS + 132 + GAP_S;
+  AddSectionHeader(ProviderBox, 'Tokens by provider');
 
   FStatsProviderList := TListBox.Create(Self);
-  FStatsProviderList.Parent := RightPane;
-  FStatsProviderList.Align := TAlignLayout.Top;
-  FStatsProviderList.Height := 132;
+  FStatsProviderList.Parent := ProviderBox;
+  FStatsProviderList.Align := TAlignLayout.Client;
+  SetControlMargins(FStatsProviderList, 0, 0, 0, GAP_S);
 
-  AddSectionHeader(RightPane, 'Tokens by model');
+  ModelBox := TLayout.Create(Self);
+  ModelBox.Parent := RightPane;
+  ModelBox.Align := TAlignLayout.Client;
+  AddSectionHeader(ModelBox, 'Tokens by model');
 
   FStatsModelList := TListBox.Create(Self);
-  FStatsModelList.Parent := RightPane;
+  FStatsModelList.Parent := ModelBox;
   FStatsModelList.Align := TAlignLayout.Client;
 
   FStatsTimer := TTimer.Create(Self);
@@ -6724,6 +6846,8 @@ begin
   FRelayWorkerModelEdit.OnChange := RelayRenderSnippets;
 
   FRelayWorkerLogMemo := TMemo.Create(Self);
+
+  UseCodeFont(FRelayWorkerLogMemo);
   FRelayWorkerLogMemo.Parent := Panel;
   FRelayWorkerLogMemo.Align := TAlignLayout.Top;
   FRelayWorkerLogMemo.Height := 96;
@@ -6748,6 +6872,8 @@ begin
   AddSectionHeader(LeftPane, 'Status and setup');
 
   FRelaySnippetsMemo := TMemo.Create(Self);
+
+  UseCodeFont(FRelaySnippetsMemo);
   FRelaySnippetsMemo.Parent := LeftPane;
   FRelaySnippetsMemo.Align := TAlignLayout.Bottom;
   FRelaySnippetsMemo.Height := 170;
@@ -7222,6 +7348,8 @@ begin
   AddSectionHeader(ArgsPanel, 'Arguments JSON');
 
   FMcpToolArgsMemo := TMemo.Create(Self);
+
+  UseCodeFont(FMcpToolArgsMemo);
   FMcpToolArgsMemo.Parent := ArgsPanel;
   FMcpToolArgsMemo.Align := TAlignLayout.Client;
   FMcpToolArgsMemo.WordWrap := False;
@@ -7921,6 +8049,8 @@ begin
   FConfigModelCombo.OnChange := ConfigModelPick;
 
   FConfigValueMemo := TMemo.Create(Self);
+
+  UseCodeFont(FConfigValueMemo);
   FConfigValueMemo.Parent := EditorPane;
   FConfigValueMemo.Align := TAlignLayout.Client;
   FConfigValueMemo.WordWrap := False;
@@ -8610,6 +8740,8 @@ begin
   SetControlMargins(Title, 0, GAP_S, 0, 0);
 
   FWorkflowNodeArgsMemo := TMemo.Create(Self);
+
+  UseCodeFont(FWorkflowNodeArgsMemo);
   FWorkflowNodeArgsMemo.Parent := SettingsPane;
   FWorkflowNodeArgsMemo.Align := TAlignLayout.Top;
   FWorkflowNodeArgsMemo.Height := 72;
@@ -20754,6 +20886,8 @@ end;
 procedure TMasterDetailForm.LoadLocalSettings;
 var
   Ini: TIniFile;
+  SavedH: Integer;
+  SavedW: Integer;
 begin
   FGatewayEdit.Text := DEFAULT_GATEWAY;
   FMode := 'build';
@@ -20770,6 +20904,15 @@ begin
     FSidebarVisible := Ini.ReadBool('sidebar', 'visible', FSidebarVisible);
     FSessionDrawerWidth := Ini.ReadInteger('sidebar', 'width',
       Round(FSessionDrawerWidth));
+    SavedW := Ini.ReadInteger('window', 'width', 0);
+    SavedH := Ini.ReadInteger('window', 'height', 0);
+    if (SavedW >= 640) and (SavedH >= 480) then
+    begin
+      Width := Min(SavedW, Round(Screen.WorkAreaWidth));
+      Height := Min(SavedH, Round(Screen.WorkAreaHeight));
+    end;
+    if Ini.ReadBool('window', 'maximized', False) then
+      WindowState := TWindowState.wsMaximized;
     FDarkStyleEnabled := Ini.ReadBool('ui', 'dark_style', FDarkStyleEnabled);
     ApplyTheme;
     if FChatParamsLayout <> nil then
@@ -20811,6 +20954,14 @@ begin
       FSessionDrawer.Visible and (FSessionDrawer.Width > 0) then
       FSessionDrawerWidth := FSessionDrawer.Width;
     Ini.WriteInteger('sidebar', 'width', Round(FSessionDrawerWidth));
+    { the size it was left at; a maximized window keeps the size it had
+      before, for when it is restored }
+    Ini.WriteBool('window', 'maximized', WindowState = TWindowState.wsMaximized);
+    if WindowState = TWindowState.wsNormal then
+    begin
+      Ini.WriteInteger('window', 'width', Width);
+      Ini.WriteInteger('window', 'height', Height);
+    end;
     Ini.WriteBool('ui', 'dark_style', FDarkStyleEnabled);
     { Web-UI parity (pasclaw.tooldetails.v1): the tool-card expand/collapse
       choice is a per-operator preference, not per-session -- it was toggled
@@ -28043,11 +28194,11 @@ begin
       TitleLabel.Align := TAlignLayout.Client;
       TitleLabel.HitTest := False;
       TitleLabel.Text := Title;
-      TitleLabel.WordWrap := False;
       { tier 4 -- the sidebar is navigation chrome; only the transcript gets
         full-strength ink. Regular weight: a column of bold titles reads as a
         wall of emphasis, which is no emphasis at all. }
       StyleLabel(TitleLabel, UI_CHROME_TEXT, TXT_TITLE, False);
+      ClipLabel(TitleLabel);
 
       { The age and the raw id were a second line of text per row, louder
         than the titles and answering a question nobody asked mid-scan. They
@@ -29478,7 +29629,7 @@ var
     end;
 
     procedure AddTextLabel(const Text: string; Size: Single; Bold: Boolean;
-      Accent: Boolean = False; Indent: Single = 0);
+      Accent: Boolean = False; Indent: Single = 0; Tight: Boolean = False);
     var
       Lines: Integer;
       SegmentHeight: Single;
@@ -29493,6 +29644,10 @@ var
         tail of a long paragraph. Keep only a pathological-content ceiling. }
       SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 20,
         Lines * (Size + 8) + 12));
+      { a list item: one item to a line, not a paragraph's space each -- a
+        three-item list took 120 px }
+      if Tight then
+        SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 10, Lines * (Size + 8) + 2));
       SegmentLabel := TLabel.Create(BodyHost);
       SegmentLabel.Parent := BodyHost;
       SegmentLabel.Align := TAlignLayout.Top;
@@ -29501,8 +29656,16 @@ var
       SegmentLabel.Text := CleanInlineMarkdown(SegmentText);
       SegmentLabel.WordWrap := True;
       SegmentLabel.TextSettings.VertAlign := TTextAlign.Leading;
-      SetControlMargins(SegmentLabel, Indent, 4, 0, 4);
-      ContentHeight := ContentHeight + SegmentHeight + 8;
+      if Tight then
+      begin
+        SetControlMargins(SegmentLabel, Indent, 1, 0, 1);
+        ContentHeight := ContentHeight + SegmentHeight + 2;
+      end
+      else
+      begin
+        SetControlMargins(SegmentLabel, Indent, 4, 0, 4);
+        ContentHeight := ContentHeight + SegmentHeight + 8;
+      end;
       if Accent then
         StyleLabel(SegmentLabel, UI_ACCENT, Size, Bold)
       else
@@ -29851,7 +30014,7 @@ var
             FlushParagraph;
             Depth := IndentDepth(RawLine);
             AddTextLabel(BULLET_GLYPHS[Min(Depth, 2)] + ' ' +
-              Copy(LineText, 3, MaxInt), 12, False, False, 12 + Depth * 16);
+              Copy(LineText, 3, MaxInt), 12, False, False, 12 + Depth * 16, True);
           end
           else
           begin
@@ -29860,7 +30023,7 @@ var
             begin
               FlushParagraph;
               Depth := IndentDepth(RawLine);
-              AddTextLabel(LineText, 12, False, False, 12 + Depth * 16);
+              AddTextLabel(LineText, 12, False, False, 12 + Depth * 16, True);
             end
             else
             begin
@@ -29924,13 +30087,14 @@ var
       CodeMemo := TMemo.Create(BodyHost);
       CodeMemo.Parent := BodyHost;
       CodeMemo.Align := TAlignLayout.Top;
-      CodeMemo.Height := Min(360, Max(72, Lines * 18 + 30));
+      CodeMemo.Height := Min(360, Max(56, Lines * 18 + 20));
       CodeMemo.ReadOnly := True;
       CodeMemo.WordWrap := False;
       CodeMemo.Lines.Text := Text;
       SetControlMargins(CodeMemo, 0, 0, 0, GAP_S);
       ContentHeight := ContentHeight + CodeMemo.Height + 12 + 22;
       StyleTextControl(CodeMemo, UI_TEXT, TXT_TITLE);
+      UseCodeFont(CodeMemo);
     end;
 
     procedure RenderBodyBlocks;
@@ -30434,6 +30598,13 @@ var
     { same tier as the turn-count footer -- both are notes about the
       transcript, not part of it }
     StyleLabel(MetaLabel, UI_MUTED, TXT_CAPTION, False);
+    { Total = 0: the hint on an empty chat, which is no turn -- no number
+      ("turn 1/1" over nothing) and nothing worth copying }
+    if Total = 0 then
+    begin
+      Header.Visible := False;
+      Header.Height := 0;
+    end;
 
     ActionRow := TLayout.Create(Card);
     ActionRow.Parent := Card;
@@ -30507,14 +30678,18 @@ begin
     else
       Inc(OtherCount);
   end;
-  if FActiveSessionId = '' then
-    SessionText := 'new session'
-  else
-    SessionText := FActiveSessionId;
   if FChatStatsLabel <> nil then
-    FChatStatsLabel.Text := Format('%d turn(s) - %d user / %d assistant / %d other - %d queued - %d attachment(s) - %s',
-      [FTurns.Count, UserCount, AssistantCount, OtherCount,
-      FQueuedPrompts.Count, FAttachments.Count, SessionText]);
+  begin
+    FChatStatsLabel.Text := ChatFooterText(FTurns.Count, FQueuedPrompts.Count,
+      FAttachments.Count, FActiveSessionId = '');
+    if FActiveSessionId = '' then
+      SessionText := 'A new chat: it is saved with its first message.'
+    else
+      SessionText := Format('%d user, %d assistant, %d other turns' + sLineBreak +
+        'Session %s', [UserCount, AssistantCount, OtherCount, FActiveSessionId]);
+    FChatStatsLabel.Hint := SessionText;
+    FChatStatsLabel.ShowHint := True;
+  end;
 
   SelectedTurn := -1;
   if (FChatList <> nil) and (FChatList.Selected <> nil) then
@@ -30575,7 +30750,7 @@ begin
       ChatFlowHeight := 0;
       ApplyChatMeasure;   { the one authority on the flow's width + margins }
       if FTurns.Count = 0 then
-        AddTranscriptCard(0, 1, 'assistant',
+        AddTranscriptCard(0, 0, 'assistant',
           'Connect to PasClaw, choose or create a session, then describe the code change you want.', '')
       else
         for I := 0 to FTurns.Count - 1 do
@@ -30601,7 +30776,7 @@ begin
     try
       FChatList.Clear;
       if FTurns.Count = 0 then
-        AddTranscriptCard(0, 1, 'assistant',
+        AddTranscriptCard(0, 0, 'assistant',
           'Connect to PasClaw, choose or create a session, then describe the code change you want.', '')
       else
         for I := 0 to FTurns.Count - 1 do

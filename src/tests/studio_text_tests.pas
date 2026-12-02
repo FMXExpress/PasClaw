@@ -1162,6 +1162,23 @@ begin
   CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
 end;
 
+procedure TestFooterAndWindow;
+begin
+  WriteLn('chat''s footer, the window');
+  CheckEq(ChatFooterText(0, 0, 0, True), 'New chat', 'a new chat');
+  CheckEq(ChatFooterText(0, 0, 0, False), '0 turns', 'a saved chat with no turns');
+  CheckEq(ChatFooterText(1, 0, 0, False), '1 turn', 'one turn');
+  CheckEq(ChatFooterText(4, 0, 0, False), '4 turns', 'no zero counts');
+  CheckEq(ChatFooterText(4, 2, 1, False), '4 turns' + META_SEP + '2 queued' + META_SEP + '1 attachment',
+    'what is waiting');
+  CheckEq(ChatFooterText(0, 0, 3, True), 'New chat' + META_SEP + '3 attachments', 'a new chat with files');
+  CheckEq(IntToStr(StudioWindowSide(1920, 1180, 1600)), '1600', 'a wide screen: the ceiling');
+  CheckEq(IntToStr(StudioWindowSide(1440, 1180, 1600)), '1224', '85% of a laptop');
+  CheckEq(IntToStr(StudioWindowSide(1280, 1180, 1600)), '1180', 'never below the floor');
+  CheckEq(IntToStr(StudioWindowSide(1024, 1180, 1600)), '1024', 'never more than the screen');
+  CheckEq(IntToStr(StudioWindowSide(0, 1180, 1600)), '1180', 'unknown screen: the floor');
+end;
+
 procedure TestAppPane;
 begin
   WriteLn('chat''s App pane');
@@ -1309,6 +1326,7 @@ begin
   TestBackground;
   TestContext;
   TestAppPane;
+  TestFooterAndWindow;
   TestMarkdown;
   if Failures > 0 then
   begin
