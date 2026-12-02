@@ -1102,7 +1102,6 @@ type
     function WorkflowConfirmDiscard: Boolean;
     function WorkflowSelected(List: TListBox; const Items: TWorkflowSummaries;
       out W: TWorkflowSummary): Boolean;
-    function ActiveTabIs(const Caption: string): Boolean;
     procedure WorkflowNodeSelect(Sender: TObject);
     function WorkflowNodeIndexById(const NodeId: string): Integer;
     function WorkflowNodeIndexAtPoint(X, Y, CanvasWidth: Single;
@@ -10604,7 +10603,6 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          BodyMemo: TMemo;
           Memo: TMemo;
         begin
           if ErrorText <> '' then
@@ -14582,7 +14580,6 @@ var
 begin
   WorkflowHidePalette;
   WorkflowHideNodeForm;
-  Focus := nil;
   if Target = 'inputs' then
   begin
     Focus := FWorkflowInputsEdit;
@@ -15696,13 +15693,6 @@ begin
   end;
   if Result = '' then
     Result := Format('HTTP %d', [Status]);
-end;
-
-function TMasterDetailForm.ActiveTabIs(const Caption: string): Boolean;
-begin
-  Result := (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
-    (FTabControl.TabIndex < FTabControl.TabCount) and
-    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, Caption);
 end;
 
 function TMasterDetailForm.WorkflowSig: string;
@@ -21432,7 +21422,6 @@ begin
         TThread.Queue(nil,
           procedure
           var
-            BodyMemo: TMemo;
             Memo: TMemo;
           begin
             if ErrorText <> '' then
@@ -21567,7 +21556,6 @@ begin
         TThread.Queue(nil,
           procedure
           var
-            BodyMemo: TMemo;
             Memo: TMemo;
           begin
             if ErrorText <> '' then
@@ -25243,7 +25231,6 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          BodyMemo: TMemo;
           Verb: string;
         begin
           if ErrorText <> '' then
@@ -25326,8 +25313,6 @@ begin
 
       TThread.Queue(nil,
         procedure
-        var
-          BodyMemo: TMemo;
         begin
           if ErrorText <> '' then
           begin
