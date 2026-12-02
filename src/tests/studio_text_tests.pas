@@ -39,7 +39,9 @@ program studio_text_tests;
     - the Vault tab: web URLs and their short form, a result's title, line
       and count, an entry's tags, warning and text, Build With's context;
     - the Workflow tab: tool names, sorting, the summary, rows saved and
-      waiting, steps, the state, the leave question, a refused save.
+      waiting, steps, the state, the leave question, a refused save;
+    - the Settings tab: sections, what a search shows, parent paths, where
+      the selection goes, model paths, counts, the state line.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -959,6 +961,87 @@ begin
   CheckEq(WorkflowSaveFailText('', ' '), 'Couldn''t save.', 'nothing said');
 end;
 
+function Txts(const A: array of string): TTextArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(A));
+  for i := 0 to High(A) do
+    Result[i] := A[i];
+end;
+
+function Shown(const V: TBoolArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(V) do
+    if V[i] then
+      Result := Result + '1'
+    else
+      Result := Result + '0';
+end;
+
+procedure TestSettings;
+var
+  P, T: TTextArray;
+begin
+  WriteLn('the Settings tab');
+  Check(CONFIG_SECTION_TITLES[0] = 'Models & providers', 'the web UI''s first section');
+  Check(CONFIG_SECTION_TITLES[CONFIG_SECTION_COUNT] = 'Other', 'Other last');
+  Check(ConfigSectionOf('') = -1, 'the root: no section');
+  Check(ConfigSectionOf('default_model') = 0, 'a model key');
+  Check(ConfigSectionOf('auto_router/easy_model') = 0, 'by its first segment');
+  Check(ConfigSectionOf('sandbox/allow_read_paths/2') = 2, 'tools and sandbox');
+  Check(ConfigSectionOf('mcp_servers/0/env') = 4, 'MCP servers');
+  Check(ConfigSectionOf('crons') = 7, 'scheduling');
+  Check(ConfigSectionOf('database') = 10, 'advanced');
+  Check(ConfigSectionOf('mcp') = CONFIG_SECTION_COUNT, 'a key that only starts a known one: Other');
+  Check(ConfigSectionOf('brand_new_key') = CONFIG_SECTION_COUNT, 'an unknown key: Other');
+
+  P := Txts(['', 'auto_router', 'auto_router/easy_model', 'auto_router/enabled', 'sandbox',
+    'sandbox/allow_read_paths', 'sandbox/allow_read_paths/0', 'default_model']);
+  T := Txts(['(root)', 'auto_router', 'easy_model "haiku"', 'enabled true', 'sandbox',
+    'allow_read_paths', '[0] "/srv/data"', 'default_model "opus"']);
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '', -1)), '11111111', 'no filter: everything');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '', 0)), '01110001', 'a section: its keys, not the root');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'EASY', -1)), '01100000', 'a match and its parent, case ignored');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'auto_router.easy', -1)), '01100000', 'a dotted path matches');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'sandbox', -1)), '00001110', 'a match keeps what is inside it');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, '/srv', -1)), '00001110', 'a value matches; its ancestors show');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'opus', 2)), '00000000', 'a match outside the section: hidden');
+  CheckEq(Shown(ConfigVisibleNodes(P, T, 'zzz', -1)), '00000000', 'nothing matches');
+  CheckEq(Shown(ConfigVisibleNodes(Txts(['providers', 'providers/0', 'providers/0/name']),
+    Txts(['providers', '[0] {"kind":"openrouter"}', 'name "main"']), 'openrouter', -1)), '111',
+    'an entry matched by its value keeps what is inside it');
+  CheckEq(Shown(ConfigVisibleNodes(Txts(['sandbox', 'sandbox_x']), Txts(['', '']), 'sandbox_x', -1)), '01',
+    'a key that starts another isn''t its parent');
+
+  CheckEq(ConfigParentPath('a/b/0'), 'a/b', 'a parent');
+  CheckEq(ConfigParentPath('a'), '', 'a top key: the root');
+  CheckEq(ConfigParentPath(''), '', 'the root');
+  Check(ConfigPickPath(P, 'auto_router/easy_model') = 2, 'kept where it was');
+  Check(ConfigPickPath(Txts(['', 'sandbox']), 'sandbox/allow_read_paths/3') = 1, 'gone: its nearest ancestor');
+  Check(ConfigPickPath(Txts(['x']), 'y/z') = -1, 'nothing to go to');
+  Check(ConfigPickPath(Txts(['x', '']), 'y/z') = 1, 'the root when shown');
+
+  Check(ConfigIsModelPath('default_model'), 'the default model');
+  Check(ConfigIsModelPath('auto_router/easy_model'), 'the router''s easy model');
+  Check(ConfigIsModelPath('providers/3/model'), 'a provider''s model, any index');
+  Check(ConfigIsModelPath('decision_models/backends/0/model'), 'a decision backend''s model');
+  Check(not ConfigIsModelPath('providers/x/model'), 'not an index');
+  Check(not ConfigIsModelPath('rerank_model'), 'a reranker is not a chat model');
+  Check(not ConfigIsModelPath('providers/0'), 'a provider, not its model');
+  Check(not ConfigIsModelPath('advisor/model/0'), 'deeper than a model');
+
+  CheckEq(ConfigCountText(340, 340), '340 entries', 'all');
+  CheckEq(ConfigCountText(12, 340), '12 of 340 entries', 'some');
+  CheckEq(ConfigCountText(1, 1), '1 entry', 'one');
+  CheckEq(ConfigStateText(False, True), 'config.json not loaded yet', 'not loaded');
+  CheckEq(ConfigStateText(True, True), 'Unsaved changes: Save sends them', 'changed');
+  CheckEq(ConfigStateText(True, False), 'As saved in config.json', 'as saved');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -1049,6 +1132,7 @@ begin
   TestMcp;
   TestVault;
   TestWorkflow;
+  TestSettings;
   TestMarkdown;
   if Failures > 0 then
   begin

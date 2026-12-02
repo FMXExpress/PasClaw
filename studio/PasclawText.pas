@@ -41,6 +41,10 @@ unit PasclawText;
     - The Workflow tab: the tool name agents call a workflow by, saved and
       waiting workflows as rows, sorted by name; Saved / Unsaved changes;
       what to say before throwing edits away, or when a save is refused.
+    - The Settings tab's config editor: which section a key belongs to
+      (the web UI's sections), which entries a search or a section shows,
+      where the selection goes when its entry is gone, which values are
+      models (they get a picker), the entry count and the state line.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -634,6 +638,82 @@ function WorkflowLeaveText(const Name: string): string;
 
 (* Why a save was refused: the validation's detail when there is one. *)
 function WorkflowSaveFailText(const Error, Detail: string): string;
+
+const
+  { The web UI's Settings sections, in its order, then Other for keys it
+    has no place for. CONFIG_SECTION_KEYS[i] lists section i's top-level
+    config keys, space-separated. }
+  CONFIG_SECTION_COUNT = 11;
+  CONFIG_SECTION_TITLES: array[0..CONFIG_SECTION_COUNT] of string = (
+    'Models & providers',
+    'Agent',
+    'Tools & sandbox',
+    'Memory & knowledge',
+    'MCP servers',
+    'Gateway & security',
+    'Channels',
+    'Scheduling',
+    'Diagnostics',
+    'Backup & transfer',
+    'Advanced',
+    'Other');
+  CONFIG_SECTION_KEYS: array[0..CONFIG_SECTION_COUNT - 1] of string = (
+    'default_provider default_model providers fallbacks fast_model plan_model background_model context_window auto_router advisor prompt_cache anthropic_server_tools openai_server_tools gemini_server_tools relay_wait_timeout_ms',
+    'subagents_enabled subagents background_jobs_max compaction prune tool_output_cap condense_reversible instructions orient_task_aware hashline_enabled promptware_enabled render_markdown verification teams decisions checkpoints_enabled checkpoints_keep_last',
+    'sandbox shell_backend shell_timeout_sec shell_backend_docker permissions permissions_ask_timeout_sec web_fetch_enabled web_search vault_tools_enabled cron_tool_enabled desktop_tools_enabled agent_tools_enabled builtin_progressive_disclosure workflows_enabled workflows_auto_approve worktree skills self_improving_skills',
+    'vector_search_enabled rerank_search_enabled rerank_backend rerank_model memory_distill_enabled memory_facts_budget memory_core_budget_bytes',
+    'mcp_servers mcp_codemode_default mcp_progressive_disclosure mcp_compact_results mcp_oauth_client_metadata_url',
+    'gateway cli',
+    'channels allow_senders',
+    'crons heartbeat maintenance',
+    'stats_collection_enabled diagnostics',
+    'backup',
+    'profile stream_reliability decision_models database');
+
+type
+  TBoolArray = array of Boolean;
+
+  (* An entry of the config tree: its path ("auto_router/easy_model",
+     "providers/0/name"; '' for the root), its caption, JSON kind, a short
+     preview of its value, and how deep it sits. *)
+  TConfigNode = record
+    Path: string;
+    Caption: string;
+    Kind: string;
+    Preview: string;
+    Depth: Integer;
+  end;
+  TConfigNodes = array of TConfigNode;
+
+(* The section a path belongs to, by its first segment: 0 ..
+   CONFIG_SECTION_COUNT - 1, or CONFIG_SECTION_COUNT (Other); -1 for the
+   root. *)
+function ConfigSectionOf(const Path: string): Integer;
+
+(* Which entries to show: those in Section (-1: all) that match Needle
+   (case ignored, against the path written with dots or slashes and the
+   entry's text), with their ancestors and descendants, so a match keeps
+   its place and its contents. The root shows only unfiltered. *)
+function ConfigVisibleNodes(const Paths, Texts: TTextArray;
+  const Needle: string; Section: Integer): TBoolArray;
+
+(* "a/b/0" -> "a/b"; "a" -> ''. *)
+function ConfigParentPath(const Path: string): string;
+
+(* Where the selection goes: Keep's index in Paths, else its nearest
+   ancestor's, else -1. *)
+function ConfigPickPath(const Paths: TTextArray; const Keep: string): Integer;
+
+(* A value that names a model: default_model, fast_model, plan_model,
+   background_model, auto_router/easy_model, advisor/model, the skills
+   distiller's model, a provider's, a subagent's or a decision backend's. *)
+function ConfigIsModelPath(const Path: string): Boolean;
+
+(* "340 entries", "12 of 340 entries". *)
+function ConfigCountText(Shown, Total: Integer): string;
+
+(* The editor's state: not loaded, unsaved changes, or as saved. *)
+function ConfigStateText(Loaded, Dirty: Boolean): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -2907,6 +2987,162 @@ begin
     Result := 'Couldn''t save: ' + Trim(Error)
   else
     Result := 'Couldn''t save.';
+end;
+
+{ ---- the Settings tab ---- }
+
+function ConfigFirstSegment(const Path: string): string;
+var
+  p: Integer;
+begin
+  p := Pos('/', Path);
+  if p > 0 then
+    Result := Copy(Path, 1, p - 1)
+  else
+    Result := Path;
+end;
+
+function ConfigSectionOf(const Path: string): Integer;
+var
+  i: Integer;
+  Top: string;
+begin
+  if Path = '' then
+    Exit(-1);
+  Top := ' ' + ConfigFirstSegment(Path) + ' ';
+  for i := 0 to CONFIG_SECTION_COUNT - 1 do
+    if Pos(Top, ' ' + CONFIG_SECTION_KEYS[i] + ' ') > 0 then
+      Exit(i);
+  Result := CONFIG_SECTION_COUNT;
+end;
+
+function ConfigIsUnder(const Child, Ancestor: string): Boolean;
+begin
+  Result := (Ancestor <> '') and (Copy(Child, 1, Length(Ancestor) + 1) = Ancestor + '/');
+end;
+
+function ConfigVisibleNodes(const Paths, Texts: TTextArray;
+  const Needle: string; Section: Integer): TBoolArray;
+var
+  i, j: Integer;
+  InSection, Match: TBoolArray;
+  N, Hay: string;
+begin
+  SetLength(Result, Length(Paths));
+  SetLength(InSection, Length(Paths));
+  SetLength(Match, Length(Paths));
+  N := LowerCase(Trim(Needle));
+  for i := 0 to High(Paths) do
+  begin
+    if Paths[i] = '' then
+      InSection[i] := (Section < 0) and (N = '')
+    else
+      InSection[i] := (Section < 0) or (ConfigSectionOf(Paths[i]) = Section);
+    Match[i] := False;
+    if InSection[i] and (N <> '') and (Paths[i] <> '') then
+    begin
+      Hay := LowerCase(Paths[i] + ' ' + StringReplace(Paths[i], '/', '.', [rfReplaceAll]));
+      if i <= High(Texts) then
+        Hay := Hay + ' ' + LowerCase(Texts[i]);
+      Match[i] := Pos(N, Hay) > 0;
+    end;
+  end;
+  for i := 0 to High(Paths) do
+  begin
+    Result[i] := InSection[i];
+    if Result[i] and (N <> '') then
+    begin
+      Result[i] := Match[i];
+      if not Result[i] then
+        for j := 0 to High(Paths) do
+          if Match[j] and (ConfigIsUnder(Paths[i], Paths[j]) or
+            ConfigIsUnder(Paths[j], Paths[i])) then
+          begin
+            Result[i] := True;
+            Break;
+          end;
+    end;
+  end;
+end;
+
+function ConfigParentPath(const Path: string): string;
+var
+  i: Integer;
+begin
+  for i := Length(Path) downto 1 do
+    if Path[i] = '/' then
+      Exit(Copy(Path, 1, i - 1));
+  Result := '';
+end;
+
+function ConfigPickPath(const Paths: TTextArray; const Keep: string): Integer;
+var
+  i: Integer;
+  K: string;
+begin
+  K := Keep;
+  while True do
+  begin
+    for i := 0 to High(Paths) do
+      if Paths[i] = K then
+        Exit(i);
+    if K = '' then
+      Exit(-1);
+    K := ConfigParentPath(K);
+  end;
+end;
+
+function ConfigIsModelPath(const Path: string): Boolean;
+const
+  Known: array[0..9] of string = ('default_model', 'fast_model', 'plan_model',
+    'background_model', 'auto_router/easy_model', 'advisor/model',
+    'self_improving_skills/distiller/model', 'providers/*/model',
+    'subagents/*/model', 'decision_models/backends/*/model');
+var
+  i, Start: Integer;
+  Norm, Seg: string;
+  AllDigits: Boolean;
+  k: Integer;
+begin
+  Norm := '';
+  Start := 1;
+  for i := 1 to Length(Path) + 1 do
+    if (i > Length(Path)) or (Path[i] = '/') then
+    begin
+      Seg := Copy(Path, Start, i - Start);
+      AllDigits := Seg <> '';
+      for k := 1 to Length(Seg) do
+        if not IsDigitChar(Seg[k]) then
+          AllDigits := False;
+      if AllDigits then
+        Seg := '*';
+      if Norm <> '' then
+        Norm := Norm + '/';
+      Norm := Norm + Seg;
+      Start := i + 1;
+    end;
+  for i := 0 to High(Known) do
+    if Norm = Known[i] then
+      Exit(True);
+  Result := False;
+end;
+
+function ConfigCountText(Shown, Total: Integer): string;
+begin
+  if Shown = Total then
+    Result := CountNoun(Total, 'entry', 'entries')
+  else
+    Result := IntToStr(Shown) + ' of ' + CountNoun(Total, 'entry', 'entries');
+end;
+
+function ConfigStateText(Loaded, Dirty: Boolean): string;
+begin
+  if not Loaded then
+    Result := 'config.json not loaded yet'
+  else if Dirty then
+    Result := 'Unsaved changes: Save sends them'
+  else
+    Result := 'As saved in config.json';
 end;
 
 { ---- Markdown as text ---- }

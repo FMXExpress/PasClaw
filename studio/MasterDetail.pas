@@ -52,6 +52,17 @@ type
     FConfigListPane: TLayout;
     FConfigPathEdit: TEdit;
     FConfigValueMemo: TMemo;
+    { The config tree's entries; the text the editor last took as saved
+      (it holds changes not yet saved while the text differs); the section
+      and search that narrow the tree; the model picker. }
+    FConfigNodes: TConfigNodes;
+    FConfigSavedText: string;
+    FConfigSectionCombo: TComboBox;
+    FConfigFilterEdit: TEdit;
+    FConfigStateLabel: TLabel;
+    FConfigTreeLabel: TLabel;
+    FConfigModelRow: TLayout;
+    FConfigModelCombo: TComboBox;
     FCronArgsEdit: TEdit;
     FCronChannelKindEdit: TEdit;
     FCronChannelTargetEdit: TEdit;
@@ -635,8 +646,13 @@ type
     function ConfigFindValue(Root: TJSONValue; const Path: string;
       out Parent: TJSONValue; out Segment: string): TJSONValue;
     procedure ConfigListChange(Sender: TObject);
-    procedure ConfigQuickSectionClick(Sender: TObject);
     procedure ConfigRenderEditor;
+    procedure ConfigFillTree;
+    procedure ConfigFilterChange(Sender: TObject);
+    procedure ConfigModelPick(Sender: TObject);
+    procedure ConfigUpdateState;
+    procedure ConfigTakeSaved(const Text: string; Force: Boolean);
+    function ConfigIsDirty: Boolean;
     procedure ConfigRefreshClick(Sender: TObject);
     procedure CronClearClick(Sender: TObject);
     procedure CronListChange(Sender: TObject);
@@ -7470,16 +7486,17 @@ procedure TMasterDetailForm.BuildConfigEditorPanel(AParent: TFmxObject);
 var
   Body: TLayout;
   Btn: TButton;
+  I: Integer;
+  ModelLabel: TLabel;
   EditorPane: TLayout;
   ListPane: TLayout;
   Panel: TLayout;
   Row: TLayout;
-  Title: TLabel;
 begin
+  { The whole tab: it was 390 px tall with nothing below it. }
   Panel := TLayout.Create(Self);
   Panel.Parent := AParent;
-  Panel.Align := TAlignLayout.Top;
-  Panel.Height := 390;
+  Panel.Align := TAlignLayout.Client;
   SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
   AddPanelChrome(Panel, False);
 
@@ -7530,84 +7547,47 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Refresh';
+  Btn.Hint := 'Load config.json from the gateway again';
   Btn.OnClick := ConfigRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
-  Title := TLabel.Create(Self);
-  Title.Parent := Row;
-  Title.Align := TAlignLayout.Client;
-  Title.Text := 'Settings: edit gateway config values, secrets, providers, MCP servers, cron jobs, and sandbox policy.';
-  Title.TextSettings.VertAlign := TTextAlign.Center;
-  Title.StyledSettings := Title.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(Title);
+  { As saved / Unsaved changes / not loaded. }
+  FConfigStateLabel := TLabel.Create(Self);
+  FConfigStateLabel.Parent := Row;
+  FConfigStateLabel.Align := TAlignLayout.Client;
+  FConfigStateLabel.Text := ConfigStateText(False, False);
+  FConfigStateLabel.Hint := 'Apply, Add Item and Delete change the config held here; ' +
+    'Save sends it to the gateway.';
+  FConfigStateLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FConfigStateLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FConfigStateLabel, UI_MUTED, TXT_BODY, False);
 
+  { The web UI's sections, and a search over keys and values. They
+    replace six quick-section buttons that each jumped to one key. }
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
   SetControlMargins(Row, 0, GAP_S, 0, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Models';
-  Btn.TagString := 'default_model';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FConfigSectionCombo := TComboBox.Create(Self);
+  FConfigSectionCombo.Parent := Row;
+  FConfigSectionCombo.Align := TAlignLayout.Left;
+  FConfigSectionCombo.Width := 230;
+  FConfigSectionCombo.Items.Add('All sections');
+  for I := 0 to CONFIG_SECTION_COUNT do
+    FConfigSectionCombo.Items.Add(CONFIG_SECTION_TITLES[I]);
+  FConfigSectionCombo.ItemIndex := 0;
+  FConfigSectionCombo.Hint := 'Show one section of config.json, grouped as the web ' +
+    'UI''s Settings groups it';
+  FConfigSectionCombo.OnChange := ConfigFilterChange;
+  SetControlMargins(FConfigSectionCombo, 0, 0, GAP_S, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Router';
-  Btn.TagString := 'auto_router';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Sandbox';
-  Btn.TagString := 'sandbox';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Cron';
-  Btn.TagString := 'cron';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'MCP';
-  Btn.TagString := 'mcp_servers';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Providers';
-  Btn.TagString := 'providers';
-  Btn.OnClick := ConfigQuickSectionClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Title := TLabel.Create(Self);
-  Title.Parent := Row;
-  Title.Align := TAlignLayout.Client;
-  Title.Text := 'Quick sections';
-  Title.TextSettings.VertAlign := TTextAlign.Center;
-  Title.StyledSettings := Title.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(Title);
+  FConfigFilterEdit := TEdit.Create(Self);
+  FConfigFilterEdit.Parent := Row;
+  FConfigFilterEdit.Align := TAlignLayout.Client;
+  FConfigFilterEdit.TextPrompt := 'Search settings: a key (auto_router.easy_model) or a value';
+  FConfigFilterEdit.OnChangeTracking := ConfigFilterChange;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -7622,7 +7602,7 @@ begin
   SetControlMargins(ListPane, 0, 0, GAP_S, 0);
   SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(ListPane, True);
-  AddSectionHeader(ListPane, 'Config tree');
+  FConfigTreeLabel := AddSectionHeader(ListPane, 'Config tree');
 
   FConfigList := TListBox.Create(Self);
   FConfigList.Parent := ListPane;
@@ -7645,6 +7625,29 @@ begin
   FConfigPathEdit.Height := ROW_BAR;
   FConfigPathEdit.TextPrompt := 'selected config path';
   FConfigPathEdit.ReadOnly := True;
+
+  { For a value that names a model: the models the gateway lists (the
+    chat bar's list), so one needn't be typed from memory. }
+  FConfigModelRow := TLayout.Create(Self);
+  FConfigModelRow.Parent := EditorPane;
+  FConfigModelRow.Align := TAlignLayout.Top;
+  FConfigModelRow.Height := ROW_FORM;
+  FConfigModelRow.Visible := False;
+  SetControlMargins(FConfigModelRow, 0, GAP_S, 0, 0);
+
+  ModelLabel := TLabel.Create(Self);
+  ModelLabel.Parent := FConfigModelRow;
+  ModelLabel.Align := TAlignLayout.Left;
+  ModelLabel.Width := 60;
+  ModelLabel.Text := 'Model';
+  ModelLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(ModelLabel, UI_MUTED, TXT_BODY, False);
+
+  FConfigModelCombo := TComboBox.Create(Self);
+  FConfigModelCombo.Parent := FConfigModelRow;
+  FConfigModelCombo.Align := TAlignLayout.Client;
+  FConfigModelCombo.Hint := 'Pick a model, then Apply; Save sends it';
+  FConfigModelCombo.OnChange := ConfigModelPick;
 
   FConfigValueMemo := TMemo.Create(Self);
   FConfigValueMemo.Parent := EditorPane;
@@ -9141,33 +9144,74 @@ begin
   end;
 end;
 
+procedure ConfigReplacePair(Obj: TJSONObject; const Key: string;
+  NewValue: TJSONValue);
+{ Key's value replaced where it stands, so config.json keeps its order
+  (removing and adding the pair moved the key to the end of its object).
+  Obj owns NewValue afterwards. }
+var
+  Done: Boolean;
+  K: string;
+  Keys: TList<string>;
+  P: TJSONPair;
+  Pair: TJSONPair;
+begin
+  Keys := TList<string>.Create;
+  try
+    for Pair in Obj do
+      Keys.Add(Pair.JsonString.Value);
+    Done := False;
+    for K in Keys do
+    begin
+      P := Obj.RemovePair(K);
+      if (K = Key) and not Done then
+      begin
+        P.Free;
+        Obj.AddPair(K, NewValue);
+        Done := True;
+      end
+      else if P <> nil then
+        Obj.AddPair(P);
+    end;
+    if not Done then
+      Obj.AddPair(Key, NewValue);
+  finally
+    Keys.Free;
+  end;
+end;
+
 procedure TMasterDetailForm.ConfigRenderEditor;
+{ The config held here as a tree of entries, then the list through the
+  section and the search. The selected entry stays selected, or its
+  nearest ancestor when it is gone (it went back to the root after every
+  Apply). }
 var
   BodyMemo: TMemo;
+  Counts: array[0..CONFIG_SECTION_COUNT] of Integer;
+  I: Integer;
+  Nodes: TConfigNodes;
   Root: TJSONValue;
+  Section: Integer;
 
   procedure AddNode(const Path, Caption: string; Value: TJSONValue;
     Depth: Integer);
   var
     Arr: TJSONArray;
     ChildPath: string;
-    I: Integer;
-    Item: TListBoxItem;
+    J: Integer;
+    Node: TConfigNode;
     Obj: TJSONObject;
     Pair: TJSONPair;
-    Prefix: string;
   begin
     if Value = nil then
       Exit;
-    Item := TListBoxItem.Create(FConfigList);
-    Item.Parent := FConfigList;
-    Prefix := StringOfChar(' ', Depth * 2);
-    Item.Text := Prefix + Caption + '  [' + JsonEditorKind(Value) + ']';
-    if JsonEditorPreview(Value) <> '' then
-      Item.Text := Item.Text + '  ' + JsonEditorPreview(Value);
-    Item.TagString := Path + #9 + JsonEditorKind(Value);
-    Item.Height := ROW_FORM;
-
+    Node.Path := Path;
+    Node.Caption := Caption;
+    Node.Kind := JsonEditorKind(Value);
+    Node.Preview := JsonEditorPreview(Value);
+    Node.Depth := Depth;
+    SetLength(Nodes, Length(Nodes) + 1);
+    Nodes[High(Nodes)] := Node;
     if Value is TJSONObject then
     begin
       Obj := TJSONObject(Value);
@@ -9183,85 +9227,215 @@ var
     else if Value is TJSONArray then
     begin
       Arr := TJSONArray(Value);
-      for I := 0 to Arr.Count - 1 do
+      for J := 0 to Arr.Count - 1 do
       begin
         if Path = '' then
-          ChildPath := I.ToString
+          ChildPath := J.ToString
         else
-          ChildPath := Path + '/' + I.ToString;
-        AddNode(ChildPath, '[' + I.ToString + ']', Arr.Items[I], Depth + 1);
+          ChildPath := Path + '/' + J.ToString;
+        AddNode(ChildPath, '[' + J.ToString + ']', Arr.Items[J], Depth + 1);
       end;
     end;
   end;
 
 begin
-  if FConfigList <> nil then
-    FConfigList.Clear;
-  if FConfigPathEdit <> nil then
-    FConfigPathEdit.Text := '';
-  if FConfigValueMemo <> nil then
-    FConfigValueMemo.Lines.Clear;
-
-  if not FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-    Exit;
-  if Trim(BodyMemo.Lines.Text) = '' then
+  SetLength(Nodes, 0);
+  if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '') then
   begin
-    SetStatus('load /v1/config before using the config editor');
-    Exit;
-  end;
-
-  Root := TJSONObject.ParseJSONValue(BodyMemo.Lines.Text);
-  try
-    if Root = nil then
-    begin
-      SetStatus('config editor: raw JSON is invalid');
-      Exit;
+    Root := TJSONObject.ParseJSONValue(BodyMemo.Lines.Text);
+    try
+      if Root = nil then
+      begin
+        ShowTabNotice('settings', 'The config held here isn''t valid JSON. Refresh ' +
+          'loads config.json again.');
+        SetStatus('config editor: raw JSON is invalid');
+      end
+      else
+        AddNode('', '(root)', Root, 0);
+    finally
+      Root.Free;
     end;
-    AddNode('', '(root)', Root, 0);
-    if (FConfigList <> nil) and (FConfigList.Count > 0) then
-      FConfigList.ItemIndex := 0;
-    SetStatus('config editor refreshed');
+  end;
+  FConfigNodes := Nodes;
+
+  { Each section's count of top-level keys, on the section list. }
+  if FConfigSectionCombo <> nil then
+  begin
+    for I := 0 to CONFIG_SECTION_COUNT do
+      Counts[I] := 0;
+    for I := 0 to High(FConfigNodes) do
+      if FConfigNodes[I].Depth = 1 then
+      begin
+        Section := ConfigSectionOf(FConfigNodes[I].Path);
+        if Section >= 0 then
+          Inc(Counts[Section]);
+      end;
+    FConfigSectionCombo.OnChange := nil;
+    try
+      for I := 0 to CONFIG_SECTION_COUNT do
+        FConfigSectionCombo.Items[I + 1] := CONFIG_SECTION_TITLES[I] + ' (' +
+          IntToStr(Counts[I]) + ')';
+    finally
+      FConfigSectionCombo.OnChange := ConfigFilterChange;
+    end;
+  end;
+  ConfigFillTree;
+  ConfigUpdateState;
+end;
+
+procedure TMasterDetailForm.ConfigFillTree;
+{ The entries the section and the search let through, indented under
+  their parents; the selection kept (else its nearest ancestor). }
+var
+  I: Integer;
+  Item: TListBoxItem;
+  K: Integer;
+  Keep: string;
+  Needle: string;
+  Paths: TTextArray;
+  Pick: Integer;
+  Section: Integer;
+  ShownPaths: TTextArray;
+  Text: string;
+  Texts: TTextArray;
+  Visible: TBoolArray;
+begin
+  if FConfigList = nil then
+    Exit;
+  Keep := '';
+  if FConfigPathEdit <> nil then
+    Keep := FConfigPathEdit.Text;
+  Section := -1;
+  if (FConfigSectionCombo <> nil) and (FConfigSectionCombo.ItemIndex > 0) then
+    Section := FConfigSectionCombo.ItemIndex - 1;
+  Needle := '';
+  if FConfigFilterEdit <> nil then
+    Needle := FConfigFilterEdit.Text;
+  SetLength(Paths, Length(FConfigNodes));
+  SetLength(Texts, Length(FConfigNodes));
+  for I := 0 to High(FConfigNodes) do
+  begin
+    Paths[I] := FConfigNodes[I].Path;
+    Texts[I] := FConfigNodes[I].Caption + ' ' + FConfigNodes[I].Preview;
+  end;
+  Visible := ConfigVisibleNodes(Paths, Texts, Needle, Section);
+  SetLength(ShownPaths, 0);
+  Pick := -1;
+  FConfigList.OnChange := nil;
+  try
+    FConfigList.Clear;
+    for I := 0 to High(FConfigNodes) do
+      if Visible[I] then
+      begin
+        Item := TListBoxItem.Create(FConfigList);
+        Item.Parent := FConfigList;
+        Text := StringOfChar(' ', FConfigNodes[I].Depth * 2) +
+          FConfigNodes[I].Caption + '  [' + FConfigNodes[I].Kind + ']';
+        if FConfigNodes[I].Preview <> '' then
+          Text := Text + '  ' + FConfigNodes[I].Preview;
+        Item.Text := Text;
+        Item.TagString := FConfigNodes[I].Path + #9 + FConfigNodes[I].Kind;
+        Item.Height := ROW_FORM;
+        K := Length(ShownPaths);
+        SetLength(ShownPaths, K + 1);
+        ShownPaths[K] := FConfigNodes[I].Path;
+      end;
+    if Length(FConfigNodes) = 0 then
+      SetListMessage(FConfigList, 'config.json isn''t loaded yet: Refresh loads it.')
+    else if Length(ShownPaths) = 0 then
+      SetListMessage(FConfigList, 'No setting matches. Try another word, or All sections.')
+    else
+    begin
+      Pick := ConfigPickPath(ShownPaths, Keep);
+      if Pick >= 0 then
+        FConfigList.ItemIndex := Pick;
+    end;
   finally
-    Root.Free;
+    FConfigList.OnChange := ConfigListChange;
+  end;
+  if FConfigTreeLabel <> nil then
+  begin
+    if Length(FConfigNodes) = 0 then
+      FConfigTreeLabel.Text := 'Config tree'
+    else
+      FConfigTreeLabel.Text := 'Config tree' + META_SEP +
+        ConfigCountText(Length(ShownPaths), Length(FConfigNodes));
+  end;
+  if Pick >= 0 then
+    ConfigListChange(FConfigList)
+  else
+  begin
+    if FConfigPathEdit <> nil then
+      FConfigPathEdit.Text := '';
+    if FConfigValueMemo <> nil then
+      FConfigValueMemo.Lines.Clear;
+    if FConfigModelRow <> nil then
+      FConfigModelRow.Visible := False;
   end;
 end;
 
-procedure TMasterDetailForm.ConfigQuickSectionClick(Sender: TObject);
-var
-  I: Integer;
-  ItemPath: string;
-  Parts: TArray<string>;
-  Path: string;
+procedure TMasterDetailForm.ConfigFilterChange(Sender: TObject);
 begin
-  if not (Sender is TButton) then
-    Exit;
-  Path := TButton(Sender).TagString;
-  if FConfigList = nil then
-    Exit;
+  ConfigFillTree;
+end;
 
-  if FConfigList.Count = 0 then
+function TMasterDetailForm.ConfigIsDirty: Boolean;
+var
+  BodyMemo: TMemo;
+begin
+  Result := FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '') and (BodyMemo.Lines.Text <> FConfigSavedText);
+end;
+
+procedure TMasterDetailForm.ConfigUpdateState;
+var
+  BodyMemo: TMemo;
+  Dirty: Boolean;
+  Loaded: Boolean;
+begin
+  if FConfigStateLabel = nil then
+    Exit;
+  Loaded := FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
+    (Trim(BodyMemo.Lines.Text) <> '');
+  Dirty := ConfigIsDirty;
+  FConfigStateLabel.Text := ConfigStateText(Loaded, Dirty);
+  if Dirty then
+    StyleLabel(FConfigStateLabel, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(FConfigStateLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.ConfigTakeSaved(const Text: string; Force: Boolean);
+{ config.json as the gateway saved it becomes the editor's baseline --
+  unless the editor holds changes not saved yet: a save from another tab
+  (a provider, a cron job, an MCP server) used to replace them without a
+  word. Force (Refresh, after asking) replaces them. }
+var
+  BodyMemo: TMemo;
+begin
+  if not FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
+    Exit;
+  if ConfigIsDirty and not Force then
   begin
-    ConfigRefreshClick(nil);
-    SetStatus('loading config before selecting ' + Path);
+    ShowTabNotice('settings', 'config.json was changed from another tab while ' +
+      'Advanced holds unsaved changes. Save here would put back what it holds ' +
+      'for those settings too; Refresh starts again from the gateway''s copy.');
+    ConfigUpdateState;
     Exit;
   end;
+  BodyMemo.Lines.Text := Text;
+  FConfigSavedText := BodyMemo.Lines.Text;
+  ConfigRenderEditor;
+end;
 
-  for I := 0 to FConfigList.Count - 1 do
-  begin
-    Parts := FConfigList.ListItems[I].TagString.Split([#9]);
-    ItemPath := '';
-    if Length(Parts) > 0 then
-      ItemPath := Parts[0];
-    if SameText(ItemPath, Path) then
-    begin
-      FConfigList.ItemIndex := I;
-      ConfigListChange(FConfigList);
-      SetStatus('config section: ' + Path);
-      Exit;
-    end;
-  end;
-
-  SetStatus('config section not found: ' + Path);
+procedure TMasterDetailForm.ConfigModelPick(Sender: TObject);
+begin
+  if (FConfigModelCombo = nil) or (FConfigModelCombo.ItemIndex <= 0) or
+    (FConfigValueMemo = nil) then
+    Exit;
+  FConfigValueMemo.Lines.Text := FConfigModelCombo.Items[FConfigModelCombo.ItemIndex];
+  SetStatus('model picked: Apply puts it in the config, Save sends it');
 end;
 
 function ConfigSaveNote(const Body: string): string;
@@ -9311,19 +9485,62 @@ begin
 end;
 
 procedure TMasterDetailForm.ConfigRefreshClick(Sender: TObject);
+{ config.json as saved, into the editor. Opening the tab loads it once
+  (it re-drew the tree on every visit, losing the selection); Refresh
+  loads it again, asking first when that throws away unsaved changes. }
 var
-  BodyMemo: TMemo;
+  Base: string;
+  Force: Boolean;
+  SessionId: string;
+  Token: string;
 begin
-  if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) and
-    (Trim(BodyMemo.Lines.Text) <> '') then
-    ConfigRenderEditor
-  else
-    FetchEndpoint('settings', 'GET', CONFIG_SAVED_ENDPOINT, '');
+  if (Sender = nil) and (FConfigSavedText <> '') then
+    Exit;
+  Force := Sender <> nil;
+  if Force and ConfigIsDirty and not ConfirmAction('Reload config.json from the ' +
+    'gateway? This throws away the unsaved changes here.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('loading config.json...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          CONFIG_SAVED_ENDPOINT, '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowLoadNotice('settings', 'Couldn''t load config.json: ' + ErrorText);
+            SetStatus('config load failed');
+            Exit;
+          end;
+          ClearLoadNotice('settings');
+          ConfigTakeSaved(ResponseText, Force);
+          SetStatus('config.json loaded');
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.ConfigListChange(Sender: TObject);
 var
   BodyMemo: TMemo;
+  I: Integer;
+  IsModel: Boolean;
   Kind: string;
   Parent: TJSONValue;
   Parts: TArray<string>;
@@ -9358,6 +9575,35 @@ begin
   finally
     Root.Free;
   end;
+  { A model value: the models the gateway lists, from the chat bar's list
+    (its first entry is "default model"). }
+  IsModel := ConfigIsModelPath(Path) and (SameText(Kind, 'string') or
+    SameText(Kind, 'null'));
+  if FConfigModelRow <> nil then
+    FConfigModelRow.Visible := IsModel;
+  if IsModel and (FConfigModelCombo <> nil) then
+  begin
+    FConfigModelCombo.OnChange := nil;
+    try
+      FConfigModelCombo.Items.Clear;
+      if (FModelCombo <> nil) and (FModelCombo.Items.Count > 1) then
+      begin
+        FConfigModelCombo.Items.Add('Pick a model the gateway lists');
+        for I := 1 to FModelCombo.Items.Count - 1 do
+          FConfigModelCombo.Items.Add(FModelCombo.Items[I]);
+        FConfigModelCombo.Enabled := True;
+      end
+      else
+      begin
+        FConfigModelCombo.Items.Add('No models listed yet: type one below');
+        FConfigModelCombo.Enabled := False;
+      end;
+      FConfigModelCombo.ItemIndex := Max(0, FConfigModelCombo.Items.IndexOf(
+        Trim(FConfigValueMemo.Lines.Text)));
+    finally
+      FConfigModelCombo.OnChange := ConfigModelPick;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.ConfigApplyValueClick(Sender: TObject);
@@ -9370,7 +9616,6 @@ var
   Kind: string;
   NewItems: TList<TJSONValue>;
   NewValue: TJSONValue;
-  Pair: TJSONPair;
   Parent: TJSONValue;
   Parts: TArray<string>;
   Path: string;
@@ -9415,9 +9660,7 @@ begin
       end;
       if Parent is TJSONObject then
       begin
-        Pair := TJSONObject(Parent).RemovePair(Segment);
-        Pair.Free;
-        TJSONObject(Parent).AddPair(Segment, NewValue);
+        ConfigReplacePair(TJSONObject(Parent), Segment, NewValue);
         NewValue := nil;
         BodyMemo.Lines.Text := Root.ToJSON;
       end
@@ -10097,8 +10340,7 @@ begin
             SetStatus('provider save failed: ' + ErrorText);
             Exit;
           end;
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := BodyText;
+          ConfigTakeSaved(BodyText, False);
           if FPaneMemos.TryGetValue('settings', Memo) then
             Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak + ResponseText;
@@ -19531,8 +19773,7 @@ begin
               ShowTabNotice('cron', 'Could not save ' + IdText + ': ' + ErrorText);
               Exit;
             end;
-            if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-              BodyMemo.Lines.Text := SavedConfigText;
+            ConfigTakeSaved(SavedConfigText, False);
             if FPaneMemos.TryGetValue('cron', Memo) then
               Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
                 Status.ToString + sLineBreak + sLineBreak +
@@ -19670,8 +19911,7 @@ begin
             ShowTabNotice('cron', 'Removed ' + IdText + ' from config.json. ' +
               'It stops when the gateway restarts; until then the list still ' +
               'shows it.', False);
-            if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-              BodyMemo.Lines.Text := SavedConfigText;
+            ConfigTakeSaved(SavedConfigText, False);
             if FPaneMemos.TryGetValue('cron', Memo) then
               Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
                 Status.ToString + sLineBreak + sLineBreak +
@@ -23350,8 +23590,7 @@ begin
             Verb := 'Saved';
           ShowTabNotice('mcp', Verb + ' "' + NameText + '" in config.json.' +
             McpApplyText(NameText, Connected, Restart), False);
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedText;
+          ConfigTakeSaved(SavedText, False);
           ConfigRenderEditor;
           McpOpenServer(NameText);   { the form again, secrets masked }
           McpRefreshClick(nil);
@@ -23430,8 +23669,7 @@ begin
           end;
           ShowTabNotice('mcp', 'Removed "' + NameText + '" from config.json.' +
             McpApplyText(NameText, Connected, Restart), False);
-          if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
-            BodyMemo.Lines.Text := SavedText;
+          ConfigTakeSaved(SavedText, False);
           McpServerClearClick(nil);
           ConfigRenderEditor;
           McpRefreshClick(nil);
@@ -30346,12 +30584,14 @@ begin
               SameText(Endpoint, CONFIG_SAVED_ENDPOINT) and IsHttpOk(Status) and
               FEndpointBodyMemos.TryGetValue(Key, BodyMemo) then
             begin
-              BodyMemo.Lines.Text := ResponseText;
-              ConfigRenderEditor;
+              ConfigTakeSaved(ResponseText, False);
             end;
             if SameText(Key, 'settings') and SameText(Method, 'PUT') and
               SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
             begin
+              { what was sent is what is saved: an edit made while it was
+                on its way stays unsaved }
+              FConfigSavedText := Body;
               ConfigRenderEditor;
               { What the gateway did with it: applied live, or waiting for a
                 restart. }

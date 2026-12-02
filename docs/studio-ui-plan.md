@@ -251,7 +251,26 @@ Studio gets the same pass, one PR per step, measured against
      typed in the box. Run saves first when there are unsaved changes (a
      run is of what the gateway has); Delete clears the editor when it
      deleted the workflow open.
-14. Settings: sections, search, model pickers.
+14. ✅ **Settings** (the Advanced config editor).
+   - Sections: the web UI's eleven (Models & providers, Agent, Tools &
+     sandbox, Memory & knowledge, MCP servers, Gateway & security,
+     Channels, Scheduling, Diagnostics, Backup & transfer, Advanced) and
+     Other, each with its count of keys, in place of six quick-section
+     buttons that each jumped to one key.
+   - Search over keys (written with dots or slashes) and values; a match
+     keeps its parents and what is inside it. "Config tree · 12 of 340
+     entries".
+   - A model value (default_model, fast/plan/background, the router's
+     easy model, the advisor's, a provider's, a subagent's, a decision
+     backend's) gets a picker of the models the gateway lists.
+   - Apply keeps the selection (it jumped to the root) and the key's
+     place in config.json (it moved to the end of its object). The panel
+     fills its tab (it was 390 px with nothing below).
+   - "Unsaved changes: Save sends them" until Save. A save from another
+     tab (a provider, a cron job, an MCP server) no longer replaces edits
+     not saved yet -- it says so instead; Refresh asks before throwing
+     them away. Opening the tab loads config.json once instead of
+     redrawing the tree every visit.
 15. Chat: the right column (App, Background, Context, Parameters) and a
     Background tab -- routes Studio does not call yet.
 
