@@ -22,6 +22,7 @@ unit PasclawText;
     - The Checkpoints tab: the folder every file is under, so a row shows
       src/main.pas; Added / Changed; what an Undo restored; the gateway's
       local timestamps, and how long ago.
+    - The Stats tab: a row's share of its table, and what a Reset did.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -290,6 +291,14 @@ function ParseLocalStamp(const S: string; out D: TDateTime): Boolean;
 (* An age in Studio's short form: just now, 5m ago, 3h ago, 2d ago. '' for
    a time more than a minute ahead (a clock that disagrees). *)
 function ShortAge(Seconds: Int64): string;
+
+(* Part's share of Total as a whole percentage: "37%", "<1%" for a share
+   above zero that rounds to nothing, "0%" when Total is 0. *)
+function SharePercentText(Part, Total: Int64): string;
+
+(* What POST /v1/stats/reset did: "Totals reset.", or which sessions kept
+   their counters because a turn was running in them. *)
+function StatsResetNote(Skipped: Int64): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1448,6 +1457,33 @@ begin
     Result := IntToStr(M div 60) + 'h ago'
   else
     Result := IntToStr(M div (60 * 24)) + 'd ago';
+end;
+
+{ ---- the Stats tab ---- }
+
+function SharePercentText(Part, Total: Int64): string;
+var
+  Pct: Double;
+begin
+  if (Total <= 0) or (Part <= 0) then
+    Exit('0%');
+  Pct := Part * 100.0 / Total;
+  if Pct < 0.5 then
+    Result := '<1%'
+  else
+    Result := IntToStr(Round(Pct)) + '%';
+end;
+
+function StatsResetNote(Skipped: Int64): string;
+begin
+  if Skipped <= 0 then
+    Result := 'Totals reset.'
+  else if Skipped = 1 then
+    Result := 'Totals reset, except 1 session that is in use right now. ' +
+      'Reset again once it is idle.'
+  else
+    Result := 'Totals reset, except ' + IntToStr(Skipped) + ' sessions ' +
+      'that are in use right now. Reset again once they are idle.';
 end;
 
 { ---- Markdown as text ---- }

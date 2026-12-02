@@ -296,6 +296,10 @@ type
     FStatsStatusLabel: TLabel;
     FStatsSummaryList: TListBox;
     FStatsTimer: TTimer;
+    { "Updated 14:05:09": when the totals on screen were read. }
+    FStatsUpdatedLabel: TLabel;
+    FStatsLoadedAt: TDateTime;
+    FStatsLoadSeq: Integer;
     FStyleBook: TStyleBook;
     FLightStyleBook: TStyleBook;
     FDarkStyleEnabled: Boolean;
@@ -916,6 +920,7 @@ type
     procedure WorkflowUpdateNodeClick(Sender: TObject);
     procedure StatsRefreshClick(Sender: TObject);
     procedure StatsTimerTick(Sender: TObject);
+    procedure StatsResetClick(Sender: TObject);
     procedure WorkspaceExportClick(Sender: TObject);
     procedure WorkspaceImportClick(Sender: TObject);
   public
@@ -5808,18 +5813,42 @@ begin
   Btn.Text := 'Refresh';
   Btn.OnClick := StatsRefreshClick;
 
+  { Every saved counter back to zero: totals only grow, so a wrong one stays
+    wrong and a fresh measurement has nowhere to start. Asks first. }
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Reset';
+  Btn.Hint := 'Set every usage total back to zero. Conversations are not touched.';
+  Btn.OnClick := StatsResetClick;
+  SetControlMargins(Btn, GAP_S, 0, GAP_S, 0);
+
+  FStatsUpdatedLabel := TLabel.Create(Self);
+  FStatsUpdatedLabel.Parent := Row;
+  FStatsUpdatedLabel.Align := TAlignLayout.Right;
+  FStatsUpdatedLabel.Width := 150;
+  FStatsUpdatedLabel.Text := '';
+  FStatsUpdatedLabel.Hint := 'Refreshes every 10 s while Auto refresh is on ' +
+    'and this tab is open';
+  FStatsUpdatedLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FStatsUpdatedLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  SetControlMargins(FStatsUpdatedLabel, GAP_S, 0, 0, 0);
+  StyleLabel(FStatsUpdatedLabel, UI_MUTED, TXT_BODY, False);
+
   FStatsAutoRefreshCheck := TCheckBox.Create(Self);
   FStatsAutoRefreshCheck.Parent := Row;
   FStatsAutoRefreshCheck.Align := TAlignLayout.Right;
   FStatsAutoRefreshCheck.Width := 118;
   FStatsAutoRefreshCheck.Text := 'Auto refresh';
+  FStatsAutoRefreshCheck.Hint := 'Every 10 s while this tab is open';
   FStatsAutoRefreshCheck.OnClick := StatsRefreshClick;
   SetControlMargins(FStatsAutoRefreshCheck, GAP_S, 0, 0, 0);
 
   FStatsStatusLabel := TLabel.Create(Self);
   FStatsStatusLabel.Parent := Row;
   FStatsStatusLabel.Align := TAlignLayout.Client;
-  FStatsStatusLabel.Text := 'Session, token, cache, provider, and model usage.';
+  FStatsStatusLabel.Text := '';
   FStatsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FStatsStatusLabel.StyledSettings := FStatsStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
@@ -10398,6 +10427,20 @@ begin
     FEndpointBodyMemos['memory'].Lines.Text := Body;
   SetStatus('saving memory setup...');
   FetchEndpoint('memory', 'POST', '/v1/memory/provision', Body);
+end;
+
+function GroupedInt(N: Int64): string;
+{ 1234567 as "1,234,567", in the system's digit grouping. }
+begin
+  Result := FormatFloat('#,##0', N);
+end;
+
+function GroupedCount(N: Int64; const One, Many: string): string;
+begin
+  if N = 1 then
+    Result := '1 ' + One
+  else
+    Result := GroupedInt(N) + ' ' + Many;
 end;
 
 function LocalStampText(Unix: Int64): string;
@@ -18043,8 +18086,13 @@ begin
 end;
 
 procedure TMasterDetailForm.StatsRefreshClick(Sender: TObject);
+{ The totals: counts with digit grouping, each provider's and model's
+  tokens with its share. A failed refresh keeps the numbers on screen and
+  says they are from the last one; "Updated" says when that was. Only the
+  latest load lands. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -18055,6 +18103,8 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading stats...');
+  Inc(FStatsLoadSeq);
+  Seq := FStatsLoadSeq;
 
   TTask.Run(
     procedure
@@ -18169,73 +18219,120 @@ begin
 
             if Count = 0 then
             begin
-              AddCardListItem(Target, 'No data', 'No token rows returned', '',
-                48, False);
+              AddListEmptyState(Target, 'Nothing counted yet.');
               Exit;
             end;
 
             for I := 0 to Count - 1 do
             begin
-              DetailText := Tokens[I].ToString + ' tokens';
-              if TotalTokens > 0 then
-                DetailText := DetailText + Format('  -  %.1f%% of total',
-                  [Tokens[I] * 100.0 / TotalTokens]);
+              DetailText := GroupedInt(Tokens[I]) + ' tokens' + META_SEP +
+                SharePercentText(Tokens[I], TotalTokens) + ' of the total';
               AddCardListItem(Target, Names[I], DetailText, Names[I], 48,
                 I = 0);
             end;
           end;
         begin
+          if Seq <> FStatsLoadSeq then
+            Exit;   { a later refresh owns the tab }
+          { A failure keeps what is on screen: the numbers from the last
+            refresh are still the best there are, and the notice says so. }
+          if ErrorText <> '' then
+          begin
+            if FStatsLoadedAt > 0 then
+              ShowLoadNotice('stats', 'Couldn''t load the totals: ' + ErrorText +
+                '. The numbers below are from ' +
+                FormatDateTime('hh:nn:ss', FStatsLoadedAt) + '.')
+            else
+            begin
+              ShowLoadNotice('stats', 'Couldn''t load the totals: ' + ErrorText + '.');
+              if FStatsUpdatedLabel <> nil then
+                FStatsUpdatedLabel.Text := 'Not loaded';
+            end;
+            SetStatus('stats failed');
+            Exit;
+          end;
+          ClearLoadNotice('stats');
+          FStatsLoadedAt := Now;
+          if FStatsUpdatedLabel <> nil then
+            FStatsUpdatedLabel.Text := 'Updated ' +
+              FormatDateTime('hh:nn:ss', FStatsLoadedAt);
           { unchanged payload -> unchanged UI. Skipping the rebuild is what
             keeps an idle auto-refresh from freeing rows under the pointer
             every tick (see StatsTimerTick). }
-          if ErrorText + '|' + ResponseText = FLastStatsPayload then
+          if ResponseText = FLastStatsPayload then
           begin
             SetStatus('stats unchanged');
             Exit;
           end;
-          FLastStatsPayload := ErrorText + '|' + ResponseText;
+          FLastStatsPayload := ResponseText;
           if FStatsSummaryList <> nil then
             FStatsSummaryList.Clear;
           if FStatsProviderList <> nil then
             FStatsProviderList.Clear;
           if FStatsModelList <> nil then
             FStatsModelList.Clear;
-          if ErrorText <> '' then
-          begin
-            if FStatsStatusLabel <> nil then
-              FStatsStatusLabel.Text := 'Stats failed: ' + ErrorText;
-            SetStatus('stats failed');
-            Exit;
-          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
             begin
               Obj := TJSONObject(Root);
-              if FStatsStatusLabel <> nil then
-                if JsonAsBool(Obj, 'stats_collection_enabled') then
-                  FStatsStatusLabel.Text := 'Aggregating ' +
-                    JsonAsInt64(Obj, 'sessions').ToString + ' session(s)'
-                else
-                  FStatsStatusLabel.Text := 'Stats collection is disabled';
+              if JsonAsBool(Obj, 'stats_collection_enabled') then
+              begin
+                ClearLoadNotice('stats', 'note:off');
+                if FStatsStatusLabel <> nil then
+                  FStatsStatusLabel.Text := GroupedCount(JsonAsInt64(Obj,
+                    'sessions'), 'session', 'sessions') + ' counted';
+              end
+              else
+              begin
+                { New turns aren't counted; Studio has no switch for it, so
+                  the notice names the setting. }
+                ShowTaggedNotice('stats', 'Usage counters are off: new turns ' +
+                  'are not counted, so these totals stay where they are. Turn ' +
+                  'on stats_collection_enabled in Settings > Advanced.',
+                  'note:off', False);
+                if FStatsStatusLabel <> nil then
+                  FStatsStatusLabel.Text := 'Usage counters are off';
+              end;
               if FStatsSummaryList <> nil then
               begin
-                AddSummary('Sessions', JsonAsInt64(Obj, 'sessions').ToString);
-                AddSummary('Turns', JsonAsInt64(Obj, 'turns').ToString);
-                AddSummary('Tool calls', JsonAsInt64(Obj, 'tool_calls').ToString);
-                AddSummary('Input tokens', JsonAsInt64(Obj, 'input_tokens').ToString);
-                AddSummary('Output tokens', JsonAsInt64(Obj, 'output_tokens').ToString);
-                AddSummary('Cache read', JsonAsInt64(Obj, 'cache_read_tokens').ToString);
-                AddSummary('Cache created', JsonAsInt64(Obj, 'cache_created_tokens').ToString);
+                AddSummary('Sessions', GroupedInt(JsonAsInt64(Obj, 'sessions')));
+                AddSummary('Turns', GroupedInt(JsonAsInt64(Obj, 'turns')));
+                AddSummary('Tool calls', GroupedInt(JsonAsInt64(Obj, 'tool_calls')));
+                AddSummary('Input tokens', GroupedInt(JsonAsInt64(Obj, 'input_tokens')));
+                AddSummary('Output tokens', GroupedInt(JsonAsInt64(Obj, 'output_tokens')));
+                AddSummary('Cache read', GroupedInt(JsonAsInt64(Obj, 'cache_read_tokens')));
+                AddSummary('Cache created', GroupedInt(JsonAsInt64(Obj, 'cache_created_tokens')));
                 AddSummary('Bytes saved',
                   FormatBytes(JsonAsInt64(Obj, 'truncation_bytes_saved')));
+                AddSummary('Keep-warm pings',
+                  GroupedInt(JsonAsInt64(Obj, 'prompt_cache_warm_pings')));
               end;
               Value := Obj.GetValue('by_provider');
               if Value is TJSONArray then
-                AddTokenRows(FStatsProviderList, TJSONArray(Value), 'provider');
+                AddTokenRows(FStatsProviderList, TJSONArray(Value), 'provider')
+              else
+                AddListEmptyState(FStatsProviderList, 'Nothing counted yet.');
               Value := Obj.GetValue('by_model');
               if Value is TJSONArray then
-                AddTokenRows(FStatsModelList, TJSONArray(Value), 'model');
+                AddTokenRows(FStatsModelList, TJSONArray(Value), 'model')
+              else
+                AddListEmptyState(FStatsModelList, 'Nothing counted yet.');
+              { Nothing counted anywhere: say where totals come from. }
+              if (JsonAsInt64(Obj, 'turns') = 0) and
+                (JsonAsInt64(Obj, 'input_tokens') = 0) and
+                (JsonAsInt64(Obj, 'output_tokens') = 0) and
+                (FStatsModelList <> nil) and (FStatsModelList.Count <= 1) then
+              begin
+                FStatsModelList.Clear;
+                if JsonAsBool(Obj, 'stats_collection_enabled') then
+                  AddListEmptyState(FStatsModelList, 'Totals appear here after ' +
+                    'the first turn: from the Chat tab, the command line, or any ' +
+                    'client of this gateway''s API.')
+                else
+                  AddListEmptyState(FStatsModelList, 'Nothing is being counted. ' +
+                    'Turn usage counters on, and totals appear after the next turn.');
+              end;
             end;
           finally
             Root.Free;
@@ -18245,6 +18342,66 @@ begin
               Status.ToString + sLineBreak + sLineBreak +
               FormatStatsText(ResponseText);
           SetStatus('stats loaded');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.StatsResetClick(Sender: TObject);
+{ POST /v1/stats/reset: every saved counter to zero. Conversations stay; a
+  session with a turn running keeps its counters, and the notice says how
+  many did. }
+var
+  Base: string;
+  SessionId: string;
+  Token: string;
+begin
+  if not ConfirmAction('Reset every usage total to zero? Conversations are ' +
+    'not touched, but the totals can''t be brought back.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('resetting stats...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST',
+          '/v1/stats/reset', '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('HTTP %d: %s', [Status, ResponseText]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Root: TJSONValue;
+          Skipped: Int64;
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('stats', 'Reset failed: ' + ErrorText);
+            SetStatus('stats reset failed');
+            Exit;
+          end;
+          Skipped := 0;
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+              Skipped := JsonAsInt64(TJSONObject(Root), 'sessions_skipped');
+          finally
+            Root.Free;
+          end;
+          FLastStatsPayload := '';
+          StatsRefreshClick(nil);
+          ShowTabNotice('stats', StatsResetNote(Skipped), False);
+          SetStatus('stats reset');
         end);
     end);
 end;
@@ -22465,20 +22622,6 @@ begin
             SetStatus('file downloaded');
         end);
     end);
-end;
-
-function GroupedInt(N: Int64): string;
-{ 1234567 as "1,234,567", in the system's digit grouping. }
-begin
-  Result := FormatFloat('#,##0', N);
-end;
-
-function GroupedCount(N: Int64; const One, Many: string): string;
-begin
-  if N = 1 then
-    Result := '1 ' + One
-  else
-    Result := GroupedInt(N) + ' ' + Many;
 end;
 
 procedure TMasterDetailForm.KbSourcesLoadClick(Sender: TObject);

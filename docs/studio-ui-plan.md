@@ -139,7 +139,18 @@ Studio gets the same pass, one PR per step, measured against
      refresh.
    - Off and empty states say why and what to do; a failed load says so in
      the tab; only the latest load fills the list.
-8. Stats: Reset, last refresh, thousands separators.
+8. ✅ **Stats.**
+   - **Reset** (POST /v1/stats/reset) asks first, says conversations are
+     not touched, and reports sessions that kept their counters because a
+     turn was running.
+   - "Updated 14:05:09" says when the totals on screen were read. A
+     failed refresh keeps them on screen and says they are from then (it
+     used to clear every list).
+   - Counts with the system's digit grouping; each provider's and model's
+     tokens with its share ("<1%" for a sliver); the keep-warm pings the
+     web UI counts.
+   - Usage counters off: a notice naming the setting. Nothing counted
+     yet: where totals come from. Only the latest refresh lands.
 9. Relay: provider line, model chips, online / stale, token eye toggle.
 10. Logs: level chips, filter, Pause / Resume, Latest, a ring buffer.
 11. MCP: each server's state and error, catalog, restart prompt.

@@ -26,7 +26,8 @@ program studio_text_tests;
       the field count, what a job runs and where it posts;
     - the Checkpoints tab: the common folder, paths inside it, Added /
       Changed / Edited, the restored note, the gateway's timestamps, the
-      short age.
+      short age;
+    - the Stats tab: a share as a percentage, the reset note.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -484,6 +485,22 @@ begin
   CheckEq(ShortAge(2 * 86400), '2d ago', 'days');
 end;
 
+procedure TestStats;
+begin
+  WriteLn('the Stats tab');
+  CheckEq(SharePercentText(37, 100), '37%', 'a share');
+  CheckEq(SharePercentText(1, 300), '<1%', 'under half a percent: <1%');
+  CheckEq(SharePercentText(2, 300), '1%', 'two thirds of a percent rounds to 1%');
+  CheckEq(SharePercentText(5, 0), '0%', 'no total: 0%');
+  CheckEq(SharePercentText(0, 100), '0%', 'nothing: 0%');
+  CheckEq(SharePercentText(100, 100), '100%', 'all of it');
+  CheckEq(StatsResetNote(0), 'Totals reset.', 'a reset');
+  CheckEq(StatsResetNote(1), 'Totals reset, except 1 session that is in use right now. ' +
+    'Reset again once it is idle.', 'one session kept its counters');
+  CheckEq(StatsResetNote(3), 'Totals reset, except 3 sessions that are in use right now. ' +
+    'Reset again once they are idle.', 'three did');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -568,6 +585,7 @@ begin
   TestSkills;
   TestCron;
   TestCheckpoints;
+  TestStats;
   TestMarkdown;
   if Failures > 0 then
   begin
