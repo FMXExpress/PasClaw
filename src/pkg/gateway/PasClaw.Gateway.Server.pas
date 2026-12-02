@@ -7522,6 +7522,7 @@ begin
   LoopCfg.ToolOutputCap := FCfg.ToolOutputCap;
   LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
   LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+  LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
   LoopCfg.StreamReliability := FCfg.StreamReliability;
 
   if not RunCheckpointedLoop(ReqSessionId(ARequest), LoopCfg, Msgs, Loop) then
@@ -7815,6 +7816,7 @@ begin
   LoopCfg.ToolOutputCap  := FCfg.ToolOutputCap;
   LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
   LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+  LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
   LoopCfg.StreamReliability := FCfg.StreamReliability;
 
   (* One turn at a time on this conversation, held from load to persist
@@ -9542,8 +9544,10 @@ begin
     LoopCfg.ToolOutputCap := FCfg.ToolOutputCap;
     LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
     LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+    LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
   LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
   LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+  LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
     LoopCfg.StreamReliability := FCfg.StreamReliability;
 
     { Tool-call repair: synthesize stub tool_result messages for any
@@ -11393,10 +11397,13 @@ begin
       LoopCfg.ToolOutputCap := FCfg.ToolOutputCap;
       LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
       LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+      LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
     LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
     LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+    LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
   LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
   LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+  LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
       LoopCfg.StreamReliability := FCfg.StreamReliability;
 
       if FCfg.StreamReliability.ToolCallRepairEnabled then

@@ -253,6 +253,11 @@ type
       excludes status <= 0. }
     ProviderRetryAttempts:  Integer;
     ProviderRetryBackoffMs: Integer;
+    { The longest wait a provider may ask for (TLLMResponse.RetryAfterMs)
+      that the retry still honours; a longer one skips the retry. 0 means
+      DefaultProviderRetryMaxWaitMs, so a loop built without it can't end
+      up sleeping for a daily quota's hours. }
+    ProviderRetryMaxWaitMs: Integer;
     (* Stream-reliability knobs. When EmptyRetryAttempts > 0 the
        loop's primary Provider.Chat goes through ChatWithEmptyRetry,
        which retries empty-turn responses (Content='' + no tool
@@ -684,6 +689,26 @@ function IsTransientHttpStatus(Status: Integer): Boolean;
 begin
   Result := (Status = 408) or (Status = 429) or
             ((Status >= 500) and (Status < 600));
+end;
+
+const
+  DefaultProviderRetryMaxWaitMs = 60000;
+
+{ Sleep Ms, in short slices, and stop early when the loop is cancelled.
+  False when it was. A wait a provider asked for can be most of a
+  minute; Stop must not sit behind it. }
+function WaitUnlessCancelled(const Cfg: TToolLoopConfig; Ms: Integer): Boolean;
+var
+  Slice: Integer;
+begin
+  Result := True;
+  while Ms > 0 do
+  begin
+    if Assigned(Cfg.ShouldCancel) and Cfg.ShouldCancel() then Exit(False);
+    if Ms > 200 then Slice := 200 else Slice := Ms;
+    Sleep(Slice);
+    Dec(Ms, Slice);
+  end;
 end;
 
 function IsPatchFormatError(const Err: string): Boolean;
@@ -2285,7 +2310,8 @@ const
   ToolArgReplayThreshold = 2048;
 var
   Iter, i, bi, j, fbi, sti: Integer;
-  RetryAttempt, BackoffMs: Integer;
+  RetryAttempt, BackoffMs, MaxWaitMs: Integer;
+  RetryCancelled: Boolean;
   Tools: TToolDefinitionArray;
   FallbackModel: string;
   Resp: TLLMResponse;
@@ -2758,19 +2784,39 @@ begin
        on it wastes a healthy primary and, with no fallbacks configured, used
        to fall through to the no-tool-call nudge path and get retried by
        accident. Bounded, with the backoff doubling per attempt. *)
+    (* The wait between tries is our own backoff, or what the provider
+       asked for when that is longer: a per-minute limit says "retry in
+       37s", and retrying after 750 ms and 1.5 s just spent both tries
+       inside the same minute. A wait longer than ProviderRetryMaxWaitMs
+       (a daily quota says hours) gets no retry at all. *)
     CallModel := Cfg.Model;   { whose answer Resp is -- a fallback's, after the walk }
     CallProvider := ProviderEntryName(Cfg.Provider);
     RetryAttempt := 0;
+    RetryCancelled := False;
+    MaxWaitMs := Cfg.ProviderRetryMaxWaitMs;
+    if MaxWaitMs <= 0 then MaxWaitMs := DefaultProviderRetryMaxWaitMs;
     while IsTransientHttpStatus(Resp.StatusCode)
           and (RetryAttempt < Cfg.ProviderRetryAttempts) do
     begin
+      if Resp.RetryAfterMs > MaxWaitMs then
+      begin
+        LogWarn('provider returned status=%d and asks to wait %d s -- longer ' +
+                'than provider_retry_max_wait_ms (%d ms), so no retry',
+                [Resp.StatusCode, (Resp.RetryAfterMs + 999) div 1000, MaxWaitMs]);
+        Break;
+      end;
       Inc(RetryAttempt);
       BackoffMs := Cfg.ProviderRetryBackoffMs;
       for i := 2 to RetryAttempt do BackoffMs := BackoffMs * 2;
+      if Resp.RetryAfterMs > BackoffMs then BackoffMs := Resp.RetryAfterMs;
       LogWarn('provider returned status=%d -- retry %d/%d after %d ms',
               [Resp.StatusCode, RetryAttempt, Cfg.ProviderRetryAttempts,
                BackoffMs]);
-      Sleep(BackoffMs);
+      if not WaitUnlessCancelled(Cfg, BackoffMs) then
+      begin
+        RetryCancelled := True;
+        Break;
+      end;
       try
         Resp := Cfg.Provider.Chat(CallHist, Tools, Cfg.Model, LiveOptions);
         LastProviderErrText := '';
@@ -2786,7 +2832,8 @@ begin
       end;
     end;
 
-    if IsRetryableStatus(Resp.StatusCode) and (Length(Cfg.Fallbacks) > 0) then
+    if IsRetryableStatus(Resp.StatusCode) and (Length(Cfg.Fallbacks) > 0)
+       and not RetryCancelled then
     begin
       LogWarn('provider primary returned status=%d, walking %d fallback(s)',
               [Resp.StatusCode, Length(Cfg.Fallbacks)]);

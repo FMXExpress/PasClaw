@@ -457,6 +457,7 @@ begin
     else
       Result.Content := Format('%s error: status=%d msg=%s', [FDisplayName, Resp.StatusCode, Resp.ErrorMsg]);
     Result.FinishReason := 'error';
+    Result.RetryAfterMs := RetryAfterHeaderMs(Resp.RespHeaders);
   end;
 end;
 

@@ -78,6 +78,12 @@ type
       chain. Successful responses set StatusCode := 200; non-HTTP
       errors (DNS, TLS, socket) set StatusCode := -1. }
     StatusCode: Integer;
+    { How long the provider asked the caller to wait before trying again,
+      in milliseconds: a Retry-After header, or Gemini's RetryInfo. 0 when
+      it named none. The tool loop's same-provider retry waits at least
+      this long, and doesn't retry at all when it is longer than
+      provider_retry_max_wait_ms -- a daily quota asks for hours. }
+    RetryAfterMs: Integer;
   end;
 
   TStreamChunk = record

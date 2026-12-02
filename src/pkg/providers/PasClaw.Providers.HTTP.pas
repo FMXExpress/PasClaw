@@ -146,6 +146,12 @@ function GetURLToStreamGuarded(const URL: string;
 
 function MakeHeader(const Name, Value: string): THeaderPair;
 
+{ The wait a response asked for, in milliseconds: `retry-after-ms`
+  (OpenAI sends it), else `Retry-After` in seconds, decimals allowed.
+  0 when there is neither, or when Retry-After is an HTTP date -- the
+  caller's own backoff applies then. }
+function RetryAfterHeaderMs(const Headers: THeaderPairs): Integer;
+
 { Returns True if Indy can load OpenSSL; otherwise False and ErrMsg
   contains an actionable message naming the DLLs and the override env
   var. Safe to call multiple times -- probing happens once and caches. }
@@ -181,6 +187,36 @@ function MakeHeader(const Name, Value: string): THeaderPair;
 begin
   Result.Name  := Name;
   Result.Value := Value;
+end;
+
+function RetryAfterHeaderMs(const Headers: THeaderPairs): Integer;
+
+  function Lookup(const Name: string): string;
+  var i: Integer;
+  begin
+    Result := '';
+    for i := 0 to High(Headers) do
+      if SameText(Headers[i].Name, Name) then Exit(Trim(Headers[i].Value));
+  end;
+
+  { Val, not StrToFloat: a header's decimal point is '.' whatever the locale. }
+  function Num(const S: string; out V: Double): Boolean;
+  var Code: Integer;
+  begin
+    Val(S, V, Code);
+    Result := (S <> '') and (Code = 0) and (V > 0);
+  end;
+
+var
+  V: Double;
+begin
+  Result := 0;
+  if Num(Lookup('retry-after-ms'), V) then
+    V := V / 1000
+  else if not Num(Lookup('Retry-After'), V) then
+    Exit;
+  if V * 1000 >= MaxInt then Result := MaxInt
+                        else Result := Round(V * 1000);
 end;
 
 function MakeHTTPS(URL: string): Boolean;

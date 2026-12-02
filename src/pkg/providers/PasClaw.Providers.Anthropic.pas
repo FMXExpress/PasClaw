@@ -655,6 +655,7 @@ begin
       else
         Result.Content := Format('anthropic error: status=%d msg=%s', [Resp.StatusCode, Resp.ErrorMsg]);
       Result.FinishReason := 'error';
+      Result.RetryAfterMs := RetryAfterHeaderMs(Resp.RespHeaders);
       Exit;
     end;
 
