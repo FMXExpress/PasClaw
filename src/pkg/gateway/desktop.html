@@ -7536,6 +7536,85 @@ function openDisplay() {
 }
 
 /* ==========================================================================
+   /desktop?open=<project> -- open that project's app
+
+   The web UI's App pane links here as "Open in a window". Without a
+   separate apps origin an app cannot be a page of its own (it would be
+   same-origin with the gateway, token and all), so the window it opens in
+   is this desktop's. The link used to be a bare /desktop: the desktop
+   opened and the app did not, since nothing said which one.
+
+   Read once the desktop has loaded its workspace, projects and saved
+   layout, and taken off the address as it is handled: the window it opens
+   is in the saved layout from then on, so a reload brings it back by
+   itself, and a reload after it was closed must not open it again. A
+   desktop that could not load -- a gateway that wants its token -- never
+   gets here and leaves the address alone, so the reload after the token
+   is saved still opens the app.
+
+   The gateway answers for its active workspace, as it does for the web
+   UI, so a project missing here is said to be missing from THIS
+   workspace, never skipped in silence; the same for a project with no app.
+   ========================================================================== */
+
+function openLinkNote(lines, action) {
+  const w = createWindow({ key: "open-link", title: "Open App", width: 380, height: 190,
+                           max: false, icon: "app" });
+  w.body.textContent = "";
+  for (const t of lines) w.body.appendChild(el("p", null, t));
+  if (action) {
+    const b = el("button", "btn", action.label);
+    b.addEventListener("click", () => { closeWindow(w); action.run(); });
+    w.body.appendChild(b);
+  }
+  return w;
+}
+
+async function openFromLink() {
+  let q;
+  try { q = new URLSearchParams(location.search); } catch { return; }
+  if (!q.has("open")) return;
+  const project = (q.get("open") || "").trim();
+  q.delete("open");
+  try {
+    const rest = q.toString();
+    history.replaceState(history.state, "",
+      location.pathname + (rest ? "?" + rest : "") + location.hash);
+  } catch {}
+  if (!project) return;
+  let app = null;
+  try { app = await api("/v1/apps/" + encodeURIComponent(project)); }
+  catch (e) {
+    if (e.status !== 404) {
+      openLinkNote([`Could not open "${project}":`, e.message]);
+      return;
+    }
+  }
+  if (!app) {
+    const cur = S.workspaces.find(w => w.name === S.active);
+    const ws = (cur && cur.label) || S.active || "";
+    const lines = [`There is no project "${project}" in this workspace` +
+                   (ws ? ` (${ws})` : "") + "."];
+    if (S.workspaces.length > 1)
+      lines.push("If it is in another workspace, switch to that one " +
+                 "(Menu -> Switch Workspace...) and open it there.");
+    openLinkNote(lines);
+    return;
+  }
+  if (!app.exists) {
+    const p = S.projects.find(x => x.name === project);
+    openLinkNote([`"${(p && p.title) || project}" has no app yet. ` +
+                  "Its conversation is where it gets built."],
+                 { label: "Open its conversation", run: () => openChat(project) });
+    return;
+  }
+  /* The desktop's own path, as a double-click on the icon takes: a web
+     app's window, or a process app's Run window. An app already open
+     (restored with the layout) is raised, not opened twice. */
+  await openApp(project);
+}
+
+/* ==========================================================================
    Boot
    ========================================================================== */
 
@@ -7590,6 +7669,8 @@ async function boot() {
     return;
   }
   paintTree();
+  /* Last: over the restored layout, and only once the desktop loaded. */
+  try { await openFromLink(); } catch {}
 }
 boot();
 </script>

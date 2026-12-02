@@ -365,6 +365,29 @@ conversation (`desktop-<slug>`, the one this desktop opens), and
 window there too: the exact command from the gateway's 409, the declared
 permissions, Run / Stop / Open and the log.
 
+### Opening an app from a link
+
+`/desktop?open=<project>` opens the desktop with that project's app on it:
+once the desktop has loaded its workspace, projects and saved layout, it
+opens the app the way a double-click on its icon does -- a web app's
+window, or a process app's Run window -- and raises it instead if the
+layout already brought it back. The web UI's App pane links here as
+**Open in a window** when apps share the gateway's origin (with
+`--apps-port` it opens the app's own URL instead). The parameter is taken
+off the address as it is handled: the window is in the saved layout from
+then on, so a reload brings it back by itself, and a reload after it was
+closed does not reopen it. A desktop that cannot load yet -- a gateway
+that wants its token -- keeps the parameter, so the reload after the
+token is saved still opens the app.
+
+The gateway answers for its active workspace, so a project that is not
+in it -- a mistyped name, or one in another workspace -- gets a note
+saying there is no such project in this workspace, naming it (and, with
+more than one workspace, pointing at **Switch Workspace**); a project with
+no app yet gets a note with a button to its conversation. Nothing opens in
+silence, and nothing switches workspace on its own. A desktop already
+open in another tab is not reused: the link opens a new one.
+
 ### Running the process kinds
 
 ```
@@ -1114,7 +1137,7 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | GET/POST | `/v1/pages` | history / generate |
 | GET/DELETE | `/v1/pages/<id>` | inspect / remove |
 | GET | `/pages/<id>/` | rendered document |
-| GET | `/desktop` | the web desktop client |
+| GET | `/desktop` | the web desktop client (`?open=<project>`: [open that project's app](#opening-an-app-from-a-link)) |
 
 `/v1/fs` (already part of the gateway) backs the **File Manager** window.
 Opening an `.html` file from it loads it in a **new Browser tab** rather than
@@ -1175,8 +1198,11 @@ rules and its idempotent merge, and blueprint data hygiene -- and
 `test-project-app`, the `project` tool's action `app` (its writes, the
 merge, every refusal) and the conversation link. It also runs as part of
 plain `make test`, with `test-app-link-e2e` (the link and its events over
-HTTP, against the binary) and `test-webui-app-builder-e2e` (New app,
-Projects, the App pane and a process app's Run, in Chromium). `test-client-api` additionally exercises the
+HTTP, against the binary), `test-webui-app-builder-e2e` (New app,
+Projects, the App pane and a process app's Run, in Chromium) and
+`test-webui-desktop-open-e2e` (the App pane's **Open in a window**, followed
+into the desktop, and `/desktop?open=` for a process app, a missing
+project and a project with no app). `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
 `PASCLAW_TEST_GATEWAY` is set, and skips itself otherwise.
 

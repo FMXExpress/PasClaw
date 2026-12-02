@@ -369,7 +369,7 @@ pasclaw.set("greeting", "hello from the state store")
     await until(async () => (await page.getAttribute("#rc-app-wrap iframe", "src")) !== appBefore, "a reloaded frame", 4000)
       .then(() => ok("Reload loads the app afresh"), e => fail(e.message));
     const openHref = await page.getAttribute("#rc-app-open", "href");
-    check(openHref === "/desktop", "\"Open in a window\" goes to the desktop (apps share this origin here)",
+    check(openHref === "/desktop?open=demo-app", "\"Open in a window\" goes to the desktop, naming the app (apps share this origin here)",
       "the open-in-a-window link is " + openHref);
     holds.set("HOLD-2", true);
 
