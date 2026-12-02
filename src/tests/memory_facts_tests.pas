@@ -10,6 +10,7 @@ program memory_facts_tests;
     - Delete removes it entirely
     - Count(false) ignores superseded; Count(true) includes them
     - Facts persist across Close/Open (durable)
+    - Open waits for another connection's lock rather than failing
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -17,7 +18,9 @@ program memory_facts_tests;
 {$IFDEF FPC}{$CODEPAGE UTF8}{$ENDIF}
 
 uses
-  SysUtils,
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils, Classes,
+  {$IFDEF FPC}sqlite3dyn,{$ENDIF}
   PasClaw.Utils,
   PasClaw.Memory.Distill,
   PasClaw.Memory.Facts;
@@ -52,6 +55,65 @@ end;
 
 const
   TODAY = '2026-06-26';
+
+{$IFDEF FPC}
+type
+  { Ends the other connection's exclusive transaction after a while. }
+  TLockReleaser = class(TThread)
+  public
+    Db: psqlite3;
+    DelayMs: Integer;
+    procedure Execute; override;
+  end;
+
+procedure TLockReleaser.Execute;
+begin
+  Sleep(DelayMs);
+  sqlite3_exec(Db, 'COMMIT', nil, nil, nil);
+end;
+
+procedure RunBusyTests;
+{ Another connection holds facts.db (an exclusive transaction) when the
+  store opens. Open used to fail at once with "database is locked" -- the
+  gateway's 500 on POST /v1/memory/facts under load. It now waits for the
+  lock, which is let go 600 ms later, and the fact goes in. }
+var
+  DbPath: string;
+  Store: IFactStore;
+  Holder: psqlite3;
+  Releaser: TLockReleaser;
+  Opened: Boolean;
+  Id: Int64;
+begin
+  DbPath := JoinPath(GTmpDir, 'busy-facts.db');
+  Store := NewFactStore;
+  AssertTrue(Store.Open(DbPath), 'busy: create the store');
+  Store.Close;
+
+  InitializeSqlite;
+  Holder := nil;
+  AssertTrue(sqlite3_open(PAnsiChar(AnsiString(DbPath)), @Holder) = SQLITE_OK, 'busy: a second connection');
+  AssertTrue(sqlite3_exec(Holder, 'BEGIN EXCLUSIVE', nil, nil, nil) = SQLITE_OK, 'busy: it takes the lock');
+  Releaser := TLockReleaser.Create(True);
+  Releaser.Db := Holder;
+  Releaser.DelayMs := 600;
+  Releaser.FreeOnTerminate := False;
+  Releaser.Start;
+  try
+    Store := NewFactStore;
+    Opened := Store.Open(DbPath);
+    AssertTrue(Opened, 'busy: Open waits for the lock instead of failing (' + Store.LastError + ')');
+    Id := Store.Add(MkFact('Waited for the lock', 'static', 'user', '', 0.9), 2000);
+    AssertTrue(Id > 0, 'busy: the fact goes in once the lock is free');
+    Store.Close;
+  finally
+    Releaser.WaitFor;
+    Releaser.Free;
+    sqlite3_close(Holder);
+    ReleaseSqlite;
+  end;
+end;
+{$ENDIF}
 
 procedure RunTests;
 var
@@ -501,6 +563,10 @@ begin
     WriteLn('  ok: event_date round-trip + proactive upcoming block');
     RunDedupDatesTests;
     WriteLn('  ok: dedup folds in event/expiry dates without wiping them');
+    {$IFDEF FPC}
+    RunBusyTests;
+    WriteLn('  ok: Open waits for another connection''s lock instead of failing');
+    {$ENDIF}
     WriteLn('PASS');
   finally
     {$IFDEF UNIX}
