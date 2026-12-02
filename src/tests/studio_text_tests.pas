@@ -41,7 +41,11 @@ program studio_text_tests;
     - the Workflow tab: tool names, sorting, the summary, rows saved and
       waiting, steps, the state, the leave question, a refused save;
     - the Settings tab: sections, what a search shows, parent paths, where
-      the selection goes, model paths, counts, the state line.
+      the selection goes, model paths, counts, the state line;
+    - the Background tab: durations, states, rows, facts, the summary,
+      transcript lines, follow-up replies;
+    - chat's Context panel: token counts, shares, the glance, the total,
+      a part's line, the note.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -1042,6 +1046,120 @@ begin
   CheckEq(ConfigStateText(True, False), 'As saved in config.json', 'as saved');
 end;
 
+procedure TestBackground;
+var
+  J: TBgJob;
+begin
+  WriteLn('the Background tab');
+  CheckEq(BgDurationText(45), '45s', 'seconds');
+  CheckEq(BgDurationText(-3), '0s', 'never negative');
+  CheckEq(BgDurationText(125), '2m 05s', 'minutes, seconds padded');
+  CheckEq(BgDurationText(600), '10m 00s', 'whole minutes');
+  CheckEq(BgDurationText(3725), '1h 02m', 'hours, minutes padded');
+  CheckEq(BgStateLabel('running', False), 'Running', 'running');
+  CheckEq(BgStateLabel('running', True), 'Stopping', 'cancelled, still finishing');
+  CheckEq(BgStateLabel('done', True), 'Done', 'stopping only while running');
+  CheckEq(BgStateLabel('cancelled', False), 'Cancelled', 'cancelled');
+  CheckEq(BgStateLabel('queued', False), 'Queued', 'a state not known yet: capitalised');
+
+  J := Default(TBgJob);
+  J.ExitCode := -1;
+  J.Handle := 'bg_7';
+  J.Kind := 'subagent';
+  J.State := 'running';
+  J.ElapsedSec := 125;
+  J.Prompt := 'Find the'#10'release notes';
+  CheckEq(BgJobTitle(J), 'Subagent' + META_SEP + 'Running' + META_SEP + '2m 05s', 'a subagent with no agent name');
+  J.Agent := 'researcher';
+  CheckEq(BgJobTitle(J), 'researcher' + META_SEP + 'Running' + META_SEP + '2m 05s', 'named');
+  CheckEq(BgJobLine(J), 'Find the release notes', 'running: what it was asked, on one line');
+  J.ResultPreview := 'partial';
+  CheckEq(BgJobLine(J), 'Find the release notes', 'running: not a partial result');
+  J.State := 'done';
+  CheckEq(BgJobLine(J), 'partial', 'done: what came of it');
+  J.State := 'failed';
+  J.Error := 'model refused';
+  CheckEq(BgJobLine(J), 'Failed: model refused', 'failed: why');
+  J := Default(TBgJob);
+  J.ExitCode := -1;
+  J.Kind := 'shell';
+  J.State := 'running';
+  J.Prompt := 'make test';
+  CheckEq(BgJobTitle(J), 'Shell' + META_SEP + 'Running' + META_SEP + '0s', 'a command');
+  CheckEq(BgJobLine(J), '$ make test', 'the command');
+
+  J.Handle := 'bg_3';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'no chat', 'running, no chat: nothing about delivery');
+  J.State := 'done';
+  J.Session := 'abc';
+  J.StartedAt := '10:00';
+  J.FinishedAt := '10:02';
+  J.ExitCode := 0;
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'exit code 0' + META_SEP + 'its chat hasn''t read the result yet',
+    'finished: times, exit code 0 shown, not delivered');
+  J.Delivered := True;
+  J.ExitCode := -1;
+  J.ContinuedBy := 'bg_4';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'its chat has the result' + META_SEP + 'continued by bg_4',
+    'delivered, continued');
+
+  CheckEq(BgSummaryText(0, 0, False), 'No background jobs', 'none');
+  CheckEq(BgSummaryText(0, 0, True), 'No background jobs in this chat', 'none in this chat');
+  CheckEq(BgSummaryText(3, 1, False), '3 jobs' + META_SEP + '1 running', 'some running');
+  CheckEq(BgSummaryText(1, 0, True), '1 job', 'one, done');
+
+  CheckEq(BgTranscriptEntry('system', 'You are', '', []), '', 'the system prompt left out');
+  CheckEq(BgTranscriptEntry('user', ' Find it ', '', []), '> Find it', 'the task');
+  CheckEq(BgTranscriptEntry('assistant', 'Looking.', '', ['web_search("x")', 'read_file("a")']),
+    'Looking.'#10'  -> web_search("x")'#10'  -> read_file("a")', 'a reply and its calls');
+  CheckEq(BgTranscriptEntry('assistant', '', '', ['ls()']), '  -> ls()', 'calls alone');
+  CheckEq(BgTranscriptEntry('tool', 'long'#10'output', 'ls: 3 files', []), '  <- ls: 3 files', 'a result''s line');
+  CheckEq(BgTranscriptEntry('tool', 'raw'#10'out', '', []), '  <- raw out', 'no line: the content, on one line');
+
+  CheckEq(BgMessageReplyText(202, 'bg_9', ''), 'Sent. It continues as a new job, bg_9.', 'started');
+  CheckEq(BgMessageReplyText(409, '', ''), 'Not sent: the job is still running.', 'still running');
+  CheckEq(BgMessageReplyText(409, '', 'no agent named x'), 'Not sent: no agent named x', 'the route''s reason');
+  Check(Pos('as many background jobs as allowed', BgMessageReplyText(429, '', 'cap')) > 0, 'at the cap');
+  CheckEq(BgMessageReplyText(500, '', ''), 'Not sent (HTTP 500).', 'anything else');
+end;
+
+procedure TestContext;
+begin
+  WriteLn('chat''s Context panel');
+  CheckEq(FmtTokens(950), '950', 'under a thousand');
+  CheckEq(FmtTokens(1000), '1k', 'a thousand, no .0');
+  CheckEq(FmtTokens(1249), '1.2k', 'one decimal');
+  CheckEq(FmtTokens(1250), '1.3k', 'half up');
+  CheckEq(FmtTokens(12400), '12k', 'tens of thousands');
+  CheckEq(FmtTokens(999400), '999k', 'just under a million');
+  CheckEq(FmtTokens(1500000), '1.5M', 'millions');
+  CheckEq(FmtTokens(2000000), '2M', 'whole millions');
+  CheckEq(TokenPercent(5, 0), '', 'no whole');
+  CheckEq(TokenPercent(1, 10000), '<0.1%', 'a sliver');
+  CheckEq(TokenPercent(0, 100), '0%', 'nothing');
+  CheckEq(TokenPercent(25, 1000), '2.5%', 'a decimal under 10%');
+  CheckEq(TokenPercent(30, 1000), '3%', 'no .0');
+  CheckEq(TokenPercent(126, 1000), '13%', 'whole above 10%');
+  CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
+  CheckEq(ContextGlance(12400, 0), '12k', 'no window');
+  CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');
+  CheckEq(ContextTotalText(12400, 100000, 'compaction'), '12k of 100k tokens' + META_SEP + '12% of the compaction point', 'against the compaction point');
+  CheckEq(ContextTotalText(12400, 0, 'unknown'), '12k tokens', 'nothing to measure against');
+  CheckEq(ContextCategoryLine('System prompt', 4210, 200000), 'System prompt' + META_SEP + '4,210 tokens' + META_SEP + '2.1%', 'a part');
+  CheckEq(ContextCategoryLine('Tools', 4210, 0), 'Tools' + META_SEP + '4,210 tokens', 'no whole');
+  CheckEq(ContextNoteText('config', 200000, True, 150000, 12000, 138000),
+    'PasClaw summarises older messages once a call sends more than 150k: 12k counted now, 138k to go.', 'compaction ahead');
+  CheckEq(ContextNoteText('config', 200000, True, 150000, 151000, 0),
+    'PasClaw summarises older messages once a call sends more than 150k: 151k counted now, so the next turn compacts.', 'compaction next');
+  CheckEq(ContextNoteText('unknown', 0, False, 0, 0, 0),
+    'No context window is set for this model and compaction is off.', 'nothing known');
+  Check(Pos('measured against the compaction point (100k)', ContextNoteText('compaction', 100000, True, 100000, 10, 99990)) > 0,
+    'the window is the compaction point');
+  CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -1133,6 +1251,8 @@ begin
   TestVault;
   TestWorkflow;
   TestSettings;
+  TestBackground;
+  TestContext;
   TestMarkdown;
   if Failures > 0 then
   begin

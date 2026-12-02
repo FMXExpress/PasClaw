@@ -45,6 +45,11 @@ unit PasclawText;
       (the web UI's sections), which entries a search or a section shows,
       where the selection goes when its entry is gone, which values are
       models (they get a picker), the entry count and the state line.
+    - The Background tab: a job's state and how long it ran, its row, its
+      facts, its transcript; what a Stop or a follow-up message did.
+    - Chat's Context panel: token counts as the web UI writes them (12k,
+      1.5M), shares, the total against the window, each part's line and
+      how far compaction is.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -714,6 +719,83 @@ function ConfigCountText(Shown, Total: Integer): string;
 
 (* The editor's state: not loaded, unsaved changes, or as saved. *)
 function ConfigStateText(Loaded, Dirty: Boolean): string;
+
+type
+  (* A background job as GET /v1/background lists it: a subagent
+     (spawn_background) or a shell command (shell_background), from any
+     chat. ExitCode -1: none. *)
+  TBgJob = record
+    Handle: string;
+    Kind: string;
+    Agent: string;
+    Prompt: string;
+    State: string;
+    Stopping: Boolean;
+    StartedAt: string;
+    FinishedAt: string;
+    ElapsedSec: Int64;
+    Session: string;
+    ResultPreview: string;
+    Error: string;
+    ExitCode: Integer;
+    Delivered: Boolean;
+    CanCancel: Boolean;
+    CanMessage: Boolean;
+    ContinuedFrom: string;
+    ContinuedBy: string;
+    Worktree: string;
+  end;
+  TBgJobs = array of TBgJob;
+
+(* 45s, 2m 05s, 1h 02m. *)
+function BgDurationText(Sec: Int64): string;
+
+(* Running, Stopping (cancelled, its call still finishing), Done, Failed,
+   Cancelled. *)
+function BgStateLabel(const State: string; Stopping: Boolean): string;
+
+(* A row: "researcher · Running · 2m 05s" ("Subagent" when it names no
+   agent, "Shell" for a command), then what it was asked or what came of
+   it. *)
+function BgJobTitle(const J: TBgJob): string;
+function BgJobLine(const J: TBgJob): string;
+
+(* The detail's facts: handle, its chat, started, finished, exit code,
+   delivered or not, continued from / by, worktree. *)
+function BgJobFacts(const J: TBgJob): string;
+
+(* "3 jobs · 1 running", or, with none, "No background jobs" (ThisChat:
+   "... in this chat"). *)
+function BgSummaryText(Total, Running: Integer; ThisChat: Boolean): string;
+
+(* A transcript message as the detail prints it: the task with "> ", the
+   reply as written, each tool call "  -> " its line, a tool's result
+   "  <- " its line; a system message is left out. *)
+function BgTranscriptEntry(const Role, Content, ToolLine: string;
+  const CallLines: array of string): string;
+
+(* What a follow-up message did, from the route's status. *)
+function BgMessageReplyText(Status: Integer; const NewHandle, Error: string): string;
+
+(* Token counts the web UI's way: 950, 1.2k, 12k, 1.5M. *)
+function FmtTokens(N: Int64): string;
+
+(* N as a share of OfN: "6%", "2.5%", "<0.1%"; '' without a whole. *)
+function TokenPercent(N, OfN: Int64): string;
+
+(* The Context button's glance: "12k · 6%", or "12k" with no window. *)
+function ContextGlance(Total, Window: Int64): string;
+
+(* "12k of 200k tokens · 6%", "... of the compaction point", or
+   "12k tokens". *)
+function ContextTotalText(Total, Window: Int64; const Source: string): string;
+
+(* A part's line: "System prompt · 4,210 tokens · 2%". *)
+function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
+
+(* What the counts are measured against, and how far compaction is. *)
+function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
+  Threshold, Counted, Remaining: Int64): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -3143,6 +3225,272 @@ begin
     Result := 'Unsaved changes: Save sends them'
   else
     Result := 'As saved in config.json';
+end;
+
+{ ---- the Background tab ---- }
+
+function BgDurationText(Sec: Int64): string;
+var
+  M, S: Int64;
+begin
+  if Sec < 0 then
+    Sec := 0;
+  if Sec < 60 then
+    Exit(IntToStr(Sec) + 's');
+  M := Sec div 60;
+  S := Sec mod 60;
+  if M < 60 then
+  begin
+    Result := IntToStr(M) + 'm ';
+    if S < 10 then
+      Result := Result + '0';
+    Exit(Result + IntToStr(S) + 's');
+  end;
+  Result := IntToStr(M div 60) + 'h ';
+  if M mod 60 < 10 then
+    Result := Result + '0';
+  Result := Result + IntToStr(M mod 60) + 'm';
+end;
+
+function BgStateLabel(const State: string; Stopping: Boolean): string;
+begin
+  if Stopping and (State = 'running') then
+    Result := 'Stopping'
+  else if State = 'running' then
+    Result := 'Running'
+  else if State = 'done' then
+    Result := 'Done'
+  else if State = 'failed' then
+    Result := 'Failed'
+  else if State = 'cancelled' then
+    Result := 'Cancelled'
+  else if State = '' then
+    Result := 'Unknown'
+  else
+    Result := UpperCase(Copy(State, 1, 1)) + Copy(State, 2, MaxInt);
+end;
+
+function BgJobTitle(const J: TBgJob): string;
+begin
+  if J.Kind = 'shell' then
+    Result := 'Shell'
+  else if Trim(J.Agent) <> '' then
+    Result := Trim(J.Agent)
+  else
+    Result := 'Subagent';
+  Result := Result + META_SEP + BgStateLabel(J.State, J.Stopping) + META_SEP +
+    BgDurationText(J.ElapsedSec);
+end;
+
+function BgJobLine(const J: TBgJob): string;
+begin
+  if (J.State = 'failed') and (Trim(J.Error) <> '') then
+    Result := 'Failed: ' + OneLineSnippet(J.Error, 200)
+  else if (J.State <> 'running') and (Trim(J.ResultPreview) <> '') then
+    Result := OneLineSnippet(J.ResultPreview, 200)
+  else if J.Kind = 'shell' then
+    Result := '$ ' + OneLineSnippet(J.Prompt, 200)
+  else
+    Result := OneLineSnippet(J.Prompt, 200);
+end;
+
+function BgJobFacts(const J: TBgJob): string;
+
+  procedure Add(var S: string; const Part: string);
+  begin
+    if Part = '' then
+      Exit;
+    if S <> '' then
+      S := S + META_SEP;
+    S := S + Part;
+  end;
+
+var
+  S: string;
+begin
+  S := '';
+  Add(S, J.Handle);
+  if J.Session <> '' then
+    Add(S, 'chat ' + J.Session)
+  else
+    Add(S, 'no chat');
+  if J.StartedAt <> '' then
+    Add(S, 'started ' + J.StartedAt);
+  if J.FinishedAt <> '' then
+    Add(S, 'finished ' + J.FinishedAt);
+  if J.ExitCode >= 0 then
+    Add(S, 'exit code ' + IntToStr(J.ExitCode));
+  if J.State <> 'running' then
+  begin
+    if J.Delivered then
+      Add(S, 'its chat has the result')
+    else
+      Add(S, 'its chat hasn''t read the result yet');
+  end;
+  if J.ContinuedFrom <> '' then
+    Add(S, 'continues ' + J.ContinuedFrom);
+  if J.ContinuedBy <> '' then
+    Add(S, 'continued by ' + J.ContinuedBy);
+  if J.Worktree <> '' then
+    Add(S, 'worktree ' + J.Worktree);
+  Result := S;
+end;
+
+function BgSummaryText(Total, Running: Integer; ThisChat: Boolean): string;
+begin
+  if Total = 0 then
+  begin
+    if ThisChat then
+      Result := 'No background jobs in this chat'
+    else
+      Result := 'No background jobs';
+    Exit;
+  end;
+  Result := CountNoun(Total, 'job', 'jobs');
+  if Running > 0 then
+    Result := Result + META_SEP + IntToStr(Running) + ' running';
+end;
+
+function BgTranscriptEntry(const Role, Content, ToolLine: string;
+  const CallLines: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  if Role = 'system' then
+    Exit;
+  if Role = 'user' then
+    Result := '> ' + Trim(Content)
+  else if Role = 'tool' then
+  begin
+    if ToolLine <> '' then
+      Result := '  <- ' + ToolLine
+    else
+      Result := '  <- ' + OneLineSnippet(Content, 200);
+  end
+  else
+  begin
+    Result := Trim(Content);
+    for i := 0 to High(CallLines) do
+    begin
+      if Result <> '' then
+        Result := Result + #10;
+      Result := Result + '  -> ' + CallLines[i];
+    end;
+  end;
+end;
+
+function BgMessageReplyText(Status: Integer; const NewHandle, Error: string): string;
+begin
+  case Status of
+    202:
+      Result := 'Sent. It continues as a new job, ' + NewHandle + '.';
+    409:
+      if Error <> '' then
+        Result := 'Not sent: ' + Error
+      else
+        Result := 'Not sent: the job is still running.';
+    429:
+      Result := 'Not sent: as many background jobs as allowed are running. Try ' +
+        'again when one finishes.';
+  else
+    if Error <> '' then
+      Result := 'Not sent: ' + Error
+    else
+      Result := 'Not sent (HTTP ' + IntToStr(Status) + ').';
+  end;
+end;
+
+{ ---- Chat's Context panel ---- }
+
+function FmtTokens(N: Int64): string;
+var
+  T: Int64;
+begin
+  if N < 0 then
+    N := 0;
+  if N < 1000 then
+    Exit(IntToStr(N));
+  if N < 10000 then
+  begin
+    T := (N + 50) div 100;
+    if T mod 10 = 0 then
+      Exit(IntToStr(T div 10) + 'k');
+    Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + 'k');
+  end;
+  if N < 1000000 then
+    Exit(IntToStr((N + 500) div 1000) + 'k');
+  T := (N + 50000) div 100000;
+  if T mod 10 = 0 then
+    Result := IntToStr(T div 10) + 'M'
+  else
+    Result := IntToStr(T div 10) + '.' + IntToStr(T mod 10) + 'M';
+end;
+
+function TokenPercent(N, OfN: Int64): string;
+var
+  P: Double;
+  T: Int64;
+begin
+  if OfN <= 0 then
+    Exit('');
+  P := N * 100.0 / OfN;
+  if (P > 0) and (P < 0.1) then
+    Exit('<0.1%');
+  if P < 10 then
+  begin
+    T := Trunc(P * 10 + 0.5);
+    if T mod 10 = 0 then
+      Exit(IntToStr(T div 10) + '%');
+    Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + '%');
+  end;
+  Result := IntToStr(Trunc(P + 0.5)) + '%';
+end;
+
+function ContextGlance(Total, Window: Int64): string;
+begin
+  Result := FmtTokens(Total);
+  if Window > 0 then
+    Result := Result + META_SEP + TokenPercent(Total, Window);
+end;
+
+function ContextTotalText(Total, Window: Int64; const Source: string): string;
+begin
+  if Window <= 0 then
+    Exit(FmtTokens(Total) + ' tokens');
+  Result := FmtTokens(Total) + ' of ' + FmtTokens(Window) + ' tokens' + META_SEP +
+    TokenPercent(Total, Window);
+  if Source = 'compaction' then
+    Result := Result + ' of the compaction point';
+end;
+
+function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
+begin
+  Result := Name + META_SEP + GroupThousands(Tokens) + ' tokens';
+  if Whole > 0 then
+    Result := Result + META_SEP + TokenPercent(Tokens, Whole);
+end;
+
+function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
+  Threshold, Counted, Remaining: Int64): string;
+begin
+  Result := '';
+  if Source = 'compaction' then
+    Result := 'No context window is set for this model, so this is measured ' +
+      'against the compaction point (' + FmtTokens(Window) + '). Set context_window ' +
+      'in config.json to see all of it. '
+  else if Source = 'unknown' then
+    Result := 'No context window is set for this model and compaction is off. ';
+  if CmpEnabled then
+  begin
+    Result := Result + 'PasClaw summarises older messages once a call sends more ' +
+      'than ' + FmtTokens(Threshold) + ': ' + FmtTokens(Counted) + ' counted now, ';
+    if Remaining > 0 then
+      Result := Result + FmtTokens(Remaining) + ' to go.'
+    else
+      Result := Result + 'so the next turn compacts.';
+  end;
+  Result := Trim(Result);
 end;
 
 { ---- Markdown as text ---- }

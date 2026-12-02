@@ -271,8 +271,28 @@ Studio gets the same pass, one PR per step, measured against
      not saved yet -- it says so instead; Refresh asks before throwing
      them away. Opening the tab loads config.json once instead of
      redrawing the tree every visit.
-15. Chat: the right column (App, Background, Context, Parameters) and a
-    Background tab -- routes Studio does not call yet.
+15. ✅ **Chat and Background** (the web UI's right column, as Studio
+    lays it out).
+   - A Background tab (GET /v1/background): every chat's jobs --
+     subagents and commands -- as rows ("researcher · Running · 2m 05s",
+     then what it was asked or what came of it), all chats or this one,
+     "3 jobs · 1 running". The open job: its facts (its chat, started,
+     finished, exit code, whether its chat has the result, continued
+     from / by, worktree) and its transcript or output; Stop (asks first)
+     while it runs, and a follow-up message for a finished subagent,
+     which goes on as a new job and opens. While one runs the tab looks
+     again every 3 s; the transcript is rewritten only when it changed.
+   - Chat: a Context button whose caption is the next turn's size ("12k ·
+     6%") and whose panel lists the parts (system prompt, tools,
+     messages, free space) against the model's window, with how far
+     compaction is -- POST /v1/context with the body the turn would send.
+     It counts again after each turn, on opening a chat and on New. A
+     Jobs button opens the Background tab on this chat's jobs and counts
+     the ones running.
+   - Parameters already sit under Params. The App pane is left out:
+     Studio has no browser control to show an app in (it would need
+     TWebBrowser and per-platform work); the web UI's App pane and the
+     desktop's window remain the way to use one.
 
 ## Principles (the rules every tab is judged against)
 

@@ -147,6 +147,34 @@ type
     FCheckpointLoadSeq: Integer;
     FChatParamsLayout: TLayout;
     FChatParamsVisible: Boolean;
+    { Chat's Context panel (POST /v1/context) and its button's glance; the
+      Jobs button (this chat's background jobs). }
+    FChatContextVisible: Boolean;
+    FChatContextLayout: TLayout;
+    FContextToggleButton: TButton;
+    FContextTotalLabel: TLabel;
+    FContextList: TListBox;
+    FContextNoteLabel: TLabel;
+    FContextSeq: Integer;
+    FContextGlance: string;
+    FChatJobsButton: TButton;
+    { The Background tab: every chat's background jobs, the one open. }
+    FBgList: TListBox;
+    FBgJobs: TBgJobs;
+    FBgScopeCombo: TComboBox;
+    FBgSummaryLabel: TLabel;
+    FBgTitleLabel: TLabel;
+    FBgMetaLabel: TLabel;
+    FBgDetailMemo: TMemo;
+    FBgDetailText: string;
+    FBgMessageEdit: TEdit;
+    FBgSendButton: TButton;
+    FBgStopButton: TButton;
+    FBgPollTimer: TTimer;
+    FBgListSeq: Integer;
+    FBgDetailSeq: Integer;
+    FBgOpenHandle: string;
+    FBgOpenRunning: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
     FIconButtons: Boolean;
@@ -812,6 +840,24 @@ type
     procedure OnboardingShowClick(Sender: TObject);
     procedure ShowOnboarding;
     procedure ParamsToggleClick(Sender: TObject);
+    procedure ContextToggleClick(Sender: TObject);
+    procedure ContextRefreshClick(Sender: TObject);
+    procedure RenderContextButton;
+    procedure ChatContextRefresh;
+    procedure ChatJobsClick(Sender: TObject);
+    procedure BuildBackgroundPanel(AParent: TFmxObject);
+    procedure BgRefresh;
+    procedure BgRender;
+    procedure BgOpen(const Handle: string);
+    procedure BgRefreshClick(Sender: TObject);
+    procedure BgListChange(Sender: TObject);
+    procedure BgScopeChange(Sender: TObject);
+    procedure BgPollTick(Sender: TObject);
+    procedure BgStopClick(Sender: TObject);
+    procedure BgSendClick(Sender: TObject);
+    procedure BgCopyClick(Sender: TObject);
+    procedure BgMessageKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     function ParseSessionTurns(const JsonText: string): TArray<TChatTurn>;
     procedure PromptChange(Sender: TObject);
     procedure PromptKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
@@ -3288,6 +3334,10 @@ begin
     FModelCombo.Width := IfThen(Narrow, 150, IfThen(Compact, 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
+  if FContextToggleButton <> nil then
+    SetButtonWidth(FContextToggleButton, IfThen(Narrow, 92, 150));
+  if FChatJobsButton <> nil then
+    FChatJobsButton.Visible := ChatW >= 640;
   if FToolsToggleButton <> nil then
   begin
     FToolsToggleButton.Visible := ChatW >= 560;
@@ -4249,6 +4299,11 @@ begin
     'A workflow is a saved chain of tool calls; each one is also a tool the agent can call.');
   BuildWorkflowEditorPanel(EndpointBar.Parent);
 
+  EndpointBar := BuildEndpointTab('background', 'Background', '/v1/background',
+    'Work the agent runs in the background: subagents (spawn_background) and commands ' +
+    '(shell_background), from every chat. Scheduled work is on the Cron tab.');
+  BuildBackgroundPanel(EndpointBar.Parent);
+
   EndpointBar := BuildEndpointTab('vault', 'Vault', '/v1/vault?q=delphi',
     'The pasclaw.dev Code Vault: open-source Object Pascal libraries, components and samples.');
   BuildVaultPanel(EndpointBar.Parent);
@@ -4541,6 +4596,7 @@ end;
 procedure TMasterDetailForm.BuildChatTab;
 var
   Btn: TButton;
+  ContextRow: TLayout;
   Chrome: TRectangle;
   Composer: TLayout;
   Params: TLayout;
@@ -4574,6 +4630,25 @@ begin
   FParamsToggleButton.OnClick := ParamsToggleClick;
   SetControlMargins(FParamsToggleButton, GAP_S, 0, 0, 0);
   RenderParamsButton;
+
+  { What the next turn puts in front of the model: its size on the button,
+    the parts in the panel it opens. }
+  FContextToggleButton := TButton.Create(Self);
+  FContextToggleButton.Parent := TopLine;
+  FContextToggleButton.Align := TAlignLayout.Right;
+  FContextToggleButton.Width := 150;
+  FContextToggleButton.OnClick := ContextToggleClick;
+  SetControlMargins(FContextToggleButton, GAP_S, 0, 0, 0);
+  RenderContextButton;
+
+  FChatJobsButton := TButton.Create(Self);
+  FChatJobsButton.Parent := TopLine;
+  FChatJobsButton.Align := TAlignLayout.Right;
+  FChatJobsButton.Width := BTN_W_M;
+  FChatJobsButton.Text := 'Jobs';
+  FChatJobsButton.Hint := 'This chat''s background jobs, on the Background tab';
+  FChatJobsButton.OnClick := ChatJobsClick;
+  SetControlMargins(FChatJobsButton, GAP_S, 0, 0, 0);
 
   FToolsToggleButton := TButton.Create(Self);
   FToolsToggleButton.Parent := TopLine;
@@ -4751,6 +4826,58 @@ begin
   FSystemMemo.WordWrap := True;
   FSystemMemo.OnChange := ChatParamsChanged;
   LoadPromptPresets;
+
+  { Context: the next turn's size by part, as the web UI's Context pane
+    counts it -- system prompt, tools, messages -- against the model's
+    window, and how far compaction is. }
+  FChatContextLayout := TLayout.Create(Self);
+  FChatContextLayout.Parent := Tab;
+  FChatContextLayout.Align := TAlignLayout.Top;
+  FChatContextLayout.Height := 0;
+  FChatContextLayout.Visible := False;
+  SetControlPadding(FChatContextLayout, 10, GAP_XS, 10, GAP_S);
+
+  Chrome := TRectangle.Create(Self);
+  Chrome.Parent := FChatContextLayout;
+  Chrome.Align := TAlignLayout.Contents;
+  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 6, False);
+  Chrome.SendToBack;
+
+  ContextRow := TLayout.Create(Self);
+  ContextRow.Parent := FChatContextLayout;
+  ContextRow.Align := TAlignLayout.Top;
+  ContextRow.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ContextRow;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Count Again';
+  Btn.OnClick := ContextRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FContextTotalLabel := TLabel.Create(Self);
+  FContextTotalLabel.Parent := ContextRow;
+  FContextTotalLabel.Align := TAlignLayout.Client;
+  FContextTotalLabel.Text := '';
+  FContextTotalLabel.Hint := 'Estimated at about 4 characters a token, the rule ' +
+    'PasClaw''s compaction uses; your provider''s count will differ somewhat.';
+  FContextTotalLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FContextTotalLabel, UI_TEXT, TXT_TITLE, True);
+
+  FContextNoteLabel := TLabel.Create(Self);
+  FContextNoteLabel.Parent := FChatContextLayout;
+  FContextNoteLabel.Align := TAlignLayout.Bottom;
+  FContextNoteLabel.Height := 34;
+  FContextNoteLabel.WordWrap := True;
+  FContextNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FContextNoteLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FContextNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FContextNoteLabel, 0, GAP_XS, 0, 0);
+
+  FContextList := TListBox.Create(Self);
+  FContextList.Parent := FChatContextLayout;
+  FContextList.Align := TAlignLayout.Client;
 
   { A window-level footer, not a tab child: 'below the composer' still left
     it inside the chat tab's padding, a little adrift. On the form's bottom
@@ -5205,6 +5332,11 @@ begin
   end;
   if SameText(ActiveCaption, 'Vault') then
     Exit;   { nothing to load: the tab suggests searches until one is run }
+  if SameText(ActiveCaption, 'Background') then
+  begin
+    BgRefresh;
+    Exit;
+  end;
   if SameText(ActiveCaption, 'Logs') then
   begin
     if not FLogsUserStopped then
@@ -17469,6 +17601,944 @@ begin
     SetStatus('chat params hidden');
 end;
 
+procedure TMasterDetailForm.RenderContextButton;
+var
+  Caption: string;
+begin
+  if FContextToggleButton = nil then
+    Exit;
+  Caption := 'Context';
+  if FContextGlance <> '' then
+    Caption := Caption + ' ' + FContextGlance;
+  if FChatContextVisible then
+    Caption := Caption + ' ' + #$25B4
+  else
+    Caption := Caption + ' ' + #$25BE;
+  FContextToggleButton.Text := Caption;
+  FContextToggleButton.Hint := 'What the next turn puts in front of the model, by part';
+end;
+
+procedure TMasterDetailForm.ContextToggleClick(Sender: TObject);
+begin
+  FChatContextVisible := not FChatContextVisible;
+  if FChatContextLayout <> nil then
+  begin
+    FChatContextLayout.Visible := FChatContextVisible;
+    if FChatContextVisible then
+      FChatContextLayout.Height := 190
+    else
+      FChatContextLayout.Height := 0;
+  end;
+  RenderContextButton;
+  if FChatContextVisible then
+    ChatContextRefresh;
+end;
+
+procedure TMasterDetailForm.ContextRefreshClick(Sender: TObject);
+begin
+  ChatContextRefresh;
+end;
+
+procedure TMasterDetailForm.ChatContextRefresh;
+{ POST /v1/context with the body the next turn would send -- the chat so
+  far, the system prompt, the model and the mode -- for its size by part.
+  Nothing runs on the gateway. The button shows the total; the panel the
+  parts and how far compaction is. Only the latest count lands. }
+var
+  Base: string;
+  Body: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FContextSeq);
+  Seq := FContextSeq;
+  Body := BuildChatPayload(SnapshotTurns, FSystemMemo.Lines.Text, CurrentModel, FMode,
+    '', '', False);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if FChatContextVisible and (FContextTotalLabel <> nil) and
+    (FContextTotalLabel.Text = '') then
+    FContextTotalLabel.Text := 'Counting' + TEXT_ELLIPSIS;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/context', Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          Cat: TJSONObject;
+          Cmp: TJSONValue;
+          CmpOn: Boolean;
+          Counted: Int64;
+          I: Integer;
+          Item: TListBoxItem;
+          Obj: TJSONObject;
+          Remaining: Int64;
+          Root: TJSONValue;
+          Source: string;
+          Threshold: Int64;
+          Total: Int64;
+          Value: TJSONValue;
+          Whole: Int64;
+          Win: TJSONValue;
+          Window: Int64;
+        begin
+          if Seq <> FContextSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            FContextGlance := '';
+            RenderContextButton;
+            if FContextTotalLabel <> nil then
+              FContextTotalLabel.Text := 'Couldn''t count: ' + ErrorText;
+            Exit;
+          end;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            Total := JsonAsInt64(Obj, 'total_tokens');
+            Window := 0;
+            Source := 'unknown';
+            Win := Obj.GetValue('window');
+            if Win is TJSONObject then
+            begin
+              Window := JsonAsInt64(TJSONObject(Win), 'tokens');
+              Source := JsonAsString(TJSONObject(Win), 'source');
+            end;
+            FContextGlance := ContextGlance(Total, Window);
+            RenderContextButton;
+            if FContextTotalLabel <> nil then
+              FContextTotalLabel.Text := ContextTotalText(Total, Window, Source);
+            Whole := Max(Window, Total);
+            if FContextList <> nil then
+            begin
+              FContextList.Clear;
+              Value := Obj.GetValue('categories');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Cat := TJSONObject(Arr.Items[I]);
+                    if JsonAsInt64(Cat, 'tokens') <= 0 then
+                      Continue;
+                    Item := TListBoxItem.Create(FContextList);
+                    Item.Parent := FContextList;
+                    Item.Text := ContextCategoryLine(JsonAsString(Cat, 'label'),
+                      JsonAsInt64(Cat, 'tokens'), Whole);
+                    Item.Height := ROW_FORM;
+                  end;
+              end;
+              if Window > Total then
+              begin
+                Item := TListBoxItem.Create(FContextList);
+                Item.Parent := FContextList;
+                Item.Text := ContextCategoryLine('Free space', Window - Total, Whole);
+                Item.Height := ROW_FORM;
+              end;
+            end;
+            CmpOn := False;
+            Threshold := 0;
+            Counted := 0;
+            Remaining := 0;
+            Cmp := Obj.GetValue('compaction');
+            if Cmp is TJSONObject then
+            begin
+              CmpOn := JsonAsBool(TJSONObject(Cmp), 'enabled');
+              Threshold := JsonAsInt64(TJSONObject(Cmp), 'threshold_tokens');
+              Counted := JsonAsInt64(TJSONObject(Cmp), 'counted_tokens');
+              Remaining := JsonAsInt64(TJSONObject(Cmp), 'remaining_tokens');
+            end;
+            if FContextNoteLabel <> nil then
+            begin
+              FContextNoteLabel.Text := ContextNoteText(Source, Window, CmpOn,
+                Threshold, Counted, Remaining);
+              FContextNoteLabel.Hint := FContextNoteLabel.Text;
+            end;
+          finally
+            Root.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatJobsClick(Sender: TObject);
+begin
+  SelectTabByText('Background');
+  if FBgScopeCombo <> nil then
+    FBgScopeCombo.ItemIndex := 1;   { this chat }
+end;
+
+procedure TMasterDetailForm.BuildBackgroundPanel(AParent: TFmxObject);
+var
+  ActionRow: TLayout;
+  Body: TLayout;
+  Btn: TButton;
+  DetailPane: TLayout;
+  ListPane: TLayout;
+  Panel: TLayout;
+  Row: TLayout;
+  SendRow: TLayout;
+  Title: TLabel;
+begin
+  Panel := TLayout.Create(Self);
+  Panel.Parent := AParent;
+  Panel.Align := TAlignLayout.Client;
+  SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
+  AddPanelChrome(Panel, False);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := Panel;
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := BgRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FBgScopeCombo := TComboBox.Create(Self);
+  FBgScopeCombo.Parent := Row;
+  FBgScopeCombo.Align := TAlignLayout.Left;
+  FBgScopeCombo.Width := 150;
+  FBgScopeCombo.Items.Add('All chats');
+  FBgScopeCombo.Items.Add('This chat');
+  FBgScopeCombo.ItemIndex := 0;
+  FBgScopeCombo.Hint := 'Every chat''s jobs, or only the open chat''s';
+  FBgScopeCombo.OnChange := BgScopeChange;
+  SetControlMargins(FBgScopeCombo, 0, 0, GAP_S, 0);
+
+  FBgSummaryLabel := TLabel.Create(Self);
+  FBgSummaryLabel.Parent := Row;
+  FBgSummaryLabel.Align := TAlignLayout.Client;
+  FBgSummaryLabel.Text := '';
+  FBgSummaryLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FBgSummaryLabel, UI_MUTED, TXT_BODY, False);
+
+  Body := TLayout.Create(Self);
+  Body.Parent := Panel;
+  Body.Align := TAlignLayout.Client;
+  SetControlMargins(Body, 0, GAP_S, 0, 0);
+
+  ListPane := TLayout.Create(Self);
+  ListPane.Parent := Body;
+  ListPane.Align := TAlignLayout.Left;
+  ListPane.Width := 380;
+  SetControlMargins(ListPane, 0, 0, GAP_S, 0);
+  SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(ListPane, True);
+  AddSectionHeader(ListPane, 'Jobs');
+
+  FBgList := TListBox.Create(Self);
+  FBgList.Parent := ListPane;
+  FBgList.Align := TAlignLayout.Client;
+  FBgList.OnChange := BgListChange;
+
+  AddPaneSplitter(Body, TAlignLayout.Left);
+
+  DetailPane := TLayout.Create(Self);
+  DetailPane.Parent := Body;
+  DetailPane.Align := TAlignLayout.Client;
+  SetControlPadding(DetailPane, 10, GAP_S, 10, GAP_S);
+  AddPanelChrome(DetailPane, True);
+
+  FBgTitleLabel := TLabel.Create(Self);
+  FBgTitleLabel.Parent := DetailPane;
+  FBgTitleLabel.Align := TAlignLayout.Top;
+  FBgTitleLabel.Height := H_INPUT;
+  FBgTitleLabel.Text := 'No job open';
+  FBgTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FBgTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FBgTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  FBgMetaLabel := TLabel.Create(Self);
+  FBgMetaLabel.Parent := DetailPane;
+  FBgMetaLabel.Align := TAlignLayout.Top;
+  FBgMetaLabel.Height := 36;
+  FBgMetaLabel.WordWrap := True;
+  FBgMetaLabel.Text := 'Pick a job to see what it was asked and what it did.';
+  FBgMetaLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FBgMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FBgMetaLabel, UI_MUTED, TXT_BODY, False);
+
+  ActionRow := TLayout.Create(Self);
+  ActionRow.Parent := DetailPane;
+  ActionRow.Align := TAlignLayout.Top;
+  ActionRow.Height := ROW_FORM;
+  SetControlMargins(ActionRow, 0, GAP_XS, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ActionRow;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Copy';
+  Btn.OnClick := BgCopyClick;
+
+  FBgStopButton := TButton.Create(Self);
+  FBgStopButton.Parent := ActionRow;
+  FBgStopButton.Align := TAlignLayout.Right;
+  FBgStopButton.Width := BTN_W_M;
+  FBgStopButton.Text := 'Stop';
+  FBgStopButton.Hint := 'Stop the job (asks first)';
+  FBgStopButton.Enabled := False;
+  FBgStopButton.OnClick := BgStopClick;
+  SetControlMargins(FBgStopButton, 0, 0, GAP_S, 0);
+
+  Title := TLabel.Create(Self);
+  Title.Parent := ActionRow;
+  Title.Align := TAlignLayout.Client;
+  Title.Text := 'Transcript';
+  Title.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  { A finished subagent can be asked something more: its conversation
+    goes on as a new job. }
+  SendRow := TLayout.Create(Self);
+  SendRow.Parent := DetailPane;
+  SendRow.Align := TAlignLayout.Bottom;
+  SendRow.Height := ROW_BAR;
+  SetControlMargins(SendRow, 0, GAP_S, 0, 0);
+
+  FBgSendButton := TButton.Create(Self);
+  FBgSendButton.Parent := SendRow;
+  FBgSendButton.Align := TAlignLayout.Right;
+  FBgSendButton.Width := BTN_W_M;
+  FBgSendButton.Text := 'Send';
+  FBgSendButton.Enabled := False;
+  FBgSendButton.OnClick := BgSendClick;
+  SetControlMargins(FBgSendButton, GAP_S, 0, 0, 0);
+
+  FBgMessageEdit := TEdit.Create(Self);
+  FBgMessageEdit.Parent := SendRow;
+  FBgMessageEdit.Align := TAlignLayout.Client;
+  FBgMessageEdit.TextPrompt := 'Follow up: a finished subagent goes on as a new job';
+  FBgMessageEdit.Enabled := False;
+  FBgMessageEdit.OnKeyDown := BgMessageKeyDown;
+
+  FBgDetailMemo := TMemo.Create(Self);
+  FBgDetailMemo.Parent := DetailPane;
+  FBgDetailMemo.Align := TAlignLayout.Client;
+  FBgDetailMemo.ReadOnly := True;
+  FBgDetailMemo.WordWrap := True;
+  SetControlMargins(FBgDetailMemo, 0, GAP_S, 0, 0);
+
+  FBgPollTimer := TTimer.Create(Self);
+  FBgPollTimer.Interval := 3000;
+  FBgPollTimer.Enabled := False;
+  FBgPollTimer.OnTimer := BgPollTick;
+end;
+
+function BgJobFromJson(Obj: TJSONObject): TBgJob;
+{ A job from GET /v1/background (or one job's detail): a command's text
+  comes as "command", a subagent's as "prompt". }
+var
+  V: TJSONValue;
+begin
+  Result := Default(TBgJob);
+  Result.ExitCode := -1;
+  V := Obj.GetValue('handle');
+  if V <> nil then
+    Result.Handle := V.Value;
+  V := Obj.GetValue('kind');
+  if V <> nil then
+    Result.Kind := V.Value;
+  V := Obj.GetValue('agent');
+  if V <> nil then
+    Result.Agent := V.Value;
+  V := Obj.GetValue('command');
+  if V = nil then
+    V := Obj.GetValue('prompt');
+  if V <> nil then
+    Result.Prompt := V.Value;
+  V := Obj.GetValue('state');
+  if V <> nil then
+    Result.State := V.Value;
+  Result.Stopping := Obj.GetValue('stopping') is TJSONTrue;
+  V := Obj.GetValue('started_at');
+  if V <> nil then
+    Result.StartedAt := V.Value;
+  V := Obj.GetValue('finished_at');
+  if V <> nil then
+    Result.FinishedAt := V.Value;
+  V := Obj.GetValue('elapsed_sec');
+  if V is TJSONNumber then
+    Result.ElapsedSec := TJSONNumber(V).AsInt64;
+  V := Obj.GetValue('session');
+  if V <> nil then
+    Result.Session := V.Value;
+  V := Obj.GetValue('result_preview');
+  if V <> nil then
+    Result.ResultPreview := V.Value;
+  V := Obj.GetValue('error');
+  if V <> nil then
+    Result.Error := V.Value;
+  V := Obj.GetValue('exit_code');
+  if V is TJSONNumber then
+    Result.ExitCode := TJSONNumber(V).AsInt;
+  Result.Delivered := Obj.GetValue('delivered') is TJSONTrue;
+  Result.CanCancel := Obj.GetValue('can_cancel') is TJSONTrue;
+  Result.CanMessage := Obj.GetValue('can_message') is TJSONTrue;
+  V := Obj.GetValue('continued_from');
+  if V <> nil then
+    Result.ContinuedFrom := V.Value;
+  V := Obj.GetValue('continued_by');
+  if V <> nil then
+    Result.ContinuedBy := V.Value;
+  V := Obj.GetValue('worktree');
+  if V <> nil then
+    Result.Worktree := V.Value;
+end;
+
+procedure TMasterDetailForm.BgRefresh;
+{ GET /v1/background: every chat's jobs, running first, then newest. It
+  fills the tab and the chat bar's Jobs count; while one runs and the tab
+  is open it looks again every 3 s, and the open job's transcript with it.
+  Only the latest load lands. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FBgListSeq);
+  Seq := FBgListSeq;
+  if FBgPollTimer <> nil then
+    FBgPollTimer.Enabled := False;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if (FBgList <> nil) and (FBgList.Count = 0) then
+    SetListMessage(FBgList, 'Loading' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/background', '', '',
+          'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          AnyRunning: Boolean;
+          I: Integer;
+          Jobs: TBgJobs;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if Seq <> FBgListSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetLength(FBgJobs, 0);
+            SetListMessage(FBgList, 'Couldn''t load the background jobs: ' + ErrorText);
+            ShowLoadNotice('background', 'Couldn''t load the background jobs: ' +
+              ErrorText + '. A gateway older than this Studio has no /v1/background.');
+            if FBgSummaryLabel <> nil then
+              FBgSummaryLabel.Text := '';
+            Exit;
+          end;
+          ClearLoadNotice('background');
+          SetLength(Jobs, 0);
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('jobs');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    SetLength(Jobs, Length(Jobs) + 1);
+                    Jobs[High(Jobs)] := BgJobFromJson(TJSONObject(Arr.Items[I]));
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          FBgJobs := Jobs;
+          BgRender;
+          AnyRunning := False;
+          for I := 0 to High(FBgJobs) do
+            if FBgJobs[I].State = 'running' then
+              AnyRunning := True;
+          { the open job: again while it runs, and once when it stops }
+          if (FBgOpenHandle <> '') and FBgOpenRunning then
+            BgOpen(FBgOpenHandle);
+          if AnyRunning and ActiveTabIs('Background') and (FBgPollTimer <> nil) then
+            FBgPollTimer.Enabled := True;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgRender;
+{ A card a job ("researcher · Running · 2m 05s", then what it was asked or
+  what came of it), all chats' or this chat's; the open one selected. The
+  chat bar's Jobs button counts this chat's running jobs. }
+var
+  ChatRunning: Integer;
+  I: Integer;
+  Item: TListBoxItem;
+  J: TBgJob;
+  N: Integer;
+  Running: Integer;
+  ThisChat: Boolean;
+begin
+  ThisChat := (FBgScopeCombo <> nil) and (FBgScopeCombo.ItemIndex = 1);
+  N := 0;
+  Running := 0;
+  ChatRunning := 0;
+  if FBgList <> nil then
+  begin
+    FBgList.OnChange := nil;
+    try
+      FBgList.Clear;
+      for I := 0 to High(FBgJobs) do
+      begin
+        J := FBgJobs[I];
+        if (J.State = 'running') and (J.Session <> '') and
+          (J.Session = FActiveSessionId) then
+          Inc(ChatRunning);
+        if ThisChat and ((FActiveSessionId = '') or (J.Session <> FActiveSessionId)) then
+          Continue;
+        Inc(N);
+        if J.State = 'running' then
+          Inc(Running);
+        Item := AddCardListItem(FBgList, BgJobTitle(J), BgJobLine(J),
+          'j' + #9 + J.Handle, 58, J.State = 'running');
+        SetCardHint(Item, BgJobFacts(J));
+        if J.Handle = FBgOpenHandle then
+          FBgList.ItemIndex := FBgList.Count - 1;
+      end;
+      if N = 0 then
+      begin
+        if ThisChat then
+          SetListMessage(FBgList, 'No background jobs in this chat. The agent ' +
+            'starts one with spawn_background (a subagent) or shell_background (a ' +
+            'command).')
+        else
+          SetListMessage(FBgList, 'No background jobs. The agent starts them with ' +
+            'spawn_background (a subagent) or shell_background (a command); they ' +
+            'show here with what they were asked and what came of them.');
+      end;
+    finally
+      FBgList.OnChange := BgListChange;
+    end;
+  end;
+  if FBgSummaryLabel <> nil then
+    FBgSummaryLabel.Text := BgSummaryText(N, Running, ThisChat);
+  if FChatJobsButton <> nil then
+  begin
+    if ChatRunning > 0 then
+      FChatJobsButton.Text := 'Jobs' + META_SEP + IntToStr(ChatRunning)
+    else
+      FChatJobsButton.Text := 'Jobs';
+  end;
+end;
+
+procedure TMasterDetailForm.BgOpen(const Handle: string);
+{ GET /v1/background/<handle>: the whole prompt or command, the transcript
+  (a subagent's messages and result) or the output (a command's), and
+  whether it can be stopped or followed up. The transcript is rewritten
+  only when it changed, so reading it while it runs isn't disturbed. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FBgDetailSeq);
+  Seq := FBgDetailSeq;
+  if Handle <> FBgOpenHandle then
+  begin
+    FBgOpenHandle := Handle;
+    FBgDetailText := '';
+    if FBgTitleLabel <> nil then
+      FBgTitleLabel.Text := Handle;
+    if FBgMetaLabel <> nil then
+      FBgMetaLabel.Text := 'Loading' + TEXT_ELLIPSIS;
+    if FBgDetailMemo <> nil then
+      FBgDetailMemo.Lines.Clear;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/background/' +
+          UrlEncode(Handle), '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          CallLines: TArray<string>;
+          Calls: TJSONValue;
+          Detail: string;
+          Entry: string;
+          I: Integer;
+          J: TBgJob;
+          K: Integer;
+          Msg: TJSONObject;
+          Obj: TJSONObject;
+          Root: TJSONValue;
+          Value: TJSONValue;
+        begin
+          if (Seq <> FBgDetailSeq) or (Handle <> FBgOpenHandle) then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            FBgOpenRunning := False;
+            if FBgMetaLabel <> nil then
+            begin
+              if Status = 404 then
+                FBgMetaLabel.Text := 'This job is no longer listed: the gateway ' +
+                  'restarted, or it aged out of the history.'
+              else
+                FBgMetaLabel.Text := 'Couldn''t load this job: ' + ErrorText;
+            end;
+            FBgStopButton.Enabled := False;
+            FBgSendButton.Enabled := False;
+            FBgMessageEdit.Enabled := False;
+            Exit;
+          end;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            J := BgJobFromJson(Obj);
+            Detail := '';
+            if J.Kind = 'shell' then
+            begin
+              Detail := '$ ' + J.Prompt + sLineBreak + sLineBreak +
+                JsonAsString(Obj, 'output');
+              if JsonAsBool(Obj, 'output_truncated') then
+                Detail := Detail + sLineBreak + '(the start of the output was dropped)';
+            end
+            else
+            begin
+              if JsonAsBool(Obj, 'transcript_trimmed') then
+                Detail := '(older messages trimmed)' + sLineBreak + sLineBreak;
+              Value := Obj.GetValue('messages');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Msg := TJSONObject(Arr.Items[I]);
+                    SetLength(CallLines, 0);
+                    Calls := Msg.GetValue('tool_calls');
+                    if Calls is TJSONArray then
+                      for K := 0 to TJSONArray(Calls).Count - 1 do
+                        if TJSONArray(Calls).Items[K] is TJSONObject then
+                        begin
+                          SetLength(CallLines, Length(CallLines) + 1);
+                          CallLines[High(CallLines)] := JsonAsString(
+                            TJSONObject(TJSONArray(Calls).Items[K]), 'line');
+                        end;
+                    Entry := BgTranscriptEntry(JsonAsString(Msg, 'role'),
+                      JsonAsString(Msg, 'content'), JsonAsString(Msg, 'line'), CallLines);
+                    if Entry <> '' then
+                      Detail := Detail + Entry + sLineBreak + sLineBreak;
+                  end;
+              end
+              else if J.Prompt <> '' then
+                Detail := '> ' + J.Prompt + sLineBreak + sLineBreak;
+              if JsonAsString(Obj, 'result') <> '' then
+                Detail := Detail + 'Result' + sLineBreak + JsonAsString(Obj, 'result');
+            end;
+            if (J.State = 'failed') and (J.Error <> '') then
+              Detail := TrimRight(Detail) + sLineBreak + sLineBreak + 'Failed: ' + J.Error;
+            Detail := TrimRight(Detail);
+            if FBgTitleLabel <> nil then
+            begin
+              FBgTitleLabel.Text := BgJobTitle(J);
+              FBgTitleLabel.Hint := FBgTitleLabel.Text;
+            end;
+            if FBgMetaLabel <> nil then
+            begin
+              FBgMetaLabel.Text := BgJobFacts(J);
+              FBgMetaLabel.Hint := FBgMetaLabel.Text;
+            end;
+            if (FBgDetailMemo <> nil) and (Detail <> FBgDetailText) then
+            begin
+              FBgDetailText := Detail;
+              FBgDetailMemo.Lines.Text := Detail;
+              if J.State = 'running' then
+                FBgDetailMemo.GoToTextEnd;
+            end;
+            FBgStopButton.Enabled := J.CanCancel;
+            FBgSendButton.Enabled := J.CanMessage;
+            FBgMessageEdit.Enabled := J.CanMessage;
+            FBgOpenRunning := J.State = 'running';
+          finally
+            Root.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgRefreshClick(Sender: TObject);
+begin
+  SetStatus('loading background jobs...');
+  BgRefresh;
+  if FBgOpenHandle <> '' then
+    BgOpen(FBgOpenHandle);
+end;
+
+procedure TMasterDetailForm.BgListChange(Sender: TObject);
+var
+  Parts: TArray<string>;
+begin
+  if (FBgList = nil) or (FBgList.Selected = nil) then
+    Exit;
+  Parts := FBgList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or (Parts[0] <> 'j') then
+    Exit;
+  BgOpen(Parts[1]);
+end;
+
+procedure TMasterDetailForm.BgScopeChange(Sender: TObject);
+begin
+  BgRender;
+end;
+
+procedure TMasterDetailForm.BgPollTick(Sender: TObject);
+begin
+  if FBgPollTimer <> nil then
+    FBgPollTimer.Enabled := False;
+  if ActiveTabIs('Background') then
+    BgRefresh;
+end;
+
+procedure TMasterDetailForm.BgStopClick(Sender: TObject);
+{ POST /v1/background/<handle>/cancel, after asking. A subagent stops
+  after the model call it is in; a command is ended. }
+var
+  Base: string;
+  Handle: string;
+  SessionId: string;
+  Token: string;
+begin
+  Handle := FBgOpenHandle;
+  if Handle = '' then
+    Exit;
+  if not ConfirmAction('Stop the background job ' + FBgTitleLabel.Text + '? A ' +
+    'subagent stops after the model call it is in; a command is ended.') then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/background/' +
+          UrlEncode(Handle) + '/cancel', '', 'application/json', 'application/json',
+          Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Note: string;
+          Root: TJSONValue;
+        begin
+          Note := '';
+          Root := nil;
+          if ErrorText = '' then
+            Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              if IsHttpOk(Status) then
+                Note := JsonAsString(TJSONObject(Root), 'message')
+              else
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            end;
+            if (ErrorText = '') and not IsHttpOk(Status) then
+              ErrorText := Format('HTTP %d', [Status]);
+          finally
+            Root.Free;
+          end;
+          if ErrorText <> '' then
+            ShowTabNotice('background', 'Couldn''t stop it: ' + ErrorText)
+          else if Note <> '' then
+            ShowTabNotice('background', Note, False)
+          else
+            ShowTabNotice('background', 'Stopped.', False);
+          FBgOpenRunning := True;   { look once more, as it settles }
+          BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgSendClick(Sender: TObject);
+(* POST /v1/background/<handle>/message {"text"}: a finished subagent's
+   conversation goes on as a new job, which then opens. *)
+var
+  Base: string;
+  Body: string;
+  Handle: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Token: string;
+  Words: string;
+begin
+  Handle := FBgOpenHandle;
+  Words := Trim(FBgMessageEdit.Text);
+  if (Handle = '') or (Words = '') then
+  begin
+    SetStatus('type what to ask the subagent next');
+    Exit;
+  end;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('text', Words);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  FBgSendButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/background/' +
+          UrlEncode(Handle) + '/message', Body, 'application/json',
+          'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          NewHandle: string;
+          Reason: string;
+          Root: TJSONValue;
+        begin
+          FBgSendButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('background', 'Not sent: ' + ErrorText);
+            Exit;
+          end;
+          NewHandle := '';
+          Reason := '';
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              NewHandle := JsonAsString(TJSONObject(Root), 'handle');
+              Reason := JsonAsString(TJSONObject(Root), 'error');
+            end;
+          finally
+            Root.Free;
+          end;
+          ShowTabNotice('background', BgMessageReplyText(Status, NewHandle, Reason),
+            Status <> 202);
+          if Status = 202 then
+          begin
+            FBgMessageEdit.Text := '';
+            BgOpen(NewHandle);
+            FBgOpenRunning := True;
+            BgRefresh;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgMessageKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FBgSendButton.Enabled then
+      BgSendClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.BgCopyClick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+begin
+  if (FBgDetailMemo = nil) or (Trim(FBgDetailMemo.Lines.Text) = '') then
+  begin
+    SetStatus('no transcript to copy');
+    Exit;
+  end;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clipboard)) then
+  begin
+    Clipboard.SetClipboard(TValue.From<string>(FBgDetailMemo.Lines.Text));
+    SetStatus('transcript copied');
+  end
+  else
+    SetStatus('clipboard service unavailable');
+end;
+
 procedure TMasterDetailForm.RenderModeButton;
 begin
   if FModeButton = nil then
@@ -26471,6 +27541,7 @@ begin
   RenderQueue;
   RenderSessionList;
   RenderChat;
+  ChatContextRefresh;
   SetStatus('new chat');
   SelectTabByText('Chat');
 end;
@@ -27125,6 +28196,7 @@ begin
           RenderChat;
           LoadChatParams(SessionId);
           SetStatus('session loaded');
+          ChatContextRefresh;
         end);
     end);
 end;
@@ -30210,6 +31282,8 @@ begin
               SetStatus('ready');
           end;
           LoadSessions;
+          ChatContextRefresh;
+          BgRefresh;
           if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
           begin
             NextPrompt := FQueuedPrompts.Dequeue;
