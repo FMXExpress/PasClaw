@@ -37,7 +37,9 @@ program studio_text_tests;
       tools to their server, env lines and their problems, names, commands,
       what a save did, catalog entries;
     - the Vault tab: web URLs and their short form, a result's title, line
-      and count, an entry's tags, warning and text, Build With's context.
+      and count, an entry's tags, warning and text, Build With's context;
+    - the Workflow tab: tool names, sorting, the summary, rows saved and
+      waiting, steps, the state, the leave question, a refused save.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -889,6 +891,74 @@ begin
     'Use the attached library reference for install/setup.', 'the prompt');
 end;
 
+function Wf(const Id, Name: string; Nodes: Integer): TWorkflowSummary;
+begin
+  Result := Default(TWorkflowSummary);
+  Result.Id := Id;
+  Result.Name := Name;
+  Result.Nodes := Nodes;
+end;
+
+procedure TestWorkflow;
+var
+  L: TWorkflowSummaries;
+  W: TWorkflowSummary;
+begin
+  WriteLn('the Workflow tab');
+  CheckEq(WorkflowToolName('digest'), 'wf_digest', 'a plain id');
+  CheckEq(WorkflowToolName('my flow.v2'), 'wf_my_flow_v2', 'a space and a dot made _');
+  CheckEq(WorkflowToolName('a-b_c9'), 'wf_a-b_c9', '- _ and digits kept');
+  CheckEq(WorkflowToolName(StringOfChar('x', 80)), 'wf_' + StringOfChar('x', 61), 'at most 64');
+
+  SetLength(L, 4);
+  L[0] := Wf('b', 'beta', 1);
+  L[1] := Wf('a2', 'Alpha', 1);
+  L[2] := Wf('zeta', '', 1);
+  L[3] := Wf('a1', 'alpha', 1);
+  SortWorkflowsByName(L);
+  CheckEq(L[0].Id + ',' + L[1].Id + ',' + L[2].Id + ',' + L[3].Id, 'a1,a2,b,zeta',
+    'by name, case ignored, then id; no name sorts by its id');
+
+  CheckEq(WorkflowSummaryText(0, 0), 'No workflows yet', 'none');
+  CheckEq(WorkflowSummaryText(1, 0), '1 workflow', 'one');
+  CheckEq(WorkflowSummaryText(4, 1), '4 workflows' + META_SEP + '1 waiting for approval', 'saved and waiting');
+  CheckEq(WorkflowSummaryText(0, 2), '0 workflows' + META_SEP + '2 waiting for approval', 'only waiting');
+
+  W := Wf('digest', 'Daily digest', 3);
+  CheckEq(WorkflowRowTitle(W), 'Daily digest' + META_SEP + '3 steps', 'a row''s title');
+  CheckEq(WorkflowRowTitle(Wf('x', '', 1)), 'x' + META_SEP + '1 step', 'no name: the id; one step');
+  CheckEq(WorkflowRowLine(W), 'wf_digest', 'no description: the tool name');
+  W.Description := 'Mail'#10'me the news';
+  CheckEq(WorkflowRowLine(W), 'wf_digest' + META_SEP + 'Mail me the news', 'tool name and description on one line');
+
+  W := Wf('digest', 'Digest', 2);
+  CheckEq(WorkflowPendingTitle(W), 'Digest' + META_SEP + '2 steps', 'a new one');
+  W.Replaces := True;
+  CheckEq(WorkflowPendingTitle(W), 'Digest' + META_SEP + '2 steps' + META_SEP + 'Replaces the saved one', 'one that replaces');
+  CheckEq(WorkflowPendingLine(W), 'No steps', 'nothing to show');
+  W.Steps := WorkflowStepsLine(['fetch', 'sum'], ['web_fetch', 'llm']);
+  CheckEq(W.Steps, 'fetch: web_fetch' + META_SEP + 'sum: llm', 'the steps');
+  CheckEq(WorkflowPendingLine(W), 'fetch: web_fetch' + META_SEP + 'sum: llm', 'its steps');
+  W.Missing := 'replicate, github__search';
+  CheckEq(WorkflowPendingLine(W), 'Missing here: replicate, github__search' + META_SEP +
+    'fetch: web_fetch' + META_SEP + 'sum: llm', 'what is missing first');
+  CheckEq(WorkflowStepsLine(['a', 'b'], ['x']), 'a: x' + META_SEP + 'b', 'a step without a tool');
+  CheckEq(WorkflowStepsLine(['a', 'b'], ['x', '']), 'a: x' + META_SEP + 'b', 'a step whose tool is empty');
+  W.Steps := '';
+  CheckEq(WorkflowPendingLine(W), 'Missing here: replicate, github__search', 'missing tools and no steps: not "No steps"');
+
+  CheckEq(WorkflowStateText(True, True), 'Unsaved changes', 'changed');
+  CheckEq(WorkflowStateText(True, False), 'Unsaved changes', 'a new one, changed');
+  CheckEq(WorkflowStateText(False, True), 'Saved', 'saved');
+  CheckEq(WorkflowStateText(False, False), 'New, not saved', 'new');
+  CheckEq(WorkflowLeaveText(' digest '), 'The workflow digest has unsaved changes.', 'named');
+  CheckEq(WorkflowLeaveText(''), 'This new workflow isn''t saved.', 'unnamed');
+  CheckEq(WorkflowSaveFailText('validation failed', 'node "x": unknown tool'),
+    'Couldn''t save: node "x": unknown tool', 'the detail over the error');
+  CheckEq(WorkflowSaveFailText('HTTP 500', ''), 'Couldn''t save: HTTP 500', 'the error');
+  CheckEq(WorkflowSaveFailText('', ' '), 'Couldn''t save.', 'nothing said');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -978,6 +1048,7 @@ begin
   TestLogs;
   TestMcp;
   TestVault;
+  TestWorkflow;
   TestMarkdown;
   if Failures > 0 then
   begin

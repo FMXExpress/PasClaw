@@ -229,8 +229,28 @@ Studio gets the same pass, one PR per step, measured against
      Build With uses the entry already loaded (it fetched it again) and is
      off for a blocked entry (it was offered). The attachment and prompt
      are the web UI's.
-13. Workflow: saved workflows as rows (Run / Open / Delete), pending
-    approvals, unsaved-changes marker.
+13. ✅ **Workflow.**
+   - A Workflows sub-tab, first: the saved workflows as rows ("Digest ·
+     3 steps", then the tool agents call it by and what it does; the open
+     one marked) with Open, Run, Delete, New and Refresh; the ones the
+     agent saved that wait for approval below, each step and its
+     arguments on hover, with Approve and Reject (sent with the sha256 it
+     was listed with; Reject asks first). "4 workflows · 1 waiting for
+     approval"; a turned-off feature says which setting turns it on.
+   - Opening the tab no longer picks the first workflow by itself: the
+     list load put its name in the box over whatever the canvas held, so
+     a Save overwrote that workflow with the canvas. The picker opens what
+     it picks, and the list leaves the editor alone.
+   - Saved / Unsaved changes / New, not saved beside the name, kept up to
+     date while the tab is open. Opening another workflow, New, Load and
+     the picker ask before edits are thrown away.
+   - Save says what it did ("Saved Digest. Agents can call it as
+     wf_digest.") or why the gateway refused it, refreshes the list, and
+     marks saved only what was sent. A workflow opened under its own name
+     keeps its id when saved, and Run and Delete use the id, not the name
+     typed in the box. Run saves first when there are unsaved changes (a
+     run is of what the gateway has); Delete clears the editor when it
+     deleted the workflow open.
 14. Settings: sections, search, model pickers.
 15. Chat: the right column (App, Background, Context, Parameters) and a
     Background tab -- routes Studio does not call yet.

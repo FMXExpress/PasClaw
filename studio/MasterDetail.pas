@@ -520,7 +520,31 @@ type
     FWorkflowHoverEdge: string;    { edge text under the cursor (idle hover) }
     FWorkflowRunNodeOk: TDictionary<string, Boolean>;
     FWorkflowRunNodePreview: TDictionary<string, string>;
-    FWorkflowSubTabs: TTabControl;  { Designer | Configure }
+    FWorkflowSubTabs: TTabControl;  { Workflows | Designer | Configure }
+    FWorkflowListTab: TTabItem;
+    FWorkflowDesignerTab: TTabItem;
+    FWorkflowConfigureTab: TTabItem;
+    { The Workflows tab: saved workflows and those waiting for approval. }
+    FWorkflowList: TListBox;
+    FWorkflowPendingList: TListBox;
+    FWorkflowPendingPane: TLayout;
+    FWorkflowSummaryLabel: TLabel;
+    FWorkflowSaved: TWorkflowSummaries;
+    FWorkflowPending: TWorkflowSummaries;
+    FWorkflowListSeq: Integer;
+    { The saved workflow the editor holds ('' for a new one), the name it
+      was opened or saved under, and what a save would have sent then:
+      the editor is changed while WorkflowSig differs. FWorkflowSession
+      moves on whenever the editor switches workflow, so a late answer
+      for the one before is left alone. }
+    FWorkflowCurrentId: string;
+    FWorkflowLoadedName: string;
+    FWorkflowSavedSig: string;
+    FWorkflowSigReady: Boolean;
+    FWorkflowSession: Integer;
+    FWorkflowSaving: Boolean;
+    FWorkflowStateLabel: TLabel;
+    FWorkflowStateTimer: TTimer;
     { The inline node form: a node's own fields, edited ON the canvas. Built
       once and re-populated per node -- rebuilding controls per open would
       churn the FMX tree on every double-click. }
@@ -957,6 +981,29 @@ type
     procedure WorkflowLoadInspectorFromNode(const Tool, Args: string);
     procedure WorkflowLoadToolsClick(Sender: TObject);
     procedure WorkflowNewClick(Sender: TObject);
+    procedure WorkflowListRefresh;
+    procedure WorkflowRenderLists;
+    procedure WorkflowSyncPicker;
+    procedure WorkflowOpen(const Id: string; RunAfter: Boolean);
+    procedure WorkflowSave(const AfterSave: TProc);
+    procedure WorkflowStartRun(const Body: string);
+    procedure WorkflowDelete(const Id, Name: string);
+    procedure WorkflowPendingAction(Approve: Boolean);
+    procedure WorkflowListOpenClick(Sender: TObject);
+    procedure WorkflowListRunClick(Sender: TObject);
+    procedure WorkflowListDeleteClick(Sender: TObject);
+    procedure WorkflowListRefreshClick(Sender: TObject);
+    procedure WorkflowPendingApproveClick(Sender: TObject);
+    procedure WorkflowPendingRejectClick(Sender: TObject);
+    procedure WorkflowStateTick(Sender: TObject);
+    procedure WorkflowUpdateState;
+    procedure WorkflowMarkSaved;
+    function WorkflowSig: string;
+    function WorkflowIsDirty: Boolean;
+    function WorkflowConfirmDiscard: Boolean;
+    function WorkflowSelected(List: TListBox; const Items: TWorkflowSummaries;
+      out W: TWorkflowSummary): Boolean;
+    function ActiveTabIs(const Caption: string): Boolean;
     procedure WorkflowNodeSelect(Sender: TObject);
     function WorkflowNodeIndexById(const NodeId: string): Integer;
     function WorkflowNodeIndexAtPoint(X, Y, CanvasWidth: Single;
@@ -5135,11 +5182,9 @@ begin
   end;
   if SameText(ActiveCaption, 'Workflow') then
   begin
-    { Load only when nothing is open. Reloading the open workflow from the
-      gateway on every visit replaced the canvas, unsaved edits and all;
-      Load still does that on purpose. }
-    if (FWorkflowNameEdit = nil) or (Trim(FWorkflowNameEdit.Text) = '') then
-      WorkflowLoadClick(nil);
+    { The list only. Reloading the open workflow on every visit replaced
+      the canvas, unsaved edits and all; Load still does that on purpose. }
+    WorkflowListRefresh;
     Exit;
   end;
   if SameText(ActiveCaption, 'Vault') then
@@ -7756,6 +7801,10 @@ end;
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
 var
   Body: TLayout;
+  ListBar: TLayout;
+  ListTab: TTabItem;
+  PendingBar: TLayout;
+  PendingPane: TLayout;
   Btn: TButton;
   Chrome: TRectangle;
   EdgeRow: TLayout;
@@ -7815,6 +7864,8 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Load';
+  Btn.Hint := 'Open the workflow named here (its saved copy), or, with no name, ' +
+    'show them all';
   Btn.OnClick := WorkflowLoadClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
@@ -7866,6 +7917,18 @@ begin
   FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
   SetControlMargins(FWorkflowPickerCombo, 0, 0, GAP_S, 0);
 
+  { Saved / Unsaved changes / New, not saved -- kept up to date while the
+    tab is open (WorkflowStateTick). }
+  FWorkflowStateLabel := TLabel.Create(Self);
+  FWorkflowStateLabel.Parent := Row;
+  FWorkflowStateLabel.Align := TAlignLayout.Right;
+  FWorkflowStateLabel.Width := 124;
+  FWorkflowStateLabel.Text := '';
+  FWorkflowStateLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FWorkflowStateLabel.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FWorkflowStateLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FWorkflowStateLabel, GAP_S, 0, 0, 0);
+
   FWorkflowNameEdit := TEdit.Create(Self);
   FWorkflowNameEdit.Parent := Row;
   FWorkflowNameEdit.Align := TAlignLayout.Client;
@@ -7877,15 +7940,137 @@ begin
   FWorkflowSubTabs := WorkflowTabs;
   SetControlMargins(WorkflowTabs, 0, GAP_S, 0, 0);
 
+  { Workflows: the saved ones as rows (Open, Run, Delete) and those the
+    agent saved that wait for approval, as the web UI lists them. }
+  ListTab := TTabItem.Create(Self);
+  ListTab.Parent := WorkflowTabs;
+  ListTab.Text := 'Workflows';
+  FWorkflowListTab := ListTab;
+
+  ListBar := TLayout.Create(Self);
+  ListBar.Parent := ListTab;
+  ListBar.Align := TAlignLayout.Top;
+  ListBar.Height := ROW_BAR;
+  SetControlMargins(ListBar, 0, GAP_S, 0, GAP_S);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := WorkflowListRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'New';
+  Btn.Hint := 'Start a new workflow in the Designer';
+  Btn.OnClick := WorkflowNewClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Delete';
+  Btn.Hint := 'Delete the selected workflow (asks first)';
+  Btn.OnClick := WorkflowListDeleteClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Run';
+  Btn.Hint := 'Open the selected workflow and run it';
+  Btn.OnClick := WorkflowListRunClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := ListBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Open';
+  Btn.Hint := 'Open the selected workflow in the Designer';
+  Btn.OnClick := WorkflowListOpenClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FWorkflowSummaryLabel := TLabel.Create(Self);
+  FWorkflowSummaryLabel.Parent := ListBar;
+  FWorkflowSummaryLabel.Align := TAlignLayout.Client;
+  FWorkflowSummaryLabel.Text := '';
+  FWorkflowSummaryLabel.Hint := 'Each saved workflow is also a tool agents can call.';
+  FWorkflowSummaryLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FWorkflowSummaryLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FWorkflowSummaryLabel, UI_MUTED, TXT_BODY, False);
+
+  PendingPane := TLayout.Create(Self);
+  PendingPane.Parent := ListTab;
+  PendingPane.Align := TAlignLayout.Bottom;
+  PendingPane.Height := 210;
+  PendingPane.Visible := False;
+  FWorkflowPendingPane := PendingPane;
+  SetControlMargins(PendingPane, 0, GAP_S, 0, 0);
+
+  PendingBar := TLayout.Create(Self);
+  PendingBar.Parent := PendingPane;
+  PendingBar.Align := TAlignLayout.Top;
+  PendingBar.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := PendingBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Reject';
+  Btn.Hint := 'Discard the selected workflow (asks first)';
+  Btn.OnClick := WorkflowPendingRejectClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := PendingBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Approve';
+  Btn.Hint := 'Save the selected workflow as listed; agents can then call it';
+  Btn.OnClick := WorkflowPendingApproveClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Title := TLabel.Create(Self);
+  Title.Parent := PendingBar;
+  Title.Align := TAlignLayout.Client;
+  Title.Text := 'Waiting for approval';
+  Title.Hint := 'Workflows the agent saved when nobody could be asked. Read each ' +
+    'step (hover a row) before approving.';
+  Title.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Title, UI_WARN, TXT_TITLE, True);
+
+  FWorkflowPendingList := TListBox.Create(Self);
+  FWorkflowPendingList.Parent := PendingPane;
+  FWorkflowPendingList.Align := TAlignLayout.Client;
+
+  FWorkflowList := TListBox.Create(Self);
+  FWorkflowList.Parent := ListTab;
+  FWorkflowList.Align := TAlignLayout.Client;
+
   DesignerTab := TTabItem.Create(Self);
   DesignerTab.Parent := WorkflowTabs;
   DesignerTab.Text := 'Designer';
+  FWorkflowDesignerTab := DesignerTab;
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := WorkflowTabs;
   { It is not a settings screen -- it is where a node's tool, model and args
     are configured, and calling it Settings is why nobody found it. }
   SettingsTab.Text := 'Configure';
+  FWorkflowConfigureTab := SettingsTab;
+  WorkflowTabs.ActiveTab := ListTab;
+
+  FWorkflowStateTimer := TTimer.Create(Self);
+  FWorkflowStateTimer.Interval := 700;
+  FWorkflowStateTimer.OnTimer := WorkflowStateTick;
+  FWorkflowStateTimer.Enabled := True;
 
   SettingsPane := TVertScrollBox.Create(Self);
   SettingsPane.Parent := SettingsTab;
@@ -11964,7 +12149,11 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowNewClick(Sender: TObject);
+{ An empty workflow in the Designer. From a button it asks first when
+  edits would be lost; called after a delete it doesn't. }
 begin
+  if (Sender <> nil) and not WorkflowConfirmDiscard then
+    Exit;
   if FWorkflowNameEdit <> nil then
     FWorkflowNameEdit.Text := '';
   if FWorkflowDescEdit <> nil then
@@ -11997,6 +12186,13 @@ begin
   if FWorkflowRunInputsMemo <> nil then
     FWorkflowRunInputsMemo.Lines.Text := '{"prompt": ""}';
   WorkflowRenderGraph;
+  FWorkflowCurrentId := '';
+  FWorkflowLoadedName := '';
+  Inc(FWorkflowSession);
+  WorkflowMarkSaved;
+  WorkflowSyncPicker;
+  if (Sender <> nil) and (FWorkflowSubTabs <> nil) then
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
   SetStatus('new workflow');
 end;
 
@@ -13907,7 +14103,7 @@ begin
       Note := 'select a node to configure';
   end;
   if FWorkflowSubTabs <> nil then
-    FWorkflowSubTabs.TabIndex := 1;   { Configure }
+    FWorkflowSubTabs.ActiveTab := FWorkflowConfigureTab;
   if (Focus <> nil) and Focus.CanFocus then
     Focus.SetFocus;
   SetStatus(Note);
@@ -13967,8 +14163,8 @@ procedure TMasterDetailForm.WorkflowAddNodeToolbarClick(Sender: TObject);
   gesture. It has to reach the Designer sub-tab first -- pressed from
   Settings it would otherwise pop the palette over an off-screen canvas. }
 begin
-  if (FWorkflowSubTabs <> nil) and (FWorkflowSubTabs.TabIndex <> 0) then
-    FWorkflowSubTabs.TabIndex := 0;
+  if (FWorkflowSubTabs <> nil) and (FWorkflowSubTabs.ActiveTab <> FWorkflowDesignerTab) then
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
   if FWorkflowCanvas = nil then
     Exit;
   WorkflowShowPalette(PointF(FWorkflowCanvas.Width / 2,
@@ -14270,12 +14466,26 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowPickerChange(Sender: TObject);
+{ Picking a saved workflow opens it, asking first when edits would be
+  lost. It used to only put the name in the box, over whatever the canvas
+  held -- and the tab picked the first workflow by itself on opening -- so
+  a Save overwrote that workflow with the canvas. }
 var
-  Name: string;
+  I: Integer;
 begin
-  Name := ComboSelectedText(FWorkflowPickerCombo);
-  if (Name <> '') and (FWorkflowNameEdit <> nil) then
-    FWorkflowNameEdit.Text := Name;
+  if FWorkflowPickerCombo = nil then
+    Exit;
+  I := FWorkflowPickerCombo.ItemIndex;
+  if (I < 0) or (I > High(FWorkflowSaved)) then
+    Exit;
+  if FWorkflowSaved[I].Id = FWorkflowCurrentId then
+    Exit;
+  if not WorkflowConfirmDiscard then
+  begin
+    WorkflowSyncPicker;
+    Exit;
+  end;
+  WorkflowOpen(FWorkflowSaved[I].Id, False);
 end;
 
 procedure TMasterDetailForm.WorkflowUpdateNodeClick(Sender: TObject);
@@ -14957,137 +15167,448 @@ begin
   WorkflowRenderGraph;
 end;
 
-procedure TMasterDetailForm.WorkflowSaveClick(Sender: TObject);
+function JsonErrorText(const Body: string; Status: Integer): string;
+{ The "error" of a gateway's JSON answer, else "HTTP <status>". }
 var
-  Body: string;
+  Root: TJSONValue;
 begin
+  Result := '';
+  Root := TJSONObject.ParseJSONValue(Body);
   try
-    Body := WorkflowBuildSpec;
-  except
-    on E: Exception do
-    begin
-      SetStatus('workflow save blocked: ' + E.Message);
-      Exit;
-    end;
+    if (Root is TJSONObject) and (TJSONObject(Root).GetValue('error') is TJSONString) then
+      Result := TJSONString(TJSONObject(Root).GetValue('error')).Value;
+  finally
+    Root.Free;
   end;
-  if FEndpointBodyMemos.ContainsKey('workflow') then
-    FEndpointBodyMemos['workflow'].Lines.Text := Body;
-  SetStatus('saving workflow...');
-  FetchEndpoint('workflow', 'POST', '/v1/workflows', Body);
+  if Result = '' then
+    Result := Format('HTTP %d', [Status]);
 end;
 
-procedure TMasterDetailForm.WorkflowLoadClick(Sender: TObject);
+function TMasterDetailForm.ActiveTabIs(const Caption: string): Boolean;
+begin
+  Result := (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, Caption);
+end;
+
+function TMasterDetailForm.WorkflowSig: string;
+{ Everything a save would send, read straight from the editor as one
+  string: the fields, each step (its text, its arguments -- normalised
+  when they parse, as typed when they don't -- and where it sits) and
+  each link. Not the canvas's view: its pan, or where the input and output
+  boxes sit, which are placed when first drawn. It doesn't go through
+  WorkflowBuildSpec, which raises for a nameless or half-typed workflow:
+  this runs every 700 ms. }
+var
+  Args: TJSONValue;
+  ArgsText: string;
+  I: Integer;
+  Id: string;
+  NodePos: TPointF;
+begin
+  Result := FWorkflowNameEdit.Text + #1 + FWorkflowDescEdit.Text + #1 +
+    FWorkflowInputsEdit.Text;
+  if FWorkflowOutputsMemo <> nil then
+    Result := Result + #1 + FWorkflowOutputsMemo.Lines.Text;
+  if FWorkflowLoopMemo <> nil then
+    Result := Result + #1 + FWorkflowLoopMemo.Lines.Text;
+  if FWorkflowOutputDirEdit <> nil then
+    Result := Result + #1 + FWorkflowOutputDirEdit.Text;
+  if FWorkflowNodesList <> nil then
+    for I := 0 to FWorkflowNodesList.Count - 1 do
+    begin
+      Id := WorkflowTextId(FWorkflowNodesList.ListItems[I].Text);
+      ArgsText := FWorkflowNodesList.ListItems[I].TagString;
+      Args := TJSONObject.ParseJSONValue(ArgsText);
+      try
+        if Args <> nil then
+          ArgsText := Args.ToJSON;
+      finally
+        Args.Free;
+      end;
+      Result := Result + #2 + FWorkflowNodesList.ListItems[I].Text + #3 + ArgsText;
+      { placed as a save would place it, so drawing it later moves nothing }
+      if FWorkflowCanvas <> nil then
+        WorkflowEnsureNodePosition(Id, I, FWorkflowCanvas.Width)
+      else
+        WorkflowEnsureNodePosition(Id, I, 360);
+      if (FWorkflowNodePositions <> nil) and
+        FWorkflowNodePositions.TryGetValue(Id, NodePos) then
+        Result := Result + #3 + IntToStr(Round(NodePos.X)) + ',' +
+          IntToStr(Round(NodePos.Y));
+    end;
+  if FWorkflowEdgesList <> nil then
+    for I := 0 to FWorkflowEdgesList.Count - 1 do
+      Result := Result + #2 + FWorkflowEdgesList.ListItems[I].Text;
+end;
+
+function TMasterDetailForm.WorkflowIsDirty: Boolean;
+begin
+  Result := FWorkflowSigReady and (WorkflowSig <> FWorkflowSavedSig);
+end;
+
+procedure TMasterDetailForm.WorkflowMarkSaved;
+begin
+  FWorkflowSavedSig := WorkflowSig;
+  FWorkflowSigReady := True;
+  WorkflowUpdateState;
+end;
+
+procedure TMasterDetailForm.WorkflowUpdateState;
+var
+  Dirty: Boolean;
+  Text: string;
+begin
+  if FWorkflowStateLabel = nil then
+    Exit;
+  if not FWorkflowSigReady then
+  begin
+    FWorkflowSavedSig := WorkflowSig;
+    FWorkflowSigReady := True;
+  end;
+  Dirty := WorkflowIsDirty;
+  Text := WorkflowStateText(Dirty, FWorkflowCurrentId <> '');
+  if FWorkflowStateLabel.Text = Text then
+    Exit;
+  FWorkflowStateLabel.Text := Text;
+  if Dirty then
+    StyleLabel(FWorkflowStateLabel, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(FWorkflowStateLabel, UI_MUTED, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.WorkflowStateTick(Sender: TObject);
+begin
+  if ActiveTabIs('Workflow') then
+    WorkflowUpdateState;
+end;
+
+function TMasterDetailForm.WorkflowConfirmDiscard: Boolean;
+{ True to go ahead: nothing would be lost, or the user said so. }
+begin
+  Result := (not WorkflowIsDirty) or ConfirmAction(WorkflowLeaveText(
+    FWorkflowNameEdit.Text) + sLineBreak + sLineBreak + 'Discard the changes?');
+end;
+
+function TMasterDetailForm.WorkflowSelected(List: TListBox;
+  const Items: TWorkflowSummaries; out W: TWorkflowSummary): Boolean;
+var
+  I: Integer;
+  Parts: TArray<string>;
+begin
+  Result := False;
+  if (List = nil) or (List.Selected = nil) then
+    Exit;
+  Parts := List.Selected.TagString.Split([#9]);
+  if Length(Parts) < 2 then
+    Exit;
+  for I := 0 to High(Items) do
+    if Items[I].Id = Parts[1] then
+    begin
+      W := Items[I];
+      Exit(True);
+    end;
+end;
+
+procedure TMasterDetailForm.WorkflowListRefresh;
+{ GET /v1/workflows and GET /v1/workflows/pending into the Workflows tab.
+  The editor is left as it is. Only the latest load lands. }
 var
   Base: string;
-  Name: string;
-  Token: string;
+  Seq: Integer;
   SessionId: string;
+  Token: string;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-  begin
-    Base := GatewayBaseUrl;
-    Token := FTokenEdit.Text;
-    SessionId := FActiveSessionId;
-    SetStatus('loading workflow list...');
-    TTask.Run(
-      procedure
-      var
-        Arr: TJSONArray;
-        ErrorText: string;
-        I: Integer;
-        Item: TJSONValue;
-        ItemName: string;
-        Names: TArray<string>;
-        NamesList: TList<string>;
-        Obj: TJSONObject;
-        ResponseText: string;
-        Root: TJSONValue;
-        Status: Integer;
-        Value: TJSONValue;
-      begin
-        NamesList := TList<string>.Create;
-        try
+  Inc(FWorkflowListSeq);
+  Seq := FWorkflowListSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  if (FWorkflowList <> nil) and (FWorkflowList.Count = 0) then
+    SetListMessage(FWorkflowList, 'Loading' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ListText: string;
+      PendStatus: Integer;
+      PendText: string;
+      Status: Integer;
+    begin
+      PendText := '';
+      PendStatus := 0;
+      try
+        ListText := HttpText(Base, Token, SessionId, 'GET', '/v1/workflows', '',
+          '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ListText, Status)
+        else
           try
-            ResponseText := HttpText(Base, Token, SessionId, 'GET',
-              '/v1/workflows', '', '', 'application/json', Status);
-            if not IsHttpOk(Status) then
-              raise Exception.CreateFmt('workflow list HTTP %d: %s', [Status,
-                ResponseText]);
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            PendText := HttpText(Base, Token, SessionId, 'GET',
+              '/v1/workflows/pending', '', '', 'application/json', PendStatus);
+          except
+            PendStatus := 0;
+          end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Arr: TJSONArray;
+          I: Integer;
+          Ids: TArray<string>;
+          J: Integer;
+          Miss: TJSONValue;
+          NodeObj: TJSONObject;
+          Nodes: TJSONValue;
+          Pending: TWorkflowSummaries;
+          Root: TJSONValue;
+          Row: TJSONObject;
+          Saved: TWorkflowSummaries;
+          Spec: TJSONValue;
+          Tools: TArray<string>;
+          Value: TJSONValue;
+          W: TWorkflowSummary;
+        begin
+          if Seq <> FWorkflowListSeq then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            SetLength(FWorkflowSaved, 0);
+            SetLength(FWorkflowPending, 0);
+            if Pos('disabled', ErrorText) > 0 then
+              SetListMessage(FWorkflowList, 'Workflows are turned off. Turn on ' +
+                'Workflows in Settings (workflows_enabled), then refresh.')
+            else
+            begin
+              SetListMessage(FWorkflowList, 'Couldn''t load the workflows: ' + ErrorText);
+              ShowLoadNotice('workflow', 'Couldn''t load the workflows: ' + ErrorText);
+            end;
+            if FWorkflowPendingPane <> nil then
+              FWorkflowPendingPane.Visible := False;
+            if FWorkflowSummaryLabel <> nil then
+              FWorkflowSummaryLabel.Text := '';
+            WorkflowSyncPicker;
+            Exit;
+          end;
+          ClearLoadNotice('workflow');
+
+          SetLength(Saved, 0);
+          Root := TJSONObject.ParseJSONValue(ListText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('workflows');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                begin
+                  W := Default(TWorkflowSummary);
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    W.Id := JsonAsString(Row, 'id');
+                    W.Name := JsonAsString(Row, 'name');
+                    W.Description := JsonAsString(Row, 'description');
+                    W.Nodes := JsonAsInt64(Row, 'nodes');
+                  end
+                  else if Arr.Items[I] is TJSONString then
+                    W.Id := TJSONString(Arr.Items[I]).Value;
+                  if W.Id = '' then
+                    W.Id := W.Name;
+                  if W.Id = '' then
+                    Continue;
+                  SetLength(Saved, Length(Saved) + 1);
+                  Saved[High(Saved)] := W;
+                end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+
+          SetLength(Pending, 0);
+          if IsHttpOk(PendStatus) then
+          begin
+            Root := TJSONObject.ParseJSONValue(PendText);
             try
               if Root is TJSONObject then
               begin
-                Value := TJSONObject(Root).GetValue('workflows');
+                Value := TJSONObject(Root).GetValue('pending');
                 if Value is TJSONArray then
                 begin
                   Arr := TJSONArray(Value);
                   for I := 0 to Arr.Count - 1 do
-                  begin
-                    Item := Arr.Items[I];
-                    if Item is TJSONObject then
+                    if Arr.Items[I] is TJSONObject then
                     begin
-                      Obj := TJSONObject(Item);
-                      ItemName := JsonAsString(Obj, 'id');
-                      if ItemName = '' then
-                        ItemName := JsonAsString(Obj, 'name');
-                    end
-                    else
-                      ItemName := Item.Value;
-                    if (ItemName <> '') and not NamesList.Contains(ItemName) then
-                      NamesList.Add(ItemName);
-                  end;
+                      Row := TJSONObject(Arr.Items[I]);
+                      W := Default(TWorkflowSummary);
+                      W.Id := JsonAsString(Row, 'id');
+                      if W.Id = '' then
+                        Continue;
+                      W.Name := JsonAsString(Row, 'name');
+                      W.Description := JsonAsString(Row, 'description');
+                      W.Nodes := JsonAsInt64(Row, 'nodes');
+                      W.Sha256 := JsonAsString(Row, 'sha256');
+                      W.Replaces := JsonAsBool(Row, 'replaces');
+                      Miss := Row.GetValue('missing');
+                      if Miss is TJSONArray then
+                        for J := 0 to TJSONArray(Miss).Count - 1 do
+                        begin
+                          if W.Missing <> '' then
+                            W.Missing := W.Missing + ', ';
+                          W.Missing := W.Missing + TJSONArray(Miss).Items[J].Value;
+                        end;
+                      { The steps, and on hover each with its arguments: what
+                        to read before approving. }
+                      SetLength(Ids, 0);
+                      SetLength(Tools, 0);
+                      Spec := Row.GetValue('spec');
+                      if Spec is TJSONObject then
+                      begin
+                        Nodes := TJSONObject(Spec).GetValue('nodes');
+                        if Nodes is TJSONArray then
+                          for J := 0 to TJSONArray(Nodes).Count - 1 do
+                            if TJSONArray(Nodes).Items[J] is TJSONObject then
+                            begin
+                              NodeObj := TJSONObject(TJSONArray(Nodes).Items[J]);
+                              SetLength(Ids, Length(Ids) + 1);
+                              Ids[High(Ids)] := JsonAsString(NodeObj, 'id');
+                              SetLength(Tools, Length(Tools) + 1);
+                              Tools[High(Tools)] := JsonAsString(NodeObj, 'tool');
+                              W.StepsDetail := W.StepsDetail + IntToStr(J + 1) + '. ' +
+                                JsonAsString(NodeObj, 'id') + ': ' +
+                                JsonAsString(NodeObj, 'tool');
+                              if NodeObj.GetValue('args') <> nil then
+                                W.StepsDetail := W.StepsDetail + ' ' +
+                                  NodeObj.GetValue('args').ToJSON;
+                              W.StepsDetail := W.StepsDetail + sLineBreak;
+                            end;
+                      end;
+                      W.Steps := WorkflowStepsLine(Ids, Tools);
+                      SetLength(Pending, Length(Pending) + 1);
+                      Pending[High(Pending)] := W;
+                    end;
                 end;
               end;
             finally
               Root.Free;
             end;
-          except
-            on E: Exception do
-              ErrorText := E.Message;
           end;
-          Names := NamesList.ToArray;
-        finally
-          NamesList.Free;
-        end;
 
-        TThread.Queue(nil,
-          procedure
-          var
-            I: Integer;
-            Memo: TMemo;
-          begin
-            if ErrorText <> '' then
-            begin
-              SetStatus('workflow list failed: ' + ErrorText);
-              Exit;
-            end;
-            if FWorkflowPickerCombo <> nil then
-            begin
-              FWorkflowPickerCombo.OnChange := nil;
-              FWorkflowPickerCombo.Items.BeginUpdate;
-              try
-                FWorkflowPickerCombo.Items.Clear;
-                for I := 0 to Length(Names) - 1 do
-                  FWorkflowPickerCombo.Items.Add(Names[I]);
-                if FWorkflowPickerCombo.Items.Count > 0 then
-                  FWorkflowPickerCombo.ItemIndex := 0;
-              finally
-                FWorkflowPickerCombo.Items.EndUpdate;
-                FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
-              end;
-              WorkflowPickerChange(nil);
-            end;
-            if FPaneMemos.TryGetValue('workflow', Memo) then
-              Memo.Lines.Text := 'GET /v1/workflows' + sLineBreak +
-                'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
-                ResponseText;
-            SetStatus('workflow list loaded');
-          end);
-      end);
-    Exit;
+          SortWorkflowsByName(Saved);
+          SortWorkflowsByName(Pending);
+          FWorkflowSaved := Saved;
+          FWorkflowPending := Pending;
+          WorkflowRenderLists;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowRenderLists;
+{ A row a workflow: its name and step count, the tool agents call it by
+  and what it does; the open one marked. Selections stay. }
+var
+  HintText: string;
+  I: Integer;
+  Item: TListBoxItem;
+  KeepPending: string;
+  KeepSaved: string;
+  W: TWorkflowSummary;
+begin
+  KeepSaved := '';
+  if WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+    KeepSaved := W.Id;
+  KeepPending := '';
+  if WorkflowSelected(FWorkflowPendingList, FWorkflowPending, W) then
+    KeepPending := W.Id;
+  if FWorkflowList <> nil then
+  begin
+    FWorkflowList.Clear;
+    if Length(FWorkflowSaved) = 0 then
+      SetListMessage(FWorkflowList, 'No workflows yet. Chain tools and models ' +
+        'into steps in the Designer, save, and run them here; agents can call ' +
+        'each one as a tool. The agent can build them too, with workflow_save.')
+    else
+      for I := 0 to High(FWorkflowSaved) do
+      begin
+        W := FWorkflowSaved[I];
+        Item := AddCardListItem(FWorkflowList, WorkflowRowTitle(W),
+          WorkflowRowLine(W), 's' + #9 + W.Id, 58, W.Id = FWorkflowCurrentId);
+        HintText := 'Agents call it as ' + WorkflowToolName(W.Id) + '.';
+        if Trim(W.Description) <> '' then
+          HintText := HintText + sLineBreak + Trim(W.Description);
+        SetCardHint(Item, HintText);
+        if W.Id = KeepSaved then
+          FWorkflowList.ItemIndex := FWorkflowList.Count - 1;
+      end;
   end;
+  if FWorkflowPendingPane <> nil then
+    FWorkflowPendingPane.Visible := Length(FWorkflowPending) > 0;
+  if FWorkflowPendingList <> nil then
+  begin
+    FWorkflowPendingList.Clear;
+    for I := 0 to High(FWorkflowPending) do
+    begin
+      W := FWorkflowPending[I];
+      Item := AddCardListItem(FWorkflowPendingList, WorkflowPendingTitle(W),
+        WorkflowPendingLine(W), 'p' + #9 + W.Id, 58, False);
+      SetCardHint(Item, Trim(W.StepsDetail));
+      if W.Id = KeepPending then
+        FWorkflowPendingList.ItemIndex := FWorkflowPendingList.Count - 1;
+    end;
+  end;
+  if FWorkflowSummaryLabel <> nil then
+    FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
+      Length(FWorkflowPending));
+  WorkflowSyncPicker;
+end;
 
+procedure TMasterDetailForm.WorkflowSyncPicker;
+{ The picker lists the saved workflows, showing the one open (none for a
+  new one); setting it opens nothing. }
+var
+  I: Integer;
+begin
+  if FWorkflowPickerCombo = nil then
+    Exit;
+  FWorkflowPickerCombo.OnChange := nil;
+  try
+    FWorkflowPickerCombo.Items.BeginUpdate;
+    try
+      FWorkflowPickerCombo.Items.Clear;
+      for I := 0 to High(FWorkflowSaved) do
+        if FWorkflowSaved[I].Name <> '' then
+          FWorkflowPickerCombo.Items.Add(FWorkflowSaved[I].Name)
+        else
+          FWorkflowPickerCombo.Items.Add(FWorkflowSaved[I].Id);
+    finally
+      FWorkflowPickerCombo.Items.EndUpdate;
+    end;
+    FWorkflowPickerCombo.ItemIndex := -1;
+    for I := 0 to High(FWorkflowSaved) do
+      if FWorkflowSaved[I].Id = FWorkflowCurrentId then
+        FWorkflowPickerCombo.ItemIndex := I;
+  finally
+    FWorkflowPickerCombo.OnChange := WorkflowPickerChange;
+  end;
+end;
+
+procedure TMasterDetailForm.WorkflowOpen(const Id: string; RunAfter: Boolean);
+{ GET /v1/workflows/<id> into the Designer, as saved (callers ask first
+  when edits would be lost). RunAfter: run it once open -- at once when
+  it takes no inputs, else after they are filled in. }
+var
+  Base: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Inc(FWorkflowSession);
+  Seq := FWorkflowSession;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
@@ -15101,11 +15622,113 @@ begin
     begin
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/workflows/' + UrlEncode(Name), '', '', 'application/json',
-          Status);
+          '/v1/workflows/' + UrlEncode(Id), '', '', 'application/json', Status);
         if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('workflow HTTP %d: %s', [Status,
-            ResponseText]);
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if Seq <> FWorkflowSession then
+            Exit;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t open ' + Id + ': ' + ErrorText);
+            SetStatus('workflow load failed');
+            Exit;
+          end;
+          WorkflowSetSpecFromJson(ResponseText);
+          FWorkflowCurrentId := Id;
+          FWorkflowLoadedName := Trim(FWorkflowNameEdit.Text);
+          WorkflowMarkSaved;
+          ShowTabNotice('workflow', '', False);
+          if FWorkflowSubTabs <> nil then
+            FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
+          WorkflowRenderLists;
+          SetStatus('workflow loaded');
+          if RunAfter then
+          begin
+            if Trim(FWorkflowInputsEdit.Text) = '' then
+              WorkflowRunClick(nil)
+            else
+            begin
+              WorkflowRunInputsClick(nil);
+              ShowTabNotice('workflow', 'Opened ' + FWorkflowLoadedName +
+                '. Fill in its run inputs, then Run.', False);
+            end;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowSave(const AfterSave: TProc);
+{ POST /v1/workflows. Editing a saved workflow under its own name keeps
+  its id, so one whose id isn't its name saves over itself, not beside
+  it. What is saved is what was sent: an edit made while the request is on
+  its way stays unsaved, and an editor that moved on to another workflow
+  is left alone (AfterSave then doesn't run). }
+var
+  Base: string;
+  Body: string;
+  Name: string;
+  Root: TJSONValue;
+  SentSig: string;
+  Session: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  if FWorkflowSaving then
+  begin
+    SetStatus('a save is already on its way');
+    Exit;
+  end;
+  try
+    Body := WorkflowBuildSpec;
+  except
+    on E: Exception do
+    begin
+      ShowTabNotice('workflow', 'Not saved: ' + E.Message);
+      SetStatus('workflow not saved');
+      Exit;
+    end;
+  end;
+  Name := Trim(FWorkflowNameEdit.Text);
+  if (FWorkflowCurrentId <> '') and (Name = FWorkflowLoadedName) then
+  begin
+    Root := TJSONObject.ParseJSONValue(Body);
+    try
+      if Root is TJSONObject then
+      begin
+        TJSONObject(Root).RemovePair('id').Free;
+        TJSONObject(Root).AddPair('id', FWorkflowCurrentId);
+        Body := Root.ToJSON;
+      end;
+    finally
+      Root.Free;
+    end;
+  end;
+  SentSig := WorkflowSig;
+  Session := FWorkflowSession;
+  FWorkflowSaving := True;
+  if FEndpointBodyMemos.ContainsKey('workflow') then
+    FEndpointBodyMemos['workflow'].Lines.Text := Body;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('saving workflow...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST', '/v1/workflows',
+          Body, 'application/json', 'application/json', Status);
       except
         on E: Exception do
           ErrorText := E.Message;
@@ -15113,37 +15736,294 @@ begin
       TThread.Queue(nil,
         procedure
         var
-          Memo: TMemo;
+          Detail: string;
+          Id: string;
+          Ok: Boolean;
+          Resp: TJSONValue;
         begin
-          if ErrorText <> '' then
+          FWorkflowSaving := False;
+          Ok := False;
+          Id := '';
+          Detail := '';
+          if ErrorText = '' then
           begin
-            SetStatus('workflow load failed: ' + ErrorText);
+            Resp := TJSONObject.ParseJSONValue(ResponseText);
+            try
+              if Resp is TJSONObject then
+              begin
+                Ok := IsHttpOk(Status) and JsonAsBool(TJSONObject(Resp), 'saved');
+                Id := JsonAsString(TJSONObject(Resp), 'id');
+                ErrorText := JsonAsString(TJSONObject(Resp), 'error');
+                Detail := JsonAsString(TJSONObject(Resp), 'detail');
+              end;
+            finally
+              Resp.Free;
+            end;
+            if (not Ok) and (ErrorText = '') then
+              ErrorText := Format('HTTP %d', [Status]);
+          end;
+          if not Ok then
+          begin
+            ShowTabNotice('workflow', WorkflowSaveFailText(ErrorText, Detail));
+            SetStatus('workflow not saved');
             Exit;
           end;
-          WorkflowSetSpecFromJson(ResponseText);
-          if FPaneMemos.TryGetValue('workflow', Memo) then
-            Memo.Lines.Text := 'GET /v1/workflows/' + Name + sLineBreak +
-              'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
-              ResponseText;
-          SetStatus('workflow loaded');
+          if Session = FWorkflowSession then
+          begin
+            if Id = '' then
+              Id := Name;
+            FWorkflowCurrentId := Id;
+            FWorkflowLoadedName := Name;
+            FWorkflowSavedSig := SentSig;
+            FWorkflowSigReady := True;
+            WorkflowUpdateState;
+            ShowTabNotice('workflow', 'Saved ' + Name + '. Agents can call it as ' +
+              WorkflowToolName(Id) + '.', False);
+          end;
+          WorkflowListRefresh;
+          SetStatus('workflow saved');
+          if Assigned(AfterSave) and (Session = FWorkflowSession) then
+            AfterSave();
         end);
     end);
 end;
 
-procedure TMasterDetailForm.WorkflowDeleteClick(Sender: TObject);
+procedure TMasterDetailForm.WorkflowSaveClick(Sender: TObject);
+begin
+  WorkflowSave(nil);
+end;
+
+procedure TMasterDetailForm.WorkflowLoadClick(Sender: TObject);
+{ Load: the workflow named in the box, as saved (asking first when edits
+  would be lost); with the box empty, the list of them all. }
 var
+  I: Integer;
+  Id: string;
   Name: string;
 begin
   Name := Trim(FWorkflowNameEdit.Text);
   if Name = '' then
   begin
-    WorkflowNewClick(nil);
+    if FWorkflowSubTabs <> nil then
+      FWorkflowSubTabs.ActiveTab := FWorkflowListTab;
+    WorkflowListRefresh;
     Exit;
   end;
-  if not ConfirmAction(Format('Delete the workflow "%s"? It is removed from the gateway, and so is its tool.', [Name])) then
+  Id := Name;
+  for I := 0 to High(FWorkflowSaved) do
+    if (FWorkflowSaved[I].Id = Name) or SameText(FWorkflowSaved[I].Name, Name) then
+    begin
+      Id := FWorkflowSaved[I].Id;
+      Break;
+    end;
+  if not WorkflowConfirmDiscard then
     Exit;
+  WorkflowOpen(Id, False);
+end;
+
+procedure TMasterDetailForm.WorkflowDeleteClick(Sender: TObject);
+{ The open workflow; one never saved has nothing on the gateway to delete,
+  so it is cleared instead (asking first when edits would be lost). }
+begin
+  if FWorkflowCurrentId = '' then
+  begin
+    WorkflowNewClick(Sender);
+    Exit;
+  end;
+  WorkflowDelete(FWorkflowCurrentId, Trim(FWorkflowNameEdit.Text));
+end;
+
+procedure TMasterDetailForm.WorkflowDelete(const Id, Name: string);
+var
+  Base: string;
+  Shown: string;
+  SessionId: string;
+  Token: string;
+begin
+  Shown := Name;
+  if Shown = '' then
+    Shown := Id;
+  if not ConfirmAction(Format('Delete the workflow "%s"? Agents lose the tool %s. ' +
+    'This can''t be undone.', [Shown, WorkflowToolName(Id)])) then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
   SetStatus('deleting workflow...');
-  FetchEndpoint('workflow', 'DELETE', '/v1/workflows/' + UrlEncode(Name), '');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'DELETE',
+          '/v1/workflows/' + UrlEncode(Id), '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t delete ' + Shown + ': ' + ErrorText);
+            SetStatus('workflow delete failed');
+            Exit;
+          end;
+          if Id = FWorkflowCurrentId then
+            WorkflowNewClick(nil);
+          ShowTabNotice('workflow', 'Deleted ' + Shown + '. Agents can no longer call ' +
+            WorkflowToolName(Id) + '.', False);
+          WorkflowListRefresh;
+          SetStatus('workflow deleted');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowListOpenClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  if W.Id = FWorkflowCurrentId then
+  begin
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;   { already open, edits and all }
+    Exit;
+  end;
+  if WorkflowConfirmDiscard then
+    WorkflowOpen(W.Id, False);
+end;
+
+procedure TMasterDetailForm.WorkflowListRunClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  if W.Id = FWorkflowCurrentId then
+  begin
+    FWorkflowSubTabs.ActiveTab := FWorkflowDesignerTab;
+    WorkflowRunClick(nil);
+    Exit;
+  end;
+  if WorkflowConfirmDiscard then
+    WorkflowOpen(W.Id, True);
+end;
+
+procedure TMasterDetailForm.WorkflowListDeleteClick(Sender: TObject);
+var
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowList, FWorkflowSaved, W) then
+  begin
+    SetStatus('select a workflow');
+    Exit;
+  end;
+  WorkflowDelete(W.Id, W.Name);
+end;
+
+procedure TMasterDetailForm.WorkflowListRefreshClick(Sender: TObject);
+begin
+  SetStatus('loading workflows...');
+  WorkflowListRefresh;
+end;
+
+procedure TMasterDetailForm.WorkflowPendingApproveClick(Sender: TObject);
+begin
+  WorkflowPendingAction(True);
+end;
+
+procedure TMasterDetailForm.WorkflowPendingRejectClick(Sender: TObject);
+begin
+  WorkflowPendingAction(False);
+end;
+
+procedure TMasterDetailForm.WorkflowPendingAction(Approve: Boolean);
+{ POST /v1/workflows/pending/approve or reject with the sha256 it was
+  listed with, so a version staged after the listing is refused, not
+  approved unseen. Reject asks first. }
+var
+  Base: string;
+  Body: string;
+  Endpoint: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Shown: string;
+  Token: string;
+  W: TWorkflowSummary;
+begin
+  if not WorkflowSelected(FWorkflowPendingList, FWorkflowPending, W) then
+  begin
+    SetStatus('select a workflow waiting for approval');
+    Exit;
+  end;
+  Shown := W.Name;
+  if Shown = '' then
+    Shown := W.Id;
+  if (not Approve) and not ConfirmAction(Format('Reject the workflow "%s"? ' +
+    'It is discarded.', [Shown])) then
+    Exit;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('id', W.Id);
+    Obj.AddPair('sha256', W.Sha256);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  if Approve then
+    Endpoint := '/v1/workflows/pending/approve'
+  else
+    Endpoint := '/v1/workflows/pending/reject';
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'POST', Endpoint, Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            if Approve then
+              ShowTabNotice('workflow', 'Couldn''t approve ' + Shown + ': ' + ErrorText)
+            else
+              ShowTabNotice('workflow', 'Couldn''t reject ' + Shown + ': ' + ErrorText);
+          end
+          else if Approve then
+            ShowTabNotice('workflow', 'Approved ' + Shown + '. Agents can call it as ' +
+              WorkflowToolName(W.Id) + '.', False)
+          else
+            ShowTabNotice('workflow', 'Rejected ' + Shown + '. It was discarded.', False);
+          WorkflowListRefresh;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.WorkflowRunInputsClick(Sender: TObject);
@@ -15194,17 +16074,13 @@ begin
 end;
 
 procedure TMasterDetailForm.WorkflowRunClick(Sender: TObject);
+{ Runs the workflow in the editor. A run is of what the gateway has, so
+  one never saved, or with unsaved changes, is saved first -- the edits
+  would otherwise not be what ran. }
 var
   Body: string;
-  Name: string;
   Root: TJSONValue;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-  begin
-    SetStatus('save or name the workflow first');
-    Exit;
-  end;
   Body := Trim(FWorkflowRunInputsMemo.Lines.Text);
   if Body = '' then
     Body := '{}';
@@ -15212,17 +16088,32 @@ begin
   try
     if not (Root is TJSONObject) then
     begin
-      SetStatus('workflow inputs must be a JSON object');
+      ShowTabNotice('workflow', 'The run inputs must be a JSON object, such as ' +
+        '{"prompt": "..."}.');
       Exit;
     end;
   finally
     Root.Free;
   end;
+  if (FWorkflowCurrentId = '') or WorkflowIsDirty then
+    WorkflowSave(
+      procedure
+      begin
+        WorkflowStartRun(Body);
+      end)
+  else
+    WorkflowStartRun(Body);
+end;
+
+procedure TMasterDetailForm.WorkflowStartRun(const Body: string);
+begin
+  if FWorkflowCurrentId = '' then
+    Exit;
   if FEndpointBodyMemos.ContainsKey('workflow') then
     FEndpointBodyMemos['workflow'].Lines.Text := Body;
   SetStatus('running workflow...');
-  FetchEndpoint('workflow', 'POST', '/v1/workflows/' + UrlEncode(Name) + '/run',
-    Body);
+  FetchEndpoint('workflow', 'POST', '/v1/workflows/' + UrlEncode(FWorkflowCurrentId) +
+    '/run', Body);
 end;
 
 procedure TMasterDetailForm.WorkflowLoadToolsClick(Sender: TObject);
@@ -28792,10 +29683,10 @@ begin
   if Cmd = 'workflow' then
   begin
     SelectTabByText('Workflow');
-    if Arg <> '' then
-      FetchEndpoint('workflow', 'GET', '/v1/workflows/' + UrlEncode(Arg), '')
-    else
-      FetchEndpoint('workflow', 'GET', '/v1/workflows', '');
+    if (Arg <> '') and WorkflowConfirmDiscard then
+      WorkflowOpen(Arg, False)
+    else if (Arg = '') and (FWorkflowSubTabs <> nil) then
+      FWorkflowSubTabs.ActiveTab := FWorkflowListTab;
     Exit;
   end;
 

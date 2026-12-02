@@ -38,6 +38,9 @@ unit PasclawText;
       how many matched, an entry's tags, warning, facts and text (its
       description as readable text, not Markdown source), and what Build
       With hands the chat.
+    - The Workflow tab: the tool name agents call a workflow by, saved and
+      waiting workflows as rows, sorted by name; Saved / Unsaved changes;
+      what to say before throwing edits away, or when a save is refused.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -580,6 +583,57 @@ function VaultEntryText(const E: TVaultEntry): string;
    as the web UI's. *)
 function VaultBuildContext(const E: TVaultEntry): string;
 function VaultBuildPrompt(const E: TVaultEntry): string;
+
+type
+  (* A workflow as GET /v1/workflows lists it, or as GET
+     /v1/workflows/pending lists one the agent saved and nobody has
+     approved yet (Sha256 to approve exactly what was listed, Replaces,
+     what it needs that this machine lacks, its steps). *)
+  TWorkflowSummary = record
+    Id: string;
+    Name: string;
+    Description: string;
+    Nodes: Integer;
+    Sha256: string;
+    Replaces: Boolean;
+    Missing: string;
+    Steps: string;
+    StepsDetail: string;
+  end;
+  TWorkflowSummaries = array of TWorkflowSummary;
+
+(* The tool agents call a workflow by: "wf_" and its id, anything but
+   letters, digits, _ and - made _, at most 64 characters -- the web UI's
+   rule. *)
+function WorkflowToolName(const Id: string): string;
+
+(* By name (the id when it has none), case ignored. *)
+procedure SortWorkflowsByName(var W: TWorkflowSummaries);
+
+(* "4 workflows · 1 waiting for approval", or "No workflows yet". *)
+function WorkflowSummaryText(Saved, Pending: Integer): string;
+
+(* A saved workflow's row: "Digest · 3 steps", then "wf_digest · what it
+   does". *)
+function WorkflowRowTitle(const W: TWorkflowSummary): string;
+function WorkflowRowLine(const W: TWorkflowSummary): string;
+
+(* A waiting workflow's row: "Digest · 3 steps · Replaces the saved one",
+   then what it needs that is missing here, then its steps. *)
+function WorkflowPendingTitle(const W: TWorkflowSummary): string;
+function WorkflowPendingLine(const W: TWorkflowSummary): string;
+
+(* "fetch: web_fetch · sum: llm" from the steps' ids and tools. *)
+function WorkflowStepsLine(const Ids, Tools: array of string): string;
+
+(* Unsaved changes / Saved / New, not saved. *)
+function WorkflowStateText(Dirty, HasSaved: Boolean): string;
+
+(* The question before edits are thrown away. *)
+function WorkflowLeaveText(const Name: string): string;
+
+(* Why a save was refused: the validation's detail when there is one. *)
+function WorkflowSaveFailText(const Error, Detail: string): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -2717,6 +2771,142 @@ function VaultBuildPrompt(const E: TVaultEntry): string;
 begin
   Result := 'Help me build a small Object Pascal example using ' +
     VaultEntryName(E) + '. Use the attached library reference for install/setup.';
+end;
+
+{ ---- the Workflow tab ---- }
+
+function WorkflowToolName(const Id: string): string;
+var
+  i: Integer;
+  C: Char;
+begin
+  Result := 'wf_' + Id;
+  for i := 1 to Length(Result) do
+  begin
+    C := Result[i];
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+      IsDigitChar(C) or (C = '_') or (C = '-')) then
+      Result[i] := '_';
+  end;
+  if Length(Result) > 64 then
+    SetLength(Result, 64);
+end;
+
+function WorkflowSortKey(const W: TWorkflowSummary): string;
+begin
+  Result := W.Name;
+  if Result = '' then
+    Result := W.Id;
+end;
+
+procedure SortWorkflowsByName(var W: TWorkflowSummaries);
+var
+  i, j: Integer;
+  T: TWorkflowSummary;
+  C: Integer;
+begin
+  for i := 1 to High(W) do
+  begin
+    T := W[i];
+    j := i - 1;
+    while j >= 0 do
+    begin
+      C := CompareText(WorkflowSortKey(W[j]), WorkflowSortKey(T));
+      if (C < 0) or ((C = 0) and (CompareStr(W[j].Id, T.Id) <= 0)) then
+        Break;
+      W[j + 1] := W[j];
+      Dec(j);
+    end;
+    W[j + 1] := T;
+  end;
+end;
+
+function WorkflowSummaryText(Saved, Pending: Integer): string;
+begin
+  if (Saved = 0) and (Pending = 0) then
+    Exit('No workflows yet');
+  Result := CountNoun(Saved, 'workflow', 'workflows');
+  if Pending > 0 then
+    Result := Result + META_SEP + IntToStr(Pending) + ' waiting for approval';
+end;
+
+function WorkflowRowTitle(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowSortKey(W) + META_SEP + CountNoun(W.Nodes, 'step', 'steps');
+end;
+
+function WorkflowRowLine(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowToolName(W.Id);
+  if Trim(W.Description) <> '' then
+    Result := Result + META_SEP + OneLineSnippet(W.Description, 200);
+end;
+
+function WorkflowPendingTitle(const W: TWorkflowSummary): string;
+begin
+  Result := WorkflowRowTitle(W);
+  if W.Replaces then
+    Result := Result + META_SEP + 'Replaces the saved one';
+end;
+
+function WorkflowPendingLine(const W: TWorkflowSummary): string;
+begin
+  Result := '';
+  if W.Missing <> '' then
+    Result := 'Missing here: ' + W.Missing;
+  if W.Steps <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + W.Steps;
+  end
+  else if Result = '' then
+    Result := 'No steps';
+end;
+
+function WorkflowStepsLine(const Ids, Tools: array of string): string;
+var
+  i: Integer;
+  Part: string;
+begin
+  Result := '';
+  for i := 0 to High(Ids) do
+  begin
+    Part := Ids[i];
+    if (i <= High(Tools)) and (Tools[i] <> '') then
+      Part := Part + ': ' + Tools[i];
+    if Result <> '' then
+      Result := Result + META_SEP;
+    Result := Result + Part;
+  end;
+end;
+
+function WorkflowStateText(Dirty, HasSaved: Boolean): string;
+begin
+  if Dirty then
+    Result := 'Unsaved changes'
+  else if HasSaved then
+    Result := 'Saved'
+  else
+    Result := 'New, not saved';
+end;
+
+function WorkflowLeaveText(const Name: string): string;
+begin
+  if Trim(Name) <> '' then
+    Result := 'The workflow ' + Trim(Name) + ' has unsaved changes.'
+  else
+    Result := 'This new workflow isn''t saved.';
+end;
+
+function WorkflowSaveFailText(const Error, Detail: string): string;
+begin
+  if Trim(Detail) <> '' then
+    Result := 'Couldn''t save: ' + Trim(Detail)
+  else if Trim(Error) <> '' then
+    Result := 'Couldn''t save: ' + Trim(Error)
+  else
+    Result := 'Couldn''t save.';
 end;
 
 { ---- Markdown as text ---- }
