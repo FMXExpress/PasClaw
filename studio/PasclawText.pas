@@ -50,6 +50,9 @@ unit PasclawText;
     - Chat's Context panel: token counts as the web UI writes them (12k,
       1.5M), shares, the total against the window, each part's line and
       how far compaction is.
+    - Chat's App pane: the project a chat belongs to, the address its app
+      is shown from, what to say when it can't be, and the question before
+      a program app runs.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -796,6 +799,30 @@ function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
 (* What the counts are measured against, and how far compaction is. *)
 function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
   Threshold, Counted, Remaining: Int64): string;
+
+(* The project a chat belongs to: the one GET /v1/sessions links it to,
+   else the desktop's own project conversations, desktop-<slug> (not
+   desktop-shell); '' for none. *)
+function AppProjectOfSession(const SessionId, Linked: string): string;
+
+(* An apps origin GET /v1/desktop/config may name: http(s)://host[:port],
+   nothing after it. *)
+function AppsOriginOk(const S: string): Boolean;
+
+(* Where an app's page is shown from: the url its manifest carries
+   (/apps/<p>/ or /apps/<p>/~<key>/; anything else is ignored for
+   /apps/<p>/), on the apps origin when the gateway has one, else on the
+   gateway itself. *)
+function AppPageUrl(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+
+(* What the pane says instead of (or above) the app: none yet (or being
+   built, while a turn runs), no entry page, a program that runs rather than
+   a page, its run state. '' when the page simply shows. *)
+function AppStateNote(Exists, Servable, Ready, Runnable, Working: Boolean;
+  const Kind, RunState: string): string;
+
+(* The question before a program app runs, with the command it runs. *)
+function AppRunQuestion(const Name, Command: string): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -3491,6 +3518,139 @@ begin
       Result := Result + 'so the next turn compacts.';
   end;
   Result := Trim(Result);
+end;
+
+{ ---- chat's App pane ---- }
+
+function IsSlugPart(C: Char): Boolean;
+begin
+  Result := ((C >= 'a') and (C <= 'z')) or IsDigitChar(C);
+end;
+
+function AppProjectOfSession(const SessionId, Linked: string): string;
+var
+  i: Integer;
+  Slug: string;
+  Ok: Boolean;
+begin
+  if SessionId = '' then
+    Exit('');
+  if Trim(Linked) <> '' then
+    Exit(Trim(Linked));
+  Result := '';
+  if Copy(SessionId, 1, 8) <> 'desktop-' then
+    Exit;
+  Slug := Copy(SessionId, 9, MaxInt);
+  if (Slug = '') or (Slug = 'shell') or (Length(Slug) > 64) then
+    Exit;
+  { [a-z0-9]+(-[a-z0-9]+)*: no leading (the loop's i > 1), trailing or
+    doubled dash }
+  Ok := IsSlugPart(Slug[Length(Slug)]);
+  for i := 1 to Length(Slug) do
+    if not (IsSlugPart(Slug[i]) or ((Slug[i] = '-') and (i > 1) and (Slug[i - 1] <> '-'))) then
+      Ok := False;
+  if Ok then
+    Result := Slug;
+end;
+
+function AppsOriginOk(const S: string): Boolean;
+var
+  Rest: string;
+  i: Integer;
+begin
+  if Copy(S, 1, 8) = 'https://' then
+    Rest := Copy(S, 9, MaxInt)
+  else if Copy(S, 1, 7) = 'http://' then
+    Rest := Copy(S, 8, MaxInt)
+  else
+    Exit(False);
+  Result := Rest <> '';
+  for i := 1 to Length(Rest) do
+    if (Rest[i] = '/') or (Rest[i] <= ' ') or (Rest[i] = '?') or (Rest[i] = '#') then
+      Exit(False);
+end;
+
+function AppManifestUrlOk(const U: string): Boolean;
+var
+  i, p: Integer;
+  Rest: string;
+begin
+  Result := False;
+  if Copy(U, 1, 6) <> '/apps/' then
+    Exit;
+  Rest := Copy(U, 7, MaxInt);
+  p := Pos('/', Rest);
+  if p <= 1 then
+    Exit;
+  for i := 1 to p - 1 do
+    if CharInSet(Rest[i], ['?', '#', '~']) then
+      Exit;
+  Rest := Copy(Rest, p + 1, MaxInt);
+  if Rest = '' then
+    Exit(True);
+  { ~ and 32 lowercase hex digits, then the closing slash }
+  if (Length(Rest) <> 34) or (Rest[1] <> '~') or (Rest[34] <> '/') then
+    Exit;
+  for i := 2 to 33 do
+    if not (IsDigitChar(Rest[i]) or ((Rest[i] >= 'a') and (Rest[i] <= 'f'))) then
+      Exit;
+  Result := True;
+end;
+
+function AppPageUrl(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+var
+  Host, U: string;
+begin
+  if AppManifestUrlOk(ManifestUrl) then
+    U := ManifestUrl
+  else
+    U := '/apps/' + Project + '/';
+  if AppsOriginOk(AppsOrigin) then
+    Host := AppsOrigin
+  else
+    Host := Base;
+  while (Host <> '') and (Host[Length(Host)] = '/') do
+    SetLength(Host, Length(Host) - 1);
+  Result := Host + U;
+end;
+
+function AppStateNote(Exists, Servable, Ready, Runnable, Working: Boolean;
+  const Kind, RunState: string): string;
+begin
+  if (not Exists) and Working then
+    Exit('Building' + TEXT_ELLIPSIS + ' The app shows here as soon as the agent writes it.');
+  if not Exists then
+    Exit('No app yet. Say what it should do in this chat, and the agent builds it here.');
+  if Servable then
+  begin
+    if Ready then
+      Result := ''
+    else
+      Result := 'The app has no entry page yet.';
+    Exit;
+  end;
+  if not Runnable then
+    Exit('This app (' + Kind + ') has nothing to run yet: its manifest names no command.');
+  if RunState = 'running' then
+    Result := ''
+  else if RunState = 'building' then
+    Result := 'Building' + TEXT_ELLIPSIS
+  else if RunState = 'failed' then
+    Result := 'It failed to start. What it printed is below; Run tries again.'
+  else if RunState = 'exited' then
+    Result := 'It has stopped. What it printed is below; Run starts it again.'
+  else
+    Result := 'This app is a program (' + Kind + '), not a page. Run starts it on the ' +
+      'gateway''s machine; a page it serves shows here, and what it prints below.';
+end;
+
+function AppRunQuestion(const Name, Command: string): string;
+begin
+  Result := 'Run the app ' + Name + '? It runs on the gateway''s machine';
+  if Trim(Command) <> '' then
+    Result := Result + ':' + #10#10 + Trim(Command)
+  else
+    Result := Result + '.';
 end;
 
 { ---- Markdown as text ---- }

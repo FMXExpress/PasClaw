@@ -9,7 +9,7 @@ uses
   System.IOUtils, System.StrUtils, System.Math, System.DateUtils,
   FMX.Types, FMX.Controls, FMX.Forms,
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
-  FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation,
+  FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync,
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText;
@@ -25,6 +25,8 @@ type
     Id: string;
     Title: string;
     UpdatedAt: string;
+    { The project GET /v1/sessions links the chat to ('' for none). }
+    Project: string;
   end;
 
   TChatAttachment = record
@@ -158,6 +160,29 @@ type
     FContextSeq: Integer;
     FContextGlance: string;
     FChatJobsButton: TButton;
+    { Chat's App pane: the chat's project app beside the transcript, in a
+      browser control made when first needed; a program app's Run / Stop
+      and what it prints. }
+    FAppPane: TLayout;
+    FAppSplitter: TSplitter;
+    FAppHost: TLayout;
+    FAppBrowser: TWebBrowser;
+    FAppTitleLabel: TLabel;
+    FAppNoteLabel: TLabel;
+    FAppLogMemo: TMemo;
+    FAppReloadButton: TButton;
+    FAppRunButton: TButton;
+    FAppToggleButton: TButton;
+    FAppVisible: Boolean;
+    FAppProject: string;
+    FAppName: string;
+    FAppShownUrl: string;
+    FAppRunCommand: string;
+    FAppRunState: string;
+    FAppSeq: Integer;
+    FAppsOrigin: string;
+    FAppsOriginKnown: Boolean;
+    FAppPollTimer: TTimer;
     { The Background tab: every chat's background jobs, the one open. }
     FBgList: TListBox;
     FBgJobs: TBgJobs;
@@ -845,6 +870,18 @@ type
     procedure RenderContextButton;
     procedure ChatContextRefresh;
     procedure ChatJobsClick(Sender: TObject);
+    procedure AppToggleClick(Sender: TObject);
+    procedure AppReloadClick(Sender: TObject);
+    procedure AppRunClick(Sender: TObject);
+    procedure AppPollTick(Sender: TObject);
+    procedure AppPaneRefresh(Reload: Boolean);
+    procedure AppShowUrl(const Url: string; Force: Boolean);
+    procedure AppHideBrowser;
+    procedure AppSyncBrowser;
+    procedure AppShowPane(Shown: Boolean);
+    procedure AppPaneResize(Sender: TObject);
+    procedure RenderAppButton;
+    function ChatProject: string;
     procedure BuildBackgroundPanel(AParent: TFmxObject);
     procedure BgRefresh;
     procedure BgRender;
@@ -2833,6 +2870,7 @@ procedure TMasterDetailForm.ApplyChatMeasure;
   sits inside the scroll gutter, which is what scrolling content looks
   like. }
 var
+  AppW: Single;
   Avail: Single;
   FlowMargin: Single;
   MaxPad: Single;
@@ -2877,8 +2915,17 @@ begin
     time -- and when it is wrong it makes the composer NARROWER than the
     column, which reads as a defect. A gutter outside the text column is
     what scrolling content looks like everywhere. }
+  { with the App pane open the column ends at the pane, and so does the
+    composer below it }
+  AppW := 0;
+  if (FAppPane <> nil) and FAppPane.Visible then
+  begin
+    AppW := FAppPane.Width + FAppPane.Margins.Left + FAppPane.Margins.Right;
+    if (FAppSplitter <> nil) and FAppSplitter.Visible then
+      AppW := AppW + FAppSplitter.Width;
+  end;
   if FComposerLayout <> nil then
-    SetControlPadding(FComposerLayout, Pad, 6, Pad, 8);
+    SetControlPadding(FComposerLayout, Pad, 6, Pad + AppW, 8);
 end;
 
 procedure TMasterDetailForm.ApplyButtonIcon(Button: TButton);
@@ -3208,6 +3255,10 @@ begin
   W := ClientWidth;
   Narrow := W < UI_NARROW_W;
   Compact := W < 820;
+  { the App pane leaves the transcript at least its narrowest column }
+  if (FAppPane <> nil) and FAppPane.Visible and (FAppPane.Parent is TControl) then
+    FAppPane.Width := Max(220.0, Min(FAppPane.Width,
+      TControl(FAppPane.Parent).Width - CHAT_MIN_W - 16));
   ApplyChatMeasure;
   FTopBar.Height := ROW_CARD;
   FHeaderRow.Height := ROW_BAR;
@@ -4595,6 +4646,7 @@ end;
 
 procedure TMasterDetailForm.BuildChatTab;
 var
+  AppRow: TLayout;
   Btn: TButton;
   ContextRow: TLayout;
   Chrome: TRectangle;
@@ -4649,6 +4701,16 @@ begin
   FChatJobsButton.Hint := 'This chat''s background jobs, on the Background tab';
   FChatJobsButton.OnClick := ChatJobsClick;
   SetControlMargins(FChatJobsButton, GAP_S, 0, 0, 0);
+
+  { Shown only for a chat that belongs to a project. }
+  FAppToggleButton := TButton.Create(Self);
+  FAppToggleButton.Parent := TopLine;
+  FAppToggleButton.Align := TAlignLayout.Right;
+  FAppToggleButton.Width := BTN_W_M;
+  FAppToggleButton.Visible := False;
+  FAppToggleButton.OnClick := AppToggleClick;
+  SetControlMargins(FAppToggleButton, GAP_S, 0, 0, 0);
+  RenderAppButton;
 
   FToolsToggleButton := TButton.Create(Self);
   FToolsToggleButton.Parent := TopLine;
@@ -4912,6 +4974,81 @@ begin
   SetControlMargins(TranscriptBody, 10, 0, 10, GAP_S);
   { no chrome rect here: the transcript is open canvas, not a boxed panel --
     an outline around the scroll area just competes with the chat text }
+
+  { The App pane: the chat's project app, at the right of the transcript
+    (the composer stays full width below both). Hidden until opened. }
+  FAppPane := TLayout.Create(Self);
+  FAppPane.Parent := TranscriptBody;
+  FAppPane.Align := TAlignLayout.Right;
+  FAppPane.Width := 440;
+  FAppPane.Visible := False;
+  FAppPane.OnResize := AppPaneResize;
+  SetControlPadding(FAppPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(FAppPane, True);
+
+  AppRow := TLayout.Create(Self);
+  AppRow.Parent := FAppPane;
+  AppRow.Align := TAlignLayout.Top;
+  AppRow.Height := ROW_BAR;
+
+  FAppReloadButton := TButton.Create(Self);
+  FAppReloadButton.Parent := AppRow;
+  FAppReloadButton.Align := TAlignLayout.Right;
+  FAppReloadButton.Width := BTN_W_M;
+  FAppReloadButton.Text := 'Reload';
+  FAppReloadButton.Hint := 'Load the app again';
+  FAppReloadButton.OnClick := AppReloadClick;
+  SetControlMargins(FAppReloadButton, GAP_S, 0, 0, 0);
+
+  FAppRunButton := TButton.Create(Self);
+  FAppRunButton.Parent := AppRow;
+  FAppRunButton.Align := TAlignLayout.Right;
+  FAppRunButton.Width := BTN_W_M;
+  FAppRunButton.Text := 'Run';
+  FAppRunButton.Visible := False;
+  FAppRunButton.OnClick := AppRunClick;
+  SetControlMargins(FAppRunButton, GAP_S, 0, 0, 0);
+
+  FAppTitleLabel := TLabel.Create(Self);
+  FAppTitleLabel.Parent := AppRow;
+  FAppTitleLabel.Align := TAlignLayout.Client;
+  FAppTitleLabel.Text := 'App';
+  FAppTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FAppTitleLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FAppTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  FAppNoteLabel := TLabel.Create(Self);
+  FAppNoteLabel.Parent := FAppPane;
+  FAppNoteLabel.Align := TAlignLayout.Top;
+  FAppNoteLabel.Height := 48;
+  FAppNoteLabel.WordWrap := True;
+  FAppNoteLabel.Visible := False;
+  FAppNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FAppNoteLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FAppNoteLabel, 0, GAP_XS, 0, 0);
+
+  { What a program app prints. }
+  FAppLogMemo := TMemo.Create(Self);
+  FAppLogMemo.Parent := FAppPane;
+  FAppLogMemo.Align := TAlignLayout.Bottom;
+  FAppLogMemo.Height := 150;
+  FAppLogMemo.ReadOnly := True;
+  FAppLogMemo.WordWrap := True;
+  FAppLogMemo.Visible := False;
+  SetControlMargins(FAppLogMemo, 0, GAP_S, 0, 0);
+
+  FAppHost := TLayout.Create(Self);
+  FAppHost.Parent := FAppPane;
+  FAppHost.Align := TAlignLayout.Client;
+  SetControlMargins(FAppHost, 0, GAP_S, 0, 0);
+
+  FAppSplitter := AddPaneSplitter(TranscriptBody, TAlignLayout.Right);
+  FAppSplitter.Visible := False;
+
+  FAppPollTimer := TTimer.Create(Self);
+  FAppPollTimer.Interval := 2000;
+  FAppPollTimer.Enabled := False;
+  FAppPollTimer.OnTimer := AppPollTick;
 
   FChatTurnList := TListBox.Create(Self);
   FChatTurnList.Parent := TranscriptBody;
@@ -5265,6 +5402,9 @@ begin
   UpdateNavButtons;
   UpdateFooterVisibility;
   ActivateCurrentTab(False);
+  AppSyncBrowser;
+  if FAppVisible and ActiveTabIs('Chat') then
+    AppPaneRefresh(False);
 end;
 
 procedure TMasterDetailForm.ActivateCurrentTab(AForce: Boolean);
@@ -17787,6 +17927,464 @@ begin
     FBgScopeCombo.ItemIndex := 1;   { this chat }
 end;
 
+function TMasterDetailForm.ChatProject: string;
+var
+  I: Integer;
+  Linked: string;
+begin
+  Linked := '';
+  if FSessionCache <> nil then
+    for I := 0 to FSessionCache.Count - 1 do
+      if FSessionCache[I].Id = FActiveSessionId then
+      begin
+        Linked := FSessionCache[I].Project;
+        Break;
+      end;
+  Result := AppProjectOfSession(FActiveSessionId, Linked);
+end;
+
+procedure TMasterDetailForm.RenderAppButton;
+begin
+  if FAppToggleButton = nil then
+    Exit;
+  FAppToggleButton.Visible := ChatProject <> '';
+  if FAppVisible then
+  begin
+    FAppToggleButton.Text := 'Hide App';
+    FAppToggleButton.Hint := 'Put the app away';
+  end
+  else
+  begin
+    FAppToggleButton.Text := 'App';
+    FAppToggleButton.Hint := 'Show this chat''s project app beside the chat';
+  end;
+end;
+
+procedure TMasterDetailForm.AppSyncBrowser;
+{ TWebBrowser is a native control drawn above everything FMX draws: it is
+  hidden whenever its pane is, or the Chat tab isn't the one showing. }
+begin
+  if FAppBrowser = nil then
+    Exit;
+  FAppBrowser.Visible := FAppVisible and (FAppPane <> nil) and FAppPane.Visible and
+    (FAppShownUrl <> '') and ActiveTabIs('Chat');
+end;
+
+procedure TMasterDetailForm.AppShowPane(Shown: Boolean);
+{ The pane and its splitter together (the pane first: it is the outer of
+  the two right-aligned controls), then the transcript's measure, which is
+  taken from what the pane leaves it. }
+begin
+  if (FAppPane = nil) or (FAppSplitter = nil) or (FAppPane.Visible = Shown) then
+    Exit;
+  FAppPane.Visible := Shown;
+  FAppSplitter.Visible := Shown;
+  ApplyChatMeasure;
+end;
+
+procedure TMasterDetailForm.AppPaneResize(Sender: TObject);
+{ The splitter moved: the transcript's column follows. }
+begin
+  ApplyChatMeasure;
+end;
+
+procedure TMasterDetailForm.AppHideBrowser;
+begin
+  FAppShownUrl := '';
+  AppSyncBrowser;
+end;
+
+procedure TMasterDetailForm.AppShowUrl(const Url: string; Force: Boolean);
+{ The page in the browser control, made the first time: WebView2 on
+  Windows where it exists (the legacy engine renders a modern app badly),
+  chosen before Parent -- the engine is fixed when the handle is made, as
+  the desktop client found. A page already showing is loaded again only
+  when asked (Reload, or a turn that may have changed it). }
+var
+  Stamp: string;
+begin
+  if FAppHost = nil then
+    Exit;
+  if FAppBrowser = nil then
+  begin
+    FAppBrowser := TWebBrowser.Create(Self);
+{$IFDEF MSWINDOWS}
+    FAppBrowser.WindowsEngine := TWindowsEngine.EdgeIfAvailable;
+{$ENDIF}
+    FAppBrowser.Parent := FAppHost;
+    FAppBrowser.Align := TAlignLayout.Client;
+  end;
+  if Force or (Url <> FAppShownUrl) then
+  begin
+    FAppShownUrl := Url;
+    { a new address each time, so the control fetches the page again }
+    Stamp := 't=' + FormatDateTime('yyyymmddhhnnsszzz', Now);
+    if Pos('?', Url) > 0 then
+      FAppBrowser.URL := Url + '&' + Stamp
+    else
+      FAppBrowser.URL := Url + '?' + Stamp;
+  end;
+  AppSyncBrowser;
+end;
+
+procedure TMasterDetailForm.AppToggleClick(Sender: TObject);
+begin
+  FAppVisible := not FAppVisible;
+  RenderAppButton;
+  AppPaneRefresh(False);
+  ApplyResponsiveLayout;
+end;
+
+procedure TMasterDetailForm.AppReloadClick(Sender: TObject);
+begin
+  AppPaneRefresh(True);
+end;
+
+procedure TMasterDetailForm.AppPollTick(Sender: TObject);
+begin
+  if FAppPollTimer <> nil then
+    FAppPollTimer.Enabled := False;
+  if FAppVisible and ActiveTabIs('Chat') then
+    AppPaneRefresh(False);
+end;
+
+procedure TMasterDetailForm.AppPaneRefresh(Reload: Boolean);
+(* The open chat's project app, as the web UI's App pane shows it: GET
+   /v1/apps/<project> (and once GET /v1/desktop/config, for an apps
+   origin), then
+
+     a page app     the page in the browser control -- from the apps origin
+                    when the gateway has one; from the gateway itself when
+                    it has no token. A token-gated gateway without an apps
+                    origin can't serve it to a page that has no token (and
+                    the operator token never goes into an app's address,
+                    where the app's own code could read it), so the pane
+                    says how to make it work.
+     a program app  Run / Stop (Run asks first, showing the command), what
+                    it prints, and the page it serves once it is up.
+     none yet       what to say to get one.
+
+   Loads only while the pane is open; only the latest refresh lands. *)
+var
+  Base: string;
+  KnownOrigin: string;
+  NeedOrigin: Boolean;
+  Proj: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  Proj := ChatProject;
+  RenderAppButton;
+  if (FAppPane = nil) or (FAppSplitter = nil) then
+    Exit;
+  if Proj = '' then
+  begin
+    FAppProject := '';
+    AppShowPane(False);
+    AppHideBrowser;
+    Exit;
+  end;
+  AppShowPane(FAppVisible);
+  if not FAppVisible then
+  begin
+    AppSyncBrowser;
+    Exit;
+  end;
+  if Proj <> FAppProject then
+  begin
+    FAppProject := Proj;
+    FAppName := Proj;
+    FAppRunState := '';
+    FAppRunCommand := '';
+    AppHideBrowser;
+    FAppTitleLabel.Text := Proj;
+    FAppNoteLabel.Text := 'Loading the app' + TEXT_ELLIPSIS;
+    FAppNoteLabel.Visible := True;
+    FAppLogMemo.Visible := False;
+    FAppRunButton.Visible := False;
+  end;
+  Inc(FAppSeq);
+  Seq := FAppSeq;
+  NeedOrigin := not FAppsOriginKnown;
+  KnownOrigin := FAppsOrigin;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  TTask.Run(
+    procedure
+    var
+      AppText: string;
+      Blocked: Boolean;
+      CfgStatus: Integer;
+      CfgText: string;
+      ErrorText: string;
+      LogStatus: Integer;
+      LogText: string;
+      ManifestUrl: string;
+      Obj: TJSONObject;
+      Origin: string;
+      OriginKnown: Boolean;
+      ProbeStatus: Integer;
+      Root: TJSONValue;
+      Servable: Boolean;
+      Status: Integer;
+    begin
+      Blocked := False;
+      Status := 0;
+      LogText := '';
+      Origin := '';
+      OriginKnown := False;
+      Servable := False;
+      ManifestUrl := '';
+      try
+        AppText := HttpText(Base, Token, SessionId, 'GET', '/v1/apps/' + UrlEncode(Proj),
+          '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+        if (ErrorText = '') and NeedOrigin then
+        begin
+          try
+            CfgText := HttpText(Base, Token, SessionId, 'GET', '/v1/desktop/config', '',
+              '', 'application/json', CfgStatus);
+          except
+            CfgStatus := 0;
+          end;
+          if IsHttpOk(CfgStatus) then
+          begin
+            OriginKnown := True;
+            Root := TJSONObject.ParseJSONValue(CfgText);
+            try
+              if (Root is TJSONObject) and JsonAsBool(TJSONObject(Root), 'apps_isolated') and
+                AppsOriginOk(JsonAsString(TJSONObject(Root), 'apps_origin')) then
+                Origin := JsonAsString(TJSONObject(Root), 'apps_origin');
+            finally
+              Root.Free;
+            end;
+          end;
+        end
+        else if not NeedOrigin then
+        begin
+          OriginKnown := True;
+          Origin := KnownOrigin;
+        end;
+        if ErrorText = '' then
+        begin
+          Root := TJSONObject.ParseJSONValue(AppText);
+          try
+            if Root is TJSONObject then
+            begin
+              Obj := TJSONObject(Root);
+              Servable := JsonAsBool(Obj, 'exists') and JsonAsBool(Obj, 'servable');
+              ManifestUrl := JsonAsString(Obj, 'url');
+              { what a program prints }
+              if JsonAsBool(Obj, 'exists') and not JsonAsBool(Obj, 'servable') and
+                JsonAsBool(Obj, 'runnable') then
+              begin
+                try
+                  LogText := HttpText(Base, Token, SessionId, 'GET', '/v1/apps/' +
+                    UrlEncode(Proj) + '/runlog', '', '', 'application/json', LogStatus);
+                except
+                  LogStatus := 0;
+                end;
+                if not IsHttpOk(LogStatus) then
+                  LogText := '';
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+          { A page from the gateway itself, which wants a token: ask it
+            without one, as the page would be asked. }
+          if Servable and (Token <> '') and (Origin = '') then
+          begin
+            try
+              HttpText(Base, '', '', 'GET', '/apps/' + Proj + '/', '', '',
+                'text/html', ProbeStatus);
+            except
+              ProbeStatus := 0;
+            end;
+            Blocked := ProbeStatus = 401;
+          end;
+        end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Exists: Boolean;
+          Kind: string;
+          Log: TJSONValue;
+          Note: string;
+          Obj: TJSONObject;
+          Ready: Boolean;
+          Root: TJSONValue;
+          RunUrl: string;
+          Runnable: Boolean;
+        begin
+          if (Seq <> FAppSeq) or (Proj <> FAppProject) then
+            Exit;
+          if OriginKnown then
+          begin
+            FAppsOriginKnown := True;
+            FAppsOrigin := Origin;
+          end;
+          if ErrorText <> '' then
+          begin
+            AppHideBrowser;
+            FAppRunButton.Visible := False;
+            FAppLogMemo.Visible := False;
+            if Status = 404 then
+              FAppNoteLabel.Text := 'The gateway has no project ' + Proj + ' (it was ' +
+                'deleted, or this gateway doesn''t have it).'
+            else
+              FAppNoteLabel.Text := 'Couldn''t load the app: ' + ErrorText;
+            FAppNoteLabel.Visible := True;
+            Exit;
+          end;
+          Root := TJSONObject.ParseJSONValue(AppText);
+          try
+            if not (Root is TJSONObject) then
+              Exit;
+            Obj := TJSONObject(Root);
+            Exists := JsonAsBool(Obj, 'exists');
+            Ready := JsonAsBool(Obj, 'ready');
+            Runnable := JsonAsBool(Obj, 'runnable');
+            Kind := JsonAsString(Obj, 'kind');
+            FAppName := JsonAsString(Obj, 'name');
+            if FAppName = '' then
+              FAppName := Proj;
+            FAppRunState := JsonAsString(Obj, 'run_state');
+            FAppRunCommand := JsonAsString(Obj, 'run_command');
+            RunUrl := JsonAsString(Obj, 'run_url');
+          finally
+            Root.Free;
+          end;
+          FAppTitleLabel.Text := FAppName;
+          FAppTitleLabel.Hint := Proj;
+          Note := AppStateNote(Exists, Servable, Ready, Runnable, FSending, Kind, FAppRunState);
+          FAppRunButton.Visible := Exists and (not Servable) and Runnable;
+          if (FAppRunState = 'running') or (FAppRunState = 'building') then
+            FAppRunButton.Text := 'Stop'
+          else
+            FAppRunButton.Text := 'Run';
+          FAppLogMemo.Visible := FAppRunButton.Visible;
+          if FAppLogMemo.Visible then
+          begin
+            Log := TJSONObject.ParseJSONValue(LogText);
+            try
+              if Log is TJSONObject then
+                FAppLogMemo.Lines.Text := JsonAsString(TJSONObject(Log), 'log')
+              else
+                FAppLogMemo.Lines.Clear;
+            finally
+              Log.Free;
+            end;
+            FAppLogMemo.GoToTextEnd;
+          end;
+          if Servable and Blocked then
+          begin
+            Note := 'This gateway wants its token, which the app''s page can''t send. ' +
+              'Start the gateway with --apps-port to show apps here.';
+            AppHideBrowser;
+          end
+          else if Servable then
+            AppShowUrl(AppPageUrl(Base, FAppsOrigin, Proj, ManifestUrl), Reload)
+          else if (FAppRunState = 'running') and (RunUrl <> '') then
+            AppShowUrl(RunUrl, Reload)
+          else
+            AppHideBrowser;
+          FAppNoteLabel.Text := Note;
+          FAppNoteLabel.Hint := Note;
+          FAppNoteLabel.Visible := Note <> '';
+          { building, or running with no page yet: look again shortly }
+          if (FAppPollTimer <> nil) and ((FAppRunState = 'building') or
+            ((FAppRunState = 'running') and (RunUrl = ''))) then
+            FAppPollTimer.Enabled := True;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.AppRunClick(Sender: TObject);
+(* Run: POST /v1/apps/<p>/run with {"confirm": true}, after asking with the
+   command it runs (the route refuses without that consent). Stop: POST
+   /v1/apps/<p>/stop, after asking. *)
+var
+  Base: string;
+  Body: string;
+  Endpoint: string;
+  Proj: string;
+  SessionId: string;
+  Stopping: Boolean;
+  Token: string;
+begin
+  Proj := FAppProject;
+  if Proj = '' then
+    Exit;
+  Stopping := (FAppRunState = 'running') or (FAppRunState = 'building');
+  if Stopping then
+  begin
+    if not ConfirmAction('Stop the app ' + FAppName + '?') then
+      Exit;
+    Endpoint := '/v1/apps/' + UrlEncode(Proj) + '/stop';
+    Body := '';
+  end
+  else
+  begin
+    if not ConfirmAction(AppRunQuestion(FAppName, FAppRunCommand)) then
+      Exit;
+    Endpoint := '/v1/apps/' + UrlEncode(Proj) + '/run';
+    Body := '{"confirm":true}';
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  FAppRunButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', Endpoint, Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          ErrorText := Format('HTTP %d', [Status]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Root: TJSONValue;
+        begin
+          FAppRunButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if (Root is TJSONObject) and (JsonAsString(TJSONObject(Root), 'error') <> '') then
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+            if Stopping then
+              FAppNoteLabel.Text := 'Couldn''t stop it: ' + ErrorText
+            else
+              FAppNoteLabel.Text := 'Couldn''t run it: ' + ErrorText;
+            FAppNoteLabel.Visible := True;
+            Exit;
+          end;
+          AppPaneRefresh(True);
+        end);
+    end);
+end;
+
 procedure TMasterDetailForm.BuildBackgroundPanel(AParent: TFmxObject);
 var
   ActionRow: TLayout;
@@ -27326,6 +27924,7 @@ begin
                     Session.Id := JsonAsString(ItemObj, 'id');
                     Session.Title := JsonAsString(ItemObj, 'title');
                     Session.UpdatedAt := JsonAsString(ItemObj, 'updated_at');
+                    Session.Project := JsonAsString(ItemObj, 'project');
                     if Session.Title = '' then
                       Session.Title := '(untitled)';
                     if Session.Id <> '' then
@@ -27346,6 +27945,7 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          Before: string;
           I: Integer;
         begin
           if ErrorText <> '' then
@@ -27359,10 +27959,20 @@ begin
             not whatever the fields happen to hold now }
           FOnlineIdentity := Base + #1 + Token;
           RenderConnectButton;
+          Before := ChatProject;
           FSessionCache.Clear;
           for I := 0 to Length(Sessions) - 1 do
             FSessionCache.Add(Sessions[I]);
           RenderSessionList;
+          { A turn may have linked this chat to a project: its app shows at
+            once, as in the web UI -- where there is room for it. }
+          if ChatProject <> Before then
+          begin
+            if (ChatProject <> '') and (ClientWidth >= 820) then
+              FAppVisible := True;
+            AppPaneRefresh(False);
+            ApplyResponsiveLayout;
+          end;
           SetStatus('connected');
           { land in the newest conversation, not the empty placeholder card
             -- connecting should drop you into your chat like the web UI }
@@ -27542,6 +28152,7 @@ begin
   RenderSessionList;
   RenderChat;
   ChatContextRefresh;
+  AppPaneRefresh(False);
   SetStatus('new chat');
   SelectTabByText('Chat');
 end;
@@ -28197,6 +28808,7 @@ begin
           LoadChatParams(SessionId);
           SetStatus('session loaded');
           ChatContextRefresh;
+          AppPaneRefresh(False);
         end);
     end);
 end;
@@ -31122,6 +31734,8 @@ begin
   FChatAbort := False;
   UpdateComposerState;
   SetStatus('PasClaw is working...');
+  if FAppVisible then
+    AppPaneRefresh(False);
 
   TTask.Run(
     procedure
@@ -31284,6 +31898,8 @@ begin
           LoadSessions;
           ChatContextRefresh;
           BgRefresh;
+          { the agent may have changed the app in this turn }
+          AppPaneRefresh(True);
           if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
           begin
             NextPrompt := FQueuedPrompts.Dequeue;

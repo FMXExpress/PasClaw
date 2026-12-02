@@ -45,7 +45,9 @@ program studio_text_tests;
     - the Background tab: durations, states, rows, facts, the summary,
       transcript lines, follow-up replies;
     - chat's Context panel: token counts, shares, the glance, the total,
-      a part's line, the note.
+      a part's line, the note;
+    - chat's App pane: a chat's project, apps origins, the page address,
+      the notes, the run question.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -1160,6 +1162,59 @@ begin
   CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
 end;
 
+procedure TestAppPane;
+begin
+  WriteLn('chat''s App pane');
+  CheckEq(AppProjectOfSession('', 'x'), '', 'no chat: no project');
+  CheckEq(AppProjectOfSession('s1', ' mail '), 'mail', 'the linked project');
+  CheckEq(AppProjectOfSession('desktop-packing-list', ''), 'packing-list', 'a desktop project conversation');
+  CheckEq(AppProjectOfSession('desktop-packing-list', 'other'), 'other', 'a link wins');
+  CheckEq(AppProjectOfSession('desktop-shell', ''), '', 'the desktop''s shell is no project');
+  CheckEq(AppProjectOfSession('desktop-', ''), '', 'no slug');
+  CheckEq(AppProjectOfSession('desktop-Bad', ''), '', 'capitals');
+  CheckEq(AppProjectOfSession('desktop--x', ''), '', 'a leading dash');
+  CheckEq(AppProjectOfSession('desktop-a--b', ''), '', 'a doubled dash');
+  CheckEq(AppProjectOfSession('desktop-a-', ''), '', 'a trailing dash');
+  CheckEq(AppProjectOfSession('desktop-' + StringOfChar('a', 65), ''), '', 'too long');
+  CheckEq(AppProjectOfSession('chat-1', ''), '', 'an ordinary chat');
+  CheckEq(AppProjectOfSession('session-mail', ''), '', 'another prefix of the same length');
+
+  Check(AppsOriginOk('http://127.0.0.1:8081'), 'an apps origin');
+  Check(AppsOriginOk('https://apps.example.com'), 'https');
+  Check(not AppsOriginOk('http://x/apps'), 'a path');
+  Check(not AppsOriginOk('http://'), 'no host');
+  Check(not AppsOriginOk('javascript:x'), 'not http');
+  Check(not AppsOriginOk(''), 'none');
+
+  CheckEq(AppPageUrl('http://127.0.0.1:18790/', '', 'mail', '/apps/mail/'),
+    'http://127.0.0.1:18790/apps/mail/', 'on the gateway, its slash once');
+  CheckEq(AppPageUrl('http://g', 'http://a:8081', 'mail', '/apps/mail/~0123456789abcdef0123456789abcdef/'),
+    'http://a:8081/apps/mail/~0123456789abcdef0123456789abcdef/', 'a keyed url on the apps origin');
+  CheckEq(AppPageUrl('http://g', '', 'mail', 'http://evil/'), 'http://g/apps/mail/', 'a foreign url ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/~XYZ/'), 'http://g/apps/mail/', 'a bad key ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/~0123456789ABCDEF0123456789abcdef/'),
+    'http://g/apps/mail/', 'a key in capitals ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/mail/index.html'), 'http://g/apps/mail/', 'more than the app''s root ignored');
+  CheckEq(AppPageUrl('http://g', '', 'mail', '/apps/m~x/'), 'http://g/apps/mail/', 'a ~ in the name ignored');
+  CheckEq(AppPageUrl('http://g', 'http://a/x', 'mail', ''), 'http://g/apps/mail/', 'a bad apps origin: the gateway');
+
+  Check(Pos('No app yet', AppStateNote(False, False, False, False, False, '', '')) = 1, 'none yet');
+  CheckEq(AppStateNote(False, False, False, False, True, '', ''),
+    'Building' + TEXT_ELLIPSIS + ' The app shows here as soon as the agent writes it.', 'none yet, a turn running');
+  CheckEq(AppStateNote(True, True, True, False, True, 'html', ''), '', 'a turn running: the page still shows');
+  CheckEq(AppStateNote(True, True, True, False, False, 'html', ''), '', 'a page that shows');
+  CheckEq(AppStateNote(True, True, False, False, False, 'html', ''), 'The app has no entry page yet.', 'no entry page');
+  Check(Pos('nothing to run yet', AppStateNote(True, False, True, False, False, 'python', '')) > 0, 'a program with no command');
+  CheckEq(AppStateNote(True, False, True, True, False, 'python', 'running'), '', 'running');
+  CheckEq(AppStateNote(True, False, True, True, False, 'python', 'building'), 'Building' + TEXT_ELLIPSIS, 'building');
+  Check(Pos('failed to start', AppStateNote(True, False, True, True, False, 'python', 'failed')) > 0, 'failed');
+  Check(Pos('has stopped', AppStateNote(True, False, True, True, False, 'fpc', 'exited')) > 0, 'exited');
+  Check(Pos('a program (delphi)', AppStateNote(True, False, True, True, False, 'delphi', 'stopped')) > 0, 'stopped: what Run does');
+
+  CheckEq(AppRunQuestion('Mail', ' python app.py '), 'Run the app Mail? It runs on the gateway''s machine:'#10#10'python app.py', 'with its command');
+  CheckEq(AppRunQuestion('Mail', ''), 'Run the app Mail? It runs on the gateway''s machine.', 'no command known');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -1253,6 +1308,7 @@ begin
   TestSettings;
   TestBackground;
   TestContext;
+  TestAppPane;
   TestMarkdown;
   if Failures > 0 then
   begin

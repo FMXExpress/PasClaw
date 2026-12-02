@@ -289,10 +289,26 @@ Studio gets the same pass, one PR per step, measured against
      It counts again after each turn, on opening a chat and on New. A
      Jobs button opens the Background tab on this chat's jobs and counts
      the ones running.
-   - Parameters already sit under Params. The App pane is left out:
-     Studio has no browser control to show an app in (it would need
-     TWebBrowser and per-platform work); the web UI's App pane and the
-     desktop's window remain the way to use one.
+   - An App button, on a chat that belongs to a project (linked by the
+     sessions list, or a desktop-<slug> conversation), opens the App pane
+     at the right of the transcript, with a splitter; a turn that links
+     the chat to a project opens it where the window has room. The page
+     shows in a TWebBrowser made the first time it is needed (WebView2 on
+     Windows where it is installed), hidden whenever the pane is or the
+     Chat tab isn't showing, since a native control draws over
+     everything. It loads from the apps origin when the gateway has one;
+     from the gateway itself when there is no token. A token-gated gateway
+     without an apps origin can't serve the page to a browser that has no
+     token, and the token never goes into an app's address, where the
+     app's own code could read it, so the pane says to start the gateway
+     with --apps-port instead. A program app gets Run (it asks first,
+     showing the command; the route needs that consent) and Stop (it asks
+     too), what it prints, and the page it serves once it is up; while it
+     builds the pane looks again every 2 s. After each turn the pane loads
+     the app again, as the web UI does without its live feed; Reload does
+     it by hand. The notes: no app yet, building while a turn runs, no
+     entry page, nothing to run, failed, stopped.
+   - Parameters already sit under Params.
 
 ## Principles (the rules every tab is judged against)
 
