@@ -11,7 +11,8 @@ uses
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
   FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync,
-  PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux;
+  PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
+  PasclawText;
 
 type
   TChatTurn = record
@@ -303,6 +304,24 @@ type
     FMemorySearchEdit: TEdit;
     FMemoryStatusLabel: TLabel;
     FMemoryVectorCheck: TCheckBox;
+    { The Notes list as last loaded (newest first) -- the open note's size
+      and age come from it -- and the note in the viewer. }
+    FMemoryNotes: TMemoryNotes;
+    FMemoryNotesTab: TTabItem;
+    FMemoryNotesFootLabel: TLabel;
+    FMemoryNoteMetaLabel: TLabel;
+    FMemoryNoteSourceButton: TButton;
+    FMemoryNoteName: string;
+    FMemoryNoteText: string;
+    FMemoryNoteLoaded: Boolean;
+    FMemoryNoteShowSource: Boolean;
+    { The search the Notes list shows ('' for every note), and a count that
+      lets only the latest load or search fill the list. }
+    FMemorySearchTerm: string;
+    FMemoryListSeq: Integer;
+    FMemoryFactsTab: TTabItem;
+    FMemoryFactsOffLabel: TLabel;
+    FMemoryFactsExportButton: TButton;
     FKBResultsList: TListBox;
     FKBResultsPane: TLayout;
     FKBSearchEdit: TEdit;
@@ -557,6 +576,15 @@ type
     procedure MemoryFilesLoadClick(Sender: TObject);
     procedure MemoryListChange(Sender: TObject);
     procedure MemorySearchClick(Sender: TObject);
+    procedure MemorySearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure MemoryTabsChange(Sender: TObject);
+    procedure MemoryNoteSourceClick(Sender: TObject);
+    procedure MemoryShowNotes;
+    procedure MemorySelectOpenNote(CloseIfGone: Boolean);
+    procedure MemoryCloseNote;
+    procedure MemoryRenderNote;
+    procedure MemoryRenderNoteMeta;
     procedure ModeClick(Sender: TObject);
     procedure ModelComboChange(Sender: TObject);
     procedure McpRefreshClick(Sender: TObject);
@@ -660,8 +688,10 @@ type
     procedure AddListEmptyState(List: TListBox; const Msg: string);
     procedure SetListMessage(List: TListBox; const Msg: string);
     procedure ShowTabNotice(const Key, Text: string; IsError: Boolean = True);
-    procedure ShowLoadNotice(const Key, Text: string);
-    procedure ClearLoadNotice(const Key: string);
+    procedure ShowLoadNotice(const Key, Text: string;
+      const Source: string = 'load');
+    procedure ClearLoadNotice(const Key: string;
+      const Source: string = 'load');
     function ConfirmAction(const Question: string): Boolean;
     procedure ConfigSaveClick(Sender: TObject);
     function AddFormRow(AParent: TFmxObject; const LabelText: string;
@@ -825,6 +855,9 @@ const
     in the file, and a save built on the running copy would put the old
     value back. The web UI's Settings does the same. }
   CONFIG_SAVED_ENDPOINT = '/v1/config?source=file';
+
+  MEMORY_VIEWER_HELP = 'Pick a note to read it here, or search across all ' +
+    'of them. Notes are shown formatted; Source shows the text as saved.';
 
   UI_ACCENT = $FF3BA7FF;
   UI_ACCENT_DIM = $FF1D3347;
@@ -1879,6 +1912,7 @@ begin
   TitleLabel.HitTest := False;
   TitleLabel.Text := TitleText;
   TitleLabel.TextSettings.VertAlign := TTextAlign.Center;
+  TitleLabel.TextSettings.Trimming := TTextTrimming.Character;
   SetControlMargins(TitleLabel, 10, GAP_S, 10, 0);
   { regular weight: a list where every title is bold has no emphasis at all }
   StyleLabel(TitleLabel, UI_TEXT, TXT_TITLE, False);
@@ -2030,24 +2064,27 @@ begin
   Notice.Visible := True;
 end;
 
-procedure TMasterDetailForm.ShowLoadNotice(const Key, Text: string);
-{ A list load's failure. Marked as such, so the next load that succeeds
-  clears it (ClearLoadNotice) -- and only it: a failed Install or Remove
-  shown since stays until something replaces it. }
+procedure TMasterDetailForm.ShowLoadNotice(const Key, Text: string;
+  const Source: string);
+{ A list load's failure. Marked with its Source, so the next load of that
+  list that succeeds clears it (ClearLoadNotice) -- and only it: a failed
+  Install or Remove shown since, or another list's failure on the same tab
+  (Memory has notes and facts), stays until something replaces it. }
 var
   Notice: TLabel;
 begin
   ShowTabNotice(Key, Text);
   if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) then
-    Notice.TagString := 'load';
+    Notice.TagString := Source;
 end;
 
-procedure TMasterDetailForm.ClearLoadNotice(const Key: string);
+procedure TMasterDetailForm.ClearLoadNotice(const Key: string;
+  const Source: string);
 var
   Notice: TLabel;
 begin
   if (FTabNotices <> nil) and FTabNotices.TryGetValue(Key, Notice) and
-    Notice.Visible and (Notice.TagString = 'load') then
+    Notice.Visible and (Notice.TagString = Source) then
     ShowTabNotice(Key, '', False);
 end;
 
@@ -3904,11 +3941,13 @@ begin
   MemoryTab := TTabItem.Create(Self);
   MemoryTab.Parent := MemoryTabs;
   MemoryTab.Text := 'Notes';
+  FMemoryNotesTab := MemoryTab;
   BuildMemoryBrowserPanel(MemoryTab);
 
   MemoryTab := TTabItem.Create(Self);
   MemoryTab.Parent := MemoryTabs;
   MemoryTab.Text := 'Facts';
+  FMemoryFactsTab := MemoryTab;
   BuildMemoryFactsPanel(MemoryTab);
 
   MemoryTab := TTabItem.Create(Self);
@@ -3916,6 +3955,8 @@ begin
   MemoryTab.Text := 'Setup';
   BuildMemorySetupPanel(MemoryTab);
   MemoryTabs.TabIndex := 0;
+  { After the tabs exist: switching to Facts or Setup loads it. }
+  MemoryTabs.OnChange := MemoryTabsChange;
 
   EndpointBar := BuildEndpointTab('kb', 'KB', '/v1/kb',
     'Documents the agent searches with kb_search: index a folder or upload a file, then search it here.');
@@ -4760,12 +4801,12 @@ begin
   end;
   if SameText(ActiveCaption, 'Memory') then
   begin
-    if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 1) then
-      MemoryFactsLoadClick(nil)
-    else if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 2) then
-      MemorySetupLoadClick(nil)
-    else
-      MemoryFilesLoadClick(nil);
+    { The notes (or the search still in the box) and the facts: each
+      sub-tab shows its count. }
+    MemorySearchClick(nil);
+    MemoryFactsLoadClick(nil);
+    if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex = 2) then
+      MemorySetupLoadClick(nil);
     Exit;
   end;
   if SameText(ActiveCaption, 'KB') then
@@ -5055,6 +5096,10 @@ begin
 end;
 
 procedure TMasterDetailForm.BuildMemoryBrowserPanel(AParent: TFmxObject);
+{ Notes: the list on the left, newest first, with each note's size and
+  age and the total under it; search across them from the box (Enter
+  searches, Esc clears). The open note on the right, formatted, or as
+  saved with Source. }
 var
   Body: TLayout;
   Btn: TButton;
@@ -5082,18 +5127,20 @@ begin
   Btn.OnClick := MemorySearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Reloads what is shown: the notes, or the search in the box. }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Refresh';
-  Btn.OnClick := MemoryFilesLoadClick;
+  Btn.OnClick := MemorySearchClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
   FMemorySearchEdit := TEdit.Create(Self);
   FMemorySearchEdit.Parent := Row;
   FMemorySearchEdit.Align := TAlignLayout.Client;
-  FMemorySearchEdit.TextPrompt := 'Search notes, facts, and indexed memory';
+  FMemorySearchEdit.TextPrompt := 'Search the notes (Enter); Esc shows them all';
+  FMemorySearchEdit.OnKeyDown := MemorySearchKeyDown;
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -5108,7 +5155,18 @@ begin
   SetControlMargins(FilesPane, 0, 0, GAP_S, 0);
   SetControlPadding(FilesPane, GAP_S, GAP_S, GAP_S, GAP_S);
   AddPanelChrome(FilesPane, True);
-  AddSectionHeader(FilesPane, 'Memory files');
+  AddSectionHeader(FilesPane, 'Notes');
+
+  { "12 notes · 48.2 KB", or "3 matches for ..." while searching. }
+  FMemoryNotesFootLabel := TLabel.Create(Self);
+  FMemoryNotesFootLabel.Parent := FilesPane;
+  FMemoryNotesFootLabel.Align := TAlignLayout.Bottom;
+  FMemoryNotesFootLabel.Height := ROW_TEXT;
+  FMemoryNotesFootLabel.Text := '';
+  FMemoryNotesFootLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMemoryNotesFootLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FMemoryNotesFootLabel, GAP_XS, GAP_XS, GAP_XS, 0);
+  StyleLabel(FMemoryNotesFootLabel, UI_MUTED, TXT_BODY, False);
 
   FMemoryFileList := TListBox.Create(Self);
   FMemoryFileList.Parent := FilesPane;
@@ -5129,29 +5187,52 @@ begin
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_FORM;
 
+  { Copies the note as saved, whichever view is showing. }
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
   Btn.OnClick := MemoryFileDetailCopyClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  FMemoryNoteSourceButton := TButton.Create(Self);
+  FMemoryNoteSourceButton.Parent := Row;
+  FMemoryNoteSourceButton.Align := TAlignLayout.Right;
+  FMemoryNoteSourceButton.Width := BTN_W_M;
+  FMemoryNoteSourceButton.Text := 'Source';
+  FMemoryNoteSourceButton.Hint := 'Show the note as saved';
+  FMemoryNoteSourceButton.Visible := False;
+  FMemoryNoteSourceButton.OnClick := MemoryNoteSourceClick;
+  SetControlMargins(FMemoryNoteSourceButton, GAP_S, 0, 0, 0);
+
+  { The open note's name. }
   FMemoryNotesStatusLabel := TLabel.Create(Self);
   FMemoryNotesStatusLabel.Parent := Row;
   FMemoryNotesStatusLabel.Align := TAlignLayout.Client;
-  FMemoryNotesStatusLabel.Text := 'Select a file or run a search';
+  FMemoryNotesStatusLabel.Text := 'No note open';
   FMemoryNotesStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FMemoryNotesStatusLabel.StyledSettings :=
-    FMemoryNotesStatusLabel.StyledSettings - [TStyledSetting.FontColor];
-  UseStyledLabelColor(FMemoryNotesStatusLabel);
+  FMemoryNotesStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMemoryNotesStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
   FMemoryBrowseStatusLabel := FMemoryNotesStatusLabel;
+
+  { "workspace/memory · 2.1 KB · modified 3h ago", the exact time on hover. }
+  FMemoryNoteMetaLabel := TLabel.Create(Self);
+  FMemoryNoteMetaLabel.Parent := ViewerPane;
+  FMemoryNoteMetaLabel.Align := TAlignLayout.Top;
+  FMemoryNoteMetaLabel.Height := ROW_TEXT;
+  FMemoryNoteMetaLabel.Text := '';
+  FMemoryNoteMetaLabel.Visible := False;
+  FMemoryNoteMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMemoryNoteMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FMemoryNoteMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FMemoryFileDetailMemo := TMemo.Create(Self);
   FMemoryFileDetailMemo.Parent := ViewerPane;
   FMemoryFileDetailMemo.Align := TAlignLayout.Client;
   FMemoryFileDetailMemo.ReadOnly := True;
-  FMemoryFileDetailMemo.WordWrap := False;
-  FMemoryFileDetailMemo.Lines.Text := 'Select a memory file or search result to preview it here.';
+  FMemoryFileDetailMemo.WordWrap := True;
+  FMemoryFileDetailMemo.Lines.Text := MEMORY_VIEWER_HELP;
   SetControlMargins(FMemoryFileDetailMemo, 0, GAP_S, 0, 0);
 end;
 
@@ -5175,15 +5256,16 @@ begin
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Add';
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Remember';
   Btn.OnClick := MemoryFactAddClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  StyleButton(Btn, True);
 
   FMemoryFactEdit := TEdit.Create(Self);
   FMemoryFactEdit.Parent := Row;
   FMemoryFactEdit.Align := TAlignLayout.Client;
-  FMemoryFactEdit.TextPrompt := 'Add a fact PasClaw should remember';
+  FMemoryFactEdit.TextPrompt := 'Remember a fact, e.g. "Deploys go out on Thursdays"';
 
   Row := TLayout.Create(Self);
   Row.Parent := Panel;
@@ -5205,7 +5287,9 @@ begin
   Btn.Width := BTN_W_M;
   Btn.Text := 'Export';
   Btn.OnClick := MemoryFactsExportClick;
+  Btn.Enabled := False;   { until there is a fact to export }
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FMemoryFactsExportButton := Btn;
 
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
@@ -5218,11 +5302,25 @@ begin
   FMemoryFactsStatusLabel := TLabel.Create(Self);
   FMemoryFactsStatusLabel.Parent := Row;
   FMemoryFactsStatusLabel.Align := TAlignLayout.Client;
-  FMemoryFactsStatusLabel.Text := 'Distilled facts';
+  FMemoryFactsStatusLabel.Text := 'Facts';
   FMemoryFactsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FMemoryFactsStatusLabel.StyledSettings :=
     FMemoryFactsStatusLabel.StyledSettings - [TStyledSetting.FontColor];
   UseStyledLabelColor(FMemoryFactsStatusLabel);
+
+  { Distillation off: the agent neither collects facts nor sees them.
+    Studio has no switch for it, so the line names the setting. }
+  FMemoryFactsOffLabel := TLabel.Create(Self);
+  FMemoryFactsOffLabel.Parent := Panel;
+  FMemoryFactsOffLabel.Align := TAlignLayout.Top;
+  FMemoryFactsOffLabel.Height := ROW_TEXT * 2;
+  FMemoryFactsOffLabel.WordWrap := True;
+  FMemoryFactsOffLabel.Visible := False;
+  FMemoryFactsOffLabel.Text := 'Distillation is off, so the agent neither ' +
+    'collects facts nor puts these in its prompt. Turn it on with ' +
+    'memory_distill_enabled in Settings > Advanced.';
+  SetControlMargins(FMemoryFactsOffLabel, 0, GAP_S, 0, 0);
+  StyleLabel(FMemoryFactsOffLabel, UI_WARN, TXT_BODY, False);
 
   FMemoryFactsList := TListBox.Create(Self);
   FMemoryFactsList.Parent := Panel;
@@ -10104,29 +10202,243 @@ begin
   FetchEndpoint('memory', 'POST', '/v1/memory/provision', Body);
 end;
 
+function LocalStampText(Unix: Int64): string;
+{ A gateway time (Unix seconds, UTC) as local "2026-12-02 14:05". }
+begin
+  Result := FormatDateTime('yyyy"-"mm"-"dd hh":"nn',
+    TTimeZone.Local.ToLocalTime(UnixToDateTime(Unix)));
+end;
+
+procedure SetCardHint(Item: TListBoxItem; const Text: string);
+{ A card row's hover text. The card covers the row, so it needs the hint
+  as much as the row does. }
+var
+  I: Integer;
+begin
+  if Item = nil then
+    Exit;
+  Item.Hint := Text;
+  for I := 0 to Item.ChildrenCount - 1 do
+    if Item.Children[I] is TRectangle then
+      TRectangle(Item.Children[I]).Hint := Text;
+end;
+
 procedure TMasterDetailForm.MemoryFileDetailCopyClick(Sender: TObject);
+{ The note as saved, whichever view is showing. }
 var
   Clipboard: IFMXClipboardService;
 begin
-  if (FMemoryFileDetailMemo = nil) or
-    (Trim(FMemoryFileDetailMemo.Lines.Text) = '') then
+  if not FMemoryNoteLoaded or (FMemoryNoteText = '') then
   begin
-    SetStatus('no memory file detail to copy');
+    SetStatus('no note to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FMemoryFileDetailMemo.Lines.Text));
-    SetStatus('memory file detail copied');
+    Clipboard.SetClipboard(TValue.From<string>(FMemoryNoteText));
+    SetStatus('note copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
+procedure TMasterDetailForm.MemorySearchKeyDown(Sender: TObject;
+  var Key: Word; var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    MemorySearchClick(nil);
+  end
+  else if Key = vkEscape then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if FMemorySearchEdit <> nil then
+      FMemorySearchEdit.Text := '';
+    MemoryFilesLoadClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryTabsChange(Sender: TObject);
+begin
+  if FMemoryTabs = nil then
+    Exit;
+  case FMemoryTabs.TabIndex of
+    1: MemoryFactsLoadClick(nil);
+    2: MemorySetupLoadClick(nil);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryNoteSourceClick(Sender: TObject);
+begin
+  FMemoryNoteShowSource := not FMemoryNoteShowSource;
+  MemoryRenderNote;
+end;
+
+procedure TMasterDetailForm.MemoryRenderNote;
+{ The open note in the viewer: formatted (MarkdownReadingText -- headings,
+  bullets, no Markdown markers), or with Source the text as saved. The
+  choice stays as notes are opened. }
+begin
+  if FMemoryNoteSourceButton <> nil then
+  begin
+    FMemoryNoteSourceButton.Visible := FMemoryNoteLoaded and
+      (FMemoryNoteText <> '');
+    if FMemoryNoteShowSource then
+    begin
+      FMemoryNoteSourceButton.Text := 'Formatted';
+      FMemoryNoteSourceButton.Hint := 'Show the note formatted';
+    end
+    else
+    begin
+      FMemoryNoteSourceButton.Text := 'Source';
+      FMemoryNoteSourceButton.Hint := 'Show the note as saved';
+    end;
+  end;
+  if FMemoryFileDetailMemo = nil then
+    Exit;
+  if FMemoryNoteName = '' then
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := MEMORY_VIEWER_HELP;
+  end
+  else if not FMemoryNoteLoaded then
+    { loading, or failed: the caller has said which }
+  else if FMemoryNoteText = '' then
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := 'This note is empty.';
+  end
+  else if FMemoryNoteShowSource then
+  begin
+    FMemoryFileDetailMemo.WordWrap := False;
+    FMemoryFileDetailMemo.Lines.Text := FMemoryNoteText;
+  end
+  else
+  begin
+    FMemoryFileDetailMemo.WordWrap := True;
+    FMemoryFileDetailMemo.Lines.Text := MarkdownReadingText(FMemoryNoteText);
+  end;
+end;
+
+procedure TMasterDetailForm.MemoryRenderNoteMeta;
+{ The viewer's header: the open note's name, and under it where it lives,
+  its size and how long ago it changed (the exact time on hover), from the
+  last list load. }
+var
+  Idx: Integer;
+  Meta: string;
+begin
+  if FMemoryNotesStatusLabel <> nil then
+  begin
+    if FMemoryNoteName = '' then
+      FMemoryNotesStatusLabel.Text := 'No note open'
+    else
+      FMemoryNotesStatusLabel.Text := FMemoryNoteName;
+    FMemoryNotesStatusLabel.Hint := FMemoryNoteName;
+  end;
+  if FMemoryNoteMetaLabel = nil then
+    Exit;
+  FMemoryNoteMetaLabel.Visible := FMemoryNoteName <> '';
+  FMemoryNoteMetaLabel.Hint := '';
+  Meta := 'workspace/memory';
+  Idx := FindNote(FMemoryNotes, FMemoryNoteName);
+  if Idx >= 0 then
+  begin
+    Meta := Meta + META_SEP + FormatBytes(FMemoryNotes[Idx].Size);
+    if FMemoryNotes[Idx].Mtime > 0 then
+    begin
+      Meta := Meta + META_SEP + 'modified ' +
+        FriendlyAge(IntToStr(FMemoryNotes[Idx].Mtime));
+      FMemoryNoteMetaLabel.Hint := 'Modified ' +
+        LocalStampText(FMemoryNotes[Idx].Mtime);
+    end;
+  end;
+  FMemoryNoteMetaLabel.Text := Meta;
+end;
+
+procedure TMasterDetailForm.MemoryCloseNote;
+begin
+  FMemoryNoteName := '';
+  FMemoryNoteText := '';
+  FMemoryNoteLoaded := False;
+  MemoryRenderNoteMeta;
+  MemoryRenderNote;
+end;
+
+procedure TMasterDetailForm.MemorySelectOpenNote(CloseIfGone: Boolean);
+{ After the list is refilled: select the open note's row again, which
+  reads it again (a refresh shows its current text). Gone from the full
+  list, it was deleted: the viewer closes. }
+var
+  I: Integer;
+begin
+  if (FMemoryNoteName = '') or (FMemoryFileList = nil) then
+    Exit;
+  for I := 0 to FMemoryFileList.Count - 1 do
+    if FMemoryFileList.ListItems[I].TagString = 'file' + #9 + FMemoryNoteName then
+    begin
+      FMemoryFileList.ItemIndex := I;
+      Exit;
+    end;
+  if CloseIfGone then
+    MemoryCloseNote;
+end;
+
+procedure TMasterDetailForm.MemoryShowNotes;
+{ FMemoryNotes in the list: newest first, each with its size and age, the
+  count and total under it, the open note selected again. }
+var
+  I: Integer;
+  Detail: string;
+  Item: TListBoxItem;
+begin
+  if FMemoryNotesTab <> nil then
+    FMemoryNotesTab.Text := Format('Notes (%d)', [Length(FMemoryNotes)]);
+  if FMemoryNotesFootLabel <> nil then
+  begin
+    if Length(FMemoryNotes) = 0 then
+      FMemoryNotesFootLabel.Text := ''
+    else
+      FMemoryNotesFootLabel.Text := CountNoun(Length(FMemoryNotes), 'note',
+        'notes') + META_SEP + FormatBytes(NotesTotalSize(FMemoryNotes));
+  end;
+  MemoryRenderNoteMeta;
+  if FMemoryFileList = nil then
+    Exit;
+  FMemoryFileList.BeginUpdate;
+  try
+    FMemoryFileList.Clear;
+    for I := 0 to High(FMemoryNotes) do
+    begin
+      Detail := FormatBytes(FMemoryNotes[I].Size);
+      if FMemoryNotes[I].Mtime > 0 then
+        Detail := Detail + META_SEP + 'modified ' +
+          FriendlyAge(IntToStr(FMemoryNotes[I].Mtime));
+      Item := AddCardListItem(FMemoryFileList, FMemoryNotes[I].Name, Detail,
+        'file' + #9 + FMemoryNotes[I].Name, ROW_CARD, False);
+      if FMemoryNotes[I].Mtime > 0 then
+        SetCardHint(Item, FMemoryNotes[I].Name + sLineBreak + 'Modified ' +
+          LocalStampText(FMemoryNotes[I].Mtime));
+    end;
+  finally
+    FMemoryFileList.EndUpdate;
+  end;
+  AddListEmptyState(FMemoryFileList, 'No notes yet. The agent keeps its ' +
+    'notes here as Markdown: MEMORY.md, which it reads at the start of ' +
+    'every chat, and a note for each day. Ask it to remember something ' +
+    'and the note shows up here.');
+  MemorySelectOpenNote(True);
+end;
+
 procedure TMasterDetailForm.MemoryFilesLoadClick(Sender: TObject);
+{ Every note, newest first: what the Notes list shows with no search. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -10136,8 +10448,13 @@ begin
   if FEndpointEdits.ContainsKey('memory') then
     FEndpointEdits['memory'].Text := '/v1/memory';
   SetStatus('loading memory files...');
-  if (FMemoryFileList <> nil) and (FMemoryFileList.Count = 0) then
+  { From a search, the hits go now: they are not the notes. }
+  if (FMemoryFileList <> nil) and ((FMemoryFileList.Count = 0) or
+    (FMemorySearchTerm <> '')) then
     SetListMessage(FMemoryFileList, 'Loading...');
+  FMemorySearchTerm := '';
+  Inc(FMemoryListSeq);
+  Seq := FMemoryListSeq;
 
   TTask.Run(
     procedure
@@ -10163,48 +10480,50 @@ begin
           Arr: TJSONArray;
           I: Integer;
           Memo: TMemo;
-          Obj: TJSONObject;
+          Notes: TMemoryNotes;
           Root: TJSONValue;
           Row: TJSONObject;
           Value: TJSONValue;
         begin
+          if Seq <> FMemoryListSeq then
+            Exit;   { a later load or search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('memory files failed: ' + ErrorText);
             SetListMessage(FMemoryFileList, 'Could not load the memory notes: ' + ErrorText);
-            ShowLoadNotice('memory', 'Could not load the memory notes: ' + ErrorText);
+            ShowLoadNotice('memory', 'Could not load the memory notes: ' +
+              ErrorText, 'load:notes');
+            if FMemoryNotesFootLabel <> nil then
+              FMemoryNotesFootLabel.Text := '';
             Exit;
           end;
-          ClearLoadNotice('memory');
-          if FMemoryFileList <> nil then
-          begin
-            FMemoryFileList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
-            try
-              if Root is TJSONObject then
+          ClearLoadNotice('memory', 'load:notes');
+          SetLength(Notes, 0);
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+            begin
+              Value := TJSONObject(Root).GetValue('files');
+              if Value is TJSONArray then
               begin
-                Obj := TJSONObject(Root);
-                Value := Obj.GetValue('files');
-                if Value is TJSONArray then
-                begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      AddCardListItem(FMemoryFileList, JsonAsString(Row, 'name'),
-                        FormatBytes(JsonAsInt64(Row, 'size')), 'file' + #9 +
-                        JsonAsString(Row, 'name'), 58, False);
-                    end;
-                end;
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Row := TJSONObject(Arr.Items[I]);
+                    SetLength(Notes, Length(Notes) + 1);
+                    Notes[High(Notes)].Name := JsonAsString(Row, 'name');
+                    Notes[High(Notes)].Size := JsonAsInt64(Row, 'size');
+                    Notes[High(Notes)].Mtime := JsonAsInt64(Row, 'mtime');
+                  end;
               end;
-            finally
-              Root.Free;
             end;
+          finally
+            Root.Free;
           end;
-          if FMemoryNotesStatusLabel <> nil then
-            FMemoryNotesStatusLabel.Text := Format('%d memory file(s)',
-              [IfThen(FMemoryFileList <> nil, FMemoryFileList.Count, 0)]);
+          SortNotesNewestFirst(Notes);
+          FMemoryNotes := Notes;
+          MemoryShowNotes;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
@@ -10215,9 +10534,12 @@ begin
 end;
 
 procedure TMasterDetailForm.MemorySearchClick(Sender: TObject);
+{ The search in the box, across every note; an empty box lists the notes.
+  The Refresh button comes here too: it reloads whichever is shown. }
 var
   Base: string;
   Query: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -10237,6 +10559,12 @@ begin
     FEndpointEdits['memory'].Text := '/v1/memory/search?q=' +
       UrlEncode(Query);
   SetStatus('searching memory...');
+  FMemorySearchTerm := Query;
+  Inc(FMemoryListSeq);
+  Seq := FMemoryListSeq;
+  SetListMessage(FMemoryFileList, 'Searching for "' + Query + '"...');
+  if FMemoryNotesFootLabel <> nil then
+    FMemoryNotesFootLabel.Text := '';
 
   TTask.Run(
     procedure
@@ -10261,55 +10589,77 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Count: Integer;
           I: Integer;
           Memo: TMemo;
           Name: string;
           Path: string;
           Root: TJSONValue;
           Row: TJSONObject;
-          Snippet: string;
           Value: TJSONValue;
         begin
+          if Seq <> FMemoryListSeq then
+            Exit;   { a later load or search owns the list }
           if ErrorText <> '' then
           begin
             SetStatus('memory search failed: ' + ErrorText);
+            SetListMessage(FMemoryFileList, 'Search failed: ' + ErrorText);
+            ShowLoadNotice('memory', 'Memory search failed: ' + ErrorText,
+              'load:notes');
             Exit;
           end;
+          ClearLoadNotice('memory', 'load:notes');
           if FMemoryFileList <> nil then
           begin
-            FMemoryFileList.Clear;
-            Root := TJSONObject.ParseJSONValue(ResponseText);
+            FMemoryFileList.BeginUpdate;
             try
-              if Root is TJSONObject then
-              begin
-                Value := TJSONObject(Root).GetValue('hits');
-                if Value is TJSONArray then
+              FMemoryFileList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
                 begin
-                  Arr := TJSONArray(Value);
-                  for I := 0 to Arr.Count - 1 do
-                    if Arr.Items[I] is TJSONObject then
-                    begin
-                      Row := TJSONObject(Arr.Items[I]);
-                      Path := JsonAsString(Row, 'path');
-                      Name := ExtractFileName(StringReplace(Path, '/',
-                        PathDelim, [rfReplaceAll]));
-                      if Name = '' then
-                        Name := Path;
-                      Snippet := JsonAsString(Row, 'snippet');
-                      AddCardListItem(FMemoryFileList, Name,
-                        'score ' + JsonAsString(Row, 'score') + sLineBreak +
-                        Copy(Snippet, 1, 140), 'file' + #9 + Path, 72,
-                        False);
-                    end;
+                  Value := TJSONObject(Root).GetValue('hits');
+                  if Value is TJSONArray then
+                  begin
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Path := JsonAsString(Row, 'path');
+                        { The gateway reads a note by its name: a hit's
+                          path may carry the folder, with either slash. }
+                        Name := NoteBaseName(Path);
+                        if Name = '' then
+                          Name := Path;
+                        AddCardListItem(FMemoryFileList, Name,
+                          OneLineSnippet(JsonAsString(Row, 'snippet'), 160),
+                          'file' + #9 + Name, 72, False);
+                      end;
+                  end;
                 end;
+              finally
+                Root.Free;
               end;
             finally
-              Root.Free;
+              FMemoryFileList.EndUpdate;
             end;
           end;
-          if FMemoryNotesStatusLabel <> nil then
-            FMemoryNotesStatusLabel.Text := Format('%d memory hit(s)',
-              [IfThen(FMemoryFileList <> nil, FMemoryFileList.Count, 0)]);
+          Count := 0;
+          if FMemoryFileList <> nil then
+            Count := FMemoryFileList.Count;
+          if FMemoryNotesFootLabel <> nil then
+          begin
+            if Count = 0 then
+              FMemoryNotesFootLabel.Text := 'No matches for "' + Query + '"'
+            else
+              FMemoryNotesFootLabel.Text := CountNoun(Count, 'match',
+                'matches') + ' for "' + Query + '"';
+            FMemoryNotesFootLabel.Hint := FMemoryNotesFootLabel.Text;
+          end;
+          AddListEmptyState(FMemoryFileList, 'No note mentions "' + Query +
+            '". Try other words, or press Esc in the search box to see every note.');
+          MemorySelectOpenNote(False);
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/search?q=' + Query +
               sLineBreak + 'HTTP ' + Status.ToString + sLineBreak +
@@ -10320,6 +10670,9 @@ begin
 end;
 
 procedure TMasterDetailForm.MemoryListChange(Sender: TObject);
+{ Opens the selected note. Another note shows Loading... while it comes;
+  the same note again (a refresh) keeps its text until the new one
+  arrives. A reply for a note no longer open is dropped. }
 var
   Base: string;
   Name: string;
@@ -10335,6 +10688,17 @@ begin
   Name := Parts[1];
   if Name = '' then
     Exit;
+
+  if not SameText(Name, FMemoryNoteName) then
+  begin
+    FMemoryNoteName := Name;
+    FMemoryNoteText := '';
+    FMemoryNoteLoaded := False;
+    MemoryRenderNote;
+    if FMemoryFileDetailMemo <> nil then
+      FMemoryFileDetailMemo.Lines.Text := 'Loading...';
+  end;
+  MemoryRenderNoteMeta;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -10367,35 +10731,37 @@ begin
         var
           Content: string;
           Memo: TMemo;
-          Obj: TJSONObject;
           Root: TJSONValue;
         begin
+          if not SameText(Name, FMemoryNoteName) then
+            Exit;   { another note was opened since }
           if ErrorText <> '' then
           begin
             SetStatus('memory read failed: ' + ErrorText);
+            FMemoryNoteText := '';
+            FMemoryNoteLoaded := False;
+            MemoryRenderNote;
+            if FMemoryFileDetailMemo <> nil then
+              FMemoryFileDetailMemo.Lines.Text := 'Could not open this note: ' +
+                ErrorText;
+            ShowTabNotice('memory', 'Could not open ' + Name + ': ' + ErrorText);
             Exit;
           end;
           Content := ResponseText;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
-            begin
-              Obj := TJSONObject(Root);
-              Content := JsonAsString(Obj, 'content');
-              if Name = '' then
-                Name := JsonAsString(Obj, 'name');
-            end;
+              Content := JsonAsString(TJSONObject(Root), 'content');
           finally
             Root.Free;
           end;
+          FMemoryNoteText := Content;
+          FMemoryNoteLoaded := True;
+          MemoryRenderNote;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/' + Name + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               'Memory File: ' + Name + sLineBreak + sLineBreak + Content;
-          if FMemoryFileDetailMemo <> nil then
-            FMemoryFileDetailMemo.Lines.Text := 'Memory File: ' + Name +
-              sLineBreak + sLineBreak +
-              Content;
           SetStatus('memory file loaded');
         end);
     end);
@@ -10413,6 +10779,8 @@ begin
   if FEndpointEdits.ContainsKey('memory') then
     FEndpointEdits['memory'].Text := '/v1/memory/facts';
   SetStatus('loading memory facts...');
+  if (FMemoryFactsList <> nil) and (FMemoryFactsList.Count = 0) then
+    SetListMessage(FMemoryFactsList, 'Loading facts...');
 
   TTask.Run(
     procedure
@@ -10436,8 +10804,12 @@ begin
         procedure
         var
           Arr: TJSONArray;
+          Count: Integer;
           Enabled: Boolean;
+          HintText: string;
           I: Integer;
+          Item: TListBoxItem;
+          Kind: string;
           Memo: TMemo;
           Root: TJSONValue;
           Row: TJSONObject;
@@ -10447,11 +10819,22 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('facts failed: ' + ErrorText);
+            SetListMessage(FMemoryFactsList, 'Could not read the facts: ' + ErrorText);
+            ShowLoadNotice('memory', 'Could not read the facts: ' + ErrorText,
+              'load:facts');
+            if FMemoryFactsTab <> nil then
+              FMemoryFactsTab.Text := 'Facts';
+            if FMemoryFactsExportButton <> nil then
+              FMemoryFactsExportButton.Enabled := False;
             Exit;
           end;
+          ClearLoadNotice('memory', 'load:facts');
           Enabled := False;
           if FMemoryFactsList <> nil then
+          begin
+            FMemoryFactsList.BeginUpdate;
             FMemoryFactsList.Clear;
+          end;
           Root := TJSONObject.ParseJSONValue(ResponseText);
           try
             if Root is TJSONObject then
@@ -10466,31 +10849,54 @@ begin
                   begin
                     Row := TJSONObject(Arr.Items[I]);
                     Text := JsonAsString(Row, 'text');
-                    AddCardListItem(FMemoryFactsList,
-                      '#' + JsonAsString(Row, 'id') + '  ' +
-                      JsonAsString(Row, 'kind') + '/' + JsonAsString(Row,
-                      'scope'), Copy(Text, 1, 180), JsonAsString(Row, 'id'),
-                      72, False);
+                    Kind := JsonAsString(Row, 'kind');
+                    { The fact first, then what kind it is, its scope, its
+                      id and its dates. }
+                    Item := AddCardListItem(FMemoryFactsList,
+                      OneLineSnippet(Text, 0),
+                      MemoryFactMeta(Kind, JsonAsString(Row, 'scope'),
+                      JsonAsString(Row, 'id'), JsonAsString(Row, 'event_date'),
+                      JsonAsString(Row, 'expires')),
+                      JsonAsString(Row, 'id'), ROW_CARD, False);
+                    HintText := Text;
+                    if SameText(Kind, 'static') then
+                      HintText := HintText + sLineBreak + sLineBreak +
+                        'static: a stable trait, preference or decision'
+                    else if SameText(Kind, 'dynamic') then
+                      HintText := HintText + sLineBreak + sLineBreak +
+                        'dynamic: the current focus; may change';
+                    SetCardHint(Item, HintText);
                   end;
               end;
             end;
           finally
             Root.Free;
+            if FMemoryFactsList <> nil then
+              FMemoryFactsList.EndUpdate;
           end;
+          Count := 0;
+          if FMemoryFactsList <> nil then
+            Count := FMemoryFactsList.Count;
           if FMemoryFactsStatusLabel <> nil then
-          begin
-            FMemoryFactsStatusLabel.Text := Format('%d active fact(s)',
-              [IfThen(FMemoryFactsList <> nil, FMemoryFactsList.Count, 0)]);
-            if not Enabled then
-              FMemoryFactsStatusLabel.Text :=
-                FMemoryFactsStatusLabel.Text + ' - distillation disabled';
-          end;
+            FMemoryFactsStatusLabel.Text := CountNoun(Count, 'fact', 'facts');
+          if FMemoryFactsTab <> nil then
+            FMemoryFactsTab.Text := Format('Facts (%d)', [Count]);
+          if FMemoryFactsOffLabel <> nil then
+            FMemoryFactsOffLabel.Visible := not Enabled;
+          if FMemoryFactsExportButton <> nil then
+            FMemoryFactsExportButton.Enabled := Count > 0;
           if FPaneMemos.TryGetValue('memory', Memo) then
             Memo.Lines.Text := 'GET /v1/memory/facts' + sLineBreak +
               'HTTP ' + Status.ToString + sLineBreak + sLineBreak +
               FormatMemoryText(ResponseText);
-          AddListEmptyState(FMemoryFactsList,
-            'No facts yet. The agent distils them from conversations, or add one below.');
+          if Enabled then
+            AddListEmptyState(FMemoryFactsList, 'No facts yet. The agent ' +
+              'adds a fact when a conversation turns up something lasting. ' +
+              'You can also add one above.')
+          else
+            AddListEmptyState(FMemoryFactsList, 'No facts yet. Add one ' +
+              'above. The agent collects facts, and uses them, only while ' +
+              'distillation is on.');
           SetStatus('memory facts loaded');
         end);
     end);
@@ -10564,10 +10970,12 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('add fact failed');
+            ShowTabNotice('memory', 'Could not save the fact: ' + ErrorText);
             Exit;
           end;
           if FMemoryFactEdit <> nil then
             FMemoryFactEdit.Text := '';
+          ShowTabNotice('memory', 'Remembered.', False);
           SetStatus('memory fact added');
           MemoryFactsLoadClick(nil);
         end);
@@ -10632,8 +11040,11 @@ begin
           if ErrorText <> '' then
           begin
             SetStatus('forget fact failed');
+            ShowTabNotice('memory', 'Could not forget fact #' + Id + ': ' +
+              ErrorText);
             Exit;
           end;
+          ShowTabNotice('memory', 'Forgot fact #' + Id + '.', False);
           SetStatus('memory fact forgotten');
           MemoryFactsLoadClick(nil);
         end);
@@ -18605,9 +19016,11 @@ begin
   if FOnboardingOverlay <> nil then
     FOnboardingOverlay.Visible := False;
   SelectTabByText('Memory');
-  if FMemoryTabs <> nil then
-    FMemoryTabs.TabIndex := 2;
-  MemorySetupLoadClick(nil);
+  { Switching to Setup loads it (MemoryTabsChange); already there, load. }
+  if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex <> 2) then
+    FMemoryTabs.TabIndex := 2
+  else
+    MemorySetupLoadClick(nil);
   SetStatus('onboarding: memory setup');
 end;
 

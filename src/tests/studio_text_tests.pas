@@ -1,0 +1,228 @@
+program studio_text_tests;
+(*
+  Studio's FMX-free text helpers (studio/PasclawText.pas), the ones the
+  Memory tab is built on:
+
+    - the note list: newest first; same time by name, numbers as numbers;
+      the total; finding the open note again; "1 note" / "3 notes"; a
+      search hit's path to the note's name, either slash;
+    - a fact's details line, with only what the fact has;
+    - a search snippet on one line, cut with an ellipsis;
+    - a note as readable text: headings, bullets and boxes, numbers,
+      quotes, rules, code kept as written, a table's rule line gone, the
+      inline markers out (not inside code), links with their address,
+      and what must be left alone: 2 * 3, snake_case, a lone star.
+
+  Studio builds only with Delphi; this unit is the part FPC can check.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$H+}
+
+uses
+  SysUtils,
+  PasclawText;
+
+var Failures: Integer = 0;
+
+procedure Check(Cond: Boolean; const Msg: string);
+begin
+  if Cond then WriteLn('  ok   ', Msg)
+  else begin WriteLn('  FAIL ', Msg); Inc(Failures); end;
+end;
+
+procedure CheckEq(const Got, Want, Msg: string);
+begin
+  Check(Got = Want, Msg);
+  if Got <> Want then
+  begin
+    WriteLn('       want: ', StringReplace(Want, sLineBreak, '\n', [rfReplaceAll]));
+    WriteLn('       got:  ', StringReplace(Got, sLineBreak, '\n', [rfReplaceAll]));
+  end;
+end;
+
+const
+  BULLET  = #$E2#$80#$A2;
+  RULE    = #$E2#$94#$80;
+  DRULE   = #$E2#$95#$90;
+  BAR     = #$E2#$94#$82;
+  BOX     = #$E2#$98#$90;
+  BOXDONE = #$E2#$98#$91;
+  DOT     = #$C2#$B7;
+  ELLIPSIS = #$E2#$80#$A6;
+
+function Note(const Name: string; Size, Mtime: Int64): TMemoryNote;
+begin
+  Result.Name := Name;
+  Result.Size := Size;
+  Result.Mtime := Mtime;
+end;
+
+function L(const Parts: array of string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    if i > 0 then Result := Result + sLineBreak;
+    Result := Result + Parts[i];
+  end;
+end;
+
+function R(N: Integer; const G: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 1 to N do Result := Result + G;
+end;
+
+procedure TestNotes;
+var
+  N: TMemoryNotes;
+  Names: string;
+  i: Integer;
+begin
+  WriteLn('the note list');
+  SetLength(N, 6);
+  N[0] := Note('MEMORY.md',        900, 1000);
+  N[1] := Note('2026-12-01.md',    100, 3000);
+  N[2] := Note('note-10.md',        50, 2000);
+  N[3] := Note('Note-2.md',         70, 2000);
+  N[4] := Note('2026-12-02.md',    300, 5000);
+  N[5] := Note('undated.md',        10, 0);
+  SortNotesNewestFirst(N);
+  Names := '';
+  for i := 0 to High(N) do Names := Names + N[i].Name + ' ';
+  CheckEq(Names, '2026-12-02.md 2026-12-01.md Note-2.md note-10.md MEMORY.md undated.md ',
+    'newest first; the same second by name, 2 before 10, case ignored; no time last');
+  Check(NotesTotalSize(N) = 1430, 'the total is the sum of the sizes');
+  Check(FindNote(N, 'memory.md') = 4, 'the open note is found again by name, case ignored');
+  Check(FindNote(N, 'gone.md') = -1, 'a note no longer listed is not found');
+  SetLength(N, 0);
+  SortNotesNewestFirst(N);
+  Check(NotesTotalSize(N) = 0, 'no notes: nothing to sort, a total of 0');
+
+  Check(NaturalCompareText('a2', 'a10') < 0, 'a2 < a10');
+  Check(NaturalCompareText('a010', 'a10') = 0, 'leading zeros do not count');
+  Check(NaturalCompareText('ABC', 'abc') = 0, 'case is ignored');
+  Check(NaturalCompareText('abc', 'abcd') < 0, 'a prefix sorts first');
+  Check(NaturalCompareText('b', 'a10') > 0, 'letters still order letters');
+
+  CheckEq(CountNoun(1, 'note', 'notes'), '1 note', 'one note');
+  CheckEq(CountNoun(0, 'note', 'notes'), '0 notes', 'no notes');
+  CheckEq(CountNoun(12, 'match', 'matches'), '12 matches', 'twelve matches');
+
+  CheckEq(NoteBaseName('workspace/memory/2026-12-01.md'), '2026-12-01.md', 'a / path');
+  CheckEq(NoteBaseName('C:\pc\workspace\memory\MEMORY.md'), 'MEMORY.md', 'a \ path');
+  CheckEq(NoteBaseName('USER.md'), 'USER.md', 'a bare name');
+end;
+
+procedure TestFacts;
+begin
+  WriteLn('fact details');
+  CheckEq(MemoryFactMeta('static', 'global', '12', '2026-11-30', '2027-01-01'),
+    'static ' + DOT + ' global ' + DOT + ' #12 ' + DOT + ' event 2026-11-30 ' + DOT +
+    ' until 2027-01-01', 'everything a fact can have');
+  CheckEq(MemoryFactMeta('dynamic', '', '3', '', ''),
+    'dynamic ' + DOT + ' #3', 'only what the fact has');
+  CheckEq(MemoryFactMeta('', '', '', '', ''), '', 'nothing: an empty line');
+end;
+
+procedure TestSnippet;
+begin
+  WriteLn('search snippets');
+  CheckEq(OneLineSnippet('  the  staging'#10'server '#13#10' is «kestrel»  ', 0),
+    'the staging server is «kestrel»', 'whitespace and line breaks become single spaces');
+  CheckEq(OneLineSnippet('abcdef ghij', 7), 'abcdef' + ELLIPSIS, 'cut at the limit, with an ellipsis');
+  CheckEq(OneLineSnippet('short', 40), 'short', 'short enough: unchanged');
+end;
+
+procedure TestMarkdown;
+begin
+  WriteLn('a note as text');
+  CheckEq(MarkdownReadingText(''), '', 'empty in, empty out');
+  CheckEq(MarkdownReadingText('Just a line.'), 'Just a line.', 'plain text is unchanged');
+
+  CheckEq(MarkdownReadingText('# 2026-12-02'#10#10'## Saved before compaction'#10'- one'#10'- two'),
+    L(['2026-12-02', R(10, DRULE), '', 'Saved before compaction', R(23, RULE),
+       BULLET + ' one', BULLET + ' two']),
+    'headings underlined to their length, bullets as bullets');
+
+  CheckEq(MarkdownReadingText('Intro'#10'### Deeper ###'#10'text'),
+    L(['Intro', '', 'Deeper', 'text']),
+    '### : a blank line before, no underline; the closing #s go');
+
+  CheckEq(MarkdownReadingText('#hashtag is not a heading'), '#hashtag is not a heading',
+    '#word (no space) is not a heading');
+
+  CheckEq(MarkdownReadingText('- top'#10'  - nested'#10'    * deeper'#10'+ plus'),
+    L([BULLET + ' top', '  ' + BULLET + ' nested', '    ' + BULLET + ' deeper', BULLET + ' plus']),
+    'nested bullets: two spaces a level; -, * and + alike');
+
+  CheckEq(MarkdownReadingText('- [ ] todo'#10'- [x] done'#10'- [X] Done'),
+    L([BOX + ' todo', BOXDONE + ' done', BOXDONE + ' Done']), 'task boxes');
+
+  CheckEq(MarkdownReadingText('1. first'#10'2) second'#10'  10. tenth'),
+    L(['1. first', '2. second', '  10. tenth']), 'numbered items keep their number');
+
+  CheckEq(MarkdownReadingText('> quoted **text**'#10'>'),
+    L([BAR + ' quoted text', BAR]), 'a quote gets a bar; its markers go');
+
+  CheckEq(MarkdownReadingText('above'#10'---'#10'below'),
+    L(['above', '', R(24, RULE), '', 'below']), 'a rule');
+
+  CheckEq(MarkdownReadingText('Run:'#10'```bash'#10'echo **not bold** `x`'#10'```'#10'after'),
+    L(['Run:', '', '    echo **not bold** `x`', '', 'after']),
+    'code is kept as written, indented, its fences gone');
+
+  CheckEq(MarkdownReadingText('~~~'#10'  indented'#10'~~~'),
+    '      indented', '~~~ fences too; the code''s own indent is kept');
+
+  CheckEq(MarkdownReadingText('| a | b |'#10'|---|:-:|'#10'| 1 | 2 |'),
+    L(['| a | b |', '| 1 | 2 |']), 'a table keeps its rows; the rule under the header goes');
+
+  CheckEq(MarkdownReadingText('a'#10#10#10#10'b'#10#10), L(['a', '', 'b']),
+    'blank runs become one; none at the end');
+
+  CheckEq(MarkdownReadingText('a'#13#10'b'#13'c'), L(['a', 'b', 'c']), 'CRLF and CR line ends');
+
+  WriteLn('inline markers');
+  CheckEq(MarkdownReadingText('**bold**, *em*, ~~gone~~ and `code`'),
+    'bold, em, gone and code', 'bold, em, struck and code lose their markers');
+  CheckEq(MarkdownReadingText('`**kept**` and ``a`b``'), '**kept** and a`b',
+    'nothing inside code changes; double-tick spans');
+  CheckEq(MarkdownReadingText('see [the PR](https://example.com/pr/1 "title")'),
+    'see the PR (https://example.com/pr/1)', 'a link: its text, then the address');
+  CheckEq(MarkdownReadingText('[https://a.b](https://a.b) and <https://c.d>'),
+    'https://a.b and https://c.d', 'a link whose text is its address, and an autolink');
+  CheckEq(MarkdownReadingText('![diagram](img/d.png) here'), 'diagram here',
+    'an image: its alt text');
+  CheckEq(MarkdownReadingText('[[wiki]] and [a] (b)'), '[[wiki]] and [a] (b)',
+    'brackets that are not a link stay');
+  CheckEq(MarkdownReadingText('2 * 3 * 4, snake_case_name, a*b*c, a lone *'),
+    '2 * 3 * 4, snake_case_name, a*b*c, a lone *', 'arithmetic and identifiers are left alone');
+  CheckEq(MarkdownReadingText('x*y* z'), 'x*y* z',
+    'a * inside a word does not open emphasis');
+  CheckEq(MarkdownReadingText('\*not em\* and a\_b'), '*not em* and a_b', 'escapes: the character');
+  CheckEq(MarkdownReadingText('**unclosed and `unclosed'), '**unclosed and `unclosed',
+    'an unclosed marker stays');
+  CheckEq(MarkdownReadingText('## **Bold** heading'),
+    L(['Bold heading', R(12, RULE)]), 'a heading''s markers go before it is measured');
+  CheckEq(MarkdownReadingText('# Café'),
+    L(['Café', R(4, DRULE)]), 'the underline counts characters, not bytes');
+end;
+
+begin
+  TestNotes;
+  TestFacts;
+  TestSnippet;
+  TestMarkdown;
+  if Failures > 0 then
+  begin
+    WriteLn(Failures, ' failure(s)');
+    Halt(1);
+  end;
+  WriteLn('studio_text_tests: OK');
+end.

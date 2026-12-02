@@ -34,8 +34,26 @@ Studio gets the same pass, one PR per step, measured against
      leaving the old rows.
    - Detail and form titles in chrome ink, not accent (the run status keeps
      it: it is live state).
-2. Memory: modified times, newest first, rendered Markdown with Source,
-   fact dates.
+2. ✅ **Memory.**
+   - Notes newest first (same time: by name, 2 before 10), each with its
+     size and "modified 3h ago" (the exact time on hover); the count and
+     total under the list; the count on the Notes tab.
+   - The open note under its name and "workspace/memory · size · modified",
+     formatted (headings, bullets, no Markdown markers) or, with
+     **Source**, as saved. Copy copies it as saved. A note opened while
+     another loads, or a list load overtaken by a search, is dropped. A
+     refresh reads the open note again, and closes it when it is gone.
+   - Search on Enter, Esc back to every note; hits by note name (a path
+     with either slash), the snippet on one line; "3 matches for …" or
+     what to try instead.
+   - Facts: the fact first, then kind · scope · #id · event date · until;
+     the count on the Facts tab; a line when distillation is off naming
+     the setting (Studio has no switch for it); Export only with facts;
+     Remember / Forget say how it went. Switching to Facts or Setup loads
+     it.
+   - The parts FPC can check are in `studio/PasclawText.pas`
+     (`make test-studio-text`): note order, fact details, snippets, and
+     Markdown as text.
 3. KB: a Documents list; hits with rank, score share, folder, marked words.
 4. Files: breadcrumb, folders first, modified times, line numbers, keyboard.
 5. Skills: description, source and kind on each row; `SKILL.md` details;
