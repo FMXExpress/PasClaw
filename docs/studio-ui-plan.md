@@ -105,7 +105,23 @@ Studio gets the same pass, one PR per step, measured against
      search. Install, Remove, Approve and Reject say what happened (and
      that a restart loads it) in the tab; Remove and Reject ask in the
      web UI's words. Only the latest load or search fills a list.
-6. Cron: the schedule in words, the last run.
+6. ✅ **Cron.**
+   - Each job: its id; its schedule and that schedule in words
+     ("Weekdays at 09:00", the web UI's reading, word for word); what it
+     runs and where it posts; its last run (the exact time on hover), or
+     "not run yet"; disabled ones say so. "3 jobs · 2 enabled" above.
+   - The selected job in words: schedule, what it runs, arguments, last
+     run, and that its webhook URL is kept by the gateway.
+   - The editor reads the schedule back as it is typed, and says when it
+     doesn't have five fields; Save checks the id, the five fields and the
+     skill, in the tab.
+   - The list shows the jobs the gateway is running, so a save says it
+     runs after a restart (and the list won't show it until then), and a
+     refresh no longer puts the first job over the editor: the job being
+     edited is selected again, a draft is left alone, and after a save the
+     editor stays as saved.
+   - Load, save and remove failures show in the tab; only the latest load
+     fills the list.
 7. Checkpoints: relative times, Added / Changed, relative paths.
 8. Stats: Reset, last refresh, thousands separators.
 9. Relay: provider line, model chips, online / stale, token eye toggle.

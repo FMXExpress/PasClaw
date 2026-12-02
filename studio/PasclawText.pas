@@ -17,6 +17,8 @@ unit PasclawText;
     - The Skills tab's words for a skill: its kind, where it came from,
       whether its files changed since install, what a staged change does;
       the details a row opens to; the filter.
+    - The Cron tab's schedule in words ("Weekdays at 09:00"), what a job
+      runs and where it posts.
     - MarkdownReadingText: a note as formatted text for a plain TMemo --
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
@@ -75,6 +77,7 @@ type
   TFsCrumbs = array of TFsCrumb;
 
   TIntArray = array of Integer;
+  TTextArray = array of string;
 
   { An installed skill as GET /v1/skills lists it. The provenance fields
     are empty when the install kept no record (HasProvenance False). }
@@ -237,6 +240,26 @@ function CatalogTarget(const Source, Slug: string): string;
 (* Whether a catalog slug is installed already: as a skill's id, or as the
    slug its install record names. *)
 function SkillInstalled(const Skills: TSkillInfos; const Slug: string): Boolean;
+
+(* A cron expression in words, for the shapes where words are exact:
+   "*/5 * * * *" is "Every 5 minutes", "0 9 * * 1-5" "Weekdays at 09:00",
+   "0 9 1 * *" "Monthly on day 1 at 09:00". A step is read only when it
+   divides the hour or the day evenly (*/7 restarts at :00, so it is not
+   "every 7 minutes"). Anything else is '' and the expression stands
+   alone -- the same reading the web UI's Cron tab gives. *)
+function CronReading(const Spec: string): string;
+
+(* The number of whitespace-separated fields in a cron expression; a
+   schedule has five. *)
+function CronFieldCount(const Spec: string): Integer;
+
+(* Where a job posts its result, as words: Discord, Slack, Teams, a
+   webhook, LINE, WhatsApp; any other kind as given. *)
+function CronChannelLabel(const Kind: string): string;
+
+(* What a job does: "Runs skill daily-brief, posts the result to Slack";
+   @maintain is the nightly maintenance pass. *)
+function CronRunsText(const Skill, ChannelKind: string): string;
 
 (* Markdown as readable text for a plain text box. Line by line:
      # / ## heading      the text, underlined (double / single line);
@@ -1037,6 +1060,211 @@ begin
     if SameText(Skills[i].Id, Slug) or
       (Skills[i].HasProvenance and SameText(Skills[i].Slug, Slug)) then
       Exit(True);
+end;
+
+{ ---- the Cron tab ---- }
+
+function CronFields(const Spec: string): TTextArray;
+{ The whitespace-separated fields. }
+var
+  i, Start: Integer;
+  S: string;
+begin
+  SetLength(Result, 0);
+  S := Trim(Spec);
+  i := 1;
+  while i <= Length(S) do
+  begin
+    while (i <= Length(S)) and ((S[i] = ' ') or (S[i] = #9)) do
+      Inc(i);
+    if i > Length(S) then
+      Break;
+    Start := i;
+    while (i <= Length(S)) and (S[i] <> ' ') and (S[i] <> #9) do
+      Inc(i);
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Copy(S, Start, i - Start);
+  end;
+end;
+
+function CronFieldCount(const Spec: string): Integer;
+begin
+  Result := Length(CronFields(Spec));
+end;
+
+{ A field that is one or two digits, lo..hi; its value in V. }
+function CronNum(const F: string; Lo, Hi: Integer; out V: Integer): Boolean;
+begin
+  Result := False;
+  V := 0;
+  if (Length(F) < 1) or (Length(F) > 2) then
+    Exit;
+  if not IsDigitChar(F[1]) or ((Length(F) = 2) and not IsDigitChar(F[2])) then
+    Exit;
+  V := StrToInt(F);
+  Result := (V >= Lo) and (V <= Hi);
+end;
+
+{ */N with N dividing Whole evenly, 1 <= N < Whole: N; else 0. }
+function CronStep(const F: string; Whole: Integer): Integer;
+var
+  N: Integer;
+begin
+  Result := 0;
+  if (Length(F) < 3) or (Copy(F, 1, 2) <> '*/') then
+    Exit;
+  if not CronNum(Copy(F, 3, MaxInt), 0, 99, N) then
+    Exit;
+  if (N >= 1) and (N < Whole) and (Whole mod N = 0) then
+    Result := N;
+end;
+
+function Pad2(V: Integer): string;
+begin
+  Result := IntToStr(V);
+  if Length(Result) < 2 then
+    Result := '0' + Result;
+end;
+
+function CronReading(const Spec: string): string;
+const
+  DayNames: array[0..6] of string = ('Sunday', 'Monday', 'Tuesday',
+    'Wednesday', 'Thursday', 'Friday', 'Saturday');
+var
+  F: TTextArray;
+  Mi, Ho, Dom, Mon, Dow, At, Every: string;
+  M, H, D, Ms, Hs, i, Count: Integer;
+  Have: array[0..6] of Boolean;
+  Days: array of Integer;
+begin
+  Result := '';
+  F := CronFields(Spec);
+  if Length(F) <> 5 then
+    Exit;
+  Mi := F[0];
+  Ho := F[1];
+  Dom := F[2];
+  Mon := F[3];
+  Dow := F[4];
+  if Mon <> '*' then
+    Exit;
+  if Dom <> '*' then
+  begin
+    if (Dow = '*') and CronNum(Dom, 1, 31, D) and CronNum(Mi, 0, 59, M) and
+      CronNum(Ho, 0, 23, H) then
+      Result := 'Monthly on day ' + IntToStr(D) + ' at ' + Pad2(H) + ':' + Pad2(M);
+    Exit;
+  end;
+  if Dow = '*' then
+  begin
+    if (Mi = '*') and (Ho = '*') then
+      Exit('Every minute');
+    Ms := CronStep(Mi, 60);
+    if (Ms > 0) and (Ho = '*') then
+    begin
+      if Ms = 1 then
+        Exit('Every minute');
+      Exit('Every ' + IntToStr(Ms) + ' minutes');
+    end;
+    if CronNum(Mi, 0, 59, M) and (Ho = '*') then
+    begin
+      if M = 0 then
+        Exit('Every hour, on the hour');
+      Exit('Every hour at :' + Pad2(M));
+    end;
+    Hs := CronStep(Ho, 24);
+    if CronNum(Mi, 0, 59, M) and (Hs > 0) then
+    begin
+      if Hs = 1 then
+        Every := 'Every hour'
+      else
+        Every := 'Every ' + IntToStr(Hs) + ' hours';
+      if M = 0 then
+        Exit(Every + ', on the hour');
+      Exit(Every + ' at :' + Pad2(M));
+    end;
+  end;
+  if not CronNum(Mi, 0, 59, M) or not CronNum(Ho, 0, 23, H) then
+    Exit;
+  At := 'at ' + Pad2(H) + ':' + Pad2(M);
+  if Dow = '*' then
+    Exit('Every day ' + At);
+  if Dow = '1-5' then
+    Exit('Weekdays ' + At);
+  { A list of single days, 0-7 (7 is Sunday again). }
+  for i := 0 to 6 do
+    Have[i] := False;
+  i := 1;
+  while i <= Length(Dow) do
+  begin
+    if not ((Dow[i] >= '0') and (Dow[i] <= '7')) then
+      Exit;
+    Have[(Ord(Dow[i]) - Ord('0')) mod 7] := True;
+    Inc(i);
+    if i <= Length(Dow) then
+    begin
+      if (Dow[i] <> ',') or (i = Length(Dow)) then
+        Exit;
+      Inc(i);
+    end;
+  end;
+  SetLength(Days, 0);
+  for i := 0 to 6 do
+    if Have[i] then
+    begin
+      SetLength(Days, Length(Days) + 1);
+      Days[High(Days)] := i;
+    end;
+  Count := Length(Days);
+  if Count = 0 then
+    Exit;
+  if Count = 7 then
+    Exit('Every day ' + At);
+  if (Count = 2) and (Days[0] = 0) and (Days[1] = 6) then
+    Exit('Weekends ' + At);
+  if Count = 1 then
+    Exit('Every ' + DayNames[Days[0]] + ' ' + At);
+  Result := '';
+  for i := 0 to Count - 2 do
+  begin
+    if i > 0 then
+      Result := Result + ', ';
+    Result := Result + Copy(DayNames[Days[i]], 1, 3);
+  end;
+  Result := Result + ' and ' + Copy(DayNames[Days[Count - 1]], 1, 3) + ' ' + At;
+end;
+
+function CronChannelLabel(const Kind: string): string;
+var
+  K: string;
+begin
+  K := LowerCase(Trim(Kind));
+  if K = 'discord' then
+    Result := 'Discord'
+  else if K = 'slack' then
+    Result := 'Slack'
+  else if K = 'teams' then
+    Result := 'Teams'
+  else if K = 'webhook' then
+    Result := 'a webhook'
+  else if K = 'line' then
+    Result := 'LINE'
+  else if K = 'whatsapp' then
+    Result := 'WhatsApp'
+  else
+    Result := Kind;
+end;
+
+function CronRunsText(const Skill, ChannelKind: string): string;
+begin
+  if SameText(Trim(Skill), '@maintain') then
+    Result := 'Runs the nightly maintenance pass (@maintain)'
+  else if Trim(Skill) = '' then
+    Result := 'Runs skill (none)'
+  else
+    Result := 'Runs skill ' + Skill;
+  if Trim(ChannelKind) <> '' then
+    Result := Result + ', posts the result to ' + CronChannelLabel(ChannelKind);
 end;
 
 { ---- Markdown as text ---- }

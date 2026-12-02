@@ -67,6 +67,13 @@ type
     FCronSplitter: TSplitter;
     FCronSpecEdit: TEdit;
     FCronStatusLabel: TLabel;
+    { The editor's schedule in words, as it is typed. }
+    FCronSpecReadingLabel: TLabel;
+    FCronLoadSeq: Integer;
+    { Set by a save: the next list load leaves the editor alone. The list
+      shows the running jobs, so selecting the saved one would put its old
+      version back in the editor. }
+    FCronKeepEditor: Boolean;
     FDeleteSessionButton: TButton;
     FEndpointBodyMemos: TDictionary<string, TMemo>;
     FEndpointEdits: TDictionary<string, TEdit>;
@@ -527,6 +534,7 @@ type
     procedure CronListChange(Sender: TObject);
     procedure CronLoadFromJson(const JsonText: string);
     procedure CronRefreshClick(Sender: TObject);
+    procedure CronSpecChange(Sender: TObject);
     procedure CronRemoveClick(Sender: TObject);
     procedure CronSaveClick(Sender: TObject);
     procedure DeletePresetClick(Sender: TObject);
@@ -5620,7 +5628,9 @@ begin
   FCronStatusLabel := TLabel.Create(Self);
   FCronStatusLabel.Parent := Row;
   FCronStatusLabel.Align := TAlignLayout.Client;
-  FCronStatusLabel.Text := 'Load, edit, save, and remove scheduled jobs.';
+  FCronStatusLabel.Text := '';
+  FCronStatusLabel.Hint := 'The jobs the gateway is running. A job saved ' +
+    'here runs after the gateway restarts.';
   FCronStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FCronStatusLabel.StyledSettings := FCronStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
@@ -5673,13 +5683,16 @@ begin
   FCronSpecEdit.Parent := Row;
   FCronSpecEdit.Align := TAlignLayout.Right;
   FCronSpecEdit.Width := 170;
-  FCronSpecEdit.TextPrompt := 'cron spec';
+  FCronSpecEdit.TextPrompt := 'schedule, e.g. 0 9 * * 1-5';
+  FCronSpecEdit.Hint := 'Five fields: minute, hour, day of month, month, ' +
+    'day of week';
+  FCronSpecEdit.OnChangeTracking := CronSpecChange;
   SetControlMargins(FCronSpecEdit, GAP_S, 0, 0, 0);
 
   FCronIdEdit := TEdit.Create(Self);
   FCronIdEdit.Parent := Row;
   FCronIdEdit.Align := TAlignLayout.Client;
-  FCronIdEdit.TextPrompt := 'job id';
+  FCronIdEdit.TextPrompt := 'job id, e.g. morning-brief';
 
   Row := TLayout.Create(Self);
   Row.Parent := EditorPane;
@@ -5691,13 +5704,13 @@ begin
   FCronArgsEdit.Parent := Row;
   FCronArgsEdit.Align := TAlignLayout.Right;
   FCronArgsEdit.Width := 310;
-  FCronArgsEdit.TextPrompt := 'args string or JSON text';
+  FCronArgsEdit.TextPrompt := 'arguments: text or JSON (optional)';
   SetControlMargins(FCronArgsEdit, GAP_S, 0, 0, 0);
 
   FCronSkillEdit := TEdit.Create(Self);
   FCronSkillEdit.Parent := Row;
   FCronSkillEdit.Align := TAlignLayout.Client;
-  FCronSkillEdit.TextPrompt := 'skill name or workflow id';
+  FCronSkillEdit.TextPrompt := 'skill name, a workflow id, or @maintain';
 
   Row := TLayout.Create(Self);
   Row.Parent := EditorPane;
@@ -5709,13 +5722,24 @@ begin
   FCronChannelKindEdit.Parent := Row;
   FCronChannelKindEdit.Align := TAlignLayout.Left;
   FCronChannelKindEdit.Width := 132;
-  FCronChannelKindEdit.TextPrompt := 'channel kind';
+  FCronChannelKindEdit.TextPrompt := 'post to: slack, discord...';
   SetControlMargins(FCronChannelKindEdit, 0, 0, GAP_S, 0);
 
   FCronChannelTargetEdit := TEdit.Create(Self);
   FCronChannelTargetEdit.Parent := Row;
   FCronChannelTargetEdit.Align := TAlignLayout.Client;
-  FCronChannelTargetEdit.TextPrompt := 'channel target';
+  FCronChannelTargetEdit.TextPrompt := 'its webhook URL or channel (optional)';
+
+  { The schedule in words while it is typed: "Weekdays at 09:00". }
+  FCronSpecReadingLabel := TLabel.Create(Self);
+  FCronSpecReadingLabel.Parent := EditorPane;
+  FCronSpecReadingLabel.Align := TAlignLayout.Top;
+  FCronSpecReadingLabel.Height := ROW_TEXT;
+  FCronSpecReadingLabel.Text := '';
+  FCronSpecReadingLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCronSpecReadingLabel.TextSettings.Trimming := TTextTrimming.Character;
+  SetControlMargins(FCronSpecReadingLabel, 0, GAP_XS, 0, 0);
+  StyleLabel(FCronSpecReadingLabel, UI_MUTED, TXT_BODY, False);
 
   AddSectionHeader(EditorPane, 'Selected job');
 
@@ -5723,7 +5747,7 @@ begin
   FCronDetailTitleLabel.Parent := EditorPane;
   FCronDetailTitleLabel.Align := TAlignLayout.Top;
   FCronDetailTitleLabel.Height := H_INPUT;
-  FCronDetailTitleLabel.Text := 'Cron Detail';
+  FCronDetailTitleLabel.Text := 'No job selected';
   FCronDetailTitleLabel.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(FCronDetailTitleLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
@@ -5731,8 +5755,9 @@ begin
   FCronDetailMetaLabel.Parent := EditorPane;
   FCronDetailMetaLabel.Align := TAlignLayout.Top;
   FCronDetailMetaLabel.Height := ROW_TEXT;
-  FCronDetailMetaLabel.Text := 'Select a cron job';
+  FCronDetailMetaLabel.Text := 'Select a job to see its schedule and last run';
   FCronDetailMetaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FCronDetailMetaLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FCronDetailMetaLabel, UI_MUTED, TXT_BODY, False);
 
   FCronDetailMemo := TMemo.Create(Self);
@@ -17358,14 +17383,18 @@ begin
     FCronChannelTargetEdit.Text := '';
   if FCronEnabledCheck <> nil then
     FCronEnabledCheck.IsChecked := True;
+  CronSpecChange(nil);
   if FCronList <> nil then
     FCronList.ItemIndex := -1;
   if FCronDetailTitleLabel <> nil then
-    FCronDetailTitleLabel.Text := 'New Cron Job';
+    FCronDetailTitleLabel.Text := 'New job';
   if FCronDetailMetaLabel <> nil then
-    FCronDetailMetaLabel.Text := 'Draft schedule';
+    FCronDetailMetaLabel.Text := 'Not saved yet';
   if FCronDetailMemo <> nil then
-    FCronDetailMemo.Lines.Text := 'Enter an id, cron spec, skill, args, and optional channel.';
+    FCronDetailMemo.Lines.Text := 'Give it an id, a schedule such as ' +
+      '0 9 * * 1-5 (weekdays at 09:00) and the skill to run; arguments ' +
+      'and a channel to post the result to are optional. Save writes it ' +
+      'to config.json, and it runs after the gateway restarts.';
   if FPaneMemos.TryGetValue('cron', Memo) then
     { the title label above this memo already says "New Cron Job" -- an
       ASCII-underlined repeat of it inside the memo is terminal dressing }
@@ -17401,62 +17430,98 @@ begin
   finally
     Root.Free;
   end;
+  CronSpecChange(nil);
+end;
+
+procedure TMasterDetailForm.CronSpecChange(Sender: TObject);
+{ The editor's schedule, read back as it is typed. }
+var
+  Reading: string;
+  Spec: string;
+begin
+  if (FCronSpecReadingLabel = nil) or (FCronSpecEdit = nil) then
+    Exit;
+  Spec := Trim(FCronSpecEdit.Text);
+  Reading := CronReading(Spec);
+  if Spec = '' then
+    FCronSpecReadingLabel.Text := ''
+  else if Reading <> '' then
+    FCronSpecReadingLabel.Text := 'Runs: ' + Reading
+  else if CronFieldCount(Spec) <> 5 then
+    FCronSpecReadingLabel.Text := 'A schedule has five fields: minute, ' +
+      'hour, day of month, month, day of week.'
+  else
+    FCronSpecReadingLabel.Text := 'Runs on this schedule as written.';
 end;
 
 procedure TMasterDetailForm.CronListChange(Sender: TObject);
+{ The selected job, in the editor and in words: its schedule, what it runs
+  and where it posts, its arguments, its last run. }
 var
   Args: string;
-  Channel: string;
+  Fired: Int64;
   Memo: TMemo;
   Obj: TJSONObject;
+  Reading: string;
   Root: TJSONValue;
   Text: TStringBuilder;
 begin
   if (FCronList = nil) or (FCronList.Selected = nil) then
     Exit;
   CronLoadFromJson(FCronList.Selected.TagString);
-  if not FPaneMemos.TryGetValue('cron', Memo) then
-    Exit;
+  Memo := nil;
+  FPaneMemos.TryGetValue('cron', Memo);
 
   Root := TJSONObject.ParseJSONValue(FCronList.Selected.TagString);
   try
     if not (Root is TJSONObject) then
       Exit;
     Obj := TJSONObject(Root);
-    Channel := '--';
-    if JsonAsString(Obj, 'channel_kind') <> '' then
-      Channel := JsonAsString(Obj, 'channel_kind') + ':' +
-        JsonAsString(Obj, 'channel_target');
+    Reading := CronReading(JsonAsString(Obj, 'spec'));
     Args := JsonAsString(Obj, 'args');
-    if Args = '' then
-      Args := '(none)';
+    Fired := JsonAsInt64(Obj, 'last_fired');
     if FCronDetailTitleLabel <> nil then
       FCronDetailTitleLabel.Text := JsonAsString(Obj, 'id');
     if FCronDetailMetaLabel <> nil then
-      FCronDetailMetaLabel.Text := JsonAsString(Obj, 'spec') + '  |  ' +
-        JsonAsString(Obj, 'skill') + '  |  ' + Channel;
-    if FCronDetailMemo <> nil then
-      FCronDetailMemo.Lines.Text := 'Enabled: ' +
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True) + sLineBreak +
-        'Args: ' + Args;
+    begin
+      if JsonAsBool(Obj, 'enabled') then
+        FCronDetailMetaLabel.Text := 'Enabled'
+      else
+        FCronDetailMetaLabel.Text := 'Disabled';
+      if Reading <> '' then
+        FCronDetailMetaLabel.Text := FCronDetailMetaLabel.Text + META_SEP +
+          Reading;
+    end;
 
     Text := TStringBuilder.Create;
     try
-      Text.AppendLine('Cron Job');
-      Text.AppendLine;
-      Text.AppendLine(Format('%-12s %s', ['Id', JsonAsString(Obj, 'id')]));
-      Text.AppendLine(Format('%-12s %s', ['Spec', JsonAsString(Obj, 'spec')]));
-      Text.AppendLine(Format('%-12s %s', ['Skill', JsonAsString(Obj, 'skill')]));
-      Text.AppendLine(Format('%-12s %s', ['Channel', Channel]));
-      Text.AppendLine(Format('%-12s %s', ['Enabled',
-        BoolToStr(JsonAsBool(Obj, 'enabled'), True)]));
-      Text.AppendLine;
-      Text.AppendLine('Args:');
-      Text.AppendLine(Args);
+      if Reading <> '' then
+        Text.AppendLine('Schedule: ' + JsonAsString(Obj, 'spec') + ' (' +
+          Reading + ')')
+      else
+        Text.AppendLine('Schedule: ' + JsonAsString(Obj, 'spec'));
+      Text.AppendLine(CronRunsText(JsonAsString(Obj, 'skill'),
+        JsonAsString(Obj, 'channel_kind')) + '.');
+      if Args <> '' then
+        Text.AppendLine('Arguments: ' + Args);
+      if Fired > 0 then
+        Text.AppendLine('Last run: ' + FriendlyAge(IntToStr(Fired)) + ' (' +
+          LocalStampText(Fired) + ')')
+      else
+        Text.AppendLine('Last run: not yet');
+      if JsonAsString(Obj, 'channel_target') <> '' then
+      begin
+        Text.AppendLine;
+        Text.AppendLine('Its webhook URL or channel is kept by the gateway ' +
+          'and not shown; saving leaves it as it is.');
+      end;
+      if FCronDetailMemo <> nil then
+        FCronDetailMemo.Lines.Text := TrimRight(Text.ToString);
       Text.AppendLine;
       Text.AppendLine('Raw JSON:');
       Text.Append(Obj.ToJSON);
-      Memo.Lines.Text := Text.ToString;
+      if Memo <> nil then
+        Memo.Lines.Text := Text.ToString;
     finally
       Text.Free;
     end;
@@ -17467,8 +17532,13 @@ begin
 end;
 
 procedure TMasterDetailForm.CronRefreshClick(Sender: TObject);
+{ The jobs the gateway is running: each its id, its schedule and that
+  schedule in words, what it runs and where it posts, its last run. The
+  job in the editor is selected again; a draft is left alone. Only the
+  latest load fills the list. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -17476,6 +17546,10 @@ begin
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
   SetStatus('loading cron...');
+  if (FCronList <> nil) and (FCronList.Count = 0) then
+    SetListMessage(FCronList, 'Loading...');
+  Inc(FCronLoadSeq);
+  Seq := FCronLoadSeq;
 
   TTask.Run(
     procedure
@@ -17498,63 +17572,115 @@ begin
         procedure
         var
           Arr: TJSONArray;
-          Channel: string;
-          I: Integer;
+          Count: Integer;
           DetailText: string;
+          NEnabled: Integer;
+          Fired: Int64;
+          I: Integer;
+          Item: TListBoxItem;
+          KeepEditor: Boolean;
           Memo: TMemo;
+          Reading: string;
           Root: TJSONValue;
           Row: TJSONObject;
+          Sel: Integer;
+          Target: string;
           Value: TJSONValue;
         begin
-          if FCronList <> nil then
-            FCronList.Clear;
+          if Seq <> FCronLoadSeq then
+            Exit;   { a later load owns the list }
+          KeepEditor := FCronKeepEditor;
+          FCronKeepEditor := False;
           if ErrorText <> '' then
           begin
-            if FCronStatusLabel <> nil then
-              FCronStatusLabel.Text := 'Cron failed: ' + ErrorText;
             SetStatus('cron failed');
+            SetListMessage(FCronList, 'Could not load the jobs: ' + ErrorText);
+            ShowLoadNotice('cron', 'Could not load the jobs: ' + ErrorText);
+            if FCronStatusLabel <> nil then
+              FCronStatusLabel.Text := '';
             Exit;
           end;
-          Root := TJSONObject.ParseJSONValue(ResponseText);
-          try
-            if Root is TJSONObject then
-            begin
-              Value := TJSONObject(Root).GetValue('entries');
-              if (Value is TJSONArray) and (FCronList <> nil) then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
+          ClearLoadNotice('cron');
+          Count := 0;
+          NEnabled := 0;
+          Sel := -1;
+          Target := '';
+          if FCronIdEdit <> nil then
+            Target := Trim(FCronIdEdit.Text);
+          if FCronList <> nil then
+          begin
+            FCronList.BeginUpdate;
+            try
+              FCronList.Clear;
+              Root := TJSONObject.ParseJSONValue(ResponseText);
+              try
+                if Root is TJSONObject then
+                begin
+                  Value := TJSONObject(Root).GetValue('entries');
+                  if Value is TJSONArray then
                   begin
-                    Row := TJSONObject(Arr.Items[I]);
-                    Channel := '--';
-                    if JsonAsString(Row, 'channel_kind') <> '' then
-                      Channel := JsonAsString(Row, 'channel_kind') + ':' +
-                        JsonAsString(Row, 'channel_target');
-                    DetailText := JsonAsString(Row, 'spec') + '  |  ' +
-                      JsonAsString(Row, 'skill') + '  |  ' + Channel;
-                    if JsonAsString(Row, 'args') <> '' then
-                      DetailText := DetailText + '  |  args: ' +
-                        JsonAsString(Row, 'args');
-                    AddCardListItem(FCronList, JsonAsString(Row, 'id'),
-                      DetailText, Row.ToJSON, 62, JsonAsBool(Row, 'enabled'));
+                    Arr := TJSONArray(Value);
+                    for I := 0 to Arr.Count - 1 do
+                      if Arr.Items[I] is TJSONObject then
+                      begin
+                        Row := TJSONObject(Arr.Items[I]);
+                        Reading := CronReading(JsonAsString(Row, 'spec'));
+                        DetailText := JsonAsString(Row, 'spec');
+                        if Reading <> '' then
+                          DetailText := DetailText + META_SEP + Reading;
+                        DetailText := DetailText + sLineBreak;
+                        if not JsonAsBool(Row, 'enabled') then
+                          DetailText := DetailText + 'Disabled' + META_SEP
+                        else
+                          Inc(NEnabled);
+                        DetailText := DetailText + CronRunsText(
+                          JsonAsString(Row, 'skill'), JsonAsString(Row, 'channel_kind'));
+                        Fired := JsonAsInt64(Row, 'last_fired');
+                        if Fired > 0 then
+                          DetailText := DetailText + META_SEP + 'last run ' +
+                            FriendlyAge(IntToStr(Fired))
+                        else
+                          DetailText := DetailText + META_SEP + 'not run yet';
+                        Item := AddCardListItem(FCronList, JsonAsString(Row, 'id'),
+                          DetailText, Row.ToJSON, 72, JsonAsBool(Row, 'enabled'));
+                        if Fired > 0 then
+                          SetCardHint(Item, 'Last run ' + LocalStampText(Fired));
+                        if (Target <> '') and SameText(JsonAsString(Row, 'id'),
+                          Target) then
+                          Sel := Count;
+                        Inc(Count);
+                      end;
                   end;
+                end;
+              finally
+                Root.Free;
               end;
+            finally
+              FCronList.EndUpdate;
             end;
-          finally
-            Root.Free;
+            { The job in the editor, again; the first job only when the
+              editor is empty. A save leaves the editor as saved. }
+            if (Sel < 0) and (Target = '') and (Count > 0) then
+              Sel := 0;
+            if (Sel >= 0) and not KeepEditor then
+              FCronList.ItemIndex := Sel;
           end;
-          if (FCronList <> nil) and (FCronList.Count > 0) then
-            FCronList.ItemIndex := 0;
           if FCronStatusLabel <> nil then
-            FCronStatusLabel.Text := Format('%d cron entrie(s)',
-              [IfThen(FCronList <> nil, FCronList.Count, 0)]);
+          begin
+            if Count = 0 then
+              FCronStatusLabel.Text := ''
+            else
+              FCronStatusLabel.Text := CountNoun(Count, 'job', 'jobs') +
+                META_SEP + IntToStr(NEnabled) + ' enabled';
+          end;
           if FPaneMemos.TryGetValue('cron', Memo) then
             Memo.Lines.Text := 'GET /v1/cron' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak +
               FormatCronText(ResponseText);
-          AddListEmptyState(FCronList,
-            'No cron jobs yet. Fill in the editor and press Save to schedule one.');
+          AddListEmptyState(FCronList, 'No scheduled jobs. A job runs one of ' +
+            'your skills on a schedule, such as 0 9 * * 1-5 for weekdays at ' +
+            '09:00, and can post what it returns to a channel. Fill in the ' +
+            'editor and Save to add one.');
           SetStatus('cron loaded');
         end);
     end);
@@ -17583,16 +17709,21 @@ begin
   if IdText = '' then
   begin
     SetStatus('cron id is required');
+    ShowTabNotice('cron', 'Give the job an id, such as morning-brief.');
     Exit;
   end;
-  if SpecText = '' then
+  if CronFieldCount(SpecText) <> 5 then
   begin
     SetStatus('cron spec is required');
+    ShowTabNotice('cron', 'The schedule needs five fields: minute, hour, ' +
+      'day of month, month, day of week (0 9 * * 1-5 is weekdays at 09:00).');
     Exit;
   end;
   if SkillText = '' then
   begin
     SetStatus('cron skill is required');
+    ShowTabNotice('cron', 'Name the skill it runs (or a workflow id, or ' +
+      '@maintain).');
     Exit;
   end;
 
@@ -17718,6 +17849,7 @@ begin
             if ErrorText <> '' then
             begin
               SetStatus('cron save failed: ' + ErrorText);
+              ShowTabNotice('cron', 'Could not save ' + IdText + ': ' + ErrorText);
               Exit;
             end;
             if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
@@ -17726,7 +17858,11 @@ begin
               Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
                 Status.ToString + sLineBreak + sLineBreak +
                 'Saved cron job: ' + IdText;
+            ShowTabNotice('cron', 'Saved ' + IdText + ' to config.json. It ' +
+              'runs after the gateway restarts; until then the list shows ' +
+              'the jobs it is running.', False);
             ConfigRenderEditor;
+            FCronKeepEditor := True;
             CronRefreshClick(nil);
             SetStatus('cron job saved');
           end);
@@ -17748,9 +17884,11 @@ begin
   if IdText = '' then
   begin
     SetStatus('select or enter a cron id');
+    ShowTabNotice('cron', 'Select the job to remove.', False);
     Exit;
   end;
-  if not ConfirmAction(Format('Remove the cron job "%s"? It will not run again.', [IdText])) then
+  if not ConfirmAction(Format('Remove the job "%s"? It is taken out of ' +
+    'config.json and stops running when the gateway restarts.', [IdText])) then
     Exit;
 
   Base := GatewayBaseUrl;
@@ -17847,8 +17985,12 @@ begin
             if ErrorText <> '' then
             begin
               SetStatus('cron remove failed: ' + ErrorText);
+              ShowTabNotice('cron', 'Could not remove ' + IdText + ': ' + ErrorText);
               Exit;
             end;
+            ShowTabNotice('cron', 'Removed ' + IdText + ' from config.json. ' +
+              'It stops when the gateway restarts; until then the list still ' +
+              'shows it.', False);
             if FEndpointBodyMemos.TryGetValue('settings', BodyMemo) then
               BodyMemo.Lines.Text := SavedConfigText;
             if FPaneMemos.TryGetValue('cron', Memo) then

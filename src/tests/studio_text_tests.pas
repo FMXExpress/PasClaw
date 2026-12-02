@@ -21,7 +21,9 @@ program studio_text_tests;
     - the Skills tab: kinds, sources, versions, integrity and staged
       actions in words; a row's details line and facts, with and without
       an install record; the filter; catalog targets; whether a catalog
-      hit is installed already.
+      hit is installed already;
+    - the Cron tab: a schedule in words (the web UI's cases and more),
+      the field count, what a job runs and where it posts.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -390,6 +392,49 @@ begin
   Check(not SkillInstalled(All, 'maps'), 'not installed');
 end;
 
+procedure TestCron;
+begin
+  WriteLn('the Cron tab');
+  { The web UI's own cases (webui_cron_e2e.js), word for word. }
+  CheckEq(CronReading('0 9 * * 1-5'), 'Weekdays at 09:00', 'weekdays');
+  CheckEq(CronReading('*/5 * * * *'), 'Every 5 minutes', 'every 5 minutes');
+  CheckEq(CronReading('0 17 * * 5'), 'Every Friday at 17:00', 'one day of the week');
+  CheckEq(CronReading('* * * * *'), 'Every minute', 'every minute');
+  CheckEq(CronReading('0 * * * *'), 'Every hour, on the hour', 'every hour');
+  CheckEq(CronReading('30 */6 * * *'), 'Every 6 hours at :30', 'every 6 hours');
+  CheckEq(CronReading('*/7 * * * *'), '', 'a step that does not divide the hour: no words');
+  CheckEq(CronReading('0 9 * * 0,6'), 'Weekends at 09:00', 'weekends');
+  CheckEq(CronReading('0 9 1 * *'), 'Monthly on day 1 at 09:00', 'monthly');
+  CheckEq(CronReading('0 9 * 1 *'), '', 'a month: no words');
+  CheckEq(CronReading('0 9 * * 1,3,5'), 'Mon, Wed and Fri at 09:00', 'a list of days');
+  CheckEq(CronReading('bad'), '', 'not an expression');
+  { And more. }
+  CheckEq(CronReading('  15   *  * * *  '), 'Every hour at :15', 'extra spaces');
+  CheckEq(CronReading('*/1 * * * *'), 'Every minute', 'a step of one');
+  CheckEq(CronReading('0 */1 * * *'), 'Every hour, on the hour', 'an hourly step of one');
+  CheckEq(CronReading('5 4 * * *'), 'Every day at 04:05', 'every day, padded');
+  CheckEq(CronReading('0 9 * * 7'), 'Every Sunday at 09:00', '7 is Sunday');
+  CheckEq(CronReading('0 9 * * 0,7'), 'Every Sunday at 09:00', '0 and 7 are one day');
+  CheckEq(CronReading('0 9 * * 0,1,2,3,4,5,6'), 'Every day at 09:00', 'all seven days');
+  CheckEq(CronReading('0 9 * * 1,'), '', 'a trailing comma: no words');
+  CheckEq(CronReading('0 9 * * mon'), '', 'day names: no words');
+  CheckEq(CronReading('60 9 * * *'), '', 'minute 60: no words');
+  CheckEq(CronReading('0 24 * * *'), '', 'hour 24: no words');
+  CheckEq(CronReading('0 9 32 * *'), '', 'day 32: no words');
+  CheckEq(CronReading('0 9 1 * 1'), '', 'a day of the month and of the week: no words');
+  CheckEq(CronReading('0 9 * * 1 extra'), '', 'six fields: no words');
+  Check((CronFieldCount('0 9 * * 1-5') = 5) and (CronFieldCount(' 0  9 ') = 2) and
+    (CronFieldCount('') = 0), 'the field count');
+
+  CheckEq(CronRunsText('daily-brief', 'slack'), 'Runs skill daily-brief, posts the result to Slack',
+    'a skill that posts');
+  CheckEq(CronRunsText('@Maintain', ''), 'Runs the nightly maintenance pass (@maintain)',
+    'the maintenance pass');
+  CheckEq(CronRunsText('x', 'webhook'), 'Runs skill x, posts the result to a webhook', 'a webhook');
+  CheckEq(CronRunsText('x', 'matrix'), 'Runs skill x, posts the result to matrix',
+    'an unknown channel as given');
+end;
+
 procedure TestMarkdown;
 begin
   WriteLn('a note as text');
@@ -472,6 +517,7 @@ begin
   TestKb;
   TestFiles;
   TestSkills;
+  TestCron;
   TestMarkdown;
   if Failures > 0 then
   begin
