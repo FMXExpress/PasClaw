@@ -214,6 +214,13 @@ type
        FDeskBtns[0] is "+". FDeskCount 0 is "not read yet": no pager. *)
     FDeskBtns: array[0..9] of TButton;
     FDeskCur, FDeskCount: Integer;
+    (* One switch in flight. Two at once can finish in either order, each
+       restoring whichever layout the gateway called current by then, and
+       leave FDeskCur naming a desk other than the one on screen -- so the
+       next save writes over the wrong desk. A target picked meanwhile waits
+       here (the latest one wins) and goes when the first lands. *)
+    FDeskSwitching: Boolean;
+    FDeskPending: Integer;
     { The board: archived projects listed too, and how many there are. }
     FShowArchived: Boolean;
     FArchivedCount: Integer;
@@ -6306,11 +6313,17 @@ var
   State, Err: string;
 begin
   if (FDeskCount = 0) or (N < 1) or (N > 9) or (N > FDeskCount + 1) then Exit;
+  if FDeskSwitching then
+  begin
+    FDeskPending := N;              { goes when the one in flight lands }
+    Exit;
+  end;
   if N = FDeskCur then
   begin
     PaintPager;                     { a click on the pressed one }
     Exit;
   end;
+  FDeskSwitching := True;
   SaveDesktopStateTo(FDeskCur);
   Ok := False;
   State := '';
@@ -6319,23 +6332,30 @@ begin
     procedure
     begin
       Ok := FClient.SwitchDesktop(N, Cur, Cnt);
-      if Ok then State := FClient.DesktopState
+      { the arriving desk's layout BY NUMBER, not "current": another client
+        may move current between these two calls }
+      if Ok then State := FClient.DesktopStateFor(Cur)
       else Err := FClient.LastError;
     end,
     procedure
+    var
+      Next: Integer;
     begin
+      FDeskSwitching := False;
       if not Ok then
+        Say('Could not switch desktop: ' + Err)
+      else
       begin
-        Say('Could not switch desktop: ' + Err);
-        PaintPager;
-        Exit;
+        FDeskCur := Cur;
+        FDeskCount := Cnt;
+        CloseAllWindows;
+        RestoreDesktopStateFrom(State);
+        Say(Format('Desktop %d of %d', [Cur, Cnt]));
       end;
-      FDeskCur := Cur;
-      FDeskCount := Cnt;
-      CloseAllWindows;
-      RestoreDesktopStateFrom(State);
       PaintPager;
-      Say(Format('Desktop %d of %d', [Cur, Cnt]));
+      Next := FDeskPending;
+      FDeskPending := 0;
+      if (Next > 0) and (Next <> FDeskCur) then SwitchToDesktop(Next);
     end);
 end;
 
@@ -9475,6 +9495,13 @@ begin
   Keys := FRunWins.Keys.ToArray;
   for Key in Keys do
     if FRunWins.TryGetValue(Key, W) and (W <> nil) then Add('run', Key, W);
+  { A task's window, by "project/task" -- it reads everything again when it
+    opens. Not its form: an unsaved edit is not something a layout can hold. }
+  Keys := FTaskWins.Keys.ToArray;
+  for Key in Keys do
+    if (Copy(Key, 1, 5) <> 'form:') and FTaskWins.TryGetValue(Key, W) and
+       (W <> nil) then
+      Add('task', Key, W);
   Result := '{"v":1,"client":"fmx","windows":[' + Body + ']}';
 end;
 
@@ -9701,6 +9728,12 @@ begin
       begin
         OpenRun(Arg);
         if not FRunWins.TryGetValue(Arg, Opened) then Opened := nil;
+      end
+      else if (Fn = 'task') and (Pos('/', Arg) > 1) then
+      begin
+        OpenTaskDetail(Copy(Arg, 1, Pos('/', Arg) - 1),
+                       Copy(Arg, Pos('/', Arg) + 1, MaxInt));
+        if not FTaskWins.TryGetValue(Arg, Opened) then Opened := nil;
       end;
       if Opened <> nil then FRestoredAnything := True;
       PlaceIt(Opened);
