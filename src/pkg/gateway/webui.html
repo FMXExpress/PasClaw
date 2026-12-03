@@ -5143,30 +5143,42 @@ function bgAwayAdd(sid, handles) {
 }
 async function bgAwayCheck(sid) {
   const set = bgAway.get(sid);
-  if (!set || !set.size || set.checking) return;
-  if (sid !== activeSessionId || runForSession(sid)) return;   /* later: open and idle */
+  if (!set) return;
+  /* One check at a time per chat. One asked for meanwhile -- a job finishing
+     while this check was reading it as still running -- is not dropped: it
+     makes this check look again when it is done, or nothing would ever look
+     again and an idle chat would never carry on. */
+  if (set.checking) { set.again = true; return; }
   set.checking = true;
-  const ready = [];
   try {
-    for (const h of [...set]) {
-      let j;
-      try {
-        const r = await gwFetch("/v1/background/" + encodeURIComponent(h), { noPrompt: true });
-        if (r.status === 404) { set.delete(h); continue; }
-        j = await r.json();
-      } catch { continue; }
-      if (!j.finished_at) continue;
-      set.delete(h);
-      /* Already folded into a turn, or stopped: nothing to carry on with. */
-      if (j.delivered || j.state === "cancelled") continue;
-      ready.push(j);
-    }
+    do {
+      set.again = false;
+      await bgAwayCheckOnce(sid, set);
+    } while (set.again && bgAway.get(sid) === set);
   } finally { set.checking = false; }
-  if (!set.size) bgAway.delete(sid);
-  if (!ready.length || sid !== activeSessionId || runForSession(sid)) {
-    for (const j of ready) { bgAwayAdd(sid, [j.handle]); }   /* not now: keep them */
+}
+async function bgAwayCheckOnce(sid, set) {
+  if (!set.size || sid !== activeSessionId || runForSession(sid)) return;   /* later: open and idle */
+  const ready = [];
+  for (const h of [...set]) {
+    let j;
+    try {
+      const r = await gwFetch("/v1/background/" + encodeURIComponent(h), { noPrompt: true });
+      if (r.status === 404) { set.delete(h); continue; }
+      j = await r.json();
+    } catch { continue; }
+    if (!j.finished_at) continue;
+    set.delete(h);
+    /* Already folded into a turn, or stopped: nothing to carry on with. */
+    if (j.delivered || j.state === "cancelled") continue;
+    ready.push(j);
+  }
+  if (ready.length && (sid !== activeSessionId || runForSession(sid))) {
+    for (const j of ready) set.add(j.handle);   /* not now: kept for the next check */
     return;
   }
+  if (!set.size && bgAway.get(sid) === set) bgAway.delete(sid);
+  if (!ready.length) return;
   const who = ready.map(j => `${j.agent || "subagent"} (${j.handle})`).join(", ");
   submitUser(`[Background] ${who} finished. Its result is with you now; carry on.`);
 }

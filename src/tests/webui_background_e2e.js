@@ -296,6 +296,43 @@ function freePort() {
     await until(async () => /Now I have it: answer for HOLD-3/.test(await page.textContent("#log")), "the result reaching the model", 10000);
     ok("when it is done the chat carries on by itself, and the model has its result");
 
+    /* A job finishing while a check of it is in flight: the event must not
+       be lost. The page's own fetch is held on the first read (still
+       running), the second check comes in meanwhile, then the first read
+       answers -- the chat must still carry on. On the open chat, once its
+       turn has finished saving (a save in flight reassigns the open chat). */
+    await until(async () => page.evaluate(() => runs.size === 0 && !!activeSessionId), "the last turn to finish saving");
+    const raced = await page.evaluate(async () => {
+      const sid = activeSessionId;
+      const realFetch = gwFetch, realSubmit = submitUser;
+      let release, reads = 0;
+      const held = new Promise(r => release = r);
+      const submitted = [];
+      const json = o => ({ status: 200, ok: true, json: async () => o });
+      gwFetch = async (url, opts) => {
+        if (!url.includes("/v1/background/bg-race")) return realFetch(url, opts);
+        reads++;
+        if (reads === 1) { await held; return json({ handle: "bg-race", finished_at: null, state: "running" }); }
+        return json({ handle: "bg-race", agent: "general-purpose", finished_at: 123, state: "done", delivered: false });
+      };
+      submitUser = msg => submitted.push(msg);
+      try {
+        bgAwayAdd(sid, ["bg-race"]);
+        const first = bgAwayCheck(sid);                  /* in flight, held */
+        await new Promise(r => setTimeout(r, 50));
+        await bgAwayCheck(sid);                          /* the done event, meanwhile */
+        release();
+        await first;
+        return { submitted, reads };
+      } finally {
+        gwFetch = realFetch; submitUser = realSubmit;
+        bgAway.delete(sid);
+      }
+    });
+    if (raced.submitted.length !== 1 || !/bg-race/.test(raced.submitted[0]))
+      fail("a job that finished during a check was lost: " + JSON.stringify(raced));
+    ok("a job that finishes while a check is in flight still carries the chat on (" + raced.reads + " reads)");
+
     /* ---- light theme ---- */
     await openTab("background");
     await item(h1).click();
