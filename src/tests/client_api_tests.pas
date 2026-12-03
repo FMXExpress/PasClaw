@@ -17,7 +17,7 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}
   cthreads,   { Indy uses TThread; FPC/Linux needs the pthreads driver first }
   {$ENDIF}{$ENDIF}
-  SysUtils, PasClaw.Client.Api;
+  SysUtils, Classes, PasClaw.JSON, PasClaw.Client.Api;
 
 var Failures: Integer = 0;
 
@@ -45,6 +45,55 @@ begin
   LastNote   := ANote;
 end;
 
+type
+  { Listens on the chat gateway's event feed. The gateway holds an "ask"
+    only while some desktop listens, so the held-call test needs one. }
+  TWatch = class(TThread)
+  private
+    FC: TPasClawClient;
+  protected
+    procedure Execute; override;
+  public
+    Hello: Boolean;
+    AskLine: string;
+    constructor Create(AC: TPasClawClient);
+    procedure OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
+  end;
+
+  { One session turn, on its own thread: a held call blocks it. }
+  TTurnThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Client: TPasClawClient;
+    Turn: TSessionTurn;
+    Reply, Err: string;
+  end;
+
+constructor TWatch.Create(AC: TPasClawClient);
+begin
+  inherited Create(True);
+  FC := AC;
+  FreeOnTerminate := False;
+end;
+
+procedure TWatch.OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
+begin
+  Stop := Terminated;
+  if Ev.EvType = 'hello' then Hello := True;
+  if Ev.EvType = 'permission_request' then AskLine := Ev.Line;
+end;
+
+procedure TWatch.Execute;
+begin
+  FC.WatchEvents(OnEv);
+end;
+
+procedure TTurnThread.Execute;
+begin
+  Reply := Client.ChatTurn(Turn, nil, nil, Err);
+end;
+
 procedure Fail_(const Msg: string);
 begin
   WriteLn('FAIL: ' + Msg);
@@ -68,6 +117,156 @@ begin
     Fail_(Msg + ' -- got ' + IntToStr(Got) + ', want ' + IntToStr(Want));
 end;
 
+{ The messages of the newest request the fake model saw (one JSON array per
+  line of its log), and their system message. }
+function LastModelRequest(const LogPath: string; out System_: string): string;
+var
+  L: TStringList;
+  Arr: TJsonArray;
+  First: TJsonObject;
+begin
+  Result := '';
+  System_ := '';
+  if not FileExists(LogPath) then Exit;
+  L := TStringList.Create;
+  try
+    L.LoadFromFile(LogPath);
+    if L.Count = 0 then Exit;
+    Result := L[L.Count - 1];
+  finally
+    L.Free;
+  end;
+  Arr := TJsonArray.Parse(Result);
+  if Arr = nil then Exit;
+  try
+    if Arr.Count = 0 then Exit;
+    First := Arr.ItemObject(0);
+    if First = nil then Exit;
+    try
+      if First.GetStr('role', '') = 'system' then
+        System_ := First.GetStr('content', '');
+    finally
+      First.Free;
+    end;
+  finally
+    Arr.Free;
+  end;
+end;
+
+(* Real turns against a gateway with a fake model (client_api_fake_model.py)
+   and an "ask" rule on list_dir: what a session turn sends, what the
+   gateway supplies, a call held for an answer through Needs you, and a
+   steer that reaches the model in the middle of a turn. *)
+procedure TestChatGateway(const Base, LogPath: string);
+const
+  MARK = 'HOUSE-RULE-MARKER: deliverables are apps';
+var
+  CC, CT, CW: TPasClawClient;
+  W: TWatch;
+  T: TTurnThread;
+  Turn: TSessionTurn;
+  Reply, Err, Req, Sys, Hist: string;
+  N: TNeedsYou;
+  I, Pending: Integer;
+  Started: Boolean;
+begin
+  CC := TPasClawClient.Create(Base);
+  CT := TPasClawClient.Create(Base);
+  CW := TPasClawClient.Create(Base);
+  W := TWatch.Create(CW);
+  T := nil;
+  Started := False;
+  try
+    { One turn of a conversation the gateway keeps. }
+    Turn := Default(TSessionTurn);
+    Turn.Session := 'desktop-client-api';
+    Turn.Title := 'Desktop: client-api';
+    Turn.Text := 'hello there';
+    Turn.System := MARK;
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    { The model echoes the message, and the gateway stamps the time on it. }
+    ExpectTrue(Pos('answer to hello there', Reply) = 1, 'a session turn is answered: ' +
+               Reply + Err);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue(Pos(MARK, Sys) > 0, 'the system field reaches the model');
+    { Composed INTO the gateway's prompt, not in place of it: a system
+      message would have been the whole prompt. }
+    ExpectTrue(Pos(MARK, Sys) > 1, 'after the gateway''s own prompt, not instead of it');
+
+    { The second sends only its own message; the gateway supplies the first. }
+    Turn.Text := 'and again';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    ExpectTrue(Pos('answer to and again', Reply) = 1, 'a second turn is answered: ' + Reply);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue((Pos('hello there', Req) > 0) and (Pos('answer to hello there', Req) > 0),
+               'and the model sees the turn before it, from the gateway''s store');
+    Hist := CC.SessionHistory('desktop-client-api');
+    ExpectTrue((Pos('hello there', Hist) > 0) and (Pos('answer to and again', Hist) > 0),
+               'both turns are filed in the session');
+    ExpectTrue(Pos(MARK, Hist) = 0, 'and the system field is not filed as a turn');
+
+    { A call held for an answer, and a steer sent while it waits. }
+    W.Start;
+    Started := True;
+    for I := 1 to 50 do
+    begin
+      if W.Hello then Break;
+      Sleep(100);
+    end;
+    ExpectTrue(W.Hello, 'the event feed says hello');
+    T := TTurnThread.Create(True);
+    T.Client := CT;
+    T.Turn := Turn;
+    T.Turn.Session := 'desktop-client-api-held';
+    T.Turn.Text := 'list the files';
+    T.Start;
+    N := Default(TNeedsYou);
+    for I := 1 to 100 do
+    begin
+      N := CC.NeedsYou;
+      if Length(N.Asks) > 0 then Break;
+      Sleep(100);
+    end;
+    ExpectInt(Length(N.Asks), 1, 'the list_dir call is held for an answer');
+    if Length(N.Asks) = 1 then
+    begin
+      ExpectStr(AskSummary(N.Asks[0].Tool, N.Asks[0].Resource, N.Asks[0].Args),
+                'list_dir: .', 'and Needs you says what it would do');
+      ExpectTrue(CC.Steer('desktop-client-api-held', 'also make it blue', Pending, Err),
+                 'a steer for the running turn is taken: ' + Err);
+      ExpectInt(Pending, 1, 'and queued');
+      ExpectTrue(CC.AnswerAsk(N.Asks[0].Id, 'allow', Err),
+                 'allowing the call lets the turn go on: ' + Err);
+    end;
+    T.WaitFor;
+    { after the call's own narration line }
+    ExpectTrue(Pos('answer to list the files', T.Reply) > 0,
+               'the turn finishes once the call has run: ' + T.Reply + T.Err);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue(Pos('also make it blue', Sys) > 0,
+               'the steer reached the model in the middle of the turn');
+    ExpectTrue(Pos('list_dir', W.AskLine) = 1,
+               'the held call''s event named it: ' + W.AskLine);
+    ExpectInt(NeedsYouCount(CC.NeedsYou), 0, 'and nothing waits any more');
+
+    ExpectTrue(not CC.Steer('', 'x', Pending, Err) and (Err <> ''), 'a steer needs a session');
+    ExpectTrue(not CC.Steer('desktop-client-api', '  ', Pending, Err) and (Err <> ''),
+               'and some text');
+  finally
+    if Started then
+    begin
+      W.Terminate;
+      CW.CancelEvents;
+      W.WaitFor;
+    end;
+    W.Free;
+    T.Free;
+    CW.Free;
+    CT.Free;
+    CC.Free;
+  end;
+end;
+
 var
   C: TPasClawClient;
   Base, Ver, Slug, TaskId, Val, Visible: string;
@@ -83,6 +282,7 @@ var
   NY: TNeedsYou;
   Err: string;
   Ev: TDesktopEvent;
+  ST: TSessionTurn;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -280,6 +480,23 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
     (Ev.Status = 'exited'), 'an app event''s state is its status');
   ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+
+  { ---- a session turn's body ---- }
+  ST := Default(TSessionTurn);
+  ST.Session := 'desktop-mail';
+  ST.Title := 'Desktop: mail';
+  ST.Text := 'add a search box';
+  ST.System := 'build apps';
+  ST.Mode := 'plan';
+  Val := SessionTurnBody(ST);
+  ExpectTrue(Pos('"session_context"', Val) > 0, 'a session turn asks for the stored context');
+  ExpectTrue(Pos('add a search box', Val) > 0, 'with the new message');
+  ExpectTrue(Pos('"system"', Val) > 0, 'its rules in the system field');
+  ExpectTrue(Pos('"role":"system"', StringReplace(Val, ' ', '', [rfReplaceAll])) = 0,
+    'and not as a system message');
+  ExpectTrue((Pos('Desktop: mail', Val) > 0) and (Pos('"plan"', Val) > 0),
+    'and its title and mode');
+  ExpectTrue(Pos('desktop-mail', Val) = 0, 'the session goes in the header, not the body');
 
   Base := GetEnvironmentVariable('PASCLAW_TEST_GATEWAY');
   if Trim(Base) = '' then
@@ -510,6 +727,10 @@ begin
   finally
     C.Free;
   end;
+
+  if GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY') <> '' then
+    TestChatGateway(GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY'),
+                    GetEnvironmentVariable('PASCLAW_TEST_MODEL_LOG'));
 
   if Failures = 0 then
     WriteLn('client_api_tests: OK')

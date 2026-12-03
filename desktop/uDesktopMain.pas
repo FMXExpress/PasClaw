@@ -176,6 +176,13 @@ type
     FChatFlows: TDictionary<string, TVertScrollBox>;
     FChatInputs: TDictionary<string, TMemo>;
     FChatHistory: TDictionary<string, string>;
+    (* The gateway session each chat window's turns belong to, by chat key.
+       The gateway keeps the conversation (session_context); the window is a
+       view of it, as on the web desktop. *)
+    FChatSessions: TDictionary<string, string>;
+    { Chat keys with a turn in flight, each a TChatRun (implementation). }
+    FChatRuns: TDictionary<string, TObject>;
+    FChatSendBtns: TDictionary<string, TButton>;
     FBrowsers: TObjectList<TWebBrowser>;
     FSnapshots: TDictionary<TWebBrowser, TImage>;
     { Temp files backing the generated documents -- one live file per key,
@@ -576,8 +583,18 @@ type
     procedure FilesClick(Sender: TObject);
     procedure BrowserClick(Sender: TObject);
     procedure SendChat(Sender: TObject);
-    procedure ChatChunk(const Chunk: string; var Abort: Boolean);
-    procedure ChatTool(const Kind, Name, Detail: string; IsErr: Boolean);
+    { The session a chat key's turns go to, and its title for the Library. }
+    function ChatSessionFor(const Key: string; out Title: string): string;
+    { The stored conversation into a window that has just opened. }
+    procedure LoadChatHistory(const Key: string);
+    { Send, or -- while a turn runs -- Steer (text in the box) or Stop. }
+    procedure UpdateChatButton(const Key: string);
+    procedure ChatInputChanged(Sender: TObject);
+    { A turn's stream, painted into its window (main thread, queued). }
+    procedure StreamChunk(const Key, Chunk: string);
+    procedure StreamTool(const Key, Kind, Name, Detail: string; IsErr: Boolean);
+    { The rest of a turn, once its reply is in. }
+    procedure FinishChatTurn(const Key, Reply, Err: string);
     { ---- transcript rendering ---- }
     function StyleColor(const Role, Fallback: string): string;
     procedure AppendTurn(const Project, Role, Text_: string);
@@ -712,13 +729,6 @@ begin
 end;
 
 
-{ The chat window whose stream is currently being pumped. Set around the
-  blocking Chat call so ChatChunk knows where to append. }
-var
-  GStreamingLog: TMemo = nil;
-  { Which conversation the streaming turn belongs to, so tool lines can join
-    its transcript as well as its live view. }
-  GStreamingProject: string = '';
 
 (* Is the UI still there?
 
@@ -890,6 +900,9 @@ begin
   FChatFlows  := TDictionary<string, TVertScrollBox>.Create;
   FChatInputs := TDictionary<string, TMemo>.Create;
   FChatHistory := TDictionary<string, string>.Create;
+  FChatSessions := TDictionary<string, string>.Create;
+  FChatRuns := TDictionary<string, TObject>.Create;
+  FChatSendBtns := TDictionary<string, TButton>.Create;
   FBrowsers   := TObjectList<TWebBrowser>.Create(False);
   FHtmlFiles  := TDictionary<string, string>.Create;
   FSnapshots  := TDictionary<TWebBrowser, TImage>.Create;
@@ -1075,6 +1088,9 @@ begin
   FreeAndNil(FSnapshots);
   FreeAndNil(FBrowsers);
   DiscardHtmlFiles;
+  FreeAndNil(FChatSendBtns);
+  FreeAndNil(FChatRuns);
+  FreeAndNil(FChatSessions);
   FreeAndNil(FChatHistory);
   FreeAndNil(FChatInputs);
   FreeAndNil(FChatFlows);
@@ -1297,6 +1313,14 @@ begin
       FChatFlows.Remove(Key);
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
+      FChatSendBtns.Remove(Key);
+      FChatHistory.Remove(Key);
+      { a turn still running finishes on the gateway, and is filed there;
+        its run object belongs to the worker, which frees it }
+      FChatRuns.Remove(Key);
+      { A plain chat reopened is a new conversation; a project's is the
+        same one, by its derived name. }
+      FChatSessions.Remove(Key);
     end;
   end;
 
@@ -3870,6 +3894,7 @@ begin
   Send.Text := 'Send';
   Send.TagString := Project;
   Send.OnClick := SendChat;
+  FChatSendBtns.AddOrSetValue(Project, Send);
 
   { Every turn that touches the app leaves a version behind; this opens the
     most recent earlier one. The transcript names them, so the button is the
@@ -3888,6 +3913,8 @@ begin
   Input.Parent := Bar;
   Input.Align := TAlignLayout.Client;
   Input.TextSettings.WordWrap := True;
+  Input.TagString := Project;
+  Input.OnChangeTracking := ChatInputChanged;
   FChatInputs.AddOrSetValue(Project, Input);
 
   (* The transcript, in ORDINARY FMX CONTROLS.
@@ -3945,6 +3972,8 @@ begin
   end;
   RenderTranscript(Project);
   ShowStreaming(Project, False);
+  { What was said here before, from this desktop or the web one. }
+  LoadChatHistory(Project);
 end;
 
 
@@ -4428,33 +4457,86 @@ begin
     M.Visible := Streaming;
 end;
 
-procedure TFormMain.ChatChunk(const Chunk: string; var Abort: Boolean);
+(* One chat turn in flight.
+
+   The turn used to run ON the UI thread, painting each chunk and calling
+   ProcessMessages to keep the window alive. That only worked while chunks
+   kept coming. A tool call held for a permission answer sends none for as
+   long as it waits, so the desktop froze -- and the answer could only be
+   given from the desktop, in Needs you. Steering had the same problem: the
+   moment worth steering, a long tool step, was the moment nothing could be
+   clicked.
+
+   So the turn runs on a worker, as the web desktop's fetch does, and these
+   callbacks -- called on that worker -- touch no control: they queue the
+   text to the main thread. Stop is written by the main thread and read
+   here, and cuts the stream at its next piece. *)
+type
+  TChatRun = class
+  public
+    Form: TFormMain;
+    Key: string;
+    Stop: Boolean;
+    procedure OnChunk(const Chunk: string; var Abort: Boolean);
+    procedure OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
+  end;
+
+procedure TChatRun.OnChunk(const Chunk: string; var Abort: Boolean);
+var
+  F: TFormMain;
+  K, C: string;
+  Paint: TThreadProcedure;
 begin
-  Abort := False;
-  if GStreamingLog = nil then Exit;
-  { The client's Chat call blocks this thread, so paint as we go rather than
-    leaving the window frozen until the turn finishes. }
-  GStreamingLog.Text := GStreamingLog.Text + Chunk;
-  GStreamingLog.GoToTextEnd;
-  Application.ProcessMessages;
+  Abort := Stop;
+  if Abort then Exit;
+  F := Form;
+  K := Key;
+  C := Chunk;
+  Paint :=
+    procedure
+    begin
+      if GUIAlive then F.StreamChunk(K, C);
+    end;
+  TThread.Queue(nil, Paint);
 end;
 
-(* What the model is DOING, in the transcript.
+procedure TChatRun.OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
+var
+  F: TFormMain;
+  K, Ki, N, D: string;
+  E: Boolean;
+  Paint: TThreadProcedure;
+begin
+  F := Form;
+  K := Key;
+  Ki := Kind;
+  N := Name;
+  D := Detail;
+  E := IsErr;
+  Paint :=
+    procedure
+    begin
+      if GUIAlive then F.StreamTool(K, Ki, N, D, E);
+    end;
+  TThread.Queue(nil, Paint);
+end;
 
-   Asking for an app used to look like a long silence and then a sentence,
-   with no sign of the file writes, the manifest edit and the board updates
-   that were the actual work -- and when it went wrong, nothing to look at.
-   Each call is one line in, its result one line out, indented so the prose
-   still reads as the conversation.
+procedure TFormMain.StreamChunk(const Key, Chunk: string);
+var
+  Log: TMemo;
+begin
+  if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
+  Log.Text := Log.Text + Chunk;
+  Log.GoToTextEnd;
+end;
 
-   Deliberately terse: the gateway already caps args and results before they
-   reach here, and a chat window is not a log viewer. The Log window is, and
-   it is one Menu item away. *)
-procedure TFormMain.ChatTool(const Kind, Name, Detail: string; IsErr: Boolean);
+procedure TFormMain.StreamTool(const Key, Kind, Name, Detail: string;
+  IsErr: Boolean);
 var
   Line: string;
+  Log: TMemo;
 begin
-  if GStreamingLog = nil then Exit;
+  if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
   if Kind = 'call' then
   begin
     Line := '  * ' + Name;
@@ -4468,33 +4550,161 @@ begin
     if Line = '' then Exit;      { a silent success needs no second line }
     Line := '    ' + Line;
   end;
-  GStreamingLog.Lines.Add(Line);
-  GStreamingLog.GoToTextEnd;
+  Log.Lines.Add(Line);
+  Log.GoToTextEnd;
   { Also kept, so the settled transcript still shows what the turn did. }
-  if GStreamingProject <> '' then
+  if IsErr then
+    AppendTurn(Key, 'toolerr', Trim(Line))
+  else
+    AppendTurn(Key, 'tool', Trim(Line));
+end;
+
+(* The gateway session a chat window's turns go to.
+
+   A project's is "desktop-<project>", the same name the web desktop uses,
+   so both desktops show and continue ONE conversation about the project.
+   A reopened session is itself. The plain chat window gets a new one each
+   time it opens, so it lands in the Library like any other conversation. *)
+function TFormMain.ChatSessionFor(const Key: string; out Title: string): string;
+begin
+  Title := '';
+  if Copy(Key, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
+    Exit(Copy(Key, Length(SessionChatPrefix) + 1, MaxInt));
+  if Key = PlainChatKey then
   begin
-    if IsErr then
-      AppendTurn(GStreamingProject, 'toolerr', Trim(Line))
-    else
-      AppendTurn(GStreamingProject, 'tool', Trim(Line));
+    Title := 'Desktop chat';
+    if not FChatSessions.TryGetValue(Key, Result) then
+    begin
+      Result := 'desktop-chat-' + FormatDateTime('yyyymmdd-hhnnss-zzz', Now);
+      FChatSessions.AddOrSetValue(Key, Result);
+    end;
+    Exit;
   end;
-  Application.ProcessMessages;
+  if IsSyntheticChat(Key) then Exit('');
+  Title := 'Desktop: ' + Key;
+  Result := 'desktop-' + Key;
+end;
+
+(* The conversation as the gateway has it, into a window that just opened.
+
+   Only into an untouched window: if a turn started while this was on its
+   way, the window is already showing the newer state, and replacing it
+   with the older one would lose the question just asked. *)
+procedure TFormMain.LoadChatHistory(const Key: string);
+var
+  Session, Title, Hist: string;
+begin
+  Session := ChatSessionFor(Key, Title);
+  if (Session = '') or (Key = PlainChatKey) then Exit;
+  Hist := '';
+  Async('Chat: ' + Key,
+    procedure
+    begin
+      Hist := FClient.SessionHistory(Session);
+    end,
+    procedure
+    var
+      Msgs: TChatMessages;
+      L: TStringList;
+      I, Shown: Integer;
+    begin
+      if not FChatWins.ContainsKey(Key) then Exit;
+      if FChatRuns.ContainsKey(Key) then Exit;
+      if not FChatTurns.TryGetValue(Key, L) then Exit;
+      { the window's own intro is all it holds until something is sent }
+      if L.Count > 1 then Exit;
+      Msgs := ParseChatMessages(Hist);
+      Shown := 0;
+      for I := 0 to High(Msgs) do
+        if ((Msgs[I].Role = 'user') or (Msgs[I].Role = 'assistant')) and
+           (Trim(Msgs[I].Content) <> '') then Inc(Shown);
+      if Shown = 0 then Exit;
+      FChatHistory.AddOrSetValue(Key, Hist);
+      L.Clear;
+      { Tool and system turns are machinery, not conversation. }
+      for I := 0 to High(Msgs) do
+        if ((Msgs[I].Role = 'user') or (Msgs[I].Role = 'assistant')) and
+           (Trim(Msgs[I].Content) <> '') then
+          AppendTurn(Key, Msgs[I].Role, Msgs[I].Content);
+      RenderTranscript(Key);
+    end);
+end;
+
+procedure TFormMain.ChatInputChanged(Sender: TObject);
+begin
+  if Sender is TMemo then UpdateChatButton(TMemo(Sender).TagString);
+end;
+
+procedure TFormMain.UpdateChatButton(const Key: string);
+var
+  B: TButton;
+  Input: TMemo;
+  Run: TObject;
+begin
+  if not FChatSendBtns.TryGetValue(Key, B) then Exit;
+  if not FChatRuns.TryGetValue(Key, Run) then
+  begin
+    B.Text := 'Send';
+    B.Enabled := True;
+  end
+  else if TChatRun(Run).Stop then
+  begin
+    B.Text := 'Stopping';
+    B.Enabled := False;
+  end
+  else
+  begin
+    if FChatInputs.TryGetValue(Key, Input) and (Trim(Input.Text) <> '') then
+      B.Text := 'Steer'
+    else
+      B.Text := 'Stop';
+    B.Enabled := True;
+  end;
 end;
 
 procedure TFormMain.SendChat(Sender: TObject);
 var
-  Project, Text, Reply, Hist, Inner, Visible, SessId: string;
+  Project, Text, Reply, Session, Title, Err: string;
   Log, Input: TMemo;
-  Row: TProjectRow;
-  App: TAppRow;
-  Blocks: TUIBlocks;
-  Conflict: Boolean;
+  Turn: TSessionTurn;
+  Pending: Integer;
+  Cur: TObject;
+  Run: TChatRun;
 begin
   SetClientContext('Chat');
   Project := (Sender as TButton).TagString;
   if not FChatLogs.TryGetValue(Project, Log) then Exit;
   if not FChatInputs.TryGetValue(Project, Input) then Exit;
   Text := Trim(Input.Text);
+
+  (* A turn is running in this window. Text in the box amends the work in
+     flight -- "also make the header blue" -- and an empty box stops it.
+     Mapping every click to Stop, or ignoring it, would make the worst
+     reading of an addendum the only one. *)
+  if FChatRuns.TryGetValue(Project, Cur) then
+  begin
+    if Text = '' then
+    begin
+      { lands at the next piece of the stream }
+      TChatRun(Cur).Stop := True;
+      UpdateChatButton(Project);
+      Exit;
+    end;
+    Input.Text := '';
+    Session := ChatSessionFor(Project, Title);
+    if FClient.Steer(Session, Text, Pending, Err) then
+    begin
+      { the arrow marks it as said during the turn, as on the web desktop }
+      AppendTurn(Project, 'user', #$21B3' ' + Text);
+      Log.Text := Log.Text + sLineBreak + #$21B3' ' + Text + sLineBreak;
+      Log.GoToTextEnd;
+    end
+    else
+      AppendTurn(Project, 'toolerr', 'steer failed: ' + Err);
+    UpdateChatButton(Project);
+    Exit;
+  end;
+
   if Text = '' then Exit;
   Input.Text := '';
 
@@ -4521,34 +4731,60 @@ begin
   Log.Text := '';
   ShowStreaming(Project, True);
 
-  { History as a JSON array of role/content objects -- the shape
-    /v1/chat/completions wants. Built by hand so this unit needs no JSON
-    dependency of its own. }
-  if not FChatHistory.TryGetValue(Project, Hist) then Hist := '[]';
-  Inner := Trim(Hist);
-  if (Length(Inner) >= 2) and (Inner[1] = '[') then
-    Inner := Copy(Inner, 2, Length(Inner) - 2)
-  else
-    Inner := '';
-  if Trim(Inner) <> '' then Inner := Inner + ',';
-  Hist := '[' + Inner + '{"role":"user","content":"' + JsonStr(Text) + '"}]';
+  (* Only the new message goes up. The gateway keeps the conversation: it
+     loads the stored turns, answers, and files the result -- so this
+     window, the web desktop and the Library all see one record, and the
+     turn has a session a steer can reach. The builder rules go in the
+     system FIELD, composed into the gateway's own prompt; as a system
+     message they replaced it, and the turn ran without the workspace,
+     memory, AGENTS rules or skills. *)
+  Turn := Default(TSessionTurn);
+  Turn.Session := ChatSessionFor(Project, Title);
+  Turn.Title := Title;
+  Turn.Text := Text;
+  Turn.System := BuilderPrompt(Project);
 
-  GStreamingLog := Log;
-  GStreamingProject := Project;
-  try
-    (Sender as TButton).Enabled := False;
-    try
-      Reply := FClient.Chat(Hist, BuilderPrompt(Project), ChatChunk, ChatTool);
-    finally
-      (Sender as TButton).Enabled := True;
-    end;
-  finally
-    GStreamingLog := nil;
-    GStreamingProject := '';
-  end;
+  Run := TChatRun.Create;
+  Run.Form := Self;
+  Run.Key := Project;
+  FChatRuns.AddOrSetValue(Project, Run);
+  UpdateChatButton(Project);
+  Reply := '';
+  Err := '';
+  Async('Chat',
+    procedure
+    begin
+      Reply := FClient.ChatTurn(Turn, Run.OnChunk, Run.OnTool, Err);
+    end,
+    procedure
+    begin
+      try
+        { Only this turn's entry: the window may have closed and opened again,
+          with a turn of its own. }
+        if FChatRuns.TryGetValue(Project, Cur) and (Cur = Run) then
+          FChatRuns.Remove(Project);
+        UpdateChatButton(Project);
+        FinishChatTurn(Project, Reply, Err);
+      finally
+        Run.Free;
+      end;
+    end);
+end;
 
-  if (Reply = '') and (FClient.LastError <> '') then
-    AppendTurn(Project, 'toolerr', FClient.LastError);
+procedure TFormMain.FinishChatTurn(const Key, Reply, Err: string);
+var
+  Project, Visible: string;
+  Row: TProjectRow;
+  App: TAppRow;
+  Blocks: TUIBlocks;
+begin
+  Project := Key;
+  { Closed while the turn ran: its controls went with it. The gateway has
+    filed the turn; there is nothing here left to show it in. }
+  if not FChatWins.ContainsKey(Project) then Exit;
+
+  if (Reply = '') and (Err <> '') then
+    AppendTurn(Project, 'toolerr', Err);
 
   { Period-native output: a plan renders as a wizard, a question as a dialog,
     and the block itself never appears as text. Same parser the web client
@@ -4571,33 +4807,6 @@ begin
   { Back to the formatted view, now that the turn has settled. }
   RenderTranscript(Project);
   ShowStreaming(Project, False);
-
-  Hist := Copy(Hist, 1, Length(Hist) - 1) +
-          ',{"role":"assistant","content":"' + JsonStr(Reply) + '"}]';
-  FChatHistory.AddOrSetValue(Project, Hist);
-
-  (* A reopened session has to be written back, or it was never really
-     reopened: chat completions is stateless, so the continued conversation
-     lives only in the dictionary above and dies with the window. The
-     gateway refuses (409) when the session holds a rich agent transcript --
-     flattening tool and system turns to role/content would destroy what
-     terminal resume needs -- and that refusal is worth reporting rather
-     than retrying or hiding. *)
-  if Copy(Project, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
-  begin
-    SessId := Copy(Project, Length(SessionChatPrefix) + 1, MaxInt);
-    if not FClient.SaveSessionHistory(SessId, Hist, '', Conflict) then
-    begin
-      if Conflict then
-        AppendTurn(Project, 'toolerr',
-          'this session has tool turns from an agent run; new messages ' +
-          'here are not being saved into it')
-      else
-        AppendTurn(Project, 'toolerr',
-          'could not save this turn into the session: ' + FClient.LastError);
-      RenderTranscript(Project);
-    end;
-  end;
 
   { Did the turn leave a runnable app behind? Ask the gateway rather than
     trusting the transcript. }
@@ -4685,68 +4894,11 @@ end;
    session id, which cannot collide with a project slug (slugs have no
    colon), so a reopened session and a project chat can be open at once. *)
 procedure TFormMain.OpenSessionChat(const SessionId: string);
-var
-  Key, Hist: string;
-  Log: TMemo;
 begin
   if Trim(SessionId) = '' then Exit;
-  Key := SessionChatPrefix + SessionId;
-  OpenChat(Key);
-
-  { Already open and already populated -- focusing it is the whole job. }
-  if FChatHistory.TryGetValue(Key, Hist) and (Trim(Hist) <> '[]') and
-     (Trim(Hist) <> '') then Exit;
-
-  { The window is already open by here; the conversation arrives into it. }
-  if FChatLogs.TryGetValue(Key, Log) and (Log <> nil) then
-    Log.Lines.Add('(loading...)');
-
-  Hist := '';
-  Async('Session: ' + SessionId,
-    procedure
-    begin
-      Hist := FClient.SessionHistory(SessionId);
-    end,
-    procedure
-    var
-      Msgs: TChatMessages;
-      I: Integer;
-      Into: TMemo;
-    begin
-      { The chat window keyed by this session may have been closed while the
-        history was in flight; the dictionary is emptied as it goes. }
-      if not FChatWins.ContainsKey(Key) then Exit;
-      if Trim(Hist) = '' then Hist := '[]';
-      FChatHistory.AddOrSetValue(Key, Hist);
-      if not FChatLogs.TryGetValue(Key, Into) then Exit;
-      if Into = nil then Exit;
-
-      (* Decoded by the client library, through the real JSON parser.
-
-         The hand-rolled scanner this replaces knew \n and \" but not
-         \uXXXX, so every accented letter, dash and emoji in a reopened
-         conversation arrived as literal escape text -- and model prose is
-         made of those. *)
-      Msgs := ParseChatMessages(Hist);
-      Into.Lines.Clear;
-      if Length(Msgs) = 0 then
-      begin
-        Into.Lines.Add('(this session has no messages)');
-        Exit;
-      end;
-      for I := 0 to High(Msgs) do
-      begin
-        { Tool and system turns are machinery, not conversation. }
-        if (Msgs[I].Role <> 'user') and (Msgs[I].Role <> 'assistant') then
-          Continue;
-        if Msgs[I].Role = 'user' then
-          Into.Lines.Add('> ' + Msgs[I].Content)
-        else
-          Into.Lines.Add(Msgs[I].Content);
-        Into.Lines.Add('');
-      end;
-      Into.GoToTextEnd;
-    end);
+  { OpenChat loads the conversation into the transcript (LoadChatHistory),
+    and the turns sent from here continue it on the gateway. }
+  OpenChat(SessionChatPrefix + SessionId);
 end;
 
 (* Open a servable app in a window.

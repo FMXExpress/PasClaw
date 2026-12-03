@@ -264,6 +264,23 @@ type
      fields /v1/chat/completions reads. Empty / zero / False leaves each to
      the gateway's own default, which is the shape every existing caller
      gets. *)
+  (* One turn of a conversation the GATEWAY keeps -- the web desktop's
+     shape. Only what the person just typed goes up, with session_context:
+     the gateway loads the stored turns under the session's turn lock,
+     answers, and files the result back. Steering (/v1/steer) reaches the
+     turn through the same session. *)
+  TSessionTurn = record
+    Session: string;   { X-PasClaw-Session: whose conversation }
+    Title:   string;   { session_title: its name the first time it is filed }
+    Text:    string;   { the new message -- the only one sent }
+    (* Composed INTO the gateway's own prompt (the "system" field). Sent as
+       a system message it would be a third party's persona, and the
+       gateway would skip its prompt -- workspace, memory, AGENTS rules,
+       skills -- entirely. *)
+    System:  string;
+    Mode:    string;   { '' | 'plan' | 'build' }
+  end;
+
   TChatTurnOptions = record
     Mode:      string;    { 'plan' | 'build' | 'space'; '' = the gateway's (build) }
     Model:     string;    { '' = the gateway's default model }
@@ -356,6 +373,10 @@ type
     (* The JSON body Chat posts. Separate so what a turn asks for can be
        read without a gateway on the other end. *)
     function ChatRequestBody(const HistoryJSON, System_: string): string;
+    { The streamed POST both kinds of turn share. Err is this call's own
+      error ('' when none); LastError gets it too. }
+    function PostChat(const Body, Session: string; OnChunk: TChatChunkProc;
+      OnTool: TToolTraceProc; out Err: string): string;
     (* Two clocks, because there are two kinds of call.
 
        A board read is a database hit: if it has not answered in seconds,
@@ -549,6 +570,18 @@ type
        callers are untouched. *)
     function Chat(const HistoryJSON, System_: string;
       OnChunk: TChatChunkProc; OnTool: TToolTraceProc): string; overload;
+    { A turn of a conversation the gateway keeps (see TSessionTurn). Takes
+      its session from Turn, not from SessionId, so windows that share one
+      client each name their own. The reply; Err is this turn's own error,
+      which a caller on another thread can trust where LastError, shared
+      by every call on the client, may already hold someone else's. }
+    function ChatTurn(const Turn: TSessionTurn; OnChunk: TChatChunkProc;
+      OnTool: TToolTraceProc; out Err: string): string;
+    (* POST /v1/steer: a note for the turn running in Session, which the loop
+       folds in at its next step. With no turn running it waits for the
+       session's next one. Pending is how many are queued. *)
+    function Steer(const Session, Text: string; out Pending: Integer;
+      out Err: string): Boolean;
 
     (* Subscribe to /v1/desktop/events and pump until the callback stops it or
        the connection drops. BLOCKS -- run it on its own thread. The FMX
@@ -674,6 +707,10 @@ function NeedsYouCount(const N: TNeedsYou): Integer;
   tool with no resource -- the board and agent tools, team_up -- is told by
   its arguments ("task: create, title Add a search box"). }
 function AskSummary(const Tool, Resource, ArgsJSON: string): string;
+
+{ The body of a session turn: the one new message, stream, session_context,
+  and the title, system and mode when set. }
+function SessionTurnBody(const Turn: TSessionTurn): string;
 
 { One "data:" payload of /v1/desktop/events, decoded. False when it is not
   JSON. A held tool call (permission_request) carries the ask's id in Id and
@@ -3082,6 +3119,21 @@ end;
 function TPasClawClient.Chat(const HistoryJSON, System_: string;
   OnChunk: TChatChunkProc; OnTool: TToolTraceProc): string;
 var
+  Err: string;
+begin
+  Result := PostChat(ChatRequestBody(HistoryJSON, System_), FSessionId,
+                     OnChunk, OnTool, Err);
+end;
+
+function TPasClawClient.ChatTurn(const Turn: TSessionTurn;
+  OnChunk: TChatChunkProc; OnTool: TToolTraceProc; out Err: string): string;
+begin
+  Result := PostChat(SessionTurnBody(Turn), Turn.Session, OnChunk, OnTool, Err);
+end;
+
+function TPasClawClient.PostChat(const Body, Session: string;
+  OnChunk: TChatChunkProc; OnTool: TToolTraceProc; out Err: string): string;
+var
   Started: TDateTime;
   Code: Integer;
   Http: TIdHTTP;
@@ -3089,6 +3141,7 @@ var
   Sink: TSSEStream;
 begin
   Result := '';
+  Err := '';
   FLastError := '';
 
   Sink := TSSEStream.Create(OnChunk, OnTool);
@@ -3105,9 +3158,9 @@ begin
   TrackHttp(Http);
   try
     Http.Request.Accept := 'text/event-stream';
-    if FSessionId <> '' then
-      Http.Request.CustomHeaders.Values['X-PasClaw-Session'] := FSessionId;
-    Req := TStringStream.Create(ChatRequestBody(HistoryJSON, System_));
+    if Session <> '' then
+      Http.Request.CustomHeaders.Values['X-PasClaw-Session'] := Session;
+    Req := TStringStream.Create(Body);
     try
       Http.Post(FBaseURL + '/v1/chat/completions', Req, Sink);
     except
@@ -3115,22 +3168,73 @@ begin
         { caller stopped the stream -- keep what arrived }
         ;
       on E: EIdHTTPProtocolException do
-        FLastError := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+        Err := JsonReadStr(E.ErrorMessage, 'error', E.Message);
       on E: Exception do
-        FLastError := E.Message;
+        Err := E.Message;
     end;
+    FLastError := Err;
     Result := Sink.Text;
     { One line for the whole turn. Chunks are the interesting part while it
       runs and the chat window already shows them; the trace records what
       the call was and how long it took. }
-    if FLastError = '' then Code := 200 else Code := 0;
+    if Err = '' then Code := 200 else Code := 0;
     Trace('POST', '/v1/chat/completions', Code,
-          MilliSecondsBetween(Now, Started), FLastError);
+          MilliSecondsBetween(Now, Started), Err);
   finally
     UntrackHttp(Http);
     Http.Free;
     Req.Free;
     Sink.Free;
+  end;
+end;
+
+function SessionTurnBody(const Turn: TSessionTurn): string;
+var
+  Root, Msg: TJsonObject;
+  Msgs: TJsonArray;
+begin
+  Root := TJsonObject.Create;
+  try
+    Msgs := TJsonArray.Create;
+    Msg := TJsonObject.Create;
+    Msg.PutStr('role', 'user');
+    Msg.PutStr('content', Turn.Text);
+    Msgs.AddObject(Msg);
+    Root.PutArray('messages', Msgs);
+    Root.PutBool('stream', True);
+    Root.PutBool('session_context', True);
+    if Turn.Title <> '' then Root.PutStr('session_title', Turn.Title);
+    if Turn.System <> '' then Root.PutStr('system', Turn.System);
+    if Turn.Mode <> '' then Root.PutStr('mode', Turn.Mode);
+    Result := Root.ToJSON;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.Steer(const Session, Text: string;
+  out Pending: Integer; out Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  Pending := 0;
+  Err := '';
+  Result := False;
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('session', Session);
+    Req.PutStr('text', Text);
+    try
+      Resp := Request('POST', '/v1/steer', Req.ToJSON);
+      Pending := Integer(JsonReadInt(Resp, 'pending', 0));
+      Result := True;
+    except
+      on E: Exception do
+        Err := E.Message;
+    end;
+  finally
+    Req.Free;
   end;
 end;
 

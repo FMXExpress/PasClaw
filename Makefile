@@ -715,14 +715,29 @@ test-client-api: $(BIN) | $(BUILDDIR)
 	@PASCLAW_HOME=$(BUILDDIR)/client-api-home-token PASCLAW_GATEWAY_TOKEN=client-api-token \
 		$(BIN) gateway --port 8792 >$(BUILDDIR)/client-api-gateway-token.log 2>&1 & \
 		echo $$! > $(BUILDDIR)/client-api-token.pid
+	@# a third, with a fake model and an "ask" rule on list_dir: real turns,
+	@# a tool call held for an answer, and a steer that lands mid-turn
+	@rm -rf $(BUILDDIR)/client-api-home-chat $(BUILDDIR)/client-api-model.log
+	@mkdir -p $(BUILDDIR)/client-api-home-chat
+	@printf '%s' '{"providers":[{"name":"fake","kind":"openai","api_base":"http://127.0.0.1:8794/v1","api_key":"sk-test","model":"m"}],"default_provider":"fake","default_model":"m","permissions":[{"tool":"list_dir","effect":"ask"}],"permissions_ask_timeout_sec":30}' \
+		> $(BUILDDIR)/client-api-home-chat/config.json
+	@python3 -I src/tests/client_api_fake_model.py 8794 $(BUILDDIR)/client-api-model.log \
+		>/dev/null 2>&1 & echo $$! > $(BUILDDIR)/client-api-model.pid
+	@PASCLAW_HOME=$(BUILDDIR)/client-api-home-chat $(BIN) gateway --port 8793 --no-mcp \
+		>$(BUILDDIR)/client-api-gateway-chat.log 2>&1 & echo $$! > $(BUILDDIR)/client-api-chat.pid
 	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8791/v1/health || [ $$i -ge 40 ]; do \
 		i=$$((i+1)); sleep 0.25; done
 	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8792/v1/health || [ $$i -ge 40 ]; do \
 		i=$$((i+1)); sleep 0.25; done
+	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8793/v1/health || [ $$i -ge 40 ]; do \
+		i=$$((i+1)); sleep 0.25; done
 	@PASCLAW_TEST_GATEWAY=http://127.0.0.1:8791 PASCLAW_TEST_TOKEN_GATEWAY=http://127.0.0.1:8792 \
-		PASCLAW_TEST_TOKEN=client-api-token $(BUILDDIR)/client_api_tests; \
-		rc=$$?; kill `cat $(BUILDDIR)/client-api.pid` `cat $(BUILDDIR)/client-api-token.pid` 2>/dev/null || true; \
-		rm -f $(BUILDDIR)/client-api.pid $(BUILDDIR)/client-api-token.pid; exit $$rc
+		PASCLAW_TEST_TOKEN=client-api-token PASCLAW_TEST_CHAT_GATEWAY=http://127.0.0.1:8793 \
+		PASCLAW_TEST_MODEL_LOG=$(BUILDDIR)/client-api-model.log $(BUILDDIR)/client_api_tests; \
+		rc=$$?; kill `cat $(BUILDDIR)/client-api.pid` `cat $(BUILDDIR)/client-api-token.pid` \
+			`cat $(BUILDDIR)/client-api-chat.pid` `cat $(BUILDDIR)/client-api-model.pid` 2>/dev/null || true; \
+		rm -f $(BUILDDIR)/client-api.pid $(BUILDDIR)/client-api-token.pid \
+			$(BUILDDIR)/client-api-chat.pid $(BUILDDIR)/client-api-model.pid; exit $$rc
 
 # Everything the desktop client depends on, in dependency order.
 test-desktop: lint-pascal-shape test-workspaces test-projects test-tool-schema test-teams test-team-review test-team-board test-apps test-project-app test-mail test-workspace-isolation test-desktop-routes test-client-markdown test-client-api
