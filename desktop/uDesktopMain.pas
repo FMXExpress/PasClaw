@@ -28,6 +28,7 @@ uses
   System.SysUtils, System.Types, System.UITypes, System.Classes,
   System.IOUtils, System.StrUtils, System.Generics.Collections,
   System.SyncObjs, System.IniFiles,
+  System.DateUtils,   { MilliSecondsBetween: app-updated's settle time }
   { TNotificationCenter is in System.Notification, not FMX.Notification.
     It was FMX-only long ago and moved when VCL apps got it too; the old
     name is gone, so naming it is a hard "unit not found" rather than
@@ -138,7 +139,7 @@ type
        on the event thread, read on the timer, hence the lock; a window
        reloads once its project has been quiet a moment, because one change
        writes several files and a burst is one reload, not five. *)
-    FAppUpdates: TDictionary<string, UInt64>;
+    FAppUpdates: TDictionary<string, Int64>;
     FAppUpdateLock: TCriticalSection;
     { GET /v1/desktop/config's apps origin (--apps-port), read once. }
     FAppsOrigin: string;
@@ -858,7 +859,7 @@ begin
   FAppWins    := TDictionary<string, TRetroWindow>.Create;
   FAppBrowsers := TDictionary<string, TWebBrowser>.Create;
   FAppPageUrls := TDictionary<string, string>.Create;
-  FAppUpdates := TDictionary<string, UInt64>.Create;
+  FAppUpdates := TDictionary<string, Int64>.Create;
   FAppUpdateLock := TCriticalSection.Create;
   FChatLogs   := TDictionary<string, TMemo>.Create;
   FChatTurns  := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
@@ -3134,7 +3135,7 @@ begin
   begin
     FAppUpdateLock.Acquire;
     try
-      FAppUpdates.AddOrSetValue(Ev.Project, TThread.GetTickCount64);
+      FAppUpdates.AddOrSetValue(Ev.Project, MilliSecondsBetween(Now, 0));
     finally
       FAppUpdateLock.Release;
     end;
@@ -3405,14 +3406,15 @@ const
   QUIET_MS = 400;
 var
   Due: TStringList;
-  Pair: TPair<string, UInt64>;
-  Now_: UInt64;
+  Pair: TPair<string, Int64>;
+  Now_: Int64;
   Browser: TWebBrowser;
   Url: string;
   I: Integer;
 begin
   if (FAppUpdates = nil) or (FAppUpdateLock = nil) then Exit;
-  Now_ := TThread.GetTickCount64;
+  { milliseconds since 1899: one clock for both threads, in every Delphi }
+  Now_ := MilliSecondsBetween(Now, 0);
   Due := TStringList.Create;
   try
     FAppUpdateLock.Acquire;
@@ -4825,7 +4827,7 @@ begin
   Url := AppPageURL(FClient.BaseURL, FAppsOrigin, Project, App.URL);
   FAppPageUrls.AddOrSetValue(Project, Url);
   FAppBrowsers.AddOrSetValue(Project, Browser);
-  Browser.URL := AppReloadURL(Url, TThread.GetTickCount64);
+  Browser.URL := AppReloadURL(Url, MilliSecondsBetween(Now, 0));
   TrackBrowser(Browser, Snap);
   MarkLayoutDirty;
 end;
