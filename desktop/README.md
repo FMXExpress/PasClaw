@@ -135,7 +135,9 @@ Environment:
   else a word in its name or title, or else it is an app or a folder.
   Outlines are drawn in the style's ink, so the drawings fit every style.
   Labels take the style's colour when it reads on the desktop behind them,
-  and dark or light text when it does not.
+  and dark or light text when it does not. A long name wraps onto a second
+  line at a space; what still does not fit ends in "…", and the full name
+  shows on hover.
 - **Taskbar** — open windows, plus the pager `1 2 … +`: virtual desktops,
   window arrangements inside this workspace (also Ctrl+Alt+Left/Right).
   Switching closes this desktop's windows — the arrangement is saved

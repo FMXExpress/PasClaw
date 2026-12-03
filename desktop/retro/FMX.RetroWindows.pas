@@ -174,6 +174,7 @@ type
     FDownPos: TPointF;      { pointer at mouse-down, in desktop coords }
     FStartPos: TPointF;     { icon position at mouse-down }
     procedure SetCaption(const Value: string);
+    procedure UpdateLabelText;
     procedure SetGlyph(const Value: TControl);
     procedure PlaceGlyph;
     procedure TintGlyph(O: TFmxObject);
@@ -358,13 +359,16 @@ procedure Register;
 
 implementation
 
+uses
+  FMX.TextLayout;
+
 const
   EdgeMargin = 6;
   MinWindowWidth = 120;
   MinWindowHeight = 60;
   IconDragThreshold = 4;   { px of slop before a click becomes a drag }
   IconGridX = 88;
-  IconGridY = 82;
+  IconGridY = 88;   { an icon is 78 tall: glyph, and two lines of label }
   IconGridMargin = 16;
 
 procedure Register;
@@ -1066,13 +1070,110 @@ begin
   end;
 end;
 
+{ Caption as a desktop label MaxW wide shows it: one line if it fits;
+  else, when MaxH has room for two, broken after the last word that fits
+  (or inside a word too wide for a line), the second line cut short with
+  an ellipsis if it still does not fit. The line is broken here rather
+  than left to the renderer's word wrap, which would run on to a third
+  line and lose it under the icon below. TextH is the height it takes. }
+function FitLabel(const Caption: string; Font: TFont; MaxW, MaxH: Single;
+  out TextH: Single; out Cut: Boolean): string;
+var
+  L: TTextLayout;
+
+  procedure Put(const S: string);
+  begin
+    L.BeginUpdate;
+    try
+      L.Text := S;
+    finally
+      L.EndUpdate;
+    end;
+  end;
+
+  function W(const S: string): Single;
+  begin
+    Put(S);
+    Result := L.TextWidth;
+  end;
+
+var
+  S, First, Rest: string;
+  I, At: Integer;
+  LineH: Single;
+begin
+  S := Trim(Caption);
+  Cut := False;
+  L := TTextLayoutManager.DefaultTextLayout.Create;
+  try
+    L.BeginUpdate;
+    try
+      L.Font.Assign(Font);
+      L.WordWrap := False;
+      L.Trimming := TTextTrimming.None;
+    finally
+      L.EndUpdate;
+    end;
+    Put('Ag');
+    LineH := L.TextHeight;
+    if (S = '') or (W(S) <= MaxW) then
+      Result := S
+    else
+    begin
+      First := '';
+      Rest := S;
+      if MaxH >= 2 * LineH then
+      begin
+        // the last space the first line can end at
+        At := 0;
+        for I := 1 to Length(S) do
+          if S[I] = ' ' then
+            if W(Copy(S, 1, I - 1)) <= MaxW then
+              At := I
+            else
+              Break;
+        if At = 0 then
+        begin
+          // the first word alone is too wide: break inside it
+          At := 1;
+          while (At < Length(S)) and (W(Copy(S, 1, At + 1)) <= MaxW) do
+            Inc(At);
+          First := Copy(S, 1, At);
+          Rest := Trim(Copy(S, At + 1, MaxInt));
+        end
+        else
+        begin
+          First := Copy(S, 1, At - 1);
+          Rest := Trim(Copy(S, At + 1, MaxInt));
+        end;
+      end;
+      if W(Rest) > MaxW then
+      begin
+        Cut := True;
+        while (Length(Rest) > 1) and (W(Rest + #$2026) > MaxW) do
+          SetLength(Rest, Length(Rest) - 1);
+        Rest := TrimRight(Rest) + #$2026;
+      end;
+      if First = '' then
+        Result := Rest
+      else
+        Result := First + #10 + Rest;
+    end;
+    Put(Result);
+    TextH := Max(L.TextHeight, LineH);
+  finally
+    L.Free;
+  end;
+end;
+
 { TRetroDesktopIcon }
 
 constructor TRetroDesktopIcon.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   Width := 76;
-  Height := 66;
+  // 40 for the glyph, the rest for a label of up to two lines
+  Height := 78;
   HitTest := True;
   // focusable: clicking selects the icon (inverted label via the style's
   // 'selection' part); clicking elsewhere deselects
@@ -1108,7 +1209,6 @@ begin
   if Part is TText then
   begin
     FCaptionText := TText(Part);
-    FCaptionText.Text := FCaption;
     FStyleLabelColor := FCaptionText.TextSettings.FontColor;
   end;
   Part := FindStyleResource('selection');
@@ -1116,10 +1216,7 @@ begin
     FSelection := TControl(Part);
   Part := FindStyleResource('selectedtext');
   if Part is TText then
-  begin
     FSelectedText := TText(Part);
-    FSelectedText.Text := FCaption;
-  end;
   // the style's own glyph: where a custom one goes, and the ink it is
   // outlined in (shapes left at the default stroke are black)
   Part := FindStyleResource('glyph');
@@ -1132,6 +1229,7 @@ begin
   if (Shape <> nil) and (Shape.Stroke.Kind <> TBrushKind.None) then
     FInkColor := Shape.Stroke.Color;
   PlaceGlyph;
+  UpdateLabelText;
   UpdateLabelColor;
   UpdateSelection;
 end;
@@ -1349,11 +1447,45 @@ begin
   if FCaption <> Value then
   begin
     FCaption := Value;
-    if FCaptionText <> nil then
-      FCaptionText.Text := Value;
-    if FSelectedText <> nil then
-      FSelectedText.Text := Value;
+    UpdateLabelText;
   end;
+end;
+
+procedure TRetroDesktopIcon.UpdateLabelText;
+var
+  GlyphH, Room, TextH: Single;
+  Text: string;
+  Cut: Boolean;
+begin
+  if FCaptionText = nil then
+    Exit;
+  GlyphH := 0;
+  if FGlyphHost <> nil then
+    GlyphH := FGlyphHost.Height + FGlyphHost.Margins.Top +
+              FGlyphHost.Margins.Bottom;
+  // under the glyph, less the label's own top margin
+  Room := Height - GlyphH - FCaptionText.Margins.Top;
+  // measured a little narrower than the label: the renderer pads a line,
+  // and under GDI+ a first line that reached the edge took the second
+  // line with it (and drew the break as a box)
+  Text := FitLabel(FCaption, FCaptionText.TextSettings.Font, Width - 12,
+    Room, TextH, Cut);
+  // from the top, just under the glyph, however many lines it took
+  FCaptionText.Text := Text;
+  FCaptionText.TextSettings.VertAlign := TTextAlign.Leading;
+  if FSelectedText <> nil then
+  begin
+    FSelectedText.Text := Text;
+    FSelectedText.TextSettings.VertAlign := TTextAlign.Leading;
+  end;
+  // the highlight covers the lines, not the whole space below the glyph:
+  // it fills that space (Client), so a bottom margin takes up the rest
+  if FSelection <> nil then
+    FSelection.Margins.Bottom := Max(0, Height - GlyphH -
+      FSelection.Margins.Top - (TextH + 2));
+  // a name cut short is still there in full, on hover
+  Hint := FCaption;
+  ShowHint := Cut;
 end;
 
 procedure TRetroDesktopIcon.DblClick;
@@ -1923,7 +2055,8 @@ begin
   Icon.TagObject := AWindow;
   Icon.OnOpen := MinIconOpen;
   Icon.Position.Point := TPointF.Create(
-    WindowArea.Left + 16 + FMinIcons.Count * 88, WindowArea.Bottom - 82);
+    WindowArea.Left + 16 + FMinIcons.Count * 88,
+    WindowArea.Bottom - Icon.Height - 16);
   Icon.Parent := Self;
   FMinIcons.Add(AWindow, Icon);
   KeepBarOnTop;

@@ -443,6 +443,13 @@ the name.
 
   Fills are fixed colours. Outlines are drawn in the style's ink, so they
   still fit each style.
+- **Two lines.** A label too wide for the icon breaks after the last word
+  that fits; a single word too wide breaks inside it. A second line that
+  still does not fit ends in "…", and the full name is the icon's hint.
+  The break is made in code: left to the renderer's word wrap, a third
+  line would run under the icon below. Icons are 78 tall now, the grid
+  88, and the selection covers the label's lines, not the space under
+  the glyph.
 - **Which drawing.** The project's icon hint picks one when it names a
   specific drawing. Next comes a word in the name or title (Calendar,
   Cookbook, Budget, Chess, Agent...), because the suite's hints were
