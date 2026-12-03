@@ -190,6 +190,20 @@ type
     { Holders of this job outside the coordinator lock (spawn_wait while it
       polls). Pruning skips a pinned job. Under the coordinator's FLock. }
     FPins:       Integer;
+    (* The turn that started it is waiting on it -- a `spawn` call -- until
+       the operator sends it to the background. Under FStateLock. While in
+       the foreground a job takes no background slot, is not drained (its
+       result goes back as the call's own), and announces nothing when it
+       finishes; sent to the background it is an ordinary job from then on. *)
+    FForeground: Boolean;
+    (* Who started it, and the workspace pin of the thread that did: the
+       agent whose lanes bind its file writes (CallingAgent) and
+       PasClaw.Workspaces.ThreadWorkspace. A thread starts with neither, so
+       a team agent's subagent, on a thread of its own, wrote outside the
+       agent's lane -- spawn_background's always did; `spawn`, run inline,
+       inherited both, and runs as a job too now. *)
+    FCallerAgent:    string;
+    FStoreWorkspace: string;
     procedure RunShellJob;
     procedure NotifyDone;
     { RunToolLoop callbacks (the job's own thread) feeding FMessages. }
@@ -225,12 +239,15 @@ type
     Trimmed:    Boolean;
     Output:     string;              { shell: the output tail }
     OutputTruncated: Boolean;
+    Foreground: Boolean;             { a `spawn` its turn is waiting on }
   end;
   TBgJobInfoArray = array of TBgJobInfo;
 
   TBgCancelOutcome = (bcoNotFound, bcoKilled, bcoAdvisory, bcoAlreadyFinished);
   TBgContinueOutcome = (bmoStarted, bmoNotFound, bmoEmptyText, bmoNotSubagent,
                         bmoRunning, bmoNoSuchAgent, bmoAtCap);
+  TBgDetachOutcome = (bdoDetached, bdoNotFound, bdoNotForeground, bdoNotRunning,
+                      bdoAtCap);
 
   TBackgroundSpawnCoordinator = class
   private
@@ -253,6 +270,16 @@ type
     procedure PruneHistory;
     { Copy one job for a viewer. Caller holds FLock. }
     procedure FillInfo(J: TBgJob; WithDetail: Boolean; out Info: TBgJobInfo);
+    { Make and start a subagent job: spawn_background's and `spawn`'s. A
+      background job claims a slot first (refused at the cap); a
+      foreground one takes none, and is pinned for the waiter. Tool names
+      the caller in errors. }
+    function StartSubagent(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
+      const Tool, AgentName, Prompt, Model, Worktree: string; Foreground: Boolean;
+      out Job: TBgJob; out ErrMsg: string): Boolean;
+    { A foreground job the waiter is done with: off the list, and freed --
+      by us when its thread is past deciding, else by itself. }
+    procedure ReleaseForeground(Job: TBgJob);
   public
     constructor Create(const ACtx: TSubagentContext;
                        const ASpecs: TSubagentSpecArray);
@@ -289,6 +316,21 @@ type
     function  CancelJob(const Handle: string; out Msg: string): TBgCancelOutcome;
     function  ContinueJob(const Handle, Text: string;
                           out NewJobHandle, Msg: string): TBgContinueOutcome;
+
+    (* `spawn` through this coordinator: the subagent runs as a foreground
+       job and this waits for it, on the calling (turn's) thread, until it
+       finishes -- its result is then this call's, as an inline spawn's
+       was -- or the operator sends it to the background (DetachJobs): this
+       returns at once saying so, and the job's result comes to the turn's
+       chat later like any background job's. Stops with the turn: when the
+       turn's loop is told to stop, the job is cancelled. *)
+    function RunForeground(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
+      const AgentName, Prompt, Model, Worktree: string; out ErrMsg: string): string;
+    (* Send foreground jobs to the background: the one named Handle, or with
+       Handle '' every one of chat Session. Each detached handle is added to
+       Handles. Outcome is bdoDetached when any was; else why not. *)
+    procedure DetachJobs(const Session, Handle: string; var Handles: TStringArray;
+      var Outcome: TBgDetachOutcome; var Msg: string);
   end;
 
 (* Register spawn_background / spawn_status / spawn_wait /
@@ -359,6 +401,14 @@ function GetBackgroundJob(const Handle: string; out Info: TBgJobInfo): Boolean;
 function CancelBackgroundJob(const Handle: string; out Msg: string): TBgCancelOutcome;
 function ContinueBackgroundJob(const Handle, Text: string;
                                out NewHandle, Msg: string): TBgContinueOutcome;
+(* Send a running `spawn` to the background: the job Handle, or with Handle
+   '' every foreground job of chat Session. Its turn stops waiting -- the
+   call returns telling the model the job is still at work -- and the job
+   goes on as a background job, its result delivered to that chat when it
+   is done. Refused at the background cap (bdoAtCap). Handles lists what
+   was sent; Msg says what happened. *)
+function DetachBackgroundJobs(const Session, Handle: string;
+                              out Handles: TStringArray; out Msg: string): TBgDetachOutcome;
 
 { The jobs as a plain-text list, for `/tasks` in `pasclaw agent` and the
   TUI. One line per job, running first; a note when there are none. }
@@ -397,6 +447,8 @@ uses
   PasClaw.Crypto.Random,
   PasClaw.Checkpoints,
   PasClaw.Utils,               { Utf8SafeTruncate -- transcript and preview cuts }
+  PasClaw.Workspaces,          { ThreadWorkspace -- a job keeps its spawner's pin }
+  PasClaw.Agents.Tools,        { CallingAgent -- a job keeps its spawner's lanes }
   PasClaw.Tools.ToolLoop;
 
 type
@@ -678,10 +730,12 @@ procedure TBgJob.NotifyDone;
 var
   Summary, Kind: string;
   St: TBgJobState;
+  Fg: Boolean;
 begin
   FStateLock.Enter;
   try
     St := FState;
+    Fg := FForeground;
     if FKind = bjkShell then
     begin
       Kind := 'shell';
@@ -698,6 +752,8 @@ begin
     FStateLock.Leave;
   end;
   if St = bjCancelled then Exit;
+  { Finished while its turn waited: the result is that call's, not news. }
+  if Fg then Exit;
   { Web UI: a desktop event; no listeners, no cost. }
   try
     PublishRaw('{"type":"background_done","session":' + JsonStr(FDrainKey) +
@@ -908,6 +964,9 @@ begin
     { For what runs on this thread outside a dispatch (held-out
       scenarios); dispatches set it from the config themselves. }
     SetThreadShellSessionId(FShellSessionId);
+    { Who it works for and where, as on the thread that started it. }
+    SetCallingAgent(FCallerAgent);
+    SetThreadWorkspace(FStoreWorkspace);
     try
       { A follow-up starts from the conversation it continues. }
       SetLength(Hist, Length(FSeedHistory) + 1);
@@ -926,6 +985,8 @@ begin
       { Cleared before the thread ends: Delphi does not finalize a
         string threadvar when its thread exits, so it would leak. }
       SetThreadShellSessionId('');
+      SetCallingAgent('');
+      SetThreadWorkspace('');
     end;
   except
     on E: Exception do
@@ -1172,7 +1233,8 @@ begin
     J := TBgJob(FJobs[i]);
     J.FStateLock.Enter;
     try
-      if J.FState = bjRunning then Inc(Result);
+      { A foreground job holds no background slot. }
+      if (J.FState = bjRunning) and not J.FForeground then Inc(Result);
     finally
       J.FStateLock.Leave;
     end;
@@ -1280,36 +1342,20 @@ begin
   end;
 end;
 
-function TBackgroundSpawnCoordinator.HandleSpawnBackground(
-  const ArgsJSON: string; out ErrMsg: string): string;
+function TBackgroundSpawnCoordinator.StartSubagent(const Ctx: TSubagentContext;
+  const Spec: TSubagentSpec; const Tool, AgentName, Prompt, Model, Worktree: string;
+  Foreground: Boolean; out Job: TBgJob; out ErrMsg: string): Boolean;
 var
-  AgentName, Prompt, Model: string;
-  Worktree, WorkDir, WtErr: string;
-  Spec: TSubagentSpec;
-  Job: TBgJob;
+  WorkDir, WtErr: string;
   Box: TLoopCfgBox;
   MaxIter: Integer;
   SysPrompt, DeferredSec: string;
 begin
-  Result := '';
+  Result := False;
+  Job := nil;
   ErrMsg := '';
-  AgentName := ParseArgStr(ArgsJSON, 'agent');
-  Prompt    := ParseArgStr(ArgsJSON, 'prompt');
-  Worktree  := Trim(ParseArgStr(ArgsJSON, 'worktree'));
-  if AgentName = '' then begin ErrMsg := 'spawn_background: agent name required'; Exit; end;
-  if Prompt    = '' then begin ErrMsg := 'spawn_background: prompt required'; Exit; end;
-  if not FindSpec(AgentName, Spec) then
-  begin
-    ErrMsg := 'spawn_background: no subagent named "' + AgentName + '"';
-    Exit;
-  end;
-  if (Worktree <> '') and (not WorktreeArgEnabled(FCtx.Cfg)) then
-  begin
-    ErrMsg := WorktreeDisabledRefusal('spawn_background');
-    Exit;
-  end;
 
-  (* Claim the slot BEFORE touching the repository.
+  (* A background job claims its slot BEFORE touching the repository.
 
      The worktree used to be created first and the cap checked after, so
      a spawn the cap was always going to refuse still made a branch and a
@@ -1317,19 +1363,23 @@ begin
      is not enough on its own -- two spawns in one parallel batch would
      both pass and both create -- so the slot is reserved under the lock,
      the (slow, git) worktree is made outside it, and the reservation
-     becomes the job or is handed back. (Codex P2 on #612.) *)
-  FLock.Enter;
-  try
-    if SlotsInUse >= MaxJobs then
-    begin
-      ErrMsg := Format('spawn_background: %d job(s) already running (cap %d) -- ' +
-                       'spawn_wait or spawn_cancel one first',
-                       [SlotsInUse, MaxJobs]);
-      Exit;
+     becomes the job or is handed back. (Codex P2 on #612.) A foreground
+     job takes no slot: its turn is waiting on it, as on an inline spawn. *)
+  if not Foreground then
+  begin
+    FLock.Enter;
+    try
+      if SlotsInUse >= MaxJobs then
+      begin
+        ErrMsg := Format('%s: %d job(s) already running (cap %d) -- ' +
+                         'spawn_wait or spawn_cancel one first',
+                         [Tool, SlotsInUse, MaxJobs]);
+        Exit;
+      end;
+      Inc(FReserved);
+    finally
+      FLock.Leave;
     end;
-    Inc(FReserved);
-  finally
-    FLock.Leave;
   end;
 
   { The worktree is created on the parent's thread, before the job
@@ -1339,22 +1389,23 @@ begin
   if Worktree <> '' then
     if not EnsureWorktree(Worktree, WorkDir, WtErr) then
     begin
-      FLock.Enter;
-      try
-        Dec(FReserved);
-      finally
-        FLock.Leave;
+      if not Foreground then
+      begin
+        FLock.Enter;
+        try
+          Dec(FReserved);
+        finally
+          FLock.Leave;
+        end;
       end;
-      ErrMsg := 'spawn_background: ' + WtErr;
+      ErrMsg := Tool + ': ' + WtErr;
       Exit;
     end;
 
   FLock.Enter;
   try
-    Dec(FReserved);   { the reservation becomes this job, below }
+    if not Foreground then Dec(FReserved);   { the reservation becomes this job, below }
 
-    Model := Spec.Model;
-    if Model = '' then Model := FCtx.DefaultModel;
     MaxIter := Spec.MaxIter;
     if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
 
@@ -1366,35 +1417,38 @@ begin
     Job.FPrompt    := Prompt;
     Job.FState     := bjRunning;
     Job.FStartedAt := Now;
+    Job.FForeground := Foreground;
     { Capture on THIS (parent) thread -- the worker thread can't see the
       parent's threadvar-scoped context. }
     Job.FCheckpointHandle := CurrentCheckpointHandle;
     Job.FDrainKey := CurrentDispatchDrainKey;
     if Job.FDrainKey = '' then Job.FDrainKey := FKey;
     Job.FShellSessionId := GetCurrentSessionId;
-    Job.FChildReg  := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
+    Job.FCallerAgent    := CallingAgent;
+    Job.FStoreWorkspace := ThreadWorkspace;
+    Job.FChildReg  := BuildFilteredRegistry(Ctx.ParentRegistry, Spec.Tools);
     Box := TLoopCfgBox.Create;
     { Give a child that inherited deferred MCP tools its own registry-bound
       tool_search + "## Deferred Tools" prompt section -- same progressive
       disclosure as the parent. FChildDisc lives as long as the job (freed in
       the job's destructor with FChildReg). }
     SysPrompt := Spec.SystemPrompt;
-    if (FCtx.Cfg <> nil) and (Length(Job.FChildReg.DeferredNames) > 0) then
+    if (Ctx.Cfg <> nil) and (Length(Job.FChildReg.DeferredNames) > 0) then
     begin
-      Job.FChildDisc := RegisterMCPDisclosureTools(Job.FChildReg, FCtx.Cfg, False);
+      Job.FChildDisc := RegisterMCPDisclosureTools(Job.FChildReg, Ctx.Cfg, False);
       DeferredSec := BuildDeferredToolsSection(Job.FChildReg);
       if DeferredSec <> '' then
         SysPrompt := SysPrompt + sLineBreak + sLineBreak + DeferredSec;
     end;
-    Box.Cfg.Provider      := FCtx.Provider;
+    Box.Cfg.Provider      := Ctx.Provider;
     Box.Cfg.Registry      := Job.FChildReg;
     Box.Cfg.Model         := Model;
     Box.Cfg.MaxIterations := MaxIter;
     Box.Cfg.Parallel      := True;
-    Box.Cfg.Fallbacks     := FCtx.Fallbacks;
-    Box.Cfg.FallbackModels := FCtx.FallbackModels;
+    Box.Cfg.Fallbacks     := Ctx.Fallbacks;
+    Box.Cfg.FallbackModels := Ctx.FallbackModels;
     Box.Cfg.Options       := DefaultChatOptions;
-    ApplyPromptCacheConfig(Box.Cfg.Options, FCtx.PromptCache);
+    ApplyPromptCacheConfig(Box.Cfg.Options, Ctx.PromptCache);
     Box.Cfg.Options.SystemPrompt := SysPrompt;
     WireJobLoop(Job, Box);
     { The job's thread has no thread-scoped context of its own, so what
@@ -1411,19 +1465,232 @@ begin
     Job.FCfg := Box;
     Job.FWorkDir  := WorkDir;
     Job.FWorktree := Worktree;
+    { The waiter holds it outside the lock: pinned, so a prune cannot free
+      it under the waiter the moment it finishes. }
+    if Foreground then Inc(Job.FPins);
     FJobs.Add(Job);
     PruneHistory;
-    LogInfo('subagent bg-spawn: handle=%s name=%s model=%s tools=%d workspace=%s',
-            [Job.FHandle, AgentName, Model, Job.FChildReg.Count, WorkDir]);
+    if Foreground then
+      LogInfo('subagent spawn: handle=%s name=%s model=%s tools=%d workspace=%s (the turn waits on it)',
+              [Job.FHandle, AgentName, Model, Job.FChildReg.Count, WorkDir])
+    else
+      LogInfo('subagent bg-spawn: handle=%s name=%s model=%s tools=%d workspace=%s',
+              [Job.FHandle, AgentName, Model, Job.FChildReg.Count, WorkDir]);
     Job.Start;
+    Result := True;
+  finally
+    FLock.Leave;
+  end;
+end;
 
-    Result := Format('started background subagent "%s" -- handle=%s. ' +
-                     'Its result will be delivered to you automatically when ' +
-                     'it completes; you can keep working meanwhile, or call ' +
-                     'spawn_status("%s") / spawn_wait("%s") explicitly.',
-                     [AgentName, Job.FHandle, Job.FHandle, Job.FHandle]);
-    if WorkDir <> '' then
-      Result := Result + ' It works in worktree ' + WorkDir + ' (branch ' + Worktree + ').';
+function TBackgroundSpawnCoordinator.HandleSpawnBackground(
+  const ArgsJSON: string; out ErrMsg: string): string;
+var
+  AgentName, Prompt, Model, Worktree: string;
+  Spec: TSubagentSpec;
+  Ctx: TSubagentContext;
+  Job: TBgJob;
+begin
+  Result := '';
+  ErrMsg := '';
+  AgentName := ParseArgStr(ArgsJSON, 'agent');
+  Prompt    := ParseArgStr(ArgsJSON, 'prompt');
+  Worktree  := Trim(ParseArgStr(ArgsJSON, 'worktree'));
+  if AgentName = '' then begin ErrMsg := 'spawn_background: agent name required'; Exit; end;
+  if Prompt    = '' then begin ErrMsg := 'spawn_background: prompt required'; Exit; end;
+  if not FindSpec(AgentName, Spec) then
+  begin
+    ErrMsg := 'spawn_background: no subagent named "' + AgentName + '"';
+    Exit;
+  end;
+  FLock.Enter;
+  try
+    Ctx := FCtx;
+  finally
+    FLock.Leave;
+  end;
+  if (Worktree <> '') and (not WorktreeArgEnabled(Ctx.Cfg)) then
+  begin
+    ErrMsg := WorktreeDisabledRefusal('spawn_background');
+    Exit;
+  end;
+  Model := Spec.Model;
+  if Model = '' then Model := Ctx.DefaultModel;
+  if not StartSubagent(Ctx, Spec, 'spawn_background', AgentName, Prompt, Model,
+                       Worktree, False, Job, ErrMsg) then
+    Exit;
+  Result := Format('started background subagent "%s" -- handle=%s. ' +
+                   'Its result will be delivered to you automatically when ' +
+                   'it completes; you can keep working meanwhile, or call ' +
+                   'spawn_status("%s") / spawn_wait("%s") explicitly.',
+                   [AgentName, Job.FHandle, Job.FHandle, Job.FHandle]);
+  if Job.FWorkDir <> '' then
+    Result := Result + ' It works in worktree ' + Job.FWorkDir + ' (branch ' + Worktree + ').';
+end;
+
+procedure TBackgroundSpawnCoordinator.ReleaseForeground(Job: TBgJob);
+var
+  Own: Boolean;
+begin
+  FLock.Enter;
+  try
+    FJobs.Remove(Job);
+    Dec(Job.FPins);
+    Job.FStateLock.Enter;
+    try
+      { Execute decides whether to free itself in the block that sets
+        FFinishedAt: before that block, a job marked abandoned frees
+        itself on the way out; past it, it is ours to free. }
+      Own := Job.FFinishedAt <> 0;
+      if not Own then Job.FAbandoned := True;
+    finally
+      Job.FStateLock.Leave;
+    end;
+  finally
+    FLock.Leave;
+  end;
+  if Own then Job.Free;   { waits for NotifyDone, which returns at once }
+end;
+
+function TBackgroundSpawnCoordinator.RunForeground(const Ctx: TSubagentContext;
+  const Spec: TSubagentSpec; const AgentName, Prompt, Model, Worktree: string;
+  out ErrMsg: string): string;
+var
+  Job: TBgJob;
+  St: TBgJobState;
+  Fg: Boolean;
+  Handle, Res, Err, WorkDir, Dummy: string;
+begin
+  Result := '';
+  ErrMsg := '';
+  if not StartSubagent(Ctx, Spec, 'spawn', AgentName, Prompt, Model, Worktree,
+                       True, Job, ErrMsg) then
+    Exit;
+  Handle := Job.FHandle;
+  WorkDir := Job.FWorkDir;
+  repeat
+    Job.FStateLock.Enter;
+    try
+      St  := Job.FState;
+      Fg  := Job.FForeground;
+      Res := Job.FResultText;
+      Err := Job.FErrMsg;
+      { Finished while waited on: delivered here, never by the drain. }
+      if Fg and (St <> bjRunning) then Job.FCollected := True;
+    finally
+      Job.FStateLock.Leave;
+    end;
+    if not Fg then
+    begin
+      { Sent to the background: an ordinary job now, on the list. }
+      FLock.Enter;
+      try
+        Dec(Job.FPins);
+      finally
+        FLock.Leave;
+      end;
+      Exit(Format('The operator sent subagent "%s" to the background as job %s. ' +
+                  'It is still working; its result will be delivered to you ' +
+                  'automatically when it finishes (a [background subagent results] ' +
+                  'block). Carry on with the rest of the task without it -- do not ' +
+                  'redo its work -- or call spawn_wait("%s") if you cannot go on ' +
+                  'without its answer.', [AgentName, Handle, Handle]));
+    end;
+    if St <> bjRunning then Break;
+    if CurrentDispatchCancelled then
+    begin
+      { The turn was stopped: the subagent goes with it, at its next step. }
+      CancelJob(Handle, Dummy);
+      ReleaseForeground(Job);
+      ErrMsg := Format('spawn: stopped with the turn -- subagent "%s" was cancelled',
+                       [AgentName]);
+      Exit;
+    end;
+    Sleep(100);
+  until False;
+
+  ReleaseForeground(Job);
+  case St of
+    bjDone:
+      begin
+        Result := Res;
+        if WorkDir <> '' then
+          Result := '(worked in worktree ' + WorkDir + ', branch ' + Worktree + ')' +
+                    sLineBreak + Result;
+      end;
+    bjFailed:
+      begin
+        ErrMsg := Format('spawn: subagent "%s" failed', [AgentName]);
+        if Err <> '' then ErrMsg := ErrMsg + ': ' + Err;
+      end;
+  else
+    ErrMsg := Format('spawn: subagent "%s" was stopped (cancelled from the ' +
+                     'Background view)', [AgentName]);
+  end;
+end;
+
+procedure TBackgroundSpawnCoordinator.DetachJobs(const Session, Handle: string;
+  var Handles: TStringArray; var Outcome: TBgDetachOutcome; var Msg: string);
+var
+  i: Integer;
+  J: TBgJob;
+  Match, Fg: Boolean;
+  St: TBgJobState;
+
+  procedure Note(O: TBgDetachOutcome; const Why: string);
+  begin
+    { the first reason given is kept; a detach anywhere beats them all }
+    if Outcome = bdoNotFound then
+    begin
+      Outcome := O;
+      Msg := Why;
+    end;
+  end;
+
+begin
+  FLock.Enter;
+  try
+    for i := 0 to FJobs.Count - 1 do
+    begin
+      J := TBgJob(FJobs[i]);
+      if Handle <> '' then Match := J.FHandle = Handle
+      else Match := (Session <> '') and (J.FDrainKey = Session);
+      if not Match then Continue;
+      J.FStateLock.Enter;
+      try
+        Fg := J.FForeground;
+        St := J.FState;
+      finally
+        J.FStateLock.Leave;
+      end;
+      if not Fg then
+      begin
+        if Handle <> '' then
+          Note(bdoNotForeground, 'job ' + J.FHandle + ' is already in the background');
+        Continue;
+      end;
+      if St <> bjRunning then
+      begin
+        Note(bdoNotRunning, 'job ' + J.FHandle + ' has already finished');
+        Continue;
+      end;
+      { It takes a background slot from now on. }
+      if SlotsInUse >= MaxJobs then
+      begin
+        Note(bdoAtCap, Format('%d background job(s) already running (cap %d); ' +
+                              'wait for one to finish, or stop one', [SlotsInUse, MaxJobs]));
+        Continue;
+      end;
+      J.FStateLock.Enter;
+      try
+        J.FForeground := False;
+      finally
+        J.FStateLock.Leave;
+      end;
+      SetLength(Handles, Length(Handles) + 1);
+      Handles[High(Handles)] := J.FHandle;
+      LogInfo('subagent spawn: handle=%s sent to the background', [J.FHandle]);
+    end;
   finally
     FLock.Leave;
   end;
@@ -1739,8 +2006,8 @@ begin
       Job.FStateLock.Enter;
       try
         if Job.FCollected or (Job.FState = bjRunning) or
-           (Job.FState = bjCancelled) then
-          Continue;
+           (Job.FState = bjCancelled) or Job.FForeground then
+          Continue;   { a foreground job's result is its call's }
         if (Key <> '') and (Job.FDrainKey <> Key) then
           Continue;   { another session's job; its own turn will collect it }
         if Job.FKind = bjkShell then
@@ -1844,6 +2111,7 @@ begin
     Info.Worktree   := J.FWorktree;
     Info.ContinuedFrom := J.FContinuedFrom;
     Info.ContinuedBy   := J.FContinuedBy;
+    Info.Foreground    := J.FForeground;
     if not WithDetail then Exit;
     if J.FKind = bjkSubagent then
     begin
@@ -1990,6 +2258,8 @@ begin
     Job.FShellSessionId := Old.FShellSessionId;
     Job.FWorkDir   := Old.FWorkDir;
     Job.FWorktree  := Old.FWorktree;
+    Job.FCallerAgent := Old.FCallerAgent;
+    Job.FStoreWorkspace := Old.FStoreWorkspace;
     Job.FSeedHistory := Hist;
     Job.FContinuedFrom := Old.FHandle;
     Job.FChildReg  := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
@@ -2163,6 +2433,47 @@ begin
   end;
 end;
 
+function DetachBackgroundJobs(const Session, Handle: string;
+                              out Handles: TStringArray; out Msg: string): TBgDetachOutcome;
+var
+  L: TList;
+  i: Integer;
+begin
+  Result := bdoNotFound;
+  Handles := nil;
+  Msg := '';
+  if GMapLock = nil then Exit;
+  if (Handle = '') and (Session = '') then
+  begin
+    Msg := 'name a job, or the chat whose running subagent to send';
+    Exit;
+  end;
+  L := TList.Create;
+  try
+    GMapLock.Enter;
+    try
+      CollectCoordinators(L);
+      for i := 0 to L.Count - 1 do
+        TBackgroundSpawnCoordinator(L[i]).DetachJobs(Session, Handle, Handles, Result, Msg);
+    finally
+      GMapLock.Leave;
+    end;
+  finally
+    L.Free;
+  end;
+  if Length(Handles) > 0 then
+  begin
+    Result := bdoDetached;
+    Msg := 'sent to the background:';
+    for i := 0 to High(Handles) do Msg := Msg + ' ' + Handles[i];
+  end
+  else if Result = bdoNotFound then
+  begin
+    if Handle <> '' then Msg := 'no job with handle ' + Handle
+    else Msg := 'no subagent is running in this chat''s turn';
+  end;
+end;
+
 function FormatBackgroundJobsText: string;
 var
   Jobs: TBgJobInfoArray;
@@ -2282,6 +2593,8 @@ begin
   Result := TBackgroundSpawnCoordinator.Create(Ctx, Specs);
   if GCoordinators = nil then GCoordinators := TList.Create;
   GCoordinators.Add(Result);
+  { `spawn` on this registry runs through us (ForegroundSpawnRunner). }
+  Reg.BackgroundJobs := Result;
 
   Names := '';
   for i := 0 to High(Specs) do
@@ -2420,6 +2733,27 @@ begin
   RegisterBackgroundSpawnTools(Reg, Ctx, Specs);
 end;
 
+(* GSpawnRunner: `spawn` through the coordinator whose tools are on the
+   same registry (TToolRegistry.BackgroundJobs), so it can be sent to the
+   background. None there (an embedder that registered `spawn` alone):
+   Handled = False, and the spawn tool runs it inline as it always did. *)
+function ForegroundSpawnRunner(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
+  const AgentName, Prompt, Model, Worktree: string;
+  out Handled: Boolean; out ErrMsg: string): string;
+var
+  Coord: TObject;
+begin
+  Result := '';
+  ErrMsg := '';
+  Handled := False;
+  if Ctx.ParentRegistry = nil then Exit;
+  Coord := Ctx.ParentRegistry.BackgroundJobs;
+  if not (Coord is TBackgroundSpawnCoordinator) then Exit;
+  Handled := True;
+  Result := TBackgroundSpawnCoordinator(Coord).RunForeground(Ctx, Spec, AgentName,
+              Prompt, Model, Worktree, ErrMsg);
+end;
+
 procedure FreeCoordinators;
 var
   i: Integer;
@@ -2436,8 +2770,10 @@ initialization
   GMapLock := TCriticalSection.Create;
   GDoneHookLock := TCriticalSection.Create;
   GBackgroundDrainHook := DrainByKey;
+  GSpawnRunner := ForegroundSpawnRunner;
 
 finalization
+  GSpawnRunner := nil;
   GBackgroundDrainHook := nil;
   SetBackgroundDoneHook(nil);
   FreeCoordinators;

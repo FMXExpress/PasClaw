@@ -21,6 +21,12 @@
        cancelled; a shell job shows its output and exit code;
      - the list refreshes about every 2 s while the tab is open, and not at
        all while the page is hidden;
+     - a running `spawn` ("SPAWN <task>"): while the turn waits, a bar
+       under the reply offers Send to background, and the job is listed
+       "in its turn"; sent, the turn ends at once (the model told the job
+       is still at work) and the job runs on in the background; when it is
+       done the chat carries on by itself with its result, which the model
+       sees;
      - light theme: the chips take the light tokens; phone width: no
        sideways scroll, the open job replaces the list and Back returns.
 
@@ -94,8 +100,16 @@ const provider = http.createServer((req, res) => {
       const wait = () => { if (res.destroyed) return; if (holds.get(tag)) return go(); setTimeout(wait, 30); };
       return wait();
     }
-    if (last.role === "tool") return sendReply(res, body.stream, { role: "assistant", content: "Started it in the background." }, "stop");
+    if (last.role === "tool") return sendReply(res, body.stream, { role: "assistant",
+      content: /to the background as job/.test(text(last)) ? "Carrying on while it works." : "Started it in the background." }, "stop");
     const q = clean(text(last)), verb = q.split(" ")[0], rest = q.slice(verb.length + 1);
+    /* The chat carrying on by itself: did the result reach the model? */
+    if (verb === "[Background]") {
+      const got = system.match(/answer for (HOLD-\d+)/);
+      return sendReply(res, body.stream, { role: "assistant", content: got ? "Now I have it: " + got[0] : "Nothing came back." }, "stop");
+    }
+    if (verb === "SPAWN") return sendReply(res, body.stream, { role: "assistant", content: null,
+      tool_calls: [call("p1", "spawn", { agent: "general-purpose", prompt: rest })] }, "tool_calls");
     if (verb === "BG") return sendReply(res, body.stream, { role: "assistant", content: null,
       tool_calls: [call("p1", "spawn_background", { agent: "general-purpose", prompt: rest })] }, "tool_calls");
     if (verb === "SH") return sendReply(res, body.stream, { role: "assistant", content: null,
@@ -254,7 +268,36 @@ function freePort() {
     }, "later ticks: the open view stopped following a shell job's output past 64 KB (stuck after tick-" + firstTick + ")", 9000);
     ok("a running shell job past 64 KB keeps updating in the open view");
 
+    /* ---- a running spawn, sent to the background ---- */
+    holds.set("HOLD-3", false);
+    await page.goto(base + "/?fresh#chat");
+    await page.waitForSelector("#m");
+    await page.fill("#m", "SPAWN HOLD-3 dig through the archive");
+    await page.press("#m", "Enter");
+    await until(async () => (subCalls.get("HOLD-3") || 0) >= 1, "the spawned subagent's model call");
+    const bar = page.locator("#log .bg-send");
+    await bar.waitFor({ timeout: 8000 });
+    if (!/general-purpose is working/.test(await bar.textContent())) fail("the bar does not say who is working: " + await bar.textContent());
+    const fg = (await jobs()).find(j => /HOLD-3/.test(j.prompt || ""));
+    if (!fg || !fg.foreground || !fg.can_detach) fail("the running spawn is not listed in its turn: " + JSON.stringify(fg));
+    if (!(await page.evaluate(() => streaming))) fail("the turn is not waiting on the spawn");
+    await shot("web-ui-send-to-background.png");
+    await bar.locator("button").click();
+    await until(async () => !(await page.evaluate(() => streaming)), "the turn ending once the subagent is sent away", 6000);
+    await until(async () => /Carrying on while it works/.test(await page.textContent("#log")), "the model told where the subagent went");
+    if (await page.locator("#log .bg-send").count()) fail("the bar stays after the turn ended");
+    const away = (await jobs()).find(j => j.handle === fg.handle);
+    if (!away || away.foreground || away.state !== "running") fail("not running in the background: " + JSON.stringify(away));
+    ok("Send to background: the turn ends at once and the subagent runs on as " + fg.handle);
+
+    holds.set("HOLD-3", true);
+    await until(async () => /\[Background\] general-purpose \(bg-[0-9a-f]+\) finished/.test(await page.textContent("#log")),
+                "the chat carrying on when the subagent is done", 15000);
+    await until(async () => /Now I have it: answer for HOLD-3/.test(await page.textContent("#log")), "the result reaching the model", 10000);
+    ok("when it is done the chat carries on by itself, and the model has its result");
+
     /* ---- light theme ---- */
+    await openTab("background");
     await item(h1).click();
     await page.waitForSelector("#bg-detail .bg-chip.done");
     const dark = await page.evaluate(() => getComputedStyle(document.querySelector("#bg-detail .bg-chip.done")).color);

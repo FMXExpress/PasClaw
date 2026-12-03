@@ -112,6 +112,22 @@ type
     procedure SetContext(const ACtx: TSubagentContext);
   end;
 
+(* Who runs a `spawn` call, when not this unit. PasClaw.Agent.SubagentBg
+   installs one: the background-job coordinator registered on the same
+   tool registry runs the subagent as a job the turn WAITS on -- the same
+   call, the same result -- so the operator can send it to the background
+   while it works, and the turn carries on without it. Handled = False
+   (no such coordinator: an embedder that registered `spawn` alone) runs
+   the call here, inline, as before. Ctx and Spec are this tool's; Model
+   is the one resolved for the call; Worktree is still to be created. *)
+type
+  TSpawnRunner = function(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
+    const AgentName, Prompt, Model, Worktree: string;
+    out Handled: Boolean; out ErrMsg: string): string;
+
+var
+  GSpawnRunner: TSpawnRunner = nil;
+
 (* worktree.enabled, as the spawn tools see it. A nil Cfg (tests, an
    embedder that never set one) reads as the documented default, on.
 
@@ -514,6 +530,7 @@ var
   Model, ReqModel: string;
   Worktree, WorkDir, WtErr: string;
   MaxIter: Integer;
+  Handled: Boolean;
 begin
   Result := '';
   ErrMsg := '';
@@ -552,6 +569,27 @@ begin
     ErrMsg := WorktreeDisabledRefusal('spawn');
     Exit;
   end;
+
+  { Model precedence: an explicit per-call `model` arg wins, so the spawning
+    model can pick a cheaper/faster sibling from the SAME active provider
+    (e.g. a Haiku researcher spawned from an Opus parent); else the subagent
+    spec's configured Model; else the parent's model. The string is handed to
+    the parent's provider verbatim, so it must be one that provider serves. }
+  Model := ReqModel;
+  if Model = '' then Model := Spec.Model;
+  if Model = '' then Model := FCtx.DefaultModel;
+
+  { A background coordinator on this registry runs it as a job this call
+    waits on, which the operator can send to the background. It makes the
+    worktree itself, so this comes before ours. }
+  if Assigned(GSpawnRunner) then
+  begin
+    Result := GSpawnRunner(FCtx, Spec, AgentName, Prompt, Model, Worktree, Handled, ErrMsg);
+    if Handled then Exit;
+    Result := '';
+    ErrMsg := '';
+  end;
+
   { A worktree: the child's own checkout. Created (or found) before the
     loop starts so a failure is this call's error, not the child's -- and
     only AFTER every cheap check above, which it used to precede: a spawn
@@ -565,14 +603,6 @@ begin
       Exit;
     end;
 
-  { Model precedence: an explicit per-call `model` arg wins, so the spawning
-    model can pick a cheaper/faster sibling from the SAME active provider
-    (e.g. a Haiku researcher spawned from an Opus parent); else the subagent
-    spec's configured Model; else the parent's model. The string is handed to
-    the parent's provider verbatim, so it must be one that provider serves. }
-  Model := ReqModel;
-  if Model = '' then Model := Spec.Model;
-  if Model = '' then Model := FCtx.DefaultModel;
   MaxIter := Spec.MaxIter;
   if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
 

@@ -17,6 +17,16 @@ program subagent_bg_tests;
     - jobs that finished with a result preview-truncate when the
       result is long, but the full content stays reachable via
       spawn_wait
+    - `spawn` on a registry with a coordinator runs as a foreground job:
+      its result is the call's, as inline, and nothing is left listed or
+      to drain; listed while it runs (Foreground); sent to the background
+      (DetachBackgroundJobs) the call returns at once saying so, and the
+      job finishes as an ordinary job -- drained, its done hook fired;
+      detach refuses a job already in the background, an unknown one, and
+      at the background cap (the waiting call then still gets its result)
+    - a job's tools run as the agent and in the workspace pin of the
+      thread that started it (`spawn` and spawn_background both): lanes
+      bind a team agent's subagents
 
   Strategy: substitute a FAKE ILLMProvider that returns its prompt
   back as the response Content with a marker prefix. The
@@ -45,6 +55,8 @@ uses
   PasClaw.Tools.ToolLoop,
   PasClaw.Agent.Subagent,
   PasClaw.Agent.SubagentBg,
+  PasClaw.Agents.Tools,    { SetCallingAgent / CallingAgent }
+  PasClaw.Workspaces,      { SetThreadWorkspace / ThreadWorkspace }
   PasClaw.Platform;        { RunOneShot -- the tree-kill test asks the OS
                              whether a pid is still alive }
 
@@ -1196,6 +1208,312 @@ begin
   WriteLn('  ok: shell_background runs, denies, times out, cancels (kills), drains, notifies');
 end;
 
+
+{ ---------------- a running spawn, sent to the background ---------------- }
+
+type
+  { Calls the spawn tool on a thread of its own: the turn, waiting. }
+  TSpawnCaller = class(TThread)
+  public
+    Tool: TSpawnTool;
+    Args, Res, Err: string;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TSpawnCaller.Execute;
+begin
+  Res := Tool.Run(Args, Err);
+end;
+
+{ The registry, `spawn` and the background tools, as RegisterSubagentTools
+  wires them; Tools is the subagent's tool list. The registry is never
+  freed: the coordinator keeps it, like a gateway's. }
+function WireSpawn(const P: ILLMProvider; const Tools: array of string;
+  out Coord: TBackgroundSpawnCoordinator; out Reg: TToolRegistry): TSpawnTool;
+var
+  Specs: TSubagentSpecArray;
+  Ctx: TSubagentContext;
+  i: Integer;
+begin
+  Reg := TToolRegistry.Create;
+  Ctx := Default(TSubagentContext);
+  SetLength(Specs, 1);
+  Specs[0].Name         := 'researcher';
+  Specs[0].Description  := 'pretend research';
+  Specs[0].SystemPrompt := 'you are research';
+  SetLength(Specs[0].Tools, Length(Tools));
+  for i := 0 to High(Tools) do Specs[0].Tools[i] := Tools[i];
+  Specs[0].MaxIter      := 3;
+  Ctx.Provider       := P;
+  Ctx.ParentRegistry := Reg;
+  Ctx.DefaultModel   := 'fake';
+  Ctx.PromptCache    := Default(TPromptCacheConfig);
+  Coord  := RegisterBackgroundSpawnTools(Reg, Ctx, Specs);
+  Result := RegisterSpawnTool(Reg, Ctx, Specs);
+end;
+
+function ForegroundHandle(const Prompt: string): string;
+var
+  Jobs: TBgJobInfoArray;
+  i: Integer;
+begin
+  Result := '';
+  Jobs := ListBackgroundJobs;
+  for i := 0 to High(Jobs) do
+    if Jobs[i].Foreground and (Jobs[i].Prompt = Prompt) then Exit(Jobs[i].Handle);
+end;
+
+function JobListed(const Prompt: string): Boolean;
+var
+  Jobs: TBgJobInfoArray;
+  i: Integer;
+begin
+  Jobs := ListBackgroundJobs;
+  for i := 0 to High(Jobs) do
+    if Jobs[i].Prompt = Prompt then Exit(True);
+  Result := False;
+end;
+
+function WaitFinished(T: TThread; Ms: Integer): Boolean;
+var
+  Deadline: TDateTime;
+begin
+  Deadline := IncMilliSecond(Now, Ms);
+  while not T.Finished and (Now < Deadline) do Sleep(20);
+  Result := T.Finished;
+end;
+
+function WaitJobState(const Handle, State: string; Ms: Integer): Boolean;
+var
+  Deadline: TDateTime;
+  Info: TBgJobInfo;
+begin
+  Deadline := IncMilliSecond(Now, Ms);
+  repeat
+    if GetBackgroundJob(Handle, Info) and (Info.State = State) and (Info.FinishedAt <> 0) then
+      Exit(True);
+    Sleep(20);
+  until Now >= Deadline;
+  Result := False;
+end;
+
+procedure TestSpawnRunsAsAForegroundJob;
+var
+  Reg: TToolRegistry;
+  Coord: TBackgroundSpawnCoordinator;
+  Tool: TSpawnTool;
+  R, Err: string;
+begin
+  Tool := WireSpawn(TFakeEchoProvider.Create, [], Coord, Reg);
+  R := Tool.Run('{"agent":"researcher","prompt":"inline please"}', Err);
+  AssertEqStr(Err, '', 'spawn through the coordinator succeeds');
+  AssertEqStr(R, 'ECHO[inline please]', 'its result is the call''s, as an inline spawn''s was');
+  AssertTrue(not JobListed('inline please'), 'a spawn that finished in its turn is not left listed');
+  AssertEqStr(Coord.DrainFinishedBlock(0, ''), '', 'nor left to deliver a second time');
+  WriteLn('  ok: spawn runs as a foreground job: the result is the call''s, nothing left behind');
+end;
+
+procedure TestSendARunningSpawnToTheBackground;
+var
+  Reg: TToolRegistry;
+  Coord: TBackgroundSpawnCoordinator;
+  Tool: TSpawnTool;
+  Caller: TSpawnCaller;
+  Catcher: TDoneCatcher;
+  H, Msg, Block: string;
+  Handles: TStringArray;
+  Info: TBgJobInfo;
+  T0: TDateTime;
+  Deadline: TDateTime;
+begin
+  GCallEntered := TEvent.Create(nil, True, False, '');
+  GCallRelease := TEvent.Create(nil, True, False, '');
+  Catcher := TDoneCatcher.Create;
+  SetBackgroundDoneHook(Catcher.OnDone);
+  Caller := TSpawnCaller.Create(True);
+  try
+    Tool := WireSpawn(TFakeBlockingProvider.Create, [], Coord, Reg);
+    Caller.Tool := Tool;
+    Caller.Args := '{"agent":"researcher","prompt":"slow task"}';
+    Caller.Start;
+    AssertTrue(GCallEntered.WaitFor(10000) = wrSignaled, 'the subagent reached its model call');
+    H := ForegroundHandle('slow task');
+    AssertTrue(H <> '', 'listed while its turn waits, as a foreground job');
+    AssertTrue(GetBackgroundJob(H, Info) and Info.Foreground and (Info.State = 'running'),
+               'running in the foreground');
+    AssertTrue(not Caller.Finished, 'the turn is waiting on it');
+
+    T0 := Now;
+    AssertTrue(DetachBackgroundJobs('', H, Handles, Msg) = bdoDetached, 'sent to the background: ' + Msg);
+    AssertTrue((Length(Handles) = 1) and (Handles[0] = H), 'and the handle is the one sent');
+    AssertTrue(WaitFinished(Caller, 3000), 'the turn stops waiting at once');
+    AssertTrue(MilliSecondsBetween(Now, T0) < 3000, 'well before the subagent is done');
+    AssertEqStr(Caller.Err, '', 'not an error');
+    AssertContains(Caller.Res, 'to the background as job ' + H, 'the model is told where it went');
+    AssertContains(Caller.Res, 'delivered to you automatically', 'and that the result will come');
+    AssertTrue(GetBackgroundJob(H, Info) and not Info.Foreground and (Info.State = 'running'),
+               'still working, in the background now');
+    AssertTrue(DetachBackgroundJobs('', H, Handles, Msg) = bdoNotForeground,
+               'a job already in the background is not sent again: ' + Msg);
+
+    GCallRelease.SetEvent;
+    AssertTrue(WaitJobState(H, 'done', 5000), 'it finishes on its own');
+    Block := Coord.DrainFinishedBlock(0, '');
+    AssertContains(Block, '[background subagent results]', 'its result is delivered like any job''s');
+    AssertContains(Block, 'ECHO[slow task]', 'the subagent''s answer');
+    AssertContains(Block, H, 'under its handle');
+    Deadline := IncMilliSecond(Now, 3000);
+    while (Catcher.LastHandle <> H) and (Now < Deadline) do Sleep(20);
+    AssertEqStr(Catcher.LastHandle, H, 'and it says it is done, as a background job does');
+  finally
+    SetBackgroundDoneHook(nil);
+    GCallRelease.SetEvent;
+    WaitFinished(Caller, 5000);
+    Caller.Free;
+    Catcher.Free;
+    GCallEntered.Free;
+    GCallRelease.Free;
+  end;
+  WriteLn('  ok: a running spawn sent to the background: the turn goes on, the result comes later');
+end;
+
+procedure TestDetachRefusals;
+var
+  Reg: TToolRegistry;
+  Coord: TBackgroundSpawnCoordinator;
+  Tool: TSpawnTool;
+  Caller: TSpawnCaller;
+  H, Msg, Out_, Err: string;
+  Handles: TStringArray;
+  i: Integer;
+begin
+  AssertTrue(DetachBackgroundJobs('', 'bg-nosuch', Handles, Msg) = bdoNotFound,
+             'an unknown handle: ' + Msg);
+  AssertTrue(DetachBackgroundJobs('no-such-chat', '', Handles, Msg) = bdoNotFound,
+             'a chat with no subagent running: ' + Msg);
+  AssertContains(Msg, 'no subagent is running', 'and says so');
+
+  { At the cap: every background slot taken, the running spawn stays. }
+  GCallEntered := TEvent.Create(nil, True, False, '');
+  GCallRelease := TEvent.Create(nil, True, False, '');
+  Caller := TSpawnCaller.Create(True);
+  try
+    Tool := WireSpawn(TFakeBlockingProvider.Create, [], Coord, Reg);
+    Caller.Tool := Tool;
+    Caller.Args := '{"agent":"researcher","prompt":"capped spawn"}';
+    Caller.Start;
+    H := '';
+    for i := 1 to 250 do
+    begin
+      H := ForegroundHandle('capped spawn');
+      if H <> '' then Break;
+      Sleep(20);
+    end;
+    AssertTrue(H <> '', 'the spawn is running');
+    { The spawn its turn waits on holds no background slot: all of them are
+      still free for spawn_background. }
+    for i := 1 to MaxConcurrentBackground do
+    begin
+      Out_ := Coord.HandleSpawnBackground('{"agent":"researcher","prompt":"filler ' +
+                                          IntToStr(i) + '"}', Err);
+      AssertTrue(Err = '', 'background job ' + IntToStr(i) + ' beside a running spawn: ' + Err);
+    end;
+    AssertTrue(DetachBackgroundJobs('', H, Handles, Msg) = bdoAtCap,
+               'detach is refused at the cap: ' + Msg);
+    AssertContains(Msg, 'already running', 'and says why');
+    GCallRelease.SetEvent;
+    AssertTrue(WaitFinished(Caller, 5000), 'the spawn finishes');
+    AssertEqStr(Caller.Res, 'ECHO[capped spawn]', 'still in its turn: the call gets its result');
+  finally
+    GCallRelease.SetEvent;
+    WaitFinished(Caller, 5000);
+    Caller.Free;
+    GCallEntered.Free;
+    GCallRelease.Free;
+  end;
+  WriteLn('  ok: detach refuses an unknown job, an idle chat, and the background cap');
+end;
+
+{ ------------- a job runs as the agent and in the workspace ------------- }
+
+type
+  { Asks for `whoami` once, then answers with what it said. }
+  TFakeWhoProvider = class(TFakeEchoProvider, ILLMProvider)
+  public
+    function Chat(const Messages: array of TMessage;
+                  const Tools:    array of TToolDefinition;
+                  const Model:    string;
+                  const Options:  TChatOptions): TLLMResponse;
+  end;
+
+function TFakeWhoProvider.Chat(const Messages: array of TMessage;
+                               const Tools:    array of TToolDefinition;
+                               const Model:    string;
+                               const Options:  TChatOptions): TLLMResponse;
+begin
+  Result := Default(TLLMResponse);
+  Result.StatusCode := 200;
+  if (Length(Messages) > 0) and (Messages[High(Messages)].Role = mrTool) then
+  begin
+    Result.Content := 'SAW[' + Messages[High(Messages)].Content + ']';
+    Result.FinishReason := 'stop';
+    Exit;
+  end;
+  SetLength(Result.ToolCalls, 1);
+  Result.ToolCalls[0].Id := 'call-1';
+  Result.ToolCalls[0].Kind := 'function';
+  Result.ToolCalls[0].Func.Name := 'whoami';
+  Result.ToolCalls[0].Func.Arguments := '{}';
+  Result.FinishReason := 'tool_calls';
+end;
+
+{ The two a lane check and the workspace store read, on the thread that
+  runs the tool. Mutating, like a write: it runs on the loop's thread. }
+function WhoAmI(const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  ErrMsg := '';
+  Result := CallingAgent + '|' + ThreadWorkspace;
+end;
+
+procedure TestJobsRunAsTheirAgent;
+var
+  Reg: TToolRegistry;
+  Coord: TBackgroundSpawnCoordinator;
+  Tool: TSpawnTool;
+  T: TTool;
+  R, Err, Out_, H: string;
+  Info: TBgJobInfo;
+begin
+  Tool := WireSpawn(TFakeWhoProvider.Create, ['whoami'], Coord, Reg);
+  T := Default(TTool);
+  T.Name := 'whoami';
+  T.Description := 'who and where';
+  T.Schema := '{"type":"object","properties":{}}';
+  T.Handler := WhoAmI;
+  T.Category := tcMutating;
+  { on the parent registry, before any job copies its tools }
+  Reg.Register(T);
+  SetCallingAgent('pm');
+  SetThreadWorkspace('workspace3');
+  try
+    R := Tool.Run('{"agent":"researcher","prompt":"who are you"}', Err);
+    AssertEqStr(Err, '', 'the spawn ran');
+    AssertEqStr(R, 'SAW[pm|workspace3]', 'spawn: its tools run as the agent, in its workspace');
+    Out_ := Coord.HandleSpawnBackground('{"agent":"researcher","prompt":"who in bg"}', Err);
+    H := ExtractHandle(Out_);
+    AssertTrue(H <> '', 'spawn_background started: ' + Out_ + Err);
+    AssertTrue(WaitJobState(H, 'done', 5000), 'and finished');
+    AssertTrue(GetBackgroundJob(H, Info), 'and is listed');
+    AssertEqStr(Info.ResultText, 'SAW[pm|workspace3]',
+                'spawn_background: the same -- a team agent''s lanes bind its subagents');
+  finally
+    SetCallingAgent('');
+    SetThreadWorkspace('');
+  end;
+  WriteLn('  ok: a job''s tools run as the agent that started it, in its workspace');
+end;
+
 begin
   TestSpawnReturnsHandleAndJobStarts;
   TestWaitReturnsResultWhenDone;
@@ -1213,5 +1531,9 @@ begin
   TestCancelBeforeTheSpawnIsAKill;
   TestBothTUILoopsDrainTheFlash;
   TestShellToolsSurviveSubagentsOff;
+  TestSpawnRunsAsAForegroundJob;
+  TestSendARunningSpawnToTheBackground;
+  TestDetachRefusals;
+  TestJobsRunAsTheirAgent;
   WriteLn('subagent_bg_tests: OK');
 end.

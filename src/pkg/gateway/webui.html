@@ -1866,6 +1866,13 @@
   .bg-chip.done{background:var(--ok-soft);color:var(--ok)}
   .bg-chip.failed{background:var(--danger-soft);color:var(--danger)}
   .bg-chip.stopping{background:var(--warn-soft);color:var(--warn)}
+  .bg-chip.in-turn{background:var(--surface-3);color:var(--text-2)}
+  /* Under a live reply while its turn waits on a subagent: send it away. */
+  .bg-send{display:flex;align-items:center;gap:.6rem;margin:.6rem 0 0;padding:.4rem .4rem .4rem .7rem;
+           border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:.85rem;color:var(--text-2)}
+  .bg-send .bg-send-what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bg-send.err .bg-send-what{color:var(--danger)}
+  .bg-send button{flex:none}
   .bg-empty{margin:2.5rem .6rem;text-align:left;max-width:26rem;line-height:1.55;padding:0 .4rem}
   .bg-empty b{display:block;color:var(--text);font-size:13.5px;margin-bottom:.35rem}
   .bg-empty p{margin:.4rem 0}
@@ -4672,6 +4679,7 @@ async function activateSession(id) {
   activeTurns = loaded;
   loadParamsForActive();   // this session's own params (defaults if none)
   renderActive();
+  bgAwayCheck(id);
 }
 
 function recordTurn(role, text, tools, turns) {
@@ -5069,7 +5077,98 @@ function paintRun(run) {
   bub.innerHTML = renderAssistantHTML(run.text, pairToolDetails(run.tools));
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (openIdx.has(i)) d.open = true; });
   wireCopyButtons(bub);
+  paintBgSend(run);
   if (stick) log.scrollTop = log.scrollHeight;
+}
+
+/* ---- Send a running subagent to the background ----
+   While the turn waits on a `spawn` -- a call with no result yet -- a bar
+   under the reply offers to send that subagent to the background: the
+   gateway stops the turn waiting (POST /v1/background/detach), the call
+   comes back saying where the subagent went, and the turn carries on. When
+   the subagent is done its result goes to this chat: folded into a turn
+   still running, else the chat carries on by itself (bgAwayCheck). */
+function runOpenSpawn(run) {
+  const open = pairToolDetails(run.tools).filter(p => p.name === "spawn" && p.result === undefined && p.err === undefined);
+  return open.length ? open[open.length - 1] : null;
+}
+function spawnAgentName(p) {
+  try { return JSON.parse(p.args || "{}").agent || "subagent"; } catch { return "subagent"; }
+}
+function paintBgSend(run) {
+  const sp = runOpenSpawn(run);
+  if (!sp || !run.bub) return;
+  const bar = document.createElement("div");
+  bar.className = "bg-send" + (run.bgErr ? " err" : "");
+  const what = run.bgSending ? "Sending it to the background…"
+             : run.bgErr ? run.bgErr
+             : `Subagent ${spawnAgentName(sp)} is working; the reply waits for it`;
+  bar.innerHTML = `<span class="bg-send-what"></span>`
+    + `<button type="button" class="icon-btn"${run.bgSending ? " disabled" : ""}`
+    + ` title="Let the chat carry on without waiting; the result comes back when the subagent is done">Send to background</button>`;
+  bar.querySelector(".bg-send-what").textContent = what;
+  bar.querySelector("button").addEventListener("click", () => bgSendRun(run));
+  run.bub.appendChild(bar);
+}
+async function bgSendRun(run) {
+  if (run.bgSending) return;
+  run.bgSending = true;
+  run.bgErr = "";
+  scheduleRunPaint(run);
+  try {
+    const r = await gwFetch("/v1/background/detach", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ session: run.sid }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && Array.isArray(j.detached)) bgAwayAdd(run.sid, j.detached);
+    else run.bgErr = j.error || ("http " + r.status);
+  } catch (e) { run.bgErr = String(e); }
+  run.bgSending = false;
+  scheduleRunPaint(run);
+  if (typeof bgPoke === "function") bgPoke();
+}
+
+/* What this page sent to the background, by chat. When one is done and its
+   result has not reached the chat's model -- the turn it left had ended --
+   and the chat is open and idle, the chat carries on with it, as it would
+   have had the turn waited. Checked when one finishes (background_done on
+   the event feed), when a turn ends, and when a chat is opened. */
+const bgAway = new Map();   /* session id -> Set of handles */
+function bgAwayAdd(sid, handles) {
+  if (!sid || !handles || !handles.length) return;
+  let set = bgAway.get(sid);
+  if (!set) bgAway.set(sid, set = new Set());
+  for (const h of handles) set.add(h);
+  rcEvents();
+}
+async function bgAwayCheck(sid) {
+  const set = bgAway.get(sid);
+  if (!set || !set.size || set.checking) return;
+  if (sid !== activeSessionId || runForSession(sid)) return;   /* later: open and idle */
+  set.checking = true;
+  const ready = [];
+  try {
+    for (const h of [...set]) {
+      let j;
+      try {
+        const r = await gwFetch("/v1/background/" + encodeURIComponent(h), { noPrompt: true });
+        if (r.status === 404) { set.delete(h); continue; }
+        j = await r.json();
+      } catch { continue; }
+      if (!j.finished_at) continue;
+      set.delete(h);
+      /* Already folded into a turn, or stopped: nothing to carry on with. */
+      if (j.delivered || j.state === "cancelled") continue;
+      ready.push(j);
+    }
+  } finally { set.checking = false; }
+  if (!set.size) bgAway.delete(sid);
+  if (!ready.length || sid !== activeSessionId || runForSession(sid)) {
+    for (const j of ready) { bgAwayAdd(sid, [j.handle]); }   /* not now: keep them */
+    return;
+  }
+  const who = ready.map(j => `${j.agent || "subagent"} (${j.handle})`).join(", ");
+  submitUser(`[Background] ${who} finished. Its result is with you now; carry on.`);
 }
 function scheduleRunPaint(run) {
   if (run.raf || !run.bub) return;
@@ -5322,6 +5421,8 @@ async function streamAssistant() {
     /* The turn may have linked this chat to a project (it built an app). */
     rcAfterTurn(sid);
     if (shown && activeTurns === turns) m.focus();
+    /* A subagent it sent to the background may be done already. */
+    bgAwayCheck(sid);
   }
 }
 
@@ -9767,7 +9868,11 @@ function bgAgo(unix) {
   return new Date(unix * 1000).toLocaleDateString();
 }
 function bgStateOf(j) { return j.stopping ? "stopping" : j.state; }
-function bgChip(j) { const st = bgStateOf(j); return `<span class="bg-chip ${st}">${st}</span>`; }
+function bgChip(j) {
+  /* A `spawn` its turn is still waiting on: running, but not in the background yet. */
+  if (j.foreground && !j.finished_at) return `<span class="bg-chip in-turn">in its turn</span>`;
+  const st = bgStateOf(j); return `<span class="bg-chip ${st}">${st}</span>`;
+}
 function bgName(j) { return j.kind === "shell" ? "Shell command" : (j.agent || "subagent"); }
 /* The chat a job belongs to, by its title when it is a saved chat. */
 function bgChatTitle(id) {
@@ -9990,6 +10095,7 @@ function renderBgDetail(j) {
     + `<button class="icon-btn bg-back" type="button" aria-label="Back to the jobs">${icon("back")}Jobs</button>`
     + bgChip(j) + `<b>${escapeHtml(bgName(j))}</b><span class="bg-h">${escapeHtml(j.handle)}</span>`
     + `<span class="spacer"></span>`
+    + (j.can_detach ? `<button class="icon-btn" id="bg-detach" type="button" title="Its chat carries on without waiting; the result goes to it when the subagent is done">Send to background</button>` : "")
     + (j.can_cancel ? `<button class="icon-btn" id="bg-stop" type="button" title="Cancel this job">${icon("stop")}Stop</button>` : "")
     + `</div><div class="bg-dmeta">${meta.join("")}</div>`
     + `<div class="bg-note${bg.noteErr ? " err" : ""}" role="status">${escapeHtml(bg.note)}</div></div>`
@@ -10029,6 +10135,8 @@ function renderBgDetail(j) {
   }));
   const stop = $("#bg-stop");
   if (stop) stop.addEventListener("click", () => bgStop(j.handle, stop));
+  const away = $("#bg-detach");
+  if (away) away.addEventListener("click", () => bgDetachJob(j, away));
   const form = $("#bg-msg");
   if (form) {
     const ta = $("#bg-msg-text");
@@ -10046,6 +10154,20 @@ function bgSetNote(text, isErr) {
   bg.noteErr = !!isErr;
   const el = $("#bg-detail .bg-note");
   if (el) { el.textContent = bg.note; el.classList.toggle("err", bg.noteErr); }
+}
+
+async function bgDetachJob(j, btn) {
+  btn.disabled = true;
+  try {
+    const r = await gwFetch("/v1/background/" + encodeURIComponent(j.handle) + "/detach", { method: "POST" });
+    const res = await r.json().catch(() => ({}));
+    if (r.ok) {
+      bgAwayAdd(j.session, res.detached || [j.handle]);
+      bgSetNote("Sent to the background. Its chat carries on; the result goes to it when the subagent is done.", false);
+    } else bgSetNote(res.error || ("http " + r.status), true);
+  } catch (e) { bgSetNote(String(e), true); }
+  bg.detailSig = "";
+  bgPoke();
 }
 
 async function bgStop(h, btn) {
@@ -14462,6 +14584,7 @@ function rcEvents() {
     }
     else if (ev.type === "app" && ev.project === rc.project && rc.view === "proc") rcProcRefresh();
     else if (ev.type === "gap") refreshSessions();
+    else if (ev.type === "background_done" && ev.session) bgAwayCheck(ev.session);
   });
 }
 
