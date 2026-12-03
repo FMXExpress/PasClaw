@@ -780,6 +780,7 @@ uses
   PasClaw.Workflow.Dispatch,  { WorkflowDispatch -- MCP / llm / registry node caller }
   PasClaw.Workflow.Export,    { GET /v1/workflows/<id>/export }
   PasClaw.Workflow.Share,     { POST /v1/workflows/import }
+  PasClaw.Workflow.App,       { POST /v1/workflows/<id>/app; the app action `workflow` }
   PasClaw.MCP.Bridge,         { MCPCallStructured -- replicate search/model proxy }
   PasClaw.MCP.Catalog,        { KnownMCPServers -- GET /v1/mcp/catalog }
   PasClaw.Tools.Types,        { TTool -- MCP tool enumeration for the palette }
@@ -4693,6 +4694,7 @@ procedure TGatewayServer.HandleWorkflowItem(const Doc: string;
   ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
 var
   Rest, Id, Body, Err, Errs, InputsJSON, ExportText, ExportName: string;
+  AppKindReq, AppProjectReq, AppProject, AppKind: string;
   Spec: TWorkflowSpec; Res: TWorkflowNodeResultArray; Ok: Boolean;
   Root, O: TJsonObject; Arr: TJsonArray; i: Integer;
 begin
@@ -4718,6 +4720,59 @@ begin
     AResp.CharSet     := 'utf-8';
     AResp.CustomHeaders.AddValue('Content-Disposition', 'attachment; filename="' + ExportName + '"');
     WriteBodyStream(AResp, ExportText);
+    Exit;
+  end;
+
+  (* POST /v1/workflows/<id>/app {kind, project} -- make the workflow an app:
+     a new project (a free name) whose app runs it. Answers the project slug,
+     the kind and the app's status; open desktops are told. *)
+  if (ARequest.Command = 'POST') and (Length(Rest) > 4) and
+     (Copy(Rest, Length(Rest) - 3, 4) = '/app') then
+  begin
+    Id := Copy(Rest, 1, Length(Rest) - 4);
+    Body := Trim(ReadRequestBody(ARequest));
+    O := nil;
+    if Body <> '' then
+    begin
+      O := JsonTryParse(Body);
+      if O = nil then
+      begin WriteJSON(AResp, 400, '{"error":"send {\"kind\": \"html|python|fpc|delphi\", \"project\": \"name\"}"}'); Exit; end;
+    end;
+    try
+      if O <> nil then
+      begin
+        AppKindReq := O.GetStr('kind', '');
+        AppProjectReq := O.GetStr('project', '');
+      end
+      else
+      begin
+        AppKindReq := '';
+        AppProjectReq := '';
+      end;
+    finally
+      O.Free;
+    end;
+    if WorkflowAppKind(AppKindReq) = '' then
+    begin
+      WriteJSON(AResp, 400, '{"error":' + JsonStr('unknown app kind "' + AppKindReq +
+                '" (use html, python, fpc or delphi)') + '}');
+      Exit;
+    end;
+    if not LoadWorkflow(Id, Spec, Err) then
+    begin WriteJSON(AResp, 404, '{"error":' + JsonStr(Err) + '}'); Exit; end;
+    if not MakeWorkflowApp(Id, AppKindReq, AppProjectReq, FCfg, AppProject, AppKind, Err) then
+    begin WriteJSON(AResp, 400, '{"error":' + JsonStr(Err) + '}'); Exit; end;
+    Root := TJsonObject.Create;
+    try
+      Root.PutStr('project', AppProject);
+      Root.PutStr('kind', AppKind);
+      Root.PutStr('open', '/desktop?open=' + AppProject);
+      Body := AppStatusJSON(AppProject, True);
+      if Body <> '' then Root.PutRaw('app', Body);
+      WriteJSON(AResp, 200, Root.ToJSON);
+    finally
+      Root.Free;
+    end;
     Exit;
   end;
 
@@ -8594,6 +8649,20 @@ begin
   end;
 end;
 
+(* The app action `workflow`: the workflow an app was made from, run for it
+   (PasClaw.Workflow.App.RunWorkflowForApp) -- on a gateway with workflows on. *)
+procedure DesktopWorkflowAppRunner(const WorkflowId, Body: string;
+  out Status: Integer; out Answer: string);
+begin
+  if (GDesktopGateway = nil) or not GDesktopGateway.FCfg.WorkflowsEnabled then
+  begin
+    Status := 404;
+    Answer := '{"error":"workflows are off on this gateway (workflows_enabled)"}';
+    Exit;
+  end;
+  RunWorkflowForApp(WorkflowId, Body, WORKFLOW_APP_RUN_TIMEOUT_MS, Status, Answer);
+end;
+
 procedure InstallDesktopCallbacks(AGateway: TGatewayServer);
 begin
   GDesktopGateway := AGateway;
@@ -8601,6 +8670,7 @@ begin
   SetJobRunner(DesktopJobRunner);
   SetTextGenerator(DesktopTextGenerator);
   SetAgentRunner(DesktopAgentRunner);
+  SetWorkflowAppRunner(DesktopWorkflowAppRunner);
   if GTeamTick = nil then
   begin
     GTeamTick := TTeamTickThread.Create(False);

@@ -228,6 +228,7 @@ Both programs take the same arguments:
 | | |
 |---|---|
 | `--input NAME=VALUE` | A workflow input (repeatable). A required input that is missing stops the run before it starts. |
+| `--inputs-file FILE` | The inputs as a JSON object, `{"name": "value", ...}` (a number or true/false is taken as its text). A value left `""` counts as not given, so a blank required input still stops the run, by name; `--input` wins over the file. The Pascal program and `pasclaw workflow run` only. |
 | `--json` | Print the outputs as one JSON object. Without it, one output prints as its bare value and several as `name: value` lines. With no declared outputs, the output is the text of the last step that produced one (as `workflow_run`'s `output`). |
 | `--no-files` | Don't write the declared outputs to files (they are written by default, as a run in PasClaw writes them). |
 | `--help` | The workflow's inputs and outputs. |
@@ -306,6 +307,57 @@ folder, else `workflows/<id>`, relative to the current directory.
   keeps PasClaw's polling only in the Pascal program.
 - Numbers in a selector's result are printed the way PasClaw's JSON library
   prints them (`2.5000000000000000E+000`), in both.
+
+## Make it an app
+
+You design a workflow, then make it an app: a PasClaw project whose app
+runs the workflow, opened on the [desktop](./desktop.md#apps-made-from-a-workflow)
+like any other app.
+
+```sh
+pasclaw workflow app digest                      # html, the default
+pasclaw workflow app digest --kind python --project "Digest tool"
+```
+
+The same comes from **Make app** in the web UI's editor toolbar (a kind,
+an optional project name; it makes the app from the *saved* workflow and
+asks you to save first when the editor has changes, then links to
+`/desktop?open=<project>`) and from `POST /v1/workflows/<id>/app` with
+`{"kind": "html|python|fpc|delphi", "project": "name"}`, which answers
+`{"project", "kind", "open", "app"}` (404 for an unknown workflow, 400 for
+an unknown kind). The project is named after the workflow, or `--project`;
+a name that is taken gets `-2`, `-3`, ... -- an existing project is never
+written into. Open desktops are told, so the app shows at once. Its
+`app.json` names the workflow (`"workflow": "<id>"`), and every app has a
+`README.md` saying what it is. Nothing secret is written: no key, token or
+MCP env value, only the names of environment variables.
+
+| Kind | What the app is | How it runs | After you edit the workflow |
+|---|---|---|---|
+| `html` | `index.html`: a form with one field per declared input (a text area for a string, a number field, a checkbox for a boolean; required ones marked) and a Run button. Inline CSS and script, system fonts, nothing from another origin. | Run calls the app action `workflow`, which runs the workflow `app.json` names inside PasClaw -- the same dispatch and permission rules as `POST /v1/workflows/<id>/run`, an `ask` refused -- and the page shows the outputs as text, with each step's status. Declared outputs are also written to the workspace. | The app runs the new version; the form follows the inputs when it opens. Nothing to remake. |
+| `python` | `workflow.py` (the [Python export](#python---lang-python)), `main.py` (standard library only) and the same page. | `python3 main.py --port {port}`: the desktop's Run starts it on a port PasClaw picks, after showing the command; it serves the form on `127.0.0.1` and runs the workflow in its own process. `app.json` declares `permissions.network` (each provider's endpoint, Replicate's API, HTTP MCP servers, as `host:port`) and `permissions.env` (the names of the keys it reads, e.g. `OPENAI_API_KEY`). Put the values in `app/.env` (`.env.example` lists the names): PasClaw passes those names, and no others, to it. `main.py` answers only requests made to `127.0.0.1`/`localhost` from its own page, and only JSON. | A copy: make the app again. |
+| `fpc` | `wf_<id>.dpr` (the [Pascal export](#object-pascal---lang-pascal)) as the entry, `inputs.json`, `build.sh` and `build.bat`. | Run builds it with Free Pascal, then runs it once, a console program: its inputs from `inputs.json` (every input, empty until you fill it in; a blank required one stops the run by name), its outputs in the app's log. It uses PasClaw's providers, keys and MCP servers from `$PASCLAW_HOME/config.json`. | A copy: make the app again. |
+| `delphi` | The same with `build.bat` for `dcc64`. | Builds on Windows with RAD Studio (`dcc64` on PATH; run `rsvars.bat` first), then runs as above. | A copy: make the app again. |
+
+**Where the Pascal kinds' units come from.** The program uses
+`PasClaw.Workflow.Standalone` and all of PasClaw that it needs, which are
+PasClaw's *sources*: the app folder does not carry them. The build scripts
+compile against the PasClaw source checkout named by `PASCLAW_SRC`, else
+the one the PasClaw that made the app was built in (`<checkout>/build/pasclaw`);
+when neither is known, the scripts stop and ask for `PASCLAW_SRC`. The
+build runs in the gateway's environment, so set `PASCLAW_SRC` there, or
+edit the default in the script. After `make` in that checkout, its compiled
+units (`build/lib`) are used as they are; Free Pascal also needs Indy in
+the checkout's `vendor/Indy` (`make get-indy`) and Lazarus' lazutils
+(`LAZUTILS_DIR`, default `/usr/lib/lazarus/3.0/components/lazutils`). A
+Delphi app does not build on a Linux or macOS PasClaw host.
+
+Limits, plainly: only an `html` app follows the workflow -- the others are
+exports, copies of the workflow as it was. A Pascal app is a console
+program, not a window: it runs once per Run and exits. The Python app has
+the [Python export's limits](#what-doesnt-carry-over), the permission rules
+among them. An `html` app's run waits at most 10 minutes for its answer,
+and one run of a workflow from apps goes at a time.
 
 ## Sharing workflows
 
@@ -402,11 +454,13 @@ the Workflow tab's list header (pick a file or paste it).
 | `POST /v1/workflows/pending/approve` | `{"id", "sha256"?}` |
 | `POST /v1/workflows/pending/reject` | `{"id"}` |
 | `GET /v1/workflows/<id>/export?lang=python\|pascal\|workflow` | The workflow as a Python script, an Object Pascal program or the portable workflow file, as a download. 404 for an unknown id, 400 for an unknown language. |
+| `POST /v1/workflows/<id>/app` | `{"kind": "html\|python\|fpc\|delphi", "project": "name"}`: [make it an app](#make-it-an-app). Answers `project`, `kind`, `open` (`/desktop?open=<project>`) and `app`. 404 for an unknown id, 400 for an unknown kind. |
 | `POST /v1/workflows/import[?as=<id>][&replace=1]` | Import a workflow file (the body): staged for approval. 409 with `clash` when the id is taken; 400 for a bad file. Answers `id`, `sha256`, `replaces`, `missing`. |
 | `pasclaw workflow list` | Saved workflows and the tool each is served as. |
 | `pasclaw workflow pending` / `show <id>` / `approve <id> [--sha256 <hex>]` / `reject <id>` | As above. |
-| `pasclaw workflow run <id> [--input NAME=VALUE ...] [--json] [--no-files]` | Run a saved workflow from the command line, through the same gates. |
+| `pasclaw workflow run <id> [--input NAME=VALUE ...] [--inputs-file FILE] [--json] [--no-files]` | Run a saved workflow from the command line, through the same gates. |
 | `pasclaw workflow export <id> --lang python\|pascal\|workflow [-o FILE]` | [Export as code](#export-as-code), or the [workflow file](#sharing-workflows). |
+| `pasclaw workflow app <id> [--kind html\|python\|fpc\|delphi] [--project NAME]` | [Make it an app](#make-it-an-app): a new project whose app runs the workflow. |
 | `pasclaw workflow import <file\|url> [--as <id>] [--replace] [--approve]` | [Import a workflow file](#sharing-workflows): staged unless `--approve`. |
 
 The `/v1/workflows` routes answer only when `workflows_enabled` is on, which
