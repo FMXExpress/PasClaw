@@ -11,8 +11,10 @@ ever called):
      `pasclaw serve`) lists it; --no-mcp-ask-agent, or gateway.mcp_ask_agent
      false in config.json, takes it away (neither listed nor callable, no
      turn run); --mcp-ask-agent turns it back on over the config; the
-     --mcp-port listener offers it too. With a gateway token it is offered
-     behind the bearer, like every other route: no bearer, 401.
+     --mcp-port listener offers it too, and an "ask" raised by a turn there
+     reaches the desktop feed and is approved through the MAIN listener's
+     /v1/permissions/<id>. With a gateway token it is offered behind the
+     bearer, like every other route: no bearer, 401.
   2. On a default gateway:
      - tools/list has ask_agent with its inputSchema (question required);
      - a call without a question is a tool error, and no turn runs;
@@ -32,9 +34,15 @@ ever called):
      - a named standing agent answers with its own role, in its own
        conversation, and the roster records the run; an unknown agent and
        agent+session together are tool errors.
+  3. Shutdown waits for in-flight turns instead of freeing under them: a
+     default-agent turn and a standing agent's turn, both past their call's
+     timeout and still inside a model call, are told to stop, finish their
+     step and save their transcripts (each saying why it stopped) before
+     the gateway exits cleanly.
 
 usage: mcp_ask_agent_e2e.py <pasclaw-binary>
 """
+import http.client
 import http.server
 import json
 import os
@@ -46,6 +54,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REQUESTS = []
@@ -120,7 +129,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
         last = msgs[-1]
         asked = last_user(body)
         after_tool = last.get("role") == "tool"
-        if 'You are "helper"' in system_of(body):
+        if 'You are "slowpoke"' in system_of(body):
+            # A standing agent that never finishes on its own.
+            time.sleep(2.5)
+            msg, fin = call("memory_search", {"query": "slowpoke"}, n)
+        elif 'You are "helper"' in system_of(body):
             msg, fin = {"role": "assistant", "content": "helper here, answering: " + asked.split("\n")[0]}, "stop"
         elif "SLOWTOOLS" in asked:
             # Slow, and never finished: every round asks for another tool,
@@ -133,6 +146,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
             else:
                 msg, fin = call("write_file", {"path": "mcp-note.txt",
                                                "content": "written through ask_agent"}, n)
+        elif "APPROVEME" in asked:
+            if after_tool:
+                msg, fin = {"role": "assistant", "content": "append_file said: " + text(last)[:300]}, "stop"
+            else:
+                msg, fin = call("append_file", {"path": "approved.txt", "content": "approved"}, n)
         elif "APPENDNOTE" in asked:
             if after_tool:
                 msg, fin = {"role": "assistant", "content": "append_file said: " + text(last)[:300]}, "stop"
@@ -177,6 +195,7 @@ class Gateway:
                        "permissions": [{"tool": "append_file", "effect": "ask"}],
                        "gateway": gw}, f)
         LOG = os.path.join(home, "gateway.log")
+        self.log_start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
         argv = [binary, command, "--port", str(self.port), "--addr", addr, "--no-mcp"] + list(flags)
         env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN=token)
         self.proc = subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -196,6 +215,11 @@ class Gateway:
             self.proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+    def log(self):
+        with open(LOG, errors="replace") as f:
+            f.seek(self.log_start)
+            return f.read()
 
     def post(self, path, obj, timeout=60, bearer=True, expect=200):
         headers = {"content-type": "application/json"}
@@ -232,6 +256,57 @@ class Gateway:
             fail("ask_agent %r: no result: %r" % (args, r))
         res = r["result"]
         return [c.get("text", "") for c in res.get("content") or []], bool(res.get("isError")), r
+
+
+class DesktopFeed:
+    """A desktop on a listener's event feed (not passive, so the gateway
+    counts it and sends asks to it), answering each permission_request it
+    sees through ANSWER_BASE's /v1/permissions/<id>."""
+
+    def __init__(self, base, answer_base, answer="allow"):
+        self.asks, self.statuses = [], []
+        self.answer_base, self.answer = answer_base, answer
+        self.ready = threading.Event()
+        u = urllib.parse.urlparse(base)
+        self.conn = http.client.HTTPConnection(u.hostname, u.port, timeout=120)
+        self.conn.request("GET", "/v1/desktop/events")
+        self.resp = self.conn.getresponse()
+        threading.Thread(target=self.run, daemon=True).start()
+        if not self.ready.wait(10):
+            fail("the desktop event feed never said hello")
+
+    def run(self):
+        try:
+            while True:
+                line = self.resp.readline()
+                if not line:
+                    return
+                line = line.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                ev = json.loads(line[5:].strip())
+                if ev.get("type") == "hello":
+                    self.ready.set()
+                elif ev.get("type") == "permission_request":
+                    ask = ev.get("ask") or {}
+                    self.asks.append(ask)
+                    req = urllib.request.Request(
+                        self.answer_base + "/v1/permissions/" + ask.get("id", ""), method="POST",
+                        data=json.dumps({"answer": self.answer}).encode(),
+                        headers={"content-type": "application/json"})
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            self.statuses.append(r.status)
+                    except urllib.error.HTTPError as e:
+                        self.statuses.append(e.code)
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            return  # the feed closed (close() below, or the gateway stopping)
+
+    def close(self):
+        try:
+            self.conn.close()
+        except OSError:
+            pass
 
 
 def main():
@@ -310,10 +385,26 @@ def main():
                     time.sleep(0.1)
             if "ask_agent" not in gw.tool_names():
                 fail("the --mcp-port listener does not offer ask_agent by default")
+            # A desktop on the MAIN listener's feed; the turn runs from the
+            # companion; its append_file "ask" must be answerable there.
+            feed = DesktopFeed(main_base, main_base, "allow")
+            try:
+                texts, is_err, _ = gw.ask({"question": "APPROVEME please", "timeout_sec": 30})
+            finally:
+                feed.close()
+            if not feed.asks or feed.asks[0].get("tool") != "append_file":
+                fail("the companion turn's ask never reached the desktop feed: %r" % feed.asks)
+            if feed.statuses != [200]:
+                fail("approving the companion turn's ask on the main listener: %r "
+                     "(404 = the ask is held where the desktop cannot answer it)" % feed.statuses)
+            if is_err or "refused" in texts[0] or not os.path.exists(os.path.join(ws, "approved.txt")):
+                fail("the approved append_file did not run: %r" % texts)
             gw.base = main_base
         finally:
             gw.stop()
         ok("`pasclaw serve`, and the --mcp-port listener, offer it by default too")
+        ok("an ask from a --mcp-port turn reaches the desktop feed and is approved on the "
+           "main listener's /v1/permissions/<id>; the tool then runs")
 
         # ---- 2. a default gateway ----
         gw = Gateway(binary, home, pport)
@@ -434,6 +525,47 @@ def main():
             ok("unknown agent, and agent+session together, are tool errors")
         finally:
             gw.stop()
+
+        # ---- 3. shutdown waits for in-flight turns ----
+        gw = Gateway(binary, home, pport)
+        rc = None
+        try:
+            r = gw.post("/v1/agents", {"name": "slowpoke", "role": "You work slowly."})
+            if r.get("name") != "slowpoke":
+                fail("could not create the slow agent: %r" % r)
+            texts, is_err, _ = gw.ask({"question": "SLOWTOOLS drain", "session": "drain-1",
+                                       "timeout_sec": 1})
+            if not is_err or "within 1 s" not in texts[0]:
+                fail("the slow default turn did not time out: %r" % texts)
+            texts, is_err, _ = gw.ask({"question": "keep going", "agent": "slowpoke",
+                                       "timeout_sec": 1})
+            if not is_err or "still working" not in texts[0]:
+                fail("the slow agent turn did not time out: %r" % texts)
+            # Both workers are now inside a 2.5 s model call; nobody waits on them.
+            t0 = time.time()
+            gw.proc.terminate()
+            try:
+                rc = gw.proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                fail("the gateway did not exit within 60 s of SIGTERM")
+            took = time.time() - t0
+        finally:
+            if gw.proc.poll() is None:
+                gw.stop()
+        log = gw.log()
+        if rc != 0:
+            fail("the gateway did not exit cleanly after SIGTERM (exit %r)" % rc)
+        if "ask_agent turn(s) to stop" not in log or "ask_agent turns stopped" not in log:
+            fail("shutdown did not wait for the in-flight ask_agent turns")
+        drained = open(os.path.join(sessions, "mcp-drain-1.json"), errors="replace").read()
+        if "time limit ran out" not in drained:
+            fail("the timed-out default turn did not finish its step and save before exit")
+        path = os.path.join(sessions, "agent-slowpoke.json")
+        agent = open(path, errors="replace").read() if os.path.exists(path) else ""
+        if "the gateway shut down" not in agent:
+            fail("the standing agent's turn was not stopped and saved before exit")
+        ok("SIGTERM with two timed-out turns in flight: shutdown waited %.1f s for them to "
+           "stop at their next step and save, then exited 0" % took)
     finally:
         prov.shutdown()
         shutil.rmtree(home, ignore_errors=True)

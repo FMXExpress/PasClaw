@@ -376,6 +376,9 @@ begin
       MCPServer.DebugIO := Args.Debug;
       MCPServer.SetMCPAllowMutating(Args.MCPAllowWrite);
       MCPServer.SetMCPAskAgent(Args.MCPAskAgent);
+      { Its ask_agent turns run on the main gateway: their permission asks
+        are answered there, and its Stop is what waits for them. }
+      MCPServer.SetMCPAskAgentHost(Server);
       MCPServer.SetMCPOnly(True);
     end;
     try
