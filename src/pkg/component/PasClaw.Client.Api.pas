@@ -255,6 +255,22 @@ type
   { Called for each event as it arrives. Set Stop to end the subscription. }
   TDesktopEventProc = procedure(const Ev: TDesktopEvent; var Stop: Boolean) of object;
 
+  (* One action of a desktop command: what the `desktop` tool asked a
+     screen to do ({"do":"place","key":"app:notes","at":"right",...}). The
+     gateway sends the command to every desktop on its event feed. *)
+  TDesktopAction = record
+    Do_: string;
+    Key, Project, Brief, Title, At, Size, Id, Query, Kind, Template, Agent: string;
+    HasX, HasY, HasW, HasH: Boolean;
+    X, Y, W, H: Double;
+  end;
+  TDesktopActions = array of TDesktopAction;
+
+  TDeskRect = record
+    X, Y, W, H: Double;
+  end;
+  TDeskRects = array of TDeskRect;
+
   { One line off the gateway's log stream, already split into its level tag
     and body so a viewer can colour or filter without re-parsing. }
   TLogLineProc = procedure(const Level, Text_: string;
@@ -722,6 +738,29 @@ function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
   its AskSummary in Line. }
 function ParseDesktopEvent(const Payload: string; out Ev: TDesktopEvent): Boolean;
 
+(* ---- desktop commands ----
+   The web desktop's SHELL_ACTIONS, for a native window manager. The
+   geometry is here, not in the form, so it is the same on both desktops
+   and can be tested without one. *)
+
+{ The actions of a desktop-command event (its Raw). }
+function ParseDesktopActions(const EventJSON: string): TDesktopActions;
+
+{ Actions whose effect outlives the screen -- a project made, a turn
+  started, a page written. The gateway names ONE desktop to run them; the
+  others skip them, or two desktops would build the same app twice. }
+function DesktopActionHasEffects(const Do_: string): Boolean;
+
+{ tile: a grid of ceil(sqrt(n)) columns over the stage, 4 px apart. }
+function TileRects(Count: Integer; StageW, StageH: Double): TDeskRects;
+{ cascade: one size, each step down and to the right. }
+function CascadeRects(Count: Integer; StageW, StageH: Double): TDeskRects;
+(* place: a named region (left, top-right, center...) and a size (full,
+   half, third, quarter), or x/y/w/h. "half" on the left is half the width
+   at full height; in a corner, half of both. Never off the stage. *)
+function PlaceRect(const Cur: TDeskRect; StageW, StageH: Double;
+  const A: TDesktopAction): TDeskRect;
+
 (* ---- the calling context ----
 
    Names whoever is about to make requests, so a trace can say which window
@@ -742,6 +781,7 @@ uses
   PasClaw.JSON,
   PasClaw.Utils,
   DateUtils,                 { MilliSecondsBetween -- request timing }
+  Math,                      { Ceil, Floor, Min, Max -- window geometry }
   IdHTTP, IdGlobal,
   {$IFNDEF FREEPASCALOS}IdSSLOpenSSL,{$ENDIF}   { FreePascalOS: no OpenSSL, see NewHttp }
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
@@ -1227,6 +1267,12 @@ begin
       Ev.Status := Obj.GetStr('state', '')
     else if Ev.EvType = 'page' then
       Ev.Line := Obj.GetStr('title', '')
+    else if Ev.EvType = 'hello' then
+      { the name the gateway knows this reader by }
+      Ev.Id := Obj.GetStr('client', '')
+    else if Ev.EvType = 'desktop-command' then
+      { the one desktop that runs the actions with effects }
+      Ev.Id := Obj.GetStr('target', '')
     else if Ev.EvType = 'permission_request' then
     begin
       { The held call is nested under "ask": its id, and what it would do. }
@@ -1244,6 +1290,184 @@ begin
   finally
     Obj.Free;
   end;
+end;
+
+{ nil, never an exception, for a body that is empty or not JSON. }
+function ParseObjOrNil(const S: string): TJsonObject;
+begin
+  try
+    Result := TJsonObject.Parse(S);
+  except
+    Result := nil;
+  end;
+end;
+
+(* A number in an action, given as a number or as a string of one. Read
+   from the JSON text rather than through a "missing" sentinel: on FPC
+   x86_64 a Double never compares equal to an Extended constant. *)
+function ActionNumber(A: TJsonObject; const Key: string; out V: Double): Boolean;
+var
+  Raw: string;
+  FS: TFormatSettings;
+begin
+  V := 0;
+  Raw := Trim(A.GetRaw(Key, ''));
+  if (Length(Raw) >= 2) and (Raw[1] = '"') then
+    Raw := Trim(Copy(Raw, 2, Length(Raw) - 2));
+  FS := FormatSettings;
+  FS.DecimalSeparator := '.';
+  Result := (Raw <> '') and TryStrToFloat(Raw, V, FS);
+  if not Result then V := 0;
+end;
+
+function ParseDesktopActions(const EventJSON: string): TDesktopActions;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  I, N: Integer;
+  A: TDesktopAction;
+begin
+  SetLength(Result, 0);
+  Root := ParseObjOrNil(EventJSON);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('actions');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          A := Default(TDesktopAction);
+          A.Do_ := Item.GetStr('do', '');
+          A.Key := Item.GetStr('key', '');
+          A.Project := Item.GetStr('project', '');
+          A.Brief := Item.GetStr('brief', '');
+          A.Title := Item.GetStr('title', '');
+          A.At := LowerCase(Item.GetStr('at', ''));
+          A.Size := LowerCase(Item.GetStr('size', ''));
+          A.Id := Item.GetStr('id', '');
+          A.Query := Item.GetStr('query', '');
+          A.Kind := Item.GetStr('kind', '');
+          A.Template := Item.GetStr('template', '');
+          A.Agent := Item.GetStr('agent', '');
+          A.HasX := ActionNumber(Item, 'x', A.X);
+          A.HasY := ActionNumber(Item, 'y', A.Y);
+          A.HasW := ActionNumber(Item, 'w', A.W);
+          A.HasH := ActionNumber(Item, 'h', A.H);
+          Result[N] := A;
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function DesktopActionHasEffects(const Do_: string): Boolean;
+begin
+  Result := (Do_ = 'build_app') or (Do_ = 'edit_app') or
+            (Do_ = 'open_page') or (Do_ = 'team_up');
+end;
+
+function TileRects(Count: Integer; StageW, StageH: Double): TDeskRects;
+var
+  Cols, Rows, I: Integer;
+  CW, CH: Double;
+begin
+  SetLength(Result, 0);
+  if Count <= 0 then Exit;
+  Cols := Ceil(Sqrt(Count));
+  Rows := Ceil(Count / Cols);
+  CW := Floor(StageW / Cols);
+  CH := Floor(StageH / Rows);
+  SetLength(Result, Count);
+  for I := 0 to Count - 1 do
+  begin
+    Result[I].X := (I mod Cols) * CW;
+    Result[I].Y := (I div Cols) * CH;
+    Result[I].W := CW - 4;
+    Result[I].H := CH - 4;
+  end;
+end;
+
+function CascadeRects(Count: Integer; StageW, StageH: Double): TDeskRects;
+var
+  I: Integer;
+  W0, H0: Double;
+begin
+  SetLength(Result, 0);
+  if Count <= 0 then Exit;
+  W0 := Min(720.0, Round(StageW * 0.62));
+  H0 := Min(520.0, Round(StageH * 0.68));
+  SetLength(Result, Count);
+  for I := 0 to Count - 1 do
+  begin
+    Result[I].X := Min(24.0 + I * 26, Max(0.0, StageW - W0 - 8));
+    Result[I].Y := Min(18.0 + I * 24, Max(0.0, StageH - H0 - 8));
+    Result[I].W := W0;
+    Result[I].H := H0;
+  end;
+end;
+
+function PlaceRect(const Cur: TDeskRect; StageW, StageH: Double;
+  const A: TDesktopAction): TDeskRect;
+var
+  F, W, H, X, Y: Double;
+  SplitsX, SplitsY, HasF: Boolean;
+begin
+  W := 0;
+  H := 0;
+  if A.HasW then W := A.W;
+  if A.HasH then H := A.H;
+  HasF := True;
+  if A.Size = 'full' then F := 1
+  else if A.Size = 'half' then F := 0.5
+  else if A.Size = 'third' then F := 1 / 3
+  else if A.Size = 'quarter' then F := 0.25
+  else
+  begin
+    HasF := False;
+    F := 1;
+  end;
+  SplitsX := (Pos('left', A.At) > 0) or (Pos('right', A.At) > 0);
+  SplitsY := (Pos('top', A.At) > 0) or (Pos('bottom', A.At) > 0);
+  if HasF then
+  begin
+    if SplitsX or not SplitsY then W := Round(StageW * F) else W := StageW;
+    if SplitsY or not SplitsX then H := Round(StageH * F) else H := StageH;
+  end;
+  if W <= 0 then W := Cur.W;
+  if H <= 0 then H := Cur.H;
+  W := Max(200.0, Min(W, StageW));
+  H := Max(110.0, Min(H, StageH));
+  X := Cur.X;
+  Y := Cur.Y;
+  if A.HasX then X := A.X;
+  if A.HasY then Y := A.Y;
+  if A.At <> '' then
+  begin
+    if Pos('right', A.At) > 0 then X := StageW - W
+    else if Pos('left', A.At) > 0 then X := 0
+    else X := Round((StageW - W) / 2);
+    if Pos('bottom', A.At) > 0 then Y := StageH - H
+    else if Pos('top', A.At) > 0 then Y := 0
+    else Y := Round((StageH - H) / 2);
+  end;
+  { never off the stage, whatever was asked for }
+  Result.X := Max(0.0, Min(X, StageW - W));
+  Result.Y := Max(0.0, Min(Y, StageH - H));
+  Result.W := W;
+  Result.H := H;
 end;
 
 procedure TEventStream.Consume(const Data: string);
@@ -2334,16 +2558,6 @@ begin
 end;
 
 { ---- needs you ---- }
-
-{ nil, never an exception, for a body that is empty or not JSON. }
-function ParseObjOrNil(const S: string): TJsonObject;
-begin
-  try
-    Result := TJsonObject.Parse(S);
-  except
-    Result := nil;
-  end;
-end;
 
 (* ChildArray, ChildObject and ItemObject hand back non-owning wrappers
    that are the caller's to free (see ParseChatMessages): the desktop asks

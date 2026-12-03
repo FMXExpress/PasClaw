@@ -11,6 +11,7 @@ into, and a steer folded in mid-turn.
 What it answers, from the newest user message:
   - "list the files", with no tool result after it: a list_dir call (which
     the gateway's "ask" rule holds until someone answers it);
+  - "tile the windows": a desktop tool call (tile, then place app:notes);
   - "accents": a reply with accents, a dash and a euro sign;
   - anything else: "answer to <that message>".
 """
@@ -49,6 +50,13 @@ class Model(http.server.BaseHTTPRequestHandler):
                    "tool_calls": [{"id": "call_1", "type": "function",
                                    "function": {"name": "list_dir",
                                                 "arguments": json.dumps({"path": "."})}}]}
+            fin = "tool_calls"
+        elif "tile the windows" in last and not tool_done:
+            acts = {"actions": [{"do": "tile"},
+                                {"do": "place", "key": "app:notes", "at": "right", "size": "half"}]}
+            msg = {"role": "assistant", "content": None,
+                   "tool_calls": [{"id": "call_2", "type": "function",
+                                   "function": {"name": "desktop", "arguments": json.dumps(acts)}}]}
             fin = "tool_calls"
         elif "accents" in last:
             # non-ASCII, for a client that must decode the stream as UTF-8

@@ -183,6 +183,13 @@ type
     { Chat keys with a turn in flight, each a TChatRun (implementation). }
     FChatRuns: TDictionary<string, TObject>;
     FChatSendBtns: TDictionary<string, TButton>;
+    (* Desktop commands (the `desktop` tool), queued by the event thread and
+       run on the timer; and this reader's name, from the feed's hello, which
+       says whether a command's effects are this desktop's to carry out. *)
+    FCmdLock: TCriticalSection;
+    FCommands: TStringList;
+    FMyClient: string;
+    FShellBtn: TButton;
     FBrowsers: TObjectList<TWebBrowser>;
     FSnapshots: TDictionary<TWebBrowser, TImage>;
     { Temp files backing the generated documents -- one live file per key,
@@ -589,6 +596,21 @@ type
     procedure LoadChatHistory(const Key: string);
     { Send, or -- while a turn runs -- Steer (text in the box) or Stop. }
     procedure UpdateChatButton(const Key: string);
+    { A turn of Text in a chat window that is already open. }
+    procedure RunChatTurn(const Project, Text: string);
+    { ---- the shell, and desktop commands ---- }
+    procedure OpenShell;
+    procedure ShellClick(Sender: TObject);
+    function ShellPrompt: string;
+    { What a desktop action did, said where the person will see it. }
+    procedure ShellSay(const Text_: string);
+    { The keyed windows, as the web desktop names them: key=window. }
+    procedure ListWindowKeys(L: TStringList);
+    function WindowByKey(const Key: string): TRetroWindow;
+    procedure RunDesktopCommand(const Raw: string);
+    function RunDesktopAction(const A: TDesktopAction; Mine: Boolean): string;
+    procedure BuildAppFrom(const Title, Brief: string);
+    function ApplyThemeId(const Id: string): Boolean;
     procedure ChatInputChanged(Sender: TObject);
     { A turn's stream, painted into its window (main thread, queued). }
     procedure StreamChunk(const Key, Chunk: string);
@@ -701,6 +723,8 @@ const
   { The key the project-less chat window is filed under. A colon cannot
     appear in a project slug, so this can never collide with a real one. }
   PlainChatKey = ':chat';
+  { The shell: "Ask PasClaw", the conversation that operates the desktop. }
+  ShellChatKey = ':shell';
   { A conversation reopened from the Library, filed under its session id.
     Same reserved-colon rule as above. }
   SessionChatPrefix = ':session:';
@@ -903,6 +927,8 @@ begin
   FChatSessions := TDictionary<string, string>.Create;
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
+  FCmdLock := TCriticalSection.Create;
+  FCommands := TStringList.Create;
   FBrowsers   := TObjectList<TWebBrowser>.Create(False);
   FHtmlFiles  := TDictionary<string, string>.Create;
   FSnapshots  := TDictionary<TWebBrowser, TImage>.Create;
@@ -1089,6 +1115,8 @@ begin
   FreeAndNil(FBrowsers);
   DiscardHtmlFiles;
   FreeAndNil(FChatSendBtns);
+  FreeAndNil(FCommands);
+  FreeAndNil(FCmdLock);
   FreeAndNil(FChatRuns);
   FreeAndNil(FChatSessions);
   FreeAndNil(FChatHistory);
@@ -1122,7 +1150,15 @@ begin
   if Key = vkF11 then
     FullScreen := not FullScreen
   else if (Key = vkRight) and (ssCtrl in Shift) and (ssAlt in Shift) then
-    NextWorkspaceClick(nil);
+    NextWorkspaceClick(nil)
+  { Ctrl+K raises the shell from anywhere, as on the web desktop: what
+    makes it the desktop's command line rather than one more window. }
+  else if (ssCtrl in Shift) and ((Key = vkK) or (UpCase(Char(KeyChar)) = 'K')) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    OpenShell;
+  end;
 end;
 
 { Closing a window frees it, which would leave every field and dictionary
@@ -1361,6 +1397,8 @@ begin
   FNeedsBtn := FDesktop.Taskbar.AddTrayButton('Needs you');
   FNeedsBtn.Visible := False;
   FNeedsBtn.OnClick := NeedsClick;
+  FShellBtn := FDesktop.Taskbar.AddTrayButton('Ask PasClaw');
+  FShellBtn.OnClick := ShellClick;
   FDesktop.Taskbar.Relayout;
 end;
 
@@ -1978,6 +2016,7 @@ begin
   Content.Width := 238;
 
   Y := 2;
+  Item('Ask PasClaw',     'shell',      False);
   Item('Chat',            'chat',       False);
   Item('Browser',         'browser',    False);
   Item('Files',           'files',      False);
@@ -2067,6 +2106,7 @@ begin
   else if Action = 'library' then OpenLibrary
   else if Action = 'log' then OpenLog
   else if Action = 'needs' then OpenNeedsYou
+  else if Action = 'shell' then OpenShell
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -3197,7 +3237,29 @@ begin
     only, and a repaint from here would be a race at best. }
   Stop := (FEventThread = nil) or FEventThread.CheckTerminated;
   if Ev.EvType = '' then Exit;
-  if (Ev.EvType = 'hello') or (Ev.EvType = 'joblog') then Exit;
+  (* Worker-thread rules: these only record. The hello names this reader;
+     a command is run on the timer, on the main thread. *)
+  if Ev.EvType = 'hello' then
+  begin
+    FCmdLock.Acquire;
+    try
+      FMyClient := Ev.Id;
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
+  end;
+  if Ev.EvType = 'desktop-command' then
+  begin
+    FCmdLock.Acquire;
+    try
+      FCommands.Add(Ev.Raw);
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
+  end;
+  if Ev.EvType = 'joblog' then Exit;
   (* The agent changed an app's files, in any conversation: its open window
      reloads (ReloadUpdatedApps, on the timer). Worker-thread rules -- this
      only records when. *)
@@ -3461,6 +3523,8 @@ end;
 procedure TFormMain.ApplyPendingEvents;
 var
   ResLog: TMemo;
+  Cmds: TStringList;
+  I: Integer;
 begin
   if FLayoutDirty then
   begin
@@ -3489,6 +3553,26 @@ begin
     end;
   end;
   ReloadUpdatedApps;
+  { Desktop commands, in the order they came. }
+  Cmds := nil;
+  FCmdLock.Acquire;
+  try
+    if FCommands.Count > 0 then
+    begin
+      Cmds := TStringList.Create;
+      Cmds.Assign(FCommands);
+      FCommands.Clear;
+    end;
+  finally
+    FCmdLock.Release;
+  end;
+  if Cmds <> nil then
+  try
+    for I := 0 to Cmds.Count - 1 do
+      RunDesktopCommand(Cmds[I]);
+  finally
+    Cmds.Free;
+  end;
   if FNeedsDirty then
   begin
     FNeedsDirty := False;
@@ -3868,6 +3952,8 @@ begin
 
   if Project = ResearchChatKey then
     Title := 'Research'
+  else if Project = ShellChatKey then
+    Title := 'Ask PasClaw'
   else if Project = PlainChatKey then
     Title := 'PasClaw'
   else if Copy(Project, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
@@ -3877,7 +3963,10 @@ begin
     Title := Project;
     if ProjectByName(Project, Row) then Title := Row.Title;
   end;
-  W := TrackWindow(FDesktop.CreateWindow(Title + ' -- Chat', 520, 420));
+  if Project = ShellChatKey then
+    W := TrackWindow(FDesktop.CreateWindow(Title, 640, 480))
+  else
+    W := TrackWindow(FDesktop.CreateWindow(Title + ' -- Chat', 520, 420));
   FChatWins.AddOrSetValue(Project, W);
 
   Bar := TLayout.Create(W);
@@ -3961,7 +4050,12 @@ begin
 
   if not FChatTurns.ContainsKey(Project) then
   begin
-    if IsSyntheticChat(Project) then
+    if Project = ShellChatKey then
+      AppendTurn(Project, 'assistant',
+        'Ask anything, describe an app, or tell the desktop what to do: ' +
+        '"tile the windows", "build me a stopwatch", "make the Notes app ' +
+        'dark". Ctrl+K opens this from anywhere.')
+    else if IsSyntheticChat(Project) then
       AppendTurn(Project, 'assistant',
         'Ask PasClaw anything. This window is not tied to a project, so ' +
         'nothing here builds an app.')
@@ -4570,6 +4664,12 @@ begin
   Title := '';
   if Copy(Key, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
     Exit(Copy(Key, Length(SessionChatPrefix) + 1, MaxInt));
+  if Key = ShellChatKey then
+  begin
+    { the web desktop's shell session: one conversation, either desktop }
+    Title := 'Desktop shell';
+    Exit('desktop-shell');
+  end;
   if Key = PlainChatKey then
   begin
     Title := 'Desktop chat';
@@ -4664,12 +4764,10 @@ end;
 
 procedure TFormMain.SendChat(Sender: TObject);
 var
-  Project, Text, Reply, Session, Title, Err: string;
+  Project, Text, Session, Title, Err: string;
   Log, Input: TMemo;
-  Turn: TSessionTurn;
   Pending: Integer;
   Cur: TObject;
-  Run: TChatRun;
 begin
   SetClientContext('Chat');
   Project := (Sender as TButton).TagString;
@@ -4724,6 +4822,21 @@ begin
     StartResearch(Text, FResearchPage);
     Exit;
   end;
+  RunChatTurn(Project, Text);
+end;
+
+procedure TFormMain.RunChatTurn(const Project, Text: string);
+var
+  Reply, Title, Err: string;
+  Log: TMemo;
+  Turn: TSessionTurn;
+  Cur: TObject;
+  Run: TChatRun;
+begin
+  if not FChatLogs.TryGetValue(Project, Log) then Exit;
+  { One turn per window at a time; a second waits for the person to send it
+    again rather than racing the first on one session. }
+  if FChatRuns.ContainsKey(Project) then Exit;
 
   { The turn joins the transcript; the memo is only the live view of the
     reply being streamed, so it starts empty each time. }
@@ -4743,7 +4856,11 @@ begin
   Turn.Session := ChatSessionFor(Project, Title);
   Turn.Title := Title;
   Turn.Text := Text;
-  Turn.System := BuilderPrompt(Project);
+  { the shell's prompt is the desktop as it is NOW: rebuilt every turn }
+  if Project = ShellChatKey then
+    Turn.System := ShellPrompt
+  else
+    Turn.System := BuilderPrompt(Project);
 
   Run := TChatRun.Create;
   Run.Form := Self;
@@ -5587,6 +5704,462 @@ begin
     end);
 end;
 
+{ ------------------------------------------------- the shell, commands -- }
+
+(* The shell -- "Ask PasClaw", as on the web desktop.
+
+   One conversation that operates the desktop: a question, a change to an
+   app, a new app or a request to rearrange the screen all go in the same
+   box, and the model decides which it was. It routes screen work through
+   the `desktop` tool, which the gateway sends to every desktop on the
+   event feed -- including this one, which runs it below.
+
+   The session is the web desktop's, desktop-shell: either desktop shows
+   and continues the same conversation. *)
+
+const
+  { What this desktop carries out, told to the model. One table for the
+    prompt and the runner, so the model is never told of an action that
+    silently does nothing -- the web desktop's rule. Agents and teams are
+    step 5. }
+  ShellActionHelp: array[0..13] of string = (
+    'tile -- lay every open window out side by side',
+    'cascade -- stack the windows stepped from the top left',
+    'minimize_all -- clear the stage, leaving the taskbar',
+    'close_all -- close every open window',
+    'open_app {"project":"<slug>"} -- open a project''s app',
+    'open_chat {"project":"<slug>"} -- open a project''s conversation',
+    'build_app {"title":"<name>","brief":"<what to build>"} -- start a NEW ' +
+      'project and set it building. One per app when asked for several.',
+    'focus {"key":"<window key>"} -- raise a window to the front',
+    'close {"key":"<window key>"} -- close one window',
+    'place {"key":"<window key>","at":"<left|right|top|bottom|top-left|' +
+      'top-right|bottom-left|bottom-right|center>","size":"<full|half|third|' +
+      'quarter>"} -- put a window somewhere. Accepts x/y/w/h instead when ' +
+      'exact pixels are wanted.',
+    'edit_app {"project":"<slug>","brief":"<the change>"} -- change an app ' +
+      'that already exists, in its own conversation',
+    'open_page {"query":"<question>","kind":"search|research"} -- answer a ' +
+      'question as a page in the Browser (research digs deeper)',
+    'theme {"id":"<style name>"} -- change the desktop style',
+    'refresh -- re-read the board and repaint');
+
+procedure TFormMain.ShellClick(Sender: TObject);
+begin
+  OpenShell;
+end;
+
+procedure TFormMain.OpenShell;
+var
+  W: TRetroWindow;
+  Area: TRectF;
+  Input: TMemo;
+begin
+  SetClientContext('Shell');
+  if not FChatWins.TryGetValue(ShellChatKey, W) then
+  begin
+    OpenChat(ShellChatKey);
+    if not FChatWins.TryGetValue(ShellChatKey, W) then Exit;
+    { most of the stage: the surface you came to type into -- unless the
+      saved layout is putting it back where it was }
+    if not FRestoring then
+    begin
+      Area := FDesktop.WindowArea;
+      W.SetBounds(Area.Left + Area.Width * 0.05, Area.Top + Area.Height * 0.05,
+                  Area.Width * 0.9, Area.Height * 0.85);
+    end;
+  end
+  else
+    W.Restore;
+  FDesktop.ActivateWindow(W);
+  if FChatInputs.TryGetValue(ShellChatKey, Input) and (Input <> nil) then
+    Input.SetFocus;
+end;
+
+procedure TFormMain.ListWindowKeys(L: TStringList);
+var
+  Pair: TPair<string, TRetroWindow>;
+
+  procedure Add(const Key: string; W: TRetroWindow);
+  begin
+    if W <> nil then L.AddObject(Key, W);
+  end;
+
+begin
+  L.Clear;
+  Add('projects', FTreeWin);
+  Add('library', FLibraryWin);
+  Add('files', FFilesWin);
+  Add('browser', FBrowserWin);
+  Add('log', FLogWin);
+  Add('needs', FNeedsWin);
+  if (FStylePicker <> nil) and FStylePicker.Visible then Add('display', FStylePicker);
+  for Pair in FChatWins do
+    if Pair.Key = ShellChatKey then Add('shell', Pair.Value)
+    else if Pair.Key = PlainChatKey then Add('chat', Pair.Value)
+    else if Pair.Key = ResearchChatKey then Add('research', Pair.Value)
+    else if Copy(Pair.Key, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
+      Add('session:' + Copy(Pair.Key, Length(SessionChatPrefix) + 1, MaxInt), Pair.Value)
+    else
+      Add('chat:' + Pair.Key, Pair.Value);
+  for Pair in FAppWins do Add('app:' + Pair.Key, Pair.Value);
+  for Pair in FRunWins do Add('proc:' + Pair.Key, Pair.Value);
+end;
+
+function TFormMain.WindowByKey(const Key: string): TRetroWindow;
+var
+  L: TStringList;
+  I: Integer;
+begin
+  Result := nil;
+  L := TStringList.Create;
+  try
+    ListWindowKeys(L);
+    I := L.IndexOf(Key);
+    if I >= 0 then Result := TRetroWindow(L.Objects[I]);
+  finally
+    L.Free;
+  end;
+end;
+
+(* The desktop's state, written into the prompt -- the web desktop's
+   shellPrompt. Without it the model reaches for list_dir and fs_read to
+   rediscover what the window manager already knows. *)
+function TFormMain.ShellPrompt: string;
+var
+  L, Lines: TStringList;
+  I: Integer;
+  W: TRetroWindow;
+  Area: TRectF;
+  Projects, Ws, Line: string;
+begin
+  Area := FDesktop.WindowArea;
+  Lines := TStringList.Create;
+  L := TStringList.Create;
+  try
+    Lines.Add('You are the shell of PasClaw Desktop -- the window manager and the');
+    Lines.Add('assistant at once. Whatever the user types arrives here, and YOU');
+    Lines.Add('decide what it was: a question, a change to an app, a new app, or');
+    Lines.Add('the screen needing rearranging. They should never have to say which.');
+    Lines.Add('');
+    Lines.Add('Route it by calling the `desktop` tool with an actions array, e.g.');
+    Lines.Add('{"actions":[{"do":"tile"}]}. Several actions in one call when the');
+    Lines.Add('user asks for several things.');
+    Lines.Add('');
+    Lines.Add('Actions:');
+    for I := 0 to High(ShellActionHelp) do Lines.Add('  - ' + ShellActionHelp[I]);
+    Lines.Add('');
+    Lines.Add('Reading the request:');
+    Lines.Add('  - about the SCREEN ("tile these", "close that", "open Notes")');
+    Lines.Add('    -> tile / cascade / place / focus / close / open_app');
+    Lines.Add('  - changing an app that EXISTS -> edit_app with its slug, NOT');
+    Lines.Add('    build_app, which would make a second copy');
+    Lines.Add('  - a NEW app ("build me a stopwatch") -> build_app');
+    Lines.Add('  - a question -> open_page, kind research when it wants depth');
+    Lines.Add('  - anything conversational -> just answer, no tool at all');
+    Lines.Add('');
+    Lines.Add('EVERYTHING you need about the desktop is below, current as of this');
+    Lines.Add('message -- do not go looking for it on disk.');
+    Lines.Add('');
+    Lines.Add(Format('Stage: %dx%d (0,0 is its top left)',
+      [Round(Area.Width), Round(Area.Height)]));
+    Ws := '?';
+    for I := 0 to High(FWorkspaces) do
+      if FWorkspaces[I].Active then
+        Ws := IfThenStr(FWorkspaces[I].Label_ <> '', FWorkspaces[I].Label_, FWorkspaces[I].Name);
+    Lines.Add('Style: ' + IfThenStr(FStyleFile <> '',
+      TIOPath.GetFileNameWithoutExtension(FStyleFile), '?') + '   Workspace: ' + Ws);
+    ListWindowKeys(L);
+    Lines.Add(Format('Open windows (%d):', [L.Count]));
+    if L.Count = 0 then Lines.Add('  (none)');
+    for I := 0 to L.Count - 1 do
+    begin
+      W := TRetroWindow(L.Objects[I]);
+      Line := Format('  - %s "%s" %dx%d', [L[I], W.Caption, Round(W.Width), Round(W.Height)]);
+      if W.WindowState = rwsMinimized then Line := Line + ' (minimized)';
+      Lines.Add(Line);
+    end;
+    Projects := '';
+    for I := 0 to High(FProjects) do
+    begin
+      if Projects <> '' then Projects := Projects + ', ';
+      Projects := Projects + FProjects[I].Name;
+      if FProjects[I].HasApp then Projects := Projects + ' [app]';
+      if FProjects[I].Tasks > 0 then
+        Projects := Projects + Format(' %d/%d tasks open',
+          [FProjects[I].OpenTasks, FProjects[I].Tasks]);
+    end;
+    Lines.Add('Projects: ' + IfThenStr(Projects <> '', Projects, '(none)'));
+    Result := Trim(Lines.Text);
+  finally
+    L.Free;
+    Lines.Free;
+  end;
+end;
+
+(* Reported, never silent: a window manager that rearranges the screen
+   without saying what it did is indistinguishable from one that is broken.
+   Into the shell's conversation when it is open; else the status line and
+   the Log, since a command can come from the web desktop or the Agent
+   Console with no conversation here to narrate into. *)
+procedure TFormMain.ShellSay(const Text_: string);
+begin
+  if FChatWins.ContainsKey(ShellChatKey) then
+  begin
+    AppendTurn(ShellChatKey, 'tool', Text_);
+    if not FChatRuns.ContainsKey(ShellChatKey) then RenderTranscript(ShellChatKey);
+  end;
+  Say(Text_);
+  QueueLogEntry('C', 'Desktop', Text_);
+end;
+
+procedure TFormMain.RunDesktopCommand(const Raw: string);
+var
+  Ev: TDesktopEvent;
+  Acts: TDesktopActions;
+  Target, Mine_, Out_: string;
+  Mine: Boolean;
+  I: Integer;
+begin
+  Acts := ParseDesktopActions(Raw);
+  if Length(Acts) = 0 then Exit;
+  Target := '';
+  if ParseDesktopEvent(Raw, Ev) then Target := Ev.Id;
+  FCmdLock.Acquire;
+  try
+    Mine_ := FMyClient;
+  finally
+    FCmdLock.Release;
+  end;
+  { No target -- an older gateway -- means run them: one desktop doing the
+    work is what happened before targets existed. }
+  Mine := (Target = '') or (Target = Mine_);
+  for I := 0 to High(Acts) do
+  begin
+    if (not Mine) and DesktopActionHasEffects(Acts[I].Do_) then
+      { silent: the screen that IS doing it narrates }
+      Continue;
+    try
+      Out_ := RunDesktopAction(Acts[I], Mine);
+    except
+      on E: Exception do Out_ := '(' + Acts[I].Do_ + ' failed: ' + E.Message + ')';
+    end;
+    if Out_ <> '' then ShellSay(Out_);
+  end;
+  MarkLayoutDirty;
+end;
+
+function TFormMain.RunDesktopAction(const A: TDesktopAction; Mine: Boolean): string;
+var
+  L: TStringList;
+  W: TRetroWindow;
+  Area: TRectF;
+  Rects: TDeskRects;
+  R, CurR: TDeskRect;
+  I: Integer;
+  Row: TProjectRow;
+  Q: string;
+begin
+  Area := FDesktop.WindowArea;
+  if (A.Do_ = 'tile') or (A.Do_ = 'cascade') then
+  begin
+    L := TStringList.Create;
+    try
+      { what is on the stage: every window not minimized }
+      for I := 0 to FDesktop.WindowCount - 1 do
+      begin
+        W := FDesktop.Windows[I];
+        if W.Visible and (W.WindowState <> rwsMinimized) then L.AddObject('', W);
+      end;
+      if A.Do_ = 'tile' then
+        Rects := TileRects(L.Count, Area.Width, Area.Height)
+      else
+        Rects := CascadeRects(L.Count, Area.Width, Area.Height);
+      for I := 0 to L.Count - 1 do
+      begin
+        W := TRetroWindow(L.Objects[I]);
+        if W.WindowState = rwsMaximized then W.ToggleMaximize;
+        W.SetBounds(Area.Left + Rects[I].X, Area.Top + Rects[I].Y,
+                    Rects[I].W, Rects[I].H);
+        if A.Do_ = 'cascade' then FDesktop.ActivateWindow(W);
+      end;
+      Result := Format('%s %d window(s)', [IfThenStr(A.Do_ = 'tile', 'tiled', 'cascaded'), L.Count]);
+    finally
+      L.Free;
+    end;
+    Exit;
+  end;
+  if A.Do_ = 'minimize_all' then
+  begin
+    L := TStringList.Create;
+    try
+      for I := 0 to FDesktop.WindowCount - 1 do
+        if FDesktop.Windows[I].Visible and
+           (FDesktop.Windows[I].WindowState <> rwsMinimized) then
+          L.AddObject('', FDesktop.Windows[I]);
+      for I := 0 to L.Count - 1 do TRetroWindow(L.Objects[I]).Minimize;
+      Result := Format('minimized %d', [L.Count]);
+    finally
+      L.Free;
+    end;
+    Exit;
+  end;
+  if A.Do_ = 'close_all' then
+  begin
+    I := FDesktop.WindowCount;
+    CloseAllWindows;
+    Exit(Format('closed %d', [I - FDesktop.WindowCount]));
+  end;
+  if A.Do_ = 'open_app' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(open_app: no project ' + A.Project + ')');
+    OpenApp(A.Project);
+    Exit('opening ' + A.Project);
+  end;
+  if A.Do_ = 'open_chat' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(open_chat: no project ' + A.Project + ')');
+    OpenChat(A.Project);
+    Exit('opened chat for ' + A.Project);
+  end;
+  if (A.Do_ = 'focus') or (A.Do_ = 'close') or (A.Do_ = 'place') then
+  begin
+    W := WindowByKey(A.Key);
+    if W = nil then Exit('(' + A.Do_ + ': no window ' + A.Key + ')');
+    if A.Do_ = 'focus' then
+    begin
+      W.Restore;
+      FDesktop.ActivateWindow(W);
+      Exit('focused ' + A.Key);
+    end;
+    if A.Do_ = 'close' then
+    begin
+      W.Close;
+      Exit('closed ' + A.Key);
+    end;
+    if W.WindowState = rwsMaximized then W.ToggleMaximize;
+    if W.WindowState = rwsMinimized then W.Restore;
+    CurR.X := W.Position.X - Area.Left;
+    CurR.Y := W.Position.Y - Area.Top;
+    CurR.W := W.Width;
+    CurR.H := W.Height;
+    R := PlaceRect(CurR, Area.Width, Area.Height, A);
+    W.SetBounds(Area.Left + R.X, Area.Top + R.Y, R.W, R.H);
+    FDesktop.ActivateWindow(W);
+    Exit(Format('placed %s at %d,%d %dx%d',
+      [A.Key, Round(R.X), Round(R.Y), Round(R.W), Round(R.H)]));
+  end;
+  if A.Do_ = 'build_app' then
+  begin
+    if Trim(A.Brief + A.Title) = '' then Exit('(build_app: nothing to build)');
+    BuildAppFrom(A.Title, IfThenStr(A.Brief <> '', A.Brief, A.Title));
+    Exit('building ' + IfThenStr(A.Title <> '', A.Title, A.Brief));
+  end;
+  if A.Do_ = 'edit_app' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(edit_app: no project ' + A.Project + ')');
+    Q := IfThenStr(A.Brief <> '', A.Brief, A.Title);
+    if Q = '' then Exit('(edit_app: no change given)');
+    OpenChat(A.Project);
+    if FChatRuns.ContainsKey(A.Project) then
+      Exit('(edit_app: ' + A.Project + ' is busy with a turn; ask again when it ends)');
+    RunChatTurn(A.Project, Q);
+    Exit('editing ' + A.Project);
+  end;
+  if A.Do_ = 'open_page' then
+  begin
+    Q := IfThenStr(A.Query <> '', A.Query, IfThenStr(A.Brief <> '', A.Brief, A.Title));
+    if Q = '' then Exit('(open_page: no question)');
+    OpenBrowser('');
+    if A.Kind = 'research' then
+    begin
+      StartResearch(Q, '');
+      Exit('researching ' + Q);
+    end;
+    if FBrowserQuery <> nil then
+    begin
+      FBrowserQuery.Text := Q;
+      RunPageQuery(pkeSearch);
+    end;
+    Exit('answering ' + Q);
+  end;
+  if A.Do_ = 'theme' then
+  begin
+    if ApplyThemeId(A.Id) then Exit('style ' + A.Id);
+    Exit('(theme: no style called ' + A.Id + ' here)');
+  end;
+  if A.Do_ = 'refresh' then
+  begin
+    RefreshProjects;
+    Exit('refreshed');
+  end;
+  { open_agent and team_up are the web desktop's; agents and teams come to
+    this desktop next. Said, not dropped. }
+  Result := '(' + A.Do_ + ': not on this desktop yet)';
+end;
+
+(* A new project, set building: what build_app and the web desktop's
+   createAppFrom do. The gateway picks a free name, so "build me a calendar"
+   makes a new project rather than landing in the suite's calendar. *)
+procedure TFormMain.BuildAppFrom(const Title, Brief: string);
+var
+  Name_, Slug: string;
+begin
+  Name_ := Trim(Title);
+  if Name_ = '' then
+  begin
+    Name_ := Trim(Brief);
+    if Length(Name_) > 40 then Name_ := Trim(Copy(Name_, 1, 40));
+  end;
+  Slug := '';
+  Async('Build',
+    procedure
+    begin
+      Slug := FClient.CreateProject(Name_);
+    end,
+    procedure
+    begin
+      if Slug = '' then
+      begin
+        ShellSay('(build_app: the gateway made no project: ' + FClient.LastError + ')');
+        Exit;
+      end;
+      RefreshProjects;
+      OpenChat(Slug);
+      RunChatTurn(Slug, Brief);
+    end);
+end;
+
+{ A style by name: the .style files beside the exe, matched ignoring case,
+  spaces and dashes, so "synth wave" finds SynthWave. }
+function TFormMain.ApplyThemeId(const Id: string): Boolean;
+var
+  Files: TArray<string>;
+  F, Want: string;
+
+  function Norm(const S: string): string;
+  begin
+    Result := LowerCase(StringReplace(StringReplace(StringReplace(S, ' ', '', [rfReplaceAll]),
+      '-', '', [rfReplaceAll]), '_', '', [rfReplaceAll]));
+  end;
+
+begin
+  Result := False;
+  if (FStyleDir = '') or (Trim(Id) = '') then Exit;
+  Want := Norm(Id);
+  Files := TDirectory.GetFiles(FStyleDir, '*.style');
+  for F in Files do
+    if Norm(TIOPath.GetFileNameWithoutExtension(F)) = Want then
+    begin
+      FStyleFile := F;
+      FSkinFile := '';
+      FillSkinList;
+      ApplyCurrentStyle;
+      SavePrefs;
+      Exit(True);
+    end;
+end;
+
 { ----------------------------------------------------- process apps -- }
 
 
@@ -6102,7 +6675,11 @@ begin
   if FNeedsWin   <> nil then Add('needs', '', FNeedsWin);
   Keys := FChatWins.Keys.ToArray;
   for Key in Keys do
-    if FChatWins.TryGetValue(Key, W) and (W <> nil) then Add('chat', Key, W);
+    if FChatWins.TryGetValue(Key, W) and (W <> nil) then
+    begin
+      if Key = ShellChatKey then Add('shell', '', W)
+      else Add('chat', Key, W);
+    end;
   Keys := FAppWins.Keys.ToArray;
   for Key in Keys do
     if FAppWins.TryGetValue(Key, W) and (W <> nil) then Add('app', Key, W);
@@ -6305,6 +6882,11 @@ begin
       end
       else if Fn = 'log' then begin OpenLog; Opened := FLogWin; end
       else if Fn = 'needs' then begin OpenNeedsYou; Opened := FNeedsWin; end
+      else if Fn = 'shell' then
+      begin
+        OpenShell;
+        if not FChatWins.TryGetValue(ShellChatKey, Opened) then Opened := nil;
+      end
       else if Fn = 'browser' then begin OpenBrowser(Arg); Opened := FBrowserWin; end
       else if (Fn = 'chat') and (Arg <> '') then
       begin

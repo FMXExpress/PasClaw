@@ -56,6 +56,7 @@ type
   public
     Hello: Boolean;
     AskLine: string;
+    ClientId, CommandRaw, CommandTarget: string;
     constructor Create(AC: TPasClawClient);
     procedure OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
   end;
@@ -80,7 +81,16 @@ end;
 procedure TWatch.OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
 begin
   Stop := Terminated;
-  if Ev.EvType = 'hello' then Hello := True;
+  if Ev.EvType = 'hello' then
+  begin
+    Hello := True;
+    ClientId := Ev.Id;
+  end;
+  if Ev.EvType = 'desktop-command' then
+  begin
+    CommandTarget := Ev.Id;
+    CommandRaw := Ev.Raw;
+  end;
   if Ev.EvType = 'permission_request' then AskLine := Ev.Line;
 end;
 
@@ -169,6 +179,7 @@ var
   N: TNeedsYou;
   I, Pending: Integer;
   Started: Boolean;
+  Acts: TDesktopActions;
 begin
   CC := TPasClawClient.Create(Base);
   CT := TPasClawClient.Create(Base);
@@ -255,6 +266,27 @@ begin
                'the held call''s event named it: ' + W.AskLine);
     ExpectInt(NeedsYouCount(CC.NeedsYou), 0, 'and nothing waits any more');
 
+    { The desktop tool: the gateway sends the command to every desktop and
+      names one -- the only one listening here -- to run its effects. }
+    Turn.Session := 'desktop-shell';
+    Turn.Text := 'tile the windows';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    for I := 1 to 30 do
+    begin
+      if W.CommandRaw <> '' then Break;
+      Sleep(100);
+    end;
+    ExpectTrue(W.ClientId <> '', 'the hello names this reader');
+    ExpectStr(W.CommandTarget, W.ClientId, 'a desktop command names this desktop to run it');
+    Acts := ParseDesktopActions(W.CommandRaw);
+    ExpectInt(Length(Acts), 2, 'with the actions the model asked for');
+    if Length(Acts) = 2 then
+    begin
+      ExpectStr(Acts[0].Do_, 'tile', 'tile first');
+      ExpectTrue((Acts[1].Key = 'app:notes') and (Acts[1].At = 'right') and
+                 (Acts[1].Size = 'half'), 'then place, with its key, region and size');
+    end;
+
     ExpectTrue(not CC.Steer('', 'x', Pending, Err) and (Err <> ''), 'a steer needs a session');
     ExpectTrue(not CC.Steer('desktop-client-api', '  ', Pending, Err) and (Err <> ''),
                'and some text');
@@ -290,6 +322,9 @@ var
   Ev: TDesktopEvent;
   ST: TSessionTurn;
   Bytes: TBytes;
+  DA: TDesktopActions;
+  Rects: TDeskRects;
+  CurR, R: TDeskRect;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -487,6 +522,56 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
     (Ev.Status = 'exited'), 'an app event''s state is its status');
   ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+
+  { ---- desktop commands ---- }
+  DA := ParseDesktopActions('{"type":"desktop-command","target":"d1","actions":[' +
+    '{"do":"place","key":"app:mail","at":"Top-Right","size":"quarter"},' +
+    '{"do":"place","key":"log","x":10,"y":"20","w":300,"h":200},{"do":"tile"},7]}');
+  ExpectInt(Length(DA), 3, 'a command''s actions, skipping one that is not an object');
+  if Length(DA) = 3 then
+  begin
+    ExpectTrue((DA[0].Key = 'app:mail') and (DA[0].At = 'top-right') and
+               (DA[0].Size = 'quarter'), 'a region and size, lower-cased');
+    ExpectTrue(DA[1].HasX and DA[1].HasY and (DA[1].Y = 20) and (DA[1].W = 300),
+               'pixels, as numbers or as strings');
+    ExpectTrue(not DA[2].HasX, 'and none when none were given');
+  end;
+  ExpectTrue(ParseDesktopEvent('{"type":"hello","client":"d7"}', Ev) and (Ev.Id = 'd7'),
+    'the hello names this reader');
+  ExpectTrue(ParseDesktopEvent('{"type":"desktop-command","target":"d7","actions":[]}', Ev) and
+    (Ev.Id = 'd7'), 'a command names the desktop that runs its effects');
+  ExpectTrue(DesktopActionHasEffects('build_app') and DesktopActionHasEffects('open_page') and
+    not DesktopActionHasEffects('tile') and not DesktopActionHasEffects('place'),
+    'only what outlives the screen has effects');
+  Rects := TileRects(5, 1000, 600);
+  ExpectInt(Length(Rects), 5, 'five windows tiled');
+  if Length(Rects) = 5 then
+  begin
+    { 3 columns, 2 rows }
+    ExpectTrue((Rects[0].X = 0) and (Rects[0].W = 329) and (Rects[0].H = 296),
+               'in a grid of three columns and two rows');
+    ExpectTrue((Rects[4].X = 333) and (Rects[4].Y = 300), 'the fifth in the second row');
+  end;
+  Rects := CascadeRects(30, 1000, 600);
+  ExpectTrue((Rects[0].X = 24) and (Rects[0].W = 620) and (Rects[0].H = 408), 'a cascade starts top left');
+  ExpectTrue((Rects[29].X = 1000 - 620 - 8) and (Rects[29].Y = 600 - 408 - 8),
+             'and never steps off the stage');
+  CurR.X := 50; CurR.Y := 60; CurR.W := 400; CurR.H := 300;
+  DA := ParseDesktopActions('{"actions":[{"do":"place","at":"left","size":"half"},' +
+    '{"do":"place","at":"top-right","size":"half"},{"do":"place","at":"center"},' +
+    '{"do":"place","x":5000,"y":-40},{"do":"place","w":50,"h":20}]}');
+  R := PlaceRect(CurR, 1000, 600, DA[0]);
+  ExpectTrue((R.X = 0) and (R.Y = 0) and (R.W = 500) and (R.H = 600),
+             'left half: half the width, full height');
+  R := PlaceRect(CurR, 1000, 600, DA[1]);
+  ExpectTrue((R.X = 500) and (R.Y = 0) and (R.W = 500) and (R.H = 300),
+             'a corner half: half of both');
+  R := PlaceRect(CurR, 1000, 600, DA[2]);
+  ExpectTrue((R.X = 300) and (R.Y = 150) and (R.W = 400), 'center keeps the size');
+  R := PlaceRect(CurR, 1000, 600, DA[3]);
+  ExpectTrue((R.X = 600) and (R.Y = 0), 'pixels off the stage are pulled back');
+  R := PlaceRect(CurR, 1000, 600, DA[4]);
+  ExpectTrue((R.W = 200) and (R.H = 110), 'and a window is never smaller than 200 x 110');
 
   { ---- a character split across two reads of a stream ---- }
   SetLength(Bytes, 5);
