@@ -143,6 +143,11 @@ type
        writes several files and a burst is one reload, not five. *)
     FAppUpdates: TDictionary<string, Int64>;
     FAppUpdateLock: TCriticalSection;
+    (* Apps with unsaved work in them, from app-dirty events (event thread,
+       under FAppUpdateLock). A reload would throw the work away, so an
+       update to one is held and offered on the window's bar instead. *)
+    FAppDirty: TDictionary<string, Boolean>;
+    FAppHeldBars: TDictionary<string, TLayout>;
     { GET /v1/desktop/config's apps origin (--apps-port), read once. }
     FAppsOrigin: string;
     FAppsOriginKnown: Boolean;
@@ -448,6 +453,8 @@ type
     function Inform(const ACaption, AMessage: string): TRetroWindow;
     { app-updated: reload the windows of apps that have been quiet a moment. }
     procedure ReloadUpdatedApps;
+    procedure ReloadAppWindow(const Project: string);
+    procedure AppReloadClick(Sender: TObject);
     { Needs you: read the queue off-thread, then count it and paint it. }
     procedure LoadNeedsYou;
     procedure UpdateNeedsButton;
@@ -1099,6 +1106,8 @@ begin
   FAppPageUrls := TDictionary<string, string>.Create;
   FAppUpdates := TDictionary<string, Int64>.Create;
   FAppUpdateLock := TCriticalSection.Create;
+  FAppDirty := TDictionary<string, Boolean>.Create;
+  FAppHeldBars := TDictionary<string, TLayout>.Create;
   FChatLogs   := TDictionary<string, TMemo>.Create;
   FChatTurns  := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatFlows  := TDictionary<string, TVertScrollBox>.Create;
@@ -1359,6 +1368,8 @@ begin
   FreeAndNil(FAppBrowsers);
   FreeAndNil(FAppPageUrls);
   FreeAndNil(FAppUpdates);
+  FreeAndNil(FAppDirty);
+  FreeAndNil(FAppHeldBars);
   FreeAndNil(FAppUpdateLock);
   FreeAndNil(FChatWins);
   FreeAndNil(FNodeRefs);
@@ -1636,6 +1647,13 @@ begin
       { the browser was the window's }
       FAppBrowsers.Remove(Key);
       FAppPageUrls.Remove(Key);
+      FAppHeldBars.Remove(Key);
+      FAppUpdateLock.Acquire;
+      try
+        FAppDirty.Remove(Key);     { the work went with the window }
+      finally
+        FAppUpdateLock.Release;
+      end;
     end;
   end;
 end;
@@ -2679,6 +2697,13 @@ begin
   FAppWins.Clear;
   FAppBrowsers.Clear;
   FAppPageUrls.Clear;
+  FAppHeldBars.Clear;
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Clear;
+  finally
+    FAppUpdateLock.Release;
+  end;
   FRunWins.Clear; FRunLogs.Clear; FRunHeads.Clear;
   FStylePicker := nil; FStyleList := nil; FSkinList := nil;
   FLibraryWin := nil; FLibraryList := nil;
@@ -3553,6 +3578,18 @@ begin
   (* The agent changed an app's files, in any conversation: its open window
      reloads (ReloadUpdatedApps, on the timer). Worker-thread rules -- this
      only records when. *)
+  { An app says it has unsaved work, or saved it. Only recorded here; the
+    timer decides what an update does with it. }
+  if (Ev.EvType = 'app-dirty') and (Ev.Project <> '') then
+  begin
+    FAppUpdateLock.Acquire;
+    try
+      FAppDirty.AddOrSetValue(Ev.Project, Ev.Status = 'dirty');
+    finally
+      FAppUpdateLock.Release;
+    end;
+    Exit;
+  end;
   if (Ev.EvType = 'app-updated') and (Ev.Project <> '') then
   begin
     FAppUpdateLock.Acquire;
@@ -3929,9 +3966,9 @@ var
   Due: TStringList;
   Pair: TPair<string, Int64>;
   Now_: Int64;
-  Browser: TWebBrowser;
-  Url: string;
+  Bar: TLayout;
   I: Integer;
+  Dirty: Boolean;
 begin
   if (FAppUpdates = nil) or (FAppUpdateLock = nil) then Exit;
   { milliseconds since 1899: one clock for both threads, in every Delphi }
@@ -3949,12 +3986,55 @@ begin
       FAppUpdateLock.Release;
     end;
     for I := 0 to Due.Count - 1 do
-      if FAppBrowsers.TryGetValue(Due[I], Browser) and (Browser <> nil) and
-         FAppPageUrls.TryGetValue(Due[I], Url) then
-        Browser.URL := AppReloadURL(Url, Now_);
+    begin
+      if not FAppBrowsers.ContainsKey(Due[I]) then Continue;
+      FAppUpdateLock.Acquire;
+      try
+        Dirty := FAppDirty.TryGetValue(Due[I], Dirty) and Dirty;
+      finally
+        FAppUpdateLock.Release;
+      end;
+      (* The live preview -- but NOT over unsaved work. A reload throws the
+         page away with whatever was typed into it, so the update is
+         OFFERED instead: the bar says so, the typing survives, and the
+         reload happens when the person says. The web desktop does the
+         same with its "Updated -- Reload" button. *)
+      if Dirty then
+      begin
+        if FAppHeldBars.TryGetValue(Due[I], Bar) and (Bar <> nil) then
+          Bar.Visible := True;
+      end
+      else
+        ReloadAppWindow(Due[I]);
+    end;
   finally
     Due.Free;
   end;
+end;
+
+{ A fresh page: the new version, and no unsaved work in it any more. }
+procedure TFormMain.ReloadAppWindow(const Project: string);
+var
+  Browser: TWebBrowser;
+  Url: string;
+  Bar: TLayout;
+begin
+  if not (FAppBrowsers.TryGetValue(Project, Browser) and (Browser <> nil) and
+          FAppPageUrls.TryGetValue(Project, Url)) then Exit;
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Remove(Project);
+  finally
+    FAppUpdateLock.Release;
+  end;
+  if FAppHeldBars.TryGetValue(Project, Bar) and (Bar <> nil) then
+    Bar.Visible := False;
+  Browser.URL := AppReloadURL(Url, MilliSecondsBetween(Now, 0));
+end;
+
+procedure TFormMain.AppReloadClick(Sender: TObject);
+begin
+  ReloadAppWindow((Sender as TButton).TagString);
 end;
 
 (* Repair the snapshot swap if it ever gets stuck.
@@ -5519,14 +5599,43 @@ end;
 procedure TFormMain.BuildAppWindow(const Project: string; const App: TAppRow);
 var
   W: TRetroWindow;
-  Host: TLayout;
+  Host, Bar: TLayout;
   Browser: TWebBrowser;
   Snap: TImage;
   Url: string;
+  B: TButton;
+  L: TLabel;
 begin
   W := TrackWindow(FDesktop.CreateWindow(App.Name, App.Width, App.Height + 24));
   FAppWins.AddOrSetValue(Project, W);
   W.OnActiveChanged := BrowserActiveChanged;
+
+  { "This app was rebuilt" -- shown only while an update is held over
+    unsaved work (ReloadUpdatedApps). Outside the browser, which paints
+    over anything placed on it. }
+  Bar := TLayout.Create(W);
+  Bar.Parent := W.Client;
+  Bar.Align := TAlignLayout.Bottom;
+  Bar.Height := 44;
+  Bar.Padding.Rect := TRectF.Create(6, 3, 4, 3);
+  Bar.Visible := False;
+  B := TButton.Create(W);
+  B.Parent := Bar;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Text := 'Reload';
+  B.TagString := Project;
+  B.OnClick := AppReloadClick;
+  L := TLabel.Create(W);
+  L.Parent := Bar;
+  L.Align := TAlignLayout.Client;
+  { wrapped, not trimmed: an app window can be narrow, and the half that
+    would be cut is the half that says what Reload costs }
+  L.WordWrap := True;
+  L.Margins.Right := 6;
+  L.Text := 'Rebuilt while you had unsaved changes. Reload shows the new ' +
+            'version and discards them.';
+  FAppHeldBars.AddOrSetValue(Project, Bar);
 
   Host := TLayout.Create(W);
   Host.Parent := W.Client;
@@ -5561,6 +5670,13 @@ begin
   Url := AppPageURL(FClient.BaseURL, FAppsOrigin, Project, App.URL);
   FAppPageUrls.AddOrSetValue(Project, Url);
   FAppBrowsers.AddOrSetValue(Project, Browser);
+  { a new page has nothing unsaved in it, whatever an earlier one said }
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Remove(Project);
+  finally
+    FAppUpdateLock.Release;
+  end;
   Browser.URL := AppReloadURL(Url, MilliSecondsBetween(Now, 0));
   TrackBrowser(Browser, Snap);
   MarkLayoutDirty;

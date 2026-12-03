@@ -1125,6 +1125,27 @@ begin
                      '"exists":false', 'deleted key is gone');
   ExpectStatus('PUT', '/v1/apps/nope/state/k', 'v', 400, 'state on a missing project');
 
+  { --- unsaved work, from an app that is not in a frame ---
+    Its SDK has no parent page to tell, so it tells the gateway, which
+    passes it on to the desktops. Subscribed first: PublishRaw does no
+    work when nobody is listening. }
+  Sub := DesktopSubscribe;
+  try
+    ExpectStatus('PUT', '/v1/apps/spam-filter/dirty', '1', 200,
+                 'an app says it has unsaved work');
+    ExpectTrue(SawEvent(Sub, '"type":"app-dirty","project":"spam-filter","dirty":true'),
+               'and the desktops hear it');
+    ExpectStatus('PUT', '/v1/apps/spam-filter/dirty', '0', 200, 'and that it saved');
+    ExpectTrue(SawEvent(Sub, '"type":"app-dirty","project":"spam-filter","dirty":false'),
+               'which they hear too');
+  finally
+    DesktopUnsubscribe(Sub);
+  end;
+  ExpectStatus('PUT', '/v1/apps/spam-filter/dirty', 'maybe', 400, 'it is one or the other');
+  ExpectStatus('GET', '/v1/apps/spam-filter/dirty', '', 405, 'and it is said, not read');
+  ExpectStatus('PUT', '/v1/apps/no-app/dirty', '1', 404,
+               'a project with no app has no unsaved work to report');
+
   { ------------------------------------------------- run consent + surfaces -- }
   { An html app is served, never run -- asking to run one is a 400, not a
     silently-spawned process. }
@@ -1316,6 +1337,8 @@ begin
              'an app may reach its own state');
   ExpectTrue(IsAppScopedPath('/v1/apps/spam-filter/read/cron'),
              'an app may reach its read window');
+  ExpectTrue(IsAppScopedPath('/v1/apps/spam-filter/dirty'),
+             'an app may say it has unsaved work');
   ExpectTrue(not IsAppScopedPath('/v1/apps/spam-filter'),
              'the manifest is desktop business, not app business');
   ExpectTrue(not IsAppScopedPath('/v1/apps/spam-filter/run'),

@@ -304,11 +304,13 @@ type
     EvType:  string;   { projects | project | task | job | joblog | app | page |
                          page-progress | workspace | hello | gap | decision |
                          permission_request | permission_resolved |
-                         desktop-command | agent | agent-activity }
+                         desktop-command | agent | agent-activity |
+                         app-updated | app-dirty }
     Project: string;
     Task:    string;
     Id:      string;
-    Status:  string;   { job/task status, app run state, progress phase }
+    Status:  string;   { job/task status, app run state, progress phase;
+                         app-dirty: 'dirty' or 'clean' }
     Line:    string;   { job log line, page title, progress detail }
     Raw:     string;
   end;
@@ -1402,6 +1404,11 @@ begin
     end
     else if Ev.EvType = 'app' then
       Ev.Status := Obj.GetStr('state', '')
+    else if Ev.EvType = 'app-dirty' then
+    begin
+      if Obj.GetBool('dirty', False) then Ev.Status := 'dirty'
+                                     else Ev.Status := 'clean';
+    end
     else if Ev.EvType = 'page' then
       Ev.Line := Obj.GetStr('title', '')
     else if Ev.EvType = 'hello' then
@@ -3891,6 +3898,9 @@ begin
   Started := Now;
   { no token: the request a window with no token makes }
   Http := NewHttp(FBaseURL, '', 10000);
+  { registered like every other request, so closing the desktop can cut a
+    probe that stalls rather than wait out its timeouts }
+  TrackHttp(Http);
   try
     try
       Http.Request.Accept := 'text/html';
@@ -3907,6 +3917,7 @@ begin
     end;
     Trace('GET', Url, Code, MilliSecondsBetween(Now, Started), '');
   finally
+    UntrackHttp(Http);
     Http.Free;
   end;
 end;

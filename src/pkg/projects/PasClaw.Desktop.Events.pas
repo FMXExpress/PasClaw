@@ -160,6 +160,11 @@ procedure PublishAgentActivity(const Name, Tool, Detail: string);
    showing that app reloads it. *)
 procedure PublishAppUpdated(const Project, Session: string);
 
+(* An app that is not in a frame has unsaved work in it, or no longer has
+   (PUT /v1/apps/<p>/dirty, from its SDK). A desktop showing the app holds
+   a reload over unsaved work and offers it instead. *)
+procedure PublishAppDirty(const Project: string; Dirty: Boolean);
+
 (* Conversation Session is now linked to Project (TSessionMeta.Project): a
    client showing that conversation shows the project's app beside it. *)
 procedure PublishSessionProject(const Project, Session: string);
@@ -449,6 +454,14 @@ procedure PublishAppUpdated(const Project, Session: string);
 begin
   PublishRaw('{"type":"app-updated","project":"' + Esc(Project) +
              '","session":"' + Esc(Session) + '"}');
+end;
+
+procedure PublishAppDirty(const Project: string; Dirty: Boolean);
+const
+  Flag: array[Boolean] of string = ('false', 'true');
+begin
+  PublishRaw('{"type":"app-dirty","project":"' + Esc(Project) +
+             '","dirty":' + Flag[Dirty] + '}');
 end;
 
 procedure PublishSessionProject(const Project, Session: string);

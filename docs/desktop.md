@@ -505,6 +505,23 @@ generates per project:
 </script>
 ```
 
+**Unsaved work.** A desktop reloads an app's window when the agent changes the
+app, and a reload throws away whatever was typed into it and not saved. The
+SDK reports it: the first `input` or `change` marks the app as having unsaved
+work, and a successful `pasclaw.set` / `setJSON` marks it saved
+(`pasclaw.markDirty()` and `pasclaw.markClean()` are there for an app that
+saves some other way). While it has unsaved work, a desktop holds the reload
+and offers it: **Reload** in the window. In a frame (the web desktop) the SDK
+tells the frame's parent page. As the top-level page -- the native desktop's
+app window, or a tab -- it has no parent, so it tells the gateway instead:
+
+```
+PUT    /v1/apps/<project>/dirty           body "1" (unsaved work) or "0" (saved)
+```
+
+Nothing is stored. The gateway passes it on to the desktops as an `app-dirty`
+event. Like the state routes, it is open to the apps origin.
+
 It works as an ES module too (`<script type="module" src="pasclaw.js">`), so
 an app written as modules -- a WebGPU game importing its own `./game.js` --
 needs nothing special; see [The frame key](#the-frame-key).
@@ -692,6 +709,8 @@ poll. Events are small JSON objects with a monotonic `seq`:
 
 Types: `projects`, `project`, `task`, `job`, `joblog`, `app`, `app-updated`
 (the agent changed an app's files -- an open window of it reloads),
+`app-dirty` (`"dirty":true|false`: an app that is not in a frame has unsaved
+work, or saved it -- a reload of it waits),
 `session-project` (a conversation is now linked to a project), `page`,
 `workspace`, `turn-queued`, `agent`, plus `hello` on connect, `ping` on an idle
 feed, and `gap` after an overflow.

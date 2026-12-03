@@ -66,6 +66,14 @@ class Model(http.server.BaseHTTPRequestHandler):
                    "tool_calls": [{"id": "call_3", "type": "function",
                                    "function": {"name": "desktop", "arguments": json.dumps(acts)}}]}
             fin = "tool_calls"
+        elif "rewrite the notes app" in last and not tool_done:
+            # a write into an app's folder: the gateway announces app-updated
+            args = {"path": "projects/notes/app/index.html",
+                    "content": "<!doctype html><p>notes, rebuilt</p>"}
+            msg = {"role": "assistant", "content": None,
+                   "tool_calls": [{"id": "call_4", "type": "function",
+                                   "function": {"name": "write_file", "arguments": json.dumps(args)}}]}
+            fin = "tool_calls"
         elif "accents" in last:
             # non-ASCII, for a client that must decode the stream as UTF-8
             msg, fin = {"role": "assistant", "content": "caf\u00e9 \u2014 na\u00efve, 5 \u20ac"}, "stop"

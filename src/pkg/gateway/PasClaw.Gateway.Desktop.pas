@@ -644,12 +644,14 @@ begin
   if not HasPrefix(Doc, '/v1/apps/') then Exit;
   Segs := PathSegments(Doc);
   try
-    { v1 / apps / <project> / (state|read) [/ <key>] -- the manifest route
-      (3 segments) is deliberately NOT included: it carries the declared
-      permissions and window geometry, which is desktop business. }
+    { v1 / apps / <project> / (state|read|action|dirty) [/ <key>] -- the
+      manifest route (3 segments) is deliberately NOT included: it carries
+      the declared permissions and window geometry, which is desktop
+      business. }
     if Segs.Count < 4 then Exit;
     Tail := LowerCase(Segs[3]);
-    Result := (Tail = 'state') or (Tail = 'read') or (Tail = 'action');
+    Result := (Tail = 'state') or (Tail = 'read') or (Tail = 'action') or
+              (Tail = 'dirty');
   finally
     Segs.Free;
   end;
@@ -3560,7 +3562,7 @@ var
   Arr: TJsonArray;
   Keys: TStringList;
   I: Integer;
-  Consented: Boolean;
+  Consented, Dirty: Boolean;
   Run: TRunInfo;
 begin
   Result := True;
@@ -3701,6 +3703,43 @@ begin
        asks for a sync. Same rule as the read surface: the names are listed
        here and nothing else resolves, so widening the surface is a
        deliberate edit rather than an emergent property. *)
+    (* PUT /v1/apps/<p>/dirty -- "1": the app has unsaved work; "0": it no
+       longer has. From the SDK of an app that is not in a frame (the FMX
+       desktop's app windows, a tab), which has no parent page to tell.
+       Nothing is stored: it goes out as an app-dirty event, and a desktop
+       showing the app holds a reload over the work rather than throwing
+       it away. App-scoped like state -- the most it can do is delay a
+       reload. *)
+    if LowerCase(Segs[3]) = 'dirty' then
+    begin
+      if (Method <> 'PUT') and (Method <> 'POST') then
+      begin
+        ReplyErr(Resp, 405, 'method not allowed');
+        Exit;
+      end;
+      if Segs.Count <> 4 then
+      begin
+        ReplyErr(Resp, 404, 'no such route');
+        Exit;
+      end;
+      if not GetApp(Project, App) or not App.Exists then
+      begin
+        ReplyErr(Resp, 404, 'no app');
+        Exit;
+      end;
+      Val := Trim(Body);
+      if (Val = '1') or SameText(Val, 'true') then Dirty := True
+      else if (Val = '0') or SameText(Val, 'false') then Dirty := False
+      else
+      begin
+        ReplyErr(Resp, 400, 'send 1 (unsaved work) or 0 (saved)');
+        Exit;
+      end;
+      PublishAppDirty(Project, Dirty);
+      ReplyOK(Resp);
+      Exit;
+    end;
+
     if LowerCase(Segs[3]) = 'action' then
     begin
       if Method <> 'POST' then

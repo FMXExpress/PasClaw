@@ -37,8 +37,19 @@ FMX side, built with RAD Studio and looked at under Wine.
 - **Live reload.** `app-updated` (the agent changed an app's files, in any
   conversation) reloads that app's open window once its project has been
   quiet for 400 ms -- one change writes several files, and a burst is one
-  reload. The web desktop also holds a reload while the app reports unsaved
-  input; a native window has no such channel, so it reloads.
+  reload.
+- **Not over unsaved work.** The web desktop holds a reload while the app
+  reports unsaved input, which the SDK tells the frame's parent page. A
+  native window has no parent page, so the SDK of a top-level app tells the
+  gateway instead (`PUT /v1/apps/<p>/dirty`), which sends `app-dirty` on
+  the feed. While an app has unsaved work, an update shows a bar in its
+  window: "Rebuilt while you had unsaved changes. Reload shows the new
+  version and discards them." **Reload** clears the flag, as a reload or a
+  newly opened window does. `make test-app-dirty-e2e` types into an app
+  opened top-level in headless Chromium, and sees the gateway send
+  `app-dirty` true, then false after a save. Under Wine, the bar showed for
+  a dirty app's update, Reload took it away, and a clean update showed
+  none.
 - Tests: `client_api_tests` checks the address rules offline, and against
   two live gateways -- one plain (its config has no apps origin; its pages
   need no token) and one started with `PASCLAW_GATEWAY_TOKEN` (its pages

@@ -17,11 +17,23 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}
   cthreads,   { Indy uses TThread; FPC/Linux needs the pthreads driver first }
   {$ENDIF}{$ENDIF}
-  SysUtils, Classes, PasClaw.JSON, PasClaw.Client.Api;
+  SysUtils, Classes, DateUtils, Sockets, PasClaw.JSON, PasClaw.Client.Api;
 
 var Failures: Integer = 0;
 
 type
+  { Cancels a client's requests from another thread after a delay, as
+    closing the desktop does. }
+  TCanceller = class(TThread)
+  private
+    FClient: TPasClawClient;
+    FDelayMs: Integer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AClient: TPasClawClient; ADelayMs: Integer);
+  end;
+
   { Catches OnTrace so the assertions can look at what was reported. A class
     because the callback is a method pointer. }
   TTracer = class
@@ -108,6 +120,39 @@ procedure Fail_(const Msg: string);
 begin
   WriteLn('FAIL: ' + Msg);
   Inc(Failures);
+end;
+
+constructor TCanceller.Create(AClient: TPasClawClient; ADelayMs: Integer);
+begin
+  FClient := AClient;
+  FDelayMs := ADelayMs;
+  inherited Create(False);
+end;
+
+procedure TCanceller.Execute;
+begin
+  Sleep(FDelayMs);
+  FClient.CancelAll;
+end;
+
+(* A port that takes connections and never answers: the kernel completes
+   the handshake for a listening socket nobody accepts on, so a request
+   connects and then waits on a reply that does not come. *)
+function SilentListener(out Port: Word): TSocket;
+var
+  A: TInetSockAddr;
+  L: TSockLen;
+begin
+  Result := fpSocket(AF_INET, SOCK_STREAM, 0);
+  FillChar(A, SizeOf(A), 0);
+  A.sin_family := AF_INET;
+  A.sin_port := 0;
+  A.sin_addr.s_addr := htonl($7F000001);
+  fpBind(Result, @A, SizeOf(A));
+  fpListen(Result, 4);
+  L := SizeOf(A);
+  fpGetSockName(Result, @A, @L);
+  Port := ntohs(A.sin_port);
 end;
 
 procedure ExpectTrue(Cond: Boolean; const Msg: string);
@@ -402,6 +447,10 @@ var
   Tracer: TTracer;
   Msgs: TChatMessages;
   Taken, Sibs: TClientStrings;
+  Silent: TSocket;
+  SilentPort: Word;
+  Canceller: TCanceller;
+  T0: TDateTime;
 begin
   { ---- UI block parsing: pure string work, so it runs with no gateway ---- }
   { The happy path: prose around a wizard block. }
@@ -592,6 +641,31 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
     '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
     (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
+
+  { ---- an app with unsaved work ---- }
+  ExpectTrue(ParseDesktopEvent('{"seq":3,"type":"app-dirty","project":"notes","dirty":true}', Ev) and
+             (Ev.EvType = 'app-dirty') and (Ev.Project = 'notes') and (Ev.Status = 'dirty'),
+             'app-dirty reads as dirty');
+  ExpectTrue(ParseDesktopEvent('{"type":"app-dirty","project":"notes","dirty":false}', Ev) and
+             (Ev.Status = 'clean'), 'and as clean');
+
+  { ---- a stalled app-page probe is cancelled with the rest ----
+    Closing the desktop calls CancelAll and then waits only so long; a
+    probe it cannot reach runs on into a freed client. }
+  Silent := SilentListener(SilentPort);
+  C2 := TPasClawClient.Create('http://127.0.0.1:' + IntToStr(SilentPort));
+  try
+    Canceller := TCanceller.Create(C2, 300);
+    T0 := Now;
+    C2.AppPageNeedsToken('http://127.0.0.1:' + IntToStr(SilentPort) + '/apps/x/');
+    ExpectTrue(MilliSecondsBetween(Now, T0) < 5000,
+      'CancelAll cuts a stalled probe (' + IntToStr(MilliSecondsBetween(Now, T0)) + ' ms)');
+    Canceller.WaitFor;
+    Canceller.Free;
+  finally
+    C2.Free;
+    CloseSocket(Silent);
+  end;
 
   { ---- naming a new project (the shell's Plan and Build) ---- }
   { the server's GoalToTitle cases (teams_tests), capitalised as the web
