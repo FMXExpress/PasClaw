@@ -82,6 +82,11 @@ function PascalStringLiteral(const S: string): string;
 function AsciiJSON(const S: string): string;
 { JSON text indented two spaces per level. }
 function PrettyJSON(const S: string): string;
+{ S as an environment variable name: upper case, any other character '_'.
+  The Python export reads provider P's key from ExportEnvName(P) + '_API_KEY'
+  and an HTTP MCP server S's auth header from 'MCP_' + ExportEnvName(S) +
+  '_AUTH'. }
+function ExportEnvName(const S: string): string;
 
 function ExportWorkflowPython(const Spec: TWorkflowSpec; Cfg: TConfig): string;
 function ExportWorkflowPascal(const Spec: TWorkflowSpec): string;
@@ -330,6 +335,11 @@ begin
   for i := 1 to Length(Result) do
     if not CharInSet(Result[i], ['A'..'Z', '0'..'9', '_']) then
       Result[i] := '_';
+end;
+
+function ExportEnvName(const S: string): string;
+begin
+  Result := EnvName(S);
 end;
 
 procedure AddUnique(var A: TStringArray; const S: string);

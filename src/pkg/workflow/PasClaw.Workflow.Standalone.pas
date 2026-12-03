@@ -15,6 +15,10 @@
   writes them.
 
     --input NAME=VALUE   a workflow input (repeatable)
+    --inputs-file PATH   the inputs as a JSON object ({"name": "value", ...});
+                         a value left "" counts as not given, and --input
+                         wins over the file (an app made from a workflow
+                         with --kind fpc|delphi runs with its inputs.json)
     --json               print the outputs as one JSON object
     --no-files           do not write the outputs to the workspace
     --verbose            keep PasClaw's info log on stderr
@@ -72,7 +76,7 @@ var
 begin
   WriteLn(Spec.Name + ' -- ' + Spec.Description);
   WriteLn;
-  WriteLn('Usage: ' + Usage + ' [--input NAME=VALUE ...] [--json] [--no-files] [--verbose]');
+  WriteLn('Usage: ' + Usage + ' [--input NAME=VALUE ...] [--inputs-file FILE] [--json] [--no-files] [--verbose]');
   WriteLn;
   if Length(Spec.Inputs) = 0 then WriteLn('Inputs: (none)')
   else
@@ -92,6 +96,7 @@ begin
   end;
   WriteLn;
   WriteLn('  --input NAME=VALUE  a workflow input (repeatable)');
+  WriteLn('  --inputs-file FILE  the inputs as a JSON object; a "" value counts as not given');
   WriteLn('  --json              print the outputs as JSON');
   WriteLn('  --no-files          do not write the outputs to the workspace');
   WriteLn('  --verbose           show PasClaw''s log on stderr');
@@ -113,12 +118,64 @@ begin
   RegisterSkills(Result, LoadSkillManifests(GetHome));
 end;
 
+{ The inputs in an --inputs-file: a JSON object, each value a string (a
+  number or true/false as its JSON text); a value left "" is not given, so
+  a required input still has to be filled in. False with Err when the file
+  cannot be read or is not an object. }
+function ReadInputsFile(const Path: string; Inputs: TJsonObject; out Err: string): Boolean;
+var
+  Body, V: string;
+  O: TJsonObject;
+  Keys: TStringList;
+  i: Integer;
+begin
+  Result := False;
+  Err := '';
+  if not FileExists(Path) then
+  begin
+    Err := 'no inputs file "' + Path + '"';
+    Exit;
+  end;
+  try
+    Body := ReadFileText(Path);
+  except
+    on E: Exception do
+    begin
+      Err := 'cannot read "' + Path + '": ' + E.Message;
+      Exit;
+    end;
+  end;
+  O := JsonTryParse(Body);
+  if O = nil then
+  begin
+    Err := '"' + Path + '" is not a JSON object of inputs ({"name": "value", ...})';
+    Exit;
+  end;
+  try
+    Keys := O.Keys;
+    try
+      for i := 0 to Keys.Count - 1 do
+      begin
+        V := O.GetRaw(Keys[i], '');
+        if Copy(V, 1, 1) = '"' then V := O.GetStr(Keys[i], '')
+        else if (V = 'null') or (Copy(V, 1, 1) = '{') or (Copy(V, 1, 1) = '[') then V := '';
+        if V <> '' then Inputs.PutStr(Keys[i], V);
+      end;
+    finally
+      Keys.Free;
+    end;
+  finally
+    O.Free;
+  end;
+  Result := True;
+end;
+
 function RunWorkflowCommand(const SpecJSON, Usage: string; const Args: array of string): Integer;
 var
   Spec: TWorkflowSpec;
-  Err, Name, Value, InputsJSON, OutJSON, OutErrs, Dir, DirErr, Text, Desc: string;
+  Err, Name, Value, InputsJSON, OutJSON, OutErrs, Dir, DirErr, Text, Desc, InputsFile: string;
   Inputs, OutObj: TJsonObject;
-  Keys: TStringList;
+  Keys, Given: TStringList;
   i, Eq: Integer;
   AsJSON, NoFiles, Verbose, Ok: Boolean;
   Cfg: TConfig;
@@ -136,7 +193,9 @@ begin
   AsJSON := False;
   NoFiles := False;
   Verbose := False;
+  InputsFile := '';
   Inputs := TJsonObject.Create;
+  Given := TStringList.Create;    { the --input NAME=VALUE pairs, applied after the file }
   try
     i := 0;
     while i <= High(Args) do
@@ -149,6 +208,17 @@ begin
       else if Args[i] = '--json' then AsJSON := True
       else if Args[i] = '--no-files' then NoFiles := True
       else if Args[i] = '--verbose' then Verbose := True
+      else if (Args[i] = '--inputs-file') or (Copy(Args[i], 1, 14) = '--inputs-file=') then
+      begin
+        if Args[i] = '--inputs-file' then
+        begin
+          if i = High(Args) then begin WriteLn(ErrOutput, 'error: --inputs-file needs a file'); Exit(2); end;
+          Inc(i);
+          InputsFile := Args[i];
+        end
+        else
+          InputsFile := Copy(Args[i], 15, MaxInt);
+      end
       else if (Args[i] = '--input') or (Copy(Args[i], 1, 8) = '--input=') then
       begin
         if Args[i] = '--input' then
@@ -161,8 +231,7 @@ begin
           Value := Copy(Args[i], 9, MaxInt);
         Eq := Pos('=', Value);
         if Eq < 2 then begin WriteLn(ErrOutput, 'error: --input wants NAME=VALUE, got "' + Value + '"'); Exit(2); end;
-        Name := Copy(Value, 1, Eq - 1);
-        Inputs.PutStr(Name, Copy(Value, Eq + 1, MaxInt));
+        Given.Add(Value);
       end
       else
       begin
@@ -171,15 +240,31 @@ begin
       end;
       Inc(i);
     end;
+    if (InputsFile <> '') and not ReadInputsFile(InputsFile, Inputs, Err) then
+    begin
+      WriteLn(ErrOutput, 'error: ' + Err);
+      Exit(2);
+    end;
+    for i := 0 to Given.Count - 1 do
+    begin
+      Eq := Pos('=', Given[i]);
+      Name := Copy(Given[i], 1, Eq - 1);
+      Inputs.PutStr(Name, Copy(Given[i], Eq + 1, MaxInt));
+    end;
     for i := 0 to High(Spec.Inputs) do
       if Spec.Inputs[i].Required and not Inputs.Has(Spec.Inputs[i].Name) then
       begin
-        WriteLn(ErrOutput, 'error: missing required input "' + Spec.Inputs[i].Name + '" (--input ' +
-                Spec.Inputs[i].Name + '=...)');
+        if InputsFile <> '' then
+          WriteLn(ErrOutput, 'error: missing required input "' + Spec.Inputs[i].Name + '" (fill it in in ' +
+                  InputsFile + ', or --input ' + Spec.Inputs[i].Name + '=...)')
+        else
+          WriteLn(ErrOutput, 'error: missing required input "' + Spec.Inputs[i].Name + '" (--input ' +
+                  Spec.Inputs[i].Name + '=...)');
         Exit(2);
       end;
     InputsJSON := Inputs.ToJSON;
   finally
+    Given.Free;
     Inputs.Free;
   end;
 

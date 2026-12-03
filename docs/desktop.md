@@ -365,6 +365,54 @@ conversation (`desktop-<slug>`, the one this desktop opens), and
 window there too: the exact command from the gateway's 409, the declared
 permissions, Run / Stop / Open and the log.
 
+### Apps made from a workflow
+
+A saved [workflow](./workflows.md) becomes an app with one step: **Make
+app** in the web UI's Workflow editor, `pasclaw workflow app <id> [--kind
+html|python|fpc|delphi] [--project NAME]`, or `POST
+/v1/workflows/<id>/app` with `{"kind": ..., "project": ...}` (answers
+`{project, kind, open, app}`). Each makes a new project -- named after the
+workflow, or the name given; a taken name gets `-2`, `-3`, ... and a suite
+app's name (`notes`, `mail`, ...) is never used -- writes its app, and tells
+open desktops, which show it at once. `/desktop?open=<project>` opens it.
+Its `app.json` names the workflow in a `workflow` field. The four kinds and
+how each one runs are in [Workflows → Make it an app](./workflows.md#make-it-an-app).
+
+An `html` app is a page with a form for the workflow's inputs; Run calls
+the action `workflow` through the SDK:
+
+```js
+await pasclaw.action("workflow", { inputs: { topic: "cats" } });
+// {ok: true, workflow: "summ", outputs: {summary: "..."}, nodes: [...], output_dir: "..."}
+await pasclaw.action("workflow", { describe: true });   // {id, name, description, inputs, outputs}
+```
+
+What that action can and cannot do:
+
+- It runs **the workflow the app's own `app.json` names** -- the saved one,
+  as it is now, so editing the workflow changes the app with no new app.
+  Nothing in the request can name another workflow or send steps: the body
+  is read for `inputs` (strings; a number or true/false as its text) or
+  `describe`, and nothing else. Only making the app writes the `workflow`
+  field; the `project` tool keeps it when it merges a manifest but cannot
+  set it.
+- It runs through the same dispatch and gates as `POST
+  /v1/workflows/<id>/run`: every step under the [permission
+  rules](./workflows.md#every-step-goes-through-the-same-gates), an `ask`
+  refused (there is nobody to ask). Declared outputs are written to the
+  workspace as `pasclaw workflow run` writes them.
+- It is bounded: the answer comes within 10 minutes (else 504, and the run
+  finishes in the background with its result dropped), and one run of a
+  workflow from apps goes at a time (another is 429). A blank required
+  input is 400, a workflow that is gone 404, and a gateway with workflows
+  off answers 404.
+- Like every action, on the shared `--apps-port` origin it is reachable by
+  any app opened there standalone; inside a desktop window the broker sends
+  it only for the window's own project.
+
+The SDK waits up to 15 minutes for an action's answer (10 s for a state
+call).
+
 ### Opening an app from a link
 
 `/desktop?open=<project>` opens the desktop with that project's app on it:
@@ -572,11 +620,13 @@ implements, and only for the project each one belongs to:
 | `cron-add` / `cron-remove` | Calendar | schedule an installed skill |
 | `mail-sync` | Mail | fetch from IMAP |
 | `mail-draft` | Mail | summarise a message and draft a reply |
+| `workflow` | an app made from a workflow | run the workflow its `app.json` names ([below](#apps-made-from-a-workflow)) |
 
 An unknown action and a real action asked for by the wrong project both
 answer **404**. The pairing is the security property, not the name list:
 without it any app could drive `memory-forget` and edit what the assistant
-knows about you.
+knows about you. For `workflow` the pairing is the app's own manifest: an
+app whose `app.json` names no workflow has no such action.
 
 **Why the indirection.** App frames are sandboxed *without*
 `allow-same-origin`, so generated code cannot reach the desktop's DOM or the

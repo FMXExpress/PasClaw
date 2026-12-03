@@ -1,6 +1,6 @@
 ﻿(*
   PasClaw.Cmd.Workflow -- `pasclaw workflow list | pending | show | approve |
-  reject | run | export | import`.
+  reject | run | export | app | import`.
 
   A workflow the agent saves (workflow_save) is staged for the operator,
   not saved, unless config.workflows_auto_approve is on: it runs, and is
@@ -34,6 +34,8 @@ uses
   PasClaw.Workflow.Export,  { export --lang python | pascal | workflow }
   PasClaw.Workflow.Share,   { import of a workflow file }
   PasClaw.Workflow.Standalone,  { run }
+  PasClaw.Workflow.App,         { app }
+  PasClaw.Projects.Store,       { ProjectAppDir }
   PasClaw.Config,
   PasClaw.Utils;
 
@@ -46,6 +48,7 @@ begin
   PrintLn('       pasclaw workflow reject <id>');
   PrintLn('       pasclaw workflow run <id> [--input NAME=VALUE ...] [--json] [--no-files]');
   PrintLn('       pasclaw workflow export <id> --lang python|pascal|workflow [-o FILE]');
+  PrintLn('       pasclaw workflow app <id> [--kind html|python|fpc|delphi] [--project NAME]');
   PrintLn('       pasclaw workflow import <file|url> [--as <new-id>] [--replace] [--approve]');
   PrintLn;
   PrintLn('  list     Saved workflows, each with the tool name it is served as.');
@@ -56,9 +59,17 @@ begin
   PrintLn('           --sha256 refuses if the staged file changed since `show`.');
   PrintLn('  reject   Discard the staged workflow.');
   PrintLn('  run      Run a saved workflow here, through the same gates; prints its outputs.');
+  PrintLn('           --inputs-file FILE reads the inputs from a JSON object.');
   PrintLn('  export   The workflow as code: a standalone Python script (python), an Object');
   PrintLn('           Pascal program on PasClaw''s engine (pascal), or the portable workflow');
   PrintLn('           file to share (workflow). Printed to stdout unless -o FILE.');
+  PrintLn('  app      Make the workflow an app: a new project (named after the workflow, or');
+  PrintLn('           --project; a taken name gets -2, -3, ...) whose app runs it, opened on');
+  PrintLn('           the desktop like any other app. --kind html (the default): a page with');
+  PrintLn('           a form for the inputs that runs the saved workflow through PasClaw, so');
+  PrintLn('           editing the workflow changes the app. python: the Python export and a');
+  PrintLn('           main.py serving the same form. fpc | delphi: the Object Pascal export,');
+  PrintLn('           built against PasClaw''s sources (PASCLAW_SRC), its inputs in inputs.json.');
   PrintLn('  import   Load a workflow file (a path or an http(s) URL). It is staged for');
   PrintLn('           approval like an agent''s workflow; --approve saves it at once.');
   PrintLn('           --as renames it; --replace replaces a workflow of the same id.');
@@ -134,6 +145,57 @@ begin
     end;
   end;
   PrintErr('wrote ' + OutFile + ' (' + Lang + ')');
+  Result := 0;
+end;
+
+function DoApp(const Argv: array of string): Integer;
+var
+  Id, Kind, ProjectName, Project, AppKind, Err: string;
+  Cfg: TConfig;
+  i: Integer;
+begin
+  Id := '';
+  Kind := '';
+  ProjectName := '';
+  i := 1;
+  while i <= High(Argv) do
+  begin
+    if (Argv[i] = '--kind') and (i < High(Argv)) then begin Kind := Argv[i + 1]; Inc(i, 2); Continue; end;
+    if (Argv[i] = '--project') and (i < High(Argv)) then begin ProjectName := Argv[i + 1]; Inc(i, 2); Continue; end;
+    if Copy(Argv[i], 1, 2) = '--' then
+    begin
+      PrintLnErr('unknown option ' + Argv[i]);
+      PrintLnErr('Usage: pasclaw workflow app <id> [--kind html|python|fpc|delphi] [--project NAME]');
+      Exit(2);
+    end;
+    if Id = '' then Id := Argv[i];
+    Inc(i);
+  end;
+  if Id = '' then
+  begin
+    PrintLnErr('Usage: pasclaw workflow app <id> [--kind html|python|fpc|delphi] [--project NAME]');
+    Exit(2);
+  end;
+  if WorkflowAppKind(Kind) = '' then
+  begin
+    PrintLnErr(Format('unknown app kind "%s" (use html, python, fpc or delphi)', [Kind]));
+    Exit(2);
+  end;
+  Cfg := LoadConfig;
+  if not MakeWorkflowApp(Id, Kind, ProjectName, Cfg, Project, AppKind, Err) then
+  begin
+    PrintLn(Ansi.Red + '✗ ' + Ansi.Reset + 'could not make the app: ' + Err);
+    Exit(1);
+  end;
+  PrintLn(Ansi.Green + '✓ ' + Ansi.Reset + 'made the ' + AppKind + ' app "' + Project + '" from the workflow ' + Id);
+  PrintLn('  Its files: ' + ProjectAppDir(Project));
+  PrintLn('  Open it on the desktop: http://127.0.0.1:' + IntToStr(Cfg.Gateway.Port) + '/desktop?open=' +
+          Project + ' (with the gateway running)');
+  if AppKind = 'html' then
+    PrintLn('  It runs the workflow as saved: edit the workflow and the app follows.')
+  else
+    PrintLn('  It carries a copy of the workflow: after editing the workflow, make the app again.' +
+            ' See its README.md.');
   Result := 0;
 end;
 
@@ -361,6 +423,7 @@ begin
   else if Sub = 'reject'  then Result := DoReject(Argv)
   else if Sub = 'run'     then Result := DoRun(Argv)
   else if Sub = 'export'  then Result := DoExport(Argv)
+  else if Sub = 'app'     then Result := DoApp(Argv)
   else if Sub = 'import'  then Result := DoImport(Argv)
   else if (Sub = 'help') or (Sub = '-h') or (Sub = '--help') then
   begin

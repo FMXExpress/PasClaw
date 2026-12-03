@@ -790,6 +790,84 @@ begin
   ExpectTrue(not IsAppFrameRequest('GET', '/v1/apps/spam-filter/state/k', 'null'), 'not the API');
 end;
 
+{ ------------------------------------------- the app action `workflow` -- }
+
+var
+  GWfCalls: Integer = 0;
+  GWfGotId, GWfGotBody: string;
+
+{ Stands in for the gateway's RunWorkflowForApp: records what it was asked
+  to run, answers like a run that went well. }
+procedure FakeWorkflowAppRunner(const WorkflowId, Body: string;
+  out Status: Integer; out Answer: string);
+begin
+  Inc(GWfCalls);
+  GWfGotId := WorkflowId;
+  GWfGotBody := Body;
+  Status := 200;
+  Answer := '{"ok":true,"workflow":"' + WorkflowId + '","outputs":{"summary":"done"}}';
+end;
+
+(* An app made from a workflow runs THAT workflow: the id comes from its
+   own app.json, whatever the request body names; an app whose manifest
+   names none has no such action; with no runner the gateway says so. *)
+procedure TestWorkflowAppAction;
+var
+  Err, Dir: string;
+  R: TDesktopResponse;
+begin
+  if CreateProject('Made From Flow', 'made-from-flow', '', Err) = '' then
+  begin
+    Fail_('workflow app project: ' + Err);
+    Exit;
+  end;
+  Dir := ProjectAppDir('made-from-flow');
+  ForceDirectories(Dir);
+  WriteFileText(JoinPath(Dir, 'app.json'),
+    '{"name":"Made","kind":"html","entry":"index.html","workflow":"mine"}');
+  WriteFileText(JoinPath(Dir, 'index.html'), '<script src="pasclaw.js"></script>');
+  if CreateProject('Plain Html', 'plain-html', '', Err) = '' then
+  begin
+    Fail_('plain project: ' + Err);
+    Exit;
+  end;
+  Dir := ProjectAppDir('plain-html');
+  ForceDirectories(Dir);
+  WriteFileText(JoinPath(Dir, 'app.json'), '{"name":"Plain","kind":"html","entry":"index.html"}');
+
+  ExpectTrue(AppWorkflowId('made-from-flow') = 'mine', 'the app names its workflow');
+  ExpectTrue(IsAppScopedPath('/v1/apps/made-from-flow/action/workflow'),
+             'the action is reachable from the apps origin, like the others');
+
+  SetWorkflowAppRunner(nil);
+  ExpectStatus('POST', '/v1/apps/made-from-flow/action/workflow', '{"inputs":{}}', 503,
+               'no runner: the gateway says it does not run workflows');
+
+  SetWorkflowAppRunner(FakeWorkflowAppRunner);
+  GWfCalls := 0;
+  ExpectStatus('POST', '/v1/apps/made-from-flow/action/workflow',
+               '{"workflow":"theirs","id":"theirs","inputs":{"topic":"cats"}}', 200,
+               'the action runs');
+  ExpectTrue(GWfCalls = 1, 'the runner was called once');
+  ExpectTrue(GWfGotId = 'mine', 'it runs the app''s own workflow, not the one the body names -- got "' +
+             GWfGotId + '"');
+  ExpectTrue(GWfGotBody = '{"workflow":"theirs","id":"theirs","inputs":{"topic":"cats"}}',
+             'the body reaches the runner as data, unchanged');
+  ExpectBodyContains('POST', '/v1/apps/made-from-flow/action/workflow', '{"describe":true}',
+                     '"workflow":"mine"', 'the runner''s answer is the action''s');
+
+  GWfCalls := 0;
+  ExpectStatus('POST', '/v1/apps/plain-html/action/workflow', '{"inputs":{}}', 404,
+               'an app made otherwise has no workflow action');
+  ExpectStatus('POST', '/v1/apps/spam-filter/action/workflow', '{"workflow":"mine"}', 404,
+               'and cannot borrow one by naming it');
+  ExpectTrue(GWfCalls = 0, 'neither reached the runner');
+  ExpectStatus('GET', '/v1/apps/made-from-flow/action/workflow', '', 405, 'the action is POST');
+  if Req('POST', '/v1/apps/plain-html/action/workflow', '', R) then
+    ExpectTrue(Pos('names none', R.Body) > 0, 'the refusal says why: ' + R.Body);
+  SetWorkflowAppRunner(nil);
+end;
+
 var
   R: TDesktopResponse;
   Err, AppDir, Slug, Blueprint: string;
@@ -1849,6 +1927,8 @@ begin
     'same-origin references are fine');
   ExpectTrue(OffOriginHosts('<p>see https://example.com in prose</p>') = '',
     'a URL in text content is not a load either');
+
+  TestWorkflowAppAction;
 
   if Failures = 0 then
     WriteLn('desktop_routes_tests: OK')

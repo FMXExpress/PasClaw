@@ -81,6 +81,13 @@ function GetApp(const Project: string; out Info: TAppInfo): Boolean;
 function WriteApp(const Project: string; const Info: TAppInfo;
   out Err: string): Boolean;
 
+(* The workflow an app was made from: app.json's "workflow", which only
+   `pasclaw workflow app` / POST /v1/workflows/<id>/app writes (the
+   `project` tool merges the fields it knows and keeps this one as it is).
+   '' when the manifest names none. The app action `workflow` runs this
+   workflow and no other. *)
+function AppWorkflowId(const Project: string): string;
+
 { True when the app can be opened in a desktop window without running
   anything (page/html). }
 function AppIsServable(const Info: TAppInfo): Boolean;
@@ -513,6 +520,25 @@ begin
   Result := True;
 end;
 
+function AppWorkflowId(const Project: string): string;
+var
+  Dir, Path: string;
+  Obj: TJsonObject;
+begin
+  Result := '';
+  Dir := ProjectAppDir(Project);
+  if Dir = '' then Exit;
+  Path := JoinPath(Dir, 'app.json');
+  if not FileExists(Path) then Exit;
+  Obj := JsonTryParse(ReadFileText(Path));
+  if Obj = nil then Exit;
+  try
+    Result := Trim(Obj.GetStr('workflow', ''));
+  finally
+    Obj.Free;
+  end;
+end;
+
 function WriteApp(const Project: string; const Info: TAppInfo;
   out Err: string): Boolean;
 var
@@ -769,9 +795,13 @@ begin
     '      waiting[id] = { resolve: resolve, reject: reject };' + #10 +
     '      window.parent.postMessage(' + #10 +
     '        { __pasclaw: "state", id: id, op: op, key: key, value: value }, "*");' + #10 +
+    (* A state call answers at once; an action may call a model or run a
+       workflow for minutes (the gateway bounds the `workflow` action at
+       ten), so the frame waits longer for one -- a reply that came after
+       its 10 s used to be dropped while the work went on. *)
     '      setTimeout(function () {' + #10 +
     '        if (waiting[id]) { delete waiting[id]; reject(new Error("timeout")); }' + #10 +
-    '      }, 10000);' + #10 +
+    '      }, op === "action" ? 900000 : 10000);' + #10 +
     '    });' + #10 +
     '  }' + #10 +
     '  window.pasclaw = {' + #10 +

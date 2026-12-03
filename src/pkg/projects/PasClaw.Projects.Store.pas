@@ -251,6 +251,15 @@ function GetProject(const Project: string; out Info: TProjectInfo): Boolean;
 function CreateProject(const ATitle, AName, ADescription: string;
   out Err: string): string;
 
+{ Create a project under exactly this name, or fail -- unlike CreateProject,
+  a name that is taken is not handed back as if it were new. The name is
+  claimed by creating the project's directory, which the file system does
+  atomically: of two callers racing for one name, in this process or
+  another, exactly one gets it, and the other gets Taken = True and can try
+  another name. Returns the slug, or '' with Err set. }
+function CreateNewProject(const ATitle, AName, ADescription: string;
+  out Taken: Boolean; out Err: string): string;
+
 function UpdateProject(const Project, ATitle, ADescription, AIcon: string;
   out Err: string): Boolean;
 
@@ -1016,11 +1025,12 @@ begin
   end;
 end;
 
+procedure FillNewProject(const Dir, Slug, ATitle, ADescription: string); forward;
+
 function CreateProject(const ATitle, AName, ADescription: string;
   out Err: string): string;
 var
-  Slug, Dir, Now_: string;
-  Obj: TJsonObject;
+  Slug, Dir: string;
 begin
   Err := '';
   Result := '';
@@ -1040,8 +1050,53 @@ begin
   if DirectoryExists(Dir) then
     Exit(Slug);
 
-  Now_ := NowIsoUtc;
   EnsureDir(Dir);
+  FillNewProject(Dir, Slug, ATitle, ADescription);
+  Result := Slug;
+end;
+
+function CreateNewProject(const ATitle, AName, ADescription: string;
+  out Taken: Boolean; out Err: string): string;
+var
+  Slug, Dir: string;
+begin
+  Err := '';
+  Result := '';
+  Taken := False;
+  if Trim(AName) <> '' then
+    Slug := SanitizeName(AName)
+  else
+    Slug := SanitizeName(ATitle);
+  if Slug = '' then
+  begin
+    Err := 'a project needs a name with at least one letter or digit';
+    Exit;
+  end;
+  Dir := JoinPath(ProjectsRoot, Slug);
+  EnsureDir(ProjectsRoot);
+  { The claim: mkdir fails if the directory is there, and of two that try
+    at once only one succeeds. Checking first and creating after leaves a
+    gap another caller can take the same name in. }
+  if not CreateDir(Dir) then
+  begin
+    Taken := DirectoryExists(Dir);
+    if Taken then
+      Err := 'a project named "' + Slug + '" already exists'
+    else
+      Err := 'could not create ' + Dir;
+    Exit;
+  end;
+  FillNewProject(Dir, Slug, ATitle, ADescription);
+  Result := Slug;
+end;
+
+{ A new project's insides: its folders and its manifest, then the news. }
+procedure FillNewProject(const Dir, Slug, ATitle, ADescription: string);
+var
+  Now_: string;
+  Obj: TJsonObject;
+begin
+  Now_ := NowIsoUtc;
   EnsureDir(JoinPath(Dir, 'tasks'));
   EnsureDir(JoinPath(Dir, 'app'));
 
@@ -1060,7 +1115,6 @@ begin
     Obj.Free;
   end;
   PublishProjects;
-  Result := Slug;
 end;
 
 function UpdateProject(const Project, ATitle, ADescription, AIcon: string;

@@ -2407,6 +2407,15 @@
     padding:.45rem .6rem;text-align:left;font-size:13px;color:var(--text);cursor:pointer}
   .wf-menu-list button:hover,.wf-menu-list button:focus-visible{background:var(--surface-2)}
   .wf-menu-list small{color:var(--text-3);font-size:11.5px}
+  .wf-pop{position:absolute;right:0;top:calc(100% + 4px);z-index:40;display:flex;flex-direction:column;
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-pop)}
+  .wf-pop[hidden]{display:none}
+  .wf-mkapp-pop{gap:.55rem;padding:.75rem;min-width:17rem;max-width:min(22rem,calc(100vw - 2rem))}
+  .wf-mk-f{display:flex;flex-direction:column;gap:.25rem;font-size:12.5px;color:var(--text-2)}
+  .wf-mk-f select,.wf-mk-f input{width:100%;box-sizing:border-box}
+  .wf-mk-hint{margin:0;font-size:12px;line-height:1.45;color:var(--text-3)}
+  .wf-mkapp-pop .primary{align-self:flex-end}
+  .wf-msgline a{color:inherit;font-weight:600}
   .wf-list{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);min-width:0}
   .wf-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:.35rem .8rem;padding:.85rem 1rem}
   .wf-row+.wf-row{border-top:1px solid var(--border)}
@@ -2721,6 +2730,7 @@
     .wf-back span{display:none}
     .wf-tools{margin-left:0;flex:1 1 100%}
     .wf-grp+.wf-grp{padding-left:0;border-left:0}
+    .wf-grp{flex-wrap:wrap}
     .wf-grp:first-child{flex:1 1 100%}
     #wfPalette{flex:1;width:auto}
     .wf-econt{padding:.75rem .75rem 1.5rem}
@@ -3849,6 +3859,22 @@
                 <button type="button" role="menuitem" data-lang="workflow">Workflow file (.json)<small>to share</small></button>
                 <button type="button" role="menuitem" data-lang="python">Python script<small>.py</small></button>
                 <button type="button" role="menuitem" data-lang="pascal">Object Pascal program<small>.dpr</small></button>
+              </div>
+            </div>
+            <div class="wf-menu" id="wf-mkapp">
+              <button type="button" id="wfMakeApp" class="icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="wf-mkapp-pop" title="Make the saved workflow an app you open on the desktop"><svg class="ic" aria-hidden="true"><use href="#i-app"/></svg>Make app<svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+              <div class="wf-pop wf-mkapp-pop" id="wf-mkapp-pop" role="dialog" aria-label="Make an app from this workflow" hidden>
+                <label class="wf-mk-f"><span>Kind</span>
+                  <select id="wf-mkapp-kind">
+                    <option value="html">Web page</option>
+                    <option value="python">Python app</option>
+                    <option value="fpc">Free Pascal program</option>
+                    <option value="delphi">Delphi program</option>
+                  </select></label>
+                <label class="wf-mk-f"><span>Project</span>
+                  <input id="wf-mkapp-name" placeholder="the workflow's name" spellcheck="false" autocomplete="off"></label>
+                <p class="wf-mk-hint" id="wf-mkapp-hint"></p>
+                <button type="button" class="primary" id="wf-mkapp-go">Make app</button>
               </div>
             </div>
             <button type="button" id="wfSave" class="primary">Save</button>
@@ -11496,6 +11522,57 @@ function wfShareBind(on) {
     b.addEventListener("click", () => wfExport(b.dataset.lang)));
   document.addEventListener("click", e => { if (!e.target.closest("#wf-export")) wfExportMenu(false); });
   on("wf-export", "keydown", e => { if (e.key === "Escape") { wfExportMenu(false); document.getElementById("wfExport").focus(); } });
+  on("wfMakeApp", "click", () => wfMakeAppOpen(document.getElementById("wf-mkapp-pop").hidden));
+  on("wf-mkapp-kind", "change", wfMakeAppHint);
+  on("wf-mkapp-go", "click", wfMakeApp);
+  on("wf-mkapp-name", "keydown", e => { if (e.key === "Enter") { e.preventDefault(); wfMakeApp(); } });
+  document.addEventListener("click", e => { if (!e.target.closest("#wf-mkapp")) wfMakeAppOpen(false); });
+  on("wf-mkapp", "keydown", e => { if (e.key === "Escape") { wfMakeAppOpen(false); document.getElementById("wfMakeApp").focus(); } });
+}
+/* Make app: the saved workflow as a project whose app runs it
+   (POST /v1/workflows/<id>/app), then a link that opens it on the desktop. */
+const WF_APP_HINTS = {
+  html: "A page with a form for the inputs. Run goes through PasClaw, so editing the workflow changes the app.",
+  python: "workflow.py (the Python export) and a main.py that serves the form on its own port. A copy: make it again after editing.",
+  fpc: "The Object Pascal export, built with fpc against PasClaw's sources (PASCLAW_SRC). Inputs go in inputs.json.",
+  delphi: "The Object Pascal export, built with Delphi (dcc64, Windows) against PasClaw's sources. Inputs go in inputs.json."
+};
+function wfMakeAppHint() {
+  const k = document.getElementById("wf-mkapp-kind").value;
+  document.getElementById("wf-mkapp-hint").textContent = WF_APP_HINTS[k] || "";
+}
+function wfMakeAppOpen(open) {
+  const p = document.getElementById("wf-mkapp-pop");
+  if (!p || p.hidden === !open) return;
+  p.hidden = !open;
+  document.getElementById("wfMakeApp").setAttribute("aria-expanded", String(open));
+  if (open) { wfMakeAppHint(); document.getElementById("wf-mkapp-kind").focus(); }
+}
+async function wfMakeApp() {
+  if (!wf.current) { wfMakeAppOpen(false); wfMsg("Save the workflow first: an app runs the saved workflow.", "err"); return; }
+  if (wfIsDirty()) { wfMakeAppOpen(false); wfMsg("Save your changes first: the app is made from the saved workflow.", "err"); return; }
+  const kind = document.getElementById("wf-mkapp-kind").value;
+  const project = document.getElementById("wf-mkapp-name").value.trim();
+  const go = document.getElementById("wf-mkapp-go");
+  go.disabled = true;
+  try {
+    const r = await gwFetch("/v1/workflows/" + encodeURIComponent(wf.current) + "/app", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, project }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { wfMsg("Couldn't make the app: " + (j.error || ("HTTP " + r.status)), "err"); return; }
+    wfMakeAppOpen(false);
+    document.getElementById("wf-mkapp-name").value = "";
+    wfMsg("Made the " + j.kind + " app “" + j.project + "”.", "ok");
+    const a = wfEl("a", "", "Open it on the desktop");
+    a.id = "wf-mkapp-open";
+    a.href = "/desktop?open=" + encodeURIComponent(j.project);
+    a.target = "_blank";
+    a.rel = "noopener";
+    const m = document.getElementById("wfMsg");
+    m.appendChild(document.createTextNode(" "));
+    m.appendChild(a);
+  } catch (e) { wfMsg("Couldn't make the app: " + (e.message || e), "err"); }
+  finally { go.disabled = false; }
 }
 function wfImportOpen(open) {
   document.getElementById("wf-imp").hidden = !open;

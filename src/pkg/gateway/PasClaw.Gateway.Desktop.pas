@@ -74,6 +74,16 @@ type
   TAgentRunner = function(const AgentName, Prompt: string;
     out Err: string): Boolean;
 
+  (* Runs the workflow an app was made from, for the app action
+     `workflow`. WorkflowId is the one the app's own app.json names --
+     never one from the request -- and Body is the action's body, passed on
+     as it came ({"inputs": {...}} or {"describe": true}). Answers an HTTP
+     status and a JSON body. Wired to PasClaw.Workflow.App's
+     RunWorkflowForApp by the gateway; nil in tests and in a gateway
+     without workflows. *)
+  TWorkflowAppRunner = procedure(const WorkflowId, Body: string;
+    out Status: Integer; out Answer: string);
+
 
 (* The off-origin hosts an HTML document tries to LOAD from -- <script src>
    and <link href> pointing at http(s), space-separated, deduped. A plain
@@ -86,6 +96,7 @@ procedure SetJobRunner(Runner: TJobRunner);
 procedure SetPageGenerator(Gen: TPageGenerator);
 procedure SetTextGenerator(Gen: TTextGenerator);
 procedure SetAgentRunner(Runner: TAgentRunner);
+procedure SetWorkflowAppRunner(Runner: TWorkflowAppRunner);
 
 
 (* One pass of the team wake loop, called by the gateway's tick thread
@@ -183,12 +194,18 @@ var
   GAgentRunner: TAgentRunner = nil;
   GPageGen: TPageGenerator = nil;
   GTextGen: TTextGenerator = nil;
+  GWorkflowAppRunner: TWorkflowAppRunner = nil;
   GAppsOrigin: string = '';
   GAppsPort: Integer = 0;
 
 procedure SetAgentRunner(Runner: TAgentRunner);
 begin
   GAgentRunner := Runner;
+end;
+
+procedure SetWorkflowAppRunner(Runner: TWorkflowAppRunner);
+begin
+  GWorkflowAppRunner := Runner;
 end;
 
 procedure SetJobRunner(Runner: TJobRunner);
@@ -3199,10 +3216,38 @@ function RunAppAction(const Project, Action, Body: string;
   out Resp: TDesktopResponse): Boolean;
 var
   Root, Arg: TJsonObject;
-  Filed: Integer;
+  Filed, Status: Integer;
   Err, Slug, Out_: string;
 begin
   Result := True;
+
+  (* An app made from a workflow (pasclaw workflow app): run THAT workflow.
+
+     The pairing here is the app's own manifest. The workflow is the one
+     app.json names -- which only the operator's "make app" writes; the
+     `project` tool keeps the field but cannot set it -- and nothing in the
+     request can name another or send steps: the body carries the inputs
+     (or asks for the workflow's inputs) and is handed on as data. The run
+     itself goes through the same dispatch and gates as the gateway's run
+     route, bounded in time, one at a time per workflow (RunWorkflowForApp). *)
+  if Action = 'workflow' then
+  begin
+    Slug := AppWorkflowId(Project);
+    if Slug = '' then
+    begin
+      ReplyErr(Resp, 404, 'workflow belongs to an app made from a workflow ' +
+               '(this app''s app.json names none)');
+      Exit;
+    end;
+    if not Assigned(GWorkflowAppRunner) then
+    begin
+      ReplyErr(Resp, 503, 'this gateway does not run workflows');
+      Exit;
+    end;
+    GWorkflowAppRunner(Slug, Body, Status, Out_);
+    ReplyJSON(Resp, Status, Out_);
+    Exit;
+  end;
 
   (* Brain: forget a fact. The premise of the Rolodex metaphor is that
      tearing up a card actually does something, so this has to reach the
