@@ -204,6 +204,16 @@ type
     FLaunchList: TListBox;
     FLaunchStatus: TLabel;
     FLaunchTemplates, FLaunchTeams: TStringList;
+    { The shell's intent picker -- the web desktop's ASK_KINDS -- and what
+      its entries name: the templates "Build with a team" starts, and the
+      live teams a "Tell the ... team" entry talks to. }
+    FShellKind, FShellTmpl: TComboBox;
+    FShellWhere: TLabel;
+    FShellTmplIds: TClientStrings;
+    FShellTeams: TTeamStatusRows;
+    { Slugs a new app has reserved but the gateway has not made yet: two
+      build_app in one turn must not both pick the same free name. }
+    FPendingSlugs: TStringList;
     { The Agent Console: the gateway's own web UI, in a window. }
     FConsoleWin: TRetroWindow;
     (* The style and colour scheme the person picked, remembered in prefs.
@@ -669,8 +679,9 @@ type
     procedure LoadChatHistory(const Key: string; Force: Boolean = False);
     { Send, or -- while a turn runs -- Steer (text in the box) or Stop. }
     procedure UpdateChatButton(const Key: string);
-    { A turn of Text in a chat window that is already open. }
-    procedure RunChatTurn(const Project, Text: string);
+    { A turn of Text in a chat window that is already open. Mode is the
+      turn's mode for the gateway ('plan', 'build'); '' for its default. }
+    procedure RunChatTurn(const Project, Text: string; const Mode: string = '');
     { ---- the shell, and desktop commands ---- }
     procedure OpenShell;
     procedure ShellClick(Sender: TObject);
@@ -682,7 +693,23 @@ type
     function WindowByKey(const Key: string): TRetroWindow;
     procedure RunDesktopCommand(const Raw: string);
     function RunDesktopAction(const A: TDesktopAction; Mine: Boolean): string;
-    procedure BuildAppFrom(const Title, Brief: string);
+    { ---- the shell's intent picker ---- }
+    procedure BuildShellPicker(W: TRetroWindow; Bar: TLayout);
+    procedure LoadShellPicker(const SelectTeam: string);
+    procedure FillShellTeams(const Rows: TTeamStatusRows; const Select: string);
+    function ShellKindId: string;
+    procedure PaintShellWhere;
+    procedure ShellKindChange(Sender: TObject);
+    procedure RunShellIntent(const Text: string);
+    procedure StartShellTeam(const Goal: string);
+    procedure TellShellTeam(const Team, Text: string);
+    { The Browser answers Q, or researches it. }
+    procedure AskInBrowser(const Q: string; Research: Boolean);
+    (* A NEW project from a sentence, set planning or building: the web
+       desktop's createAppFrom. Title '' derives one from Text. *)
+    procedure CreateAppFrom(const Title, Text: string; Plan: Boolean);
+    procedure MakeAppProject(const Title, Slug_, Text: string; Plan: Boolean);
+    procedure SiblingChoiceClick(Sender: TObject);
     function ApplyThemeId(const Id: string): Boolean;
     procedure ChatInputChanged(Sender: TObject);
     { A turn's stream, painted into its window (main thread, queued). }
@@ -789,6 +816,44 @@ type
      Alias the one we mean rather than depending on uses-clause order, which
      is the kind of thing a later edit silently breaks. *)
   TIOPath = System.IOUtils.TPath;
+
+  { A new app waiting on "you already have projects like this": owned by
+    that dialog, so it goes when the dialog does, answered or not. }
+  TPendingApp = class(TComponent)
+  public
+    Title, Slug, Text, Keep: string;
+    Plan: Boolean;
+  end;
+
+  TShellKind = record
+    Id, Caption, Where: string;
+  end;
+
+const
+  (* What the shell's intents do, and where the answer lands -- the web
+     desktop's ASK_KINDS. Auto is the default and the one most people need:
+     PasClaw reads the sentence and answers, arranges or builds. The rest
+     force one when that is what you want. *)
+  ShellKinds: array[0..6] of TShellKind = (
+    (Id: 'auto';     Caption: 'Auto';
+     Where: 'PasClaw reads what you meant.'),
+    (Id: 'ask';      Caption: 'Ask';
+     Where: 'Answers as a page in the Browser.'),
+    (Id: 'research'; Caption: 'Research';
+     Where: 'Digs until saturated, then a sourced report in the Browser.'),
+    (Id: 'plan';     Caption: 'Plan an app';
+     Where: 'New project. Plans first -- nothing is built until you approve.'),
+    (Id: 'build';    Caption: 'Build an app';
+     Where: 'New project. Starts building straight away.'),
+    (Id: 'team';     Caption: 'Build with a team';
+     Where: 'New project. A team plans it into tasks, builds and reviews each one.'),
+    (Id: 'control';  Caption: 'Control the desktop';
+     Where: 'Arranges windows, opens apps, queues builds.'));
+  { What "Plan an app" adds to the request: the web desktop's words. }
+  PlanFirstText =
+    sLineBreak + sLineBreak + 'Plan this first. Do not build anything yet: set ' +
+    'out what the app is, what it is made of, and what you will do in what ' +
+    'order, so I can approve it or change it.';
 
 const
   NoSkin = '(style default)';
@@ -1056,6 +1121,7 @@ begin
   FFactories := TObjectDictionary<string, TObject>.Create([doOwnsValues]);
   FLaunchTemplates := TStringList.Create;
   FLaunchTeams := TStringList.Create;
+  FPendingSlugs := TStringList.Create;
   FBrowsers   := TObjectList<TWebBrowser>.Create(False);
   FHtmlFiles  := TDictionary<string, string>.Create;
   FSnapshots  := TDictionary<TWebBrowser, TImage>.Create;
@@ -1280,6 +1346,7 @@ begin
   FreeAndNil(FFactories);
   FreeAndNil(FLaunchTemplates);
   FreeAndNil(FLaunchTeams);
+  FreeAndNil(FPendingSlugs);
   FreeAndNil(FCmdLock);
   FreeAndNil(FChatRuns);
   FreeAndNil(FChatSessions);
@@ -1538,6 +1605,12 @@ begin
     if FChatWins[Key] = AComponent then
     begin
       FChatWins.Remove(Key);
+      if Key = ShellChatKey then
+      begin
+        FShellKind := nil;        { the picker was owned by the window }
+        FShellTmpl := nil;
+        FShellWhere := nil;
+      end;
       FChatLogs.Remove(Key);      { memos were owned by the window }
       FChatFlows.Remove(Key);
       FChatTurns.Remove(Key);
@@ -4247,6 +4320,9 @@ begin
   Bar.Height := 64;
   Bar.Padding.Rect := TRectF.Create(2, 2, 2, 2);
 
+  if Project = ShellChatKey then
+    BuildShellPicker(W, Bar);
+
   Send := TButton.Create(W);
   Send.Parent := Bar;
   Send.Align := TAlignLayout.Right;
@@ -5128,10 +5204,15 @@ begin
     StartResearch(Text, FResearchPage);
     Exit;
   end;
+  if Project = ShellChatKey then
+  begin
+    RunShellIntent(Text);
+    Exit;
+  end;
   RunChatTurn(Project, Text);
 end;
 
-procedure TFormMain.RunChatTurn(const Project, Text: string);
+procedure TFormMain.RunChatTurn(const Project, Text: string; const Mode: string);
 var
   Reply, Title, Err: string;
   Log: TMemo;
@@ -5162,6 +5243,7 @@ begin
   Turn.Session := ChatSessionFor(Project, Title);
   Turn.Title := Title;
   Turn.Text := Text;
+  Turn.Mode := Mode;
   { the shell's prompt is the desktop as it is NOW: rebuilt every turn }
   if Project = ShellChatKey then
     Turn.System := ShellPrompt
@@ -7404,7 +7486,7 @@ begin
   if A.Do_ = 'build_app' then
   begin
     if Trim(A.Brief + A.Title) = '' then Exit('(build_app: nothing to build)');
-    BuildAppFrom(A.Title, IfThenStr(A.Brief <> '', A.Brief, A.Title));
+    CreateAppFrom(A.Title, IfThenStr(A.Brief <> '', A.Brief, A.Title), False);
     Exit('building ' + IfThenStr(A.Title <> '', A.Title, A.Brief));
   end;
   if A.Do_ = 'edit_app' then
@@ -7422,17 +7504,8 @@ begin
   begin
     Q := IfThenStr(A.Query <> '', A.Query, IfThenStr(A.Brief <> '', A.Brief, A.Title));
     if Q = '' then Exit('(open_page: no question)');
-    OpenBrowser('');
-    if A.Kind = 'research' then
-    begin
-      StartResearch(Q, '');
-      Exit('researching ' + Q);
-    end;
-    if FBrowserQuery <> nil then
-    begin
-      FBrowserQuery.Text := Q;
-      RunPageQuery(pkeSearch);
-    end;
+    AskInBrowser(Q, A.Kind = 'research');
+    if A.Kind = 'research' then Exit('researching ' + Q);
     Exit('answering ' + Q);
   end;
   if A.Do_ = 'theme' then
@@ -7463,35 +7536,487 @@ begin
   Result := '(' + A.Do_ + ': not on this desktop)';
 end;
 
-(* A new project, set building: what build_app and the web desktop's
-   createAppFrom do. The gateway picks a free name, so "build me a calendar"
-   makes a new project rather than landing in the suite's calendar. *)
-procedure TFormMain.BuildAppFrom(const Title, Brief: string);
+{ ------------------------------------------- the shell's intents -- }
+
+(* The row under the shell's input: what the sentence is for, and where
+   its answer will land. The web desktop's shell has the same row; the
+   difference between "where did my text go" and not is saying it. *)
+procedure TFormMain.BuildShellPicker(W: TRetroWindow; Bar: TLayout);
 var
-  Name_, Slug: string;
+  Row: TLayout;
+  K: TShellKind;
 begin
-  Name_ := Trim(Title);
-  if Name_ = '' then
-  begin
-    Name_ := Trim(Brief);
-    if Length(Name_) > 40 then Name_ := Trim(Copy(Name_, 1, 40));
-  end;
-  Slug := '';
-  Async('Build',
+  Bar.Height := Bar.Height + 30;
+  Row := TLayout.Create(W);
+  Row.Parent := Bar;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := 26;
+  Row.Margins.Top := 4;
+
+  FShellKind := TComboBox.Create(W);
+  FShellKind.Parent := Row;
+  FShellKind.Position.X := 0;
+  FShellKind.Align := TAlignLayout.Left;
+  FShellKind.Width := 190;
+  for K in ShellKinds do FShellKind.Items.Add(K.Caption);
+  FShellKind.ItemIndex := 0;
+  FShellKind.OnChange := ShellKindChange;
+
+  { which team "Build with a team" starts -- shown for that one only }
+  FShellTmpl := TComboBox.Create(W);
+  FShellTmpl.Parent := Row;
+  FShellTmpl.Position.X := 200;
+  FShellTmpl.Align := TAlignLayout.Left;
+  FShellTmpl.Width := 170;
+  FShellTmpl.Margins.Left := 4;
+  FShellTmpl.Visible := False;
+
+  FShellWhere := TLabel.Create(W);
+  FShellWhere.Parent := Row;
+  FShellWhere.Align := TAlignLayout.Client;
+  FShellWhere.Margins.Left := 8;
+  FShellWhere.WordWrap := False;
+  FShellWhere.TextSettings.Trimming := TTextTrimming.Character;
+
+  SetLength(FShellTeams, 0);
+  SetLength(FShellTmplIds, 0);
+  PaintShellWhere;
+  LoadShellPicker('');
+end;
+
+(* The templates and the live teams, read off-thread. SelectTeam, when
+   given, is the team the picker should land on -- the one just started,
+   so what is typed next goes to its lead. *)
+procedure TFormMain.LoadShellPicker(const SelectTeam: string);
+var
+  Tmpls: TTeamTemplateRows;
+  Rows: TTeamStatusRows;
+begin
+  Async('Shell',
     procedure
     begin
-      Slug := FClient.CreateProject(Name_);
+      Tmpls := FClient.TeamTemplates;
+      Rows := FClient.TeamStatus;
+    end,
+    procedure
+    var
+      I, Pick: Integer;
+    begin
+      if FShellTmpl = nil then Exit;     { the shell closed meanwhile }
+      if FShellTmpl.Count = 0 then
+      begin
+        Pick := 0;
+        SetLength(FShellTmplIds, Length(Tmpls));
+        for I := 0 to High(Tmpls) do
+        begin
+          FShellTmpl.Items.Add(IfThenStr(Tmpls[I].Title <> '', Tmpls[I].Title,
+                                         Tmpls[I].Name));
+          FShellTmplIds[I] := Tmpls[I].Name;
+          if Tmpls[I].Name = 'software-team' then Pick := I;
+        end;
+        if FShellTmpl.Count > 0 then FShellTmpl.ItemIndex := Pick;
+      end;
+      FillShellTeams(Rows, SelectTeam);
+    end);
+end;
+
+(* "Tell the ... team": one entry per team at work -- enabled, or with
+   work still open, as the web desktop counts them. *)
+procedure TFormMain.FillShellTeams(const Rows: TTeamStatusRows; const Select: string);
+var
+  Want: string;
+  I, N, Pick: Integer;
+  Handler: TNotifyEvent;
+begin
+  if FShellKind = nil then Exit;
+  if Select <> '' then Want := 'tell:' + Select else Want := ShellKindId;
+  { rebuilding the list moves the selection under us: no change events }
+  Handler := FShellKind.OnChange;
+  FShellKind.OnChange := nil;
+  try
+    while FShellKind.Count > Length(ShellKinds) do
+      FShellKind.Items.Delete(FShellKind.Count - 1);
+    SetLength(FShellTeams, 0);
+    for I := 0 to High(Rows) do
+      if Rows[I].Enabled or (Rows[I].OpenTasks > 0) then
+      begin
+        N := Length(FShellTeams);
+        SetLength(FShellTeams, N + 1);
+        FShellTeams[N] := Rows[I];
+        FShellKind.Items.Add(TellTeamLabel(Rows[I].Title, Rows[I].Name));
+      end;
+    { the entry it was on, or the team asked for; Auto if that one is gone }
+    Pick := 0;
+    for I := 0 to High(ShellKinds) do
+      if ShellKinds[I].Id = Want then Pick := I;
+    for I := 0 to High(FShellTeams) do
+      if 'tell:' + FShellTeams[I].Name = Want then Pick := Length(ShellKinds) + I;
+    FShellKind.ItemIndex := Pick;
+  finally
+    FShellKind.OnChange := Handler;
+  end;
+  PaintShellWhere;
+end;
+
+function TFormMain.ShellKindId: string;
+var
+  I: Integer;
+begin
+  Result := 'auto';
+  if FShellKind = nil then Exit;
+  I := FShellKind.ItemIndex;
+  if (I >= 0) and (I <= High(ShellKinds)) then
+    Result := ShellKinds[I].Id
+  else if (I > High(ShellKinds)) and (I - Length(ShellKinds) <= High(FShellTeams)) then
+    Result := 'tell:' + FShellTeams[I - Length(ShellKinds)].Name;
+end;
+
+procedure TFormMain.PaintShellWhere;
+var
+  Id, Lead: string;
+  I: Integer;
+begin
+  if (FShellKind = nil) or (FShellWhere = nil) then Exit;
+  Id := ShellKindId;
+  FShellTmpl.Visible := (Id = 'team') and (FShellTmpl.Count > 0);
+  FShellWhere.Text := '';
+  if Copy(Id, 1, 5) = 'tell:' then
+  begin
+    for I := 0 to High(FShellTeams) do
+      if FShellTeams[I].Name = Copy(Id, 6, MaxInt) then
+      begin
+        Lead := 'the lead';
+        if Length(FShellTeams[I].Leads) > 0 then Lead := FShellTeams[I].Leads[0];
+        FShellWhere.Text := 'Goes to ' + Lead + ', who runs ' +
+                            FShellTeams[I].Project + '.';
+      end;
+    Exit;
+  end;
+  for I := 0 to High(ShellKinds) do
+    if ShellKinds[I].Id = Id then FShellWhere.Text := ShellKinds[I].Where;
+end;
+
+procedure TFormMain.ShellKindChange(Sender: TObject);
+begin
+  PaintShellWhere;
+end;
+
+(* Where a sentence typed into the shell goes. Auto and Control are the
+   same journey -- a shell turn, with the desktop's state and the tools --
+   and the model decides; the others force one. *)
+procedure TFormMain.RunShellIntent(const Text: string);
+var
+  Id: string;
+begin
+  Id := ShellKindId;
+  if (Id = 'auto') or (Id = 'control') then
+  begin
+    RunChatTurn(ShellChatKey, Text);
+    Exit;
+  end;
+  AppendTurn(ShellChatKey, 'user', Text);
+  RenderTranscript(ShellChatKey);
+  if Copy(Id, 1, 5) = 'tell:' then
+    TellShellTeam(Copy(Id, 6, MaxInt), Text)
+  else if Id = 'ask' then
+  begin
+    ShellSay('Asking -- the answer opens in the Browser.');
+    AskInBrowser(Text, False);
+  end
+  else if Id = 'research' then
+  begin
+    if FResearchRunning then
+    begin
+      ShellSay('Research is still working on the last question -- one at a time.');
+      Exit;
+    end;
+    ShellSay('Researching -- the report opens in the Browser.');
+    AskInBrowser(Text, True);
+  end
+  else if (Id = 'plan') or (Id = 'build') then
+  begin
+    if Id = 'plan' then ShellSay('Planning a new project...')
+                   else ShellSay('Starting a new project...');
+    CreateAppFrom('', Text, Id = 'plan');
+  end
+  else if Id = 'team' then
+    StartShellTeam(Text);
+end;
+
+procedure TFormMain.AskInBrowser(const Q: string; Research: Boolean);
+begin
+  OpenBrowser('');
+  if Research then
+    StartResearch(Q, '')
+  else if FBrowserQuery <> nil then
+  begin
+    FBrowserQuery.Text := Q;
+    RunPageQuery(pkeSearch);
+  end;
+end;
+
+(* "Build with a team": the team plans the sentence into tasks on a new
+   project, and the picker moves to that team -- so what is typed next
+   goes to its lead rather than starting something else. *)
+procedure TFormMain.StartShellTeam(const Goal: string);
+var
+  Tmpl, Err: string;
+  Up: TTeamUpResult;
+  Rows: TTeamStatusRows;
+  Ok: Boolean;
+begin
+  Tmpl := 'software-team';
+  if (FShellTmpl <> nil) and (FShellTmpl.ItemIndex >= 0) and
+     (FShellTmpl.ItemIndex <= High(FShellTmplIds)) then
+    Tmpl := FShellTmplIds[FShellTmpl.ItemIndex];
+  ShellSay('Starting a team...');
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.TeamUp(Tmpl, Goal, '', Up, Err);
+      if Ok then Rows := FClient.TeamStatus;
+    end,
+    procedure
+    var
+      Lead: string;
+      I, N: Integer;
+      Seen: Boolean;
+    begin
+      if not Ok then
+      begin
+        ShellSay('Could not start the team: ' + Err);
+        Exit;
+      end;
+      Lead := 'the lead';
+      if Length(Up.Leads) > 0 then Lead := Up.Leads[0];
+      ShellSay(IfThenStr(Up.Title <> '', Up.Title, Up.Team) + ' is on ' + Up.Project +
+        ': ' + Lead + ' is planning it into tasks. What you type next goes to ' +
+        Lead + ' -- or talk to the team in the factory window.');
+      { the team just started is live whatever the status read said }
+      Seen := False;
+      for I := 0 to High(Rows) do
+        if Rows[I].Name = Up.Team then
+        begin
+          Rows[I].Enabled := True;
+          Seen := True;
+        end;
+      if not Seen then
+      begin
+        N := Length(Rows);
+        SetLength(Rows, N + 1);
+        Rows[N] := Default(TTeamStatusRow);
+        Rows[N].Name := Up.Team;
+        Rows[N].Title := Up.Title;
+        Rows[N].Project := Up.Project;
+        Rows[N].Leads := Up.Leads;
+        Rows[N].Enabled := True;
+      end;
+      FillShellTeams(Rows, Up.Team);
+      RefreshProjects;
+      OpenFactory(Up.Team);
+    end);
+end;
+
+procedure TFormMain.TellShellTeam(const Team, Text: string);
+var
+  Lead, Delivered, Err: string;
+  I: Integer;
+  Ok: Boolean;
+begin
+  Lead := '';
+  for I := 0 to High(FShellTeams) do
+    if (FShellTeams[I].Name = Team) and (Length(FShellTeams[I].Leads) > 0) then
+      Lead := FShellTeams[I].Leads[0];
+  if Lead = '' then
+  begin
+    ShellSay('That team has no lead to talk to.');
+    Exit;
+  end;
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.SendToAgent(Lead, Text, Delivered, Err);
     end,
     procedure
     begin
+      if Ok then ShellSay('Sent to ' + Lead + '. The factory window shows the work.')
+      else ShellSay('Not sent: ' + Err);
+    end);
+end;
+
+(* A NEW project from a sentence -- build_app, and the shell's Plan and
+   Build. The create is idempotent BY DESIGN (a title that maps to an
+   existing slug hands back that project), so a free name is picked first:
+   without it "build me a calendar" sent its brief into the suite's
+   Calendar and rewrote an app the person relies on. *)
+procedure TFormMain.CreateAppFrom(const Title, Text: string; Plan: Boolean);
+var
+  Want, Body: string;
+  Taken: TClientStrings;
+begin
+  Body := Trim(Text);
+  if Body = '' then Exit;
+  Want := Trim(Title);
+  if Want = '' then Want := DeriveProjectTitle(Body);
+  SetLength(Taken, 0);
+  Async('Build',
+    procedure
+    var
+      Rows: TProjectRows;
+      I: Integer;
+    begin
+      Rows := FClient.Projects;
+      SetLength(Taken, Length(Rows));
+      for I := 0 to High(Rows) do Taken[I] := Rows[I].Name;
+    end,
+    procedure
+    var
+      Name_, Free_, List: string;
+      Sibs: TClientStrings;
+      I, N: Integer;
+      W: TRetroWindow;
+      P: TPendingApp;
+      L: TLabel;
+      Row: TLayout;
+      B: TButton;
+    begin
+      { reserved by a create still in flight counts as taken }
+      N := Length(Taken);
+      SetLength(Taken, N + FPendingSlugs.Count);
+      for I := 0 to FPendingSlugs.Count - 1 do Taken[N + I] := FPendingSlugs[I];
+      Free_ := FreeProjectName(Want, Taken, Name_, Sibs);
+      if Length(Sibs) = 0 then
+      begin
+        MakeAppProject(Free_, Name_, Body, Plan);
+        Exit;
+      end;
+
+      (* Near-duplicates named out loud, once, before another one exists:
+         after the create the damage is done and nobody deletes the extra.
+         Its own window rather than Confirm -- two build_app in one turn can
+         each ask, and Confirm holds one answer for the whole desktop. *)
+      List := '';
+      for I := 0 to High(Sibs) do
+        if I < 8 then List := List + IfThenStr(List <> '', ', ', '') + Sibs[I];
+      if Length(Sibs) > 8 then List := List + ', ...';
+      W := TrackWindow(FDesktop.CreateWindow('Create App', 460, 210));
+      W.ShowMax := False;
+      W.ShowMin := False;
+      W.Sizeable := False;
+      P := TPendingApp.Create(W);
+      P.Title := Free_;
+      P.Slug := Name_;
+      P.Text := Body;
+      P.Plan := Plan;
+      P.Keep := Sibs[High(Sibs)];
+      W.TagObject := P;
+
+      Row := TLayout.Create(W);
+      Row.Parent := W.Client;
+      Row.Align := TAlignLayout.Bottom;
+      Row.Height := 34;
+      B := TButton.Create(W);
+      B.Parent := Row;
+      B.Align := TAlignLayout.Right;
+      B.Width := 150;
+      B.Margins.Rect := TRectF.Create(4, 4, 8, 4);
+      B.Text := 'Continue there';
+      B.Tag := 0;
+      B.OnClick := SiblingChoiceClick;
+      B := TButton.Create(W);
+      B.Parent := Row;
+      B.Align := TAlignLayout.Right;
+      B.Width := 130;
+      B.Margins.Rect := TRectF.Create(4, 4, 0, 4);
+      B.Text := 'Make another';
+      B.Tag := 1;
+      B.Default := True;
+      B.OnClick := SiblingChoiceClick;
+
+      L := TLabel.Create(W);
+      L.Parent := W.Client;
+      L.Align := TAlignLayout.Client;
+      L.Margins.Rect := TRectF.Create(10, 10, 10, 4);
+      L.WordWrap := True;
+      L.Text := 'You already have ' + IntToStr(Length(Sibs)) + ' project' +
+        IfThenStr(Length(Sibs) = 1, '', 's') + ' like this: ' + List + '.' +
+        sLineBreak + sLineBreak +
+        'Make another one, "' + Free_ + '" -- or continue in ' + P.Keep +
+        ', with your request in its box, unsent?';
+      FDesktop.ActivateWindow(W);
+    end);
+end;
+
+procedure TFormMain.SiblingChoiceClick(Sender: TObject);
+var
+  B: TButton;
+  W: TRetroWindow;
+  P: TPendingApp;
+  Title, Name_, Text, Keep: string;
+  Plan, Make: Boolean;
+  Input: TMemo;
+begin
+  B := Sender as TButton;
+  if not (B.Owner is TRetroWindow) then Exit;
+  W := TRetroWindow(B.Owner);
+  if not (W.TagObject is TPendingApp) then Exit;
+  P := TPendingApp(W.TagObject);
+  { copies: closing the window frees P }
+  Title := P.Title;
+  Name_ := P.Slug;
+  Text := P.Text;
+  Keep := P.Keep;
+  Plan := P.Plan;
+  Make := B.Tag = 1;
+  W.Close;                 { and the button with it }
+  if Make then
+  begin
+    MakeAppProject(Title, Name_, Text, Plan);
+    Exit;
+  end;
+  (* Continuing in an existing project is a different act from starting
+     one, and it is the person's to confirm: the request goes in that
+     chat's box, unsent. *)
+  OpenChat(Keep);
+  if FChatInputs.TryGetValue(Keep, Input) and (Input <> nil) then
+  begin
+    Input.Text := Text;
+    Input.SetFocus;
+  end;
+  ShellSay('Project: ' + Keep + ' -- your request is in its box, unsent.');
+end;
+
+procedure TFormMain.MakeAppProject(const Title, Slug_, Text: string; Plan: Boolean);
+var
+  Slug, Err: string;
+begin
+  FPendingSlugs.Add(Slug_);
+  Slug := '';
+  Err := '';
+  Async('Build',
+    procedure
+    begin
+      Slug := FClient.CreateProject(Title, Slug_);
+      if Slug = '' then Err := FClient.LastError;
+    end,
+    procedure
+    var
+      I: Integer;
+    begin
+      I := FPendingSlugs.IndexOf(Slug_);
+      if I >= 0 then FPendingSlugs.Delete(I);
       if Slug = '' then
       begin
-        ShellSay('(build_app: the gateway made no project: ' + FClient.LastError + ')');
+        ShellSay('(no project made: ' + Err + ')');
         Exit;
       end;
       RefreshProjects;
       OpenChat(Slug);
-      RunChatTurn(Slug, Brief);
+      if Plan then RunChatTurn(Slug, Text + PlanFirstText, 'plan')
+              else RunChatTurn(Slug, Text, 'build');
+      ShellSay('Project: ' + Slug);
     end);
 end;
 

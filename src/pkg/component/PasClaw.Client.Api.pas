@@ -127,6 +127,13 @@ type
   end;
   TTeamStatusRows = array of TTeamStatusRow;
 
+  { What POST /v1/teams/up answered: the team, on which project, and the
+    lead(s) it planned with -- the agent the shell talks to next. }
+  TTeamUpResult = record
+    Team, Title, Project: string;
+    Leads: TClientStrings;
+  end;
+
   TTeamMember = record
     Name, Title, RunState: string;
     Busy: Boolean;
@@ -478,7 +485,11 @@ type
     { ---- projects ---- }
     function Projects: TProjectRows;
     function Project(const Name: string; out Row: TProjectRow): Boolean;
-    function CreateProject(const Title: string): string;
+    function CreateProject(const Title: string): string; overload;
+    (* With the slug asked for, as FreeProjectName reserved it. The create is
+       idempotent: a Name that is already a project hands that project back,
+       so a caller meaning "a new one" picks a free name first. *)
+    function CreateProject(const Title, Name: string): string; overload;
     function DeleteProject(const Name: string): Boolean;
     (* Rename a project, or replace its description.
 
@@ -551,7 +562,9 @@ type
        it) or on an existing Project's board. Team and NewProject say
        which and where. *)
     function TeamUp(const Template, Goal, Project: string;
-      out Team, NewProject, Err: string): Boolean;
+      out Team, NewProject, Err: string): Boolean; overload;
+    function TeamUp(const Template, Goal, Project: string;
+      out Up: TTeamUpResult; out Err: string): Boolean; overload;
     { POST /v1/teams/down: park it; agents, board and conversation stay. }
     function TeamDown(const Team: string; out Err: string): Boolean;
     function TeamFeed(const Team: string; Limit: Integer; out Feed: TTeamFeed;
@@ -827,6 +840,31 @@ function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
    it: the web desktop's address, or --open=<project>), or a bare project
    name, which is what follows a separate --open. '' for anything else. *)
 function OpenLinkTarget(const Arg: string): string;
+
+(* A project's title from the sentence that asked for it -- the web
+   desktop's deriveProjectTitle, so "build me a stopwatch" is "Stopwatch"
+   on both desktops. Drops the request framing ("build me a", "I want an"),
+   keeps the first clause, and trims on a word boundary to 48 characters,
+   never ending on a preposition or an article. '' for nothing. *)
+function DeriveProjectTitle(const Text: string): string;
+
+{ What a title becomes on disk: the store's SanitizeName, mirrored because
+  the answer is needed BEFORE the create -- to know whether that name is
+  already somebody's project. }
+function ProjectSlugFor(const Title: string): string;
+
+(* A title no project in Taken (their slugs) is using: Title, then
+   "Title 2" .. "Title 20", then a timestamped one rather than failing.
+   Name is the slug it reserved; Siblings, the projects it had to step
+   over -- named out loud by the caller, because stepping over them
+   quietly is how a workspace fills with seventeen copies of one idea. *)
+function FreeProjectName(const Title: string; const Taken: TClientStrings;
+  out Name: string; out Siblings: TClientStrings): string;
+
+(* The shell's entry for talking to a live team: "Tell the Shop team" --
+   and "Tell the Software Team", not "...Team team", for a template whose
+   title already says it. Title '' falls back to the team's name. *)
+function TellTeamLabel(const Title, Name: string): string;
 
 { The bodies of GET /v1/agents and GET /v1/teams/<t>/feed, decoded. }
 function ParseAgents(const JSON: string): TAgentRows;
@@ -2373,12 +2411,18 @@ begin
 end;
 
 function TPasClawClient.CreateProject(const Title: string): string;
+begin
+  Result := CreateProject(Title, '');
+end;
+
+function TPasClawClient.CreateProject(const Title, Name: string): string;
 var
   Req: TJsonObject;
 begin
   Req := TJsonObject.Create;
   try
     Req.PutStr('title', Title);
+    if Name <> '' then Req.PutStr('name', Name);
     Result := JsonReadStr(Request('POST', '/v1/projects', Req.ToJSON), 'name', '');
   finally
     Req.Free;
@@ -3004,6 +3048,262 @@ begin
   Result := Trim(Result);
 end;
 
+const
+  { Comfortably inside the server's 64-character slug cap, with room for
+    the " 2".." 20" a free-name search appends: a title that fills the cap
+    makes every candidate sanitize to the same slug. }
+  ProjectTitleMax = 48;
+  { Words a title never ENDS on, and where a long one is best cut. }
+  TitleTailWords =
+    ' a an the my our your its their this that these those and or but ' +
+    'with for to of in on at from by into using is are be as some any ';
+  TitleCutWords =
+    ' with for to of in on at from by into using and or but so plus ';
+
+function IsBlankChar(C: Char): Boolean;
+begin
+  Result := (C <= ' ') or (C = #$A0);
+end;
+
+{ JS's \w, the test the web desktop's word lists use. }
+function IsWordChar(C: Char): Boolean;
+begin
+  Result := ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+            ((C >= '0') and (C <= '9')) or (C = '_');
+end;
+
+function DeriveProjectTitle(const Text: string): string;
+var
+  S: string;
+  P, I, Sp: Integer;
+  Words: array of string;
+  Cut: Boolean;
+
+  { Word at P, any case, then at least one blank: eaten, P past the blanks. }
+  function Eat(const W: string; var At: Integer): Boolean;
+  var
+    Q: Integer;
+  begin
+    Result := False;
+    if not SameText(Copy(S, At, Length(W)), W) then Exit;
+    Q := At + Length(W);
+    if (Q > Length(S)) or not IsBlankChar(S[Q]) then Exit;
+    while (Q <= Length(S)) and IsBlankChar(S[Q]) do Inc(Q);
+    At := Q;
+    Result := True;
+  end;
+
+  function Bare(const W: string): string;
+  var
+    K: Integer;
+  begin
+    Result := '';
+    for K := 1 to Length(W) do
+      if IsWordChar(W[K]) then Result := Result + LowerCase(W[K]);
+  end;
+
+  function InList(const List, W: string): Boolean;
+  var
+    B: string;
+  begin
+    B := Bare(W);
+    Result := (B <> '') and (Pos(' ' + B + ' ', List) > 0);
+  end;
+
+  function Joined: string;
+  var
+    K: Integer;
+  begin
+    Result := '';
+    for K := 0 to High(Words) do
+      if K = 0 then Result := Words[K] else Result := Result + ' ' + Words[K];
+  end;
+
+  function TrimTailPunct(const T: string): string;
+  begin
+    Result := T;
+    while (Result <> '') and CharInSet(Result[Length(Result)], [',', ';', ':']) do
+      Delete(Result, Length(Result), 1);
+    Result := Trim(Result);
+  end;
+
+begin
+  S := Trim(Text);
+  { "please can you build me", in that order, the verb required -- the
+    web's one regex, spelled out }
+  P := 1;
+  Eat('please', P);
+  I := P;
+  if not (Eat('can', I) and Eat('you', I)) then I := P;
+  if Eat('make', I) or Eat('build', I) or Eat('create', I) or Eat('write', I) or
+     Eat('design', I) or Eat('generate', I) or Eat('give', I) then
+  begin
+    Eat('me', I);
+    S := Copy(S, I, MaxInt);
+  end;
+  P := 1;
+  if Eat('i', P) and (Eat('want', P) or Eat('need', P) or
+     (Eat('would', P) and Eat('like', P))) then
+    S := Copy(S, P, MaxInt);
+  { The leading article: "Stopwatch" beats "A Stopwatch" as a name. A
+    whole word only -- "an" is not "a" and a stray "n". }
+  if (Length(S) >= 3) and SameText(Copy(S, 1, 3), 'the') and
+     ((Length(S) = 3) or not IsWordChar(S[4])) then
+    S := TrimLeft(Copy(S, 4, MaxInt))
+  else if (Length(S) >= 2) and SameText(Copy(S, 1, 2), 'an') and
+          ((Length(S) = 2) or not IsWordChar(S[3])) then
+    S := TrimLeft(Copy(S, 3, MaxInt))
+  else if (Length(S) >= 1) and SameText(Copy(S, 1, 1), 'a') and
+          ((Length(S) = 1) or not IsWordChar(S[2])) then
+    S := TrimLeft(Copy(S, 2, MaxInt));
+
+  { First clause only: a sentence end is . ! or ? followed by a blank or
+    the end -- not every dot, or "a Node.js dashboard" loses the word that
+    said what it was -- or a line break. }
+  for I := 1 to Length(S) do
+    if (S[I] = #10) or
+       (CharInSet(S[I], ['.', '!', '?']) and
+        ((I = Length(S)) or IsBlankChar(S[I + 1]))) then
+    begin
+      S := Copy(S, 1, I - 1);
+      Break;
+    end;
+  S := Trim(S);
+
+  SetLength(Words, 0);
+  I := 1;
+  while I <= Length(S) do
+  begin
+    while (I <= Length(S)) and IsBlankChar(S[I]) do Inc(I);
+    if I > Length(S) then Break;
+    P := I;
+    while (I <= Length(S)) and not IsBlankChar(S[I]) do Inc(I);
+    SetLength(Words, Length(Words) + 1);
+    Words[High(Words)] := Copy(S, P, I - P);
+  end;
+  Cut := Length(Words) > 6;
+  if Cut then SetLength(Words, 6);
+  { the character budget, on a word boundary }
+  while (Length(Words) > 2) and (Length(Joined) > ProjectTitleMax) do
+  begin
+    SetLength(Words, Length(Words) - 1);
+    Cut := True;
+  end;
+  while (Length(Words) > 2) and InList(TitleTailWords, Words[High(Words)]) do
+  begin
+    SetLength(Words, Length(Words) - 1);
+    Cut := True;
+  end;
+  { something was dropped: cut where the qualification began }
+  if Cut then
+    for I := High(Words) downto 2 do
+      if InList(TitleCutWords, Words[I]) then
+      begin
+        SetLength(Words, I);
+        Break;
+      end;
+
+  Result := TrimTailPunct(Joined);
+  if Result = '' then Result := Trim(Text);
+  { Hard bound, whatever the word count: one enormous token sails past the
+    loop above, and past the slug cap the free-name suffix falls off. }
+  if Length(Result) > ProjectTitleMax then
+  begin
+    Result := Copy(Result, 1, ProjectTitleMax);
+    Sp := 0;
+    for I := Length(Result) downto 1 do
+      if Result[I] = ' ' then
+      begin
+        Sp := I;
+        Break;
+      end;
+    { the web's lastIndexOf(" ") >= 12, counted from 1 }
+    if Sp >= 13 then Result := Copy(Result, 1, Sp - 1);
+    Result := Trim(Result);
+  end;
+  Result := TrimTailPunct(Result);
+  if Result = '' then Exit;
+{$IFDEF FPC}
+  if (Result[1] >= 'a') and (Result[1] <= 'z') then
+    Result[1] := Chr(Ord(Result[1]) - 32);
+{$ELSE}
+  Result := AnsiUpperCase(Copy(Result, 1, 1)) + Copy(Result, 2, MaxInt);
+{$ENDIF}
+end;
+
+function TellTeamLabel(const Title, Name: string): string;
+var
+  T: string;
+begin
+  T := Trim(Title);
+  if T = '' then T := Trim(Name);
+  Result := 'Tell the ' + T;
+  { a whole word: "Steam" is not a team }
+  if not (SameText(Copy(T, Length(T) - 3, 4), 'team') and
+          ((Length(T) = 4) or not IsWordChar(T[Length(T) - 4]))) then
+    Result := Result + ' team';
+end;
+
+function ProjectSlugFor(const Title: string): string;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  for I := 1 to Length(Title) do
+  begin
+    C := Title[I];
+    if (C >= 'A') and (C <= 'Z') then C := Chr(Ord(C) + 32)
+    else if not (((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9'))) then
+      C := '-';
+    if (C = '-') and ((Result = '') or (Result[Length(Result)] = '-')) then
+      Continue;
+    Result := Result + C;
+  end;
+  if Length(Result) > 64 then SetLength(Result, 64);
+  while (Result <> '') and (Result[Length(Result)] = '-') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function FreeProjectName(const Title: string; const Taken: TClientStrings;
+  out Name: string; out Siblings: TClientStrings): string;
+var
+  Base, T, Slug: string;
+  N: Integer;
+
+  function IsTaken(const S: string): Boolean;
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(Taken) do
+      if Taken[K] = S then Exit(True);
+    Result := False;
+  end;
+
+begin
+  SetLength(Siblings, 0);
+  Base := Trim(Title);
+  if Base = '' then Base := 'App';
+  for N := 1 to 20 do
+  begin
+    if N = 1 then T := Base else T := Base + ' ' + IntToStr(N);
+    Slug := ProjectSlugFor(T);
+    if (Slug <> '') and not IsTaken(Slug) then
+    begin
+      Name := Slug;
+      Exit(T);
+    end;
+    if Slug <> '' then
+    begin
+      SetLength(Siblings, Length(Siblings) + 1);
+      Siblings[High(Siblings)] := Slug;
+    end;
+  end;
+  { an ugly name beats refusing to build }
+  Result := Base + ' ' + FormatDateTime('sszzz', Now);
+  Name := ProjectSlugFor(Result);
+end;
+
 function StringsOf(Arr: TJsonArray): TClientStrings;
 var
   I: Integer;
@@ -3489,11 +3789,21 @@ end;
 function TPasClawClient.TeamUp(const Template, Goal, Project: string;
   out Team, NewProject, Err: string): Boolean;
 var
-  Req: TJsonObject;
+  Up: TTeamUpResult;
+begin
+  Result := TeamUp(Template, Goal, Project, Up, Err);
+  Team := Up.Team;
+  NewProject := Up.Project;
+end;
+
+function TPasClawClient.TeamUp(const Template, Goal, Project: string;
+  out Up: TTeamUpResult; out Err: string): Boolean;
+var
+  Req, Root: TJsonObject;
+  Leads: TJsonArray;
   Resp: string;
 begin
-  Team := '';
-  NewProject := '';
+  Up := Default(TTeamUpResult);
   Req := TJsonObject.Create;
   try
     if Template <> '' then Req.PutStr('template', Template)
@@ -3504,10 +3814,21 @@ begin
   finally
     Req.Free;
   end;
-  if Result then
-  begin
-    Team := JsonReadStr(Resp, 'team', '');
-    NewProject := JsonReadStr(Resp, 'project', '');
+  if not Result then Exit;
+  Root := ParseObjOrNil(Resp);
+  if Root = nil then Exit;
+  try
+    Up.Team := Root.GetStr('team', '');
+    Up.Title := Root.GetStr('title', '');
+    Up.Project := Root.GetStr('project', '');
+    Leads := Root.ChildArray('leads');
+    try
+      Up.Leads := StringsOf(Leads);
+    finally
+      Leads.Free;
+    end;
+  finally
+    Root.Free;
   end;
 end;
 

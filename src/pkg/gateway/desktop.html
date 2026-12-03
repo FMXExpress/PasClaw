@@ -3568,7 +3568,12 @@ function openShell() {
     teams.clear();
     (await teamStatusList()).filter(teamIsLive).forEach(t => {
       teams.set(t.name, t);
-      const o = el("option", null, "Tell the " + (t.title || t.name) + " team");
+      /* "Tell the Software Team", not "...Team team": the template's title
+         often says it already. TellTeamLabel in PasClaw.Client.Api is the
+         native desktop's copy of this rule. */
+      const tn = t.title || t.name;
+      const o = el("option", null,
+        "Tell the " + tn + (/(^|[^A-Za-z0-9_])team$/i.test(tn) ? "" : " team"));
       o.value = "tell:" + t.name;
       kind.appendChild(o);
     });

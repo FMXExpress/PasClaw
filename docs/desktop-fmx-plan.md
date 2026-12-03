@@ -17,6 +17,7 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | ✅ |
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | ✅ |
 | 7 | PasClaw style, light and dark | #674 | ✅ |
+| 8 | The shell's intent picker | `ASK_KINDS`, `createAppFrom` | ✅ |
 
 ## 1. App windows ✅
 
@@ -292,3 +293,45 @@ client did not have it.
   buttons of inactive windows vanished. The desktop icons' labels stay
   white in light: they come from a role the scheme shares with the active
   title's text.
+
+## 8. The shell's intent picker ✅
+
+A row under the "Ask PasClaw" input says what a sentence is for, and
+where its answer will land. It holds the web shell's `ASK_KINDS`:
+
+| Entry | Where it goes |
+|---|---|
+| Auto (the default) | A shell turn. PasClaw reads what you meant. |
+| Ask | The Browser answers it as a page. |
+| Research | A sourced report in the Browser. |
+| Plan an app | A new project, whose first turn plans and builds nothing. |
+| Build an app | A new project, building straight away. |
+| Build with a team | A team on a new project. A template picker shows for this entry. |
+| Control the desktop | A shell turn, the same as Auto. |
+| Tell the *X* team | That team's lead, through its mailbox. There is one entry per live team. |
+
+- After **Build with a team**, the picker moves to that team. What is
+  typed next goes to its lead, as on the web.
+- **Free names.** The create is idempotent by design: a title that maps to
+  an existing slug hands that project back. So `build_app` used to send
+  "build me a calendar" into the suite's Calendar. New apps now pick a free
+  name first: Title, then "Title 2" to "Title 20". When that steps over
+  existing projects, a dialog names them and offers two choices:
+  - **Make another**;
+  - **Continue there**, which opens the last of them with the request in
+    its box, unsent.
+- `DeriveProjectTitle`, `ProjectSlugFor`, `FreeProjectName` and
+  `TellTeamLabel` are in `PasClaw.Client.Api` and are tested offline. The
+  first three port the web's `deriveProjectTitle`, `slugFor` and
+  `freeProjectName`. They are revert-checked.
+- `TeamUp` now also returns the team's title and its leads.
+- `TellTeamLabel` fixes "Tell the Software Team team", in this desktop
+  and the web one.
+- Under Wine, all of this worked:
+  - the picker and its "where" line;
+  - "Build an app: build me a stopwatch", with a stopwatch project
+    already there, raised the dialog;
+  - **Make another** made `stopwatch-2` and ran its build turn;
+  - **Build with a team** started the team, opened the factory, and moved
+    the picker to the team;
+  - a message to the team reached its lead.

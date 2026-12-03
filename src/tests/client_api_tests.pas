@@ -187,6 +187,7 @@ var
   TS: TTeamStatusRow;
   FI: TTeamFeedItem;
   Feed: TTeamFeed;
+  Up: TTeamUpResult;
   Delivered, Stopping, Team, Proj: string;
 begin
   CC := TPasClawClient.Create(Base);
@@ -326,10 +327,14 @@ begin
     for TT in CC.TeamTemplates do
       if TT.Name = 'software-team' then Found := True;
     ExpectTrue(Found, 'the software team is a template');
-    ExpectTrue(CC.TeamUp('software-team', 'a tiny counter app', '', Team, Proj, Err),
+    ExpectTrue(CC.TeamUp('software-team', 'a tiny counter app', '', Up, Err),
                'a team goes up on a goal: ' + Err);
+    Team := Up.Team;
+    Proj := Up.Project;
     ExpectStr(Team, 'software-team', 'the team');
     ExpectTrue(Proj <> '', 'on a project it made for the goal');
+    ExpectTrue(Up.Title <> '', 'with its title');
+    ExpectTrue(Length(Up.Leads) > 0, 'and the lead the shell talks to next');
     Found := False;
     for TS in CC.TeamStatus do
       if (TS.Name = Team) and (TS.Project = Proj) and TS.Enabled then Found := True;
@@ -396,6 +401,7 @@ var
   Total: Int64;
   Tracer: TTracer;
   Msgs: TChatMessages;
+  Taken, Sibs: TClientStrings;
 begin
   { ---- UI block parsing: pure string work, so it runs with no gateway ---- }
   { The happy path: prose around a wizard block. }
@@ -587,6 +593,52 @@ begin
     '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
     (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
 
+  { ---- naming a new project (the shell's Plan and Build) ---- }
+  { the server's GoalToTitle cases (teams_tests), capitalised as the web
+    desktop names things }
+  ExpectStr(DeriveProjectTitle('build me a stopwatch'), 'Stopwatch', 'the framing goes');
+  ExpectStr(DeriveProjectTitle('an expense tracker'), 'Expense tracker',
+    'an is an article, not a and a stray n');
+  ExpectStr(DeriveProjectTitle('build a Node.js dashboard'), 'Node.js dashboard',
+    'a dot inside a word is not a sentence end');
+  ExpectStr(DeriveProjectTitle(''), '', 'nothing is nothing');
+  ExpectStr(DeriveProjectTitle('Please can you create me a todo list. With tags!'),
+    'Todo list', 'first clause, all of the framing');
+  ExpectStr(DeriveProjectTitle('I want an invoice tracker'), 'Invoice tracker', 'I want');
+  ExpectStr(DeriveProjectTitle('countdown timer app with a big red button and sounds'),
+    'Countdown timer app', 'cut where the qualification starts');
+  ExpectStr(DeriveProjectTitle('Book compare'#10'enter four URLs'), 'Book compare',
+    'a line break ends the clause');
+  ExpectStr(DeriveProjectTitle('makeup tracker'), 'Makeup tracker',
+    'a verb only as a whole word');
+  ExpectStr(DeriveProjectTitle('a'), 'A', 'all framing falls back to the text');
+  ExpectTrue(Length(DeriveProjectTitle(StringOfChar('x', 70) + ' tracker')) <= 48,
+    'one enormous token is still bounded');
+  ExpectTrue(Length(DeriveProjectTitle('build a really quite extraordinarily ' +
+    'comprehensive personal finance dashboard')) <= 48, 'long input is bounded');
+  ExpectStr(TellTeamLabel('Shop', 'shop'), 'Tell the Shop team', 'a team, named');
+  ExpectStr(TellTeamLabel('Software Team', 'software-team'), 'Tell the Software Team',
+    'not Team team');
+  ExpectStr(TellTeamLabel('', 'software-team'), 'Tell the software-team', 'its name, said once');
+  ExpectStr(TellTeamLabel('Steam', 'steam'), 'Tell the Steam team', 'team as a word only');
+  ExpectStr(ProjectSlugFor('My  App!! 2'), 'my-app-2', 'the store''s slug');
+  ExpectStr(ProjectSlugFor('--Hi--'), 'hi', 'no leading or trailing dash');
+  ExpectStr(ProjectSlugFor(StringOfChar('a', 63) + ' b'), StringOfChar('a', 63),
+    'cut at 64, then trimmed');
+  SetLength(Taken, 0);
+  ExpectStr(FreeProjectName('Calendar', Taken, Slug, Sibs), 'Calendar', 'a free title is kept');
+  ExpectStr(Slug, 'calendar', 'and its slug reserved');
+  ExpectInt(Length(Sibs), 0, 'with nothing stepped over');
+  SetLength(Taken, 2);
+  Taken[0] := 'calendar';
+  Taken[1] := 'calendar-2';
+  ExpectStr(FreeProjectName('Calendar', Taken, Slug, Sibs), 'Calendar 3',
+    'a taken one steps to the next number');
+  ExpectStr(Slug, 'calendar-3', 'the slug that is free');
+  ExpectTrue((Length(Sibs) = 2) and (Sibs[0] = 'calendar') and (Sibs[1] = 'calendar-2'),
+    'and names the two it stepped over');
+  ExpectStr(FreeProjectName('  ', Taken, Slug, Sibs), 'App', 'no title is App');
+
   { ---- opening from a link ---- }
   ExpectStr(OpenLinkTarget('http://127.0.0.1:8088/desktop?open=notes'), 'notes',
     'the web desktop''s link');
@@ -697,6 +749,10 @@ begin
 
     Slug := C.CreateProject('Client Api Test');
     ExpectTrue(Slug = 'client-api-test', 'project created with the expected slug');
+    ExpectStr(C.CreateProject('Client Api Test', 'client-api-test-2'), 'client-api-test-2',
+      'a create with the name a free-name search reserved');
+    ExpectStr(C.CreateProject('Client Api Test'), 'client-api-test',
+      'and one without it hands back the project already there');
 
     PR := C.Projects;
     Found := False;
