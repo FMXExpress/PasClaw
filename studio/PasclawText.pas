@@ -800,6 +800,17 @@ function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
 function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolean;
   Threshold, Counted, Remaining: Int64): string;
 
+(* The line under the chat: "4 turns", then what is waiting (queued
+   messages, attachments) only when there is some; "New chat" for one not
+   saved yet with nothing in it. *)
+function ChatFooterText(Turns, Queued, Attachments: Integer; NewChat: Boolean): string;
+
+(* One side of the window Studio opens at: 85% of the screen's work area,
+   no less than Floor (what everything is laid out to fit) and no more than
+   Ceiling -- and never more than the screen has. Floor when the screen's
+   size is unknown. *)
+function StudioWindowSide(Avail, Floor, Ceiling: Integer): Integer;
+
 (* The project a chat belongs to: the one GET /v1/sessions links it to,
    else the desktop's own project conversations, desktop-<slug> (not
    desktop-shell); '' for none. *)
@@ -3518,6 +3529,33 @@ begin
       Result := Result + 'so the next turn compacts.';
   end;
   Result := Trim(Result);
+end;
+
+{ ---- the chat's footer, the window ---- }
+
+function ChatFooterText(Turns, Queued, Attachments: Integer; NewChat: Boolean): string;
+begin
+  if NewChat and (Turns = 0) then
+    Result := 'New chat'
+  else
+    Result := CountNoun(Turns, 'turn', 'turns');
+  if Queued > 0 then
+    Result := Result + META_SEP + IntToStr(Queued) + ' queued';
+  if Attachments > 0 then
+    Result := Result + META_SEP + CountNoun(Attachments, 'attachment', 'attachments');
+end;
+
+function StudioWindowSide(Avail, Floor, Ceiling: Integer): Integer;
+begin
+  if Avail <= 0 then
+    Exit(Floor);
+  Result := Round(Avail * 0.85);
+  if Result < Floor then
+    Result := Floor;
+  if Result > Ceiling then
+    Result := Ceiling;
+  if Result > Avail then
+    Result := Avail;
 end;
 
 { ---- chat's App pane ---- }
