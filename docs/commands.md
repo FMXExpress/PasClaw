@@ -165,6 +165,7 @@ pasclaw gateway --matrix                            # also $PASCLAW_MATRIX_HOMES
 pasclaw gateway --irc                               # also $PASCLAW_IRC_{SERVER,NICK,CHANNEL}
 pasclaw gateway --email                             # SMTP send + IMAP poll
 pasclaw gateway --mcp-port 9090                     # spawn a second MCP-only listener
+pasclaw gateway --no-mcp-ask-agent                  # take ask_agent off /mcp (on by default; see mcp.md)
 pasclaw gateway --advisor anthropic:claude-opus-4-7  # every chat may consult a second model
 pasclaw gateway --no-advisor                        # none, whatever config says
 pasclaw gateway --no-tools --no-mcp --no-hashline

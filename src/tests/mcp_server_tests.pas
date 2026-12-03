@@ -27,6 +27,14 @@ program mcp_server_tests;
     - explicit SetAllowList narrows the surface further
     - request id type round-trips: numeric in -> numeric out,
       string in -> string out, missing -> null in error responses
+    - ask_agent: on by default (gateway.mcp_ask_agent defaults true and
+      round-trips only when turned off), listed once the host offers it,
+      hidden and not callable when turned off -- AllowMutating does not
+      bring it back; listed with its inputSchema; a missing question, agent+session together and a bad
+      session id are tool errors that never reach the host; the answer
+      comes back as text with the session to continue; the session is
+      always in the mcp- namespace; timeout_sec is clamped; the allow
+      list still applies; a host failure is a tool error
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -40,6 +48,7 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.DB,        { Phase 3: db_* tools projected over MCP }
+  PasClaw.Config,          { gateway.mcp_ask_agent -- ask_agent's default }
   PasClaw.MCP.Server;
 
 procedure Fail_(const Msg: string);
@@ -658,6 +667,271 @@ begin
   end;
 end;
 
+{ ---- ask_agent ---- }
+
+type
+  { Stands in for the gateway: records what the core handed it, answers
+    from the question, or fails when told to. }
+  TFakeAskHost = class
+  public
+    Calls:    Integer;
+    Last:     TMCPAskAgentRequest;
+    FailWith: string;
+    function Ask(const Req: TMCPAskAgentRequest; out Answer, Err: string): Boolean;
+  end;
+
+function TFakeAskHost.Ask(const Req: TMCPAskAgentRequest;
+  out Answer, Err: string): Boolean;
+begin
+  Inc(Calls);
+  Last := Req;
+  Answer := '';
+  Err := '';
+  if FailWith <> '' then
+  begin
+    Err := FailWith;
+    Exit(False);
+  end;
+  Answer := 'agent says: ' + Req.Question;
+  Result := True;
+end;
+
+function AskCall(Srv: TMCPServerCore; const ArgsJSON: string): string;
+begin
+  Result := Srv.HandleRequest('{"jsonrpc":"2.0","id":41,"method":"tools/call",' +
+    '"params":{"name":"ask_agent","arguments":' + ArgsJSON + '}}');
+end;
+
+(* On by default: the gateway commands want it unless gateway.mcp_ask_agent
+   says false (the default is true, and only "false" is ever written back),
+   and a core whose host offers it lists it. Turned off -- the host offers
+   nothing -- it is neither listed nor callable, and AllowMutating, the other
+   opt-in, does not bring it back: the two are separate grants. *)
+procedure TestAskAgentOnByDefaultOffWhenTurnedOff;
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Cfg: TConfig;
+  Resp: string;
+  Mut: Boolean;
+begin
+  Cfg := TConfig.Create;
+  try
+    AssertTrue(Cfg.Gateway.MCPAskAgent, 'gateway.mcp_ask_agent defaults to on');
+    AssertNotContains(Cfg.ToJSON, 'mcp_ask_agent', 'the default is not written out');
+    Cfg.FromJSON('{"gateway":{"mcp_ask_agent":false}}');
+    AssertTrue(not Cfg.Gateway.MCPAskAgent, 'gateway.mcp_ask_agent=false turns it off');
+    AssertContains(Cfg.ToJSON, '"mcp_ask_agent":false', 'and "off" survives a save');
+  finally
+    Cfg.Free;
+  end;
+
+  Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
+  try
+    RegisterFakeTools(Reg);
+    for Mut := False to True do
+    begin
+      Srv := TMCPServerCore.Create(Reg, Mut, '');
+      try
+        Srv.SetAskAgent(Host.Ask);   { what the gateway does by default }
+        Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+        AssertContains(Resp, '"name":"ask_agent"', 'ask_agent listed when on');
+        Srv.SetAskAgent(nil);        { --no-mcp-ask-agent }
+        Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+        AssertContains(Resp, '"name":"memory_search"', 'the read tools are listed');
+        AssertNotContains(Resp, 'ask_agent', 'ask_agent not listed when turned off');
+        Resp := AskCall(Srv, '{"question":"hi"}');
+        AssertContains(Resp, '"code":-32601', 'ask_agent not callable when turned off');
+        AssertContains(Resp, 'tool not exposed: ask_agent', 'the gate names the tool');
+      finally
+        Srv.Free;
+      end;
+    end;
+    AssertTrue(Host.Calls = 0, 'no call reached the host');
+  finally
+    Host.Free;
+    Reg.Free;
+  end;
+end;
+
+procedure TestAskAgentListedWhenOffered;
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Resp: string;
+begin
+  Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
+  try
+    RegisterFakeTools(Reg);
+    Srv := TMCPServerCore.Create(Reg, False, '');
+    try
+      Srv.SetAskAgent(Host.Ask);
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+      AssertContains(Resp, '"name":"ask_agent"', 'ask_agent listed once offered');
+      AssertContains(Resp, '"inputSchema":{"type":"object"', 'with an object inputSchema');
+      AssertContains(Resp, '"question":{"type":"string"', 'question is a string property');
+      AssertContains(Resp, '"timeout_sec":{"type":"integer"', 'timeout_sec is an integer property');
+      AssertContains(Resp, '"agent":{"type":"string"', 'agent is a string property');
+      AssertContains(Resp, '"session":{"type":"string"', 'session is a string property');
+      AssertContains(Resp, '"required":["question"]', 'question is required');
+      AssertContains(Resp, '"name":"memory_search"', 'the read tools are still listed');
+      AssertNotContains(Resp, '"name":"shell"',
+                        'offering ask_agent does not expose the mutating tools');
+      AssertTrue(Host.Calls = 0, 'listing does not call the host');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Host.Free;
+    Reg.Free;
+  end;
+end;
+
+procedure TestAskAgentBadArgumentsAreToolErrors;
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Resp: string;
+begin
+  Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
+  try
+    Srv := TMCPServerCore.Create(Reg, False, '');
+    try
+      Srv.SetAskAgent(Host.Ask);
+      Resp := AskCall(Srv, '{}');
+      AssertContains(Resp, '"isError":true', 'missing question -> isError');
+      AssertContains(Resp, '\"question\" is required', 'the error names the argument');
+      AssertNotContains(Resp, '"error":', 'a tool error, not a JSON-RPC error');
+      AssertContains(Resp, '"id":41', 'the call''s id is echoed');
+
+      Resp := AskCall(Srv, '{"question":"   "}');
+      AssertContains(Resp, '"isError":true', 'a blank question is a missing one');
+
+      Resp := AskCall(Srv, '{"question":"q","agent":"helper","session":"s1"}');
+      AssertContains(Resp, '"isError":true', 'agent and session together -> isError');
+      AssertContains(Resp, 'not both', 'the error says why');
+
+      Resp := AskCall(Srv, '{"question":"q","session":"../etc/passwd"}');
+      AssertContains(Resp, '"isError":true', 'a path in session -> isError');
+      Resp := AskCall(Srv, '{"question":"q","session":"a.log"}');
+      AssertContains(Resp, '"isError":true', 'no dots: no .log/.orig sibling either');
+
+      AssertTrue(Host.Calls = 0, 'no bad call reached the host');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Host.Free;
+    Reg.Free;
+  end;
+end;
+
+procedure TestAskAgentAnswersAndNamesItsSession;
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Resp, First: string;
+begin
+  Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
+  try
+    Srv := TMCPServerCore.Create(Reg, False, '');
+    try
+      Srv.SetAskAgent(Host.Ask);
+      Resp := AskCall(Srv, '{"question":"what is the codeword?"}');
+      AssertTrue(Host.Calls = 1, 'the host ran one turn');
+      AssertEqStr(Host.Last.Question, 'what is the codeword?', 'the question reached the host');
+      AssertEqStr(Host.Last.Agent, '', 'no agent asked for');
+      AssertContains(Resp, 'agent says: what is the codeword?', 'the answer is the result text');
+      AssertNotContains(Resp, '"isError"', 'an answer is not an error');
+      AssertTrue(Copy(Host.Last.Session, 1, 4) = 'mcp-', 'a new conversation in the mcp- namespace');
+      AssertContains(Resp, 'session: ' + Host.Last.Session, 'the result names the session');
+      AssertTrue(Host.Last.TimeoutSec = MCPAskAgentDefaultTimeoutSec, 'default timeout');
+      First := Host.Last.Session;
+
+      AskCall(Srv, '{"question":"again"}');
+      AssertTrue(Host.Last.Session <> First, 'each new call gets its own conversation');
+
+      AskCall(Srv, '{"question":"q","session":"proj-1"}');
+      AssertEqStr(Host.Last.Session, 'mcp-proj-1', 'a named session is put in the namespace');
+      AskCall(Srv, '{"question":"q","session":"' + First + '"}');
+      AssertEqStr(Host.Last.Session, First, 'an id an answer named comes back unchanged');
+
+      AskCall(Srv, '{"question":"q","timeout_sec":99999}');
+      AssertTrue(Host.Last.TimeoutSec = MCPAskAgentMaxTimeoutSec, 'timeout clamped to the maximum');
+      AskCall(Srv, '{"question":"q","timeout_sec":7}');
+      AssertTrue(Host.Last.TimeoutSec = 7, 'a timeout in range is kept');
+      AskCall(Srv, '{"question":"q","timeout_sec":-3}');
+      AssertTrue(Host.Last.TimeoutSec = MCPAskAgentDefaultTimeoutSec, 'a bad timeout -> the default');
+
+      { A standing agent answers in its own conversation: no session. }
+      Resp := AskCall(Srv, '{"question":"status?","agent":"helper"}');
+      AssertEqStr(Host.Last.Agent, 'helper', 'the agent name reached the host');
+      AssertEqStr(Host.Last.Session, '', 'no mcp- session for a standing agent');
+      AssertContains(Resp, 'agent says: status?', 'its answer is the result text');
+      AssertNotContains(Resp, 'session:', 'and no session to hand back');
+
+      { Modern (2026-07-28) call results carry resultType. }
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":42,"method":"tools/call",' +
+        '"params":{"name":"ask_agent","arguments":{"question":"m"},"_meta":{' +
+        '"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}');
+      AssertContains(Resp, 'agent says: m', 'modern call answers');
+      AssertContains(Resp, '"resultType":"complete"', 'modern call has resultType');
+
+      Host.FailWith := 'no provider configured';
+      Resp := AskCall(Srv, '{"question":"q"}');
+      AssertContains(Resp, '"isError":true', 'a host failure is a tool error');
+      AssertContains(Resp, 'no provider configured', 'with the host''s reason');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Host.Free;
+    Reg.Free;
+  end;
+end;
+
+procedure TestAskAgentHonoursAllowList;
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Resp: string;
+begin
+  Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
+  try
+    RegisterFakeTools(Reg);
+    Srv := TMCPServerCore.Create(Reg, False, '');
+    try
+      Srv.SetAskAgent(Host.Ask);
+      Srv.SetAllowList(['memory_search']);
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+      AssertNotContains(Resp, 'ask_agent', 'an allow list without it hides ask_agent');
+      Resp := AskCall(Srv, '{"question":"q"}');
+      AssertContains(Resp, 'tool not exposed', 'and refuses the call');
+      AssertTrue(Host.Calls = 0, 'without reaching the host');
+
+      Srv.SetAllowList(['ask_agent']);
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":2,"method":"tools/list"}');
+      AssertContains(Resp, '"name":"ask_agent"', 'an allow list naming it keeps it');
+      AssertNotContains(Resp, '"name":"memory_search"', 'and only it');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Host.Free;
+    Reg.Free;
+  end;
+end;
+
 begin
   TestInitializeRoundTrip;                  WriteLn('  ok: initialize');
   TestInitializedNotificationHasNoResponse; WriteLn('  ok: initialized notification (no response)');
@@ -675,5 +949,10 @@ begin
   TestPingRoundTrip;                        WriteLn('  ok: ping round-trip');
   TestDatabaseToolsProjected;               WriteLn('  ok: db_* tools projected over MCP');
   TestStatelessDiscoverAndVersionGate;      WriteLn('  ok: 2026-07-28 stateless (discover + version gate)');
+  TestAskAgentOnByDefaultOffWhenTurnedOff;  WriteLn('  ok: ask_agent on by default, hidden when turned off (AllowMutating does not bring it back)');
+  TestAskAgentListedWhenOffered;            WriteLn('  ok: ask_agent listed with its inputSchema once offered');
+  TestAskAgentBadArgumentsAreToolErrors;    WriteLn('  ok: ask_agent bad arguments are tool errors');
+  TestAskAgentAnswersAndNamesItsSession;    WriteLn('  ok: ask_agent answers, names its mcp- session, clamps timeout');
+  TestAskAgentHonoursAllowList;             WriteLn('  ok: ask_agent honours the allow list');
   WriteLn('PASS');
 end.
