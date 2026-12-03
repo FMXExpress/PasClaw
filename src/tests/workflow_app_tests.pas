@@ -20,7 +20,11 @@ program workflow_app_tests;
     - RunWorkflowForApp's refusals and describe, and a body that names
       another workflow still describing its own;
     - RunWorkflowBounded: a run that finishes in time, and one that does
-      not (answered at the bound, not when the run ends).
+      not (answered at the bound, not when the run ends); a run keeps the
+      file tools' workspace it was started in when the sandbox is
+      repointed mid-run (a workspace switch);
+    - CreateNewProject refuses a taken name, saying it is taken; eight
+      MakeWorkflowApp calls at once for one name get eight projects.
 
   The python app's files are also written to $PASCLAW_HOME/pyapp, which the
   Makefile target compiles with python3 -m py_compile. The live half --
@@ -34,7 +38,7 @@ program workflow_app_tests;
 
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
-  SysUtils, Classes, DateUtils,
+  SysUtils, Classes, DateUtils, SyncObjs,
   PasClaw.Utils,
   PasClaw.JSON,
   PasClaw.Config,
@@ -416,6 +420,7 @@ var
   Err, Project, Kind: string;
   Info: TAppInfo;
   N: Integer;
+  Taken: Boolean;
 begin
   Cfg := NewCfg;
   try
@@ -456,8 +461,81 @@ begin
     Check(not MakeWorkflowApp('summ', 'cobol', '', Cfg, Project, Kind, Err) and Has('unknown app kind', Err),
           'an unknown kind is refused');
     Check(not ProjectExists('summarize-it-5'), 'and a refusal makes no project');
+
+    Check(CreateNewProject('Summarize It', 'summarize-it', '', Taken, Err) = '', 'a taken name is not claimed');
+    Check(Taken and Has('already exists', Err), 'and says it is taken: ' + Err);
+    CheckEq(CreateNewProject('Fresh One', '', '', Taken, Err), 'fresh-one', 'a free name is claimed');
+    Check(not Taken and FileExists(JoinPath(ProjectDir('fresh-one'), 'project.json')),
+          'with its manifest');
   finally
     Cfg.Free;
+  end;
+end;
+
+type
+  { One of several asking for the same project name at the same moment }
+  TRacer = class(TThread)
+  private
+    FGo: TEvent;
+  public
+    Project, Err: string;
+    Ok: Boolean;
+    constructor Create(AGo: TEvent);
+  protected
+    procedure Execute; override;
+  end;
+
+constructor TRacer.Create(AGo: TEvent);
+begin
+  inherited Create(True);
+  FGo := AGo;
+end;
+
+procedure TRacer.Execute;
+var
+  Cfg: TConfig;
+  Kind: string;
+begin
+  Cfg := NewCfg;
+  try
+    FGo.WaitFor(10000);
+    Ok := MakeWorkflowApp('summ', 'html', 'Race App', Cfg, Project, Kind, Err);
+  finally
+    Cfg.Free;
+  end;
+end;
+
+procedure TestRaceForName;
+const
+  Count = 8;
+var
+  Go: TEvent;
+  Racers: array[0..Count - 1] of TRacer;
+  Seen: TStringList;
+  i: Integer;
+begin
+  Go := TEvent.Create(nil, True, False, '');
+  Seen := TStringList.Create;
+  try
+    for i := 0 to Count - 1 do
+    begin
+      Racers[i] := TRacer.Create(Go);
+      Racers[i].Start;
+    end;
+    Go.SetEvent;
+    for i := 0 to Count - 1 do
+    begin
+      Racers[i].WaitFor;
+      Check(Racers[i].Ok, 'racer ' + IntToStr(i) + ' made its app: ' + Racers[i].Err);
+      Check(Seen.IndexOf(Racers[i].Project) < 0,
+            'racer ' + IntToStr(i) + ' got a project of its own, not ' + Racers[i].Project + ' again');
+      Seen.Add(Racers[i].Project);
+      Racers[i].Free;
+    end;
+    CheckEq(IntToStr(Seen.Count), IntToStr(Count), 'one project per request');
+  finally
+    Seen.Free;
+    Go.Free;
   end;
 end;
 
@@ -568,7 +646,7 @@ begin
   Sleep(1600);    { let the slow run end before the process does }
 end;
 
-procedure PinWorkspaceToTestHome;
+procedure PointSandboxAt(const Dir: string);
 var
   Pol: TSandboxPolicy;
 begin
@@ -580,8 +658,46 @@ begin
   SetLength(Pol.CustomShellDeny, 0);
   Pol.ShellDenyEnabled          := False;
   Pol.BlockPrivateNetworks      := True;
-  ForceDirectories(JoinPath(GetHome, 'workspace'));
-  ConfigureSandbox(Pol, JoinPath(GetHome, 'workspace'));
+  ForceDirectories(Dir);
+  ConfigureSandbox(Pol, Dir);
+end;
+
+procedure PinWorkspaceToTestHome;
+begin
+  PointSandboxAt(JoinPath(GetHome, 'workspace'));
+end;
+
+var
+  SeenBefore, SeenAfter: string;
+
+{ A step that looks where its files would go, then has the operator switch
+  workspace under it -- the sandbox repointed for the whole process, as
+  the gateway does on a switch -- and looks again. }
+function SwitchingCaller(const ToolName, ArgsJSON: string;
+  out ResultText, ResultJSON, ErrMsg: string): Boolean;
+begin
+  SeenBefore := CurrentWorkspace;
+  PointSandboxAt(JoinPath(GetHome, 'other-workspace'));
+  SeenAfter := CurrentWorkspace;
+  ResultText := 'switched';
+  ResultJSON := '';
+  ErrMsg := '';
+  Result := True;
+end;
+
+procedure TestPinnedRun;
+var
+  Ok, Done: Boolean;
+  Res: TWorkflowNodeResultArray;
+  Err, Mine: string;
+begin
+  Mine := CurrentWorkspace;
+  Done := RunWorkflowBounded(SummSpec, '{"topic":"x"}', SwitchingCaller, 5000, Ok, Res, Err);
+  Check(Done and Ok, 'the switching run finishes: ' + Err);
+  CheckEq(SeenBefore, Mine, 'the run starts in the workspace it was asked in');
+  CheckEq(SeenAfter, Mine, 'and stays there when the workspace is switched under it');
+  Check(CurrentWorkspace <> Mine, 'while the process did move (the test switched it)');
+  PinWorkspaceToTestHome;
 end;
 
 begin
@@ -592,7 +708,9 @@ begin
   TestPascalKinds;
   TestMakeApp;
   TestRunForApp;
+  TestRaceForName;
   TestBounded;
+  TestPinnedRun;
   if Failures = 0 then WriteLn('workflow_app_tests: OK')
   else begin WriteLn('workflow_app_tests: ', Failures, ' failure(s)'); Halt(1); end;
 end.

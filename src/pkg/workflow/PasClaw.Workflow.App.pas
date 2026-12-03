@@ -27,7 +27,13 @@
 
   MakeWorkflowApp picks a project name no project has (name, name-2, ...),
   because CreateProject returns an existing project of the same name as it
-  is -- writing into it would overwrite someone's app.
+  is -- writing into it would overwrite someone's app. It claims the name
+  with CreateNewProject, so two requests at once cannot both get it.
+
+  A run for an app keeps the workspace it was asked in, both the store's
+  (SetThreadWorkspace) and the file tools' (SetThreadSandboxWorkspace):
+  the operator switching workspace meanwhile must not send its reads and
+  writes, or its output files, into the other one.
 *)
 unit PasClaw.Workflow.App;
 
@@ -81,7 +87,7 @@ function FreeProjectSlug(const Base: string; out N: Integer): string;
 { Make workflow Id an app: load it, pick a free project name (ProjectName,
   else the workflow's name), create the project and write the app. Project
   is the slug made, AppKind the kind. Open desktops are told
-  (PublishProjects by CreateProject, then PublishProject). }
+  (PublishProjects by CreateNewProject, then PublishProject). }
 function MakeWorkflowApp(const Id, Kind, ProjectName: string; Cfg: TConfig;
   out Project, AppKind, Err: string): Boolean;
 
@@ -117,7 +123,8 @@ uses
   PasClaw.Utils,
   PasClaw.JSON,
   PasClaw.Workspaces,          { a run keeps the workspace it was started in }
-  PasClaw.Projects.Store,      { CreateProject, ProjectExists, SanitizeName }
+  PasClaw.Tools.Sandbox,       { ... and the file tools' workspace with it }
+  PasClaw.Projects.Store,      { CreateNewProject, ProjectExists, SanitizeName }
   PasClaw.Apps,                { IsSafeAppRelPath }
   PasClaw.Suite,               { SuiteApps -- names that carry actions }
   PasClaw.Suite.Mail,          { MailProject }
@@ -818,22 +825,35 @@ begin
     if Apps[i].Name = Slug then Exit(True);
 end;
 
-function FreeProjectSlug(const Base: string; out N: Integer): string;
+{ Base with number N: Base itself for 1, else Base-N }
+function NumberedSlug(const Base: string; N: Integer): string;
 var
   Suffix, B: string;
 begin
-  N := 1;
-  Result := Base;
+  if N <= 1 then Exit(Base);
+  Suffix := '-' + IntToStr(N);
+  B := Base;
+  { a slug is at most 64 characters (SanitizeName); keep the suffix }
+  if Length(B) + Length(Suffix) > 64 then SetLength(B, 64 - Length(Suffix));
+  while (B <> '') and (B[Length(B)] = '-') do SetLength(B, Length(B) - 1);
+  Result := B + Suffix;
+end;
+
+{ The first free slug numbered From or after; N says which }
+function FreeSlugFrom(const Base: string; From: Integer; out N: Integer): string;
+begin
+  if From < 1 then N := 1 else N := From;
+  Result := NumberedSlug(Base, N);
   while (Result = '') or ProjectExists(Result) or IsReservedAppName(Result) do
   begin
     Inc(N);
-    Suffix := '-' + IntToStr(N);
-    B := Base;
-    { a slug is at most 64 characters (SanitizeName); keep the suffix }
-    if Length(B) + Length(Suffix) > 64 then SetLength(B, 64 - Length(Suffix));
-    while (B <> '') and (B[Length(B)] = '-') do SetLength(B, Length(B) - 1);
-    Result := B + Suffix;
+    Result := NumberedSlug(Base, N);
   end;
+end;
+
+function FreeProjectSlug(const Base: string; out N: Integer): string;
+begin
+  Result := FreeSlugFrom(Base, 1, N);
 end;
 
 function MakeWorkflowApp(const Id, Kind, ProjectName: string; Cfg: TConfig;
@@ -841,8 +861,9 @@ function MakeWorkflowApp(const Id, Kind, ProjectName: string; Cfg: TConfig;
 var
   Spec: TWorkflowSpec;
   Files: TWorkflowAppFiles;
-  Base, Slug, Title, Desc, AppDir, Full: string;
-  N, i: Integer;
+  Base, Slug, Title, Named, Desc, AppDir, Full: string;
+  N, Next, i, Tries: Integer;
+  Taken: Boolean;
 begin
   Result := False;
   Project := '';
@@ -862,11 +883,27 @@ begin
   Base := SanitizeName(Title);
   if Base = '' then Base := SanitizeName(Id);
   if Base = '' then Base := 'workflow-app';
-  Slug := FreeProjectSlug(Base, N);
-  if N > 1 then Title := Title + ' ' + IntToStr(N);
   Desc := 'An app made from the workflow "' + WorkflowTitle(Spec) + '"';
   if Spec.Description <> '' then Desc := Desc + ': ' + OneLine(Spec.Description);
-  if CreateProject(Title, Slug, Desc, Err) = '' then Exit;
+  { A free name, claimed. Two requests at once can both find the same name
+    free; CreateNewProject lets only one of them have it, and the other
+    goes on to the next number -- CreateProject would hand both the same
+    project, and the second app's files would land on the first's. }
+  Next := 1;
+  Tries := 0;
+  repeat
+    Slug := FreeSlugFrom(Base, Next, N);
+    if N > 1 then Named := Title + ' ' + IntToStr(N) else Named := Title;
+    if CreateNewProject(Named, Slug, Desc, Taken, Err) <> '' then Break;
+    if not Taken then Exit;
+    Next := N + 1;
+    Inc(Tries);
+    if Tries >= 100 then
+    begin
+      Err := 'could not claim a free project name for "' + Base + '"';
+      Exit;
+    end;
+  until False;
 
   AppDir := ProjectAppDir(Slug);
   try
@@ -885,7 +922,7 @@ begin
       Exit;
     end;
   end;
-  { CreateProject told the desktops about the project; this tells anything
+  { CreateNewProject told the desktops about the project; this tells anything
     showing it that its app is there now. }
   PublishProject(Slug);
   Project := Slug;
@@ -919,6 +956,7 @@ type
     FInputs: string;
     FCaller: TWorkflowToolCallerFn;
     FWorkspace: string;
+    FSandbox: string;
     FBusyKey: string;
   protected
     procedure Execute; override;
@@ -996,8 +1034,13 @@ begin
   FCaller := ACaller;
   FBusyKey := ABusyKey;
   { Captured on the caller's thread: the run reads and writes the workspace
-    the request was for, whatever the operator switches to meanwhile. }
+    the request was for, whatever the operator switches to meanwhile. Both
+    of them: the store's (tasks, workflows) and the sandbox's, which every
+    file tool resolves a relative path against -- a switch repoints the
+    sandbox for the whole process, and nothing else pins it on this thread:
+    the headless dispatcher sets no workspace of its own. }
   FWorkspace := ActiveWorkspaceName;
+  FSandbox := CurrentWorkspace;
 end;
 
 procedure TWfRunThread.Execute;
@@ -1007,6 +1050,7 @@ var
   Err: string;
 begin
   SetThreadWorkspace(FWorkspace);
+  SetThreadSandboxWorkspace(FSandbox);
   try
     Ok := False;
     Err := '';
@@ -1028,6 +1072,7 @@ begin
     FBox.Done.SetEvent;
   finally
     SetThreadWorkspace('');
+    SetThreadSandboxWorkspace('');
     EndBusy(FBusyKey);
     FBox.Release;
   end;
@@ -1149,7 +1194,7 @@ begin
   Result := True;
 end;
 
-procedure RunWorkflowForApp(const Id, Body: string; TimeoutMs: Integer;
+procedure ServeAppRun(const Id, Body: string; TimeoutMs: Integer;
   out Status: Integer; out Answer: string);
 var
   Spec: TWorkflowSpec;
@@ -1281,6 +1326,28 @@ begin
     Answer := Root.ToJSON;
   finally
     Root.Free;
+  end;
+end;
+
+procedure RunWorkflowForApp(const Id, Body: string; TimeoutMs: Integer;
+  out Status: Integer; out Answer: string);
+var
+  SavedWs, SavedSandbox: string;
+begin
+  { The workspace the request came in for, for all of it: loading the
+    workflow, the run (whose thread takes these from here), and writing
+    its outputs on this thread after the wait -- by when the operator may
+    have switched. Saved and put back: this is a server thread that will
+    serve other requests. }
+  SavedWs := ThreadWorkspace;
+  SavedSandbox := ThreadSandboxWorkspace;
+  SetThreadWorkspace(ActiveWorkspaceName);
+  SetThreadSandboxWorkspace(CurrentWorkspace);
+  try
+    ServeAppRun(Id, Body, TimeoutMs, Status, Answer);
+  finally
+    SetThreadWorkspace(SavedWs);
+    SetThreadSandboxWorkspace(SavedSandbox);
   end;
 end;
 
