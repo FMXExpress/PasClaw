@@ -189,6 +189,8 @@ Other agents (Claude Code, Cursor, etc.) can declare this in their MCP config an
 
 **Important**: stdio MCP must keep stdout clean JSON-RPC. PasClaw's `IsStdioMCPInvocation` check in `PasClaw.dpr` automatically suppresses the banner and routes all logging to stderr when the binary is invoked as `pasclaw mcp stdio`. Same goes for the legacy `__tool` subprocess RPC.
 
+The stdio server holds no model provider and runs no agent turns, so it does not offer [`ask_agent`](#ask_agent-asking-pasclaws-agent); that tool is served by the gateway's `/mcp`.
+
 ## HTTP MCP endpoint
 
 When running `pasclaw gateway`, an MCP-over-HTTP endpoint is mounted at `/mcp` and `/v1/mcp/rpc`. Other agents can call PasClaw's tools over HTTP:
@@ -213,6 +215,38 @@ pasclaw gateway --mcp-port 9090 --mcp-allow-write     # second listener with mut
 ```
 
 `--mcp-port <p>` spawns a second `TGatewayServer` instance on the named port that honours only the MCP routes (`/mcp`, `/v1/mcp/rpc`) plus `/v1/health`. The main gateway port keeps the full route table. Use the second listener to isolate MCP traffic from the human-facing routes (different firewall rules, different network).
+
+### `ask_agent`: asking PasClaw's agent
+
+Every other tool on `/mcp` is one call into the tool registry. `ask_agent` asks PasClaw's **agent** a question instead, and returns its final answer: a full turn with the agent's own tools, memory, workspace, `AGENTS.md` rules and skills, the turn a chat in the web UI would run. It is **on by default** in `pasclaw gateway` and `pasclaw serve`, and on the `--mcp-port` listener. To turn it off:
+
+```sh
+pasclaw gateway --no-mcp-ask-agent                  # not on /mcp for this run
+pasclaw serve --no-mcp-ask-agent                    # the same on `pasclaw serve`
+```
+
+or set `"mcp_ask_agent": false` in the `gateway` section of `config.json`. `--mcp-ask-agent` turns it on for one run over that setting.
+
+Arguments:
+
+| argument | | |
+|---|---|---|
+| `question` | required | What to ask. |
+| `session` | optional | Continue an earlier `ask_agent` conversation: pass the session id an earlier answer named. Without it each call starts a new conversation. |
+| `agent` | optional | Ask a [standing agent](./agents.md) by name instead of the default agent. It answers with its own role, in its own conversation (`agent-<name>`). Not together with `session`. |
+| `timeout_sec` | optional | How long to wait for the answer, in seconds. Default 120, at most 600. |
+
+The result is the answer as text. A call to the default agent adds a second text block, `session: mcp-…`, naming the conversation it ran in, so the host can continue it. Every failure is a tool error (`isError`) with the reason, never a hang: a missing question, an unknown agent, a provider that refused, a conversation that already has a turn running, and a call whose time ran out.
+
+**Safety.** `ask_agent` reaches exactly what `/v1/chat/completions` already reaches: the same agent turn, behind the same gate on the same listener. The agent may write files, run commands and send messages, whatever its tools do, but whoever can call `/mcp` can already run that turn through the chat endpoint, so `ask_agent` needs no protection of its own. Protect the gateway instead, which covers every route alike: set a token (`gateway.token` or `$PASCLAW_GATEWAY_TOKEN`; `/mcp` then answers only with `Authorization: Bearer <token>`), or keep it on loopback (the default `127.0.0.1`). A gateway with neither, on a network address, is open to its whole network, `/mcp` and the chat endpoint alike, and its startup line says so.
+
+It has its own switch instead of riding on `--mcp-allow-write`, because the two are different grants. `--mcp-allow-write` hands the MCP host the raw mutating tools to call directly, past the agent, and stays off by default. `ask_agent` hands it a question for the agent, whose turn still goes through the operator's [permission rules](./security.md), sandbox and checkpoints, exactly as a chat turn does; the raw write tools stay hidden unless `--mcp-allow-write` is also given.
+
+- **Asks.** A permission rule with `"effect": "ask"` goes to the desktop when one is watching the event feed, as it does for a chat turn; the MCP host is not the operator and gets no say. With no desktop connected the call is refused at once, and the agent is told nobody answered. The call's timeout still bounds any wait. A turn asked on the `--mcp-port` listener runs on the main gateway, so its asks are answered there too (`/v1/permissions/<id>` on the main port).
+- **Time.** The call waits at most `timeout_sec`. When it runs out, a default-agent turn is told to stop and ends at its next step (a model call or tool already running finishes first); its conversation keeps what it did and says why it stopped, so a later call with `session` can pick it up. A standing agent's turn is not cut short: it is the same run the desktop's **Run** starts, bounded the same way (its iteration budget, **Pause all**), and its reply lands in its conversation and on the roster.
+- **Shutdown.** Stopping the gateway (Ctrl-C, SIGTERM) refuses new `ask_agent` calls, tells every running turn to stop, a standing agent's included, and waits up to 30 s for them to reach their next step and save their conversation, even turns whose caller stopped waiting long ago. A turn still inside one long model call after that is left behind, and the log says so.
+- **Sessions.** `ask_agent` conversations live in sessions named `mcp-*`. A `session` argument is put in that namespace (`proj-1` becomes `mcp-proj-1`), so a host can continue its own conversations but cannot write a turn into the operator's chats or a standing agent's conversation by naming them. They are ordinary sessions: listed in the Library, searchable with `session_search`, and their token use is counted in `/v1/stats` under the `_gateway_mcp_ask_agent` bucket.
+- **Agents.** A standing agent asked by name runs only when it is idle and the agent system is not paused; otherwise the call is a tool error saying so. Its run is recorded on the roster like any other.
 
 ## See also
 

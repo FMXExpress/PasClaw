@@ -18,6 +18,7 @@ uses
   System.StartUpCopy,
   FMX.Forms,
   uDesktopMain in 'uDesktopMain.pas' {FormMain},
+  uDesktopGlyphs in 'uDesktopGlyphs.pas',
   PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
   PasClaw.JSON in '..\src\pkg\json\PasClaw.JSON.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',

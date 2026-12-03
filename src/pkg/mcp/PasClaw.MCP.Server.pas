@@ -25,6 +25,12 @@
   fs_write / shell on the operator's box is exactly the bad outcome
   the sandbox layer exists to prevent.
 
+  ask_agent (SetAskAgent; the gateway commands offer it by default) is the
+  one tool that is not a registry read: it asks PasClaw's agent a question
+  and returns the agent's final answer, after a full turn with the agent's
+  own tools, memory, workspace and AGENTS.md rules. See SetAskAgent for why
+  it has its own switch.
+
   Implements just enough of the MCP spec for the read-corpus case, serving
   BOTH protocol eras from one dispatcher (the core was per-request stateless
   from day one, so the 2026-07-28 "stateless" revision mostly named what we
@@ -68,14 +74,48 @@ const
   MCPServerProtocolModern  = '2026-07-28';   { stateless (per-request _meta) }
   MCPServerName            = 'pasclaw';
 
+  { ask_agent: the tool's name, how long a call waits by default and at
+    most (seconds), and the namespace its conversations live in. }
+  MCPAskAgentToolName      = 'ask_agent';
+  MCPAskAgentDefaultTimeoutSec = 120;
+  MCPAskAgentMaxTimeoutSec     = 600;
+  MCPAskAgentSessionPrefix = 'mcp-';
+
 type
+  (* One ask_agent call, validated, as the host that runs the turn gets it.
+
+     Agent    '' = PasClaw's default agent; otherwise a standing agent's name
+              from the roster, which answers in its own conversation.
+     Session  the conversation to run in when Agent is '': always a safe id
+              in the MCPAskAgentSessionPrefix namespace -- a new one when the
+              caller named none -- and '' when Agent is set.
+     TimeoutSec  1..MCPAskAgentMaxTimeoutSec. The host must return within
+              it, whatever the turn is doing. *)
+  TMCPAskAgentRequest = record
+    Question:   string;
+    Agent:      string;
+    Session:    string;
+    TimeoutSec: Integer;
+  end;
+
+  (* The host side of ask_agent: run the turn, hand back its final answer
+     (True), or say why there is none (False, Err). Called on the request's
+     own thread; must never block past Req.TimeoutSec. *)
+  TMCPAskAgentFn = function(const Req: TMCPAskAgentRequest;
+                            out Answer, Err: string): Boolean of object;
+
   TMCPServerCore = class
   private
     FRegistry:      TToolRegistry;
     FAllowMutating: Boolean;
     FAllowList:     array of string;  { empty = "all tcReadOnly tools" }
     FVersion:       string;
+    FAskAgent:      TMCPAskAgentFn;   { nil = ask_agent not offered }
     function IsExposed(const Name: string): Boolean;
+    function AskAgentExposed: Boolean;
+    function HandleAskAgent(const ArgsJSON, Id: string; Modern: Boolean): string;
+    function ToolResultResponse(const Id: string; const Texts: array of string;
+                                IsError, Modern: Boolean): string;
     function HandleInitialize(const Params, Id: string): string;
     function HandleDiscover(const Id: string): string;
     function HandleToolsList(const Id: string; Modern: Boolean): string;
@@ -97,6 +137,34 @@ type
       narrow the MCP surface to e.g. just memory_search + kb_search. }
     procedure SetAllowList(const Names: array of string);
 
+    (* Offer ask_agent, answered by Fn. nil takes it away; a core nobody
+       calls this on (an embedder's) has none.
+
+       Its own switch, not AllowMutating. `pasclaw gateway` and `pasclaw
+       serve` turn it on by default, on every listener that serves /mcp;
+       `--no-mcp-ask-agent`, or gateway.mcp_ask_agent=false in
+       config.json, turns it off. Why on by default is safe:
+
+       - It needs no protection of its own. The turn it starts can write
+         files, run commands and send messages -- whatever the agent's
+         tools do -- but that is exactly what /v1/chat/completions already
+         reaches on the same listener, behind the same gate. Whoever can
+         call /mcp can already run that turn there. The boundary is the
+         gateway's, and it applies to every route alike: a token, or a
+         loopback bind. A gateway with neither on a network address is
+         open to its network already, and its startup line says so.
+       - It is not the same grant as AllowMutating. AllowMutating hands the
+         MCP host the raw write tools to call directly, past the agent;
+         ask_agent hands it a question to the agent, whose turn still goes
+         through the operator's permission rules, sandbox, plan/space modes
+         and checkpoints exactly as a chat turn does. That difference is
+         why one is on by default and the other stays opt-in, and why
+         turning ask_agent on never lists the raw write tools.
+
+       The SetAllowList filter still applies: with a name list set,
+       ask_agent is offered only when the list names it. *)
+    procedure SetAskAgent(Fn: TMCPAskAgentFn);
+
     { HandleRequest:
         ALine -- one JSON-RPC request line (newline-stripped).
         Returns the response line ('' for notifications which by spec
@@ -114,11 +182,109 @@ type
     property AllowMutating: Boolean read FAllowMutating;
   end;
 
+(* The session an ask_agent call runs in, from the caller's "session"
+   argument. '' -> a new id. Anything else is put in the
+   MCPAskAgentSessionPrefix namespace (left as is when it already carries
+   the prefix, so an id an earlier answer named comes back unchanged).
+
+   The namespace is the point: an MCP host can continue its own
+   conversations but cannot write a turn into the operator's chats or a
+   standing agent's conversation by naming their ids. False with Err for
+   an id that is not [A-Za-z0-9_-], or too long. Exposed for tests. *)
+function MCPAskAgentSessionId(const Requested: string;
+                              out Id, Err: string): Boolean;
+
+(* ask_agent's inputSchema, as served by tools/list. Exposed for tests. *)
+function MCPAskAgentSchema: string;
+
 implementation
 
 uses
   PasClaw.JSON,
   PasClaw.Logger;
+
+const
+  AskAgentDescription =
+    'Ask PasClaw''s agent a question and get its final answer back. Unlike ' +
+    'the other tools here this runs a full agent turn: the agent may use its ' +
+    'own tools -- including ones that write files or run commands, under ' +
+    'PasClaw''s permission rules -- along with its memory, workspace and ' +
+    'AGENTS.md rules. A call starts a new conversation and names its session ' +
+    'in the result; pass that as "session" to continue it. "agent" asks a ' +
+    'standing agent from PasClaw''s roster instead, in its own conversation.';
+
+var
+  GAskSessionSeq: Integer = 0;
+
+function MCPAskAgentSchema: string;
+begin
+  Result :=
+    '{"type":"object","properties":{' +
+      '"question":{"type":"string","description":' +
+        '"What to ask. The agent''s final answer is returned as text."},' +
+      '"agent":{"type":"string","description":' +
+        '"Optional: the name of a standing agent from PasClaw''s roster to ask ' +
+        'instead of the default agent. It answers with its own role, in its own ' +
+        'conversation. Not together with session."},' +
+      '"session":{"type":"string","description":' +
+        '"Optional: continue an earlier ask_agent conversation -- the session ' +
+        'id an earlier answer named. Leave out to start a new one."},' +
+      '"timeout_sec":{"type":"integer","minimum":1,"maximum":' +
+        IntToStr(MCPAskAgentMaxTimeoutSec) + ',"description":' +
+        '"Optional: seconds to wait for the answer (default ' +
+        IntToStr(MCPAskAgentDefaultTimeoutSec) + ', at most ' +
+        IntToStr(MCPAskAgentMaxTimeoutSec) + '). When it runs out the call ' +
+        'fails rather than hang."}' +
+    '},"required":["question"]}';
+end;
+
+function MCPAskAgentSessionId(const Requested: string;
+                              out Id, Err: string): Boolean;
+var
+  S: string;
+  i, Seq: Integer;
+  C: Char;
+begin
+  Id := '';
+  Err := '';
+  S := Trim(Requested);
+  if S = '' then
+  begin
+    { Time for a person reading the session list, a sequence number and a
+      random tail so two calls in the same millisecond -- or two gateways
+      on one home -- do not share a conversation. }
+    { AtomicIncrement is dcc64's intrinsic; its InterlockedIncrement lives
+      in Winapi.Windows. }
+    Seq := {$IFDEF FPC}InterlockedIncrement(GAskSessionSeq){$ELSE}AtomicIncrement(GAskSessionSeq){$ENDIF};
+    Id := MCPAskAgentSessionPrefix +
+          FormatDateTime('yyyymmdd-hhnnsszzz', Now) + '-' +
+          IntToStr(Seq) + LowerCase(IntToHex(Random($10000), 4));
+    Exit(True);
+  end;
+  { Stricter than the session store's IsSafeSessionId on purpose: no '.',
+    so no ".log" / ".orig" sibling of a session can be named either. }
+  for i := 1 to Length(S) do
+  begin
+    C := S[i];
+    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+            ((C >= '0') and (C <= '9')) or (C = '-') or (C = '_')) then
+    begin
+      Err := 'session may only use letters, digits, "-" and "_"';
+      Exit(False);
+    end;
+  end;
+  if Copy(S, 1, Length(MCPAskAgentSessionPrefix)) = MCPAskAgentSessionPrefix then
+    Id := S
+  else
+    Id := MCPAskAgentSessionPrefix + S;
+  if Length(Id) > 100 then
+  begin
+    Id := '';
+    Err := 'session id is too long (at most 100 characters)';
+    Exit(False);
+  end;
+  Result := True;
+end;
 
 constructor TMCPServerCore.Create(ARegistry: TToolRegistry;
                                    AAllowMutating: Boolean;
@@ -130,6 +296,7 @@ begin
   FVersion       := AVersion;
   if FVersion = '' then FVersion := '0.1';
   SetLength(FAllowList, 0);
+  FAskAgent      := nil;
 end;
 
 destructor TMCPServerCore.Destroy;
@@ -145,6 +312,22 @@ var
 begin
   SetLength(FAllowList, Length(Names));
   for i := 0 to High(Names) do FAllowList[i] := Names[i];
+end;
+
+procedure TMCPServerCore.SetAskAgent(Fn: TMCPAskAgentFn);
+begin
+  FAskAgent := Fn;
+end;
+
+function TMCPServerCore.AskAgentExposed: Boolean;
+var
+  i: Integer;
+begin
+  Result := Assigned(FAskAgent);
+  if (not Result) or (Length(FAllowList) = 0) then Exit;
+  for i := 0 to High(FAllowList) do
+    if FAllowList[i] = MCPAskAgentToolName then Exit(True);
+  Result := False;
 end;
 
 function TMCPServerCore.IsExposed(const Name: string): Boolean;
@@ -285,6 +468,9 @@ begin
       Names := FRegistry.Names;
       for i := 0 to High(Names) do
       begin
+        { ask_agent is ours while it is offered; a registry tool that
+          happened to share the name must not be listed twice. }
+        if Assigned(FAskAgent) and (Names[i] = MCPAskAgentToolName) then Continue;
         if not IsExposed(Names[i]) then Continue;
         if not FRegistry.Find(Names[i], T) then Continue;
         ToolObj := TJsonObject.Create;
@@ -298,6 +484,14 @@ begin
           ToolObj.PutRaw('inputSchema', '{"type":"object"}');
         Arr.AddObject(ToolObj);
       end;
+    end;
+    if AskAgentExposed then
+    begin
+      ToolObj := TJsonObject.Create;
+      ToolObj.PutStr('name',        MCPAskAgentToolName);
+      ToolObj.PutStr('description', AskAgentDescription);
+      ToolObj.PutRaw('inputSchema', MCPAskAgentSchema);
+      Arr.AddObject(ToolObj);
     end;
     ResObj.PutArray('tools', Arr);
     { Modern (2026-07-28) result schema additionally requires resultType +
@@ -345,6 +539,14 @@ begin
   if ToolName = '' then
   begin
     Result := ErrorResponse(Id, -32602, 'tools/call requires "name"');
+    Exit;
+  end;
+  if Assigned(FAskAgent) and (ToolName = MCPAskAgentToolName) then
+  begin
+    if AskAgentExposed then
+      Result := HandleAskAgent(ArgsJSON, Id, Modern)
+    else
+      Result := ErrorResponse(Id, -32601, 'tool not exposed: ' + ToolName);
     Exit;
   end;
   if not IsExposed(ToolName) then
@@ -398,6 +600,112 @@ begin
   finally
     ResObj.Free;
   end;
+end;
+
+function TMCPServerCore.ToolResultResponse(const Id: string;
+  const Texts: array of string; IsError, Modern: Boolean): string;
+var
+  ResObj, ContentObj: TJsonObject;
+  Arr: TJsonArray;
+  i: Integer;
+begin
+  ResObj := TJsonObject.Create;
+  try
+    Arr := TJsonArray.Create;
+    for i := 0 to High(Texts) do
+    begin
+      ContentObj := TJsonObject.Create;
+      ContentObj.PutStr('type', 'text');
+      ContentObj.PutStr('text', Texts[i]);
+      Arr.AddObject(ContentObj);
+    end;
+    ResObj.PutArray('content', Arr);
+    if IsError then ResObj.PutBool('isError', True);
+    if Modern then ResObj.PutStr('resultType', 'complete');
+    Result := SuccessResponse(Id, ResObj.ToJSON);
+  finally
+    ResObj.Free;
+  end;
+end;
+
+function TMCPServerCore.HandleAskAgent(const ArgsJSON, Id: string;
+  Modern: Boolean): string;
+(* Validate, hand the call to the host, shape what comes back.
+
+   Every failure is a tool error (isError content), never a JSON-RPC
+   error: the request was well formed, the tool just could not answer --
+   the same split HandleToolsCall makes for a registry tool that fails.
+   The host bounds the wait (TimeoutSec), so a call always ends. *)
+var
+  Args: TJsonObject;
+  Req: TMCPAskAgentRequest;
+  Requested, Answer, Err: string;
+  Timeout: Int64;
+  OK: Boolean;
+
+  function Fail(const Msg: string): string;
+  begin
+    Result := ToolResultResponse(Id, ['[error] ask_agent: ' + Msg], True, Modern);
+  end;
+
+begin
+  Req := Default(TMCPAskAgentRequest);
+  Requested := '';
+  Timeout := 0;
+  Args := TJsonObject.Parse(ArgsJSON);
+  if Args <> nil then
+  try
+    Req.Question := Trim(Args.GetStr('question', ''));
+    Req.Agent    := Trim(Args.GetStr('agent', ''));
+    Requested    := Trim(Args.GetStr('session', ''));
+    Timeout      := Args.GetInt('timeout_sec', 0);
+  finally
+    Args.Free;
+  end;
+
+  if Req.Question = '' then
+    Exit(Fail('"question" is required -- what should the agent be asked?'));
+  if (Req.Agent <> '') and (Requested <> '') then
+    Exit(Fail('pass "agent" or "session", not both: a standing agent always ' +
+              'answers in its own conversation'));
+  if Req.Agent = '' then
+    if not MCPAskAgentSessionId(Requested, Req.Session, Err) then
+      Exit(Fail(Err));
+  if Timeout <= 0 then Timeout := MCPAskAgentDefaultTimeoutSec;
+  if Timeout > MCPAskAgentMaxTimeoutSec then Timeout := MCPAskAgentMaxTimeoutSec;
+  Req.TimeoutSec := Integer(Timeout);
+
+  { Info, so the log shows that an MCP host ran a turn and where; the
+    question itself only at debug, like every other call's arguments. }
+  LogInfo('mcp-server: ask_agent agent=%s session=%s timeout=%ds',
+          [Req.Agent, Req.Session, Req.TimeoutSec]);
+  LogDebug('mcp-server: ask_agent question=%s', [Copy(Req.Question, 1, 200)]);
+  Answer := '';
+  Err := '';
+  try
+    OK := FAskAgent(Req, Answer, Err);
+  except
+    on E: Exception do
+    begin
+      OK := False;
+      Err := 'internal error: ' + E.Message;
+    end;
+  end;
+  if not OK then
+  begin
+    if Err = '' then Err := 'the agent did not answer';
+    Exit(Fail(Err));
+  end;
+  { The answer first and alone, so a host that shows only the first block
+    still shows the whole of it; the session after it, so the host's model
+    can continue the conversation. A standing agent's conversation is its
+    own, addressed by its name, so there is nothing to hand back. }
+  if Req.Agent <> '' then
+    Result := ToolResultResponse(Id, [Answer], False, Modern)
+  else
+    Result := ToolResultResponse(Id, [Answer,
+      'session: ' + Req.Session + ' (pass it as "session" to continue this ' +
+      'conversation)'], False, Modern);
 end;
 
 function TMCPServerCore.HandlePing(const Id: string): string;

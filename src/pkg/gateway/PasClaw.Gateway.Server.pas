@@ -20,7 +20,11 @@
                                       live to external MCP hosts (Claude
                                       Desktop, Cursor, Codex CLI). Read-
                                       only by default; --mcp-allow-write
-                                      opts in to mutating tools. Aliased
+                                      opts in to mutating tools. ask_agent
+                                      (a full agent turn, its answer the
+                                      result -- see MCPAskAgent) is on by
+                                      default; --no-mcp-ask-agent turns it
+                                      off. Aliased
                                       at POST /v1/mcp/rpc so version-
                                       prefixed deployments stay greppable.
     GET  /v1/models                -> OpenAI-compatible model list
@@ -77,6 +81,10 @@ type
     SSE comment line; Alive says whether that stream is still open. }
   TAskNotify = procedure(const Line: string) of object;
   TAskAlive  = function: Boolean of object;
+
+  { A turn's stop check, asked at each safe boundary of its loop
+    (TToolLoopConfig.ShouldCancel). }
+  TTurnStopFn = function: Boolean of object;
 
   { Wraps TIdHTTPServer and dispatches requests to handler methods. Pass a
     provider + tool registry in at construction; ownership stays with the
@@ -145,6 +153,19 @@ type
     FMCPInboundLock: TCriticalSection;
     FMCPAllowMutating: Boolean;
     FMCPAllowList:     array of string;
+    { ask_agent on /mcp (SetMCPAskAgent): the commands turn it on by
+      default; the inbound core offers it, answered by MCPAskAgent. }
+    FMCPAskAgent:      Boolean;
+    { The server whose MCPAskAgent answers this listener's ask_agent
+      (SetMCPAskAgentHost); nil = this one. }
+    FMCPAskHost:       TGatewayServer;
+    { Set by Stop, under GMCPAskLock: no ask_agent turn starts after it,
+      running ones are told to stop, and so are this server's standing
+      agent turns (OperatorPaused). }
+    FStopping:         Boolean;
+    { The drain ran (Stop): Destroy's own Stop must not wait out the bound
+      a second time for a turn that already outlived it. }
+    FMCPAskDrained:    Boolean;
     { True when this process connected the configured MCP servers at boot
       (the gateway without --no-mcp): a saved config may then connect a
       server it adds or turns on, live (SetMCPLive). }
@@ -171,6 +192,32 @@ type
     function  GetOrCreateMCPInbound: TMCPServerCore;
     procedure HandleMCPRequest(ARequest: TIdHTTPRequestInfo;
                                 AResp: TIdHTTPResponseInfo);
+    (* ask_agent, the host side (TMCPAskAgentFn). Runs the turn on a worker
+       thread and waits at most Req.TimeoutSec for it, so the /mcp request
+       always ends: with the answer, or with an error saying what became
+       of the turn. Req.Agent '' runs RunMCPAskTurn; a name runs that
+       standing agent's turn (RunAgentTurn), reserved like any other run
+       of it. *)
+    function  MCPAskAgent(const Req: TMCPAskAgentRequest;
+                          out Answer, Err: string): Boolean;
+    (* One turn of PasClaw's default agent for ask_agent, in SessionId (an
+       mcp-* conversation): the stored turns, the composed system prompt
+       (workspace, memory, AGENTS.md rules, skills), the whole tool
+       registry, the gateway's permission rules -- the same turn a
+       session-context /v1/chat/completions request runs, minus the HTTP.
+       ShouldStop is asked at every safe boundary; once it says yes the
+       turn ends there and the transcript says why. Runs on the worker. *)
+    function  RunMCPAskTurn(const Question, SessionId: string;
+                            ShouldStop: TTurnStopFn; TimeoutSec: Integer;
+                            out Reply, Err: string): Boolean;
+    (* Stop's two halves for ask_agent. Close: no new turn starts, the
+       running ones are told to stop, and their waiting /mcp requests
+       return -- before the listener goes down, since Indy waits for those
+       requests. Drain: after it, wait (at most MCPAskDrainMs) for every
+       worker this server runs to finish, including ones whose request
+       already returned. *)
+    procedure CloseMCPAskTurns;
+    procedure DrainMCPAskTurns;
     function DispatchWebhook(AContext: TIdContext;
                              ARequest: TIdHTTPRequestInfo;
                              AResponse: TIdHTTPResponseInfo): Boolean;
@@ -636,6 +683,21 @@ type
       request sees the new policy. }
     procedure SetMCPAllowMutating(V: Boolean);
     procedure SetMCPAllowList(const Names: array of string);
+    { Offer the ask_agent tool on /mcp. Independent of SetMCPAllowMutating
+      (see TMCPServerCore.SetAskAgent for why). `pasclaw gateway` and
+      `pasclaw serve` pass True unless --no-mcp-ask-agent or
+      gateway.mcp_ask_agent=false; an embedder that never calls this gets
+      none. Call before Start, like the other two. }
+    procedure SetMCPAskAgent(V: Boolean);
+    (* Run this listener's ask_agent turns on Host instead -- the
+       --mcp-port companion hands them to the main gateway. A turn's
+       permission asks are held by the server that runs it, and the
+       desktop answers them on the main listener (/v1/permissions/<id>,
+       which the MCP-only companion does not even route); the main server
+       is also the one whose Stop waits for the turn. Host must outlive
+       this listener's requests: the commands stop the main server first,
+       which closes it to new turns, then the companion. *)
+    procedure SetMCPAskAgentHost(Host: TGatewayServer);
     { The gateway turns this on when it connected the MCP servers itself:
       PUT /v1/config then connects a server that is added or turned on,
       without a restart. Off (the default, and --no-mcp): every MCP change
@@ -982,6 +1044,9 @@ const
   GW_BUCKET_V1_CHAT             = '_gateway_v1_chat';
   GW_BUCKET_V1_CHAT_COMPLETIONS = '_gateway_v1_chat_completions';
   GW_BUCKET_V1_RESPONSES        = '_gateway_v1_responses';
+  { ask_agent turns over /mcp (PasClaw.MCP.Server) -- an external host's
+    spend, counted apart from the gateway's own chat traffic. }
+  GW_BUCKET_MCP_ASK_AGENT       = '_gateway_mcp_ask_agent';
 
 (* One bucket per (endpoint, provider, model), not per endpoint.
 
@@ -1489,6 +1554,10 @@ begin
   FMCPInbound       := nil;
   FMCPInboundLock   := TCriticalSection.Create;
   FMCPAllowMutating := False;
+  FMCPAskAgent      := False;
+  FMCPAskHost       := nil;
+  FStopping         := False;
+  FMCPAskDrained    := False;
   SetLength(FMCPAllowList, 0);
 
   { Relay queue. Always created -- the catalog `relay` provider gets
@@ -1719,6 +1788,37 @@ begin
   end;
 end;
 
+procedure TGatewayServer.SetMCPAskAgent(V: Boolean);
+begin
+  FMCPInboundLock.Acquire;
+  try
+    FMCPAskAgent := V;
+    if FMCPInbound <> nil then
+    begin
+      FMCPInbound.Free;
+      FMCPInbound := nil;
+    end;
+  finally
+    FMCPInboundLock.Release;
+  end;
+end;
+
+procedure TGatewayServer.SetMCPAskAgentHost(Host: TGatewayServer);
+begin
+  FMCPInboundLock.Acquire;
+  try
+    if Host = Self then Host := nil;
+    FMCPAskHost := Host;
+    if FMCPInbound <> nil then
+    begin
+      FMCPInbound.Free;
+      FMCPInbound := nil;
+    end;
+  finally
+    FMCPInboundLock.Release;
+  end;
+end;
+
 procedure TGatewayServer.SetMCPOnly(V: Boolean);
 begin
   FMCPOnly := V;
@@ -1739,6 +1839,11 @@ begin
                                             FormatVersion);
       if Length(FMCPAllowList) > 0 then
         FMCPInbound.SetAllowList(FMCPAllowList);
+      if FMCPAskAgent then
+        if FMCPAskHost <> nil then
+          FMCPInbound.SetAskAgent(FMCPAskHost.MCPAskAgent)
+        else
+          FMCPInbound.SetAskAgent(MCPAskAgent);
     end;
     Result := FMCPInbound;
   finally
@@ -1881,12 +1986,25 @@ begin
   if GDesktopGateway = Self then GDesktopGateway := nil;
   if GTeamTick <> nil then GTeamTick.Terminate;
   StopAllApps;
-  if not FStarted then Exit;
+  { ask_agent: closed, its turns told to stop and their /mcp requests let
+    go BEFORE the listener comes down -- Indy waits for every request
+    thread, and one waiting on a turn would hold it for its timeout. }
+  CloseMCPAskTurns;
+  if FStarted then
   try
     FHTTP.Active := False;
   except
     on E: Exception do LogWarn('gateway: stop error: %s', [E.Message]);
   end;
+  { Then the workers themselves, including those nobody is waiting on any
+    more: after Stop the command frees this server, the registry and the
+    config, all of which a running turn uses. }
+  if not FMCPAskDrained then
+  begin
+    DrainMCPAskTurns;
+    FMCPAskDrained := True;
+  end;
+  if not FStarted then Exit;
   FStarted := False;
   FStopFlag.SetEvent;
   LogInfo('gateway: stopped');
@@ -7748,7 +7866,9 @@ end;
 
 function TGatewayServer.OperatorPaused: Boolean;
 begin
-  Result := AgentsPaused;
+  { Or this server is stopping: a turn still running when the command
+    frees the server, its registry and config would use them freed. }
+  Result := AgentsPaused or FStopping;
 end;
 
 function TGatewayServer.RunAgentTurn(const AgentName, Prompt: string;
@@ -7911,11 +8031,15 @@ begin
        Written into Loop.Content so it takes the one path that already
        gets this right: PersistGatewaySession appends Content as the
        assistant turn and logs it. *)
-    if Loop.Cancelled then
-    begin
+    if Loop.Cancelled and FStopping and not AgentsPaused then
+      Notice := FormatCancelledNotice(Loop, 'the gateway shut down',
+                                      'another run once the gateway is back')
+    else if Loop.Cancelled then
       Notice := FormatCancelledNotice(Loop, AgentsPausedNote,
                                       '`pasclaw team resume`, or Resume all ' +
                                       'on the desktop');
+    if Loop.Cancelled then
+    begin
       if Trim(Loop.Content) <> '' then
         Loop.Content := Trim(Loop.Content) + sLineBreak + sLineBreak + Notice
       else
@@ -8497,57 +8621,72 @@ begin
   FreeOnTerminate := True;
 end;
 
-procedure TAgentRunThread.Execute;
+{ Give back a ReserveAgentRun reservation: the name and the slot together
+  -- an agent left in the set could never be run again. }
+procedure ReleaseAgentRun(const Name: string);
 var
-  Reply, Err: string;
-  OK: Boolean;
   I: Integer;
 begin
-  SetThreadWorkspace(FWorkspace);
-  { And who this thread IS, so a `send` this turn makes with no explicit
-    "from" is recorded as the agent rather than as the operator. }
-  SetCallingAgent(FAgent);
+  GAgentRunLock.Acquire;
   try
-    OK := False; Reply := ''; Err := 'no gateway available';
-    if GDesktopGateway <> nil then
-      OK := GDesktopGateway.RunAgentTurn(FAgent, FPrompt, Reply, Err);
-    (* The run's outcome goes on the agent, not just in a log: the
-       supervisor reads exactly this to decide whether to restart it,
-       and a failure nobody wrote down is a failure nobody can act on. *)
-    if OK then
-      MarkAgentRunFinished(FAgent, 'done', Reply)
-    else
-      MarkAgentRunFinished(FAgent, 'failed', Err);
-    { The board is watching -- the roster repaints on this rather than
-      polling. }
-    PublishAgent(FAgent);
+    I := GAgentsRunning.IndexOf(Name);
+    if I >= 0 then GAgentsRunning.Delete(I);
+    if GAgentRunsInFlight > 0 then Dec(GAgentRunsInFlight);
   finally
-    SetCallingAgent('');
-    GAgentRunLock.Acquire;
-    try
-      { Release the reservation with the slot -- an agent left in the
-        set could never be run again. }
-      I := GAgentsRunning.IndexOf(FAgent);
-      if I >= 0 then GAgentsRunning.Delete(I);
-      if GAgentRunsInFlight > 0 then Dec(GAgentRunsInFlight);
-    finally
-      GAgentRunLock.Release;
-    end;
+    GAgentRunLock.Release;
   end;
 end;
 
-function DesktopAgentRunner(const AgentName, Prompt: string;
-  out Err: string): Boolean;
+(* The run a ReserveAgentRun reservation was made for, on the calling
+   thread: the agent's turn, its outcome written on the agent, and the
+   reservation released -- always, whatever the turn did. Shared by the
+   desktop's runner thread and ask_agent, so an agent run started from
+   either is the same run. *)
+function RunReservedAgent(Gateway: TGatewayServer; const Name, Prompt: string;
+  out Reply, Err: string): Boolean;
+begin
+  { Who this thread IS, so a `send` this turn makes with no explicit
+    "from" is recorded as the agent rather than as the operator. }
+  SetCallingAgent(Name);
+  try
+    Result := False; Reply := ''; Err := 'no gateway available';
+    if Gateway <> nil then
+      Result := Gateway.RunAgentTurn(Name, Prompt, Reply, Err);
+    (* The run's outcome goes on the agent, not just in a log: the
+       supervisor reads exactly this to decide whether to restart it,
+       and a failure nobody wrote down is a failure nobody can act on. *)
+    if Result then
+      MarkAgentRunFinished(Name, 'done', Reply)
+    else
+      MarkAgentRunFinished(Name, 'failed', Err);
+    { The board is watching -- the roster repaints on this rather than
+      polling. }
+    PublishAgent(Name);
+  finally
+    SetCallingAgent('');
+    ReleaseAgentRun(Name);
+  end;
+end;
+
+procedure TAgentRunThread.Execute;
+var
+  Reply, Err: string;
+begin
+  SetThreadWorkspace(FWorkspace);
+  RunReservedAgent(GDesktopGateway, FAgent, FPrompt, Reply, Err);
+end;
+
+(* Claim a run of AgentName before starting it: the agent exists, it is
+   not running or about to, and a slot is free. On True, Name is the
+   agent's canonical name and the run is reserved and marked started --
+   the caller MUST then hand it to RunReservedAgent, which releases it. *)
+function ReserveAgentRun(const AgentName: string; out Name, Err: string): Boolean;
 var
   Info: TAgentInfo;
 begin
+  Name := '';
   Err := '';
   Result := False;
-  if GDesktopGateway = nil then
-  begin
-    Err := 'no gateway available';
-    Exit;
-  end;
   if not GetAgent(AgentName, Info) then
   begin
     Err := 'no such agent: ' + AgentName;
@@ -8585,8 +8724,557 @@ begin
 
   MarkAgentRunStarted(Info.Name);
   PublishAgent(Info.Name);
-  TAgentRunThread.Create(Info.Name, Prompt).Start;
+  Name := Info.Name;
   Result := True;
+end;
+
+function DesktopAgentRunner(const AgentName, Prompt: string;
+  out Err: string): Boolean;
+var
+  Name: string;
+begin
+  Err := '';
+  Result := False;
+  if GDesktopGateway = nil then
+  begin
+    Err := 'no gateway available';
+    Exit;
+  end;
+  if not ReserveAgentRun(AgentName, Name, Err) then Exit;
+  TAgentRunThread.Create(Name, Prompt).Start;
+  Result := True;
+end;
+
+{ ============================================================
+  ask_agent -- the gateway's side of the MCP tool (PasClaw.MCP.Server).
+
+  The /mcp request thread hands the turn to a worker and waits on it for
+  at most the call's timeout. That split is what bounds the call: a turn
+  can sit in a provider call or a tool for longer than the caller will
+  wait, and the loop can only be stopped at its safe boundaries -- so the
+  request thread does not run the turn, it waits for it.
+
+  What happens to a turn the caller stopped waiting for:
+
+    default agent   it is told to stop (ShouldStop) and ends at its next
+                    safe boundary; its transcript says why. The run time
+                    is bounded, not just the wait -- nobody is reading
+                    that answer any more.
+    standing agent  it carries on. Its turn is the same run the desktop's
+                    Run starts, bounded the same way (its iteration budget,
+                    the operator's Pause all), and its reply lands in its
+                    conversation and on the roster like any other run's.
+                    Cutting it short would leave the agent believing the
+                    operator paused it.
+
+  Permission "ask" rules go to AskPermission, as a chat turn's do: to the
+  desktop when one is watching the event feed, refused at once when none
+  is. An MCP host is not the operator and gets no say; with a desktop
+  watching, the operator does, and the call's timeout still bounds the
+  wait for them. The --mcp-port listener runs its turns on the main
+  gateway (SetMCPAskAgentHost), so those asks land where the desktop
+  answers them.
+
+  Shutdown: every worker is in GMCPAskJobs until it has finished, whether
+  or not its /mcp request is still waiting. Stop closes the server to new
+  turns, tells the running ones to stop (and wakes their waiters), takes
+  the listener down, then waits for the workers -- a worker left running
+  would use this server, its registry and its config after the command
+  freed them. A standing agent's turn stops too: OperatorPaused says so
+  once the server is stopping.
+  ============================================================ }
+
+{ With the chat paths further down; the same "held-out checks failed" line
+  goes on an ask_agent answer. }
+procedure AppendVerificationNotice(var Content: string; const Loop: TToolLoopResult); forward;
+
+const
+  { How long Stop waits for its ask_agent workers to reach a safe step. A
+    worker inside one long model call can outlast it; Stop then says so and
+    goes on rather than hang the shutdown. }
+  MCPAskDrainMs = 30000;
+
+var
+  { Every ask_agent job whose worker has not finished, for any server --
+    TMCPAskJob, each naming its Server. A unit global rather than a server
+    field so a worker unregisters without touching its server. Created in
+    initialization. }
+  GMCPAskLock: TCriticalSection = nil;
+  GMCPAskJobs: TList = nil;
+
+type
+  (* One ask_agent call's run, shared by the request thread that waits for
+     it and the worker that runs it. Counted: whichever lets go last frees
+     it, because either can -- the waiter leaves when the call's time runs
+     out, the worker only when the turn has ended. *)
+  TMCPAskJob = class
+  private
+    FRefs: Integer;
+  public
+    Server:     TGatewayServer;
+    Question:   string;
+    Session:    string;    { the default agent's conversation }
+    Agent:      string;    { a reserved standing agent, or '' }
+    Workspace:  string;
+    TimeoutSec: Integer;
+    { Written by the worker before Done is set; read only after it is. }
+    OK:         Boolean;
+    Reply, Err: string;
+    Done:       TEvent;
+    { Set by the waiter when it gives up; read by the loop (ShouldStop). }
+    StopAsked:  Boolean;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Release;
+    function ShouldStop: Boolean;
+  end;
+
+  TMCPAskThread = class(TThread)
+  private
+    FJob: TMCPAskJob;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AJob: TMCPAskJob);
+  end;
+
+constructor TMCPAskJob.Create;
+begin
+  inherited Create;
+  FRefs := 2;   { the waiter and the worker }
+  Done := TEvent.Create(nil, True, False, '');
+  StopAsked := False;
+end;
+
+destructor TMCPAskJob.Destroy;
+begin
+  Done.Free;
+  inherited Destroy;
+end;
+
+procedure TMCPAskJob.Release;
+begin
+  { AtomicDecrement is dcc64's intrinsic; its InterlockedDecrement lives
+    in Winapi.Windows. }
+  if {$IFDEF FPC}InterlockedDecrement(FRefs){$ELSE}AtomicDecrement(FRefs){$ENDIF} = 0 then
+    Free;
+end;
+
+function TMCPAskJob.ShouldStop: Boolean;
+begin
+  Result := StopAsked;
+end;
+
+constructor TMCPAskThread.Create(AJob: TMCPAskJob);
+begin
+  inherited Create(True);
+  FJob := AJob;
+  FreeOnTerminate := True;
+end;
+
+procedure TMCPAskThread.Execute;
+var
+  R, E: string;
+  OK: Boolean;
+begin
+  R := '';
+  E := '';
+  OK := False;
+  try
+    { Pinned as the desktop's runners pin it: a turn outlives the request
+      that began it, and must not follow a workspace switch mid-run. }
+    SetThreadWorkspace(FJob.Workspace);
+    try
+      try
+        if FJob.Agent <> '' then
+          OK := RunReservedAgent(FJob.Server, FJob.Agent, FJob.Question, R, E)
+        else
+          OK := FJob.Server.RunMCPAskTurn(FJob.Question, FJob.Session,
+                                          FJob.ShouldStop, FJob.TimeoutSec, R, E);
+      except
+        on Ex: Exception do
+        begin
+          OK := False;
+          E := 'internal error: ' + Ex.Message;
+          LogWarn('mcp ask_agent: %s: %s', [Ex.ClassName, Ex.Message]);
+        end;
+      end;
+    finally
+      SetThreadWorkspace('');
+    end;
+  finally
+    FJob.OK := OK;
+    FJob.Reply := R;
+    FJob.Err := E;
+    FJob.Done.SetEvent;
+    { Off the list last: once it is, Stop may free the server, and nothing
+      below touches it. }
+    GMCPAskLock.Enter;
+    try
+      GMCPAskJobs.Remove(FJob);
+    finally
+      GMCPAskLock.Leave;
+    end;
+    FJob.Release;
+  end;
+end;
+
+procedure TGatewayServer.CloseMCPAskTurns;
+var
+  i: Integer;
+begin
+  GMCPAskLock.Enter;
+  try
+    FStopping := True;
+    for i := 0 to GMCPAskJobs.Count - 1 do
+      if TMCPAskJob(GMCPAskJobs[i]).Server = Self then
+        TMCPAskJob(GMCPAskJobs[i]).StopAsked := True;
+  finally
+    GMCPAskLock.Leave;
+  end;
+end;
+
+procedure TGatewayServer.DrainMCPAskTurns;
+var
+  i, Left: Integer;
+  Start: TDateTime;
+  Said: Boolean;
+begin
+  Start := Now;
+  Said := False;
+  repeat
+    Left := 0;
+    GMCPAskLock.Enter;
+    try
+      for i := 0 to GMCPAskJobs.Count - 1 do
+        if TMCPAskJob(GMCPAskJobs[i]).Server = Self then
+        begin
+          TMCPAskJob(GMCPAskJobs[i]).StopAsked := True;
+          Inc(Left);
+        end;
+    finally
+      GMCPAskLock.Leave;
+    end;
+    if Left = 0 then
+    begin
+      if Said then LogInfo('gateway: ask_agent turns stopped');
+      Exit;
+    end;
+    if not Said then
+    begin
+      LogInfo('gateway: waiting for %d ask_agent turn(s) to stop at their next step',
+              [Left]);
+      Said := True;
+    end;
+    if MilliSecondsBetween(Now, Start) >= MCPAskDrainMs then
+    begin
+      LogWarn('gateway: %d ask_agent turn(s) still running after %d s -- ' +
+              'shutting down without them', [Left, MCPAskDrainMs div 1000]);
+      Exit;
+    end;
+    Sleep(50);
+  until False;
+end;
+
+function TGatewayServer.MCPAskAgent(const Req: TMCPAskAgentRequest;
+  out Answer, Err: string): Boolean;
+const
+  ShuttingDown = 'the gateway is shutting down';
+var
+  Job: TMCPAskJob;
+  AgentName: string;
+  Closed, Finished: Boolean;
+  Waited, Limit, Slice: Int64;
+
+  { A reserved agent run that will not happen is given back. }
+  procedure GiveBackAgent(const Why: string);
+  begin
+    if AgentName = '' then Exit;
+    MarkAgentRunFinished(AgentName, 'failed', Why);
+    ReleaseAgentRun(AgentName);
+    PublishAgent(AgentName);
+  end;
+
+begin
+  Answer := '';
+  Err := '';
+  Result := False;
+  AgentName := '';
+  if FStopping then
+  begin
+    Err := ShuttingDown;
+    Exit;
+  end;
+  if Req.Agent <> '' then
+  begin
+    { The same refusals the desktop's Run gives, before anything starts. }
+    if AgentsPaused then
+    begin
+      Err := 'the agent system is paused -- the operator resumes it with ' +
+             '`pasclaw team resume` or Resume all on the desktop';
+      Exit;
+    end;
+    if not ReserveAgentRun(Req.Agent, AgentName, Err) then Exit;
+  end;
+
+  Job := TMCPAskJob.Create;
+  Job.Server     := Self;
+  Job.Question   := Req.Question;
+  Job.Session    := Req.Session;
+  Job.Agent      := AgentName;
+  Job.Workspace  := ActiveWorkspaceName;
+  Job.TimeoutSec := Req.TimeoutSec;
+  { On the list under the same lock Stop closes the server with, so a turn
+    either starts before Stop looked -- and Stop waits for it -- or not at
+    all. }
+  GMCPAskLock.Enter;
+  try
+    Closed := FStopping;
+    if not Closed then GMCPAskJobs.Add(Job);
+  finally
+    GMCPAskLock.Leave;
+  end;
+  if Closed then
+  begin
+    Job.Release;
+    Job.Release;
+    Err := ShuttingDown;
+    GiveBackAgent(Err);
+    Exit;
+  end;
+  try
+    try
+      TMCPAskThread.Create(Job).Start;
+    except
+      on E: Exception do
+      begin
+        { No worker: this side holds both references, and the job and a
+          reserved agent run must be given back. }
+        GMCPAskLock.Enter;
+        try
+          GMCPAskJobs.Remove(Job);
+        finally
+          GMCPAskLock.Leave;
+        end;
+        Job.Release;
+        Err := 'could not start the turn: ' + E.Message;
+        GiveBackAgent(Err);
+        Exit;
+      end;
+    end;
+
+    { In slices, so a Stop that begins meanwhile ends the wait at once: a
+      request held here would hold the listener's shutdown open for the
+      rest of its timeout. }
+    Limit := Int64(Req.TimeoutSec) * 1000;
+    Waited := 0;
+    Finished := False;
+    while Waited < Limit do
+    begin
+      Slice := 250;
+      if Limit - Waited < Slice then Slice := Limit - Waited;
+      if Job.Done.WaitFor(Cardinal(Slice)) = wrSignaled then
+      begin
+        Finished := True;
+        Break;
+      end;
+      Inc(Waited, Slice);
+      if FStopping then Break;
+    end;
+    if Finished then
+    begin
+      Result := Job.OK;
+      Answer := Job.Reply;
+      Err    := Job.Err;
+      Exit;
+    end;
+
+    if FStopping then
+    begin
+      Job.StopAsked := True;
+      if AgentName <> '' then
+        Err := ShuttingDown + ': agent ' + AgentName + ' stops at its next ' +
+               'step, its work kept in its conversation'
+      else
+        Err := Format('%s: the turn stops at its next step; what it did is ' +
+                      'kept in session %s', [ShuttingDown, Req.Session]);
+    end
+    else if AgentName <> '' then
+      Err := Format('agent %s did not answer within %d s. It is still ' +
+                    'working; its reply will be in its conversation (session ' +
+                    '%s) and on the desktop''s roster.',
+                    [AgentName, Req.TimeoutSec, AgentSessionId(AgentName)])
+    else
+    begin
+      Job.StopAsked := True;
+      Err := Format('no answer within %d s. The turn stops at its next step; ' +
+                    'what it did is kept in session %s -- pass that as ' +
+                    '"session" to pick it up.',
+                    [Req.TimeoutSec, Req.Session]);
+    end;
+    LogWarn('mcp ask_agent: %s', [Err]);
+  finally
+    Job.Release;
+  end;
+end;
+
+function TGatewayServer.RunMCPAskTurn(const Question, SessionId: string;
+  ShouldStop: TTurnStopFn; TimeoutSec: Integer; out Reply, Err: string): Boolean;
+const
+  { Rides in as the request's "system" addition (UserSys), after PasClaw's
+    own sections -- so the workspace, memory, AGENTS.md rules and skills
+    are all still there, and the model knows who is reading its answer. }
+  MCPCallerNote =
+    'This turn was asked through PasClaw''s MCP server: an external MCP ' +
+    'client called the ask_agent tool, and its question is the user message. ' +
+    'Your final reply is returned to that client as the tool''s result, so ' +
+    'make it a complete answer on its own.';
+var
+  Prim: ILLMProvider;
+  FB: TLLMProviderArray;
+  FBModels: TStringArray;
+  Model, WorkState, Composed, Refusal, Notice, Title: string;
+  Stored: TSession;
+  Msgs, Fresh: TMessageArray;
+  Sections: TPromptSectionArray;
+  LoopCfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  TurnLock: TCriticalSection;
+begin
+  Reply := '';
+  Err := '';
+  Result := False;
+
+  SnapshotRuntime(Prim, FB, FBModels, Model);
+  if Prim = nil then
+  begin
+    Err := 'no provider configured';
+    Exit;
+  end;
+
+  (* One turn at a time per conversation, held from load to persist -- the
+     session-context transaction /v1/chat/completions takes. TryEnter, not
+     Enter: the chat path queues a second tab behind the first, but a call
+     queued here would spend its timeout waiting for someone else's turn
+     and then start one nobody is waiting for. *)
+  TurnLock := SessionTurnLock(SessionId);
+  if not TurnLock.TryEnter then
+  begin
+    Err := 'session ' + SessionId + ' already has a turn running -- ask ' +
+           'again once it has answered';
+    Exit;
+  end;
+  try
+    SetLength(Fresh, 1);
+    Fresh[0] := MakeMessage(mrUser, Question);
+    Stored := TSession.Create(SessionId);
+    try
+      Msgs := MergeSessionContext(Stored.Messages, Fresh);
+      WorkState := SessionCarryBlock(Stored.Meta);
+    finally
+      Stored.Free;
+    end;
+
+    LoopCfg := Default(TToolLoopConfig);
+    LoopCfg.Provider       := Prim;
+    LoopCfg.Registry       := FRegistry;
+    if FToolsHonorInMemoryConfig then LoopCfg.ActiveConfig := FCfg;
+    LoopCfg.Model          := Model;
+    LoopCfg.MaxIterations  := FMaxIter;
+    LoopCfg.Parallel       := True;
+    LoopCfg.Mode           := pmBuild;
+    LoopCfg.Fallbacks      := FB;
+    LoopCfg.FallbackModels := FBModels;
+    LoopCfg.Options        := DefaultChatOptions;
+    ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+    LoopCfg.Identity       := MakeIdentity('mcp', 'ask_agent');
+    if ComposeChatSystem(FCfg, MCPCallerNote, WorkState, LoopCfg.Registry <> nil,
+                         LoopCfg.Mode, Msgs, Sections, Composed) then
+      LoopCfg.Options.SystemPrompt := Composed;
+    LoopCfg.CompactEnabled := FCfg.Compaction.Enabled;
+    LoopCfg.CompactOpts    := DefaultCompactOptions;
+    LoopCfg.CompactOpts.ThresholdTokens    := FCfg.Compaction.ThresholdTokens;
+    LoopCfg.CompactOpts.RetainBudgetTokens := FCfg.Compaction.RetainBudgetTokens;
+    LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
+    LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
+    LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+    LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
+    LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
+    LoopCfg.PruneOpts          := DefaultPruneOptions;
+    LoopCfg.PruneOpts.Enabled            := FCfg.Prune.Enabled;
+    LoopCfg.PruneOpts.ThresholdTokens    := FCfg.Prune.ThresholdTokens;
+    LoopCfg.PruneOpts.ProtectTailTokens  := FCfg.Prune.ProtectTailTokens;
+    LoopCfg.PruneOpts.MinCandidateTokens := FCfg.Prune.MinCandidateTokens;
+    LoopCfg.PruneOpts.PreviewChars       := FCfg.Prune.PreviewChars;
+    LoopCfg.PruneOpts.Model              := FCfg.PlanModel;
+    LoopCfg.CompactModel   := BackgroundModelOn(FCfg, LoopCfg.Provider.GetName);
+    LoopCfg.ToolOutputCap  := FCfg.ToolOutputCap;
+    LoopCfg.ProviderRetryAttempts  := FCfg.ProviderRetryAttempts;
+    LoopCfg.ProviderRetryBackoffMs := FCfg.ProviderRetryBackoffMs;
+    LoopCfg.ProviderRetryMaxWaitMs := FCfg.ProviderRetryMaxWaitMs;
+    LoopCfg.StreamReliability := FCfg.StreamReliability;
+    { The conversation's own steering and background-job keys, as a chat
+      turn on this session would have. }
+    LoopCfg.SteeringKey        := SessionId;
+    LoopCfg.BackgroundDrainKey := SessionId;
+    LoopCfg.OnAsk        := AskPermission;
+    LoopCfg.ShouldCancel := ShouldStop;
+    if FCfg.StreamReliability.ToolCallRepairEnabled then
+      RepairOrphanedToolCalls(Msgs);
+
+    if not RunCheckpointedLoop(SessionId, LoopCfg, Msgs, Loop) then
+    begin
+      Err := 'agent loop failed';
+      Exit;
+    end;
+
+    { Stopped because the caller's time ran out. Said IN the transcript:
+      the answer goes to nobody now, and a later call that continues this
+      session must see the turn was cut short, and what it had done. }
+    if Loop.Cancelled then
+    begin
+      Notice := Format('[stopped: the ask_agent call''s %d s time limit ran ' +
+                       'out before this turn finished]', [TimeoutSec]);
+      if Loop.CancelledAt <> '' then
+        Notice := Notice + sLineBreak + 'It stopped ' + Loop.CancelledAt + '.';
+      if Loop.LedgerSummary <> '' then
+        Notice := Notice + sLineBreak +
+          'Done before the stop -- do NOT redo any of it when continuing:' +
+          sLineBreak + Loop.LedgerSummary;
+      if Trim(Loop.Content) <> '' then
+        Loop.Content := Trim(Loop.Content) + sLineBreak + sLineBreak + Notice
+      else
+        Loop.Content := Notice;
+    end;
+
+    Title := 'ask_agent: ' + Copy(Question, 1, 60);
+    PersistGatewaySession(FCfg, SessionId, Title, LoopCfg.Provider.GetName,
+                          Model, Loop);
+    AccumulateGatewayStats(FCfg,
+                           GatewayBucketId(GW_BUCKET_MCP_ASK_AGENT, LoopCfg.Provider.GetName, Model),
+                           '(gateway: /mcp ask_agent ' + Model + ')',
+                           LoopCfg.Provider.GetName, Model, Loop);
+
+    if ProviderRefused(Loop, Refusal) then
+    begin
+      Err := 'the model provider refused: ' + Refusal;
+      Exit;
+    end;
+    if (not Loop.Cancelled) and (Length(Loop.LastResp.ToolCalls) > 0) then
+    begin
+      Loop.Content := Trim(Loop.Content);
+      if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
+      Loop.Content := Loop.Content + FormatMaxIterNotice(Loop, FMaxIter,
+        '`--max-iter` on `pasclaw serve` or `max_iterations` in config', True);
+    end
+    else if Trim(Loop.Content) = '' then
+      Loop.Content := '(no content returned by the model)';
+    AppendVerificationNotice(Loop.Content, Loop);
+    Reply := Loop.Content;
+    Result := True;
+  finally
+    TurnLock.Leave;
+  end;
 end;
 
 { One turn, plain text in and out -- what Mail's summarise-and-draft needs.
@@ -12487,6 +13175,9 @@ initialization
   GAgentRunLock               := TCriticalSection.Create;
   GAgentsRunning              := TStringList.Create;
   GAgentsRunning.Sorted       := True;
+  { ask_agent's running jobs (see GMCPAskJobs). }
+  GMCPAskLock                 := TCriticalSection.Create;
+  GMCPAskJobs                 := TList.Create;
   { Unsorted on purpose: insertion order doubles as FIFO so the
     eviction in RememberProviderSignature (Delete(0)) actually drops
     the OLDEST entry. A sorted+dupIgnore TStringList would order by
@@ -12504,5 +13195,12 @@ finalization
   GStatsCacheLock.Free;
   GAgentRunLock.Free;
   GAgentsRunning.Free;
+  { Not while a worker that outlived Stop's wait is still on the list: it
+    takes the lock to leave it. }
+  if GMCPAskJobs.Count = 0 then
+  begin
+    GMCPAskJobs.Free;
+    GMCPAskLock.Free;
+  end;
 
 end.

@@ -17,6 +17,7 @@ pasclaw gateway --matrix                            # also $PASCLAW_MATRIX_HOMES
 pasclaw gateway --irc                               # also $PASCLAW_IRC_*
 pasclaw gateway --email                             # SMTP send + IMAP poll
 pasclaw gateway --mcp-port 9090                     # spawn a second MCP-only listener (--mcp-allow-write opts in to mutating tools)
+pasclaw gateway --no-mcp-ask-agent                  # take ask_agent off /mcp (on by default)
 pasclaw gateway --no-tools --no-mcp --no-hashline
 
 pasclaw serve
@@ -71,7 +72,7 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/workflows/<id>/app` | POST | `{"kind": "html\|python\|fpc\|delphi", "project": "name"}`: make the saved workflow an app -- a new project (a free name) whose app runs it. Answers `project`, `kind`, `open` and `app`; desktops are told. 404 for an unknown id, 400 for an unknown kind. See [Make it an app](./workflows.md#make-it-an-app). |
 | `/v1/workflows/import` | POST | A workflow file as the body; `?as=<id>` renames it, `?replace=1` replaces a workflow of that id. Validated, then **staged for approval** like an agent's workflow (never saved here). 200 `{staged, id, sha256, replaces, missing}`; 409 `{error, clash, id}` when the id is taken; 400 with the reason for a bad file. See [Sharing workflows](./workflows.md#sharing-workflows). |
 | `/v1/workflows/pending/approve`, `/v1/workflows/pending/reject` | POST | `{"id", "sha256"?}`. A `sha256` that no longer matches the staged file refuses the approval. See [Workflows](./workflows.md#approval). |
-| `/mcp`, `/v1/mcp/rpc` | POST | MCP JSON-RPC endpoint when PasClaw is acting as an MCP server. Each saved workflow is served as the tool `wf_<id>`. |
+| `/mcp`, `/v1/mcp/rpc` | POST | MCP JSON-RPC endpoint when PasClaw is acting as an MCP server. Each saved workflow is served as the tool `wf_<id>`. Also `ask_agent`, a full agent turn whose answer is the result: on by default, off with `--no-mcp-ask-agent` or `gateway.mcp_ask_agent: false`. It reaches what `/v1/chat/completions` already reaches, behind the same token ([MCP → ask_agent](./mcp.md#ask_agent-asking-pasclaws-agent)). |
 
 ## Embedded web UI
 
