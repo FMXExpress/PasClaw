@@ -6046,7 +6046,10 @@ begin
       Line := IfThenStr(A.Parent <> '', '      ', '') +
               IfThenStr(A.Title <> '', A.Title, A.Name) + '  --  ' + State;
       if A.Pending > 0 then Line := Line + Format('  [%d waiting]', [A.Pending]);
-      if A.Role <> '' then Line := Line + '   (' + A.Role + ')';
+      { a role is often a whole brief; its opening is enough to tell rows apart }
+      if A.Role <> '' then
+        Line := Line + '   (' + IfThenStr(Length(A.Role) > 60,
+          Trim(Copy(A.Role, 1, 57)) + '...', A.Role) + ')';
       FAgentsList.Items.Add(Line);
     end;
   finally

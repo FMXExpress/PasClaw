@@ -14,7 +14,7 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 2 | Needs you | `/v1/needs-you`, `/v1/permissions` | ✅ |
 | 3 | Steering | `/v1/steer` | ✅ |
 | 4 | Shell command bar | `SHELL_ACTIONS` | ✅ |
-| 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | |
+| 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | ✅ |
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | |
 | 7 | PasClaw style, light and dark | #674 | |
 
@@ -197,3 +197,54 @@ was assigned to it, and nothing was built.
   - "build a stopwatch", sent from outside as the web desktop's shell
     would, made the FMX desktop create the project and run the brief as
     its first turn.
+
+## 5. Agents, and the Software Factory ✅
+
+- **Agents.**
+  - The roster, with each agent's reports listed under it and indented,
+    so it reads as an org chart.
+  - Each row gives the agent's state in the server's own words: working,
+    or whatever its last run left. A FAILED row is never rounded to idle.
+    The row also shows how many messages are waiting for the agent.
+  - The buttons: New agent, Message, Wake, Retire, Pause all / Resume all
+    (the brake), and Supervise.
+    - Message says whether the agent saw it mid-turn or will see it on its
+      next turn.
+    - Retire says the agent's conversation is kept.
+    - Supervise does a dry pass while paused.
+- **An agent's conversation.** It is the agent's own session,
+  `agent-<name>`, read as the other chats are. What you type goes to the
+  agent's mailbox, and it answers on its own turn. While it works, its
+  activity streams into the window, and the session replaces those lines
+  when the turn ends.
+- **The Software Factory.** A launcher (a goal, a team template, and the
+  teams at work), and one window per team. The team window shows:
+  - the team's status and members;
+  - its open questions, with a way to Needs you;
+  - one timeline of what the lead was told, what it said back, and what
+    happened on the board;
+  - the board, grouped by state;
+  - Park / Resume and Open app;
+  - a box that talks to the lead.
+- **Live.** `agent`, `agent-activity` and `task` events refresh the
+  roster, the agent windows and the factories.
+- **The shell.** It gains `open_agent` and `team_up`, so a team asked for
+  in either desktop's shell starts here too.
+- Client library: the roster calls, the brake and supervise; team
+  templates, status, up, down, and a team's feed. The event decoder now
+  carries an agent's name and its activity.
+- Tests, live against the fake-model gateway:
+  - an agent is made and messaged, and the message is recorded as from
+    the operator;
+  - a wake is refused while the brake is on;
+  - the agent is retired;
+  - a software team goes up on a goal, on the project it made;
+  - its kickoff is in the feed, and then it is parked.
+  
+  Revert-checked: the sender, and the feed's kinds.
+- Under Wine:
+  - a team started from outside showed in the roster (Foreman, with its
+    five reports indented) and in its Factory window;
+  - a message sent from the Factory reached the Foreman's mailbox, and its
+    reply came into the timeline;
+  - Park parked the team.
