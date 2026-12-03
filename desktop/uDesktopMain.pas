@@ -28,6 +28,8 @@ uses
   System.SysUtils, System.Types, System.UITypes, System.Classes,
   System.IOUtils, System.StrUtils, System.Generics.Collections,
   System.SyncObjs, System.IniFiles,
+  System.DateUtils,   { MilliSecondsBetween: app-updated's settle time }
+  System.Math,        { Max: a Needs-you button's width }
   { TNotificationCenter is in System.Notification, not FMX.Notification.
     It was FMX-only long ago and moved when VCL apps got it too; the old
     name is gone, so naming it is a hard "unit not found" rather than
@@ -37,6 +39,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Dialogs,
   FMX.StdCtrls, FMX.Layouts, FMX.ListBox, FMX.Edit, FMX.Memo, FMX.Styles,
   FMX.Objects, FMX.TreeView, FMX.WebBrowser, FMX.ScrollBox,
+  FMX.Platform,   { IFMXSystemAppearanceService: whether the system is dark }
   FMX.Controls.Presentation, FMX.TabControl,
   FMX.RetroWindows, FMX.RetroSkins,
   PasClaw.Client.Api,
@@ -130,6 +133,37 @@ type
       FreeNotification -- see Notification. }
     FChatWins: TDictionary<string, TRetroWindow>;
     FAppWins: TDictionary<string, TRetroWindow>;
+    { An open app window's browser and the page it shows (without the
+      cache-busting stamp), so a live update can load it again. }
+    FAppBrowsers: TDictionary<string, TWebBrowser>;
+    FAppPageUrls: TDictionary<string, string>;
+    (* app-updated events, by project: when the last one arrived. Written
+       on the event thread, read on the timer, hence the lock; a window
+       reloads once its project has been quiet a moment, because one change
+       writes several files and a burst is one reload, not five. *)
+    FAppUpdates: TDictionary<string, Int64>;
+    FAppUpdateLock: TCriticalSection;
+    (* Apps with unsaved work in them, from app-dirty events (event thread,
+       under FAppUpdateLock). A reload would throw the work away, so an
+       update to one is held and offered on the window's bar instead. *)
+    FAppDirty: TDictionary<string, Boolean>;
+    FAppHeldBars: TDictionary<string, TLayout>;
+    { GET /v1/desktop/config's apps origin (--apps-port), read once. }
+    FAppsOrigin: string;
+    FAppsOriginKnown: Boolean;
+    (* Needs you: decisions, held tool calls and verdicts that wait on a
+       person. The taskbar button counts them and shows only when there is
+       something; the window answers them. *)
+    FNeedsBtn: TButton;
+    FNeedsWin: TRetroWindow;
+    FNeedsBox: TVertScrollBox;
+    FNeeds: TNeedsYou;            { the last read; main thread }
+    FNeedsShown: string;          { the ids the window last painted }
+    FNeedsDirty: Boolean;         { an event said re-read; set off-thread }
+    FNeedsLoading, FNeedsAgain: Boolean;
+    FNeedsTimer: TTimer;
+    FNeedsY: Single;              { the next row's seeded position }
+    FRejectProject, FRejectTask: string;
     FChatLogs: TDictionary<string, TMemo>;
     (* The transcript as DATA, plus the browser that renders it.
 
@@ -148,6 +182,60 @@ type
     FChatFlows: TDictionary<string, TVertScrollBox>;
     FChatInputs: TDictionary<string, TMemo>;
     FChatHistory: TDictionary<string, string>;
+    (* The gateway session each chat window's turns belong to, by chat key.
+       The gateway keeps the conversation (session_context); the window is a
+       view of it, as on the web desktop. *)
+    FChatSessions: TDictionary<string, string>;
+    { Chat keys with a turn in flight, each a TChatRun (implementation). }
+    FChatRuns: TDictionary<string, TObject>;
+    FChatSendBtns: TDictionary<string, TButton>;
+    (* Agents and teams. The roster's rows run parallel to FAgentRows; an
+       agent event (set off-thread) re-reads it, and activity lines are
+       queued under FCmdLock for the timer to show. *)
+    FAgentsWin: TRetroWindow;
+    FAgentsList: TListBox;
+    FAgentsStatus: TLabel;
+    FAgentsPauseBtn: TButton;
+    FAgentRows: TAgentRows;
+    FAgentsDirty: Boolean;
+    FAgentActivity: TStringList;
+    FNewAgentName, FNewAgentRole, FAgentPicked: string;
+    { Software Factory windows, by team: each a TFactoryView. }
+    FFactories: TObjectDictionary<string, TObject>;
+    FFactoryDirty: Boolean;
+    FLauncherWin: TRetroWindow;
+    FLaunchGoal: TMemo;
+    FLaunchTemplate: TComboBox;
+    FLaunchList: TListBox;
+    FLaunchStatus: TLabel;
+    FLaunchTemplates, FLaunchTeams: TStringList;
+    { The shell's intent picker -- the web desktop's ASK_KINDS -- and what
+      its entries name: the templates "Build with a team" starts, and the
+      live teams a "Tell the ... team" entry talks to. }
+    FShellKind, FShellTmpl: TComboBox;
+    FShellWhere: TLabel;
+    FShellTmplIds: TClientStrings;
+    FShellTeams: TTeamStatusRows;
+    { Slugs a new app has reserved but the gateway has not made yet: two
+      build_app in one turn must not both pick the same free name. }
+    FPendingSlugs: TStringList;
+    { The Agent Console: the gateway's own web UI, in a window. }
+    FConsoleWin: TRetroWindow;
+    (* The style and colour scheme the person picked, remembered in prefs.
+       Both empty: nothing was picked, and the desktop wears PasClaw --
+       dark or light as the system is, following it as it changes. *)
+    FSavedStyle, FSavedSkin: string;
+    FFollowingPasClaw, FPasClawDark: Boolean;
+    FThemeTick: Integer;
+    { A project to open once the desktop has loaded (--open / a link). }
+    FOpenOnStart, FLinkProject: string;
+    (* Desktop commands (the `desktop` tool), queued by the event thread and
+       run on the timer; and this reader's name, from the feed's hello, which
+       says whether a command's effects are this desktop's to carry out. *)
+    FCmdLock: TCriticalSection;
+    FCommands: TStringList;
+    FMyClient: string;
+    FShellBtn: TButton;
     FBrowsers: TObjectList<TWebBrowser>;
     FSnapshots: TDictionary<TWebBrowser, TImage>;
     { Temp files backing the generated documents -- one live file per key,
@@ -361,6 +449,64 @@ type
       AOnAccept: TNotifyEvent): TRetroWindow;
     function Confirm(const ACaption, AMessage: string;
       AOnYes: TNotifyEvent): TRetroWindow;
+    { A message with one OK. }
+    function Inform(const ACaption, AMessage: string): TRetroWindow;
+    { app-updated: reload the windows of apps that have been quiet a moment. }
+    procedure ReloadUpdatedApps;
+    procedure ReloadAppWindow(const Project: string);
+    procedure AppReloadClick(Sender: TObject);
+    { Needs you: read the queue off-thread, then count it and paint it. }
+    procedure LoadNeedsYou;
+    procedure UpdateNeedsButton;
+    procedure OpenNeedsYou;
+    procedure PaintNeedsYou;
+    procedure NeedsClick(Sender: TObject);
+    procedure NeedsTimerTick(Sender: TObject);
+    procedure NeedsActionClick(Sender: TObject);
+    procedure NeedsRejectAccepted(Sender: TObject);
+    { ---- agents ---- }
+    procedure OpenAgents;
+    procedure LoadAgents;
+    procedure PaintAgents(Paused: Boolean);
+    function PickedAgent(out A: TAgentRow): Boolean;
+    procedure AgentsSay(const Text_: string);
+    procedure AgentNewClick(Sender: TObject);
+    procedure AgentNewNameAccepted(Sender: TObject);
+    procedure AgentNewRoleAccepted(Sender: TObject);
+    procedure AgentNewParentAccepted(Sender: TObject);
+    procedure AgentMessageClick(Sender: TObject);
+    procedure AgentMessageAccepted(Sender: TObject);
+    procedure AgentWakeClick(Sender: TObject);
+    procedure AgentRetireClick(Sender: TObject);
+    procedure AgentRetireConfirmed(Sender: TObject);
+    procedure AgentPauseClick(Sender: TObject);
+    procedure AgentSuperviseClick(Sender: TObject);
+    procedure AgentsDblClick(Sender: TObject);
+    procedure OpenAgentChat(const Name: string);
+    procedure SendAgentChat(const Key, Text: string);
+    procedure ShowAgentActivity(const Name, Line: string);
+    { ---- the Software Factory ---- }
+    procedure OpenFactory(const Team: string);
+    procedure OpenFactoryLauncher;
+    procedure LoadLauncher;
+    procedure LaunchClick(Sender: TObject);
+    procedure LaunchListDblClick(Sender: TObject);
+    procedure LoadFactory(const Team: string);
+    procedure FactorySendClick(Sender: TObject);
+    procedure FactoryParkClick(Sender: TObject);
+    procedure FactoryAppClick(Sender: TObject);
+    procedure FactoryAnswerClick(Sender: TObject);
+    procedure StartTeam(const Template, Goal, Project: string);
+    { ---- the Agent Console, and opening from a link ---- }
+    procedure OpenConsole;
+    procedure OpenFromLink(const Project: string);
+    procedure OpenLinkChatConfirmed(Sender: TObject);
+    { ---- the PasClaw style ---- }
+    function PasClawFiles(out StyleFile, SkinFile: string): Boolean;
+    procedure UsePasClaw;
+    procedure SelectStyleInList;
+    procedure RememberStyle;
+    procedure SendNeedsAnswer(const Kind, Id, Value, Reason: string);
     procedure DialogOK(Sender: TObject);
     procedure DialogCancel(Sender: TObject);
     procedure NewProjectAccepted(Sender: TObject);
@@ -534,8 +680,50 @@ type
     procedure FilesClick(Sender: TObject);
     procedure BrowserClick(Sender: TObject);
     procedure SendChat(Sender: TObject);
-    procedure ChatChunk(const Chunk: string; var Abort: Boolean);
-    procedure ChatTool(const Kind, Name, Detail: string; IsErr: Boolean);
+    { The session a chat key's turns go to, and its title for the Library. }
+    function ChatSessionFor(const Key: string; out Title: string): string;
+    { The stored conversation into a window that has just opened. }
+    procedure LoadChatHistory(const Key: string; Force: Boolean = False);
+    { Send, or -- while a turn runs -- Steer (text in the box) or Stop. }
+    procedure UpdateChatButton(const Key: string);
+    { A turn of Text in a chat window that is already open. Mode is the
+      turn's mode for the gateway ('plan', 'build'); '' for its default. }
+    procedure RunChatTurn(const Project, Text: string; const Mode: string = '');
+    { ---- the shell, and desktop commands ---- }
+    procedure OpenShell;
+    procedure ShellClick(Sender: TObject);
+    function ShellPrompt: string;
+    { What a desktop action did, said where the person will see it. }
+    procedure ShellSay(const Text_: string);
+    { The keyed windows, as the web desktop names them: key=window. }
+    procedure ListWindowKeys(L: TStringList);
+    function WindowByKey(const Key: string): TRetroWindow;
+    procedure RunDesktopCommand(const Raw: string);
+    function RunDesktopAction(const A: TDesktopAction; Mine: Boolean): string;
+    { ---- the shell's intent picker ---- }
+    procedure BuildShellPicker(W: TRetroWindow; Bar: TLayout);
+    procedure LoadShellPicker(const SelectTeam: string);
+    procedure FillShellTeams(const Rows: TTeamStatusRows; const Select: string);
+    function ShellKindId: string;
+    procedure PaintShellWhere;
+    procedure ShellKindChange(Sender: TObject);
+    procedure RunShellIntent(const Text: string);
+    procedure StartShellTeam(const Goal: string);
+    procedure TellShellTeam(const Team, Text: string);
+    { The Browser answers Q, or researches it. }
+    procedure AskInBrowser(const Q: string; Research: Boolean);
+    (* A NEW project from a sentence, set planning or building: the web
+       desktop's createAppFrom. Title '' derives one from Text. *)
+    procedure CreateAppFrom(const Title, Text: string; Plan: Boolean);
+    procedure MakeAppProject(const Title, Slug_, Text: string; Plan: Boolean);
+    procedure SiblingChoiceClick(Sender: TObject);
+    function ApplyThemeId(const Id: string): Boolean;
+    procedure ChatInputChanged(Sender: TObject);
+    { A turn's stream, painted into its window (main thread, queued). }
+    procedure StreamChunk(const Key, Chunk: string);
+    procedure StreamTool(const Key, Kind, Name, Detail: string; IsErr: Boolean);
+    { The rest of a turn, once its reply is in. }
+    procedure FinishChatTurn(const Key, Reply, Err: string);
     { ---- transcript rendering ---- }
     function StyleColor(const Role, Fallback: string): string;
     procedure AppendTurn(const Project, Role, Text_: string);
@@ -636,12 +824,59 @@ type
      is the kind of thing a later edit silently breaks. *)
   TIOPath = System.IOUtils.TPath;
 
+  { A new app waiting on "you already have projects like this": owned by
+    that dialog, so it goes when the dialog does, answered or not. }
+  TPendingApp = class(TComponent)
+  public
+    Title, Slug, Text, Keep: string;
+    Plan: Boolean;
+  end;
+
+  TShellKind = record
+    Id, Caption, Where: string;
+  end;
+
+const
+  (* What the shell's intents do, and where the answer lands -- the web
+     desktop's ASK_KINDS. Auto is the default and the one most people need:
+     PasClaw reads the sentence and answers, arranges or builds. The rest
+     force one when that is what you want. *)
+  ShellKinds: array[0..6] of TShellKind = (
+    (Id: 'auto';     Caption: 'Auto';
+     Where: 'PasClaw reads what you meant.'),
+    (Id: 'ask';      Caption: 'Ask';
+     Where: 'Answers as a page in the Browser.'),
+    (Id: 'research'; Caption: 'Research';
+     Where: 'Digs until saturated, then a sourced report in the Browser.'),
+    (Id: 'plan';     Caption: 'Plan an app';
+     Where: 'New project. Plans first -- nothing is built until you approve.'),
+    (Id: 'build';    Caption: 'Build an app';
+     Where: 'New project. Starts building straight away.'),
+    (Id: 'team';     Caption: 'Build with a team';
+     Where: 'New project. A team plans it into tasks, builds and reviews each one.'),
+    (Id: 'control';  Caption: 'Control the desktop';
+     Where: 'Arranges windows, opens apps, queues builds.'));
+  { What "Plan an app" adds to the request: the web desktop's words. }
+  PlanFirstText =
+    sLineBreak + sLineBreak + 'Plan this first. Do not build anything yet: set ' +
+    'out what the app is, what it is made of, and what you will do in what ' +
+    'order, so I can approve it or change it.';
+
 const
   NoSkin = '(style default)';
+  (* The PasClaw style: the web UI's own look and the web desktop's default.
+     Here it is a flat base style with the PasClaw colour scheme, dark or
+     light (FMXStyles/Retro/Skins/synth/pasclaw-*.skin). *)
+  PasClawEntry = 'PasClaw';
+  PasClawBase = 'ClaudeCodeDark';
   DefaultGateway = 'http://127.0.0.1:8088';
   { The key the project-less chat window is filed under. A colon cannot
     appear in a project slug, so this can never collide with a real one. }
   PlainChatKey = ':chat';
+  { The shell: "Ask PasClaw", the conversation that operates the desktop. }
+  ShellChatKey = ':shell';
+  { A standing agent's conversation: ':agent:<name>'. }
+  AgentChatPrefix = ':agent:';
   { A conversation reopened from the Library, filed under its session id.
     Same reserved-colon rule as above. }
   SessionChatPrefix = ':session:';
@@ -664,19 +899,46 @@ end;
 { True for the synthetic chat keys -- the project-less window and any
   reopened Library session. A project slug can never start with a colon, so
   this cannot swallow a real project. }
+(* Is the system in dark mode? PASCLAW_THEME=dark|light decides first --
+   for a machine that will not say, and for screenshots of both. Dark when
+   nothing answers, as the web UI is. *)
+function SystemIsDark: Boolean;
+var
+  Svc: IFMXSystemAppearanceService;
+  Env: string;
+begin
+  Env := LowerCase(Trim(GetEnvironmentVariable('PASCLAW_THEME')));
+  if Env = 'light' then Exit(False);
+  if Env = 'dark' then Exit(True);
+  Result := True;
+  if TPlatformServices.Current.SupportsPlatformService(
+       IFMXSystemAppearanceService, Svc) then
+    Result := Svc.ThemeKind <> TSystemThemeKind.Light;
+end;
+
+type
+  (* One Software Factory window: its team, and the controls it paints. The
+     controls belong to the window; this only points at them, and goes when
+     the window does (Notification). *)
+  TFactoryView = class
+  public
+    Team, Project, Lead: string;
+    Enabled, Loading, Again: Boolean;
+    Win: TRetroWindow;
+    Head, AsksLabel, BoardHead: TLabel;
+    AsksRow: TLayout;
+    Feed: TMemo;
+    Board: TListBox;
+    Input: TMemo;
+    ParkBtn: TButton;
+  end;
+
 function IsSyntheticChat(const Key: string): Boolean;
 begin
   Result := (Key = '') or ((Length(Key) > 0) and (Key[1] = ':'));
 end;
 
 
-{ The chat window whose stream is currently being pumped. Set around the
-  blocking Chat call so ChatChunk knows where to append. }
-var
-  GStreamingLog: TMemo = nil;
-  { Which conversation the streaming turn belongs to, so tool lines can join
-    its transcript as well as its live view. }
-  GStreamingProject: string = '';
 
 (* Is the UI still there?
 
@@ -832,18 +1094,43 @@ end;
 
 procedure TFormMain.FormCreate(Sender: TObject);
 var
-  Gateway, StartStyle, Ver, State: string;
+  Gateway, StartStyle, StartSkin, SkinPath, Ver, State: string;
+  I: Integer;
 begin
   Caption := 'PasClaw Desktop';
 
   FNodeRefs   := TObjectList<TNodeRef>.Create(True);
   FChatWins   := TDictionary<string, TRetroWindow>.Create;
   FAppWins    := TDictionary<string, TRetroWindow>.Create;
+  FAppBrowsers := TDictionary<string, TWebBrowser>.Create;
+  FAppPageUrls := TDictionary<string, string>.Create;
+  FAppUpdates := TDictionary<string, Int64>.Create;
+  FAppUpdateLock := TCriticalSection.Create;
+  FAppDirty := TDictionary<string, Boolean>.Create;
+  FAppHeldBars := TDictionary<string, TLayout>.Create;
   FChatLogs   := TDictionary<string, TMemo>.Create;
   FChatTurns  := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatFlows  := TDictionary<string, TVertScrollBox>.Create;
   FChatInputs := TDictionary<string, TMemo>.Create;
   FChatHistory := TDictionary<string, string>.Create;
+  FChatSessions := TDictionary<string, string>.Create;
+  FChatRuns := TDictionary<string, TObject>.Create;
+  FChatSendBtns := TDictionary<string, TButton>.Create;
+  FCmdLock := TCriticalSection.Create;
+  { What to open once connected: --open <project>, --open=<project>, the web
+    desktop's link (/desktop?open=<project>), or PASCLAW_OPEN. }
+  FOpenOnStart := OpenLinkTarget(GetEnvironmentVariable('PASCLAW_OPEN'));
+  for I := 1 to ParamCount do
+    if (ParamStr(I) = '--open') and (I < ParamCount) then
+      FOpenOnStart := OpenLinkTarget(ParamStr(I + 1))
+    else if Pos('open=', ParamStr(I)) > 0 then
+      FOpenOnStart := OpenLinkTarget(ParamStr(I));
+  FCommands := TStringList.Create;
+  FAgentActivity := TStringList.Create;
+  FFactories := TObjectDictionary<string, TObject>.Create([doOwnsValues]);
+  FLaunchTemplates := TStringList.Create;
+  FLaunchTeams := TStringList.Create;
+  FPendingSlugs := TStringList.Create;
   FBrowsers   := TObjectList<TWebBrowser>.Create(False);
   FHtmlFiles  := TDictionary<string, string>.Create;
   FSnapshots  := TDictionary<TWebBrowser, TImage>.Create;
@@ -888,16 +1175,42 @@ begin
 
   if FStyleDir <> '' then
   begin
-    { Synthwave is the machine's own look; Win95 stays as the fallback for
-      a styles checkout old enough not to carry it. }
-    StartStyle := TIOPath.Combine(FStyleDir, 'Synthwave.style');
-    if not TFile.Exists(StartStyle) then
-      StartStyle := TIOPath.Combine(FStyleDir, 'Win95.style');
+    (* What was picked, when something was. Otherwise PasClaw, as on the
+       web desktop -- dark or light as the system is. Synthwave, then Win95,
+       stay as the fallback for a styles checkout without the PasClaw
+       scheme. *)
+    StartStyle := '';
+    StartSkin := '';
+    if FSavedStyle <> '' then
+    begin
+      StartStyle := TIOPath.Combine(FStyleDir, FSavedStyle + '.style');
+      if not TFile.Exists(StartStyle) then StartStyle := ''
+      else if FSavedSkin <> '' then
+        for SkinPath in TRetroSkins.SkinsFor(StartStyle) do
+          if SameText(ExtractFileName(SkinPath), FSavedSkin) then StartSkin := SkinPath;
+    end;
+    FFollowingPasClaw := False;
+    if (StartStyle = '') and PasClawFiles(StartStyle, StartSkin) then
+    begin
+      FFollowingPasClaw := True;
+      FPasClawDark := SystemIsDark;
+    end;
+    if StartStyle = '' then
+    begin
+      StartStyle := TIOPath.Combine(FStyleDir, 'Synthwave.style');
+      if not TFile.Exists(StartStyle) then
+        StartStyle := TIOPath.Combine(FStyleDir, 'Win95.style');
+    end;
     if TFile.Exists(StartStyle) then
     begin
       FStyleFile := StartStyle;
+      FSkinFile := StartSkin;
+      SelectStyleInList;
       FillSkinList;
-      TStyleManager.SetStyleFromFile(StartStyle);
+      if StartSkin <> '' then
+        TRetroSkins.Apply(StartStyle, StartSkin)
+      else
+        TStyleManager.SetStyleFromFile(StartStyle);
     end;
   end;
 
@@ -935,6 +1248,13 @@ begin
       ApplyWorkspaces;
       ApplyProjects;
       StartEventWatch;
+      { Events say when the queue changes; the timer is the backstop for
+        one missed while the feed reconnected. }
+      LoadNeedsYou;
+      FNeedsTimer := TTimer.Create(Self);
+      FNeedsTimer.Interval := 30000;
+      FNeedsTimer.OnTimer := NeedsTimerTick;
+      FNeedsTimer.Enabled := True;
       { The layout this workspace was left in, from whichever client left it. }
       RestoreDesktopStateFrom(State);
       (* A first run has no saved layout and would otherwise open to bare
@@ -948,6 +1268,13 @@ begin
          the test would never fire. *)
       if not FRestoredAnything then
         OpenTree;
+      { a link or --open names a project: open it now that the workspace,
+        the projects and the saved layout are in }
+      if FOpenOnStart <> '' then
+      begin
+        OpenFromLink(FOpenOnStart);
+        FOpenOnStart := '';
+      end;
     end);
 end;
 
@@ -1022,12 +1349,28 @@ begin
   FreeAndNil(FSnapshots);
   FreeAndNil(FBrowsers);
   DiscardHtmlFiles;
+  FreeAndNil(FChatSendBtns);
+  FreeAndNil(FCommands);
+  FreeAndNil(FAgentActivity);
+  FreeAndNil(FFactories);
+  FreeAndNil(FLaunchTemplates);
+  FreeAndNil(FLaunchTeams);
+  FreeAndNil(FPendingSlugs);
+  FreeAndNil(FCmdLock);
+  FreeAndNil(FChatRuns);
+  FreeAndNil(FChatSessions);
   FreeAndNil(FChatHistory);
   FreeAndNil(FChatInputs);
   FreeAndNil(FChatFlows);
   FreeAndNil(FChatTurns);
   FreeAndNil(FChatLogs);
   FreeAndNil(FAppWins);
+  FreeAndNil(FAppBrowsers);
+  FreeAndNil(FAppPageUrls);
+  FreeAndNil(FAppUpdates);
+  FreeAndNil(FAppDirty);
+  FreeAndNil(FAppHeldBars);
+  FreeAndNil(FAppUpdateLock);
   FreeAndNil(FChatWins);
   FreeAndNil(FNodeRefs);
   FreeAndNil(FLogPending);
@@ -1049,7 +1392,15 @@ begin
   if Key = vkF11 then
     FullScreen := not FullScreen
   else if (Key = vkRight) and (ssCtrl in Shift) and (ssAlt in Shift) then
-    NextWorkspaceClick(nil);
+    NextWorkspaceClick(nil)
+  { Ctrl+K raises the shell from anywhere, as on the web desktop: what
+    makes it the desktop's command line rather than one more window. }
+  else if (ssCtrl in Shift) and ((Key = vkK) or (UpCase(Char(KeyChar)) = 'K')) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    OpenShell;
+  end;
 end;
 
 { Closing a window frees it, which would leave every field and dictionary
@@ -1162,6 +1513,41 @@ begin
     FLibraryList := nil;   { owned by the window, dying with it }
     Exit;
   end;
+  if AComponent = FConsoleWin then
+  begin
+    FConsoleWin := nil;    { its browser reports its own death }
+    Exit;
+  end;
+  if AComponent = FAgentsWin then
+  begin
+    FAgentsWin := nil;
+    FAgentsList := nil;    { owned by the window, dying with it }
+    FAgentsStatus := nil;
+    FAgentsPauseBtn := nil;
+    Exit;
+  end;
+  if AComponent = FLauncherWin then
+  begin
+    FLauncherWin := nil;
+    FLaunchGoal := nil;
+    FLaunchTemplate := nil;
+    FLaunchList := nil;
+    FLaunchStatus := nil;
+    Exit;
+  end;
+  if (FFactories <> nil) and (AComponent is TRetroWindow) then
+    for Key in FFactories.Keys.ToArray do
+      if TFactoryView(FFactories[Key]).Win = AComponent then
+      begin
+        FFactories.Remove(Key);   { frees the view; its controls were the window's }
+        Exit;
+      end;
+  if AComponent = FNeedsWin then
+  begin
+    FNeedsWin := nil;
+    FNeedsBox := nil;      { owned by the window, dying with it }
+    Exit;
+  end;
   if AComponent = FFilesWin then
   begin
     FFilesWin := nil;
@@ -1230,10 +1616,24 @@ begin
     if FChatWins[Key] = AComponent then
     begin
       FChatWins.Remove(Key);
+      if Key = ShellChatKey then
+      begin
+        FShellKind := nil;        { the picker was owned by the window }
+        FShellTmpl := nil;
+        FShellWhere := nil;
+      end;
       FChatLogs.Remove(Key);      { memos were owned by the window }
       FChatFlows.Remove(Key);
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
+      FChatSendBtns.Remove(Key);
+      FChatHistory.Remove(Key);
+      { a turn still running finishes on the gateway, and is filed there;
+        its run object belongs to the worker, which frees it }
+      FChatRuns.Remove(Key);
+      { A plain chat reopened is a new conversation; a project's is the
+        same one, by its derived name. }
+      FChatSessions.Remove(Key);
     end;
   end;
 
@@ -1242,7 +1642,19 @@ begin
   begin
     Key := Keys[I];
     if FAppWins[Key] = AComponent then
+    begin
       FAppWins.Remove(Key);
+      { the browser was the window's }
+      FAppBrowsers.Remove(Key);
+      FAppPageUrls.Remove(Key);
+      FAppHeldBars.Remove(Key);
+      FAppUpdateLock.Acquire;
+      try
+        FAppDirty.Remove(Key);     { the work went with the window }
+      finally
+        FAppUpdateLock.Release;
+      end;
+    end;
   end;
 end;
 
@@ -1265,6 +1677,13 @@ begin
   FDesktop.Taskbar.AddMenuTitle('PasClaw').OnClick := MenuClick;
   FDesktop.Taskbar.AddMenuTitle('Project').OnClick := NewProjectClick;
   FDesktop.Taskbar.AddMenuTitle('View').OnClick := RefreshClick;
+  { Hidden until something waits on you. }
+  FNeedsBtn := FDesktop.Taskbar.AddTrayButton('Needs you');
+  FNeedsBtn.Visible := False;
+  FNeedsBtn.OnClick := NeedsClick;
+  FShellBtn := FDesktop.Taskbar.AddTrayButton('Ask PasClaw');
+  FShellBtn.OnClick := ShellClick;
+  FDesktop.Taskbar.Relayout;
 end;
 
 (* The Projects window.
@@ -1681,6 +2100,44 @@ begin
   Result := W;
 end;
 
+function TFormMain.Inform(const ACaption, AMessage: string): TRetroWindow;
+var
+  W: TRetroWindow;
+  L: TLabel;
+  Row: TLayout;
+  B: TButton;
+begin
+  W := TrackWindow(FDesktop.CreateWindow(ACaption, 400, 170));
+  W.ShowMax := False;
+  W.ShowMin := False;
+  W.Sizeable := False;
+  FDialogWin := W;
+
+  Row := TLayout.Create(W);
+  Row.Parent := W.Client;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := 34;
+
+  B := TButton.Create(W);
+  B.Parent := Row;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 4, 8, 4);
+  B.Text := 'OK';
+  B.Default := True;
+  B.OnClick := DialogCancel;
+
+  L := TLabel.Create(W);
+  L.Parent := W.Client;
+  L.Align := TAlignLayout.Client;
+  L.Margins.Rect := TRectF.Create(10, 10, 10, 4);
+  L.Text := AMessage;
+  L.WordWrap := True;
+
+  FDialogAccept := nil;
+  Result := W;
+end;
+
 function TFormMain.Confirm(const ACaption, AMessage: string;
   AOnYes: TNotifyEvent): TRetroWindow;
 var
@@ -1843,6 +2300,7 @@ begin
   Content.Width := 238;
 
   Y := 2;
+  Item('Ask PasClaw',     'shell',      False);
   Item('Chat',            'chat',       False);
   Item('Browser',         'browser',    False);
   Item('Files',           'files',      False);
@@ -1852,6 +2310,10 @@ begin
     answers with the word Library. Both entries, same window. }
   Item('Sessions',        'library',    False);
   Item('Log',             'log',        False);
+  Item('Needs you',       'needs',      False);
+  Item('Agents',          'agents',     False);
+  Item('Software Factory', 'factory',   False);
+  Item('Agent Console',   'console',    False);
   Sep;
   Item('Projects',        'tree',       False);
   Item('New Project...',  'newproject', False);
@@ -1930,6 +2392,11 @@ begin
   else if Action = 'files' then OpenFiles
   else if Action = 'library' then OpenLibrary
   else if Action = 'log' then OpenLog
+  else if Action = 'needs' then OpenNeedsYou
+  else if Action = 'shell' then OpenShell
+  else if Action = 'agents' then OpenAgents
+  else if Action = 'factory' then OpenFactory('')
+  else if Action = 'console' then OpenConsole
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -2074,6 +2541,8 @@ begin
       ApplyWorkspaces;
       ApplyProjects;
       RestoreDesktopStateFrom(State);
+      { decisions and reviews belong to a workspace }
+      LoadNeedsYou;
     end);
 end;
 
@@ -2226,6 +2695,15 @@ begin
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
   FChatFlows.Clear; FChatTurns.Clear;
   FAppWins.Clear;
+  FAppBrowsers.Clear;
+  FAppPageUrls.Clear;
+  FAppHeldBars.Clear;
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Clear;
+  finally
+    FAppUpdateLock.Release;
+  end;
   FRunWins.Clear; FRunLogs.Clear; FRunHeads.Clear;
   FStylePicker := nil; FStyleList := nil; FSkinList := nil;
   FLibraryWin := nil; FLibraryList := nil;
@@ -3056,7 +3534,73 @@ begin
     only, and a repaint from here would be a race at best. }
   Stop := (FEventThread = nil) or FEventThread.CheckTerminated;
   if Ev.EvType = '' then Exit;
-  if (Ev.EvType = 'hello') or (Ev.EvType = 'joblog') then Exit;
+  (* Worker-thread rules: these only record. The hello names this reader;
+     a command is run on the timer, on the main thread. *)
+  if Ev.EvType = 'hello' then
+  begin
+    FCmdLock.Acquire;
+    try
+      FMyClient := Ev.Id;
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
+  end;
+  if Ev.EvType = 'desktop-command' then
+  begin
+    FCmdLock.Acquire;
+    try
+      FCommands.Add(Ev.Raw);
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
+  end;
+  if Ev.EvType = 'joblog' then Exit;
+  { An agent started or finished a turn: the roster, its conversation and
+    any factory it works in re-read on the timer. }
+  if Ev.EvType = 'agent' then
+  begin
+    FAgentsDirty := True;
+    Exit;
+  end;
+  if Ev.EvType = 'agent-activity' then
+  begin
+    FCmdLock.Acquire;
+    try
+      if FAgentActivity.Count > 200 then FAgentActivity.Delete(0);
+      FAgentActivity.Add(Ev.Id + #1 + Ev.Line);
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
+  end;
+  (* The agent changed an app's files, in any conversation: its open window
+     reloads (ReloadUpdatedApps, on the timer). Worker-thread rules -- this
+     only records when. *)
+  { An app says it has unsaved work, or saved it. Only recorded here; the
+    timer decides what an update does with it. }
+  if (Ev.EvType = 'app-dirty') and (Ev.Project <> '') then
+  begin
+    FAppUpdateLock.Acquire;
+    try
+      FAppDirty.AddOrSetValue(Ev.Project, Ev.Status = 'dirty');
+    finally
+      FAppUpdateLock.Release;
+    end;
+    Exit;
+  end;
+  if (Ev.EvType = 'app-updated') and (Ev.Project <> '') then
+  begin
+    FAppUpdateLock.Acquire;
+    try
+      FAppUpdates.AddOrSetValue(Ev.Project, MilliSecondsBetween(Now, 0));
+    finally
+      FAppUpdateLock.Release;
+    end;
+    FEventDirty := True;
+    Exit;
+  end;
   (* Research narration. Still worker-thread rules -- this only writes a
      string; the timer paints it. Without this a deep-research run shows a
      dialog that says nothing for minutes, which is indistinguishable from a
@@ -3066,6 +3610,21 @@ begin
     FProgressLine := Ev.Status;
     if Ev.Line <> '' then FProgressLine := FProgressLine + ': ' + Ev.Line;
     Exit;
+  end;
+  (* What waits on a person changed: re-read it on the timer. *)
+  if (Ev.EvType = 'decision') or (Ev.EvType = 'permission_request') or
+     (Ev.EvType = 'permission_resolved') then
+  begin
+    FNeedsDirty := True;
+    NoteEvent(Ev);
+    Exit;
+  end;
+  { a task can move into or out of review; another client can switch the
+    workspace, whose queue this is }
+  if (Ev.EvType = 'task') or (Ev.EvType = 'workspace') then
+  begin
+    FNeedsDirty := True;
+    FFactoryDirty := True;
   end;
   { Still worker-thread rules: this only builds strings and appends them to
     a locked list. The timer presents them. }
@@ -3091,6 +3650,8 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       FNotifyOn := FNotifyOn and Ini.ReadBool('ui', 'notifications', True);
+      FSavedStyle := Ini.ReadString('ui', 'style', '');
+      FSavedSkin := Ini.ReadString('ui', 'skin', '');
     finally
       Ini.Free;
     end;
@@ -3108,6 +3669,8 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       Ini.WriteBool('ui', 'notifications', FNotifyOn);
+      Ini.WriteString('ui', 'style', FSavedStyle);
+      Ini.WriteString('ui', 'skin', FSavedSkin);
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -3137,6 +3700,20 @@ var
   Where: string;
 begin
   if not FNotifyOn then Exit;
+
+  (* A held tool call waits five minutes and then is refused, so it is the
+     one thing here worth a toast while the desktop is in the background. *)
+  if Ev.EvType = 'permission_request' then
+  begin
+    QueueNotification('Needs you', IfThenStr(Ev.Line <> '', Ev.Line,
+      'A tool call is waiting for you to allow it'));
+    Exit;
+  end;
+  if (Ev.EvType = 'decision') and (Ev.Status = 'open') then
+  begin
+    QueueNotification('Needs you', 'A team asked you something (' + Ev.Id + ')');
+    Exit;
+  end;
 
   if Ev.EvType = 'job' then
   begin
@@ -3281,6 +3858,9 @@ end;
 procedure TFormMain.ApplyPendingEvents;
 var
   ResLog: TMemo;
+  Cmds, Acts: TStringList;
+  I, Sep: Integer;
+  Key: string;
 begin
   if FLayoutDirty then
   begin
@@ -3308,11 +3888,153 @@ begin
       ResLog.GoToTextEnd;
     end;
   end;
+  ReloadUpdatedApps;
+  { Desktop commands, in the order they came. }
+  Cmds := nil;
+  FCmdLock.Acquire;
+  try
+    if FCommands.Count > 0 then
+    begin
+      Cmds := TStringList.Create;
+      Cmds.Assign(FCommands);
+      FCommands.Clear;
+    end;
+  finally
+    FCmdLock.Release;
+  end;
+  if Cmds <> nil then
+  try
+    for I := 0 to Cmds.Count - 1 do
+      RunDesktopCommand(Cmds[I]);
+  finally
+    Cmds.Free;
+  end;
+  if FNeedsDirty then
+  begin
+    FNeedsDirty := False;
+    LoadNeedsYou;
+  end;
+  { What working agents are doing, in the order it happened. }
+  Acts := nil;
+  FCmdLock.Acquire;
+  try
+    if FAgentActivity.Count > 0 then
+    begin
+      Acts := TStringList.Create;
+      Acts.Assign(FAgentActivity);
+      FAgentActivity.Clear;
+    end;
+  finally
+    FCmdLock.Release;
+  end;
+  if Acts <> nil then
+  try
+    for I := 0 to Acts.Count - 1 do
+    begin
+      Sep := Pos(#1, Acts[I]);
+      if Sep > 0 then
+        ShowAgentActivity(Copy(Acts[I], 1, Sep - 1), Copy(Acts[I], Sep + 1, MaxInt));
+    end;
+  finally
+    Acts.Free;
+  end;
+  if FAgentsDirty then
+  begin
+    FAgentsDirty := False;
+    LoadAgents;
+    for Key in FChatWins.Keys.ToArray do
+      if Copy(Key, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+        LoadChatHistory(Key, True);
+    FFactoryDirty := True;
+  end;
+  if FFactoryDirty then
+  begin
+    FFactoryDirty := False;
+    for Key in FFactories.Keys.ToArray do LoadFactory(Key);
+  end;
   if not FEventDirty then Exit;
   FEventDirty := False;
   { Coarse on purpose: the board is small and re-reading it is cheap, so a
     full refresh beats maintaining an incremental model that can drift. }
   RefreshProjects;
+end;
+
+procedure TFormMain.ReloadUpdatedApps;
+const
+  QUIET_MS = 400;
+var
+  Due: TStringList;
+  Pair: TPair<string, Int64>;
+  Now_: Int64;
+  Bar: TLayout;
+  I: Integer;
+  Dirty: Boolean;
+begin
+  if (FAppUpdates = nil) or (FAppUpdateLock = nil) then Exit;
+  { milliseconds since 1899: one clock for both threads, in every Delphi }
+  Now_ := MilliSecondsBetween(Now, 0);
+  Due := TStringList.Create;
+  try
+    FAppUpdateLock.Acquire;
+    try
+      for Pair in FAppUpdates do
+        if Now_ - Pair.Value >= QUIET_MS then
+          Due.Add(Pair.Key);
+      for I := 0 to Due.Count - 1 do
+        FAppUpdates.Remove(Due[I]);
+    finally
+      FAppUpdateLock.Release;
+    end;
+    for I := 0 to Due.Count - 1 do
+    begin
+      if not FAppBrowsers.ContainsKey(Due[I]) then Continue;
+      FAppUpdateLock.Acquire;
+      try
+        Dirty := FAppDirty.TryGetValue(Due[I], Dirty) and Dirty;
+      finally
+        FAppUpdateLock.Release;
+      end;
+      (* The live preview -- but NOT over unsaved work. A reload throws the
+         page away with whatever was typed into it, so the update is
+         OFFERED instead: the bar says so, the typing survives, and the
+         reload happens when the person says. The web desktop does the
+         same with its "Updated -- Reload" button. *)
+      if Dirty then
+      begin
+        if FAppHeldBars.TryGetValue(Due[I], Bar) and (Bar <> nil) then
+          Bar.Visible := True;
+      end
+      else
+        ReloadAppWindow(Due[I]);
+    end;
+  finally
+    Due.Free;
+  end;
+end;
+
+{ A fresh page: the new version, and no unsaved work in it any more. }
+procedure TFormMain.ReloadAppWindow(const Project: string);
+var
+  Browser: TWebBrowser;
+  Url: string;
+  Bar: TLayout;
+begin
+  if not (FAppBrowsers.TryGetValue(Project, Browser) and (Browser <> nil) and
+          FAppPageUrls.TryGetValue(Project, Url)) then Exit;
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Remove(Project);
+  finally
+    FAppUpdateLock.Release;
+  end;
+  if FAppHeldBars.TryGetValue(Project, Bar) and (Bar <> nil) then
+    Bar.Visible := False;
+  Browser.URL := AppReloadURL(Url, MilliSecondsBetween(Now, 0));
+end;
+
+procedure TFormMain.AppReloadClick(Sender: TObject);
+begin
+  ReloadAppWindow((Sender as TButton).TagString);
 end;
 
 (* Repair the snapshot swap if it ever gets stuck.
@@ -3357,6 +4079,12 @@ end;
 
 procedure TFormMain.EventTimerTick(Sender: TObject);
 begin
+  (* PasClaw follows the system as it changes, as the web UI does: checked
+     every ten seconds or so, and only while nothing was picked by hand. *)
+  Inc(FThemeTick);
+  if FFollowingPasClaw and (FThemeTick mod 15 = 0) and
+     (SystemIsDark <> FPasClawDark) then
+    UsePasClaw;
   ApplyPendingEvents;
   EnsureLiveBrowsers;
   { Log lines arrive on their own thread and are painted here, on the main
@@ -3647,6 +4375,10 @@ begin
 
   if Project = ResearchChatKey then
     Title := 'Research'
+  else if Project = ShellChatKey then
+    Title := 'Ask PasClaw'
+  else if Copy(Project, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+    Title := 'Agent ' + Copy(Project, Length(AgentChatPrefix) + 1, MaxInt)
   else if Project = PlainChatKey then
     Title := 'PasClaw'
   else if Copy(Project, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
@@ -3656,7 +4388,10 @@ begin
     Title := Project;
     if ProjectByName(Project, Row) then Title := Row.Title;
   end;
-  W := TrackWindow(FDesktop.CreateWindow(Title + ' -- Chat', 520, 420));
+  if Project = ShellChatKey then
+    W := TrackWindow(FDesktop.CreateWindow(Title, 640, 480))
+  else
+    W := TrackWindow(FDesktop.CreateWindow(Title + ' -- Chat', 520, 420));
   FChatWins.AddOrSetValue(Project, W);
 
   Bar := TLayout.Create(W);
@@ -3664,6 +4399,9 @@ begin
   Bar.Align := TAlignLayout.Bottom;
   Bar.Height := 64;
   Bar.Padding.Rect := TRectF.Create(2, 2, 2, 2);
+
+  if Project = ShellChatKey then
+    BuildShellPicker(W, Bar);
 
   Send := TButton.Create(W);
   Send.Parent := Bar;
@@ -3673,6 +4411,7 @@ begin
   Send.Text := 'Send';
   Send.TagString := Project;
   Send.OnClick := SendChat;
+  FChatSendBtns.AddOrSetValue(Project, Send);
 
   { Every turn that touches the app leaves a version behind; this opens the
     most recent earlier one. The transcript names them, so the button is the
@@ -3685,12 +4424,16 @@ begin
   Vers.Text := 'Versions';
   Vers.TagString := Project;
   Vers.OnClick := ViewVersionClick;
+  { a project's app has versions; the shell and plain chats have none }
+  Vers.Visible := not IsSyntheticChat(Project);
   MarkLayoutDirty;
 
   Input := TMemo.Create(W);
   Input.Parent := Bar;
   Input.Align := TAlignLayout.Client;
   Input.TextSettings.WordWrap := True;
+  Input.TagString := Project;
+  Input.OnChangeTracking := ChatInputChanged;
   FChatInputs.AddOrSetValue(Project, Input);
 
   (* The transcript, in ORDINARY FMX CONTROLS.
@@ -3737,7 +4480,16 @@ begin
 
   if not FChatTurns.ContainsKey(Project) then
   begin
-    if IsSyntheticChat(Project) then
+    if Copy(Project, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+      AppendTurn(Project, 'assistant',
+        'Messages go to this agent''s mailbox. It answers on its own turn, ' +
+        'and what it does shows here as it works.')
+    else if Project = ShellChatKey then
+      AppendTurn(Project, 'assistant',
+        'Ask anything, describe an app, or tell the desktop what to do: ' +
+        '"tile the windows", "build me a stopwatch", "make the Notes app ' +
+        'dark". Ctrl+K opens this from anywhere.')
+    else if IsSyntheticChat(Project) then
       AppendTurn(Project, 'assistant',
         'Ask PasClaw anything. This window is not tied to a project, so ' +
         'nothing here builds an app.')
@@ -3748,6 +4500,8 @@ begin
   end;
   RenderTranscript(Project);
   ShowStreaming(Project, False);
+  { What was said here before, from this desktop or the web one. }
+  LoadChatHistory(Project);
 end;
 
 
@@ -4050,6 +4804,7 @@ end;
    and another thing to be subtly wrong. *)
 procedure TFormMain.RenderTranscript(const Project: string);
 var
+  Again: TThreadProcedure;
   Flow: TVertScrollBox;
   L: TStringList;
   I, T: Integer;
@@ -4078,6 +4833,20 @@ begin
   end;
   { The newest turn is the one you want to be looking at. }
   Flow.ViewportPosition := PointF(0, Flow.Content.Height);
+  (* And again once layout has settled: a label that wraps takes its real
+     height a pass later, and the content then ends below where the scroll
+     stopped -- the last lines of a reply, or an action the shell reported,
+     out of sight. Through the dictionary, in case the window closed. *)
+  Again :=
+    procedure
+    var
+      F: TVertScrollBox;
+    begin
+      if GUIAlive and (FChatFlows <> nil) and
+         FChatFlows.TryGetValue(Project, F) and (F = Flow) then
+        F.ViewportPosition := PointF(0, F.Content.Height);
+    end;
+  TThread.ForceQueue(nil, Again);
 end;
 
 (* '#RRGGBB' -> an OPAQUE TAlphaColor.
@@ -4231,33 +5000,86 @@ begin
     M.Visible := Streaming;
 end;
 
-procedure TFormMain.ChatChunk(const Chunk: string; var Abort: Boolean);
+(* One chat turn in flight.
+
+   The turn used to run ON the UI thread, painting each chunk and calling
+   ProcessMessages to keep the window alive. That only worked while chunks
+   kept coming. A tool call held for a permission answer sends none for as
+   long as it waits, so the desktop froze -- and the answer could only be
+   given from the desktop, in Needs you. Steering had the same problem: the
+   moment worth steering, a long tool step, was the moment nothing could be
+   clicked.
+
+   So the turn runs on a worker, as the web desktop's fetch does, and these
+   callbacks -- called on that worker -- touch no control: they queue the
+   text to the main thread. Stop is written by the main thread and read
+   here, and cuts the stream at its next piece. *)
+type
+  TChatRun = class
+  public
+    Form: TFormMain;
+    Key: string;
+    Stop: Boolean;
+    procedure OnChunk(const Chunk: string; var Abort: Boolean);
+    procedure OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
+  end;
+
+procedure TChatRun.OnChunk(const Chunk: string; var Abort: Boolean);
+var
+  F: TFormMain;
+  K, C: string;
+  Paint: TThreadProcedure;
 begin
-  Abort := False;
-  if GStreamingLog = nil then Exit;
-  { The client's Chat call blocks this thread, so paint as we go rather than
-    leaving the window frozen until the turn finishes. }
-  GStreamingLog.Text := GStreamingLog.Text + Chunk;
-  GStreamingLog.GoToTextEnd;
-  Application.ProcessMessages;
+  Abort := Stop;
+  if Abort then Exit;
+  F := Form;
+  K := Key;
+  C := Chunk;
+  Paint :=
+    procedure
+    begin
+      if GUIAlive then F.StreamChunk(K, C);
+    end;
+  TThread.Queue(nil, Paint);
 end;
 
-(* What the model is DOING, in the transcript.
+procedure TChatRun.OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
+var
+  F: TFormMain;
+  K, Ki, N, D: string;
+  E: Boolean;
+  Paint: TThreadProcedure;
+begin
+  F := Form;
+  K := Key;
+  Ki := Kind;
+  N := Name;
+  D := Detail;
+  E := IsErr;
+  Paint :=
+    procedure
+    begin
+      if GUIAlive then F.StreamTool(K, Ki, N, D, E);
+    end;
+  TThread.Queue(nil, Paint);
+end;
 
-   Asking for an app used to look like a long silence and then a sentence,
-   with no sign of the file writes, the manifest edit and the board updates
-   that were the actual work -- and when it went wrong, nothing to look at.
-   Each call is one line in, its result one line out, indented so the prose
-   still reads as the conversation.
+procedure TFormMain.StreamChunk(const Key, Chunk: string);
+var
+  Log: TMemo;
+begin
+  if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
+  Log.Text := Log.Text + Chunk;
+  Log.GoToTextEnd;
+end;
 
-   Deliberately terse: the gateway already caps args and results before they
-   reach here, and a chat window is not a log viewer. The Log window is, and
-   it is one Menu item away. *)
-procedure TFormMain.ChatTool(const Kind, Name, Detail: string; IsErr: Boolean);
+procedure TFormMain.StreamTool(const Key, Kind, Name, Detail: string;
+  IsErr: Boolean);
 var
   Line: string;
+  Log: TMemo;
 begin
-  if GStreamingLog = nil then Exit;
+  if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
   if Kind = 'call' then
   begin
     Line := '  * ' + Name;
@@ -4271,35 +5093,181 @@ begin
     if Line = '' then Exit;      { a silent success needs no second line }
     Line := '    ' + Line;
   end;
-  GStreamingLog.Lines.Add(Line);
-  GStreamingLog.GoToTextEnd;
+  Log.Lines.Add(Line);
+  Log.GoToTextEnd;
   { Also kept, so the settled transcript still shows what the turn did. }
-  if GStreamingProject <> '' then
+  if IsErr then
+    AppendTurn(Key, 'toolerr', Trim(Line))
+  else
+    AppendTurn(Key, 'tool', Trim(Line));
+end;
+
+(* The gateway session a chat window's turns go to.
+
+   A project's is "desktop-<project>", the same name the web desktop uses,
+   so both desktops show and continue ONE conversation about the project.
+   A reopened session is itself. The plain chat window gets a new one each
+   time it opens, so it lands in the Library like any other conversation. *)
+function TFormMain.ChatSessionFor(const Key: string; out Title: string): string;
+begin
+  Title := '';
+  if Copy(Key, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
+    Exit(Copy(Key, Length(SessionChatPrefix) + 1, MaxInt));
+  if Key = ShellChatKey then
   begin
-    if IsErr then
-      AppendTurn(GStreamingProject, 'toolerr', Trim(Line))
-    else
-      AppendTurn(GStreamingProject, 'tool', Trim(Line));
+    { the web desktop's shell session: one conversation, either desktop }
+    Title := 'Desktop shell';
+    Exit('desktop-shell');
   end;
-  Application.ProcessMessages;
+  if Key = PlainChatKey then
+  begin
+    Title := 'Desktop chat';
+    if not FChatSessions.TryGetValue(Key, Result) then
+    begin
+      Result := 'desktop-chat-' + FormatDateTime('yyyymmdd-hhnnss-zzz', Now);
+      FChatSessions.AddOrSetValue(Key, Result);
+    end;
+    Exit;
+  end;
+  if Copy(Key, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+    { a standing agent's own session }
+    Exit('agent-' + Copy(Key, Length(AgentChatPrefix) + 1, MaxInt));
+  if IsSyntheticChat(Key) then Exit('');
+  Title := 'Desktop: ' + Key;
+  Result := 'desktop-' + Key;
+end;
+
+(* The conversation as the gateway has it, into a window that just opened.
+
+   Only into an untouched window: if a turn started while this was on its
+   way, the window is already showing the newer state, and replacing it
+   with the older one would lose the question just asked. *)
+procedure TFormMain.LoadChatHistory(const Key: string; Force: Boolean);
+var
+  Session, Title, Hist: string;
+begin
+  Session := ChatSessionFor(Key, Title);
+  if (Session = '') or (Key = PlainChatKey) then Exit;
+  Hist := '';
+  Async('Chat: ' + Key,
+    procedure
+    begin
+      Hist := FClient.SessionHistory(Session);
+    end,
+    procedure
+    var
+      Msgs: TChatMessages;
+      L: TStringList;
+      I, Shown: Integer;
+    begin
+      if not FChatWins.ContainsKey(Key) then Exit;
+      if FChatRuns.ContainsKey(Key) then Exit;
+      if not FChatTurns.TryGetValue(Key, L) then Exit;
+      { the window's own intro is all it holds until something is sent }
+      { Force: an agent finished a turn, and its session is the record }
+      if (L.Count > 1) and not Force then Exit;
+      Msgs := ParseChatMessages(Hist);
+      Shown := 0;
+      for I := 0 to High(Msgs) do
+        if ((Msgs[I].Role = 'user') or (Msgs[I].Role = 'assistant')) and
+           (Trim(Msgs[I].Content) <> '') then Inc(Shown);
+      if Shown = 0 then Exit;
+      FChatHistory.AddOrSetValue(Key, Hist);
+      L.Clear;
+      if Force then ShowStreaming(Key, False);
+      { Tool and system turns are machinery, not conversation. }
+      for I := 0 to High(Msgs) do
+        if ((Msgs[I].Role = 'user') or (Msgs[I].Role = 'assistant')) and
+           (Trim(Msgs[I].Content) <> '') then
+          AppendTurn(Key, Msgs[I].Role, Msgs[I].Content);
+      RenderTranscript(Key);
+    end);
+end;
+
+procedure TFormMain.ChatInputChanged(Sender: TObject);
+begin
+  if Sender is TMemo then UpdateChatButton(TMemo(Sender).TagString);
+end;
+
+procedure TFormMain.UpdateChatButton(const Key: string);
+var
+  B: TButton;
+  Input: TMemo;
+  Run: TObject;
+begin
+  if not FChatSendBtns.TryGetValue(Key, B) then Exit;
+  if not FChatRuns.TryGetValue(Key, Run) then
+  begin
+    B.Text := 'Send';
+    B.Enabled := True;
+  end
+  else if TChatRun(Run).Stop then
+  begin
+    B.Text := 'Stopping';
+    B.Enabled := False;
+  end
+  else
+  begin
+    if FChatInputs.TryGetValue(Key, Input) and (Trim(Input.Text) <> '') then
+      B.Text := 'Steer'
+    else
+      B.Text := 'Stop';
+    B.Enabled := True;
+  end;
 end;
 
 procedure TFormMain.SendChat(Sender: TObject);
 var
-  Project, Text, Reply, Hist, Inner, Visible, SessId: string;
+  Project, Text, Session, Title, Err: string;
   Log, Input: TMemo;
-  Row: TProjectRow;
-  App: TAppRow;
-  Blocks: TUIBlocks;
-  Conflict: Boolean;
+  Pending: Integer;
+  Cur: TObject;
 begin
   SetClientContext('Chat');
   Project := (Sender as TButton).TagString;
   if not FChatLogs.TryGetValue(Project, Log) then Exit;
   if not FChatInputs.TryGetValue(Project, Input) then Exit;
   Text := Trim(Input.Text);
+
+  (* A turn is running in this window. Text in the box amends the work in
+     flight -- "also make the header blue" -- and an empty box stops it.
+     Mapping every click to Stop, or ignoring it, would make the worst
+     reading of an addendum the only one. *)
+  if FChatRuns.TryGetValue(Project, Cur) then
+  begin
+    if Text = '' then
+    begin
+      { lands at the next piece of the stream }
+      TChatRun(Cur).Stop := True;
+      UpdateChatButton(Project);
+      Exit;
+    end;
+    Input.Text := '';
+    Session := ChatSessionFor(Project, Title);
+    if FClient.Steer(Session, Text, Pending, Err) then
+    begin
+      { Marked as said during the turn. The web desktop uses an arrow (U+21B3)
+        that many fonts lack and draw as a box; a guillemet every font has. }
+      AppendTurn(Project, 'user', #$00BB' ' + Text);
+      Log.Text := Log.Text + sLineBreak + #$00BB' ' + Text + sLineBreak;
+      Log.GoToTextEnd;
+    end
+    else
+      AppendTurn(Project, 'toolerr', 'steer failed: ' + Err);
+    UpdateChatButton(Project);
+    Exit;
+  end;
+
   if Text = '' then Exit;
   Input.Text := '';
+
+  { Talking to an agent is sending it a message: it answers on its own
+    turn, not in a chat turn of ours. }
+  if Copy(Project, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+  begin
+    SendAgentChat(Project, Text);
+    Exit;
+  end;
 
   (* In the research window, a follow-up is more research -- and it revises
      the report already on screen, which is what "ask another question here"
@@ -4316,6 +5284,26 @@ begin
     StartResearch(Text, FResearchPage);
     Exit;
   end;
+  if Project = ShellChatKey then
+  begin
+    RunShellIntent(Text);
+    Exit;
+  end;
+  RunChatTurn(Project, Text);
+end;
+
+procedure TFormMain.RunChatTurn(const Project, Text: string; const Mode: string);
+var
+  Reply, Title, Err: string;
+  Log: TMemo;
+  Turn: TSessionTurn;
+  Cur: TObject;
+  Run: TChatRun;
+begin
+  if not FChatLogs.TryGetValue(Project, Log) then Exit;
+  { One turn per window at a time; a second waits for the person to send it
+    again rather than racing the first on one session. }
+  if FChatRuns.ContainsKey(Project) then Exit;
 
   { The turn joins the transcript; the memo is only the live view of the
     reply being streamed, so it starts empty each time. }
@@ -4324,34 +5312,65 @@ begin
   Log.Text := '';
   ShowStreaming(Project, True);
 
-  { History as a JSON array of role/content objects -- the shape
-    /v1/chat/completions wants. Built by hand so this unit needs no JSON
-    dependency of its own. }
-  if not FChatHistory.TryGetValue(Project, Hist) then Hist := '[]';
-  Inner := Trim(Hist);
-  if (Length(Inner) >= 2) and (Inner[1] = '[') then
-    Inner := Copy(Inner, 2, Length(Inner) - 2)
+  (* Only the new message goes up. The gateway keeps the conversation: it
+     loads the stored turns, answers, and files the result -- so this
+     window, the web desktop and the Library all see one record, and the
+     turn has a session a steer can reach. The builder rules go in the
+     system FIELD, composed into the gateway's own prompt; as a system
+     message they replaced it, and the turn ran without the workspace,
+     memory, AGENTS rules or skills. *)
+  Turn := Default(TSessionTurn);
+  Turn.Session := ChatSessionFor(Project, Title);
+  Turn.Title := Title;
+  Turn.Text := Text;
+  Turn.Mode := Mode;
+  { the shell's prompt is the desktop as it is NOW: rebuilt every turn }
+  if Project = ShellChatKey then
+    Turn.System := ShellPrompt
   else
-    Inner := '';
-  if Trim(Inner) <> '' then Inner := Inner + ',';
-  Hist := '[' + Inner + '{"role":"user","content":"' + JsonStr(Text) + '"}]';
+    Turn.System := BuilderPrompt(Project);
 
-  GStreamingLog := Log;
-  GStreamingProject := Project;
-  try
-    (Sender as TButton).Enabled := False;
-    try
-      Reply := FClient.Chat(Hist, BuilderPrompt(Project), ChatChunk, ChatTool);
-    finally
-      (Sender as TButton).Enabled := True;
-    end;
-  finally
-    GStreamingLog := nil;
-    GStreamingProject := '';
-  end;
+  Run := TChatRun.Create;
+  Run.Form := Self;
+  Run.Key := Project;
+  FChatRuns.AddOrSetValue(Project, Run);
+  UpdateChatButton(Project);
+  Reply := '';
+  Err := '';
+  Async('Chat',
+    procedure
+    begin
+      Reply := FClient.ChatTurn(Turn, Run.OnChunk, Run.OnTool, Err);
+    end,
+    procedure
+    begin
+      try
+        { Only this turn's entry: the window may have closed and opened again,
+          with a turn of its own. }
+        if FChatRuns.TryGetValue(Project, Cur) and (Cur = Run) then
+          FChatRuns.Remove(Project);
+        UpdateChatButton(Project);
+        FinishChatTurn(Project, Reply, Err);
+      finally
+        Run.Free;
+      end;
+    end);
+end;
 
-  if (Reply = '') and (FClient.LastError <> '') then
-    AppendTurn(Project, 'toolerr', FClient.LastError);
+procedure TFormMain.FinishChatTurn(const Key, Reply, Err: string);
+var
+  Project, Visible: string;
+  Row: TProjectRow;
+  App: TAppRow;
+  Blocks: TUIBlocks;
+begin
+  Project := Key;
+  { Closed while the turn ran: its controls went with it. The gateway has
+    filed the turn; there is nothing here left to show it in. }
+  if not FChatWins.ContainsKey(Project) then Exit;
+
+  if (Reply = '') and (Err <> '') then
+    AppendTurn(Project, 'toolerr', Err);
 
   { Period-native output: a plan renders as a wizard, a question as a dialog,
     and the block itself never appears as text. Same parser the web client
@@ -4374,33 +5393,6 @@ begin
   { Back to the formatted view, now that the turn has settled. }
   RenderTranscript(Project);
   ShowStreaming(Project, False);
-
-  Hist := Copy(Hist, 1, Length(Hist) - 1) +
-          ',{"role":"assistant","content":"' + JsonStr(Reply) + '"}]';
-  FChatHistory.AddOrSetValue(Project, Hist);
-
-  (* A reopened session has to be written back, or it was never really
-     reopened: chat completions is stateless, so the continued conversation
-     lives only in the dictionary above and dies with the window. The
-     gateway refuses (409) when the session holds a rich agent transcript --
-     flattening tool and system turns to role/content would destroy what
-     terminal resume needs -- and that refusal is worth reporting rather
-     than retrying or hiding. *)
-  if Copy(Project, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
-  begin
-    SessId := Copy(Project, Length(SessionChatPrefix) + 1, MaxInt);
-    if not FClient.SaveSessionHistory(SessId, Hist, '', Conflict) then
-    begin
-      if Conflict then
-        AppendTurn(Project, 'toolerr',
-          'this session has tool turns from an agent run; new messages ' +
-          'here are not being saved into it')
-      else
-        AppendTurn(Project, 'toolerr',
-          'could not save this turn into the session: ' + FClient.LastError);
-      RenderTranscript(Project);
-    end;
-  end;
 
   { Did the turn leave a runnable app behind? Ask the gateway rather than
     trusting the transcript. }
@@ -4488,68 +5480,11 @@ end;
    session id, which cannot collide with a project slug (slugs have no
    colon), so a reopened session and a project chat can be open at once. *)
 procedure TFormMain.OpenSessionChat(const SessionId: string);
-var
-  Key, Hist: string;
-  Log: TMemo;
 begin
   if Trim(SessionId) = '' then Exit;
-  Key := SessionChatPrefix + SessionId;
-  OpenChat(Key);
-
-  { Already open and already populated -- focusing it is the whole job. }
-  if FChatHistory.TryGetValue(Key, Hist) and (Trim(Hist) <> '[]') and
-     (Trim(Hist) <> '') then Exit;
-
-  { The window is already open by here; the conversation arrives into it. }
-  if FChatLogs.TryGetValue(Key, Log) and (Log <> nil) then
-    Log.Lines.Add('(loading...)');
-
-  Hist := '';
-  Async('Session: ' + SessionId,
-    procedure
-    begin
-      Hist := FClient.SessionHistory(SessionId);
-    end,
-    procedure
-    var
-      Msgs: TChatMessages;
-      I: Integer;
-      Into: TMemo;
-    begin
-      { The chat window keyed by this session may have been closed while the
-        history was in flight; the dictionary is emptied as it goes. }
-      if not FChatWins.ContainsKey(Key) then Exit;
-      if Trim(Hist) = '' then Hist := '[]';
-      FChatHistory.AddOrSetValue(Key, Hist);
-      if not FChatLogs.TryGetValue(Key, Into) then Exit;
-      if Into = nil then Exit;
-
-      (* Decoded by the client library, through the real JSON parser.
-
-         The hand-rolled scanner this replaces knew \n and \" but not
-         \uXXXX, so every accented letter, dash and emoji in a reopened
-         conversation arrived as literal escape text -- and model prose is
-         made of those. *)
-      Msgs := ParseChatMessages(Hist);
-      Into.Lines.Clear;
-      if Length(Msgs) = 0 then
-      begin
-        Into.Lines.Add('(this session has no messages)');
-        Exit;
-      end;
-      for I := 0 to High(Msgs) do
-      begin
-        { Tool and system turns are machinery, not conversation. }
-        if (Msgs[I].Role <> 'user') and (Msgs[I].Role <> 'assistant') then
-          Continue;
-        if Msgs[I].Role = 'user' then
-          Into.Lines.Add('> ' + Msgs[I].Content)
-        else
-          Into.Lines.Add(Msgs[I].Content);
-        Into.Lines.Add('');
-      end;
-      Into.GoToTextEnd;
-    end);
+  { OpenChat loads the conversation into the transcript (LoadChatHistory),
+    and the turns sent from here continue it on the gateway. }
+  OpenChat(SessionChatPrefix + SessionId);
 end;
 
 (* Open a servable app in a window.
@@ -4565,6 +5500,10 @@ var
   App: TAppRow;
   Ok: Boolean;
   Err: string;
+  Blocked: Boolean;
+  NeedOrigin: Boolean;
+  Origin: string;
+  OriginKnown: Boolean;
 begin
   if FAppWins.TryGetValue(Project, W) and (W <> nil) then
   begin
@@ -4573,14 +5512,42 @@ begin
   end;
   Ok := False;
   Err := '';
+  Blocked := False;
+  NeedOrigin := not FAppsOriginKnown;
+  Origin := FAppsOrigin;
+  OriginKnown := FAppsOriginKnown;
   Async('App: ' + Project,
     procedure
+    var
+      Isolated: Boolean;
+      Cfg: string;
     begin
       Ok := FClient.App(Project, App);
       if not Ok then Err := FClient.LastError;
+      { The apps origin, once: a gateway with --apps-port serves apps there,
+        where a page needs no token. }
+      if NeedOrigin and FClient.DesktopConfig(Isolated, Cfg) then
+      begin
+        OriginKnown := True;
+        if Isolated and AppsOriginOk(Cfg) then
+          Origin := Cfg
+        else
+          Origin := '';
+      end;
+      (* A page from the gateway itself, which has a token: ask for it
+         without one, as the window will. *)
+      if Ok and App.Exists and App.Servable and (FClient.Token <> '') and
+         (Origin = '') then
+        Blocked := FClient.AppPageNeedsToken(
+          AppPageURL(FClient.BaseURL, '', Project, App.URL));
     end,
     procedure
     begin
+      if OriginKnown then
+      begin
+        FAppsOriginKnown := True;
+        FAppsOrigin := Origin;
+      end;
       if not Ok then
       begin
         Say('Could not read the app manifest: ' + Err);
@@ -4596,6 +5563,15 @@ begin
       begin
         Say(Format('"%s" is kind %s, which runs as a process rather than in ' +
                    'a window.', [App.Name, App.Kind]));
+        Exit;
+      end;
+      if Blocked then
+      begin
+        Inform(App.Name,
+          'This gateway wants its token, which an app window can''t send ' +
+          '(and the token never goes into an app''s address, where the ' +
+          'app''s own code could read it).' + sLineBreak + sLineBreak +
+          'Start the gateway with --apps-port to show apps here.');
         Exit;
       end;
       { Declared permissions are shown BEFORE the app opens, not buried in a
@@ -4623,13 +5599,43 @@ end;
 procedure TFormMain.BuildAppWindow(const Project: string; const App: TAppRow);
 var
   W: TRetroWindow;
-  Host: TLayout;
+  Host, Bar: TLayout;
   Browser: TWebBrowser;
   Snap: TImage;
+  Url: string;
+  B: TButton;
+  L: TLabel;
 begin
   W := TrackWindow(FDesktop.CreateWindow(App.Name, App.Width, App.Height + 24));
   FAppWins.AddOrSetValue(Project, W);
   W.OnActiveChanged := BrowserActiveChanged;
+
+  { "This app was rebuilt" -- shown only while an update is held over
+    unsaved work (ReloadUpdatedApps). Outside the browser, which paints
+    over anything placed on it. }
+  Bar := TLayout.Create(W);
+  Bar.Parent := W.Client;
+  Bar.Align := TAlignLayout.Bottom;
+  Bar.Height := 44;
+  Bar.Padding.Rect := TRectF.Create(6, 3, 4, 3);
+  Bar.Visible := False;
+  B := TButton.Create(W);
+  B.Parent := Bar;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Text := 'Reload';
+  B.TagString := Project;
+  B.OnClick := AppReloadClick;
+  L := TLabel.Create(W);
+  L.Parent := Bar;
+  L.Align := TAlignLayout.Client;
+  { wrapped, not trimmed: an app window can be narrow, and the half that
+    would be cut is the half that says what Reload costs }
+  L.WordWrap := True;
+  L.Margins.Right := 6;
+  L.Text := 'Rebuilt while you had unsaved changes. Reload shows the new ' +
+            'version and discards them.';
+  FAppHeldBars.AddOrSetValue(Project, Bar);
 
   Host := TLayout.Create(W);
   Host.Parent := W.Client;
@@ -4658,7 +5664,20 @@ begin
 {$ENDIF}
   Browser.Parent := Host;
   Browser.Align := TAlignLayout.Client;
-  Browser.URL := FClient.AppURL(Project);
+  { the web desktop's appURL: the apps origin when the gateway has one, the
+    manifest's own url (keyed or not) when it is one of ours; a fresh
+    address, so an app the agent changed since is not served from cache }
+  Url := AppPageURL(FClient.BaseURL, FAppsOrigin, Project, App.URL);
+  FAppPageUrls.AddOrSetValue(Project, Url);
+  FAppBrowsers.AddOrSetValue(Project, Browser);
+  { a new page has nothing unsaved in it, whatever an earlier one said }
+  FAppUpdateLock.Acquire;
+  try
+    FAppDirty.Remove(Project);
+  finally
+    FAppUpdateLock.Release;
+  end;
+  Browser.URL := AppReloadURL(Url, MilliSecondsBetween(Now, 0));
   TrackBrowser(Browser, Snap);
   MarkLayoutDirty;
 end;
@@ -4871,6 +5890,2288 @@ begin
   Kind := Copy(Kind, 1, C - 1);
   if Kind = 'page' then OpenBrowser(Id)
   else if Kind = 'session' then OpenSessionChat(Id);
+end;
+
+{ ---------------------------------------------------------- needs you -- }
+
+(* Needs you -- one queue for the operator's calls, as on the web desktop.
+
+   Three things wait on a person: a decision a team asked for, a tool call
+   the gateway is holding on a permissions "ask" rule, and a submitted task
+   no agent can give the verdict on. The held calls matter most here. The
+   gateway holds one only while a desktop is listening on its event feed,
+   and this desktop listens -- so before this window, a held call sat out
+   its five minutes with nothing on screen that could answer it. *)
+
+procedure TFormMain.NeedsClick(Sender: TObject);
+begin
+  OpenNeedsYou;
+end;
+
+procedure TFormMain.NeedsTimerTick(Sender: TObject);
+begin
+  LoadNeedsYou;
+end;
+
+procedure TFormMain.UpdateNeedsButton;
+var
+  N: Integer;
+begin
+  if (FNeedsBtn = nil) or (FDesktop = nil) then Exit;
+  N := NeedsYouCount(FNeeds);
+  FNeedsBtn.Text := Format('Needs you (%d)', [N]);
+  if FNeedsBtn.Visible <> (N > 0) then
+  begin
+    FNeedsBtn.Visible := N > 0;
+    { a corner panel's depth counts it }
+    FDesktop.Taskbar.Relayout;
+  end;
+end;
+
+procedure TFormMain.LoadNeedsYou;
+var
+  N: TNeedsYou;
+begin
+  if (FClient = nil) or FClosing then Exit;
+  { One read at a time. One asked for meanwhile runs after it, so the last
+    event of a burst is never the one that got lost. }
+  if FNeedsLoading then
+  begin
+    FNeedsAgain := True;
+    Exit;
+  end;
+  FNeedsLoading := True;
+  FNeedsAgain := False;
+  Async('Needs you',
+    procedure
+    begin
+      N := FClient.NeedsYou;
+    end,
+    procedure
+    begin
+      FNeedsLoading := False;
+      FNeeds := N;
+      UpdateNeedsButton;
+      if WindowAlive(FNeedsWin) then PaintNeedsYou;
+      if FNeedsAgain then LoadNeedsYou;
+    end);
+end;
+
+procedure TFormMain.OpenNeedsYou;
+begin
+  SetClientContext('Needs you');
+  if FNeedsWin <> nil then
+  begin
+    FNeedsWin.Restore;
+    LoadNeedsYou;
+    Exit;
+  end;
+  FNeedsWin := TrackWindow(FDesktop.CreateWindow('Needs you', 520, 380));
+  MarkLayoutDirty;
+  FNeedsShown := #0;   { paint whatever the last read had }
+  PaintNeedsYou;
+  LoadNeedsYou;
+end;
+
+(* The rows, rebuilt from FNeeds -- but only when the set of things waiting
+   changed. The 30-second re-read would otherwise wipe an answer half typed
+   into a free-text decision. *)
+procedure TFormMain.PaintNeedsYou;
+var
+  Sig: string;
+  I, J: Integer;
+  Row: TLayout;
+  E: TEdit;
+  M: TMemo;
+  B: TButton;
+  D: TDecisionRow;
+  R: TReviewRow;
+  A: TAskRow;
+
+  { Top-aligned rows lay out by Position.Y, and a new control starts at 0:
+    seeding each one below the last keeps them in the order made. }
+  procedure Place(C: TControl; Gap: Single);
+  begin
+    FNeedsY := FNeedsY + 1000;
+    C.Position.Y := FNeedsY;
+    C.Margins.Rect := TRectF.Create(8, Gap, 8, 0);
+    C.Align := TAlignLayout.Top;
+    C.Parent := FNeedsBox;
+  end;
+
+  function Say_(const Text_: string; Gap: Single; Bold: Boolean = False;
+    Muted: Boolean = False): TLabel;
+  begin
+    Result := TLabel.Create(FNeedsBox);
+    Result.WordWrap := True;
+    Result.AutoSize := True;
+    Result.Text := Text_;
+    if Bold then
+    begin
+      Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Style];
+      Result.TextSettings.Font.Style := [TFontStyle.fsBold];
+    end;
+    { dimmed rather than recoloured, so it reads under every style }
+    if Muted then Result.Opacity := 0.7;
+    Place(Result, Gap);
+  end;
+
+  function Buttons(Gap: Single): TLayout;
+  begin
+    Result := TLayout.Create(FNeedsBox);
+    Result.Height := 26;
+    Place(Result, Gap);
+  end;
+
+  function Btn(ARow: TLayout; const Caption, Tag: string): TButton;
+  begin
+    Result := TButton.Create(ARow);
+    Result.Position.X := ARow.ControlsCount * 1000 + 1000;
+    Result.Align := TAlignLayout.Left;
+    Result.Width := Max(64, 24 + Length(Caption) * 7);
+    Result.Margins.Rect := TRectF.Create(0, 0, 4, 0);
+    Result.Text := Caption;
+    Result.TagString := Tag;
+    Result.OnClick := NeedsActionClick;
+    Result.Parent := ARow;
+  end;
+
+begin
+  if FNeedsWin = nil then Exit;
+  Sig := '';
+  for D in FNeeds.Decisions do Sig := Sig + 'd' + D.Id + ';';
+  for A in FNeeds.Asks do Sig := Sig + 'a' + A.Id + ';';
+  for R in FNeeds.Reviews do Sig := Sig + 'r' + R.Project + '/' + R.Id + ';';
+  if (Sig = FNeedsShown) and (FNeedsBox <> nil) then Exit;
+  FNeedsShown := Sig;
+
+  { A new box, not a cleared one: its rows, edits and buttons go with it. }
+  FreeAndNil(FNeedsBox);
+  FNeedsBox := TVertScrollBox.Create(FNeedsWin);
+  FNeedsBox.Align := TAlignLayout.Client;
+  FNeedsBox.Parent := FNeedsWin.Client;
+  FNeedsY := 0;
+
+  if NeedsYouCount(FNeeds) = 0 then
+  begin
+    Say_('Nothing is waiting on you. Decisions a team asks for, permission ' +
+         'asks and verdicts only you can give show up here.', 10, False, True);
+    Exit;
+  end;
+
+  if Length(FNeeds.Decisions) > 0 then Say_('Decisions', 8, True);
+  for I := 0 to High(FNeeds.Decisions) do
+  begin
+    D := FNeeds.Decisions[I];
+    Say_(D.Id + ' from ' + D.AskedBy + ': ' + D.Question, 8);
+    if D.Task <> '' then
+      Say_('holds up ' + D.Task + ' on ' + D.Project, 2, False, True);
+    { A proposed rule shows the check itself: approving it holds every
+      future submit to this script, so it is read before it is approved. }
+    if (D.Kind = 'rule') and (D.Script <> '') then
+    begin
+      M := TMemo.Create(FNeedsBox);
+      M.ReadOnly := True;
+      M.WordWrap := True;
+      M.Height := 90;
+      M.Text := D.Script;
+      Place(M, 4);
+    end;
+    if Length(D.Choices) > 0 then
+    begin
+      Row := Buttons(4);
+      for J := 0 to High(D.Choices) do
+        Btn(Row, D.Choices[J], 'decide'#1 + D.Id + #1 + D.Choices[J]);
+    end
+    else
+    begin
+      Row := Buttons(4);
+      B := Btn(Row, 'Answer', 'decide'#1 + D.Id + #1);
+      B.Align := TAlignLayout.Right;
+      B.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+      E := TEdit.Create(Row);
+      E.Align := TAlignLayout.Client;
+      E.TextPrompt := 'Your answer';
+      E.Parent := Row;
+      B.TagObject := E;
+    end;
+  end;
+
+  if Length(FNeeds.Asks) > 0 then Say_('Permission asks', 12, True);
+  for I := 0 to High(FNeeds.Asks) do
+  begin
+    A := FNeeds.Asks[I];
+    Say_(AskSummary(A.Tool, A.Resource, A.Args), 8);
+    if A.Reason <> '' then Say_(A.Reason, 2, False, True);
+    Row := Buttons(4);
+    Btn(Row, 'Allow once', 'ask'#1 + A.Id + #1'allow');
+    Btn(Row, 'Allow for this session', 'ask'#1 + A.Id + #1'session');
+    Btn(Row, 'Deny', 'ask'#1 + A.Id + #1'deny');
+  end;
+
+  if Length(FNeeds.Reviews) > 0 then Say_('Verdicts only you can give', 12, True);
+  for I := 0 to High(FNeeds.Reviews) do
+  begin
+    R := FNeeds.Reviews[I];
+    Say_(R.Id + ' on ' + R.Project + ': ' + R.Title, 8);
+    Say_('submitted by ' + R.SubmittedBy + ': ' +
+         IfThenStr(R.Evidence <> '', R.Evidence, '(no evidence)'), 2, False, True);
+    if R.Criteria <> '' then Say_('criteria: ' + R.Criteria, 2, False, True);
+    Row := Buttons(4);
+    Btn(Row, 'Accept', 'accept'#1 + R.Id + #1 + R.Project);
+    Btn(Row, 'Reject...', 'reject'#1 + R.Id + #1 + R.Project);
+  end;
+end;
+
+{ 'kind'#1'id'#1'value' -- what a Needs-you button carries. }
+procedure SplitNeedsTag(const S: string; out Kind, Id, Value: string);
+var
+  P: Integer;
+  Rest: string;
+begin
+  P := Pos(#1, S);
+  Kind := Copy(S, 1, P - 1);
+  Rest := Copy(S, P + 1, MaxInt);
+  P := Pos(#1, Rest);
+  Id := Copy(Rest, 1, P - 1);
+  Value := Copy(Rest, P + 1, MaxInt);
+end;
+
+procedure TFormMain.NeedsActionClick(Sender: TObject);
+var
+  B: TButton;
+  Kind, Id, Value: string;
+begin
+  if not (Sender is TButton) then Exit;
+  B := TButton(Sender);
+  SplitNeedsTag(B.TagString, Kind, Id, Value);
+  if Id = '' then Exit;
+  if (Kind = 'decide') and (Value = '') then
+  begin
+    if B.TagObject is TEdit then Value := Trim(TEdit(B.TagObject).Text);
+    if Value = '' then
+    begin
+      Inform('Needs you', 'Type an answer first.');
+      Exit;
+    end;
+  end;
+  if Kind = 'reject' then
+  begin
+    { the dialog's OK handler reads these }
+    FRejectTask := Id;
+    FRejectProject := Value;
+    AskText('Reject ' + Id, 'What is wrong? The builder gets this to act on.',
+            '', NeedsRejectAccepted);
+    Exit;
+  end;
+  B.Enabled := False;
+  SendNeedsAnswer(Kind, Id, Value, '');
+end;
+
+procedure TFormMain.NeedsRejectAccepted(Sender: TObject);
+var
+  Reason: string;
+begin
+  Reason := '';
+  if FDialogEdit <> nil then Reason := Trim(FDialogEdit.Text);
+  if Reason = '' then
+  begin
+    { the gateway refuses a reject with no reason; say so before asking it }
+    Inform('Needs you', 'A reject needs a reason the builder can act on.');
+    Exit;
+  end;
+  SendNeedsAnswer('reject', FRejectTask, FRejectProject, Reason);
+end;
+
+procedure TFormMain.SendNeedsAnswer(const Kind, Id, Value, Reason: string);
+var
+  Ok: Boolean;
+  Err: string;
+begin
+  Ok := False;
+  Err := '';
+  Async('Needs you',
+    procedure
+    begin
+      if Kind = 'decide' then Ok := FClient.AnswerDecision(Id, Value, Err)
+      else if Kind = 'ask' then Ok := FClient.AnswerAsk(Id, Value, Err)
+      else if Kind = 'accept' then Ok := FClient.GiveVerdict(Value, Id, True, '', Err)
+      else if Kind = 'reject' then Ok := FClient.GiveVerdict(Value, Id, False, Reason, Err);
+    end,
+    procedure
+    begin
+      { Answered elsewhere first, timed out, not one of the choices: the
+        gateway's words, then the queue as it is now. }
+      if not Ok then Inform('Needs you', Err);
+      FNeedsShown := #0;   { repaint even if nothing left: the button is off }
+      LoadNeedsYou;
+    end);
+end;
+
+{ -------------------------------------- the console, links -- }
+
+(* The Agent Console: the gateway's own web UI -- the full agent chat and
+   every configuration page -- in a window, as the web desktop shows it.
+   Reached before only by leaving the desktop for a browser. A token-gated
+   gateway asks for its token there, once, as it does in any browser. *)
+procedure TFormMain.OpenConsole;
+var
+  Host: TLayout;
+  Browser: TWebBrowser;
+  Snap: TImage;
+begin
+  SetClientContext('Console');
+  if FConsoleWin <> nil then
+  begin
+    FConsoleWin.Restore;
+    FDesktop.ActivateWindow(FConsoleWin);
+    Exit;
+  end;
+  FConsoleWin := TrackWindow(FDesktop.CreateWindow('Agent Console', 920, 640));
+  FConsoleWin.OnActiveChanged := BrowserActiveChanged;
+  Host := TLayout.Create(FConsoleWin);
+  Host.Parent := FConsoleWin.Client;
+  Host.Align := TAlignLayout.Client;
+  { the same picture-of-itself an app window shows while inactive }
+  Snap := TImage.Create(FConsoleWin);
+  Snap.Parent := Host;
+  Snap.Align := TAlignLayout.Client;
+  Snap.WrapMode := TImageWrapMode.Stretch;
+  Snap.Visible := False;
+  Browser := TWebBrowser.Create(FConsoleWin);
+{$IFDEF MSWINDOWS}
+  { before Parent: the engine is chosen when the handle is made }
+  Browser.WindowsEngine := TWindowsEngine.EdgeIfAvailable;
+{$ENDIF}
+  Browser.Parent := Host;
+  Browser.Align := TAlignLayout.Client;
+  Browser.URL := FClient.BaseURL + '/';
+  TrackBrowser(Browser, Snap);
+  MarkLayoutDirty;
+end;
+
+(* A project named by a link or --open -- the web desktop's
+   /desktop?open=<project>. The gateway answers for its active workspace,
+   so a project missing here is said to be missing from THIS workspace,
+   never skipped in silence; the same for a project with no app yet. *)
+procedure TFormMain.OpenFromLink(const Project: string);
+var
+  Row: TProjectRow;
+  App: TAppRow;
+  Found, HasApp: Boolean;
+begin
+  if Trim(Project) = '' then Exit;
+  Found := False;
+  HasApp := False;
+  Async('Open link',
+    procedure
+    begin
+      Found := FClient.Project(Project, Row);
+      HasApp := Found and FClient.App(Project, App) and App.Exists;
+    end,
+    procedure
+    var
+      I: Integer;
+      Ws, Msg: string;
+    begin
+      if not Found then
+      begin
+        Ws := '';
+        for I := 0 to High(FWorkspaces) do
+          if FWorkspaces[I].Active then
+            Ws := IfThenStr(FWorkspaces[I].Label_ <> '', FWorkspaces[I].Label_,
+                            FWorkspaces[I].Name);
+        Msg := 'There is no project "' + Project + '" in this workspace' +
+               IfThenStr(Ws <> '', ' (' + Ws + ')', '') + '.';
+        if Length(FWorkspaces) > 1 then
+          Msg := Msg + sLineBreak + sLineBreak + 'If it is in another workspace, ' +
+                 'switch to that one (Menu -> Switch Workspace...) and open it there.';
+        Inform('Open App', Msg);
+        Exit;
+      end;
+      if not HasApp then
+      begin
+        FLinkProject := Project;
+        Confirm('Open App', '"' + IfThenStr(Row.Title <> '', Row.Title, Project) +
+          '" has no app yet. Its conversation is where it gets built. ' +
+          'Open its conversation?', OpenLinkChatConfirmed);
+        Exit;
+      end;
+      { the desktop's own path, as a double-click on the icon takes }
+      OpenApp(Project);
+    end);
+end;
+
+procedure TFormMain.OpenLinkChatConfirmed(Sender: TObject);
+begin
+  if FLinkProject <> '' then OpenChat(FLinkProject);
+end;
+
+{ ------------------------------------------------- agents and teams -- }
+
+(* Standing agents -- the web desktop's Agents window.
+
+   A standing agent is a name, a role and a conversation that outlives the
+   process. The roster says what each is doing in the server's own words
+   ("working", or what its last run left behind), so a FAILED row is never
+   rounded to "idle". Talking to one is sending it a message: it answers on
+   its own turn. *)
+
+procedure TFormMain.AgentsSay(const Text_: string);
+begin
+  if FAgentsStatus <> nil then FAgentsStatus.Text := Text_;
+end;
+
+procedure TFormMain.OpenAgents;
+var
+  Bar: TLayout;
+
+  function Btn(const Caption: string; X: Single; Click: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(FAgentsWin);
+    Result.Position.X := X;
+    Result.Align := TAlignLayout.Left;
+    Result.Width := Max(70, 24 + Length(Caption) * 7);
+    Result.Margins.Rect := TRectF.Create(0, 2, 4, 2);
+    Result.Text := Caption;
+    Result.OnClick := Click;
+    Result.Parent := Bar;
+  end;
+
+begin
+  SetClientContext('Agents');
+  if FAgentsWin <> nil then
+  begin
+    FAgentsWin.Restore;
+    FDesktop.ActivateWindow(FAgentsWin);
+    LoadAgents;
+    Exit;
+  end;
+  FAgentsWin := TrackWindow(FDesktop.CreateWindow('Agents', 600, 400));
+  MarkLayoutDirty;
+
+  Bar := TLayout.Create(FAgentsWin);
+  Bar.Position.Y := 0;
+  Bar.Align := TAlignLayout.Top;
+  Bar.Height := 30;
+  Bar.Margins.Rect := TRectF.Create(4, 2, 4, 0);
+  Bar.Parent := FAgentsWin.Client;
+  Btn('New agent...', 1000, AgentNewClick);
+  Btn('Message...', 2000, AgentMessageClick);
+  Btn('Wake', 3000, AgentWakeClick);
+  Btn('Retire', 4000, AgentRetireClick);
+  { The brake: no new turns start, and whoever is working stops at its
+    next safe point -- between tool calls, never in the middle of one. }
+  FAgentsPauseBtn := Btn('Pause all', 5000, AgentPauseClick);
+  Btn('Supervise', 6000, AgentSuperviseClick);
+
+  FAgentsStatus := TLabel.Create(FAgentsWin);
+  FAgentsStatus.Position.Y := 1000;
+  FAgentsStatus.Align := TAlignLayout.Top;
+  FAgentsStatus.Height := 22;
+  FAgentsStatus.Margins.Rect := TRectF.Create(8, 2, 8, 0);
+  FAgentsStatus.Opacity := 0.75;
+  FAgentsStatus.Text := 'Double-click an agent to open its conversation.';
+  FAgentsStatus.Parent := FAgentsWin.Client;
+
+  FAgentsList := TListBox.Create(FAgentsWin);
+  FAgentsList.Align := TAlignLayout.Client;
+  FAgentsList.Margins.Rect := TRectF.Create(4, 2, 4, 4);
+  FAgentsList.OnDblClick := AgentsDblClick;
+  FAgentsList.Parent := FAgentsWin.Client;
+  LoadAgents;
+end;
+
+procedure TFormMain.LoadAgents;
+var
+  Rows: TAgentRows;
+  Paused: Boolean;
+begin
+  if (FAgentsWin = nil) or (FClient = nil) then Exit;
+  Paused := False;
+  Async('Agents',
+    procedure
+    begin
+      Rows := FClient.Agents;
+      FClient.AgentsPaused(Paused);
+    end,
+    procedure
+    var
+      I, J: Integer;
+      T: TAgentRow;
+    begin
+      if not WindowAlive(FAgentsWin) then Exit;
+      { Parents before their reports, so the list reads as an org chart. }
+      for I := 1 to High(Rows) do
+      begin
+        T := Rows[I];
+        J := I - 1;
+        while (J >= 0) and ((Rows[J].Parent > T.Parent) or
+              ((Rows[J].Parent = T.Parent) and (Rows[J].Name > T.Name))) do
+        begin
+          Rows[J + 1] := Rows[J];
+          Dec(J);
+        end;
+        Rows[J + 1] := T;
+      end;
+      FAgentRows := Rows;
+      PaintAgents(Paused);
+    end);
+end;
+
+procedure TFormMain.PaintAgents(Paused: Boolean);
+var
+  I, Keep: Integer;
+  A: TAgentRow;
+  State, Line: string;
+begin
+  if FAgentsList = nil then Exit;
+  if FAgentsPauseBtn <> nil then
+    FAgentsPauseBtn.Text := IfThenStr(Paused, 'Resume all', 'Pause all');
+  Keep := FAgentsList.ItemIndex;
+  FAgentsList.BeginUpdate;
+  try
+    FAgentsList.Clear;
+    if Length(FAgentRows) = 0 then
+      FAgentsList.Items.Add('(no agents yet -- a standing agent is a name, a ' +
+        'role and a conversation that outlives this process)');
+    for I := 0 to High(FAgentRows) do
+    begin
+      A := FAgentRows[I];
+      if A.Busy then State := 'working'
+      else if A.RunState = 'failed' then State := 'FAILED'
+      else State := IfThenStr(A.RunState <> '', A.RunState, 'idle');
+      Line := IfThenStr(A.Parent <> '', '      ', '') +
+              IfThenStr(A.Title <> '', A.Title, A.Name) + '  --  ' + State;
+      if A.Pending > 0 then Line := Line + Format('  [%d waiting]', [A.Pending]);
+      { a role is often a whole brief; its opening is enough to tell rows apart }
+      if A.Role <> '' then
+        Line := Line + '   (' + IfThenStr(Length(A.Role) > 60,
+          Trim(Copy(A.Role, 1, 57)) + '...', A.Role) + ')';
+      FAgentsList.Items.Add(Line);
+    end;
+  finally
+    FAgentsList.EndUpdate;
+  end;
+  if (Keep >= 0) and (Keep < FAgentsList.Count) then FAgentsList.ItemIndex := Keep;
+  if Paused then AgentsSay('Paused -- no new turns start until Resume all.');
+end;
+
+function TFormMain.PickedAgent(out A: TAgentRow): Boolean;
+var
+  I: Integer;
+begin
+  A := Default(TAgentRow);
+  Result := False;
+  if FAgentsList = nil then Exit;
+  I := FAgentsList.ItemIndex;
+  if (I < 0) or (I > High(FAgentRows)) then
+  begin
+    AgentsSay('Pick an agent first.');
+    Exit;
+  end;
+  A := FAgentRows[I];
+  Result := True;
+end;
+
+procedure TFormMain.AgentsDblClick(Sender: TObject);
+var
+  A: TAgentRow;
+begin
+  if PickedAgent(A) then OpenAgentChat(A.Name);
+end;
+
+procedure TFormMain.AgentNewClick(Sender: TObject);
+begin
+  AskText('New Agent', 'What is this agent called? (e.g. Payments tech lead)', '',
+          AgentNewNameAccepted);
+end;
+
+procedure TFormMain.AgentNewNameAccepted(Sender: TObject);
+begin
+  if (FDialogEdit = nil) or (Trim(FDialogEdit.Text) = '') then Exit;
+  FNewAgentName := Trim(FDialogEdit.Text);
+  AskText('New Agent', 'What is it for?', '', AgentNewRoleAccepted);
+end;
+
+procedure TFormMain.AgentNewRoleAccepted(Sender: TObject);
+begin
+  FNewAgentRole := '';
+  if FDialogEdit <> nil then FNewAgentRole := Trim(FDialogEdit.Text);
+  AskText('New Agent', 'Who does it report to? (blank = top level)', '',
+          AgentNewParentAccepted);
+end;
+
+procedure TFormMain.AgentNewParentAccepted(Sender: TObject);
+var
+  Name_, Role, Parent, Err: string;
+  Ok: Boolean;
+begin
+  Name_ := FNewAgentName;
+  Role := FNewAgentRole;
+  Parent := '';
+  if FDialogEdit <> nil then Parent := Trim(FDialogEdit.Text);
+  Ok := False;
+  Err := '';
+  Async('Agents',
+    procedure
+    begin
+      Ok := FClient.CreateAgent(Name_, Role, Parent, Err);
+    end,
+    procedure
+    begin
+      AgentsSay(IfThenStr(Ok, 'made ' + Name_, Err));
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.AgentMessageClick(Sender: TObject);
+var
+  A: TAgentRow;
+begin
+  if not PickedAgent(A) then Exit;
+  FAgentPicked := A.Name;
+  AskText('Message', 'Message to ' + IfThenStr(A.Title <> '', A.Title, A.Name) + ':',
+          '', AgentMessageAccepted);
+end;
+
+procedure TFormMain.AgentMessageAccepted(Sender: TObject);
+var
+  Name_, Text_, Delivered, Err: string;
+  Ok: Boolean;
+begin
+  if (FDialogEdit = nil) or (Trim(FDialogEdit.Text) = '') then Exit;
+  Name_ := FAgentPicked;
+  Text_ := Trim(FDialogEdit.Text);
+  Ok := False;
+  Async('Agents',
+    procedure
+    begin
+      Ok := FClient.SendToAgent(Name_, Text_, Delivered, Err);
+    end,
+    procedure
+    begin
+      { WHICH delivery happened: "mid-turn" and "queued" say different
+        things about when the agent will act. }
+      if not Ok then AgentsSay(Err)
+      else if Delivered = 'mid-turn' then
+        AgentsSay(Name_ + ' is working and saw it mid-turn')
+      else
+        AgentsSay(Name_ + ' is idle; it will see that next turn');
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.AgentWakeClick(Sender: TObject);
+var
+  A: TAgentRow;
+  Name_, Err: string;
+  Ok: Boolean;
+begin
+  if not PickedAgent(A) then Exit;
+  Name_ := A.Name;
+  Ok := False;
+  Async('Agents',
+    procedure
+    begin
+      Ok := FClient.WakeAgent(Name_, Err);
+    end,
+    procedure
+    begin
+      AgentsSay(IfThenStr(Ok, Name_ + ' is working', Err));
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.AgentRetireClick(Sender: TObject);
+var
+  A: TAgentRow;
+begin
+  if not PickedAgent(A) then Exit;
+  if A.Busy then
+  begin
+    AgentsSay(A.Name + ' is working -- pause first, or wait for it to finish');
+    Exit;
+  end;
+  FAgentPicked := A.Name;
+  { says what is KEPT: "retire" reads as though the conversation goes too }
+  Confirm('Retire ' + IfThenStr(A.Title <> '', A.Title, A.Name),
+    'Its manifest and message record go. Its conversation is kept, and ' +
+    'stays readable in the Library.', AgentRetireConfirmed);
+end;
+
+procedure TFormMain.AgentRetireConfirmed(Sender: TObject);
+var
+  Name_, Err: string;
+  Ok: Boolean;
+begin
+  Name_ := FAgentPicked;
+  Ok := False;
+  Async('Agents',
+    procedure
+    begin
+      Ok := FClient.RetireAgent(Name_, Err);
+    end,
+    procedure
+    begin
+      AgentsSay(IfThenStr(Ok, 'retired ' + Name_, Err));
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.AgentPauseClick(Sender: TObject);
+var
+  Now_, Ok: Boolean;
+  Stopping, Err: string;
+begin
+  Now_ := False;
+  Ok := False;
+  Async('Agents',
+    procedure
+    begin
+      FClient.AgentsPaused(Now_);
+      Ok := FClient.PauseAgents(not Now_, Stopping, Err);
+    end,
+    procedure
+    begin
+      if not Ok then AgentsSay(Err)
+      else if Now_ then AgentsSay('resumed')
+      else if Stopping <> '' then AgentsSay('paused -- stopping: ' + Stopping)
+      else AgentsSay('paused -- nothing was working');
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.AgentSuperviseClick(Sender: TObject);
+var
+  Paused, Ok: Boolean;
+  Acted, Err: string;
+  N: Integer;
+begin
+  AgentsSay('Checking...');
+  Paused := False;
+  Ok := False;
+  Async('Agents',
+    procedure
+    begin
+      { Paused means nothing is restarted, so it is asked as a dry pass:
+        still worth saying what it WOULD do. }
+      FClient.AgentsPaused(Paused);
+      Ok := FClient.SuperviseAgents(Paused, Acted, N, Err);
+    end,
+    procedure
+    begin
+      if not Ok then AgentsSay(Err)
+      else if Acted = '' then AgentsSay('all agents healthy')
+      else if Paused then AgentsSay('paused -- would restart: ' + Acted)
+      else AgentsSay(Format('%d restarted: %s', [N, Acted]));
+      LoadAgents;
+    end);
+end;
+
+procedure TFormMain.OpenAgentChat(const Name: string);
+begin
+  if Trim(Name) = '' then Exit;
+  OpenChat(AgentChatPrefix + Name);
+end;
+
+procedure TFormMain.SendAgentChat(const Key, Text: string);
+var
+  Name_, Delivered, Err: string;
+  Ok: Boolean;
+begin
+  Name_ := Copy(Key, Length(AgentChatPrefix) + 1, MaxInt);
+  AppendTurn(Key, 'user', Text);
+  RenderTranscript(Key);
+  Ok := False;
+  Async('Agent: ' + Name_,
+    procedure
+    begin
+      Ok := FClient.SendToAgent(Name_, Text, Delivered, Err);
+    end,
+    procedure
+    begin
+      if not FChatWins.ContainsKey(Key) then Exit;
+      if not Ok then AppendTurn(Key, 'toolerr', Err)
+      else if Delivered = 'mid-turn' then
+        AppendTurn(Key, 'tool', Name_ + ' is working and saw it mid-turn')
+      else
+        AppendTurn(Key, 'tool', Name_ + ' is idle; it will see that next turn');
+      RenderTranscript(Key);
+    end);
+end;
+
+(* What a working agent is doing, as it does it. The session is written only
+   when a turn ENDS, so without this an agent's window reads an unchanged
+   record and looks frozen for the whole run. Ephemeral: the agent event at
+   the end of the run re-reads the record, which replaces these lines. *)
+procedure TFormMain.ShowAgentActivity(const Name, Line: string);
+var
+  Log: TMemo;
+  V: TFactoryView;
+  O: TObject;
+begin
+  AgentsSay(Name + ': ' + Line);
+  if FChatLogs.TryGetValue(AgentChatPrefix + Name, Log) and (Log <> nil) then
+  begin
+    ShowStreaming(AgentChatPrefix + Name, True);
+    Log.Lines.Add('  * ' + Line);
+    Log.GoToTextEnd;
+  end;
+  for O in FFactories.Values do
+  begin
+    V := TFactoryView(O);
+    { a member of this team: Head.TagString holds " name name ..." }
+    if (V.Feed <> nil) and (V.Head <> nil) and
+       (Pos(' ' + Name + ' ', V.Head.TagString + ' ') > 0) then
+    begin
+      V.Feed.Lines.Add('  * ' + Name + ': ' + Line);
+      V.Feed.GoToTextEnd;
+    end;
+  end;
+end;
+
+(* The Software Factory -- a team, not one agent: the lead plans a goal into
+   tasks with checks, the developers build, a reviewer gives each a verdict.
+   The window is the conversation with the lead beside its live board, the
+   way the web desktop shows it. *)
+
+procedure TFormMain.StartTeam(const Template, Goal, Project: string);
+var
+  Team, NewProject, Err: string;
+  Ok: Boolean;
+begin
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.TeamUp(Template, Goal, Project, Team, NewProject, Err);
+    end,
+    procedure
+    begin
+      if not Ok then
+      begin
+        ShellSay('(team_up failed: ' + Err + ')');
+        if FLaunchStatus <> nil then FLaunchStatus.Text := Err;
+        Exit;
+      end;
+      ShellSay('team ' + Team + ' is up on ' + NewProject);
+      if FLauncherWin <> nil then FLauncherWin.Close;
+      RefreshProjects;
+      OpenFactory(Team);
+    end);
+end;
+
+procedure TFormMain.OpenFactoryLauncher;
+var
+  Row: TLayout;
+  L: TLabel;
+  B: TButton;
+begin
+  if FLauncherWin <> nil then
+  begin
+    FLauncherWin.Restore;
+    FDesktop.ActivateWindow(FLauncherWin);
+    LoadLauncher;
+    Exit;
+  end;
+  FLauncherWin := TrackWindow(FDesktop.CreateWindow('Software Factory', 500, 400));
+  MarkLayoutDirty;
+
+  L := TLabel.Create(FLauncherWin);
+  L.Position.Y := 0;
+  L.Align := TAlignLayout.Top;
+  L.WordWrap := True;
+  L.Height := 40;
+  L.Margins.Rect := TRectF.Create(8, 6, 8, 0);
+  L.Text := 'Say what to build. A team plans it into tasks with checks, builds ' +
+            'them, and reviews each one; you watch and steer it in one window.';
+  L.Parent := FLauncherWin.Client;
+
+  FLaunchGoal := TMemo.Create(FLauncherWin);
+  FLaunchGoal.Position.Y := 1000;
+  FLaunchGoal.Align := TAlignLayout.Top;
+  FLaunchGoal.Height := 80;
+  FLaunchGoal.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+  FLaunchGoal.TextSettings.WordWrap := True;
+  FLaunchGoal.Parent := FLauncherWin.Client;
+
+  Row := TLayout.Create(FLauncherWin);
+  Row.Position.Y := 2000;
+  Row.Align := TAlignLayout.Top;
+  Row.Height := 30;
+  Row.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+  Row.Parent := FLauncherWin.Client;
+  B := TButton.Create(FLauncherWin);
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+  B.Text := 'Build it';
+  B.OnClick := LaunchClick;
+  B.Parent := Row;
+  FLaunchTemplate := TComboBox.Create(FLauncherWin);
+  FLaunchTemplate.Align := TAlignLayout.Right;
+  FLaunchTemplate.Width := 200;
+  FLaunchTemplate.Parent := Row;
+  FLaunchStatus := TLabel.Create(FLauncherWin);
+  FLaunchStatus.Align := TAlignLayout.Client;
+  FLaunchStatus.Opacity := 0.75;
+  FLaunchStatus.Parent := Row;
+
+  L := TLabel.Create(FLauncherWin);
+  L.Position.Y := 3000;
+  L.Align := TAlignLayout.Top;
+  L.Height := 22;
+  L.Margins.Rect := TRectF.Create(8, 8, 8, 0);
+  L.Text := 'Working now (double-click to open):';
+  L.Parent := FLauncherWin.Client;
+
+  FLaunchList := TListBox.Create(FLauncherWin);
+  FLaunchList.Align := TAlignLayout.Client;
+  FLaunchList.Margins.Rect := TRectF.Create(8, 2, 8, 8);
+  FLaunchList.OnDblClick := LaunchListDblClick;
+  FLaunchList.Parent := FLauncherWin.Client;
+  LoadLauncher;
+end;
+
+procedure TFormMain.LoadLauncher;
+var
+  Tmpls: TTeamTemplateRows;
+  Teams: TTeamStatusRows;
+begin
+  if FLauncherWin = nil then Exit;
+  Async('Factory',
+    procedure
+    begin
+      Tmpls := FClient.TeamTemplates;
+      Teams := FClient.TeamStatus;
+    end,
+    procedure
+    var
+      I: Integer;
+    begin
+      if not WindowAlive(FLauncherWin) then Exit;
+      FLaunchTemplates.Clear;
+      FLaunchTemplate.Items.Clear;
+      for I := 0 to High(Tmpls) do
+      begin
+        FLaunchTemplates.Add(Tmpls[I].Name);
+        FLaunchTemplate.Items.Add(Format('%s (%d)', [Tmpls[I].Title, Tmpls[I].Agents]));
+        if Tmpls[I].Name = 'software-team' then FLaunchTemplate.ItemIndex := I;
+      end;
+      if (FLaunchTemplate.ItemIndex < 0) and (FLaunchTemplate.Items.Count > 0) then
+        FLaunchTemplate.ItemIndex := 0;
+      FLaunchTeams.Clear;
+      FLaunchList.Clear;
+      { a team is worth offering while it is on, or still has open work }
+      for I := 0 to High(Teams) do
+        if Teams[I].Enabled or (Teams[I].OpenTasks > 0) then
+        begin
+          FLaunchTeams.Add(Teams[I].Name);
+          FLaunchList.Items.Add(Format('%s -- %s  (%d open)',
+            [IfThenStr(Teams[I].Title <> '', Teams[I].Title, Teams[I].Name),
+             Teams[I].Project, Teams[I].OpenTasks]));
+        end;
+      if FLaunchTeams.Count = 0 then FLaunchList.Items.Add('(no team is working)');
+    end);
+end;
+
+procedure TFormMain.LaunchClick(Sender: TObject);
+var
+  Tmpl: string;
+begin
+  if (FLaunchGoal = nil) or (Trim(FLaunchGoal.Text) = '') then
+  begin
+    if FLaunchStatus <> nil then FLaunchStatus.Text := 'say what to build';
+    Exit;
+  end;
+  Tmpl := 'software-team';
+  if (FLaunchTemplate.ItemIndex >= 0) and
+     (FLaunchTemplate.ItemIndex < FLaunchTemplates.Count) then
+    Tmpl := FLaunchTemplates[FLaunchTemplate.ItemIndex];
+  FLaunchStatus.Text := 'starting the team...';
+  StartTeam(Tmpl, Trim(FLaunchGoal.Text), '');
+end;
+
+procedure TFormMain.LaunchListDblClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FLaunchList = nil then Exit;
+  I := FLaunchList.ItemIndex;
+  if (I >= 0) and (I < FLaunchTeams.Count) then OpenFactory(FLaunchTeams[I]);
+end;
+
+procedure TFormMain.OpenFactory(const Team: string);
+var
+  V: TFactoryView;
+  W: TRetroWindow;
+  Area: TRectF;
+  Top_, Bottom_, Body, Right_: TLayout;
+  B: TButton;
+begin
+  if Trim(Team) = '' then
+  begin
+    OpenFactoryLauncher;
+    Exit;
+  end;
+  if FFactories.ContainsKey(Team) then
+  begin
+    V := TFactoryView(FFactories[Team]);
+    V.Win.Restore;
+    FDesktop.ActivateWindow(V.Win);
+    LoadFactory(Team);
+    Exit;
+  end;
+  Area := FDesktop.WindowArea;
+  W := TrackWindow(FDesktop.CreateWindow('Factory -- ' + Team,
+         Max(560.0, Area.Width * 0.85), Max(400.0, Area.Height * 0.85)));
+  MarkLayoutDirty;
+  V := TFactoryView.Create;
+  V.Team := Team;
+  V.Win := W;
+  FFactories.Add(Team, V);
+
+  Top_ := TLayout.Create(W);
+  Top_.Position.Y := 0;
+  Top_.Align := TAlignLayout.Top;
+  Top_.Height := 28;
+  Top_.Margins.Rect := TRectF.Create(6, 4, 6, 0);
+  Top_.Parent := W.Client;
+  B := TButton.Create(W);
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+  B.Text := 'Open app';
+  B.TagString := Team;
+  B.OnClick := FactoryAppClick;
+  B.Parent := Top_;
+  V.ParkBtn := TButton.Create(W);
+  V.ParkBtn.Align := TAlignLayout.Right;
+  V.ParkBtn.Width := 70;
+  V.ParkBtn.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+  V.ParkBtn.Text := 'Park';
+  V.ParkBtn.TagString := Team;
+  V.ParkBtn.OnClick := FactoryParkClick;
+  V.ParkBtn.Parent := Top_;
+  V.Head := TLabel.Create(W);
+  V.Head.Align := TAlignLayout.Client;
+  V.Head.Text := 'Reading the team...';
+  V.Head.Parent := Top_;
+
+  { what waits on the operator from this team: its open questions }
+  V.AsksRow := TLayout.Create(W);
+  V.AsksRow.Position.Y := 1000;
+  V.AsksRow.Align := TAlignLayout.Top;
+  V.AsksRow.Height := 26;
+  V.AsksRow.Margins.Rect := TRectF.Create(6, 2, 6, 0);
+  V.AsksRow.Visible := False;
+  V.AsksRow.Parent := W.Client;
+  B := TButton.Create(W);
+  B.Align := TAlignLayout.Right;
+  B.Width := 70;
+  B.Text := 'Answer';
+  B.OnClick := FactoryAnswerClick;
+  B.Parent := V.AsksRow;
+  V.AsksLabel := TLabel.Create(W);
+  V.AsksLabel.Align := TAlignLayout.Client;
+  V.AsksLabel.Parent := V.AsksRow;
+
+  Bottom_ := TLayout.Create(W);
+  Bottom_.Align := TAlignLayout.Bottom;
+  Bottom_.Height := 56;
+  Bottom_.Margins.Rect := TRectF.Create(6, 4, 6, 6);
+  Bottom_.Parent := W.Client;
+  B := TButton.Create(W);
+  B.Align := TAlignLayout.Right;
+  B.Width := 68;
+  B.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+  B.Text := 'Send';
+  B.TagString := Team;
+  B.OnClick := FactorySendClick;
+  B.Parent := Bottom_;
+  V.Input := TMemo.Create(W);
+  V.Input.Align := TAlignLayout.Client;
+  V.Input.TextSettings.WordWrap := True;
+  V.Input.Parent := Bottom_;
+
+  Body := TLayout.Create(W);
+  Body.Align := TAlignLayout.Client;
+  Body.Margins.Rect := TRectF.Create(6, 4, 6, 0);
+  Body.Parent := W.Client;
+  { the board, beside the conversation }
+  Right_ := TLayout.Create(W);
+  Right_.Align := TAlignLayout.Right;
+  Right_.Width := W.Width * 0.4;
+  Right_.Margins.Rect := TRectF.Create(6, 0, 0, 0);
+  Right_.Parent := Body;
+  V.BoardHead := TLabel.Create(W);
+  V.BoardHead.Align := TAlignLayout.Top;
+  V.BoardHead.Height := 20;
+  V.BoardHead.Text := 'Board';
+  V.BoardHead.Parent := Right_;
+  V.Board := TListBox.Create(W);
+  V.Board.Align := TAlignLayout.Client;
+  V.Board.Parent := Right_;
+  V.Feed := TMemo.Create(W);
+  V.Feed.Align := TAlignLayout.Client;
+  V.Feed.ReadOnly := True;
+  V.Feed.TextSettings.WordWrap := True;
+  V.Feed.Parent := Body;
+  LoadFactory(Team);
+end;
+
+procedure TFormMain.LoadFactory(const Team: string);
+var
+  V: TFactoryView;
+  Feed: TTeamFeed;
+  Tasks: TTaskRows;
+  Ok: Boolean;
+  Err: string;
+begin
+  if not FFactories.ContainsKey(Team) then Exit;
+  V := TFactoryView(FFactories[Team]);
+  { one read at a time; a burst of events is one repaint }
+  if V.Loading then
+  begin
+    V.Again := True;
+    Exit;
+  end;
+  V.Loading := True;
+  V.Again := False;
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.TeamFeed(Team, 300, Feed, Err);
+      if Ok and (Feed.Project <> '') then Tasks := FClient.Tasks(Feed.Project);
+    end,
+    procedure
+    var
+      Cur: TObject;
+      I, J, Done_, Review: Integer;
+      Status, Members, Asks, Line: string;
+      Busy: Boolean;
+      Groups: array[0..4] of string;
+      Labels: array[0..4] of string;
+    begin
+      { the window may have closed, and another opened on the same team }
+      if not FFactories.TryGetValue(Team, Cur) or (Cur <> V) then Exit;
+      V.Loading := False;
+      if not Ok then
+      begin
+        V.Head.Text := Err;
+        Exit;
+      end;
+      V.Project := Feed.Project;
+      V.Enabled := Feed.Enabled;
+      V.Lead := '';
+      if Length(Feed.Leads) > 0 then V.Lead := Feed.Leads[0];
+      V.Win.Caption := 'Factory -- ' + IfThenStr(Feed.Title <> '', Feed.Title, Team);
+      Busy := False;
+      Members := '';
+      for I := 0 to High(Feed.Members) do
+      begin
+        if Feed.Members[I].Busy then Busy := True;
+        Members := Members + '  ' + Feed.Members[I].Name +
+          IfThenStr(Feed.Members[I].Busy, ' (working)', '') +
+          IfThenStr(Feed.Members[I].Pending > 0,
+                    Format(' [%d waiting]', [Feed.Members[I].Pending]), '');
+      end;
+      { member names, for matching activity lines to this window }
+      V.Head.TagString := '';
+      for I := 0 to High(Feed.Members) do
+        V.Head.TagString := V.Head.TagString + ' ' + Feed.Members[I].Name;
+      if Feed.Paused then Status := 'paused -- nothing runs until resumed'
+      else if (not Feed.Enabled) and Feed.AutoParked then
+        Status := 'finished -- parked until there is new work'
+      else if not Feed.Enabled then Status := 'parked'
+      else if Busy then Status := 'working'
+      else Status := 'waiting';
+      V.Head.Text := Feed.Project + '  |  ' + Status + '  |' + Members;
+      V.ParkBtn.Text := IfThenStr(Feed.Enabled, 'Park', 'Resume');
+      V.Input.TextPrompt := 'Tell ' + IfThenStr(V.Lead <> '', V.Lead, 'the lead') +
+        ' what you want -- it plans the work and hands it out';
+
+      Asks := '';
+      for I := 0 to High(Feed.Asks) do
+      begin
+        if Asks <> '' then Asks := Asks + '   ';
+        Asks := Asks + '? ' + Feed.Asks[I].AskedBy + ' asks: ' + Feed.Asks[I].Question;
+      end;
+      V.AsksLabel.Text := Asks;
+      V.AsksRow.Visible := Asks <> '';
+
+      V.Feed.Lines.BeginUpdate;
+      try
+        V.Feed.Lines.Clear;
+        if Length(Feed.Feed) = 0 then
+          V.Feed.Lines.Add('Nothing yet -- the lead is reading the goal.');
+        for I := 0 to High(Feed.Feed) do
+        begin
+          { "2026-12-03T04:06:52Z" -> "12-03 04:06" }
+          Line := StringReplace(Copy(Feed.Feed[I].At, 6, 11), 'T', ' ', []);
+          if Feed.Feed[I].Kind = 'board' then
+            V.Feed.Lines.Add('    ' + Line + '  ' + Feed.Feed[I].Text)
+          else
+          begin
+            if Feed.Feed[I].Kind = 'you' then
+              V.Feed.Lines.Add(Line + '  you -> ' + Feed.Feed[I].Who + ':')
+            else
+              V.Feed.Lines.Add(Line + '  ' + Feed.Feed[I].Who +
+                IfThenStr(Feed.Feed[I].Event = 'failed', ' (failed)', '') + ':');
+            V.Feed.Lines.Add(Feed.Feed[I].Text);
+            V.Feed.Lines.Add('');
+          end;
+        end;
+      finally
+        V.Feed.Lines.EndUpdate;
+      end;
+      V.Feed.GoToTextEnd;
+
+      Groups[0] := 'review'; Labels[0] := 'In review';
+      Groups[1] := 'active'; Labels[1] := 'Working';
+      Groups[2] := 'todo';   Labels[2] := 'To do';
+      Groups[3] := 'blocked'; Labels[3] := 'Blocked';
+      Groups[4] := 'done';   Labels[4] := 'Done';
+      Done_ := 0;
+      Review := 0;
+      for I := 0 to High(Tasks) do
+      begin
+        if Tasks[I].Status = 'done' then Inc(Done_);
+        if Tasks[I].Status = 'review' then Inc(Review);
+      end;
+      if Length(Tasks) = 0 then V.BoardHead.Text := 'Board: no tasks yet'
+      else V.BoardHead.Text := Format('Board: %d/%d done', [Done_, Length(Tasks)]) +
+        IfThenStr(Review > 0, Format(', %d in review', [Review]), '');
+      V.Board.BeginUpdate;
+      try
+        V.Board.Clear;
+        for J := 0 to High(Groups) do
+        begin
+          Line := '';
+          for I := 0 to High(Tasks) do
+            if Tasks[I].Status = Groups[J] then
+            begin
+              if Line = '' then
+              begin
+                V.Board.Items.Add(Labels[J]);
+                Line := 'x';
+              end;
+              V.Board.Items.Add('    ' + Tasks[I].Id + '  ' + Tasks[I].Title);
+            end;
+        end;
+      finally
+        V.Board.EndUpdate;
+      end;
+      if V.Again then LoadFactory(Team);
+    end);
+end;
+
+procedure TFormMain.FactorySendClick(Sender: TObject);
+var
+  Team, Lead, Text_, Delivered, Err: string;
+  V: TFactoryView;
+  Ok: Boolean;
+begin
+  Team := (Sender as TButton).TagString;
+  if not FFactories.ContainsKey(Team) then Exit;
+  V := TFactoryView(FFactories[Team]);
+  Text_ := Trim(V.Input.Text);
+  if Text_ = '' then Exit;
+  Lead := V.Lead;
+  if Lead = '' then
+  begin
+    Inform('Factory', 'This team has no lead to talk to.');
+    Exit;
+  end;
+  V.Input.Text := '';
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.SendToAgent(Lead, Text_, Delivered, Err);
+    end,
+    procedure
+    begin
+      if not Ok then Inform('Factory', Err);
+      LoadFactory(Team);
+    end);
+end;
+
+procedure TFormMain.FactoryParkClick(Sender: TObject);
+var
+  Team, Project, T2, P2, Err: string;
+  V: TFactoryView;
+  Ok, Park: Boolean;
+begin
+  Team := (Sender as TButton).TagString;
+  if not FFactories.ContainsKey(Team) then Exit;
+  V := TFactoryView(FFactories[Team]);
+  Park := V.Enabled;
+  Project := V.Project;
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      { park: stop waking the team; agents, board and conversation stay.
+        resume: the same team back on the same board. }
+      if Park then Ok := FClient.TeamDown(Team, Err)
+      else Ok := FClient.TeamUp(Team, '', Project, T2, P2, Err);
+    end,
+    procedure
+    begin
+      if not Ok then Inform('Factory', Err);
+      LoadFactory(Team);
+    end);
+end;
+
+procedure TFormMain.FactoryAppClick(Sender: TObject);
+var
+  Team: string;
+begin
+  Team := (Sender as TButton).TagString;
+  if FFactories.ContainsKey(Team) and (TFactoryView(FFactories[Team]).Project <> '') then
+    OpenApp(TFactoryView(FFactories[Team]).Project);
+end;
+
+procedure TFormMain.FactoryAnswerClick(Sender: TObject);
+begin
+  OpenNeedsYou;
+end;
+
+{ ------------------------------------------------- the shell, commands -- }
+
+(* The shell -- "Ask PasClaw", as on the web desktop.
+
+   One conversation that operates the desktop: a question, a change to an
+   app, a new app or a request to rearrange the screen all go in the same
+   box, and the model decides which it was. It routes screen work through
+   the `desktop` tool, which the gateway sends to every desktop on the
+   event feed -- including this one, which runs it below.
+
+   The session is the web desktop's, desktop-shell: either desktop shows
+   and continues the same conversation. *)
+
+const
+  { What this desktop carries out, told to the model. One table for the
+    prompt and the runner, so the model is never told of an action that
+    silently does nothing -- the web desktop's rule. Agents and teams are
+    step 5. }
+  ShellActionHelp: array[0..15] of string = (
+    'tile -- lay every open window out side by side',
+    'cascade -- stack the windows stepped from the top left',
+    'minimize_all -- clear the stage, leaving the taskbar',
+    'close_all -- close every open window',
+    'open_app {"project":"<slug>"} -- open a project''s app',
+    'open_chat {"project":"<slug>"} -- open a project''s conversation',
+    'build_app {"title":"<name>","brief":"<what to build>"} -- start a NEW ' +
+      'project and set it building. One per app when asked for several.',
+    'focus {"key":"<window key>"} -- raise a window to the front',
+    'close {"key":"<window key>"} -- close one window',
+    'place {"key":"<window key>","at":"<left|right|top|bottom|top-left|' +
+      'top-right|bottom-left|bottom-right|center>","size":"<full|half|third|' +
+      'quarter>"} -- put a window somewhere. Accepts x/y/w/h instead when ' +
+      'exact pixels are wanted.',
+    'edit_app {"project":"<slug>","brief":"<the change>"} -- change an app ' +
+      'that already exists, in its own conversation',
+    'open_page {"query":"<question>","kind":"search|research"} -- answer a ' +
+      'question as a page in the Browser (research digs deeper)',
+    'theme {"id":"<style name>"} -- change the desktop style',
+    'refresh -- re-read the board and repaint',
+    'open_agent {"agent":"<slug>"} -- open a standing agent''s conversation',
+    'team_up {"template":"<name>","brief":"<goal>"} or {"template":"<name>",' +
+      '"project":"<slug>"} -- fire up a ready-made agent team on a goal or an ' +
+      'existing task board. template defaults to software-team.');
+
+procedure TFormMain.ShellClick(Sender: TObject);
+begin
+  OpenShell;
+end;
+
+procedure TFormMain.OpenShell;
+var
+  W: TRetroWindow;
+  Area: TRectF;
+  Input: TMemo;
+begin
+  SetClientContext('Shell');
+  if not FChatWins.TryGetValue(ShellChatKey, W) then
+  begin
+    OpenChat(ShellChatKey);
+    if not FChatWins.TryGetValue(ShellChatKey, W) then Exit;
+    { most of the stage: the surface you came to type into -- unless the
+      saved layout is putting it back where it was }
+    if not FRestoring then
+    begin
+      Area := FDesktop.WindowArea;
+      W.SetBounds(Area.Left + Area.Width * 0.05, Area.Top + Area.Height * 0.05,
+                  Area.Width * 0.9, Area.Height * 0.85);
+    end;
+  end
+  else
+    W.Restore;
+  FDesktop.ActivateWindow(W);
+  if FChatInputs.TryGetValue(ShellChatKey, Input) and (Input <> nil) then
+    Input.SetFocus;
+end;
+
+procedure TFormMain.ListWindowKeys(L: TStringList);
+var
+  Pair: TPair<string, TRetroWindow>;
+  Key: string;
+
+  procedure Add(const Key: string; W: TRetroWindow);
+  begin
+    if W <> nil then L.AddObject(Key, W);
+  end;
+
+begin
+  L.Clear;
+  Add('projects', FTreeWin);
+  Add('library', FLibraryWin);
+  Add('files', FFilesWin);
+  Add('browser', FBrowserWin);
+  Add('log', FLogWin);
+  Add('needs', FNeedsWin);
+  if (FStylePicker <> nil) and FStylePicker.Visible then Add('display', FStylePicker);
+  for Pair in FChatWins do
+    if Pair.Key = ShellChatKey then Add('shell', Pair.Value)
+    else if Pair.Key = PlainChatKey then Add('chat', Pair.Value)
+    else if Pair.Key = ResearchChatKey then Add('research', Pair.Value)
+    else if Copy(Pair.Key, 1, Length(AgentChatPrefix)) = AgentChatPrefix then
+      Add('agentchat:' + Copy(Pair.Key, Length(AgentChatPrefix) + 1, MaxInt), Pair.Value)
+    else if Copy(Pair.Key, 1, Length(SessionChatPrefix)) = SessionChatPrefix then
+      Add('session:' + Copy(Pair.Key, Length(SessionChatPrefix) + 1, MaxInt), Pair.Value)
+    else
+      Add('chat:' + Pair.Key, Pair.Value);
+  for Pair in FAppWins do Add('app:' + Pair.Key, Pair.Value);
+  Add('agents', FAgentsWin);
+  Add('console', FConsoleWin);
+  Add('factory', FLauncherWin);
+  for Key in FFactories.Keys.ToArray do
+    Add('factory:' + Key, TFactoryView(FFactories[Key]).Win);
+  for Pair in FRunWins do Add('proc:' + Pair.Key, Pair.Value);
+end;
+
+function TFormMain.WindowByKey(const Key: string): TRetroWindow;
+var
+  L: TStringList;
+  I: Integer;
+begin
+  Result := nil;
+  L := TStringList.Create;
+  try
+    ListWindowKeys(L);
+    I := L.IndexOf(Key);
+    if I >= 0 then Result := TRetroWindow(L.Objects[I]);
+  finally
+    L.Free;
+  end;
+end;
+
+(* The desktop's state, written into the prompt -- the web desktop's
+   shellPrompt. Without it the model reaches for list_dir and fs_read to
+   rediscover what the window manager already knows. *)
+function TFormMain.ShellPrompt: string;
+var
+  L, Lines: TStringList;
+  I: Integer;
+  W: TRetroWindow;
+  Area: TRectF;
+  Projects, Ws, Line: string;
+begin
+  Area := FDesktop.WindowArea;
+  Lines := TStringList.Create;
+  L := TStringList.Create;
+  try
+    Lines.Add('You are the shell of PasClaw Desktop -- the window manager and the');
+    Lines.Add('assistant at once. Whatever the user types arrives here, and YOU');
+    Lines.Add('decide what it was: a question, a change to an app, a new app, or');
+    Lines.Add('the screen needing rearranging. They should never have to say which.');
+    Lines.Add('');
+    Lines.Add('Route it by calling the `desktop` tool with an actions array, e.g.');
+    Lines.Add('{"actions":[{"do":"tile"}]}. Several actions in one call when the');
+    Lines.Add('user asks for several things.');
+    Lines.Add('');
+    Lines.Add('Actions:');
+    for I := 0 to High(ShellActionHelp) do Lines.Add('  - ' + ShellActionHelp[I]);
+    Lines.Add('');
+    Lines.Add('Reading the request:');
+    Lines.Add('  - about the SCREEN ("tile these", "close that", "open Notes")');
+    Lines.Add('    -> tile / cascade / place / focus / close / open_app');
+    Lines.Add('  - changing an app that EXISTS -> edit_app with its slug, NOT');
+    Lines.Add('    build_app, which would make a second copy');
+    Lines.Add('  - a NEW app ("build me a stopwatch") -> build_app');
+    Lines.Add('  - a TEAM ("put a team on this", "have a team build X") -> team_up.');
+    Lines.Add('    A team is standing agents that keep working; an app is a thing.');
+    Lines.Add('  - a question -> open_page, kind research when it wants depth');
+    Lines.Add('  - anything conversational -> just answer, no tool at all');
+    Lines.Add('');
+    Lines.Add('EVERYTHING you need about the desktop is below, current as of this');
+    Lines.Add('message -- do not go looking for it on disk.');
+    Lines.Add('');
+    Lines.Add(Format('Stage: %dx%d (0,0 is its top left)',
+      [Round(Area.Width), Round(Area.Height)]));
+    Ws := '?';
+    for I := 0 to High(FWorkspaces) do
+      if FWorkspaces[I].Active then
+        Ws := IfThenStr(FWorkspaces[I].Label_ <> '', FWorkspaces[I].Label_, FWorkspaces[I].Name);
+    Lines.Add('Style: ' + IfThenStr(FStyleFile <> '',
+      TIOPath.GetFileNameWithoutExtension(FStyleFile), '?') + '   Workspace: ' + Ws);
+    ListWindowKeys(L);
+    Lines.Add(Format('Open windows (%d):', [L.Count]));
+    if L.Count = 0 then Lines.Add('  (none)');
+    for I := 0 to L.Count - 1 do
+    begin
+      W := TRetroWindow(L.Objects[I]);
+      Line := Format('  - %s "%s" %dx%d', [L[I], W.Caption, Round(W.Width), Round(W.Height)]);
+      if W.WindowState = rwsMinimized then Line := Line + ' (minimized)';
+      Lines.Add(Line);
+    end;
+    Projects := '';
+    for I := 0 to High(FProjects) do
+    begin
+      if Projects <> '' then Projects := Projects + ', ';
+      Projects := Projects + FProjects[I].Name;
+      if FProjects[I].HasApp then Projects := Projects + ' [app]';
+      if FProjects[I].Tasks > 0 then
+        Projects := Projects + Format(' %d/%d tasks open',
+          [FProjects[I].OpenTasks, FProjects[I].Tasks]);
+    end;
+    Lines.Add('Projects: ' + IfThenStr(Projects <> '', Projects, '(none)'));
+    Result := Trim(Lines.Text);
+  finally
+    L.Free;
+    Lines.Free;
+  end;
+end;
+
+(* Reported, never silent: a window manager that rearranges the screen
+   without saying what it did is indistinguishable from one that is broken.
+   Into the shell's conversation when it is open; else the status line and
+   the Log, since a command can come from the web desktop or the Agent
+   Console with no conversation here to narrate into. *)
+procedure TFormMain.ShellSay(const Text_: string);
+begin
+  if FChatWins.ContainsKey(ShellChatKey) then
+  begin
+    AppendTurn(ShellChatKey, 'tool', Text_);
+    if not FChatRuns.ContainsKey(ShellChatKey) then RenderTranscript(ShellChatKey);
+  end;
+  Say(Text_);
+  QueueLogEntry('C', 'Desktop', Text_);
+end;
+
+procedure TFormMain.RunDesktopCommand(const Raw: string);
+var
+  Ev: TDesktopEvent;
+  Acts: TDesktopActions;
+  Target, Mine_, Out_: string;
+  Mine: Boolean;
+  I: Integer;
+begin
+  Acts := ParseDesktopActions(Raw);
+  if Length(Acts) = 0 then Exit;
+  Target := '';
+  if ParseDesktopEvent(Raw, Ev) then Target := Ev.Id;
+  FCmdLock.Acquire;
+  try
+    Mine_ := FMyClient;
+  finally
+    FCmdLock.Release;
+  end;
+  { No target -- an older gateway -- means run them: one desktop doing the
+    work is what happened before targets existed. }
+  Mine := (Target = '') or (Target = Mine_);
+  for I := 0 to High(Acts) do
+  begin
+    if (not Mine) and DesktopActionHasEffects(Acts[I].Do_) then
+      { silent: the screen that IS doing it narrates }
+      Continue;
+    try
+      Out_ := RunDesktopAction(Acts[I], Mine);
+    except
+      on E: Exception do Out_ := '(' + Acts[I].Do_ + ' failed: ' + E.Message + ')';
+    end;
+    if Out_ <> '' then ShellSay(Out_);
+  end;
+  MarkLayoutDirty;
+end;
+
+function TFormMain.RunDesktopAction(const A: TDesktopAction; Mine: Boolean): string;
+var
+  L: TStringList;
+  W: TRetroWindow;
+  Area: TRectF;
+  Rects: TDeskRects;
+  R, CurR: TDeskRect;
+  I: Integer;
+  Row: TProjectRow;
+  Q: string;
+begin
+  Area := FDesktop.WindowArea;
+  if (A.Do_ = 'tile') or (A.Do_ = 'cascade') then
+  begin
+    L := TStringList.Create;
+    try
+      { what is on the stage: every window not minimized }
+      for I := 0 to FDesktop.WindowCount - 1 do
+      begin
+        W := FDesktop.Windows[I];
+        if W.Visible and (W.WindowState <> rwsMinimized) then L.AddObject('', W);
+      end;
+      if A.Do_ = 'tile' then
+        Rects := TileRects(L.Count, Area.Width, Area.Height)
+      else
+        Rects := CascadeRects(L.Count, Area.Width, Area.Height);
+      for I := 0 to L.Count - 1 do
+      begin
+        W := TRetroWindow(L.Objects[I]);
+        if W.WindowState = rwsMaximized then W.ToggleMaximize;
+        W.SetBounds(Area.Left + Rects[I].X, Area.Top + Rects[I].Y,
+                    Rects[I].W, Rects[I].H);
+        if A.Do_ = 'cascade' then FDesktop.ActivateWindow(W);
+      end;
+      Result := Format('%s %d window(s)', [IfThenStr(A.Do_ = 'tile', 'tiled', 'cascaded'), L.Count]);
+    finally
+      L.Free;
+    end;
+    Exit;
+  end;
+  if A.Do_ = 'minimize_all' then
+  begin
+    L := TStringList.Create;
+    try
+      for I := 0 to FDesktop.WindowCount - 1 do
+        if FDesktop.Windows[I].Visible and
+           (FDesktop.Windows[I].WindowState <> rwsMinimized) then
+          L.AddObject('', FDesktop.Windows[I]);
+      for I := 0 to L.Count - 1 do TRetroWindow(L.Objects[I]).Minimize;
+      Result := Format('minimized %d', [L.Count]);
+    finally
+      L.Free;
+    end;
+    Exit;
+  end;
+  if A.Do_ = 'close_all' then
+  begin
+    I := FDesktop.WindowCount;
+    CloseAllWindows;
+    Exit(Format('closed %d', [I - FDesktop.WindowCount]));
+  end;
+  if A.Do_ = 'open_app' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(open_app: no project ' + A.Project + ')');
+    OpenApp(A.Project);
+    Exit('opening ' + A.Project);
+  end;
+  if A.Do_ = 'open_chat' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(open_chat: no project ' + A.Project + ')');
+    OpenChat(A.Project);
+    Exit('opened chat for ' + A.Project);
+  end;
+  if (A.Do_ = 'focus') or (A.Do_ = 'close') or (A.Do_ = 'place') then
+  begin
+    W := WindowByKey(A.Key);
+    if W = nil then Exit('(' + A.Do_ + ': no window ' + A.Key + ')');
+    if A.Do_ = 'focus' then
+    begin
+      W.Restore;
+      FDesktop.ActivateWindow(W);
+      Exit('focused ' + A.Key);
+    end;
+    if A.Do_ = 'close' then
+    begin
+      W.Close;
+      Exit('closed ' + A.Key);
+    end;
+    if W.WindowState = rwsMaximized then W.ToggleMaximize;
+    if W.WindowState = rwsMinimized then W.Restore;
+    CurR.X := W.Position.X - Area.Left;
+    CurR.Y := W.Position.Y - Area.Top;
+    CurR.W := W.Width;
+    CurR.H := W.Height;
+    R := PlaceRect(CurR, Area.Width, Area.Height, A);
+    W.SetBounds(Area.Left + R.X, Area.Top + R.Y, R.W, R.H);
+    FDesktop.ActivateWindow(W);
+    Exit(Format('placed %s at %d,%d %dx%d',
+      [A.Key, Round(R.X), Round(R.Y), Round(R.W), Round(R.H)]));
+  end;
+  if A.Do_ = 'build_app' then
+  begin
+    if Trim(A.Brief + A.Title) = '' then Exit('(build_app: nothing to build)');
+    CreateAppFrom(A.Title, IfThenStr(A.Brief <> '', A.Brief, A.Title), False);
+    Exit('building ' + IfThenStr(A.Title <> '', A.Title, A.Brief));
+  end;
+  if A.Do_ = 'edit_app' then
+  begin
+    if not ProjectByName(A.Project, Row) then Exit('(edit_app: no project ' + A.Project + ')');
+    Q := IfThenStr(A.Brief <> '', A.Brief, A.Title);
+    if Q = '' then Exit('(edit_app: no change given)');
+    OpenChat(A.Project);
+    if FChatRuns.ContainsKey(A.Project) then
+      Exit('(edit_app: ' + A.Project + ' is busy with a turn; ask again when it ends)');
+    RunChatTurn(A.Project, Q);
+    Exit('editing ' + A.Project);
+  end;
+  if A.Do_ = 'open_page' then
+  begin
+    Q := IfThenStr(A.Query <> '', A.Query, IfThenStr(A.Brief <> '', A.Brief, A.Title));
+    if Q = '' then Exit('(open_page: no question)');
+    AskInBrowser(Q, A.Kind = 'research');
+    if A.Kind = 'research' then Exit('researching ' + Q);
+    Exit('answering ' + Q);
+  end;
+  if A.Do_ = 'theme' then
+  begin
+    if ApplyThemeId(A.Id) then Exit('style ' + A.Id);
+    Exit('(theme: no style called ' + A.Id + ' here)');
+  end;
+  if A.Do_ = 'refresh' then
+  begin
+    RefreshProjects;
+    Exit('refreshed');
+  end;
+  { open_agent and team_up are the web desktop's; agents and teams come to
+    this desktop next. Said, not dropped. }
+  if A.Do_ = 'open_agent' then
+  begin
+    if Trim(A.Agent) = '' then Exit('(open_agent: no agent named)');
+    OpenAgentChat(A.Agent);
+    Exit('opened ' + A.Agent);
+  end;
+  if A.Do_ = 'team_up' then
+  begin
+    if (A.Project = '') and (Trim(A.Brief + A.Title) = '') then
+      Exit('(team_up: no goal and no project)');
+    StartTeam(A.Template, IfThenStr(A.Brief <> '', A.Brief, A.Title), A.Project);
+    Exit('starting ' + IfThenStr(A.Template <> '', A.Template, 'software-team'));
+  end;
+  Result := '(' + A.Do_ + ': not on this desktop)';
+end;
+
+{ ------------------------------------------- the shell's intents -- }
+
+(* The row under the shell's input: what the sentence is for, and where
+   its answer will land. The web desktop's shell has the same row; the
+   difference between "where did my text go" and not is saying it. *)
+procedure TFormMain.BuildShellPicker(W: TRetroWindow; Bar: TLayout);
+var
+  Row: TLayout;
+  K: TShellKind;
+begin
+  Bar.Height := Bar.Height + 30;
+  Row := TLayout.Create(W);
+  Row.Parent := Bar;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := 26;
+  Row.Margins.Top := 4;
+
+  FShellKind := TComboBox.Create(W);
+  FShellKind.Parent := Row;
+  FShellKind.Position.X := 0;
+  FShellKind.Align := TAlignLayout.Left;
+  FShellKind.Width := 190;
+  for K in ShellKinds do FShellKind.Items.Add(K.Caption);
+  FShellKind.ItemIndex := 0;
+  FShellKind.OnChange := ShellKindChange;
+
+  { which team "Build with a team" starts -- shown for that one only }
+  FShellTmpl := TComboBox.Create(W);
+  FShellTmpl.Parent := Row;
+  FShellTmpl.Position.X := 200;
+  FShellTmpl.Align := TAlignLayout.Left;
+  FShellTmpl.Width := 170;
+  FShellTmpl.Margins.Left := 4;
+  FShellTmpl.Visible := False;
+
+  FShellWhere := TLabel.Create(W);
+  FShellWhere.Parent := Row;
+  FShellWhere.Align := TAlignLayout.Client;
+  FShellWhere.Margins.Left := 8;
+  FShellWhere.WordWrap := False;
+  FShellWhere.TextSettings.Trimming := TTextTrimming.Character;
+
+  SetLength(FShellTeams, 0);
+  SetLength(FShellTmplIds, 0);
+  PaintShellWhere;
+  LoadShellPicker('');
+end;
+
+(* The templates and the live teams, read off-thread. SelectTeam, when
+   given, is the team the picker should land on -- the one just started,
+   so what is typed next goes to its lead. *)
+procedure TFormMain.LoadShellPicker(const SelectTeam: string);
+var
+  Tmpls: TTeamTemplateRows;
+  Rows: TTeamStatusRows;
+begin
+  Async('Shell',
+    procedure
+    begin
+      Tmpls := FClient.TeamTemplates;
+      Rows := FClient.TeamStatus;
+    end,
+    procedure
+    var
+      I, Pick: Integer;
+    begin
+      if FShellTmpl = nil then Exit;     { the shell closed meanwhile }
+      if FShellTmpl.Count = 0 then
+      begin
+        Pick := 0;
+        SetLength(FShellTmplIds, Length(Tmpls));
+        for I := 0 to High(Tmpls) do
+        begin
+          FShellTmpl.Items.Add(IfThenStr(Tmpls[I].Title <> '', Tmpls[I].Title,
+                                         Tmpls[I].Name));
+          FShellTmplIds[I] := Tmpls[I].Name;
+          if Tmpls[I].Name = 'software-team' then Pick := I;
+        end;
+        if FShellTmpl.Count > 0 then FShellTmpl.ItemIndex := Pick;
+      end;
+      FillShellTeams(Rows, SelectTeam);
+    end);
+end;
+
+(* "Tell the ... team": one entry per team at work -- enabled, or with
+   work still open, as the web desktop counts them. *)
+procedure TFormMain.FillShellTeams(const Rows: TTeamStatusRows; const Select: string);
+var
+  Want: string;
+  I, N, Pick: Integer;
+  Handler: TNotifyEvent;
+begin
+  if FShellKind = nil then Exit;
+  if Select <> '' then Want := 'tell:' + Select else Want := ShellKindId;
+  { rebuilding the list moves the selection under us: no change events }
+  Handler := FShellKind.OnChange;
+  FShellKind.OnChange := nil;
+  try
+    while FShellKind.Count > Length(ShellKinds) do
+      FShellKind.Items.Delete(FShellKind.Count - 1);
+    SetLength(FShellTeams, 0);
+    for I := 0 to High(Rows) do
+      if Rows[I].Enabled or (Rows[I].OpenTasks > 0) then
+      begin
+        N := Length(FShellTeams);
+        SetLength(FShellTeams, N + 1);
+        FShellTeams[N] := Rows[I];
+        FShellKind.Items.Add(TellTeamLabel(Rows[I].Title, Rows[I].Name));
+      end;
+    { the entry it was on, or the team asked for; Auto if that one is gone }
+    Pick := 0;
+    for I := 0 to High(ShellKinds) do
+      if ShellKinds[I].Id = Want then Pick := I;
+    for I := 0 to High(FShellTeams) do
+      if 'tell:' + FShellTeams[I].Name = Want then Pick := Length(ShellKinds) + I;
+    FShellKind.ItemIndex := Pick;
+  finally
+    FShellKind.OnChange := Handler;
+  end;
+  PaintShellWhere;
+end;
+
+function TFormMain.ShellKindId: string;
+var
+  I: Integer;
+begin
+  Result := 'auto';
+  if FShellKind = nil then Exit;
+  I := FShellKind.ItemIndex;
+  if (I >= 0) and (I <= High(ShellKinds)) then
+    Result := ShellKinds[I].Id
+  else if (I > High(ShellKinds)) and (I - Length(ShellKinds) <= High(FShellTeams)) then
+    Result := 'tell:' + FShellTeams[I - Length(ShellKinds)].Name;
+end;
+
+procedure TFormMain.PaintShellWhere;
+var
+  Id, Lead: string;
+  I: Integer;
+begin
+  if (FShellKind = nil) or (FShellWhere = nil) then Exit;
+  Id := ShellKindId;
+  FShellTmpl.Visible := (Id = 'team') and (FShellTmpl.Count > 0);
+  FShellWhere.Text := '';
+  if Copy(Id, 1, 5) = 'tell:' then
+  begin
+    for I := 0 to High(FShellTeams) do
+      if FShellTeams[I].Name = Copy(Id, 6, MaxInt) then
+      begin
+        Lead := 'the lead';
+        if Length(FShellTeams[I].Leads) > 0 then Lead := FShellTeams[I].Leads[0];
+        FShellWhere.Text := 'Goes to ' + Lead + ', who runs ' +
+                            FShellTeams[I].Project + '.';
+      end;
+    Exit;
+  end;
+  for I := 0 to High(ShellKinds) do
+    if ShellKinds[I].Id = Id then FShellWhere.Text := ShellKinds[I].Where;
+end;
+
+procedure TFormMain.ShellKindChange(Sender: TObject);
+begin
+  PaintShellWhere;
+end;
+
+(* Where a sentence typed into the shell goes. Auto and Control are the
+   same journey -- a shell turn, with the desktop's state and the tools --
+   and the model decides; the others force one. *)
+procedure TFormMain.RunShellIntent(const Text: string);
+var
+  Id: string;
+begin
+  Id := ShellKindId;
+  if (Id = 'auto') or (Id = 'control') then
+  begin
+    RunChatTurn(ShellChatKey, Text);
+    Exit;
+  end;
+  AppendTurn(ShellChatKey, 'user', Text);
+  RenderTranscript(ShellChatKey);
+  if Copy(Id, 1, 5) = 'tell:' then
+    TellShellTeam(Copy(Id, 6, MaxInt), Text)
+  else if Id = 'ask' then
+  begin
+    ShellSay('Asking -- the answer opens in the Browser.');
+    AskInBrowser(Text, False);
+  end
+  else if Id = 'research' then
+  begin
+    if FResearchRunning then
+    begin
+      ShellSay('Research is still working on the last question -- one at a time.');
+      Exit;
+    end;
+    ShellSay('Researching -- the report opens in the Browser.');
+    AskInBrowser(Text, True);
+  end
+  else if (Id = 'plan') or (Id = 'build') then
+  begin
+    if Id = 'plan' then ShellSay('Planning a new project...')
+                   else ShellSay('Starting a new project...');
+    CreateAppFrom('', Text, Id = 'plan');
+  end
+  else if Id = 'team' then
+    StartShellTeam(Text);
+end;
+
+procedure TFormMain.AskInBrowser(const Q: string; Research: Boolean);
+begin
+  OpenBrowser('');
+  if Research then
+    StartResearch(Q, '')
+  else if FBrowserQuery <> nil then
+  begin
+    FBrowserQuery.Text := Q;
+    RunPageQuery(pkeSearch);
+  end;
+end;
+
+(* "Build with a team": the team plans the sentence into tasks on a new
+   project, and the picker moves to that team -- so what is typed next
+   goes to its lead rather than starting something else. *)
+procedure TFormMain.StartShellTeam(const Goal: string);
+var
+  Tmpl, Err: string;
+  Up: TTeamUpResult;
+  Rows: TTeamStatusRows;
+  Ok: Boolean;
+begin
+  Tmpl := 'software-team';
+  if (FShellTmpl <> nil) and (FShellTmpl.ItemIndex >= 0) and
+     (FShellTmpl.ItemIndex <= High(FShellTmplIds)) then
+    Tmpl := FShellTmplIds[FShellTmpl.ItemIndex];
+  ShellSay('Starting a team...');
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.TeamUp(Tmpl, Goal, '', Up, Err);
+      if Ok then Rows := FClient.TeamStatus;
+    end,
+    procedure
+    var
+      Lead: string;
+      I, N: Integer;
+      Seen: Boolean;
+    begin
+      if not Ok then
+      begin
+        ShellSay('Could not start the team: ' + Err);
+        Exit;
+      end;
+      Lead := 'the lead';
+      if Length(Up.Leads) > 0 then Lead := Up.Leads[0];
+      ShellSay(IfThenStr(Up.Title <> '', Up.Title, Up.Team) + ' is on ' + Up.Project +
+        ': ' + Lead + ' is planning it into tasks. What you type next goes to ' +
+        Lead + ' -- or talk to the team in the factory window.');
+      { the team just started is live whatever the status read said }
+      Seen := False;
+      for I := 0 to High(Rows) do
+        if Rows[I].Name = Up.Team then
+        begin
+          Rows[I].Enabled := True;
+          Seen := True;
+        end;
+      if not Seen then
+      begin
+        N := Length(Rows);
+        SetLength(Rows, N + 1);
+        Rows[N] := Default(TTeamStatusRow);
+        Rows[N].Name := Up.Team;
+        Rows[N].Title := Up.Title;
+        Rows[N].Project := Up.Project;
+        Rows[N].Leads := Up.Leads;
+        Rows[N].Enabled := True;
+      end;
+      FillShellTeams(Rows, Up.Team);
+      RefreshProjects;
+      OpenFactory(Up.Team);
+    end);
+end;
+
+procedure TFormMain.TellShellTeam(const Team, Text: string);
+var
+  Lead, Delivered, Err: string;
+  I: Integer;
+  Ok: Boolean;
+begin
+  Lead := '';
+  for I := 0 to High(FShellTeams) do
+    if (FShellTeams[I].Name = Team) and (Length(FShellTeams[I].Leads) > 0) then
+      Lead := FShellTeams[I].Leads[0];
+  if Lead = '' then
+  begin
+    ShellSay('That team has no lead to talk to.');
+    Exit;
+  end;
+  Ok := False;
+  Async('Factory',
+    procedure
+    begin
+      Ok := FClient.SendToAgent(Lead, Text, Delivered, Err);
+    end,
+    procedure
+    begin
+      if Ok then ShellSay('Sent to ' + Lead + '. The factory window shows the work.')
+      else ShellSay('Not sent: ' + Err);
+    end);
+end;
+
+(* A NEW project from a sentence -- build_app, and the shell's Plan and
+   Build. The create is idempotent BY DESIGN (a title that maps to an
+   existing slug hands back that project), so a free name is picked first:
+   without it "build me a calendar" sent its brief into the suite's
+   Calendar and rewrote an app the person relies on. *)
+procedure TFormMain.CreateAppFrom(const Title, Text: string; Plan: Boolean);
+var
+  Want, Body: string;
+  Taken: TClientStrings;
+begin
+  Body := Trim(Text);
+  if Body = '' then Exit;
+  Want := Trim(Title);
+  if Want = '' then Want := DeriveProjectTitle(Body);
+  SetLength(Taken, 0);
+  Async('Build',
+    procedure
+    var
+      Rows: TProjectRows;
+      I: Integer;
+    begin
+      Rows := FClient.Projects;
+      SetLength(Taken, Length(Rows));
+      for I := 0 to High(Rows) do Taken[I] := Rows[I].Name;
+    end,
+    procedure
+    var
+      Name_, Free_, List: string;
+      Sibs: TClientStrings;
+      I, N: Integer;
+      W: TRetroWindow;
+      P: TPendingApp;
+      L: TLabel;
+      Row: TLayout;
+      B: TButton;
+    begin
+      { reserved by a create still in flight counts as taken }
+      N := Length(Taken);
+      SetLength(Taken, N + FPendingSlugs.Count);
+      for I := 0 to FPendingSlugs.Count - 1 do Taken[N + I] := FPendingSlugs[I];
+      Free_ := FreeProjectName(Want, Taken, Name_, Sibs);
+      if Length(Sibs) = 0 then
+      begin
+        MakeAppProject(Free_, Name_, Body, Plan);
+        Exit;
+      end;
+
+      (* Near-duplicates named out loud, once, before another one exists:
+         after the create the damage is done and nobody deletes the extra.
+         Its own window rather than Confirm -- two build_app in one turn can
+         each ask, and Confirm holds one answer for the whole desktop. *)
+      List := '';
+      for I := 0 to High(Sibs) do
+        if I < 8 then List := List + IfThenStr(List <> '', ', ', '') + Sibs[I];
+      if Length(Sibs) > 8 then List := List + ', ...';
+      W := TrackWindow(FDesktop.CreateWindow('Create App', 460, 210));
+      W.ShowMax := False;
+      W.ShowMin := False;
+      W.Sizeable := False;
+      P := TPendingApp.Create(W);
+      P.Title := Free_;
+      P.Slug := Name_;
+      P.Text := Body;
+      P.Plan := Plan;
+      P.Keep := Sibs[High(Sibs)];
+      W.TagObject := P;
+
+      Row := TLayout.Create(W);
+      Row.Parent := W.Client;
+      Row.Align := TAlignLayout.Bottom;
+      Row.Height := 34;
+      B := TButton.Create(W);
+      B.Parent := Row;
+      B.Align := TAlignLayout.Right;
+      B.Width := 150;
+      B.Margins.Rect := TRectF.Create(4, 4, 8, 4);
+      B.Text := 'Continue there';
+      B.Tag := 0;
+      B.OnClick := SiblingChoiceClick;
+      B := TButton.Create(W);
+      B.Parent := Row;
+      B.Align := TAlignLayout.Right;
+      B.Width := 130;
+      B.Margins.Rect := TRectF.Create(4, 4, 0, 4);
+      B.Text := 'Make another';
+      B.Tag := 1;
+      B.Default := True;
+      B.OnClick := SiblingChoiceClick;
+
+      L := TLabel.Create(W);
+      L.Parent := W.Client;
+      L.Align := TAlignLayout.Client;
+      L.Margins.Rect := TRectF.Create(10, 10, 10, 4);
+      L.WordWrap := True;
+      L.Text := 'You already have ' + IntToStr(Length(Sibs)) + ' project' +
+        IfThenStr(Length(Sibs) = 1, '', 's') + ' like this: ' + List + '.' +
+        sLineBreak + sLineBreak +
+        'Make another one, "' + Free_ + '" -- or continue in ' + P.Keep +
+        ', with your request in its box, unsent?';
+      FDesktop.ActivateWindow(W);
+    end);
+end;
+
+procedure TFormMain.SiblingChoiceClick(Sender: TObject);
+var
+  B: TButton;
+  W: TRetroWindow;
+  P: TPendingApp;
+  Title, Name_, Text, Keep: string;
+  Plan, Make: Boolean;
+  Input: TMemo;
+begin
+  B := Sender as TButton;
+  if not (B.Owner is TRetroWindow) then Exit;
+  W := TRetroWindow(B.Owner);
+  if not (W.TagObject is TPendingApp) then Exit;
+  P := TPendingApp(W.TagObject);
+  { copies: closing the window frees P }
+  Title := P.Title;
+  Name_ := P.Slug;
+  Text := P.Text;
+  Keep := P.Keep;
+  Plan := P.Plan;
+  Make := B.Tag = 1;
+  W.Close;                 { and the button with it }
+  if Make then
+  begin
+    MakeAppProject(Title, Name_, Text, Plan);
+    Exit;
+  end;
+  (* Continuing in an existing project is a different act from starting
+     one, and it is the person's to confirm: the request goes in that
+     chat's box, unsent. *)
+  OpenChat(Keep);
+  if FChatInputs.TryGetValue(Keep, Input) and (Input <> nil) then
+  begin
+    Input.Text := Text;
+    Input.SetFocus;
+  end;
+  ShellSay('Project: ' + Keep + ' -- your request is in its box, unsent.');
+end;
+
+procedure TFormMain.MakeAppProject(const Title, Slug_, Text: string; Plan: Boolean);
+var
+  Slug, Err: string;
+begin
+  FPendingSlugs.Add(Slug_);
+  Slug := '';
+  Err := '';
+  Async('Build',
+    procedure
+    begin
+      Slug := FClient.CreateProject(Title, Slug_);
+      if Slug = '' then Err := FClient.LastError;
+    end,
+    procedure
+    var
+      I: Integer;
+    begin
+      I := FPendingSlugs.IndexOf(Slug_);
+      if I >= 0 then FPendingSlugs.Delete(I);
+      if Slug = '' then
+      begin
+        ShellSay('(no project made: ' + Err + ')');
+        Exit;
+      end;
+      RefreshProjects;
+      OpenChat(Slug);
+      if Plan then RunChatTurn(Slug, Text + PlanFirstText, 'plan')
+              else RunChatTurn(Slug, Text, 'build');
+      ShellSay('Project: ' + Slug);
+    end);
+end;
+
+{ A style by name: the .style files beside the exe, matched ignoring case,
+  spaces and dashes, so "synth wave" finds SynthWave. }
+function TFormMain.ApplyThemeId(const Id: string): Boolean;
+var
+  Files: TArray<string>;
+  F, Want: string;
+
+  function Norm(const S: string): string;
+  begin
+    Result := LowerCase(StringReplace(StringReplace(StringReplace(S, ' ', '', [rfReplaceAll]),
+      '-', '', [rfReplaceAll]), '_', '', [rfReplaceAll]));
+  end;
+
+begin
+  Result := False;
+  if (FStyleDir = '') or (Trim(Id) = '') then Exit;
+  Want := Norm(Id);
+  if Want = 'pasclaw' then
+  begin
+    UsePasClaw;
+    RememberStyle;
+    Exit(FFollowingPasClaw);
+  end;
+  Files := TDirectory.GetFiles(FStyleDir, '*.style');
+  for F in Files do
+    if Norm(TIOPath.GetFileNameWithoutExtension(F)) = Want then
+    begin
+      FStyleFile := F;
+      FSkinFile := '';
+      FFollowingPasClaw := False;
+      SelectStyleInList;
+      FillSkinList;
+      ApplyCurrentStyle;
+      RememberStyle;
+      Exit(True);
+    end;
 end;
 
 { ----------------------------------------------------- process apps -- }
@@ -5385,9 +8686,18 @@ begin
   if FFilesWin   <> nil then Add('files', FFilesDir.Path, FFilesWin);
   if FBrowserWin <> nil then Add('browser', FCurrentPage, FBrowserWin);
   if FLogWin     <> nil then Add('log', '', FLogWin);
+  if FNeedsWin   <> nil then Add('needs', '', FNeedsWin);
+  if FAgentsWin  <> nil then Add('agents', '', FAgentsWin);
+  if FConsoleWin <> nil then Add('console', '', FConsoleWin);
+  for Key in FFactories.Keys.ToArray do
+    Add('factory', Key, TFactoryView(FFactories[Key]).Win);
   Keys := FChatWins.Keys.ToArray;
   for Key in Keys do
-    if FChatWins.TryGetValue(Key, W) and (W <> nil) then Add('chat', Key, W);
+    if FChatWins.TryGetValue(Key, W) and (W <> nil) then
+    begin
+      if Key = ShellChatKey then Add('shell', '', W)
+      else Add('chat', Key, W);
+    end;
   Keys := FAppWins.Keys.ToArray;
   for Key in Keys do
     if FAppWins.TryGetValue(Key, W) and (W <> nil) then Add('app', Key, W);
@@ -5589,6 +8899,22 @@ begin
         Opened := FFilesWin;
       end
       else if Fn = 'log' then begin OpenLog; Opened := FLogWin; end
+      else if Fn = 'needs' then begin OpenNeedsYou; Opened := FNeedsWin; end
+      else if Fn = 'agents' then begin OpenAgents; Opened := FAgentsWin; end
+      else if Fn = 'console' then begin OpenConsole; Opened := FConsoleWin; end
+      else if (Fn = 'factory') and (Arg <> '') then
+      begin
+        OpenFactory(Arg);
+        if FFactories.ContainsKey(Arg) then
+          Opened := TFactoryView(FFactories[Arg]).Win
+        else
+          Opened := nil;
+      end
+      else if Fn = 'shell' then
+      begin
+        OpenShell;
+        if not FChatWins.TryGetValue(ShellChatKey, Opened) then Opened := nil;
+      end
       else if Fn = 'browser' then begin OpenBrowser(Arg); Opened := FBrowserWin; end
       else if (Fn = 'chat') and (Arg <> '') then
       begin
@@ -6721,6 +10047,65 @@ end;
 
 { ---------------------------------------------------------- style picker -- }
 
+function TFormMain.PasClawFiles(out StyleFile, SkinFile: string): Boolean;
+begin
+  StyleFile := TIOPath.Combine(FStyleDir, PasClawBase + '.style');
+  SkinFile := TIOPath.Combine(FStyleDir, 'Skins' + PathDelim + 'synth' + PathDelim +
+    IfThenStr(SystemIsDark, 'pasclaw-dark', 'pasclaw-light') + '.skin');
+  Result := (FStyleDir <> '') and TFile.Exists(StyleFile) and TFile.Exists(SkinFile);
+  if not Result then
+  begin
+    StyleFile := '';
+    SkinFile := '';
+  end;
+end;
+
+{ PasClaw, dark or light as the system is now -- and from here on. }
+procedure TFormMain.UsePasClaw;
+var
+  StyleFile, SkinFile: string;
+begin
+  if not PasClawFiles(StyleFile, SkinFile) then Exit;
+  FStyleFile := StyleFile;
+  FSkinFile := SkinFile;
+  FFollowingPasClaw := True;
+  FPasClawDark := SystemIsDark;
+  SelectStyleInList;
+  FillSkinList;
+  ApplyCurrentStyle;
+end;
+
+procedure TFormMain.SelectStyleInList;
+var
+  Name_: string;
+begin
+  if (FStyleList = nil) or (FStyleFile = '') then Exit;
+  if FFollowingPasClaw then Name_ := PasClawEntry
+  else Name_ := TIOPath.GetFileNameWithoutExtension(FStyleFile) + ' Vibes';
+  FFillingLists := True;
+  try
+    FStyleList.ItemIndex := FStyleList.Items.IndexOf(Name_);
+  finally
+    FFillingLists := False;
+  end;
+end;
+
+{ What is worn now, into prefs -- or nothing, while it follows the system. }
+procedure TFormMain.RememberStyle;
+begin
+  if FFollowingPasClaw then
+  begin
+    FSavedStyle := '';
+    FSavedSkin := '';
+  end
+  else
+  begin
+    FSavedStyle := TIOPath.GetFileNameWithoutExtension(FStyleFile);
+    FSavedSkin := ExtractFileName(FSkinFile);
+  end;
+  SavePrefs;
+end;
+
 procedure TFormMain.ApplyCurrentStyle;
 var
   StyleFile, SkinFile: string;
@@ -6775,14 +10160,23 @@ begin
   { The list shows "<file> Vibes" (see BuildStylePicker); the file on disk
     does not carry the suffix. }
   StyleFile := FStyleList.Items[FStyleList.ItemIndex];
+  if StyleFile = PasClawEntry then
+  begin
+    { "match the system": nothing picked, so nothing remembered }
+    UsePasClaw;
+    RememberStyle;
+    Exit;
+  end;
   if StyleFile.EndsWith(' Vibes') then
     SetLength(StyleFile, Length(StyleFile) - Length(' Vibes'));
   StyleFile := TIOPath.Combine(FStyleDir, StyleFile + '.style');
   if not TFile.Exists(StyleFile) then Exit;
   FStyleFile := StyleFile;
   FSkinFile := '';
+  FFollowingPasClaw := False;
   FillSkinList;
   ApplyCurrentStyle;
+  RememberStyle;
 end;
 
 procedure TFormMain.SkinChange(Sender: TObject);
@@ -6795,7 +10189,10 @@ begin
     FSkinFile := ''
   else
     FSkinFile := FSkinFiles[Index - 1];
+  { a scheme picked by hand -- PasClaw's included -- is kept, not followed }
+  FFollowingPasClaw := False;
   ApplyCurrentStyle;
+  RememberStyle;
 end;
 
 procedure TFormMain.BuildStylePicker;
@@ -6830,6 +10227,9 @@ begin
   LB := TListBox.Create(FStylePicker);
   LB.Align := TAlignLayout.Client;
   LB.Parent := FStylePicker.Client;
+  { PasClaw first: the default, and the way back to following the system }
+  if (FStyleDir <> '') and TFile.Exists(TIOPath.Combine(FStyleDir, PasClawBase + '.style')) then
+    LB.Items.Add(PasClawEntry);
   if FStyleDir <> '' then
     for FileName in TDirectory.GetFiles(FStyleDir, '*.style') do
     begin

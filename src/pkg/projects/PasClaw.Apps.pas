@@ -814,7 +814,13 @@ begin
        the app dirty on the first keystroke or change, and a successful
        set/setJSON marks it clean again, since persisting through the
        SDK is exactly what "saved" means here. markClean is exposed for
-       apps that persist some other way. *)
+       apps that persist some other way.
+
+       An app that is NOT in a frame has no parent page to tell: the FMX
+       desktop shows apps in a window of their own, and an app can be
+       opened in a tab. It tells the gateway instead, on its own origin
+       like its state calls, and the gateway passes it on to the desktops
+       as an app-dirty event. *)
     '    markDirty: function () { dirty(true); },' + #10 +
     '    markClean: function () { dirty(false); }' + #10 +
     '  };' + #10 +
@@ -826,6 +832,9 @@ begin
     '    if (framed)' + #10 +
     '      window.parent.postMessage(' + #10 +
     '        { __pasclaw: "dirty", project: PROJECT, dirty: v }, "*");' + #10 +
+    '    else' + #10 +
+    '      fetch("/v1/apps/" + PROJECT + "/dirty",' + #10 +
+    '            { method: "PUT", body: v ? "1" : "0" }).catch(function () {});' + #10 +
     '  }' + #10 +
     '  document.addEventListener("input", function () { dirty(true); }, true);' + #10 +
     '  document.addEventListener("change", function () { dirty(true); }, true);' + #10 +

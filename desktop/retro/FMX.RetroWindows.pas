@@ -207,6 +207,7 @@ type
     FButtons: TDictionary<TRetroWindow, TButton>;
     FOrder: TList<TButton>;          { task buttons in creation order }
     FTitles: TList<TButton>;         { menu titles, rbkMenuBar only }
+    FTray: TList<TButton>;           { the app's status buttons, far end }
     FStatus: TLabel;                 { screen title text, rbkScreenTitle }
     FGadgets: TLayout;
     FFrontGadget, FBackGadget: TButton;
@@ -222,6 +223,7 @@ type
     procedure SetStatusText(const Value: string);
     procedure LayoutBar;
     procedure LayoutTaskButton(AButton: TButton; AIndex: Integer);
+    procedure LayoutTrayButton(AButton: TButton; AIndex: Integer);
   protected
     function GetDefaultStyleLookupName: string; override;
   public
@@ -233,6 +235,11 @@ type
     { A menu title for rbkMenuBar. Registering titles is harmless under any
       other kind -- they are simply hidden. }
     function AddMenuTitle(const ACaption: string): TButton;
+    { A status button at the far end of the bar, beside the clock, under
+      every kind: something waiting ("Needs you (3)"), not a window. The
+      app shows and hides it; call Relayout after, since a corner panel's
+      depth counts the visible ones. }
+    function AddTrayButton(const ACaption: string): TButton;
     function IsVertical: Boolean;
     { True when the bar reserves no room on the desktop (the BeOS Deskbar
       floats above the windows rather than pushing them aside). }
@@ -1169,6 +1176,7 @@ begin
   FButtons := TDictionary<TRetroWindow, TButton>.Create;
   FOrder := TList<TButton>.Create;
   FTitles := TList<TButton>.Create;
+  FTray := TList<TButton>.Create;
   FEdge := rbeBottom;
   FKind := rbkTaskbar;
   Padding.Rect := TRectF.Create(2, 3, 2, 3);
@@ -1228,6 +1236,7 @@ end;
 
 destructor TRetroTaskbar.Destroy;
 begin
+  FTray.Free;
   FTitles.Free;
   FOrder.Free;
   FButtons.Free;
@@ -1335,6 +1344,17 @@ begin
   LayoutBar;
 end;
 
+function TRetroTaskbar.AddTrayButton(const ACaption: string): TButton;
+begin
+  Result := TButton.Create(Self);
+  Result.Stored := False;
+  Result.StyleLookup := 'retrotaskbuttonstyle';
+  Result.Text := ACaption;
+  Result.Parent := Self;
+  FTray.Add(Result);
+  LayoutBar;
+end;
+
 procedure TRetroTaskbar.Relayout;
 begin
   LayoutBar;
@@ -1358,7 +1378,7 @@ const
   MenuThickness = 24;
   TrayThickness = 28;
 var
-  I, Apps: Integer;
+  I, Apps, Trays: Integer;
   Thickness: Single;
 begin
   // The bar docks with plain FMX alignment, so the desktop's client area
@@ -1384,10 +1404,14 @@ begin
     Apps := 0;
     if FOrder <> nil then
       Apps := FOrder.Count;
+    Trays := 0;
+    if FTray <> nil then
+      for I := 0 to FTray.Count - 1 do
+        if FTray[I].Visible then Inc(Trays);
     Align := TAlignLayout.None;
     Anchors := [TAnchorKind.akTop, TAnchorKind.akRight];
     Width := CornerWidth;
-    Height := 30 + Apps * 29 + CornerClockH + 6;
+    Height := 30 + (Apps + Trays) * 29 + CornerClockH + 6;
     if ParentControl <> nil then
       Position.Point := TPointF.Create(ParentControl.Width - Width, 0)
     else
@@ -1457,26 +1481,34 @@ begin
   begin
     FGadgets.Visible := FKind = rbkScreenTitle;
     FGadgets.Align := TAlignLayout.Right;
+    FGadgets.Position.X := 100000;   // outermost, past the tray buttons
   end;
 
   if FClock <> nil then
   begin
     FClock.Visible := FKind in [rbkCorner, rbkMenuBar, rbkTray];
+    // seeded outermost, so the tray buttons dock inside it
     if FKind = rbkCorner then
     begin
       FClock.Align := TAlignLayout.Bottom;
       FClock.Height := CornerClockH;
+      FClock.Position.Y := 100000;
     end
     else
     begin
       FClock.Align := TAlignLayout.Right;
       FClock.Width := 56;
+      FClock.Position.X := 100000;
     end;
     if FClockTimer <> nil then
       FClockTimer.Enabled := FClock.Visible;
     if FClock.Visible then
       ClockTick(Self);
   end;
+
+  if FTray <> nil then
+    for I := 0 to FTray.Count - 1 do
+      LayoutTrayButton(FTray[I], I);
 
   if FContent <> nil then
     FContent.Visible := ShowsWindowButtons;
@@ -1534,6 +1566,31 @@ begin
     AButton.Width := 120;
     AButton.Margins.Rect := TRectF.Create(0, 0, 3, 0);
     AButton.Position.X := AIndex * 1000 + 1000;
+  end;
+end;
+
+procedure TRetroTaskbar.LayoutTrayButton(AButton: TButton; AIndex: Integer);
+begin
+  // the same reason as LayoutTaskButton: trimming is the control's
+  AButton.StyledSettings := AButton.StyledSettings - [TStyledSetting.Other];
+  AButton.TextSettings.HorzAlign := TTextAlign.Center;
+  AButton.TextSettings.Trimming := TTextTrimming.Character;
+  AButton.TextSettings.WordWrap := False;
+  // the far end of the bar, the first one added outermost: the bottom of
+  // a vertical bar or a corner panel, else the right, inside the clock
+  if IsVertical then
+  begin
+    AButton.Align := TAlignLayout.Bottom;
+    AButton.Height := 26;
+    AButton.Margins.Rect := TRectF.Create(0, 3, 0, 0);
+    AButton.Position.Y := -(AIndex * 1000 + 1000);
+  end
+  else
+  begin
+    AButton.Align := TAlignLayout.Right;
+    AButton.Width := 112;
+    AButton.Margins.Rect := TRectF.Create(3, 0, 3, 0);
+    AButton.Position.X := -(AIndex * 1000 + 1000);
   end;
 end;
 

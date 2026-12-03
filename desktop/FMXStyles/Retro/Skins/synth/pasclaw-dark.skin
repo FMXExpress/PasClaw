@@ -1,0 +1,36 @@
+; PasClaw (dark) -- the web UI's own look, as the web desktop's PasClaw style
+; draws it (src/pkg/gateway/desktop.html, [data-style="PasClaw"]): its design
+; tokens, mapped onto the palette roles the same way. Keep in step with it.
+name=PasClaw (dark)
+family=synth
+[colors]
+accent=7EAAFF
+black=E7E9EE
+btnborder=3A4150
+btngrad1=1C2028
+btngrad2=1C2028
+capglyph=FFFFFF
+darker=8A92A1
+desktop=0E1014
+dot=7EAAFF
+face=15181E
+focusring=7EAAFF
+frameface=15181E
+highlight=262B35
+hover=7EAAFF
+inputborder=525B6D
+light=1C2028
+pressface=262B35
+progress=2A66DD
+selection=262B35
+selectiontext=E7E9EE
+shadow=3A4150
+text=E7E9EE
+titleA=2A66DD
+titleA2=2A66DD
+titleAText=FFFFFF
+titleI=1C2028
+titleI2=1C2028
+titleIText=8A92A1
+track=262B35
+window=0E1014

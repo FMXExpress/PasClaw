@@ -770,9 +770,11 @@
    The PasClaw style: the web UI's own look (webui.html), dark and light,
    and the desktop's default.
 
-   Hand-written and web-only: it is not a retro palette, so it is not in the
-   styles repo, not in the generated block above, and the FireMonkey client
-   does not have it. The first two blocks are webui.html's design tokens,
+   Hand-written: it is not a retro palette, so it is not in the styles repo
+   or the generated block above. The FireMonkey client wears it as two
+   colour schemes built from these tokens (desktop/FMXStyles/Retro/Skins/
+   synth/pasclaw-dark.skin and pasclaw-light.skin) -- keep them in step.
+   The first two blocks are webui.html's design tokens,
    value for value -- keep them in step with its ":root" and "html.lite".
    The third maps the role variables every rule here is written in onto
    them. The bevels and gradients the roles alone cannot flatten are
@@ -3566,7 +3568,12 @@ function openShell() {
     teams.clear();
     (await teamStatusList()).filter(teamIsLive).forEach(t => {
       teams.set(t.name, t);
-      const o = el("option", null, "Tell the " + (t.title || t.name) + " team");
+      /* "Tell the Software Team", not "...Team team": the template's title
+         often says it already. TellTeamLabel in PasClaw.Client.Api is the
+         native desktop's copy of this rule. */
+      const tn = t.title || t.name;
+      const o = el("option", null,
+        "Tell the " + tn + (/(^|[^A-Za-z0-9_])team$/i.test(tn) ? "" : " team"));
       o.value = "tell:" + t.name;
       kind.appendChild(o);
     });

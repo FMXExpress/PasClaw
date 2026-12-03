@@ -17,11 +17,23 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}
   cthreads,   { Indy uses TThread; FPC/Linux needs the pthreads driver first }
   {$ENDIF}{$ENDIF}
-  SysUtils, PasClaw.Client.Api;
+  SysUtils, Classes, DateUtils, Sockets, PasClaw.JSON, PasClaw.Client.Api;
 
 var Failures: Integer = 0;
 
 type
+  { Cancels a client's requests from another thread after a delay, as
+    closing the desktop does. }
+  TCanceller = class(TThread)
+  private
+    FClient: TPasClawClient;
+    FDelayMs: Integer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AClient: TPasClawClient; ADelayMs: Integer);
+  end;
+
   { Catches OnTrace so the assertions can look at what was reported. A class
     because the callback is a method pointer. }
   TTracer = class
@@ -45,10 +57,102 @@ begin
   LastNote   := ANote;
 end;
 
+type
+  { Listens on the chat gateway's event feed. The gateway holds an "ask"
+    only while some desktop listens, so the held-call test needs one. }
+  TWatch = class(TThread)
+  private
+    FC: TPasClawClient;
+  protected
+    procedure Execute; override;
+  public
+    Hello: Boolean;
+    AskLine: string;
+    ClientId, CommandRaw, CommandTarget: string;
+    constructor Create(AC: TPasClawClient);
+    procedure OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
+  end;
+
+  { One session turn, on its own thread: a held call blocks it. }
+  TTurnThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Client: TPasClawClient;
+    Turn: TSessionTurn;
+    Reply, Err: string;
+  end;
+
+constructor TWatch.Create(AC: TPasClawClient);
+begin
+  inherited Create(True);
+  FC := AC;
+  FreeOnTerminate := False;
+end;
+
+procedure TWatch.OnEv(const Ev: TDesktopEvent; var Stop: Boolean);
+begin
+  Stop := Terminated;
+  if Ev.EvType = 'hello' then
+  begin
+    Hello := True;
+    ClientId := Ev.Id;
+  end;
+  if Ev.EvType = 'desktop-command' then
+  begin
+    CommandTarget := Ev.Id;
+    CommandRaw := Ev.Raw;
+  end;
+  if Ev.EvType = 'permission_request' then AskLine := Ev.Line;
+end;
+
+procedure TWatch.Execute;
+begin
+  FC.WatchEvents(OnEv);
+end;
+
+procedure TTurnThread.Execute;
+begin
+  Reply := Client.ChatTurn(Turn, nil, nil, Err);
+end;
+
 procedure Fail_(const Msg: string);
 begin
   WriteLn('FAIL: ' + Msg);
   Inc(Failures);
+end;
+
+constructor TCanceller.Create(AClient: TPasClawClient; ADelayMs: Integer);
+begin
+  FClient := AClient;
+  FDelayMs := ADelayMs;
+  inherited Create(False);
+end;
+
+procedure TCanceller.Execute;
+begin
+  Sleep(FDelayMs);
+  FClient.CancelAll;
+end;
+
+(* A port that takes connections and never answers: the kernel completes
+   the handshake for a listening socket nobody accepts on, so a request
+   connects and then waits on a reply that does not come. *)
+function SilentListener(out Port: Word): TSocket;
+var
+  A: TInetSockAddr;
+  L: TSockLen;
+begin
+  Result := fpSocket(AF_INET, SOCK_STREAM, 0);
+  FillChar(A, SizeOf(A), 0);
+  A.sin_family := AF_INET;
+  A.sin_port := 0;
+  A.sin_addr.s_addr := htonl($7F000001);
+  fpBind(Result, @A, SizeOf(A));
+  fpListen(Result, 4);
+  L := SizeOf(A);
+  fpGetSockName(Result, @A, @L);
+  Port := ntohs(A.sin_port);
 end;
 
 procedure ExpectTrue(Cond: Boolean; const Msg: string);
@@ -68,6 +172,248 @@ begin
     Fail_(Msg + ' -- got ' + IntToStr(Got) + ', want ' + IntToStr(Want));
 end;
 
+{ The messages of the newest request the fake model saw (one JSON array per
+  line of its log), and their system message. }
+function LastModelRequest(const LogPath: string; out System_: string): string;
+var
+  L: TStringList;
+  Arr: TJsonArray;
+  First: TJsonObject;
+begin
+  Result := '';
+  System_ := '';
+  if not FileExists(LogPath) then Exit;
+  L := TStringList.Create;
+  try
+    L.LoadFromFile(LogPath);
+    if L.Count = 0 then Exit;
+    Result := L[L.Count - 1];
+  finally
+    L.Free;
+  end;
+  Arr := TJsonArray.Parse(Result);
+  if Arr = nil then Exit;
+  try
+    if Arr.Count = 0 then Exit;
+    First := Arr.ItemObject(0);
+    if First = nil then Exit;
+    try
+      if First.GetStr('role', '') = 'system' then
+        System_ := First.GetStr('content', '');
+    finally
+      First.Free;
+    end;
+  finally
+    Arr.Free;
+  end;
+end;
+
+(* Real turns against a gateway with a fake model (client_api_fake_model.py)
+   and an "ask" rule on list_dir: what a session turn sends, what the
+   gateway supplies, a call held for an answer through Needs you, and a
+   steer that reaches the model in the middle of a turn. *)
+procedure TestChatGateway(const Base, LogPath: string);
+const
+  MARK = 'HOUSE-RULE-MARKER: deliverables are apps';
+var
+  CC, CT, CW: TPasClawClient;
+  W: TWatch;
+  T: TTurnThread;
+  Turn: TSessionTurn;
+  Reply, Err, Req, Sys, Hist: string;
+  N: TNeedsYou;
+  I, Pending: Integer;
+  Started: Boolean;
+  Acts: TDesktopActions;
+  Found, Paused: Boolean;
+  Ag: TAgentRow;
+  AM: TAgentMessageRow;
+  TT: TTeamTemplateRow;
+  TS: TTeamStatusRow;
+  FI: TTeamFeedItem;
+  Feed: TTeamFeed;
+  Up: TTeamUpResult;
+  Delivered, Stopping, Team, Proj: string;
+begin
+  CC := TPasClawClient.Create(Base);
+  CT := TPasClawClient.Create(Base);
+  CW := TPasClawClient.Create(Base);
+  W := TWatch.Create(CW);
+  T := nil;
+  Started := False;
+  try
+    { One turn of a conversation the gateway keeps. }
+    Turn := Default(TSessionTurn);
+    Turn.Session := 'desktop-client-api';
+    Turn.Title := 'Desktop: client-api';
+    Turn.Text := 'hello there';
+    Turn.System := MARK;
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    { The model echoes the message, and the gateway stamps the time on it. }
+    ExpectTrue(Pos('answer to hello there', Reply) = 1, 'a session turn is answered: ' +
+               Reply + Err);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue(Pos(MARK, Sys) > 0, 'the system field reaches the model');
+    { Composed INTO the gateway's prompt, not in place of it: a system
+      message would have been the whole prompt. }
+    ExpectTrue(Pos(MARK, Sys) > 1, 'after the gateway''s own prompt, not instead of it');
+
+    { The second sends only its own message; the gateway supplies the first. }
+    Turn.Text := 'and again';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    ExpectTrue(Pos('answer to and again', Reply) = 1, 'a second turn is answered: ' + Reply);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue((Pos('hello there', Req) > 0) and (Pos('answer to hello there', Req) > 0),
+               'and the model sees the turn before it, from the gateway''s store');
+    Hist := CC.SessionHistory('desktop-client-api');
+    ExpectTrue((Pos('hello there', Hist) > 0) and (Pos('answer to and again', Hist) > 0),
+               'both turns are filed in the session');
+    ExpectTrue(Pos(MARK, Hist) = 0, 'and the system field is not filed as a turn');
+
+    { Not ASCII: what a reply is made of. }
+    Turn.Text := 'accents please';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    ExpectTrue(Pos('caf'#$C3#$A9' '#$E2#$80#$94' na'#$C3#$AF've, 5 '#$E2#$82#$AC, Reply) = 1,
+               'accents, a dash and a euro sign arrive whole: ' + Reply + Err);
+
+    { A call held for an answer, and a steer sent while it waits. }
+    W.Start;
+    Started := True;
+    for I := 1 to 50 do
+    begin
+      if W.Hello then Break;
+      Sleep(100);
+    end;
+    ExpectTrue(W.Hello, 'the event feed says hello');
+    T := TTurnThread.Create(True);
+    T.Client := CT;
+    T.Turn := Turn;
+    T.Turn.Session := 'desktop-client-api-held';
+    T.Turn.Text := 'list the files';
+    T.Start;
+    N := Default(TNeedsYou);
+    for I := 1 to 100 do
+    begin
+      N := CC.NeedsYou;
+      if Length(N.Asks) > 0 then Break;
+      Sleep(100);
+    end;
+    ExpectInt(Length(N.Asks), 1, 'the list_dir call is held for an answer');
+    if Length(N.Asks) = 1 then
+    begin
+      ExpectStr(AskSummary(N.Asks[0].Tool, N.Asks[0].Resource, N.Asks[0].Args),
+                'list_dir: .', 'and Needs you says what it would do');
+      ExpectTrue(CC.Steer('desktop-client-api-held', 'also make it blue', Pending, Err),
+                 'a steer for the running turn is taken: ' + Err);
+      ExpectInt(Pending, 1, 'and queued');
+      ExpectTrue(CC.AnswerAsk(N.Asks[0].Id, 'allow', Err),
+                 'allowing the call lets the turn go on: ' + Err);
+    end;
+    T.WaitFor;
+    { after the call's own narration line }
+    ExpectTrue(Pos('answer to list the files', T.Reply) > 0,
+               'the turn finishes once the call has run: ' + T.Reply + T.Err);
+    Req := LastModelRequest(LogPath, Sys);
+    ExpectTrue(Pos('also make it blue', Sys) > 0,
+               'the steer reached the model in the middle of the turn');
+    ExpectTrue(Pos('list_dir', W.AskLine) = 1,
+               'the held call''s event named it: ' + W.AskLine);
+    ExpectInt(NeedsYouCount(CC.NeedsYou), 0, 'and nothing waits any more');
+
+    { The desktop tool: the gateway sends the command to every desktop and
+      names one -- the only one listening here -- to run its effects. }
+    Turn.Session := 'desktop-shell';
+    Turn.Text := 'tile the windows';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    for I := 1 to 30 do
+    begin
+      if W.CommandRaw <> '' then Break;
+      Sleep(100);
+    end;
+    ExpectTrue(W.ClientId <> '', 'the hello names this reader');
+    ExpectStr(W.CommandTarget, W.ClientId, 'a desktop command names this desktop to run it');
+    Acts := ParseDesktopActions(W.CommandRaw);
+    ExpectInt(Length(Acts), 2, 'with the actions the model asked for');
+    if Length(Acts) = 2 then
+    begin
+      ExpectStr(Acts[0].Do_, 'tile', 'tile first');
+      ExpectTrue((Acts[1].Key = 'app:notes') and (Acts[1].At = 'right') and
+                 (Acts[1].Size = 'half'), 'then place, with its key, region and size');
+    end;
+
+    { ---- standing agents ---- }
+    ExpectTrue(CC.CreateAgent('client-api-probe', 'answers questions', '', Err),
+               'an agent is made: ' + Err);
+    Found := False;
+    for Ag in CC.Agents do
+      if Ag.Name = 'client-api-probe' then Found := True;
+    ExpectTrue(Found, 'and listed');
+    ExpectTrue(CC.SendToAgent('client-api-probe', 'hello agent', Delivered, Err) and
+               (Delivered <> ''), 'a message to it is taken: ' + Err);
+    Found := False;
+    for AM in CC.AgentMessages('client-api-probe') do
+      if (AM.Text = 'hello agent') and (AM.From = 'operator') then Found := True;
+    ExpectTrue(Found, 'and in its record, from the operator');
+    ExpectTrue(CC.AgentsPaused(Paused) and not Paused, 'agents start unpaused');
+    ExpectTrue(CC.PauseAgents(True, Stopping, Err), 'the brake goes on: ' + Err);
+    ExpectTrue(CC.AgentsPaused(Paused) and Paused, 'and reads back');
+    ExpectTrue(not CC.WakeAgent('client-api-probe', Err) and (Err <> ''),
+               'a paused system wakes no one');
+    ExpectTrue(CC.PauseAgents(False, Stopping, Err), 'and comes off: ' + Err);
+    ExpectTrue(CC.SuperviseAgents(True, Stopping, I, Err), 'supervise answers a dry pass: ' + Err);
+    ExpectTrue(CC.RetireAgent('client-api-probe', Err), 'an agent is retired: ' + Err);
+    Found := False;
+    for Ag in CC.Agents do
+      if Ag.Name = 'client-api-probe' then Found := True;
+    ExpectTrue(not Found, 'and gone from the roster');
+
+    { ---- a team ---- }
+    Found := False;
+    for TT in CC.TeamTemplates do
+      if TT.Name = 'software-team' then Found := True;
+    ExpectTrue(Found, 'the software team is a template');
+    ExpectTrue(CC.TeamUp('software-team', 'a tiny counter app', '', Up, Err),
+               'a team goes up on a goal: ' + Err);
+    Team := Up.Team;
+    Proj := Up.Project;
+    ExpectStr(Team, 'software-team', 'the team');
+    ExpectTrue(Proj <> '', 'on a project it made for the goal');
+    ExpectTrue(Up.Title <> '', 'with its title');
+    ExpectTrue(Length(Up.Leads) > 0, 'and the lead the shell talks to next');
+    Found := False;
+    for TS in CC.TeamStatus do
+      if (TS.Name = Team) and (TS.Project = Proj) and TS.Enabled then Found := True;
+    ExpectTrue(Found, 'and is working on it');
+    ExpectTrue(CC.TeamFeed(Team, 50, Feed, Err), 'its feed reads: ' + Err);
+    ExpectStr(Feed.Project, Proj, 'the feed names its project');
+    ExpectTrue(Length(Feed.Leads) > 0, 'and its lead');
+    Found := False;
+    for FI in Feed.Feed do
+      if (FI.Kind = 'you') and (Pos('a tiny counter app', FI.Text) > 0) then Found := True;
+    ExpectTrue(Found, 'the kickoff the lead was given is in it');
+    ExpectTrue(CC.TeamDown(Team, Err), 'the team is parked: ' + Err);
+    ExpectTrue(CC.TeamFeed(Team, 50, Feed, Err) and not Feed.Enabled, 'and reads parked');
+    ExpectTrue(not CC.TeamFeed('no-such-team', 50, Feed, Err) and (Err <> ''),
+               'a team that is not up has no feed');
+
+    ExpectTrue(not CC.Steer('', 'x', Pending, Err) and (Err <> ''), 'a steer needs a session');
+    ExpectTrue(not CC.Steer('desktop-client-api', '  ', Pending, Err) and (Err <> ''),
+               'and some text');
+  finally
+    if Started then
+    begin
+      W.Terminate;
+      CW.CancelEvents;
+      W.WaitFor;
+    end;
+    W.Free;
+    T.Free;
+    CW.Free;
+    CT.Free;
+    CC.Free;
+  end;
+end;
+
 var
   C: TPasClawClient;
   Base, Ver, Slug, TaskId, Val, Visible: string;
@@ -77,6 +423,17 @@ var
   TR: TTaskRows;
   P: TProjectRow;
   A: TAppRow;
+  Iso: Boolean;
+  Origin, TokenBase: string;
+  C2: TPasClawClient;
+  NY: TNeedsYou;
+  Err: string;
+  Ev: TDesktopEvent;
+  ST: TSessionTurn;
+  Bytes: TBytes;
+  DA: TDesktopActions;
+  Rects: TDeskRects;
+  CurR, R: TDeskRect;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -89,6 +446,11 @@ var
   Total: Int64;
   Tracer: TTracer;
   Msgs: TChatMessages;
+  Taken, Sibs: TClientStrings;
+  Silent: TSocket;
+  SilentPort: Word;
+  Canceller: TCanceller;
+  T0: TDateTime;
 begin
   { ---- UI block parsing: pure string work, so it runs with no gateway ---- }
   { The happy path: prose around a wizard block. }
@@ -187,6 +549,258 @@ begin
   ExpectInt(Length(ParseChatMessages('')), 0, 'empty input is empty');
   ExpectInt(Length(ParseChatMessages('[]')), 0, 'empty array is empty');
 
+  { Where an app window loads its page from: the web desktop's appURL. }
+  ExpectTrue(AppsOriginOk('http://127.0.0.1:8081'), 'an apps origin');
+  ExpectTrue(AppsOriginOk('https://apps.example.com'), 'an https apps origin');
+  ExpectTrue(not AppsOriginOk('http://x/apps'), 'an origin with a path is not one');
+  ExpectTrue(not AppsOriginOk('http://'), 'nor one with no host');
+  ExpectTrue(not AppsOriginOk('javascript:x'), 'nor another scheme');
+  ExpectTrue(not AppsOriginOk(''), 'nor nothing');
+  ExpectStr(AppPageURL('http://127.0.0.1:18790/', '', 'mail', '/apps/mail/'),
+    'http://127.0.0.1:18790/apps/mail/', 'on the gateway, its slash once');
+  ExpectStr(AppPageURL('http://g', 'http://a:8081', 'mail',
+    '/apps/mail/~0123456789abcdef0123456789abcdef/'),
+    'http://a:8081/apps/mail/~0123456789abcdef0123456789abcdef/',
+    'a keyed url, on the apps origin');
+  ExpectStr(AppPageURL('http://g', '', 'mail', 'http://evil/'), 'http://g/apps/mail/',
+    'a manifest url elsewhere is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/~XYZ/'), 'http://g/apps/mail/',
+    'a malformed key is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/~0123456789ABCDEF0123456789abcdef/'),
+    'http://g/apps/mail/', 'a key in capitals is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/index.html'), 'http://g/apps/mail/',
+    'more than the app''s root is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/m~x/'), 'http://g/apps/mail/',
+    'a ~ in the name is ignored');
+  ExpectStr(AppPageURL('http://g', 'http://a/x', 'mail', ''), 'http://g/apps/mail/',
+    'a malformed apps origin falls back to the gateway');
+  ExpectStr(AppReloadURL('http://g/apps/mail/', 42), 'http://g/apps/mail/?t=42',
+    'a fresh address for a reload');
+  ExpectStr(AppReloadURL('http://g/apps/mail/?x=1', 42), 'http://g/apps/mail/?x=1&t=42',
+    'one that already has a query');
+
+  { ---- needs you, decoded ---- }
+  NY := ParseNeedsYou(
+    '{"decisions":[{"id":"D0003","kind":"rule","asked_by":"lead",' +
+    '"question":"Hold submits to this check?","choices":["approve","decline"],' +
+    '"project":"mail","task":"T0002","payload":{"script":"make test"}}],' +
+    '"reviews":[{"id":"T0004","project":"notes","title":"Search box",' +
+    '"submitted_by":"builder","evidence":"ran it","criteria":"finds a note",' +
+    '"status":"review"}]}',
+    '{"pending":[{"id":"ask-0A1B2C-1","session":"s1","tool":"write_file",' +
+    '"resource":"notes.md","args":"{}","reason":"write rules ask"}]}');
+  ExpectInt(NeedsYouCount(NY), 3, 'one of each needs you');
+  if Length(NY.Decisions) = 1 then
+  begin
+    ExpectStr(NY.Decisions[0].Id, 'D0003', 'the decision''s id');
+    ExpectStr(NY.Decisions[0].AskedBy, 'lead', 'who asked');
+    ExpectInt(Length(NY.Decisions[0].Choices), 2, 'its choices');
+    if Length(NY.Decisions[0].Choices) = 2 then
+      ExpectStr(NY.Decisions[0].Choices[1], 'decline', 'as written');
+    ExpectStr(NY.Decisions[0].Script, 'make test', 'a proposed rule''s check');
+    ExpectStr(NY.Decisions[0].Task, 'T0002', 'the task it holds up');
+  end;
+  if Length(NY.Reviews) = 1 then
+  begin
+    ExpectStr(NY.Reviews[0].Project, 'notes', 'the review''s project');
+    ExpectStr(NY.Reviews[0].Evidence, 'ran it', 'its evidence');
+    ExpectStr(NY.Reviews[0].Criteria, 'finds a note', 'its criteria');
+  end;
+  if Length(NY.Asks) = 1 then
+  begin
+    ExpectStr(NY.Asks[0].Id, 'ask-0A1B2C-1', 'the ask''s id');
+    ExpectStr(NY.Asks[0].Reason, 'write rules ask', 'why it is held');
+  end;
+  ExpectInt(NeedsYouCount(ParseNeedsYou('', 'not json')), 0,
+    'bodies that are empty or not JSON need nothing');
+  ExpectStr(AskSummary('write_file', 'notes.md', '{"path":"notes.md"}'),
+    'write_file: notes.md', 'a held call with a resource names it');
+  ExpectStr(AskSummary('task', '', '{"action":"create","title":"Add a search box"}'),
+    'task: create, title Add a search box', 'one without is told by its arguments');
+  ExpectStr(AskSummary('desktop', '',
+    '{"actions":[{"do":"team_up","brief":"a notes app"},{"do":"tile"}]}'),
+    'desktop: team_up a notes app, tile', 'and by the actions it would take');
+  ExpectStr(AskSummary('agent', '', '{"text":"' + StringOfChar('x', 100) + '"}'),
+    'agent: text ' + StringOfChar('x', 80), 'a long argument is cut');
+  ExpectStr(AskSummary('agent', '', '{"text":"' + StringOfChar('x', 79) + #$C3#$A9 + '"}'),
+    'agent: text ' + StringOfChar('x', 79), 'never in the middle of a character');
+  ExpectStr(AskSummary('task', '', '{"action":'), 'task: (no details)',
+    'arguments cut off mid-JSON say so');
+  ExpectTrue(ParseDesktopEvent('{"type":"permission_request","ask":{"id":"ask-01-2",' +
+    '"tool":"write_file","resource":"notes.md","args":"{}"}}', Ev),
+    'a held call''s event decodes');
+  ExpectStr(Ev.Id, 'ask-01-2', 'with the ask''s id');
+  ExpectStr(Ev.Line, 'write_file: notes.md', 'and what the call would do');
+  ExpectTrue(ParseDesktopEvent('{"type":"decision","id":"D0004","status":"open"}', Ev) and
+    (Ev.Id = 'D0004') and (Ev.Status = 'open'), 'a decision''s event decodes');
+  ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
+    (Ev.Status = 'exited'), 'an app event''s state is its status');
+  ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+  ExpectTrue(ParseDesktopEvent('{"type":"agent","name":"lead"}', Ev) and (Ev.Id = 'lead'),
+    'an agent event names the agent');
+  ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
+    '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
+    (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
+
+  { ---- an app with unsaved work ---- }
+  ExpectTrue(ParseDesktopEvent('{"seq":3,"type":"app-dirty","project":"notes","dirty":true}', Ev) and
+             (Ev.EvType = 'app-dirty') and (Ev.Project = 'notes') and (Ev.Status = 'dirty'),
+             'app-dirty reads as dirty');
+  ExpectTrue(ParseDesktopEvent('{"type":"app-dirty","project":"notes","dirty":false}', Ev) and
+             (Ev.Status = 'clean'), 'and as clean');
+
+  { ---- a stalled app-page probe is cancelled with the rest ----
+    Closing the desktop calls CancelAll and then waits only so long; a
+    probe it cannot reach runs on into a freed client. }
+  Silent := SilentListener(SilentPort);
+  C2 := TPasClawClient.Create('http://127.0.0.1:' + IntToStr(SilentPort));
+  try
+    Canceller := TCanceller.Create(C2, 300);
+    T0 := Now;
+    C2.AppPageNeedsToken('http://127.0.0.1:' + IntToStr(SilentPort) + '/apps/x/');
+    ExpectTrue(MilliSecondsBetween(Now, T0) < 5000,
+      'CancelAll cuts a stalled probe (' + IntToStr(MilliSecondsBetween(Now, T0)) + ' ms)');
+    Canceller.WaitFor;
+    Canceller.Free;
+  finally
+    C2.Free;
+    CloseSocket(Silent);
+  end;
+
+  { ---- naming a new project (the shell's Plan and Build) ---- }
+  { the server's GoalToTitle cases (teams_tests), capitalised as the web
+    desktop names things }
+  ExpectStr(DeriveProjectTitle('build me a stopwatch'), 'Stopwatch', 'the framing goes');
+  ExpectStr(DeriveProjectTitle('an expense tracker'), 'Expense tracker',
+    'an is an article, not a and a stray n');
+  ExpectStr(DeriveProjectTitle('build a Node.js dashboard'), 'Node.js dashboard',
+    'a dot inside a word is not a sentence end');
+  ExpectStr(DeriveProjectTitle(''), '', 'nothing is nothing');
+  ExpectStr(DeriveProjectTitle('Please can you create me a todo list. With tags!'),
+    'Todo list', 'first clause, all of the framing');
+  ExpectStr(DeriveProjectTitle('I want an invoice tracker'), 'Invoice tracker', 'I want');
+  ExpectStr(DeriveProjectTitle('countdown timer app with a big red button and sounds'),
+    'Countdown timer app', 'cut where the qualification starts');
+  ExpectStr(DeriveProjectTitle('Book compare'#10'enter four URLs'), 'Book compare',
+    'a line break ends the clause');
+  ExpectStr(DeriveProjectTitle('makeup tracker'), 'Makeup tracker',
+    'a verb only as a whole word');
+  ExpectStr(DeriveProjectTitle('a'), 'A', 'all framing falls back to the text');
+  ExpectTrue(Length(DeriveProjectTitle(StringOfChar('x', 70) + ' tracker')) <= 48,
+    'one enormous token is still bounded');
+  ExpectTrue(Length(DeriveProjectTitle('build a really quite extraordinarily ' +
+    'comprehensive personal finance dashboard')) <= 48, 'long input is bounded');
+  ExpectStr(TellTeamLabel('Shop', 'shop'), 'Tell the Shop team', 'a team, named');
+  ExpectStr(TellTeamLabel('Software Team', 'software-team'), 'Tell the Software Team',
+    'not Team team');
+  ExpectStr(TellTeamLabel('', 'software-team'), 'Tell the software-team', 'its name, said once');
+  ExpectStr(TellTeamLabel('Steam', 'steam'), 'Tell the Steam team', 'team as a word only');
+  ExpectStr(ProjectSlugFor('My  App!! 2'), 'my-app-2', 'the store''s slug');
+  ExpectStr(ProjectSlugFor('--Hi--'), 'hi', 'no leading or trailing dash');
+  ExpectStr(ProjectSlugFor(StringOfChar('a', 63) + ' b'), StringOfChar('a', 63),
+    'cut at 64, then trimmed');
+  SetLength(Taken, 0);
+  ExpectStr(FreeProjectName('Calendar', Taken, Slug, Sibs), 'Calendar', 'a free title is kept');
+  ExpectStr(Slug, 'calendar', 'and its slug reserved');
+  ExpectInt(Length(Sibs), 0, 'with nothing stepped over');
+  SetLength(Taken, 2);
+  Taken[0] := 'calendar';
+  Taken[1] := 'calendar-2';
+  ExpectStr(FreeProjectName('Calendar', Taken, Slug, Sibs), 'Calendar 3',
+    'a taken one steps to the next number');
+  ExpectStr(Slug, 'calendar-3', 'the slug that is free');
+  ExpectTrue((Length(Sibs) = 2) and (Sibs[0] = 'calendar') and (Sibs[1] = 'calendar-2'),
+    'and names the two it stepped over');
+  ExpectStr(FreeProjectName('  ', Taken, Slug, Sibs), 'App', 'no title is App');
+
+  { ---- opening from a link ---- }
+  ExpectStr(OpenLinkTarget('http://127.0.0.1:8088/desktop?open=notes'), 'notes',
+    'the web desktop''s link');
+  ExpectStr(OpenLinkTarget('/desktop?x=1&open=mail#top'), 'mail', 'among other parameters');
+  ExpectStr(OpenLinkTarget('--open=my%20app'), 'my app', 'a flag, decoded');
+  ExpectStr(OpenLinkTarget('--open=a+b'), 'a b', 'plus is a space');
+  ExpectStr(OpenLinkTarget('notes'), 'notes', 'a bare name, as after --open');
+  ExpectStr(OpenLinkTarget('--verbose'), '', 'another flag is not a project');
+  ExpectStr(OpenLinkTarget('/desktop?reopen=x'), '', 'nor a parameter that ends in open');
+  ExpectStr(OpenLinkTarget(''), '', 'nothing is nothing');
+
+  { ---- desktop commands ---- }
+  DA := ParseDesktopActions('{"type":"desktop-command","target":"d1","actions":[' +
+    '{"do":"place","key":"app:mail","at":"Top-Right","size":"quarter"},' +
+    '{"do":"place","key":"log","x":10,"y":"20","w":300,"h":200},{"do":"tile"},7]}');
+  ExpectInt(Length(DA), 3, 'a command''s actions, skipping one that is not an object');
+  if Length(DA) = 3 then
+  begin
+    ExpectTrue((DA[0].Key = 'app:mail') and (DA[0].At = 'top-right') and
+               (DA[0].Size = 'quarter'), 'a region and size, lower-cased');
+    ExpectTrue(DA[1].HasX and DA[1].HasY and (DA[1].Y = 20) and (DA[1].W = 300),
+               'pixels, as numbers or as strings');
+    ExpectTrue(not DA[2].HasX, 'and none when none were given');
+  end;
+  ExpectTrue(ParseDesktopEvent('{"type":"hello","client":"d7"}', Ev) and (Ev.Id = 'd7'),
+    'the hello names this reader');
+  ExpectTrue(ParseDesktopEvent('{"type":"desktop-command","target":"d7","actions":[]}', Ev) and
+    (Ev.Id = 'd7'), 'a command names the desktop that runs its effects');
+  ExpectTrue(DesktopActionHasEffects('build_app') and DesktopActionHasEffects('open_page') and
+    not DesktopActionHasEffects('tile') and not DesktopActionHasEffects('place'),
+    'only what outlives the screen has effects');
+  Rects := TileRects(5, 1000, 600);
+  ExpectInt(Length(Rects), 5, 'five windows tiled');
+  if Length(Rects) = 5 then
+  begin
+    { 3 columns, 2 rows }
+    ExpectTrue((Rects[0].X = 0) and (Rects[0].W = 329) and (Rects[0].H = 296),
+               'in a grid of three columns and two rows');
+    ExpectTrue((Rects[4].X = 333) and (Rects[4].Y = 300), 'the fifth in the second row');
+  end;
+  Rects := CascadeRects(30, 1000, 600);
+  ExpectTrue((Rects[0].X = 24) and (Rects[0].W = 620) and (Rects[0].H = 408), 'a cascade starts top left');
+  ExpectTrue((Rects[29].X = 1000 - 620 - 8) and (Rects[29].Y = 600 - 408 - 8),
+             'and never steps off the stage');
+  CurR.X := 50; CurR.Y := 60; CurR.W := 400; CurR.H := 300;
+  DA := ParseDesktopActions('{"actions":[{"do":"place","at":"left","size":"half"},' +
+    '{"do":"place","at":"top-right","size":"half"},{"do":"place","at":"center"},' +
+    '{"do":"place","x":5000,"y":-40},{"do":"place","w":50,"h":20}]}');
+  R := PlaceRect(CurR, 1000, 600, DA[0]);
+  ExpectTrue((R.X = 0) and (R.Y = 0) and (R.W = 500) and (R.H = 600),
+             'left half: half the width, full height');
+  R := PlaceRect(CurR, 1000, 600, DA[1]);
+  ExpectTrue((R.X = 500) and (R.Y = 0) and (R.W = 500) and (R.H = 300),
+             'a corner half: half of both');
+  R := PlaceRect(CurR, 1000, 600, DA[2]);
+  ExpectTrue((R.X = 300) and (R.Y = 150) and (R.W = 400), 'center keeps the size');
+  R := PlaceRect(CurR, 1000, 600, DA[3]);
+  ExpectTrue((R.X = 600) and (R.Y = 0), 'pixels off the stage are pulled back');
+  R := PlaceRect(CurR, 1000, 600, DA[4]);
+  ExpectTrue((R.W = 200) and (R.H = 110), 'and a window is never smaller than 200 x 110');
+
+  { ---- a character split across two reads of a stream ---- }
+  SetLength(Bytes, 5);
+  Bytes[0] := Ord('a'); Bytes[1] := $C3; Bytes[2] := $A9;      { a, é }
+  Bytes[3] := $E2; Bytes[4] := $8F;                            { ⏺, cut }
+  ExpectInt(UTF8WholeLength(Bytes, 5), 3, 'a character cut off at the end is held back');
+  ExpectInt(UTF8WholeLength(Bytes, 3), 3, 'whole characters are not');
+  ExpectInt(UTF8WholeLength(Bytes, 2), 1, 'nor half of a two-byte one');
+  ExpectInt(UTF8WholeLength(Bytes, 1), 1, 'ASCII is always whole');
+  ExpectInt(UTF8WholeLength(Bytes, 0), 0, 'nothing is nothing');
+
+  { ---- a session turn's body ---- }
+  ST := Default(TSessionTurn);
+  ST.Session := 'desktop-mail';
+  ST.Title := 'Desktop: mail';
+  ST.Text := 'add a search box';
+  ST.System := 'build apps';
+  ST.Mode := 'plan';
+  Val := SessionTurnBody(ST);
+  ExpectTrue(Pos('"session_context"', Val) > 0, 'a session turn asks for the stored context');
+  ExpectTrue(Pos('add a search box', Val) > 0, 'with the new message');
+  ExpectTrue(Pos('"system"', Val) > 0, 'its rules in the system field');
+  ExpectTrue(Pos('"role":"system"', StringReplace(Val, ' ', '', [rfReplaceAll])) = 0,
+    'and not as a system message');
+  ExpectTrue((Pos('Desktop: mail', Val) > 0) and (Pos('"plan"', Val) > 0),
+    'and its title and mode');
+  ExpectTrue(Pos('desktop-mail', Val) = 0, 'the session goes in the header, not the body');
+
   Base := GetEnvironmentVariable('PASCLAW_TEST_GATEWAY');
   if Trim(Base) = '' then
   begin
@@ -209,6 +823,10 @@ begin
 
     Slug := C.CreateProject('Client Api Test');
     ExpectTrue(Slug = 'client-api-test', 'project created with the expected slug');
+    ExpectStr(C.CreateProject('Client Api Test', 'client-api-test-2'), 'client-api-test-2',
+      'a create with the name a free-name search reserved');
+    ExpectStr(C.CreateProject('Client Api Test'), 'client-api-test',
+      'and one without it hands back the project already there');
 
     PR := C.Projects;
     Found := False;
@@ -235,7 +853,61 @@ begin
     ExpectTrue(not C.StateGet(Slug, 'nope', Val), 'unset key reports missing');
 
     ExpectTrue(C.AppURL(Slug) = Base + '/apps/' + Slug + '/', 'app URL composed');
+    ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
+    ExpectTrue(not Iso and (Origin = ''),
+               'a gateway without --apps-port has no apps origin');
+    ExpectTrue(not C.AppPageNeedsToken(Base + '/apps/' + Slug + '/'),
+               'a gateway without a token serves app pages to a window without one');
+
+    { A gateway with a token: the client reads it with the token, and an app
+      page asked for without one is refused -- the desktop says so instead
+      of opening a window onto a 401. }
+    TokenBase := GetEnvironmentVariable('PASCLAW_TEST_TOKEN_GATEWAY');
+    if TokenBase <> '' then
+    begin
+      C2 := TPasClawClient.Create(TokenBase);
+      try
+        C2.Token := GetEnvironmentVariable('PASCLAW_TEST_TOKEN');
+        ExpectTrue(C2.DesktopConfig(Iso, Origin), 'the token gateway''s config reads');
+        ExpectTrue(C2.AppPageNeedsToken(TokenBase + '/apps/' + Slug + '/'),
+                   'its app pages want the token a window cannot send');
+      finally
+        C2.Free;
+      end;
+    end;
     ExpectTrue(C.PageURL('P0001') = Base + '/pages/P0001/', 'page URL composed');
+
+    { ---------------------------------------------- needs you -------- }
+    (* The Makefile seeds two open decisions: D0001 "Ship it?" (yes / no)
+       and D0002, which takes free text. A review can't be made over HTTP
+       (a task enters review only by an agent submitting it), so the
+       verdict is checked by its refusal. *)
+    NY := C.NeedsYou;
+    ExpectInt(Length(NY.Decisions), 2, 'the seeded decisions need you');
+    ExpectInt(Length(NY.Asks), 0, 'and no tool call is held');
+    if Length(NY.Decisions) = 2 then
+    begin
+      ExpectStr(NY.Decisions[0].Question, 'Ship it?', 'oldest first');
+      ExpectInt(Length(NY.Decisions[0].Choices), 2, 'with its choices');
+      ExpectInt(Length(NY.Decisions[1].Choices), 0, 'a free-text one has none');
+    end;
+    ExpectTrue(not C.AnswerDecision('D0001', 'maybe', Err) and
+               (Pos('asks for one of', Err) > 0),
+               'an answer outside the choices is refused with the choices');
+    ExpectTrue(C.AnswerDecision('D0001', 'yes', Err), 'a choice answers it: ' + Err);
+    ExpectTrue(not C.AnswerDecision('D0001', 'no', Err) and
+               (Pos('already answered', Err) > 0), 'and only once');
+    ExpectTrue(C.AnswerDecision('D0002', 'Mercury', Err), 'free text answers the other: ' + Err);
+    ExpectInt(NeedsYouCount(C.NeedsYou), 0, 'answered decisions no longer need you');
+    ExpectTrue(not C.AnswerAsk('ask-000000-1', 'allow', Err) and
+               (Pos('no pending permission request', Err) > 0),
+               'an ask nobody holds is refused');
+    ExpectTrue(not C.AnswerAsk('ask-000000-1', 'maybe', Err) and (Err <> ''),
+               'an answer that is not allow, session or deny is refused');
+    ExpectTrue(not C.GiveVerdict(Slug, TaskId, True, '', Err) and (Err <> ''),
+               'a verdict on a task that is not in review is refused');
+    ExpectTrue(not C.GiveVerdict(Slug, TaskId, False, '', Err) and
+               (Pos('reason', Err) > 0), 'a reject needs a reason');
 
     { ------------------------------------------------- files -------- }
     (* The File Manager's whole backing. Sandbox-checked and
@@ -362,6 +1034,10 @@ begin
   finally
     C.Free;
   end;
+
+  if GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY') <> '' then
+    TestChatGateway(GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY'),
+                    GetEnvironmentVariable('PASCLAW_TEST_MODEL_LOG'));
 
   if Failures = 0 then
     WriteLn('client_api_tests: OK')

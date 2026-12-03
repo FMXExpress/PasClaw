@@ -505,6 +505,23 @@ generates per project:
 </script>
 ```
 
+**Unsaved work.** A desktop reloads an app's window when the agent changes the
+app, and a reload throws away whatever was typed into it and not saved. The
+SDK reports it: the first `input` or `change` marks the app as having unsaved
+work, and a successful `pasclaw.set` / `setJSON` marks it saved
+(`pasclaw.markDirty()` and `pasclaw.markClean()` are there for an app that
+saves some other way). While it has unsaved work, a desktop holds the reload
+and offers it: **Reload** in the window. In a frame (the web desktop) the SDK
+tells the frame's parent page. As the top-level page -- the native desktop's
+app window, or a tab -- it has no parent, so it tells the gateway instead:
+
+```
+PUT    /v1/apps/<project>/dirty           body "1" (unsaved work) or "0" (saved)
+```
+
+Nothing is stored. The gateway passes it on to the desktops as an `app-dirty`
+event. Like the state routes, it is open to the apps origin.
+
 It works as an ES module too (`<script type="module" src="pasclaw.js">`), so
 an app written as modules -- a WebGPU game importing its own `./game.js` --
 needs nothing special; see [The frame key](#the-frame-key).
@@ -692,6 +709,8 @@ poll. Events are small JSON objects with a monotonic `seq`:
 
 Types: `projects`, `project`, `task`, `job`, `joblog`, `app`, `app-updated`
 (the agent changed an app's files -- an open window of it reloads),
+`app-dirty` (`"dirty":true|false`: an app that is not in a frame has unsaved
+work, or saved it -- a reload of it waits),
 `session-project` (a conversation is now linked to a project), `page`,
 `workspace`, `turn-queued`, `agent`, plus `hello` on connect, `ping` on an idle
 feed, and `gap` after an overflow.
@@ -742,14 +761,16 @@ ones it never got:
 ### Notifications (FireMonkey client)
 
 Long work finishes while you are looking at something else, which is the
-whole reason the FMX client turns three of these events into OS
-notifications through `TNotificationCenter`:
+whole reason the FMX client turns these events into OS notifications
+through `TNotificationCenter`:
 
 | Event | Notification |
 |---|---|
 | a job reaching `done` / `failed` | **Job done** / **Job failed** — an agent turn on a task, minutes later |
 | a `page` arriving | **Report ready**, titled with the question it answers |
 | an app reaching `exited` / `failed` | **App stopped** / **App failed** |
+| a `permission_request` | **Needs you**, with what the held call would do — it is refused after five minutes |
+| a `decision` opening | **Needs you**, with the decision's id |
 
 Terminal outcomes only. A job going from queued to running, a task turning
 active, the board being refetched — those are the tree's business, and a
@@ -1505,14 +1526,16 @@ Stated plainly rather than left to be discovered:
   checkpoints package is the durable answer and is not wired to this yet.
 - **Standalone apps need `--apps-port`.** Without it, an app opened as a
   top-level page is same-origin with the gateway. Inside the desktop it is
-  sandboxed either way.
+  sandboxed either way. The FMX client's app windows ARE top-level pages:
+  with `--apps-port` they load from the apps origin; without it they load
+  from the gateway, and on a gateway with a token the client says to start
+  it with `--apps-port` rather than open a window onto a 401.
 - **Facts are not workspace-scoped.** Brain deliberately reads the same
   `workspace/memory/facts.db` the agent does, which does not follow the
   active workspace. Showing workspace2's facts while the model is primed
   with workspace1's would be a prettier lie.
-- **The FMX client is unbuilt here.** No CI in this repo has Delphi. It is at
-  feature parity with the web client on paper -- Browser with Research and
-  promotion, File Manager, Run window, artifact versions, saved layout -- and
-  the library underneath it is compiled and live-tested, but the UI file
-  itself has never been through a compiler. Expect a round of errors the
-  first time it is opened in RAD Studio.
+- **The FMX client is built, not tested in CI.** No CI in this repo has
+  Delphi; the client builds for Win64 with RAD Studio 13 (through a build
+  relay), and the library underneath it is compiled and live-tested here.
+  What it still lacks next to the web desktop, and the order it is being
+  closed in, is [desktop-fmx-plan.md](desktop-fmx-plan.md).
