@@ -17,6 +17,13 @@
                                           # host calling fs_write on the
                                           # operator's box is exactly the
                                           # bad outcome sandbox exists for.
+    pasclaw serve --mcp-ask-agent         # offer the ask_agent MCP tool: an
+                                          # MCP host asks PasClaw's agent and
+                                          # gets its answer, after a full turn
+                                          # (tools that write included, under
+                                          # the permission rules). OFF by
+                                          # default; independent of
+                                          # --mcp-allow-write.
 
   Exposes POST /v1/chat/completions on the configured port. Any client
   that speaks the OpenAI Chat Completions API (openai-python, openai-node,
@@ -106,6 +113,7 @@ type
       Indy worker threads. }
     MCPPort:        Integer;
     MCPAllowWrite:  Boolean;
+    MCPAskAgent:    Boolean;   { --mcp-ask-agent: offer ask_agent on /mcp }
   end;
 
 function ParseServe(const Argv: array of string; const Cfg: TConfig): TServeArgs;
@@ -121,6 +129,7 @@ begin
   Result.NoHashline    := False;
   Result.MCPPort       := 0;
   Result.MCPAllowWrite := False;
+  Result.MCPAskAgent   := False;
   i := 0;
   while i <= High(Argv) do
   begin
@@ -134,6 +143,7 @@ begin
     if Argv[i] = '--no-hashline'  then begin Result.NoHashline := True; Inc(i); Continue; end;
     if Argv[i] = '--mcp-port'     then begin if i < High(Argv) then Result.MCPPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
     if Argv[i] = '--mcp-allow-write' then begin Result.MCPAllowWrite := True; Inc(i); Continue; end;
+    if Argv[i] = '--mcp-ask-agent'   then begin Result.MCPAskAgent   := True; Inc(i); Continue; end;
     Inc(i);
   end;
   if Result.MaxIter < 1 then Result.MaxIter := 1;
@@ -344,6 +354,7 @@ begin
     Server.DebugIO := Args.Debug;
     Server.MaxIter := Args.MaxIter;
     Server.SetMCPAllowMutating(Args.MCPAllowWrite);
+    Server.SetMCPAskAgent(Args.MCPAskAgent);
 
     { Optional companion listener dedicated to /mcp. When MCPPort is
       0 the main listener already serves /mcp alongside /v1/* on one
@@ -359,6 +370,7 @@ begin
       MCPServer := TGatewayServer.Create(Cfg, Provider, Reg);
       MCPServer.DebugIO := Args.Debug;
       MCPServer.SetMCPAllowMutating(Args.MCPAllowWrite);
+      MCPServer.SetMCPAskAgent(Args.MCPAskAgent);
       MCPServer.SetMCPOnly(True);
     end;
     try
@@ -423,6 +435,9 @@ begin
         PrintLn('  ' + Ansi.Dim +
                 'MCP exposes read-only tools; --mcp-allow-write enables the rest.' +
                 Ansi.Reset);
+      if Args.MCPAskAgent then
+        PrintLn('  ' + Ansi.Yellow + 'ask_agent offered' + Ansi.Reset +
+                ' to MCP clients: they can run agent turns (--mcp-ask-agent).');
       PrintLn;
 
       PrintLn('  ' + Ansi.Dim + 'Relay worker token ' + Ansi.Reset +

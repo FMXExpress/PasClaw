@@ -116,6 +116,10 @@ type
       its OWN ORIGIN, so an app cannot read the desktop's stored token. }
     AppsPort:       Integer;
     MCPAllowWrite:  Boolean;
+    { --mcp-ask-agent: offer the ask_agent tool on /mcp (an MCP host asks
+      the agent and gets its answer). Off by default, independent of
+      --mcp-allow-write; see TMCPServerCore.SetAskAgent. }
+    MCPAskAgent:    Boolean;
   end;
 
 var
@@ -181,6 +185,7 @@ begin
   Result.MCPPort       := 0;
   Result.AppsPort      := 0;
   Result.MCPAllowWrite := False;
+  Result.MCPAskAgent   := False;
   i := 0;
   while i <= High(Argv) do
   begin
@@ -212,6 +217,7 @@ begin
     if Argv[i] = '--mcp-port'     then begin if i < High(Argv) then Result.MCPPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
     if Argv[i] = '--apps-port'    then begin if i < High(Argv) then Result.AppsPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
     if Argv[i] = '--mcp-allow-write' then begin Result.MCPAllowWrite := True; Inc(i); Continue; end;
+    if Argv[i] = '--mcp-ask-agent'   then begin Result.MCPAskAgent   := True; Inc(i); Continue; end;
     Inc(i);
   end;
 end;
@@ -445,6 +451,7 @@ begin
 
     Server := TGatewayServer.Create(Cfg, Provider, Reg);
     Server.SetMCPAllowMutating(Args.MCPAllowWrite);
+    Server.SetMCPAskAgent(Args.MCPAskAgent);
     { This process connects the MCP servers, so a server a saved config
       adds or turns on can connect at once (PUT /v1/config). }
     Server.SetMCPLive((not Args.NoMCP) and (Reg <> nil));
@@ -456,6 +463,7 @@ begin
     begin
       MCPServer := TGatewayServer.Create(Cfg, Provider, Reg);
       MCPServer.SetMCPAllowMutating(Args.MCPAllowWrite);
+      MCPServer.SetMCPAskAgent(Args.MCPAskAgent);
       MCPServer.SetMCPOnly(True);
     end;
     (* Optional apps origin. Generated apps are model-authored code; served
@@ -594,6 +602,9 @@ begin
       else
         PrintLn(Format('  POST http://%s:%d/mcp   (alongside /v1/*)',
                        [Args.Addr, Args.Port]));
+      if Args.MCPAskAgent then
+        PrintLn('    ' + Ansi.Yellow + 'ask_agent offered' + Ansi.Reset +
+                ' -- MCP clients can run agent turns (--mcp-ask-agent)');
       if Args.Line then
         PrintLn(Format('  POST http://%s:%d/webhooks/line   (LINE platform)',
                        [Args.Addr, Args.Port]));

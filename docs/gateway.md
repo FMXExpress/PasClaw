@@ -17,6 +17,7 @@ pasclaw gateway --matrix                            # also $PASCLAW_MATRIX_HOMES
 pasclaw gateway --irc                               # also $PASCLAW_IRC_*
 pasclaw gateway --email                             # SMTP send + IMAP poll
 pasclaw gateway --mcp-port 9090                     # spawn a second MCP-only listener (--mcp-allow-write opts in to mutating tools)
+pasclaw gateway --mcp-ask-agent                     # offer ask_agent on /mcp: MCP hosts ask the agent, get its answer
 pasclaw gateway --no-tools --no-mcp --no-hashline
 
 pasclaw serve
@@ -70,7 +71,7 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/workflows/<id>/export?lang=` | GET | The saved workflow as `python` (a standalone script, `wf_<id>.py`), `pascal` (an Object Pascal program on PasClaw's engine, `wf_<id>.dpr`) or `workflow` (the portable workflow file, `<id>.pasclaw-workflow.json`), with a `Content-Disposition` file name. No key or token is in any of them. 404 for an unknown id, 400 for an unknown language. See [Export as code](./workflows.md#export-as-code). |
 | `/v1/workflows/import` | POST | A workflow file as the body; `?as=<id>` renames it, `?replace=1` replaces a workflow of that id. Validated, then **staged for approval** like an agent's workflow (never saved here). 200 `{staged, id, sha256, replaces, missing}`; 409 `{error, clash, id}` when the id is taken; 400 with the reason for a bad file. See [Sharing workflows](./workflows.md#sharing-workflows). |
 | `/v1/workflows/pending/approve`, `/v1/workflows/pending/reject` | POST | `{"id", "sha256"?}`. A `sha256` that no longer matches the staged file refuses the approval. See [Workflows](./workflows.md#approval). |
-| `/mcp`, `/v1/mcp/rpc` | POST | MCP JSON-RPC endpoint when PasClaw is acting as an MCP server. Each saved workflow is served as the tool `wf_<id>`. |
+| `/mcp`, `/v1/mcp/rpc` | POST | MCP JSON-RPC endpoint when PasClaw is acting as an MCP server. Each saved workflow is served as the tool `wf_<id>`. With `--mcp-ask-agent`, also `ask_agent`: a full agent turn whose answer is the result ([MCP → ask_agent](./mcp.md#ask_agent-asking-pasclaws-agent)). |
 
 ## Embedded web UI
 
