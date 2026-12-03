@@ -702,6 +702,12 @@ test-client-api: $(BIN) | $(BUILDDIR)
 	$(TEST_FPC) src/tests/client_api_tests.pas -o$(BUILDDIR)/client_api_tests
 	@rm -rf $(BUILDDIR)/client-api-home
 	@PASCLAW_HOME=$(BUILDDIR)/client-api-home $(BIN) project seed >/dev/null 2>&1 || true
+	@# two open decisions for Needs you: one with choices, one free text
+	@mkdir -p $(BUILDDIR)/client-api-home/workspace/decisions
+	@printf '%s' '{"id":"D0001","kind":"question","asked_by":"lead","question":"Ship it?","choices":["yes","no"],"status":"open","created":"2026-01-01T00:00:00Z"}' \
+		> $(BUILDDIR)/client-api-home/workspace/decisions/D0001.json
+	@printf '%s' '{"id":"D0002","kind":"question","asked_by":"lead","question":"What should the app be called?","choices":[],"status":"open","created":"2026-01-01T00:00:01Z"}' \
+		> $(BUILDDIR)/client-api-home/workspace/decisions/D0002.json
 	@PASCLAW_HOME=$(BUILDDIR)/client-api-home $(BIN) gateway --port 8791 \
 		>$(BUILDDIR)/client-api-gateway.log 2>&1 & echo $$! > $(BUILDDIR)/client-api.pid
 	@# a second gateway, with a token: what an app window meets there

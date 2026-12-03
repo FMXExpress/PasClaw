@@ -80,6 +80,9 @@ var
   Iso: Boolean;
   Origin, TokenBase: string;
   C2: TPasClawClient;
+  NY: TNeedsYou;
+  Err: string;
+  Ev: TDesktopEvent;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -220,6 +223,64 @@ begin
   ExpectStr(AppReloadURL('http://g/apps/mail/?x=1', 42), 'http://g/apps/mail/?x=1&t=42',
     'one that already has a query');
 
+  { ---- needs you, decoded ---- }
+  NY := ParseNeedsYou(
+    '{"decisions":[{"id":"D0003","kind":"rule","asked_by":"lead",' +
+    '"question":"Hold submits to this check?","choices":["approve","decline"],' +
+    '"project":"mail","task":"T0002","payload":{"script":"make test"}}],' +
+    '"reviews":[{"id":"T0004","project":"notes","title":"Search box",' +
+    '"submitted_by":"builder","evidence":"ran it","criteria":"finds a note",' +
+    '"status":"review"}]}',
+    '{"pending":[{"id":"ask-0A1B2C-1","session":"s1","tool":"write_file",' +
+    '"resource":"notes.md","args":"{}","reason":"write rules ask"}]}');
+  ExpectInt(NeedsYouCount(NY), 3, 'one of each needs you');
+  if Length(NY.Decisions) = 1 then
+  begin
+    ExpectStr(NY.Decisions[0].Id, 'D0003', 'the decision''s id');
+    ExpectStr(NY.Decisions[0].AskedBy, 'lead', 'who asked');
+    ExpectInt(Length(NY.Decisions[0].Choices), 2, 'its choices');
+    if Length(NY.Decisions[0].Choices) = 2 then
+      ExpectStr(NY.Decisions[0].Choices[1], 'decline', 'as written');
+    ExpectStr(NY.Decisions[0].Script, 'make test', 'a proposed rule''s check');
+    ExpectStr(NY.Decisions[0].Task, 'T0002', 'the task it holds up');
+  end;
+  if Length(NY.Reviews) = 1 then
+  begin
+    ExpectStr(NY.Reviews[0].Project, 'notes', 'the review''s project');
+    ExpectStr(NY.Reviews[0].Evidence, 'ran it', 'its evidence');
+    ExpectStr(NY.Reviews[0].Criteria, 'finds a note', 'its criteria');
+  end;
+  if Length(NY.Asks) = 1 then
+  begin
+    ExpectStr(NY.Asks[0].Id, 'ask-0A1B2C-1', 'the ask''s id');
+    ExpectStr(NY.Asks[0].Reason, 'write rules ask', 'why it is held');
+  end;
+  ExpectInt(NeedsYouCount(ParseNeedsYou('', 'not json')), 0,
+    'bodies that are empty or not JSON need nothing');
+  ExpectStr(AskSummary('write_file', 'notes.md', '{"path":"notes.md"}'),
+    'write_file: notes.md', 'a held call with a resource names it');
+  ExpectStr(AskSummary('task', '', '{"action":"create","title":"Add a search box"}'),
+    'task: create, title Add a search box', 'one without is told by its arguments');
+  ExpectStr(AskSummary('desktop', '',
+    '{"actions":[{"do":"team_up","brief":"a notes app"},{"do":"tile"}]}'),
+    'desktop: team_up a notes app, tile', 'and by the actions it would take');
+  ExpectStr(AskSummary('agent', '', '{"text":"' + StringOfChar('x', 100) + '"}'),
+    'agent: text ' + StringOfChar('x', 80), 'a long argument is cut');
+  ExpectStr(AskSummary('agent', '', '{"text":"' + StringOfChar('x', 79) + #$C3#$A9 + '"}'),
+    'agent: text ' + StringOfChar('x', 79), 'never in the middle of a character');
+  ExpectStr(AskSummary('task', '', '{"action":'), 'task: (no details)',
+    'arguments cut off mid-JSON say so');
+  ExpectTrue(ParseDesktopEvent('{"type":"permission_request","ask":{"id":"ask-01-2",' +
+    '"tool":"write_file","resource":"notes.md","args":"{}"}}', Ev),
+    'a held call''s event decodes');
+  ExpectStr(Ev.Id, 'ask-01-2', 'with the ask''s id');
+  ExpectStr(Ev.Line, 'write_file: notes.md', 'and what the call would do');
+  ExpectTrue(ParseDesktopEvent('{"type":"decision","id":"D0004","status":"open"}', Ev) and
+    (Ev.Id = 'D0004') and (Ev.Status = 'open'), 'a decision''s event decodes');
+  ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
+    (Ev.Status = 'exited'), 'an app event''s state is its status');
+  ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+
   Base := GetEnvironmentVariable('PASCLAW_TEST_GATEWAY');
   if Trim(Base) = '' then
   begin
@@ -291,6 +352,38 @@ begin
       end;
     end;
     ExpectTrue(C.PageURL('P0001') = Base + '/pages/P0001/', 'page URL composed');
+
+    { ---------------------------------------------- needs you -------- }
+    (* The Makefile seeds two open decisions: D0001 "Ship it?" (yes / no)
+       and D0002, which takes free text. A review can't be made over HTTP
+       (a task enters review only by an agent submitting it), so the
+       verdict is checked by its refusal. *)
+    NY := C.NeedsYou;
+    ExpectInt(Length(NY.Decisions), 2, 'the seeded decisions need you');
+    ExpectInt(Length(NY.Asks), 0, 'and no tool call is held');
+    if Length(NY.Decisions) = 2 then
+    begin
+      ExpectStr(NY.Decisions[0].Question, 'Ship it?', 'oldest first');
+      ExpectInt(Length(NY.Decisions[0].Choices), 2, 'with its choices');
+      ExpectInt(Length(NY.Decisions[1].Choices), 0, 'a free-text one has none');
+    end;
+    ExpectTrue(not C.AnswerDecision('D0001', 'maybe', Err) and
+               (Pos('asks for one of', Err) > 0),
+               'an answer outside the choices is refused with the choices');
+    ExpectTrue(C.AnswerDecision('D0001', 'yes', Err), 'a choice answers it: ' + Err);
+    ExpectTrue(not C.AnswerDecision('D0001', 'no', Err) and
+               (Pos('already answered', Err) > 0), 'and only once');
+    ExpectTrue(C.AnswerDecision('D0002', 'Mercury', Err), 'free text answers the other: ' + Err);
+    ExpectInt(NeedsYouCount(C.NeedsYou), 0, 'answered decisions no longer need you');
+    ExpectTrue(not C.AnswerAsk('ask-000000-1', 'allow', Err) and
+               (Pos('no pending permission request', Err) > 0),
+               'an ask nobody holds is refused');
+    ExpectTrue(not C.AnswerAsk('ask-000000-1', 'maybe', Err) and (Err <> ''),
+               'an answer that is not allow, session or deny is refused');
+    ExpectTrue(not C.GiveVerdict(Slug, TaskId, True, '', Err) and (Err <> ''),
+               'a verdict on a task that is not in review is refused');
+    ExpectTrue(not C.GiveVerdict(Slug, TaskId, False, '', Err) and
+               (Pos('reason', Err) > 0), 'a reject needs a reason');
 
     { ------------------------------------------------- files -------- }
     (* The File Manager's whole backing. Sandbox-checked and

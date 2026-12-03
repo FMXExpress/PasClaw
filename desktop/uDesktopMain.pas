@@ -29,6 +29,7 @@ uses
   System.IOUtils, System.StrUtils, System.Generics.Collections,
   System.SyncObjs, System.IniFiles,
   System.DateUtils,   { MilliSecondsBetween: app-updated's settle time }
+  System.Math,        { Max: a Needs-you button's width }
   { TNotificationCenter is in System.Notification, not FMX.Notification.
     It was FMX-only long ago and moved when VCL apps got it too; the old
     name is gone, so naming it is a hard "unit not found" rather than
@@ -144,6 +145,19 @@ type
     { GET /v1/desktop/config's apps origin (--apps-port), read once. }
     FAppsOrigin: string;
     FAppsOriginKnown: Boolean;
+    (* Needs you: decisions, held tool calls and verdicts that wait on a
+       person. The taskbar button counts them and shows only when there is
+       something; the window answers them. *)
+    FNeedsBtn: TButton;
+    FNeedsWin: TRetroWindow;
+    FNeedsBox: TVertScrollBox;
+    FNeeds: TNeedsYou;            { the last read; main thread }
+    FNeedsShown: string;          { the ids the window last painted }
+    FNeedsDirty: Boolean;         { an event said re-read; set off-thread }
+    FNeedsLoading, FNeedsAgain: Boolean;
+    FNeedsTimer: TTimer;
+    FNeedsY: Single;              { the next row's seeded position }
+    FRejectProject, FRejectTask: string;
     FChatLogs: TDictionary<string, TMemo>;
     (* The transcript as DATA, plus the browser that renders it.
 
@@ -379,6 +393,16 @@ type
     function Inform(const ACaption, AMessage: string): TRetroWindow;
     { app-updated: reload the windows of apps that have been quiet a moment. }
     procedure ReloadUpdatedApps;
+    { Needs you: read the queue off-thread, then count it and paint it. }
+    procedure LoadNeedsYou;
+    procedure UpdateNeedsButton;
+    procedure OpenNeedsYou;
+    procedure PaintNeedsYou;
+    procedure NeedsClick(Sender: TObject);
+    procedure NeedsTimerTick(Sender: TObject);
+    procedure NeedsActionClick(Sender: TObject);
+    procedure NeedsRejectAccepted(Sender: TObject);
+    procedure SendNeedsAnswer(const Kind, Id, Value, Reason: string);
     procedure DialogOK(Sender: TObject);
     procedure DialogCancel(Sender: TObject);
     procedure NewProjectAccepted(Sender: TObject);
@@ -957,6 +981,13 @@ begin
       ApplyWorkspaces;
       ApplyProjects;
       StartEventWatch;
+      { Events say when the queue changes; the timer is the backstop for
+        one missed while the feed reconnected. }
+      LoadNeedsYou;
+      FNeedsTimer := TTimer.Create(Self);
+      FNeedsTimer.Interval := 30000;
+      FNeedsTimer.OnTimer := NeedsTimerTick;
+      FNeedsTimer.Enabled := True;
       { The layout this workspace was left in, from whichever client left it. }
       RestoreDesktopStateFrom(State);
       (* A first run has no saved layout and would otherwise open to bare
@@ -1188,6 +1219,12 @@ begin
     FLibraryList := nil;   { owned by the window, dying with it }
     Exit;
   end;
+  if AComponent = FNeedsWin then
+  begin
+    FNeedsWin := nil;
+    FNeedsBox := nil;      { owned by the window, dying with it }
+    Exit;
+  end;
   if AComponent = FFilesWin then
   begin
     FFilesWin := nil;
@@ -1296,6 +1333,11 @@ begin
   FDesktop.Taskbar.AddMenuTitle('PasClaw').OnClick := MenuClick;
   FDesktop.Taskbar.AddMenuTitle('Project').OnClick := NewProjectClick;
   FDesktop.Taskbar.AddMenuTitle('View').OnClick := RefreshClick;
+  { Hidden until something waits on you. }
+  FNeedsBtn := FDesktop.Taskbar.AddTrayButton('Needs you');
+  FNeedsBtn.Visible := False;
+  FNeedsBtn.OnClick := NeedsClick;
+  FDesktop.Taskbar.Relayout;
 end;
 
 (* The Projects window.
@@ -1921,6 +1963,7 @@ begin
     answers with the word Library. Both entries, same window. }
   Item('Sessions',        'library',    False);
   Item('Log',             'log',        False);
+  Item('Needs you',       'needs',      False);
   Sep;
   Item('Projects',        'tree',       False);
   Item('New Project...',  'newproject', False);
@@ -1999,6 +2042,7 @@ begin
   else if Action = 'files' then OpenFiles
   else if Action = 'library' then OpenLibrary
   else if Action = 'log' then OpenLog
+  else if Action = 'needs' then OpenNeedsYou
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -2143,6 +2187,8 @@ begin
       ApplyWorkspaces;
       ApplyProjects;
       RestoreDesktopStateFrom(State);
+      { decisions and reviews belong to a workspace }
+      LoadNeedsYou;
     end);
 end;
 
@@ -3152,6 +3198,17 @@ begin
     if Ev.Line <> '' then FProgressLine := FProgressLine + ': ' + Ev.Line;
     Exit;
   end;
+  (* What waits on a person changed: re-read it on the timer. *)
+  if (Ev.EvType = 'decision') or (Ev.EvType = 'permission_request') or
+     (Ev.EvType = 'permission_resolved') then
+  begin
+    FNeedsDirty := True;
+    NoteEvent(Ev);
+    Exit;
+  end;
+  { a task can move into or out of review; another client can switch the
+    workspace, whose queue this is }
+  if (Ev.EvType = 'task') or (Ev.EvType = 'workspace') then FNeedsDirty := True;
   { Still worker-thread rules: this only builds strings and appends them to
     a locked list. The timer presents them. }
   NoteEvent(Ev);
@@ -3222,6 +3279,20 @@ var
   Where: string;
 begin
   if not FNotifyOn then Exit;
+
+  (* A held tool call waits five minutes and then is refused, so it is the
+     one thing here worth a toast while the desktop is in the background. *)
+  if Ev.EvType = 'permission_request' then
+  begin
+    QueueNotification('Needs you', IfThenStr(Ev.Line <> '', Ev.Line,
+      'A tool call is waiting for you to allow it'));
+    Exit;
+  end;
+  if (Ev.EvType = 'decision') and (Ev.Status = 'open') then
+  begin
+    QueueNotification('Needs you', 'A team asked you something (' + Ev.Id + ')');
+    Exit;
+  end;
 
   if Ev.EvType = 'job' then
   begin
@@ -3394,6 +3465,11 @@ begin
     end;
   end;
   ReloadUpdatedApps;
+  if FNeedsDirty then
+  begin
+    FNeedsDirty := False;
+    LoadNeedsYou;
+  end;
   if not FEventDirty then Exit;
   FEventDirty := False;
   { Coarse on purpose: the board is small and re-reading it is cheap, so a
@@ -5042,6 +5118,322 @@ begin
   else if Kind = 'session' then OpenSessionChat(Id);
 end;
 
+{ ---------------------------------------------------------- needs you -- }
+
+(* Needs you -- one queue for the operator's calls, as on the web desktop.
+
+   Three things wait on a person: a decision a team asked for, a tool call
+   the gateway is holding on a permissions "ask" rule, and a submitted task
+   no agent can give the verdict on. The held calls matter most here. The
+   gateway holds one only while a desktop is listening on its event feed,
+   and this desktop listens -- so before this window, a held call sat out
+   its five minutes with nothing on screen that could answer it. *)
+
+procedure TFormMain.NeedsClick(Sender: TObject);
+begin
+  OpenNeedsYou;
+end;
+
+procedure TFormMain.NeedsTimerTick(Sender: TObject);
+begin
+  LoadNeedsYou;
+end;
+
+procedure TFormMain.UpdateNeedsButton;
+var
+  N: Integer;
+begin
+  if (FNeedsBtn = nil) or (FDesktop = nil) then Exit;
+  N := NeedsYouCount(FNeeds);
+  FNeedsBtn.Text := Format('Needs you (%d)', [N]);
+  if FNeedsBtn.Visible <> (N > 0) then
+  begin
+    FNeedsBtn.Visible := N > 0;
+    { a corner panel's depth counts it }
+    FDesktop.Taskbar.Relayout;
+  end;
+end;
+
+procedure TFormMain.LoadNeedsYou;
+var
+  N: TNeedsYou;
+begin
+  if (FClient = nil) or FClosing then Exit;
+  { One read at a time. One asked for meanwhile runs after it, so the last
+    event of a burst is never the one that got lost. }
+  if FNeedsLoading then
+  begin
+    FNeedsAgain := True;
+    Exit;
+  end;
+  FNeedsLoading := True;
+  FNeedsAgain := False;
+  Async('Needs you',
+    procedure
+    begin
+      N := FClient.NeedsYou;
+    end,
+    procedure
+    begin
+      FNeedsLoading := False;
+      FNeeds := N;
+      UpdateNeedsButton;
+      if WindowAlive(FNeedsWin) then PaintNeedsYou;
+      if FNeedsAgain then LoadNeedsYou;
+    end);
+end;
+
+procedure TFormMain.OpenNeedsYou;
+begin
+  SetClientContext('Needs you');
+  if FNeedsWin <> nil then
+  begin
+    FNeedsWin.Restore;
+    LoadNeedsYou;
+    Exit;
+  end;
+  FNeedsWin := TrackWindow(FDesktop.CreateWindow('Needs you', 520, 380));
+  MarkLayoutDirty;
+  FNeedsShown := #0;   { paint whatever the last read had }
+  PaintNeedsYou;
+  LoadNeedsYou;
+end;
+
+(* The rows, rebuilt from FNeeds -- but only when the set of things waiting
+   changed. The 30-second re-read would otherwise wipe an answer half typed
+   into a free-text decision. *)
+procedure TFormMain.PaintNeedsYou;
+var
+  Sig: string;
+  I, J: Integer;
+  Row: TLayout;
+  E: TEdit;
+  M: TMemo;
+  B: TButton;
+  D: TDecisionRow;
+  R: TReviewRow;
+  A: TAskRow;
+
+  { Top-aligned rows lay out by Position.Y, and a new control starts at 0:
+    seeding each one below the last keeps them in the order made. }
+  procedure Place(C: TControl; Gap: Single);
+  begin
+    FNeedsY := FNeedsY + 1000;
+    C.Position.Y := FNeedsY;
+    C.Margins.Rect := TRectF.Create(8, Gap, 8, 0);
+    C.Align := TAlignLayout.Top;
+    C.Parent := FNeedsBox;
+  end;
+
+  function Say_(const Text_: string; Gap: Single; Bold: Boolean = False;
+    Muted: Boolean = False): TLabel;
+  begin
+    Result := TLabel.Create(FNeedsBox);
+    Result.WordWrap := True;
+    Result.AutoSize := True;
+    Result.Text := Text_;
+    if Bold then
+    begin
+      Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Style];
+      Result.TextSettings.Font.Style := [TFontStyle.fsBold];
+    end;
+    { dimmed rather than recoloured, so it reads under every style }
+    if Muted then Result.Opacity := 0.7;
+    Place(Result, Gap);
+  end;
+
+  function Buttons(Gap: Single): TLayout;
+  begin
+    Result := TLayout.Create(FNeedsBox);
+    Result.Height := 26;
+    Place(Result, Gap);
+  end;
+
+  function Btn(ARow: TLayout; const Caption, Tag: string): TButton;
+  begin
+    Result := TButton.Create(ARow);
+    Result.Position.X := ARow.ControlsCount * 1000 + 1000;
+    Result.Align := TAlignLayout.Left;
+    Result.Width := Max(64, 24 + Length(Caption) * 7);
+    Result.Margins.Rect := TRectF.Create(0, 0, 4, 0);
+    Result.Text := Caption;
+    Result.TagString := Tag;
+    Result.OnClick := NeedsActionClick;
+    Result.Parent := ARow;
+  end;
+
+begin
+  if FNeedsWin = nil then Exit;
+  Sig := '';
+  for D in FNeeds.Decisions do Sig := Sig + 'd' + D.Id + ';';
+  for A in FNeeds.Asks do Sig := Sig + 'a' + A.Id + ';';
+  for R in FNeeds.Reviews do Sig := Sig + 'r' + R.Project + '/' + R.Id + ';';
+  if (Sig = FNeedsShown) and (FNeedsBox <> nil) then Exit;
+  FNeedsShown := Sig;
+
+  { A new box, not a cleared one: its rows, edits and buttons go with it. }
+  FreeAndNil(FNeedsBox);
+  FNeedsBox := TVertScrollBox.Create(FNeedsWin);
+  FNeedsBox.Align := TAlignLayout.Client;
+  FNeedsBox.Parent := FNeedsWin.Client;
+  FNeedsY := 0;
+
+  if NeedsYouCount(FNeeds) = 0 then
+  begin
+    Say_('Nothing is waiting on you. Decisions a team asks for, permission ' +
+         'asks and verdicts only you can give show up here.', 10, False, True);
+    Exit;
+  end;
+
+  if Length(FNeeds.Decisions) > 0 then Say_('Decisions', 8, True);
+  for I := 0 to High(FNeeds.Decisions) do
+  begin
+    D := FNeeds.Decisions[I];
+    Say_(D.Id + ' from ' + D.AskedBy + ': ' + D.Question, 8);
+    if D.Task <> '' then
+      Say_('holds up ' + D.Task + ' on ' + D.Project, 2, False, True);
+    { A proposed rule shows the check itself: approving it holds every
+      future submit to this script, so it is read before it is approved. }
+    if (D.Kind = 'rule') and (D.Script <> '') then
+    begin
+      M := TMemo.Create(FNeedsBox);
+      M.ReadOnly := True;
+      M.WordWrap := True;
+      M.Height := 90;
+      M.Text := D.Script;
+      Place(M, 4);
+    end;
+    if Length(D.Choices) > 0 then
+    begin
+      Row := Buttons(4);
+      for J := 0 to High(D.Choices) do
+        Btn(Row, D.Choices[J], 'decide'#1 + D.Id + #1 + D.Choices[J]);
+    end
+    else
+    begin
+      Row := Buttons(4);
+      B := Btn(Row, 'Answer', 'decide'#1 + D.Id + #1);
+      B.Align := TAlignLayout.Right;
+      B.Margins.Rect := TRectF.Create(4, 0, 0, 0);
+      E := TEdit.Create(Row);
+      E.Align := TAlignLayout.Client;
+      E.TextPrompt := 'Your answer';
+      E.Parent := Row;
+      B.TagObject := E;
+    end;
+  end;
+
+  if Length(FNeeds.Asks) > 0 then Say_('Permission asks', 12, True);
+  for I := 0 to High(FNeeds.Asks) do
+  begin
+    A := FNeeds.Asks[I];
+    Say_(AskSummary(A.Tool, A.Resource, A.Args), 8);
+    if A.Reason <> '' then Say_(A.Reason, 2, False, True);
+    Row := Buttons(4);
+    Btn(Row, 'Allow once', 'ask'#1 + A.Id + #1'allow');
+    Btn(Row, 'Allow for this session', 'ask'#1 + A.Id + #1'session');
+    Btn(Row, 'Deny', 'ask'#1 + A.Id + #1'deny');
+  end;
+
+  if Length(FNeeds.Reviews) > 0 then Say_('Verdicts only you can give', 12, True);
+  for I := 0 to High(FNeeds.Reviews) do
+  begin
+    R := FNeeds.Reviews[I];
+    Say_(R.Id + ' on ' + R.Project + ': ' + R.Title, 8);
+    Say_('submitted by ' + R.SubmittedBy + ': ' +
+         IfThenStr(R.Evidence <> '', R.Evidence, '(no evidence)'), 2, False, True);
+    if R.Criteria <> '' then Say_('criteria: ' + R.Criteria, 2, False, True);
+    Row := Buttons(4);
+    Btn(Row, 'Accept', 'accept'#1 + R.Id + #1 + R.Project);
+    Btn(Row, 'Reject...', 'reject'#1 + R.Id + #1 + R.Project);
+  end;
+end;
+
+{ 'kind'#1'id'#1'value' -- what a Needs-you button carries. }
+procedure SplitNeedsTag(const S: string; out Kind, Id, Value: string);
+var
+  P: Integer;
+  Rest: string;
+begin
+  P := Pos(#1, S);
+  Kind := Copy(S, 1, P - 1);
+  Rest := Copy(S, P + 1, MaxInt);
+  P := Pos(#1, Rest);
+  Id := Copy(Rest, 1, P - 1);
+  Value := Copy(Rest, P + 1, MaxInt);
+end;
+
+procedure TFormMain.NeedsActionClick(Sender: TObject);
+var
+  B: TButton;
+  Kind, Id, Value: string;
+begin
+  if not (Sender is TButton) then Exit;
+  B := TButton(Sender);
+  SplitNeedsTag(B.TagString, Kind, Id, Value);
+  if Id = '' then Exit;
+  if (Kind = 'decide') and (Value = '') then
+  begin
+    if B.TagObject is TEdit then Value := Trim(TEdit(B.TagObject).Text);
+    if Value = '' then
+    begin
+      Inform('Needs you', 'Type an answer first.');
+      Exit;
+    end;
+  end;
+  if Kind = 'reject' then
+  begin
+    { the dialog's OK handler reads these }
+    FRejectTask := Id;
+    FRejectProject := Value;
+    AskText('Reject ' + Id, 'What is wrong? The builder gets this to act on.',
+            '', NeedsRejectAccepted);
+    Exit;
+  end;
+  B.Enabled := False;
+  SendNeedsAnswer(Kind, Id, Value, '');
+end;
+
+procedure TFormMain.NeedsRejectAccepted(Sender: TObject);
+var
+  Reason: string;
+begin
+  Reason := '';
+  if FDialogEdit <> nil then Reason := Trim(FDialogEdit.Text);
+  if Reason = '' then
+  begin
+    { the gateway refuses a reject with no reason; say so before asking it }
+    Inform('Needs you', 'A reject needs a reason the builder can act on.');
+    Exit;
+  end;
+  SendNeedsAnswer('reject', FRejectTask, FRejectProject, Reason);
+end;
+
+procedure TFormMain.SendNeedsAnswer(const Kind, Id, Value, Reason: string);
+var
+  Ok: Boolean;
+  Err: string;
+begin
+  Ok := False;
+  Err := '';
+  Async('Needs you',
+    procedure
+    begin
+      if Kind = 'decide' then Ok := FClient.AnswerDecision(Id, Value, Err)
+      else if Kind = 'ask' then Ok := FClient.AnswerAsk(Id, Value, Err)
+      else if Kind = 'accept' then Ok := FClient.GiveVerdict(Value, Id, True, '', Err)
+      else if Kind = 'reject' then Ok := FClient.GiveVerdict(Value, Id, False, Reason, Err);
+    end,
+    procedure
+    begin
+      { Answered elsewhere first, timed out, not one of the choices: the
+        gateway's words, then the queue as it is now. }
+      if not Ok then Inform('Needs you', Err);
+      FNeedsShown := #0;   { repaint even if nothing left: the button is off }
+      LoadNeedsYou;
+    end);
+end;
+
 { ----------------------------------------------------- process apps -- }
 
 
@@ -5554,6 +5946,7 @@ begin
   if FFilesWin   <> nil then Add('files', FFilesDir.Path, FFilesWin);
   if FBrowserWin <> nil then Add('browser', FCurrentPage, FBrowserWin);
   if FLogWin     <> nil then Add('log', '', FLogWin);
+  if FNeedsWin   <> nil then Add('needs', '', FNeedsWin);
   Keys := FChatWins.Keys.ToArray;
   for Key in Keys do
     if FChatWins.TryGetValue(Key, W) and (W <> nil) then Add('chat', Key, W);
@@ -5758,6 +6151,7 @@ begin
         Opened := FFilesWin;
       end
       else if Fn = 'log' then begin OpenLog; Opened := FLogWin; end
+      else if Fn = 'needs' then begin OpenNeedsYou; Opened := FNeedsWin; end
       else if Fn = 'browser' then begin OpenBrowser(Arg); Opened := FBrowserWin; end
       else if (Fn = 'chat') and (Arg <> '') then
       begin

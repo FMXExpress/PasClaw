@@ -742,14 +742,16 @@ ones it never got:
 ### Notifications (FireMonkey client)
 
 Long work finishes while you are looking at something else, which is the
-whole reason the FMX client turns three of these events into OS
-notifications through `TNotificationCenter`:
+whole reason the FMX client turns these events into OS notifications
+through `TNotificationCenter`:
 
 | Event | Notification |
 |---|---|
 | a job reaching `done` / `failed` | **Job done** / **Job failed** — an agent turn on a task, minutes later |
 | a `page` arriving | **Report ready**, titled with the question it answers |
 | an app reaching `exited` / `failed` | **App stopped** / **App failed** |
+| a `permission_request` | **Needs you**, with what the held call would do — it is refused after five minutes |
+| a `decision` opening | **Needs you**, with the decision's id |
 
 Terminal outcomes only. A job going from queued to running, a task turning
 active, the board being refetched — those are the tree's business, and a
