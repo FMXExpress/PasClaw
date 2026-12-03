@@ -18,6 +18,9 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | ✅ |
 | 7 | PasClaw style, light and dark | #674 | ✅ |
 | 8 | The shell's intent picker | `ASK_KINDS`, `createAppFrom` | ✅ |
+| 9 | Desktop pager | `[1] [2] [+]`, Ctrl+Alt+←/→ | ✅ |
+| 10 | The board: archive, task window and form, verdicts | the dock's project pane | ✅ |
+| 11 | Install the app suite | `/v1/suite` | ✅ |
 
 ## 1. App windows ✅
 
@@ -301,9 +304,8 @@ client did not have it.
   action knows it by name.
 - Under Wine, both schemes rendered. In light, the caption glyphs needed
   PasClaw's secondary text colour rather than white, or the title-bar
-  buttons of inactive windows vanished. The desktop icons' labels stay
-  white in light: they come from a role the scheme shares with the active
-  title's text.
+  buttons of inactive windows vanished. The desktop icons' labels stayed
+  white in light, nearly invisible; §12 fixed them.
 
 ## 8. The shell's intent picker ✅
 
@@ -346,3 +348,110 @@ where its answer will land. It holds the web shell's `ASK_KINDS`:
   - **Build with a team** started the team, opened the factory, and moved
     the picker to the team;
   - a message to the team reached its lead.
+
+## 9. The desktop pager ✅
+
+Desktops are window arrangements inside a workspace: each keeps its own
+windows, saved on the gateway, and switching is invisible to the agent.
+The FMX desktop had the switching code, but the Menu rework took away
+its only button (`Desk >`), so nothing reached it.
+
+- **The pager.** `1 2 … +` on the taskbar, the current desktop pressed
+  in, up to nine, as on the web. `+` makes a new one and goes there.
+  The tray takes a per-button width (`TagFloat`) for it.
+- **The keys.** Ctrl+Alt+Left/Right page desktops, as on the web. They
+  used to move to the next *workspace*: the switch that changes what
+  PasClaw remembers, on a two-key gesture. That is the Menu's **Switch
+  Workspace…** now.
+- **Two crashes this exposed, both older than the pager.**
+  - **Desktop icons.** `TRetroDesktop` kept a list of its icons that
+    freed icons never left, and the app frees and remakes them on every
+    board change. So `ArrangeIcons` wrote positions into freed memory,
+    and the heap corruption surfaced later as access violations
+    elsewhere. An icon now leaves the list as it is freed, and
+    `ClearIcons` frees only the project icons, not minimized windows'.
+  - **Closing every window.** The retro desktop frees a window later
+    than it closes it, so the window's `Notification` came after
+    `CloseAllWindows` had emptied the dictionaries it matches against.
+    Any field the hand-kept list missed was left pointing at a freed
+    window: `FStatus`, so a desktop with no Projects window crashed on
+    the next status line. `CloseAllWindows` now runs each window's
+    `Notification` as it closes it.
+
+## 10. The board ✅
+
+The web desktop's project pane, in the Projects window:
+
+- **Archive.** **Archive** files the selected project away, or brings it
+  back. It is a flag: nothing is moved or deleted, and nothing is asked
+  first. Archived projects leave the desktop icons and the Menu.
+  **Archived (n)** lists them too, marked "-- archived".
+- **Task rows** read as the web board's: the owner, a finding's cause,
+  "-- waiting for a verdict" for a task in review, and "-- waits on
+  T0001" for a todo task whose prerequisites are not done.
+- **A task's window**, on double-click, shows:
+  - the owner and what it waits on;
+  - the brief and the acceptance checks;
+  - the submission and its evidence, and the verdict with its note;
+  - the history from the board's activity log;
+  - the jobs (double-click one for its log).
+
+  Its buttons are **Edit**, **Run**, and **Accept** / **Reject** while
+  the task is in review. **Status** no longer cycles a task in review;
+  it points to the verdict.
+- **The task form**, for a new task and for an edit: the title, the
+  brief, the owner (from the roster), the acceptance checks, and what it
+  waits on (other tasks, as checkboxes). An edit sends only what
+  changed. An owner or prerequisite the lookup could not confirm is kept
+  and marked.
+- **Client library.**
+  - `TTaskRow` gains the owner, the checks, what it waits on, the
+    submission, the verdict and the finding. `TProjectRow` gains
+    `Archived`.
+  - `Projects(IncludeArchived, out ArchivedCount)`, `ArchiveProject`,
+    `Task`, `SaveTask` and `TaskActivity`.
+  - Pure and tested offline: `ParseTasks`, `ParseActivity`,
+    `TaskEditFrom`, `TaskEditJSON` and `TaskLine`.
+  - `SaveTask` answers the id rather than writing an out parameter. An
+    out string is cleared before the call starts, so a caller passing
+    one variable as both would have sent its edit as a new task. The
+    first version of the live test did exactly that.
+
+## 11. The app suite ✅
+
+**Menu → Install the App Suite…** (`POST /v1/suite`, `InstallSuite` in
+the client): Notes, Calendar, Mail and the rest, as ordinary projects. It
+says what it added, and what it skipped because a project already owns
+the name.
+
+## 12. Desktop icons that read, and say what they are ✅
+
+- **Labels.** Every style hard-codes its icon labels' colour, and no skin
+  changes it, so a skin that lightens the desktop leaves them unreadable.
+  That was white on PasClaw light's near-white desktop; OS/2 Warp's
+  near-black on navy and NeXTSTEP's black on dark grey were as bad. The
+  desktop now reads its own colour from the style (`BackColor`), and each
+  label keeps the style's colour while the contrast is at least 4.5:1
+  (WCAG AA). Below that it takes the style's outline ink, and failing
+  that black or white.
+- **Drawings.** `TRetroDesktopIcon.Glyph` shows a drawing in place of the
+  style's one generic glyph, and keeps it across style changes.
+  `uDesktopGlyphs.pas` has 22, on a 32 x 32 grid:
+  - folder, app, page, notes, chat, disk, globe, brain, gear;
+  - mail, calendar, to-do, library, cookbook, terminal, chart, photo;
+  - music, code, game, clock, robot.
+
+  Fills are fixed colours. Outlines are drawn in the style's ink, so they
+  still fit each style.
+- **Two lines.** A label too wide for the icon breaks after the last word
+  that fits; a single word too wide breaks inside it. A second line that
+  still does not fit ends in "…", and the full name is the icon's hint.
+  The break is made in code: left to the renderer's word wrap, a third
+  line would run under the icon below. Icons are 78 tall now, the grid
+  88, and the selection covers the label's lines, not the space under
+  the glyph.
+- **Which drawing.** The project's icon hint picks one when it names a
+  specific drawing. Next comes a word in the name or title (Calendar,
+  Cookbook, Budget, Chess, Agent...), because the suite's hints were
+  chosen from the web desktop's eight and say "page" for Calendar. After
+  that, the hint's generic drawing; then an app, or a folder.

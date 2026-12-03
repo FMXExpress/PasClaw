@@ -324,6 +324,7 @@
             <Form>FormMain</Form>
             <FormType>fmx</FormType>
         </DCCReference>
+        <DCCReference Include="uDesktopGlyphs.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Api.pas"/>
         <DCCReference Include="..\src\pkg\json\PasClaw.JSON.pas"/>
         <DCCReference Include="..\src\pkg\utils\PasClaw.Utils.pas"/>

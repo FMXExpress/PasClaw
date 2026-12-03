@@ -41,7 +41,7 @@ uses
   FMX.Objects, FMX.TreeView, FMX.WebBrowser, FMX.ScrollBox,
   FMX.Platform,   { IFMXSystemAppearanceService: whether the system is dark }
   FMX.Controls.Presentation, FMX.TabControl,
-  FMX.RetroWindows, FMX.RetroSkins,
+  FMX.RetroWindows, FMX.RetroSkins, uDesktopGlyphs,
   PasClaw.Client.Api,
   PasClaw.Client.Markdown;
 
@@ -209,6 +209,25 @@ type
     FLaunchList: TListBox;
     FLaunchStatus: TLabel;
     FLaunchTemplates, FLaunchTeams: TStringList;
+    (* The desktop pager: desktops 1..9 and "+" on the taskbar -- window
+       arrangements inside this workspace, as the web desktop's [1] [2] [+].
+       FDeskBtns[0] is "+". FDeskCount 0 is "not read yet": no pager. *)
+    FDeskBtns: array[0..9] of TButton;
+    FDeskCur, FDeskCount: Integer;
+    (* One switch in flight. Two at once can finish in either order, each
+       restoring whichever layout the gateway called current by then, and
+       leave FDeskCur naming a desk other than the one on screen -- so the
+       next save writes over the wrong desk. A target picked meanwhile waits
+       here (the latest one wins) and goes when the first lands. *)
+    FDeskSwitching: Boolean;
+    FDeskPending: Integer;
+    { The board: archived projects listed too, and how many there are. }
+    FShowArchived: Boolean;
+    FArchivedCount: Integer;
+    FArchiveToggle: TButton;
+    { A task's detail window ("p/t") and its form ("form:p/t"), by key. }
+    FTaskWins: TDictionary<string, TRetroWindow>;
+    FVerdictProject, FVerdictTask: string;
     { The shell's intent picker -- the web desktop's ASK_KINDS -- and what
       its entries name: the templates "Build with a team" starts, and the
       live teams a "Tell the ... team" entry talks to. }
@@ -430,8 +449,23 @@ type
     procedure MenuClick(Sender: TObject);
     procedure NewProjectClick(Sender: TObject);
     procedure RefreshClick(Sender: TObject);
-    procedure NextWorkspaceClick(Sender: TObject);
-    procedure NextDesktopClick(Sender: TObject);
+    { ---- the desktop pager ---- }
+    procedure PaintPager;
+    procedure DeskPagerClick(Sender: TObject);
+    procedure SwitchToDesktop(N: Integer);
+    { ---- the board: archive, a task's detail and its form, the suite ---- }
+    procedure TreeArchiveClick(Sender: TObject);
+    procedure ArchiveToggleClick(Sender: TObject);
+    procedure OpenTaskDetail(const Project, TaskId: string);
+    procedure LoadTaskDetail(const Key: string);
+    procedure TaskDetailAction(Sender: TObject);
+    procedure TaskJobDblClick(Sender: TObject);
+    procedure TaskAcceptConfirmed(Sender: TObject);
+    procedure OpenTaskForm(const Project, TaskId: string);
+    procedure BuildTaskForm(const Project, TaskId: string; const Before: TTaskRow;
+      const Agents: TAgentRows; const Tasks: TTaskRows; BoardOk: Boolean);
+    procedure TaskFormSave(Sender: TObject);
+    procedure InstallSuiteClick(Sender: TObject);
     procedure TreeDblClick(Sender: TObject);
     procedure IconOpen(Sender: TObject);
     procedure StyleChange(Sender: TObject);
@@ -548,7 +582,6 @@ type
     procedure OpenSelected;
     procedure TreeOpenClick(Sender: TObject);
     procedure TreeNewTaskClick(Sender: TObject);
-    procedure TreeNewTaskAccepted(Sender: TObject);
     procedure TreeRunTaskClick(Sender: TObject);
     procedure TreeRunTaskAccepted(Sender: TObject);
     procedure TreeStatusClick(Sender: TObject);
@@ -834,6 +867,32 @@ type
 
   TShellKind = record
     Id, Caption, Where: string;
+  end;
+
+  { A task's detail window: owned by it, so it goes when the window does. }
+  TTaskView = class(TComponent)
+  public
+    Project, TaskId: string;
+    Row: TTaskRow;
+    Head: TLabel;
+    Body: TMemo;
+    Jobs: TListBox;
+    BEdit, BRun, BAccept, BReject: TButton;
+  end;
+
+  { A task's form, new or editing: the task as it was, and the controls. }
+  TTaskFormView = class(TComponent)
+  public
+    Project, TaskId: string;
+    Before: TTaskRow;
+    TitleEdit: TEdit;
+    Notes, Checks: TMemo;
+    Owner: TComboBox;
+    Waits: TListBox;
+    Status: TLabel;
+    Save: TButton;
+    { index-aligned with Owner's items (0 is "nobody") and Waits' }
+    OwnerIds, WaitIds: TClientStrings;
   end;
 
 const
@@ -1130,6 +1189,7 @@ begin
   FFactories := TObjectDictionary<string, TObject>.Create([doOwnsValues]);
   FLaunchTemplates := TStringList.Create;
   FLaunchTeams := TStringList.Create;
+  FTaskWins := TDictionary<string, TRetroWindow>.Create;
   FPendingSlugs := TStringList.Create;
   FBrowsers   := TObjectList<TWebBrowser>.Create(False);
   FHtmlFiles  := TDictionary<string, string>.Create;
@@ -1234,8 +1294,9 @@ begin
         Exit;
       end;
       FWorkspaces := FClient.Workspaces;
-      FProjects := FClient.Projects;
+      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
       State := FClient.DesktopState;
+      if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
     end,
     procedure
     begin
@@ -1247,6 +1308,7 @@ begin
       Say('Connected to PasClaw ' + Ver + ' at ' + Gateway);
       ApplyWorkspaces;
       ApplyProjects;
+      PaintPager;
       StartEventWatch;
       { Events say when the queue changes; the timer is the backstop for
         one missed while the feed reconnected. }
@@ -1355,6 +1417,7 @@ begin
   FreeAndNil(FFactories);
   FreeAndNil(FLaunchTemplates);
   FreeAndNil(FLaunchTeams);
+  FreeAndNil(FTaskWins);
   FreeAndNil(FPendingSlugs);
   FreeAndNil(FCmdLock);
   FreeAndNil(FChatRuns);
@@ -1391,8 +1454,17 @@ begin
   { F11 = the whole point of the native client: the app becomes the desktop. }
   if Key = vkF11 then
     FullScreen := not FullScreen
-  else if (Key = vkRight) and (ssCtrl in Shift) and (ssAlt in Shift) then
-    NextWorkspaceClick(nil)
+  (* Ctrl+Alt+Left/Right pages DESKTOPS, as on the web desktop. It used to
+     move to the next workspace -- the consequential switch, the one that
+     changes what PasClaw remembers, on a two-finger gesture; that is the
+     Menu's Switch Workspace now, behind its dialog. *)
+  else if ((Key = vkRight) or (Key = vkLeft)) and (ssCtrl in Shift) and
+          (ssAlt in Shift) then
+  begin
+    if (Key = vkRight) and (FDeskCur < FDeskCount) then SwitchToDesktop(FDeskCur + 1)
+    else if (Key = vkLeft) and (FDeskCur > 1) then SwitchToDesktop(FDeskCur - 1);
+    Key := 0;
+  end
   { Ctrl+K raises the shell from anywhere, as on the web desktop: what
     makes it the desktop's command line rather than one more window. }
   else if (ssCtrl in Shift) and ((Key = vkK) or (UpCase(Char(KeyChar)) = 'K')) then
@@ -1487,6 +1559,7 @@ begin
     FTreeWin := nil;
     FTree := nil;         { owned by the window }
     FStatus := nil;
+    FArchiveToggle := nil;
     Exit;
   end;
 
@@ -1637,6 +1710,11 @@ begin
     end;
   end;
 
+  Keys := FTaskWins.Keys.ToArray;
+  for I := 0 to High(Keys) do
+    if FTaskWins[Keys[I]] = AComponent then
+      FTaskWins.Remove(Keys[I]);
+
   Keys := FAppWins.Keys.ToArray;
   for I := 0 to High(Keys) do
   begin
@@ -1667,6 +1745,9 @@ end;
 { ----------------------------------------------------------------- shell -- }
 
 procedure TFormMain.BuildDesktop;
+var
+  I: Integer;
+  B: TButton;
 begin
   FDesktop := TRetroDesktop.Create(Self);
   FDesktop.Parent := Self;
@@ -1683,6 +1764,29 @@ begin
   FNeedsBtn.OnClick := NeedsClick;
   FShellBtn := FDesktop.Taskbar.AddTrayButton('Ask PasClaw');
   FShellBtn.OnClick := ShellClick;
+  (* The pager, left of those: "1 2 ... 9" and "+". The first added is
+     outermost, so "+" goes first and 9 down to 1 after it, which reads
+     1 2 + left to right. Hidden until the desktops are read. *)
+  for I := 0 to 9 do
+  begin
+    if I = 0 then
+    begin
+      B := FDesktop.Taskbar.AddTrayButton('+');
+      B.Hint := 'New desktop';
+      FDeskBtns[0] := B;
+    end
+    else
+    begin
+      B := FDesktop.Taskbar.AddTrayButton(IntToStr(10 - I));
+      B.Hint := 'Desktop ' + IntToStr(10 - I);
+      FDeskBtns[10 - I] := B;
+    end;
+    B.TagFloat := 28;
+    if I = 0 then B.Tag := 0 else B.Tag := 10 - I;
+    B.StaysPressed := True;
+    B.Visible := False;
+    B.OnClick := DeskPagerClick;
+  end;
   FDesktop.Taskbar.Relayout;
 end;
 
@@ -1750,6 +1854,8 @@ begin
   Bar.Align := TAlignLayout.Bottom;
   Bar.Height := 30;
   Act(Bar, 'Rename',   'Rename the selected project', TreeRenameClick, 74);
+  Act(Bar, 'Archive',  'File the selected project away, or bring it back: ' +
+      'nothing is moved or deleted', TreeArchiveClick, 70);
   Act(Bar, 'Delete',   'Delete the selected project and everything under it',
       TreeDeleteClick, 66);
   Act(Bar, 'Refresh',  'Re-read the board', RefreshClick, 72);
@@ -1761,6 +1867,17 @@ begin
   Act(Bar, 'New Project', '', NewProjectClick, 106);
   Act(Bar, 'Edit App',    'Edit the selected project''s app source',
       TreeOpenAppSourceClick, 84);
+  { "Archived (3)": shown only when there is an archive }
+  FArchiveToggle := TButton.Create(FTreeWin);
+  FArchiveToggle.Parent := Bar;
+  FArchiveToggle.Align := TAlignLayout.Left;
+  FArchiveToggle.Width := 110;
+  FArchiveToggle.Margins.Rect := TRectF.Create(3, 2, 0, 2);
+  FArchiveToggle.Hint := 'List the archived projects too';
+  FArchiveToggle.OnClick := ArchiveToggleClick;
+  FArchiveToggle.Visible := FShowArchived or (FArchivedCount > 0);
+  if FShowArchived then FArchiveToggle.Text := 'Hide Archived'
+  else FArchiveToggle.Text := Format('Archived (%d)', [FArchivedCount]);
 
   Bar := TLayout.Create(FTreeWin);
   Bar.Parent := FTreeWin.Client;
@@ -1844,7 +1961,7 @@ begin
   Async('Board',
     procedure
     begin
-      FProjects := FClient.Projects;
+      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
     end,
     procedure
     begin
@@ -1862,6 +1979,7 @@ procedure TFormMain.ApplyProjects;
 var
   I: Integer;
   Icon: TRetroDesktopIcon;
+  Key: string;
 begin
   { Still synchronous, and still the most expensive thing on this thread:
     one call per project for its tasks and one per task for its jobs. That
@@ -1870,13 +1988,16 @@ begin
 
   { Desktop icons, one per project. Rebuilt wholesale: the set is small and
     a diff would be more code than it saves. }
-  for I := FDesktop.ChildrenCount - 1 downto 0 do
-    if FDesktop.Children[I] is TRetroDesktopIcon then
-      TRetroDesktopIcon(FDesktop.Children[I]).Free;
+  FDesktop.ClearIcons;
 
   for I := 0 to High(FProjects) do
   begin
+    if FProjects[I].Archived then Continue;
     Icon := FDesktop.CreateIcon(FProjects[I].Title);
+    { a drawing for what the project is -- mail, a calendar, recipes --
+      from its icon hint, name or title; else an app or a folder }
+    Icon.Glyph := MakeDesktopGlyph(Icon, DesktopGlyphName(FProjects[I].Icon,
+      FProjects[I].Name, FProjects[I].Title, FProjects[I].HasApp));
     Icon.Tag := I;
     Icon.OnOpen := IconOpen;
     (* Behind the windows.
@@ -1892,6 +2013,16 @@ begin
   end;
   FDesktop.ArrangeIcons;
   Say(Format('%d project(s)', [Length(FProjects)]));
+  if FArchiveToggle <> nil then
+  begin
+    { said only when there is an archive to show, or it is showing }
+    FArchiveToggle.Visible := FShowArchived or (FArchivedCount > 0);
+    if FShowArchived then FArchiveToggle.Text := 'Hide Archived'
+    else FArchiveToggle.Text := Format('Archived (%d)', [FArchivedCount]);
+  end;
+  { open task windows follow the board }
+  for Key in FTaskWins.Keys.ToArray do
+    if Copy(Key, 1, 5) <> 'form:' then LoadTaskDetail(Key);
 end;
 
 procedure TFormMain.RebuildTree;
@@ -1931,6 +2062,7 @@ begin
     PNode.Text := FProjects[I].Title;
     if FProjects[I].OpenTasks > 0 then
       PNode.Text := PNode.Text + '  (' + IntToStr(FProjects[I].OpenTasks) + ')';
+    if FProjects[I].Archived then PNode.Text := PNode.Text + '  -- archived';
     Ref := NewRef(nkProject, FProjects[I].Name, '', '',
                   FProjects[I].HasApp and FProjects[I].AppReady);
     PNode.TagObject := Ref;
@@ -1974,7 +2106,8 @@ begin
     begin
       TNode := TTreeViewItem.Create(FTree);
       TNode.Parent := PNode;
-      TNode.Text := Tasks[J].Id + '  [' + Tasks[J].Status + ']  ' + Tasks[J].Title;
+      { owner, finding, and what it is waiting for, as the web board says it }
+      TNode.Text := TaskLine(Tasks[J]);
       TNode.TagObject := NewRef(nkTask, FProjects[I].Name, Tasks[J].Id, '', False);
 
       if Tasks[J].Jobs = 0 then Continue;
@@ -2317,6 +2450,7 @@ begin
   Sep;
   Item('Projects',        'tree',       False);
   Item('New Project...',  'newproject', False);
+  Item('Install the App Suite...', 'suite', False);
   Sep;
 
   { The live half: every project, with its app and its task list under it.
@@ -2325,6 +2459,8 @@ begin
   for I := 0 to High(FProjects) do
   begin
     Row := FProjects[I];
+    { filed away: the board's "show archived" is where it is }
+    if Row.Archived then Continue;
     Item(Row.Title, 'project:' + Row.Name, False);
     { Tasks under the project that owns them, so the level below a project
       is reachable in one gesture instead of Projects-then-find-the-row. }
@@ -2400,6 +2536,7 @@ begin
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
+  else if Action = 'suite' then InstallSuiteClick(nil)
   else if Action = 'pickws' then PickWorkspaceClick(nil)
   else if Action = 'newws' then NewWorkspaceClick(nil)
   else if Action = 'display' then OpenDisplayProperties
@@ -2528,8 +2665,10 @@ begin
       { Fetched here rather than by RestoreDesktopState below, so the whole
         switch is ONE trip off the UI thread instead of one plus another. }
       FWorkspaces := FClient.Workspaces;
-      FProjects := FClient.Projects;
+      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
       State := FClient.DesktopState;
+      { desktops belong to a workspace: the one arrived in has its own }
+      if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
     end,
     procedure
     begin
@@ -2540,6 +2679,7 @@ begin
       end;
       ApplyWorkspaces;
       ApplyProjects;
+      PaintPager;
       RestoreDesktopStateFrom(State);
       { decisions and reviews belong to a workspace }
       LoadNeedsYou;
@@ -2619,59 +2759,6 @@ begin
   RefreshProjects;
 end;
 
-(* Cycle desktops: save the arrangement being left, advance (wrapping,
-   creating desktop 2 the first time), restore the one entered. Cheap and
-   invisible to the agent -- the whole difference from WS >. *)
-procedure TFormMain.NextDesktopClick(Sender: TObject);
-var
-  Cur, Cnt: Integer;
-  Ok: Boolean;
-  State: string;
-begin
-  Cur := 0;
-  Cnt := 0;
-  Ok := False;
-  State := '';
-  (* Read where we are, THEN save, THEN switch -- and the middle step has to
-     happen on the UI thread between the other two, because it walks the
-     live window list. So this is two async steps with a synchronous save
-     pinned between them, rather than one closure doing all three. *)
-  Async('Desktops',
-    procedure
-    begin
-      Ok := FClient.Desktops(Cur, Cnt);
-    end,
-    procedure
-    var
-      Target, Leaving: Integer;
-    begin
-      if not Ok then Exit;
-      Leaving := Cur;
-      { Named, not "current": the switch below moves what current means, and
-        an autosave queued by the closing windows would otherwise land
-        here. }
-      SaveDesktopStateTo(Leaving);
-      if Cnt < 2 then Target := 2       { first press creates a second desktop }
-      else if Cur >= Cnt then Target := 1
-      else Target := Cur + 1;
-      Ok := False;
-      Async('Desktops',
-        procedure
-        begin
-          Ok := FClient.SwitchDesktop(Target, Cur, Cnt);
-          { The arriving desk's layout, in the same trip. }
-          if Ok then State := FClient.DesktopState;
-        end,
-        procedure
-        begin
-          if not Ok then Exit;
-          CloseAllWindows;
-          RestoreDesktopStateFrom(State);
-          Say(Format('Desktop %d of %d', [Cur, Cnt]));
-        end);
-    end);
-end;
-
 (* Tear down every window and forget every handle to one.
 
    Three call sites needed this and each kept its own list of fields to nil,
@@ -2683,12 +2770,28 @@ end;
 procedure TFormMain.CloseAllWindows;
 var
   WasRestoring: Boolean;
+  W: TRetroWindow;
 begin
   WasRestoring := FRestoring;
   FRestoring := True;
   try
     while FDesktop.WindowCount > 0 do
-      FDesktop.Windows[0].Close;
+    begin
+      W := FDesktop.Windows[0];
+      (* The window's bookkeeping, NOW. RemoveWindow defers the free -- a
+         close is usually a click on the window's own button -- and its
+         Notification comes with the free, later: after this has cleared
+         the dictionaries Notification matches a window against, and after
+         the arriving desk may have opened new windows in the fields. So a
+         field this list below forgot was left pointing at a freed window.
+         FStatus was one: switch to a desk with no Projects window and the
+         next status line was written into a freed label. Notification is
+         the one place that knows every window's fields; running it here
+         makes the list below a backstop rather than the whole of it. The
+         second call, at the free, finds nothing left to match. *)
+      Notification(W, TOperation.opRemove);
+      W.Close;
+    end;
   finally
     FRestoring := WasRestoring;
   end;
@@ -2698,6 +2801,8 @@ begin
   FAppBrowsers.Clear;
   FAppPageUrls.Clear;
   FAppHeldBars.Clear;
+  FTaskWins.Clear;
+  FArchiveToggle := nil;
   FAppUpdateLock.Acquire;
   try
     FAppDirty.Clear;
@@ -2707,7 +2812,7 @@ begin
   FRunWins.Clear; FRunLogs.Clear; FRunHeads.Clear;
   FStylePicker := nil; FStyleList := nil; FSkinList := nil;
   FLibraryWin := nil; FLibraryList := nil;
-  FTreeWin := nil; FTree := nil;
+  FTreeWin := nil; FTree := nil; FStatus := nil;
   FLogWin := nil; FLogMemo := nil;
   FFilesWin := nil; FFilesList := nil; FFilesPath := nil;
   FHexWin := nil; FHexMemo := nil;
@@ -2722,22 +2827,6 @@ begin
   { The layout is now empty by construction; do not let that be written
     over the desk we are about to arrive at before it is restored. }
   FLayoutDirty := False;
-end;
-
-procedure TFormMain.NextWorkspaceClick(Sender: TObject);
-var
-  I, Cur: Integer;
-begin
-  if Length(FWorkspaces) = 0 then Exit;
-  Cur := 0;
-  for I := 0 to High(FWorkspaces) do
-    if FWorkspaces[I].Active then Cur := I;
-  Cur := (Cur + 1) mod Length(FWorkspaces);
-  { Saving this workspace's arrangement, closing its windows and clearing
-    the versions all happen in SwitchToWorkspace -- switching is meant to
-    feel like walking into a different room, which only works if the room
-    you left is still as you left it, and that is one rule, in one place. }
-  SwitchToWorkspace(FWorkspaces[Cur].Name);
 end;
 
 procedure TFormMain.IconOpen(Sender: TObject);
@@ -2795,7 +2884,8 @@ begin
       { Runnable, not "is it a page": an app the runner would refuse must go
         down the open path, or the Run window opens on a dead button. }
       if Ref.Runnable then OpenRun(Ref.Project) else OpenApp(Ref.Project);
-    nkTask: OpenChat(Ref.Project);
+    { what the task is held to, what was claimed, what was decided }
+    nkTask: OpenTaskDetail(Ref.Project, Ref.TaskId);
     nkJob:  OpenJobLog(Ref.Project, Ref.TaskId, Ref.JobId);
   end;
 end;
@@ -2822,37 +2912,9 @@ begin
   { Every node knows its project, so a task can be added with a job selected
     -- the tree is a hierarchy and asking the user to click the right level
     of it first is a rule with no reason behind it. }
-  FTreeProject := Ref.Project;
-  AskText('New task', 'What needs doing in ' + Ref.Project + '?', '',
-          TreeNewTaskAccepted);
-end;
-
-procedure TFormMain.TreeNewTaskAccepted(Sender: TObject);
-var
-  Title, Id, Project, Err: string;
-begin
-  if (FDialogEdit = nil) or (FTreeProject = '') then Exit;
-  Title := Trim(FDialogEdit.Text);
-  if Title = '' then Exit;
-  Project := FTreeProject;
-  Id := '';
-  Err := '';
-  Async('Board',
-    procedure
-    begin
-      Id := FClient.CreateTask(Project, Title);
-      if Id = '' then Err := FClient.LastError;
-    end,
-    procedure
-    begin
-      if Id = '' then
-      begin
-        Say('Could not add the task: ' + Err);
-        Exit;
-      end;
-      Say('Added ' + Id + ' to ' + Project);
-      RefreshProjects;
-    end);
+  { a task is more than a title on a board a team works: who owns it, what
+    the verdict checks, what it waits on -- the form, not a one-line prompt }
+  OpenTaskForm(Ref.Project, '');
 end;
 
 (* Run Task -- the step the desktop was missing.
@@ -2945,14 +3007,22 @@ begin
         begin
           if Tasks[J].Status = 'todo' then Next := 'active'
           else if Tasks[J].Status = 'active' then Next := 'done'
+          { a submission waits for a verdict, which says why: not a cycle }
+          else if Tasks[J].Status = 'review' then Next := ''
           else Next := 'todo';
           Break;
         end;
+      if Next = '' then Exit;
       Ok := FClient.UpdateTaskStatus(Project, Task, Next);
       if not Ok then Err := FClient.LastError;
     end,
     procedure
     begin
+      if Next = '' then
+      begin
+        Say(Task + ' is waiting for a verdict: open it to accept or reject it.');
+        Exit;
+      end;
       if not Ok then
       begin
         Say('Could not update it: ' + Err);
@@ -6208,6 +6278,731 @@ begin
     end);
 end;
 
+{ ------------------------------------------------ the desktop pager -- }
+
+(* [1] [2] [+] on the taskbar: the desktops of this workspace, the current
+   one pressed in. Window arrangements, cheap and invisible to the agent --
+   the whole difference from a workspace. Up to nine, as on the web. *)
+procedure TFormMain.PaintPager;
+var
+  N: Integer;
+begin
+  if FDeskBtns[0] = nil then Exit;
+  for N := 1 to 9 do
+  begin
+    FDeskBtns[N].Visible := (FDeskCount > 0) and (N <= FDeskCount);
+    FDeskBtns[N].IsPressed := N = FDeskCur;
+  end;
+  FDeskBtns[0].Visible := (FDeskCount > 0) and (FDeskCount < 9);
+  FDeskBtns[0].IsPressed := False;
+  FDesktop.Taskbar.Relayout;
+end;
+
+procedure TFormMain.DeskPagerClick(Sender: TObject);
+var
+  N: Integer;
+begin
+  N := (Sender as TButton).Tag;
+  if N = 0 then N := FDeskCount + 1;     { "+": a new one, and go there }
+  SwitchToDesktop(N);
+end;
+
+(* Save the arrangement being left -- to that desk BY NUMBER, so an autosave
+   the closing windows queue cannot land on the desk being entered -- then
+   switch, then put back the arriving one's windows. *)
+procedure TFormMain.SwitchToDesktop(N: Integer);
+var
+  Cur, Cnt: Integer;
+  Ok: Boolean;
+  State, Err: string;
+begin
+  if (FDeskCount = 0) or (N < 1) or (N > 9) or (N > FDeskCount + 1) then Exit;
+  if FDeskSwitching then
+  begin
+    FDeskPending := N;              { goes when the one in flight lands }
+    Exit;
+  end;
+  if N = FDeskCur then
+  begin
+    PaintPager;                     { a click on the pressed one }
+    Exit;
+  end;
+  FDeskSwitching := True;
+  SaveDesktopStateTo(FDeskCur);
+  Ok := False;
+  State := '';
+  Err := '';
+  Async('Desktops',
+    procedure
+    begin
+      Ok := FClient.SwitchDesktop(N, Cur, Cnt);
+      { the arriving desk's layout BY NUMBER, not "current": another client
+        may move current between these two calls }
+      if Ok then State := FClient.DesktopStateFor(Cur)
+      else Err := FClient.LastError;
+    end,
+    procedure
+    var
+      Next: Integer;
+    begin
+      FDeskSwitching := False;
+      if not Ok then
+        Say('Could not switch desktop: ' + Err)
+      else
+      begin
+        FDeskCur := Cur;
+        FDeskCount := Cnt;
+        CloseAllWindows;
+        RestoreDesktopStateFrom(State);
+        Say(Format('Desktop %d of %d', [Cur, Cnt]));
+      end;
+      PaintPager;
+      Next := FDeskPending;
+      FDeskPending := 0;
+      if (Next > 0) and (Next <> FDeskCur) then SwitchToDesktop(Next);
+    end);
+end;
+
+{ --------------------------------------------------------- the board -- }
+
+(* Archive: the answer to a finished project, and the reason Delete is not
+   the only one. A flag -- the app, the board and the conversation stay
+   exactly where they are, the project leaves the list, the desktop and
+   the Menu -- so it asks nothing first, and the undo is the same button. *)
+procedure TFormMain.TreeArchiveClick(Sender: TObject);
+var
+  Ref: TNodeRef;
+  Row: TProjectRow;
+  Project, Err: string;
+  ToArchive, Ok: Boolean;
+begin
+  if not SelectedRef(Ref) then
+  begin
+    Say('Select a project first.');
+    Exit;
+  end;
+  Project := Ref.Project;
+  ToArchive := not (ProjectByName(Project, Row) and Row.Archived);
+  Ok := False;
+  Err := '';
+  Async('Board',
+    procedure
+    begin
+      Ok := FClient.ArchiveProject(Project, ToArchive, Err);
+    end,
+    procedure
+    begin
+      if not Ok then
+      begin
+        Say('Could not ' + IfThenStr(ToArchive, 'archive', 'unarchive') + ' it: ' + Err);
+        Exit;
+      end;
+      if ToArchive then
+        Say(Project + ' is archived. "Archived" on the board brings it back.')
+      else
+        Say(Project + ' is back in the list.');
+      RefreshProjects;
+    end);
+end;
+
+procedure TFormMain.ArchiveToggleClick(Sender: TObject);
+begin
+  FShowArchived := not FShowArchived;
+  RefreshProjects;
+end;
+
+(* A task's window: what the work is held to, what was claimed, what was
+   decided, then its runs and who did what -- the web board's expanded
+   row. And what can be done about it from here: edit it, run it, or give
+   the verdict a submission waits for. *)
+procedure TFormMain.OpenTaskDetail(const Project, TaskId: string);
+var
+  Key: string;
+  W: TRetroWindow;
+  V: TTaskView;
+  Bar: TLayout;
+  L: TLabel;
+
+  function Btn(const Caption, AHint: string; Code: Integer): TButton;
+  begin
+    Result := TButton.Create(W);
+    Result.Parent := Bar;
+    Result.Align := TAlignLayout.Left;
+    Result.Width := 74;
+    Result.Margins.Rect := TRectF.Create(3, 2, 0, 2);
+    Result.Text := Caption;
+    Result.Hint := AHint;
+    Result.Tag := Code;
+    Result.OnClick := TaskDetailAction;
+  end;
+
+begin
+  Key := Project + '/' + TaskId;
+  if FTaskWins.TryGetValue(Key, W) and (W <> nil) then
+  begin
+    W.Restore;
+    FDesktop.ActivateWindow(W);
+    LoadTaskDetail(Key);
+    Exit;
+  end;
+  W := TrackWindow(FDesktop.CreateWindow(TaskId + ' -- ' + Project, 520, 460));
+  FTaskWins.AddOrSetValue(Key, W);
+  V := TTaskView.Create(W);
+  V.Project := Project;
+  V.TaskId := TaskId;
+  W.TagObject := V;
+
+  V.Head := TLabel.Create(W);
+  V.Head.Parent := W.Client;
+  V.Head.Align := TAlignLayout.Top;
+  V.Head.Height := 34;
+  V.Head.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+  V.Head.WordWrap := True;
+  V.Head.Text := 'Loading ' + TaskId + '...';
+
+  Bar := TLayout.Create(W);
+  Bar.Parent := W.Client;
+  Bar.Align := TAlignLayout.Top;
+  Bar.Position.Y := 1000;
+  Bar.Height := 30;
+  V.BEdit := Btn('Edit', 'Owner, acceptance checks, what it waits on', 1);
+  V.BRun := Btn('Run', 'Hand this task to PasClaw; its job shows below', 2);
+  V.BAccept := Btn('Accept', 'Accept the submission: the task is done', 3);
+  V.BReject := Btn('Reject', 'Send it back to its builder with a reason', 4);
+  V.BEdit.Visible := False;
+  V.BRun.Visible := False;
+  V.BAccept.Visible := False;
+  V.BReject.Visible := False;
+
+  V.Jobs := TListBox.Create(W);
+  V.Jobs.Parent := W.Client;
+  V.Jobs.Align := TAlignLayout.Bottom;
+  V.Jobs.Height := 96;
+  V.Jobs.Margins.Rect := TRectF.Create(8, 0, 8, 6);
+  V.Jobs.OnDblClick := TaskJobDblClick;
+  L := TLabel.Create(W);
+  L.Parent := W.Client;
+  L.Align := TAlignLayout.Bottom;
+  L.Height := 20;
+  L.Margins.Rect := TRectF.Create(8, 2, 8, 0);
+  L.Text := 'Jobs -- double-click one for its log';
+
+  V.Body := TMemo.Create(W);
+  V.Body.Parent := W.Client;
+  V.Body.Align := TAlignLayout.Client;
+  V.Body.Margins.Rect := TRectF.Create(8, 4, 8, 4);
+  V.Body.ReadOnly := True;
+  V.Body.TextSettings.WordWrap := True;
+
+  MarkLayoutDirty;
+  LoadTaskDetail(Key);
+end;
+
+procedure TFormMain.LoadTaskDetail(const Key: string);
+var
+  W: TRetroWindow;
+  V: TTaskView;
+  Project, TaskId: string;
+  Row: TTaskRow;
+  Jobs: TJobRows;
+  Acts: TActivityRows;
+  Ok: Boolean;
+begin
+  if not (FTaskWins.TryGetValue(Key, W) and (W <> nil) and
+          (W.TagObject is TTaskView)) then Exit;
+  V := TTaskView(W.TagObject);
+  Project := V.Project;
+  TaskId := V.TaskId;
+  Ok := False;
+  Async('Task',
+    procedure
+    begin
+      Ok := FClient.Task(Project, TaskId, Row);
+      if not Ok then Exit;
+      try
+        Jobs := FClient.Jobs(Project, TaskId);
+      except
+        Jobs := nil;
+      end;
+      Acts := FClient.TaskActivity(Project, TaskId, 20);
+    end,
+    procedure
+    var
+      L: TStringList;
+      I: Integer;
+      Item: TListBoxItem;
+      S: string;
+    begin
+      { the window may have closed while that was on the wire }
+      if not (FTaskWins.TryGetValue(Key, W) and (W <> nil) and
+              (W.TagObject = V)) then Exit;
+      if not Ok then
+      begin
+        V.Head.Text := TaskId + ' is not on ' + Project + '''s board any more.';
+        V.Body.Text := '';
+        Exit;
+      end;
+      V.Row := Row;
+      W.Caption := TaskId + ' -- ' + Row.Title;
+      V.Head.Text := TaskLine(Row);
+      V.BEdit.Visible := Row.Status <> 'done';
+      { already being worked, or waiting on a verdict: running it again
+        answers a question nobody asked }
+      V.BRun.Visible := (Row.Status <> 'active') and (Row.Status <> 'review');
+      V.BAccept.Visible := Row.Status = 'review';
+      V.BReject.Visible := Row.Status = 'review';
+
+      L := TStringList.Create;
+      try
+        L.Add('Owner: ' + IfThenStr(Row.Assignee <> '', Row.Assignee,
+              'nobody -- the team''s lead assigns it'));
+        if Length(Row.WaitsOn) > 0 then
+        begin
+          S := '';
+          for I := 0 to High(Row.WaitsOn) do
+            S := S + IfThenStr(S <> '', ', ', '') + Row.WaitsOn[I];
+          L.Add('Waits on: ' + S + IfThenStr(Length(Row.WaitingOn) = 0,
+                '  (all done)', ''));
+        end;
+        if Row.Notes <> '' then
+        begin
+          L.Add('');
+          L.Add('Notes:');
+          L.Add(Row.Notes);
+        end;
+        if Row.Criteria <> '' then
+        begin
+          L.Add('');
+          L.Add('Acceptance checks:');
+          L.Add(Row.Criteria);
+        end;
+        if Row.SubmittedAt <> '' then
+        begin
+          L.Add('');
+          L.Add('Submitted by ' + Row.SubmittedBy + ' ' + Row.SubmittedAt +
+                IfThenStr(Row.SubmittedJob <> '', ' (job ' + Row.SubmittedJob + ')', '') +
+                IfThenStr(Row.Evidence <> '', ':', ''));
+          if Row.Evidence <> '' then L.Add(Row.Evidence);
+        end;
+        if Row.Verdict <> '' then
+        begin
+          L.Add('');
+          L.Add(IfThenStr(Row.Verdict = 'accept', 'Accepted', 'Rejected') + ' by ' +
+                Row.VerdictBy + ' ' + Row.VerdictAt +
+                IfThenStr(Row.VerdictNote <> '', ':', ''));
+          if Row.VerdictNote <> '' then L.Add(Row.VerdictNote);
+        end;
+        if Length(Acts) > 0 then
+        begin
+          L.Add('');
+          L.Add('History:');
+          for I := 0 to High(Acts) do
+            L.Add(Acts[I].At + '  ' + Acts[I].Event + '  ' + Acts[I].By +
+                  IfThenStr(Acts[I].Detail <> '', '  ' + Acts[I].Detail, ''));
+        end;
+        V.Body.Text := L.Text;
+      finally
+        L.Free;
+      end;
+
+      V.Jobs.BeginUpdate;
+      try
+        V.Jobs.Clear;
+        for I := 0 to High(Jobs) do
+        begin
+          Item := TListBoxItem.Create(V.Jobs);
+          Item.Parent := V.Jobs;
+          Item.Text := Jobs[I].Id + '  ' + Jobs[I].Status +
+                       IfThenStr(Jobs[I].Summary <> '', ' -- ' + Jobs[I].Summary, '');
+          Item.TagString := Jobs[I].Id;
+        end;
+        if Length(Jobs) = 0 then
+        begin
+          Item := TListBoxItem.Create(V.Jobs);
+          Item.Parent := V.Jobs;
+          Item.Text := '(no runs yet)';
+        end;
+      finally
+        V.Jobs.EndUpdate;
+      end;
+    end);
+end;
+
+procedure TFormMain.TaskDetailAction(Sender: TObject);
+var
+  B: TButton;
+  V: TTaskView;
+  Msg: string;
+begin
+  B := Sender as TButton;
+  if not ((B.Owner is TRetroWindow) and
+          (TRetroWindow(B.Owner).TagObject is TTaskView)) then Exit;
+  V := TTaskView(TRetroWindow(B.Owner).TagObject);
+  case B.Tag of
+    1: OpenTaskForm(V.Project, V.TaskId);
+    2:
+      begin
+        { the board's own Run path: anything to add, then a job }
+        FTreeProject := V.Project;
+        FTreeTask := V.TaskId;
+        AskText('Run task', 'Anything to add? Leave it empty to work from the ' +
+                'task itself.', '', TreeRunTaskAccepted);
+      end;
+    3:
+      begin
+        FVerdictProject := V.Project;
+        FVerdictTask := V.TaskId;
+        Msg := 'Accept ' + V.TaskId + ' "' + V.Row.Title + '"?';
+        if V.Row.Criteria <> '' then
+          Msg := Msg + sLineBreak + sLineBreak + 'Checks: ' + V.Row.Criteria;
+        if V.Row.Evidence <> '' then
+          Msg := Msg + sLineBreak + sLineBreak + 'Evidence: ' + V.Row.Evidence;
+        Confirm('Accept ' + V.TaskId, Msg, TaskAcceptConfirmed);
+      end;
+    4:
+      begin
+        { the Needs-you window's reject: the reason its builder will read }
+        FRejectTask := V.TaskId;
+        FRejectProject := V.Project;
+        AskText('Reject ' + V.TaskId, 'What is wrong? The builder gets this to act on.',
+                '', NeedsRejectAccepted);
+      end;
+  end;
+end;
+
+procedure TFormMain.TaskAcceptConfirmed(Sender: TObject);
+begin
+  if (FVerdictProject = '') or (FVerdictTask = '') then Exit;
+  SendNeedsAnswer('accept', FVerdictTask, FVerdictProject, '');
+end;
+
+procedure TFormMain.TaskJobDblClick(Sender: TObject);
+var
+  LB: TListBox;
+  V: TTaskView;
+begin
+  LB := Sender as TListBox;
+  if (LB.Selected = nil) or (LB.Selected.TagString = '') then Exit;
+  if not ((LB.Owner is TRetroWindow) and
+          (TRetroWindow(LB.Owner).TagObject is TTaskView)) then Exit;
+  V := TTaskView(TRetroWindow(LB.Owner).TagObject);
+  OpenJobLog(V.Project, V.TaskId, LB.Selected.TagString);
+end;
+
+(* New task / edit task: one form. Who owns it, what the verdict checks,
+   what it waits on -- a title-only prompt made tasks a team had to be
+   told about and could never say who should do them. A lookup that fails
+   must not read as "nobody" and "nothing": the task's own values are
+   always offered, marked when they could not be checked, and Save sends
+   only what changed. *)
+procedure TFormMain.OpenTaskForm(const Project, TaskId: string);
+var
+  Key: string;
+  W: TRetroWindow;
+  Agents: TAgentRows;
+  Tasks: TTaskRows;
+  Before: TTaskRow;
+  BoardOk, Ok: Boolean;
+begin
+  Key := 'form:' + Project + '/' + TaskId;
+  if FTaskWins.TryGetValue(Key, W) and (W <> nil) then
+  begin
+    W.Restore;
+    FDesktop.ActivateWindow(W);
+    Exit;
+  end;
+  BoardOk := False;
+  Ok := TaskId = '';
+  Before := Default(TTaskRow);
+  Async('Task',
+    procedure
+    begin
+      Agents := FClient.Agents;
+      try
+        Tasks := FClient.Tasks(Project);
+        BoardOk := True;
+      except
+        Tasks := nil;
+      end;
+      if TaskId <> '' then Ok := FClient.Task(Project, TaskId, Before);
+    end,
+    procedure
+    begin
+      if (TaskId <> '') and not Ok then
+      begin
+        Inform('Edit task', TaskId + ' is not on ' + Project + '''s board any more.');
+        Exit;
+      end;
+      if FTaskWins.ContainsKey(Key) then Exit;   { opened twice meanwhile }
+      BuildTaskForm(Project, TaskId, Before, Agents, Tasks, BoardOk);
+    end);
+end;
+
+procedure TFormMain.BuildTaskForm(const Project, TaskId: string;
+  const Before: TTaskRow; const Agents: TAgentRows; const Tasks: TTaskRows;
+  BoardOk: Boolean);
+var
+  W: TRetroWindow;
+  F: TTaskFormView;
+  Y: Single;
+  I, N: Integer;
+  Item: TListBoxItem;
+  Row: TLayout;
+  Had: TStringList;
+
+  procedure Lbl(const Text: string);
+  var
+    L: TLabel;
+  begin
+    L := TLabel.Create(W);
+    L.Parent := W.Client;
+    L.Align := TAlignLayout.Top;
+    L.Position.Y := Y;
+    Y := Y + 1000;
+    L.Height := 20;
+    L.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+    L.Text := Text;
+  end;
+
+  procedure Place(C: TControl; H: Single);
+  begin
+    C.Parent := W.Client;
+    C.Align := TAlignLayout.Top;
+    C.Position.Y := Y;
+    Y := Y + 1000;
+    C.Height := H;
+    C.Margins.Rect := TRectF.Create(8, 2, 8, 0);
+  end;
+
+begin
+  if TaskId = '' then
+    W := TrackWindow(FDesktop.CreateWindow('New task -- ' + Project, 440, 500))
+  else
+    W := TrackWindow(FDesktop.CreateWindow('Edit ' + TaskId, 440, 500));
+  FTaskWins.AddOrSetValue('form:' + Project + '/' + TaskId, W);
+  F := TTaskFormView.Create(W);
+  F.Project := Project;
+  F.TaskId := TaskId;
+  F.Before := Before;
+  W.TagObject := F;
+  Y := 0;
+
+  Lbl('Title');
+  F.TitleEdit := TEdit.Create(W);
+  Place(F.TitleEdit, 24);
+  F.TitleEdit.Text := Before.Title;
+
+  Lbl('Notes -- the brief: what it is, constraints, where it goes');
+  F.Notes := TMemo.Create(W);
+  Place(F.Notes, 56);
+  F.Notes.TextSettings.WordWrap := True;
+  F.Notes.Text := Before.Notes;
+
+  Lbl('Owner');
+  F.Owner := TComboBox.Create(W);
+  Place(F.Owner, 24);
+  SetLength(F.OwnerIds, 1);
+  F.OwnerIds[0] := '';
+  F.Owner.Items.Add('(nobody -- the team''s lead assigns it)');
+  for I := 0 to High(Agents) do
+  begin
+    F.Owner.Items.Add(Agents[I].Name + IfThenStr((Agents[I].Title <> '') and
+      (Agents[I].Title <> Agents[I].Name), ' -- ' + Agents[I].Title, ''));
+    SetLength(F.OwnerIds, Length(F.OwnerIds) + 1);
+    F.OwnerIds[High(F.OwnerIds)] := Agents[I].Name;
+  end;
+  F.Owner.ItemIndex := 0;
+  if Before.Assignee <> '' then
+  begin
+    N := -1;
+    for I := 0 to High(F.OwnerIds) do
+      if F.OwnerIds[I] = Before.Assignee then N := I;
+    if N < 0 then
+    begin
+      { kept, and said why it is not in the list }
+      F.Owner.Items.Add(Before.Assignee + '  (not on the roster)');
+      SetLength(F.OwnerIds, Length(F.OwnerIds) + 1);
+      F.OwnerIds[High(F.OwnerIds)] := Before.Assignee;
+      N := High(F.OwnerIds);
+    end;
+    F.Owner.ItemIndex := N;
+  end;
+
+  Lbl('Acceptance checks -- one per line; the verdict is given against these');
+  F.Checks := TMemo.Create(W);
+  Place(F.Checks, 56);
+  F.Checks.TextSettings.WordWrap := True;
+  F.Checks.Text := Before.Criteria;
+
+  Lbl('Waits on -- it is offered to nobody until these are done');
+  F.Waits := TListBox.Create(W);
+  Place(F.Waits, 96);
+  F.Waits.ShowCheckboxes := True;
+  Had := TStringList.Create;
+  try
+    for I := 0 to High(Before.WaitsOn) do Had.Add(Before.WaitsOn[I]);
+    for I := 0 to High(Tasks) do
+    begin
+      if Tasks[I].Id = TaskId then Continue;
+      Item := TListBoxItem.Create(F.Waits);
+      Item.Parent := F.Waits;
+      Item.Text := Tasks[I].Id + '  ' + Tasks[I].Title +
+                   IfThenStr(Tasks[I].Status = 'done', '  (done)', '');
+      Item.IsChecked := Had.IndexOf(Tasks[I].Id) >= 0;
+      SetLength(F.WaitIds, Length(F.WaitIds) + 1);
+      F.WaitIds[High(F.WaitIds)] := Tasks[I].Id;
+      N := Had.IndexOf(Tasks[I].Id);
+      if N >= 0 then Had.Delete(N);
+    end;
+    { what it waits on that the board did not show: kept, and said }
+    for I := 0 to Had.Count - 1 do
+    begin
+      Item := TListBoxItem.Create(F.Waits);
+      Item.Parent := F.Waits;
+      Item.Text := Had[I] + IfThenStr(BoardOk, '  (not on the board)',
+                                       '  (board not loaded)');
+      Item.IsChecked := True;
+      SetLength(F.WaitIds, Length(F.WaitIds) + 1);
+      F.WaitIds[High(F.WaitIds)] := Had[I];
+    end;
+  finally
+    Had.Free;
+  end;
+
+  Row := TLayout.Create(W);
+  Place(Row, 32);
+  F.Save := TButton.Create(W);
+  F.Save.Parent := Row;
+  F.Save.Align := TAlignLayout.Right;
+  F.Save.Width := 90;
+  F.Save.Margins.Rect := TRectF.Create(4, 4, 0, 2);
+  F.Save.Text := IfThenStr(TaskId = '', 'Create', 'Save');
+  F.Save.Default := True;
+  F.Save.OnClick := TaskFormSave;
+  F.Status := TLabel.Create(W);
+  F.Status.Parent := Row;
+  F.Status.Align := TAlignLayout.Client;
+  F.Status.WordWrap := True;
+  F.Status.Text := '';
+  if not BoardOk then
+    F.Status.Text := 'Could not load the board -- what the task has is kept.';
+  F.TitleEdit.SetFocus;
+  MarkLayoutDirty;
+end;
+
+procedure TFormMain.TaskFormSave(Sender: TObject);
+var
+  W: TRetroWindow;
+  F: TTaskFormView;
+  Edit: TTaskEdit;
+  Waits: TClientStrings;
+  Owner, Project, TaskId, Id, Err: string;
+  I: Integer;
+begin
+  if not (((Sender as TComponent).Owner is TRetroWindow) and
+          (TRetroWindow(TComponent(Sender).Owner).TagObject is TTaskFormView)) then Exit;
+  W := TRetroWindow(TComponent(Sender).Owner);
+  F := TTaskFormView(W.TagObject);
+  if Trim(F.TitleEdit.Text) = '' then
+  begin
+    F.Status.Text := 'Give it a title.';
+    Exit;
+  end;
+  SetLength(Waits, 0);
+  for I := 0 to F.Waits.Count - 1 do
+    if F.Waits.ListItems[I].IsChecked and (I <= High(F.WaitIds)) then
+    begin
+      SetLength(Waits, Length(Waits) + 1);
+      Waits[High(Waits)] := F.WaitIds[I];
+    end;
+  Owner := '';
+  if (F.Owner.ItemIndex > 0) and (F.Owner.ItemIndex <= High(F.OwnerIds)) then
+    Owner := F.OwnerIds[F.Owner.ItemIndex];
+  Edit := TaskEditFrom(F.Before, F.TaskId = '', F.TitleEdit.Text, F.Notes.Text,
+                       Owner, F.Checks.Text, Waits);
+  if (F.TaskId <> '') and TaskEditIsEmpty(Edit) then
+  begin
+    W.Close;                        { nothing changed: nothing to send }
+    Exit;
+  end;
+  Project := F.Project;
+  TaskId := F.TaskId;
+  F.Save.Enabled := False;
+  F.Status.Text := 'Saving...';
+  Id := '';
+  Err := '';
+  Async('Task',
+    procedure
+    begin
+      Id := FClient.SaveTask(Project, TaskId, Edit, Err);
+    end,
+    procedure
+    begin
+      { the form may have closed meanwhile; the save went either way }
+      if Id = '' then
+      begin
+        if FTaskWins.TryGetValue('form:' + Project + '/' + TaskId, W) and
+           (W <> nil) and (W.TagObject = F) then
+        begin
+          F.Status.Text := Err;
+          F.Save.Enabled := True;
+        end
+        else
+          Say('Could not save the task: ' + Err);
+        Exit;
+      end;
+      if FTaskWins.TryGetValue('form:' + Project + '/' + TaskId, W) and (W <> nil) then
+        W.Close;
+      Say(IfThenStr(TaskId = '', 'Added ' + Id + ' to ' + Project, 'Saved ' + Id));
+      RefreshProjects;
+    end);
+end;
+
+(* The suite -- Notes, Calendar, Mail and the rest -- as ordinary projects,
+   from the Menu. It always existed, but only behind `pasclaw project seed`.
+   Says what it skipped as well as what it added: the seeder never
+   overwrites, so a project of the same name quietly keeps the suite's app
+   out, and nothing used to say so. *)
+procedure TFormMain.InstallSuiteClick(Sender: TObject);
+var
+  Created: Integer;
+  Skipped: TClientStrings;
+  Note, Err: string;
+  Ok: Boolean;
+begin
+  Ok := False;
+  Async('Suite',
+    procedure
+    begin
+      Ok := FClient.InstallSuite(Created, Skipped, Note, Err);
+    end,
+    procedure
+    var
+      Msg, List: string;
+      I: Integer;
+    begin
+      if not Ok then
+      begin
+        Inform('App Suite', 'Could not install it: ' + Err);
+        Exit;
+      end;
+      Msg := Format('%d app(s) added. They are ordinary projects -- open one ' +
+                    'and ask PasClaw to change it.', [Created]);
+      if Length(Skipped) > 0 then
+      begin
+        List := '';
+        for I := 0 to High(Skipped) do
+          List := List + IfThenStr(List <> '', ', ', '') + Skipped[I];
+        Msg := Msg + sLineBreak + sLineBreak + 'Skipped (a project already owns ' +
+               'the name): ' + List + '. Rename or remove those projects and ' +
+               'install again if you want the suite''s versions.';
+      end;
+      if Note <> '' then Msg := Msg + sLineBreak + sLineBreak + Note;
+      Inform('App Suite', Msg);
+      RefreshProjects;
+    end);
+end;
+
 { -------------------------------------- the console, links -- }
 
 (* The Agent Console: the gateway's own web UI -- the full agent chat and
@@ -8704,6 +9499,13 @@ begin
   Keys := FRunWins.Keys.ToArray;
   for Key in Keys do
     if FRunWins.TryGetValue(Key, W) and (W <> nil) then Add('run', Key, W);
+  { A task's window, by "project/task" -- it reads everything again when it
+    opens. Not its form: an unsaved edit is not something a layout can hold. }
+  Keys := FTaskWins.Keys.ToArray;
+  for Key in Keys do
+    if (Copy(Key, 1, 5) <> 'form:') and FTaskWins.TryGetValue(Key, W) and
+       (W <> nil) then
+      Add('task', Key, W);
   Result := '{"v":1,"client":"fmx","windows":[' + Body + ']}';
 end;
 
@@ -8930,6 +9732,12 @@ begin
       begin
         OpenRun(Arg);
         if not FRunWins.TryGetValue(Arg, Opened) then Opened := nil;
+      end
+      else if (Fn = 'task') and (Pos('/', Arg) > 1) then
+      begin
+        OpenTaskDetail(Copy(Arg, 1, Pos('/', Arg) - 1),
+                       Copy(Arg, Pos('/', Arg) + 1, MaxInt));
+        if not FTaskWins.TryGetValue(Arg, Opened) then Opened := nil;
       end;
       if Opened <> nil then FRestoredAnything := True;
       PlaceIt(Opened);
