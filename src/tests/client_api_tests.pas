@@ -587,6 +587,17 @@ begin
     '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
     (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
 
+  { ---- opening from a link ---- }
+  ExpectStr(OpenLinkTarget('http://127.0.0.1:8088/desktop?open=notes'), 'notes',
+    'the web desktop''s link');
+  ExpectStr(OpenLinkTarget('/desktop?x=1&open=mail#top'), 'mail', 'among other parameters');
+  ExpectStr(OpenLinkTarget('--open=my%20app'), 'my app', 'a flag, decoded');
+  ExpectStr(OpenLinkTarget('--open=a+b'), 'a b', 'plus is a space');
+  ExpectStr(OpenLinkTarget('notes'), 'notes', 'a bare name, as after --open');
+  ExpectStr(OpenLinkTarget('--verbose'), '', 'another flag is not a project');
+  ExpectStr(OpenLinkTarget('/desktop?reopen=x'), '', 'nor a parameter that ends in open');
+  ExpectStr(OpenLinkTarget(''), '', 'nothing is nothing');
+
   { ---- desktop commands ---- }
   DA := ParseDesktopActions('{"type":"desktop-command","target":"d1","actions":[' +
     '{"do":"place","key":"app:mail","at":"Top-Right","size":"quarter"},' +

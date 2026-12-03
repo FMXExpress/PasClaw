@@ -822,6 +822,12 @@ function SessionTurnBody(const Turn: TSessionTurn): string;
    rest of it arrives. *)
 function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
 
+(* The project a link asks the desktop to open -- the web desktop's
+   /desktop?open=<project>. Takes the link itself (anything with "open=" in
+   it: the web desktop's address, or --open=<project>), or a bare project
+   name, which is what follows a separate --open. '' for anything else. *)
+function OpenLinkTarget(const Arg: string): string;
+
 { The bodies of GET /v1/agents and GET /v1/teams/<t>/feed, decoded. }
 function ParseAgents(const JSON: string): TAgentRows;
 function ParseTeamFeed(const JSON: string): TTeamFeed;
@@ -2953,6 +2959,50 @@ begin
 end;
 
 { ---- standing agents and teams ---- }
+
+function OpenLinkTarget(const Arg: string): string;
+var
+  S, V: string;
+  P, I, Code: Integer;
+begin
+  Result := '';
+  S := Trim(Arg);
+  if S = '' then Exit;
+  P := Pos('open=', S);
+  if P = 0 then
+  begin
+    { a bare name; a flag of some other kind is not one }
+    if (S[1] = '-') or (Pos('/', S) > 0) or (Pos('?', S) > 0) then Exit;
+    Exit(S);
+  end;
+  { "open=" must start a parameter, not end another one ("reopen=") }
+  if (P > 1) and not CharInSet(S[P - 1], ['?', '&', '-']) then Exit;
+  V := Copy(S, P + Length('open='), MaxInt);
+  P := Pos('&', V);
+  if P > 0 then V := Copy(V, 1, P - 1);
+  P := Pos('#', V);
+  if P > 0 then V := Copy(V, 1, P - 1);
+  { the query's own encoding: + is a space, %XX a byte (a project's slug
+    is ASCII, so a byte is a character) }
+  V := StringReplace(V, '+', ' ', [rfReplaceAll]);
+  I := 1;
+  while I <= Length(V) do
+  begin
+    if (V[I] = '%') and (I + 2 <= Length(V)) then
+    begin
+      Val('$' + Copy(V, I + 1, 2), P, Code);
+      if Code = 0 then
+      begin
+        Result := Result + Chr(P);
+        Inc(I, 3);
+        Continue;
+      end;
+    end;
+    Result := Result + V[I];
+    Inc(I);
+  end;
+  Result := Trim(Result);
+end;
 
 function StringsOf(Arr: TJsonArray): TClientStrings;
 var

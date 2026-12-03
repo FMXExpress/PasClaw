@@ -1,0 +1,36 @@
+; PasClaw (light) -- the web UI's own look, light: the web desktop's PasClaw
+; style under html.lite (src/pkg/gateway/desktop.html), its tokens mapped
+; onto the palette roles the same way. Keep in step with it.
+name=PasClaw (light)
+family=synth
+[colors]
+accent=1D55C4
+black=1A1D23
+btnborder=C5CAD4
+btngrad1=F1F2F5
+btngrad2=F1F2F5
+capglyph=FFFFFF
+darker=5F6775
+desktop=F5F6F8
+dot=1D55C4
+face=FFFFFF
+focusring=1D55C4
+frameface=FFFFFF
+highlight=E6E8ED
+hover=1D55C4
+inputborder=8F97A6
+light=F1F2F5
+pressface=E6E8ED
+progress=2563EB
+selection=E6E8ED
+selectiontext=1A1D23
+shadow=C5CAD4
+text=1A1D23
+titleA=2563EB
+titleA2=2563EB
+titleAText=FFFFFF
+titleI=F1F2F5
+titleI2=F1F2F5
+titleIText=5F6775
+track=E6E8ED
+window=F5F6F8

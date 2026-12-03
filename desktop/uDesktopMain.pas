@@ -39,6 +39,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Dialogs,
   FMX.StdCtrls, FMX.Layouts, FMX.ListBox, FMX.Edit, FMX.Memo, FMX.Styles,
   FMX.Objects, FMX.TreeView, FMX.WebBrowser, FMX.ScrollBox,
+  FMX.Platform,   { IFMXSystemAppearanceService: whether the system is dark }
   FMX.Controls.Presentation, FMX.TabControl,
   FMX.RetroWindows, FMX.RetroSkins,
   PasClaw.Client.Api,
@@ -203,6 +204,16 @@ type
     FLaunchList: TListBox;
     FLaunchStatus: TLabel;
     FLaunchTemplates, FLaunchTeams: TStringList;
+    { The Agent Console: the gateway's own web UI, in a window. }
+    FConsoleWin: TRetroWindow;
+    (* The style and colour scheme the person picked, remembered in prefs.
+       Both empty: nothing was picked, and the desktop wears PasClaw --
+       dark or light as the system is, following it as it changes. *)
+    FSavedStyle, FSavedSkin: string;
+    FFollowingPasClaw, FPasClawDark: Boolean;
+    FThemeTick: Integer;
+    { A project to open once the desktop has loaded (--open / a link). }
+    FOpenOnStart, FLinkProject: string;
     (* Desktop commands (the `desktop` tool), queued by the event thread and
        run on the timer; and this reader's name, from the feed's hello, which
        says whether a command's effects are this desktop's to carry out. *)
@@ -469,6 +480,15 @@ type
     procedure FactoryAppClick(Sender: TObject);
     procedure FactoryAnswerClick(Sender: TObject);
     procedure StartTeam(const Template, Goal, Project: string);
+    { ---- the Agent Console, and opening from a link ---- }
+    procedure OpenConsole;
+    procedure OpenFromLink(const Project: string);
+    procedure OpenLinkChatConfirmed(Sender: TObject);
+    { ---- the PasClaw style ---- }
+    function PasClawFiles(out StyleFile, SkinFile: string): Boolean;
+    procedure UsePasClaw;
+    procedure SelectStyleInList;
+    procedure RememberStyle;
     procedure SendNeedsAnswer(const Kind, Id, Value, Reason: string);
     procedure DialogOK(Sender: TObject);
     procedure DialogCancel(Sender: TObject);
@@ -772,6 +792,11 @@ type
 
 const
   NoSkin = '(style default)';
+  (* The PasClaw style: the web UI's own look and the web desktop's default.
+     Here it is a flat base style with the PasClaw colour scheme, dark or
+     light (FMXStyles/Retro/Skins/synth/pasclaw-*.skin). *)
+  PasClawEntry = 'PasClaw';
+  PasClawBase = 'ClaudeCodeDark';
   DefaultGateway = 'http://127.0.0.1:8088';
   { The key the project-less chat window is filed under. A colon cannot
     appear in a project slug, so this can never collide with a real one. }
@@ -802,6 +827,23 @@ end;
 { True for the synthetic chat keys -- the project-less window and any
   reopened Library session. A project slug can never start with a colon, so
   this cannot swallow a real project. }
+(* Is the system in dark mode? PASCLAW_THEME=dark|light decides first --
+   for a machine that will not say, and for screenshots of both. Dark when
+   nothing answers, as the web UI is. *)
+function SystemIsDark: Boolean;
+var
+  Svc: IFMXSystemAppearanceService;
+  Env: string;
+begin
+  Env := LowerCase(Trim(GetEnvironmentVariable('PASCLAW_THEME')));
+  if Env = 'light' then Exit(False);
+  if Env = 'dark' then Exit(True);
+  Result := True;
+  if TPlatformServices.Current.SupportsPlatformService(
+       IFMXSystemAppearanceService, Svc) then
+    Result := Svc.ThemeKind <> TSystemThemeKind.Light;
+end;
+
 type
   (* One Software Factory window: its team, and the controls it paints. The
      controls belong to the window; this only points at them, and goes when
@@ -980,7 +1022,8 @@ end;
 
 procedure TFormMain.FormCreate(Sender: TObject);
 var
-  Gateway, StartStyle, Ver, State: string;
+  Gateway, StartStyle, StartSkin, SkinPath, Ver, State: string;
+  I: Integer;
 begin
   Caption := 'PasClaw Desktop';
 
@@ -1000,6 +1043,14 @@ begin
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
   FCmdLock := TCriticalSection.Create;
+  { What to open once connected: --open <project>, --open=<project>, the web
+    desktop's link (/desktop?open=<project>), or PASCLAW_OPEN. }
+  FOpenOnStart := OpenLinkTarget(GetEnvironmentVariable('PASCLAW_OPEN'));
+  for I := 1 to ParamCount do
+    if (ParamStr(I) = '--open') and (I < ParamCount) then
+      FOpenOnStart := OpenLinkTarget(ParamStr(I + 1))
+    else if Pos('open=', ParamStr(I)) > 0 then
+      FOpenOnStart := OpenLinkTarget(ParamStr(I));
   FCommands := TStringList.Create;
   FAgentActivity := TStringList.Create;
   FFactories := TObjectDictionary<string, TObject>.Create([doOwnsValues]);
@@ -1049,16 +1100,42 @@ begin
 
   if FStyleDir <> '' then
   begin
-    { Synthwave is the machine's own look; Win95 stays as the fallback for
-      a styles checkout old enough not to carry it. }
-    StartStyle := TIOPath.Combine(FStyleDir, 'Synthwave.style');
-    if not TFile.Exists(StartStyle) then
-      StartStyle := TIOPath.Combine(FStyleDir, 'Win95.style');
+    (* What was picked, when something was. Otherwise PasClaw, as on the
+       web desktop -- dark or light as the system is. Synthwave, then Win95,
+       stay as the fallback for a styles checkout without the PasClaw
+       scheme. *)
+    StartStyle := '';
+    StartSkin := '';
+    if FSavedStyle <> '' then
+    begin
+      StartStyle := TIOPath.Combine(FStyleDir, FSavedStyle + '.style');
+      if not TFile.Exists(StartStyle) then StartStyle := ''
+      else if FSavedSkin <> '' then
+        for SkinPath in TRetroSkins.SkinsFor(StartStyle) do
+          if SameText(ExtractFileName(SkinPath), FSavedSkin) then StartSkin := SkinPath;
+    end;
+    FFollowingPasClaw := False;
+    if (StartStyle = '') and PasClawFiles(StartStyle, StartSkin) then
+    begin
+      FFollowingPasClaw := True;
+      FPasClawDark := SystemIsDark;
+    end;
+    if StartStyle = '' then
+    begin
+      StartStyle := TIOPath.Combine(FStyleDir, 'Synthwave.style');
+      if not TFile.Exists(StartStyle) then
+        StartStyle := TIOPath.Combine(FStyleDir, 'Win95.style');
+    end;
     if TFile.Exists(StartStyle) then
     begin
       FStyleFile := StartStyle;
+      FSkinFile := StartSkin;
+      SelectStyleInList;
       FillSkinList;
-      TStyleManager.SetStyleFromFile(StartStyle);
+      if StartSkin <> '' then
+        TRetroSkins.Apply(StartStyle, StartSkin)
+      else
+        TStyleManager.SetStyleFromFile(StartStyle);
     end;
   end;
 
@@ -1116,6 +1193,13 @@ begin
          the test would never fire. *)
       if not FRestoredAnything then
         OpenTree;
+      { a link or --open names a project: open it now that the workspace,
+        the projects and the saved layout are in }
+      if FOpenOnStart <> '' then
+      begin
+        OpenFromLink(FOpenOnStart);
+        FOpenOnStart := '';
+      end;
     end);
 end;
 
@@ -1349,6 +1433,11 @@ begin
   begin
     FLibraryWin := nil;
     FLibraryList := nil;   { owned by the window, dying with it }
+    Exit;
+  end;
+  if AComponent = FConsoleWin then
+  begin
+    FConsoleWin := nil;    { its browser reports its own death }
     Exit;
   end;
   if AComponent = FAgentsWin then
@@ -2133,6 +2222,7 @@ begin
   Item('Needs you',       'needs',      False);
   Item('Agents',          'agents',     False);
   Item('Software Factory', 'factory',   False);
+  Item('Agent Console',   'console',    False);
   Sep;
   Item('Projects',        'tree',       False);
   Item('New Project...',  'newproject', False);
@@ -2215,6 +2305,7 @@ begin
   else if Action = 'shell' then OpenShell
   else if Action = 'agents' then OpenAgents
   else if Action = 'factory' then OpenFactory('')
+  else if Action = 'console' then OpenConsole
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -3449,6 +3540,8 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       FNotifyOn := FNotifyOn and Ini.ReadBool('ui', 'notifications', True);
+      FSavedStyle := Ini.ReadString('ui', 'style', '');
+      FSavedSkin := Ini.ReadString('ui', 'skin', '');
     finally
       Ini.Free;
     end;
@@ -3466,6 +3559,8 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       Ini.WriteBool('ui', 'notifications', FNotifyOn);
+      Ini.WriteString('ui', 'style', FSavedStyle);
+      Ini.WriteString('ui', 'skin', FSavedSkin);
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -3831,6 +3926,12 @@ end;
 
 procedure TFormMain.EventTimerTick(Sender: TObject);
 begin
+  (* PasClaw follows the system as it changes, as the web UI does: checked
+     every ten seconds or so, and only while nothing was picked by hand. *)
+  Inc(FThemeTick);
+  if FFollowingPasClaw and (FThemeTick mod 15 = 0) and
+     (SystemIsDark <> FPasClawDark) then
+    UsePasClaw;
   ApplyPendingEvents;
   EnsureLiveBrowsers;
   { Log lines arrive on their own thread and are painted here, on the main
@@ -5909,6 +6010,105 @@ begin
     end);
 end;
 
+{ -------------------------------------- the console, links -- }
+
+(* The Agent Console: the gateway's own web UI -- the full agent chat and
+   every configuration page -- in a window, as the web desktop shows it.
+   Reached before only by leaving the desktop for a browser. A token-gated
+   gateway asks for its token there, once, as it does in any browser. *)
+procedure TFormMain.OpenConsole;
+var
+  Host: TLayout;
+  Browser: TWebBrowser;
+  Snap: TImage;
+begin
+  SetClientContext('Console');
+  if FConsoleWin <> nil then
+  begin
+    FConsoleWin.Restore;
+    FDesktop.ActivateWindow(FConsoleWin);
+    Exit;
+  end;
+  FConsoleWin := TrackWindow(FDesktop.CreateWindow('Agent Console', 920, 640));
+  FConsoleWin.OnActiveChanged := BrowserActiveChanged;
+  Host := TLayout.Create(FConsoleWin);
+  Host.Parent := FConsoleWin.Client;
+  Host.Align := TAlignLayout.Client;
+  { the same picture-of-itself an app window shows while inactive }
+  Snap := TImage.Create(FConsoleWin);
+  Snap.Parent := Host;
+  Snap.Align := TAlignLayout.Client;
+  Snap.WrapMode := TImageWrapMode.Stretch;
+  Snap.Visible := False;
+  Browser := TWebBrowser.Create(FConsoleWin);
+{$IFDEF MSWINDOWS}
+  { before Parent: the engine is chosen when the handle is made }
+  Browser.WindowsEngine := TWindowsEngine.EdgeIfAvailable;
+{$ENDIF}
+  Browser.Parent := Host;
+  Browser.Align := TAlignLayout.Client;
+  Browser.URL := FClient.BaseURL + '/';
+  TrackBrowser(Browser, Snap);
+  MarkLayoutDirty;
+end;
+
+(* A project named by a link or --open -- the web desktop's
+   /desktop?open=<project>. The gateway answers for its active workspace,
+   so a project missing here is said to be missing from THIS workspace,
+   never skipped in silence; the same for a project with no app yet. *)
+procedure TFormMain.OpenFromLink(const Project: string);
+var
+  Row: TProjectRow;
+  App: TAppRow;
+  Found, HasApp: Boolean;
+begin
+  if Trim(Project) = '' then Exit;
+  Found := False;
+  HasApp := False;
+  Async('Open link',
+    procedure
+    begin
+      Found := FClient.Project(Project, Row);
+      HasApp := Found and FClient.App(Project, App) and App.Exists;
+    end,
+    procedure
+    var
+      I: Integer;
+      Ws, Msg: string;
+    begin
+      if not Found then
+      begin
+        Ws := '';
+        for I := 0 to High(FWorkspaces) do
+          if FWorkspaces[I].Active then
+            Ws := IfThenStr(FWorkspaces[I].Label_ <> '', FWorkspaces[I].Label_,
+                            FWorkspaces[I].Name);
+        Msg := 'There is no project "' + Project + '" in this workspace' +
+               IfThenStr(Ws <> '', ' (' + Ws + ')', '') + '.';
+        if Length(FWorkspaces) > 1 then
+          Msg := Msg + sLineBreak + sLineBreak + 'If it is in another workspace, ' +
+                 'switch to that one (Menu -> Switch Workspace...) and open it there.';
+        Inform('Open App', Msg);
+        Exit;
+      end;
+      if not HasApp then
+      begin
+        FLinkProject := Project;
+        Confirm('Open App', '"' + IfThenStr(Row.Title <> '', Row.Title, Project) +
+          '" has no app yet. Its conversation is where it gets built. ' +
+          'Open its conversation?', OpenLinkChatConfirmed);
+        Exit;
+      end;
+      { the desktop's own path, as a double-click on the icon takes }
+      OpenApp(Project);
+    end);
+end;
+
+procedure TFormMain.OpenLinkChatConfirmed(Sender: TObject);
+begin
+  if FLinkProject <> '' then OpenChat(FLinkProject);
+end;
+
 { ------------------------------------------------- agents and teams -- }
 
 (* Standing agents -- the web desktop's Agents window.
@@ -6949,6 +7149,7 @@ begin
       Add('chat:' + Pair.Key, Pair.Value);
   for Pair in FAppWins do Add('app:' + Pair.Key, Pair.Value);
   Add('agents', FAgentsWin);
+  Add('console', FConsoleWin);
   Add('factory', FLauncherWin);
   for Key in FFactories.Keys.ToArray do
     Add('factory:' + Key, TFactoryView(FFactories[Key]).Win);
@@ -7311,15 +7512,23 @@ begin
   Result := False;
   if (FStyleDir = '') or (Trim(Id) = '') then Exit;
   Want := Norm(Id);
+  if Want = 'pasclaw' then
+  begin
+    UsePasClaw;
+    RememberStyle;
+    Exit(FFollowingPasClaw);
+  end;
   Files := TDirectory.GetFiles(FStyleDir, '*.style');
   for F in Files do
     if Norm(TIOPath.GetFileNameWithoutExtension(F)) = Want then
     begin
       FStyleFile := F;
       FSkinFile := '';
+      FFollowingPasClaw := False;
+      SelectStyleInList;
       FillSkinList;
       ApplyCurrentStyle;
-      SavePrefs;
+      RememberStyle;
       Exit(True);
     end;
 end;
@@ -7838,6 +8047,7 @@ begin
   if FLogWin     <> nil then Add('log', '', FLogWin);
   if FNeedsWin   <> nil then Add('needs', '', FNeedsWin);
   if FAgentsWin  <> nil then Add('agents', '', FAgentsWin);
+  if FConsoleWin <> nil then Add('console', '', FConsoleWin);
   for Key in FFactories.Keys.ToArray do
     Add('factory', Key, TFactoryView(FFactories[Key]).Win);
   Keys := FChatWins.Keys.ToArray;
@@ -8050,6 +8260,7 @@ begin
       else if Fn = 'log' then begin OpenLog; Opened := FLogWin; end
       else if Fn = 'needs' then begin OpenNeedsYou; Opened := FNeedsWin; end
       else if Fn = 'agents' then begin OpenAgents; Opened := FAgentsWin; end
+      else if Fn = 'console' then begin OpenConsole; Opened := FConsoleWin; end
       else if (Fn = 'factory') and (Arg <> '') then
       begin
         OpenFactory(Arg);
@@ -9195,6 +9406,65 @@ end;
 
 { ---------------------------------------------------------- style picker -- }
 
+function TFormMain.PasClawFiles(out StyleFile, SkinFile: string): Boolean;
+begin
+  StyleFile := TIOPath.Combine(FStyleDir, PasClawBase + '.style');
+  SkinFile := TIOPath.Combine(FStyleDir, 'Skins' + PathDelim + 'synth' + PathDelim +
+    IfThenStr(SystemIsDark, 'pasclaw-dark', 'pasclaw-light') + '.skin');
+  Result := (FStyleDir <> '') and TFile.Exists(StyleFile) and TFile.Exists(SkinFile);
+  if not Result then
+  begin
+    StyleFile := '';
+    SkinFile := '';
+  end;
+end;
+
+{ PasClaw, dark or light as the system is now -- and from here on. }
+procedure TFormMain.UsePasClaw;
+var
+  StyleFile, SkinFile: string;
+begin
+  if not PasClawFiles(StyleFile, SkinFile) then Exit;
+  FStyleFile := StyleFile;
+  FSkinFile := SkinFile;
+  FFollowingPasClaw := True;
+  FPasClawDark := SystemIsDark;
+  SelectStyleInList;
+  FillSkinList;
+  ApplyCurrentStyle;
+end;
+
+procedure TFormMain.SelectStyleInList;
+var
+  Name_: string;
+begin
+  if (FStyleList = nil) or (FStyleFile = '') then Exit;
+  if FFollowingPasClaw then Name_ := PasClawEntry
+  else Name_ := TIOPath.GetFileNameWithoutExtension(FStyleFile) + ' Vibes';
+  FFillingLists := True;
+  try
+    FStyleList.ItemIndex := FStyleList.Items.IndexOf(Name_);
+  finally
+    FFillingLists := False;
+  end;
+end;
+
+{ What is worn now, into prefs -- or nothing, while it follows the system. }
+procedure TFormMain.RememberStyle;
+begin
+  if FFollowingPasClaw then
+  begin
+    FSavedStyle := '';
+    FSavedSkin := '';
+  end
+  else
+  begin
+    FSavedStyle := TIOPath.GetFileNameWithoutExtension(FStyleFile);
+    FSavedSkin := ExtractFileName(FSkinFile);
+  end;
+  SavePrefs;
+end;
+
 procedure TFormMain.ApplyCurrentStyle;
 var
   StyleFile, SkinFile: string;
@@ -9249,14 +9519,23 @@ begin
   { The list shows "<file> Vibes" (see BuildStylePicker); the file on disk
     does not carry the suffix. }
   StyleFile := FStyleList.Items[FStyleList.ItemIndex];
+  if StyleFile = PasClawEntry then
+  begin
+    { "match the system": nothing picked, so nothing remembered }
+    UsePasClaw;
+    RememberStyle;
+    Exit;
+  end;
   if StyleFile.EndsWith(' Vibes') then
     SetLength(StyleFile, Length(StyleFile) - Length(' Vibes'));
   StyleFile := TIOPath.Combine(FStyleDir, StyleFile + '.style');
   if not TFile.Exists(StyleFile) then Exit;
   FStyleFile := StyleFile;
   FSkinFile := '';
+  FFollowingPasClaw := False;
   FillSkinList;
   ApplyCurrentStyle;
+  RememberStyle;
 end;
 
 procedure TFormMain.SkinChange(Sender: TObject);
@@ -9269,7 +9548,10 @@ begin
     FSkinFile := ''
   else
     FSkinFile := FSkinFiles[Index - 1];
+  { a scheme picked by hand -- PasClaw's included -- is kept, not followed }
+  FFollowingPasClaw := False;
   ApplyCurrentStyle;
+  RememberStyle;
 end;
 
 procedure TFormMain.BuildStylePicker;
@@ -9304,6 +9586,9 @@ begin
   LB := TListBox.Create(FStylePicker);
   LB.Align := TAlignLayout.Client;
   LB.Parent := FStylePicker.Client;
+  { PasClaw first: the default, and the way back to following the system }
+  if (FStyleDir <> '') and TFile.Exists(TIOPath.Combine(FStyleDir, PasClawBase + '.style')) then
+    LB.Items.Add(PasClawEntry);
   if FStyleDir <> '' then
     for FileName in TDirectory.GetFiles(FStyleDir, '*.style') do
     begin
