@@ -205,6 +205,12 @@ begin
                'both turns are filed in the session');
     ExpectTrue(Pos(MARK, Hist) = 0, 'and the system field is not filed as a turn');
 
+    { Not ASCII: what a reply is made of. }
+    Turn.Text := 'accents please';
+    Reply := CC.ChatTurn(Turn, nil, nil, Err);
+    ExpectTrue(Pos('caf'#$C3#$A9' '#$E2#$80#$94' na'#$C3#$AF've, 5 '#$E2#$82#$AC, Reply) = 1,
+               'accents, a dash and a euro sign arrive whole: ' + Reply + Err);
+
     { A call held for an answer, and a steer sent while it waits. }
     W.Start;
     Started := True;
@@ -283,6 +289,7 @@ var
   Err: string;
   Ev: TDesktopEvent;
   ST: TSessionTurn;
+  Bytes: TBytes;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -480,6 +487,16 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
     (Ev.Status = 'exited'), 'an app event''s state is its status');
   ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+
+  { ---- a character split across two reads of a stream ---- }
+  SetLength(Bytes, 5);
+  Bytes[0] := Ord('a'); Bytes[1] := $C3; Bytes[2] := $A9;      { a, é }
+  Bytes[3] := $E2; Bytes[4] := $8F;                            { ⏺, cut }
+  ExpectInt(UTF8WholeLength(Bytes, 5), 3, 'a character cut off at the end is held back');
+  ExpectInt(UTF8WholeLength(Bytes, 3), 3, 'whole characters are not');
+  ExpectInt(UTF8WholeLength(Bytes, 2), 1, 'nor half of a two-byte one');
+  ExpectInt(UTF8WholeLength(Bytes, 1), 1, 'ASCII is always whole');
+  ExpectInt(UTF8WholeLength(Bytes, 0), 0, 'nothing is nothing');
 
   { ---- a session turn's body ---- }
   ST := Default(TSessionTurn);

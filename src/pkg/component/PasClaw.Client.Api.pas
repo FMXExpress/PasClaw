@@ -712,6 +712,11 @@ function AskSummary(const Tool, Resource, ArgsJSON: string): string;
   and the title, system and mode when set. }
 function SessionTurnBody(const Turn: TSessionTurn): string;
 
+(* How many of the first Len bytes are whole UTF-8 characters: Len, less a
+   character cut off at the end, which a stream reader holds back until the
+   rest of it arrives. *)
+function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
+
 { One "data:" payload of /v1/desktop/events, decoded. False when it is not
   JSON. A held tool call (permission_request) carries the ask's id in Id and
   its AskSummary in Line. }
@@ -809,6 +814,7 @@ type
   TSSEStream = class(TStream)
   private
     FBuf: string;
+    FCarry: TBytes;   { a character cut off at the end of the last read }
     FText: string;
     FOnChunk: TChatChunkProc;
     FOnTool: TToolTraceProc;
@@ -939,15 +945,57 @@ begin
   until False;
 end;
 
-function TSSEStream.Write(const Buffer; Count: Longint): Longint;
+function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
+var
+  I, Need: Integer;
+begin
+  Result := Len;
+  if Len <= 0 then Exit(0);
+  { back over continuation bytes to the start of the last character }
+  I := Len - 1;
+  while (I > 0) and (Len - I < 4) and ((B[I] and $C0) = $80) do Dec(I);
+  if B[I] >= $F0 then Need := 4
+  else if B[I] >= $E0 then Need := 3
+  else if B[I] >= $C0 then Need := 2
+  else Need := 1;
+  if I + Need > Len then Result := I;
+end;
+
+(* Bytes off the wire, as text. The gateway sends UTF-8. An FPC string IS
+   UTF-8 bytes, so they pass through. A Delphi string is UTF-16, and the
+   bytes used to go through an AnsiString -- decoded in the system code
+   page, so every accent, dash and emoji in a reply arrived as two or three
+   wrong characters. Decoded as UTF-8 now, with a character split across
+   two reads carried to the next. *)
+function TakeUTF8(var Carry: TBytes; const Buffer; Count: Longint): string;
+{$IFDEF FPC}
 var
   S: AnsiString;
 begin
-  Result := Count;
-  if Count <= 0 then Exit;
   SetLength(S, Count);
   Move(Buffer, S[1], Count);
-  Consume(string(S));
+  Result := string(S);
+end;
+{$ELSE}
+var
+  All: TBytes;
+  N, Whole: Integer;
+begin
+  N := Length(Carry);
+  SetLength(All, N + Count);
+  if N > 0 then Move(Carry[0], All[0], N);
+  Move(Buffer, All[N], Count);
+  Whole := UTF8WholeLength(All, Length(All));
+  Result := TEncoding.UTF8.GetString(All, 0, Whole);
+  Carry := Copy(All, Whole, Length(All) - Whole);
+end;
+{$ENDIF}
+
+function TSSEStream.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := Count;
+  if Count <= 0 then Exit;
+  Consume(TakeUTF8(FCarry, Buffer, Count));
   { Indy has no cancel hook on the content stream, so an aborted stream
     raises out of Write -- the caller catches it and keeps the text so far. }
   if FAbort then
@@ -1095,6 +1143,7 @@ type
   TEventStream = class(TStream)
   private
     FBuf: string;
+    FCarry: TBytes;   { a character cut off at the end of the last read }
     FOnEvent: TDesktopEventProc;
     FStop: Boolean;
     procedure Consume(const Data: string);
@@ -1113,6 +1162,7 @@ type
   TLogStream = class(TStream)
   private
     FBuf: string;
+    FCarry: TBytes;   { a character cut off at the end of the last read }
     FOnLine: TLogLineProc;
     FStop: Boolean;
     procedure Consume(const Data: string);
@@ -1221,14 +1271,10 @@ begin
 end;
 
 function TEventStream.Write(const Buffer; Count: Longint): Longint;
-var
-  S: AnsiString;
 begin
   Result := Count;
   if Count <= 0 then Exit;
-  SetLength(S, Count);
-  Move(Buffer, S[1], Count);
-  Consume(string(S));
+  Consume(TakeUTF8(FCarry, Buffer, Count));
   { Indy offers no cancel hook on the content stream, so a caller-requested
     stop unwinds through an exception the subscriber catches. }
   if FStop then
@@ -1397,14 +1443,10 @@ begin
 end;
 
 function TLogStream.Write(const Buffer; Count: Longint): Longint;
-var
-  S: AnsiString;
 begin
   Result := Count;
   if Count <= 0 then Exit;
-  SetLength(S, Count);
-  Move(Buffer, S[1], Count);
-  Consume(string(S));
+  Consume(TakeUTF8(FCarry, Buffer, Count));
   if FStop then
     raise EAbort.Create('log subscription stopped by caller');
 end;

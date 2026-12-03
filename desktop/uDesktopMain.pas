@@ -4694,9 +4694,10 @@ begin
     Session := ChatSessionFor(Project, Title);
     if FClient.Steer(Session, Text, Pending, Err) then
     begin
-      { the arrow marks it as said during the turn, as on the web desktop }
-      AppendTurn(Project, 'user', #$21B3' ' + Text);
-      Log.Text := Log.Text + sLineBreak + #$21B3' ' + Text + sLineBreak;
+      { Marked as said during the turn. The web desktop uses an arrow (U+21B3)
+        that many fonts lack and draw as a box; a guillemet every font has. }
+      AppendTurn(Project, 'user', #$00BB' ' + Text);
+      Log.Text := Log.Text + sLineBreak + #$00BB' ' + Text + sLineBreak;
       Log.GoToTextEnd;
     end
     else

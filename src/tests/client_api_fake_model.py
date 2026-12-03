@@ -11,6 +11,7 @@ into, and a steer folded in mid-turn.
 What it answers, from the newest user message:
   - "list the files", with no tool result after it: a list_dir call (which
     the gateway's "ask" rule holds until someone answers it);
+  - "accents": a reply with accents, a dash and a euro sign;
   - anything else: "answer to <that message>".
 """
 import http.server
@@ -49,6 +50,9 @@ class Model(http.server.BaseHTTPRequestHandler):
                                    "function": {"name": "list_dir",
                                                 "arguments": json.dumps({"path": "."})}}]}
             fin = "tool_calls"
+        elif "accents" in last:
+            # non-ASCII, for a client that must decode the stream as UTF-8
+            msg, fin = {"role": "assistant", "content": "caf\u00e9 \u2014 na\u00efve, 5 \u20ac"}, "stop"
         else:
             msg, fin = {"role": "assistant", "content": "answer to " + last}, "stop"
         out = json.dumps({"id": "x", "object": "chat.completion", "model": "m",

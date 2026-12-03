@@ -12,7 +12,7 @@ FMX side, built with RAD Studio and looked at under Wine.
 |---|---|---|---|
 | 1 | App windows | `appURL`, the token gate, `app-updated` | ✅ |
 | 2 | Needs you | `/v1/needs-you`, `/v1/permissions` | ✅ |
-| 3 | Steering | `/v1/steer` | |
+| 3 | Steering | `/v1/steer` | ✅ |
 | 4 | Shell command bar | `SHELL_ACTIONS` | |
 | 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | |
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | |
@@ -90,3 +90,60 @@ five minutes with nothing on screen to answer it, and was then refused.
   count followed. Two decisions answered from outside, 10 s apart, each
   left the window within 2 s, so it is the event feed refreshing it, not the
   30-second timer.
+
+## 3. Steering ✅
+
+Steering is a note for a turn already running ("also make the header
+blue"), which the loop folds in at its next step. It is keyed by session,
+and the FMX chat had none. Getting there changed how the chat runs.
+
+- **Turns the gateway keeps.** A chat window used to send its whole
+  history on every turn and name no session. Now it sends only the new
+  message, with `session_context`, under a session:
+  - `desktop-<project>` for a project, the name the web desktop uses, so
+    both desktops show and continue one conversation;
+  - the session itself, for one reopened from the Library;
+  - a new one for each plain chat window.
+  
+  The window loads the stored conversation when it opens. Naming a
+  session without `session_context` would have been worse than before:
+  the gateway files a named turn by replacing the session's messages, so
+  the FMX window's copy would have overwritten the web desktop's.
+- **The builder rules in the `system` field.** They went as a system
+  message, which the gateway takes for a third party's persona: it skipped
+  its own prompt, and the FMX chat ran without the workspace, memory,
+  AGENTS rules or skills. The field is composed into that prompt instead.
+- **Off the UI thread.** The turn ran on the UI thread, kept alive by a
+  `ProcessMessages` per chunk. While no chunks came the desktop froze --
+  above all during a tool call held for a permission answer, which only
+  the desktop's Needs you can give. The turn runs on a worker now and its
+  stream is queued to the window.
+- **The send button.** While a turn runs it reads Steer when there is text
+  in the box (the note is sent, and shown in the transcript marked with »)
+  and Stop when the box is empty (the stream is cut at its next piece).
+- **UTF-8.** The Delphi build turned the stream's bytes into text through
+  an `AnsiString`, so in the system code page: every accent, dash and
+  emoji in a reply arrived as two or three wrong characters. The chat,
+  event and log streams decode UTF-8 now, carrying a character split
+  across two reads.
+- Client library: `ChatTurn` and `SessionTurnBody`, `Steer`, and
+  `UTF8WholeLength`. `ChatTurn` returns its own error rather than the
+  shared `LastError`, which another thread's call may have overwritten.
+- Tests: a fake model (`src/tests/client_api_fake_model.py`) behind a
+  third gateway with an "ask" rule on `list_dir`:
+  - a session turn's `system` field lands inside the gateway's prompt;
+  - the second turn is given the first from the store, and both are filed;
+  - accents, a dash and a euro sign arrive whole;
+  - a `list_dir` call is held, shows in Needs you, and is allowed;
+  - a steer sent while it waited reaches the model.
+  
+  Revert-checked: without `session_context`, the second turn lost the
+  first and replaced the stored session; a steer for another session never
+  arrived; the rules as a system message replaced the gateway's prompt.
+- Under Wine:
+  - a stored conversation loaded into the window;
+  - a held call kept the desktop responsive, with Stop on the button;
+  - a steer typed during it showed as »;
+  - Allow once in Needs you let the turn finish, and the model's log has
+    the steer in the request after the tool ran;
+  - "café — naïve, 5 €" rendered.
