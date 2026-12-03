@@ -30,8 +30,7 @@ program mcp_server_tests;
     - ask_agent: on by default (gateway.mcp_ask_agent defaults true and
       round-trips only when turned off), listed once the host offers it,
       hidden and not callable when turned off -- AllowMutating does not
-      bring it back; withheld on a token-less listener the network can
-      reach (ListenerCallersAuthenticated); listed with its inputSchema; a missing question, agent+session together and a bad
+      bring it back; listed with its inputSchema; a missing question, agent+session together and a bad
       session id are tool errors that never reach the host; the answer
       comes back as text with the session to continue; the session is
       always in the mcp- namespace; timeout_sec is clamped; the allow
@@ -50,7 +49,6 @@ uses
   PasClaw.Tools.Registry,
   PasClaw.Tools.DB,        { Phase 3: db_* tools projected over MCP }
   PasClaw.Config,          { gateway.mcp_ask_agent -- ask_agent's default }
-  PasClaw.Gateway.Auth,    { ListenerCallersAuthenticated -- where it is withheld }
   PasClaw.MCP.Server;
 
 procedure Fail_(const Msg: string);
@@ -758,24 +756,6 @@ begin
   end;
 end;
 
-(* Where the gateway withholds it even when on: a listener with no token that
-   the network can reach. A token, or a loopback-only bind, is what makes the
-   caller someone the gateway already trusts. *)
-procedure TestAskAgentListenerGuard;
-begin
-  AssertTrue(ListenerCallersAuthenticated('', '127.0.0.1'), 'loopback v4, no token: offered');
-  AssertTrue(ListenerCallersAuthenticated('', '127.0.0.2'), 'any 127.x: offered');
-  AssertTrue(ListenerCallersAuthenticated('', 'localhost'), 'localhost: offered');
-  AssertTrue(ListenerCallersAuthenticated('', '::1'), 'loopback v6: offered');
-  AssertTrue(ListenerCallersAuthenticated('', '[::1]'), 'bracketed loopback v6: offered');
-  AssertTrue(not ListenerCallersAuthenticated('', '0.0.0.0'), 'all interfaces, no token: withheld');
-  AssertTrue(not ListenerCallersAuthenticated('', '::'), 'all v6 interfaces, no token: withheld');
-  AssertTrue(not ListenerCallersAuthenticated('', ''), 'empty bind (every interface), no token: withheld');
-  AssertTrue(not ListenerCallersAuthenticated('', '192.168.1.20'), 'a LAN address, no token: withheld');
-  AssertTrue(not ListenerCallersAuthenticated('', '127.example.com'), 'a name starting 127. is not loopback');
-  AssertTrue(ListenerCallersAuthenticated('tok', '0.0.0.0'), 'a token on any address: offered');
-end;
-
 procedure TestAskAgentListedWhenOffered;
 var
   Reg: TToolRegistry;
@@ -970,7 +950,6 @@ begin
   TestDatabaseToolsProjected;               WriteLn('  ok: db_* tools projected over MCP');
   TestStatelessDiscoverAndVersionGate;      WriteLn('  ok: 2026-07-28 stateless (discover + version gate)');
   TestAskAgentOnByDefaultOffWhenTurnedOff;  WriteLn('  ok: ask_agent on by default, hidden when turned off (AllowMutating does not bring it back)');
-  TestAskAgentListenerGuard;                WriteLn('  ok: ask_agent withheld on a token-less listener the network can reach');
   TestAskAgentListedWhenOffered;            WriteLn('  ok: ask_agent listed with its inputSchema once offered');
   TestAskAgentBadArgumentsAreToolErrors;    WriteLn('  ok: ask_agent bad arguments are tool errors');
   TestAskAgentAnswersAndNamesItsSession;    WriteLn('  ok: ask_agent answers, names its mcp- session, clamps timeout');

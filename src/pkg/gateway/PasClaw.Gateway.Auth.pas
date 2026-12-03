@@ -117,23 +117,6 @@ function IsLocalhostName(const Name: string): Boolean;
   re-point by DNS. }
 function IsIPLiteral(const Name: string): Boolean;
 
-(*  IsLoopbackBindAddr -- True when a listener bound to Addr can only be
-    reached from this machine: 127.x.x.x, ::1 / [::1], localhost.
-    Everything else is reachable from elsewhere -- 0.0.0.0, ::, a LAN or
-    public address, and '' (Indy binds an empty address to every
-    interface). *)
-function IsLoopbackBindAddr(const Addr: string): Boolean;
-
-(*  ListenerCallersAuthenticated -- True when every caller that can reach
-    a listener bound to BindAddr is one the gateway already trusts: it
-    must present the gateway token (Token <> '', the effective token the
-    middleware compares against), or the listener is loopback-only, so
-    the caller is on this machine. False is the one open case: no token,
-    and a listener the network can reach -- anyone who can connect gets
-    in. Features that act for the caller rather than read for it
-    (ask_agent) are withheld there. *)
-function ListenerCallersAuthenticated(const Token, BindAddr: string): Boolean;
-
 implementation
 
 function ConstantTimeStringEqual(const A, B: string): Boolean;
@@ -298,20 +281,6 @@ begin
     if Name[i] = '.' then Inc(Dots)
     else if not ((Name[i] >= '0') and (Name[i] <= '9')) then Exit;
   Result := Dots = 3;
-end;
-
-function IsLoopbackBindAddr(const Addr: string): Boolean;
-var
-  A: string;
-begin
-  A := LowerCase(Trim(Addr));
-  Result := (A = 'localhost') or (A = '::1') or (A = '[::1]') or
-            ((Copy(A, 1, 4) = '127.') and IsIPLiteral(A));
-end;
-
-function ListenerCallersAuthenticated(const Token, BindAddr: string): Boolean;
-begin
-  Result := (Token <> '') or IsLoopbackBindAddr(BindAddr);
 end;
 
 function IsLocalhostName(const Name: string): Boolean;

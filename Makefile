@@ -1731,8 +1731,8 @@ test-mcp-server: | $(BUILDDIR)
 
 # ask_agent on the gateway's /mcp, against $(BIN) and a scripted model: on by
 # default (gateway, serve, the --mcp-port listener), off with
-# --no-mcp-ask-agent or gateway.mcp_ask_agent=false, withheld on a token-less
-# 0.0.0.0 bind; listed with its schema, answered from a full turn (AGENTS.md,
+# --no-mcp-ask-agent or gateway.mcp_ask_agent=false, behind the bearer when
+# there is a token; listed with its schema, answered from a full turn (AGENTS.md,
 # MEMORY.md, the tool registry), a session saved and continued, an "ask" rule
 # nobody can answer refused at once, a turn whose timeout ran out stopped,
 # and a standing agent asked by name.

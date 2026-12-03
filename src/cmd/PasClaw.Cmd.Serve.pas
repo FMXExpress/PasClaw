@@ -22,9 +22,9 @@
                                           # host asks PasClaw's agent and gets
                                           # its answer, after a full turn
                                           # (tools that write included, under
-                                          # the permission rules). Never
-                                          # offered on a token-less listener
-                                          # the network can reach. Also
+                                          # the permission rules) -- what
+                                          # /v1/chat/completions already
+                                          # reaches. Also
                                           # gateway.mcp_ask_agent=false;
                                           # --mcp-ask-agent is the explicit on.
 
@@ -440,12 +440,9 @@ begin
         PrintLn('  ' + Ansi.Dim +
                 'MCP exposes read-only tools; --mcp-allow-write enables the rest.' +
                 Ansi.Reset);
-      if Server.MCPAskAgentOffered then
+      if Args.MCPAskAgent then
         PrintLn('  ' + Ansi.Yellow + 'ask_agent on' + Ansi.Reset +
                 ': MCP clients can run agent turns (--no-mcp-ask-agent turns it off).')
-      else if Args.MCPAskAgent then
-        PrintLn('  ' + Ansi.Yellow + 'ask_agent withheld' + Ansi.Reset +
-                ': no token on a network address -- set gateway.token to offer it.')
       else
         PrintLn('  ' + Ansi.Dim + 'ask_agent off (--no-mcp-ask-agent / gateway.mcp_ask_agent).' +
                 Ansi.Reset);

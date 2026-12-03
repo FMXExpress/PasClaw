@@ -11,10 +11,8 @@ ever called):
      `pasclaw serve`) lists it; --no-mcp-ask-agent, or gateway.mcp_ask_agent
      false in config.json, takes it away (neither listed nor callable, no
      turn run); --mcp-ask-agent turns it back on over the config; the
-     --mcp-port listener offers it too.
-     Withheld where callers are not authenticated: bound to 0.0.0.0 with no
-     token it is not offered, and the log says why; the same bind with a
-     gateway token offers it, behind the bearer.
+     --mcp-port listener offers it too. With a gateway token it is offered
+     behind the bearer, like every other route: no bearer, 401.
   2. On a default gateway:
      - tools/list has ask_agent with its inputSchema (question required);
      - a call without a question is a tool error, and no turn runs;
@@ -179,7 +177,6 @@ class Gateway:
                        "permissions": [{"tool": "append_file", "effect": "ask"}],
                        "gateway": gw}, f)
         LOG = os.path.join(home, "gateway.log")
-        self.log_start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
         argv = [binary, command, "--port", str(self.port), "--addr", addr, "--no-mcp"] + list(flags)
         env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN=token)
         self.proc = subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -199,11 +196,6 @@ class Gateway:
             self.proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             self.proc.kill()
-
-    def log(self):
-        with open(LOG, errors="replace") as f:
-            f.seek(self.log_start)
-            return f.read()
 
     def post(self, path, obj, timeout=60, bearer=True, expect=200):
         headers = {"content-type": "application/json"}
@@ -257,7 +249,7 @@ def main():
     sessions = os.path.join(ws, "sessions")
 
     try:
-        # ---- 1. on by default; off when turned off; withheld where unauthenticated ----
+        # ---- 1. on by default; off when turned off; behind the token when there is one ----
         for what, kw in (("--no-mcp-ask-agent", {"flags": ["--no-mcp-ask-agent"]}),
                          ("gateway.mcp_ask_agent=false", {"gateway_cfg": {"mcp_ask_agent": False}})):
             gw = Gateway(binary, home, pport, **kw)
@@ -286,23 +278,18 @@ def main():
             gw.stop()
         ok("--mcp-ask-agent turns it back on over the config")
 
-        gw = Gateway(binary, home, pport, addr="0.0.0.0")
-        try:
-            if "ask_agent" in gw.tool_names():
-                fail("ask_agent offered on a token-less 0.0.0.0 listener")
-            if "ask_agent is NOT offered" not in gw.log():
-                fail("the withheld ask_agent is not explained in the log")
-        finally:
-            gw.stop()
         gw = Gateway(binary, home, pport, addr="0.0.0.0", token="sk-ask-agent-e2e-0123456789")
         try:
-            gw.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, bearer=False, expect=401)
+            r = gw.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "ask_agent", "arguments": {"question": "CODEWORD?"}}},
+                        bearer=False, expect=401)
+            if requests_for("CODEWORD"):
+                fail("an ask_agent call without the bearer reached the model")
             if "ask_agent" not in gw.tool_names():
-                fail("ask_agent not offered on a 0.0.0.0 listener that requires the token")
+                fail("ask_agent not offered on a listener that requires the token")
         finally:
             gw.stop()
-        ok("bound to 0.0.0.0: withheld with no token (and the log says why), "
-           "offered behind the bearer with one")
+        ok("with a gateway token: offered behind the bearer; a call without it is a 401 and runs no turn")
 
         gw = Gateway(binary, home, pport, command="serve")
         try:

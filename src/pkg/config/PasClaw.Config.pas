@@ -78,10 +78,8 @@ type
     AllowedHosts: array of string;
     (* gateway.mcp_ask_agent -- offer the ask_agent MCP tool on /mcp (an
        MCP host asks the agent and gets its answer). Default true;
-       --no-mcp-ask-agent / --mcp-ask-agent override it per run. Even on,
-       a listener with no token that the network can reach does not offer
-       it (PasClaw.Gateway.Auth.ListenerCallersAuthenticated). Written to
-       config.json only when false. *)
+       --no-mcp-ask-agent / --mcp-ask-agent override it per run. Written
+       to config.json only when false. *)
     MCPAskAgent: Boolean;
   end;
 

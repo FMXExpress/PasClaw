@@ -119,8 +119,7 @@ type
     { Offer the ask_agent tool on /mcp (an MCP host asks the agent and
       gets its answer): gateway.mcp_ask_agent, default on; --mcp-ask-agent
       / --no-mcp-ask-agent override it. Independent of --mcp-allow-write;
-      see TMCPServerCore.SetAskAgent, and TGatewayServer.MCPAskAgentOffered
-      for the listener it is withheld on. }
+      see TMCPServerCore.SetAskAgent. }
     MCPAskAgent:    Boolean;
   end;
 
@@ -605,12 +604,9 @@ begin
       else
         PrintLn(Format('  POST http://%s:%d/mcp   (alongside /v1/*)',
                        [Args.Addr, Args.Port]));
-      if Server.MCPAskAgentOffered then
+      if Args.MCPAskAgent then
         PrintLn('    ' + Ansi.Yellow + 'ask_agent on' + Ansi.Reset +
-                ' -- MCP clients can run agent turns (--no-mcp-ask-agent turns it off)')
-      else if Args.MCPAskAgent then
-        PrintLn('    ' + Ansi.Yellow + 'ask_agent withheld' + Ansi.Reset +
-                ' -- no token on a network address; set gateway.token to offer it');
+                ' -- MCP clients can run agent turns (--no-mcp-ask-agent turns it off)');
       if Args.Line then
         PrintLn(Format('  POST http://%s:%d/webhooks/line   (LINE platform)',
                        [Args.Addr, Args.Port]));
