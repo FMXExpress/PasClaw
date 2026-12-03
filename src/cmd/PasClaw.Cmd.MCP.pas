@@ -61,7 +61,7 @@ begin
   PrintLn('                            on a readonly connection).');
   PrintLn('                            ask_agent (ask PasClaw''s agent, get its answer)');
   PrintLn('                            is not offered here -- the stdio server runs no');
-  PrintLn('                            turns; see `pasclaw gateway --mcp-ask-agent`.');
+  PrintLn('                            turns; the gateway''s /mcp offers it by default.');
 end;
 
 function DoList: Integer;

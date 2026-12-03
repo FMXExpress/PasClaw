@@ -7,9 +7,15 @@ rules. Driven over HTTP JSON-RPC exactly as a host would, with a scripted
 OpenAI-compatible provider standing in for the model (no real provider is
 ever called):
 
-  1. A gateway without --mcp-ask-agent: ask_agent is neither listed nor
-     callable (the read-only default surface is unchanged).
-  2. With --mcp-ask-agent:
+  1. On by default, off when turned off: a plain `pasclaw gateway` (and
+     `pasclaw serve`) lists it; --no-mcp-ask-agent, or gateway.mcp_ask_agent
+     false in config.json, takes it away (neither listed nor callable, no
+     turn run); --mcp-ask-agent turns it back on over the config; the
+     --mcp-port listener offers it too.
+     Withheld where callers are not authenticated: bound to 0.0.0.0 with no
+     token it is not offered, and the log says why; the same bind with a
+     gateway token offers it, behind the bearer.
+  2. On a default gateway:
      - tools/list has ask_agent with its inputSchema (question required);
      - a call without a question is a tool error, and no turn runs;
      - a question gets the model's answer as the text result, plus the
@@ -157,22 +163,25 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 class Gateway:
-    def __init__(self, binary, home, pport, ask_agent):
+    def __init__(self, binary, home, pport, flags=(), gateway_cfg=None, token="",
+                 addr="127.0.0.1", command="gateway"):
         global LOG
         self.port = free_port()
         self.base = "http://127.0.0.1:%d" % self.port
+        self.token = token
+        gw = {"port": self.port, "bind_addr": addr}
+        gw.update(gateway_cfg or {})
         with open(os.path.join(home, "config.json"), "w") as f:
             json.dump({"providers": [{"name": "fake", "kind": "openai",
                                       "api_base": "http://127.0.0.1:%d/v1" % pport,
                                       "api_key": "sk-test", "model": "m"}],
                        "default_provider": "fake", "default_model": "m",
                        "permissions": [{"tool": "append_file", "effect": "ask"}],
-                       "gateway": {"port": self.port, "bind_addr": "127.0.0.1"}}, f)
+                       "gateway": gw}, f)
         LOG = os.path.join(home, "gateway.log")
-        argv = [binary, "gateway", "--port", str(self.port), "--addr", "127.0.0.1", "--no-mcp"]
-        if ask_agent:
-            argv.append("--mcp-ask-agent")
-        env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN="")
+        self.log_start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
+        argv = [binary, command, "--port", str(self.port), "--addr", addr, "--no-mcp"] + list(flags)
+        env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN=token)
         self.proc = subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
                                      stdout=open(LOG, "a"), stderr=subprocess.STDOUT)
         for _ in range(120):
@@ -191,14 +200,28 @@ class Gateway:
         except subprocess.TimeoutExpired:
             self.proc.kill()
 
-    def post(self, path, obj, timeout=60):
+    def log(self):
+        with open(LOG, errors="replace") as f:
+            f.seek(self.log_start)
+            return f.read()
+
+    def post(self, path, obj, timeout=60, bearer=True, expect=200):
+        headers = {"content-type": "application/json"}
+        if bearer and self.token:
+            headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(self.base + path, method="POST", data=json.dumps(obj).encode(),
-                                     headers={"content-type": "application/json"})
+                                     headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read().decode() or "{}")
+                code, body = r.status, r.read().decode()
         except urllib.error.HTTPError as e:
-            fail("POST %s: %s %s" % (path, e.code, e.read()[:300]))
+            code, body = e.code, e.read().decode(errors="replace")
+        if code != expect:
+            fail("POST %s: %s (expected %s) %s" % (path, code, expect, body[:300]))
+        return json.loads(body or "{}")
+
+    def tool_names(self):
+        return [t["name"] for t in self.rpc("tools/list")["result"]["tools"]]
 
     def get(self, path):
         with urllib.request.urlopen(self.base + path, timeout=30) as r:
@@ -234,37 +257,90 @@ def main():
     sessions = os.path.join(ws, "sessions")
 
     try:
-        # ---- 1. off by default ----
-        gw = Gateway(binary, home, pport, ask_agent=False)
+        # ---- 1. on by default; off when turned off; withheld where unauthenticated ----
+        for what, kw in (("--no-mcp-ask-agent", {"flags": ["--no-mcp-ask-agent"]}),
+                         ("gateway.mcp_ask_agent=false", {"gateway_cfg": {"mcp_ask_agent": False}})):
+            gw = Gateway(binary, home, pport, **kw)
+            try:
+                names = gw.tool_names()
+                if "ask_agent" in names:
+                    fail("ask_agent listed with %s: %r" % (what, names))
+                if "memory_search" not in names:
+                    fail("the read-only surface is missing memory_search: %r" % names)
+                r = gw.rpc("tools/call", {"name": "ask_agent", "arguments": {"question": "CODEWORD?"}})
+                if (r.get("error") or {}).get("code") != -32601:
+                    fail("ask_agent callable with %s: %r" % (what, r))
+                if requests_for("CODEWORD"):
+                    fail("a refused ask_agent still reached the model")
+            finally:
+                gw.stop()
+        ok("turned off (--no-mcp-ask-agent, or gateway.mcp_ask_agent=false): not listed, "
+           "not callable, no turn run")
+
+        gw = Gateway(binary, home, pport, flags=["--mcp-ask-agent"],
+                     gateway_cfg={"mcp_ask_agent": False})
         try:
-            lst = gw.rpc("tools/list")
-            names = [t["name"] for t in lst["result"]["tools"]]
-            if "ask_agent" in names:
-                fail("ask_agent listed without --mcp-ask-agent: %r" % names)
-            if "memory_search" not in names:
-                fail("the read-only surface is missing memory_search: %r" % names)
-            r = gw.rpc("tools/call", {"name": "ask_agent", "arguments": {"question": "CODEWORD?"}})
-            if (r.get("error") or {}).get("code") != -32601:
-                fail("ask_agent callable without --mcp-ask-agent: %r" % r)
-            if requests_for("CODEWORD"):
-                fail("a refused ask_agent still reached the model")
-            ok("without --mcp-ask-agent: not listed, not callable, no turn run")
+            if "ask_agent" not in gw.tool_names():
+                fail("--mcp-ask-agent did not turn it on over gateway.mcp_ask_agent=false")
         finally:
             gw.stop()
+        ok("--mcp-ask-agent turns it back on over the config")
 
-        # ---- 2. offered ----
-        gw = Gateway(binary, home, pport, ask_agent=True)
+        gw = Gateway(binary, home, pport, addr="0.0.0.0")
+        try:
+            if "ask_agent" in gw.tool_names():
+                fail("ask_agent offered on a token-less 0.0.0.0 listener")
+            if "ask_agent is NOT offered" not in gw.log():
+                fail("the withheld ask_agent is not explained in the log")
+        finally:
+            gw.stop()
+        gw = Gateway(binary, home, pport, addr="0.0.0.0", token="sk-ask-agent-e2e-0123456789")
+        try:
+            gw.post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, bearer=False, expect=401)
+            if "ask_agent" not in gw.tool_names():
+                fail("ask_agent not offered on a 0.0.0.0 listener that requires the token")
+        finally:
+            gw.stop()
+        ok("bound to 0.0.0.0: withheld with no token (and the log says why), "
+           "offered behind the bearer with one")
+
+        gw = Gateway(binary, home, pport, command="serve")
+        try:
+            if "ask_agent" not in gw.tool_names():
+                fail("`pasclaw serve` does not offer ask_agent by default")
+        finally:
+            gw.stop()
+        mport = free_port()
+        gw = Gateway(binary, home, pport, flags=["--mcp-port", str(mport)])
+        try:
+            main_base = gw.base
+            gw.base = "http://127.0.0.1:%d" % mport
+            for _ in range(50):
+                try:
+                    urllib.request.urlopen(gw.base + "/v1/health", timeout=2).read()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            if "ask_agent" not in gw.tool_names():
+                fail("the --mcp-port listener does not offer ask_agent by default")
+            gw.base = main_base
+        finally:
+            gw.stop()
+        ok("`pasclaw serve`, and the --mcp-port listener, offer it by default too")
+
+        # ---- 2. a default gateway ----
+        gw = Gateway(binary, home, pport)
         try:
             lst = gw.rpc("tools/list")
             tools = {t["name"]: t for t in lst["result"]["tools"]}
             if "ask_agent" not in tools:
-                fail("ask_agent not listed with --mcp-ask-agent: %r" % list(tools))
+                fail("ask_agent not listed by default: %r" % list(tools))
             schema = tools["ask_agent"].get("inputSchema") or {}
             if schema.get("required") != ["question"] or "question" not in (schema.get("properties") or {}):
                 fail("ask_agent inputSchema: %r" % schema)
             if "write_file" in tools:
-                fail("--mcp-ask-agent exposed the raw write tools too")
-            ok("with --mcp-ask-agent: listed, inputSchema requires question; write tools still hidden")
+                fail("ask_agent brought the raw write tools onto /mcp")
+            ok("by default: listed, inputSchema requires question; write tools still hidden")
 
             n0 = len(REQUESTS)
             texts, is_err, _ = gw.ask({})

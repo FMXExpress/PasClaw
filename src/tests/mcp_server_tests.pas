@@ -27,9 +27,11 @@ program mcp_server_tests;
     - explicit SetAllowList narrows the surface further
     - request id type round-trips: numeric in -> numeric out,
       string in -> string out, missing -> null in error responses
-    - ask_agent: hidden unless the host offers it (SetAskAgent) --
-      AllowMutating does not bring it in; listed with its inputSchema
-      once offered; a missing question, agent+session together and a bad
+    - ask_agent: on by default (gateway.mcp_ask_agent defaults true and
+      round-trips only when turned off), listed once the host offers it,
+      hidden and not callable when turned off -- AllowMutating does not
+      bring it back; withheld on a token-less listener the network can
+      reach (ListenerCallersAuthenticated); listed with its inputSchema; a missing question, agent+session together and a bad
       session id are tool errors that never reach the host; the answer
       comes back as text with the session to continue; the session is
       always in the mcp- namespace; timeout_sec is clamped; the allow
@@ -47,6 +49,8 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.DB,        { Phase 3: db_* tools projected over MCP }
+  PasClaw.Config,          { gateway.mcp_ask_agent -- ask_agent's default }
+  PasClaw.Gateway.Auth,    { ListenerCallersAuthenticated -- where it is withheld }
   PasClaw.MCP.Server;
 
 procedure Fail_(const Msg: string);
@@ -700,35 +704,76 @@ begin
     '"params":{"name":"ask_agent","arguments":' + ArgsJSON + '}}');
 end;
 
-(* Off unless offered -- and AllowMutating, the other opt-in, does not
-   bring it in: the two are separate grants. *)
-procedure TestAskAgentHiddenByDefault;
+(* On by default: the gateway commands want it unless gateway.mcp_ask_agent
+   says false (the default is true, and only "false" is ever written back),
+   and a core whose host offers it lists it. Turned off -- the host offers
+   nothing -- it is neither listed nor callable, and AllowMutating, the other
+   opt-in, does not bring it back: the two are separate grants. *)
+procedure TestAskAgentOnByDefaultOffWhenTurnedOff;
 var
   Reg: TToolRegistry;
   Srv: TMCPServerCore;
+  Host: TFakeAskHost;
+  Cfg: TConfig;
   Resp: string;
   Mut: Boolean;
 begin
+  Cfg := TConfig.Create;
+  try
+    AssertTrue(Cfg.Gateway.MCPAskAgent, 'gateway.mcp_ask_agent defaults to on');
+    AssertNotContains(Cfg.ToJSON, 'mcp_ask_agent', 'the default is not written out');
+    Cfg.FromJSON('{"gateway":{"mcp_ask_agent":false}}');
+    AssertTrue(not Cfg.Gateway.MCPAskAgent, 'gateway.mcp_ask_agent=false turns it off');
+    AssertContains(Cfg.ToJSON, '"mcp_ask_agent":false', 'and "off" survives a save');
+  finally
+    Cfg.Free;
+  end;
+
   Reg := TToolRegistry.Create;
+  Host := TFakeAskHost.Create;
   try
     RegisterFakeTools(Reg);
     for Mut := False to True do
     begin
       Srv := TMCPServerCore.Create(Reg, Mut, '');
       try
+        Srv.SetAskAgent(Host.Ask);   { what the gateway does by default }
+        Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+        AssertContains(Resp, '"name":"ask_agent"', 'ask_agent listed when on');
+        Srv.SetAskAgent(nil);        { --no-mcp-ask-agent }
         Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
         AssertContains(Resp, '"name":"memory_search"', 'the read tools are listed');
-        AssertNotContains(Resp, 'ask_agent', 'ask_agent not listed unless offered');
+        AssertNotContains(Resp, 'ask_agent', 'ask_agent not listed when turned off');
         Resp := AskCall(Srv, '{"question":"hi"}');
-        AssertContains(Resp, '"code":-32601', 'ask_agent not callable unless offered');
+        AssertContains(Resp, '"code":-32601', 'ask_agent not callable when turned off');
         AssertContains(Resp, 'tool not exposed: ask_agent', 'the gate names the tool');
       finally
         Srv.Free;
       end;
     end;
+    AssertTrue(Host.Calls = 0, 'no call reached the host');
   finally
+    Host.Free;
     Reg.Free;
   end;
+end;
+
+(* Where the gateway withholds it even when on: a listener with no token that
+   the network can reach. A token, or a loopback-only bind, is what makes the
+   caller someone the gateway already trusts. *)
+procedure TestAskAgentListenerGuard;
+begin
+  AssertTrue(ListenerCallersAuthenticated('', '127.0.0.1'), 'loopback v4, no token: offered');
+  AssertTrue(ListenerCallersAuthenticated('', '127.0.0.2'), 'any 127.x: offered');
+  AssertTrue(ListenerCallersAuthenticated('', 'localhost'), 'localhost: offered');
+  AssertTrue(ListenerCallersAuthenticated('', '::1'), 'loopback v6: offered');
+  AssertTrue(ListenerCallersAuthenticated('', '[::1]'), 'bracketed loopback v6: offered');
+  AssertTrue(not ListenerCallersAuthenticated('', '0.0.0.0'), 'all interfaces, no token: withheld');
+  AssertTrue(not ListenerCallersAuthenticated('', '::'), 'all v6 interfaces, no token: withheld');
+  AssertTrue(not ListenerCallersAuthenticated('', ''), 'empty bind (every interface), no token: withheld');
+  AssertTrue(not ListenerCallersAuthenticated('', '192.168.1.20'), 'a LAN address, no token: withheld');
+  AssertTrue(not ListenerCallersAuthenticated('', '127.example.com'), 'a name starting 127. is not loopback');
+  AssertTrue(ListenerCallersAuthenticated('tok', '0.0.0.0'), 'a token on any address: offered');
 end;
 
 procedure TestAskAgentListedWhenOffered;
@@ -924,7 +969,8 @@ begin
   TestPingRoundTrip;                        WriteLn('  ok: ping round-trip');
   TestDatabaseToolsProjected;               WriteLn('  ok: db_* tools projected over MCP');
   TestStatelessDiscoverAndVersionGate;      WriteLn('  ok: 2026-07-28 stateless (discover + version gate)');
-  TestAskAgentHiddenByDefault;              WriteLn('  ok: ask_agent hidden unless offered (AllowMutating does not bring it)');
+  TestAskAgentOnByDefaultOffWhenTurnedOff;  WriteLn('  ok: ask_agent on by default, hidden when turned off (AllowMutating does not bring it back)');
+  TestAskAgentListenerGuard;                WriteLn('  ok: ask_agent withheld on a token-less listener the network can reach');
   TestAskAgentListedWhenOffered;            WriteLn('  ok: ask_agent listed with its inputSchema once offered');
   TestAskAgentBadArgumentsAreToolErrors;    WriteLn('  ok: ask_agent bad arguments are tool errors');
   TestAskAgentAnswersAndNamesItsSession;    WriteLn('  ok: ask_agent answers, names its mcp- session, clamps timeout');

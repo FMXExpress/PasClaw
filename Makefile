@@ -1729,11 +1729,13 @@ test-mcp-server: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/mcp_server_tests.pas -o$(BUILDDIR)/mcp_server_tests
 	@$(BUILDDIR)/mcp_server_tests
 
-# ask_agent on the gateway's /mcp, against $(BIN) and a scripted model: not
-# offered without --mcp-ask-agent; with it, listed with its schema, answered
-# from a full turn (AGENTS.md, MEMORY.md, the tool registry), a session saved
-# and continued, an "ask" rule nobody can answer refused at once, a turn
-# whose timeout ran out stopped, and a standing agent asked by name.
+# ask_agent on the gateway's /mcp, against $(BIN) and a scripted model: on by
+# default (gateway, serve, the --mcp-port listener), off with
+# --no-mcp-ask-agent or gateway.mcp_ask_agent=false, withheld on a token-less
+# 0.0.0.0 bind; listed with its schema, answered from a full turn (AGENTS.md,
+# MEMORY.md, the tool registry), a session saved and continued, an "ask" rule
+# nobody can answer refused at once, a turn whose timeout ran out stopped,
+# and a standing agent asked by name.
 test-mcp-ask-agent-e2e: $(BIN)
 	@python3 -I src/tests/mcp_ask_agent_e2e.py $(BIN)
 

@@ -203,6 +203,7 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 | `gateway.bind_addr` | `"127.0.0.1"` | HTTP gateway bind. |
 | `gateway.port` | `8088` | HTTP gateway port. |
 | `gateway.token` | `""` | Inbound bearer token for `/v1/*` routes. Empty = no token (the default): requests to localhost are answered, and what only a browser on another site sends is refused. When non-empty, every non-exempt route requires `Authorization: Bearer <token>` (or `?token=<token>` query param). `$PASCLAW_GATEWAY_TOKEN` env var overrides. A `${VAR}` marker whose variable is unset is no token. See [Gateway](./gateway.md#authentication). |
+| `gateway.mcp_ask_agent` | `true` | Offer the `ask_agent` tool on `/mcp`: an MCP host asks the agent and gets its answer after a full turn. Never offered on a listener with no token bound to a network address. `--no-mcp-ask-agent` / `--mcp-ask-agent` override it per run. See [MCP → ask_agent](./mcp.md#ask_agent-asking-pasclaws-agent). |
 | `gateway.allowed_hosts` | `[]` | With no token, the domain names besides `localhost` the gateway answers to, and whose pages may call it: a reverse proxy's name, a LAN name. IP addresses need no entry, and a page under an IP address is accepted only from the same address and port. Unused when a token is set. |
 | `prompt_cache.enabled` | `true` | Anthropic+OpenAI prompt caching. See [Providers](./providers.md). |
 | `prompt_cache.ttl` | `"5m"` | Extended-TTL hint (Anthropic). Set `"1h"` for the long bucket. |

@@ -20,10 +20,12 @@
                                       live to external MCP hosts (Claude
                                       Desktop, Cursor, Codex CLI). Read-
                                       only by default; --mcp-allow-write
-                                      opts in to mutating tools, and
-                                      --mcp-ask-agent to ask_agent (a full
-                                      agent turn, its answer the result --
-                                      see MCPAskAgent). Aliased
+                                      opts in to mutating tools. ask_agent
+                                      (a full agent turn, its answer the
+                                      result -- see MCPAskAgent) is on by
+                                      default where callers are
+                                      authenticated (MCPAskAgentOffered);
+                                      --no-mcp-ask-agent turns it off. Aliased
                                       at POST /v1/mcp/rpc so version-
                                       prefixed deployments stay greppable.
     GET  /v1/models                -> OpenAI-compatible model list
@@ -152,9 +154,12 @@ type
     FMCPInboundLock: TCriticalSection;
     FMCPAllowMutating: Boolean;
     FMCPAllowList:     array of string;
-    { --mcp-ask-agent: the inbound core offers ask_agent, answered by
-      MCPAskAgent. Off by default -- see TMCPServerCore.SetAskAgent. }
+    { ask_agent wanted on /mcp (SetMCPAskAgent): the commands turn it on
+      by default; the inbound core offers it, answered by MCPAskAgent,
+      only where MCPAskAgentOffered says the callers are authenticated. }
     FMCPAskAgent:      Boolean;
+    { The address Start bound -- what MCPAskAgentOffered judges reach by. }
+    FBindAddr:         string;
     { True when this process connected the configured MCP servers at boot
       (the gateway without --no-mcp): a saved config may then connect a
       server it adds or turns on, live (SetMCPLive). }
@@ -664,10 +669,22 @@ type
       request sees the new policy. }
     procedure SetMCPAllowMutating(V: Boolean);
     procedure SetMCPAllowList(const Names: array of string);
-    { --mcp-ask-agent: offer the ask_agent tool on /mcp. Independent of
-      SetMCPAllowMutating (see TMCPServerCore.SetAskAgent for why). Call
-      before Start, like the other two. }
+    { Want the ask_agent tool on /mcp. Independent of SetMCPAllowMutating
+      (see TMCPServerCore.SetAskAgent for why). `pasclaw gateway` and
+      `pasclaw serve` pass True unless --no-mcp-ask-agent or
+      gateway.mcp_ask_agent=false; an embedder that never calls this gets
+      none. Call before Start, like the other two. }
     procedure SetMCPAskAgent(V: Boolean);
+    (* Whether this listener actually offers ask_agent: wanted, AND every
+       caller that can reach it is authenticated -- it requires the gateway
+       token, or it is bound to loopback only
+       (PasClaw.Gateway.Auth.ListenerCallersAuthenticated). A token-less
+       listener the network can reach does not: anyone who can connect
+       would be running agent turns on this machine, and turning the tool
+       on by default must not hand that out silently. Start logs the
+       withheld case; the command banners print this. Meaningful once
+       Start has bound the address. *)
+    function MCPAskAgentOffered: Boolean;
     { The gateway turns this on when it connected the MCP servers itself:
       PUT /v1/config then connects a server that is added or turned on,
       without a restart. Off (the default, and --no-mcp): every MCP change
@@ -1769,6 +1786,12 @@ begin
   end;
 end;
 
+function TGatewayServer.MCPAskAgentOffered: Boolean;
+begin
+  Result := FMCPAskAgent and
+            ListenerCallersAuthenticated(GetEffectiveGatewayToken(FCfg), FBindAddr);
+end;
+
 procedure TGatewayServer.SetMCPOnly(V: Boolean);
 begin
   FMCPOnly := V;
@@ -1789,7 +1812,7 @@ begin
                                             FormatVersion);
       if Length(FMCPAllowList) > 0 then
         FMCPInbound.SetAllowList(FMCPAllowList);
-      if FMCPAskAgent then
+      if MCPAskAgentOffered then
         FMCPInbound.SetAskAgent(MCPAskAgent);
     end;
     Result := FMCPInbound;
@@ -1871,6 +1894,13 @@ begin
   Binding.Port := Port;
   FHTTP.Active := True;
   FStarted := True;
+  FBindAddr := BindAddr;
+  if FMCPAskAgent and (not FAppsOnly) and not MCPAskAgentOffered then
+    LogWarn('gateway: ask_agent is NOT offered on %s:%d -- this listener has ' +
+            'no gateway token and is reachable from the network, so anyone who ' +
+            'can connect could run agent turns. Set gateway.token (or ' +
+            '$PASCLAW_GATEWAY_TOKEN), or bind 127.0.0.1, to offer it.',
+            [BindAddr, Port]);
   { Give the desktop surface an agent: without this, /v1/pages and
     .../tasks/<t>/run answer 503 by design. }
   InstallDesktopCallbacks(Self);

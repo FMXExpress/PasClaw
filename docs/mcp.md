@@ -218,13 +218,14 @@ pasclaw gateway --mcp-port 9090 --mcp-allow-write     # second listener with mut
 
 ### `ask_agent`: asking PasClaw's agent
 
-Every other tool on `/mcp` is one call into the tool registry. `ask_agent` asks PasClaw's **agent** a question instead, and returns its final answer: a full turn with the agent's own tools, memory, workspace, `AGENTS.md` rules and skills, the turn a chat in the web UI would run. It is off unless the gateway is started with `--mcp-ask-agent`:
+Every other tool on `/mcp` is one call into the tool registry. `ask_agent` asks PasClaw's **agent** a question instead, and returns its final answer: a full turn with the agent's own tools, memory, workspace, `AGENTS.md` rules and skills, the turn a chat in the web UI would run. It is **on by default** in `pasclaw gateway` and `pasclaw serve`, and on the `--mcp-port` listener, wherever the caller is already authenticated (see **Where it is offered** below). To turn it off:
 
 ```sh
-pasclaw gateway --mcp-ask-agent                     # offer ask_agent on /mcp
-pasclaw serve --mcp-ask-agent                       # the same on `pasclaw serve`
-pasclaw gateway --mcp-port 9090 --mcp-ask-agent     # the dedicated MCP listener offers it too
+pasclaw gateway --no-mcp-ask-agent                  # not on /mcp for this run
+pasclaw serve --no-mcp-ask-agent                    # the same on `pasclaw serve`
 ```
+
+or set `"mcp_ask_agent": false` in the `gateway` section of `config.json`. `--mcp-ask-agent` turns it on for one run over that setting.
 
 Arguments:
 
@@ -237,7 +238,9 @@ Arguments:
 
 The result is the answer as text. A call to the default agent adds a second text block, `session: mcp-…`, naming the conversation it ran in, so the host can continue it. Every failure is a tool error (`isError`) with the reason, never a hang: a missing question, an unknown agent, a provider that refused, a conversation that already has a turn running, and a call whose time ran out.
 
-**Safety.** `ask_agent` is not read-only: the agent may write files, run commands and send messages, whatever its tools do. That is why it is never part of the default surface, and why it has its own flag instead of riding on `--mcp-allow-write`. The two are different grants. `--mcp-allow-write` hands the MCP host the raw mutating tools to call directly. `--mcp-ask-agent` hands it a question for the agent, whose turn still goes through the operator's [permission rules](./security.md), sandbox and checkpoints, exactly as a chat turn does; the raw write tools stay hidden unless `--mcp-allow-write` is also given. Treat it as trusted-caller-only, like a writable MCP surface: set `gateway.token` before exposing the gateway beyond this machine.
+**Safety.** `ask_agent` is not read-only: the agent may write files, run commands and send messages, whatever its tools do. It has its own switch instead of riding on `--mcp-allow-write`, because the two are different grants. `--mcp-allow-write` hands the MCP host the raw mutating tools to call directly, and stays off by default. `ask_agent` hands it a question for the agent, whose turn still goes through the operator's [permission rules](./security.md), sandbox and checkpoints, exactly as a chat turn does; the raw write tools stay hidden unless `--mcp-allow-write` is also given.
+
+- **Where it is offered.** Only on a listener whose callers are already authenticated: it requires the gateway token (`gateway.token` or `$PASCLAW_GATEWAY_TOKEN`), or it is bound to loopback (`127.0.0.1`, `::1`, `localhost`), so every caller is on this machine. Those callers can already run the same turn through `/v1/chat/completions`, so offering it on `/mcp` gives an MCP host nothing new. The one case it is withheld is a listener with **no token bound to an address the network can reach** (`--addr 0.0.0.0`, a LAN or public address): anyone who can connect would be running agent turns on this machine. The gateway logs `ask_agent is NOT offered on <addr>:<port>` at startup there, and the banner says it is withheld. Set a token to offer it; `--mcp-ask-agent` does not override this. The `--mcp-port` listener binds the same address as the main one and gets the same answer.
 
 - **Asks.** A permission rule with `"effect": "ask"` goes to the desktop when one is watching the event feed, as it does for a chat turn; the MCP host is not the operator and gets no say. With no desktop connected the call is refused at once, and the agent is told nobody answered. The call's timeout still bounds any wait.
 - **Time.** The call waits at most `timeout_sec`. When it runs out, a default-agent turn is told to stop and ends at its next step (a model call or tool already running finishes first); its conversation keeps what it did and says why it stopped, so a later call with `session` can pick it up. A standing agent's turn is not cut short: it is the same run the desktop's **Run** starts, bounded the same way (its iteration budget, **Pause all**), and its reply lands in its conversation and on the roster.

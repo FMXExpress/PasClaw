@@ -25,10 +25,11 @@
   fs_write / shell on the operator's box is exactly the bad outcome
   the sandbox layer exists to prevent.
 
-  ask_agent (opt-in, SetAskAgent) is the one tool that is not a registry
-  read: it asks PasClaw's agent a question and returns the agent's final
-  answer, after a full turn with the agent's own tools, memory, workspace
-  and AGENTS.md rules. See SetAskAgent for why it has its own switch.
+  ask_agent (SetAskAgent; the gateway commands offer it by default where
+  callers are authenticated) is the one tool that is not a registry read:
+  it asks PasClaw's agent a question and returns the agent's final answer,
+  after a full turn with the agent's own tools, memory, workspace and
+  AGENTS.md rules. See SetAskAgent for why it has its own switch.
 
   Implements just enough of the MCP spec for the read-corpus case, serving
   BOTH protocol eras from one dispatcher (the core was per-request stateless
@@ -136,21 +137,31 @@ type
       narrow the MCP surface to e.g. just memory_search + kb_search. }
     procedure SetAllowList(const Names: array of string);
 
-    (* Offer ask_agent, answered by Fn. nil (the default) takes it away.
+    (* Offer ask_agent, answered by Fn. nil takes it away; a core nobody
+       calls this on (an embedder's) has none.
 
-       Its own switch, not AllowMutating, and off unless the operator turns
-       it on (`--mcp-ask-agent` on `pasclaw gateway` / `pasclaw serve`):
+       Its own switch, not AllowMutating. `pasclaw gateway` and `pasclaw
+       serve` turn it on by default -- `--no-mcp-ask-agent`, or
+       gateway.mcp_ask_agent=false in config.json, turns it off -- but only
+       on a listener whose callers are already authenticated: one that
+       requires the gateway token, or is bound to loopback only
+       (TGatewayServer.MCPAskAgentOffered). Why that is the line:
 
        - It is not read-only. The turn it starts can write files, run
-         commands and send messages -- whatever the agent's tools do -- so
-         it must never ride along with the default read-only surface.
-       - It is not the same grant as AllowMutating either. AllowMutating
-         hands the MCP host the raw write tools to call directly, past the
-         agent; ask_agent hands it a question to the agent, whose turn
-         still goes through the operator's permission rules, sandbox,
-         plan/space modes and checkpoints exactly as a chat turn does. An
-         operator may well want one without the other, so each is opted
-         into by name.
+         commands and send messages -- whatever the agent's tools do. A
+         caller the gateway already authenticates may run that turn
+         through /v1/chat/completions anyway, so offering it on /mcp too
+         hands an MCP host nothing new. A token-less listener the network
+         can reach is the one place it would: anyone who can connect would
+         be running agent turns, so it is withheld there, and the gateway
+         says so at startup.
+       - It is not the same grant as AllowMutating. AllowMutating hands the
+         MCP host the raw write tools to call directly, past the agent;
+         ask_agent hands it a question to the agent, whose turn still goes
+         through the operator's permission rules, sandbox, plan/space modes
+         and checkpoints exactly as a chat turn does. That difference is
+         why one is on by default and the other stays opt-in, and why
+         turning ask_agent on never lists the raw write tools.
 
        The SetAllowList filter still applies: with a name list set,
        ask_agent is offered only when the list names it. *)

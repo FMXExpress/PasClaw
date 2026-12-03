@@ -76,6 +76,13 @@ type
        a web page under one of these names may also call it. Unused when
        a token is set: the token is the gate. *)
     AllowedHosts: array of string;
+    (* gateway.mcp_ask_agent -- offer the ask_agent MCP tool on /mcp (an
+       MCP host asks the agent and gets its answer). Default true;
+       --no-mcp-ask-agent / --mcp-ask-agent override it per run. Even on,
+       a listener with no token that the network can reach does not offer
+       it (PasClaw.Gateway.Auth.ListenerCallersAuthenticated). Written to
+       config.json only when false. *)
+    MCPAskAgent: Boolean;
   end;
 
   (*  TOtelHeader -- one header pair for OTLP exports. The
@@ -1514,6 +1521,7 @@ begin
   Gateway.LogLevel := 'info';
   Gateway.BindAddr := '127.0.0.1';
   Gateway.Port     := 8088;
+  Gateway.MCPAskAgent := True;
   Gateway.Token    := '';
   { OpenTelemetry diagnostics defaults: off, but pre-populated with
     the OTel Collector localhost address so flipping enabled=true is
@@ -1834,6 +1842,7 @@ begin
         HostsArr.AddStr(Gateway.AllowedHosts[i]);
       Gw.PutArray('allowed_hosts', HostsArr);
     end;
+    if not Gateway.MCPAskAgent then Gw.PutBool('mcp_ask_agent', False);
     Root.PutObject('gateway', Gw);
 
     (* diagnostics.otel round-trip. Without this block, ANY command
@@ -2611,6 +2620,7 @@ begin
       Gateway.BindAddr := Obj.GetStr('bind_addr', Gateway.BindAddr);
       Gateway.Port     := Obj.GetInt('port',      Gateway.Port);
       Gateway.Token    := Obj.GetStr('token',     Gateway.Token);
+      Gateway.MCPAskAgent := Obj.GetBool('mcp_ask_agent', Gateway.MCPAskAgent);
       Arr := Obj.ChildArray('allowed_hosts');
       if Arr <> nil then
       try

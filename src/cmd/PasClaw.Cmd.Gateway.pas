@@ -116,9 +116,11 @@ type
       its OWN ORIGIN, so an app cannot read the desktop's stored token. }
     AppsPort:       Integer;
     MCPAllowWrite:  Boolean;
-    { --mcp-ask-agent: offer the ask_agent tool on /mcp (an MCP host asks
-      the agent and gets its answer). Off by default, independent of
-      --mcp-allow-write; see TMCPServerCore.SetAskAgent. }
+    { Offer the ask_agent tool on /mcp (an MCP host asks the agent and
+      gets its answer): gateway.mcp_ask_agent, default on; --mcp-ask-agent
+      / --no-mcp-ask-agent override it. Independent of --mcp-allow-write;
+      see TMCPServerCore.SetAskAgent, and TGatewayServer.MCPAskAgentOffered
+      for the listener it is withheld on. }
     MCPAskAgent:    Boolean;
   end;
 
@@ -185,7 +187,7 @@ begin
   Result.MCPPort       := 0;
   Result.AppsPort      := 0;
   Result.MCPAllowWrite := False;
-  Result.MCPAskAgent   := False;
+  Result.MCPAskAgent   := Cfg.Gateway.MCPAskAgent;
   i := 0;
   while i <= High(Argv) do
   begin
@@ -218,6 +220,7 @@ begin
     if Argv[i] = '--apps-port'    then begin if i < High(Argv) then Result.AppsPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
     if Argv[i] = '--mcp-allow-write' then begin Result.MCPAllowWrite := True; Inc(i); Continue; end;
     if Argv[i] = '--mcp-ask-agent'   then begin Result.MCPAskAgent   := True; Inc(i); Continue; end;
+    if Argv[i] = '--no-mcp-ask-agent' then begin Result.MCPAskAgent  := False; Inc(i); Continue; end;
     Inc(i);
   end;
 end;
@@ -602,9 +605,12 @@ begin
       else
         PrintLn(Format('  POST http://%s:%d/mcp   (alongside /v1/*)',
                        [Args.Addr, Args.Port]));
-      if Args.MCPAskAgent then
-        PrintLn('    ' + Ansi.Yellow + 'ask_agent offered' + Ansi.Reset +
-                ' -- MCP clients can run agent turns (--mcp-ask-agent)');
+      if Server.MCPAskAgentOffered then
+        PrintLn('    ' + Ansi.Yellow + 'ask_agent on' + Ansi.Reset +
+                ' -- MCP clients can run agent turns (--no-mcp-ask-agent turns it off)')
+      else if Args.MCPAskAgent then
+        PrintLn('    ' + Ansi.Yellow + 'ask_agent withheld' + Ansi.Reset +
+                ' -- no token on a network address; set gateway.token to offer it');
       if Args.Line then
         PrintLn(Format('  POST http://%s:%d/webhooks/line   (LINE platform)',
                        [Args.Addr, Args.Port]));
