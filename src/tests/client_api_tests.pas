@@ -180,6 +180,14 @@ var
   I, Pending: Integer;
   Started: Boolean;
   Acts: TDesktopActions;
+  Found, Paused: Boolean;
+  Ag: TAgentRow;
+  AM: TAgentMessageRow;
+  TT: TTeamTemplateRow;
+  TS: TTeamStatusRow;
+  FI: TTeamFeedItem;
+  Feed: TTeamFeed;
+  Delivered, Stopping, Team, Proj: string;
 begin
   CC := TPasClawClient.Create(Base);
   CT := TPasClawClient.Create(Base);
@@ -286,6 +294,57 @@ begin
       ExpectTrue((Acts[1].Key = 'app:notes') and (Acts[1].At = 'right') and
                  (Acts[1].Size = 'half'), 'then place, with its key, region and size');
     end;
+
+    { ---- standing agents ---- }
+    ExpectTrue(CC.CreateAgent('client-api-probe', 'answers questions', '', Err),
+               'an agent is made: ' + Err);
+    Found := False;
+    for Ag in CC.Agents do
+      if Ag.Name = 'client-api-probe' then Found := True;
+    ExpectTrue(Found, 'and listed');
+    ExpectTrue(CC.SendToAgent('client-api-probe', 'hello agent', Delivered, Err) and
+               (Delivered <> ''), 'a message to it is taken: ' + Err);
+    Found := False;
+    for AM in CC.AgentMessages('client-api-probe') do
+      if (AM.Text = 'hello agent') and (AM.From = 'operator') then Found := True;
+    ExpectTrue(Found, 'and in its record, from the operator');
+    ExpectTrue(CC.AgentsPaused(Paused) and not Paused, 'agents start unpaused');
+    ExpectTrue(CC.PauseAgents(True, Stopping, Err), 'the brake goes on: ' + Err);
+    ExpectTrue(CC.AgentsPaused(Paused) and Paused, 'and reads back');
+    ExpectTrue(not CC.WakeAgent('client-api-probe', Err) and (Err <> ''),
+               'a paused system wakes no one');
+    ExpectTrue(CC.PauseAgents(False, Stopping, Err), 'and comes off: ' + Err);
+    ExpectTrue(CC.SuperviseAgents(True, Stopping, I, Err), 'supervise answers a dry pass: ' + Err);
+    ExpectTrue(CC.RetireAgent('client-api-probe', Err), 'an agent is retired: ' + Err);
+    Found := False;
+    for Ag in CC.Agents do
+      if Ag.Name = 'client-api-probe' then Found := True;
+    ExpectTrue(not Found, 'and gone from the roster');
+
+    { ---- a team ---- }
+    Found := False;
+    for TT in CC.TeamTemplates do
+      if TT.Name = 'software-team' then Found := True;
+    ExpectTrue(Found, 'the software team is a template');
+    ExpectTrue(CC.TeamUp('software-team', 'a tiny counter app', '', Team, Proj, Err),
+               'a team goes up on a goal: ' + Err);
+    ExpectStr(Team, 'software-team', 'the team');
+    ExpectTrue(Proj <> '', 'on a project it made for the goal');
+    Found := False;
+    for TS in CC.TeamStatus do
+      if (TS.Name = Team) and (TS.Project = Proj) and TS.Enabled then Found := True;
+    ExpectTrue(Found, 'and is working on it');
+    ExpectTrue(CC.TeamFeed(Team, 50, Feed, Err), 'its feed reads: ' + Err);
+    ExpectStr(Feed.Project, Proj, 'the feed names its project');
+    ExpectTrue(Length(Feed.Leads) > 0, 'and its lead');
+    Found := False;
+    for FI in Feed.Feed do
+      if (FI.Kind = 'you') and (Pos('a tiny counter app', FI.Text) > 0) then Found := True;
+    ExpectTrue(Found, 'the kickoff the lead was given is in it');
+    ExpectTrue(CC.TeamDown(Team, Err), 'the team is parked: ' + Err);
+    ExpectTrue(CC.TeamFeed(Team, 50, Feed, Err) and not Feed.Enabled, 'and reads parked');
+    ExpectTrue(not CC.TeamFeed('no-such-team', 50, Feed, Err) and (Err <> ''),
+               'a team that is not up has no feed');
 
     ExpectTrue(not CC.Steer('', 'x', Pending, Err) and (Err <> ''), 'a steer needs a session');
     ExpectTrue(not CC.Steer('desktop-client-api', '  ', Pending, Err) and (Err <> ''),

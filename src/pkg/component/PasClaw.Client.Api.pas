@@ -97,6 +97,59 @@ type
     Asks: TAskRows;
   end;
 
+  { ---- standing agents (/v1/agents) ---- }
+  TAgentRow = record
+    Name, Title, Role, Parent, Model, RunState, RunNote: string;
+    Busy: Boolean;
+    Pending: Integer;   { messages waiting in its mailbox }
+  end;
+  TAgentRows = array of TAgentRow;
+
+  { One message an agent was sent (its record). }
+  TAgentMessageRow = record
+    At, From, Text, Delivered: string;
+  end;
+  TAgentMessageRows = array of TAgentMessageRow;
+
+  { ---- teams (/v1/teams): the Software Factory ---- }
+  TTeamTemplateRow = record
+    Name, Title, Description, Project: string;
+    Agents: Integer;
+    Up, Enabled: Boolean;
+  end;
+  TTeamTemplateRows = array of TTeamTemplateRow;
+
+  TTeamStatusRow = record
+    Name, Title, Project, Goal: string;
+    Enabled, AutoParked: Boolean;
+    Leads: TClientStrings;
+    Tasks, OpenTasks: Integer;
+  end;
+  TTeamStatusRows = array of TTeamStatusRow;
+
+  TTeamMember = record
+    Name, Title, RunState: string;
+    Busy: Boolean;
+    Pending: Integer;
+  end;
+  TTeamMembers = array of TTeamMember;
+
+  { One line of a team's timeline: kind 'you' (the operator told the lead),
+    'lead' (what a finished turn said) or 'board' (a task event). }
+  TTeamFeedItem = record
+    At, Kind, Who, Task, Event, Text: string;
+  end;
+  TTeamFeedItems = array of TTeamFeedItem;
+
+  TTeamFeed = record
+    Team, Title, Project, Goal: string;
+    Enabled, AutoParked, Paused: Boolean;
+    Leads: TClientStrings;
+    Members: TTeamMembers;
+    Asks: TDecisionRows;      { its open questions to the operator }
+    Feed: TTeamFeedItems;     { oldest first }
+  end;
+
   TAppRow = record
     { Runnable is "the runner would start something", not "this is a
       process kind": an app with no run command must never be offered a Run
@@ -468,6 +521,41 @@ type
     function GiveVerdict(const Project, TaskId: string; Accept: Boolean;
       const Reason: string; out Err: string): Boolean;
 
+    { ---- standing agents ---- }
+    function Agents: TAgentRows;
+    { POST /v1/agents: a new agent, reporting to Parent ('' = top level). }
+    function CreateAgent(const Name, Role, Parent: string; out Err: string): Boolean;
+    { POST /v1/agents/<n>/send, from the operator. Delivered says when it
+      acts on it: 'mid-turn' (it is working and saw it) or 'queued'. }
+    function SendToAgent(const Name, Text: string; out Delivered, Err: string): Boolean;
+    { POST /v1/agents/<n>/run: a turn now. }
+    function WakeAgent(const Name: string; out Err: string): Boolean;
+    { DELETE /v1/agents/<n>: its manifest and record go; its conversation
+      (the session agent-<n>) stays. }
+    function RetireAgent(const Name: string; out Err: string): Boolean;
+    function AgentMessages(const Name: string): TAgentMessageRows;
+    { GET /v1/agents/pause. False when the gateway did not answer. }
+    function AgentsPaused(out Paused: Boolean): Boolean;
+    { POST /v1/agents/pause. Stopping lists who was told to wind down. }
+    function PauseAgents(Paused: Boolean; out Stopping, Err: string): Boolean;
+    (* POST /v1/agents/supervise: restart the agents that stopped, or with
+       Dry only say which it would. Acted lists the ones not "ok". *)
+    function SuperviseAgents(Dry: Boolean; out Acted: string;
+      out Restarted: Integer; out Err: string): Boolean;
+
+    { ---- teams ---- }
+    function TeamTemplates: TTeamTemplateRows;
+    function TeamStatus: TTeamStatusRows;
+    (* POST /v1/teams/up: a team on a Goal (it makes the project and plans
+       it) or on an existing Project's board. Team and NewProject say
+       which and where. *)
+    function TeamUp(const Template, Goal, Project: string;
+      out Team, NewProject, Err: string): Boolean;
+    { POST /v1/teams/down: park it; agents, board and conversation stay. }
+    function TeamDown(const Team: string; out Err: string): Boolean;
+    function TeamFeed(const Team: string; Limit: Integer; out Feed: TTeamFeed;
+      out Err: string): Boolean;
+
     { ---- apps ---- }
     function App(const Project: string; out Row: TAppRow): Boolean;
     { Absolute URL a browser control should open for a servable app. }
@@ -732,6 +820,10 @@ function SessionTurnBody(const Turn: TSessionTurn): string;
    character cut off at the end, which a stream reader holds back until the
    rest of it arrives. *)
 function UTF8WholeLength(const B: TBytes; Len: Integer): Integer;
+
+{ The bodies of GET /v1/agents and GET /v1/teams/<t>/feed, decoded. }
+function ParseAgents(const JSON: string): TAgentRows;
+function ParseTeamFeed(const JSON: string): TTeamFeed;
 
 { One "data:" payload of /v1/desktop/events, decoded. False when it is not
   JSON. A held tool call (permission_request) carries the ask's id in Id and
@@ -2846,6 +2938,541 @@ begin
   finally
     Req.Free;
   end;
+end;
+
+{ ---- standing agents and teams ---- }
+
+function StringsOf(Arr: TJsonArray): TClientStrings;
+var
+  I: Integer;
+begin
+  SetLength(Result, 0);
+  if Arr = nil then Exit;
+  SetLength(Result, Arr.Count);
+  for I := 0 to Arr.Count - 1 do Result[I] := Arr.ItemStr(I, '');
+end;
+
+function ParseAgents(const JSON: string): TAgentRows;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  I, N: Integer;
+begin
+  SetLength(Result, 0);
+  Root := ParseObjOrNil(JSON);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('agents');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N].Name := Item.GetStr('name', '');
+          Result[N].Title := Item.GetStr('title', '');
+          Result[N].Role := Item.GetStr('role', '');
+          Result[N].Parent := Item.GetStr('parent', '');
+          Result[N].Model := Item.GetStr('model', '');
+          Result[N].RunState := Item.GetStr('run_state', '');
+          Result[N].RunNote := Item.GetStr('run_note', '');
+          Result[N].Busy := Item.GetBool('busy', False);
+          Result[N].Pending := Integer(Item.GetInt('pending', 0));
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function ParseTeamFeed(const JSON: string): TTeamFeed;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  I, N: Integer;
+begin
+  Result := Default(TTeamFeed);
+  Root := ParseObjOrNil(JSON);
+  if Root = nil then Exit;
+  try
+    Result.Team := Root.GetStr('team', '');
+    Result.Title := Root.GetStr('title', '');
+    Result.Project := Root.GetStr('project', '');
+    Result.Goal := Root.GetStr('goal', '');
+    Result.Enabled := Root.GetBool('enabled', False);
+    Result.AutoParked := Root.GetBool('auto_parked', False);
+    Result.Paused := Root.GetBool('paused', False);
+    Arr := Root.ChildArray('leads');
+    try
+      Result.Leads := StringsOf(Arr);
+    finally
+      Arr.Free;
+    end;
+    Arr := Root.ChildArray('members');
+    if Arr <> nil then
+    try
+      SetLength(Result.Members, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result.Members[N].Name := Item.GetStr('name', '');
+          Result.Members[N].Title := Item.GetStr('title', '');
+          Result.Members[N].RunState := Item.GetStr('run_state', '');
+          Result.Members[N].Busy := Item.GetBool('busy', False);
+          Result.Members[N].Pending := Integer(Item.GetInt('pending', 0));
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result.Members, N);
+    finally
+      Arr.Free;
+    end;
+    Arr := Root.ChildArray('asks');
+    if Arr <> nil then
+    try
+      SetLength(Result.Asks, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result.Asks[N].Id := Item.GetStr('id', '');
+          Result.Asks[N].Kind := Item.GetStr('kind', '');
+          Result.Asks[N].AskedBy := Item.GetStr('asked_by', '');
+          Result.Asks[N].Question := Item.GetStr('question', '');
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result.Asks, N);
+    finally
+      Arr.Free;
+    end;
+    Arr := Root.ChildArray('feed');
+    if Arr <> nil then
+    try
+      SetLength(Result.Feed, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result.Feed[N].At := Item.GetStr('at', '');
+          Result.Feed[N].Kind := Item.GetStr('kind', '');
+          Result.Feed[N].Who := Item.GetStr('who', '');
+          Result.Feed[N].Task := Item.GetStr('task', '');
+          Result.Feed[N].Event := Item.GetStr('event', '');
+          Result.Feed[N].Text := Item.GetStr('text', '');
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result.Feed, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+{ A request whose answer is only "it worked": True, or False with Err. }
+function Call(C: TPasClawClient; const Method, Path, Body: string;
+  out Resp, Err: string): Boolean;
+begin
+  Err := '';
+  Resp := '';
+  try
+    Resp := C.Request(Method, Path, Body);
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      Err := E.Message;
+      Result := False;
+    end;
+  end;
+end;
+
+function TPasClawClient.Agents: TAgentRows;
+var
+  Body: string;
+begin
+  try
+    Body := GetJSON('/v1/agents');
+  except
+    Body := '';
+  end;
+  Result := ParseAgents(Body);
+end;
+
+function TPasClawClient.CreateAgent(const Name, Role, Parent: string;
+  out Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('name', Name);
+    Req.PutStr('title', Name);
+    Req.PutStr('role', Role);
+    Req.PutStr('parent', Parent);
+    Result := Call(Self, 'POST', '/v1/agents', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+end;
+
+function TPasClawClient.SendToAgent(const Name, Text: string;
+  out Delivered, Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  Delivered := '';
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('from', 'operator');
+    Req.PutStr('text', Text);
+    Result := Call(Self, 'POST', '/v1/agents/' + UrlEncode_(Name) + '/send',
+                   Req.ToJSON, Resp, Err);
+    if Result then Delivered := JsonReadStr(Resp, 'delivered', '');
+  finally
+    Req.Free;
+  end;
+end;
+
+function TPasClawClient.WakeAgent(const Name: string; out Err: string): Boolean;
+var
+  Resp: string;
+begin
+  Result := Call(Self, 'POST', '/v1/agents/' + UrlEncode_(Name) + '/run', '{}',
+                 Resp, Err);
+end;
+
+function TPasClawClient.RetireAgent(const Name: string; out Err: string): Boolean;
+var
+  Resp: string;
+begin
+  Result := Call(Self, 'DELETE', '/v1/agents/' + UrlEncode_(Name), '', Resp, Err);
+end;
+
+function TPasClawClient.AgentMessages(const Name: string): TAgentMessageRows;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  I, N: Integer;
+  Body: string;
+begin
+  SetLength(Result, 0);
+  try
+    Body := GetJSON('/v1/agents/' + UrlEncode_(Name) + '/messages');
+  except
+    Exit;
+  end;
+  Root := ParseObjOrNil(Body);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('messages');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N].At := Item.GetStr('at', '');
+          Result[N].From := Item.GetStr('from', '');
+          Result[N].Text := Item.GetStr('text', '');
+          Result[N].Delivered := Item.GetStr('delivered', '');
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.AgentsPaused(out Paused: Boolean): Boolean;
+var
+  Body: string;
+begin
+  Paused := False;
+  try
+    Body := GetJSON('/v1/agents/pause');
+  except
+    Exit(False);
+  end;
+  Paused := JsonReadBool(Body, 'paused', False);
+  Result := True;
+end;
+
+function TPasClawClient.PauseAgents(Paused: Boolean; out Stopping, Err: string): Boolean;
+var
+  Req, Root: TJsonObject;
+  Arr: TJsonArray;
+  Resp: string;
+  I: Integer;
+begin
+  Stopping := '';
+  Req := TJsonObject.Create;
+  try
+    Req.PutBool('paused', Paused);
+    Result := Call(Self, 'POST', '/v1/agents/pause', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  Root := ParseObjOrNil(Resp);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('told_to_wind_down');
+    if Arr <> nil then
+    try
+      for I := 0 to Arr.Count - 1 do
+      begin
+        if Stopping <> '' then Stopping := Stopping + ', ';
+        Stopping := Stopping + Arr.ItemStr(I, '');
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.SuperviseAgents(Dry: Boolean; out Acted: string;
+  out Restarted: Integer; out Err: string): Boolean;
+var
+  Req, Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  Resp: string;
+  I: Integer;
+begin
+  Acted := '';
+  Restarted := 0;
+  Req := TJsonObject.Create;
+  try
+    Req.PutBool('dry', Dry);
+    Result := Call(Self, 'POST', '/v1/agents/supervise', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  Root := ParseObjOrNil(Resp);
+  if Root = nil then Exit;
+  try
+    Restarted := Integer(Root.GetInt('restarted', 0));
+    Arr := Root.ChildArray('verdicts');
+    if Arr <> nil then
+    try
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          if Item.GetStr('action', 'ok') <> 'ok' then
+          begin
+            if Acted <> '' then Acted := Acted + ', ';
+            Acted := Acted + Item.GetStr('name', '');
+          end;
+        finally
+          Item.Free;
+        end;
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.TeamTemplates: TTeamTemplateRows;
+var
+  Root, Item: TJsonObject;
+  Arr, Ag: TJsonArray;
+  I, N: Integer;
+  Body: string;
+begin
+  SetLength(Result, 0);
+  try
+    Body := GetJSON('/v1/teams');
+  except
+    Exit;
+  end;
+  Root := ParseObjOrNil(Body);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('teams');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N].Name := Item.GetStr('name', '');
+          Result[N].Title := Item.GetStr('title', '');
+          Result[N].Description := Item.GetStr('description', '');
+          Result[N].Project := Item.GetStr('project', '');
+          Result[N].Up := Item.GetBool('up', False);
+          Result[N].Enabled := Item.GetBool('enabled', False);
+          Ag := Item.ChildArray('agents');
+          if Ag <> nil then
+          try
+            Result[N].Agents := Ag.Count;
+          finally
+            Ag.Free;
+          end;
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.TeamStatus: TTeamStatusRows;
+var
+  Root, Item: TJsonObject;
+  Arr, Leads: TJsonArray;
+  I, N: Integer;
+  Body: string;
+begin
+  SetLength(Result, 0);
+  try
+    Body := GetJSON('/v1/teams/status');
+  except
+    Exit;
+  end;
+  Root := ParseObjOrNil(Body);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('teams');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N].Name := Item.GetStr('name', '');
+          Result[N].Title := Item.GetStr('title', '');
+          Result[N].Project := Item.GetStr('project', '');
+          Result[N].Goal := Item.GetStr('goal', '');
+          Result[N].Enabled := Item.GetBool('enabled', False);
+          Result[N].AutoParked := Item.GetBool('auto_parked', False);
+          Result[N].Tasks := Integer(Item.GetInt('tasks', 0));
+          Result[N].OpenTasks := Integer(Item.GetInt('open_tasks', 0));
+          Leads := Item.ChildArray('leads');
+          try
+            Result[N].Leads := StringsOf(Leads);
+          finally
+            Leads.Free;
+          end;
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.TeamUp(const Template, Goal, Project: string;
+  out Team, NewProject, Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  Team := '';
+  NewProject := '';
+  Req := TJsonObject.Create;
+  try
+    if Template <> '' then Req.PutStr('template', Template)
+    else Req.PutStr('template', 'software-team');
+    if Project <> '' then Req.PutStr('project', Project)
+    else Req.PutStr('goal', Goal);
+    Result := Call(Self, 'POST', '/v1/teams/up', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if Result then
+  begin
+    Team := JsonReadStr(Resp, 'team', '');
+    NewProject := JsonReadStr(Resp, 'project', '');
+  end;
+end;
+
+function TPasClawClient.TeamDown(const Team: string; out Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('team', Team);
+    Result := Call(Self, 'POST', '/v1/teams/down', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+end;
+
+function TPasClawClient.TeamFeed(const Team: string; Limit: Integer;
+  out Feed: TTeamFeed; out Err: string): Boolean;
+var
+  Resp, Path: string;
+begin
+  Feed := Default(TTeamFeed);
+  Path := '/v1/teams/' + UrlEncode_(Team) + '/feed';
+  if Limit > 0 then Path := Path + '?limit=' + IntToStr(Limit);
+  Result := Call(Self, 'GET', Path, '', Resp, Err);
+  if Result then Feed := ParseTeamFeed(Resp);
 end;
 
 function TPasClawClient.DesktopConfig(out AppsIsolated: Boolean;
