@@ -13,7 +13,7 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 1 | App windows | `appURL`, the token gate, `app-updated` | ✅ |
 | 2 | Needs you | `/v1/needs-you`, `/v1/permissions` | ✅ |
 | 3 | Steering | `/v1/steer` | ✅ |
-| 4 | Shell command bar | `SHELL_ACTIONS` | |
+| 4 | Shell command bar | `SHELL_ACTIONS` | ✅ |
 | 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | |
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | |
 | 7 | PasClaw style, light and dark | #674 | |
@@ -147,3 +147,53 @@ and the FMX chat had none. Getting there changed how the chat runs.
   - Allow once in Needs you let the turn finish, and the model's log has
     the steer in the request after the tool ran;
   - "café — naïve, 5 €" rendered.
+
+## 4. The shell, and desktop commands ✅
+
+The web desktop's shell is one conversation that operates the desktop. The
+model routes screen work through the `desktop` tool, and the gateway sends
+each command to every desktop on the event feed. It also names one desktop
+(the first that connected) to carry out the actions with effects beyond
+the screen, so that two desktops don't build the same app twice.
+
+The FMX desktop listens on that feed and ignored the commands. With it
+connected first, "build me a stopwatch" typed into the web desktop's shell
+was assigned to it, and nothing was built.
+
+- **Commands.** The FMX desktop runs them now:
+  - tile, cascade, minimize_all and close_all;
+  - open_app, open_chat, focus, close and place;
+  - build_app, edit_app and open_page;
+  - theme and refresh.
+  
+  Window keys are named as the web desktop names them (`app:<p>`,
+  `proc:<p>`, `library`, `files`, `browser`, `log`, `needs`, `shell`),
+  plus `chat:<p>` and `projects` for windows only this desktop has. The
+  actions with effects run only when the gateway named this desktop, which
+  it learns from the feed's hello. Each action is reported: in the shell
+  when it is open, otherwise in the status line and the Log. `open_agent`
+  and `team_up` come with step 5; until then they say so.
+- **"Ask PasClaw".** The shell itself: the `desktop-shell` conversation
+  the web desktop has. Its prompt holds this desktop's stage, open windows
+  and their keys, projects, style and the actions, rebuilt every turn. It
+  opens from the Menu, a taskbar button, or Ctrl+K. The web shell's intent
+  picker (ask, research, plan, build, team) is not here yet.
+- Client library: `ParseDesktopActions`, `DesktopActionHasEffects`, and
+  the geometry as the web desktop does it: `TileRects`, `CascadeRects`,
+  `PlaceRect`. The hello's client id and a command's target are in the
+  event.
+- Tests:
+  - offline, the geometry: a grid of three columns for five windows, a
+    cascade that never steps off the stage, regions, halves of a corner,
+    pixels pulled back, a 200 x 110 minimum;
+  - offline, parsing: numbers sent as strings, and an item that is not an
+    object;
+  - live, the fake model calls the `desktop` tool, and the command arrives
+    naming the test's own reader.
+- Under Wine:
+  - Ctrl+K opened the shell;
+  - "tile the windows" tiled five windows, and the shell said so;
+  - a `place` for a window that was not open said that too;
+  - "build a stopwatch", sent from outside as the web desktop's shell
+    would, made the FMX desktop create the project and run the brief as
+    its first turn.
