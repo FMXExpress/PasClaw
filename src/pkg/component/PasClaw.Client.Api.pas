@@ -296,7 +296,8 @@ type
     Seq:     Int64;
     EvType:  string;   { projects | project | task | job | joblog | app | page |
                          page-progress | workspace | hello | gap | decision |
-                         permission_request | permission_resolved }
+                         permission_request | permission_resolved |
+                         desktop-command | agent | agent-activity }
     Project: string;
     Task:    string;
     Id:      string;
@@ -1365,6 +1366,17 @@ begin
     else if Ev.EvType = 'desktop-command' then
       { the one desktop that runs the actions with effects }
       Ev.Id := Obj.GetStr('target', '')
+    else if Ev.EvType = 'agent' then
+      { an agent started or finished a turn }
+      Ev.Id := Obj.GetStr('name', '')
+    else if Ev.EvType = 'agent-activity' then
+    begin
+      { what a working agent is doing: its tool, and the call's detail }
+      Ev.Id := Obj.GetStr('name', '');
+      Ev.Line := Obj.GetStr('tool', '');
+      if Obj.GetStr('detail', '') <> '' then
+        Ev.Line := Ev.Line + '(' + Obj.GetStr('detail', '') + ')';
+    end
     else if Ev.EvType = 'permission_request' then
     begin
       { The held call is nested under "ask": its id, and what it would do. }

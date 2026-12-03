@@ -581,6 +581,11 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
     (Ev.Status = 'exited'), 'an app event''s state is its status');
   ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+  ExpectTrue(ParseDesktopEvent('{"type":"agent","name":"lead"}', Ev) and (Ev.Id = 'lead'),
+    'an agent event names the agent');
+  ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
+    '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
+    (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
 
   { ---- desktop commands ---- }
   DA := ParseDesktopActions('{"type":"desktop-command","target":"d1","actions":[' +
