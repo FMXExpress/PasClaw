@@ -41,7 +41,7 @@ uses
   FMX.Objects, FMX.TreeView, FMX.WebBrowser, FMX.ScrollBox,
   FMX.Platform,   { IFMXSystemAppearanceService: whether the system is dark }
   FMX.Controls.Presentation, FMX.TabControl,
-  FMX.RetroWindows, FMX.RetroSkins,
+  FMX.RetroWindows, FMX.RetroSkins, uDesktopGlyphs,
   PasClaw.Client.Api,
   PasClaw.Client.Markdown;
 
@@ -1994,6 +1994,10 @@ begin
   begin
     if FProjects[I].Archived then Continue;
     Icon := FDesktop.CreateIcon(FProjects[I].Title);
+    { a drawing for what the project is -- mail, a calendar, recipes --
+      from its icon hint, name or title; else an app or a folder }
+    Icon.Glyph := MakeDesktopGlyph(Icon, DesktopGlyphName(FProjects[I].Icon,
+      FProjects[I].Name, FProjects[I].Title, FProjects[I].HasApp));
     Icon.Tag := I;
     Icon.OnOpen := IconOpen;
     (* Behind the windows.

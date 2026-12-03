@@ -164,12 +164,19 @@ type
     FCaptionText: TText;
     FSelectedText: TText;
     FSelection: TControl;
+    FGlyph: TControl;
+    FGlyphHost: TControl;          { the style's 'glyph' part }
+    FStyleLabelColor: TAlphaColor; { the label colour the style asked for }
+    FInkColor: TAlphaColor;        { the style's outline colour for glyphs }
     FOnOpen: TNotifyEvent;
     FDragging: Boolean;
     FMoved: Boolean;
     FDownPos: TPointF;      { pointer at mouse-down, in desktop coords }
     FStartPos: TPointF;     { icon position at mouse-down }
     procedure SetCaption(const Value: string);
+    procedure SetGlyph(const Value: TControl);
+    procedure PlaceGlyph;
+    procedure TintGlyph(O: TFmxObject);
     procedure UpdateSelection;
     function DesktopOf: TRetroDesktop;
     function PointInDesktop(X, Y: Single): TPointF;
@@ -177,6 +184,8 @@ type
     function GetDefaultStyleLookupName: string; override;
     procedure ApplyStyle; override;
     procedure FreeStyle; override;
+    procedure Notification(AComponent: TComponent;
+      Operation: TOperation); override;
     procedure DblClick; override;
     procedure DoEnter; override;
     procedure DoExit; override;
@@ -191,6 +200,19 @@ type
     { pull the icon back inside the desktop's usable area -- called when the
       desktop resizes or the taskbar moves to another edge }
     procedure Reposition;
+    { The label in the style's colour when that reads on the desktop behind
+      it, else in a colour that does. Styles hard-code their label colour,
+      and a skin can repaint the desktop under it: white labels on a light
+      desktop were invisible. The desktop calls this when its style
+      changes; the icon calls it when its own does. }
+    procedure UpdateLabelColor;
+    { A drawing shown in place of the style's own glyph, kept across style
+      changes. Make it with the icon as its Owner so it goes with the icon.
+      Shapes in it whose TagString is 'outline' take the style's outline
+      colour for their stroke, and 'ink' for stroke and fill, so a drawing
+      in fixed colours still fits each style. nil puts the style's glyph
+      back. }
+    property Glyph: TControl read FGlyph write SetGlyph;
   published
     property Caption: string read FCaption write SetCaption;
     property OnOpen: TNotifyEvent read FOnOpen write FOnOpen;
@@ -282,6 +304,7 @@ type
     FTaskbar: TRetroTaskbar;
     FCascade: Integer;
     FEdgeMaximize: Boolean;
+    FBackColor: TAlphaColor;
     function GetWindow(Index: Integer): TRetroWindow;
     function GetWindowCount: Integer;
     procedure MinIconOpen(Sender: TObject);
@@ -321,6 +344,9 @@ type
     { re-grid the icons from the top-left of the usable area }
     procedure ArrangeIcons;
     property ActiveWindow: TRetroWindow read FActiveWindow;
+    { the style's desktop colour -- its 'background' part -- or Null before
+      the style is applied; icons choose their label colour against it }
+    property BackColor: TAlphaColor read FBackColor;
     { drag a window against the top edge to maximize it (wm.js behavior) }
     property EdgeMaximize: Boolean read FEdgeMaximize write FEdgeMaximize;
     property Taskbar: TRetroTaskbar read FTaskbar;
@@ -993,6 +1019,53 @@ begin
     Cursor := crDefault;
 end;
 
+{ WCAG relative luminance of a colour, alpha ignored: 0 black .. 1 white }
+function Luminance(C: TAlphaColor): Single;
+
+  function Lin(B: Byte): Single;
+  var
+    V: Single;
+  begin
+    V := B / 255;
+    if V <= 0.03928 then
+      Result := V / 12.92
+    else
+      Result := Power((V + 0.055) / 1.055, 2.4);
+  end;
+
+begin
+  Result := 0.2126 * Lin(TAlphaColorRec(C).R) +
+            0.7152 * Lin(TAlphaColorRec(C).G) +
+            0.0722 * Lin(TAlphaColorRec(C).B);
+end;
+
+{ WCAG contrast ratio: 1 (none) .. 21 (black on white) }
+function Contrast(A, B: TAlphaColor): Single;
+var
+  LA, LB: Single;
+begin
+  LA := Luminance(A);
+  LB := Luminance(B);
+  Result := (Max(LA, LB) + 0.05) / (Min(LA, LB) + 0.05);
+end;
+
+function FirstShape(O: TFmxObject): TShape;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if O = nil then
+    Exit;
+  if O is TShape then
+    Exit(TShape(O));
+  for I := 0 to O.ChildrenCount - 1 do
+  begin
+    Result := FirstShape(O.Children[I]);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
 { TRetroDesktopIcon }
 
 constructor TRetroDesktopIcon.Create(AOwner: TComponent);
@@ -1028,6 +1101,7 @@ end;
 procedure TRetroDesktopIcon.ApplyStyle;
 var
   Part: TFmxObject;
+  Shape: TShape;
 begin
   inherited ApplyStyle;
   Part := FindStyleResource('text');
@@ -1035,6 +1109,7 @@ begin
   begin
     FCaptionText := TText(Part);
     FCaptionText.Text := FCaption;
+    FStyleLabelColor := FCaptionText.TextSettings.FontColor;
   end;
   Part := FindStyleResource('selection');
   if Part is TControl then
@@ -1045,15 +1120,118 @@ begin
     FSelectedText := TText(Part);
     FSelectedText.Text := FCaption;
   end;
+  // the style's own glyph: where a custom one goes, and the ink it is
+  // outlined in (shapes left at the default stroke are black)
+  Part := FindStyleResource('glyph');
+  if Part is TControl then
+    FGlyphHost := TControl(Part)
+  else
+    FGlyphHost := nil;
+  FInkColor := TAlphaColors.Black;
+  Shape := FirstShape(FGlyphHost);
+  if (Shape <> nil) and (Shape.Stroke.Kind <> TBrushKind.None) then
+    FInkColor := Shape.Stroke.Color;
+  PlaceGlyph;
+  UpdateLabelColor;
   UpdateSelection;
 end;
 
 procedure TRetroDesktopIcon.FreeStyle;
 begin
+  // the custom glyph lives in the style's tree while shown; take it out
+  // before that tree is freed
+  if FGlyph <> nil then
+    FGlyph.Parent := nil;
+  FGlyphHost := nil;
   FCaptionText := nil;
   FSelectedText := nil;
   FSelection := nil;
   inherited FreeStyle;
+end;
+
+procedure TRetroDesktopIcon.Notification(AComponent: TComponent;
+  Operation: TOperation);
+begin
+  inherited;
+  if (Operation = opRemove) and (AComponent = FGlyph) then
+    FGlyph := nil;
+end;
+
+procedure TRetroDesktopIcon.SetGlyph(const Value: TControl);
+begin
+  if FGlyph = Value then
+    Exit;
+  if FGlyph <> nil then
+  begin
+    FGlyph.RemoveFreeNotification(Self);
+    FGlyph.Parent := nil;   { its owner still has it }
+  end;
+  FGlyph := Value;
+  if FGlyph <> nil then
+    FGlyph.FreeNotification(Self);
+  PlaceGlyph;
+end;
+
+procedure TRetroDesktopIcon.PlaceGlyph;
+var
+  I: Integer;
+begin
+  if FGlyphHost = nil then
+    Exit;
+  for I := 0 to FGlyphHost.ChildrenCount - 1 do
+    if (FGlyphHost.Children[I] <> FGlyph) and
+       (FGlyphHost.Children[I] is TControl) then
+      TControl(FGlyphHost.Children[I]).Visible := FGlyph = nil;
+  if FGlyph = nil then
+    Exit;
+  FGlyph.HitTest := False;
+  FGlyph.Parent := FGlyphHost;
+  FGlyph.Align := TAlignLayout.Center;
+  TintGlyph(FGlyph);
+end;
+
+procedure TRetroDesktopIcon.TintGlyph(O: TFmxObject);
+var
+  I: Integer;
+begin
+  if O is TShape then
+    if TShape(O).TagString = 'outline' then
+      TShape(O).Stroke.Color := FInkColor
+    else if TShape(O).TagString = 'ink' then
+    begin
+      TShape(O).Stroke.Color := FInkColor;
+      TShape(O).Fill.Color := FInkColor;
+    end;
+  for I := 0 to O.ChildrenCount - 1 do
+    TintGlyph(O.Children[I]);
+end;
+
+procedure TRetroDesktopIcon.UpdateLabelColor;
+const
+  Readable = 4.5;   { WCAG AA for text this small }
+var
+  D: TRetroDesktop;
+  Back, C: TAlphaColor;
+begin
+  if FCaptionText = nil then
+    Exit;
+  C := FStyleLabelColor;
+  D := DesktopOf;
+  if (D <> nil) and (TAlphaColorRec(D.BackColor).A <> 0) then
+  begin
+    Back := D.BackColor;
+    // the style's colour while it reads; then the style's ink, which is
+    // its colour too; only then plain black or white
+    if Contrast(C, Back) < Readable then
+      if Contrast(FInkColor, Back) >= Readable then
+        C := FInkColor
+      else if Contrast(TAlphaColors.Black, Back) >=
+              Contrast(TAlphaColors.White, Back) then
+        C := TAlphaColors.Black
+      else
+        C := TAlphaColors.White;
+  end;
+  FCaptionText.TextSettings.FontColor := C;
 end;
 
 procedure TRetroDesktopIcon.UpdateSelection;
@@ -1827,8 +2005,22 @@ begin
 end;
 
 procedure TRetroDesktop.ApplyStyle;
+var
+  Part: TFmxObject;
+  Icon: TRetroDesktopIcon;
 begin
   inherited;
+  // the desktop colour the icons' labels must read against; then tell
+  // the icons, whose own restyle may already have run against the old one
+  Part := FindStyleResource('background');
+  if Part is TShape then
+    FBackColor := TShape(Part).Fill.Color
+  else
+    FBackColor := TAlphaColors.Null;
+  for Icon in FIcons do
+    Icon.UpdateLabelColor;
+  for Icon in FMinIcons.Values do
+    Icon.UpdateLabelColor;
   // A style switch lands here, and only here is the new style's marker
   // readable -- PreferredBarEdge queried any earlier still sees the old
   // style. Move the bar unless the app pinned an edge itself.

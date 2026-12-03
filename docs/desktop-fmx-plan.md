@@ -304,9 +304,8 @@ client did not have it.
   action knows it by name.
 - Under Wine, both schemes rendered. In light, the caption glyphs needed
   PasClaw's secondary text colour rather than white, or the title-bar
-  buttons of inactive windows vanished. The desktop icons' labels stay
-  white in light: they come from a role the scheme shares with the active
-  title's text.
+  buttons of inactive windows vanished. The desktop icons' labels stayed
+  white in light, nearly invisible; §12 fixed them.
 
 ## 8. The shell's intent picker ✅
 
@@ -424,3 +423,28 @@ The web desktop's project pane, in the Projects window:
 the client): Notes, Calendar, Mail and the rest, as ordinary projects. It
 says what it added, and what it skipped because a project already owns
 the name.
+
+## 12. Desktop icons that read, and say what they are ✅
+
+- **Labels.** Every style hard-codes its icon labels' colour, and no skin
+  changes it, so a skin that lightens the desktop leaves them unreadable.
+  That was white on PasClaw light's near-white desktop; OS/2 Warp's
+  near-black on navy and NeXTSTEP's black on dark grey were as bad. The
+  desktop now reads its own colour from the style (`BackColor`), and each
+  label keeps the style's colour while the contrast is at least 4.5:1
+  (WCAG AA). Below that it takes the style's outline ink, and failing
+  that black or white.
+- **Drawings.** `TRetroDesktopIcon.Glyph` shows a drawing in place of the
+  style's one generic glyph, and keeps it across style changes.
+  `uDesktopGlyphs.pas` has 22, on a 32 x 32 grid:
+  - folder, app, page, notes, chat, disk, globe, brain, gear;
+  - mail, calendar, to-do, library, cookbook, terminal, chart, photo;
+  - music, code, game, clock, robot.
+
+  Fills are fixed colours. Outlines are drawn in the style's ink, so they
+  still fit each style.
+- **Which drawing.** The project's icon hint picks one when it names a
+  specific drawing. Next comes a word in the name or title (Calendar,
+  Cookbook, Budget, Chess, Agent...), because the suite's hints were
+  chosen from the web desktop's eight and say "page" for Calendar. After
+  that, the hint's generic drawing; then an app, or a folder.

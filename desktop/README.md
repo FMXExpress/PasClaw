@@ -127,7 +127,15 @@ Environment:
   the archive. Opened from the Menu; it was a fixed
   left dock with no chrome, sitting on top of the desktop icons that name
   the same projects.
-- **Desktop icons** — one per project, same double-click behavior.
+- **Desktop icons** — one per project, same double-click behavior. Each
+  shows a drawing of what the project is (`uDesktopGlyphs.pas`): mail, a
+  calendar, a to-do list, notes, books, a pot for recipes, a chart, a
+  terminal, code, a game pad, music, a photo, a globe, a clock, a robot
+  for agents, and more. The drawing comes from the project's icon hint, or
+  else a word in its name or title, or else it is an app or a folder.
+  Outlines are drawn in the style's ink, so the drawings fit every style.
+  Labels take the style's colour when it reads on the desktop behind them,
+  and dark or light text when it does not.
 - **Taskbar** — open windows, plus the pager `1 2 … +`: virtual desktops,
   window arrangements inside this workspace (also Ctrl+Alt+Left/Right).
   Switching closes this desktop's windows — the arrangement is saved
