@@ -18,6 +18,9 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | ✅ |
 | 7 | PasClaw style, light and dark | #674 | ✅ |
 | 8 | The shell's intent picker | `ASK_KINDS`, `createAppFrom` | ✅ |
+| 9 | Desktop pager | `[1] [2] [+]`, Ctrl+Alt+←/→ | ✅ |
+| 10 | The board: archive, task window and form, verdicts | the dock's project pane | ✅ |
+| 11 | Install the app suite | `/v1/suite` | ✅ |
 
 ## 1. App windows ✅
 
@@ -346,3 +349,78 @@ where its answer will land. It holds the web shell's `ASK_KINDS`:
   - **Build with a team** started the team, opened the factory, and moved
     the picker to the team;
   - a message to the team reached its lead.
+
+## 9. The desktop pager ✅
+
+Desktops are window arrangements inside a workspace: each keeps its own
+windows, saved on the gateway, and switching is invisible to the agent.
+The FMX desktop had the switching code, but the Menu rework took away
+its only button (`Desk >`), so nothing reached it.
+
+- **The pager.** `1 2 … +` on the taskbar, the current desktop pressed
+  in, up to nine, as on the web. `+` makes a new one and goes there.
+  The tray takes a per-button width (`TagFloat`) for it.
+- **The keys.** Ctrl+Alt+Left/Right page desktops, as on the web. They
+  used to move to the next *workspace*: the switch that changes what
+  PasClaw remembers, on a two-key gesture. That is the Menu's **Switch
+  Workspace…** now.
+- **Two crashes this exposed, both older than the pager.**
+  - **Desktop icons.** `TRetroDesktop` kept a list of its icons that
+    freed icons never left, and the app frees and remakes them on every
+    board change. So `ArrangeIcons` wrote positions into freed memory,
+    and the heap corruption surfaced later as access violations
+    elsewhere. An icon now leaves the list as it is freed, and
+    `ClearIcons` frees only the project icons, not minimized windows'.
+  - **Closing every window.** The retro desktop frees a window later
+    than it closes it, so the window's `Notification` came after
+    `CloseAllWindows` had emptied the dictionaries it matches against.
+    Any field the hand-kept list missed was left pointing at a freed
+    window: `FStatus`, so a desktop with no Projects window crashed on
+    the next status line. `CloseAllWindows` now runs each window's
+    `Notification` as it closes it.
+
+## 10. The board ✅
+
+The web desktop's project pane, in the Projects window:
+
+- **Archive.** **Archive** files the selected project away, or brings it
+  back. It is a flag: nothing is moved or deleted, and nothing is asked
+  first. Archived projects leave the desktop icons and the Menu.
+  **Archived (n)** lists them too, marked "-- archived".
+- **Task rows** read as the web board's: the owner, a finding's cause,
+  "-- waiting for a verdict" for a task in review, and "-- waits on
+  T0001" for a todo task whose prerequisites are not done.
+- **A task's window**, on double-click, shows:
+  - the owner and what it waits on;
+  - the brief and the acceptance checks;
+  - the submission and its evidence, and the verdict with its note;
+  - the history from the board's activity log;
+  - the jobs (double-click one for its log).
+
+  Its buttons are **Edit**, **Run**, and **Accept** / **Reject** while
+  the task is in review. **Status** no longer cycles a task in review;
+  it points to the verdict.
+- **The task form**, for a new task and for an edit: the title, the
+  brief, the owner (from the roster), the acceptance checks, and what it
+  waits on (other tasks, as checkboxes). An edit sends only what
+  changed. An owner or prerequisite the lookup could not confirm is kept
+  and marked.
+- **Client library.**
+  - `TTaskRow` gains the owner, the checks, what it waits on, the
+    submission, the verdict and the finding. `TProjectRow` gains
+    `Archived`.
+  - `Projects(IncludeArchived, out ArchivedCount)`, `ArchiveProject`,
+    `Task`, `SaveTask` and `TaskActivity`.
+  - Pure and tested offline: `ParseTasks`, `ParseActivity`,
+    `TaskEditFrom`, `TaskEditJSON` and `TaskLine`.
+  - `SaveTask` answers the id rather than writing an out parameter. An
+    out string is cleared before the call starts, so a caller passing
+    one variable as both would have sent its edit as a new task. The
+    first version of the live test did exactly that.
+
+## 11. The app suite ✅
+
+**Menu → Install the App Suite…** (`POST /v1/suite`, `InstallSuite` in
+the client): Notes, Calendar, Mail and the rest, as ordinary projects. It
+says what it added, and what it skipped because a project already owns
+the name.

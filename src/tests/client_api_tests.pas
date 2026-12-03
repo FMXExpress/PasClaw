@@ -155,6 +155,35 @@ begin
   Port := ntohs(A.sin_port);
 end;
 
+{ JSON with the space between tokens taken out -- one writer puts it in,
+  the other does not -- and the strings left exactly as they were. }
+function JsonSquash(const S: string): string;
+var
+  I: Integer;
+  InStr, Esc: Boolean;
+begin
+  Result := '';
+  InStr := False;
+  Esc := False;
+  for I := 1 to Length(S) do
+  begin
+    if InStr then
+    begin
+      Result := Result + S[I];
+      if Esc then Esc := False
+      else if S[I] = '\' then Esc := True
+      else if S[I] = '"' then InStr := False;
+    end
+    else if S[I] = '"' then
+    begin
+      InStr := True;
+      Result := Result + S[I];
+    end
+    else if S[I] > ' ' then
+      Result := Result + S[I];
+  end;
+end;
+
 procedure ExpectTrue(Cond: Boolean; const Msg: string);
 begin
   if not Cond then Fail_(Msg);
@@ -447,6 +476,15 @@ var
   Tracer: TTracer;
   Msgs: TChatMessages;
   Taken, Sibs: TClientStrings;
+  TRs: TTaskRows;
+  TE: TTaskEdit;
+  ARs: TActivityRows;
+  ArchivedN: Integer;
+  NewTask: string;
+  TR1: TTaskRow;
+  Skip: TClientStrings;
+  Made: Integer;
+  SuiteNote: string;
   Silent: TSocket;
   SilentPort: Word;
   Canceller: TCanceller;
@@ -641,6 +679,55 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
     '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
     (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
+
+  { ---- the board: tasks, edits, history ---- }
+  TRs := ParseTasks('{"tasks":[{"id":"T0002","title":"Ship","status":"review",' +
+    '"assignee":"dev","criteria":"it runs","waits_on":["T0001"],"waiting_on":[],' +
+    '"submitted_by":"dev","submitted_at":"2026-12-01T10:00:00Z","evidence":"ran it",' +
+    '"submitted_job":"J0003","verdict":"","finding_cause":"crash","jobs":2},' +
+    '{"id":"T0003","title":"Docs","status":"todo","waits_on":["T0001","T0002"],' +
+    '"waiting_on":["T0002"]}]}', 'shop');
+  ExpectInt(Length(TRs), 2, 'two tasks');
+  ExpectTrue((TRs[0].Assignee = 'dev') and (TRs[0].Criteria = 'it runs') and
+             (TRs[0].Evidence = 'ran it') and (TRs[0].SubmittedJob = 'J0003') and
+             (TRs[0].FindingCause = 'crash') and (TRs[0].Project = 'shop') and
+             (TRs[0].Jobs = 2), 'a task''s owner, checks, submission and finding');
+  ExpectTrue((Length(TRs[1].WaitsOn) = 2) and (Length(TRs[1].WaitingOn) = 1) and
+             (TRs[1].WaitingOn[0] = 'T0002'), 'what it waits on, and what is not done');
+  ExpectStr(TaskLine(TRs[0]), 'T0002  [review]  Ship  @dev  (finding: crash)  -- waiting for a verdict',
+    'a task in review says so');
+  ExpectStr(TaskLine(TRs[1]), 'T0003  [todo]  Docs  -- waits on T0002',
+    'a todo task says what it waits on');
+  ExpectInt(Length(ParseTasks('not json', 'x')), 0, 'a body that is not JSON is no tasks');
+
+  { a new task: every field, the owner only when there is one }
+  SetLength(Sibs, 1);
+  Sibs[0] := 'T0001';
+  TE := TaskEditFrom(Default(TTaskRow), True, ' Write docs ', 'the brief', '', ' a'#10'b ', Sibs);
+  ExpectStr(JsonSquash(TaskEditJSON(TE)),
+    '{"title":"Write docs","notes":"the brief","criteria":"a\nb","waits_on":["T0001"]}',
+    'a new task sends its fields, and no owner when there is none');
+  { an edit: only what changed }
+  TE := TaskEditFrom(TRs[0], False, 'Ship', '', 'dev', 'it runs', TRs[0].WaitsOn);
+  ExpectTrue(TaskEditIsEmpty(TE), 'nothing changed is nothing to send');
+  TE := TaskEditFrom(TRs[0], False, 'Ship it', '', '', 'it runs', TRs[0].WaitsOn);
+  ExpectStr(JsonSquash(TaskEditJSON(TE)), '{"title":"Ship it","assignee":""}',
+    'a changed title, and an owner taken off, and nothing else');
+  SetLength(Sibs, 2);
+  Sibs[0] := 'T0002';
+  Sibs[1] := 'T0001';
+  TE := TaskEditFrom(TRs[1], False, 'Docs', '', '', '', Sibs);
+  ExpectTrue(not TE.SetWaitsOn, 'waits-on is a set: the same ids in another order is no change');
+
+  ARs := ParseActivity('{"events":[{"at":"2026-12-01T10:00:00Z","by":"operator","event":"create","task":"T0001"},' +
+    '{"at":"2026-12-01T10:01:00Z","by":"lead","event":"assign","task":"T0001","to":"dev"},' +
+    '{"at":"2026-12-01T10:02:00Z","by":"dev","event":"status","task":"T0001","from":"todo","to":"active"},' +
+    '{"at":"2026-12-01T10:03:00Z","by":"operator","event":"reject","task":"T0001","reason":"no tests"}]}');
+  ExpectInt(Length(ARs), 4, 'four lines of history');
+  ExpectStr(ARs[0].At, '2026-12-01 10:00:00', 'a time a person reads');
+  ExpectStr(ARs[1].Detail, '-> dev', 'an assignment says to whom');
+  ExpectStr(ARs[2].Detail, 'todo -> active', 'a move says from and to');
+  ExpectStr(ARs[3].Detail, 'no tests', 'a reject says why');
 
   { ---- an app with unsaved work ---- }
   ExpectTrue(ParseDesktopEvent('{"seq":3,"type":"app-dirty","project":"notes","dirty":true}', Ev) and
@@ -845,6 +932,54 @@ begin
     TR := C.Tasks(Slug);
     ExpectTrue((Length(TR) = 1) and (TR[0].Status = 'active'), 'status persisted');
 
+    { ---- the board: archive ---- }
+    ExpectTrue(C.ArchiveProject('client-api-test-2', True, Err), 'a project is archived: ' + Err);
+    PR := C.Projects(False, ArchivedN);
+    Found := False;
+    for I := 0 to High(PR) do
+      if PR[I].Name = 'client-api-test-2' then Found := True;
+    ExpectTrue(not Found, 'and leaves the list');
+    ExpectInt(ArchivedN, 1, 'which counts it as archived');
+    PR := C.Projects(True, ArchivedN);
+    Found := False;
+    for I := 0 to High(PR) do
+      if (PR[I].Name = 'client-api-test-2') and PR[I].Archived then Found := True;
+    ExpectTrue(Found, 'the archive shows it, marked');
+    ExpectTrue(C.ArchiveProject('client-api-test-2', False, Err), 'and it comes back: ' + Err);
+    PR := C.Projects(False, ArchivedN);
+    ExpectInt(ArchivedN, 0, 'none archived after');
+    ExpectTrue(not C.ArchiveProject('no-such-project', True, Err) and (Err <> ''),
+               'a missing project is said: ' + Err);
+
+    { ---- the board: a task with checks and a prerequisite, then an edit ---- }
+    SetLength(Sibs, 1);
+    Sibs[0] := TaskId;
+    TE := TaskEditFrom(Default(TTaskRow), True, 'Write the docs', 'the brief',
+                       '', 'a page per route', Sibs);
+    NewTask := C.SaveTask(Slug, '', TE, Err);
+    ExpectStr(NewTask, 'T0002', 'a task is created with its checks: ' + Err);
+    ExpectTrue(C.Task(Slug, NewTask, TR1), 'and reads back');
+    ExpectTrue((TR1.Criteria = 'a page per route') and (TR1.Notes = 'the brief') and
+               (Length(TR1.WaitsOn) = 1) and (TR1.WaitsOn[0] = TaskId),
+               'with its checks, brief and prerequisite');
+    ExpectTrue((Length(TR1.WaitingOn) = 1), 'which is not done yet');
+    TE := TaskEditFrom(TR1, False, 'Write the API docs', 'the brief', '',
+                       'a page per route', TR1.WaitsOn);
+    ExpectStr(C.SaveTask(Slug, NewTask, TE, Err), NewTask, 'an edit saves: ' + Err);
+    ExpectTrue(C.Task(Slug, NewTask, TR1) and (TR1.Title = 'Write the API docs') and
+               (TR1.Criteria = 'a page per route'), 'only the title changed');
+    SetLength(Sibs, 1);
+    Sibs[0] := NewTask;
+    TE := TaskEditFrom(TR1, False, TR1.Title, TR1.Notes, '', TR1.Criteria, Sibs);
+    ExpectTrue((C.SaveTask(Slug, NewTask, TE, Err) = '') and (Err <> ''),
+               'a task cannot wait on itself: ' + Err);
+    ARs := C.TaskActivity(Slug, 'T0002', 20);
+    ExpectTrue(Length(ARs) >= 2, 'the task has a history (' + IntToStr(Length(ARs)) + ')');
+    Found := False;
+    for I := 0 to High(ARs) do
+      if (ARs[I].Task = 'T0002') and (ARs[I].By = 'operator') then Found := True;
+    ExpectTrue(Found, 'recorded as the operator''s');
+
     ExpectTrue(C.App(Slug, A), 'app manifest reads');
     ExpectTrue(not A.Exists, 'a fresh project has no app');
 
@@ -876,6 +1011,17 @@ begin
       end;
     end;
     ExpectTrue(C.PageURL('P0001') = Base + '/pages/P0001/', 'page URL composed');
+
+    { ---- the suite, from the desktop ---- }
+    { this gateway may have it already (a fresh workspace is seeded), so the
+      answer is the whole suite either added or named as skipped }
+    ExpectTrue(C.InstallSuite(Made, Skip, SuiteNote, Err), 'the suite installs: ' + Err);
+    ArchivedN := Made + Length(Skip);
+    ExpectTrue(ArchivedN > 0, 'and accounts for its apps (' + IntToStr(Made) +
+               ' added, ' + IntToStr(Length(Skip)) + ' skipped)');
+    ExpectTrue(C.InstallSuite(Made, Skip, SuiteNote, Err) and (Made = 0) and
+               (Length(Skip) = ArchivedN),
+               'a second time adds nothing and names every one it left alone');
 
     { ---------------------------------------------- needs you -------- }
     (* The Makefile seeds two open decisions: D0001 "Ship it?" (yes / no)

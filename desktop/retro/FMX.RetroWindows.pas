@@ -187,6 +187,7 @@ type
       X, Y: Single); override;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     { pull the icon back inside the desktop's usable area -- called when the
       desktop resizes or the taskbar moves to another edge }
     procedure Reposition;
@@ -297,6 +298,10 @@ type
     function CreateWindow(const ACaption: string;
       AWidth: Single = 360; AHeight: Single = 280): TRetroWindow;
     function CreateIcon(const ACaption: string): TRetroDesktopIcon;
+    // Free every icon CreateIcon made, and only those: minimized windows'
+    // icons belong to their windows. Freeing desktop children by class took
+    // those too, and left the icon list pointing at freed icons.
+    procedure ClearIcons;
     procedure NotifyMinimized(AWindow: TRetroWindow);
     procedure NotifyRestored(AWindow: TRetroWindow);
     procedure ActivateWindow(AWindow: TRetroWindow);
@@ -1003,6 +1008,18 @@ begin
   AutoCapture := True;
 end;
 
+destructor TRetroDesktopIcon.Destroy;
+begin
+  // Off the desktop's icon list as the icon dies. An icon freed directly --
+  // the app rebuilds its icons on every board change -- used to stay on the
+  // list, and the next ArrangeIcons wrote positions into freed memory: heap
+  // corruption that surfaced as access violations somewhere else entirely.
+  // During the desktop's own teardown Owner is already nil.
+  if (Owner is TRetroDesktop) and (TRetroDesktop(Owner).FIcons <> nil) then
+    TRetroDesktop(Owner).FIcons.Remove(Self);
+  inherited;
+end;
+
 function TRetroDesktopIcon.GetDefaultStyleLookupName: string;
 begin
   Result := 'retrodesktopiconstyle';
@@ -1588,7 +1605,12 @@ begin
   else
   begin
     AButton.Align := TAlignLayout.Right;
-    AButton.Width := 112;
+    // TagFloat, when set, is the button's own width: a pager's "1 2 +" are
+    // a character each, and 112 px apiece would fill the bar
+    if AButton.TagFloat > 0 then
+      AButton.Width := AButton.TagFloat
+    else
+      AButton.Width := 112;
     AButton.Margins.Rect := TRectF.Create(3, 0, 3, 0);
     AButton.Position.X := -(AIndex * 1000 + 1000);
   end;
@@ -1691,10 +1713,19 @@ end;
 
 destructor TRetroDesktop.Destroy;
 begin
-  FMinIcons.Free;
-  FIcons.Free;
-  FWindows.Free;
+  FreeAndNil(FMinIcons);
+  FreeAndNil(FIcons);
+  FreeAndNil(FWindows);
   inherited;
+end;
+
+procedure TRetroDesktop.ClearIcons;
+begin
+  if FIcons = nil then
+    Exit;
+  // each icon takes itself off the list as it dies (TRetroDesktopIcon.Destroy)
+  while FIcons.Count > 0 do
+    FIcons.Last.Free;
 end;
 
 procedure TRetroDesktop.NotifyMinimized(AWindow: TRetroWindow);

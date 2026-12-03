@@ -110,23 +110,30 @@ Environment:
 ## What's on screen
 
 - **Menu** — the launcher, and the way into everything. Chat, Browser,
-  Files, Library, Log, Projects, New Project, workspace switching and
+  Files, Library, Log, Projects, New Project, Install the App Suite,
+  workspace switching and
   Display Properties, then every project in this workspace with its app
   listed underneath — click the app and it opens. That last part is how you
   reach the suite (Notes, Calendar, Mail and the rest): they are ordinary
   projects with ordinary apps, and the Menu saves you having to know that.
 - **Projects window** — the Projects → Tasks → Jobs tree. Double-click a
   project to open its app (or its chat, if it hasn't built one yet);
-  double-click a job to tail its log. Opened from the Menu; it was a fixed
+  double-click a task for its window: its owner, acceptance checks,
+  submission, verdict, jobs and history, with **Edit**, **Run**, and
+  **Accept** / **Reject** while it waits for a verdict; double-click a job
+  to tail its log. **New Task** and **Edit** open the task form (title,
+  brief, owner, acceptance checks, what it waits on). **Archive** files a
+  project away (nothing is moved or deleted) and **Archived (n)** lists
+  the archive. Opened from the Menu; it was a fixed
   left dock with no chrome, sitting on top of the desktop icons that name
   the same projects.
 - **Desktop icons** — one per project, same double-click behavior.
-- **Taskbar** — open windows, plus `Desk >` to page virtual desktops and
-  `WS >` to move to the next workspace (also Ctrl+Alt+Right). Switching
-  either closes this desktop's windows, because they belong to the
-  workspace, not to the client — the arrangement is saved against the
-  desktop you are leaving and comes back when you return, geometry
-  included.
+- **Taskbar** — open windows, plus the pager `1 2 … +`: virtual desktops,
+  window arrangements inside this workspace (also Ctrl+Alt+Left/Right).
+  Switching closes this desktop's windows — the arrangement is saved
+  against the desktop you are leaving and comes back when you return,
+  geometry included. Workspaces are switched from the Menu (**Switch
+  Workspace…**): that one changes what PasClaw remembers.
 - **Chat window** — per project, streaming, with structure preserved
   (headings, bullets, numbered lists, quotes and code blocks each get their
   own control) and the model's tool use shown inline as it works: asking for

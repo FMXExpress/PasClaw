@@ -51,21 +51,49 @@ type
     AppKind: string;
     AppWidth, AppHeight: Integer;
     Tasks, OpenTasks: Integer;
+    { Filed away: it stays on disk and leaves the default list. }
+    Archived: Boolean;
   end;
   TProjectRows = array of TProjectRow;
+
+  TClientStrings = array of string;
 
   TTaskRow = record
     Id, Project, Title, Status, Notes: string;
     Jobs: Integer;
+    { Who owns it, and what the verdict is given against. }
+    Assignee, Criteria: string;
+    { What it waits on, and which of those are not done yet. }
+    WaitsOn, WaitingOn: TClientStrings;
+    { A submission for review, and the verdict on it. }
+    SubmittedBy, SubmittedAt, SubmittedJob, Evidence: string;
+    Verdict, VerdictBy, VerdictAt, VerdictNote: string;
+    { A finding: the cause it was filed against. }
+    FindingCause: string;
   end;
   TTaskRows = array of TTaskRow;
+
+  (* An edit to a task, or a new one. Only the fields whose Set flag is on
+     are sent: an unchanged field sent anyway is an edit in the board's
+     record, and criteria, once work starts, are frozen to everyone but the
+     operator. TaskEditFrom works the flags out. *)
+  TTaskEdit = record
+    Title, Notes, Assignee, Criteria: string;
+    WaitsOn: TClientStrings;
+    SetTitle, SetNotes, SetAssignee, SetCriteria, SetWaitsOn: Boolean;
+  end;
+
+  { One line of a board's activity log: who did what to which task. Detail
+    is the reason, the note, or what moved, as the web desktop shows it. }
+  TActivityRow = record
+    At, By, Event, Task, Detail: string;
+  end;
+  TActivityRows = array of TActivityRow;
 
   TJobRow = record
     Id, Project, Task, Status, SessionId, Started, Ended, Summary: string;
   end;
   TJobRows = array of TJobRow;
-
-  TClientStrings = array of string;
 
   { ---- Needs you: what waits on a person ----
     Three things: a decision a team asked for, a submitted task no agent
@@ -485,7 +513,21 @@ type
     function ActivateWorkspace(const Name: string): Boolean;
 
     { ---- projects ---- }
-    function Projects: TProjectRows;
+    function Projects: TProjectRows; overload;
+    (* With archived projects too when IncludeArchived. ArchivedCount is how
+       many are archived either way, so a list can offer "show archived (3)"
+       without asking twice. *)
+    function Projects(IncludeArchived: Boolean;
+      out ArchivedCount: Integer): TProjectRows; overload;
+    { POST /v1/projects/<p>/archive: file it away, or bring it back. Nothing
+      is moved or deleted; it is one flag. }
+    function ArchiveProject(const Name: string; Archived: Boolean;
+      out Err: string): Boolean;
+    (* POST /v1/suite: Notes, Calendar, Mail and the rest, as ordinary
+       projects. Never touches a project that exists: Skipped names the
+       suite apps a project of the same name kept out. *)
+    function InstallSuite(out Created: Integer; out Skipped: TClientStrings;
+      out Note, Err: string): Boolean;
     function Project(const Name: string; out Row: TProjectRow): Boolean;
     function CreateProject(const Title: string): string; overload;
     (* With the slug asked for, as FreeProjectName reserved it. The create is
@@ -509,6 +551,18 @@ type
       it alone" rule as UpdateProject. }
     function UpdateTask(const Project, TaskId, Title, Notes,
       Status: string): Boolean;
+    function Task(const Project, TaskId: string; out Row: TTaskRow): Boolean;
+    (* A new task (TaskId '') or an edit to one, with an owner, acceptance
+       checks and what it waits on. Answers the task's id -- the new one's
+       for a create -- or '' with Err set. The id is the result, not an out
+       parameter, because an out string is cleared before the call starts:
+       a caller passing one variable as both would send its edit as a new
+       task. *)
+    function SaveTask(const Project, TaskId: string; const Edit: TTaskEdit;
+      out Err: string): string;
+    { A task's history from the board's activity log, oldest first. }
+    function TaskActivity(const Project, TaskId: string;
+      Limit: Integer): TActivityRows;
     function Jobs(const Project, TaskId: string): TJobRows;
     function JobLog(const Project, TaskId, JobId: string): string;
     (* Start an agent turn ON A TASK, which is what opens a job under it.
@@ -868,6 +922,26 @@ function FreeProjectName(const Title: string; const Taken: TClientStrings;
    title already says it. Title '' falls back to the team's name. *)
 function TellTeamLabel(const Title, Name: string): string;
 
+{ The body of GET /v1/projects/<p>/tasks, decoded. }
+function ParseTasks(const JSON, Project: string): TTaskRows;
+{ The body of GET /v1/projects/<p>/activity, decoded. }
+function ParseActivity(const JSON: string): TActivityRows;
+
+(* The edit a task form makes. Creating: every field, the owner only when
+   there is one. Editing Before: only what differs from it, waits-on
+   compared as a set. *)
+function TaskEditFrom(const Before: TTaskRow; Creating: Boolean;
+  const Title, Notes, Assignee, Criteria: string;
+  const WaitsOn: TClientStrings): TTaskEdit;
+function TaskEditIsEmpty(const E: TTaskEdit): Boolean;
+{ The request body for an edit: the set fields, nothing else. }
+function TaskEditJSON(const E: TTaskEdit): string;
+
+(* A task as a row on the board: its id and title, then who owns it, what
+   it was found for, and what it is waiting for -- a verdict, or other
+   tasks -- as the web desktop's board says it. *)
+function TaskLine(const T: TTaskRow): string;
+
 { The bodies of GET /v1/agents and GET /v1/teams/<t>/feed, decoded. }
 function ParseAgents(const JSON: string): TAgentRows;
 function ParseTeamFeed(const JSON: string): TTeamFeed;
@@ -925,6 +999,11 @@ uses
   {$IFNDEF FREEPASCALOS}IdSSLOpenSSL,{$ENDIF}   { FreePascalOS: no OpenSSL, see NewHttp }
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   IdComponent;
+
+{ Defined further down, used by the board calls above them. }
+function Call(C: TPasClawClient; const Method, Path, Body: string;
+  out Resp, Err: string): Boolean; forward;
+function StringsOf(Arr: TJsonArray): TClientStrings; forward;
 
 function ParseChatMessages(const ArrayJSON: string): TChatMessages;
 var
@@ -2374,25 +2453,89 @@ begin
   Row.AppHeight   := Integer(Item.GetInt('app_height', 480));
   Row.Tasks       := Integer(Item.GetInt('tasks', 0));
   Row.OpenTasks   := Integer(Item.GetInt('open_tasks', 0));
+  Row.Archived    := Item.GetBool('archived', False);
 end;
 
 function TPasClawClient.Projects: TProjectRows;
+var
+  N: Integer;
+begin
+  Result := Projects(False, N);
+end;
+
+function TPasClawClient.Projects(IncludeArchived: Boolean;
+  out ArchivedCount: Integer): TProjectRows;
 var
   Root: TJsonObject;
   Arr: TJsonArray;
   Item: TJsonObject;
   I: Integer;
+  Path: string;
 begin
   SetLength(Result, 0);
-  Root := TJsonObject.Parse(GetJSON('/v1/projects'));
+  ArchivedCount := 0;
+  Path := '/v1/projects';
+  if IncludeArchived then Path := Path + '?archived=1';
+  Root := TJsonObject.Parse(GetJSON(Path));
   try
+    ArchivedCount := Integer(Root.GetInt('archived', 0));
     Arr := Root.ChildArray('projects');
     if Arr = nil then Exit;
-    SetLength(Result, Arr.Count);
-    for I := 0 to Arr.Count - 1 do
-    begin
-      Item := Arr.ItemObject(I);
-      if Item <> nil then ReadProject(Item, Result[I]);
+    try
+      SetLength(Result, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          ReadProject(Item, Result[I]);
+        finally
+          Item.Free;
+        end;
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.ArchiveProject(const Name: string; Archived: Boolean;
+  out Err: string): Boolean;
+var
+  Resp: string;
+begin
+  if Archived then
+    Result := Call(Self, 'POST', '/v1/projects/' + Name + '/archive',
+                   '{"archived":true}', Resp, Err)
+  else
+    Result := Call(Self, 'POST', '/v1/projects/' + Name + '/archive',
+                   '{"archived":false}', Resp, Err);
+end;
+
+function TPasClawClient.InstallSuite(out Created: Integer;
+  out Skipped: TClientStrings; out Note, Err: string): Boolean;
+var
+  Resp: string;
+  Root: TJsonObject;
+  Arr: TJsonArray;
+begin
+  Created := 0;
+  SetLength(Skipped, 0);
+  Note := '';
+  Result := Call(Self, 'POST', '/v1/suite', '{}', Resp, Err);
+  if not Result then Exit;
+  Root := ParseObjOrNil(Resp);
+  if Root = nil then Exit;
+  try
+    Created := Integer(Root.GetInt('created', 0));
+    Note := Root.GetStr('note', '');
+    Arr := Root.ChildArray('skipped');
+    try
+      Skipped := StringsOf(Arr);
+    finally
+      Arr.Free;
     end;
   finally
     Root.Free;
@@ -2470,31 +2613,69 @@ end;
 
 function TPasClawClient.Tasks(const Project: string): TTaskRows;
 var
-  Root: TJsonObject;
-  Arr: TJsonArray;
-  Item: TJsonObject;
-  I: Integer;
+  Body: string;
 begin
-  SetLength(Result, 0);
-  Root := TJsonObject.Parse(GetJSON('/v1/projects/' + Project + '/tasks'));
+  Body := GetJSON('/v1/projects/' + Project + '/tasks');
+  { a body that is not JSON raises, as it always has: the board says the
+    project's tasks did not load rather than that it has none }
+  TJsonObject.Parse(Body).Free;
+  Result := ParseTasks(Body, Project);
+end;
+
+function TPasClawClient.Task(const Project, TaskId: string;
+  out Row: TTaskRow): Boolean;
+var
+  Body: string;
+  Rows: TTaskRows;
+begin
+  Row := Default(TTaskRow);
   try
-    Arr := Root.ChildArray('tasks');
-    if Arr = nil then Exit;
-    SetLength(Result, Arr.Count);
-    for I := 0 to Arr.Count - 1 do
-    begin
-      Item := Arr.ItemObject(I);
-      if Item = nil then Continue;
-      Result[I].Id      := Item.GetStr('id', '');
-      Result[I].Project := Item.GetStr('project', Project);
-      Result[I].Title   := Item.GetStr('title', '');
-      Result[I].Status  := Item.GetStr('status', 'todo');
-      Result[I].Notes   := Item.GetStr('notes', '');
-      Result[I].Jobs    := Integer(Item.GetInt('jobs', 0));
-    end;
-  finally
-    Root.Free;
+    Body := GetJSON('/v1/projects/' + Project + '/tasks/' + TaskId);
+  except
+    Exit(False);
   end;
+  { one task is the list's item shape: parse it as a list of one }
+  Rows := ParseTasks('{"tasks":[' + Body + ']}', Project);
+  Result := (Length(Rows) = 1) and (Rows[0].Id <> '');
+  if Result then Row := Rows[0];
+end;
+
+function TPasClawClient.SaveTask(const Project, TaskId: string;
+  const Edit: TTaskEdit; out Err: string): string;
+var
+  Resp: string;
+begin
+  Result := '';
+  if TaskId = '' then
+  begin
+    if Call(Self, 'POST', '/v1/projects/' + Project + '/tasks',
+            TaskEditJSON(Edit), Resp, Err) then
+    begin
+      Result := JsonReadStr(Resp, 'id', '');
+      if Result = '' then Err := 'the gateway made no task';
+    end;
+    Exit;
+  end;
+  Err := '';
+  { nothing changed: nothing to send }
+  if TaskEditIsEmpty(Edit) or
+     Call(Self, 'PATCH', '/v1/projects/' + Project + '/tasks/' + TaskId,
+          TaskEditJSON(Edit), Resp, Err) then
+    Result := TaskId;
+end;
+
+function TPasClawClient.TaskActivity(const Project, TaskId: string;
+  Limit: Integer): TActivityRows;
+var
+  Body: string;
+begin
+  try
+    Body := GetJSON('/v1/projects/' + Project + '/activity?task=' + TaskId +
+                    '&limit=' + IntToStr(Limit));
+  except
+    Body := '';
+  end;
+  Result := ParseActivity(Body);
 end;
 
 function TPasClawClient.CreateTask(const Project, Title: string): string;
@@ -3309,6 +3490,225 @@ begin
   { an ugly name beats refusing to build }
   Result := Base + ' ' + FormatDateTime('sszzz', Now);
   Name := ProjectSlugFor(Result);
+end;
+
+function ParseTasks(const JSON, Project: string): TTaskRows;
+var
+  Root, Item: TJsonObject;
+  Arr, Sub: TJsonArray;
+  I, N: Integer;
+begin
+  SetLength(Result, 0);
+  Root := ParseObjOrNil(JSON);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('tasks');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N] := Default(TTaskRow);
+          Result[N].Id      := Item.GetStr('id', '');
+          Result[N].Project := Item.GetStr('project', Project);
+          Result[N].Title   := Item.GetStr('title', '');
+          Result[N].Status  := Item.GetStr('status', 'todo');
+          Result[N].Notes   := Item.GetStr('notes', '');
+          Result[N].Jobs    := Integer(Item.GetInt('jobs', 0));
+          Result[N].Assignee := Item.GetStr('assignee', '');
+          Result[N].Criteria := Item.GetStr('criteria', '');
+          Result[N].SubmittedBy  := Item.GetStr('submitted_by', '');
+          Result[N].SubmittedAt  := Item.GetStr('submitted_at', '');
+          Result[N].SubmittedJob := Item.GetStr('submitted_job', '');
+          Result[N].Evidence     := Item.GetStr('evidence', '');
+          Result[N].Verdict      := Item.GetStr('verdict', '');
+          Result[N].VerdictBy    := Item.GetStr('verdict_by', '');
+          Result[N].VerdictAt    := Item.GetStr('verdict_at', '');
+          Result[N].VerdictNote  := Item.GetStr('verdict_note', '');
+          Result[N].FindingCause := Item.GetStr('finding_cause', '');
+          Sub := Item.ChildArray('waits_on');
+          try
+            Result[N].WaitsOn := StringsOf(Sub);
+          finally
+            Sub.Free;
+          end;
+          Sub := Item.ChildArray('waiting_on');
+          try
+            Result[N].WaitingOn := StringsOf(Sub);
+          finally
+            Sub.Free;
+          end;
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function ParseActivity(const JSON: string): TActivityRows;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  I, N: Integer;
+  D, From_, To_: string;
+begin
+  SetLength(Result, 0);
+  Root := ParseObjOrNil(JSON);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('events');
+    if Arr = nil then Exit;
+    try
+      SetLength(Result, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result[N].At := StringReplace(StringReplace(Item.GetStr('at', ''),
+                            'T', ' ', []), 'Z', '', []);
+          Result[N].By := Item.GetStr('by', '');
+          Result[N].Event := Item.GetStr('event', '');
+          Result[N].Task := Item.GetStr('task', '');
+          { the web desktop's rule: the reason or the note, else who it went
+            to, else what moved }
+          D := Item.GetStr('reason', '');
+          if D = '' then D := Item.GetStr('note', '');
+          if D = '' then
+          begin
+            From_ := Item.GetStr('from', '');
+            To_ := Item.GetStr('to', '');
+            if Result[N].Event = 'assign' then
+            begin
+              if To_ <> '' then D := '-> ' + To_ else D := '-> nobody';
+            end
+            else if (From_ <> '') or (To_ <> '') then
+              D := From_ + ' -> ' + To_;
+          end;
+          Result[N].Detail := D;
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+{ The same strings in any order. }
+function SameSet(const A, B: TClientStrings): Boolean;
+var
+  LA, LB: TStringList;
+  I: Integer;
+begin
+  LA := TStringList.Create;
+  LB := TStringList.Create;
+  try
+    for I := 0 to High(A) do if Trim(A[I]) <> '' then LA.Add(Trim(A[I]));
+    for I := 0 to High(B) do if Trim(B[I]) <> '' then LB.Add(Trim(B[I]));
+    LA.Sort;
+    LB.Sort;
+    Result := LA.Text = LB.Text;
+  finally
+    LA.Free;
+    LB.Free;
+  end;
+end;
+
+function TaskEditFrom(const Before: TTaskRow; Creating: Boolean;
+  const Title, Notes, Assignee, Criteria: string;
+  const WaitsOn: TClientStrings): TTaskEdit;
+begin
+  Result := Default(TTaskEdit);
+  Result.Title := Trim(Title);
+  Result.Notes := Notes;
+  Result.Assignee := Trim(Assignee);
+  Result.Criteria := Trim(Criteria);
+  Result.WaitsOn := WaitsOn;
+  if Creating then
+  begin
+    Result.SetTitle := True;
+    Result.SetNotes := True;
+    Result.SetCriteria := True;
+    Result.SetWaitsOn := True;
+    { no owner is the team lead's to give: not sent at all }
+    Result.SetAssignee := Result.Assignee <> '';
+    Exit;
+  end;
+  Result.SetTitle := Result.Title <> Before.Title;
+  Result.SetNotes := Result.Notes <> Before.Notes;
+  { "" is sent on purpose: it unassigns }
+  Result.SetAssignee := Result.Assignee <> Before.Assignee;
+  Result.SetCriteria := Result.Criteria <> Trim(Before.Criteria);
+  Result.SetWaitsOn := not SameSet(Result.WaitsOn, Before.WaitsOn);
+end;
+
+function TaskEditIsEmpty(const E: TTaskEdit): Boolean;
+begin
+  Result := not (E.SetTitle or E.SetNotes or E.SetAssignee or E.SetCriteria or
+                 E.SetWaitsOn);
+end;
+
+function TaskEditJSON(const E: TTaskEdit): string;
+var
+  Req: TJsonObject;
+  Arr: TJsonArray;
+  I: Integer;
+begin
+  Req := TJsonObject.Create;
+  try
+    if E.SetTitle then Req.PutStr('title', E.Title);
+    if E.SetNotes then Req.PutStr('notes', E.Notes);
+    if E.SetAssignee then Req.PutStr('assignee', E.Assignee);
+    if E.SetCriteria then Req.PutStr('criteria', E.Criteria);
+    if E.SetWaitsOn then
+    begin
+      Arr := TJsonArray.Create;
+      for I := 0 to High(E.WaitsOn) do
+        if Trim(E.WaitsOn[I]) <> '' then Arr.AddStr(Trim(E.WaitsOn[I]));
+      Req.PutArray('waits_on', Arr);
+    end;
+    Result := Req.ToJSON;
+  finally
+    Req.Free;
+  end;
+end;
+
+function TaskLine(const T: TTaskRow): string;
+var
+  I: Integer;
+  W: string;
+begin
+  Result := T.Id + '  [' + T.Status + ']  ' + T.Title;
+  if T.Assignee <> '' then Result := Result + '  @' + T.Assignee;
+  if T.FindingCause <> '' then Result := Result + '  (finding: ' + T.FindingCause + ')';
+  if T.Status = 'review' then Result := Result + '  -- waiting for a verdict';
+  { a todo task still waiting on unfinished work says on what: it is not
+    something anyone can start yet }
+  if (T.Status = 'todo') and (Length(T.WaitingOn) > 0) then
+  begin
+    W := '';
+    for I := 0 to High(T.WaitingOn) do
+      if W = '' then W := T.WaitingOn[I] else W := W + ', ' + T.WaitingOn[I];
+    Result := Result + '  -- waits on ' + W;
+  end;
 end;
 
 function StringsOf(Arr: TJsonArray): TClientStrings;
