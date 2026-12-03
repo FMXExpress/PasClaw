@@ -15,8 +15,8 @@ FMX side, built with RAD Studio and looked at under Wine.
 | 3 | Steering | `/v1/steer` | ✅ |
 | 4 | Shell command bar | `SHELL_ACTIONS` | ✅ |
 | 5 | Agents, then Factory | `/v1/agents`, `/v1/teams` | ✅ |
-| 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | |
-| 7 | PasClaw style, light and dark | #674 | |
+| 6 | Console, open from a link, chat rewind | `openConsole`, `?open=`, rewind | ✅ |
+| 7 | PasClaw style, light and dark | #674 | ✅ |
 
 ## 1. App windows ✅
 
@@ -248,3 +248,47 @@ was assigned to it, and nothing was built.
   - a message sent from the Factory reached the Foreman's mailbox, and its
     reply came into the timeline;
   - Park parked the team.
+
+## 6. The Agent Console, and opening from a link ✅
+
+- **The Agent Console.** The gateway's own web UI -- the full agent chat
+  and every configuration page -- in a window, as the web desktop shows
+  it (`openConsole`). It was reachable only by leaving the desktop for a
+  browser. A gateway with a token asks for it there, once, as in any
+  browser.
+- **Opening from a link.** The web desktop's `/desktop?open=<project>`.
+  The FMX desktop takes the same link as an argument, or
+  `--open <project>`, `--open=<project>`, or `PASCLAW_OPEN`. Once it has
+  loaded, it opens that project's app. If the project is not in this
+  workspace, it says so, naming the workspace. If the project has no app
+  yet, it offers the project's conversation. `OpenLinkTarget` reads the
+  argument, and is tested offline (revert-checked: a parameter that only
+  ends in "open=" is not one).
+- **Chat rewind** turned out not to be a web desktop feature. It belongs
+  to the web UI's chat, which the Console window now brings here.
+- Under Wine, `PASCLAW_OPEN=notes` opened the Notes app at start, and the
+  Console window opened. Its page is blank there, as every browser window
+  is under Wine.
+
+## 7. The PasClaw style, light and dark ✅
+
+The web UI's own look, and the web desktop's default. The FireMonkey
+client did not have it.
+
+- **Two colour schemes** for the flat `synth`-family styles:
+  `Skins/synth/pasclaw-dark.skin` and `pasclaw-light.skin`. They are
+  built from the web style's design tokens, role for role, so keep them in
+  step with `[data-style="PasClaw"]` in `desktop.html`.
+- **The default.** PasClaw is now the default, on the ClaudeCodeDark base:
+  - dark or light as the system is, read from
+    `IFMXSystemAppearanceService` (`PASCLAW_THEME=dark|light` overrides);
+  - following the system as it changes, until a style is picked by hand.
+- **Remembering.** A picked style and colour scheme are saved in prefs;
+  before this, they never were. "PasClaw" heads the Display Properties
+  list and is the way back to following the system. The shell's `theme`
+  action knows it by name.
+- Under Wine, both schemes rendered. In light, the caption glyphs needed
+  PasClaw's secondary text colour rather than white, or the title-bar
+  buttons of inactive windows vanished. The desktop icons' labels stay
+  white in light: they come from a role the scheme shares with the active
+  title's text.
