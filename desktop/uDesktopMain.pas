@@ -130,6 +130,19 @@ type
       FreeNotification -- see Notification. }
     FChatWins: TDictionary<string, TRetroWindow>;
     FAppWins: TDictionary<string, TRetroWindow>;
+    { An open app window's browser and the page it shows (without the
+      cache-busting stamp), so a live update can load it again. }
+    FAppBrowsers: TDictionary<string, TWebBrowser>;
+    FAppPageUrls: TDictionary<string, string>;
+    (* app-updated events, by project: when the last one arrived. Written
+       on the event thread, read on the timer, hence the lock; a window
+       reloads once its project has been quiet a moment, because one change
+       writes several files and a burst is one reload, not five. *)
+    FAppUpdates: TDictionary<string, UInt64>;
+    FAppUpdateLock: TCriticalSection;
+    { GET /v1/desktop/config's apps origin (--apps-port), read once. }
+    FAppsOrigin: string;
+    FAppsOriginKnown: Boolean;
     FChatLogs: TDictionary<string, TMemo>;
     (* The transcript as DATA, plus the browser that renders it.
 
@@ -361,6 +374,10 @@ type
       AOnAccept: TNotifyEvent): TRetroWindow;
     function Confirm(const ACaption, AMessage: string;
       AOnYes: TNotifyEvent): TRetroWindow;
+    { A message with one OK. }
+    function Inform(const ACaption, AMessage: string): TRetroWindow;
+    { app-updated: reload the windows of apps that have been quiet a moment. }
+    procedure ReloadUpdatedApps;
     procedure DialogOK(Sender: TObject);
     procedure DialogCancel(Sender: TObject);
     procedure NewProjectAccepted(Sender: TObject);
@@ -839,6 +856,10 @@ begin
   FNodeRefs   := TObjectList<TNodeRef>.Create(True);
   FChatWins   := TDictionary<string, TRetroWindow>.Create;
   FAppWins    := TDictionary<string, TRetroWindow>.Create;
+  FAppBrowsers := TDictionary<string, TWebBrowser>.Create;
+  FAppPageUrls := TDictionary<string, string>.Create;
+  FAppUpdates := TDictionary<string, UInt64>.Create;
+  FAppUpdateLock := TCriticalSection.Create;
   FChatLogs   := TDictionary<string, TMemo>.Create;
   FChatTurns  := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatFlows  := TDictionary<string, TVertScrollBox>.Create;
@@ -1028,6 +1049,10 @@ begin
   FreeAndNil(FChatTurns);
   FreeAndNil(FChatLogs);
   FreeAndNil(FAppWins);
+  FreeAndNil(FAppBrowsers);
+  FreeAndNil(FAppPageUrls);
+  FreeAndNil(FAppUpdates);
+  FreeAndNil(FAppUpdateLock);
   FreeAndNil(FChatWins);
   FreeAndNil(FNodeRefs);
   FreeAndNil(FLogPending);
@@ -1242,7 +1267,12 @@ begin
   begin
     Key := Keys[I];
     if FAppWins[Key] = AComponent then
+    begin
       FAppWins.Remove(Key);
+      { the browser was the window's }
+      FAppBrowsers.Remove(Key);
+      FAppPageUrls.Remove(Key);
+    end;
   end;
 end;
 
@@ -1678,6 +1708,44 @@ begin
   FDialogEdit := E;
 
   FDialogAccept := AOnAccept;
+  Result := W;
+end;
+
+function TFormMain.Inform(const ACaption, AMessage: string): TRetroWindow;
+var
+  W: TRetroWindow;
+  L: TLabel;
+  Row: TLayout;
+  B: TButton;
+begin
+  W := TrackWindow(FDesktop.CreateWindow(ACaption, 400, 170));
+  W.ShowMax := False;
+  W.ShowMin := False;
+  W.Sizeable := False;
+  FDialogWin := W;
+
+  Row := TLayout.Create(W);
+  Row.Parent := W.Client;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := 34;
+
+  B := TButton.Create(W);
+  B.Parent := Row;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 4, 8, 4);
+  B.Text := 'OK';
+  B.Default := True;
+  B.OnClick := DialogCancel;
+
+  L := TLabel.Create(W);
+  L.Parent := W.Client;
+  L.Align := TAlignLayout.Client;
+  L.Margins.Rect := TRectF.Create(10, 10, 10, 4);
+  L.Text := AMessage;
+  L.WordWrap := True;
+
+  FDialogAccept := nil;
   Result := W;
 end;
 
@@ -2226,6 +2294,8 @@ begin
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
   FChatFlows.Clear; FChatTurns.Clear;
   FAppWins.Clear;
+  FAppBrowsers.Clear;
+  FAppPageUrls.Clear;
   FRunWins.Clear; FRunLogs.Clear; FRunHeads.Clear;
   FStylePicker := nil; FStyleList := nil; FSkinList := nil;
   FLibraryWin := nil; FLibraryList := nil;
@@ -3057,6 +3127,20 @@ begin
   Stop := (FEventThread = nil) or FEventThread.CheckTerminated;
   if Ev.EvType = '' then Exit;
   if (Ev.EvType = 'hello') or (Ev.EvType = 'joblog') then Exit;
+  (* The agent changed an app's files, in any conversation: its open window
+     reloads (ReloadUpdatedApps, on the timer). Worker-thread rules -- this
+     only records when. *)
+  if (Ev.EvType = 'app-updated') and (Ev.Project <> '') then
+  begin
+    FAppUpdateLock.Acquire;
+    try
+      FAppUpdates.AddOrSetValue(Ev.Project, TThread.GetTickCount64);
+    finally
+      FAppUpdateLock.Release;
+    end;
+    FEventDirty := True;
+    Exit;
+  end;
   (* Research narration. Still worker-thread rules -- this only writes a
      string; the timer paints it. Without this a deep-research run shows a
      dialog that says nothing for minutes, which is indistinguishable from a
@@ -3308,11 +3392,46 @@ begin
       ResLog.GoToTextEnd;
     end;
   end;
+  ReloadUpdatedApps;
   if not FEventDirty then Exit;
   FEventDirty := False;
   { Coarse on purpose: the board is small and re-reading it is cheap, so a
     full refresh beats maintaining an incremental model that can drift. }
   RefreshProjects;
+end;
+
+procedure TFormMain.ReloadUpdatedApps;
+const
+  QUIET_MS = 400;
+var
+  Due: TStringList;
+  Pair: TPair<string, UInt64>;
+  Now_: UInt64;
+  Browser: TWebBrowser;
+  Url: string;
+  I: Integer;
+begin
+  if (FAppUpdates = nil) or (FAppUpdateLock = nil) then Exit;
+  Now_ := TThread.GetTickCount64;
+  Due := TStringList.Create;
+  try
+    FAppUpdateLock.Acquire;
+    try
+      for Pair in FAppUpdates do
+        if Now_ - Pair.Value >= QUIET_MS then
+          Due.Add(Pair.Key);
+      for I := 0 to Due.Count - 1 do
+        FAppUpdates.Remove(Due[I]);
+    finally
+      FAppUpdateLock.Release;
+    end;
+    for I := 0 to Due.Count - 1 do
+      if FAppBrowsers.TryGetValue(Due[I], Browser) and (Browser <> nil) and
+         FAppPageUrls.TryGetValue(Due[I], Url) then
+        Browser.URL := AppReloadURL(Url, Now_);
+  finally
+    Due.Free;
+  end;
 end;
 
 (* Repair the snapshot swap if it ever gets stuck.
@@ -4565,6 +4684,10 @@ var
   App: TAppRow;
   Ok: Boolean;
   Err: string;
+  Blocked: Boolean;
+  NeedOrigin: Boolean;
+  Origin: string;
+  OriginKnown: Boolean;
 begin
   if FAppWins.TryGetValue(Project, W) and (W <> nil) then
   begin
@@ -4573,14 +4696,42 @@ begin
   end;
   Ok := False;
   Err := '';
+  Blocked := False;
+  NeedOrigin := not FAppsOriginKnown;
+  Origin := FAppsOrigin;
+  OriginKnown := FAppsOriginKnown;
   Async('App: ' + Project,
     procedure
+    var
+      Isolated: Boolean;
+      Cfg: string;
     begin
       Ok := FClient.App(Project, App);
       if not Ok then Err := FClient.LastError;
+      { The apps origin, once: a gateway with --apps-port serves apps there,
+        where a page needs no token. }
+      if NeedOrigin and FClient.DesktopConfig(Isolated, Cfg) then
+      begin
+        OriginKnown := True;
+        if Isolated and AppsOriginOk(Cfg) then
+          Origin := Cfg
+        else
+          Origin := '';
+      end;
+      (* A page from the gateway itself, which has a token: ask for it
+         without one, as the window will. *)
+      if Ok and App.Exists and App.Servable and (FClient.Token <> '') and
+         (Origin = '') then
+        Blocked := FClient.AppPageNeedsToken(
+          AppPageURL(FClient.BaseURL, '', Project, App.URL));
     end,
     procedure
     begin
+      if OriginKnown then
+      begin
+        FAppsOriginKnown := True;
+        FAppsOrigin := Origin;
+      end;
       if not Ok then
       begin
         Say('Could not read the app manifest: ' + Err);
@@ -4596,6 +4747,15 @@ begin
       begin
         Say(Format('"%s" is kind %s, which runs as a process rather than in ' +
                    'a window.', [App.Name, App.Kind]));
+        Exit;
+      end;
+      if Blocked then
+      begin
+        Inform(App.Name,
+          'This gateway wants its token, which an app window can''t send ' +
+          '(and the token never goes into an app''s address, where the ' +
+          'app''s own code could read it).' + sLineBreak + sLineBreak +
+          'Start the gateway with --apps-port to show apps here.');
         Exit;
       end;
       { Declared permissions are shown BEFORE the app opens, not buried in a
@@ -4626,6 +4786,7 @@ var
   Host: TLayout;
   Browser: TWebBrowser;
   Snap: TImage;
+  Url: string;
 begin
   W := TrackWindow(FDesktop.CreateWindow(App.Name, App.Width, App.Height + 24));
   FAppWins.AddOrSetValue(Project, W);
@@ -4658,7 +4819,13 @@ begin
 {$ENDIF}
   Browser.Parent := Host;
   Browser.Align := TAlignLayout.Client;
-  Browser.URL := FClient.AppURL(Project);
+  { the web desktop's appURL: the apps origin when the gateway has one, the
+    manifest's own url (keyed or not) when it is one of ours; a fresh
+    address, so an app the agent changed since is not served from cache }
+  Url := AppPageURL(FClient.BaseURL, FAppsOrigin, Project, App.URL);
+  FAppPageUrls.AddOrSetValue(Project, Url);
+  FAppBrowsers.AddOrSetValue(Project, Browser);
+  Browser.URL := AppReloadURL(Url, TThread.GetTickCount64);
   TrackBrowser(Browser, Snap);
   MarkLayoutDirty;
 end;

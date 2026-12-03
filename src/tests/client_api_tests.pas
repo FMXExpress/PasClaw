@@ -77,6 +77,9 @@ var
   TR: TTaskRows;
   P: TProjectRow;
   A: TAppRow;
+  Iso: Boolean;
+  Origin, TokenBase: string;
+  C2: TPasClawClient;
   I: Integer;
   Found: Boolean;
   Dir: TDirListing;
@@ -187,6 +190,36 @@ begin
   ExpectInt(Length(ParseChatMessages('')), 0, 'empty input is empty');
   ExpectInt(Length(ParseChatMessages('[]')), 0, 'empty array is empty');
 
+  { Where an app window loads its page from: the web desktop's appURL. }
+  ExpectTrue(AppsOriginOk('http://127.0.0.1:8081'), 'an apps origin');
+  ExpectTrue(AppsOriginOk('https://apps.example.com'), 'an https apps origin');
+  ExpectTrue(not AppsOriginOk('http://x/apps'), 'an origin with a path is not one');
+  ExpectTrue(not AppsOriginOk('http://'), 'nor one with no host');
+  ExpectTrue(not AppsOriginOk('javascript:x'), 'nor another scheme');
+  ExpectTrue(not AppsOriginOk(''), 'nor nothing');
+  ExpectStr(AppPageURL('http://127.0.0.1:18790/', '', 'mail', '/apps/mail/'),
+    'http://127.0.0.1:18790/apps/mail/', 'on the gateway, its slash once');
+  ExpectStr(AppPageURL('http://g', 'http://a:8081', 'mail',
+    '/apps/mail/~0123456789abcdef0123456789abcdef/'),
+    'http://a:8081/apps/mail/~0123456789abcdef0123456789abcdef/',
+    'a keyed url, on the apps origin');
+  ExpectStr(AppPageURL('http://g', '', 'mail', 'http://evil/'), 'http://g/apps/mail/',
+    'a manifest url elsewhere is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/~XYZ/'), 'http://g/apps/mail/',
+    'a malformed key is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/~0123456789ABCDEF0123456789abcdef/'),
+    'http://g/apps/mail/', 'a key in capitals is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/mail/index.html'), 'http://g/apps/mail/',
+    'more than the app''s root is ignored');
+  ExpectStr(AppPageURL('http://g', '', 'mail', '/apps/m~x/'), 'http://g/apps/mail/',
+    'a ~ in the name is ignored');
+  ExpectStr(AppPageURL('http://g', 'http://a/x', 'mail', ''), 'http://g/apps/mail/',
+    'a malformed apps origin falls back to the gateway');
+  ExpectStr(AppReloadURL('http://g/apps/mail/', 42), 'http://g/apps/mail/?t=42',
+    'a fresh address for a reload');
+  ExpectStr(AppReloadURL('http://g/apps/mail/?x=1', 42), 'http://g/apps/mail/?x=1&t=42',
+    'one that already has a query');
+
   Base := GetEnvironmentVariable('PASCLAW_TEST_GATEWAY');
   if Trim(Base) = '' then
   begin
@@ -235,6 +268,28 @@ begin
     ExpectTrue(not C.StateGet(Slug, 'nope', Val), 'unset key reports missing');
 
     ExpectTrue(C.AppURL(Slug) = Base + '/apps/' + Slug + '/', 'app URL composed');
+    ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
+    ExpectTrue(not Iso and (Origin = ''),
+               'a gateway without --apps-port has no apps origin');
+    ExpectTrue(not C.AppPageNeedsToken(Base + '/apps/' + Slug + '/'),
+               'a gateway without a token serves app pages to a window without one');
+
+    { A gateway with a token: the client reads it with the token, and an app
+      page asked for without one is refused -- the desktop says so instead
+      of opening a window onto a 401. }
+    TokenBase := GetEnvironmentVariable('PASCLAW_TEST_TOKEN_GATEWAY');
+    if TokenBase <> '' then
+    begin
+      C2 := TPasClawClient.Create(TokenBase);
+      try
+        C2.Token := GetEnvironmentVariable('PASCLAW_TEST_TOKEN');
+        ExpectTrue(C2.DesktopConfig(Iso, Origin), 'the token gateway''s config reads');
+        ExpectTrue(C2.AppPageNeedsToken(TokenBase + '/apps/' + Slug + '/'),
+                   'its app pages want the token a window cannot send');
+      finally
+        C2.Free;
+      end;
+    end;
     ExpectTrue(C.PageURL('P0001') = Base + '/pages/P0001/', 'page URL composed');
 
     { ------------------------------------------------- files -------- }

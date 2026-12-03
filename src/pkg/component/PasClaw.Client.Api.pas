@@ -390,6 +390,15 @@ type
     function App(const Project: string; out Row: TAppRow): Boolean;
     { Absolute URL a browser control should open for a servable app. }
     function AppURL(const Project: string): string;
+    { GET /v1/desktop/config: whether apps have an origin of their own
+      (--apps-port) and which. False when the gateway did not answer. }
+    function DesktopConfig(out AppsIsolated: Boolean; out AppsOrigin: string): Boolean;
+    { Asks for an app's page with NO token, as a browser window would: True
+      when the gateway answers 401. A token-gated gateway without an apps
+      origin can't serve a page to a window that has no token, and the token
+      is never put in the page's address, where the app's own code could
+      read it. False on any other answer, or none. }
+    function AppPageNeedsToken(const Url: string): Boolean;
     function StateGet(const Project, Key: string; out Value: string): Boolean;
     function StateSet(const Project, Key, Value: string): Boolean;
 
@@ -592,6 +601,22 @@ procedure ParseUIBlocks(const Reply: string; out VisibleText: string;
    A malformed array yields an empty result rather than raising: one odd
    session must not be able to stop a window from opening. *)
 function ParseChatMessages(const ArrayJSON: string): TChatMessages;
+
+(* ---- where an app's page is shown from ----
+   The web desktop's appPath / appURL, for a native window. *)
+
+{ An apps origin GET /v1/desktop/config may name: http(s)://host[:port] and
+  nothing after it. }
+function AppsOriginOk(const S: string): Boolean;
+
+{ The address of an app's page: the url its manifest carries (/apps/<p>/,
+  or /apps/<p>/~<32 hex>/; anything else is ignored for /apps/<p>/), on the
+  apps origin when the gateway has a valid one, else on the gateway. }
+function AppPageURL(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+
+{ The same page under an address the browser has not cached: ?t=<stamp>,
+  or &t= when it already has a query. }
+function AppReloadURL(const Url: string; Stamp: Int64): string;
 
 (* ---- the calling context ----
 
@@ -2075,6 +2100,130 @@ end;
 function TPasClawClient.AppURL(const Project: string): string;
 begin
   Result := FBaseURL + '/apps/' + Project + '/';
+end;
+
+function AppsOriginOk(const S: string): Boolean;
+var
+  Rest: string;
+  I: Integer;
+begin
+  if Copy(S, 1, 8) = 'https://' then
+    Rest := Copy(S, 9, MaxInt)
+  else if Copy(S, 1, 7) = 'http://' then
+    Rest := Copy(S, 8, MaxInt)
+  else
+    Exit(False);
+  Result := Rest <> '';
+  for I := 1 to Length(Rest) do
+    if (Rest[I] = '/') or (Rest[I] <= ' ') or (Rest[I] = '?') or (Rest[I] = '#') then
+      Exit(False);
+end;
+
+{ /apps/<name>/ or /apps/<name>/~<32 lowercase hex>/, the two shapes the
+  gateway hands out; a name with ? # or ~ in it is neither. }
+function AppManifestUrlOk(const U: string): Boolean;
+var
+  I, P: Integer;
+  Rest: string;
+begin
+  Result := False;
+  if Copy(U, 1, 6) <> '/apps/' then
+    Exit;
+  Rest := Copy(U, 7, MaxInt);
+  P := Pos('/', Rest);
+  if P <= 1 then
+    Exit;
+  for I := 1 to P - 1 do
+    if (Rest[I] = '?') or (Rest[I] = '#') or (Rest[I] = '~') then
+      Exit;
+  Rest := Copy(Rest, P + 1, MaxInt);
+  if Rest = '' then
+    Exit(True);
+  if (Length(Rest) <> 34) or (Rest[1] <> '~') or (Rest[34] <> '/') then
+    Exit;
+  for I := 2 to 33 do
+    if not (((Rest[I] >= '0') and (Rest[I] <= '9')) or
+            ((Rest[I] >= 'a') and (Rest[I] <= 'f'))) then
+      Exit;
+  Result := True;
+end;
+
+function AppPageURL(const Base, AppsOrigin, Project, ManifestUrl: string): string;
+var
+  Host, U: string;
+begin
+  if AppManifestUrlOk(ManifestUrl) then
+    U := ManifestUrl
+  else
+    U := '/apps/' + Project + '/';
+  if AppsOriginOk(AppsOrigin) then
+    Host := AppsOrigin
+  else
+    Host := Base;
+  while (Host <> '') and (Host[Length(Host)] = '/') do
+    SetLength(Host, Length(Host) - 1);
+  Result := Host + U;
+end;
+
+function AppReloadURL(const Url: string; Stamp: Int64): string;
+begin
+  if Pos('?', Url) > 0 then
+    Result := Url + '&t=' + IntToStr(Stamp)
+  else
+    Result := Url + '?t=' + IntToStr(Stamp);
+end;
+
+function TPasClawClient.DesktopConfig(out AppsIsolated: Boolean;
+  out AppsOrigin: string): Boolean;
+var
+  Obj: TJsonObject;
+begin
+  Result := False;
+  AppsIsolated := False;
+  AppsOrigin := '';
+  try
+    Obj := TJsonObject.Parse(GetJSON('/v1/desktop/config'));
+  except
+    Exit;
+  end;
+  try
+    AppsIsolated := Obj.GetBool('apps_isolated', False);
+    AppsOrigin := Obj.GetStr('apps_origin', '');
+    Result := True;
+  finally
+    Obj.Free;
+  end;
+end;
+
+function TPasClawClient.AppPageNeedsToken(const Url: string): Boolean;
+var
+  Http: TIdHTTP;
+  Started: TDateTime;
+  Code: Integer;
+begin
+  Result := False;
+  Code := 0;
+  Started := Now;
+  { no token: the request a window with no token makes }
+  Http := NewHttp(FBaseURL, '', 10000);
+  try
+    try
+      Http.Request.Accept := 'text/html';
+      Http.Get(Url);
+      Code := Http.ResponseCode;
+    except
+      on E: EIdHTTPProtocolException do
+      begin
+        Code := E.ErrorCode;
+        Result := Code = 401;
+      end;
+      on E: Exception do
+        Code := 0;
+    end;
+    Trace('GET', Url, Code, MilliSecondsBetween(Now, Started), '');
+  finally
+    Http.Free;
+  end;
 end;
 
 function TPasClawClient.StateGet(const Project, Key: string;

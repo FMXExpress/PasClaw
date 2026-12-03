@@ -704,11 +704,19 @@ test-client-api: $(BIN) | $(BUILDDIR)
 	@PASCLAW_HOME=$(BUILDDIR)/client-api-home $(BIN) project seed >/dev/null 2>&1 || true
 	@PASCLAW_HOME=$(BUILDDIR)/client-api-home $(BIN) gateway --port 8791 \
 		>$(BUILDDIR)/client-api-gateway.log 2>&1 & echo $$! > $(BUILDDIR)/client-api.pid
+	@# a second gateway, with a token: what an app window meets there
+	@rm -rf $(BUILDDIR)/client-api-home-token
+	@PASCLAW_HOME=$(BUILDDIR)/client-api-home-token PASCLAW_GATEWAY_TOKEN=client-api-token \
+		$(BIN) gateway --port 8792 >$(BUILDDIR)/client-api-gateway-token.log 2>&1 & \
+		echo $$! > $(BUILDDIR)/client-api-token.pid
 	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8791/v1/health || [ $$i -ge 40 ]; do \
 		i=$$((i+1)); sleep 0.25; done
-	@PASCLAW_TEST_GATEWAY=http://127.0.0.1:8791 $(BUILDDIR)/client_api_tests; \
-		rc=$$?; kill `cat $(BUILDDIR)/client-api.pid` 2>/dev/null || true; \
-		rm -f $(BUILDDIR)/client-api.pid; exit $$rc
+	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8792/v1/health || [ $$i -ge 40 ]; do \
+		i=$$((i+1)); sleep 0.25; done
+	@PASCLAW_TEST_GATEWAY=http://127.0.0.1:8791 PASCLAW_TEST_TOKEN_GATEWAY=http://127.0.0.1:8792 \
+		PASCLAW_TEST_TOKEN=client-api-token $(BUILDDIR)/client_api_tests; \
+		rc=$$?; kill `cat $(BUILDDIR)/client-api.pid` `cat $(BUILDDIR)/client-api-token.pid` 2>/dev/null || true; \
+		rm -f $(BUILDDIR)/client-api.pid $(BUILDDIR)/client-api-token.pid; exit $$rc
 
 # Everything the desktop client depends on, in dependency order.
 test-desktop: lint-pascal-shape test-workspaces test-projects test-tool-schema test-teams test-team-review test-team-board test-apps test-project-app test-mail test-workspace-isolation test-desktop-routes test-client-markdown test-client-api

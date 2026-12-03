@@ -1505,14 +1505,16 @@ Stated plainly rather than left to be discovered:
   checkpoints package is the durable answer and is not wired to this yet.
 - **Standalone apps need `--apps-port`.** Without it, an app opened as a
   top-level page is same-origin with the gateway. Inside the desktop it is
-  sandboxed either way.
+  sandboxed either way. The FMX client's app windows ARE top-level pages:
+  with `--apps-port` they load from the apps origin; without it they load
+  from the gateway, and on a gateway with a token the client says to start
+  it with `--apps-port` rather than open a window onto a 401.
 - **Facts are not workspace-scoped.** Brain deliberately reads the same
   `workspace/memory/facts.db` the agent does, which does not follow the
   active workspace. Showing workspace2's facts while the model is primed
   with workspace1's would be a prettier lie.
-- **The FMX client is unbuilt here.** No CI in this repo has Delphi. It is at
-  feature parity with the web client on paper -- Browser with Research and
-  promotion, File Manager, Run window, artifact versions, saved layout -- and
-  the library underneath it is compiled and live-tested, but the UI file
-  itself has never been through a compiler. Expect a round of errors the
-  first time it is opened in RAD Studio.
+- **The FMX client is built, not tested in CI.** No CI in this repo has
+  Delphi; the client builds for Win64 with RAD Studio 13 (through a build
+  relay), and the library underneath it is compiled and live-tested here.
+  What it still lacks next to the web desktop, and the order it is being
+  closed in, is [desktop-fmx-plan.md](desktop-fmx-plan.md).
