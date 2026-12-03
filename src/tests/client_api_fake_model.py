@@ -12,6 +12,7 @@ What it answers, from the newest user message:
   - "list the files", with no tool result after it: a list_dir call (which
     the gateway's "ask" rule holds until someone answers it);
   - "tile the windows": a desktop tool call (tile, then place app:notes);
+  - "build a stopwatch": a desktop tool call to build_app;
   - "accents": a reply with accents, a dash and a euro sign;
   - anything else: "answer to <that message>".
 """
@@ -56,6 +57,13 @@ class Model(http.server.BaseHTTPRequestHandler):
                                 {"do": "place", "key": "app:notes", "at": "right", "size": "half"}]}
             msg = {"role": "assistant", "content": None,
                    "tool_calls": [{"id": "call_2", "type": "function",
+                                   "function": {"name": "desktop", "arguments": json.dumps(acts)}}]}
+            fin = "tool_calls"
+        elif "build a stopwatch" in last and not tool_done:
+            acts = {"actions": [{"do": "build_app", "title": "Stopwatch",
+                                 "brief": "a stopwatch with lap times"}]}
+            msg = {"role": "assistant", "content": None,
+                   "tool_calls": [{"id": "call_3", "type": "function",
                                    "function": {"name": "desktop", "arguments": json.dumps(acts)}}]}
             fin = "tool_calls"
         elif "accents" in last:

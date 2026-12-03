@@ -3996,6 +3996,8 @@ begin
   Vers.Text := 'Versions';
   Vers.TagString := Project;
   Vers.OnClick := ViewVersionClick;
+  { a project's app has versions; the shell and plain chats have none }
+  Vers.Visible := not IsSyntheticChat(Project);
   MarkLayoutDirty;
 
   Input := TMemo.Create(W);
@@ -4370,6 +4372,7 @@ end;
    and another thing to be subtly wrong. *)
 procedure TFormMain.RenderTranscript(const Project: string);
 var
+  Again: TThreadProcedure;
   Flow: TVertScrollBox;
   L: TStringList;
   I, T: Integer;
@@ -4398,6 +4401,20 @@ begin
   end;
   { The newest turn is the one you want to be looking at. }
   Flow.ViewportPosition := PointF(0, Flow.Content.Height);
+  (* And again once layout has settled: a label that wraps takes its real
+     height a pass later, and the content then ends below where the scroll
+     stopped -- the last lines of a reply, or an action the shell reported,
+     out of sight. Through the dictionary, in case the window closed. *)
+  Again :=
+    procedure
+    var
+      F: TVertScrollBox;
+    begin
+      if GUIAlive and (FChatFlows <> nil) and
+         FChatFlows.TryGetValue(Project, F) and (F = Flow) then
+        F.ViewportPosition := PointF(0, F.Content.Height);
+    end;
+  TThread.ForceQueue(nil, Again);
 end;
 
 (* '#RRGGBB' -> an OPAQUE TAlphaColor.
