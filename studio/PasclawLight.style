@@ -8,18 +8,18 @@ object TStyleContainer
     ThumbPadding.Right = 1.000000000000000000
     ThumbPadding.Bottom = 1.000000000000000000
     Visible = False
-    Fill.Color = xFFF5F4F0
-    FillOn.Color = xFF3B6EA8
+    Fill.Color = xFFF5F6F8
+    FillOn.Color = xFF2563EB
     FillOn.Kind = Solid
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Stroke.Thickness = 2.000000000000000000
-    Thumb.Color = xFFF9F8F6
-    ThumbStroke.Color = xFFDDD9D1
+    Thumb.Color = xFFFFFFFF
+    ThumbStroke.Color = xFFC5CAD4
     Shape = Oval
   end
   object TEllipse
     StyleName = 'transparentcirclebuttonstyle'
-    Fill.Color = x008A8376
+    Fill.Color = x00717B8F
     HitTest = False
     Position.X = 397.000000000000000000
     Position.Y = 511.000000000000000000
@@ -31,15 +31,15 @@ object TStyleContainer
     object TColorAnimation
       Duration = 0.100000001490116100
       PropertyName = 'Fill.Color'
-      StartValue = x008A8376
-      StopValue = xAF8A8376
+      StartValue = x00717B8F
+      StopValue = xAF717B8F
       Trigger = 'IsMouseOver=true'
     end
     object TColorAnimation
       Duration = 0.100000001490116100
       PropertyName = 'Fill.color'
-      StartValue = xAF8A8376
-      StopValue = x008A8376
+      StartValue = xAF717B8F
+      StopValue = x00717B8F
       Trigger = 'IsMouseOver=false'
     end
     object TFloatAnimation
@@ -256,11 +256,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF0EDE9
+          Color = xFFE9EBF0
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -268,7 +268,7 @@ object TStyleContainer
       Size.Width = 73.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
       XRadius = 5.000000000000000000
       YRadius = 5.000000000000000000
       object TImage
@@ -290,7 +290,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF437CBD
+      GlowColor = xFF3B74EE
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -309,7 +309,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFEFEDE9
+      Fill.Color = xFFE9EBEF
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -319,7 +319,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 131.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFF989184
+      Stroke.Color = xFF80899C
       object TLayout
         StyleName = 'content'
         Align = Client
@@ -410,7 +410,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'backgroundstyle'
-    Fill.Color = xFFF5F4F0
+    Fill.Color = xFFF5F6F8
     HitTest = False
     Position.X = 331.000000000000000000
     Position.Y = 322.000000000000000000
@@ -423,7 +423,7 @@ object TStyleContainer
   object TRectangle
     StyleName = 'multiviewstyle'
     Align = Center
-    Fill.Color = xFFF5F4F0
+    Fill.Color = xFFF5F6F8
     HitTest = False
     Size.Width = 50.000000000000000000
     Size.Height = 50.000000000000000000
@@ -432,54 +432,54 @@ object TStyleContainer
     Visible = False
     object TBrushObject
       StyleName = 'dropline'
-      Brush.Color = xFFF5F4F0
+      Brush.Color = xFFF5F6F8
     end
   end
   object TRectangle
     StyleName = 'panelstyle'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Position.X = 331.000000000000000000
     Position.Y = 322.000000000000000000
     Size.Width = 50.000000000000000000
     Size.Height = 50.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDBD7CF
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
     object TRectangle
       Align = Client
       Corners = [BottomLeft, BottomRight]
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Margins.Top = 2.000000000000000000
       Sides = [Left, Bottom, Right]
       Size.Width = 50.000000000000000000
       Size.Height = 48.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
     end
   end
   object TCalloutRectangle
     StyleName = 'calloutpanelstyle'
-    Fill.Color = xFFF5F4F0
+    Fill.Color = xFFF5F6F8
     HitTest = False
     Position.X = 331.000000000000000000
     Position.Y = 322.000000000000000000
     Size.Width = 50.000000000000000000
     Size.Height = 50.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDBD7CF
+    Stroke.Color = xFFC5CAD4
     Visible = False
     CalloutWidth = 23.000000000000000000
     CalloutLength = 11.000000000000000000
   end
   object TRectangle
     StyleName = 'statusbarstyle'
-    Fill.Color = xFFF2F0EB
+    Fill.Color = xFFECEEF1
     HitTest = False
     Position.X = 305.000000000000000000
     Position.Y = 333.000000000000000000
@@ -487,7 +487,7 @@ object TStyleContainer
     Size.Width = 101.000000000000000000
     Size.Height = 27.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFF9F8F6
+    Stroke.Color = xFFFFFFFF
     Visible = False
     object TSizeGrip
       StyleName = 'sizegrip'
@@ -506,7 +506,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'toolbarstyle'
-    Fill.Color = xFFF2F0EB
+    Fill.Color = xFFECEEF1
     HitTest = False
     Position.X = 330.000000000000000000
     Position.Y = 321.000000000000000000
@@ -514,7 +514,7 @@ object TStyleContainer
     Size.Width = 52.000000000000000000
     Size.Height = 51.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFF9F8F6
+    Stroke.Color = xFFFFFFFF
     Visible = False
   end
   object TLayout
@@ -534,7 +534,7 @@ object TStyleContainer
       Size.PlatformDefault = False
       object TRectangle
         Align = Center
-        Fill.Color = xFFF9F8F6
+        Fill.Color = xFFFFFFFF
         Locked = True
         HitTest = False
         Size.Width = 13.000000000000000000
@@ -544,7 +544,7 @@ object TStyleContainer
         object TRectangle
           StyleName = 'background'
           Align = Client
-          Fill.Color = xFFF9F8F6
+          Fill.Color = xFFFFFFFF
           Locked = True
           HitTest = False
           Margins.Left = 1.000000000000000000
@@ -554,10 +554,10 @@ object TStyleContainer
           Size.Width = 11.000000000000000000
           Size.Height = 11.000000000000000000
           Size.PlatformDefault = False
-          Stroke.Color = xFFDCD8D0
+          Stroke.Color = xFFD0D4DC
           object TGlowEffect
             Softness = 0.200000002980232200
-            GlowColor = xFF3B6EA8
+            GlowColor = xFF2563EB
             Opacity = 1.000000000000000000
             Trigger = 'IsFocused=true'
             Enabled = False
@@ -580,7 +580,7 @@ object TStyleContainer
             008A64440020D843010000000064644400D8D743010000000060644400D0D743
             01000000005C644400C8D7430100000000386444007CD7430100000000366444
             0080D74301000000000C6444002CD74303000000000C6444002CD743}
-          Fill.Color = xFF3B6EA8
+          Fill.Color = xFF2563EB
           Locked = True
           HitTest = False
           Margins.Left = 1.000000000000000000
@@ -592,8 +592,8 @@ object TStyleContainer
           object TColorAnimation
             Duration = 0.100000001490116100
             PropertyName = 'Fill.Color'
-            StartValue = x00F9F8F6
-            StopValue = xFF3B6EA8
+            StartValue = x00F6F7F9
+            StopValue = xFF2563EB
             Trigger = 'IsChecked=true'
             TriggerInverse = 'IsChecked=false'
           end
@@ -618,11 +618,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF0EDE9
+          Color = xFFE9EBF0
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFCFCABF
+          Color = xFFBFC4CF
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -633,14 +633,14 @@ object TStyleContainer
       Size.Width = 19.000000000000000000
       Size.Height = 15.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
     end
     object TPath
       Align = Center
       Data.Path = {
         0400000000000000DB86E443E5D40144010000002489E643C097004401000000
         497AE843C0D7014403000000DB86E443E5D40144}
-      Fill.Color = xFF3D71AD
+      Fill.Color = xFF1D55D0
       Locked = True
       HitTest = False
       Margins.Left = 4.000000000000000000
@@ -663,7 +663,7 @@ object TStyleContainer
       Data.Path = {
         0400000000000000DB86E4439C9A0044010000002489E643C1D7014401000000
         497AE843C197004403000000DB86E4439C9A0044}
-      Fill.Color = xFF3D71AD
+      Fill.Color = xFF1D55D0
       Locked = True
       HitTest = False
       Opacity = 0.001000000047497451
@@ -694,12 +694,12 @@ object TStyleContainer
     TabOrder = 14
     object TRectangle
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Size.Width = 162.000000000000000000
       Size.Height = 141.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
     end
     object TText
       StyleName = 'text'
@@ -712,7 +712,7 @@ object TStyleContainer
       Size.Height = 25.000000000000000000
       Size.PlatformDefault = False
       TextSettings.Font.StyleExt = {00070000000000000004000000}
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       TextSettings.WordWrap = False
       object TExpanderButton
         StyleName = 'button'
@@ -754,19 +754,19 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Client
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       Locked = True
       HitTest = False
       Size.Width = 131.000000000000000000
       Size.Height = 92.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFE2DED6
+      Stroke.Color = xFFD6DAE2
       XRadius = 4.000000000000000000
       YRadius = 4.000000000000000000
       object TRectangle
         Align = Client
         Corners = [TopLeft, TopRight]
-        Fill.Color = xFFF5F4F0
+        Fill.Color = xFFF5F6F8
         Locked = True
         HitTest = False
         Margins.Left = 1.000000000000000000
@@ -777,7 +777,7 @@ object TStyleContainer
         Size.Width = 129.000000000000000000
         Size.Height = 89.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFF9F8F6
+        Stroke.Color = xFFFFFFFF
         XRadius = 3.000000000000000000
         YRadius = 3.000000000000000000
       end
@@ -795,7 +795,7 @@ object TStyleContainer
         Size.Width = 50.927082061767580000
         Size.Height = 16.875000000000000000
         Size.PlatformDefault = False
-        TextSettings.FontColor = xFF90897C
+        TextSettings.FontColor = xFF778195
         TextSettings.WordWrap = False
       end
     end
@@ -812,13 +812,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF7F6F3
+      Fill.Color = xFFF3F4F7
       Locked = True
       HitTest = False
       Size.Width = 73.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
       object TRectangle
@@ -827,11 +827,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -840,7 +840,7 @@ object TStyleContainer
         Size.Width = 73.000000000000000000
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
         object TRectangle
@@ -849,11 +849,11 @@ object TStyleContainer
           Fill.Kind = Gradient
           Fill.Gradient.Points = <
             item
-              Color = xFFF2F0EC
+              Color = xFFECEEF2
               Offset = 0.000000000000000000
             end
             item
-              Color = xFFF3F2EE
+              Color = xFFEEF0F3
               Offset = 1.000000000000000000
             end>
           HitTest = False
@@ -864,7 +864,7 @@ object TStyleContainer
           Size.Width = 73.000000000000000000
           Size.Height = 24.000000000000000000
           Size.PlatformDefault = False
-          Stroke.Color = xFFDBD7CF
+          Stroke.Color = xFFC5CAD4
           XRadius = 2.000000000000000000
           YRadius = 2.000000000000000000
           object TFloatAnimation
@@ -902,20 +902,20 @@ object TStyleContainer
       Size.Height = 22.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF9C9588
+      TextSettings.FontColor = xFF848DA0
       object TColorAnimation
         Duration = 0.100000001490116100
         PropertyName = 'Fill.Color'
-        StartValue = xFF8C8578
-        StopValue = xFF427ABA
+        StartValue = xFF737D91
+        StopValue = xFF2563EB
         Trigger = 'IsMouseOver=true;IsPressed=false'
         TriggerInverse = 'IsMouseOver=false;IsPressed=false'
       end
       object TColorAnimation
         Duration = 0.200000002980232200
         PropertyName = 'Fill.Color'
-        StartValue = xFF427ABA
-        StopValue = xFF8C8578
+        StartValue = xFF2563EB
+        StopValue = xFF737D91
         Trigger = 'IsFocused=true'
         TriggerInverse = 'IsFocused=False'
       end
@@ -936,11 +936,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFF44423E
+          Color = xFF3A3F48
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFEEEBE6
+          Color = xFFE6E9EE
           Offset = 1.000000000000000000
         end>
       Fill.Gradient.StopPosition.X = 1.000000000000000000
@@ -949,7 +949,7 @@ object TStyleContainer
       Size.Width = 50.000000000000000000
       Size.Height = 50.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFAAA396
+      Stroke.Color = xFF949CAC
     end
   end
   object TLayout
@@ -970,7 +970,7 @@ object TStyleContainer
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
       Text = 'label'
-      TextSettings.FontColor = xFFABA497
+      TextSettings.FontColor = xFF959DAD
     end
   end
   object TLayout
@@ -984,7 +984,7 @@ object TStyleContainer
     TabOrder = 19
     object TRoundRect
       Align = Contents
-      Fill.Color = xFFCFCABF
+      Fill.Color = xFFBFC4CF
       HitTest = False
       Size.Width = 95.000000000000000000
       Size.Height = 24.000000000000000000
@@ -1023,11 +1023,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF3F2EE
+          Color = xFFEEF0F3
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -1035,12 +1035,12 @@ object TStyleContainer
       Size.Width = 46.000000000000000000
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDFDBD3
+      Stroke.Color = xFFD3D7DF
       object TColorAnimation
         Duration = 0.000000999999997475
         PropertyName = 'Fill.Color'
-        StartValue = xFFF9F8F6
-        StopValue = xFFF3F2EE
+        StartValue = xFFFFFFFF
+        StopValue = xFFEEF0F3
         Trigger = 'IsSelected=false'
       end
       object TRectAnimation
@@ -1084,13 +1084,13 @@ object TStyleContainer
         Size.Height = 15.000000000000000000
         Size.PlatformDefault = False
         Text = 'item'
-        TextSettings.FontColor = xFF938C7F
+        TextSettings.FontColor = xFF5F6775
         TextSettings.WordWrap = False
         object TColorAnimation
           Duration = 0.000000999999997475
           PropertyName = 'Fill.Color'
-          StartValue = xFF938C7F
-          StopValue = xFF3C70AC
+          StartValue = xFF5F6775
+          StopValue = xFF1D55D0
           Trigger = 'IsMouseOver=true'
           TriggerInverse = 'IsMouseOver=false'
         end
@@ -1104,11 +1104,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF3F2EE
+          Color = xFFEEF0F3
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -1117,12 +1117,12 @@ object TStyleContainer
       Size.Width = 46.000000000000000000
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDFDBD3
+      Stroke.Color = xFFD3D7DF
       object TColorAnimation
         Duration = 0.000000999999997475
         PropertyName = 'Fill.Color'
-        StartValue = xFFF9F8F6
-        StopValue = xFFF3F2EE
+        StartValue = xFFFFFFFF
+        StopValue = xFFEEF0F3
         Trigger = 'IsSelected=false'
       end
       object TRectAnimation
@@ -1159,13 +1159,13 @@ object TStyleContainer
         Size.Height = 15.000000000000000000
         Size.PlatformDefault = False
         Text = 'item'
-        TextSettings.FontColor = xFF938C7F
+        TextSettings.FontColor = xFF5F6775
         TextSettings.WordWrap = False
         object TColorAnimation
           Duration = 0.000000999999997475
           PropertyName = 'Fill.Color'
-          StartValue = xFF938C7F
-          StopValue = xFF3C70AC
+          StartValue = xFF5F6775
+          StopValue = xFF1D55D0
           Trigger = 'IsMouseOver=true'
           TriggerInverse = 'IsMouseOver=false'
         end
@@ -1174,7 +1174,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'tabdotstyle'
-    Fill.Color = xFFDFDBD3
+    Fill.Color = xFFD3D7DF
     HitTest = False
     Size.Width = 50.000000000000000000
     Size.Height = 50.000000000000000000
@@ -1184,8 +1184,8 @@ object TStyleContainer
     object TColorAnimation
       Duration = 0.000200000009499490
       PropertyName = 'Fill.Color'
-      StartValue = xFFDFDBD3
-      StopValue = x803D71AD
+      StartValue = xFFD3D7DF
+      StopValue = xFFE3E8F4
       Trigger = 'IsSelected=true'
       TriggerInverse = 'IsSelected=false'
     end
@@ -1201,12 +1201,12 @@ object TStyleContainer
     TabOrder = 22
     object TRectangle
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Size.Width = 142.000000000000000000
       Size.Height = 100.999992370605500000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDFDBD3
+      Stroke.Color = xFFD3D7DF
     end
   end
   object TLayout
@@ -1224,7 +1224,7 @@ object TStyleContainer
       Size.PlatformDefault = False
       object TRectangle
         Align = Center
-        Fill.Color = xFFF9F8F6
+        Fill.Color = xFFFFFFFF
         Locked = True
         HitTest = False
         Size.Width = 13.000000000000000000
@@ -1234,7 +1234,7 @@ object TStyleContainer
         object TRectangle
           StyleName = 'background'
           Align = Client
-          Fill.Color = xFFF9F8F6
+          Fill.Color = xFFFFFFFF
           Locked = True
           HitTest = False
           Margins.Left = 1.000000000000000000
@@ -1244,10 +1244,10 @@ object TStyleContainer
           Size.Width = 11.000000000000000000
           Size.Height = 11.000000000000000000
           Size.PlatformDefault = False
-          Stroke.Color = xFFDCD8D0
+          Stroke.Color = xFFD0D4DC
           object TGlowEffect
             Softness = 0.200000002980232200
-            GlowColor = xFF3B6EA8
+            GlowColor = xFF2563EB
             Opacity = 1.000000000000000000
             Trigger = 'IsFocused=true'
             Enabled = False
@@ -1270,7 +1270,7 @@ object TStyleContainer
             008A64440020D843010000000064644400D8D743010000000060644400D0D743
             01000000005C644400C8D7430100000000386444007CD7430100000000366444
             0080D74301000000000C6444002CD74303000000000C6444002CD743}
-          Fill.Color = x00F9F8F6
+          Fill.Color = x00F6F7F9
           Locked = True
           HitTest = False
           Margins.Left = 1.000000000000000000
@@ -1282,8 +1282,8 @@ object TStyleContainer
           object TColorAnimation
             Duration = 0.100000001490116100
             PropertyName = 'Fill.Color'
-            StartValue = x00F9F8F6
-            StopValue = xFF3B6EA8
+            StartValue = x00F6F7F9
+            StopValue = xFF2563EB
             Trigger = 'IsChecked=true'
             TriggerInverse = 'IsChecked=false'
           end
@@ -1302,7 +1302,7 @@ object TStyleContainer
       Size.Height = 13.000000000000000000
       Size.PlatformDefault = False
       Text = 'Text'
-      TextSettings.FontColor = xFF8C8578
+      TextSettings.FontColor = xFF737D91
     end
   end
   object TLayout
@@ -1322,7 +1322,7 @@ object TStyleContainer
       object TPath
         StyleName = 'checkmark'
         Align = Client
-        Fill.Color = x40F9F8F6
+        Fill.Color = x40F6F7F9
         Locked = True
         HitTest = False
         Size.Width = 23.000000000000000000
@@ -1333,22 +1333,22 @@ object TStyleContainer
         object TColorAnimation
           Duration = 0.100000001490116100
           PropertyName = 'Fill.Color'
-          StartValue = x402A4E77
-          StopValue = xFF2A4E77
+          StartValue = x40173B8A
+          StopValue = xFF173B8A
           Trigger = 'IsChecked=true'
         end
         object TColorAnimation
           Duration = 0.100000001490116100
           Inverse = True
           PropertyName = 'Fill.Color'
-          StartValue = x402A4E77
-          StopValue = xFF2A4E77
+          StartValue = x40173B8A
+          StopValue = xFF173B8A
           Trigger = 'IsChecked=false'
         end
       end
       object TGlowEffect
         Softness = 0.200000002980232200
-        GlowColor = xFF437CBD
+        GlowColor = xFF3B74EE
         Opacity = 1.000000000000000000
         Trigger = 'IsFocused=true'
         Enabled = False
@@ -1383,16 +1383,16 @@ object TStyleContainer
       object TEllipse
         StyleName = 'background'
         Align = Center
-        Fill.Color = xFFF9F8F6
+        Fill.Color = xFFFFFFFF
         Locked = True
         HitTest = False
         Size.Width = 13.000000000000000000
         Size.Height = 13.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFD9D4CB
+        Stroke.Color = xFFCBD0D9
         object TGlowEffect
           Softness = 0.200000002980232200
-          GlowColor = xFF3B6EA8
+          GlowColor = xFF2563EB
           Opacity = 1.000000000000000000
           Trigger = 'IsFocused=true'
           Enabled = False
@@ -1414,15 +1414,15 @@ object TStyleContainer
           object TColorAnimation
             Duration = 0.100000001490116100
             PropertyName = 'Fill.Color'
-            StartValue = xFFF9F8F6
-            StopValue = xFF3B6EA8
+            StartValue = xFFFFFFFF
+            StopValue = xFF2563EB
             Trigger = 'IsChecked=true'
           end
           object TColorAnimation
             Duration = 0.100000001490116100
             PropertyName = 'Fill.Color'
-            StartValue = xFF3B6EA8
-            StopValue = xFFF9F8F6
+            StartValue = xFF2563EB
+            StopValue = xFFFFFFFF
             Trigger = 'IsChecked=false'
           end
         end
@@ -1440,7 +1440,7 @@ object TStyleContainer
       Size.Height = 19.000000000000000000
       Size.PlatformDefault = False
       Text = 'RadioButton'
-      TextSettings.FontColor = xFF8C8578
+      TextSettings.FontColor = xFF737D91
     end
   end
   object TLayout
@@ -1455,13 +1455,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'htrack'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 72.000000000000000000
       Size.Height = 60.999996185302730000
       Size.PlatformDefault = False
-      Stroke.Color = xFFCAC5BA
+      Stroke.Color = xFFB9BFCB
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
       object TRectangle
@@ -1469,11 +1469,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFEEEBE6
+            Color = xFFE6E9EE
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFE7E4DD
+            Color = xFFDDE0E7
             Offset = 0.800000011920929000
           end>
         Locked = True
@@ -1495,11 +1495,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFF4179BA
+            Color = xFF2563EB
             Offset = 0.000000000000000000
           end
           item
-            Color = xFF3E73B0
+            Color = xFF1D55D0
             Offset = 0.800000011920929000
           end>
         Locked = True
@@ -1521,13 +1521,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'vtrack'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 72.000000000000000000
       Size.Height = 60.999996185302730000
       Size.PlatformDefault = False
-      Stroke.Color = xFFCAC5BA
+      Stroke.Color = xFFB9BFCB
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
       object TRectangle
@@ -1535,11 +1535,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFEEEBE6
+            Color = xFFE6E9EE
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFE7E4DD
+            Color = xFFDDE0E7
             Offset = 0.800000011920929000
           end>
         Fill.Gradient.StartPosition.Y = 0.500000000000000000
@@ -1564,11 +1564,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFF4179BA
+            Color = xFF2563EB
             Offset = 0.000000000000000000
           end
           item
-            Color = xFF3E73B0
+            Color = xFF1D55D0
             Offset = 0.800000011920929000
           end>
         Fill.Gradient.StartPosition.Y = 0.500000000000000000
@@ -1634,7 +1634,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -1644,7 +1644,7 @@ object TStyleContainer
       Size.Width = 92.000000000000000000
       Size.Height = 59.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
     end
     object TFloatAnimation
       Duration = 0.100000001490116100
@@ -1660,15 +1660,15 @@ object TStyleContainer
     Fill.Kind = Gradient
     Fill.Gradient.Points = <
       item
-        Color = xFFF7F6F3
+        Color = xFFF3F4F7
         Offset = 0.000000000000000000
       end
       item
-        Color = xFFE9E6E1
+        Color = xFFE1E4E9
         Offset = 0.485611498355865500
       end
       item
-        Color = xFFDDD9D1
+        Color = xFFC5CAD4
         Offset = 1.000000000000000000
       end>
     HitTest = False
@@ -1677,21 +1677,21 @@ object TStyleContainer
     Size.Width = 15.000000000000000000
     Size.Height = 15.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFD3CEC4
+    Stroke.Color = xFFC4C9D3
     Visible = False
     object TColorAnimation
       Duration = 0.200000002980232200
       PropertyName = 'Fill.Color'
-      StartValue = xFFF7F6F3
-      StopValue = xFFF0EDE9
+      StartValue = xFFF3F4F7
+      StopValue = xFFE9EBF0
       Trigger = 'IsMouseOver=true'
     end
     object TColorAnimation
       Duration = 0.200000002980232200
       Inverse = True
       PropertyName = 'Fill.Color'
-      StartValue = xFFF0EDE9
-      StopValue = xFFF7F6F3
+      StartValue = xFFE9EBF0
+      StopValue = xFFF3F4F7
       Trigger = 'IsMouseOver=false'
     end
     object TPath
@@ -1704,7 +1704,7 @@ object TStyleContainer
         000048420000964201000000000070410000DC42010000000000A0C00000B442
         010000000000F04100005C42010000000000A0C0000070410300000000000000
         00000000}
-      Fill.Color = xFF131211
+      Fill.Color = xFF1A1D23
       Locked = True
       HitTest = False
       Position.X = 3.000000000000000000
@@ -1726,12 +1726,12 @@ object TStyleContainer
     TabOrder = 30
     object TBrushObject
       StyleName = 'AlternatingRowBackground'
-      Brush.Color = x20DAD6CE
+      Brush.Color = x20CDD2DB
     end
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -1741,7 +1741,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 140.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
       object TLayout
         StyleName = 'content'
         Align = Client
@@ -1751,7 +1751,7 @@ object TStyleContainer
         Size.PlatformDefault = False
         object TRectangle
           StyleName = 'selection'
-          Fill.Color = x803D71AD
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -1760,7 +1760,7 @@ object TStyleContainer
         end
         object TRectangle
           StyleName = 'focusedselection'
-          Fill.Color = x803D71AD
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -1827,7 +1827,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3D71AD
+      GlowColor = xFF1D55D0
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -1893,14 +1893,14 @@ object TStyleContainer
         Size.Width = 47.000000000000000000
         Size.Height = 40.000000000000000000
         Size.PlatformDefault = False
-        TextSettings.FontColor = xFF938C7F
+        TextSettings.FontColor = xFF5F6775
         TextSettings.WordWrap = False
         TextSettings.HorzAlign = Leading
         object TColorAnimation
           Duration = 0.200000002980232200
           PropertyName = 'Fill.Color'
-          StartValue = xFF938C7F
-          StopValue = xFFF9F8F6
+          StartValue = xFF5F6775
+          StopValue = xFFFFFFFF
           Trigger = 'IsSelected=true'
           TriggerInverse = 'IsSelected=False'
         end
@@ -1922,7 +1922,7 @@ object TStyleContainer
       Data.Path = {
         0500000000000000D36D3F431BEF4843010000001749E043BA09E54301000000
         D36D3F43C73B344401000000D36D3F431BEF484303000000D36D3F431BEF4843}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 8.000000000000000000
@@ -1943,7 +1943,7 @@ object TStyleContainer
       Data.Path = {
         0500000000000000CB11CF4379E93C4301000000CB11CF4396230A4401000000
         7DBF1E4296230A4401000000CB11CF4379E93C4303000000CB11CF4379E93C43}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Opacity = 0.001000000047497451
@@ -1973,7 +1973,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'htrack'
       Align = VertCenter
-      Fill.Color = xFFE8E5DE
+      Fill.Color = xFFDEE1E8
       Locked = True
       HitTest = False
       Margins.Left = 4.000000000000000000
@@ -1986,11 +1986,11 @@ object TStyleContainer
       Size.Width = 122.000000000000000000
       Size.Height = 9.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFC7C2B7
+      Stroke.Color = xFFB6BCC8
       object TRectangle
         StyleName = 'background'
         Align = Client
-        Fill.Color = xFFE8E5DE
+        Fill.Color = xFFDEE1E8
         Locked = True
         HitTest = False
         Margins.Top = 1.000000000000000000
@@ -1999,13 +1999,13 @@ object TStyleContainer
         Size.Width = 121.000000000000000000
         Size.Height = 8.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFF9F8F6
+        Stroke.Color = xFFFFFFFF
       end
     end
     object TRectangle
       StyleName = 'vtrack'
       Align = HorzCenter
-      Fill.Color = xFFE8E5DE
+      Fill.Color = xFFDEE1E8
       Locked = True
       HitTest = False
       Margins.Left = 4.000000000000000000
@@ -2018,11 +2018,11 @@ object TStyleContainer
       Size.Width = 9.000000000000000000
       Size.Height = 6.000000953674316000
       Size.PlatformDefault = False
-      Stroke.Color = xFFC7C2B7
+      Stroke.Color = xFFB6BCC8
       object TRectangle
         StyleName = 'background'
         Align = Contents
-        Fill.Color = xFFE8E5DE
+        Fill.Color = xFFDEE1E8
         Locked = True
         HitTest = False
         Margins.Left = 1.000000000000000000
@@ -2031,7 +2031,7 @@ object TStyleContainer
         Size.Width = 8.000000000000000000
         Size.Height = 5.000000953674316000
         Size.PlatformDefault = False
-        Stroke.Color = xFFF9F8F6
+        Stroke.Color = xFFFFFFFF
       end
     end
     object TThumb
@@ -2077,13 +2077,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TRectangle
@@ -2092,11 +2092,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -2105,7 +2105,7 @@ object TStyleContainer
         Size.Width = 91.000000000000000000
         Size.Height = 22.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
       end
@@ -2124,11 +2124,11 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2146,13 +2146,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
     end
     object TLayout
       StyleName = 'content'
@@ -2181,15 +2181,15 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2213,13 +2213,13 @@ object TStyleContainer
     object TRoundRect
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFC9C4B9
+      Stroke.Color = xFFB8BECA
     end
     object TLayout
       StyleName = 'content'
@@ -2235,15 +2235,15 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF3A3834
+      Brush.Color = xFF31353D
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806694C9
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF437CBD
+      GlowColor = xFF3B74EE
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2261,13 +2261,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
       XRadius = 10.000000000000000000
       YRadius = 10.000000000000000000
     end
@@ -2303,7 +2303,7 @@ object TStyleContainer
         Data.Path = {
           0400000000000000DBBAE7439C340244010000009240E5437833014401000000
           92C0E743E63A004403000000DBBAE7439C340244}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Left = 6.000000000000000000
         Margins.Top = 6.000000000000000000
@@ -2335,7 +2335,7 @@ object TStyleContainer
         Data.Path = {
           04000000000000004946E5439C3402440100000092C0E7437833014401000000
           9240E543E63A0044030000004946E5439C340244}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Left = 6.000000000000000000
         Margins.Top = 6.000000000000000000
@@ -2349,15 +2349,15 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2375,13 +2375,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDCD8D0
+      Stroke.Color = xFFD0D4DC
     end
     object TLayout
       StyleName = 'content'
@@ -2420,7 +2420,7 @@ object TStyleContainer
           000048420000964201000000000070410000DC42010000000000A0C00000B442
           010000000000F04100005C42010000000000A0C0000070410300000000000000
           00000000}
-        Fill.Color = xFF938C7F
+        Fill.Color = xFF5F6775
         Locked = True
         HitTest = False
         Margins.Left = 4.000000000000000000
@@ -2435,15 +2435,15 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2460,7 +2460,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -2470,7 +2470,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 131.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDFDBD3
+      Stroke.Color = xFFD3D7DF
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
       object TLayout
@@ -2556,15 +2556,15 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x803D71AD
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3D71AD
+      GlowColor = xFF1D55D0
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2582,12 +2582,12 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF4F2EF
+      Fill.Color = xFFEFF1F4
       HitTest = False
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TRectangle
@@ -2596,11 +2596,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -2609,20 +2609,20 @@ object TStyleContainer
         Size.Width = 91.000000000000000000
         Size.Height = 22.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
       end
       object TRectangle
         Align = Client
-        Fill.Color = xFF3D71AD
+        Fill.Color = xFF1D55D0
         Locked = True
         HitTest = False
         Opacity = 0.001000000047497451
         Size.Width = 91.000000000000000000
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFF3D71AD
+        Stroke.Color = xFF1D55D0
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
         object TFloatAnimation
@@ -2636,7 +2636,7 @@ object TStyleContainer
       end
       object TInnerGlowEffect
         Softness = 0.400000005960464500
-        GlowColor = xFF504D47
+        GlowColor = xFF434954
         Opacity = 0.299999982118606600
         Trigger = 'IsPressed=true'
         Enabled = False
@@ -2666,19 +2666,19 @@ object TStyleContainer
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF8C8578
+      TextSettings.FontColor = xFF737D91
       object TColorAnimation
         Duration = 0.200000002980232200
         PropertyName = 'Fill.Color'
-        StartValue = xFF8C8578
-        StopValue = xFFF9F8F6
+        StartValue = xFF737D91
+        StopValue = xFFFFFFFF
         Trigger = 'IsFocused=true'
         TriggerInverse = 'IsFocused=False'
       end
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3D71AD
+      GlowColor = xFF1D55D0
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -2723,7 +2723,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -2739,7 +2739,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -2796,7 +2796,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -2812,7 +2812,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -2867,7 +2867,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -2883,7 +2883,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -2937,7 +2937,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -2953,7 +2953,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3007,7 +3007,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3023,7 +3023,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3077,7 +3077,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3093,7 +3093,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3147,7 +3147,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3163,7 +3163,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3220,7 +3220,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3236,7 +3236,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3290,7 +3290,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3306,7 +3306,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3368,7 +3368,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3384,7 +3384,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3441,7 +3441,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3457,7 +3457,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3514,7 +3514,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3530,7 +3530,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3587,7 +3587,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3603,7 +3603,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3682,7 +3682,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3698,7 +3698,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3760,7 +3760,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3776,7 +3776,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3832,7 +3832,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3848,7 +3848,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3921,7 +3921,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -3937,7 +3937,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -3993,7 +3993,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4009,7 +4009,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4062,7 +4062,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4078,7 +4078,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4132,7 +4132,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4148,7 +4148,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4200,7 +4200,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4216,7 +4216,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4272,7 +4272,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4288,7 +4288,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4365,7 +4365,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4381,7 +4381,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4459,7 +4459,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4475,7 +4475,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4533,7 +4533,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4549,7 +4549,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4601,7 +4601,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4617,7 +4617,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4708,7 +4708,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4724,7 +4724,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4780,7 +4780,7 @@ object TStyleContainer
       HitTest = False
       Locked = True
       Opacity = 0.000000000000000000
-      Stroke.Color = xFF3B6EA8
+      Stroke.Color = xFF2563EB
       Stroke.Thickness = 1.500000000000000000
       XRadius = 6.000000000000000000
       YRadius = 6.000000000000000000
@@ -4796,7 +4796,7 @@ object TStyleContainer
     object TPath
       StyleName = 'icon'
       Align = Center
-      Fill.Color = xFF5C5851
+      Fill.Color = xFF4A5160
       Fill.Kind = Solid
       HitTest = False
       Locked = True
@@ -4848,11 +4848,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF8F6F4
+          Color = xFFF4F5F8
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFC1BBAF
+          Color = xFFAEB5C2
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -4860,12 +4860,12 @@ object TStyleContainer
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD6D2C9
+      Stroke.Color = xFFC8CDD7
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TInnerGlowEffect
         Softness = 0.400000005960464500
-        GlowColor = xFF504D47
+        GlowColor = xFF434954
         Opacity = 0.899999976158142100
         Trigger = 'IsPressed=true'
         Enabled = False
@@ -4896,7 +4896,7 @@ object TStyleContainer
         Data.Path = {
           04000000000000000000000000000000010000000000803F0000000001000000
           0000003F0000803F030000000000000000000000}
-        Fill.Color = xFFF9F8F6
+        Fill.Color = xFFFFFFFF
         HitTest = False
         Margins.Top = 2.000000000000000000
         Size.Width = 8.000000000000000000
@@ -4907,7 +4907,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF437CBD
+      GlowColor = xFF3B74EE
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -4928,11 +4928,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF8F6F4
+          Color = xFFF4F5F8
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFC1BBAF
+          Color = xFFAEB5C2
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -4940,12 +4940,12 @@ object TStyleContainer
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD6D2C9
+      Stroke.Color = xFFC8CDD7
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TInnerGlowEffect
         Softness = 0.400000005960464500
-        GlowColor = xFF504D47
+        GlowColor = xFF434954
         Opacity = 0.899999976158142100
         Trigger = 'IsPressed=true'
         Enabled = False
@@ -4954,7 +4954,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'fill'
       Align = Client
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Margins.Left = 6.000000000000000000
@@ -4964,7 +4964,7 @@ object TStyleContainer
       Size.Width = 79.000000000000000000
       Size.Height = 14.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFF8A8376
+      Stroke.Color = xFF717B8F
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
     end
@@ -4984,7 +4984,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF437CBD
+      GlowColor = xFF3B74EE
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -5006,11 +5006,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF3F2EE
+          Color = xFFEEF0F3
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF2F0EC
+          Color = xFFECEEF2
           Offset = 1.000000000000000000
         end>
       HitTest = False
@@ -5019,7 +5019,7 @@ object TStyleContainer
       Size.Width = 90.000000000000000000
       Size.Height = 22.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
     end
@@ -5047,11 +5047,11 @@ object TStyleContainer
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF8C8578
+      TextSettings.FontColor = xFF737D91
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF437CBD
+      GlowColor = xFF3B74EE
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -5069,13 +5069,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 107.000000000000000000
       Size.Height = 22.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TRectangle
@@ -5084,11 +5084,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -5097,7 +5097,7 @@ object TStyleContainer
         Size.Width = 107.000000000000000000
         Size.Height = 20.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
       end
@@ -5113,7 +5113,7 @@ object TStyleContainer
         Data.Path = {
           0500000000000000000000000000803F010000000000803F0000803F01000000
           0000003F0000000001000000000000000000803F030000000000000000000000}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Top = -9.000000000000000000
         Size.Width = 8.000000000000000000
@@ -5126,7 +5126,7 @@ object TStyleContainer
         Data.Path = {
           04000000000000000000000000000000010000000000803F0000000001000000
           0000003F0000803F030000000000000000000000}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Top = 7.000000000000000000
         Size.Width = 8.000000000000000000
@@ -5148,12 +5148,12 @@ object TStyleContainer
       Size.Height = 12.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       TextSettings.WordWrap = False
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -5171,16 +5171,16 @@ object TStyleContainer
     object TEllipse
       StyleName = 'background'
       Align = Fit
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 26.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       object TInnerGlowEffect
         Softness = 0.400000005960464500
-        GlowColor = xFF504D47
+        GlowColor = xFF434954
         Opacity = 0.899999976158142100
         Trigger = 'IsPressed=true'
         Enabled = False
@@ -5204,7 +5204,7 @@ object TStyleContainer
           Size.PlatformDefault = False
           object TEllipse
             Align = Center
-            Fill.Color = xFFDBD7CF
+            Fill.Color = xFFC5CAD4
             Locked = True
             HitTest = False
             Size.Width = 4.000000000000000000
@@ -5225,7 +5225,7 @@ object TStyleContainer
       Size.PlatformDefault = False
       Text = 'text'
       TextSettings.Font.Size = 9.000000000000000000
-      TextSettings.FontColor = xFF11100F
+      TextSettings.FontColor = xFF1A1D23
       TextSettings.WordWrap = False
     end
     object TText
@@ -5240,7 +5240,7 @@ object TStyleContainer
       Size.PlatformDefault = False
       Text = 'text'
       TextSettings.Font.Size = 9.000000000000000000
-      TextSettings.FontColor = xFF11100F
+      TextSettings.FontColor = xFF1A1D23
       TextSettings.WordWrap = False
     end
   end
@@ -5259,11 +5259,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFDEDAD2
+          Color = xFFD2D6DE
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 1.000000000000000000
         end>
       Fill.Gradient.StopPosition.X = 1.000000000000000000
@@ -5273,7 +5273,7 @@ object TStyleContainer
       Size.Width = 9.999999046325684000
       Size.Height = 18.999998092651370000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
     end
   end
   object TLayout
@@ -5291,11 +5291,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFDEDAD2
+          Color = xFFD2D6DE
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -5303,7 +5303,7 @@ object TStyleContainer
       Size.Width = 18.999998092651370000
       Size.Height = 9.999999046325684000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
     end
   end
   object TRectangle
@@ -5352,7 +5352,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'scrollbarleftbutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -5363,7 +5363,7 @@ object TStyleContainer
     Size.Width = 19.000000000000000000
     Size.Height = 18.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -5375,7 +5375,7 @@ object TStyleContainer
         01000000FF1DB543C5E4964301000000FF1DB54355F29543010000006F10B643
         55F29543010000006F10B643CA589543010000001D1BB743B650954301000000
         1D1BB7431D4E9443010000008D0DB8431B4E9443030000008D0DB843AA689843}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 4.000000000000000000
@@ -5386,7 +5386,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'scrollbarrightbutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -5397,7 +5397,7 @@ object TStyleContainer
     Size.Width = 17.000000000000000000
     Size.Height = 18.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -5409,7 +5409,7 @@ object TStyleContainer
         010000008E0DB843C5E49643010000008E0DB84355F29543010000001E1BB743
         55F29543010000001E1BB743CA589543010000007010B643B650954301000000
         7010B6431D4E944301000000001EB5431B4E944303000000001EB543AA689843}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 4.000000000000000000
@@ -5420,7 +5420,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'scrollbartopbutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -5431,7 +5431,7 @@ object TStyleContainer
     Size.Width = 8.000000000000000000
     Size.Height = 5.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -5443,7 +5443,7 @@ object TStyleContainer
         01000000650CB6439DE3944301000000D5FEB6439DE3944301000000D5FEB643
         0DD69543010000006098B7430DD695430100000074A0B743BBE0964301000000
         0DA3B843BBE09643010000000FA3B8432BD39743030000008088B4432BD39743}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 6.000000000000000000
@@ -5454,7 +5454,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'scrollbarbottombutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -5465,7 +5465,7 @@ object TStyleContainer
     Size.Width = 8.000000000000000000
     Size.Height = 5.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -5477,7 +5477,7 @@ object TStyleContainer
         01000000650CB6432BD3974301000000D5FEB6432BD3974301000000D5FEB643
         BBE09643010000006098B743BBE096430100000074A0B7430DD6954301000000
         0DA3B8430DD69543010000000FA3B8439DE39443030000008088B4439DE39443}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 6.000000000000000000
@@ -5501,11 +5501,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFE6E3DC
+          Color = xFFDCDFE6
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -5515,7 +5515,7 @@ object TStyleContainer
       Size.Width = 60.999996185302730000
       Size.Height = 10.000000953674320000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
     end
@@ -5535,11 +5535,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF9F8F6
+          Color = xFFFFFFFF
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFE6E3DC
+          Color = xFFDCDFE6
           Offset = 1.000000000000000000
         end>
       Fill.Gradient.StartPosition.Y = 0.500000000000000000
@@ -5552,7 +5552,7 @@ object TStyleContainer
       Size.Width = 7.999999046325684000
       Size.Height = 47.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDDD9D1
+      Stroke.Color = xFFC5CAD4
       XRadius = 2.000000000000000000
       YRadius = 2.000000000000000000
     end
@@ -5599,13 +5599,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 176.000000000000000000
       Size.Height = 30.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDFDBD3
+      Stroke.Color = xFFD3D7DF
     end
     object TSpeedButton
       StyleName = 'leftbutton'
@@ -5698,11 +5698,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFE0DCD4
+          Color = xFFD4D8E0
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF2F0EC
+          Color = xFFECEEF2
           Offset = 1.000000000000000000
         end>
       Fill.Gradient.StopPosition.X = 1.000000000000000000
@@ -5741,11 +5741,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFE0DCD4
+          Color = xFFD4D8E0
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF2F0EC
+          Color = xFFECEEF2
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -5814,13 +5814,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 89.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TRectangle
@@ -5829,11 +5829,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -5842,7 +5842,7 @@ object TStyleContainer
         Size.Width = 89.000000000000000000
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
       end
@@ -5852,7 +5852,7 @@ object TStyleContainer
       Data.Path = {
         0400000000000000DB86E4439C9A0044010000002489E643C1D7014401000000
         497AE843C197004403000000DB86E4439C9A0044}
-      Fill.Color = xFF6D685F
+      Fill.Color = xFF5A6272
       Locked = True
       HitTest = False
       Margins.Top = 10.000000000000000000
@@ -5868,7 +5868,7 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TLayout
       StyleName = 'content'
@@ -5884,7 +5884,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -5902,13 +5902,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 89.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
       XRadius = 3.000000000000000000
       YRadius = 3.000000000000000000
       object TRectangle
@@ -5917,11 +5917,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF3F2EE
+            Color = xFFEEF0F3
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 1.000000000000000000
           end>
         HitTest = False
@@ -5930,7 +5930,7 @@ object TStyleContainer
         Size.Width = 89.000000000000000000
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDBD7CF
+        Stroke.Color = xFFC5CAD4
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
       end
@@ -5941,7 +5941,7 @@ object TStyleContainer
       Data.Path = {
         0400000000000000DB86E4439C9A0044010000002489E643C1D7014401000000
         497AE843C197004403000000DB86E4439C9A0044}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Margins.Top = 8.000000000000000000
@@ -5956,11 +5956,11 @@ object TStyleContainer
     end
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x803D71AD
+      Brush.Color = xFFE3E8F4
     end
     object TLayout
       StyleName = 'content'
@@ -5976,7 +5976,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3D71AD
+      GlowColor = xFF1D55D0
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -5993,12 +5993,12 @@ object TStyleContainer
     TabOrder = 63
     object TBrushObject
       StyleName = 'AlternatingRowBackground'
-      Brush.Color = xFFDAD6CE
+      Brush.Color = xFFCDD2DB
     end
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -6008,7 +6008,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 131.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD9D4CB
+      Stroke.Color = xFFCBD0D9
       object TLayout
         StyleName = 'content'
         Align = Client
@@ -6018,7 +6018,7 @@ object TStyleContainer
         Size.PlatformDefault = False
         object TRectangle
           StyleName = 'selection'
-          Fill.Color = x333B6EA8
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -6027,7 +6027,7 @@ object TStyleContainer
         end
         object TRectangle
           StyleName = 'focusedselection'
-          Fill.Color = x333B6EA8
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -6092,7 +6092,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -6113,11 +6113,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF3F2EE
+          Color = xFFEEF0F3
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF0EDE9
+          Color = xFFE9EBF0
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -6125,7 +6125,7 @@ object TStyleContainer
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFE0DCD4
+      Stroke.Color = xFFD4D8E0
     end
     object TText
       StyleName = 'text'
@@ -6162,7 +6162,7 @@ object TStyleContainer
       Size.Width = 81.000000000000000000
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
     end
   end
   object TLayout
@@ -6176,7 +6176,7 @@ object TStyleContainer
     TabOrder = 66
     object TBrushObject
       StyleName = 'AlternatingRowBackground'
-      Brush.Color = xFFDAD6CE
+      Brush.Color = xFFCDD2DB
     end
     object TLayout
       StyleName = 'background'
@@ -6194,7 +6194,7 @@ object TStyleContainer
         Size.PlatformDefault = False
         object TRectangle
           StyleName = 'selection'
-          Fill.Color = x80879BB1
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -6203,7 +6203,7 @@ object TStyleContainer
         end
         object TRectangle
           StyleName = 'focusedselection'
-          Fill.Color = x80879BB1
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -6305,12 +6305,12 @@ object TStyleContainer
       Size.Width = 82.000000000000000000
       Size.Height = 22.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF8C8578
+      TextSettings.FontColor = xFF737D91
       TextSettings.WordWrap = False
       TextSettings.HorzAlign = Leading
       ShadowVisible = False
       ActiveTrigger = Selected
-      ActiveColor = xFF213D5E
+      ActiveColor = xFF1D55D0
     end
   end
   object TLayout
@@ -6329,7 +6329,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'textborder'
       Align = Bottom
-      Fill.Color = x52356397
+      Fill.Color = x521D4BAF
       HitTest = False
       Margins.Top = 2.000000000000000000
       Position.Y = 8.000000000000000000
@@ -6371,7 +6371,7 @@ object TStyleContainer
       Size.Width = 50.000000000000000000
       Size.Height = 50.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFF4C4944
+      Stroke.Color = xFF404550
       Stroke.Thickness = 4.000000000000000000
       Stroke.Dash = Dash
       XRadius = 11.000000953674320000
@@ -6386,7 +6386,7 @@ object TStyleContainer
         Size.Width = 30.000000000000000000
         Size.Height = 50.000000000000000000
         Size.PlatformDefault = False
-        TextSettings.FontColor = xFF4C4944
+        TextSettings.FontColor = xFF404550
       end
     end
     object TFloatKeyAnimation
@@ -6416,7 +6416,7 @@ object TStyleContainer
         915DC64321E0F54302000000919DBB439643F94302000000087CB043F833FB43
         01000000087CB043F087A4430100000008EC8343F087A4430300000000000000
         00000000}
-      Fill.Color = xFF4C4944
+      Fill.Color = xFF404550
       HitTest = False
       Size.Width = 50.000000000000000000
       Size.Height = 50.000003814697270000
@@ -6429,11 +6429,11 @@ object TStyleContainer
     Brush.Kind = Gradient
     Brush.Gradient.Points = <
       item
-        Color = xFFF9F8F6
+        Color = xFFFFFFFF
         Offset = 0.000000000000000000
       end
       item
-        Color = xFFE3E0D9
+        Color = xFFD9DCE3
         Offset = 1.000000000000000000
       end>
   end
@@ -6442,11 +6442,11 @@ object TStyleContainer
     Brush.Kind = Gradient
     Brush.Gradient.Points = <
       item
-        Color = xFFCDC8BD
+        Color = xFFBCC2CE
         Offset = 0.000000000000000000
       end
       item
-        Color = xFFF2F0EB
+        Color = xFFECEEF1
         Offset = 1.000000000000000000
       end>
   end
@@ -6455,7 +6455,7 @@ object TStyleContainer
     Brush.Kind = Gradient
     Brush.Gradient.Points = <
       item
-        Color = xFFD5D0C6
+        Color = xFFC6CBD5
         Offset = 0.000000000000000000
       end
       item
@@ -6468,11 +6468,11 @@ object TStyleContainer
     Brush.Kind = Gradient
     Brush.Gradient.Points = <
       item
-        Color = xFFF9F8F6
+        Color = xFFFFFFFF
         Offset = 0.000000000000000000
       end
       item
-        Color = xFFE3E0D9
+        Color = xFFD9DCE3
         Offset = 1.000000000000000000
       end>
     Brush.Gradient.StartPosition.Y = 0.500000000000000000
@@ -6491,16 +6491,16 @@ object TStyleContainer
     TabOrder = 70
     object TBrushObject
       StyleName = 'AlternatingRowBackground'
-      Brush.Color = xFFE7E4DD
+      Brush.Color = xFFDDE0E7
     end
     object TBrushObject
       StyleName = 'linefill'
-      Brush.Color = xFFDBD7CF
+      Brush.Color = xFFC5CAD4
     end
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -6510,7 +6510,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 131.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFE0DCD4
+      Stroke.Color = xFFD4D8E0
       object THeader
         StyleName = 'header'
         Sides = [Bottom]
@@ -6530,7 +6530,7 @@ object TStyleContainer
         Size.PlatformDefault = False
         object TRectangle
           StyleName = 'selection'
-          Fill.Color = x606292C8
+          Fill.Color = xFFE3E8F4
           HitTest = False
           Size.Width = 50.000000000000000000
           Size.Height = 50.000000000000000000
@@ -6606,7 +6606,7 @@ object TStyleContainer
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -6627,11 +6627,11 @@ object TStyleContainer
       Fill.Kind = Gradient
       Fill.Gradient.Points = <
         item
-          Color = xFFF3F2EE
+          Color = xFFEEF0F3
           Offset = 0.000000000000000000
         end
         item
-          Color = xFFF0EDE9
+          Color = xFFE9EBF0
           Offset = 1.000000000000000000
         end>
       Locked = True
@@ -6639,7 +6639,7 @@ object TStyleContainer
       Size.Width = 91.000000000000000000
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFE0DCD4
+      Stroke.Color = xFFD4D8E0
     end
     object TText
       StyleName = 'text'
@@ -6654,7 +6654,7 @@ object TStyleContainer
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
     end
   end
   object TLayout
@@ -6668,11 +6668,11 @@ object TStyleContainer
     TabOrder = 72
     object TBrushObject
       StyleName = 'foreground'
-      Brush.Color = xFF938C7F
+      Brush.Color = xFF5F6775
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TLayout
       StyleName = 'content'
@@ -6723,7 +6723,7 @@ object TStyleContainer
             008A64440020D843010000000064644400D8D743010000000060644400D0D743
             01000000005C644400C8D7430100000000386444007CD7430100000000366444
             0080D74301000000000C6444002CD74303000000000C6444002CD743}
-          Fill.Color = xFFF9F8F6
+          Fill.Color = xFFFFFFFF
           Locked = True
           HitTest = False
           Size.Width = 7.000000000000000000
@@ -6733,15 +6733,15 @@ object TStyleContainer
           object TColorAnimation
             Duration = 0.001000000047497451
             PropertyName = 'Fill.Color'
-            StartValue = x002A4E77
-            StopValue = xFF121110
+            StartValue = x00173B8A
+            StopValue = xFF1A1D23
             Trigger = 'IsChecked=true'
           end
           object TColorAnimation
             Duration = 0.001000000047497451
             PropertyName = 'Fill.Color'
-            StartValue = xFF121110
-            StopValue = x002A4E77
+            StartValue = xFF1A1D23
+            StopValue = x00173B8A
             Trigger = 'IsChecked=false'
           end
         end
@@ -6768,7 +6768,7 @@ object TStyleContainer
         Data.Path = {
           0500000000000000000000000000803F010000000000803F0000803F01000000
           0000003F0000000001000000000000000000803F030000000000000000000000}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Top = -9.000000000000000000
         Size.Width = 8.000000000000000000
@@ -6781,7 +6781,7 @@ object TStyleContainer
         Data.Path = {
           04000000000000000000000000000000010000000000803F0000000001000000
           0000003F0000803F030000000000000000000000}
-        Fill.Color = xFF3B6EA8
+        Fill.Color = xFF2563EB
         HitTest = False
         Margins.Top = 7.000000000000000000
         Size.Width = 8.000000000000000000
@@ -6803,7 +6803,7 @@ object TStyleContainer
       Size.Height = 12.000000000000000000
       Size.PlatformDefault = False
       Text = 'button'
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       TextSettings.WordWrap = False
     end
   end
@@ -6833,11 +6833,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFF8CAFD6
+            Color = xFF799CE9
             Offset = 0.000000000000000000
           end
           item
-            Color = xFF4078B8
+            Color = xFF2563EB
             Offset = 1.000000000000000000
           end>
         Locked = True
@@ -6988,7 +6988,7 @@ object TStyleContainer
     Visible = False
     object TRectangle
       Align = Client
-      Fill.Color = xFFF2F0EB
+      Fill.Color = xFFECEEF1
       HitTest = False
       Margins.Left = -1.000000000000000000
       Margins.Top = -1.000000000000000000
@@ -6996,7 +6996,7 @@ object TStyleContainer
       Size.Width = 52.000000000000000000
       Size.Height = 51.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFF9F8F6
+      Stroke.Color = xFFFFFFFF
     end
     object TLayout
       StyleName = 'content'
@@ -7021,14 +7021,14 @@ object TStyleContainer
     TabOrder = 79
     object TRectangle
       Align = Client
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Margins.Right = -8.000000000000000000
       Margins.Bottom = -8.000000000000000000
       Size.Width = 50.000000000000000000
       Size.Height = 50.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD3CEC5
+      Stroke.Color = xFFC4C9D4
       object TShadowEffect
         Distance = 4.000000000000000000
         Direction = 45.000000000000000000
@@ -7060,14 +7060,14 @@ object TStyleContainer
     TabOrder = 80
     object TRectangle
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Opacity = 0.000099999997473788
       Sides = [Top, Left, Right]
       Size.Width = 73.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD3CEC5
+      Stroke.Color = xFFC4C9D4
       object TShadowEffect
         Distance = 4.000000000000000000
         Direction = 45.000000000000000000
@@ -7115,11 +7115,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF9F8F6
+            Color = xFFFFFFFF
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 0.500000000000000000
           end>
         HitTest = False
@@ -7127,12 +7127,12 @@ object TStyleContainer
         Size.Width = 25.000000000000000000
         Size.Height = 26.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDFDBD3
+        Stroke.Color = xFFD3D7DF
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
         object TEllipse
           Align = Center
-          Fill.Color = xFF3B6EA8
+          Fill.Color = xFF2563EB
           Locked = True
           HitTest = False
           Size.Width = 7.000000000000000000
@@ -7188,13 +7188,13 @@ object TStyleContainer
       Size.Width = 50.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       TextSettings.HorzAlign = Leading
       object TColorAnimation
         Duration = 0.200000002980232200
         PropertyName = 'Fill.Color'
-        StartValue = xFF938C7F
-        StopValue = xFF3B6EA8
+        StartValue = xFF5F6775
+        StopValue = xFF2563EB
         Trigger = 'IsMouseOver=true'
         TriggerInverse = 'IsMouseOver=false'
       end
@@ -7224,7 +7224,7 @@ object TStyleContainer
         Data.Path = {
           0400000000000000000000000000000001000000000000000000803F01000000
           0000803F0000003F030000000000000000000000}
-        Fill.Color = xFFDDD9D1
+        Fill.Color = xFFC5CAD4
         Locked = True
         HitTest = False
         Size.Width = 7.000000000000000000
@@ -7245,14 +7245,14 @@ object TStyleContainer
     TabOrder = 81
     object TRectangle
       Align = Contents
-      Fill.Color = xFFF5F4F0
+      Fill.Color = xFFF5F6F8
       HitTest = False
       Opacity = 0.000099999997473788
       Sides = [Top, Left, Right]
       Size.Width = 73.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFD3CEC5
+      Stroke.Color = xFFC4C9D4
       object TShadowEffect
         Distance = 4.000000000000000000
         Direction = 45.000000000000000000
@@ -7300,11 +7300,11 @@ object TStyleContainer
         Fill.Kind = Gradient
         Fill.Gradient.Points = <
           item
-            Color = xFFF9F8F6
+            Color = xFFFFFFFF
             Offset = 0.000000000000000000
           end
           item
-            Color = xFFF2F0EC
+            Color = xFFECEEF2
             Offset = 0.500000000000000000
           end>
         HitTest = False
@@ -7312,12 +7312,12 @@ object TStyleContainer
         Size.Width = 25.000000000000000000
         Size.Height = 26.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFFDFDBD3
+        Stroke.Color = xFFD3D7DF
         XRadius = 2.000000000000000000
         YRadius = 2.000000000000000000
         object TEllipse
           Align = Center
-          Fill.Color = xFF3B6EA8
+          Fill.Color = xFF2563EB
           Locked = True
           HitTest = False
           Size.Width = 7.000000000000000000
@@ -7371,13 +7371,13 @@ object TStyleContainer
       Size.Width = 50.000000000000000000
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       TextSettings.HorzAlign = Leading
       object TColorAnimation
         Duration = 0.200000002980232200
         PropertyName = 'Fill.Color'
-        StartValue = xFF938C7F
-        StopValue = xFF3B6EA8
+        StartValue = xFF5F6775
+        StopValue = xFF2563EB
         Trigger = 'IsMouseOver=true'
         TriggerInverse = 'IsMouseOver=false'
       end
@@ -7407,7 +7407,7 @@ object TStyleContainer
         Data.Path = {
           0400000000000000000000000000000001000000000000000000803F01000000
           0000803F0000003F030000000000000000000000}
-        Fill.Color = xFFDDD9D1
+        Fill.Color = xFFC5CAD4
         Locked = True
         HitTest = False
         Size.Width = 7.000000000000000000
@@ -7441,7 +7441,7 @@ object TStyleContainer
       Size.Width = 44.000000000000000000
       Size.Height = 1.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFE1DDD5
+      Stroke.Color = xFFD5D9E1
     end
     object TLine
       Align = Top
@@ -7453,7 +7453,7 @@ object TStyleContainer
       Size.Width = 44.000000000000000000
       Size.Height = 1.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFEEEBE6
+      Stroke.Color = xFFE6E9EE
     end
   end
   object TImage
@@ -8239,7 +8239,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'spintopbutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -8250,7 +8250,7 @@ object TStyleContainer
     Size.Width = 16.000000000000000000
     Size.Height = 19.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -8262,7 +8262,7 @@ object TStyleContainer
         01000000650CB6439DE3944301000000D5FEB6439DE3944301000000D5FEB643
         0DD69543010000006098B7430DD695430100000074A0B743BBE0964301000000
         0DA3B843BBE09643010000000FA3B8432BD39743030000008088B4432BD39743}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 6.000000000000000000
@@ -8273,7 +8273,7 @@ object TStyleContainer
   end
   object TRectangle
     StyleName = 'spinbottombutton'
-    Fill.Color = xFFF9F8F6
+    Fill.Color = xFFFFFFFF
     HitTest = False
     Margins.Left = 1.000000000000000000
     Margins.Top = 1.000000000000000000
@@ -8284,7 +8284,7 @@ object TStyleContainer
     Size.Width = 16.000000000000000000
     Size.Height = 19.000000000000000000
     Size.PlatformDefault = False
-    Stroke.Color = xFFDDD9D1
+    Stroke.Color = xFFC5CAD4
     Visible = False
     XRadius = 2.000000000000000000
     YRadius = 2.000000000000000000
@@ -8296,7 +8296,7 @@ object TStyleContainer
         01000000650CB6432BD3974301000000D5FEB6432BD3974301000000D5FEB643
         BBE09643010000006098B743BBE096430100000074A0B7430DD6954301000000
         0DA3B8430DD69543010000000FA3B8439DE39443030000008088B4439DE39443}
-      Fill.Color = xFF3B6EA8
+      Fill.Color = xFF2563EB
       Locked = True
       HitTest = False
       Size.Width = 6.000000000000000000
@@ -8315,13 +8315,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 50.000000000000000000
       Size.Height = 50.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
     end
     object TGridLayout
       Align = MostRight
@@ -8382,16 +8382,16 @@ object TStyleContainer
       Size.Width = 0.000000000000000000
       Size.Height = 46.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       ShadowVisible = False
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -8433,7 +8433,7 @@ object TStyleContainer
           000048420000964201000000000070410000DC42010000000000A0C00000B442
           010000000000F04100005C42010000000000A0C0000070410300000000000000
           00000000}
-        Fill.Color = xFF938C7F
+        Fill.Color = xFF5F6775
         Locked = True
         HitTest = False
         Margins.Left = 4.000000000000000000
@@ -8458,13 +8458,13 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF9F8F6
+      Fill.Color = xFFFFFFFF
       Locked = True
       HitTest = False
       Size.Width = 50.000000000000000000
       Size.Height = 50.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFDBD7CF
+      Stroke.Color = xFFC5CAD4
     end
     object TButton
       StyleName = 'arrow'
@@ -8493,16 +8493,16 @@ object TStyleContainer
       Size.Width = 0.000000000000000000
       Size.Height = 46.000000000000000000
       Size.PlatformDefault = False
-      TextSettings.FontColor = xFF938C7F
+      TextSettings.FontColor = xFF5F6775
       ShadowVisible = False
     end
     object TBrushObject
       StyleName = 'selection'
-      Brush.Color = x806292C8
+      Brush.Color = xFFE3E8F4
     end
     object TGlowEffect
       Softness = 0.200000002980232200
-      GlowColor = xFF3B6EA8
+      GlowColor = xFF2563EB
       Opacity = 1.000000000000000000
       Trigger = 'IsFocused=true'
       Enabled = False
@@ -8544,7 +8544,7 @@ object TStyleContainer
           000048420000964201000000000070410000DC42010000000000A0C00000B442
           010000000000F04100005C42010000000000A0C0000070410300000000000000
           00000000}
-        Fill.Color = xFF938C7F
+        Fill.Color = xFF5F6775
         Locked = True
         HitTest = False
         Margins.Left = 4.000000000000000000

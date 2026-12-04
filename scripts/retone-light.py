@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
-"""Retone PasclawLight.style onto a warm, low-arousal palette.
+"""Retone PasclawLight.style onto the web UI's light palette.
 
 Why
 ---
-The light book was built from the stock FMX light style: pure #FFFFFF
-grounds, perfectly neutral greys (chroma 0), and a single very saturated
-blue (#0969DA, chroma 209) used sixty times. That combination is what makes
-it tiring to read -- maximum glare from the paper, no warmth to soften it,
-and an accent loud enough to pull the eye everywhere at once.
+Studio and the web UI are one product, and the web's light theme
+(webui.html, html.lite) is cool neutral paper with one vivid blue:
+--bg #f5f6f8, --surface #ffffff, --surface-2 #f1f2f5, --border #e0e3e9,
+--border-strong #c5cad4, --text #1a1d23, --text-2 #4a5160, --text-3 #5f6775,
+--accent #1d55c4, --accent-solid #2563eb. This book used to be retoned onto
+a warm, muted "paper" palette of its own; next to the web UI that read as a
+different app. Same machinery, the web's targets:
 
-The approach is borrowed from FMXExpress/Cross-Platform-Retro-OS-Styles,
-whose generator classifies every source colour "by chroma and lightness
-before mapping it to a role" rather than editing values by hand, and whose
-Vellum style is built on "low-arousal neutrals and processing fluency" --
-warm paper, hairline rules, one accent. Same idea here:
-
-  * neutrals become WARM neutrals on one hue, saturated at the paper end and
-    fading to near-neutral ink, so paper and rules share a family instead of
-    reading as clinical grey while the text stays honest black;
-  * nothing stays pure white -- the lightest paper is capped, which is the
-    single biggest comfort win;
-  * chromatic colours all collapse onto ONE accent hue at roughly half the
-    original saturation, keeping the blue identity while removing the glare,
-    and folding in the stray cyans the stock style left behind.
+  * neutrals become COOL neutrals on the web's hue (220 degrees), a little
+    more saturated at the paper end than at the ink end, as the web's greys
+    are; white stays white, as the web's surface is;
+  * chromatic colours collapse onto the web accent's hue, at no less than its
+    saturation -- one vivid blue, the web's;
+  * a few roles are named outright (OVERRIDES): the accent, the surfaces,
+    the text and glyph inks, the list selection.
 
 Deterministic and idempotent: re-running maps the output to itself, which
 `--check` verifies, so the style file and this script cannot drift.
@@ -51,26 +46,44 @@ NAMED = {
 
 # Classification must be a FIXED POINT: the output of a rule has to fall back
 # into the same rule, or a second run would keep transforming. Neutrals land on
-# a warm hue outside the accent band, and accents land inside it, so both are
-# stable.
-CHROMA_MIN = 25          # below this a colour is neutral whatever its hue
+# the cool hue with low chroma, and accents on the accent hue above the floor,
+# so both are stable.
+# Below this a colour is neutral whatever its hue. Above the neutral ramp's
+# own ceiling (about 31, at mid grey), so a retoned grey is never mistaken for
+# a blue on the next run; the stock book's muted blue-greys fall under it and
+# become the web's cool greys, as they should.
+CHROMA_MIN = 45
 ACCENT_BAND = (160.0, 270.0)   # degrees: the blues and cyans in this book
 
-WARM_HUE = 40.0 / 360.0  # the paper/ink family
-# Warmth belongs to the PAPER, not the ink. The reference palette is warm at
-# the light end (#FAF9F5 is ~24% saturated) and almost neutral at the dark end
-# (#141413 is ~4%): tinting the darks instead turns mid greys olive, which is
-# what the first attempt at this ramp did.
-WARM_SAT_LIGHT = 0.20    # saturation at the paper end
-WARM_SAT_DARK = 0.04     # saturation at the ink end
-PAPER_CEILING = 0.972    # no pure white anywhere
-PAPER_KNEE = 0.90        # above this lightness the ramp is compressed
+COOL_HUE = 220.0 / 360.0  # the web's neutrals (#f5f6f8 ... #1a1d23)
+NEUTRAL_SAT_LIGHT = 0.18  # saturation at the paper end (#f1f2f5)
+NEUTRAL_SAT_DARK = 0.10   # saturation at the ink end (#5f6775)
 
-ACCENT_HUE = 212.0 / 360.0
-# A CAP, not a scale: capping is idempotent (min(x,c) applied twice is
-# min(x,c)) and it leaves already-muted blues untouched instead of bleaching
-# them further on every run.
-ACCENT_SAT_CAP = 0.48
+ACCENT_HUE = 221.0 / 360.0   # --accent-solid #2563eb
+# A FLOOR, not a scale: max(x, f) applied twice is max(x, f), and a blue that
+# is already vivid keeps its own saturation.
+ACCENT_SAT_FLOOR = 0.72
+
+# Roles named outright, each to a web token. Every target is itself a fixed
+# point of retone() (cool and low-chroma, or on the accent hue above the
+# floor), so a second run leaves it alone.
+OVERRIDES = {
+    "FF3B6EA8": "FF2563EB",   # the accent                 -> --accent-solid
+    "FF3D71AD": "FF1D55D0", "FF3C70AC": "FF1D55D0", "FF3E73B0": "FF1D55D0",
+    "FF437CBD": "FF3B74EE", "FF427ABA": "FF2563EB", "FF4179BA": "FF2563EB",
+    "FF4078B8": "FF2563EB", "FF213D5E": "FF1D55D0",
+    "806292C8": "FFE3E8F4", "803D71AD": "FFE3E8F4", "333B6EA8": "FFE3E8F4",
+    "80879BB1": "FFE3E8F4", "606292C8": "FFE3E8F4", "806694C9": "FFE3E8F4",
+                              # list selection             -> --surface-3, a breath of blue
+    "FFF9F8F6": "FFFFFFFF",   # panels                     -> --surface
+    "FFF5F4F0": "FFF5F6F8",   # page                       -> --bg
+    "FF5C5851": "FF4A5160",   # glyph fills                -> --text-2
+    "FF11100F": "FF1A1D23", "FF121110": "FF1A1D23", "FF131211": "FF1A1D23",
+                              # text                       -> --text
+    "FFDBD7CF": "FFC5CAD4", "FFDDD9D1": "FFC5CAD4",
+                              # control borders            -> --border-strong
+    "FF938C7F": "FF5F6775",   # muted text                 -> --text-3
+}
 
 
 def parse(hexstr):
@@ -94,52 +107,41 @@ def chroma255(r, g, b):
 def in_gamut(h, l, s, chroma):
     """Is this colour already one of our own outputs?
 
-    Needed because the paper compression is not a fixed point on its own --
-    feeding F9F8F6 back through would compress it again, and again.
-
     The tolerance has to widen as chroma falls: at chroma 5 an 8-bit round
     trip can move the measured hue by eight degrees, so a tight test rejects
     the transform's own output and it drifts forever. Near-neutrals are
-    therefore accepted on a warm BAND rather than an exact hue.
+    therefore accepted on a cool BAND rather than an exact hue.
     """
     if chroma < 1.0:                       # pure grey/black/white: no hue
         return False
     hue_deg = h * 360.0
-    if chroma < 30.0:                      # warm neutral family
-        return 15.0 <= hue_deg <= 75.0 and l <= PAPER_CEILING + 1e-3
+    if chroma < CHROMA_MIN:                # cool neutral family
+        return 200.0 <= hue_deg <= 240.0
     if abs(hue_deg - ACCENT_HUE * 360.0) < 2.0:
-        return s <= ACCENT_SAT_CAP + 1e-3
-    if abs(hue_deg - WARM_HUE * 360.0) < 2.0:
-        return l <= PAPER_CEILING + 1e-3
+        return s >= ACCENT_SAT_FLOOR - 1e-3
     return False
 
 
 def retone(hexstr):
+    hexstr = hexstr.upper()
+    if hexstr in OVERRIDES:
+        return OVERRIDES[hexstr]
     a, r, g, b = parse(hexstr)
     h, l, s = colorsys.rgb_to_hls(r, g, b)
     if in_gamut(h, l, s, chroma255(r, g, b)):
-        return hexstr.upper()
+        return hexstr
     hue_deg = h * 360.0
     is_accent = (chroma255(r, g, b) >= CHROMA_MIN and
                  ACCENT_BAND[0] <= hue_deg <= ACCENT_BAND[1])
     if not is_accent:
-        # neutral -> warm neutral; warmth grows as it darkens
-        # squared, not linear: a linear ramp still leaves mid greys visibly
-        # olive and drags body ink towards brown. Warmth has to fall away fast
-        # so only the papers carry it.
-        new_s = WARM_SAT_DARK + (WARM_SAT_LIGHT - WARM_SAT_DARK) * l * l
-        # COMPRESS the top of the range instead of clamping it: a hard cap
-        # mapped both #FFFFFF and #F6F8FA onto one value, collapsing panel and
-        # background into the same colour and losing the layering entirely.
-        if l > PAPER_KNEE:
-            new_l = PAPER_KNEE + (l - PAPER_KNEE) * (
-                (PAPER_CEILING - PAPER_KNEE) / (1.0 - PAPER_KNEE))
-        else:
-            new_l = l
-        new_h = WARM_HUE
+        # neutral -> cool neutral; the papers carry a touch more blue than
+        # the inks, as the web's ramp does
+        new_s = NEUTRAL_SAT_DARK + (NEUTRAL_SAT_LIGHT - NEUTRAL_SAT_DARK) * l * l
+        new_h = COOL_HUE
+        new_l = l
     else:
         new_h = ACCENT_HUE
-        new_s = min(s, ACCENT_SAT_CAP)
+        new_s = max(s, ACCENT_SAT_FLOOR)
         new_l = l
     nr, ng, nb = colorsys.hls_to_rgb(new_h, new_l, new_s)
     return fmt(a, nr, ng, nb)

@@ -53,11 +53,11 @@ import sys
 
 STYLES = [
     # path,                       icon fill,   hover wash,  focus ring
-    ("studio/PasclawDark.style",  "xFFD6DDE6", "claWhite",  "xFF3BA7FF"),
-    # already in the retoned gamut -- scripts/retone-light.py owns this book's
-    # palette, so writing pre-retone values here would make the two generators
-    # fight over the same bytes and neither --check could ever pass
-    ("studio/PasclawLight.style", "xFF5C5851", "claBlack",  "xFF3B6EA8"),
+    # the web UI's tokens: icons in --text-2, the focus ring in --accent
+    # (dark) / --accent-solid (light). The books' other colours were retoned
+    # to the same palette; these must agree with them or --check fails.
+    ("studio/PasclawDark.style",  "xFFAEB5C2", "claWhite",  "xFF7EAAFF"),
+    ("studio/PasclawLight.style", "xFF4A5160", "claBlack",  "xFF2563EB"),
 ]
 
 # Lookups with NO Embarcadero platform equivalent -- they exist only because
