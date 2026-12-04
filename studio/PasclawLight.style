@@ -970,7 +970,7 @@ object TStyleContainer
       Size.Height = 20.000000000000000000
       Size.PlatformDefault = False
       Text = 'label'
-      TextSettings.FontColor = xFF959DAD
+      TextSettings.FontColor = xFF1A1D23
     end
   end
   object TLayout

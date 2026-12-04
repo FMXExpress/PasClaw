@@ -2704,6 +2704,9 @@ var
   Card: TRectangle;
   DetailLabel: TLabel;
   FillColor: TAlphaColor;
+  Lines: Integer;
+  Need: Single;
+  TextW: Single;
   TitleLabel: TLabel;
 begin
   Result := TListBoxItem.Create(AList);
@@ -2757,8 +2760,36 @@ begin
   DetailLabel.HitTest := False;
   DetailLabel.WordWrap := True;
   DetailLabel.Text := DetailText;
+  { under the title, not centred in what is left: a detail taller than its
+    box spread up over the title (the Vault's first row printed its two
+    lines across "Search the Code Vault") }
+  DetailLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  DetailLabel.TextSettings.Trimming := TTextTrimming.Character;
   SetControlMargins(DetailLabel, 10, 0, 10, GAP_S);
   StyleLabel(DetailLabel, UI_MUTED, TXT_BODY, False);
+  { a step under the title: the style's label ink is the title's, so the
+    detail takes the muted ink outright (the restyle walk maps it on a
+    theme switch) }
+  DetailLabel.StyledSettings := DetailLabel.StyledSettings -
+    [TStyledSetting.FontColor];
+  DetailLabel.TextSettings.FontColor := LabelInkFor(UI_MUTED, FDarkStyleEnabled);
+
+  { and the row grows to hold a detail that wraps, measured at the list's
+    width less the row's insets and a scroll bar; a one-line detail keeps
+    the height its caller chose }
+  if DetailText <> '' then
+  begin
+    TextW := AList.Width - GAP_XS * 2 - 20 - 14;
+    if TextW < 120 then
+      TextW := 300;
+    Lines := WrappedLines(DetailText, TXT_BODY, TextW);
+    if Lines > 1 then
+    begin
+      Need := GAP_S + ROW_TEXT + Lines * (TXT_BODY + 6) + GAP_S + 4;
+      if Need > Result.Height then
+        Result.Height := Need;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.CardListItemClick(Sender: TObject);
@@ -3320,7 +3351,9 @@ begin
   begin
     LabelControl.StyledSettings := LabelControl.StyledSettings -
       [TStyledSetting.FontColor];
-    LabelControl.TextSettings.FontColor := Color;
+    { the palette's constants are the dark theme's inks: a label made while
+      the window is light takes the twin }
+    LabelControl.TextSettings.FontColor := LabelInkFor(Color, FDarkStyleEnabled);
   end;
   LabelControl.TextSettings.Font.Size := Size;
   if Bold then
@@ -6660,6 +6693,13 @@ procedure TMasterDetailForm.TabControlChange(Sender: TObject);
 begin
   UpdateNavButtons;
   UpdateFooterVisibility;
+  { The pill said what the last tab did -- "skills loaded" over the Vault.
+    A new page starts from the connection's state, and says what it does
+    itself once it loads. }
+  if FStatusOnline then
+    SetStatus('Connected')
+  else
+    SetStatus('Not connected');
   ActivateCurrentTab(False);
   AppSyncBrowser;
   if FAppVisible and ActiveTabIs('Chat') then
@@ -17348,9 +17388,14 @@ begin
         FWorkflowPendingList.ItemIndex := FWorkflowPendingList.Count - 1;
     end;
   end;
+  { with nothing saved or waiting the list's empty state says it, and says
+    what to do: the bar above it only repeated its first words }
   if FWorkflowSummaryLabel <> nil then
-    FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
-      Length(FWorkflowPending));
+    if (Length(FWorkflowSaved) = 0) and (Length(FWorkflowPending) = 0) then
+      FWorkflowSummaryLabel.Text := ''
+    else
+      FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
+        Length(FWorkflowPending));
   WorkflowSyncPicker;
 end;
 
@@ -23637,8 +23682,11 @@ begin
             NameLabel.Align := TAlignLayout.Top;
             NameLabel.Height := 18;
             NameLabel.Text := Name;
-            NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
-            UseStyledLabelColor(NameLabel);
+            { the name a step under its figure, as the web's tiles }
+            NameLabel.StyledSettings := NameLabel.StyledSettings -
+              [TStyledSetting.Size, TStyledSetting.FontColor];
+            NameLabel.TextSettings.FontColor :=
+              LabelInkFor(UI_MUTED, FDarkStyleEnabled);
             NameLabel.TextSettings.Font.Size := TXT_BODY;
 
             ValueLabel := TLabel.Create(Card);
@@ -26740,6 +26788,10 @@ begin
     else
       StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
     FMcpSummaryLabel.Hint := FMcpSummaryLabel.Text;
+    { with no servers the list's own empty state says so, and says what to
+      do: the summary above it only repeated its first line }
+    FMcpSummaryLabel.Visible := Length(FMcpServers) > 0;
+    FMcpSummaryLabel.Height := IfThen(FMcpSummaryLabel.Visible, 36, 0);
   end;
   McpShowServerState;
 end;
