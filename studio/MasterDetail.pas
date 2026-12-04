@@ -284,7 +284,7 @@ type
     FModelCombo: TComboBox;
     { The header's tabs, keyed by lower-cased caption: a flat label with an
       accent underline, as the web's nav buttons. }
-    FNavButtons: TDictionary<string, TLayout>;
+    FNavButtons: TDictionary<string, TButton>;
     FNavCombo: TComboBox;
     FNavHost: TLayout;
     FNavScroll: THorzScrollBox;
@@ -736,10 +736,11 @@ type
     procedure ChatTurnActionClick(Sender: TObject);
     procedure NavTabMouseEnter(Sender: TObject);
     procedure NavTabMouseLeave(Sender: TObject);
-    procedure RenderNavTab(Tab: TLayout; Active, Hover: Boolean);
+    procedure RenderNavTab(Tab: TButton; Active, Hover: Boolean);
+    function NavTabCaption(Control: TFmxObject): string;
     function ActiveTabCaption: string;
     procedure PaintStatusDot;
-    procedure PromptMemoApplyStyle(Sender: TObject);
+    procedure ClearStyleFrame(Sender: TObject);
     procedure PromptMemoEnter(Sender: TObject);
     procedure PromptMemoExit(Sender: TObject);
     procedure ChatCardMouseEnter(Sender: TObject);
@@ -1345,6 +1346,13 @@ const
   TXT_CHAT    = 15;
   { Header tabs, as the web's nav buttons. }
   TXT_NAV     = 13;
+  { A selected user turn's actions, and so the narrowest its bubble may be
+    while they show. }
+  TURN_EDIT_W  = 58;
+  TURN_REGEN_W = 104;
+  { The header tabs carry their caption in TagString behind this prefix:
+    'noicon' keeps ApplyButtonIcon off them (a tab is its caption). }
+  NAV_TAB_TAG = 'noicon:';
   { The logo, as the web's (.logo: 15px, heavy). }
   TXT_LOGO    = 15;
   { The header bar's height, as the web's app bar. }
@@ -2339,7 +2347,7 @@ begin
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
   FPaneMemos := TDictionary<string, TMemo>.Create;
   FTabNotices := TDictionary<string, TLabel>.Create;
-  FNavButtons := TDictionary<string, TLayout>.Create;
+  FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
@@ -4760,7 +4768,7 @@ begin
   FSessionList.Align := TAlignLayout.Client;
   FSessionList.OnChange := SessionListChange;
   { rows on the column's own ground, no list box drawn around them }
-  FSessionList.OnApplyStyleLookup := PromptMemoApplyStyle;
+  FSessionList.OnApplyStyleLookup := ClearStyleFrame;
 
   SessionButtons := TLayout.Create(Self);
   SessionButtons.Parent := FSidebar;
@@ -5796,7 +5804,7 @@ begin
   FPromptMemo.OnChange := PromptChange;
   FPromptMemo.OnKeyDown := PromptKeyDown;
   { inside the card the memo draws no box of its own }
-  FPromptMemo.OnApplyStyleLookup := PromptMemoApplyStyle;
+  FPromptMemo.OnApplyStyleLookup := ClearStyleFrame;
   FPromptMemo.OnEnter := PromptMemoEnter;
   FPromptMemo.OnExit := PromptMemoExit;
 
@@ -5969,10 +5977,9 @@ end;
 
 procedure TMasterDetailForm.AddNavigationButton(const Caption: string);
 var
-  Caption_: TLabel;
   Key: string;
   Rule: TRectangle;
-  Tab: TLayout;
+  Tab: TButton;
 begin
   if (FNavScroll = nil) or (FNavButtons = nil) then
     Exit;
@@ -5981,27 +5988,25 @@ begin
     Exit;
 
   { The web's nav button: the caption, no box, and a 2px accent rule under
-    the active one (RenderNavTab). }
-  Tab := TLayout.Create(Self);
+    the active one (RenderNavTab). A real button with its frame cleared
+    (ClearStyleFrame), not a drawn layout: with the tab control's own strip
+    hidden these are the only way between pages, so they take the keyboard
+    focus (Tab to reach, Enter or Space to open, the style's focus glow to
+    show where you are) and the accessibility adapter names and invokes them
+    as it does any button. }
+  Tab := TButton.Create(Self);
   Tab.Parent := FNavScroll;
   Tab.Align := TAlignLayout.Left;
   Tab.Width := Ceil(MeasuredWidth(Caption, TXT_NAV)) + 16;
-  Tab.HitTest := True;
+  Tab.Text := Caption;
+  Tab.TagString := NAV_TAB_TAG + Caption;
+  Tab.CanFocus := True;
+  Tab.TabStop := True;
   Tab.Cursor := crHandPoint;
-  Tab.TagString := Caption;
   Tab.OnClick := NavButtonClick;
   Tab.OnMouseEnter := NavTabMouseEnter;
   Tab.OnMouseLeave := NavTabMouseLeave;
-
-  Caption_ := TLabel.Create(Tab);
-  Caption_.Parent := Tab;
-  Caption_.Align := TAlignLayout.Client;
-  Caption_.HitTest := False;
-  Caption_.Text := Caption;
-  Caption_.TextSettings.HorzAlign := TTextAlign.Center;
-  Caption_.TextSettings.VertAlign := TTextAlign.Center;
-  Caption_.TextSettings.WordWrap := False;
-  StyleLabel(Caption_, UI_CHROME_TEXT, TXT_NAV, False);
+  Tab.OnApplyStyleLookup := ClearStyleFrame;
 
   Rule := TRectangle.Create(Tab);
   Rule.Parent := Tab;
@@ -6017,10 +6022,21 @@ begin
     FNavCombo.Items.Add(Caption);
 end;
 
+function TMasterDetailForm.NavTabCaption(Control: TFmxObject): string;
+{ The page a header tab opens: its TagString after NAV_TAB_TAG. }
+begin
+  Result := '';
+  if Control = nil then
+    Exit;
+  Result := Control.TagString;
+  if StartsText(NAV_TAB_TAG, Result) then
+    Result := Copy(Result, Length(NAV_TAB_TAG) + 1, MaxInt);
+end;
+
 procedure TMasterDetailForm.NavButtonClick(Sender: TObject);
 begin
-  if Sender is TControl then
-    SelectTabByText(TControl(Sender).TagString);
+  if Sender is TFmxObject then
+    SelectTabByText(NavTabCaption(TFmxObject(Sender)));
 end;
 
 function TMasterDetailForm.ActiveTabCaption: string;
@@ -6031,25 +6047,27 @@ begin
     Result := FTabControl.Tabs[FTabControl.TabIndex].Text;
 end;
 
-procedure TMasterDetailForm.RenderNavTab(Tab: TLayout; Active, Hover: Boolean);
+procedure TMasterDetailForm.RenderNavTab(Tab: TButton; Active, Hover: Boolean);
 { Inactive in --text-2, the active one and the one under the pointer in
-  --text, and the active one underlined in the accent -- the web's nav. }
+  --text, and the active one underlined in the accent -- the web's nav.
+  Its own size and ink, not the style's: RestyleCoreControls gives every
+  button the button size, and ends by calling back here. }
 var
   I: Integer;
 begin
   if Tab = nil then
     Exit;
+  Tab.StyledSettings := Tab.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+  Tab.TextSettings.Font.Size := TXT_NAV;
+  Tab.TextSettings.Font.Style := [];
+  if Active or Hover then
+    Tab.TextSettings.FontColor := UI_CHAT_TEXT
+  else
+    Tab.TextSettings.FontColor := UI_CHROME_TEXT;
   for I := 0 to Tab.ChildrenCount - 1 do
-    if Tab.Children[I] is TLabel then
-    begin
-      TLabel(Tab.Children[I]).StyledSettings :=
-        TLabel(Tab.Children[I]).StyledSettings - [TStyledSetting.FontColor];
-      if Active or Hover then
-        TLabel(Tab.Children[I]).TextSettings.FontColor := UI_CHAT_TEXT
-      else
-        TLabel(Tab.Children[I]).TextSettings.FontColor := UI_CHROME_TEXT;
-    end
-    else if Tab.Children[I] is TRectangle then
+    if (Tab.Children[I] is TRectangle) and
+      (TRectangle(Tab.Children[I]).Align = TAlignLayout.Bottom) then
     begin
       TRectangle(Tab.Children[I]).Fill.Color := UI_ACCENT_INK;
       TRectangle(Tab.Children[I]).Visible := Active;
@@ -6058,16 +6076,16 @@ end;
 
 procedure TMasterDetailForm.NavTabMouseEnter(Sender: TObject);
 begin
-  if Sender is TLayout then
-    RenderNavTab(TLayout(Sender),
-      SameText(TLayout(Sender).TagString, ActiveTabCaption), True);
+  if Sender is TButton then
+    RenderNavTab(TButton(Sender),
+      SameText(NavTabCaption(TButton(Sender)), ActiveTabCaption), True);
 end;
 
 procedure TMasterDetailForm.NavTabMouseLeave(Sender: TObject);
 begin
-  if Sender is TLayout then
-    RenderNavTab(TLayout(Sender),
-      SameText(TLayout(Sender).TagString, ActiveTabCaption), False);
+  if Sender is TButton then
+    RenderNavTab(TButton(Sender),
+      SameText(NavTabCaption(TButton(Sender)), ActiveTabCaption), False);
 end;
 
 procedure TMasterDetailForm.NavComboChange(Sender: TObject);
@@ -6188,13 +6206,14 @@ end;
 procedure TMasterDetailForm.UpdateNavButtons;
 var
   ActiveCaption: string;
-  Pair: TPair<string, TLayout>;
+  Pair: TPair<string, TButton>;
 begin
   if (FNavButtons = nil) or (FTabControl = nil) then
     Exit;
   ActiveCaption := ActiveTabCaption;
   for Pair in FNavButtons do
-    RenderNavTab(Pair.Value, SameText(Pair.Value.TagString, ActiveCaption), False);
+    RenderNavTab(Pair.Value, SameText(NavTabCaption(Pair.Value), ActiveCaption),
+      False);
   if FNavCombo <> nil then
   begin
     FNavCombo.OnChange := nil;
@@ -29707,28 +29726,37 @@ begin
   FSendButton.TextSettings.Font.Style := [TFontStyle.fsBold];
 end;
 
-procedure TMasterDetailForm.PromptMemoApplyStyle(Sender: TObject);
+procedure TMasterDetailForm.ClearStyleFrame(Sender: TObject);
 { A styled control that sits inside chrome of ours draws no frame of its
   own: the message box inside the composer card, the session list inside
-  the sessions column. The style's ground and its two frames are cleared;
-  the text, prompt and scroll bar inside the same rectangle stay. }
+  the sessions column, the header's tabs. The style's ground and its two
+  frames are cleared; the text, prompt and scroll bar inside the same
+  rectangle stay, and so does a button's focus glow (an effect on the
+  style's root, not on the frame), so a tab reached by the keyboard still
+  shows it has the focus. }
 var
   Bg: TFmxObject;
-  I: Integer;
+
+  { the frames nest -- a button's is a rectangle in a rectangle in the
+    background -- so follow rectangles down; anything else (the memo's text
+    layout, a scroll bar) keeps its own drawing }
+  procedure Clear(R: TRectangle);
+  var
+    I: Integer;
+  begin
+    R.Fill.Kind := TBrushKind.None;
+    R.Stroke.Kind := TBrushKind.None;
+    for I := 0 to R.ChildrenCount - 1 do
+      if R.Children[I] is TRectangle then
+        Clear(TRectangle(R.Children[I]));
+  end;
+
 begin
   if not (Sender is TStyledControl) then
     Exit;
   Bg := TStyledControl(Sender).FindStyleResource('background');
-  if not (Bg is TRectangle) then
-    Exit;
-  TRectangle(Bg).Fill.Kind := TBrushKind.None;
-  TRectangle(Bg).Stroke.Kind := TBrushKind.None;
-  for I := 0 to Bg.ChildrenCount - 1 do
-    if Bg.Children[I] is TRectangle then
-    begin
-      TRectangle(Bg.Children[I]).Fill.Kind := TBrushKind.None;
-      TRectangle(Bg.Children[I]).Stroke.Kind := TBrushKind.None;
-    end;
+  if Bg is TRectangle then
+    Clear(TRectangle(Bg));
 end;
 
 procedure TMasterDetailForm.PromptMemoEnter(Sender: TObject);
@@ -32042,6 +32070,11 @@ var
         the cap and wraps }
       Card.Width := Min(MaxBubbleWidth, Max(64.0,
         LongestLineWidth(BodyText, TXT_CHAT) + (GAP_M + 2) * 2 + 4));
+      { selected, it also carries Edit and Regenerate: a bubble shrunk to
+        "Hi" would leave them hanging past the column's clipped edge }
+      if Index = SelectedTurn then
+        Card.Width := Min(MaxBubbleWidth, Max(Card.Width,
+          TURN_EDIT_W + TURN_REGEN_W + GAP_S * 2 + (GAP_M + 2) * 2));
       StyleChromeRect(Card, FillColor, BorderColor, 14, True);
     end
     else
@@ -32128,8 +32161,8 @@ var
     begin
       if SameText(RoleValue, 'user') then
       begin
-        AddTurnButton('Edit', 'edit', 58);
-        AddTurnButton('Regenerate', 'regen', 104);
+        AddTurnButton('Edit', 'edit', TURN_EDIT_W);
+        AddTurnButton('Regenerate', 'regen', TURN_REGEN_W);
       end;
     end;
 
