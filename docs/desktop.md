@@ -1121,6 +1121,13 @@ the record, with no separate blob to keep in step. Agent chat windows
 get this too: live narration while the agent works, and full cards of
 everything it did once the turn is filed.
 
+**A subagent can go to the background.** While a turn waits on a
+subagent (a `spawn` call), **Send to background** shows beside **Stop**.
+The turn stops waiting and carries on; the subagent runs on as a
+background job, and when it is done the chat carries on by itself with
+its result (`POST /v1/background/detach`; see
+[Tools → spawn](tools.md#spawnagent-prompt-synchronous)).
+
 ## Conversations live on the server
 
 Every chat window in the desktop -- a project's chat, and the shell -- is a

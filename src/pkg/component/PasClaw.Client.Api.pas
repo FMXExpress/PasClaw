@@ -45,6 +45,16 @@ type
   end;
   TWorkspaceRows = array of TWorkspaceRow;
 
+  (* One job from GET /v1/background/<handle>: what a client needs to know
+     about a subagent it sent to the background, to carry its chat on when
+     the subagent is done. *)
+  TBackgroundJobRow = record
+    Handle, Agent, State, Session: string;
+    Finished:   Boolean;   { finished_at is set: done, failed or cancelled }
+    Delivered:  Boolean;   { its result reached the chat's model }
+    Foreground: Boolean;   { a `spawn` its turn is still waiting on }
+  end;
+
   TProjectRow = record
     Name, Title, Description, Icon, Created: string;
     HasApp, AppReady: Boolean;
@@ -333,13 +343,14 @@ type
                          page-progress | workspace | hello | gap | decision |
                          permission_request | permission_resolved |
                          desktop-command | agent | agent-activity |
-                         app-updated | app-dirty }
+                         app-updated | app-dirty | background_done }
     Project: string;
     Task:    string;
     Id:      string;
     Status:  string;   { job/task status, app run state, progress phase;
                          app-dirty: 'dirty' or 'clean' }
     Line:    string;   { job log line, page title, progress detail }
+    Session: string;   { background_done: the chat the job reports to }
     Raw:     string;
   end;
 
@@ -528,6 +539,16 @@ type
        suite apps a project of the same name kept out. *)
     function InstallSuite(out Created: Integer; out Skipped: TClientStrings;
       out Note, Err: string): Boolean;
+
+    { ---- background work ---- }
+    (* POST /v1/background/detach {"session"}: send the subagent the chat's
+       turn is waiting on (a `spawn`) to the background. The turn carries on
+       without it; Handles are the jobs sent. Err says why not -- nothing
+       running, already in the background, or the background is full. *)
+    function DetachBackground(const Session: string; out Handles: TClientStrings;
+      out Err: string): Boolean;
+    { GET /v1/background/<handle>. False when there is no such job. }
+    function BackgroundJob(const Handle: string; out Job: TBackgroundJobRow): Boolean;
     function Project(const Name: string; out Row: TProjectRow): Boolean;
     function CreateProject(const Title: string): string; overload;
     (* With the slug asked for, as FreeProjectName reserved it. The create is
@@ -921,6 +942,13 @@ function FreeProjectName(const Title: string; const Taken: TClientStrings;
    and "Tell the Software Team", not "...Team team", for a template whose
    title already says it. Title '' falls back to the team's name. *)
 function TellTeamLabel(const Title, Name: string): string;
+
+{ The body of GET /v1/background/<handle>, decoded. False when it is not a job. }
+function ParseBackgroundJob(const JSON: string; out Job: TBackgroundJobRow): Boolean;
+(* The message a chat carries on with when subagents it sent to the
+   background are done: the same words the web UI sends, so the model reads
+   one thing whichever client it is. Agents and Handles pair up. *)
+function BackgroundCarryOnText(const Agents, Handles: array of string): string;
 
 { The body of GET /v1/projects/<p>/tasks, decoded. }
 function ParseTasks(const JSON, Project: string): TTaskRows;
@@ -1499,6 +1527,14 @@ begin
     else if Ev.EvType = 'agent' then
       { an agent started or finished a turn }
       Ev.Id := Obj.GetStr('name', '')
+    else if Ev.EvType = 'background_done' then
+    begin
+      { a background job finished: which, for which chat, and how }
+      Ev.Id      := Obj.GetStr('handle', '');
+      Ev.Session := Obj.GetStr('session', '');
+      Ev.Status  := Obj.GetStr('kind', '');
+      Ev.Line    := Obj.GetStr('summary', '');
+    end
     else if Ev.EvType = 'agent-activity' then
     begin
       { what a working agent is doing: its tool, and the call's detail }
@@ -2542,6 +2578,46 @@ begin
   end;
 end;
 
+function TPasClawClient.DetachBackground(const Session: string;
+  out Handles: TClientStrings; out Err: string): Boolean;
+var
+  Req, Root: TJsonObject;
+  Arr: TJsonArray;
+  Resp: string;
+begin
+  SetLength(Handles, 0);
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('session', Session);
+    Result := Call(Self, 'POST', '/v1/background/detach', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  Root := ParseObjOrNil(Resp);
+  if Root = nil then Exit;
+  try
+    Arr := Root.ChildArray('detached');
+    try
+      Handles := StringsOf(Arr);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function TPasClawClient.BackgroundJob(const Handle: string;
+  out Job: TBackgroundJobRow): Boolean;
+var
+  Resp, Err: string;
+begin
+  Job := Default(TBackgroundJobRow);
+  Result := Call(Self, 'GET', '/v1/background/' + Handle, '', Resp, Err) and
+            ParseBackgroundJob(Resp, Job);
+end;
+
 function TPasClawClient.Project(const Name: string; out Row: TProjectRow): Boolean;
 var
   Obj: TJsonObject;
@@ -3490,6 +3566,46 @@ begin
   { an ugly name beats refusing to build }
   Result := Base + ' ' + FormatDateTime('sszzz', Now);
   Name := ProjectSlugFor(Result);
+end;
+
+function ParseBackgroundJob(const JSON: string; out Job: TBackgroundJobRow): Boolean;
+var
+  Obj: TJsonObject;
+  Fin: string;
+begin
+  Job := Default(TBackgroundJobRow);
+  Obj := ParseObjOrNil(JSON);
+  if Obj = nil then Exit(False);
+  try
+    Job.Handle     := Obj.GetStr('handle', '');
+    Job.Agent      := Obj.GetStr('agent', '');
+    Job.State      := Obj.GetStr('state', '');
+    Job.Session    := Obj.GetStr('session', '');
+    Fin            := Trim(Obj.GetRaw('finished_at', ''));
+    Job.Finished   := (Fin <> '') and (Fin <> 'null');
+    Job.Delivered  := Obj.GetBool('delivered', False);
+    Job.Foreground := Obj.GetBool('foreground', False);
+    Result := Job.Handle <> '';
+  finally
+    Obj.Free;
+  end;
+end;
+
+function BackgroundCarryOnText(const Agents, Handles: array of string): string;
+var
+  I: Integer;
+  Who, Agent: string;
+begin
+  Who := '';
+  for I := 0 to High(Handles) do
+  begin
+    Agent := '';
+    if I <= High(Agents) then Agent := Agents[I];
+    if Agent = '' then Agent := 'subagent';
+    if Who <> '' then Who := Who + ', ';
+    Who := Who + Agent + ' (' + Handles[I] + ')';
+  end;
+  Result := '[Background] ' + Who + ' finished. Its result is with you now; carry on.';
 end;
 
 function ParseTasks(const JSON, Project: string): TTaskRows;

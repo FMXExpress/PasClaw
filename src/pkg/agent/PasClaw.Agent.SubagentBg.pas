@@ -108,6 +108,11 @@ const
   BgOutputViewChars = 65536;
 
 type
+  { The job handles the routines below hand back. A name of this unit's own
+    so a caller declares the very type they take, whatever TStringArray its
+    own uses list happens to resolve to (under Delphi the TUI's resolves to
+    another one). }
+  TBgHandles = TStringArray;
   TBgJobState = (bjRunning, bjDone, bjFailed, bjCancelled);
   (* A job is a subagent loop or a shell command. Both share the handle
      space, the cap, status / wait / cancel and the drain; a shell job is
@@ -409,6 +414,17 @@ function ContinueBackgroundJob(const Handle, Text: string;
    was sent; Msg says what happened. *)
 function DetachBackgroundJobs(const Session, Handle: string;
                               out Handles: TStringArray; out Msg: string): TBgDetachOutcome;
+
+(* For a surface with one turn at a time in this process -- the TUI: send
+   whatever subagent a turn is waiting on to the background, wherever its
+   job reports. Handles are the jobs sent; Msg says what happened, or why
+   nothing was sent (none running, or the background is full). *)
+function SendWaitingSubagentsAway(out Handles: TStringArray; out Msg: string): Boolean;
+(* The message a chat carries on with when subagents it sent to the
+   background are done -- the words every client uses (the web UI, the
+   desktops, the TUI), so the model reads one thing. Agents and Handles
+   pair up. *)
+function BackgroundCarryOnLine(const Agents, Handles: array of string): string;
 
 { The jobs as a plain-text list, for `/tasks` in `pasclaw agent` and the
   TUI. One line per job, running first; a note when there are none. }
@@ -2472,6 +2488,56 @@ begin
     if Handle <> '' then Msg := 'no job with handle ' + Handle
     else Msg := 'no subagent is running in this chat''s turn';
   end;
+end;
+
+function SendWaitingSubagentsAway(out Handles: TStringArray; out Msg: string): Boolean;
+var
+  Jobs: TBgJobInfoArray;
+  Hs: TStringArray;
+  M: string;
+  i, j: Integer;
+begin
+  Handles := nil;
+  Msg := '';
+  Jobs := ListBackgroundJobs;
+  for i := 0 to High(Jobs) do
+    if Jobs[i].Foreground and (Jobs[i].FinishedAt = 0) then
+    begin
+      if DetachBackgroundJobs('', Jobs[i].Handle, Hs, M) = bdoDetached then
+        for j := 0 to High(Hs) do
+        begin
+          SetLength(Handles, Length(Handles) + 1);
+          Handles[High(Handles)] := Hs[j];
+        end
+      else if Msg = '' then
+        Msg := M;
+    end;
+  Result := Length(Handles) > 0;
+  if Result then
+  begin
+    Msg := 'sent to the background:';
+    for i := 0 to High(Handles) do Msg := Msg + ' ' + Handles[i];
+    Msg := Msg + ' -- the turn carries on, and its result comes back when it is done';
+  end
+  else if Msg = '' then
+    Msg := 'no subagent is running';
+end;
+
+function BackgroundCarryOnLine(const Agents, Handles: array of string): string;
+var
+  i: Integer;
+  Who, Agent: string;
+begin
+  Who := '';
+  for i := 0 to High(Handles) do
+  begin
+    Agent := '';
+    if i <= High(Agents) then Agent := Agents[i];
+    if Agent = '' then Agent := 'subagent';
+    if Who <> '' then Who := Who + ', ';
+    Who := Who + Agent + ' (' + Handles[i] + ')';
+  end;
+  Result := '[Background] ' + Who + ' finished. Its result is with you now; carry on.';
 end;
 
 function FormatBackgroundJobsText: string;
