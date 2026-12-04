@@ -10,7 +10,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms,
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
   FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
-  FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync,
+  FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText;
 
@@ -282,6 +282,8 @@ type
     FMode: string;
     FModeButton: TButton;
     FModelCombo: TComboBox;
+    { The header's tabs, keyed by lower-cased caption: a flat label with an
+      accent underline, as the web's nav buttons. }
     FNavButtons: TDictionary<string, TButton>;
     FNavCombo: TComboBox;
     FNavHost: TLayout;
@@ -459,6 +461,20 @@ type
     FSystemMemo: TMemo;
     FTabControl: TTabControl;
     FTitleLabel: TLabel;
+    { The header as the web's app bar: a surface ground, the logo ("Pas" in
+      ink, "Claw" in the accent, "Studio" quiet), and the status as a pill
+      with a dot that says whether the gateway answers. The sessions column
+      gets the same ground. }
+    FHeaderFill: TRectangle;
+    FLogoBox: TLayout;
+    FLogoClawLabel: TLabel;
+    FLogoStudioLabel: TLabel;
+    FStatusPill: TLayout;
+    FStatusDot: TCircle;
+    FStatusOnline: Boolean;
+    FSidebarFill: TRectangle;
+    { The composer card: one rounded box for the message, its bar and Send. }
+    FComposerChrome: TRectangle;
     FTemperatureEdit: TEdit;
     FTemperatureLabel: TLabel;
     FTemperatureTrack: TTrackBar;
@@ -718,6 +734,20 @@ type
     procedure ChatToolsToggleClick(Sender: TObject);
     procedure ChatTranscriptChange(Sender: TObject);
     procedure ChatTurnActionClick(Sender: TObject);
+    procedure NavTabMouseEnter(Sender: TObject);
+    procedure NavTabMouseLeave(Sender: TObject);
+    procedure RenderNavTab(Tab: TButton; Active, Hover: Boolean);
+    function NavTabCaption(Control: TFmxObject): string;
+    function ActiveTabCaption: string;
+    procedure PaintStatusDot;
+    procedure ClearStyleFrame(Sender: TObject);
+    procedure PromptMemoEnter(Sender: TObject);
+    procedure PromptMemoExit(Sender: TObject);
+    procedure ChatCardMouseEnter(Sender: TObject);
+    procedure ChatCardMouseLeave(Sender: TObject);
+    procedure ChatCardShowActions(Sender: TObject; Show: Boolean);
+    procedure PaintSendButton;
+    procedure SendButtonApplyStyle(Sender: TObject);
     procedure ChatTurnListChange(Sender: TObject);
     procedure CardListItemClick(Sender: TObject);
     function CollectChatFilePaths: TArray<string>;
@@ -1255,19 +1285,29 @@ const
   MEMORY_VIEWER_HELP = 'Pick a note to read it here, or search across all ' +
     'of them. Notes are shown formatted; Source shows the text as saved.';
 
-  UI_ACCENT = $FF3BA7FF;
-  UI_ACCENT_DIM = $FF1D3347;
-  UI_BG = $FF111316;
-  UI_BORDER = $FF2D333B;
+  (* The web UI's palette (webui.html :root), so Studio and the browser read
+     as one product: --accent, accent-soft laid on --surface, --bg, --border.
+     Every token keeps a distinct VALUE, even where two are meant alike:
+     ChromeRoleOf classifies a rect by value, and a collision would repaint it
+     with the wrong role on a theme switch. *)
+  UI_ACCENT = $FF7EAAFF;
+  UI_ACCENT_DIM = $FF18243C;
+  UI_BG = $FF0E1014;
+  UI_BORDER = $FF272C36;
   { A rule BETWEEN things, softer than a border AROUND something. Reusing
     UI_BORDER for separators is what made the header rule read as a hard
     line across the window. }
-  UI_SEPARATOR = $FF23282F;
-  UI_PANEL = $FF181B20;
-  UI_PANEL_ALT = $FF20242B;
-  UI_TEXT = $FFE6EAF0;
-  UI_MUTED = $FF9AA4B2;
-  UI_WARN = $FFE5B454;
+  UI_SEPARATOR = $FF22262E;
+  UI_PANEL = $FF15181E;            { --surface }
+  UI_PANEL_ALT = $FF1C2028;        { --surface-2 }
+  UI_TEXT = $FFE7E9EE;             { --text }
+  UI_MUTED = $FF8A92A1;            { --text-3 }
+  UI_WARN = $FFE0AC4A;             { --warn }
+  { The one filled action in a group (Send), as the web's button.primary. }
+  UI_ACCENT_SOLID = $FF2A66DD;     { --accent-solid }
+  { --surface-3: the active row in a list (the web's sessions) }
+  UI_SURFACE3 = $FF262B35;
+  UI_ON_ACCENT = $FFFFFFFF;
   { Bullet glyph per nesting depth, so sub-lists read as sub-lists. }
   BULLET_GLYPHS: array[0..2] of string = (#$2022, #$25E6, #$25AA);
   { Workflow canvas: width of the derived INPUT/OUTPUT boxes and the left
@@ -1291,11 +1331,32 @@ const
      so a new call site cannot invent a twelfth row height.
      Plan and census: docs/studio-metrics-plan.md *)
 
-  { Type scale. Four sizes, and nothing sets Font.Size directly. }
-  TXT_CAPTION = 10;   { meta lines, column headers, footnotes }
-  TXT_BODY    = 11;   { the default for everything }
-  TXT_TITLE   = 12;   { section headers and emphasised items }
-  TXT_DISPLAY = 18;   { stats numerals only }
+  { Type scale. Nothing sets Font.Size directly. One step up from the first
+    scale, toward the web UI's (13px controls, 14px body, 15px replies):
+    TXT_TITLE is what RestyleCoreControls gives every styled label, edit and
+    memo, so it is the size most of Studio actually reads at. A step, not a
+    jump, because fifty fixed button and column widths were cut to the old
+    sizes. }
+  TXT_CAPTION = 11;   { meta lines, column headers, footnotes }
+  TXT_BODY    = 12;   { the default for everything }
+  TXT_TITLE   = 13;   { section headers and emphasised items }
+  TXT_DISPLAY = 22;   { stats numerals only }
+  { The conversation itself: replies and the user's turns read at the web
+    UI's 15px. The transcript's line estimates scale from this. }
+  TXT_CHAT    = 15;
+  { Header tabs, as the web's nav buttons. }
+  TXT_NAV     = 13;
+  { A selected user turn's actions, and so the narrowest its bubble may be
+    while they show. }
+  TURN_EDIT_W  = 58;
+  TURN_REGEN_W = 104;
+  { The header tabs carry their caption in TagString behind this prefix:
+    'noicon' keeps ApplyButtonIcon off them (a tab is its caption). }
+  NAV_TAB_TAG = 'noicon:';
+  { The logo, as the web's (.logo: 15px, heavy). }
+  TXT_LOGO    = 15;
+  { The header bar's height, as the web's app bar. }
+  HEADER_H    = 48;
 
   { Spacing, on a 4px grid. The 6-vs-8 split is resolved in favour of 8:
     6 was never a deliberate choice, and one grid beats two. }
@@ -1398,12 +1459,20 @@ var
      Before this, chat body and every chrome label shared UI_TEXT at the same
      weight, so nothing in the palette said "this is content, that is
      furniture" -- which is what made the chat feel flat. *)
-  UI_CHAT_TEXT: TAlphaColor    = $FFF4F7FB;   { 1 -- assistant body }
-  UI_CHROME_TEXT: TAlphaColor  = $FFB9C2CE;   { 4 -- tabs, headers, faces }
-  UI_USER_FILL: TAlphaColor    = $FF1B2430;   { 2 -- user bubble ground }
-  UI_USER_BORDER: TAlphaColor  = $FF2F4560;
-  UI_COMPOSER_FILL: TAlphaColor   = $FF1A1E24; { 3 -- composer }
-  UI_COMPOSER_BORDER: TAlphaColor = $FF3BA7FF;
+  { one step brighter than UI_TEXT, and never EQUAL to it: StyleLabel takes a
+    colour equal to UI_TEXT to mean "the style's", and RestyleCoreControls
+    then resizes that label -- which shrank the logo and the replies }
+  UI_CHAT_TEXT: TAlphaColor    = $FFECEEF2;   { 1 -- assistant body }
+  UI_CHROME_TEXT: TAlphaColor  = $FFAEB5C2;   { 4 -- tabs, headers, faces }
+  UI_USER_FILL: TAlphaColor    = $FF1C2029;   { 2 -- user bubble ground }
+  UI_USER_BORDER: TAlphaColor  = $FF272C37;
+  UI_COMPOSER_FILL: TAlphaColor   = $FF15181F; { 3 -- composer }
+  UI_COMPOSER_BORDER: TAlphaColor = $FF3A4150;
+  { The accent and the solid accent as the current theme draws them: what
+    Pascal paints by hand (the header tab underline, Send) has to be the
+    same blue as what the style book paints. }
+  UI_ACCENT_INK: TAlphaColor   = $FF7EAAFF;
+  UI_SOLID_INK: TAlphaColor    = $FF2A66DD;
 
 type
   TWinSecurityAttributes = record
@@ -1785,6 +1854,91 @@ begin
     Result := Trim(Text.ToString);
   finally
     Text.Free;
+  end;
+end;
+
+function TextWidthAt(const Text: string; Size: Single; Bold: Boolean = False): Single;
+{ What a line of the UI font is wide at Size -- for controls that size to
+  their caption (header tabs, the user's bubble) instead of guessing from a
+  character count. The measuring canvas can disagree with what a label
+  renders (another face, another hinting): Wine drew text up to a tenth
+  wider, so callers size with MeasuredWidth, which allows for that. }
+var
+  C: TCanvas;
+begin
+  Result := 0;
+  if Text = '' then
+    Exit;
+  C := TCanvasManager.MeasureCanvas;
+  if C = nil then
+    Exit(Length(Text) * Size * 0.6);
+  C.Font.Size := Size;
+  if Bold then
+    C.Font.Style := [TFontStyle.fsBold]
+  else
+    C.Font.Style := [];
+  Result := C.TextWidth(Text);
+end;
+
+function MeasuredWidth(const Text: string; Size: Single; Bold: Boolean = False): Single;
+{ TextWidthAt with room for the renderer to draw a little wider than the
+  canvas measured: a box cut to the measure wraps or clips its last word. }
+begin
+  Result := TextWidthAt(Text, Size, Bold) * 1.12 + 4;
+end;
+
+function LongestLineWidth(const Text: string; Size: Single): Single;
+var
+  Line: string;
+begin
+  Result := 0;
+  for Line in Text.Replace(#13#10, #10).Replace(#13, #10).Split([#10]) do
+    Result := Max(Result, MeasuredWidth(Line, Size));
+end;
+
+function ToolCallSummary(const Name, Args: string): string;
+{ A tool card's one-line header, as the web's: the call as it was made,
+  name(args), the arguments on one line and cut short. }
+const
+  ARGS_MAX = 140;
+var
+  A: string;
+begin
+  A := Trim(Args.Replace(#13, ' ').Replace(#10, ' ').Replace(#9, ' '));
+  while Pos('  ', A) > 0 do
+    A := A.Replace('  ', ' ');
+  if Length(A) > ARGS_MAX then
+    A := Copy(A, 1, ARGS_MAX - 1) + #$2026;
+  Result := Name + '(' + A + ')';
+end;
+
+function StripToolTraceLines(const Text: string): string;
+(* The gateway weaves a one-line summary of each tool call into the reply
+   (`⏺ name(args)`, U+23FA) and of its result (`  ⎿ ...`, U+23BF), so a plain
+   OpenAI client shows progress. Where the turn also has the side-channel's
+   tool details, those are drawn as cards, and the summaries are the same
+   thing twice -- the web UI drops them for the same reason. *)
+var
+  Lines: TArray<string>;
+  I: Integer;
+  T: string;
+  Kept: TStringBuilder;
+begin
+  Lines := Text.Replace(#13#10, #10).Replace(#13, #10).Split([#10]);
+  Kept := TStringBuilder.Create;
+  try
+    for I := 0 to High(Lines) do
+    begin
+      T := TrimLeft(Lines[I]);
+      if (T <> '') and ((T[1] = #$23FA) or (T[1] = #$23BF)) then
+        Continue;
+      if Kept.Length > 0 then
+        Kept.Append(#10);
+      Kept.Append(Lines[I]);
+    end;
+    Result := Trim(Kept.ToString);
+  finally
+    Kept.Free;
   end;
 end;
 
@@ -2319,21 +2473,29 @@ begin
     chat text darkest and chrome greyed. }
   if FDarkStyleEnabled then
   begin
-    UI_CHAT_TEXT       := $FFF4F7FB;
-    UI_CHROME_TEXT     := $FFB9C2CE;
-    UI_USER_FILL       := $FF1B2430;
-    UI_USER_BORDER     := $FF2F4560;
-    UI_COMPOSER_FILL   := $FF1A1E24;
-    UI_COMPOSER_BORDER := $FF3BA7FF;
+    { webui.html :root -- text, text-2, surface-2, border, surface,
+      border-strong, accent, accent-solid }
+    UI_CHAT_TEXT       := $FFECEEF2;
+    UI_CHROME_TEXT     := $FFAEB5C2;
+    UI_USER_FILL       := $FF1C2029;
+    UI_USER_BORDER     := $FF272C37;
+    UI_COMPOSER_FILL   := $FF15181F;
+    UI_COMPOSER_BORDER := $FF3A4150;
+    UI_ACCENT_INK      := $FF7EAAFF;
+    UI_SOLID_INK       := $FF2A66DD;
   end
   else
   begin
-    UI_CHAT_TEXT       := $FF171615;
-    UI_CHROME_TEXT     := $FF6F6B62;
-    UI_USER_FILL       := $FFF2F0EC;
-    UI_USER_BORDER     := $FFC3D5EA;
-    UI_COMPOSER_FILL   := $FFF9F8F6;
-    UI_COMPOSER_BORDER := $FF6E9ACC;
+    { html.lite: the user's turn is a white bubble with a firm border on
+      the grey page, as the web draws it }
+    UI_CHAT_TEXT       := $FF1A1D23;
+    UI_CHROME_TEXT     := $FF4A5160;
+    UI_USER_FILL       := $FFFFFFFE;
+    UI_USER_BORDER     := $FFC5CAD5;
+    UI_COMPOSER_FILL   := $FFFFFFFF;
+    UI_COMPOSER_BORDER := $FFC5CAD4;
+    UI_ACCENT_INK      := $FF1D55C4;
+    UI_SOLID_INK       := $FF2563EB;
   end;
 
   if FDarkStyleEnabled then
@@ -2551,13 +2713,21 @@ procedure TMasterDetailForm.AddListEmptyState(List: TListBox;
 var
   Item: TListBoxItem;
   Cap: TLabel;
+  Lines: Integer;
+  TextW: Single;
 begin
   if (List = nil) or (List.Count > 0) then
     Exit;
   Item := TListBoxItem.Create(List);
   Item.Parent := List;
   Item.Text := '';
-  Item.Height := ROW_CARD;
+  { tall enough for the whole message at the list's width: a fixed card
+    height clipped the longer ones mid-sentence }
+  TextW := List.Width - 24;
+  if TextW < 120 then
+    TextW := 240;
+  Lines := Ceil(MeasuredWidth(Msg, TXT_BODY) / TextW) + Msg.CountChar(#10);
+  Item.Height := Max(ROW_CARD, Lines * (TXT_BODY + 7) + GAP_S * 2 + 6);
   Item.HitTest := False;
   Cap := TLabel.Create(Item);
   Cap.Parent := Item;
@@ -2869,9 +3039,9 @@ function ChromeRoleOf(Color: TAlphaColor): Integer;
   value between themes, so misclassifying them survives a switch.
 
   Ordering is a heuristic, not a proof: classification is by VALUE, and two
-  tokens can be equal -- in the dark palette UI_COMPOSER_BORDER and
-  UI_ACCENT are both $FF3BA7FF, so a colour alone cannot say which was
-  meant. Any call site styling with a token that collides must state its
+  tokens can be equal -- the composer's border was once the accent by
+  value, and the palette keeps every token distinct only by care -- so a
+  colour alone cannot always say which was meant. Any call site styling with a token that collides must state its
   roles explicitly via SetChromeRoles after styling; the composer does. }
 begin
   if Color = UI_COMPOSER_FILL then Result := 7
@@ -2914,13 +3084,15 @@ procedure TMasterDetailForm.StyleChromeRect(Rect: TRectangle;
     if FDarkStyleEnabled then
       Exit;
     if Color = UI_BG then
-      Result := $FFF6F5F2
+      Result := $FFF5F6F8
     else if Color = UI_PANEL then
-      Result := $FFF9F8F6
+      Result := $FFFFFFFF
     else if Color = UI_PANEL_ALT then
-      Result := $FFF4F2EF
+      Result := $FFF1F2F5
     else if Color = UI_ACCENT_DIM then
-      Result := $FFF1EEEA;
+      Result := $FFE9EFFD
+    else if Color = UI_ACCENT then
+      Result := $FF1D55C4;
   end;
   function ThemeStroke(Color: TAlphaColor): TAlphaColor;
   begin
@@ -2928,11 +3100,13 @@ procedure TMasterDetailForm.StyleChromeRect(Rect: TRectangle;
     if FDarkStyleEnabled then
       Exit;
     if Color = UI_BORDER then
-      Result := $FFE4E1DA
+      Result := $FFE0E3E9
     else if Color = UI_ACCENT_DIM then
-      Result := $FFA8C2E0
+      Result := $FF99B2E4
+    else if Color = UI_ACCENT then
+      Result := $FF1D55C4
     else if Color = UI_BG then
-      Result := $FFF9F8F6;
+      Result := $FFFFFFFF;
   end;
 begin
   if Rect = nil then
@@ -2962,26 +3136,32 @@ begin
   Result := Color;
   if FDarkStyleEnabled then
     Exit;
+  { html.lite in webui.html: bg, surface, surface-2, accent-soft on white,
+    border, text, text-3, accent, and a separator a step under border }
   if Color = UI_BG then
-    Result := $FFF6F5F2
+    Result := $FFF5F6F8
   else if Color = UI_PANEL then
-    Result := $FFF9F8F6
+    Result := $FFFFFFFF
   else if Color = UI_PANEL_ALT then
-    Result := $FFF4F2EF
+    Result := $FFF1F2F5
   else if Color = UI_ACCENT_DIM then
-    Result := $FFE0E9F4
+    Result := $FFE9EFFD
   else if Color = UI_BORDER then
-    Result := $FFE4E1DA
+    Result := $FFE0E3E9
   else if Color = UI_TEXT then
-    Result := $FF171615
+    Result := $FF1A1D23
   else if Color = UI_MUTED then
-    Result := $FF6F6B62
+    Result := $FF5F6775
   else if Color = UI_ACCENT then
-    { the light book's retoned accent -- a Pascal-drawn accent has to be the
-      same blue as a styled one, or the two disagree on the same screen }
-    Result := $FF3B6EA8
+    { the light book's accent -- a Pascal-drawn accent has to be the same
+      blue as a styled one, or the two disagree on the same screen }
+    Result := $FF1D55C4
+  else if Color = UI_ACCENT_SOLID then
+    Result := $FF2563EB
+  else if Color = UI_SURFACE3 then
+    Result := $FFE6E8ED
   else if Color = UI_SEPARATOR then
-    Result := $FFE6E2DA;
+    Result := $FFE6E8ED;
 end;
 
 function TMasterDetailForm.ThemePaintStroke(Color: TAlphaColor): TAlphaColor;
@@ -2992,7 +3172,7 @@ function TMasterDetailForm.ThemePaintStroke(Color: TAlphaColor): TAlphaColor;
   through the fill mapping. Lines need the stronger ink. }
 begin
   if (not FDarkStyleEnabled) and (Color = UI_ACCENT_DIM) then
-    Result := $FFA8C2E0
+    Result := $FF99B2E4
   else
     Result := ThemePaintColor(Color);
 end;
@@ -3362,7 +3542,9 @@ begin
   Button.StyledSettings := Button.StyledSettings - [TStyledSetting.Size];
   Button.StyledSettings := Button.StyledSettings +
     [TStyledSetting.FontColor, TStyledSetting.Style];
-  Button.TextSettings.Font.Size := IfThen(Primary, 11.5, 11.0);
+  Button.TextSettings.Font.Size := IfThen(Primary, 12.5, 12.0);
+  if Button = FSendButton then
+    PaintSendButton;
 end;
 
 procedure TMasterDetailForm.StyleTextControl(Control: TControl;
@@ -3554,19 +3736,15 @@ begin
     FAppPane.Width := Max(220.0, Min(FAppPane.Width,
       TControl(FAppPane.Parent).Width - CHAT_MIN_W - 16));
   ApplyChatMeasure;
-  FTopBar.Height := ROW_CARD;
-  FHeaderRow.Height := ROW_BAR;
+  FTopBar.Height := HEADER_H;
 
-  if FTitleLabel <> nil then
-  begin
-    FTitleLabel.Visible := not Narrow;
-    FTitleLabel.Width := IfThen(Compact, 118, 142);
-  end;
+  if FLogoBox <> nil then
+    FLogoBox.Visible := not Narrow;
 
   if FSessionToggleButton <> nil then
   begin
     FSessionToggleButton.Visible := True;
-    SetButtonWidth(FSessionToggleButton, 42);
+    SetButtonWidth(FSessionToggleButton, ICON_BTN_W);
   end;
 
   { The drawer-header buttons are not resized here: the drawer's width does
@@ -3582,8 +3760,9 @@ begin
     FThemeButton.Visible := not Narrow;
     SetButtonWidth(FThemeButton, IfThen(Compact, 62, 70));
   end;
-  if FStatusLabel <> nil then
-    FStatusLabel.Visible := not Narrow;
+  { the tabs need the room before the status does }
+  if FStatusPill <> nil then
+    FStatusPill.Visible := not Compact;
 
   if FTokenEdit <> nil then
     FTokenEdit.Width := IfThen(Narrow, 122, IfThen(Compact, 160, 210));
@@ -3636,7 +3815,7 @@ begin
       FSessionDrawer.BringToFront;
       SetControlPadding(FSidebar, GAP_S, GAP_S, GAP_S, GAP_S);
       if FTabControl <> nil then
-        SetControlMargins(FTabControl, GAP_S, GAP_S, GAP_S, GAP_S);
+        SetControlMargins(FTabControl, 0, 0, 0, 0);
       if FSidebarVisible then
         FSessionDrawer.ShowMaster
       else
@@ -3660,7 +3839,7 @@ begin
         FSessionDrawer.Visible := False;
       end;
       if FTabControl <> nil then
-        SetControlMargins(FTabControl, 0, 10, 10, 10);
+        SetControlMargins(FTabControl, 0, 0, 0, 0);
     end;
   end;
 
@@ -3668,8 +3847,9 @@ begin
   if (not Compact) and FSidebarVisible then
     ChatW := ChatW - FSessionDrawerWidth - 24;
   ToolbarCompact := ChatW < 980;
+  { the header's tabs, at every width (they scroll when they do not fit) }
   if FNavScroll <> nil then
-    FNavScroll.Visible := False;
+    FNavScroll.Visible := True;
   if FNavCombo <> nil then
     FNavCombo.Visible := False;
 
@@ -4319,8 +4499,16 @@ begin
   FTopBar := TLayout.Create(Self);
   FTopBar.Parent := Self;
   FTopBar.Align := TAlignLayout.Top;
-  FTopBar.Height := ROW_CARD;
-  SetControlPadding(FTopBar, 10, GAP_S, 10, GAP_S);
+  FTopBar.Height := HEADER_H;
+  SetControlPadding(FTopBar, GAP_M, 0, GAP_S, 0);
+
+  { the web's app bar sits on --surface, a step above the page }
+  FHeaderFill := TRectangle.Create(Self);
+  FHeaderFill.Parent := FTopBar;
+  FHeaderFill.Align := TAlignLayout.Contents;
+  FHeaderFill.HitTest := False;
+  FHeaderFill.Stroke.Kind := TBrushKind.None;
+  FHeaderFill.Fill.Kind := TBrushKind.Solid;
 
   { A separator, not a box. This was a full rectangle outline around the top
     bar: three of its four edges hug the window frame and the fourth reads as
@@ -4335,7 +4523,10 @@ begin
   FHeaderRule.HitTest := False;
   FHeaderRule.Stroke.Kind := TBrushKind.None;
   FHeaderRule.Fill.Kind := TBrushKind.Solid;
+  { edge to edge, under the bar's side padding }
+  SetControlMargins(FHeaderRule, -GAP_M, 0, -GAP_S, 0);
   FHeaderRule.SendToBack;
+  FHeaderFill.SendToBack;
   { colour comes from ApplyTheme, not from here: BuildInterface runs while
     FDarkStyleEnabled is still True, so a colour resolved at this point is
     the DARK one, and a restored ui.dark_style=false would never repaint it
@@ -4345,27 +4536,70 @@ begin
 
   FHeaderRow := TLayout.Create(Self);
   FHeaderRow.Parent := FTopBar;
-  FHeaderRow.Align := TAlignLayout.Top;
-  FHeaderRow.Height := ROW_BAR;
+  FHeaderRow.Align := TAlignLayout.Client;
 
   FSessionToggleButton := TButton.Create(Self);
   FSessionToggleButton.Parent := FHeaderRow;
   FSessionToggleButton.Align := TAlignLayout.Left;
-  FSessionToggleButton.Width := 42;
+  FSessionToggleButton.Width := ICON_BTN_W;
   FSessionToggleButton.OnClick := ToggleSessionsClick;
   SetIconButton(FSessionToggleButton, 'menutoolbutton',
     'Show or hide the sessions drawer', #$2630);
-  SetControlMargins(FSessionToggleButton, 0, 0, GAP_S, 0);
+  SetControlMargins(FSessionToggleButton, 0, 7, GAP_S, 7);
 
+  { "PasClaw", as the web's logo draws it, and "Studio" so the two apps are
+    told apart in a task bar. Three labels because a TLabel has one colour;
+    each is as wide as its word. }
+  FLogoBox := TLayout.Create(Self);
+  FLogoBox.Parent := FHeaderRow;
+  FLogoBox.Align := TAlignLayout.Left;
+  SetControlMargins(FLogoBox, 0, 0, GAP_M, 0);
+
+  { placed by hand: three Left-aligned labels created at X=0 were laid out
+    in no particular order ("Pas Studio Claw") }
   LabelControl := TLabel.Create(Self);
   FTitleLabel := LabelControl;
-  LabelControl.Parent := FHeaderRow;
-  LabelControl.Align := TAlignLayout.Left;
-  LabelControl.Width := 142;
-  LabelControl.Text := 'PASCLAW STUDIO';
-  LabelControl.TextSettings.HorzAlign := TTextAlign.Leading;
+  LabelControl.Parent := FLogoBox;
+  LabelControl.Align := TAlignLayout.None;
+  LabelControl.Text := 'Pas';
+  { flush right, against "Claw": the measure's slack falls before the logo,
+    never between its two halves }
+  LabelControl.TextSettings.HorzAlign := TTextAlign.Trailing;
   LabelControl.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(LabelControl, UI_ACCENT, TXT_TITLE, True);
+  LabelControl.TextSettings.WordWrap := False;
+  { an explicit ink, not the style's: RestyleCoreControls resizes every
+    label that takes the style's colour, and the logo must stay one size }
+  StyleLabel(LabelControl, UI_CHAT_TEXT, TXT_LOGO, True);
+  LabelControl.Width := Ceil(MeasuredWidth('Pas', TXT_LOGO, True));
+
+  FLogoClawLabel := TLabel.Create(Self);
+  FLogoClawLabel.Parent := FLogoBox;
+  FLogoClawLabel.Align := TAlignLayout.None;
+  FLogoClawLabel.Text := 'Claw';
+  FLogoClawLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogoClawLabel.TextSettings.WordWrap := False;
+  StyleLabel(FLogoClawLabel, UI_ACCENT, TXT_LOGO, True);
+  FLogoClawLabel.Width := Ceil(MeasuredWidth('Claw', TXT_LOGO, True));
+
+  FLogoStudioLabel := TLabel.Create(Self);
+  FLogoStudioLabel.Parent := FLogoBox;
+  FLogoStudioLabel.Align := TAlignLayout.None;
+  FLogoStudioLabel.Text := 'Studio';
+  FLogoStudioLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogoStudioLabel.TextSettings.WordWrap := False;
+  StyleLabel(FLogoStudioLabel, UI_MUTED, TXT_NAV, False);
+  FLogoStudioLabel.StyledSettings := FLogoStudioLabel.StyledSettings -
+    [TStyledSetting.FontColor];
+  FLogoStudioLabel.Width := Ceil(MeasuredWidth('Studio', TXT_NAV));
+  LabelControl.SetBounds(0, 0, LabelControl.Width, HEADER_H);
+  { "Claw" tucks under the label edge: a label's text keeps a few pixels of
+    side bearing, which read as a space inside the word }
+  FLogoClawLabel.SetBounds(LabelControl.Width - 4, 0, FLogoClawLabel.Width,
+    HEADER_H);
+  FLogoStudioLabel.SetBounds(LabelControl.Width - 4 + FLogoClawLabel.Width + 6,
+    1, FLogoStudioLabel.Width, HEADER_H);
+  FLogoBox.Width := LabelControl.Width - 4 + FLogoClawLabel.Width +
+    FLogoStudioLabel.Width + 6;
 
   FRefreshButton := TButton.Create(Self);
   FRefreshButton.Parent := FHeaderRow;
@@ -4373,7 +4607,7 @@ begin
   FRefreshButton.Width := 92;
   RenderConnectButton;
   FRefreshButton.OnClick := RefreshClick;
-  SetControlMargins(FRefreshButton, GAP_S, 0, 0, 0);
+  SetControlMargins(FRefreshButton, GAP_S, 9, 0, 9);
 
   FThemeButton := TButton.Create(Self);
   FThemeButton.Parent := FHeaderRow;
@@ -4381,19 +4615,40 @@ begin
   FThemeButton.Width := 70;
   FThemeButton.Text := 'Light';
   FThemeButton.OnClick := ThemeClick;
-  SetControlMargins(FThemeButton, GAP_S, 0, 0, 0);
-  ApplyTheme;
+  SetControlMargins(FThemeButton, GAP_S, 7, 0, 7);
+
+  { the web's #meta: a pill, a dot for the connection, then what is going
+    on, sized to what it says (SetStatus) }
+  FStatusPill := TLayout.Create(Self);
+  FStatusPill.Parent := FHeaderRow;
+  FStatusPill.Align := TAlignLayout.Right;
+  FStatusPill.Width := 96;
+  SetControlMargins(FStatusPill, GAP_S, 12, GAP_XS, 12);
+  Chrome := TRectangle.Create(Self);
+  Chrome.Parent := FStatusPill;
+  Chrome.Align := TAlignLayout.Contents;
+  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 12, False);
+  FStatusDot := TCircle.Create(Self);
+  FStatusDot.Parent := FStatusPill;
+  FStatusDot.Align := TAlignLayout.None;
+  FStatusDot.HitTest := False;
+  FStatusDot.Width := 7;
+  FStatusDot.Height := 7;
+  FStatusDot.Position.X := 10;
+  FStatusDot.Position.Y := (HEADER_H - 24 - 7) / 2;
+  FStatusDot.Stroke.Kind := TBrushKind.None;
 
   FStatusLabel := TLabel.Create(Self);
-  FStatusLabel.Parent := FHeaderRow;
+  FStatusLabel.Parent := FStatusPill;
   FStatusLabel.Align := TAlignLayout.Client;
   FStatusLabel.Text := 'offline';
-  FStatusLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FStatusLabel.TextSettings.HorzAlign := TTextAlign.Leading;
   FStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FStatusLabel.StyledSettings := FStatusLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FStatusLabel);
-  SetControlMargins(FStatusLabel, GAP_S, 0, GAP_M, 0);
+  FStatusLabel.TextSettings.WordWrap := False;
+  FStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FStatusLabel, UI_CHROME_TEXT, TXT_CAPTION, False);
+  SetControlMargins(FStatusLabel, 23, 0, 10, 0);
+  ApplyTheme;
 
   FConnectionRow := TLayout.Create(Self);
   FConnectionRow.Parent := Self;
@@ -4445,11 +4700,22 @@ begin
   FSidebar.Align := TAlignLayout.Client;
   SetControlPadding(FSidebar, GAP_M, GAP_M, 10, GAP_M);
 
+  { the web's sessions column: --surface, and a border on its right only }
+  FSidebarFill := TRectangle.Create(Self);
+  FSidebarFill.Parent := FSidebar;
+  FSidebarFill.Align := TAlignLayout.Contents;
+  FSidebarFill.HitTest := False;
+  FSidebarFill.Stroke.Kind := TBrushKind.None;
+  FSidebarFill.Fill.Kind := TBrushKind.Solid;
+
   Chrome := TRectangle.Create(Self);
   Chrome.Parent := FSidebar;
   Chrome.Align := TAlignLayout.Contents;
   StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 0, False);
+  Chrome.Sides := [TSide.Right];
   Chrome.SendToBack;
+  FSidebarFill.SendToBack;
+  ApplyHeaderRuleTheme;
 
   DrawerHeader := TLayout.Create(Self);
   DrawerHeader.Parent := FSidebar;
@@ -4501,6 +4767,8 @@ begin
   FSessionList.Parent := FSidebar;
   FSessionList.Align := TAlignLayout.Client;
   FSessionList.OnChange := SessionListChange;
+  { rows on the column's own ground, no list box drawn around them }
+  FSessionList.OnApplyStyleLookup := ClearStyleFrame;
 
   SessionButtons := TLayout.Create(Self);
   SessionButtons.Parent := FSidebar;
@@ -4574,9 +4842,12 @@ begin
   StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 6, False);
   Chrome.SendToBack;
 
+  { the tabs live in the header, as the web's nav does; the strip scrolls
+    sideways when the window is too narrow for all of them }
   FNavScroll := THorzScrollBox.Create(Self);
-  FNavScroll.Parent := NavHost;
+  FNavScroll.Parent := FHeaderRow;
   FNavScroll.Align := TAlignLayout.Client;
+  FNavScroll.ShowScrollBars := False;
 
   FNavCombo := TComboBox.Create(Self);
   FNavCombo.Parent := NavHost;
@@ -4587,8 +4858,10 @@ begin
   FTabControl := TTabControl.Create(Self);
   FTabControl.Parent := FContentLayout;
   FTabControl.Align := TAlignLayout.Client;
-  FTabControl.TabPosition := TTabPosition.Top;
-  SetControlMargins(FTabControl, 0, 10, 10, 10);
+  { the header's tabs switch pages; the control's own strip would be a
+    second row of the same tabs }
+  FTabControl.TabPosition := TTabPosition.None;
+  SetControlMargins(FTabControl, 0, 0, 0, 0);
   FSessionDrawer.TargetControl := FContentLayout;
 
   BuildChatTab;
@@ -5025,7 +5298,7 @@ begin
   FParamsSummaryLabel.TextSettings.VertAlign := TTextAlign.Center;
   FParamsSummaryLabel.StyledSettings := FParamsSummaryLabel.StyledSettings -
     [TStyledSetting.FontColor];
-  FParamsSummaryLabel.TextSettings.FontColor := $FFB5C3D5;
+  FParamsSummaryLabel.TextSettings.FontColor := UI_CHROME_TEXT;
   SetControlMargins(FParamsSummaryLabel, 0, 0, GAP_S, 0);
 
   Btn := TButton.Create(Self);
@@ -5262,7 +5535,7 @@ begin
   FSandboxLabel.TextSettings.VertAlign := TTextAlign.Center;
   FSandboxLabel.StyledSettings := FSandboxLabel.StyledSettings -
     [TStyledSetting.FontColor];
-  FSandboxLabel.TextSettings.FontColor := $FFFFD166;
+  FSandboxLabel.TextSettings.FontColor := UI_WARN;
   SetControlMargins(FSandboxLabel, GAP_S, 0, GAP_S, 0);
 
   TranscriptBody := TLayout.Create(Self);
@@ -5384,23 +5657,26 @@ begin
   Composer.Height := 176;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
 
+  { The web's composer: one rounded box holding the message, its bar and
+    Send. ApplyChatMeasure pads FComposerLayout to the chat column; the card
+    fills that padded area, so its frame is never on the tab's clip edge
+    (which is what once left only a top line and two corner stubs).
+    Everything below is built into the card. }
+  Composer := TLayout.Create(Self);
+  Composer.Parent := FComposerLayout;
+  Composer.Align := TAlignLayout.Client;
+  SetControlPadding(Composer, 10, GAP_S, GAP_S, GAP_S);
+
   Chrome := TRectangle.Create(Self);
+  FComposerChrome := Chrome;
   Chrome.Parent := Composer;
   Chrome.Align := TAlignLayout.Contents;
-  { tier 3 -- the composer is where you act next, so it reads as live: a
-    lifted ground and an accent border rather than the same panel chrome as
-    every inert surface. }
-  StyleChromeRect(Chrome, UI_COMPOSER_FILL, UI_COMPOSER_BORDER, 6, False);
-  { stated explicitly: in the dark palette UI_COMPOSER_BORDER equals
-    UI_ACCENT by VALUE, so classification alone records the wrong stroke
-    role and a theme switch would repaint this border bright accent blue }
+  { tier 3 -- the composer is where you act next: a lifted ground and a
+    firm border, the accent while it has the focus (PromptMemoEnter) }
+  StyleChromeRect(Chrome, UI_COMPOSER_FILL, UI_COMPOSER_BORDER, 12, False);
+  { stated explicitly: classification is by value, and the composer's
+    tokens must never be mistaken for another role's on a theme switch }
   SetChromeRoles(Chrome, 7, 8);
-  { A divider over the composer, not a frame. The rect is exactly the tab's
-    width and reaches its bottom, so a frame's sides and bottom fell on the
-    clip edge and only the top line and two corner stubs were drawn (seen
-    in Studio's first screenshots). The message box has its own border. }
-  Chrome.Sides := [TSide.Top];
-  Chrome.Corners := [];
   Chrome.SendToBack;
 
   FQueueLabel := TLabel.Create(Self);
@@ -5411,7 +5687,7 @@ begin
   FQueueLabel.TextSettings.VertAlign := TTextAlign.Center;
   FQueueLabel.StyledSettings := FQueueLabel.StyledSettings -
     [TStyledSetting.FontColor];
-  FQueueLabel.TextSettings.FontColor := $FFFFD166;
+  FQueueLabel.TextSettings.FontColor := UI_WARN;
 
   FAttachmentLabel := TLabel.Create(Self);
   FAttachmentLabel.Parent := Composer;
@@ -5421,7 +5697,7 @@ begin
   FAttachmentLabel.TextSettings.VertAlign := TTextAlign.Center;
   FAttachmentLabel.StyledSettings := FAttachmentLabel.StyledSettings -
     [TStyledSetting.FontColor];
-  FAttachmentLabel.TextSettings.FontColor := $FF20F6FF;
+  FAttachmentLabel.TextSettings.FontColor := UI_ACCENT;
 
   FAttachmentStrip := THorzScrollBox.Create(Self);
   FAttachmentStrip.Parent := Composer;
@@ -5463,9 +5739,12 @@ begin
   FSendButton := TButton.Create(Self);
   FSendButton.Parent := SendPanel;
   FSendButton.Align := TAlignLayout.Right;
-  FSendButton.Width := 96;
+  FSendButton.Width := 84;
   FSendButton.Text := 'Send';
+  { a captioned, filled button as on the web, not the arrow icon }
+  FSendButton.TagString := 'noicon';
   FSendButton.OnClick := SendClick;
+  FSendButton.OnApplyStyleLookup := SendButtonApplyStyle;
 
   FClearAttachmentsButton := TButton.Create(Self);
   FClearAttachmentsButton.Parent := SendPanel;
@@ -5509,6 +5788,10 @@ begin
   FComposerStatusLabel.Align := TAlignLayout.Client;
   FComposerStatusLabel.Text := 'Ready';
   FComposerStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  { one line, cut short when the bar is busy (Send to background takes
+    room); the hint shows all of it }
+  FComposerStatusLabel.TextSettings.WordWrap := False;
+  FComposerStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   FComposerStatusLabel.StyledSettings := FComposerStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
   FComposerStatusLabel.TextSettings.FontColor := UI_MUTED;
@@ -5520,6 +5803,10 @@ begin
   FPromptMemo.WordWrap := True;
   FPromptMemo.OnChange := PromptChange;
   FPromptMemo.OnKeyDown := PromptKeyDown;
+  { inside the card the memo draws no box of its own }
+  FPromptMemo.OnApplyStyleLookup := ClearStyleFrame;
+  FPromptMemo.OnEnter := PromptMemoEnter;
+  FPromptMemo.OnExit := PromptMemoExit;
 
   FSlashPopup := TPopup.Create(Self);
   FSlashPopup.Parent := Composer;
@@ -5690,8 +5977,9 @@ end;
 
 procedure TMasterDetailForm.AddNavigationButton(const Caption: string);
 var
-  Btn: TButton;
   Key: string;
+  Rule: TRectangle;
+  Tab: TButton;
 begin
   if (FNavScroll = nil) or (FNavButtons = nil) then
     Exit;
@@ -5699,25 +5987,105 @@ begin
   if FNavButtons.ContainsKey(Key) then
     Exit;
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := FNavScroll;
-  Btn.Align := TAlignLayout.Left;
-  Btn.Width := Max(76, 34 + Length(Caption) * 8);
-  Btn.Height := ROW_FORM;
-  Btn.Text := Caption;
-  Btn.TagString := Caption;
-  Btn.OnClick := NavButtonClick;
-  SetControlMargins(Btn, 0, 0, GAP_S, 0);
-  StyleButton(Btn, False);
-  FNavButtons.Add(Key, Btn);
+  { The web's nav button: the caption, no box, and a 2px accent rule under
+    the active one (RenderNavTab). A real button with its frame cleared
+    (ClearStyleFrame), not a drawn layout: with the tab control's own strip
+    hidden these are the only way between pages, so they take the keyboard
+    focus (Tab to reach, Enter or Space to open, the style's focus glow to
+    show where you are) and the accessibility adapter names and invokes them
+    as it does any button. }
+  Tab := TButton.Create(Self);
+  Tab.Parent := FNavScroll;
+  Tab.Align := TAlignLayout.Left;
+  Tab.Width := Ceil(MeasuredWidth(Caption, TXT_NAV)) + 16;
+  Tab.Text := Caption;
+  Tab.TagString := NAV_TAB_TAG + Caption;
+  Tab.CanFocus := True;
+  Tab.TabStop := True;
+  Tab.Cursor := crHandPoint;
+  Tab.OnClick := NavButtonClick;
+  Tab.OnMouseEnter := NavTabMouseEnter;
+  Tab.OnMouseLeave := NavTabMouseLeave;
+  Tab.OnApplyStyleLookup := ClearStyleFrame;
+
+  Rule := TRectangle.Create(Tab);
+  Rule.Parent := Tab;
+  Rule.Align := TAlignLayout.Bottom;
+  Rule.Height := 2;
+  Rule.HitTest := False;
+  Rule.Stroke.Kind := TBrushKind.None;
+  Rule.Fill.Kind := TBrushKind.Solid;
+  Rule.Visible := False;
+  FNavButtons.Add(Key, Tab);
+  RenderNavTab(Tab, SameText(Caption, ActiveTabCaption), False);
   if (FNavCombo <> nil) and (FNavCombo.Items.IndexOf(Caption) < 0) then
     FNavCombo.Items.Add(Caption);
 end;
 
+function TMasterDetailForm.NavTabCaption(Control: TFmxObject): string;
+{ The page a header tab opens: its TagString after NAV_TAB_TAG. }
+begin
+  Result := '';
+  if Control = nil then
+    Exit;
+  Result := Control.TagString;
+  if StartsText(NAV_TAB_TAG, Result) then
+    Result := Copy(Result, Length(NAV_TAB_TAG) + 1, MaxInt);
+end;
+
 procedure TMasterDetailForm.NavButtonClick(Sender: TObject);
 begin
+  if Sender is TFmxObject then
+    SelectTabByText(NavTabCaption(TFmxObject(Sender)));
+end;
+
+function TMasterDetailForm.ActiveTabCaption: string;
+begin
+  Result := '';
+  if (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) then
+    Result := FTabControl.Tabs[FTabControl.TabIndex].Text;
+end;
+
+procedure TMasterDetailForm.RenderNavTab(Tab: TButton; Active, Hover: Boolean);
+{ Inactive in --text-2, the active one and the one under the pointer in
+  --text, and the active one underlined in the accent -- the web's nav.
+  Its own size and ink, not the style's: RestyleCoreControls gives every
+  button the button size, and ends by calling back here. }
+var
+  I: Integer;
+begin
+  if Tab = nil then
+    Exit;
+  Tab.StyledSettings := Tab.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+  Tab.TextSettings.Font.Size := TXT_NAV;
+  Tab.TextSettings.Font.Style := [];
+  if Active or Hover then
+    Tab.TextSettings.FontColor := UI_CHAT_TEXT
+  else
+    Tab.TextSettings.FontColor := UI_CHROME_TEXT;
+  for I := 0 to Tab.ChildrenCount - 1 do
+    if (Tab.Children[I] is TRectangle) and
+      (TRectangle(Tab.Children[I]).Align = TAlignLayout.Bottom) then
+    begin
+      TRectangle(Tab.Children[I]).Fill.Color := UI_ACCENT_INK;
+      TRectangle(Tab.Children[I]).Visible := Active;
+    end;
+end;
+
+procedure TMasterDetailForm.NavTabMouseEnter(Sender: TObject);
+begin
   if Sender is TButton then
-    SelectTabByText(TButton(Sender).TagString);
+    RenderNavTab(TButton(Sender),
+      SameText(NavTabCaption(TButton(Sender)), ActiveTabCaption), True);
+end;
+
+procedure TMasterDetailForm.NavTabMouseLeave(Sender: TObject);
+begin
+  if Sender is TButton then
+    RenderNavTab(TButton(Sender),
+      SameText(NavTabCaption(TButton(Sender)), ActiveTabCaption), False);
 end;
 
 procedure TMasterDetailForm.NavComboChange(Sender: TObject);
@@ -5842,11 +6210,10 @@ var
 begin
   if (FNavButtons = nil) or (FTabControl = nil) then
     Exit;
-  ActiveCaption := '';
-  if (FTabControl.TabIndex >= 0) and (FTabControl.TabIndex < FTabControl.TabCount) then
-    ActiveCaption := FTabControl.Tabs[FTabControl.TabIndex].Text;
+  ActiveCaption := ActiveTabCaption;
   for Pair in FNavButtons do
-    StyleButton(Pair.Value, SameText(Pair.Value.TagString, ActiveCaption));
+    RenderNavTab(Pair.Value, SameText(NavTabCaption(Pair.Value), ActiveCaption),
+      False);
   if FNavCombo <> nil then
   begin
     FNavCombo.OnChange := nil;
@@ -17978,9 +18345,41 @@ begin
 end;
 
 procedure TMasterDetailForm.ApplyHeaderRuleTheme;
+{ The raw brushes the role system cannot reach, repainted for the theme:
+  the header's ground and rule, the sessions column's ground, the logo's
+  two inks and the status dot. }
 begin
   if FHeaderRule <> nil then
-    FHeaderRule.Fill.Color := ThemePaintColor(UI_SEPARATOR);
+    FHeaderRule.Fill.Color := ThemePaintColor(UI_BORDER);
+  if FHeaderFill <> nil then
+    FHeaderFill.Fill.Color := ThemePaintColor(UI_PANEL);
+  if FSidebarFill <> nil then
+    FSidebarFill.Fill.Color := ThemePaintColor(UI_PANEL);
+  if FTitleLabel <> nil then
+    FTitleLabel.TextSettings.FontColor := UI_CHAT_TEXT;
+  if FLogoClawLabel <> nil then
+    FLogoClawLabel.TextSettings.FontColor := UI_ACCENT_INK;
+  if FLogoStudioLabel <> nil then
+    FLogoStudioLabel.TextSettings.FontColor := ThemePaintColor(UI_MUTED);
+  if FStatusLabel <> nil then
+    FStatusLabel.TextSettings.FontColor := UI_CHROME_TEXT;
+  PaintStatusDot;
+  UpdateNavButtons;
+end;
+
+procedure TMasterDetailForm.PaintStatusDot;
+{ --ok while the gateway answers, --danger while it does not }
+begin
+  if FStatusDot = nil then
+    Exit;
+  if FStatusOnline and FDarkStyleEnabled then
+    FStatusDot.Fill.Color := $FF4CC38A
+  else if FStatusOnline then
+    FStatusDot.Fill.Color := $FF136C37
+  else if FDarkStyleEnabled then
+    FStatusDot.Fill.Color := $FFFF7B72
+  else
+    FStatusDot.Fill.Color := $FFB82B26;
 end;
 
 procedure TMasterDetailForm.RenderConnectButton;
@@ -17993,6 +18392,8 @@ begin
   if FRefreshButton = nil then
     Exit;
   Online := (FOnlineIdentity <> '') and (FOnlineIdentity = GatewayIdentity);
+  FStatusOnline := Online;
+  PaintStatusDot;
   if Online then
     SetIconButton(FRefreshButton, 'linkedtoolbutton',
       'Connected to the gateway - click to reload sessions', 'Connected')
@@ -21404,6 +21805,15 @@ procedure TMasterDetailForm.SetStatus(const Value: string);
 begin
   if FStatusLabel <> nil then
     FStatusLabel.Text := Value;
+  { the pill is as wide as what it says, up to a cap; past it, the text is
+    cut and the whole line is the hint }
+  if FStatusPill <> nil then
+  begin
+    FStatusPill.Width := Min(340.0, Max(72.0,
+      Ceil(MeasuredWidth(Value, TXT_CAPTION)) + 23 + 12));
+    FStatusPill.Hint := Value;
+    FStatusPill.ShowHint := True;
+  end;
 end;
 
 procedure TMasterDetailForm.UpdateParamsSummary;
@@ -28982,7 +29392,6 @@ procedure TMasterDetailForm.RenderSessionList;
 var
   Card: TRectangle;
   Filter: string;
-  Glyph: TPath;
   I: Integer;
   Item: TListBoxItem;
   MetaText: string;
@@ -29007,7 +29416,8 @@ begin
       Item.Parent := FSessionList;
       Item.Text := '';
       Item.TagString := Session.Id;
-      Item.Height := ROW_LIST;
+      { the web's rows: one line of title, a little air, no more }
+      Item.Height := ROW_LIST - 6;
       Item.HitTest := True;
       Item.OnClick := CardListItemClick;
 
@@ -29023,31 +29433,8 @@ begin
       SetControlMargins(Card, 0, 1, 0, 1);
       SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_XS);
 
-      { A leading rail. Titles are ragged by nature -- they are whatever the
-        first message said -- so a fixed mark at the start of every row gives
-        the eye a column to run down instead of a jagged left edge.
-
-        It carries the ACTIVE state as well: the selected session's bubble
-        takes the accent while the rest stay muted, so selection reads from
-        the rail even where the card's outline is clipped or scrolled. A mark
-        that also answers a question earns its place; pure decoration on
-        every row would just be noise with extra steps. }
-      Glyph := TPath.Create(Card);
-      Glyph.Parent := Card;
-      Glyph.Align := TAlignLayout.Left;
-      Glyph.Width := SESSION_GLYPH_W;
-      Glyph.HitTest := False;
-      Glyph.Data.Data := GLYPH_SESSION;
-      Glyph.WrapMode := TPathWrapMode.Fit;
-      Glyph.Stroke.Kind := TBrushKind.None;
-      Glyph.Fill.Kind := TBrushKind.Solid;
-      { A raw TPath brush does NOT inherit the style book's foreground the
-        way a styled label does, so it has to be mapped explicitly -- this is
-        precisely what ThemePaintColor is for. }
-      Glyph.Fill.Color := ThemePaintColor(UI_MUTED);
-      { the bubble is wider than tall; inset vertically so it sits on the
-        text's optical centre rather than filling the row }
-      SetControlMargins(Glyph, 0, GAP_XS + 1, GAP_S, GAP_XS + 1);
+      { No leading glyph: the web's session list is titles alone, and the
+        active one is told by its ground (below), not by a mark. }
 
       TitleLabel := TLabel.Create(Card);
       TitleLabel.Parent := Card;
@@ -29071,13 +29458,12 @@ begin
 
       if Session.Id = FActiveSessionId then
       begin
-        Glyph.Fill.Color := ThemePaintColor(UI_ACCENT);
-        Card.Stroke.Kind := TBrushKind.Solid;
-        { These overwrite what StyleChromeRect just theme-mapped, so they
-          have to map too. Unmapped, the ACTIVE card took the dark theme's
-          UI_ACCENT_DIM -- a near-black navy -- as its fill on light paper. }
-        Card.Stroke.Color := ThemePaintStroke(UI_ACCENT);
-        Card.Fill.Color := ThemePaintColor(UI_ACCENT_DIM);
+        { the web's active row: --surface-3, no outline, full ink. Mapped
+          through ThemePaintColor because it overwrites what StyleChromeRect
+          just theme-mapped. }
+        Card.Fill.Kind := TBrushKind.Solid;
+        Card.Fill.Color := ThemePaintColor(UI_SURFACE3);
+        TitleLabel.TextSettings.FontColor := UI_CHAT_TEXT;
         SelectedIndex := FSessionList.Count - 1;
       end;
     end;
@@ -29247,6 +29633,149 @@ begin
   if (FChatList <> nil) and (FChatList.ItemIndex <> TurnIndex) then
     FChatList.ItemIndex := TurnIndex;
   SetStatus('selected turn ' + (TurnIndex + 1).ToString);
+end;
+
+procedure TMasterDetailForm.ChatCardShowActions(Sender: TObject; Show: Boolean);
+{ The turn's corner actions (copy) show while the pointer is on the turn.
+  Sender is the card, or the copy button inside it; FMX gives the card a
+  MouseLeave when the pointer moves onto its own button, so the button
+  says "still here" itself. }
+var
+  I: Integer;
+  Node: TFmxObject;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Node := TFmxObject(Sender);
+  while (Node <> nil) and not (Node is TRectangle) do
+    Node := Node.Parent;
+  if Node = nil then
+    Exit;
+  for I := 0 to Node.ChildrenCount - 1 do
+    if (Node.Children[I] is TLayout) and
+      (TLayout(Node.Children[I]).TagString = 'turn-actions') then
+      TLayout(Node.Children[I]).Opacity := IfThen(Show, 1.0, 0.0);
+end;
+
+procedure TMasterDetailForm.ChatCardMouseEnter(Sender: TObject);
+begin
+  ChatCardShowActions(Sender, True);
+end;
+
+procedure TMasterDetailForm.ChatCardMouseLeave(Sender: TObject);
+begin
+  ChatCardShowActions(Sender, False);
+end;
+
+procedure TMasterDetailForm.PaintSendButton;
+(* Send is the web's button.primary: the solid accent with white text. FMX
+   draws a button from the style book's 'background' rectangle, so the fill
+   goes on that object -- and on its hover animations, or the first hover
+   would fade it back to the book's grey. While a turn runs the button is
+   Stop, which the web draws quiet: the style book's own look, restored by
+   re-applying the style when this had painted it. *)
+var
+  Anim: TColorAnimation;
+  Bg: TFmxObject;
+  Hover: TAlphaColor;
+  I: Integer;
+  Solid: TAlphaColor;
+begin
+  if FSendButton = nil then
+    Exit;
+  Bg := FSendButton.FindStyleResource('background');
+  if not (Bg is TRectangle) then
+    Exit;
+  Solid := UI_SOLID_INK;
+  if FDarkStyleEnabled then
+    Hover := $FF3170E6           { --accent-solid-hover }
+  else
+    Hover := $FF1D55D0;
+  if FSending then
+  begin
+    if TRectangle(Bg).Fill.Color = Solid then
+    begin
+      FSendButton.NeedStyleLookup;
+      FSendButton.ApplyStyleLookup;
+    end;
+    Exit;
+  end;
+  TRectangle(Bg).Fill.Kind := TBrushKind.Solid;
+  TRectangle(Bg).Fill.Color := Solid;
+  TRectangle(Bg).Stroke.Color := Solid;
+  for I := 0 to Bg.ChildrenCount - 1 do
+    if Bg.Children[I] is TColorAnimation then
+    begin
+      Anim := TColorAnimation(Bg.Children[I]);
+      if not SameText(Anim.PropertyName, 'Fill.Color') then
+        Continue;
+      if Pos('IsMouseOver=true', Anim.Trigger) > 0 then
+      begin
+        Anim.StartValue := Solid;
+        Anim.StopValue := Hover;
+      end
+      else
+      begin
+        Anim.StartValue := Hover;
+        Anim.StopValue := Solid;
+      end;
+    end;
+  FSendButton.StyledSettings := FSendButton.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Style];
+  FSendButton.TextSettings.FontColor := UI_ON_ACCENT;
+  FSendButton.TextSettings.Font.Style := [TFontStyle.fsBold];
+end;
+
+procedure TMasterDetailForm.ClearStyleFrame(Sender: TObject);
+{ A styled control that sits inside chrome of ours draws no frame of its
+  own: the message box inside the composer card, the session list inside
+  the sessions column, the header's tabs. The style's ground and its two
+  frames are cleared; the text, prompt and scroll bar inside the same
+  rectangle stay, and so does a button's focus glow (an effect on the
+  style's root, not on the frame), so a tab reached by the keyboard still
+  shows it has the focus. }
+var
+  Bg: TFmxObject;
+
+  { the frames nest -- a button's is a rectangle in a rectangle in the
+    background -- so follow rectangles down; anything else (the memo's text
+    layout, a scroll bar) keeps its own drawing }
+  procedure Clear(R: TRectangle);
+  var
+    I: Integer;
+  begin
+    R.Fill.Kind := TBrushKind.None;
+    R.Stroke.Kind := TBrushKind.None;
+    for I := 0 to R.ChildrenCount - 1 do
+      if R.Children[I] is TRectangle then
+        Clear(TRectangle(R.Children[I]));
+  end;
+
+begin
+  if not (Sender is TStyledControl) then
+    Exit;
+  Bg := TStyledControl(Sender).FindStyleResource('background');
+  if Bg is TRectangle then
+    Clear(TRectangle(Bg));
+end;
+
+procedure TMasterDetailForm.PromptMemoEnter(Sender: TObject);
+begin
+  if FComposerChrome <> nil then
+    FComposerChrome.Stroke.Color := UI_ACCENT_INK;
+end;
+
+procedure TMasterDetailForm.PromptMemoExit(Sender: TObject);
+begin
+  if FComposerChrome <> nil then
+    FComposerChrome.Stroke.Color := UI_COMPOSER_BORDER;
+end;
+
+procedure TMasterDetailForm.SendButtonApplyStyle(Sender: TObject);
+{ A style is re-applied on a theme switch and whenever FMX rebuilds the
+  control; each time it comes back as the book drew it, so paint it again. }
+begin
+  PaintSendButton;
 end;
 
 procedure TMasterDetailForm.ChatTurnActionClick(Sender: TObject);
@@ -29596,7 +30125,7 @@ var
     PathLabel.WordWrap := False;
     PathLabel.StyledSettings := PathLabel.StyledSettings -
       [TStyledSetting.FontColor, TStyledSetting.Size];
-    PathLabel.TextSettings.FontColor := $FF9AA4BF;
+    PathLabel.TextSettings.FontColor := UI_MUTED;
     PathLabel.TextSettings.Font.Size := TXT_CAPTION;
 
     Actions := TLayout.Create(Card);
@@ -30093,7 +30622,8 @@ begin
 
   if FComposerLayout <> nil then
   begin
-    ComposerHeight := IfThen(Narrow, 156, 176);
+    { message, bar and Send in one card, about the web composer's height }
+    ComposerHeight := IfThen(Narrow, 122, 132);
     if HasAttachments then
       ComposerHeight := ComposerHeight + IfThen(Narrow, 54, 60);
     if QueueCount > 0 then
@@ -30189,6 +30719,8 @@ begin
       StatusText := 'Ready';
 
     FComposerStatusLabel.Text := StatusText;
+    FComposerStatusLabel.Hint := StatusText;
+    FComposerStatusLabel.ShowHint := StatusText <> '';
     StyleLabel(FComposerStatusLabel, StatusColor, TXT_BODY, False);
   end;
 end;
@@ -30533,7 +31065,10 @@ var
       SegmentText := Trim(Text);
       if SegmentText = '' then
         Exit;
-      Lines := EstimateTextLines(SegmentText, CharsPerLine);
+      { CharsPerLine is counted at the chat size; a heading's larger glyphs
+        fit fewer to a line }
+      Lines := EstimateTextLines(SegmentText,
+        Max(12, Trunc(CharsPerLine * TXT_CHAT / Max(Size, 1))));
       { A TLabel clips to its bounds, so a cap that bites SILENTLY DROPS the
         tail of a long paragraph. Keep only a pathological-content ceiling. }
       SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 20,
@@ -30593,7 +31128,7 @@ var
       if Trim(Text) = '' then
         Exit;
       Lines := EstimateTextLines(Text, Max(20, CharsPerLine - 4));
-      QuoteHeight := Max(28, Lines * 20 + 12);
+      QuoteHeight := Max(28, Lines * (TXT_CHAT + 7) + 12);
       Host := TLayout.Create(BodyHost);
       Host.Parent := BodyHost;
       Host.Align := TAlignLayout.Top;
@@ -30726,7 +31261,7 @@ var
 
       procedure FlushParagraph;
       begin
-        AddTextLabel(Paragraph.ToString, 12, False);
+        AddTextLabel(Paragraph.ToString, TXT_CHAT, False);
         Paragraph.Clear;
       end;
 
@@ -30885,22 +31420,22 @@ var
           if StartsText('#### ', LineText) then
           begin
             FlushParagraph;
-            AddTextLabel(Copy(LineText, 6, MaxInt), 12, True, True);
+            AddTextLabel(Copy(LineText, 6, MaxInt), TXT_CHAT, True);
           end
           else if StartsText('### ', LineText) then
           begin
             FlushParagraph;
-            AddTextLabel(Copy(LineText, 5, MaxInt), 12, True, True);
+            AddTextLabel(Copy(LineText, 5, MaxInt), TXT_CHAT + 1, True);
           end
           else if StartsText('## ', LineText) then
           begin
             FlushParagraph;
-            AddTextLabel(Copy(LineText, 4, MaxInt), 13, True, True);
+            AddTextLabel(Copy(LineText, 4, MaxInt), TXT_CHAT + 3, True);
           end
           else if StartsText('# ', LineText) then
           begin
             FlushParagraph;
-            AddTextLabel(Copy(LineText, 3, MaxInt), 14, True, True);
+            AddTextLabel(Copy(LineText, 3, MaxInt), TXT_CHAT + 5, True);
           end
           else if StartsText('- ', LineText) or StartsText('* ', LineText) or
             StartsText('+ ', LineText) then
@@ -30908,7 +31443,7 @@ var
             FlushParagraph;
             Depth := IndentDepth(RawLine);
             AddTextLabel(BULLET_GLYPHS[Min(Depth, 2)] + ' ' +
-              Copy(LineText, 3, MaxInt), 12, False, False, 12 + Depth * 16, True);
+              Copy(LineText, 3, MaxInt), TXT_CHAT, False, False, 12 + Depth * 16, True);
           end
           else
           begin
@@ -30917,7 +31452,7 @@ var
             begin
               FlushParagraph;
               Depth := IndentDepth(RawLine);
-              AddTextLabel(LineText, 12, False, False, 12 + Depth * 16, True);
+              AddTextLabel(LineText, TXT_CHAT, False, False, 12 + Depth * 16, True);
             end
             else
             begin
@@ -31246,18 +31781,47 @@ var
     end;
 
     procedure RenderToolDetailBlocks;
+    { One card per tool use, as the web's: the side-channel sends a call and,
+      later, its result as two events, and a result belongs to the earliest
+      call of its name still waiting for one (the rule the web UI's
+      pairToolDetails uses, so a batch of two calls of one tool keeps each
+      result with its own call). An event of any other shape -- a stored
+      transcript's detail carries name, args and result together -- is a
+      card of its own. }
     var
-      ArgsText: string;
+      ArgsList: TArray<string>;
+      Dot: TCircle;
       DetailObj: TJSONObject;
-      ErrorText: string;
+      ErrList: TArray<string>;
+      Header: TLayout;
       HeaderLabel: TLabel;
       I: Integer;
+      K: Integer;
+      Kind: string;
+      ToolName: string;
+      Names: TArray<string>;
+      Open: TArray<Boolean>;
       Panel: TRectangle;
-      ResultText: string;
+      ResultList: TArray<string>;
       SectionHost: TLayout;
       Root: TJSONValue;
       SectionsHeight: Single;
-      TitleText: string;
+      Target: Integer;
+
+      procedure AddEntry(const N, A, R, E: string; Waiting: Boolean);
+      begin
+        SetLength(Names, Length(Names) + 1);
+        SetLength(ArgsList, Length(ArgsList) + 1);
+        SetLength(ResultList, Length(ResultList) + 1);
+        SetLength(ErrList, Length(ErrList) + 1);
+        SetLength(Open, Length(Open) + 1);
+        Names[High(Names)] := N;
+        ArgsList[High(ArgsList)] := A;
+        ResultList[High(ResultList)] := R;
+        ErrList[High(ErrList)] := E;
+        Open[High(Open)] := Waiting;
+      end;
+
     begin
       Root := TJSONObject.ParseJSONValue(ToolDetailsValue);
       try
@@ -31268,67 +31832,112 @@ var
           if not (TJSONArray(Root).Items[I] is TJSONObject) then
             Continue;
           DetailObj := TJSONObject(TJSONArray(Root).Items[I]);
-          TitleText := DetailFieldText(DetailObj, ['name', 'tool', 'call']);
-          if TitleText = '' then
-            TitleText := 'tool detail';
-          ArgsText := DetailFieldText(DetailObj, ['args', 'arguments', 'input']);
-          ResultText := DetailFieldText(DetailObj, ['result', 'output', 'content']);
-          ErrorText := DetailFieldText(DetailObj, ['err', 'error']);
-
-          Panel := TRectangle.Create(BodyHost);
-          Panel.Parent := BodyHost;
-          Panel.Align := TAlignLayout.Top;
-          Panel.Height := ROW_LIST;   { header-only; grown below when expanded }
-          { Muted chrome, not accent: the screenshots showed expanded tool
-            cards -- accent borders, accent bold headers -- shouting over the
-            conversation. The hierarchy rule is that CHAT TEXT pulls the eye;
-            tool plumbing is chrome and dresses like it. }
-          StyleChromeRect(Panel, UI_PANEL_ALT, UI_BORDER, 6, False);
-          SetControlMargins(Panel, 0, GAP_S, 0, GAP_S);
-          SetControlPadding(Panel, 10, GAP_S, 10, GAP_S);
-
-          { The header is a Top sibling and the sections live in a CLIENT
-            host, so the header's position no longer depends on how FMX
-            orders Align.Top siblings -- Client takes whatever is left after
-            the Top children, whichever way that iteration runs. Relying on
-            sibling order is what put the tool name underneath its own
-            output. }
-          HeaderLabel := TLabel.Create(Panel);
-          HeaderLabel.Parent := Panel;
-          HeaderLabel.Align := TAlignLayout.Top;
-          HeaderLabel.Height := ROW_TEXT;
-          HeaderLabel.HitTest := False;
-          if FChatToolsExpanded then
-            HeaderLabel.Text := 'tool detail - ' + TitleText
-          else
-            HeaderLabel.Text := 'tool detail + ' + TitleText;
-          StyleLabel(HeaderLabel, UI_CHROME_TEXT, TXT_BODY, True);
-
-          if FChatToolsExpanded then
+          ToolName := DetailFieldText(DetailObj, ['name', 'tool', 'call']);
+          if ToolName = '' then
+            ToolName := 'tool';
+          Kind := DetailFieldText(DetailObj, ['t']);
+          if SameText(Kind, 'result') then
           begin
-            { Sum what the sections REALLY occupy and size the panel to it.
-              The old code guessed the height with a capped estimate that did
-              not match how the sections lay themselves out, so an expanded
-              panel was routinely shorter than its own children -- and since
-              the children are Align.Top with fixed heights, the overflow
-              painted straight over the following chat bubbles. }
-            SectionHost := TLayout.Create(Panel);
-            SectionHost.Parent := Panel;
-            SectionHost.Align := TAlignLayout.Client;
-            SectionsHeight := 0;
-            SectionsHeight := SectionsHeight +
-              AddToolDetailSection(SectionHost, 'ARGS', ArgsText);
-            SectionsHeight := SectionsHeight +
-              AddToolDetailSection(SectionHost, 'RESULT', ResultText);
-            SectionsHeight := SectionsHeight +
-              AddToolDetailSection(SectionHost, 'ERROR', ErrorText);
-            { header + sections + the panel's own 8/8 vertical padding }
-            Panel.Height := Max(44, HeaderLabel.Height + SectionsHeight + 16);
+            Target := -1;
+            for K := 0 to High(Names) do
+              if Open[K] and (Names[K] = ToolName) then
+              begin
+                Target := K;
+                Break;
+              end;
+            if Target >= 0 then
+            begin
+              ResultList[Target] := DetailFieldText(DetailObj,
+                ['result', 'output', 'content']);
+              ErrList[Target] := DetailFieldText(DetailObj, ['err', 'error']);
+              Open[Target] := False;
+              Continue;
+            end;
           end;
-          ContentHeight := ContentHeight + Panel.Height + 12;
+          AddEntry(ToolName,
+            DetailFieldText(DetailObj, ['args', 'arguments', 'input']),
+            DetailFieldText(DetailObj, ['result', 'output', 'content']),
+            DetailFieldText(DetailObj, ['err', 'error']),
+            SameText(Kind, 'call'));
         end;
       finally
         Root.Free;
+      end;
+
+      for I := 0 to High(Names) do
+      begin
+        Panel := TRectangle.Create(BodyHost);
+        Panel.Parent := BodyHost;
+        Panel.Align := TAlignLayout.Top;
+        Panel.Height := ROW_LIST;   { header-only; grown below when expanded }
+        { Muted chrome, not accent: the screenshots showed expanded tool
+          cards -- accent borders, accent bold headers -- shouting over the
+          conversation. The hierarchy rule is that CHAT TEXT pulls the eye;
+          tool plumbing is chrome and dresses like it. }
+        StyleChromeRect(Panel, UI_PANEL_ALT, UI_BORDER, 8, False);
+        SetControlMargins(Panel, 0, GAP_S, 0, GAP_S);
+        SetControlPadding(Panel, 10, GAP_S, 10, GAP_S);
+
+        { The header is a Top sibling and the sections live in a CLIENT
+          host, so the header's position no longer depends on how FMX
+          orders Align.Top siblings -- Client takes whatever is left after
+          the Top children, whichever way that iteration runs. Relying on
+          sibling order is what put the tool name underneath its own
+          output. }
+        Header := TLayout.Create(Panel);
+        Header.Parent := Panel;
+        Header.Align := TAlignLayout.Top;
+        Header.Height := ROW_TEXT;
+        Header.HitTest := False;
+
+        { the web's card summary: a dot -- the accent, or the danger red
+          when the call failed -- then the call as it was made, name(args),
+          on one line }
+        Dot := TCircle.Create(Header);
+        Dot.Parent := Header;
+        Dot.Align := TAlignLayout.Left;
+        Dot.Width := 7;
+        Dot.HitTest := False;
+        Dot.Stroke.Kind := TBrushKind.None;
+        if (ErrList[I] <> '') and FDarkStyleEnabled then
+          Dot.Fill.Color := $FFFF7B72          { --danger }
+        else if ErrList[I] <> '' then
+          Dot.Fill.Color := $FFB82B26
+        else
+          Dot.Fill.Color := UI_ACCENT_INK;
+        SetControlMargins(Dot, 0, (ROW_TEXT - 7) / 2, GAP_S, (ROW_TEXT - 7) / 2);
+
+        HeaderLabel := TLabel.Create(Header);
+        HeaderLabel.Parent := Header;
+        HeaderLabel.Align := TAlignLayout.Client;
+        HeaderLabel.HitTest := False;
+        HeaderLabel.Text := ToolCallSummary(Names[I], ArgsList[I]);
+        HeaderLabel.TextSettings.WordWrap := False;
+        HeaderLabel.TextSettings.Trimming := TTextTrimming.Character;
+        StyleLabel(HeaderLabel, UI_CHROME_TEXT, TXT_BODY, False);
+
+        if FChatToolsExpanded then
+        begin
+          { Sum what the sections REALLY occupy and size the panel to it.
+            The old code guessed the height with a capped estimate that did
+            not match how the sections lay themselves out, so an expanded
+            panel was routinely shorter than its own children -- and since
+            the children are Align.Top with fixed heights, the overflow
+            painted straight over the following chat bubbles. }
+          SectionHost := TLayout.Create(Panel);
+          SectionHost.Parent := Panel;
+          SectionHost.Align := TAlignLayout.Client;
+          SectionsHeight := 0;
+          SectionsHeight := SectionsHeight +
+            AddToolDetailSection(SectionHost, 'ARGS', ArgsList[I]);
+          SectionsHeight := SectionsHeight +
+            AddToolDetailSection(SectionHost, 'RESULT', ResultList[I]);
+          SectionsHeight := SectionsHeight +
+            AddToolDetailSection(SectionHost, 'ERROR', ErrList[I]);
+          { header + sections + the panel's own 8/8 vertical padding }
+          Panel.Height := Max(44, Header.Height + SectionsHeight + 16);
+        end;
+        ContentHeight := ContentHeight + Panel.Height + 12;
       end;
     end;
   begin
@@ -31341,7 +31950,9 @@ var
     HasToolDetails := SameText(RoleValue, 'assistant') and
       (Trim(ToolDetailsValue) <> '');
     BodyText := BodyValue;
-    if BodyText = '' then
+    { a turn that only called tools is its cards; "(empty)" over them read
+      as a failure }
+    if (BodyText = '') and not HasToolDetails then
       BodyText := '(empty)';
     { No role captions, no avatar medallions: alignment and ground already
       say who is speaking (user right + tinted bubble, assistant left on open
@@ -31360,6 +31971,8 @@ var
     else if SameText(RoleValue, 'assistant') then
     begin
       BodyText := FormatChatDisplayText(BodyText, FChatToolsExpanded);
+      if HasToolDetails then
+        BodyText := StripToolTraceLines(BodyText);
       FillColor := UI_PANEL;
       BorderColor := UI_BORDER;
     end
@@ -31396,15 +32009,17 @@ var
 
     if Index = SelectedTurn then
       BorderColor := UI_ACCENT;
-    CharsPerLine := Max(34, Trunc(MaxBubbleWidth / 7.2));
+    { 0.6 em a character is the old 7.2px-at-12px rule, kept as a ratio so
+      the estimate follows the chat size instead of silently clipping }
+    CharsPerLine := Max(30, Trunc(MaxBubbleWidth / (TXT_CHAT * 0.6)));
     if not SameText(RoleValue, 'assistant') then
-      CharsPerLine := Max(30, Trunc(MaxBubbleWidth / 7.8));
+      CharsPerLine := Max(26, Trunc(MaxBubbleWidth / (TXT_CHAT * 0.65)));
     ToolCardCount := CountToolCards(RawBodyText);
     EstLines := EstimateTextLines(BodyText, CharsPerLine);
     { Sanity ceiling only -- must stay well above any real turn. A cap that
       bites clips the row while its children keep their full height, which
       is what makes bubbles overlap. }
-    RowHeight := Min(CHAT_ROW_MAX, Max(84, 74 + EstLines * 20));
+    RowHeight := Min(CHAT_ROW_MAX, Max(60, 50 + EstLines * (TXT_CHAT + 7)));
     if HasRichText then
       RowHeight := Min(2200, Max(112, RowHeight + 24));
     if HasToolCards then
@@ -31449,7 +32064,21 @@ var
     else
       Card.Align := TAlignLayout.Left;
     Card.Width := MaxBubbleWidth;
-    StyleChromeRect(Card, FillColor, BorderColor, 8, True);
+    if SameText(RoleValue, 'user') then
+    begin
+      { the web's bubble shrinks to what was said; only a long turn reaches
+        the cap and wraps }
+      Card.Width := Min(MaxBubbleWidth, Max(64.0,
+        LongestLineWidth(BodyText, TXT_CHAT) + (GAP_M + 2) * 2 + 4));
+      { selected, it also carries Edit and Regenerate: a bubble shrunk to
+        "Hi" would leave them hanging past the column's clipped edge }
+      if Index = SelectedTurn then
+        Card.Width := Min(MaxBubbleWidth, Max(Card.Width,
+          TURN_EDIT_W + TURN_REGEN_W + GAP_S * 2 + (GAP_M + 2) * 2));
+      StyleChromeRect(Card, FillColor, BorderColor, 14, True);
+    end
+    else
+      StyleChromeRect(Card, FillColor, BorderColor, 8, True);
     { the assistant speaks on open canvas -- no box line around its text.
       The user bubble and the system warning border stay; a selected turn
       still shows the accent outline so selection is visible. }
@@ -31457,16 +32086,32 @@ var
       Card.Stroke.Kind := TBrushKind.None;
     Card.HitTest := True;
     if SameText(RoleValue, 'assistant') then
-      SetControlMargins(Card, 0, GAP_XS, 18, GAP_XS)
+    begin
+      SetControlMargins(Card, 0, GAP_XS, 18, GAP_XS);
+      SetControlPadding(Card, GAP_XS, GAP_XS, GAP_XS, GAP_XS);
+    end
     else
+    begin
       SetControlMargins(Card, 48, GAP_S, 0, GAP_S);
-    SetControlPadding(Card, GAP_M, 10, GAP_M, GAP_M);
+      SetControlPadding(Card, GAP_M + 2, 8, GAP_M + 2, 8);
+    end;
 
-    { Slim header: just the turn meta and the copy icon, right-aligned. }
+    { Copy floats in the card's corner and shows while the pointer is over
+      the turn, as the web's per-message actions do. It used to be a 28px
+      strip with "turn 3/8" atop every bubble: chrome on every line of the
+      conversation, for an action used now and then. }
     Header := TLayout.Create(Card);
     Header.Parent := Card;
-    Header.Align := TAlignLayout.Top;
-    Header.Height := H_INPUT;
+    Header.Align := TAlignLayout.None;
+    Header.Width := ICON_BTN_W + 6;
+    Header.Height := 26;
+    Header.Position.X := Card.Width - Header.Width - 2;
+    Header.Position.Y := 2;
+    Header.Anchors := [TAnchorKind.akTop, TAnchorKind.akRight];
+    Header.Opacity := 0;
+    Header.TagString := 'turn-actions';
+    Card.OnMouseEnter := ChatCardMouseEnter;
+    Card.OnMouseLeave := ChatCardMouseLeave;
 
     { Copy is created FIRST so it takes the outermost right slot; the turn
       meta then sits to its left, reading "turn 3/8  [copy]" left to right. }
@@ -31477,8 +32122,10 @@ var
     HeaderCopyButton.Text := 'Copy';
     HeaderCopyButton.TagString := 'copy' + #9 + Index.ToString;
     HeaderCopyButton.OnClick := ChatTurnActionClick;
-    SetControlMargins(HeaderCopyButton, GAP_S, 1, 0, 1);
+    SetControlMargins(HeaderCopyButton, GAP_XS, 1, 0, 1);
     StyleButton(HeaderCopyButton, False);
+    HeaderCopyButton.OnMouseEnter := ChatCardMouseEnter;
+    HeaderCopyButton.OnMouseLeave := ChatCardMouseLeave;
 
     MetaLabel := TLabel.Create(Header);
     MetaLabel.Parent := Header;
@@ -31492,6 +32139,8 @@ var
     { same tier as the turn-count footer -- both are notes about the
       transcript, not part of it }
     StyleLabel(MetaLabel, UI_MUTED, TXT_CAPTION, False);
+    { the turn number stays as the copy button's context, not on screen }
+    MetaLabel.Visible := False;
     { Total = 0: the hint on an empty chat, which is no turn -- no number
       ("turn 1/1" over nothing) and nothing worth copying }
     if Total = 0 then
@@ -31512,8 +32161,8 @@ var
     begin
       if SameText(RoleValue, 'user') then
       begin
-        AddTurnButton('Edit', 'edit', 58);
-        AddTurnButton('Regenerate', 'regen', 104);
+        AddTurnButton('Edit', 'edit', TURN_EDIT_W);
+        AddTurnButton('Regenerate', 'regen', TURN_REGEN_W);
       end;
     end;
 
@@ -31533,7 +32182,7 @@ var
     end
     else
     begin
-      ContentHeight := Max(24, EstLines * 20 + 12);
+      ContentHeight := Max(TXT_CHAT + 9, EstLines * (TXT_CHAT + 7) + 8);
       BodyLabel := TLabel.Create(Card);
       BodyLabel.Parent := Card;
       BodyLabel.Align := TAlignLayout.Top;
@@ -31542,14 +32191,16 @@ var
       BodyLabel.Text := BodyText;
       BodyLabel.WordWrap := True;
       BodyLabel.TextSettings.VertAlign := TTextAlign.Leading;
-      SetControlMargins(BodyLabel, 0, GAP_S, 0, 0);
-      StyleLabel(BodyLabel, UI_CHAT_TEXT, TXT_TITLE, False);          { tier 1 }
+      SetControlMargins(BodyLabel, 0, 0, 0, 0);
+      StyleLabel(BodyLabel, UI_CHAT_TEXT, TXT_CHAT, False);           { tier 1 }
     end;
 
     if BodyHost <> nil then
       BodyHost.Height := ContentHeight + 4;
-    RowHeight := Min(CHAT_ROW_MAX, Max(76,
-      Header.Height + ActionRow.Height + ContentHeight + 38));
+    { the copy overlay floats, so it no longer adds to the row: card
+      margins + padding (about 32) around the action row and the body }
+    RowHeight := Min(CHAT_ROW_MAX, Max(44,
+      ActionRow.Height + ContentHeight + 34));
     if TranscriptRow <> nil then
     begin
       TranscriptRow.Height := RowHeight;

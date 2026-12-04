@@ -5,6 +5,42 @@ plus a control-by-control audit of `studio/MasterDetail.pas`. Items marked ✅
 are implemented in the PR that introduced this document; unmarked items are
 the follow-on work, ordered inside each section.
 
+## Web look (2026-12)
+
+Studio read as a different app from the web UI: a cyan accent, teal list
+selections, warm beige light paper, an uppercase title over a boxed row of
+tabs, a 28px "turn 3/8 · Copy" strip on every bubble. This pass gives it the
+web UI's look, piece for piece:
+
+- **Palette.** `PasclawDark.style` and the `UI_*` tokens take `webui.html`'s
+  `:root` (bg, surface, surface-2/3, border, border-strong, text/text-2/3,
+  accent `#7eaaff`, accent-solid `#2a66dd`); the light theme takes
+  `html.lite`. `scripts/retone-light.py` owns the light book and now maps it
+  onto the web's cool greys and blue, still a fixed point that `--check`
+  enforces; `gen-studio-icons.py` draws the icons in `--text-2`. Every token
+  keeps a distinct value, because `ChromeRoleOf` classifies by value and
+  `StyleLabel` treats a colour equal to `UI_TEXT` as "the style's".
+- **Header.** The web's app bar, 48px on `--surface`: the logo, the tabs as
+  flat text with a 2px accent underline (`AddNavigationButton` /
+  `RenderNavTab`; `FTabControl.TabPosition` is `None`), the status as a pill
+  with a dot for the connection (`SetStatus`, `PaintStatusDot`).
+- **Sessions.** The column on `--surface` with a right rule only, no list
+  box frame, no leading glyph, the active row on `--surface-3`.
+- **Transcript.** Replies at `TXT_CHAT` (15px); line estimates scale from
+  it. The user's bubble is as wide as what was said (`MeasuredWidth`
+  allows for a renderer that draws wider than the canvas measures). Copy
+  floats in the corner on hover. A tool use is one card, a call paired with
+  its result as the web's `pairToolDetails` does, and the `⏺`/`⎿` lines are
+  dropped from the text where cards are drawn (`StripToolTraceLines`). A
+  turn that only called tools shows its cards, not "(empty)".
+- **Composer.** One rounded card for the message, its bar and **Send**,
+  which is the web's filled primary (`PaintSendButton` paints the style's
+  background and its hover animations) and turns quiet as **Stop**.
+- **Controls.** `buttonstyle` is a flat `--surface-2` with a
+  `--border-strong` edge, so its hover animations show; tab pages sit on
+  the page with no frame. The type scale steps up by one (`TXT_TITLE` 13,
+  `TXT_BODY` 12, buttons 12).
+
 ## Web UI parity pass (2026-12)
 
 The web UI went through a tab-by-tab pass that made every tab read alike: a
