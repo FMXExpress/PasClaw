@@ -1945,17 +1945,44 @@ begin
 end;
 
 function WrappedLines(const Text: string; Size, Width: Single): Integer;
-{ The lines a word-wrapped label takes for Text at Width: each paragraph's
-  measured width over the box, at least one. Words wrap early, so a part
-  line is counted whole. }
+{ The lines a word-wrapped label takes for Text at Width, wrapped word by
+  word as the label wraps it, each word with an allowance for a renderer
+  that draws wider than the canvas measures (Wine, by a few per cent). Dividing a whole
+  paragraph's width by the box counted a line too many whenever the last
+  line was short, and left a blank line under the text. }
 var
+  LineW: Single;
   Para: string;
+  SpaceW: Single;
+  W: Single;
+  Tok: string;
 begin
   if Width <= 0 then
     Exit(1);
+  SpaceW := (TextWidthAt('x x', Size) - TextWidthAt('xx', Size)) * 1.08;
   Result := 0;
   for Para in Text.Replace(#13#10, #10).Replace(#13, #10).Split([#10]) do
-    Inc(Result, Max(1, Ceil(MeasuredWidth(Para, Size) / Width)));
+  begin
+    Inc(Result);
+    LineW := 0;
+    for Tok in Para.Split([' ']) do
+    begin
+      W := TextWidthAt(Tok, Size) * 1.08;
+      if (LineW > 0) and (LineW + W > Width) then
+      begin
+        Inc(Result);
+        LineW := 0;
+      end;
+      LineW := LineW + W;
+      { a word longer than the line is broken across lines }
+      while LineW > Width do
+      begin
+        Inc(Result);
+        LineW := LineW - Width;
+      end;
+      LineW := LineW + SpaceW;
+    end;
+  end;
   Result := Max(1, Result);
 end;
 
@@ -5989,8 +6016,19 @@ begin
 
   AddCaption(FChatParamsLayout, 'Preset', GAP_M);
   Row := TopRow(FChatParamsLayout, FIELD_H, 0);
-  { two right-aligned buttons: FMX orders them by their right edges, so
-    each is placed where it belongs before it is aligned }
+  { Save, then Delete at the edge, as the web's. Each Align lays the row out
+    at once, so a right-aligned control made later, from past the edge,
+    goes outside the ones already there: the inner one is made first. }
+  FPresetSaveButton := TButton.Create(Self);
+  FPresetSaveButton.Parent := Row;
+  FPresetSaveButton.Position.X := 10000;
+  FPresetSaveButton.Align := TAlignLayout.Right;
+  FPresetSaveButton.Width := 62;
+  FPresetSaveButton.Text := 'Save';
+  FPresetSaveButton.Hint := 'Save the system prompt above as a preset';
+  FPresetSaveButton.OnClick := SavePresetClick;
+  SetControlMargins(FPresetSaveButton, GAP_XS, 0, 0, 0);
+
   FPresetDeleteButton := TButton.Create(Self);
   FPresetDeleteButton.Parent := Row;
   FPresetDeleteButton.Position.X := 10000;
@@ -6000,16 +6038,6 @@ begin
   FPresetDeleteButton.Hint := 'Delete the selected preset';
   FPresetDeleteButton.OnClick := DeletePresetClick;
   SetControlMargins(FPresetDeleteButton, GAP_XS, 0, 0, 0);
-
-  FPresetSaveButton := TButton.Create(Self);
-  FPresetSaveButton.Parent := Row;
-  FPresetSaveButton.Position.X := 5000;
-  FPresetSaveButton.Align := TAlignLayout.Right;
-  FPresetSaveButton.Width := 62;
-  FPresetSaveButton.Text := 'Save';
-  FPresetSaveButton.Hint := 'Save the system prompt above as a preset';
-  FPresetSaveButton.OnClick := SavePresetClick;
-  SetControlMargins(FPresetSaveButton, GAP_XS, 0, 0, 0);
 
   FPromptPresetCombo := TComboBox.Create(Self);
   FPromptPresetCombo.Parent := Row;
@@ -6136,7 +6164,7 @@ procedure TMasterDetailForm.FitDetailsSections;
     L.Visible := L.Text <> '';
     if L.Visible then
       L.Height := WrappedLines(L.Text, L.TextSettings.Font.Size, TextW) *
-        (L.TextSettings.Font.Size + 7) + 2;
+        (L.TextSettings.Font.Size + 5) + 2;
   end;
 
 var
@@ -6211,17 +6239,19 @@ var
     SetControlMargins(Sw, 0, (CTX_LEGEND_ROW_H - 10) / 2, GAP_S,
       (CTX_LEGEND_ROW_H - 10) / 2);
 
+    { the count, then its share at the edge, as the web's: a right-aligned
+      label made later, from past the edge, goes outside the one before }
+    L := DetailsLabel(Row, GroupThousands(Tokens), UI_TEXT, TXT_BODY, False);
+    L.Position.X := 10000;
+    L.Align := TAlignLayout.Right;
+    L.Width := 76;
+    L.TextSettings.HorzAlign := TTextAlign.Trailing;
+
     L := DetailsLabel(Row, TokenPercent(Tokens, FContextWhole), UI_MUTED,
       TXT_BODY, False);
     L.Position.X := 10000;
     L.Align := TAlignLayout.Right;
     L.Width := 46;
-    L.TextSettings.HorzAlign := TTextAlign.Trailing;
-
-    L := DetailsLabel(Row, GroupThousands(Tokens), UI_TEXT, TXT_BODY, False);
-    L.Position.X := 5000;
-    L.Align := TAlignLayout.Right;
-    L.Width := 76;
     L.TextSettings.HorzAlign := TTextAlign.Trailing;
 
     L := DetailsLabel(Row, Name, UI_CHROME_TEXT, TXT_BODY, False);
@@ -30365,12 +30395,33 @@ var
         Clear(TRectangle(R.Children[I]));
   end;
 
+var
+  Anims: TArray<TFmxObject>;
+  I: Integer;
+  Txt: TFmxObject;
 begin
   if not (Sender is TStyledControl) then
     Exit;
   Bg := TStyledControl(Sender).FindStyleResource('background');
   if Bg is TRectangle then
     Clear(TRectangle(Bg));
+  { A button's caption ink is ours (a header tab's is set by RenderNavTab),
+    but the light book animates a focused button's text to white and, on
+    blur, back to the style's own grey -- which left every tab that had been
+    clicked grey. The frame is gone, so that pairing has nothing to match;
+    this copy of the style drops it. }
+  if Sender is TButton then
+  begin
+    Txt := TStyledControl(Sender).FindStyleResource('text');
+    if Txt <> nil then
+    begin
+      for I := 0 to Txt.ChildrenCount - 1 do
+        if Txt.Children[I] is TAnimation then
+          Anims := Anims + [Txt.Children[I]];
+      for I := 0 to High(Anims) do
+        Anims[I].Free;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.PromptMemoEnter(Sender: TObject);
