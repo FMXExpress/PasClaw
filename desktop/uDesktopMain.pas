@@ -189,6 +189,21 @@ type
     { Chat keys with a turn in flight, each a TChatRun (implementation). }
     FChatRuns: TDictionary<string, TObject>;
     FChatSendBtns: TDictionary<string, TButton>;
+    (* Send to background, beside Send: shown while the chat's turn waits on
+       a subagent -- a `spawn` call with no result yet. FChatSpawns counts
+       those per chat, from the turn's tool events. *)
+    FChatBgBtns: TDictionary<string, TButton>;
+    FChatSpawns: TDictionary<string, Integer>;
+    (* Subagents this desktop sent to the background, handle -> chat key.
+       When one is done and its chat is open and idle, the chat carries on
+       with its result (BgAwayCheck), as it would have had the turn waited.
+       FBgDone is what the event thread saw finish (under FCmdLock);
+       FBgChecking / FBgAgain keep one check per chat at a time, with one
+       more pass when asked meanwhile. *)
+    FBgAway: TDictionary<string, string>;
+    FBgDone: TStringList;
+    FBgChecking: TStringList;
+    FBgAgain: TStringList;
     (* Agents and teams. The roster's rows run parallel to FAgentRows; an
        agent event (set off-thread) re-reads it, and activity lines are
        queued under FCmdLock for the timer to show. *)
@@ -719,6 +734,12 @@ type
     procedure LoadChatHistory(const Key: string; Force: Boolean = False);
     { Send, or -- while a turn runs -- Steer (text in the box) or Stop. }
     procedure UpdateChatButton(const Key: string);
+    { Send to background: the subagent the chat's turn waits on goes on
+      without it (POST /v1/background/detach). }
+    procedure ChatBgClick(Sender: TObject);
+    { A chat with subagents it sent away: when they are done and it is open
+      and idle, it carries on with their results. }
+    procedure BgAwayCheck(const Key: string);
     { A turn of Text in a chat window that is already open. Mode is the
       turn's mode for the gateway ('plan', 'build'); '' for its default. }
     procedure RunChatTurn(const Project, Text: string; const Mode: string = '');
@@ -1175,6 +1196,12 @@ begin
   FChatSessions := TDictionary<string, string>.Create;
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
+  FChatBgBtns := TDictionary<string, TButton>.Create;
+  FChatSpawns := TDictionary<string, Integer>.Create;
+  FBgAway := TDictionary<string, string>.Create;
+  FBgDone := TStringList.Create;
+  FBgChecking := TStringList.Create;
+  FBgAgain := TStringList.Create;
   FCmdLock := TCriticalSection.Create;
   { What to open once connected: --open <project>, --open=<project>, the web
     desktop's link (/desktop?open=<project>), or PASCLAW_OPEN. }
@@ -1412,6 +1439,12 @@ begin
   FreeAndNil(FBrowsers);
   DiscardHtmlFiles;
   FreeAndNil(FChatSendBtns);
+  FreeAndNil(FChatBgBtns);
+  FreeAndNil(FChatSpawns);
+  FreeAndNil(FBgAway);
+  FreeAndNil(FBgDone);
+  FreeAndNil(FBgChecking);
+  FreeAndNil(FBgAgain);
   FreeAndNil(FCommands);
   FreeAndNil(FAgentActivity);
   FreeAndNil(FFactories);
@@ -1700,6 +1733,8 @@ begin
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
       FChatSendBtns.Remove(Key);
+      FChatBgBtns.Remove(Key);
+      FChatSpawns.Remove(Key);
       FChatHistory.Remove(Key);
       { a turn still running finishes on the gateway, and is filed there;
         its run object belongs to the worker, which frees it }
@@ -3696,6 +3731,17 @@ begin
     FNeedsDirty := True;
     FFactoryDirty := True;
   end;
+  { A background job finished: if this desktop sent it away from a chat,
+    that chat may carry on. Only recorded here; the timer checks. }
+  if (Ev.EvType = 'background_done') and (Ev.Id <> '') then
+  begin
+    FCmdLock.Acquire;
+    try
+      FBgDone.Add(Ev.Id);
+    finally
+      FCmdLock.Release;
+    end;
+  end;
   { Still worker-thread rules: this only builds strings and appends them to
     a locked list. The timer presents them. }
   NoteEvent(Ev);
@@ -3976,6 +4022,26 @@ begin
   try
     for I := 0 to Cmds.Count - 1 do
       RunDesktopCommand(Cmds[I]);
+  finally
+    Cmds.Free;
+  end;
+  { Background jobs that finished: the chats that sent them away check. }
+  Cmds := nil;
+  FCmdLock.Acquire;
+  try
+    if FBgDone.Count > 0 then
+    begin
+      Cmds := TStringList.Create;
+      Cmds.Assign(FBgDone);
+      FBgDone.Clear;
+    end;
+  finally
+    FCmdLock.Release;
+  end;
+  if Cmds <> nil then
+  try
+    for I := 0 to Cmds.Count - 1 do
+      if FBgAway.TryGetValue(Cmds[I], Key) then BgAwayCheck(Key);
   finally
     Cmds.Free;
   end;
@@ -4432,7 +4498,7 @@ var
   W: TRetroWindow;
   Log, Input: TMemo;
   Bar: TLayout;
-  Send, Vers: TButton;
+  Send, Vers, BgBtn: TButton;
   Row: TProjectRow;
   Title: string;
   Flow: TVertScrollBox;
@@ -4496,6 +4562,21 @@ begin
   Vers.OnClick := ViewVersionClick;
   { a project's app has versions; the shell and plain chats have none }
   Vers.Visible := not IsSyntheticChat(Project);
+
+  { Only while the turn waits on a subagent: UpdateChatButton shows it. }
+  BgBtn := TButton.Create(W);
+  BgBtn.Parent := Bar;
+  BgBtn.Align := TAlignLayout.Right;
+  BgBtn.Width := 132;
+  BgBtn.Margins.Left := 4;
+  BgBtn.Text := 'Send to background';
+  BgBtn.Hint := 'The chat carries on without waiting; the subagent''s result ' +
+                'comes back to it when it is done';
+  BgBtn.ShowHint := True;
+  BgBtn.TagString := Project;
+  BgBtn.OnClick := ChatBgClick;
+  BgBtn.Visible := False;
+  FChatBgBtns.AddOrSetValue(Project, BgBtn);
   MarkLayoutDirty;
 
   Input := TMemo.Create(W);
@@ -4572,6 +4653,8 @@ begin
   ShowStreaming(Project, False);
   { What was said here before, from this desktop or the web one. }
   LoadChatHistory(Project);
+  { a subagent sent away from it may have finished while it was closed }
+  BgAwayCheck(Project);
 end;
 
 
@@ -5148,8 +5231,18 @@ procedure TFormMain.StreamTool(const Key, Kind, Name, Detail: string;
 var
   Line: string;
   Log: TMemo;
+  Open: Integer;
 begin
   if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
+  { a subagent the turn now waits on, or one that came back }
+  if Name = 'spawn' then
+  begin
+    if not FChatSpawns.TryGetValue(Key, Open) then Open := 0;
+    if Kind = 'call' then Inc(Open)
+    else if Open > 0 then Dec(Open);
+    FChatSpawns.AddOrSetValue(Key, Open);
+    UpdateChatButton(Key);
+  end;
   if Kind = 'call' then
   begin
     Line := '  * ' + Name;
@@ -5264,7 +5357,11 @@ var
   B: TButton;
   Input: TMemo;
   Run: TObject;
+  Open: Integer;
 begin
+  if FChatBgBtns.TryGetValue(Key, B) then
+    B.Visible := FChatRuns.ContainsKey(Key) and FChatSpawns.TryGetValue(Key, Open) and
+                 (Open > 0);
   if not FChatSendBtns.TryGetValue(Key, B) then Exit;
   if not FChatRuns.TryGetValue(Key, Run) then
   begin
@@ -5404,6 +5501,7 @@ begin
   Run.Form := Self;
   Run.Key := Project;
   FChatRuns.AddOrSetValue(Project, Run);
+  FChatSpawns.AddOrSetValue(Project, 0);
   UpdateChatButton(Project);
   Reply := '';
   Err := '';
@@ -5418,11 +5516,148 @@ begin
         { Only this turn's entry: the window may have closed and opened again,
           with a turn of its own. }
         if FChatRuns.TryGetValue(Project, Cur) and (Cur = Run) then
+        begin
           FChatRuns.Remove(Project);
+          FChatSpawns.Remove(Project);
+        end;
         UpdateChatButton(Project);
         FinishChatTurn(Project, Reply, Err);
       finally
         Run.Free;
+      end;
+      { a subagent it sent away may be done already }
+      BgAwayCheck(Project);
+    end);
+end;
+
+procedure TFormMain.ChatBgClick(Sender: TObject);
+var
+  B: TButton;
+  Key, Session, Title, Err: string;
+  Handles: TClientStrings;
+  Ok: Boolean;
+begin
+  B := Sender as TButton;
+  Key := B.TagString;
+  Session := ChatSessionFor(Key, Title);
+  if Session = '' then Exit;
+  B.Enabled := False;
+  B.Text := 'Sending...';
+  Ok := False;
+  Err := '';
+  Async('Background',
+    procedure
+    begin
+      Ok := FClient.DetachBackground(Session, Handles, Err);
+    end,
+    procedure
+    var
+      Btn: TButton;
+      Log: TMemo;
+      I: Integer;
+      Line: string;
+    begin
+      if FChatBgBtns.TryGetValue(Key, Btn) then
+      begin
+        Btn.Enabled := True;
+        Btn.Text := 'Send to background';
+      end;
+      if Ok then
+      begin
+        Line := '';
+        for I := 0 to High(Handles) do
+        begin
+          FBgAway.AddOrSetValue(Handles[I], Key);
+          if Line <> '' then Line := Line + ', ';
+          Line := Line + Handles[I];
+        end;
+        Line := 'sent ' + Line + ' to the background -- the chat carries on, ' +
+                'and picks up its result when it is done';
+      end
+      else
+        Line := 'send to background: ' + Err;
+      if not FChatWins.ContainsKey(Key) then Exit;
+      { Into the live view while the turn streams, and into the transcript. }
+      if FChatLogs.TryGetValue(Key, Log) and (Log <> nil) then
+      begin
+        Log.Lines.Add('    ' + Line);
+        Log.GoToTextEnd;
+      end;
+      if Ok then AppendTurn(Key, 'tool', Line) else AppendTurn(Key, 'toolerr', Line);
+      Say(Line);
+    end);
+end;
+
+procedure TFormMain.BgAwayCheck(const Key: string);
+var
+  Handles: TClientStrings;
+  Jobs: TArray<TBackgroundJobRow>;
+  Found: TArray<Boolean>;
+  P: TPair<string, string>;
+begin
+  { One check per chat at a time; one asked for meanwhile -- a job finishing
+    while this one read it as still running -- makes it look again. }
+  if FBgChecking.IndexOf(Key) >= 0 then
+  begin
+    if FBgAgain.IndexOf(Key) < 0 then FBgAgain.Add(Key);
+    Exit;
+  end;
+  { later: when its window is open and idle }
+  if not FChatWins.ContainsKey(Key) or FChatRuns.ContainsKey(Key) then Exit;
+  SetLength(Handles, 0);
+  for P in FBgAway do
+    if P.Value = Key then
+    begin
+      SetLength(Handles, Length(Handles) + 1);
+      Handles[High(Handles)] := P.Key;
+    end;
+  if Length(Handles) = 0 then Exit;
+  FBgChecking.Add(Key);
+  SetLength(Jobs, Length(Handles));
+  SetLength(Found, Length(Handles));
+  Async('Background',
+    procedure
+    var
+      I: Integer;
+    begin
+      for I := 0 to High(Handles) do
+        Found[I] := FClient.BackgroundJob(Handles[I], Jobs[I]);
+    end,
+    procedure
+    var
+      I, N: Integer;
+      Agents, Ready: TClientStrings;
+    begin
+      N := FBgChecking.IndexOf(Key);
+      if N >= 0 then FBgChecking.Delete(N);
+      SetLength(Agents, 0);
+      SetLength(Ready, 0);
+      for I := 0 to High(Handles) do
+      begin
+        if Found[I] and not Jobs[I].Finished then Continue;   { still at work }
+        FBgAway.Remove(Handles[I]);                           { finished, or gone }
+        { Already folded into a turn, or stopped: nothing to carry on with. }
+        if Found[I] and not Jobs[I].Delivered and (Jobs[I].State <> 'cancelled') then
+        begin
+          SetLength(Agents, Length(Agents) + 1);
+          Agents[High(Agents)] := Jobs[I].Agent;
+          SetLength(Ready, Length(Ready) + 1);
+          Ready[High(Ready)] := Handles[I];
+        end;
+      end;
+      if Length(Ready) > 0 then
+      begin
+        if FChatWins.ContainsKey(Key) and not FChatRuns.ContainsKey(Key) then
+          RunChatTurn(Key, BackgroundCarryOnText(Agents, Ready))
+        else
+          for I := 0 to High(Ready) do
+            FBgAway.AddOrSetValue(Ready[I], Key);   { not now: kept for the next check }
+      end;
+      N := FBgAgain.IndexOf(Key);
+      if N >= 0 then
+      begin
+        FBgAgain.Delete(N);
+        BgAwayCheck(Key);
       end;
     end);
 end;

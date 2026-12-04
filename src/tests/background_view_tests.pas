@@ -15,7 +15,12 @@ program background_view_tests;
       same system prompt; refused for a shell job, a running job, an empty
       message and an unknown handle;
     - BoundTranscript: the caps hold, the first message stays, no tool
-      result is left leading without its call, big arguments stay JSON.
+      result is left leading without its call, big arguments stay JSON;
+    - detach: a running `spawn` is listed with "foreground" and
+      "can_detach"; POST /v1/background/detach {"session"} and
+      POST .../<handle>/detach send it to the background (200, the
+      handles), its call returning at once; again, or for a background or
+      finished job, 409 with a reason; no session 400; nothing running 404.
 
   A fake provider echoes the last user message, and blocks on a task that
   starts with BLOCK until the test lets it go. No network, no model.
@@ -560,6 +565,140 @@ var
   Provider: ILLMProvider;
   Reg: TToolRegistry;
   Coord: TBackgroundSpawnCoordinator;
+
+type
+  TSpawnCaller = class(TThread)
+  public
+    Tool: TSpawnTool;
+    Args, Res, Err: string;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TSpawnCaller.Execute;
+begin
+  Res := Tool.Run(Args, Err);
+end;
+
+function WaitForeground(const Prompt: string): string;
+var
+  Root, O: TJsonObject;
+  Jobs: TJsonArray;
+  St, i, Tries: Integer;
+begin
+  Result := '';
+  for Tries := 1 to 250 do
+  begin
+    Root := Route('GET', '/v1/background', '', St);
+    try
+      Jobs := Root.ChildArray('jobs');
+      if Jobs <> nil then
+        for i := 0 to Jobs.Count - 1 do
+        begin
+          O := Jobs.ItemObject(i);
+          if (O <> nil) and (O.GetStr('prompt') = Prompt) and O.GetBool('foreground') then
+          begin
+            AssertTrue(O.GetBool('can_detach'), 'a running spawn can be sent: can_detach');
+            Exit(O.GetStr('handle'));
+          end;
+        end;
+    finally
+      Root.Free;
+    end;
+    Sleep(20);
+  end;
+end;
+
+procedure TestDetachRoute(Coord: TBackgroundSpawnCoordinator; Reg: TToolRegistry;
+  const Provider: ILLMProvider);
+var
+  Tool: TSpawnTool;
+  Caller: TSpawnCaller;
+  O: TJsonObject;
+  St: Integer;
+  H, H2: string;
+  Deadline: TDateTime;
+begin
+  { jobs started outside a turn report to the coordinator's key: the chat }
+  Coord.SetKey('chat-detach');
+  Tool := RegisterSpawnTool(Reg, MakeCtx(Provider, Reg), MakeSpecs);
+
+  O := Route('POST', '/v1/background/detach', '{}', St);
+  AssertEq(IntToStr(St), '400', 'detach needs the chat');
+  O.Free;
+  O := Route('POST', '/v1/background/detach', '{"session":"chat-detach"}', St);
+  AssertEq(IntToStr(St), '404', 'nothing running in the chat: 404');
+  AssertContains(O.GetStr('error'), 'no subagent is running', 'and it says so');
+  O.Free;
+  O := Route('GET', '/v1/background/detach', '', St);
+  AssertEq(IntToStr(St), '405', 'detach is POST only');
+  O.Free;
+
+  { by the chat }
+  GRelease.ResetEvent;
+  Caller := TSpawnCaller.Create(True);
+  try
+    Caller.Tool := Tool;
+    Caller.Args := '{"agent":"researcher","prompt":"BLOCK by chat"}';
+    Caller.Start;
+    H := WaitForeground('BLOCK by chat');
+    AssertTrue(H <> '', 'the running spawn is listed, in the foreground');
+    O := Route('POST', '/v1/background/detach', '{"session":"chat-detach"}', St);
+    AssertEq(IntToStr(St), '200', 'sent to the background by its chat');
+    AssertTrue(O.GetBool('ok'), 'ok');
+    AssertContains(O.ToJSON, H, 'and the handle is listed');
+    O.Free;
+    Deadline := IncSecond(Now, 3);
+    while not Caller.Finished and (Now < Deadline) do Sleep(20);
+    AssertTrue(Caller.Finished, 'its call returned at once');
+    AssertContains(Caller.Res, 'to the background as job ' + H, 'telling the model');
+    O := Route('POST', '/v1/background/' + H + '/detach', '', St);
+    AssertEq(IntToStr(St), '409', 'already in the background: 409');
+    AssertEq(O.GetStr('reason'), 'background', 'with the reason');
+    O.Free;
+  finally
+    GRelease.SetEvent;
+    Deadline := IncSecond(Now, 5);
+    while not Caller.Finished and (Now < Deadline) do Sleep(20);
+    Caller.Free;
+  end;
+  WaitDone(Coord, H);
+  O := Route('GET', '/v1/background/' + H, '', St);
+  AssertTrue(not O.GetBool('foreground') and not O.GetBool('can_detach'),
+             'finished in the background: neither foreground nor detachable');
+  O.Free;
+
+  { by its handle }
+  GRelease.ResetEvent;
+  Caller := TSpawnCaller.Create(True);
+  try
+    Caller.Tool := Tool;
+    Caller.Args := '{"agent":"researcher","prompt":"BLOCK by handle"}';
+    Caller.Start;
+    H2 := WaitForeground('BLOCK by handle');
+    AssertTrue(H2 <> '', 'the second spawn is listed');
+    O := Route('POST', '/v1/background/' + H2 + '/detach', '', St);
+    AssertEq(IntToStr(St), '200', 'sent to the background by its handle');
+    O.Free;
+    Deadline := IncSecond(Now, 3);
+    while not Caller.Finished and (Now < Deadline) do Sleep(20);
+    AssertTrue(Caller.Finished, 'its call returned at once too');
+  finally
+    GRelease.SetEvent;
+    Deadline := IncSecond(Now, 5);
+    while not Caller.Finished and (Now < Deadline) do Sleep(20);
+    Caller.Free;
+  end;
+  WaitDone(Coord, H2);
+  O := Route('POST', '/v1/background/' + H2 + '/detach', '', St);
+  AssertEq(IntToStr(St), '409', 'a finished job: 409');
+  O.Free;
+  O := Route('POST', '/v1/background/bg-000000/detach', '', St);
+  AssertEq(IntToStr(St), '404', 'an unknown handle: 404');
+  O.Free;
+  WriteLn('  ok: detach routes: by chat and by handle, and their refusals');
+end;
+
 begin
   GSeenLock := TCriticalSection.Create;
   GRelease := TEvent.Create(nil, True, True, '');
@@ -571,5 +710,6 @@ begin
   TestListingJSON(Coord);
   TestRetention;
   TestFollowUp;
+  TestDetachRoute(Coord, Reg, Provider);
   WriteLn('background_view_tests: OK');
 end.

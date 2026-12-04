@@ -477,6 +477,8 @@ var
   Msgs: TChatMessages;
   Taken, Sibs: TClientStrings;
   TRs: TTaskRows;
+  BJ: TBackgroundJobRow;
+  BgHandles: TClientStrings;
   TE: TTaskEdit;
   ARs: TActivityRows;
   ArchivedN: Integer;
@@ -679,6 +681,26 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
     '"detail":"app/index.html"}', Ev) and (Ev.Id = 'dev') and
     (Ev.Line = 'write_file(app/index.html)'), 'and its activity says what it is doing');
+
+  { ---- background work: a subagent sent away, and the chat carrying on ---- }
+  ExpectTrue(ParseBackgroundJob('{"handle":"bg-1a2b3c","kind":"subagent","agent":"researcher",' +
+    '"state":"running","finished_at":null,"session":"desktop-shop","delivered":false,' +
+    '"foreground":true,"can_detach":true}', BJ), 'a running job decodes');
+  ExpectTrue((BJ.Handle = 'bg-1a2b3c') and (BJ.Agent = 'researcher') and
+             (BJ.Session = 'desktop-shop') and BJ.Foreground and not BJ.Finished and
+             not BJ.Delivered, 'its handle, agent, chat, and that its turn waits on it');
+  ExpectTrue(ParseBackgroundJob('{"handle":"bg-1a2b3c","state":"done","finished_at":1796330000,' +
+    '"delivered":true,"foreground":false}', BJ) and BJ.Finished and BJ.Delivered and
+    not BJ.Foreground, 'a finished job, its result delivered');
+  ExpectTrue(not ParseBackgroundJob('{"error":"no background job with handle bg-x"}', BJ),
+    'an error body is not a job');
+  ExpectTrue(ParseDesktopEvent('{"type":"background_done","session":"desktop-shop",' +
+    '"handle":"bg-1a2b3c","kind":"subagent","summary":"done: researcher"}', Ev) and
+    (Ev.Id = 'bg-1a2b3c') and (Ev.Session = 'desktop-shop') and (Ev.Line = 'done: researcher'),
+    'a background_done event names the job and its chat');
+  ExpectStr(BackgroundCarryOnText(['researcher', ''], ['bg-1a2b3c', 'bg-4d5e6f']),
+    '[Background] researcher (bg-1a2b3c), subagent (bg-4d5e6f) finished. Its result is with you now; carry on.',
+    'the chat carries on in the web UI''s words');
 
   { ---- the board: tasks, edits, history ---- }
   TRs := ParseTasks('{"tasks":[{"id":"T0002","title":"Ship","status":"review",' +
@@ -1174,6 +1196,12 @@ begin
       starting something. }
     ExpectTrue(not C.RunApp(Slug, Run, Val), 'running an appless project fails');
     ExpectTrue(Val <> '', 'with a reason: ' + Val);
+
+    { ------------------------------------------------ background work -- }
+    ExpectTrue(not C.DetachBackground('no-such-chat', BgHandles, Val),
+               'nothing to send to the background in a chat with no subagent running');
+    ExpectTrue(Pos('no subagent is running', Val) > 0, 'and it says so: ' + Val);
+    ExpectTrue(not C.BackgroundJob('bg-000000', BJ), 'an unknown job is no job');
 
     ExpectTrue(C.DeleteProject(Slug), 'project deleted');
     ExpectTrue(not C.Project(Slug, P), 'deleted project is gone');

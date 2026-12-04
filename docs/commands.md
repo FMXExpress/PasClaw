@@ -141,6 +141,8 @@ pasclaw tui --advisor gemini:gemini-3-pro    # or --no-advisor; /advisor in the 
 
 Full-screen terminal UI. **Delphi build**: positioned two-pane (`MVCFramework.Console`-backed) — session list on the left, chat history + input on the right. **Tab** swaps focus; in the session pane **Up/Down** navigates, **Enter** loads, **N** new session, **D** then **Y** deletes, **R** refreshes. Background-thread turn runs (UI keeps redrawing). `/theme`, `/model`, `/stats` modals. **FPC build** stays on the original line-based ANSI renderer (no session list pane yet).
 
+While a turn waits on a subagent (a `spawn` call), the footer says so and **Ctrl-G** sends it to the background; in the FPC build the REPL prints the hint once and takes `/bg`, typed while the turn runs. The turn carries on without it, and when the job is done and no turn is running the TUI carries on the chat with its result. With `--attach` the turn runs on the gateway, so use the web UI, the desktop, Studio or `POST /v1/background/detach` there. See [Tools → spawn](./tools.md#spawnagent-prompt-synchronous).
+
 ## auth
 
 ```sh

@@ -202,6 +202,35 @@ type
     FBgDetailSeq: Integer;
     FBgOpenHandle: string;
     FBgOpenRunning: Boolean;
+    { The running jobs a turn is waiting on (a `spawn`, not in the
+      background yet), from the last list load; the open job's chat, and
+      the button that sends it to the background. }
+    FBgInTurn: TArray<string>;
+    FBgOpenSession: string;
+    FBgDetachButton: TButton;
+    { What Studio sent to the background, by chat: the handles not done
+      yet. When one is done and the turn it left has ended, the chat
+      carries on with its result (BgAwayCheck). The chats a check is
+      running for (True: look once more when it ends), and the 3 s look
+      while a chat that waits on one is open and idle. }
+    FBgAway: TDictionary<string, TArray<string>>;
+    FBgAwayChecks: TDictionary<string, Boolean>;
+    FBgAwayTimer: TTimer;
+    { The running turn's chat (a new chat's id is known once the gateway
+      has made it); the subagent the turn is waiting on, if any (its agent,
+      '' when the call names none); Send to background in the composer,
+      its request in flight, and what came of it. }
+    FChatTurnSessionId: string;
+    FChatSpawnOpen: Boolean;
+    FChatSpawnAgent: string;
+    { While a turn runs, a look at the gateway's jobs for one it waits on
+      (ChatSpawnTick), and that look in flight. }
+    FChatSpawnTimer: TTimer;
+    FChatSpawnPolling: Boolean;
+    FChatBgButton: TButton;
+    FChatBgSending: Boolean;
+    FChatBgNote: string;
+    FChatBgNoteErr: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
     FIconButtons: Boolean;
@@ -894,6 +923,19 @@ type
     procedure BgPollTick(Sender: TObject);
     procedure BgStopClick(Sender: TObject);
     procedure BgSendClick(Sender: TObject);
+    procedure BgDetachClick(Sender: TObject);
+    procedure BgAwayAdd(const SessionId: string; const Handles: TArray<string>);
+    procedure BgAwayArm;
+    procedure BgAwayTick(Sender: TObject);
+    procedure BgAwayCheck(const SessionId: string);
+    procedure BgAwayCheckOnce(const SessionId: string);
+    procedure BgAwayCheckLanded(const SessionId: string;
+      const Dropped, Ready, Agents: TArray<string>);
+    procedure BgAwayCheckDone(const SessionId: string);
+    procedure BgAwayCarryOn(const Text: string);
+    procedure ChatBgSendClick(Sender: TObject);
+    procedure ChatSpawnTrack(const ToolJson: string);
+    procedure ChatSpawnTick(Sender: TObject);
     procedure BgCopyClick(Sender: TObject);
     procedure BgMessageKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
@@ -1832,6 +1874,150 @@ begin
   end;
 end;
 
+function OpenSpawnAgent(const ToolJson: string; out Agent: string): Boolean;
+(* Whether the turn is waiting on a subagent: a `spawn` call in the tool
+   side-channel (RawToolDetailsToJson's array of pasclaw-tool events,
+   {"t":"call","name","args"} then {"t":"result","name","result"|"err"})
+   with no result yet. A result goes to the earliest call still open with
+   its name, else to the earliest open one, as the web UI's
+   pairToolDetails pairs them, so two calls of one tool in a batch each
+   keep their own result. Agent: the "agent" the latest open spawn's
+   arguments name; '' when they name none, or were cut too short to
+   read. *)
+var
+  ArgTexts: TArray<string>;
+  Args: TJSONValue;
+  Arr: TJSONArray;
+  Closed: TArray<Boolean>;
+  Event: TJSONObject;
+  I: Integer;
+  K: Integer;
+  Kind: string;
+  Name: string;
+  Names: TArray<string>;
+  Root: TJSONValue;
+  Target: Integer;
+  V: TJSONValue;
+begin
+  Result := False;
+  Agent := '';
+  SetLength(ArgTexts, 0);
+  SetLength(Closed, 0);
+  SetLength(Names, 0);
+  Root := TJSONObject.ParseJSONValue(ToolJson);
+  try
+    if not (Root is TJSONArray) then
+      Exit;
+    Arr := TJSONArray(Root);
+    for I := 0 to Arr.Count - 1 do
+    begin
+      if not (Arr.Items[I] is TJSONObject) then
+        Continue;
+      Event := TJSONObject(Arr.Items[I]);
+      Kind := '';
+      V := Event.GetValue('t');
+      if V <> nil then
+        Kind := V.Value;
+      if Kind = '' then
+        Continue;
+      Name := '';
+      V := Event.GetValue('name');
+      if V <> nil then
+        Name := V.Value;
+      if Kind = 'call' then
+      begin
+        SetLength(Names, Length(Names) + 1);
+        Names[High(Names)] := Name;
+        SetLength(ArgTexts, Length(ArgTexts) + 1);
+        ArgTexts[High(ArgTexts)] := '';
+        V := Event.GetValue('args');
+        if V <> nil then
+          ArgTexts[High(ArgTexts)] := V.Value;
+        SetLength(Closed, Length(Closed) + 1);
+        Closed[High(Closed)] := False;
+        Continue;
+      end;
+      Target := -1;
+      for K := 0 to High(Names) do
+        if (not Closed[K]) and (Names[K] = Name) then
+        begin
+          Target := K;
+          Break;
+        end;
+      if Target < 0 then
+        for K := 0 to High(Names) do
+          if not Closed[K] then
+          begin
+            Target := K;
+            Break;
+          end;
+      if Target >= 0 then
+        Closed[Target] := True;
+    end;
+  finally
+    Root.Free;
+  end;
+  for K := High(Names) downto 0 do
+    if (Names[K] = 'spawn') and not Closed[K] then
+    begin
+      Args := TJSONObject.ParseJSONValue(ArgTexts[K]);
+      try
+        if Args is TJSONObject then
+        begin
+          V := TJSONObject(Args).GetValue('agent');
+          if V <> nil then
+            Agent := Trim(V.Value);
+        end;
+      finally
+        Args.Free;
+      end;
+      Exit(True);
+    end;
+end;
+
+function DetachableSpawnAgent(const JobsJson, SessionId: string;
+  out Agent: string): Boolean;
+(* Whether GET /v1/background ({"jobs":[...]}) lists a job of chat
+   SessionId that its turn waits on and can stop waiting on ("can_detach":
+   true). Agent: that job's "agent". *)
+var
+  Arr: TJSONValue;
+  I: Integer;
+  Job: TJSONObject;
+  Root: TJSONValue;
+  V: TJSONValue;
+begin
+  Result := False;
+  Agent := '';
+  if SessionId = '' then
+    Exit;
+  Root := TJSONObject.ParseJSONValue(JobsJson);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Arr := TJSONObject(Root).GetValue('jobs');
+    if not (Arr is TJSONArray) then
+      Exit;
+    for I := 0 to TJSONArray(Arr).Count - 1 do
+    begin
+      if not (TJSONArray(Arr).Items[I] is TJSONObject) then
+        Continue;
+      Job := TJSONObject(TJSONArray(Arr).Items[I]);
+      V := Job.GetValue('session');
+      if not (V is TJSONString) or (V.Value <> SessionId) then
+        Continue;
+      if not (Job.GetValue('can_detach') is TJSONTrue) then
+        Continue;
+      V := Job.GetValue('agent');
+      if V is TJSONString then
+        Agent := Trim(V.Value);
+      Exit(True);
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
 function JsonEditorKind(Value: TJSONValue): string;
 begin
   if Value is TJSONObject then
@@ -2016,6 +2202,8 @@ begin
   FWorkflowToolSchemas := TDictionary<string, string>.Create;
   FStyleLookupCache := TDictionary<string, Boolean>.Create;
   FStyleBookTexts := TDictionary<TStyleBook, string>.Create;
+  FBgAway := TDictionary<string, TArray<string>>.Create;
+  FBgAwayChecks := TDictionary<string, Boolean>.Create;
 
   LoadStyleBooks;
   BuildInterface;
@@ -2049,6 +2237,10 @@ begin
   UninstallLinuxAccessibility(Self);
   if FRelayWorkerTimer <> nil then
     FRelayWorkerTimer.Enabled := False;
+  if FBgAwayTimer <> nil then
+    FBgAwayTimer.Enabled := False;
+  if FChatSpawnTimer <> nil then
+    FChatSpawnTimer.Enabled := False;
   if FRelayWorkerProcessHandle <> 0 then
   begin
     if RelayWorkerRunning then
@@ -2067,6 +2259,9 @@ begin
   FWorkflowToolSchemas.Free;
   FStyleLookupCache.Free;
   FStyleBookTexts.Free;
+  { nil, not just freed: the checks that use them test for nil }
+  FreeAndNil(FBgAway);
+  FreeAndNil(FBgAwayChecks);
   FNavButtons.Free;
   FPaneMemos.Free;
   FTabNotices.Free;
@@ -5280,6 +5475,34 @@ begin
   FClearAttachmentsButton.Visible := False;   { appears with attachments }
   FClearAttachmentsButton.OnClick := ClearAttachmentsClick;
   SetControlMargins(FClearAttachmentsButton, GAP_S, 0, 0, 0);
+
+  { While the turn waits on a subagent (a `spawn` call with no result
+    yet), the turn can stop waiting for it: the subagent goes on as a
+    background job, and its result comes back to this chat when it is
+    done. Shown only then (UpdateComposerState). 'noicon': the caption is
+    the button, and its hint says what happens. }
+  FChatBgButton := TButton.Create(Self);
+  FChatBgButton.Parent := SendPanel;
+  FChatBgButton.Align := TAlignLayout.Right;
+  FChatBgButton.Width := 150;
+  FChatBgButton.Text := 'Send to background';
+  FChatBgButton.TagString := 'noicon';
+  FChatBgButton.Hint := 'Let the chat carry on without waiting; the result ' +
+    'comes back when the subagent is done';
+  FChatBgButton.ShowHint := True;
+  FChatBgButton.Visible := False;
+  FChatBgButton.OnClick := ChatBgSendClick;
+  SetControlMargins(FChatBgButton, GAP_S, 0, 0, 0);
+
+  FBgAwayTimer := TTimer.Create(Self);
+  FBgAwayTimer.Interval := 3000;
+  FBgAwayTimer.Enabled := False;
+  FBgAwayTimer.OnTimer := BgAwayTick;
+
+  FChatSpawnTimer := TTimer.Create(Self);
+  FChatSpawnTimer.Interval := 1500;
+  FChatSpawnTimer.Enabled := False;
+  FChatSpawnTimer.OnTimer := ChatSpawnTick;
 
   FComposerStatusLabel := TLabel.Create(Self);
   FComposerStatusLabel.Parent := SendPanel;
@@ -18625,6 +18848,22 @@ begin
   FBgStopButton.OnClick := BgStopClick;
   SetControlMargins(FBgStopButton, 0, 0, GAP_S, 0);
 
+  { A `spawn` its turn is waiting on can be sent to the background: the
+    turn carries on, and the result goes to its chat when it is done.
+    Shown only for such a job (BgOpen). }
+  FBgDetachButton := TButton.Create(Self);
+  FBgDetachButton.Parent := ActionRow;
+  FBgDetachButton.Align := TAlignLayout.Right;
+  FBgDetachButton.Width := 150;
+  FBgDetachButton.Text := 'Send to background';
+  FBgDetachButton.TagString := 'noicon';
+  FBgDetachButton.Hint := 'Its chat carries on without waiting; the result ' +
+    'goes to it when the subagent is done';
+  FBgDetachButton.ShowHint := True;
+  FBgDetachButton.Visible := False;
+  FBgDetachButton.OnClick := BgDetachClick;
+  SetControlMargins(FBgDetachButton, 0, 0, GAP_S, 0);
+
   Title := TLabel.Create(Self);
   Title.Parent := ActionRow;
   Title.Align := TAlignLayout.Client;
@@ -18730,6 +18969,56 @@ begin
     Result.Worktree := V.Value;
 end;
 
+function BgJsonFinished(Obj: TJSONObject): Boolean;
+{ A job's "finished_at" is a time once it is done, and null while it runs. }
+var
+  V: TJSONValue;
+begin
+  V := Obj.GetValue('finished_at');
+  Result := (V <> nil) and not (V is TJSONNull) and (Trim(V.Value) <> '');
+end;
+
+function BgJsonInTurn(Obj: TJSONObject): Boolean;
+{ A `spawn` its turn is still waiting on: running, but not in the
+  background yet. TBgJob has no field for it, so it is read here. }
+begin
+  Result := (Obj.GetValue('foreground') is TJSONTrue) and not BgJsonFinished(Obj);
+end;
+
+function BgJobTitleShown(const J: TBgJob; InTurn: Boolean): string;
+{ BgJobTitle, but a job its turn is waiting on says "In its turn" where
+  one in the background says "Running", as the web UI's chip does. Only a
+  subagent can be one. }
+var
+  Who: string;
+begin
+  if not InTurn then
+    Exit(BgJobTitle(J));
+  Who := Trim(J.Agent);
+  if Who = '' then
+    Who := 'Subagent';
+  Result := Who + META_SEP + 'In its turn' + META_SEP +
+    BgDurationText(J.ElapsedSec);
+end;
+
+function JsonStringItems(Obj: TJSONObject; const Name: string): TArray<string>;
+{ The strings of a JSON array field; none when it is missing. }
+var
+  I: Integer;
+  V: TJSONValue;
+begin
+  SetLength(Result, 0);
+  V := Obj.GetValue(Name);
+  if not (V is TJSONArray) then
+    Exit;
+  for I := 0 to TJSONArray(V).Count - 1 do
+    if TJSONArray(V).Items[I] is TJSONString then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := TJSONArray(V).Items[I].Value;
+    end;
+end;
+
 procedure TMasterDetailForm.BgRefresh;
 { GET /v1/background: every chat's jobs, running first, then newest. It
   fills the tab and the chat bar's Jobs count; while one runs and the tab
@@ -18772,6 +19061,7 @@ begin
           Arr: TJSONArray;
           AnyRunning: Boolean;
           I: Integer;
+          InTurn: TArray<string>;
           Jobs: TBgJobs;
           Root: TJSONValue;
           Value: TJSONValue;
@@ -18781,6 +19071,7 @@ begin
           if ErrorText <> '' then
           begin
             SetLength(FBgJobs, 0);
+            SetLength(FBgInTurn, 0);
             SetListMessage(FBgList, 'Couldn''t load the background jobs: ' + ErrorText);
             ShowLoadNotice('background', 'Couldn''t load the background jobs: ' +
               ErrorText + '. A gateway older than this Studio has no /v1/background.');
@@ -18790,6 +19081,7 @@ begin
           end;
           ClearLoadNotice('background');
           SetLength(Jobs, 0);
+          SetLength(InTurn, 0);
           Root := TJSONObject.ParseJSONValue(Text);
           try
             if Root is TJSONObject then
@@ -18803,6 +19095,11 @@ begin
                   begin
                     SetLength(Jobs, Length(Jobs) + 1);
                     Jobs[High(Jobs)] := BgJobFromJson(TJSONObject(Arr.Items[I]));
+                    if BgJsonInTurn(TJSONObject(Arr.Items[I])) then
+                    begin
+                      SetLength(InTurn, Length(InTurn) + 1);
+                      InTurn[High(InTurn)] := Jobs[High(Jobs)].Handle;
+                    end;
                   end;
               end;
             end;
@@ -18810,6 +19107,7 @@ begin
             Root.Free;
           end;
           FBgJobs := Jobs;
+          FBgInTurn := InTurn;
           BgRender;
           AnyRunning := False;
           for I := 0 to High(FBgJobs) do
@@ -18857,7 +19155,8 @@ begin
         Inc(N);
         if J.State = 'running' then
           Inc(Running);
-        Item := AddCardListItem(FBgList, BgJobTitle(J), BgJobLine(J),
+        Item := AddCardListItem(FBgList,
+          BgJobTitleShown(J, MatchStr(J.Handle, FBgInTurn)), BgJobLine(J),
           'j' + #9 + J.Handle, 58, J.State = 'running');
         SetCardHint(Item, BgJobFacts(J));
         if J.Handle = FBgOpenHandle then
@@ -18905,6 +19204,9 @@ begin
   if Handle <> FBgOpenHandle then
   begin
     FBgOpenHandle := Handle;
+    FBgOpenSession := '';
+    if FBgDetachButton <> nil then
+      FBgDetachButton.Visible := False;
     FBgDetailText := '';
     if FBgTitleLabel <> nil then
       FBgTitleLabel.Text := Handle;
@@ -18938,9 +19240,11 @@ begin
           Arr: TJSONArray;
           CallLines: TArray<string>;
           Calls: TJSONValue;
+          CanDetach: Boolean;
           Detail: string;
           Entry: string;
           I: Integer;
+          InTurn: Boolean;
           J: TBgJob;
           K: Integer;
           Msg: TJSONObject;
@@ -18964,6 +19268,7 @@ begin
             FBgStopButton.Enabled := False;
             FBgSendButton.Enabled := False;
             FBgMessageEdit.Enabled := False;
+            FBgDetachButton.Visible := False;
             Exit;
           end;
           Root := TJSONObject.ParseJSONValue(Text);
@@ -19016,14 +19321,22 @@ begin
             if (J.State = 'failed') and (J.Error <> '') then
               Detail := TrimRight(Detail) + sLineBreak + sLineBreak + 'Failed: ' + J.Error;
             Detail := TrimRight(Detail);
+            { A `spawn` its turn waits on: "In its turn", and it can be
+              sent to the background. }
+            InTurn := BgJsonInTurn(Obj);
+            CanDetach := Obj.GetValue('can_detach') is TJSONTrue;
+            FBgOpenSession := J.Session;
             if FBgTitleLabel <> nil then
             begin
-              FBgTitleLabel.Text := BgJobTitle(J);
+              FBgTitleLabel.Text := BgJobTitleShown(J, InTurn);
               FBgTitleLabel.Hint := FBgTitleLabel.Text;
             end;
             if FBgMetaLabel <> nil then
             begin
               FBgMetaLabel.Text := BgJobFacts(J);
+              if InTurn then
+                FBgMetaLabel.Text := FBgMetaLabel.Text + META_SEP +
+                  'its turn waits for it';
               FBgMetaLabel.Hint := FBgMetaLabel.Text;
             end;
             if (FBgDetailMemo <> nil) and (Detail <> FBgDetailText) then
@@ -19036,6 +19349,8 @@ begin
             FBgStopButton.Enabled := J.CanCancel;
             FBgSendButton.Enabled := J.CanMessage;
             FBgMessageEdit.Enabled := J.CanMessage;
+            FBgDetachButton.Visible := CanDetach;
+            FBgDetachButton.Enabled := CanDetach;
             FBgOpenRunning := J.State = 'running';
           finally
             Root.Free;
@@ -19238,6 +19553,551 @@ begin
     if FBgSendButton.Enabled then
       BgSendClick(nil);
   end;
+end;
+
+procedure TMasterDetailForm.BgDetachClick(Sender: TObject);
+(* POST /v1/background/<handle>/detach: the open job, a `spawn` its turn
+   is waiting on, goes to the background. The turn stops waiting (the call
+   comes back saying where the subagent went) and carries on; the
+   subagent runs on as a background job. Its chat is to carry on with the
+   result when it is done (BgAwayAdd), as the chat's own Send to
+   background does. *)
+var
+  Base: string;
+  Handle: string;
+  JobSession: string;
+  SessionId: string;
+  Token: string;
+begin
+  Handle := FBgOpenHandle;
+  if Handle = '' then
+    Exit;
+  JobSession := FBgOpenSession;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  FBgDetachButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/background/' +
+          UrlEncode(Handle) + '/detach', '', 'application/json',
+          'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Handles: TArray<string>;
+          Root: TJSONValue;
+        begin
+          SetLength(Handles, 0);
+          Root := nil;
+          if ErrorText = '' then
+            Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              if IsHttpOk(Status) then
+                Handles := JsonStringItems(TJSONObject(Root), 'detached')
+              else
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            end;
+            if (ErrorText = '') and not IsHttpOk(Status) then
+              ErrorText := Format('HTTP %d', [Status]);
+          finally
+            Root.Free;
+          end;
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('background', 'Not sent to the background: ' + ErrorText);
+            { the reload below says whether it still can go; until then
+              the button is not left dead }
+            if Handle = FBgOpenHandle then
+              FBgDetachButton.Enabled := True;
+          end
+          else
+          begin
+            if Length(Handles) = 0 then
+            begin
+              SetLength(Handles, 1);
+              Handles[0] := Handle;
+            end;
+            BgAwayAdd(JobSession, Handles);
+            ShowTabNotice('background', 'Sent to the background. Its chat ' +
+              'carries on; the result goes to it when the subagent is done.', False);
+          end;
+          FBgOpenRunning := True;   { look once more, as it settles }
+          BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatSpawnTrack(const ToolJson: string);
+{ The running turn's tool side-channel changed: is it waiting on a
+  subagent now? Send to background is offered while it is. What came of
+  an earlier send is dropped once the subagent waited on changes. }
+var
+  Agent: string;
+  Open: Boolean;
+begin
+  if not FSending then
+    Exit;
+  Open := OpenSpawnAgent(ToolJson, Agent);
+  if (Open = FChatSpawnOpen) and (Agent = FChatSpawnAgent) then
+    Exit;
+  FChatSpawnOpen := Open;
+  FChatSpawnAgent := Agent;
+  FChatBgNote := '';
+  FChatBgNoteErr := False;
+  UpdateComposerState;
+end;
+
+procedure TMasterDetailForm.ChatSpawnTick(Sender: TObject);
+(* While a turn runs: is it waiting on a subagent? Asked of the gateway --
+   a job of this chat it can stop waiting on -- as well as read off the
+   stream's tool side-channel (ChatSpawnTrack), which says so first where
+   it arrives as it is sent. It does not everywhere: WinHTTP under Wine
+   hands over a stream's last chunk only once the next one comes, and while
+   the subagent works the next one does not come. This only ever offers
+   Send to background; the side-channel's result, Send to background itself
+   and the turn's end take the offer away. *)
+var
+  Base: string;
+  SessionId: string;
+  Token: string;
+begin
+  if not FSending then
+  begin
+    FChatSpawnTimer.Enabled := False;
+    Exit;
+  end;
+  if FChatSpawnPolling or FChatSpawnOpen or FChatAbort or
+    (FChatTurnSessionId = '') then
+    Exit;
+  SessionId := FChatTurnSessionId;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FChatSpawnPolling := True;
+  TTask.Run(
+    procedure
+    var
+      Agent: string;
+      Found: Boolean;
+      Status: Integer;
+      Text: string;
+    begin
+      Found := False;
+      Agent := '';
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/background', '', '',
+          'application/json', Status);
+        if IsHttpOk(Status) then
+          Found := DetachableSpawnAgent(Text, SessionId, Agent);
+      except
+        Found := False;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FChatSpawnPolling := False;
+          if Found and FSending and (not FChatSpawnOpen) and
+            (not FChatAbort) and (FChatTurnSessionId = SessionId) then
+          begin
+            FChatSpawnOpen := True;
+            FChatSpawnAgent := Agent;
+            FChatBgNote := '';
+            FChatBgNoteErr := False;
+            UpdateComposerState;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatBgSendClick(Sender: TObject);
+(* Send to background, in the chat: POST /v1/background/detach {"session"}
+   with the running turn's chat. The gateway stops the turn waiting on its
+   subagent: the `spawn` call comes back saying where the subagent went
+   (job bg-...), and the turn carries on while the subagent runs on as a
+   background job. Its handles are kept for this chat (BgAwayAdd), so the
+   chat carries on with the result when it is done, should the turn have
+   ended by then. *)
+var
+  Base: string;
+  Body: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Token: string;
+begin
+  if FChatBgSending or not FSending or not FChatSpawnOpen then
+    Exit;
+  SessionId := FChatTurnSessionId;
+  if SessionId = '' then
+  begin
+    SetStatus('this turn has no chat id yet to send its subagent away from');
+    Exit;
+  end;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('session', SessionId);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FChatBgSending := True;
+  FChatBgNote := '';
+  FChatBgNoteErr := False;
+  UpdateComposerState;
+  SetStatus('sending the subagent to the background...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST',
+          '/v1/background/detach', Body, 'application/json',
+          'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Handles: TArray<string>;
+          I: Integer;
+          Names: string;
+          Root: TJSONValue;
+        begin
+          FChatBgSending := False;
+          SetLength(Handles, 0);
+          Root := nil;
+          if ErrorText = '' then
+            Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              if IsHttpOk(Status) then
+                Handles := JsonStringItems(TJSONObject(Root), 'detached')
+              else
+                ErrorText := JsonAsString(TJSONObject(Root), 'error');
+            end;
+            if (ErrorText = '') and not IsHttpOk(Status) then
+              ErrorText := Format('HTTP %d', [Status]);
+          finally
+            Root.Free;
+          end;
+          if ErrorText <> '' then
+          begin
+            { 404: nothing waited on any more (it just finished); 409: it is
+              in the background already, or the background is full }
+            FChatBgNote := 'Not sent to the background: ' + ErrorText;
+            FChatBgNoteErr := True;
+          end
+          else
+          begin
+            BgAwayAdd(SessionId, Handles);
+            Names := '';
+            for I := 0 to High(Handles) do
+            begin
+              if Names <> '' then
+                Names := Names + ', ';
+              Names := Names + Handles[I];
+            end;
+            if Names = '' then
+              Names := 'it';
+            FChatBgNote := 'Sent ' + Names + ' to the background; the chat ' +
+              'carries on';
+            FChatBgNoteErr := False;
+          end;
+          SetStatus(FChatBgNote);
+          UpdateComposerState;
+          { the chat's Jobs count, and the Background tab if it is open }
+          BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BgAwayAdd(const SessionId: string;
+  const Handles: TArray<string>);
+(* What was sent to the background from a chat, kept until it is done
+   (BgAwayCheck). Then, the turn it left having ended, the chat carries on
+   with its result, as it would have had the turn waited. *)
+var
+  I: Integer;
+  Pending: TArray<string>;
+begin
+  if (SessionId = '') or (Length(Handles) = 0) or (FBgAway = nil) then
+    Exit;
+  if not FBgAway.TryGetValue(SessionId, Pending) then
+    SetLength(Pending, 0);
+  for I := 0 to High(Handles) do
+    if (Handles[I] <> '') and not MatchStr(Handles[I], Pending) then
+    begin
+      SetLength(Pending, Length(Pending) + 1);
+      Pending[High(Pending)] := Handles[I];
+    end;
+  FBgAway.AddOrSetValue(SessionId, Pending);
+  BgAwayArm;
+end;
+
+procedure TMasterDetailForm.BgAwayArm;
+{ The look every 3 s runs only while it could carry on: the open chat has
+  something in the background, and no turn is running. A turn ending, a
+  chat opening and a handle added arm it; the tick disarms it once that no
+  longer holds. }
+var
+  Pending: TArray<string>;
+begin
+  if FBgAwayTimer = nil then
+    Exit;
+  FBgAwayTimer.Enabled := (not FSending) and (FActiveSessionId <> '') and
+    (FBgAway <> nil) and FBgAway.TryGetValue(FActiveSessionId, Pending) and
+    (Length(Pending) > 0);
+end;
+
+procedure TMasterDetailForm.BgAwayTick(Sender: TObject);
+{ Its own timer, not the Background tab's: BgRefresh switches that one off
+  at every load and on only while the tab is open, so the chat would stop
+  being looked after whenever the list was loaded. }
+begin
+  BgAwayArm;
+  if (FBgAwayTimer <> nil) and FBgAwayTimer.Enabled then
+    BgAwayCheck(FActiveSessionId);
+end;
+
+procedure TMasterDetailForm.BgAwayCheck(const SessionId: string);
+(* Is what this chat sent to the background done (BgAwayCheckOnce)? One
+   check at a time per chat. One asked for meanwhile -- a job finishing
+   while the running check read it as still running -- is not dropped: the
+   running check looks once more when it ends, or an idle chat might never
+   carry on. *)
+begin
+  if (SessionId = '') or (FBgAway = nil) or (FBgAwayChecks = nil) or
+    not FBgAway.ContainsKey(SessionId) then
+    Exit;
+  if FBgAwayChecks.ContainsKey(SessionId) then
+  begin
+    FBgAwayChecks.AddOrSetValue(SessionId, True);
+    Exit;
+  end;
+  FBgAwayChecks.Add(SessionId, False);
+  BgAwayCheckOnce(SessionId);
+end;
+
+procedure TMasterDetailForm.BgAwayCheckOnce(const SessionId: string);
+(* One look at each handle the chat sent away: GET /v1/background/<handle>.
+   Gone (404) or finished, it is dropped. Finished with its result not yet
+   with the chat's model -- the turn it left had ended -- and not
+   cancelled, it is ready: the chat carries on with it (BgAwayCheckLanded).
+   Only while the chat is open and idle; otherwise later. A handle that
+   can't be read now is kept. *)
+var
+  Base: string;
+  Handles: TArray<string>;
+  Token: string;
+begin
+  if FSending or (SessionId <> FActiveSessionId) or (FBgAway = nil) or
+    not FBgAway.TryGetValue(SessionId, Handles) or (Length(Handles) = 0) then
+  begin
+    BgAwayCheckDone(SessionId);
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Agent: string;
+      Agents: TArray<string>;
+      Dropped: TArray<string>;
+      ErrorText: string;
+      H: string;
+      I: Integer;
+      Obj: TJSONObject;
+      Ready: TArray<string>;
+      Root: TJSONValue;
+      Status: Integer;
+      Text: string;
+      V: TJSONValue;
+    begin
+      SetLength(Agents, 0);
+      SetLength(Dropped, 0);
+      SetLength(Ready, 0);
+      { whatever happens here, the check ends on the UI thread: a check
+        left running would hold up every later one for this chat }
+      try
+        for I := 0 to High(Handles) do
+        begin
+          H := Handles[I];
+          ErrorText := '';
+          try
+            Text := HttpText(Base, Token, SessionId, 'GET', '/v1/background/' +
+              UrlEncode(H), '', '', 'application/json', Status);
+          except
+            on E: Exception do
+              ErrorText := E.Message;
+          end;
+          if ErrorText <> '' then
+            Continue;
+          { gone: the gateway restarted, or it aged out of the history }
+          if Status = 404 then
+          begin
+            SetLength(Dropped, Length(Dropped) + 1);
+            Dropped[High(Dropped)] := H;
+            Continue;
+          end;
+          if not IsHttpOk(Status) then
+            Continue;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if not (Root is TJSONObject) then
+              Continue;
+            Obj := TJSONObject(Root);
+            if not BgJsonFinished(Obj) then
+              Continue;   { still running }
+            SetLength(Dropped, Length(Dropped) + 1);
+            Dropped[High(Dropped)] := H;
+            { Already folded into a turn, or stopped: nothing to carry on
+              with. }
+            if Obj.GetValue('delivered') is TJSONTrue then
+              Continue;
+            V := Obj.GetValue('state');
+            if (V <> nil) and (V.Value = 'cancelled') then
+              Continue;
+            Agent := '';
+            V := Obj.GetValue('agent');
+            if V <> nil then
+              Agent := Trim(V.Value);
+            if Agent = '' then
+              Agent := 'subagent';
+            SetLength(Ready, Length(Ready) + 1);
+            Ready[High(Ready)] := H;
+            SetLength(Agents, Length(Agents) + 1);
+            Agents[High(Agents)] := Agent;
+          finally
+            Root.Free;
+          end;
+        end;
+      finally
+        TThread.Queue(nil,
+          procedure
+          begin
+            BgAwayCheckLanded(SessionId, Dropped, Ready, Agents);
+          end);
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.BgAwayCheckLanded(const SessionId: string;
+  const Dropped, Ready, Agents: TArray<string>);
+(* A check's answers, on the UI thread. What is gone or finished leaves
+   the chat's list. If the chat is still open and idle, it carries on with
+   what is ready, in one message, as if the operator had typed it; if a
+   turn started meanwhile, or another chat was opened, what is ready stays
+   listed for the next check. *)
+var
+  I: Integer;
+  Idle: Boolean;
+  Kept: TArray<string>;
+  Pending: TArray<string>;
+  Who: string;
+begin
+  Idle := (not FSending) and (SessionId = FActiveSessionId);
+  if (FBgAway <> nil) and FBgAway.TryGetValue(SessionId, Pending) then
+  begin
+    SetLength(Kept, 0);
+    for I := 0 to High(Pending) do
+      if (not MatchStr(Pending[I], Dropped)) or
+        ((not Idle) and MatchStr(Pending[I], Ready)) then
+      begin
+        SetLength(Kept, Length(Kept) + 1);
+        Kept[High(Kept)] := Pending[I];
+      end;
+    if Length(Kept) > 0 then
+      FBgAway.AddOrSetValue(SessionId, Kept)
+    else
+      FBgAway.Remove(SessionId);
+  end;
+  if Idle and (Length(Ready) > 0) then
+  begin
+    Who := '';
+    for I := 0 to High(Ready) do
+    begin
+      if Who <> '' then
+        Who := Who + ', ';
+      Who := Who + Agents[I] + ' (' + Ready[I] + ')';
+    end;
+    BgAwayCarryOn('[Background] ' + Who +
+      ' finished. Its result is with you now; carry on.');
+  end;
+  BgAwayCheckDone(SessionId);
+end;
+
+procedure TMasterDetailForm.BgAwayCheckDone(const SessionId: string);
+{ A check ended: once more if one was asked for while it ran, else the
+  chat is free for the next one. The 3 s look follows what is left. }
+var
+  Again: Boolean;
+begin
+  if (FBgAwayChecks <> nil) and FBgAwayChecks.TryGetValue(SessionId, Again) and
+    Again and (FBgAway <> nil) and FBgAway.ContainsKey(SessionId) then
+  begin
+    FBgAwayChecks.AddOrSetValue(SessionId, False);
+    BgAwayCheckOnce(SessionId);
+    Exit;
+  end;
+  if FBgAwayChecks <> nil then
+    FBgAwayChecks.Remove(SessionId);
+  BgAwayArm;
+end;
+
+procedure TMasterDetailForm.BgAwayCarryOn(const Text: string);
+(* The chat carries on with what came back from the background: Text is
+   sent through SendClick, the path a typed message takes, so it is a turn
+   like any other (shown, streamed, saved). A draft in the composer, and
+   files attached to it, are not part of it: they are set aside for the
+   send and put back after. OnChange is held off so neither text opens the
+   slash palette. *)
+var
+  Draft: string;
+  I: Integer;
+  Saved: TArray<TChatAttachment>;
+begin
+  if (FPromptMemo = nil) or FSending then
+    Exit;
+  Draft := FPromptMemo.Lines.Text;
+  SetLength(Saved, 0);
+  if FAttachments <> nil then
+  begin
+    Saved := FAttachments.ToArray;
+    FAttachments.Clear;
+  end;
+  FPromptMemo.OnChange := nil;
+  try
+    FPromptMemo.Lines.Text := Text;
+    SendClick(FSendButton);
+    FPromptMemo.Lines.Text := Draft;
+  finally
+    FPromptMemo.OnChange := PromptChange;
+  end;
+  if FAttachments <> nil then
+    for I := 0 to High(Saved) do
+      FAttachments.Add(Saved[I]);
+  RenderAttachments;
+  UpdateComposerState;
 end;
 
 procedure TMasterDetailForm.BgCopyClick(Sender: TObject);
@@ -28945,6 +29805,11 @@ begin
           SetStatus('session loaded');
           ChatContextRefresh;
           AppPaneRefresh(False);
+          { A subagent this chat sent to the background may be done: the
+            chat, open and idle now, carries on with it. After the turns
+            are in, so its message follows them. }
+          BgAwayCheck(SessionId);
+          BgAwayArm;
         end);
     end);
 end;
@@ -29254,6 +30119,18 @@ begin
     StyleButton(FSendButton, FSending or HasDraft);
   end;
 
+  { Send to background: only while the running turn waits on a subagent,
+    and not once the turn is being stopped (that stops the subagent too).
+    Off while a request is out, and once one has gone through: the call
+    comes back saying where the subagent went, and the button goes with
+    it. }
+  if FChatBgButton <> nil then
+  begin
+    FChatBgButton.Visible := FSending and FChatSpawnOpen and not FChatAbort;
+    FChatBgButton.Enabled := (not FChatBgSending) and
+      ((FChatBgNote = '') or FChatBgNoteErr);
+  end;
+
   if FAttachButton <> nil then
     FAttachButton.Enabled := not FChatAbort;
   if FClearAttachmentsButton <> nil then
@@ -29270,6 +30147,23 @@ begin
       begin
         StatusColor := UI_WARN;
         StatusText := 'Stopping current run';
+      end
+      else if FChatSpawnOpen and FChatBgSending then
+        StatusText := 'Sending it to the background' + TEXT_ELLIPSIS
+      else if FChatSpawnOpen and (FChatBgNote <> '') then
+      begin
+        { what came of Send to background, while the turn still waits }
+        if FChatBgNoteErr then
+          StatusColor := UI_WARN;
+        StatusText := FChatBgNote;
+      end
+      else if FChatSpawnOpen then
+      begin
+        { the reply waits for the subagent: say which }
+        if FChatSpawnAgent <> '' then
+          StatusText := 'Waiting on subagent ' + FChatSpawnAgent
+        else
+          StatusText := 'Waiting on a subagent';
       end
       else if QueueCount > 0 then
         StatusText := Format('Working - %d queued', [QueueCount])
@@ -31892,6 +32786,14 @@ begin
 
   FSending := True;
   FChatAbort := False;
+  { The turn's chat, which Send to background names (a new chat's id
+    comes once the gateway has made it), and no subagent waited on yet. }
+  FChatTurnSessionId := CurrentSession;
+  FChatSpawnOpen := False;
+  FChatSpawnAgent := '';
+  FChatBgNote := '';
+  FChatBgNoteErr := False;
+  FChatSpawnTimer.Enabled := True;
   UpdateComposerState;
   SetStatus('PasClaw is working...');
   if FAppVisible then
@@ -31929,6 +32831,15 @@ begin
             raise Exception.CreateFmt('create session HTTP %d: %s',
               [Status, ResponseText]);
           SessionId := ExtractSessionId(ResponseText);
+          { Send to background names the turn's chat; a new one's id is
+            known from here. Queued ahead of anything the stream queues,
+            so it is in place before a subagent can be waited on. }
+          TThread.Queue(nil,
+            procedure
+            begin
+              if FSending then
+                FChatTurnSessionId := SessionId;
+            end);
         end;
 
         ChatBody := BuildChatPayload(Turns, SystemPrompt, Model, Mode,
@@ -31961,6 +32872,8 @@ begin
                   procedure
                   begin
                     UpdateLastAssistantToolDetails(ToolJson);
+                    { a `spawn` with no result yet: offer to send it away }
+                    ChatSpawnTrack(ToolJson);
                   end);
             end;
             if Delta <> '' then
@@ -32034,6 +32947,10 @@ begin
         begin
           FSending := False;
           FChatAbort := False;
+          FChatSpawnOpen := False;
+          FChatSpawnAgent := '';
+          FChatBgNote := '';
+          FChatSpawnTimer.Enabled := False;
           UpdateComposerState;
           if SessionId <> '' then
           begin
@@ -32068,6 +32985,12 @@ begin
           end
           else
             RenderQueue;
+          { A subagent this turn sent to the background may be done
+            already, its result not folded into the turn: the chat carries
+            on with it. Not while a queued message has just gone out; then
+            when that turn ends. }
+          BgAwayCheck(SessionId);
+          BgAwayArm;
         end);
     end);
 end;

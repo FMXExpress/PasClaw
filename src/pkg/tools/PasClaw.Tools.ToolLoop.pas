@@ -376,6 +376,14 @@ function CurrentDispatchDrainKey: string;
    loop that names no conversation. *)
 function CurrentDispatchSessionKey: string;
 
+(* True when the loop whose dispatch is in flight on the calling thread has
+   been told to stop: its ShouldCancel says so (the operator pressed Stop,
+   the client went away). False outside a dispatch, or for a loop with no
+   ShouldCancel. A tool that waits a long time on other work -- `spawn`,
+   waiting on its subagent -- asks this so it stops with its turn instead
+   of holding the turn until that work is done. *)
+function CurrentDispatchCancelled: Boolean;
+
 type
   (* Told about a tool call that ran and did not fail, on the dispatching
      thread while the call is still current -- so CurrentDispatchSessionKey
@@ -1001,6 +1009,17 @@ begin
   if GDispatchingCfg = nil then Exit('');
   Result := GDispatchingCfg^.SteeringKey;
   if Result = '' then Result := GDispatchingCfg^.BackgroundDrainKey;
+end;
+
+function CurrentDispatchCancelled: Boolean;
+begin
+  Result := False;
+  if (GDispatchingCfg = nil) or not Assigned(GDispatchingCfg^.ShouldCancel) then Exit;
+  try
+    Result := GDispatchingCfg^.ShouldCancel();
+  except
+    Result := False;
+  end;
 end;
 
 function CurrentDispatchHistory(out Hist: TMessageArray): Boolean;

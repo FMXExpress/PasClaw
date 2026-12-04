@@ -38,6 +38,7 @@ interface
 
 uses
   SysUtils, SyncObjs,              { TCriticalSection for the background-done flash }
+  Classes,                         { TStringList -- FBgAway, the subagents sent away }
   PasClaw.Providers.Intf,
   PasClaw.Providers.Types,
   PasClaw.Providers.Models,        { TModelInfoArray is referenced from the
@@ -95,6 +96,17 @@ type
       parked here and flashed from the UI loop. }
     FBgFlashLock:    TCriticalSection;
     FBgFlashPending: string;
+    (* Sending a running subagent to the background. FSpawnOpen counts the
+       `spawn` calls the turn in flight is waiting on (tool callbacks, on the
+       loop's thread). FBgAway holds what this TUI sent away, handle=session:
+       when one is done and the TUI is idle on that session, the chat
+       carries on with its result. FBgCheckDue says a job finished or a turn
+       ended, so it is worth looking. All under FBgFlashLock but FBgAway,
+       which only the UI thread touches. *)
+    FSpawnOpen:  Integer;
+    FBgAway:     TStringList;
+    FBgCheckDue: Boolean;
+    FBgLastCheck: TDateTime;
     { A permissions "ask" in flight. The loop thread parks the request
       here and waits on FAskEvent; the UI loop shows it in the footer and
       answers from HandleKey (Delphi build). The FPC line build reads the
@@ -265,6 +277,16 @@ type
       above. Lazily loads + caches FRouteCfg for the per-turn auto-router. }
     function RouteConfig: TConfig;
     procedure DrainBackgroundFlash;   { both builds: parks -> footer flash }
+    { Both builds: a spawn call began (IsCall) or came back, on the loop thread. }
+    procedure NoteSpawn(const Name: string; IsCall: Boolean);
+    function SpawnWaiting: Boolean;
+    { Send the subagent the running turn waits on to the background; what
+      happened, as a line to show. Session is the chat it belongs to. }
+    function SendSubagentAway(const Session: string): string;
+    (* A chat to carry on: True with Text when subagents this TUI sent away
+       from Session are done and their results have not reached it. *)
+    function BgCarryOn(const Session: string; out Text: string): Boolean;
+    function TakeBgCheckDue: Boolean;
   public
     (* Operator's prompt-cache settings. Defaults to default-on (matches
        DefaultChatOptions). Cmd_TUI_Run copies Cfg.PromptCache into this
@@ -344,7 +366,6 @@ implementation
 uses
   PasClaw.Workspaces,
   PasClaw.MCP.Elicit,              { ConsoleElicitationHandler -- MCP forms/URLs on the line REPL }
-  Classes,
   DateUtils,
   PasClaw.CliUI,
   PasClaw.Utils,                   { VisibleLength + PadVisibleRight +
@@ -385,6 +406,9 @@ uses
   , Math, StrUtils,
   MVCFramework.Console, LoggerPro.AnsiColors
   {$ENDIF}
+  {$IFDEF FPC}{$IFDEF UNIX}
+  , BaseUnix                       { fpSelect -- the line REPL reads /bg mid-turn }
+  {$ENDIF}{$ENDIF}
   ;
 
 type
@@ -537,6 +561,9 @@ begin
   FRouteCfg := nil;
   FBgFlashLock := TCriticalSection.Create;
   FBgFlashPending := '';
+  FSpawnOpen := 0;
+  FBgAway := TStringList.Create;
+  FBgCheckDue := False;
   FAskLock := TCriticalSection.Create;
   FAskEvent := TEvent.Create(nil, True, False, '');
   FAskPending := False;
@@ -553,9 +580,101 @@ begin
   try
     FBgFlashPending := 'background ' + Handle + ' finished -- ' + Summary +
                        ' (delivered on your next turn)';
+    FBgCheckDue := True;
   finally
     FBgFlashLock.Leave;
   end;
+end;
+
+{ The lock FSpawnOpen is counted under. The loop thread counts, and the
+  positioned TUI can abandon a slow one at shutdown and free FBgFlashLock
+  while it still runs -- so there it is FToolActivityLock, which is never
+  freed for that reason. The line REPL always waits for its loop thread. }
+function SpawnLock(T: TTUI): TCriticalSection;
+begin
+  {$IFNDEF FPC}
+  Result := TCriticalSection(T.FToolActivityLock);
+  {$ELSE}
+  Result := T.FBgFlashLock;
+  {$ENDIF}
+end;
+
+procedure TTUI.NoteSpawn(const Name: string; IsCall: Boolean);
+begin
+  if Name <> 'spawn' then Exit;
+  SpawnLock(Self).Enter;
+  try
+    if IsCall then Inc(FSpawnOpen)
+    else if FSpawnOpen > 0 then Dec(FSpawnOpen);
+  finally
+    SpawnLock(Self).Leave;
+  end;
+end;
+
+function TTUI.SpawnWaiting: Boolean;
+begin
+  SpawnLock(Self).Enter;
+  try
+    Result := FSpawnOpen > 0;
+  finally
+    SpawnLock(Self).Leave;
+  end;
+end;
+
+function TTUI.SendSubagentAway(const Session: string): string;
+var
+  Handles: TBgHandles;
+  i: Integer;
+begin
+  if not SendWaitingSubagentsAway(Handles, Result) then Exit;
+  for i := 0 to High(Handles) do
+    FBgAway.Values[Handles[i]] := Session;
+end;
+
+function TTUI.TakeBgCheckDue: Boolean;
+begin
+  FBgFlashLock.Enter;
+  try
+    Result := FBgCheckDue;
+    FBgCheckDue := False;
+  finally
+    FBgFlashLock.Leave;
+  end;
+end;
+
+function TTUI.BgCarryOn(const Session: string; out Text: string): Boolean;
+var
+  i: Integer;
+  H: string;
+  Info: TBgJobInfo;
+  Agents, Ready: array of string;
+begin
+  Text := '';
+  SetLength(Agents, 0);
+  SetLength(Ready, 0);
+  i := 0;
+  while i < FBgAway.Count do
+  begin
+    H := FBgAway.Names[i];
+    { another chat's: it carries on when that chat is the one open }
+    if FBgAway.ValueFromIndex[i] <> Session then begin Inc(i); Continue; end;
+    if GetBackgroundJob(H, Info) and (Info.FinishedAt = 0) then
+    begin
+      Inc(i);    { still at work }
+      Continue;
+    end;
+    FBgAway.Delete(i);    { finished, or gone }
+    { Already folded into a turn, or stopped: nothing to carry on with. }
+    if (Info.Handle <> '') and not Info.Collected and (Info.State <> 'cancelled') then
+    begin
+      SetLength(Agents, Length(Agents) + 1);
+      Agents[High(Agents)] := Info.AgentName;
+      SetLength(Ready, Length(Ready) + 1);
+      Ready[High(Ready)] := H;
+    end;
+  end;
+  Result := Length(Ready) > 0;
+  if Result then Text := BackgroundCarryOnLine(Agents, Ready);
 end;
 
 function TTUI.AskPending(out Line: string): Boolean;
@@ -750,6 +869,7 @@ begin
     has no destructor at all and leaks this one; it is a single critical
     section in a one-TUI-per-process surface.) }
   FBgFlashLock.Free;
+  FBgAway.Free;
   FBgFlashLock := nil;
   (* FAskLock / FAskEvent are deliberately NOT freed either, and for the
      same reason as FToolActivityLock below. A worker parked in
@@ -1542,6 +1662,7 @@ end;
   the UI thread while the turn is in flight. }
 procedure TTUI.LiveToolCall(const Name, ArgsJSON: string);
 begin
+  NoteSpawn(Name, True);
   TCriticalSection(FToolActivityLock).Acquire;
   try
     SetLength(FToolActivity, Length(FToolActivity) + 2);
@@ -1556,6 +1677,7 @@ procedure TTUI.LiveToolResult(const Name, ResultText, Err: string);
 var
   Line: string;
 begin
+  NoteSpawn(Name, False);
   if Err <> '' then
     Line := '  ✗ ' + FlattenClip(Err, 200)
   else
@@ -1663,7 +1785,7 @@ begin
     the full transcript (with tool messages) renders instead -- DrawChatPane
     only shows this buffer while FLoopThread <> nil. }
   TCriticalSection(FToolActivityLock).Acquire;
-  try SetLength(FToolActivity, 0); finally TCriticalSection(FToolActivityLock).Release; end;
+  try SetLength(FToolActivity, 0); FSpawnOpen := 0; finally TCriticalSection(FToolActivityLock).Release; end;
 
   Worker := TRunToolLoopThread.Create(Cfg, FSession.Messages);
   Worker.Start;
@@ -1861,6 +1983,13 @@ begin
   Worker.Free;
   FLoopThread := nil;
   FLoopSessionId := '';
+  { a subagent this turn sent away may be done already }
+  FBgFlashLock.Enter;
+  try
+    FBgCheckDue := True;
+  finally
+    FBgFlashLock.Leave;
+  end;
   { Codex P2 on PR #221: the operator may have switched sessions
     while this loop was running. The rewire was deferred so the
     loop's fs_write hooks stayed scoped to FLoopSessionId; now that
@@ -1908,7 +2037,7 @@ begin
       end;
     end
     else if Text = '/help' then
-      Flash('keys: Tab swap | Ctrl-B mode toggle | N new | D del | Q quit | /theme /model /stats /tasks /undo [N] /redo [N] /mode [plan|build|improve] /advisor [off|on|model]')
+      Flash('keys: Tab swap | Ctrl-B mode toggle | Ctrl-G subagent to background | N new | D del | Q quit | /theme /model /stats /tasks /undo [N] /redo [N] /mode [plan|build|improve] /advisor [off|on|model]')
     else if Text = '/mode' then
       Flash('mode: ' + ModeName(FMode) + '  (Tab in chat to cycle; /mode plan|build|improve)')
     (* Through ParseMode, not a list of literals.
@@ -2315,6 +2444,19 @@ begin
     Flash('mode -> ' + ModeName(FMode));
     Exit;
   end;
+  (* Ctrl+G = send the subagent the running turn waits on to the
+     background: the turn carries on, and when the subagent is done its
+     result comes back to this chat. Ctrl+B, Claude Code's key for it, is
+     the mode toggle here. Raw byte 7, below the chat input's printable
+     range like Ctrl+B. *)
+  if Key = 7 then
+  begin
+    if (FLoopThread <> nil) and SpawnWaiting then
+      Flash(SendSubagentAway(FLoopSessionId))
+    else
+      Flash('no subagent is running');
+    Exit;
+  end;
   case FFocus of
     foSessions: HandleSessionKey(Key);
     foChat:     HandleChatKey(Key);
@@ -2353,6 +2495,8 @@ begin
     Hint := ' permission? [Y] allow once  [S] this session  [N] deny -- ' + AskLine
   else if FConfirmDelete then
     Hint := ' [Y]es delete  [N]o cancel  '
+  else if (FLoopThread <> nil) and SpawnWaiting then
+    Hint := ' a subagent is working -- [Ctrl-G] send it to the background, the chat carries on '
   else if FFocus = foSessions then
     Hint := ' [Tab] chat  [Up/Dn] nav  [Enter] open  [N]ew  [D]elete  [R]efresh  [Q]uit '
   else
@@ -2886,6 +3030,7 @@ end;
 procedure TTUI.Run;
 var
   Key: Integer;
+  CarryText: string;
 begin
   EnableUTF8Console;
   EnableANSIColorConsole;
@@ -2945,6 +3090,16 @@ begin
       PollLoopWorker;
       PollModelRefresh;
       DrainBackgroundFlash;
+      (* A subagent sent away is done and this chat is idle: it carries on
+         with the result, as it would have had the turn waited. Looked at
+         when a job finished or a turn ended, and every 2 s while any is
+         out -- the chat it belongs to may only now be the one open. *)
+      if (FLoopThread = nil) and (FBgAway.Count > 0) and (FSession <> nil) and
+         (TakeBgCheckDue or (SecondsBetween(Now, FBgLastCheck) >= 2)) then
+      begin
+        FBgLastCheck := Now;
+        if BgCarryOn(FSession.Meta.Id, CarryText) then StartTurn(CarryText, '');
+      end;
 
       { Periodic ListSessions refresh so cron-side / parallel-CLI
         session changes show up without keystrokes. 3s cadence. }
@@ -3036,6 +3191,7 @@ begin
   PrintLn('  /help          show this');
   PrintLn('  /tools         list registered tools');
   PrintLn('  /tasks         list background jobs, running first');
+  PrintLn('  /bg            while a turn waits on a subagent: send it to the background');
   PrintLn('  /clear         clear the screen');
   PrintLn('  /model         list cached models for the default provider');
   PrintLn('  /model <id>    switch the active model for this session');
@@ -3148,6 +3304,13 @@ begin
   if Cmd = '/clear' then begin Print(#27'[2J' + #27'[H'); DrawHeader; Exit; end;
   if Cmd = '/tools' then begin ShowTools; Exit; end;
   if Cmd = '/tasks' then begin PrintLn(FormatBackgroundJobsText); Exit; end;
+  { /bg does its work while a turn waits on a subagent (HandleUserInput);
+    typed at the prompt there is nothing waiting. }
+  if Cmd = '/bg' then
+  begin
+    PrintLn(Ansi.Dim + '[no subagent is running -- /bg works while a turn waits on one]' + Ansi.Reset);
+    Exit;
+  end;
   if Cmd = '/help'  then begin ShowHelp;  Exit; end;
   if (Cmd = '/undo') or (Copy(Cmd, 1, 6) = '/undo ') then
   begin
@@ -3298,17 +3461,37 @@ end;
 
 procedure TTUI.LiveToolCallLine(const Name, ArgsJSON: string);
 begin
+  NoteSpawn(Name, True);
   PrintLn(Ansi.Magenta + '  › tool ' + Name + Ansi.Reset + ' ' +
           FlattenClip(ArgsJSON, 200));
 end;
 
 procedure TTUI.LiveToolResultLine(const Name, ResultText, Err: string);
 begin
+  NoteSpawn(Name, False);
   if Err <> '' then
     PrintLn(Ansi.Red + '  ✗ ' + FlattenClip(Err, 200) + Ansi.Reset)
   else
     PrintLn(Ansi.Dim + '  ✓ ' + FlattenClip(ResultText, 200) + Ansi.Reset);
 end;
+
+{$IFDEF UNIX}
+(* A whole line is waiting on stdin. The terminal is in line mode, so the
+   descriptor reads ready only once Enter has been pressed -- the REPL can
+   look while a turn runs, or while it waits, without taking keys from
+   anything. *)
+function StdinLineReady(TimeoutMs: Integer): Boolean;
+var
+  FDS: TFDSet;
+  TV: TTimeVal;
+begin
+  fpFD_ZERO(FDS);
+  fpFD_SET(0, FDS);
+  TV.tv_sec := TimeoutMs div 1000;
+  TV.tv_usec := (TimeoutMs mod 1000) * 1000;
+  Result := fpSelect(1, @FDS, nil, nil, @TV) > 0;
+end;
+{$ENDIF}
 
 procedure TTUI.HandleUserInput(const Text, TurnModel: string);
 var
@@ -3319,6 +3502,11 @@ var
   TimeoutSec: Integer;
   WaitRes: TWaitResult;
   RoutedNm: string;
+  Deadline: TDateTime;
+  {$IFDEF UNIX}
+  Hinted: Boolean;
+  Typed: string;
+  {$ENDIF}
 begin
   if FProvider = nil then
   begin
@@ -3390,9 +3578,48 @@ begin
 
   LogDebug('tool-loop start model=%s timeout=%ds', [FModel, TimeoutSec]);
   PrintLn(Ansi.Dim + '         [hint: press Ctrl+C to interrupt]' + Ansi.Reset);
+  FBgFlashLock.Enter;
+  try
+    FSpawnOpen := 0;
+  finally
+    FBgFlashLock.Leave;
+  end;
   W := TRunToolLoopThread.Create(Cfg, Msgs);
   W.Start;
-  WaitRes := W.DoneEvent.WaitFor(TimeoutSec * 1000);
+  (* Waited for in steps, so a line typed meanwhile is read: /bg sends the
+     subagent the turn is waiting on to the background, and the turn carries
+     on without it. Off Unix the REPL just waits, as it did. *)
+  Deadline := IncSecond(Now, TimeoutSec);
+  {$IFDEF UNIX}
+  Hinted := False;
+  {$ENDIF}
+  repeat
+    WaitRes := W.DoneEvent.WaitFor(200);
+    if WaitRes = wrSignaled then Break;
+    {$IFDEF UNIX}
+    if SpawnWaiting and not Hinted then
+    begin
+      PrintLn(Ansi.Dim + '         [a subagent is working -- /bg and Enter sends it ' +
+              'to the background; the turn carries on]' + Ansi.Reset);
+      Hinted := True;
+    end;
+    if StdinLineReady(0) and not EOF then
+    begin
+      ReadLn(Typed);
+      Typed := Trim(Typed);
+      if SameText(Typed, '/bg') then
+      begin
+        if SpawnWaiting then
+          PrintLn(Ansi.Dim + '         [' + SendSubagentAway('fpc-tui-session') + ']' + Ansi.Reset)
+        else
+          PrintLn(Ansi.Dim + '         [no subagent is running]' + Ansi.Reset);
+      end
+      else if Typed <> '' then
+        PrintLn(Ansi.Dim + '         [still working -- /bg sends a subagent it waits on ' +
+                'to the background]' + Ansi.Reset);
+    end;
+    {$ENDIF}
+  until Now >= Deadline;
   if WaitRes = wrTimeout then
   begin
     LogWarn('tool-loop timeout after %ds (possible slow model response or deadlocked tool call)', [TimeoutSec]);
@@ -3433,6 +3660,10 @@ procedure TTUI.Run;
 var
   Line: string;
   CC: TCheckpointConfig;
+  {$IFDEF UNIX}
+  Carried: Boolean;
+  CarryText: string;
+  {$ENDIF}
 begin
   { Wire the checkpoints module before the REPL starts. The Delphi
     positioned TUI does this via RewireCheckpoints on every session
@@ -3464,6 +3695,22 @@ begin
        the FPC branch of it was dead code. (Codex P2 on #610.) *)
     DrainBackgroundFlash;
     Print(Ansi.BoldBlue + 'you' + Ansi.Reset + '      > ');
+    {$IFDEF UNIX}
+    (* Waiting for a line, and -- while a subagent this REPL sent to the
+       background is out -- for it to be done: then the chat carries on by
+       itself, with its result, as it would have had the turn waited. *)
+    Carried := False;
+    while (FBgAway.Count > 0) and not StdinLineReady(300) do
+      if BgCarryOn('fpc-tui-session', CarryText) then
+      begin
+        PrintLn;
+        PrintLn(Ansi.Dim + CarryText + Ansi.Reset);
+        HandleUserInput(CarryText, '');
+        Carried := True;
+        Break;
+      end;
+    if Carried then Continue;
+    {$ENDIF}
     if EOF then Break;
     ReadLn(Line);
     DrainBackgroundFlash;
@@ -3478,6 +3725,7 @@ begin
   end;
   FRouteCfg.Free;   { FPC has no TTUI destructor override; free the cache here }
   FRouteCfg := nil;
+  FreeAndNil(FBgAway);
   PrintLn(Ansi.Dim + 'goodbye.' + Ansi.Reset);
 end;
 

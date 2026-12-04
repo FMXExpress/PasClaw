@@ -98,6 +98,7 @@ type
       tool (HTTP MCP call, shell-out) can't block parallel reads. }
     FLock:  TCriticalSection;
     FDynamic: TDynamicToolsFnArray;
+    FBackgroundJobs: TObject;
     function IsRevealedLocked(const Name: string): Boolean;
     function DynamicTools: TToolList;
     procedure RegisterImpl(const T: TTool);
@@ -136,6 +137,13 @@ type
       tools register AFTER disclosure runs, so a one-shot sweep missed them
       and the saving looked half-applied. Order-independence is the point. }
     property DeferLongTail: Boolean read FDeferLongTail write FDeferLongTail;
+    (* The background-job coordinator whose tools are registered here
+       (PasClaw.Agent.SubagentBg), or nil. Not owned. `spawn` on this
+       registry runs through it, so a running spawn can be sent to the
+       background. Held here rather than looked up by registry address:
+       a registry freed and another made at the same address would have
+       found the old one's coordinator. *)
+    property BackgroundJobs: TObject read FBackgroundJobs write FBackgroundJobs;
     { Add a live source of tools (see TDynamicToolsFn). Adding the same
       source twice is a no-op. }
     procedure AddDynamicSource(Fn: TDynamicToolsFn);
