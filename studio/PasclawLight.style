@@ -1019,48 +1019,18 @@ object TStyleContainer
       StyleName = 'top'
       Align = Contents
       ClipChildren = True
-      Corners = [TopLeft, TopRight]
-      Fill.Kind = Gradient
-      Fill.Gradient.Points = <
-        item
-          Color = xFFEEF0F3
-          Offset = 0.000000000000000000
-        end
-        item
-          Color = xFFFFFFFF
-          Offset = 1.000000000000000000
-        end>
-      Locked = True
+      Fill.Kind = None
       HitTest = False
-      Size.Width = 46.000000000000000000
-      Size.Height = 20.000000000000000000
-      Size.PlatformDefault = False
-      Stroke.Color = xFFD3D7DF
+      Sides = [Bottom]
+      Stroke.Color = x002563EB
+      Stroke.Thickness = 2.000000000000000000
       object TColorAnimation
-        Duration = 0.000000999999997475
-        PropertyName = 'Fill.Color'
-        StartValue = xFFFFFFFF
-        StopValue = xFFEEF0F3
-        Trigger = 'IsSelected=false'
-      end
-      object TRectAnimation
         Duration = 0.000009999999747379
-        PropertyName = 'Margins'
-        StartValue.Top = 1.000000000000000000
-        StartValue.Right = -1.000000000000000000
-        StopValue.Right = -1.000000000000000000
-        StopValue.Bottom = -1.000000000000000000
+        PropertyName = 'Stroke.Color'
+        StartValue = x002563EB
+        StopValue = xFF2563EB
         Trigger = 'IsSelected=true'
-      end
-      object TRectAnimation
-        Duration = 0.000009999999747379
-        Inverse = True
-        PropertyName = 'Margins'
-        StartValue.Top = 1.000000000000000000
-        StartValue.Right = -1.000000000000000000
-        StartValue.Bottom = -1.000000000000000000
-        StopValue.Right = -1.000000000000000000
-        Trigger = 'IsSelected=false'
+        TriggerInverse = 'IsSelected=false'
       end
       object TGlyph
         StyleName = 'glyphstyle'
@@ -1080,19 +1050,24 @@ object TStyleContainer
         Margins.Top = 3.000000000000000000
         Margins.Right = 8.000000000000000000
         Margins.Bottom = 2.000000000000000000
-        Size.Width = 30.000000000000000000
-        Size.Height = 15.000000000000000000
-        Size.PlatformDefault = False
+        Color = xFF4A5160
         Text = 'item'
-        TextSettings.FontColor = xFF5F6775
-        TextSettings.WordWrap = False
+        WordWrap = False
         object TColorAnimation
-          Duration = 0.000000999999997475
-          PropertyName = 'Fill.Color'
-          StartValue = xFF5F6775
-          StopValue = xFF1D55D0
-          Trigger = 'IsMouseOver=true'
-          TriggerInverse = 'IsMouseOver=false'
+          Duration = 0.000009999999747379
+          PropertyName = 'Color'
+          StartValue = xFF4A5160
+          StopValue = xFF1A1D23
+          Trigger = 'IsSelected=true'
+          TriggerInverse = 'IsSelected=false'
+        end
+        object TColorAnimation
+          Duration = 0.000009999999747379
+          PropertyName = 'Color'
+          StartValue = xFF4A5160
+          StopValue = xFF1A1D23
+          Trigger = 'IsMouseOver=true;IsSelected=false'
+          TriggerInverse = 'IsMouseOver=false;IsSelected=false'
         end
       end
     end
@@ -5998,7 +5973,7 @@ object TStyleContainer
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFFF5F6F8
+      Fill.Kind = None
       Locked = True
       HitTest = False
       Padding.Left = 1.000000000000000000
@@ -6008,7 +5983,7 @@ object TStyleContainer
       Size.Width = 116.999992370605500000
       Size.Height = 131.000000000000000000
       Size.PlatformDefault = False
-      Stroke.Color = xFFCBD0D9
+      Stroke.Kind = None
       object TLayout
         StyleName = 'content'
         Align = Client

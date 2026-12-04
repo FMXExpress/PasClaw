@@ -949,57 +949,18 @@ object TLayout
       StyleName = 'top'
       Align = Contents
       ClipChildren = True
-      Fill.Color = xFF1C2028
-      Locked = True
-      Height = 20.000000000000000000
+      Fill.Kind = None
       HitTest = False
-      Sides = [Top, Left, Right]
-      Stroke.Color = xFF3A4150
-      Width = 46.000000000000000000
-      object TColorAnimation
-        Duration = 0.000099999997473788
-        PropertyName = 'Fill.Color'
-        StartValue = xFF1C2028
-        StopValue = xFF1B1E25
-        Trigger = 'IsMouseOver=true;IsSelected=false'
-      end
-      object TColorAnimation
-        Duration = 0.000099999997473788
-        PropertyName = 'Fill.Color'
-        StartValue = xFF1B1E25
-        StopValue = xFF1C2028
-        Trigger = 'IsMouseOver=false;IsSelected=false'
-      end
-      object TColorAnimation
-        Duration = 0.000000999999997475
-        PropertyName = 'Fill.Color'
-        StartValue = xFF1B1E25
-        StopValue = xFF1C2028
-        Trigger = 'IsSelected=false'
-      end
+      Sides = [Bottom]
+      Stroke.Color = x007EAAFF
+      Stroke.Thickness = 2.000000000000000000
       object TColorAnimation
         Duration = 0.000009999999747379
-        PropertyName = 'Fill.Color'
-        StartValue = xFF1C2028
-        StopValue = xFF262B35
+        PropertyName = 'Stroke.Color'
+        StartValue = x007EAAFF
+        StopValue = xFF7EAAFF
         Trigger = 'IsSelected=true'
-      end
-      object TRectAnimation
-        Duration = 0.000009999999747379
-        PropertyName = 'Margins'
-        StartValue.Top = 1.000000000000000000
-        StartValue.Right = -1.000000000000000000
-        StopValue.Right = -1.000000000000000000
-        Trigger = 'IsSelected=true'
-      end
-      object TRectAnimation
-        Duration = 0.000009999999747379
-        Inverse = True
-        PropertyName = 'Margins'
-        StartValue.Top = 1.000000000000000000
-        StartValue.Right = -1.000000000000000000
-        StopValue.Right = -1.000000000000000000
-        Trigger = 'IsSelected=false'
+        TriggerInverse = 'IsSelected=false'
       end
       object TGlyph
         StyleName = 'glyphstyle'
@@ -1013,19 +974,31 @@ object TLayout
       object TText
         StyleName = 'text'
         Align = Client
-        Color = xFFE7E9EE
         Locked = True
-        Height = 15.000000000000000000
         HitTest = False
         Margins.Left = 8.000000000000000000
         Margins.Top = 3.000000000000000000
         Margins.Right = 8.000000000000000000
         Margins.Bottom = 2.000000000000000000
-        Position.X = 8.000000000000000000
-        Position.Y = 3.000000000000000000
+        Color = xFFAEB5C2
         Text = 'item'
-        Width = 30.000000000000000000
         WordWrap = False
+        object TColorAnimation
+          Duration = 0.000009999999747379
+          PropertyName = 'Color'
+          StartValue = xFFAEB5C2
+          StopValue = xFFE7E9EE
+          Trigger = 'IsSelected=true'
+          TriggerInverse = 'IsSelected=false'
+        end
+        object TColorAnimation
+          Duration = 0.000009999999747379
+          PropertyName = 'Color'
+          StartValue = xFFAEB5C2
+          StopValue = xFFE7E9EE
+          Trigger = 'IsMouseOver=true;IsSelected=false'
+          TriggerInverse = 'IsMouseOver=false;IsSelected=false'
+        end
       end
     end
     object TRectangle
@@ -6025,7 +5998,7 @@ end
     object TRectangle
       StyleName = 'background'
       Align = Contents
-      Fill.Color = xFF1C2028
+      Fill.Kind = None
       Locked = True
       Height = 131.000000000000000000
       HitTest = False
@@ -6033,7 +6006,7 @@ end
       Padding.Top = 1.000000000000000000
       Padding.Right = 1.000000000000000000
       Padding.Bottom = 1.000000000000000000
-      Stroke.Color = xFF3A4150
+      Stroke.Kind = None
       Width = 116.999992370605500000
       object TRectangle
         Align = Client
@@ -6042,7 +6015,7 @@ end
         HitTest = False
         Position.X = 1.000000000000000000
         Position.Y = 1.000000000000000000
-        Stroke.Color = xFF465061
+        Stroke.Kind = None
         Width = 114.999992370605500000
       end
       object TLayout
