@@ -19,7 +19,12 @@
      - the two pages share the choice: the web UI's theme button switches
        an open desktop, and Display Properties' Appearance switches an
        open web UI and can go back to following the system;
-     - the Appearance row shows for the PasClaw style only.
+     - the Appearance row shows for the PasClaw style only;
+     - project icons are the FMX desktop's drawings: ICONS has the 22 names
+       desktop/uDesktopGlyphs.pas lists, and a project's desktop icon, its
+       Projects row and its suite chip show the drawing the Pascal rules
+       pick (a hint, then a word in the name or title, then app/folder),
+       named in a data-glyph attribute.
 
    Needs node with Playwright and a Chromium; skips without them.
    DESKTOP_STYLE_SHOTS=<dir> also writes screenshots there (the desktop
@@ -203,6 +208,106 @@ function readDesktop() {
         `${scheme}: radii window ${got.winRadius}, button ${got.btnRadius}`);
       check(got.btnShadow === "none", `${scheme}: buttons are flat, no bevel`, `${scheme}: button shadow ${got.btnShadow}`);
       check(got.font === t.font, `${scheme}: the web UI's font`, `${scheme}: font ${got.font}, want ${t.font}`);
+      await ctx.close();
+    }
+
+    /* ---- the project icons: the FMX desktop's drawings, picked its way ---- */
+    {
+      /* The names come from the Pascal unit, not a list kept here: the
+         point is that the page carries exactly what FMX draws. */
+      const pas = fs.readFileSync(path.join(__dirname, "..", "..", "desktop", "uDesktopGlyphs.pas"), "utf8");
+      const m = /\bGlyphs\s*:\s*array\s*\[\s*0\s*\.\.\s*(\d+)\s*\]\s*of\s+string\s*=\s*\(([^)]*)\)/i.exec(pas);
+      const names = m ? [...m[2].matchAll(/'([^']+)'/g)].map(x => x[1]) : [];
+      check(m && names.length === +m[1] + 1 && names.length === 22,
+        "uDesktopGlyphs.pas lists 22 drawings", "read " + names.length + " glyph names from uDesktopGlyphs.pas");
+
+      const send = async (method, p, body) => {
+        const r = await fetch(base + p, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        if (!r.ok) throw new Error(method + " " + p + ": http " + r.status + " " + await r.text());
+      };
+      await send("POST", "/v1/projects", { title: "Family Recipes", name: "family-recipes" });
+      await send("POST", "/v1/projects", { title: "Kitchen Timer", name: "kitchen-timer" });
+      await send("PATCH", "/v1/projects/kitchen-timer", { icon: "clock" });
+      await send("POST", "/v1/projects", { title: "Ideas", name: "ideas" });
+      await send("PATCH", "/v1/projects/ideas", { icon: "page" });
+      await send("POST", "/v1/projects", { title: "Tracker", name: "tracker" });
+      const trackerApp = path.join(home, "workspace", "projects", "tracker", "app");
+      fs.mkdirSync(trackerApp, { recursive: true });
+      fs.writeFileSync(path.join(trackerApp, "app.json"), JSON.stringify({ name: "Tracker", kind: "html", entry: "index.html" }));
+      fs.writeFileSync(path.join(trackerApp, "index.html"), "<!doctype html><p>tracker</p>");
+      await send("POST", "/v1/suite", {});
+      const want = {
+        "Packing List": "folder",     /* no hint, no word, no app */
+        "Mail Sorter": "mail",        /* a word in the name: mail* */
+        "Family Recipes": "cookbook", /* a plain word with an s: recipe */
+        "Kitchen Timer": "clock",     /* a specific hint beats the name's kitchen */
+        "Ideas": "page",              /* a generic hint, when no word matches */
+        "Tracker": "app",             /* nothing else, and an app */
+        /* the suite: hints of page, disk and gear lose to the name */
+        "Notes": "notes", "To Do": "todo", "Brain": "brain", "Calendar": "calendar",
+        "Library": "library", "Cookbook": "cookbook", "Mail": "mail",
+      };
+
+      const { ctx, page } = await open("/desktop");
+      const ic = await page.evaluate(() => ({
+        keys: Object.keys(ICONS),
+        bad: Object.entries(ICONS).filter(([, v]) => {
+          const d = new DOMParser().parseFromString(v, "image/svg+xml"), s = d.documentElement;
+          return d.querySelector("parsererror") || s.nodeName !== "svg" ||
+                 s.getAttribute("viewBox") !== "0 0 32 32" || !s.querySelector("path");
+        }).map(([k]) => k),
+      }));
+      check(JSON.stringify(ic.keys) === JSON.stringify(names), "ICONS has the Pascal unit's 22 drawings, in its order",
+        "ICONS has " + JSON.stringify(ic.keys) + ", the Pascal unit " + JSON.stringify(names));
+      check(!ic.bad.length, "each one is a well-formed 32 x 32 SVG", "malformed icons: " + ic.bad.join(", "));
+
+      /* the JS port's steps, one case each */
+      const picks = await page.evaluate(() => [
+        [{ icon: " Mail " }, "mail"], [{ icon: "my budget" }, "chart"],
+        [{ icon: "disk", name: "chess-club" }, "game"], [{ icon: "gear", name: "x" }, "gear"],
+        [{ name: "TODO-list" }, "todo"], [{ name: "robots" }, "robot"], [{ name: "booking" }, "folder"],
+        [{ name: "x", has_app: true }, "app"], [{ name: "x", title: "Reading Room" }, "library"],
+      ].map(([p, w]) => [JSON.stringify(p), glyphName(p), w]));
+      const wrong = picks.filter(([, g, w]) => g !== w);
+      check(!wrong.length, "glyphName: hint, a word in the hint, the name, a plural, a prefix, then app or folder",
+        "glyphName got: " + wrong.map(([p, g, w]) => p + " -> " + g + " (want " + w + ")").join("; "));
+
+      await until(() => page.evaluate(n => document.querySelectorAll("#icons .dicon").length >= n, Object.keys(want).length),
+        "every project's desktop icon");
+      await page.evaluate(() => openShell());
+      await until(() => page.evaluate(() => document.querySelectorAll(".shellchips .chip").length >= 8), "the suite's chips");
+      const seen = await page.evaluate(() => {
+        const drawn = g => { const t = document.createElement("div"); t.innerHTML = ICONS[g.dataset.glyph]; return t.innerHTML === g.innerHTML; };
+        const out = { icons: {}, tree: {}, chips: [], undrawn: [] };
+        for (const n of document.querySelectorAll("#icons .dicon")) {
+          const g = n.querySelector(".glyph"), cap = n.querySelector(".cap").textContent;
+          out.icons[cap] = g.dataset.glyph;
+          if (!drawn(g)) out.undrawn.push("icon " + cap);
+        }
+        for (const g of document.querySelectorAll("#treebody .node > [data-glyph]")) {
+          out.tree[g.nextElementSibling.textContent] = g.dataset.glyph;
+          if (!drawn(g)) out.undrawn.push("tree " + g.nextElementSibling.textContent);
+        }
+        for (const c of document.querySelectorAll(".shellchips .chip")) {
+          const g = c.querySelector("[data-glyph]");
+          out.chips.push([c.textContent, g ? g.dataset.glyph : ""]);
+        }
+        return out;
+      });
+      for (const [title, g] of Object.entries(want)) {
+        check(seen.icons[title] === g, `the desktop icon of "${title}" is the ${g} drawing`,
+          `the desktop icon of "${title}" is ${seen.icons[title]}, want ${g}`);
+        check(seen.tree[title] === g, `and so is its row in Projects`, `the Projects row of "${title}" is ${seen.tree[title]}, want ${g}`);
+      }
+      check(!seen.undrawn.length, "each node draws the icon its data-glyph names", "nodes drawing something else: " + seen.undrawn.join(", "));
+      /* Suite chips come first; the last chip is the page's own Library. */
+      const suite = ["Notes", "To Do", "Brain", "Calendar", "Library", "Cookbook", "Mail"];
+      const chipOf = t => (seen.chips.find(([l]) => l === t) || [])[1];
+      const off = suite.filter(t => chipOf(t) !== want[t]);
+      check(!off.length, "the suite's chips get their own drawings (" + suite.map(t => chipOf(t)).join(", ") + ")",
+        "suite chips: " + JSON.stringify(seen.chips));
+      const last = seen.chips[seen.chips.length - 1] || [];
+      check(last[0] === "Library" && last[1] === "brain", "the Library chip keeps the brain", "the last chip: " + JSON.stringify(last));
       await ctx.close();
     }
 

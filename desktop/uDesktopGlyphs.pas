@@ -12,7 +12,13 @@ unit uDesktopGlyphs;
   DesktopGlyphName picks one for a project. The project's icon hint wins
   when it names a specific drawing; the suite's hints were chosen from the
   web desktop's eight (page, disk, gear...), so a word in the name or title
-  -- Calendar, Cookbook, Mail -- comes before those generic ones. }
+  -- Calendar, Cookbook, Mail -- comes before those generic ones.
+
+  The web desktop (desktop.html) shows these same drawings and words:
+  scripts/gen-desktop-icons.py reads this unit and writes them into the
+  page, so it can only parse what is here -- string paths, the palette
+  constants, Circle and Cog. After a change, re-run it; `make
+  lint-desktop-icons` fails until the page matches. }
 
 interface
 
