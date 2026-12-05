@@ -1133,6 +1133,28 @@ h1,h2,h3 { margin: 0 0 6px; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .run-status .dots span { animation: none; opacity: .6; }
 }
+/* The turn's checklist (todo_write), pinned between its reply and the
+   status line until every item is done. */
+.run-tasks {
+  margin: 6px 0 0; padding: 5px 8px; max-width: 420px; font-size: 11px;
+  border: 1px solid var(--shadow); background: var(--window); color: var(--disabledtext);
+}
+.run-tasks[hidden] { display: none; }
+.run-tasks .rt-h { font-weight: bold; color: var(--text); margin-bottom: 2px; }
+.run-tasks .rt-n { font-weight: normal; color: var(--disabledtext); margin-left: 4px; }
+.run-tasks ul { list-style: none; margin: 0; padding: 0; }
+.run-tasks li { display: flex; gap: 6px; padding: 1px 0; }
+.run-tasks li .m { flex: none; width: 1em; text-align: center; }
+.run-tasks li.done .t { text-decoration: line-through; }
+.run-tasks li.cur { color: var(--text); font-weight: bold; }
+.run-tasks li.cur .m { color: var(--accent); }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+[data-style="PasClaw"] .run-tasks {
+  border-color: var(--border); background: var(--surface); color: var(--text-3);
+  border-radius: 6px; padding: 7px 10px; font-size: 12px;
+}
+[data-style="PasClaw"] .run-tasks .rt-n { color: var(--text-3); }
 
 /* ---- rendered markdown in chat bodies ----
    .body is pre-wrap for plain text; a rendered body switches to normal
@@ -4746,13 +4768,7 @@ async function taskForm(project, task) {
 const CHECKLIST_SYNC = new Map();
 
 function mirrorChecklist(project, argsStr) {
-  const items = [];
-  try {
-    (JSON.parse(argsStr).checklist || "").split("\n").forEach(ln => {
-      const m = ln.match(/^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$/);
-      if (m) items.push({ done: m[1] !== " ", title: m[2] });
-    });
-  } catch { return; }
+  const items = checklistItems(argsStr).map(i => ({ done: i.done, title: i.text }));
   if (!items.length) return;
   const prev = CHECKLIST_SYNC.get(project) || Promise.resolve();
   const next = prev.then(async () => {
@@ -4894,11 +4910,53 @@ function makeTurnControl(button, sendLabel) {
    through a long tool call or a slow model the window looked stalled.
    Only the words are announced (role=status); the clock is aria-hidden,
    or a reader would hear it tick. */
+/* The checklist in a todo_write call's arguments: "- [ ] step" / "- [x]
+   done step" lines. Every call is the whole list. */
+function checklistItems(args) {
+  let text = "";
+  try { text = (typeof args === "string" ? JSON.parse(args || "{}") : (args || {})).checklist || ""; }
+  catch { return []; }
+  const out = [];
+  String(text).split("\n").forEach(ln => {
+    const m = ln.match(/^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$/);
+    if (m) out.push({ done: m[1] !== " ", text: m[2] });
+  });
+  return out;
+}
+
+/* The turn's checklist, pinned above its status line while it has an open
+   item, the way Claude Code shows its todos: done/total, the done steps
+   ticked, the first open one current. A long list shows the stretch
+   around the current step. */
+function paintTasks(box, items) {
+  if (!items.length || items.every(i => i.done)) { box.hidden = true; return; }
+  const SHOWN = 8;
+  const done = items.filter(i => i.done).length;
+  const cur = items.findIndex(i => !i.done);
+  const from = Math.max(0, Math.min(cur - 2, items.length - SHOWN));
+  const shown = items.slice(from, from + SHOWN);
+  const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  box.innerHTML = '<div class="rt-h">Tasks<span class="rt-n">' + done + "/" + items.length + "</span></div><ul>" +
+    shown.map((it, k) => {
+      const i = from + k, cls = it.done ? "done" : i === cur ? "cur" : "todo";
+      const mark = it.done ? "\u2713" : i === cur ? "\u25B8" : "\u25CB";
+      return '<li class="' + cls + '"><span class="m" aria-hidden="true">' + mark + '</span><span class="t">' +
+        esc(it.text) + (it.done ? '<span class="sr-only"> (done)</span>' : "") + "</span></li>";
+    }).join("") + "</ul>" +
+    (items.length > shown.length ? "<div>+" + (items.length - shown.length) + " more</div>" : "");
+  box.hidden = false;
+}
+
 function runStatus(replyEl) {
+  const tasks = el("div", "run-tasks");
+  tasks.hidden = true;
+  tasks.setAttribute("role", "group");
+  tasks.setAttribute("aria-label", "Tasks");
   const line = el("div", "run-status");
   line.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>' +
     '<span class="rs-w" role="status">Thinking\u2026</span><span class="rs-t" aria-hidden="true"></span>';
-  replyEl.after(line);
+  replyEl.after(tasks);
+  tasks.after(line);
   const t0 = Date.now(), open = [];
   const tick = () => {
     const s = Math.floor((Date.now() - t0) / 1000);
@@ -4909,6 +4967,7 @@ function runStatus(replyEl) {
   return {
     tool(ev) {
       if (!ev) return;
+      if (ev.t === "call" && ev.name === "todo_write") paintTasks(tasks, checklistItems(ev.args));
       if (ev.t === "call") open.push(ev.name || "a tool");
       else {
         /* the earliest open call of that name, as results come in order */
@@ -4918,7 +4977,7 @@ function runStatus(replyEl) {
       line.querySelector(".rs-w").textContent =
         open.length ? "Running " + open[open.length - 1] + "\u2026" : "Thinking\u2026";
     },
-    done() { clearInterval(clock); line.remove(); },
+    done() { clearInterval(clock); line.remove(); tasks.remove(); },
   };
 }
 
