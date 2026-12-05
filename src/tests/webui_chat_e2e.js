@@ -21,7 +21,11 @@
      - a turn in flight says so under its reply for as long as it runs:
        "Thinking..." and the seconds so far while the model is silent, still
        there under a tool's card while the model works on its result, gone
-       once the turn is done.
+       once the turn is done;
+     - the turn's checklist (todo_write) is pinned between the reply and
+       that line while it has open items: done/total, the done ones ticked,
+       the first open one current; a finished list is not pinned, and the
+       list goes with the turn.
 
    Needs node with Playwright and a Chromium; skips when Playwright is not
    installed. usage: node webui_chat_e2e.js <pasclaw-binary> */
@@ -108,13 +112,20 @@ const provider = http.createServer((req, res) => {
     const q = lastUserText(msgs);
     if (last.role === "tool") {
       const answer = () => reply(res, body.stream, { role: "assistant", content: "looked" }, "stop");
-      if (q !== "slow tool") return answer();
+      if (q !== "slow tool" && q !== "slow tasks" && q !== "done tasks") return answer();
       const wait = () => { if (res.destroyed) return; if (!slowToolGo) return setTimeout(wait, 30); answer(); };
       return wait();
     }
     if (q === "slow tool")
       return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "s1", type: "function",
         function: { name: "read_file", arguments: JSON.stringify({ path: "no-such-file.txt" }) } }] }, "tool_calls");
+    if (q === "slow tasks" || q === "done tasks") {
+      const checklist = q === "slow tasks"
+        ? "- [x] read the code\n- [ ] write the fix\n- [ ] run the tests"
+        : "- [x] read the code\n- [x] write the fix";
+      return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function",
+        function: { name: "todo_write", arguments: JSON.stringify({ checklist }) } }] }, "tool_calls");
+    }
     if (q === "table please") return reply(res, body.stream, { role: "assistant", content: TABLE_REPLY }, "stop");
     if (q === "fail a tool")
       return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "r1", type: "function",
@@ -272,6 +283,44 @@ function freePort() {
       .catch(() => fail("no status line under the tool card mid-turn"));
     slowToolGo = true;
     await until(async () => (await button()) === "Send", "Send after the tool turn");
+
+    /* ---- the turn's checklist, pinned above the status line ---- */
+    const tasks = () => page.evaluate(() => {
+      const bub = [...document.querySelectorAll("#log .bub")].pop();
+      const el = bub && bub.querySelector(":scope > .run-tasks");
+      if (!el) return null;
+      return { n: el.querySelector(".rt-n").textContent, items: el.querySelectorAll("li").length,
+        done: el.querySelectorAll("li.done").length, cur: (el.querySelector("li.cur .t") || {}).textContent,
+        beforeStatus: !!(el.nextElementSibling && el.nextElementSibling.classList.contains("run-status")) };
+    });
+    await page.click("#session-new");
+    slowToolGo = false;
+    await send("slow tasks", false);
+    await until(async () => { const t = await tasks(); return t && t.items === 3; }, "the pinned checklist", 8000)
+      .then(async () => {
+        const t = await tasks();
+        if (t.n === "1/3" && t.done === 1 && t.cur === "write the fix" && t.beforeStatus)
+          ok("mid-turn, the checklist is pinned above the status line: 1/3, the open step current");
+        else fail("the pinned checklist reads wrong: " + JSON.stringify(t));
+      })
+      .catch(() => fail("no checklist pinned above the status line mid-turn"));
+    slowToolGo = true;
+    await until(async () => (await button()) === "Send", "Send after the checklist turn");
+    if (await tasks()) fail("the checklist outlived its turn");
+    else ok("the checklist goes with the turn");
+
+    await page.click("#session-new");
+    slowToolGo = false;
+    await send("done tasks", false);
+    await until(() => page.evaluate(() => {
+      const bub = [...document.querySelectorAll("#log .bub")].pop();
+      return !!(bub && bub.querySelector("details.tool-card") && bub.querySelector(":scope > .run-status"));
+    }), "the finished checklist's turn, mid-way", 8000)
+      .catch(() => fail("the finished checklist's turn never showed its card"));
+    if (await tasks()) fail("a checklist with every item done is still pinned");
+    else ok("a checklist with every item done is not pinned");
+    slowToolGo = true;
+    await until(async () => (await button()) === "Send", "Send after the finished checklist");
   } catch (e) {
     fail(String(e && e.stack || e));
   } finally {
