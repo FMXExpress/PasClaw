@@ -1110,6 +1110,29 @@ h1,h2,h3 { margin: 0 0 6px; font-size: 12px; }
   font-size: 11px; color: var(--disabledtext); margin: 2px 0 2px 8px;
   white-space: pre-wrap; word-break: break-word;
 }
+/* A turn in flight, under its reply for as long as it runs: pulsing dots,
+   what it is doing and for how long (runStatus). In the theme's own ink,
+   so it reads in every skin. */
+.run-status {
+  display: flex; align-items: center; gap: 6px; margin: 4px 0 0;
+  font-size: 11px; color: var(--disabledtext);
+}
+.run-status .dots { display: inline-flex; gap: 3px; }
+.run-status .dots span {
+  width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+  animation: runPulse 1.2s ease-in-out infinite;
+}
+.run-status .dots span:nth-child(2) { animation-delay: .15s; }
+.run-status .dots span:nth-child(3) { animation-delay: .3s; }
+.run-status .rs-t { font-variant-numeric: tabular-nums; }
+.run-status .rs-t:empty { display: none; }
+@keyframes runPulse {
+  0%, 80%, 100% { opacity: .25; transform: scale(.85); }
+  40% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-status .dots span { animation: none; opacity: .6; }
+}
 
 /* ---- rendered markdown in chat bodies ----
    .body is pre-wrap for plain text; a rendered body switches to normal
@@ -1315,6 +1338,7 @@ iframe.app { width: 100%; height: 100%; border: 0; background: var(--window); di
 [data-style="PasClaw"] .thin { box-shadow: none; }
 [data-style="PasClaw"] .in { border: 1px solid var(--border); border-radius: var(--radius); }
 [data-style="PasClaw"] .muted { color: var(--text-3); }
+[data-style="PasClaw"] .run-status { color: var(--text-3); }
 
 /* ---- windows: a panel with a quiet header, as the web UI's sheets ---- */
 [data-style="PasClaw"] .win {
@@ -3687,7 +3711,7 @@ function openShell() {
     ta.value = "";
     if (turn.running) return;
     const body = say("pasclaw", "");
-    const signal = turn.begin();
+    const signal = turn.begin(body);
     let acc = "", stopped = false;
     /* Markdown + tool cards while the turn streams, throttled to one
        paint per frame -- the same treatment the project chats get. */
@@ -3772,7 +3796,9 @@ function openShell() {
             const c = line.slice(1).trim();
             if (c.startsWith("pasclaw-tool ")) {
               try {
-                toolEvents.push(JSON.parse(c.slice("pasclaw-tool ".length)));
+                const tj = JSON.parse(c.slice("pasclaw-tool ".length));
+                toolEvents.push(tj);
+                turn.tool(tj);
                 schedulePaint();
               } catch {}
             }
@@ -4828,20 +4854,27 @@ function mirrorChecklist(project, argsStr) {
    in progress, so whatever text had already arrived stays in the
    transcript and the turn is marked stopped rather than vanishing. */
 function makeTurnControl(button, sendLabel) {
-  let ctl = null;
+  let ctl = null, status = null;
   return {
     get signal() { return ctl ? ctl.signal : undefined; },
     get running() { return ctl !== null; },
-    begin() {
+    /* replyEl: the reply's body, which the turn's status line goes under */
+    begin(replyEl) {
       ctl = new AbortController();
       button.textContent = "Stop";
       button.title = "Stop this turn";
+      if (status) status.done();
+      status = replyEl ? runStatus(replyEl) : null;
       return ctl.signal;
     },
+    /* a pasclaw-tool event of this turn: the status line names a tool
+       while it runs */
+    tool(ev) { if (status) status.tool(ev); },
     end() {
       ctl = null;
       button.textContent = sendLabel;
       button.title = "";
+      if (status) { status.done(); status = null; }
     },
     /* Returns true when it actually stopped something, so the caller can
        tell "stopped a turn" from "pressed Send with an empty box". */
@@ -4852,6 +4885,40 @@ function makeTurnControl(button, sendLabel) {
       button.textContent = sendLabel;
       return true;
     },
+  };
+}
+
+/* What a turn in flight is doing, under its reply for as long as it runs:
+   pulsing dots, "Thinking..." or the tool it is running, and the seconds
+   so far. Send turning into Stop was the only sign a turn was alive, and
+   through a long tool call or a slow model the window looked stalled.
+   Only the words are announced (role=status); the clock is aria-hidden,
+   or a reader would hear it tick. */
+function runStatus(replyEl) {
+  const line = el("div", "run-status");
+  line.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>' +
+    '<span class="rs-w" role="status">Thinking\u2026</span><span class="rs-t" aria-hidden="true"></span>';
+  replyEl.after(line);
+  const t0 = Date.now(), open = [];
+  const tick = () => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    line.querySelector(".rs-t").textContent = s < 3 ? "" :
+      s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+  };
+  const clock = setInterval(tick, 1000);
+  return {
+    tool(ev) {
+      if (!ev) return;
+      if (ev.t === "call") open.push(ev.name || "a tool");
+      else {
+        /* the earliest open call of that name, as results come in order */
+        const i = open.indexOf(ev.name);
+        open.splice(i >= 0 ? i : 0, 1);
+      }
+      line.querySelector(".rs-w").textContent =
+        open.length ? "Running " + open[open.length - 1] + "\u2026" : "Thinking\u2026";
+    },
+    done() { clearInterval(clock); line.remove(); },
   };
 }
 
@@ -5458,7 +5525,7 @@ function buildChatUI(project) {
     const body = addMsg("pasclaw", "");
     /* Send becomes Stop for the duration -- not disabled, because a turn
        you cannot interrupt is the thing being fixed here. */
-    const signal = turn.begin();
+    const signal = turn.begin(body);
     let acc = "", touchedApp = false, stopped = false;
     /* The side-channel events of THIS turn, and the throttle that turns
        them plus the accumulated text into markdown + cards while the
@@ -5565,6 +5632,7 @@ function buildChatUI(project) {
                    still repaints, so the card fills in the moment the
                    tool comes back rather than at the next delta. */
                 toolEvents.push(tj);
+                turn.tool(tj);
                 schedulePaint();
                 const argstr = JSON.stringify(tj.args || tj.arguments || {});
                 if (/projects\/[^"]*\/app\//.test(argstr)) touchedApp = true;
