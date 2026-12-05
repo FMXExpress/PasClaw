@@ -843,6 +843,7 @@ uses
   PasClaw.Workflow.Export,    { GET /v1/workflows/<id>/export }
   PasClaw.Workflow.Share,     { POST /v1/workflows/import }
   PasClaw.Workflow.App,       { POST /v1/workflows/<id>/app; the app action `workflow` }
+  PasClaw.Apps.Errors,        { AppErrorsSessionNote -- a project chat sees its app's errors }
   PasClaw.MCP.Bridge,         { MCPCallStructured -- replicate search/model proxy }
   PasClaw.MCP.Catalog,        { KnownMCPServers -- GET /v1/mcp/catalog }
   PasClaw.Tools.Types,        { TTool -- MCP tool enumeration for the palette }
@@ -2693,7 +2694,10 @@ begin
     Input.ToolsEnabled := (FRegistry <> nil) and not Req.GetBool('no_tools', False);
     { The caller's own system message: no PasClaw prompt, so no working
       state appended to it either. }
-    if not ComposeChatSystem(FCfg, Req.GetStr('system', ''), Input.WorkState,
+    { The same system text the turn gets, the app's runtime errors
+      included (see the chat route), so the breakdown counts them. }
+    if not ComposeChatSystem(FCfg, Req.GetStr('system', '') +
+                             AppErrorsSessionNote(ReqSession), Input.WorkState,
                              Input.ToolsEnabled, Mode, Msgs, Input.Sections,
                              SysPrompt) then
       Input.WorkState := '';
@@ -10263,7 +10267,13 @@ begin
        skill catalog and tool-use rules all still get composed in around
        it. The field was silently ignored before this -- no code path
        read it -- so nothing that worked stops working. *)
-    if ComposeChatSystem(FCfg, Req.GetStr('system', ''), WorkState,
+    (* A project chat ("desktop-<p>", the session both desktops give a
+       project's conversation) whose app is open and has thrown since it
+       last loaded: the errors go in with the system text, so the model
+       starts from "TypeError: ... at game.js:901" rather than from the
+       user's symptom (PasClaw.Apps.Errors). Nothing is added otherwise. *)
+    if ComposeChatSystem(FCfg, Req.GetStr('system', '') +
+                         AppErrorsSessionNote(ReqSession), WorkState,
                          LoopCfg.Registry <> nil, LoopCfg.Mode, Msgs,
                          PromptSections, ComposedSystem) then
       LoopCfg.Options.SystemPrompt := ComposedSystem;

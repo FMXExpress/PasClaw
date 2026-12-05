@@ -6473,6 +6473,20 @@ const APP_DIRTY = new Set();
 
 window.addEventListener("message", async ev => {
   const m = ev.data;
+  /* What the app threw (its SDK's report: a load, or an error with its
+     file and line). Passed to the gateway as it is, for the agent that
+     builds the app -- a project chat's turn carries it, and `project
+     action="errors"` reads it. The frame has no bearer and cannot send
+     it itself; this page can, for its own frames only. */
+  if (m && m.__pasclaw === "error") {
+    const p = FRAME_PROJECT.get(ev.source);
+    if (!p || !m.report || typeof m.report !== "object") return;
+    api(`/v1/apps/${encodeURIComponent(p)}/errors`, {
+      method: "POST", body: JSON.stringify(m.report),
+      headers: { "content-type": "application/json" },
+    }).catch(() => {});
+    return;
+  }
   if (m && m.__pasclaw === "dirty") {
     const p = FRAME_PROJECT.get(ev.source);
     if (!p) return;
@@ -6564,8 +6578,11 @@ async function openApp(project, opts) {
   /* The app is model-authored code. Sandboxed here AND served under a CSP by
      the gateway -- neither alone is enough: the sandbox stops it reaching
      this page's DOM and the operator's token, the CSP stops it reaching the
-     network. Persistence goes through the broker above instead. */
-  frame.setAttribute("sandbox", "allow-scripts allow-forms");
+     network. Persistence goes through the broker above instead.
+     allow-pointer-lock: a game asks for the mouse, and without it every
+     requestPointerLock threw and mouse-look never worked. The lock is the
+     browser's to give and Esc always takes it back. */
+  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-pointer-lock");
   frame.addEventListener("load", () => {
     if (frame.contentWindow) FRAME_PROJECT.set(frame.contentWindow, project);
   });

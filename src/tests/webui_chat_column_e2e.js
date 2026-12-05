@@ -342,7 +342,7 @@ pasclaw.set("greeting", "hello from the state store")
     check(fr.pane && fr.src.startsWith(appInfo.url + "?") && /^\/apps\/demo-app\/~[0-9a-f]{32}\/$/.test(appInfo.url),
       "the project chat shows its app, framed from its keyed url " + appInfo.url,
       "the app frame: " + JSON.stringify(fr));
-    check(fr.sandbox === "allow-scripts allow-forms" && !/same-origin/.test(fr.sandbox),
+    check(fr.sandbox === "allow-scripts allow-forms allow-pointer-lock" && !/same-origin/.test(fr.sandbox),
       "the frame is sandboxed like the desktop's, never same-origin", "the frame's sandbox is " + JSON.stringify(fr.sandbox));
     check(fr.order === "app,background,context,params", "the App pane comes first", "pane order: " + fr.order);
     const appFrame = () => page.frames().find(f => f.url().includes("/apps/demo-app/"));

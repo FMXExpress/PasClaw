@@ -206,7 +206,8 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
   const page = await ctx.newPage();
-  page.on("pageerror", e => fail("page error: " + e.message));
+  /* Any error but the one thrown on purpose into the App pane's app. */
+  page.on("pageerror", e => { if (!/probe from the App pane/.test(e.message)) fail("page error: " + e.message); });
   let dialogs = 0;
   page.on("dialog", d => { dialogs++; d.dismiss(); });
   const button = async () => (await page.textContent("#b")).trim();
@@ -271,7 +272,15 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     after.set("packing-list", true);
     await until(async () => (await button()) === "Send", "the turn to end");
     const sent = await page.evaluate(() => document.querySelector("#rc-app-wrap iframe").getAttribute("sandbox"));
-    check(sent === "allow-scripts allow-forms", "the frame keeps the desktop's sandbox", "frame sandbox: " + sent);
+    check(sent === "allow-scripts allow-forms allow-pointer-lock", "the frame keeps the desktop's sandbox", "frame sandbox: " + sent);
+    /* What the app throws goes to the gateway through this page (the frame
+       has no bearer), for the agent building it (PasClaw.Apps.Errors). */
+    await appFrame("packing-list").evaluate(() => { setTimeout(() => { throw new Error("probe from the App pane"); }, 0); });
+    let thrown = false;
+    await until(async () => (thrown = ((await api("/v1/apps/packing-list/errors")).errors || [])
+                  .some(e => /probe from the App pane/.test(e.message))), "the App pane's error").catch(() => {});
+    check(thrown, "an error thrown in the App pane's app reaches the gateway through the page",
+          "the App pane's error never arrived: " + JSON.stringify(await api("/v1/apps/packing-list/errors")));
     const lst = await api("/v1/sessions");
     const srow = (lst.sessions || []).find(s => s.id === "desktop-packing-list");
     check(srow && srow.title === "Desktop: packing-list" && srow.project === "packing-list",
