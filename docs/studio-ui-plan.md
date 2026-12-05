@@ -5,6 +5,35 @@ plus a control-by-control audit of `studio/MasterDetail.pas`. Items marked ✅
 are implemented in the PR that introduced this document; unmarked items are
 the follow-on work, ordered inside each section.
 
+## Chat speed and the thinking row (2026-12)
+
+Studio's transcript is FMX controls -- a turn is a row, a card, labels, code
+memos and tool cards -- and every streamed chunk used to rebuild all of
+them, so a reply in a long chat crawled and got slower as it went.
+
+- **Only the tail.** `RenderChatFrom(FromIndex)` keeps the rows before the
+  turn that changed (each row is tagged with its turn) and builds that turn
+  and the ones after it again; a streaming reply rebuilds one row.
+  `RenderChat` (`-1`) is the full rebuild, for a new chat, a theme or a
+  width.
+- **One draw per burst.** `QueueAssistantUpdate` numbers each queued
+  update; an update with a newer one behind it does nothing, since each
+  carries all the text so far.
+- **A window.** The most recent `CHAT_WINDOW_TURNS` (30) turns are drawn,
+  starting at a user turn; "Show 30 earlier turns" above them draws as
+  many again with the top in view.
+- **The thinking row.** While a turn runs, the foot of the transcript shows
+  three pulsing dots and `TurnStatusText` -- "Thinking…", or "Running
+  <tool>…" while the turn's latest call has no result (`OpenToolName`), and
+  the seconds so far -- in place of the empty reply's "(empty)". Above it
+  the turn's latest `todo_write` checklist is pinned while it has an open
+  step (`ParseChecklist`, `RenderThinkingTasks`). The row is one control
+  for the turn, kept across rebuilds so its dots do not restart. The web
+  UI, the web desktop and the FMX desktop show the same line and list.
+- **Send on the first click.** Send is enabled only for a draft, and FMX
+  raises the composer's `OnChange` when it loses the focus; it now follows
+  `OnChangeTracking` too.
+
 ## Web look (2026-12)
 
 Studio read as a different app from the web UI: a cyan accent, teal list
