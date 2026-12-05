@@ -320,6 +320,40 @@ const pathLines = t => (t.match(/^Attached file: (\S+) \(([^(),\n]+), ([^(),\n]+
     await page.evaluate(() => attachTray.clear());
     await page.fill("#m", "");
 
+    /* ---- sent, then another conversation opened while the file goes up:
+       the message must not land in the one opened meanwhile ---- */
+    const mkChat = title => page.evaluate(t => createSessionId(JSON.stringify({
+      title: t, messages: [{ role: "user", content: "an earlier question" },
+                           { role: "assistant", content: "an earlier answer" }] })), title);
+    const firstId = await mkChat("the first chat"), otherId = await mkChat("another chat");
+    await page.evaluate(id => activateSession(id), firstId);
+    await until(async () => (await page.evaluate(() => activeTurns.length)) === 2, "the first chat's turns", 8000)
+      .catch(e => fail(e.message));
+    await page.route("**/v1/uploads*", async r => { await sleep(1500); await r.continue(); });
+    const beforeSwitch = seen.length;
+    await page.setInputFiles("#attach-file", { name: "slow.mp4", mimeType: "video/mp4", buffer: MP4 });
+    await page.fill("#m", "meant for the first chat");
+    await page.press("#m", "Enter");
+    await sleep(200);
+    await page.evaluate(id => activateSession(id), otherId);
+    await until(async () => (await page.evaluate(() => activeTurns.length)) === 2, "the other chat to open", 8000)
+      .catch(e => fail(e.message));
+    await until(async () => (await chipsIn(page, "#attach-chips")).every(c => /is-ready/.test(c.cls)),
+      "the slow upload to finish", 8000).catch(e => fail(e.message));
+    await sleep(600);
+    check(seen.length === beforeSwitch && (await page.evaluate(() => activeTurns.length)) === 2,
+      "a message whose conversation was left while its file uploaded is not sent into the one opened",
+      "it went into the conversation opened meanwhile (" + (seen.length - beforeSwitch) + " request(s), " +
+      (await page.evaluate(() => activeTurns.length)) + " turns)");
+    check((await page.inputValue("#m")) === "meant for the first chat" &&
+          (await chipsIn(page, "#attach-chips")).length === 1,
+      "it stays in the composer, with its file", "the composer lost it");
+    check(/Not sent/.test(await page.evaluate(() => (document.getElementById("attach-note") || {}).textContent || "")),
+      "and a line says why", "nothing said why it was not sent");
+    await page.unroute("**/v1/uploads*");
+    await page.evaluate(() => attachTray.clear());
+    await page.fill("#m", "");
+
     /* ================================================================ desktop: a project chat */
     const dk = await ctx.newPage();
     dk.on("pageerror", e => fail("desktop page error: " + e.message));

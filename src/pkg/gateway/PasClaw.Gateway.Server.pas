@@ -6304,6 +6304,10 @@ end;
 
 { ---- chat attachments: POST /v1/uploads ---- }
 
+var
+  { Finding an upload's free name and creating it are one step (SaveChatUpload). }
+  GChatUploadLock: TCriticalSection = nil;
+
 { One plain path segment from client text: letters, digits, '.', '-' and
   '_'. Every other character -- a separator, a space, a control or
   non-ASCII character -- becomes '_', runs of '_' collapse, and leading
@@ -6488,22 +6492,45 @@ begin
     Base := Leaf;
     Ext := '';
   end;
-  Target := IncludeTrailingPathDelimiter(Dir) + Leaf;
-  N := 1;
-  while UploadPathTaken(Target) do
-  begin
-    Inc(N);
-    if N > 9999 then
-    begin
-      Result.Status := 500;
-      Result.Error := 'too many files named ' + Leaf + ' in uploads/' + Folder;
-      Exit;
-    end;
-    Leaf := Base + '-' + IntToStr(N) + Ext;
+  (* The free name is found and the file CREATED under one lock: two
+     uploads of the same name in one chat (two "clip.mp4" from different
+     folders go up at once) each run on an Indy thread, and with the check
+     and the create apart both found clip.mp4 free, the second create
+     truncated the first, and both answered the same path. Created empty
+     inside the lock, the name is taken before the next upload looks; the
+     bytes are written after it is released. Every upload is this process,
+     so an in-process lock is the whole race. *)
+  FS := nil;
+  GChatUploadLock.Acquire;
+  try
     Target := IncludeTrailingPathDelimiter(Dir) + Leaf;
+    N := 1;
+    while UploadPathTaken(Target) do
+    begin
+      Inc(N);
+      if N > 9999 then
+      begin
+        Result.Status := 500;
+        Result.Error := 'too many files named ' + Leaf + ' in uploads/' + Folder;
+        Exit;
+      end;
+      Leaf := Base + '-' + IntToStr(N) + Ext;
+      Target := IncludeTrailingPathDelimiter(Dir) + Leaf;
+    end;
+    try
+      FS := TFileStream.Create(Target, fmCreate);
+    except
+      on E: Exception do
+      begin
+        Result.Status := 500;
+        Result.Error := 'could not save the file: ' + E.Message;
+        Exit;
+      end;
+    end;
+  finally
+    GChatUploadLock.Release;
   end;
   try
-    FS := TFileStream.Create(Target, fmCreate);
     try
       Data.Position := 0;
       FS.CopyFrom(Data, Size);
@@ -13462,6 +13489,7 @@ initialization
   { ask_agent's running jobs (see GMCPAskJobs). }
   GMCPAskLock                 := TCriticalSection.Create;
   GMCPAskJobs                 := TList.Create;
+  GChatUploadLock             := TCriticalSection.Create;
   { Unsorted on purpose: insertion order doubles as FIFO so the
     eviction in RememberProviderSignature (Delete(0)) actually drops
     the OLDEST entry. A sorted+dupIgnore TStringList would order by
@@ -13473,6 +13501,7 @@ initialization
     and rare. }
 
 finalization
+  GChatUploadLock.Free;
   GProviderSignatureCache.Free;
   GProviderSignatureCacheLock.Free;
   GGatewayStatsLock.Free;

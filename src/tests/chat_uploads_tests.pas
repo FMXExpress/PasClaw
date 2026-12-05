@@ -11,7 +11,9 @@ program chat_uploads_tests;
       letters, digits, '.', '-' and '_'; the extension survives;
     - the file lands at <workspace>/uploads/<chat>/<name>, byte for byte,
       and the answer's path is that, workspace-relative and '/'-separated;
-    - an existing file is never overwritten: name-2.ext, name-3.ext;
+    - an existing file is never overwritten: name-2.ext, name-3.ext --
+      also when uploads of one name land at the same moment (each gets a
+      name of its own and keeps its own bytes);
     - an empty body, a missing name and a body over the cap are refused
       with 400 / 400 / 413, and nothing is written;
     - (Unix) an uploads directory that is a symlink out of the workspace
@@ -24,7 +26,8 @@ program chat_uploads_tests;
 {$IFDEF FPC}{$CODEPAGE UTF8}{$ENDIF}
 
 uses
-  SysUtils, Classes,
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils, Classes, SyncObjs,
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   PasClaw.Utils,           { JoinPath }
   PasClaw.Config,          { TSandboxPolicy }
@@ -262,6 +265,100 @@ begin
 end;
 {$ENDIF}
 
+{ Sixteen uploads of one name, let go at the same moment -- as the
+  composer sends two "clip.mp4" from different folders. Each must get a
+  name of its own and keep its own bytes: with the free-name check and the
+  create apart, two found the same name free and the second truncated the
+  first. }
+const
+  RaceN = 16;
+type
+  TRaceUpload = class(TThread)
+  public
+    Go: TEvent;
+    Tag: Byte;
+    R: TChatUploadResult;
+    procedure Execute; override;
+  end;
+
+procedure TRaceUpload.Execute;
+var
+  M: TMemoryStream;
+  I: Integer;
+  B: Byte;
+begin
+  M := TMemoryStream.Create;
+  try
+    B := Tag;
+    for I := 1 to 64 * 1024 do M.WriteBuffer(B, 1);
+    Go.WaitFor(INFINITE);
+    R := SaveChatUpload('race', 'same.bin', M, 1024 * 1024);
+  finally
+    M.Free;
+  end;
+end;
+
+procedure TestConcurrentSameName(const Ws: string);
+var
+  T: array[0..RaceN - 1] of TRaceUpload;
+  Go: TEvent;
+  I, J, Before: Integer;
+  Seen: TStringList;
+  F: TFileStream;
+  Buf: array of Byte;
+  Own: Boolean;
+begin
+  Before := Failures;
+  Go := TEvent.Create(nil, True, False, '');
+  Seen := TStringList.Create;
+  try
+    for I := 0 to RaceN - 1 do
+    begin
+      T[I] := TRaceUpload.Create(True);
+      T[I].Go := Go;
+      T[I].Tag := I + 1;
+      T[I].Start;
+    end;
+    Sleep(50);
+    Go.SetEvent;
+    for I := 0 to RaceN - 1 do T[I].WaitFor;
+    for I := 0 to RaceN - 1 do
+    begin
+      if T[I].R.Status <> 200 then
+      begin
+        Fail_('a concurrent upload failed: ' + T[I].R.Error);
+        Continue;
+      end;
+      if Seen.IndexOf(T[I].R.RelPath) >= 0 then
+        Fail_('two uploads were answered the same path: ' + T[I].R.RelPath)
+      else
+        Seen.Add(T[I].R.RelPath);
+      { the file at that path is all this upload's byte }
+      F := TFileStream.Create(JoinPath(Ws, StringReplace(T[I].R.RelPath, '/', PathDelim, [rfReplaceAll])),
+                              fmOpenRead or fmShareDenyNone);
+      try
+        SetLength(Buf, F.Size);
+        if F.Size > 0 then F.ReadBuffer(Buf[0], F.Size);
+      finally
+        F.Free;
+      end;
+      Own := Length(Buf) = 64 * 1024;
+      if Own then
+        for J := 0 to High(Buf) do
+          if Buf[J] <> I + 1 then begin Own := False; Break; end;
+      if not Own then
+        Fail_('the file at ' + T[I].R.RelPath + ' is not that upload''s bytes (' +
+              IntToStr(Length(Buf)) + ' bytes)');
+    end;
+    for I := 0 to RaceN - 1 do T[I].Free;
+  finally
+    Seen.Free;
+    Go.Free;
+  end;
+  if Failures = Before then
+    WriteLn('  ok: uploads of one name at the same moment each get a name and keep their bytes');
+end;
+
 var
   Root, Ws: string;
   Pol: TSandboxPolicy;
@@ -275,6 +372,7 @@ begin
 
   TestNames;
   TestSave(Ws);
+  TestConcurrentSameName(Ws);
   {$IFDEF UNIX}
   TestSymlinks(Root);
   {$ENDIF}

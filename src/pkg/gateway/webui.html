@@ -596,6 +596,8 @@
   form.send:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
   #attach-chips,.msg-queue{display:flex;flex-wrap:wrap;gap:.4rem;flex-basis:100%;order:-1}
   #attach-chips:empty,.msg-queue:empty{display:none}
+  .attach-note{flex-basis:100%;order:-1;font-size:12px;color:var(--text-2);padding:0 .15rem}
+  .attach-note[hidden]{display:none}
   .queue-chip{display:inline-flex;align-items:center;gap:.35rem;max-width:18rem;
     font-size:12px;color:var(--text-2);background:var(--surface-2);border:1px solid var(--border);
     border-radius:999px;padding:.1rem .3rem .1rem .6rem}
@@ -7996,6 +7998,18 @@ const attachTray = ChatAttach.createTray({
   token: () => gwToken(),
   onChange: () => autosizeMsg(),
 });
+/* A line under the chips saying why a send did not go, for a few seconds. */
+function composerNotice(text) {
+  let n = $("#attach-note");
+  if (!n) {
+    n = document.createElement("div");
+    n.id = "attach-note"; n.className = "attach-note"; n.setAttribute("role", "status");
+    $("#attach-chips").after(n);
+  }
+  n.textContent = text; n.hidden = false;
+  clearTimeout(composerNotice.timer);
+  composerNotice.timer = setTimeout(() => { n.hidden = true; }, 10000);
+}
 /* Seed the composer from another tab (e.g. Vault "Build with this"):
    stash context as an attachment, prefill a prompt, jump to chat. */
 function buildWithInChat(name, context, prompt) {
@@ -8012,8 +8026,23 @@ f.addEventListener("submit", async e => {
   if (!m.value.trim() && attachTray.isEmpty()) return;
   if (attachTray.isEmpty() && handleSlash(m.value.trim())) return;
   /* Uploads still running finish first; a failed one keeps the message
-     here, with its chip saying why, until it is removed. */
-  if (!attachTray.isEmpty() && !(await attachTray.ready())) return;
+     here, with its chip saying why, until it is removed. The wait can be
+     long (a video going up), and the composer stays while another
+     conversation is opened -- so the message goes to the conversation it
+     was sent in or nowhere: opened elsewhere meanwhile, it is not sent,
+     and stays here to be sent again where it is meant. */
+  if (!attachTray.isEmpty()) {
+    const sentIn = activeSessionId, turnsAt = activeTurns;
+    if (!(await attachTray.ready())) return;
+    if (activeSessionId !== sentIn || activeTurns !== turnsAt) {
+      /* New chat empties the composer on purpose; then there is nothing
+         left to say about. */
+      if (m.value.trim() || !attachTray.isEmpty())
+        composerNotice("Not sent: another conversation was opened while the files were uploading. " +
+                       "Press Send to send it here.");
+      return;
+    }
+  }
   if (streaming) return;
   const typed = m.value.trim();
   if (!typed && attachTray.isEmpty()) return;
