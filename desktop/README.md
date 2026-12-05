@@ -134,6 +134,9 @@ Environment:
   for agents, and more. The drawing comes from the project's icon hint, or
   else a word in its name or title, or else it is an app or a folder.
   Outlines are drawn in the style's ink, so the drawings fit every style.
+  The web desktop shows the same drawings, generated from this unit by
+  `scripts/gen-desktop-icons.py`: after changing a drawing or a word, re-run
+  it, or `make test-desktop` fails.
   Labels take the style's colour when it reads on the desktop behind them,
   and dark or light text when it does not. A long name wraps onto a second
   line at a space; what still does not fit ends in "…", and the full name

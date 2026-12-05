@@ -34,6 +34,13 @@ type
     Content: string;
   end;
 
+  { One part of the next turn's context, as POST /v1/context counts it. }
+  TContextPart = record
+    Id: string;
+    Name: string;
+    Tokens: Int64;
+  end;
+
   TStreamChunkProc = reference to procedure(const ChunkText: string;
     var Abort: Boolean);
 
@@ -147,16 +154,34 @@ type
     FCheckpointHeader: TLabel;
     FCheckpointFootLabel: TLabel;
     FCheckpointLoadSeq: Integer;
+    { The chat's Details column, at the right as the web's: the Context
+      section above Parameters, each shown by its toolbar button, the
+      column open while either is. }
+    FDetailsPane: TLayout;
+    FDetailsFill: TRectangle;
+    FDetailsScroll: TVertScrollBox;
+    FFittingDetails: Boolean;
+    { a header tab was pressed with the pointer: its click drops the focus,
+      so the focus glow marks keyboard focus only (the web's :focus-visible) }
+    FNavPointerPress: Boolean;
     FChatParamsLayout: TLayout;
     FChatParamsVisible: Boolean;
-    { Chat's Context panel (POST /v1/context) and its button's glance; the
+    { Chat's Context section (POST /v1/context) and its button's glance; the
       Jobs button (this chat's background jobs). }
     FChatContextVisible: Boolean;
     FChatContextLayout: TLayout;
     FContextToggleButton: TButton;
+    FContextMetaLabel: TLabel;
     FContextTotalLabel: TLabel;
-    FContextList: TListBox;
+    FContextBar: TLayout;
+    FContextLegend: TLayout;
     FContextNoteLabel: TLabel;
+    { the last count: its parts, the free space, and where compaction starts
+      as a share of the bar (0: no tick) }
+    FContextParts: TArray<TContextPart>;
+    FContextFree: Int64;
+    FContextWhole: Int64;
+    FContextMarkAt: Single;
     FContextSeq: Integer;
     FContextGlance: string;
     FChatJobsButton: TButton;
@@ -722,6 +747,17 @@ type
     procedure BuildInterface;
     procedure BuildCheckpointPanel(AParent: TFmxObject);
     procedure BuildChatTab;
+    procedure BuildChatDetails(Host: TControl);
+    function DetailsLabel(Host: TFmxObject; const Text: string;
+      Ink: TAlphaColor; Size: Single; Bold: Boolean): TLabel;
+    procedure UpdateDetailsPane;
+    procedure FitDetailsSections;
+    procedure DetailsPaneResize(Sender: TObject);
+    procedure DetailsCloseClick(Sender: TObject);
+    procedure DetailsLayoutChanged;
+    procedure RenderContextPane;
+    procedure PaintContextParts;
+    procedure ContextBarResize(Sender: TObject);
     procedure BuildConfigEditorPanel(AParent: TFmxObject);
     procedure BuildCronPanel(AParent: TFmxObject);
     procedure BuildFilesBrowserPanel(AParent: TFmxObject);
@@ -753,6 +789,8 @@ type
     procedure ChatTurnActionClick(Sender: TObject);
     procedure NavTabMouseEnter(Sender: TObject);
     procedure NavTabMouseLeave(Sender: TObject);
+    procedure NavTabMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Single);
     procedure RenderNavTab(Tab: TButton; Active, Hover: Boolean);
     function NavTabCaption(Control: TFmxObject): string;
     function ActiveTabCaption: string;
@@ -1430,6 +1468,21 @@ const
   CHAT_BODY_M = 10;
   CHAT_FLOW_PAD = 8;
   CHAT_TEXT_INSET = CHAT_BODY_M + CHAT_FLOW_PAD;
+  { The Details column (webui.html .rc-col, 21rem): its width, the inset of
+    its sections, a legend row, and the context bar's strip (8px blocks
+    with room for the compaction tick above and below them). }
+  DETAILS_W = 336;
+  DETAILS_MIN_W = 260;
+  { the narrowest the chat goes beside a docked Details column: its composer
+    bar (mode, model, attach, status, Send) in one row. Narrower than this
+    and the column floats over the chat instead. }
+  DETAILS_CHAT_MIN_W = 480;
+  DETAILS_PAD = 14;
+  CTX_LEGEND_ROW_H = 22;
+  CTX_BAR_H = 16;
+  CTX_SEG_H = 8;
+  CTX_SEG_GAP = 2;
+  CTX_MARK_TAG = 'ctxmark';
   { the "narrow window" breakpoint -- named because UpdateClearAttachments
     has to agree with ApplyResponsiveLayout about what narrow means }
   UI_NARROW_W = 560;
@@ -1439,8 +1492,8 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..9] of string = (
-    'collapsetoolbutton', 'expandtoolbutton', 'exporttoolbutton',
+  PASCLAW_ONLY_LOOKUPS: array[0..10] of string = (
+    'closetoolbutton', 'collapsetoolbutton', 'expandtoolbutton', 'exporttoolbutton',
     'importtoolbutton', 'linkedtoolbutton', 'menutoolbutton',
     'moontoolbutton', 'sliderstoolbutton', 'suntoolbutton',
     'unlinkedtoolbutton');
@@ -1919,6 +1972,95 @@ begin
   Result := 0;
   for Line in Text.Replace(#13#10, #10).Replace(#13, #10).Split([#10]) do
     Result := Max(Result, MeasuredWidth(Line, Size));
+end;
+
+function WrappedLines(const Text: string; Size, Width: Single): Integer;
+{ The lines a word-wrapped label takes for Text at Width, wrapped word by
+  word as the label wraps it, each word with an allowance for a renderer
+  that draws wider than the canvas measures (Wine, by a few per cent). Dividing a whole
+  paragraph's width by the box counted a line too many whenever the last
+  line was short, and left a blank line under the text. }
+var
+  LineW: Single;
+  Para: string;
+  SpaceW: Single;
+  W: Single;
+  Tok: string;
+begin
+  if Width <= 0 then
+    Exit(1);
+  SpaceW := (TextWidthAt('x x', Size) - TextWidthAt('xx', Size)) * 1.08;
+  Result := 0;
+  for Para in Text.Replace(#13#10, #10).Replace(#13, #10).Split([#10]) do
+  begin
+    Inc(Result);
+    LineW := 0;
+    for Tok in Para.Split([' ']) do
+    begin
+      W := TextWidthAt(Tok, Size) * 1.08;
+      if (LineW > 0) and (LineW + W > Width) then
+      begin
+        Inc(Result);
+        LineW := 0;
+      end;
+      LineW := LineW + W;
+      { a word longer than the line is broken across lines }
+      while LineW > Width do
+      begin
+        Inc(Result);
+        LineW := LineW - Width;
+      end;
+      LineW := LineW + SpaceW;
+    end;
+  end;
+  Result := Max(1, Result);
+end;
+
+function ContextPartColor(const Id: string; Dark: Boolean): TAlphaColor;
+{ A context part's colour by its id, the web's --ctx-* (webui.html) for
+  each theme; a part the web has no colour for takes the messages one. }
+const
+  IDS: array[0..6] of string = ('system', 'memory', 'project', 'skills',
+    'tools', 'mcp', 'messages');
+  DARK_INKS: array[0..6] of TAlphaColor = ($FF3987E5, $FFD95926, $FF199E70,
+    $FFC98500, $FFD55181, $FF008300, $FF9085E9);
+  LIGHT_INKS: array[0..6] of TAlphaColor = ($FF2A78D6, $FFEB6834, $FF1BAF7A,
+    $FFEDA100, $FFE87BA4, $FF008300, $FF6250D6);
+var
+  I: Integer;
+begin
+  for I := 0 to High(IDS) do
+    if SameText(Id, IDS[I]) then
+      if Dark then
+        Exit(DARK_INKS[I])
+      else
+        Exit(LIGHT_INKS[I]);
+  if Dark then
+    Result := DARK_INKS[High(IDS)]
+  else
+    Result := LIGHT_INKS[High(IDS)];
+end;
+
+function LabelInkFor(Color: TAlphaColor; Dark: Boolean): TAlphaColor;
+{ A label ink for the theme in force. Each of the palette's text inks has a
+  twin in the other theme (webui.html :root and html.lite: text, text-2,
+  text-3, accent, warn), so an ink set under one theme maps to its twin
+  under the other; any other colour is left as it is. Text and the chat's
+  text share a light twin, which maps back to the chat's. }
+const
+  DARK_INKS: array[0..5] of TAlphaColor = ($FFECEEF2, $FFE7E9EE, $FFAEB5C2,
+    $FF8A92A1, $FF7EAAFF, $FFE0AC4A);
+  LIGHT_INKS: array[0..5] of TAlphaColor = ($FF1A1D23, $FF1A1D23, $FF4A5160,
+    $FF5F6775, $FF1D55C4, $FF8A5A00);
+var
+  I: Integer;
+begin
+  Result := Color;
+  for I := 0 to High(DARK_INKS) do
+    if Dark and (Color = LIGHT_INKS[I]) then
+      Exit(DARK_INKS[I])
+    else if (not Dark) and (Color = DARK_INKS[I]) then
+      Exit(LIGHT_INKS[I]);
 end;
 
 function ToolCallSummary(const Name, Args: string): string;
@@ -2676,6 +2818,9 @@ var
   Card: TRectangle;
   DetailLabel: TLabel;
   FillColor: TAlphaColor;
+  Lines: Integer;
+  Need: Single;
+  TextW: Single;
   TitleLabel: TLabel;
 begin
   Result := TListBoxItem.Create(AList);
@@ -2693,11 +2838,23 @@ begin
   Card := TRectangle.Create(Result);
   Card.Parent := Result;
   Card.Align := TAlignLayout.Client;
-  SetControlMargins(Card, GAP_XS, 3, GAP_XS, 3);
-  StyleChromeRect(Card, FillColor, UI_BORDER, 6, True);
   Card.OnClick := CardListItemClick;
-  if not Accent then
+  if Accent then
+  begin
+    { the one row that stands out keeps its tinted, rounded card }
+    SetControlMargins(Card, GAP_XS, 3, GAP_XS, 3);
+    StyleChromeRect(Card, FillColor, UI_BORDER, 6, True);
+  end
+  else
+  begin
+    { The web's list rows: open, a hairline under each and none round it.
+      A box per row made every list a stack of cards, a frame on every line
+      competing with the text it held. }
+    SetControlMargins(Card, GAP_XS, 0, GAP_XS, 0);
+    StyleChromeRect(Card, FillColor, UI_BORDER, 0, True);
+    Card.Sides := [TSide.Bottom];
     Card.Fill.Kind := TBrushKind.None;
+  end;
 
   TitleLabel := TLabel.Create(Card);
   TitleLabel.Parent := Card;
@@ -2717,8 +2874,36 @@ begin
   DetailLabel.HitTest := False;
   DetailLabel.WordWrap := True;
   DetailLabel.Text := DetailText;
+  { under the title, not centred in what is left: a detail taller than its
+    box spread up over the title (the Vault's first row printed its two
+    lines across "Search the Code Vault") }
+  DetailLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  DetailLabel.TextSettings.Trimming := TTextTrimming.Character;
   SetControlMargins(DetailLabel, 10, 0, 10, GAP_S);
   StyleLabel(DetailLabel, UI_MUTED, TXT_BODY, False);
+  { a step under the title: the style's label ink is the title's, so the
+    detail takes the muted ink outright (the restyle walk maps it on a
+    theme switch) }
+  DetailLabel.StyledSettings := DetailLabel.StyledSettings -
+    [TStyledSetting.FontColor];
+  DetailLabel.TextSettings.FontColor := LabelInkFor(UI_MUTED, FDarkStyleEnabled);
+
+  { and the row grows to hold a detail that wraps, measured at the list's
+    width less the row's insets and a scroll bar; a one-line detail keeps
+    the height its caller chose }
+  if DetailText <> '' then
+  begin
+    TextW := AList.Width - GAP_XS * 2 - 20 - 14;
+    if TextW < 120 then
+      TextW := 300;
+    Lines := WrappedLines(DetailText, TXT_BODY, TextW);
+    if Lines > 1 then
+    begin
+      Need := GAP_S + ROW_TEXT + Lines * (TXT_BODY + 6) + GAP_S + 4;
+      if Need > Result.Height then
+        Result.Height := Need;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.CardListItemClick(Sender: TObject);
@@ -3280,7 +3465,9 @@ begin
   begin
     LabelControl.StyledSettings := LabelControl.StyledSettings -
       [TStyledSetting.FontColor];
-    LabelControl.TextSettings.FontColor := Color;
+    { the palette's constants are the dark theme's inks: a label made while
+      the window is light takes the twin }
+    LabelControl.TextSettings.FontColor := LabelInkFor(Color, FDarkStyleEnabled);
   end;
   LabelControl.TextSettings.Font.Size := Size;
   if Bold then
@@ -3696,7 +3883,15 @@ procedure TMasterDetailForm.RestyleCoreControls;
     begin
       LabelControl := TLabel(Obj);
       if TStyledSetting.FontColor in LabelControl.StyledSettings then
-        StyleLabel(LabelControl, UI_CHROME_TEXT, TXT_TITLE, False);   { tier 4 }
+        StyleLabel(LabelControl, UI_CHROME_TEXT, TXT_TITLE, False)    { tier 4 }
+      else
+        { An explicit ink is one of the palette's, set under whichever
+          theme was in force when the label was made -- most are made
+          while the window is still dark, before the saved theme loads --
+          and nothing repainted them, so a light window kept pale headers
+          made for the dark one. Each ink has a twin in the other theme. }
+        LabelControl.TextSettings.FontColor :=
+          LabelInkFor(LabelControl.TextSettings.FontColor, FDarkStyleEnabled);
     end
     else if Obj is TButton then
     begin
@@ -3814,6 +4009,9 @@ begin
   Narrow := W < UI_NARROW_W;
   Compact := W < 820;
   { the App pane leaves the transcript at least its narrowest column }
+  { the Details column first: the transcript's measure, and the App pane's
+    room, are taken from what it leaves }
+  UpdateDetailsPane;
   if (FAppPane <> nil) and FAppPane.Visible and (FAppPane.Parent is TControl) then
     FAppPane.Width := Max(220.0, Min(FAppPane.Width,
       TControl(FAppPane.Parent).Width - CHAT_MIN_W - 16));
@@ -3928,6 +4126,10 @@ begin
   ChatW := W;
   if (not Compact) and FSidebarVisible then
     ChatW := ChatW - FSessionDrawerWidth - 24;
+  { docked, the column takes its width from the chat; floating, it does not }
+  if (FDetailsPane <> nil) and FDetailsPane.Visible and
+    (FDetailsPane.Align = TAlignLayout.Right) then
+    ChatW := ChatW - FDetailsPane.Width;
   ToolbarCompact := ChatW < 980;
   { the header's tabs, at every width (they scroll when they do not fit) }
   if FNavScroll <> nil then
@@ -3937,8 +4139,12 @@ begin
 
   if FModeButton <> nil then
     SetButtonWidth(FModeButton, IfThen(Narrow, 76, 94));
+  { the composer's bar is as wide as the chat column, not the window: beside
+    the sessions column and a docked Details column the 260px box ran over
+    Send }
   if FModelCombo <> nil then
-    FModelCombo.Width := IfThen(Narrow, 150, IfThen(Compact, 210, 260));
+    FModelCombo.Width := IfThen(Narrow or (ChatW < 600), 150,
+      IfThen(Compact or (ChatW < 820), 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
   if FContextToggleButton <> nil then
@@ -3955,14 +4161,6 @@ begin
     FParamsSummaryLabel.Visible := ChatW >= 720;
     FParamsSummaryLabel.Width := IfThen(ChatW < 980, 110, 150);
   end;
-  if FChatParamsLayout <> nil then
-  begin
-    FChatParamsLayout.Visible := FChatParamsVisible;
-    if FChatParamsVisible then
-      FChatParamsLayout.Height := IfThen(ToolbarCompact, 112, 126)
-    else
-      FChatParamsLayout.Height := 0;
-  end;
   if FChatStatsLabel <> nil then
     UpdateFooterVisibility;   { one owner for the footer's size }
   if FSandboxLabel <> nil then
@@ -3977,15 +4175,6 @@ begin
   end;
   { flow width is ApplyChatMeasure's decision (called above) -- setting it
     here from the unpadded scroll width is what broke the centring }
-  if FTemperatureLabel <> nil then
-    FTemperatureLabel.Visible := not ToolbarCompact;
-  if FTemperatureEdit <> nil then
-  begin
-    FTemperatureEdit.Visible := not ToolbarCompact;
-    FTemperatureEdit.Width := IfThen(ToolbarCompact, 0, 70);
-  end;
-  if FTemperatureTrack <> nil then
-    FTemperatureTrack.Width := IfThen(Narrow, 140, IfThen(Compact, 170, 210));
   UpdateComposerState;
   if FSendButton <> nil then
     SetButtonWidth(FSendButton, IfThen(Narrow, 78, 96));
@@ -3996,23 +4185,6 @@ begin
     UpdateClearAttachmentsButton;
     SetButtonWidth(FClearAttachmentsButton, IfThen(Compact, 64, 74));
   end;
-  if FMaxTokensLabel <> nil then
-    FMaxTokensLabel.Visible := not ToolbarCompact;
-  if FMaxTokensEdit <> nil then
-  begin
-    FMaxTokensEdit.Visible := not ToolbarCompact;
-    FMaxTokensEdit.Width := IfThen(ToolbarCompact, 0, 96);
-  end;
-  if FPromptPresetCombo <> nil then
-    FPromptPresetCombo.Width := IfThen(Narrow, 132, IfThen(Compact, 160, 190));
-  if FPresetNameEdit <> nil then
-    FPresetNameEdit.Visible := not Narrow;
-  if FPresetSaveButton <> nil then
-    SetButtonWidth(FPresetSaveButton, IfThen(Narrow, 56, 62));
-  if FParamsResetButton <> nil then
-    SetButtonWidth(FParamsResetButton, IfThen(Narrow, 56, 62));
-  if FPresetDeleteButton <> nil then
-    SetButtonWidth(FPresetDeleteButton, IfThen(Narrow, 58, 68));
   if FUndoButton <> nil then
     SetButtonWidth(FUndoButton, IfThen(Narrow, 58, 70));
   if FRedoButton <> nil then
@@ -5300,25 +5472,30 @@ procedure TMasterDetailForm.BuildChatTab;
 var
   AppRow: TLayout;
   Btn: TButton;
-  ContextRow: TLayout;
+  ChatMain: TLayout;
   Chrome: TRectangle;
   Composer: TLayout;
-  Params: TLayout;
-  PresetRow: TLayout;
-  SamplingRow: TLayout;
   SendPanel: TLayout;
   Tab: TTabItem;
   TopLine: TLayout;
   TranscriptBody: TLayout;
-  L: TLabel;
 begin
   Tab := TTabItem.Create(Self);
   Tab.Parent := FTabControl;
   Tab.Text := 'Chat';
   AddNavigationButton(Tab.Text);
 
+  { Two columns, as the web's chat: the conversation, and at its right the
+    Details column (Context, Parameters) while one of its sections is open.
+    The toolbar, transcript and composer belong to the conversation, so
+    opening Details narrows them rather than pushing them down. }
+  ChatMain := TLayout.Create(Self);
+  ChatMain.Parent := Tab;
+  ChatMain.Align := TAlignLayout.Client;
+  BuildChatDetails(Tab);
+
   TopLine := TLayout.Create(Self);
-  TopLine.Parent := Tab;
+  TopLine.Parent := ChatMain;
   TopLine.Align := TAlignLayout.Top;
   TopLine.Height := ROW_LIST;
   SetControlPadding(TopLine, 10, 5, 10, 3);
@@ -5409,190 +5586,6 @@ begin
   FUndoButton.OnClick := ChatCheckpointClick;
   SetControlMargins(FUndoButton, GAP_S, 0, 0, 0);
 
-  Params := TLayout.Create(Self);
-  FChatParamsLayout := Params;
-  Params.Parent := Tab;
-  Params.Align := TAlignLayout.Top;
-  Params.Height := IfThen(FChatParamsVisible, 126, 0);
-  Params.Visible := FChatParamsVisible;
-  SetControlPadding(Params, 10, GAP_XS, 10, GAP_S);
-
-  Chrome := TRectangle.Create(Self);
-  Chrome.Parent := Params;
-  Chrome.Align := TAlignLayout.Contents;
-  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 6, False);
-  Chrome.SendToBack;
-
-  PresetRow := TLayout.Create(Self);
-  PresetRow.Parent := Params;
-  PresetRow.Align := TAlignLayout.Top;
-  PresetRow.Height := ROW_BAR;
-  SetControlPadding(PresetRow, 0, 0, 0, GAP_S);
-
-  FPromptPresetCombo := TComboBox.Create(Self);
-  FPromptPresetCombo.Parent := PresetRow;
-  FPromptPresetCombo.Align := TAlignLayout.Left;
-  FPromptPresetCombo.Width := 190;
-  FPromptPresetCombo.Items.Add('Preset -');
-  FPromptPresetCombo.ItemIndex := 0;
-  FPromptPresetCombo.OnChange := PromptPresetChange;
-  SetControlMargins(FPromptPresetCombo, 0, 0, GAP_S, 0);
-
-  FPresetDeleteButton := TButton.Create(Self);
-  FPresetDeleteButton.Parent := PresetRow;
-  FPresetDeleteButton.Align := TAlignLayout.Right;
-  FPresetDeleteButton.Width := 68;
-  FPresetDeleteButton.Text := 'Delete';
-  FPresetDeleteButton.OnClick := DeletePresetClick;
-  SetControlMargins(FPresetDeleteButton, GAP_S, 0, 0, 0);
-
-  FPresetSaveButton := TButton.Create(Self);
-  FPresetSaveButton.Parent := PresetRow;
-  FPresetSaveButton.Align := TAlignLayout.Right;
-  FPresetSaveButton.Width := 62;
-  FPresetSaveButton.Text := 'Save';
-  FPresetSaveButton.OnClick := SavePresetClick;
-  SetControlMargins(FPresetSaveButton, GAP_S, 0, 0, 0);
-
-  FParamsResetButton := TButton.Create(Self);
-  FParamsResetButton.Parent := PresetRow;
-  FParamsResetButton.Align := TAlignLayout.Right;
-  FParamsResetButton.Width := 62;
-  FParamsResetButton.Text := 'Reset';
-  FParamsResetButton.OnClick := ResetParamsClick;
-  SetControlMargins(FParamsResetButton, GAP_S, 0, 0, 0);
-
-  FPresetNameEdit := TEdit.Create(Self);
-  FPresetNameEdit.Parent := PresetRow;
-  FPresetNameEdit.Align := TAlignLayout.Client;
-  FPresetNameEdit.TextPrompt := 'preset name';
-
-  SamplingRow := TLayout.Create(Self);
-  SamplingRow.Parent := Params;
-  SamplingRow.Align := TAlignLayout.Top;
-  SamplingRow.Height := ROW_BAR;
-  SetControlMargins(SamplingRow, 0, GAP_XS, 0, GAP_S);
-
-  L := TLabel.Create(Self);
-  L.Parent := SamplingRow;
-  L.Align := TAlignLayout.Left;
-  L.Width := 96;
-  L.Text := 'Temperature';
-  L.TextSettings.VertAlign := TTextAlign.Center;
-  L.TextSettings.HorzAlign := TTextAlign.Trailing;
-  StyleLabel(L, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(L, 0, 0, 10, 0);
-
-  FTemperatureTrack := TTrackBar.Create(Self);
-  FTemperatureTrack.Parent := SamplingRow;
-  FTemperatureTrack.Align := TAlignLayout.Left;
-  FTemperatureTrack.Width := 220;
-  FTemperatureTrack.Min := 0;
-  FTemperatureTrack.Max := 2;
-  FTemperatureTrack.Value := 1;
-  FTemperatureTrack.OnChange := TemperatureTrackChange;
-  SetControlMargins(FTemperatureTrack, 0, 0, GAP_M, 0);
-
-  L := TLabel.Create(Self);
-  FTemperatureLabel := L;
-  L.Parent := SamplingRow;
-  L.Align := TAlignLayout.Left;
-  L.Width := 42;
-  L.Text := 'Temp';
-  L.TextSettings.VertAlign := TTextAlign.Center;
-  L.TextSettings.HorzAlign := TTextAlign.Trailing;
-  StyleLabel(L, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(L, 0, 0, GAP_S, 0);
-
-  FTemperatureEdit := TEdit.Create(Self);
-  FTemperatureEdit.Parent := SamplingRow;
-  FTemperatureEdit.Align := TAlignLayout.Left;
-  FTemperatureEdit.Width := 68;
-  FTemperatureEdit.KeyboardType := TVirtualKeyboardType.DecimalNumberPad;
-  FTemperatureEdit.TextPrompt := 'auto';
-  FTemperatureEdit.OnChange := ChatParamsChanged;
-  SetControlMargins(FTemperatureEdit, 0, 0, 10, 0);
-
-  L := TLabel.Create(Self);
-  FMaxTokensLabel := L;
-  L.Parent := SamplingRow;
-  L.Align := TAlignLayout.Left;
-  L.Width := 74;
-  L.Text := 'Max tokens';
-  L.TextSettings.VertAlign := TTextAlign.Center;
-  L.TextSettings.HorzAlign := TTextAlign.Trailing;
-  StyleLabel(L, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(L, 0, 0, GAP_S, 0);
-
-  FMaxTokensEdit := TEdit.Create(Self);
-  FMaxTokensEdit.Parent := SamplingRow;
-  FMaxTokensEdit.Align := TAlignLayout.Left;
-  FMaxTokensEdit.Width := 88;
-  FMaxTokensEdit.KeyboardType := TVirtualKeyboardType.NumberPad;
-  FMaxTokensEdit.TextPrompt := 'default';
-  FMaxTokensEdit.OnChange := ChatParamsChanged;
-  SetControlMargins(FMaxTokensEdit, 0, 0, GAP_M, 0);
-
-  FSystemMemo := TMemo.Create(Self);
-  FSystemMemo.Parent := Params;
-  FSystemMemo.Align := TAlignLayout.Client;
-  FSystemMemo.TextPrompt := 'System prompt override for this chat';
-  FSystemMemo.WordWrap := True;
-  FSystemMemo.OnChange := ChatParamsChanged;
-  LoadPromptPresets;
-
-  { Context: the next turn's size by part, as the web UI's Context pane
-    counts it -- system prompt, tools, messages -- against the model's
-    window, and how far compaction is. }
-  FChatContextLayout := TLayout.Create(Self);
-  FChatContextLayout.Parent := Tab;
-  FChatContextLayout.Align := TAlignLayout.Top;
-  FChatContextLayout.Height := 0;
-  FChatContextLayout.Visible := False;
-  SetControlPadding(FChatContextLayout, 10, GAP_XS, 10, GAP_S);
-
-  Chrome := TRectangle.Create(Self);
-  Chrome.Parent := FChatContextLayout;
-  Chrome.Align := TAlignLayout.Contents;
-  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 6, False);
-  Chrome.SendToBack;
-
-  ContextRow := TLayout.Create(Self);
-  ContextRow.Parent := FChatContextLayout;
-  ContextRow.Align := TAlignLayout.Top;
-  ContextRow.Height := ROW_BAR;
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := ContextRow;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Count Again';
-  Btn.OnClick := ContextRefreshClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  FContextTotalLabel := TLabel.Create(Self);
-  FContextTotalLabel.Parent := ContextRow;
-  FContextTotalLabel.Align := TAlignLayout.Client;
-  FContextTotalLabel.Text := '';
-  FContextTotalLabel.Hint := 'Estimated at about 4 characters a token, the rule ' +
-    'PasClaw''s compaction uses; your provider''s count will differ somewhat.';
-  FContextTotalLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(FContextTotalLabel, UI_TEXT, TXT_TITLE, True);
-
-  FContextNoteLabel := TLabel.Create(Self);
-  FContextNoteLabel.Parent := FChatContextLayout;
-  FContextNoteLabel.Align := TAlignLayout.Bottom;
-  FContextNoteLabel.Height := 34;
-  FContextNoteLabel.WordWrap := True;
-  FContextNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
-  FContextNoteLabel.TextSettings.Trimming := TTextTrimming.Character;
-  StyleLabel(FContextNoteLabel, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(FContextNoteLabel, 0, GAP_XS, 0, 0);
-
-  FContextList := TListBox.Create(Self);
-  FContextList.Parent := FChatContextLayout;
-  FContextList.Align := TAlignLayout.Client;
-
   { A window-level footer, not a tab child: 'below the composer' still left
     it inside the chat tab's padding, a little adrift. On the form's bottom
     edge it is unambiguously the last line on screen. It belongs to the
@@ -5610,7 +5603,7 @@ begin
   SetControlMargins(FChatStatsLabel, GAP_S, 0, GAP_S, 0);
 
   FSandboxLabel := TLabel.Create(Self);
-  FSandboxLabel.Parent := Tab;
+  FSandboxLabel.Parent := ChatMain;
   FSandboxLabel.Align := TAlignLayout.Top;
   FSandboxLabel.Height := ROW_TEXT;
   FSandboxLabel.Text := 'shell: unknown';
@@ -5621,7 +5614,7 @@ begin
   SetControlMargins(FSandboxLabel, GAP_S, 0, GAP_S, 0);
 
   TranscriptBody := TLayout.Create(Self);
-  TranscriptBody.Parent := Tab;
+  TranscriptBody.Parent := ChatMain;
   TranscriptBody.Align := TAlignLayout.Client;
   SetControlMargins(TranscriptBody, 10, 0, 10, GAP_S);
   { no chrome rect here: the transcript is open canvas, not a boxed panel --
@@ -5734,7 +5727,7 @@ begin
 
   Composer := TLayout.Create(Self);
   FComposerLayout := Composer;
-  Composer.Parent := Tab;
+  Composer.Parent := ChatMain;
   Composer.Align := TAlignLayout.Bottom;
   Composer.Height := 176;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
@@ -5927,6 +5920,664 @@ begin
   UpdateComposerState;
 end;
 
+function TMasterDetailForm.DetailsLabel(Host: TFmxObject; const Text: string;
+  Ink: TAlphaColor; Size: Single; Bold: Boolean): TLabel;
+{ A label in the Details column with an ink of its own, never the style's:
+  the restyle walk resets a style-coloured label to the chrome's size and
+  weight, while an explicit ink keeps both and is mapped to its twin on a
+  theme switch (LabelInkFor). }
+begin
+  Result := TLabel.Create(Self);
+  Result.Parent := Host;
+  Result.Text := Text;
+  Result.TextSettings.VertAlign := TTextAlign.Center;
+  Result.TextSettings.Trimming := TTextTrimming.Character;
+  Result.StyledSettings := Result.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+  Result.TextSettings.FontColor := LabelInkFor(Ink, FDarkStyleEnabled);
+  Result.TextSettings.Font.Size := Size;
+  if Bold then
+    Result.TextSettings.Font.Style := [TFontStyle.fsBold]
+  else
+    Result.TextSettings.Font.Style := [];
+end;
+
+procedure TMasterDetailForm.BuildChatDetails(Host: TControl);
+{ The chat's Details column, webui.html's aside.rc-col: the surface ground
+  with a rule on its left, a "Details" head with a close button, then the
+  sections, each under a rule of its own -- Context (the next turn's size by
+  part: the total, a bar, its legend and how far compaction is) above
+  Parameters (system prompt, preset, temperature, max tokens). They were
+  panels dropping down over the transcript; stacked in a side column they
+  stay open beside the conversation, and the column scrolls when they do
+  not fit. }
+const
+  FIELD_H = 30;
+var
+  Btn: TButton;
+  Chrome: TRectangle;
+  Head: TLayout;
+  L: TLabel;
+  Row: TLayout;
+
+  function Section: TLayout;
+  var
+    Rule: TRectangle;
+  begin
+    Result := TLayout.Create(Self);
+    Result.Parent := FDetailsScroll;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Visible := False;
+    SetControlPadding(Result, DETAILS_PAD, GAP_XS, DETAILS_PAD, DETAILS_PAD);
+    { the web's border-top between panes }
+    Rule := TRectangle.Create(Self);
+    Rule.Parent := Result;
+    Rule.Align := TAlignLayout.Contents;
+    StyleChromeRect(Rule, UI_PANEL, UI_BORDER, 0, False);
+    Rule.Sides := [TSide.Top];
+    Rule.SendToBack;
+  end;
+
+  function TopRow(Host: TControl; RowH, GapAbove: Single): TLayout;
+  begin
+    Result := TLayout.Create(Self);
+    Result.Parent := Host;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Height := RowH;
+    SetControlMargins(Result, 0, GapAbove, 0, 0);
+  end;
+
+  procedure AddCaption(Host: TControl; const Text: string; GapAbove: Single);
+  var
+    C: TLabel;
+  begin
+    C := DetailsLabel(Host, Text, UI_CHROME_TEXT, TXT_BODY, False);
+    StackTop(C);
+    C.Align := TAlignLayout.Top;
+    C.Height := ROW_TEXT - 2;
+    SetControlMargins(C, 0, GapAbove, 0, 2);
+  end;
+begin
+  FDetailsPane := TLayout.Create(Self);
+  FDetailsPane.Parent := Host;
+  FDetailsPane.Align := TAlignLayout.Right;
+  FDetailsPane.Width := DETAILS_W;
+  FDetailsPane.Visible := False;
+  FDetailsPane.OnResize := DetailsPaneResize;
+
+  { --surface as a raw brush (the panel role paints no ground; the theme
+    pass repaints it, ApplyHeaderRuleTheme), and a rule on the left only }
+  FDetailsFill := TRectangle.Create(Self);
+  FDetailsFill.Parent := FDetailsPane;
+  FDetailsFill.Align := TAlignLayout.Contents;
+  FDetailsFill.HitTest := False;
+  FDetailsFill.Stroke.Kind := TBrushKind.None;
+  FDetailsFill.Fill.Kind := TBrushKind.Solid;
+  FDetailsFill.Fill.Color := ThemePaintColor(UI_PANEL);
+  Chrome := TRectangle.Create(Self);
+  Chrome.Parent := FDetailsPane;
+  Chrome.Align := TAlignLayout.Contents;
+  StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 0, False);
+  Chrome.Sides := [TSide.Left];
+  Chrome.SendToBack;
+  FDetailsFill.SendToBack;
+
+  Head := TLayout.Create(Self);
+  Head.Parent := FDetailsPane;
+  Head.Align := TAlignLayout.Top;
+  Head.Height := 40;
+  SetControlPadding(Head, DETAILS_PAD, GAP_S, GAP_S, GAP_XS);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Head;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := 60;
+  Btn.OnClick := DetailsCloseClick;
+  SetIconButton(Btn, 'closetoolbutton', 'Close Details', 'Close');
+
+  L := DetailsLabel(Head, 'Details', UI_CHROME_TEXT, TXT_BODY, True);
+  L.Align := TAlignLayout.Client;
+
+  FDetailsScroll := TVertScrollBox.Create(Self);
+  FDetailsScroll.Parent := FDetailsPane;
+  FDetailsScroll.Align := TAlignLayout.Client;
+  FDetailsScroll.ShowScrollBars := True;
+
+  { ---- Context: what the next turn puts in front of the model, by part,
+    against the model's window, and how far compaction is ---- }
+  FChatContextLayout := Section;
+
+  Row := TopRow(FChatContextLayout, ROW_BAR, 0);
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.OnClick := ContextRefreshClick;
+  SetIconButton(Btn, 'refreshtoolbutton', 'Count again', 'Count Again');
+  L := DetailsLabel(Row, 'Context', UI_CHROME_TEXT, TXT_BODY, True);
+  L.Align := TAlignLayout.Left;
+  L.Width := Ceil(MeasuredWidth('Context', TXT_BODY, True));
+  { the glance the toolbar button shows, beside the heading as the web's }
+  FContextMetaLabel := DetailsLabel(Row, '', UI_MUTED, TXT_BODY, False);
+  FContextMetaLabel.Align := TAlignLayout.Client;
+  SetControlMargins(FContextMetaLabel, GAP_S, 0, GAP_S, 0);
+
+  FContextTotalLabel := DetailsLabel(FChatContextLayout, '', UI_TEXT,
+    TXT_TITLE, False);
+  StackTop(FContextTotalLabel);
+  FContextTotalLabel.Align := TAlignLayout.Top;
+  FContextTotalLabel.Height := ROW_TEXT;
+  FContextTotalLabel.WordWrap := True;
+  FContextTotalLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FContextTotalLabel.Hint := 'Estimated at about 4 characters a token, the rule ' +
+    'PasClaw''s compaction uses; your provider''s count will differ somewhat.';
+
+  { the bar: a block per part, drawn by ContextBarResize }
+  FContextBar := TLayout.Create(Self);
+  FContextBar.Parent := FChatContextLayout;
+  StackTop(FContextBar);
+  FContextBar.Align := TAlignLayout.Top;
+  FContextBar.Height := CTX_BAR_H;
+  FContextBar.Visible := False;
+  FContextBar.OnResize := ContextBarResize;
+  SetControlMargins(FContextBar, 0, GAP_XS, 0, GAP_XS);
+
+  FContextLegend := TLayout.Create(Self);
+  FContextLegend.Parent := FChatContextLayout;
+  StackTop(FContextLegend);
+  FContextLegend.Align := TAlignLayout.Top;
+  FContextLegend.Height := 0;
+  FContextLegend.Visible := False;
+
+  FContextNoteLabel := DetailsLabel(FChatContextLayout, '', UI_MUTED,
+    TXT_BODY, False);
+  StackTop(FContextNoteLabel);
+  FContextNoteLabel.Align := TAlignLayout.Top;
+  FContextNoteLabel.WordWrap := True;
+  FContextNoteLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FContextNoteLabel.Visible := False;
+  SetControlMargins(FContextNoteLabel, 0, GAP_S, 0, 0);
+
+  { ---- Parameters: this chat's system prompt and sampling, as the web's
+    form, top down ---- }
+  FChatParamsLayout := Section;
+
+  Row := TopRow(FChatParamsLayout, ROW_BAR, 0);
+  L := DetailsLabel(Row, 'Parameters', UI_CHROME_TEXT, TXT_BODY, True);
+  L.Align := TAlignLayout.Client;
+
+  AddCaption(FChatParamsLayout, 'System prompt', 0);
+  FSystemMemo := TMemo.Create(Self);
+  FSystemMemo.Parent := FChatParamsLayout;
+  StackTop(FSystemMemo);
+  FSystemMemo.Align := TAlignLayout.Top;
+  FSystemMemo.Height := 96;
+  FSystemMemo.TextPrompt := 'Override the system prompt for this chat';
+  FSystemMemo.WordWrap := True;
+  FSystemMemo.OnChange := ChatParamsChanged;
+
+  AddCaption(FChatParamsLayout, 'Preset', GAP_M);
+  Row := TopRow(FChatParamsLayout, FIELD_H, 0);
+  { Save, then Delete at the edge, as the web's. Each Align lays the row out
+    at once, so a right-aligned control made later, from past the edge,
+    goes outside the ones already there: the inner one is made first. }
+  FPresetSaveButton := TButton.Create(Self);
+  FPresetSaveButton.Parent := Row;
+  FPresetSaveButton.Position.X := 10000;
+  FPresetSaveButton.Align := TAlignLayout.Right;
+  FPresetSaveButton.Width := 62;
+  FPresetSaveButton.Text := 'Save';
+  FPresetSaveButton.Hint := 'Save the system prompt above as a preset';
+  FPresetSaveButton.OnClick := SavePresetClick;
+  SetControlMargins(FPresetSaveButton, GAP_XS, 0, 0, 0);
+
+  FPresetDeleteButton := TButton.Create(Self);
+  FPresetDeleteButton.Parent := Row;
+  FPresetDeleteButton.Position.X := 10000;
+  FPresetDeleteButton.Align := TAlignLayout.Right;
+  FPresetDeleteButton.Width := 68;
+  FPresetDeleteButton.Text := 'Delete';
+  FPresetDeleteButton.Hint := 'Delete the selected preset';
+  FPresetDeleteButton.OnClick := DeletePresetClick;
+  SetControlMargins(FPresetDeleteButton, GAP_XS, 0, 0, 0);
+
+  FPromptPresetCombo := TComboBox.Create(Self);
+  FPromptPresetCombo.Parent := Row;
+  FPromptPresetCombo.Align := TAlignLayout.Client;
+  FPromptPresetCombo.Items.Add('Preset -');
+  FPromptPresetCombo.ItemIndex := 0;
+  FPromptPresetCombo.OnChange := PromptPresetChange;
+
+  FPresetNameEdit := TEdit.Create(Self);
+  FPresetNameEdit.Parent := FChatParamsLayout;
+  StackTop(FPresetNameEdit);
+  FPresetNameEdit.Align := TAlignLayout.Top;
+  FPresetNameEdit.Height := FIELD_H;
+  FPresetNameEdit.TextPrompt := 'Name to save it under';
+  SetControlMargins(FPresetNameEdit, 0, GAP_XS, 0, 0);
+
+  Row := TopRow(FChatParamsLayout, FIELD_H, GAP_M);
+  FTemperatureLabel := DetailsLabel(Row, 'Temperature', UI_CHROME_TEXT,
+    TXT_BODY, False);
+  FTemperatureLabel.Align := TAlignLayout.Left;
+  FTemperatureLabel.Width := 88;
+
+  FTemperatureEdit := TEdit.Create(Self);
+  FTemperatureEdit.Parent := Row;
+  FTemperatureEdit.Align := TAlignLayout.Right;
+  FTemperatureEdit.Width := 64;
+  FTemperatureEdit.KeyboardType := TVirtualKeyboardType.DecimalNumberPad;
+  FTemperatureEdit.TextPrompt := 'auto';
+  FTemperatureEdit.OnChange := ChatParamsChanged;
+
+  FTemperatureTrack := TTrackBar.Create(Self);
+  FTemperatureTrack.Parent := Row;
+  FTemperatureTrack.Align := TAlignLayout.Client;
+  FTemperatureTrack.Min := 0;
+  FTemperatureTrack.Max := 2;
+  FTemperatureTrack.Value := 1;
+  FTemperatureTrack.OnChange := TemperatureTrackChange;
+  SetControlMargins(FTemperatureTrack, 0, 0, GAP_S, 0);
+
+  Row := TopRow(FChatParamsLayout, FIELD_H, GAP_S);
+  FMaxTokensLabel := DetailsLabel(Row, 'Max tokens', UI_CHROME_TEXT,
+    TXT_BODY, False);
+  FMaxTokensLabel.Align := TAlignLayout.Left;
+  FMaxTokensLabel.Width := 88;
+
+  FParamsResetButton := TButton.Create(Self);
+  FParamsResetButton.Parent := Row;
+  FParamsResetButton.Align := TAlignLayout.Right;
+  FParamsResetButton.Width := 62;
+  FParamsResetButton.Text := 'Reset';
+  FParamsResetButton.Hint := 'Clear this chat''s parameters';
+  FParamsResetButton.OnClick := ResetParamsClick;
+  SetControlMargins(FParamsResetButton, GAP_S, 0, 0, 0);
+
+  FMaxTokensEdit := TEdit.Create(Self);
+  FMaxTokensEdit.Parent := Row;
+  FMaxTokensEdit.Align := TAlignLayout.Client;
+  FMaxTokensEdit.KeyboardType := TVirtualKeyboardType.NumberPad;
+  FMaxTokensEdit.TextPrompt := 'default';
+  FMaxTokensEdit.OnChange := ChatParamsChanged;
+
+  LoadPromptPresets;
+end;
+
+procedure TMasterDetailForm.UpdateDetailsPane;
+{ The column is open while one of its sections is, each section shown by its
+  own toggle. It is the web's 21rem where the window has the room, and gives
+  way so the conversation keeps its narrowest column.
+
+  On a tab too narrow for both, the column floats over the chat at its right
+  edge, as the web's does on a narrow screen. Clamped to its own minimum
+  instead, it squeezed the chat under CHAT_MIN_W -- and the transcript, which
+  never lays out narrower than that, ran on under the column and was cut
+  off. It floats before that, while the chat still has DETAILS_CHAT_MIN_W,
+  since its composer bar no longer fits in a row below it. Floating, it
+  covers part of the chat until × closes it. }
+var
+  Avail: Single;
+  Open: Boolean;
+  W: Single;
+begin
+  if FDetailsPane = nil then
+    Exit;
+  if FChatContextLayout <> nil then
+    FChatContextLayout.Visible := FChatContextVisible;
+  if FChatParamsLayout <> nil then
+    FChatParamsLayout.Visible := FChatParamsVisible;
+  Open := FChatContextVisible or FChatParamsVisible;
+  Avail := 0;
+  if FDetailsPane.ParentControl <> nil then
+    Avail := FDetailsPane.ParentControl.Width;
+  if not Open then
+    FDetailsPane.Width := 0
+  else if (Avail > 0) and (Avail - DETAILS_CHAT_MIN_W - 24 < DETAILS_MIN_W) then
+  begin
+    W := Avail * 0.88;
+    if W > DETAILS_W then
+      W := DETAILS_W;
+    FDetailsPane.Align := TAlignLayout.None;
+    FDetailsPane.SetBounds(Avail - W, 0, W, FDetailsPane.ParentControl.Height);
+    FDetailsPane.BringToFront;
+  end
+  else
+  begin
+    W := DETAILS_W;
+    if Avail > 0 then
+    begin
+      W := Avail - DETAILS_CHAT_MIN_W - 24;
+      if W > DETAILS_W then
+        W := DETAILS_W;
+    end;
+    FDetailsPane.Align := TAlignLayout.Right;
+    FDetailsPane.Width := W;
+  end;
+  FDetailsPane.Visible := Open;
+  if Open then
+    FitDetailsSections;
+end;
+
+procedure TMasterDetailForm.FitDetailsSections;
+{ Each section as tall as what it holds -- in a scrolling column every row
+  states its height -- with the wrapped total and note measured at the width
+  they have now. }
+
+  function StackHeight(Section: TControl): Single;
+  var
+    C: TControl;
+    I: Integer;
+  begin
+    Result := Section.Padding.Top + Section.Padding.Bottom;
+    for I := 0 to Section.ControlsCount - 1 do
+    begin
+      C := Section.Controls[I];
+      if C.Visible and (C.Align = TAlignLayout.Top) then
+        Result := Result + C.Height + C.Margins.Top + C.Margins.Bottom;
+    end;
+  end;
+
+  procedure FitWrapped(L: TLabel; TextW: Single);
+  begin
+    if L = nil then
+      Exit;
+    L.Visible := L.Text <> '';
+    if L.Visible then
+      L.Height := WrappedLines(L.Text, L.TextSettings.Font.Size, TextW) *
+        (L.TextSettings.Font.Size + 5) + 2;
+  end;
+
+var
+  TextW: Single;
+begin
+  if (FDetailsPane = nil) or FFittingDetails then
+    Exit;
+  FFittingDetails := True;
+  try
+    if FChatContextLayout <> nil then
+    begin
+      TextW := FChatContextLayout.Width - FChatContextLayout.Padding.Left -
+        FChatContextLayout.Padding.Right;
+      if TextW < 120 then
+        TextW := FDetailsPane.Width - DETAILS_PAD * 2 - 12;
+      FitWrapped(FContextTotalLabel, TextW);
+      FitWrapped(FContextNoteLabel, TextW);
+      FContextBar.Visible := FContextBar.ChildrenCount > 0;
+      FContextLegend.Visible := FContextLegend.ChildrenCount > 0;
+      FChatContextLayout.Height := StackHeight(FChatContextLayout);
+    end;
+    if FChatParamsLayout <> nil then
+      FChatParamsLayout.Height := StackHeight(FChatParamsLayout);
+  finally
+    FFittingDetails := False;
+  end;
+end;
+
+procedure TMasterDetailForm.DetailsPaneResize(Sender: TObject);
+begin
+  FitDetailsSections;
+end;
+
+procedure TMasterDetailForm.DetailsCloseClick(Sender: TObject);
+begin
+  FChatContextVisible := False;
+  FChatParamsVisible := False;
+  RenderContextButton;
+  RenderParamsButton;
+  DetailsLayoutChanged;
+  SaveLocalSettings;
+end;
+
+procedure TMasterDetailForm.DetailsLayoutChanged;
+{ The column opened, closed or changed width: lay out again, and draw the
+  transcript again when its column moved. Bubbles are cut to the column's
+  width when they are drawn, so opening Details on a window under the
+  reading measure left them running on under it, the user's turns out of
+  sight past the column's edge. }
+var
+  PriorWidth: Single;
+begin
+  PriorWidth := 0;
+  if FChatFlow <> nil then
+    PriorWidth := FChatFlow.Width;
+  ApplyResponsiveLayout;
+  if (FChatFlow <> nil) and (Abs(FChatFlow.Width - PriorWidth) > 0.5) then
+    RenderChat;
+end;
+
+procedure TMasterDetailForm.RenderContextPane;
+{ The bar and its legend from the last count, as the web draws them: a
+  block per part sized by its tokens, then the free space, and a row per
+  block with its swatch, name, count and share of the whole. }
+var
+  I, N: Integer;
+  Seg: TRectangle;
+
+  procedure AddRow(Index: Integer; const Name: string; Tokens: Int64);
+  var
+    L: TLabel;
+    Row: TLayout;
+    Sw: TRectangle;
+  begin
+    Row := TLayout.Create(Self);
+    Row.Parent := FContextLegend;
+    { the legend is rebuilt whole, so its own order is enough }
+    Row.Position.Y := Index * CTX_LEGEND_ROW_H * 2;
+    Row.Align := TAlignLayout.Top;
+    Row.Height := CTX_LEGEND_ROW_H;
+
+    Sw := TRectangle.Create(Self);
+    Sw.Parent := Row;
+    Sw.Align := TAlignLayout.Left;
+    Sw.Width := 10;
+    Sw.XRadius := 3;
+    Sw.YRadius := 3;
+    Sw.HitTest := False;
+    SetControlMargins(Sw, 0, (CTX_LEGEND_ROW_H - 10) / 2, GAP_S,
+      (CTX_LEGEND_ROW_H - 10) / 2);
+
+    { the count, then its share at the edge, as the web's: a right-aligned
+      label made later, from past the edge, goes outside the one before }
+    L := DetailsLabel(Row, GroupThousands(Tokens), UI_TEXT, TXT_BODY, False);
+    L.Position.X := 10000;
+    L.Align := TAlignLayout.Right;
+    L.Width := 76;
+    L.TextSettings.HorzAlign := TTextAlign.Trailing;
+
+    L := DetailsLabel(Row, TokenPercent(Tokens, FContextWhole), UI_MUTED,
+      TXT_BODY, False);
+    L.Position.X := 10000;
+    L.Align := TAlignLayout.Right;
+    L.Width := 46;
+    L.TextSettings.HorzAlign := TTextAlign.Trailing;
+
+    L := DetailsLabel(Row, Name, UI_CHROME_TEXT, TXT_BODY, False);
+    L.Align := TAlignLayout.Client;
+  end;
+
+  procedure AddSegment(Index: Integer);
+  begin
+    Seg := TRectangle.Create(Self);
+    Seg.Parent := FContextBar;
+    Seg.HitTest := False;
+    Seg.Stroke.Kind := TBrushKind.None;
+    Seg.Fill.Kind := TBrushKind.Solid;
+    Seg.XRadius := CTX_SEG_H / 2;
+    Seg.YRadius := CTX_SEG_H / 2;
+    { the bar is one rounded strip: only its two ends are round }
+    if N = 1 then
+      Seg.Corners := AllCorners
+    else if Index = 0 then
+      Seg.Corners := [TCorner.TopLeft, TCorner.BottomLeft]
+    else if Index = N - 1 then
+      Seg.Corners := [TCorner.TopRight, TCorner.BottomRight]
+    else
+      Seg.Corners := [];
+  end;
+
+begin
+  if (FContextBar = nil) or (FContextLegend = nil) then
+    Exit;
+  FContextBar.DeleteChildren;
+  FContextLegend.DeleteChildren;
+  N := Length(FContextParts);
+  if FContextFree > 0 then
+    Inc(N);
+  for I := 0 to High(FContextParts) do
+  begin
+    AddSegment(I);
+    AddRow(I, FContextParts[I].Name, FContextParts[I].Tokens);
+  end;
+  if FContextFree > 0 then
+  begin
+    AddSegment(N - 1);
+    AddRow(N - 1, 'Free space', FContextFree);
+  end;
+  { where compaction starts, when the bar is a window bigger than it }
+  if (N > 0) and (FContextMarkAt > 0) then
+  begin
+    Seg := TRectangle.Create(Self);
+    Seg.Parent := FContextBar;
+    Seg.TagString := CTX_MARK_TAG;
+    Seg.HitTest := False;
+    Seg.Stroke.Kind := TBrushKind.None;
+    Seg.Fill.Kind := TBrushKind.Solid;
+    Seg.XRadius := 1;
+    Seg.YRadius := 1;
+  end;
+  FContextLegend.Height := N * CTX_LEGEND_ROW_H;
+  PaintContextParts;
+  ContextBarResize(nil);
+  FitDetailsSections;
+end;
+
+procedure TMasterDetailForm.PaintContextParts;
+{ The bar's blocks and the legend's swatches in the theme in force: the
+  part colours differ by theme, as the web's, the free space is the third
+  surface, and its swatch an outline in the field border. Colours only, so
+  the theme pass can call it mid-switch without rebuilding anything. }
+var
+  I, K: Integer;
+  Obj: TFmxObject;
+  R: TRectangle;
+
+  function PartColor(Index: Integer): TAlphaColor;
+  begin
+    if Index <= High(FContextParts) then
+      Result := ContextPartColor(FContextParts[Index].Id, FDarkStyleEnabled)
+    else
+      Result := ThemePaintColor(UI_SURFACE3);
+  end;
+
+begin
+  if FContextBar <> nil then
+  begin
+    K := 0;
+    for I := 0 to FContextBar.ChildrenCount - 1 do
+      if FContextBar.Children[I] is TRectangle then
+      begin
+        R := TRectangle(FContextBar.Children[I]);
+        if R.TagString = CTX_MARK_TAG then
+          R.Fill.Color := ThemePaintColor(UI_TEXT)
+        else
+        begin
+          R.Fill.Color := PartColor(K);
+          Inc(K);
+        end;
+      end;
+  end;
+  if FContextLegend <> nil then
+  begin
+    K := 0;
+    for I := 0 to FContextLegend.ChildrenCount - 1 do
+    begin
+      Obj := FContextLegend.Children[I];
+      if (Obj.ChildrenCount = 0) or not (Obj.Children[0] is TRectangle) then
+        Continue;
+      R := TRectangle(Obj.Children[0]);
+      if K <= High(FContextParts) then
+      begin
+        R.Fill.Kind := TBrushKind.Solid;
+        R.Fill.Color := PartColor(K);
+        R.Stroke.Kind := TBrushKind.None;
+      end
+      else
+      begin
+        R.Fill.Kind := TBrushKind.None;
+        R.Stroke.Kind := TBrushKind.Solid;
+        R.Stroke.Thickness := 1;
+        if FDarkStyleEnabled then
+          R.Stroke.Color := $FF525B6D
+        else
+          R.Stroke.Color := $FF8F97A6;
+      end;
+      Inc(K);
+    end;
+  end;
+end;
+
+procedure TMasterDetailForm.ContextBarResize(Sender: TObject);
+{ Lays the blocks along the bar by their tokens, 2px apart as the web's;
+  a part too small to see keeps 2px, and the last block takes what is left
+  so the strip always ends flush. }
+var
+  Avail: Single;
+  I, K, N: Integer;
+  Mark: TRectangle;
+  R: TRectangle;
+  Segs: TArray<TRectangle>;
+  Sum: Double;
+  W: Single;
+  Weights: TArray<Int64>;
+  X: Single;
+begin
+  if (FContextBar = nil) or (FContextBar.Width <= 0) then
+    Exit;
+  Mark := nil;
+  for I := 0 to FContextBar.ChildrenCount - 1 do
+    if FContextBar.Children[I] is TRectangle then
+    begin
+      R := TRectangle(FContextBar.Children[I]);
+      if R.TagString = CTX_MARK_TAG then
+        Mark := R
+      else
+        Segs := Segs + [R];
+    end;
+  N := Length(Segs);
+  if N = 0 then
+    Exit;
+  SetLength(Weights, N);
+  Sum := 0;
+  for K := 0 to N - 1 do
+  begin
+    if K <= High(FContextParts) then
+      Weights[K] := FContextParts[K].Tokens
+    else
+      Weights[K] := FContextFree;
+    Sum := Sum + Weights[K];
+  end;
+  if Sum <= 0 then
+    Exit;
+  Avail := FContextBar.Width - CTX_SEG_GAP * (N - 1);
+  X := 0;
+  for K := 0 to N - 1 do
+  begin
+    if K = N - 1 then
+      W := FContextBar.Width - X
+    else
+      W := Max(2.0, Avail * Weights[K] / Sum);
+    if W < 0 then
+      W := 0;
+    Segs[K].SetBounds(X, (CTX_BAR_H - CTX_SEG_H) / 2, W, CTX_SEG_H);
+    X := X + W + CTX_SEG_GAP;
+  end;
+  if Mark <> nil then
+    Mark.SetBounds(FContextMarkAt * FContextBar.Width - 1, 0, 2, CTX_BAR_H);
+end;
+
 function TMasterDetailForm.BuildEndpointTab(const Key, Caption, Endpoint,
   Description: string): TLayout;
 var
@@ -6088,6 +6739,10 @@ begin
     show where you are) and the accessibility adapter names and invokes them
     as it does any button. }
   Tab := TButton.Create(Self);
+  { before anything that can apply the style: a frame drawn before the
+    handler is set stays until the style is applied again, which a window
+    that starts in the dark theme never does -- every tab came up boxed }
+  Tab.OnApplyStyleLookup := ClearStyleFrame;
   Tab.Parent := FNavScroll;
   Tab.Align := TAlignLayout.Left;
   Tab.Width := Ceil(MeasuredWidth(Caption, TXT_NAV)) + 16;
@@ -6099,7 +6754,7 @@ begin
   Tab.OnClick := NavButtonClick;
   Tab.OnMouseEnter := NavTabMouseEnter;
   Tab.OnMouseLeave := NavTabMouseLeave;
-  Tab.OnApplyStyleLookup := ClearStyleFrame;
+  Tab.OnMouseDown := NavTabMouseDown;
 
   Rule := TRectangle.Create(Tab);
   Rule.Parent := Tab;
@@ -6110,6 +6765,8 @@ begin
   Rule.Fill.Kind := TBrushKind.Solid;
   Rule.Visible := False;
   FNavButtons.Add(Key, Tab);
+  { and once more for a style already applied (a no-op otherwise) }
+  ClearStyleFrame(Tab);
   RenderNavTab(Tab, SameText(Caption, ActiveTabCaption), False);
   if (FNavCombo <> nil) and (FNavCombo.Items.IndexOf(Caption) < 0) then
     FNavCombo.Items.Add(Caption);
@@ -6127,9 +6784,25 @@ begin
 end;
 
 procedure TMasterDetailForm.NavButtonClick(Sender: TObject);
+var
+  ByPointer: Boolean;
 begin
+  ByPointer := FNavPointerPress;
+  FNavPointerPress := False;
   if Sender is TFmxObject then
     SelectTabByText(NavTabCaption(TFmxObject(Sender)));
+  { Pressing a tab gave it the focus, and the style's focus glow -- a soft
+    halo round a tab nobody tabbed to. Clicked, it lets the focus go; reached
+    with Tab and opened with Enter or Space, it keeps it and the glow shows
+    where the keyboard is, as the web's :focus-visible. }
+  if ByPointer and (Sender is TControl) and TControl(Sender).IsFocused then
+    TControl(Sender).ResetFocus;
+end;
+
+procedure TMasterDetailForm.NavTabMouseDown(Sender: TObject;
+  Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  FNavPointerPress := True;
 end;
 
 function TMasterDetailForm.ActiveTabCaption: string;
@@ -6176,6 +6849,9 @@ end;
 
 procedure TMasterDetailForm.NavTabMouseLeave(Sender: TObject);
 begin
+  { pressed and dragged off: no click follows, and a later Enter is the
+    keyboard's }
+  FNavPointerPress := False;
   if Sender is TButton then
     RenderNavTab(TButton(Sender),
       SameText(NavTabCaption(TButton(Sender)), ActiveTabCaption), False);
@@ -6192,6 +6868,13 @@ procedure TMasterDetailForm.TabControlChange(Sender: TObject);
 begin
   UpdateNavButtons;
   UpdateFooterVisibility;
+  { The pill said what the last tab did -- "skills loaded" over the Vault.
+    A new page starts from the connection's state, and says what it does
+    itself once it loads. }
+  if FStatusOnline then
+    SetStatus('Connected')
+  else
+    SetStatus('Not connected');
   ActivateCurrentTab(False);
   AppSyncBrowser;
   if FAppVisible and ActiveTabIs('Chat') then
@@ -16880,9 +17563,14 @@ begin
         FWorkflowPendingList.ItemIndex := FWorkflowPendingList.Count - 1;
     end;
   end;
+  { with nothing saved or waiting the list's empty state says it, and says
+    what to do: the bar above it only repeated its first words }
   if FWorkflowSummaryLabel <> nil then
-    FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
-      Length(FWorkflowPending));
+    if (Length(FWorkflowSaved) = 0) and (Length(FWorkflowPending) = 0) then
+      FWorkflowSummaryLabel.Text := ''
+    else
+      FWorkflowSummaryLabel.Text := WorkflowSummaryText(Length(FWorkflowSaved),
+        Length(FWorkflowPending));
   WorkflowSyncPicker;
 end;
 
@@ -18448,6 +19136,9 @@ begin
     FHeaderFill.Fill.Color := ThemePaintColor(UI_PANEL);
   if FSidebarFill <> nil then
     FSidebarFill.Fill.Color := ThemePaintColor(UI_PANEL);
+  if FDetailsFill <> nil then
+    FDetailsFill.Fill.Color := ThemePaintColor(UI_PANEL);
+  PaintContextParts;
   if FTitleLabel <> nil then
     FTitleLabel.TextSettings.FontColor := UI_CHAT_TEXT;
   if FLogoClawLabel <> nil then
@@ -18561,18 +19252,15 @@ begin
   if FParamsToggleButton = nil then
     Exit;
   SetIconButton(FParamsToggleButton, 'sliderstoolbutton',
-    IfThen(FChatParamsVisible, 'Hide sampling parameters',
-    'Show sampling parameters'),
-    IfThen(FChatParamsVisible, 'Params ' + #$25B4, 'Params ' + #$25BE));
+    IfThen(FChatParamsVisible, 'Hide this chat''s parameters',
+    'This chat''s system prompt and sampling, in Details'), 'Params');
 end;
 
 procedure TMasterDetailForm.ParamsToggleClick(Sender: TObject);
 begin
   FChatParamsVisible := not FChatParamsVisible;
-  if FChatParamsLayout <> nil then
-    FChatParamsLayout.Visible := FChatParamsVisible;
   RenderParamsButton;
-  ApplyResponsiveLayout;
+  DetailsLayoutChanged;
   SaveLocalSettings;
   if FChatParamsVisible then
     SetStatus('chat params shown')
@@ -18586,29 +19274,26 @@ var
 begin
   if FContextToggleButton = nil then
     Exit;
+  { the glance, as the web's button; open or shut shows in Details itself,
+    so no disclosure arrow }
   Caption := 'Context';
   if FContextGlance <> '' then
     Caption := Caption + ' ' + FContextGlance;
-  if FChatContextVisible then
-    Caption := Caption + ' ' + #$25B4
-  else
-    Caption := Caption + ' ' + #$25BE;
   FContextToggleButton.Text := Caption;
-  FContextToggleButton.Hint := 'What the next turn puts in front of the model, by part';
+  if FChatContextVisible then
+    FContextToggleButton.Hint := 'Hide the context breakdown'
+  else
+    FContextToggleButton.Hint := 'What the next turn puts in front of the model, ' +
+      'by part, in Details';
+  if FContextMetaLabel <> nil then
+    FContextMetaLabel.Text := FContextGlance;
 end;
 
 procedure TMasterDetailForm.ContextToggleClick(Sender: TObject);
 begin
   FChatContextVisible := not FChatContextVisible;
-  if FChatContextLayout <> nil then
-  begin
-    FChatContextLayout.Visible := FChatContextVisible;
-    if FChatContextVisible then
-      FChatContextLayout.Height := 190
-    else
-      FChatContextLayout.Height := 0;
-  end;
   RenderContextButton;
+  DetailsLayoutChanged;
   if FChatContextVisible then
     ChatContextRefresh;
 end;
@@ -18639,7 +19324,10 @@ begin
   SessionId := FActiveSessionId;
   if FChatContextVisible and (FContextTotalLabel <> nil) and
     (FContextTotalLabel.Text = '') then
+  begin
     FContextTotalLabel.Text := 'Counting' + TEXT_ELLIPSIS;
+    FitDetailsSections;
+  end;
   TTask.Run(
     procedure
     var
@@ -18665,8 +19353,8 @@ begin
           CmpOn: Boolean;
           Counted: Int64;
           I: Integer;
-          Item: TListBoxItem;
           Obj: TJSONObject;
+          Parts: TArray<TContextPart>;
           Remaining: Int64;
           Root: TJSONValue;
           Source: string;
@@ -18685,6 +19373,7 @@ begin
             RenderContextButton;
             if FContextTotalLabel <> nil then
               FContextTotalLabel.Text := 'Couldn''t count: ' + ErrorText;
+            FitDetailsSections;
             Exit;
           end;
           Root := TJSONObject.ParseJSONValue(Text);
@@ -18706,34 +19395,29 @@ begin
             if FContextTotalLabel <> nil then
               FContextTotalLabel.Text := ContextTotalText(Total, Window, Source);
             Whole := Max(Window, Total);
-            if FContextList <> nil then
+            { the parts with a count, in the order the gateway gives them --
+              the bar and its legend are drawn from these }
+            Value := Obj.GetValue('categories');
+            if Value is TJSONArray then
             begin
-              FContextList.Clear;
-              Value := Obj.GetValue('categories');
-              if Value is TJSONArray then
-              begin
-                Arr := TJSONArray(Value);
-                for I := 0 to Arr.Count - 1 do
-                  if Arr.Items[I] is TJSONObject then
-                  begin
-                    Cat := TJSONObject(Arr.Items[I]);
-                    if JsonAsInt64(Cat, 'tokens') <= 0 then
-                      Continue;
-                    Item := TListBoxItem.Create(FContextList);
-                    Item.Parent := FContextList;
-                    Item.Text := ContextCategoryLine(JsonAsString(Cat, 'label'),
-                      JsonAsInt64(Cat, 'tokens'), Whole);
-                    Item.Height := ROW_FORM;
-                  end;
-              end;
-              if Window > Total then
-              begin
-                Item := TListBoxItem.Create(FContextList);
-                Item.Parent := FContextList;
-                Item.Text := ContextCategoryLine('Free space', Window - Total, Whole);
-                Item.Height := ROW_FORM;
-              end;
+              Arr := TJSONArray(Value);
+              for I := 0 to Arr.Count - 1 do
+                if Arr.Items[I] is TJSONObject then
+                begin
+                  Cat := TJSONObject(Arr.Items[I]);
+                  if JsonAsInt64(Cat, 'tokens') <= 0 then
+                    Continue;
+                  SetLength(Parts, Length(Parts) + 1);
+                  Parts[High(Parts)].Id := JsonAsString(Cat, 'id');
+                  Parts[High(Parts)].Name := JsonAsString(Cat, 'label');
+                  Parts[High(Parts)].Tokens := JsonAsInt64(Cat, 'tokens');
+                end;
             end;
+            FContextParts := Parts;
+            FContextWhole := Whole;
+            FContextFree := 0;
+            if Window > Total then
+              FContextFree := Window - Total;
             CmpOn := False;
             Threshold := 0;
             Counted := 0;
@@ -18746,12 +19430,19 @@ begin
               Counted := JsonAsInt64(TJSONObject(Cmp), 'counted_tokens');
               Remaining := JsonAsInt64(TJSONObject(Cmp), 'remaining_tokens');
             end;
+            { the tick where compaction starts, when the bar is a real window
+              bigger than that point }
+            FContextMarkAt := 0;
+            if (Source <> 'compaction') and CmpOn and (Threshold > 0) and
+              (Threshold < Whole) then
+              FContextMarkAt := Threshold / Whole;
             if FContextNoteLabel <> nil then
             begin
               FContextNoteLabel.Text := ContextNoteText(Source, Window, CmpOn,
                 Threshold, Counted, Remaining);
               FContextNoteLabel.Hint := FContextNoteLabel.Text;
             end;
+            RenderContextPane;
           finally
             Root.Free;
           end;
@@ -22280,8 +22971,6 @@ begin
       WindowState := TWindowState.wsMaximized;
     FDarkStyleEnabled := Ini.ReadBool('ui', 'dark_style', FDarkStyleEnabled);
     ApplyTheme;
-    if FChatParamsLayout <> nil then
-      FChatParamsLayout.Visible := FChatParamsVisible;
     RenderParamsButton;
     FChatToolsExpanded := Ini.ReadBool('chat', 'tool_details_expanded',
       FChatToolsExpanded);
@@ -23170,8 +23859,11 @@ begin
             NameLabel.Align := TAlignLayout.Top;
             NameLabel.Height := 18;
             NameLabel.Text := Name;
-            NameLabel.StyledSettings := NameLabel.StyledSettings - [TStyledSetting.Size];
-            UseStyledLabelColor(NameLabel);
+            { the name a step under its figure, as the web's tiles }
+            NameLabel.StyledSettings := NameLabel.StyledSettings -
+              [TStyledSetting.Size, TStyledSetting.FontColor];
+            NameLabel.TextSettings.FontColor :=
+              LabelInkFor(UI_MUTED, FDarkStyleEnabled);
             NameLabel.TextSettings.Font.Size := TXT_BODY;
 
             ValueLabel := TLabel.Create(Card);
@@ -26273,6 +26965,10 @@ begin
     else
       StyleLabel(FMcpSummaryLabel, UI_MUTED, TXT_BODY, False);
     FMcpSummaryLabel.Hint := FMcpSummaryLabel.Text;
+    { with no servers the list's own empty state says so, and says what to
+      do: the summary above it only repeated its first line }
+    FMcpSummaryLabel.Visible := Length(FMcpServers) > 0;
+    FMcpSummaryLabel.Height := IfThen(FMcpSummaryLabel.Visible, 36, 0);
   end;
   McpShowServerState;
 end;
@@ -29848,12 +30544,33 @@ var
         Clear(TRectangle(R.Children[I]));
   end;
 
+var
+  Anims: TArray<TFmxObject>;
+  I: Integer;
+  Txt: TFmxObject;
 begin
   if not (Sender is TStyledControl) then
     Exit;
   Bg := TStyledControl(Sender).FindStyleResource('background');
   if Bg is TRectangle then
     Clear(TRectangle(Bg));
+  { A button's caption ink is ours (a header tab's is set by RenderNavTab),
+    but the light book animates a focused button's text to white and, on
+    blur, back to the style's own grey -- which left every tab that had been
+    clicked grey. The frame is gone, so that pairing has nothing to match;
+    this copy of the style drops it. }
+  if Sender is TButton then
+  begin
+    Txt := TStyledControl(Sender).FindStyleResource('text');
+    if Txt <> nil then
+    begin
+      for I := 0 to Txt.ChildrenCount - 1 do
+        if Txt.Children[I] is TAnimation then
+          Anims := Anims + [Txt.Children[I]];
+      for I := 0 to High(Anims) do
+        Anims[I].Free;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.PromptMemoEnter(Sender: TObject);

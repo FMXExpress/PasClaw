@@ -787,6 +787,9 @@ function BgTranscriptEntry(const Role, Content, ToolLine: string;
 (* What a follow-up message did, from the route's status. *)
 function BgMessageReplyText(Status: Integer; const NewHandle, Error: string): string;
 
+(* N with thousands separators: 4210 -> "4,210". *)
+function GroupThousands(N: Int64): string;
+
 (* Token counts the web UI's way: 950, 1.2k, 12k, 1.5M. *)
 function FmtTokens(N: Int64): string;
 

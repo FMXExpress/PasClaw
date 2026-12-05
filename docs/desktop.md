@@ -1293,6 +1293,38 @@ That rewrites the block between the `BEGIN/END GENERATED PALETTES` markers in
 the committed page already contains all 27, so a fresh clone needs nothing.
 The PasClaw style sits outside those markers, so a re-run leaves it alone.
 
+### Project icons
+
+A project's desktop icon, its row in Projects and its suite chip show the
+drawing the FireMonkey client gives it: an envelope for Mail, a calendar
+for Calendar, a pot for anything about recipes, a chart, a terminal, a game
+pad, a robot for agents -- 22 in all, on a 32 x 32 grid. Which one:
+
+1. the project's icon hint (`icon` in `project.json`, settable with
+   `PATCH /v1/projects/<name>`), when it names a specific drawing;
+2. else a word in its name or title (Cookbook, Budget, Chess, Agent...).
+   The suite's hints say `page`, `disk` or `gear`, which is why a word
+   comes first: Calendar is a calendar, not a page;
+3. else the hint's generic drawing (app, folder, page, disk or gear);
+4. else an app if the project has one, or a folder.
+
+The fills are fixed colours; outlines are the style's `--darkshadow`, so
+they still change with the style. Each icon names its drawing in a
+`data-glyph` attribute.
+
+The drawings and the word table are written down once, in
+[`desktop/uDesktopGlyphs.pas`](../desktop/uDesktopGlyphs.pas).
+`desktop.html` carries a generated copy between the
+`BEGIN/END GENERATED DESKTOP ICONS` markers:
+
+```sh
+scripts/gen-desktop-icons.py      # rewrite the block from the Pascal unit
+make lint-desktop-icons           # fail if the block is out of date
+```
+
+Re-run it after changing a drawing or a word; `make test-desktop` runs the
+check.
+
 ---
 
 ## Tests
@@ -1316,7 +1348,9 @@ into the desktop, and `/desktop?open=` for a process app, a missing
 project and a project with no app) and
 `test-desktop-style-e2e` (the PasClaw style: the default, saved picks, the
 web UI's colours on the desktop in both themes, and the light/dark setting
-shared with the web UI, in Chromium). `test-client-api` additionally exercises the
+shared with the web UI, in Chromium; and the [project icons](#project-icons)
+each project and suite chip gets). `lint-desktop-icons` checks that the
+page's icons are the FMX client's. `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
 `PASCLAW_TEST_GATEWAY` is set, and skips itself otherwise.
 
