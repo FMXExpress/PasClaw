@@ -147,7 +147,11 @@ Environment:
 - **Chat window** — per project, streaming, with structure preserved
   (headings, bullets, numbered lists, quotes and code blocks each get their
   own control) and the model's tool use shown inline as it works: asking for
-  an app should not look like a long silence followed by a sentence. It is
+  an app should not look like a long silence followed by a sentence. While a
+  turn runs, a row above the input says so: pulsing dots, *Thinking…* or
+  *Running &lt;tool&gt;…*, and the time so far; above it, the turn's task
+  list while the agent keeps one (`todo_write`) and it is not done — both as
+  the web UI shows them. It is
   built from ordinary FMX controls, **not** a `TWebBrowser` — see the design
   note below. It sends the builder-mode system prompt, so the
   agent's deliverable is an app rather than an essay. **Chat** on the Menu
