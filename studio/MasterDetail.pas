@@ -442,6 +442,10 @@ type
       checklist text it was last built from }
     FThinkingTasks: TLayout;
     FThinkingChecklist: string;
+    { The line's three dots, stepped by FThinkingTimer (ThinkingTick), and
+      the second its words were last written for. }
+    FThinkingDots: array[0..2] of TCircle;
+    FThinkingShownSec: Int64;
     FThinkingTimer: TTimer;
     FTurnStartTick: UInt64;
     FSendButton: TButton;
@@ -5858,8 +5862,10 @@ begin
   FChatSpawnTimer.Enabled := False;
   FChatSpawnTimer.OnTimer := ChatSpawnTick;
 
+  { A tenth of a second: it steps the thinking dots as well as the clock
+    (ThinkingTick). }
   FThinkingTimer := TTimer.Create(Self);
-  FThinkingTimer.Interval := 1000;
+  FThinkingTimer.Interval := 100;
   FThinkingTimer.Enabled := False;
   FThinkingTimer.OnTimer := ThinkingTick;
 
@@ -31160,63 +31166,260 @@ end;
 
 function TMasterDetailForm.ParseSessionTurns(
   const JsonText: string): TArray<TChatTurn>;
+(* A stored session as the chat's turns: the user's, and one assistant turn
+   per reply holding everything the agent did for it -- the shape a turn
+   has while it streams, and what the web UI's turnsFromRecord builds.
+
+   A transcript the gateway wrote (an agent's session, a turn sent with
+   its session, a CLI or desktop chat) keeps a reply's tool work as
+   structure: assistant messages carrying tool_calls, tool messages
+   carrying the results, joined by tool_call_id, and an assistant message
+   with the answer. Reading only role and content drew each of those
+   messages as a turn of its own with no text -- an agent's session was a
+   column of "(empty)" -- and lost the calls. Each call is now a card, its
+   arguments and its result together, and its line (and its result's) go
+   into the text as they were streamed.
+
+   A turn saved plain (Studio's own, the web UI's) keeps its card bodies in
+   the tool_details blob beside the messages: index-aligned to the
+   messages when it is as long as they are, else to the user and assistant
+   ones. It is used only for a reply with no structure of its own. A reply
+   left with nothing in it (a turn stopped before a word or a call) is
+   dropped. *)
+const
+  ERR_PREFIX = 'ERROR: ';
 var
   Arr: TJSONArray;
+  BatchEnd: Integer;
+  Blob: TJSONArray;
+  Body: string;
+  ByMessage: Boolean;
+  Call: TJSONObject;
+  Calls: TJSONArray;
+  Card: TJSONObject;
+  Cards: TObjectList<TStringList>;
+  Flat: Integer;
   I: Integer;
+  Id: string;
+  J: Integer;
+  K: Integer;
+  Line: string;
   Msg: TJSONObject;
+  Name: string;
+  Reply: Integer;
+  Res: TJSONObject;
+  Role: string;
   Root: TJSONValue;
+  Saved: TList<string>;
+  SavedHere: string;
   Turn: TChatTurn;
   Turns: TList<TChatTurn>;
+  Used: TArray<Boolean>;
   Value: TJSONValue;
-  VisibleIndex: Integer;
+
+  procedure NewTurn(const ARole: string);
+  begin
+    Turn.Role := ARole;
+    Turn.Text := '';
+    Turn.ToolDetails := '';
+    Turns.Add(Turn);
+    Cards.Add(TStringList.Create);
+    Saved.Add('');
+  end;
+
+  function RoleAt(Index: Integer): string;
+  begin
+    Result := '';
+    if (Index < Arr.Count) and (Arr.Items[Index] is TJSONObject) then
+      Result := JsonAsString(TJSONObject(Arr.Items[Index]), 'role');
+  end;
+
+  function CardsJson(List: TStringList): string;
+  var
+    B: TStringBuilder;
+    N: Integer;
+  begin
+    B := TStringBuilder.Create;
+    try
+      B.Append('[');
+      for N := 0 to List.Count - 1 do
+      begin
+        if N > 0 then
+          B.Append(',');
+        B.Append(List[N]);
+      end;
+      B.Append(']');
+      Result := B.ToString;
+    finally
+      B.Free;
+    end;
+  end;
+
 begin
   Turns := TList<TChatTurn>.Create;
+  Cards := TObjectList<TStringList>.Create(True);
+  Saved := TList<string>.Create;
   try
     Root := TJSONObject.ParseJSONValue(JsonText);
     try
+      Arr := nil;
+      Blob := nil;
       if Root is TJSONObject then
       begin
-        Arr := nil;
         Value := TJSONObject(Root).GetValue('messages');
         if Value is TJSONArray then
           Arr := TJSONArray(Value);
-        if Arr <> nil then
-          for I := 0 to Arr.Count - 1 do
-            if Arr.Items[I] is TJSONObject then
-            begin
-              Msg := TJSONObject(Arr.Items[I]);
-              Turn.Role := JsonAsString(Msg, 'role');
-              if SameText(Turn.Role, 'user') or SameText(Turn.Role, 'assistant') then
-              begin
-                Turn.Text := JsonAsString(Msg, 'content');
-                Turn.ToolDetails := '';
-                Turns.Add(Turn);
-              end;
-            end;
         Value := TJSONObject(Root).GetValue('tool_details');
         if Value is TJSONArray then
+          Blob := TJSONArray(Value);
+      end;
+      if Arr <> nil then
+      begin
+        ByMessage := (Blob <> nil) and (Blob.Count = Arr.Count);
+        Flat := 0;
+        Reply := -1;
+        for I := 0 to Arr.Count - 1 do
         begin
-          Arr := TJSONArray(Value);
-          VisibleIndex := 0;
-          for I := 0 to Arr.Count - 1 do
+          if not (Arr.Items[I] is TJSONObject) then
+            Continue;
+          Msg := TJSONObject(Arr.Items[I]);
+          Role := JsonAsString(Msg, 'role');
+          { tool turns are drawn through their calls, system turns not at all }
+          if not (SameText(Role, 'user') or SameText(Role, 'assistant')) then
+            Continue;
+          SavedHere := '';
+          if Blob <> nil then
           begin
-            if VisibleIndex >= Turns.Count then
-              Break;
-            if not (Arr.Items[I] is TJSONNull) then
-            begin
-              Turn := Turns[VisibleIndex];
-              Turn.ToolDetails := Arr.Items[I].ToJSON;
-              Turns[VisibleIndex] := Turn;
-            end;
-            Inc(VisibleIndex);
+            if ByMessage then
+              K := I
+            else
+              K := Flat;
+            if (K < Blob.Count) and not (Blob.Items[K] is TJSONNull) then
+              SavedHere := Blob.Items[K].ToJSON;
           end;
+          Inc(Flat);
+
+          if SameText(Role, 'user') then
+          begin
+            NewTurn('user');
+            Turn.Text := JsonAsString(Msg, 'content');
+            Turns[Turns.Count - 1] := Turn;
+            Saved[Saved.Count - 1] := SavedHere;
+            Reply := -1;
+            Continue;
+          end;
+
+          if Reply < 0 then
+          begin
+            NewTurn('assistant');
+            Reply := Turns.Count - 1;
+          end;
+          Turn := Turns[Reply];
+          Turn.Text := Turn.Text + JsonAsString(Msg, 'content');
+          Calls := nil;
+          Value := Msg.GetValue('tool_calls');
+          if (Value is TJSONArray) and (TJSONArray(Value).Count > 0) then
+            Calls := TJSONArray(Value);
+          if Calls = nil then
+          begin
+            if (SavedHere <> '') and (Saved[Reply] = '') then
+              Saved[Reply] := SavedHere;
+            Turns[Reply] := Turn;
+            Continue;
+          end;
+
+          { A batch's results are the tool turns right after it, matched
+            there and nowhere else, each used once: an id need not be unique
+            in a session (Gemini's are made up per response), and a call
+            with no id takes the batch's next unused result. }
+          BatchEnd := I + 1;
+          while SameText(RoleAt(BatchEnd), 'tool') do
+            Inc(BatchEnd);
+          SetLength(Used, BatchEnd - I - 1);
+          for K := 0 to High(Used) do
+            Used[K] := False;
+          { as streamed: every call's line, then every result's }
+          for J := 0 to Calls.Count - 1 do
+            if Calls.Items[J] is TJSONObject then
+            begin
+              Call := TJSONObject(Calls.Items[J]);
+              Line := JsonAsString(Call, 'line');
+              if Line = '' then
+              begin
+                Name := JsonAsString(Call, 'name');
+                if Name = '' then
+                  Name := 'tool';
+                Line := #$23FA' ' + Name + '()';
+              end;
+              Turn.Text := Turn.Text + #10 + Line + #10;
+            end;
+          for J := 0 to Calls.Count - 1 do
+          begin
+            if not (Calls.Items[J] is TJSONObject) then
+              Continue;
+            Call := TJSONObject(Calls.Items[J]);
+            Id := JsonAsString(Call, 'id');
+            Res := nil;
+            for K := 0 to High(Used) do
+              if not Used[K] and ((Id = '') or (JsonAsString(
+                TJSONObject(Arr.Items[I + 1 + K]), 'tool_call_id') = Id)) then
+              begin
+                Used[K] := True;
+                Res := TJSONObject(Arr.Items[I + 1 + K]);
+                Break;
+              end;
+            Name := JsonAsString(Call, 'name');
+            if Name = '' then
+              Name := 'tool';
+            { one card: a detail with no "t" carries its call and result }
+            Card := TJSONObject.Create;
+            try
+              Card.AddPair('name', Name);
+              Card.AddPair('args', JsonAsString(Call, 'args'));
+              Line := '';
+              if Res <> nil then
+              begin
+                Body := JsonAsString(Res, 'content');
+                if StartsStr(ERR_PREFIX, Body) then
+                  Card.AddPair('err', Copy(Body, Length(ERR_PREFIX) + 1, MaxInt))
+                else
+                  Card.AddPair('result', Body);
+                Line := JsonAsString(Res, 'line');
+                if Line = '' then
+                  Line := '  '#$23BF' (result)';
+              end
+              else
+                Line := '  '#$23BF' (no result)';
+              Cards[Reply].Add(Card.ToJSON);
+            finally
+              Card.Free;
+            end;
+            Turn.Text := Turn.Text + Line + #10;
+          end;
+          Turns[Reply] := Turn;
         end;
       end;
     finally
       Root.Free;
     end;
+
+    for I := Turns.Count - 1 downto 0 do
+    begin
+      Turn := Turns[I];
+      if Cards[I].Count > 0 then
+        Turn.ToolDetails := CardsJson(Cards[I])
+      else
+        Turn.ToolDetails := Saved[I];
+      if SameText(Turn.Role, 'assistant') and (Trim(Turn.Text) = '') and
+        (Turn.ToolDetails = '') then
+        Turns.Delete(I)
+      else
+        Turns[I] := Turn;
+    end;
     Result := Turns.ToArray;
   finally
+    Saved.Free;
+    Cards.Free;
     Turns.Free;
   end;
 end;
@@ -33238,6 +33441,8 @@ begin
       begin
         FThinkingLabel := nil;
         FThinkingTasks := nil;
+        for I := 0 to High(FThinkingDots) do
+          FThinkingDots[I] := nil;
         FreeAndNil(FThinkingRow);
       end;
       if FChatScroll <> nil then
@@ -33358,9 +33563,14 @@ procedure TMasterDetailForm.EnsureThinkingRow;
   that pulse in turn and what the turn is doing (UpdateThinkingRow), as the
   web UI's status line. Send turning into Stop was the only sign a turn was
   alive, and through a slow model or a long tool call the chat looked
-  stalled. Made once per turn and kept across rebuilds. }
+  stalled. Made once per turn and kept across rebuilds.
+
+  The dots are stepped by the thinking clock (ThinkingTick), not by a
+  looping TFloatAnimation each. Three of those had FMX repainting the form
+  many times a second for the whole turn -- over a long transcript, enough
+  to swamp the main thread -- and under Wine no TTimer in the app fired
+  while they ran (the FMX desktop measured it). }
 var
-  Anim: TFloatAnimation;
   Dot: TCircle;
   Dots: TLayout;
   I: Integer;
@@ -33408,16 +33618,7 @@ begin
     Dot.Fill.Kind := TBrushKind.Solid;
     Dot.Fill.Color := ThemePaintColor(UI_MUTED);
     Dot.Opacity := 0.25;
-    Anim := TFloatAnimation.Create(Dot);
-    Anim.Parent := Dot;
-    Anim.PropertyName := 'Opacity';
-    Anim.StartValue := 0.25;
-    Anim.StopValue := 1;
-    Anim.Duration := 0.45;
-    Anim.AutoReverse := True;
-    Anim.Loop := True;
-    Anim.Delay := I * 0.15;
-    Anim.Enabled := True;
+    FThinkingDots[I] := Dot;
   end;
 
   FThinkingLabel := TLabel.Create(Line);
@@ -33555,11 +33756,35 @@ begin
 end;
 
 procedure TMasterDetailForm.ThinkingTick(Sender: TObject);
+{ Ten times a second while a turn runs: the dots step (an opacity set only
+  when it moved, so a dot at rest asks for no repaint), and once a second
+  the words. Those read the turn's tool details, which a long turn makes
+  large, so not on every step. }
+var
+  I: Integer;
+  Ms: Int64;
+  Op: Single;
 begin
-  if FSending and (FThinkingRow <> nil) then
-    UpdateThinkingRow
-  else if not FSending then
+  if not FSending then
+  begin
     FThinkingTimer.Enabled := False;
+    Exit;
+  end;
+  if FThinkingRow = nil then
+    Exit;
+  Ms := Int64(TThread.GetTickCount64 - FTurnStartTick);
+  for I := 0 to High(FThinkingDots) do
+    if FThinkingDots[I] <> nil then
+    begin
+      Op := ThinkingDotOpacity(Ms, I);
+      if Abs(FThinkingDots[I].Opacity - Op) > 0.01 then
+        FThinkingDots[I].Opacity := Op;
+    end;
+  if Ms div 1000 <> FThinkingShownSec then
+  begin
+    FThinkingShownSec := Ms div 1000;
+    UpdateThinkingRow;
+  end;
 end;
 
 procedure TMasterDetailForm.QueueLogAppend(const Text: string; Gen: Integer);
@@ -34627,8 +34852,12 @@ begin
   FChatSpawnTimer.Enabled := True;
   { drawn once the turn is marked running, so it opens on the thinking row }
   FTurnStartTick := TThread.GetTickCount64;
+  FThinkingShownSec := -1;
   FThinkingTimer.Enabled := True;
-  RenderChat;
+  { Only the two new turns: the rows above them are as they were, and
+    building the whole window again made a long chat slow to show what was
+    just sent. }
+  RenderChatFrom(FTurns.Count - 2);
   UpdateComposerState;
   SetStatus('PasClaw is working...');
   if FAppVisible then

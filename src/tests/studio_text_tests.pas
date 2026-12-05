@@ -1162,6 +1162,13 @@ begin
   CheckEq(TurnStatusText('', 2999), 'Thinking' + TEXT_ELLIPSIS, 'no clock under 3 seconds');
   CheckEq(TurnStatusText('fs_read', 12400), 'Running fs_read' + TEXT_ELLIPSIS + META_SEP + '12s', 'a tool running, with the seconds');
   CheckEq(TurnStatusText('', 65000), 'Thinking' + TEXT_ELLIPSIS + META_SEP + '1m 05s', 'minutes and padded seconds');
+  Check(Abs(ThinkingDotOpacity(0, 0) - 0.25) < 0.001, 'a dot starts at rest');
+  Check(Abs(ThinkingDotOpacity(480, 0) - 1) < 0.001, 'full at 40% of the cycle');
+  Check(Abs(ThinkingDotOpacity(480 + 150, 1) - 1) < 0.001, 'the next dot 0.15 s behind');
+  Check(Abs(ThinkingDotOpacity(100, 2) - 0.25) < 0.001, 'a dot not started yet rests');
+  Check(Abs(ThinkingDotOpacity(1000, 0) - 0.25) < 0.001, 'back at rest from 80% of the cycle');
+  Check(Abs(ThinkingDotOpacity(1200 + 480, 0) - 1) < 0.001, 'and again the next cycle');
+  Check((ThinkingDotOpacity(240, 0) > 0.25) and (ThinkingDotOpacity(240, 0) < 1), 'rising in between');
   CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
   CheckEq(ContextGlance(12400, 0), '12k', 'no window');
   CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');

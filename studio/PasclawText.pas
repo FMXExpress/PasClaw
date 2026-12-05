@@ -810,6 +810,15 @@ function ParseChecklist(const Markdown: string): TChecklistItems;
    "… · 1m 05s". The web UI's status line says the same. *)
 function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
 
+(* One of the thinking line's three dots, its opacity at a moment of the
+   turn: the web UI's typingPulse -- 0.25, up to full at 40% of a 1.2 s
+   cycle, back down by 80%, resting to the end -- eased, and each dot
+   0.15 s behind the one before so the three ripple. Studio steps the dots
+   from its clock with this rather than run a looping animation per dot:
+   three of those kept FMX repainting the form many times a second, and
+   under Wine no TTimer in the app fired while they ran. *)
+function ThinkingDotOpacity(ElapsedMs: Int64; Dot: Integer): Single;
+
 (* "12k of 200k tokens · 6%", "... of the compaction point", or
    "12k tokens". *)
 function ContextTotalText(Total, Window: Int64; const Source: string): string;
@@ -3559,6 +3568,25 @@ begin
   else
     Result := Result + META_SEP + IntToStr(S div 60) + 'm ' +
       Format('%.2d', [S mod 60]) + 's';
+end;
+
+function ThinkingDotOpacity(ElapsedMs: Int64; Dot: Integer): Single;
+var
+  P: Double;
+  T: Int64;
+  X: Double;
+begin
+  T := ElapsedMs - Dot * 150;
+  if T < 0 then
+    Exit(0.25);
+  P := (T mod 1200) / 1200;
+  if P < 0.4 then
+    X := P / 0.4
+  else if P < 0.8 then
+    X := 1 - (P - 0.4) / 0.4
+  else
+    X := 0;
+  Result := 0.25 + 0.75 * (1 - Cos(Pi * X)) / 2;
 end;
 
 function ContextGlance(Total, Window: Int64): string;
