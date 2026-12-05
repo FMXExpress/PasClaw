@@ -1191,8 +1191,22 @@ body, and a conversation reopened from the server draws the same cards.
 The logic is the web UI's own (`src/pkg/gateway/chat-attach.js`, written
 into both pages by `scripts/gen-chat-attach.py`; `make lint-chat-attach`
 fails if either copy drifts); each page styles it, so the chips and cards
-reskin with the style. The FireMonkey client's chat windows have no
-attach control yet, and show a stored turn's attachment blocks as text.
+reskin with the style.
+
+The FireMonkey client's chat windows do the same: **Attach** beside the
+box opens a file dialog (several files at once), and a file dropped from
+Explorer on the window attaches too. Chips wait in a strip across the top
+of the composer -- a badge with the type's letters (PNG, MP4, JS), the
+name, the lines or size and type, and × -- and a text file goes in inline
+while anything else uploads straight away, its chip counting the percent;
+Send waits for an upload and is off while a chip says it failed. The
+message is the web chats' to the byte: `PasClaw.Client.Attach` is
+chat-attach.js's message half in Pascal, and `make test-client-attach`
+runs both on the same cases (sizes, types, the text sniff, the blocks,
+reading a stored turn back, and the inline-or-upload choice for files on
+disk) and fails on any difference. So a turn sent from one desktop shows
+as cards in the other, and the transcript draws a turn's files as cards
+there too, with **View** opening a text file's contents in a window.
 
 ## Conversations live on the server
 

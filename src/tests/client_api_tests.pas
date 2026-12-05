@@ -45,6 +45,24 @@ type
       Status, Millis: Integer; const ANote: string);
   end;
 
+type
+  { Hears an upload's progress, and cancels it once CancelAt bytes are out
+    when CancelAt is set. }
+  TUploadProbe = class
+  public
+    Calls: Integer;
+    LastSent, LastTotal, CancelAt: Int64;
+    procedure Note(Sent, Total: Int64; var Cancel: Boolean);
+  end;
+
+procedure TUploadProbe.Note(Sent, Total: Int64; var Cancel: Boolean);
+begin
+  Inc(Calls);
+  LastSent := Sent;
+  LastTotal := Total;
+  if (CancelAt > 0) and (Sent >= CancelAt) then Cancel := True;
+end;
+
 procedure TTracer.Note(const Origin, Method, Path: string;
   Status, Millis: Integer; const ANote: string);
 begin
@@ -491,6 +509,9 @@ var
   SilentPort: Word;
   Canceller: TCanceller;
   T0: TDateTime;
+  UpFile, UpPath, UpPath2, UpData: string;
+  UpProbe: TUploadProbe;
+  UpStream: TFileStream;
 begin
   { ---- UI block parsing: pure string work, so it runs with no gateway ---- }
   { The happy path: prose around a wizard block. }
@@ -1172,6 +1193,59 @@ begin
                           Raw, Total) or (C.LastError <> ''),
                'peek either returns bytes or says why not');
     ExpectTrue(C.SetDesktopState('{"v":1,"windows":[]}'), 'state resets');
+
+    { --------------------------------------------------- chat uploads -- }
+    (* A file attached in a desktop chat that is not inlined: streamed to
+       the workspace under the chat's folder, byte for byte, with the path
+       for the message to name; the progress hook hears every byte; a name
+       already taken gets a new one; a cancelled upload says so; and the
+       gateway's refusal comes back as its own words. *)
+    UpFile := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+              'client-api-upload-' + IntToStr(GetProcessID) + '.bin';
+    SetLength(UpData, 300000);
+    for I := 1 to Length(UpData) do UpData[I] := Chr((I * 7) mod 256);
+    UpStream := TFileStream.Create(UpFile, fmCreate);
+    try
+      UpStream.WriteBuffer(UpData[1], Length(UpData));
+    finally
+      UpStream.Free;
+    end;
+    UpProbe := TUploadProbe.Create;
+    try
+      ExpectTrue(C.UploadChatFile('desktop-' + Slug, 'clip.bin', UpFile,
+                                  UpProbe.Note, UpPath, Err),
+                 'a chat upload lands: ' + Err);
+      ExpectTrue(UpPath = 'uploads/desktop-' + Slug + '/clip.bin',
+                 'at the chat''s folder in the workspace: ' + UpPath);
+      ExpectTrue((UpProbe.Calls > 0) and (UpProbe.LastSent = Length(UpData)) and
+                 (UpProbe.LastTotal = Length(UpData)),
+                 'progress heard every byte: ' + IntToStr(UpProbe.LastSent) +
+                 ' of ' + IntToStr(UpProbe.LastTotal));
+      ExpectTrue(C.PeekFile(UpPath, 299990, 10, Raw, Total), 'the upload can be read back');
+      ExpectTrue((Total = Length(UpData)) and (Length(Raw) = 10) and
+                 (Raw[9] = Ord(UpData[300000])),
+                 'byte for byte: ' + IntToStr(Total) + ' bytes');
+      ExpectTrue(C.UploadChatFile('desktop-' + Slug, 'clip.bin', UpFile, nil,
+                                  UpPath2, Err), 'the same name again: ' + Err);
+      ExpectTrue(UpPath2 = 'uploads/desktop-' + Slug + '/clip-2.bin',
+                 'does not overwrite the first: ' + UpPath2);
+      UpProbe.CancelAt := 1;
+      ExpectTrue(not C.UploadChatFile('desktop-' + Slug, 'stop.bin', UpFile,
+                                      UpProbe.Note, UpPath2, Err),
+                 'a cancelled upload fails');
+      ExpectTrue(Err = 'cancelled', 'and says it was cancelled: ' + Err);
+    finally
+      UpProbe.Free;
+    end;
+    UpStream := TFileStream.Create(UpFile, fmCreate);
+    UpStream.Free;
+    ExpectTrue(not C.UploadChatFile('desktop-' + Slug, 'empty.bin', UpFile, nil,
+                                    UpPath2, Err), 'an empty file is refused');
+    ExpectTrue((Err <> '') and (Pos('HTTP', Err) = 0),
+               'with the gateway''s reason, not a status line: ' + Err);
+    ExpectTrue(not C.UploadChatFile('desktop-' + Slug, 'gone.bin', UpFile + '.missing',
+                                    nil, UpPath2, Err), 'a missing file fails before any request');
+    DeleteFile(UpFile);
 
     { ------------------------------------------------ pages + promote -- }
     ExpectTrue(C.CreatePageOfKind('client api page', pkeReport, PageId) or

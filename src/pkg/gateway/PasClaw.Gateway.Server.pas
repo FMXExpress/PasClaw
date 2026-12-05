@@ -6466,7 +6466,12 @@ begin
     Result.Error := 'refused: uploads/' + Folder + ' is outside the workspace';
     Exit;
   end;
-  if not ForceDirectories(Dir) then
+  (* Exists afterwards, whoever made it. The composers send a message's
+     files together, so a new chat's first uploads each find the folder
+     missing and race to make it; ForceDirectories fails for every one but
+     the winner (its CreateDir finds the folder there), and those uploads
+     were refused with the folder sitting right there. *)
+  if not ForceDirectories(Dir) and not DirectoryExists(Dir) then
   begin
     Result.Status := 500;
     Result.Error := 'could not create uploads/' + Folder + ' in the workspace';
