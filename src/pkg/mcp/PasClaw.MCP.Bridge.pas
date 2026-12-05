@@ -793,7 +793,16 @@ begin
   except
     on E: Exception do
     begin
-      LogWarn('mcp[%s] loader crashed: %s', [FCfg.Name, E.Message]);
+      (* Terminated: the process is shutting down and FreeMCPClients gave
+         up waiting for this connect. The exit goes on around it -- units
+         finalise, their state is freed -- so what it trips over is the
+         teardown, not the server: a `serve` whose port was taken died
+         that way, and "loader crashed: Access violation" sent the reader
+         to the MCP server. *)
+      if Terminated then
+        LogDebug('mcp[%s] connect cut off by shutdown: %s', [FCfg.Name, E.Message])
+      else
+        LogWarn('mcp[%s] loader crashed: %s', [FCfg.Name, E.Message]);
       FState.SetFailed(E.Message);
     end;
   end;
