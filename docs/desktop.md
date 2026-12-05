@@ -575,12 +575,16 @@ uncaught `TypeError` that stops a game loop, a rejected promise, a
 `console.error`, a script that would not load. The model fixing it used to
 see none of that -- it got the user's symptom ("the keys don't work") and
 the source, and guessed. The SDK reports them now, for the agent: each
-distinct error at once, with its file and line made relative to the app
-(`game.js:901:14`) and the top of its stack; repeats of it (a loop throws
+distinct error at once, with its file and line made relative to the app's
+root, whatever folder the page is in (`game.js:901:14`, `views/list.js:2`),
+and the top of its stack; repeats of it (a loop throws
 sixty times a second) counted and sent as one report every two seconds; at
 most 30 distinct errors per load. Every report names the load it came
 from, and the gateway keeps the current load's only, so an error from code
-the agent has since replaced goes with the reload that replaced it. Framed,
+the agent has since replaced goes with the reload that replaced it. With the
+app open twice -- a tab left open while the desktop reloads it -- the window
+whose load was replaced is not listened to: its reports would take the list
+back to old code. Framed,
 the SDK tells the page it sits in, which forwards it with its own bearer
 (the web desktop, and the web UI's App pane, for their own frames only);
 as the top-level page -- the native desktop's app window, a tab -- it tells
@@ -599,7 +603,8 @@ under "The app's runtime errors", so a turn starts from the exception, not
 the symptom. And the `project` tool's **`action="errors"`** (with `name`)
 reads them from any chat. An `html` app's pages are served with the SDK
 added just inside `<head>` when they do not include it, so every app
-reports, whether or not it keeps data. In memory only: they describe a
+reports, whether or not it keeps data; the generated `pasclaw.js` answers at
+any depth, so a page in a folder finds it beside itself. In memory only: they describe a
 running window. In the run that found the problem (a WebGPU game whose
 "keys don't work" was a HUD method that did not exist, throwing at the
 player's first hit and stopping the loop), the turn that had the error in

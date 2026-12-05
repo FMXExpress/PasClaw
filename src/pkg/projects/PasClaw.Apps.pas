@@ -889,11 +889,13 @@ begin
        distinct ones per load. Every report carries this load's id, and
        the gateway keeps the current load's only, so an error from code
        since replaced goes with the reload that replaced it. Paths are
-       made relative to the app ("game.js:901:14"). Framed, through the
+       made relative to the app's root, whatever folder the page is in
+       ("game.js:901:14", "views/list.js:12"). Framed, through the
        page the app sits in (which has the bearer); standalone, to the
        gateway on the app's own origin, like dirty above. *)
     '  var RUN = String(Date.now()) + "-" + Math.random().toString(36).slice(2, 8);' + #10 +
-    '  var BASE = location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");' + #10 +
+    '  var ROOT = location.href.match(new RegExp("^(.*?/apps/" + PROJECT + "/(?:~[^/]+/)?)"));' + #10 +
+    '  var BASE = ROOT ? ROOT[1] : location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");' + #10 +
     '  function rel(s) { s = String(s == null ? "" : s); return BASE ? s.split(BASE).join("") : s; }' + #10 +
     '  function post(o) {' + #10 +
     '    o.run = RUN;' + #10 +

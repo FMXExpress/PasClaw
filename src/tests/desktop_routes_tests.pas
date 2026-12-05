@@ -749,6 +749,15 @@ begin
   end
   else
     Fail_('keyed SDK route not handled');
+  { A page in a folder asks for its SDK beside it (views/pasclaw.js): the
+    generated one answers at any depth, keyed or not. }
+  if Req('GET', Base + 'views/pasclaw.js', '', R) then
+    ExpectTrue((R.Status = 200) and (Pos('"spam-filter"', R.Body) > 0),
+               'the keyed URL serves the SDK to a page in a folder (' + IntToStr(R.Status) + ')')
+  else
+    Fail_('keyed nested SDK route not handled');
+  ExpectStatus('GET', '/apps/spam-filter/views/deep/pasclaw.js', '', 200,
+               'and the plain one, at any depth');
   if Req('GET', '/apps/spam-filter/index.html', '', R) then
     ExpectTrue((R.Status = 200) and (Pos('Vary', R.Headers) = 0),
                'the plain URL is served as before')
@@ -1269,6 +1278,21 @@ begin
                '{"run":"r3","kind":"console","message":"boom"}', 200,
                'an error from a load not announced yet starts that load');
   ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"run":"r3"', 'as the current one');
+  { The app open twice: a window whose load was replaced keeps reporting.
+    It must not take the list back to its run, wiping the newer load's
+    errors (and the two windows wiping each other's in turn). }
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors',
+               '{"run":"r2","kind":"error","message":"from code since replaced"}', 200,
+               'a replaced load still reports');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"run":"r3"',
+                     'but the current load stays current');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', 'boom',
+                     'with its errors kept');
+  ExpectTrue(Pos('since replaced', AppErrorsText('spam-filter')) = 0,
+             'and the replaced load''s error is not among them');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"run":"r1","load":true}', 200,
+               'nor does an older load announcing itself again');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"run":"r3"', 'take over');
   ExpectStatus('DELETE', '/v1/apps/spam-filter/errors', '', 200, 'the list can be cleared');
   ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"errors":[]', 'and is');
   ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"kind":"error","message":"x"}', 400,

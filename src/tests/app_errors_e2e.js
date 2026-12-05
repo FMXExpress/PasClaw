@@ -23,7 +23,9 @@
      - a project chat turn (session desktop-err-probe) carries the errors in
        the system prompt the model gets; an ordinary chat's does not;
      - the page was served with the SDK added, and the frame is sandboxed
-       with allow-pointer-lock (a game asks for the mouse).
+       with allow-pointer-lock (a game asks for the mouse);
+     - a page in a folder (views/details.html) gets its SDK beside it and
+       reports its errors named from the app's root (views/list.js).
 
    Needs node with Playwright and a Chromium; skips without them.
    usage: node app_errors_e2e.js <pasclaw-binary> */
@@ -122,6 +124,13 @@ const APP_JS = [
     fs.writeFileSync(path.join(appDir, "app.json"), JSON.stringify({ name: "Err Probe", kind: "html", entry: "index.html" }));
     fs.writeFileSync(path.join(appDir, "index.html"), APP_HTML);
     fs.writeFileSync(path.join(appDir, "app.js"), APP_JS);
+    /* A page in a folder, without the SDK either: its tag is views/pasclaw.js. */
+    fs.mkdirSync(path.join(appDir, "views"), { recursive: true });
+    fs.writeFileSync(path.join(appDir, "views", "details.html"),
+      '<!doctype html><html><head><title>Details</title></head><body>' +
+      '<button id="boom2">Boom</button><script type="module" src="list.js"></script></body></html>');
+    fs.writeFileSync(path.join(appDir, "views", "list.js"),
+      'const list = {};\ndocument.getElementById("boom2").addEventListener("click", () => { list.render(); });\n');
     const app = await api("/v1/apps/err-probe");
     if (!app.exists || !app.servable || !app.url) throw new Error("the app is not servable: " + JSON.stringify(app));
     const served = await (await fetch(base + "/apps/err-probe/index.html")).text();
@@ -208,6 +217,20 @@ const APP_JS = [
     check(fe && fe.source === "app.js" && fe.line === 2,
           "a framed app's error arrives through the desktop page (the frame has no bearer)",
           "framed error: " + JSON.stringify(fe));
+    await desk.close();
+
+    /* --- a page in a folder: its SDK is served beside it, and paths are
+       the app's, not the folder's --- */
+    const sub = await (await browser.newContext()).newPage();
+    await sub.goto(base + "/apps/err-probe/views/details.html");
+    await until(() => sub.evaluate(() => !!window.pasclaw), "the SDK in a page in a folder");
+    await sub.click("#boom2");
+    await until(async () => find(await errors(), x => /list\.render/.test(x.message)), "the folder page's error")
+      .catch(() => {});
+    const ne = find(await errors(), x => /list\.render/.test(x.message));
+    check(ne && ne.source === "views/list.js" && ne.line === 2,
+          "a page in a folder reports too, its file named from the app's root (views/list.js:2)",
+          "the folder page's error: " + JSON.stringify(ne));
   } catch (e) {
     fail(e.message);
   } finally {

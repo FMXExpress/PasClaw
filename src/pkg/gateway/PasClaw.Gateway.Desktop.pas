@@ -4178,7 +4178,11 @@ begin
       file of that name in the app directory still wins, so an app can
       override it if it ever needs to. }
     Full := ResolveAssetPath(Project, Rel);
-    if (Full = '') and SameText(Rel, 'pasclaw.js') then
+    { At any depth: a page in a folder (views/details.html) asks for
+      views/pasclaw.js -- the script tag WithAppSDK adds, and one written
+      by hand, are relative to the page. }
+    if (Full = '') and (SameText(Rel, 'pasclaw.js') or
+                        SameText(Copy(Rel, Length(Rel) - 10, 11), '/pasclaw.js')) then
     begin
       Resp.Status      := 200;
       Resp.ContentType := 'application/javascript; charset=utf-8';

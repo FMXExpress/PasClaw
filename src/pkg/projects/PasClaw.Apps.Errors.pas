@@ -90,6 +90,7 @@ uses
 
 const
   MaxMessage = 400;
+  SupersededMax = 16;
   MaxStack   = 1500;
   StackLines = 4;
 
@@ -98,6 +99,8 @@ type
     Run:     string;
     Items:   TAppErrorArray;
     Dropped: Integer;
+    { Loads a newer one replaced, newest last (at most SupersededMax). }
+    Old:     array of string;
   end;
 
 var
@@ -134,6 +137,29 @@ begin
     L := LogFor(Project, True);
     if Run <> L.Run then
     begin
+      (* A load a newer one replaced is still talking when the app is open
+         twice -- a tab left open while the desktop reloads it, the FMX
+         window beside the web desktop. Its reports must not take the list
+         back to its run: the two windows would wipe each other's errors in
+         turn, and code since replaced would become the agent's current
+         errors. A load that came before the current one is ignored; any
+         other run is a new load. *)
+      for I := 0 to High(L.Old) do
+        if L.Old[I] = Run then Exit;
+      if L.Run <> '' then
+      begin
+        N := Length(L.Old);
+        if N >= SupersededMax then
+        begin
+          for I := 1 to N - 1 do L.Old[I - 1] := L.Old[I];
+          L.Old[N - 1] := L.Run;
+        end
+        else
+        begin
+          SetLength(L.Old, N + 1);
+          L.Old[N] := L.Run;
+        end;
+      end;
       L.Run := Run;
       SetLength(L.Items, 0);
       L.Dropped := 0;
