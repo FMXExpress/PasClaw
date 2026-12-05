@@ -79,6 +79,13 @@ const
 {$ENDIF}
 
 type
+  { One step of the agent's working checklist (todo_write). }
+  TChecklistItem = record
+    Text: string;
+    Done: Boolean;
+  end;
+  TChecklistItems = array of TChecklistItem;
+
   TMemoryNote = record
     Name: string;
     Size: Int64;
@@ -788,6 +795,11 @@ function TokenPercent(N, OfN: Int64): string;
 
 (* The Context button's glance: "12k · 6%", or "12k" with no window. *)
 function ContextGlance(Total, Window: Int64): string;
+
+(* The steps in a todo_write checklist: its "- [ ] step" / "- [x] done
+   step" lines ("*" bullets too, X either case), in order; any other line
+   is skipped. The web UI reads them with the same rule. *)
+function ParseChecklist(const Markdown: string): TChecklistItems;
 
 (* What a turn in flight is doing, for the line under its reply:
    "Thinking…", or "Running fs_read…" while a call has no result yet, then
@@ -3489,6 +3501,43 @@ begin
     Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + '%');
   end;
   Result := IntToStr(Trunc(P + 0.5)) + '%';
+end;
+
+function ParseChecklist(const Markdown: string): TChecklistItems;
+var
+  Line: string;
+  Mark: Char;
+  N: Integer;
+  P: Integer;
+  S: string;
+  Start: Integer;
+  Text: string;
+begin
+  SetLength(Result, 0);
+  Text := StringReplace(Markdown, #13, '', [rfReplaceAll]) + #10;
+  Start := 1;
+  for P := 1 to Length(Text) do
+    if Text[P] = #10 then
+    begin
+      Line := Copy(Text, Start, P - Start);
+      Start := P + 1;
+      S := TrimLeft(Line);
+      if (S = '') or ((S[1] <> '-') and (S[1] <> '*')) then
+        Continue;
+      S := TrimLeft(Copy(S, 2, MaxInt));
+      if (Length(S) < 3) or (S[1] <> '[') or (S[3] <> ']') then
+        Continue;
+      Mark := S[2];
+      if (Mark <> ' ') and (Mark <> 'x') and (Mark <> 'X') then
+        Continue;
+      S := Trim(Copy(S, 4, MaxInt));
+      if S = '' then
+        Continue;
+      N := Length(Result);
+      SetLength(Result, N + 1);
+      Result[N].Text := S;
+      Result[N].Done := Mark <> ' ';
+    end;
 end;
 
 function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;

@@ -413,6 +413,10 @@ type
     { the line a turn in flight shows at the foot of the transcript }
     FThinkingRow: TLayout;
     FThinkingLabel: TLabel;
+    { the turn's checklist (todo_write), pinned above that line, and the
+      checklist text it was last built from }
+    FThinkingTasks: TLayout;
+    FThinkingChecklist: string;
     FThinkingTimer: TTimer;
     FTurnStartTick: UInt64;
     FSendButton: TButton;
@@ -1029,6 +1033,7 @@ type
     procedure ChatShowEarlierClick(Sender: TObject);
     procedure EnsureThinkingRow;
     procedure UpdateThinkingRow;
+    procedure RenderThinkingTasks(const Items: TChecklistItems);
     procedure ThinkingTick(Sender: TObject);
     procedure RenderModeButton;
     procedure RenderParamsButton;
@@ -2156,6 +2161,37 @@ begin
         Args.Free;
       end;
       Exit(True);
+    end;
+end;
+
+function LatestChecklist(const ToolJson: string): string;
+(* The checklist of the turn's latest todo_write call -- every call is the
+   whole list -- or '' when it has made none. *)
+var
+  ArgTexts: TArray<string>;
+  Args: TJSONValue;
+  Closed: TArray<Boolean>;
+  K: Integer;
+  Names: TArray<string>;
+  V: TJSONValue;
+begin
+  Result := '';
+  PairToolCalls(ToolJson, Names, ArgTexts, Closed);
+  for K := High(Names) downto 0 do
+    if Names[K] = 'todo_write' then
+    begin
+      Args := TJSONObject.ParseJSONValue(ArgTexts[K]);
+      try
+        if Args is TJSONObject then
+        begin
+          V := TJSONObject(Args).GetValue('checklist');
+          if V <> nil then
+            Result := V.Value;
+        end;
+      finally
+        Args.Free;
+      end;
+      Exit;
     end;
 end;
 
@@ -32484,6 +32520,7 @@ begin
       else if FThinkingRow <> nil then
       begin
         FThinkingLabel := nil;
+        FThinkingTasks := nil;
         FreeAndNil(FThinkingRow);
       end;
       if FChatScroll <> nil then
@@ -32610,6 +32647,7 @@ var
   Dot: TCircle;
   Dots: TLayout;
   I: Integer;
+  Line: TLayout;
 begin
   if FThinkingRow <> nil then
     Exit;
@@ -32619,8 +32657,26 @@ begin
   FThinkingRow.HitTest := False;
   FThinkingRow.TagString := 'thinking';
 
-  Dots := TLayout.Create(FThinkingRow);
-  Dots.Parent := FThinkingRow;
+  { the checklist above, the dots and words below (RenderThinkingTasks) }
+  FThinkingTasks := TLayout.Create(FThinkingRow);
+  FThinkingTasks.Parent := FThinkingRow;
+  FThinkingTasks.Position.Y := 0;
+  FThinkingTasks.Align := TAlignLayout.Top;
+  FThinkingTasks.Height := 0;
+  FThinkingTasks.Visible := False;
+  FThinkingTasks.HitTest := False;
+  SetControlMargins(FThinkingTasks, 0, GAP_S, 0, 0);
+  FThinkingChecklist := '';
+
+  Line := TLayout.Create(FThinkingRow);
+  Line.Parent := FThinkingRow;
+  Line.Position.Y := 1000;
+  Line.Align := TAlignLayout.Top;
+  Line.Height := 34;
+  Line.HitTest := False;
+
+  Dots := TLayout.Create(Line);
+  Dots.Parent := Line;
   Dots.Align := TAlignLayout.Left;
   Dots.Width := 28;
   Dots.HitTest := False;
@@ -32647,8 +32703,8 @@ begin
     Anim.Enabled := True;
   end;
 
-  FThinkingLabel := TLabel.Create(FThinkingRow);
-  FThinkingLabel.Parent := FThinkingRow;
+  FThinkingLabel := TLabel.Create(Line);
+  FThinkingLabel.Parent := Line;
   FThinkingLabel.Align := TAlignLayout.Client;
   FThinkingLabel.HitTest := False;
   FThinkingLabel.TextSettings.VertAlign := TTextAlign.Center;
@@ -32661,20 +32717,124 @@ procedure TMasterDetailForm.UpdateThinkingRow;
 { "Thinking…", or "Running <tool>…" while the turn's latest call has no
   result yet, and the time so far (TurnStatusText). }
 var
+  Checklist: string;
   I: Integer;
   Tool: string;
+  ToolJson: string;
 begin
   if FThinkingLabel = nil then
     Exit;
-  Tool := '';
+  ToolJson := '';
   for I := FTurns.Count - 1 downto 0 do
     if SameText(FTurns[I].Role, 'assistant') then
     begin
-      Tool := OpenToolName(FTurns[I].ToolDetails);
+      ToolJson := FTurns[I].ToolDetails;
       Break;
     end;
+  Tool := OpenToolName(ToolJson);
+  { the checklist is built again only when it changed: the clock calls this
+    every second }
+  Checklist := LatestChecklist(ToolJson);
+  if (Checklist <> FThinkingChecklist) and (FThinkingTasks <> nil) then
+  begin
+    FThinkingChecklist := Checklist;
+    RenderThinkingTasks(ParseChecklist(Checklist));
+  end;
+  if (FThinkingTasks <> nil) and FThinkingTasks.Visible then
+    FThinkingRow.Height := 34 + FThinkingTasks.Height + GAP_S
+  else
+    FThinkingRow.Height := 34;
   FThinkingLabel.Text := TurnStatusText(Tool,
     Int64(TThread.GetTickCount64 - FTurnStartTick));
+end;
+
+procedure TMasterDetailForm.RenderThinkingTasks(const Items: TChecklistItems);
+{ The turn's checklist, pinned above the thinking line while it has an open
+  step, as Claude Code shows its todos and the web UI does: "Tasks 1/3",
+  the done steps ticked and struck through, the first open one current, the
+  rest waiting. A list longer than SHOWN shows the stretch around the
+  current step. Hidden when there is no list or every step is done. }
+const
+  ITEM_H = 20;
+  SHOWN = 8;
+var
+  Card: TRectangle;
+  Cur: Integer;
+  Done: Integer;
+  First: Integer;
+  I: Integer;
+  K: Integer;
+  L: TLabel;
+  N: Integer;
+  W: Single;
+  Y: Single;
+
+  function AddLine(const Text: string; Ink: TAlphaColor; Bold, Strike: Boolean): TLabel;
+  begin
+    Result := TLabel.Create(Card);
+    Result.Parent := Card;
+    Result.HitTest := False;
+    Result.SetBounds(12, Y, W - 24, ITEM_H);
+    Result.Text := Text;
+    Result.TextSettings.VertAlign := TTextAlign.Center;
+    Result.TextSettings.Trimming := TTextTrimming.Character;
+    StyleLabel(Result, UI_CHROME_TEXT, TXT_BODY, Bold);
+    { the ink for the theme in force; the row is made for one turn }
+    Result.TextSettings.FontColor := Ink;
+    if Strike then
+      Result.TextSettings.Font.Style := Result.TextSettings.Font.Style +
+        [TFontStyle.fsStrikeOut];
+    Y := Y + ITEM_H;
+  end;
+
+begin
+  FThinkingTasks.DeleteChildren;
+  N := Length(Items);
+  Done := 0;
+  Cur := -1;
+  for I := 0 to N - 1 do
+    if Items[I].Done then
+      Inc(Done)
+    else if Cur < 0 then
+      Cur := I;
+  if (N = 0) or (Cur < 0) then
+  begin
+    FThinkingTasks.Visible := False;
+    FThinkingTasks.Height := 0;
+    Exit;
+  end;
+  First := Max(0, Min(Cur - 2, N - SHOWN));
+  K := Min(SHOWN, N - First);
+  W := Min(520.0, Max(260.0, FThinkingRow.Width - 28));
+
+  Card := TRectangle.Create(FThinkingTasks);
+  Card.Parent := FThinkingTasks;
+  Card.Align := TAlignLayout.Left;
+  Card.Width := W;
+  Card.HitTest := False;
+  SetControlMargins(Card, 14, 0, 0, 0);
+  StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, False);
+
+  Y := 7;
+  L := AddLine('Tasks', UI_CHROME_TEXT, True, False);
+  L.Width := Ceil(MeasuredWidth('Tasks', TXT_BODY, True));
+  Y := Y - ITEM_H;
+  L := AddLine(Format('%d/%d', [Done, N]), ThemePaintColor(UI_MUTED), False, False);
+  L.Position.X := 12 + Ceil(MeasuredWidth('Tasks', TXT_BODY, True)) + 4;
+  L.Width := 60;
+  Y := Y + 2;
+  for I := First to First + K - 1 do
+    if Items[I].Done then
+      AddLine(#$2713'  ' + Items[I].Text, ThemePaintColor(UI_MUTED), False, True)
+    else if I = Cur then
+      AddLine(#$25B8'  ' + Items[I].Text, UI_CHAT_TEXT, True, False)
+    else
+      AddLine(#$25CB'  ' + Items[I].Text, ThemePaintColor(UI_MUTED), False, False);
+  if N > K then
+    AddLine(Format('+%d more', [N - K]), ThemePaintColor(UI_MUTED), False, False);
+  Card.Height := Y + 7;
+  FThinkingTasks.Height := Card.Height;
+  FThinkingTasks.Visible := True;
 end;
 
 procedure TMasterDetailForm.ThinkingTick(Sender: TObject);
