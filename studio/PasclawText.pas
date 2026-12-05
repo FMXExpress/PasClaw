@@ -789,6 +789,12 @@ function TokenPercent(N, OfN: Int64): string;
 (* The Context button's glance: "12k · 6%", or "12k" with no window. *)
 function ContextGlance(Total, Window: Int64): string;
 
+(* What a turn in flight is doing, for the line under its reply:
+   "Thinking…", or "Running fs_read…" while a call has no result yet, then
+   the time so far once it is past 3 seconds -- "Thinking… · 12s",
+   "… · 1m 05s". The web UI's status line says the same. *)
+function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
+
 (* "12k of 200k tokens · 6%", "... of the compaction point", or
    "12k tokens". *)
 function ContextTotalText(Total, Window: Int64; const Source: string): string;
@@ -3483,6 +3489,24 @@ begin
     Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + '%');
   end;
   Result := IntToStr(Trunc(P + 0.5)) + '%';
+end;
+
+function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
+var
+  S: Int64;
+begin
+  if OpenTool <> '' then
+    Result := 'Running ' + OpenTool + TEXT_ELLIPSIS
+  else
+    Result := 'Thinking' + TEXT_ELLIPSIS;
+  S := ElapsedMs div 1000;
+  if S < 3 then
+    Exit;
+  if S < 60 then
+    Result := Result + META_SEP + IntToStr(S) + 's'
+  else
+    Result := Result + META_SEP + IntToStr(S div 60) + 'm ' +
+      Format('%.2d', [S mod 60]) + 's';
 end;
 
 function ContextGlance(Total, Window: Int64): string;

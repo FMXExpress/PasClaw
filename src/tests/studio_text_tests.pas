@@ -1144,6 +1144,10 @@ begin
   CheckEq(TokenPercent(25, 1000), '2.5%', 'a decimal under 10%');
   CheckEq(TokenPercent(30, 1000), '3%', 'no .0');
   CheckEq(TokenPercent(126, 1000), '13%', 'whole above 10%');
+  CheckEq(TurnStatusText('', 0), 'Thinking' + TEXT_ELLIPSIS, 'a turn waiting on the model');
+  CheckEq(TurnStatusText('', 2999), 'Thinking' + TEXT_ELLIPSIS, 'no clock under 3 seconds');
+  CheckEq(TurnStatusText('fs_read', 12400), 'Running fs_read' + TEXT_ELLIPSIS + META_SEP + '12s', 'a tool running, with the seconds');
+  CheckEq(TurnStatusText('', 65000), 'Thinking' + TEXT_ELLIPSIS + META_SEP + '1m 05s', 'minutes and padded seconds');
   CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
   CheckEq(ContextGlance(12400, 0), '12k', 'no window');
   CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');

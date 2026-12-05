@@ -402,6 +402,19 @@ type
     FRelayTokenTried: Boolean;
     FSavedModel: string;
     FSending: Boolean;
+    { Long chats stay quick (RenderChatFrom): how many recent turns the
+      transcript draws (0: CHAT_WINDOW_TURNS), the first turn it drew, a
+      "Show earlier" that wants the top in view, and the newest streamed
+      update queued, so a burst of chunks is drawn once. }
+    FChatWindowTurns: Integer;
+    FChatRenderedFirst: Integer;
+    FChatKeepTop: Boolean;
+    FStreamUpdateSeq: Integer;
+    { the line a turn in flight shows at the foot of the transcript }
+    FThinkingRow: TLayout;
+    FThinkingLabel: TLabel;
+    FThinkingTimer: TTimer;
+    FTurnStartTick: UInt64;
     FSendButton: TButton;
     FSettingsTabs: TTabControl;
     FSessionCache: TList<TPasClawSession>;
@@ -1012,6 +1025,11 @@ type
     procedure RelayWorkerUpdateControls(const StateText: string = '');
     procedure RenderAttachments;
     procedure RenderChat;
+    procedure RenderChatFrom(FromIndex: Integer);
+    procedure ChatShowEarlierClick(Sender: TObject);
+    procedure EnsureThinkingRow;
+    procedure UpdateThinkingRow;
+    procedure ThinkingTick(Sender: TObject);
     procedure RenderModeButton;
     procedure RenderParamsButton;
     procedure ApplyHeaderRuleTheme;
@@ -1318,6 +1336,8 @@ const
     ROW while its children kept full height, so the surplus painted over the
     next bubbles. Only pathological content should ever reach this. }
   CHAT_ROW_MAX = 24000;
+  { the turns a transcript draws at first; "Show earlier" adds as many again }
+  CHAT_WINDOW_TURNS = 30;
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -2028,33 +2048,25 @@ begin
   end;
 end;
 
-function OpenSpawnAgent(const ToolJson: string; out Agent: string): Boolean;
-(* Whether the turn is waiting on a subagent: a `spawn` call in the tool
-   side-channel (RawToolDetailsToJson's array of pasclaw-tool events,
-   {"t":"call","name","args"} then {"t":"result","name","result"|"err"})
-   with no result yet. A result goes to the earliest call still open with
-   its name, else to the earliest open one, as the web UI's
-   pairToolDetails pairs them, so two calls of one tool in a batch each
-   keep their own result. Agent: the "agent" the latest open spawn's
-   arguments name; '' when they name none, or were cut too short to
-   read. *)
+procedure PairToolCalls(const ToolJson: string; out Names, ArgTexts: TArray<string>;
+  out Closed: TArray<Boolean>);
+(* The calls in a turn's tool side-channel (RawToolDetailsToJson's array of
+   pasclaw-tool events, {"t":"call","name","args"} then
+   {"t":"result","name","result"|"err"}), in call order, and which have a
+   result. A result goes to the earliest call still open with its name,
+   else to the earliest open one, as the web UI's pairToolDetails pairs
+   them, so two calls of one tool in a batch each keep their own result. *)
 var
-  ArgTexts: TArray<string>;
-  Args: TJSONValue;
   Arr: TJSONArray;
-  Closed: TArray<Boolean>;
   Event: TJSONObject;
   I: Integer;
   K: Integer;
   Kind: string;
   Name: string;
-  Names: TArray<string>;
   Root: TJSONValue;
   Target: Integer;
   V: TJSONValue;
 begin
-  Result := False;
-  Agent := '';
   SetLength(ArgTexts, 0);
   SetLength(Closed, 0);
   SetLength(Names, 0);
@@ -2111,6 +2123,24 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+function OpenSpawnAgent(const ToolJson: string; out Agent: string): Boolean;
+(* Whether the turn is waiting on a subagent: a `spawn` call in the tool
+   side-channel with no result yet (PairToolCalls). Agent: the "agent" the
+   latest open spawn's arguments name; '' when they name none, or were cut
+   too short to read. *)
+var
+  ArgTexts: TArray<string>;
+  Args: TJSONValue;
+  Closed: TArray<Boolean>;
+  K: Integer;
+  Names: TArray<string>;
+  V: TJSONValue;
+begin
+  Result := False;
+  Agent := '';
+  PairToolCalls(ToolJson, Names, ArgTexts, Closed);
   for K := High(Names) downto 0 do
     if (Names[K] = 'spawn') and not Closed[K] then
     begin
@@ -2127,6 +2157,22 @@ begin
       end;
       Exit(True);
     end;
+end;
+
+function OpenToolName(const ToolJson: string): string;
+(* The tool a running turn is in: the latest call in its side-channel with
+   no result yet (PairToolCalls); '' between calls. *)
+var
+  ArgTexts: TArray<string>;
+  Closed: TArray<Boolean>;
+  K: Integer;
+  Names: TArray<string>;
+begin
+  Result := '';
+  PairToolCalls(ToolJson, Names, ArgTexts, Closed);
+  for K := High(Names) downto 0 do
+    if not Closed[K] then
+      Exit(Names[K]);
 end;
 
 function DetachableSpawnAgent(const JobsJson, SessionId: string;
@@ -5783,6 +5829,11 @@ begin
   FChatSpawnTimer.Enabled := False;
   FChatSpawnTimer.OnTimer := ChatSpawnTick;
 
+  FThinkingTimer := TTimer.Create(Self);
+  FThinkingTimer.Interval := 1000;
+  FThinkingTimer.Enabled := False;
+  FThinkingTimer.OnTimer := ThinkingTick;
+
   FComposerStatusLabel := TLabel.Create(Self);
   FComposerStatusLabel.Parent := SendPanel;
   FComposerStatusLabel.Align := TAlignLayout.Client;
@@ -5802,6 +5853,12 @@ begin
   FPromptMemo.TextPrompt := 'Message PasClaw...';
   FPromptMemo.WordWrap := True;
   FPromptMemo.OnChange := PromptChange;
+  { FMX raises OnChange when the memo loses the focus, not as you type, so
+    Send -- enabled only for a draft -- was still disabled when the click
+    that should send it landed: typing and clicking Send did nothing the
+    first time. OnChangeTracking follows each edit, as the slash palette
+    needs too. }
+  FPromptMemo.OnChangeTracking := PromptChange;
   FPromptMemo.OnKeyDown := PromptKeyDown;
   { inside the card the memo draws no box of its own }
   FPromptMemo.OnApplyStyleLookup := ClearStyleFrame;
@@ -20487,12 +20544,14 @@ begin
     FAttachments.Clear;
   end;
   FPromptMemo.OnChange := nil;
+  FPromptMemo.OnChangeTracking := nil;
   try
     FPromptMemo.Lines.Text := Text;
     SendClick(FSendButton);
     FPromptMemo.Lines.Text := Draft;
   finally
     FPromptMemo.OnChange := PromptChange;
+    FPromptMemo.OnChangeTracking := PromptChange;
   end;
   if FAttachments <> nil then
     for I := 0 to High(Saved) do
@@ -29524,6 +29583,7 @@ begin
   FActiveSessionId := '';
   LoadChatParams('');
   FTurns.Clear;
+  FChatWindowTurns := 0;
   FPromptMemo.Lines.Clear;
   if FAttachments <> nil then
     FAttachments.Clear;
@@ -29595,6 +29655,7 @@ begin
             FActiveSessionId := '';
             LoadChatParams('');
             FTurns.Clear;
+            FChatWindowTurns := 0;
             RenderChat;
           end;
           SetStatus('session deleted');
@@ -30327,6 +30388,7 @@ begin
             Exit;
           end;
           FTurns.Clear;
+          FChatWindowTurns := 0;
           for I := 0 to Length(Turns) - 1 do
             FTurns.Add(Turns[I]);
           RenderChat;
@@ -30864,8 +30926,34 @@ begin
 end;
 
 procedure TMasterDetailForm.RenderChat;
+begin
+  RenderChatFrom(-1);
+end;
+
+procedure TMasterDetailForm.RenderChatFrom(FromIndex: Integer);
+{ The transcript, as controls -- and FMX controls are not cheap: a turn is a
+  row, a card, labels, code memos and tool cards, and a long chat made
+  thousands of them. Every streamed chunk rebuilt all of them, so a reply
+  in a long chat crawled, and the more it said the slower it went.
+
+  FromIndex >= 0 is the first turn that changed: the rows before it stay
+  and only it and the ones after are built again, which is what a reply
+  streaming in needs. -1 (RenderChat) builds the whole window again, for a
+  new chat, a theme or a width. Either way only the most recent turns are
+  drawn, CHAT_WINDOW_TURNS of them (FChatWindowTurns once "Show earlier"
+  has been pressed), from a question of the user's so a reply never opens
+  the window without it; a row above them draws as many again.
+
+  While a turn runs, the line under the transcript says so (the thinking
+  row). It is the same control across rebuilds, so its dots do not restart
+  on every chunk. }
 var
   AssistantCount: Integer;
+  Child: TFmxObject;
+  First: Integer;
+  Patch: Boolean;
+  ShowLimit: Integer;
+  ThinkingHere: Boolean;
   ChatFlowHeight: Single;
   I: Integer;
   OtherCount: Integer;
@@ -31943,6 +32031,12 @@ var
   begin
     if (FChatFlow = nil) and (FChatList = nil) then
       Exit;
+    { the reply being waited on, still empty: the thinking row stands in for
+      it ("(empty)" there read as a turn that had failed) }
+    if ThinkingHere and (Total > 0) and (Index = FTurns.Count - 1) and
+      SameText(RoleValue, 'assistant') and (Trim(BodyValue) = '') and
+      (Trim(ToolDetailsValue) = '') then
+      Exit;
 
     RawBodyText := BodyValue;
     HasToolCards := SameText(RoleValue, 'assistant') and
@@ -32209,7 +32303,38 @@ var
     if TranscriptItem <> nil then
       TranscriptItem.Height := RowHeight;
   end;
+  procedure AddEarlierRow(Hidden: Integer);
+  { the turns above the window, not drawn: a row that draws more of them }
+  var
+    Btn: TButton;
+    Row: TLayout;
+  begin
+    Row := TLayout.Create(FChatFlow);
+    Row.Parent := FChatFlow;
+    Row.Align := TAlignLayout.None;
+    Row.Width := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+    Row.Height := 44;
+    Row.TagString := 'earlier';
+    Row.HitTest := False;
+    Btn := TButton.Create(Row);
+    Btn.Parent := Row;
+    Btn.Align := TAlignLayout.Center;
+    Btn.Width := 240;
+    Btn.Height := 30;
+    Btn.Text := 'Show ' + CountNoun(Min(Hidden, CHAT_WINDOW_TURNS),
+      'earlier turn', 'earlier turns');
+    Btn.Hint := CountNoun(Hidden, 'turn', 'turns') + ' above these are not ' +
+      'drawn, which keeps a long chat quick';
+    Btn.ShowHint := True;
+    Btn.OnClick := ChatShowEarlierClick;
+    StyleButton(Btn, False);
+    ChatFlowHeight := ChatFlowHeight + Row.Height;
+  end;
+
 begin
+  { the running turn is this chat's: a new chat's, or the one it was sent in }
+  ThinkingHere := FSending and ((FActiveSessionId = '') or
+    (FActiveSessionId = FChatTurnSessionId));
   AssistantCount := 0;
   OtherCount := 0;
   UserCount := 0;
@@ -32287,23 +32412,80 @@ begin
       without this every single Free and Create realigns the flow. }
     FChatFlow.BeginUpdate;
     try
-      { Free from the END: removing index 0 shifts the entire children list
-        down on every iteration, which turns clearing a long transcript into
-        quadratic work before a single new control is built. }
-      while FChatFlow.ChildrenCount > 0 do
-        FChatFlow.Children[FChatFlow.ChildrenCount - 1].Free;
-      ChatFlowHeight := 0;
-      ApplyChatMeasure;   { the one authority on the flow's width + margins }
-      if FTurns.Count = 0 then
-        AddTranscriptCard(0, 0, 'assistant',
-          'Connect to PasClaw, choose or create a session, then describe the code change you want.', '')
-      else
-        for I := 0 to FTurns.Count - 1 do
+      { kept across the rebuild, and put back at the foot below }
+      if FThinkingRow <> nil then
+        FThinkingRow.Parent := nil;
+      Patch := (FromIndex >= 0) and (FromIndex >= FChatRenderedFirst) and
+        (FromIndex <= FTurns.Count) and (FChatFlow.ChildrenCount > 0);
+      if Patch then
+      begin
+        { only the turns from FromIndex on: each row is tagged with its turn,
+          and the "earlier" row's tag is no number, so it stays }
+        while FChatFlow.ChildrenCount > 0 do
+        begin
+          Child := FChatFlow.Children[FChatFlow.ChildrenCount - 1];
+          if StrToIntDef(Child.TagString, -1) < FromIndex then
+            Break;
+          Child.Free;
+        end;
+        ChatFlowHeight := 0;
+        for I := 0 to FChatFlow.ChildrenCount - 1 do
+          if FChatFlow.Children[I] is TControl then
+            ChatFlowHeight := ChatFlowHeight +
+              TControl(FChatFlow.Children[I]).Height;
+        for I := FromIndex to FTurns.Count - 1 do
         begin
           Turn := FTurns[I];
           AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
             Turn.ToolDetails);
         end;
+      end
+      else
+      begin
+        { Free from the END: removing index 0 shifts the entire children
+          list down on every iteration, which turns clearing a long
+          transcript into quadratic work before a single new control is
+          built. }
+        while FChatFlow.ChildrenCount > 0 do
+          FChatFlow.Children[FChatFlow.ChildrenCount - 1].Free;
+        ChatFlowHeight := 0;
+        ApplyChatMeasure;   { the one authority on the flow's width + margins }
+        First := 0;
+        if FTurns.Count = 0 then
+          AddTranscriptCard(0, 0, 'assistant',
+            'Connect to PasClaw, choose or create a session, then describe the code change you want.', '')
+        else
+        begin
+          ShowLimit := FChatWindowTurns;
+          if ShowLimit <= 0 then
+            ShowLimit := CHAT_WINDOW_TURNS;
+          First := Max(0, FTurns.Count - ShowLimit);
+          while (First > 0) and not SameText(FTurns[First].Role, 'user') do
+            Dec(First);
+          if First > 0 then
+            AddEarlierRow(First);
+          for I := First to FTurns.Count - 1 do
+          begin
+            Turn := FTurns[I];
+            AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
+              Turn.ToolDetails);
+          end;
+        end;
+        FChatRenderedFirst := First;
+      end;
+      if ThinkingHere then
+      begin
+        EnsureThinkingRow;
+        FThinkingRow.Width := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+        FThinkingRow.Parent := FChatFlow;
+        UpdateThinkingRow;
+        ChatFlowHeight := ChatFlowHeight + FThinkingRow.Height;
+      end
+      else if FThinkingRow <> nil then
+      begin
+        FThinkingLabel := nil;
+        FreeAndNil(FThinkingRow);
+      end;
       if FChatScroll <> nil then
         FChatFlow.Height := Max(FChatScroll.Height, ChatFlowHeight + 8)
       else
@@ -32312,8 +32494,14 @@ begin
       FChatFlow.EndUpdate;
     end;
     if FChatScroll <> nil then
-      FChatScroll.ViewportPosition := PointF(0,
-        Max(0, FChatFlow.Height - FChatScroll.Height));
+    begin
+      if FChatKeepTop then
+        FChatScroll.ViewportPosition := PointF(0, 0)
+      else
+        FChatScroll.ViewportPosition := PointF(0,
+          Max(0, FChatFlow.Height - FChatScroll.Height));
+    end;
+    FChatKeepTop := False;
   end
   else if FChatList <> nil then
   begin
@@ -32351,11 +32539,12 @@ begin
       Turn := FTurns[I];
       Turn.Text := Text;
       FTurns[I] := Turn;
-      RenderChat;
+      { only this turn's row is built again, not the whole transcript }
+      RenderChatFrom(I);
       Exit;
     end;
   AddTurn('assistant', Text);
-  RenderChat;
+  RenderChatFrom(FTurns.Count - 1);
 end;
 
 procedure TMasterDetailForm.UpdateLastAssistantToolDetails(
@@ -32372,18 +32561,128 @@ begin
       Turn := FTurns[I];
       Turn.ToolDetails := ToolDetails;
       FTurns[I] := Turn;
-      RenderChat;
+      RenderChatFrom(I);
       Exit;
     end;
 end;
 
 procedure TMasterDetailForm.QueueAssistantUpdate(const Text: string);
+{ From the stream's thread, once per chunk. Chunks can come faster than a
+  reply can be drawn, and each carries all the text so far, so only the
+  newest queued one is drawn: an older one finding a newer behind it does
+  nothing. }
+var
+  Seq: Integer;
 begin
+  Seq := AtomicIncrement(FStreamUpdateSeq);
   TThread.Queue(nil,
     procedure
     begin
+      if Seq <> FStreamUpdateSeq then
+        Exit;
       UpdateLastAssistantTurn(Text);
     end);
+end;
+
+procedure TMasterDetailForm.ChatShowEarlierClick(Sender: TObject);
+{ Draws as many turns again above the window, with the top in view. After
+  the click, not in it: the rebuild frees the row this button is on. }
+begin
+  if FChatWindowTurns <= 0 then
+    FChatWindowTurns := CHAT_WINDOW_TURNS;
+  Inc(FChatWindowTurns, CHAT_WINDOW_TURNS);
+  FChatKeepTop := True;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      RenderChat;
+    end);
+end;
+
+procedure TMasterDetailForm.EnsureThinkingRow;
+{ The line a turn in flight shows at the foot of the transcript: three dots
+  that pulse in turn and what the turn is doing (UpdateThinkingRow), as the
+  web UI's status line. Send turning into Stop was the only sign a turn was
+  alive, and through a slow model or a long tool call the chat looked
+  stalled. Made once per turn and kept across rebuilds. }
+var
+  Anim: TFloatAnimation;
+  Dot: TCircle;
+  Dots: TLayout;
+  I: Integer;
+begin
+  if FThinkingRow <> nil then
+    Exit;
+  FThinkingRow := TLayout.Create(Self);
+  FThinkingRow.Align := TAlignLayout.None;
+  FThinkingRow.Height := 34;
+  FThinkingRow.HitTest := False;
+  FThinkingRow.TagString := 'thinking';
+
+  Dots := TLayout.Create(FThinkingRow);
+  Dots.Parent := FThinkingRow;
+  Dots.Align := TAlignLayout.Left;
+  Dots.Width := 28;
+  Dots.HitTest := False;
+  SetControlMargins(Dots, 14, 0, GAP_S, 0);
+  for I := 0 to 2 do
+  begin
+    Dot := TCircle.Create(Dots);
+    Dot.Parent := Dots;
+    Dot.SetBounds(I * 10, 14, 6, 6);
+    Dot.HitTest := False;
+    Dot.Stroke.Kind := TBrushKind.None;
+    Dot.Fill.Kind := TBrushKind.Solid;
+    Dot.Fill.Color := ThemePaintColor(UI_MUTED);
+    Dot.Opacity := 0.25;
+    Anim := TFloatAnimation.Create(Dot);
+    Anim.Parent := Dot;
+    Anim.PropertyName := 'Opacity';
+    Anim.StartValue := 0.25;
+    Anim.StopValue := 1;
+    Anim.Duration := 0.45;
+    Anim.AutoReverse := True;
+    Anim.Loop := True;
+    Anim.Delay := I * 0.15;
+    Anim.Enabled := True;
+  end;
+
+  FThinkingLabel := TLabel.Create(FThinkingRow);
+  FThinkingLabel.Parent := FThinkingRow;
+  FThinkingLabel.Align := TAlignLayout.Client;
+  FThinkingLabel.HitTest := False;
+  FThinkingLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FThinkingLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FThinkingLabel, UI_CHROME_TEXT, TXT_BODY, False);
+  FThinkingLabel.TextSettings.FontColor := ThemePaintColor(UI_MUTED);
+end;
+
+procedure TMasterDetailForm.UpdateThinkingRow;
+{ "Thinking…", or "Running <tool>…" while the turn's latest call has no
+  result yet, and the time so far (TurnStatusText). }
+var
+  I: Integer;
+  Tool: string;
+begin
+  if FThinkingLabel = nil then
+    Exit;
+  Tool := '';
+  for I := FTurns.Count - 1 downto 0 do
+    if SameText(FTurns[I].Role, 'assistant') then
+    begin
+      Tool := OpenToolName(FTurns[I].ToolDetails);
+      Break;
+    end;
+  FThinkingLabel.Text := TurnStatusText(Tool,
+    Int64(TThread.GetTickCount64 - FTurnStartTick));
+end;
+
+procedure TMasterDetailForm.ThinkingTick(Sender: TObject);
+begin
+  if FSending and (FThinkingRow <> nil) then
+    UpdateThinkingRow
+  else if not FSending then
+    FThinkingTimer.Enabled := False;
 end;
 
 procedure TMasterDetailForm.QueueLogAppend(const Text: string; Gen: Integer);
@@ -32767,6 +33066,7 @@ begin
   if FPromptMemo <> nil then
   begin
     FPromptMemo.OnChange := nil;
+    FPromptMemo.OnChangeTracking := nil;
     try
       if RunCommand then
         FPromptMemo.Lines.Text := '/' + Cmd
@@ -32774,6 +33074,7 @@ begin
         FPromptMemo.Lines.Text := '/' + Cmd + ' ';
     finally
       FPromptMemo.OnChange := PromptChange;
+      FPromptMemo.OnChangeTracking := PromptChange;
     end;
     FPromptMemo.SetFocus;
   end;
@@ -32784,10 +33085,12 @@ begin
     if FPromptMemo <> nil then
     begin
       FPromptMemo.OnChange := nil;
+      FPromptMemo.OnChangeTracking := nil;
       try
         FPromptMemo.Lines.Text := '';
       finally
         FPromptMemo.OnChange := PromptChange;
+        FPromptMemo.OnChangeTracking := PromptChange;
       end;
     end;
   end;
@@ -32953,6 +33256,7 @@ begin
   if Cmd = 'clear' then
   begin
     FTurns.Clear;
+    FChatWindowTurns := 0;
     if FQueuedPrompts <> nil then
       FQueuedPrompts.Clear;
     RenderChat;
@@ -33424,7 +33728,6 @@ begin
   RenderAttachments;
   Turns := SnapshotTurns;
   AddTurn('assistant', '');
-  RenderChat;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -33445,6 +33748,10 @@ begin
   FChatBgNote := '';
   FChatBgNoteErr := False;
   FChatSpawnTimer.Enabled := True;
+  { drawn once the turn is marked running, so it opens on the thinking row }
+  FTurnStartTick := TThread.GetTickCount64;
+  FThinkingTimer.Enabled := True;
+  RenderChat;
   UpdateComposerState;
   SetStatus('PasClaw is working...');
   if FAppVisible then
@@ -33602,6 +33909,7 @@ begin
           FChatSpawnAgent := '';
           FChatBgNote := '';
           FChatSpawnTimer.Enabled := False;
+          FThinkingTimer.Enabled := False;
           UpdateComposerState;
           if SessionId <> '' then
           begin
