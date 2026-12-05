@@ -1128,6 +1128,8 @@ begin
 end;
 
 procedure TestContext;
+var
+  Steps: TChecklistItems;
 begin
   WriteLn('chat''s Context panel');
   CheckEq(FmtTokens(950), '950', 'under a thousand');
@@ -1144,6 +1146,29 @@ begin
   CheckEq(TokenPercent(25, 1000), '2.5%', 'a decimal under 10%');
   CheckEq(TokenPercent(30, 1000), '3%', 'no .0');
   CheckEq(TokenPercent(126, 1000), '13%', 'whole above 10%');
+  Steps := ParseChecklist('- [x] read the code'#10'- [ ] write the fix'#13#10 +
+    '* [X]  run the tests '#10'not a step'#10'- [y] bad mark'#10'- [ ]'#10'  - [ ] indented');
+  Check(Length(Steps) = 4, 'a checklist: its four steps, other lines skipped');
+  if Length(Steps) = 4 then
+  begin
+    CheckEq(Steps[0].Text, 'read the code', 'a done step''s text');
+    Check(Steps[0].Done and not Steps[1].Done and Steps[2].Done and not Steps[3].Done,
+      'x and X are done, a space is open');
+    CheckEq(Steps[2].Text, 'run the tests', 'a * bullet, its text trimmed');
+    CheckEq(Steps[3].Text, 'indented', 'an indented step');
+  end;
+  Check(Length(ParseChecklist('')) = 0, 'no checklist, no steps');
+  CheckEq(TurnStatusText('', 0), 'Thinking' + TEXT_ELLIPSIS, 'a turn waiting on the model');
+  CheckEq(TurnStatusText('', 2999), 'Thinking' + TEXT_ELLIPSIS, 'no clock under 3 seconds');
+  CheckEq(TurnStatusText('fs_read', 12400), 'Running fs_read' + TEXT_ELLIPSIS + META_SEP + '12s', 'a tool running, with the seconds');
+  CheckEq(TurnStatusText('', 65000), 'Thinking' + TEXT_ELLIPSIS + META_SEP + '1m 05s', 'minutes and padded seconds');
+  Check(Abs(ThinkingDotOpacity(0, 0) - 0.25) < 0.001, 'a dot starts at rest');
+  Check(Abs(ThinkingDotOpacity(480, 0) - 1) < 0.001, 'full at 40% of the cycle');
+  Check(Abs(ThinkingDotOpacity(480 + 150, 1) - 1) < 0.001, 'the next dot 0.15 s behind');
+  Check(Abs(ThinkingDotOpacity(100, 2) - 0.25) < 0.001, 'a dot not started yet rests');
+  Check(Abs(ThinkingDotOpacity(1000, 0) - 0.25) < 0.001, 'back at rest from 80% of the cycle');
+  Check(Abs(ThinkingDotOpacity(1200 + 480, 0) - 1) < 0.001, 'and again the next cycle');
+  Check((ThinkingDotOpacity(240, 0) > 0.25) and (ThinkingDotOpacity(240, 0) < 1), 'rising in between');
   CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
   CheckEq(ContextGlance(12400, 0), '12k', 'no window');
   CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');

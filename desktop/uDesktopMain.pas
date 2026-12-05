@@ -194,6 +194,17 @@ type
        those per chat, from the turn's tool events. *)
     FChatBgBtns: TDictionary<string, TButton>;
     FChatSpawns: TDictionary<string, Integer>;
+    (* What a turn in flight is doing, for as long as it runs: a row above
+       the composer with three pulsing dots, "Thinking..." or the tool it is
+       running, and the time so far -- the web UI's run status. Send turning
+       into Stop was the only sign before, so through a slow model or a long
+       tool call the window looked stalled. Above it, the turn's task list
+       while the agent keeps one (todo_write). Each a TChatStatusRow
+       (implementation), owned by its window, holding its task list.
+       FChatClock steps the dots and the elapsed time, and runs only while
+       a row is live. *)
+    FChatStatus: TDictionary<string, TLayout>;
+    FChatClock: TTimer;
     (* Subagents this desktop sent to the background, handle -> chat key.
        When one is done and its chat is open and idle, the chat carries on
        with its result (BgAwayCheck), as it would have had the turn waited.
@@ -328,6 +339,8 @@ type
     FResearchPage: string;
     FResearchRunning: Boolean;
     FResearchLastLine: string;
+    { When it started, for the window's status row. }
+    FResearchStarted: TDateTime;
 
     { ---- process apps ----
       One Run window per project, same rule as chat and app windows. }
@@ -778,6 +791,16 @@ type
     procedure StreamTool(const Key, Kind, Name, Detail: string; IsErr: Boolean);
     { The rest of a turn, once its reply is in. }
     procedure FinishChatTurn(const Key, Reply, Err: string);
+    { ---- a turn's status row ---- }
+    { Whether Key's window has a turn in flight, since when, what it is
+      doing in words, and its checklist ('' for none). }
+    function ChatBusy(const Key: string; out Started: TDateTime;
+      out What, Checklist: string): Boolean;
+    { One window's row, shown or hidden to match; True while it is live. }
+    function PaintChatStatus(const Key: string): Boolean;
+    { Every row, and the clock on only while one of them is live. }
+    procedure PaintChatStatuses;
+    procedure ChatClockTick(Sender: TObject);
     { ---- transcript rendering ---- }
     function StyleColor(const Role, Fallback: string): string;
     procedure AppendTurn(const Project, Role, Text_: string);
@@ -868,6 +891,9 @@ var
 
 implementation
 
+uses
+  PasClaw.JSON;   { a todo_write call's checklist, out of its arguments }
+
 {$R *.fmx}
 
 type
@@ -915,6 +941,266 @@ type
     { index-aligned with Owner's items (0 is "nobody") and Waits' }
     OwnerIds, WaitIds: TClientStrings;
   end;
+
+  (* A chat window's status row: three dots that pulse, then what the turn
+     is doing and for how long, in one label. Hidden until a turn starts;
+     PaintChatStatus shows it, words it, pulses it and hides it again.
+
+     The dots are drawn shapes rather than a glyph, so they pulse the same
+     under every style -- a retro bitmap font may have no bullet worth the
+     name.
+
+     They are NOT driven by TFloatAnimation, though that is the obvious tool,
+     and the reason is measured rather than taste. Under Wine, three looping
+     float animations kept the main thread so busy that no TTimer in the app
+     fired for as long as they ran: this row's clock stood still, and so did
+     the 30-second Needs-you poll -- every tick between the turn's start and
+     its end went missing, and the next one came only after the dots
+     stopped. The event timer is a TTimer too, and it is what puts a held
+     tool call's question in front of you, during exactly the turns this row
+     is for. So the form's one chat clock steps the dots as well, ten times a
+     second, by setting their opacity from the time (ChatPulse): a handful
+     of small repaints a second, and the clock that does it is an ordinary
+     timer that takes its turn with the others. *)
+  TChatTasksBox = class;
+  TChatStatusRow = class(TLayout)
+  public
+    Words: TLabel;
+    Dots: array[0..2] of TCircle;
+    { The turn's checklist: a sibling just above this row, in the same
+      window, shown and hidden with it (PaintChatStatus). }
+    Tasks: TChatTasksBox;
+    { The composer this row sits on, for placing it there as it shows. }
+    Composer: TControl;
+    { The theme's text colour, read when the row last appeared. }
+    Ink: TAlphaColor;
+    constructor Create(AOwner: TComponent); override;
+  end;
+
+  (* The turn's task list, pinned above the status row for as long as the
+     turn runs and the list is not done -- the web UI's run-tasks, and the
+     way Claude Code shows its todos. The agent keeps it with todo_write,
+     and every call is the whole list, so the newest call is the list.
+
+     Rebuilt only when the checklist's text (or the ink) changes: the clock
+     repaints the status row ten times a second, and the list has no reason
+     to be torn down and made again on each of those. *)
+  TChatTasksBox = class(TRectangle)
+  public
+    { What the labels were built from, and whether it had an item left. }
+    Shown: string;
+    Ink: TAlphaColor;
+    HasOpen: Boolean;
+    constructor Create(AOwner: TComponent); override;
+    function Rebuild(const Checklist: string; AInk: TAlphaColor): Boolean;
+  end;
+
+  TChecklistItem = record
+    Done: Boolean;
+    Text: string;
+  end;
+
+const
+  { The web UI's RUN_TASKS_SHOWN: a longer list shows the stretch around
+    the item being worked on, and says how many more there are. }
+  ChatTasksShown = 8;
+  ChatTaskLineHeight = 16;
+
+(* todo_write's markdown as items: "- [ ] step" and "- [x] done step" lines,
+   "*" as good as "-", any other line ignored -- the web UI's pattern,
+   ^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$, by hand. *)
+function ChecklistItems(const Markdown: string): TArray<TChecklistItem>;
+var
+  Lines: TStringList;
+  I, N: Integer;
+  S: string;
+begin
+  SetLength(Result, 0);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Markdown;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      S := TrimLeft(Lines[I]);
+      if (S = '') or ((S[1] <> '-') and (S[1] <> '*')) then Continue;
+      S := TrimLeft(Copy(S, 2, MaxInt));
+      if (Length(S) < 3) or (S[1] <> '[') or (S[3] <> ']') or
+         not CharInSet(S[2], [' ', 'x', 'X']) then Continue;
+      N := Length(Result);
+      SetLength(Result, N + 1);
+      Result[N].Done := S[2] <> ' ';
+      Result[N].Text := Trim(Copy(S, 4, MaxInt));
+      if Result[N].Text = '' then SetLength(Result, N);
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+(* One dot's opacity at a moment of the turn: the web UI's typingPulse --
+   0.25, up to full at 40% of a 1.2 s cycle, back down by 80%, resting
+   there to the end -- with each dot 0.15 s behind the one before, so the
+   three ripple instead of blinking together. Eased in and out, as the
+   web's keyframes are. *)
+function ChatPulse(ElapsedMs: Int64; Dot: Integer): Single;
+var
+  T: Int64;
+  P, X: Double;
+begin
+  T := ElapsedMs - Dot * 150;
+  if T < 0 then Exit(0.25);
+  P := (T mod 1200) / 1200;
+  if P < 0.4 then
+    X := P / 0.4
+  else if P < 0.8 then
+    X := 1 - (P - 0.4) / 0.4
+  else
+    X := 0;
+  Result := 0.25 + 0.75 * (1 - Cos(Pi * X)) / 2;
+end;
+
+constructor TChatStatusRow.Create(AOwner: TComponent);
+var
+  I: Integer;
+begin
+  inherited Create(AOwner);
+  Align := TAlignLayout.MostBottom;   { see OpenChat }
+  Height := 22;
+  Padding.Rect := TRectF.Create(10, 0, 8, 0);
+  HitTest := False;
+  { Machinery, not conversation: muted the way the transcript's tool lines
+    are, so it reads as a note beside the reply rather than part of it. }
+  Opacity := 0.65;
+  Visible := False;
+  for I := 0 to High(Dots) do
+  begin
+    Dots[I] := TCircle.Create(Self);
+    Dots[I].Parent := Self;
+    Dots[I].Align := TAlignLayout.Left;
+    Dots[I].Width := 6;
+    { 22 high less 8 above and below: a 6 by 6 dot on the text's middle }
+    Dots[I].Margins.Rect := TRectF.Create(0, 8, 4, 8);
+    Dots[I].Stroke.Kind := TBrushKind.None;
+    Dots[I].HitTest := False;
+    Dots[I].Opacity := 0.25;
+  end;
+  Words := TLabel.Create(Self);
+  Words.Parent := Self;
+  Words.Align := TAlignLayout.Client;
+  Words.Margins.Left := 4;
+  Words.HitTest := False;
+  { The colour is the theme's text colour, set when the row appears (see
+    PaintChatStatus) so it and the dots are one ink; the face stays the
+    style's. }
+  Words.StyledSettings := Words.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Size];
+  Words.TextSettings.Font.Size := 11;
+  Words.TextSettings.WordWrap := False;
+  Words.TextSettings.Trimming := TTextTrimming.Character;
+end;
+
+constructor TChatTasksBox.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  Align := TAlignLayout.MostBottom;   { see OpenChat }
+  Height := ChatTaskLineHeight + 8;
+  { a card, as on the web: an outline in the ink, faint, and no fill, so
+    the window's own face shows through under every style }
+  Fill.Kind := TBrushKind.None;
+  Stroke.Thickness := 1;
+  XRadius := 4;
+  YRadius := 4;
+  Margins.Rect := TRectF.Create(8, 4, 8, 2);
+  Padding.Rect := TRectF.Create(10, 4, 8, 4);
+  HitTest := False;
+  Visible := False;
+end;
+
+function TChatTasksBox.Rebuild(const Checklist: string;
+  AInk: TAlphaColor): Boolean;
+var
+  Items: TArray<TChecklistItem>;
+  I, Done, Cur, From, N, Count: Integer;
+  NewH: Single;
+
+  procedure Line(const S: string; Strong: Boolean; Alpha: Single);
+  var
+    L: TLabel;
+  begin
+    L := TLabel.Create(Self);
+    L.Parent := Self;
+    L.Align := TAlignLayout.Top;
+    L.Height := ChatTaskLineHeight;
+    L.HitTest := False;
+    L.StyledSettings := L.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Size, TStyledSetting.Style];
+    L.TextSettings.Font.Size := 11;
+    if Strong then
+      L.TextSettings.Font.Style := [TFontStyle.fsBold]
+    else
+      L.TextSettings.Font.Style := [];
+    L.TextSettings.FontColor := AInk;
+    L.TextSettings.WordWrap := False;
+    L.TextSettings.Trimming := TTextTrimming.Character;
+    { the web's two inks: the item in hand at full strength, the rest muted }
+    L.Opacity := Alpha;
+    L.Text := S;
+    Inc(Count);
+  end;
+
+begin
+  if (Checklist = Shown) and (AInk = Ink) then Exit(HasOpen);
+  Shown := Checklist;
+  Ink := AInk;
+  Count := 0;
+  BeginUpdate;
+  try
+    while ChildrenCount > 0 do
+      Children[ChildrenCount - 1].Free;
+    Items := ChecklistItems(Checklist);
+    Done := 0;
+    Cur := -1;
+    for I := 0 to High(Items) do
+      if Items[I].Done then
+        Inc(Done)
+      else if Cur < 0 then
+        Cur := I;
+    { nothing to show for a list with nothing left to do }
+    HasOpen := Cur >= 0;
+    if not HasOpen then Exit(False);
+    Stroke.Color := (AInk and $00FFFFFF) or $40000000;
+    Line('Tasks ' + #$00B7 + ' ' + IntToStr(Done) + '/' + IntToStr(Length(Items)),
+         True, 0.8);
+    { the stretch around the item in hand, as the web UI picks it }
+    From := Max(0, Min(Cur - 2, Length(Items) - ChatTasksShown));
+    N := Min(ChatTasksShown, Length(Items) - From);
+    (* The web UI's marks are a check (U+2713) and a small triangle
+       (U+25B8). Neither is in the fonts this desktop gets everywhere, and
+       without Direct2D's font fallback both drew as empty boxes -- the
+       circle beside them was fine. So their nearest neighbours that every
+       Windows UI font carries: a square-root tick (U+221A) and the full-size
+       pointer (U+25BA), the same game SendChat plays with its guillemet. *)
+    for I := From to From + N - 1 do
+      if Items[I].Done then
+        Line(#$221A + '  ' + Items[I].Text, False, 0.65)
+      else if I = Cur then
+        Line(#$25BA + '  ' + Items[I].Text, False, 1)
+      else
+        Line(#$25CB + '  ' + Items[I].Text, False, 0.65);
+    if Length(Items) > N then
+      Line('+' + IntToStr(Length(Items) - N) + ' more', False, 0.65);
+    (* Grown or shrunk about its BOTTOM edge, in one move. FMX stacks these
+       by where each one ends (see OpenChat), and a plain Height grows a
+       control downward: a list that went from three lines to eleven ended
+       past the status row and was re-stacked under it. *)
+    NewH := Padding.Top + Padding.Bottom + Count * ChatTaskLineHeight;
+    if NewH <> Height then
+      SetBounds(Position.X, Position.Y + Height - NewH, Width, NewH);
+  finally
+    EndUpdate;
+  end;
+  Result := True;
+end;
 
 const
   (* What the shell's intents do, and where the answer lands -- the web
@@ -1198,6 +1484,15 @@ begin
   FChatSendBtns := TDictionary<string, TButton>.Create;
   FChatBgBtns := TDictionary<string, TButton>.Create;
   FChatSpawns := TDictionary<string, Integer>.Create;
+  FChatStatus := TDictionary<string, TLayout>.Create;
+  { One clock for every turn in flight, as on the web: off until one starts,
+    and off again once none is left (PaintChatStatuses). A tenth of a second
+    rather than the web's whole one, because it also steps the dots -- see
+    TChatStatusRow for why they are not animations of their own. }
+  FChatClock := TTimer.Create(Self);
+  FChatClock.Interval := 100;
+  FChatClock.Enabled := False;
+  FChatClock.OnTimer := ChatClockTick;
   FBgAway := TDictionary<string, string>.Create;
   FBgDone := TStringList.Create;
   FBgChecking := TStringList.Create;
@@ -1390,6 +1685,7 @@ begin
 
   if FEventTimer <> nil then FEventTimer.Enabled := False;
   if FRunTimer <> nil then FRunTimer.Enabled := False;
+  if FChatClock <> nil then FChatClock.Enabled := False;
 
   { Stop the watchers before the client they read through goes away. }
   StopEventWatch;
@@ -1441,6 +1737,7 @@ begin
   FreeAndNil(FChatSendBtns);
   FreeAndNil(FChatBgBtns);
   FreeAndNil(FChatSpawns);
+  FreeAndNil(FChatStatus);
   FreeAndNil(FBgAway);
   FreeAndNil(FBgDone);
   FreeAndNil(FBgChecking);
@@ -1735,6 +2032,7 @@ begin
       FChatSendBtns.Remove(Key);
       FChatBgBtns.Remove(Key);
       FChatSpawns.Remove(Key);
+      FChatStatus.Remove(Key);    { the row was the window's too }
       FChatHistory.Remove(Key);
       { a turn still running finishes on the gateway, and is filed there;
         its run object belongs to the worker, which frees it }
@@ -2831,7 +3129,7 @@ begin
     FRestoring := WasRestoring;
   end;
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
-  FChatFlows.Clear; FChatTurns.Clear;
+  FChatFlows.Clear; FChatTurns.Clear; FChatStatus.Clear;
   FAppWins.Clear;
   FAppBrowsers.Clear;
   FAppPageUrls.Clear;
@@ -4502,6 +4800,7 @@ var
   Row: TProjectRow;
   Title: string;
   Flow: TVertScrollBox;
+  Status: TChatStatusRow;
 begin
   if FChatWins.TryGetValue(Project, W) and (W <> nil) then
   begin
@@ -4532,7 +4831,8 @@ begin
 
   Bar := TLayout.Create(W);
   Bar.Parent := W.Client;
-  Bar.Align := TAlignLayout.Bottom;
+  { MostBottom, with the status row and task list: see where those are made }
+  Bar.Align := TAlignLayout.MostBottom;
   Bar.Height := 64;
   Bar.Padding.Rect := TRectF.Create(2, 2, 2, 2);
 
@@ -4613,6 +4913,26 @@ begin
   Flow.Align := TAlignLayout.Client;
   FChatFlows.AddOrSetValue(Project, Flow);
 
+  (* What the turn in flight is doing, and for how long, with the turn's
+     task list above it -- under the reply as it streams, where the web UI
+     has them, and just above the box you type in: transcript, live reply,
+     task list, status row, composer.
+
+     Creation order does not get that. FMX stacks bottom-aligned controls
+     by where each one currently IS, and a control that starts hidden has
+     never been placed: shown mid-turn, these two came out ABOVE the live
+     reply, which had been laid out once at creation. So the three of them
+     are MostBottom, a group FMX always stacks before the plain Bottom live
+     reply, and PaintChatStatus puts each one just above its neighbour as
+     it shows it, so the order inside the group is the one meant. Hidden
+     until a turn starts. *)
+  Status := TChatStatusRow.Create(W);
+  Status.Parent := W.Client;
+  Status.Composer := Bar;
+  Status.Tasks := TChatTasksBox.Create(W);
+  Status.Tasks.Parent := W.Client;
+  FChatStatus.AddOrSetValue(Project, Status);
+
   { The live view for a turn in flight. Chunks arrive many times a second
     and rebuilding the stack per chunk would be unusable, so streaming text
     goes to one label at the bottom and joins the transcript when it
@@ -4651,6 +4971,9 @@ begin
   end;
   RenderTranscript(Project);
   ShowStreaming(Project, False);
+  { The Research window reopened while its research still runs picks the
+    run up again; any other window opens idle and stays hidden. }
+  PaintChatStatuses;
   { What was said here before, from this desktop or the web one. }
   LoadChatHistory(Project);
   { a subagent sent away from it may have finished while it was closed }
@@ -5173,9 +5496,91 @@ type
     Form: TFormMain;
     Key: string;
     Stop: Boolean;
+    { When the turn began, for the status row's clock. }
+    Started: TDateTime;
+    (* The tool calls with no result yet, oldest first, by name. Main thread
+       only: written by the queued tool paint, read by the status row. The
+       worker never touches it. *)
+    Calls: TStringList;
+    { The newest todo_write call's checklist, the markdown as the agent
+      wrote it. Main thread only, as Calls is. }
+    Checklist: string;
+    constructor Create;
+    destructor Destroy; override;
     procedure OnChunk(const Chunk: string; var Abort: Boolean);
     procedure OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
+    procedure NoteTool(const Kind, Name, Detail: string);
+    function Doing: string;
   end;
+
+constructor TChatRun.Create;
+begin
+  inherited Create;
+  { A run is made the moment its turn is sent, so its birth is the start. }
+  Started := Now;
+  Calls := TStringList.Create;
+  Calls.CaseSensitive := True;
+end;
+
+destructor TChatRun.Destroy;
+begin
+  Calls.Free;
+  inherited;
+end;
+
+(* A call opens; a result closes the EARLIEST open call of its name, or
+   failing that the earliest open call -- as the web UI pairs them. Results
+   come back in call order within a batch, so first-in-first-out keeps two
+   parallel calls of one tool paired right.
+
+   A todo_write call also carries the task list: its Detail is the call's
+   arguments as JSON, {"checklist": "<markdown>"}, and each call is the
+   whole list, so the newest one replaces whatever came before. Arguments
+   the gateway had to cut short do not parse, and leave the list as it
+   was rather than empty it. *)
+procedure TChatRun.NoteTool(const Kind, Name, Detail: string);
+var
+  I: Integer;
+  Args: TJsonObject;
+begin
+  if Kind = 'call' then
+  begin
+    Calls.Add(Name);
+    if Name = 'todo_write' then
+    begin
+      Args := JsonTryParse(Detail);
+      if Args <> nil then
+      try
+        try
+          if Args.Has('checklist') then
+            Checklist := Args.GetStr('checklist', '');
+        except
+          { not a string: the list stays as it was }
+        end;
+      finally
+        Args.Free;
+      end;
+    end;
+    Exit;
+  end;
+  I := Calls.IndexOf(Name);
+  if (I < 0) and (Calls.Count > 0) then I := 0;
+  if I >= 0 then Calls.Delete(I);
+end;
+
+(* The status row's words, the web UI's: the newest call still open, else
+   thinking. Stop lands at the stream's next piece, which during a long tool
+   call can be a while, so until then the row says that rather than
+   carrying on as if nothing had been asked. *)
+function TChatRun.Doing: string;
+begin
+  if Stop then
+    Result := 'Stopping' + #$2026
+  else if Calls.Count > 0 then
+    Result := 'Running ' + Calls[Calls.Count - 1] + #$2026
+  else
+    Result := 'Thinking' + #$2026;
+end;
 
 procedure TChatRun.OnChunk(const Chunk: string; var Abort: Boolean);
 var
@@ -5199,20 +5604,30 @@ end;
 procedure TChatRun.OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
 var
   F: TFormMain;
+  R: TChatRun;
   K, Ki, N, D: string;
   E: Boolean;
   Paint: TThreadProcedure;
 begin
   F := Form;
+  R := Self;
   K := Key;
   Ki := Kind;
   N := Name;
   D := Detail;
   E := IsErr;
+  (* The run itself is safe to reach from here: it is freed by the turn's
+     completion, which the worker queues only after ChatTurn returns -- so
+     behind every paint this queued while it ran. Noted on THIS run rather
+     than whichever one the key names by now, which after a window closed
+     and reopened can be a newer turn. *)
   Paint :=
     procedure
     begin
-      if GUIAlive then F.StreamTool(K, Ki, N, D, E);
+      if not GUIAlive then Exit;
+      R.NoteTool(Ki, N, D);
+      F.StreamTool(K, Ki, N, D, E);
+      F.PaintChatStatus(K);
     end;
   TThread.Queue(nil, Paint);
 end;
@@ -5263,6 +5678,128 @@ begin
     AppendTurn(Key, 'toolerr', Trim(Line))
   else
     AppendTurn(Key, 'tool', Trim(Line));
+end;
+
+(* ---- a turn's status row ----
+
+   Derived, not toggled: whether a window's row shows is read off the same
+   state that says a turn is running -- its entry in FChatRuns, or the
+   research flag -- every time it is painted. So every way a turn ends
+   (an answer, an error, a Stop, the window closing under it) hides the row
+   by the same path, with no separate "turn over" call that one of those
+   exits could forget. *)
+function TFormMain.ChatBusy(const Key: string; out Started: TDateTime;
+  out What, Checklist: string): Boolean;
+var
+  Run: TObject;
+begin
+  Started := 0;
+  What := '';
+  Checklist := '';
+  if FChatRuns.TryGetValue(Key, Run) and (Run <> nil) then
+  begin
+    Started := TChatRun(Run).Started;
+    What := TChatRun(Run).Doing;
+    Checklist := TChatRun(Run).Checklist;
+    Exit(True);
+  end;
+  { Research is not a chat turn -- one long call, no tool stream -- but it
+    is the longest wait any of these windows has, minutes of it. }
+  if FResearchRunning and (Key = FResearchKey) then
+  begin
+    Started := FResearchStarted;
+    What := 'Researching' + #$2026;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+function TFormMain.PaintChatStatus(const Key: string): Boolean;
+var
+  Row: TLayout;
+  S: TChatStatusRow;
+  Started: TDateTime;
+  Ms: Int64;
+  Secs, I: Integer;
+  What, Checklist, Line: string;
+  Op: Single;
+  ShowTasks: Boolean;
+begin
+  Result := ChatBusy(Key, Started, What, Checklist);
+  if (FChatStatus = nil) or not FChatStatus.TryGetValue(Key, Row) or
+     (Row = nil) then Exit;
+  S := TChatStatusRow(Row);
+  if not Result then
+  begin
+    if S.Visible then S.Visible := False;
+    if (S.Tasks <> nil) and S.Tasks.Visible then S.Tasks.Visible := False;
+    Exit;
+  end;
+  if not S.Visible then
+  begin
+    (* The theme's text colour, as the transcript takes it, so the row
+       wears the style it sits in -- and the dots in the same ink as the
+       words. Read when the row appears rather than per tick: StyleColor
+       reads the style off disk. *)
+    S.Ink := HexColor(StyleColor('text', '#000000'), TAlphaColors.Black);
+    S.Words.TextSettings.FontColor := S.Ink;
+    for I := 0 to High(S.Dots) do S.Dots[I].Fill.Color := S.Ink;
+    { Just above the composer before it shows: FMX stacks by position, so
+      this is what puts it there, in the half-pixel between the two (see
+      OpenChat). }
+    if S.Composer <> nil then
+      S.Position.Y := S.Composer.Position.Y - S.Height + 0.5;
+    S.Visible := True;
+  end;
+  Ms := MilliSecondsBetween(Now, Started);
+  { set only when it moves, so a dot resting at the bottom of its pulse
+    asks for no repaint }
+  for I := 0 to High(S.Dots) do
+  begin
+    Op := ChatPulse(Ms, I);
+    if Abs(S.Dots[I].Opacity - Op) > 0.01 then S.Dots[I].Opacity := Op;
+  end;
+  { The task list: shown while the newest todo_write has an item left to
+    do, and never once the turn is over (the Exit above). }
+  ShowTasks := False;
+  if (S.Tasks <> nil) and (Checklist <> '') then
+    ShowTasks := S.Tasks.Rebuild(Checklist, S.Ink);
+  if (S.Tasks <> nil) and (S.Tasks.Visible <> ShowTasks) then
+  begin
+    { and the list just above the row, the same way }
+    if ShowTasks then
+      S.Tasks.Position.Y := S.Position.Y - S.Tasks.Height + 0.25;
+    S.Tasks.Visible := ShowTasks;
+  end;
+  { The web UI's clock: nothing under three seconds, where it would only
+    flicker past; then "12s", then "1m 05s". }
+  Secs := Integer(Ms div 1000);
+  Line := What;
+  if Secs >= 60 then
+    Line := Line + '  ' + Format('%dm %.2ds', [Secs div 60, Secs mod 60])
+  else if Secs >= 3 then
+    Line := Line + '  ' + IntToStr(Secs) + 's';
+  if S.Words.Text <> Line then S.Words.Text := Line;
+end;
+
+procedure TFormMain.PaintChatStatuses;
+var
+  Keys: TArray<string>;
+  I: Integer;
+  Live: Boolean;
+begin
+  if FClosing or (FChatStatus = nil) then Exit;
+  Live := False;
+  Keys := FChatStatus.Keys.ToArray;
+  for I := 0 to High(Keys) do
+    if PaintChatStatus(Keys[I]) then Live := True;
+  { A turn whose window has closed has no row to count, and needs no clock. }
+  if FChatClock <> nil then FChatClock.Enabled := Live;
+end;
+
+procedure TFormMain.ChatClockTick(Sender: TObject);
+begin
+  PaintChatStatuses;
 end;
 
 (* The gateway session a chat window's turns go to.
@@ -5407,6 +5944,7 @@ begin
       { lands at the next piece of the stream }
       TChatRun(Cur).Stop := True;
       UpdateChatButton(Project);
+      PaintChatStatus(Project);    { "Stopping..." until it does }
       Exit;
     end;
     Input.Text := '';
@@ -5503,6 +6041,8 @@ begin
   FChatRuns.AddOrSetValue(Project, Run);
   FChatSpawns.AddOrSetValue(Project, 0);
   UpdateChatButton(Project);
+  { the row shows from here, and the clock runs }
+  PaintChatStatuses;
   Reply := '';
   Err := '';
   Async('Chat',
@@ -5521,6 +6061,10 @@ begin
           FChatSpawns.Remove(Project);
         end;
         UpdateChatButton(Project);
+        { Before FinishChatTurn, which asks the gateway about the app on this
+          thread: the row should not sit there pulsing over a turn that has
+          already ended. Answer, error or Stop, they all end here. }
+        PaintChatStatuses;
         FinishChatTurn(Project, Reply, Err);
       finally
         Run.Free;
@@ -10507,6 +11051,9 @@ begin
   end;
   ShowStreaming(FResearchKey, True);
   FResearchRunning := True;
+  FResearchStarted := Now;
+  { the window's status row: "Researching..." and the minutes it takes }
+  PaintChatStatuses;
   FProgressLine := 'Planning...';
 
   Id := '';
@@ -10525,6 +11072,7 @@ begin
     procedure
     begin
       FResearchRunning := False;
+      PaintChatStatuses;
       if Ok then
       begin
         AppendTurn(FResearchKey, 'assistant',
