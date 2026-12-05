@@ -407,6 +407,10 @@ type
     procedure HandleKBList(AResp: TIdHTTPResponseInfo);
     procedure HandleKBUpload(ARequest: TIdHTTPRequestInfo;
                              AResp: TIdHTTPResponseInfo);
+    { POST /v1/uploads -- a chat composer's file attachment, saved under
+      uploads/<chat>/ in the workspace (SaveChatUpload). }
+    procedure HandleChatUpload(ARequest: TIdHTTPRequestInfo;
+                               AResp: TIdHTTPResponseInfo);
     procedure HandleKBSearch(ARequest: TIdHTTPRequestInfo;
                              AResp: TIdHTTPResponseInfo);
     procedure HandleMemoryList(AResp: TIdHTTPResponseInfo);
@@ -765,6 +769,36 @@ procedure StatsCacheDrop;
    symlinks/hardlinks so an innocuously-named alias to the config cannot
    slip past the lexical compare. Exposed for tests. *)
 function IsRestrictedFsPath(const Path: string): Boolean;
+
+(* POST /v1/uploads?session=<chat>&name=<file>: the chat composers' file
+   attachments. The body is the file's raw bytes. It is saved in the
+   workspace the file tools use, at uploads/<chat>/<name>, and the answer
+   names that workspace-relative path, which the composer writes into the
+   message so the agent can open it with its file and shell tools.
+
+   Narrow by construction: the client's name and chat are reduced to one
+   plain path segment each (SafeUploadName, SafeUploadFolder: letters,
+   digits, '.', '-', '_'; no leading dot, no separators, so no traversal
+   and no hidden or option-like names), the target must lie inside the
+   workspace both lexically and after symlinks are resolved, an existing
+   file is never overwritten (name-2.ext, name-3.ext, ...), and the body is
+   capped at ChatUploadMaxBytes. Exposed for tests. *)
+const
+  ChatUploadMaxBytes = Int64(64) * 1024 * 1024;
+
+type
+  TChatUploadResult = record
+    Status:  Integer;   { the HTTP status: 200, or 400 / 403 / 413 / 500 }
+    Error:   string;    { why, when Status <> 200 }
+    RelPath: string;    { uploads/<chat>/<name>, '/'-separated }
+    Name:    string;    { the leaf it was saved as }
+    Bytes:   Int64;
+  end;
+
+function SafeUploadName(const Name: string): string;
+function SafeUploadFolder(const Session: string): string;
+function SaveChatUpload(const Session, Name: string; Data: TStream;
+                        MaxBytes: Int64): TChatUploadResult;
 
 (* Derive a session id from the OpenAI-standard `user` field (the same
    trick OpenClaw's gateway uses): when a /v1/chat/completions request
@@ -2401,6 +2435,7 @@ begin
     else if (ARequest.Command = 'DELETE') and (Copy(Doc, 1, 11) = '/v1/skills/') then HandleSkillRemove(Doc, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/kb/search') then HandleKBSearch(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/kb/upload') then HandleKBUpload(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/uploads') then HandleChatUpload(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/workspace/export') then HandleWorkspaceExport(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/workspace/import') then HandleWorkspaceImport(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/kb')       then HandleKBList(AResponse)
@@ -3917,6 +3952,32 @@ begin
     Root.PutStr('uploaded',       Name);
     Root.PutInt('indexed_files',  Files);
     Root.PutInt('indexed_chunks', Chunks);
+    WriteJSON(AResp, 200, Root.ToJSON);
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleChatUpload(ARequest: TIdHTTPRequestInfo;
+                                          AResp: TIdHTTPResponseInfo);
+var
+  R: TChatUploadResult;
+  Root: TJsonObject;
+begin
+  R := SaveChatUpload(ARequest.Params.Values['session'], ARequest.Params.Values['name'],
+                      ARequest.PostStream, ChatUploadMaxBytes);
+  if R.Status <> 200 then
+  begin
+    LogWarn('gateway: upload refused (%d): %s', [R.Status, R.Error]);
+    WriteJSON(AResp, R.Status, '{"error":"' + JsonEscape(R.Error) + '"}');
+    Exit;
+  end;
+  LogInfo('gateway: upload saved %s (%d bytes)', [R.RelPath, R.Bytes]);
+  Root := TJsonObject.Create;
+  try
+    Root.PutStr('path',  R.RelPath);
+    Root.PutStr('name',  R.Name);
+    Root.PutInt('bytes', R.Bytes);
     WriteJSON(AResp, 200, Root.ToJSON);
   finally
     Root.Free;
@@ -6239,6 +6300,229 @@ begin
   if Base = 'config.json' then Exit(True);
   if (Base = '.env') or HasPrefix(Base, '.env.') then Exit(True);
   if HasSuffix(Base, '.pem') or HasSuffix(Base, '.key') then Exit(True);
+end;
+
+{ ---- chat attachments: POST /v1/uploads ---- }
+
+{ One plain path segment from client text: letters, digits, '.', '-' and
+  '_'. Every other character -- a separator, a space, a control or
+  non-ASCII character -- becomes '_', runs of '_' collapse, and leading
+  '.', '-', '_' and trailing '.', '_' go, so the result is never '.',
+  '..', a hidden file or an option-like word. '' when nothing is left. }
+function PlainUploadSegment(const S: string): string;
+var
+  i: Integer;
+  C: Char;
+begin
+  Result := '';
+  for i := 1 to Length(S) do
+  begin
+    C := S[i];
+    if not CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '.', '-', '_']) then C := '_';
+    if (C = '_') and (Result <> '') and (Result[Length(Result)] = '_') then Continue;
+    Result := Result + C;
+  end;
+  while (Result <> '') and CharInSet(Result[1], ['.', '-', '_']) do Delete(Result, 1, 1);
+  while (Result <> '') and CharInSet(Result[Length(Result)], ['.', '-', '_']) do
+    Delete(Result, Length(Result), 1);
+end;
+
+{ Windows reserves these names in every directory, with any extension. }
+function IsDeviceUploadName(const Base: string): Boolean;
+var
+  U: string;
+begin
+  U := UpperCase(Base);
+  Result := (U = 'CON') or (U = 'PRN') or (U = 'AUX') or (U = 'NUL') or
+            ((Length(U) = 4) and ((Copy(U, 1, 3) = 'COM') or (Copy(U, 1, 3) = 'LPT')) and
+             CharInSet(U[4], ['1'..'9']));
+end;
+
+function SafeUploadName(const Name: string): string;
+const
+  MaxLen = 100;
+  MaxExt = 16;
+var
+  Leaf, Base, Ext: string;
+  i, Dot: Integer;
+begin
+  { The last segment only: a client that sends a path gets its file name. }
+  Leaf := Name;
+  for i := Length(Leaf) downto 1 do
+    if CharInSet(Leaf[i], ['/', '\']) then
+    begin
+      Leaf := Copy(Leaf, i + 1, MaxInt);
+      Break;
+    end;
+  { The extension is cleaned on its own, so "<non-ASCII>.txt" keeps .txt. }
+  Dot := LastDelimiter('.', Leaf);
+  if Dot > 0 then
+  begin
+    Base := PlainUploadSegment(Copy(Leaf, 1, Dot - 1));
+    Ext  := PlainUploadSegment(Copy(Leaf, Dot + 1, MaxInt));
+    if Length(Ext) > MaxExt then
+    begin
+      Base := PlainUploadSegment(Base + '_' + Ext);
+      Ext := '';
+    end;
+  end
+  else
+  begin
+    Base := PlainUploadSegment(Leaf);
+    Ext := '';
+  end;
+  if Ext <> '' then Ext := '.' + Ext;
+  if Length(Base) + Length(Ext) > MaxLen then
+    Base := PlainUploadSegment(Copy(Base, 1, MaxLen - Length(Ext)));
+  if Base = '' then Base := 'file';
+  if IsDeviceUploadName(Base) then Base := Base + '_';
+  Result := Base + Ext;
+end;
+
+function SafeUploadFolder(const Session: string): string;
+begin
+  Result := PlainUploadSegment(Session);
+  if Length(Result) > 64 then Result := PlainUploadSegment(Copy(Result, 1, 64));
+  if Result = '' then Result := 'chat';
+  if IsDeviceUploadName(Result) then Result := Result + '_';
+end;
+
+function UploadSizeText(N: Int64): string;
+begin
+  if N < 1024 then Result := IntToStr(N) + ' B'
+  else if N < 1024 * 1024 then Result := IntToStr(N div 1024) + ' KB'
+  else Result := FormatFloat('0.0', N / (1024 * 1024)) + ' MB';
+end;
+
+{ Whether a name in the uploads directory is taken -- including by a
+  dangling symlink, which FileExists does not see and TFileStream's
+  fmCreate would follow out of the workspace. }
+function UploadPathTaken(const P: string): Boolean;
+{$IFDEF FPC}{$IFDEF UNIX}
+var
+  St: Stat;
+{$ENDIF}{$ENDIF}
+begin
+  Result := FileExists(P) or DirectoryExists(P);
+  {$IFDEF FPC}{$IFDEF UNIX}
+  if not Result then Result := FpLStat(AnsiString(P), St) = 0;
+  {$ENDIF}{$ENDIF}
+end;
+
+function SaveChatUpload(const Session, Name: string; Data: TStream;
+                        MaxBytes: Int64): TChatUploadResult;
+var
+  Leaf, Folder, Ws, Dir, Base, Ext, Target: string;
+  {$IF DEFINED(MSWINDOWS) or DEFINED(UNIX) or DEFINED(POSIX)}WsCanon, DirCanon: string;{$IFEND}
+  Size: Int64;
+  N, Dot: Integer;
+  FS: TFileStream;
+begin
+  Result.Status := 400;
+  Result.Error := '';
+  Result.RelPath := '';
+  Result.Name := '';
+  Result.Bytes := 0;
+  if Trim(Name) = '' then
+  begin
+    Result.Error := 'missing ?name= -- the attached file''s name';
+    Exit;
+  end;
+  if (Data = nil) or (Data.Size = 0) then
+  begin
+    Result.Error := 'empty upload -- the request body is the file''s bytes';
+    Exit;
+  end;
+  Size := Data.Size;
+  if Size > MaxBytes then
+  begin
+    Result.Status := 413;
+    Result.Error := 'file too large: ' + UploadSizeText(Size) + '; the limit is ' +
+                    UploadSizeText(MaxBytes);
+    Exit;
+  end;
+  Leaf := SafeUploadName(Name);
+  Folder := SafeUploadFolder(Session);
+  Ws := CurrentWorkspace;
+  if Trim(Ws) = '' then
+  begin
+    Result.Status := 500;
+    Result.Error := 'no workspace to save the file in';
+    Exit;
+  end;
+  { Lexically inside the workspace -- true by construction, checked anyway. }
+  Dir := ResolveWorkspacePath('uploads' + PathDelim + Folder);
+  if not PathInsideDirectory(Dir, Ws) then
+  begin
+    Result.Status := 403;
+    Result.Error := 'refused: uploads/' + Folder + ' is outside the workspace';
+    Exit;
+  end;
+  if not ForceDirectories(Dir) then
+  begin
+    Result.Status := 500;
+    Result.Error := 'could not create uploads/' + Folder + ' in the workspace';
+    Exit;
+  end;
+  {$IF DEFINED(MSWINDOWS) or DEFINED(UNIX) or DEFINED(POSIX)}
+  { And inside it as the OS resolves it: an uploads/ that is a symlink
+    out of the workspace does not take the file somewhere else. }
+  WsCanon := CanonicalPath(Ws);
+  DirCanon := CanonicalPath(Dir);
+  if (WsCanon <> '') and ((DirCanon = '') or not PathInsideDirectory(DirCanon, WsCanon)) then
+  begin
+    Result.Status := 403;
+    Result.Error := 'refused: uploads/' + Folder + ' resolves outside the workspace';
+    Exit;
+  end;
+  {$IFEND}
+  { Never over an existing file: name-2.ext, name-3.ext, ... }
+  Dot := LastDelimiter('.', Leaf);
+  if Dot > 1 then
+  begin
+    Base := Copy(Leaf, 1, Dot - 1);
+    Ext := Copy(Leaf, Dot, MaxInt);
+  end
+  else
+  begin
+    Base := Leaf;
+    Ext := '';
+  end;
+  Target := IncludeTrailingPathDelimiter(Dir) + Leaf;
+  N := 1;
+  while UploadPathTaken(Target) do
+  begin
+    Inc(N);
+    if N > 9999 then
+    begin
+      Result.Status := 500;
+      Result.Error := 'too many files named ' + Leaf + ' in uploads/' + Folder;
+      Exit;
+    end;
+    Leaf := Base + '-' + IntToStr(N) + Ext;
+    Target := IncludeTrailingPathDelimiter(Dir) + Leaf;
+  end;
+  try
+    FS := TFileStream.Create(Target, fmCreate);
+    try
+      Data.Position := 0;
+      FS.CopyFrom(Data, Size);
+    finally
+      FS.Free;
+    end;
+  except
+    on E: Exception do
+    begin
+      SysUtils.DeleteFile(Target);
+      Result.Status := 500;
+      Result.Error := 'could not save the file: ' + E.Message;
+      Exit;
+    end;
+  end;
+  Result.Status := 200;
+  Result.RelPath := 'uploads/' + Folder + '/' + Leaf;
+  Result.Name := Leaf;
+  Result.Bytes := Size;
 end;
 
 (* The `path` a /v1/fs request names, as the file tools would read it.

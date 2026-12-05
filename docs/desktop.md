@@ -1128,6 +1128,31 @@ background job, and when it is done the chat carries on by itself with
 its result (`POST /v1/background/detach`; see
 [Tools → spawn](tools.md#spawnagent-prompt-synchronous)).
 
+**Files go with a message.** The project chats and the **Ask** window
+have an attach button (a paperclip) beside the box, and take a file
+dropped anywhere on the chat or pasted into the box. Each file waits above
+the composer as a chip: its type's icon, or a small thumbnail for an
+image -- a video or audio file gets an icon, never a player -- with its
+name, size and type, and a × to remove it. A text file (by its type or
+extension, checked against its first 8 KB for NUL bytes and invalid
+UTF-8) of up to 256 KB goes into the message inline, as the web UI sends
+it. Anything else -- an image, a video, a PDF, an archive, a text file too
+big to inline -- is never read as text: it is uploaded into the workspace
+(`POST /v1/uploads`, a progress bar on its chip) at
+`uploads/desktop-<project>/<name>` for a project chat or
+`uploads/desktop-shell/<name>` for the shell, and the message names that
+path, so the agent opens it with its file and shell tools. Send waits for
+an upload still running; one that failed (over 64 MB, say) keeps the
+message back, its chip saying why. The transcript shows a turn's files as
+cards -- name, lines or type, size; **View** for a text file's contents,
+**Download** for an uploaded one -- above what was typed, never a file's
+body, and a conversation reopened from the server draws the same cards.
+The logic is the web UI's own (`src/pkg/gateway/chat-attach.js`, written
+into both pages by `scripts/gen-chat-attach.py`; `make lint-chat-attach`
+fails if either copy drifts); each page styles it, so the chips and cards
+reskin with the style. The FireMonkey client's chat windows have no
+attach control yet, and show a stored turn's attachment blocks as text.
+
 ## Conversations live on the server
 
 Every chat window in the desktop -- a project's chat, and the shell -- is a
@@ -1349,8 +1374,11 @@ project and a project with no app) and
 `test-desktop-style-e2e` (the PasClaw style: the default, saved picks, the
 web UI's colours on the desktop in both themes, and the light/dark setting
 shared with the web UI, in Chromium; and the [project icons](#project-icons)
-each project and suite chip gets). `lint-desktop-icons` checks that the
-page's icons are the FMX client's. `test-client-api` additionally exercises the
+each project and suite chip gets), and `test-webui-attach-e2e` (file
+attachments in a project chat and the shell, as in the web UI's chat: chips,
+text inline, a binary as a workspace path, cards live and after a reload).
+`lint-desktop-icons` checks that the page's icons are the FMX client's, and
+`lint-chat-attach` that both pages carry the same attachment logic. `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
 `PASCLAW_TEST_GATEWAY` is set, and skips itself otherwise.
 
