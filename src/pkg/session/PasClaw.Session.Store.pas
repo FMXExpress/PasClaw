@@ -228,6 +228,16 @@ procedure CollectPatchPaths(const PatchText: string; out Paths: TEditedFilesArra
                             IncludeDeletes: Boolean = False);
 
 function NewSessionId: string;
+
+(* What a session's title is made from: a person's turn, minus the
+   "Attached file:" blocks the chat composers put in front of what was
+   typed (a text file inlined in a ``` fence, or a binary named by its
+   workspace path -- see src/pkg/gateway/chat-attach.js). A chat that
+   opened with a file is titled by what was asked, or by the files' names
+   when nothing was typed -- not by "Attached file: notes.txt ```...".
+   Content with no such blocks comes back as it is. *)
+function TitleFromUserTurn(const Content: string): string;
+
 { True when Id is a safe filename component for a session file -- see
   IsSafeSessionId in the implementation for the exact rules. Exposed
   so CLI callers (cmd/session, cmd/agent) can surface a clear error
@@ -1878,6 +1888,78 @@ begin
   ToolDetail := '';
 end;
 
+function TitleFromUserTurn(const Content: string): string;
+const
+  Head  = 'Attached file: ';
+  Saved = ' -- saved in the workspace at that path';
+var
+  S, Line, Fence, Names, Name, PathPart: string;
+  I, NL, LineEnd, FL, K, After, Close, Next, P: Integer;
+  IsFence: Boolean;
+begin
+  S := Content;
+  I := 1;
+  Names := '';
+  while Copy(S, I, Length(Head)) = Head do
+  begin
+    NL := Pos(#10, Copy(S, I, MaxInt));
+    if NL > 0 then NL := NL + I - 1;
+    if NL = 0 then LineEnd := Length(S) + 1 else LineEnd := NL;
+    Line := Copy(S, I + Length(Head), LineEnd - I - Length(Head));
+    P := Pos(' (', Line);
+    if (P > 1) and ((Copy(Line, Length(Line) - Length(Saved) + 1, MaxInt) = Saved) or
+                    (Copy(Line, Length(Line) - Length(Saved), MaxInt) = Saved + '.')) then
+    begin
+      { A file saved in the workspace: its path, then (type, size). }
+      PathPart := Copy(Line, 1, P - 1);
+      Name := PathPart;
+      K := LastDelimiter('/\', Name);
+      if K > 0 then Name := Copy(Name, K + 1, MaxInt);
+      Next := LineEnd;
+    end
+    else
+    begin
+      { A text file inlined: the name, then a fence of 3+ backticks on its
+        own line, the contents, and the same fence again. }
+      if (NL = 0) or (Trim(Line) = '') then Break;
+      FL := Pos(#10, Copy(S, NL + 1, MaxInt));
+      if FL = 0 then Break;
+      FL := FL + NL;
+      Fence := Copy(S, NL + 1, FL - NL - 1);
+      IsFence := Length(Fence) >= 3;
+      for K := 1 to Length(Fence) do
+        if Fence[K] <> '`' then IsFence := False;
+      if not IsFence then Break;
+      Close := 0;
+      K := FL;
+      while K <= Length(S) do
+      begin
+        if (S[K] = #10) and (Copy(S, K + 1, Length(Fence)) = Fence) then
+        begin
+          After := K + 1 + Length(Fence);
+          if (After > Length(S)) or (S[After] = #10) then
+          begin
+            Close := K;
+            Break;
+          end;
+        end;
+        Inc(K);
+      end;
+      if Close = 0 then Break;
+      Name := Trim(Line);
+      Next := Close + 1 + Length(Fence);
+    end;
+    if Names <> '' then Names := Names + ', ';
+    Names := Names + Name;
+    I := Next;
+    if (I <= Length(S)) and (S[I] = #10) then Inc(I);
+    if (I <= Length(S)) and (S[I] = #10) then Inc(I);
+  end;
+  if Names = '' then Exit(Content);
+  Result := Trim(Copy(S, I, MaxInt));
+  if Result = '' then Result := Names;
+end;
+
 procedure TSession.AutoTitle;
 var
   i: Integer;
@@ -1889,7 +1971,7 @@ begin
   for i := 0 to High(Messages) do
     if Messages[i].Role = mrUser then
     begin
-      Line := Trim(Messages[i].Content);
+      Line := Trim(TitleFromUserTurn(Messages[i].Content));
       if Length(Line) > MaxTitleLen then
         Line := Copy(Line, 1, MaxTitleLen - 1) + '…';
       Meta.Title := Line;

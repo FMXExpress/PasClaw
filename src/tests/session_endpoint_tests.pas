@@ -537,6 +537,44 @@ begin
   end;
 end;
 
+{ A chat that opened with attached files (the composers' "Attached file:"
+  blocks, src/pkg/gateway/chat-attach.js) is titled by what was typed, or
+  by the files' names -- not by the first block's text. }
+procedure TestAttachmentTitle;
+const
+  Notes = 'Attached file: notes.txt'#10'````'#10'a'#10'```js'#10'x'#10'```'#10'b'#10'````';
+  Clip  = 'Attached file: uploads/s-1/clip.mp4 (video/mp4, 12.3 MB) -- saved in the workspace at that path';
+  Id = 'endpoint-test-attach-title';
+var
+  S: TSession;
+  Msgs: TMessageArray;
+  Title, Model: string;
+begin
+  AssertEqS(TitleFromUserTurn('plain question'), 'plain question', 'no blocks: the turn as it is');
+  AssertEqS(TitleFromUserTurn(Notes + #10#10 + 'why does this fail?'), 'why does this fail?',
+            'an inlined file: the typed text');
+  AssertEqS(TitleFromUserTurn(Clip + #10#10 + 'cut the intro'), 'cut the intro',
+            'a file in the workspace: the typed text');
+  AssertEqS(TitleFromUserTurn(Notes + #10#10 + Clip + #10#10 + 'both'), 'both', 'two blocks, then text');
+  AssertEqS(TitleFromUserTurn(Notes + #10#10 + Clip), 'notes.txt, clip.mp4', 'nothing typed: the names');
+  AssertEqS(TitleFromUserTurn('Attached file: old.log'#10'```'#10'x'#10'```'#10#10'old shape'), 'old shape',
+            'the older bare ``` shape');
+  AssertEqS(TitleFromUserTurn('Attached file: broken'#10'```'#10'never closed'),
+            'Attached file: broken'#10'```'#10'never closed', 'an unclosed block is left alone');
+
+  Msgs := ChatBodyToMessages('{"messages":[{"role":"user","content":' +
+    '"' + JsonEscape(Notes + #10#10 + 'why does this fail?') + '"}]}', Title, Model);
+  if FileExists(SessionPath(Id)) then DeleteFile(SessionPath(Id));
+  S := TSession.Create(Id);
+  try
+    S.Messages := Msgs;
+    S.AutoTitle;
+    AssertEqS(S.Meta.Title, 'why does this fail?', 'AutoTitle skips the attachment blocks');
+  finally
+    S.Free;
+  end;
+end;
+
 begin
   if not HomeLooksIsolated then
   begin
@@ -555,5 +593,6 @@ begin
   TestToolDetailIndicesFollowTheTranscript;
   TestToolDetailStalenessGuard;
   TestTranscriptMessageCarriesToolWork;
+  TestAttachmentTitle;
   WriteLn('session_endpoint_tests: OK');
 end.
