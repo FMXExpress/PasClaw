@@ -79,6 +79,13 @@ const
 {$ENDIF}
 
 type
+  { One step of the agent's working checklist (todo_write). }
+  TChecklistItem = record
+    Text: string;
+    Done: Boolean;
+  end;
+  TChecklistItems = array of TChecklistItem;
+
   TMemoryNote = record
     Name: string;
     Size: Int64;
@@ -791,6 +798,26 @@ function TokenPercent(N, OfN: Int64): string;
 
 (* The Context button's glance: "12k · 6%", or "12k" with no window. *)
 function ContextGlance(Total, Window: Int64): string;
+
+(* The steps in a todo_write checklist: its "- [ ] step" / "- [x] done
+   step" lines ("*" bullets too, X either case), in order; any other line
+   is skipped. The web UI reads them with the same rule. *)
+function ParseChecklist(const Markdown: string): TChecklistItems;
+
+(* What a turn in flight is doing, for the line under its reply:
+   "Thinking…", or "Running fs_read…" while a call has no result yet, then
+   the time so far once it is past 3 seconds -- "Thinking… · 12s",
+   "… · 1m 05s". The web UI's status line says the same. *)
+function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
+
+(* One of the thinking line's three dots, its opacity at a moment of the
+   turn: the web UI's typingPulse -- 0.25, up to full at 40% of a 1.2 s
+   cycle, back down by 80%, resting to the end -- eased, and each dot
+   0.15 s behind the one before so the three ripple. Studio steps the dots
+   from its clock with this rather than run a looping animation per dot:
+   three of those kept FMX repainting the form many times a second, and
+   under Wine no TTimer in the app fired while they ran. *)
+function ThinkingDotOpacity(ElapsedMs: Int64; Dot: Integer): Single;
 
 (* "12k of 200k tokens · 6%", "... of the compaction point", or
    "12k tokens". *)
@@ -3486,6 +3513,80 @@ begin
     Exit(IntToStr(T div 10) + '.' + IntToStr(T mod 10) + '%');
   end;
   Result := IntToStr(Trunc(P + 0.5)) + '%';
+end;
+
+function ParseChecklist(const Markdown: string): TChecklistItems;
+var
+  Line: string;
+  Mark: Char;
+  N: Integer;
+  P: Integer;
+  S: string;
+  Start: Integer;
+  Text: string;
+begin
+  SetLength(Result, 0);
+  Text := StringReplace(Markdown, #13, '', [rfReplaceAll]) + #10;
+  Start := 1;
+  for P := 1 to Length(Text) do
+    if Text[P] = #10 then
+    begin
+      Line := Copy(Text, Start, P - Start);
+      Start := P + 1;
+      S := TrimLeft(Line);
+      if (S = '') or ((S[1] <> '-') and (S[1] <> '*')) then
+        Continue;
+      S := TrimLeft(Copy(S, 2, MaxInt));
+      if (Length(S) < 3) or (S[1] <> '[') or (S[3] <> ']') then
+        Continue;
+      Mark := S[2];
+      if (Mark <> ' ') and (Mark <> 'x') and (Mark <> 'X') then
+        Continue;
+      S := Trim(Copy(S, 4, MaxInt));
+      if S = '' then
+        Continue;
+      N := Length(Result);
+      SetLength(Result, N + 1);
+      Result[N].Text := S;
+      Result[N].Done := Mark <> ' ';
+    end;
+end;
+
+function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
+var
+  S: Int64;
+begin
+  if OpenTool <> '' then
+    Result := 'Running ' + OpenTool + TEXT_ELLIPSIS
+  else
+    Result := 'Thinking' + TEXT_ELLIPSIS;
+  S := ElapsedMs div 1000;
+  if S < 3 then
+    Exit;
+  if S < 60 then
+    Result := Result + META_SEP + IntToStr(S) + 's'
+  else
+    Result := Result + META_SEP + IntToStr(S div 60) + 'm ' +
+      Format('%.2d', [S mod 60]) + 's';
+end;
+
+function ThinkingDotOpacity(ElapsedMs: Int64; Dot: Integer): Single;
+var
+  P: Double;
+  T: Int64;
+  X: Double;
+begin
+  T := ElapsedMs - Dot * 150;
+  if T < 0 then
+    Exit(0.25);
+  P := (T mod 1200) / 1200;
+  if P < 0.4 then
+    X := P / 0.4
+  else if P < 0.8 then
+    X := 1 - (P - 0.4) / 0.4
+  else
+    X := 0;
+  Result := 0.25 + 0.75 * (1 - Cos(Pi * X)) / 2;
 end;
 
 function ContextGlance(Total, Window: Int64): string;

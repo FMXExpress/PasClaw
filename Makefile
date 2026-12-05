@@ -1291,9 +1291,10 @@ test-webui-skills-e2e: $(BIN)
 	else echo "  skip: test-webui-skills-e2e needs node"; fi
 # The web UI's Chat page against $(BIN) in headless Chromium, with a fake
 # provider: the empty-chat welcome, markdown tables (cells drawn as text),
-# a code block's Copy, a failed tool card, a distinct Stop, and a streaming
+# a code block's Copy, a failed tool card, a distinct Stop, a streaming
 # reply that leaves a reader who scrolled up where they are (with a Latest
-# button to come back). Needs node with Playwright; skips without them.
+# button to come back), and the status line a turn in flight shows under
+# its reply. Needs node with Playwright; skips without them.
 test-webui-chat-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_chat_e2e.js $(BIN); \
 	else echo "  skip: test-webui-chat-e2e needs node"; fi

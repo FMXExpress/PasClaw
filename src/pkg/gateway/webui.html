@@ -497,6 +497,33 @@
     0%,80%,100%{opacity:.25;transform:scale(.85)}
     40%{opacity:1;transform:scale(1)}
   }
+  /* A turn in flight says so for as long as it runs, under its reply: the
+     dots, what it is doing (thinking, or the tool it is running) and for
+     how long (see paintRunStatus). */
+  .run-status{display:flex;align-items:center;gap:.55rem;margin:.45rem 0 .1rem;
+    font-size:12.5px;color:var(--text-3)}
+  .run-status .typing{padding:0}
+  .run-status .rs-t{font-variant-numeric:tabular-nums}
+  .run-status .rs-t:empty{display:none}
+  /* The turn's checklist (todo_write), pinned between its reply and the
+     status line until every item is done (see paintRunTasks). */
+  .run-tasks{margin:.6rem 0 .1rem;padding:.5rem .75rem .55rem;max-width:36rem;
+    border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);
+    font-size:12.5px}
+  .run-tasks .rt-h{font-weight:600;color:var(--text-2);margin-bottom:.2rem}
+  .run-tasks .rt-n{font-weight:400;color:var(--text-3);font-variant-numeric:tabular-nums;margin-left:.3rem}
+  .run-tasks ul{list-style:none;margin:0;padding:0}
+  .run-tasks li{display:flex;gap:.5rem;padding:.1rem 0;color:var(--text-3);min-width:0}
+  .run-tasks li .m{flex:none;width:1em;text-align:center}
+  .run-tasks li .t{min-width:0;overflow-wrap:anywhere}
+  .run-tasks li.done .t{text-decoration:line-through}
+  .run-tasks li.cur{color:var(--text);font-weight:500}
+  .run-tasks li.cur .m{color:var(--accent)}
+  .run-tasks .rt-more{color:var(--text-3);padding-top:.1rem}
+  /* read by a screen reader, not shown: what the strike-through says */
+  .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  @media (prefers-reduced-motion:reduce){.typing span{animation:none;opacity:.6}}
   /* Transient mid-turn steering note (see steerMsg): an aside injected into
      the running turn, not a message. */
   .row.steer .bub{flex:1;border-left:2px solid var(--accent-line);padding:.1rem 0 .1rem .7rem;
@@ -5020,6 +5047,7 @@ function editTurn(index) {
    a turn is running in it. Called whenever that can change -- a turn
    starts or ends, or another chat is opened. */
 function syncStreaming() {
+  syncRunClock();
   const was = streaming;
   streaming = !!runForTurns(activeTurns);
   b.innerHTML = icon(streaming ? "stop" : "chat-send") + '<span class="lbl">' + (streaming ? "Stop" : "Send") + "</span>";
@@ -5068,8 +5096,10 @@ function paintRun(run) {
   run.raf = false;
   const bub = run.bub;
   /* Cards are parsed from the ⏺ marker lines, which live in the text, so
-     there's nothing to draw until some content has arrived. */
-  if (!bub || !run.text) return;
+     there's nothing to draw until some content has arrived -- but a tool
+     may already be running, and the status line says so. */
+  if (!bub) return;
+  if (!run.text) { paintRunTasks(run); paintRunStatus(run); return; }
   const stick = logNearBottom();
   const openIdx = new Set();
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (d.open) openIdx.add(i); });
@@ -5078,6 +5108,8 @@ function paintRun(run) {
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (openIdx.has(i)) d.open = true; });
   wireCopyButtons(bub);
   paintBgSend(run);
+  paintRunTasks(run);
+  paintRunStatus(run);
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
@@ -5193,8 +5225,96 @@ function attachLiveBubble(run) {
   run.bub = addLine("a", "");
   run.askRow = null;
   if (run.text) paintRun(run);
-  else run.bub.innerHTML = TYPING_HTML;
+  else { paintRunTasks(run); paintRunStatus(run); }
   renderRunAsks(run);
+}
+
+/* What a turn in flight is doing, under its reply for as long as it runs:
+   the dots, "Thinking" or the tool it is running, and the time so far. The
+   dots alone showed only until the first word; after that nothing said the
+   turn was still going, and through a long tool call or a slow model the
+   chat looked stalled. Only the words are announced (role=status): the
+   seconds tick aria-hidden, or a reader would hear the clock. */
+function runStatusWhat(run) {
+  const open = pairToolDetails(run.tools).filter(p => p.result === undefined && p.err === undefined);
+  return open.length ? "Running " + (open[open.length - 1].name || "a tool") + "\u2026" : "Thinking\u2026";
+}
+function runElapsed(run) {
+  const s = Math.floor((Date.now() - (run.t0 || Date.now())) / 1000);
+  if (s < 3) return "";
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+function paintRunStatus(run) {
+  if (!run.bub || run.done) return;
+  let el = run.bub.querySelector(":scope > .run-status");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "run-status";
+    el.innerHTML = TYPING_HTML + '<span class="rs-w" role="status"></span>' +
+      '<span class="rs-t" aria-hidden="true"></span>';
+    run.bub.appendChild(el);
+  }
+  const what = runStatusWhat(run);
+  const w = el.querySelector(".rs-w");
+  if (w.textContent !== what) w.textContent = what;
+  el.querySelector(".rs-t").textContent = runElapsed(run);
+}
+/* The turn's checklist, pinned between its reply and the status line for as
+   long as the turn runs and the list is not done, the way Claude Code shows
+   its todos. The agent keeps it with todo_write, and every call is the
+   whole list ("- [ ] step" / "- [x] done step" lines), so the latest call
+   is the list. The first open item is the one being worked on. A list
+   longer than RUN_TASKS_SHOWN shows the stretch around that item. */
+const RUN_TASKS_SHOWN = 8;
+function checklistItems(args) {
+  let text = "";
+  try { text = (typeof args === "string" ? JSON.parse(args || "{}") : (args || {})).checklist || ""; }
+  catch { return []; }
+  const out = [];
+  String(text).split("\n").forEach(ln => {
+    const m = ln.match(/^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$/);
+    if (m) out.push({ done: m[1] !== " ", text: m[2] });
+  });
+  return out;
+}
+function runChecklist(run) {
+  const calls = pairToolDetails(run.tools).filter(p => p.name === "todo_write");
+  return calls.length ? checklistItems(calls[calls.length - 1].args) : [];
+}
+function paintRunTasks(run) {
+  if (!run.bub) return;
+  let el = run.bub.querySelector(":scope > .run-tasks");
+  const items = run.done ? [] : runChecklist(run);
+  if (!items.length || items.every(i => i.done)) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "run-tasks";
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Tasks");
+  }
+  const done = items.filter(i => i.done).length;
+  const cur = items.findIndex(i => !i.done);
+  const from = Math.max(0, Math.min(cur - 2, items.length - RUN_TASKS_SHOWN));
+  const shown = items.slice(from, from + RUN_TASKS_SHOWN);
+  el.innerHTML = '<div class="rt-h">Tasks<span class="rt-n">' + done + "/" + items.length + "</span></div><ul>" +
+    shown.map((it, k) => {
+      const i = from + k, cls = it.done ? "done" : i === cur ? "cur" : "todo";
+      const mark = it.done ? "\u2713" : i === cur ? "\u25B8" : "\u25CB";
+      return '<li class="' + cls + '"><span class="m" aria-hidden="true">' + mark + '</span><span class="t">' +
+        escapeHtml(it.text) + (it.done ? '<span class="sr-only"> (done)</span>' : "") + "</span></li>";
+    }).join("") + "</ul>" +
+    (items.length > shown.length ? '<div class="rt-more">+' + (items.length - shown.length) + " more</div>" : "");
+  const st = run.bub.querySelector(":scope > .run-status");
+  if (st) run.bub.insertBefore(el, st); else run.bub.appendChild(el);
+}
+
+/* One clock for every turn in flight, running only while one is. */
+let runClock = 0;
+function syncRunClock() {
+  const live = [...runs].some(r => !r.done);
+  if (live && !runClock)
+    runClock = setInterval(() => runs.forEach(r => { if (!r.done && r.bub) paintRunStatus(r); }), 1000);
+  else if (!live && runClock) { clearInterval(runClock); runClock = 0; }
 }
 
 /* The questions a running turn is waiting on, as cards under its bubble:
@@ -5284,7 +5404,8 @@ async function streamAssistant() {
   const sid = await ensureSession();
   rcEvents();   /* the turn may link this chat to a project; the feed says so live */
   const run = { sid, turns, abort: new AbortController(), text: "", tools: [], asks: [],
-                askRow: null, error: "", bub: null, done: false, discard: false, raf: false };
+                askRow: null, error: "", bub: null, done: false, discard: false, raf: false,
+                t0: Date.now() };
   runs.add(run);
   /* Usually still on screen; the operator may have moved on while the
      session was being made. */
