@@ -40,6 +40,26 @@ web UI's look, piece for piece:
   `--border-strong` edge, so its hover animations show; tab pages sit on
   the page with no frame. The type scale steps up by one (`TXT_TITLE` 13,
   `TXT_BODY` 12, buttons 12).
+- **Details column.** The chat's Context and Parameters were panels that
+  dropped down over the transcript; they are now the web's right-hand
+  Details column (`BuildChatDetails`, 336px on `--surface` with a left
+  rule, the conversation narrowing beside it). Context shows the total, a
+  bar with a block per part in the web's `--ctx-*` colours and a tick where
+  compaction starts, a legend row per part (swatch, name, count, share) and
+  the note; Parameters stacks system prompt, preset, temperature and max
+  tokens top down. The toolbar's **Context** and **Params** buttons show
+  each section, the column is open while either is, and × closes it.
+- **Pages.** Sub-tab strips are flat text with the accent underline, and
+  list boxes draw no frame of their own inside a panel (both books). Card
+  rows are open rows with a hairline under each, a detail in the muted ink
+  under its title, and a row that grows when its detail wraps. The light
+  book's label ink is the web's text, not a pale grey, and an explicit
+  label ink maps to its twin when the theme changes (`LabelInkFor`), so
+  headers made while the window was dark no longer stay pale on the light
+  page. A header tab clicked with the pointer lets the focus go, so the
+  focus glow marks keyboard focus only; the status pill starts each page
+  from the connection's state; MCP and Workflow no longer print their
+  empty state twice.
 
 ## Web UI parity pass (2026-12)
 

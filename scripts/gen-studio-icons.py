@@ -69,7 +69,8 @@ CUSTOM = {"SunToolButton", "MoonToolButton",
           "ImportToolButton", "ExportToolButton",
           "MenuToolButton", "SlidersToolButton",
           "ExpandToolButton", "CollapseToolButton",
-          "LinkedToolButton", "UnlinkedToolButton"}
+          "LinkedToolButton", "UnlinkedToolButton",
+          "CloseToolButton"}
 
 PAS_SOURCE = "studio/MasterDetail.pas"
 
@@ -225,6 +226,10 @@ GLYPHS = {
     "ArrowRightToolButton": [flip_x(swap(ARROW_UP))],
 
     "StopToolButton":       [rect(0.18, 0.18, 0.82, 0.82)],
+
+    # two crossed bars, wound alike so the crossing fills under nonzero
+    "CloseToolButton":      [[(0.10, 0.22), (0.22, 0.10), (0.90, 0.78), (0.78, 0.90)],
+                             [(0.78, 0.10), (0.90, 0.22), (0.22, 0.90), (0.10, 0.78)]],
 
     "PlayToolButton":       [[(0.22, 0.06), (0.92, 0.50), (0.22, 0.94)]],
     "PauseToolButton":      [rect(0.20, 0.08, 0.42, 0.92),
