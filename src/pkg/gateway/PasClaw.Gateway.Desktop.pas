@@ -175,6 +175,7 @@ uses
   PasClaw.Projects.Store,
   PasClaw.Apps,
   PasClaw.Apps.Runner,
+  PasClaw.Apps.Errors,      { /v1/apps/<p>/errors -- what the running app threw }
   PasClaw.Desktop.Events,
   PasClaw.Config,           { cron entries + provider names for the read surface }
   PasClaw.Suite,            { SeedSuite -- POST /v1/suite }
@@ -661,14 +662,14 @@ begin
   if not HasPrefix(Doc, '/v1/apps/') then Exit;
   Segs := PathSegments(Doc);
   try
-    { v1 / apps / <project> / (state|read|action|dirty) [/ <key>] -- the
-      manifest route (3 segments) is deliberately NOT included: it carries
-      the declared permissions and window geometry, which is desktop
-      business. }
+    { v1 / apps / <project> / (state|read|action|dirty|errors) [/ <key>] --
+      the manifest route (3 segments) is deliberately NOT included: it
+      carries the declared permissions and window geometry, which is
+      desktop business. }
     if Segs.Count < 4 then Exit;
     Tail := LowerCase(Segs[3]);
     Result := (Tail = 'state') or (Tail = 'read') or (Tail = 'action') or
-              (Tail = 'dirty');
+              (Tail = 'dirty') or (Tail = 'errors');
   finally
     Segs.Free;
   end;
@@ -3748,6 +3749,47 @@ begin
        asks for a sync. Same rule as the read surface: the names are listed
        here and nothing else resolves, so widening the surface is a
        deliberate edit rather than an emergent property. *)
+    (* /v1/apps/<p>/errors -- what the running app threw since it last
+       loaded (PasClaw.Apps.Errors). POST is its SDK reporting a load or an
+       error: a framed app's through the page it sits in, which forwards it
+       with its bearer, a standalone one's (the FMX desktop's app windows)
+       straight here on the apps origin. GET lists them -- the agent reads
+       the same list through `project action="errors"` and, in a project
+       chat, in its prompt -- and DELETE clears it. App-scoped like state:
+       the most an app can do is describe itself. *)
+    if LowerCase(Segs[3]) = 'errors' then
+    begin
+      if Segs.Count <> 4 then
+      begin
+        ReplyErr(Resp, 404, 'no such route');
+        Exit;
+      end;
+      if not GetApp(Project, App) or not App.Exists then
+      begin
+        ReplyErr(Resp, 404, 'no app');
+        Exit;
+      end;
+      if Method = 'GET' then
+        ReplyJSON(Resp, 200, AppErrorsJSON(Project))
+      else if Method = 'POST' then
+      begin
+        if not AppErrorsReportJSON(Project, Body, Err) then
+        begin
+          ReplyErr(Resp, 400, Err);
+          Exit;
+        end;
+        ReplyOK(Resp);
+      end
+      else if Method = 'DELETE' then
+      begin
+        AppErrorsClear(Project);
+        ReplyOK(Resp);
+      end
+      else
+        ReplyErr(Resp, 405, 'method not allowed');
+      Exit;
+    end;
+
     (* PUT /v1/apps/<p>/dirty -- "1": the app has unsaved work; "0": it no
        longer has. From the SDK of an app that is not in a frame (the FMX
        desktop's app windows, a tab), which has no parent page to tell.
@@ -4077,7 +4119,7 @@ function RouteAppAsset(const Method, Doc, Host: string;
   out Resp: TDesktopResponse): Boolean;
 var
   Segs: TStringList;
-  Project, Rel, Full, Vary: string;
+  Project, Rel, Full, Vary, Html: string;
   I, First: Integer;
   Info: TAppInfo;
 begin
@@ -4168,7 +4210,21 @@ begin
       reads as "PasClaw is broken" when it is the sandbox doing its job.
       Say so where the operator can see it (the Log window). }
     if Pos('text/html', Resp.ContentType) > 0 then
+    begin
       WarnOffOriginRefs(Project, Full);
+      { An html app's pages carry the SDK, which reports what the app
+        throws to the agent building it -- added when the page does not
+        include it (WithAppSDK). }
+      if Info.Kind = akHtml then
+      begin
+        Html := ReadFileText(Full);
+        if Pos('pasclaw.js', Html) = 0 then
+        begin
+          Resp.Body     := WithAppSDK(Html);
+          Resp.FilePath := '';
+        end;
+      end;
+    end;
   finally
     Segs.Free;
   end;

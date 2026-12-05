@@ -178,6 +178,13 @@ function AppFrameKeyMatches(const Project, Seg: string): Boolean;
   reach any other origin. Neither may be framed by a foreign site.
   RequestHost is the Host header the content was asked for under, which
   names the desktop allowed to frame it (SetFrameParentPort). }
+(* An html app's page with the SDK in it: a <script src="pasclaw.js">
+   just inside <head> (else <html>, else at the top) when the page does not
+   name pasclaw.js already. The SDK is what reports the app's runtime
+   errors to the agent building it (PasClaw.Apps.Errors), and an app that
+   keeps no data had no reason to include it. *)
+function WithAppSDK(const Html: string): string;
+
 function AppContentSecurityPolicy(Kind: TAppKind;
                                   const RequestHost: string = ''): string;
 
@@ -872,6 +879,77 @@ begin
     '  window.pasclaw.set = function (k, v) {' + #10 +
     '    return _set(k, v).then(function (r) { dirty(false); return r; });' + #10 +
     '  };' + #10 +
+    (* What the app throws, for the agent building it (PasClaw.Apps.Errors).
+       An app breaks in its window -- an uncaught TypeError that stops a
+       game loop, a rejected promise, a console.error, a file that would
+       not load -- and the model fixing it never saw any of it: it got the
+       user's symptom and the source, and guessed. Each distinct error goes
+       out at once; repeats of it (a loop throws sixty times a second) are
+       counted and sent as one report every two seconds; at most 30
+       distinct ones per load. Every report carries this load's id, and
+       the gateway keeps the current load's only, so an error from code
+       since replaced goes with the reload that replaced it. Paths are
+       made relative to the app ("game.js:901:14"). Framed, through the
+       page the app sits in (which has the bearer); standalone, to the
+       gateway on the app's own origin, like dirty above. *)
+    '  var RUN = String(Date.now()) + "-" + Math.random().toString(36).slice(2, 8);' + #10 +
+    '  var BASE = location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");' + #10 +
+    '  function rel(s) { s = String(s == null ? "" : s); return BASE ? s.split(BASE).join("") : s; }' + #10 +
+    '  function post(o) {' + #10 +
+    '    o.run = RUN;' + #10 +
+    '    try {' + #10 +
+    '      if (framed)' + #10 +
+    '        window.parent.postMessage({ __pasclaw: "error", project: PROJECT, report: o }, "*");' + #10 +
+    '      else' + #10 +
+    '        fetch("/v1/apps/" + PROJECT + "/errors",' + #10 +
+    '              { method: "POST", body: JSON.stringify(o) }).catch(function () {});' + #10 +
+    '    } catch (x) {}' + #10 +
+    '  }' + #10 +
+    '  var known = {}, distinct = 0, timer = 0;' + #10 +
+    '  function flush() {' + #10 +
+    '    timer = 0;' + #10 +
+    '    for (var k in known) if (known[k].n > 0) {' + #10 +
+    '      var e = known[k].e; e.count = known[k].n; known[k].n = 0; post(e);' + #10 +
+    '    }' + #10 +
+    '  }' + #10 +
+    '  function report(kind, message, source, line, col, stack) {' + #10 +
+    '    var e = { kind: kind, message: rel(message).slice(0, 400), source: rel(source),' + #10 +
+    '              line: line | 0, col: col | 0, stack: rel(stack).slice(0, 1500) };' + #10 +
+    '    var k = kind + "|" + e.message + "|" + e.source + "|" + e.line;' + #10 +
+    '    if (known[k]) { known[k].n++; if (!timer) timer = setTimeout(flush, 2000); return; }' + #10 +
+    '    if (distinct >= 30) return;' + #10 +
+    '    distinct++; known[k] = { e: e, n: 0 }; e.count = 1; post(e);' + #10 +
+    '  }' + #10 +
+    '  window.addEventListener("error", function (ev) {' + #10 +
+    '    var t = ev.target;' + #10 +
+    '    if (t && t !== window && (t.src || t.href)) {' + #10 +
+    '      report("resource", "failed to load " + rel(t.src || t.href), "", 0, 0, "");' + #10 +
+    '      return;' + #10 +
+    '    }' + #10 +
+    '    var er = ev.error;' + #10 +
+    '    report("error", ev.message || (er && er.message) || String(er), ev.filename,' + #10 +
+    '           ev.lineno, ev.colno, er && er.stack);' + #10 +
+    '  }, true);' + #10 +
+    '  window.addEventListener("unhandledrejection", function (ev) {' + #10 +
+    '    var r = ev.reason;' + #10 +
+    '    report("rejection", r && r.message ? (r.name ? r.name + ": " : "") + r.message : String(r),' + #10 +
+    '           "", 0, 0, r && r.stack);' + #10 +
+    '  });' + #10 +
+    '  var cerr = console.error;' + #10 +
+    '  console.error = function () {' + #10 +
+    '    try {' + #10 +
+    '      var parts = [];' + #10 +
+    '      for (var i = 0; i < arguments.length; i++) {' + #10 +
+    '        var a = arguments[i];' + #10 +
+    '        if (a instanceof Error) parts.push(a.stack || String(a));' + #10 +
+    '        else if (a && typeof a === "object") { try { parts.push(JSON.stringify(a)); } catch (x) { parts.push(String(a)); } }' + #10 +
+    '        else parts.push(String(a));' + #10 +
+    '      }' + #10 +
+    '      report("console", parts.join(" "), "", 0, 0, "");' + #10 +
+    '    } catch (x) {}' + #10 +
+    '    return cerr.apply(console, arguments);' + #10 +
+    '  };' + #10 +
+    '  post({ load: true });' + #10 +
     '})();' + #10;
 end;
 
@@ -987,6 +1065,32 @@ begin
   end;
   if (Name = '') or (Name = '[]') then Exit;
   Result := 'http://' + LowerCase(Name) + ':' + IntToStr(Port);
+end;
+
+function WithAppSDK(const Html: string): string;
+const
+  Tag = '<script src="pasclaw.js"></script>';
+var
+  Low: string;
+  P, Q: Integer;
+begin
+  if Pos('pasclaw.js', Html) > 0 then Exit(Html);
+  Low := LowerCase(Html);
+  P := Pos('<head', Low);
+  if (P > 0) and ((P + 5 > Length(Low)) or CharInSet(Low[P + 5], ['>', ' ', #9, #10, #13])) then
+  begin
+    Q := Pos('>', Copy(Low, P, MaxInt));
+    if Q > 0 then
+      Exit(Copy(Html, 1, P + Q - 1) + Tag + Copy(Html, P + Q, MaxInt));
+  end;
+  P := Pos('<html', Low);
+  if P > 0 then
+  begin
+    Q := Pos('>', Copy(Low, P, MaxInt));
+    if Q > 0 then
+      Exit(Copy(Html, 1, P + Q - 1) + Tag + Copy(Html, P + Q, MaxInt));
+  end;
+  Result := Tag + Html;
 end;
 
 function AppContentSecurityPolicy(Kind: TAppKind;

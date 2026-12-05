@@ -28,6 +28,8 @@ uses
   PasClaw.Suite,
   PasClaw.Suite.Notes,
   PasClaw.Apps.Runner,
+  PasClaw.Apps.Errors,
+  PasClaw.Projects.Tools,
   PasClaw.Desktop.Events,
   PasClaw.Decisions,
   PasClaw.Agents,
@@ -730,7 +732,7 @@ begin
   { The keyed URL serves what the plain one does. }
   if Req('GET', Base + 'index.html', '', R) then
   begin
-    ExpectTrue((R.Status = 200) and (R.FilePath <> ''),
+    ExpectTrue((R.Status = 200) and ((R.FilePath <> '') or (Pos('<h1>spam</h1>', R.Body) > 0)),
                'the keyed URL serves the app''s file (' + IntToStr(R.Status) + ')');
     ExpectTrue(Pos('Content-Security-Policy', R.Headers) > 0, 'under the same CSP');
     ExpectTrue(Pos('Vary: Origin', R.Headers) > 0,
@@ -1135,7 +1137,11 @@ begin
   if Req('GET', '/apps/spam-filter/index.html', '', R) then
   begin
     ExpectTrue(R.Status = 200, 'asset served');
-    ExpectTrue(R.FilePath <> '', 'asset served from disk');
+    { The page names no pasclaw.js, so it is served with the SDK added --
+      the SDK is what reports the app's runtime errors (WithAppSDK). }
+    ExpectTrue((R.FilePath = '') and (Pos('<h1>spam</h1>', R.Body) > 0) and
+               (Pos('<script src="pasclaw.js"></script>', R.Body) > 0),
+               'an html page without the SDK is served with it added: ' + Copy(R.Body, 1, 120));
     ExpectTrue(Pos('Content-Security-Policy', R.Headers) > 0, 'CSP attached');
     ExpectTrue(Pos('connect-src ''self''', R.Headers) > 0,
                'html apps may reach only this gateway');
@@ -1219,6 +1225,76 @@ begin
   finally
     DesktopUnsubscribe(Sub);
   end;
+  { --- what the running app threw (PasClaw.Apps.Errors) ---
+    Each load of the app sends its run id; errors of that load collect,
+    repeats are counted, and a new load starts the list again. }
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"run":"r1","load":true}', 200,
+               'an app says it loaded');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"errors":[]',
+                     'and has thrown nothing yet');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors',
+               '{"run":"r1","kind":"error","message":"Uncaught TypeError: this.hud.triggerPainFlash is not a function",' +
+               '"source":"game.js","line":901,"col":14,' +
+               '"stack":"TypeError: this.hud.triggerPainFlash is not a function\n    at DoomGameApp.damagePlayer (game.js:901:14)\n    at DoomGameApp.update (game.js:864:16)"}',
+               200, 'an app reports what it threw');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors',
+               '{"run":"r1","kind":"error","message":"Uncaught TypeError: this.hud.triggerPainFlash is not a function",' +
+               '"source":"game.js","line":901,"col":14,"count":36}', 200, 'and its repeats, batched');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"count":37',
+                     'one error, counted 37 times');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"line":901',
+                     'with its file and line');
+  ExpectTrue(Pos('game.js:901:14', AppErrorsText('spam-filter')) > 0,
+             'the agent reads it as file:line:col: ' + AppErrorsText('spam-filter'));
+  ExpectTrue(Pos('(37 times)', AppErrorsText('spam-filter')) > 0, 'with the count');
+  ExpectTrue(Pos('at DoomGameApp.damagePlayer (game.js:901:14)', AppErrorsText('spam-filter')) > 0,
+             'and the top of its stack');
+  ExpectTrue(Pos('## The app''s runtime errors', AppErrorsSessionNote('desktop-spam-filter')) > 0,
+             'a project chat gets them in its prompt');
+  ExpectTrue(Pos('triggerPainFlash', AppErrorsSessionNote('desktop-spam-filter')) > 0,
+             'the errors themselves');
+  ExpectStr(AppErrorsSessionNote('desktop-other'), '', 'another project''s chat does not');
+  ExpectStr(AppErrorsSessionNote('chat-1234'), '', 'nor does an ordinary chat');
+  ExpectTrue(Pos('triggerPainFlash', Tool_Project('{"action":"errors","name":"spam-filter"}', Err)) > 0,
+             'project action="errors" reads them from any chat');
+  ExpectTrue(Pos('no runtime errors', Tool_Project('{"action":"errors","name":"frame-other"}', Err)) > 0,
+             'and says so when there are none');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"run":"r2","load":true}', 200,
+               'the app reloads');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"errors":[]',
+                     'and the old load''s errors go with it');
+  ExpectStr(AppErrorsSessionNote('desktop-spam-filter'), '',
+            'so the next turn is not sent after a bug already fixed');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors',
+               '{"run":"r3","kind":"console","message":"boom"}', 200,
+               'an error from a load not announced yet starts that load');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"run":"r3"', 'as the current one');
+  ExpectStatus('DELETE', '/v1/apps/spam-filter/errors', '', 200, 'the list can be cleared');
+  ExpectBodyContains('GET', '/v1/apps/spam-filter/errors', '', '"errors":[]', 'and is');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"kind":"error","message":"x"}', 400,
+               'a report names its load');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', '{"run":"r4"}', 400,
+               'and an error report its message');
+  ExpectStatus('POST', '/v1/apps/spam-filter/errors', 'not json', 400, 'and is JSON');
+  ExpectStatus('PUT', '/v1/apps/spam-filter/errors', '{}', 405, 'POST, GET or DELETE');
+  ExpectStatus('POST', '/v1/apps/no-app/errors', '{"run":"r1","load":true}', 404,
+               'a project with no app throws nothing');
+
+  { The SDK goes into an html app's pages that lack it, just inside <head>. }
+  ExpectStr(WithAppSDK('<html><head><title>t</title></head><body></body></html>'),
+            '<html><head><script src="pasclaw.js"></script><title>t</title></head><body></body></html>',
+            'just inside <head>');
+  ExpectStr(WithAppSDK('<HTML lang="en"><HEAD data-x="1">x'),
+            '<HTML lang="en"><HEAD data-x="1"><script src="pasclaw.js"></script>x',
+            'whatever its case and attributes');
+  ExpectStr(WithAppSDK('<html><header>no head</header></html>'),
+            '<html><script src="pasclaw.js"></script><header>no head</header></html>',
+            '<header> is not <head>: inside <html> then');
+  ExpectStr(WithAppSDK('<p>bare</p>'), '<script src="pasclaw.js"></script><p>bare</p>',
+            'and at the top of a page with neither');
+  ExpectStr(WithAppSDK('<head><script src="pasclaw.js"></script></head>'),
+            '<head><script src="pasclaw.js"></script></head>', 'never twice');
+
   ExpectStatus('PUT', '/v1/apps/spam-filter/dirty', 'maybe', 400, 'it is one or the other');
   ExpectStatus('GET', '/v1/apps/spam-filter/dirty', '', 405, 'and it is said, not read');
   ExpectStatus('PUT', '/v1/apps/no-app/dirty', '1', 404,
@@ -1417,6 +1493,8 @@ begin
              'an app may reach its read window');
   ExpectTrue(IsAppScopedPath('/v1/apps/spam-filter/dirty'),
              'an app may say it has unsaved work');
+  ExpectTrue(IsAppScopedPath('/v1/apps/spam-filter/errors'),
+             'and report what it threw');
   ExpectTrue(not IsAppScopedPath('/v1/apps/spam-filter'),
              'the manifest is desktop business, not app business');
   ExpectTrue(not IsAppScopedPath('/v1/apps/spam-filter/run'),

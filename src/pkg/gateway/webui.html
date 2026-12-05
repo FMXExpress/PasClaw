@@ -14629,8 +14629,9 @@ async function rcLoadApp(force, start) {
   if (rc.crashed === p) rc.crashed = "";
   const f = document.createElement("iframe");
   f.title = "App: " + (app.name || p);
-  /* Model-authored code: the desktop's sandbox, never allow-same-origin. */
-  f.setAttribute("sandbox", "allow-scripts allow-forms");
+  /* Model-authored code: the desktop's sandbox, never allow-same-origin
+     (allow-pointer-lock: a game asks for the mouse; Esc takes it back). */
+  f.setAttribute("sandbox", "allow-scripts allow-forms allow-pointer-lock");
   f.setAttribute("referrerpolicy", "no-referrer");
   f.src = rcAppURL(p, app) + "?t=" + Date.now();
   rc.frame = f; rc.dirty = false; rc.started = p; rc.loadedAt = 0;
@@ -15070,6 +15071,15 @@ window.addEventListener("message", async ev => {
   const f = rc.frame, m = ev.data;
   if (!f || ev.source !== f.contentWindow || !m || typeof m !== "object") return;
   if (m.__pasclaw === "dirty") { rc.dirty = !!m.dirty; return; }
+  /* What the app threw, for the agent building it: forwarded with this
+     page's bearer (the frame has none), for this column's project only. */
+  if (m.__pasclaw === "error") {
+    if (rc.project && m.report && typeof m.report === "object")
+      gwFetch("/v1/apps/" + encodeURIComponent(rc.project) + "/errors",
+              { method: "POST", noPrompt: true, body: JSON.stringify(m.report),
+                headers: { "content-type": "application/json" } }).catch(() => {});
+    return;
+  }
   if (m.__pasclaw !== "state" || !rc.project) return;
   const src = ev.source, base = "/v1/apps/" + encodeURIComponent(rc.project);
   const reply = payload => { try { src.postMessage(Object.assign({ __pasclaw: "reply", id: m.id }, payload), "*"); } catch {} };

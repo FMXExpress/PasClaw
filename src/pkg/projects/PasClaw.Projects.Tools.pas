@@ -141,6 +141,7 @@ uses
   PasClaw.Projects.Links,  { NoteProjectWork -- this chat is building that project }
   PasClaw.Apps,            { the app manifest, its path rules, AppAuthoringRules }
   PasClaw.Apps.Runner,     { AppStatusJSON -- what action="app" answers }
+  PasClaw.Apps.Errors,     { AppErrorsText -- what action="errors" answers }
   PasClaw.Desktop.Events,
   PasClaw.Agents,          { AgentSend -- a submit tells its reviewers }
   PasClaw.Agents.Tools,    { CallingAgent -- who is asking }
@@ -754,6 +755,29 @@ begin
       Exit;
     end;
 
+    (* What the app threw in the window it is open in, since it last
+       loaded (PasClaw.Apps.Errors): the first thing to read when the user
+       says an app "doesn't work". A project chat gets the same list in
+       its prompt; this is for any chat, and for a second look. *)
+    if Action = 'errors' then
+    begin
+      if Name_ = '' then
+      begin
+        ErrMsg := 'project action="errors" needs a "name"';
+        Exit;
+      end;
+      Result := AppErrorsText(Name_);
+      if Result = '' then
+        Result := 'The app "' + Name_ + '" has reported no runtime errors since ' +
+                  'it last loaded (or it has not been opened since PasClaw ' +
+                  'started). Errors are reported while the app is open in a ' +
+                  'desktop or the web UI.'
+      else
+        Result := 'Runtime errors the app "' + Name_ + '" reported since it ' +
+                  'last loaded, oldest first:' + #10 + Result;
+      Exit;
+    end;
+
     if Action = 'update' then
     begin
       if Name_ = '' then
@@ -774,7 +798,7 @@ begin
       Exit;
     end;
 
-    ErrMsg := 'unknown action "' + Action + '" (use list, create, get, update or app)';
+    ErrMsg := 'unknown action "' + Action + '" (use list, create, get, update, app or errors)';
   finally
     Obj.Free;
   end;
@@ -2546,13 +2570,14 @@ begin
   T.Description :=
     'Manage the user''s projects and build their apps. action: list; ' +
     'create (title); get (name); update (name; title, description, icon); ' +
-    'app (name; writes the project''s app, making the project if missing). ' +
+    'app (name; writes the project''s app, making the project if missing); ' +
+    'errors (name; what the running app threw since it last loaded). ' +
     'When the user asks for an app, game, tool or page to keep, make it a ' +
     'project''s app: first call action="app" with only "name" to get the ' +
     'app rules, then follow them.';
   T.Schema      :=
     '{"type":"object","properties":{' +
-    '"action":{"type":"string","enum":["list","create","get","update","app"]},' +
+    '"action":{"type":"string","enum":["list","create","get","update","app","errors"]},' +
     '"name":{"type":"string"},"title":{"type":"string"},' +
     '"description":{"type":"string"},"kind":{"type":"string"},' +
     '"files":{"type":"object","additionalProperties":{"type":"string"}},' +
