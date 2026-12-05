@@ -122,7 +122,7 @@ every chat in advance:
 
 | Tool | Actions |
 |---|---|
-| `project` | `list`, `create`, `get`, `update`, `app` -- every chat's |
+| `project` | `list`, `create`, `get`, `update`, `app`, `errors` -- every chat's |
 | `task` | `list`, `create`, `update`, `next`, `job`, `submit`, `verdict` |
 | `rule` | `draft`, `list` -- a proven held-out check for a repeated reject cause |
 
@@ -570,6 +570,46 @@ PUT    /v1/apps/<project>/dirty           body "1" (unsaved work) or "0" (saved)
 Nothing is stored. The gateway passes it on to the desktops as an `app-dirty`
 event. Like the state routes, it is open to the apps origin.
 
+<a id="runtime-errors"></a>**Runtime errors.** When an app breaks, it breaks in its window: an
+uncaught `TypeError` that stops a game loop, a rejected promise, a
+`console.error`, a script that would not load. The model fixing it used to
+see none of that -- it got the user's symptom ("the keys don't work") and
+the source, and guessed. The SDK reports them now, for the agent: each
+distinct error at once, with its file and line made relative to the app's
+root, whatever folder the page is in (`game.js:901:14`, `views/list.js:2`),
+and the top of its stack; repeats of it (a loop throws
+sixty times a second) counted and sent as one report every two seconds; at
+most 30 distinct errors per load. Every report names the load it came
+from, and the gateway keeps the current load's only, so an error from code
+the agent has since replaced goes with the reload that replaced it. With the
+app open twice -- a tab left open while the desktop reloads it -- the window
+whose load was replaced is not listened to: its reports would take the list
+back to old code. Framed,
+the SDK tells the page it sits in, which forwards it with its own bearer
+(the web desktop, and the web UI's App pane, for their own frames only);
+as the top-level page -- the native desktop's app window, a tab -- it tells
+the gateway, on the apps origin like `dirty`:
+
+```
+POST   /v1/apps/<project>/errors   {"run","load":true} | {"run","kind","message","source","line","col","stack","count"}
+GET    /v1/apps/<project>/errors   the current load's: {"run","errors":[...],"dropped"}
+DELETE /v1/apps/<project>/errors
+```
+
+The agent gets them two ways. A **project chat** -- the session
+`desktop-<project>`, which both desktops and the web UI give a project's
+conversation -- carries them in its system prompt while there are any,
+under "The app's runtime errors", so a turn starts from the exception, not
+the symptom. And the `project` tool's **`action="errors"`** (with `name`)
+reads them from any chat. An `html` app's pages are served with the SDK
+added just inside `<head>` when they do not include it, so every app
+reports, whether or not it keeps data; the generated `pasclaw.js` answers at
+any depth, so a page in a folder finds it beside itself. In memory only: they describe a
+running window. In the run that found the problem (a WebGPU game whose
+"keys don't work" was a HUD method that did not exist, throwing at the
+player's first hit and stopping the loop), the turn that had the error in
+its prompt took three model calls; without it, nine.
+
 It works as an ES module too (`<script type="module" src="pasclaw.js">`), so
 an app written as modules -- a WebGPU game importing its own `./game.js` --
 needs nothing special; see [The frame key](#the-frame-key).
@@ -684,7 +724,8 @@ have influenced. Four layers hold them:
    `html` may run its own inline scripts and reach *only* this gateway.
    Neither may be framed by a foreign site.
 3. **Sandbox** — the desktop frames apps with `sandbox="allow-scripts
-   allow-forms"`, no same-origin.
+   allow-forms allow-pointer-lock"`, no same-origin. Pointer lock is there
+   for games: mouse-look asks for it, Esc gives it back.
 4. **A second origin** — see below.
 
 Running `python` / `fpc` / `delphi` apps is arbitrary code execution by
