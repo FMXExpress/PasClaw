@@ -737,6 +737,7 @@ type
     procedure FitDetailsSections;
     procedure DetailsPaneResize(Sender: TObject);
     procedure DetailsCloseClick(Sender: TObject);
+    procedure DetailsLayoutChanged;
     procedure RenderContextPane;
     procedure PaintContextParts;
     procedure ContextBarResize(Sender: TObject);
@@ -1447,6 +1448,10 @@ const
     with room for the compaction tick above and below them). }
   DETAILS_W = 336;
   DETAILS_MIN_W = 260;
+  { the narrowest the chat goes beside a docked Details column: its composer
+    bar (mode, model, attach, status, Send) in one row. Narrower than this
+    and the column floats over the chat instead. }
+  DETAILS_CHAT_MIN_W = 480;
   DETAILS_PAD = 14;
   CTX_LEGEND_ROW_H = 22;
   CTX_BAR_H = 16;
@@ -4039,7 +4044,9 @@ begin
   ChatW := W;
   if (not Compact) and FSidebarVisible then
     ChatW := ChatW - FSessionDrawerWidth - 24;
-  if (FDetailsPane <> nil) and FDetailsPane.Visible then
+  { docked, the column takes its width from the chat; floating, it does not }
+  if (FDetailsPane <> nil) and FDetailsPane.Visible and
+    (FDetailsPane.Align = TAlignLayout.Right) then
     ChatW := ChatW - FDetailsPane.Width;
   ToolbarCompact := ChatW < 980;
   { the header's tabs, at every width (they scroll when they do not fit) }
@@ -4050,8 +4057,12 @@ begin
 
   if FModeButton <> nil then
     SetButtonWidth(FModeButton, IfThen(Narrow, 76, 94));
+  { the composer's bar is as wide as the chat column, not the window: beside
+    the sessions column and a docked Details column the 260px box ran over
+    Send }
   if FModelCombo <> nil then
-    FModelCombo.Width := IfThen(Narrow, 150, IfThen(Compact, 210, 260));
+    FModelCombo.Width := IfThen(Narrow or (ChatW < 600), 150,
+      IfThen(Compact or (ChatW < 820), 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
   if FContextToggleButton <> nil then
@@ -6105,8 +6116,17 @@ end;
 procedure TMasterDetailForm.UpdateDetailsPane;
 { The column is open while one of its sections is, each section shown by its
   own toggle. It is the web's 21rem where the window has the room, and gives
-  way so the conversation keeps its narrowest column. }
+  way so the conversation keeps its narrowest column.
+
+  On a tab too narrow for both, the column floats over the chat at its right
+  edge, as the web's does on a narrow screen. Clamped to its own minimum
+  instead, it squeezed the chat under CHAT_MIN_W -- and the transcript, which
+  never lays out narrower than that, ran on under the column and was cut
+  off. It floats before that, while the chat still has DETAILS_CHAT_MIN_W,
+  since its composer bar no longer fits in a row below it. Floating, it
+  covers part of the chat until × closes it. }
 var
+  Avail: Single;
   Open: Boolean;
   W: Single;
 begin
@@ -6117,22 +6137,32 @@ begin
   if FChatParamsLayout <> nil then
     FChatParamsLayout.Visible := FChatParamsVisible;
   Open := FChatContextVisible or FChatParamsVisible;
-  if Open then
+  Avail := 0;
+  if FDetailsPane.ParentControl <> nil then
+    Avail := FDetailsPane.ParentControl.Width;
+  if not Open then
+    FDetailsPane.Width := 0
+  else if (Avail > 0) and (Avail - DETAILS_CHAT_MIN_W - 24 < DETAILS_MIN_W) then
   begin
-    W := DETAILS_W;
-    if (FDetailsPane.ParentControl <> nil) and
-      (FDetailsPane.ParentControl.Width > 0) then
-    begin
-      W := FDetailsPane.ParentControl.Width - CHAT_MIN_W - 24;
-      if W > DETAILS_W then
-        W := DETAILS_W;
-      if W < DETAILS_MIN_W then
-        W := DETAILS_MIN_W;
-    end;
-    FDetailsPane.Width := W;
+    W := Avail * 0.88;
+    if W > DETAILS_W then
+      W := DETAILS_W;
+    FDetailsPane.Align := TAlignLayout.None;
+    FDetailsPane.SetBounds(Avail - W, 0, W, FDetailsPane.ParentControl.Height);
+    FDetailsPane.BringToFront;
   end
   else
-    FDetailsPane.Width := 0;
+  begin
+    W := DETAILS_W;
+    if Avail > 0 then
+    begin
+      W := Avail - DETAILS_CHAT_MIN_W - 24;
+      if W > DETAILS_W then
+        W := DETAILS_W;
+    end;
+    FDetailsPane.Align := TAlignLayout.Right;
+    FDetailsPane.Width := W;
+  end;
   FDetailsPane.Visible := Open;
   if Open then
     FitDetailsSections;
@@ -6204,8 +6234,25 @@ begin
   FChatParamsVisible := False;
   RenderContextButton;
   RenderParamsButton;
-  ApplyResponsiveLayout;
+  DetailsLayoutChanged;
   SaveLocalSettings;
+end;
+
+procedure TMasterDetailForm.DetailsLayoutChanged;
+{ The column opened, closed or changed width: lay out again, and draw the
+  transcript again when its column moved. Bubbles are cut to the column's
+  width when they are drawn, so opening Details on a window under the
+  reading measure left them running on under it, the user's turns out of
+  sight past the column's edge. }
+var
+  PriorWidth: Single;
+begin
+  PriorWidth := 0;
+  if FChatFlow <> nil then
+    PriorWidth := FChatFlow.Width;
+  ApplyResponsiveLayout;
+  if (FChatFlow <> nil) and (Abs(FChatFlow.Width - PriorWidth) > 0.5) then
+    RenderChat;
 end;
 
 procedure TMasterDetailForm.RenderContextPane;
@@ -6599,6 +6646,10 @@ begin
     show where you are) and the accessibility adapter names and invokes them
     as it does any button. }
   Tab := TButton.Create(Self);
+  { before anything that can apply the style: a frame drawn before the
+    handler is set stays until the style is applied again, which a window
+    that starts in the dark theme never does -- every tab came up boxed }
+  Tab.OnApplyStyleLookup := ClearStyleFrame;
   Tab.Parent := FNavScroll;
   Tab.Align := TAlignLayout.Left;
   Tab.Width := Ceil(MeasuredWidth(Caption, TXT_NAV)) + 16;
@@ -6611,7 +6662,6 @@ begin
   Tab.OnMouseEnter := NavTabMouseEnter;
   Tab.OnMouseLeave := NavTabMouseLeave;
   Tab.OnMouseDown := NavTabMouseDown;
-  Tab.OnApplyStyleLookup := ClearStyleFrame;
 
   Rule := TRectangle.Create(Tab);
   Rule.Parent := Tab;
@@ -6622,6 +6672,8 @@ begin
   Rule.Fill.Kind := TBrushKind.Solid;
   Rule.Visible := False;
   FNavButtons.Add(Key, Tab);
+  { and once more for a style already applied (a no-op otherwise) }
+  ClearStyleFrame(Tab);
   RenderNavTab(Tab, SameText(Caption, ActiveTabCaption), False);
   if (FNavCombo <> nil) and (FNavCombo.Items.IndexOf(Caption) < 0) then
     FNavCombo.Items.Add(Caption);
@@ -19115,7 +19167,7 @@ procedure TMasterDetailForm.ParamsToggleClick(Sender: TObject);
 begin
   FChatParamsVisible := not FChatParamsVisible;
   RenderParamsButton;
-  ApplyResponsiveLayout;
+  DetailsLayoutChanged;
   SaveLocalSettings;
   if FChatParamsVisible then
     SetStatus('chat params shown')
@@ -19148,7 +19200,7 @@ procedure TMasterDetailForm.ContextToggleClick(Sender: TObject);
 begin
   FChatContextVisible := not FChatContextVisible;
   RenderContextButton;
-  ApplyResponsiveLayout;
+  DetailsLayoutChanged;
   if FChatContextVisible then
     ChatContextRefresh;
 end;
