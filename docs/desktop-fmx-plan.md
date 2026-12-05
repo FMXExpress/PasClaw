@@ -455,3 +455,10 @@ the name.
   Cookbook, Budget, Chess, Agent...), because the suite's hints were
   chosen from the web desktop's eight and say "page" for Calendar. After
   that, the hint's generic drawing; then an app, or a folder.
+- **The web desktop too.** `desktop.html` had its eight, and gave every
+  project an app or a folder. It now has these 22 and picks one the same
+  way, for desktop icons, Projects rows and suite chips. The paths, the
+  palette and the word table are generated from `uDesktopGlyphs.pas` by
+  `scripts/gen-desktop-icons.py`, so the unit stays the one place a drawing
+  is written down; `make lint-desktop-icons` fails when the page is out of
+  date. See [Desktop → Project icons](desktop.md#project-icons).
