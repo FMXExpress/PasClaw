@@ -19,7 +19,20 @@ unit PasClaw.Cmd.Gateway;
 
 interface
 
+uses
+  PasClaw.Gateway.Server;
+
 function Cmd_Gateway_Run(const Argv: array of string): Integer;
+
+(* Start one of a gateway's listeners. A port that cannot be had -- in use,
+   a bad address, or no TCP/IP at all (a Windows XP live CD answered
+   WSAESOCKTNOSUPPORT) -- is a one-line error naming the address, the port
+   and What (the flag, e.g. ' (--mcp-port)'), and False: the caller exits
+   1. Not an unhandled-exception dump. When this home's run file names a
+   PasClaw that is still serving on that port, the error says so. Cmd is
+   the command the error is filed under. Shared with `pasclaw serve`. *)
+function StartGatewayListener(Srv: TGatewayServer; const Addr: string;
+  Port: Integer; const What, Cmd: string): Boolean;
 
 implementation
 
@@ -67,7 +80,6 @@ uses
   PasClaw.Stream.Reliability,
   PasClaw.Agent.SubagentBg,   { RegisterSubagentTools -- spawn on the gateway loop }
   PasClaw.Agent.Advisor,      { advisor tool + --advisor / --no-advisor }
-  PasClaw.Gateway.Server,
   PasClaw.Channels.Telegram,
   PasClaw.Channels.LINE,
   PasClaw.Channels.WhatsApp,
@@ -224,11 +236,11 @@ begin
   end;
 end;
 
-(* Start one listener. A port that cannot be had -- in use, a bad address,
-   or no TCP/IP at all (a Windows XP live CD answered WSAESOCKTNOSUPPORT) --
-   is a one-line error and exit code 1, not an unhandled-exception dump. *)
-function StartListener(Srv: TGatewayServer; const Addr: string; Port: Integer;
-  const What: string): Boolean;
+function StartGatewayListener(Srv: TGatewayServer; const Addr: string;
+  Port: Integer; const What, Cmd: string): Boolean;
+var
+  Info: TGatewayRunInfo;
+  Why: string;
 begin
   Result := False;
   try
@@ -236,11 +248,27 @@ begin
     Result := True;
   except
     on E: Exception do
+    begin
+      Why := StringReplace(StringReplace(Trim(E.Message), #13#10, ' -- ', [rfReplaceAll]),
+                           #10, ' -- ', [rfReplaceAll]);
+      { The usual reason: a gateway or `serve` of this home is still up
+        (a desktop or Studio started one, or an earlier run never exited).
+        Our own run file is skipped -- the main listener writes one before
+        a second listener fails. }
+      if ReadGatewayRunFile(GetHome, Info) and (Info.Port = Port) and
+         (Info.Pid <> CurrentProcessId) then
+        Why := Why + Format(' -- PasClaw (pid %d) is already serving on this port; ' +
+                            'stop it, or pick another port', [Info.Pid]);
       PrintErr(FormatCLIError(Format('cannot listen on %s:%d%s: %s',
-        [Addr, Port, What, StringReplace(StringReplace(Trim(E.Message), #13#10, ' -- ', [rfReplaceAll]),
-                                         #10, ' -- ', [rfReplaceAll])]),
-        'pasclaw gateway'));
+        [Addr, Port, What, Why]), Cmd));
+    end;
   end;
+end;
+
+function StartListener(Srv: TGatewayServer; const Addr: string; Port: Integer;
+  const What: string): Boolean;
+begin
+  Result := StartGatewayListener(Srv, Addr, Port, What, 'pasclaw gateway');
 end;
 
 function Cmd_Gateway_Run(const Argv: array of string): Integer;

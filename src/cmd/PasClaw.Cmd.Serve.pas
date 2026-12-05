@@ -97,7 +97,8 @@ uses
   PasClaw.Cron.Scheduler,
   PasClaw.Stream.Reliability,
   PasClaw.Agent.SubagentBg,   { RegisterSubagentTools -- spawn on the served loop }
-  PasClaw.Gateway.Server;
+  PasClaw.Gateway.Server,
+  PasClaw.Cmd.Gateway;        { StartGatewayListener -- a busy port is one line }
 
 type
   TServeArgs = record
@@ -382,12 +383,19 @@ begin
       MCPServer.SetMCPOnly(True);
     end;
     try
-      Server.Start(Args.Addr, Args.Port);
+      (* A port that cannot be had is one line and exit 1, as for `pasclaw
+         gateway`. It was an unhandled exception: on Windows the bare
+         "Exception EIdCouldNotBindSocket ... Could not bind socket", and
+         the MCP servers still connecting were cut off by the exit. *)
+      if not StartGatewayListener(Server, Args.Addr, Args.Port, '', 'pasclaw serve') then
+        Exit(1);
       { Same announcement `pasclaw gateway` makes -- see Cmd.Gateway. }
       WriteGatewayRunFile(GetHome, Args.Addr, Args.Port, GetEffectiveGatewayToken(Cfg), FormatVersion);
       InstallStopSignalHandler;   { Ctrl-C / SIGTERM -> WaitForStop returns -> the finally runs }
-      if MCPServer <> nil then
-        MCPServer.Start(Args.Addr, Args.MCPPort);
+      if (MCPServer <> nil) and
+         not StartGatewayListener(MCPServer, Args.Addr, Args.MCPPort, ' (--mcp-port)',
+                                  'pasclaw serve') then
+        Exit(1);
 
       BaseURL := Format('http://%s:%d/v1', [Args.Addr, Args.Port]);
 
