@@ -43,9 +43,43 @@ uses
   FMX.Controls.Presentation, FMX.TabControl,
   FMX.RetroWindows, FMX.RetroSkins, uDesktopGlyphs,
   PasClaw.Client.Api,
-  PasClaw.Client.Markdown;
+  PasClaw.Client.Markdown,
+  PasClaw.Client.Attach;   { attachments: the message text the web chats write }
 
 type
+  (* A file in a chat's composer, before Send: the web chats' chips.
+
+     Read when it is added (AttachPrepare): a text file up to 256 KB is held
+     as its text and goes into the message inline; anything else is uploaded
+     into the workspace at once, on a worker, and the message names its
+     path. Either way the message is the one chat-attach.js writes, so the
+     web desktop, the web UI and the Library read it back as attachments. *)
+  TChatAttState = (casText, casUploading, casReady, casError);
+  TChatAttachItem = class
+  public
+    Key: string;          { the chat it belongs to }
+    Name, FileName: string;
+    Size: Int64;
+    State: TChatAttState;
+    Content: string;      { casText }
+    Path, Mime: string;   { casReady: where it landed, and the type named }
+    Err: string;          { casError }
+    Percent: Integer;     { casUploading }
+    (* Removed while it uploads: the upload is told to stop (Cancel, read
+       on its thread) and frees the item when it returns (Orphaned) --
+       its progress hook is a method of this object. *)
+    Cancel: Boolean;
+    Orphaned: Boolean;
+    procedure UploadProgress(Sent, Total: Int64; var Stop: Boolean);
+  end;
+
+  { A transcript card's View button holds the text it shows: owned by the
+    button, so it goes when the transcript is rebuilt. }
+  TAttachViewData = class(TComponent)
+  public
+    Title, Content: string;
+  end;
+
   { What a tree node stands for -- the tree carries projects, their tasks and
     their jobs in one control, so each node remembers its own identity. }
   TNodeKind = (nkProject, nkApp, nkTask, nkJob);
@@ -205,6 +239,14 @@ type
        a row is live. *)
     FChatStatus: TDictionary<string, TLayout>;
     FChatClock: TTimer;
+    (* Files in each chat's composer, before Send, by chat key. Lists of
+       TChatAttachItem; the dictionary owns the lists and the items are
+       freed by hand (DropChatAttachment), because one still uploading is
+       freed by its upload. The chips show in a strip at the top of the
+       composer (FChatTrays), which grows to fit it (FChatBars). *)
+    FChatAtts: TObjectDictionary<string, TList<TChatAttachItem>>;
+    FChatTrays: TDictionary<string, THorzScrollBox>;
+    FChatBars: TDictionary<string, TLayout>;
     (* Subagents this desktop sent to the background, handle -> chat key.
        When one is done and its chat is open and idle, the chat carries on
        with its result (BgAwayCheck), as it would have had the turn waited.
@@ -786,6 +828,34 @@ type
     procedure SiblingChoiceClick(Sender: TObject);
     function ApplyThemeId(const Id: string): Boolean;
     procedure ChatInputChanged(Sender: TObject);
+    { ---- attachments: Attach, a file dropped on the window, the chips ---- }
+    procedure ChatAttachClick(Sender: TObject);
+    procedure ChatDragOver(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF; var Operation: TDragOperation);
+    procedure ChatDragDrop(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF);
+    procedure AddChatFiles(const Key: string; const Files: array of string);
+    procedure StartChatUpload(Item: TChatAttachItem);
+    { The chat's chips, redrawn from its list, and Send to match. }
+    procedure PaintChatTray(const Key: string);
+    procedure ChatChipRemoveClick(Sender: TObject);
+    function ChatAttList(const Key: string; Make: Boolean = False): TList<TChatAttachItem>;
+    function ChatAttCount(const Key: string): Integer;
+    { A file still reading or uploading / one that failed: Send waits. }
+    function ChatAttachBusy(const Key: string): Boolean;
+    function ChatAttachFailed(const Key: string): Boolean;
+    { The message to send -- the files' blocks, then Typed -- and the tray
+      emptied. Typed alone when there are none. }
+    function TakeChatAttachments(const Key, Typed: string): string;
+    procedure DropChatAttachment(Item: TChatAttachItem);
+    procedure DropChatAttachments(const Key: string);
+    { A chip: the type badge, the name, a line under it. }
+    function AttachChip(AOwner: TComponent; AParent: TFmxObject;
+      const Name, Sub, Kind: string; IsError: Boolean): TRectangle;
+    { A sent turn's files, as cards in the transcript; View shows a text
+      file's contents in a window of its own. }
+    procedure AddAttachCards(Flow: TVertScrollBox; const Atts: TAttachments);
+    procedure AttachViewClick(Sender: TObject);
     { A turn's stream, painted into its window (main thread, queued). }
     procedure StreamChunk(const Key, Chunk: string);
     procedure StreamTool(const Key, Kind, Name, Detail: string; IsErr: Boolean);
@@ -1005,6 +1075,11 @@ const
     the item being worked on, and says how many more there are. }
   ChatTasksShown = 8;
   ChatTaskLineHeight = 16;
+  { The composer, and the strip of attachment chips that tops it when a
+    file is waiting to be sent. }
+  ChatComposerHeight = 64;
+  { a 42-pixel chip and the strip's scroll bar under it }
+  ChatTrayHeight = 60;
 
 (* todo_write's markdown as items: "- [ ] step" and "- [x] done step" lines,
    "*" as good as "-", any other line ignored -- the web UI's pattern,
@@ -1485,6 +1560,9 @@ begin
   FChatBgBtns := TDictionary<string, TButton>.Create;
   FChatSpawns := TDictionary<string, Integer>.Create;
   FChatStatus := TDictionary<string, TLayout>.Create;
+  FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
+  FChatTrays := TDictionary<string, THorzScrollBox>.Create;
+  FChatBars := TDictionary<string, TLayout>.Create;
   { One clock for every turn in flight, as on the web: off until one starts,
     and off again once none is left (PaintChatStatuses). A tenth of a second
     rather than the web's whole one, because it also steps the dots -- see
@@ -1663,6 +1741,8 @@ begin
 end;
 
 procedure TFormMain.FormDestroy(Sender: TObject);
+var
+  Key: string;
 begin
   (* Order matters here, and getting it wrong is an access violation on
      close rather than anything subtle.
@@ -1738,6 +1818,11 @@ begin
   FreeAndNil(FChatBgBtns);
   FreeAndNil(FChatSpawns);
   FreeAndNil(FChatStatus);
+  if FChatAtts <> nil then
+    for Key in FChatAtts.Keys.ToArray do DropChatAttachments(Key);
+  FreeAndNil(FChatAtts);
+  FreeAndNil(FChatTrays);
+  FreeAndNil(FChatBars);
   FreeAndNil(FBgAway);
   FreeAndNil(FBgDone);
   FreeAndNil(FBgChecking);
@@ -2033,6 +2118,10 @@ begin
       FChatBgBtns.Remove(Key);
       FChatSpawns.Remove(Key);
       FChatStatus.Remove(Key);    { the row was the window's too }
+      FChatTrays.Remove(Key);     { and the chips' strip, and the composer }
+      FChatBars.Remove(Key);
+      { files picked and never sent go with the window, as on the web }
+      DropChatAttachments(Key);
       FChatHistory.Remove(Key);
       { a turn still running finishes on the gateway, and is filed there;
         its run object belongs to the worker, which frees it }
@@ -4796,7 +4885,8 @@ var
   W: TRetroWindow;
   Log, Input: TMemo;
   Bar: TLayout;
-  Send, Vers, BgBtn: TButton;
+  Send, Vers, BgBtn, AttachBtn: TButton;
+  Tray: THorzScrollBox;
   Row: TProjectRow;
   Title: string;
   Flow: TVertScrollBox;
@@ -4833,7 +4923,7 @@ begin
   Bar.Parent := W.Client;
   { MostBottom, with the status row and task list: see where those are made }
   Bar.Align := TAlignLayout.MostBottom;
-  Bar.Height := 64;
+  Bar.Height := ChatComposerHeight;
   Bar.Padding.Rect := TRectF.Create(2, 2, 2, 2);
 
   if Project = ShellChatKey then
@@ -4879,6 +4969,38 @@ begin
   FChatBgBtns.AddOrSetValue(Project, BgBtn);
   MarkLayoutDirty;
 
+  (* Files, as the web chats take them: Attach picks them, or drop them on
+     the window. Each shows as a chip in a strip across the top of the
+     composer until Send; see TChatAttachItem. Not in Research, whose
+     message is a search query. *)
+  FChatBars.AddOrSetValue(Project, Bar);
+  Tray := THorzScrollBox.Create(W);
+  Tray.Parent := Bar;
+  { MostTop: across the whole composer, above the buttons and the box }
+  Tray.Align := TAlignLayout.MostTop;
+  Tray.Height := ChatTrayHeight;
+  Tray.Margins.Bottom := 2;
+  Tray.ShowScrollBars := True;
+  Tray.Visible := False;
+  Tray.TagString := Project;
+  { the composer's own height, which the strip adds to: the shell's is
+    taller, for its picker row }
+  Tray.TagFloat := Bar.Height;
+  FChatTrays.AddOrSetValue(Project, Tray);
+  AttachBtn := TButton.Create(W);
+  AttachBtn.Parent := Bar;
+  AttachBtn.Align := TAlignLayout.Left;
+  AttachBtn.Width := 64;
+  AttachBtn.Margins.Right := 4;
+  AttachBtn.Text := 'Attach';
+  AttachBtn.Hint := 'Attach files -- or drop them on this window. Text files ' +
+                    'go into the message; anything else is saved in the ' +
+                    'workspace for the agent to open.';
+  AttachBtn.ShowHint := True;
+  AttachBtn.TagString := Project;
+  AttachBtn.OnClick := ChatAttachClick;
+  AttachBtn.Visible := Project <> ResearchChatKey;
+
   Input := TMemo.Create(W);
   Input.Parent := Bar;
   Input.Align := TAlignLayout.Client;
@@ -4886,6 +5008,19 @@ begin
   Input.TagString := Project;
   Input.OnChangeTracking := ChatInputChanged;
   FChatInputs.AddOrSetValue(Project, Input);
+  if Project <> ResearchChatKey then
+  begin
+    { the box, the composer and the strip take a drop, and so does the
+      transcript below: the window's whole face, as on the web }
+    Input.OnDragOver := ChatDragOver;
+    Input.OnDragDrop := ChatDragDrop;
+    Bar.TagString := Project;
+    Bar.HitTest := True;
+    Bar.OnDragOver := ChatDragOver;
+    Bar.OnDragDrop := ChatDragDrop;
+    Tray.OnDragOver := ChatDragOver;
+    Tray.OnDragDrop := ChatDragDrop;
+  end;
 
   (* The transcript, in ORDINARY FMX CONTROLS.
 
@@ -4912,6 +5047,12 @@ begin
   Flow.Parent := W.Client;
   Flow.Align := TAlignLayout.Client;
   FChatFlows.AddOrSetValue(Project, Flow);
+  if Project <> ResearchChatKey then
+  begin
+    Flow.TagString := Project;
+    Flow.OnDragOver := ChatDragOver;
+    Flow.OnDragDrop := ChatDragDrop;
+  end;
 
   (* What the turn in flight is doing, and for how long, with the turn's
      task list above it -- under the reply as it streams, where the web UI
@@ -4971,6 +5112,7 @@ begin
   end;
   RenderTranscript(Project);
   ShowStreaming(Project, False);
+  PaintChatTray(Project);
   { The Research window reopened while its research still runs picks the
     run up again; any other window opens idle and stays hidden. }
   PaintChatStatuses;
@@ -5350,7 +5492,8 @@ procedure TFormMain.AddTurnControls(Flow: TVertScrollBox;
 var
   Blocks: TMdBlocks;
   I: Integer;
-  Who: string;
+  Who, Body, Typed: string;
+  Atts: TAttachments;
 
   { Every control here is Align=Top inside the scroll box's content, so the
     box stacks them and sizes itself. }
@@ -5396,12 +5539,27 @@ begin
 
   NewLabel(Who, 11, True, 0, 'titleA', '#000080');
 
-  Blocks := MarkdownToBlocks(Text_);
+  (* A message with files in it -- from this desktop or a web chat -- shows
+     them as cards, not as the text the model reads: a file's whole
+     contents in the transcript is a wall, and a path line is noise. *)
+  Body := Text_;
+  if Role = 'user' then
+  begin
+    Atts := AttachParse(Text_, Typed);
+    if Length(Atts) > 0 then
+    begin
+      AddAttachCards(Flow, Atts);
+      Body := Trim(Typed);
+      if Body = '' then Exit;
+    end;
+  end;
+
+  Blocks := MarkdownToBlocks(Body);
   { Prose with no markdown in it still has to appear. }
   if Length(Blocks) = 0 then
   begin
-    if Trim(Text_) <> '' then
-      NewLabel(Trim(Text_), 12, False, 0, 'text', '#000000');
+    if Trim(Body) <> '' then
+      NewLabel(Trim(Body), 12, False, 0, 'text', '#000000');
     Exit;
   end;
 
@@ -5884,6 +6042,542 @@ begin
     end);
 end;
 
+{ ----------------------------------------------------------- attachments -- }
+
+procedure TChatAttachItem.UploadProgress(Sent, Total: Int64; var Stop: Boolean);
+var
+  P: Integer;
+  K: string;
+  Paint: TThreadProcedure;
+begin
+  { the upload's thread: no control is touched here }
+  if Cancel then
+  begin
+    Stop := True;
+    Exit;
+  end;
+  if Total <= 0 then Exit;
+  P := Integer((Sent * 100) div Total);
+  if P = Percent then Exit;     { a repaint per percent, not per packet }
+  Percent := P;
+  K := Key;
+  (* By key, not by item: queued here, run before the upload's own end is
+     (one thread, one queue, in order), so the item is still alive -- but
+     the chips are drawn from the list, which is the main thread's. *)
+  Paint :=
+    procedure
+    begin
+      if GUIAlive and (FormMain <> nil) then FormMain.PaintChatTray(K);
+    end;
+  TThread.Queue(nil, Paint);
+end;
+
+function TFormMain.ChatAttList(const Key: string; Make: Boolean): TList<TChatAttachItem>;
+begin
+  Result := nil;
+  if FChatAtts = nil then Exit;
+  if not FChatAtts.TryGetValue(Key, Result) and Make then
+  begin
+    Result := TList<TChatAttachItem>.Create;
+    FChatAtts.Add(Key, Result);
+  end;
+end;
+
+function TFormMain.ChatAttCount(const Key: string): Integer;
+var
+  L: TList<TChatAttachItem>;
+begin
+  L := ChatAttList(Key);
+  if L = nil then Result := 0 else Result := L.Count;
+end;
+
+function TFormMain.ChatAttachBusy(const Key: string): Boolean;
+var
+  L: TList<TChatAttachItem>;
+  It: TChatAttachItem;
+begin
+  Result := False;
+  L := ChatAttList(Key);
+  if L <> nil then
+    for It in L do
+      if It.State = casUploading then Exit(True);
+end;
+
+function TFormMain.ChatAttachFailed(const Key: string): Boolean;
+var
+  L: TList<TChatAttachItem>;
+  It: TChatAttachItem;
+begin
+  Result := False;
+  L := ChatAttList(Key);
+  if L <> nil then
+    for It in L do
+      if It.State = casError then Exit(True);
+end;
+
+procedure TFormMain.DropChatAttachment(Item: TChatAttachItem);
+begin
+  if Item = nil then Exit;
+  if Item.State = casUploading then
+  begin
+    { its upload holds it: stop that, and let it free the item }
+    Item.Cancel := True;
+    Item.Orphaned := True;
+  end
+  else
+    Item.Free;
+end;
+
+procedure TFormMain.DropChatAttachments(const Key: string);
+var
+  L: TList<TChatAttachItem>;
+  It: TChatAttachItem;
+begin
+  L := ChatAttList(Key);
+  if L = nil then Exit;
+  for It in L do DropChatAttachment(It);
+  L.Clear;
+  FChatAtts.Remove(Key);
+end;
+
+function TFormMain.TakeChatAttachments(const Key, Typed: string): string;
+var
+  L: TList<TChatAttachItem>;
+  Blocks: TArray<string>;
+  It: TChatAttachItem;
+  N: Integer;
+begin
+  L := ChatAttList(Key);
+  if (L = nil) or (L.Count = 0) then Exit(Typed);
+  SetLength(Blocks, L.Count);
+  N := 0;
+  for It in L do
+    case It.State of
+      casText:
+        begin
+          Blocks[N] := AttachInlineBlock(It.Name, It.Content);
+          Inc(N);
+        end;
+      casReady:
+        begin
+          Blocks[N] := AttachPathBlock(It.Path, It.Mime, It.Size);
+          Inc(N);
+        end;
+    end;
+  SetLength(Blocks, N);
+  Result := AttachCompose(Blocks, Typed);
+  DropChatAttachments(Key);
+  PaintChatTray(Key);
+end;
+
+procedure TFormMain.ChatAttachClick(Sender: TObject);
+var
+  D: TOpenDialog;
+  Key: string;
+  Files: TArray<string>;
+begin
+  Key := (Sender as TButton).TagString;
+  D := TOpenDialog.Create(nil);
+  try
+    D.Title := 'Attach files';
+    D.Filter := 'All files (*.*)|*.*';
+    D.Options := [TOpenOption.ofAllowMultiSelect, TOpenOption.ofFileMustExist,
+                  TOpenOption.ofPathMustExist, TOpenOption.ofEnableSizing];
+    if not D.Execute then Exit;
+    Files := D.Files.ToStringArray;
+  finally
+    D.Free;
+  end;
+  { the window may have closed while the dialog was up }
+  if FChatInputs.ContainsKey(Key) then AddChatFiles(Key, Files);
+end;
+
+(* A file dragged from Explorer over the window. Only a drag carrying
+   files is taken; text dragged inside the box is the memo's own. *)
+procedure TFormMain.ChatDragOver(Sender: TObject; const Data: TDragObject;
+  const Point: TPointF; var Operation: TDragOperation);
+begin
+  if Length(Data.Files) > 0 then Operation := TDragOperation.Copy;
+end;
+
+procedure TFormMain.ChatDragDrop(Sender: TObject; const Data: TDragObject;
+  const Point: TPointF);
+var
+  Key: string;
+begin
+  if Length(Data.Files) = 0 then Exit;
+  Key := (Sender as TFmxObject).TagString;
+  if (Key <> '') and FChatInputs.ContainsKey(Key) then AddChatFiles(Key, Data.Files);
+end;
+
+procedure TFormMain.AddChatFiles(const Key: string; const Files: array of string);
+var
+  L: TList<TChatAttachItem>;
+  It: TChatAttachItem;
+  I: Integer;
+  Content, Mime: string;
+  Size: Int64;
+begin
+  L := ChatAttList(Key, True);
+  for I := 0 to High(Files) do
+  begin
+    { a folder dropped is not a file to send }
+    if (Files[I] = '') or TDirectory.Exists(Files[I]) then Continue;
+    It := TChatAttachItem.Create;
+    It.Key := Key;
+    It.FileName := Files[I];
+    It.Name := ExtractFileName(Files[I]);
+    L.Add(It);
+    (* Here, not on a worker: a text file is read whole only up to 1 MB,
+       anything else only its first 8 KB -- the upload, which can be large,
+       is the part that goes off the thread. *)
+    case AttachPrepare(It.FileName, Content, Mime, Size) of
+      ahInline:
+        begin
+          It.Size := Size;
+          It.Content := Content;
+          It.Mime := 'text/plain';
+          It.State := casText;
+        end;
+      ahUpload:
+        begin
+          It.Size := Size;
+          It.Mime := Mime;
+          StartChatUpload(It);
+        end;
+      ahTooLarge:
+        begin
+          It.Size := Size;
+          It.State := casError;
+          It.Err := 'Too large (' + AttachFmtSize(Size) + ') -- the limit is ' +
+                    AttachFmtSize(AttachUploadMax);
+        end;
+    else
+      It.State := casError;
+      It.Err := 'Could not read the file';
+    end;
+  end;
+  PaintChatTray(Key);
+end;
+
+procedure TFormMain.StartChatUpload(Item: TChatAttachItem);
+var
+  It: TChatAttachItem;
+  Session, Title, Path, Err: string;
+  Ok: Boolean;
+begin
+  It := Item;
+  It.State := casUploading;
+  It.Percent := 0;
+  { the chat's own folder, uploads/<session>/, as the web composers use;
+    a chat with no session shares "chat", as theirs do }
+  Session := ChatSessionFor(It.Key, Title);
+  if Session = '' then Session := 'chat';
+  Ok := False;
+  Path := '';
+  Err := '';
+  Async('Upload',
+    procedure
+    begin
+      Ok := FClient.UploadChatFile(Session, It.Name, It.FileName,
+                                   It.UploadProgress, Path, Err);
+    end,
+    procedure
+    begin
+      if It.Orphaned then
+      begin
+        { removed, or its window closed, while it went up }
+        It.Free;
+        Exit;
+      end;
+      if Ok then
+      begin
+        It.Path := Path;
+        It.State := casReady;
+      end
+      else
+      begin
+        It.State := casError;
+        It.Err := 'Upload failed: ' + Err;
+      end;
+      PaintChatTray(It.Key);
+    end);
+end;
+
+procedure TFormMain.ChatChipRemoveClick(Sender: TObject);
+var
+  It: TChatAttachItem;
+  L: TList<TChatAttachItem>;
+  K: string;
+  Again: TThreadProcedure;
+begin
+  if not ((Sender as TFmxObject).TagObject is TChatAttachItem) then Exit;
+  It := TChatAttachItem((Sender as TFmxObject).TagObject);
+  K := It.Key;
+  L := ChatAttList(K);
+  if (L = nil) or (L.IndexOf(It) < 0) then Exit;
+  L.Remove(It);
+  DropChatAttachment(It);
+  { Redrawn after this click returns: the redraw frees the chip, and this
+    button with it. }
+  Again :=
+    procedure
+    begin
+      if GUIAlive then PaintChatTray(K);
+    end;
+  TThread.ForceQueue(nil, Again);
+end;
+
+{ A badge's colour, by what the file is -- the web chips' tints, darker, so
+  white letters read on every style. }
+function AttachKindColor(const Kind: string): TAlphaColor;
+begin
+  if Kind = 'image' then Result := $FF7D3C98
+  else if Kind = 'video' then Result := $FFB03A2E
+  else if Kind = 'audio' then Result := $FFAF601A
+  else if Kind = 'pdf' then Result := $FFA93226
+  else if Kind = 'archive' then Result := $FF7E5109
+  else if Kind = 'code' then Result := $FF1F618D
+  else if Kind = 'data' then Result := $FF117A65
+  else if Kind = 'text' then Result := $FF566573
+  else Result := $FF5D6D7E;
+end;
+
+function TFormMain.AttachChip(AOwner: TComponent; AParent: TFmxObject;
+  const Name, Sub, Kind: string; IsError: Boolean): TRectangle;
+var
+  Ink: TAlphaColor;
+  Badge: TRectangle;
+  Letters, NameL, SubL: TLabel;
+  Words: TLayout;
+  Ext: string;
+begin
+  Ink := HexColor(StyleColor('text', '#000000'), TAlphaColors.Black);
+  Result := TRectangle.Create(AOwner);
+  Result.Parent := AParent;
+  { a card, as the task list: an outline in the ink, faint, no fill, so
+    the window's own face shows through under every style }
+  Result.Fill.Kind := TBrushKind.None;
+  Result.Stroke.Thickness := 1;
+  if IsError then
+    Result.Stroke.Color := $FFC0392B
+  else
+    Result.Stroke.Color := (Ink and $00FFFFFF) or $55000000;
+  Result.XRadius := 4;
+  Result.YRadius := 4;
+  Result.Padding.Rect := TRectF.Create(4, 4, 2, 4);
+  Result.HitTest := False;
+
+  { the type, in letters: "PNG", "MP4", "JS" -- no glyph font needed }
+  Badge := TRectangle.Create(AOwner);
+  Badge.Parent := Result;
+  Badge.Align := TAlignLayout.Left;
+  Badge.Width := 30;
+  Badge.Fill.Color := AttachKindColor(Kind);
+  Badge.Stroke.Kind := TBrushKind.None;
+  Badge.XRadius := 3;
+  Badge.YRadius := 3;
+  Badge.HitTest := False;
+  Ext := UpperCase(AttachExt(Name));
+  if (Ext = '') or (Length(Ext) > 4) then Ext := UpperCase(Copy(Kind, 1, 3));
+  Letters := TLabel.Create(AOwner);
+  Letters.Parent := Badge;
+  Letters.Align := TAlignLayout.Client;
+  Letters.StyledSettings := [];
+  Letters.TextSettings.Font.Size := 8;
+  Letters.TextSettings.Font.Style := [TFontStyle.fsBold];
+  Letters.TextSettings.FontColor := TAlphaColors.White;
+  Letters.TextSettings.HorzAlign := TTextAlign.Center;
+  Letters.TextSettings.WordWrap := False;
+  Letters.Text := Ext;
+  Letters.HitTest := False;
+
+  Words := TLayout.Create(AOwner);
+  Words.Parent := Result;
+  Words.Align := TAlignLayout.Client;
+  Words.Margins.Left := 6;
+  Words.HitTest := False;
+  NameL := TLabel.Create(AOwner);
+  NameL.Parent := Words;
+  NameL.Align := TAlignLayout.Top;
+  NameL.Height := 17;
+  NameL.StyledSettings := [];
+  NameL.TextSettings.Font.Size := 11;
+  NameL.TextSettings.Font.Style := [TFontStyle.fsBold];
+  NameL.TextSettings.FontColor := Ink;
+  NameL.TextSettings.WordWrap := False;
+  NameL.TextSettings.Trimming := TTextTrimming.Character;
+  NameL.Text := Name;
+  NameL.HitTest := False;
+  SubL := TLabel.Create(AOwner);
+  SubL.Parent := Words;
+  SubL.Align := TAlignLayout.Top;
+  SubL.Height := 15;
+  SubL.StyledSettings := [];
+  SubL.TextSettings.Font.Size := 10;
+  if IsError then
+    SubL.TextSettings.FontColor := $FFC0392B
+  else
+  begin
+    SubL.TextSettings.FontColor := Ink;
+    SubL.Opacity := 0.7;
+  end;
+  SubL.TextSettings.WordWrap := False;
+  SubL.TextSettings.Trimming := TTextTrimming.Character;
+  SubL.Text := Sub;
+  SubL.HitTest := False;
+end;
+
+{ "6.2 KB · PNG image", "482 lines · 16 KB" -- the web chips' line. }
+function AttachLines(const Content: string): string;
+var
+  N: Integer;
+begin
+  N := AttachLineCount(Content);
+  if N = 1 then Result := '1 line' else Result := IntToStr(N) + ' lines';
+end;
+
+procedure TFormMain.PaintChatTray(const Key: string);
+var
+  Tray: THorzScrollBox;
+  Bar: TLayout;
+  L: TList<TChatAttachItem>;
+  It: TChatAttachItem;
+  Chip: TRectangle;
+  X: TButton;
+  Sub, Kind: string;
+  Show: Boolean;
+  Base: Single;
+begin
+  if (FChatTrays <> nil) and FChatTrays.TryGetValue(Key, Tray) and (Tray <> nil) then
+  begin
+    L := ChatAttList(Key);
+    Tray.BeginUpdate;
+    try
+      while Tray.Content.ChildrenCount > 0 do
+        Tray.Content.Children[Tray.Content.ChildrenCount - 1].Free;
+      if L <> nil then
+        for It in L do
+        begin
+          case It.State of
+            casUploading: Sub := 'Uploading ' + IntToStr(It.Percent) + '%';
+            casError:     Sub := It.Err;
+            casText:      Sub := AttachLines(It.Content) + ' '#$00B7' ' + AttachFmtSize(It.Size);
+          else
+            Sub := AttachFmtSize(It.Size) + ' '#$00B7' ' + AttachTypeLabel(It.Name, It.Mime);
+          end;
+          Kind := AttachKind(It.Name, It.Mime);
+          if (It.State = casText) and (Kind = 'file') then Kind := 'text';
+          Chip := AttachChip(Tray, Tray.Content, It.Name, Sub, Kind, It.State = casError);
+          Chip.Align := TAlignLayout.Left;
+          Chip.Width := 196;
+          Chip.Margins.Rect := TRectF.Create(0, 1, 4, 1);
+          Chip.Hint := It.FileName;
+          if It.Path <> '' then Chip.Hint := Chip.Hint + sLineBreak + 'Saved as ' + It.Path;
+          if It.Err <> '' then Chip.Hint := Chip.Hint + sLineBreak + It.Err;
+          Chip.ShowHint := True;
+          Chip.HitTest := True;
+          X := TButton.Create(Tray);
+          X.Parent := Chip;
+          X.Align := TAlignLayout.Right;
+          X.Width := 22;
+          X.Margins.Rect := TRectF.Create(2, 6, 2, 6);
+          X.Text := #$00D7;    { the multiplication sign: in every font }
+          X.Hint := 'Remove ' + It.Name;
+          X.ShowHint := True;
+          X.TagObject := It;
+          X.OnClick := ChatChipRemoveClick;
+        end;
+    finally
+      Tray.EndUpdate;
+    end;
+    Show := (L <> nil) and (L.Count > 0);
+    if Tray.Visible <> Show then Tray.Visible := Show;
+    Base := Tray.TagFloat;
+    if Base <= 0 then Base := ChatComposerHeight;
+    if FChatBars.TryGetValue(Key, Bar) and (Bar <> nil) then
+      if Show then
+        Bar.Height := Base + ChatTrayHeight + 2
+      else
+        Bar.Height := Base;
+  end;
+  UpdateChatButton(Key);
+end;
+
+procedure TFormMain.AddAttachCards(Flow: TVertScrollBox; const Atts: TAttachments);
+var
+  I: Integer;
+  Row: TLayout;
+  Chip: TRectangle;
+  Sub, Kind: string;
+  View: TButton;
+  Data: TAttachViewData;
+begin
+  for I := 0 to High(Atts) do
+  begin
+    Row := TLayout.Create(Flow);
+    Row.Parent := Flow.Content;
+    Row.Align := TAlignLayout.Top;
+    Row.Height := 42;
+    Row.Margins.Rect := TRectF.Create(8, 2, 8, 2);
+    if Atts[I].IsText then
+    begin
+      Sub := AttachLines(Atts[I].Content) + ' '#$00B7' ' +
+             AttachFmtSize(AttachUtf8Size(Atts[I].Content));
+      Kind := AttachKind(Atts[I].Name, '');
+      if Kind = 'file' then Kind := 'text';
+    end
+    else
+    begin
+      Sub := AttachTypeLabel(Atts[I].Name, Atts[I].Mime) + ' '#$00B7' ' +
+             Atts[I].Size + ' '#$00B7' in the workspace';
+      Kind := AttachKind(Atts[I].Name, Atts[I].Mime);
+    end;
+    Chip := AttachChip(Flow, Row, Atts[I].Name, Sub, Kind, False);
+    Chip.Align := TAlignLayout.Left;
+    Chip.Width := 300;
+    if not Atts[I].IsText then
+    begin
+      Chip.HitTest := True;
+      Chip.Hint := Atts[I].Path;
+      Chip.ShowHint := True;
+    end
+    else
+    begin
+      View := TButton.Create(Flow);
+      View.Parent := Chip;
+      View.Align := TAlignLayout.Right;
+      View.Width := 48;
+      View.Margins.Rect := TRectF.Create(2, 4, 2, 4);
+      View.Text := 'View';
+      Data := TAttachViewData.Create(View);
+      Data.Title := Atts[I].Name;
+      Data.Content := Atts[I].Content;
+      View.TagObject := Data;
+      View.OnClick := AttachViewClick;
+    end;
+  end;
+end;
+
+procedure TFormMain.AttachViewClick(Sender: TObject);
+var
+  Data: TAttachViewData;
+  W: TRetroWindow;
+  M: TMemo;
+begin
+  if not ((Sender as TFmxObject).TagObject is TAttachViewData) then Exit;
+  Data := TAttachViewData((Sender as TFmxObject).TagObject);
+  W := TrackWindow(FDesktop.CreateWindow(Data.Title, 560, 420));
+  M := TMemo.Create(W);
+  M.Parent := W.Client;
+  M.Align := TAlignLayout.Client;
+  M.ReadOnly := True;
+  M.TextSettings.WordWrap := False;
+  M.TextSettings.Font.Family := 'Courier New';
+  M.TextSettings.Font.Size := 11;
+  M.Text := Data.Content;
+end;
+
 procedure TFormMain.ChatInputChanged(Sender: TObject);
 begin
   if Sender is TMemo then UpdateChatButton(TMemo(Sender).TagString);
@@ -5895,28 +6589,47 @@ var
   Input: TMemo;
   Run: TObject;
   Open: Integer;
+  Running: Boolean;
 begin
   if FChatBgBtns.TryGetValue(Key, B) then
     B.Visible := FChatRuns.ContainsKey(Key) and FChatSpawns.TryGetValue(Key, Open) and
                  (Open > 0);
   if not FChatSendBtns.TryGetValue(Key, B) then Exit;
-  if not FChatRuns.TryGetValue(Key, Run) then
-  begin
-    B.Text := 'Send';
-    B.Enabled := True;
-  end
-  else if TChatRun(Run).Stop then
+  Running := FChatRuns.TryGetValue(Key, Run);
+  if Running and TChatRun(Run).Stop then
   begin
     B.Text := 'Stopping';
     B.Enabled := False;
   end
+  else if Running and (ChatAttachBusy(Key) or ChatAttachFailed(Key)) then
+  begin
+    (* A file still going up, or one that failed, cannot go with a steer
+       yet -- and the turn must stay stoppable meanwhile: Stop, with the
+       files and the text left in the composer for the next message. *)
+    B.Text := 'Stop';
+    B.Enabled := True;
+  end
+  else if ChatAttachBusy(Key) then
+  begin
+    { the message names where an upload landed, so it waits for it }
+    B.Text := 'Uploading';
+    B.Enabled := False;
+  end
+  else if not Running then
+  begin
+    B.Text := 'Send';
+    { a file that failed stays, marked, until it is removed: sending
+      without it would say less than was meant }
+    B.Enabled := not ChatAttachFailed(Key);
+  end
   else
   begin
-    if FChatInputs.TryGetValue(Key, Input) and (Trim(Input.Text) <> '') then
+    if (FChatInputs.TryGetValue(Key, Input) and (Trim(Input.Text) <> '')) or
+       (ChatAttCount(Key) > 0) then
       B.Text := 'Steer'
     else
       B.Text := 'Stop';
-    B.Enabled := True;
+    B.Enabled := not ChatAttachFailed(Key);
   end;
 end;
 
@@ -5926,12 +6639,22 @@ var
   Log, Input: TMemo;
   Pending: Integer;
   Cur: TObject;
+  HasFiles, FilesWait: Boolean;
 begin
   SetClientContext('Chat');
   Project := (Sender as TButton).TagString;
   if not FChatLogs.TryGetValue(Project, Log) then Exit;
   if not FChatInputs.TryGetValue(Project, Input) then Exit;
   Text := Trim(Input.Text);
+  HasFiles := ChatAttCount(Project) > 0;
+  FilesWait := HasFiles and (ChatAttachBusy(Project) or ChatAttachFailed(Project));
+  { Send is off while a file uploads or after one failed; a click that
+    got here anyway waits the same way }
+  if FilesWait and not FChatRuns.ContainsKey(Project) then
+  begin
+    UpdateChatButton(Project);
+    Exit;
+  end;
 
   (* A turn is running in this window. Text in the box amends the work in
      flight -- "also make the header blue" -- and an empty box stops it.
@@ -5939,7 +6662,9 @@ begin
      reading of an addendum the only one. *)
   if FChatRuns.TryGetValue(Project, Cur) then
   begin
-    if Text = '' then
+    { the button says Stop while a file is not ready (UpdateChatButton);
+      what is in the composer stays there }
+    if ((Text = '') and not HasFiles) or FilesWait then
     begin
       { lands at the next piece of the stream }
       TChatRun(Cur).Stop := True;
@@ -5948,13 +6673,16 @@ begin
       Exit;
     end;
     Input.Text := '';
+    { files go with a steer too, the way the web chats send them }
+    Text := TakeChatAttachments(Project, Text);
     Session := ChatSessionFor(Project, Title);
     if FClient.Steer(Session, Text, Pending, Err) then
     begin
       { Marked as said during the turn. The web desktop uses an arrow (U+21B3)
-        that many fonts lack and draw as a box; a guillemet every font has. }
-      AppendTurn(Project, 'user', #$00BB' ' + Text);
-      Log.Text := Log.Text + sLineBreak + #$00BB' ' + Text + sLineBreak;
+        that many fonts lack and draw as a box; a guillemet every font has.
+        One line: the files by name, not their contents. }
+      AppendTurn(Project, 'user', #$00BB' ' + AttachSummary(Text));
+      Log.Text := Log.Text + sLineBreak + #$00BB' ' + AttachSummary(Text) + sLineBreak;
       Log.GoToTextEnd;
     end
     else
@@ -5963,8 +6691,10 @@ begin
     Exit;
   end;
 
-  if Text = '' then Exit;
+  if (Text = '') and not HasFiles then Exit;
   Input.Text := '';
+  { the files' blocks, then what was typed: one message, as the web sends }
+  Text := TakeChatAttachments(Project, Text);
 
   { Talking to an agent is sending it a message: it answers on its own
     turn, not in a chat turn of ours. }

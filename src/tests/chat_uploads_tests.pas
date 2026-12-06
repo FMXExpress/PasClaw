@@ -277,6 +277,8 @@ type
   public
     Go: TEvent;
     Tag: Byte;
+    { '' for the same-name race: chat "race", file "same.bin" }
+    Session, FileName: string;
     R: TChatUploadResult;
     procedure Execute; override;
   end;
@@ -292,7 +294,10 @@ begin
     B := Tag;
     for I := 1 to 64 * 1024 do M.WriteBuffer(B, 1);
     Go.WaitFor(INFINITE);
-    R := SaveChatUpload('race', 'same.bin', M, 1024 * 1024);
+    if Session = '' then
+      R := SaveChatUpload('race', 'same.bin', M, 1024 * 1024)
+    else
+      R := SaveChatUpload(Session, FileName, M, 1024 * 1024);
   finally
     M.Free;
   end;
@@ -359,6 +364,53 @@ begin
     WriteLn('  ok: uploads of one name at the same moment each get a name and keep their bytes');
 end;
 
+(* Several files into a chat whose uploads/ folder does not exist yet, at
+   the same moment -- what the composers do on a new chat's first send of
+   more than one file: each upload runs ForceDirectories on that folder, and
+   all but the one that made it found it made under them and failed with
+   "could not create uploads/<chat>". Rounds, each into a fresh folder, so
+   the window is hit. *)
+procedure TestConcurrentNewFolder;
+const
+  Rounds = 25;
+var
+  T: array[0..RaceN - 1] of TRaceUpload;
+  Go: TEvent;
+  I, Round, Before: Integer;
+begin
+  Before := Failures;
+  for Round := 1 to Rounds do
+  begin
+    Go := TEvent.Create(nil, True, False, '');
+    try
+      for I := 0 to RaceN - 1 do
+      begin
+        T[I] := TRaceUpload.Create(True);
+        T[I].Go := Go;
+        T[I].Tag := I + 1;
+        T[I].Session := 'fresh-' + IntToStr(Round);
+        T[I].FileName := 'file' + IntToStr(I) + '.bin';
+        T[I].Start;
+      end;
+      Sleep(20);
+      Go.SetEvent;
+      for I := 0 to RaceN - 1 do T[I].WaitFor;
+      for I := 0 to RaceN - 1 do
+      begin
+        if T[I].R.Status <> 200 then
+          Fail_('round ' + IntToStr(Round) + ': an upload into a new folder failed: ' +
+                T[I].R.Error);
+        T[I].Free;
+      end;
+    finally
+      Go.Free;
+    end;
+    if Failures > Before then Break;
+  end;
+  if Failures = Before then
+    WriteLn('  ok: files into a chat''s new folder at the same moment all land');
+end;
+
 var
   Root, Ws: string;
   Pol: TSandboxPolicy;
@@ -373,6 +425,7 @@ begin
   TestNames;
   TestSave(Ws);
   TestConcurrentSameName(Ws);
+  TestConcurrentNewFolder;
   {$IFDEF UNIX}
   TestSymlinks(Root);
   {$ENDIF}

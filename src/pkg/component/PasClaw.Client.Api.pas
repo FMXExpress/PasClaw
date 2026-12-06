@@ -257,6 +257,10 @@ type
   { Called for each streamed chunk of an assistant reply. Set Abort to stop. }
   TChatChunkProc = procedure(const Chunk: string; var Abort: Boolean) of object;
 
+  { Called as an upload's bytes go out: Sent of Total so far. Set Cancel to
+    stop it. Called on the thread doing the upload. }
+  TUploadProgressProc = procedure(Sent, Total: Int64; var Cancel: Boolean) of object;
+
   (* Called as the model uses a tool, if the caller wants to watch.
 
      The gateway already narrates tool use as SSE comments beside the text
@@ -855,6 +859,16 @@ type
        page. Len is capped at 64 KB by the gateway. *)
     function PeekFile(const Path: string; Offset, Len: Int64;
       out Data: TBytes; out Total: Int64): Boolean;
+
+    { ---- chat attachments ---- }
+    (* Put a file attached in a chat into the workspace (POST /v1/uploads),
+       as the web composers do with one that is not inlined. Path comes back
+       as the workspace path it landed at -- "uploads/<chat>/<name>", with
+       -2, -3... when the name was taken -- for the message to name
+       (AttachPathBlock). The file is streamed from disk, not loaded.
+       OnProgress, when given, hears the bytes go out and can cancel. *)
+    function UploadChatFile(const Session, Name, FileName: string;
+      OnProgress: TUploadProgressProc; out Path, Err: string): Boolean;
   end;
 
 (* Split an assistant reply into the text a human reads and the UI blocks a
@@ -2251,6 +2265,104 @@ begin
     UntrackHttp(Http);
     Http.Free;
   end;
+end;
+
+type
+  { Indy's work events, for UploadChatFile's progress: a method pointer, so
+    a small object holds the caller's hook and the total. }
+  TUploadWork = class
+  public
+    Total: Int64;
+    OnProgress: TUploadProgressProc;
+    procedure Work(ASender: TObject; AWorkMode: TWorkMode; AWorkCount: Int64);
+  end;
+
+procedure TUploadWork.Work(ASender: TObject; AWorkMode: TWorkMode;
+  AWorkCount: Int64);
+var
+  Cancel: Boolean;
+begin
+  if (AWorkMode <> wmWrite) or not Assigned(OnProgress) then Exit;
+  if AWorkCount > Total then AWorkCount := Total;
+  Cancel := False;
+  OnProgress(AWorkCount, Total, Cancel);
+  { out of Indy's write and out of Post: the request stops here }
+  if Cancel then raise EAbort.Create('upload cancelled');
+end;
+
+function TPasClawClient.UploadChatFile(const Session, Name, FileName: string;
+  OnProgress: TUploadProgressProc; out Path, Err: string): Boolean;
+var
+  Http: TIdHTTP;
+  Src: TFileStream;
+  Resp: TStringStream;
+  Work: TUploadWork;
+  Url: string;
+  Started: TDateTime;
+begin
+  Result := False;
+  Path := '';
+  Err := '';
+  FLastError := '';
+  try
+    Src := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  except
+    on E: Exception do
+    begin
+      Err := E.Message;
+      FLastError := Err;
+      Exit;
+    end;
+  end;
+  Started := Now;
+  Url := '/v1/uploads?session=' + UrlEncode_(Session) + '&name=' + UrlEncode_(Name);
+  { a large file over a slow link: the read timeout is for the answer,
+    which comes once the gateway has the whole body }
+  if FTimeoutMs > 120000 then
+    Http := NewHttp(FBaseURL, FToken, FTimeoutMs)
+  else
+    Http := NewHttp(FBaseURL, FToken, 120000);
+  TrackHttp(Http);
+  Resp := TStringStream.Create('');
+  Work := TUploadWork.Create;
+  try
+    Http.Request.ContentType := 'application/octet-stream';
+    Work.Total := Src.Size;
+    Work.OnProgress := OnProgress;
+    Http.OnWork := Work.Work;
+    try
+      Http.Post(FBaseURL + Url, Src, Resp);
+      Path := JsonReadStr(Resp.DataString, 'path', '');
+      Trace('POST', '/v1/uploads', Http.ResponseCode,
+            MilliSecondsBetween(Now, Started), Path);
+      if Path = '' then
+        Err := 'the gateway saved nothing (no path in its answer)'
+      else
+        Result := True;
+    except
+      on E: EAbort do
+        Err := 'cancelled';
+      on E: EIdHTTPProtocolException do
+      begin
+        Err := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+        Trace('POST', '/v1/uploads', E.ErrorCode,
+              MilliSecondsBetween(Now, Started), Err);
+      end;
+      on E: Exception do
+      begin
+        Err := E.Message;
+        Trace('POST', '/v1/uploads', 0, MilliSecondsBetween(Now, Started), Err);
+      end;
+    end;
+  finally
+    Http.OnWork := nil;
+    UntrackHttp(Http);
+    Work.Free;
+    Resp.Free;
+    Http.Free;
+    Src.Free;
+  end;
+  FLastError := Err;
 end;
 
 procedure TPasClawClient.WatchEvents(OnEvent: TDesktopEventProc);

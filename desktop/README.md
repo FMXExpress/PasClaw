@@ -162,6 +162,13 @@ Environment:
   conversation. When a
   turn leaves a runnable app behind, the window opens it. **Versions** opens
   the app as an earlier turn produced it, and can put that version back.
+  **Attach** (or a file dropped on the window) adds files as chips above
+  the box, as the web chats do: a text file goes into the message, anything
+  else is uploaded into the workspace (`uploads/desktop-<project>/`) and the
+  message names it. The transcript shows a turn's files as cards, never
+  their contents; **View** opens a text file's. The message format is
+  `PasClaw.Client.Attach`, checked against the web chats' own by
+  `make test-client-attach`.
 - **App window** — the app in a `TWebBrowser`. An app that declares network
   access asks before it opens.
 - **Run window** — for `python` / `fpc` / `delphi` apps, which are programs
@@ -260,6 +267,7 @@ can be covered without it:
 
 ```sh
 make test-client-api      # the shared library, against a gateway it starts
+make test-client-attach   # attachments: the message the web chats write, byte for byte
 make lint-pascal-shape    # a method implemented but never declared
 ```
 
