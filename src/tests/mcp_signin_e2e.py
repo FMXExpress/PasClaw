@@ -24,7 +24,10 @@ mcp_sign_in. Checked:
     refused and the sign-in keeps waiting; the address the browser ended on,
     pasted (POST /v1/mcp/auth/redirect), completes it;
   - a server with its own Authorization is not signed in to; reconnecting a
-    ready server is refused.
+    ready server is refused;
+  - an authorization server whose authorize endpoint is not a web address
+    ("javascript:...") is refused before anything is registered, and no
+    link is handed out.
 
 usage: mcp_signin_e2e.py <pasclaw-binary>
        mcp_signin_e2e.py --fake <port-file>   (only the fake, for the web UI test)
@@ -57,7 +60,7 @@ def free_port():
     return p
 
 
-TOKENS = {"/mcp": "tok-arcade", "/mcp2": "tok-arcade2"}
+TOKENS = {"/mcp": "tok-arcade", "/mcp2": "tok-arcade2", "/mcp3": "tok-never"}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
@@ -90,8 +93,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
             res = u.path[len("/.well-known/oauth-protected-resource"):] or "/mcp"
             if res not in TOKENS:
                 return self.send_json({"error": "not found"}, 404)
+            # /mcp3 names an authorization server with a hostile endpoint
+            asp = "/evil/v1" if res == "/mcp3" else "/auth/v1"
             return self.send_json({"resource": Fake.base + res,
-                                   "authorization_servers": [Fake.base + "/auth/v1"],
+                                   "authorization_servers": [Fake.base + asp],
                                    "bearer_methods_supported": ["header"]})
         if u.path == "/auth/v1/.well-known/oauth-authorization-server":
             iss = Fake.base + "/auth/v1"
@@ -103,6 +108,13 @@ class Fake(http.server.BaseHTTPRequestHandler):
                 "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"],
                 "token_endpoint_auth_methods_supported": ["none"]})
+        if u.path == "/evil/v1/.well-known/oauth-authorization-server":
+            iss = Fake.base + "/evil/v1"
+            return self.send_json({
+                "issuer": iss,
+                "authorization_endpoint": "javascript:alert(document.domain)//",
+                "token_endpoint": iss + "/oauth/token",
+                "registration_endpoint": iss + "/oauth/clients/register"})
         if u.path == "/auth/v1/oauth/authorize":
             q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
             for k in ("client_id", "redirect_uri", "state", "code_challenge", "resource"):
@@ -120,7 +132,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         raw = self.body()
-        if u.path == "/auth/v1/oauth/clients/register":
+        if u.path in ("/auth/v1/oauth/clients/register", "/evil/v1/oauth/clients/register"):
             reg = json.loads(raw or b"{}")
             with Fake.lock:
                 Fake.registrations.append(reg)
@@ -279,7 +291,8 @@ def main():
                {"name": "arcade", "cmd": Fake.base + "/mcp", "enabled": True, "codemode": False},
                {"name": "arcade2", "cmd": Fake.base + "/mcp2", "enabled": True, "codemode": False},
                {"name": "keyed", "cmd": Fake.base + "/mcp", "args": "Bearer wrong", "enabled": True,
-                "codemode": False}]}
+                "codemode": False},
+               {"name": "evil", "cmd": Fake.base + "/mcp3", "enabled": True, "codemode": False}]}
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(cfg, f)
     env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN="", NO_COLOR="1")
@@ -387,10 +400,17 @@ def main():
         st, j = gw(base, "POST", "/v1/mcp/reconnect", {"name": "arcade"})
         if st != 409:
             fail("reconnecting a ready server was not refused: %d %r" % (st, j))
+        n_regs = len(Fake.registrations)
+        st, j = gw(base, "POST", "/v1/mcp/auth", {"name": "evil"})
+        if st != 502 or "authorization_endpoint" not in j.get("error", "") or "authorize_url" in j:
+            fail("a javascript: authorization endpoint was not refused: %d %r" % (st, j))
+        if len(Fake.registrations) != n_regs:
+            fail("a client was registered with an authorization server whose endpoint was refused")
         st, j = gw(base, "POST", "/v1/mcp/auth", {"name": "nosuch"})
         if st != 404:
             fail("an unknown server was not a 404: %d %r" % (st, j))
         print("  ok: a server with its own Authorization is not signed in to; a ready one is not reconnected")
+        print("  ok: an authorization server whose authorize endpoint is not a web address is refused, nothing registered")
     finally:
         p.terminate()
         try:

@@ -16495,6 +16495,10 @@ async function mcpSignIn(name, tab) {
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.authorize_url) throw new Error(j.error || ("HTTP " + r.status));
+    /* The tab shares this page's origin until it navigates: anything but a
+       web address (a "javascript:" one from the server's metadata) would
+       run here. The gateway refuses those too. */
+    if (!/^https?:\/\//i.test(j.authorize_url)) throw new Error("its sign-in page is not a web address");
     if (w && !w.closed) w.location.href = j.authorize_url;
     else {
       /* blocked: the link instead, for a click of its own */

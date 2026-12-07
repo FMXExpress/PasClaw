@@ -148,6 +148,16 @@ type
     property Cancelled: Boolean read FCancelled;
   end;
 
+(* An endpoint from an authorization server's metadata (or the server itself)
+   that a browser, or this process, may be sent to: https, or http on a
+   loopback host (127.0.0.1, localhost, [::1]), and nothing but RFC 3986's
+   characters -- no space, quote, backtick, angle bracket, backslash or
+   control character. The metadata comes from the MCP server's side: a
+   "javascript:" authorization endpoint would run in a tab opened from
+   PasClaw's origin, and anything else a browser opener might treat as a
+   command. Pure, for the unit test. *)
+function IsSafeOAuthEndpoint(const URL: string): Boolean;
+
 { The parameters of an authorization redirect read out of the address it
   went to (or a bare query string): code, state, iss, error. False when
   there is no query, or it has neither a code nor an error. Pure, for the
@@ -467,6 +477,63 @@ begin
   end;
 end;
 
+function IsSafeOAuthEndpoint(const URL: string): Boolean;
+const
+  { RFC 3986: unreserved, reserved and the percent sign }
+  Allowed = ['A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~', ':', '/', '?',
+             '#', '[', ']', '@', '!', '$', '&', '''', '(', ')', '*', '+', ',',
+             ';', '=', '%'];
+var
+  L, Rest, Host: string;
+  i, P: Integer;
+begin
+  Result := False;
+  if URL = '' then Exit;
+  for i := 1 to Length(URL) do
+    if (Ord(URL[i]) > 127) or not CharInSet(URL[i], Allowed) then Exit;
+  L := LowerCase(URL);
+  if Copy(L, 1, 8) = 'https://' then
+    Rest := Copy(L, 9, MaxInt)
+  else if Copy(L, 1, 7) = 'http://' then
+    Rest := Copy(L, 8, MaxInt)
+  else
+    Exit;
+  { the authority, without a path, query or fragment }
+  P := 0;
+  for i := 1 to Length(Rest) do
+    if CharInSet(Rest[i], ['/', '?', '#']) then begin P := i; Break; end;
+  if P > 0 then Host := Copy(Rest, 1, P - 1) else Host := Rest;
+  if Host = '' then Exit;
+  if Copy(L, 1, 7) = 'http://' then
+  begin
+    { plain http only to this machine: OAuth 2.1 wants TLS everywhere else }
+    if Pos('@', Host) > 0 then Exit;
+    if (Copy(Host, 1, 5) = '[::1]') then Host := Copy(Host, 6, MaxInt)
+    else
+    begin
+      P := Pos(':', Host);
+      if P > 0 then
+      begin
+        if not ((Copy(Host, 1, P - 1) = '127.0.0.1') or (Copy(Host, 1, P - 1) = 'localhost')) then Exit;
+        Host := Copy(Host, P, MaxInt);
+      end
+      else if (Host = '127.0.0.1') or (Host = 'localhost') then Host := ''
+      else Exit;
+    end;
+    { what is left is '' or ":<port>" }
+    if (Host <> '') and ((Host[1] <> ':') or (StrToIntDef(Copy(Host, 2, MaxInt), -1) < 0)) then Exit;
+  end;
+  Result := True;
+end;
+
+{ The message for an endpoint that is not one (IsSafeOAuthEndpoint): the
+  field it came in, and the start of the value, quoted. }
+function UnsafeEndpointMsg(const Field, URL: string): string;
+begin
+  Result := Field + ' is not an https URL PasClaw will open: "' +
+            Copy(URL, 1, 80) + '"';
+end;
+
 function DiscoverEndpoints(const ServerURL: string;
                            out AuthEndpoint, TokenEndpoint, RegEndpoint,
                                Issuer, Resource: string;
@@ -541,6 +608,11 @@ begin
     ErrMsg := 'protected-resource doc missing authorization_servers';
     Exit;
   end;
+  if not IsSafeOAuthEndpoint(AuthServer) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('the protected resource''s authorization server', AuthServer);
+    Exit;
+  end;
 
   AsResult := GetJSONURL(AuthServer + '/.well-known/oauth-authorization-server',
                          Empty, 15);
@@ -575,6 +647,25 @@ begin
   if (AuthEndpoint = '') or (TokenEndpoint = '') then
   begin
     ErrMsg := 'auth-server doc missing required endpoints';
+    Exit;
+  end;
+  (* The authorization endpoint is where a browser is sent (a tab opened
+     from the gateway's page, the system browser); the token and
+     registration endpoints are where this process posts. All of them come
+     from the server's side, so none is taken unless it is a web address. *)
+  if not IsSafeOAuthEndpoint(AuthEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('authorization_endpoint', AuthEndpoint);
+    Exit;
+  end;
+  if not IsSafeOAuthEndpoint(TokenEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('token_endpoint', TokenEndpoint);
+    Exit;
+  end;
+  if (RegEndpoint <> '') and not IsSafeOAuthEndpoint(RegEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('registration_endpoint', RegEndpoint);
     Exit;
   end;
   Result := True;
@@ -988,20 +1079,30 @@ begin
             [Integer(Rc), URL]);
 end;
 {$ELSE}
+(* The URL as one argument of the opener, never through a shell: it comes
+   from the authorization server's metadata, and inside a shell's double
+   quotes $(...) and backticks still run. *)
 var
-  Cmd, Discard: string;
+  Args: TStringList;
+  Opener, Discard: string;
 begin
   {$IFDEF DARWIN}
-  Cmd := 'open ' + '"' + URL + '"';
+  Opener := 'open';
   {$ELSE}
-  Cmd := 'xdg-open ' + '"' + URL + '"';
+  Opener := 'xdg-open';
   {$ENDIF}
+  Args := TStringList.Create;
   try
-    RunOneShot(Cmd, Discard);
-  except
-    on E: Exception do
-      LogWarn('OAuth: failed to open browser (%s); paste this URL manually: %s',
-              [E.Message, URL]);
+    try
+      Args.Add(URL);
+      RunArgvCapture(Opener, Args, '', Discard, 15000);
+    except
+      on E: Exception do
+        LogWarn('OAuth: failed to open browser (%s); paste this URL manually: %s',
+                [E.Message, URL]);
+    end;
+  finally
+    Args.Free;
   end;
 end;
 {$ENDIF}

@@ -50,6 +50,7 @@ uses
   PasClaw.MCP.Headers,
   PasClaw.MCP.OAuth,
   PasClaw.MCP.SignIn,
+  PasClaw.Utils,
   PasClaw.Config,
   PasClaw.Tools.Registry,
   PasClaw.MCP.Cache,
@@ -1071,6 +1072,35 @@ begin
   Check((Pos('mcp_sign_in', Note) = 0) and (Pos('MCP tab', Note) > 0),
         'without the tool it points at the MCP tab instead: ' + Note);
   Check(MCPSignInInfo('nobody').State = msiNone, 'a server never signed in to has no sign-in');
+
+  { The endpoints an authorization server's metadata gives: only web
+    addresses are taken -- a browser tab opened from PasClaw's page goes to
+    the authorization endpoint, and the system browser is started on it. }
+  Check(IsSafeOAuthEndpoint('https://abc.supabase.co/auth/v1/oauth/authorize'), 'an https endpoint');
+  Check(IsSafeOAuthEndpoint('HTTPS://Upper.Example/x?a=1&b=%20c#f'), 'any case, a query, a fragment');
+  Check(IsSafeOAuthEndpoint('http://127.0.0.1:53682/authorize'), 'http on 127.0.0.1');
+  Check(IsSafeOAuthEndpoint('http://localhost/authorize'), 'http on localhost');
+  Check(IsSafeOAuthEndpoint('http://[::1]:8080/a'), 'http on [::1]');
+  Check(not IsSafeOAuthEndpoint('javascript:alert(document.domain)//'), 'not javascript:');
+  Check(not IsSafeOAuthEndpoint('JavaScript:alert(1)'), 'not JavaScript: in any case');
+  Check(not IsSafeOAuthEndpoint('data:text/html,<script>x</script>'), 'not data:');
+  Check(not IsSafeOAuthEndpoint('file:///etc/passwd'), 'not file:');
+  Check(not IsSafeOAuthEndpoint('http://evil.example/authorize'), 'not plain http elsewhere');
+  Check(not IsSafeOAuthEndpoint('http://127.0.0.1.evil.example/a'), 'not a host that only starts like loopback');
+  Check(not IsSafeOAuthEndpoint('http://user@127.0.0.1/a'), 'not http with userinfo');
+  Check(not IsSafeOAuthEndpoint('https://a.example/`id`'), 'no backticks');
+  Check(not IsSafeOAuthEndpoint('https://a.example/a b'), 'no spaces');
+  Check(not IsSafeOAuthEndpoint('https://a.example/"x'), 'no double quotes');
+  Check(not IsSafeOAuthEndpoint('https://a.example/x'#10'y'), 'no control characters');
+  Check(not IsSafeOAuthEndpoint('https:///path'), 'not without a host');
+  Check(not IsSafeOAuthEndpoint(''), 'not empty');
+
+  { one word for /bin/sh: nothing inside is expanded }
+  Check(ShellSingleQuote('https://a.example/$(id)/`id`') = '''https://a.example/$(id)/`id`''',
+        'substitutions stay inside single quotes: ' + ShellSingleQuote('https://a.example/$(id)/`id`'));
+  Check(ShellSingleQuote('a''b') = '''a''\''''b''', 'a single quote is closed, escaped, reopened: ' +
+        ShellSingleQuote('a''b'));
+  Check(ShellSingleQuote('') = '''''', 'empty is an empty word');
   Check(MCPSignInStateName(msiPending) = 'pending', 'state names');
 end;
 

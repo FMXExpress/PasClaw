@@ -962,6 +962,7 @@ var
 implementation
 
 uses
+  PasClaw.Utils,  { ShellSingleQuote -- the system browser on macOS / Linux }
   PasClaw.JSON;   { a todo_write call's checklist, out of its arguments }
 
 {$R *.fmx}
@@ -7806,23 +7807,33 @@ function libc_system(Command: PAnsiChar): Integer; cdecl;
   external {$IFDEF MACOS}'/usr/lib/libSystem.dylib'{$ELSE}'libc.so.6'{$ENDIF} name 'system';
 {$ENDIF}
 
+(* Only a web address: the URL comes from the MCP server's OAuth metadata
+   (the gateway refuses any other, this checks again), and ShellExecute
+   would run a program or open a file just as readily. *)
+function IsWebAddress(const URL: string): Boolean;
+begin
+  Result := StartsText('https://', URL) or StartsText('http://', URL);
+end;
+
 procedure OpenInSystemBrowser(const URL: string);
 {$IFDEF MSWINDOWS}
 const
   SW_SHOWNORMAL_ = 1;
 begin
+  if not IsWebAddress(URL) then Exit;
   ShellExecuteW(0, 'open', PWideChar(URL), nil, nil, SW_SHOWNORMAL_);
 end;
 {$ELSE}
 var
   Cmd: AnsiString;
 begin
-  { quoted, and the URL's own quotes dropped: it goes through a shell }
+  if not IsWebAddress(URL) then Exit;
+  { system() goes through /bin/sh: the URL is one single-quoted word, in
+    which the shell expands nothing -- not $(...), not backticks }
   {$IFDEF MACOS}
-  Cmd := AnsiString('open "' + StringReplace(URL, '"', '', [rfReplaceAll]) + '"');
+  Cmd := AnsiString('open ' + ShellSingleQuote(URL));
   {$ELSE}
-  Cmd := AnsiString('xdg-open "' + StringReplace(URL, '"', '', [rfReplaceAll]) +
-                    '" >/dev/null 2>&1 &');
+  Cmd := AnsiString('xdg-open ' + ShellSingleQuote(URL) + ' >/dev/null 2>&1 &');
   {$ENDIF}
   libc_system(PAnsiChar(Cmd));
 end;

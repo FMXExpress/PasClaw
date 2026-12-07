@@ -3577,6 +3577,10 @@ function paintNeedsYou(w) {
       } catch {}
       try {
         const j = await api("/v1/mcp/auth", { method: "POST", body: { name: sv.name } });
+        /* only a web address: the tab is on this page's origin until it
+           navigates, so a "javascript:" one would run here */
+        if (!/^https?:\/\//i.test(String(j.authorize_url || "")))
+          throw new Error("its sign-in page is not a web address");
         if (tab && !tab.closed) tab.location.href = j.authorize_url;
         else window.open(j.authorize_url, "_blank");
       } catch (e) {

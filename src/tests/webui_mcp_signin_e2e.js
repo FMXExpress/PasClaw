@@ -101,6 +101,27 @@ async function main() {
     await shot(page, "mcp-signin-card.png");
     console.log("  ok: a server waiting for a sign-in shows Needs sign-in and a Sign in button");
 
+    /* 1b. a sign-in link that is not a web address is never followed: the
+       tab opened in the click is on this page's origin until it navigates,
+       so a "javascript:" one would run here (the gateway refuses them; the
+       page checks again). */
+    const evil = "javascript:opener.document.title='PWNED'//";
+    const hostile = async (p, click) => {
+      await p.route("**/v1/mcp/auth", route => route.request().method() === "POST"
+        ? route.fulfill({ status: 200, contentType: "application/json",
+                          body: JSON.stringify({ name: "arcade2", state: "pending", authorize_url: evil }) })
+        : route.continue());
+      const before = await p.title();
+      await click();
+      await sleep(1500);
+      if ((await p.title()) !== before) fail("a javascript: sign-in link ran in the page");
+      await p.unroute("**/v1/mcp/auth");
+    };
+    await hostile(page, () => row("arcade2").locator(".mcp-auth button[data-mcp-signin]").click());
+    if (!/not a web address/.test(await page.textContent("#mcp-flash")))
+      fail("the MCP tab did not say why the sign-in was refused: " + await page.textContent("#mcp-flash"));
+    console.log("  ok: the MCP tab refuses a sign-in link that is not a web address");
+
     /* 2. Add server: the click opens the tab, the tab signs in */
     await page.click("#mcp-add");
     await until(() => page.isVisible("#mcp-panel #mcp-form"), "the add panel");
@@ -127,6 +148,10 @@ async function main() {
     const text = await desk.locator(".win", { hasText: "Sign in to MCP servers" }).first().textContent();
     if (!/arcade2 needs you to sign in/.test(text)) fail("Needs you does not name arcade2: " + text.slice(0, 300));
     await shot(desk, "desktop-needs-signin.png");
+    desk.on("dialog", d => d.dismiss().catch(() => {}));
+    await hostile(desk, () => signBtn.first().click());
+    console.log("  ok: the desktop's Needs you refuses a sign-in link that is not a web address");
+    await until(() => signBtn.first().isEnabled(), "Sign in to be enabled again");
     await loginRoundTrip(() => signBtn.first().click(), "Needs you");
     await until(async () => (await srv("arcade2")).state === "ready", "arcade2 to connect after the sign-in");
     await until(async () => !(((await get("/v1/needs-you")) || {}).sign_ins || []).length, "Needs you to be empty");
