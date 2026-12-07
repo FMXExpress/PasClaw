@@ -99,6 +99,14 @@ begin
   Result := 'from-B:' + ArgsJSON;
 end;
 
+{ A result far over Indy's 16 KB default line length: the reply is one
+  JSON line, and `__tool` raised "Max line length exceeded" on it. }
+function BigTool(const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  ErrMsg := '';
+  Result := 'big:' + DupStr('0123456789', 10000) + ':end';
+end;
+
 function FailingTool(const ArgsJSON: string; out ErrMsg: string): string;
 begin
   ErrMsg := 'failing tool said no';
@@ -660,6 +668,224 @@ begin
   {$ENDIF}
 end;
 
+{ Bytes as a string, untagged: what the program holds UTF-8 text as. }
+function RawText(const B: array of Byte): string;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(B));
+  for i := 0 to High(B) do Result[i + 1] := Char(B[i]);
+end;
+
+{ S's bytes in an untagged string. Command output comes back tagged UTF-8;
+  comparing it with an untagged needle (or printing it) converts one of
+  them through this process's code page, which has no locale here. }
+function Plain(const S: string): string;
+begin
+  SetLength(Result, Length(S));
+  if Length(S) > 0 then Move(S[1], Result[1], Length(S));
+end;
+
+procedure AssertHasBytes(const Haystack, Needle, Msg: string);
+begin
+  if Pos(Plain(Needle), Plain(Haystack)) <= 0 then
+    Fail_(Msg + ' (bytes "' + Plain(Needle) + '" missing from "' + Copy(Plain(Haystack), 1, 300) + '")');
+end;
+
+function JoinArgs(const A: TArray<string>): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(A) do Result := Result + '[' + A[i] + ']';
+end;
+
+procedure CheckSplit(const CmdLine: string; const Want: array of string);
+var
+  Got: TArray<string>;
+  W: string;
+  i: Integer;
+begin
+  Got := SplitWindowsCommandLine(CmdLine);
+  W := '';
+  for i := 0 to High(Want) do W := W + '[' + Want[i] + ']';
+  AssertEqStr(JoinArgs(Got), W, 'split of ' + CmdLine);
+end;
+
+procedure TestWindowsCommandLine;
+(* What `pasclaw.exe` reads its arguments with on Windows, and what it
+   quotes a child's with. Delphi's ParamStr dropped every quote, so
+   '{\"limit\":2}' from PowerShell arrived as {\limit\:2} and no JSON
+   reached `__tool`. The cases are the C runtime's documented ones. *)
+const
+  Tricky: array[0..15] of string = (
+    '', 'plain', 'a b', '{"limit":2}', '{"q": "a b", "n": [1, 2]}',
+    'C:\a b\', 'C:\a b\\', 'x\"y', '\\server\share\', 'tab'#9'x', '"', '\',
+    '\\"\\', 'quote at end"', 'x "y" z', '-');
+var
+  i: Integer;
+  Line: string;
+  Got: TArray<string>;
+begin
+  CheckSplit('pasclaw.exe __tool x {\"limit\":2}', ['pasclaw.exe', '__tool', 'x', '{"limit":2}']);
+  CheckSplit('pasclaw.exe __tool x "{\"limit\":2}"', ['pasclaw.exe', '__tool', 'x', '{"limit":2}']);
+  CheckSplit('"C:\Program Files\PasClaw\pasclaw.exe" a', ['C:\Program Files\PasClaw\pasclaw.exe', 'a']);
+  CheckSplit('p "abc" d e', ['p', 'abc', 'd', 'e']);
+  CheckSplit('p a\\\b d"e f"g h', ['p', 'a\\\b', 'de fg', 'h']);
+  CheckSplit('p a\\\"b c d', ['p', 'a\"b', 'c', 'd']);
+  CheckSplit('p a\\\\"b c" d e', ['p', 'a\\b c', 'd', 'e']);
+  CheckSplit('p a"b"" c d', ['p', 'ab" c d']);
+  CheckSplit('p "" x', ['p', '', 'x']);
+  CheckSplit('  p   a'#9'b  ', ['p', 'a', 'b']);
+  CheckSplit('', []);
+  { PowerShell's --% with tripled quotes: what the agent tried last }
+  CheckSplit('p {"""limit""":2}', ['p', '{"limit":2}']);
+  { every tricky argument survives the quoting PasClaw gives a child }
+  Line := 'prog.exe';
+  for i := 0 to High(Tricky) do Line := Line + ' ' + WindowsQuoteArg(Tricky[i]);
+  Got := SplitWindowsCommandLine(Line);
+  AssertEqInt(Length(Got), Length(Tricky) + 1, 'every argument back: ' + Line);
+  for i := 0 to High(Tricky) do
+    AssertEqStr(Got[i + 1], Tricky[i], 'argument ' + IntToStr(i) + ' round-trips through ' + Line);
+  AssertEqStr(WindowsQuoteArg('plain'), 'plain', 'a plain word is not quoted');
+  AssertEqStr(WindowsQuoteArg('C:\a b\'), '"C:\a b\\"', 'a trailing backslash is doubled before the closing quote');
+  AssertEqStr(WindowsQuoteArg(''), '""', 'an empty argument is kept');
+  WriteLn('  ok: Windows command lines split and quote by the C runtime''s rules');
+end;
+
+procedure TestToolClientArgsAndLongLines;
+(* The real `pasclaw __tool` (TOOL_RPC_BIN: another build of it, a
+   Windows one under Wine): a reply over 16 KB, a request over 16 KB,
+   arguments from a file (UTF-8, UTF-16), --args-file, standard input
+   and $PASCLAW_TOOL_ARGS, text outside ASCII both ways, the hint on
+   JSON that does not parse, and no [info] lines from the child. *)
+var
+  Reg: TToolRegistry;
+  Srv: TToolRPCServer;
+  T: TTool;
+  Bin, Dir, Out_, Blob, F, Uni: string;
+  Env: TStringList;
+  Code: Integer;
+  B: TBytes;
+  FS: TFileStream;
+  Bom: array[0..1] of Byte;
+
+  { The child's stdout and stderr through a file, read back as raw bytes:
+    RunOneShotWithEnv decodes output to UTF-8, and assigning that here
+    converts it through this process's code page, which has no locale --
+    a check mark would be lost in the test, not in `__tool`. }
+  function Run(const Cmd: string; const ExtraEnv: string = ''): Integer;
+  var
+    Ignored, OutFile: string;
+    FS: TFileStream;
+  begin
+    Env.Clear;
+    Env.Add('PASCLAW_TOOL_RPC_INFO=' + Srv.InfoPath);
+    Env.Add('PASCLAW_PROFILE=stock');
+    if ExtraEnv <> '' then Env.Add(ExtraEnv);
+    OutFile := JoinPath(Dir, 'tool-out.txt');
+    DeleteFile(OutFile);
+    Result := RunOneShotWithEnv('{ ' + Cmd + '; } > ''' + OutFile + ''' 2>&1', '', Env, Ignored);
+    Out_ := '';
+    if FileExists(OutFile) then
+    begin
+      FS := TFileStream.Create(OutFile, fmOpenRead);
+      try
+        SetLength(Out_, FS.Size);
+        if FS.Size > 0 then FS.ReadBuffer(Out_[1], FS.Size);
+      finally
+        FS.Free;
+      end;
+    end;
+  end;
+
+begin
+  {$IFDEF UNIX}
+  Bin := GetEnvironmentVariable('TOOL_RPC_BIN');
+  if Bin = '' then Bin := ExpandFileName('build/pasclaw');
+  if not FileExists(Bin) then
+  begin
+    WriteLn('  skipping __tool args test: needs build/pasclaw');
+    Exit;
+  end;
+  Dir := ExpandFileName(JoinPath(GetHome, 'run'));
+  ForceDirectories(Dir);
+  Reg := MakeRegistryWith(@EchoA, 'echo');
+  Env := TStringList.Create;
+  try
+    T.Name := 'big'; T.Description := 'test'; T.Schema := '{"type":"object"}';
+    T.Handler := @BigTool; T.HandlerObj := nil; T.IsCore := True; T.Category := tcReadOnly;
+    Reg.Register(T);
+    Srv := TToolRPCServer.Create(Reg, TestInfoPath('args'));
+    try
+      Srv.Start;
+
+      Code := Run('"' + Bin + '" __tool big ''{}''');
+      AssertEqInt(Code, 0, 'a reply over 16 KB: exit 0: ' + Copy(Out_, 1, 300));
+      AssertContains(Out_, ':end', 'a reply over 16 KB arrives whole');
+      AssertTrue(Length(Out_) > 100000, 'a reply over 16 KB arrives whole (' + IntToStr(Length(Out_)) + ' bytes)');
+      AssertTrue(Pos('[info]', Out_) = 0, 'no [info] lines from a tool call: ' + Copy(Out_, 1, 200));
+
+      { plain bytes, as the program holds text: a literal outside ASCII, or
+        a string tagged UTF-8, is converted through the test's code page on
+        its way into the command line and loses the check mark }
+      Uni := RawText([$68, $C3, $A9, $6C, $6C, $6F, $20, $E2, $9C, $93]);   { héllo ✓ }
+      Code := Run('"' + Bin + '" __tool echo ''{"q":"' + Uni + '"}''');
+      AssertEqInt(Code, 0, 'non-ASCII: exit 0: ' + Out_);
+      AssertHasBytes(Out_, Uni, 'text outside ASCII goes there and back');
+
+      F := JoinPath(Dir, 'args-utf8.json');
+      Blob := DupStr('abcdefghij', 4000);
+      WriteFileText(F, '{"blob":"' + Blob + '","n":1}');
+      Code := Run('"' + Bin + '" __tool echo @' + F);
+      AssertEqInt(Code, 0, '@file: exit 0: ' + Copy(Out_, 1, 300));
+      AssertContains(Out_, Blob, 'a request over 16 KB, from @file, reaches the tool');
+
+      Code := Run('"' + Bin + '" __tool echo --args-file ' + F);
+      AssertContains(Out_, Blob, '--args-file reads the same file');
+
+      { UTF-16 LE with its BOM: Windows PowerShell 5.1's `>` }
+      F := JoinPath(Dir, 'args-utf16.json');
+      B := TEncoding.Unicode.GetBytes(UnicodeString('{"q":"wide ') + WideChar($2713) + UnicodeString('"}'));
+      Bom[0] := $FF;
+      Bom[1] := $FE;
+      FS := TFileStream.Create(F, fmCreate);
+      try
+        FS.WriteBuffer(Bom, 2);
+        FS.WriteBuffer(B[0], Length(B));
+      finally
+        FS.Free;
+      end;
+      Code := Run('"' + Bin + '" __tool echo @' + F);
+      AssertHasBytes(Out_, 'wide ' + RawText([$E2, $9C, $93]), 'a UTF-16 file is read as text');
+
+      Code := Run('printf ''%s'' ''{"q":"from stdin"}'' | "' + Bin + '" __tool echo -');
+      AssertContains(Out_, 'from stdin', '- reads standard input: ' + Out_);
+
+      Code := Run('"' + Bin + '" __tool echo --args-env', 'PASCLAW_TOOL_ARGS={"q":"from env ' + Uni + '"}');
+      AssertHasBytes(Out_, 'from env ' + Uni, '--args-env reads $PASCLAW_TOOL_ARGS');
+
+      (* what Windows made of '{\"limit\":2}' before *)
+      Code := Run('"' + Bin + '" __tool echo ''{\limit\:2}''');
+      AssertEqInt(Code, 2, 'JSON that does not parse exits 2');
+      AssertContains(Out_, '@args.json', 'and says how else to pass it: ' + Out_);
+
+      Code := Run('"' + Bin + '" __tool echo @' + JoinPath(Dir, 'no-such.json'));
+      AssertEqInt(Code, 2, 'a missing @file exits 2');
+      AssertContains(Out_, 'no arguments file', 'and names it: ' + Out_);
+    finally
+      Srv.Free;
+    end;
+  finally
+    Env.Free;
+    Reg.Free;
+  end;
+  WriteLn('  ok: `pasclaw __tool`: long lines both ways, @file / --args-file / - / --args-env, UTF-16, non-ASCII, the hint, no [info]');
+  {$ELSE}
+  WriteLn('  skipping __tool args test: POSIX-only harness');
+  {$ENDIF}
+end;
+
 procedure TestDiscoverFailsWithoutEnvVar;
 { DiscoverRunningRPC reads PASCLAW_TOOL_RPC_INFO. The Makefile
   target doesn't set it, so a fresh test run sees an empty env var
@@ -692,5 +918,7 @@ begin
   TestAdvertisedHostReachesTheServer;
   TestUnbindableBindIPFallsBackToLoopback;
   TestToolClientDialsTheAdvertisedHost;
+  TestWindowsCommandLine;
+  TestToolClientArgsAndLongLines;
   WriteLn('tool_rpc_tests: OK');
 end.

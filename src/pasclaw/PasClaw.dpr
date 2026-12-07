@@ -107,8 +107,11 @@ begin
 
   if not (IsStdioMCPInvocation or IsQuietInvocation) then
     PrintBanner;
-  if IsQuietInvocation then
-    { --quiet / -q also clamps the logger to error level so the
+  if IsQuietInvocation or ((ParamCount >= 1) and (ParamStr(1) = '__tool')) then
+    { `__tool` (a script's call back into the parent's tools) prints
+      the tool's result and its own errors and nothing else: every call
+      printed "[info] config: profile ... applied" before.
+      --quiet / -q also clamps the logger to error level so the
       [info] / [debug] noise that LoadConfig + ConnectMCP +
       Search.Factory emit during agent startup ("web_search disabled",
       "mcp[<name>] cache hit", color-detect chatter, etc.) doesn't

@@ -85,11 +85,38 @@ function TrimQuotes(const S: string): string;
   single quote in S written '\''. For a command line that must go through
   /bin/sh (libc's system) with text from elsewhere in it. }
 function ShellSingleQuote(const S: string): string;
+
+(* S as one argument of a Windows command line, quoted the way the C
+   runtime and CommandLineToArgvW read it back: in double quotes when it
+   is empty or has a space, tab or quote; a quote inside as \", and the
+   backslashes before a quote or the closing quote doubled. The inverse
+   of SplitWindowsCommandLine. Pure, for the unit test. *)
+function WindowsQuoteArg(const S: string): string;
+
+(* A Windows command line split into its arguments by the C runtime's
+   rules (what CommandLineToArgvW, Python, PowerShell 7 and Node expect a
+   program to do): arguments end at a space or tab outside quotes; 2n
+   backslashes before a quote are n and the quote opens or closes quoting,
+   2n+1 are n and a literal quote; other backslashes are literal; inside
+   quotes "" is a literal quote. The program name, the first item, is read
+   up to a space outside quotes with no escapes. Pure, for the unit test. *)
+function SplitWindowsCommandLine(const CmdLine: string): TArray<string>;
+
+(* This process's arguments, without the program name. On Windows they are
+   read from the command line by SplitWindowsCommandLine: Delphi's
+   ParamStr treats every quote as a toggle and drops it, so an argument
+   with a quote in it -- JSON for `pasclaw __tool` -- could not reach a
+   command at all ('{\"limit\":2}' arrived as {\limit\:2}). Elsewhere,
+   ParamStr: the kernel hands over the array as is. *)
+function ProgramArgs: TArray<string>;
 function EnsureDir(const Path: string): Boolean;
 function ExpandHome(const Path: string): string;
 function HomeDir: string;
 function JoinPath(const A, B: string): string;
 function FileExistsCI(const Path: string): Boolean;
+{ UTF-8 bytes as a string, with no trip through the system code page:
+  FPC keeps the bytes and tags them CP_UTF8, Delphi decodes. Never raises. }
+function UTF8BytesToStr(const B: TBytes): string;
 function ReadFileText(const Path: string): string;
 { True when B is well-formed UTF-8 (used by ReadFileText to pick a Latin-1
   fallback for non-UTF-8 files; exposed for tests). }
@@ -515,6 +542,153 @@ begin
   Result := #39 + StringReplace(S, #39, #39'\'#39#39, [rfReplaceAll]) + #39;
 end;
 
+function WindowsQuoteArg(const S: string): string;
+var
+  i, K, N: Integer;
+  NeedQuotes: Boolean;
+begin
+  NeedQuotes := S = '';
+  for i := 1 to Length(S) do
+    if CharInSet(S[i], [' ', #9, #10, #11, '"']) then
+    begin
+      NeedQuotes := True;
+      Break;
+    end;
+  if not NeedQuotes then Exit(S);
+  Result := '"';
+  N := Length(S);
+  i := 1;
+  while i <= N do
+  begin
+    K := 0;
+    while (i + K <= N) and (S[i + K] = '\') do Inc(K);
+    if i + K > N then
+    begin
+      { trailing backslashes: doubled, so the closing quote stays one }
+      Result := Result + DupStr('\', 2 * K);
+      Break;
+    end;
+    if S[i + K] = '"' then
+      Result := Result + DupStr('\', 2 * K + 1) + '"'
+    else
+      Result := Result + DupStr('\', K) + S[i + K];
+    i := i + K + 1;
+  end;
+  Result := Result + '"';
+end;
+
+function SplitWindowsCommandLine(const CmdLine: string): TArray<string>;
+var
+  i, K, N: Integer;
+  InQuote: Boolean;
+  Arg: string;
+  Count: Integer;
+
+  procedure Add(const A: string);
+  begin
+    if Count = Length(Result) then SetLength(Result, Count * 2 + 4);
+    Result[Count] := A;
+    Inc(Count);
+  end;
+
+begin
+  Result := nil;
+  Count := 0;
+  N := Length(CmdLine);
+  i := 1;
+  while (i <= N) and CharInSet(CmdLine[i], [' ', #9]) do Inc(i);
+  if i > N then Exit;
+  { the program name: quotes toggle, no escapes }
+  Arg := '';
+  InQuote := False;
+  while (i <= N) and (InQuote or not CharInSet(CmdLine[i], [' ', #9])) do
+  begin
+    if CmdLine[i] = '"' then InQuote := not InQuote
+    else Arg := Arg + CmdLine[i];
+    Inc(i);
+  end;
+  Add(Arg);
+  while True do
+  begin
+    while (i <= N) and CharInSet(CmdLine[i], [' ', #9]) do Inc(i);
+    if i > N then Break;
+    Arg := '';
+    InQuote := False;
+    while (i <= N) and (InQuote or not CharInSet(CmdLine[i], [' ', #9])) do
+    begin
+      if CmdLine[i] = '\' then
+      begin
+        K := 0;
+        while (i + K <= N) and (CmdLine[i + K] = '\') do Inc(K);
+        if (i + K <= N) and (CmdLine[i + K] = '"') then
+        begin
+          Arg := Arg + DupStr('\', K div 2);
+          if Odd(K) then
+          begin
+            Arg := Arg + '"';
+            i := i + K + 1;
+          end
+          else
+            i := i + K;   { the quote, next, opens or closes quoting }
+        end
+        else
+        begin
+          Arg := Arg + DupStr('\', K);
+          i := i + K;
+        end;
+      end
+      else if CmdLine[i] = '"' then
+      begin
+        if InQuote and (i < N) and (CmdLine[i + 1] = '"') then
+        begin
+          Arg := Arg + '"';
+          Inc(i, 2);
+        end
+        else
+        begin
+          InQuote := not InQuote;
+          Inc(i);
+        end;
+      end
+      else
+      begin
+        Arg := Arg + CmdLine[i];
+        Inc(i);
+      end;
+    end;
+    Add(Arg);
+  end;
+  SetLength(Result, Count);
+end;
+
+{$IFDEF MSWINDOWS}
+function GetCommandLineW: PWideChar; stdcall; external 'kernel32.dll' name 'GetCommandLineW';
+{$ENDIF}
+
+function ProgramArgs: TArray<string>;
+var
+  i: Integer;
+  {$IFDEF MSWINDOWS}
+  All: TArray<string>;
+  {$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  {$IFDEF FPC}
+  All := SplitWindowsCommandLine(string(UTF8Encode(UnicodeString(GetCommandLineW))));
+  {$ELSE}
+  All := SplitWindowsCommandLine(string(GetCommandLineW));
+  {$ENDIF}
+  if Length(All) > 0 then
+  begin
+    SetLength(Result, Length(All) - 1);
+    for i := 1 to High(All) do Result[i - 1] := All[i];
+    Exit;
+  end;
+  {$ENDIF}
+  SetLength(Result, ParamCount);
+  for i := 1 to ParamCount do Result[i - 1] := ParamStr(i);
+end;
+
 function HomeDir: string;
 begin
   Result := SysUtils.GetEnvironmentVariable('HOME');
@@ -561,8 +735,6 @@ begin
   Result := P;
   {$ENDIF}
 end;
-
-function UTF8BytesToStr(const B: TBytes): string; forward;
 
 function Utf8SafeTruncate(const S: string; MaxLen: Integer): string;
 var

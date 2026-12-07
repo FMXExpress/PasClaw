@@ -367,10 +367,23 @@ function ScriptPrologue(const Lang: string): string;
    instead of spelling the binary and the subcommand. $PASCLAW_BIN is the
    running executable (set in the script's env by Tool_ExecuteCodeImpl);
    the fallback is a `pasclaw` on PATH. One line, so line numbers in the
-   model's own script shift by exactly one. *)
+   model's own script shift by exactly one.
+
+   PowerShell's `tool` hands the JSON over in $env:PASCLAW_TOOL_ARGS
+   (`__tool <name> --args-env`), not on the command line: Windows
+   PowerShell 5.1 passes '{"limit":2}' to a program as {"limit":2} with
+   its quotes unescaped, which any program reads as {limit:2}. A
+   hashtable or object is turned into JSON (`tool x @{limit=2}`).
+   --catalog, and an argument that is already one of __tool's own forms
+   (-, @file, --args-file, --args-env), go through as they are. *)
 begin
   if (Lang = 'powershell') or (Lang = 'pwsh') then
-    Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; & $b __tool @args }'
+    Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; ' +
+              'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'' -and "$($args[1])" -notmatch ''^(-$|@|--args-)'') { ' +
+              '$j = $args[1]; if ($j -isnot [string]) { $j = ConvertTo-Json -InputObject $j -Compress -Depth 32 }; ' +
+              '$env:PASCLAW_TOOL_ARGS = $j; try { & $b __tool $args[0] --args-env } ' +
+              'finally { Remove-Item Env:PASCLAW_TOOL_ARGS -ErrorAction SilentlyContinue } } ' +
+              'else { & $b __tool @args } }'
   else
     (* No parameter-expansion braces here: the denylist rejects them in
        the model's own code, and the prologue should not be the one

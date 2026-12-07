@@ -127,11 +127,15 @@ begin
 end;
 
 function CollectArgs: TStringList;
+{ ProgramArgs, not ParamStr: on Windows ParamStr drops every quote, so
+  JSON never reached `__tool` (or any other command). }
 var
+  A: TArray<string>;
   i: Integer;
 begin
   Result := TStringList.Create;
-  for i := 1 to ParamCount do Result.Add(ParamStr(i));
+  A := ProgramArgs;
+  for i := 0 to High(A) do Result.Add(A[i]);
 end;
 
 function ToArray(L: TStringList; StartIdx: Integer): TArray<string>;
