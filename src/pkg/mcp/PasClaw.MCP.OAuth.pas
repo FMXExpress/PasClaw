@@ -358,7 +358,7 @@ begin
   L := TStringList.Create;
   try
     L.Text := ReadFileText(Path);
-    Obj := TJsonObject.Parse(L.Text);
+    Obj := JsonTryParse(L.Text);
     if Obj = nil then
     begin
       ErrMsg := 'unparseable token file at ' + Path;
@@ -719,7 +719,7 @@ begin
     Why := '';
     if (Fetched.StatusCode >= 200) and (Fetched.StatusCode < 300) then
     begin
-      Obj := TJsonObject.Parse(Fetched.Body);
+      Obj := JsonTryParse(Fetched.Body);
       if Obj = nil then
         Why := 'not JSON'
       else
@@ -772,7 +772,7 @@ begin
     Why := '';
     if (Fetched.StatusCode >= 200) and (Fetched.StatusCode < 300) then
     begin
-      Obj := TJsonObject.Parse(Fetched.Body);
+      Obj := JsonTryParse(Fetched.Body);
       if Obj = nil then
         Why := 'not JSON'
       else
@@ -882,7 +882,7 @@ begin
                      [Resp.StatusCode, Copy(Resp.Body, 1, 200)]);
     Exit;
   end;
-  RObj := TJsonObject.Parse(Resp.Body);
+  RObj := JsonTryParse(Resp.Body);
   if RObj = nil then
   begin
     ErrMsg := 'registration response not JSON';
@@ -1289,7 +1289,7 @@ var
 begin
   Result := False;
   ErrMsg := '';
-  Obj := TJsonObject.Parse(Body);
+  Obj := JsonTryParse(Body);
   if Obj = nil then
   begin
     ErrMsg := 'token response not JSON: ' + Copy(Body, 1, 200);
