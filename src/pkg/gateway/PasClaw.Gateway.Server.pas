@@ -170,6 +170,8 @@ type
       (the gateway without --no-mcp): a saved config may then connect a
       server it adds or turns on, live (SetMCPLive). }
     FMCPLive:          Boolean;
+    { mcp_sign_in is in FRegistry (EnsureSignInTool) }
+    FSignInTool:       Boolean;
     FMCPOnly:          Boolean;
     (* Apps-only listener. When a gateway is spun up with --apps-port, this
        second listener serves ONLY generated app content -- /apps/*, /pages/*,
@@ -260,6 +262,28 @@ type
     { GET /v1/mcp/catalog: the bundled catalog, for the MCP tab's "Add from
       catalog". }
     procedure HandleMCPCatalog(AResp: TIdHTTPResponseInfo);
+    (* ---- MCP sign-ins (PasClaw.MCP.SignIn) ----
+       POST /v1/mcp/auth {"name"}: start (or rejoin) a server's OAuth
+       sign-in, answering with the authorize URL to send a browser to.
+       GET /v1/mcp/auth?name=: where it is. POST /v1/mcp/auth/redirect
+       {"name","address"}: the address a browser on another machine ended
+       on. POST /v1/mcp/reconnect {"name"}: connect a failed server again
+       (signed in from the CLI meanwhile). *)
+    procedure HandleMCPAuth(ARequest: TIdHTTPRequestInfo;
+                            AResp: TIdHTTPResponseInfo; const Doc: string);
+    procedure HandleMCPReconnect(ARequest: TIdHTTPRequestInfo;
+                                 AResp: TIdHTTPResponseInfo);
+    { The saved entry for an MCP server, its env markers resolved, as a start
+      would get it. }
+    function FindMCPEntry(const Name: string; out S: TMCPServer): Boolean;
+    { The sign-in's hook: the server connects again, now with its token. }
+    procedure MCPSignedIn(const Name: string);
+    { mcp_sign_in, the agent's way to hand the person a sign-in link;
+      registered once a server could need one (EnsureSignInTool). }
+    function MCPSignInTool(const ArgsJSON: string; out ErrMsg: string): string;
+    procedure EnsureSignInTool(Cfg: TConfig);
+    { The system text naming the servers waiting for a sign-in ('' none). }
+    function MCPSignInChatNote: string;
     { After a saved config: connect each enabled server this process has not
       started (when FMCPLive), and name the saved MCP changes that wait for
       a restart. Both lists are JSON arrays of names. }
@@ -879,6 +903,7 @@ uses
   PasClaw.Workflow.App,       { POST /v1/workflows/<id>/app; the app action `workflow` }
   PasClaw.Apps.Errors,        { AppErrorsSessionNote -- a project chat sees its app's errors }
   PasClaw.MCP.Bridge,         { MCPCallStructured -- replicate search/model proxy }
+  PasClaw.MCP.SignIn,         { OAuth sign-ins from the web UI, the desktops, the agent }
   PasClaw.MCP.Catalog,        { KnownMCPServers -- GET /v1/mcp/catalog }
   PasClaw.Tools.Types,        { TTool -- MCP tool enumeration for the palette }
   PasClaw.Skills.Zip,       { PackDirToZip -- workspace export download }
@@ -2025,6 +2050,10 @@ begin
     go BEFORE the listener comes down -- Indy waits for every request
     thread, and one waiting on a turn would hold it for its timeout. }
   CloseMCPAskTurns;
+  { Sign-ins waiting on a browser: stopped and waited for, so none
+    reconnects a server into the registry the command is about to free. }
+  OnMCPSignedIn := nil;
+  MCPSignInShutdown;
   if FStarted then
   try
     FHTTP.Active := False;
@@ -2424,6 +2453,11 @@ begin
     else if (ARequest.Command = 'POST') and ((Doc = '/v1/rerank') or (Doc = '/rerank') or (Doc = '/v2/rerank')) then HandleRerank(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/providers/catalog') then HandleProvidersCatalog(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
+    else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
+            ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
+      HandleMCPAuth(ARequest, AResponse, Doc)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/mcp/reconnect') then
+      HandleMCPReconnect(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/cron')    then HandleCronList(AResponse)
     else if (Doc = '/v1/background') or (Copy(Doc, 1, 15) = '/v1/background/') then
       HandleBackground(Doc, ARequest, AResponse)
@@ -2732,7 +2766,8 @@ begin
     { The same system text the turn gets, the app's runtime errors
       included (see the chat route), so the breakdown counts them. }
     if not ComposeChatSystem(FCfg, Req.GetStr('system', '') +
-                             AppErrorsSessionNote(ReqSession), Input.WorkState,
+                             AppErrorsSessionNote(ReqSession) + MCPSignInChatNote,
+                             Input.WorkState,
                              Input.ToolsEnabled, Mode, Msgs, Input.Sections,
                              SysPrompt) then
       Input.WorkState := '';
@@ -2815,6 +2850,289 @@ end;
 procedure TGatewayServer.SetMCPLive(V: Boolean);
 begin
   FMCPLive := V;
+  if V and (FRegistry <> nil) then
+  begin
+    { a sign-in that finishes connects its server again, here }
+    OnMCPSignedIn := MCPSignedIn;
+    EnsureSignInTool(FCfg);
+  end;
+end;
+
+{ An HTTP server with no Authorization of its own (args, or an
+  Authorization in env): the kind that signs in with OAuth. }
+function MCPEntrySignsIn(const S: TMCPServer): Boolean;
+var
+  C: string;
+begin
+  C := LowerCase(Trim(S.Cmd));
+  Result := ((Copy(C, 1, 7) = 'http://') or (Copy(C, 1, 8) = 'https://')) and
+            (Trim(S.Args) = '') and (Pos('authorization=', LowerCase(S.Env)) = 0);
+end;
+
+function TGatewayServer.FindMCPEntry(const Name: string; out S: TMCPServer): Boolean;
+var
+  Body: string;
+  Resolved: TConfig;
+  i: Integer;
+begin
+  Result := False;
+  S := Default(TMCPServer);
+  FApplyLock.Acquire;
+  try
+    Body := FCfg.ToJSON;
+  finally
+    FApplyLock.Release;
+  end;
+  Body := SavedConfigJSON(Body);
+  Resolved := TConfig.Create;
+  try
+    try
+      Resolved.FromJSON(ExpandEnvVarsInJSON(Body));
+    except
+      Exit;
+    end;
+    for i := 0 to High(Resolved.MCPServers) do
+      if SameText(Resolved.MCPServers[i].Name, Name) then
+      begin
+        S := Resolved.MCPServers[i];
+        Exit(True);
+      end;
+  finally
+    Resolved.Free;
+  end;
+end;
+
+procedure TGatewayServer.MCPSignedIn(const Name: string);
+var
+  S: TMCPServer;
+  Why: string;
+begin
+  if (FRegistry = nil) or not FindMCPEntry(Name, S) then Exit;
+  if not S.Enabled then Exit;
+  if ReconnectMCPServer(S, FCfg, FRegistry, Why) then
+    LogInfo('gateway: mcp[%s] signed in -- connecting again', [Name])
+  else if (not MCPServerStarted(Name)) and FMCPLive then
+  begin
+    if ConnectMCPServerLive(S, FCfg, FRegistry) then
+      LogInfo('gateway: mcp[%s] signed in -- connecting', [Name]);
+  end
+  else
+    LogDebug('gateway: mcp[%s] signed in; not reconnected: %s', [Name, Why]);
+end;
+
+procedure TGatewayServer.EnsureSignInTool(Cfg: TConfig);
+var
+  T: TTool;
+  i: Integer;
+  Any: Boolean;
+begin
+  if FSignInTool or (FRegistry = nil) or (Cfg = nil) then Exit;
+  Any := False;
+  for i := 0 to High(Cfg.MCPServers) do
+    if Cfg.MCPServers[i].Enabled and MCPEntrySignsIn(Cfg.MCPServers[i]) then
+      Any := True;
+  if not Any then Exit;
+  T := Default(TTool);
+  T.Name := 'mcp_sign_in';
+  T.Description :=
+    'Get a sign-in link for an MCP server that needs the user to sign in ' +
+    '(OAuth) before its tools load -- the system prompt lists those. Give the ' +
+    'user the link; once they sign in, the server''s tools load by themselves.';
+  T.Schema :=
+    '{"type":"object","properties":{"server":{"type":"string",' +
+    '"description":"the MCP server''s name, as configured"}},"required":["server"]}';
+  T.Handler := nil;
+  T.HandlerObj := MCPSignInTool;
+  T.IsCore := False;
+  FRegistry.Register(T);
+  FSignInTool := True;
+end;
+
+function TGatewayServer.MCPSignInChatNote: string;
+var
+  Live: TMCPServerStatusArray;
+  Names: array of string;
+  i: Integer;
+begin
+  Result := '';
+  if FRegistry = nil then Exit;
+  Live := MCPServerStatuses;
+  SetLength(Names, 0);
+  for i := 0 to High(Live) do
+    if Live[i].NeedsAuth then
+    begin
+      SetLength(Names, Length(Names) + 1);
+      Names[High(Names)] := Live[i].Name;
+    end;
+  Result := MCPSignInNote(Names, FSignInTool);
+end;
+
+function TGatewayServer.MCPSignInTool(const ArgsJSON: string; out ErrMsg: string): string;
+var
+  Args: TJsonObject;
+  Name, Err: string;
+  S: TMCPServer;
+  Info: TMCPSignIn;
+  Live: TMCPServerStatusArray;
+  i: Integer;
+begin
+  Result := '';
+  ErrMsg := '';
+  Name := '';
+  try Args := TJsonObject.Parse(ArgsJSON); except Args := nil; end;
+  if Args <> nil then
+  try
+    Name := Trim(Args.GetStr('server', ''));
+  finally
+    Args.Free;
+  end;
+  if Name = '' then
+  begin
+    ErrMsg := 'mcp_sign_in needs "server": the MCP server''s name';
+    Exit;
+  end;
+  if not FindMCPEntry(Name, S) then
+  begin
+    ErrMsg := 'no MCP server named "' + Name + '" is configured';
+    Exit;
+  end;
+  if not MCPEntrySignsIn(S) then
+  begin
+    ErrMsg := Name + ' does not sign in with OAuth (it is not an HTTP server, ' +
+              'or it has an Authorization configured)';
+    Exit;
+  end;
+  Live := MCPServerStatuses;
+  for i := 0 to High(Live) do
+    if SameText(Live[i].Name, Name) and (Live[i].State = 'ready') then
+    begin
+      Result := Name + ' is signed in and connected already; its tools are ' +
+                'named ' + Name + '__<tool>.';
+      Exit;
+    end;
+  if not MCPSignInStart(Name, S.Cmd, FCfg.MCPOAuthClientMetadataURL, Info, Err) then
+  begin
+    ErrMsg := 'cannot start a sign-in to ' + Name + ': ' + Err;
+    Exit;
+  end;
+  Result :=
+    'Sign-in link for ' + Name + ':' + #10 + Info.AuthorizeURL + #10#10 +
+    'Give the user this link as a link they can click (keep it whole). It opens ' +
+    Name + '''s sign-in page; once they approve, their browser comes back to ' +
+    'PasClaw on this computer and ' + Name + '''s tools load by themselves within ' +
+    'a few seconds, with no restart. The link is good for ' +
+    IntToStr(SignInWaitMs div 60000) + ' minutes. If their browser is on another ' +
+    'computer, the page it ends on will not load: they paste that page''s address ' +
+    'into Settings > MCP, beside ' + Name + '.';
+end;
+
+procedure TGatewayServer.HandleMCPAuth(ARequest: TIdHTTPRequestInfo;
+                                       AResp: TIdHTTPResponseInfo; const Doc: string);
+var
+  Req, Root: TJsonObject;
+  Name, Address, Err: string;
+  S: TMCPServer;
+  Info: TMCPSignIn;
+begin
+  Name := '';
+  Address := '';
+  if ARequest.Command = 'GET' then
+    Name := Trim(ARequest.Params.Values['name'])
+  else
+  begin
+    try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+    if Req <> nil then
+    try
+      Name := Trim(Req.GetStr('name', ''));
+      Address := Trim(Req.GetStr('address', ''));
+    finally
+      Req.Free;
+    end;
+  end;
+  if Name = '' then
+  begin
+    WriteJSON(AResp, 400, '{"error":"name the MCP server: \"name\""}');
+    Exit;
+  end;
+
+  if Doc = '/v1/mcp/auth/redirect' then
+  begin
+    if not MCPSignInSubmit(Name, Address, Err) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"' + JsonEscape(Err) + '"}');
+      Exit;
+    end;
+    WriteJSON(AResp, 200, '{"ok":true}');
+    Exit;
+  end;
+
+  if ARequest.Command = 'POST' then
+  begin
+    if not FindMCPEntry(Name, S) then
+    begin
+      WriteJSON(AResp, 404, '{"error":"no MCP server named \"' + JsonEscape(Name) + '\""}');
+      Exit;
+    end;
+    if not MCPEntrySignsIn(S) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"' + JsonEscape(Name + ' does not sign in with ' +
+        'OAuth: it is not an HTTP server, or it has an Authorization configured') + '"}');
+      Exit;
+    end;
+    if not MCPSignInStart(Name, S.Cmd, FCfg.MCPOAuthClientMetadataURL, Info, Err) then
+    begin
+      LogWarn('gateway: mcp[%s] sign-in did not start: %s', [Name, Err]);
+      WriteJSON(AResp, 502, '{"error":"' + JsonEscape(Err) + '"}');
+      Exit;
+    end;
+  end
+  else
+    Info := MCPSignInInfo(Name);
+
+  Root := TJsonObject.Create;
+  try
+    Root.PutStr('name', Name);
+    Root.PutStr('state', MCPSignInStateName(Info.State));
+    if Info.AuthorizeURL <> '' then Root.PutStr('authorize_url', Info.AuthorizeURL);
+    if Info.RedirectURI <> '' then Root.PutStr('redirect_uri', Info.RedirectURI);
+    if Info.Error <> '' then Root.PutStr('error', Info.Error);
+    WriteJSON(AResp, 200, Root.ToJSON);
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleMCPReconnect(ARequest: TIdHTTPRequestInfo;
+                                            AResp: TIdHTTPResponseInfo);
+var
+  Req: TJsonObject;
+  Name, Why: string;
+  S: TMCPServer;
+begin
+  Name := '';
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req <> nil then
+  try
+    Name := Trim(Req.GetStr('name', ''));
+  finally
+    Req.Free;
+  end;
+  if (Name = '') or not FindMCPEntry(Name, S) then
+  begin
+    WriteJSON(AResp, 404, '{"error":"no MCP server named \"' + JsonEscape(Name) + '\""}');
+    Exit;
+  end;
+  if (FRegistry = nil) or not FMCPLive then
+  begin
+    WriteJSON(AResp, 409, '{"error":"MCP servers are not connected by this gateway"}');
+    Exit;
+  end;
+  if not ReconnectMCPServer(S, FCfg, FRegistry, Why) then
+  begin
+    WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Why) + '"}');
+    Exit;
+  end;
+  WriteJSON(AResp, 200, '{"started":true}');
 end;
 
 procedure TGatewayServer.HandleMCPList(AResp: TIdHTTPResponseInfo);
@@ -2822,6 +3140,7 @@ var
   Root: TJsonObject;
   Arr: TJsonArray;
   Item: TJsonObject;
+  SignIn: TMCPSignIn;
   i, j: Integer;
   Live: TMCPServerStatusArray;
   Seen: array of Boolean;
@@ -2837,6 +3156,14 @@ var
     Item.PutStr('server_name',      L.ServerName);
     Item.PutStr('server_version',   L.ServerVersion);
     if L.Error <> '' then Item.PutStr('error', L.Error);
+    { a sign-in would fix it (the MCP tab's Sign in), and where one is }
+    if L.NeedsAuth then Item.PutBool('needs_auth', True);
+    SignIn := MCPSignInInfo(L.Name);
+    if SignIn.State <> msiNone then
+    begin
+      Item.PutStr('sign_in', MCPSignInStateName(SignIn.State));
+      if SignIn.Error <> '' then Item.PutStr('sign_in_error', SignIn.Error);
+    end;
   end;
 
 begin
@@ -3037,6 +3364,8 @@ begin
     else if Changed(NewCfg.MCPServers[i]) then
       AddTo(LaterJSON, NewCfg.MCPServers[i].Name);
   end;
+  { a server added now may want a sign-in: the agent's way to one }
+  if FMCPLive then EnsureSignInTool(NewCfg);
   { Removed while it runs: it keeps running until the restart. }
   for j := 0 to High(Live) do
   begin
@@ -10588,8 +10917,12 @@ begin
        last loaded: the errors go in with the system text, so the model
        starts from "TypeError: ... at game.js:901" rather than from the
        user's symptom (PasClaw.Apps.Errors). Nothing is added otherwise. *)
+    (* And while an MCP server waits for a sign-in, its name, so a chat that
+       wants it can hand the person the link (mcp_sign_in) instead of not
+       knowing the server exists. *)
     if ComposeChatSystem(FCfg, Req.GetStr('system', '') +
-                         AppErrorsSessionNote(ReqSession), WorkState,
+                         AppErrorsSessionNote(ReqSession) + MCPSignInChatNote,
+                         WorkState,
                          LoopCfg.Registry <> nil, LoopCfg.Mode, Msgs,
                          PromptSections, ComposedSystem) then
       LoopCfg.Options.SystemPrompt := ComposedSystem;

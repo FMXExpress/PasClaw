@@ -63,6 +63,8 @@ type
     FHeaderTools: TStringList;
     FHeaderLock: TCriticalSection;
     FHeadersKnown: Boolean;
+    { the last answer was a 401 that a sign-in would fix (NeedsAuth) }
+    FNeedsAuth: Boolean;
     function ResolveAuth: string;
     procedure LearnTool(const Tool: TMCPTool);
     function ParamHeadersOf(const ParamsJSON: string): TArray<string>;
@@ -77,6 +79,7 @@ type
     constructor Create(const Name, URL, AuthHeader: string);
     destructor Destroy; override;
     procedure SetKnownTools(const Tools: TMCPToolArray); override;
+    function NeedsAuth: Boolean; override;
   end;
 
 { The JSON-RPC message in an SSE body that answers request Id (a matching
@@ -449,6 +452,9 @@ begin
   end;
 
   Result.HttpStatus := Resp.StatusCode;
+  { set from every answer, a JSON-RPC error with a 401 included: a later
+    success clears it }
+  FNeedsAuth := (Resp.StatusCode = 401) and (FAuth = '');
   Got := SSEResponseFor(Resp.Body, Id);
 
   if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
@@ -469,9 +475,15 @@ begin
     end;
     LogDebug('mcp-http[%s] %s status=%d body=%s',
              [FName, Method, Resp.StatusCode, Copy(Resp.Body, 1, 200)]);
-    if Resp.StatusCode = 401 then
-      Result.Err := Format('HTTP 401 unauthorized (run `pasclaw mcp auth %s` ' +
-                           'if this server uses OAuth)', [FName])
+    (* No Authorization configured for it, so OAuth is the way in: a
+       person signs in (the web UI's MCP tab, Needs you on the desktops,
+       a link from the agent, `pasclaw mcp auth`). A configured header
+       that is refused is a wrong key, not a sign-in. *)
+    if FNeedsAuth then
+      Result.Err := Format('HTTP 401 unauthorized: %s needs you to sign in ' +
+                           '(the MCP tab''s Sign in, or `pasclaw mcp auth %s`)', [FName, FName])
+    else if Resp.StatusCode = 401 then
+      Result.Err := 'HTTP 401 unauthorized: the server refused the configured Authorization'
     else if Resp.StatusCode > 0 then
       Result.Err := Format('HTTP %d %s', [Resp.StatusCode, Copy(Trim(Resp.Body), 1, 160)])
     else if Resp.ErrorMsg <> '' then
@@ -493,6 +505,11 @@ begin
     Exit;
   end;
   Result.Body := Got;
+end;
+
+function TMCPHttpClient.NeedsAuth: Boolean;
+begin
+  Result := FNeedsAuth;
 end;
 
 procedure TMCPHttpClient.Notify(const Method, ParamsJSON: string);

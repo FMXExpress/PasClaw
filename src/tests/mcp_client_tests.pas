@@ -49,6 +49,7 @@ uses
   PasClaw.MCP.Elicit,
   PasClaw.MCP.Headers,
   PasClaw.MCP.OAuth,
+  PasClaw.MCP.SignIn,
   PasClaw.Config,
   PasClaw.Tools.Registry,
   PasClaw.MCP.Cache,
@@ -1039,6 +1040,40 @@ begin
   end;
 end;
 
+(* The pieces of a sign-in outside a terminal that are pure: reading the
+   address a browser ended on (pasted into the MCP tab), and the system
+   note that tells a chat which servers wait for a sign-in. *)
+procedure TestSignInPieces;
+var
+  Cb: TAuthCallbackParams;
+  Note: string;
+begin
+  Check(ParseRedirectAddress('http://127.0.0.1:53682/cb?code=abc%2Fdef&state=s%20t&iss=https%3A%2F%2Fas.example%2Fauth%2Fv1', Cb),
+        'a redirect address is read');
+  Check((Cb.Code = 'abc/def') and (Cb.State = 's t'), 'its code and state, percent-decoded: ' + Cb.Code + ' / ' + Cb.State);
+  Check(Cb.HasIss and (Cb.Iss = 'https://as.example/auth/v1'), 'its iss: ' + Cb.Iss);
+  Check(ParseRedirectAddress('  http://127.0.0.1:1/cb?state=x&code=y#frag  ', Cb) and (Cb.Code = 'y'),
+        'spaces around it and a fragment after it do not matter');
+  Check(ParseRedirectAddress('code=y&state=x', Cb) and (Cb.State = 'x'), 'a bare query string is read too');
+  Check(ParseRedirectAddress('http://127.0.0.1:1/cb?error=access_denied&error_description=no+thanks&state=x', Cb) and
+        (Cb.Error = 'access_denied') and (Cb.ErrorDescription = 'no thanks') and not Cb.HasIss,
+        'an error answer is read, + as a space');
+  Check(not ParseRedirectAddress('http://127.0.0.1:1/cb', Cb), 'an address with no query is no answer');
+  Check(not ParseRedirectAddress('http://127.0.0.1:1/cb?state=x', Cb), 'nor one with neither a code nor an error');
+  Check(not ParseRedirectAddress('just some text', Cb), 'nor text that is not an address');
+
+  Check(MCPSignInNote([], True) = '', 'no note while nothing waits');
+  Note := MCPSignInNote(['pulado', 'replicate'], True);
+  Check(Pos('need the user to sign in (OAuth) before their tools load: pulado, replicate.', Note) > 0,
+        'the note names the waiting servers: ' + Note);
+  Check(Pos('call mcp_sign_in', Note) > 0, 'and says to call mcp_sign_in when the chat has it');
+  Note := MCPSignInNote(['pulado'], False);
+  Check((Pos('mcp_sign_in', Note) = 0) and (Pos('MCP tab', Note) > 0),
+        'without the tool it points at the MCP tab instead: ' + Note);
+  Check(MCPSignInInfo('nobody').State = msiNone, 'a server never signed in to has no sign-in');
+  Check(MCPSignInStateName(msiPending) = 'pending', 'state names');
+end;
+
 begin
   FakeMCP := GetEnvironmentVariable('FAKE_MCP');
   Python := GetEnvironmentVariable('MCP_PYTHON');
@@ -1052,6 +1087,7 @@ begin
   TestHeaders;
   TestSSEAndVersions;
   TestOAuthChecks;
+  TestSignInPieces;
 
   if (FakeMCP = '') or not FileExists(FakeMCP) then
     WriteLn('  skip: fake-server cases (FAKE_MCP not set)')

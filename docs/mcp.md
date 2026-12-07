@@ -111,7 +111,18 @@ PasClaw declares the tasks extension (`io.modelcontextprotocol/tasks`) on every 
 
 ## Authorization (OAuth)
 
-`pasclaw mcp auth <name>` runs OAuth 2.1 with PKCE against the authorization server the MCP server names. Following MCP 2026-07-28:
+A server reached at a URL that answers `401` and publishes OAuth metadata (Pulado, Replicate, Notion and most hosted servers) is signed in to the way Claude and ChatGPT do it: its own login page opens in your browser, you sign in there, and PasClaw keeps the token and connects. No restart, and no terminal needed. Where you start a sign-in:
+
+- **The web UI's MCP tab.** **Add server** with a URL opens a tab as you click. When the first connect asks for a sign-in, that tab goes to the server's login page; otherwise it closes. A server waiting for a sign-in shows **Needs sign-in** and a **Sign in** button, not **Failed**.
+- **Needs you on either desktop.** Its **Sign in to MCP servers** section lists the servers waiting, each with **Sign in**. The web desktop opens the login page in a new tab; the FMX desktop opens it in your system browser.
+- **The agent.** While a server waits, a chat's system text names it, and the `mcp_sign_in` tool (the gateway registers it once a URL server with no Authorization of its own is configured) returns the login link for the agent to give you. A chat asked to use the server hands you the link instead of not knowing the server.
+- **The terminal.** `pasclaw mcp auth <name>` prints the link, opens the browser and waits.
+
+Your browser comes back to PasClaw on a loopback address (`http://127.0.0.1:<port>/cb`) that the gateway listens on for 10 minutes. The gateway checks the answer, stores the tokens in `<home>/oauth/<name>.json`, and connects the server again: its tools register beside any the cache put there, and a chat finds them on its next request. A browser on another computer than the gateway cannot reach that address, and its tab ends on a page that does not load. Paste that page's address into the MCP tab (**Browser on another computer?** under the waiting server) and the sign-in finishes. An address from another sign-in is refused, and the sign-in keeps waiting.
+
+A server with an `Authorization` of its own (in `args`, or `Authorization=` in `env`) never signs in: a `401` from it means a wrong key. A server signed in to from the terminal while the gateway runs reconnects with `POST /v1/mcp/reconnect`.
+
+The sign-in follows MCP 2026-07-28:
 
 - **Issuer check (RFC 9207).** The issuer from the authorization server's metadata is recorded with the state and PKCE verifier. A redirect that carries `iss` must name that issuer exactly (no case folding, port or trailing-slash normalisation), or it is refused before the code is used, and its error text is neither shown nor acted on. When the metadata says `authorization_response_iss_parameter_supported`, a redirect without `iss` is refused too.
 - **Client ID Metadata Documents.** When the authorization server advertises `client_id_metadata_document_supported` and `mcp_oauth_client_metadata_url` is set, that HTTPS URL is the `client_id` and nothing is registered. PasClaw hosts no such document, so the key has no default; the document you host must list `http://127.0.0.1/cb` in `redirect_uris` (PasClaw listens on a free loopback port, and authorization servers accept any port on a loopback redirect).

@@ -1389,6 +1389,7 @@
   .mcp-srv[data-state=connecting]>.mcp-dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);
     animation:typingPulse 1.4s ease-in-out infinite}
   .mcp-srv[data-state=failed]>.mcp-dot{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+  .mcp-srv[data-state=signin]>.mcp-dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
   .mcp-srv[data-state=disabled]>.mcp-dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
   .mcp-srv-main{display:flex;flex-direction:column;gap:.4rem;min-width:0}
   .mcp-srv-l1{display:flex;align-items:center;flex-wrap:wrap;gap:.3rem .5rem;min-width:0}
@@ -1412,6 +1413,16 @@
   .mcp-err svg.ic{margin-top:1px;color:var(--danger)}
   .mcp-err b{font-weight:600}
   .mcp-err-text{display:block;margin-top:.1rem;font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+  /* a server that wants a sign-in (OAuth): not an error, a step to take */
+  .mcp-auth{display:flex;flex-direction:column;gap:.45rem;padding:.6rem .75rem;border:1px solid var(--accent-line, var(--border-strong));
+    border-radius:8px;background:var(--accent-soft);font-size:12.5px;line-height:1.5;color:var(--text);min-width:0}
+  .mcp-auth b{font-weight:600}
+  .mcp-auth p{margin:0;color:var(--text-2)}
+  .mcp-auth-acts{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+  .mcp-auth-err{color:var(--danger)}
+  .mcp-auth details summary{cursor:pointer;color:var(--accent);font-size:12px}
+  .mcp-auth-paste{display:flex;gap:.4rem;margin-top:.4rem;min-width:0}
+  .mcp-auth-paste input{flex:1;min-width:0;font:12px var(--mono)}
   .mcp-tools{min-width:0}
   .mcp-tools>summary{display:inline-flex;align-items:center;gap:.2rem;cursor:pointer;list-style:none;
     font-size:12.5px;color:var(--accent);border-radius:2px}
@@ -16232,9 +16243,10 @@ function setupMcpTab() {
   ui.setup = true;
   $("#mcp-refresh").addEventListener("click", () => mcpRefresh(false));
   $("#tab-mcp").addEventListener("click", e => {
-    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove]");
+    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin]");
     if (!t) return;
-    if (t.matches("[data-mcp-settings]")) { e.preventDefault(); mcpOpenSettings(); }
+    if (t.matches("[data-mcp-signin]")) mcpSignIn(t.dataset.mcpSignin);
+    else if (t.matches("[data-mcp-settings]")) { e.preventDefault(); mcpOpenSettings(); }
     else if (t.matches("[data-mcp-retry]")) mcpRefresh(false);
     else if (t.matches("[data-mcp-add]")) mcpOpenPanel(null);
     else if (t.matches("[data-mcp-edit]")) mcpOpenPanel(t.dataset.mcpEdit);
@@ -16276,7 +16288,8 @@ async function mcpRefresh(prompt) {
   btn.classList.remove("busy");
   if (err) { mcpRenderDown(err); return; }
   mcpRender(servers, tools);
-  if (servers.some(s => s && s.enabled && s.state === "connecting") && mcpTabActive() && !document.hidden)
+  if (servers.some(s => s && s.enabled && (s.state === "connecting" || s.sign_in === "pending")) &&
+      mcpTabActive() && !document.hidden)
     ui.timer = setTimeout(() => mcpRefresh(false), 3000);
 }
 
@@ -16336,7 +16349,8 @@ function mcpRender(servers, tools) {
   box.setAttribute("role", "list");
   for (const s of servers) {
     const st = mcpStateOf(s), ts = by.get(String(s.name || "")) || [];
-    if (st in count) count[st]++;
+    /* waiting for a sign-in is a step to take, not a failure to count */
+    if (st in count && !(st === "failed" && s.needs_auth)) count[st]++;
     count.tools += ts.length;
     box.appendChild(mcpRow(s, st, tools ? ts : null));
   }
@@ -16347,10 +16361,11 @@ function mcpRender(servers, tools) {
 }
 
 function mcpRow(s, st, tools) {
-  const name = String(s.name || ""), [label, tone] = mcpPill(st);
+  const name = String(s.name || "");
+  const [label, tone] = st === "failed" && s.needs_auth ? ["Needs sign-in", "accent"] : mcpPill(st);
   const row = mcpEl("div", "mcp-srv");
   row.setAttribute("role", "listitem");
-  row.dataset.state = st;
+  row.dataset.state = st === "failed" && s.needs_auth ? "signin" : st;
   row.dataset.name = name;
   const dot = mcpEl("span", "mcp-dot");
   dot.setAttribute("aria-hidden", "true");
@@ -16408,7 +16423,9 @@ function mcpRow(s, st, tools) {
   if (s.removed) main.appendChild(mcpEl("p", "mcp-note", "Removed from config.json. It keeps running until the gateway restarts."));
   else if (restart && s.state && !s.enabled) main.appendChild(mcpEl("p", "mcp-note", "Turned off in config.json. It keeps running until the gateway restarts."));
   else if (restart && s.state) main.appendChild(mcpEl("p", "mcp-note", "Changed in config.json. It runs as it was started until the gateway restarts."));
-  if (st === "failed") {
+  if (st === "failed" && s.needs_auth) {
+    main.appendChild(mcpAuthBox(name, s));
+  } else if (st === "failed") {
     const box = mcpEl("div", "mcp-err"), txt = mcpEl("div");
     box.innerHTML = icon("alert");
     txt.appendChild(mcpEl("b", null, "Couldn't connect."));
@@ -16441,6 +16458,123 @@ function mcpRow(s, st, tools) {
   }
   row.append(dot, main);
   return row;
+}
+
+/* ===== OAuth sign-in =====
+   A server reached at a URL that answers 401 and publishes OAuth metadata
+   (Pulado, Replicate, Notion...) is signed in to the way Claude and
+   ChatGPT do it: its login page opens in a new tab, and the gateway takes
+   the answer on its loopback redirect, stores the token and connects the
+   server again -- its tools load with no restart (POST /v1/mcp/auth).
+
+   The tab is opened inside the click (one opened after an await is a
+   popup the browser blocks), on a placeholder, and sent to the login page
+   once the gateway has started the sign-in. A browser on another computer
+   than the gateway cannot reach that redirect: its tab ends on a page that
+   does not load, and the address of that page, pasted here, finishes the
+   sign-in (POST /v1/mcp/auth/redirect). */
+function mcpSignInTab(name) {
+  let w = null;
+  try { w = window.open("", "_blank"); } catch {}
+  if (w) {
+    try {
+      w.document.title = "Signing in to " + name;
+      const p = w.document.createElement("p");
+      p.style.cssText = "font:14px system-ui,sans-serif;padding:2em;color:#444";
+      p.textContent = "Connecting to " + name + "… this tab goes to its sign-in page.";
+      w.document.body.appendChild(p);
+    } catch {}
+  }
+  return w;
+}
+
+async function mcpSignIn(name, tab) {
+  const w = tab || mcpSignInTab(name);
+  try {
+    const r = await gwFetch("/v1/mcp/auth", { method: "POST", noPrompt: true,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.authorize_url) throw new Error(j.error || ("HTTP " + r.status));
+    if (w && !w.closed) w.location.href = j.authorize_url;
+    else {
+      /* blocked: the link instead, for a click of its own */
+      mcpFlash("warn", "Your browser blocked the sign-in tab for “" + name + "”. Use Sign in beside it again.");
+    }
+  } catch (e) {
+    if (w && !w.closed) w.close();
+    mcpFlash("err", "Couldn't start the sign-in to “" + name + "”: " + (e.message || e));
+  }
+  mcpRefresh(false);
+}
+
+async function mcpSignInPaste(name, address, msg) {
+  msg.className = "mcp-note"; msg.textContent = "Checking…";
+  try {
+    const r = await gwFetch("/v1/mcp/auth/redirect", { method: "POST", noPrompt: true,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, address }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+    msg.textContent = "Signed in. Connecting…";
+  } catch (e) {
+    msg.className = "mcp-note mcp-auth-err"; msg.textContent = String(e.message || e);
+  }
+  mcpRefresh(false);
+}
+
+/* After Add: wait for the new server's first connect, and when it wants a
+   sign-in, send the tab opened by the click to its login page; otherwise
+   close it. */
+async function mcpSignInIfNeeded(name, tab) {
+  const until = Date.now() + 40000;
+  while (Date.now() < until) {
+    let row = null;
+    try {
+      const r = await gwFetch("/v1/mcp", { noPrompt: true });
+      if (r.ok) row = ((await r.json()).servers || []).find(x => x && x.name === name) || null;
+    } catch {}
+    if (!row || !row.state) break;                   /* not started here: a restart connects it */
+    if (row.state === "failed" && row.needs_auth) return mcpSignIn(name, tab);
+    if (row.state !== "connecting") break;
+    await new Promise(res => setTimeout(res, 700));
+  }
+  if (tab && !tab.closed) tab.close();
+}
+
+function mcpAuthBox(name, s) {
+  const box = mcpEl("div", "mcp-auth");
+  const head = mcpEl("div");
+  head.append(mcpEl("b", null, "Sign in to " + name + "."),
+              document.createTextNode(" It uses OAuth: you sign in on its own site, and PasClaw keeps the token and connects."));
+  box.appendChild(head);
+  const acts = mcpEl("div", "mcp-auth-acts");
+  if (s.sign_in === "pending") {
+    box.appendChild(mcpEl("p", null, "Waiting for you to finish signing in, in the other tab. This page checks every few seconds."));
+    const again = mcpEl("button", "icon-btn", "Open the sign-in page");
+    again.type = "button"; again.dataset.mcpSignin = name;
+    acts.appendChild(again);
+    box.appendChild(acts);
+    const d = mcpEl("details");
+    d.appendChild(mcpEl("summary", null, "Browser on another computer?"));
+    d.appendChild(mcpEl("p", null, "After you sign in, the tab ends on a page that won't load (it points at this gateway's computer). Paste that page's address here:"));
+    const row = mcpEl("div", "mcp-auth-paste");
+    const inp = mcpEl("input");
+    inp.type = "text"; inp.placeholder = "http://127.0.0.1:…/cb?code=…"; inp.setAttribute("aria-label", "The address the sign-in ended on");
+    const go = mcpEl("button", "icon-btn", "Use this address"); go.type = "button";
+    const msg = mcpEl("p", "mcp-note");
+    msg.setAttribute("role", "status");
+    go.addEventListener("click", () => { if (inp.value.trim()) mcpSignInPaste(name, inp.value.trim(), msg); });
+    row.append(inp, go);
+    d.append(row, msg);
+    box.appendChild(d);
+    return box;
+  }
+  if (s.sign_in === "failed" && s.sign_in_error)
+    box.appendChild(mcpEl("p", "mcp-auth-err", "The last sign-in didn't finish: " + s.sign_in_error));
+  const b = mcpEl("button", "primary", "Sign in");
+  b.type = "button"; b.dataset.mcpSignin = name;
+  acts.appendChild(b);
+  box.appendChild(acts);
+  return box;
 }
 
 function mcpEmptyState() {
@@ -16825,7 +16959,7 @@ async function mcpOpenPanel(name, preset) {
         use.type = "button"; use.setAttribute("aria-label", "Use " + c.name);
         use.addEventListener("click", () => mcpOpenPanel(null, mcpFromCatalog(c)));
         li.append(txt, use, mcpEl("code", "mcp-cmd", [c.cmd, c.args].filter(Boolean).join(" ")));
-        if (c.requires_oauth) li.appendChild(mcpEl("p", null, "Needs pasclaw mcp auth " + c.name + " once it is added."));
+        if (c.requires_oauth) li.appendChild(mcpEl("p", null, "Asks you to sign in on its site once it is added."));
         else if (c.env_var) li.appendChild(mcpEl("p", null, "Reads its token from $" + c.env_var + " on the gateway."));
         ul.appendChild(li);
       }
@@ -16855,6 +16989,12 @@ async function mcpOpenPanel(name, preset) {
       return;
     }
     save.disabled = true; msg.className = "mcp-panel-msg"; msg.textContent = "Saving…";
+    /* A new server at a URL with no Authorization of its own may sign in
+       with OAuth: its tab is opened now, in the click, and goes to the
+       login page if the first connect asks for one (mcpSignInIfNeeded). */
+    const signs = !orig && /^https?:\/\//i.test(String(item.cmd || "").trim()) && !String(item.args || "").trim() &&
+                  !/(^|;)\s*authorization=/i.test(String(item.env || ""));
+    const tab = signs ? mcpSignInTab(String(item.name).trim()) : null;
     try {
       const fresh = await mcpLoadConfig(), arr = fresh.mcp_servers;
       const nm = String(item.name).trim();
@@ -16873,7 +17013,9 @@ async function mcpOpenPanel(name, preset) {
       mcpClosePanel(false);
       mcpFlash(said.cls, said.text);
       mcpRefresh(false);
+      if (tab) mcpSignInIfNeeded(nm, tab);
     } catch (err) {
+      if (tab && !tab.closed) tab.close();
       msg.className = "mcp-panel-msg err"; msg.textContent = "Couldn't save: " + (err.message || err);
     } finally { save.disabled = false; }
   });

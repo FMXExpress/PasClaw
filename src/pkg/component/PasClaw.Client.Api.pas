@@ -129,10 +129,18 @@ type
   end;
   TAskRows = array of TAskRow;
 
+  { An MCP server waiting for the person to sign in (OAuth). State is
+    where its sign-in is: none, pending, failed. }
+  TSignInRow = record
+    Name, State, Error: string;
+  end;
+  TSignInRows = array of TSignInRow;
+
   TNeedsYou = record
     Decisions: TDecisionRows;
     Reviews: TReviewRows;
     Asks: TAskRows;
+    SignIns: TSignInRows;
   end;
 
   { ---- standing agents (/v1/agents) ---- }
@@ -859,6 +867,13 @@ type
        page. Len is capped at 64 KB by the gateway. *)
     function PeekFile(const Path: string; Offset, Len: Int64;
       out Data: TBytes; out Total: Int64): Boolean;
+
+    { ---- MCP sign-ins ---- }
+    (* Start (or rejoin) the OAuth sign-in to the MCP server Name: POST
+       /v1/mcp/auth. AuthorizeURL is the server's login page, to open in
+       the person's browser; once they sign in, the gateway takes the
+       answer and connects the server, and it leaves Needs you. *)
+    function StartMCPSignIn(const Name: string; out AuthorizeURL, Err: string): Boolean;
 
     { ---- chat attachments ---- }
     (* Put a file attached in a chat into the workspace (POST /v1/uploads),
@@ -3193,6 +3208,29 @@ begin
     finally
       Arr.Free;
     end;
+    { MCP servers waiting for a sign-in (a gateway from before has none) }
+    Arr := Root.ChildArray('sign_ins');
+    if Arr <> nil then
+    try
+      SetLength(Result.SignIns, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          Result.SignIns[N].Name  := Item.GetStr('name', '');
+          Result.SignIns[N].State := Item.GetStr('state', 'none');
+          Result.SignIns[N].Error := Item.GetStr('error', '');
+          if Result.SignIns[N].Name <> '' then Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Result.SignIns, N);
+    finally
+      Arr.Free;
+    end;
   finally
     Root.Free;
   end;
@@ -3226,7 +3264,31 @@ end;
 
 function NeedsYouCount(const N: TNeedsYou): Integer;
 begin
-  Result := Length(N.Decisions) + Length(N.Reviews) + Length(N.Asks);
+  Result := Length(N.Decisions) + Length(N.Reviews) + Length(N.Asks) +
+            Length(N.SignIns);
+end;
+
+function TPasClawClient.StartMCPSignIn(const Name: string;
+  out AuthorizeURL, Err: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp: string;
+begin
+  AuthorizeURL := '';
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('name', Name);
+    Result := Call(Self, 'POST', '/v1/mcp/auth', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  AuthorizeURL := JsonReadStr(Resp, 'authorize_url', '');
+  if AuthorizeURL = '' then
+  begin
+    Err := 'the gateway gave no sign-in page';
+    Result := False;
+  end;
 end;
 
 { The first N characters, never half of one: FPC strings are UTF-8 bytes,

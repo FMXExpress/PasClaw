@@ -187,6 +187,8 @@ uses
   PasClaw.Skills.Loader,    { the skills surface -- what Calendar may schedule }
   PasClaw.KB.Index,         { the kb surface -- Library searches it }
   PasClaw.Checkpoints,      { the checkpoints surface -- how far undo reaches }
+  PasClaw.MCP.Bridge,       { MCPServerStatuses -- servers waiting for a sign-in }
+  PasClaw.MCP.SignIn,       {   and where each sign-in is, for Needs you }
   DateUtils,                { DateTimeToUnix }
   PasClaw.Session.Store;    { session list for the Library app }
 
@@ -1522,6 +1524,8 @@ var
   List: TDecisionInfoArray;
   Projects: TProjectInfoArray;
   Tasks: TTaskInfoArray;
+  Live: TMCPServerStatusArray;
+  SignIn: TMCPSignIn;
   I, J: Integer;
 begin
   Result := True;
@@ -1550,6 +1554,22 @@ begin
         end;
     end;
     Root.PutArray('reviews', Arr);
+    (* MCP servers that are configured but wait for the person to sign in
+       (OAuth): the desktops show them here with Sign in, which starts the
+       sign-in (POST /v1/mcp/auth) and opens the server's login page. *)
+    Arr := TJsonArray.Create;
+    Live := MCPServerStatuses;
+    for I := 0 to High(Live) do
+      if Live[I].NeedsAuth then
+      begin
+        Item := TJsonObject.Create;
+        Item.PutStr('name', Live[I].Name);
+        SignIn := MCPSignInInfo(Live[I].Name);
+        Item.PutStr('state', MCPSignInStateName(SignIn.State));
+        if SignIn.Error <> '' then Item.PutStr('error', SignIn.Error);
+        Arr.AddObject(Item);
+      end;
+    Root.PutArray('sign_ins', Arr);
     ReplyJSON(Resp, 200, Root.ToJSON);
   finally
     Root.Free;

@@ -84,6 +84,10 @@ type
       HTTP client mirrors x-mcp-header parameters into headers. No-op by
       default. }
     procedure SetKnownTools(const Tools: TMCPToolArray); virtual;
+    { The server refused the last request for want of a sign-in (HTTP 401
+      with no stored token, or one that would not refresh): what fixes it
+      is a person signing in, not a retry. False for a stdio server. }
+    function NeedsAuth: Boolean; virtual;
     property ServerInfo: TMCPServerInfo read FInfo;
   end;
 
@@ -99,6 +103,11 @@ end;
 procedure TMCPBaseClient.SetKnownTools(const Tools: TMCPToolArray);
 begin
   if Length(Tools) = 0 then ;  { nothing to learn by default }
+end;
+
+function TMCPBaseClient.NeedsAuth: Boolean;
+begin
+  Result := False;
 end;
 
 end.

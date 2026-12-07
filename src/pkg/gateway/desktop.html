@@ -3472,17 +3472,21 @@ $("#tb-needs").addEventListener("click", () => openNeedsYou());
    when there is something; the window answers them.
    ========================================================================== */
 
-const NEEDS = { decisions: [], reviews: [], asks: [], timer: null };
+const NEEDS = { decisions: [], reviews: [], asks: [], signIns: [], timer: null, signPoll: null };
 
 async function loadNeedsYou() {
   try {
     const j = await api("/v1/needs-you");
     NEEDS.decisions = j.decisions || [];
     NEEDS.reviews = j.reviews || [];
-  } catch { NEEDS.decisions = []; NEEDS.reviews = []; }
+    NEEDS.signIns = j.sign_ins || [];
+  } catch { NEEDS.decisions = []; NEEDS.reviews = []; NEEDS.signIns = []; }
   try { NEEDS.asks = (await api("/v1/permissions")).pending || []; }
   catch { NEEDS.asks = []; }
-  const n = NEEDS.decisions.length + NEEDS.reviews.length + NEEDS.asks.length;
+  const n = NEEDS.decisions.length + NEEDS.reviews.length + NEEDS.asks.length + NEEDS.signIns.length;
+  /* a sign-in waiting on the person's browser: check often until it lands */
+  clearTimeout(NEEDS.signPoll);
+  if (NEEDS.signIns.some(x => x.state === "pending")) NEEDS.signPoll = setTimeout(loadNeedsYou, 3000);
   const b = $("#tb-needs");
   b.style.display = n ? "" : "none";
   b.textContent = "Needs you (" + n + ")";
@@ -3543,12 +3547,45 @@ function paintNeedsYou(w) {
     return a;
   };
 
-  if (!NEEDS.decisions.length && !NEEDS.asks.length && !NEEDS.reviews.length) {
+  if (!NEEDS.decisions.length && !NEEDS.asks.length && !NEEDS.reviews.length && !NEEDS.signIns.length) {
     list.appendChild(el("div", "row muted",
       "Nothing is waiting on you. Decisions a team asks for, permission " +
-      "asks and verdicts only you can give show up here."));
+      "asks, verdicts only you can give and MCP servers to sign in to show up here."));
     return;
   }
+
+  /* An MCP server that signs in with OAuth (Pulado, Replicate...): its
+     login page opens in a new tab, as Claude and ChatGPT do it, and the
+     gateway takes the answer and connects the server -- no restart. The
+     tab is opened in the click (after an await it would be a blocked
+     popup) and sent to the login page once the sign-in has started. */
+  if (NEEDS.signIns.length) head("Sign in to MCP servers");
+  NEEDS.signIns.forEach(sv => {
+    const r = row();
+    r.appendChild(el("div", null, `${sv.name} needs you to sign in before its tools load.`));
+    if (sv.state === "pending")
+      r.appendChild(el("div", "muted", "Waiting for you to finish signing in, in the other tab."));
+    else if (sv.state === "failed" && sv.error)
+      r.appendChild(el("div", "muted", "The last sign-in didn't finish: " + sv.error));
+    const a = acts();
+    a.appendChild(btn(sv.state === "pending" ? "Open the sign-in page" : "Sign in", async () => {
+      let tab = null;
+      try { tab = window.open("", "_blank"); } catch {}
+      if (tab) try {
+        tab.document.title = "Signing in to " + sv.name;
+        tab.document.body.textContent = "Opening the sign-in page for " + sv.name + "…";
+      } catch {}
+      try {
+        const j = await api("/v1/mcp/auth", { method: "POST", body: { name: sv.name } });
+        if (tab && !tab.closed) tab.location.href = j.authorize_url;
+        else window.open(j.authorize_url, "_blank");
+      } catch (e) {
+        if (tab && !tab.closed) tab.close();
+        throw e;
+      }
+    }));
+    r.appendChild(a);
+  });
 
   if (NEEDS.decisions.length) head("Decisions");
   NEEDS.decisions.forEach(d => {

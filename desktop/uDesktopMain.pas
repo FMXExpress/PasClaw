@@ -7527,9 +7527,18 @@ begin
       N := FClient.NeedsYou;
     end,
     procedure
+    var
+      S: TSignInRow;
+      Every: Cardinal;
     begin
       FNeedsLoading := False;
       FNeeds := N;
+      { every 3 s while a sign-in waits on the browser, else every 30 }
+      Every := 30000;
+      for S in FNeeds.SignIns do
+        if S.State = 'pending' then Every := 3000;
+      if (FNeedsTimer <> nil) and (FNeedsTimer.Interval <> Every) then
+        FNeedsTimer.Interval := Every;
       UpdateNeedsButton;
       if WindowAlive(FNeedsWin) then PaintNeedsYou;
       if FNeedsAgain then LoadNeedsYou;
@@ -7566,6 +7575,7 @@ var
   D: TDecisionRow;
   R: TReviewRow;
   A: TAskRow;
+  S: TSignInRow;
 
   { Top-aligned rows lay out by Position.Y, and a new control starts at 0:
     seeding each one below the last keeps them in the order made. }
@@ -7621,6 +7631,7 @@ begin
   for D in FNeeds.Decisions do Sig := Sig + 'd' + D.Id + ';';
   for A in FNeeds.Asks do Sig := Sig + 'a' + A.Id + ';';
   for R in FNeeds.Reviews do Sig := Sig + 'r' + R.Project + '/' + R.Id + ';';
+  for S in FNeeds.SignIns do Sig := Sig + 's' + S.Name + '/' + S.State + ';';
   if (Sig = FNeedsShown) and (FNeedsBox <> nil) then Exit;
   FNeedsShown := Sig;
 
@@ -7634,8 +7645,26 @@ begin
   if NeedsYouCount(FNeeds) = 0 then
   begin
     Say_('Nothing is waiting on you. Decisions a team asks for, permission ' +
-         'asks and verdicts only you can give show up here.', 10, False, True);
+         'asks, verdicts only you can give and MCP servers to sign in to ' +
+         'show up here.', 10, False, True);
     Exit;
+  end;
+
+  (* An MCP server that signs in with OAuth (Pulado, Replicate...): Sign in
+     opens its login page in the system browser, as Claude and ChatGPT do,
+     and the gateway takes the answer and connects it -- no restart. *)
+  if Length(FNeeds.SignIns) > 0 then Say_('Sign in to MCP servers', 8, True);
+  for I := 0 to High(FNeeds.SignIns) do
+  begin
+    S := FNeeds.SignIns[I];
+    Say_(S.Name + ' needs you to sign in before its tools load.', 8);
+    if S.State = 'pending' then
+      Say_('Waiting for you to finish signing in, in your browser.', 2, False, True)
+    else if (S.State = 'failed') and (S.Error <> '') then
+      Say_('The last sign-in didn''t finish: ' + S.Error, 2, False, True);
+    Row := Buttons(4);
+    Btn(Row, IfThenStr(S.State = 'pending', 'Open the sign-in page', 'Sign in'),
+        'signin'#1 + S.Name + #1);
   end;
 
   if Length(FNeeds.Decisions) > 0 then Say_('Decisions', 8, True);
@@ -7762,17 +7791,56 @@ begin
   SendNeedsAnswer('reject', FRejectTask, FRejectProject, Reason);
 end;
 
+(* A page in the person's own browser -- an MCP server's login page, which
+   must not open in an embedded view: some sign-ins (Google's) refuse one,
+   and the password manager is in the real browser. *)
+{ Imported here rather than through Winapi.Windows / Posix.Stdlib, whose
+  DeleteFile, abs and friends would shadow the ones this unit means. }
+{$IFDEF MSWINDOWS}
+function ShellExecuteW(hwnd: NativeUInt;
+  lpOperation, lpFile, lpParameters, lpDirectory: PWideChar;
+  nShowCmd: Integer): NativeUInt; stdcall;
+  external 'shell32.dll' name 'ShellExecuteW';
+{$ELSE}
+function libc_system(Command: PAnsiChar): Integer; cdecl;
+  external {$IFDEF MACOS}'/usr/lib/libSystem.dylib'{$ELSE}'libc.so.6'{$ENDIF} name 'system';
+{$ENDIF}
+
+procedure OpenInSystemBrowser(const URL: string);
+{$IFDEF MSWINDOWS}
+const
+  SW_SHOWNORMAL_ = 1;
+begin
+  ShellExecuteW(0, 'open', PWideChar(URL), nil, nil, SW_SHOWNORMAL_);
+end;
+{$ELSE}
+var
+  Cmd: AnsiString;
+begin
+  { quoted, and the URL's own quotes dropped: it goes through a shell }
+  {$IFDEF MACOS}
+  Cmd := AnsiString('open "' + StringReplace(URL, '"', '', [rfReplaceAll]) + '"');
+  {$ELSE}
+  Cmd := AnsiString('xdg-open "' + StringReplace(URL, '"', '', [rfReplaceAll]) +
+                    '" >/dev/null 2>&1 &');
+  {$ENDIF}
+  libc_system(PAnsiChar(Cmd));
+end;
+{$ENDIF}
+
 procedure TFormMain.SendNeedsAnswer(const Kind, Id, Value, Reason: string);
 var
   Ok: Boolean;
-  Err: string;
+  Err, Url: string;
 begin
   Ok := False;
   Err := '';
+  Url := '';
   Async('Needs you',
     procedure
     begin
-      if Kind = 'decide' then Ok := FClient.AnswerDecision(Id, Value, Err)
+      if Kind = 'signin' then Ok := FClient.StartMCPSignIn(Id, Url, Err)
+      else if Kind = 'decide' then Ok := FClient.AnswerDecision(Id, Value, Err)
       else if Kind = 'ask' then Ok := FClient.AnswerAsk(Id, Value, Err)
       else if Kind = 'accept' then Ok := FClient.GiveVerdict(Value, Id, True, '', Err)
       else if Kind = 'reject' then Ok := FClient.GiveVerdict(Value, Id, False, Reason, Err);
@@ -7781,7 +7849,14 @@ begin
     begin
       { Answered elsewhere first, timed out, not one of the choices: the
         gateway's words, then the queue as it is now. }
-      if not Ok then Inform('Needs you', Err);
+      if not Ok then Inform('Needs you', Err)
+      else if Kind = 'signin' then
+      begin
+        OpenInSystemBrowser(Url);
+        { read often until the sign-in lands and the entry goes (LoadNeedsYou
+          slows it down again) }
+        if FNeedsTimer <> nil then FNeedsTimer.Interval := 3000;
+      end;
       FNeedsShown := #0;   { repaint even if nothing left: the button is off }
       LoadNeedsYou;
     end);
