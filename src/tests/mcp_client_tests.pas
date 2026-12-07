@@ -49,6 +49,8 @@ uses
   PasClaw.MCP.Elicit,
   PasClaw.MCP.Headers,
   PasClaw.MCP.OAuth,
+  PasClaw.MCP.SignIn,
+  PasClaw.Utils,
   PasClaw.Config,
   PasClaw.Tools.Registry,
   PasClaw.MCP.Cache,
@@ -1039,6 +1041,69 @@ begin
   end;
 end;
 
+(* The pieces of a sign-in outside a terminal that are pure: reading the
+   address a browser ended on (pasted into the MCP tab), and the system
+   note that tells a chat which servers wait for a sign-in. *)
+procedure TestSignInPieces;
+var
+  Cb: TAuthCallbackParams;
+  Note: string;
+begin
+  Check(ParseRedirectAddress('http://127.0.0.1:53682/cb?code=abc%2Fdef&state=s%20t&iss=https%3A%2F%2Fas.example%2Fauth%2Fv1', Cb),
+        'a redirect address is read');
+  Check((Cb.Code = 'abc/def') and (Cb.State = 's t'), 'its code and state, percent-decoded: ' + Cb.Code + ' / ' + Cb.State);
+  Check(Cb.HasIss and (Cb.Iss = 'https://as.example/auth/v1'), 'its iss: ' + Cb.Iss);
+  Check(ParseRedirectAddress('  http://127.0.0.1:1/cb?state=x&code=y#frag  ', Cb) and (Cb.Code = 'y'),
+        'spaces around it and a fragment after it do not matter');
+  Check(ParseRedirectAddress('code=y&state=x', Cb) and (Cb.State = 'x'), 'a bare query string is read too');
+  Check(ParseRedirectAddress('http://127.0.0.1:1/cb?error=access_denied&error_description=no+thanks&state=x', Cb) and
+        (Cb.Error = 'access_denied') and (Cb.ErrorDescription = 'no thanks') and not Cb.HasIss,
+        'an error answer is read, + as a space');
+  Check(not ParseRedirectAddress('http://127.0.0.1:1/cb', Cb), 'an address with no query is no answer');
+  Check(not ParseRedirectAddress('http://127.0.0.1:1/cb?state=x', Cb), 'nor one with neither a code nor an error');
+  Check(not ParseRedirectAddress('just some text', Cb), 'nor text that is not an address');
+
+  Check(MCPSignInNote([], True) = '', 'no note while nothing waits');
+  Note := MCPSignInNote(['pulado', 'replicate'], True);
+  Check(Pos('need the user to sign in (OAuth) before their tools load: pulado, replicate.', Note) > 0,
+        'the note names the waiting servers: ' + Note);
+  Check(Pos('call mcp_sign_in', Note) > 0, 'and says to call mcp_sign_in when the chat has it');
+  Note := MCPSignInNote(['pulado'], False);
+  Check((Pos('mcp_sign_in', Note) = 0) and (Pos('MCP tab', Note) > 0),
+        'without the tool it points at the MCP tab instead: ' + Note);
+  Check(MCPSignInInfo('nobody').State = msiNone, 'a server never signed in to has no sign-in');
+
+  { The endpoints an authorization server's metadata gives: only web
+    addresses are taken -- a browser tab opened from PasClaw's page goes to
+    the authorization endpoint, and the system browser is started on it. }
+  Check(IsSafeOAuthEndpoint('https://abc.supabase.co/auth/v1/oauth/authorize'), 'an https endpoint');
+  Check(IsSafeOAuthEndpoint('HTTPS://Upper.Example/x?a=1&b=%20c#f'), 'any case, a query, a fragment');
+  Check(IsSafeOAuthEndpoint('http://127.0.0.1:53682/authorize'), 'http on 127.0.0.1');
+  Check(IsSafeOAuthEndpoint('http://localhost/authorize'), 'http on localhost');
+  Check(IsSafeOAuthEndpoint('http://[::1]:8080/a'), 'http on [::1]');
+  Check(not IsSafeOAuthEndpoint('javascript:alert(document.domain)//'), 'not javascript:');
+  Check(not IsSafeOAuthEndpoint('JavaScript:alert(1)'), 'not JavaScript: in any case');
+  Check(not IsSafeOAuthEndpoint('data:text/html,<script>x</script>'), 'not data:');
+  Check(not IsSafeOAuthEndpoint('file:///etc/passwd'), 'not file:');
+  Check(not IsSafeOAuthEndpoint('http://evil.example/authorize'), 'not plain http elsewhere');
+  Check(not IsSafeOAuthEndpoint('http://127.0.0.1.evil.example/a'), 'not a host that only starts like loopback');
+  Check(not IsSafeOAuthEndpoint('http://user@127.0.0.1/a'), 'not http with userinfo');
+  Check(not IsSafeOAuthEndpoint('https://a.example/`id`'), 'no backticks');
+  Check(not IsSafeOAuthEndpoint('https://a.example/a b'), 'no spaces');
+  Check(not IsSafeOAuthEndpoint('https://a.example/"x'), 'no double quotes');
+  Check(not IsSafeOAuthEndpoint('https://a.example/x'#10'y'), 'no control characters');
+  Check(not IsSafeOAuthEndpoint('https:///path'), 'not without a host');
+  Check(not IsSafeOAuthEndpoint(''), 'not empty');
+
+  { one word for /bin/sh: nothing inside is expanded }
+  Check(ShellSingleQuote('https://a.example/$(id)/`id`') = '''https://a.example/$(id)/`id`''',
+        'substitutions stay inside single quotes: ' + ShellSingleQuote('https://a.example/$(id)/`id`'));
+  Check(ShellSingleQuote('a''b') = '''a''\''''b''', 'a single quote is closed, escaped, reopened: ' +
+        ShellSingleQuote('a''b'));
+  Check(ShellSingleQuote('') = '''''', 'empty is an empty word');
+  Check(MCPSignInStateName(msiPending) = 'pending', 'state names');
+end;
+
 begin
   FakeMCP := GetEnvironmentVariable('FAKE_MCP');
   Python := GetEnvironmentVariable('MCP_PYTHON');
@@ -1052,6 +1117,7 @@ begin
   TestHeaders;
   TestSSEAndVersions;
   TestOAuthChecks;
+  TestSignInPieces;
 
   if (FakeMCP = '') or not FileExists(FakeMCP) then
     WriteLn('  skip: fake-server cases (FAKE_MCP not set)')

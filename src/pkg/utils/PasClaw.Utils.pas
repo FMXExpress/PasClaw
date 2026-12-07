@@ -79,6 +79,12 @@ function Utf8DecodeCodePoint(const Seq: string; out CP: Integer): Boolean;
 function HasPrefix(const S, Prefix: string): Boolean;
 function HasSuffix(const S, Suffix: string): Boolean;
 function TrimQuotes(const S: string): string;
+
+{ S as one word for a POSIX shell: in single quotes, where the shell
+  expands nothing -- not $(...), not backticks, not $VAR -- with each
+  single quote in S written '\''. For a command line that must go through
+  /bin/sh (libc's system) with text from elsewhere in it. }
+function ShellSingleQuote(const S: string): string;
 function EnsureDir(const Path: string): Boolean;
 function ExpandHome(const Path: string): string;
 function HomeDir: string;
@@ -500,6 +506,13 @@ begin
      (((Result[1] = '"') and (Result[Length(Result)] = '"')) or
       ((Result[1] = '''') and (Result[Length(Result)] = ''''))) then
     Result := Copy(Result, 2, Length(Result) - 2);
+end;
+
+function ShellSingleQuote(const S: string): string;
+begin
+  { #39 is the single quote: ' closes the quoting, \' is a literal one,
+    ' opens it again }
+  Result := #39 + StringReplace(S, #39, #39'\'#39#39, [rfReplaceAll]) + #39;
 end;
 
 function HomeDir: string;

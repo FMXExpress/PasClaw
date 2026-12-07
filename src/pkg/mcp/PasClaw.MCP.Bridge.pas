@@ -97,6 +97,18 @@ function ConnectMCPServerLive(const Server: TMCPServer; Cfg: TConfig;
 { True when a server of this name was started in this process. }
 function MCPServerStarted(const Name: string): Boolean;
 
+(* Connect again a server this process started whose connect failed --
+   after its sign-in, say: the token the first connect lacked is there
+   now. The same loader as the boot (tools/list, the cache, registration
+   into Reg) on a thread of its own, into the server's existing state, so
+   the tools it registers land beside any the cache put there and a call
+   waiting on it sees the new outcome. Server is the entry to connect with
+   (the saved one). False, nothing started, when the server is not one
+   this process started (ConnectMCPServerLive starts those) or it is not
+   failed (connecting or ready already); Why says which. *)
+function ReconnectMCPServer(const Server: TMCPServer; Cfg: TConfig;
+                            Reg: TToolRegistry; out Why: string): Boolean;
+
 { What a server was (or would be) started with -- command, arguments,
   environment and code mode -- as one string to compare a saved entry
   against the running one. Never shown: it holds the env values. }
@@ -120,6 +132,7 @@ type
     ServerName:      string;   { serverInfo.name the server reported }
     ServerVersion:   string;
     Error:           string;   { why the connect failed (State = failed) }
+    NeedsAuth:       Boolean;  { failed for want of a sign-in (OAuth) }
     Spec:            string;   { MCPServerSpec of what it was started with;
                                  holds env values -- compare it, never send it }
   end;
@@ -180,11 +193,15 @@ type
     FInfo:        TMCPServerInfo;     { what the live client negotiated }
     FSettled:     TEvent;             { set once the connect is ready or failed }
     FSpec:        string;             { MCPServerSpec it was started with }
+    FNeedsAuth:   Boolean;            { failed: a 401 that a sign-in fixes }
   public
     constructor Create(const AName: string; ACompact: Boolean = False);
     destructor  Destroy; override;
     procedure SetReady(C: TMCPBaseClient);
-    procedure SetFailed(const Err: string);
+    procedure SetFailed(const Err: string; NeedsAuth: Boolean = False);
+    { Failed, with no client: back to connecting for another loader.
+      False when it is not in that state. }
+    function  ResetForReconnect(const Spec: string): Boolean;
     function  CallTool(const ToolName, ArgsJSON: string;
                        out ErrMsg: string): string;
     { Structured variant used by the workflow engine: returns the raw result
@@ -277,6 +294,7 @@ begin
     FClient := C;
     FState  := lsReady;
     FError  := '';
+    FNeedsAuth := False;
     if C <> nil then FInfo := C.ServerInfo;
   finally
     FLock.Release;
@@ -300,6 +318,7 @@ begin
     Result.ServerName      := FInfo.Name;
     Result.ServerVersion   := FInfo.Version;
     Result.Error           := FError;
+    Result.NeedsAuth       := FNeedsAuth and (FState = lsFailed);
     Result.Spec            := FSpec;
   finally
     FLock.Release;
@@ -342,12 +361,13 @@ begin
   Result := S.Cmd + #1 + S.Args + #1 + S.Env + #1 + BoolToStr(S.CodeMode, True);
 end;
 
-procedure TMCPServerState.SetFailed(const Err: string);
+procedure TMCPServerState.SetFailed(const Err: string; NeedsAuth: Boolean);
 begin
   FLock.Acquire;
   try
     FState := lsFailed;
     FError := Err;
+    FNeedsAuth := NeedsAuth;
     { Keep FClient as-is -- if a prior connect had succeeded and the
       refresh subsequently failed, calls can still go through the old
       session until the next FreeMCPClients. The MCP HTTP client will
@@ -356,6 +376,24 @@ begin
     FLock.Release;
   end;
   FSettled.SetEvent;
+end;
+
+function TMCPServerState.ResetForReconnect(const Spec: string): Boolean;
+begin
+  FLock.Acquire;
+  try
+    { only a failed connect, and never under a client a call may hold }
+    Result := (FState = lsFailed) and (FClient = nil);
+    if not Result then Exit;
+    FState := lsLoading;
+    FError := '';
+    FNeedsAuth := False;
+    FSpec := Spec;
+    { a call that arrives now waits for this connect, as at boot }
+    FSettled.ResetEvent;
+  finally
+    FLock.Release;
+  end;
 end;
 
 function TMCPServerState.CallTool(const ToolName, ArgsJSON: string;
@@ -715,7 +753,7 @@ begin
     if not FClient.Connect(MCPConnectTimeoutMs, Err) then
     begin
       LogWarn('mcp[%s] connect failed: %s', [FCfg.Name, Err]);
-      FState.SetFailed(Err);
+      FState.SetFailed(Err, FClient.NeedsAuth);
       Exit;
     end;
     if Terminated then Exit;
@@ -740,7 +778,7 @@ begin
     if not FClient.ListTools(Tools, Err) then
     begin
       LogWarn('mcp[%s] tools/list failed: %s', [FCfg.Name, Err]);
-      FState.SetFailed(Err);
+      FState.SetFailed(Err, FClient.NeedsAuth);
       Exit;
     end;
     LogInfo('mcp[%s] live connect OK (%d tools, MCP %s via %s)',
@@ -928,6 +966,54 @@ begin
     GStatesLock.Release;
   end;
   Result := Length(Started) > 0;
+end;
+
+function ReconnectMCPServer(const Server: TMCPServer; Cfg: TConfig;
+                            Reg: TToolRegistry; out Why: string): Boolean;
+var
+  State: TMCPServerState;
+  Loader: TMCPLoader;
+  i: Integer;
+begin
+  Result := False;
+  Why := '';
+  if (Reg = nil) or (GStates = nil) then
+  begin
+    Why := 'MCP servers are not connected in this process';
+    Exit;
+  end;
+  State := nil;
+  GStatesLock.Acquire;
+  try
+    for i := 0 to GStates.Count - 1 do
+      if SameText(TMCPServerState(GStates[i]).Name, Server.Name) then
+      begin
+        State := TMCPServerState(GStates[i]);
+        Break;
+      end;
+  finally
+    GStatesLock.Release;
+  end;
+  if State = nil then
+  begin
+    Why := Server.Name + ' was not started in this process';
+    Exit;
+  end;
+  if not State.ResetForReconnect(MCPServerSpec(Server)) then
+  begin
+    Why := Server.Name + ' is connecting or connected already';
+    Exit;
+  end;
+  LogInfo('mcp[%s] connecting again', [Server.Name]);
+  Loader := TMCPLoader.Create(Server, Reg, State, Cfg.MCPProgressiveDisclosure);
+  GStatesLock.Acquire;
+  try
+    GLateLoaders.Add(Loader);
+  finally
+    GStatesLock.Release;
+  end;
+  Loader.Start;
+  Result := True;
 end;
 
 procedure FreeMCPClients(var Clients: TMCPClientList);

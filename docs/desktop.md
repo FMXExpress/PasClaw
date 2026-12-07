@@ -156,9 +156,13 @@ reporting a job **done** closes the task. The desktop tree shows this live.
 **Needs you.** A taskbar button that appears only when something waits
 on you, with the count: decisions an agent team asked for, permission
 `ask` requests the gateway is holding a tool call on, and submitted tasks
-no agent can review. Its window answers each — a decision's choices as
+no agent can review, and MCP servers waiting for you to sign in (OAuth).
+Its window answers each — a decision's choices as
 buttons (or a free-text answer), Allow once / Allow for this session /
-Deny for a permission ask, Accept / Reject for a review. It repaints on
+Deny for a permission ask, Accept / Reject for a review, **Sign in** for
+an MCP server: its login page opens in a new tab (the web desktop) or
+your system browser (the FMX desktop), and once you sign in the server
+connects and leaves the list ([MCP → Authorization](./mcp.md#authorization-oauth)). It repaints on
 the `decision` and `permission_request` events. See
 [teams](./teams.md#needs-you-one-queue-for-your-calls).
 

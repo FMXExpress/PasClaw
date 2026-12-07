@@ -105,6 +105,66 @@ type
     ErrorDescription: string;
   end;
 
+  (* One sign-in, in the steps a caller that is not a terminal needs: the
+     gateway starts it from a request (the web UI's Sign in, the agent's
+     mcp_sign_in), hands the authorize URL to a browser, and waits for the
+     redirect on a thread of its own. RunOAuthFlow is the same steps in a
+     row, for `pasclaw mcp auth`.
+
+       Start           discovery, the client (CIMD, a reused registration or
+                       a new one), the loopback listener and the authorize
+                       URL. Notes holds what the CLI prints about the client.
+       WaitForRedirect blocks until the browser comes back to the loopback
+                       redirect, a pasted address arrives (SubmitRedirect),
+                       Cancel is called, or the timeout passes.
+       Finish          checks the redirect (RFC 9207 issuer, state), redeems
+                       the code and stores the tokens.
+
+     SubmitRedirect is for a browser on another machine: its redirect to
+     http://127.0.0.1:<port>/cb cannot reach this one, so the person pastes
+     the address it ended on and it is taken as if it had arrived. *)
+  TOAuthSignIn = class
+  private
+    FServerName, FServerURL: string;
+    FLoop: TObject;             { the loopback listener (implementation) }
+    FAuthURL, FRedirectURI: string;
+    FAuthEp, FTokenEp, FRegEp, FIssuer, FResource: string;
+    FClientId, FRegistration, FVerifier: string;
+    FReused, FCancelled: Boolean;
+    FPrev: TOAuthTokens;
+    FNotes: TStringList;
+  public
+    constructor Create(const AServerName, AServerURL: string);
+    destructor Destroy; override;
+    function Start(const ClientMetadataURL: string; out ErrMsg: string): Boolean;
+    function WaitForRedirect(TimeoutMs: Integer): Boolean;
+    function SubmitRedirect(const RedirectURL: string; out ErrMsg: string): Boolean;
+    procedure Cancel;
+    function Finish(out ErrMsg: string): Boolean;
+    property ServerName: string read FServerName;
+    property AuthorizeURL: string read FAuthURL;
+    property RedirectURI: string read FRedirectURI;
+    property Notes: TStringList read FNotes;
+    property Cancelled: Boolean read FCancelled;
+  end;
+
+(* An endpoint from an authorization server's metadata (or the server itself)
+   that a browser, or this process, may be sent to: https, or http on a
+   loopback host (127.0.0.1, localhost, [::1]), and nothing but RFC 3986's
+   characters -- no space, quote, backtick, angle bracket, backslash or
+   control character. The metadata comes from the MCP server's side: a
+   "javascript:" authorization endpoint would run in a tab opened from
+   PasClaw's origin, and anything else a browser opener might treat as a
+   command. Pure, for the unit test. *)
+function IsSafeOAuthEndpoint(const URL: string): Boolean;
+
+{ The parameters of an authorization redirect read out of the address it
+  went to (or a bare query string): code, state, iss, error. False when
+  there is no query, or it has neither a code nor an error. Pure, for the
+  unit test. }
+function ParseRedirectAddress(const Address: string;
+                              out Cb: TAuthCallbackParams): Boolean;
+
 { Run the full interactive flow for ServerName (the MCP entry name,
   used to derive the token-store path) against ServerURL (the MCP
   server's base URL, used for protected-resource discovery). Opens
@@ -172,6 +232,7 @@ implementation
 
 uses
   DateUtils,
+  SyncObjs,
   {$IFNDEF FREEPASCALOS}   { FreePascalOS: no browser to sign in with, see RunOAuthFlow }
   IdHTTPServer, IdContext, IdCustomHTTPServer, IdGlobal, IdSocketHandle,
   {$ENDIF}
@@ -416,6 +477,63 @@ begin
   end;
 end;
 
+function IsSafeOAuthEndpoint(const URL: string): Boolean;
+const
+  { RFC 3986: unreserved, reserved and the percent sign }
+  Allowed = ['A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~', ':', '/', '?',
+             '#', '[', ']', '@', '!', '$', '&', '''', '(', ')', '*', '+', ',',
+             ';', '=', '%'];
+var
+  L, Rest, Host: string;
+  i, P: Integer;
+begin
+  Result := False;
+  if URL = '' then Exit;
+  for i := 1 to Length(URL) do
+    if (Ord(URL[i]) > 127) or not CharInSet(URL[i], Allowed) then Exit;
+  L := LowerCase(URL);
+  if Copy(L, 1, 8) = 'https://' then
+    Rest := Copy(L, 9, MaxInt)
+  else if Copy(L, 1, 7) = 'http://' then
+    Rest := Copy(L, 8, MaxInt)
+  else
+    Exit;
+  { the authority, without a path, query or fragment }
+  P := 0;
+  for i := 1 to Length(Rest) do
+    if CharInSet(Rest[i], ['/', '?', '#']) then begin P := i; Break; end;
+  if P > 0 then Host := Copy(Rest, 1, P - 1) else Host := Rest;
+  if Host = '' then Exit;
+  if Copy(L, 1, 7) = 'http://' then
+  begin
+    { plain http only to this machine: OAuth 2.1 wants TLS everywhere else }
+    if Pos('@', Host) > 0 then Exit;
+    if (Copy(Host, 1, 5) = '[::1]') then Host := Copy(Host, 6, MaxInt)
+    else
+    begin
+      P := Pos(':', Host);
+      if P > 0 then
+      begin
+        if not ((Copy(Host, 1, P - 1) = '127.0.0.1') or (Copy(Host, 1, P - 1) = 'localhost')) then Exit;
+        Host := Copy(Host, P, MaxInt);
+      end
+      else if (Host = '127.0.0.1') or (Host = 'localhost') then Host := ''
+      else Exit;
+    end;
+    { what is left is '' or ":<port>" }
+    if (Host <> '') and ((Host[1] <> ':') or (StrToIntDef(Copy(Host, 2, MaxInt), -1) < 0)) then Exit;
+  end;
+  Result := True;
+end;
+
+{ The message for an endpoint that is not one (IsSafeOAuthEndpoint): the
+  field it came in, and the start of the value, quoted. }
+function UnsafeEndpointMsg(const Field, URL: string): string;
+begin
+  Result := Field + ' is not an https URL PasClaw will open: "' +
+            Copy(URL, 1, 80) + '"';
+end;
+
 function DiscoverEndpoints(const ServerURL: string;
                            out AuthEndpoint, TokenEndpoint, RegEndpoint,
                                Issuer, Resource: string;
@@ -490,6 +608,11 @@ begin
     ErrMsg := 'protected-resource doc missing authorization_servers';
     Exit;
   end;
+  if not IsSafeOAuthEndpoint(AuthServer) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('the protected resource''s authorization server', AuthServer);
+    Exit;
+  end;
 
   AsResult := GetJSONURL(AuthServer + '/.well-known/oauth-authorization-server',
                          Empty, 15);
@@ -524,6 +647,25 @@ begin
   if (AuthEndpoint = '') or (TokenEndpoint = '') then
   begin
     ErrMsg := 'auth-server doc missing required endpoints';
+    Exit;
+  end;
+  (* The authorization endpoint is where a browser is sent (a tab opened
+     from the gateway's page, the system browser); the token and
+     registration endpoints are where this process posts. All of them come
+     from the server's side, so none is taken unless it is a web address. *)
+  if not IsSafeOAuthEndpoint(AuthEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('authorization_endpoint', AuthEndpoint);
+    Exit;
+  end;
+  if not IsSafeOAuthEndpoint(TokenEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('token_endpoint', TokenEndpoint);
+    Exit;
+  end;
+  if (RegEndpoint <> '') and not IsSafeOAuthEndpoint(RegEndpoint) then
+  begin
+    ErrMsg := UnsafeEndpointMsg('registration_endpoint', RegEndpoint);
     Exit;
   end;
   Result := True;
@@ -763,6 +905,7 @@ type
     FValid:  Boolean;
     FCode:   string;
     FError:  string;
+    FLock:   TCriticalSection;
     procedure HandleCommandGet(AContext: TIdContext;
                                 ARequest: TIdHTTPRequestInfo;
                                 AResponse: TIdHTTPResponseInfo);
@@ -779,6 +922,9 @@ type
       -1 when it cannot be bound. }
     function  StartOnPort(Port: Integer): Integer;
     function  WaitForCallback(TimeoutMs: Integer): Boolean;
+    { Take a redirect's parameters -- the browser's request, or an address
+      pasted in. The first one wins; True when this one was taken. }
+    function  Deliver(const P: TAuthCallbackParams): Boolean;
     property  Got: Boolean read FGot;
     property  Valid: Boolean read FValid;
     property  Code: string read FCode;
@@ -794,6 +940,7 @@ begin
   IssSupported := False;
   FGot := False;
   FValid := False;
+  FLock := TCriticalSection.Create;
   FHttp := TIdHTTPServer.Create(nil);
   FHttp.OnCommandGet := HandleCommandGet;
 end;
@@ -802,6 +949,7 @@ destructor TLoopbackServer.Destroy;
 begin
   try if FHttp.Active then FHttp.Active := False; except end;
   FHttp.Free;
+  FLock.Free;
   inherited Destroy;
 end;
 
@@ -827,21 +975,30 @@ end;
 procedure TLoopbackServer.HandleCommandGet(AContext: TIdContext;
                                             ARequest: TIdHTTPRequestInfo;
                                             AResponse: TIdHTTPResponseInfo);
+var
+  P: TAuthCallbackParams;
 begin
+  P := Default(TAuthCallbackParams);
   if ARequest.Document <> '/cb' then
   begin
     AResponse.ResponseNo := 404;
     AResponse.ContentText := 'not found';
     Exit;
   end;
-  FParams.Code             := ARequest.Params.Values['code'];
-  FParams.State            := ARequest.Params.Values['state'];
-  FParams.Error            := ARequest.Params.Values['error'];
-  FParams.ErrorDescription := ARequest.Params.Values['error_description'];
-  FParams.Iss              := ARequest.Params.Values['iss'];
-  FParams.HasIss           := ARequest.Params.IndexOfName('iss') >= 0;
-  FValid := ValidateAuthorizationResponse(FParams, ExpectedState, ExpectedIssuer,
-                                          IssSupported, FCode, FError);
+  P.Code             := ARequest.Params.Values['code'];
+  P.State            := ARequest.Params.Values['state'];
+  P.Error            := ARequest.Params.Values['error'];
+  P.ErrorDescription := ARequest.Params.Values['error_description'];
+  P.Iss              := ARequest.Params.Values['iss'];
+  P.HasIss           := ARequest.Params.IndexOfName('iss') >= 0;
+  if not Deliver(P) then
+  begin
+    { a second request (a reload of this page): the first one stands }
+    AResponse.ResponseNo  := 200;
+    AResponse.ContentType := 'text/plain; charset=utf-8';
+    AResponse.ContentText := 'PasClaw: this sign-in has already been answered; you can close this tab.';
+    Exit;
+  end;
   AResponse.ResponseNo  := 200;
   if FValid then
   begin
@@ -849,19 +1006,33 @@ begin
     AResponse.ContentText :=
       '<html><body style="font:14px sans-serif;padding:2em">' +
       '<h2>PasClaw: authorization received.</h2>' +
-      '<p>You can close this tab and return to the terminal.</p>' +
+      '<p>You can close this tab and go back to PasClaw.</p>' +
       '</body></html>';
   end
   else
   begin
     { Nothing the redirect carried is echoed into the page: it may come
-      from the wrong server, and the terminal has the details. }
+      from the wrong server, and PasClaw has the details. }
     if FParams.Error = '' then AResponse.ResponseNo := 400;
     AResponse.ContentType := 'text/plain; charset=utf-8';
     AResponse.ContentText :=
-      'PasClaw: authorization failed. See the terminal for why; you can close this tab.';
+      'PasClaw: authorization failed. PasClaw says why; you can close this tab.';
   end;
-  FGot := True;
+end;
+
+function TLoopbackServer.Deliver(const P: TAuthCallbackParams): Boolean;
+begin
+  FLock.Acquire;
+  try
+    Result := not FGot;
+    if not Result then Exit;
+    FParams := P;
+    FValid := ValidateAuthorizationResponse(FParams, ExpectedState, ExpectedIssuer,
+                                            IssSupported, FCode, FError);
+    FGot := True;
+  finally
+    FLock.Release;
+  end;
 end;
 
 function TLoopbackServer.WaitForCallback(TimeoutMs: Integer): Boolean;
@@ -908,20 +1079,30 @@ begin
             [Integer(Rc), URL]);
 end;
 {$ELSE}
+(* The URL as one argument of the opener, never through a shell: it comes
+   from the authorization server's metadata, and inside a shell's double
+   quotes $(...) and backticks still run. *)
 var
-  Cmd, Discard: string;
+  Args: TStringList;
+  Opener, Discard: string;
 begin
   {$IFDEF DARWIN}
-  Cmd := 'open ' + '"' + URL + '"';
+  Opener := 'open';
   {$ELSE}
-  Cmd := 'xdg-open ' + '"' + URL + '"';
+  Opener := 'xdg-open';
   {$ENDIF}
+  Args := TStringList.Create;
   try
-    RunOneShot(Cmd, Discard);
-  except
-    on E: Exception do
-      LogWarn('OAuth: failed to open browser (%s); paste this URL manually: %s',
-              [E.Message, URL]);
+    try
+      Args.Add(URL);
+      RunArgvCapture(Opener, Args, '', Discard, 15000);
+    except
+      on E: Exception do
+        LogWarn('OAuth: failed to open browser (%s); paste this URL manually: %s',
+                [E.Message, URL]);
+    end;
+  finally
+    Args.Free;
   end;
 end;
 {$ENDIF}
@@ -982,210 +1163,390 @@ begin
   Result := True;
 end;
 
+{ ---------- Reading a redirect address ---------------------------- }
+
+function PercentDecode(const S: string): string;
+var
+  B: TBytes;
+  i, N, V: Integer;
+begin
+  { UTF-8 bytes back to text; "+" is a space in a query }
+  SetLength(B, Length(S));
+  N := 0;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '%') and (i + 2 <= Length(S)) and
+       TryStrToInt('$' + Copy(S, i + 1, 2), V) then
+    begin
+      B[N] := Byte(V);
+      Inc(i, 3);
+    end
+    else
+    begin
+      if S[i] = '+' then B[N] := Ord(' ') else B[N] := Byte(Ord(S[i]) and $FF);
+      Inc(i);
+    end;
+    Inc(N);
+  end;
+  SetLength(B, N);
+  Result := TEncoding.UTF8.GetString(B);
+end;
+
+function ParseRedirectAddress(const Address: string;
+                              out Cb: TAuthCallbackParams): Boolean;
+var
+  Q, Part, Key, Val: string;
+  P, Eq: Integer;
+begin
+  Cb := Default(TAuthCallbackParams);
+  Q := Trim(Address);
+  P := Pos('#', Q);
+  if P > 0 then Q := Copy(Q, 1, P - 1);
+  P := Pos('?', Q);
+  if P > 0 then
+    Q := Copy(Q, P + 1, MaxInt)
+  else if Pos('=', Q) = 0 then
+    Exit(False);           { an address with no query, or not an address }
+  while Q <> '' do
+  begin
+    P := Pos('&', Q);
+    if P > 0 then begin Part := Copy(Q, 1, P - 1); Q := Copy(Q, P + 1, MaxInt); end
+    else begin Part := Q; Q := ''; end;
+    Eq := Pos('=', Part);
+    if Eq = 0 then Continue;
+    Key := PercentDecode(Copy(Part, 1, Eq - 1));
+    Val := PercentDecode(Copy(Part, Eq + 1, MaxInt));
+    if Key = 'code' then Cb.Code := Val
+    else if Key = 'state' then Cb.State := Val
+    else if Key = 'error' then Cb.Error := Val
+    else if Key = 'error_description' then Cb.ErrorDescription := Val
+    else if Key = 'iss' then begin Cb.Iss := Val; Cb.HasIss := True; end;
+  end;
+  Result := (Cb.Code <> '') or (Cb.Error <> '');
+end;
+
 { ---------- High-level entry points ------------------------------- }
+
+constructor TOAuthSignIn.Create(const AServerName, AServerURL: string);
+begin
+  inherited Create;
+  FServerName := AServerName;
+  FServerURL := AServerURL;
+  FNotes := TStringList.Create;
+  FLoop := nil;
+end;
+
+destructor TOAuthSignIn.Destroy;
+begin
+  FLoop.Free;
+  FNotes.Free;
+  inherited Destroy;
+end;
+
+procedure TOAuthSignIn.Cancel;
+begin
+  FCancelled := True;
+end;
 
 {$IFDEF FREEPASCALOS}
 (* The browser sign-in sends a browser on this machine back to a loopback
    HTTP server, and FreePascalOS has no browser to send (a browser on
    another machine cannot reach its loopback address). Tokens made
    elsewhere work: refresh (GetAccessToken / ForceRefresh) is plain HTTPS. *)
-function RunOAuthFlow(const ServerName, ServerURL: string;
-                      out ErrMsg: string;
-                      const ClientMetadataURL: string): Boolean;
+function TOAuthSignIn.Start(const ClientMetadataURL: string; out ErrMsg: string): Boolean;
 begin
   Result := False;
   ErrMsg := 'the OAuth sign-in is not available on FreePascalOS (it needs a ' +
-            'web browser on this machine): run `pasclaw mcp auth ' + ServerName +
-            '` on another machine and copy ' + OAuthTokenPath(ServerName) + ' here';
+            'web browser on this machine): run `pasclaw mcp auth ' + FServerName +
+            '` on another machine and copy ' + OAuthTokenPath(FServerName) + ' here';
+end;
+
+function TOAuthSignIn.WaitForRedirect(TimeoutMs: Integer): Boolean;
+begin
+  Result := False;
+end;
+
+function TOAuthSignIn.SubmitRedirect(const RedirectURL: string; out ErrMsg: string): Boolean;
+begin
+  Result := False;
+  ErrMsg := 'no sign-in is waiting';
+end;
+
+function TOAuthSignIn.Finish(out ErrMsg: string): Boolean;
+begin
+  Result := False;
+  ErrMsg := 'no sign-in is waiting';
 end;
 {$ELSE}
-function RunOAuthFlow(const ServerName, ServerURL: string;
-                      out ErrMsg: string;
-                      const ClientMetadataURL: string): Boolean;
+function TOAuthSignIn.Start(const ClientMetadataURL: string; out ErrMsg: string): Boolean;
 var
-  Auth, TokenEp, RegEp, Issuer, Resource: string;
-  IssSupported, CIMDSupported, HavePrev, Reused: Boolean;
-  Prev, NewTok: TOAuthTokens;
-  ClientId, Registration, Verifier, Challenge, State, RedirectURI, Dummy: string;
-  VerBytes, ChalBytes, StateBytesB: TBytes;
   Server: TLoopbackServer;
+  IssSupported, CIMDSupported, HavePrev: Boolean;
   Port: Integer;
-  AuthorizeURL, Form, RespBody: string;
+  Dummy, Challenge, State: string;
+  VerBytes, ChalBytes, StateBytesB: TBytes;
+begin
+  Result := False;
+  ErrMsg := '';
+  FNotes.Clear;
+  FreeAndNil(FLoop);
+  FAuthURL := '';
+  FRedirectURI := '';
+
+  if not DiscoverEndpoints(FServerURL, FAuthEp, FTokenEp, FRegEp, FIssuer, FResource,
+                           IssSupported, CIMDSupported, ErrMsg) then
+    Exit;
+
+  HavePrev := LoadTokens(FServerName, FPrev, Dummy);
+  FReused := False;
+  FClientId := '';
+  FRegistration := '';
+  Server := TLoopbackServer.Create;
+  FLoop := Server;
+  if CIMDSupported and (ClientMetadataURL <> '') then
+  begin
+    { Client ID Metadata Document: the URL is the client_id, the server
+      fetches it, nothing is registered. Portable across authorization
+      servers, so there is no issuer binding to check. }
+    if not ValidClientMetadataURL(ClientMetadataURL, ErrMsg) then Exit;
+    FClientId := ClientMetadataURL;
+    FRegistration := 'cimd';
+    Port := Server.StartOnPort(0);
+    FNotes.Add('Client: ' + FClientId + ' (Client ID Metadata Document)');
+  end
+  else
+  begin
+    if ClientMetadataURL <> '' then
+      FNotes.Add('The authorization server does not advertise Client ID Metadata ' +
+                 'Document support; using dynamic client registration.');
+    if HavePrev and (FPrev.ClientId <> '') and (FPrev.ClientRegistration = 'dcr') and
+       (FPrev.ClientIssuer <> '') and (FPrev.ClientIssuer <> FIssuer) then
+      FNotes.Add('The authorization server changed (' + FPrev.ClientIssuer + ' -> ' +
+                 FIssuer + '): registering a new client.');
+    Port := -1;
+    if HavePrev and CanReuseClient(FPrev, FIssuer) then
+    begin
+      { The registration pinned its redirect_uri, so listen there again;
+        if that port is taken, register afresh on a free one. }
+      Port := Server.StartOnPort(PortOfURL(FPrev.ClientRedirectURI));
+      if Port > 0 then
+      begin
+        FClientId := FPrev.ClientId;
+        FRedirectURI := FPrev.ClientRedirectURI;
+        FRegistration := 'dcr';
+        FReused := True;
+        FNotes.Add('Client: reusing the registration made with ' + FIssuer);
+      end;
+    end;
+    if FClientId = '' then
+    begin
+      if Port <= 0 then Port := Server.StartOnPort(0);
+      if Port <= 0 then
+      begin
+        ErrMsg := 'cannot listen on 127.0.0.1 for the authorization callback';
+        Exit;
+      end;
+      FRedirectURI := Format('http://127.0.0.1:%d/cb', [Port]);
+      if FRegEp = '' then
+      begin
+        ErrMsg := 'no client_id available -- auth server does not expose registration_endpoint';
+        if CIMDSupported then
+          ErrMsg := ErrMsg + '; it accepts Client ID Metadata Documents, so set ' +
+                    'mcp_oauth_client_metadata_url to the HTTPS URL of one you host';
+        Exit;
+      end;
+      if not RegisterClient(FRegEp, FRedirectURI, FClientId, ErrMsg) then Exit;
+      FRegistration := 'dcr';
+    end;
+  end;
+  if Port <= 0 then
+  begin
+    ErrMsg := 'cannot listen on 127.0.0.1 for the authorization callback';
+    Exit;
+  end;
+  if FRedirectURI = '' then FRedirectURI := Format('http://127.0.0.1:%d/cb', [Port]);
+
+  VerBytes    := GetRandomBytes(PkceVerifierBytes);
+  FVerifier   := BytesToBase64URL(VerBytes);
+  ChalBytes   := SHA256Bytes(TEncoding.ASCII.GetBytes(FVerifier));
+  Challenge   := BytesToBase64URL(ChalBytes);
+  StateBytesB := GetRandomBytes(StateBytes);
+  State       := BytesToBase64URL(StateBytesB);
+  { Kept beside the state and PKCE verifier, from the metadata we fetched:
+    the iss the redirect must carry back. }
+  Server.ExpectedState  := State;
+  Server.ExpectedIssuer := FIssuer;
+  Server.IssSupported   := IssSupported;
+
+  FAuthURL :=
+    FAuthEp +
+    '?response_type=code' +
+    '&client_id='     + FormEncode(FClientId) +
+    '&redirect_uri='  + FormEncode(FRedirectURI) +
+    '&state='         + FormEncode(State) +
+    '&code_challenge=' + FormEncode(Challenge) +
+    '&code_challenge_method=S256';
+  { RFC 8707 + MCP Authorization spec: pin the access token to
+    the MCP resource so the protected resource accepts it. Without
+    this Replicate's auth server hands back a token whose
+    /mcp endpoint rejects with "Invalid token format". }
+  if FResource <> '' then
+    FAuthURL := FAuthURL + '&resource=' + FormEncode(FResource);
+  Result := True;
+end;
+
+function TOAuthSignIn.WaitForRedirect(TimeoutMs: Integer): Boolean;
+var
+  Waited: Integer;
+begin
+  Result := False;
+  if FLoop = nil then Exit;
+  Waited := 0;
+  while (not TLoopbackServer(FLoop).Got) and (not FCancelled) and (Waited < TimeoutMs) do
+  begin
+    Sleep(100);
+    Inc(Waited, 100);
+  end;
+  Result := TLoopbackServer(FLoop).Got;
+end;
+
+function TOAuthSignIn.SubmitRedirect(const RedirectURL: string; out ErrMsg: string): Boolean;
+var
+  Cb: TAuthCallbackParams;
+begin
+  Result := False;
+  ErrMsg := '';
+  if FLoop = nil then
+  begin
+    ErrMsg := 'no sign-in is waiting';
+    Exit;
+  end;
+  if not ParseRedirectAddress(RedirectURL, Cb) then
+  begin
+    ErrMsg := 'that address carries no sign-in answer -- paste the whole address ' +
+              'the browser ended on, starting ' + FRedirectURI;
+    Exit;
+  end;
+  (* Checked before it is taken: an address from another sign-in (an old
+     tab, another server) is refused here and the sign-in keeps waiting,
+     where a bad redirect from the browser ends it. *)
+  if not ResponseFromThisRequest(Cb, TLoopbackServer(FLoop).ExpectedState,
+                                 TLoopbackServer(FLoop).ExpectedIssuer,
+                                 TLoopbackServer(FLoop).IssSupported, ErrMsg) then
+    Exit;
+  if not TLoopbackServer(FLoop).Deliver(Cb) then
+  begin
+    ErrMsg := 'this sign-in has already been answered';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function TOAuthSignIn.Finish(out ErrMsg: string): Boolean;
+var
+  Server: TLoopbackServer;
+  NewTok: TOAuthTokens;
+  Form, RespBody: string;
   Status: Integer;
 begin
   Result := False;
   ErrMsg := '';
-
-  if not DiscoverEndpoints(ServerURL, Auth, TokenEp, RegEp, Issuer, Resource,
-                           IssSupported, CIMDSupported, ErrMsg) then
+  Server := TLoopbackServer(FLoop);
+  if (Server = nil) or not Server.Got then
+  begin
+    ErrMsg := 'timed out waiting for browser callback';
     Exit;
-
-  HavePrev := LoadTokens(ServerName, Prev, Dummy);
-  Reused := False;
-  ClientId := '';
-  Registration := '';
-  RedirectURI := '';
-  Server := TLoopbackServer.Create;
-  try
-    if CIMDSupported and (ClientMetadataURL <> '') then
+  end;
+  if not Server.Valid then
+  begin
+    ErrMsg := Server.Error;
+    { A reused registration the server no longer knows: forget it, so the
+      next run registers a new client instead of failing the same way --
+      but only on a response that passed the issuer and state checks
+      (ShouldForgetClient says why). }
+    if ShouldForgetClient(Server.Params, Server.ExpectedState, Server.ExpectedIssuer,
+                          Server.IssSupported, FReused) then
     begin
-      { Client ID Metadata Document: the URL is the client_id, the server
-        fetches it, nothing is registered. Portable across authorization
-        servers, so there is no issuer binding to check. }
-      if not ValidClientMetadataURL(ClientMetadataURL, ErrMsg) then Exit;
-      ClientId := ClientMetadataURL;
-      Registration := 'cimd';
-      Port := Server.StartOnPort(0);
-      WriteLn('Client: ', ClientId, ' (Client ID Metadata Document)');
-    end
-    else
-    begin
-      if ClientMetadataURL <> '' then
-        WriteLn('The authorization server does not advertise Client ID Metadata ',
-                'Document support; using dynamic client registration.');
-      if HavePrev and (Prev.ClientId <> '') and (Prev.ClientRegistration = 'dcr') and
-         (Prev.ClientIssuer <> '') and (Prev.ClientIssuer <> Issuer) then
-        WriteLn('The authorization server changed (', Prev.ClientIssuer, ' -> ',
-                Issuer, '): registering a new client.');
-      Port := -1;
-      if HavePrev and CanReuseClient(Prev, Issuer) then
-      begin
-        { The registration pinned its redirect_uri, so listen there again;
-          if that port is taken, register afresh on a free one. }
-        Port := Server.StartOnPort(PortOfURL(Prev.ClientRedirectURI));
-        if Port > 0 then
-        begin
-          ClientId := Prev.ClientId;
-          RedirectURI := Prev.ClientRedirectURI;
-          Registration := 'dcr';
-          Reused := True;
-          WriteLn('Client: reusing the registration made with ', Issuer);
-        end;
-      end;
-      if ClientId = '' then
-      begin
-        if Port <= 0 then Port := Server.StartOnPort(0);
-        if Port <= 0 then
-        begin
-          ErrMsg := 'cannot listen on 127.0.0.1 for the authorization callback';
-          Exit;
-        end;
-        RedirectURI := Format('http://127.0.0.1:%d/cb', [Port]);
-        if RegEp = '' then
-        begin
-          ErrMsg := 'no client_id available -- auth server does not expose registration_endpoint';
-          if CIMDSupported then
-            ErrMsg := ErrMsg + '; it accepts Client ID Metadata Documents, so set ' +
-                      'mcp_oauth_client_metadata_url to the HTTPS URL of one you host';
-          Exit;
-        end;
-        if not RegisterClient(RegEp, RedirectURI, ClientId, ErrMsg) then Exit;
-        Registration := 'dcr';
-      end;
+      FPrev.ClientId := '';
+      FPrev.ClientRedirectURI := '';
+      SaveTokens(FServerName, FPrev);
+      ErrMsg := ErrMsg + ' -- dropped the stored client registration; sign in to ' +
+                FServerName + ' again to register a new one';
     end;
-    if Port <= 0 then
+    Exit;
+  end;
+
+  Form :=
+    'grant_type=authorization_code' +
+    '&code='          + FormEncode(Server.Code) +
+    '&redirect_uri='  + FormEncode(FRedirectURI) +
+    '&client_id='     + FormEncode(FClientId) +
+    '&code_verifier=' + FormEncode(FVerifier);
+  if FResource <> '' then
+    Form := Form + '&resource=' + FormEncode(FResource);
+
+  if not PostToken(FTokenEp, Form, RespBody, Status, ErrMsg) then
+  begin
+    if ErrMsg = '' then
+      ErrMsg := Format('token endpoint returned HTTP %d: %s',
+                       [Status, Copy(RespBody, 1, 200)]);
+    Exit;
+  end;
+
+  NewTok := Default(TOAuthTokens);
+  NewTok.ClientId      := FClientId;
+  NewTok.Issuer        := FIssuer;
+  NewTok.AuthEndpoint  := FAuthEp;
+  NewTok.TokenEndpoint := FTokenEp;
+  NewTok.RegEndpoint   := FRegEp;
+  NewTok.Resource      := FResource;
+  NewTok.ClientIssuer       := FIssuer;
+  NewTok.ClientRedirectURI  := FRedirectURI;
+  NewTok.ClientRegistration := FRegistration;
+  if not ParseTokenResponse(RespBody, NewTok, ErrMsg) then Exit;
+
+  SaveTokens(FServerName, NewTok);
+  { the listener has done its job: let the port go now }
+  FreeAndNil(FLoop);
+  Result := True;
+end;
+{$ENDIF}
+
+function RunOAuthFlow(const ServerName, ServerURL: string;
+                      out ErrMsg: string;
+                      const ClientMetadataURL: string): Boolean;
+var
+  S: TOAuthSignIn;
+  i: Integer;
+begin
+  Result := False;
+  S := TOAuthSignIn.Create(ServerName, ServerURL);
+  try
+    if not S.Start(ClientMetadataURL, ErrMsg) then
     begin
-      ErrMsg := 'cannot listen on 127.0.0.1 for the authorization callback';
+      for i := 0 to S.Notes.Count - 1 do WriteLn(S.Notes[i]);
       Exit;
     end;
-    if RedirectURI = '' then RedirectURI := Format('http://127.0.0.1:%d/cb', [Port]);
-
-    VerBytes    := GetRandomBytes(PkceVerifierBytes);
-    Verifier    := BytesToBase64URL(VerBytes);
-    ChalBytes   := SHA256Bytes(TEncoding.ASCII.GetBytes(Verifier));
-    Challenge   := BytesToBase64URL(ChalBytes);
-    StateBytesB := GetRandomBytes(StateBytes);
-    State       := BytesToBase64URL(StateBytesB);
-    { Kept beside the state and PKCE verifier, from the metadata we fetched:
-      the iss the redirect must carry back. }
-    Server.ExpectedState  := State;
-    Server.ExpectedIssuer := Issuer;
-    Server.IssSupported   := IssSupported;
-
-    AuthorizeURL :=
-      Auth +
-      '?response_type=code' +
-      '&client_id='     + FormEncode(ClientId) +
-      '&redirect_uri='  + FormEncode(RedirectURI) +
-      '&state='         + FormEncode(State) +
-      '&code_challenge=' + FormEncode(Challenge) +
-      '&code_challenge_method=S256';
-    { RFC 8707 + MCP Authorization spec: pin the access token to
-      the MCP resource so the protected resource accepts it. Without
-      this Replicate's auth server hands back a token whose
-      /mcp endpoint rejects with "Invalid token format". }
-    if Resource <> '' then
-      AuthorizeURL := AuthorizeURL + '&resource=' + FormEncode(Resource);
-
+    for i := 0 to S.Notes.Count - 1 do WriteLn(S.Notes[i]);
     WriteLn('Opening browser to authorize PasClaw with ', ServerName, ':');
-    WriteLn('  ', AuthorizeURL);
+    WriteLn('  ', S.AuthorizeURL);
     { A piped stdout (a script, a test) must see the URL before we block. }
     Flush(Output);
-    OpenBrowser(AuthorizeURL);
-    WriteLn('Waiting for callback on ', RedirectURI, ' (up to ',
+    OpenBrowser(S.AuthorizeURL);
+    WriteLn('Waiting for callback on ', S.RedirectURI, ' (up to ',
             AuthFlowTimeoutMs div 1000, 's)...');
     Flush(Output);
-
-    if not Server.WaitForCallback(AuthFlowTimeoutMs) then
+    if not S.WaitForRedirect(AuthFlowTimeoutMs) then
     begin
       ErrMsg := 'timed out waiting for browser callback';
       Exit;
     end;
-    if not Server.Valid then
-    begin
-      ErrMsg := Server.Error;
-      { A reused registration the server no longer knows: forget it, so the
-        next run registers a new client instead of failing the same way --
-        but only on a response that passed the issuer and state checks
-        (ShouldForgetClient says why). }
-      if ShouldForgetClient(Server.Params, Server.ExpectedState, Server.ExpectedIssuer,
-                            Server.IssSupported, Reused) then
-      begin
-        Prev.ClientId := '';
-        Prev.ClientRedirectURI := '';
-        SaveTokens(ServerName, Prev);
-        ErrMsg := ErrMsg + ' -- dropped the stored client registration; run ' +
-                  'pasclaw mcp auth ' + ServerName + ' again to register a new one';
-      end;
-      Exit;
-    end;
-
-    Form :=
-      'grant_type=authorization_code' +
-      '&code='          + FormEncode(Server.Code) +
-      '&redirect_uri='  + FormEncode(RedirectURI) +
-      '&client_id='     + FormEncode(ClientId) +
-      '&code_verifier=' + FormEncode(Verifier);
-    if Resource <> '' then
-      Form := Form + '&resource=' + FormEncode(Resource);
-
-    if not PostToken(TokenEp, Form, RespBody, Status, ErrMsg) then
-    begin
-      if ErrMsg = '' then
-        ErrMsg := Format('token endpoint returned HTTP %d: %s',
-                         [Status, Copy(RespBody, 1, 200)]);
-      Exit;
-    end;
-
-    NewTok := Default(TOAuthTokens);
-    NewTok.ClientId      := ClientId;
-    NewTok.Issuer        := Issuer;
-    NewTok.AuthEndpoint  := Auth;
-    NewTok.TokenEndpoint := TokenEp;
-    NewTok.RegEndpoint   := RegEp;
-    NewTok.Resource      := Resource;
-    NewTok.ClientIssuer       := Issuer;
-    NewTok.ClientRedirectURI  := RedirectURI;
-    NewTok.ClientRegistration := Registration;
-    if not ParseTokenResponse(RespBody, NewTok, ErrMsg) then Exit;
-
-    SaveTokens(ServerName, NewTok);
-    Result := True;
+    Result := S.Finish(ErrMsg);
   finally
-    Server.Free;
+    S.Free;
   end;
 end;
-{$ENDIF}
 
 function ForceRefresh(const ServerName: string; out ErrMsg: string): Boolean;
 var
