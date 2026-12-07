@@ -29,6 +29,13 @@ mcp_sign_in. Checked:
     ("javascript:...") is refused before anything is registered, and no
     link is handed out.
 
+Where the metadata is, as servers differ: arcade is Pulado's shape -- its
+path-scoped address answers 406 and its 401 points at the origin's; arcade2's
+401 points at an address of its own (the path-scoped one is 404); evil's 401
+points nowhere and only the path-scoped address has it. The authorization
+server answers RFC 8414's address with 401 and publishes at the issuer's path
+with the well-known appended, as Supabase can.
+
 usage: mcp_signin_e2e.py <pasclaw-binary>
        mcp_signin_e2e.py --fake <port-file>   (only the fake, for the web UI test)
 """
@@ -61,6 +68,13 @@ def free_port():
 
 
 TOKENS = {"/mcp": "tok-arcade", "/mcp2": "tok-arcade2", "/mcp3": "tok-never"}
+# protected-resource metadata: address -> the resource it describes (406: refused)
+META = {"/.well-known/oauth-protected-resource": "/mcp",
+        "/.well-known/oauth-protected-resource/mcp": 406,
+        "/meta/mcp2": "/mcp2",
+        "/.well-known/oauth-protected-resource/mcp3": "/mcp3"}
+# what each MCP endpoint's 401 points at (None: no resource_metadata)
+HINTS = {"/mcp": "/.well-known/oauth-protected-resource", "/mcp2": "/meta/mcp2", "/mcp3": None}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
@@ -89,15 +103,17 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
-        if u.path.startswith("/.well-known/oauth-protected-resource"):
-            res = u.path[len("/.well-known/oauth-protected-resource"):] or "/mcp"
-            if res not in TOKENS:
-                return self.send_json({"error": "not found"}, 404)
+        res = META.get(u.path)
+        if res == 406:
+            return self.send_json({"error": "not acceptable"}, 406)
+        if res:
             # /mcp3 names an authorization server with a hostile endpoint
             asp = "/evil/v1" if res == "/mcp3" else "/auth/v1"
             return self.send_json({"resource": Fake.base + res,
                                    "authorization_servers": [Fake.base + asp],
                                    "bearer_methods_supported": ["header"]})
+        if u.path == "/.well-known/oauth-authorization-server/auth/v1":
+            return self.send_json({"error": "unauthorized"}, 401)
         if u.path == "/auth/v1/.well-known/oauth-authorization-server":
             iss = Fake.base + "/auth/v1"
             return self.send_json({
@@ -149,8 +165,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
                                    "expires_in": 3600, "refresh_token": "refresh-" + res[1:]})
         if u.path in TOKENS:
             if self.headers.get("Authorization") != "Bearer " + TOKENS[u.path]:
-                return self.send_json({"error": "unauthorized"}, 401, {
-                    "WWW-Authenticate": 'Bearer realm="mcp", resource_metadata="%s/.well-known/oauth-protected-resource"' % Fake.base})
+                ch = 'Bearer realm="mcp"'
+                if HINTS[u.path]:
+                    ch += ', resource_metadata="%s%s"' % (Fake.base, HINTS[u.path])
+                return self.send_json({"error": "unauthorized"}, 401, {"WWW-Authenticate": ch})
             msg = json.loads(raw or b"{}")
             mid, method = msg.get("id"), msg.get("method")
             if mid is None:
@@ -306,6 +324,10 @@ def main():
         row = wait_for("arcade to fail", lambda: (lambda r: r if r.get("state") == "failed" else None)(server_row(base, "arcade")))
         if not row.get("needs_auth"):
             fail("a 401 server is not marked needs_auth: %r" % row)
+        # its body, an object with an "error" string, is not taken for a
+        # JSON-RPC reply, and the version probe's same 401 is not repeated
+        if "needs you to sign in" not in row.get("error", "") or "version probe" in row.get("error", ""):
+            fail("a 401 server's error is not the sign-in one: %r" % row.get("error"))
         keyed = wait_for("keyed to fail", lambda: (lambda r: r if r.get("state") == "failed" else None)(server_row(base, "keyed")))
         if keyed.get("needs_auth"):
             fail("a server with its own Authorization is marked needs_auth: %r" % keyed)

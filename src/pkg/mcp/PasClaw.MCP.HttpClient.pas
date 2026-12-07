@@ -465,8 +465,10 @@ begin
       body. It also salvages a streamed reply: Streamable-HTTP servers
       (Replicate among them) send the response as one SSE event and then
       hold or abruptly close the connection; the HTTP layer raises on that
-      and reports status 0 although the response arrived intact. }
-    if LooksLikeJsonRpcReply(Got) then
+      and reports status 0 although the response arrived intact. Not a
+      401: that is a sign-in, whatever its body says (Pulado's is an
+      object with an "error" string, which reads as a JSON-RPC error). }
+    if (Resp.StatusCode <> 401) and LooksLikeJsonRpcReply(Got) then
     begin
       if (not Modern) and (FSessionId = '') then
         FSessionId := LookupHeader(Resp.RespHeaders, 'Mcp-Session-Id');
