@@ -1044,10 +1044,23 @@ end;
 (* The pieces of a sign-in outside a terminal that are pure: reading the
    address a browser ended on (pasted into the MCP tab), and the system
    note that tells a chat which servers wait for a sign-in. *)
+function JoinUrls(const Urls: TArray<string>): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to High(Urls) do
+  begin
+    if i > 0 then Result := Result + ' | ';
+    Result := Result + Urls[i];
+  end;
+end;
+
 procedure TestSignInPieces;
 var
   Cb: TAuthCallbackParams;
   Note: string;
+  Urls: TArray<string>;
 begin
   Check(ParseRedirectAddress('http://127.0.0.1:53682/cb?code=abc%2Fdef&state=s%20t&iss=https%3A%2F%2Fas.example%2Fauth%2Fv1', Cb),
         'a redirect address is read');
@@ -1102,6 +1115,47 @@ begin
         ShellSingleQuote('a''b'));
   Check(ShellSingleQuote('') = '''''', 'empty is an empty word');
   Check(MCPSignInStateName(msiPending) = 'pending', 'state names');
+
+  { Where the protected-resource metadata is: the 401's pointer first.
+    Pulado's challenge, word for word. }
+  Check(ResourceMetadataFromChallenge('Bearer realm="mcp", resource_metadata="https://www.pulado.com/.well-known/oauth-protected-resource"') =
+        'https://www.pulado.com/.well-known/oauth-protected-resource', 'the resource_metadata of a challenge');
+  Check(ResourceMetadataFromChallenge('Bearer Resource_Metadata = "https://a.example/m" , scope="x"') = 'https://a.example/m',
+        'any case, spaces around the =');
+  Check(ResourceMetadataFromChallenge('Bearer resource_metadata=https://a.example/m, realm="r"') = 'https://a.example/m',
+        'an unquoted value ends at the comma');
+  Check(ResourceMetadataFromChallenge('Bearer error_description="see resource_metadata=\"https://evil.example\"", ' +
+        'resource_metadata="https://a.example/m"') = 'https://a.example/m',
+        'not one inside another parameter''s quoted value');
+  Check(ResourceMetadataFromChallenge('Bearer x_resource_metadata="https://evil.example"') = '',
+        'not a parameter that only ends like it');
+  Check(ResourceMetadataFromChallenge('Bearer realm="mcp"') = '', 'none in a challenge without it');
+  Check(ResourceMetadataFromChallenge('') = '', 'none in an empty header');
+
+  Urls := ProtectedResourceMetadataCandidates('https://www.pulado.com/mcp',
+            'https://www.pulado.com/.well-known/oauth-protected-resource');
+  Check((Length(Urls) = 2) and (Urls[0] = 'https://www.pulado.com/.well-known/oauth-protected-resource') and
+        (Urls[1] = 'https://www.pulado.com/.well-known/oauth-protected-resource/mcp'),
+        'the pointer first, then the path-scoped address, the origin''s not twice: ' + JoinUrls(Urls));
+  Urls := ProtectedResourceMetadataCandidates('https://mcp.example/a/b', '');
+  Check((Length(Urls) = 2) and (Urls[0] = 'https://mcp.example/.well-known/oauth-protected-resource/a/b') and
+        (Urls[1] = 'https://mcp.example/.well-known/oauth-protected-resource'),
+        'without a pointer: path-scoped, then the origin''s: ' + JoinUrls(Urls));
+  Urls := ProtectedResourceMetadataCandidates('https://mcp.example/', 'javascript:alert(1)');
+  Check((Length(Urls) = 1) and (Urls[0] = 'https://mcp.example/.well-known/oauth-protected-resource'),
+        'a pointer that is not a web address is not followed: ' + JoinUrls(Urls));
+
+  Urls := AuthServerMetadataURLs('https://ref.supabase.co/auth/v1/');
+  Check((Length(Urls) = 4) and
+        (Urls[0] = 'https://ref.supabase.co/.well-known/oauth-authorization-server/auth/v1') and
+        (Urls[1] = 'https://ref.supabase.co/auth/v1/.well-known/oauth-authorization-server') and
+        (Urls[2] = 'https://ref.supabase.co/.well-known/openid-configuration/auth/v1') and
+        (Urls[3] = 'https://ref.supabase.co/auth/v1/.well-known/openid-configuration'),
+        'an issuer with a path: RFC 8414, appended, then OpenID''s two: ' + JoinUrls(Urls));
+  Urls := AuthServerMetadataURLs('https://as.example');
+  Check((Length(Urls) = 2) and (Urls[0] = 'https://as.example/.well-known/oauth-authorization-server') and
+        (Urls[1] = 'https://as.example/.well-known/openid-configuration'),
+        'an issuer without one: the origin''s two: ' + JoinUrls(Urls));
 end;
 
 begin

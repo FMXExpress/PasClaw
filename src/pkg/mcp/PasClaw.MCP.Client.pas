@@ -678,7 +678,9 @@ begin
       Exit(True);
     end;
   end;
-  ErrMsg := ErrMsg + ' (version probe: ' + Why + ')';
+  { Wanting a sign-in, the probe failed on the same 401: nothing to add. }
+  if not NeedsAuth then
+    ErrMsg := ErrMsg + ' (version probe: ' + Why + ')';
 end;
 
 { ------------------------------------------------------------ tools }

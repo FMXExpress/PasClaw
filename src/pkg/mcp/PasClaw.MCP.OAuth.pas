@@ -158,6 +158,25 @@ type
    command. Pure, for the unit test. *)
 function IsSafeOAuthEndpoint(const URL: string): Boolean;
 
+(* The resource_metadata parameter of a WWW-Authenticate challenge (RFC
+   9728 section 5.1), the address of the protected-resource metadata a
+   server's 401 points to, as in
+     Bearer realm="mcp", resource_metadata="https://host/.well-known/..."
+   '' when there is none. Pure, for the unit test. *)
+function ResourceMetadataFromChallenge(const WWWAuthenticate: string): string;
+
+(* Where to look for the protected-resource metadata of ServerURL, in
+   order: Hint (the resource_metadata the server's 401 named) when it is a
+   web address, the path-scoped well-known address (RFC 9728 section 3.1),
+   then the origin's. Without duplicates. Pure, for the unit test. *)
+function ProtectedResourceMetadataCandidates(const ServerURL, Hint: string): TArray<string>;
+
+(* Where an authorization server (its issuer address) may publish its
+   metadata, in order: RFC 8414's well-known between host and path, the
+   same appended to the issuer, then OpenID Connect discovery's two forms.
+   Without duplicates. Pure, for the unit test. *)
+function AuthServerMetadataURLs(const Issuer: string): TArray<string>;
+
 { The parameters of an authorization redirect read out of the address it
   went to (or a bare query string): code, state, iss, error. False when
   there is no query, or it has neither a code nor an error. Pure, for the
@@ -453,28 +472,154 @@ begin
   if ResourcePath = '/' then ResourcePath := '';
 end;
 
-function ProtectedResourceMetadataURLs(const ServerURL: string): TArray<string>;
-{ RFC 9728 §3.1: the well-known string is inserted between authority
-  and path, so for "https://host/p1/p2" the metadata lives at
-  "https://host/.well-known/oauth-protected-resource/p1/p2".
-  Some implementations (Replicate today) only publish at the origin
-  level, so we try the path-scoped URL first and fall back to the
-  origin-only URL on 404. }
+{ Append URL to List unless it is '' or already there. }
+procedure AddCandidate(var List: TArray<string>; const URL: string);
+var
+  i: Integer;
+begin
+  if URL = '' then Exit;
+  for i := 0 to High(List) do
+    if List[i] = URL then Exit;
+  SetLength(List, Length(List) + 1);
+  List[High(List)] := URL;
+end;
+
+function ResourceMetadataFromChallenge(const WWWAuthenticate: string): string;
+{ Walks the header outside quoted strings, so a resource_metadata= inside
+  another parameter's value (an error_description) is not taken, and only
+  at a parameter boundary, so x_resource_metadata is not either. }
+const
+  Key = 'resource_metadata';
+var
+  S, L: string;
+  i, N, K: Integer;
+  InQuote: Boolean;
+begin
+  Result := '';
+  S := WWWAuthenticate;
+  L := LowerCase(S);
+  N := Length(S);
+  InQuote := False;
+  i := 1;
+  while i <= N do
+  begin
+    if InQuote then
+    begin
+      if S[i] = '\' then Inc(i)
+      else if S[i] = '"' then InQuote := False;
+      Inc(i);
+      Continue;
+    end;
+    if S[i] = '"' then
+    begin
+      InQuote := True;
+      Inc(i);
+      Continue;
+    end;
+    if ((i = 1) or CharInSet(S[i - 1], [' ', #9, ','])) and
+       (Copy(L, i, Length(Key)) = Key) then
+    begin
+      K := i + Length(Key);
+      while (K <= N) and CharInSet(S[K], [' ', #9]) do Inc(K);
+      if (K <= N) and (S[K] = '=') then
+      begin
+        Inc(K);
+        while (K <= N) and CharInSet(S[K], [' ', #9]) do Inc(K);
+        if (K <= N) and (S[K] = '"') then
+        begin
+          Inc(K);
+          while (K <= N) and (S[K] <> '"') do
+          begin
+            if (S[K] = '\') and (K < N) then Inc(K);
+            Result := Result + S[K];
+            Inc(K);
+          end;
+        end
+        else
+          while (K <= N) and not CharInSet(S[K], [' ', #9, ',']) do
+          begin
+            Result := Result + S[K];
+            Inc(K);
+          end;
+        Result := Trim(Result);
+        Exit;
+      end;
+    end;
+    Inc(i);
+  end;
+end;
+
+function ProtectedResourceMetadataCandidates(const ServerURL, Hint: string): TArray<string>;
+{ RFC 9728 section 3.1 puts the well-known string between authority and
+  path: for "https://host/p1/p2" the metadata lives at
+  "https://host/.well-known/oauth-protected-resource/p1/p2". Servers vary
+  (Replicate publishes only at the origin; Pulado answers the path-scoped
+  address with 406 and names the origin's in its 401), so the server's own
+  pointer goes first and the rest are tried in turn. }
 var
   Origin, Path: string;
 begin
+  Result := nil;
+  if IsSafeOAuthEndpoint(Hint) then AddCandidate(Result, Hint);
   SplitOriginAndPath(ServerURL, Origin, Path);
-  if (Origin <> '') and (Path <> '') then
-  begin
-    SetLength(Result, 2);
-    Result[0] := Origin + '/.well-known/oauth-protected-resource' + Path;
-    Result[1] := Origin + '/.well-known/oauth-protected-resource';
-  end
-  else
-  begin
-    SetLength(Result, 1);
-    Result[0] := Origin + '/.well-known/oauth-protected-resource';
-  end;
+  if Origin = '' then Exit;
+  if Path <> '' then
+    AddCandidate(Result, Origin + '/.well-known/oauth-protected-resource' + Path);
+  AddCandidate(Result, Origin + '/.well-known/oauth-protected-resource');
+end;
+
+function AuthServerMetadataURLs(const Issuer: string): TArray<string>;
+{ An issuer with a path (Supabase: https://<ref>.supabase.co/auth/v1) is
+  where the forms differ; without one they are the origin's two. The
+  appended form is not in RFC 8414 but is what earlier PasClaw used and
+  what several servers publish. }
+var
+  Origin, Path, Base: string;
+begin
+  Result := nil;
+  Base := StripTrailingSlash(Issuer);
+  SplitOriginAndPath(Base, Origin, Path);
+  if Origin = '' then Exit;
+  AddCandidate(Result, Origin + '/.well-known/oauth-authorization-server' + Path);
+  AddCandidate(Result, Base + '/.well-known/oauth-authorization-server');
+  AddCandidate(Result, Origin + '/.well-known/openid-configuration' + Path);
+  AddCandidate(Result, Base + '/.well-known/openid-configuration');
+end;
+
+{ The resource_metadata of the 401 the MCP server at ServerURL answers a
+  request without a token with -- an initialize, what a client sends
+  first. '' when it answers otherwise or names none. }
+function ProbeResourceMetadata(const ServerURL: string): string;
+const
+  ProbeBody = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":' +
+              '{"protocolVersion":"2025-06-18","capabilities":{},' +
+              '"clientInfo":{"name":"pasclaw","version":"1"}}}';
+var
+  R: THTTPResult;
+  NoHeaders: array of THeaderPair;
+  i: Integer;
+begin
+  Result := '';
+  SetLength(NoHeaders, 0);
+  R := PostRaw(ServerURL, 'application/json', ProbeBody, NoHeaders, 15, '',
+               'application/json, text/event-stream');
+  if R.StatusCode <> 401 then Exit;
+  for i := 0 to High(R.RespHeaders) do
+    if SameText(R.RespHeaders[i].Name, 'WWW-Authenticate') then
+    begin
+      Result := ResourceMetadataFromChallenge(R.RespHeaders[i].Value);
+      if Result <> '' then Exit;
+    end;
+end;
+
+{ What a metadata fetch that was not taken got, for the error that lists
+  every address tried. }
+function FetchNote(const R: THTTPResult; const Why: string): string;
+begin
+  if Why <> '' then Result := Why
+  else if R.StatusCode > 0 then Result := Format('HTTP %d', [R.StatusCode])
+  else if R.ErrorMsg <> '' then Result := R.ErrorMsg
+  else Result := 'no response';
 end;
 
 function IsSafeOAuthEndpoint(const URL: string): Boolean;
@@ -541,12 +686,13 @@ function DiscoverEndpoints(const ServerURL: string;
                            out ErrMsg: string): Boolean;
 var
   Urls: TArray<string>;
-  AuthServer: string;
-  PrResult, AsResult: THTTPResult;
-  Obj, AsObj: TJsonObject;
+  AuthServer, Tried, Why: string;
+  Fetched: THTTPResult;
+  Obj: TJsonObject;
   AuthServers: TJsonArray;
   Empty: array of THeaderPair;
   i: Integer;
+  Found: Boolean;
 begin
   Result := False;
   ErrMsg := '';
@@ -559,53 +705,54 @@ begin
   CIMDSupported := False;
   SetLength(Empty, 0);
 
-  Urls := ProtectedResourceMetadataURLs(ServerURL);
-  PrResult.StatusCode := 0;
-  PrResult.Body       := '';
-  PrResult.ErrorMsg   := '';
+  (* The protected-resource metadata: the first candidate that answers 2xx
+     with a document naming an authorization server. Anything else -- a
+     refused request (Pulado's 406), a 404, a page that is not JSON, no
+     answer -- moves on to the next, and the error lists them all. *)
+  Urls := ProtectedResourceMetadataCandidates(ServerURL, ProbeResourceMetadata(ServerURL));
+  AuthServer := '';
+  Tried := '';
+  Found := False;
   for i := 0 to High(Urls) do
   begin
-    PrResult := GetJSONURL(Urls[i], Empty, 15);
-    if PrResult.ErrorMsg <> '' then
+    Fetched := GetJSONURL(Urls[i], Empty, 15);
+    Why := '';
+    if (Fetched.StatusCode >= 200) and (Fetched.StatusCode < 300) then
     begin
-      ErrMsg := 'protected-resource discovery failed: ' + PrResult.ErrorMsg;
-      Exit;
+      Obj := TJsonObject.Parse(Fetched.Body);
+      if Obj = nil then
+        Why := 'not JSON'
+      else
+      try
+        { Canonical resource URI -- RFC 9728 section 3.2. Fall back to the
+          MCP server URL if absent so we always have something to feed
+          RFC 8707; Replicate populates it as e.g. "https://mcp.replicate.com/". }
+        Resource := Obj.GetStr('resource', ServerURL);
+        AuthServers := Obj.ChildArray('authorization_servers');
+        if AuthServers <> nil then
+        try
+          if AuthServers.Count > 0 then
+            AuthServer := StripTrailingSlash(AuthServers.ItemStr(0, ''));
+        finally
+          AuthServers.Free;
+        end;
+        if AuthServer = '' then Why := 'no authorization_servers';
+      finally
+        Obj.Free;
+      end;
+      if Why = '' then
+      begin
+        Found := True;
+        Break;
+      end;
     end;
-    if (PrResult.StatusCode >= 200) and (PrResult.StatusCode < 300) then Break;
-    { Path-scoped URL didn't exist → try the origin-only fallback (next
-      iteration). Any non-404 server error is treated as fatal. }
-    if (PrResult.StatusCode <> 404) or (i = High(Urls)) then
-    begin
-      ErrMsg := Format('protected-resource discovery returned HTTP %d at %s',
-                       [PrResult.StatusCode, Urls[i]]);
-      Exit;
-    end;
+    if Tried <> '' then Tried := Tried + '; ';
+    Tried := Tried + Urls[i] + ': ' + FetchNote(Fetched, Why);
   end;
-  AuthServer := '';
-  Obj := TJsonObject.Parse(PrResult.Body);
-  if Obj = nil then
+  if not Found then
   begin
-    ErrMsg := 'protected-resource doc not JSON';
-    Exit;
-  end;
-  try
-    { Canonical resource URI -- RFC 9728 §3.2. Fall back to the
-      MCP server URL if absent so we always have something to feed
-      RFC 8707; Replicate populates it as e.g. "https://mcp.replicate.com/". }
-    Resource := Obj.GetStr('resource', ServerURL);
-    AuthServers := Obj.ChildArray('authorization_servers');
-    if (AuthServers <> nil) and (AuthServers.Count > 0) then
-    try
-      AuthServer := StripTrailingSlash(AuthServers.ItemStr(0, ''));
-    finally
-      AuthServers.Free;
-    end;
-  finally
-    Obj.Free;
-  end;
-  if AuthServer = '' then
-  begin
-    ErrMsg := 'protected-resource doc missing authorization_servers';
+    if Tried = '' then Tried := 'not a web address';
+    ErrMsg := 'found no protected-resource metadata for ' + ServerURL + ' (' + Tried + ')';
     Exit;
   end;
   if not IsSafeOAuthEndpoint(AuthServer) then
@@ -614,39 +761,47 @@ begin
     Exit;
   end;
 
-  AsResult := GetJSONURL(AuthServer + '/.well-known/oauth-authorization-server',
-                         Empty, 15);
-  if AsResult.ErrorMsg <> '' then
+  (* The authorization server's metadata: the first of its addresses with
+     both endpoints. *)
+  Urls := AuthServerMetadataURLs(AuthServer);
+  Tried := '';
+  Found := False;
+  for i := 0 to High(Urls) do
   begin
-    ErrMsg := 'auth-server discovery failed: ' + AsResult.ErrorMsg;
-    Exit;
+    Fetched := GetJSONURL(Urls[i], Empty, 15);
+    Why := '';
+    if (Fetched.StatusCode >= 200) and (Fetched.StatusCode < 300) then
+    begin
+      Obj := TJsonObject.Parse(Fetched.Body);
+      if Obj = nil then
+        Why := 'not JSON'
+      else
+      try
+        Issuer        := Obj.GetStr('issuer', AuthServer);
+        AuthEndpoint  := Obj.GetStr('authorization_endpoint', '');
+        TokenEndpoint := Obj.GetStr('token_endpoint', '');
+        RegEndpoint   := Obj.GetStr('registration_endpoint', '');
+        { RFC 9207: the server promises an iss on every authorization
+          response, so one without is refused. }
+        IssSupported  := Obj.GetBool('authorization_response_iss_parameter_supported', False);
+        CIMDSupported := Obj.GetBool('client_id_metadata_document_supported', False);
+        if (AuthEndpoint = '') or (TokenEndpoint = '') then
+          Why := 'no authorization_endpoint or token_endpoint';
+      finally
+        Obj.Free;
+      end;
+      if Why = '' then
+      begin
+        Found := True;
+        Break;
+      end;
+    end;
+    if Tried <> '' then Tried := Tried + '; ';
+    Tried := Tried + Urls[i] + ': ' + FetchNote(Fetched, Why);
   end;
-  if (AsResult.StatusCode < 200) or (AsResult.StatusCode >= 300) then
+  if not Found then
   begin
-    ErrMsg := Format('auth-server discovery returned HTTP %d', [AsResult.StatusCode]);
-    Exit;
-  end;
-  AsObj := TJsonObject.Parse(AsResult.Body);
-  if AsObj = nil then
-  begin
-    ErrMsg := 'auth-server doc not JSON';
-    Exit;
-  end;
-  try
-    Issuer        := AsObj.GetStr('issuer', AuthServer);
-    AuthEndpoint  := AsObj.GetStr('authorization_endpoint', '');
-    TokenEndpoint := AsObj.GetStr('token_endpoint', '');
-    RegEndpoint   := AsObj.GetStr('registration_endpoint', '');
-    { RFC 9207: the server promises an iss on every authorization
-      response, so one without is refused. }
-    IssSupported  := AsObj.GetBool('authorization_response_iss_parameter_supported', False);
-    CIMDSupported := AsObj.GetBool('client_id_metadata_document_supported', False);
-  finally
-    AsObj.Free;
-  end;
-  if (AuthEndpoint = '') or (TokenEndpoint = '') then
-  begin
-    ErrMsg := 'auth-server doc missing required endpoints';
+    ErrMsg := 'found no metadata for the authorization server ' + AuthServer + ' (' + Tried + ')';
     Exit;
   end;
   (* The authorization endpoint is where a browser is sent (a tab opened
