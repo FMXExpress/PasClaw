@@ -31,10 +31,12 @@ mcp_sign_in. Checked:
 
 Where the metadata is, as servers differ: arcade is Pulado's shape -- its
 path-scoped address answers 406 and its 401 points at the origin's; arcade2's
-401 points at an address of its own (the path-scoped one is 404); evil's 401
-points nowhere and only the path-scoped address has it. The authorization
-server answers RFC 8414's address with 401 and publishes at the issuer's path
-with the well-known appended, as Supabase can.
+401 points at a page that answers 200 with HTML, not JSON (a site's catch-all
+route), and the path-scoped address has the document; evil's 401 points
+nowhere and only the path-scoped address has it. The authorization server
+answers RFC 8414's address with 200 and HTML too, and publishes at the
+issuer's path with the well-known appended, as Supabase can. A 200 that is not
+JSON is passed over like any other miss.
 
 usage: mcp_signin_e2e.py <pasclaw-binary>
        mcp_signin_e2e.py --fake <port-file>   (only the fake, for the web UI test)
@@ -71,8 +73,10 @@ TOKENS = {"/mcp": "tok-arcade", "/mcp2": "tok-arcade2", "/mcp3": "tok-never"}
 # protected-resource metadata: address -> the resource it describes (406: refused)
 META = {"/.well-known/oauth-protected-resource": "/mcp",
         "/.well-known/oauth-protected-resource/mcp": 406,
-        "/meta/mcp2": "/mcp2",
+        "/meta/mcp2": "html",
+        "/.well-known/oauth-protected-resource/mcp2": "/mcp2",
         "/.well-known/oauth-protected-resource/mcp3": "/mcp3"}
+HTML = b"<!doctype html><html><body><div id=root></div></body></html>"
 # what each MCP endpoint's 401 points at (None: no resource_metadata)
 HINTS = {"/mcp": "/.well-known/oauth-protected-resource", "/mcp2": "/meta/mcp2", "/mcp3": None}
 
@@ -106,14 +110,19 @@ class Fake(http.server.BaseHTTPRequestHandler):
         res = META.get(u.path)
         if res == 406:
             return self.send_json({"error": "not acceptable"}, 406)
+        if res == "html" or u.path == "/.well-known/oauth-authorization-server/auth/v1":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(HTML)))
+            self.end_headers()
+            self.wfile.write(HTML)
+            return
         if res:
             # /mcp3 names an authorization server with a hostile endpoint
             asp = "/evil/v1" if res == "/mcp3" else "/auth/v1"
             return self.send_json({"resource": Fake.base + res,
                                    "authorization_servers": [Fake.base + asp],
                                    "bearer_methods_supported": ["header"]})
-        if u.path == "/.well-known/oauth-authorization-server/auth/v1":
-            return self.send_json({"error": "unauthorized"}, 401)
         if u.path == "/auth/v1/.well-known/oauth-authorization-server":
             iss = Fake.base + "/auth/v1"
             return self.send_json({
