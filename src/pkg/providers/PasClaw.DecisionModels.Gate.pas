@@ -267,7 +267,8 @@ begin
     {$ELSE}{$IFDEF FPC}
   Result := FpRename(Src, Dest) = 0;
     {$ELSE}
-  Result := Posix.Stdio.rename(PAnsiChar(UTF8Encode(Src)), PAnsiChar(UTF8Encode(Dest))) = 0;
+  { Delphi's Posix.Stdio names rename(2) __rename: Rename is System's }
+  Result := Posix.Stdio.__rename(PAnsiChar(UTF8Encode(Src)), PAnsiChar(UTF8Encode(Dest))) = 0;
     {$ENDIF}{$ENDIF}
   {$ENDIF}
 end;
