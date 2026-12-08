@@ -424,6 +424,21 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
                      var Messages: array of TMessage;
                      out Loop: TToolLoopResult): Boolean;
 
+(* Turns running in this process right now: RunToolLoop calls, a
+   subagent's own loop included. *)
+function ActiveToolLoops: Integer;
+
+type
+  TToolLoopsIdleHook = procedure of object;
+
+var
+  (* Called when the last running turn ends -- the count drops to 0 --
+     on that turn's thread, after its loop returned. For work that must
+     wait until no turn runs: the gateway applies MCP server changes here,
+     so a turn never sees a server's tools change under it. Exceptions
+     are caught. Set and cleared by its owner; nil when nobody waits. *)
+  OnToolLoopsIdle: TToolLoopsIdleHook = nil;
+
 (* The compaction options a loop calling Model on Provider runs with,
    CompactModel writing the summary on the same provider ('' = Model):
    Opts resolved (ResolveCompactOptions) against the windows Provider's
@@ -2300,9 +2315,64 @@ begin
   Result := TLoopDispatcher.Create(Cfg);
 end;
 
+var
+  GActiveLoops: Integer = 0;
+  GActiveLoopsLock: TCriticalSection = nil;
+
+function ActiveToolLoops: Integer;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    Result := GActiveLoops;
+  finally
+    GActiveLoopsLock.Release;
+  end;
+end;
+
+function RunToolLoopCounted(const Cfg: TToolLoopConfig;
+                            var Messages: array of TMessage;
+                            out Loop: TToolLoopResult): Boolean; forward;
+
 function RunToolLoop(const Cfg: TToolLoopConfig;
                      var Messages: array of TMessage;
                      out Loop: TToolLoopResult): Boolean;
+var
+  Left: Integer;
+  Hook: TToolLoopsIdleHook;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    Inc(GActiveLoops);
+  finally
+    GActiveLoopsLock.Release;
+  end;
+  try
+    Result := RunToolLoopCounted(Cfg, Messages, Loop);
+  finally
+    GActiveLoopsLock.Acquire;
+    try
+      Dec(GActiveLoops);
+      Left := GActiveLoops;
+    finally
+      GActiveLoopsLock.Release;
+    end;
+    if Left = 0 then
+    begin
+      Hook := OnToolLoopsIdle;
+      if Assigned(Hook) then
+      try
+        Hook;
+      except
+        on E: Exception do
+          LogWarn('tool loop: the idle hook failed: %s', [E.Message]);
+      end;
+    end;
+  end;
+end;
+
+function RunToolLoopCounted(const Cfg: TToolLoopConfig;
+                            var Messages: array of TMessage;
+                            out Loop: TToolLoopResult): Boolean;
 const
   { Per-iteration steering cap. Picoclaw and nanobot both bound this
     around 4-5 to keep a runaway pusher from growing Hist unbounded.
@@ -3517,6 +3587,7 @@ begin
 end;
 
 initialization
+  GActiveLoopsLock := TCriticalSection.Create;
   { The tool RPC asks for a gated dispatcher through this hook rather than
     using this unit directly -- PasClaw.Tools.RPC sits below the loop. }
   GCaptureDispatcher := @CaptureLoopDispatcher;
@@ -3527,5 +3598,7 @@ finalization
   GCaptureDispatcher := nil;
   GHeadlessDispatcher := nil;
   GAskOperator := nil;
+  OnToolLoopsIdle := nil;
+  FreeAndNil(GActiveLoopsLock);
 
 end.

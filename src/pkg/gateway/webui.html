@@ -16241,7 +16241,13 @@ function setupMcpTab() {
   const ui = mcpUI();
   if (ui.setup) return;
   ui.setup = true;
-  $("#mcp-refresh").addEventListener("click", () => mcpRefresh(false));
+  /* Refresh also asks the gateway to take up config.json as it is now: an
+     edit made by hand, outside any client. Applied at once when no chat
+     runs, else when the running ones end. */
+  $("#mcp-refresh").addEventListener("click", async () => {
+    if (mcpUI().live) { try { await gwFetch("/v1/mcp/apply", { method: "POST", noPrompt: true }); } catch {} }
+    mcpRefresh(false);
+  });
   $("#tab-mcp").addEventListener("click", e => {
     const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin]");
     if (!t) return;
@@ -16376,10 +16382,14 @@ function mcpRow(s, st, tools) {
   transport.title = http ? "Reached at a URL (Streamable HTTP)" : "Started as a command; spoken to over stdin and stdout";
   l1.append(mcpEl("code", "mcp-srv-name", name || "(no name)"), mcpEl("span", "mcp-tag mcp-state " + tone, label));
   if (!s.removed) l1.appendChild(transport);
-  const restart = s.apply === "restart";
+  const restart = s.apply === "restart", pending = s.apply === "pending";
   if (restart) {
     const t = mcpEl("span", "mcp-tag warn mcp-restart", "Restart to apply");
     t.title = "Saved in config.json; the running gateway takes it up when it restarts";
+    l1.appendChild(t);
+  } else if (pending) {
+    const t = mcpEl("span", "mcp-tag warn mcp-pending", "Not applied yet");
+    t.title = "Saved in config.json; applied when no chat is running (Refresh applies an edit made by hand)";
     l1.appendChild(t);
   }
   /* Edit and Remove; a server already taken out of config.json has neither. */
@@ -16420,7 +16430,8 @@ function mcpRow(s, st, tools) {
   if (tools && (tools.length || st === "ready")) fact("Tools", document.createTextNode(fmtInt(tools.length)));
   if (facts.children.length) main.appendChild(facts);
 
-  if (s.removed) main.appendChild(mcpEl("p", "mcp-note", "Removed from config.json. It keeps running until the gateway restarts."));
+  if (s.removed && pending) main.appendChild(mcpEl("p", "mcp-note", "Removed from config.json. It stops when no chat is running."));
+  else if (s.removed) main.appendChild(mcpEl("p", "mcp-note", "Removed from config.json. It keeps running until the gateway restarts."));
   else if (restart && s.state && !s.enabled) main.appendChild(mcpEl("p", "mcp-note", "Turned off in config.json. It keeps running until the gateway restarts."));
   else if (restart && s.state) main.appendChild(mcpEl("p", "mcp-note", "Changed in config.json. It runs as it was started until the gateway restarts."));
   if (st === "failed" && s.needs_auth) {
@@ -16894,8 +16905,9 @@ function mcpSavedText(j, verb, name) {
   let t = verb + " “" + name + "” in config.json.";
   if (now.length) t += " Connecting " + now.join(", ") + " now.";
   if (stopped.length) t += " Stopped " + stopped.join(", ") + ", and took back " + (stopped.length === 1 ? "its" : "their") + " tools.";
+  if (m && m.pending) t += " A chat is running: it applies when the running chats end.";
   if (later.length) t += " Restart the gateway to apply " + (later.length === 1 && later[0] === name ? "it" : later.join(", ")) + ".";
-  return { text: t, cls: later.length ? "warn" : "ok" };
+  return { text: t, cls: later.length || (m && m.pending) ? "warn" : "ok" };
 }
 
 async function mcpCatalog() {
@@ -17040,9 +17052,10 @@ async function mcpRemove(name, running) {
     if (i < 0) throw new Error("“" + name + "” is no longer in config.json");
     cfg.mcp_servers.splice(i, 1);
     const j = await mcpPutConfig(cfg);
-    const later = (j.mcp && j.mcp.restart) || [];
-    mcpFlash(later.includes(name) ? "warn" : "ok", "Removed “" + name + "” from config.json."
-      + (later.includes(name) ? " It keeps running until the gateway restarts." : ""));
+    const later = (j.mcp && j.mcp.restart) || [], waits = !!(j.mcp && j.mcp.pending);
+    mcpFlash(later.includes(name) || waits ? "warn" : "ok", "Removed “" + name + "” from config.json."
+      + (later.includes(name) ? " It keeps running until the gateway restarts."
+         : waits ? " A chat is running: it stops when the running chats end." : ""));
     const ui = mcpUI();
     if (ui.panel && ui.panel.name === name) mcpClosePanel(false);
   } catch (e) { mcpFlash("err", "Couldn't remove “" + name + "”: " + (e.message || e)); }

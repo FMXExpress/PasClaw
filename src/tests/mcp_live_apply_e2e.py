@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """An MCP server added, changed, turned off or removed while the gateway
-runs takes effect with no restart -- however the config changed.
+runs takes effect with no restart -- when a client says the config changed,
+and never under a running turn. Nothing polls config.json.
 
-A fake HTTP MCP server with two tool sets (/a: tool_a and slow, /b: tool_b)
-and an OpenAI-style model that calls the tool a message names. Checked:
+A fake HTTP MCP server with two tool sets (/a: tool_a and slow, /b: tool_b),
+a stdio one, and an OpenAI-style model that calls the tool a message names.
+Checked:
 
   - `pasclaw mcp add` (the CLI, writing config.json while the gateway runs)
-    connects the server: its tools are registered and a chat calls one;
-  - an edit through PUT /v1/config (another URL) starts it again: the old
-    tools are gone, the new ones there, and a call already running on the
-    old connection finishes with its result -- for a stdio server too, whose
-    process would end under the call if its client were freed at once;
-  - turning it off stops it and takes its tools back; turning it on
-    connects it again;
+    tells the gateway, which connects the server at once: its tools are
+    registered and a chat calls one;
+  - an edit through PUT /v1/config (another URL) while a turn runs is
+    pending: the turn finishes on the old tools, and when it ends the
+    server starts again -- the old tools gone, the new ones answering; the
+    same for a stdio server, started again with its new arguments;
+  - turning it off with nothing running stops it at once and takes its
+    tools back; turning it on connects it again;
   - `pasclaw mcp remove` stops it; `pasclaw mcp add` of the same name later
     brings it back;
+  - config.json edited by hand is not taken up on its own (no polling):
+    GET /v1/mcp says "pending" until POST /v1/mcp/apply (the MCP tab's
+    Refresh) applies it;
   - GET /v1/mcp never says "restart".
 
 usage: mcp_live_apply_e2e.py <pasclaw-binary>
@@ -212,15 +218,15 @@ def stdio_case(base, cli, saved, put):
         if e["name"] == "live2":
             e["args"] = os.path.abspath(__file__) + " --stdio two"
     m = put(c)
-    if "live2" not in m.get("connected", []):
-        fail("the stdio server's edit was not applied live: %r" % m)
+    if not m.get("pending"):
+        fail("the stdio server's edit under a running turn was not left pending: %r" % m)
     t.join(30)
     if "stdio slow done" not in slow.get("r", ""):
-        fail("a call on the stdio server lost its process to the edit: %r" % slow.get("r"))
+        fail("a call on the stdio server did not finish: %r" % slow.get("r"))
     wait_for("live2 to answer with its new arguments", lambda: "stdio says hi two" in chat_result(base, "live2__tool_s"))
     cli("remove", "live2")
     wait_for("live2 to stop", lambda: "live2__" not in tool_names(base))
-    print("  ok: a stdio server edited under a running call: the call finished on the old process, the new one answers")
+    print("  ok: a stdio server edited under a running turn: the call finished, then the new process answers")
 
 
 def main():
@@ -253,7 +259,8 @@ def main():
         r = subprocess.run([binary, "mcp"] + list(args), env=env, cwd=home,
                            capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
-            fail("pasclaw mcp %s: %s %s" % (" ".join(args), r.stdout, r.stderr))
+            fail("pasclaw mcp %s: exit %d: %s %s" % (" ".join(args), r.returncode, r.stdout, r.stderr))
+        return r.stdout + r.stderr
 
     def saved():
         with open(os.path.join(home, "config.json")) as f:
@@ -271,8 +278,10 @@ def main():
         if not j.get("live_apply"):
             fail("the gateway does not apply MCP changes live: %r" % j)
 
-        # 1. the CLI adds a server while the gateway runs
-        cli("add", "live1", Fake.base + "/a")
+        # 1. the CLI adds a server while the gateway runs, and tells it
+        out = cli("add", "live1", Fake.base + "/a")
+        if "the running gateway applied it" not in out:
+            fail("`pasclaw mcp add` did not tell the running gateway: " + out)
         wait_for("live1's tools after `pasclaw mcp add`", lambda: "live1__tool_a" in tool_names(base))
         res = chat_result(base, "live1__tool_a")
         if "a says hi" not in res:
@@ -281,7 +290,7 @@ def main():
             fail("GET /v1/mcp asks for a restart: %r" % rows(base))
         print("  ok: `pasclaw mcp add` while the gateway runs: connected, its tools registered, a chat calls one")
 
-        # 2. an edit while a call is on the old connection
+        # 2. an edit while a turn runs: pending until the turn ends
         slow = {}
         t = threading.Thread(target=lambda: slow.setdefault("r", chat_result(base, "live1__slow")))
         t.start()
@@ -289,18 +298,22 @@ def main():
         c = saved()
         c["mcp_servers"][0]["cmd"] = Fake.base + "/b"
         m = put(c)
-        if "live1" not in m.get("connected", []) or m.get("restart"):
-            fail("an edit was not applied live: %r" % m)
+        if not m.get("pending") or m.get("connected") or m.get("restart"):
+            fail("an edit saved under a running turn was not left pending: %r" % m)
+        if "live1__tool_a" not in tool_names(base):
+            fail("an edit was applied under a running turn: " + tool_names(base)[:300])
+        if [r.get("apply") for r in rows(base) if r.get("name") == "live1"] != ["pending"]:
+            fail("GET /v1/mcp does not say the edit is pending: %r" % rows(base))
         t.join(30)
         if "slow done" not in slow.get("r", ""):
-            fail("a call running across the edit did not finish on the old connection: %r" % slow.get("r"))
-        wait_for("live1's new tools after the edit", lambda: "live1__tool_b" in tool_names(base))
+            fail("the running call did not finish: %r" % slow.get("r"))
+        wait_for("live1's new tools once the turn ended", lambda: "live1__tool_b" in tool_names(base))
         if "live1__tool_a" in tool_names(base) or "live1__slow" in tool_names(base):
             fail("the old URL's tools are still registered: " + tool_names(base)[:400])
         res = chat_result(base, "live1__tool_b")
         if "b says hi" not in res:
             fail("the edited server's tool did not answer: %r" % res)
-        print("  ok: an edit (another URL) starts it again: old tools gone, new ones answer; a call already running finished")
+        print("  ok: an edit (another URL) under a running turn waits for it, then starts the server again: old tools gone, new ones answer")
 
         # 2b. the same with a stdio server: its old process lives until the call ends
         # (SKIP_STDIO: a Windows build under Wine cannot start this Linux python)
@@ -310,10 +323,12 @@ def main():
             stdio_case(base, cli, saved, put)
 
 
-        # 3. off, then on
+        # 3. off, then on (nothing running: at once)
         c = saved()
         c["mcp_servers"][0]["enabled"] = False
         m = put(c)
+        if m.get("pending"):
+            fail("a save with no turn running was left pending: %r" % m)
         if "live1" not in m.get("stopped", []) or m.get("restart"):
             fail("turning it off was not applied live: %r" % m)
         if "live1__" in tool_names(base):
@@ -339,6 +354,23 @@ def main():
         if "a says hi" not in res:
             fail("the server added back did not answer: %r" % res)
         print("  ok: `pasclaw mcp remove` stops it; added again, it comes back")
+
+        # 5. a hand edit: nothing polls; POST /v1/mcp/apply takes it up
+        c = saved()
+        c["mcp_servers"].append({"name": "live3", "cmd": Fake.base + "/b", "args": "", "enabled": True,
+                                 "codemode": False})
+        with open(os.path.join(home, "config.json"), "w") as f:
+            json.dump(c, f, indent=2)
+        time.sleep(4)
+        if "live3__" in tool_names(base):
+            fail("a hand edit was taken up with no client asking (polling?)")
+        if [r.get("apply") for r in rows(base) if r.get("name") == "live3"] != ["pending"]:
+            fail("GET /v1/mcp does not mark the hand-edited server pending: %r" % rows(base))
+        st, j = gw(base, "POST", "/v1/mcp/apply", {})
+        if st != 200 or not j.get("applied") or "live3" not in j.get("connected", []):
+            fail("POST /v1/mcp/apply did not apply the hand edit: %d %r" % (st, j))
+        wait_for("live3's tools after POST /v1/mcp/apply", lambda: "live3__tool_b" in tool_names(base))
+        print("  ok: a hand edit waits (nothing polls) until POST /v1/mcp/apply -- the MCP tab's Refresh")
     finally:
         p.terminate()
         try:
