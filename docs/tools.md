@@ -92,6 +92,17 @@ for f in $(tool fs_list '{"path":"src/"}' | jq -r .files[]); do
 done
 ```
 
+The arguments can also come from a file or standard input, where a shell makes the JSON awkward to pass:
+
+| Form | Reads |
+|---|---|
+| `tool <name> '<json>'` | the argument |
+| `tool <name> @args.json` (`'@args.json'` in PowerShell, where a bare `@` splats) | a file: UTF-8, or UTF-16 with a byte order mark, which Windows PowerShell 5.1's `>` writes |
+| `tool <name> --args-file args.json` | the same |
+| `pasclaw __tool <name> --args-stdin` | standard input, as UTF-8 (a byte order mark is dropped) |
+
+In PowerShell, the `tool` function pipes the JSON to `__tool <name> --args-stdin` and never puts it on the command line; `'@args.json'` and `--args-file` go through as they are, for `__tool` to read the file. Windows PowerShell 5.1 passes `'{"limit":2}'` to a program with its quotes unescaped, which every program reads as `{limit:2}`. On Windows, `pasclaw.exe` reads its command line by the C runtime's rules (`\"` is a quote), like other Windows programs, so `& $env:PASCLAW_BIN __tool <name> '{\"limit\":2}'` from PowerShell 5.1, or a correctly quoted call from Python, Node or PowerShell 7, arrives intact. Delphi's own `ParamStr` drops every quote, so before this no JSON argument reached a command on Windows. JSON that does not parse is refused with these other forms named. Requests and replies have no 16 KB line limit (a long tool list used to fail with "Max line length exceeded") and travel as UTF-8. A tool call prints the tool's result and its own errors, and no log lines.
+
 Bad tokens get rejected at the wire level. A call from a script goes through the **same dispatch gates as a direct tool call**: plan-mode and space-mode refusal of mutating tools, `BeforeToolCall` / `AfterToolResult` hooks, the promptware scan and the output cap. (Before 0.1.6 the RPC reached the registry directly, so a plan-mode turn could mutate through a script and no hook saw it.) A subagent's script dispatches into the subagent's own filtered registry, never the parent's. `pasclaw __tool` is the internal subcommand — not in `--help`.
 
 ## Search tools

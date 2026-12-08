@@ -357,10 +357,13 @@ end;
 function RunStandaloneWorkflow(const SpecJSON: string): Integer;
 var
   Args: array of string;
+  A: TArray<string>;
   i: Integer;
 begin
-  SetLength(Args, ParamCount);
-  for i := 1 to ParamCount do Args[i - 1] := ParamStr(i);
+  { ProgramArgs: on Windows, an input given as JSON keeps its quotes }
+  A := ProgramArgs;
+  SetLength(Args, Length(A));
+  for i := 0 to High(A) do Args[i] := A[i];
   Result := RunWorkflowCommand(SpecJSON, ExtractFileName(ParamStr(0)), Args);
 end;
 

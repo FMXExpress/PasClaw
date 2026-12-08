@@ -69,7 +69,7 @@ interface
 
 uses
   SysUtils, Classes, SyncObjs,
-  IdTCPServer, IdContext, IdGlobal, IdSocketHandle,
+  IdTCPServer, IdContext, IdGlobal, IdSocketHandle, IdIOHandler,
   PasClaw.Tools.Registry;
 
 type
@@ -146,6 +146,21 @@ function MakePerCallInfoPath: string;
    Docker backend does), 127.0.0.1 otherwise. *)
 function DiscoverRunningRPC(out Port: Integer;
                             out Token, Host, ErrMsg: string): Boolean;
+
+const
+  (* The longest request or response line either end reads. Indy's
+     default is 16 KB and raises past it: a tool catalog or a list from an
+     MCP server is more than that (Pulado's tools), and `__tool` printed
+     nothing but "Max line length exceeded"; a request carrying a file's
+     contents broke the same way on the server. *)
+  ToolRPCMaxLineLength = 64 * 1024 * 1024;
+
+(* Both ends of the channel: lines up to ToolRPCMaxLineLength, and UTF-8
+   text. Indy's default is ASCII, so a request or result with text outside
+   it (an accent, a check mark, a name in another script) never arrived:
+   `__tool` said "empty response from server". On FPC the string side is
+   UTF-8 too (DefAnsiEncoding), not the system code page. *)
+procedure SetToolRPCTextEncoding(IO: TIdIOHandler);
 
 implementation
 
@@ -376,6 +391,7 @@ begin
   CatalogReq := False;
   CatalogServer := '';
   try
+    SetToolRPCTextEncoding(Ctx.Connection.IOHandler);
     Line := Ctx.Connection.IOHandler.ReadLn;
   except
     on E: Exception do
@@ -475,6 +491,15 @@ begin
   finally
     RespObj.Free;
   end;
+end;
+
+procedure SetToolRPCTextEncoding(IO: TIdIOHandler);
+begin
+  IO.MaxLineLength := ToolRPCMaxLineLength;
+  IO.DefStringEncoding := IndyTextEncoding_UTF8;
+  {$IFDEF FPC}
+  IO.DefAnsiEncoding := IndyTextEncoding_UTF8;
+  {$ENDIF}
 end;
 
 function DiscoverRunningRPC(out Port: Integer;
