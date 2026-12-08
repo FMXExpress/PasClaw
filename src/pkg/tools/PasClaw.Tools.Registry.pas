@@ -79,6 +79,9 @@ type
   { Named, so the field and a copy of it are one type under dcc64. }
   TDynamicToolsFnArray = array of TDynamicToolsFn;
 
+  { TToolRegistry.UnregisterWhere's test: True for a tool to take back. }
+  TToolOwnedTest = function(const T: TTool): Boolean of object;
+
   TToolRegistry = class
   private
     FTools: TToolList;
@@ -155,6 +158,14 @@ type
     function  Count: Integer;
     function  ToProviderDefs: TToolDefinitionArray;
     function  RunTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
+    (* Take back every registered tool Owned says yes to -- an MCP server's
+       own, when it is turned off, removed or started again with other
+       settings. By owner, not by its "<name>__" prefix: that prefix is
+       also the start of a server named "<name>__x"'s tools. Returns how
+       many went. Revealed names stay revealed, so a server's tools that
+       come back are not hidden again. Owned runs under the registry's
+       lock and must not call back into it. *)
+    function  UnregisterWhere(Owned: TToolOwnedTest): Integer;
     { Up to 3 similar registered names for an unknown-tool error ('' when
       nothing plausible). Public for tests. }
     function  SimilarToolNames(const Name: string): string;
@@ -537,6 +548,29 @@ begin
   begin
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := Dyn[i].Name;
+  end;
+end;
+
+function TToolRegistry.UnregisterWhere(Owned: TToolOwnedTest): Integer;
+var
+  i, j: Integer;
+begin
+  Result := 0;
+  if not Assigned(Owned) then Exit;
+  FLock.Acquire;
+  try
+    j := 0;
+    for i := 0 to High(FTools) do
+      if Owned(FTools[i]) then
+        Inc(Result)
+      else
+      begin
+        if j <> i then FTools[j] := FTools[i];
+        Inc(j);
+      end;
+    SetLength(FTools, j);
+  finally
+    FLock.Release;
   end;
 end;
 

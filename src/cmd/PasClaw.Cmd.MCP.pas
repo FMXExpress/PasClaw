@@ -30,7 +30,10 @@ uses
   PasClaw.Memory.Facts.Embed,   { EnableBestFactEmbedder -- ONNX, else the static tier }
   PasClaw.Tools.KB,
   PasClaw.Tools.DB,
-  PasClaw.Tools.SessionSearch;
+  PasClaw.Tools.SessionSearch,
+  PasClaw.JSON,
+  PasClaw.Providers.HTTP,      { PostRaw -- telling the running gateway }
+  PasClaw.Gateway.RunFile;     { run/gateway.json -- is one running? }
 
 procedure Help;
 begin
@@ -62,6 +65,53 @@ begin
   PrintLn('                            ask_agent (ask PasClaw''s agent, get its answer)');
   PrintLn('                            is not offered here -- the stdio server runs no');
   PrintLn('                            turns; the gateway''s /mcp offers it by default.');
+end;
+
+(* Tell the gateway running from this home, if one is, that its MCP servers
+   changed in config.json: it applies them when no turn runs (POST
+   /v1/mcp/apply). Says what it answered; quiet when none runs, as the next
+   start reads the file. *)
+procedure TellRunningGateway(Cfg: TConfig);
+var
+  Info: TGatewayRunInfo;
+  R: THTTPResult;
+  H: array of THeaderPair;
+  Tok: string;
+  O: TJsonObject;
+  Applied: Boolean;
+begin
+  if not ReadGatewayRunFile(GetHome, Info) then Exit;
+  Tok := GetEffectiveGatewayToken(Cfg);
+  SetLength(H, 0);
+  if Tok <> '' then
+  begin
+    SetLength(H, 1);
+    H[0].Name := 'Authorization';
+    H[0].Value := 'Bearer ' + Tok;
+  end;
+  R := PostRaw(GatewayBaseURL(Info) + '/v1/mcp/apply', 'application/json', '{}', H, 10, '',
+               'application/json');
+  if R.StatusCode = 200 then
+  begin
+    Applied := False;
+    O := JsonTryParse(R.Body);
+    if O <> nil then
+    try
+      Applied := O.GetBool('applied', False);
+    finally
+      O.Free;
+    end;
+    if Applied then
+      PrintLn(Ansi.Dim + '  the running gateway applied it' + Ansi.Reset)
+    else
+      PrintLn(Ansi.Dim + '  the running gateway applies it when its running turns end' + Ansi.Reset);
+  end
+  else if R.StatusCode = 409 then
+    PrintLn(Ansi.Dim + '  the running gateway (--no-mcp) takes it up when it restarts' + Ansi.Reset)
+  else
+    PrintLn(Ansi.Dim + '  the running gateway did not take the change (' +
+            Trim(IntToStr(R.StatusCode) + ' ' + Copy(R.ErrorMsg, 1, 80)) +
+            '): the MCP tab''s Refresh, or its restart, applies it' + Ansi.Reset);
 end;
 
 function DoList: Integer;
@@ -114,6 +164,7 @@ begin
     Cfg.MCPServers[n].CodeMode := Cfg.MCPCodeModeDefault;
     SaveConfig(Cfg);
     PrintLn(Ansi.Green + '✓ ' + Ansi.Reset + 'added MCP server ' + Argv[1]);
+    TellRunningGateway(Cfg);
     Result := 0;
   finally
     Cfg.Free;
@@ -138,6 +189,7 @@ begin
     SetLength(Cfg.MCPServers, dst);
     SaveConfig(Cfg);
     PrintLn('removed ' + Argv[1]);
+    TellRunningGateway(Cfg);
     Result := 0;
   finally
     Cfg.Free;
@@ -456,6 +508,7 @@ begin
         Cfg.MCPServers[i].Enabled := True;
         SaveConfig(Cfg);
         PrintLn(Ansi.Green + '✓ ' + Ansi.Reset + 'updated MCP server ' + Entry.Name);
+        TellRunningGateway(Cfg);
         Exit(0);
       end;
 
@@ -481,6 +534,7 @@ begin
     Cfg.MCPServers[n].Enabled := True;
     SaveConfig(Cfg);
     PrintLn(Ansi.Green + '✓ ' + Ansi.Reset + 'installed MCP server ' + Entry.Name);
+    TellRunningGateway(Cfg);
     PrintLn('  ' + Ansi.Dim + Entry.Desc + Ansi.Reset);
     PrintLn('  Test with: ' + Ansi.Bold + 'pasclaw mcp test ' + Entry.Name + Ansi.Reset);
     Result := 0;
@@ -552,6 +606,7 @@ begin
           PrintLn(Ansi.Dim +
                   '  cleared stale Authorization header on the server entry' +
                   Ansi.Reset);
+          TellRunningGateway(Cfg);
           Break;
         end;
     finally

@@ -109,6 +109,22 @@ function MCPServerStarted(const Name: string): Boolean;
 function ReconnectMCPServer(const Server: TMCPServer; Cfg: TConfig;
                             Reg: TToolRegistry; out Why: string): Boolean;
 
+(* Stop a server this process started -- turned off, or taken out of the
+   config -- and take its tools out of Reg. A call already on its client
+   finishes there, and the client is freed after the last one; a call
+   after this is told the server is off. False when no such server runs. *)
+function StopMCPServer(const Name: string; Reg: TToolRegistry): Boolean;
+
+(* Start a server this process started (or stopped) again with Server's
+   settings: its command, URL, arguments, environment or code mode
+   changed, or it was turned back on. Its tools are taken out of Reg and
+   listed afresh from the new connection, not the cache; a call already on
+   the old client finishes there. A connect still running for the old
+   settings is discarded when it ends. False when it was never started
+   here (ConnectMCPServerLive starts those). *)
+function RestartMCPServer(const Server: TMCPServer; Cfg: TConfig;
+                          Reg: TToolRegistry): Boolean;
+
 { What a server was (or would be) started with -- command, arguments,
   environment and code mode -- as one string to compare a saved entry
   against the running one. Never shown: it holds the env values. }
@@ -194,6 +210,15 @@ type
     FSettled:     TEvent;             { set once the connect is ready or failed }
     FSpec:        string;             { MCPServerSpec it was started with }
     FNeedsAuth:   Boolean;            { failed: a 401 that a sign-in fixes }
+    FGen:         Integer;            { bumped by Retire: a loader started for an
+                                        earlier one throws its result away }
+    FInFlight:    Integer;            { calls on a client right now }
+    FRetired:     TList;              { clients taken out while a call was on
+                                        them -- the last call frees them }
+    FRemoved:     Boolean;            { stopped: turned off or out of the config }
+    FSwapLock:    TCriticalSection;   { a loader's registration against Retire's
+                                        taking the tools back }
+    procedure EndCall;
   public
     constructor Create(const AName: string; ACompact: Boolean = False);
     destructor  Destroy; override;
@@ -211,6 +236,22 @@ type
     function  FindDispatchFor(const ToolName: string): TMCPToolDispatch;
     function  AddDispatch(const ToolName: string): TMCPToolDispatch;
     function  Status: TMCPServerStatus;
+    { The generation a loader settles; True while no Retire came since. }
+    function  Gen: Integer;
+    function  IsCurrent(G: Integer): Boolean;
+    { Settle a connect of generation G. False, nothing changed, when the
+      server was stopped or started again since: the caller keeps C. }
+    function  SetReadyGen(C: TMCPBaseClient; G: Integer): Boolean;
+    procedure SetFailedGen(const Err: string; NeedsAuth: Boolean; G: Integer);
+    { Off with the client (freed now, or by the last call on it) and a new
+      generation. Removed: off for good, calls refused; else connecting
+      again with Spec, calls waiting for it. Returns the new generation. }
+    function  Retire(const Spec: string; Removed: Boolean): Integer;
+    function  Removed: Boolean;
+    { True for a registered tool this server's dispatch answers: the
+      registry's UnregisterWhere test. A server named "<name>__x" has
+      tools under this one's prefix, and keeps them. }
+    function  OwnsTool(const T: TTool): Boolean;
     property Name: string read FName;
   end;
 
@@ -221,6 +262,10 @@ type
                             mirrors the flag at create time so the loader thread
                             doesn't have to hold a TConfig reference. }
     FCodeMode: Boolean;   { snapshot of ServerCfg.CodeMode, same reason }
+    FGen:     Integer;    { the server's generation it connects for }
+    FForceList: Boolean;  { list the tools live, never from the cache: the
+                            settings changed, so the cached list may not be
+                            this server's any more }
     FReg:    TToolRegistry;
     FState:  TMCPServerState;
     FClient: TMCPBaseClient;
@@ -233,7 +278,8 @@ type
     procedure Execute; override;
   public
     constructor Create(const ServerCfg: TMCPServer; Reg: TToolRegistry;
-                       State: TMCPServerState; Deferred: Boolean);
+                       State: TMCPServerState; Deferred: Boolean;
+                       ForceList: Boolean = False);
     destructor  Destroy; override;
     property DoneEvent: TEvent read FDone;
     { Block until the loader is not mid-registration. After this returns,
@@ -271,6 +317,8 @@ begin
   FState  := lsLoading;
   FError  := '';
   FSettled := TEvent.Create(nil, True, False, '');
+  FRetired  := TList.Create;
+  FSwapLock := TCriticalSection.Create;
 end;
 
 destructor TMCPServerState.Destroy;
@@ -278,6 +326,10 @@ var
   i: Integer;
 begin
   if FClient <> nil then begin FClient.Free; FClient := nil; end;
+  for i := 0 to FRetired.Count - 1 do
+    TMCPBaseClient(FRetired[i]).Free;
+  FRetired.Free;
+  FSwapLock.Free;
   for i := 0 to FDispatches.Count - 1 do
     TMCPToolDispatch(FDispatches[i]).Free;
   FDispatches.Free;
@@ -325,35 +377,50 @@ begin
   end;
 end;
 
-function MCPServerStatuses: TMCPServerStatusArray;
+{ The state of a server of this name, or nil. A stopped one (StopMCPServer)
+  only with IncludeRemoved: to the rest of the process it is not running. }
+function FindServerState(const Name: string; IncludeRemoved: Boolean): TMCPServerState;
 var
   i: Integer;
+begin
+  Result := nil;
+  if GStates = nil then Exit;
+  GStatesLock.Acquire;
+  try
+    for i := 0 to GStates.Count - 1 do
+      if SameText(TMCPServerState(GStates[i]).Name, Name) and
+         (IncludeRemoved or not TMCPServerState(GStates[i]).Removed) then
+        Exit(TMCPServerState(GStates[i]));
+  finally
+    GStatesLock.Release;
+  end;
+end;
+
+function MCPServerStatuses: TMCPServerStatusArray;
+var
+  i, n: Integer;
 begin
   SetLength(Result, 0);
   if GStates = nil then Exit;
   GStatesLock.Acquire;
   try
     SetLength(Result, GStates.Count);
+    n := 0;
     for i := 0 to GStates.Count - 1 do
-      Result[i] := TMCPServerState(GStates[i]).Status;
+      if not TMCPServerState(GStates[i]).Removed then
+      begin
+        Result[n] := TMCPServerState(GStates[i]).Status;
+        Inc(n);
+      end;
+    SetLength(Result, n);
   finally
     GStatesLock.Release;
   end;
 end;
 
 function MCPServerStarted(const Name: string): Boolean;
-var
-  i: Integer;
 begin
-  Result := False;
-  if GStates = nil then Exit;
-  GStatesLock.Acquire;
-  try
-    for i := 0 to GStates.Count - 1 do
-      if SameText(TMCPServerState(GStates[i]).Name, Name) then Exit(True);
-  finally
-    GStatesLock.Release;
-  end;
+  Result := FindServerState(Name, False) <> nil;
 end;
 
 function MCPServerSpec(const S: TMCPServer): string;
@@ -376,6 +443,123 @@ begin
     FLock.Release;
   end;
   FSettled.SetEvent;
+end;
+
+function TMCPServerState.Gen: Integer;
+begin
+  FLock.Acquire;
+  try
+    Result := FGen;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TMCPServerState.IsCurrent(G: Integer): Boolean;
+begin
+  Result := Gen = G;
+end;
+
+function TMCPServerState.Removed: Boolean;
+begin
+  FLock.Acquire;
+  try
+    Result := FRemoved;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TMCPServerState.OwnsTool(const T: TTool): Boolean;
+var
+  M: TMethod;
+begin
+  { HandlerObj is a method of an object, so a set one's Data is a live
+    object; MCP tools point it at their TMCPToolDispatch. }
+  M := TMethod(T.HandlerObj);
+  Result := (M.Code <> nil) and (M.Data <> nil) and
+            (TObject(M.Data) is TMCPToolDispatch) and
+            (TMCPToolDispatch(M.Data).FState = Self);
+end;
+
+function TMCPServerState.SetReadyGen(C: TMCPBaseClient; G: Integer): Boolean;
+begin
+  FLock.Acquire;
+  try
+    Result := G = FGen;
+  finally
+    FLock.Release;
+  end;
+  if Result then SetReady(C);
+end;
+
+procedure TMCPServerState.SetFailedGen(const Err: string; NeedsAuth: Boolean; G: Integer);
+begin
+  if IsCurrent(G) then SetFailed(Err, NeedsAuth);
+end;
+
+function TMCPServerState.Retire(const Spec: string; Removed: Boolean): Integer;
+var
+  Old: TMCPBaseClient;
+begin
+  Old := nil;
+  FLock.Acquire;
+  try
+    Inc(FGen);
+    Result := FGen;
+    if FClient <> nil then
+    begin
+      { a call on it holds the pointer: the last one frees it (EndCall) }
+      if FInFlight > 0 then FRetired.Add(FClient) else Old := FClient;
+      FClient := nil;
+    end;
+    FSpec := Spec;
+    FNeedsAuth := False;
+    FInfo := Default(TMCPServerInfo);
+    FRemoved := Removed;
+    if Removed then
+    begin
+      FState := lsFailed;
+      FError := 'turned off or removed';
+    end
+    else
+    begin
+      FState := lsLoading;
+      FError := '';
+      { a call that arrives now waits for the new connect, as at boot }
+      FSettled.ResetEvent;
+    end;
+  finally
+    FLock.Release;
+  end;
+  if Removed then FSettled.SetEvent;
+  { outside the lock: a stdio client's Free ends its process }
+  if Old <> nil then Old.Free;
+end;
+
+procedure TMCPServerState.EndCall;
+var
+  Done: TList;
+  i: Integer;
+begin
+  Done := nil;
+  FLock.Acquire;
+  try
+    Dec(FInFlight);
+    if (FInFlight = 0) and (FRetired.Count > 0) then
+    begin
+      Done := FRetired;
+      FRetired := TList.Create;
+    end;
+  finally
+    FLock.Release;
+  end;
+  if Done <> nil then
+  begin
+    for i := 0 to Done.Count - 1 do
+      TMCPBaseClient(Done[i]).Free;
+    Done.Free;
+  end;
 end;
 
 function TMCPServerState.ResetForReconnect(const Spec: string): Boolean;
@@ -457,12 +641,25 @@ begin
       end;
     lsReady: ;
   end;
-  if C = nil then
-  begin
-    ErrMsg := Format('mcp[%s] client missing (internal bridge bug)', [FName]);
-    Exit;
+  { The client again, counted while the call is on it: a Retire since the
+    read above (the server turned off, or started again with other
+    settings) took it away, and one now keeps it alive until EndCall. }
+  FLock.Acquire;
+  try
+    C := FClient;
+    if C <> nil then Inc(FInFlight)
+    else if FRemoved then ErrMsg := Format('mcp[%s] was turned off or removed', [FName])
+    else if FState = lsLoading then ErrMsg := Format('mcp[%s] is starting again -- retry in a moment', [FName])
+    else ErrMsg := Format('mcp[%s] client missing (internal bridge bug)', [FName]);
+  finally
+    FLock.Release;
   end;
-  Result := C.CallToolStructured(ToolName, ArgsJSON, ResultText, ResultJSON, ErrMsg);
+  if C = nil then Exit;
+  try
+    Result := C.CallToolStructured(ToolName, ArgsJSON, ResultText, ResultJSON, ErrMsg);
+  finally
+    EndCall;
+  end;
   if (not Result) and (ErrMsg = '') then ErrMsg := 'mcp call failed';
   { A tool result is re-sent on every later turn, so a row-shaped answer pays
     its JSON key repetition once per turn for the rest of the conversation.
@@ -683,13 +880,16 @@ end;
   ============================================================ }
 
 constructor TMCPLoader.Create(const ServerCfg: TMCPServer; Reg: TToolRegistry;
-                              State: TMCPServerState; Deferred: Boolean);
+                              State: TMCPServerState; Deferred: Boolean;
+                              ForceList: Boolean);
 begin
   inherited Create({CreateSuspended=}True);
   FreeOnTerminate := False;
   FCfg    := ServerCfg;
   FDeferred := Deferred;
   FCodeMode := ServerCfg.CodeMode;
+  FGen      := State.Gen;
+  FForceList := ForceList;
   FReg    := Reg;
   FState  := State;
   FClient := nil;
@@ -753,7 +953,7 @@ begin
     if not FClient.Connect(MCPConnectTimeoutMs, Err) then
     begin
       LogWarn('mcp[%s] connect failed: %s', [FCfg.Name, Err]);
-      FState.SetFailed(Err, FClient.NeedsAuth);
+      FState.SetFailedGen(Err, FClient.NeedsAuth, FGen);
       Exit;
     end;
     if Terminated then Exit;
@@ -763,29 +963,28 @@ begin
       reuse the tools we already registered at startup and skip the
       expensive tools/list (Replicate's catalog is thousands of tools). }
     Age := CacheAgeSeconds(FCfg.Name);
-    if (Age >= 0) and (Age < MCPRefreshTTLSeconds) then
+    if (not FForceList) and (Age >= 0) and (Age < MCPRefreshTTLSeconds) then
     begin
       LogInfo('mcp[%s] cache fresh (%ds old < %ds TTL) -- reusing cached tools, skipping live tools/list',
               [FCfg.Name, Age, Int64(MCPRefreshTTLSeconds)]);
       { The client never listed these, but building a request can need
         their schemas (HTTP mirrors x-mcp-header arguments into headers). }
       if LoadCachedTools(FCfg.Name, Tools) then FClient.SetKnownTools(Tools);
-      FState.SetReady(FClient);
-      FClient := nil;
+      { stopped or started again meanwhile: the client goes with the loader }
+      if FState.SetReadyGen(FClient, FGen) then FClient := nil;
       Exit;
     end;
 
     if not FClient.ListTools(Tools, Err) then
     begin
       LogWarn('mcp[%s] tools/list failed: %s', [FCfg.Name, Err]);
-      FState.SetFailed(Err, FClient.NeedsAuth);
+      FState.SetFailedGen(Err, FClient.NeedsAuth, FGen);
       Exit;
     end;
     LogInfo('mcp[%s] live connect OK (%d tools, MCP %s via %s)',
             [FCfg.Name, Length(Tools), FClient.ServerInfo.ProtocolVersion,
              FClient.ServerInfo.Negotiation]);
-    SaveCachedTools(FCfg.Name, Tools);
-    { Cheap early-out before taking the lock -- the cache is already saved. }
+    { Cheap early-out before taking the lock. }
     if Terminated then Exit;
 
     { Registry mutation is the one shutdown-sensitive step: it writes FReg,
@@ -798,8 +997,22 @@ begin
       Terminated before the flush, this guarantees an abandoned loader
       never writes a freed registry. }
     FRegLock.Acquire;
+    FState.FSwapLock.Acquire;
     try
       if Terminated then Exit;
+      { Stopped or started again with other settings while this connected:
+        its tools are not this server's now, and the client goes with the
+        loader. Checked under FSwapLock, which Retire's take-back holds. }
+      if not FState.IsCurrent(FGen) then
+      begin
+        LogDebug('mcp[%s] a connect for earlier settings finished -- discarded', [FCfg.Name]);
+        Exit;
+      end;
+      { The cache too, only now: written before the check, a list that
+        came in late for earlier settings replaced the new one's, and the
+        next start registered the old tools from it (fresh, so not listed
+        again). }
+      SaveCachedTools(FCfg.Name, Tools);
 
       { Always re-register every live tool. Reuse the existing
         dispatch object (created in the cache pass) when one is
@@ -821,11 +1034,11 @@ begin
         RegisterToolViaDispatch(FReg, FCfg.Name, Tools[i], Dispatch, FDeferred, FCodeMode);
       end;
 
-      FState.SetReady(FClient);
       { Ownership transferred to FState; clear ours so Destroy doesn't
         double-free. }
-      FClient := nil;
+      if FState.SetReadyGen(FClient, FGen) then FClient := nil;
     finally
+      FState.FSwapLock.Release;
       FRegLock.Release;
     end;
   except
@@ -841,7 +1054,7 @@ begin
         LogDebug('mcp[%s] connect cut off by shutdown: %s', [FCfg.Name, E.Message])
       else
         LogWarn('mcp[%s] loader crashed: %s', [FCfg.Name, E.Message]);
-      FState.SetFailed(E.Message);
+      FState.SetFailedGen(E.Message, False, FGen);
     end;
   end;
   {$IFDEF MSWINDOWS}
@@ -956,6 +1169,9 @@ begin
   Result := False;
   if (Reg = nil) or (not Server.Enabled) or (Trim(Server.Name) = '') then Exit;
   if MCPServerStarted(Server.Name) then Exit;
+  { stopped earlier in this process: its state comes back to life }
+  if FindServerState(Server.Name, True) <> nil then
+    Exit(RestartMCPServer(Server, Cfg, Reg));
   SetLength(One, 1);
   One[0] := Server;
   Started := ConnectMCPServerList(One, Cfg, Reg);
@@ -973,7 +1189,6 @@ function ReconnectMCPServer(const Server: TMCPServer; Cfg: TConfig;
 var
   State: TMCPServerState;
   Loader: TMCPLoader;
-  i: Integer;
 begin
   Result := False;
   Why := '';
@@ -982,18 +1197,7 @@ begin
     Why := 'MCP servers are not connected in this process';
     Exit;
   end;
-  State := nil;
-  GStatesLock.Acquire;
-  try
-    for i := 0 to GStates.Count - 1 do
-      if SameText(TMCPServerState(GStates[i]).Name, Server.Name) then
-      begin
-        State := TMCPServerState(GStates[i]);
-        Break;
-      end;
-  finally
-    GStatesLock.Release;
-  end;
+  State := FindServerState(Server.Name, False);
   if State = nil then
   begin
     Why := Server.Name + ' was not started in this process';
@@ -1013,6 +1217,60 @@ begin
     GStatesLock.Release;
   end;
   Loader.Start;
+  Result := True;
+end;
+
+function StopMCPServer(const Name: string; Reg: TToolRegistry): Boolean;
+var
+  State: TMCPServerState;
+  Taken: Integer;
+begin
+  Result := False;
+  State := FindServerState(Name, False);
+  if State = nil then Exit;
+  Taken := 0;
+  State.FSwapLock.Acquire;
+  try
+    State.Retire(State.Status.Spec, True);
+    if Reg <> nil then Taken := Reg.UnregisterWhere(State.OwnsTool);
+  finally
+    State.FSwapLock.Release;
+  end;
+  LogInfo('mcp[%s] stopped -- %d tool(s) taken back', [State.Name, Taken]);
+  Result := True;
+end;
+
+function RestartMCPServer(const Server: TMCPServer; Cfg: TConfig;
+                          Reg: TToolRegistry): Boolean;
+var
+  State: TMCPServerState;
+  Loader: TMCPLoader;
+  Taken: Integer;
+begin
+  Result := False;
+  if (Reg = nil) or (Cfg = nil) or (not Server.Enabled) then Exit;
+  State := FindServerState(Server.Name, True);
+  if State = nil then Exit;
+  State.FSwapLock.Acquire;
+  try
+    State.Retire(MCPServerSpec(Server), False);
+    { whatever name they went under -- a rename by case included }
+    Taken := Reg.UnregisterWhere(State.OwnsTool);
+  finally
+    State.FSwapLock.Release;
+  end;
+  LogInfo('mcp[%s] starting again with its saved settings -- %d tool(s) taken back until it lists them',
+          [Server.Name, Taken]);
+  { created after the Retire: it connects for the new generation }
+  Loader := TMCPLoader.Create(Server, Reg, State, Cfg.MCPProgressiveDisclosure, True);
+  GStatesLock.Acquire;
+  try
+    GLateLoaders.Add(Loader);
+  finally
+    GStatesLock.Release;
+  end;
+  Loader.Start;
+  if Server.CodeMode then RegisterCodeCatalogTool(Reg);
   Result := True;
 end;
 

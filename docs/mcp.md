@@ -55,15 +55,21 @@ The **MCP** tab adds, edits and removes servers; **Settings › MCP servers** ed
 - **Start from the catalog** (Add only) lists the bundled catalog from `GET /v1/mcp/catalog` and fills the form; a token the entry needs becomes a `${VAR}` marker, for example `Authorization=Bearer ${HF_TOKEN}`.
 - **Remove** asks first.
 
-What a save applies at once, and what waits for a restart:
+Every MCP change applies while the gateway runs, with no restart, once no turn is running. A change made while a chat (or a subagent, a cron job, an `ask_agent` turn) is running waits, and the last turn to end applies it, so a turn never sees a server's tools change under it. Nothing polls `config.json`. The gateway takes up a change when a client tells it:
 
-| Change | When |
+- **The MCP tab, Settings, Studio**: their save (`PUT /v1/config`) applies it.
+- **`pasclaw mcp add`, `remove`, `install`, `auth`**: after writing `config.json`, they tell the gateway running from the same home (found through `run/gateway.json`) with `POST /v1/mcp/apply`, and print whether it applied the change or will once its running turns end. With no gateway running, the next start reads the file.
+- **A hand edit of `config.json`**: the MCP tab's **Refresh** sends `POST /v1/mcp/apply`. Until then `GET /v1/mcp` marks the entry `apply: "pending"`, which the tab shows as **Not applied yet**.
+
+| Change | What happens |
 | --- | --- |
-| A server added, or turned on, that this gateway has not started | At once: it connects the way the boot does (cached tools first, the live connect on its own thread), and shows Connecting, then Ready |
-| A running server's command, arguments, environment or code mode changed | At the next restart; until then it runs as it was started |
-| A running server turned off or removed | At the next restart; until then it keeps running and its tools stay available |
+| A server added, or turned on | It connects the way the boot does (cached tools first, the live connect on its own thread), and shows Connecting, then Ready |
+| A running server's command, URL, arguments, environment or code mode changed | It starts again with them: its tools are taken out of the registry and listed afresh from the new connection (not the cache), so tools the old one had and the new one does not are gone |
+| A running server turned off or removed | It stops, and its tools are taken out of the registry |
 
-Why: the bridge only ever adds. A running server's tools are registered in the tool registry, which has no way to take a tool back, and a chat may be in the middle of a call on its client, so stopping or replacing it under a running chat is not safe. The MCP tab marks such a server **Restart to apply**, `GET /v1/mcp` gives it `apply: "restart"`, and `PUT /v1/config` answers `"mcp": {"connected": [...], "restart": [...]}`, which Settings lists with the other restart-only changes. A gateway started with `--no-mcp` connects nothing, so every MCP change waits for a restart there.
+A call that is not part of a turn (a workflow step) and is running on a server's client when it starts again or stops finishes there: the old client (a stdio server's process) is freed when the last call on it returns. A connect still running for a server's earlier settings throws its result away when it ends. `PUT /v1/config` answers `"mcp": {"connected": [...], "stopped": [...], "restart": [], "pending": false}`; `pending: true` means a turn was running and the change waits for it. Only a gateway started with `--no-mcp`, which connects nothing, lists MCP changes under `restart` and marks them **Restart to apply**.
+
+The CLI (`pasclaw agent`, `pasclaw tui`) reads the MCP servers when it starts.
 
 ## Protocol versions
 
@@ -78,7 +84,7 @@ A stdio server that exits when it gets a request before `initialize` is started 
 The result is recorded per server and shown where server status is shown:
 
 - `pasclaw mcp test <name>` prints `protocol: 2026-07-28 (stateless, via server/discover)` or `protocol: 2025-06-18 (handshake, via initialize (probe: ...))`.
-- The gateway's `GET /v1/mcp` gives each connected server `state` (`connecting` / `ready` / `failed`), `protocol_version`, `negotiation`, `server_name`, `server_version` and, on failure, `error`. It lists `config.json` as saved, so a server added since the gateway started is there too, with `apply: "restart"` when the running gateway has not taken it up. The web UI's **MCP** tab shows the state and the version (hover for how it was settled).
+- The gateway's `GET /v1/mcp` gives each connected server `state` (`connecting` / `ready` / `failed`), `protocol_version`, `negotiation`, `server_name`, `server_version` and, on failure, `error`. It lists `config.json` as saved, so a server added since the gateway started is there too, with `apply: "pending"` until the gateway takes it up (`"restart"` under `--no-mcp`). The web UI's **MCP** tab shows the state and the version (hover for how it was settled).
 - The live connect is logged: `mcp[name] live connect OK (12 tools, MCP 2026-07-28 via server/discover)`.
 
 Over **Streamable HTTP** a modern request also carries `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and `Mcp-Name` (the tool name for `tools/call`, the `taskId` for `tasks/*`), with the `=?base64?...?=` form for values that are not plain ASCII. Arguments whose schema property has `x-mcp-header` are mirrored into `Mcp-Param-<Name>` headers; a tool whose `x-mcp-header` annotations break the spec's rules is left out of `tools/list` with a warning, and a `HeaderMismatch` error re-reads the tool list and retries once. No `Mcp-Session-Id` is sent. A legacy HTTP server gets the old shape: `Mcp-Session-Id` echoed back, and from 2025-06-18 on the negotiated `MCP-Protocol-Version`. Both eras send one `Accept: application/json, text/event-stream`, and an SSE reply's notifications are skipped to find the response to the request.

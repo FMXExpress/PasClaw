@@ -170,6 +170,11 @@ type
       (the gateway without --no-mcp): a saved config may then connect a
       server it adds or turns on, live (SetMCPLive). }
     FMCPLive:          Boolean;
+    { One MCP apply at a time, and FMCPPending with it. }
+    FMCPApplyLock:     TCriticalSection;
+    { A saved MCP change waits for the turns running to end: applied by the
+      last one's end (OnToolLoopsIdle), never under a turn. }
+    FMCPPending:       Boolean;
     { mcp_sign_in is in FRegistry (EnsureSignInTool) }
     FSignInTool:       Boolean;
     FMCPOnly:          Boolean;
@@ -284,10 +289,22 @@ type
     procedure EnsureSignInTool(Cfg: TConfig);
     { The system text naming the servers waiting for a sign-in ('' none). }
     function MCPSignInChatNote: string;
-    { After a saved config: connect each enabled server this process has not
-      started (when FMCPLive), and name the saved MCP changes that wait for
-      a restart. Both lists are JSON arrays of names. }
-    procedure ApplyMCPServers(NewCfg, OldCfg: TConfig; out NowJSON, LaterJSON: string);
+    { After a saved config, when FMCPLive: connect each enabled server this
+      process has not started, start again one whose settings changed, and
+      stop one turned off or taken out -- its tools go with it. Without
+      FMCPLive (--no-mcp) nothing starts or stops and the changes are named
+      as waiting for a restart. The lists are JSON arrays of names. }
+    procedure ApplyMCPServers(NewCfg, OldCfg: TConfig;
+                              out NowJSON, LaterJSON, StoppedJSON: string);
+    { ApplyMCPServers with config.json as it is on disk now. }
+    procedure ApplySavedMCPServers(out NowJSON, LaterJSON, StoppedJSON: string);
+    (* An MCP change was saved (PUT /v1/config, POST /v1/mcp/apply from
+       `pasclaw mcp add` and the like): applied now when no turn runs --
+       True, with the lists -- else left pending for the last turn's end. *)
+    function RequestMCPApply(out NowJSON, LaterJSON, StoppedJSON: string): Boolean;
+    { OnToolLoopsIdle: the last turn ended; apply a pending MCP change. }
+    procedure MCPToolLoopsIdle;
+    procedure HandleMCPApply(AResp: TIdHTTPResponseInfo);
     (* Run ONE agent turn with a caller-supplied system prompt, outside any
        HTTP request. This is what the desktop's injected callbacks use: page
        generation and task runs need the same provider + registry + fallback
@@ -1634,6 +1651,8 @@ begin
   { Live provider hot-swap state. Cache the fallback chain now (relay queue is
     registered above, so a relay fallback resolves) -- rebuilt on config write. }
   FApplyLock := TCriticalSection.Create;
+  FMCPApplyLock := TCriticalSection.Create;
+  FMCPPending := False;
   FAskLock := TCriticalSection.Create;
   FRefusalLogLock := TCriticalSection.Create;
   SetLength(FAsks, 0);
@@ -1673,6 +1692,7 @@ begin
   SetGlobalRelayQueue(nil);
   FRelayQueue.Free;
   FApplyLock.Free;
+  FMCPApplyLock.Free;
   FAskLock.Free;   { any pending ask has a loop thread that already stopped with the server }
   FRefusalLogLock.Free;
   inherited Destroy;
@@ -2054,6 +2074,10 @@ begin
     reconnects a server into the registry the command is about to free. }
   OnMCPSignedIn := nil;
   MCPSignInShutdown;
+  { no pending MCP change applied into a registry the command is about to
+    free }
+  if Assigned(OnToolLoopsIdle) and (TMethod(OnToolLoopsIdle).Data = Pointer(Self)) then
+    OnToolLoopsIdle := nil;
   if FStarted then
   try
     FHTTP.Active := False;
@@ -2458,6 +2482,8 @@ begin
       HandleMCPAuth(ARequest, AResponse, Doc)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/mcp/reconnect') then
       HandleMCPReconnect(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/mcp/apply') then
+      HandleMCPApply(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/cron')    then HandleCronList(AResponse)
     else if (Doc = '/v1/background') or (Copy(Doc, 1, 15) = '/v1/background/') then
       HandleBackground(Doc, ARequest, AResponse)
@@ -2855,7 +2881,107 @@ begin
     { a sign-in that finishes connects its server again, here }
     OnMCPSignedIn := MCPSignedIn;
     EnsureSignInTool(FCfg);
+    { a change saved while turns ran applies when the last one ends }
+    OnToolLoopsIdle := MCPToolLoopsIdle;
   end;
+end;
+
+procedure TGatewayServer.ApplySavedMCPServers(out NowJSON, LaterJSON, StoppedJSON: string);
+var
+  Body: string;
+  Cfg: TConfig;
+begin
+  NowJSON := '[]';
+  LaterJSON := '[]';
+  StoppedJSON := '[]';
+  if not (FMCPLive and (FRegistry <> nil)) then Exit;
+  Body := SavedConfigJSON('');
+  if Body = '' then Exit;
+  Cfg := TConfig.Create;
+  try
+    try
+      (* the ${VAR} markers resolved, as a start resolves them *)
+      Cfg.FromJSON(ExpandEnvVarsInJSON(Body));
+    except
+      on E: Exception do
+      begin
+        LogWarn('gateway: config.json does not parse, MCP servers left as they run: %s', [E.Message]);
+        Exit;
+      end;
+    end;
+    ApplyMCPServers(Cfg, nil, NowJSON, LaterJSON, StoppedJSON);
+    if (NowJSON <> '[]') or (StoppedJSON <> '[]') then
+      LogInfo('gateway: MCP servers in config.json applied -- started %s, stopped %s', [NowJSON, StoppedJSON]);
+  finally
+    Cfg.Free;
+  end;
+end;
+
+function TGatewayServer.RequestMCPApply(out NowJSON, LaterJSON, StoppedJSON: string): Boolean;
+begin
+  NowJSON := '[]';
+  LaterJSON := '[]';
+  StoppedJSON := '[]';
+  Result := False;
+  if not (FMCPLive and (FRegistry <> nil)) then Exit;
+  { FMCPApplyLock across the apply: another request in the meantime waits
+    for it rather than finding the hold on and leaving its change pending
+    with no turn to end. }
+  FMCPApplyLock.Acquire;
+  try
+    if not TryHoldToolLoops then
+    begin
+      { a turn may be about to call a tool this change takes back }
+      FMCPPending := True;
+      LogInfo('gateway: MCP change saved -- applies when the %d running turn(s) end', [ActiveToolLoops]);
+      Exit;
+    end;
+    try
+      FMCPPending := False;
+      ApplySavedMCPServers(NowJSON, LaterJSON, StoppedJSON);
+    finally
+      ReleaseToolLoops;
+    end;
+    Result := True;
+  finally
+    FMCPApplyLock.Release;
+  end;
+end;
+
+procedure TGatewayServer.MCPToolLoopsIdle;
+var
+  N, L, St: string;
+begin
+  FMCPApplyLock.Acquire;
+  try
+    { No hold: a turn started since the last one ended, and its end
+      comes back here. }
+    if (not FMCPPending) or (not TryHoldToolLoops) then Exit;
+    try
+      FMCPPending := False;
+      ApplySavedMCPServers(N, L, St);
+    finally
+      ReleaseToolLoops;
+    end;
+  finally
+    FMCPApplyLock.Release;
+  end;
+end;
+
+procedure TGatewayServer.HandleMCPApply(AResp: TIdHTTPResponseInfo);
+var
+  N, L, St: string;
+  Applied: Boolean;
+begin
+  if not (FMCPLive and (FRegistry <> nil)) then
+  begin
+    WriteJSON(AResp, 409, '{"error":"this gateway does not apply MCP changes while it runs (--no-mcp)"}');
+    Exit;
+  end;
+  Applied := RequestMCPApply(N, L, St);
+  WriteJSON(AResp, 200, '{"applied":' + LowerCase(BoolToStr(Applied, True)) +
+    ',"pending":' + LowerCase(BoolToStr(not Applied, True)) +
+    ',"connected":' + N + ',"stopped":' + St + '}');
 end;
 
 { An HTTP server with no Authorization of its own (args, or an
@@ -3146,7 +3272,8 @@ var
   Seen: array of Boolean;
   Body: string;
   Saved, Resolved: TConfig;
-  Found: Boolean;
+  Found, LiveApply: Boolean;
+  ApplyWord: string;
 
   procedure PutLive(const L: TMCPServerStatus);
   begin
@@ -3177,6 +3304,12 @@ begin
     command, arguments, environment or code mode, or turned off while it
     runs. A server removed from config.json that is still running is
     listed after the others with `removed: true`. env is never sent. }
+  LiveApply := FMCPLive and (FRegistry <> nil);
+  (* What a saved entry the running gateway has not taken up waits for:
+     "pending" -- the turns running to end, or a client to say the file
+     changed (POST /v1/mcp/apply: the MCP tab's Refresh, `pasclaw mcp`) --
+     or, under --no-mcp, "restart". *)
+  if LiveApply then ApplyWord := 'pending' else ApplyWord := 'restart';
   Live := MCPServerStatuses;
   SetLength(Seen, Length(Live));
   for j := 0 to High(Seen) do Seen[j] := False;
@@ -3221,11 +3354,11 @@ begin
           if (not Saved.MCPServers[i].Enabled) or
              ((i <= High(Resolved.MCPServers)) and
               (Live[j].Spec <> MCPServerSpec(Resolved.MCPServers[i]))) then
-            Item.PutStr('apply', 'restart');
+            Item.PutStr('apply', ApplyWord);
           Break;
         end;
       if (not Found) and Saved.MCPServers[i].Enabled then
-        Item.PutStr('apply', 'restart');
+        Item.PutStr('apply', ApplyWord);
       Arr.AddObject(Item);
     end;
     for j := 0 to High(Live) do
@@ -3238,7 +3371,7 @@ begin
         Item.PutBool('enabled', True);
         PutLive(Live[j]);
         Item.PutBool('removed', True);
-        Item.PutStr ('apply',   'restart');
+        Item.PutStr('apply', ApplyWord);
         Arr.AddObject(Item);
       end;
     Root.PutArray('servers', Arr);
@@ -3297,11 +3430,13 @@ begin
   end;
 end;
 
-procedure TGatewayServer.ApplyMCPServers(NewCfg, OldCfg: TConfig; out NowJSON, LaterJSON: string);
+procedure TGatewayServer.ApplyMCPServers(NewCfg, OldCfg: TConfig;
+                                         out NowJSON, LaterJSON, StoppedJSON: string);
 var
   Live: TMCPServerStatusArray;
   i, j: Integer;
-  Found: Boolean;
+  Found, CanApply: Boolean;
+  Name: string;
 
   { Did this save change the entry? Only a change is reported as waiting
     for a restart: a server that was already waiting is not news. }
@@ -3336,46 +3471,76 @@ var
 begin
   NowJSON := '';
   LaterJSON := '';
-  Live := MCPServerStatuses;
-  for i := 0 to High(NewCfg.MCPServers) do
-  begin
-    Found := False;
-    for j := 0 to High(Live) do
-      if SameText(Live[j].Name, NewCfg.MCPServers[i].Name) then
-      begin
-        Found := True;
-        { Running already: an edit, or turning it off, needs a restart --
-          its client and its registered tools are in use by running chats,
-          and the registry has no way to take a tool back. }
-        if ((not NewCfg.MCPServers[i].Enabled) or
-            (Live[j].Spec <> MCPServerSpec(NewCfg.MCPServers[i]))) and
-           Changed(NewCfg.MCPServers[i]) then
-          AddTo(LaterJSON, NewCfg.MCPServers[i].Name);
-        Break;
-      end;
-    if Found or (not NewCfg.MCPServers[i].Enabled) then Continue;
-    { Added, or turned on: start it now, the same way the boot did. }
-    if FMCPLive and (FRegistry <> nil) and
-       ConnectMCPServerLive(NewCfg.MCPServers[i], NewCfg, FRegistry) then
-    begin
-      LogInfo('gateway: mcp[%s] added by a config save -- connecting', [NewCfg.MCPServers[i].Name]);
-      AddTo(NowJSON, NewCfg.MCPServers[i].Name);
-    end
-    else if Changed(NewCfg.MCPServers[i]) then
-      AddTo(LaterJSON, NewCfg.MCPServers[i].Name);
-  end;
-  { a server added now may want a sign-in: the agent's way to one }
-  if FMCPLive then EnsureSignInTool(NewCfg);
-  { Removed while it runs: it keeps running until the restart. }
-  for j := 0 to High(Live) do
-  begin
-    Found := False;
+  StoppedJSON := '';
+  CanApply := FMCPLive and (FRegistry <> nil);
+  FMCPApplyLock.Acquire;
+  try
+    Live := MCPServerStatuses;
     for i := 0 to High(NewCfg.MCPServers) do
-      if SameText(Live[j].Name, NewCfg.MCPServers[i].Name) then begin Found := True; Break; end;
-    if (not Found) and WasSaved(Live[j].Name) then AddTo(LaterJSON, Live[j].Name);
+    begin
+      Name := NewCfg.MCPServers[i].Name;
+      Found := False;
+      for j := 0 to High(Live) do
+        if SameText(Live[j].Name, Name) then
+        begin
+          Found := True;
+          if not NewCfg.MCPServers[i].Enabled then
+          begin
+            { Turned off: stopped now, its tools taken back. A call
+              already running finishes on the old client. }
+            if CanApply then
+            begin
+              if StopMCPServer(Name, FRegistry) then AddTo(StoppedJSON, Name);
+            end
+            else if Changed(NewCfg.MCPServers[i]) then
+              AddTo(LaterJSON, Name);
+          end
+          else if Live[j].Spec <> MCPServerSpec(NewCfg.MCPServers[i]) then
+          begin
+            { Another command, URL, arguments, environment or code mode:
+              started again with them, its tools listed afresh. }
+            if CanApply and RestartMCPServer(NewCfg.MCPServers[i], NewCfg, FRegistry) then
+            begin
+              LogInfo('gateway: mcp[%s] changed in the config -- starting again', [Name]);
+              AddTo(NowJSON, Name);
+            end
+            else if Changed(NewCfg.MCPServers[i]) then
+              AddTo(LaterJSON, Name);
+          end;
+          Break;
+        end;
+      if Found or (not NewCfg.MCPServers[i].Enabled) then Continue;
+      { Added, or turned on: start it now, the same way the boot did. }
+      if CanApply and ConnectMCPServerLive(NewCfg.MCPServers[i], NewCfg, FRegistry) then
+      begin
+        LogInfo('gateway: mcp[%s] added in the config -- connecting', [Name]);
+        AddTo(NowJSON, Name);
+      end
+      else if Changed(NewCfg.MCPServers[i]) then
+        AddTo(LaterJSON, Name);
+    end;
+    { a server added now may want a sign-in: the agent's way to one }
+    if FMCPLive then EnsureSignInTool(NewCfg);
+    { Taken out of the config while it runs: stopped, tools and all. }
+    for j := 0 to High(Live) do
+    begin
+      Found := False;
+      for i := 0 to High(NewCfg.MCPServers) do
+        if SameText(Live[j].Name, NewCfg.MCPServers[i].Name) then begin Found := True; Break; end;
+      if Found then Continue;
+      if CanApply then
+      begin
+        if StopMCPServer(Live[j].Name, FRegistry) then AddTo(StoppedJSON, Live[j].Name);
+      end
+      else if WasSaved(Live[j].Name) then
+        AddTo(LaterJSON, Live[j].Name);
+    end;
+  finally
+    FMCPApplyLock.Release;
   end;
   NowJSON := '[' + NowJSON + ']';
   LaterJSON := '[' + LaterJSON + ']';
+  StoppedJSON := '[' + StoppedJSON + ']';
 end;
 
 function TGatewayServer.HandleDesktop(ARequest: TIdHTTPRequestInfo;
@@ -4728,13 +4893,15 @@ end;
 procedure TGatewayServer.HandleConfigWrite(ARequest: TIdHTTPRequestInfo;
                                            AResp: TIdHTTPResponseInfo);
 var
-  Body, Merged, BaseJSON, MCPNow, MCPLater, MCPPart: string;
+  Body, Merged, BaseJSON, MCPNow, MCPLater, MCPStopped, MCPPart: string;
   Tmp, Live, Old: TConfig;
-  Applied: Boolean;
+  Applied, MCPWaits: Boolean;
 begin
   Applied := False;
+  MCPWaits := False;
   MCPNow := '[]';
   MCPLater := '[]';
+  MCPStopped := '[]';
   Body := ReadRequestBody(ARequest);
   if Trim(Body) = '' then
   begin
@@ -4794,8 +4961,9 @@ begin
     try
       Live.FromJSON(ExpandEnvVarsInJSON(Merged));
       Applied := ApplyProviderConfig(Live);
-      { MCP servers added or turned on connect now; the rest of an MCP
-        change waits for a restart (ApplyMCPServers says which). }
+      { An MCP change applies now: a server added or turned on connects, one
+        changed starts again, one turned off or taken out stops. Only with
+        --no-mcp does it wait for a restart (ApplyMCPServers says which). }
       Old := TConfig.Create;
       try
         try
@@ -4803,7 +4971,28 @@ begin
         except
           FreeAndNil(Old);
         end;
-        ApplyMCPServers(Live, Old, MCPNow, MCPLater);
+        { Never under a running turn: then it waits for the last one to
+          end. Applied with new turns held off, so none starts on the
+          tools it takes back. }
+        FMCPApplyLock.Acquire;
+        try
+          if not (FMCPLive and (FRegistry <> nil)) then
+            { --no-mcp: says which servers wait for a restart }
+            ApplyMCPServers(Live, Old, MCPNow, MCPLater, MCPStopped)
+          else if TryHoldToolLoops then
+            try
+              ApplyMCPServers(Live, Old, MCPNow, MCPLater, MCPStopped);
+            finally
+              ReleaseToolLoops;
+            end
+          else
+          begin
+            MCPWaits := True;
+            FMCPPending := True;
+          end;
+        finally
+          FMCPApplyLock.Release;
+        end;
       finally
         Old.Free;
       end;
@@ -4813,7 +5002,8 @@ begin
   finally
     Tmp.Free;
   end;
-  MCPPart := ',"mcp":{"connected":' + MCPNow + ',"restart":' + MCPLater + '}';
+  MCPPart := ',"mcp":{"connected":' + MCPNow + ',"restart":' + MCPLater +
+             ',"stopped":' + MCPStopped + ',"pending":' + LowerCase(BoolToStr(MCPWaits, True)) + '}';
   if Applied then
   begin
     LogInfo('gateway: config.json updated via /v1/config (provider applied live)');
