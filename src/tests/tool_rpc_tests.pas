@@ -764,7 +764,7 @@ var
   Reg: TToolRegistry;
   Srv: TToolRPCServer;
   T: TTool;
-  Bin, Dir, Out_, Blob, F, Uni: string;
+  Bin, Dir, Out_, Blob, F, Uni, CLocale: string;
   Env: TStringList;
   Code: Integer;
   B: TBytes;
@@ -803,6 +803,9 @@ var
 begin
   {$IFDEF UNIX}
   Bin := GetEnvironmentVariable('TOOL_RPC_BIN');
+  { LC_ALL=C for this build only: Wine reads it too, to decode the
+    Windows child's command line, which Windows itself never does }
+  if Bin = '' then CLocale := 'LC_ALL=C' else CLocale := '';
   if Bin = '' then Bin := ExpandFileName('build/pasclaw');
   if not FileExists(Bin) then
   begin
@@ -829,10 +832,10 @@ begin
 
       { plain bytes, as the program holds text: a literal outside ASCII, or
         a string tagged UTF-8, is converted through the test's code page on
-        its way into the command line and loses the check mark. The child
-        runs under LC_ALL=C, where its stdout turned the text to "?". }
+        its way into the command line and loses the check mark. The Linux
+        child runs under LC_ALL=C, where its stdout turned the text to "?". }
       Uni := RawText([$68, $C3, $A9, $6C, $6C, $6F, $20, $E2, $9C, $93]);   { héllo ✓ }
-      Code := Run('"' + Bin + '" __tool echo ''{"q":"' + Uni + '"}''', 'LC_ALL=C');
+      Code := Run('"' + Bin + '" __tool echo ''{"q":"' + Uni + '"}''', CLocale);
       AssertEqInt(Code, 0, 'non-ASCII: exit 0: ' + Out_);
       AssertHasBytes(Out_, Uni, 'text outside ASCII goes there and back');
 
@@ -864,7 +867,7 @@ begin
       { --args-stdin, as the PowerShell `tool` helper pipes it: text
         outside ASCII, under LC_ALL=C too, where stdout turned it to "?",
         and a byte order mark is skipped }
-      Code := Run('printf ''%s'' ''{"q":"from stdin ' + Uni + '"}'' | "' + Bin + '" __tool echo --args-stdin', 'LC_ALL=C');
+      Code := Run('printf ''%s'' ''{"q":"from stdin ' + Uni + '"}'' | "' + Bin + '" __tool echo --args-stdin', CLocale);
       AssertEqInt(Code, 0, '--args-stdin: exit 0: ' + Out_);
       AssertHasBytes(Out_, 'from stdin ' + Uni, '--args-stdin reads standard input as UTF-8');
       Code := Run('printf ''\357\273\277%s'' ''{"q":"bom"}'' | "' + Bin + '" __tool echo --args-stdin');

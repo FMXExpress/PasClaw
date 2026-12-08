@@ -124,7 +124,14 @@ var
   Buffer: array[0..4095] of Byte;
   Count, Start: Integer;
 begin
+  {$IFDEF MSWINDOWS}
+  { The process's standard input as Windows hands it over. Under Wine,
+    TTextRec(Input).Handle read nothing from a pipe or a redirected
+    file, and the call went out with empty arguments. }
+  Stream := THandleStream.Create(GetStdHandle(STD_INPUT_HANDLE));
+  {$ELSE}
   Stream := THandleStream.Create(TTextRec(Input).Handle);
+  {$ENDIF}
   try
     Bytes := TBytesStream.Create(nil);
     try
