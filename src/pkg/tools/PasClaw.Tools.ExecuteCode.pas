@@ -492,7 +492,11 @@ begin
   Lang         := ParseStringArgOptional(ArgsJSON, 'lang', 'auto');
   ResolvedLang := ResolveExecuteCodeLang(Lang);
 
-  if not ShellAllowed(Code, Reason) then
+  if ResolvedLang = 'powershell' then
+  begin
+    if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;
+  end
+  else if not ShellAllowed(Code, Reason) then
   begin
     ErrMsg := Reason;
     Exit;
