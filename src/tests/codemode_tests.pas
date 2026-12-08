@@ -480,7 +480,8 @@ begin
   AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('bash')) + 1, 'prologue is exactly one line');
   Body := PrepareScriptBody('powershell', 'Write-Output hi');
   AssertContains(Body, 'function tool', 'powershell prologue defines tool');
-  AssertContains(Body, '__tool @args', 'powershell prologue forwards args');
+  AssertContains(Body, '| & $b __tool $args[0] --args-stdin', 'powershell sends JSON on stdin');
+  AssertContains(Body, '__tool @args', 'powershell forwards catalog and no-argument calls');
   {$IFDEF UNIX}
   Out_ := Tool_ExecuteCode('{"code":"type tool | head -1; echo BIN=[$PASCLAW_BIN]","lang":"bash"}', Err);
   AssertTrue(Err = '', 'script ran: ' + Err);

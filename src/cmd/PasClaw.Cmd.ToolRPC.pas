@@ -39,6 +39,7 @@ function Cmd_ToolRPC_Run(const Argv: array of string): Integer;
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   SysUtils, Classes,
   IdTCPClient, IdGlobal,
   PasClaw.CliUI,
@@ -49,6 +50,38 @@ function PrintErr_(const S: string): Integer;
 begin
   WriteLn(ErrOutput, S);
   Result := 2;
+end;
+
+function ReadArgsFromStdin: string;
+var
+  Stream: THandleStream;
+  Bytes: TBytesStream;
+  Buffer: array[0..4095] of Byte;
+  Count: Integer;
+begin
+  Stream := THandleStream.Create(TTextRec(Input).Handle);
+  try
+    Bytes := TBytesStream.Create(nil);
+    try
+      repeat
+        Count := Stream.Read(Buffer, SizeOf(Buffer));
+        if Count < 0 then
+        begin
+          {$IFDEF MSWINDOWS}
+          { PowerShell closed the write end after sending the JSON. }
+          if GetLastError = ERROR_BROKEN_PIPE then Break;
+          {$ENDIF}
+          raise EReadError.Create('failed to read tool arguments');
+        end;
+        if Count > 0 then Bytes.WriteBuffer(Buffer, Count);
+      until Count = 0;
+      Result := TEncoding.UTF8.GetString(Bytes.Bytes, 0, Bytes.Size);
+    finally
+      Bytes.Free;
+    end;
+  finally
+    Stream.Free;
+  end;
 end;
 
 function Cmd_ToolRPC_Run(const Argv: array of string): Integer;
@@ -71,7 +104,9 @@ begin
   end
   else
   begin
-    if Length(Argv) >= 2 then
+    if (Length(Argv) = 2) and (Argv[1] = '--args-stdin') then
+      ArgsJSON := ReadArgsFromStdin
+    else if Length(Argv) >= 2 then
       ArgsJSON := Argv[1]
     else
       ArgsJSON := '{}';
