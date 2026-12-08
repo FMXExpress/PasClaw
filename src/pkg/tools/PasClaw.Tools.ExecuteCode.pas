@@ -370,7 +370,11 @@ function ScriptPrologue(const Lang: string): string;
    model's own script shift by exactly one. *)
 begin
   if (Lang = 'powershell') or (Lang = 'pwsh') then
-    Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; & $b __tool @args }'
+    Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; ' +
+      'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'') { ' +
+      '$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
+      '([string]$args[1]) | & $b __tool $args[0] --args-stdin ' +
+      '} else { & $b __tool @args } }'
   else
     (* No parameter-expansion braces here: the denylist rejects them in
        the model's own code, and the prologue should not be the one
