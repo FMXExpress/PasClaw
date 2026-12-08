@@ -26,7 +26,8 @@ program tool_cancel_tests;
 {$IFDEF FPC}{$CODEPAGE UTF8}{$ENDIF}
 
 uses
-  SysUtils,
+  {$IFDEF UNIX}cthreads,{$ENDIF}   { TestHoldKeepsNewTurnsOut runs a turn on a thread }
+  SysUtils, Classes,
   PasClaw.Agent.Mode,
   PasClaw.Providers.Types,
   PasClaw.Providers.Intf,
@@ -489,7 +490,99 @@ begin
   end;
 end;
 
+type
+  { A turn on its own thread, to start under a hold. }
+  TTurnThread = class(TThread)
+  public
+    Reg: TToolRegistry;
+    Ok: Boolean;
+    Content: string;
+    procedure Execute; override;
+  end;
+
+  { Asked inside a running turn (as its brake): can a hold be taken now? }
+  THoldProbe = class
+  public
+    Asked: Integer;
+    GotHold: Boolean;
+    function Cancel: Boolean;
+  end;
+
+procedure TTurnThread.Execute;
+var
+  Cfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  Msgs: array of TMessage;
 begin
+  Cfg := BaseConfig(Reg, TAnswersProvider.Create);
+  SetLength(Msgs, 1);
+  Msgs[0] := MakeMessage(mrUser, 'go');
+  Ok := RunToolLoop(Cfg, Msgs, Loop);
+  Content := Loop.Content;
+end;
+
+function THoldProbe.Cancel: Boolean;
+begin
+  Inc(Asked);
+  if TryHoldToolLoops then
+  begin
+    GotHold := True;
+    ReleaseToolLoops;
+  end;
+  Result := False;
+end;
+
+(* TryHoldToolLoops is what lets the gateway take an MCP server's tools
+   back with no turn running: a count checked and then acted on let a
+   turn start in between, list the tools, and get "unknown tool" for one
+   a moment later. A turn that starts under the hold waits for it,
+   uncounted, and a hold is refused while a turn runs. *)
+procedure TestHoldKeepsNewTurnsOut;
+var
+  Reg: TToolRegistry;
+  T: TTurnThread;
+  Probe: THoldProbe;
+  Cfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  Msgs: array of TMessage;
+begin
+  Reg := MakeRegistry;
+  Probe := THoldProbe.Create;
+  try
+    AssertTrue(TryHoldToolLoops, 'no turn runs: the hold is taken');
+    AssertTrue(not TryHoldToolLoops, 'a second hold is refused while one is on');
+    T := TTurnThread.Create(True);
+    try
+      T.Reg := Reg;
+      T.Start;
+      Sleep(400);
+      AssertEqI(ActiveToolLoops, 0, 'a turn started under the hold waits, uncounted');
+      AssertTrue(not T.Finished, 'and has not run');
+      ReleaseToolLoops;
+      T.WaitFor;
+      AssertTrue(T.Ok, 'released, the turn runs');
+      AssertEqS(T.Content, 'all done', 'to its answer');
+    finally
+      T.Free;
+    end;
+
+    Cfg := BaseConfig(Reg, TAnswersProvider.Create);
+    Cfg.ShouldCancel := Probe.Cancel;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, 'go');
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'a turn runs');
+    AssertTrue(Probe.Asked > 0, 'its brake was asked');
+    AssertTrue(not Probe.GotHold, 'and no hold could be taken while it ran');
+    AssertTrue(TryHoldToolLoops, 'once it ended, the hold is taken');
+    ReleaseToolLoops;
+  finally
+    Probe.Free;
+    Reg.Free;
+  end;
+end;
+
+begin
+  TestHoldKeepsNewTurnsOut;
   TestCancelBeforeFirstCall;
   TestCancelAfterToolBatch;
   TestNoHookRunsToTheCap;

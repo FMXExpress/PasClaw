@@ -248,6 +248,10 @@ type
       again with Spec, calls waiting for it. Returns the new generation. }
     function  Retire(const Spec: string; Removed: Boolean): Integer;
     function  Removed: Boolean;
+    { True for a registered tool this server's dispatch answers: the
+      registry's UnregisterWhere test. A server named "<name>__x" has
+      tools under this one's prefix, and keeps them. }
+    function  OwnsTool(const T: TTool): Boolean;
     property Name: string read FName;
   end;
 
@@ -464,6 +468,18 @@ begin
   finally
     FLock.Release;
   end;
+end;
+
+function TMCPServerState.OwnsTool(const T: TTool): Boolean;
+var
+  M: TMethod;
+begin
+  { HandlerObj is a method of an object, so a set one's Data is a live
+    object; MCP tools point it at their TMCPToolDispatch. }
+  M := TMethod(T.HandlerObj);
+  Result := (M.Code <> nil) and (M.Data <> nil) and
+            (TObject(M.Data) is TMCPToolDispatch) and
+            (TMCPToolDispatch(M.Data).FState = Self);
 end;
 
 function TMCPServerState.SetReadyGen(C: TMCPBaseClient; G: Integer): Boolean;
@@ -968,8 +984,7 @@ begin
     LogInfo('mcp[%s] live connect OK (%d tools, MCP %s via %s)',
             [FCfg.Name, Length(Tools), FClient.ServerInfo.ProtocolVersion,
              FClient.ServerInfo.Negotiation]);
-    SaveCachedTools(FCfg.Name, Tools);
-    { Cheap early-out before taking the lock -- the cache is already saved. }
+    { Cheap early-out before taking the lock. }
     if Terminated then Exit;
 
     { Registry mutation is the one shutdown-sensitive step: it writes FReg,
@@ -993,6 +1008,11 @@ begin
         LogDebug('mcp[%s] a connect for earlier settings finished -- discarded', [FCfg.Name]);
         Exit;
       end;
+      { The cache too, only now: written before the check, a list that
+        came in late for earlier settings replaced the new one's, and the
+        next start registered the old tools from it (fresh, so not listed
+        again). }
+      SaveCachedTools(FCfg.Name, Tools);
 
       { Always re-register every live tool. Reuse the existing
         dispatch object (created in the cache pass) when one is
@@ -1212,7 +1232,7 @@ begin
   State.FSwapLock.Acquire;
   try
     State.Retire(State.Status.Spec, True);
-    if Reg <> nil then Taken := Reg.UnregisterPrefix(NamespacedToolName(State.Name, ''));
+    if Reg <> nil then Taken := Reg.UnregisterWhere(State.OwnsTool);
   finally
     State.FSwapLock.Release;
   end;
@@ -1234,9 +1254,8 @@ begin
   State.FSwapLock.Acquire;
   try
     State.Retire(MCPServerSpec(Server), False);
-    Taken := Reg.UnregisterPrefix(NamespacedToolName(State.Name, ''));
-    if not SameStr(State.Name, Server.Name) then
-      Inc(Taken, Reg.UnregisterPrefix(NamespacedToolName(Server.Name, '')));
+    { whatever name they went under -- a rename by case included }
+    Taken := Reg.UnregisterWhere(State.OwnsTool);
   finally
     State.FSwapLock.Release;
   end;

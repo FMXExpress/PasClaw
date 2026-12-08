@@ -56,6 +56,7 @@ def free_port():
 TOOLSETS = {
     "/a": {"tool_a": "a says hi", "slow": "slow done"},
     "/b": {"tool_b": "b says hi"},
+    "/slowlist": {"late_tool": "late"},   # tools/list answers after 3 s
 }
 
 
@@ -92,6 +93,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
                     "protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
                     "capabilities": {"tools": {}}, "serverInfo": {"name": "fake" + self.path, "version": "1"}}})
             if method == "tools/list":
+                if self.path == "/slowlist":
+                    time.sleep(3)
                 return self.send_json({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
                     {"name": t, "description": "A test tool", "inputSchema": {"type": "object", "properties": {}}}
                     for t in tools]}})
@@ -371,6 +374,58 @@ def main():
             fail("POST /v1/mcp/apply did not apply the hand edit: %d %r" % (st, j))
         wait_for("live3's tools after POST /v1/mcp/apply", lambda: "live3__tool_b" in tool_names(base))
         print("  ok: a hand edit waits (nothing polls) until POST /v1/mcp/apply -- the MCP tab's Refresh")
+
+        # 6. servers "pair" and "pair__sub": stopping or restarting "pair" leaves
+        # "pair__sub"'s tools, which also start with "pair__"
+        c = saved()
+        c["mcp_servers"] += [
+            {"name": "pair", "cmd": Fake.base + "/a", "args": "", "enabled": True, "codemode": False},
+            {"name": "pair__sub", "cmd": Fake.base + "/b", "args": "", "enabled": True, "codemode": False}]
+        put(c)
+        wait_for("pair's and pair__sub's tools",
+                 lambda: "pair__tool_a" in tool_names(base) and "pair__sub__tool_b" in tool_names(base))
+        c = saved()
+        [s for s in c["mcp_servers"] if s["name"] == "pair"][0]["cmd"] = Fake.base + "/b"
+        m = put(c)
+        if "pair" not in m.get("connected", []):
+            fail("editing pair did not start it again: %r" % m)
+        wait_for("pair's new tools", lambda: "pair__tool_b" in tool_names(base))
+        if "pair__sub__tool_b" not in tool_names(base):
+            fail("starting pair again took pair__sub's tools: " + tool_names(base)[:500])
+        c = saved()
+        [s for s in c["mcp_servers"] if s["name"] == "pair"][0]["enabled"] = False
+        m = put(c)
+        if "pair" not in m.get("stopped", []):
+            fail("turning pair off was not applied: %r" % m)
+        names = tool_names(base)
+        if "pair__tool_b" in names:
+            fail("pair turned off kept its tools: " + names[:500])
+        if "pair__sub__tool_b" not in names:
+            fail("stopping pair took pair__sub's tools: " + names[:500])
+        res = chat_result(base, "pair__sub__tool_b")
+        if "b says hi" not in res:
+            fail("pair__sub's tool stopped answering: %r" % res)
+        print("  ok: stopping or restarting \"pair\" leaves \"pair__sub\"'s tools")
+
+        # 7. a list that comes in late for earlier settings does not replace the
+        # new settings' tool cache (the next start registers from it)
+        c = saved()
+        c["mcp_servers"].append({"name": "cachey", "cmd": Fake.base + "/slowlist", "args": "",
+                                 "enabled": True, "codemode": False})
+        put(c)
+        time.sleep(0.8)   # connected, its tools/list under way
+        c = saved()
+        [s for s in c["mcp_servers"] if s["name"] == "cachey"][0]["cmd"] = Fake.base + "/b"
+        put(c)
+        wait_for("cachey's tools from its new URL", lambda: "cachey__tool_b" in tool_names(base))
+        time.sleep(4)     # the old list has come in by now
+        if "cachey__late_tool" in tool_names(base):
+            fail("the late list for the old URL registered its tools: " + tool_names(base)[:500])
+        with open(os.path.join(home, "mcp-cache", "cachey.json")) as f:
+            cache = f.read()
+        if "late_tool" in cache or "tool_b" not in cache:
+            fail("the late list for the old URL replaced the tool cache: " + cache[:300])
+        print("  ok: a late tools/list for earlier settings leaves the new settings' cache")
     finally:
         p.terminate()
         try:

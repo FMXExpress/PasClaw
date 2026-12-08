@@ -79,6 +79,9 @@ type
   { Named, so the field and a copy of it are one type under dcc64. }
   TDynamicToolsFnArray = array of TDynamicToolsFn;
 
+  { TToolRegistry.UnregisterWhere's test: True for a tool to take back. }
+  TToolOwnedTest = function(const T: TTool): Boolean of object;
+
   TToolRegistry = class
   private
     FTools: TToolList;
@@ -155,12 +158,14 @@ type
     function  Count: Integer;
     function  ToProviderDefs: TToolDefinitionArray;
     function  RunTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
-    (* Take back every registered tool whose name starts with Prefix -- an
-       MCP server's "<name>__" when it is turned off, removed or started
-       again with other settings. Returns how many went. A turn that listed
-       one already gets "unknown tool" for it. Revealed names stay revealed,
-       so a server's tools that come back are not hidden again. *)
-    function  UnregisterPrefix(const Prefix: string): Integer;
+    (* Take back every registered tool Owned says yes to -- an MCP server's
+       own, when it is turned off, removed or started again with other
+       settings. By owner, not by its "<name>__" prefix: that prefix is
+       also the start of a server named "<name>__x"'s tools. Returns how
+       many went. Revealed names stay revealed, so a server's tools that
+       come back are not hidden again. Owned runs under the registry's
+       lock and must not call back into it. *)
+    function  UnregisterWhere(Owned: TToolOwnedTest): Integer;
     { Up to 3 similar registered names for an unknown-tool error ('' when
       nothing plausible). Public for tests. }
     function  SimilarToolNames(const Name: string): string;
@@ -546,17 +551,17 @@ begin
   end;
 end;
 
-function TToolRegistry.UnregisterPrefix(const Prefix: string): Integer;
+function TToolRegistry.UnregisterWhere(Owned: TToolOwnedTest): Integer;
 var
   i, j: Integer;
 begin
   Result := 0;
-  if Prefix = '' then Exit;
+  if not Assigned(Owned) then Exit;
   FLock.Acquire;
   try
     j := 0;
     for i := 0 to High(FTools) do
-      if Copy(FTools[i].Name, 1, Length(Prefix)) = Prefix then
+      if Owned(FTools[i]) then
         Inc(Result)
       else
       begin

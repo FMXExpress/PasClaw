@@ -428,6 +428,14 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
    subagent's own loop included. *)
 function ActiveToolLoops: Integer;
 
+(* For work no turn may see half done (the gateway taking an MCP server's
+   tools back): when no turn runs, holds new ones off -- RunToolLoop waits
+   -- until ReleaseToolLoops, and returns True. False, nothing held, while
+   a turn runs or another hold is on. Counting is not enough: a turn can
+   start between a check of ActiveToolLoops and the work. *)
+function TryHoldToolLoops: Boolean;
+procedure ReleaseToolLoops;
+
 type
   TToolLoopsIdleHook = procedure of object;
 
@@ -2318,6 +2326,28 @@ end;
 var
   GActiveLoops: Integer = 0;
   GActiveLoopsLock: TCriticalSection = nil;
+  GLoopsHeld: Boolean = False;         { TryHoldToolLoops: new turns wait }
+
+function TryHoldToolLoops: Boolean;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    Result := (GActiveLoops = 0) and not GLoopsHeld;
+    if Result then GLoopsHeld := True;
+  finally
+    GActiveLoopsLock.Release;
+  end;
+end;
+
+procedure ReleaseToolLoops;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    GLoopsHeld := False;
+  finally
+    GActiveLoopsLock.Release;
+  end;
+end;
 
 function ActiveToolLoops: Integer;
 begin
@@ -2339,13 +2369,22 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
 var
   Left: Integer;
   Hook: TToolLoopsIdleHook;
+  Counted: Boolean;
 begin
-  GActiveLoopsLock.Acquire;
-  try
-    Inc(GActiveLoops);
-  finally
-    GActiveLoopsLock.Release;
-  end;
+  { Counted only while nothing is held. A hold lasts as long as an MCP
+    apply, so the wait is short, and a sleep rather than an event: this
+    unit's initialization runs in programs built without thread support,
+    where an event cannot be created. }
+  repeat
+    GActiveLoopsLock.Acquire;
+    try
+      Counted := not GLoopsHeld;
+      if Counted then Inc(GActiveLoops);
+    finally
+      GActiveLoopsLock.Release;
+    end;
+    if not Counted then Sleep(10);
+  until Counted;
   try
     Result := RunToolLoopCounted(Cfg, Messages, Loop);
   finally

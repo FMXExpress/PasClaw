@@ -2924,36 +2924,48 @@ begin
   StoppedJSON := '[]';
   Result := False;
   if not (FMCPLive and (FRegistry <> nil)) then Exit;
+  { FMCPApplyLock across the apply: another request in the meantime waits
+    for it rather than finding the hold on and leaving its change pending
+    with no turn to end. }
   FMCPApplyLock.Acquire;
   try
-    if ActiveToolLoops > 0 then
+    if not TryHoldToolLoops then
     begin
       { a turn may be about to call a tool this change takes back }
       FMCPPending := True;
       LogInfo('gateway: MCP change saved -- applies when the %d running turn(s) end', [ActiveToolLoops]);
       Exit;
     end;
-    FMCPPending := False;
+    try
+      FMCPPending := False;
+      ApplySavedMCPServers(NowJSON, LaterJSON, StoppedJSON);
+    finally
+      ReleaseToolLoops;
+    end;
+    Result := True;
   finally
     FMCPApplyLock.Release;
   end;
-  ApplySavedMCPServers(NowJSON, LaterJSON, StoppedJSON);
-  Result := True;
 end;
 
 procedure TGatewayServer.MCPToolLoopsIdle;
 var
-  Go: Boolean;
   N, L, St: string;
 begin
   FMCPApplyLock.Acquire;
   try
-    Go := FMCPPending and (ActiveToolLoops = 0);
-    if Go then FMCPPending := False;
+    { No hold: a turn started since the last one ended, and its end
+      comes back here. }
+    if (not FMCPPending) or (not TryHoldToolLoops) then Exit;
+    try
+      FMCPPending := False;
+      ApplySavedMCPServers(N, L, St);
+    finally
+      ReleaseToolLoops;
+    end;
   finally
     FMCPApplyLock.Release;
   end;
-  if Go then ApplySavedMCPServers(N, L, St);
 end;
 
 procedure TGatewayServer.HandleMCPApply(AResp: TIdHTTPResponseInfo);
@@ -4959,16 +4971,28 @@ begin
         except
           FreeAndNil(Old);
         end;
-        { Never under a running turn: then it waits for the last one to end. }
+        { Never under a running turn: then it waits for the last one to
+          end. Applied with new turns held off, so none starts on the
+          tools it takes back. }
         FMCPApplyLock.Acquire;
         try
-          MCPWaits := FMCPLive and (FRegistry <> nil) and (ActiveToolLoops > 0);
-          if MCPWaits then FMCPPending := True;
+          if not (FMCPLive and (FRegistry <> nil)) then
+            { --no-mcp: says which servers wait for a restart }
+            ApplyMCPServers(Live, Old, MCPNow, MCPLater, MCPStopped)
+          else if TryHoldToolLoops then
+            try
+              ApplyMCPServers(Live, Old, MCPNow, MCPLater, MCPStopped);
+            finally
+              ReleaseToolLoops;
+            end
+          else
+          begin
+            MCPWaits := True;
+            FMCPPending := True;
+          end;
         finally
           FMCPApplyLock.Release;
         end;
-        if not MCPWaits then
-          ApplyMCPServers(Live, Old, MCPNow, MCPLater, MCPStopped);
       finally
         Old.Free;
       end;
