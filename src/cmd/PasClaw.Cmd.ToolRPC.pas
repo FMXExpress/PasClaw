@@ -51,6 +51,31 @@ begin
   Result := 2;
 end;
 
+function ReadArgsFromStdin: string;
+var
+  Stream: THandleStream;
+  Bytes: TBytesStream;
+  Buffer: array[0..4095] of Byte;
+  Count: Integer;
+begin
+  Stream := THandleStream.Create(TTextRec(Input).Handle);
+  try
+    Bytes := TBytesStream.Create(nil);
+    try
+      repeat
+        Count := Stream.Read(Buffer, SizeOf(Buffer));
+        if Count < 0 then raise EReadError.Create('failed to read tool arguments');
+        if Count > 0 then Bytes.WriteBuffer(Buffer, Count);
+      until Count = 0;
+      Result := TEncoding.UTF8.GetString(Bytes.Bytes, 0, Bytes.Size);
+    finally
+      Bytes.Free;
+    end;
+  finally
+    Stream.Free;
+  end;
+end;
+
 function Cmd_ToolRPC_Run(const Argv: array of string): Integer;
 var
   ToolName, ArgsJSON, Token, Host, Err, Response, ResultText, RespErr, CatalogServer: string;
@@ -71,7 +96,9 @@ begin
   end
   else
   begin
-    if Length(Argv) >= 2 then
+    if (Length(Argv) = 2) and (Argv[1] = '--args-stdin') then
+      ArgsJSON := ReadArgsFromStdin
+    else if Length(Argv) >= 2 then
       ArgsJSON := Argv[1]
     else
       ArgsJSON := '{}';
