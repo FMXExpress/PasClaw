@@ -482,6 +482,8 @@ begin
   AssertContains(Body, 'function tool', 'powershell prologue defines tool');
   AssertContains(Body, '| & $b __tool $args[0] --args-stdin', 'powershell sends JSON on stdin');
   AssertContains(Body, '__tool @args', 'powershell forwards catalog and no-argument calls');
+  AssertContains(Body, '-and -not ([string]$args[1]).StartsWith(''@'')',
+    'powershell passes ''@args.json'' through for __tool to read, not as JSON on stdin');
   {$IFDEF UNIX}
   Out_ := Tool_ExecuteCode('{"code":"type tool | head -1; echo BIN=[$PASCLAW_BIN]","lang":"bash"}', Err);
   AssertTrue(Err = '', 'script ran: ' + Err);
