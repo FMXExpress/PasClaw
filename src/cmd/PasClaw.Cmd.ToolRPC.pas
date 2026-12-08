@@ -39,6 +39,7 @@ function Cmd_ToolRPC_Run(const Argv: array of string): Integer;
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   SysUtils, Classes,
   IdTCPClient, IdGlobal,
   PasClaw.CliUI,
@@ -64,7 +65,14 @@ begin
     try
       repeat
         Count := Stream.Read(Buffer, SizeOf(Buffer));
-        if Count < 0 then raise EReadError.Create('failed to read tool arguments');
+        if Count < 0 then
+        begin
+          {$IFDEF MSWINDOWS}
+          { PowerShell closed the write end after sending the JSON. }
+          if GetLastError = ERROR_BROKEN_PIPE then Break;
+          {$ENDIF}
+          raise EReadError.Create('failed to read tool arguments');
+        end;
         if Count > 0 then Bytes.WriteBuffer(Buffer, Count);
       until Count = 0;
       Result := TEncoding.UTF8.GetString(Bytes.Bytes, 0, Bytes.Size);
