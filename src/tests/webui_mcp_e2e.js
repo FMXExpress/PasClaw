@@ -27,11 +27,11 @@
        value, the row appears and reaches Ready, and the value is in the
        page's HTML neither then nor after a reload;
      - a duplicate name and a name with other characters are refused;
-     - Edit changes its args (the saved env value is kept, not shown), and
-       the row says the change waits for a restart;
+     - Edit changes its args (the saved env value is kept, not shown): the
+       server starts again with them, back to Ready, with no restart;
      - HTML in a server name (written by another client) renders as text;
      - Remove asks first; dismissed it keeps the server, accepted it takes
-       it out of config.json, and the row says it runs until a restart.
+       it out of config.json and stops it: the row and its tools are gone.
 
    SHOTS=<dir> saves screenshots of the add form, the catalog and the list.
 
@@ -232,11 +232,14 @@ async function startGateway(servers, tag) {
     await page.fill("#mcp-f-args", `"${FAKE}" --era modern --silent-unknown`);
     await page.click("#mcp-save");
     await until(async () => /Saved “fakemcp”/.test(await page.textContent("#mcp-flash")), "the saved message");
-    if (!/Restart the gateway to apply it/.test(await page.textContent("#mcp-flash"))) fail("an edit of a running server should wait for a restart: " + await page.textContent("#mcp-flash"));
+    if (!/Connecting fakemcp now/.test(await page.textContent("#mcp-flash")) || /Restart/.test(await page.textContent("#mcp-flash")))
+      fail("an edit of a running server should apply now: " + await page.textContent("#mcp-flash"));
     const d2 = disk();
     if (!/--silent-unknown$/.test(d2[0].args) || d2[0].env !== "FAKE_SECRET=" + SECRET) fail("disk after edit: " + JSON.stringify(d2));
-    await until(async () => (await row("fakemcp").locator(".mcp-restart").count()) === 1, "the row's restart tag");
-    ok("Edit: the args changed on disk, the env value kept; the row says Restart to apply");
+    await page.click("#mcp-refresh");
+    await until(async () => (await row("fakemcp").getAttribute("data-state")) === "ready", "fakemcp Ready again after the edit");
+    if (await row("fakemcp").locator(".mcp-restart").count()) fail("an edit applied live still says Restart to apply");
+    ok("Edit: the args changed on disk, the env value kept; the server started again with them, no restart");
 
     /* ---- HTML in a name, from another client ---- */
     const EVIL = "<img src=x onerror=window.__pwned=1>";
@@ -264,10 +267,13 @@ async function startGateway(servers, tag) {
     await until(async () => !disk().some(s => s.name === "fakemcp"), "fakemcp gone from config.json");
     dialogAnswer = "dismiss";
     await until(async () => /Removed “fakemcp”/.test(await page.textContent("#mcp-flash")), "the removed message");
-    await until(async () => /keeps running until the gateway restarts/.test(await row("fakemcp").textContent()), "the removed row's note");
-    if (await row("fakemcp").getByRole("button", { name: "Edit fakemcp" }).count()) fail("a removed server still offers Edit");
+    if (/keeps running/.test(dialogs[dialogs.length - 1])) fail("the confirm says a removed server keeps running: " + dialogs[dialogs.length - 1]);
+    await page.click("#mcp-refresh");
+    await until(async () => (await row("fakemcp").count()) === 0, "the removed server's row gone");
+    const toolsAfter = await (await fetch(B.base + "/v1/mcp/tools")).text();
+    if (/fakemcp__/.test(toolsAfter)) fail("a removed server's tools are still registered: " + toolsAfter.slice(0, 300));
     await shot("mcp-tab-list.png");
-    ok("Remove asks first; dismissed keeps it, accepted takes it out of config.json; the row says it runs until a restart");
+    ok("Remove asks first; dismissed keeps it, accepted takes it out of config.json and stops it, tools and all");
 
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_mcp_e2e: OK");

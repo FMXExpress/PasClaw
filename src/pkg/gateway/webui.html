@@ -16890,9 +16890,10 @@ function mcpFlash(cls, text) {
 }
 /* What a save did, in words. */
 function mcpSavedText(j, verb, name) {
-  const m = j && j.mcp, now = (m && m.connected) || [], later = (m && m.restart) || [];
+  const m = j && j.mcp, now = (m && m.connected) || [], later = (m && m.restart) || [], stopped = (m && m.stopped) || [];
   let t = verb + " “" + name + "” in config.json.";
   if (now.length) t += " Connecting " + now.join(", ") + " now.";
+  if (stopped.length) t += " Stopped " + stopped.join(", ") + ", and took back " + (stopped.length === 1 ? "its" : "their") + " tools.";
   if (later.length) t += " Restart the gateway to apply " + (later.length === 1 && later[0] === name ? "it" : later.join(", ")) + ".";
   return { text: t, cls: later.length ? "warn" : "ok" };
 }
@@ -17028,8 +17029,11 @@ async function mcpOpenPanel(name, preset) {
 }
 
 async function mcpRemove(name, running) {
+  /* With live apply (the gateway connected its servers) a removal stops the
+     server at once; only a gateway started with --no-mcp waits. */
+  const waits = running && !mcpUI().live;
   if (!confirm("Remove the MCP server “" + name + "”?\n\nIt is taken out of config.json"
-               + (running ? ". It keeps running until the gateway restarts." : ", and its tools with it."))) return;
+               + (waits ? ". It keeps running until the gateway restarts." : ", and its tools with it."))) return;
   try {
     const cfg = await mcpLoadConfig();
     const i = cfg.mcp_servers.findIndex(s => s && String(s.name) === name);

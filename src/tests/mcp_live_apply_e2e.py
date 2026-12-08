@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""An MCP server added, changed, turned off or removed while the gateway
+runs takes effect with no restart -- however the config changed.
+
+A fake HTTP MCP server with two tool sets (/a: tool_a and slow, /b: tool_b)
+and an OpenAI-style model that calls the tool a message names. Checked:
+
+  - `pasclaw mcp add` (the CLI, writing config.json while the gateway runs)
+    connects the server: its tools are registered and a chat calls one;
+  - an edit through PUT /v1/config (another URL) starts it again: the old
+    tools are gone, the new ones there, and a call already running on the
+    old connection finishes with its result -- for a stdio server too, whose
+    process would end under the call if its client were freed at once;
+  - turning it off stops it and takes its tools back; turning it on
+    connects it again;
+  - `pasclaw mcp remove` stops it; `pasclaw mcp add` of the same name later
+    brings it back;
+  - GET /v1/mcp never says "restart".
+
+usage: mcp_live_apply_e2e.py <pasclaw-binary>
+       mcp_live_apply_e2e.py --stdio [variant]   (the stdio fake server)
+"""
+import http.server
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+
+def fail(msg):
+    print("FAIL: " + msg)
+    sys.exit(1)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+TOOLSETS = {
+    "/a": {"tool_a": "a says hi", "slow": "slow done"},
+    "/b": {"tool_b": "b says hi"},
+}
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    base = ""
+    model_log = []
+    lock = threading.Lock()
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj, status=200):
+        out = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        if self.path in TOOLSETS:
+            tools = TOOLSETS[self.path]
+            msg = json.loads(raw or b"{}")
+            mid, method = msg.get("id"), msg.get("method")
+            if mid is None:
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if method == "initialize":
+                return self.send_json({"jsonrpc": "2.0", "id": mid, "result": {
+                    "protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                    "capabilities": {"tools": {}}, "serverInfo": {"name": "fake" + self.path, "version": "1"}}})
+            if method == "tools/list":
+                return self.send_json({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+                    {"name": t, "description": "A test tool", "inputSchema": {"type": "object", "properties": {}}}
+                    for t in tools]}})
+            if method == "tools/call":
+                name = msg.get("params", {}).get("name")
+                if name == "slow":
+                    time.sleep(3)
+                if name not in tools:
+                    return self.send_json({"jsonrpc": "2.0", "id": mid,
+                                           "error": {"code": -32602, "message": "no tool " + str(name)}})
+                return self.send_json({"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text", "text": tools[name]}]}})
+            return self.send_json({"jsonrpc": "2.0", "id": mid,
+                                   "error": {"code": -32601, "message": "method not found"}})
+        if self.path == "/v1/chat/completions":
+            req = json.loads(raw or b"{}")
+            with Fake.lock:
+                Fake.model_log.append(req)
+            msgs = req.get("messages", [])
+            last = msgs[-1] if msgs else {}
+            text = last.get("content") if isinstance(last.get("content"), str) else ""
+            if last.get("role") == "user" and (text or "").startswith("call "):
+                reply = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call-1", "type": "function",
+                    "function": {"name": text.split()[1], "arguments": "{}"}}]}
+                finish = "tool_calls"
+            else:
+                reply = {"role": "assistant", "content": "ok"}
+                finish = "stop"
+            return self.send_json({"id": "x", "object": "chat.completion", "model": "m",
+                                   "choices": [{"index": 0, "message": reply, "finish_reason": finish}],
+                                   "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+        self.send_json({"error": "not found"}, 404)
+
+
+def serve_stdio(variant):
+    """A stdio MCP server: newline-delimited JSON-RPC. slow_s answers after
+    3 s; its process has to live until then."""
+    tools = {"slow_s": "stdio slow done", "tool_s": "stdio says hi " + variant}
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        mid, method = msg.get("id"), msg.get("method")
+        if mid is None:
+            continue
+        if method == "initialize":
+            res = {"result": {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                              "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-stdio", "version": "1"}}}
+        elif method == "tools/list":
+            res = {"result": {"tools": [{"name": t, "description": "A stdio tool",
+                                         "inputSchema": {"type": "object", "properties": {}}} for t in tools]}}
+        elif method == "tools/call":
+            name = msg.get("params", {}).get("name")
+            if name == "slow_s":
+                time.sleep(3)
+            res = {"result": {"content": [{"type": "text", "text": tools.get(name, "?")}]}}
+        else:
+            res = {"error": {"code": -32601, "message": "method not found"}}
+        sys.stdout.write(json.dumps(dict(res, jsonrpc="2.0", id=mid)) + "\n")
+        sys.stdout.flush()
+
+
+def gw(base, method, path, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw or b"{}")
+        except ValueError:
+            return e.code, {"raw": raw.decode(errors="replace")}
+    except (urllib.error.URLError, ConnectionError):
+        return 0, {}
+
+
+def wait_for(what, fn, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.25)
+    fail("timed out waiting for " + what)
+
+
+def tool_names(base):
+    _, j = gw(base, "GET", "/v1/mcp/tools")
+    return json.dumps(j)
+
+
+def rows(base):
+    _, j = gw(base, "GET", "/v1/mcp")
+    return j.get("servers", [])
+
+
+def chat_result(base, tool):
+    """Ask the model to call `tool`; the tool result the model got back."""
+    n = len(Fake.model_log)
+    st, j = gw(base, "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "call " + tool}]})
+    if st != 200:
+        return "HTTP %d %r" % (st, j)
+    for req in Fake.model_log[n:]:
+        for m in req.get("messages", []):
+            if m.get("role") == "tool":
+                return m.get("content") or ""
+    return ""
+
+
+def stdio_case(base, cli, saved, put):
+    cli("add", "live2", sys.executable, os.path.abspath(__file__) + " --stdio one")
+    wait_for("live2's tools", lambda: "live2__slow_s" in tool_names(base))
+    slow = {}
+    t = threading.Thread(target=lambda: slow.setdefault("r", chat_result(base, "live2__slow_s")))
+    t.start()
+    time.sleep(1.0)
+    c = saved()
+    for e in c["mcp_servers"]:
+        if e["name"] == "live2":
+            e["args"] = os.path.abspath(__file__) + " --stdio two"
+    m = put(c)
+    if "live2" not in m.get("connected", []):
+        fail("the stdio server's edit was not applied live: %r" % m)
+    t.join(30)
+    if "stdio slow done" not in slow.get("r", ""):
+        fail("a call on the stdio server lost its process to the edit: %r" % slow.get("r"))
+    wait_for("live2 to answer with its new arguments", lambda: "stdio says hi two" in chat_result(base, "live2__tool_s"))
+    cli("remove", "live2")
+    wait_for("live2 to stop", lambda: "live2__" not in tool_names(base))
+    print("  ok: a stdio server edited under a running call: the call finished on the old process, the new one answers")
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--stdio":
+        return serve_stdio(sys.argv[2] if len(sys.argv) > 2 else "")
+    if len(sys.argv) != 2:
+        fail("usage: mcp_live_apply_e2e.py <pasclaw-binary>")
+    binary = os.path.abspath(sys.argv[1])
+    port = free_port()
+    Fake.base = "http://127.0.0.1:%d" % port
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    home = tempfile.mkdtemp(prefix="mcp-live-")
+    gport = free_port()
+    base = "http://127.0.0.1:%d" % gport
+    cfg = {"providers": [{"name": "fake", "kind": "openai", "api_base": Fake.base,
+                          "api_key": "sk-test", "model": "m"}],
+           "default_provider": "fake", "default_model": "m",
+           "mcp_codemode_default": False, "mcp_progressive_disclosure": False,
+           "mcp_servers": []}
+    with open(os.path.join(home, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    env = dict(os.environ, PASCLAW_HOME=home, PASCLAW_GATEWAY_TOKEN="", NO_COLOR="1")
+    log = open(os.path.join(home, "gateway.log"), "w")
+    p = subprocess.Popen([binary, "gateway", "--port", str(gport), "--addr", "127.0.0.1"],
+                         env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT)
+
+    def cli(*args):
+        r = subprocess.run([binary, "mcp"] + list(args), env=env, cwd=home,
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            fail("pasclaw mcp %s: %s %s" % (" ".join(args), r.stdout, r.stderr))
+
+    def saved():
+        with open(os.path.join(home, "config.json")) as f:
+            return json.load(f)
+
+    def put(c):
+        st, j = gw(base, "PUT", "/v1/config", c)
+        if st != 200:
+            fail("PUT /v1/config: %d %r" % (st, j))
+        return j.get("mcp", {})
+
+    try:
+        wait_for("the gateway", lambda: gw(base, "GET", "/v1/health")[0] == 200 if p.poll() is None else fail("gateway exited"))
+        _, j = gw(base, "GET", "/v1/mcp")
+        if not j.get("live_apply"):
+            fail("the gateway does not apply MCP changes live: %r" % j)
+
+        # 1. the CLI adds a server while the gateway runs
+        cli("add", "live1", Fake.base + "/a")
+        wait_for("live1's tools after `pasclaw mcp add`", lambda: "live1__tool_a" in tool_names(base))
+        res = chat_result(base, "live1__tool_a")
+        if "a says hi" not in res:
+            fail("a chat could not call the added server's tool: %r" % res)
+        if any(r.get("apply") for r in rows(base)):
+            fail("GET /v1/mcp asks for a restart: %r" % rows(base))
+        print("  ok: `pasclaw mcp add` while the gateway runs: connected, its tools registered, a chat calls one")
+
+        # 2. an edit while a call is on the old connection
+        slow = {}
+        t = threading.Thread(target=lambda: slow.setdefault("r", chat_result(base, "live1__slow")))
+        t.start()
+        time.sleep(1.0)
+        c = saved()
+        c["mcp_servers"][0]["cmd"] = Fake.base + "/b"
+        m = put(c)
+        if "live1" not in m.get("connected", []) or m.get("restart"):
+            fail("an edit was not applied live: %r" % m)
+        t.join(30)
+        if "slow done" not in slow.get("r", ""):
+            fail("a call running across the edit did not finish on the old connection: %r" % slow.get("r"))
+        wait_for("live1's new tools after the edit", lambda: "live1__tool_b" in tool_names(base))
+        if "live1__tool_a" in tool_names(base) or "live1__slow" in tool_names(base):
+            fail("the old URL's tools are still registered: " + tool_names(base)[:400])
+        res = chat_result(base, "live1__tool_b")
+        if "b says hi" not in res:
+            fail("the edited server's tool did not answer: %r" % res)
+        print("  ok: an edit (another URL) starts it again: old tools gone, new ones answer; a call already running finished")
+
+        # 2b. the same with a stdio server: its old process lives until the call ends
+        # (SKIP_STDIO: a Windows build under Wine cannot start this Linux python)
+        if os.environ.get("SKIP_STDIO"):
+            print("  skip: the stdio server case (SKIP_STDIO)")
+        else:
+            stdio_case(base, cli, saved, put)
+
+
+        # 3. off, then on
+        c = saved()
+        c["mcp_servers"][0]["enabled"] = False
+        m = put(c)
+        if "live1" not in m.get("stopped", []) or m.get("restart"):
+            fail("turning it off was not applied live: %r" % m)
+        if "live1__" in tool_names(base):
+            fail("a server turned off kept its tools: " + tool_names(base)[:400])
+        row = [r for r in rows(base) if r.get("name") == "live1"]
+        if not row or row[0].get("state") or row[0].get("apply"):
+            fail("GET /v1/mcp for a server turned off: %r" % row)
+        c["mcp_servers"][0]["enabled"] = True
+        m = put(c)
+        if "live1" not in m.get("connected", []):
+            fail("turning it on was not applied live: %r" % m)
+        wait_for("live1's tools after turning it on", lambda: "live1__tool_b" in tool_names(base))
+        print("  ok: turned off, it stops and its tools go; turned on, it connects again")
+
+        # 4. the CLI removes it, then adds it back
+        cli("remove", "live1")
+        wait_for("live1 to stop after `pasclaw mcp remove`", lambda: "live1__" not in tool_names(base))
+        if any(r.get("name") == "live1" for r in rows(base)):
+            fail("a removed server is still listed: %r" % rows(base))
+        cli("add", "live1", Fake.base + "/a")
+        wait_for("live1 back after another `pasclaw mcp add`", lambda: "live1__tool_a" in tool_names(base))
+        res = chat_result(base, "live1__tool_a")
+        if "a says hi" not in res:
+            fail("the server added back did not answer: %r" % res)
+        print("  ok: `pasclaw mcp remove` stops it; added again, it comes back")
+    finally:
+        p.terminate()
+        try:
+            p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        log.close()
+        if os.environ.get("KEEP"):
+            print("  kept " + home)
+        else:
+            shutil.rmtree(home, ignore_errors=True)
+        srv.shutdown()
+    print("mcp_live_apply_e2e: OK")
+
+
+if __name__ == "__main__":
+    main()

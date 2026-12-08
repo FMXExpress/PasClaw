@@ -155,6 +155,12 @@ type
     function  Count: Integer;
     function  ToProviderDefs: TToolDefinitionArray;
     function  RunTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
+    (* Take back every registered tool whose name starts with Prefix -- an
+       MCP server's "<name>__" when it is turned off, removed or started
+       again with other settings. Returns how many went. A turn that listed
+       one already gets "unknown tool" for it. Revealed names stay revealed,
+       so a server's tools that come back are not hidden again. *)
+    function  UnregisterPrefix(const Prefix: string): Integer;
     { Up to 3 similar registered names for an unknown-tool error ('' when
       nothing plausible). Public for tests. }
     function  SimilarToolNames(const Name: string): string;
@@ -537,6 +543,29 @@ begin
   begin
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := Dyn[i].Name;
+  end;
+end;
+
+function TToolRegistry.UnregisterPrefix(const Prefix: string): Integer;
+var
+  i, j: Integer;
+begin
+  Result := 0;
+  if Prefix = '' then Exit;
+  FLock.Acquire;
+  try
+    j := 0;
+    for i := 0 to High(FTools) do
+      if Copy(FTools[i].Name, 1, Length(Prefix)) = Prefix then
+        Inc(Result)
+      else
+      begin
+        if j <> i then FTools[j] := FTools[i];
+        Inc(j);
+      end;
+    SetLength(FTools, j);
+  finally
+    FLock.Release;
   end;
 end;
 
