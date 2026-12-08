@@ -94,6 +94,7 @@ type
 var
   OnLaneCheck: TLaneCheck = nil;
 function ShellAllowed(const Cmd:  string; out Reason: string): Boolean;
+function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;
 
 { Like CanReadPath, but the workspace boundary is ALWAYS enforced regardless of
   RestrictToWorkspace / AllowReadOutsideWorkspace. The gateway's HTTP file
@@ -886,14 +887,15 @@ begin
   end;
 end;
 
-function MatchesAnySubstring(const Cmd: string; out Hit: string): Boolean;
+function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string): Boolean;
 var
   Lower: string;
   i: Integer;
 begin
   Lower := LowerCase(Cmd);
   for i := 0 to High(ForbiddenSubstrings) do
-    if Pos(ForbiddenSubstrings[i], Lower) > 0 then
+    if ((ForbiddenSubstrings[i] <> #96) or (Pos(#96, BacktickInput) > 0)) and
+       (Pos(ForbiddenSubstrings[i], Lower) > 0) then
     begin
       Hit := ForbiddenSubstrings[i];
       Exit(True);
@@ -1154,7 +1156,7 @@ begin
     Result := 'blocked shell pattern';
 end;
 
-function ShellAllowed(const Cmd: string; out Reason: string): Boolean;
+function CheckShell(const Cmd, BacktickInput: string; out Reason: string): Boolean;
 var
   Hit, Path: string;
 begin
@@ -1181,7 +1183,7 @@ begin
                 'write_file / append_file / edit_file / find_files / grep_files.';
       Exit(False);
     end;
-    if MatchesAnySubstring(Cmd, Hit) then
+    if MatchesAnySubstring(Cmd, BacktickInput, Hit) then
     begin
       Reason := 'refused: command contains forbidden pattern "' + Hit +
                 '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ' +
@@ -1245,6 +1247,67 @@ begin
   end;
 
   Result := True;
+end;
+
+function ShellAllowed(const Cmd: string; out Reason: string): Boolean;
+begin
+  Result := CheckShell(Cmd, Cmd, Reason);
+end;
+
+function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;
+var
+  Normalized: string;
+  I, J, OpStart: Integer;
+  Quote: Char;
+begin
+  if ShellAllowed(Code, Reason) then Exit(True);
+  Result := False;
+  if Pos(#96, Code) = 0 then Exit;
+  { Here-strings, block comments and smart quotes have their own delimiters.
+    Leave those scripts to the ordinary validator. }
+  if (Pos('@' + #39, Code) > 0) or (Pos('@"', Code) > 0) or
+     (Pos('<#', Code) > 0) or (Pos('‘', Code) > 0) or (Pos('’', Code) > 0) or
+     (Pos('“', Code) > 0) or (Pos('”', Code) > 0) then Exit;
+  Normalized := Code;
+  I := 1;
+  while I <= Length(Normalized) do
+  begin
+    if Normalized[I] = '#' then
+      while (I <= Length(Normalized)) and not (Normalized[I] in [#10, #13]) do Inc(I)
+    else if Normalized[I] in [#39, '"'] then
+    begin
+      Quote := Normalized[I];
+      if Copy(Normalized, I, 4) = '"' + #96 + 'n"' then
+      begin
+        J := I - 1;
+        while (J > 0) and (Normalized[J] in [' ', #9]) do Dec(J);
+        OpStart := J;
+        while (OpStart > 0) and (Normalized[OpStart] in ['a'..'z','A'..'Z']) do Dec(OpStart);
+        if (OpStart > 1) and (Normalized[OpStart-1] in [' ', #9]) and
+           (J < I - 1) and
+           (SameText(Copy(Normalized, OpStart, J-OpStart+1), '-join') or
+            SameText(Copy(Normalized, OpStart, J-OpStart+1), '-split')) and
+           ((I+4 > Length(Normalized)) or
+            (Normalized[I+4] in [' ', #9, #10, #13, ')', ';'])) then
+        begin
+          { Use the LF character on Windows as well as Unix. }
+          Delete(Normalized, I, 4);
+          Insert('([char]10)', Normalized, I);
+          Inc(I, Length('([char]10)'));
+          Continue;
+        end;
+      end;
+      Inc(I);
+      while (I <= Length(Normalized)) and (Normalized[I] <> Quote) do Inc(I);
+      Inc(I);
+    end
+    else Inc(I);
+  end;
+  if Normalized = Code then Exit;
+  { Apply operator-defined rules to the original, and every rule to the
+    exact script that will be written to disk. }
+  Result := CheckShell(Code, Normalized, Reason) and ShellAllowed(Normalized, Reason);
+  if Result then Code := Normalized;
 end;
 
 initialization
