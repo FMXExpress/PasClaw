@@ -261,7 +261,9 @@ uses
     Posix.Signal, Posix.SysTypes, Posix.SysSelect,
     Posix.SysTime                  { timeval / Ptimeval for select() --
                                      NOT re-exported by Posix.SysSelect }
-  {$ENDIF}{$ENDIF};
+  {$ENDIF}{$ENDIF}
+  {$IFDEF MSWINDOWS}, PasClaw.Utils {$ENDIF}  { WindowsQuoteArg }
+  ;
 
 var
   GShellToolTimeoutMs: Integer = 0;
@@ -1242,12 +1244,13 @@ begin
   inherited Destroy;
 end;
 
+(* The C runtime's quoting, which the child reads back with its rules --
+   PasClaw itself does since ProgramArgs. This escaped a quote but not the
+   backslashes before it or before the closing quote, so "C:\a b\" came
+   back as C:\a b", and an empty argument vanished. *)
 function QuoteArg(const S: string): string;
 begin
-  if (Pos(' ', S) > 0) or (Pos('"', S) > 0) then
-    Result := '"' + StringReplace(S, '"', '\"', [rfReplaceAll]) + '"'
-  else
-    Result := S;
+  Result := PasClaw.Utils.WindowsQuoteArg(S);
 end;
 
 function TStdioProcess.Spawn(const Cmd: string; Args: TStrings;

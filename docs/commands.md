@@ -592,4 +592,4 @@ Prints version + build commit + FPC/Delphi compiler info.
 
 ## Internal subcommands (not in `--help`)
 
-- `pasclaw __tool <name> '<json-args>'` — loopback tool-RPC used by `execute_code` scripts. See [Tools](./tools.md#tool-rpc-callback).
+- `pasclaw __tool <name> '<json-args>'` (or `@file`, `--args-file <file>`, `--args-stdin` for standard input) — loopback tool-RPC used by `execute_code` scripts. See [Tools](./tools.md#tool-rpc-callback).

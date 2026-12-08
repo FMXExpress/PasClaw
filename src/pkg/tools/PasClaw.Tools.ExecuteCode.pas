@@ -367,11 +367,14 @@ function ScriptPrologue(const Lang: string): string;
    instead of spelling the binary and the subcommand. $PASCLAW_BIN is the
    running executable (set in the script's env by Tool_ExecuteCodeImpl);
    the fallback is a `pasclaw` on PATH. One line, so line numbers in the
-   model's own script shift by exactly one. *)
+   model's own script shift by exactly one. PowerShell's pipes the JSON
+   to --args-stdin, since Windows PowerShell 5.1 drops the quotes inside
+   an argument; `tool x '@args.json'` goes through as it is, for __tool
+   to read the file. *)
 begin
   if (Lang = 'powershell') or (Lang = 'pwsh') then
     Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; ' +
-      'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'') { ' +
+      'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'' -and -not ([string]$args[1]).StartsWith(''@'')) { ' +
       '$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
       '([string]$args[1]) | & $b __tool $args[0] --args-stdin ' +
       '} else { & $b __tool @args } }'
@@ -492,7 +495,11 @@ begin
   Lang         := ParseStringArgOptional(ArgsJSON, 'lang', 'auto');
   ResolvedLang := ResolveExecuteCodeLang(Lang);
 
-  if not ShellAllowed(Code, Reason) then
+  if ResolvedLang = 'powershell' then
+  begin
+    if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;
+  end
+  else if not ShellAllowed(Code, Reason) then
   begin
     ErrMsg := Reason;
     Exit;
