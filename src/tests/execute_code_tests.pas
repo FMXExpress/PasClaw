@@ -218,6 +218,33 @@ begin
   AssertTrue(Err <> '', 'denied script populates ErrMsg');
 end;
 
+procedure TestPowerShellNewlineDelimiter;
+const
+  Source = '$lines = $raw -split "`n"' + #10 + '$text = $lines -join "`n"';
+var
+  Code, Reason, Output: string;
+begin
+  SetupSandbox;
+  Code := Source;
+  AssertTrue(not ShellAllowed(Code, Reason), 'generic shell keeps backtick rule');
+  AssertTrue(PreparePowerShellForExecution(Code, Reason), 'accept PowerShell newline delimiters');
+  AssertEqStr(Code, '$lines = $raw -split ([char]10)' + #10 +
+                    '$text = $lines -join ([char]10)', 'emit LF for both delimiters');
+  Code := Source + #10 + 'Write-Output `other';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'reject other backticks');
+  Code := 'Write-Output ' + #39 + Source + #39;
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'leave quoted script data alone');
+  if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
+  begin
+    Output := Tool_ExecuteCode(
+      '{"lang":"powershell","code":"$raw = [string]::Join([char]10, @(\"a\",\"b\"))\n' +
+      '$lines = $raw -split \"`n\"\n$text = $lines -join \"`n\"\n' +
+      'Write-Output ($lines.Count -eq 2 -and $text -ceq $raw)"}', Reason);
+    AssertEqStr(Reason, '', 'PowerShell split/join script accepted');
+    AssertContains(Output, 'True', 'PowerShell split and join preserve LF');
+  end;
+end;
+
 procedure TestMissingCodeArg;
 var
   Out_, Err: string;
@@ -291,6 +318,7 @@ begin
   TestBuildArgvUnknownLang;
   TestEndToEndRoundTrip;
   TestDenylistRejectsScriptBody;
+  TestPowerShellNewlineDelimiter;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');
