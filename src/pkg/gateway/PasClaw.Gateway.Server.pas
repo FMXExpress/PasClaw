@@ -294,6 +294,10 @@ type
       stop one turned off or taken out -- its tools go with it. Without
       FMCPLive (--no-mcp) nothing starts or stops and the changes are named
       as waiting for a restart. The lists are JSON arrays of names. }
+    { A turn's provider and model: its cached model list fetched again,
+      once per provider, when it gives the model no context window
+      (RefreshModelsForWindow), so compaction follows the real window. }
+    procedure LearnModelWindow(const Prov: ILLMProvider; const Model: string);
     procedure ApplyMCPServers(NewCfg, OldCfg: TConfig;
                               out NowJSON, LaterJSON, StoppedJSON: string);
     { ApplyMCPServers with config.json as it is on disk now. }
@@ -2829,6 +2833,9 @@ begin
     finally
       FApplyLock.Release;
     end;
+    { a list cached before it gave windows, or before this model: fetched
+      again, once }
+    RefreshModelsForWindow(FCfg, PanelProv, Input.Model);
     Known := KnownContextWindow(PanelProv, Input.Model, KnownSrc);
     ReqWindow := Req.GetInt('context_window', 0);
     if ReqWindow > 0 then
@@ -2884,6 +2891,11 @@ begin
     { a change saved while turns ran applies when the last one ends }
     OnToolLoopsIdle := MCPToolLoopsIdle;
   end;
+end;
+
+procedure TGatewayServer.LearnModelWindow(const Prov: ILLMProvider; const Model: string);
+begin
+  if Prov <> nil then RefreshModelsForWindow(FCfg, ProviderEntryName(Prov), Model);
 end;
 
 procedure TGatewayServer.ApplySavedMCPServers(out NowJSON, LaterJSON, StoppedJSON: string);
@@ -8521,6 +8533,7 @@ begin
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
   LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+  LearnModelWindow(LoopCfg.Provider, LoopCfg.Model);
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -8817,6 +8830,7 @@ begin
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
   LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+  LearnModelWindow(LoopCfg.Provider, LoopCfg.Model);
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -8972,6 +8986,7 @@ begin
   LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
   LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
   LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+  LearnModelWindow(LoopCfg.Provider, LoopCfg.Model);
   LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
   LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
   LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -10037,6 +10052,7 @@ begin
     LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
     LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
     LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+    LearnModelWindow(LoopCfg.Provider, LoopCfg.Model);
     LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
     LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
     LoopCfg.PruneOpts          := DefaultPruneOptions;
@@ -11138,6 +11154,7 @@ begin
     LoopCfg.CompactOpts.KeepRecentTurns    := FCfg.Compaction.KeepRecentTurns;
     LoopCfg.CompactOpts.SummaryBudget      := FCfg.Compaction.SummaryBudget;
     LoopCfg.CompactOpts.WindowTokens       := FCfg.ContextWindow;
+    LearnModelWindow(LoopCfg.Provider, LoopCfg.Model);
     LoopCfg.PruneEnabled       := FCfg.Prune.Enabled;
     LoopCfg.PruneMinIterations := FCfg.Prune.MinIterations;
     LoopCfg.PruneOpts          := DefaultPruneOptions;

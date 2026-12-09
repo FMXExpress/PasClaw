@@ -166,6 +166,17 @@ function ResolveProviderSpecForName(const Cfg: TConfig; const Name: string;
    without case. *)
 function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
 
+(* Fetch Provider's model list again (Cfg gives its address and key) when
+   nothing gives Model a context window -- at most once per provider in
+   this process. A list is cached for good, so one saved before lists
+   recorded windows (2026-12-01), or before the model was released, never
+   gave it one, and compaction stayed at the 80K it uses for an unknown
+   window. Nothing is fetched when the config's context_window is set,
+   the window is known, or this provider's list was fetched for it
+   already; otherwise the call waits for the list (the discovery
+   timeout). True when a list came back. *)
+function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string): Boolean;
+
 (* Remember Tokens as Model's window, as Provider serves it, for the rest
    of the process -- what an overflow error said
    (PasClaw.Agent.Compact.ParseContextLimit), so the next pass compacts
@@ -883,6 +894,7 @@ var
   GListed:      TStringList;   { "provider|model" -> tokens, from that provider's cached list }
   GListedAny:   TStringList;   { "model" -> the smallest window any cached list gives }
   GListedStamp: string;        { the cache files' names and ages it came from }
+  GWindowFetched: TStringList; { providers whose list RefreshModelsForWindow fetched }
 
 function WindowKey(const Provider, Model: string): string;
 begin
@@ -1026,6 +1038,34 @@ begin
   FreeAndNil(GFetchLocksGuard);
 end;
 
+function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string): Boolean;
+var
+  Src, Base, Key, Err, P: string;
+  Spec: TProviderSpec;
+  R: TModelDiscoveryResult;
+begin
+  Result := False;
+  P := LowerCase(Trim(Provider));
+  if (Cfg = nil) or (Cfg.ContextWindow > 0) or (P = '') or (Trim(Model) = '') then Exit;
+  if KnownContextWindow(Provider, Model, Src) > 0 then Exit;
+  GWindowGuard.Enter;
+  try
+    if GWindowFetched.IndexOf(P) >= 0 then Exit;
+    { claimed before the fetch: a second caller meanwhile does not fetch too }
+    GWindowFetched.Add(P);
+  finally
+    GWindowGuard.Leave;
+  end;
+  if not ResolveProviderSpecForName(Cfg, Provider, Spec, Base, Key, Err) then Exit;
+  R := CachedOrDiscoverModels(Provider, Spec, Base, Key, True);
+  Result := R.Ok;
+  if R.Ok then
+    LogInfo('models: %s''s cached list gave %s no context window -- fetched it again (%d tokens now)',
+            [Provider, Model, KnownContextWindow(Provider, Model, Src)])
+  else
+    LogDebug('models: %s''s list, fetched again for %s''s window: %s', [Provider, Model, R.ErrMsg]);
+end;
+
 initialization
   GFetchLocksGuard := TCriticalSection.Create;
   GFetchLocks := TStringList.Create;
@@ -1038,12 +1078,15 @@ initialization
   GListed.Sorted := True;
   GListedAny := TStringList.Create;
   GListedAny.Sorted := True;
+  GWindowFetched := TStringList.Create;
+  GWindowFetched.Sorted := True;
 
 finalization
   FreeFetchLocks;
   FreeAndNil(GLearned);
   FreeAndNil(GListed);
   FreeAndNil(GListedAny);
+  FreeAndNil(GWindowFetched);
   FreeAndNil(GWindowGuard);
 
 end.

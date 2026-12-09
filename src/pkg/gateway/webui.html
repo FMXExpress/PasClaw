@@ -14645,8 +14645,10 @@ function renderContext(rep) {
   if (paneSum) paneSum.textContent = glance;
   const tb = $("#ctx-toggle");
   if (tb) tb.title = "Context: about " + total.toLocaleString() + " tokens" +
-    (win ? " of " + win.toLocaleString() + (src === "compaction" ? " (the compaction point)" : "") : "") +
-    " — what the next turn puts in front of the model. Click for the breakdown.";
+    (src === "compaction" ? " — the model's context window is unknown, so compaction is at " +
+                            win.toLocaleString() + " —"
+     : win ? " of " + win.toLocaleString() : "") +
+    " what the next turn puts in front of the model. Click for the breakdown.";
   if (!ctxPanelOpen()) return;
 
   const cats = (rep.categories || []).filter(c => c.tokens > 0);
@@ -14655,10 +14657,14 @@ function renderContext(rep) {
 
   /* Header: the total against the whole. */
   const tot = $("#ctx-total");
+  /* An unknown window: say so, and what the 80K-or-so is -- where it
+     compacts, not the model's window. */
   if (tot) tot.innerHTML = "<b>" + fmtTok(total) + "</b>" +
-    (win ? ' <span class="ctx-of">of ' + fmtTok(win) + " tokens · " + ctxPct(total, win) +
-           (src === "compaction" ? " of the compaction point" : "") + "</span>"
-         : ' <span class="ctx-of">tokens</span>');
+    (src === "compaction"
+      ? ' <span class="ctx-of">tokens · window unknown, compacts at ' + fmtTok(win) +
+        " (" + ctxPct(total, win) + ")</span>"
+      : win ? ' <span class="ctx-of">of ' + fmtTok(win) + " tokens · " + ctxPct(total, win) + "</span>"
+            : ' <span class="ctx-of">tokens</span>');
 
   /* The bar: one block per part, then the free space. */
   const bar = $("#ctx-bar");
@@ -14709,10 +14715,10 @@ function renderContext(rep) {
     const ticked = !!(bar && bar.parentElement.querySelector(".ctx-mark"));
     let t = "";
     if (src === "compaction")
-      t = "No context window is set for this model, so the bar is drawn against the " +
-          "compaction point (<b>" + fmtTok(win) + "</b>). Put the model's window in the box above " +
-          "to see all of it, or set <code>context_window</code> in config.json, which compaction " +
-          "follows too. ";
+      t = "PasClaw doesn't know this model's context window: its provider's model list " +
+          "doesn't give one. So compaction is at <b>" + fmtTok(win) + "</b>, and the bar is " +
+          "drawn against that. Set <code>context_window</code> in config.json for compaction to " +
+          "follow the model's window; the box above only changes this bar. ";
     else if (src === "unknown")
       t = "No context window is set for this model and compaction is off. ";
     if (cmp.enabled)
