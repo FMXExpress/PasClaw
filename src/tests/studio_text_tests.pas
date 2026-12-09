@@ -1183,8 +1183,8 @@ begin
     'PasClaw summarises older messages once a call sends more than 150k: 151k counted now, so the next turn compacts.', 'compaction next');
   CheckEq(ContextNoteText('unknown', 0, False, 0, 0, 0),
     'No context window is set for this model and compaction is off.', 'nothing known');
-  Check(Pos('compaction is at 80k, and this is measured against that', ContextNoteText('compaction', 80000, True, 80000, 10, 79990)) > 0,
-    'the note says the window is unknown and what is measured against');
+  Check(Pos('Window unknown, so compaction is at 80k. Set context_window', ContextNoteText('compaction', 80000, True, 80000, 10, 79990)) = 1,
+    'the note says, briefly, that the window is unknown and what to set');
   CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
 end;
 

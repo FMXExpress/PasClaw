@@ -3620,10 +3620,8 @@ function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolea
 begin
   Result := '';
   if Source = 'compaction' then
-    Result := 'PasClaw doesn''t know this model''s context window: its provider''s ' +
-      'model list doesn''t give one. So compaction is at ' + FmtTokens(Window) +
-      ', and this is measured against that. Set context_window in config.json for ' +
-      'compaction to follow the model''s window. '
+    Result := 'Window unknown, so compaction is at ' + FmtTokens(Window) +
+      '. Set context_window in config.json to follow the model''s window. '
   else if Source = 'unknown' then
     Result := 'No context window is set for this model and compaction is off. ';
   if CmpEnabled then
