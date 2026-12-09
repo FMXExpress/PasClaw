@@ -874,6 +874,15 @@ begin
       AssertEqInt(Code, 0, '--args-stdin after a byte order mark: exit 0: ' + Out_);
       AssertContains(Out_, 'bom', '--args-stdin drops a byte order mark');
 
+      (* '{\"q\":\"x\"}' with its backslashes: a single-quoted PowerShell
+         string keeps them, and the `tool` helper pipes it as it is *)
+      Code := Run('"' + Bin + '" __tool echo ''{\"q\":\"escaped\"}''');
+      AssertEqInt(Code, 0, 'quotes escaped with backslashes: exit 0: ' + Out_);
+      AssertContains(Out_, 'escaped', 'and read without them');
+      Code := Run('printf ''%s'' ''{\"q\":\"piped\"}'' | "' + Bin + '" __tool echo --args-stdin');
+      AssertEqInt(Code, 0, 'the same on standard input: exit 0: ' + Out_);
+      AssertContains(Out_, 'piped', 'read without them too');
+
       (* what Windows made of '{\"limit\":2}' before *)
       Code := Run('"' + Bin + '" __tool echo ''{\limit\:2}''');
       AssertEqInt(Code, 2, 'JSON that does not parse exits 2');

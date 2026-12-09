@@ -887,7 +887,8 @@ begin
   end;
 end;
 
-function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string): Boolean;
+function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
+                             PowerShell: Boolean = False): Boolean;
 var
   Lower: string;
   i: Integer;
@@ -895,6 +896,12 @@ begin
   Lower := LowerCase(Cmd);
   for i := 0 to High(ForbiddenSubstrings) do
     if ((ForbiddenSubstrings[i] <> #96) or (Pos(#96, BacktickInput) > 0)) and
+       { In PowerShell $( is the subexpression operator ("$($t.name)"),
+         not command substitution: its value never becomes a command
+         name, and it can do nothing a plain ( ) -- not refused --
+         cannot. Running a computed name takes & or iex, which are
+         checked on their own. }
+       not (PowerShell and (ForbiddenSubstrings[i] = '$(')) and
        (Pos(ForbiddenSubstrings[i], Lower) > 0) then
     begin
       Hit := ForbiddenSubstrings[i];
@@ -1156,7 +1163,22 @@ begin
     Result := 'blocked shell pattern';
 end;
 
-function CheckShell(const Cmd, BacktickInput: string; out Reason: string): Boolean;
+{ What to write instead, in PowerShell, of a construct the denylist
+  refuses there. '' when there is nothing PowerShell-specific to say. }
+function PowerShellAlternative(const Hit: string): string;
+begin
+  if Hit = #96 then
+    Result := ' In PowerShell, write a newline as [char]10 or [Environment]::NewLine and ' +
+              'a tab as [char]9 (-split "`n" and -join "`n" are rewritten for you); ' +
+              'split a long line without a backtick continuation.'
+  else if Hit = '${' then
+    Result := ' In PowerShell, write $name or $env:NAME instead of ${...}.'
+  else
+    Result := '';
+end;
+
+function CheckShell(const Cmd, BacktickInput: string; out Reason: string;
+                    PowerShell: Boolean = False): Boolean;
 var
   Hit, Path: string;
 begin
@@ -1183,12 +1205,15 @@ begin
                 'write_file / append_file / edit_file / find_files / grep_files.';
       Exit(False);
     end;
-    if MatchesAnySubstring(Cmd, BacktickInput, Hit) then
+    if MatchesAnySubstring(Cmd, BacktickInput, Hit, PowerShell) then
     begin
       Reason := 'refused: command contains forbidden pattern "' + Hit +
-                '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ' +
-                'Rewrite without "' + Hit + '" -- the dedicated file tools, or a plain ' +
-                'command (e.g. `yes X | head -N` instead of a $(...) loop), usually cover it.';
+                '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ';
+      if PowerShell and (PowerShellAlternative(Hit) <> '') then
+        Reason := Reason + 'Rewrite without "' + Hit + '".' + PowerShellAlternative(Hit)
+      else
+        Reason := Reason + 'Rewrite without "' + Hit + '" -- the dedicated file tools, or a plain ' +
+                  'command (e.g. `yes X | head -N` instead of a $(...) loop), usually cover it.';
       Exit(False);
     end;
     if DdWritesOutfile(Cmd) then
@@ -1260,7 +1285,9 @@ var
   I, J, OpStart: Integer;
   Quote: Char;
 begin
-  if ShellAllowed(Code, Reason) then Exit(True);
+  { The denylist as PowerShell reads it: $( is allowed (see
+    MatchesAnySubstring) and a refusal names the PowerShell way. }
+  if CheckShell(Code, Code, Reason, True) then Exit(True);
   Result := False;
   if Pos(#96, Code) = 0 then Exit;
   { Here-strings, block comments and smart quotes have their own delimiters.
@@ -1306,7 +1333,8 @@ begin
   if Normalized = Code then Exit;
   { Apply operator-defined rules to the original, and every rule to the
     exact script that will be written to disk. }
-  Result := CheckShell(Code, Normalized, Reason) and ShellAllowed(Normalized, Reason);
+  Result := CheckShell(Code, Normalized, Reason, True) and
+            CheckShell(Normalized, Normalized, Reason, True);
   if Result then Code := Normalized;
 end;
 

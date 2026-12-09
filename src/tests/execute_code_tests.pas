@@ -245,6 +245,66 @@ begin
   end;
 end;
 
+procedure TestPowerShellSubexpression;
+(* $( in PowerShell is the subexpression operator -- every "$($t.name)"
+   string has one -- and a PowerShell script was refused with "command
+   substitution" for it. This is the script that was refused, as the
+   model wrote it. Bash keeps the rule (there $(...) builds command
+   words), and PowerShell keeps everything else: Invoke-Expression, a
+   blocked token, ${...}, a stray backtick -- the last two with the
+   PowerShell way to write them. *)
+const
+  Script =
+    '$ErrorActionPreference = ''Stop''' + #10 +
+    '$cat = (tool --catalog Pulado) | Out-String' + #10 +
+    '$idx = $cat.IndexOf(''['')' + #10 +
+    '$tools = $cat.Substring($idx) | ConvertFrom-Json' + #10 +
+    'foreach ($t in $tools) {' + #10 +
+    '  $props = @()' + #10 +
+    '  foreach ($p in $t.schema.properties.PSObject.Properties) {' + #10 +
+    '    $mark = if ($t.schema.required -contains $p.Name) { "*" } else { "" }' + #10 +
+    '    $props += "$($p.Name)$mark"' + #10 +
+    '  }' + #10 +
+    '  Write-Output "$($t.name)($($props -join '', '')) : $($t.description)"' + #10 +
+    '}' + #10 +
+    '$games = tool Pulado__list_games ''{\"limit\":10}''' + #10 +
+    'Write-Output $games';
+var
+  Code, Reason, Output: string;
+  Ok: Boolean;
+begin
+  SetupSandbox;
+  Code := Script;
+  { the call first: an argument list can build the message before it runs }
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a PowerShell script with $(...) subexpressions is accepted: ' + Reason);
+  AssertEqStr(Code, Script, 'and runs as written');
+  AssertTrue(not ShellAllowed('echo "$(whoami)"', Reason), 'bash keeps the $( rule');
+  AssertContains(Reason, 'command substitution', 'and says what it is');
+
+  Code := 'Write-Output "$(1+1)"' + #10 + 'iex ($x)';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'Invoke-Expression is still refused');
+  Code := 'Write-Output "$(Get-Date)"' + #10 + 'rm -r -fo ./x';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a blocked token is still refused');
+  AssertContains(Reason, '"rm"', 'and named');
+  Code := 'Write-Output "${env:HOME}"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '${...} is still refused');
+  AssertContains(Reason, '$env:NAME', 'with the PowerShell way');
+  Code := 'Write-Output "a`tb"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a backtick escape is still refused');
+  AssertContains(Reason, '[char]10', 'with the PowerShell way');
+  AssertTrue(Pos('yes X | head', Reason) = 0, 'not the bash advice');
+
+  if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
+  begin
+    Output := Tool_ExecuteCode(
+      '{"lang":"powershell","code":"$t = @{ name = \"x\" }\nWrite-Output \"[$($t.name)] $(1+2)\""}',
+      Reason);
+    AssertEqStr(Reason, '', 'a $(...) script runs');
+    AssertContains(Output, '[x] 3', 'and its subexpressions are evaluated');
+  end;
+end;
+
 procedure TestMissingCodeArg;
 var
   Out_, Err: string;
@@ -319,6 +379,7 @@ begin
   TestEndToEndRoundTrip;
   TestDenylistRejectsScriptBody;
   TestPowerShellNewlineDelimiter;
+  TestPowerShellSubexpression;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');
