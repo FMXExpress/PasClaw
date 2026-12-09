@@ -1145,6 +1145,10 @@ language label and a **copy** button. What you typed stays plain text.
 The renderer is safe by construction: everything is HTML-escaped first
 and formatting added back after, links are http(s)-only and images
 http(s)/data:image-only, so a reply cannot smuggle script into the page.
+A bare URL is a link too, and `[1](url)` a numbered citation with the
+reply's **Sources** under it; an image shows inline only when a tool in
+that turn returned its URL (else it waits behind **Show**) -- the same
+renderer as the web UI's chat ([Gateway → Chat](gateway.md)).
 While a reply streams it repaints at most once per frame; the finished
 turn gets one final paint (done synchronously, because a background tab
 never gets an animation frame).

@@ -11,6 +11,10 @@
        as text, never as markup;
      - a code block's Copy button puts the code on the clipboard and says
        "Copied", keeping its icon;
+     - links and images: an image whose URL a tool returned shows inline;
+       one the model wrote that no tool returned is held -- not fetched --
+       until Show; a bare URL is a link; [1](url) citations are numbered
+       pills, and the reply ends with its sources;
      - a failed tool call is marked "failed" on its card;
      - a finished reply, redrawn as markdown, ends in view: the redraw
        used to scroll to each row before filling it, leaving the last
@@ -66,6 +70,8 @@ const TABLE_REPLY = [
 ].join("\n");
 let slowGo = false;           // the slow reply streams only once released
 let slowToolGo = false;       // the answer after "slow tool"'s call waits for this
+const imgHits = new Set();    // the images the browser fetched from the fake
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 function lastUserText(msgs) {
   for (let i = msgs.length - 1; i >= 0; i--)
     if (msgs[i].role === "user") {
@@ -103,6 +109,11 @@ function reply(res, stream, message, finish, pieces, gap) {
   tick();
 }
 const provider = http.createServer((req, res) => {
+  if (req.method === "GET" && /\.png$/.test(req.url)) {
+    imgHits.add(req.url);
+    res.writeHead(200, { "Content-Type": "image/png", "Content-Length": PNG.length });
+    return res.end(PNG);
+  }
   let raw = "";
   req.on("data", c => raw += c);
   req.on("end", () => {
@@ -110,6 +121,17 @@ const provider = http.createServer((req, res) => {
     const msgs = body.messages || [];
     const last = msgs[msgs.length - 1] || {};
     const q = lastUserText(msgs);
+    if (last.role === "tool" && q === "show the art") {
+      const host = req.headers.host;
+      return reply(res, body.stream, { role: "assistant", content:
+        "Here is the art:\n\n![art](http://" + host + "/art.png)\n\n" +
+        "And one no tool gave: ![other](http://" + host + "/other.png)\n\n" +
+        "Play it at http://" + host + "/play/1 -- it is fast [3](https://a.example/x) and " +
+        "cheap [1](https://b.example/y), and fast [3](https://a.example/x)." }, "stop");
+    }
+    if (q === "show the art")
+      return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "a1", type: "function",
+        function: { name: "read_file", arguments: JSON.stringify({ path: "art.txt" }) } }] }, "tool_calls");
     if (last.role === "tool") {
       const answer = () => reply(res, body.stream, { role: "assistant", content: "looked" }, "stop");
       if (q !== "slow tool" && q !== "slow tasks" && q !== "done tasks") return answer();
@@ -215,6 +237,48 @@ function freePort() {
     else if (!/Copied/.test(await copyBtn.textContent())) fail("the Copy button does not say Copied");
     else if (!(await copyBtn.locator("svg").count())) fail("the Copy button lost its icon");
     else ok("a code block's Copy copies the code and says Copied");
+
+    /* ---- links, images and sources ---- */
+    fs.writeFileSync(path.join(ws, "art.txt"), "the art: http://127.0.0.1:" + pport + "/art.png\n");
+    await send("show the art");
+    await until(async () => await page.locator("#log .md-sources").count() > 0, "the reply with the art");
+    const art = await page.evaluate(() => {
+      const md = [...document.querySelectorAll("#log .md")].pop();
+      const img = md.querySelector('img.md-img[src$="/art.png"]');
+      return {
+        art: !!img, artLoaded: !!(img && img.complete && img.naturalWidth > 0),
+        otherImg: !!md.querySelector('img[src$="/other.png"]'),
+        held: !!md.querySelector('.md-img-hold[data-src$="/other.png"]'),
+        bare: !!md.querySelector('a[href$="/play/1"]'),
+        pills: [...md.querySelectorAll("a.cite")].map(a => a.textContent).join(","),
+        sources: [...md.querySelectorAll(".md-sources .md-src .d")].map(a => a.textContent).join(","),
+      };
+    });
+    await until(async () => imgHits.has("/art.png"), "the art to be fetched", 5000).catch(() => {});
+    if (!art.art) fail("an image a tool returned is not shown inline");
+    else if (!imgHits.has("/art.png")) fail("the tool's image was not fetched");
+    if (art.otherImg || !art.held) fail("an image no tool returned is not held: " + JSON.stringify(art));
+    if (imgHits.has("/other.png")) fail("the held image was fetched before Show");
+    if (!art.bare) fail("a bare URL is not a link");
+    if (art.pills !== "1,2,1") fail("citation pills: " + art.pills);
+    if (art.sources !== "a.example,b.example") fail("sources: " + art.sources);
+    await page.locator('#log .md-img-hold[data-src$="/other.png"] [data-img-show]').click();
+    await until(async () => imgHits.has("/other.png"), "the held image after Show", 5000).catch(() => {});
+    if (!imgHits.has("/other.png") || !(await page.locator('#log img[src$="/other.png"]').count()))
+      fail("Show does not load the held image");
+    if (art.art && art.held && art.bare && art.pills === "1,2,1" && imgHits.has("/other.png"))
+      ok("a tool's image shows, another waits for Show; bare URLs link; citations and sources");
+    /* Reloaded, the turn is drawn from the session's record: the tool's
+       result is there, so its image still shows; the other is held again. */
+    await page.reload();
+    await until(async () => await page.locator("#log .md-sources").count() > 0, "the art reply after a reload");
+    const again = await page.evaluate(() => {
+      const md = [...document.querySelectorAll("#log .md")].find(m => m.querySelector(".md-sources"));
+      return { art: !!md.querySelector('img.md-img[src$="/art.png"]'),
+               held: !!md.querySelector('.md-img-hold[data-src$="/other.png"]') };
+    });
+    if (!again.art || !again.held) fail("after a reload: " + JSON.stringify(again));
+    else ok("reloaded from the record, the tool's image still shows and the other is held");
 
     /* ---- a failed tool call ---- */
     await page.click("#session-new");
