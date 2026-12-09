@@ -13,8 +13,12 @@ stale cache in place:
     the compaction threshold that follows from it;
   - once per provider: asking again, or for a model the list does not
     name, fetches nothing more;
-  - a chat turn, with no /v1/context before it, fetches it too, so the
-    turn's compaction follows the window;
+  - a chat turn, with no /v1/context before it, fetches it too -- in the
+    background, the turn not waiting -- so the turn's compaction follows
+    the window;
+  - a list that records windows (its "windows" mark) and names the model
+    with none is that provider's answer, and is not fetched again; one
+    that does not name the model is;
   - with context_window set in the config, nothing is fetched.
 
 usage: context_window_refresh_e2e.py <pasclaw-binary>
@@ -94,14 +98,24 @@ def threshold_for(window):
 
 
 class Gateway:
-    def __init__(self, binary, api, context_window=0):
+    def __init__(self, binary, api, context_window=0, cache="stale"):
         self.home = tempfile.mkdtemp(prefix="pasclaw-window-refresh-")
-        # the list as a cache saved before windows were recorded: names, no windows
-        cache = os.path.join(self.home, "cache", "models")
-        os.makedirs(cache)
-        with open(os.path.join(cache, "fakeprov.json"), "w") as f:
-            json.dump({"fetched_at": 1764000000,
-                       "models": [{"id": m} for m in LISTED]}, f)
+        d = os.path.join(self.home, "cache", "models")
+        os.makedirs(d)
+        if cache == "stale":
+            # saved before windows were recorded: names, no windows, no mark
+            body = {"fetched_at": 1764000000, "models": [{"id": m} for m in LISTED]}
+        elif cache == "no-window":
+            # recorded with windows, and the provider gave this model none
+            body = {"fetched_at": int(time.time()), "windows": True,
+                    "models": [{"id": m} for m in LISTED]}
+        else:
+            # recorded with windows, before big-model was released
+            body = {"fetched_at": int(time.time()), "windows": True,
+                    "models": [{"id": "small-model", "context_window": 32000}]}
+        with open(os.path.join(d, "fakeprov.json"), "w") as f:
+            json.dump(body, f)
+        self.cache_path = os.path.join(d, "fakeprov.json")
         cfg = {"providers": [{"name": "fakeprov", "kind": "openai", "api_base": api,
                               "api_key": "sk-test", "model": "big-model"}],
                "default_provider": "fakeprov", "default_model": "big-model"}
@@ -176,7 +190,7 @@ def main():
             g.close()
         print("  ok: a cached list with no window is fetched again: the listed window, its threshold, once per provider")
 
-        # 2. a turn before any count: its compaction gets the window too
+        # 2. a turn before any count: its compaction gets the window too, in the background
         g = Gateway(binary, api)
         try:
             start = Provider.lists
@@ -184,16 +198,43 @@ def main():
                                                 "messages": [{"role": "user", "content": "hello"}]})
             if "ok" not in json.dumps(j):
                 fail("the turn did not answer: %r" % j, g.home)
-            if Provider.lists - start != 1:
+            for _ in range(100):
+                with open(g.cache_path) as f:
+                    if "400000" in f.read():
+                        break
+                time.sleep(0.1)
+            else:
                 fail("a turn did not fetch the list (%d fetches)" % (Provider.lists - start), g.home)
             j = g.context("big-model")
             if j.get("window", {}).get("tokens") != 400000 or Provider.lists - start != 1:
                 fail("after the turn: window %r, %d fetches" % (j.get("window"), Provider.lists - start), g.home)
         finally:
             g.close()
-        print("  ok: a turn fetches it as well, so its compaction follows the window")
+        print("  ok: a turn fetches it as well, in the background, so its compaction follows the window")
 
-        # 3. context_window in the config: nothing to learn, nothing fetched
+        # 3. a list that records windows and gives this model none: the provider's answer
+        g = Gateway(binary, api, cache="no-window")
+        try:
+            start = Provider.lists
+            j = g.context("big-model")
+            if j.get("window", {}).get("source") != "compaction" or Provider.lists != start:
+                fail("a list that gives the model no window was fetched again: %r, %d fetches"
+                     % (j.get("window"), Provider.lists - start), g.home)
+        finally:
+            g.close()
+        # 4. ... and one that does not name the model: fetched
+        g = Gateway(binary, api, cache="missing")
+        try:
+            start = Provider.lists
+            j = g.context("big-model")
+            if j.get("window") != {"tokens": 400000, "source": "provider"} or Provider.lists - start != 1:
+                fail("a list without the model was not fetched again: %r, %d fetches"
+                     % (j.get("window"), Provider.lists - start), g.home)
+        finally:
+            g.close()
+        print("  ok: a list that names the model with no window is left alone; one without the model is fetched")
+
+        # 5. context_window in the config: nothing to learn, nothing fetched
         g = Gateway(binary, api, context_window=200000)
         try:
             start = Provider.lists

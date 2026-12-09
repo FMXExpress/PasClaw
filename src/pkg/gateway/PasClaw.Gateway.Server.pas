@@ -294,9 +294,10 @@ type
       stop one turned off or taken out -- its tools go with it. Without
       FMCPLive (--no-mcp) nothing starts or stops and the changes are named
       as waiting for a restart. The lists are JSON arrays of names. }
-    { A turn's provider and model: its cached model list fetched again,
-      once per provider, when it gives the model no context window
-      (RefreshModelsForWindow), so compaction follows the real window. }
+    { A turn's provider and model: its cached model list fetched again in
+      the background, once per provider, when it could give the model the
+      context window nothing gives it (RefreshModelsForWindow), so
+      compaction follows the real window from the next iteration on. }
     procedure LearnModelWindow(const Prov: ILLMProvider; const Model: string);
     procedure ApplyMCPServers(NewCfg, OldCfg: TConfig;
                               out NowJSON, LaterJSON, StoppedJSON: string);
@@ -2834,7 +2835,7 @@ begin
       FApplyLock.Release;
     end;
     { a list cached before it gave windows, or before this model: fetched
-      again, once }
+      again, once, waiting up to 5 s for it }
     RefreshModelsForWindow(FCfg, PanelProv, Input.Model);
     Known := KnownContextWindow(PanelProv, Input.Model, KnownSrc);
     ReqWindow := Req.GetInt('context_window', 0);
@@ -2895,7 +2896,8 @@ end;
 
 procedure TGatewayServer.LearnModelWindow(const Prov: ILLMProvider; const Model: string);
 begin
-  if Prov <> nil then RefreshModelsForWindow(FCfg, ProviderEntryName(Prov), Model);
+  { in the background: a turn never waits for a model list }
+  if Prov <> nil then RefreshModelsForWindow(FCfg, ProviderEntryName(Prov), Model, True);
 end;
 
 procedure TGatewayServer.ApplySavedMCPServers(out NowJSON, LaterJSON, StoppedJSON: string);

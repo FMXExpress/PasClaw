@@ -167,15 +167,20 @@ function ResolveProviderSpecForName(const Cfg: TConfig; const Name: string;
 function KnownContextWindow(const Provider, Model: string; out Source: string): Integer;
 
 (* Fetch Provider's model list again (Cfg gives its address and key) when
-   nothing gives Model a context window -- at most once per provider in
-   this process. A list is cached for good, so one saved before lists
-   recorded windows (2026-12-01), or before the model was released, never
-   gave it one, and compaction stayed at the 80K it uses for an unknown
-   window. Nothing is fetched when the config's context_window is set,
-   the window is known, or this provider's list was fetched for it
-   already; otherwise the call waits for the list (the discovery
-   timeout). True when a list came back. *)
-function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string): Boolean;
+   it could give Model the context window nothing gives it now: there is
+   no cached list, the cached one was saved before lists recorded windows
+   (2026-12-01; it has no "windows" mark), or it does not name Model (saved
+   before the model was released). A list that names the model with no
+   window is that provider's answer -- OpenAI's never gives one -- and is
+   not fetched again. At most once per provider in this process, never
+   when the config's context_window is set, under the same per-provider
+   lock as the model picker's fetch. Background: the fetch runs on its own
+   thread and this returns at once (a turn never waits for it; the loop
+   reads the window again every iteration); else it waits, up to
+   TimeoutSec. True when a list came back while it waited. *)
+function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string;
+                                Background: Boolean = False;
+                                TimeoutSec: Integer = 5): Boolean;
 
 (* Remember Tokens as Model's window, as Provider serves it, for the rest
    of the process -- what an overflow error said
@@ -275,6 +280,8 @@ begin
       Arr.AddObject(Item);
     end;
     Root.PutArray('models', Arr);
+    { this list records windows: a model in it with none has none to give }
+    Root.PutBool('windows', True);
     Result := Root.ToJSON;
   finally
     Root.Free;
@@ -1038,16 +1045,135 @@ begin
   FreeAndNil(GFetchLocksGuard);
 end;
 
-function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string): Boolean;
+(* Provider's cached list could give Model a window it does not give now:
+   none is cached, it was saved before lists recorded windows, or it does
+   not name Model. *)
+function CachedListMayGiveWindow(const Provider, Model: string): Boolean;
+var
+  Path: string;
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  i: Integer;
+begin
+  Result := True;
+  Path := ModelCachePath(Provider);
+  if not FileExists(Path) then Exit;
+  Root := nil;
+  try
+    try
+      Root := TJsonObject.Parse(ReadFileText(Path));
+    except
+      Root := nil;
+    end;
+    if (Root = nil) or not Root.GetBool('windows', False) then Exit;
+    Arr := Root.ChildArray('models');
+    if Arr = nil then Exit;
+    try
+      for i := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(i);
+        if Item = nil then Continue;
+        try
+          if SameText(Trim(Item.GetStr('id', '')), Trim(Model)) then Exit(False);
+        finally
+          Item.Free;
+        end;
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+{ The fetch itself, under the model picker's per-provider lock: a fetch of
+  the same list in flight is waited for, and what it saved is looked at
+  again before fetching. }
+function FetchListForWindow(const Provider, Model: string; const Spec: TProviderSpec;
+                            const Base, Key: string; TimeoutSec: Integer): Boolean;
+var
+  Lock: TCriticalSection;
+  R: TModelDiscoveryResult;
+  Src: string;
+begin
+  Result := False;
+  Lock := FetchLockFor(Provider);
+  Lock.Enter;
+  try
+    if not CachedListMayGiveWindow(Provider, Model) then Exit;
+    R := DiscoverModels(Spec, Base, Key, TimeoutSec);
+    if R.Ok and (Length(R.Models) > 0) then
+      SaveCachedModels(Provider, R);
+  finally
+    Lock.Leave;
+  end;
+  Result := R.Ok;
+  if R.Ok then
+    LogInfo('models: %s''s cached list gave %s no context window -- fetched it again (%d tokens now)',
+            [Provider, Model, KnownContextWindow(Provider, Model, Src)])
+  else
+    LogDebug('models: %s''s list, fetched again for %s''s window: %s', [Provider, Model, R.ErrMsg]);
+end;
+
+var
+  GWindowThreads: Integer = 0;   { background fetches running, under GWindowGuard }
+
+type
+  TWindowListThread = class(TThread)
+  private
+    FProvider, FModel, FBase, FKey: string;
+    FSpec: TProviderSpec;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const Provider, Model: string; const Spec: TProviderSpec;
+                       const Base, Key: string);
+  end;
+
+constructor TWindowListThread.Create(const Provider, Model: string; const Spec: TProviderSpec;
+                                     const Base, Key: string);
+begin
+  inherited Create(True);
+  FreeOnTerminate := True;
+  FProvider := Provider;
+  FModel := Model;
+  FSpec := Spec;
+  FBase := Base;
+  FKey := Key;
+end;
+
+procedure TWindowListThread.Execute;
+begin
+  try
+    try
+      FetchListForWindow(FProvider, FModel, FSpec, FBase, FKey, 10);
+    except
+      on E: Exception do
+        LogDebug('models: fetching %s''s list for a window failed: %s', [FProvider, E.Message]);
+    end;
+  finally
+    GWindowGuard.Enter;
+    try
+      Dec(GWindowThreads);
+    finally
+      GWindowGuard.Leave;
+    end;
+  end;
+end;
+
+function RefreshModelsForWindow(const Cfg: TConfig; const Provider, Model: string;
+                                Background: Boolean; TimeoutSec: Integer): Boolean;
 var
   Src, Base, Key, Err, P: string;
   Spec: TProviderSpec;
-  R: TModelDiscoveryResult;
+  T: TWindowListThread;
 begin
   Result := False;
   P := LowerCase(Trim(Provider));
   if (Cfg = nil) or (Cfg.ContextWindow > 0) or (P = '') or (Trim(Model) = '') then Exit;
   if KnownContextWindow(Provider, Model, Src) > 0 then Exit;
+  if not CachedListMayGiveWindow(Provider, Model) then Exit;
   GWindowGuard.Enter;
   try
     if GWindowFetched.IndexOf(P) >= 0 then Exit;
@@ -1056,14 +1182,40 @@ begin
   finally
     GWindowGuard.Leave;
   end;
+  { resolved here, so the thread holds copies and never the config }
   if not ResolveProviderSpecForName(Cfg, Provider, Spec, Base, Key, Err) then Exit;
-  R := CachedOrDiscoverModels(Provider, Spec, Base, Key, True);
-  Result := R.Ok;
-  if R.Ok then
-    LogInfo('models: %s''s cached list gave %s no context window -- fetched it again (%d tokens now)',
-            [Provider, Model, KnownContextWindow(Provider, Model, Src)])
-  else
-    LogDebug('models: %s''s list, fetched again for %s''s window: %s', [Provider, Model, R.ErrMsg]);
+  if not Background then
+    Exit(FetchListForWindow(Provider, Model, Spec, Base, Key, TimeoutSec));
+  GWindowGuard.Enter;
+  try
+    Inc(GWindowThreads);
+  finally
+    GWindowGuard.Leave;
+  end;
+  T := TWindowListThread.Create(Provider, Model, Spec, Base, Key);
+  T.Start;
+end;
+
+{ A background fetch still running at exit uses the locks and lists freed
+  below: wait for it a little, and leave them be if it is still going. }
+function WindowThreadsDone: Boolean;
+var
+  Waited: Integer;
+  N: Integer;
+begin
+  Waited := 0;
+  repeat
+    GWindowGuard.Enter;
+    try
+      N := GWindowThreads;
+    finally
+      GWindowGuard.Leave;
+    end;
+    if N = 0 then Exit(True);
+    Sleep(20);
+    Inc(Waited, 20);
+  until Waited >= 2000;
+  Result := False;
 end;
 
 initialization
@@ -1082,11 +1234,14 @@ initialization
   GWindowFetched.Sorted := True;
 
 finalization
-  FreeFetchLocks;
-  FreeAndNil(GLearned);
-  FreeAndNil(GListed);
-  FreeAndNil(GListedAny);
-  FreeAndNil(GWindowFetched);
-  FreeAndNil(GWindowGuard);
+  if WindowThreadsDone then
+  begin
+    FreeFetchLocks;
+    FreeAndNil(GLearned);
+    FreeAndNil(GListed);
+    FreeAndNil(GListedAny);
+    FreeAndNil(GWindowFetched);
+    FreeAndNil(GWindowGuard);
+  end;
 
 end.
