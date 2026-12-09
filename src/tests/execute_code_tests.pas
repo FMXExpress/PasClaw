@@ -245,6 +245,106 @@ begin
   end;
 end;
 
+procedure TestPowerShellSubexpression;
+(* $( in PowerShell is the subexpression operator -- every "$($t.name)"
+   string has one -- and a PowerShell script was refused with "command
+   substitution" for it. This is the script that was refused, as the
+   model wrote it. Bash keeps the rule (there $(...) builds command
+   words), and PowerShell keeps everything else: Invoke-Expression, a
+   blocked token, ${...}, a stray backtick -- the last two with the
+   PowerShell way to write them. *)
+const
+  Script =
+    '$ErrorActionPreference = ''Stop''' + #10 +
+    '$cat = (tool --catalog Pulado) | Out-String' + #10 +
+    '# Strip first helper line if present' + #10 +
+    '$idx = $cat.IndexOf(''['')' + #10 +
+    '$tools = $cat.Substring($idx) | ConvertFrom-Json' + #10 +
+    'foreach ($t in $tools) {' + #10 +
+    '  $props = @()' + #10 +
+    '  foreach ($p in $t.schema.properties.PSObject.Properties) {' + #10 +
+    '    $mark = if ($t.schema.required -contains $p.Name) { "*" } else { "" }' + #10 +
+    '    $props += "$($p.Name)$mark"' + #10 +
+    '  }' + #10 +
+    '  Write-Output "$($t.name)($($props -join '', '')) : $($t.description)"' + #10 +
+    '}' + #10 +
+    '$games = tool Pulado__list_games ''{\"limit\":10}''' + #10 +
+    'Write-Output $games';
+var
+  Code, Reason, Output: string;
+  Curly: RawByteString;
+  Ok: Boolean;
+begin
+  SetupSandbox;
+  Code := Script;
+  { the call first: an argument list can build the message before it runs }
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a PowerShell script with $(...) subexpressions is accepted: ' + Reason);
+  AssertEqStr(Code, Script, 'and runs as written');
+  AssertTrue(not ShellAllowed('echo "$(whoami)"', Reason), 'bash keeps the $( rule');
+  AssertContains(Reason, 'command substitution', 'and says what it is');
+
+  { $( as text PowerShell does not evaluate reaches what the text is
+    handed to: bash -c 'r$(printf m) victim' runs rm there }
+  Code := 'bash -c ''r$(printf m) victim''';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '$( in single quotes, for bash, is refused');
+  AssertContains(Reason, 'single quotes', 'and says why');
+  Code := '$x = @''' + #10 + 'r$(printf m) victim' + #10 + '''@' + #10 + 'bash -c $x';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'so in a single-quoted here-string');
+  Code := 'bash -c "r$(''$(printf m)'') victim"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'so in single quotes inside a subexpression');
+  Code := 'Write-Output "$($a -join '', '')"; bash -c ''r$(printf m) victim''';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'after a subexpression holding single quotes');
+  Code := 'Write-Output "$($t.name + "x")"; bash -c ''r$(printf m) victim''';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'after a subexpression holding double quotes');
+  Code := 'bash --% -c r$(printf m) victim';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'after --%, which passes the rest as it is');
+  { what PowerShell evaluates stays allowed }
+  Code := '$s = @"' + #10 + 'name: $($t.name)' + #10 + '"@';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'in a double-quoted here-string $( is allowed: ' + Reason);
+  Code := '# don''t mind the quote' + #10 + 'Write-Output "$(1)"';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a quote in a comment does not count: ' + Reason);
+  { what it cannot read cleanly keeps the rule }
+  Code := 'Write-Output a#b "$(1)"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a # that is not plainly a comment');
+  Code := 'Write-Output "$(1)';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a string left open');
+  { the bytes of U+2018 and U+2019: a literal goes through the test's code page }
+  SetLength(Curly, 3);
+  Curly[1] := #$E2; Curly[2] := #$80; Curly[3] := #$98;
+  Code := 'Write-Output ' + Curly + 'x' + Curly + ' "$(1)"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'curly quotes');
+
+  Code := 'Write-Output "$(1+1)"' + #10 + 'iex ($x)';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'Invoke-Expression is still refused');
+  Code := 'Write-Output "$(Get-Date)"' + #10 + 'rm -r -fo ./x';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a blocked token is still refused');
+  AssertContains(Reason, '"rm"', 'and named');
+  Code := 'Write-Output "${env:HOME}"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '${...} is still refused');
+  AssertContains(Reason, '$env:NAME', 'with the PowerShell way');
+  Code := 'Write-Output "a`tb"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a backtick escape is still refused');
+  AssertContains(Reason, '[char]10', 'with the PowerShell way');
+  AssertTrue(Pos('yes X | head', Reason) = 0, 'not the bash advice');
+
+  if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
+  begin
+    Output := Tool_ExecuteCode(
+      '{"lang":"powershell","code":"$t = @{ name = \"x\" }\nWrite-Output \"[$($t.name)] $(1+2)\""}',
+      Reason);
+    AssertEqStr(Reason, '', 'a $(...) script runs');
+    AssertContains(Output, '[x] 3', 'and its subexpressions are evaluated');
+    { evaluated by PowerShell: bash gets its value, not a $( }
+    Output := Tool_ExecuteCode(
+      '{"lang":"powershell","code":"bash -c \"echo got-$(''it'')\""}', Reason);
+    AssertEqStr(Reason, '', 'a double-quoted $(...) handed to bash is allowed');
+    AssertContains(Output, 'got-it', 'and bash gets the value PowerShell made');
+  end;
+end;
+
 procedure TestMissingCodeArg;
 var
   Out_, Err: string;
@@ -319,6 +419,7 @@ begin
   TestEndToEndRoundTrip;
   TestDenylistRejectsScriptBody;
   TestPowerShellNewlineDelimiter;
+  TestPowerShellSubexpression;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');

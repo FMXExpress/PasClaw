@@ -228,6 +228,16 @@ begin
       except
         ArgsObj := nil;
       end;
+      (* '{\"limit\":2}': quotes escaped for a command line, which the JSON
+         no longer crosses -- the PowerShell `tool` helper pipes it, and a
+         single-quoted string keeps the backslashes. Read without them
+         when that parses. *)
+      if (ArgsObj = nil) and (Pos('\"', ArgsJSON) > 0) then
+      try
+        ArgsObj := TJsonObject.Parse(StringReplace(ArgsJSON, '\"', '"', [rfReplaceAll]));
+      except
+        ArgsObj := nil;
+      end;
       if ArgsObj = nil then
         Exit(PrintErr_('__tool: args is not valid JSON: ' + Copy(ArgsJSON, 1, 200) + ArgsHint));
       Req.PutObject('args', ArgsObj);

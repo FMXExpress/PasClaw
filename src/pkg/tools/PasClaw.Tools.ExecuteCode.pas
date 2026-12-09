@@ -653,8 +653,11 @@ begin
                    'or a heredoc `python3 - <<''EOF''` ... `EOF`. Good for loops, ' +
                    'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
                    'combined stdout+stderr and exit code; same sandbox/denylist as ' +
-                   'shell_exec. Inside the script, `tool <name> ''<json-args>''` ' +
-                   '(a shell function defined on line 1) calls any of your tools, ' +
+                   'shell_exec -- in bash no $(...), backticks or ${...}; in ' +
+                   'PowerShell $(...) is fine, but no backtick escapes ([char]10 is ' +
+                   'a newline). Inside the script, `tool <name> ''<json-args>''` ' +
+                   '(JSON in single quotes, no backslashes; ' +
+                   'a shell function defined on line 1) calls any of your tools, ' +
                    'including code-mode MCP tools; `tool --catalog [server]` prints ' +
                    'their schemas. Chain calls and filter in the script so only the ' +
                    'result comes back.';
