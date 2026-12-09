@@ -887,6 +887,216 @@ begin
   end;
 end;
 
+(* True when a PowerShell script holds "$(" as text PowerShell does not
+   evaluate -- in a single-quoted string or here-string, or after the
+   stop-parsing token --% -- from where it reaches whatever the text is
+   handed to (bash -c '...', a file run later) as a POSIX shell's command
+   substitution. True too when the script cannot be read cleanly: a
+   string or subexpression left open, curly quotes (PowerShell quotes
+   with them), a # that is not plainly a comment. Unsure, so the rule
+   stays. A "$(" PowerShell evaluates itself -- in code, in a double-
+   quoted string or here-string, nested to any depth -- is its
+   subexpression operator. *)
+function HasCurlyQuote(const S: string): Boolean;
+{ U+2018..U+201E, which PowerShell reads as quotes. By code unit, not by
+  Pos with a literal: that converts through the process's code page and
+  can miss them. }
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 1 to Length(S) do
+    {$IFDEF FPC}
+    if (S[i] = #$E2) and (i + 2 <= Length(S)) and (S[i + 1] = #$80) and
+       (Ord(S[i + 2]) >= $98) and (Ord(S[i + 2]) <= $9E) then Exit(True);
+    {$ELSE}
+    if (Ord(S[i]) >= $2018) and (Ord(S[i]) <= $201E) then Exit(True);
+    {$ENDIF}
+end;
+
+function PowerShellLiteralSubstitution(const Code: string): Boolean;
+type
+  TCtx = (cCode, cSub, cDouble, cHereDouble);
+var
+  Kinds: array of TCtx;
+  Parens: array of Integer;
+  I, J, N, Top: Integer;
+  C: Char;
+  Found, Bad, Closed: Boolean;
+
+  function At(P: Integer; const S: string): Boolean;
+  begin
+    Result := (P >= 1) and (Copy(Code, P, Length(S)) = S);
+  end;
+
+  function LineStart(P: Integer): Boolean;
+  begin
+    Result := (P = 1) or (Code[P - 1] = #10) or (Code[P - 1] = #13);
+  end;
+
+  function IsBlank(Ch: Char): Boolean;
+  begin
+    Result := (Ch = ' ') or (Ch = #9) or (Ch = #10) or (Ch = #13);
+  end;
+
+  { the here-string header ends its line: only blanks after it }
+  function HeaderEndsLine(P: Integer): Boolean;
+  begin
+    while (P <= N) and ((Code[P] = ' ') or (Code[P] = #9)) do Inc(P);
+    Result := (P > N) or (Code[P] = #10) or (Code[P] = #13);
+  end;
+
+  { the first character of the line after P }
+  function NextLine(P: Integer): Integer;
+  begin
+    while (P <= N) and (Code[P] <> #10) do Inc(P);
+    Result := P + 1;
+  end;
+
+  procedure Push(K: TCtx);
+  begin
+    SetLength(Kinds, Length(Kinds) + 1);
+    SetLength(Parens, Length(Parens) + 1);
+    Kinds[High(Kinds)] := K;
+    Parens[High(Parens)] := 0;
+  end;
+
+  procedure Pop;
+  begin
+    SetLength(Kinds, Length(Kinds) - 1);
+    SetLength(Parens, Length(Parens) - 1);
+  end;
+
+begin
+  Result := True;
+  if (Pos('--%', Code) > 0) or HasCurlyQuote(Code) then Exit;
+  N := Length(Code);
+  Found := False;
+  Bad := False;
+  Push(cCode);
+  I := 1;
+  while (I <= N) and not (Found or Bad) do
+  begin
+    Top := High(Kinds);
+    C := Code[I];
+    case Kinds[Top] of
+      cCode, cSub:
+        if C = #96 then
+          Inc(I, 2)
+        else if C = #39 then
+        begin
+          { single-quoted: literal to the closing quote ('' is one quote) }
+          Inc(I);
+          Closed := False;
+          while I <= N do
+            if Code[I] = #39 then
+            begin
+              if (I < N) and (Code[I + 1] = #39) then Inc(I, 2)
+              else begin Inc(I); Closed := True; Break; end;
+            end
+            else
+            begin
+              if At(I, '$(') then Found := True;
+              Inc(I);
+            end;
+          if not Closed then Bad := True;
+        end
+        else if C = '"' then
+        begin
+          Push(cDouble);
+          Inc(I);
+        end
+        else if (C = '@') and (I < N) and ((Code[I + 1] = #39) or (Code[I + 1] = '"')) and
+                HeaderEndsLine(I + 2) then
+        begin
+          if Code[I + 1] = '"' then
+          begin
+            Push(cHereDouble);
+            I := NextLine(I + 2);
+          end
+          else
+          begin
+            { single-quoted here-string: literal to a line starting '@ }
+            J := NextLine(I + 2);
+            Closed := False;
+            while J <= N do
+            begin
+              if (Code[J] = #39) and (J < N) and (Code[J + 1] = '@') and LineStart(J) then
+              begin
+                Closed := True;
+                Break;
+              end;
+              if At(J, '$(') then Found := True;
+              Inc(J);
+            end;
+            if not Closed then Bad := True;
+            I := J + 2;
+          end;
+        end
+        else if At(I, '<#') then
+        begin
+          J := Pos('#>', Copy(Code, I + 2, MaxInt));
+          if J = 0 then Bad := True
+          else I := I + 2 + J + 1;
+        end
+        else if C = '#' then
+        begin
+          { a comment only where it plainly starts one; elsewhere (a#b)
+            PowerShell's reading depends on the token, and this does not
+            guess }
+          if (I = 1) or IsBlank(Code[I - 1]) then I := NextLine(I)
+          else Bad := True;
+        end
+        else if C = '(' then
+        begin
+          Inc(Parens[Top]);
+          Inc(I);
+        end
+        else if C = ')' then
+        begin
+          if (Kinds[Top] = cSub) and (Parens[Top] = 0) then Pop
+          else if Parens[Top] > 0 then Dec(Parens[Top]);
+          Inc(I);
+        end
+        else
+          Inc(I);
+      cDouble:
+        if C = #96 then
+          Inc(I, 2)
+        else if C = '"' then
+        begin
+          if (I < N) and (Code[I + 1] = '"') then Inc(I, 2)
+          else begin Pop; Inc(I); end;
+        end
+        else if At(I, '$(') then
+        begin
+          Push(cSub);
+          Inc(I, 2);
+        end
+        else
+          Inc(I);
+      cHereDouble:
+        if (C = '"') and (I < N) and (Code[I + 1] = '@') and LineStart(I) then
+        begin
+          Pop;
+          Inc(I, 2);
+        end
+        else if C = #96 then
+          Inc(I, 2)
+        else if At(I, '$(') then
+        begin
+          Push(cSub);
+          Inc(I, 2);
+        end
+        else
+          Inc(I);
+    end;
+  end;
+  { a string, here-string or subexpression still open at the end }
+  if Length(Kinds) <> 1 then Bad := True;
+  Result := Found or Bad;
+end;
+
 function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
                              PowerShell: Boolean = False): Boolean;
 var
@@ -900,8 +1110,12 @@ begin
          not command substitution: its value never becomes a command
          name, and it can do nothing a plain ( ) -- not refused --
          cannot. Running a computed name takes & or iex, which are
-         checked on their own. }
-       not (PowerShell and (ForbiddenSubstrings[i] = '$(')) and
+         checked on their own. That holds where PowerShell evaluates it;
+         as text in single quotes it reaches whatever the text is handed
+         to -- bash -c 'r$(printf m) x' -- as substitution, and stays
+         refused (PowerShellLiteralSubstitution). }
+       not (PowerShell and (ForbiddenSubstrings[i] = '$(') and
+            not PowerShellLiteralSubstitution(Cmd)) and
        (Pos(ForbiddenSubstrings[i], Lower) > 0) then
     begin
       Hit := ForbiddenSubstrings[i];
@@ -1167,7 +1381,12 @@ end;
   refuses there. '' when there is nothing PowerShell-specific to say. }
 function PowerShellAlternative(const Hit: string): string;
 begin
-  if Hit = #96 then
+  if Hit = '$(' then
+    Result := ' In PowerShell, $(...) is fine in code and in double-quoted strings, ' +
+              'where PowerShell evaluates it. As text in single quotes, a here-string ' +
+              'or after --% it reaches a shell it is handed to (bash -c ''...'') as ' +
+              'command substitution, so it is refused there.'
+  else if Hit = #96 then
     Result := ' In PowerShell, write a newline as [char]10 or [Environment]::NewLine and ' +
               'a tab as [char]9 (-split "`n" and -join "`n" are rewritten for you); ' +
               'split a long line without a backtick continuation.'
