@@ -366,8 +366,27 @@ function freePort() {
     }), "a tool card with the status line under it", 8000)
       .then(() => ok("mid-turn, the status line sits under the tool card while the model works on its result"))
       .catch(() => fail("no status line under the tool card mid-turn"));
+    /* the reader switches the card's args to Raw mid-turn: the redraws as
+       the answer streams in keep it so */
+    const slowCard = page.locator("#log .bub").last().locator("details.tool-card").first();
+    await slowCard.evaluate(d => { d.open = true; });
+    await until(async () => (await slowCard.locator(".tv-sec [data-tv-raw]").count()) > 0, "the args' Raw", 5000)
+      .catch(() => {});
+    await slowCard.locator(".tv-sec [data-tv-raw]").first().click();
     slowToolGo = true;
     await until(async () => (await button()) === "Send", "Send after the tool turn");
+    await until(async () => /looked/.test(await page.locator("#log .bub").last().textContent()), "the answer after the tool", 5000)
+      .catch(() => {});
+    {
+      const st = await page.locator("#log .bub").last().locator("details.tool-card").first().evaluate(d => {
+        const sec = d.querySelector(".tv-sec"), b = sec && sec.querySelector("[data-tv-raw]");
+        return { open: d.open, pressed: b && b.getAttribute("aria-pressed"), rawHidden: sec && sec.querySelector(".tv-raw").hidden,
+                 text: b && b.textContent };
+      });
+      if (st.open && st.pressed === "true" && st.rawHidden === false && st.text === "Formatted")
+        ok("a part switched to Raw mid-turn stays Raw through the redraws as the turn streams");
+      else fail("a part switched to Raw mid-turn was reset by a redraw: " + JSON.stringify(st));
+    }
 
     /* ---- the turn's checklist, pinned above the status line ---- */
     const tasks = () => page.evaluate(() => {
