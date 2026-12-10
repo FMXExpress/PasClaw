@@ -57,6 +57,8 @@ unit PasclawText;
       headings underlined, bullets as bullets, **, `, [text](url) and
       the like taken out -- so a note reads as text, not as Markdown
       source. The Memory tab's Source button shows the file as saved.
+    - Chat's tool cards: a call's args, result and error for reading
+      (ToolPartView), and the pictures a result holds.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -880,6 +882,63 @@ function AppRunQuestion(const Name, Command: string): string;
    <https://...> the address; \* and the like the character. Runs of blank
    lines become one. Anything else is passed through. *)
 function MarkdownReadingText(const Md: string): string;
+
+(* A tool card's parts -- the call's args, its result, its error -- for
+   reading, as the web UI's tool-view.js draws them. What comes is a mixed
+   bag: an MCP result is JSON whose text is more JSON, one line of
+   backslashes; a script is one JSON string with its lines run together
+   as \n; a list is one line a screen wide.
+
+   JSON becomes indented "key: value" lines: a list's items each after a
+   "- " (an object's first member on the dash's line), a short list of
+   plain values on one line in brackets, a list's length beside its key.
+   JSON inside a string is unwrapped in place, and an MCP result's
+   envelope down to what it holds (its text, unwrapped in turn; an image
+   as a picture; a link as its URI), keeping isError and
+   structuredContent when they are set. A string with lines in it (or
+   past 160 characters) is a block under its key, each line after a bar,
+   labelled with its language when its object names one -- execute_code's
+   "code (powershell):" -- and that lang is not repeated. Text that is not
+   JSON stays text. ANSI colours are taken out of everything.
+
+   Long strings are cut at TV_MAX_STR, members past TV_MAX_ITEMS counted,
+   and past TV_MAX_TREE characters the text is left as it came: Raw has
+   it all.
+
+   Images: what the part holds that is a picture, at most TV_MAX_IMAGES,
+   each once. An MCP image or a data:image string anywhere (nothing is
+   fetched for those); an http(s) URL only in a RESULT -- what a tool
+   returned -- by its extension, or under a key that names a picture
+   (cover, thumbnail, image_url...). Args are what the model wrote, and
+   fetching a URL it made up is the leak the chat's image rule guards
+   against. An error is its text, with no pictures. *)
+type
+  TToolPartKind = (tpArgs, tpResult, tpError);
+
+  TToolPartView = record
+    Raw: string;         { the text as it came, ANSI colours out: Raw, Copy }
+    Text: string;        { what the card shows }
+    Drawn: Boolean;      { Text is not Raw, so the card offers Raw }
+    Images: TTextArray;  { http(s) URLs and data:image URIs }
+  end;
+
+const
+  TV_MAX_TREE = 200000;
+  TV_MAX_STR = 4000;
+  TV_MAX_ITEMS = 100;
+  TV_MAX_IMAGES = 8;
+
+function ToolPartView(const RawText: string; Kind: TToolPartKind): TToolPartView;
+
+(* The text without ANSI escape sequences (ESC [ ... a letter). *)
+function StripAnsiText(const S: string): string;
+
+(* Whether an http(s) URL is a picture Studio can draw (png, jpg, gif,
+   webp, bmp): by its path's extension, or, when its path has none, by
+   Key naming one (cover, image, img, thumb, icon, avatar, picture, photo,
+   poster, logo, banner, sprite, artwork, screenshot, in any case and
+   inside a longer key: image_url, coverUrl). *)
+function ToolImageUrl(const Url, Key: string): Boolean;
 
 implementation
 
@@ -4250,6 +4309,1044 @@ begin
     Emit(CleanInline(T));
   end;
   Result := Acc;
+end;
+
+{ ---- Tool card parts ---------------------------------------------------- }
+
+type
+  TTvKind = (tkNull, tkBool, tkNum, tkStr, tkArr, tkObj, tkImg);
+
+  { A JSON value: a leaf's text (a number as written, true/false/null, a
+    string unescaped, a picture's data: URI), or a container's members --
+    Keys[i] names Kids[i] in an object and is '' in a list. A container
+    owns its members; Take hands one over. }
+  TTvNode = class
+  public
+    Kind: TTvKind;
+    Text: string;
+    Keys: TTextArray;
+    Kids: array of TTvNode;
+    Count: Integer;
+    constructor Create(AKind: TTvKind; const AText: string);
+    destructor Destroy; override;
+    procedure Add(const Key: string; Kid: TTvNode);
+    function IndexOf(const Key: string): Integer;
+    function Find(const Key: string): TTvNode;
+    function Take(Index: Integer): TTvNode;
+  end;
+
+  TTvReader = record
+    S: string;
+    P: Integer;
+    Depth: Integer;
+  end;
+
+  TTvOut = record
+    Lines: TTextArray;
+    N: Integer;
+    Images: TTextArray;
+    NImg: Integer;
+    IsResult: Boolean;
+  end;
+
+constructor TTvNode.Create(AKind: TTvKind; const AText: string);
+begin
+  inherited Create;
+  Kind := AKind;
+  Text := AText;
+end;
+
+destructor TTvNode.Destroy;
+var
+  i: Integer;
+begin
+  for i := 0 to Count - 1 do
+    Kids[i].Free;
+  inherited Destroy;
+end;
+
+procedure TTvNode.Add(const Key: string; Kid: TTvNode);
+begin
+  if Count = Length(Kids) then
+  begin
+    SetLength(Kids, Count * 2 + 4);
+    SetLength(Keys, Count * 2 + 4);
+  end;
+  Kids[Count] := Kid;
+  Keys[Count] := Key;
+  Inc(Count);
+end;
+
+function TTvNode.IndexOf(const Key: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to Count - 1 do
+    if Keys[i] = Key then
+      Exit(i);
+  Result := -1;
+end;
+
+function TTvNode.Find(const Key: string): TTvNode;
+var
+  i: Integer;
+begin
+  i := IndexOf(Key);
+  if i < 0 then
+    Result := nil
+  else
+    Result := Kids[i];
+end;
+
+function TTvNode.Take(Index: Integer): TTvNode;
+begin
+  Result := Kids[Index];
+  Kids[Index] := nil;
+end;
+
+function TvIsWs(C: Char): Boolean;
+begin
+  Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13);
+end;
+
+procedure TvSkipWs(var R: TTvReader);
+begin
+  while (R.P <= Length(R.S)) and TvIsWs(R.S[R.P]) do
+    Inc(R.P);
+end;
+
+function TvHex4(const S: string; At: Integer; out Cp: Integer): Boolean;
+var
+  k, H: Integer;
+begin
+  Cp := 0;
+  Result := False;
+  if At + 3 > Length(S) then
+    Exit;
+  for k := At to At + 3 do
+  begin
+    H := HexVal(S[k]);
+    if H < 0 then
+      Exit;
+    Cp := Cp * 16 + H;
+  end;
+  Result := True;
+end;
+
+{ A JSON string at R.P (its opening quote), unescaped. What it decodes to
+  is never longer than what it was written as, so one buffer that size
+  holds it. }
+function TvReadString(var R: TTvReader; out V: string): Boolean;
+var
+  Stop, i, Len, Cp {$IFDEF FPC}, Lo{$ENDIF}: Integer;
+  Buf: string;
+
+  procedure Put(C: Char);
+  begin
+    Inc(Len);
+    Buf[Len] := C;
+  end;
+
+  procedure PutCp(Code: Integer);
+  begin
+    {$IFDEF FPC}
+    if Code < $80 then
+      Put(Chr(Code))
+    else if Code < $800 then
+    begin
+      Put(Chr($C0 or (Code shr 6)));
+      Put(Chr($80 or (Code and $3F)));
+    end
+    else if Code < $10000 then
+    begin
+      Put(Chr($E0 or (Code shr 12)));
+      Put(Chr($80 or ((Code shr 6) and $3F)));
+      Put(Chr($80 or (Code and $3F)));
+    end
+    else
+    begin
+      Put(Chr($F0 or (Code shr 18)));
+      Put(Chr($80 or ((Code shr 12) and $3F)));
+      Put(Chr($80 or ((Code shr 6) and $3F)));
+      Put(Chr($80 or (Code and $3F)));
+    end;
+    {$ELSE}
+    { UTF-16: one code unit; a pair of \u surrogates is two of them }
+    Put(Char(Code));
+    {$ENDIF}
+  end;
+
+begin
+  Result := False;
+  V := '';
+  Inc(R.P);
+  Stop := R.P;
+  while (Stop <= Length(R.S)) and (R.S[Stop] <> '"') do
+    if R.S[Stop] = '\' then
+      Inc(Stop, 2)
+    else
+      Inc(Stop);
+  if Stop > Length(R.S) then
+    Exit;
+  SetLength(Buf, Stop - R.P);
+  Len := 0;
+  i := R.P;
+  while i < Stop do
+  begin
+    if R.S[i] <> '\' then
+    begin
+      Put(R.S[i]);
+      Inc(i);
+      Continue;
+    end;
+    case R.S[i + 1] of
+      '"', '\', '/': Put(R.S[i + 1]);
+      'b': Put(#8);
+      'f': Put(#12);
+      'n': Put(#10);
+      'r': Put(#13);
+      't': Put(#9);
+      'u':
+        begin
+          if not TvHex4(R.S, i + 2, Cp) then
+            Exit;
+          Inc(i, 6);
+          {$IFDEF FPC}
+          { UTF-8 wants the code point: a pair of \u surrogates is one, and
+            a surrogate alone is no character at all }
+          if (Cp >= $D800) and (Cp <= $DBFF) and (i + 5 < Stop) and
+             (R.S[i] = '\') and (R.S[i + 1] = 'u') and
+             TvHex4(R.S, i + 2, Lo) and (Lo >= $DC00) and (Lo <= $DFFF) then
+          begin
+            Cp := $10000 + ((Cp - $D800) shl 10) + (Lo - $DC00);
+            Inc(i, 6);
+          end
+          else if (Cp >= $D800) and (Cp <= $DFFF) then
+            Cp := $FFFD;
+          {$ENDIF}
+          PutCp(Cp);
+          Continue;
+        end;
+    else
+      Exit;
+    end;
+    Inc(i, 2);
+  end;
+  SetLength(Buf, Len);
+  V := Buf;
+  R.P := Stop + 1;
+  Result := True;
+end;
+
+function TvNumChar(C: Char): Boolean;
+begin
+  Result := ((C >= '0') and (C <= '9')) or (C = '.') or (C = 'e') or
+    (C = 'E') or (C = '+') or (C = '-');
+end;
+
+function TvCloses(Kind: TTvKind; C: Char): Boolean;
+begin
+  Result := ((Kind = tkObj) and (C = '}')) or ((Kind = tkArr) and (C = ']'));
+end;
+
+function TvReadValue(var R: TTvReader): TTvNode;
+var
+  Start: Integer;
+  Key, V: string;
+  Kid: TTvNode;
+  Digits, Ok: Boolean;
+begin
+  Result := nil;
+  TvSkipWs(R);
+  if (R.P > Length(R.S)) or (R.Depth > 200) then
+    Exit;
+  case R.S[R.P] of
+    '{', '[':
+      begin
+        if R.S[R.P] = '{' then
+          Result := TTvNode.Create(tkObj, '')
+        else
+          Result := TTvNode.Create(tkArr, '');
+        Inc(R.P);
+        Inc(R.Depth);
+        TvSkipWs(R);
+        if (R.P <= Length(R.S)) and TvCloses(Result.Kind, R.S[R.P]) then
+        begin
+          Inc(R.P);
+          Dec(R.Depth);
+          Exit;
+        end;
+        Ok := False;
+        while True do
+        begin
+          Key := '';
+          if Result.Kind = tkObj then
+          begin
+            TvSkipWs(R);
+            if (R.P > Length(R.S)) or (R.S[R.P] <> '"') or
+               not TvReadString(R, Key) then
+              Break;
+            TvSkipWs(R);
+            if (R.P > Length(R.S)) or (R.S[R.P] <> ':') then
+              Break;
+            Inc(R.P);
+          end;
+          Kid := TvReadValue(R);
+          if Kid = nil then
+            Break;
+          Result.Add(Key, Kid);
+          TvSkipWs(R);
+          if R.P > Length(R.S) then
+            Break;
+          if R.S[R.P] = ',' then
+          begin
+            Inc(R.P);
+            Continue;
+          end;
+          if TvCloses(Result.Kind, R.S[R.P]) then
+          begin
+            Inc(R.P);
+            Ok := True;
+          end;
+          Break;
+        end;
+        Dec(R.Depth);
+        if not Ok then
+          FreeAndNil(Result);
+      end;
+    '"':
+      if TvReadString(R, V) then
+        Result := TTvNode.Create(tkStr, V);
+    't', 'f', 'n':
+      if Copy(R.S, R.P, 4) = 'true' then
+      begin
+        Result := TTvNode.Create(tkBool, 'true');
+        Inc(R.P, 4);
+      end
+      else if Copy(R.S, R.P, 5) = 'false' then
+      begin
+        Result := TTvNode.Create(tkBool, 'false');
+        Inc(R.P, 5);
+      end
+      else if Copy(R.S, R.P, 4) = 'null' then
+      begin
+        Result := TTvNode.Create(tkNull, 'null');
+        Inc(R.P, 4);
+      end;
+  else
+    begin
+      Start := R.P;
+      Digits := False;
+      while (R.P <= Length(R.S)) and TvNumChar(R.S[R.P]) do
+      begin
+        if (R.S[R.P] >= '0') and (R.S[R.P] <= '9') then
+          Digits := True;
+        Inc(R.P);
+      end;
+      if Digits then
+        Result := TTvNode.Create(tkNum, Copy(R.S, Start, R.P - Start));
+    end;
+  end;
+end;
+
+{ The value when the text is one JSON object or list (and nothing after
+  it); nil for anything else. }
+function TvParseText(const S: string): TTvNode;
+var
+  R: TTvReader;
+begin
+  Result := nil;
+  R.S := S;
+  R.P := 1;
+  R.Depth := 0;
+  TvSkipWs(R);
+  if (R.P > Length(S)) or ((S[R.P] <> '{') and (S[R.P] <> '[')) then
+    Exit;
+  Result := TvReadValue(R);
+  if Result = nil then
+    Exit;
+  TvSkipWs(R);
+  if R.P <= Length(S) then
+    FreeAndNil(Result);
+end;
+
+function TvIsMcpType(const T: string): Boolean;
+begin
+  Result := (T = 'text') or (T = 'image') or (T = 'audio') or
+    (T = 'resource') or (T = 'resource_link');
+end;
+
+(* An MCP tool result: {"content": [{"type": "text", ...}, ...]} and only
+   the keys the protocol puts beside it. *)
+function TvIsMcp(N: TTvNode): Boolean;
+var
+  i: Integer;
+  C, T: TTvNode;
+begin
+  Result := False;
+  if N.Kind <> tkObj then
+    Exit;
+  for i := 0 to N.Count - 1 do
+    if (N.Keys[i] <> 'content') and (N.Keys[i] <> 'isError') and
+       (N.Keys[i] <> 'structuredContent') and (N.Keys[i] <> '_meta') then
+      Exit;
+  C := N.Find('content');
+  if (C = nil) or (C.Kind <> tkArr) or (C.Count = 0) then
+    Exit;
+  for i := 0 to C.Count - 1 do
+  begin
+    if C.Kids[i].Kind <> tkObj then
+      Exit;
+    T := C.Kids[i].Find('type');
+    if (T = nil) or (T.Kind <> tkStr) or not TvIsMcpType(T.Text) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function TvMimeOk(const M: string): Boolean;
+var
+  i: Integer;
+  C: Char;
+begin
+  Result := False;
+  if (Length(M) <= 6) or (LowerCase(Copy(M, 1, 6)) <> 'image/') then
+    Exit;
+  for i := 7 to Length(M) do
+  begin
+    C := M[i];
+    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+            ((C >= '0') and (C <= '9')) or (C = '.') or (C = '+') or
+            (C = '-')) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function TvStrField(N: TTvNode; const Key: string): TTvNode;
+begin
+  Result := N.Find(Key);
+  if (Result <> nil) and (Result.Kind <> tkStr) then
+    Result := nil;
+end;
+
+function TvUnwrap(N: TTvNode; Depth: Integer): TTvNode; forward;
+
+{ An MCP result as what it holds. Frees N. }
+function TvUnwrapMcp(N: TTvNode; Depth: Integer): TTvNode;
+var
+  C, It, F, Held, Part: TTvNode;
+  i, Sc: Integer;
+  T, Txt: string;
+  IsErr: Boolean;
+begin
+  C := N.Find('content');
+  Held := TTvNode.Create(tkArr, '');
+  for i := 0 to C.Count - 1 do
+  begin
+    It := C.Kids[i];
+    T := It.Find('type').Text;
+    if T = 'text' then
+    begin
+      F := It.Find('text');
+      Txt := '';
+      if (F <> nil) and (F.Kind in [tkStr, tkNum, tkBool]) then
+        Txt := F.Text;
+      Part := TvUnwrap(TTvNode.Create(tkStr, Txt), Depth + 1);
+    end
+    else if (T = 'image') and (TvStrField(It, 'data') <> nil) then
+    begin
+      F := TvStrField(It, 'mimeType');
+      if (F <> nil) and TvMimeOk(F.Text) then
+        Txt := F.Text
+      else
+        Txt := 'image/png';
+      Part := TTvNode.Create(tkImg, 'data:' + Txt + ';base64,' +
+        TvStrField(It, 'data').Text);
+    end
+    else if (T = 'resource_link') and (TvStrField(It, 'uri') <> nil) then
+      Part := TTvNode.Create(tkStr, TvStrField(It, 'uri').Text)
+    else
+      Part := TvUnwrap(C.Take(i), Depth + 1);
+    Held.Add('', Part);
+  end;
+  if Held.Count = 1 then
+  begin
+    Part := Held.Take(0);
+    Held.Free;
+    Held := Part;
+  end;
+  F := N.Find('isError');
+  IsErr := (F <> nil) and (F.Kind = tkBool) and (F.Text = 'true');
+  Sc := N.IndexOf('structuredContent');
+  if not IsErr and (Sc < 0) then
+    Result := Held
+  else
+  begin
+    Result := TTvNode.Create(tkObj, '');
+    if IsErr then
+      Result.Add('isError', TTvNode.Create(tkBool, 'true'));
+    Result.Add('content', Held);
+    if Sc >= 0 then
+      Result.Add('structuredContent', TvUnwrap(N.Take(Sc), Depth + 1));
+  end;
+  N.Free;
+end;
+
+{ N with what is packed into it taken out: a string that is a JSON object
+  or list becomes that value, an MCP result what it holds. Returns what
+  takes N's place: N itself, or N freed and its replacement. }
+function TvUnwrap(N: TTvNode; Depth: Integer): TTvNode;
+var
+  P: TTvNode;
+  i: Integer;
+begin
+  Result := N;
+  if Depth > 8 then
+    Exit;
+  case N.Kind of
+    tkStr:
+      begin
+        P := TvParseText(N.Text);
+        if P <> nil then
+        begin
+          N.Free;
+          Result := TvUnwrap(P, Depth + 1);
+        end;
+      end;
+    tkObj, tkArr:
+      if TvIsMcp(N) then
+        Result := TvUnwrapMcp(N, Depth)
+      else
+        for i := 0 to N.Count - 1 do
+          N.Kids[i] := TvUnwrap(N.Kids[i], Depth + 1);
+  end;
+end;
+
+function StripAnsiText(const S: string): string;
+var
+  i, j, Len: Integer;
+begin
+  if Pos(#27, S) = 0 then
+    Exit(S);
+  SetLength(Result, Length(S));
+  Len := 0;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = #27) and (i < Length(S)) and (S[i + 1] = '[') then
+    begin
+      j := i + 2;
+      while (j <= Length(S)) and (((S[j] >= '0') and (S[j] <= '9')) or
+            (S[j] = ';') or (S[j] = '?')) do
+        Inc(j);
+      if (j <= Length(S)) and (((S[j] >= 'A') and (S[j] <= 'Z')) or
+         ((S[j] >= 'a') and (S[j] <= 'z'))) then
+      begin
+        i := j + 1;
+        Continue;
+      end;
+    end;
+    Inc(Len);
+    Result[Len] := S[i];
+    Inc(i);
+  end;
+  SetLength(Result, Len);
+end;
+
+function TvUrlChar(C: Char): Boolean;
+begin
+  Result := (C > ' ') and (C <> '"') and (C <> '''') and (C <> '<') and
+    (C <> '>');
+end;
+
+function TvIsUrl(const S: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  if not (SameText(Copy(S, 1, 7), 'http://') or
+          SameText(Copy(S, 1, 8), 'https://')) or (Length(S) <= 8) then
+    Exit;
+  for i := 1 to Length(S) do
+    if not TvUrlChar(S[i]) then
+      Exit;
+  Result := True;
+end;
+
+{ Whether a key names a picture: cover, coverUrl, image_url, thumbnails,
+  og:image, art -- a word of it starts with one of the names ("art"
+  whole, so start and part are not). }
+function TvPictureKey(const Key: string): Boolean;
+const
+  Hints: array[0..13] of string = ('cover', 'image', 'img', 'thumb', 'icon',
+    'avatar', 'picture', 'photo', 'poster', 'logo', 'banner', 'sprite',
+    'artwork', 'screenshot');
+var
+  i, Start, h: Integer;
+  W: string;
+  C, Prev: Char;
+begin
+  Result := False;
+  Start := 1;
+  for i := 1 to Length(Key) + 1 do
+  begin
+    if i <= Length(Key) then
+    begin
+      C := Key[i];
+      if i > 1 then
+        Prev := Key[i - 1]
+      else
+        Prev := ' ';
+      { a word ends before a character that is no letter or digit, and
+        before a capital that follows a small letter (coverUrl) }
+      if (((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9')) or
+          ((C >= 'A') and (C <= 'Z'))) and
+         not ((C >= 'A') and (C <= 'Z') and (Prev >= 'a') and (Prev <= 'z')) then
+        Continue;
+    end;
+    W := LowerCase(Copy(Key, Start, i - Start));
+    if W = 'art' then
+      Exit(True);
+    for h := 0 to High(Hints) do
+      if Copy(W, 1, Length(Hints[h])) = Hints[h] then
+        Exit(True);
+    if (i <= Length(Key)) and (Key[i] >= 'A') and (Key[i] <= 'Z') then
+      Start := i
+    else
+      Start := i + 1;
+  end;
+end;
+
+function ToolImageUrl(const Url, Key: string): Boolean;
+var
+  Path, Ext: string;
+  i, Dot: Integer;
+begin
+  Result := False;
+  if not TvIsUrl(Url) then
+    Exit;
+  { the path: after the host, before ? or # }
+  Path := Copy(Url, Pos('//', Url) + 2, MaxInt);
+  i := Pos('/', Path);
+  if i = 0 then
+    Path := ''
+  else
+    Path := Copy(Path, i, MaxInt);
+  for i := 1 to Length(Path) do
+    if (Path[i] = '?') or (Path[i] = '#') then
+    begin
+      Path := Copy(Path, 1, i - 1);
+      Break;
+    end;
+  { its last segment's extension }
+  i := Length(Path);
+  while (i > 0) and (Path[i] <> '/') do
+    Dec(i);
+  Path := Copy(Path, i + 1, MaxInt);
+  Dot := 0;
+  for i := Length(Path) downto 1 do
+    if Path[i] = '.' then
+    begin
+      Dot := i;
+      Break;
+    end;
+  if Dot > 0 then
+  begin
+    Ext := LowerCase(Copy(Path, Dot + 1, MaxInt));
+    Exit((Ext = 'png') or (Ext = 'jpg') or (Ext = 'jpeg') or (Ext = 'gif') or
+      (Ext = 'webp') or (Ext = 'bmp'));
+  end;
+  Result := TvPictureKey(Key);
+end;
+
+procedure TvLine(var O: TTvOut; const S: string);
+begin
+  if O.N = Length(O.Lines) then
+    SetLength(O.Lines, O.N * 2 + 16);
+  O.Lines[O.N] := S;
+  Inc(O.N);
+end;
+
+procedure TvImage(var O: TTvOut; const Src: string);
+var
+  i: Integer;
+begin
+  if O.NImg >= TV_MAX_IMAGES then
+    Exit;
+  for i := 0 to O.NImg - 1 do
+    if O.Images[i] = Src then
+      Exit;
+  SetLength(O.Images, O.NImg + 1);
+  O.Images[O.NImg] := Src;
+  Inc(O.NImg);
+end;
+
+{ data:image/png;base64,... (no SVG: Studio cannot draw it) }
+function TvIsDataImage(const S: string): Boolean;
+var
+  Semi: Integer;
+begin
+  Result := False;
+  if Copy(S, 1, 11) <> 'data:image/' then
+    Exit;
+  Semi := Pos(';base64,', S);
+  Result := (Semi > 6) and TvMimeOk(Copy(S, 6, Semi - 6)) and
+    (Pos('svg', LowerCase(Copy(S, 6, Semi - 6))) = 0);
+end;
+
+{ S cut at TV_MAX_STR, not inside a character; More gets how many
+  characters were left out. }
+function TvCut(const S: string; out More: Integer): string;
+var
+  N: Integer;
+begin
+  More := 0;
+  if Length(S) <= TV_MAX_STR then
+    Exit(S);
+  N := TV_MAX_STR;
+  {$IFDEF FPC}
+  while (N > 0) and ((Ord(S[N + 1]) and $C0) = $80) do
+    Dec(N);
+  {$ELSE}
+  if (Ord(S[N]) >= $D800) and (Ord(S[N]) <= $DBFF) then
+    Dec(N);
+  {$ENDIF}
+  More := Length(S) - N;
+  Result := Copy(S, 1, N);
+end;
+
+function TvMoreChars(More: Integer): string;
+begin
+  Result := TEXT_ELLIPSIS + ' ' + GroupThousands(More) +
+    ' more characters (Raw has them all)';
+end;
+
+{ The http(s) URLs in plain text that are pictures, an image each. A URL
+  ends where the chat's links end: trailing . , ; : ! ? * _ ~ are the
+  sentence's, not the address's. }
+procedure TvTextImages(var O: TTvOut; const S: string);
+var
+  i, j: Integer;
+  U: string;
+begin
+  i := 1;
+  while (i <= Length(S)) and (O.NImg < TV_MAX_IMAGES) do
+  begin
+    if ((S[i] = 'h') or (S[i] = 'H')) and
+       (SameText(Copy(S, i, 7), 'http://') or
+        SameText(Copy(S, i, 8), 'https://')) then
+    begin
+      j := i;
+      while (j <= Length(S)) and TvUrlChar(S[j]) and (S[j] <> ')') and
+            (S[j] <> ']') do
+        Inc(j);
+      U := Copy(S, i, j - i);
+      while (U <> '') and (Pos(U[Length(U)], '.,;:!?*_~') > 0) do
+        SetLength(U, Length(U) - 1);
+      if ToolImageUrl(U, '') then
+        TvImage(O, U);
+      i := j;
+    end
+    else
+      Inc(i);
+  end;
+end;
+
+function TvIsBlock(const S: string): Boolean;
+begin
+  Result := (Length(S) > 160) or (Pos(#10, S) > 0) or (Pos(#13, S) > 0);
+end;
+
+function TvIsCodeKey(const K: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(K);
+  Result := (L = 'code') or (L = 'script') or (L = 'command') or
+    (L = 'cmd') or (L = 'source') or (L = 'body');
+end;
+
+{ The language an object names (lang, else language); '' if none. }
+function TvLangOf(N: TTvNode): string;
+var
+  F: TTvNode;
+begin
+  Result := '';
+  F := TvStrField(N, 'lang');
+  if F = nil then
+    F := TvStrField(N, 'language');
+  if F <> nil then
+    Result := F.Text;
+end;
+
+{ Whether the object's lang labels one of its blocks, and so is not shown
+  again as a member of its own. }
+function TvLabelsBlock(N: TTvNode): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to N.Count - 1 do
+    if TvIsCodeKey(N.Keys[i]) and (N.Kids[i].Kind = tkStr) and
+       TvIsBlock(N.Kids[i].Text) then
+      Exit(True);
+end;
+
+function TvLeafText(N: TTvNode): string;
+begin
+  if (N.Kind = tkStr) and (N.Text = '') then
+    Result := '""'
+  else
+    Result := N.Text;
+end;
+
+{ A short list of plain values, "[1, 2, three]"; '' when it is not one. }
+function TvInlineList(N: TTvNode): string;
+var
+  i: Integer;
+  K: TTvNode;
+begin
+  Result := '';
+  if (N.Kind <> tkArr) or (N.Count = 0) or (N.Count > 12) then
+    Exit;
+  for i := 0 to N.Count - 1 do
+  begin
+    K := N.Kids[i];
+    if not ((K.Kind in [tkNum, tkBool]) or
+            ((K.Kind = tkStr) and (Length(K.Text) <= 40) and
+             not TvIsBlock(K.Text) and not TvIsUrl(K.Text) and
+             not TvIsDataImage(K.Text))) then
+      Exit('');
+    if i > 0 then
+      Result := Result + ', ';
+    Result := Result + TvLeafText(K);
+  end;
+  Result := '[' + Result + ']';
+end;
+
+function TvItems(N: Integer): string;
+begin
+  if N = 1 then
+    Result := '1 item'
+  else
+    Result := GroupThousands(N) + ' items';
+end;
+
+procedure TvKids(var O: TTvOut; N: TTvNode; Indent: Integer;
+  const Lang, NKey: string); forward;
+
+{ One member, after Indent spaces: "key: value" in an object, "- value" in
+  a list. PKey is the key of the container it is in, so thumbnails[] and
+  images[].url count as pictures by name too. }
+procedure TvMember(var O: TTvOut; const Key: string; InList: Boolean;
+  V: TTvNode; Indent: Integer; const Lang, PKey: string);
+var
+  Lead, Pad, Cut, Hint: string;
+  More, i, Start, First: Integer;
+begin
+  Pad := StringOfChar(' ', Indent);
+  if InList then
+  begin
+    Lead := '-';
+    Hint := PKey;
+  end
+  else
+  begin
+    Lead := Key + ':';
+    Hint := Key + ' ' + PKey;
+  end;
+  case V.Kind of
+    tkImg:
+      begin
+        TvLine(O, Pad + Lead + ' (picture)');
+        TvImage(O, V.Text);
+      end;
+    tkStr:
+      if TvIsDataImage(V.Text) then
+      begin
+        TvLine(O, Pad + Lead + ' (picture)');
+        TvImage(O, V.Text);
+      end
+      else if TvIsBlock(V.Text) then
+      begin
+        if not InList and (Lang <> '') and TvIsCodeKey(Key) then
+          Lead := Key + ' (' + Lang + '):';
+        TvLine(O, Pad + Lead);
+        Cut := TvCut(V.Text, More);
+        Cut := StringReplace(Cut, #13#10, #10, [rfReplaceAll]);
+        Cut := StringReplace(Cut, #13, #10, [rfReplaceAll]);
+        if (More = 0) and (Cut <> '') and (Cut[Length(Cut)] = #10) then
+          SetLength(Cut, Length(Cut) - 1);
+        Start := 1;
+        for i := 1 to Length(Cut) + 1 do
+          if (i > Length(Cut)) or (Cut[i] = #10) then
+          begin
+            TvLine(O, Pad + '  ' + G_BAR + ' ' + Copy(Cut, Start, i - Start));
+            Start := i + 1;
+          end;
+        if More > 0 then
+          TvLine(O, Pad + '  ' + TvMoreChars(More));
+        if O.IsResult then
+          TvTextImages(O, V.Text);
+      end
+      else
+      begin
+        TvLine(O, Pad + Lead + ' ' + TvLeafText(V));
+        if O.IsResult then
+        begin
+          if ToolImageUrl(V.Text, Hint) then
+            TvImage(O, V.Text)
+          else if not TvIsUrl(V.Text) then
+            TvTextImages(O, V.Text);
+        end;
+      end;
+    tkArr, tkObj:
+      if V.Count = 0 then
+      begin
+        if V.Kind = tkArr then
+          TvLine(O, Pad + Lead + ' []')
+        else
+          TvLine(O, Pad + Lead + ' {}');
+      end
+      else if TvInlineList(V) <> '' then
+        TvLine(O, Pad + Lead + ' ' + TvInlineList(V))
+      else if (V.Kind = tkObj) and InList then
+      begin
+        { "- id: 1", the rest of the object under it }
+        First := O.N;
+        TvKids(O, V, Indent + 2, Lang, PKey);
+        if First < O.N then
+          O.Lines[First] := Pad + '- ' + Copy(O.Lines[First], Indent + 3, MaxInt);
+      end
+      else
+      begin
+        if V.Kind = tkArr then
+          TvLine(O, Pad + Lead + ' ' + TvItems(V.Count))
+        else
+          TvLine(O, Pad + Lead);
+        if InList then
+          TvKids(O, V, Indent + 2, Lang, PKey)
+        else
+          TvKids(O, V, Indent + 2, Lang, Key);
+      end;
+  else
+    TvLine(O, Pad + Lead + ' ' + TvLeafText(V));
+  end;
+end;
+
+procedure TvKids(var O: TTvOut; N: TTvNode; Indent: Integer;
+  const Lang, NKey: string);
+var
+  i, Shown: Integer;
+  SubLang: string;
+  SkipLang: Boolean;
+begin
+  SubLang := Lang;
+  SkipLang := False;
+  if N.Kind = tkObj then
+  begin
+    if TvLangOf(N) <> '' then
+      SubLang := TvLangOf(N);
+    SkipLang := TvLabelsBlock(N);
+  end;
+  Shown := 0;
+  for i := 0 to N.Count - 1 do
+  begin
+    if SkipLang and ((N.Keys[i] = 'lang') or (N.Keys[i] = 'language')) and
+       (N.Kids[i].Kind = tkStr) then
+      Continue;
+    if Shown >= TV_MAX_ITEMS then
+    begin
+      TvLine(O, StringOfChar(' ', Indent) + TEXT_ELLIPSIS + ' ' +
+        GroupThousands(N.Count - i) + ' more (Raw has them all)');
+      Break;
+    end;
+    TvMember(O, N.Keys[i], N.Kind = tkArr, N.Kids[i], Indent, SubLang, NKey);
+    Inc(Shown);
+  end;
+end;
+
+function TvJoin(const O: TTvOut): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := 0 to O.N - 1 do
+  begin
+    if i > 0 then
+      Result := Result + sLineBreak;
+    Result := Result + O.Lines[i];
+  end;
+end;
+
+function ToolPartView(const RawText: string; Kind: TToolPartKind): TToolPartView;
+var
+  Root: TTvNode;
+  O: TTvOut;
+  More: Integer;
+begin
+  Result.Raw := StripAnsiText(RawText);
+  Result.Text := Result.Raw;
+  Result.Drawn := False;
+  Result.Images := nil;
+  if Kind = tpError then
+    Exit;
+  O.Lines := nil;
+  O.N := 0;
+  O.Images := nil;
+  O.NImg := 0;
+  O.IsResult := Kind = tpResult;
+  if Length(Result.Raw) > TV_MAX_TREE then
+    Exit;
+  Root := TvParseText(Result.Raw);
+  if Root = nil then
+  begin
+    if O.IsResult then
+      TvTextImages(O, Result.Raw);
+    Result.Images := O.Images;
+    Exit;
+  end;
+  Root := TvUnwrap(Root, 0);
+  try
+    case Root.Kind of
+      tkStr:
+        begin
+          Result.Text := TvCut(Root.Text, More);
+          if More > 0 then
+            Result.Text := Result.Text + sLineBreak + TvMoreChars(More);
+          Result.Drawn := True;
+          if TvIsDataImage(Root.Text) then
+          begin
+            Result.Text := '(picture)';
+            TvImage(O, Root.Text);
+          end
+          else if O.IsResult then
+            TvTextImages(O, Root.Text);
+        end;
+      tkImg:
+        begin
+          Result.Text := '(picture)';
+          Result.Drawn := True;
+          TvImage(O, Root.Text);
+        end;
+      tkObj, tkArr:
+        if Root.Count > 0 then
+        begin
+          TvKids(O, Root, 0, '', '');
+          Result.Text := TvJoin(O);
+          Result.Drawn := True;
+        end;
+    else
+      begin
+        Result.Text := Root.Text;
+        Result.Drawn := True;
+      end;
+    end;
+    Result.Images := O.Images;
+  finally
+    Root.Free;
+  end;
 end;
 
 end.

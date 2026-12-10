@@ -434,7 +434,18 @@ type
     FChatWindowTurns: Integer;
     FChatRenderedFirst: Integer;
     FChatKeepTop: Boolean;
+    { >= 0: the next build keeps the transcript scrolled here (a tool
+      part's Raw, which builds its turn again, must not jump to the end) }
+    FChatKeepScrollY: Single;
     FStreamUpdateSeq: Integer;
+    { A tool card's parts (args, result, error): each one's text as it came
+      by its key (Copy), the ones shown Raw, and the pictures they hold --
+      fetched once each and kept small, or the fetch's state (1 loading,
+      2 failed). A part's key is session|turn|card|label. }
+    FToolPartRaw: TDictionary<string, string>;
+    FToolPartRawShown: TDictionary<string, Boolean>;
+    FToolImages: TObjectDictionary<string, TBitmap>;
+    FToolImageState: TDictionary<string, Integer>;
     { the line a turn in flight shows at the foot of the transcript }
     FThinkingRow: TLayout;
     FThinkingLabel: TLabel;
@@ -791,6 +802,12 @@ type
     procedure ChatToolsToggleClick(Sender: TObject);
     procedure ChatTranscriptChange(Sender: TObject);
     procedure ChatTurnActionClick(Sender: TObject);
+    procedure ToolPartActionClick(Sender: TObject);
+    procedure ToolImageClick(Sender: TObject);
+    procedure RequestToolImage(const Src: string);
+    procedure LoadToolImage(const Src: string; const Bytes: TBytes);
+    procedure FillToolImageFrame(Frame: TRectangle);
+    procedure ShowToolImage(const Src: string);
     procedure NavTabMouseEnter(Sender: TObject);
     procedure NavTabMouseLeave(Sender: TObject);
     procedure NavTabMouseDown(Sender: TObject; Button: TMouseButton;
@@ -1325,6 +1342,11 @@ var
 implementation
 
 {$R *.fmx}
+
+var
+  { False once the form is gone: a picture still downloading then has no
+    one to give itself to (RequestToolImage) }
+  GToolImagesAlive: Boolean = False;
 
 const
   DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
@@ -2574,6 +2596,12 @@ begin
   FEndpointEdits := TDictionary<string, TEdit>.Create;
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
   FPaneMemos := TDictionary<string, TMemo>.Create;
+  FToolPartRaw := TDictionary<string, string>.Create;
+  FToolPartRawShown := TDictionary<string, Boolean>.Create;
+  FToolImages := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
+  FToolImageState := TDictionary<string, Integer>.Create;
+  FChatKeepScrollY := -1;
+  GToolImagesAlive := True;
   FTabNotices := TDictionary<string, TLabel>.Create;
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
@@ -2646,6 +2674,12 @@ begin
   FreeAndNil(FBgAwayChecks);
   FNavButtons.Free;
   FPaneMemos.Free;
+  { a picture still downloading finds the form gone and drops it }
+  GToolImagesAlive := False;
+  FToolPartRaw.Free;
+  FToolPartRawShown.Free;
+  FToolImages.Free;
+  FToolImageState.Free;
   FTabNotices.Free;
   FEndpointMethodCombos.Free;
   FEndpointEdits.Free;
@@ -32741,42 +32775,112 @@ var
       caller can size the panel to its children instead of guessing. }
     function IsPlainAscii(const Text: string): Boolean;
     { Character count only models width for single-column ASCII. A tab has
-      no fixed width either, so it is refused with the rest. }
+      no fixed width either, so it is refused with the rest. The box rule a
+      tool part's block hangs from and the ellipsis of what was cut are one
+      column wide in the code face, so they pass. }
     var
       I: Integer;
     begin
       for I := 1 to Length(Text) do
-        if (Text[I] > #126) or (Text[I] = #9) then
+        if ((Text[I] > #126) and not (((Text[I] >= #$2500) and
+            (Text[I] <= #$257F)) or (Text[I] = #$2026))) or (Text[I] = #9) then
           Exit(False);
       Result := True;
     end;
 
     function AddToolDetailSection(Host: TFmxObject; const TitleText,
-      DetailText: string): Single;
-    { A TMemo is by far the most expensive control the transcript builds --
+      DetailText: string; PartKind: TToolPartKind;
+      const PartKey: string): Single;
+    { One part of a tool card: its label with Raw (when it is drawn) and
+      Copy, then the part for reading (ToolPartView: JSON as indented lines,
+      an MCP result unwrapped, a script as a block) or as it came, and a
+      result's pictures. Returns the vertical space it takes, so the caller
+      sizes the panel to its children instead of guessing.
+
+      A TMemo is by far the most expensive control the transcript builds --
       model, presentation layer, two scroll bars and a caret each -- and an
-      expanded transcript wants three per tool call. Output short enough to
+      expanded transcript wants three per tool call. Text short enough to
       fit without scrolling gets a TLabel instead, which is most of them and
       costs a fraction; anything long keeps the memo so it stays scrollable
       and selectable. }
     const
       SECTION_LINE_H = 18;
       NO_SCROLL_LINES = 9;      { fits inside the 190px memo cap }
+      PIC_W = 160;
+      PIC_H = 110;
+      PIC_GAP = 8;
     var
       Body: TControl;
       BodyHeight: Single;
+      Btn: TButton;
+      Frame: TRectangle;
+      I: Integer;
       Lines: Integer;
       Memo: TMemo;
+      PerRow: Integer;
+      Pic: TImage;
+      PicNote: TLabel;
+      Pics: TFlowLayout;
+      Rows: Integer;
       SectionLabel: TLabel;
+      Shown: string;
+      ShowRaw: Boolean;
       TextLabel: TLabel;
+      TitleRow: TLayout;
+      View: TToolPartView;
     begin
       Result := 0;
       if Trim(DetailText) = '' then
         Exit;
-      SectionLabel := TLabel.Create(Host);
-      SectionLabel.Parent := Host;
-      SectionLabel.Align := TAlignLayout.Top;
-      SectionLabel.Height := ROW_TEXT;
+      View := ToolPartView(DetailText, PartKind);
+      FToolPartRaw.AddOrSetValue(PartKey, View.Raw);
+      ShowRaw := View.Drawn and FToolPartRawShown.ContainsKey(PartKey);
+      if View.Drawn and not ShowRaw then
+        Shown := View.Text
+      else
+        Shown := View.Raw;
+
+      TitleRow := TLayout.Create(Host);
+      TitleRow.Parent := Host;
+      TitleRow.Align := TAlignLayout.Top;
+      TitleRow.Height := ROW_TEXT;
+      { the buttons first, so they take the right edge }
+      Btn := TButton.Create(TitleRow);
+      Btn.Parent := TitleRow;
+      Btn.Align := TAlignLayout.Right;
+      Btn.Width := 52;
+      Btn.Text := 'Copy';
+      Btn.Hint := 'Copy it as it came';
+      Btn.ShowHint := True;
+      Btn.TagString := 'copy' + #9 + PartKey;
+      Btn.OnClick := ToolPartActionClick;
+      SetControlMargins(Btn, GAP_XS, 1, 0, 1);
+      StyleButton(Btn, False);
+      if View.Drawn then
+      begin
+        Btn := TButton.Create(TitleRow);
+        Btn.Parent := TitleRow;
+        Btn.Align := TAlignLayout.Right;
+        Btn.Width := 80;
+        if ShowRaw then
+        begin
+          Btn.Text := 'Formatted';
+          Btn.Hint := 'Show it laid out for reading';
+        end
+        else
+        begin
+          Btn.Text := 'Raw';
+          Btn.Hint := 'Show it exactly as it came';
+        end;
+        Btn.ShowHint := True;
+        Btn.TagString := 'raw' + #9 + PartKey;
+        Btn.OnClick := ToolPartActionClick;
+        SetControlMargins(Btn, GAP_XS, 1, 0, 1);
+        StyleButton(Btn, False);
+      end;
+      SectionLabel := TLabel.Create(TitleRow);
+      SectionLabel.Parent := TitleRow;
+      SectionLabel.Align := TAlignLayout.Client;
       SectionLabel.HitTest := False;
       SectionLabel.Text := TitleText;
       StyleLabel(SectionLabel, UI_MUTED, TXT_CAPTION, True);
@@ -32792,19 +32896,26 @@ var
         Half the budget, not three quarters: modelled against a line of all
         'W' -- about 1.6x the average glyph -- three quarters still came out
         one line short, and one line short is one line lost. }
-      Lines := EstimateTextLines(DetailText, Max(18, CharsPerLine div 2));
+      Lines := EstimateTextLines(Shown, Max(18, CharsPerLine div 2));
       BodyHeight := Min(190, Max(58, Lines * SECTION_LINE_H + 24));
-      if (Lines <= NO_SCROLL_LINES) and IsPlainAscii(DetailText) then
+      if (Lines <= NO_SCROLL_LINES) and IsPlainAscii(Shown) then
       begin
+        { a label is its lines (the count is pessimistic already): the
+          memo's 58px floor left "limit: 10" over a band of nothing }
+        BodyHeight := Max(SECTION_LINE_H + 8, Lines * SECTION_LINE_H + 8);
         TextLabel := TLabel.Create(Host);
         TextLabel.Parent := Host;
         TextLabel.Align := TAlignLayout.Top;
         TextLabel.Height := BodyHeight;
         TextLabel.HitTest := False;
         TextLabel.WordWrap := True;
-        TextLabel.Text := DetailText;
+        TextLabel.Text := Shown;
         TextLabel.TextSettings.VertAlign := TTextAlign.Leading;
         StyleLabel(TextLabel, UI_TEXT, TXT_BODY, False);
+        { the code face, as the web's: indents and columns line up }
+        TextLabel.StyledSettings := TextLabel.StyledSettings -
+          [TStyledSetting.Family];
+        TextLabel.TextSettings.Font.Family := CODE_FONT_FAMILY;
         Body := TextLabel;
       end
       else
@@ -32815,13 +32926,67 @@ var
         Memo.Height := BodyHeight;
         Memo.ReadOnly := True;
         Memo.WordWrap := True;
-        Memo.Lines.Text := DetailText;
+        Memo.Lines.Text := Shown;
         StyleTextControl(Memo, UI_TEXT, TXT_BODY);
+        UseCodeFont(Memo);
         Body := Memo;
       end;
       SetControlMargins(Body, 0, 2, 0, GAP_S);
-      { label + body + the 2/8 margins above and below the body }
-      Result := SectionLabel.Height + BodyHeight + 10;
+      { title row + body + the 2/8 margins above and below the body }
+      Result := TitleRow.Height + BodyHeight + 10;
+
+      { A result's pictures, under it: a frame each, filled when the picture
+        arrives (RequestToolImage; nothing is fetched for a folded card,
+        which builds no sections). Raw shows the text alone. }
+      if not ShowRaw and (Length(View.Images) > 0) then
+      begin
+        PerRow := Max(1, Trunc((MaxBubbleWidth - 48) / (PIC_W + PIC_GAP)));
+        Rows := (Length(View.Images) + PerRow - 1) div PerRow;
+        Pics := TFlowLayout.Create(Host);
+        Pics.Parent := Host;
+        Pics.Align := TAlignLayout.Top;
+        Pics.Height := Rows * (PIC_H + PIC_GAP);
+        Pics.HorizontalGap := PIC_GAP;
+        Pics.VerticalGap := PIC_GAP;
+        Pics.HitTest := False;
+        SetControlMargins(Pics, 0, 0, 0, GAP_S);
+        for I := 0 to High(View.Images) do
+        begin
+          Frame := TRectangle.Create(Pics);
+          Frame.Parent := Pics;
+          Frame.Width := PIC_W;
+          Frame.Height := PIC_H;
+          StyleChromeRect(Frame, UI_PANEL, UI_BORDER, 6, False);
+          Frame.TagString := 'tvimg' + #9 + View.Images[I];
+          if StartsText('http', View.Images[I]) then
+          begin
+            Frame.HitTest := True;
+            Frame.Cursor := crHandPoint;
+            Frame.Hint := View.Images[I];
+            Frame.ShowHint := True;
+            Frame.OnClick := ToolImageClick;
+          end
+          else
+            Frame.HitTest := False;
+          Pic := TImage.Create(Frame);
+          Pic.Parent := Frame;
+          Pic.Align := TAlignLayout.Client;
+          Pic.HitTest := False;
+          Pic.WrapMode := TImageWrapMode.Fit;
+          SetControlMargins(Pic, 3, 3, 3, 3);
+          PicNote := TLabel.Create(Frame);
+          PicNote.Parent := Frame;
+          PicNote.Align := TAlignLayout.Client;
+          PicNote.HitTest := False;
+          PicNote.TextSettings.HorzAlign := TTextAlign.Center;
+          PicNote.TextSettings.VertAlign := TTextAlign.Center;
+          StyleLabel(PicNote, UI_MUTED, TXT_CAPTION, False);
+          PicNote.Text := 'loading picture';
+          RequestToolImage(View.Images[I]);
+          FillToolImageFrame(Frame);
+        end;
+        Result := Result + Pics.Height + GAP_S;
+      end;
     end;
 
     procedure RenderToolDetailBlocks;
@@ -32851,6 +33016,13 @@ var
       Root: TJSONValue;
       SectionsHeight: Single;
       Target: Integer;
+
+      { session|turn|card|label: what a part's Raw and Copy go by }
+      function PartKey(Card: Integer; const Part: string): string;
+      begin
+        Result := FActiveSessionId + '|' + IntToStr(Index) + '|' +
+          IntToStr(Card) + '|' + Part;
+      end;
 
       procedure AddEntry(const N, A, R, E: string; Waiting: Boolean);
       begin
@@ -32973,11 +33145,14 @@ var
           SectionHost.Align := TAlignLayout.Client;
           SectionsHeight := 0;
           SectionsHeight := SectionsHeight +
-            AddToolDetailSection(SectionHost, 'ARGS', ArgsList[I]);
+            AddToolDetailSection(SectionHost, 'ARGS', ArgsList[I], tpArgs,
+              PartKey(I, 'ARGS'));
           SectionsHeight := SectionsHeight +
-            AddToolDetailSection(SectionHost, 'RESULT', ResultList[I]);
+            AddToolDetailSection(SectionHost, 'RESULT', ResultList[I],
+              tpResult, PartKey(I, 'RESULT'));
           SectionsHeight := SectionsHeight +
-            AddToolDetailSection(SectionHost, 'ERROR', ErrList[I]);
+            AddToolDetailSection(SectionHost, 'ERROR', ErrList[I], tpError,
+              PartKey(I, 'ERROR'));
           { header + sections + the panel's own 8/8 vertical padding }
           Panel.Height := Max(44, Header.Height + SectionsHeight + 16);
         end;
@@ -33288,6 +33463,9 @@ var
   end;
 
 begin
+  { the parts' texts are put back as the rows are built }
+  if FromIndex < 0 then
+    FToolPartRaw.Clear;
   { the running turn is this chat's: a new chat's, or the one it was sent in }
   ThinkingHere := FSending and ((FActiveSessionId = '') or
     (FActiveSessionId = FChatTurnSessionId));
@@ -33456,11 +33634,15 @@ begin
     begin
       if FChatKeepTop then
         FChatScroll.ViewportPosition := PointF(0, 0)
+      else if FChatKeepScrollY >= 0 then
+        FChatScroll.ViewportPosition := PointF(0, Min(FChatKeepScrollY,
+          Max(0, FChatFlow.Height - FChatScroll.Height)))
       else
         FChatScroll.ViewportPosition := PointF(0,
           Max(0, FChatFlow.Height - FChatScroll.Height));
     end;
     FChatKeepTop := False;
+    FChatKeepScrollY := -1;
   end
   else if FChatList <> nil then
   begin
@@ -35467,6 +35649,296 @@ begin
               '/v1/relay/status') then
               RelayRefreshClick(nil);
           end;
+        end);
+    end);
+end;
+
+
+{ ---- Tool card parts: Raw, Copy and pictures ------------------------------ }
+
+(* A page in the person's own browser: a tool result's picture, full size.
+   Imported here rather than through Winapi.ShellAPI / Posix.Stdlib, as the
+   web desktop does, so their names do not shadow this unit's. *)
+{$IFDEF MSWINDOWS}
+function ShellExecuteW(hwnd: NativeUInt;
+  lpOperation, lpFile, lpParameters, lpDirectory: PWideChar;
+  nShowCmd: Integer): NativeUInt; stdcall;
+  external 'shell32.dll' name 'ShellExecuteW';
+{$ELSE}
+function libc_system(Command: PAnsiChar): Integer; cdecl;
+  external {$IFDEF MACOS}'/usr/lib/libSystem.dylib'{$ELSE}'libc.so.6'{$ENDIF} name 'system';
+{$ENDIF}
+
+(* Only a web address: ShellExecute would run a program or open a file just
+   as readily, and what is opened came from a tool's result. *)
+procedure OpenToolImageInBrowser(const URL: string);
+{$IFDEF MSWINDOWS}
+const
+  SW_SHOWNORMAL_ = 1;
+begin
+  if not (StartsText('https://', URL) or StartsText('http://', URL)) then
+    Exit;
+  ShellExecuteW(0, 'open', PWideChar(URL), nil, nil, SW_SHOWNORMAL_);
+end;
+{$ELSE}
+var
+  Cmd: AnsiString;
+begin
+  if not (StartsText('https://', URL) or StartsText('http://', URL)) then
+    Exit;
+  { system() goes through /bin/sh: the URL is one single-quoted word, in
+    which the shell expands nothing -- not $(...), not backticks }
+  {$IFDEF MACOS}
+  Cmd := AnsiString('open ' + #39 + StringReplace(URL, #39, #39'\'#39#39,
+    [rfReplaceAll]) + #39);
+  {$ELSE}
+  Cmd := AnsiString('xdg-open ' + #39 + StringReplace(URL, #39, #39'\'#39#39,
+    [rfReplaceAll]) + #39 + ' >/dev/null 2>&1 &');
+  {$ENDIF}
+  libc_system(PAnsiChar(Cmd));
+end;
+{$ENDIF}
+
+procedure TMasterDetailForm.ToolPartActionClick(Sender: TObject);
+{ Copy: the part as it came. Raw: the part as it came in place of the
+  reading form, or back; its turn is built again (after this click returns:
+  the button is one of the controls that goes), scrolled where it was. }
+var
+  Action: string;
+  Clipboard: IFMXClipboardService;
+  Key: string;
+  P: Integer;
+  Parts: TArray<string>;
+  Raw: string;
+  Tag: string;
+  TurnIndex: Integer;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Tag := TFmxObject(Sender).TagString;
+  P := Pos(#9, Tag);
+  if P = 0 then
+    Exit;
+  Action := Copy(Tag, 1, P - 1);
+  Key := Copy(Tag, P + 1, MaxInt);
+  Parts := Key.Split(['|']);
+  if Length(Parts) < 4 then
+    Exit;
+  if Action = 'copy' then
+  begin
+    if not FToolPartRaw.TryGetValue(Key, Raw) then
+      Exit;
+    if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+      Clipboard) then
+    begin
+      Clipboard.SetClipboard(Raw);
+      SetStatus('copied the ' + LowerCase(Parts[High(Parts)]) + ' as it came');
+    end;
+  end
+  else if Action = 'raw' then
+  begin
+    if FToolPartRawShown.ContainsKey(Key) then
+      FToolPartRawShown.Remove(Key)
+    else
+      FToolPartRawShown.Add(Key, True);
+    TurnIndex := StrToIntDef(Parts[High(Parts) - 2], -1);
+    if (TurnIndex < 0) or (TurnIndex >= FTurns.Count) then
+      Exit;
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        if FChatScroll <> nil then
+          FChatKeepScrollY := FChatScroll.ViewportPosition.Y;
+        RenderChatFrom(TurnIndex);
+      end);
+  end;
+end;
+
+procedure TMasterDetailForm.ToolImageClick(Sender: TObject);
+var
+  P: Integer;
+  Tag: string;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Tag := TFmxObject(Sender).TagString;
+  P := Pos(#9, Tag);
+  if P > 0 then
+    OpenToolImageInBrowser(Copy(Tag, P + 1, MaxInt));
+end;
+
+procedure TMasterDetailForm.FillToolImageFrame(Frame: TRectangle);
+{ A picture's frame as its fetch stands: the picture, "loading picture", or
+  a note that it could not be had. }
+var
+  Bmp: TBitmap;
+  I: Integer;
+  P: Integer;
+  Pic: TImage;
+  PicNote: TLabel;
+  Src: string;
+  State: Integer;
+begin
+  P := Pos(#9, Frame.TagString);
+  if P = 0 then
+    Exit;
+  Src := Copy(Frame.TagString, P + 1, MaxInt);
+  Pic := nil;
+  PicNote := nil;
+  for I := 0 to Frame.ChildrenCount - 1 do
+    if Frame.Children[I] is TImage then
+      Pic := TImage(Frame.Children[I])
+    else if Frame.Children[I] is TLabel then
+      PicNote := TLabel(Frame.Children[I]);
+  if (Pic = nil) or (PicNote = nil) then
+    Exit;
+  if FToolImages.TryGetValue(Src, Bmp) then
+  begin
+    Pic.Bitmap.Assign(Bmp);
+    PicNote.Visible := False;
+  end
+  else if FToolImageState.TryGetValue(Src, State) and (State = 2) then
+    PicNote.Text := 'no picture'
+  else
+    PicNote.Text := 'loading picture';
+end;
+
+procedure TMasterDetailForm.ShowToolImage(const Src: string);
+{ Every frame on screen that waits for this picture, filled. }
+  procedure Walk(Parent: TFmxObject);
+  var
+    I: Integer;
+    Child: TFmxObject;
+  begin
+    for I := 0 to Parent.ChildrenCount - 1 do
+    begin
+      Child := Parent.Children[I];
+      if (Child is TRectangle) and (Child.TagString = 'tvimg' + #9 + Src) then
+        FillToolImageFrame(TRectangle(Child))
+      else if Child.ChildrenCount > 0 then
+        Walk(Child);
+    end;
+  end;
+begin
+  if FChatFlow <> nil then
+    Walk(FChatFlow)
+  else if FChatList <> nil then
+    Walk(FChatList);
+end;
+
+procedure TMasterDetailForm.LoadToolImage(const Src: string; const Bytes: TBytes);
+{ The picture decoded and kept small (a thumbnail is all a card shows, and
+  a photo at full size is tens of megabytes), or marked as failed. }
+const
+  THUMB_MAX = 480;
+var
+  Bmp: TBitmap;
+  Scale: Single;
+  Stream: TBytesStream;
+  Thumb: TBitmap;
+begin
+  Bmp := TBitmap.Create;
+  try
+    Stream := TBytesStream.Create(Bytes);
+    try
+      Bmp.LoadFromStream(Stream);
+    finally
+      Stream.Free;
+    end;
+    if (Bmp.Width <= 0) or (Bmp.Height <= 0) then
+      raise Exception.Create('no picture');
+    if (Bmp.Width > THUMB_MAX) or (Bmp.Height > THUMB_MAX) then
+    begin
+      Scale := Min(THUMB_MAX / Bmp.Width, THUMB_MAX / Bmp.Height);
+      Thumb := Bmp.CreateThumbnail(Max(1, Round(Bmp.Width * Scale)),
+        Max(1, Round(Bmp.Height * Scale)));
+      Bmp.Free;
+      Bmp := Thumb;
+    end;
+  except
+    Bmp.Free;
+    FToolImageState.AddOrSetValue(Src, 2);
+    Exit;
+  end;
+  { a long session's pictures: kept to a couple of hundred }
+  if FToolImages.Count >= 200 then
+    FToolImages.Clear;
+  FToolImages.AddOrSetValue(Src, Bmp);
+  FToolImageState.Remove(Src);
+end;
+
+procedure TMasterDetailForm.RequestToolImage(const Src: string);
+{ Once per picture: a data: URI decoded here and now, a web address fetched
+  in the background (no token goes with it: it is someone else's server),
+  then every frame showing it filled. }
+var
+  Comma: Integer;
+begin
+  if FToolImages.ContainsKey(Src) or FToolImageState.ContainsKey(Src) then
+    Exit;
+  if StartsText('data:', Src) then
+  begin
+    Comma := Pos(',', Src);
+    try
+      LoadToolImage(Src, TNetEncoding.Base64.DecodeStringToBytes(
+        Copy(Src, Comma + 1, MaxInt)));
+    except
+      FToolImageState.AddOrSetValue(Src, 2);
+    end;
+    { the frame that asked fills itself next; no other waits for it }
+    Exit;
+  end;
+  if not (StartsText('https://', Src) or StartsText('http://', Src)) then
+    Exit;
+  FToolImageState.AddOrSetValue(Src, 1);
+  TTask.Run(
+    procedure
+    const
+      MAX_BYTES = 12 * 1024 * 1024;
+    var
+      Bytes: TBytes;
+      Client: THTTPClient;
+      Failed: Boolean;
+      Headers: TNetHeaders;
+      Mem: TMemoryStream;
+      Response: IHTTPResponse;
+    begin
+      Failed := True;
+      Bytes := nil;
+      try
+        Headers := nil;
+        AddHeader(Headers, 'Accept', 'image/*');
+        Client := THTTPClient.Create;
+        Mem := TMemoryStream.Create;
+        try
+          Client.ConnectionTimeout := 8000;
+          Client.ResponseTimeout := 20000;
+          Response := Client.Get(Src, Mem, Headers);
+          if IsHttpOk(Response.StatusCode) and (Mem.Size > 0) and
+             (Mem.Size <= MAX_BYTES) then
+          begin
+            SetLength(Bytes, Mem.Size);
+            Mem.Position := 0;
+            Mem.ReadBuffer(Bytes[0], Mem.Size);
+            Failed := False;
+          end;
+        finally
+          Mem.Free;
+          Client.Free;
+        end;
+      except
+        Failed := True;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if not GToolImagesAlive then
+            Exit;
+          if Failed then
+            FToolImageState.AddOrSetValue(Src, 2)
+          else
+            LoadToolImage(Src, Bytes);
+          ShowToolImage(Src);
         end);
     end);
 end;
