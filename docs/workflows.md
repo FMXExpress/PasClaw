@@ -259,6 +259,7 @@ or straight from the sources, without make (Debian/Ubuntu paths):
 ```sh
 mkdir -p /tmp/wf-units && fpc -MDelphi -Sh -Fusrc/pkg/* -Fusrc/pkg/memory/localvector \
   -Fusrc/pkg/vendor/zpaq -Fuvendor/Indy/Lib/* -Fivendor/Indy/Lib/* \
+  -Fuvendor/TaurusTLS/Source -Fuvendor/TaurusTLS/Source/Extra -Fivendor/TaurusTLS/Source \
   -Fu/usr/lib/lazarus/3.0/components/lazutils -FU/tmp/wf-units -FEbuild wf_digest.dpr
 ```
 

@@ -911,12 +911,18 @@ begin
       compiled units are used as they are; the sources come after it, so a
       unit that is out of date there (an incremental build leaves some) is
       compiled again, into a folder of its own -- build/lib is never
-      written. With only -Fubuild/lib that case failed ("Can't find unit"). }
+      written. With only -Fubuild/lib that case failed ("Can't find unit").
+      Every source folder the Makefile compiles from is named, TaurusTLS
+      too (Linux's OpenSSL 3 handler, under vendor/TaurusTLS): without it a
+      TLS unit out of date in build/lib could not be compiled again ("Can't
+      find unit TaurusTLSHeaders_stack"). A folder that is not there is
+      ignored. }
     L.Add('  Build it from a PasClaw source checkout (FPC 3.2+); after `make` it uses the');
     L.Add('  compiled units in build/lib, and it works without make too:');
     L.Add('    mkdir -p /tmp/wf-units && fpc -MDelphi -Sh -Fubuild/lib -Fusrc/pkg/* \');
     L.Add('      -Fusrc/pkg/memory/localvector -Fusrc/pkg/vendor/zpaq \');
     L.Add('      -Fuvendor/Indy/Lib/* -Fivendor/Indy/Lib/* \');
+    L.Add('      -Fuvendor/TaurusTLS/Source -Fuvendor/TaurusTLS/Source/Extra -Fivendor/TaurusTLS/Source \');
     L.Add('      -Fu/usr/lib/lazarus/3.0/components/lazutils -FU/tmp/wf-units -FEbuild ' + Base + '.dpr');
     L.Add('  Delphi: add the same source folders to the project''s search path.');
     L.Add('');

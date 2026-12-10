@@ -513,7 +513,7 @@ begin
     L.Add('#   PASCLAW_SRC   a PasClaw source checkout; default: the one this app was made from');
     L.Add('#   LAZUTILS_DIR  Lazarus'' lazutils folder (the Masks unit)');
     L.Add('# After `make` in that checkout its compiled units (build/lib) are used as they');
-    L.Add('# are; Indy comes from its vendor/Indy (`make get-indy`).');
+    L.Add('# are; Indy and TaurusTLS come from its vendor/ (`make get-indy`, `make get-taurustls`).');
     L.Add('set -e');
     L.Add('SRC="${PASCLAW_SRC:-' + ShQ(SrcDir) + '}"');
     L.Add('LAZ="${LAZUTILS_DIR:-/usr/lib/lazarus/3.0/components/lazutils}"');
@@ -524,6 +524,7 @@ begin
     L.Add('mkdir -p units');
     L.Add('exec fpc -MDelphi -Sh -Fu"$SRC/build/lib" -Fu"$SRC/src/pkg/*" -Fu"$SRC/src/pkg/memory/localvector" \');
     L.Add('  -Fu"$SRC/src/pkg/vendor/zpaq" -Fu"$SRC/vendor/Indy/Lib/*" -Fi"$SRC/vendor/Indy/Lib/*" \');
+    L.Add('  -Fu"$SRC/vendor/TaurusTLS/Source" -Fu"$SRC/vendor/TaurusTLS/Source/Extra" -Fi"$SRC/vendor/TaurusTLS/Source" \');
     L.Add('  -Fu"$LAZ" -FUunits -FE. ' + Base + '.dpr');
     Result := L.Text;
   finally
