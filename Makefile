@@ -463,11 +463,17 @@ test-sqlite-hint: | $(BUILDDIR)
 # copy of the library directory with libsqlite3.so taken out -- a machine
 # with only the runtime package. pasclaw itself is run there too when
 # built: `kb status` must open its index.
+# the runtime library's own name on this platform, for the env run
+ifeq ($(UNAME_S),Darwin)
+SQLITE_RUNTIME_LIB := libsqlite3.dylib
+else
+SQLITE_RUNTIME_LIB := libsqlite3.so.0
+endif
 test-sqlite-lib: | $(BUILDDIR)
 	@mkdir -p $(BUILDDIR)/lib
 	$(TEST_FPC) src/tests/sqlite_lib_tests.pas -o$(BUILDDIR)/sqlite_lib_tests
 	@$(BUILDDIR)/sqlite_lib_tests
-	@PASCLAW_SQLITE_LIB=libsqlite3.so.0 $(BUILDDIR)/sqlite_lib_tests env
+	@PASCLAW_SQLITE_LIB=$(SQLITE_RUNTIME_LIB) $(BUILDDIR)/sqlite_lib_tests env
 	@sh scripts/sqlite-runtime-only.sh $(BUILDDIR)/sqlite_lib_tests runtime-only; rc=$$?; \
 	if [ $$rc -eq 77 ]; then echo "  skip runtime-only run (see above)"; exit 0; fi; \
 	[ $$rc -eq 0 ] || exit $$rc; \

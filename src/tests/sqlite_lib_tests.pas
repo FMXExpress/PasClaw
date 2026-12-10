@@ -24,6 +24,8 @@ program sqlite_lib_tests;
                    hides it in a mount namespace): libsqlite3.so.0 must be
                    the one chosen, and the db must still open
     env NAME       run with PASCLAW_SQLITE_LIB=NAME: NAME must be chosen
+                   (make passes the platform's runtime name:
+                   libsqlite3.so.0, libsqlite3.dylib on macOS)
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -116,9 +118,14 @@ begin
 end;
 
 procedure TestPick;
+var
+  Good: string;
 begin
+  { the library this platform has -- libsqlite3.so.0 on Linux, the
+    system's libsqlite3.dylib on macOS -- whatever the loader found }
+  Good := ChosenSqliteLibrary;
   Check('a name that does not load is skipped for the next',
-        PickSqliteLibrary(['libsqlite3-not-installed.so', 'libsqlite3.so.0', 'libsqlite3.so']) = 'libsqlite3.so.0');
+        (Good <> '') and (PickSqliteLibrary(['libsqlite3-not-installed.so', Good]) = Good));
   Check('none loads: empty',
         PickSqliteLibrary(['libsqlite3-not-installed.so', 'libnothing-here.so.9']) = '');
 end;
