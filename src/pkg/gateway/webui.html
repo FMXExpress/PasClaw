@@ -526,6 +526,9 @@
     background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text)}
   .tool-card .tv-img{display:block;max-width:180px;max-height:120px;margin:.3rem 0 .15rem;
     border-radius:6px;border:1px solid var(--border)}
+  .tool-card .tv-pic{display:block;width:max-content;max-width:100%;line-height:0}
+  .tool-card .tv-pics{display:flex;flex-wrap:wrap;gap:.45rem;margin:0 0 .3rem}
+  .tool-card .tv-pics .tv-img{margin:.15rem 0}
   /* In-flight indicator inside the assistant bubble -- three pulsing dots
      while we wait for the first delta; replaced once content arrives. */
   .typing{display:inline-flex;gap:.3rem;padding:.4rem 0;align-items:center}
@@ -4847,11 +4850,16 @@ const ChatAttach = (() => {
    open two levels deep), with JSON inside a string unwrapped in place and
    an MCP result's envelope down to what it holds; a string with lines in
    it as a block with real line breaks, labelled with its language when
-   its object names one (execute_code's lang); URLs as links, and in a
-   result -- what a tool returned, not what the model wrote -- an image's
-   URL with its picture under it (lazy: a folded card loads nothing). Text
-   that is not JSON stays text, ANSI colours taken out. "Raw" shows the
-   text exactly as it came, and Copy copies that.
+   its object names one (execute_code's lang); URLs as links, in a value
+   and inside text alike. In a result -- what a tool returned, not what
+   the model wrote -- an image's URL shows its picture too: a URL whose
+   path ends in an image's extension, or one under a key that names a
+   picture (cover, thumbnail, imageUrl, images[0].url ...; a probe like
+   that which does not load takes itself away). A data:image is drawn
+   wherever it is: it fetches nothing. Pictures are lazy (a folded card
+   loads nothing), at most TV_MAX_PICS a part, and each opens full size.
+   Text that is not JSON stays text, ANSI colours taken out, its URLs
+   links. "Raw" shows the text exactly as it came, and Copy copies that.
 
    Written into the web UI and the web desktop by scripts/gen-tool-view.py;
    each page styles the tv-* classes with its own look. Everything drawn
@@ -4861,6 +4869,7 @@ const TV_MAX_TREE = 200000;   /* characters: past this, the text as it came */
 const TV_MAX_STR = 4000;      /* a string cut in the view past this; Raw has it all */
 const TV_MAX_ITEMS = 100;     /* an object's or array's members shown; the rest counted */
 const TV_OPEN_DEPTH = 2;      /* folds open this deep */
+const TV_MAX_PICS = 24;       /* pictures drawn in one part; past this, links only */
 
 function tvEsc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
@@ -4920,6 +4929,64 @@ function tvIsUrl(s) { return /^https?:\/\/[^\s"'<>]+$/i.test(s); }
 function tvIsImageUrl(s) {
   try { return /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(new URL(s).pathname); } catch { return false; }
 }
+/* A picture packed into the text: nothing to fetch. (Its size is bounded
+   by TV_MAX_TREE, as everything drawn is.) */
+function tvIsDataImage(s) { return /^data:image\/(png|jpeg|jpg|gif|webp|avif|bmp);base64,[A-Za-z0-9+\/]+=*$/i.test(s); }
+
+/* A key that names a picture: cover, thumbnails, imageUrl, og:image,
+   sprite_sheet -- by its words, camelCase or snake_case. */
+const TV_PIC_WORDS = /^(cover|covers|image|images|img|imgs|thumb|thumbs|thumbnail|thumbnails|icon|icons|avatar|avatars|picture|pictures|pic|pics|photo|photos|poster|posters|logo|logos|banner|banners|sprite|sprites|art|artwork|artworks|screenshot|screenshots)$/;
+function tvKeyNamesPicture(key) {
+  return typeof key === "string" && key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+    .split(/[^a-z0-9]+/).some(w => TV_PIC_WORDS.test(w));
+}
+/* Whether the URL under this key (or array item of this key, or url of
+   an object under this key) is a picture's. */
+function tvHintsPicture(key, opt) {
+  if (typeof key !== "string") return tvKeyNamesPicture(opt.pkey);
+  return tvKeyNamesPicture(key) || (/^(url|uri|src|href|link)$/i.test(key) && tvKeyNamesPicture(opt.pkey));
+}
+
+/* A picture, opening full size; "" past the part's TV_MAX_PICS. */
+function tvPic(src, opt) {
+  if (opt.pics.n >= TV_MAX_PICS) return "";
+  opt.pics.n++;
+  const img = '<img class="tv-img" src="' + tvEsc(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer">';
+  /* a data: picture is not a link: browsers will not open one in a tab */
+  return /^data:/i.test(src) ? '<span class="tv-pic">' + img + "</span>"
+    : '<a class="tv-pic" href="' + tvEsc(src) + '" target="_blank" rel="noopener noreferrer">' + img + "</a>";
+}
+function tvPicStrip(urls, opt) {
+  const h = (urls || []).map(u => tvPic(u, opt)).join("");
+  return h ? '<div class="tv-pics">' + h + "</div>" : "";
+}
+
+/* A URL's end, as the chat's autolinks find it (GFM, quotes added):
+   trailing punctuation, and a ) it did not open, are the text's. */
+function tvTrimUrl(u) {
+  for (;;) {
+    const last = u.slice(-1);
+    if (/[.,;:!?'"*_~]/.test(last)) { u = u.slice(0, -1); continue; }
+    if (last === ")" && u.split("(").length < u.split(")").length) { u = u.slice(0, -1); continue; }
+    return u;
+  }
+}
+/* Text, escaped, its http(s) URLs links -- the text itself unchanged, so
+   a selection or Copy takes the same -- and, given a list, the URLs that
+   name an image put in it for pictures. */
+function tvLinkText(s, pics) {
+  const re = /https?:\/\/[^\s"'<>`]+/g;
+  let h = "", at = 0, m;
+  while ((m = re.exec(s))) {
+    const url = tvTrimUrl(m[0]);
+    if (!/^https?:\/\/[^/?#]/i.test(url)) continue;
+    h += tvEsc(s.slice(at, m.index)) + '<a class="tv-u" href="' + tvEsc(url) + '" target="_blank" rel="noopener noreferrer">' +
+         tvEsc(url) + "</a>";
+    at = m.index + url.length;
+    if (pics && tvIsImageUrl(url) && pics.indexOf(url) < 0) pics.push(url);
+  }
+  return h + tvEsc(s.slice(at));
+}
 function tvCut(s) {
   return s.length > TV_MAX_STR ? s.slice(0, TV_MAX_STR) + "\n… " + (s.length - TV_MAX_STR).toLocaleString() + " more characters (Raw has them all)" : s;
 }
@@ -4929,22 +4996,23 @@ function tvCut(s) {
 function tvNode(v, key, depth, opt) {
   const k = key === undefined ? "" :
     '<span class="tv-k' + (typeof key === "number" ? " tv-i" : "") + '">' + tvEsc(key) + "</span>";
-  if (v && typeof v === "object" && typeof v.__tvImg === "string")
-    return '<div class="tv-l">' + k + '<img class="tv-img" src="' + tvEsc(v.__tvImg) + '" alt="" loading="lazy"></div>';
+  const img = v && typeof v === "object" && typeof v.__tvImg === "string" ? v.__tvImg :
+              typeof v === "string" && tvIsDataImage(v) ? v : "";
+  if (img) return '<div class="tv-l">' + k + (tvPic(img, opt) || '<span class="tv-lit">an image (Raw has it)</span>') + "</div>";
   if (typeof v === "string") {
+    const pics = opt.result ? [] : null;
     if (/\n/.test(v) || v.length > 160) {
       const lang = opt.lang && /^(code|script|command|cmd|source|body)$/i.test(String(key)) ? opt.lang : "";
       return '<div class="tv-blk">' + (k || lang ? '<div class="tv-bh">' + k +
              (lang ? '<span class="tv-lang">' + tvEsc(lang) + "</span>" : "") + "</div>" : "") +
-             '<pre class="tv-str">' + tvEsc(tvCut(v)) + "</pre></div>";
+             '<pre class="tv-str">' + tvLinkText(tvCut(v), pics) + "</pre>" + tvPicStrip(pics, opt) + "</div>";
     }
     if (tvIsUrl(v)) {
-      const pic = opt.result && tvIsImageUrl(v)
-        ? '<img class="tv-img" src="' + tvEsc(v) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : "";
+      const pic = opt.result && (tvIsImageUrl(v) || tvHintsPicture(key, opt)) ? tvPic(v, opt) : "";
       return '<div class="tv-l">' + k + '<a class="tv-u" href="' + tvEsc(v) + '" target="_blank" rel="noopener noreferrer">' +
              tvEsc(v) + "</a>" + pic + "</div>";
     }
-    return '<div class="tv-l">' + k + '<span class="tv-s">' + tvEsc(v) + "</span></div>";
+    return '<div class="tv-l">' + k + '<span class="tv-s">' + tvLinkText(v, pics) + "</span>" + tvPicStrip(pics, opt) + "</div>";
   }
   if (typeof v === "number") return '<div class="tv-l">' + k + '<span class="tv-num">' + tvEsc(v) + "</span></div>";
   if (v === null || typeof v === "boolean") return '<div class="tv-l">' + k + '<span class="tv-lit">' + v + "</span></div>";
@@ -4955,13 +5023,14 @@ function tvNode(v, key, depth, opt) {
   if (!n) return '<div class="tv-l">' + k + '<span class="tv-lit">' + (arr ? "[]" : "{}") + "</span></div>";
   /* a short list of plain values on one line: [1, 2, three] */
   if (arr && n <= 12 && v.every(x => typeof x === "number" || typeof x === "boolean" ||
-                                    (typeof x === "string" && x.length <= 40 && !/\n/.test(x) && !tvIsUrl(x)))) {
+                                    (typeof x === "string" && x.length <= 40 && !/\n/.test(x) && !/https?:\/\//i.test(x)))) {
     const line = v.map(x => typeof x === "string" ? '<span class="tv-s">' + tvEsc(x) + "</span>"
                                                   : '<span class="tv-num">' + tvEsc(String(x)) + "</span>").join('<span class="tv-p">, </span>');
     if (line.length < 2000) return '<div class="tv-l">' + k + '<span class="tv-p">[</span>' + line + '<span class="tv-p">]</span></div>';
   }
-  const sub = Object.assign({}, opt, {
-    lang: !arr && typeof v.lang === "string" ? v.lang : !arr && typeof v.language === "string" ? v.language : opt.lang });
+  const sub = Object.assign({}, opt, {   /* (pics is shared: the cap is the part's) */
+    lang: !arr && typeof v.lang === "string" ? v.lang : !arr && typeof v.language === "string" ? v.language : opt.lang,
+    pkey: typeof key === "string" ? key : opt.pkey });
   return '<details class="tv-d"' + (depth < TV_OPEN_DEPTH ? " open" : "") + "><summary>" + k +
          '<span class="tv-cnt">' + (arr ? n + (n === 1 ? " item" : " items") : n + (n === 1 ? " key" : " keys")) + "</span></summary>" +
          '<div class="tv-kids">' + tvKids(v, depth + 1, sub) + "</div></details>";
@@ -4989,11 +5058,15 @@ function tvKids(v, depth, opt) {
 function tvView(text, kind) {
   const raw = String(text == null ? "" : text);
   if (raw.length > TV_MAX_TREE) return null;
+  const opt = { result: kind === "result", lang: "", pkey: "", pics: { n: 0 } };
+  if (tvIsDataImage(raw.trim())) return { html: '<div class="tv-tree">' + tvNode(raw.trim(), undefined, 0, opt) + "</div>" };
   const v = tvParse(raw);
   if (v === undefined) return null;
   const u = tvUnwrap(v);
-  const opt = { result: kind === "result", lang: "" };
-  if (typeof u === "string") return { html: '<pre class="tv-str">' + tvEsc(tvCut(u)) + "</pre>" };
+  if (typeof u === "string") {
+    const pics = opt.result ? [] : null;
+    return { html: '<pre class="tv-str">' + tvLinkText(tvCut(u), pics) + "</pre>" + tvPicStrip(pics, opt) };
+  }
   if (u && typeof u === "object" && !(typeof u.__tvImg === "string")) {
     const keys = Array.isArray(u) ? u : Object.keys(u);
     if (!keys.length) return null;
@@ -5008,11 +5081,14 @@ function tvView(text, kind) {
 function tvSection(label, text, kind) {
   const raw = String(text == null ? "" : text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
   const view = kind === "error" ? null : tvView(raw, kind);
+  /* text as it came: its URLs links (and, in a result, its images' pictures
+     after it); the text itself, which Copy takes, unchanged */
+  const pics = !view && kind === "result" ? [] : null;
   return '<div class="tv-sec' + (kind === "error" ? " err" : "") + '"><div class="tv-sh"><span class="tc-h">' + tvEsc(label) + "</span>" +
          (view ? '<button type="button" class="tv-btn" data-tv-raw aria-pressed="false" title="Show it exactly as it came">Raw</button>' : "") +
          '<button type="button" class="tv-btn" data-tv-copy title="Copy it as it came">Copy</button></div>' +
          (view ? '<div class="tv-view">' + view.html + '</div><pre class="tv-raw" hidden>' + tvEsc(raw) + "</pre>"
-               : '<pre class="tv-raw">' + tvEsc(raw || "(no output)") + "</pre>") +
+               : '<pre class="tv-raw">' + (raw ? tvLinkText(raw, pics) : "(no output)") + "</pre>" + tvPicStrip(pics, { pics: { n: 0 } })) +
          "</div>";
 }
 
@@ -5036,6 +5112,15 @@ document.addEventListener("click", e => {
   if (navigator.clipboard && navigator.clipboard.writeText)
     navigator.clipboard.writeText(raw.textContent).then(() => done("Copied"), () => done("Copy failed"));
 });
+
+/* A picture that does not load -- a probe of a URL whose key only named a
+   picture, a host that is down -- is taken away, its link with it. (Error
+   events do not bubble: caught on the way down.) */
+document.addEventListener("error", e => {
+  const t = e.target;
+  if (!t || !t.classList || !t.classList.contains("tv-img")) return;
+  (t.closest(".tv-pic") || t).style.display = "none";
+}, true);
 /* END GENERATED TOOL VIEW */
 </script>
 <script>
