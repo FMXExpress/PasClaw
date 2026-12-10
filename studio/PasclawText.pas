@@ -902,8 +902,8 @@ function MarkdownReadingText(const Md: string): string;
    JSON stays text. ANSI colours are taken out of everything.
 
    Long strings are cut at TV_MAX_STR, members past TV_MAX_ITEMS counted,
-   and past TV_MAX_TREE characters the text is left as it came: Raw has
-   it all.
+   nesting past TV_MAX_DEPTH noted, and past TV_MAX_TREE characters the
+   text is left as it came: Raw has it all.
 
    Images: what the part holds that is a picture, at most TV_MAX_IMAGES,
    each once. An MCP image or a data:image string anywhere (nothing is
@@ -927,8 +927,17 @@ const
   TV_MAX_STR = 4000;
   TV_MAX_ITEMS = 100;
   TV_MAX_IMAGES = 8;
+  TV_MAX_DEPTH = 40;      { levels laid out; deeper, a note (Raw has it) }
 
 function ToolPartView(const RawText: string; Kind: TToolPartKind): TToolPartView;
+
+(* A tool card's one-line header: the call as name(args), its arguments
+   as key=value -- execute_code(lang=bash), read_file(path=a.txt) -- each
+   short plain value as it is, a long or multi-line one (the script, a
+   file's content) left out, and one of those only as key=... when nothing
+   else is left. Args that are not a JSON object: on one line, cut short.
+   At most 140 characters of arguments. *)
+function ToolCallHeader(const Name, Args: string): string;
 
 (* The text without ANSI escape sequences (ESC [ ... a letter). *)
 function StripAnsiText(const S: string): string;
@@ -5211,6 +5220,10 @@ begin
       end
       else if TvInlineList(V) <> '' then
         TvLine(O, Pad + Lead + ' ' + TvInlineList(V))
+      else if Indent div 2 >= TV_MAX_DEPTH then
+        { each level is a call and two more spaces a line: nesting past
+          this is noted, not laid out }
+        TvLine(O, Pad + Lead + ' ' + TEXT_ELLIPSIS + ' nested deeper (Raw has it)')
       else if (V.Kind = tkObj) and InList then
       begin
         { "- id: 1", the rest of the object under it }
@@ -5278,6 +5291,85 @@ begin
       Result := Result + sLineBreak;
     Result := Result + O.Lines[i];
   end;
+end;
+
+{ S's first N characters, not ending inside one }
+function TvCutAt(const S: string; N: Integer): string;
+begin
+  if Length(S) <= N then
+    Exit(S);
+  {$IFDEF FPC}
+  while (N > 0) and ((Ord(S[N + 1]) and $C0) = $80) do
+    Dec(N);
+  {$ELSE}
+  if (Ord(S[N]) >= $D800) and (Ord(S[N]) <= $DBFF) then
+    Dec(N);
+  {$ENDIF}
+  Result := Copy(S, 1, N);
+end;
+function ToolCallHeader(const Name, Args: string): string;
+const
+  ARGS_MAX = 140;
+  VALUE_MAX = 60;
+var
+  Root, V: TTvNode;
+  A, Part, FirstLong: string;
+  i: Integer;
+begin
+  A := '';
+  Root := nil;
+  if Length(Args) <= TV_MAX_TREE then
+    Root := TvParseText(Args);
+  try
+    if (Root <> nil) and (Root.Kind = tkObj) then
+    begin
+      FirstLong := '';
+      for i := 0 to Root.Count - 1 do
+      begin
+        V := Root.Kids[i];
+        Part := '';
+        case V.Kind of
+          tkStr:
+            if (Length(V.Text) <= VALUE_MAX) and not TvIsBlock(V.Text) then
+              Part := TvLeafText(V);
+          tkNum, tkBool, tkNull:
+            Part := V.Text;
+          tkArr:
+            if (TvInlineList(V) <> '') and (Length(TvInlineList(V)) <= VALUE_MAX) then
+              Part := TvInlineList(V)
+            else if V.Count = 0 then
+              Part := '[]';
+          tkObj:
+            if V.Count = 0 then
+              Part := '{}';
+        end;
+        if Part = '' then
+        begin
+          if FirstLong = '' then
+            FirstLong := Root.Keys[i] + '=' + TEXT_ELLIPSIS;
+          Continue;
+        end;
+        if A <> '' then
+          A := A + ', ';
+        A := A + Root.Keys[i] + '=' + Part;
+      end;
+      if A = '' then
+        A := FirstLong;
+    end
+    else
+    begin
+      A := StringReplace(Args, #13, ' ', [rfReplaceAll]);
+      A := StringReplace(A, #10, ' ', [rfReplaceAll]);
+      A := Trim(StringReplace(A, #9, ' ', [rfReplaceAll]));
+      while Pos('  ', A) > 0 do
+        A := StringReplace(A, '  ', ' ', [rfReplaceAll]);
+    end;
+  finally
+    Root.Free;
+  end;
+  if Length(A) > ARGS_MAX then
+    A := TvCutAt(A, ARGS_MAX - 1) + TEXT_ELLIPSIS;
+  Result := Name + '(' + A + ')';
 end;
 
 function ToolPartView(const RawText: string; Kind: TToolPartKind): TToolPartView;

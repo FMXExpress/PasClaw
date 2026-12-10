@@ -2090,19 +2090,10 @@ begin
 end;
 
 function ToolCallSummary(const Name, Args: string): string;
-{ A tool card's one-line header, as the web's: the call as it was made,
-  name(args), the arguments on one line and cut short. }
-const
-  ARGS_MAX = 140;
-var
-  A: string;
+{ A tool card's one-line header: name(key=value, ...), the short arguments
+  only (ToolCallHeader) -- execute_code(lang=bash), not the script. }
 begin
-  A := Trim(Args.Replace(#13, ' ').Replace(#10, ' ').Replace(#9, ' '));
-  while Pos('  ', A) > 0 do
-    A := A.Replace('  ', ' ');
-  if Length(A) > ARGS_MAX then
-    A := Copy(A, 1, ARGS_MAX - 1) + #$2026;
-  Result := Name + '(' + A + ')';
+  Result := ToolCallHeader(Name, Args);
 end;
 
 function StripToolTraceLines(const Text: string): string;

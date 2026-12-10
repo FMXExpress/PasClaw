@@ -1446,6 +1446,14 @@ begin
   V := ToolPartView('{"pics":' + Many + ']}', tpResult);
   Check(Length(V.Images) = TV_MAX_IMAGES, 'at most TV_MAX_IMAGES pictures, each once');
 
+  Many := '';
+  for i := 1 to 150 do Many := Many + '{"a":';
+  Many := Many + '0';
+  for i := 1 to 150 do Many := Many + '}';
+  V := ToolPartView(Many, tpResult);
+  Check(Pos(ELLIPSIS + ' nested deeper (Raw has it)', V.Text) > 0, 'nesting past TV_MAX_DEPTH is a note');
+  Check(Pos(StringOfChar(' ', 2 * TV_MAX_DEPTH + 2) + 'a:', V.Text) = 0, 'and is not laid out');
+
   { data: pictures need no fetch: shown in args too }
   V := ToolPartView('{"image":"data:image/jpeg;base64,/9j/4AAQ","svg":"data:image/svg+xml;base64,PHN2Zz4="}', tpArgs);
   Check((Length(V.Images) = 1) and (V.Images[0] = 'data:image/jpeg;base64,/9j/4AAQ'),
@@ -1467,6 +1475,21 @@ begin
   V := ToolPartView('{"images":[{"url":"https://x/1"},{"url":"https://x/2"}]}', tpResult);
   Check(Length(V.Images) = 2, 'images[].url: named by the list it is in');
   CheckEq(StripAnsiText(#27'[1;31mred'#27'[0m plain'), 'red plain', 'StripAnsiText');
+
+  { the card's header }
+  CheckEq(ToolCallHeader('execute_code', '{"code":"set -e\nfor g in a b; do\n  echo $g\ndone","lang":"bash"}'),
+    'execute_code(lang=bash)', 'header: the script left out, its lang shown');
+  CheckEq(ToolCallHeader('pulado__list_games', '{"limit": 10}'), 'pulado__list_games(limit=10)', 'header: key=value');
+  CheckEq(ToolCallHeader('read_file', '{"path":"src/a.pas","offset":0,"all":true,"x":null}'),
+    'read_file(path=src/a.pas, offset=0, all=true, x=null)', 'header: strings bare, numbers, literals');
+  CheckEq(ToolCallHeader('write_file', '{"content":"line one\nline two"}'),
+    'write_file(content=' + ELLIPSIS + ')', 'header: only a long value: its key and an ellipsis');
+  CheckEq(ToolCallHeader('t', '{"tags":["a","b"],"opts":{"k":1},"e":[],"o":{}}'),
+    't(tags=[a, b], e=[], o={})', 'header: a short list; an object left out');
+  CheckEq(ToolCallHeader('t', '{}'), 't()', 'header: no args');
+  CheckEq(ToolCallHeader('t', 'not  json'#10'at all'), 't(not json at all)', 'header: text on one line');
+  Check(Length(ToolCallHeader('t', '{"a":"' + StringOfChar('x', 50) + '","b":"' + StringOfChar('y', 50) +
+    '","c":"' + StringOfChar('z', 50) + '"}')) <= Length('t()') + 140 + 2, 'header: cut at 140');
 end;
 
 begin
