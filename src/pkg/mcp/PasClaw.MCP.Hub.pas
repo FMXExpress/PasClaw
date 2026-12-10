@@ -3,7 +3,8 @@
   that prefers hub entries over the built-in 5-entry catalog with a
   fast offline fallback.
 
-  Endpoints (base: https://pasclaw.dev/api/public/v1):
+  Endpoints (base: https://pasclaw.dev/api/public/v1, or
+  PASCLAW_MCP_HUB_URL when set):
 
     GET /mcp?q=<query>&limit=<n>
        {"results":[{"slug":"…","displayName":"…","summary":"…",
@@ -116,6 +117,20 @@ function ProjectHubEntryToCatalog(Root: TJsonObject;
                                    out Entry: TMCPCatalogEntry;
                                    out ErrMsg: string): Boolean;
 
+{ The registry's API base: https://pasclaw.dev/api/public/v1, or
+  PASCLAW_MCP_HUB_URL when set (a self-hosted registry; the tests' fake). }
+function MCPHubBaseURL: string;
+
+{ The registry's web site, for a server's page: the API base without its
+  /api/public/v1 (https://pasclaw.dev). }
+function MCPHubSiteURL: string;
+
+{ GET /mcp/<slug> as it came: the per-server record, for a caller that
+  wants more of it than the catalog projection (its description, its
+  install snippet). ErrMsg 'not found' on a 404. }
+function FetchMCPHubEntryJSON(const Slug: string;
+                              out Body, ErrMsg: string): Boolean;
+
 implementation
 
 uses
@@ -123,12 +138,30 @@ uses
   PasClaw.Providers.HTTP;
 
 const
-  HubBaseURL        = 'https://pasclaw.dev/api/public/v1';
+  DefaultHubBaseURL = 'https://pasclaw.dev/api/public/v1';
   ListEndpoint      = '/mcp';
   GetEndpoint       = '/mcp/';
   CatalogTimeoutSec = 5;    { short -- keep `mcp catalog` snappy }
   SearchTimeoutSec  = 15;
   GetTimeoutSec     = 15;
+
+function MCPHubBaseURL: string;
+begin
+  Result := Trim(GetEnvironmentVariable('PASCLAW_MCP_HUB_URL'));
+  if Result = '' then Result := DefaultHubBaseURL;
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function MCPHubSiteURL: string;
+const
+  ApiPath = '/api/public/v1';
+begin
+  Result := MCPHubBaseURL;
+  if (Length(Result) > Length(ApiPath)) and
+     SameText(Copy(Result, Length(Result) - Length(ApiPath) + 1, MaxInt), ApiPath) then
+    SetLength(Result, Length(Result) - Length(ApiPath));
+end;
 
 function UrlEncode(const S: string): string;
 var
@@ -203,7 +236,7 @@ begin
   if Limit <= 0 then Limit := 25;
   if Limit > 100 then Limit := 100;
 
-  URL := HubBaseURL + ListEndpoint + '?limit=' + IntToStr(Limit);
+  URL := MCPHubBaseURL + ListEndpoint + '?limit=' + IntToStr(Limit);
   if Trim(Query) <> '' then
     URL := URL + '&q=' + UrlEncode(Query);
   LogDebug('mcp-hub: GET %s', [URL]);
@@ -504,6 +537,17 @@ begin
   ErrMsg := Format('transport %s not supported', [Transport]);
 end;
 
+function FetchMCPHubEntryJSON(const Slug: string;
+                              out Body, ErrMsg: string): Boolean;
+var
+  URL: string;
+begin
+  Body := '';
+  URL := MCPHubBaseURL + GetEndpoint + UrlEncode(Slug);
+  LogDebug('mcp-hub: GET %s', [URL]);
+  Result := DoGetJSON(URL, GetTimeoutSec, Body, ErrMsg);
+end;
+
 function GetMCPHubEntry(const Slug: string;
                         out Entry: TMCPCatalogEntry;
                         out ErrMsg: string): Boolean;
@@ -515,7 +559,7 @@ begin
   ErrMsg := '';
   FillChar(Entry, SizeOf(Entry), 0);
 
-  URL := HubBaseURL + GetEndpoint + UrlEncode(Slug);
+  URL := MCPHubBaseURL + GetEndpoint + UrlEncode(Slug);
   LogDebug('mcp-hub: GET %s', [URL]);
   if not DoGetJSON(URL, GetTimeoutSec, Body, ErrMsg) then Exit;
 
@@ -563,7 +607,7 @@ begin
   HubErr := '';
   SetLength(Entries, 0);
 
-  URL := HubBaseURL + ListEndpoint + '?limit=100';
+  URL := MCPHubBaseURL + ListEndpoint + '?limit=100';
   LogDebug('mcp-hub: GET %s', [URL]);
 
   if DoGetJSON(URL, CatalogTimeoutSec, Body, HubErr) then

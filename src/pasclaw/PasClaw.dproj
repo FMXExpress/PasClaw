@@ -320,6 +320,7 @@
 
         <!-- pkg/mcp -->
         <DCCReference Include="..\pkg\mcp\PasClaw.MCP.Hub.pas"/>
+        <DCCReference Include="..\pkg\mcp\PasClaw.MCP.Directory.pas"/>
 
         <!-- pkg/session -->
         <DCCReference Include="..\pkg\session\PasClaw.Session.Store.pas"/>

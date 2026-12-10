@@ -267,6 +267,18 @@ type
     { GET /v1/mcp/catalog: the bundled catalog, for the MCP tab's "Add from
       catalog". }
     procedure HandleMCPCatalog(AResp: TIdHTTPResponseInfo);
+    (* GET /v1/mcp/directory[?refresh=1]: the pasclaw.dev MCP directory,
+       cached (PasClaw.MCP.Directory), for the MCP pages' Directory and Add
+       form. GET /v1/mcp/directory/<slug>: one server, as /v1/mcp/catalog
+       gives one, to fill the Add form with. *)
+    procedure HandleMCPDirectory(ARequest: TIdHTTPRequestInfo;
+                                 AResp: TIdHTTPResponseInfo; const Doc: string);
+    (* POST /v1/mcp/refresh {"name"}: a server's tools listed again --
+       connected afresh, its cached tools/list not trusted -- for a server
+       that changed its tools. Not while a turn runs (its tools are in use):
+       409 then, as for --no-mcp, a server turned off or not in config. *)
+    procedure HandleMCPRefreshTools(ARequest: TIdHTTPRequestInfo;
+                                    AResp: TIdHTTPResponseInfo);
     (* ---- MCP sign-ins (PasClaw.MCP.SignIn) ----
        POST /v1/mcp/auth {"name"}: start (or rejoin) a server's OAuth
        sign-in, answering with the authorize URL to send a browser to.
@@ -927,6 +939,8 @@ uses
   PasClaw.MCP.Bridge,         { MCPCallStructured -- replicate search/model proxy }
   PasClaw.MCP.SignIn,         { OAuth sign-ins from the web UI, the desktops, the agent }
   PasClaw.MCP.Catalog,        { KnownMCPServers -- GET /v1/mcp/catalog }
+  PasClaw.MCP.Directory,      { GET /v1/mcp/directory -- the pasclaw.dev MCP directory }
+  PasClaw.MCP.Cache,          { CachePath -- POST /v1/mcp/refresh }
   PasClaw.Tools.Types,        { TTool -- MCP tool enumeration for the palette }
   PasClaw.Skills.Zip,       { PackDirToZip -- workspace export download }
   PasClaw.Skills.Install,   { InstallSkillTarget / RemoveSkillFiles / IsSafeSkillName }
@@ -2535,6 +2549,11 @@ begin
     else if (ARequest.Command = 'POST') and (Doc = '/v1/workflows/import') then HandleWorkflowImport(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp/tools') then HandleMCPTools(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp/catalog') then HandleMCPCatalog(AResponse)
+    else if (ARequest.Command = 'GET')  and ((Doc = '/v1/mcp/directory') or
+            (Copy(Doc, 1, 18) = '/v1/mcp/directory/')) then
+      HandleMCPDirectory(ARequest, AResponse, Doc)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/mcp/refresh') then
+      HandleMCPRefreshTools(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/providers') then HandleProvidersList(AResponse)
     else if (ARequest.Command = 'GET') and (Copy(Doc, 1, 14) = '/v1/providers/') and
             (Length(Doc) > 21) and (Copy(Doc, Length(Doc) - 6, 7) = '/models') then
@@ -3442,6 +3461,92 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+procedure TGatewayServer.HandleMCPDirectory(ARequest: TIdHTTPRequestInfo;
+  AResp: TIdHTTPResponseInfo; const Doc: string);
+var
+  Refresh: Boolean;
+  Status: Integer;
+  Body: string;
+begin
+  { network calls (the registry), at most its timeouts: this request's
+    thread waits, no other }
+  Refresh := Trim(ARequest.Params.Values['refresh']) = '1';
+  if Doc = '/v1/mcp/directory' then
+  begin
+    WriteJSON(AResp, 200, MCPDirectoryListJSON(Refresh));
+    Exit;
+  end;
+  Body := MCPDirectoryEntryJSON(Copy(Doc, 19, MaxInt), Refresh, Status);
+  WriteJSON(AResp, Status, Body);
+end;
+
+procedure TGatewayServer.HandleMCPRefreshTools(ARequest: TIdHTTPRequestInfo;
+  AResp: TIdHTTPResponseInfo);
+var
+  Req: TJsonObject;
+  Name, Err: string;
+  S: TMCPServer;
+  Ok: Boolean;
+begin
+  Name := '';
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req <> nil then
+  try
+    Name := Trim(Req.GetStr('name', ''));
+  finally
+    Req.Free;
+  end;
+  if (Name = '') or not FindMCPEntry(Name, S) then
+  begin
+    WriteJSON(AResp, 404, '{"error":"no MCP server named \"' + JsonEscape(Name) + '\""}');
+    Exit;
+  end;
+  if (FRegistry = nil) or not FMCPLive then
+  begin
+    WriteJSON(AResp, 409, '{"error":"MCP servers are not connected by this gateway"}');
+    Exit;
+  end;
+  if not S.Enabled then
+  begin
+    WriteJSON(AResp, 409, '{"error":"\"' + JsonEscape(Name) + '\" is turned off"}');
+    Exit;
+  end;
+  Ok := False;
+  Err := '';
+  FMCPApplyLock.Acquire;
+  try
+    { its tools are taken back until it lists them again: never under a
+      turn that may be calling one }
+    if not TryHoldToolLoops then
+      Err := 'a chat is running and may be using its tools: refresh when it ends'
+    else
+      try
+        if MCPServerStarted(S.Name) then
+          Ok := RestartMCPServer(S, FCfg, FRegistry)
+        else
+        begin
+          { never started here (it failed at boot, or came from a file
+            edit not applied yet): connect it, its cached list forgotten
+            so the connect lists the tools afresh }
+          if FileExists(CachePath(S.Name)) then DeleteFile(CachePath(S.Name));
+          Ok := ConnectMCPServerLive(S, FCfg, FRegistry);
+        end;
+        if not Ok then Err := 'it could not be started again';
+      finally
+        ReleaseToolLoops;
+      end;
+  finally
+    FMCPApplyLock.Release;
+  end;
+  if not Ok then
+  begin
+    WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  LogInfo('gateway: mcp[%s] tools refreshed on request -- listing them afresh', [S.Name]);
+  WriteJSON(AResp, 200, '{"refreshing":true,"name":"' + JsonEscape(S.Name) + '"}');
 end;
 
 procedure TGatewayServer.ApplyMCPServers(NewCfg, OldCfg: TConfig;
