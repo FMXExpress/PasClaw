@@ -687,6 +687,9 @@ type
     FObLog: TTextArray;             { what setup did, for its last step }
     FObRestart: Boolean;
     FObRecorded: Boolean;
+    { One setup run: a save or the done record that answers after the run
+      was closed (or another started) changes nothing on screen. }
+    FObRunId: Integer;
     FUndoButton: TButton;
     FRedoButton: TButton;
     FWorkflowConnectFromId: string;
@@ -9051,6 +9054,7 @@ procedure TMasterDetailForm.OnboardingProfileSaveClick(Sender: TObject);
 var
   Base, Token, SessionId, Name: string;
   Reset: TTextArray;
+  RunId: Integer;
 begin
   if (FOnboardingProfileList = nil) or (FOnboardingProfileList.ItemIndex < 0) then
   begin
@@ -9069,18 +9073,20 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  RunId := FObRunId;
   FOnboardingPrimaryButton.Enabled := False;
   SetStatus('saving the profile...');
   TTask.Run(
     procedure
     var
-      Text, ErrorText: string;
+      Text, ErrorText, SavedText: string;
       Status, I: Integer;
       Root: TJSONValue;
       Config: TJSONObject;
       FPaths, FVals: TTextArray;
     begin
       ErrorText := '';
+      SavedText := '';
       SetLength(FPaths, 0);
       SetLength(FVals, 0);
       try
@@ -9109,6 +9115,7 @@ begin
           'application/json', Status);
         if IsHttpOk(Status) then
         begin
+          SavedText := Text;
           Root := TJSONObject.ParseJSONValue(Text);
           try
             FlattenJsonPaths(Root, '', FPaths, FVals);
@@ -9131,12 +9138,20 @@ begin
             SetStatus('profile not saved: ' + ErrorText);
             Exit;
           end;
+          { Advanced takes config.json as saved, as after a provider save:
+            a later Save there would put back what it held before }
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
           if Length(FPaths) > 0 then
           begin
             FObFilePaths := FPaths;
             FObFileVals := FVals;
           end;
           FObSavedProfile := Name;
+          SetStatus('profile saved');
+          { setup closed, or started again, meanwhile: saved, nothing more }
+          if (RunId <> FObRunId) or not FOnboardingActive then
+            Exit;
           FObRestart := True;
           if Name = '' then
             Line := 'Profile: none, each setting your own'
@@ -9145,7 +9160,6 @@ begin
           if Length(Reset) > 0 then
             Line := Line + ' (cleared config.json''s own ' + JoinAnd(Reset) + ')';
           OnboardingLogLine(Line);
-          SetStatus('profile saved');
           OnboardingGo(SETUP_MCP);
         end);
     end);
@@ -9208,6 +9222,7 @@ var
   I, Mins: Integer;
   PP, PV: TTextArray;
   Js: TJSONString;
+  RunId: Integer;
 begin
   SetLength(Cur, SETUP_SAFETY_COUNT);
   if FObShellCombo.ItemIndex = 1 then Cur[0] := '"docker"' else Cur[0] := '"local"';
@@ -9254,17 +9269,19 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  RunId := FObRunId;
   FOnboardingPrimaryButton.Enabled := False;
   SetStatus('saving...');
   TTask.Run(
     procedure
     var
-      Text, ErrorText: string;
+      Text, ErrorText, SavedText: string;
       Status, K: Integer;
       Root: TJSONValue;
       FPaths, FVals: TTextArray;
     begin
       ErrorText := '';
+      SavedText := '';
       SetLength(FPaths, 0);
       SetLength(FVals, 0);
       try
@@ -9289,6 +9306,7 @@ begin
           'application/json', Status);
         if IsHttpOk(Status) then
         begin
+          SavedText := Text;
           Root := TJSONObject.ParseJSONValue(Text);
           try
             FlattenJsonPaths(Root, '', FPaths, FVals);
@@ -9312,8 +9330,13 @@ begin
             SetStatus('not saved: ' + ErrorText);
             Exit;
           end;
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
           FObFilePaths := FPaths;
           FObFileVals := FVals;
+          SetStatus('saved');
+          if (RunId <> FObRunId) or not FOnboardingActive then
+            Exit;
           FObRestart := True;
           OnboardingLogLine('Safety: ' + JoinAnd(CLabels));
           for K := 0 to High(CPaths) do
@@ -9322,7 +9345,6 @@ begin
               OnboardingLogLine(SETUP_SAFETY_LABELS[IndexStr(CPaths[K], SETUP_SAFETY_PATHS)] +
                 ' stays ' + SetupShowValue(Theirs) + ': the ' + FObSavedProfile +
                 ' profile sets it, and config.json can''t hold PasClaw''s default over a profile');
-          SetStatus('saved');
           OnboardingGo(SETUP_DONE);
         end);
     end);
@@ -9331,27 +9353,45 @@ end;
 procedure TMasterDetailForm.OnboardingMarkDone;
 { Done, for every client: config.json's "onboarding", which the CLI, the web
   UI and the desktops read too (GET /v1/onboarding) -- none opens setup on
-  its own again. }
+  its own again. Only the run that reached Done records it; Advanced then
+  takes config.json with the record in it, so a later Save there keeps it. }
 var
   Base, Token, SessionId: string;
+  RunId: Integer;
 begin
+  if not FOnboardingActive then
+    Exit;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  RunId := FObRunId;
   TTask.Run(
     procedure
     var
-      Status: Integer;
+      Status, S2: Integer;
+      SavedText: string;
     begin
+      SavedText := '';
       try
         HttpText(Base, Token, SessionId, 'POST', '/v1/onboarding', '{"by":"studio"}',
           'application/json', 'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          SavedText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+            '', '', 'application/json', S2);
+          if not IsHttpOk(S2) then
+            SavedText := '';
+        end;
       except
         Status := 0;
       end;
       TThread.Queue(nil,
         procedure
         begin
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
+          if RunId <> FObRunId then
+            Exit;
           FObRecorded := IsHttpOk(Status);
           if (FOnboardingOverlay <> nil) and FOnboardingOverlay.Visible and
             (FOnboardingStep = SETUP_DONE) then
@@ -26478,6 +26518,7 @@ procedure TMasterDetailForm.OnboardingStart;
 begin
   FOnboardingDismissed := False;
   FOnboardingActive := True;
+  Inc(FObRunId);
   FOnboardingStep := SETUP_PROVIDER;
   SetLength(FObLog, 0);
   FObRestart := False;
@@ -26529,6 +26570,7 @@ procedure TMasterDetailForm.OnboardingFinishClick(Sender: TObject);
 begin
   FOnboardingDismissed := True;
   FOnboardingActive := False;
+  Inc(FObRunId);               { a save still under way: it lands, it does not reopen this }
   if FOnboardingOverlay <> nil then
     FOnboardingOverlay.Visible := False;
   if FOnboardingContinueButton <> nil then
