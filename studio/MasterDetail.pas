@@ -27154,6 +27154,8 @@ var
 begin
   Inc(FMcpOpenSeq);
   Seq := FMcpOpenSeq;
+  { a directory pick still being read doesn't land over this form }
+  Inc(FMcpDirPickSeq);
   FMcpEditName := Name;
   FMcpEditCmd := '';
   FMcpEditEnv := '';
@@ -27234,6 +27236,7 @@ procedure TMasterDetailForm.McpServerClearClick(Sender: TObject);
 { New: an empty form for a server to add. }
 begin
   Inc(FMcpOpenSeq);   { an open still loading doesn't land over it }
+  Inc(FMcpDirPickSeq);   { nor a directory pick still being read }
   FMcpEditName := '';
   FMcpEditCmd := '';
   FMcpEditEnv := '';
@@ -27861,6 +27864,10 @@ begin
   FMcpCatalogCombo.OnChange := nil;
   FMcpCatalogCombo.ItemIndex := 0;
   FMcpCatalogCombo.OnChange := McpCatalogChange;
+  { this pick is the form now: an open or an earlier pick still loading
+    doesn't land over it }
+  Inc(FMcpOpenSeq);
+  Inc(FMcpDirPickSeq);
   if not FMcpDirMode then
   begin
     McpFillFromCatalog(Entry, 'Prefilled from the catalog: ' + Entry.Name + '.');
