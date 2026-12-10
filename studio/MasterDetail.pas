@@ -646,7 +646,50 @@ type
     FOnboardingStatusLabel: TLabel;
     FOnboardingPrimaryButton: TButton;
     FOnboardingSkipButton: TButton;
-    FOnboardingStep: Integer;      { 0 = provider, 1 = memory }
+    FOnboardingStep: Integer;      { SETUP_PROVIDER .. SETUP_DONE (PasclawText) }
+    { Setup is under way: a step sent you to its form, and Continue setup
+      (in the header) brings the guide back at the next step. }
+    FOnboardingActive: Boolean;
+    FOnboardingContinueButton: TButton;
+    FOnboardingBackButton: TButton;
+    FOnboardingStepLabel: TLabel;
+    FOnboardingProfileBox: TLayout;
+    FOnboardingProfileList: TListBox;
+    FOnboardingProfileInfo: TLabel;
+    FOnboardingProfileReset: TCheckBox;
+    FOnboardingSafetyBox: TLayout;
+    FObShellCombo: TComboBox;
+    FObDockerEdit: TEdit;
+    FObDockerRow: TLayout;
+    FObRestrictCheck: TCheckBox;
+    FObCheckpointsCheck: TCheckBox;
+    FObStatsCheck: TCheckBox;
+    FObHeartbeatCheck: TCheckBox;
+    FObIntervalEdit: TEdit;
+    FObIntervalRow: TLayout;
+    { GET /v1/profiles: each profile's name, description, error, and its
+      layers flattened to dotted paths with JSON values }
+    FObProfNames: TTextArray;
+    FObProfDescs: TTextArray;
+    FObProfErrors: TTextArray;
+    FObProfPaths: TArray<TTextArray>;
+    FObProfVals: TArray<TTextArray>;
+    { config.json as written (GET /v1/config?source=file), flattened, and
+      the profile it picks }
+    FObFilePaths: TTextArray;
+    FObFileVals: TTextArray;
+    FObSavedProfile: string;
+    FObLoaded: Boolean;
+    FObLoadSeq: Integer;
+    FObConflicts: TTextArray;
+    FObPicked: string;              { the profile shown picked; #0 = none yet }
+    FObSafetyWas: TTextArray;       { the safety rows as shown, JSON text }
+    FObLog: TTextArray;             { what setup did, for its last step }
+    FObRestart: Boolean;
+    FObRecorded: Boolean;
+    { One setup run: a save or the done record that answers after the run
+      was closed (or another started) changes nothing on screen. }
+    FObRunId: Integer;
     FUndoButton: TButton;
     FRedoButton: TButton;
     FWorkflowConnectFromId: string;
@@ -1014,6 +1057,24 @@ type
     procedure RenderOnboardingStep;
     procedure OnboardingShowClick(Sender: TObject);
     procedure ShowOnboarding;
+    procedure OnboardingStart;
+    procedure OnboardingGo(Step: Integer);
+    procedure OnboardingLeaveForForm;
+    procedure OnboardingLoad;
+    procedure OnboardingSizeCard;
+    procedure OnboardingBackClick(Sender: TObject);
+    procedure OnboardingContinueClick(Sender: TObject);
+    procedure OnboardingMcpClick(Sender: TObject);
+    procedure OnboardingDoneClick(Sender: TObject);
+    procedure OnboardingFillProfiles;
+    procedure OnboardingProfileChange(Sender: TObject);
+    procedure OnboardingProfileSaveClick(Sender: TObject);
+    procedure OnboardingFillSafety;
+    procedure OnboardingSafetyChange(Sender: TObject);
+    procedure OnboardingSafetySaveClick(Sender: TObject);
+    procedure OnboardingMarkDone;
+    procedure OnboardingLogLine(const Line: string);
+    function OnboardingProfileIndex(const Name: string): Integer;
     procedure ParamsToggleClick(Sender: TObject);
     procedure ContextToggleClick(Sender: TObject);
     procedure ContextRefreshClick(Sender: TObject);
@@ -1671,6 +1732,115 @@ begin
   Result := nil;
   if Value <> nil then
     Result := TJSONObject.ParseJSONValue(Value.ToJSON);
+end;
+
+{ ---- Setup's JSON: dotted paths over System.JSON ---- }
+
+{ An object's members as dotted paths with their values as JSON text, a
+  nested object walked into; keys starting with '_' (a profile's
+  _description, _inherits) left out. }
+procedure FlattenJsonPaths(Value: TJSONValue; const Prefix: string;
+  var Paths, Vals: TTextArray);
+var
+  I: Integer;
+  Pair: TJSONPair;
+  Name: string;
+begin
+  if Value is TJSONObject then
+  begin
+    for I := 0 to TJSONObject(Value).Count - 1 do
+    begin
+      Pair := TJSONObject(Value).Pairs[I];
+      Name := Pair.JsonString.Value;
+      if (Name = '') or (Name[1] = '_') then
+        Continue;
+      if Prefix = '' then
+        FlattenJsonPaths(Pair.JsonValue, Name, Paths, Vals)
+      else
+        FlattenJsonPaths(Pair.JsonValue, Prefix + '.' + Name, Paths, Vals);
+    end;
+  end
+  else if (Value <> nil) and (Prefix <> '') then
+  begin
+    SetLength(Paths, Length(Paths) + 1);
+    Paths[High(Paths)] := Prefix;
+    SetLength(Vals, Length(Vals) + 1);
+    Vals[High(Vals)] := Value.ToJSON;
+  end;
+end;
+
+{ A JSON value from its text, for the few kinds setup writes: true,
+  false, a string, a whole number. }
+function SetupJsonValue(const JsonText: string): TJSONValue;
+begin
+  if JsonText = 'true' then
+    Result := TJSONBool.Create(True)
+  else if JsonText = 'false' then
+    Result := TJSONBool.Create(False)
+  else if (JsonText <> '') and (JsonText[1] = '"') then
+    Result := TJSONString.Create(SetupJsonText(JsonText))
+  else
+    Result := TJSONNumber.Create(StrToInt64Def(JsonText, 0));
+end;
+
+{ Set a dotted path, making the objects on the way; takes Value. }
+procedure JsonSetPath(Root: TJSONObject; const Path: string; Value: TJSONValue);
+var
+  Parts: TArray<string>;
+  Obj, Child: TJSONObject;
+  V: TJSONValue;
+  I: Integer;
+begin
+  Parts := Path.Split(['.']);
+  Obj := Root;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    V := Obj.GetValue(Parts[I]);
+    if V is TJSONObject then
+      Obj := TJSONObject(V)
+    else
+    begin
+      if V <> nil then
+        Obj.RemovePair(Parts[I]).Free;
+      Child := TJSONObject.Create;
+      Obj.AddPair(Parts[I], Child);
+      Obj := Child;
+    end;
+  end;
+  Obj.RemovePair(Parts[High(Parts)]).Free;
+  Obj.AddPair(Parts[High(Parts)], Value);
+end;
+
+{ Remove a dotted path, and any object it leaves empty. }
+procedure JsonRemovePath(Root: TJSONObject; const Path: string);
+var
+  Parts: TArray<string>;
+  Trail: TArray<TJSONObject>;
+  Obj: TJSONObject;
+  V: TJSONValue;
+  I: Integer;
+begin
+  Parts := Path.Split(['.']);
+  Obj := Root;
+  SetLength(Trail, 0);
+  for I := 0 to High(Parts) - 1 do
+  begin
+    V := Obj.GetValue(Parts[I]);
+    if not (V is TJSONObject) then
+      Exit;
+    SetLength(Trail, Length(Trail) + 1);
+    Trail[High(Trail)] := Obj;
+    Obj := TJSONObject(V);
+  end;
+  Obj.RemovePair(Parts[High(Parts)]).Free;
+  for I := High(Trail) downto 0 do
+  begin
+    V := Trail[I].GetValue(Parts[I]);
+    if (V is TJSONObject) and (TJSONObject(V).Count = 0) then
+      Trail[I].RemovePair(Parts[I]).Free
+    else
+      Break;
+  end;
 end;
 
 function ComboSelectedText(Combo: TComboBox): string;
@@ -4682,11 +4852,7 @@ begin
     FWorkflowRunResultsList.Height := IfThen(Narrow, 58, IfThen(Compact, 68, 88));
   if FWorkflowCanvas <> nil then
     FWorkflowCanvas.Repaint;
-  if FOnboardingCard <> nil then
-  begin
-    FOnboardingCard.Width := Min(560, Max(300, ClientWidth - 32));
-    FOnboardingCard.Height := IfThen(Narrow, 360, 320);
-  end;
+  OnboardingSizeCard;
 end;
 
 procedure TMasterDetailForm.SessionSplitterMoved(Sender: TObject);
@@ -8386,20 +8552,20 @@ begin
   Shade.Fill.Color := $E6000000;
   Shade.Stroke.Kind := TBrushKind.None;
 
-  { The web card's structure: a welcome header with a close, ONE step at a
-    time, and right-aligned ghost-skip + primary actions -- not three loose
-    full-width buttons doing tab navigation with no narrative. The real
-    provider and memory FORMS stay where they live (Settings/Providers and
-    Memory/Setup): duplicating them into the overlay would make two owners
-    of one form, which is the defect class this codebase keeps paying for.
-    The overlay is the GUIDE; the step buttons take you to the real form,
-    and ProviderSaveClick brings you back for step two. }
+  { The web card's structure: a header with a close, ONE step at a time,
+    Back on the left and ghost-skip + primary on the right. Setup walks
+    the web wizard's steps. The forms that have a home stay there --
+    Providers, the MCP tab, Memory > Setup: duplicating them into the
+    card would make two owners of one form, which is the defect class
+    this codebase keeps paying for -- so those steps send you to the
+    form, and Continue setup (in the header) brings the card back. The
+    profile and safety have no other home here, so the card holds them. }
   Card := TRectangle.Create(Self);
   FOnboardingCard := Card;
   Card.Parent := FOnboardingOverlay;
   Card.Align := TAlignLayout.Center;
-  Card.Width := 460;
-  Card.Height := 250;
+  Card.Width := 560;
+  Card.Height := 260;
   { NOT StyleChromeRect: the panel role resolves its fill to Kind=None
     (panels normally sit on the window ground), but a floating card over the
     shade must PAINT its ground or the shade bleeds through -- and the role
@@ -8419,7 +8585,7 @@ begin
   Title := TLabel.Create(Self);
   Title.Parent := Row;
   Title.Align := TAlignLayout.Client;
-  Title.Text := 'Welcome to PasClaw';
+  Title.Text := 'Set up PasClaw';
   Title.StyledSettings := Title.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Style, TStyledSetting.Size];
   UseStyledLabelColor(Title);
@@ -8432,12 +8598,20 @@ begin
   Btn.Width := ICON_BTN_W;
   Btn.Text := #$2715;
   Btn.TagString := 'noicon';
-  Btn.Hint := 'Configure later in Settings';
+  Btn.Hint := 'Close: what is saved stays, and Settings > Onboard opens this again';
   Btn.ShowHint := True;
   Btn.OnClick := OnboardingFinishClick;
 
+  FOnboardingStepLabel := TLabel.Create(Self);
+  FOnboardingStepLabel.Parent := Card;
+  StackTop(FOnboardingStepLabel);
+  FOnboardingStepLabel.Align := TAlignLayout.Top;
+  FOnboardingStepLabel.Height := 20;
+  StyleLabel(FOnboardingStepLabel, UI_MUTED, TXT_CAPTION, False);
+
   FOnboardingStatusLabel := TLabel.Create(Self);
   FOnboardingStatusLabel.Parent := Card;
+  StackTop(FOnboardingStatusLabel);
   FOnboardingStatusLabel.Align := TAlignLayout.Client;
   FOnboardingStatusLabel.WordWrap := True;
   FOnboardingStatusLabel.TextSettings.VertAlign := TTextAlign.Leading;
@@ -8451,10 +8625,18 @@ begin
   Row.Align := TAlignLayout.Bottom;
   Row.Height := ROW_BAR;
 
+  FOnboardingBackButton := TButton.Create(Self);
+  FOnboardingBackButton.Parent := Row;
+  FOnboardingBackButton.Align := TAlignLayout.Left;
+  FOnboardingBackButton.Width := BTN_W_S;
+  FOnboardingBackButton.Text := 'Back';
+  FOnboardingBackButton.TagString := 'noicon';
+  FOnboardingBackButton.OnClick := OnboardingBackClick;
+
   FOnboardingPrimaryButton := TButton.Create(Self);
   FOnboardingPrimaryButton.Parent := Row;
   FOnboardingPrimaryButton.Align := TAlignLayout.Right;
-  FOnboardingPrimaryButton.Width := 150;
+  FOnboardingPrimaryButton.Width := 160;
   SetControlMargins(FOnboardingPrimaryButton, GAP_S, 0, 0, 0);
 
   FOnboardingSkipButton := TButton.Create(Self);
@@ -8465,58 +8647,757 @@ begin
   FOnboardingSkipButton.TagString := 'noicon';
   FOnboardingSkipButton.OnClick := OnboardingSkipClick;
 
+  { The profile step: the profiles, what the picked one sets, and whether
+    to clear what config.json sets its own way (it wins over a profile).
+    Bottom-aligned parts are laid out by Position.Y, so it is set: the
+    checkbox under the text that names what it clears. }
+  FOnboardingProfileBox := TLayout.Create(Self);
+  FOnboardingProfileBox.Parent := Card;
+  FOnboardingProfileBox.Align := TAlignLayout.Client;
+  FOnboardingProfileBox.Visible := False;
+  SetControlMargins(FOnboardingProfileBox, 0, 0, 0, GAP_S);
+
+  FOnboardingProfileInfo := TLabel.Create(Self);
+  FOnboardingProfileInfo.Parent := FOnboardingProfileBox;
+  FOnboardingProfileInfo.Position.Y := 10000;
+  FOnboardingProfileInfo.Align := TAlignLayout.Bottom;
+  FOnboardingProfileInfo.Height := 100;
+  FOnboardingProfileInfo.WordWrap := True;
+  FOnboardingProfileInfo.TextSettings.VertAlign := TTextAlign.Leading;
+  FOnboardingProfileInfo.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FOnboardingProfileInfo, UI_MUTED, TXT_CAPTION, False);
+  SetControlMargins(FOnboardingProfileInfo, 0, GAP_S, 0, 0);
+
+  FOnboardingProfileReset := TCheckBox.Create(Self);
+  FOnboardingProfileReset.Parent := FOnboardingProfileBox;
+  FOnboardingProfileReset.Position.Y := 20000;
+  FOnboardingProfileReset.Align := TAlignLayout.Bottom;
+  FOnboardingProfileReset.Height := ROW_FORM;
+  FOnboardingProfileReset.IsChecked := True;
+  FOnboardingProfileReset.Text :=
+    'Clear config.json''s own values for these, so the profile''s apply';
+  SetControlMargins(FOnboardingProfileReset, 0, GAP_XS, 0, 0);
+
+  FOnboardingProfileList := TListBox.Create(Self);
+  FOnboardingProfileList.Parent := FOnboardingProfileBox;
+  FOnboardingProfileList.Align := TAlignLayout.Client;
+  FOnboardingProfileList.OnChange := OnboardingProfileChange;
+
+  { The safety step: the web wizard's rows, on the shared form grid. }
+  FOnboardingSafetyBox := TLayout.Create(Self);
+  FOnboardingSafetyBox.Parent := Card;
+  FOnboardingSafetyBox.Align := TAlignLayout.Client;
+  FOnboardingSafetyBox.Visible := False;
+
+  FObShellCombo := TComboBox.Create(Self);
+  FObShellCombo.Items.Add('On this machine');
+  FObShellCombo.Items.Add('In a Docker container');
+  FObShellCombo.OnChange := OnboardingSafetyChange;
+  AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[0], FObShellCombo, 220);
+
+  FObDockerEdit := TEdit.Create(Self);
+  FObDockerRow := AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[1], FObDockerEdit);
+
+  FObRestrictCheck := TCheckBox.Create(Self);
+  AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[2], FObRestrictCheck, 28);
+  FObCheckpointsCheck := TCheckBox.Create(Self);
+  AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[3], FObCheckpointsCheck, 28);
+  FObStatsCheck := TCheckBox.Create(Self);
+  AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[4], FObStatsCheck, 28);
+  FObHeartbeatCheck := TCheckBox.Create(Self);
+  FObHeartbeatCheck.OnChange := OnboardingSafetyChange;
+  AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[5], FObHeartbeatCheck, 28);
+
+  FObIntervalEdit := TEdit.Create(Self);
+  FObIntervalEdit.FilterChar := '0123456789';
+  FObIntervalRow := AddFormRow(FOnboardingSafetyBox, SETUP_SAFETY_LABELS[6], FObIntervalEdit, 90);
+
+  { In the header while a step has sent you to its form. }
+  if FHeaderRow <> nil then
+  begin
+    FOnboardingContinueButton := TButton.Create(Self);
+    FOnboardingContinueButton.Parent := FHeaderRow;
+    FOnboardingContinueButton.Align := TAlignLayout.Right;
+    FOnboardingContinueButton.Width := 140;
+    FOnboardingContinueButton.Text := 'Continue setup';
+    FOnboardingContinueButton.TagString := 'noicon';
+    FOnboardingContinueButton.Hint := 'Back to setup, at its next step';
+    FOnboardingContinueButton.ShowHint := True;
+    FOnboardingContinueButton.Visible := False;
+    FOnboardingContinueButton.OnClick := OnboardingContinueClick;
+    SetControlMargins(FOnboardingContinueButton, GAP_S, 9, 0, 9);
+    StyleButton(FOnboardingContinueButton, True);
+  end;
+
   RenderOnboardingStep;
 end;
 
 procedure TMasterDetailForm.RenderOnboardingStep;
-{ ONE owner for what the card says and does, mirroring the web wizard's two
-  steps. The copy is the web card's copy so the two clients read the same. }
+{ ONE owner for what the card says and does at each step: the web
+  wizard's steps and words (PasclawText's Setup*). }
+  procedure Primary(const Caption: string; const Handler: TNotifyEvent);
+  begin
+    FOnboardingPrimaryButton.Text := Caption;
+    FOnboardingPrimaryButton.OnClick := Handler;
+  end;
+var
+  Step: Integer;
+  HasBody: Boolean;
 begin
   if FOnboardingStatusLabel = nil then
     Exit;
-  if FOnboardingStep <= 0 then
+  Step := EnsureRange(FOnboardingStep, 0, SETUP_STEPS - 1);
+  FOnboardingStep := Step;
+  FOnboardingStepLabel.Text := SetupStepCaption(Step);
+  HasBody := (Step = SETUP_PROFILE) or (Step = SETUP_SAFETY);
+  if Step = SETUP_DONE then
+    FOnboardingStatusLabel.Text := SetupDoneText(FObLog, FObRecorded, FObRestart)
+  else
+    FOnboardingStatusLabel.Text := SetupStepText(Step);
+  if HasBody then
   begin
-    FOnboardingStatusLabel.Text :=
-      'No model provider is configured yet. Pick one and add your API key ' +
-      'to start chatting - saved straight to the gateway, no restart needed.';
-    if FOnboardingPrimaryButton <> nil then
-    begin
-      FOnboardingPrimaryButton.Text := 'Set up provider';
-      FOnboardingPrimaryButton.OnClick := OnboardingProviderClick;
-    end;
-    { every branch owns the WHOLE card. Step two renames Skip to Finish, so
-      reopening the wizard at step one showed a Finish button whose click
-      actually advanced -- a caption lying about its action. }
-    if FOnboardingSkipButton <> nil then
-      FOnboardingSkipButton.Text := 'Skip';
+    FOnboardingStatusLabel.Align := TAlignLayout.Top;
+    FOnboardingStatusLabel.Height := 52;
   end
   else
-  begin
-    FOnboardingStatusLabel.Text :=
-      'Optional: local memory search lets the agent recall past notes and ' +
-      'files semantically - on-device embeddings, nothing leaves the host. ' +
-      'Reranking sharpens the results.';
-    if FOnboardingPrimaryButton <> nil then
-    begin
-      FOnboardingPrimaryButton.Text := 'Memory setup';
-      FOnboardingPrimaryButton.OnClick := OnboardingMemoryClick;
-    end;
-    if FOnboardingSkipButton <> nil then
-      FOnboardingSkipButton.Text := 'Finish';
+    FOnboardingStatusLabel.Align := TAlignLayout.Client;
+  FOnboardingProfileBox.Visible := Step = SETUP_PROFILE;
+  FOnboardingSafetyBox.Visible := Step = SETUP_SAFETY;
+  { every branch owns the WHOLE card: a caption left from another step
+    lies about its action }
+  FOnboardingBackButton.Visible := Step > 0;
+  FOnboardingSkipButton.Visible := Step <> SETUP_DONE;
+  FOnboardingSkipButton.Text := 'Skip';
+  case Step of
+    SETUP_PROVIDER: Primary('Open Providers', OnboardingProviderClick);
+    SETUP_PROFILE:  Primary('Use this profile', OnboardingProfileSaveClick);
+    SETUP_MCP:      Primary('Open MCP servers', OnboardingMcpClick);
+    SETUP_MEMORY:   Primary('Memory setup', OnboardingMemoryClick);
+    SETUP_SAFETY:   Primary('Save', OnboardingSafetySaveClick);
+    SETUP_DONE:     Primary('Finish', OnboardingDoneClick);
   end;
+  if Step = SETUP_PROFILE then
+    OnboardingFillProfiles;
+  if Step = SETUP_SAFETY then
+    OnboardingFillSafety;
+  OnboardingSizeCard;
 end;
 
 procedure TMasterDetailForm.OnboardingSkipClick(Sender: TObject);
-{ Skip on step one advances to step two, matching the web wizard; skip on
-  step two (captioned Finish) ends onboarding. }
+{ Skip saves nothing and moves on; on the profile step the pick shown is
+  dropped with it. }
 begin
-  if FOnboardingStep <= 0 then
-  begin
-    FOnboardingStep := 1;
-    RenderOnboardingStep;
-  end
+  OnboardingGo(FOnboardingStep + 1);
+end;
+
+procedure TMasterDetailForm.OnboardingBackClick(Sender: TObject);
+begin
+  OnboardingGo(FOnboardingStep - 1);
+end;
+
+procedure TMasterDetailForm.OnboardingGo(Step: Integer);
+begin
+  FOnboardingStep := EnsureRange(Step, 0, SETUP_STEPS - 1);
+  if FOnboardingStep = SETUP_PROFILE then
+    FObPicked := #0;             { shown afresh: the saved profile picked }
+  ShowOnboarding;
+  if FOnboardingStep = SETUP_DONE then
+    OnboardingMarkDone;
+end;
+
+procedure TMasterDetailForm.OnboardingSizeCard;
+var
+  H: Single;
+begin
+  if FOnboardingCard = nil then
+    Exit;
+  FOnboardingCard.Width := Min(560, Max(300, ClientWidth - 32));
+  case FOnboardingStep of
+    SETUP_PROFILE: H := 520;
+    SETUP_SAFETY:  H := 470;
+    SETUP_DONE:    H := 420;
   else
-    OnboardingFinishClick(Sender);
+    H := 270;
+  end;
+  FOnboardingCard.Height := Max(240, Min(H, ClientHeight - 32));
+end;
+
+procedure TMasterDetailForm.OnboardingLogLine(const Line: string);
+begin
+  SetLength(FObLog, Length(FObLog) + 1);
+  FObLog[High(FObLog)] := Line;
+end;
+
+function TMasterDetailForm.OnboardingProfileIndex(const Name: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FObProfNames) do
+    if FObProfNames[I] = Name then
+      Exit(I);
+  Result := -1;
+end;
+
+procedure TMasterDetailForm.OnboardingLoad;
+{ GET /v1/profiles and config.json as written, for the profile and safety
+  steps: what each profile sets, and each setting as in effect. }
+var
+  Base: string;
+  Token: string;
+  SessionId: string;
+  Seq: Integer;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Inc(FObLoadSeq);
+  Seq := FObLoadSeq;
+  TTask.Run(
+    procedure
+    var
+      ProfText, FileText, Saved: string;
+      S1, S2, I, J: Integer;
+      Names, Descs, Errs, FPaths, FVals: TTextArray;
+      PPaths, PVals: TArray<TTextArray>;
+      Root, V: TJSONValue;
+      Arr, Layers: TJSONArray;
+      Obj: TJSONObject;
+    begin
+      SetLength(Names, 0); SetLength(Descs, 0); SetLength(Errs, 0);
+      SetLength(PPaths, 0); SetLength(PVals, 0);
+      SetLength(FPaths, 0); SetLength(FVals, 0);
+      Saved := '';
+      try
+        ProfText := HttpText(Base, Token, SessionId, 'GET', '/v1/profiles', '', '',
+          'application/json', S1);
+        if IsHttpOk(S1) then
+        begin
+          Root := TJSONObject.ParseJSONValue(ProfText);
+          try
+            if Root is TJSONObject then
+            begin
+              V := TJSONObject(Root).GetValue('profiles');
+              if V is TJSONArray then
+              begin
+                Arr := TJSONArray(V);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Obj := TJSONObject(Arr.Items[I]);
+                    if JsonAsString(Obj, 'name') = '' then
+                      Continue;
+                    J := Length(Names);
+                    SetLength(Names, J + 1); SetLength(Descs, J + 1); SetLength(Errs, J + 1);
+                    SetLength(PPaths, J + 1); SetLength(PVals, J + 1);
+                    Names[J] := JsonAsString(Obj, 'name');
+                    Descs[J] := JsonAsString(Obj, 'description');
+                    Errs[J] := JsonAsString(Obj, 'error');
+                    SetLength(PPaths[J], 0); SetLength(PVals[J], 0);
+                    V := Obj.GetValue('layers');
+                    if V is TJSONArray then
+                    begin
+                      Layers := TJSONArray(V);
+                      { in order: a later layer's value wins (SetupLookup) }
+                      for var L := 0 to Layers.Count - 1 do
+                        FlattenJsonPaths(Layers.Items[L], '', PPaths[J], PVals[J]);
+                    end;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+        end;
+        FileText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '', '',
+          'application/json', S2);
+        if IsHttpOk(S2) then
+        begin
+          Root := TJSONObject.ParseJSONValue(FileText);
+          try
+            if Root is TJSONObject then
+            begin
+              FlattenJsonPaths(Root, '', FPaths, FVals);
+              Saved := JsonAsString(TJSONObject(Root), 'profile');
+            end;
+          finally
+            Root.Free;
+          end;
+        end;
+      except
+        { what loaded is used; a missing part reads as PasClaw's defaults }
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if Seq <> FObLoadSeq then
+            Exit;
+          FObProfNames := Names;
+          FObProfDescs := Descs;
+          FObProfErrors := Errs;
+          FObProfPaths := PPaths;
+          FObProfVals := PVals;
+          FObFilePaths := FPaths;
+          FObFileVals := FVals;
+          FObSavedProfile := Saved;
+          FObLoaded := True;
+          if (FOnboardingOverlay <> nil) and FOnboardingOverlay.Visible and
+            ((FOnboardingStep = SETUP_PROFILE) or (FOnboardingStep = SETUP_SAFETY)) then
+            RenderOnboardingStep;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.OnboardingFillProfiles;
+{ stock first and recommended, then the rest as the gateway lists them,
+  then no profile. The saved profile is picked; none saved is stock. }
+var
+  I, Pick: Integer;
+  Item: TListBoxItem;
+  Order: TArray<Integer>;
+  procedure AddRow(const Caption, Name: string; Enabled: Boolean);
+  begin
+    Item := TListBoxItem.Create(FOnboardingProfileList);
+    Item.Parent := FOnboardingProfileList;
+    Item.Text := Caption;
+    Item.TagString := Name;
+    Item.Height := ROW_LIST;
+    Item.Enabled := Enabled;
+  end;
+begin
+  FOnboardingProfileList.OnChange := nil;
+  try
+    FOnboardingProfileList.Clear;
+    if not FObLoaded then
+    begin
+      FOnboardingProfileInfo.Text := 'Loading the profiles...';
+      FOnboardingProfileReset.Visible := False;
+      Exit;
+    end;
+    SetLength(Order, 0);
+    I := OnboardingProfileIndex('stock');
+    if I >= 0 then
+      Order := [I];
+    for I := 0 to High(FObProfNames) do
+      if FObProfNames[I] <> 'stock' then
+        Order := Order + [I];
+    if OnboardingProfileIndex('stock') < 0 then
+      AddRow('stock (recommended)', 'stock', True);
+    for I in Order do
+      if FObProfNames[I] = 'stock' then
+        AddRow('stock (recommended)', 'stock', True)
+      else if FObProfErrors[I] <> '' then
+        AddRow(FObProfNames[I] + ' (can''t be used)', FObProfNames[I], False)
+      else
+        AddRow(FObProfNames[I], FObProfNames[I], True);
+    AddRow('No profile', '', True);
+    if FObPicked = #0 then
+    begin
+      if (FObSavedProfile <> '') and (OnboardingProfileIndex(FObSavedProfile) >= 0) then
+        FObPicked := FObSavedProfile
+      else
+        FObPicked := 'stock';
+    end;
+    Pick := 0;
+    for I := 0 to FOnboardingProfileList.Count - 1 do
+      if FOnboardingProfileList.ListItems[I].TagString = FObPicked then
+        Pick := I;
+    FOnboardingProfileList.ItemIndex := Pick;
+  finally
+    FOnboardingProfileList.OnChange := OnboardingProfileChange;
+  end;
+  OnboardingProfileChange(nil);
+end;
+
+procedure TMasterDetailForm.OnboardingProfileChange(Sender: TObject);
+var
+  I: Integer;
+  Name, Desc: string;
+  PP, PV: TTextArray;
+begin
+  if (FOnboardingProfileList = nil) or (FOnboardingProfileList.ItemIndex < 0) then
+    Exit;
+  Name := FOnboardingProfileList.ListItems[FOnboardingProfileList.ItemIndex].TagString;
+  FObPicked := Name;
+  I := OnboardingProfileIndex(Name);
+  Desc := '';
+  SetLength(PP, 0);
+  SetLength(PV, 0);
+  if I >= 0 then
+  begin
+    Desc := FObProfDescs[I];
+    PP := FObProfPaths[I];
+    PV := FObProfVals[I];
+  end;
+  if Name <> '' then
+    FObConflicts := SetupConflicts(PP, PV, FObFilePaths, FObFileVals)
+  else
+    SetLength(FObConflicts, 0);
+  FOnboardingProfileInfo.Text := SetupProfileText(Name, Desc);
+  { stock sets every default: only what config.json sets its own way is
+    worth reading. Another profile: what it sets, the clashes marked. }
+  if Name = 'stock' then
+  begin
+    if Length(FObConflicts) > 0 then
+      FOnboardingProfileInfo.Text := FOnboardingProfileInfo.Text + #10 +
+        SetupClashText(Name, PP, PV, FObFilePaths, FObFileVals, FObConflicts);
+  end
+  else if (Name <> '') and (Length(PP) > 0) then
+    FOnboardingProfileInfo.Text := FOnboardingProfileInfo.Text + #10 +
+      SetupSetsText(PP, PV, FObFilePaths, FObFileVals, FObConflicts);
+  FOnboardingProfileReset.Visible := Length(FObConflicts) > 0;
+end;
+
+procedure TMasterDetailForm.OnboardingProfileSaveClick(Sender: TObject);
+{ config.json as written with "profile" set (taken out for none), and the
+  values it sets its own way cleared when asked -- PUT back as Settings
+  sends it. Applies at the gateway's next start. }
+var
+  Base, Token, SessionId, Name: string;
+  Reset: TTextArray;
+  RunId: Integer;
+begin
+  if (FOnboardingProfileList = nil) or (FOnboardingProfileList.ItemIndex < 0) then
+  begin
+    OnboardingGo(SETUP_MCP);
+    Exit;
+  end;
+  Name := FOnboardingProfileList.ListItems[FOnboardingProfileList.ItemIndex].TagString;
+  SetLength(Reset, 0);
+  if (Name <> '') and FOnboardingProfileReset.Visible and FOnboardingProfileReset.IsChecked then
+    Reset := Copy(FObConflicts);
+  if (Name = FObSavedProfile) and (Length(Reset) = 0) then
+  begin
+    OnboardingGo(SETUP_MCP);
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  RunId := FObRunId;
+  FOnboardingPrimaryButton.Enabled := False;
+  SetStatus('saving the profile...');
+  TTask.Run(
+    procedure
+    var
+      Text, ErrorText, SavedText: string;
+      Status, I: Integer;
+      Root: TJSONValue;
+      Config: TJSONObject;
+      FPaths, FVals: TTextArray;
+    begin
+      ErrorText := '';
+      SavedText := '';
+      SetLength(FPaths, 0);
+      SetLength(FVals, 0);
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '', '',
+          'application/json', Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('config HTTP %d', [Status]);
+        Root := TJSONObject.ParseJSONValue(Text);
+        try
+          if not (Root is TJSONObject) then
+            raise Exception.Create('the gateway did not send a JSON object');
+          Config := TJSONObject(Root);
+          Config.RemovePair('profile').Free;
+          if Name <> '' then
+            Config.AddPair('profile', Name);
+          for I := 0 to High(Reset) do
+            JsonRemovePath(Config, Reset[I]);
+          Text := HttpText(Base, Token, SessionId, 'PUT', '/v1/config', Config.ToJSON,
+            'application/json', 'application/json', Status);
+          if not IsHttpOk(Status) then
+            raise Exception.CreateFmt('save HTTP %d: %s', [Status, Text]);
+        finally
+          Root.Free;
+        end;
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '', '',
+          'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          SavedText := Text;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            FlattenJsonPaths(Root, '', FPaths, FVals);
+          finally
+            Root.Free;
+          end;
+        end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Line: string;
+        begin
+          FOnboardingPrimaryButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            SetStatus('profile not saved: ' + ErrorText);
+            Exit;
+          end;
+          { Advanced takes config.json as saved, as after a provider save:
+            a later Save there would put back what it held before }
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
+          if Length(FPaths) > 0 then
+          begin
+            FObFilePaths := FPaths;
+            FObFileVals := FVals;
+          end;
+          FObSavedProfile := Name;
+          SetStatus('profile saved');
+          { setup closed, or started again, meanwhile: saved, nothing more }
+          if (RunId <> FObRunId) or not FOnboardingActive then
+            Exit;
+          FObRestart := True;
+          if Name = '' then
+            Line := 'Profile: none, each setting your own'
+          else
+            Line := 'Profile: ' + Name;
+          if Length(Reset) > 0 then
+            Line := Line + ' (cleared config.json''s own ' + JoinAnd(Reset) + ')';
+          OnboardingLogLine(Line);
+          OnboardingGo(SETUP_MCP);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.OnboardingFillSafety;
+{ Each row as in effect: config.json's own value, else the saved profile's,
+  else PasClaw's default. }
+var
+  I, P: Integer;
+  PP, PV: TTextArray;
+  V: string;
+begin
+  SetLength(PP, 0);
+  SetLength(PV, 0);
+  P := OnboardingProfileIndex(FObSavedProfile);
+  if P >= 0 then
+  begin
+    PP := FObProfPaths[P];
+    PV := FObProfVals[P];
+  end;
+  SetLength(FObSafetyWas, SETUP_SAFETY_COUNT);
+  for I := 0 to SETUP_SAFETY_COUNT - 1 do
+  begin
+    V := SetupEffective(SETUP_SAFETY_PATHS[I], FObFilePaths, FObFileVals, PP, PV,
+      SETUP_SAFETY_DEFAULTS[I]);
+    FObSafetyWas[I] := V;
+    case I of
+      0: if SetupJsonText(V) = 'docker' then FObShellCombo.ItemIndex := 1
+         else FObShellCombo.ItemIndex := 0;
+      1: FObDockerEdit.Text := SetupJsonText(V);
+      2: FObRestrictCheck.IsChecked := V = 'true';
+      3: FObCheckpointsCheck.IsChecked := V = 'true';
+      4: FObStatsCheck.IsChecked := V = 'true';
+      5: FObHeartbeatCheck.IsChecked := V = 'true';
+      6: FObIntervalEdit.Text := SetupJsonText(V);
+    end;
+  end;
+  OnboardingSafetyChange(nil);
+end;
+
+procedure TMasterDetailForm.OnboardingSafetyChange(Sender: TObject);
+{ The Docker image only for Docker; the interval only with the heartbeat. }
+begin
+  if FObDockerRow <> nil then
+    FObDockerRow.Visible := FObShellCombo.ItemIndex = 1;
+  if FObIntervalRow <> nil then
+    FObIntervalRow.Visible := FObHeartbeatCheck.IsChecked;
+end;
+
+procedure TMasterDetailForm.OnboardingSafetySaveClick(Sender: TObject);
+{ The rows changed from what they showed, set in config.json as written and
+  PUT back. Under a profile, a row set back to PasClaw's default can't be
+  held by config.json (a key at its default is left out of the file), so
+  the profile's value stays: the last step says when that happened. }
+var
+  Base, Token, SessionId: string;
+  Cur: TTextArray;
+  CPaths, CVals, CLabels: TTextArray;
+  I, Mins: Integer;
+  PP, PV: TTextArray;
+  Js: TJSONString;
+  RunId: Integer;
+begin
+  SetLength(Cur, SETUP_SAFETY_COUNT);
+  if FObShellCombo.ItemIndex = 1 then Cur[0] := '"docker"' else Cur[0] := '"local"';
+  Js := TJSONString.Create(Trim(FObDockerEdit.Text));
+  try
+    Cur[1] := Js.ToJSON;
+  finally
+    Js.Free;
+  end;
+  Cur[2] := LowerCase(BoolToStr(FObRestrictCheck.IsChecked, True));
+  Cur[3] := LowerCase(BoolToStr(FObCheckpointsCheck.IsChecked, True));
+  Cur[4] := LowerCase(BoolToStr(FObStatsCheck.IsChecked, True));
+  Cur[5] := LowerCase(BoolToStr(FObHeartbeatCheck.IsChecked, True));
+  Mins := StrToIntDef(Trim(FObIntervalEdit.Text), 0);
+  Cur[6] := IntToStr(Mins);
+  if FObHeartbeatCheck.IsChecked and (Mins < 1) then
+  begin
+    SetStatus('Heartbeat every: 1 minute or more');
+    Exit;
+  end;
+  SetLength(CPaths, 0); SetLength(CVals, 0); SetLength(CLabels, 0);
+  for I := 0 to SETUP_SAFETY_COUNT - 1 do
+  begin
+    if (I = 1) and not FObDockerRow.Visible then Continue;
+    if (I = 6) and not FObIntervalRow.Visible then Continue;
+    if (I < Length(FObSafetyWas)) and (Cur[I] = FObSafetyWas[I]) then Continue;
+    CPaths := CPaths + [SETUP_SAFETY_PATHS[I]];
+    CVals := CVals + [Cur[I]];
+    CLabels := CLabels + [SETUP_SAFETY_LABELS[I] + ' ' + SetupShowValue(Cur[I])];
+  end;
+  if Length(CPaths) = 0 then
+  begin
+    OnboardingGo(SETUP_DONE);
+    Exit;
+  end;
+  SetLength(PP, 0);
+  SetLength(PV, 0);
+  I := OnboardingProfileIndex(FObSavedProfile);
+  if I >= 0 then
+  begin
+    PP := FObProfPaths[I];
+    PV := FObProfVals[I];
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  RunId := FObRunId;
+  FOnboardingPrimaryButton.Enabled := False;
+  SetStatus('saving...');
+  TTask.Run(
+    procedure
+    var
+      Text, ErrorText, SavedText: string;
+      Status, K: Integer;
+      Root: TJSONValue;
+      FPaths, FVals: TTextArray;
+    begin
+      ErrorText := '';
+      SavedText := '';
+      SetLength(FPaths, 0);
+      SetLength(FVals, 0);
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '', '',
+          'application/json', Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('config HTTP %d', [Status]);
+        Root := TJSONObject.ParseJSONValue(Text);
+        try
+          if not (Root is TJSONObject) then
+            raise Exception.Create('the gateway did not send a JSON object');
+          for K := 0 to High(CPaths) do
+            JsonSetPath(TJSONObject(Root), CPaths[K], SetupJsonValue(CVals[K]));
+          Text := HttpText(Base, Token, SessionId, 'PUT', '/v1/config',
+            TJSONObject(Root).ToJSON, 'application/json', 'application/json', Status);
+          if not IsHttpOk(Status) then
+            raise Exception.CreateFmt('save HTTP %d: %s', [Status, Text]);
+        finally
+          Root.Free;
+        end;
+        Text := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT, '', '',
+          'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          SavedText := Text;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            FlattenJsonPaths(Root, '', FPaths, FVals);
+          finally
+            Root.Free;
+          end;
+        end;
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          K: Integer;
+          Mine, Theirs: string;
+        begin
+          FOnboardingPrimaryButton.Enabled := True;
+          if ErrorText <> '' then
+          begin
+            SetStatus('not saved: ' + ErrorText);
+            Exit;
+          end;
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
+          FObFilePaths := FPaths;
+          FObFileVals := FVals;
+          SetStatus('saved');
+          if (RunId <> FObRunId) or not FOnboardingActive then
+            Exit;
+          FObRestart := True;
+          OnboardingLogLine('Safety: ' + JoinAnd(CLabels));
+          for K := 0 to High(CPaths) do
+            if (not SetupLookup(CPaths[K], FPaths, FVals, Mine)) and
+              SetupLookup(CPaths[K], PP, PV, Theirs) and (Theirs <> CVals[K]) then
+              OnboardingLogLine(SETUP_SAFETY_LABELS[IndexStr(CPaths[K], SETUP_SAFETY_PATHS)] +
+                ' stays ' + SetupShowValue(Theirs) + ': the ' + FObSavedProfile +
+                ' profile sets it, and config.json can''t hold PasClaw''s default over a profile');
+          OnboardingGo(SETUP_DONE);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.OnboardingMarkDone;
+{ Done, for every client: config.json's "onboarding", which the CLI, the web
+  UI and the desktops read too (GET /v1/onboarding) -- none opens setup on
+  its own again. Only the run that reached Done records it; Advanced then
+  takes config.json with the record in it, so a later Save there keeps it. }
+var
+  Base, Token, SessionId: string;
+  RunId: Integer;
+begin
+  if not FOnboardingActive then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  RunId := FObRunId;
+  TTask.Run(
+    procedure
+    var
+      Status, S2: Integer;
+      SavedText: string;
+    begin
+      SavedText := '';
+      try
+        HttpText(Base, Token, SessionId, 'POST', '/v1/onboarding', '{"by":"studio"}',
+          'application/json', 'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          SavedText := HttpText(Base, Token, SessionId, 'GET', CONFIG_SAVED_ENDPOINT,
+            '', '', 'application/json', S2);
+          if not IsHttpOk(S2) then
+            SavedText := '';
+        end;
+      except
+        Status := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if SavedText <> '' then
+            ConfigTakeSaved(SavedText, False);
+          if RunId <> FObRunId then
+            Exit;
+          FObRecorded := IsHttpOk(Status);
+          if (FOnboardingOverlay <> nil) and FOnboardingOverlay.Visible and
+            (FOnboardingStep = SETUP_DONE) then
+            RenderOnboardingStep;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.BuildMcpPanel(AParent: TFmxObject);
@@ -12185,15 +13066,17 @@ begin
             Memo.Lines.Text := 'PUT /v1/config' + sLineBreak + 'HTTP ' +
               Status.ToString + sLineBreak + sLineBreak + ResponseText;
           SetStatus('provider saved');
-          { the web wizard advances to its memory step once the provider is
-            saved; mirror that instead of leaving onboarding dangling }
           LoadModels;
-          { the web wizard advances to its memory step once the provider is
-            saved; mirror that instead of leaving onboarding dangling }
-          if not FOnboardingDismissed then
+          { Setup sent you here: saved, it comes back at the profile step,
+            as the web wizard moves on once the provider is saved. A save
+            made outside setup does not open it. }
+          if FOnboardingActive and (FOnboardingStep = SETUP_PROVIDER) then
           begin
-            FOnboardingStep := 1;
-            ShowOnboarding;
+            if Model <> '' then
+              OnboardingLogLine('Provider: ' + Kind + ', model ' + Model)
+            else
+              OnboardingLogLine('Provider: ' + Kind);
+            OnboardingGo(SETUP_PROFILE);
           end;
         end);
     end);
@@ -25619,59 +26502,112 @@ begin
 end;
 
 procedure TMasterDetailForm.ShowOnboarding;
-{ The card's copy belongs to RenderOnboardingStep alone. The old StatusText
-  parameter was a second writer of the same label, and the two disagreed the
-  moment the step machinery landed. }
+{ The card's copy belongs to RenderOnboardingStep alone. }
 begin
   if FOnboardingOverlay = nil then
     Exit;
   RenderOnboardingStep;
   FOnboardingOverlay.Visible := True;
   FOnboardingOverlay.BringToFront;
+  if FOnboardingContinueButton <> nil then
+    FOnboardingContinueButton.Visible := False;
+end;
+
+procedure TMasterDetailForm.OnboardingStart;
+{ From the first step, as a fresh run: what it did is listed at its end. }
+begin
+  FOnboardingDismissed := False;
+  FOnboardingActive := True;
+  Inc(FObRunId);
+  FOnboardingStep := SETUP_PROVIDER;
+  SetLength(FObLog, 0);
+  FObRestart := False;
+  FObRecorded := False;
+  FObLoaded := False;
+  FObPicked := #0;
+  OnboardingLoad;
+  ShowOnboarding;
 end;
 
 procedure TMasterDetailForm.OnboardingShowClick(Sender: TObject);
 begin
-  FOnboardingDismissed := False;
-  FOnboardingStep := 0;      { reopening starts the wizard over }
-  ShowOnboarding;
+  OnboardingStart;
 end;
 
 procedure TMasterDetailForm.OnboardingProviderClick(Sender: TObject);
 begin
-  if FOnboardingOverlay <> nil then
-    FOnboardingOverlay.Visible := False;
+  OnboardingLeaveForForm;
   SelectTabByText('Settings');
   if FSettingsTabs <> nil then
     FSettingsTabs.TabIndex := 1;
   if FProviderCatalogJson = '' then
     ProviderCatalogClick(nil);
-  SetStatus('onboarding: configure provider');
+  SetStatus('setup: pick a provider, then Save');
+end;
+
+procedure TMasterDetailForm.OnboardingMcpClick(Sender: TObject);
+begin
+  OnboardingLeaveForForm;
+  SelectTabByText('MCP');
+  SetStatus('setup: add MCP servers from the directory, then Continue setup');
 end;
 
 procedure TMasterDetailForm.OnboardingMemoryClick(Sender: TObject);
 begin
-  if FOnboardingOverlay <> nil then
-    FOnboardingOverlay.Visible := False;
+  OnboardingLeaveForForm;
   SelectTabByText('Memory');
   { Switching to Setup loads it (MemoryTabsChange); already there, load. }
   if (FMemoryTabs <> nil) and (FMemoryTabs.TabIndex <> 2) then
     FMemoryTabs.TabIndex := 2
   else
     MemorySetupLoadClick(nil);
-  SetStatus('onboarding: memory setup');
+  SetStatus('setup: memory, then Continue setup');
 end;
 
 procedure TMasterDetailForm.OnboardingFinishClick(Sender: TObject);
+{ Close: what is saved stays. Studio does not open setup by itself again
+  (FOnboardingDismissed, kept in its settings); Settings > Onboard does. }
 begin
   FOnboardingDismissed := True;
+  FOnboardingActive := False;
+  Inc(FObRunId);               { a save still under way: it lands, it does not reopen this }
   if FOnboardingOverlay <> nil then
     FOnboardingOverlay.Visible := False;
+  if FOnboardingContinueButton <> nil then
+    FOnboardingContinueButton.Visible := False;
   SaveLocalSettings;
-  SetStatus('onboarding complete');
+  SetStatus('setup closed');
+end;
+
+procedure TMasterDetailForm.OnboardingDoneClick(Sender: TObject);
+begin
+  OnboardingFinishClick(Sender);
+  SetStatus('setup complete');
+end;
+
+procedure TMasterDetailForm.OnboardingLeaveForForm;
+begin
+  if FOnboardingOverlay <> nil then
+    FOnboardingOverlay.Visible := False;
+  if FOnboardingContinueButton <> nil then
+    FOnboardingContinueButton.Visible := FOnboardingActive;
+end;
+
+procedure TMasterDetailForm.OnboardingContinueClick(Sender: TObject);
+{ Back from the form a step sent you to: on to the step after it. }
+begin
+  if FOnboardingStep < SETUP_DONE then
+    OnboardingGo(FOnboardingStep + 1)
+  else
+    OnboardingGo(SETUP_DONE);
 end;
 
 procedure TMasterDetailForm.CheckFirstBootOnboarding;
+{ Setup opens by itself only when the gateway has no provider it can use
+  and setup was never done -- by Studio, the web UI, a desktop or
+  `pasclaw onboard` (GET /v1/onboarding, config.json's "onboarding"). Set
+  up but with no usable provider: say so in the status. A gateway too old
+  for the route: the old check, a provider and a default model. }
 var
   Base: string;
   SessionId: string;
@@ -25687,66 +26623,81 @@ begin
     procedure
     var
       Arr: TJSONArray;
-      DefaultModel: string;
-      DefaultProvider: string;
-      ErrorText: string;
-      I: Integer;
-      NeedsOnboarding: Boolean;
-      Obj: TJSONObject;
-      ProviderCount: Integer;
+      Done, Known, Usable: Boolean;
+      I, ProviderCount, Status: Integer;
+      Obj, Row: TJSONObject;
       ResponseText: string;
-      Root: TJSONValue;
-      Row: TJSONObject;
-      Status: Integer;
-      Value: TJSONValue;
+      Root, Value: TJSONValue;
     begin
-      NeedsOnboarding := False;
+      Known := False;
+      Done := False;
+      Usable := True;
       try
-        ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+        ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/onboarding',
           '', '', 'application/json', Status);
-        if not IsHttpOk(Status) then
-          raise Exception.CreateFmt('config HTTP %d', [Status]);
-
-        Root := TJSONObject.ParseJSONValue(ResponseText);
-        try
-          if Root is TJSONObject then
-          begin
-            Obj := TJSONObject(Root);
-            DefaultProvider := Trim(JsonAsString(Obj, 'default_provider'));
-            DefaultModel := Trim(JsonAsString(Obj, 'default_model'));
-            ProviderCount := 0;
-            Value := Obj.GetValue('providers');
-            if Value is TJSONArray then
+        if IsHttpOk(Status) then
+        begin
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
             begin
-              Arr := TJSONArray(Value);
-              for I := 0 to Arr.Count - 1 do
-                if Arr.Items[I] is TJSONObject then
-                begin
-                  Row := TJSONObject(Arr.Items[I]);
-                  if (not JsonAsBool(Row, 'placeholder')) and
-                    ((JsonAsString(Row, 'name') <> '') or
-                    (JsonAsString(Row, 'kind') <> '')) then
-                    Inc(ProviderCount);
-                end;
+              Done := JsonAsBool(TJSONObject(Root), 'done');
+              Usable := JsonAsBool(TJSONObject(Root), 'usable');
+              Known := True;
             end;
-            NeedsOnboarding := (ProviderCount = 0) or
-              (DefaultProvider = '') or (DefaultModel = '');
+          finally
+            Root.Free;
           end;
-        finally
-          Root.Free;
+        end
+        else if Status = 404 then
+        begin
+          ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/config',
+            '', '', 'application/json', Status);
+          if IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(ResponseText);
+            try
+              if Root is TJSONObject then
+              begin
+                Obj := TJSONObject(Root);
+                ProviderCount := 0;
+                Value := Obj.GetValue('providers');
+                if Value is TJSONArray then
+                begin
+                  Arr := TJSONArray(Value);
+                  for I := 0 to Arr.Count - 1 do
+                    if Arr.Items[I] is TJSONObject then
+                    begin
+                      Row := TJSONObject(Arr.Items[I]);
+                      if (not JsonAsBool(Row, 'placeholder')) and
+                        ((JsonAsString(Row, 'name') <> '') or
+                        (JsonAsString(Row, 'kind') <> '')) then
+                        Inc(ProviderCount);
+                    end;
+                end;
+                Usable := (ProviderCount > 0) and
+                  (Trim(JsonAsString(Obj, 'default_provider')) <> '') and
+                  (Trim(JsonAsString(Obj, 'default_model')) <> '');
+                Known := True;
+              end;
+            finally
+              Root.Free;
+            end;
+          end;
         end;
       except
-        on E: Exception do
-          ErrorText := E.Message;
+        Known := False;
       end;
 
       TThread.Queue(nil,
         procedure
         begin
-          if ErrorText <> '' then
+          if (not Known) or Usable then
             Exit;
-          if NeedsOnboarding and (not FOnboardingDismissed) then
-            ShowOnboarding;
+          if Done then
+            SetStatus('no provider can be used yet: Settings > Onboard sets one up')
+          else if not FOnboardingDismissed then
+            OnboardingStart;
         end);
     end);
 end;
@@ -34842,9 +35793,8 @@ begin
 
   if Cmd = 'onboard' then
   begin
-    FOnboardingStep := 0;
-    ShowOnboarding;
-    SetStatus('onboarding');
+    OnboardingStart;
+    SetStatus('setup');
     Exit;
   end;
 

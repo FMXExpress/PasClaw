@@ -2756,11 +2756,12 @@ document.addEventListener("error", e => {
    API
    ========================================================================== */
 
-/* The gateway may be bearer-gated. webui.html keeps its token in
-   localStorage under this key; reuse it so opening the desktop after the
-   classic UI needs no second login. */
+/* The gateway may be bearer-gated. webui.html keeps its token under its
+   own key ("pasclaw.gw_token.v1"); either page uses the other's when it
+   has none, so opening the desktop after the classic UI (or the console
+   and Setup windows, which are that page) needs no second login. */
 const TOKEN_KEY = "pasclaw.gw.token";
-function token() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } }
+function token() { try { return localStorage.getItem(TOKEN_KEY) || localStorage.getItem("pasclaw.gw_token.v1") || ""; } catch { return ""; } }
 
 /* ==========================================================================
    The activity log
@@ -3810,6 +3811,7 @@ const MENU = [
   { label: "New Workspace",     icon: "disk",   fn: newWorkspace },
   { label: "Display Properties", icon: "gear",  fn: openDisplay },
   { sep: true },
+  { label: "Set up PasClaw...", icon: "gear",   fn: () => openSetup() },
   { label: "Agent Console",     icon: "gear",   fn: () => openConsole() },
 ];
 
@@ -3830,6 +3832,41 @@ function openConsole() {
   f.style.cssText = "width:100%;height:100%;border:0;display:block;background:#fff";
   w.body.appendChild(f);
   return w;
+}
+
+/* Setup: the web UI's own wizard (/?setup=desktop, the page alone) in a
+   window -- provider and key, model, profile, MCP servers, memory, safety
+   -- so there is one setup to keep, not two. Same origin, no sandbox (our
+   UI, as the console). It says when it is closed or finished
+   (postMessage), and the window closes; Start chatting opens Ask. What it
+   records as done is by "desktop" (POST /v1/onboarding), and setup done
+   anywhere -- the CLI, the web UI, Studio -- keeps it from opening by
+   itself here (maybeSetup). */
+function openSetup() {
+  const w = createWindow({ key: "setup", title: "Set up PasClaw", width: 640, height: 660, icon: "gear", pad: false });
+  if (w.setupFrame) return w;
+  const f = el("iframe");
+  f.src = "/?setup=desktop";
+  f.title = "Set up PasClaw";
+  f.style.cssText = "width:100%;height:100%;border:0;display:block;background:#fff";
+  w.body.appendChild(f);
+  w.setupFrame = f;
+  return w;
+}
+window.addEventListener("message", e => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== "pasclaw-setup") return;
+  const w = WINS.get("setup");
+  if (!w || !w.setupFrame || e.source !== w.setupFrame.contentWindow) return;
+  if (e.data.event === "close") closeWindow(w);
+  else if (e.data.event === "chat") { closeWindow(w); openShell(); }
+});
+/* On load: setup opens by itself only when the gateway has no provider it
+   can use and setup was never done (by any client, or `pasclaw onboard`). */
+async function maybeSetup() {
+  try {
+    const j = await api("/v1/onboarding");
+    if (j && !j.usable && !j.done) openSetup();
+  } catch {}
 }
 
 function buildMenu() {
@@ -9807,6 +9844,7 @@ async function boot() {
   paintTree();
   /* Last: over the restored layout, and only once the desktop loaded. */
   try { await openFromLink(); } catch {}
+  await maybeSetup();
 }
 boot();
 </script>

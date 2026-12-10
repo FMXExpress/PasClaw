@@ -713,6 +713,12 @@ type
        and to know what a profile sets; the profile this gateway runs with
        and the one config.json saves. *)
     procedure HandleProfiles(AResp: TIdHTTPResponseInfo);
+    (* GET /v1/onboarding -- whether setup was done (config.json's
+       "onboarding", written by `pasclaw onboard` and by each client's
+       setup) and whether a provider this gateway has can be used, so
+       every client opens setup on its own only when neither holds.
+       POST {"by"} records setup done by that client. *)
+    procedure HandleOnboarding(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure WriteJSON(AResp: TIdHTTPResponseInfo; Code: Integer; const Body: string);
     { TGatewayServer.WriteSSE removed -- never called. The streaming
       response paths build their SSE frames via TSSEStreamer +
@@ -2502,6 +2508,8 @@ begin
     else if (ARequest.Command = 'POST') and ((Doc = '/v1/rerank') or (Doc = '/rerank') or (Doc = '/v2/rerank')) then HandleRerank(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/providers/catalog') then HandleProvidersCatalog(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/profiles') then HandleProfiles(AResponse)
+    else if ((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/onboarding') then
+      HandleOnboarding(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
     else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
             ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
@@ -3420,6 +3428,108 @@ begin
   finally
     Root.Free;
     Resolved.Free;
+    Saved.Free;
+  end;
+end;
+
+(* A provider of C that can be called: one the catalog does not know
+   with a key or a URL; else one of a kind that needs no key, or with a
+   key -- not a ${VAR} marker left as it is because the variable is not
+   set. A placeholder kind can't chat. *)
+function ProviderUsableIn(C: TConfig): Boolean;
+var
+  i: Integer;
+  Spec: TProviderSpec;
+  Key: string;
+begin
+  Result := False;
+  for i := 0 to High(C.Providers) do
+  begin
+    Key := Trim(C.Providers[i].APIKey);
+    if Copy(Key, 1, 2) = '${' then Key := '';
+    if LookupProvider(C.Providers[i].Kind, Spec) or LookupProvider(C.Providers[i].Name, Spec) then
+    begin
+      if Spec.Family = pfPlaceholder then Continue;
+      if (Spec.Auth.Kind = asNone) or (Key <> '') then Exit(True);
+    end
+    else if (Key <> '') or (Trim(C.Providers[i].APIBase) <> '') then
+      Exit(True);
+  end;
+end;
+
+(* A client's name as recorded: lower case letters, digits and '-', at
+   most 32; 'web' when there is none. *)
+function OnboardingClient(const S: string): string;
+var
+  i: Integer;
+begin
+  Result := LowerCase(Trim(S));
+  if (Result = '') or (Length(Result) > 32) then Exit('web');
+  for i := 1 to Length(Result) do
+    if not CharInSet(Result[i], ['a'..'z', '0'..'9', '-']) then Exit('web');
+end;
+
+procedure TGatewayServer.HandleOnboarding(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Saved: TConfig;
+  Req, Root: TJsonObject;
+  Body, By: string;
+  Usable: Boolean;
+begin
+  if ARequest.Command = 'POST' then
+  begin
+    By := 'web';
+    Body := ReadRequestBody(ARequest);
+    if Trim(Body) <> '' then
+    begin
+      try Req := TJsonObject.Parse(Body); except Req := nil; end;
+      if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+      try
+        By := OnboardingClient(Req.GetStr('by', ''));
+      finally
+        Req.Free;
+      end;
+    end;
+    (* The file as written, changed and saved: no profile values, no
+       ${VAR} resolved into it (see LoadConfigAsWritten). *)
+    Saved := LoadConfigAsWritten;
+    try
+      MarkOnboarded(Saved, By);
+      try
+        SaveConfig(Saved);
+      except
+        on E: Exception do
+        begin
+          WriteJSON(AResp, 500, '{"error":"could not save config.json: ' + JsonEscape(E.Message) + '"}');
+          Exit;
+        end;
+      end;
+    finally
+      Saved.Free;
+    end;
+  end;
+  { Done: from the file, so a `pasclaw onboard` run while the gateway runs
+    counts. Usable: the providers this gateway has now (a provider saved
+    from a client is swapped in at once). }
+  Saved := LoadConfigAsWritten;
+  try
+    FApplyLock.Acquire;
+    try
+      Usable := ProviderUsableIn(FCfg);
+    finally
+      FApplyLock.Release;
+    end;
+    Root := TJsonObject.Create;
+    try
+      Root.PutBool('done', Saved.OnboardedAt <> '');
+      Root.PutStr('done_at', Saved.OnboardedAt);
+      Root.PutStr('by', Saved.OnboardedBy);
+      Root.PutBool('usable', Usable);
+      WriteJSON(AResp, 200, Root.ToJSON);
+    finally
+      Root.Free;
+    end;
+  finally
     Saved.Free;
   end;
 end;
