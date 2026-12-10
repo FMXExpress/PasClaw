@@ -115,7 +115,7 @@ async function startHub() {
   return srv;
 }
 
-async function startGateway(servers, tag) {
+async function startGateway(servers, tag, extraEnv) {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-mcp-" + tag + "-"));
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
@@ -123,10 +123,10 @@ async function startGateway(servers, tag) {
     providers: [{ name: "fake", kind: "openai", api_base: "http://127.0.0.1:9/v1", api_key: "sk-test", model: "m" }],
     default_provider: "fake", default_model: "m", mcp_servers: servers }));
   const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1"],
-                     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase }), stdio: ["ignore", "pipe", "pipe"] });
+                     { cwd: home, env: Object.assign({}, process.env, Object.assign({ PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase }, extraEnv || {})), stdio: ["ignore", "pipe", "pipe"] });
   proc.stdout.on("data", d => gwLog += d); proc.stderr.on("data", d => gwLog += d);
   const base = `http://127.0.0.1:${port}`;
-  await until(async () => (await fetch(base + "/v1/health")).ok, "the " + tag + " gateway");
+  await until(async () => (await fetch(base + "/v1/health")).status < 500, "the " + tag + " gateway");
   return { base, home, proc };
 }
 
@@ -140,6 +140,7 @@ async function startGateway(servers, tag) {
     { name: "off", cmd: PY, args: "server.py", enabled: false },
   ], "servers");
   const B = await startGateway([], "empty");
+  const extra = [];
   const mcp = async () => (await (await fetch(A.base + "/v1/mcp")).json()).servers;
   await until(async () => { const s = await mcp(); return s[0].state === "ready" && s[2].state === "failed"; },
               "fakemcp ready and broken failed on the route");
@@ -399,6 +400,22 @@ async function startGateway(servers, tag) {
     await shot("mcp-directory.png");
     ok("the directory down: Refresh keeps the list it has and says it couldn't be read");
 
+    /* a gateway that asks for its token, no token stored: the servers'
+       load asks for it, and the directory's comes after, with it */
+    const C = await startGateway([], "token", { PASCLAW_GATEWAY_TOKEN: "dir-secret-token" });
+    extra.push(C);
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const p2 = await ctx2.newPage();
+    p2.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+    let prompts = 0;
+    p2.on("dialog", d => { if (d.type() === "prompt") { prompts++; d.accept("dir-secret-token"); } else d.dismiss(); });
+    await p2.goto(C.base + "/#mcp");
+    await until(async () => (await p2.locator("#mcp-dir-list .mcp-dir-row").count()) === 4, "the directory after the token prompt");
+    if (prompts < 1) fail("no token prompt");
+    if (/couldn't be loaded/.test(await p2.textContent("#mcp-dir-src"))) fail("the directory kept its first refusal");
+    await ctx2.close();
+    ok("a token-protected gateway: after the token prompt, the directory lists its servers (" + prompts + " prompt)");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_mcp_e2e: OK");
   } catch (e) {
@@ -407,7 +424,7 @@ async function startGateway(servers, tag) {
     process.exitCode = 1;
   } finally {
     await browser.close();
-    for (const g of [A, B]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
+    for (const g of [A, B].concat(extra)) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
     hubSrv.close();
   }
 })();

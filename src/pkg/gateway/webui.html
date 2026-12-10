@@ -16889,14 +16889,15 @@ function setupMcpTab() {
     if (!row || !d.classList.contains("mcp-tools")) return;
     if (d.open) ui.open.add(row.dataset.name); else ui.open.delete(row.dataset.name);
   }, true);
-  tabHooks.mcp = { show() { mcpRefresh(false); }, leave() { mcpStop(); } };
+  tabHooks.mcp = { show() { mcpRefresh(false); if (mcpDirFailed()) mcpDirLoad(false); }, leave() { mcpStop(); } };
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) mcpStop(); else if (mcpTabActive()) mcpRefresh(false);
   });
   $("#mcp-dir-refresh").addEventListener("click", () => mcpDirLoad(true));
   $("#mcp-dir-q").addEventListener("input", () => mcpDirRender());
-  mcpRefresh(true);
-  mcpDirLoad(false);
+  /* the directory after the servers: their load is the one that may ask
+     for the gateway's token, which the directory's then has */
+  mcpRefresh(true).finally(() => mcpDirLoad(false));
 }
 function mcpStop() { const ui = mcpUI(); clearTimeout(ui.timer); ui.timer = null; }
 
@@ -17566,13 +17567,18 @@ async function mcpDirLoad(refresh) {
   let j = null;
   try {
     const r = await gwFetch("/v1/mcp/directory" + (refresh ? "?refresh=1" : ""), { noPrompt: true });
-    j = r.ok ? await r.json() : { servers: [], source: "none", error: "HTTP " + r.status };
+    j = r.ok ? await r.json() : { servers: [], source: "none",
+      error: r.status === 401 ? "the gateway asks for its token" : "HTTP " + r.status };
   } catch { j = { servers: [], source: "none", error: "the gateway could not be reached" }; }
   if (seq !== ui.dirSeq) return;
   btn.classList.remove("busy"); btn.disabled = false;
   ui.dir = j;
   mcpDirRender();
 }
+/* The last load got no list (the gateway refused it -- no token yet --
+   or could not be reached): the next look tries again rather than keep
+   the failure. */
+function mcpDirFailed() { const d = mcpUI().dir; return !!d && d.source === "none"; }
 /* "read 5 min ago" */
 function mcpDirAge(at) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - Number(at || 0)));
@@ -17741,7 +17747,7 @@ async function mcpOpenPanel(name, preset, from) {
     det.appendChild(ul);
     p.appendChild(det);
     (async () => {
-      if (!ui.dir) await mcpDirLoad(false);
+      if (!ui.dir || mcpDirFailed()) await mcpDirLoad(false);
       const dir = (ui.dir && Array.isArray(ui.dir.servers)) ? ui.dir.servers.filter(sv => sv && sv.slug) : [];
       det.querySelector("summary").textContent = dir.length ? "Start from the directory (" + dir.length + ")" : "Start from the directory (not available)";
       for (const sv of dir) {
