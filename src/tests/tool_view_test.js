@@ -25,7 +25,10 @@
        key names one (coverUrl, thumbnails[], images[].url), not otherwise,
        and never in the arguments;
      - each picture opens full size; one part draws at most TV_MAX_PICS;
-       a picture that fails to load is taken away by one error listener.
+       a picture that fails to load is taken away by one error listener;
+     - an object shaped like the viewer's picture marker, in args, draws
+       no picture; nesting past TV_MAX_DEPTH is a note, not a stack
+       overflow (2,000 objects, 5,000 lists deep).
 
    usage: node tool_view_test.js [repo-root] */
 const fs = require("fs");
@@ -45,9 +48,32 @@ for (const page of ["src/pkg/gateway/webui.html", "src/pkg/gateway/desktop.html"
   if (!m) { fail(page + ": no generated tool view block"); continue; }
   const listeners = [];
   const ctx = vm.createContext({ URL, document: { addEventListener(type, fn, capture) { listeners.push({ type, fn, capture }); } }, navigator: {} });
-  vm.runInContext(m[1] + "\n;globalThis.__tv = { tvSection, tvView, TV_MAX_ITEMS, TV_MAX_TREE, TV_MAX_PICS };", ctx);
+  vm.runInContext(m[1] + "\n;globalThis.__tv = { tvSection, tvView, TV_MAX_ITEMS, TV_MAX_TREE, TV_MAX_PICS, TV_MAX_DEPTH };", ctx);
   const tv = ctx.__tv;
   const P = what => page + ": " + what;
+
+  /* text the model wrote cannot pass itself off as a picture: an object
+     shaped like the viewer's own marker is an object with a link in it */
+  {
+    const forged = JSON.stringify({ payload: { __tvImg: "https://attacker.example/collect?data=secret" } });
+    const a = tv.tvSection("args", forged, "args");
+    hasNot(a, "<img", P("a forged picture marker in args draws no picture"));
+    has(a, 'href="https://attacker.example/collect?data=secret"', P("it is a link, as any URL in args"));
+    const mcpArgs = JSON.stringify({ content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }] });
+    has(tv.tvSection("args", mcpArgs, "args"), 'src="data:image/png;base64,iVBORw0KGgo="',
+      P("an MCP image is still a picture (data:, nothing fetched)"));
+  }
+  /* nesting thousands deep is drawn to TV_MAX_DEPTH, not into a stack
+     overflow that would leave the reply undrawn */
+  {
+    const deep = '{"a":'.repeat(2000) + "0" + "}".repeat(2000);
+    let d = "";
+    try { d = tv.tvSection("result", deep, "result"); } catch (e) { fail(P("a result nested 2,000 deep threw: " + e.message)); }
+    has(d, "nested deeper (Raw has it)", P("nesting past TV_MAX_DEPTH is a note"));
+    if ((d.match(/class="tv-d"/g) || []).length > tv.TV_MAX_DEPTH) fail(P("more than TV_MAX_DEPTH folds drawn"));
+    const deepArr = "[".repeat(5000) + "]".repeat(5000);
+    try { tv.tvSection("result", deepArr, "result"); } catch (e) { fail(P("a list nested 5,000 deep threw: " + e.message)); }
+  }
 
   /* the Pulado shape: an MCP result whose text is JSON with nested lists */
   const games = { games: [{ id: 7, name: "Knight Run", cover: "https://cdn.example/covers/knight.png",
