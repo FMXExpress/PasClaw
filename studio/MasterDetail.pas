@@ -35887,6 +35887,7 @@ begin
     const
       MAX_BYTES = 12 * 1024 * 1024;
     var
+      Aborted: Boolean;
       Bytes: TBytes;
       Client: THTTPClient;
       Failed: Boolean;
@@ -35895,6 +35896,7 @@ begin
       Response: IHTTPResponse;
     begin
       Failed := True;
+      Aborted := False;
       Bytes := nil;
       try
         Headers := nil;
@@ -35904,9 +35906,22 @@ begin
         try
           Client.ConnectionTimeout := 8000;
           Client.ResponseTimeout := 20000;
+          { The cap holds while it downloads: a body bigger than it (as the
+            server says, or as it comes) is stopped there, not read whole
+            into memory and then refused. }
+          Client.ReceiveDataCallBack :=
+            procedure(const Sender: TObject; AContentLength: Int64;
+              AReadCount: Int64; var AAbort: Boolean)
+            begin
+              if (AContentLength > MAX_BYTES) or (AReadCount > MAX_BYTES) then
+              begin
+                Aborted := True;
+                AAbort := True;
+              end;
+            end;
           Response := Client.Get(Src, Mem, Headers);
-          if IsHttpOk(Response.StatusCode) and (Mem.Size > 0) and
-             (Mem.Size <= MAX_BYTES) then
+          if not Aborted and IsHttpOk(Response.StatusCode) and
+             (Mem.Size > 0) and (Mem.Size <= MAX_BYTES) then
           begin
             SetLength(Bytes, Mem.Size);
             Mem.Position := 0;

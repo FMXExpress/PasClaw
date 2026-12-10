@@ -1472,6 +1472,11 @@ begin
   Check(not ToolImageUrl('https://x/a', 'part'), 'part is not art');
   Check(not ToolImageUrl('https://x/a', 'url'), 'url names nothing');
   Check(not ToolImageUrl('ftp://x/a.png', ''), 'http(s) only');
+  Big := 'https://cdn.example/i/' + StringOfChar('k', 120) + '?sig=' + StringOfChar('s', 80);
+  V := ToolPartView('{"coverUrl":"' + Big + '","images":[{"url":"' + Big + '2"}]}', tpResult);
+  Check((Length(V.Images) = 2) and (V.Images[0] = Big) and (V.Images[1] = Big + '2'),
+    'a URL past 160 characters is a picture by its key all the same');
+  Check(Pos('coverUrl: ' + Big, V.Text) > 0, 'and one line, not a block');
   V := ToolPartView('{"images":[{"url":"https://x/1"},{"url":"https://x/2"}]}', tpResult);
   Check(Length(V.Images) = 2, 'images[].url: named by the list it is in');
   CheckEq(StripAnsiText(#27'[1;31mred'#27'[0m plain'), 'red plain', 'StripAnsiText');

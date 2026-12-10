@@ -5177,6 +5177,14 @@ begin
         TvLine(O, Pad + Lead + ' (picture)');
         TvImage(O, V.Text);
       end
+      else if TvIsUrl(V.Text) then
+      begin
+        { a URL is one line however long, and a picture by its key however
+          long: a signed CDN address under coverUrl runs past 160 }
+        TvLine(O, Pad + Lead + ' ' + V.Text);
+        if O.IsResult and ToolImageUrl(V.Text, Hint) then
+          TvImage(O, V.Text);
+      end
       else if TvIsBlock(V.Text) then
       begin
         if not InList and (Lang <> '') and TvIsCodeKey(Key) then
@@ -5203,12 +5211,7 @@ begin
       begin
         TvLine(O, Pad + Lead + ' ' + TvLeafText(V));
         if O.IsResult then
-        begin
-          if ToolImageUrl(V.Text, Hint) then
-            TvImage(O, V.Text)
-          else if not TvIsUrl(V.Text) then
-            TvTextImages(O, V.Text);
-        end;
+          TvTextImages(O, V.Text);
       end;
     tkArr, tkObj:
       if V.Count = 0 then
