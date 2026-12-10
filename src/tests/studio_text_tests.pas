@@ -658,6 +658,54 @@ begin
   Result.Removed := False;
 end;
 
+procedure TestMcpDirectory;
+var
+  R: TMcpDirRow;
+begin
+  WriteLn('the MCP tab''s directory');
+  CheckEq(McpDirectoryHeadText('hub', 17, '', 1000, 1000),
+    'From the PasClaw directory (17)', 'the directory, fresh');
+  CheckEq(McpDirectoryHeadText('cache', 17, 'http 0: connection refused', 1000, 1000 + 3 * 3600),
+    'From the PasClaw directory (17, saved 3h ago; offline: http 0: connection refused)',
+    'a kept list, its age and why');
+  CheckEq(McpDirectoryHeadText('cache', 2, '', 0, 5000),
+    'From the PasClaw directory (2, saved; offline)', 'a kept list of unknown age');
+  CheckEq(McpDirectoryHeadText('built-in', 5, 'timeout', 0, 5000),
+    'Built in (5); the directory is offline: timeout', 'the bundled servers, and why');
+  CheckEq(McpDirectoryHeadText('hub', 0, '', 1, 1), 'The directory lists no servers',
+    'an empty directory');
+  R.Slug := 'pulado';
+  R.Name := 'Pulado Arcade Studio';
+  R.Summary := 'Build games'#10'from templates.';
+  R.Transport := 'http';
+  CheckEq(McpDirectoryRowText(R), 'Pulado Arcade Studio' + META_SEP + 'Build games from templates.',
+    'a row: name and summary on one line');
+  R.Transport := 'stdio';
+  R.Name := '';
+  R.Summary := '';
+  CheckEq(McpDirectoryRowText(R), 'pulado' + META_SEP + 'stdio',
+    'no name: the slug; a command server says so');
+  CheckEq(McpDirectoryFailText('ws', 422, 'transport websocket not supported yet'),
+    'PasClaw can''t connect to ws yet: transport websocket not supported yet', '422');
+  CheckEq(McpDirectoryFailText('gone', 404, 'x'), 'gone is no longer in the directory', '404');
+  CheckEq(McpDirectoryFailText('p', 502, 'the directory could not be read: timeout'),
+    'Couldn''t read p from the directory: the directory could not be read: timeout', '502');
+  CheckEq(McpDirectoryFailText('p', 0, ''), 'Couldn''t read p from the directory',
+    'no answer at all');
+  CheckEq(McpDirectoryFormNote('Pulado Arcade Studio', 'https://www.pulado.com/connect'),
+    'Prefilled from the PasClaw directory: Pulado Arcade Studio. Docs: https://www.pulado.com/connect.',
+    'the form note names it and its docs');
+  CheckEq(McpDirectoryFormNote('X', ''), 'Prefilled from the PasClaw directory: X.',
+    'no docs: no docs sentence');
+  CheckEq(McpRefreshToolsText('pulado', 200, ''),
+    'Refreshing pulado''s tools: it connects again and lists them afresh', 'refresh started');
+  CheckEq(McpRefreshToolsText('pulado', 409, 'a chat is running and may be using its tools: refresh when it ends'),
+    'Couldn''t refresh pulado''s tools: a chat is running and may be using its tools: refresh when it ends',
+    'refresh refused, and why');
+  CheckEq(McpRefreshToolsText('pulado', 500, ''), 'Couldn''t refresh pulado''s tools (HTTP 500)',
+    'a bare failure');
+end;
+
 procedure TestMcp;
 var
   S: TMcpServer;
@@ -1510,6 +1558,7 @@ begin
   TestRelay;
   TestLogs;
   TestMcp;
+  TestMcpDirectory;
   TestVault;
   TestWorkflow;
   TestSettings;
