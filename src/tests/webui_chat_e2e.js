@@ -11,6 +11,8 @@
        as text, never as markup;
      - a code block's Copy button puts the code on the clipboard and says
        "Copied", keeping its icon;
+     - a tool card's parts are drawn (tool-view.js): its JSON arguments as
+       a tree, with Raw showing them as they came and Copy copying that;
      - links and images: an image whose URL a tool returned shows inline;
        one the model wrote that no tool returned is held -- not fetched --
        until Show; a bare URL is a link; [1](url) citations are numbered
@@ -279,6 +281,25 @@ function freePort() {
     });
     if (!again.art || !again.held) fail("after a reload: " + JSON.stringify(again));
     else ok("reloaded from the record, the tool's image still shows and the other is held");
+
+    /* ---- a tool card's parts, drawn ---- */
+    {
+      const card = page.locator("#log details.tool-card").filter({ hasText: "read_file" }).last();
+      await card.evaluate(d => { d.open = true; });   /* open, whatever it was: a click would toggle it */
+      const args = card.locator(".tv-sec").first();
+      const tree = await args.locator(".tv-view").textContent().catch(() => "");
+      if (!/path:?\s*art\.txt/.test(tree.replace(/\s+/g, " "))) fail("the card's arguments are not drawn as a tree: " + JSON.stringify(tree));
+      await args.locator("[data-tv-raw]").click();
+      const raw = (await args.locator(".tv-raw").textContent()).trim();
+      const rawShown = await args.locator(".tv-raw").isVisible(), treeHidden = !(await args.locator(".tv-view").isVisible());
+      if (raw !== JSON.stringify({ path: "art.txt" }) || !rawShown || !treeHidden)
+        fail("Raw does not show the arguments as they came: " + JSON.stringify({ raw, rawShown, treeHidden }));
+      await args.locator("[data-tv-copy]").click();
+      await sleep(200);
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      if (copied !== raw) fail("Copy did not copy the arguments as they came: " + JSON.stringify(copied));
+      else if (/art\.txt/.test(tree)) ok("a tool card's arguments are a tree; Raw shows them as they came, Copy copies that");
+    }
 
     /* ---- a failed tool call ---- */
     await page.click("#session-new");
