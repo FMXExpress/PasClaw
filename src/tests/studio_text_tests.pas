@@ -1172,7 +1172,8 @@ begin
   CheckEq(ContextGlance(12400, 200000), '12k' + META_SEP + '6.2%', 'the glance');
   CheckEq(ContextGlance(12400, 0), '12k', 'no window');
   CheckEq(ContextTotalText(12400, 200000, 'config'), '12k of 200k tokens' + META_SEP + '6.2%', 'against the window');
-  CheckEq(ContextTotalText(12400, 100000, 'compaction'), '12k of 100k tokens' + META_SEP + '12% of the compaction point', 'against the compaction point');
+  CheckEq(ContextTotalText(12400, 80000, 'compaction'), '12k tokens' + META_SEP + 'window unknown, compacts at 80k (16%)',
+    'no window known: where it compacts, not a window');
   CheckEq(ContextTotalText(12400, 0, 'unknown'), '12k tokens', 'nothing to measure against');
   CheckEq(ContextCategoryLine('System prompt', 4210, 200000), 'System prompt' + META_SEP + '4,210 tokens' + META_SEP + '2.1%', 'a part');
   CheckEq(ContextCategoryLine('Tools', 4210, 0), 'Tools' + META_SEP + '4,210 tokens', 'no whole');
@@ -1182,8 +1183,8 @@ begin
     'PasClaw summarises older messages once a call sends more than 150k: 151k counted now, so the next turn compacts.', 'compaction next');
   CheckEq(ContextNoteText('unknown', 0, False, 0, 0, 0),
     'No context window is set for this model and compaction is off.', 'nothing known');
-  Check(Pos('measured against the compaction point (100k)', ContextNoteText('compaction', 100000, True, 100000, 10, 99990)) > 0,
-    'the window is the compaction point');
+  Check(Pos('Window unknown, so compaction is at 80k. Set context_window', ContextNoteText('compaction', 80000, True, 80000, 10, 79990)) = 1,
+    'the note says, briefly, that the window is unknown and what to set');
   CheckEq(ContextNoteText('config', 200000, False, 0, 0, 0), '', 'a window, compaction off: nothing to add');
 end;
 

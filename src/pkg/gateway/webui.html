@@ -401,7 +401,13 @@
   .ctx-legend .n,.ctx-row .n{margin-left:auto;color:var(--text);font-variant-numeric:tabular-nums;
     white-space:nowrap}
   .ctx-legend .p{color:var(--text-3);min-width:3.2rem;text-align:right;font-variant-numeric:tabular-nums}
-  .ctx-note,.ctx-foot{font-size:12px;color:var(--text-3);line-height:1.5}
+  .ctx-note,.ctx-foot,.ctx-why{font-size:12px;color:var(--text-3);line-height:1.5}
+  .ctx-why[hidden]{display:none}
+  .ctx-q{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
+    margin:0 .15rem 0 .3rem;padding:0;border:1px solid var(--field-border);border-radius:50%;
+    background:transparent;color:var(--text-3);font:600 10.5px/1 var(--sans);cursor:pointer;
+    vertical-align:1px}
+  .ctx-q:hover,.ctx-q[aria-expanded=true]{color:var(--text);border-color:var(--text-3)}
   .ctx-note b{color:var(--text);font-weight:500}
   .ctx-more>summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--text-2);padding:.15rem 0}
   .ctx-more>summary .n{font-weight:400;color:var(--text-3);margin-left:.5rem}
@@ -3207,6 +3213,7 @@
                 <label class="ctx-win" title="The model's context window in tokens, for this panel. Empty = the gateway's: its context_window setting or the provider's model list, else the compaction point.">Window
                   <input id="ctx-window" type="number" min="1000" step="1000" placeholder="auto"></label>
               </div>
+              <div id="ctx-why" class="ctx-why" hidden></div>
               <div class="ctx-barwrap"><div id="ctx-bar" class="ctx-bar" role="img"></div></div>
               <ul id="ctx-legend" class="ctx-legend"></ul>
               <div id="ctx-note" class="ctx-note"></div>
@@ -14729,6 +14736,7 @@ async function maybeOnboard() {
 const CTX_WIN_KEY = "pasclaw.ctxwindow.v1";
 const CTX_CATS = ["system", "memory", "project", "skills", "tools", "mcp", "messages"];
 let ctxTimer = null, ctxSeq = 0, ctxLast = null;
+let ctxWhyOpen = false;   /* the "?" by "window unknown": open stays open across counts */
 
 function ctxWindows() {
   try { return JSON.parse(localStorage.getItem(CTX_WIN_KEY) || "{}") || {}; } catch { return {}; }
@@ -14800,8 +14808,10 @@ function renderContext(rep) {
   if (paneSum) paneSum.textContent = glance;
   const tb = $("#ctx-toggle");
   if (tb) tb.title = "Context: about " + total.toLocaleString() + " tokens" +
-    (win ? " of " + win.toLocaleString() + (src === "compaction" ? " (the compaction point)" : "") : "") +
-    " — what the next turn puts in front of the model. Click for the breakdown.";
+    (src === "compaction" ? " — the model's context window is unknown, so compaction is at " +
+                            win.toLocaleString() + " —"
+     : win ? " of " + win.toLocaleString() : "") +
+    " what the next turn puts in front of the model. Click for the breakdown.";
   if (!ctxPanelOpen()) return;
 
   const cats = (rep.categories || []).filter(c => c.tokens > 0);
@@ -14810,10 +14820,26 @@ function renderContext(rep) {
 
   /* Header: the total against the whole. */
   const tot = $("#ctx-total");
+  /* An unknown window: say so, and what the 80K-or-so is -- where it
+     compacts, not the model's window. Why it is unknown is behind the "?". */
   if (tot) tot.innerHTML = "<b>" + fmtTok(total) + "</b>" +
-    (win ? ' <span class="ctx-of">of ' + fmtTok(win) + " tokens · " + ctxPct(total, win) +
-           (src === "compaction" ? " of the compaction point" : "") + "</span>"
-         : ' <span class="ctx-of">tokens</span>');
+    (src === "compaction"
+      ? ' <span class="ctx-of">tokens · window unknown<button class="ctx-q" id="ctx-q" type="button" ' +
+        'aria-controls="ctx-why" aria-expanded="' + ctxWhyOpen + '" title="Why is the window unknown?" ' +
+        'aria-label="Why is the window unknown?">?</button>, compacts at ' + fmtTok(win) +
+        " (" + ctxPct(total, win) + ")</span>"
+      : win ? ' <span class="ctx-of">of ' + fmtTok(win) + " tokens · " + ctxPct(total, win) + "</span>"
+            : ' <span class="ctx-of">tokens</span>');
+  const why = $("#ctx-why");
+  if (why) {
+    why.innerHTML = src === "compaction"
+      ? "PasClaw doesn't know this model's context window: its provider's model list doesn't " +
+        "give one. Until it does, compaction is at <b>" + fmtTok(win) + "</b> and the bar is drawn " +
+        "against that. Set <code>context_window</code> in config.json for compaction to follow " +
+        "the model's window; the Window box only redraws this bar."
+      : "";
+    why.hidden = !(src === "compaction" && ctxWhyOpen);
+  }
 
   /* The bar: one block per part, then the free space. */
   const bar = $("#ctx-bar");
@@ -14863,12 +14889,7 @@ function renderContext(rep) {
     const cmp = rep.compaction || {};
     const ticked = !!(bar && bar.parentElement.querySelector(".ctx-mark"));
     let t = "";
-    if (src === "compaction")
-      t = "No context window is set for this model, so the bar is drawn against the " +
-          "compaction point (<b>" + fmtTok(win) + "</b>). Put the model's window in the box above " +
-          "to see all of it, or set <code>context_window</code> in config.json, which compaction " +
-          "follows too. ";
-    else if (src === "unknown")
+    if (src === "unknown")
       t = "No context window is set for this model and compaction is off. ";
     if (cmp.enabled)
       t += "PasClaw summarises older messages once what a call sends (system prompt, tools and messages) passes <b>" +
@@ -14976,6 +14997,16 @@ function initContext() {
      rcInit); its label stays the running total. */
   const rf = $("#ctx-refresh");
   if (rf) rf.addEventListener("click", ctxRefresh);
+  /* The "?" is redrawn with the header on every count: listen on the header. */
+  const tot = $("#ctx-total");
+  if (tot) tot.addEventListener("click", e => {
+    const q = e.target.closest("#ctx-q");
+    if (!q) return;
+    ctxWhyOpen = !ctxWhyOpen;
+    q.setAttribute("aria-expanded", String(ctxWhyOpen));
+    const why = $("#ctx-why");
+    if (why) why.hidden = !ctxWhyOpen;
+  });
   const wi = $("#ctx-window");
   const showWin = () => { if (wi) wi.value = ctxWindows()[ctxModelKey()] || ""; };
   showWin();
