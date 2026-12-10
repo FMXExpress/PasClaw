@@ -2433,7 +2433,7 @@
   .ob-actions{display:flex;align-items:center;gap:.5rem;margin-top:.9rem;position:sticky;bottom:0;
     padding:.7rem 0 1.25rem;background:var(--surface)}
   .ob-actions .ob-grow{flex:1}
-  .ob-actions [hidden]{display:none}
+  .ob-actions [hidden],.ob-actions[hidden]{display:none}
   .ob-btn{background:var(--accent-solid);color:var(--on-accent);border:1px solid transparent;
     border-radius:var(--radius);padding:.36rem 1rem;font-size:13px;font-weight:600}
   .ob-btn:hover{background:var(--accent-solid-hover)}
@@ -4382,6 +4382,10 @@
       <ul class="ob-summary" id="ob-summary"></ul>
       <p class="ob-note" id="ob-restart-note"></p>
       <p class="ob-note" id="ob-shared-note" hidden>Setup is recorded as done in config.json, for the CLI, the desktops and Studio too: none of them opens it again on its own.</p>
+    </section>
+
+    <section class="ob-step" data-step="closed" hidden>
+      <p class="ob-sub">Close this window to go on. What was saved stays; the desktop's menu, or Settings › Run setup in the web UI, opens setup again.</p>
     </section>
 
     <div id="onboard-err" class="ob-err" role="alert" hidden></div>
@@ -15033,7 +15037,26 @@ const OB_CLIENT = (() => {
   catch { return "web"; }
 })();
 function obTell(event) {
-  try { if (window.parent !== window) window.parent.postMessage({ type: "pasclaw-setup", event }, location.origin); } catch {}
+  try {
+    if (window.parent !== window) { window.parent.postMessage({ type: "pasclaw-setup", event }, location.origin); return; }
+  } catch {}
+  /* Shown on its own (the FireMonkey desktop's web view): no page around it
+     to tell, so closing it, or Start chatting, is a navigation the host
+     watches for -- /?setup=<client>&closed=<close|chat> -- and that page
+     says to close the window if nothing does. Done is not one: its
+     summary stays up. */
+  if (event !== "done")
+    location.replace(location.pathname + "?setup=" + encodeURIComponent(OB_CLIENT) + "&closed=" + encodeURIComponent(event));
+}
+const OB_CLOSED = (() => { try { return new URLSearchParams(location.search).get("closed") || ""; } catch { return ""; } })();
+/* /?setup=..&closed=..: what is left once a host that shows the page on
+   its own has not closed it. */
+function obShowClosed() {
+  $("#onboard-overlay").hidden = false;
+  for (const sec of document.querySelectorAll("#onboard-card .ob-step")) sec.hidden = sec.dataset.step !== "closed";
+  $("#ob-steps").textContent = "";
+  $("#ob-step-h").textContent = "Setup is closed";
+  document.querySelector("#onboard-card .ob-actions").hidden = true;
 }
 /* Done, for every client (config.json's "onboarding"): none opens setup
    on its own again. Once an opening. */
@@ -17236,7 +17259,7 @@ if (OB_HOSTED) document.documentElement.classList.add("ob-hosted");
   if (sessions.length > 0) activateSession(sessions[0].id);
   else newSession();
 })();
-if (OB_HOSTED) obShow(); else { maybeOnboard(); m.focus(); }
+if (OB_HOSTED) { if (OB_CLOSED) obShowClosed(); else obShow(); } else { maybeOnboard(); m.focus(); }
 
 /* ===== KB tab implementation =====
    tabLoaders.kb runs setupKbTab once; tabHooks.kb reloads on each later

@@ -442,6 +442,27 @@ async function startGateway(cfg, tag) {
     if (await page.evaluate(() => WINS.has("setup"))) fail("Setup opened again after it was done");
     ok("the web desktop: Setup opens on a fresh gateway with the web UI's wizard, saves, is recorded by the desktop, Start chatting opens Ask; the menu reopens it, Escape closes it, and it stays shut once done");
 
+    /* ---- the wizard alone, top level (the FireMonkey desktop's web view):
+       no page around it, so closing is a navigation the host watches ---- */
+    await page.goto(D.base + "/?setup=fmx-desktop");
+    await until(async () => (await page.textContent("#ob-step-h")) === "Pick a provider", "the wizard alone");
+    if (await page.isVisible("#onboard-head")) fail("the hosted wizard shows its own header");
+    await page.press("#ob-provider", "Escape");
+    await until(() => /[?&]closed=close\b/.test(page.url()) && /setup=fmx-desktop/.test(page.url()), "Escape navigating to ...&closed=close, at " + page.url());
+    await until(async () => (await page.textContent("#ob-step-h")) === "Setup is closed", "the closed page");
+    if (await page.isVisible("#onboard-next")) fail("the closed page still has the wizard's buttons");
+    await page.goto(D.base + "/?setup=fmx-desktop");
+    await until(async () => (await page.textContent("#ob-step-h")) === "Pick a provider", "the wizard alone again");
+    for (const t of ["Pick a model", "Pick a profile", "Add MCP servers", "Memory and knowledge", "Safety and background work", "You're set"]) {
+      await page.click("#onboard-skip");
+      await until(async () => (await page.textContent("#ob-step-h")) === t, "the hosted wizard at " + t);
+    }
+    if (!/setup=fmx-desktop$/.test(page.url())) fail("Done navigated away: " + page.url());
+    await until(() => (disk(D).onboarding || {}).by === "fmx-desktop", "setup recorded by fmx-desktop");
+    await page.click("#onboard-next");
+    await until(() => /[?&]closed=chat\b/.test(page.url()), "Start chatting navigating to ...&closed=chat");
+    ok("the wizard alone at top level: Escape and Start chatting navigate to ...&closed=close|chat, which says to close the window; Done stays and records by the host's name");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_onboard_e2e: OK");
   } catch (e) {

@@ -116,6 +116,15 @@ Environment:
   listed underneath — click the app and it opens. That last part is how you
   reach the suite (Notes, Calendar, Mail and the rest): they are ordinary
   projects with ordinary apps, and the Menu saves you having to know that.
+- **Set up PasClaw...** (Menu) — setup in a window: the web UI's own
+  wizard (provider and key, model, profile, MCP servers, memory, safety;
+  `/?setup=fmx-desktop`), as the web desktop shows it, so there is one setup
+  to keep. It opens by itself on a gateway with no provider it can use
+  where setup was never done, by this client, the web UI, the web desktop,
+  Studio or `pasclaw onboard` (`GET /v1/onboarding`); finishing it records
+  setup done by `fmx-desktop`. Closing it in the page, or **Start
+  chatting**, closes the window (Start chatting opens Chat). It is a web
+  view, so it needs WebView2 like the app windows (below).
 - **Projects window** — the Projects → Tasks → Jobs tree. Double-click a
   project to open its app (or its chat, if it hasn't built one yet);
   double-click a task for its window: its owner, acceptance checks,
