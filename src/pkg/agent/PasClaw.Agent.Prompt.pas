@@ -1140,6 +1140,17 @@ begin
 end;
 
 function BuildRulesSection(ToolsEnabled: Boolean): string;
+const
+  (* The chat makes links of bare URLs and shows images and numbered
+     sources (webui.html: renderMarkdown, mdImage); this is what lets it
+     do that well rather than by guessing. *)
+  LinksRule =
+      '**Links, images, sources** -- write a link as `[what it is](url)`, not a ' +
+      'bare URL or one in backticks. Show an image a tool returned on its own ' +
+      'line as `![what it shows](url)`, the URL exactly as the tool gave it -- ' +
+      'the chat shows those inline. Cite a web page a claim rests on right ' +
+      'after the claim as `[1](url)`, numbered in the order you first cite ' +
+      'them; the chat lists them as sources.';
 var
   MemPath: string;
 begin
@@ -1159,7 +1170,9 @@ begin
       sLineBreak +
       '2. **No tools in this session** -- the user invoked you in text-only ' +
       'mode. Do not claim to read files, run commands, or modify state. ' +
-      'Answer from what is in this conversation.';
+      'Answer from what is in this conversation.' + sLineBreak +
+      sLineBreak +
+      '3. ' + LinksRule;
     Exit;
   end;
 
@@ -1246,7 +1259,9 @@ begin
     'all in one response, and put the check that depends on them (the ' +
     'build, the test) LAST in the same response, since it runs after ' +
     'them. You see every result together. Split into a new turn only when ' +
-    'a later call genuinely needs a result you have not seen yet.';
+    'a later call genuinely needs a result you have not seen yet.' + sLineBreak +
+    sLineBreak +
+    '8. ' + LinksRule;
 end;
 
 function AppendSection(const Acc, Section: string): string;
