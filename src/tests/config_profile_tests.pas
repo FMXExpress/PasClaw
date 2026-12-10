@@ -447,6 +447,77 @@ begin
   end;
 end;
 
+(* A file PasClaw saved holds no section at its defaults: config.json wins
+   over a profile, so a sandbox or auto_router block written whole (every
+   field at its default) kept the security profile's sandbox and
+   baseline's router switch from ever applying. A field the operator did
+   change is still written, and still wins. *)
+procedure TestSavedFileLeavesProfileSections;
+var
+  C: TConfig;
+  CfgPath, Body: string;
+begin
+  CfgPath := JoinPath(Home, 'config.json');
+  C := TConfig.Create;
+  try
+    C.Profile := 'security';
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  Body := ReadFileText(CfgPath);
+  AssertTrue(Pos('"sandbox"', Body) = 0, 'no sandbox block at the defaults: ' + Body);
+  AssertTrue(Pos('"auto_router"', Body) = 0, 'no auto_router block at the defaults: ' + Body);
+  C := LoadConfig('');
+  try
+    AssertTrue(C.Sandbox.RestrictToWorkspace, 'security: restrict_to_workspace applies over a saved file');
+    AssertTrue(C.Sandbox.ShellDenyEnabled, 'security: shell deny on');
+  finally
+    C.Free;
+  end;
+
+  C := TConfig.Create;
+  try
+    C.Profile := 'baseline';
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  C := LoadConfig('');
+  try
+    AssertTrue(not C.AutoRouter.Enabled, 'baseline: the router stays off over a saved file');
+  finally
+    C.Free;
+  end;
+
+  { An operator's own value is written and wins over the profile. }
+  C := TConfig.Create;
+  try
+    C.Profile := 'security';
+    C.Sandbox.BlockPrivateNetworks := False;
+    C.Sandbox.Workspace := '/srv/ws';
+    SetLength(C.Sandbox.AllowReadPaths, 1);
+    C.Sandbox.AllowReadPaths[0] := '/opt/docs';
+    C.AutoRouter.EasyProvider := 'cheap';
+    C.AutoRouter.EasyModel := 'mini';
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  C := LoadConfig('');
+  try
+    AssertTrue(C.Sandbox.RestrictToWorkspace, 'security still applies the fields the file leaves out');
+    AssertTrue(not C.Sandbox.BlockPrivateNetworks, 'the file''s block_private_networks: false wins');
+    AssertEqS(C.Sandbox.Workspace, '/srv/ws', 'sandbox.workspace round-trips');
+    AssertEqI(Length(C.Sandbox.AllowReadPaths), 1, 'allow_read_paths round-trips');
+    AssertEqS(C.AutoRouter.EasyModel, 'mini', 'auto_router.easy_model round-trips');
+    AssertTrue(C.AutoRouter.Enabled, 'auto_router.enabled stays at its default');
+  finally
+    C.Free;
+  end;
+  WriteFileText(CfgPath, '{}');
+end;
+
 (* Codex P2 #3: a user file at $HOME/profiles/low-token.json whose
    _inherits contains "low-token" should resolve to (built-in low-token
    layer, then user's overrides) -- not a cycle error. *)
@@ -666,6 +737,7 @@ begin
     TestProfileWithoutConfigFile;
     TestSaveConfigPreservesProfile;
     TestOptOutsPersistAcrossRoundTrip;
+    TestSavedFileLeavesProfileSections;
     TestSelfShadowInherit;
     TestDiffMaterial;
     TestDatabaseSection;

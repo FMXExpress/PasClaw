@@ -1795,6 +1795,19 @@ begin
   Result := False;
 end;
 
+{ A section object with nothing in it is left out of the file. }
+function JsonHasKeys(O: TJsonObject): Boolean;
+var
+  K: TStringList;
+begin
+  K := O.Keys;
+  try
+    Result := K.Count > 0;
+  finally
+    K.Free;
+  end;
+end;
+
 function TConfig.ToJSON: string;
 var
   Root, Gw, Tmp, Tmp2, Diag, OtelHdrs, WTmp, DecItem: TJsonObject;
@@ -1874,22 +1887,35 @@ begin
     Diag.PutObject('otel', Tmp);
     Root.PutObject('diagnostics', Diag);
 
+    { Each sandbox field only when it differs from TConfig.Create's, as
+      the flat keys do. Written whole, a saved file held every field at
+      its default, and config.json wins over a profile: the security
+      profile's sandbox never applied once PasClaw had saved the file. }
     Tmp := TJsonObject.Create;
-    Tmp.PutBool('restrict_to_workspace',        Sandbox.RestrictToWorkspace);
-    Tmp.PutBool('allow_read_outside_workspace', Sandbox.AllowReadOutsideWorkspace);
-    Tmp.PutStr ('workspace',                    Sandbox.Workspace);
-    Tmp.PutBool('shell_deny_enabled',           Sandbox.ShellDenyEnabled);
-    Tmp.PutBool('block_private_networks',       Sandbox.BlockPrivateNetworks);
-    Arr := TJsonArray.Create;
-    for i := 0 to High(Sandbox.AllowReadPaths)  do Arr.AddStr(Sandbox.AllowReadPaths[i]);
-    Tmp.PutArray('allow_read_paths',  Arr);
-    Arr := TJsonArray.Create;
-    for i := 0 to High(Sandbox.AllowWritePaths) do Arr.AddStr(Sandbox.AllowWritePaths[i]);
-    Tmp.PutArray('allow_write_paths', Arr);
-    Arr := TJsonArray.Create;
-    for i := 0 to High(Sandbox.CustomShellDeny) do Arr.AddStr(Sandbox.CustomShellDeny[i]);
-    Tmp.PutArray('custom_shell_deny', Arr);
-    Root.PutObject('sandbox', Tmp);
+    if Sandbox.RestrictToWorkspace then Tmp.PutBool('restrict_to_workspace', True);
+    if Sandbox.AllowReadOutsideWorkspace then Tmp.PutBool('allow_read_outside_workspace', True);
+    if Sandbox.Workspace <> '' then Tmp.PutStr('workspace', Sandbox.Workspace);
+    if not Sandbox.ShellDenyEnabled then Tmp.PutBool('shell_deny_enabled', False);
+    if not Sandbox.BlockPrivateNetworks then Tmp.PutBool('block_private_networks', False);
+    if Length(Sandbox.AllowReadPaths) > 0 then
+    begin
+      Arr := TJsonArray.Create;
+      for i := 0 to High(Sandbox.AllowReadPaths)  do Arr.AddStr(Sandbox.AllowReadPaths[i]);
+      Tmp.PutArray('allow_read_paths',  Arr);
+    end;
+    if Length(Sandbox.AllowWritePaths) > 0 then
+    begin
+      Arr := TJsonArray.Create;
+      for i := 0 to High(Sandbox.AllowWritePaths) do Arr.AddStr(Sandbox.AllowWritePaths[i]);
+      Tmp.PutArray('allow_write_paths', Arr);
+    end;
+    if Length(Sandbox.CustomShellDeny) > 0 then
+    begin
+      Arr := TJsonArray.Create;
+      for i := 0 to High(Sandbox.CustomShellDeny) do Arr.AddStr(Sandbox.CustomShellDeny[i]);
+      Tmp.PutArray('custom_shell_deny', Arr);
+    end;
+    if JsonHasKeys(Tmp) then Root.PutObject('sandbox', Tmp) else FreeAndNil(Tmp);
 
     if (WebSearch.Provider <> '') or (WebSearch.APIKey <> '')
        or (WebSearch.BaseURL <> '') or (WebSearch.MaxResults <> 5) then
@@ -2164,20 +2190,18 @@ begin
         Tmp.Free; raise;
       end;
     end;
-    { auto_router.enabled default flipped to ON in PR #314. Always
-      emit the subobject -- True default plus the previous "emit when
-      Enabled" gate means an opt-out (Enabled := False with no other
-      changes) would skip emission and the next LoadConfig would
-      silently re-enable. Emitting unconditionally keeps the round-trip
-      honest at the cost of one always-present subobject in fresh
-      configs (cheap given it has four fields). }
+    { auto_router.enabled default flipped to ON in PR #314: the opt-out
+      (enabled false) is written, so it round-trips. Each field only when
+      it differs from the default, as the flat keys: written whole, the
+      file's "enabled": true won over a profile that turns the router
+      off (config.json wins over a profile). }
     begin
       Tmp := TJsonObject.Create;
       try
-        Tmp.PutBool('enabled',         AutoRouter.Enabled);
-        Tmp.PutStr ('easy_provider',   AutoRouter.EasyProvider);
-        Tmp.PutStr ('easy_model',      AutoRouter.EasyModel);
-        Tmp.PutInt ('easy_max_tokens', AutoRouter.EasyMaxTokens);
+        if not AutoRouter.Enabled then Tmp.PutBool('enabled', False);
+        if AutoRouter.EasyProvider <> '' then Tmp.PutStr('easy_provider', AutoRouter.EasyProvider);
+        if AutoRouter.EasyModel <> '' then Tmp.PutStr('easy_model', AutoRouter.EasyModel);
+        if AutoRouter.EasyMaxTokens <> 500 then Tmp.PutInt('easy_max_tokens', AutoRouter.EasyMaxTokens);
         { Emit the structural-score weights only when the operator has
           diverged from the defaults -- keeps fresh configs uncluttered while
           preserving any hand-tuning across a round-trip. }
@@ -2199,7 +2223,8 @@ begin
             WTmp.Free; raise;
           end;
         end;
-        Root.PutObject('auto_router', Tmp);
+        if JsonHasKeys(Tmp) then Root.PutObject('auto_router', Tmp)
+        else FreeAndNil(Tmp);
       except
         Tmp.Free; raise;
       end;
