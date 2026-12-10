@@ -52,6 +52,17 @@ for (const page of ["src/pkg/gateway/webui.html", "src/pkg/gateway/desktop.html"
   const tv = ctx.__tv;
   const P = what => page + ": " + what;
 
+  /* a picture URL past 160 characters (a signed CDN address) is still one
+     line and still a picture by its key */
+  {
+    const longUrl = "https://cdn.example/i/" + "k".repeat(120) + "?sig=" + "s".repeat(80);
+    const r = tv.tvSection("result", JSON.stringify({ coverUrl: longUrl, images: [{ url: longUrl + "2" }] }), "result");
+    has(r, 'src="' + longUrl + '"', P("a long extensionless URL under coverUrl shows its picture"));
+    has(r, 'src="' + longUrl + '2"', P("and under images[].url"));
+    hasNot(r, 'class="tv-blk"', P("a long URL is a line, not a block"));
+    hasNot(tv.tvSection("args", JSON.stringify({ coverUrl: longUrl }), "args"), "<img", P("not in args"));
+  }
+
   /* text the model wrote cannot pass itself off as a picture: an object
      shaped like the viewer's own marker is an object with a link in it */
   {

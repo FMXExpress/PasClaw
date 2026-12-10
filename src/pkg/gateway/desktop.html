@@ -2570,16 +2570,19 @@ function tvNode(v, key, depth, opt) {
   if (img) return '<div class="tv-l">' + k + (tvPic(img, opt) || '<span class="tv-lit">an image (Raw has it)</span>') + "</div>";
   if (typeof v === "string") {
     const pics = opt.result ? [] : null;
+    /* a URL is one line however long, and a picture by its key however
+       long: a signed CDN address under coverUrl runs past 160, and the
+       block's scan of its text only knows extensions */
+    if (tvIsUrl(v)) {
+      const pic = opt.result && (tvIsImageUrl(v) || tvHintsPicture(key, opt)) ? tvPic(v, opt) : "";
+      return '<div class="tv-l">' + k + '<a class="tv-u" href="' + tvEsc(v) + '" target="_blank" rel="noopener noreferrer">' +
+             tvEsc(v) + "</a>" + pic + "</div>";
+    }
     if (/\n/.test(v) || v.length > 160) {
       const lang = opt.lang && /^(code|script|command|cmd|source|body)$/i.test(String(key)) ? opt.lang : "";
       return '<div class="tv-blk">' + (k || lang ? '<div class="tv-bh">' + k +
              (lang ? '<span class="tv-lang">' + tvEsc(lang) + "</span>" : "") + "</div>" : "") +
              '<pre class="tv-str">' + tvLinkText(tvCut(v), pics) + "</pre>" + tvPicStrip(pics, opt) + "</div>";
-    }
-    if (tvIsUrl(v)) {
-      const pic = opt.result && (tvIsImageUrl(v) || tvHintsPicture(key, opt)) ? tvPic(v, opt) : "";
-      return '<div class="tv-l">' + k + '<a class="tv-u" href="' + tvEsc(v) + '" target="_blank" rel="noopener noreferrer">' +
-             tvEsc(v) + "</a>" + pic + "</div>";
     }
     return '<div class="tv-l">' + k + '<span class="tv-s">' + tvLinkText(v, pics) + "</span>" + tvPicStrip(pics, opt) + "</div>";
   }
