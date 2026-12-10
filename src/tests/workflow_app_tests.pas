@@ -364,6 +364,9 @@ begin
     Check(FileOf(Files, 'build.sh', S) and Has('SRC="${PASCLAW_SRC:-/src/pasclaw}"', S) and
           Has('-Fu"$SRC/src/pkg/*"', S) and Has('-FUunits -FE. wf_summ.dpr', S),
           'fpc: build.sh compiles against PASCLAW_SRC, else the source tree');
+    Check(FileOf(Files, 'build.sh', S) and
+          Has('-Fu"$SRC/vendor/TaurusTLS/Source" -Fu"$SRC/vendor/TaurusTLS/Source/Extra" -Fi"$SRC/vendor/TaurusTLS/Source"', S),
+          'fpc: build.sh names TaurusTLS, so a TLS unit out of date in build/lib can be compiled again');
     Check(FileOf(Files, 'build.bat', S) and Has('set "PASCLAW_SRC=/src/pasclaw"', S) and Has('fpc -MDelphi', S),
           'fpc: build.bat for Windows');
     Check(FileOf(Files, 'README.md', S) and Has('Where the units come from', S) and Has('PASCLAW_SRC', S) and
