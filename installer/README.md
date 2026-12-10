@@ -105,8 +105,9 @@ arch), then assembles a self-contained tarball containing the `pasclaw` binary,
 arch-matched bundled OpenSSL 1.0.2 (`libssl`/`libcrypto`, `RPATH=$ORIGIN` —
 Indy's TLS needs 1.0.x, which modern distros no longer ship), `LICENSE`,
 `README.md`, and `docs/`. The only runtime dependency left is `libsqlite3`
-(present on virtually every Linux install; `apt install libsqlite3-0`
-otherwise).
+(present on virtually every Linux install; `apt install libsqlite3-0`,
+`dnf install sqlite-libs` otherwise -- the runtime library is enough,
+PasClaw loads `libsqlite3.so.0` when the `-dev` link is not there).
 
 > The `ubuntu-24.04-arm` runner is free for public repositories.
 

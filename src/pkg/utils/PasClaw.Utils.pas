@@ -204,6 +204,13 @@ function SqliteBackendHint: string;
    False without raising. *)
 function SqliteOpenFailureReason(const Detail: string): string;
 
+(* How to get SQLite where the FPC build loads it at run time: on Linux
+   the runtime package's name per distribution (only that package is
+   needed -- PasClaw.SqliteLib loads libsqlite3.so.0 when the -dev
+   package's libsqlite3.so is not there). '' where SQLite is linked in.
+   No double quotes or backslashes: it lands in hand-built JSON. *)
+function SqliteInstallHint: string;
+
 implementation
 
 function SqliteBackendHint: string;
@@ -212,7 +219,7 @@ begin
     {$IFDEF MSWINDOWS}
     Result := 'sqlite3.dll not on PATH, or not loadable';
     {$ELSE}
-    Result := 'libsqlite3 not installed, or not loadable';
+    Result := 'libsqlite3 not installed, or not loadable -- ' + SqliteInstallHint;
     {$ENDIF}
   {$ELSE}
     {$IFDEF LINUX}
@@ -227,6 +234,28 @@ begin
   {$ENDIF}
 end;
 
+function SqliteInstallHint: string;
+begin
+  {$IFDEF FPC}
+    {$IF DEFINED(MSWINDOWS)}
+    Result := 'put sqlite3.dll (sqlite.org) next to pasclaw or on PATH';
+    {$ELSEIF DEFINED(DARWIN)}
+    Result := 'macOS ships it in /usr/lib; PASCLAW_SQLITE_LIB names another';
+    {$ELSE}
+    Result := 'install the SQLite library: apt install libsqlite3-0, ' +
+              'dnf install sqlite-libs, pacman -S sqlite, apk add sqlite-libs ' +
+              'or zypper install libsqlite3-0 (PASCLAW_SQLITE_LIB names another)';
+    {$IFEND}
+  {$ELSE}
+    {$IFDEF LINUX}
+    Result := 'install the SQLite library with its development link: ' +
+              'apt install libsqlite3-dev, dnf install sqlite-devel';
+    {$ELSE}
+    Result := '';
+    {$ENDIF}
+  {$ENDIF}
+end;
+
 function SqliteOpenFailureReason(const Detail: string): string;
 var
   i: Integer;
@@ -237,6 +266,12 @@ begin
     Result := SqliteBackendHint;
     Exit;
   end;
+  { the driver could not load the library at all (FPC: "Can not load
+    SQLite client library ..."): say what to install }
+  if ((Pos('client library', Result) > 0) or (Pos('load SQLite', Result) > 0) or
+      (Pos('libsqlite3', Result) > 0)) and (SqliteInstallHint <> '') and
+     (Pos(SqliteInstallHint, Result) = 0) then
+    Result := Result + ' -- ' + SqliteInstallHint;
   { Three gateway call sites concatenate this into a hand-built JSON
     body, and driver messages are not under our control -- neutralise
     the two bytes that would break out of the string literal. Newlines
