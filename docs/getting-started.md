@@ -9,7 +9,7 @@ This page takes you from "I just cloned the repo" to "the agent is answering me"
 - **A TLS library** for HTTPS provider / MCP calls. Linux: the system's OpenSSL 3 (most distributions have it), libcurl, or the OpenSSL 1.0.2 pair `make openssl-1.0` fetches — whichever loads first ([Security › TLS](./security.md#tls)). Windows and macOS: OpenSSL 1.0.2 next to the binary.
 
 Optional, only when you use the relevant feature:
-- **SQLite** (FTS5 build) for `memory_search` / `session_search` / `kb_*`.
+- **SQLite** (FTS5 build) for `memory_search` / `session_search` / `kb_*` and the facts store. The FPC build loads it at run time, and the runtime library is enough — no `-dev` package: `apt install libsqlite3-0` (Debian, Ubuntu), `dnf install sqlite-libs` (Fedora, RHEL), `pacman -S sqlite` (Arch), `apk add sqlite-libs` (Alpine), `zypper install libsqlite3-0` (openSUSE). Most systems have it already. PasClaw tries `libsqlite3.so`, then `libsqlite3.so.0`; `PASCLAW_SQLITE_LIB` names another (a path or a file name). The Delphi Windows and macOS builds link SQLite in; Delphi's Linux64 build loads `libsqlite3.so`, which comes with `libsqlite3-dev` / `sqlite-devel`.
 - **Docker** for the docker shell backend (`shell_backend: docker`).
 - **`pdftotext`** for indexing PDF docs into the KB (PasClaw does not parse PDFs directly).
 

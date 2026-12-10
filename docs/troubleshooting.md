@@ -102,6 +102,10 @@ SysUtils, Classes, ...
 
 Without it, calling `TThread.Create` results in undefined behaviour. The smoke test and every test program already does this.
 
+### `Can not load SQLite client library libsqlite3.so` / `knowledgebase unavailable`
+
+The FPC build loads SQLite at run time. It tries `libsqlite3.so` and then `libsqlite3.so.0`, the name the runtime package installs, so the library alone is enough: `apt install libsqlite3-0` (Debian, Ubuntu), `dnf install sqlite-libs` (Fedora, RHEL), `pacman -S sqlite` (Arch), `apk add sqlite-libs` (Alpine), `zypper install libsqlite3-0` (openSUSE). The message names these too. For a SQLite somewhere else, set `PASCLAW_SQLITE_LIB` to its path. (Builds before 2026-12-10 asked for `libsqlite3.so` only, which only the `-dev` package installs — [issue #702](https://github.com/FMXExpress/PasClaw/issues/702).)
+
 ### `HTTPS needs a TLS library and none of the ones tried could be loaded`
 
 Also seen as `TLS support requires OpenSSL but the libraries could not be loaded`, `EIdOSSLCouldNotLoadSSLLibrary`, `Could not initialize OpenSSL library` (from `pasclaw memory provision` before 2026-11-29), or onboarding's `(live fetch failed: GET … → -1)`.

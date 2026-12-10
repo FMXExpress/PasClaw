@@ -154,7 +154,7 @@ uses
   PasClaw.Workspaces,
   DateUtils, StrUtils,
   {$IFDEF FPC}
-  sqldb, sqlite3conn,
+  sqldb, sqlite3conn, PasClaw.SqliteLib,
   {$ELSE}
   FireDAC.Comp.Client, FireDAC.Phys.SQLite, FireDAC.Stan.Def,
   FireDAC.Stan.Async, FireDAC.Stan.Param, FireDAC.DApt,
