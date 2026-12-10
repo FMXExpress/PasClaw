@@ -413,10 +413,19 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
        tool work is stored as assistant tool_calls and tool turns, and the
        cards are rebuilt from that record -- the same title, the full args
        and result as the body, one reply per question. */
+    /* A card's parts (tool-view.js): each a label, and the text as it came
+       in its Raw, so the args are read there whatever the drawing. */
     const cardsNow = () => page.evaluate(() => [...document.querySelectorAll("#log details.tool-card")].map(d => ({
-      call: d.querySelector(".tc-call").textContent, body: d.querySelector(".tc-body").textContent })));
-    const projectCard = (c, slug) => c.call === "project(app " + slug + ")" && /^args/.test(c.body) &&
-      /"action": "app"/.test(c.body) && c.body.includes('"name": "' + slug + '"') && /result\S/.test(c.body);
+      call: d.querySelector(".tc-call").textContent,
+      parts: [...d.querySelectorAll(".tv-sec")].map(s => ({ label: s.querySelector(".tc-h").textContent,
+                                                           raw: s.querySelector(".tv-raw").textContent })) })));
+    const projectCard = (c, slug) => {
+      if (c.call !== "project(app " + slug + ")" || !c.parts.length || c.parts[0].label !== "args") return false;
+      let a = null;
+      try { a = JSON.parse(c.parts[0].raw); } catch {}
+      const res = c.parts.find(p => p.label === "result");
+      return !!a && a.action === "app" && a.name === slug && !!res && res.raw.trim() !== "";
+    };
     await page.evaluate(id => activateSession(id), "desktop-packing-list");
     await sleep(1200);
     await page.unroute("**/v1/sessions");
