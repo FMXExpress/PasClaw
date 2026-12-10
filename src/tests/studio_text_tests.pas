@@ -47,7 +47,10 @@ program studio_text_tests;
     - chat's Context panel: token counts, shares, the glance, the total,
       a part's line, the note;
     - chat's App pane: a chat's project, apps origins, the page address,
-      the notes, the run question.
+      the notes, the run question;
+    - chat's tool cards: a part for reading (JSON as lines, an MCP result
+      unwrapped, a script as a labelled block, plain text, errors, limits)
+      and which of its URLs are pictures.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -1333,6 +1336,167 @@ begin
     L(['Café', R(4, DRULE)]), 'the underline counts characters, not bytes');
 end;
 
+procedure TestToolParts;
+var
+  V: TToolPartView;
+  Big, Many: string;
+  i: Integer;
+const
+  Q = '"';
+begin
+  WriteLn('tool card parts');
+  { a Pulado MCP result: the envelope, its text more JSON }
+  V := ToolPartView('{"content":[{"type":"text","text":"{\"games\":[{\"id\":\"g_7f3a\",' +
+    '\"name\":\"Knight Run\",\"cover\":\"http://h/covers/knight.png\",\"plays\":1284},' +
+    '{\"id\":\"g_91c2\",\"name\":\"Cave Hop\",\"coverUrl\":\"https://cdn.x/c/91c2\",' +
+    '\"published\":false}],\"total\":2,\"next\":null}"}]}', tpResult);
+  CheckEq(V.Text, L(['games: 2 items',
+    '  - id: g_7f3a', '    name: Knight Run', '    cover: http://h/covers/knight.png',
+    '    plays: 1284',
+    '  - id: g_91c2', '    name: Cave Hop', '    coverUrl: https://cdn.x/c/91c2',
+    '    published: false',
+    'total: 2', 'next: null']), 'an MCP result is unwrapped to its JSON, a list''s items after a dash');
+  Check(V.Drawn, 'and is drawn, so Raw is offered');
+  Check((Length(V.Images) = 2) and (V.Images[0] = 'http://h/covers/knight.png') and
+    (V.Images[1] = 'https://cdn.x/c/91c2'), 'a result''s pictures: by extension, and by a key naming one');
+  Check(Pos('\"games\"', V.Raw) > 0, 'Raw is the text as it came');
+
+  V := ToolPartView('{"url":"http://h/covers/knight.png","cover":"https://cdn.x/c/1"}', tpArgs);
+  Check(Length(V.Images) = 0, 'args name no pictures: the model wrote them');
+  CheckEq(V.Text, L(['url: http://h/covers/knight.png', 'cover: https://cdn.x/c/1']), 'args drawn all the same');
+
+  { a script: a block under its key, labelled with its language }
+  V := ToolPartView('{"code":"$a = 1\nWrite-Output \"$($a) ok\"\n","lang":"powershell"}', tpArgs);
+  CheckEq(V.Text, L(['code (powershell):', '  ' + BAR + ' $a = 1',
+    '  ' + BAR + ' Write-Output "$($a) ok"']), 'a script is a block labelled with its lang, which is not repeated');
+  V := ToolPartView('{"command":"ls -la","lang":"bash"}', tpArgs);
+  CheckEq(V.Text, L(['command: ls -la', 'lang: bash']), 'a one-line command is a plain member, lang kept');
+
+  { plain text: as it came, colours out, its picture URLs found }
+  V := ToolPartView(#27'[32mok'#27'[0m saved https://h/a.png. and https://h/page.html', tpResult);
+  CheckEq(V.Text, 'ok saved https://h/a.png. and https://h/page.html', 'plain text: ANSI colours out');
+  Check(not V.Drawn, 'plain text is not drawn: no Raw');
+  Check((Length(V.Images) = 1) and (V.Images[0] = 'https://h/a.png'),
+    'a picture URL in text, the sentence''s full stop not part of it');
+  V := ToolPartView('see https://h/a.png', tpArgs);
+  Check(Length(V.Images) = 0, 'not in args');
+
+  { an error is its text }
+  V := ToolPartView('{"error":"refused","url":"https://h/x.png"}', tpError);
+  CheckEq(V.Text, '{"error":"refused","url":"https://h/x.png"}', 'an error is its text');
+  Check(not V.Drawn and (Length(V.Images) = 0), 'not drawn, no pictures');
+
+  { MCP shapes }
+  V := ToolPartView('{"content":[{"type":"text","text":"boom"}],"isError":true}', tpResult);
+  CheckEq(V.Text, L(['isError: true', 'content: boom']), 'isError is kept');
+  V := ToolPartView('{"content":[{"type":"image","data":"iVBORw0K","mimeType":"image/png"}]}', tpResult);
+  CheckEq(V.Text, '(picture)', 'an MCP image is a picture');
+  Check((Length(V.Images) = 1) and (V.Images[0] = 'data:image/png;base64,iVBORw0K'), 'as a data: URI');
+  V := ToolPartView('{"content":[{"type":"text","text":"two"},{"type":"resource_link","uri":"file:///a.txt"}]}', tpResult);
+  CheckEq(V.Text, L(['- two', '- file:///a.txt']), 'two parts, a link as its URI');
+  V := ToolPartView('{"content":[{"type":"text","text":"x"}],"extra":1}', tpResult);
+  CheckEq(V.Text, L(['content: 1 item', '  - type: text', '    text: x', 'extra: 1']),
+    'an MCP lookalike with other keys is left as it is');
+  V := ToolPartView('{"content":[{"type":"text","text":"plain words"}]}', tpResult);
+  CheckEq(V.Text, 'plain words', 'an MCP text that is not JSON is that text');
+  Check(V.Drawn, 'drawn: it is not what came');
+
+  { lists, strings, numbers }
+  V := ToolPartView('{"tags":["a","b",3,true],"empty":[],"none":{},"s":""}', tpArgs);
+  CheckEq(V.Text, L(['tags: [a, b, 3, true]', 'empty: []', 'none: {}', 's: ""']),
+    'a short list of plain values on one line; empties');
+  V := ToolPartView('{"q":"{\"a\":1,\"b\":[{\"c\":2}]}"}', tpArgs);
+  CheckEq(V.Text, L(['q:', '  a: 1', '  b: 1 item', '    - c: 2']), 'JSON inside a string is unwrapped in place');
+  V := ToolPartView('[[1,2],[{"a":1}]]', tpResult);
+  CheckEq(V.Text, L(['- [1, 2]', '- 1 item', '  - a: 1']), 'lists of lists');
+  V := ToolPartView('{"s":"café 😀 \u00"}', tpArgs);
+  Check(not V.Drawn, 'a bad \u escape: not JSON');
+  V := ToolPartView('{"s":"café 😀"}', tpArgs);
+  CheckEq(V.Text, 's: caf' + #$C3#$A9 + ' ' + #$F0#$9F#$98#$80, '\u escapes, a surrogate pair as one character');
+  V := ToolPartView('{"a":}', tpResult);
+  Check(not V.Drawn and (V.Text = '{"a":}'), 'broken JSON stays text');
+  V := ToolPartView('{}', tpResult);
+  Check(not V.Drawn, 'an empty object stays as it came');
+  V := ToolPartView('{"a":1} trailing', tpResult);
+  Check(not V.Drawn, 'JSON with text after it stays text');
+
+  { limits }
+  Many := '[';
+  for i := 0 to 119 do
+  begin
+    if i > 0 then Many := Many + ',';
+    Many := Many + '{"n":' + IntToStr(i) + '}';
+  end;
+  V := ToolPartView(Many + ']', tpResult);
+  Check(Pos('- n: 99', V.Text) > 0, 'the first hundred items');
+  Check(Pos('- n: 100', V.Text) = 0, 'not the hundred and first');
+  Check(Pos(ELLIPSIS + ' 20 more (Raw has them all)', V.Text) > 0, 'the rest counted');
+  V := ToolPartView('{"body":"' + StringOfChar('x', 5000) + '"}', tpArgs);
+  Check(Pos(BAR + ' ' + StringOfChar('x', 4000) + sLineBreak, V.Text) > 0, 'a long string cut at 4,000');
+  Check(Pos(ELLIPSIS + ' 1,000 more characters (Raw has them all)', V.Text) > 0, 'what was cut counted');
+  Big := '{"a":"' + StringOfChar('y', TV_MAX_TREE) + '"}';
+  V := ToolPartView(Big, tpResult);
+  Check(not V.Drawn and (V.Text = Big), 'past TV_MAX_TREE: the text as it came');
+  Many := '[';
+  for i := 0 to 11 do
+  begin
+    if i > 0 then Many := Many + ',';
+    Many := Many + Q + 'https://h/' + IntToStr(i mod 10) + '.png' + Q;
+  end;
+  V := ToolPartView('{"pics":' + Many + ']}', tpResult);
+  Check(Length(V.Images) = TV_MAX_IMAGES, 'at most TV_MAX_IMAGES pictures, each once');
+
+  Many := '';
+  for i := 1 to 150 do Many := Many + '{"a":';
+  Many := Many + '0';
+  for i := 1 to 150 do Many := Many + '}';
+  V := ToolPartView(Many, tpResult);
+  Check(Pos(ELLIPSIS + ' nested deeper (Raw has it)', V.Text) > 0, 'nesting past TV_MAX_DEPTH is a note');
+  Check(Pos(StringOfChar(' ', 2 * TV_MAX_DEPTH + 2) + 'a:', V.Text) = 0, 'and is not laid out');
+
+  { data: pictures need no fetch: shown in args too }
+  V := ToolPartView('{"image":"data:image/jpeg;base64,/9j/4AAQ","svg":"data:image/svg+xml;base64,PHN2Zz4="}', tpArgs);
+  Check((Length(V.Images) = 1) and (V.Images[0] = 'data:image/jpeg;base64,/9j/4AAQ'),
+    'a data:image string is a picture, in args too; SVG is not');
+  Check(Pos('image: (picture)', V.Text) > 0, 'shown as (picture), not base64');
+
+  { which URLs are pictures }
+  Check(ToolImageUrl('https://x/a.PNG?v=2#f', ''), 'an extension, any case, before ? and #');
+  Check(not ToolImageUrl('https://x/a.html', 'cover'), 'a page is no picture, whatever its key');
+  Check(not ToolImageUrl('https://x/a.svg', ''), 'SVG: Studio cannot draw it');
+  Check(ToolImageUrl('https://x/a', 'coverUrl'), 'coverUrl names a picture');
+  Check(ToolImageUrl('https://x/a', 'image_url'), 'image_url too');
+  Check(ToolImageUrl('https://x/a', 'thumbnails'), 'thumbnails too');
+  Check(ToolImageUrl('https://x/a', 'art'), 'art, whole');
+  Check(not ToolImageUrl('https://x/a', 'start'), 'start is not art');
+  Check(not ToolImageUrl('https://x/a', 'part'), 'part is not art');
+  Check(not ToolImageUrl('https://x/a', 'url'), 'url names nothing');
+  Check(not ToolImageUrl('ftp://x/a.png', ''), 'http(s) only');
+  Big := 'https://cdn.example/i/' + StringOfChar('k', 120) + '?sig=' + StringOfChar('s', 80);
+  V := ToolPartView('{"coverUrl":"' + Big + '","images":[{"url":"' + Big + '2"}]}', tpResult);
+  Check((Length(V.Images) = 2) and (V.Images[0] = Big) and (V.Images[1] = Big + '2'),
+    'a URL past 160 characters is a picture by its key all the same');
+  Check(Pos('coverUrl: ' + Big, V.Text) > 0, 'and one line, not a block');
+  V := ToolPartView('{"images":[{"url":"https://x/1"},{"url":"https://x/2"}]}', tpResult);
+  Check(Length(V.Images) = 2, 'images[].url: named by the list it is in');
+  CheckEq(StripAnsiText(#27'[1;31mred'#27'[0m plain'), 'red plain', 'StripAnsiText');
+
+  { the card's header }
+  CheckEq(ToolCallHeader('execute_code', '{"code":"set -e\nfor g in a b; do\n  echo $g\ndone","lang":"bash"}'),
+    'execute_code(lang=bash)', 'header: the script left out, its lang shown');
+  CheckEq(ToolCallHeader('pulado__list_games', '{"limit": 10}'), 'pulado__list_games(limit=10)', 'header: key=value');
+  CheckEq(ToolCallHeader('read_file', '{"path":"src/a.pas","offset":0,"all":true,"x":null}'),
+    'read_file(path=src/a.pas, offset=0, all=true, x=null)', 'header: strings bare, numbers, literals');
+  CheckEq(ToolCallHeader('write_file', '{"content":"line one\nline two"}'),
+    'write_file(content=' + ELLIPSIS + ')', 'header: only a long value: its key and an ellipsis');
+  CheckEq(ToolCallHeader('t', '{"tags":["a","b"],"opts":{"k":1},"e":[],"o":{}}'),
+    't(tags=[a, b], e=[], o={})', 'header: a short list; an object left out');
+  CheckEq(ToolCallHeader('t', '{}'), 't()', 'header: no args');
+  CheckEq(ToolCallHeader('t', 'not  json'#10'at all'), 't(not json at all)', 'header: text on one line');
+  Check(Length(ToolCallHeader('t', '{"a":"' + StringOfChar('x', 50) + '","b":"' + StringOfChar('y', 50) +
+    '","c":"' + StringOfChar('z', 50) + '"}')) <= Length('t()') + 140 + 2, 'header: cut at 140');
+end;
+
 begin
   TestNotes;
   TestFacts;
@@ -1354,6 +1518,7 @@ begin
   TestAppPane;
   TestFooterAndWindow;
   TestMarkdown;
+  TestToolParts;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');
