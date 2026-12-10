@@ -1545,6 +1545,66 @@ begin
     '","c":"' + StringOfChar('z', 50) + '"}')) <= Length('t()') + 140 + 2, 'header: cut at 140');
 end;
 
+
+{ Setup: the guide's steps, what a profile clashes with in config.json,
+  a setting as in effect. }
+procedure TestSetup;
+var
+  FP, FV, PP, PV, C: TTextArray;
+begin
+  CheckEq(SetupStepCaption(SETUP_PROFILE), 'Step 2 of 6: Profile', 'a step''s caption');
+  CheckEq(SetupStepName(SETUP_DONE), 'Done', 'the last step');
+  Check(Pos('Stock', SetupStepText(SETUP_PROFILE)) > 0, 'the profile step names Stock');
+  Check(Pos('recommended', SetupProfileText('stock', 'Stock TConfig.Create defaults')) > 0,
+    'stock is the recommended one');
+  CheckEq(SetupProfileText('low-token', 'Minimise tokens.'), 'low-token: Minimise tokens.', 'another profile');
+  Check(Pos('Advanced', SetupProfileText('', '')) > 0, 'no profile points at Advanced');
+
+  { config.json sets tool_output_cap and default_model its own way, and the
+    providers list; the profile sets those and the router. Only the plain
+    setting clashes. }
+  FP := Txts(['tool_output_cap', 'default_model', 'providers', 'condense_reversible', 'auto_router.enabled']);
+  FV := Txts(['1000', '"big"', '[{"name":"x"}]', 'true', 'false']);
+  PP := Txts(['condense_reversible', 'tool_output_cap', 'default_model', 'providers', 'auto_router.enabled', 'gateway.token']);
+  PV := Txts(['true', '8192', '"other"', '[{"name":"y"}]', 'true', '"t"']);
+  C := SetupConflicts(PP, PV, FP, FV);
+  CheckEq(IntToStr(Length(C)), '1', 'one clash');
+  if Length(C) = 1 then CheckEq(C[0], 'tool_output_cap', 'the clash');
+  { a later layer wins: the inherited value is replaced }
+  PP := Txts(['tool_output_cap', 'tool_output_cap']);
+  PV := Txts(['8192', '1000']);
+  C := SetupConflicts(PP, PV, FP, FV);
+  CheckEq(IntToStr(Length(C)), '0', 'the last layer''s value matches config.json');
+  Check(Pos('tool_output_cap = 1000', SetupSetsText(PP, PV, FP, FV, C)) > 0, 'what it sets, once, last layer');
+  CheckEq(SetupClashText('low-token', Txts(['tool_output_cap']), Txts(['8192']),
+    Txts(['tool_output_cap']), Txts(['1000']), Txts(['tool_output_cap'])),
+    'config.json sets 1 of these its own way, and config.json wins over a profile: ' +
+    'tool_output_cap 1000 (low-token: 8192).', 'the clash in words');
+  CheckEq(SetupClashText('stock', nil, nil, nil, nil, nil), '', 'no clash, no words');
+  CheckEq(SetupSetsText(Txts(['a']), Txts(['1']), Txts(['a']), Txts(['2']), Txts(['a'])),
+    'Sets 1: a = 1 (config.json: 2)', 'a clash shows config.json''s own value');
+
+  { in effect: the file, else the profile, else the default }
+  FP := Txts(['checkpoints_enabled']); FV := Txts(['false']);
+  PP := Txts(['checkpoints_enabled', 'sandbox.restrict_to_workspace']); PV := Txts(['true', 'true']);
+  CheckEq(SetupEffective('checkpoints_enabled', FP, FV, PP, PV, 'true'), 'false', 'config.json first');
+  CheckEq(SetupEffective('sandbox.restrict_to_workspace', FP, FV, PP, PV, 'false'), 'true', 'then the profile');
+  CheckEq(SetupEffective('heartbeat.enabled', FP, FV, PP, PV, 'false'), 'false', 'then the default');
+
+  CheckEq(SetupJsonText('"debian:bookworm-slim"'), 'debian:bookworm-slim', 'a JSON string''s text');
+  CheckEq(SetupJsonText('"a\"b"'), 'a"b', 'escapes');
+  CheckEq(SetupJsonText('30'), '30', 'a number as written');
+  CheckEq(SetupShowValue('true'), 'on', 'true reads on');
+  CheckEq(SetupShowValue('"docker"'), 'docker', 'a string reads as its text');
+  CheckEq(SETUP_SAFETY_PATHS[SETUP_SAFETY_COUNT - 1], 'heartbeat.interval_mins', 'the safety rows'' last path');
+
+  Check(Pos('Nothing was changed', SetupDoneText(nil, True, False)) > 0, 'nothing done');
+  Check(Pos('- Profile: low-token', SetupDoneText(Txts(['Profile: low-token']), True, True)) > 0, 'a line done');
+  Check(Pos('recorded as done', SetupDoneText(nil, True, False)) > 0, 'recorded for every client');
+  Check(Pos('recorded as done', SetupDoneText(nil, False, False)) = 0, 'not recorded: not said');
+  Check(Pos('next starts', SetupDoneText(Txts(['x']), False, True)) > 0, 'the restart note');
+end;
+
 begin
   TestNotes;
   TestFacts;
@@ -1568,6 +1628,7 @@ begin
   TestFooterAndWindow;
   TestMarkdown;
   TestToolParts;
+  TestSetup;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');
