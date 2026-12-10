@@ -542,6 +542,48 @@ function McpCatalogEnv(const Transport, EnvVar, AuthFormat: string): string;
 function McpCatalogNote(RequiresOAuth: Boolean; const Name,
   EnvVar: string): string;
 
+type
+  (* A server of the pasclaw.dev MCP directory, as GET /v1/mcp/directory
+     lists it. Adding it takes its own record (GET /v1/mcp/directory/<slug>),
+     which comes in the catalog entry's shape. *)
+  TMcpDirRow = record
+    Slug: string;
+    Name: string;
+    Summary: string;
+    Transport: string;
+  end;
+  TMcpDirRows = array of TMcpDirRow;
+
+(* The Catalog list's first item, saying where the rows came from:
+   "From the PasClaw directory (17)"; a list the gateway kept because the
+   directory was out of reach (Source "cache"): "From the PasClaw directory
+   (17, saved 3h ago; offline: <error>)"; the bundled servers (Source
+   "built-in"): "Built in (5); the directory is offline: <error>". *)
+function McpDirectoryHeadText(const Source: string; Count: Integer;
+  const Error: string; FetchedAt, NowUnix: Int64): string;
+
+(* A row as the Catalog list shows it: "Pulado Arcade Studio · Build games
+   from templates..." (the summary on one line, cut), "· stdio" after it
+   for a server that is a command to run rather than a URL. *)
+function McpDirectoryRowText(const Row: TMcpDirRow): string;
+
+(* A pick whose record could not be had (GET /v1/mcp/directory/<slug>
+   answered Status): what to say on the status line. 422 is a transport
+   PasClaw cannot connect to; 404 a server no longer listed. *)
+function McpDirectoryFailText(const Name: string; Status: Integer;
+  const Error: string): string;
+
+(* The form's note once a directory pick filled it: where it came from and
+   where its docs are. The token and sign-in notes follow it, as for a
+   catalog entry. *)
+function McpDirectoryFormNote(const DisplayName, Docs: string): string;
+
+(* POST /v1/mcp/refresh's outcome on the status line: "Refreshing
+   pulado's tools: it connects again and lists them afresh" or why not
+   (a chat running, the server turned off). *)
+function McpRefreshToolsText(const Name: string; Status: Integer;
+  const Error: string): string;
+
 const
   { What the Vault tab offers before a search, as the web UI does. }
   VAULT_SUGGESTIONS: array[0..4] of string = ('JSON', 'REST client', 'SQLite',
@@ -2869,6 +2911,97 @@ begin
     Result := 'Reads its token from $' + EnvVar + ' on the gateway.'
   else
     Result := '';
+end;
+
+function McpDirectoryHeadText(const Source: string; Count: Integer;
+  const Error: string; FetchedAt, NowUnix: Int64): string;
+var
+  Age, Why: string;
+begin
+  Why := Trim(Error);
+  if SameText(Source, 'built-in') then
+  begin
+    Result := 'Built in (' + IntToStr(Count) + ')';
+    if Why <> '' then
+      Result := Result + '; the directory is offline: ' + OneLineSnippet(Why, 80)
+    else
+      Result := Result + '; the directory is offline';
+    Exit;
+  end;
+  if Count = 0 then
+    Exit('The directory lists no servers');
+  Result := 'From the PasClaw directory (' + IntToStr(Count);
+  if SameText(Source, 'cache') then
+  begin
+    Age := '';
+    if FetchedAt > 0 then
+      Age := ShortAge(NowUnix - FetchedAt);
+    if Age <> '' then
+      Result := Result + ', saved ' + Age
+    else
+      Result := Result + ', saved';
+    if Why <> '' then
+      Result := Result + '; offline: ' + OneLineSnippet(Why, 60)
+    else
+      Result := Result + '; offline';
+  end;
+  Result := Result + ')';
+end;
+
+function McpDirectoryRowText(const Row: TMcpDirRow): string;
+var
+  Name: string;
+begin
+  Name := Trim(Row.Name);
+  if Name = '' then
+    Name := Row.Slug;
+  Result := Name;
+  if Trim(Row.Summary) <> '' then
+    Result := Result + META_SEP + OneLineSnippet(Row.Summary, 90);
+  if (Row.Transport <> '') and not SameText(Row.Transport, 'http') then
+    Result := Result + META_SEP + LowerCase(Row.Transport);
+end;
+
+function McpDirectoryFailText(const Name: string; Status: Integer;
+  const Error: string): string;
+begin
+  case Status of
+    404:
+      Result := Name + ' is no longer in the directory';
+    422:
+      if Trim(Error) <> '' then
+        Result := 'PasClaw can''t connect to ' + Name + ' yet: ' + Trim(Error)
+      else
+        Result := 'PasClaw can''t connect to ' + Name + ' yet';
+  else
+    if Trim(Error) <> '' then
+      Result := 'Couldn''t read ' + Name + ' from the directory: ' + Trim(Error)
+    else if Status > 0 then
+      Result := 'Couldn''t read ' + Name + ' from the directory (HTTP ' +
+        IntToStr(Status) + ')'
+    else
+      Result := 'Couldn''t read ' + Name + ' from the directory';
+  end;
+end;
+
+function McpDirectoryFormNote(const DisplayName, Docs: string): string;
+begin
+  Result := 'Prefilled from the PasClaw directory: ' + DisplayName + '.';
+  if Trim(Docs) <> '' then
+    Result := Result + ' Docs: ' + Trim(Docs) + '.';
+end;
+
+function McpRefreshToolsText(const Name: string; Status: Integer;
+  const Error: string): string;
+begin
+  if (Status >= 200) and (Status < 300) then
+    Result := 'Refreshing ' + Name + '''s tools: it connects again and lists them afresh'
+  else if Trim(Error) <> '' then
+    Result := 'Couldn''t refresh ' + Name + '''s tools: ' + Trim(Error)
+  else if Status > 0 then
+    Result := 'Couldn''t refresh ' + Name + '''s tools (HTTP ' + IntToStr(Status) + ')'
+  else
+    Result := 'Couldn''t refresh ' + Name + '''s tools';
 end;
 
 { ---- the Vault tab ---- }

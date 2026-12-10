@@ -349,6 +349,14 @@ type
     FMcpCatalogCombo: TComboBox;
     FMcpCatalog: TMcpCatalog;
     FMcpCatalogTried: Boolean;
+    { The Catalog list as the pasclaw.dev MCP directory (GET
+      /v1/mcp/directory): its rows, and whether it is the directory or (a
+      gateway from before it) the bundled catalog in FMcpCatalog. Only the
+      latest load and the latest pick land. }
+    FMcpDirMode: Boolean;
+    FMcpDirRows: TMcpDirRows;
+    FMcpDirSeq: Integer;
+    FMcpDirPickSeq: Integer;
     { The server the form edits ('' for a new one), and its cmd and env as
       config.json has them: a rename or a changed command is checked, an
       odd value saved before is not; a masked variable keeps its saved
@@ -984,8 +992,13 @@ type
     procedure McpShowServerState;
     procedure McpFillToolCombo;
     procedure McpPollTick(Sender: TObject);
-    procedure McpCatalogLoad;
+    procedure McpCatalogLoad(Refresh: Boolean = False);
     procedure McpCatalogChange(Sender: TObject);
+    function McpCatalogEntryOf(Row: TJSONObject): TMcpCatalogEntry;
+    procedure McpFillFromCatalog(const Entry: TMcpCatalogEntry;
+      const Lead: string);
+    procedure McpDirectoryRefreshClick(Sender: TObject);
+    procedure McpRefreshToolsClick(Sender: TObject);
     function McpFindServer(const Name: string; out S: TMcpServer): Boolean;
     function McpTabShown: Boolean;
     function McpPutServers(const Base, Token, SessionId: string;
@@ -8626,12 +8639,28 @@ begin
   StyleLabel(FMcpServerNoteLabel, UI_MUTED, TXT_BODY, False);
   SetControlMargins(FMcpServerNoteLabel, 0, 0, 0, GAP_S);
 
+  { The pasclaw.dev MCP directory, and Refresh beside it: the gateway keeps
+    the list for hours, so a server added there since shows after it. }
+  Row := TLayout.Create(Self);
   FMcpCatalogCombo := TComboBox.Create(Self);
-  FMcpCatalogCombo.Items.Add('Start from the catalog (loading' + TEXT_ELLIPSIS + ')');
+  FMcpCatalogCombo.Parent := Row;
+  FMcpCatalogCombo.Align := TAlignLayout.Client;
+  FMcpCatalogCombo.Items.Add('The PasClaw directory (loading' + TEXT_ELLIPSIS + ')');
   FMcpCatalogCombo.ItemIndex := 0;
-  FMcpCatalogCombo.Hint := 'Fill the form from a server PasClaw knows; Save adds it';
+  FMcpCatalogCombo.Hint := 'Servers from the PasClaw MCP directory (pasclaw.dev/mcp): ' +
+    'a pick fills the form; Save adds it';
+  FMcpCatalogCombo.ShowHint := True;
   FMcpCatalogCombo.OnChange := McpCatalogChange;
-  AddFormRow(ServerTab, 'Catalog', FMcpCatalogCombo);
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Refresh';
+  Btn.Hint := 'Read the directory again';
+  Btn.ShowHint := True;
+  Btn.OnClick := McpDirectoryRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  AddFormRow(ServerTab, 'Directory', Row);
 
   FMcpServerNameEdit := TEdit.Create(Self);
   FMcpServerNameEdit.TextPrompt := 'github';
@@ -8693,6 +8722,18 @@ begin
   Btn.Width := BTN_W_S;
   Btn.Text := 'Remove';
   Btn.OnClick := McpServerRemoveClick;
+  SetControlMargins(Btn, 0, 0, GAP_S, 0);
+
+  { a server that changed its tools: list them again rather than from the
+    cache the gateway keeps for hours }
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Left;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh Tools';
+  Btn.Hint := 'Connect the open server again and list its tools afresh';
+  Btn.ShowHint := True;
+  Btn.OnClick := McpRefreshToolsClick;
 
   AddSectionHeader(ServerTab, 'Environment variables');
 
@@ -27574,30 +27615,61 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.McpCatalogLoad;
-{ The bundled catalog (GET /v1/mcp/catalog) into the Catalog list, once a
-  run; a failed load is tried again with the next refresh. }
+procedure TMasterDetailForm.McpCatalogLoad(Refresh: Boolean);
+{ The pasclaw.dev MCP directory (GET /v1/mcp/directory, which the gateway
+  keeps for hours and on disk; Refresh asks it to read the directory
+  again) into the Catalog list, once a run; a failed load is tried again
+  with the next refresh. A gateway from before the directory (404) gives
+  its bundled catalog (GET /v1/mcp/catalog) as before. }
 var
   Base: string;
+  Seq: Integer;
   SessionId: string;
   Token: string;
 begin
   if FMcpCatalogCombo = nil then
     Exit;
   FMcpCatalogTried := True;
+  Inc(FMcpDirSeq);
+  Seq := FMcpDirSeq;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  if Refresh then
+  begin
+    FMcpCatalogCombo.OnChange := nil;
+    try
+      FMcpCatalogCombo.Items.Clear;
+      FMcpCatalogCombo.Items.Add('Reading the directory again' + TEXT_ELLIPSIS);
+      FMcpCatalogCombo.ItemIndex := 0;
+    finally
+      FMcpCatalogCombo.OnChange := McpCatalogChange;
+    end;
+    SetStatus('reading the MCP directory again...');
+  end;
   TTask.Run(
     procedure
     var
+      DirMode: Boolean;
       ErrorText: string;
+      Path: string;
       Status: Integer;
       Text: string;
     begin
+      DirMode := True;
       try
-        Text := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp/catalog', '',
-          '', 'application/json', Status);
+        Path := '/v1/mcp/directory';
+        if Refresh then
+          Path := Path + '?refresh=1';
+        Text := HttpText(Base, Token, SessionId, 'GET', Path, '', '',
+          'application/json', Status);
+        if Status = 404 then
+        begin
+          { a gateway from before the directory: its bundled catalog }
+          DirMode := False;
+          Text := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp/catalog', '',
+            '', 'application/json', Status);
+        end;
         if not IsHttpOk(Status) then
           ErrorText := Format('HTTP %d', [Status]);
       except
@@ -27609,24 +27681,33 @@ begin
         var
           Arr: TJSONArray;
           Cat: TMcpCatalog;
+          Dir: TMcpDirRow;
           Entry: TMcpCatalogEntry;
+          Head: string;
           I: Integer;
           Root: TJSONValue;
           Row: TJSONObject;
+          Rows: TMcpDirRows;
           Value: TJSONValue;
         begin
+          if (Seq <> FMcpDirSeq) or (FMcpCatalogCombo = nil) then
+            Exit;
           FMcpCatalogCombo.OnChange := nil;
           try
             FMcpCatalogCombo.Items.Clear;
             if ErrorText <> '' then
             begin
               FMcpCatalogTried := False;
-              FMcpCatalogCombo.Items.Add('The catalog isn''t available (' +
+              FMcpCatalogCombo.Items.Add('The directory isn''t available (' +
                 ErrorText + ')');
               FMcpCatalogCombo.ItemIndex := 0;
+              if Refresh then
+                SetStatus('MCP directory: ' + ErrorText);
               Exit;
             end;
             SetLength(Cat, 0);
+            SetLength(Rows, 0);
+            Head := '';
             Root := TJSONObject.ParseJSONValue(Text);
             try
               if Root is TJSONObject then
@@ -27639,33 +27720,59 @@ begin
                     if Arr.Items[I] is TJSONObject then
                     begin
                       Row := TJSONObject(Arr.Items[I]);
-                      Entry.Name := JsonAsString(Row, 'name');
-                      Entry.Description := JsonAsString(Row, 'description');
-                      Entry.Transport := JsonAsString(Row, 'transport');
-                      Entry.Cmd := JsonAsString(Row, 'cmd');
-                      Entry.Args := JsonAsString(Row, 'args');
-                      Entry.EnvVar := JsonAsString(Row, 'env_var');
-                      Entry.AuthFormat := JsonAsString(Row, 'auth_format');
-                      Entry.RequiresOAuth := JsonAsBool(Row, 'requires_oauth');
-                      if Entry.Name = '' then
-                        Continue;
-                      SetLength(Cat, Length(Cat) + 1);
-                      Cat[High(Cat)] := Entry;
+                      if DirMode then
+                      begin
+                        Dir.Slug := JsonAsString(Row, 'slug');
+                        Dir.Name := JsonAsString(Row, 'name');
+                        Dir.Summary := JsonAsString(Row, 'summary');
+                        Dir.Transport := JsonAsString(Row, 'transport');
+                        if Dir.Slug = '' then
+                          Continue;
+                        SetLength(Rows, Length(Rows) + 1);
+                        Rows[High(Rows)] := Dir;
+                      end
+                      else
+                      begin
+                        Entry := McpCatalogEntryOf(Row);
+                        if Entry.Name = '' then
+                          Continue;
+                        SetLength(Cat, Length(Cat) + 1);
+                        Cat[High(Cat)] := Entry;
+                      end;
                     end;
                 end;
+                if DirMode then
+                  Head := McpDirectoryHeadText(
+                    JsonAsString(TJSONObject(Root), 'source'), Length(Rows),
+                    JsonAsString(TJSONObject(Root), 'error'),
+                    JsonAsInt64(TJSONObject(Root), 'fetched_at'),
+                    DateTimeToUnix(Now, False));
               end;
             finally
               Root.Free;
             end;
+            FMcpDirMode := DirMode;
+            FMcpDirRows := Rows;
             FMcpCatalog := Cat;
-            if Length(Cat) = 0 then
-              FMcpCatalogCombo.Items.Add('The catalog is empty')
+            if DirMode then
+            begin
+              FMcpCatalogCombo.Items.Add(Head);
+              for I := 0 to High(Rows) do
+                FMcpCatalogCombo.Items.Add(McpDirectoryRowText(Rows[I]));
+              if Refresh then
+                SetStatus(Head);
+            end
             else
-              FMcpCatalogCombo.Items.Add(Format('Start from the catalog (%d)',
-                [Length(Cat)]));
-            for I := 0 to High(Cat) do
-              FMcpCatalogCombo.Items.Add(Cat[I].Name + META_SEP +
-                OneLineSnippet(Cat[I].Description, 90));
+            begin
+              if Length(Cat) = 0 then
+                FMcpCatalogCombo.Items.Add('The catalog is empty')
+              else
+                FMcpCatalogCombo.Items.Add(Format('Start from the catalog (%d)',
+                  [Length(Cat)]));
+              for I := 0 to High(Cat) do
+                FMcpCatalogCombo.Items.Add(Cat[I].Name + META_SEP +
+                  OneLineSnippet(Cat[I].Description, 90));
+            end;
             FMcpCatalogCombo.ItemIndex := 0;
           finally
             FMcpCatalogCombo.OnChange := McpCatalogChange;
@@ -27674,29 +27781,41 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.McpCatalogChange(Sender: TObject);
-(* A catalog pick fills a new server's form. A token is never asked for
-   here: a ${VAR} marker names the variable the gateway reads it from when
-   it starts. *)
+function TMasterDetailForm.McpCatalogEntryOf(Row: TJSONObject): TMcpCatalogEntry;
+{ A catalog entry -- GET /v1/mcp/catalog's, or a directory server's own
+  record (GET /v1/mcp/directory/<slug>), which comes in the same shape. }
+begin
+  Result.Name := JsonAsString(Row, 'name');
+  Result.Description := JsonAsString(Row, 'description');
+  Result.Transport := JsonAsString(Row, 'transport');
+  Result.Cmd := JsonAsString(Row, 'cmd');
+  Result.Args := JsonAsString(Row, 'args');
+  Result.EnvVar := JsonAsString(Row, 'env_var');
+  Result.AuthFormat := JsonAsString(Row, 'auth_format');
+  Result.RequiresOAuth := JsonAsBool(Row, 'requires_oauth');
+end;
+
+procedure TMasterDetailForm.McpDirectoryRefreshClick(Sender: TObject);
+begin
+  McpCatalogLoad(True);
+end;
+
+procedure TMasterDetailForm.McpFillFromCatalog(const Entry: TMcpCatalogEntry;
+  const Lead: string);
+(* A catalog or directory pick fills a new server's form. A token is never
+   asked for here: a ${VAR} marker names the variable the gateway reads it
+   from when it starts. *)
 var
-  Entry: TMcpCatalogEntry;
   Env: string;
-  I: Integer;
   Note: string;
 begin
-  if FMcpCatalogCombo = nil then
-    Exit;
-  I := FMcpCatalogCombo.ItemIndex - 1;
-  if (I < 0) or (I > High(FMcpCatalog)) then
-    Exit;
-  Entry := FMcpCatalog[I];
   McpServerClearClick(nil);
   Env := McpCatalogEnv(Entry.Transport, Entry.EnvVar, Entry.AuthFormat);
   FMcpServerNameEdit.Text := Entry.Name;
   FMcpServerCmdEdit.Text := Entry.Cmd;
   FMcpServerArgsEdit.Text := Entry.Args;
   FMcpServerEnvMemo.Lines.Text := McpEnvToLines(Env);
-  Note := 'Prefilled from the catalog: ' + Entry.Name + '.';
+  Note := Lead;
   if Env <> '' then
     Note := Note + ' The token isn''t stored here: ' +
       Copy(Env, Pos('=', Env) + 1, MaxInt) + ' is read when the gateway starts.';
@@ -27707,10 +27826,178 @@ begin
   Note := Note + ' Save to add it.';
   FMcpFormNote := Note;
   McpShowServerState;
+end;
+
+procedure TMasterDetailForm.McpCatalogChange(Sender: TObject);
+{ A pick from the Catalog list: a bundled catalog entry fills the form at
+  once; a directory server's own record is fetched first (it has what
+  adding needs: the URL or command, the token's variable, the docs). }
+var
+  Base: string;
+  Entry: TMcpCatalogEntry;
+  I: Integer;
+  Pick: TMcpDirRow;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+begin
+  if FMcpCatalogCombo = nil then
+    Exit;
+  Entry := Default(TMcpCatalogEntry);
+  Pick := Default(TMcpDirRow);
+  I := FMcpCatalogCombo.ItemIndex - 1;
+  if FMcpDirMode then
+  begin
+    if (I < 0) or (I > High(FMcpDirRows)) then
+      Exit;
+    Pick := FMcpDirRows[I];
+  end
+  else
+  begin
+    if (I < 0) or (I > High(FMcpCatalog)) then
+      Exit;
+    Entry := FMcpCatalog[I];
+  end;
   FMcpCatalogCombo.OnChange := nil;
   FMcpCatalogCombo.ItemIndex := 0;
   FMcpCatalogCombo.OnChange := McpCatalogChange;
-  SetStatus('catalog entry ' + Entry.Name + ' in the form');
+  if not FMcpDirMode then
+  begin
+    McpFillFromCatalog(Entry, 'Prefilled from the catalog: ' + Entry.Name + '.');
+    SetStatus('catalog entry ' + Entry.Name + ' in the form');
+    Exit;
+  end;
+
+  Inc(FMcpDirPickSeq);
+  Seq := FMcpDirPickSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('reading ' + Pick.Slug + ' from the MCP directory...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/mcp/directory/' + Pick.Slug, '', '', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Display: string;
+          Docs: string;
+          Got: TMcpCatalogEntry;
+          Root: TJSONValue;
+          Why: string;
+        begin
+          if Seq <> FMcpDirPickSeq then
+            Exit;
+          Root := nil;
+          if ErrorText = '' then
+            Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if (ErrorText <> '') or not IsHttpOk(Status) or
+               not (Root is TJSONObject) then
+            begin
+              Why := ErrorText;
+              if (Why = '') and (Root is TJSONObject) then
+                Why := JsonAsString(TJSONObject(Root), 'error');
+              SetStatus(McpDirectoryFailText(Pick.Slug, Status, Why));
+              Exit;
+            end;
+            Got := McpCatalogEntryOf(TJSONObject(Root));
+            if Got.Name = '' then
+              Got.Name := Pick.Slug;
+            Display := JsonAsString(TJSONObject(Root), 'display_name');
+            if Display = '' then
+              Display := Pick.Name;
+            if Display = '' then
+              Display := Got.Name;
+            Docs := JsonAsString(TJSONObject(Root), 'docs');
+          finally
+            Root.Free;
+          end;
+          McpFillFromCatalog(Got, McpDirectoryFormNote(Display, Docs));
+          SetStatus('directory server ' + Got.Name + ' in the form');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpRefreshToolsClick(Sender: TObject);
+{ The open server's tools listed again (POST /v1/mcp/refresh): it connects
+  afresh rather than trusting its cached tools/list -- for a server that
+  changed its tools. The list then shows it connecting, and looks again
+  every 3 s until it is ready. }
+var
+  Base: string;
+  Body: string;
+  Name: string;
+  Obj: TJSONObject;
+  SessionId: string;
+  Token: string;
+begin
+  Name := Trim(FMcpEditName);
+  if Name = '' then
+  begin
+    SetStatus('open a server from the list to refresh its tools');
+    Exit;
+  end;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('name', Name);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  SetStatus('refreshing ' + Name + '''s tools...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/refresh',
+          Body, 'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Root: TJSONValue;
+          Why: string;
+        begin
+          Why := ErrorText;
+          if (Why = '') and not IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if Root is TJSONObject then
+                Why := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+          end;
+          SetStatus(McpRefreshToolsText(Name, Status, Why));
+          if IsHttpOk(Status) then
+            McpRefreshClick(nil);
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.McpToolChange(Sender: TObject);
