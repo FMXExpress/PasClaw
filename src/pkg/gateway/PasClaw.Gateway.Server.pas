@@ -707,6 +707,12 @@ type
       base/model, auth requirement) so the web onboarding wizard can offer a
       provider picker without hardcoding the list client-side. No secrets. }
     procedure HandleProvidersCatalog(AResp: TIdHTTPResponseInfo);
+    (* GET /v1/profiles: the profiles this home has (the built-ins, then
+       $PASCLAW_HOME/profiles), each with its description and the JSON
+       layers it applies (ancestors first), for the web UI's setup to show
+       and to know what a profile sets; the profile this gateway runs with
+       and the one config.json saves. *)
+    procedure HandleProfiles(AResp: TIdHTTPResponseInfo);
     procedure WriteJSON(AResp: TIdHTTPResponseInfo; Code: Integer; const Body: string);
     { TGatewayServer.WriteSSE removed -- never called. The streaming
       response paths build their SSE frames via TSSEStreamer +
@@ -2495,6 +2501,7 @@ begin
     else if (ARequest.Command = 'POST') and (Doc = '/v1/embeddings') then HandleEmbeddings(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and ((Doc = '/v1/rerank') or (Doc = '/rerank') or (Doc = '/v2/rerank')) then HandleRerank(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/providers/catalog') then HandleProvidersCatalog(AResponse)
+    else if (ARequest.Command = 'GET')  and (Doc = '/v1/profiles') then HandleProfiles(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
     else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
             ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
@@ -3414,6 +3421,60 @@ begin
     Root.Free;
     Resolved.Free;
     Saved.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleProfiles(AResp: TIdHTTPResponseInfo);
+var
+  Specs: TProfileSpecArray;
+  Bodies: TProfileBodyArray;
+  Root, Item, Layer: TJsonObject;
+  Arr: TJsonArray;
+  Layers, Err, Home: string;
+  i, j: Integer;
+begin
+  Home := GetHome;
+  Specs := ListAvailableProfiles(Home);
+  Root := TJsonObject.Create;
+  try
+    Arr := TJsonArray.Create;
+    for i := 0 to High(Specs) do
+    begin
+      Item := TJsonObject.Create;
+      Item.PutStr('name', Specs[i].Name);
+      Item.PutStr('description', Specs[i].Description);
+      Item.PutBool('builtin', SameText(Specs[i].Source, 'builtin'));
+      { each layer re-serialised: a user's file that does not parse is
+        left out rather than break the answer }
+      Layers := '';
+      Err := '';
+      if ResolveProfileBodies(Home, Specs[i].Name, Bodies, Err) then
+        for j := 0 to High(Bodies) do
+        begin
+          Layer := nil;
+          try
+            try
+              Layer := TJsonObject.Parse(Bodies[j]);
+            except
+              Layer := nil;
+            end;
+            if Layer = nil then Continue;
+            if Layers <> '' then Layers := Layers + ',';
+            Layers := Layers + Layer.ToJSON;
+          finally
+            Layer.Free;
+          end;
+        end;
+      Item.PutRaw('layers', '[' + Layers + ']');
+      if Err <> '' then Item.PutStr('error', Err);
+      Arr.AddObject(Item);
+    end;
+    Root.PutArray('profiles', Arr);
+    Root.PutStr('active', FCfg.ProfileName);
+    Root.PutStr('saved', ExtractProfileField(SavedConfigJSON('')));
+    WriteJSON(AResp, 200, Root.ToJSON);
+  finally
+    Root.Free;
   end;
 end;
 
@@ -13672,17 +13733,21 @@ begin
       try Req := TJsonObject.Parse(Body); except on E: Exception do Req := nil; end;
     if Req = nil then Req := TJsonObject.Create;
 
-    Cfg := LoadConfig;
+    (* config.json as written -- no profile layer, ${VAR} markers kept --
+       changed and saved, as PUT /v1/config saves it. LoadConfig's copy
+       wrote the profile's values into the file (where they then win over
+       any later profile) and every ${VAR} secret as its value. *)
+    Cfg := TConfig.Create;
     try
-      { Absent keys keep the current value (GetX default = current). }
-      Cfg.VectorSearchEnabled := Req.GetBool('vector_search_enabled', Cfg.VectorSearchEnabled);
-      Cfg.RerankSearchEnabled := Req.GetBool('rerank_search_enabled', Cfg.RerankSearchEnabled);
-      Cfg.RerankBackend := LowerCase(Trim(Req.GetStr('rerank_backend', Cfg.RerankBackend)));
-      if Cfg.RerankBackend = '' then Cfg.RerankBackend := 'auto';
-      Cfg.RerankModel := Trim(Req.GetStr('rerank_model', Cfg.RerankModel));
       try
+        Cfg.FromJSON(SavedConfigJSON('{}'));
+        { Absent keys keep the current value (GetX default = current). }
+        Cfg.VectorSearchEnabled := Req.GetBool('vector_search_enabled', Cfg.VectorSearchEnabled);
+        Cfg.RerankSearchEnabled := Req.GetBool('rerank_search_enabled', Cfg.RerankSearchEnabled);
+        Cfg.RerankBackend := LowerCase(Trim(Req.GetStr('rerank_backend', Cfg.RerankBackend)));
+        if Cfg.RerankBackend = '' then Cfg.RerankBackend := 'auto';
+        Cfg.RerankModel := Trim(Req.GetStr('rerank_model', Cfg.RerankModel));
         SaveConfig(Cfg);
-        ApplyConfigGlobals(Cfg);   { live-applies SetLocalRerankModel + SetRerankSearchEnabled }
       except
         on E: Exception do
         begin
@@ -13692,6 +13757,14 @@ begin
           Exit;
         end;
       end;
+    finally
+      Cfg.Free;
+    end;
+    { Applied from the layers the next start reads: the profile this
+      gateway resolved, then the file just saved. }
+    Cfg := LoadConfig(FCfg.ProfileName);
+    try
+      ApplyConfigGlobals(Cfg);   { live-applies SetLocalRerankModel + SetRerankSearchEnabled }
       RModel := Cfg.RerankModel;
     finally
       Cfg.Free;

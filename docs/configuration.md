@@ -19,6 +19,10 @@ A **profile** is a small JSON patch that gets merged into `TConfig` *before* you
 
 `pasclaw onboard` asks **"Pick a starter profile"** at the top of its loop-shaping section. Picking one of `stock` / `baseline` / `low-token` / `security` / `max-build` / `all-on` persists the choice as `"profile": "<name>"` in `config.json` AND skips the per-feature prompts below it (the profile encapsulates those choices). Picking option 7 (skip) or hitting Enter through leaves the per-feature flow exactly as before, with no `profile` field written.
 
+The web UI's setup (it opens on a fresh start; `/onboard` or Settings › Run setup any time) has the same pick: **stock** first and marked Recommended, the other profiles with what each sets, or **Customize each setting**. See [Gateway → Setup](gateway.md#setup).
+
+No profile is `stock`: PasClaw's defaults are the bench-grounded ones (PR #314), so a fresh install runs the recommended configuration without picking anything.
+
 ### Selection precedence (highest wins)
 
 1. `pasclaw <cmd> --profile <name>` — per-invocation.
@@ -28,7 +32,7 @@ A **profile** is a small JSON patch that gets merged into `TConfig` *before* you
 
 ### Layering
 
-`TConfig.Create` defaults → profile (with `_inherits` chain) → operator `config.json`. Each layer is applied via `FromJSON`, which is merge-style: every field defaults to the current `TConfig` value, so unset fields preserve the lower layer and set fields override. **Your explicit `config.json` always wins**, so you can pick `max-build` and still pin one field your own way.
+`TConfig.Create` defaults → profile (with `_inherits` chain) → operator `config.json`. Each layer is applied via `FromJSON`, which is merge-style: every field defaults to the current `TConfig` value, so unset fields preserve the lower layer and set fields override. **Your explicit `config.json` always wins**, so you can pick `max-build` and still pin one field your own way. PasClaw writes a setting to `config.json` only when it differs from the default (`sandbox` and `auto_router` field by field too), so a file it saved holds only your own choices and leaves the rest to the profile.
 
 ### Inheritance
 

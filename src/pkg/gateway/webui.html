@@ -2367,33 +2367,73 @@
   .set-status.busy::before{background:var(--accent);animation:typingPulse 1.2s ease-in-out infinite}
   .set-status span{overflow:hidden;text-overflow:ellipsis}
 
-  /* ===== First-boot onboarding dialog ===== */
+  /* ===== Setup (first-boot onboarding, /onboard, Settings › Run setup) ===== */
   #onboard-overlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;
     justify-content:center;background:rgba(8,10,14,.6);padding:1rem}
   #onboard-overlay[hidden]{display:none}
-  #onboard-card{width:min(480px,94vw);max-height:92vh;overflow:auto;
-    border:1px solid var(--border-strong);border-radius:12px;padding:1.25rem 1.4rem;
+  #onboard-card{width:min(560px,94vw);max-height:92vh;overflow:auto;
+    border:1px solid var(--border-strong);border-radius:12px;padding:1.25rem 1.4rem 0;
     background:var(--surface);box-shadow:var(--shadow-pop)}
   #onboard-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:.3rem}
   #onboard-head .ob-title{font-size:16px;font-weight:600}
   #onboard-close{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
     padding:0;background:transparent;border:0;color:var(--text-3)}
   #onboard-close:hover{color:var(--text);background:var(--surface-2)}
+  .ob-steps{display:flex;flex-wrap:wrap;gap:.25rem;list-style:none;margin:.2rem 0 .9rem;padding:0}
+  .ob-steps li{font-size:11.5px;color:var(--text-3);padding:.12rem .5rem;border-radius:999px;border:1px solid var(--border)}
+  .ob-steps li.done{color:var(--text-2);background:var(--surface-2)}
+  .ob-steps li[aria-current="step"]{color:var(--on-accent);background:var(--accent-solid);border-color:transparent}
+  .ob-step-h{margin:0 0 .25rem;font-size:14px;font-weight:600;color:var(--text)}
+  .ob-step[hidden]{display:none}
   .ob-sub{color:var(--text-2);font-size:13px;margin:.1rem 0 .9rem;line-height:1.5;max-width:60rem}
   .ob-field{display:flex;flex-direction:column;gap:.3rem;margin-bottom:.7rem}
   .ob-field label{font-size:12px;font-weight:500;color:var(--text-2)}
   .ob-field[hidden]{display:none}
-  .ob-note{font-size:12px;color:var(--text-3);min-height:.8rem}
+  .ob-note{font-size:12px;color:var(--text-3);min-height:.8rem;line-height:1.45}
+  .ob-note code,.ob-row-desc code{font-family:var(--mono);font-size:11.5px}
   .ob-divider{margin:1rem 0 .7rem;padding-top:.8rem;border-top:1px solid var(--border);
     font-size:12px;font-weight:500;color:var(--text-3)}
   .ob-check{display:flex;align-items:center;gap:.45rem;font-size:13px;color:var(--text);margin:.25rem 0}
   .ob-check[hidden]{display:none}
   .ob-err{color:var(--danger);font-size:12.5px;margin:.2rem 0 .5rem}
   .ob-err[hidden]{display:none}
-  #onboard-actions,#onboard-mem-actions{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.9rem}
-  /* An author-level `display` beats the UA's [hidden]{display:none}, which made
-     BOTH button rows render at once. Re-assert hidden for these rows. */
-  #onboard-actions[hidden],#onboard-mem-actions[hidden]{display:none}
+  /* a setting: its label and control on a line, what it does under them */
+  .ob-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.15rem .75rem;align-items:center;
+    padding:.5rem 0;border-top:1px solid var(--border)}
+  .ob-row:first-child{border-top:0}
+  .ob-row[hidden]{display:none}
+  .ob-row-l{font-size:13px;color:var(--text)}
+  .ob-row-desc{grid-column:1/-1;font-size:12px;line-height:1.45;color:var(--text-3)}
+  .ob-row input[type=number]{width:6.5rem}
+  .ob-row input[type=text]{width:14rem;max-width:50vw}
+  /* the profiles: one choice each */
+  .ob-profiles{display:flex;flex-direction:column;gap:.4rem}
+  .ob-prof{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.1rem .55rem;align-items:start;
+    padding:.55rem .7rem;border:1px solid var(--border);border-radius:8px;cursor:pointer}
+  .ob-prof:hover{background:var(--surface-2)}
+  .ob-prof:has(input:checked){border-color:var(--accent);background:var(--surface-2)}
+  .ob-prof input{margin:.2rem 0 0}
+  .ob-prof b{font-size:13px}
+  .ob-prof .ob-badge{margin-left:.4rem;font-size:11px;font-weight:600;color:var(--accent)}
+  .ob-prof p{grid-column:2;margin:0;font-size:12px;line-height:1.45;color:var(--text-2)}
+  .ob-prof-sets{margin:.55rem 0 0;font-size:12px;color:var(--text-2)}
+  .ob-prof-sets summary{cursor:pointer}
+  .ob-prof-sets ul{margin:.35rem 0 0;padding-left:1.1rem;max-height:9rem;overflow:auto}
+  .ob-prof-sets code{font-family:var(--mono);font-size:11.5px}
+  /* MCP servers from the directory */
+  .ob-mcp{border:1px solid var(--border);border-radius:8px;max-height:16rem;overflow:auto}
+  .ob-mcp-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.1rem .55rem;padding:.5rem .7rem;align-items:start}
+  .ob-mcp-row+.ob-mcp-row{border-top:1px solid var(--border)}
+  .ob-mcp-row b{font-size:13px}
+  .ob-mcp-row .ob-tag{margin-left:.35rem;font-size:11px;color:var(--text-3)}
+  .ob-mcp-row p{grid-column:2;margin:0;font-size:12px;line-height:1.45;color:var(--text-2)}
+  .ob-mcp-row input{margin:.2rem 0 0}
+  .ob-summary{margin:.2rem 0 .8rem;padding-left:1.1rem;font-size:13px;line-height:1.55;color:var(--text)}
+  /* the buttons stay in view on a long step (the profiles) */
+  .ob-actions{display:flex;align-items:center;gap:.5rem;margin-top:.9rem;position:sticky;bottom:0;
+    padding:.7rem 0 1.25rem;background:var(--surface)}
+  .ob-actions .ob-grow{flex:1}
+  .ob-actions [hidden]{display:none}
   .ob-btn{background:var(--accent-solid);color:var(--on-accent);border:1px solid transparent;
     border-radius:var(--radius);padding:.36rem 1rem;font-size:13px;font-weight:600}
   .ob-btn:hover{background:var(--accent-solid-hover)}
@@ -2401,6 +2441,13 @@
   .ob-btn-ghost{background:transparent;color:var(--text-2);border:1px solid var(--border-strong);
     border-radius:var(--radius);padding:.36rem .9rem;font-size:13px}
   .ob-btn-ghost:hover{color:var(--text);background:var(--surface-2)}
+  .ob-prof .ob-tag{margin-left:.4rem;font-size:11px;color:var(--text-3)}
+  .ob-conf{color:var(--warn)}
+  .ob-summary .ob-warn{color:var(--warn)}
+  .ob-summary[hidden]{display:none}
+  .ob-step-h:focus{outline:none}
+  #ob-prof-more .ob-check{align-items:flex-start;font-size:12.5px;color:var(--text-2);margin-top:.5rem}
+  #ob-prof-more .ob-check input{margin-top:.15rem}
 
   .empty-pane{margin:auto;color:var(--text-3);text-align:center;padding:2rem;
     font-family:var(--sans);font-size:13px;white-space:normal}
@@ -4166,6 +4213,8 @@
         <div class="set-side-foot">
           <button type="button" class="icon-btn" id="config-raw-toggle" aria-pressed="false"
                   title="Edit the whole config.json as JSON"><svg class="ic" aria-hidden="true"><use href="#i-code"/></svg><span class="lbl">Edit as JSON</span></button>
+          <button type="button" class="icon-btn" id="config-setup"
+                  title="Step through provider, model, profile, MCP servers, memory and safety"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span class="lbl">Run setup</span></button>
           <button type="button" class="icon-btn" id="config-reload"
                   title="Load config.json from the server again"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span class="lbl">Reload</span></button>
         </div>
@@ -4205,72 +4254,101 @@
   </div>
 </div>
 
-<!-- First-boot onboarding wizard. Hidden by default; shown by JS when the
-     config has no usable provider (or via the /onboard command). -->
+<!-- Setup: the web UI's `pasclaw onboard`, a step at a time -- provider and
+     key, model (from the provider's own list) and a cheaper second one, a
+     profile or each setting on its own, MCP servers from the directory,
+     memory and knowledge, safety and background work. Shown when no
+     provider is usable, on /onboard, and from Settings › Run setup. Each
+     step saves as it goes (PUT /v1/config and the memory and knowledge
+     routes); Skip or close keeps what is saved. -->
 <div id="onboard-overlay" hidden>
-  <div id="onboard-card">
+  <div id="onboard-card" role="dialog" aria-modal="true" aria-labelledby="ob-title">
     <div id="onboard-head">
-      <span class="ob-title">Welcome to PasClaw</span>
-      <button type="button" id="onboard-close" aria-label="Close" title="Configure later in Settings"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <span class="ob-title" id="ob-title">Set up PasClaw</span>
+      <button type="button" id="onboard-close" aria-label="Close" title="Close: what is saved stays, the rest is in Settings"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <div id="ob-provider-step">
-    <p class="ob-sub">No model provider is configured yet. Pick one and add your API key to start chatting — saved straight to the gateway, no restart needed.</p>
-    <div class="ob-field">
-      <label for="ob-provider">Provider</label>
-      <select id="ob-provider" class="cfg-input"></select>
-      <div class="ob-note" id="ob-provider-note"></div>
-    </div>
-    <div class="ob-field" id="ob-key-field">
-      <label for="ob-key">API key</label>
-      <input id="ob-key" class="cfg-input" type="password" autocomplete="off" placeholder="paste your key…">
-    </div>
-    <div class="ob-field" id="ob-base-field" hidden>
-      <label for="ob-base">API base URL</label>
-      <input id="ob-base" class="cfg-input" type="text" autocomplete="off" placeholder="https://…">
-    </div>
-    <div class="ob-field" id="ob-model-field">
-      <label for="ob-model">Model</label>
-      <input id="ob-model" class="cfg-input" type="text" autocomplete="off" placeholder="model id">
-    </div>
+    <ol class="ob-steps" id="ob-steps" aria-label="Setup steps"></ol>
+    <h3 class="ob-step-h" id="ob-step-h" tabindex="-1"></h3>
 
-    <!-- Optional secondary/cheap tier: powers the auto-router (easy turns) and/or
-         a rate-limit fallback. Mirrors the CLI `pasclaw onboard` PromptAutoRouter. -->
-    <div class="ob-divider">Optional: a cheaper second model</div>
-    <div class="ob-field" id="ob2-provider-field">
-      <label for="ob2-provider">Secondary provider</label>
-      <select id="ob2-provider" class="cfg-input"></select>
-      <div class="ob-note">Same provider with a smaller model (e.g. a haiku/mini tier on the same key), or a different one.</div>
-    </div>
-    <div class="ob-field" id="ob2-key-field" hidden>
-      <label for="ob2-key">Secondary API key</label>
-      <input id="ob2-key" class="cfg-input" type="password" autocomplete="off" placeholder="paste key…">
-    </div>
-    <div class="ob-field" id="ob2-base-field" hidden>
-      <label for="ob2-base">Secondary API base URL</label>
-      <input id="ob2-base" class="cfg-input" type="text" autocomplete="off" placeholder="https://…">
-    </div>
-    <div class="ob-field" id="ob2-model-field" hidden>
-      <label for="ob2-model">Secondary model</label>
-      <input id="ob2-model" class="cfg-input" type="text" autocomplete="off" placeholder="model id">
-    </div>
-    <label class="ob-check" id="ob2-route-field" hidden>
-      <input type="checkbox" id="ob2-route" checked> Route simple turns (summarise / list / explain) to it
-    </label>
-    <label class="ob-check" id="ob2-fallback-field" hidden>
-      <input type="checkbox" id="ob2-fallback"> Fall back to it when the primary is rate-limited
-    </label>
+    <section class="ob-step" data-step="provider" hidden>
+      <p class="ob-sub">The provider PasClaw calls, and its key. Saved straight to the gateway: it works without a restart.</p>
+      <div class="ob-field">
+        <label for="ob-provider">Provider</label>
+        <select id="ob-provider" class="cfg-input"></select>
+        <div class="ob-note" id="ob-provider-note"></div>
+      </div>
+      <div class="ob-field" id="ob-key-field">
+        <label for="ob-key">API key</label>
+        <input id="ob-key" class="cfg-input" type="password" autocomplete="off" placeholder="paste your key…">
+      </div>
+      <div class="ob-field" id="ob-base-field" hidden>
+        <label for="ob-base">API base URL</label>
+        <input id="ob-base" class="cfg-input" type="text" autocomplete="off" placeholder="https://…">
+      </div>
+    </section>
 
-    </div><!-- /ob-provider-step -->
-
-    <!-- Step 2: local memory search + reranking. Shown after the provider is
-         saved; mirrors the CLI onboarder's PromptReranking. -->
-    <div id="ob-mem-step" hidden>
-      <p class="ob-sub">Optional: <b>local memory search</b> lets the agent recall
-        past notes/files semantically (on-device embeddings, nothing leaves the
-        host). Reranking sharpens the results.</p>
-      <label class="ob-check">
-        <input type="checkbox" id="ob-mem-vector" checked> Enable semantic memory search (~90 MB embedder)
+    <section class="ob-step" data-step="model" hidden>
+      <p class="ob-sub">The model PasClaw uses, from the provider's own list.</p>
+      <div class="ob-field">
+        <label for="ob-model-pick">Model</label>
+        <select id="ob-model-pick" class="cfg-input"></select>
+        <div class="ob-note" id="ob-model-note"></div>
+      </div>
+      <div class="ob-field" id="ob-model-field" hidden>
+        <label for="ob-model">Model id</label>
+        <input id="ob-model" class="cfg-input" type="text" autocomplete="off" placeholder="model id" list="ob-model-list">
+        <datalist id="ob-model-list"></datalist>
+      </div>
+      <!-- Optional secondary/cheap tier: the auto-router's easy turns and/or a
+           rate-limit fallback, as the CLI's PromptAutoRouter asks. -->
+      <div class="ob-divider">Optional: a cheaper second model</div>
+      <div class="ob-field" id="ob2-provider-field">
+        <label for="ob2-provider">Second model's provider</label>
+        <select id="ob2-provider" class="cfg-input"></select>
+        <div class="ob-note">The same provider with a smaller model (a haiku or mini tier on the same key), or a different one.</div>
+      </div>
+      <div class="ob-field" id="ob2-key-field" hidden>
+        <label for="ob2-key">Its API key</label>
+        <input id="ob2-key" class="cfg-input" type="password" autocomplete="off" placeholder="paste key…">
+      </div>
+      <div class="ob-field" id="ob2-base-field" hidden>
+        <label for="ob2-base">Its API base URL</label>
+        <input id="ob2-base" class="cfg-input" type="text" autocomplete="off" placeholder="https://…">
+      </div>
+      <div class="ob-field" id="ob2-model-field" hidden>
+        <label for="ob2-model">Second model</label>
+        <input id="ob2-model" class="cfg-input" type="text" autocomplete="off" placeholder="model id">
+      </div>
+      <label class="ob-check" id="ob2-route-field" hidden>
+        <input type="checkbox" id="ob2-route" checked> Route simple turns (summarise, list, explain) to it
       </label>
+      <label class="ob-check" id="ob2-fallback-field" hidden>
+        <input type="checkbox" id="ob2-fallback"> Fall back to it when the main model is rate-limited
+      </label>
+    </section>
+
+    <section class="ob-step" data-step="profile" hidden>
+      <p class="ob-sub">A profile sets many options at once. <b>Stock</b> is what PasClaw ships with: the defaults its benchmark runs settled on. Or set each one yourself.</p>
+      <div class="ob-profiles" id="ob-profiles" role="radiogroup" aria-label="Profiles"></div>
+      <div id="ob-prof-more"></div>
+      <p class="ob-note" id="ob-prof-active" hidden></p>
+    </section>
+
+    <section class="ob-step" data-step="custom" hidden>
+      <p class="ob-sub">Each setting on its own, as the profiles set them. A tool turned off here is not offered to the model.</p>
+      <div id="ob-custom"></div>
+    </section>
+
+    <section class="ob-step" data-step="mcp" hidden>
+      <p class="ob-sub">MCP servers give the agent more tools. Pick any from the PasClaw directory; the MCP tab adds and edits them later.</p>
+      <p class="ob-note" id="ob-mcp-src"></p>
+      <div class="ob-mcp" id="ob-mcp" role="group" aria-label="Directory servers"></div>
+      <div id="ob-mcp-more"></div>
+    </section>
+
+    <section class="ob-step" data-step="memory" hidden>
+      <p class="ob-sub"><b>Local memory search</b> lets the agent recall past notes and files by meaning (on-device embeddings: nothing leaves this machine); reranking sharpens the results.</p>
+      <label class="ob-check"><input type="checkbox" id="ob-mem-vector"> Semantic memory search (downloads a ~90 MB embedder)</label>
       <div class="ob-field" style="margin-top:.5rem">
         <label for="ob-mem-backend">Reranking</label>
         <select id="ob-mem-backend" class="cfg-input">
@@ -4281,17 +4359,32 @@
         </select>
         <div class="ob-note" id="ob-mem-note"></div>
       </div>
-      <div id="ob-mem-job" class="ob-note" hidden></div>
-    </div>
+      <div id="ob-mem-more"></div>
+      <div class="ob-field" style="margin-top:.6rem">
+        <label for="ob-kb-files">Add documents to the knowledge base (optional)</label>
+        <input id="ob-kb-files" type="file" multiple>
+        <div class="ob-note" id="ob-kb-note"></div>
+      </div>
+    </section>
 
-    <div id="onboard-err" class="ob-err" hidden></div>
-    <div id="onboard-actions">
+    <section class="ob-step" data-step="safety" hidden>
+      <p class="ob-sub">Where the agent's commands run, and what it keeps and does in the background.</p>
+      <div id="ob-safety"></div>
+    </section>
+
+    <section class="ob-step" data-step="done" hidden>
+      <p class="ob-sub" id="ob-done-lead"></p>
+      <ul class="ob-summary" id="ob-summary"></ul>
+      <p class="ob-note" id="ob-restart-note"></p>
+    </section>
+
+    <div id="onboard-err" class="ob-err" role="alert" hidden></div>
+    <div class="ob-actions">
+      <button type="button" id="ob-back" class="ob-btn-ghost">Back</button>
+      <button type="button" id="ob-settings" class="ob-btn-ghost" hidden>Open Settings</button>
+      <span class="ob-grow"></span>
       <button type="button" id="onboard-skip" class="ob-btn-ghost">Skip</button>
-      <button type="button" id="onboard-save" class="ob-btn">Save &amp; start</button>
-    </div>
-    <div id="onboard-mem-actions" hidden>
-      <button type="button" id="onboard-mem-skip" class="ob-btn-ghost">Skip</button>
-      <button type="button" id="onboard-mem-done" class="ob-btn">Finish</button>
+      <button type="button" id="onboard-next" class="ob-btn">Next</button>
     </div>
   </div>
 </div>
@@ -7827,7 +7920,9 @@ const SLASH = {
 /* Persist one or more top-level config keys via PUT /v1/config (read-merge-write
    so we don't clobber the rest of the config). */
 async function saveConfigKeys(patch) {
-  const cur = await (await gwFetch("/v1/config")).json();
+  /* config.json as saved: the running copy has the profile's values in it,
+     which the PUT would write into the file. */
+  const cur = await (await gwFetch("/v1/config?source=file")).json();
   Object.assign(cur, patch);
   await gwFetch("/v1/config", { method: "PUT",
     headers: { "content-type": "application/json" }, body: JSON.stringify(cur) });
@@ -8401,7 +8496,7 @@ const SLASH_DESC = {
   stats: "open the Stats tab", files: "open the Files tab",
   memory: "open the Memory tab", logs: "open the Logs tab", settings: "open the Settings tab",
   mcp: "open the MCP tab", cron: "open the Cron tab", skills: "open the Skills tab",
-  onboard: "set up a model provider + API key",
+  onboard: "step through setup: provider, model, profile, MCP servers, memory, safety",
 };
 const slashMenu = $("#slash-menu");
 let slashList = [], slashActive = 0;
@@ -14875,13 +14970,211 @@ const RELAY_WEBLLM_MODELS = [
    Hermes entries flagged supportsTools above. */
 const DEFAULT_RELAY_WEBLLM_MODEL = "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC";
 
-/* ===== First-boot onboarding wizard =====
-   Shows a modal to pick a provider + paste a key when the gateway has no
-   usable provider configured (fresh Docker/web-only boot, where there's no
-   CLI `pasclaw onboard` to run). Writes via PUT /v1/config (hot-reloads the
-   provider, no restart). Also reachable any time via the /onboard command. */
-let obCatalog = [];
+/* ===== Setup =====
+   The web UI's `pasclaw onboard`, a step at a time: provider and key,
+   model (and a cheaper second one), a profile or each setting on its own,
+   MCP servers from the directory, memory and knowledge, safety and
+   background work. Each step's Next saves it: config.json as saved (GET
+   /v1/config?source=file, secrets masked) with the step's change, PUT back
+   as Settings and the MCP tab send it -- a key no step touches goes back as
+   it came, a masked secret as the mask, which the gateway keeps. Back and
+   Skip save nothing; closing keeps what is saved. The provider, model,
+   router and MCP servers apply at once, the profile and the rest at the
+   gateway's next start. Opens by itself when no provider is usable
+   (maybeOnboard), and from /onboard and Settings › Run setup.
 
+   A setting is shown as it is in effect -- config.json's own value, else
+   the profile's, else PasClaw's default (SET_SECTIONS, the table Settings
+   draws) -- and written only when changed, so one left alone stays with
+   the profile. Names and text from the directory, the profiles and the
+   provider's model list reach the page as textContent. */
+const OB_LOCAL_KINDS = ["ollama", "lmstudio", "vllm", "relay"];
+/* keyless local servers: their URL is the whole setup */
+const OB_URL_KINDS = ["ollama", "lmstudio", "vllm"];
+const OB_OTHER = "\u0001other";
+const OB_STEP = {
+  provider: ["Provider", "Pick a provider"],
+  model: ["Model", "Pick a model"],
+  profile: ["Profile", "Pick a profile"],
+  custom: ["Settings", "Set each one"],
+  mcp: ["MCP", "Add MCP servers"],
+  memory: ["Memory", "Memory and knowledge"],
+  safety: ["Safety", "Safety and background work"],
+  done: ["Done", "You're set"],
+};
+const OB_CUSTOM = ["web_fetch_enabled", "hashline_enabled", "promptware_enabled", "condense_reversible",
+  "tool_output_cap", "orient_task_aware", "self_improving_skills.self_manage",
+  "self_improving_skills.progressive_disclosure", "self_improving_skills.auto_approve",
+  "workflows_enabled", "vault_tools_enabled"];
+const OB_SAFETY = ["shell_backend", "shell_backend_docker.image", "sandbox.restrict_to_workspace",
+  "checkpoints_enabled", "stats_collection_enabled", "heartbeat.enabled", "heartbeat.interval_mins"];
+const OB_LABEL = { "heartbeat.interval_mins": "Heartbeat every" };
+/* The model step sets the router: a profile's reset leaves it alone. */
+const OB_PROFILE_KEEP = /^auto_router\./;
+const ob = { cat: [], cfg: {}, step: "provider", prov: "", pick: "stock", custom: false, custom0: false,
+  profiles: null, profActive: "", conflicts: [], dir: null, mem: null, memWas: null, kbSent: new Set(),
+  log: {}, warn: [], restart: false, busy: false, seq: 0, mseq: 0, dseq: 0, keyNew: false, opener: null };
+
+const obIsObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+function obEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+/* Descriptions mark code with backticks: text nodes, never HTML. */
+function obRich(node, text) {
+  String(text || "").split("`").forEach((part, i) => node.appendChild(i % 2 ? obEl("code", null, part) : document.createTextNode(part)));
+  return node;
+}
+function obGet(o, path) {
+  let n = o;
+  for (const k of path.split(".")) { if (!obIsObj(n)) return undefined; n = n[k]; }
+  return n;
+}
+function obSet(o, path, v) {
+  const p = path.split(".");
+  let n = o;
+  for (let i = 0; i < p.length - 1; i++) { if (!obIsObj(n[p[i]])) n[p[i]] = {}; n = n[p[i]]; }
+  n[p[p.length - 1]] = v;
+}
+/* Delete a key, then any parent it leaves empty. */
+function obDel(o, path) {
+  const p = path.split("."), trail = [];
+  let n = o;
+  for (let i = 0; i < p.length - 1; i++) { if (!obIsObj(n[p[i]])) return; trail.push([n, p[i]]); n = n[p[i]]; }
+  delete n[p[p.length - 1]];
+  for (let j = trail.length - 1; j >= 0; j--) {
+    const [par, k] = trail[j];
+    if (obIsObj(par[k]) && !Object.keys(par[k]).length) delete par[k]; else break;
+  }
+}
+const obSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function obField(path) {
+  for (const s of SET_SECTIONS) for (const g of s.groups || []) for (const f of g.fields || []) if (f.path === path) return f;
+  return null;
+}
+/* A profile's settings, its layers applied in order, as dotted paths. */
+function obFlat(o, pre, out) {
+  for (const k of Object.keys(o || {})) {
+    if (k.startsWith("_")) continue;
+    const v = o[k], p = pre ? pre + "." + k : k;
+    if (obIsObj(v)) obFlat(v, p, out); else out[p] = v;
+  }
+  return out;
+}
+function obProfileValues(name) {
+  const p = (ob.profiles || []).find(x => x.name === name), out = {};
+  if (p && Array.isArray(p.layers)) for (const l of p.layers) obFlat(l, "", out);
+  return out;
+}
+/* The profile config.json picks (none = stock, PasClaw's defaults). */
+function obProfileNow() { return String(ob.cfg.profile || ""); }
+function obEff(path) {
+  const own = obGet(ob.cfg, path);
+  if (own !== undefined) return own;
+  const pv = obProfileNow() ? obProfileValues(obProfileNow())[path] : undefined;
+  if (pv !== undefined) return pv;
+  const f = obField(path);
+  return f ? f.def : undefined;
+}
+const obLabelOf = (path, f) => OB_LABEL[path] || (f ? f.label : path);
+function obShowVal(v, f) {
+  if (typeof v === "boolean") return v ? "on" : "off";
+  if (f && Array.isArray(f.opts)) { const o = f.opts.find(x => (Array.isArray(x) ? x[0] : x) === v); if (o) return Array.isArray(o) ? o[1] : String(o); }
+  return String(v) + (f && f.unit ? " " + f.unit : "");
+}
+/* One setting as a row: label, control at its value in effect, and the
+   line Settings shows under it. */
+function obControl(path) {
+  const f = obField(path);
+  if (!f) return null;
+  const id = "ob-f-" + path.replace(/[^a-z0-9]+/gi, "-"), v = obEff(path);
+  const row = obEl("div", "ob-row"), lab = obEl("label", "ob-row-l", obLabelOf(path, f) + (f.unit && f.type === "num" ? " (" + f.unit + ")" : ""));
+  lab.htmlFor = id;
+  let c;
+  if (f.type === "bool") { c = obEl("input"); c.type = "checkbox"; c.checked = !!v; }
+  else if (f.type === "select") {
+    c = obEl("select", "cfg-input");
+    for (const o of f.opts || []) { const [val, txt] = Array.isArray(o) ? o : [o, o]; c.appendChild(new Option(txt, val)); }
+    c.value = v == null ? "" : String(v);
+  } else {
+    c = obEl("input", "cfg-input");
+    c.type = f.type === "num" ? "number" : "text";
+    if (f.type === "num" && f.min != null) c.min = String(f.min);
+    c.value = v == null ? "" : String(v);
+    c.autocomplete = "off";
+  }
+  c.id = id;
+  c.dataset.path = path;
+  c.dataset.type = f.type;
+  c.dataset.was = JSON.stringify(v === undefined ? null : v);
+  row.dataset.for = path;
+  row.append(lab, c);
+  if (f.desc) row.appendChild(obRich(obEl("div", "ob-row-desc"), f.desc));
+  return row;
+}
+function obFillRows(box, paths) {
+  box.textContent = "";
+  for (const p of paths) { const r = obControl(p); if (r) box.appendChild(r); }
+}
+function obControlValue(c) {
+  if (c.dataset.type === "bool") return c.checked;
+  if (c.dataset.type === "num") { const n = Number(c.value); return c.value.trim() === "" || !isFinite(n) ? null : n; }
+  return c.value.trim();
+}
+/* The rows changed from what they showed, checked: [path, value, field]. */
+function obChanges(box) {
+  const out = [];
+  for (const c of box.querySelectorAll("input[data-path],select[data-path]")) {
+    const row = c.closest(".ob-row");
+    if (row && row.hidden) continue;
+    const f = obField(c.dataset.path), v = obControlValue(c);
+    if (c.dataset.type === "num") {
+      if (v === null) throw new Error(obLabelOf(c.dataset.path, f) + ": enter a number.");
+      if (f.min != null && v < f.min) throw new Error(obLabelOf(c.dataset.path, f) + ": " + f.min + " or more.");
+    }
+    if (JSON.stringify(v) !== c.dataset.was) out.push([c.dataset.path, v, f]);
+  }
+  return out;
+}
+/* Under a profile, config.json can't hold a setting at PasClaw's default
+   (TConfig leaves defaults out of the file), so the profile's value stays:
+   say which changes that kept from applying. */
+function obStuck(changes) {
+  const name = obProfileNow();
+  if (!name) return;
+  const pv = obProfileValues(name);
+  for (const [p, v, f] of changes) {
+    if (obGet(ob.cfg, p) === undefined && pv[p] !== undefined && !obSame(pv[p], v))
+      ob.warn.push(obLabelOf(p, f) + " stays " + obShowVal(pv[p], f) + ": the " + name +
+        " profile sets it, and config.json can't hold PasClaw's default over a profile. Pick Customize, or another profile.");
+  }
+}
+
+async function obLoadCfg() {
+  const r = await gwFetch("/v1/config?source=file");
+  if (!r.ok) throw new Error("couldn't read config.json (HTTP " + r.status + ")");
+  const c = await r.json();
+  if (!obIsObj(c)) throw new Error("the server did not send a JSON object");
+  return c;
+}
+/* config.json as saved, changed by mutate, PUT back; then read again, so
+   the next step starts from what the gateway wrote. */
+async function obPut(mutate) {
+  const cfg = await obLoadCfg();
+  mutate(cfg);
+  const r = await gwFetch("/v1/config", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(cfg) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.saved) throw new Error("Save failed: " + (j.error || ("HTTP " + r.status)));
+  try { ob.cfg = await obLoadCfg(); } catch { ob.cfg = cfg; }
+  return j;
+}
+function obErr(t) { const e = $("#onboard-err"); e.textContent = t || ""; e.hidden = !t; }
+function obLog(k, t) { if (t) ob.log[k] = t; }
+
+/* ----- the provider catalog and its entries ----- */
+let obCatalog = [];
 async function obLoadCatalog() {
   if (obCatalog.length) return obCatalog;
   try {
@@ -14891,253 +15184,638 @@ async function obLoadCatalog() {
   } catch (_) { obCatalog = []; }
   return obCatalog;
 }
-
-function obSelectedSpec() {
-  const kind = $("#ob-provider").value;
-  return obCatalog.find(p => p.kind === kind) || null;
+const obSpec = () => obCatalog.find(p => p.kind === $("#ob-provider").value) || null;
+function obSpec2() {
+  const kind = $("#ob2-provider").value;
+  return kind ? obCatalog.find(p => p.kind === kind) || null : null;   // "" = none
+}
+const obProviders = cfg => Array.isArray(cfg.providers) ? cfg.providers.filter(obIsObj) : [];
+/* The entry a kind is saved under: the default provider when it is of that
+   kind, else one named for the kind, else any of the kind. */
+function obEntryFor(cfg, kind) {
+  const ps = obProviders(cfg), dp = String(cfg.default_provider || ""), kindOf = p => String(p.kind || p.name || "");
+  return ps.find(p => p.name === dp && kindOf(p) === kind) || ps.find(p => p.name === kind) ||
+         ps.find(p => kindOf(p) === kind) || null;
 }
 
 function obApplySpecToForm() {
-  const s = obSelectedSpec();
+  const s = obSpec();
   if (!s) return;
+  const e = obEntryFor(ob.cfg, s.kind);
   $("#ob-provider-note").textContent = s.notes || "";
-  // Key field only when the provider authenticates.
+  // Key field only when the provider authenticates; a saved one is kept.
   $("#ob-key-field").hidden = !s.needs_key;
-  // Base field when the catalog default is templated/empty (local servers,
-  // Cloudflare AI Gateway, …); prefill the default so the user just edits it.
-  $("#ob-base-field").hidden = !s.needs_base;
-  $("#ob-base").value = s.default_base || "";
-  // Model field hidden for kinds whose model is a wildcard (relay -- the
-  // worker advertises it); shown and prefilled for everything else.
-  $("#ob-model-field").hidden = (s.needs_model === false);
-  $("#ob-model").value = s.default_model || "";
+  $("#ob-key").value = "";
+  $("#ob-key").placeholder = e && e.api_key ? "Saved. Leave empty to keep it" : "paste your key…";
+  // URL field when the catalog's is templated or empty, and for local servers.
+  $("#ob-base-field").hidden = !(s.needs_base || OB_URL_KINDS.includes(s.kind));
+  $("#ob-base").value = (e && e.api_base) || s.default_base || "";
+  obPaintSteps();
 }
-
 // ----- optional secondary / cheap tier -----
-function obSelectedSpec2() {
-  const kind = $("#ob2-provider").value;
-  if (!kind) return null;            // "(none — skip)"
-  return obCatalog.find(p => p.kind === kind) || null;
-}
-
 function obApplySpec2ToForm() {
-  const s2 = obSelectedSpec2();
-  const on = !!s2;
+  const s2 = obSpec2(), on = !!s2;
   $("#ob2-key-field").hidden = true;
   $("#ob2-base-field").hidden = true;
   $("#ob2-model-field").hidden = !on;
   $("#ob2-route-field").hidden = !on;
   $("#ob2-fallback-field").hidden = !on;
   if (!on) return;
-  // A same-provider secondary reuses the primary's key/base -- only a DIFFERENT
-  // provider needs its own credentials.
-  const sameAsPrimary = (s2.kind === $("#ob-provider").value);
-  $("#ob2-key-field").hidden  = !(s2.needs_key  && !sameAsPrimary);
-  $("#ob2-base-field").hidden = !(s2.needs_base && !sameAsPrimary);
+  // A same-provider secondary reuses the primary's key/base -- only a
+  // DIFFERENT provider needs its own credentials.
+  const s = obSpec(), same = !!s && s2.kind === s.kind, e2 = obEntryFor(ob.cfg, s2.kind);
+  $("#ob2-key-field").hidden = !(s2.needs_key && !same);
+  $("#ob2-key").placeholder = e2 && e2.api_key ? "Saved. Leave empty to keep it" : "paste key…";
+  $("#ob2-base-field").hidden = !((s2.needs_base || OB_URL_KINDS.includes(s2.kind)) && !same);
   if (!$("#ob2-base-field").hidden && !$("#ob2-base").value)
-    $("#ob2-base").value = s2.default_base || "";
+    $("#ob2-base").value = (e2 && e2.api_base) || s2.default_base || "";
   $("#ob2-model-field").hidden = (s2.needs_model === false);
-  // Prefill a model only for a different provider; for the same provider leave
-  // it blank so the user picks a *smaller* model (prefilling the catalog
-  // default would just match the primary -> a no-op route).
-  if (!sameAsPrimary && !$("#ob2-model").value)
-    $("#ob2-model").value = s2.default_model || "";
+  // The same provider's list helps pick its smaller model; a different
+  // provider is prefilled with its default (the same one's default would
+  // just match the primary: a no-op route).
+  $("#ob2-model").setAttribute("list", same ? "ob-model-list" : "");
+  if (!same && !$("#ob2-model").value) $("#ob2-model").value = s2.default_model || "";
 }
 
-async function obPopulate() {
-  const cat = await obLoadCatalog();
-  const sel = $("#ob-provider");
-  sel.innerHTML = "";
-  for (const p of cat) {
-    const o = document.createElement("option");
-    o.value = p.kind; o.textContent = p.display_name;
-    sel.appendChild(o);
+function obFillProviders() {
+  const sel = $("#ob-provider"), sel2 = $("#ob2-provider");
+  sel.textContent = "";
+  sel2.textContent = "";
+  sel2.appendChild(new Option("(none: leave as it is)", ""));
+  for (const p of obCatalog) {
+    sel.appendChild(new Option(p.display_name, p.kind));
+    sel2.appendChild(new Option(p.display_name, p.kind));
   }
-  // Default to Anthropic if present, else first entry.
-  const pref = cat.find(p => p.kind === "anthropic");
-  if (pref) sel.value = "anthropic";
-  obApplySpecToForm();
-
-  // Secondary picker: "(none)" + the same catalog.
-  const sel2 = $("#ob2-provider");
-  sel2.innerHTML = "";
-  const none = document.createElement("option");
-  none.value = ""; none.textContent = "(none — skip)";
-  sel2.appendChild(none);
-  for (const p of cat) {
-    const o = document.createElement("option");
-    o.value = p.kind; o.textContent = p.display_name;
-    sel2.appendChild(o);
-  }
+  // The saved default provider's kind, else Anthropic, else the first.
+  const cur = obProviders(ob.cfg).find(p => p.name === String(ob.cfg.default_provider || ""));
+  const kind = cur ? String(cur.kind || cur.name || "") : "";
+  sel.value = obCatalog.some(p => p.kind === kind) ? kind
+            : obCatalog.some(p => p.kind === "anthropic") ? "anthropic" : (obCatalog[0] ? obCatalog[0].kind : "");
   sel2.value = "";
+  for (const id of ["#ob2-model", "#ob2-key", "#ob2-base"]) $(id).value = "";
+  $("#ob2-route").checked = true;
+  $("#ob2-fallback").checked = false;
+  obApplySpecToForm();
   obApplySpec2ToForm();
 }
 
-function obShow() {
-  obPopulate();
-  obMemReset();   // always open on the provider step
-  $("#onboard-err").hidden = true;
-  $("#onboard-overlay").hidden = false;
+/* ----- steps ----- */
+function obSteps() {
+  const s = obSpec(), out = ["provider"];
+  if (!s || s.needs_model !== false) out.push("model");   // relay: the worker says
+  out.push("profile");
+  if (ob.custom) out.push("custom");
+  out.push("mcp", "memory", "safety", "done");
+  return out;
 }
-function obHide() { $("#onboard-overlay").hidden = true; }
+function obPaintSteps() {
+  const ol = $("#ob-steps"), steps = obSteps(), at = steps.indexOf(ob.step);
+  ol.textContent = "";
+  steps.forEach((k, i) => {
+    const li = obEl("li", i < at ? "done" : null, OB_STEP[k][0]);
+    if (i === at) li.setAttribute("aria-current", "step");
+    ol.appendChild(li);
+  });
+}
+async function obGo(step) {
+  ob.step = step;
+  for (const sec of document.querySelectorAll("#onboard-card .ob-step")) sec.hidden = sec.dataset.step !== step;
+  const h = $("#ob-step-h");
+  h.textContent = OB_STEP[step][1];
+  obErr("");
+  obPaintSteps();
+  const last = step === "done";
+  $("#ob-back").hidden = obSteps().indexOf(step) <= 0;
+  $("#onboard-skip").hidden = last;
+  $("#ob-settings").hidden = !last;
+  $("#onboard-next").textContent = last ? "Start chatting" : "Save & continue";
+  h.focus();
+  const enter = { model: obEnterModel, profile: obEnterProfile, custom: obEnterCustom, mcp: obEnterMcp,
+                  memory: obEnterMemory, safety: obEnterSafety, done: obEnterDone }[step];
+  if (enter) { try { await enter(); } catch (e) { if (ob.step === step) obErr(String(e && e.message || e)); } }
+}
+function obNextStep() { const s = obSteps(); return s[s.indexOf(ob.step) + 1] || "done"; }
+async function obNext() {
+  if (ob.busy) return;
+  if (ob.step === "done") { obHide(); showTab("chat"); const m = $("#m"); if (m) m.focus(); return; }
+  const save = { provider: obSaveProvider, model: obSaveModel, profile: obSaveProfile, custom: obSaveCustom,
+                 mcp: obSaveMcp, memory: obSaveMemory, safety: obSaveSafety }[ob.step];
+  const btn = $("#onboard-next"), seq = ob.seq;
+  ob.busy = true; btn.disabled = true; btn.textContent = "Saving…"; obErr("");
+  let failed = "";
+  try { if (save) await save(); } catch (e) { failed = String(e && e.message || e); }
+  ob.busy = false; btn.disabled = false; btn.textContent = "Save & continue";
+  if (seq !== ob.seq) return;   // closed meanwhile
+  if (failed) { obErr(failed); return; }
+  obGo(obNextStep());
+}
+function obSkip() {
+  if (ob.busy) return;
+  if (ob.step === "profile") ob.custom = ob.custom0;   // the pick is not saved
+  obGo(obNextStep());
+}
+function obBack() {
+  if (ob.busy) return;
+  const s = obSteps(), i = s.indexOf(ob.step);
+  if (i > 0) obGo(s[i - 1]);
+}
 
-async function obSave() {
-  const s = obSelectedSpec();
-  if (!s) return;
-  const key = $("#ob-key").value.trim();
-  const base = $("#ob-base").value.trim();
-  const model = $("#ob-model").value.trim();
-  const err = $("#onboard-err");
-  if (s.needs_key && !key) { err.textContent = "An API key is required for " + s.display_name + "."; err.hidden = false; return; }
-  if (s.needs_base && !base) { err.textContent = "An API base URL is required for " + s.display_name + "."; err.hidden = false; return; }
-  if (s.needs_model !== false && !model) { err.textContent = "Enter a model id."; err.hidden = false; return; }
-  err.hidden = true;
-  const saveBtn = $("#onboard-save");
-  saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+/* 1. provider */
+async function obSaveProvider() {
+  const s = obSpec();
+  if (!s) throw new Error("The provider list couldn't be loaded.");
+  const key = $("#ob-key").value.trim(), urlShown = !$("#ob-base-field").hidden, base = $("#ob-base").value.trim();
+  const had = obEntryFor(ob.cfg, s.kind);
+  if (s.needs_key && !key && !(had && had.api_key)) throw new Error("An API key is required for " + s.display_name + ".");
+  if (urlShown && !base) throw new Error("An API base URL is required for " + s.display_name + ".");
+  let name = s.kind;
+  await obPut(cfg => {
+    const ps = Array.isArray(cfg.providers) ? cfg.providers : (cfg.providers = []);
+    let t = obEntryFor(cfg, s.kind);
+    if (!t) {
+      t = { name: s.kind, kind: s.kind, api_base: urlShown ? base : (s.default_base || ""), api_key: "", model: s.default_model || "" };
+      ps.push(t);
+    } else if (urlShown) t.api_base = base;
+    if (key) t.api_key = key;
+    // relay: the worker advertises the model
+    if (s.needs_model === false) t.model = s.default_model || "";
+    // A new default provider brings its own model (the model step picks another).
+    if (String(cfg.default_provider || "") !== t.name || s.needs_model === false)
+      cfg.default_model = t.model || s.default_model || "";
+    cfg.default_provider = t.name;
+    name = t.name;
+  });
+  ob.keyNew = !!key || (urlShown && base !== String((had && had.api_base) || ""));
+  ob.prov = name;
+  obLog("provider", s.display_name + (key ? ", key saved" : ""));
+  sysNote("provider <code>" + escapeHtml(s.display_name) + "</code> configured — you're ready to chat.");
+  loadModels();
+  refreshMeta();
+}
+
+/* 2. model: the provider's own list, or an id typed */
+async function obEnterModel() {
+  const seq = ++ob.mseq, pick = $("#ob-model-pick"), note = $("#ob-model-note"), s = obSpec();
+  const cur = String(ob.cfg.default_model || "");
+  pick.textContent = "";
+  pick.appendChild(new Option("Loading the provider's models…", ""));
+  pick.disabled = true;
+  note.textContent = "";
+  let list = [], err = "";
   try {
-    const cur = await (await gwFetch("/v1/config")).json();
-    const providers = Array.isArray(cur.providers) ? cur.providers : [];
-    const entry = { name: s.kind, kind: s.kind, api_base: base, api_key: key, model };
-    const at = providers.findIndex(p => p && p.name === s.kind);
-    if (at >= 0) Object.assign(providers[at], entry); else providers.push(entry);
-    cur.providers = providers;
-    cur.default_provider = s.kind;
-    cur.default_model = model;
-
-    // Optional secondary / cheap tier -> auto_router (easy turns) and/or a
-    // rate-limit fallback (mirrors the CLI onboarder's PromptAutoRouter).
-    const s2 = obSelectedSpec2();
-    if (s2) {
-      const m2 = $("#ob2-model").value.trim();
-      const k2 = $("#ob2-key").value.trim();
-      const b2 = $("#ob2-base").value.trim();
-      const sameAsPrimary = (s2.kind === s.kind);
-      if (s2.needs_model !== false && !m2) {
-        err.textContent = "Enter a model for the secondary provider (or set it to none)."; err.hidden = false; return;
-      }
-      if (!sameAsPrimary && s2.needs_key && !k2) {
-        err.textContent = "An API key is required for the secondary provider " + s2.display_name + "."; err.hidden = false; return;
-      }
-      if (!sameAsPrimary && s2.needs_base && !b2) {
-        err.textContent = "An API base URL is required for the secondary provider " + s2.display_name + "."; err.hidden = false; return;
-      }
-      // A different secondary provider needs its own providers[] entry; a
-      // same-provider pick rides on the primary's entry (its model lives only
-      // in auto_router / fallback_models, never overwriting the primary model).
-      if (!sameAsPrimary) {
-        const e2 = { name: s2.kind, kind: s2.kind, api_base: b2, api_key: k2, model: m2 };
-        const at2 = providers.findIndex(p => p && p.name === s2.kind);
-        if (at2 >= 0) Object.assign(providers[at2], e2); else providers.push(e2);
-        cur.providers = providers;
-      }
-      if ($("#ob2-route").checked) {
-        cur.auto_router = Object.assign({}, cur.auto_router,
-          { enabled: true, easy_provider: s2.kind, easy_model: m2 });
-      }
-      if ($("#ob2-fallback").checked) {
-        const fb = Array.isArray(cur.fallbacks) ? cur.fallbacks.slice() : [];
-        const fm = Array.isArray(cur.fallback_models) ? cur.fallback_models.slice() : [];
-        while (fm.length < fb.length) fm.push("");   // keep parallel-by-index
-        const idx = fb.indexOf(s2.kind);
-        if (idx < 0) { fb.push(s2.kind); fm.push(m2 || ""); }
-        else if (m2) { fm[idx] = m2; }
-        cur.fallbacks = fb; cur.fallback_models = fm;
-      }
+    const r = await gwFetch("/v1/providers/" + encodeURIComponent(ob.prov) + "/models" + (ob.keyNew ? "?refresh=1" : ""));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) err = j.error || "HTTP " + r.status;
+    else {
+      list = (Array.isArray(j.models) ? j.models : []).filter(m => m && m.id)
+        .map(m => ({ id: String(m.id), name: m.name ? String(m.name) : "" }));
+      if (!list.length) err = j.error || "it listed none";
     }
-
-    const r = await gwFetch("/v1/config", { method: "PUT",
-      headers: { "content-type": "application/json" }, body: JSON.stringify(cur) });
-    if (!r.ok) {
-      const j = await r.json().catch(() => ({}));
-      throw new Error(j.error || ("http " + r.status));
+  } catch (e) { err = e.message || String(e); }
+  if (seq !== ob.mseq) return;
+  ob.keyNew = false;
+  pick.textContent = "";
+  pick.disabled = false;
+  const ids = new Set(list.map(m => m.id));
+  if (cur && !ids.has(cur)) pick.appendChild(new Option(cur + " (saved)", cur));
+  for (const m of list) pick.appendChild(new Option(m.name ? m.name + " (" + m.id + ")" : m.id, m.id));
+  pick.appendChild(new Option("Another model…", OB_OTHER));
+  const dl = $("#ob-model-list");
+  dl.textContent = "";
+  for (const m of list) dl.appendChild(new Option(m.name || m.id, m.id));
+  const want = cur || (s && s.default_model) || "";
+  pick.value = want && [...pick.options].some(o => o.value === want) ? want : (list.length ? list[0].id : OB_OTHER);
+  if (!$("#ob-model").value) $("#ob-model").value = want;
+  $("#ob-model-field").hidden = pick.value !== OB_OTHER;
+  note.textContent = err ? "Couldn't list " + ((s && s.display_name) || "the provider") + "'s models (" + err + "): type the id."
+                         : list.length + (list.length === 1 ? " model" : " models") + " from " + ((s && s.display_name) || ob.prov) + ".";
+}
+async function obSaveModel() {
+  const s = obSpec(), pick = $("#ob-model-pick").value;
+  const model = (pick === OB_OTHER || !pick ? $("#ob-model").value : pick).trim();
+  if (!model) throw new Error("Pick a model, or type its id.");
+  const s2 = obSpec2(), m2 = $("#ob2-model").value.trim(), k2 = $("#ob2-key").value.trim(), b2 = $("#ob2-base").value.trim();
+  const same = !!s2 && !!s && s2.kind === s.kind, route = $("#ob2-route").checked, fallback = $("#ob2-fallback").checked;
+  if (s2) {
+    if (s2.needs_model !== false && !m2) throw new Error("Type the second model's id, or set its provider to none.");
+    const had2 = obEntryFor(ob.cfg, s2.kind);
+    if (!same && s2.needs_key && !k2 && !(had2 && had2.api_key))
+      throw new Error("An API key is required for the second model's provider, " + s2.display_name + ".");
+    if (!$("#ob2-base-field").hidden && !b2) throw new Error("An API base URL is required for " + s2.display_name + ".");
+  }
+  await obPut(cfg => {
+    cfg.default_model = model;
+    const t = obProviders(cfg).find(p => p.name === ob.prov);
+    if (t) t.model = model;
+    if (!s2 || (!route && !fallback)) return;
+    // A different provider gets its own entry; the same one's smaller model
+    // lives only in the router and fallbacks, never as the primary's model.
+    let p2 = ob.prov;
+    if (!same) {
+      const ps = Array.isArray(cfg.providers) ? cfg.providers : (cfg.providers = []);
+      let e2 = obEntryFor(cfg, s2.kind);
+      if (!e2) {
+        e2 = { name: s2.kind, kind: s2.kind, api_base: $("#ob2-base-field").hidden ? (s2.default_base || "") : b2, api_key: "", model: m2 };
+        ps.push(e2);
+      } else {
+        if (!$("#ob2-base-field").hidden) e2.api_base = b2;
+        if (!e2.model) e2.model = m2;
+      }
+      if (k2) e2.api_key = k2;
+      p2 = e2.name;
     }
-    sysNote("provider <code>" + escapeHtml(s.display_name) + "</code> configured — you're ready to chat.");
-    loadModels();
-    refreshMeta();
-    obShowMem(s.kind);   // step 2: local memory search + reranking
-  } catch (e) {
-    err.textContent = "Save failed: " + String(e && e.message || e);
-    err.hidden = false;
-  } finally {
-    saveBtn.disabled = false; saveBtn.textContent = "Save & start";
+    if (route)
+      cfg.auto_router = Object.assign({}, obIsObj(cfg.auto_router) ? cfg.auto_router : {}, { enabled: true, easy_provider: p2, easy_model: m2 });
+    if (fallback) {
+      const fb = Array.isArray(cfg.fallbacks) ? cfg.fallbacks.slice() : [];
+      const fm = Array.isArray(cfg.fallback_models) ? cfg.fallback_models.slice() : [];
+      while (fm.length < fb.length) fm.push("");   // parallel by index
+      const at = fb.indexOf(p2);
+      if (at < 0) { fb.push(p2); fm.push(m2 || ""); } else if (m2) fm[at] = m2;
+      cfg.fallbacks = fb;
+      cfg.fallback_models = fm;
+    }
+  });
+  const uses = [route && "simple turns", fallback && "rate limits"].filter(Boolean).join(" and ");
+  obLog("model", model + (s2 && uses ? "; " + (m2 || s2.display_name) + " for " + uses : ""));
+  loadModels();
+  refreshMeta();
+}
+
+/* 3. profile */
+/* GET /v1/profiles once per opening: each profile's layers, which the
+   profile step lists and every later step reads values in effect from. */
+async function obLoadProfiles() {
+  if (ob.profiles) return "";
+  const seq = ob.seq;
+  let list = [], err = "";
+  try {
+    const r = await gwFetch("/v1/profiles");
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+    list = (Array.isArray(j.profiles) ? j.profiles : []).filter(p => p && p.name);
+    ob.profActive = String(j.active || "");
+  } catch (e) { err = e.message || String(e); }
+  if (seq === ob.seq && !ob.profiles) ob.profiles = list;
+  return err;
+}
+async function obEnterProfile() {
+  const box = $("#ob-profiles"), act = $("#ob-prof-active");
+  if (!ob.picked) {
+    box.textContent = "";
+    $("#ob-prof-more").textContent = "";
+    act.hidden = true;
+    box.appendChild(obEl("p", "ob-note", "Loading the profiles…"));
+    const err = await obLoadProfiles();
+    if (ob.step !== "profile" || ob.picked) return;
+    if (err) obErr("Couldn't load the profiles (" + err + "): Stock and Customize are still here.");
+    // The saved profile, else none: Customize when config.json sets any of
+    // its settings its own way, Stock when it doesn't.
+    const saved = obProfileNow();
+    ob.pick = ob.profiles.some(p => p.name === saved && !p.error) ? saved
+            : !saved && OB_CUSTOM.some(p => obGet(ob.cfg, p) !== undefined) ? "" : "stock";
+    ob.custom0 = ob.custom = ob.pick === "";
+    ob.picked = true;
+    obPaintSteps();
+  }
+  const saved = obProfileNow();
+  act.hidden = !(ob.profActive && ob.profActive !== saved);
+  act.textContent = act.hidden ? "" : "The gateway is running with the " + ob.profActive + " profile" +
+    (saved ? " (config.json picks " + saved + ")" : "") + ". A pick here applies at its next start, unless --profile or PASCLAW_PROFILE picks one there.";
+  const list = ob.profiles.slice().sort((a, b) => (b.name === "stock") - (a.name === "stock"));
+  if (!list.some(p => p.name === "stock")) list.unshift({ name: "stock", layers: [] });
+  box.textContent = "";
+  for (const p of list.concat([{ name: "", custom: true }])) {
+    const lab = obEl("label", "ob-prof"), r = obEl("input"), head = obEl("span");
+    r.type = "radio"; r.name = "ob-prof"; r.value = p.name;
+    r.checked = p.name === ob.pick;
+    r.disabled = !!p.error;
+    head.appendChild(obEl("b", null, p.custom ? "Customize each setting" : p.name));
+    if (p.name === "stock") head.appendChild(obEl("span", "ob-badge", "Recommended"));
+    if (p.name && p.name === saved) head.appendChild(obEl("span", "ob-tag", "saved"));
+    const desc = p.custom ? "No profile: the next step sets each option, from PasClaw's defaults."
+               : p.name === "stock" ? "What PasClaw ships with: the defaults its benchmark runs settled on. The same as no profile."
+               : p.error ? "Can't be used: " + p.error : String(p.description || "");
+    lab.append(r, head, obEl("p", null, desc));
+    box.appendChild(lab);
+  }
+  obPaintSets();
+}
+/* What the picked profile sets, and which of those config.json sets its
+   own way -- config.json wins over a profile, so those can be cleared. */
+function obPaintSets() {
+  const more = $("#ob-prof-more");
+  more.textContent = "";
+  ob.conflicts = [];
+  if (!ob.pick) return;
+  const vals = obProfileValues(ob.pick), keys = Object.keys(vals);
+  if (!keys.length) return;
+  const det = obEl("details", "ob-prof-sets"), ul = obEl("ul");
+  det.appendChild(obEl("summary", null, "What " + ob.pick + " sets (" + keys.length + ")"));
+  for (const k of keys) {
+    const li = obEl("li"), mine = obGet(ob.cfg, k);
+    li.append(obEl("code", null, k), document.createTextNode(" " + JSON.stringify(vals[k])));
+    if (mine !== undefined && !obSame(mine, vals[k]) && !OB_PROFILE_KEEP.test(k)) {
+      ob.conflicts.push(k);
+      li.appendChild(obEl("span", "ob-conf", " config.json: " + JSON.stringify(mine)));
+    }
+    ul.appendChild(li);
+  }
+  det.appendChild(ul);
+  more.appendChild(det);
+  if (ob.conflicts.length) {
+    const n = ob.conflicts.length, lab = obEl("label", "ob-check"), cb = obEl("input");
+    cb.type = "checkbox"; cb.id = "ob-prof-reset"; cb.checked = true;
+    lab.append(cb, document.createTextNode("config.json sets " + (n === 1 ? "one of these" : n + " of these") +
+      " its own way, and config.json wins over a profile. Clear " + (n === 1 ? "it" : "them") + " so " + ob.pick + "'s " + (n === 1 ? "value applies" : "values apply") + "."));
+    more.appendChild(lab);
   }
 }
-
-/* Onboarding step 2: local memory search + reranking. */
-const OB_LOCAL_KINDS = ["ollama", "lmstudio", "vllm", "relay"];
-function obShowMem(providerKind) {
-  $("#ob-provider-step").hidden = true;
-  $("#onboard-actions").hidden = true;
-  $("#onboard-err").hidden = true;
-  $("#ob-mem-step").hidden = false;
-  $("#onboard-mem-actions").hidden = false;
-  const selfHosted = OB_LOCAL_KINDS.includes((providerKind || "").toLowerCase());
-  // cloud provider -> rerank with the model (no download); self-hosted -> local
-  $("#ob-mem-backend").value = selfHosted ? "local" : "llm";
-  $("#ob-mem-note").textContent = selfHosted
-    ? "Self-hosted: a dedicated local reranker is recommended (doesn't burden your model)."
-    : "Cloud provider: reranking via your model is highest quality, no download.";
+async function obSaveProfile() {
+  const want = ob.pick, had = obProfileNow();
+  const reset = want && $("#ob-prof-reset") && $("#ob-prof-reset").checked ? ob.conflicts.slice() : [];
+  ob.custom = want === "";
+  if (want !== had || reset.length) {
+    await obPut(cfg => {
+      if (want) cfg.profile = want; else delete cfg.profile;
+      for (const k of reset) obDel(cfg, k);
+    });
+    ob.restart = true;
+    obLog("profile", (want || "none, each setting your own") +
+      (reset.length ? " (cleared config.json's own " + reset.join(", ") + ")" : ""));
+  }
+  ob.custom0 = ob.custom;
 }
-async function obMemDone() {
-  const doneBtn = $("#onboard-mem-done");
-  const vector = $("#ob-mem-vector").checked;
-  const backend = $("#ob-mem-backend").value;
-  const dlRerank = (backend === "local" || backend === "auto");
-  doneBtn.disabled = true; doneBtn.textContent = "Saving…";
-  try {
-    const body = {
-      vector_search_enabled: vector,
-      rerank_search_enabled: backend !== "off",
-      rerank_backend: backend === "off" ? "auto" : backend,
-      rerank_model: "bge-reranker-base",
-      download_embed: vector,
-      download_rerank: dlRerank,
-    };
-    await gwFetch("/v1/memory/provision", { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (vector || dlRerank) {
-      const job = $("#ob-mem-job"); job.hidden = false; job.textContent = "Downloading models in the background…";
-      // let it run in the background; the Memory ▸ Setup tab shows live progress.
+
+/* 3b. each setting on its own (Customize) */
+async function obEnterCustom() { await obLoadProfiles(); obFillRows($("#ob-custom"), OB_CUSTOM); }
+async function obSaveRows(box, k) {
+  const ch = obChanges(box);
+  if (!ch.length) return;
+  await obPut(cfg => { for (const [p, v] of ch) obSet(cfg, p, v); });
+  ob.restart = true;
+  obStuck(ch);
+  obLog(k, ch.map(([p, v, f]) => obLabelOf(p, f) + " " + obShowVal(v, f)).join(", "));
+}
+const obSaveCustom = () => obSaveRows($("#ob-custom"), "custom");
+
+/* 4. MCP servers from the directory (the bundled ones when it can't be read) */
+const obMcpNames = cfg => (Array.isArray(cfg.mcp_servers) ? cfg.mcp_servers : []).filter(obIsObj).map(s => String(s.name || "").toLowerCase());
+async function obEnterMcp() {
+  const box = $("#ob-mcp"), src = $("#ob-mcp-src"), seq = ++ob.dseq;
+  await obLoadProfiles();
+  if (seq !== ob.dseq) return;
+  obFillRows($("#ob-mcp-more"), ["mcp_progressive_disclosure"]);
+  const keep = new Set([...box.querySelectorAll("input:checked:not(:disabled)")].map(c => c.value));
+  if (!ob.dir || ob.dir.source === "none") {
+    src.textContent = "Loading the directory…";
+    box.textContent = "";
+    let j;
+    try {
+      const r = await gwFetch("/v1/mcp/directory");
+      j = r.ok ? await r.json() : { servers: [], source: "none", error: "HTTP " + r.status };
+    } catch { j = { servers: [], source: "none", error: "the gateway could not be reached" }; }
+    if (seq !== ob.dseq) return;
+    ob.dir = j;
+  }
+  const j = ob.dir, have = new Set(obMcpNames(ob.cfg));
+  src.textContent = mcpDirSource(j).text;
+  box.textContent = "";
+  for (const sv of (Array.isArray(j.servers) ? j.servers : []).filter(x => x && x.slug)) {
+    const slug = String(sv.slug), added = have.has(slug.toLowerCase());
+    const row = obEl("label", "ob-mcp-row"), cb = obEl("input"), head = obEl("span");
+    cb.type = "checkbox"; cb.value = slug;
+    cb.checked = added || keep.has(slug);
+    cb.disabled = added;
+    head.append(obEl("b", null, String(sv.name || slug)), obEl("span", "ob-tag", added ? "added" : mcpDirTransport(sv.transport)[0]));
+    row.append(cb, head);
+    if (sv.summary) row.appendChild(obEl("p", null, String(sv.summary)));
+    box.appendChild(row);
+  }
+  if (!box.children.length) box.appendChild(obEl("p", "ob-note", "No servers to show."));
+}
+async function obSaveMcp() {
+  const picks = [...$("#ob-mcp").querySelectorAll("input:checked:not(:disabled)")].map(c => c.value);
+  const items = [], notes = [];
+  for (const slug of picks) {
+    let r = null, j = null;
+    try {
+      r = await gwFetch("/v1/mcp/directory/" + encodeURIComponent(slug));
+      j = await r.json().catch(() => null);
+    } catch {}
+    if (!r || !r.ok || !j) throw new Error("Couldn't read “" + slug + "” from the directory: " + ((j && j.error) || (r ? "HTTP " + r.status : "the gateway could not be reached")) + ".");
+    const it = mcpFromCatalog(j);
+    if (!it.name || !it.cmd) throw new Error("“" + slug + "” has no command or URL in the directory.");
+    items.push(it);
+    if (j.requires_oauth) notes.push(it.name + " signs in: Sign in on the MCP tab");
+    else if (it.env && j.env_var) notes.push(it.name + " reads its key from " + j.env_var + " where the gateway runs");
+  }
+  const rows = obChanges($("#ob-mcp-more"));
+  if (!items.length && !rows.length) return;
+  const res = await obPut(cfg => {
+    if (!Array.isArray(cfg.mcp_servers)) cfg.mcp_servers = [];
+    const names = new Set(obMcpNames(cfg));
+    for (const it of items) if (!names.has(it.name.toLowerCase())) { cfg.mcp_servers.push(it); names.add(it.name.toLowerCase()); }
+    for (const [p, v] of rows) obSet(cfg, p, v);
+  });
+  obStuck(rows);
+  const m = (res && res.mcp) || {}, parts = [];
+  if (items.length) parts.push(items.map(i => i.name).join(", "));
+  if (Array.isArray(m.connected) && m.connected.length) parts.push("connecting " + m.connected.join(", ") + " now");
+  if (m.pending) parts.push("they connect when the running chats end");
+  if (Array.isArray(m.restart) && m.restart.length) { parts.push(m.restart.join(", ") + " after a restart"); ob.restart = true; }
+  if (rows.length) { ob.restart = true; parts.push(rows.map(([p, v, f]) => obLabelOf(p, f) + " " + obShowVal(v, f)).join(", ")); }
+  obLog("mcp", parts.join("; ") + (notes.length ? ". " + notes.join(". ") + "." : ""));
+  if (mcpUI().setup) mcpRefresh(false);
+}
+
+/* 5. memory search, reranking, facts, documents */
+async function obEnterMemory() {
+  await obLoadProfiles();
+  if (!ob.mem) {
+    try { const r = await gwFetch("/v1/memory/provision"); ob.mem = r.ok ? await r.json() : {}; } catch { ob.mem = {}; }
+    if (ob.step !== "memory") return;
+  }
+  // From config.json (and the profile): what the next start runs with.
+  const s = obSpec(), e = obProviders(ob.cfg).find(p => p.name === String(ob.cfg.default_provider || ""));
+  const kind = String((e && (e.kind || e.name)) || (s && s.kind) || "").toLowerCase();
+  const backend = ob.cfg.rerank_search_enabled ? String(ob.cfg.rerank_backend || "auto") : "off";
+  ob.memWas = { vector: obEff("vector_search_enabled") !== false, backend };
+  $("#ob-mem-vector").checked = ob.memWas.vector;
+  // Never chosen: a cloud model reranks best, a self-hosted one is spared.
+  $("#ob-mem-backend").value = ob.cfg.rerank_search_enabled !== undefined ? backend
+                             : OB_LOCAL_KINDS.includes(kind) ? "local" : "llm";
+  obMemNote();
+  obFillRows($("#ob-mem-more"), ["memory_distill_enabled"]);
+}
+function obMemNote() {
+  const b = $("#ob-mem-backend").value, n = $("#ob-mem-note");
+  n.textContent = b === "local" || b === "auto" ? "Downloads bge-reranker-base (~280 MB), runs offline."
+                : b === "llm" ? "Reranks with your chat model: no download, one extra call per search."
+                : "Reranking off.";
+}
+async function obSaveMemory() {
+  const vector = $("#ob-mem-vector").checked, backend = $("#ob-mem-backend").value, st = ob.mem || {};
+  const dlEmbed = vector && !st.embed_provisioned, dlRerank = (backend === "local" || backend === "auto") && !st.rerank_provisioned;
+  const said = [];
+  if (vector !== ob.memWas.vector || backend !== ob.memWas.backend || dlEmbed || dlRerank) {
+    const body = { vector_search_enabled: vector, rerank_search_enabled: backend !== "off",
+                   rerank_backend: backend === "off" ? "auto" : backend, download_embed: dlEmbed, download_rerank: dlRerank };
+    if (!ob.cfg.rerank_model) body.rerank_model = "bge-reranker-base";
+    const r = await gwFetch("/v1/memory/provision", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error("Memory settings not saved: " + ((j.error && (j.error.message || j.error)) || "HTTP " + r.status));
+    try { ob.cfg = await obLoadCfg(); } catch {}
+    ob.memWas = { vector, backend };
+    if (dlEmbed) st.embed_provisioned = true;      // asked for: not again
+    if (dlRerank) st.rerank_provisioned = true;
+    ob.restart = true;
+    obStuck([["vector_search_enabled", vector, obField("vector_search_enabled")]]);
+    said.push("search " + (vector ? "on" : "off") + ", reranking " + (backend === "off" ? "off" : backend));
+    if (dlEmbed || dlRerank) {
+      said.push("models downloading (Memory › Setup shows how far)");
       sysNote("downloading memory models — track progress in <b>Memory ▸ Setup</b>.");
-    } else {
-      sysNote("memory settings saved.");
     }
-    obHide();
-  } catch (e) {
-    const job = $("#ob-mem-job"); job.hidden = false; job.textContent = "save failed: " + String(e && e.message || e);
-  } finally {
-    doneBtn.disabled = false; doneBtn.textContent = "Finish";
   }
+  const rows = obChanges($("#ob-mem-more"));
+  if (rows.length) {
+    await obPut(cfg => { for (const [p, v] of rows) obSet(cfg, p, v); });
+    ob.restart = true;
+    obStuck(rows);
+    said.push(rows.map(([p, v, f]) => obLabelOf(p, f) + " " + obShowVal(v, f)).join(", "));
+  }
+  if (said.length) obLog("memory", said.join("; "));
+  // Documents: each once, even when Next is pressed again after a failure.
+  const files = Array.from($("#ob-kb-files").files || []), note = $("#ob-kb-note"), fails = [];
+  for (const f of files) {
+    const id = f.name + "|" + f.size + "|" + f.lastModified;
+    if (ob.kbSent.has(id)) continue;
+    if (f.size > 30 * 1024 * 1024) { fails.push(f.name + " is over the 30 MB limit"); continue; }
+    note.textContent = "Uploading and indexing " + f.name + "…";
+    try {
+      const r = await gwFetch("/v1/kb/upload", { method: "POST", headers: { "content-type": "application/json" },
+                                                 body: JSON.stringify(await kbPayload(f)) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.uploaded) ob.kbSent.add(id);
+      else fails.push(f.name + ": " + (j.error || "HTTP " + r.status));
+    } catch (e) { fails.push(f.name + ": " + (e.message || e)); }
+  }
+  if (ob.kbSent.size) obLog("kb", ob.kbSent.size + (ob.kbSent.size === 1 ? " document" : " documents") + " indexed");
+  note.textContent = OB_KB_NOTE;
+  if (fails.length) throw new Error("Not added to the knowledge base: " + fails.join("; ") + ".");
 }
-function obMemReset() {
-  $("#ob-provider-step").hidden = false;
-  $("#onboard-actions").hidden = false;
-  $("#ob-mem-step").hidden = true;
-  $("#onboard-mem-actions").hidden = true;
-  $("#ob-mem-job").hidden = true;
+const OB_KB_NOTE = "Text, Markdown, code or PDF, up to 30 MB each; one of the same name is replaced. The agent searches them with kb_search; the Knowledge tab adds more.";
+
+/* 6. safety and background work */
+async function obEnterSafety() {
+  await obLoadProfiles();
+  if (ob.step !== "safety") return;
+  const box = $("#ob-safety");
+  obFillRows(box, OB_SAFETY);
+  obSafetyRows();
+}
+/* The Docker image only for Docker; the interval only with the heartbeat on. */
+function obSafetyRows() {
+  const box = $("#ob-safety"), row = p => box.querySelector('.ob-row[data-for="' + p + '"]');
+  const sb = box.querySelector('[data-path="shell_backend"]'), hb = box.querySelector('[data-path="heartbeat.enabled"]');
+  if (row("shell_backend_docker.image")) row("shell_backend_docker.image").hidden = !(sb && sb.value === "docker");
+  if (row("heartbeat.interval_mins")) row("heartbeat.interval_mins").hidden = !(hb && hb.checked);
+}
+const obSaveSafety = () => obSaveRows($("#ob-safety"), "safety");
+
+/* 7. done */
+const OB_LOG_NAMES = { provider: "Provider", model: "Model", profile: "Profile", custom: "Settings", mcp: "MCP servers",
+                       memory: "Memory", kb: "Knowledge base", safety: "Safety" };
+function obEnterDone() {
+  const ul = $("#ob-summary"), keys = Object.keys(OB_LOG_NAMES).filter(k => ob.log[k]);
+  ul.textContent = "";
+  for (const k of keys) {
+    const li = obEl("li");
+    li.append(obEl("b", null, OB_LOG_NAMES[k] + ": "), document.createTextNode(ob.log[k]));
+    ul.appendChild(li);
+  }
+  for (const w of ob.warn) ul.appendChild(obEl("li", "ob-warn", w));
+  ul.hidden = !ul.children.length;
+  $("#ob-done-lead").textContent = keys.length ? "Saved to config.json:"
+    : "Nothing was changed. Settings has every option, and /onboard opens this again.";
+  $("#ob-restart-note").textContent = ob.restart
+    ? "The provider, model and MCP servers are in use now. The profile and the other settings apply when the gateway next starts."
+    : "";
+}
+
+/* ----- open and close ----- */
+async function obShow() {
+  const seq = ++ob.seq;
+  Object.assign(ob, { step: "provider", prov: "", profiles: null, profActive: "", picked: false, dir: null, mem: null, memWas: null,
+    kbSent: new Set(), log: {}, warn: [], restart: false, busy: false, keyNew: false, custom: false, custom0: false, pick: "stock" });
+  if ($("#onboard-overlay").hidden) ob.opener = document.activeElement;
+  for (const sec of document.querySelectorAll("#onboard-card .ob-step")) sec.hidden = true;
+  $("#ob-step-h").textContent = "Loading…";
+  $("#ob-steps").textContent = "";
+  $("#ob-kb-files").value = "";
+  $("#ob-kb-note").textContent = OB_KB_NOTE;
+  $("#ob-mcp").textContent = "";
+  $("#ob-model").value = "";
+  $("#onboard-next").disabled = false;
+  obErr("");
+  $("#onboard-overlay").hidden = false;
+  let err = "";
+  try {
+    const got = await Promise.all([obLoadCatalog(), obLoadCfg()]);
+    ob.cfg = got[1];
+  } catch (e) { err = "Couldn't read the configuration: " + (e.message || e); ob.cfg = {}; }
+  if (seq !== ob.seq) return;
+  ob.prov = String(ob.cfg.default_provider || "");
+  obFillProviders();
+  await obGo("provider");
+  if (err || !obCatalog.length) obErr(err || "The provider list couldn't be loaded.");
+}
+function obHide() {
+  const o = $("#onboard-overlay");
+  if (o.hidden) return;
+  o.hidden = true;
+  ob.seq++;
+  // Settings open behind it: show what was saved here.
+  const t = $("#tab-settings");
+  if (t && t.classList.contains("active") && tabHooks.settings && tabHooks.settings.show) tabHooks.settings.show();
+  if (ob.opener && document.contains(ob.opener)) { try { ob.opener.focus(); } catch {} }
+  ob.opener = null;
 }
 
 $("#ob-provider").addEventListener("change", () => { obApplySpecToForm(); obApplySpec2ToForm(); });
 $("#ob2-provider").addEventListener("change", () => {
   // Reset model/base so a value prefilled for a previously-selected secondary
   // provider can't leak into the new pick (e.g. OpenAI's gpt-4o-mini surviving
-  // a switch back to the Anthropic same-provider tier). obApplySpec2ToForm then
-  // re-prefills appropriately (different provider) or leaves blank (same).
+  // a switch back to the Anthropic same-provider tier).
   $("#ob2-model").value = "";
   $("#ob2-base").value = "";
+  $("#ob2-key").value = "";
   obApplySpec2ToForm();
 });
-$("#onboard-save").addEventListener("click", obSave);
+$("#ob-model-pick").addEventListener("change", () => {
+  const other = $("#ob-model-pick").value === OB_OTHER;
+  $("#ob-model-field").hidden = !other;
+  if (other) $("#ob-model").focus();
+});
+$("#ob-profiles").addEventListener("change", e => {
+  if (!e.target.matches('input[name="ob-prof"]')) return;
+  ob.pick = e.target.value;
+  ob.custom = ob.pick === "";
+  obPaintSteps();
+  obPaintSets();
+});
+$("#ob-safety").addEventListener("change", obSafetyRows);
+$("#ob-mem-backend").addEventListener("change", obMemNote);
+$("#onboard-next").addEventListener("click", obNext);
+$("#onboard-skip").addEventListener("click", obSkip);
+$("#ob-back").addEventListener("click", obBack);
 $("#onboard-close").addEventListener("click", obHide);
-$("#onboard-skip").addEventListener("click", obHide);
-$("#onboard-mem-skip").addEventListener("click", obHide);
-$("#onboard-mem-done").addEventListener("click", obMemDone);
-$("#ob-mem-backend").addEventListener("change", () => {
-  const b = $("#ob-mem-backend").value;
-  const n = $("#ob-mem-note");
-  if (b === "local" || b === "auto") n.textContent = "Downloads bge-reranker-base (~280 MB), runs offline.";
-  else if (b === "llm") n.textContent = "Reranks via your chat model — no download.";
-  else n.textContent = "Reranking off.";
+$("#ob-settings").addEventListener("click", () => { obHide(); showTab("settings"); });
+$("#config-setup").addEventListener("click", obShow);
+$("#onboard-overlay").addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.preventDefault(); obHide(); }
+  // Enter in a one-line field is Next (not in a list, a button or a file picker)
+  else if (e.key === "Enter" && e.target.matches("input[type=text],input[type=password],input[type=number]")) { e.preventDefault(); obNext(); }
 });
 
 /* Show the wizard on boot when no provider is actually usable (fresh
@@ -16802,6 +17480,17 @@ function kbHitRow(h, i, best) {
   return row;
 }
 
+/* A file as POST /v1/kb/upload takes it (the KB tab and Setup). PDFs are
+   binary; await f.text() would mangle them. Read as an ArrayBuffer and
+   base64-encode for JSON transport; the server decodes content_b64 and
+   writes the raw bytes. */
+async function kbPayload(f) {
+  if (!/\.pdf$/i.test(f.name)) return { name: f.name, content: await f.text() };
+  const u8 = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return { name: f.name, content_b64: btoa(bin) };
+}
 async function kbUpload() {
   const ui = kbUI(), input = $("#kb-file"), f = input.files && input.files[0];
   if (!f) { kbStatus("Choose a file first.", "err"); return; }
@@ -16812,22 +17501,11 @@ async function kbUpload() {
     kbStatus("Not uploaded: “" + f.name + "” is unchanged.");
     return;
   }
-  const isPdf = /\.pdf$/i.test(f.name), btn = $("#kb-upload-btn");
+  const btn = $("#kb-upload-btn");
   kbStatus("Reading " + f.name + "…");
   let payload;
-  try {
-    if (isPdf) {
-      /* PDFs are binary; await f.text() would mangle them. Read as an
-         ArrayBuffer and base64-encode for JSON transport; the server
-         decodes content_b64 and writes the raw bytes. */
-      const u8 = new Uint8Array(await f.arrayBuffer());
-      let bin = "";
-      for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-      payload = { name: f.name, content_b64: btoa(bin) };
-    } else {
-      payload = { name: f.name, content: await f.text() };
-    }
-  } catch (e) { kbStatus("Couldn't read the file: " + e, "err"); return; }
+  try { payload = await kbPayload(f); }
+  catch (e) { kbStatus("Couldn't read the file: " + e, "err"); return; }
   kbStatus("Uploading and indexing " + f.name + "…");
   btn.disabled = true;
   try {

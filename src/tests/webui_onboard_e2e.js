@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+/* The web UI's setup wizard, against the real gateway.
+
+   A fake OpenAI-compatible server (its /v1/models lists two models) stands
+   in for a local vLLM, and a fake pasclaw.dev directory
+   (PASCLAW_MCP_HUB_URL) lists MCP servers. Through headless Chromium:
+
+   First boot -- a gateway with no provider; config.json holds a server
+   whose env is a ${VAR} marker for a secret set in the gateway's
+   environment:
+     - the wizard opens by itself, its steps listed;
+     - Provider: vLLM shows the URL field, not a key; an empty URL is
+       refused and nothing is saved; saved, config.json has the provider as
+       the default;
+     - Model: the list is the server's own; the main model and a smaller
+       one of the same provider, for simple turns and rate limits, land in
+       default_model, the router and the fallbacks;
+     - Profile: Stock first, Recommended and picked; low-token lists what it
+       sets; Customize adds a step and taking it back removes it; saved;
+     - MCP: the directory's servers; two picked are added to mcp_servers
+       (a key as a ${VAR} marker), and the summary says how they read it;
+     - Memory: search and reranking saved through the memory route, which
+       writes neither the profile's values nor the secret's value into
+       config.json (the marker stays); a fact setting; a document uploaded
+       to the knowledge base;
+     - Safety: the Docker image only with Docker, the interval only with
+       the heartbeat; saved;
+     - Done: what was saved, and what waits for a restart; Start chatting
+       closes it.
+
+   Again, on a gateway that has a provider -- it does not open by itself;
+   Settings › Run setup opens it on the saved provider; Skip saves nothing;
+   with config.json setting a value low-token sets its own way, the profile
+   step starts on Customize, says so for low-token, and clears it when
+   saved; Escape closes it. Then /onboard: Customize takes the profile out
+   and saves a setting of its own; Back to the profile, security; under
+   it the safety step shows restrict-to-workspace on (the profile's), and
+   turning it off is reported as kept by the profile, with no sandbox block
+   written.
+
+   SHOTS=<dir> saves screenshots of each step.
+
+   Needs node with Playwright and a Chromium; skips without them.
+   usage: node webui_onboard_e2e.js <pasclaw-binary> */
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+let chromium;
+try { ({ chromium } = require("playwright")); }
+catch { console.log("  skip: webui_onboard_e2e needs Playwright (require('playwright') failed)"); process.exit(0); }
+
+const binary = process.argv[2] && path.resolve(process.argv[2]);
+if (!binary || !fs.existsSync(binary)) { console.log("  skip: needs the pasclaw binary"); process.exit(0); }
+const FAKE_MCP = path.join(__dirname, "fake_mcp_server.py");
+const PY = process.env.PYTHON || "python3";
+const SECRET = "s3cret-onboard-value-41";
+
+let failures = 0, gwLog = "";
+const fail = msg => { console.log("FAIL: " + msg); failures++; throw new Error(msg); };
+const ok = msg => console.log("  ok: " + msg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(100); }
+  fail("timed out waiting for " + what);
+}
+function freePort() {
+  return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+}
+
+/* The model server: GET .../models lists two. */
+let modelBase = "";
+async function startModels() {
+  const port = await freePort();
+  const srv = http.createServer((req, res) => {
+    if (/\/models$/.test(new URL(req.url, "http://x").pathname)) {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ object: "list", data: [{ id: "big-model", object: "model" }, { id: "small-model", object: "model" }] }));
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => srv.listen(port, "127.0.0.1", r));
+  modelBase = `http://127.0.0.1:${port}/v1`;
+  return srv;
+}
+
+/* A fake pasclaw.dev directory. */
+const HUB = {
+  "fake-stdio": { slug: "fake-stdio", displayName: "Fake stdio server", summary: "The scripted fake server, started as a command.",
+                  transport: "stdio", command: PY, args: [FAKE_MCP, "--era", "modern"], envSchema: [] },
+  tokened: { slug: "tokened", displayName: "Tokened", summary: "Wants a key.", transport: "http",
+             endpointUrl: "http://127.0.0.1:9/mcp", envSchema: [{ name: "TOKENED_KEY", required: true }] },
+  pulado: { slug: "pulado", displayName: "Pulado Arcade Studio", summary: "Build games.", transport: "http",
+            endpointUrl: "https://www.pulado.example/mcp", envSchema: [] } };
+let hubBase = "";
+async function startHub() {
+  const port = await freePort();
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://x");
+    const send = (code, o) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+    if (u.pathname === "/api/public/v1/mcp")
+      return send(200, { results: Object.values(HUB).map(e => ({ slug: e.slug, displayName: e.displayName, summary: e.summary, transport: e.transport })) });
+    const m = /^\/api\/public\/v1\/mcp\/([^/]+)$/.exec(u.pathname);
+    if (m && HUB[m[1]]) return send(200, HUB[m[1]]);
+    send(404, { error: "not found" });
+  });
+  await new Promise(r => srv.listen(port, "127.0.0.1", r));
+  hubBase = `http://127.0.0.1:${port}/api/public/v1`;
+  return srv;
+}
+
+async function startGateway(cfg, tag) {
+  const port = await freePort();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-onboard-" + tag + "-"));
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify(Object.assign({ gateway: { port, bind_addr: "127.0.0.1" } }, cfg)));
+  const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1"],
+                     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase, OB_SECRET: SECRET, PASCLAW_PROFILE: "" }),
+                       stdio: ["ignore", "pipe", "pipe"] });
+  proc.stdout.on("data", d => gwLog += d); proc.stderr.on("data", d => gwLog += d);
+  const base = `http://127.0.0.1:${port}`;
+  await until(async () => (await fetch(base + "/v1/health")).status < 500, "the " + tag + " gateway");
+  return { base, home, proc };
+}
+
+(async () => {
+  const modelSrv = await startModels(), hubSrv = await startHub();
+  const A = await startGateway({ providers: [], default_provider: "", default_model: "",
+    mcp_servers: [{ name: "keep", cmd: "/bin/false", args: "", env: "TOKEN=${OB_SECRET}", enabled: false }] }, "first");
+  const B = await startGateway({ providers: [{ name: "vllm", kind: "vllm", api_base: modelBase, api_key: "", model: "big-model" }],
+    default_provider: "vllm", default_model: "big-model", tool_output_cap: 1000, condense_reversible: true }, "again");
+  const raw = g => fs.readFileSync(path.join(g.home, "config.json"), "utf8");
+  const disk = g => JSON.parse(raw(g));
+
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  page.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+  const shots = process.env.SHOTS || "";
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+  const shot = async name => { if (shots) await page.screenshot({ path: path.join(shots, name) }); };
+  const heading = () => page.textContent("#ob-step-h");
+  const pills = () => page.$$eval("#ob-steps li", ls => ls.map(l => l.textContent));
+  const err = () => page.textContent("#onboard-err");
+  const atStep = async t => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) { if ((await heading()) === t) return; await sleep(100); }
+    fail("the step " + JSON.stringify(t) + ": at " + JSON.stringify(await heading()) + ", error " + JSON.stringify(await err()));
+  };
+  const next = () => page.click("#onboard-next");
+
+  try {
+    /* ---- first boot: it opens by itself ---- */
+    await page.goto(A.base + "/");
+    await until(() => page.isVisible("#onboard-overlay"), "the wizard on a gateway with no provider");
+    await atStep("Pick a provider");
+    const p0 = await pills();
+    if (JSON.stringify(p0) !== JSON.stringify(["Provider", "Model", "Profile", "MCP", "Memory", "Safety", "Done"])) fail("steps: " + JSON.stringify(p0));
+    ok("no usable provider: the wizard opens by itself, steps " + p0.join(" › "));
+
+    /* ---- provider ---- */
+    await page.selectOption("#ob-provider", "vllm");
+    if (!(await page.isVisible("#ob-base")) || await page.isVisible("#ob-key")) fail("vLLM: the URL field, not the key");
+    await page.fill("#ob-base", "");
+    await next();
+    await until(async () => /API base URL is required/.test(await err()), "the empty URL refused");
+    if ((disk(A).providers || []).length) fail("an empty URL was saved");
+    await page.fill("#ob-base", modelBase);
+    await shot("1-provider.png");
+    await next();
+    await atStep("Pick a model");
+    let c = disk(A);
+    const prov = (c.providers || []).find(p => p.name === "vllm");
+    if (!prov || prov.kind !== "vllm" || prov.api_base !== modelBase || c.default_provider !== "vllm") fail("provider saved: " + JSON.stringify(c.providers) + " " + c.default_provider);
+    ok("Provider: an empty URL is refused; vLLM with its URL saved as the default provider");
+
+    /* ---- model ---- */
+    await until(async () => (await page.$$eval("#ob-model-pick option", os => os.map(o => o.value))).includes("small-model"), "the server's models");
+    const opts = await page.$$eval("#ob-model-pick option", os => os.map(o => o.textContent));
+    if (!opts.includes("big-model") || !/2 models/.test(await page.textContent("#ob-model-note"))) fail("the list: " + JSON.stringify(opts));
+    await page.selectOption("#ob-model-pick", "big-model");
+    await page.selectOption("#ob2-provider", "vllm");
+    if (await page.isVisible("#ob2-base")) fail("the same provider's second model asks for its URL again");
+    await page.fill("#ob2-model", "small-model");
+    await page.check("#ob2-fallback");
+    await shot("2-model.png");
+    await next();
+    await atStep("Pick a profile");
+    c = disk(A);
+    if (c.default_model !== "big-model" || c.providers.find(p => p.name === "vllm").model !== "big-model") fail("the model: " + c.default_model);
+    if (!c.auto_router || c.auto_router.easy_provider !== "vllm" || c.auto_router.easy_model !== "small-model") fail("the router: " + JSON.stringify(c.auto_router));
+    if (JSON.stringify(c.fallbacks) !== '["vllm"]' || JSON.stringify(c.fallback_models) !== '["small-model"]') fail("the fallbacks: " + JSON.stringify([c.fallbacks, c.fallback_models]));
+    ok("Model: the server's own list; big-model the default, small-model for simple turns and rate limits");
+
+    /* ---- profile ---- */
+    await until(async () => (await page.locator("#ob-profiles .ob-prof").count()) > 2, "the profile cards");
+    const first = await page.textContent("#ob-profiles .ob-prof:first-child");
+    if (!/^stock/.test(first) || !/Recommended/.test(first)) fail("the first card: " + first);
+    if ((await page.$eval('input[name="ob-prof"]:checked', r => r.value)) !== "stock") fail("Stock is not the pick");
+    await page.check('input[name="ob-prof"][value=""]');
+    if (!(await pills()).includes("Settings")) fail("Customize adds no step");
+    await page.check('input[name="ob-prof"][value="low-token"]');
+    if ((await pills()).includes("Settings")) fail("a profile keeps the Customize step");
+    if (!/What low-token sets/.test(await page.textContent("#ob-prof-more")) || !/tool_output_cap/.test(await page.textContent("#ob-prof-more")))
+      fail("what low-token sets: " + await page.textContent("#ob-prof-more"));
+    await shot("3-profile.png");
+    await next();
+    await atStep("Add MCP servers");
+    if (disk(A).profile !== "low-token") fail("profile: " + disk(A).profile);
+    ok("Profile: Stock first, Recommended and picked; Customize adds a step; low-token lists what it sets and is saved");
+
+    /* ---- MCP ---- */
+    await until(async () => (await page.locator("#ob-mcp .ob-mcp-row").count()) === 3, "the directory's three servers");
+    if (!/3 servers from 127\.0\.0\.1/.test(await page.textContent("#ob-mcp-src"))) fail("where they came from: " + await page.textContent("#ob-mcp-src"));
+    await page.check('#ob-mcp input[value="fake-stdio"]');
+    await page.check('#ob-mcp input[value="tokened"]');
+    await shot("4-mcp.png");
+    await next();
+    await atStep("Memory and knowledge");
+    c = disk(A);
+    const fs1 = c.mcp_servers.find(s => s.name === "fake-stdio"), tk = c.mcp_servers.find(s => s.name === "tokened");
+    if (!fs1 || fs1.cmd !== PY || !tk || !/\$\{TOKENED_KEY\}/.test(tk.env || "")) fail("mcp_servers: " + JSON.stringify(c.mcp_servers));
+    if (!c.mcp_servers.find(s => s.name === "keep")) fail("the server already there was lost");
+    ok("MCP: two directory servers added, the key as ${TOKENED_KEY}; the one there kept");
+
+    /* ---- memory ---- */
+    if (!(await page.isChecked("#ob-mem-vector"))) fail("search starts off");
+    if ((await page.inputValue("#ob-mem-backend")) !== "local") fail("self-hosted: reranking suggested " + await page.inputValue("#ob-mem-backend"));
+    await page.uncheck("#ob-mem-vector");               // no downloads in a test
+    await page.selectOption("#ob-mem-backend", "off");
+    await page.check('[data-path="memory_distill_enabled"]');
+    const doc = path.join(A.home, "notes-for-kb.md");
+    fs.writeFileSync(doc, "# Notes\n\nThe wizard uploaded this.\n");
+    await page.setInputFiles("#ob-kb-files", doc);
+    await shot("5-memory.png");
+    await next();
+    await atStep("Safety and background work");
+    const text = raw(A);
+    c = JSON.parse(text);
+    if (c.vector_search_enabled !== false || c.memory_distill_enabled !== true) fail("memory: " + JSON.stringify([c.vector_search_enabled, c.memory_distill_enabled]));
+    if (c.profile !== "low-token") fail("the memory save lost the profile");
+    if ("tool_output_cap" in c || "condense_reversible" in c) fail("the memory save wrote low-token's values into config.json");
+    if (text.includes(SECRET)) fail("the memory save wrote the secret's value into config.json");
+    if (!text.includes("${OB_SECRET}")) fail("the memory save lost the ${OB_SECRET} marker");
+    const kbFile = path.join(A.home, "workspace", "kb-files", "notes-for-kb.md");
+    await until(() => fs.existsSync(kbFile), "the document in workspace/kb-files");
+    ok("Memory: saved through the memory route with the profile left out and ${OB_SECRET} kept; a fact setting; a document indexed");
+
+    /* ---- safety ---- */
+    const vis = p => page.isVisible(`#ob-safety .ob-row[data-for="${p}"]`);
+    if (await vis("shell_backend_docker.image") || await vis("heartbeat.interval_mins")) fail("dependent rows show at first");
+    await page.selectOption('[data-path="shell_backend"]', "docker");
+    if (!(await vis("shell_backend_docker.image"))) fail("Docker: no image row");
+    await page.selectOption('[data-path="shell_backend"]', "local");
+    await page.check('[data-path="heartbeat.enabled"]');
+    if (!(await vis("heartbeat.interval_mins"))) fail("heartbeat on: no interval row");
+    await page.fill('[data-path="heartbeat.interval_mins"]', "45");
+    await page.uncheck('[data-path="checkpoints_enabled"]');
+    await shot("6-safety.png");
+    await next();
+    await atStep("You're set");
+    c = disk(A);
+    if (!c.heartbeat || c.heartbeat.enabled !== true || c.heartbeat.interval_mins !== 45 || c.checkpoints_enabled !== false) fail("safety: " + JSON.stringify([c.heartbeat, c.checkpoints_enabled]));
+    if ("shell_backend" in c) fail("an unchanged shell_backend was written");
+    ok("Safety: the Docker image only with Docker, the interval only with the heartbeat; saved");
+
+    /* ---- done ---- */
+    const sum = await page.$$eval("#ob-summary li", ls => ls.map(l => l.textContent));
+    for (const k of ["Provider:", "Model:", "Profile:", "MCP servers:", "Memory:", "Knowledge base:", "Safety:"])
+      if (!sum.some(l => l.startsWith(k))) fail("the summary lacks " + k + " " + JSON.stringify(sum));
+    if (!sum.some(l => /TOKENED_KEY where the gateway runs/.test(l))) fail("the summary does not say where the key comes from");
+    if (!/next starts/.test(await page.textContent("#ob-restart-note"))) fail("no restart note");
+    await shot("7-done.png");
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Start chatting closing it");
+    ok("Done: " + sum.length + " lines saved, a restart note; Start chatting closes it");
+
+    /* ---- again: a gateway with a provider ---- */
+    await page.goto(B.base + "/#settings");
+    await until(() => page.isVisible("#config-setup"), "Settings › Run setup");
+    await sleep(800);
+    if (await page.isVisible("#onboard-overlay")) fail("the wizard opened by itself with a usable provider");
+    await page.click("#config-setup");
+    await atStep("Pick a provider");
+    if ((await page.inputValue("#ob-provider")) !== "vllm" || (await page.inputValue("#ob-base")) !== modelBase) fail("not on the saved provider");
+    const before = raw(B);
+    await page.click("#onboard-skip");
+    await atStep("Pick a model");
+    await until(async () => (await page.inputValue("#ob-model-pick")) === "big-model", "the saved model picked");
+    await page.click("#onboard-skip");
+    await atStep("Pick a profile");
+    if (raw(B) !== before) fail("Skip saved something");
+    await until(async () => (await page.locator("#ob-profiles .ob-prof").count()) > 2, "the profile cards");
+    if ((await page.$eval('input[name="ob-prof"]:checked', r => r.value)) !== "") fail("config.json's own values: not on Customize");
+    await page.check('input[name="ob-prof"][value="low-token"]');
+    const more = await page.textContent("#ob-prof-more");
+    if (!/config\.json: 1000/.test(more) || !(await page.isChecked("#ob-prof-reset"))) fail("the clash: " + more);
+    await next();
+    await atStep("Add MCP servers");
+    c = disk(B);
+    if (c.profile !== "low-token" || "tool_output_cap" in c || c.condense_reversible !== true) fail("profile with the clash cleared: " + JSON.stringify([c.profile, c.tool_output_cap, c.condense_reversible]));
+    await page.keyboard.press("Escape");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Escape closing it");
+    ok("With a provider: Run setup opens it on the saved one; Skip saves nothing; low-token clears config.json's own tool_output_cap; Escape closes");
+
+    /* ---- /onboard: Customize, then back to security ---- */
+    await page.goto(B.base + "/");
+    await page.fill("#m", "/onboard");
+    await page.press("#m", "Enter");
+    await atStep("Pick a provider");
+    await page.click("#onboard-skip");
+    await atStep("Pick a model");
+    await page.click("#onboard-skip");
+    await atStep("Pick a profile");
+    await until(async () => (await page.locator('input[name="ob-prof"]:checked').count()) === 1, "a pick");
+    if ((await page.$eval('input[name="ob-prof"]:checked', r => r.value)) !== "low-token") fail("not on the saved profile");
+    await page.check('input[name="ob-prof"][value=""]');
+    await next();
+    await atStep("Set each one");
+    if ("profile" in disk(B)) fail("Customize kept the profile");
+    if ((await page.inputValue('[data-path="tool_output_cap"]')) !== "24576") fail("tool_output_cap shows " + await page.inputValue('[data-path="tool_output_cap"]'));
+    if (!(await page.isChecked('[data-path="condense_reversible"]'))) fail("config.json's condense_reversible not shown");
+    await page.uncheck('[data-path="hashline_enabled"]');
+    await shot("8-custom.png");
+    await next();
+    await atStep("Add MCP servers");
+    if (disk(B).hashline_enabled !== false) fail("hashline_enabled not saved");
+    await page.click("#ob-back");
+    await atStep("Set each one");
+    await page.click("#ob-back");
+    await atStep("Pick a profile");
+    await page.check('input[name="ob-prof"][value="security"]');
+    await next();
+    await atStep("Add MCP servers");
+    if ((await pills()).includes("Settings")) fail("security keeps the Customize step");
+    await page.click("#onboard-skip");
+    await atStep("Memory and knowledge");
+    await page.click("#onboard-skip");
+    await atStep("Safety and background work");
+    const rw = '[data-path="sandbox.restrict_to_workspace"]';
+    if (!(await page.isChecked(rw))) fail("security's restrict-to-workspace not shown on");
+    await page.uncheck(rw);
+    await next();
+    await atStep("You're set");
+    c = disk(B);
+    if (c.profile !== "security" || c.hashline_enabled !== false || "sandbox" in c) fail("security: " + JSON.stringify([c.profile, c.hashline_enabled, c.sandbox]));
+    const warn = await page.$$eval("#ob-summary li.ob-warn", ls => ls.map(l => l.textContent));
+    if (!warn.some(w => /Restrict to the workspace stays on/.test(w))) fail("no word on the profile keeping it: " + JSON.stringify(warn));
+    ok("/onboard: Customize takes the profile out and saves hashline off; security's restrict stays on, and says so; no sandbox block written");
+
+    if (failures) throw new Error(failures + " failure(s)");
+    console.log("webui_onboard_e2e: OK");
+  } catch (e) {
+    if (!failures) console.log("FAIL: " + e.message);
+    console.log("---- gateway log (tail) ----\n" + gwLog.split("\n").slice(-25).join("\n"));
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+    for (const g of [A, B]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
+    modelSrv.close();
+    hubSrv.close();
+  }
+})();
