@@ -2446,6 +2446,11 @@
   .ob-summary .ob-warn{color:var(--warn)}
   .ob-summary[hidden]{display:none}
   .ob-step-h:focus{outline:none}
+  /* /?setup: the wizard alone, filling the frame of the page that hosts it */
+  html.ob-hosted #onboard-overlay{background:var(--surface);padding:0;align-items:flex-start}
+  html.ob-hosted #onboard-card{width:100%;max-width:680px;max-height:100vh;border:0;border-radius:0;box-shadow:none}
+  /* the window around it has the title and the close button */
+  html.ob-hosted #onboard-head{display:none}
   #ob-prof-more .ob-check{align-items:flex-start;font-size:12.5px;color:var(--text-2);margin-top:.5rem}
   #ob-prof-more .ob-check input{margin-top:.15rem}
 
@@ -4376,6 +4381,7 @@
       <p class="ob-sub" id="ob-done-lead"></p>
       <ul class="ob-summary" id="ob-summary"></ul>
       <p class="ob-note" id="ob-restart-note"></p>
+      <p class="ob-note" id="ob-shared-note" hidden>Setup is recorded as done in config.json, for the CLI, the desktops and Studio too: none of them opens it again on its own.</p>
     </section>
 
     <div id="onboard-err" class="ob-err" role="alert" hidden></div>
@@ -5349,7 +5355,10 @@ const icon = name => '<svg class="ic" aria-hidden="true"><use href="#i-' + name 
        reverse-proxy + mTLS path documented in docs/gateway.md.
 */
 const GW_TOKEN_KEY = "pasclaw.gw_token.v1";
-function gwToken()           { try { return localStorage.getItem(GW_TOKEN_KEY) || ""; } catch { return ""; } }
+/* The web desktop keeps the same gateway's token under its own key: either
+   page uses the other's when it has none (the desktop's Setup window is
+   this page). */
+function gwToken()           { try { return localStorage.getItem(GW_TOKEN_KEY) || localStorage.getItem("pasclaw.gw.token") || ""; } catch { return ""; } }
 function gwSetToken(t)       { try { localStorage.setItem(GW_TOKEN_KEY, t); } catch {} }
 function gwClearToken()      { try { localStorage.removeItem(GW_TOKEN_KEY); } catch {} }
 function promptForToken(msg) {
@@ -15014,6 +15023,30 @@ const OB_LABEL = { "heartbeat.interval_mins": "Heartbeat every" };
    operator's), and any list (providers, MCP servers: never thrown away to
    let a profile's apply). */
 const OB_PROFILE_KEEP = /^(auto_router\.|gateway\.|default_provider$|default_model$)/;
+/* Setup inside another page: /?setup=<client> is the wizard alone, for
+   the web desktop's Setup window (and any client that shows a web page).
+   Closing it, or Start chatting, tells the page around it, which closes
+   the window; what it records as done is by that client. */
+const OB_HOSTED = (() => { try { return new URLSearchParams(location.search).has("setup"); } catch { return false; } })();
+const OB_CLIENT = (() => {
+  try { const c = (new URLSearchParams(location.search).get("setup") || "").toLowerCase(); return /^[a-z0-9-]{1,32}$/.test(c) ? c : "web"; }
+  catch { return "web"; }
+})();
+function obTell(event) {
+  try { if (window.parent !== window) window.parent.postMessage({ type: "pasclaw-setup", event }, location.origin); } catch {}
+}
+/* Done, for every client (config.json's "onboarding"): none opens setup
+   on its own again. Once an opening. */
+async function obMarkDone() {
+  if (ob.marked) return;
+  ob.marked = true;
+  try {
+    const r = await gwFetch("/v1/onboarding", { method: "POST", headers: { "content-type": "application/json" },
+                                                body: JSON.stringify({ by: OB_CLIENT }) });
+    $("#ob-shared-note").hidden = !r.ok;
+    if (r.ok) obTell("done");
+  } catch {}
+}
 const ob = { cat: [], cfg: {}, step: "provider", prov: "", pick: "stock", custom: false, custom0: false,
   profiles: null, profActive: "", conflicts: [], dir: null, mem: null, memWas: null, kbSent: new Set(),
   log: {}, warn: [], restart: false, busy: false, seq: 0, mseq: 0, dseq: 0, keyNew: false, opener: null };
@@ -15295,7 +15328,7 @@ async function obGo(step) {
   const last = step === "done";
   $("#ob-back").hidden = obSteps().indexOf(step) <= 0;
   $("#onboard-skip").hidden = last;
-  $("#ob-settings").hidden = !last;
+  $("#ob-settings").hidden = !last || OB_HOSTED;
   $("#onboard-next").textContent = last ? "Start chatting" : "Save & continue";
   h.focus();
   const enter = { model: obEnterModel, profile: obEnterProfile, custom: obEnterCustom, mcp: obEnterMcp,
@@ -15305,7 +15338,10 @@ async function obGo(step) {
 function obNextStep() { const s = obSteps(); return s[s.indexOf(ob.step) + 1] || "done"; }
 async function obNext() {
   if (ob.busy) return;
-  if (ob.step === "done") { obHide(); showTab("chat"); const m = $("#m"); if (m) m.focus(); return; }
+  if (ob.step === "done") {
+    if (OB_HOSTED) { obTell("chat"); return; }
+    obHide(); showTab("chat"); const m = $("#m"); if (m) m.focus(); return;
+  }
   const save = { provider: obSaveProvider, model: obSaveModel, profile: obSaveProfile, custom: obSaveCustom,
                  mcp: obSaveMcp, memory: obSaveMemory, safety: obSaveSafety }[ob.step];
   const btn = $("#onboard-next"), seq = ob.seq;
@@ -15742,6 +15778,7 @@ const obSaveSafety = () => obSaveRows($("#ob-safety"), "safety");
 const OB_LOG_NAMES = { provider: "Provider", model: "Model", profile: "Profile", custom: "Settings", mcp: "MCP servers",
                        memory: "Memory", kb: "Knowledge base", safety: "Safety" };
 function obEnterDone() {
+  obMarkDone();
   const ul = $("#ob-summary"), keys = Object.keys(OB_LOG_NAMES).filter(k => ob.log[k]);
   ul.textContent = "";
   for (const k of keys) {
@@ -15761,7 +15798,8 @@ function obEnterDone() {
 /* ----- open and close ----- */
 async function obShow() {
   const seq = ++ob.seq;
-  Object.assign(ob, { step: "provider", prov: "", profiles: null, profActive: "", picked: false, dir: null, mem: null, memWas: null,
+  $("#ob-shared-note").hidden = true;
+  Object.assign(ob, { marked: false, step: "provider", prov: "", profiles: null, profActive: "", picked: false, dir: null, mem: null, memWas: null,
     kbSent: new Set(), log: {}, warn: [], restart: false, busy: false, keyNew: false, custom: false, custom0: false, pick: "stock" });
   if ($("#onboard-overlay").hidden) ob.opener = document.activeElement;
   for (const sec of document.querySelectorAll("#onboard-card .ob-step")) sec.hidden = true;
@@ -15787,6 +15825,7 @@ async function obShow() {
 }
 function obHide() {
   const o = $("#onboard-overlay");
+  if (OB_HOSTED) { obTell("close"); return; }
   if (o.hidden) return;
   o.hidden = true;
   ob.seq++;
@@ -15841,17 +15880,13 @@ $("#onboard-overlay").addEventListener("keydown", e => {
    Keyless kinds (Ollama/vLLM local, relay) are usable as configured. */
 async function maybeOnboard() {
   try {
-    const c = await (await gwFetch("/v1/config", undefined)).json();
-    const provs = Array.isArray(c.providers) ? c.providers : [];
-    const cat = await obLoadCatalog();
-    const usable = provs.some(p => {
-      if (!p) return false;
-      const spec = cat.find(s => s.kind === (p.kind || p.name));
-      if (!spec) return !!(p.api_key || p.api_base);   // unknown kind: best effort
-      if (spec.needs_key) return !!(p.api_key && p.api_key !== "");
-      return true;   // keyless (local/relay) -- works without a key
-    });
-    if (!usable) obShow();
+    const r = await gwFetch("/v1/onboarding");
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.usable) return;
+    // Setup done elsewhere (the CLI, a desktop, Studio): say so, don't push it.
+    if (!j.done) obShow();
+    else sysNote("No provider can be used yet. <b>/onboard</b> or Settings › <b>Run setup</b> sets one up.");
   } catch (_) { /* offline / auth wall -- don't force the wizard */ }
 }
 
@@ -17189,8 +17224,10 @@ initContext();
 rcInit();
 // Restore the tab named in the URL hash (deep link / reload / bookmark).
 // No hash leaves the markup default (Chat) active untouched.
-if (location.hash.slice(1)) showTab(location.hash.slice(1));
+if (location.hash.slice(1) && !OB_HOSTED) showTab(location.hash.slice(1));
+if (OB_HOSTED) document.documentElement.classList.add("ob-hosted");
 (async () => {
+  if (OB_HOSTED) return;   // the wizard alone: no chats behind it
   await refreshSessions();
   /* The newest chat is only the default: a chat opened while the list was
      loading (a click, a project's conversation) stays open, and so does a
@@ -17199,8 +17236,7 @@ if (location.hash.slice(1)) showTab(location.hash.slice(1));
   if (sessions.length > 0) activateSession(sessions[0].id);
   else newSession();
 })();
-maybeOnboard();
-m.focus();
+if (OB_HOSTED) obShow(); else { maybeOnboard(); m.focus(); }
 
 /* ===== KB tab implementation =====
    tabLoaders.kb runs setupKbTab once; tabHooks.kb reloads on each later

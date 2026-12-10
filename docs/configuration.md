@@ -199,6 +199,7 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 |---|---|---|
 | `default_provider` | `"anthropic"` | Name of the entry in `providers[]` used when nothing overrides. |
 | `default_model` | `"claude-opus-4-7"` | Default model id passed to the provider. |
+| `onboarding` | *(none)* | `{"done_at", "by"}`: setup finished, when and by which client (`cli`, `web`, `desktop`, `studio`, `fmx-desktop`). Written by `pasclaw onboard` and each client's setup; while it is there no client opens setup on its own. Remove it to have the next one offer setup again. |
 | `fallbacks` | `[]` | Names of provider entries to walk on `429`/`5xx`/network error from the primary. Edit the array in `config.json` directly. |
 | `provider_retry_attempts` | `2` | Same-provider retries on `408`/`429`/`5xx` before the fallback walk. `0` turns them off. See [Providers → Retries](./providers.md#retries). |
 | `provider_retry_backoff_ms` | `750` | Wait before the first retry, doubling each time; a longer wait the provider asks for (`Retry-After`, Gemini's `RetryInfo`) wins. |

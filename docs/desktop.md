@@ -27,6 +27,13 @@ Open <http://127.0.0.1:8088/desktop>. The full agent chat + configuration
 surface is still at `/`, and opens inside the desktop as a window: Menu →
 **Agent Console**.
 
+Menu → **Set up PasClaw...** opens setup in a window: the web UI's wizard
+(provider and key, model, profile, MCP servers, memory, safety; see
+[Gateway → Setup](gateway.md#setup)). It opens by itself on a gateway with
+no provider it can use where setup was never done, by this or any other
+client or `pasclaw onboard`. Finishing it records setup done by `desktop`;
+**Start chatting** opens Ask.
+
 For the native client, see [`desktop/README.md`](../desktop/README.md).
 
 ---
