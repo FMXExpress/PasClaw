@@ -1513,6 +1513,26 @@
     border-top:1px solid var(--border)}
   .mcp-panel-foot .mcp-panel-msg{margin-right:auto;font-size:12.5px;color:var(--text-3)}
   .mcp-panel-foot .mcp-panel-msg.err{color:var(--danger)}
+  /* The directory: pasclaw.dev's MCP servers, to view and add. */
+  .mcp-dir .mcp-sec-head{align-items:center}
+  .mcp-dir-refresh{margin-left:auto;padding:.2rem .55rem;font-size:12px;gap:.3rem}
+  .mcp-dir-refresh.busy svg.ic{animation:mcpSpin .8s linear infinite}
+  .mcp-dir-src{margin:.3rem 0 .55rem;font-size:12.5px;line-height:1.45;color:var(--text-3)}
+  .mcp-dir-src.warn{color:var(--text-2)}
+  .mcp-dir-src a{color:inherit}
+  .mcp-dir-q{display:block;width:100%;box-sizing:border-box;margin:0 0 .6rem}
+  .mcp-dir-list{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);min-width:0}
+  .mcp-dir-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.2rem .75rem;align-items:center;padding:.6rem .8rem}
+  .mcp-dir-row+.mcp-dir-row{border-top:1px solid var(--border)}
+  .mcp-dir-l1{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;min-width:0}
+  .mcp-dir-l1 b{font-size:13px;font-weight:600;color:var(--text)}
+  .mcp-dir-l1 code{font:12px/1.4 var(--mono);color:var(--text-3)}
+  .mcp-dir-row p{margin:.15rem 0 0;font-size:12.5px;line-height:1.45;color:var(--text-2)}
+  .mcp-dir-acts{display:flex;align-items:center;gap:.35rem}
+  .mcp-dir-acts a{font-size:12px;color:var(--text-3)}
+  .mcp-dir-acts a:hover{color:var(--text)}
+  .mcp-dir-acts .icon-btn{padding:.2rem .6rem;font-size:12px}
+  .mcp-dir-empty{padding:.75rem .8rem;font-size:12.5px;color:var(--text-3)}
   .mcp-cat{margin:.8rem .8rem 0;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
   .mcp-cat>summary{cursor:pointer;padding:.5rem .75rem;font-size:12.5px;font-weight:500;color:var(--text-2)}
   .mcp-cat-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--border);max-height:18rem;overflow:auto}
@@ -3542,6 +3562,18 @@
         <section class="mcp-sec" aria-labelledby="mcp-servers-h">
           <div class="mcp-sec-head"><h3 id="mcp-servers-h">Servers</h3><span class="n" id="mcp-servers-n"></span></div>
           <div class="mcp-list" id="mcp-list"><div class="mcp-msg">Loading servers…</div></div>
+        </section>
+
+        <!-- The pasclaw.dev MCP directory (GET /v1/mcp/directory, cached by
+             the gateway): search it, view a server on the site, Add one --
+             its own record fills the Add form. Refresh reads the directory
+             again. -->
+        <section class="mcp-sec mcp-dir" id="mcp-dir" aria-labelledby="mcp-dir-h">
+          <div class="mcp-sec-head"><h3 id="mcp-dir-h">Directory</h3><span class="n" id="mcp-dir-n"></span>
+            <button type="button" class="icon-btn mcp-dir-refresh" id="mcp-dir-refresh" title="Read the directory again, not the copy the gateway keeps"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button></div>
+          <p class="mcp-dir-src" id="mcp-dir-src">Loading the directory…</p>
+          <input type="search" class="mcp-dir-q" id="mcp-dir-q" autocomplete="off" placeholder="Search the directory: games, docs, database…" aria-label="Search the directory">
+          <div class="mcp-dir-list" id="mcp-dir-list" role="list"></div>
         </section>
       </div>
     </div>
@@ -16840,9 +16872,11 @@ function setupMcpTab() {
     mcpRefresh(false);
   });
   $("#tab-mcp").addEventListener("click", e => {
-    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin]");
+    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin],[data-mcp-dir-add],[data-mcp-tools]");
     if (!t) return;
-    if (t.matches("[data-mcp-signin]")) mcpSignIn(t.dataset.mcpSignin);
+    if (t.matches("[data-mcp-dir-add]")) mcpDirAdd(t.dataset.mcpDirAdd, t);
+    else if (t.matches("[data-mcp-tools]")) mcpRefreshTools(t.dataset.mcpTools, t);
+    else if (t.matches("[data-mcp-signin]")) mcpSignIn(t.dataset.mcpSignin);
     else if (t.matches("[data-mcp-settings]")) { e.preventDefault(); mcpOpenSettings(); }
     else if (t.matches("[data-mcp-retry]")) mcpRefresh(false);
     else if (t.matches("[data-mcp-add]")) mcpOpenPanel(null);
@@ -16859,7 +16893,10 @@ function setupMcpTab() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) mcpStop(); else if (mcpTabActive()) mcpRefresh(false);
   });
+  $("#mcp-dir-refresh").addEventListener("click", () => mcpDirLoad(true));
+  $("#mcp-dir-q").addEventListener("input", () => mcpDirRender());
   mcpRefresh(true);
+  mcpDirLoad(false);
 }
 function mcpStop() { const ui = mcpUI(); clearTimeout(ui.timer); ui.timer = null; }
 
@@ -16929,6 +16966,9 @@ function mcpGroupTools(servers, tools) {
 
 function mcpRender(servers, tools) {
   const ui = mcpUI(), box = $("#mcp-list");
+  /* the directory marks what is added already */
+  const names = servers.filter(s => s && !s.removed).map(s => String(s.name || "").toLowerCase());
+  if (names.join("\n") !== (ui.names || []).join("\n")) { ui.names = names; if (ui.dir) mcpDirRender(); }
   const sig = JSON.stringify([servers, tools && tools.map(t => [t && t.name, t && t.description])]);
   if (sig === ui.sig) return;
   ui.sig = sig;
@@ -16995,6 +17035,16 @@ function mcpRow(s, st, tools) {
     rm.appendChild(mcpEl("span", null, "Remove"));
     rm.setAttribute("aria-label", "Remove " + name);
     if (s.state) rm.dataset.running = "1";
+    /* its tools listed again: a server that changed them is not left on
+       the list the gateway keeps (POST /v1/mcp/refresh) */
+    if (s.enabled && mcpUI().live && st !== "connecting") {
+      const rt = mcpEl("button", "icon-btn mcp-rt");
+      rt.type = "button"; rt.dataset.mcpTools = name; rt.innerHTML = icon("refresh");
+      rt.appendChild(mcpEl("span", null, "Refresh tools"));
+      rt.setAttribute("aria-label", "Refresh " + name + "'s tools");
+      rt.title = "Connect again and list its tools afresh, for a server that changed them";
+      acts.appendChild(rt);
+    }
     acts.append(ed, rm);
     l1.appendChild(acts);
   }
@@ -17501,6 +17551,138 @@ function mcpSavedText(j, verb, name) {
   return { text: t, cls: later.length || (m && m.pending) ? "warn" : "ok" };
 }
 
+/* ===== The directory =====
+   pasclaw.dev's MCP directory, as the gateway keeps it (GET
+   /v1/mcp/directory): read once, then from the gateway's copy for six
+   hours -- Refresh reads it again. Searched here, as typed: every word in
+   the name, slug, summary, category or tags. A server's page on the site
+   is its View; Add reads its own record (GET /v1/mcp/directory/<slug>)
+   and opens the Add form filled from it. Names, summaries and errors come
+   from the directory: textContent only. */
+async function mcpDirLoad(refresh) {
+  const ui = mcpUI(), btn = $("#mcp-dir-refresh"), seq = (ui.dirSeq = (ui.dirSeq || 0) + 1);
+  btn.classList.add("busy"); btn.disabled = true;
+  if (refresh || !ui.dir) $("#mcp-dir-src").textContent = refresh ? "Reading the directory again…" : "Loading the directory…";
+  let j = null;
+  try {
+    const r = await gwFetch("/v1/mcp/directory" + (refresh ? "?refresh=1" : ""), { noPrompt: true });
+    j = r.ok ? await r.json() : { servers: [], source: "none", error: "HTTP " + r.status };
+  } catch { j = { servers: [], source: "none", error: "the gateway could not be reached" }; }
+  if (seq !== ui.dirSeq) return;
+  btn.classList.remove("busy"); btn.disabled = false;
+  ui.dir = j;
+  mcpDirRender();
+}
+/* "read 5 min ago" */
+function mcpDirAge(at) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - Number(at || 0)));
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 172800) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+/* Where the list came from, in words: the directory, the copy kept from
+   it when it can't be read now, or the servers PasClaw comes with. */
+function mcpDirSource(j) {
+  const n = (j.servers || []).length, site = String(j.site || "https://pasclaw.dev");
+  const host = site.replace(/^https?:\/\//i, "");
+  if (j.source === "hub") return { warn: false, text: n + (n === 1 ? " server" : " servers") + " from " + host + ", read " + mcpDirAge(j.fetched_at) + "." };
+  if (j.source === "cache") return { warn: true, text: "The directory couldn't be read (" + (j.error || "no answer") + "): the list read " + mcpDirAge(j.fetched_at) + " is shown." };
+  if (j.source === "built-in") return { warn: true, text: "The directory couldn't be read (" + (j.error || "no answer") + "): the " + n + " servers PasClaw comes with are shown." };
+  return { warn: true, text: "The directory couldn't be loaded (" + (j.error || "no answer") + ")." };
+}
+function mcpDirMatches(sv, q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [sv.slug, sv.name, sv.summary, sv.category].concat(Array.isArray(sv.tags) ? sv.tags : [])
+    .map(x => String(x || "").toLowerCase()).join(" ");
+  return words.every(w => hay.includes(w));
+}
+function mcpDirTransport(t) {
+  t = String(t || "").toLowerCase();
+  return t === "stdio" ? ["stdio", "Started as a command on the gateway's machine"]
+       : t === "sse" ? ["SSE", "Reached at a URL; answers stream as server-sent events"]
+       : ["HTTP", "Reached at a URL"];
+}
+function mcpDirRender() {
+  const ui = mcpUI(), j = ui.dir;
+  if (!j) return;
+  const list = $("#mcp-dir-list"), src = $("#mcp-dir-src"), q = $("#mcp-dir-q").value.trim();
+  const said = mcpDirSource(j);
+  src.textContent = said.text;
+  src.classList.toggle("warn", said.warn);
+  const all = Array.isArray(j.servers) ? j.servers : [];
+  const shown = all.filter(sv => sv && sv.slug && mcpDirMatches(sv, q));
+  $("#mcp-dir-n").textContent = all.length ? (q ? shown.length + " of " + all.length : String(all.length)) : "";
+  const added = new Set(ui.names || []);
+  const site = String(j.site || "").replace(/\/+$/, "");
+  list.textContent = "";
+  for (const sv of shown) {
+    const slug = String(sv.slug), row = mcpEl("div", "mcp-dir-row"), main = mcpEl("div"), l1 = mcpEl("div", "mcp-dir-l1");
+    row.setAttribute("role", "listitem");
+    row.dataset.slug = slug;
+    const [tl, tt] = mcpDirTransport(sv.transport), tag = mcpEl("span", "mcp-tag plain", tl);
+    tag.title = tt;
+    l1.append(mcpEl("b", null, String(sv.name || slug)), mcpEl("code", null, slug), tag);
+    main.appendChild(l1);
+    if (sv.summary) main.appendChild(mcpEl("p", null, String(sv.summary)));
+    const acts = mcpEl("div", "mcp-dir-acts");
+    /* its page on the site (a bundled one, the directory unread, has none) */
+    if (site && j.source !== "built-in" && /^https?:\/\//i.test(site)) {
+      const a = mcpEl("a", null, "View");
+      a.href = site + "/mcp/" + encodeURIComponent(slug);
+      a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.setAttribute("aria-label", "View " + (sv.name || slug) + " in the directory");
+      acts.appendChild(a);
+    }
+    if (added.has(slug.toLowerCase())) {
+      acts.appendChild(Object.assign(mcpEl("span", "mcp-tag ok", "Added"), { title: "A server of this name is in config.json" }));
+    } else {
+      const b = mcpEl("button", "icon-btn", "Add");
+      b.type = "button"; b.dataset.mcpDirAdd = slug;
+      b.setAttribute("aria-label", "Add " + (sv.name || slug));
+      acts.appendChild(b);
+    }
+    row.append(main, acts);
+    list.appendChild(row);
+  }
+  if (!shown.length)
+    list.appendChild(mcpEl("div", "mcp-dir-empty", all.length ? "No server in the directory matches “" + q + "”." : "No servers to show."));
+}
+/* Add: the server's own record, then the Add form filled from it. */
+async function mcpDirAdd(slug, btn) {
+  const was = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Reading…"; }
+  let r = null, j = null;
+  try {
+    r = await gwFetch("/v1/mcp/directory/" + encodeURIComponent(slug), { noPrompt: true });
+    j = await r.json().catch(() => null);
+  } catch {}
+  if (btn) { btn.disabled = false; btn.textContent = was; }
+  if (!r || !r.ok || !j) {
+    mcpFlash("err", "Couldn't read “" + slug + "” from the directory: " + ((j && j.error) || (r ? "HTTP " + r.status : "the gateway could not be reached")) + ".");
+    return;
+  }
+  await mcpOpenPanel(null, mcpFromCatalog(j), { from: "the directory", docs: String(j.docs || ""), title: String(j.display_name || j.name || slug) });
+  const p = $("#mcp-panel");
+  if (p && !p.hidden) p.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+/* Refresh tools: the server connected again and its tools listed afresh. */
+async function mcpRefreshTools(name, btn) {
+  if (btn) btn.disabled = true;
+  let r = null, j = null;
+  try {
+    r = await gwFetch("/v1/mcp/refresh", { method: "POST", noPrompt: true,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    j = await r.json().catch(() => null);
+  } catch {}
+  if (btn) btn.disabled = false;
+  if (r && r.ok) mcpFlash("ok", "Listing “" + name + "”'s tools again. Its tools are back when it is ready.");
+  else mcpFlash("err", "Couldn't refresh “" + name + "”'s tools: " + ((j && j.error) || (r ? "HTTP " + r.status : "the gateway could not be reached")) + ".");
+  mcpRefresh(false);
+}
+
 async function mcpCatalog() {
   const ui = mcpUI();
   if (ui.catalog) return ui.catalog;
@@ -17529,7 +17711,7 @@ function mcpClosePanel(focusAdd) {
   if (focusAdd) $("#mcp-add").focus();
 }
 /* Open the panel: name null adds a server, a name edits that one. */
-async function mcpOpenPanel(name, preset) {
+async function mcpOpenPanel(name, preset, from) {
   const ui = mcpUI(), p = $("#mcp-panel");
   let cfg;
   try { cfg = await mcpLoadConfig(); }
@@ -17549,37 +17731,49 @@ async function mcpOpenPanel(name, preset) {
   x.setAttribute("aria-label", "Close"); x.addEventListener("click", () => mcpClosePanel(true));
   head.append(h, x);
   p.appendChild(head);
-  if (!orig) {
-    /* Start from the bundled catalog. */
+  if (!orig && !preset) {
+    /* Start from the directory (the bundled catalog when it can't be had):
+       Use reads the server's own record, as the Directory's Add does. */
     const det = mcpEl("details", "mcp-cat");
     det.id = "mcp-cat";
-    det.appendChild(mcpEl("summary", null, "Start from the catalog"));
+    det.appendChild(mcpEl("summary", null, "Start from the directory"));
     const ul = mcpEl("ul", "mcp-cat-list");
     det.appendChild(ul);
     p.appendChild(det);
-    mcpCatalog().then(cat => {
-      det.querySelector("summary").textContent = cat.length ? "Start from the catalog (" + cat.length + ")" : "Start from the catalog (not available)";
-      for (const c of cat) {
+    (async () => {
+      if (!ui.dir) await mcpDirLoad(false);
+      const dir = (ui.dir && Array.isArray(ui.dir.servers)) ? ui.dir.servers.filter(sv => sv && sv.slug) : [];
+      det.querySelector("summary").textContent = dir.length ? "Start from the directory (" + dir.length + ")" : "Start from the directory (not available)";
+      for (const sv of dir) {
         const li = mcpEl("li", "mcp-cat-row"), txt = mcpEl("div");
-        li.dataset.name = String(c.name || "");
-        txt.append(mcpEl("b", null, String(c.name || "")), mcpEl("p", null, String(c.description || "")));
+        li.dataset.name = String(sv.slug);
+        txt.append(mcpEl("b", null, String(sv.name || sv.slug)), mcpEl("p", null, String(sv.summary || "")));
         const use = mcpEl("button", "icon-btn", "Use");
-        use.type = "button"; use.setAttribute("aria-label", "Use " + c.name);
-        use.addEventListener("click", () => mcpOpenPanel(null, mcpFromCatalog(c)));
-        li.append(txt, use, mcpEl("code", "mcp-cmd", [c.cmd, c.args].filter(Boolean).join(" ")));
-        if (c.requires_oauth) li.appendChild(mcpEl("p", null, "Asks you to sign in on its site once it is added."));
-        else if (c.env_var) li.appendChild(mcpEl("p", null, "Reads its token from $" + c.env_var + " on the gateway."));
+        use.type = "button"; use.setAttribute("aria-label", "Use " + (sv.name || sv.slug));
+        use.addEventListener("click", () => mcpDirAdd(String(sv.slug), use));
+        li.append(txt, use);
         ul.appendChild(li);
       }
-    });
+    })();
   }
   const form = mcpServerForm({ item, orig, others, idp: "mcp-f", eager: false,
                                onChange: () => { msg.textContent = ""; msg.className = "mcp-panel-msg"; } });
   form.node.id = "mcp-form";
   p.appendChild(form.node);
   if (preset) {
-    const note = preset.env ? "Prefilled from the catalog. The token is not stored here: " + preset.env.replace(/^[^=]*=/, "") + " is read when the gateway starts." : "Prefilled from the catalog.";
-    form.node.prepend(Object.assign(mcpEl("p", "set-f wide mcp-env-note", note), { id: "mcp-preset-note" }));
+    const src = from && from.from ? from.from : "the catalog";
+    const note = mcpEl("p", "set-f wide mcp-env-note"), line = mcpEl("span");
+    note.id = "mcp-preset-note";
+    /* one line: the note's own layout stacks its children */
+    line.textContent = "Prefilled from " + src + (from && from.title ? " (" + from.title + ")" : "") + "." +
+      (preset.env ? " The token is not stored here: " + preset.env.replace(/^[^=]*=/, "") + " is read when the gateway starts." : "");
+    if (from && /^https?:\/\//i.test(from.docs || "")) {
+      const a = mcpEl("a", null, "Its docs");
+      a.href = from.docs; a.target = "_blank"; a.rel = "noopener noreferrer";
+      line.append(" ", a, ".");
+    }
+    note.appendChild(line);
+    form.node.prepend(note);
   }
   const foot = mcpEl("div", "mcp-panel-foot"), msg = mcpEl("span", "mcp-panel-msg");
   msg.setAttribute("role", "status");
