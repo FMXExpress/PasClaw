@@ -15009,8 +15009,11 @@ const OB_CUSTOM = ["web_fetch_enabled", "hashline_enabled", "promptware_enabled"
 const OB_SAFETY = ["shell_backend", "shell_backend_docker.image", "sandbox.restrict_to_workspace",
   "checkpoints_enabled", "stats_collection_enabled", "heartbeat.enabled", "heartbeat.interval_mins"];
 const OB_LABEL = { "heartbeat.interval_mins": "Heartbeat every" };
-/* The model step sets the router: a profile's reset leaves it alone. */
-const OB_PROFILE_KEEP = /^auto_router\./;
+/* What a profile's reset leaves alone: the router (the model step sets
+   it), the provider, model and gateway (the first steps' and the
+   operator's), and any list (providers, MCP servers: never thrown away to
+   let a profile's apply). */
+const OB_PROFILE_KEEP = /^(auto_router\.|gateway\.|default_provider$|default_model$)/;
 const ob = { cat: [], cfg: {}, step: "provider", prov: "", pick: "stock", custom: false, custom0: false,
   profiles: null, profActive: "", conflicts: [], dir: null, mem: null, memWas: null, kbSent: new Set(),
   log: {}, warn: [], restart: false, busy: false, seq: 0, mseq: 0, dseq: 0, keyNew: false, opener: null };
@@ -15077,6 +15080,11 @@ function obEff(path) {
   if (pv !== undefined) return pv;
   const f = obField(path);
   return f ? f.def : undefined;
+}
+/* Set by config.json or the profile, not left at the default. */
+function obChosen(path) {
+  return obGet(ob.cfg, path) !== undefined ||
+         (!!obProfileNow() && obProfileValues(obProfileNow())[path] !== undefined);
 }
 const obLabelOf = (path, f) => OB_LABEL[path] || (f ? f.label : path);
 function obShowVal(v, f) {
@@ -15515,7 +15523,7 @@ function obPaintSets() {
   for (const k of keys) {
     const li = obEl("li"), mine = obGet(ob.cfg, k);
     li.append(obEl("code", null, k), document.createTextNode(" " + JSON.stringify(vals[k])));
-    if (mine !== undefined && !obSame(mine, vals[k]) && !OB_PROFILE_KEEP.test(k)) {
+    if (mine !== undefined && !obSame(mine, vals[k]) && !OB_PROFILE_KEEP.test(k) && !Array.isArray(mine) && !Array.isArray(vals[k])) {
       ob.conflicts.push(k);
       li.appendChild(obEl("span", "ob-conf", " config.json: " + JSON.stringify(mine)));
     }
@@ -15639,12 +15647,13 @@ async function obEnterMemory() {
   // From config.json (and the profile): what the next start runs with.
   const s = obSpec(), e = obProviders(ob.cfg).find(p => p.name === String(ob.cfg.default_provider || ""));
   const kind = String((e && (e.kind || e.name)) || (s && s.kind) || "").toLowerCase();
-  const backend = ob.cfg.rerank_search_enabled ? String(ob.cfg.rerank_backend || "auto") : "off";
+  // Reranking as in effect: config.json's, else the profile's, else off.
+  const backend = obEff("rerank_search_enabled") ? String(obEff("rerank_backend") || "auto") : "off";
   ob.memWas = { vector: obEff("vector_search_enabled") !== false, backend };
   $("#ob-mem-vector").checked = ob.memWas.vector;
-  // Never chosen: a cloud model reranks best, a self-hosted one is spared.
-  $("#ob-mem-backend").value = ob.cfg.rerank_search_enabled !== undefined ? backend
-                             : OB_LOCAL_KINDS.includes(kind) ? "local" : "llm";
+  // Chosen by neither: a cloud model reranks best, a self-hosted one is spared.
+  const chosen = ["rerank_search_enabled", "rerank_backend"].some(obChosen);
+  $("#ob-mem-backend").value = chosen ? backend : OB_LOCAL_KINDS.includes(kind) ? "local" : "llm";
   obMemNote();
   obFillRows($("#ob-mem-more"), ["memory_distill_enabled"]);
 }
@@ -15659,9 +15668,15 @@ async function obSaveMemory() {
   const dlEmbed = vector && !st.embed_provisioned, dlRerank = (backend === "local" || backend === "auto") && !st.rerank_provisioned;
   const said = [];
   if (vector !== ob.memWas.vector || backend !== ob.memWas.backend || dlEmbed || dlRerank) {
-    const body = { vector_search_enabled: vector, rerank_search_enabled: backend !== "off",
-                   rerank_backend: backend === "off" ? "auto" : backend, download_embed: dlEmbed, download_rerank: dlRerank };
-    if (!ob.cfg.rerank_model) body.rerank_model = "bge-reranker-base";
+    // Only what changed: the route keeps a key left out as config.json has
+    // it, so one the profile sets stays the profile's.
+    const body = { download_embed: dlEmbed, download_rerank: dlRerank };
+    if (vector !== ob.memWas.vector) body.vector_search_enabled = vector;
+    if (backend !== ob.memWas.backend) {
+      body.rerank_search_enabled = backend !== "off";
+      if (backend !== "off") body.rerank_backend = backend;
+      if ((backend === "local" || backend === "auto") && !obEff("rerank_model")) body.rerank_model = "bge-reranker-base";
+    }
     const r = await gwFetch("/v1/memory/provision", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error("Memory settings not saved: " + ((j.error && (j.error.message || j.error)) || "HTTP " + r.status));

@@ -349,6 +349,47 @@ async function startGateway(cfg, tag) {
     if (!warn.some(w => /Restrict to the workspace stays on/.test(w))) fail("no word on the profile keeping it: " + JSON.stringify(warn));
     ok("/onboard: Customize takes the profile out and saves hashline off; security's restrict stays on, and says so; no sandbox block written");
 
+    /* ---- a profile of the operator's own: a key, a model, reranking ---- */
+    const PKEY = "sk-profile-secret-55", PTOK = "tok-profile-secret-66";
+    fs.mkdirSync(path.join(B.home, "profiles"), { recursive: true });
+    fs.writeFileSync(path.join(B.home, "profiles", "keyed.json"), JSON.stringify({
+      _description: "Mine: a key, another model, reranking with the chat model.",
+      providers: [{ name: "vllm", kind: "vllm", api_base: modelBase, api_key: PKEY, model: "other-model" }],
+      gateway: { token: PTOK }, default_model: "other-model",
+      rerank_search_enabled: true, rerank_backend: "llm", vector_search_enabled: false }));
+    const profJSON = await (await fetch(B.base + "/v1/profiles")).text();
+    if (profJSON.includes(PKEY) || profJSON.includes(PTOK)) fail("/v1/profiles gives a profile's secrets");
+    if (!/"keyed"/.test(profJSON)) fail("the operator's profile is not listed");
+    await page.goto(B.base + "/");
+    await page.fill("#m", "/onboard");
+    await page.press("#m", "Enter");
+    await atStep("Pick a provider");
+    await page.click("#onboard-skip");
+    await atStep("Pick a model");
+    await page.click("#onboard-skip");
+    await atStep("Pick a profile");
+    await until(async () => (await page.locator('input[name="ob-prof"][value="keyed"]').count()) === 1, "the keyed card");
+    await page.check('input[name="ob-prof"][value="keyed"]');
+    const keyedMore = await page.textContent("#ob-prof-more");
+    if (await page.locator("#ob-prof-reset").count()) fail("the profile's model or providers offered to clear from config.json: " + keyedMore);
+    if ((await page.content()).includes(PKEY)) fail("the page holds the profile's key");
+    await next();
+    await atStep("Add MCP servers");
+    c = disk(B);
+    if (c.profile !== "keyed" || c.default_model !== "big-model" || !(c.providers || []).some(p => p.name === "vllm")) fail("keyed: " + JSON.stringify([c.profile, c.default_model, c.providers]));
+    await page.click("#onboard-skip");
+    await atStep("Memory and knowledge");
+    await until(async () => (await page.inputValue("#ob-mem-backend")) === "llm", "the profile's reranking shown, at " + await page.inputValue("#ob-mem-backend"));
+    if (await page.isChecked("#ob-mem-vector")) fail("the profile's search off is shown on");
+    const memBefore = disk(B);
+    await next();
+    await atStep("Safety and background work");
+    c = disk(B);
+    if ("rerank_backend" in c || "rerank_search_enabled" in c) fail("the profile's reranking was written into config.json: " + JSON.stringify([c.rerank_search_enabled, c.rerank_backend]));
+    if ("rerank_model" in c && !("rerank_model" in memBefore)) fail("a reranker model was written for a chat-model reranker");
+    await page.keyboard.press("Escape");
+    ok("an operator's profile: its key and token masked on /v1/profiles and off the page; its model and providers not offered to clear; its llm reranking shown and left to it");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_onboard_e2e: OK");
   } catch (e) {

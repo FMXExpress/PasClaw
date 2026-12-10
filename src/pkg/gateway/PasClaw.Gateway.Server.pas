@@ -3428,9 +3428,9 @@ procedure TGatewayServer.HandleProfiles(AResp: TIdHTTPResponseInfo);
 var
   Specs: TProfileSpecArray;
   Bodies: TProfileBodyArray;
-  Root, Item, Layer: TJsonObject;
+  Root, Item: TJsonObject;
   Arr: TJsonArray;
-  Layers, Err, Home: string;
+  Layers, Err, Home, Masked: string;
   i, j: Integer;
 begin
   Home := GetHome;
@@ -3444,26 +3444,19 @@ begin
       Item.PutStr('name', Specs[i].Name);
       Item.PutStr('description', Specs[i].Description);
       Item.PutBool('builtin', SameText(Specs[i].Source, 'builtin'));
-      { each layer re-serialised: a user's file that does not parse is
-        left out rather than break the answer }
+      { Each layer with its secrets masked, as GET /v1/config masks them:
+        a user's profile may carry a provider key, the gateway token or
+        an MCP server's env. A layer that does not parse is left out
+        rather than break the answer. }
       Layers := '';
       Err := '';
       if ResolveProfileBodies(Home, Specs[i].Name, Bodies, Err) then
         for j := 0 to High(Bodies) do
         begin
-          Layer := nil;
-          try
-            try
-              Layer := TJsonObject.Parse(Bodies[j]);
-            except
-              Layer := nil;
-            end;
-            if Layer = nil then Continue;
-            if Layers <> '' then Layers := Layers + ',';
-            Layers := Layers + Layer.ToJSON;
-          finally
-            Layer.Free;
-          end;
+          Masked := MaskConfigSecretsJSON(Bodies[j]);
+          if Masked = '' then Continue;
+          if Layers <> '' then Layers := Layers + ',';
+          Layers := Layers + Masked;
         end;
       Item.PutRaw('layers', '[' + Layers + ']');
       if Err <> '' then Item.PutStr('error', Err);
