@@ -819,8 +819,8 @@ function TurnStatusText(const OpenTool: string; ElapsedMs: Int64): string;
    under Wine no TTimer in the app fired while they ran. *)
 function ThinkingDotOpacity(ElapsedMs: Int64; Dot: Integer): Single;
 
-(* "12k of 200k tokens · 6%", "... of the compaction point", or
-   "12k tokens". *)
+(* "12k of 200k tokens · 6%"; with no window known, where it compacts:
+   "12k tokens · window unknown, compacts at 80k (15%)"; or "12k tokens". *)
 function ContextTotalText(Total, Window: Int64; const Source: string): string;
 
 (* A part's line: "System prompt · 4,210 tokens · 2%". *)
@@ -3600,10 +3600,12 @@ function ContextTotalText(Total, Window: Int64; const Source: string): string;
 begin
   if Window <= 0 then
     Exit(FmtTokens(Total) + ' tokens');
+  { Window is the compaction threshold, not the model's window }
+  if Source = 'compaction' then
+    Exit(FmtTokens(Total) + ' tokens' + META_SEP + 'window unknown, compacts at ' +
+      FmtTokens(Window) + ' (' + TokenPercent(Total, Window) + ')');
   Result := FmtTokens(Total) + ' of ' + FmtTokens(Window) + ' tokens' + META_SEP +
     TokenPercent(Total, Window);
-  if Source = 'compaction' then
-    Result := Result + ' of the compaction point';
 end;
 
 function ContextCategoryLine(const Name: string; Tokens, Whole: Int64): string;
@@ -3618,9 +3620,8 @@ function ContextNoteText(const Source: string; Window: Int64; CmpEnabled: Boolea
 begin
   Result := '';
   if Source = 'compaction' then
-    Result := 'No context window is set for this model, so this is measured ' +
-      'against the compaction point (' + FmtTokens(Window) + '). Set context_window ' +
-      'in config.json to see all of it. '
+    Result := 'Window unknown, so compaction is at ' + FmtTokens(Window) +
+      '. Set context_window in config.json to follow the model''s window. '
   else if Source = 'unknown' then
     Result := 'No context window is set for this model and compaction is off. ';
   if CmpEnabled then
