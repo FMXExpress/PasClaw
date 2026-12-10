@@ -99,6 +99,15 @@ function reply(res, stream, content) {
   res.end("data: [DONE]\n\n");
 }
 const provider = http.createServer((req, res) => {
+  /* Only a chat request is a message sent. The gateway also asks this
+     provider for its model list (the model picker, a context window); that
+     is answered as a list, not counted -- counted as a turn with no user
+     text, one landing just after a held message read as "the message
+     went", and left unanswered as a list, it was asked again and again. */
+  if (!(req.method === "POST" && /\/chat\/completions$/.test(req.url))) {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ object: "list", data: [{ id: "m", object: "model", owned_by: "test" }] }));
+  }
   let raw = "";
   req.on("data", c => raw += c);
   req.on("end", () => {
