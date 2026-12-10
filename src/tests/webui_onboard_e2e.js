@@ -131,6 +131,10 @@ async function startGateway(cfg, tag) {
     mcp_servers: [{ name: "keep", cmd: "/bin/false", args: "", env: "TOKEN=${OB_SECRET}", enabled: false }] }, "first");
   const B = await startGateway({ providers: [{ name: "vllm", kind: "vllm", api_base: modelBase, api_key: "", model: "big-model" }],
     default_provider: "vllm", default_model: "big-model", tool_output_cap: 1000, condense_reversible: true }, "again");
+  /* C: never a provider, but set up already (by the CLI); D: a fresh one, for the web desktop. */
+  const C = await startGateway({ providers: [], default_provider: "", default_model: "",
+    onboarding: { done_at: "2026-12-01T09:00:00Z", by: "cli" } }, "done");
+  const D = await startGateway({ providers: [], default_provider: "", default_model: "" }, "desktop");
   const raw = g => fs.readFileSync(path.join(g.home, "config.json"), "utf8");
   const disk = g => JSON.parse(raw(g));
 
@@ -271,6 +275,7 @@ async function startGateway(cfg, tag) {
       if (!sum.some(l => l.startsWith(k))) fail("the summary lacks " + k + " " + JSON.stringify(sum));
     if (!sum.some(l => /TOKENED_KEY where the gateway runs/.test(l))) fail("the summary does not say where the key comes from");
     if (!/next starts/.test(await page.textContent("#ob-restart-note"))) fail("no restart note");
+    await until(async () => ((disk(A).onboarding || {}).by === "web") && await page.isVisible("#ob-shared-note"), "setup recorded as done by the web UI");
     await shot("7-done.png");
     await page.click("#onboard-next");
     await until(async () => !(await page.isVisible("#onboard-overlay")), "Start chatting closing it");
@@ -390,6 +395,53 @@ async function startGateway(cfg, tag) {
     await page.keyboard.press("Escape");
     ok("an operator's profile: its key and token masked on /v1/profiles and off the page; its model and providers not offered to clear; its llm reranking shown and left to it");
 
+    /* ---- setup done elsewhere: neither web client opens it by itself ---- */
+    const onb = await (await fetch(C.base + "/v1/onboarding")).json();
+    if (!onb.done || onb.by !== "cli" || onb.usable) fail("GET /v1/onboarding: " + JSON.stringify(onb));
+    await page.goto(C.base + "/");
+    await until(async () => /No provider can be used yet/.test(await page.textContent("#log")), "the note on a set-up gateway with no provider");
+    if (await page.isVisible("#onboard-overlay")) fail("the web UI opened setup though the CLI did it");
+    await page.goto(C.base + "/desktop");
+    await until(() => page.evaluate(() => typeof WINS !== "undefined" && document.querySelector("#taskbar") !== null), "the desktop");
+    await sleep(1500);
+    if (await page.evaluate(() => WINS.has("setup"))) fail("the web desktop opened setup though the CLI did it");
+    ok("set up by the CLI, no provider: the web UI says so instead of opening setup, and the web desktop leaves it shut");
+
+    /* ---- the web desktop: its Setup window is the web UI's wizard ---- */
+    await page.goto(D.base + "/desktop");
+    await until(() => page.evaluate(() => typeof WINS !== "undefined" && WINS.has("setup")), "the Setup window on a fresh gateway");
+    const frameOf = () => page.frames().find(f => /\?setup=desktop/.test(f.url()));
+    await until(() => !!frameOf(), "the setup page in the window");
+    const fr = frameOf();
+    const fStep = async t => until(async () => (await fr.textContent("#ob-step-h")) === t, "the desktop's setup at " + JSON.stringify(t));
+    await fStep("Pick a provider");
+    await fr.selectOption("#ob-provider", "vllm");
+    await fr.fill("#ob-base", modelBase);
+    await shot("9-desktop-setup.png");
+    await fr.click("#onboard-next");
+    await fStep("Pick a model");
+    if ((disk(D).providers || [])[0]?.api_base !== modelBase) fail("the desktop's setup did not save the provider");
+    for (const t of ["Pick a profile", "Add MCP servers", "Memory and knowledge", "Safety and background work", "You're set"]) {
+      await fr.click("#onboard-skip");
+      await fStep(t);
+    }
+    await until(() => (disk(D).onboarding || {}).by === "desktop", "setup recorded as done by the desktop");
+    if (await fr.isVisible("#ob-settings")) fail("Open Settings shows inside the desktop");
+    await fr.click("#onboard-next");
+    await until(() => page.evaluate(() => !WINS.has("setup") && WINS.has("shell")), "Start chatting closing Setup and opening Ask");
+    await page.click("#startbtn");
+    await page.click('#menu .mi:has-text("Set up PasClaw")');
+    await until(() => page.evaluate(() => WINS.has("setup")), "Setup from the menu");
+    await until(() => !!frameOf(), "the setup page again");
+    await until(async () => (await frameOf().textContent("#ob-step-h")) === "Pick a provider", "the menu's setup on its first step");
+    await frameOf().press("#ob-provider", "Escape");
+    await until(() => page.evaluate(() => !WINS.has("setup")), "Escape closing the Setup window");
+    await page.reload();
+    await until(() => page.evaluate(() => typeof WINS !== "undefined" && document.querySelector("#taskbar") !== null), "the desktop again");
+    await sleep(1500);
+    if (await page.evaluate(() => WINS.has("setup"))) fail("Setup opened again after it was done");
+    ok("the web desktop: Setup opens on a fresh gateway with the web UI's wizard, saves, is recorded by the desktop, Start chatting opens Ask; the menu reopens it, Escape closes it, and it stays shut once done");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_onboard_e2e: OK");
   } catch (e) {
@@ -398,7 +450,7 @@ async function startGateway(cfg, tag) {
     process.exitCode = 1;
   } finally {
     await browser.close();
-    for (const g of [A, B]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
+    for (const g of [A, B, C, D]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
     modelSrv.close();
     hubSrv.close();
   }

@@ -1845,6 +1845,19 @@ begin
   end;
 end;
 
+(* A key as written may be a ${VAR} marker: its variable's value (empty
+   when unset), for the live model list; anything else as it is. *)
+function EnvMarkerValue(const Key: string): string;
+var
+  K: string;
+begin
+  K := Trim(Key);
+  if (Length(K) > 3) and (Copy(K, 1, 2) = '${') and (K[Length(K)] = '}') then
+    Result := GetEnvironmentVariable(Copy(K, 3, Length(K) - 3))
+  else
+    Result := Key;
+end;
+
 function Cmd_Onboard_Run(const Argv: array of string): Integer;
 var
   Cfg: TConfig;
@@ -1873,13 +1886,12 @@ begin
   EnsureDir(JoinPath(Home, ActiveWorkspaceName + '/skills'));
   EnsureDir(JoinPath(Home, 'logs'));
 
+  (* config.json as written, not LoadConfig's copy: saved back, that wrote
+     the profile's values into the file as the operator's own and every
+     ${VAR} secret as its value. *)
   if FileExists(CfgPath) then
-  begin
-    Cfg := LoadConfig;
     PrintLn('Existing config detected; updating in place.');
-  end
-  else
-    Cfg := TConfig.Create;
+  Cfg := LoadConfigAsWritten;
 
   try
     Catalog := AllProviderSpecs;
@@ -1925,7 +1937,7 @@ begin
           Break;
         end;
       if (ExistingIdx >= 0) and (Cfg.Providers[ExistingIdx].APIKey <> '') then
-        EffectiveKey := Cfg.Providers[ExistingIdx].APIKey;
+        EffectiveKey := EnvMarkerValue(Cfg.Providers[ExistingIdx].APIKey);
     end;
 
     Model := PickModelInteractive(Spec, EffectiveKey);
@@ -1993,6 +2005,9 @@ begin
     PromptAutoRouter(Cfg);
     PromptMCPProgressiveDisclosure(Cfg);
 
+    { Setup done, for every client: the web UI, the desktops and Studio
+      do not offer it again on their own (GET /v1/onboarding). }
+    MarkOnboarded(Cfg, 'cli');
     SaveConfig(Cfg);
     PrintLn;
     PrintLn(Ansi.Green + '✓' + Ansi.Reset + ' wrote ' + CfgPath);

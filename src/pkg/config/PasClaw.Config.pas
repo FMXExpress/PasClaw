@@ -1201,6 +1201,13 @@ type
        the next read -- Codex P2 on the original PR. Empty = no
        persisted profile. *)
     Profile:              string;
+    (* Setup done: when, and by which client ('cli', 'web', 'desktop',
+       'studio', 'fmx-desktop'). Written as "onboarding": {"done_at",
+       "by"} when `pasclaw onboard` or a client's setup finishes, so
+       every client knows it was done and none offers it again on its
+       own (GET /v1/onboarding). Empty = never done. *)
+    OnboardedAt:          string;
+    OnboardedBy:          string;
     constructor Create;
     function  ToJSON: string;
     procedure FromJSON(const S: string);
@@ -1209,6 +1216,14 @@ type
 function GetHome: string;
 function GetConfigPath: string;
 function LoadConfig: TConfig; overload;
+(* config.json as written: no profile layer, ${VAR} markers kept, defaults
+   for what the file leaves out (and for a missing or unreadable file).
+   What a command that changes config.json loads and saves: LoadConfig's
+   copy writes the profile's values into the file as the operator's own,
+   and every ${VAR} secret as its value. *)
+function LoadConfigAsWritten: TConfig;
+(* Record that setup finished, by Client, now (UTC). *)
+procedure MarkOnboarded(C: TConfig; const Client: string);
 
 (* The model for background work -- distillation, compaction, heartbeat,
    the goals judge, the maintenance review. background_model if set, else
@@ -1823,6 +1838,13 @@ begin
       config-mutating command preserves this verbatim. }
     if Profile <> '' then
       Root.PutStr('profile', Profile);
+    if OnboardedAt <> '' then
+    begin
+      Tmp := TJsonObject.Create;
+      Tmp.PutStr('done_at', OnboardedAt);
+      if OnboardedBy <> '' then Tmp.PutStr('by', OnboardedBy);
+      Root.PutObject('onboarding', Tmp);
+    end;
     if Length(Fallbacks) > 0 then
     begin
       FallbacksArr := TJsonArray.Create;
@@ -2603,6 +2625,14 @@ begin
     DefaultProvider := Root.GetStr('default_provider', DefaultProvider);
     DefaultModel    := Root.GetStr('default_model',    DefaultModel);
     Profile         := Root.GetStr('profile',          Profile);   { PR #291 }
+    Obj := Root.ChildObject('onboarding');
+    if Obj <> nil then
+    try
+      OnboardedAt := Obj.GetStr('done_at', OnboardedAt);
+      OnboardedBy := Obj.GetStr('by',      OnboardedBy);
+    finally
+      Obj.Free;
+    end;
     if Root.Has('fallbacks') then
     begin
       Arr := Root.ChildArray('fallbacks');
@@ -3329,6 +3359,24 @@ end;
 function LoadConfig: TConfig;
 begin
   Result := LoadConfig('');
+end;
+
+function LoadConfigAsWritten: TConfig;
+begin
+  Result := TConfig.Create;
+  if not FileExists(GetConfigPath) then Exit;
+  try
+    Result.FromJSON(ReadFileText(GetConfigPath));
+  except
+    on E: Exception do
+      LogWarn('config: %s could not be read (%s) -- defaults used', [GetConfigPath, E.Message]);
+  end;
+end;
+
+procedure MarkOnboarded(C: TConfig; const Client: string);
+begin
+  C.OnboardedAt := NowIsoUtc;
+  C.OnboardedBy := Client;
 end;
 
 function LoadConfig(const ProfileOverride: string): TConfig;
