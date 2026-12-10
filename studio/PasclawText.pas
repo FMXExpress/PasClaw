@@ -991,6 +991,74 @@ function StripAnsiText(const S: string): string;
    inside a longer key: image_url, coverUrl). *)
 function ToolImageUrl(const Url, Key: string): Boolean;
 
+(* ---- Setup (the onboarding guide) ----
+   Studio's setup walks the web UI's steps against the same gateway
+   routes: Providers (its form), a profile, MCP servers (its tab), memory
+   (Memory > Setup), safety, then done -- recorded for every client
+   (POST /v1/onboarding). A profile's settings and config.json's own come
+   as dotted paths with their values as JSON text. *)
+const
+  SETUP_PROVIDER = 0;
+  SETUP_PROFILE  = 1;
+  SETUP_MCP      = 2;
+  SETUP_MEMORY   = 3;
+  SETUP_SAFETY   = 4;
+  SETUP_DONE     = 5;
+  SETUP_STEPS    = 6;
+
+(* The safety step's settings: config.json paths, what the rows say, and
+   PasClaw's defaults as JSON text (the web UI's Settings table). *)
+const
+  SETUP_SAFETY_COUNT = 7;
+  SETUP_SAFETY_PATHS: array[0..SETUP_SAFETY_COUNT - 1] of string = (
+    'shell_backend', 'shell_backend_docker.image', 'sandbox.restrict_to_workspace',
+    'checkpoints_enabled', 'stats_collection_enabled', 'heartbeat.enabled',
+    'heartbeat.interval_mins');
+  SETUP_SAFETY_LABELS: array[0..SETUP_SAFETY_COUNT - 1] of string = (
+    'Run commands', 'Docker image', 'Restrict to the workspace',
+    'Edit checkpoints', 'Usage counters', 'Heartbeat', 'Heartbeat every (min)');
+  SETUP_SAFETY_DEFAULTS: array[0..SETUP_SAFETY_COUNT - 1] of string = (
+    '"local"', '"debian:bookworm-slim"', 'false', 'true', 'true', 'false', '30');
+
+(* A setting's value for a summary line: on/off, the text of a string. *)
+function SetupShowValue(const JsonValue: string): string;
+
+function SetupStepName(Step: Integer): string;
+(* "Step 2 of 6: Profile" *)
+function SetupStepCaption(Step: Integer): string;
+(* What a step says, the web card's words. *)
+function SetupStepText(Step: Integer): string;
+(* A path's value in Paths/Vals, or False. *)
+function SetupLookup(const Path: string; const Paths, Vals: TTextArray;
+  out Val: string): Boolean;
+(* A setting as in effect: config.json's own value, else the profile's,
+   else Default (all JSON text). *)
+function SetupEffective(const Path: string; const FilePaths, FileVals,
+  ProfPaths, ProfVals: TTextArray; const Default: string): string;
+(* What the profile sets that config.json sets its own way. config.json
+   wins over a profile, so these are offered to clear -- never a list
+   (providers, MCP servers), the router (the Providers form sets it), the
+   gateway, the default provider or model. *)
+function SetupConflicts(const ProfPaths, ProfVals, FilePaths,
+  FileVals: TTextArray): TTextArray;
+(* A profile's line in the list: stock is the recommended one, PasClaw's
+   own defaults. *)
+function SetupProfileText(const Name, Description: string): string;
+(* "Sets 6: a = 1, b = true ..." with config.json's own value after the
+   ones in Conflicts. *)
+function SetupSetsText(const ProfPaths, ProfVals, FilePaths, FileVals,
+  Conflicts: TTextArray): string;
+(* What config.json sets its own way of the profile's settings:
+   "config.json sets 1 of these its own way: tool_output_cap 1000 (stock:
+   24576)". Empty when nothing clashes. *)
+function SetupClashText(const Name: string; const ProfPaths, ProfVals,
+  FilePaths, FileVals, Conflicts: TTextArray): string;
+(* The last step: what was done, that it is recorded for every client, and
+   what waits for a restart. *)
+function SetupDoneText(const Lines: TTextArray; Recorded, Restart: Boolean): string;
+(* A JSON string value's text (unquoted, unescaped); other JSON as written. *)
+function SetupJsonText(const JsonValue: string): string;
+
 implementation
 
 uses
@@ -5575,6 +5643,213 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+{ ---- Setup ---- }
+
+function SetupStepName(Step: Integer): string;
+begin
+  case Step of
+    SETUP_PROVIDER: Result := 'Provider and model';
+    SETUP_PROFILE:  Result := 'Profile';
+    SETUP_MCP:      Result := 'MCP servers';
+    SETUP_MEMORY:   Result := 'Memory';
+    SETUP_SAFETY:   Result := 'Safety';
+    SETUP_DONE:     Result := 'Done';
+  else
+    Result := '';
+  end;
+end;
+
+function SetupStepCaption(Step: Integer): string;
+begin
+  Result := 'Step ' + IntToStr(Step + 1) + ' of ' + IntToStr(SETUP_STEPS) + ': ' +
+    SetupStepName(Step);
+end;
+
+function SetupStepText(Step: Integer): string;
+begin
+  case Step of
+    SETUP_PROVIDER: Result :=
+      'Pick the provider PasClaw calls and add its key, then its model and, ' +
+      'if you like, a cheaper second model for simple turns. Saved straight ' +
+      'to the gateway, no restart needed.';
+    SETUP_PROFILE: Result :=
+      'A profile sets many options at once. Stock is what PasClaw ships ' +
+      'with: the defaults its benchmark runs settled on, the same as no ' +
+      'profile.';
+    SETUP_MCP: Result :=
+      'MCP servers give the agent more tools. The MCP tab lists the ' +
+      'pasclaw.dev directory: add any you want, then come back here.';
+    SETUP_MEMORY: Result :=
+      'Optional: local memory search lets the agent recall past notes and ' +
+      'files by meaning - on-device embeddings, nothing leaves the host. ' +
+      'Reranking sharpens the results.';
+    SETUP_SAFETY: Result :=
+      'Where the agent''s commands run, and what it keeps and does in the ' +
+      'background.';
+    SETUP_DONE: Result := 'You''re set.';
+  else
+    Result := '';
+  end;
+end;
+
+function SetupLookup(const Path: string; const Paths, Vals: TTextArray;
+  out Val: string): Boolean;
+var
+  i: Integer;
+begin
+  Val := '';
+  for i := High(Paths) downto 0 do      { a later layer wins }
+    if Paths[i] = Path then
+    begin
+      if i <= High(Vals) then Val := Vals[i];
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function SetupEffective(const Path: string; const FilePaths, FileVals,
+  ProfPaths, ProfVals: TTextArray; const Default: string): string;
+begin
+  if SetupLookup(Path, FilePaths, FileVals, Result) then Exit;
+  if SetupLookup(Path, ProfPaths, ProfVals, Result) then Exit;
+  Result := Default;
+end;
+
+function SetupKeptFromReset(const Path: string): Boolean;
+begin
+  Result := (Copy(Path, 1, 12) = 'auto_router.') or (Copy(Path, 1, 8) = 'gateway.') or
+    (Path = 'default_provider') or (Path = 'default_model');
+end;
+
+function SetupConflicts(const ProfPaths, ProfVals, FilePaths,
+  FileVals: TTextArray): TTextArray;
+var
+  i, n: Integer;
+  Mine, Theirs: string;
+  Seen: TTextArray;
+  j: Integer;
+  Dup: Boolean;
+begin
+  SetLength(Result, 0);
+  SetLength(Seen, 0);
+  for i := 0 to High(ProfPaths) do
+  begin
+    if SetupKeptFromReset(ProfPaths[i]) then Continue;
+    Dup := False;
+    for j := 0 to High(Seen) do
+      if Seen[j] = ProfPaths[i] then begin Dup := True; Break; end;
+    if Dup then Continue;
+    n := Length(Seen); SetLength(Seen, n + 1); Seen[n] := ProfPaths[i];
+    if not SetupLookup(ProfPaths[i], ProfPaths, ProfVals, Theirs) then Continue;
+    if not SetupLookup(ProfPaths[i], FilePaths, FileVals, Mine) then Continue;
+    if (Copy(TrimLeft(Mine), 1, 1) = '[') or (Copy(TrimLeft(Theirs), 1, 1) = '[') then Continue;
+    if Mine = Theirs then Continue;
+    n := Length(Result); SetLength(Result, n + 1); Result[n] := ProfPaths[i];
+  end;
+end;
+
+function SetupProfileText(const Name, Description: string): string;
+begin
+  if Name = 'stock' then
+    Result := 'stock (recommended): what PasClaw ships with, the defaults its ' +
+      'benchmark runs settled on. The same as no profile.'
+  else if Name = '' then
+    Result := 'No profile: set each option yourself in Settings > Advanced.'
+  else if Description <> '' then
+    Result := Name + ': ' + Description
+  else
+    Result := Name;
+end;
+
+function SetupSetsText(const ProfPaths, ProfVals, FilePaths, FileVals,
+  Conflicts: TTextArray): string;
+var
+  i, j, Count: Integer;
+  V, Mine: string;
+  Seen: TTextArray;
+  Dup, Clash: Boolean;
+begin
+  Result := '';
+  Count := 0;
+  SetLength(Seen, 0);
+  for i := 0 to High(ProfPaths) do
+  begin
+    Dup := False;
+    for j := 0 to High(Seen) do
+      if Seen[j] = ProfPaths[i] then begin Dup := True; Break; end;
+    if Dup then Continue;
+    SetLength(Seen, Length(Seen) + 1); Seen[High(Seen)] := ProfPaths[i];
+    SetupLookup(ProfPaths[i], ProfPaths, ProfVals, V);
+    Clash := False;
+    for j := 0 to High(Conflicts) do
+      if Conflicts[j] = ProfPaths[i] then begin Clash := True; Break; end;
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + ProfPaths[i] + ' = ' + V;
+    if Clash and SetupLookup(ProfPaths[i], FilePaths, FileVals, Mine) then
+      Result := Result + ' (config.json: ' + Mine + ')';
+    Inc(Count);
+  end;
+  if Count > 0 then
+    Result := 'Sets ' + IntToStr(Count) + ': ' + Result;
+end;
+
+function SetupClashText(const Name: string; const ProfPaths, ProfVals,
+  FilePaths, FileVals, Conflicts: TTextArray): string;
+var
+  i: Integer;
+  Mine, Theirs: string;
+begin
+  Result := '';
+  for i := 0 to High(Conflicts) do
+  begin
+    SetupLookup(Conflicts[i], FilePaths, FileVals, Mine);
+    SetupLookup(Conflicts[i], ProfPaths, ProfVals, Theirs);
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + Conflicts[i] + ' ' + Mine + ' (' + Name + ': ' + Theirs + ')';
+  end;
+  if Result <> '' then
+    Result := 'config.json sets ' + IntToStr(Length(Conflicts)) +
+      ' of these its own way, and config.json wins over a profile: ' + Result + '.';
+end;
+
+function SetupDoneText(const Lines: TTextArray; Recorded, Restart: Boolean): string;
+var
+  i: Integer;
+begin
+  if Length(Lines) = 0 then
+    Result := 'Nothing was changed here. Settings has every option, and /onboard opens this again.'
+  else
+  begin
+    Result := 'Saved to config.json:';
+    for i := 0 to High(Lines) do
+      Result := Result + #10 + '- ' + Lines[i];
+  end;
+  if Restart then
+    Result := Result + #10#10 + 'The provider, model and MCP servers are in use now. ' +
+      'The profile and the other settings apply when the gateway next starts.';
+  if Recorded then
+    Result := Result + #10#10 + 'Setup is recorded as done in config.json, for the ' +
+      'CLI, the web UI and the desktops too: none of them opens it again on its own.';
+end;
+
+function SetupShowValue(const JsonValue: string): string;
+begin
+  if JsonValue = 'true' then Result := 'on'
+  else if JsonValue = 'false' then Result := 'off'
+  else Result := SetupJsonText(JsonValue);
+end;
+
+function SetupJsonText(const JsonValue: string): string;
+var
+  S: string;
+begin
+  S := Trim(JsonValue);
+  if (Length(S) >= 2) and (S[1] = '"') and (S[Length(S)] = '"') then
+    Result := JsonUnescapeText(Copy(S, 2, Length(S) - 2))
+  else
+    Result := S;
 end;
 
 end.
