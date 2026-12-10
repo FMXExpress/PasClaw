@@ -6108,13 +6108,16 @@ function mdUrlsIn(text, into) {
   for (const m of t.matchAll(/https?:\/\/[^\s"'<>\\`]+/g)) into.add(mdTrimUrl(m[0]).url);
   return into;
 }
-/* A bare URL's end: sentence punctuation after it, and a ")" it does not
-   open, are not part of it. Returns the URL and what was cut off. */
+/* A bare URL's end: sentence punctuation and emphasis markers after it,
+   and a ")" it does not open, are not part of it. Returns the URL and
+   what was cut off. */
 function mdTrimUrl(u) {
   let tail = "";
   for (;;) {
     const last = u.slice(-1);
-    if (/[.,;:!?'"]/.test(last)) { tail = last + tail; u = u.slice(0, -1); continue; }
+    /* GFM's rule for an autolink's end, quotes added: **https://x/app**
+       ends at /app, its ** emphasis around it */
+    if (/[.,;:!?'"*_~]/.test(last)) { tail = last + tail; u = u.slice(0, -1); continue; }
     if (last === ")" && (u.split("(").length < u.split(")").length)) { tail = last + tail; u = u.slice(0, -1); continue; }
     break;
   }
@@ -6315,11 +6318,13 @@ function renderAssistantHTML(src, tools) {
   const strip = ln => ln.replace(/^\s+/, "");
   const isCall = ln => strip(ln).startsWith(TV_CALL);
   const isResult = ln => strip(ln).startsWith(TV_RESULT);
-  /* What this message's tools returned -- their results, never their
-     arguments, which the model wrote -- is what its images may show from. */
+  /* What this message's tools returned is what its images may show from:
+     the tool records (the live side channel, or the session's stored
+     results) -- never their arguments, which the model wrote, and never
+     a "⎿" line in the text, which the model can write too. A turn drawn
+     without its records shows its images behind Show. */
   const trusted = new Set();
   for (const t of tools || []) if (t && t.result) mdUrlsIn(t.result, trusted);
-  for (const ln of lines) if (isResult(ln)) mdUrlsIn(ln, trusted);
   const ctx = mdContext(trusted);
   const flush = () => { if (buf.length) { out.push(renderMarkdown(buf.join("\n"), ctx)); buf = []; } };
   let i = 0;
