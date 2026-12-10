@@ -21,8 +21,9 @@
 
      - Add server from the empty state: an empty form is refused inline (no
        name, no command), and nothing is saved;
-     - the catalog lists what GET /v1/mcp/catalog has, and Use fills the
-       form (a URL server, its token as a ${VAR} marker shown as text);
+     - the Add form's directory lists what the directory has, and Use reads
+       the server's record and fills the form (a URL server, its token as a
+       ${VAR} marker shown as text);
      - adding the fake server with a secret env value: config.json gets the
        value, the row appears and reaches Ready, and the value is in the
        page's HTML neither then nor after a reload;
@@ -32,6 +33,16 @@
      - HTML in a server name (written by another client) renders as text;
      - Remove asks first; dismissed it keeps the server, accepted it takes
        it out of config.json and stops it: the row and its tools are gone.
+
+   The MCP directory (a fake pasclaw.dev, PASCLAW_MCP_HUB_URL): the
+   Directory section lists its servers with where they came from, search
+   narrows them, View goes to the server's page; the list is read once and
+   kept (a reload reads the gateway's copy), Refresh reads it again (a new
+   server appears); Add reads the server's record and fills the form, and
+   saved it connects and the row says Added; with the directory down,
+   Refresh keeps the list and says it could not be read. Refresh tools on a
+   ready server: it connects again and lists its tools afresh (the server
+   gets tools/list again), and is ready once more.
 
    SHOTS=<dir> saves screenshots of the add form, the catalog and the list.
 
@@ -65,7 +76,46 @@ function freePort() {
   return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 }
 
-async function startGateway(servers, tag) {
+/* A fake pasclaw.dev directory: GET /mcp?limit=N and GET /mcp/<slug>. */
+const HUB = { listHits: 0, down: false, extra: false, entries: {} };
+function hubList() {
+  const rows = [
+    { slug: "pulado", displayName: "Pulado Arcade Studio", summary: "Build games from templates and publish them.", transport: "http" },
+    { slug: "huggingface", displayName: "Hugging Face", summary: "Search models, datasets and papers.", transport: "http" },
+    { slug: "fake-stdio", displayName: "Fake stdio server", summary: "The scripted fake server, started as a command.", transport: "stdio" }];
+  if (HUB.extra) rows.push({ slug: "late-arrival", displayName: "Late Arrival", summary: "Listed after the first read.", transport: "http" });
+  return rows;
+}
+HUB.entries = {
+  pulado: { slug: "pulado", displayName: "Pulado Arcade Studio", summary: "Build games from templates and publish them.",
+            descriptionMarkdown: "Games.", transport: "http", endpointUrl: "https://www.pulado.example/mcp", envSchema: [],
+            homepageUrl: "https://www.pulado.example/connect", installSnippet: "Server URL: https://www.pulado.example/mcp" },
+  huggingface: { slug: "huggingface", displayName: "Hugging Face", summary: "Search models, datasets and papers.",
+                 transport: "http", endpointUrl: "https://huggingface.co/mcp",
+                 envSchema: [{ name: "HF_TOKEN", required: true }], homepageUrl: "https://huggingface.co/docs/hub/en/agents-mcp" },
+  replicate: { slug: "replicate", displayName: "Replicate", summary: "Run models.", transport: "http",
+               endpointUrl: "https://mcp.replicate.com/mcp", envSchema: [{ name: "REPLICATE_API_TOKEN", required: true }] },
+  "fake-stdio": { slug: "fake-stdio", displayName: "Fake stdio server", summary: "The scripted fake server, started as a command.",
+                  transport: "stdio", command: PY, args: [FAKE, "--era", "modern"], envSchema: [],
+                  homepageUrl: "https://example.invalid/fake" } };
+let hubBase = "";
+async function startHub() {
+  const port = await freePort();
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://x");
+    const send = (code, o) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+    if (HUB.down) return send(503, { error: "down" });
+    if (u.pathname === "/api/public/v1/mcp") { HUB.listHits++; return send(200, { results: hubList() }); }
+    const m = /^\/api\/public\/v1\/mcp\/([^/]+)$/.exec(u.pathname);
+    if (m && HUB.entries[m[1]]) return send(200, HUB.entries[m[1]]);
+    send(404, { error: "not found" });
+  });
+  await new Promise(r => srv.listen(port, "127.0.0.1", r));
+  hubBase = `http://127.0.0.1:${port}/api/public/v1`;
+  return srv;
+}
+
+async function startGateway(servers, tag, extraEnv) {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-mcp-" + tag + "-"));
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
@@ -73,14 +123,15 @@ async function startGateway(servers, tag) {
     providers: [{ name: "fake", kind: "openai", api_base: "http://127.0.0.1:9/v1", api_key: "sk-test", model: "m" }],
     default_provider: "fake", default_model: "m", mcp_servers: servers }));
   const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1"],
-                     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home }), stdio: ["ignore", "pipe", "pipe"] });
+                     { cwd: home, env: Object.assign({}, process.env, Object.assign({ PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase }, extraEnv || {})), stdio: ["ignore", "pipe", "pipe"] });
   proc.stdout.on("data", d => gwLog += d); proc.stderr.on("data", d => gwLog += d);
   const base = `http://127.0.0.1:${port}`;
-  await until(async () => (await fetch(base + "/v1/health")).ok, "the " + tag + " gateway");
+  await until(async () => (await fetch(base + "/v1/health")).status < 500, "the " + tag + " gateway");
   return { base, home, proc };
 }
 
 (async () => {
+  const hubSrv = await startHub();
   const BAD = "/nonexistent/<b>mcp</b>-server";
   const A = await startGateway([
     { name: "fakemcp", cmd: PY, args: `"${FAKE}" --era modern`, enabled: true, codemode: false },
@@ -89,6 +140,7 @@ async function startGateway(servers, tag) {
     { name: "off", cmd: PY, args: "server.py", enabled: false },
   ], "servers");
   const B = await startGateway([], "empty");
+  const extra = [];
   const mcp = async () => (await (await fetch(A.base + "/v1/mcp")).json()).servers;
   await until(async () => { const s = await mcp(); return s[0].state === "ready" && s[2].state === "failed"; },
               "fakemcp ready and broken failed on the route");
@@ -164,23 +216,29 @@ async function startGateway(servers, tag) {
     if (disk().length) fail("an empty form was saved");
     ok("an empty add form is refused inline, and nothing is saved");
 
-    /* ---- the catalog ---- */
+    /* ---- the Add form's directory ---- */
     const cat = (await (await fetch(B.base + "/v1/mcp/catalog")).json()).servers;
     if (!cat.length || cat.some(c => "env" in c)) fail("the catalog route: " + JSON.stringify(cat).slice(0, 200));
+    const dirList = hubList();
     await page.click("#mcp-cat > summary");
-    await until(async () => (await page.locator("#mcp-cat .mcp-cat-row").count()) === cat.length, "a catalog row per entry");
-    const hf = cat.find(c => c.name === "huggingface");
+    await until(async () => (await page.locator("#mcp-cat .mcp-cat-row").count()) === dirList.length, "a row per directory server");
+    const hf = (await (await fetch(B.base + "/v1/mcp/directory/huggingface")).json());
+    if (hf.cmd !== "https://huggingface.co/mcp" || hf.env_var !== "HF_TOKEN" || hf.source !== "hub") fail("the directory's huggingface: " + JSON.stringify(hf));
+    /* a server PasClaw bundles keeps the sign-in PasClaw tested, whatever
+       token a listing names (Replicate is OAuth-only) */
+    const rep = await (await fetch(B.base + "/v1/mcp/directory/replicate")).json();
+    if (!rep.requires_oauth || rep.env_var || rep.auth_format) fail("replicate from the directory: " + JSON.stringify(rep));
     const hfRow = page.locator('#mcp-cat .mcp-cat-row[data-name="huggingface"]');
-    if ((await hfRow.locator(".mcp-cmd").textContent()) !== hf.cmd) fail("the catalog row's command");
     await shot("mcp-add-catalog.png");
-    await hfRow.getByRole("button", { name: "Use huggingface" }).click();
-    await until(async () => (await page.inputValue("#mcp-f-name")) === "huggingface", "the form filled from the catalog");
-    if ((await page.inputValue("#mcp-f-cmd")) !== hf.cmd) fail("the catalog URL");
+    await hfRow.getByRole("button", { name: "Use Hugging Face" }).click();
+    await until(async () => (await page.inputValue("#mcp-f-name")) === "huggingface", "the form filled from the directory");
+    if ((await page.inputValue("#mcp-f-cmd")) !== hf.cmd) fail("the directory's URL");
+    if (!/Prefilled from the directory \(Hugging Face\)/.test(await page.textContent("#mcp-preset-note"))) fail("the note: " + await page.textContent("#mcp-preset-note"));
     if (!(await page.isChecked('#mcp-form input[type=radio][value=url]'))) fail("the catalog entry should pick the URL transport");
     const hfKey = page.locator("#mcp-f-env-k0"), hfVal = page.locator("#mcp-f-env-v0");
     if ((await hfKey.inputValue()) !== "Authorization" || (await hfVal.inputValue()) !== "Bearer ${HF_TOKEN}" || (await hfVal.getAttribute("type")) !== "text")
       fail("the catalog's token should be an Authorization variable holding ${HF_TOKEN}, shown as text");
-    ok("the catalog lists " + cat.length + " entries with their command; Use fills the form (URL, Authorization: Bearer ${HF_TOKEN})");
+    ok("the Add form lists the directory's " + dirList.length + " servers; Use reads the record and fills the form (URL, Authorization: Bearer ${HF_TOKEN})");
 
     /* ---- add the fake server, with a secret ---- */
     await page.click("#mcp-add");
@@ -275,6 +333,89 @@ async function startGateway(servers, tag) {
     await shot("mcp-tab-list.png");
     ok("Remove asks first; dismissed keeps it, accepted takes it out of config.json and stops it, tools and all");
 
+    /* ---- the directory ---- */
+    const dirRows = () => page.locator("#mcp-dir-list .mcp-dir-row");
+    await page.goto(B.base + "/#mcp");
+    await until(async () => (await dirRows().count()) === 3, "three directory rows");
+    const hubHost = hubBase.replace(/^https?:\/\//, "").replace(/\/api\/public\/v1$/, "");
+    const src1 = await page.textContent("#mcp-dir-src");
+    if (!new RegExp("^3 servers from " + hubHost.replace(/\./g, "\\.") + ", read just now").test(src1)) fail("the source line: " + src1);
+    const dirNames = await page.locator("#mcp-dir-list .mcp-dir-l1 b").allTextContents();
+    if (JSON.stringify(dirNames) !== JSON.stringify(["Pulado Arcade Studio", "Hugging Face", "Fake stdio server"])) fail("directory names: " + JSON.stringify(dirNames));
+    const view = await page.locator('#mcp-dir-list .mcp-dir-row[data-slug="pulado"] a').getAttribute("href");
+    if (view !== hubBase.replace(/\/api\/public\/v1$/, "") + "/mcp/pulado") fail("View goes to " + view);
+    await page.fill("#mcp-dir-q", "games");
+    await until(async () => (await dirRows().count()) === 1, "search narrowing to one");
+    if ((await dirRows().first().getAttribute("data-slug")) !== "pulado") fail("search found the wrong server");
+    if ((await page.textContent("#mcp-dir-n")) !== "1 of 3") fail("the count: " + await page.textContent("#mcp-dir-n"));
+    await page.fill("#mcp-dir-q", "zzz-nothing");
+    await until(async () => /No server in the directory matches/.test(await page.textContent("#mcp-dir-list")), "the no-match line");
+    await page.fill("#mcp-dir-q", "");
+    ok("the Directory lists the directory's servers (" + src1.trim() + "); search narrows them; View goes to the server's page");
+
+    /* kept, then read again on Refresh */
+    const hits1 = HUB.listHits;
+    HUB.extra = true;
+    await page.reload();
+    await until(async () => (await dirRows().count()) === 3, "the kept list after a reload");
+    if (HUB.listHits !== hits1) fail("a reload read the directory again instead of the gateway's copy");
+    await page.click("#mcp-dir-refresh");
+    await until(async () => (await dirRows().count()) === 4, "the new server after Refresh");
+    if (HUB.listHits !== hits1 + 1) fail("Refresh did not read the directory again (hits " + HUB.listHits + ")");
+    const onDisk = JSON.parse(fs.readFileSync(path.join(B.home, "cache", "mcp-directory.json"), "utf8"));
+    if (!onDisk.servers || onDisk.servers.length !== 4) fail("the disk copy: " + JSON.stringify(onDisk).slice(0, 200));
+    ok("the list is kept (a reload did not read the directory; on disk too) and Refresh reads it again: 4 servers");
+
+    /* Add from the directory: connected, and marked Added */
+    await page.locator('#mcp-dir-list .mcp-dir-row[data-slug="fake-stdio"]').getByRole("button", { name: "Add Fake stdio server" }).click();
+    await until(async () => (await page.inputValue("#mcp-f-name")) === "fake-stdio", "the form filled from the directory's record");
+    if ((await page.inputValue("#mcp-f-cmd")) !== PY || !(await page.inputValue("#mcp-f-args")).includes("fake_mcp_server.py")) fail("the stdio command and args");
+    if (!/Its docs/.test(await page.textContent("#mcp-preset-note"))) fail("the note has no docs link");
+    await page.click("#mcp-save");
+    await until(async () => /Added “fake-stdio”/.test(await page.textContent("#mcp-flash")), "the added message");
+    await until(async () => (await row("fake-stdio").getAttribute("data-state")) === "ready", "fake-stdio Ready");
+    await until(async () => (await page.locator('#mcp-dir-list .mcp-dir-row[data-slug="fake-stdio"] .mcp-tag.ok').count()) === 1, "the row marked Added");
+    ok("Add from the directory: the record fills the form, saved it connects to Ready, and the directory says Added");
+
+    /* Refresh tools */
+    const logBefore = gwLog.length;
+    await row("fake-stdio").getByRole("button", { name: "Refresh fake-stdio's tools" }).click();
+    await until(async () => /Listing “fake-stdio”'s tools again/.test(await page.textContent("#mcp-flash")), "the refresh message");
+    await until(() => /fake-stdio\] live connect OK/.test(gwLog.slice(logBefore)), "a fresh tools/list for fake-stdio");
+    await until(async () => (await row("fake-stdio").getAttribute("data-state")) === "ready", "fake-stdio Ready after the refresh");
+    const t2 = (await (await fetch(B.base + "/v1/mcp/tools")).json()).tools.filter(t => t.name.startsWith("fake-stdio__"));
+    if (!t2.length) fail("no tools after the refresh");
+    const bad = await fetch(B.base + "/v1/mcp/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "nope" }) });
+    if (bad.status !== 404) fail("refreshing a server that does not exist: " + bad.status);
+    ok("Refresh tools: the server connected again and listed its tools afresh (" + t2.length + " tools), ready again; an unknown name is 404");
+
+    /* the directory down: the kept list, said so */
+    HUB.down = true;
+    await page.click("#mcp-dir-refresh");
+    await until(async () => /couldn't be read/.test(await page.textContent("#mcp-dir-src")), "the stale line");
+    if ((await dirRows().count()) !== 4) fail("the kept list should still show");
+    const stale = await (await fetch(B.base + "/v1/mcp/directory")).json();
+    if (stale.source !== "hub" && stale.source !== "cache") fail("the list's source with the directory down: " + stale.source);
+    HUB.down = false;
+    await shot("mcp-directory.png");
+    ok("the directory down: Refresh keeps the list it has and says it couldn't be read");
+
+    /* a gateway that asks for its token, no token stored: the servers'
+       load asks for it, and the directory's comes after, with it */
+    const C = await startGateway([], "token", { PASCLAW_GATEWAY_TOKEN: "dir-secret-token" });
+    extra.push(C);
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const p2 = await ctx2.newPage();
+    p2.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+    let prompts = 0;
+    p2.on("dialog", d => { if (d.type() === "prompt") { prompts++; d.accept("dir-secret-token"); } else d.dismiss(); });
+    await p2.goto(C.base + "/#mcp");
+    await until(async () => (await p2.locator("#mcp-dir-list .mcp-dir-row").count()) === 4, "the directory after the token prompt");
+    if (prompts < 1) fail("no token prompt");
+    if (/couldn't be loaded/.test(await p2.textContent("#mcp-dir-src"))) fail("the directory kept its first refusal");
+    await ctx2.close();
+    ok("a token-protected gateway: after the token prompt, the directory lists its servers (" + prompts + " prompt)");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_mcp_e2e: OK");
   } catch (e) {
@@ -283,6 +424,7 @@ async function startGateway(servers, tag) {
     process.exitCode = 1;
   } finally {
     await browser.close();
-    for (const g of [A, B]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
+    for (const g of [A, B].concat(extra)) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
+    hubSrv.close();
   }
 })();
