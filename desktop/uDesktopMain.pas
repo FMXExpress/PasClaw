@@ -308,6 +308,8 @@ type
     FPendingSlugs: TStringList;
     { The Agent Console: the gateway's own web UI, in a window. }
     FConsoleWin: TRetroWindow;
+    { Setup: the web UI's wizard (/?setup=fmx-desktop), in a window. }
+    FSetupWin: TRetroWindow;
     (* The style and colour scheme the person picked, remembered in prefs.
        Both empty: nothing was picked, and the desktop wears PasClaw --
        dark or light as the system is, following it as it changes. *)
@@ -603,6 +605,9 @@ type
     procedure StartTeam(const Template, Goal, Project: string);
     { ---- the Agent Console, and opening from a link ---- }
     procedure OpenConsole;
+    procedure OpenSetup;
+    procedure SetupBrowserLoaded(ASender: TObject);
+    procedure MaybeOpenSetup;
     procedure OpenFromLink(const Project: string);
     procedure OpenLinkChatConfirmed(Sender: TObject);
     { ---- the PasClaw style ---- }
@@ -1738,6 +1743,8 @@ begin
         OpenFromLink(FOpenOnStart);
         FOpenOnStart := '';
       end;
+      { last, over the restored layout: setup on a gateway that has none }
+      MaybeOpenSetup;
     end);
 end;
 
@@ -2005,6 +2012,11 @@ begin
   if AComponent = FConsoleWin then
   begin
     FConsoleWin := nil;    { its browser reports its own death }
+    Exit;
+  end;
+  if AComponent = FSetupWin then
+  begin
+    FSetupWin := nil;
     Exit;
   end;
   if AComponent = FAgentsWin then
@@ -2869,6 +2881,7 @@ begin
   Item('Needs you',       'needs',      False);
   Item('Agents',          'agents',     False);
   Item('Software Factory', 'factory',   False);
+  Item('Set up PasClaw...', 'setup',    False);
   Item('Agent Console',   'console',    False);
   Sep;
   Item('Projects',        'tree',       False);
@@ -2956,6 +2969,7 @@ begin
   else if Action = 'agents' then OpenAgents
   else if Action = 'factory' then OpenFactory('')
   else if Action = 'console' then OpenConsole
+  else if Action = 'setup' then OpenSetup
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -8640,6 +8654,88 @@ begin
   MarkLayoutDirty;
 end;
 
+(* Setup: the web UI's own wizard -- provider and key, model, profile, MCP
+   servers, memory, safety -- in a window, as the web desktop shows it:
+   /?setup=fmx-desktop is the page alone, and what it records as done is
+   by this client. One setup to keep, not a second one here. Closing it in
+   the page, or Start chatting, is a navigation to ...&closed=close|chat
+   (a web view has no page around it to tell), which closes the window
+   here; Start chatting opens Chat. *)
+procedure TFormMain.OpenSetup;
+var
+  Host: TLayout;
+  Browser: TWebBrowser;
+  Snap: TImage;
+begin
+  SetClientContext('Setup');
+  if FSetupWin <> nil then
+  begin
+    FSetupWin.Restore;
+    FDesktop.ActivateWindow(FSetupWin);
+    Exit;
+  end;
+  FSetupWin := TrackWindow(FDesktop.CreateWindow('Set up PasClaw', 660, 680));
+  FSetupWin.OnActiveChanged := BrowserActiveChanged;
+  Host := TLayout.Create(FSetupWin);
+  Host.Parent := FSetupWin.Client;
+  Host.Align := TAlignLayout.Client;
+  Snap := TImage.Create(FSetupWin);
+  Snap.Parent := Host;
+  Snap.Align := TAlignLayout.Client;
+  Snap.WrapMode := TImageWrapMode.Stretch;
+  Snap.Visible := False;
+  Browser := TWebBrowser.Create(FSetupWin);
+{$IFDEF MSWINDOWS}
+  Browser.WindowsEngine := TWindowsEngine.EdgeIfAvailable;
+{$ENDIF}
+  Browser.Parent := Host;
+  Browser.Align := TAlignLayout.Client;
+  Browser.OnDidFinishLoad := SetupBrowserLoaded;
+  Browser.URL := FClient.BaseURL + '/?setup=fmx-desktop';
+  TrackBrowser(Browser, Snap);
+  MarkLayoutDirty;
+end;
+
+procedure TFormMain.SetupBrowserLoaded(ASender: TObject);
+var
+  Url: string;
+  Chat: Boolean;
+begin
+  if not (ASender is TWebBrowser) then Exit;
+  Url := TWebBrowser(ASender).URL;
+  if Pos('closed=', Url) = 0 then Exit;
+  Chat := Pos('closed=chat', Url) > 0;
+  { off the browser's own event: the window and its browser go with it }
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if FSetupWin <> nil then FSetupWin.Close;
+      if Chat then OpenPlainChat;
+    end);
+end;
+
+(* On start: setup opens by itself only on a gateway with no provider it
+   can use where setup was never done -- by this client, the web UI, the
+   web desktop, Studio or `pasclaw onboard` (GET /v1/onboarding). *)
+procedure TFormMain.MaybeOpenSetup;
+var
+  Known, Done, Usable: Boolean;
+begin
+  Known := False;
+  Done := False;
+  Usable := True;
+  Async('Setup',
+    procedure
+    begin
+      Known := FClient.Onboarding(Done, Usable);
+    end,
+    procedure
+    begin
+      if Known and (not Done) and (not Usable) then
+        OpenSetup;
+    end);
+end;
+
 (* A project named by a link or --open -- the web desktop's
    /desktop?open=<project>. The gateway answers for its active workspace,
    so a project missing here is said to be missing from THIS workspace,
@@ -9738,6 +9834,7 @@ begin
   for Pair in FAppWins do Add('app:' + Pair.Key, Pair.Value);
   Add('agents', FAgentsWin);
   Add('console', FConsoleWin);
+  Add('setup', FSetupWin);
   Add('factory', FLauncherWin);
   for Key in FFactories.Keys.ToArray do
     Add('factory:' + Key, TFactoryView(FFactories[Key]).Win);

@@ -666,6 +666,12 @@ type
     { GET /v1/desktop/config: whether apps have an origin of their own
       (--apps-port) and which. False when the gateway did not answer. }
     function DesktopConfig(out AppsIsolated: Boolean; out AppsOrigin: string): Boolean;
+    (* GET /v1/onboarding: whether setup was done -- by any client or
+       `pasclaw onboard`, config.json's "onboarding" -- and whether a
+       provider the gateway has can be used. A client opens setup by
+       itself only when neither holds. False when the gateway did not
+       answer (one too old for the route). *)
+    function Onboarding(out Done, Usable: Boolean): Boolean;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -4571,6 +4577,28 @@ begin
   try
     AppsIsolated := Obj.GetBool('apps_isolated', False);
     AppsOrigin := Obj.GetStr('apps_origin', '');
+    Result := True;
+  finally
+    Obj.Free;
+  end;
+end;
+
+function TPasClawClient.Onboarding(out Done, Usable: Boolean): Boolean;
+var
+  Obj: TJsonObject;
+begin
+  Result := False;
+  Done := False;
+  Usable := True;
+  try
+    Obj := TJsonObject.Parse(GetJSON('/v1/onboarding'));
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    Done := Obj.GetBool('done', False);
+    Usable := Obj.GetBool('usable', True);
     Result := True;
   finally
     Obj.Free;

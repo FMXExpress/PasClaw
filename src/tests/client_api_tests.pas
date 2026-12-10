@@ -273,6 +273,7 @@ var
   Started: Boolean;
   Acts: TDesktopActions;
   Found, Paused: Boolean;
+  SetupDone, SetupUsable: Boolean;
   Ag: TAgentRow;
   AM: TAgentMessageRow;
   TT: TTeamTemplateRow;
@@ -285,6 +286,9 @@ begin
   CC := TPasClawClient.Create(Base);
   CT := TPasClawClient.Create(Base);
   CW := TPasClawClient.Create(Base);
+  { a provider with a key: usable, so no client opens setup by itself }
+  ExpectTrue(CC.Onboarding(SetupDone, SetupUsable) and SetupUsable,
+             'the chat gateway''s provider can be used');
   W := TWatch.Create(CW);
   T := nil;
   Started := False;
@@ -471,6 +475,7 @@ var
   P: TProjectRow;
   A: TAppRow;
   Iso: Boolean;
+  SetupDone, SetupUsable: Boolean;
   Origin, TokenBase: string;
   C2: TPasClawClient;
   NY: TNeedsYou;
@@ -1031,6 +1036,11 @@ begin
     ExpectTrue(not C.StateGet(Slug, 'nope', Val), 'unset key reports missing');
 
     ExpectTrue(C.AppURL(Slug) = Base + '/apps/' + Slug + '/', 'app URL composed');
+    { setup: a fresh gateway with no provider -- never set up, nothing to
+      call -- is the one a client opens setup on by itself }
+    ExpectTrue(C.Onboarding(SetupDone, SetupUsable), 'the setup state reads');
+    ExpectTrue(not SetupDone and not SetupUsable,
+               'a fresh gateway: setup never done, no provider it can use');
     ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
     ExpectTrue(not Iso and (Origin = ''),
                'a gateway without --apps-port has no apps origin');
