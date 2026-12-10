@@ -8729,7 +8729,7 @@ begin
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Left;
-  Btn.Width := BTN_W_M;
+  Btn.Width := BTN_W_L + 16;
   Btn.Text := 'Refresh Tools';
   Btn.Hint := 'Connect the open server again and list its tools afresh';
   Btn.ShowHint := True;
@@ -26994,7 +26994,7 @@ begin
     if Length(FMcpServers) = 0 then
       SetListMessage(FMcpList, 'No MCP servers configured. A server gives the ' +
         'agent tools it doesn''t have built in, such as a browser, a database ' +
-        'or an issue tracker: add one with New, or start from the catalog.')
+        'or an issue tracker: add one with New, or start from the directory.')
     else
       for I := 0 to High(FMcpServers) do
       begin
@@ -27066,7 +27066,7 @@ begin
       Note := FMcpFormNote
     else
       Note := 'Give it a name and the command that starts it, or its URL, ' +
-        'or start from the catalog. Save adds it to config.json.';
+        'or start from the directory. Save adds it to config.json.';
     StyleLabel(FMcpServerStateLabel, UI_TEXT, TXT_TITLE, True);
   end
   else if not McpFindServer(FMcpEditName, S) then
