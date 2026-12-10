@@ -52,7 +52,9 @@ pasclaw mcp install <slug>           # install from hub OR bundled catalog
 The **MCP** tab adds, edits and removes servers; **Settings › MCP servers** edits the same list as cards, with the same form. Both save `config.json` through `PUT /v1/config`.
 
 - The form: name, transport (a command with its arguments, or a URL), environment variables as rows (values write-only), enabled, and tool exposure (follow `mcp_codemode_default`, Code Mode, or classic). It refuses a missing name, a name another server has (in any case), a name with anything but letters, digits, `-` and `_` (the name begins each tool's name), a missing command or URL, and a renamed server or variable whose saved value would be lost.
-- **Start from the catalog** (Add only) lists the bundled catalog from `GET /v1/mcp/catalog` and fills the form; a token the entry needs becomes a `${VAR}` marker, for example `Authorization=Bearer ${HF_TOKEN}`.
+- **Start from the directory** (Add only) lists the pasclaw.dev MCP directory and fills the form from the server you pick; a token the entry needs becomes a `${VAR}` marker, for example `Authorization=Bearer ${HF_TOKEN}`.
+- **Directory**, under the servers: the pasclaw.dev MCP directory, searchable, each server with its page on the site (**View**) and **Add**, which opens the form filled from its record. The gateway reads the directory once and keeps it for 6 hours, on disk too, so the page opens at once and offline; **Refresh** reads it again. When it can't be read, the last list is shown (or the bundled servers, with none) and the page says so.
+- **Refresh tools** on a started server connects it again and lists its tools afresh. The gateway keeps each server's tools list for 12 hours rather than ask on every start (Replicate's runs to thousands); a server that changed its tools within that time is refreshed here.
 - **Remove** asks first.
 
 Every MCP change applies while the gateway runs, with no restart, once no turn is running. A change made while a chat (or a subagent, a cron job, an `ask_agent` turn) is running waits, and the last turn to end applies it, so a turn never sees a server's tools change under it. Nothing polls `config.json`. The gateway takes up a change when a client tells it:
@@ -193,7 +195,7 @@ A subagent inherits a code-mode tool **as code mode**: its registry can dispatch
 
 `pasclaw mcp search <query>` hits the hub directly with no fallback — the bundled list is too small to search.
 
-The gateway serves the bundled list (never the hub) at `GET /v1/mcp/catalog` for the web UI's **Start from the catalog**.
+The gateway serves the bundled list at `GET /v1/mcp/catalog`, and the hub at `GET /v1/mcp/directory` (cached 6 hours, `?refresh=1` to read it again) and `GET /v1/mcp/directory/<slug>` for the MCP pages' Directory and Add form; see [Gateway](gateway.md). `PASCLAW_MCP_HUB_URL` points the CLI and the gateway at another registry.
 
 `pasclaw mcp install <slug>` tries the hub first so any registered server is installable, falls back to the bundled catalog when the hub doesn't have it. Auth is read from the env var the catalog entry names; installing with the env unset writes an empty Authorization header and a hint to re-run after setting it.
 

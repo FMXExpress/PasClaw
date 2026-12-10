@@ -3489,6 +3489,7 @@ var
   Name, Err: string;
   S: TMCPServer;
   Ok: Boolean;
+  Code: Integer;
 begin
   Name := '';
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -3498,28 +3499,29 @@ begin
   finally
     Req.Free;
   end;
-  if (Name = '') or not FindMCPEntry(Name, S) then
-  begin
-    WriteJSON(AResp, 404, '{"error":"no MCP server named \"' + JsonEscape(Name) + '\""}');
-    Exit;
-  end;
   if (FRegistry = nil) or not FMCPLive then
   begin
     WriteJSON(AResp, 409, '{"error":"MCP servers are not connected by this gateway"}');
     Exit;
   end;
-  if not S.Enabled then
-  begin
-    WriteJSON(AResp, 409, '{"error":"\"' + JsonEscape(Name) + '\" is turned off"}');
-    Exit;
-  end;
   Ok := False;
   Err := '';
+  Code := 409;
   FMCPApplyLock.Acquire;
   try
+    { The entry is read under the lock a config save applies under: a save
+      that removed or turned the server off, applied before this, is not
+      undone by restarting what was read before it. }
+    if (Name = '') or not FindMCPEntry(Name, S) then
+    begin
+      Code := 404;
+      Err := 'no MCP server named "' + Name + '"';
+    end
+    else if not S.Enabled then
+      Err := '"' + Name + '" is turned off'
     { its tools are taken back until it lists them again: never under a
       turn that may be calling one }
-    if not TryHoldToolLoops then
+    else if not TryHoldToolLoops then
       Err := 'a chat is running and may be using its tools: refresh when it ends'
     else
       try
@@ -3530,7 +3532,8 @@ begin
           { never started here (it failed at boot, or came from a file
             edit not applied yet): connect it, its cached list forgotten
             so the connect lists the tools afresh }
-          if FileExists(CachePath(S.Name)) then DeleteFile(CachePath(S.Name));
+          { SysUtils' (on Windows the Windows unit's DeleteFile wants a PChar) }
+          if FileExists(CachePath(S.Name)) then SysUtils.DeleteFile(CachePath(S.Name));
           Ok := ConnectMCPServerLive(S, FCfg, FRegistry);
         end;
         if not Ok then Err := 'it could not be started again';
@@ -3542,7 +3545,7 @@ begin
   end;
   if not Ok then
   begin
-    WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Err) + '"}');
+    WriteJSON(AResp, Code, '{"error":"' + JsonEscape(Err) + '"}');
     Exit;
   end;
   LogInfo('gateway: mcp[%s] tools refreshed on request -- listing them afresh', [S.Name]);
