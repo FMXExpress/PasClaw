@@ -3004,14 +3004,25 @@ var
     I: Integer;
   begin
     Result := True;
-    if C is TStyledControl then
+    { Only the controls this form made. The parts a control makes for
+      itself -- a combo box's drop-down list and popup, a memo's scroll
+      bars -- are styled by that control, in its own order, and styling
+      them ahead of it crashed Studio at the next page change. Nor a page's
+      own tab, whose strip this tab control never draws, nor a popup. }
+    if (C is TStyledControl) and (C.Owner = Self) and
+       not (C is TTabItem) and not (C is TPopup) then
       TStyledControl(C).ApplyStyleLookup;
-    for I := 0 to C.ChildrenCount - 1 do
+    I := 0;
+    { by index, checked each time: styling a control can add to or take
+      from its parent's children (a list moves its items into its own
+      content) }
+    while I < C.ChildrenCount do
     begin
       if Int64(TThread.GetTickCount64 - Start) >= FStyleWarmBudget then
         Exit(False);
       if not Warm(C.Children[I]) then
         Exit(False);
+      Inc(I);
     end;
   end;
 
