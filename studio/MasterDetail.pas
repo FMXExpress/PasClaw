@@ -764,6 +764,13 @@ type
     FWorkflowSaving: Boolean;
     FWorkflowStateLabel: TLabel;
     FWorkflowStateTimer: TTimer;
+    { The hidden pages' styles, applied in the background a slice at a time
+      after the window comes up and after a theme change (StyleWarmTick):
+      the page the tab with the next index holds, and how long a slice may
+      run. }
+    FStyleWarmTimer: TTimer;
+    FStyleWarmTab: Integer;
+    FStyleWarmBudget: Int64;
     { The inline node form: a node's own fields, edited ON the canvas. Built
       once and re-populated per node -- rebuilding controls per open would
       churn the FMX tree on every double-click. }
@@ -1329,6 +1336,8 @@ type
     procedure WorkflowPendingApproveClick(Sender: TObject);
     procedure WorkflowPendingRejectClick(Sender: TObject);
     procedure WorkflowStateTick(Sender: TObject);
+    procedure StartStyleWarm;
+    procedure StyleWarmTick(Sender: TObject);
     procedure WorkflowUpdateState;
     procedure WorkflowMarkSaved;
     function WorkflowSig: string;
@@ -2954,6 +2963,86 @@ begin
   ApplyHeaderRuleTheme;
   ApplyOnboardingTheme;
   ReapplyChromeTheme(Self);
+  { a new style book leaves every hidden page to be styled again on the
+    first visit }
+  StartStyleWarm;
+end;
+
+procedure TMasterDetailForm.StartStyleWarm;
+begin
+  if FStyleWarmTimer = nil then
+  begin
+    FStyleWarmTimer := TTimer.Create(Self);
+    FStyleWarmTimer.OnTimer := StyleWarmTick;
+  end;
+  FStyleWarmTab := 0;
+  FStyleWarmBudget := 15;
+  { once the window is up and the first loads have landed }
+  FStyleWarmTimer.Enabled := False;
+  FStyleWarmTimer.Interval := 2000;
+  FStyleWarmTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.StyleWarmTick(Sender: TObject);
+(* FMX applies a control's style the first time it paints it, so the first
+   visit to a page styled every control on it while the person waited --
+   then laid the page out and painted it again, because the styles changed
+   its sizes. Under Wine that made a first visit two to three times a later
+   one (Memory 555 ms against 230). Done here instead, page by page, in
+   slices of a few milliseconds while nothing else is happening, a first
+   visit costs what any other does.
+
+   A slice walks its page from the top: a control already styled is passed
+   at once. A page that does not finish in its slice gets twice as long
+   next time, so one with a control slower than the slice still gets done. *)
+var
+  Start: UInt64;
+  OutOfTime: Boolean;
+
+  function Warm(C: TFmxObject): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := True;
+    if C is TStyledControl then
+      TStyledControl(C).ApplyStyleLookup;
+    for I := 0 to C.ChildrenCount - 1 do
+    begin
+      if Int64(TThread.GetTickCount64 - Start) >= FStyleWarmBudget then
+        Exit(False);
+      if not Warm(C.Children[I]) then
+        Exit(False);
+    end;
+  end;
+
+begin
+  FStyleWarmTimer.Interval := 60;
+  if FTabControl = nil then
+  begin
+    FStyleWarmTimer.Enabled := False;
+    Exit;
+  end;
+  Start := TThread.GetTickCount64;
+  OutOfTime := False;
+  while FStyleWarmTab < FTabControl.TabCount do
+  begin
+    { the page showing is styled by being painted }
+    if (FStyleWarmTab <> FTabControl.TabIndex) and
+       not Warm(FTabControl.Tabs[FStyleWarmTab]) then
+    begin
+      FStyleWarmBudget := Min(FStyleWarmBudget * 2, 240);
+      Exit;
+    end;
+    Inc(FStyleWarmTab);
+    FStyleWarmBudget := 15;
+    if Int64(TThread.GetTickCount64 - Start) >= FStyleWarmBudget then
+    begin
+      OutOfTime := True;
+      Break;
+    end;
+  end;
+  if not OutOfTime then
+    FStyleWarmTimer.Enabled := False;
 end;
 
 procedure TMasterDetailForm.ThemeClick(Sender: TObject);
