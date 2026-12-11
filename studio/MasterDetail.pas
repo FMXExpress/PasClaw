@@ -31901,9 +31901,24 @@ var
   procedure Clear(R: TRectangle);
   var
     I: Integer;
+    Idle: TArray<TFmxObject>;
+    Prop: string;
   begin
     R.Fill.Kind := TBrushKind.None;
     R.Stroke.Kind := TBrushKind.None;
+    { The style fades this fill and stroke on hover and press. Both are now
+      none, so the fade shows nothing -- but every step of it still asked
+      for a repaint: each click on a header tab cost two or three extra
+      paints of the window, a fifth of a second of them under Wine. }
+    for I := 0 to R.ChildrenCount - 1 do
+      if R.Children[I] is TColorAnimation then
+      begin
+        Prop := TColorAnimation(R.Children[I]).PropertyName;
+        if StartsText('Fill.', Prop) or StartsText('Stroke.', Prop) then
+          Idle := Idle + [R.Children[I]];
+      end;
+    for I := 0 to High(Idle) do
+      Idle[I].Free;
     for I := 0 to R.ChildrenCount - 1 do
       if R.Children[I] is TRectangle then
         Clear(TRectangle(R.Children[I]));
