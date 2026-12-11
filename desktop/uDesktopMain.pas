@@ -95,6 +95,29 @@ type
     Runnable: Boolean;
   end;
 
+  { What the Projects tree and the Menu show under one project: its app, and
+    its tasks with their jobs. Read with the project list, off the UI thread
+    (ReadBoardDetail), and painted from here, so neither a board event nor a
+    click on Menu waits on a round trip per project on the thread that
+    paints. }
+  TBoardDetail = record
+    App: TAppRow;            { App.Exists is False when there is none }
+    Tasks: TTaskRows;
+    Jobs: TArray<TJobRows>;  { one per task, in step with Tasks }
+  end;
+  TBoardDetails = TArray<TBoardDetail>;
+
+  { One row the Projects tree should show. Key names it across paints --
+    kind, project, task, job -- and ParentKey the row it hangs under ('' at
+    the top), so a paint can find the row it painted last time. }
+  TTreeLine = record
+    Key, ParentKey, Text: string;
+    Kind: TNodeKind;
+    Project, TaskId, JobId: string;
+    HasApp, Runnable: Boolean;
+  end;
+  TTreeLines = TArray<TTreeLine>;
+
   TFormMain = class(TForm)
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
@@ -409,6 +432,22 @@ type
     FVersionProject: string;
 
     FProjects: TProjectRows;
+    { What was read under each of FProjects, by project name. }
+    FBoard: TDictionary<string, TBoardDetail>;
+    { That read included tasks and jobs. False when the Projects window was
+      shut at the time, so opening it reads them. }
+    FBoardHasTasks: Boolean;
+    (* What the tree and the desktop icons were last painted from. Most
+       board reads change nothing either shows -- any event at all asks for
+       one -- and rebuilding them anyway was most of the desktop's CPU
+       while an agent worked. *)
+    FTreeSig: string;
+    FIconSig: string;
+    { The tree's rows by TTreeLine.Key, and each parent's child keys in
+      order, as last painted -- what lets a paint add the new rows to the
+      ones already there instead of building all of them again. }
+    FTreeItems: TDictionary<string, TTreeViewItem>;
+    FTreeKids: TDictionary<string, string>;
     FWorkspaces: TWorkspaceRows;
     { The live dialog, its edit, and the handler its OK button runs. Only one
       dialog of each kind is open at a time, so fields are enough. }
@@ -517,6 +556,18 @@ type
     procedure ApplyProjects;
     procedure SwitchToWorkspace(const Name_: string);
     procedure RebuildTree;
+    { What the tree should show, from FProjects and FBoard. }
+    function TreeLines: TTreeLines;
+    { RebuildTree's painting half. }
+    procedure PaintTree(const Lines: TTreeLines);
+    { Off the UI thread: everything the tree and the menu show under each of
+      Rows. Tasks and jobs only WithTasks -- the Projects window is open. }
+    function ReadBoardDetail(const Rows: TProjectRows;
+      WithTasks: Boolean): TBoardDetails;
+    { On it: the project list and what was read under it, kept together. }
+    procedure TakeBoard(const Rows: TProjectRows;
+      const Detail: TBoardDetails; WithTasks: Boolean);
+    function BoardApp(const Project: string; out App: TAppRow): Boolean;
 
     procedure MenuClick(Sender: TObject);
     procedure NewProjectClick(Sender: TObject);
@@ -755,8 +806,14 @@ type
     procedure RefreshRun(const Project: string);
 
     { ---- artifact versions ---- }
-    procedure CaptureVersion(const Project: string);
-    procedure AddArtifactCard(const Project: string);
+    { Keep Body as Project's newest version. UI thread; the caller reads
+      the body (AppEntry) off it. }
+    procedure CaptureVersion(const Project, Body: string);
+    procedure AddArtifactCard(const Project: string; const App: TAppRow;
+      const Body: string);
+    { The end of a turn, once the worker has asked whether it left an app. }
+    procedure ShowTurnApp(const Project: string; Got: Boolean;
+      const App: TAppRow; const Body: string);
     procedure ViewVersionClick(Sender: TObject);
     procedure RestoreVersionClick(Sender: TObject);
     procedure RestoreConfirmed(Sender: TObject);
@@ -1543,10 +1600,15 @@ procedure TFormMain.FormCreate(Sender: TObject);
 var
   Gateway, StartStyle, StartSkin, SkinPath, Ver, State: string;
   I: Integer;
+  Rows: TProjectRows;
+  Detail: TBoardDetails;
 begin
   Caption := 'PasClaw Desktop';
 
   FNodeRefs   := TObjectList<TNodeRef>.Create(True);
+  FBoard      := TDictionary<string, TBoardDetail>.Create;
+  FTreeItems  := TDictionary<string, TTreeViewItem>.Create;
+  FTreeKids   := TDictionary<string, string>.Create;
   FChatWins   := TDictionary<string, TRetroWindow>.Create;
   FAppWins    := TDictionary<string, TRetroWindow>.Create;
   FAppBrowsers := TDictionary<string, TWebBrowser>.Create;
@@ -1700,7 +1762,9 @@ begin
         Exit;
       end;
       FWorkspaces := FClient.Workspaces;
-      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
+      Rows := FClient.Projects(FShowArchived, FArchivedCount);
+      { no Projects window yet: the tree reads tasks when it opens }
+      Detail := ReadBoardDetail(Rows, False);
       State := FClient.DesktopState;
       if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
     end,
@@ -1713,6 +1777,7 @@ begin
       end;
       Say('Connected to PasClaw ' + Ver + ' at ' + Gateway);
       ApplyWorkspaces;
+      TakeBoard(Rows, Detail, False);
       ApplyProjects;
       PaintPager;
       StartEventWatch;
@@ -1859,6 +1924,9 @@ begin
   FreeAndNil(FAppUpdateLock);
   FreeAndNil(FChatWins);
   FreeAndNil(FNodeRefs);
+  FreeAndNil(FBoard);
+  FreeAndNil(FTreeItems);
+  FreeAndNil(FTreeKids);
   FreeAndNil(FLogPending);
   FreeAndNil(FLogLock);
   { The centre itself is owned by the form and dies with it; these two are
@@ -2335,6 +2403,12 @@ begin
   FStatus.Text := '';
 
   FTree := TTreeView.Create(FTreeWin);
+  { A new tree: nothing painted in it yet. The rows the last one held went
+    with its window. }
+  FTreeSig := '';
+  FTreeItems.Clear;
+  FTreeKids.Clear;
+  FNodeRefs.Clear;
   FTree.Parent := FTreeWin.Client;
   FTree.Align := TAlignLayout.Client;
   FTree.OnDblClick := TreeDblClick;
@@ -2371,6 +2445,10 @@ begin
 end;
 
 procedure TFormMain.RefreshProjects;
+var
+  WithTasks: Boolean;
+  Rows: TProjectRows;
+  Detail: TBoardDetails;
 begin
   (* Coalesced, and coalescing is not the same as dropping.
 
@@ -2393,14 +2471,20 @@ begin
     Exit;
   end;
   FBoardBusy := True;
+  { Asked here, on the thread that owns the window: tasks and jobs are a
+    round trip per project and per task, worth making only for a tree that
+    is there to show them. }
+  WithTasks := FTree <> nil;
   Async('Board',
     procedure
     begin
-      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
+      Rows := FClient.Projects(FShowArchived, FArchivedCount);
+      Detail := ReadBoardDetail(Rows, WithTasks);
     end,
     procedure
     begin
       FBoardBusy := False;
+      TakeBoard(Rows, Detail, WithTasks);
       ApplyProjects;
       if not FBoardAgain then Exit;
       FBoardAgain := False;
@@ -2414,39 +2498,48 @@ procedure TFormMain.ApplyProjects;
 var
   I: Integer;
   Icon: TRetroDesktopIcon;
-  Key: string;
+  Key, Sig: string;
 begin
-  { Still synchronous, and still the most expensive thing on this thread:
-    one call per project for its tasks and one per task for its jobs. That
-    is the next piece of work, not this one. }
+  { Painted from what the board read brought back -- no call from here. }
   RebuildTree;
 
-  { Desktop icons, one per project. Rebuilt wholesale: the set is small and
-    a diff would be more code than it saves. }
-  FDesktop.ClearIcons;
-
+  { Desktop icons, one per project. Rebuilt wholesale when they change: the
+    set is small and a diff would be more code than it saves. A task moving
+    changes none of them, so most reads stop here. }
+  Sig := '';
   for I := 0 to High(FProjects) do
+    if not FProjects[I].Archived then
+      Sig := Sig + IntToStr(I) + #1 + FProjects[I].Name + #1 +
+        FProjects[I].Title + #1 + FProjects[I].Icon + #1 +
+        BoolToStr(FProjects[I].HasApp, True) + #2;
+  if Sig <> FIconSig then
   begin
-    if FProjects[I].Archived then Continue;
-    Icon := FDesktop.CreateIcon(FProjects[I].Title);
-    { a drawing for what the project is -- mail, a calendar, recipes --
-      from its icon hint, name or title; else an app or a folder }
-    Icon.Glyph := MakeDesktopGlyph(Icon, DesktopGlyphName(FProjects[I].Icon,
-      FProjects[I].Name, FProjects[I].Title, FProjects[I].HasApp));
-    Icon.Tag := I;
-    Icon.OnOpen := IconOpen;
-    (* Behind the windows.
+    FIconSig := Sig;
+    FDesktop.ClearIcons;
 
-       FMX z-order is creation order, and this list is rebuilt every time
-       the board changes -- so icons made after a window exists land on top
-       of it, which is how they ended up painted over Display Properties at
-       startup. The window manager already assumes icons sit below every
-       window: its cycle-windows code refuses SendToBack for exactly this
-       reason, since that would drop the window behind them. This keeps the
-       assumption true after a refresh. *)
-    Icon.SendToBack;
+    for I := 0 to High(FProjects) do
+    begin
+      if FProjects[I].Archived then Continue;
+      Icon := FDesktop.CreateIcon(FProjects[I].Title);
+      { a drawing for what the project is -- mail, a calendar, recipes --
+        from its icon hint, name or title; else an app or a folder }
+      Icon.Glyph := MakeDesktopGlyph(Icon, DesktopGlyphName(FProjects[I].Icon,
+        FProjects[I].Name, FProjects[I].Title, FProjects[I].HasApp));
+      Icon.Tag := I;
+      Icon.OnOpen := IconOpen;
+      (* Behind the windows.
+
+         FMX z-order is creation order, and this list is rebuilt every time
+         the board changes -- so icons made after a window exists land on top
+         of it, which is how they ended up painted over Display Properties at
+         startup. The window manager already assumes icons sit below every
+         window: its cycle-windows code refuses SendToBack for exactly this
+         reason, since that would drop the window behind them. This keeps the
+         assumption true after a refresh. *)
+      Icon.SendToBack;
+    end;
+    FDesktop.ArrangeIcons;
   end;
-  FDesktop.ArrangeIcons;
   Say(Format('%d project(s)', [Length(FProjects)]));
   if FArchiveToggle <> nil then
   begin
@@ -2462,45 +2555,82 @@ end;
 
 procedure TFormMain.RebuildTree;
 var
-  I, J, K: Integer;
-  PNode, TNode, JNode, ANode: TTreeViewItem;
-  Tasks: TTaskRows;
-  Jobs: TJobRows;
-  Ref: TNodeRef;
-  AppRow: TAppRow;
-  AppText: string;
-
-  function NewRef(AKind: TNodeKind; const P, T, Jb: string;
-    AHasApp: Boolean): TNodeRef;
-  begin
-    Result := TNodeRef.Create;
-    Result.Kind := AKind;
-    Result.Project := P;
-    Result.TaskId := T;
-    Result.JobId := Jb;
-    Result.HasApp := AHasApp;
-    FNodeRefs.Add(Result);
-  end;
-
+  Lines: TTreeLines;
+  Sig: string;
+  I: Integer;
 begin
   { The tree lives in a window that can be closed. Nothing else here needs
     it to exist, so a closed Projects window means there is simply nothing
     to rebuild -- not a reason for the board refresh to fault. }
   if FTree = nil then Exit;
-  FTree.Clear;
-  FNodeRefs.Clear;   { owns the refs; clearing frees the previous generation }
+  Lines := TreeLines;
+  Sig := '';
+  for I := 0 to High(Lines) do
+    Sig := Sig + Lines[I].Key + #1 + Lines[I].Text + #1 +
+      BoolToStr(Lines[I].HasApp, True) + BoolToStr(Lines[I].Runnable, True) + #2;
+  { Unchanged since it was painted: leave it alone. }
+  if Sig <> FTreeSig then
+  begin
+    FTreeSig := Sig;
+    FTree.BeginUpdate;
+    try
+      PaintTree(Lines);
+    finally
+      FTree.EndUpdate;
+    end;
+  end;
+  { Opened since the last read, which left tasks out because there was no
+    tree to show them: read again, with them. Not a loop -- that read is
+    made with the tree open, so it brings them. }
+  if not FBoardHasTasks then RefreshProjects;
+end;
 
+function TFormMain.TreeLines: TTreeLines;
+var
+  N: Integer;
+  I, J, K: Integer;
+  PKey, TKey, AppText, Text: string;
+  D: TBoardDetail;
+  Tasks: TTaskRows;
+  Jobs: TJobRows;
+  Rows: TTreeLines;
+
+  procedure Add(const Key, ParentKey, AText: string; AKind: TNodeKind;
+    const P, T, Jb: string; AHasApp, ARunnable: Boolean);
+  begin
+    if N > High(Rows) then SetLength(Rows, N * 2 + 16);
+    Rows[N] := Default(TTreeLine);
+    Rows[N].Key := Key;
+    Rows[N].ParentKey := ParentKey;
+    Rows[N].Text := AText;
+    Rows[N].Kind := AKind;
+    Rows[N].Project := P;
+    Rows[N].TaskId := T;
+    Rows[N].JobId := Jb;
+    Rows[N].HasApp := AHasApp;
+    Rows[N].Runnable := ARunnable;
+    Inc(N);
+  end;
+
+begin
+  N := 0;
+  Rows := nil;
   for I := 0 to High(FProjects) do
   begin
-    PNode := TTreeViewItem.Create(FTree);
-    PNode.Parent := FTree;
-    PNode.Text := FProjects[I].Title;
+    { Everything under the project comes from the board read (TakeBoard),
+      which made its calls off this thread. Asking the gateway from here,
+      as this once did, was a round trip per project, per task and per job
+      on the thread that paints -- on every board event, so the desktop
+      stalled whenever an agent was busy. }
+    if not FBoard.TryGetValue(FProjects[I].Name, D) then
+      D := Default(TBoardDetail);
+    PKey := 'p' + #1 + FProjects[I].Name;
+    Text := FProjects[I].Title;
     if FProjects[I].OpenTasks > 0 then
-      PNode.Text := PNode.Text + '  (' + IntToStr(FProjects[I].OpenTasks) + ')';
-    if FProjects[I].Archived then PNode.Text := PNode.Text + '  -- archived';
-    Ref := NewRef(nkProject, FProjects[I].Name, '', '',
-                  FProjects[I].HasApp and FProjects[I].AppReady);
-    PNode.TagObject := Ref;
+      Text := Text + '  (' + IntToStr(FProjects[I].OpenTasks) + ')';
+    if FProjects[I].Archived then Text := Text + '  -- archived';
+    Add(PKey, '', Text, nkProject, FProjects[I].Name, '', '',
+      FProjects[I].HasApp and FProjects[I].AppReady, False);
 
     (* The app, as a node of its own.
 
@@ -2512,58 +2642,185 @@ begin
        Says which way it opens, because the two are genuinely different -- a
        document opens in a window, a program is started and stopped. *)
     AppText := '';
-    if FProjects[I].HasApp then
+    if FProjects[I].HasApp and D.App.Exists then
     begin
-      if FClient.App(FProjects[I].Name, AppRow) and AppRow.Exists then
-      begin
-        AppText := 'App: ' + AppRow.Name + '  [' + AppRow.Kind + ']';
-        if AppRow.Runnable then AppText := AppText + '  (run)';
-      end;
-      if AppText <> '' then
-      begin
-        ANode := TTreeViewItem.Create(FTree);
-        ANode.Parent := PNode;
-        ANode.Text := AppText;
-        Ref := NewRef(nkApp, FProjects[I].Name, '', '', True);
-        Ref.Runnable := AppRow.Runnable;
-        ANode.TagObject := Ref;
-      end;
+      AppText := 'App: ' + D.App.Name + '  [' + D.App.Kind + ']';
+      if D.App.Runnable then AppText := AppText + '  (run)';
+      Add('a' + #1 + FProjects[I].Name, PKey, AppText, nkApp,
+        FProjects[I].Name, '', '', True, D.App.Runnable);
     end;
 
-    Tasks := nil;
-    try
-      Tasks := FClient.Tasks(FProjects[I].Name);
-    except
-      { a project whose tasks fail to load still belongs in the tree }
-    end;
-
+    { a project whose tasks failed to load still belongs in the tree }
+    Tasks := D.Tasks;
     for J := 0 to High(Tasks) do
     begin
-      TNode := TTreeViewItem.Create(FTree);
-      TNode.Parent := PNode;
+      TKey := 't' + #1 + FProjects[I].Name + #1 + Tasks[J].Id;
       { owner, finding, and what it is waiting for, as the web board says it }
-      TNode.Text := TaskLine(Tasks[J]);
-      TNode.TagObject := NewRef(nkTask, FProjects[I].Name, Tasks[J].Id, '', False);
-
-      if Tasks[J].Jobs = 0 then Continue;
-      Jobs := nil;
-      try
-        Jobs := FClient.Jobs(FProjects[I].Name, Tasks[J].Id);
-      except
-      end;
+      Add(TKey, PKey, TaskLine(Tasks[J]), nkTask, FProjects[I].Name,
+        Tasks[J].Id, '', False, False);
+      if (Tasks[J].Jobs = 0) or (J > High(D.Jobs)) then Continue;
+      Jobs := D.Jobs[J];
       for K := 0 to High(Jobs) do
       begin
-        JNode := TTreeViewItem.Create(FTree);
-        JNode.Parent := TNode;
-        JNode.Text := Jobs[K].Id + '  ' + Jobs[K].Status;
+        Text := Jobs[K].Id + '  ' + Jobs[K].Status;
         if Jobs[K].Summary <> '' then
-          JNode.Text := JNode.Text + '  -- ' + Jobs[K].Summary;
-        JNode.TagObject := NewRef(nkJob, FProjects[I].Name, Tasks[J].Id,
-                                  Jobs[K].Id, False);
+          Text := Text + '  -- ' + Jobs[K].Summary;
+        Add(TKey + #1 + Jobs[K].Id, TKey, Text, nkJob, FProjects[I].Name,
+          Tasks[J].Id, Jobs[K].Id, False, False);
       end;
     end;
-    PNode.IsExpanded := (Length(Tasks) > 0) or (AppText <> '');
   end;
+  SetLength(Rows, N);
+  Result := Rows;
+end;
+
+(* Paint Lines into the tree.
+
+   In place when it can be: rows already there keep their item -- only the
+   text is set, and only when it changed -- and new rows are added after
+   them. A task being added was a whole tree torn down and built again, a
+   quarter of a second of the UI thread under Wine each time an agent
+   touched the board, and it threw away whatever was expanded or selected.
+
+   That works while each parent's rows are the ones it had, in the same
+   order, with any new ones after them. Anything else -- a row gone, a new
+   one in the middle -- is a full repaint, as every paint used to be. *)
+procedure TFormMain.PaintTree(const Lines: TTreeLines);
+var
+  Kids: TDictionary<string, string>;
+  Pair: TPair<string, string>;
+  Have, Was: string;
+  InPlace: Boolean;
+  I: Integer;
+  Item, Parent: TTreeViewItem;
+  Ref: TNodeRef;
+begin
+  Kids := TDictionary<string, string>.Create;
+  try
+    for I := 0 to High(Lines) do
+    begin
+      if not Kids.TryGetValue(Lines[I].ParentKey, Have) then Have := '';
+      Kids.AddOrSetValue(Lines[I].ParentKey, Have + Lines[I].Key + #2);
+    end;
+
+    InPlace := FTreeItems.Count > 0;
+    if InPlace then
+      for Pair in FTreeKids do
+        if not Kids.TryGetValue(Pair.Key, Have) or
+           not Have.StartsWith(Pair.Value) then
+        begin
+          InPlace := False;
+          Break;
+        end;
+
+    if not InPlace then
+    begin
+      FTree.Clear;
+      FTreeItems.Clear;
+      FNodeRefs.Clear;   { owns the refs; clearing frees the previous generation }
+    end;
+
+    for I := 0 to High(Lines) do
+    begin
+      if not FTreeItems.TryGetValue(Lines[I].Key, Item) then
+      begin
+        Item := TTreeViewItem.Create(FTree);
+        if (Lines[I].ParentKey <> '') and
+           FTreeItems.TryGetValue(Lines[I].ParentKey, Parent) then
+        begin
+          Item.Parent := Parent;
+          { a project that had nothing under it opens when it first does }
+          if InPlace and not FTreeKids.TryGetValue(Lines[I].ParentKey, Was) then
+            Parent.IsExpanded := True;
+        end
+        else
+          Item.Parent := FTree;
+        Ref := TNodeRef.Create;
+        FNodeRefs.Add(Ref);
+        Item.TagObject := Ref;
+        FTreeItems.Add(Lines[I].Key, Item);
+      end;
+      if Item.Text <> Lines[I].Text then Item.Text := Lines[I].Text;
+      Ref := TNodeRef(Item.TagObject);
+      Ref.Kind := Lines[I].Kind;
+      Ref.Project := Lines[I].Project;
+      Ref.TaskId := Lines[I].TaskId;
+      Ref.JobId := Lines[I].JobId;
+      Ref.HasApp := Lines[I].HasApp;
+      Ref.Runnable := Lines[I].Runnable;
+    end;
+
+    { A full paint opens each project that has anything under it, as it
+      always has; an in-place one leaves open what the person left open. }
+    if not InPlace then
+      for I := 0 to High(Lines) do
+        if (Lines[I].ParentKey = '') and Kids.ContainsKey(Lines[I].Key) and
+           FTreeItems.TryGetValue(Lines[I].Key, Item) then
+          Item.IsExpanded := True;
+
+    FTreeKids.Clear;
+    for Pair in Kids do
+      FTreeKids.Add(Pair.Key, Pair.Value);
+  finally
+    Kids.Free;
+  end;
+end;
+
+function TFormMain.ReadBoardDetail(const Rows: TProjectRows;
+  WithTasks: Boolean): TBoardDetails;
+var
+  I, J: Integer;
+begin
+  { Worker thread: touches nothing but the client and its own result. }
+  SetLength(Result, Length(Rows));
+  for I := 0 to High(Rows) do
+  begin
+    if Rows[I].HasApp then
+      try
+        if not FClient.App(Rows[I].Name, Result[I].App) then
+          Result[I].App := Default(TAppRow);
+      except
+        Result[I].App := Default(TAppRow);
+      end;
+    if not WithTasks then Continue;
+    try
+      Result[I].Tasks := FClient.Tasks(Rows[I].Name);
+    except
+      Result[I].Tasks := nil;
+    end;
+    SetLength(Result[I].Jobs, Length(Result[I].Tasks));
+    for J := 0 to High(Result[I].Tasks) do
+    begin
+      if Result[I].Tasks[J].Jobs = 0 then Continue;
+      try
+        Result[I].Jobs[J] := FClient.Jobs(Rows[I].Name, Result[I].Tasks[J].Id);
+      except
+        Result[I].Jobs[J] := nil;
+      end;
+    end;
+  end;
+end;
+
+procedure TFormMain.TakeBoard(const Rows: TProjectRows;
+  const Detail: TBoardDetails; WithTasks: Boolean);
+var
+  I: Integer;
+begin
+  FProjects := Rows;
+  FBoard.Clear;
+  for I := 0 to High(Rows) do
+    if I <= High(Detail) then
+      FBoard.AddOrSetValue(Rows[I].Name, Detail[I]);
+  FBoardHasTasks := WithTasks;
+end;
+
+function TFormMain.BoardApp(const Project: string; out App: TAppRow): Boolean;
+var
+  D: TBoardDetail;
+begin
+  App := Default(TAppRow);
+  Result := FBoard.TryGetValue(Project, D) and D.App.Exists;
+  if Result then App := D.App;
 end;
 
 function TFormMain.ProjectByName(const Name: string;
@@ -2904,8 +3161,8 @@ begin
       Item(Format('Tasks (%d open of %d)', [Row.OpenTasks, Row.Tasks]),
            'tasks:' + Row.Name, True);
     if not Row.HasApp then Continue;
-    if not FClient.App(Row.Name, Apps) then Continue;
-    if not Apps.Exists then Continue;
+    { from the last board read: opening the menu makes no calls }
+    if not BoardApp(Row.Name, Apps) then Continue;
     { Runnable, not "not servable": an app with no run command belongs on
       the open path even when its kind says otherwise. }
     if Apps.Runnable then
@@ -3070,6 +3327,8 @@ procedure TFormMain.SwitchToWorkspace(const Name_: string);
 var
   Ok: Boolean;
   Err, State, Leaving: string;
+  Rows: TProjectRows;
+  Detail: TBoardDetails;
 begin
   (* The departing layout is written IN THE SAME WORKER, before the switch.
 
@@ -3102,7 +3361,9 @@ begin
       { Fetched here rather than by RestoreDesktopState below, so the whole
         switch is ONE trip off the UI thread instead of one plus another. }
       FWorkspaces := FClient.Workspaces;
-      FProjects := FClient.Projects(FShowArchived, FArchivedCount);
+      Rows := FClient.Projects(FShowArchived, FArchivedCount);
+      { every window was just closed: the tree reads tasks when it reopens }
+      Detail := ReadBoardDetail(Rows, False);
       State := FClient.DesktopState;
       { desktops belong to a workspace: the one arrived in has its own }
       if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
@@ -3115,6 +3376,7 @@ begin
         Exit;
       end;
       ApplyWorkspaces;
+      TakeBoard(Rows, Detail, False);
       ApplyProjects;
       PaintPager;
       RestoreDesktopStateFrom(State);
@@ -3712,7 +3974,7 @@ end;
 
 procedure TFormMain.AppSourceSaveClick(Sender: TObject);
 var
-  Project, Body, Err: string;
+  Project, Body, Err, Prev: string;
   Ok: Boolean;
 begin
   if (FAppSrcMemo = nil) or (FAppSrcProject = '') then Exit;
@@ -3720,18 +3982,21 @@ begin
   Body := FAppSrcMemo.Text;
   Ok := False;
   Err := '';
+  Prev := '';
   Async('App source: ' + Project,
     procedure
     begin
       { Capture first: the saved body becomes a version like any turn's
         would, so an edit that breaks the app is as recoverable as one the
-        agent made. Both calls in the one worker, in that order. }
-      CaptureVersion(Project);
+        agent made. Both calls in the one worker, in that order; the
+        version list itself is the UI thread's, so kept below. }
+      Prev := FClient.AppEntry(Project);
       Ok := FClient.PutAppEntry(Project, Body);
       if not Ok then Err := FClient.LastError;
     end,
     procedure
     begin
+      CaptureVersion(Project, Prev);
       if not Ok then
       begin
         Say('Could not save it: ' + Err);
@@ -5649,6 +5914,56 @@ begin
     M.Visible := Streaming;
 end;
 
+(* Add S at the end of M, a line at a time.
+
+   Setting Text to Text + S, as the stream did, made every piece cost the
+   whole reply so far -- read out, joined, and laid out again -- so a long
+   answer slowed down as it grew. Lines are split on LF, with a CR before it
+   dropped; the first part continues the last line. *)
+procedure MemoAppend(M: TMemo; const S: string);
+var
+  Start, At: Integer;
+  First: Boolean;
+
+  procedure Put(const Part: string);
+  var
+    P: string;
+    Last: Integer;
+  begin
+    P := Part;
+    if P.EndsWith(#13) then P := Copy(P, 1, Length(P) - 1);
+    Last := M.Lines.Count - 1;
+    if First and (Last >= 0) then
+    begin
+      if P <> '' then M.Lines[Last] := M.Lines[Last] + P;
+    end
+    else
+      M.Lines.Add(P);
+    First := False;
+  end;
+
+begin
+  if (M = nil) or (S = '') then Exit;
+  First := True;
+  M.Lines.BeginUpdate;
+  try
+    { Not Split: it drops a trailing empty part, which is a line break. }
+    Start := 1;
+    repeat
+      At := Pos(#10, S, Start);
+      if At = 0 then
+      begin
+        Put(Copy(S, Start, MaxInt));
+        Break;
+      end;
+      Put(Copy(S, Start, At - Start));
+      Start := At + 1;
+    until False;
+  finally
+    M.Lines.EndUpdate;
+  end;
+end;
+
 (* One chat turn in flight.
 
    The turn used to run ON the UI thread, painting each chunk and calling
@@ -5664,7 +5979,25 @@ end;
    text to the main thread. Stop is written by the main thread and read
    here, and cuts the stream at its next piece. *)
 type
+  { One piece of a streaming turn: reply text, or a tool line. }
+  TRunItem = record
+    IsTool, IsErr: Boolean;
+    Text, Kind, Name, Detail: string;
+  end;
+
   TChatRun = class
+  private
+    (* What the worker has received and the UI thread has not yet painted,
+       in arrival order: runs of text merged, a tool event its own item so
+       the two stay in order. ONE paint is queued for however much is
+       waiting, rather than one per piece -- a fast model sends hundreds a
+       second, and each queued paint was a message for the UI thread to
+       turn round while the person tried to use the desktop. *)
+    FLock: TCriticalSection;
+    FItems: TArray<TRunItem>;
+    FDrainQueued: Boolean;
+    procedure Push(const Item: TRunItem);
+    function TakeItems: TArray<TRunItem>;
   public
     Form: TFormMain;
     Key: string;
@@ -5684,6 +6017,8 @@ type
     procedure OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
     procedure NoteTool(const Kind, Name, Detail: string);
     function Doing: string;
+    { UI thread: paint everything waiting. }
+    procedure Drain;
   end;
 
 constructor TChatRun.Create;
@@ -5693,12 +6028,83 @@ begin
   Started := Now;
   Calls := TStringList.Create;
   Calls.CaseSensitive := True;
+  FLock := TCriticalSection.Create;
 end;
 
 destructor TChatRun.Destroy;
 begin
   Calls.Free;
+  FLock.Free;
   inherited;
+end;
+
+{ Worker thread. }
+procedure TChatRun.Push(const Item: TRunItem);
+var
+  N: Integer;
+  NeedPaint: Boolean;
+  R: TChatRun;
+  Paint: TThreadProcedure;
+begin
+  FLock.Acquire;
+  try
+    N := Length(FItems);
+    if not Item.IsTool and (N > 0) and not FItems[N - 1].IsTool then
+      FItems[N - 1].Text := FItems[N - 1].Text + Item.Text
+    else
+    begin
+      SetLength(FItems, N + 1);
+      FItems[N] := Item;
+    end;
+    NeedPaint := not FDrainQueued;
+    FDrainQueued := True;
+  finally
+    FLock.Release;
+  end;
+  if not NeedPaint then Exit;
+  (* The run itself is safe to reach from the paint: it is freed by the
+     turn's completion, which the worker queues only after ChatTurn returns
+     -- so behind every paint this queued while it ran, and the last of
+     those takes whatever arrived before the end. *)
+  R := Self;
+  Paint :=
+    procedure
+    begin
+      if GUIAlive then R.Drain;
+    end;
+  TThread.Queue(nil, Paint);
+end;
+
+function TChatRun.TakeItems: TArray<TRunItem>;
+begin
+  FLock.Acquire;
+  try
+    Result := FItems;
+    FItems := nil;
+    FDrainQueued := False;
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TChatRun.Drain;
+var
+  Items: TArray<TRunItem>;
+  I: Integer;
+begin
+  Items := TakeItems;
+  for I := 0 to High(Items) do
+    if Items[I].IsTool then
+    begin
+      { Noted on THIS run rather than whichever one the key names by now,
+        which after a window closed and reopened can be a newer turn. }
+      NoteTool(Items[I].Kind, Items[I].Name, Items[I].Detail);
+      Form.StreamTool(Key, Items[I].Kind, Items[I].Name, Items[I].Detail,
+        Items[I].IsErr);
+      Form.PaintChatStatus(Key);
+    end
+    else
+      Form.StreamChunk(Key, Items[I].Text);
 end;
 
 (* A call opens; a result closes the EARLIEST open call of its name, or
@@ -5757,52 +6163,26 @@ end;
 
 procedure TChatRun.OnChunk(const Chunk: string; var Abort: Boolean);
 var
-  F: TFormMain;
-  K, C: string;
-  Paint: TThreadProcedure;
+  Item: TRunItem;
 begin
   Abort := Stop;
   if Abort then Exit;
-  F := Form;
-  K := Key;
-  C := Chunk;
-  Paint :=
-    procedure
-    begin
-      if GUIAlive then F.StreamChunk(K, C);
-    end;
-  TThread.Queue(nil, Paint);
+  Item := Default(TRunItem);
+  Item.Text := Chunk;
+  Push(Item);
 end;
 
 procedure TChatRun.OnTool(const Kind, Name, Detail: string; IsErr: Boolean);
 var
-  F: TFormMain;
-  R: TChatRun;
-  K, Ki, N, D: string;
-  E: Boolean;
-  Paint: TThreadProcedure;
+  Item: TRunItem;
 begin
-  F := Form;
-  R := Self;
-  K := Key;
-  Ki := Kind;
-  N := Name;
-  D := Detail;
-  E := IsErr;
-  (* The run itself is safe to reach from here: it is freed by the turn's
-     completion, which the worker queues only after ChatTurn returns -- so
-     behind every paint this queued while it ran. Noted on THIS run rather
-     than whichever one the key names by now, which after a window closed
-     and reopened can be a newer turn. *)
-  Paint :=
-    procedure
-    begin
-      if not GUIAlive then Exit;
-      R.NoteTool(Ki, N, D);
-      F.StreamTool(K, Ki, N, D, E);
-      F.PaintChatStatus(K);
-    end;
-  TThread.Queue(nil, Paint);
+  Item := Default(TRunItem);
+  Item.IsTool := True;
+  Item.Kind := Kind;
+  Item.Name := Name;
+  Item.Detail := Detail;
+  Item.IsErr := IsErr;
+  Push(Item);
 end;
 
 procedure TFormMain.StreamChunk(const Key, Chunk: string);
@@ -5810,7 +6190,7 @@ var
   Log: TMemo;
 begin
   if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
-  Log.Text := Log.Text + Chunk;
+  MemoAppend(Log, Chunk);
   Log.GoToTextEnd;
 end;
 
@@ -6697,7 +7077,7 @@ begin
         that many fonts lack and draw as a box; a guillemet every font has.
         One line: the files by name, not their contents. }
       AppendTurn(Project, 'user', #$00BB' ' + AttachSummary(Text));
-      Log.Text := Log.Text + sLineBreak + #$00BB' ' + AttachSummary(Text) + sLineBreak;
+      MemoAppend(Log, sLineBreak + #$00BB' ' + AttachSummary(Text) + sLineBreak);
       Log.GoToTextEnd;
     end
     else
@@ -6953,9 +7333,9 @@ end;
 
 procedure TFormMain.FinishChatTurn(const Key, Reply, Err: string);
 var
-  Project, Visible: string;
-  Row: TProjectRow;
+  Project, Visible, Body: string;
   App: TAppRow;
+  Got: Boolean;
   Blocks: TUIBlocks;
 begin
   Project := Key;
@@ -6989,13 +7369,36 @@ begin
   ShowStreaming(Project, False);
 
   { Did the turn leave a runnable app behind? Ask the gateway rather than
-    trusting the transcript. }
+    trusting the transcript -- from a worker: the app and the body pinned as
+    this turn's version are two round trips, and the window this paints in
+    is the one the person is reading. }
   RefreshProjects;
-  if FClient.App(Project, App) and App.Exists and App.Ready then
+  Got := False;
+  Body := '';
+  Async('Turn app: ' + Project,
+    procedure
+    begin
+      Got := FClient.App(Project, App) and App.Exists and App.Ready;
+      if Got then Body := FClient.AppEntry(Project);
+    end,
+    procedure
+    begin
+      { closed while that was asked: nowhere left to say it }
+      if not FChatWins.ContainsKey(Project) then Exit;
+      ShowTurnApp(Project, Got, App, Body);
+    end);
+end;
+
+procedure TFormMain.ShowTurnApp(const Project: string; Got: Boolean;
+  const App: TAppRow; const Body: string);
+var
+  Row: TProjectRow;
+begin
+  if Got then
   begin
     { Pin what this turn produced to the turn that produced it, so scrolling
       back through the conversation is scrolling back through versions. }
-    AddArtifactCard(Project);
+    AddArtifactCard(Project, App, Body);
     { Into the TRANSCRIPT, not the streaming memo. That memo is hidden the
       moment the turn settles, so these notices -- the ones that say what
       just happened to your app -- were written where nobody could read
@@ -10976,12 +11379,12 @@ end;
   The capture has to happen at the time, because there is nowhere to get it
   from later: the app directory holds one file and each turn overwrites it.
 *)
-procedure TFormMain.CaptureVersion(const Project: string);
+procedure TFormMain.CaptureVersion(const Project, Body: string);
 var
   L: TStringList;
-  Body: string;
 begin
-  Body := FClient.AppEntry(Project);
+  { UI thread: FVersions is the windows' list. The body is read by the
+    caller, off this thread. }
   if Body = '' then Exit;
   if not FVersions.TryGetValue(Project, L) or (L = nil) then
   begin
@@ -10994,16 +11397,15 @@ begin
   L.Add(Body);
 end;
 
-procedure TFormMain.AddArtifactCard(const Project: string);
+procedure TFormMain.AddArtifactCard(const Project: string;
+  const App: TAppRow; const Body: string);
 var
   Log: TMemo;
-  App: TAppRow;
   L: TStringList;
   N: Integer;
 begin
-  if not FClient.App(Project, App) then Exit;
   if not (App.Exists and App.Ready) then Exit;
-  CaptureVersion(Project);
+  CaptureVersion(Project, Body);
   if not FChatLogs.TryGetValue(Project, Log) or (Log = nil) then Exit;
 
   N := 0;
