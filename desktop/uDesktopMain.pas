@@ -237,6 +237,11 @@ type
     FChatTurns: TObjectDictionary<string, TStringList>;
     { The transcript, as controls. No browser: see the note in OpenChat. }
     FChatFlows: TDictionary<string, TVertScrollBox>;
+    { The entries each transcript shows now, as painted, so a render adds
+      the turns that are new rather than building every turn again --
+      which made a chat slower with every turn it had. Dropped with the
+      window's transcript. }
+    FChatPainted: TObjectDictionary<string, TStringList>;
     FChatInputs: TDictionary<string, TMemo>;
     FChatHistory: TDictionary<string, string>;
     (* The gateway session each chat window's turns belong to, by chat key.
@@ -1620,6 +1625,7 @@ begin
   FChatLogs   := TDictionary<string, TMemo>.Create;
   FChatTurns  := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatFlows  := TDictionary<string, TVertScrollBox>.Create;
+  FChatPainted := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatInputs := TDictionary<string, TMemo>.Create;
   FChatHistory := TDictionary<string, string>.Create;
   FChatSessions := TDictionary<string, string>.Create;
@@ -1913,6 +1919,7 @@ begin
   FreeAndNil(FChatHistory);
   FreeAndNil(FChatInputs);
   FreeAndNil(FChatFlows);
+  FreeAndNil(FChatPainted);
   FreeAndNil(FChatTurns);
   FreeAndNil(FChatLogs);
   FreeAndNil(FAppWins);
@@ -2193,6 +2200,7 @@ begin
       end;
       FChatLogs.Remove(Key);      { memos were owned by the window }
       FChatFlows.Remove(Key);
+      FChatPainted.Remove(Key);
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
       FChatSendBtns.Remove(Key);
@@ -3495,7 +3503,7 @@ begin
     FRestoring := WasRestoring;
   end;
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
-  FChatFlows.Clear; FChatTurns.Clear; FChatStatus.Clear;
+  FChatFlows.Clear; FChatPainted.Clear; FChatTurns.Clear; FChatStatus.Clear;
   FAppWins.Clear;
   FAppBrowsers.Clear;
   FAppPageUrls.Clear;
@@ -5327,6 +5335,7 @@ begin
   Flow.Parent := W.Client;
   Flow.Align := TAlignLayout.Client;
   FChatFlows.AddOrSetValue(Project, Flow);
+  FChatPainted.Remove(Project);   { a new, empty transcript }
   if Project <> ResearchChatKey then
   begin
     Flow.TagString := Project;
@@ -5704,22 +5713,51 @@ procedure TFormMain.RenderTranscript(const Project: string);
 var
   Again: TThreadProcedure;
   Flow: TVertScrollBox;
-  L: TStringList;
-  I, T: Integer;
+  L, Painted: TStringList;
+  I, T, From: Integer;
   Role, Text_, Entry: string;
+  Append: Boolean;
 begin
   if not FChatFlows.TryGetValue(Project, Flow) then Exit;
   if Flow = nil then Exit;
+  if not FChatTurns.TryGetValue(Project, L) then L := nil;
+  if not FChatPainted.TryGetValue(Project, Painted) then
+  begin
+    Painted := TStringList.Create;
+    FChatPainted.Add(Project, Painted);
+  end;
+
+  (* Only the new turns, when what is painted is still the start of the
+     conversation -- the usual case: a turn was added. A turn renders this
+     two or three times, and building every turn's controls each time made
+     a long chat stall longer at every turn. Anything else (the history
+     loaded again, a different one) is painted from the top, as always. *)
+  Append := (L <> nil) and (Painted.Count > 0) and (Painted.Count <= L.Count);
+  if Append then
+    for I := 0 to Painted.Count - 1 do
+      if Painted[I] <> L[I] then
+      begin
+        Append := False;
+        Break;
+      end;
 
   Flow.BeginUpdate;
   try
-    while Flow.Content.ChildrenCount > 0 do
-      Flow.Content.Children[Flow.Content.ChildrenCount - 1].Free;
+    if Append then
+      From := Painted.Count
+    else
+    begin
+      while Flow.Content.ChildrenCount > 0 do
+        Flow.Content.Children[Flow.Content.ChildrenCount - 1].Free;
+      Painted.Clear;
+      From := 0;
+    end;
 
-    if FChatTurns.TryGetValue(Project, L) then
-      for I := 0 to L.Count - 1 do
+    if L <> nil then
+      for I := From to L.Count - 1 do
       begin
         Entry := L[I];
+        Painted.Add(Entry);
         T := Pos(#9, Entry);
         if T = 0 then Continue;
         Role  := Copy(Entry, 1, T - 1);
@@ -13020,6 +13058,9 @@ begin
   StyleFile := FStyleFile;
   SkinFile := FSkinFile;
   if StyleFile = '' then Exit;
+  { A transcript's labels take their colours from the style as they are
+    made: the next render of each paints it whole, in the new one. }
+  FChatPainted.Clear;
   { Defer the switch until the current event has unwound: applying a style
     mid-event frees the style objects under the mouse and FMX's hover refresh
     then walks freed memory. Typed local for the same overload reason as
