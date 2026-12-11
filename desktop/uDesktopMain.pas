@@ -2454,7 +2454,7 @@ end;
 
 procedure TFormMain.RefreshProjects;
 var
-  WithTasks: Boolean;
+  WithTasks, Got: Boolean;
   Rows: TProjectRows;
   Detail: TBoardDetails;
 begin
@@ -2483,17 +2483,25 @@ begin
     round trip per project and per task, worth making only for a tree that
     is there to show them. }
   WithTasks := FTree <> nil;
+  Got := False;
   Async('Board',
     procedure
     begin
       Rows := FClient.Projects(FShowArchived, FArchivedCount);
       Detail := ReadBoardDetail(Rows, WithTasks);
+      Got := True;
     end,
     procedure
     begin
       FBoardBusy := False;
-      TakeBoard(Rows, Detail, WithTasks);
-      ApplyProjects;
+      { A read that failed (the gateway restarting, a bad answer) raised
+        before Got: the board it would have replaced stays up, rather than
+        an empty one taking the tree and every icon with it. }
+      if Got then
+      begin
+        TakeBoard(Rows, Detail, WithTasks);
+        ApplyProjects;
+      end;
       if not FBoardAgain then Exit;
       FBoardAgain := False;
       { Something changed while that was on the wire, and this answer
@@ -5706,17 +5714,19 @@ end;
    That division is deliberate -- this file has no compiler in CI, so the
    less judgement it carries the better.
 
-   Rebuilt wholesale on each settled turn. A conversation is tens of blocks,
-   not thousands, and a diffing renderer would be more code than it saves
-   and another thing to be subtly wrong. *)
+   New turns are added under the ones already painted (FChatPainted); the
+   whole transcript is built again only when what is painted is no longer
+   the start of the conversation. *)
 procedure TFormMain.RenderTranscript(const Project: string);
 var
   Again: TThreadProcedure;
   Flow: TVertScrollBox;
   L, Painted: TStringList;
-  I, T, From: Integer;
+  I, T, From, Kept: Integer;
   Role, Text_, Entry: string;
   Append: Boolean;
+  Below: Single;
+  C: TControl;
 begin
   if not FChatFlows.TryGetValue(Project, Flow) then Exit;
   if Flow = nil then Exit;
@@ -5753,6 +5763,15 @@ begin
       From := 0;
     end;
 
+    Kept := Flow.Content.ChildrenCount;
+    Below := 0;
+    for I := 0 to Kept - 1 do
+      if Flow.Content.Children[I] is TControl then
+      begin
+        C := TControl(Flow.Content.Children[I]);
+        Below := Max(Below, C.Position.Y + C.Height);
+      end;
+
     if L <> nil then
       for I := From to L.Count - 1 do
       begin
@@ -5764,6 +5783,14 @@ begin
         Text_ := Copy(Entry, T + 1, MaxInt);
         AddTurnControls(Flow, Role, Text_);
       end;
+
+    (* FMX stacks top-aligned controls by where they are, not by when they
+       were added. New ones start at the top, so a turn added under turns
+       already laid out would be stacked above them. Placed below the
+       last, in order, before EndUpdate lays them out. *)
+    for I := Kept to Flow.Content.ChildrenCount - 1 do
+      if Flow.Content.Children[I] is TControl then
+        TControl(Flow.Content.Children[I]).Position.Y := Below + 1 + (I - Kept);
   finally
     Flow.EndUpdate;
   end;
