@@ -11374,6 +11374,7 @@ var
   Edit: TEdit;
   FieldType: string;
   FocusObj: TFmxObject;
+  Host: TFmxObject;
   I: Integer;
   GroupPanel: TLayout;
   InitObj: TJSONObject;
@@ -11418,9 +11419,22 @@ begin
     FocusObj := FocusObj.Parent;
   if (FocusObj <> nil) and (FocusObj = AParent) then
     Focused := nil;
-  while AParent.ChildrenCount > 0 do
+  (* The rows of a scroll box are its content's children, not its own: its
+     own are the content layer itself and, once it has been styled, its
+     style. Clearing those freed the scroll box's insides from under it --
+     harmless only while it had never been painted, and an access violation
+     at the next layout once it had (the MCP tab's Tool page). *)
+  Host := AParent;
+  if AParent is TCustomScrollBox then
+    for I := 0 to AParent.ChildrenCount - 1 do
+      if AParent.Children[I] is TScrollContent then
+      begin
+        Host := AParent.Children[I];
+        Break;
+      end;
+  while Host.ChildrenCount > 0 do
   begin
-    Doomed := AParent.Children[0];
+    Doomed := Host.Children[0];
     Doomed.Parent := nil;
     Doomed.Release;
   end;
