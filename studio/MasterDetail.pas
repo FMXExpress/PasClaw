@@ -1426,6 +1426,10 @@ implementation
 
 {$R *.fmx}
 
+type
+  { A scroll box's content layer is protected; the schema form clears it. }
+  TScrollBoxAccess = class(TCustomScrollBox);
+
 var
   { False once the form is gone: a picture still downloading then has no
     one to give itself to (RequestToolImage) }
@@ -3007,14 +3011,12 @@ var
     { Only the controls this form made. The parts a control makes for
       itself -- a combo box's drop-down list and popup, a memo's scroll
       bars -- are styled by that control, in its own order, and styling
-      them ahead of it crashed Studio at the next page change. Nor a page's
-      own tab, whose strip this tab control never draws, nor a popup.
+      them ahead of it crashed Studio at the next page change. Nor a popup.
       Nor a scroll box: one styled while its page was hidden crashed
       Studio at a later page change under Wine (the MCP page's tool form);
       the controls inside one are still warmed. }
     if (C is TStyledControl) and (C.Owner = Self) and
-       not (C is TTabItem) and not (C is TPopup) and
-       not (C is TCustomScrollBox) then
+       not (C is TPopup) and not (C is TCustomScrollBox) then
       TStyledControl(C).ApplyStyleLookup;
     I := 0;
     { by index, checked each time: styling a control can add to or take
@@ -11424,18 +11426,13 @@ begin
   if (FocusObj <> nil) and (FocusObj = AParent) then
     Focused := nil;
   (* The rows of a scroll box are its content's children, not its own: its
-     own are the content layer itself and, once it has been styled, its
-     style. Clearing those freed the scroll box's insides from under it --
-     harmless only while it had never been painted, and an access violation
-     at the next layout once it had (the MCP tab's Tool page). *)
+     own are its content layer and, once styled, its style. Clearing those
+     freed the scroll box's insides from under it -- the MCP tab's Tool
+     page then showed no form, and crashed Studio once it was painted. *)
   Host := AParent;
-  if AParent is TCustomScrollBox then
-    for I := 0 to AParent.ChildrenCount - 1 do
-      if AParent.Children[I] is TScrollContent then
-      begin
-        Host := AParent.Children[I];
-        Break;
-      end;
+  if (AParent is TCustomScrollBox) and
+     (TScrollBoxAccess(AParent).Content <> nil) then
+    Host := TScrollBoxAccess(AParent).Content;
   while Host.ChildrenCount > 0 do
   begin
     Doomed := Host.Children[0];
