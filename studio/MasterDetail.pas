@@ -3008,9 +3008,13 @@ var
       itself -- a combo box's drop-down list and popup, a memo's scroll
       bars -- are styled by that control, in its own order, and styling
       them ahead of it crashed Studio at the next page change. Nor a page's
-      own tab, whose strip this tab control never draws, nor a popup. }
+      own tab, whose strip this tab control never draws, nor a popup.
+      Nor a scroll box: one styled while its page was hidden crashed
+      Studio at a later page change under Wine (the MCP page's tool form);
+      the controls inside one are still warmed. }
     if (C is TStyledControl) and (C.Owner = Self) and
-       not (C is TTabItem) and not (C is TPopup) then
+       not (C is TTabItem) and not (C is TPopup) and
+       not (C is TCustomScrollBox) then
       TStyledControl(C).ApplyStyleLookup;
     I := 0;
     { by index, checked each time: styling a control can add to or take
