@@ -2991,10 +2991,9 @@ procedure TMasterDetailForm.StyleWarmTick(Sender: TObject);
 (* FMX applies a control's style the first time it paints it, so the first
    visit to a page styled every control on it while the person waited --
    then laid the page out and painted it again, because the styles changed
-   its sizes. Under Wine that made a first visit two to three times a later
-   one (Memory 555 ms against 230). Done here instead, page by page, in
-   slices of a few milliseconds while nothing else is happening, a first
-   visit costs what any other does.
+   its sizes. Done here instead, page by page, in slices of 15 ms or so
+   while nothing else is happening: under Wine the first visits to all
+   fourteen pages stalled 4.2 s in all instead of 6.6 s.
 
    A slice walks its page from the top: a control already styled is passed
    at once. A page that does not finish in its slice gets twice as long
@@ -3008,15 +3007,8 @@ var
     I: Integer;
   begin
     Result := True;
-    { Only the controls this form made. The parts a control makes for
-      itself -- a combo box's drop-down list and popup, a memo's scroll
-      bars -- are styled by that control, in its own order, and styling
-      them ahead of it crashed Studio at the next page change. Nor a popup.
-      Nor a scroll box: one styled while its page was hidden crashed
-      Studio at a later page change under Wine (the MCP page's tool form);
-      the controls inside one are still warmed. }
-    if (C is TStyledControl) and (C.Owner = Self) and
-       not (C is TPopup) and not (C is TCustomScrollBox) then
+    { Not a popup: it is styled when it opens, over whatever is showing. }
+    if (C is TStyledControl) and not (C is TPopup) then
       TStyledControl(C).ApplyStyleLookup;
     I := 0;
     { by index, checked each time: styling a control can add to or take
