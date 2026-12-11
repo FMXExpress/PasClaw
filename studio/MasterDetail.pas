@@ -764,6 +764,13 @@ type
     FWorkflowSaving: Boolean;
     FWorkflowStateLabel: TLabel;
     FWorkflowStateTimer: TTimer;
+    { The hidden pages' styles, applied in the background a slice at a time
+      after the window comes up and after a theme change (StyleWarmTick):
+      the page the tab with the next index holds, and how long a slice may
+      run. }
+    FStyleWarmTimer: TTimer;
+    FStyleWarmTab: Integer;
+    FStyleWarmBudget: Int64;
     { The inline node form: a node's own fields, edited ON the canvas. Built
       once and re-populated per node -- rebuilding controls per open would
       churn the FMX tree on every double-click. }
@@ -1329,6 +1336,8 @@ type
     procedure WorkflowPendingApproveClick(Sender: TObject);
     procedure WorkflowPendingRejectClick(Sender: TObject);
     procedure WorkflowStateTick(Sender: TObject);
+    procedure StartStyleWarm;
+    procedure StyleWarmTick(Sender: TObject);
     procedure WorkflowUpdateState;
     procedure WorkflowMarkSaved;
     function WorkflowSig: string;
@@ -1416,6 +1425,10 @@ var
 implementation
 
 {$R *.fmx}
+
+type
+  { A scroll box's content layer is protected; the schema form clears it. }
+  TScrollBoxAccess = class(TCustomScrollBox);
 
 var
   { False once the form is gone: a picture still downloading then has no
@@ -2954,6 +2967,91 @@ begin
   ApplyHeaderRuleTheme;
   ApplyOnboardingTheme;
   ReapplyChromeTheme(Self);
+  { a new style book leaves every hidden page to be styled again on the
+    first visit }
+  StartStyleWarm;
+end;
+
+procedure TMasterDetailForm.StartStyleWarm;
+begin
+  if FStyleWarmTimer = nil then
+  begin
+    FStyleWarmTimer := TTimer.Create(Self);
+    FStyleWarmTimer.OnTimer := StyleWarmTick;
+  end;
+  FStyleWarmTab := 0;
+  FStyleWarmBudget := 15;
+  { once the window is up and the first loads have landed }
+  FStyleWarmTimer.Enabled := False;
+  FStyleWarmTimer.Interval := 2000;
+  FStyleWarmTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.StyleWarmTick(Sender: TObject);
+(* FMX applies a control's style the first time it paints it, so the first
+   visit to a page styled every control on it while the person waited --
+   then laid the page out and painted it again, because the styles changed
+   its sizes. Done here instead, page by page, in slices of 15 ms or so
+   while nothing else is happening: under Wine the first visits to all
+   fourteen pages stalled 4.2 s in all instead of 6.6 s.
+
+   A slice walks its page from the top: a control already styled is passed
+   at once. A page that does not finish in its slice gets twice as long
+   next time, so one with a control slower than the slice still gets done. *)
+var
+  Start: UInt64;
+  OutOfTime: Boolean;
+
+  function Warm(C: TFmxObject): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := True;
+    { Not a popup: it is styled when it opens, over whatever is showing. }
+    if (C is TStyledControl) and not (C is TPopup) then
+      TStyledControl(C).ApplyStyleLookup;
+    I := 0;
+    { by index, checked each time: styling a control can add to or take
+      from its parent's children (a list moves its items into its own
+      content) }
+    while I < C.ChildrenCount do
+    begin
+      if Int64(TThread.GetTickCount64 - Start) >= FStyleWarmBudget then
+        Exit(False);
+      if not Warm(C.Children[I]) then
+        Exit(False);
+      Inc(I);
+    end;
+  end;
+
+begin
+  FStyleWarmTimer.Interval := 60;
+  if FTabControl = nil then
+  begin
+    FStyleWarmTimer.Enabled := False;
+    Exit;
+  end;
+  Start := TThread.GetTickCount64;
+  OutOfTime := False;
+  while FStyleWarmTab < FTabControl.TabCount do
+  begin
+    { the page showing is styled by being painted }
+    if (FStyleWarmTab <> FTabControl.TabIndex) and
+       not Warm(FTabControl.Tabs[FStyleWarmTab]) then
+    begin
+      FStyleWarmBudget := Min(FStyleWarmBudget * 2, 240);
+      Exit;
+    end;
+    Inc(FStyleWarmTab);
+    FStyleWarmBudget := 15;
+    if Int64(TThread.GetTickCount64 - Start) >= FStyleWarmBudget then
+    begin
+      OutOfTime := True;
+      Break;
+    end;
+  end;
+  if not OutOfTime then
+    FStyleWarmTimer.Enabled := False;
 end;
 
 procedure TMasterDetailForm.ThemeClick(Sender: TObject);
@@ -11274,6 +11372,7 @@ var
   Edit: TEdit;
   FieldType: string;
   FocusObj: TFmxObject;
+  Host: TFmxObject;
   I: Integer;
   GroupPanel: TLayout;
   InitObj: TJSONObject;
@@ -11318,9 +11417,17 @@ begin
     FocusObj := FocusObj.Parent;
   if (FocusObj <> nil) and (FocusObj = AParent) then
     Focused := nil;
-  while AParent.ChildrenCount > 0 do
+  (* The rows of a scroll box are its content's children, not its own: its
+     own are its content layer and, once styled, its style. Clearing those
+     freed the scroll box's insides from under it -- the MCP tab's Tool
+     page then showed no form, and crashed Studio once it was painted. *)
+  Host := AParent;
+  if (AParent is TCustomScrollBox) and
+     (TScrollBoxAccess(AParent).Content <> nil) then
+    Host := TScrollBoxAccess(AParent).Content;
+  while Host.ChildrenCount > 0 do
   begin
-    Doomed := AParent.Children[0];
+    Doomed := Host.Children[0];
     Doomed.Parent := nil;
     Doomed.Release;
   end;
@@ -31812,9 +31919,24 @@ var
   procedure Clear(R: TRectangle);
   var
     I: Integer;
+    Idle: TArray<TFmxObject>;
+    Prop: string;
   begin
     R.Fill.Kind := TBrushKind.None;
     R.Stroke.Kind := TBrushKind.None;
+    { The style fades this fill and stroke on hover and press. Both are now
+      none, so the fade shows nothing -- but every step of it still asked
+      for a repaint: each click on a header tab cost two or three extra
+      paints of the window, a fifth of a second of them under Wine. }
+    for I := 0 to R.ChildrenCount - 1 do
+      if R.Children[I] is TColorAnimation then
+      begin
+        Prop := TColorAnimation(R.Children[I]).PropertyName;
+        if StartsText('Fill.', Prop) or StartsText('Stroke.', Prop) then
+          Idle := Idle + [R.Children[I]];
+      end;
+    for I := 0 to High(Idle) do
+      Idle[I].Free;
     for I := 0 to R.ChildrenCount - 1 do
       if R.Children[I] is TRectangle then
         Clear(TRectangle(R.Children[I]));
