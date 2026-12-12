@@ -398,8 +398,14 @@ async function startGateway(cfg, tag) {
     /* ---- setup done elsewhere: neither web client opens it by itself ---- */
     const onb = await (await fetch(C.base + "/v1/onboarding")).json();
     if (!onb.done || onb.by !== "cli" || onb.usable) fail("GET /v1/onboarding: " + JSON.stringify(onb));
+    /* The chat list answers last, as it did when this flaked: drawing the
+       chat clears the transcript, and a note written before that was gone. */
+    await page.route("**/v1/sessions*", async r => { await sleep(800); await r.continue(); });
     await page.goto(C.base + "/");
     await until(async () => /No provider can be used yet/.test(await page.textContent("#log")), "the note on a set-up gateway with no provider");
+    await sleep(1200);
+    if (!/No provider can be used yet/.test(await page.textContent("#log"))) fail("the note was cleared by the chat drawn after it");
+    await page.unroute("**/v1/sessions*");
     if (await page.isVisible("#onboard-overlay")) fail("the web UI opened setup though the CLI did it");
     await page.goto(C.base + "/desktop");
     await until(() => page.evaluate(() => typeof WINS !== "undefined" && document.querySelector("#taskbar") !== null), "the desktop");

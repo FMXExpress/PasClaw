@@ -17251,15 +17251,23 @@ if (location.hash.slice(1) && !OB_HOSTED) showTab(location.hash.slice(1));
 if (OB_HOSTED) document.documentElement.classList.add("ob-hosted");
 (async () => {
   if (OB_HOSTED) return;   // the wizard alone: no chats behind it
-  await refreshSessions();
-  /* The newest chat is only the default: a chat opened while the list was
-     loading (a click, a project's conversation) stays open, and so does a
-     message already typed and sent into the new one. */
-  if (activeSessionId !== null || activeTurns.length) return;
-  if (sessions.length > 0) activateSession(sessions[0].id);
-  else newSession();
+  try {
+    await refreshSessions();
+    /* The newest chat is only the default: a chat opened while the list was
+       loading (a click, a project's conversation) stays open, and so does a
+       message already typed and sent into the new one. */
+    if (activeSessionId === null && !activeTurns.length) {
+      if (sessions.length > 0) await activateSession(sessions[0].id);
+      else newSession();
+    }
+  } finally {
+    /* After the chat is drawn: drawing it clears the transcript, and a
+       "No provider can be used yet" note written before that was wiped --
+       whenever /v1/onboarding answered before the chat list did. */
+    maybeOnboard();
+  }
 })();
-if (OB_HOSTED) { if (OB_CLOSED) obShowClosed(); else obShow(); } else { maybeOnboard(); m.focus(); }
+if (OB_HOSTED) { if (OB_CLOSED) obShowClosed(); else obShow(); } else m.focus();
 
 /* ===== KB tab implementation =====
    tabLoaders.kb runs setupKbTab once; tabHooks.kb reloads on each later

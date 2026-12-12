@@ -127,6 +127,16 @@ function BytesAreValidUTF8(const B: TBytes): Boolean;
   valid text for a JSON encoder or a strict reader. }
 function Utf8SafeTruncate(const S: string; MaxLen: Integer): string;
 procedure WriteFileText(const Path, Content: string);
+(* WriteFileText's content, put in place in one step: written to a file
+   beside Path, then renamed over it, so a reader sees the old text or the
+   new, never a file cut short -- and a crash mid-write leaves the old one.
+   For config.json, which the gateway, the CLI and the web UI read while
+   others save it (a setup-wizard test read it empty, and the gateway's own
+   SavedConfigJSON falls back to its in-memory copy on a bad read). The
+   file's mode is kept (a 0600 config.json stays 0600); a symbolic link is
+   written through, as WriteFileText does, rather than replaced by a file.
+   Where no one-step rename is to hand it is WriteFileText. *)
+procedure WriteFileTextAtomic(const Path, Content: string);
 { On Windows, convert '/' to '\' so RTL path parsing (ExtractFilePath,
   ForceDirectories) handles paths the model passes with forward slashes
   (it copies them from fs_read's "path" output). Without this,
@@ -212,6 +222,11 @@ function SqliteOpenFailureReason(const Detail: string): string;
 function SqliteInstallHint: string;
 
 implementation
+
+{$IFDEF FPC}{$IFDEF UNIX}
+uses
+  BaseUnix;
+{$ENDIF}{$ENDIF}
 
 function SqliteBackendHint: string;
 begin
@@ -980,6 +995,61 @@ begin
   finally
     Strm.Free;
   end;
+end;
+
+{$IFDEF MSWINDOWS}
+{ Declared here, not through Windows / Winapi.Windows: that unit's
+  DeleteFile and FindClose would hide SysUtils' in this unit. }
+function MoveFileExW_(lpExistingFileName, lpNewFileName: PWideChar;
+                      dwFlags: Cardinal): LongBool; stdcall;
+  external 'kernel32.dll' name 'MoveFileExW';
+{$ENDIF}
+
+var
+  GAtomicWriteSeq: Integer = 0;
+
+procedure WriteFileTextAtomic(const Path, Content: string);
+const
+  MOVEFILE_REPLACE_EXISTING_ = 1;
+  MOVEFILE_WRITE_THROUGH_    = 8;
+var
+  NPath, Tmp: string;
+  Done: Boolean;
+  {$IFDEF FPC}{$IFDEF UNIX}
+  St: Stat;
+  {$ENDIF}{$ENDIF}
+begin
+  NPath := NormalizePathSep(Path);
+  Done := False;
+  {$IF DEFINED(MSWINDOWS) OR (DEFINED(FPC) AND DEFINED(UNIX))}
+  {$IFDEF FPC}{$IFDEF UNIX}
+  if (FpLStat(NPath, St) = 0) and FpS_ISLNK(St.st_mode) then
+  begin
+    WriteFileText(NPath, Content);
+    Exit;
+  end;
+  {$ENDIF}{$ENDIF}
+  { Beside it, so the rename stays on one filesystem; unique per call, so
+    two saves at once do not share a temp file. }
+  Tmp := NPath + '.tmp-' + IntToStr(NativeUInt(GetCurrentThreadId)) + '-' +
+         IntToStr({$IFDEF FPC}InterLockedIncrement{$ELSE}AtomicIncrement{$ENDIF}(GAtomicWriteSeq));
+  try
+    WriteFileText(Tmp, Content);
+    {$IFDEF FPC}{$IFDEF UNIX}
+    if FpStat(NPath, St) = 0 then
+      FpChmod(Tmp, St.st_mode and &7777);
+    Done := FpRename(Tmp, NPath) = 0;
+    {$ENDIF}{$ENDIF}
+    {$IFDEF MSWINDOWS}
+    Done := MoveFileExW_(PWideChar(UnicodeString(Tmp)), PWideChar(UnicodeString(NPath)),
+                         MOVEFILE_REPLACE_EXISTING_ or MOVEFILE_WRITE_THROUGH_);
+    {$ENDIF}
+  except
+    Done := False;
+  end;
+  if not Done then DeleteFile(Tmp);
+  {$IFEND}
+  if not Done then WriteFileText(NPath, Content);
 end;
 
 function SplitToList(const S: string; Sep: Char): TStringList;

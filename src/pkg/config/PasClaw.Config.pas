@@ -3795,7 +3795,7 @@ end;
 
 procedure SaveConfig(C: TConfig);
 begin
-  WriteFileText(GetConfigPath, C.ToJSON);
+  WriteFileTextAtomic(GetConfigPath, C.ToJSON);
 end;
 
 { Mask every non-empty value of a name -> value object whose values are all

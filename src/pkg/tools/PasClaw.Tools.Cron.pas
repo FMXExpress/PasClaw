@@ -146,7 +146,7 @@ begin
     Arr.AddObject(Item);
   end;
   Root.PutArray('crons', Arr);   { overwrites the existing key }
-  WriteFileText(GetConfigPath, Root.ToJSON);
+  WriteFileTextAtomic(GetConfigPath, Root.ToJSON);
 end;
 
 function SkillExists(const Name: string): Boolean;
