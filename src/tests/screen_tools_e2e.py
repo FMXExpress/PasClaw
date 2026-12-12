@@ -14,8 +14,11 @@ Checked:
   - ui_tree is a round trip: the request reaches the desktop with the
     model's arguments, and the desktop's text is the tool result; it asks
     nobody;
-  - ui_click asks the person first (a permission_request naming the click);
-    denied, the desktop is never asked to click; allowed, it is;
+  - ui_click looks before it asks: the desktop is asked to find the control
+    (do: find), and a name that finds nothing goes back to the model with
+    nobody asked; found, the question names the control the desktop found;
+    denied, the desktop is never asked to click; allowed, the click carries
+    that control's line ("expect");
   - the desktop's "Agent clicks and typing" switch (POST
     /v1/desktop/screen-auto) stops the question;
   - a desktop that says it cannot (ok:false) reaches the model as an error;
@@ -125,6 +128,7 @@ class FakeDesktop:
         # screen answers here, or two answers would race for each question.
         self.ask_answer = "deny" if screen else None
         self.screen_answer = {"ok": True}
+        self.find_ok = True
         self.resp = None
         self.ready = threading.Event()
         url = "http://127.0.0.1:%d/v1/desktop/events" % port
@@ -162,9 +166,18 @@ class FakeDesktop:
                     self.ready.set()
                 elif t == "screen_request" and ev.get("client") == self.client:
                     self.requests.append(ev)
-                    ans = dict(self.screen_answer)
-                    if ans.get("ok"):
-                        ans["text"] = "SCREEN do=%s args=%s" % (ev.get("do"), json.dumps(ev.get("args"), sort_keys=True))
+                    args = ev.get("args") or {}
+                    if ev.get("do") == "find":
+                        # what the real desktop answers: the one control's line
+                        role = "memo" if args.get("for") == "type" else "button"
+                        if self.find_ok:
+                            ans = {"ok": True, "text": '%s "%s" in "bench -- Chat"' % (role, args.get("name"))}
+                        else:
+                            ans = {"ok": False, "error": 'Nothing on the screen is named "%s".' % args.get("name")}
+                    else:
+                        ans = dict(self.screen_answer)
+                        if ans.get("ok"):
+                            ans["text"] = "SCREEN do=%s args=%s" % (ev.get("do"), json.dumps(args, sort_keys=True))
                     threading.Thread(target=self.post, daemon=True,
                                      args=("/v1/desktop/screen/" + ev["id"], ans)).start()
                 elif t == "permission_request" and self.ask_answer is not None:
@@ -286,42 +299,62 @@ def main():
             fail("the chat's request did not list ui_tree")
         ok("ui_tree: the desktop gets the arguments, the model gets its answer, nobody is asked")
 
-        # 4. ui_click, denied: asked, and the desktop is never told to click.
+        # 4. ui_click, a name that finds nothing: looked up, nobody asked.
+        desk.find_ok = False
+        body = chat(gport, "CLICK a name that is not there")
+        finds = [r for r in desk.requests if r.get("do") == "find"]
+        if len(finds) != 1 or finds[0].get("args", {}).get("for") != "click":
+            fail("the click did not look first: %r" % desk.requests)
+        if desk.asks:
+            fail("a name that finds nothing still asked the person: %r" % desk.asks)
+        if any(r.get("do") == "click" for r in desk.requests):
+            fail("a name that finds nothing was clicked: %r" % desk.requests)
+        if "Nothing on the screen is named" not in body:
+            fail("the lookup's error did not reach the model: " + body[:400])
+        desk.find_ok = True
+        ok("a name that finds nothing goes back to the model, and nobody is asked")
+
+        # 5. ui_click, denied: asked about the control found, never clicked.
         desk.ask_answer = "deny"
         body = chat(gport, "CLICK the send button")
         if len(desk.asks) != 1 or desk.asks[0].get("tool") != "ui_click" \
-                or 'click "Send"' not in desk.asks[0].get("reason", "") \
+                or 'click button "Send" in "bench -- Chat"' not in desk.asks[0].get("reason", "") \
                 or '"Agent clicks and typing"' not in desk.asks[0].get("reason", ""):
-            fail("ui_click's question: %r" % desk.asks)
+            fail("ui_click's question should name the control found: %r" % desk.asks)
         if any(r.get("do") == "click" for r in desk.requests):
             fail("a denied click reached the desktop: %r" % desk.requests)
-        ok("ui_click asks first, naming the click; denied, the desktop is not asked to click")
+        if "declined" not in body:
+            fail("the refusal did not reach the model: " + body[:400])
+        ok("found, the question names the control the desktop found; denied, it is not clicked")
 
-        # 5. ui_click, allowed: the click reaches the desktop.
+        # 6. ui_click, allowed: the click carries what the person allowed.
         desk.ask_answer = "allow"
         body = chat(gport, "CLICK the send button again")
         if len(desk.asks) != 2:
             fail("the second click was not asked: %r" % desk.asks)
         clicks = [r for r in desk.requests if r.get("do") == "click"]
-        if len(clicks) != 1 or clicks[0].get("args", {}).get("name") != "Send":
-            fail("an allowed click did not reach the desktop: %r asks=%r body=%s" % (desk.requests, desk.asks, body[:500]))
+        if len(clicks) != 1 or clicks[0].get("args", {}).get("name") != "Send" \
+                or clicks[0].get("args", {}).get("expect") != 'button "Send" in "bench -- Chat"':
+            fail("an allowed click should reach the desktop expecting the control allowed: %r asks=%r body=%s"
+                 % (desk.requests, desk.asks, body[:500]))
         if "SCREEN do=click" not in body:
             fail("the click's answer did not reach the model: " + body[:400])
-        ok("allowed, the click reaches the desktop and its answer reaches the model")
+        ok("allowed, the click reaches the desktop carrying the control that was allowed")
 
-        # 6. The switch: on, nobody is asked.
+        # 7. The switch: on, nobody is asked and nothing is looked up first.
         if desk.post("/v1/desktop/screen-auto", {"client": desk.client, "on": True}) != 200:
             fail("screen-auto on was refused")
+        before = len(desk.requests)
         body = chat(gport, "TYPE into the box")
         if len(desk.asks) != 2:
             fail("with the switch on, ui_type still asked: %r" % desk.asks[2:])
-        types = [r for r in desk.requests if r.get("do") == "type"]
-        if len(types) != 1 or types[0].get("args", {}).get("text") != "hello there" \
-                or types[0].get("args", {}).get("submit") is not True:
-            fail("ui_type at the desktop: %r" % types)
+        new = desk.requests[before:]
+        if [r.get("do") for r in new] != ["type"] or new[0].get("args", {}).get("text") != "hello there" \
+                or new[0].get("args", {}).get("submit") is not True or "expect" in new[0].get("args", {}):
+            fail("with the switch on, ui_type should go straight to the desktop: %r" % new)
         ok("with \"Agent clicks and typing\" allowed, typing asks nobody and reaches the desktop")
 
-        # 7. The desktop cannot: its error reaches the model.
+        # 8. The desktop cannot: its error reaches the model.
         desk.screen_answer = {"ok": False, "error": "No control is named \"Send\"."}
         body = chat(gport, "CLICK something missing")
         if "No control is named" not in body:
@@ -329,14 +362,14 @@ def main():
         desk.screen_answer = {"ok": True}
         ok("a desktop that cannot do it says why, and the model reads it")
 
-        # 8. Routes refuse what nobody knows.
+        # 9. Routes refuse what nobody knows.
         if desk.post("/v1/desktop/screen/scr-99999", {"ok": True, "text": "x"}) != 404:
             fail("an answer to an unknown screen request was accepted")
         if desk.post("/v1/desktop/screen-auto", {"client": plain.client, "on": True}) != 404:
             fail("screen-auto accepted a desktop that does not offer its screen")
         ok("the answer and switch routes refuse ids nobody knows")
 
-        # 9. Gone with the desktop.
+        # 10. Gone with the desktop.
         desk.close()
         if not wait_for(lambda: "ui_tree" not in get_tools(gport), 15):
             fail("ui_tree still listed after the desktop disconnected")

@@ -100,7 +100,10 @@ var
 begin
   Expect(ParseScreenRequest('{"type":"screen_request","id":"scr-3","client":"d2",' +
     '"do":"Type","args":{"name":"Message","role":"Memo","window":"Chat",' +
-    '"text":"","index":2,"double":true,"submit":true}}', R), 'a screen_request parses');
+    '"text":"","index":2,"double":true,"submit":true,"for":"Type",' +
+    '"expect":"memo \"Message\" in \"Chat\""}}', R), 'a screen_request parses');
+  ExpectStr(R.For_, 'type', 'for, lower-cased');
+  ExpectStr(R.Expect, 'memo "Message" in "Chat"', 'expect, as given');
   ExpectStr(R.Id, 'scr-3', 'id');
   ExpectStr(R.Client, 'd2', 'client');
   ExpectStr(R.Verb, 'type', 'verb, lower-cased');
@@ -190,6 +193,41 @@ begin
          (Nodes[F].Window = 'bench -- Chat'), 'in the chat, the Send button');
 end;
 
+procedure TestCheckTarget;
+var
+  Nodes: TScreenNodes;
+  R: TScreenRequest;
+  F: Integer;
+  Err: string;
+begin
+  Nodes := Sample;
+  R := Req('send', '', 'chat');
+  R.Verb := 'click';
+  Expect(ScreenFind(Nodes, R, F, Err) and ScreenCheckTarget(Nodes, R, F, Err),
+         'a click on an enabled button passes: ' + Err);
+  R.Expect := 'button "Send" in "bench -- Chat"';
+  Expect(ScreenCheckTarget(Nodes, R, F, Err), 'the control the person allowed passes');
+  R.Expect := 'button "Send report" in "Projects"';
+  Expect(not ScreenCheckTarget(Nodes, R, F, Err) and
+         (Pos('The screen changed after the person allowed it', Err) = 1) and
+         (Pos('Nothing was done', Err) > 0),
+         'another control than the one allowed is refused: ' + Err);
+  R := Req('Send report', '', '');
+  R.Verb := 'click';
+  Expect(ScreenFind(Nodes, R, F, Err) and not ScreenCheckTarget(Nodes, R, F, Err) and
+         (Pos('is disabled', Err) > 0), 'a disabled control is refused');
+  R := Req('Send', '', 'chat');
+  R.Verb := 'find';
+  R.For_ := 'type';
+  Expect(ScreenFind(Nodes, R, F, Err) and not ScreenCheckTarget(Nodes, R, F, Err) and
+         (Pos('does not take text', Err) > 0), 'find for typing refuses a button: ' + Err);
+  R := Req('Message', '', '');
+  R.Verb := 'find';
+  R.For_ := 'type';
+  Expect(ScreenFind(Nodes, R, F, Err) and ScreenCheckTarget(Nodes, R, F, Err),
+         'find for typing passes a memo');
+end;
+
 procedure TestAnswer;
 var
   O: TJsonObject;
@@ -220,6 +258,7 @@ begin
   TestTree;
   TestFind;
   TestFindWindowNarrowing;
+  TestCheckTarget;
   TestAnswer;
   if Failures > 0 then
   begin

@@ -384,6 +384,17 @@ function CurrentDispatchSessionKey: string;
    of holding the turn until that work is done. *)
 function CurrentDispatchCancelled: Boolean;
 
+(* Ask the operator about the call dispatching on this thread, exactly as a
+   permissions "ask" rule would -- the same question, the same "allow for
+   this session" memory (keyed by tool and resource), the same refusals --
+   but with a reason the tool writes itself. For a tool that can only say
+   what a call would do once it has looked: the desktop's screen tools
+   find the control first, and ask about that control. True = allowed;
+   False with Refusal, the text the model reads as the tool's result.
+   Outside a tool loop's dispatch there is nobody to ask: False. *)
+function DispatchAskOperator(const ToolName, ArgsJSON, Reason: string;
+  out Refusal: string): Boolean;
+
 type
   (* Told about a tool call that ran and did not fail, on the dispatching
      thread while the call is still current -- so CurrentDispatchSessionKey
@@ -1103,12 +1114,50 @@ begin
   if Assigned(ConsentProbe) then Result := ConsentProbe(ToolName, ArgsJSON);
 end;
 
+(* The question itself, for a call no rule has already answered: the
+   session's earlier "allow for this session" first, then the asker. *)
+function AskOperatorFor(const Cfg: TToolLoopConfig;
+  const ToolName, ArgsJSON, Res, Why: string; out Refusal: string): Boolean;
+begin
+  Result := True;
+  Refusal := '';
+  if SessionAllowed(Cfg.SteeringKey, ToolName, Res) then Exit;
+  if not Assigned(Cfg.OnAsk) then
+  begin
+    Refusal := PermissionAskRefusal(ToolName, Res, True);
+    Exit(False);
+  end;
+  case Cfg.OnAsk(ToolName, ArgsJSON, Res, Why) of
+    aaAllowOnce: ;
+    aaAllowSession: RememberSessionAllow(Cfg.SteeringKey, ToolName, Res);
+    aaNobody:
+      begin
+        Refusal := PermissionAskRefusal(ToolName, Res, True);
+        Result := False;
+      end;
+  else
+    Refusal := PermissionAskRefusal(ToolName, Res, False);
+    Result := False;
+  end;
+end;
+
+function DispatchAskOperator(const ToolName, ArgsJSON, Reason: string;
+  out Refusal: string): Boolean;
+begin
+  if GDispatchingCfg = nil then
+  begin
+    Refusal := PermissionAskRefusal(ToolName, ResourceOf(ToolName, ArgsJSON), True);
+    Exit(False);
+  end;
+  Result := AskOperatorFor(GDispatchingCfg^, ToolName, ArgsJSON,
+                           ResourceOf(ToolName, ArgsJSON), Reason, Refusal);
+end;
+
 function PermissionGate(const Cfg: TToolLoopConfig; const ToolName, ArgsJSON: string;
                         out Refusal: string): Boolean;
 var
   Res, Why: string;
   Dec: TPermDecision;
-  Ans: TAskAnswer;
 begin
   Result := True;
   Refusal := '';
@@ -1130,26 +1179,8 @@ begin
       end;
     peAsk:
       begin
-        if SessionAllowed(Cfg.SteeringKey, ToolName, Res) then Exit;
-        if not Assigned(Cfg.OnAsk) then
-        begin
-          Refusal := PermissionAskRefusal(ToolName, Res, True);
-          Exit(False);
-        end;
         if Why = '' then Why := PermissionAskReason(Dec);
-        Ans := Cfg.OnAsk(ToolName, ArgsJSON, Res, Why);
-        case Ans of
-          aaAllowOnce: ;
-          aaAllowSession: RememberSessionAllow(Cfg.SteeringKey, ToolName, Res);
-          aaNobody:
-            begin
-              Refusal := PermissionAskRefusal(ToolName, Res, True);
-              Result := False;
-            end;
-        else
-          Refusal := PermissionAskRefusal(ToolName, Res, False);
-          Result := False;
-        end;
+        Result := AskOperatorFor(Cfg, ToolName, ArgsJSON, Res, Why, Refusal);
       end;
   end;
 end;

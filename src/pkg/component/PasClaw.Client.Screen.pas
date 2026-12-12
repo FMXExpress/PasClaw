@@ -50,12 +50,17 @@ type
   TScreenNodes = array of TScreenNode;
 
   TScreenRequest = record
-    Id, Client, Verb: string;      { Verb: tree | click | type }
+    Id, Client, Verb: string;      { Verb: tree | find | click | type }
     Name, Role, Window: string;
     Text: string;
     HasText: Boolean;
     Index: Integer;                { 1-based; 0 = not given }
     Double, Submit: Boolean;
+    { find: the action it looks for (click | type) }
+    For_: string;
+    { click / type: the line find gave, which the person allowed. The
+      control the name finds now must be that one. }
+    Expect: string;
   end;
 
 const
@@ -87,6 +92,14 @@ function ScreenFind(const Nodes: TScreenNodes; const R: TScreenRequest;
 
 { Roles a typing can go into. }
 function ScreenRoleTakesText(const Role: string): Boolean;
+
+(* May the found node be acted on as R asks -- the action is R.Verb, or
+   R.For_ for a find? Not when it is disabled, not typing into what takes
+   no text, not clicking the desktop or the bar itself, and not when R.Expect
+   names another control than the one found (the screen changed after the
+   person allowed it). False with Err, the text the model reads. *)
+function ScreenCheckTarget(const Nodes: TScreenNodes; const R: TScreenRequest;
+  Found: Integer; out Err: string): Boolean;
 
 { One line naming a node: button "Send" in "bench -- Chat". }
 function ScreenNodeLabel(const N: TScreenNode): string;
@@ -161,6 +174,8 @@ begin
       R.Index := Integer(Args.GetInt('index', 0));
       R.Double := Args.GetBool('double', False);
       R.Submit := Args.GetBool('submit', False);
+      R.For_ := LowerCase(Trim(Args.GetStr('for', '')));
+      R.Expect := Args.GetStr('expect', '');
     finally
       Args.Free;
     end;
@@ -313,6 +328,49 @@ begin
     Exit;
   end;
   Found := Pick[0];
+  Result := True;
+end;
+
+function ScreenCheckTarget(const Nodes: TScreenNodes; const R: TScreenRequest;
+  Found: Integer; out Err: string): Boolean;
+var
+  N: TScreenNode;
+  Action: string;
+begin
+  Result := False;
+  Err := '';
+  if (Found < 0) or (Found > High(Nodes)) then
+  begin
+    Err := 'Nothing on the screen is named ' + Quote(R.Name) + '.';
+    Exit;
+  end;
+  N := Nodes[Found];
+  Action := R.Verb;
+  if Action = 'find' then Action := R.For_;
+  if (R.Expect <> '') and (ScreenNodeLabel(N) <> R.Expect) then
+  begin
+    Err := 'The screen changed after the person allowed it: ' + Quote(R.Name) +
+           ' now finds ' + ScreenNodeLabel(N) + ', not ' + R.Expect +
+           '. Nothing was done; read the screen again.';
+    Exit;
+  end;
+  if N.Disabled then
+  begin
+    Err := ScreenNodeLabel(N) + ' is disabled.';
+    Exit;
+  end;
+  if (Action = 'type') and not ScreenRoleTakesText(N.Role) then
+  begin
+    Err := ScreenNodeLabel(N) + ' does not take text: type into an edit, a ' +
+           'memo or a drop-down list.';
+    Exit;
+  end;
+  if (Action <> 'type') and (N.Role = 'area') then
+  begin
+    Err := 'The ' + N.Name + ' itself is not something to click; click one of ' +
+           'the controls listed under it.';
+    Exit;
+  end;
   Result := True;
 end;
 

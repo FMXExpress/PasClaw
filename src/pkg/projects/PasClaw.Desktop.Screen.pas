@@ -24,11 +24,18 @@
 
   Reading asks nobody. A click or typing changes the screen, so it asks
   the person first, with the permission question the gateway already
-  shows on the desktop (ScreenConsent, a consent probe) -- unless the
-  desktop's "Agent clicks and typing" switch is set to allowed, a
-  permissions rule for the tool says allow, or they allowed it for this
-  chat already. The desktop itself refuses, asked or not, a click in
-  Needs you (where those questions are answered) and on that switch.
+  shows on the desktop -- unless the desktop's "Agent clicks and typing"
+  switch is set to allowed, a permissions rule for the tool has spoken,
+  or they allowed it for this chat already. It looks before it asks: the
+  desktop finds the control first (do: "find"), so a name that finds
+  nothing, or several things, goes back to the agent without bothering
+  anyone, and the question names the one control it found. The click
+  then carries that control's line ("expect"), and the desktop refuses
+  it if the name has come to find something else in the meantime.
+
+  The desktop refuses, asked or not, anything that would give the
+  person's own answers -- a decision, a held tool call, a verdict on a
+  task -- and the switch itself.
 *)
 unit PasClaw.Desktop.Screen;
 
@@ -51,23 +58,19 @@ const
     well under a second; one that does not is hung or gone. }
   ScreenDefaultWaitMs = 20000;
 
-(* Offer the screen tools on Reg (a live source: listed only while a
-   desktop that can answer is connected) and install the ask-first check
-   for clicks and typing. Safe to call for several registries. *)
+(* Offer the screen tools on Reg: a live source, listed only while a
+   desktop that can answer is connected. Safe to call for several
+   registries. *)
 procedure RegisterScreenTools(Reg: TToolRegistry);
 
 { The live source itself: the three tools while DesktopScreenClient is
   someone, else nothing. Public for tests. }
 function ScreenTools: TToolList;
 
-(* Why a call needs the person's say-so: '' for ui_tree, and for a click
-   or typing while the desktop's switch is on; otherwise the question's
-   reason. Then the previous consent probe, for every other tool. Public
-   for tests. *)
-function ScreenConsent(const ToolName, ArgsJSON: string): string;
 
 (* One round trip to the desktop: publish the request, wait for the
-   answer. True with the desktop's text in Answer; False with Err (no
+   answer. Verb: tree, find (the control a click or typing names, as one
+   line, touching nothing), click or type. True with the desktop's text in Answer; False with Err (no
    desktop, it did not answer in time, or it said why it could not). *)
 function ScreenRequest(const Verb, ArgsJSON: string; out Answer, Err: string;
   WaitMs: Integer = ScreenDefaultWaitMs): Boolean;
@@ -83,6 +86,8 @@ implementation
 uses
   SyncObjs, DateUtils,
   PasClaw.JSON,
+  PasClaw.Permissions,      { Decide / ResourceOf: has a rule spoken? }
+  PasClaw.Tools.ToolLoop,   { DispatchAskOperator: the question, once found }
   PasClaw.Desktop.Events;
 
 type
@@ -99,8 +104,6 @@ var
   GLock: TCriticalSection = nil;
   GPending: TList = nil;
   GSeq: Integer = 0;
-  GPrevProbe: TConsentProbe = nil;
-  GChained: Boolean = False;
 
 constructor TScreenPending.Create(const AId: string);
 begin
@@ -128,6 +131,24 @@ begin
   if Obj = nil then Exit;
   try
     Result := Trim(Obj.GetStr(Key, ''));
+  finally
+    Obj.Free;
+  end;
+end;
+
+function ArgBool(const ArgsJSON, Key: string): Boolean;
+var
+  Obj: TJsonObject;
+begin
+  Result := False;
+  try
+    Obj := TJsonObject.Parse(ArgsJSON);
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    Result := Obj.GetBool(Key, False);
   finally
     Obj.Free;
   end;
@@ -257,17 +278,88 @@ end;
 
 { ------------------------------------------------------------ the tools -- }
 
-(* A click or typing that came round the tool loop's gate -- every rule
-   satisfied, every question answered -- or one the desktop's switch
-   allows anyway. PasClaw's MCP server calls RunTool directly, with nobody
-   to ask; that call is refused rather than let through unasked. *)
-function MayAct(out ErrMsg: string): Boolean;
+function Quoted(const S: string): string;
+var
+  T: string;
 begin
+  T := S;
+  if Length(T) > 80 then T := Copy(T, 1, 77) + '...';
+  Result := '"' + T + '"';
+end;
+
+{ The args with one more string member, for the desktop. }
+function WithMember(const ArgsJSON, Key, Value: string): string;
+var
+  Obj: TJsonObject;
+begin
+  Obj := nil;
+  try
+    Obj := TJsonObject.Parse(ArgsObject(ArgsJSON));
+  except
+    Obj := nil;
+  end;
+  if Obj = nil then Obj := TJsonObject.Create;
+  try
+    Obj.PutStr(Key, Value);
+    Result := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+end;
+
+(* Does this click or typing need the person's say-so? Not while the
+   desktop's switch is on. Not when a permissions rule has spoken for it:
+   "allow" answered in advance, "ask" was asked at the tool loop's gate
+   (and "deny" never reaches the tool). Otherwise yes. *)
+function NeedsAsk(const ToolName, ArgsJSON: string): Boolean;
+begin
+  if DesktopScreenAuto(DesktopScreenClient) then Exit(False);
+  Result := Decide(ToolName, ResourceOf(ToolName, ArgsJSON)).Effect = peNone;
+end;
+
+(* A click or typing. Asked, it looks first: the desktop finds the control
+   without touching it, and a name that finds nothing or several things
+   goes back to the agent with nobody bothered. Found, the question names
+   that one control; allowed, the desktop acts on it only if the name
+   still finds it ("expect"). *)
+function Act(const ToolName, Verb, ArgsJSON: string; out ErrMsg: string): string;
+var
+  Found, Refusal, What: string;
+begin
+  Result := '';
   ErrMsg := '';
-  Result := DispatchGatePassed or DesktopScreenAuto(DesktopScreenClient);
-  if not Result then
+  if not NeedsAsk(ToolName, ArgsJSON) then
+  begin
+    if not ScreenRequest(Verb, ArgsJSON, Result, ErrMsg) then Result := '';
+    Exit;
+  end;
+  (* Only a call that came round the tool loop has someone to ask. PasClaw's
+     MCP server calls the tool directly; that is refused, not let through
+     unasked. *)
+  if not DispatchGatePassed then
+  begin
     ErrMsg := 'Clicking and typing on the desktop needs the person''s say-so, ' +
               'and this call has nobody to ask.';
+    Exit;
+  end;
+  if not ScreenRequest('find', WithMember(ArgsJSON, 'for', Verb), Found, ErrMsg) then
+    Exit;
+  if Verb = 'type' then
+    What := 'type ' + Quoted(ArgOf(ArgsJSON, 'text')) + ' into ' + Found
+  else if ArgBool(ArgsJSON, 'double') then
+    What := 'double-click ' + Found
+  else
+    What := 'click ' + Found;
+  if not DispatchAskOperator(ToolName, ArgsJSON,
+       'An agent wants to ' + What + ' on your desktop. Allow for this session ' +
+       'to stop being asked in this chat; set "Agent clicks and typing" to ' +
+       'allowed in the desktop''s Menu to stop being asked at all.', Refusal) then
+  begin
+    Result := Refusal;
+    Exit;
+  end;
+  if not ScreenRequest(Verb, WithMember(ArgsJSON, 'expect', Found), Result, ErrMsg) then
+    Result := '';
 end;
 
 function Tool_UITree(const ArgsJSON: string; out ErrMsg: string): string;
@@ -284,8 +376,7 @@ begin
     ErrMsg := 'ui_click needs "name": the control''s name as ui_tree lists it.';
     Exit;
   end;
-  if not MayAct(ErrMsg) then Exit;
-  if not ScreenRequest('click', ArgsJSON, Result, ErrMsg) then Result := '';
+  Result := Act(ScreenToolClick, 'click', ArgsJSON, ErrMsg);
 end;
 
 function Tool_UIType(const ArgsJSON: string; out ErrMsg: string): string;
@@ -315,8 +406,7 @@ begin
     ErrMsg := 'ui_type needs "text": what to type ("" clears the box).';
     Exit;
   end;
-  if not MayAct(ErrMsg) then Exit;
-  if not ScreenRequest('type', ArgsJSON, Result, ErrMsg) then Result := '';
+  Result := Act(ScreenToolType, 'type', ArgsJSON, ErrMsg);
 end;
 
 const
@@ -389,56 +479,8 @@ begin
   Result[2] := MakeTool(ScreenToolType, TypeDesc, TypeSchema, Tool_UIType, tcMutating);
 end;
 
-{ ------------------------------------------------------------- consent -- }
-
-function Quoted(const S: string): string;
-var
-  T: string;
-begin
-  T := S;
-  if Length(T) > 80 then T := Copy(T, 1, 77) + '...';
-  Result := '"' + T + '"';
-end;
-
-function ScreenConsent(const ToolName, ArgsJSON: string): string;
-var
-  Name, Win, What: string;
-begin
-  Result := '';
-  if (ToolName = ScreenToolClick) or (ToolName = ScreenToolType) then
-  begin
-    if DesktopScreenAuto(DesktopScreenClient) then Exit;
-    Name := ArgOf(ArgsJSON, 'name');
-    Win := ArgOf(ArgsJSON, 'window');
-    if ToolName = ScreenToolClick then
-      What := 'click ' + Quoted(Name)
-    else
-      What := 'type ' + Quoted(ArgOf(ArgsJSON, 'text')) + ' into ' + Quoted(Name);
-    if Win <> '' then What := What + ' in ' + Quoted(Win);
-    Result := 'An agent wants to ' + What + ' on your desktop. ' +
-              'Allow for this session to stop being asked in this chat; set ' +
-              '"Agent clicks and typing" to allowed in the desktop''s Menu to ' +
-              'stop being asked at all.';
-    Exit;
-  end;
-  if Assigned(GPrevProbe) then Result := GPrevProbe(ToolName, ArgsJSON);
-end;
-
 procedure RegisterScreenTools(Reg: TToolRegistry);
 begin
-  GLock.Acquire;
-  try
-    if not GChained then
-    begin
-      { Chained, not replaced: the desktop tool's team_up question is
-        PasClaw.Projects.Tools' probe, installed at its initialization. }
-      GPrevProbe := ConsentProbe;
-      ConsentProbe := ScreenConsent;
-      GChained := True;
-    end;
-  finally
-    GLock.Release;
-  end;
   if Reg <> nil then Reg.AddDynamicSource(ScreenTools);
 end;
 

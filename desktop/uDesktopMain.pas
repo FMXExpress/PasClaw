@@ -491,6 +491,11 @@ type
        you first, through Needs you; on, it does not. Saved in desktop.ini
        and told to the gateway on every connect. *)
     FScreenAuto: Boolean;
+    (* True while a screen tool's click or typing runs. The person's own
+       answers -- a decision, a held tool call, a verdict on a task -- are
+       refused while it is (SendNeedsAnswer): whichever window or dialog the
+       click came through, an agent never gives them. *)
+    FScreenActing: Boolean;
     FNotifyPending: TStringList;   { Title#1Body, oldest first }
     FNotifyLock: TCriticalSection;
     FNotifySeq: Integer;
@@ -1021,6 +1026,10 @@ type
   TScreenStyledAccess = class(TStyledControl);
   TScreenScrollAccess = class(TCustomScrollBox);
   TScreenListItemAccess = class(TListBoxItem);
+
+  { Raised by what only the person may do, when a screen tool's click
+    reached it. HandleScreenRequest answers the agent with its message. }
+  EScreenPersonOnly = class(Exception);
 
   { A new app waiting on "you already have projects like this": owned by
     that dialog, so it goes when the dialog does, answered or not. }
@@ -2646,14 +2655,20 @@ begin
   Handler := FDialogAccept;
   Win := FDialogWin;
   FDialogAccept := nil;
-  if Assigned(Handler) then
-    Handler(Sender);
-  if Win <> nil then
-    Win.Close;
-  if FDialogWin = Win then
-  begin
-    FDialogWin := nil;
-    FDialogEdit := nil;
+  { Closed even when the handler raises -- a screen tool's click refused
+    at SendNeedsAnswer, say -- or the dialog would stay up with an OK that
+    no longer does anything. }
+  try
+    if Assigned(Handler) then
+      Handler(Sender);
+  finally
+    if Win <> nil then
+      Win.Close;
+    if FDialogWin = Win then
+    begin
+      FDialogWin := nil;
+      FDialogEdit := nil;
+    end;
   end;
 end;
 
@@ -4927,10 +4942,10 @@ begin
   Done := '';
   Err := '';
   C := T.Ctrl;
-  if (T.Kind <> stkControl) or not ScreenRoleTakesText(N.Role) then
+  { ScreenCheckTarget has already refused what takes no text }
+  if T.Kind <> stkControl then
   begin
-    Err := ScreenNodeLabel(N) + ' does not take text: type into an edit, a ' +
-           'memo or a drop-down list.';
+    Err := ScreenNodeLabel(N) + ' does not take text.';
     Exit;
   end;
   if (T.Win <> nil) and (FDesktop.ActiveWindow <> T.Win) then
@@ -4975,10 +4990,14 @@ begin
   Result := True;
 end;
 
-(* What an agent may not do on this screen, asked or not: answer a
-   permission question in Needs you -- an agent would be approving its own
-   request, or another one's -- or flip the switch that stops the asking.
-   Those are the person's. '' when the target is fair game. *)
+(* What an agent may not click or type into, asked or not: anything in
+   Needs you, where the person answers questions -- an agent would be
+   approving its own request, or another one's -- and the switch that
+   stops the asking. Refused here, before the person is asked, so they are
+   not asked about something that would be refused anyway. The answers
+   themselves are guarded where they are sent (SendNeedsAnswer), which is
+   what covers a task window's Accept and every other way to them. '' when
+   the target is fair game. *)
 function TFormMain.ScreenForbidden(const T: TScreenTarget): string;
 var
   C: TControl;
@@ -5013,19 +5032,15 @@ begin
       ScreenReply(Id, True, ScreenTreeText(Nodes, R.Window));
       Exit;
     end;
-    if (R.Verb <> 'click') and (R.Verb <> 'type') then
+    if (R.Verb <> 'find') and (R.Verb <> 'click') and (R.Verb <> 'type') then
     begin
       ScreenReply(Id, False, 'This desktop does not know "' + R.Verb + '".');
       Exit;
     end;
-    if not ScreenFind(Nodes, R, Found, Err) then
+    if not ScreenFind(Nodes, R, Found, Err) or
+       not ScreenCheckTarget(Nodes, R, Found, Err) then
     begin
       ScreenReply(Id, False, Err);
-      Exit;
-    end;
-    if Nodes[Found].Disabled then
-    begin
-      ScreenReply(Id, False, ScreenNodeLabel(Nodes[Found]) + ' is disabled.');
       Exit;
     end;
     Err := ScreenForbidden(Targets[Found]);
@@ -5034,11 +5049,27 @@ begin
       ScreenReply(Id, False, Err);
       Exit;
     end;
-    if R.Verb = 'type' then
-      Ok := ScreenType(R, Nodes[Found], Targets[Found], Done, Err)
-    else
-      Ok := ScreenClick(R, Nodes[Found], Targets[Found], Done, Err);
+    { find: which one control the name means, so the question can name it }
+    if R.Verb = 'find' then
+    begin
+      ScreenReply(Id, True, ScreenNodeLabel(Nodes[Found]));
+      Exit;
+    end;
+    FScreenActing := True;
+    try
+      if R.Verb = 'type' then
+        Ok := ScreenType(R, Nodes[Found], Targets[Found], Done, Err)
+      else
+        Ok := ScreenClick(R, Nodes[Found], Targets[Found], Done, Err);
+    finally
+      FScreenActing := False;
+    end;
   except
+    on E: EScreenPersonOnly do
+    begin
+      ScreenReply(Id, False, E.Message);
+      Exit;
+    end;
     { a click runs the control's own handler, and whatever it raised is
       the answer, not a crash }
     on E: Exception do
@@ -8593,6 +8624,15 @@ var
   Ok: Boolean;
   Err, Url: string;
 begin
+  (* Every answer that is the person's goes out here: Needs you's buttons,
+     a task window's Accept and Reject, their confirmations. A screen tool's
+     click that reaches it -- through any window, any dialog -- is refused:
+     an agent would be approving its own request, or giving the verdict on
+     work, its own included, that is reserved for a person. *)
+  if FScreenActing and (Kind <> 'signin') then
+    raise EScreenPersonOnly.Create('Answering a decision, a held tool call or a ' +
+      'verdict on a task is for the person: an agent cannot give it through ' +
+      'the screen. Nothing was sent.');
   Ok := False;
   Err := '';
   Url := '';

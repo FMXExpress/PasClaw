@@ -1596,12 +1596,20 @@ A text box with no name of its own is named by its prompt, its hint, or the labe
 
 **How a call travels.** The windows live in the desktop process and the agent's turn runs in the gateway, so each call is a round trip over the desktop's own event feed. The desktop subscribes with `?ui=1`. A tool call publishes a `screen_request` event naming that desktop and waits up to 20 seconds. The desktop walks its FireMonkey controls on the main thread, acts if it was asked to, and posts the answer to `/v1/desktop/screen/<id>`, which becomes the tool result. When several desktops offer their screens, the oldest connection answers. The tools are a live source on the tool registry, so they are listed exactly while such a desktop is connected. The browser desktop and Studio don't offer their screens.
 
-**Asking first.** Reading the screen asks nobody. A click or typing changes something, so it asks you first with the gateway's usual permission question, which the desktop shows in **Needs you**. The question says what the agent wants to do: *An agent wants to click "OK" in "New Project" on your desktop.* **Allow for this session** stops the questions for that chat. To stop them for good, set **Agent clicks and typing** in the desktop's Menu to **allowed**. It is off by default (**ask first**), saved in `desktop.ini`, and sent to the gateway each time the desktop connects. A permissions rule for `ui_click` or `ui_type` also answers in advance.
+**Asking first.** Reading the screen asks nobody. A click or typing changes something, so it asks you first with the gateway's usual permission question, which the desktop shows in **Needs you**. It looks before it asks:
 
-Two things the desktop refuses, asked or not:
+1. The gateway asks the desktop to *find* the control, without touching it.
+2. A name that finds nothing or several things goes straight back to the agent, and you're not asked.
+3. Otherwise the question names the one control found, even when the agent typed only part of its name: *An agent wants to click button "OK" in "New Project" on your desktop.*
+4. Allowed, the click carries that control's line, and the desktop refuses it if the name finds something else by then.
 
-- clicks and typing in **Needs you**, where those questions are answered, so no agent can approve its own request or another's;
-- the **Agent clicks and typing** row itself, so only you can stop the asking.
+**Allow for this session** stops the questions for that chat. To stop them for good, set **Agent clicks and typing** in the desktop's Menu to **allowed**. It is off by default (**ask first**), saved in `desktop.ini`, and sent to the gateway each time the desktop connects. A permissions rule for `ui_click` or `ui_type` answers in advance: `allow` skips the question, and `ask` asks at the tool loop's gate, before the lookup.
+
+What the desktop refuses, asked or not, whatever the switch says:
+
+- **Your answers.** A decision, a held tool call, or a verdict on a task is yours to give. Every one of them goes out through one place in the desktop. A screen tool's click that reaches it is refused there, through whichever window or dialog it came: Needs you, or a task window's **Accept** and its **Yes**. No agent can approve its own request or accept its own work.
+- **Anything in Needs you**, refused at the lookup, so you're not asked about a click that would be refused anyway.
+- **The Agent clicks and typing row itself**, so only you can stop the asking.
 
 A call made outside the tool loop, for example through PasClaw's MCP server, has nobody to ask, so it is refused unless the switch says allowed.
 
@@ -1609,7 +1617,12 @@ A call made outside the tool loop, for example through PasClaw's MCP server, has
 
 **Limits.** An app built as a web page runs in a browser view, and its contents are not FireMonkey controls, so it is listed as one `browser` line. A list or tree shows its rows, including ones scrolled out of view, and an answer stops at 300 lines. Use `window` to read one window in full.
 
-Tests: `make test-client-screen` checks the list text and find-by-name. `make test-screen-tools-e2e` runs the real gateway with a scripted model and a fake desktop on the feed. It checks that the tools appear only while a desktop offers its screen, the round trip, a click asked and denied and then allowed, the switch, a desktop's error reaching the model, and that the tools go away when the desktop disconnects. The FireMonkey half was run under Wine against the real gateway. A scripted model read the screen, opened the Menu, clicked **New Project...**, typed a name and clicked **OK**, each step asked and allowed, and the project was made. The desktop refused the agent's click on **Agent clicks and typing**. After that row was set to allowed with the mouse, the next clicks asked nothing.
+Tests: `make test-client-screen` checks the list text and find-by-name. `make test-screen-tools-e2e` runs the real gateway with a scripted model and a fake desktop on the feed. It checks that the tools appear only while a desktop offers its screen, and the round trip. It checks that a click looks before it asks: a name that finds nothing is not asked about, and a found one is asked about by its line, then denied, then allowed and sent with that line. It also checks the switch, a desktop's error reaching the model, and that the tools go away when the desktop disconnects. The FireMonkey half was run under Wine against the real gateway:
+
+- A scripted model read the screen, opened the Menu, clicked **New Project...**, typed a name and clicked **OK**. Each step was asked and allowed, and the project was made.
+- The desktop refused the agent's click on **Agent clicks and typing**. After that row was set to allowed with the mouse, the next clicks asked nothing.
+- With every question allowed, the agent opened a submitted task, clicked **Accept**, then **Yes**. The **Yes** was refused, the dialog closed, and the task stayed in review.
+- A click on a name that wasn't there came back to the agent without a question.
 
 ## One command, many screens
 
