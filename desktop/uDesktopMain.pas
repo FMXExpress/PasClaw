@@ -44,9 +44,23 @@ uses
   FMX.RetroWindows, FMX.RetroSkins, uDesktopGlyphs,
   PasClaw.Client.Api,
   PasClaw.Client.Markdown,
-  PasClaw.Client.Attach;   { attachments: the message text the web chats write }
+  PasClaw.Client.Attach,   { attachments: the message text the web chats write }
+  PasClaw.Client.Screen;   { the screen tools: the control list, find by name }
 
 type
+  (* What a line of the screen list (PasClaw.Client.Screen's TScreenNode)
+     stands for, so a click finds its way back: a control, a window, or one
+     of a window's title-bar buttons, which are parts of its style rather
+     than controls of their own. *)
+  TScreenTargetKind = (stkNone, stkControl, stkWindow, stkWinClose,
+                       stkWinMin, stkWinMax);
+  TScreenTarget = record
+    Kind: TScreenTargetKind;
+    Ctrl: TControl;
+    Win: TRetroWindow;   { the window it is in; nil on the desktop or the bar }
+  end;
+  TScreenTargets = array of TScreenTarget;
+
   (* A file in a chat's composer, before Send: the web chats' chips.
 
      Read when it is added (AttachPrepare): a text file up to 256 KB is held
@@ -471,6 +485,12 @@ type
        them -- the same shape the log tail already uses. *)
     FNotify: TNotificationCenter;
     FNotifyOn: Boolean;
+    (* The screen tools (the gateway's ui_tree / ui_click / ui_type): this
+       desktop offers its screen on connect, and this is its "agent clicks
+       and typing" switch -- off (the default), each click or typing asks
+       you first, through Needs you; on, it does not. Saved in desktop.ini
+       and told to the gateway on every connect. *)
+    FScreenAuto: Boolean;
     FNotifyPending: TStringList;   { Title#1Body, oldest first }
     FNotifyLock: TCriticalSection;
     FNotifySeq: Integer;
@@ -927,6 +947,18 @@ type
     { Present whatever is queued. Main thread only. }
     procedure DrainNotifications;
     procedure ToggleNotifications;
+    { The screen tools. A screen_request queued by the event thread lands
+      in HandleScreenRequest, on the main thread. }
+    procedure HandleScreenRequest(const Raw: string);
+    procedure ScreenWalk(out Nodes: TScreenNodes; out Targets: TScreenTargets);
+    function ScreenClick(const R: TScreenRequest; const N: TScreenNode;
+      const T: TScreenTarget; out Done, Err: string): Boolean;
+    function ScreenType(const R: TScreenRequest; const N: TScreenNode;
+      const T: TScreenTarget; out Done, Err: string): Boolean;
+    procedure ScreenReply(const Id: string; Ok: Boolean; const Text: string);
+    function ScreenForbidden(const T: TScreenTarget): string;
+    procedure SendScreenAuto;
+    procedure ToggleScreenAuto;
 
     { Period-native output, same convention as the web client -- the parsing
       is shared (PasClaw.Client.Api.ParseUIBlocks), only the rendering is
@@ -979,6 +1011,16 @@ type
      Alias the one we mean rather than depending on uses-clause order, which
      is the kind of thing a later edit silently breaks. *)
   TIOPath = System.IOUtils.TPath;
+
+  (* Cast targets for the screen tools, which reach a few protected
+     members the way a click does: Click / DblClick / KeyDown on a control,
+     the style a styled control carries as a child (ResourceLink -- not one
+     of its own controls), a scroll box's content layer, and a list item's
+     list. The standard Delphi access idiom; nothing here touches FMX. *)
+  TScreenControlAccess = class(TControl);
+  TScreenStyledAccess = class(TStyledControl);
+  TScreenScrollAccess = class(TCustomScrollBox);
+  TScreenListItemAccess = class(TListBoxItem);
 
   { A new app waiting on "you already have projects like this": owned by
     that dialog, so it goes when the dialog does, answered or not. }
@@ -1629,6 +1671,9 @@ begin
   Gateway := GetEnvironmentVariable('PASCLAW_GATEWAY');
   if Gateway = '' then Gateway := DefaultGateway;
   FClient := TPasClawClient.Create(Gateway);
+  { This desktop shows the agent its screen: the gateway then offers
+    ui_tree / ui_click / ui_type while it is connected. }
+  FClient.ScreenAccess := True;
   FClient.Token := GetEnvironmentVariable('PASCLAW_TOKEN');
   { Always on. Tracing you have to enable is tracing you do not have when
     the thing you wanted to see already happened; the Log window is where
@@ -2925,6 +2970,9 @@ begin
     Item('Notifications: ' + IfThenStr(FNotifyOn, 'on', 'off'), 'notify', False)
   else
     Item('Notifications: unavailable', '', False);
+  { What an agent may do on this screen without asking: click and type. }
+  Item('Agent clicks and typing: ' + IfThenStr(FScreenAuto, 'allowed', 'ask first'),
+       'screenauto', False);
 
   Content.Height := Y + 4;
 
@@ -2978,6 +3026,7 @@ begin
   else if Action = 'newws' then NewWorkspaceClick(nil)
   else if Action = 'display' then OpenDisplayProperties
   else if Action = 'notify' then ToggleNotifications
+  else if Action = 'screenauto' then ToggleScreenAuto
   else if (Action = 'project') and (Arg <> '') then OpenChat(Arg)
   else if (Action = 'app') and (Arg <> '') then OpenApp(Arg)
   else if (Action = 'run') and (Arg <> '') then OpenRun(Arg);
@@ -4036,6 +4085,11 @@ begin
 end;
 
 procedure TFormMain.OnDesktopEvent(const Ev: TDesktopEvent; var Stop: Boolean);
+var
+  Mine: Boolean;
+  Raw: string;
+  Q: TThreadProcedure;
+  SendAuto: TThreadMethod;
 begin
   { Worker thread: touch NOTHING but the flag. FMX controls are main-thread
     only, and a repaint from here would be a race at best. }
@@ -4050,6 +4104,38 @@ begin
       FMyClient := Ev.Id;
     finally
       FCmdLock.Release;
+    end;
+    { The gateway holds the screen switch per connection: say it again.
+      A typed local, as in Async: Queue is overloaded and a method name
+      converts to both. }
+    if FScreenAuto then
+    begin
+      SendAuto := SendScreenAuto;
+      TThread.Queue(nil, SendAuto);
+    end;
+    Exit;
+  end;
+  (* The agent reads or works this screen (PasClaw.Desktop.Screen). Every
+     desktop on the feed sees the request; only the one it names answers.
+     Run on the main thread, which owns every control. *)
+  if Ev.EvType = 'screen_request' then
+  begin
+    FCmdLock.Acquire;
+    try
+      Mine := (FMyClient <> '') and
+              (Pos('"client":"' + FMyClient + '"', Ev.Raw) > 0);
+    finally
+      FCmdLock.Release;
+    end;
+    if Mine then
+    begin
+      Raw := Ev.Raw;
+      Q :=
+        procedure
+        begin
+          if GUIAlive then HandleScreenRequest(Raw);
+        end;
+      TThread.Queue(nil, Q);
     end;
     Exit;
   end;
@@ -4168,6 +4254,7 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       FNotifyOn := FNotifyOn and Ini.ReadBool('ui', 'notifications', True);
+      FScreenAuto := Ini.ReadBool('ui', 'screen_auto', False);
       FSavedStyle := Ini.ReadString('ui', 'style', '');
       FSavedSkin := Ini.ReadString('ui', 'skin', '');
     finally
@@ -4187,6 +4274,7 @@ begin
     Ini := TIniFile.Create(PrefsPath);
     try
       Ini.WriteBool('ui', 'notifications', FNotifyOn);
+      Ini.WriteBool('ui', 'screen_auto', FScreenAuto);
       Ini.WriteString('ui', 'style', FSavedStyle);
       Ini.WriteString('ui', 'skin', FSavedSkin);
       Ini.UpdateFile;
@@ -4366,6 +4454,651 @@ begin
   end;
   SavePrefs;
   Say('Notifications ' + IfThenStr(FNotifyOn, 'on', 'off'));
+end;
+
+{ ----------------------------------------------------------- the screen -- }
+
+(* The screen tools, the desktop's half. The gateway's ui_tree / ui_click /
+   ui_type (PasClaw.Desktop.Screen) arrive as screen_request events naming
+   this desktop; each is answered with POST /v1/desktop/screen/<id>.
+
+   The walk turns what is on the glass into PasClaw.Client.Screen's nodes:
+   each window, frontmost first, with its title-bar buttons and the
+   controls in its client area; then the desktop's icons; then the bar.
+   Everything after the walk -- the text, finding a control by name -- is
+   in that unit, where FPC compiles and tests it. *)
+procedure TFormMain.ScreenWalk(out Nodes: TScreenNodes;
+  out Targets: TScreenTargets);
+var
+  I: Integer;
+  Obj: TFmxObject;
+  W: TRetroWindow;
+  WinTitle: string;
+  CurWin: TRetroWindow;
+
+  procedure Add(const N: TScreenNode; Kind: TScreenTargetKind; C: TControl);
+  begin
+    SetLength(Nodes, Length(Nodes) + 1);
+    Nodes[High(Nodes)] := N;
+    SetLength(Targets, Length(Targets) + 1);
+    Targets[High(Targets)].Kind := Kind;
+    Targets[High(Targets)].Ctrl := C;
+    Targets[High(Targets)].Win := CurWin;
+  end;
+
+  function NodeOf(C: TControl; const Role, Name: string): TScreenNode;
+  var
+    R: TRectF;
+  begin
+    Result := Default(TScreenNode);
+    Result.Window := WinTitle;
+    Result.Role := Role;
+    Result.Name := ScreenClip(Name, ScreenNameMax);
+    R := C.AbsoluteRect;
+    Result.X := Round(R.Left);
+    Result.Y := Round(R.Top);
+    Result.W := Round(R.Width);
+    Result.H := Round(R.Height);
+    Result.Focused := C.IsFocused;
+    Result.Disabled := not C.AbsoluteEnabled;
+  end;
+
+  procedure AddCtl(C: TControl; const Role, Name: string);
+  begin
+    Add(NodeOf(C, Role, Name), stkControl, C);
+  end;
+
+  procedure AddValued(C: TControl; const Role, Name, Value: string);
+  var
+    N: TScreenNode;
+  begin
+    N := NodeOf(C, Role, Name);
+    N.HasValue := True;
+    N.Value := Value;
+    Add(N, stkControl, C);
+  end;
+
+  procedure AddChecked(C: TControl; const Role, Name: string; Checked: Boolean);
+  var
+    N: TScreenNode;
+  begin
+    N := NodeOf(C, Role, Name);
+    N.HasChecked := True;
+    N.Checked := Checked;
+    Add(N, stkControl, C);
+  end;
+
+  procedure AddSelected(C: TControl; const Role, Name: string; Sel: Boolean);
+  var
+    N: TScreenNode;
+  begin
+    N := NodeOf(C, Role, Name);
+    N.Selected := Sel;
+    Add(N, stkControl, C);
+  end;
+
+  { What names a text box that does not name itself: its prompt, its hint,
+    or the label just before it in the same parent. }
+  function BoxName(C: TControl; const Prompt, LastLabel: string): string;
+  begin
+    Result := Trim(Prompt);
+    if Result = '' then Result := Trim(C.Hint);
+    if Result = '' then Result := LastLabel;
+  end;
+
+  procedure Walk(P: TFmxObject); forward;
+
+  procedure AddTreeItem(It: TTreeViewItem);
+  var
+    J: Integer;
+  begin
+    if not It.Visible then Exit;
+    AddSelected(It, 'item', It.Text, It.IsSelected);
+    if It.IsExpanded then
+      for J := 0 to It.Count - 1 do
+        AddTreeItem(It.Items[J]);
+  end;
+
+  procedure Visit(C: TControl; var LastLabel: string);
+  var
+    J: Integer;
+    LB: TCustomListBox;
+    TV: TCustomTreeView;
+    TC: TTabControl;
+    CB: TCustomComboBox;
+    V: string;
+  begin
+    if C is TLabel then
+    begin
+      V := Trim(TLabel(C).Text);
+      if V <> '' then
+      begin
+        AddCtl(C, 'text', V);
+        LastLabel := ScreenClip(V, ScreenNameMax);
+      end;
+      Exit;
+    end;
+    if C is TText then
+    begin
+      V := Trim(TText(C).Text);
+      if V <> '' then AddCtl(C, 'text', V);
+      Exit;
+    end;
+    if C is TCustomEdit then
+    begin
+      if TCustomEdit(C).Password then V := StringOfChar('*', Length(TCustomEdit(C).Text))
+      else V := TCustomEdit(C).Text;
+      AddValued(C, 'edit', BoxName(C, TCustomEdit(C).TextPrompt, LastLabel), V);
+      Exit;
+    end;
+    if C is TCustomMemo then
+    begin
+      AddValued(C, 'memo', BoxName(C, '', LastLabel), TCustomMemo(C).Text);
+      Exit;
+    end;
+    if C is TCustomComboBox then
+    begin
+      CB := TCustomComboBox(C);
+      if CB.Selected <> nil then V := CB.Selected.Text else V := '';
+      AddValued(C, 'combobox', BoxName(C, '', LastLabel), V);
+      Exit;
+    end;
+    if C is TCheckBox then
+    begin
+      AddChecked(C, 'checkbox', TCheckBox(C).Text, TCheckBox(C).IsChecked);
+      Exit;
+    end;
+    if C is TRadioButton then
+    begin
+      AddChecked(C, 'radio', TRadioButton(C).Text, TRadioButton(C).IsChecked);
+      Exit;
+    end;
+    if C is TSwitch then
+    begin
+      AddChecked(C, 'switch', BoxName(C, '', LastLabel), TSwitch(C).IsChecked);
+      Exit;
+    end;
+    if C is TCustomButton then
+    begin
+      V := Trim(TCustomButton(C).Text);
+      if V = '' then V := Trim(C.Hint);
+      { a button with neither text nor hint has no name to click it by }
+      if V <> '' then AddCtl(C, 'button', V);
+      Exit;
+    end;
+    if C is TRetroDesktopIcon then
+    begin
+      AddCtl(C, 'icon', TRetroDesktopIcon(C).Caption);
+      Exit;
+    end;
+    if C is TTabControl then
+    begin
+      TC := TTabControl(C);
+      for J := 0 to TC.TabCount - 1 do
+        if TC.Tabs[J].Visible then
+          AddSelected(TC.Tabs[J], 'tab', TC.Tabs[J].Text, TC.Tabs[J] = TC.ActiveTab);
+      if TC.ActiveTab <> nil then Walk(TC.ActiveTab);
+      Exit;
+    end;
+    { Lists and trees before scroll boxes: they are scroll boxes too. }
+    if C is TCustomListBox then
+    begin
+      LB := TCustomListBox(C);
+      for J := 0 to LB.Count - 1 do
+        if (LB.ListItems[J] <> nil) and LB.ListItems[J].Visible then
+          AddSelected(LB.ListItems[J], 'item', LB.ListItems[J].Text,
+                      LB.ListItems[J].IsSelected);
+      Exit;
+    end;
+    if C is TCustomTreeView then
+    begin
+      TV := TCustomTreeView(C);
+      for J := 0 to TV.Count - 1 do
+        AddTreeItem(TV.Items[J]);
+      Exit;
+    end;
+    if C is TCustomWebBrowser then
+    begin
+      { an app's page: its insides are not FMX controls }
+      AddCtl(C, 'browser', WinTitle);
+      Exit;
+    end;
+    if C is TTrackBar then
+    begin
+      AddValued(C, 'slider', BoxName(C, '', LastLabel), FloatToStr(TTrackBar(C).Value));
+      Exit;
+    end;
+    if C is TProgressBar then
+    begin
+      AddValued(C, 'progress', BoxName(C, '', LastLabel), FloatToStr(TProgressBar(C).Value));
+      Exit;
+    end;
+    if C is TCustomScrollBox then
+    begin
+      if TScreenScrollAccess(C).Content <> nil then
+        Walk(TScreenScrollAccess(C).Content);
+      Exit;
+    end;
+    { a layout, a panel, a rectangle: what is in it }
+    Walk(C);
+  end;
+
+  procedure Walk(P: TFmxObject);
+  var
+    J: Integer;
+    O, Style: TFmxObject;
+    LastLabel: string;
+  begin
+    if (P = nil) or (Length(Nodes) >= 3000) then Exit;
+    { a styled control's style is a child of it, not one of its controls }
+    Style := nil;
+    if P is TStyledControl then Style := TScreenStyledAccess(P).ResourceLink;
+    LastLabel := '';
+    J := 0;
+    while J < P.ChildrenCount do
+    begin
+      O := P.Children[J];
+      Inc(J);
+      if (O = Style) or not (O is TControl) then Continue;
+      if not TControl(O).Visible then Continue;
+      if O is TRetroWindow then Continue;
+      Visit(TControl(O), LastLabel);
+    end;
+  end;
+
+  procedure AddWindow(Win: TRetroWindow);
+  var
+    N: TScreenNode;
+    R: TRectF;
+    K: Integer;
+
+    procedure TitleButton(const Name: string; Kind: TScreenTargetKind);
+    var
+      B: TScreenNode;
+    begin
+      B := Default(TScreenNode);
+      B.Window := WinTitle;
+      B.Role := 'titlebutton';
+      B.Name := Name;
+      B.X := Round(R.Right) - 22 * (K + 1);
+      B.Y := Round(R.Top) + 2;
+      B.W := 20;
+      B.H := 18;
+      Add(B, Kind, Win);
+      Inc(K);
+    end;
+
+  begin
+    CurWin := Win;
+    WinTitle := ScreenClip(Win.Caption, ScreenNameMax);
+    R := Win.AbsoluteRect;
+    N := Default(TScreenNode);
+    N.IsWindow := True;
+    N.Role := 'window';
+    N.Name := WinTitle;
+    N.X := Round(R.Left);
+    N.Y := Round(R.Top);
+    N.W := Round(R.Width);
+    N.H := Round(R.Height);
+    N.Active := Win = FDesktop.ActiveWindow;
+    N.Minimized := Win.WindowState = rwsMinimized;
+    Add(N, stkWindow, Win);
+    if N.Minimized then Exit;
+    K := 0;
+    if Win.ShowClose then TitleButton('Close', stkWinClose);
+    if Win.ShowMax then
+    begin
+      if Win.WindowState = rwsMaximized then TitleButton('Restore', stkWinMax)
+      else TitleButton('Maximize', stkWinMax);
+    end;
+    if Win.ShowMin then TitleButton('Minimize', stkWinMin);
+    if not Win.Collapsed then Walk(Win.Client);
+  end;
+
+  { The desktop and the bar: not windows, but listed like them, so their
+    icons and buttons have somewhere to be. }
+  procedure AddArea(const Title: string; C: TControl);
+  var
+    N: TScreenNode;
+    R: TRectF;
+  begin
+    CurWin := nil;
+    WinTitle := Title;
+    R := C.AbsoluteRect;
+    N := Default(TScreenNode);
+    N.IsWindow := True;
+    N.Role := 'area';
+    N.Name := Title;
+    N.X := Round(R.Left);
+    N.Y := Round(R.Top);
+    N.W := Round(R.Width);
+    N.H := Round(R.Height);
+    Add(N, stkNone, C);
+  end;
+
+begin
+  Nodes := nil;
+  Targets := nil;
+  CurWin := nil;
+  WinTitle := '';
+  if FDesktop = nil then Exit;
+  { Windows, frontmost first: the desktop paints its children in order, so
+    the last one is on top. A minimized window is hidden and still listed. }
+  for I := FDesktop.ChildrenCount - 1 downto 0 do
+  begin
+    Obj := FDesktop.Children[I];
+    if not (Obj is TRetroWindow) then Continue;
+    W := TRetroWindow(Obj);
+    if (not W.Visible) and (W.WindowState <> rwsMinimized) then Continue;
+    AddWindow(W);
+  end;
+  AddArea('Desktop', FDesktop);
+  for I := 0 to FDesktop.ChildrenCount - 1 do
+  begin
+    Obj := FDesktop.Children[I];
+    if (Obj is TRetroDesktopIcon) and TControl(Obj).Visible then
+      Add(NodeOf(TControl(Obj), 'icon', TRetroDesktopIcon(Obj).Caption), stkControl,
+          TControl(Obj));
+  end;
+  if (FDesktop.Taskbar <> nil) and FDesktop.Taskbar.Visible then
+  begin
+    AddArea('Taskbar', FDesktop.Taskbar);
+    Walk(FDesktop.Taskbar);
+  end;
+end;
+
+procedure TFormMain.ScreenReply(const Id: string; Ok: Boolean; const Text: string);
+var
+  Body: string;
+begin
+  Body := ScreenAnswerJSON(Ok, Text);
+  Async('Screen',
+    procedure
+    begin
+      FClient.ScreenAnswer(Id, Body);
+    end,
+    nil);
+end;
+
+function TFormMain.ScreenClick(const R: TScreenRequest; const N: TScreenNode;
+  const T: TScreenTarget; out Done, Err: string): Boolean;
+var
+  C: TControl;
+  LB: TCustomListBox;
+  TV: TCustomTreeView;
+begin
+  Result := False;
+  Done := '';
+  Err := '';
+  case T.Kind of
+    stkNone:
+      begin
+        Err := 'The ' + N.Name + ' itself is not something to click; click one of ' +
+               'the controls listed under it.';
+        Exit;
+      end;
+    stkWindow:
+      begin
+        if T.Win.WindowState = rwsMinimized then T.Win.Restore;
+        FDesktop.ActivateWindow(T.Win);
+        Done := 'Brought window "' + N.Name + '" to the front.';
+        Exit(True);
+      end;
+    stkWinClose:
+      begin
+        T.Win.Close;
+        Done := 'Closed window "' + N.Window + '".';
+        Exit(True);
+      end;
+    stkWinMin:
+      begin
+        T.Win.Minimize;
+        Done := 'Minimized window "' + N.Window + '".';
+        Exit(True);
+      end;
+    stkWinMax:
+      begin
+        T.Win.ToggleMaximize;
+        Done := N.Name + 'd window "' + N.Window + '".';
+        Exit(True);
+      end;
+  end;
+
+  C := T.Ctrl;
+  { a click lands on its window first, as one with the mouse does }
+  if (T.Win <> nil) and (FDesktop.ActiveWindow <> T.Win) then
+    FDesktop.ActivateWindow(T.Win);
+  if C is TTabItem then
+  begin
+    if TTabItem(C).TabControl <> nil then
+      TTabItem(C).TabControl.ActiveTab := TTabItem(C);
+  end
+  else if C is TListBoxItem then
+  begin
+    LB := TScreenListItemAccess(C).ListBox;
+    if LB <> nil then LB.ItemIndex := TListBoxItem(C).Index
+    else TListBoxItem(C).IsSelected := True;
+    { the list's own double click, which is what opens a row }
+    if R.Double and (LB <> nil) then TScreenControlAccess(LB).DblClick;
+  end
+  else if C is TTreeViewItem then
+  begin
+    TV := TTreeViewItem(C).TreeView;
+    if TV <> nil then
+    begin
+      TV.Selected := TTreeViewItem(C);
+      if R.Double then TScreenControlAccess(TV).DblClick;
+    end;
+  end
+  else if C is TCheckBox then
+    TCheckBox(C).IsChecked := not TCheckBox(C).IsChecked
+  else if C is TRadioButton then
+    TRadioButton(C).IsChecked := True
+  else if C is TSwitch then
+    TSwitch(C).IsChecked := not TSwitch(C).IsChecked
+  else if C is TCustomComboBox then
+  begin
+    Err := 'To choose in ' + ScreenNodeLabel(N) + ', use ui_type with the ' +
+           'choice''s text.';
+    Exit;
+  end
+  else if (C is TCustomEdit) or (C is TCustomMemo) then
+    C.SetFocus
+  else if R.Double then
+    TScreenControlAccess(C).DblClick
+  else
+    TScreenControlAccess(C).Click;
+  if R.Double then Done := 'Double-clicked ' + ScreenNodeLabel(N) + '.'
+  else Done := 'Clicked ' + ScreenNodeLabel(N) + '.';
+  Result := True;
+end;
+
+function TFormMain.ScreenType(const R: TScreenRequest; const N: TScreenNode;
+  const T: TScreenTarget; out Done, Err: string): Boolean;
+var
+  C: TControl;
+  CB: TCustomComboBox;
+  I, Hit: Integer;
+  Key: Word;
+  Ch: WideChar;
+  Choices: string;
+begin
+  Result := False;
+  Done := '';
+  Err := '';
+  C := T.Ctrl;
+  if (T.Kind <> stkControl) or not ScreenRoleTakesText(N.Role) then
+  begin
+    Err := ScreenNodeLabel(N) + ' does not take text: type into an edit, a ' +
+           'memo or a drop-down list.';
+    Exit;
+  end;
+  if (T.Win <> nil) and (FDesktop.ActiveWindow <> T.Win) then
+    FDesktop.ActivateWindow(T.Win);
+  if C is TCustomComboBox then
+  begin
+    CB := TCustomComboBox(C);
+    Hit := -1;
+    for I := 0 to CB.Count - 1 do
+      if SameText(CB.ListItems[I].Text, R.Text) then begin Hit := I; Break; end;
+    if Hit < 0 then
+      for I := 0 to CB.Count - 1 do
+        if ContainsText(CB.ListItems[I].Text, R.Text) then begin Hit := I; Break; end;
+    if Hit < 0 then
+    begin
+      Choices := '';
+      for I := 0 to CB.Count - 1 do
+      begin
+        if I >= 30 then begin Choices := Choices + ', ...'; Break; end;
+        if Choices <> '' then Choices := Choices + ', ';
+        Choices := Choices + '"' + CB.ListItems[I].Text + '"';
+      end;
+      Err := ScreenNodeLabel(N) + ' has no choice "' + R.Text + '". Its choices: ' +
+             Choices + '.';
+      Exit;
+    end;
+    CB.ItemIndex := Hit;
+    Done := 'Chose "' + CB.ListItems[Hit].Text + '" in ' + ScreenNodeLabel(N) + '.';
+    Exit(True);
+  end;
+  C.SetFocus;
+  if C is TCustomEdit then TCustomEdit(C).Text := R.Text
+  else if C is TCustomMemo then TCustomMemo(C).Text := R.Text;
+  Done := 'Typed into ' + ScreenNodeLabel(N) + '.';
+  if R.Submit then
+  begin
+    Key := vkReturn;
+    Ch := #0;
+    TScreenControlAccess(C).KeyDown(Key, Ch, []);
+    Done := Done + ' Pressed Enter.';
+  end;
+  Result := True;
+end;
+
+(* What an agent may not do on this screen, asked or not: answer a
+   permission question in Needs you -- an agent would be approving its own
+   request, or another one's -- or flip the switch that stops the asking.
+   Those are the person's. '' when the target is fair game. *)
+function TFormMain.ScreenForbidden(const T: TScreenTarget): string;
+var
+  C: TControl;
+begin
+  Result := '';
+  if (T.Win <> nil) and (T.Win = FNeedsWin) and (T.Kind <> stkWindow) then
+    Exit('Needs you is for the person: questions there are answered by them, ' +
+         'never through the screen tools.');
+  C := T.Ctrl;
+  if (T.Kind = stkControl) and (C is TButton) and (FMenuWin <> nil) and
+     (T.Win = FMenuWin) and (FMenuActions <> nil) and (C.Tag >= 0) and
+     (C.Tag < FMenuActions.Count) and (FMenuActions[C.Tag] = 'screenauto') then
+    Exit('Whether agents click and type without asking is the person''s ' +
+         'choice: only they can change it.');
+end;
+
+procedure TFormMain.HandleScreenRequest(const Raw: string);
+var
+  R: TScreenRequest;
+  Nodes: TScreenNodes;
+  Targets: TScreenTargets;
+  Found: Integer;
+  Done, Err, Id: string;
+  Ok: Boolean;
+begin
+  if not ParseScreenRequest(Raw, R) then Exit;
+  Id := R.Id;
+  try
+    ScreenWalk(Nodes, Targets);
+    if R.Verb = 'tree' then
+    begin
+      ScreenReply(Id, True, ScreenTreeText(Nodes, R.Window));
+      Exit;
+    end;
+    if (R.Verb <> 'click') and (R.Verb <> 'type') then
+    begin
+      ScreenReply(Id, False, 'This desktop does not know "' + R.Verb + '".');
+      Exit;
+    end;
+    if not ScreenFind(Nodes, R, Found, Err) then
+    begin
+      ScreenReply(Id, False, Err);
+      Exit;
+    end;
+    if Nodes[Found].Disabled then
+    begin
+      ScreenReply(Id, False, ScreenNodeLabel(Nodes[Found]) + ' is disabled.');
+      Exit;
+    end;
+    Err := ScreenForbidden(Targets[Found]);
+    if Err <> '' then
+    begin
+      ScreenReply(Id, False, Err);
+      Exit;
+    end;
+    if R.Verb = 'type' then
+      Ok := ScreenType(R, Nodes[Found], Targets[Found], Done, Err)
+    else
+      Ok := ScreenClick(R, Nodes[Found], Targets[Found], Done, Err);
+  except
+    { a click runs the control's own handler, and whatever it raised is
+      the answer, not a crash }
+    on E: Exception do
+    begin
+      ScreenReply(Id, False, 'The desktop raised ' + E.ClassName + ': ' + E.Message);
+      Exit;
+    end;
+  end;
+  if not Ok then
+  begin
+    ScreenReply(Id, False, Err);
+    Exit;
+  end;
+  { What the click opened -- a dialog, a window -- is there a moment later,
+    and that is the screen the model should read next. }
+  Async('Screen',
+    procedure
+    begin
+      Sleep(400);
+    end,
+    procedure
+    var
+      After: TScreenNodes;
+      AfterT: TScreenTargets;
+    begin
+      ScreenWalk(After, AfterT);
+      ScreenReply(Id, True, Done + #10#10 + ScreenTreeText(After));
+    end);
+end;
+
+procedure TFormMain.SendScreenAuto;
+var
+  Client: string;
+  On_: Boolean;
+begin
+  FCmdLock.Acquire;
+  try
+    Client := FMyClient;
+  finally
+    FCmdLock.Release;
+  end;
+  On_ := FScreenAuto;
+  if Client = '' then Exit;
+  Async('Screen',
+    procedure
+    begin
+      FClient.SetScreenAuto(Client, On_);
+    end,
+    nil);
+end;
+
+procedure TFormMain.ToggleScreenAuto;
+begin
+  FScreenAuto := not FScreenAuto;
+  SavePrefs;
+  SendScreenAuto;
+  if FScreenAuto then
+    Say('Agents may now click and type on this screen without asking.')
+  else
+    Say('Agents will ask before they click or type on this screen.');
 end;
 
 procedure TFormMain.MarkLayoutDirty;
@@ -5020,6 +5753,8 @@ begin
   Input.Parent := Bar;
   Input.Align := TAlignLayout.Client;
   Input.TextSettings.WordWrap := True;
+  { the name the screen tools know it by: an agent types into "Message" }
+  Input.Hint := 'Message';
   Input.TagString := Project;
   Input.OnChangeTracking := ChatInputChanged;
   FChatInputs.AddOrSetValue(Project, Input);

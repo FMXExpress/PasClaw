@@ -400,6 +400,7 @@
         <DCCReference Include="..\pkg\projects\PasClaw.Apps.Runner.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Pages.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Desktop.Events.pas"/>
+        <DCCReference Include="..\pkg\projects\PasClaw.Desktop.Screen.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.Mail.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.Notes.pas"/>

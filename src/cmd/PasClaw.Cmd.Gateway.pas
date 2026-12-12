@@ -55,6 +55,7 @@ uses
   PasClaw.Tools.SendMessage,
   PasClaw.Tools.Cron,             { cron tool -- gated on cron_tool_enabled }
   PasClaw.Projects.Tools,         { project / task -- the desktop board }
+  PasClaw.Desktop.Screen,   { RegisterScreenTools }
   PasClaw.Projects.Store,         { SetClaimLeaseMinutes }
   PasClaw.Agents.Tools,           { agent -- standing agents and their mailbox }
   PasClaw.Gateway.Desktop,        { SetAppsOrigin -- the apps listener's origin }
@@ -419,6 +420,10 @@ begin
          the board flag meant a fresh install answered "tile the open
          windows" with a model that had no way to do it. *)
       RegisterDesktopTool(Reg);
+      { ui_tree / ui_click / ui_type: the desktop's own screen, read and
+        worked by name. Listed only while a native desktop that offers its
+        screen is connected (GET /v1/desktop/events?ui=1). }
+      RegisterScreenTools(Reg);
       (* project -- every chat's: it builds the user's apps (action="app")
          and carries the app rules. task/rule -- the BOARD -- and agent,
          the mailbox between standing agents: a standing agent always has

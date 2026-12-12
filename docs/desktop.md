@@ -1301,7 +1301,9 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | POST | `/v1/agents/<n>/run` | give it a turn now |
 | GET | `/v1/agents/<n>/messages` | what it was told |
 | POST | `/v1/agents/supervise` | one supervision pass |
-| GET | `/v1/desktop/events` | SSE: board changes (`?passive=1`: a watcher, not a desktop) |
+| GET | `/v1/desktop/events` | SSE: board changes (`?passive=1`: a watcher, not a desktop; `?ui=1`: a desktop that answers the [screen tools](#the-agent-and-your-screen-firemonkey-client)) |
+| POST | `/v1/desktop/screen/<id>` | a desktop's answer to a screen tool: `{"ok":true,"text":"..."}` or `{"ok":false,"error":"..."}` (404 when nothing waits on that id) |
+| POST | `/v1/desktop/screen-auto` | `{"client":"d1","on":true}` -- that desktop's **Agent clicks and typing** switch (404 for a desktop that does not offer its screen) |
 | GET | `/v1/desktop/config` | how apps are served (origin, isolation) |
 | GET/PUT | `/v1/desktop/state` | the workspace's window layout |
 | POST | `/v1/pages/<id>/promote` | page -> app |
@@ -1566,6 +1568,48 @@ project for its tasks and one per task for its jobs — and the menu's
 per-project manifest reads.
 
 ---
+
+## The agent and your screen (FireMonkey client)
+
+The agent can read the FireMonkey desktop's screen and work it the way you do: by the names of the controls, not by pixels. Three tools, offered only while a FireMonkey desktop is connected:
+
+- **`ui_tree`** lists every open window, frontmost first, and the controls in each one, one per line: role, name in quotes, position and size, plus a text box's value and flags such as `focused`, `selected`, `checked` or `disabled`. After the windows come the desktop's icons and the taskbar. `window` narrows the list to one window; the others keep their one line.
+- **`ui_click`** clicks a control by its name as `ui_tree` lists it. An exact name (ignoring case) wins over a part of one. `role` and `window` narrow the search, and `index` picks one of several matches; without it, several matches are an error that lists them. `double` double-clicks, which opens a desktop icon or a tree item. A window's title-bar buttons are listed as `titlebutton "Close"`, `"Minimize"` and `"Maximize"`, and clicking a window's own line brings it to the front.
+- **`ui_type`** replaces the text in an edit or a memo, or picks a choice in a drop-down list by its text. `submit` presses Enter afterwards.
+
+A click or typing answers with what it did and the screen a moment later, so the model sees the dialog its click opened:
+
+```
+Clicked button "New Project..." in "PasClaw".
+
+window "New Project" at 102,102 340x150 active
+  titlebutton "Close" at 420,104 20x18
+  button "Cancel" at 350,218 80x26
+  button "OK" at 266,218 80x26
+  text "What should this project be called?" at 114,170 316x26
+  edit "What should this project be called?" at 114,140 316x22 value=""
+window "Projects" at 50,50 380x460
+...
+```
+
+A text box with no name of its own is named by its prompt, its hint, or the label just before it, as the edit above is. The chat window's message box is named `Message`.
+
+**How a call travels.** The windows live in the desktop process and the agent's turn runs in the gateway, so each call is a round trip over the desktop's own event feed. The desktop subscribes with `?ui=1`. A tool call publishes a `screen_request` event naming that desktop and waits up to 20 seconds. The desktop walks its FireMonkey controls on the main thread, acts if it was asked to, and posts the answer to `/v1/desktop/screen/<id>`, which becomes the tool result. When several desktops offer their screens, the oldest connection answers. The tools are a live source on the tool registry, so they are listed exactly while such a desktop is connected. The browser desktop and Studio don't offer their screens.
+
+**Asking first.** Reading the screen asks nobody. A click or typing changes something, so it asks you first with the gateway's usual permission question, which the desktop shows in **Needs you**. The question says what the agent wants to do: *An agent wants to click "OK" in "New Project" on your desktop.* **Allow for this session** stops the questions for that chat. To stop them for good, set **Agent clicks and typing** in the desktop's Menu to **allowed**. It is off by default (**ask first**), saved in `desktop.ini`, and sent to the gateway each time the desktop connects. A permissions rule for `ui_click` or `ui_type` also answers in advance.
+
+Two things the desktop refuses, asked or not:
+
+- clicks and typing in **Needs you**, where those questions are answered, so no agent can approve its own request or another's;
+- the **Agent clicks and typing** row itself, so only you can stop the asking.
+
+A call made outside the tool loop, for example through PasClaw's MCP server, has nobody to ask, so it is refused unless the switch says allowed.
+
+**Data first.** The tools are for what only the screen has: a dialog, an app window, what you are looking at. Projects, tasks and apps are quicker and surer through their own tools, and the tool descriptions say so.
+
+**Limits.** An app built as a web page runs in a browser view, and its contents are not FireMonkey controls, so it is listed as one `browser` line. A list or tree shows its rows, including ones scrolled out of view, and an answer stops at 300 lines. Use `window` to read one window in full.
+
+Tests: `make test-client-screen` checks the list text and find-by-name. `make test-screen-tools-e2e` runs the real gateway with a scripted model and a fake desktop on the feed. It checks that the tools appear only while a desktop offers its screen, the round trip, a click asked and denied and then allowed, the switch, a desktop's error reaching the model, and that the tools go away when the desktop disconnects. The FireMonkey half was run under Wine against the real gateway. A scripted model read the screen, opened the Menu, clicked **New Project...**, typed a name and clicked **OK**, each step asked and allowed, and the project was made. The desktop refused the agent's click on **Agent clicks and typing**. After that row was set to allowed with the mouse, the next clicks asked nothing.
 
 ## One command, many screens
 
