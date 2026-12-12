@@ -161,7 +161,7 @@ case "$BURL" in
   /apps/frame-demo/~????????????????????????????????/) ;;
   *) echo "FAIL: GET /v1/apps/frame-demo url is '$BURL' (token)"; fails=$((fails+1)); BURL=/apps/frame-demo/ ;;
 esac
-check "the main port still wants the token for a keyed app path" 401 \
+check "with an apps listener, the main port still wants the token for a keyed app path" 401 \
   -H "Origin: null" "$B${BURL}main.js"
 check "the apps port serves an app frame's module under its key" 200 \
   -H "Origin: null" "http://127.0.0.1:8799${BURL}main.js"

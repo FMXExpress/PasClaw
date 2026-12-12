@@ -345,6 +345,52 @@ begin
   end;
 end;
 
+
+(* What gemini-3.5-flash sent from a hosted gateway: Python, no "lang".
+   The denylist used to answer first -- "forbidden token del" for the
+   text inside an HTML string, then "forbidden pattern ${" for a template
+   literal in it -- which never said bash cannot run Python. *)
+procedure TestForeignLanguage;
+var
+  Out_, Err: string;
+begin
+  AssertEqStr(ForeignScriptLanguage('import json'#10'import os'#10#10 +
+    'html_content = """<button>del</button><script>let s = `${a}`;</script>"""'#10), 'Python',
+    'two imports first is Python');
+  AssertEqStr(ForeignScriptLanguage('#!/usr/bin/env python3'#10'x = 1'#10), 'Python',
+    'a python shebang is Python');
+  AssertEqStr(ForeignScriptLanguage('# build it'#10'from pathlib import Path'#10 +
+    'def main():'#10'    pass'#10), 'Python', 'a comment, then from ... import and def');
+  AssertEqStr(ForeignScriptLanguage('const fs = require("fs");'#10 +
+    'console.log(fs.readdirSync("."));'#10), 'JavaScript', 'require and console.log is JavaScript');
+  AssertEqStr(ForeignScriptLanguage('import -window root shot.png'#10'ls -l shot.png'#10), '',
+    'ImageMagick''s import in a bash script is bash');
+  AssertEqStr(ForeignScriptLanguage('import'#10'echo hi'#10), '', 'one import alone is not enough');
+  AssertEqStr(ForeignScriptLanguage('#!/bin/bash'#10'import json'#10'import os'#10), '',
+    'a bash shebang is bash whatever follows');
+  AssertEqStr(ForeignScriptLanguage('for f in *.txt; do'#10'  wc -l "$f"'#10'done'#10), '',
+    'a loop is bash');
+  AssertEqStr(ForeignScriptLanguage('let n=1'#10'let n=n+1'#10'echo $n'#10), '',
+    'bash''s own let is bash');
+  AssertEqStr(ForeignScriptLanguage('echo ''const fs = require("fs");'' > app.js'#10 +
+    'echo ''const os = require("os");'' >> app.js'#10), '',
+    'a bash script that writes JavaScript is bash');
+  AssertEqStr(ForeignScriptLanguage('grep -n "require(" src/*.js'#10 +
+    'grep -c "require(" app.js'#10), '', 'and one that greps it');
+  AssertEqStr(ForeignScriptLanguage('echo "import json" > a.py'#10'echo "import os" >> a.py'#10), '',
+    'and one that writes Python');
+  AssertEqStr(ForeignScriptLanguage('require("./setup");'#10'console.log("x");'#10), 'JavaScript',
+    'a line that starts with require( is still JavaScript');
+
+  Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nhtml = \"<b>del</b> ${x}\"\n"}', Err);
+  AssertContains(Err, 'this script is Python', 'execute_code says the script is Python');
+  AssertContains(Err, 'write_file', 'and names the tool to use');
+  AssertTrue(Pos('forbidden', Err) = 0, 'rather than a denylist refusal: ' + Err);
+  Out_ := Tool_ExecuteCode('{"code":"rm -rf /tmp/x"}', Err);
+  AssertContains(Err, 'forbidden token "rm"', 'a shell script still meets the denylist');
+  WriteLn('  ok: Python or JavaScript sent as a shell script is named as such');
+end;
+
 procedure TestMissingCodeArg;
 var
   Out_, Err: string;
@@ -418,6 +464,7 @@ begin
   TestBuildArgvUnknownLang;
   TestEndToEndRoundTrip;
   TestDenylistRejectsScriptBody;
+  TestForeignLanguage;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestMissingCodeArg;

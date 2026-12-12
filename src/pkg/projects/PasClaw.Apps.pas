@@ -698,8 +698,9 @@ begin
     AppContentSecurityPolicy or AppSDK belongs here too. }
   Result :=
     'App rules: an app lives in projects/<name>/app/, described by app.json. ' +
-    'Write it with project action="app" name="<slug>": "files" maps paths ' +
-    'inside app/ to their full text, and the manifest goes in as fields -- ' +
+    'Write it with project action="app" name="<slug>": "files" is a list of ' +
+    '{"path": <path inside app/, e.g. index.html>, "content": <its full ' +
+    'text>}, and the manifest goes in as fields -- ' +
     'kind, title (the app''s name), entry, window {width,height}, icon (a ' +
     'hint, e.g. Mail), run, build, permissions. Later calls merge, so send ' +
     'only what changed; files you do not name stay as they are, and ' +

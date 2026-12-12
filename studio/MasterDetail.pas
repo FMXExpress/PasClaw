@@ -20787,11 +20787,16 @@ begin
             Root.Free;
           end;
           { A page from the gateway itself, which wants a token: ask it
-            without one, as the page would be asked. }
+            without one, as the page would be asked -- at the address it
+            is shown from, the keyed URL the manifest gives (which a
+            gateway with a token serves without one, sandboxed), else the
+            plain one. }
           if Servable and (Token <> '') and (Origin = '') then
           begin
             try
-              HttpText(Base, '', '', 'GET', '/apps/' + Proj + '/', '', '',
+              HttpText(Base, '', '', 'GET',
+                IfThen(StartsText('/apps/' + Proj + '/~', ManifestUrl), ManifestUrl,
+                       '/apps/' + Proj + '/'), '', '',
                 'text/html', ProbeStatus);
             except
               ProbeStatus := 0;

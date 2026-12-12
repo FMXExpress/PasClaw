@@ -308,12 +308,21 @@ and its **`action="app"`**:
 
 ```json
 {"action": "app", "name": "packing-list", "kind": "html", "title": "Packing list",
- "files": {"index.html": "<!doctype html>...", "style.css": "..."},
+ "files": [{"path": "index.html", "content": "<!doctype html>..."},
+           {"path": "style.css", "content": "..."}],
  "window": {"width": 480, "height": 640}, "icon": "List",
  "permissions": {"network": ["api.example.com:443"], "env": ["API_KEY"]}}
 ```
 
-`files` maps paths relative to `app/` to their full text; `run` and `build`
+`files` is a list of `{"path", "content"}`: a path relative to `app/` and its
+full text. A list, because a model writes the keys of a free-form object as it
+likes: Gemini sent `index.html` as `index_html` and the app was refused for
+want of its entry. The older object form, `{"index.html": "..."}`, is still
+taken, and a key spelled like `index_html` (no `.`, an extension after the
+last `_`) is written as `index.html`, the answer's `note` saying so. `name`
+may be left out in a conversation that is one project's -- the desktop's
+`desktop-<project>` chat, or one already linked to a project -- and `project`
+is taken for it. `run` and `build`
 are the process kinds' commands (`{port}` is the port the runner assigns).
 The project is made when it does not exist yet. A later call **merges** into
 `app.json`: send one changed file, or one window field, and everything else
@@ -322,7 +331,7 @@ and nothing written: a path that leaves `app/` (`..`, an absolute path, a
 drive letter, a backslash, or a symbolic link inside the folder), `app.json`
 itself (send the fields), `state.json` and `.env` (the user's), a kind that
 is not one of the five, a new app with no kind, an entry that is not in the
-folder after the write, a compiled app with no `run`, and a write the
+folder after the write (the refusal lists the paths the call sent), a compiled app with no `run`, and a write the
 sandbox refuses. The answer is the app's state as `GET /v1/apps/<p>`
 reports it -- `servable`, `ready`, `url`, `runnable`, the planned command
 -- plus the files written. One field differs on purpose: the tool's `url`
@@ -708,9 +717,24 @@ gateway process. The route serves it exactly as `/apps/<project>/`, so the
 app's relative URLs resolve under the key; a key that is not the project's
 is a 404. A `GET` under a valid keyed path that comes with `Origin: null`
 is the one request a token-less gateway does not refuse for its origin, and its answer carries `Access-Control-Allow-Origin: null` and
-`Vary: Origin`. Nothing else is waived: the `Host` check still applies, and
-with a token the main port still wants it (the `--apps-port` listener serves
-keyed paths like any other `/apps/*`).
+`Vary: Origin`. Nothing else is waived: the `Host` check still applies.
+
+**On a gateway with a token** the key is the credential for those files. A
+frame cannot send the bearer, so without `--apps-port` no client could show
+an app -- and a gateway behind one proxied port, a hosted one, has no second
+port to give. So on the main port of a gateway with no apps listener, a `GET` (or
+`HEAD`) under a valid keyed path is served without the bearer, and only that: the plain
+`/apps/<project>/`, a wrong key, one project's key on another, a `POST`, a
+`..` out of the path and every API route still want the token. What the
+token also guarded -- app code opened as a page of the gateway's origin
+reading the token the UI stored, or calling the API -- is taken away by the
+answer itself: it carries `Content-Security-Policy: sandbox allow-scripts
+allow-forms allow-pointer-lock`, beside the app's own policy, so the page is
+an opaque origin wherever it is opened, a tab of its own included. Checked
+in Chromium: framed or in its own tab the page renders and its modules run,
+`self.origin` is `null`, `localStorage` throws `SecurityError` and a
+`fetch('/v1/sessions')` fails. The `--apps-port` listener serves keyed
+paths like any other `/apps/*`.
 
 The key is handed out only where the operator's UI reads it:
 `GET /v1/apps/<project>` answers `"url": "/apps/<project>/~<key>/"` (and
@@ -1770,12 +1794,15 @@ Stated plainly rather than left to be discovered:
 - **Artifact versions are per conversation.** A card captures what its turn
   produced, in that browser tab; closing the chat loses the history. The
   checkpoints package is the durable answer and is not wired to this yet.
-- **Standalone apps need `--apps-port`.** Without it, an app opened as a
-  top-level page is same-origin with the gateway. Inside the desktop it is
-  sandboxed either way. The FMX client's app windows ARE top-level pages:
-  with `--apps-port` they load from the apps origin; without it they load
-  from the gateway, and on a gateway with a token the client says to start
-  it with `--apps-port` rather than open a window onto a 401.
+- **Standalone apps from the plain path need `--apps-port`.** Without it,
+  an app opened at `/apps/<project>/` as a top-level page is same-origin
+  with the gateway. Inside the desktop it is sandboxed either way, and its
+  keyed URL is sandboxed by its own answer on a gateway with a token
+  ([the frame key](#the-frame-key)). The FMX client's app windows ARE
+  top-level pages: with `--apps-port` they load from the apps origin;
+  without it they load the keyed URL from the gateway, which a gateway with
+  a token serves without it, sandboxed; an older gateway answers 401 and
+  the client says to start it with `--apps-port`.
 - **Facts are not workspace-scoped.** Brain deliberately reads the same
   `workspace/memory/facts.db` the agent does, which does not follow the
   active workspace. Showing workspace2's facts while the model is primed
