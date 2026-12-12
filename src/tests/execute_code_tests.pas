@@ -372,6 +372,15 @@ begin
     'a loop is bash');
   AssertEqStr(ForeignScriptLanguage('let n=1'#10'let n=n+1'#10'echo $n'#10), '',
     'bash''s own let is bash');
+  AssertEqStr(ForeignScriptLanguage('echo ''const fs = require("fs");'' > app.js'#10 +
+    'echo ''const os = require("os");'' >> app.js'#10), '',
+    'a bash script that writes JavaScript is bash');
+  AssertEqStr(ForeignScriptLanguage('grep -n "require(" src/*.js'#10 +
+    'grep -c "require(" app.js'#10), '', 'and one that greps it');
+  AssertEqStr(ForeignScriptLanguage('echo "import json" > a.py'#10'echo "import os" >> a.py'#10), '',
+    'and one that writes Python');
+  AssertEqStr(ForeignScriptLanguage('require("./setup");'#10'console.log("x");'#10), 'JavaScript',
+    'a line that starts with require( is still JavaScript');
 
   Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nhtml = \"<b>del</b> ${x}\"\n"}', Err);
   AssertContains(Err, 'this script is Python', 'execute_code says the script is Python');

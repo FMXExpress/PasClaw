@@ -465,7 +465,10 @@ end;
 function ForeignScriptLanguage(const Code: string): string;
 (* A score, not one look: the first line that counts must be one of the
    language's own and at least two lines must be, so a bash script that
-   happens to start with ImageMagick's `import` is left alone. *)
+   happens to start with ImageMagick's `import` is left alone. Every test
+   is on how a line STARTS: a shell line that writes or greps code
+   (echo 'const fs = require("fs");' > app.js) starts with its command,
+   and is the shell's. (Codex P2 on PR #720: require( matched anywhere.) *)
 var
   Lines: TStringList;
   I, Seen, Py, Js: Integer;
@@ -498,7 +501,7 @@ var
     Result := ((StartsWith(S, 'const ') or StartsWith(S, 'let ') or StartsWith(S, 'var ')) and
                (Pos(' = ', S) > 0)) or
               StartsWith(S, 'console.log(') or StartsWith(S, '''use strict''') or
-              StartsWith(S, '"use strict"') or (Pos('require(', S) > 0) or
+              StartsWith(S, '"use strict"') or StartsWith(S, 'require(') or
               (StartsWith(S, 'import ') and (Pos(' from ''', S) + Pos(' from "', S) > 0));
   end;
 
