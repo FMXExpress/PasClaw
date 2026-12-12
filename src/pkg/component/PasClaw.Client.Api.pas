@@ -355,7 +355,9 @@ type
                          page-progress | workspace | hello | gap | decision |
                          permission_request | permission_resolved |
                          desktop-command | agent | agent-activity |
-                         app-updated | app-dirty | background_done }
+                         app-updated | app-dirty | background_done |
+                         screen_request (Id; the rest via
+                         PasClaw.Client.Screen.ParseScreenRequest of Raw) }
     Project: string;
     Task:    string;
     Id:      string;
@@ -471,6 +473,7 @@ type
     FEventHttp: TObject;
     FEventLock: TCriticalSection;
     FEventCancelled: Boolean;
+    FScreenAccess: Boolean;
     procedure TrackHttp(H: TObject);
     procedure UntrackHttp(H: TObject);
     procedure Trace(const Method, Path: string; Status, Millis: Integer;
@@ -801,6 +804,18 @@ type
        client does exactly that, which is how its tree updates while an agent
        works instead of waiting for a refresh click. *)
     procedure WatchEvents(OnEvent: TDesktopEventProc);
+    (* Set before WatchEvents: this desktop shows the agent its screen and
+       acts on it -- the gateway's ui_tree / ui_click / ui_type -- and says
+       so on connect (?ui=1). It then answers each screen_request event
+       addressed to it with ScreenAnswer. *)
+    property ScreenAccess: Boolean read FScreenAccess write FScreenAccess;
+    (* The answer to screen request Id: PasClaw.Client.Screen's
+       ScreenAnswerJSON. False when the gateway no longer waits on it. *)
+    function ScreenAnswer(const Id, Body: string): Boolean;
+    (* This desktop's "Agent clicks and typing" switch, under the name the
+       feed's hello gave it. On, a click or typing asks nobody. The gateway
+       holds it for the connection, so say it again after a reconnect. *)
+    function SetScreenAuto(const ClientId: string; On: Boolean): Boolean;
 
     { ---- library ---- }
     (* Saved conversations, newest first as the gateway orders them. Pages
@@ -2420,7 +2435,10 @@ begin
       FEventLock.Release;
     end;
     try
-      Http.Get(FBaseURL + '/v1/desktop/events', Sink);
+      if FScreenAccess then
+        Http.Get(FBaseURL + '/v1/desktop/events?ui=1', Sink)
+      else
+        Http.Get(FBaseURL + '/v1/desktop/events', Sink);
     except
       on E: EAbort do ;      { caller asked to stop }
       on E: Exception do
@@ -4930,6 +4948,30 @@ end;
 function TPasClawClient.SetDesktopState(const JSON: string): Boolean;
 begin
   Result := SetDesktopStateFor(0, JSON);
+end;
+
+function TPasClawClient.ScreenAnswer(const Id, Body: string): Boolean;
+var
+  Resp, Err: string;
+begin
+  Result := (Id <> '') and Call(Self, 'POST', '/v1/desktop/screen/' + Id, Body, Resp, Err);
+end;
+
+function TPasClawClient.SetScreenAuto(const ClientId: string; On: Boolean): Boolean;
+var
+  Req: TJsonObject;
+  Resp, Err: string;
+begin
+  Result := False;
+  if ClientId = '' then Exit;
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('client', ClientId);
+    Req.PutBool('on', On);
+    Result := Call(Self, 'POST', '/v1/desktop/screen-auto', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
 end;
 
 function TPasClawClient.SetDesktopStateFor(N: Integer;

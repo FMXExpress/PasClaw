@@ -177,6 +177,7 @@ uses
   PasClaw.Apps.Runner,
   PasClaw.Apps.Errors,      { /v1/apps/<p>/errors -- what the running app threw }
   PasClaw.Desktop.Events,
+  PasClaw.Desktop.Screen,   { ScreenAnswer -- the desktop's answer to a screen tool }
   PasClaw.Config,           { cron entries + provider names for the read surface }
   PasClaw.Suite,            { SeedSuite -- POST /v1/suite }
   PasClaw.Suite.Mail,       { the mail-sync action }
@@ -704,6 +705,9 @@ begin
   Result := (Doc = '/v1/desktop/config')
          or (Doc = '/v1/desktop/state')
          or (Doc = '/v1/desktop/desktops')
+         { the screen tools' answers and the ask-first switch }
+         or (Copy(Doc, 1, 19) = '/v1/desktop/screen/')
+         or (Doc = '/v1/desktop/screen-auto')
          or (Doc = '/v1/suite')
          (* Needs you: what the operator decides -- an agent's question, a
             proven rule. DesktopRoute has answered these since they were
@@ -4509,6 +4513,8 @@ function DesktopRoute(const Method, Doc, Query, Body: string;
   out Resp: TDesktopResponse; const Host: string): Boolean;
 var
   M, StateBody, StateErr, SeedErr, AppsAt: string;
+  ScrClient: string;
+  ScrOn: Boolean;
   SeedSkipped: TStringArray;
   SkippedArr: TJsonArray;
   SI: Integer;
@@ -4517,6 +4523,50 @@ var
 begin
   Reply(Resp, 404, 'application/json; charset=utf-8', '{"error":"not found"}');
   M := UpperCase(Trim(Method));
+
+  (* POST /v1/desktop/screen/<id> -- the desktop's answer to a screen tool
+     (ui_tree / ui_click / ui_type, PasClaw.Desktop.Screen): the call
+     waiting on <id> gets the body. 404 once nobody waits on it. *)
+  if (M = 'POST') and (Copy(Doc, 1, 19) = '/v1/desktop/screen/') then
+  begin
+    if ScreenAnswer(Copy(Doc, 20, MaxInt), Body) then
+      ReplyJSON(Resp, 200, '{"ok":true}')
+    else
+      ReplyErr(Resp, 404, 'no screen request waits on that id (answered, timed out, or never asked)');
+    Exit(True);
+  end;
+  (* POST /v1/desktop/screen-auto {"client":"d1","on":true} -- the desktop's
+     "Agent clicks and typing" switch. On, a click or typing on that
+     screen asks nobody; off, each asks. Held for the connection: the
+     desktop says it again when it reconnects. *)
+  if Doc = '/v1/desktop/screen-auto' then
+  begin
+    if M <> 'POST' then
+    begin
+      ReplyErr(Resp, 405, 'method not allowed');
+      Exit(True);
+    end;
+    Root := BodyObj(Body);
+    if Root = nil then
+    begin
+      ReplyErr(Resp, 400, 'expected {"client": "<id from hello>", "on": true|false}');
+      Exit(True);
+    end;
+    try
+      ScrClient := Trim(Root.GetStr('client', ''));
+      ScrOn := Root.GetBool('on', False);
+    finally
+      Root.Free;
+    end;
+    if not DesktopSetScreenAuto(ScrClient, ScrOn) then
+    begin
+      ReplyErr(Resp, 404, 'no connected desktop offers its screen under that id');
+      Exit(True);
+    end;
+    if ScrOn then ReplyJSON(Resp, 200, '{"ok":true,"on":true}')
+    else ReplyJSON(Resp, 200, '{"ok":true,"on":false}');
+    Exit(True);
+  end;
 
   (* GET/PUT /v1/desktop/state -- the desktop's own layout.
 

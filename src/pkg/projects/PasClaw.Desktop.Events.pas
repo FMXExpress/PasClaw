@@ -60,6 +60,14 @@ type
        actions need exactly one executor, so the server names one and
        the clients compare. *)
     ClientId: string;
+    (* This reader can show the agent its screen and act on it for it
+       (the screen tools, PasClaw.Desktop.Screen): it said so on connect
+       (GET /v1/desktop/events?ui=1). Only the native desktop does. *)
+    Screen: Boolean;
+    { Its "Agent clicks and typing" switch, set to allowed: a click or
+      typing on this screen needs nobody's say-so while it is on. Set by
+      the desktop (POST /v1/desktop/screen-auto); read under the lock. }
+    ScreenAuto: Boolean;
     constructor Create;
     destructor Destroy; override;
     { Take up to Max queued events. Returns '' when there is nothing. Each
@@ -77,8 +85,18 @@ type
    it is not counted by DesktopSubscriberCount, so a permission question
    with nobody to show it to is still refused at once rather than left
    waiting on a reader that does not draw questions. *)
-function DesktopSubscribe(Passive: Boolean = False): TEventSubscriber;
+function DesktopSubscribe(Passive: Boolean = False;
+  Screen: Boolean = False): TEventSubscriber;
 procedure DesktopUnsubscribe(Sub: TEventSubscriber);
+
+(* The desktop the screen tools act on: the oldest connected reader that
+   offered its screen (Screen above). '' when none is connected -- the
+   tools are not offered then. *)
+function DesktopScreenClient: string;
+{ Set the screen's ask-first switch; False when no such reader. }
+function DesktopSetScreenAuto(const ClientId: string; On: Boolean): Boolean;
+{ Is that screen's switch on? False for an unknown reader. }
+function DesktopScreenAuto(const ClientId: string): Boolean;
 { Connected desktops -- passive readers are not counted. }
 function DesktopSubscriberCount: Integer;
 
@@ -236,9 +254,11 @@ end;
 
 { --------------------------------------------------------------- fan-out -- }
 
-function DesktopSubscribe(Passive: Boolean): TEventSubscriber;
+function DesktopSubscribe(Passive: Boolean; Screen: Boolean): TEventSubscriber;
 begin
   Result := TEventSubscriber.Create;
+  { a passive reader is not a desktop, so it has no screen to offer }
+  Result.Screen := Screen and not Passive;
   GLock.Acquire;
   try
     if not Passive then
@@ -365,6 +385,71 @@ begin
         Result := Sub.ClientId;
         Exit;
       end;
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopScreenClient: string;
+var
+  I: Integer;
+  Sub: TEventSubscriber;
+begin
+  Result := '';
+  GLock.Acquire;
+  try
+    for I := 0 to GSubs.Count - 1 do
+    begin
+      Sub := TEventSubscriber(GSubs[I]);
+      if (Sub <> nil) and Sub.Screen and (Sub.ClientId <> '') then
+      begin
+        Result := Sub.ClientId;
+        Exit;
+      end;
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopSetScreenAuto(const ClientId: string; On: Boolean): Boolean;
+var
+  I: Integer;
+  Sub: TEventSubscriber;
+begin
+  Result := False;
+  if ClientId = '' then Exit;
+  GLock.Acquire;
+  try
+    for I := 0 to GSubs.Count - 1 do
+    begin
+      Sub := TEventSubscriber(GSubs[I]);
+      if (Sub <> nil) and Sub.Screen and (Sub.ClientId = ClientId) then
+      begin
+        Sub.ScreenAuto := On;
+        Exit(True);
+      end;
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopScreenAuto(const ClientId: string): Boolean;
+var
+  I: Integer;
+  Sub: TEventSubscriber;
+begin
+  Result := False;
+  if ClientId = '' then Exit;
+  GLock.Acquire;
+  try
+    for I := 0 to GSubs.Count - 1 do
+    begin
+      Sub := TEventSubscriber(GSubs[I]);
+      if (Sub <> nil) and (Sub.ClientId = ClientId) then
+        Exit(Sub.Screen and Sub.ScreenAuto);
     end;
   finally
     GLock.Release;
