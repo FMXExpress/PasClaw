@@ -1,9 +1,12 @@
 ﻿(*
-  Update - self-update over GitHub releases.
+  Update - self-update from the GitHub release assets.
 
     pasclaw update              # check + download + install
     pasclaw update --check      # only report what's available
     pasclaw update --repo o/r   # override the release repo
+
+  Windows downloads the setup zip and opens the installer; Linux
+  downloads the tarball and replaces this binary. See PasClaw.Updater.
 *)
 unit PasClaw.Cmd.Update;
 
@@ -47,10 +50,10 @@ end;
 function Cmd_Update_Run(const Argv: array of string): Integer;
 var
   i: Integer;
-  CheckOnly: Boolean;
-  Owner, Repo, Err: string;
+  CheckOnly, Checked: Boolean;
+  Owner, Repo, Err, Done: string;
   Info: TReleaseInfo;
-  Current, BinPath, NewPath: string;
+  Current, BinPath, WorkDir, Archive: string;
   Cmp: Integer;
 begin
   CheckOnly := False;
@@ -79,7 +82,7 @@ begin
   PrintLn(Ansi.Bold + 'PasClaw update' + Ansi.Reset);
   PrintLn('  current:  ' + Current);
   PrintLn('  repo:     ' + Owner + '/' + Repo);
-  PrintLn('  platform: ' + HostPlatformSuffix);
+  PrintLn('  platform: ' + HostPlatformName);
   PrintLn('  fetching latest release...');
 
   if not FetchLatestRelease(Owner, Repo, Info, Err) then
@@ -101,8 +104,12 @@ begin
 
   if Info.AssetUrl = '' then
   begin
-    PrintLn(Ansi.Yellow + '  no asset for ' + HostPlatformSuffix +
-            ' in this release -- see ' + Info.HtmlUrl + Ansi.Reset);
+    if HostAssetSuffix = '' then
+      PrintLn(Ansi.Yellow + '  releases have no ' + HostPlatformName +
+              ' build -- build it from source, see ' + Info.HtmlUrl + Ansi.Reset)
+    else
+      PrintLn(Ansi.Yellow + '  no *' + HostAssetSuffix +
+              ' in this release -- see ' + Info.HtmlUrl + Ansi.Reset);
     Exit(0);
   end;
   PrintLn('  asset:    ' + Info.AssetName + '  (' + IntToStr(Info.AssetSize) + ' bytes)');
@@ -110,20 +117,39 @@ begin
   if CheckOnly then Exit(0);
 
   BinPath := ParamStr(0);
-  NewPath := BinPath + '.new';
-  PrintLn('  downloading to ' + NewPath + '...');
-  if not DownloadAsset(Info.AssetUrl, NewPath, Err) then
+  { A fixed archive name in a new private folder: the asset name comes
+    from the release and never becomes part of a path. }
+  if not CreatePrivateWorkDir(WorkDir, Err) then
+  begin
+    PrintLn(Ansi.Red + '  ' + Err + Ansi.Reset);
+    Exit(1);
+  end;
+  if SameText(ExtractFileExt(Info.AssetName), '.zip') then
+    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.zip'
+  else
+    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.tar.gz';
+  PrintLn('  downloading...');
+  if not DownloadAsset(Info.AssetUrl, Archive, Info.AssetDigest, Checked, Err) then
   begin
     PrintLn(Ansi.Red + '  download failed: ' + Err + Ansi.Reset);
+    RemoveTree(WorkDir);
     Exit(1);
   end;
-  if not InstallUpdate(NewPath, BinPath, Err) then
+  if Checked then PrintLn('  sha256 matches the release.');
+  Result := 0;
+  if not InstallUpdate(Archive, BinPath, Done, Err) then
   begin
     PrintLn(Ansi.Red + '  install failed: ' + Err + Ansi.Reset);
-    Exit(1);
-  end;
-  PrintLn(Ansi.Green + '  installed ' + Info.TagName + ' -- restart pasclaw.' + Ansi.Reset);
-  Result := 0;
+    Result := 1;
+  end
+  else
+    PrintLn(Ansi.Green + '  ' + Info.TagName + ': ' + Done + Ansi.Reset);
+  {$IFDEF MSWINDOWS}
+  { The installer runs from WorkDir; Windows clears %TEMP% in time. }
+  if Result <> 0 then RemoveTree(WorkDir);
+  {$ELSE}
+  RemoveTree(WorkDir);
+  {$ENDIF}
 end;
 
 end.

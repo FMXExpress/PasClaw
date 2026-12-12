@@ -578,9 +578,19 @@ The modern end of the line to `PCLAW.EXE`, the DOS client. It forwards `POST /v1
 
 ```sh
 pasclaw update --check
-pasclaw update                      # download + replace
+pasclaw update                      # download + install
 pasclaw update --repo owner/name    # override the source repo
 ```
+
+Reads the latest GitHub release and, when it is newer than this build, installs it from the asset made for this platform:
+
+| This build | Asset | What `update` does |
+|---|---|---|
+| Windows x64, Windows on ARM | `PasClaw-<ver>-x64-setup.zip` | unzips it and opens the installer, set to install into this `pasclaw.exe`'s folder; finish it there (it offers to close other running copies) |
+| Windows x86 | `PasClaw-<ver>-x86-setup.zip` | the same |
+| Linux x86_64 / aarch64 | `pasclaw-<ver>-linux-<arch>.tar.gz` | replaces this binary with the one in the tarball |
+
+When the release lists a sha256 digest for the asset (GitHub adds one to every upload), the download must match it. The download goes into a new, randomly named folder under the temp folder that only you can read. There is no macOS build to update from. `PASCLAW_UPDATE_API` points it at another API base than `https://api.github.com` (a mirror, or a test server).
 
 ## version
 
