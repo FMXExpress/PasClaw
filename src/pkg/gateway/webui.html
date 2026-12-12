@@ -4327,8 +4327,10 @@
         <input id="ob2-base" class="cfg-input" type="text" autocomplete="off" placeholder="https://…">
       </div>
       <div class="ob-field" id="ob2-model-field" hidden>
-        <label for="ob2-model">Second model</label>
+        <label for="ob2-model-pick" id="ob2-model-label">Second model</label>
+        <select id="ob2-model-pick" class="cfg-input" hidden></select>
         <input id="ob2-model" class="cfg-input" type="text" autocomplete="off" placeholder="model id">
+        <div class="ob-note" id="ob2-model-note"></div>
       </div>
       <label class="ob-check" id="ob2-route-field" hidden>
         <input type="checkbox" id="ob2-route" checked> Route simple turns (summarise, list, explain) to it
@@ -15201,7 +15203,8 @@ async function obMarkDone() {
 }
 const ob = { cat: [], cfg: {}, step: "provider", prov: "", pick: "stock", custom: false, custom0: false,
   profiles: null, profActive: "", conflicts: [], dir: null, mem: null, memWas: null, kbSent: new Set(),
-  log: {}, warn: [], restart: false, busy: false, seq: 0, mseq: 0, dseq: 0, keyNew: false, opener: null };
+  log: {}, warn: [], restart: false, busy: false, seq: 0, mseq: 0, m2seq: 0, dseq: 0, keyNew: false, opener: null,
+  models: [] };   // the main provider's list, read on the model step; the second model's too when it is the same provider
 
 const obIsObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
 function obEl(tag, cls, text) {
@@ -15423,11 +15426,70 @@ function obApplySpec2ToForm() {
   if (!$("#ob2-base-field").hidden && !$("#ob2-base").value)
     $("#ob2-base").value = (e2 && e2.api_base) || s2.default_base || "";
   $("#ob2-model-field").hidden = (s2.needs_model === false);
-  // The same provider's list helps pick its smaller model; a different
-  // provider is prefilled with its default (the same one's default would
-  // just match the primary: a no-op route).
-  $("#ob2-model").setAttribute("list", same ? "ob-model-list" : "");
-  if (!same && !$("#ob2-model").value) $("#ob2-model").value = s2.default_model || "";
+  /* The second model is picked from a list, as the main one is: the same
+     provider's own (already read for the main model), or a different
+     provider's when it is set up already and its list can be asked for.
+     A provider whose key is typed here has no list yet: its id is typed,
+     prefilled with its default (the same one's default would just match
+     the primary: a no-op route). */
+  const seq = ++ob.m2seq;
+  if (same) { obPaint2Models(ob.models || [], "", s2); return; }
+  if (!$("#ob2-model").value) $("#ob2-model").value = s2.default_model || "";
+  obPaint2Models([], "", s2);
+  if (!(e2 && e2.name)) return;
+  $("#ob2-model-note").textContent = "Loading " + s2.display_name + "'s models…";
+  (async () => {
+    let list = [], err = "";
+    try {
+      const r = await gwFetch("/v1/providers/" + encodeURIComponent(e2.name) + "/models");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) err = j.error || "HTTP " + r.status;
+      else list = (Array.isArray(j.models) ? j.models : []).filter(m => m && m.id)
+        .map(m => ({ id: String(m.id), name: m.name ? String(m.name) : "" }));
+    } catch (e) { err = e.message || String(e); }
+    if (seq !== ob.m2seq) return;
+    obPaint2Models(list, err, s2);
+  })();
+}
+/* A smaller tier of the same family, for simple turns: a flash, lite,
+   mini, haiku, small or nano model other than the main one. */
+const OB_SMALL = /(lite|mini|haiku|flash|small|nano|tiny|fast)/i;
+function obGuessSmall(list, main) {
+  const others = list.filter(m => m.id !== main);
+  const lite = others.filter(m => OB_SMALL.test(m.id));
+  /* "flash-lite" over "flash" when the main is a flash: the more names
+     of a small tier the id has, the smaller it is. */
+  lite.sort((a, b) => (b.id.match(new RegExp(OB_SMALL.source, "gi")) || []).length -
+                      (a.id.match(new RegExp(OB_SMALL.source, "gi")) || []).length);
+  return (lite[0] || others[0] || {}).id || "";
+}
+function obPaint2Models(list, err, s2) {
+  const pick = $("#ob2-model-pick"), input = $("#ob2-model"), note = $("#ob2-model-note"), label = $("#ob2-model-label");
+  const saved = obIsObj(ob.cfg.auto_router) ? String(ob.cfg.auto_router.easy_model || "") : "";
+  if (!list.length) {
+    pick.hidden = true;
+    input.hidden = false;
+    label.htmlFor = "ob2-model";
+    note.textContent = err ? "Couldn't list " + s2.display_name + "'s models (" + err + "): type the id." : "";
+    return;
+  }
+  const main = $("#ob-model-pick").value === OB_OTHER ? $("#ob-model").value.trim() : $("#ob-model-pick").value;
+  const typed = input.value.trim();
+  pick.textContent = "";
+  const ids = new Set(list.map(m => m.id));
+  if (saved && !ids.has(saved)) pick.appendChild(new Option(saved + " (saved)", saved));
+  for (const m of list) pick.appendChild(new Option(m.name ? m.name + " (" + m.id + ")" : m.id, m.id));
+  pick.appendChild(new Option("Another model…", OB_OTHER));
+  const want = [typed, saved, obGuessSmall(list, main)].find(v => v && [...pick.options].some(o => o.value === v));
+  pick.value = want || OB_OTHER;
+  pick.hidden = false;
+  input.hidden = pick.value !== OB_OTHER;
+  label.htmlFor = "ob2-model-pick";
+  note.textContent = list.length + (list.length === 1 ? " model" : " models") + " from " + s2.display_name + ".";
+}
+function obModel2() {
+  const pick = $("#ob2-model-pick");
+  return (!pick.hidden && pick.value && pick.value !== OB_OTHER ? pick.value : $("#ob2-model").value).trim();
 }
 
 function obFillProviders() {
@@ -15585,15 +15647,17 @@ async function obEnterModel() {
   $("#ob-model-field").hidden = pick.value !== OB_OTHER;
   note.textContent = err ? "Couldn't list " + ((s && s.display_name) || "the provider") + "'s models (" + err + "): type the id."
                          : list.length + (list.length === 1 ? " model" : " models") + " from " + ((s && s.display_name) || ob.prov) + ".";
+  ob.models = list;
+  obApplySpec2ToForm();
 }
 async function obSaveModel() {
   const s = obSpec(), pick = $("#ob-model-pick").value;
   const model = (pick === OB_OTHER || !pick ? $("#ob-model").value : pick).trim();
   if (!model) throw new Error("Pick a model, or type its id.");
-  const s2 = obSpec2(), m2 = $("#ob2-model").value.trim(), k2 = $("#ob2-key").value.trim(), b2 = $("#ob2-base").value.trim();
+  const s2 = obSpec2(), m2 = obModel2(), k2 = $("#ob2-key").value.trim(), b2 = $("#ob2-base").value.trim();
   const same = !!s2 && !!s && s2.kind === s.kind, route = $("#ob2-route").checked, fallback = $("#ob2-fallback").checked;
   if (s2) {
-    if (s2.needs_model !== false && !m2) throw new Error("Type the second model's id, or set its provider to none.");
+    if (s2.needs_model !== false && !m2) throw new Error("Pick the second model, or type its id, or set its provider to none.");
     const had2 = obEntryFor(ob.cfg, s2.kind);
     if (!same && s2.needs_key && !k2 && !(had2 && had2.api_key))
       throw new Error("An API key is required for the second model's provider, " + s2.display_name + ".");
@@ -15988,7 +16052,7 @@ function obHide() {
   ob.opener = null;
 }
 
-$("#ob-provider").addEventListener("change", () => { obApplySpecToForm(); obApplySpec2ToForm(); });
+$("#ob-provider").addEventListener("change", () => { ob.models = []; obApplySpecToForm(); obApplySpec2ToForm(); });
 $("#ob2-provider").addEventListener("change", () => {
   // Reset model/base so a value prefilled for a previously-selected secondary
   // provider can't leak into the new pick (e.g. OpenAI's gpt-4o-mini surviving
@@ -16002,6 +16066,11 @@ $("#ob-model-pick").addEventListener("change", () => {
   const other = $("#ob-model-pick").value === OB_OTHER;
   $("#ob-model-field").hidden = !other;
   if (other) $("#ob-model").focus();
+});
+$("#ob2-model-pick").addEventListener("change", () => {
+  const other = $("#ob2-model-pick").value === OB_OTHER;
+  $("#ob2-model").hidden = !other;
+  if (other) $("#ob2-model").focus();
 });
 $("#ob-profiles").addEventListener("change", e => {
   if (!e.target.matches('input[name="ob-prof"]')) return;
