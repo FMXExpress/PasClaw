@@ -308,12 +308,21 @@ and its **`action="app"`**:
 
 ```json
 {"action": "app", "name": "packing-list", "kind": "html", "title": "Packing list",
- "files": {"index.html": "<!doctype html>...", "style.css": "..."},
+ "files": [{"path": "index.html", "content": "<!doctype html>..."},
+           {"path": "style.css", "content": "..."}],
  "window": {"width": 480, "height": 640}, "icon": "List",
  "permissions": {"network": ["api.example.com:443"], "env": ["API_KEY"]}}
 ```
 
-`files` maps paths relative to `app/` to their full text; `run` and `build`
+`files` is a list of `{"path", "content"}`: a path relative to `app/` and its
+full text. A list, because a model writes the keys of a free-form object as it
+likes: Gemini sent `index.html` as `index_html` and the app was refused for
+want of its entry. The older object form, `{"index.html": "..."}`, is still
+taken, and a key spelled like `index_html` (no `.`, an extension after the
+last `_`) is written as `index.html`, the answer's `note` saying so. `name`
+may be left out in a conversation that is one project's -- the desktop's
+`desktop-<project>` chat, or one already linked to a project -- and `project`
+is taken for it. `run` and `build`
 are the process kinds' commands (`{port}` is the port the runner assigns).
 The project is made when it does not exist yet. A later call **merges** into
 `app.json`: send one changed file, or one window field, and everything else
@@ -322,7 +331,7 @@ and nothing written: a path that leaves `app/` (`..`, an absolute path, a
 drive letter, a backslash, or a symbolic link inside the folder), `app.json`
 itself (send the fields), `state.json` and `.env` (the user's), a kind that
 is not one of the five, a new app with no kind, an entry that is not in the
-folder after the write, a compiled app with no `run`, and a write the
+folder after the write (the refusal lists the paths the call sent), a compiled app with no `run`, and a write the
 sandbox refuses. The answer is the app's state as `GET /v1/apps/<p>`
 reports it -- `servable`, `ready`, `url`, `runnable`, the planned command
 -- plus the files written. One field differs on purpose: the tool's `url`

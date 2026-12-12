@@ -318,6 +318,129 @@ const
   MaxAppFileBytes = 2 * 1024 * 1024;   { one file of a generated app }
   MaxAppFiles     = 64;                { files in one call }
 
+(* A file name a model wrote with "_" where the extension's "." goes:
+   index_html for index.html. Gemini does that to the keys of a free-form
+   object (an app was refused for want of an index.html it had sent as
+   index_html). Only a name with no "." at all whose last "_" is followed
+   by an extension an app is written in; '' when Key is not one. *)
+function RepairedAppFileName(const Key: string): string;
+const
+  Exts: array[0..23] of string = ('html', 'htm', 'css', 'js', 'mjs', 'cjs',
+    'ts', 'json', 'svg', 'txt', 'md', 'py', 'pas', 'pp', 'dpr', 'lpr', 'inc',
+    'csv', 'xml', 'yml', 'yaml', 'toml', 'ini', 'sh');
+var
+  P, I: Integer;
+  Ext: string;
+begin
+  Result := '';
+  if (Key = '') or (Pos('.', Key) > 0) then Exit;
+  P := Length(Key);
+  while (P > 0) and (Key[P] <> '_') do Dec(P);
+  if P <= 1 then Exit;
+  Ext := LowerCase(Copy(Key, P + 1, MaxInt));
+  for I := 0 to High(Exts) do
+    if Ext = Exts[I] then
+      Exit(Copy(Key, 1, P - 1) + '.' + Copy(Key, P + 1, MaxInt));
+end;
+
+(* The call's "files" as one {"path": "text"} object, whichever way it came:
+
+     a list    [{"path": "index.html", "content": "..."}, ...] -- what the
+               schema asks for: no free-form keys for a model to mangle
+               ("name"/"file" for path and "text"/"contents" for content
+               are taken too);
+     an object {"index.html": "...", ...} -- the older form, still taken.
+
+   A key spelled index_html is put back as index.html (RepairedAppFileName)
+   when that name is not sent as well, and Renamed says so; a non-text
+   entry whose key a repaired one starts with (Gemini sent "index": 1 beside
+   "index_html") is dropped. Anything else is kept as sent -- a non-string
+   content is refused by the caller, which says why. Files is nil when the
+   call has no "files"; False with Err when it has one of another shape. *)
+function NormalizeAppFiles(Obj: TJsonObject; out Files: TJsonObject;
+                           out Renamed, Err: string): Boolean;
+var
+  Src, Item: TJsonObject;
+  Arr: TJsonArray;
+  Keys: TStringList;
+  I, J: Integer;
+  K, Fixed, Path, Raw: string;
+  Drop: Boolean;
+begin
+  Files := nil;
+  Renamed := '';
+  Err := '';
+  Result := True;
+  if not Obj.Has('files') then Exit;
+  Arr := Obj.ChildArray('files');
+  if Arr <> nil then
+  try
+    Files := TJsonObject.Create;
+    for I := 0 to Arr.Count - 1 do
+    begin
+      Item := Arr.ItemObject(I);
+      if Item = nil then
+      begin
+        FreeAndNil(Files);
+        Err := '"files" is a list of {"path": "<path inside app/>", "content": "<its full text>"}';
+        Exit(False);
+      end;
+      try
+        Path := Trim(Item.GetStr('path', Item.GetStr('name', Item.GetStr('file', ''))));
+        if Item.Has('content') then Raw := Item.GetRaw('content', '')
+        else if Item.Has('text') then Raw := Item.GetRaw('text', '')
+        else Raw := Item.GetRaw('contents', '');
+        if (Path = '') or (Raw = '') then
+        begin
+          FreeAndNil(Files);
+          Err := 'file ' + IntToStr(I + 1) + ' of "files" needs a "path" and a "content"';
+          Exit(False);
+        end;
+        Files.PutRaw(Path, Raw);
+      finally
+        Item.Free;
+      end;
+    end;
+    Exit;
+  finally
+    Arr.Free;
+  end;
+  Src := Obj.ChildObject('files');
+  if Src = nil then
+  begin
+    Err := '"files" is a list of {"path": "<path inside app/>", "content": "<its full text>"}';
+    Exit(False);
+  end;
+  Keys := Src.Keys;
+  Files := TJsonObject.Create;
+  try
+    for I := 0 to Keys.Count - 1 do
+    begin
+      K := Keys[I];
+      Raw := Src.GetRaw(K, '');
+      Fixed := RepairedAppFileName(K);
+      if (Fixed <> '') and not Src.Has(Fixed) and
+         (Copy(TrimLeft(Raw), 1, 1) = '"') then
+      begin
+        Files.PutRaw(Fixed, Raw);
+        if Renamed <> '' then Renamed := Renamed + ', ';
+        Renamed := Renamed + K + ' -> ' + Fixed;
+        Continue;
+      end;
+      Drop := False;
+      if Copy(TrimLeft(Raw), 1, 1) <> '"' then
+        for J := 0 to Keys.Count - 1 do
+          if (J <> I) and (Copy(Keys[J], 1, Length(K) + 1) = K + '_') and
+             (RepairedAppFileName(Keys[J]) <> '') then
+            Drop := True;
+      if not Drop then Files.PutRaw(K, Raw);
+    end;
+  finally
+    Keys.Free;
+    Src.Free;
+  end;
+end;
+
 (* project action="app": write an app's files and merge its app.json.
 
    The manifest is MERGED: an existing app.json is the base and only the
@@ -336,6 +459,7 @@ const
 function ProjectApp(Obj: TJsonObject; out Err: string): string;
 var
   Name_, Title, AppDir, ManPath, Rel, Full, Reason, KindStr, Entry, S: string;
+  Renamed, Sent: string;
   Man, Win, Perm, Files, NewWin, NewPerm, Res: TJsonObject;
   Arr, Written: TJsonArray;
   Keys: TStringList;
@@ -380,6 +504,12 @@ begin
   Result := '';
   Man := nil; Files := nil; Keys := nil; Written := nil;
   Name_ := Trim(Obj.GetStr('name', ''));
+  if Name_ = '' then Name_ := Trim(Obj.GetStr('project', ''));
+  (* A conversation that is one project's already says which: the
+     desktop's desktop-<project> chat, or one this process linked. A model
+     that drops the name on a retry (Gemini did, again and again, in
+     exactly that chat) is not sent round in circles. *)
+  if Name_ = '' then Name_ := ConversationProject(CurrentDispatchSessionKey, '');
   Title := Trim(Obj.GetStr('title', ''));
   if Name_ = '' then
   begin
@@ -540,13 +670,13 @@ begin
     end;
 
     { ---- the files: every one checked before any is written ---- }
-    Files := Obj.ChildObject('files');
-    if (Files = nil) and Obj.Has('files') then
+    if not NormalizeAppFiles(Obj, Files, Renamed, Reason) then
     begin
-      Err := '"files" must be an object: {"relative/path": "full text", ...}';
+      Err := Reason;
       Exit;
     end;
     EntryComing := False;
+    Sent := '';
     if Files <> nil then
     begin
       Keys := Files.Keys;
@@ -604,6 +734,11 @@ begin
           Exit;
         end;
         if Rel = Entry then EntryComing := True;
+        if Length(Sent) < 300 then
+        begin
+          if Sent <> '' then Sent := Sent + ', ';
+          Sent := Sent + '"' + Keys[I] + '"';
+        end;
       end;
     end;
     if not CanWritePath(ManPath, Reason) then
@@ -620,7 +755,10 @@ begin
        not FileExists(JoinPath(AppDir, StringReplace(Entry, '/', PathDelim, [rfReplaceAll]))) then
     begin
       Err := 'the entry "' + Entry + '" is not in the app folder -- send it ' +
-             'in "files" (or name the file that is the entry)';
+             'in "files" (or name the file that is the entry). ';
+      if Sent = '' then Err := Err + 'This call sent no files.'
+      else Err := Err + 'This call sent ' + Sent + ' -- a path is the file''s ' +
+                        'name inside app/, e.g. "index.html".';
       Exit;
     end;
     { Every check has passed -- the app's files and app.json, which sit in
@@ -677,6 +815,10 @@ begin
   try
     Res.PutStr('project', Name_);
     Res.PutArray('written', Written);
+    if Renamed <> '' then
+      Res.PutStr('note', 'File names with "_" for the extension''s "." were ' +
+        'written with the dot: ' + Renamed + '. Send a path as the file''s name, ' +
+        'e.g. "index.html".');
     S := AppStatusJSON(Name_);
     if S <> '' then Res.PutRaw('app', S);
     { A new app written by a conversation that skipped the rules call:
@@ -2578,9 +2720,16 @@ begin
   T.Schema      :=
     '{"type":"object","properties":{' +
     '"action":{"type":"string","enum":["list","create","get","update","app","errors"]},' +
-    '"name":{"type":"string"},"title":{"type":"string"},' +
+    '"name":{"type":"string","description":"Project slug"},' +
+    '"title":{"type":"string"},' +
     '"description":{"type":"string"},"kind":{"type":"string"},' +
-    '"files":{"type":"object","additionalProperties":{"type":"string"}},' +
+    (* A list, not a {"path": text} object: a model writes free-form keys
+       as it likes -- Gemini sent index.html as "index_html". The object
+       form is still taken (NormalizeAppFiles). *)
+    '"files":{"type":"array","items":{"type":"object","properties":{' +
+      '"path":{"type":"string","description":"Inside app/, e.g. index.html"},' +
+      '"content":{"type":"string"}},' +
+      '"required":["path","content"]}},' +
     '"entry":{"type":"string"},"icon":{"type":"string"},' +
     '"window":{"type":"object"},"run":{"type":"string"},' +
     '"build":{"type":"string"},"permissions":{"type":"object"}' +

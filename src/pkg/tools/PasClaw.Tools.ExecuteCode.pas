@@ -104,6 +104,15 @@ function ResolvePowerShellExe: string;
    cmd.exe bug without spawning anything. *)
 function ArgvNeedsQuoting(const Arg: string): Boolean;
 
+(* 'Python' or 'JavaScript' when Code is plainly that language and not a
+   shell script; '' otherwise. A model used to execute_code being Python
+   (picoclaw's is) sends Python with no "lang": bash cannot run it, and the
+   shell denylist read the script's text as commands first -- a Python
+   `del`, or the `${` of a JavaScript template literal inside an HTML
+   string, came back as a forbidden command, which says nothing about the
+   real mistake. Read the first lines that are not blank or comments. *)
+function ForeignScriptLanguage(const Code: string): string;
+
 (* The tool handler itself. Exposed (rather than only registered)
    so a regression test can drive it without standing up a full
    agent + provider. Same calling convention as every other
@@ -453,6 +462,84 @@ begin
   Result := True;
 end;
 
+function ForeignScriptLanguage(const Code: string): string;
+(* A score, not one look: the first line that counts must be one of the
+   language's own and at least two lines must be, so a bash script that
+   happens to start with ImageMagick's `import` is left alone. *)
+var
+  Lines: TStringList;
+  I, Seen, Py, Js: Integer;
+  L: string;
+  FirstPy, FirstJs: Boolean;
+
+  function StartsWith(const S, P: string): Boolean;
+  begin
+    Result := Copy(S, 1, Length(P)) = P;
+  end;
+
+  function IsIdentStart(const S: string; At: Integer): Boolean;
+  begin
+    Result := (At <= Length(S)) and (S[At] in ['a'..'z', 'A'..'Z', '_']);
+  end;
+
+  function PyLine(const S: string): Boolean;
+  begin
+    Result := (StartsWith(S, 'import ') and IsIdentStart(S, 8) and (Pos(' -', S) = 0)) or
+              (StartsWith(S, 'from ') and (Pos(' import ', S) > 0) and (Pos('''', S) = 0) and
+               (Pos('"', S) = 0)) or
+              ((StartsWith(S, 'def ') or StartsWith(S, 'class ')) and
+               (S[Length(S)] = ':')) or
+              StartsWith(S, 'if __name__') or StartsWith(S, 'print(') or
+              StartsWith(S, 'with open(');
+  end;
+
+  function JsLine(const S: string): Boolean;
+  begin
+    Result := ((StartsWith(S, 'const ') or StartsWith(S, 'let ') or StartsWith(S, 'var ')) and
+               (Pos(' = ', S) > 0)) or
+              StartsWith(S, 'console.log(') or StartsWith(S, '''use strict''') or
+              StartsWith(S, '"use strict"') or (Pos('require(', S) > 0) or
+              (StartsWith(S, 'import ') and (Pos(' from ''', S) + Pos(' from "', S) > 0));
+  end;
+
+begin
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Code;
+    Seen := 0; Py := 0; Js := 0;
+    FirstPy := False; FirstJs := False;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      L := Trim(Lines[I]);
+      if L = '' then Continue;
+      if (Seen = 0) and StartsWith(L, '#!') then
+      begin
+        if Pos('python', L) > 0 then Exit('Python');
+        if Pos('node', L) > 0 then Exit('JavaScript');
+        Exit;   { a shell's own shebang }
+      end;
+      if StartsWith(L, '#') or StartsWith(L, '//') then Continue;
+      if PyLine(L) then
+      begin
+        Inc(Py);
+        if Seen = 0 then FirstPy := True;
+      end
+      else if JsLine(L) then
+      begin
+        Inc(Js);
+        if Seen = 0 then FirstJs := True;
+      end;
+      Inc(Seen);
+      if Seen >= 30 then Break;
+    end;
+  finally
+    Lines.Free;
+  end;
+  if FirstPy and (Py >= 2) then Result := 'Python'
+  else if FirstJs and (Js >= 2) then Result := 'JavaScript';
+end;
+
 function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
                               const ArgsJSON: string;
                               out ErrMsg: string): string;
@@ -471,6 +558,7 @@ function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
   each other's bindings. }
 var
   Lang, Code, ResolvedLang, ScriptPath, RunScriptPath, Reason, WorkDir, Cmd, Out_: string;
+  Foreign: string;
   Argv: TStringArray;
   ExitCode, i: Integer;
   Server: TToolRPCServer;
@@ -495,6 +583,16 @@ begin
   Lang         := ParseStringArgOptional(ArgsJSON, 'lang', 'auto');
   ResolvedLang := ResolveExecuteCodeLang(Lang);
 
+  Foreign := ForeignScriptLanguage(Code);
+  if Foreign <> '' then
+  begin
+    ErrMsg := 'execute_code runs ' + ResolvedLang + ' (lang: bash or ' +
+      'powershell), and this script is ' + Foreign + '. To write a file, use ' +
+      'write_file; to make an app''s files, project action="app" with ' +
+      '"files"; to run ' + Foreign + ', write it with write_file and run it ' +
+      'with shell_exec (e.g. python3 script.py).';
+    Exit;
+  end;
   if ResolvedLang = 'powershell' then
   begin
     if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;

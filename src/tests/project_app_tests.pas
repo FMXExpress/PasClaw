@@ -514,6 +514,71 @@ begin
      'and say ES modules, imports and fetches of the app''s own files work');
 end;
 
+
+(* What gemini-3.5-flash sent, from a hosted gateway's transcript: the
+   entry as "index_html" (and a stray "index": 1), then call after call
+   with no "name" in the project's own desktop-<project> chat. *)
+procedure TestForgiving;
+var
+  Out_, Err: string;
+  R: TToolRegistry;
+  Cfg: TToolLoopConfig;
+  Disp: IToolDispatcher;
+begin
+  WriteLn('-- action="app" takes what a model actually sends');
+  Out_ := Call('{"action":"app","name":"list-form","kind":"html","files":[' +
+               '{"path":"index.html","content":"<p>list</p>"},' +
+               '{"path":"js/app.js","content":"let a = `${1}`;"}]}', Err);
+  Ok((Err = '') and (ReadFileText(AppFile('list-form', 'index.html')) = '<p>list</p>') and
+     (ReadFileText(AppFile('list-form', 'js' + PathDelim + 'app.js')) = 'let a = `${1}`;'),
+     'files as a list of {path, content} is written: ' + Err);
+
+  Out_ := Call('{"action":"app","name":"gem-app","kind":"html","entry":"index.html",' +
+               '"files":{"index":1,"index_html":"<p>gem</p>"}}', Err);
+  Ok((Err = '') and (ReadFileText(AppFile('gem-app', 'index.html')) = '<p>gem</p>') and
+     not FileExists(AppFile('gem-app', 'index')) and not FileExists(AppFile('gem-app', 'index_html')),
+     'index_html is written as index.html, the stray "index": 1 dropped: ' + Err);
+  Ok(Has(Out_, 'index_html -> index.html'), 'and the answer says so: ' + Copy(Out_, 1, 300));
+  Out_ := Call('{"action":"app","name":"gem-app","files":{"read_me":"x","notes_txt":"n"}}', Err);
+  Ok((Err = '') and FileExists(AppFile('gem-app', 'read_me')) and
+     FileExists(AppFile('gem-app', 'notes.txt')),
+     'only a known extension after the last "_" is put back: ' + Err);
+  Out_ := Call('{"action":"app","name":"gem-app","files":{"style.css":"a{}","style_css":"b{}"}}', Err);
+  Ok((Err = '') and (ReadFileText(AppFile('gem-app', 'style.css')) = 'a{}') and
+     FileExists(AppFile('gem-app', 'style_css')),
+     'nor one whose dotted name is sent too: ' + Err);
+
+  ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":{"app/index.html":"x"}}',
+                'This call sent "app/index.html"', 'a missing entry names the paths the call sent');
+  ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":{}}',
+                'This call sent no files', 'and says when it sent none');
+  ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":[{"path":"index.html"}]}',
+                'needs a "path" and a "content"', 'a list entry with no content is refused');
+  ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":"index.html"}',
+                'is a list of', '"files" of another shape is refused');
+  Ok(not ProjectExists('miss-app'), 'and the refusals made no project');
+
+  ExpectRefused('{"action":"app","kind":"html","files":[{"path":"index.html","content":"x"}]}',
+                'needs a "name"', 'outside a project''s conversation the name is still needed');
+
+  R := TToolRegistry.Create;
+  try
+    RegisterProjectTools(R, True);
+    Cfg := Default(TToolLoopConfig);
+    Cfg.Registry := R; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
+    Cfg.SteeringKey := 'desktop-gem-app';
+    Disp := MakeLoopDispatcher(Cfg);
+    Out_ := Disp.Dispatch('project', '{"action":"app","files":[{"path":"style.css","content":"c{}"}]}', Err);
+    Ok((Err = '') and (ReadFileText(AppFile('gem-app', 'style.css')) = 'c{}'),
+       'in desktop-gem-app a call with no name writes gem-app''s app: ' + Err);
+    Out_ := Disp.Dispatch('project', '{"action":"app","project":"list-form","files":[{"path":"b.txt","content":"b"}]}', Err);
+    Ok((Err = '') and FileExists(AppFile('list-form', 'b.txt')),
+       '"project" names the project too, over the conversation''s: ' + Err);
+  finally
+    R.Free;
+  end;
+end;
+
 begin
   if GetEnvironmentVariable('PASCLAW_HOME') = '' then
   begin
@@ -528,6 +593,7 @@ begin
   TestKindsAndCreate;
   TestLinks;
   TestRules;
+  TestForgiving;
   if Failures > 0 then
   begin
     WriteLn(IntToStr(Failures) + ' failure(s)');
