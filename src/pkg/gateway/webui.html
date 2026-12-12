@@ -15453,15 +15453,18 @@ function obApplySpec2ToForm() {
 }
 /* A smaller tier of the same family, for simple turns: a flash, lite,
    mini, haiku, small or nano model other than the main one. */
-const OB_SMALL = /(lite|mini|haiku|flash|small|nano|tiny|fast)/i;
+const OB_SMALL = ["lite", "mini", "haiku", "flash", "small", "nano", "tiny", "fast"];
+/* How many names of a small tier an id has, as words: "flash-lite" has two,
+   so it is smaller than "flash"; "gemini" and "MiniMax" have none. Studio's
+   ModelSmallScore. */
+function obSmallScore(id) {
+  return String(id).toLowerCase().split(/[^a-z]+/).filter(w => OB_SMALL.includes(w)).length;
+}
 function obGuessSmall(list, main) {
-  const others = list.filter(m => m.id !== main);
-  const lite = others.filter(m => OB_SMALL.test(m.id));
-  /* "flash-lite" over "flash" when the main is a flash: the more names
-     of a small tier the id has, the smaller it is. */
-  lite.sort((a, b) => (b.id.match(new RegExp(OB_SMALL.source, "gi")) || []).length -
-                      (a.id.match(new RegExp(OB_SMALL.source, "gi")) || []).length);
-  return (lite[0] || others[0] || {}).id || "";
+  const others = list.filter(m => m.id && m.id !== main);
+  let best = null, top = 0;
+  for (const m of others) { const n = obSmallScore(m.id); if (n > top) { best = m; top = n; } }
+  return (best || others[0] || {}).id || "";
 }
 function obPaint2Models(list, err, s2) {
   const pick = $("#ob2-model-pick"), input = $("#ob2-model"), note = $("#ob2-model-note"), label = $("#ob2-model-label");

@@ -203,6 +203,7 @@ async function startGateway(cfg, tag) {
     if ((await guess(gem, "gemini-3.5-pro")) !== "gemini-3.5-flash-lite") fail("Gemini, main pro: " + await guess(gem, "gemini-3.5-pro"));
     if ((await guess(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"], "claude-opus-5-5")) !== "claude-haiku-5-5") fail("Anthropic: haiku");
     if ((await guess(["gpt-5", "gpt-5-mini", "gpt-5-nano"], "gpt-5")) !== "gpt-5-mini") fail("OpenAI: mini first");
+    if ((await guess(["MiniMax-M2", "gpt-5", "gpt-5-mini"], "gpt-5")) !== "gpt-5-mini") fail("MiniMax is not a mini: " + await guess(["MiniMax-M2", "gpt-5", "gpt-5-mini"], "gpt-5"));
     if ((await guess(["only-model"], "only-model")) !== "") fail("a list of one: nothing else to pick");
     await page.check("#ob2-fallback");
     await shot("2-model.png");

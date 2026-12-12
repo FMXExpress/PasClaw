@@ -1605,6 +1605,28 @@ begin
   Check(Pos('next starts', SetupDoneText(Txts(['x']), False, True)) > 0, 'the restart note');
 end;
 
+procedure TestModelGuess;
+begin
+  CheckEq(IntToStr(ModelSmallScore('gemini-3.5-flash-lite')), '2', 'flash-lite: two small names');
+  CheckEq(IntToStr(ModelSmallScore('gemini-3.5-pro')), '0', '"gemini" is not "mini"');
+  CheckEq(IntToStr(ModelSmallScore('MiniMax-M2')), '0', '"MiniMax" is not "mini"');
+  CheckEq(IntToStr(ModelSmallScore('GPT-5-Mini')), '1', 'any case');
+  CheckEq(IntToStr(ModelSmallScore('o4-mini')), '1', 'after a digit');
+  CheckEq(GuessSmallModel(Txts(['gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite']),
+    'gemini-3.5-flash'), 'gemini-3.5-flash-lite', 'Gemini, main flash');
+  CheckEq(GuessSmallModel(Txts(['gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite']),
+    'gemini-3.5-pro'), 'gemini-3.5-flash-lite', 'Gemini, main pro');
+  CheckEq(GuessSmallModel(Txts(['claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-5-5']),
+    'claude-opus-5-5'), 'claude-haiku-5-5', 'Anthropic: haiku');
+  CheckEq(GuessSmallModel(Txts(['gpt-5', 'gpt-5-mini', 'gpt-5-nano']), 'gpt-5'),
+    'gpt-5-mini', 'OpenAI: the first of the same size');
+  CheckEq(GuessSmallModel(Txts(['MiniMax-M2', 'gpt-5', 'gpt-5-mini']), 'gpt-5'),
+    'gpt-5-mini', 'not MiniMax for its "Mini"');
+  CheckEq(GuessSmallModel(Txts(['big-a', 'big-b']), 'big-a'), 'big-b', 'no small name: the first other');
+  CheckEq(GuessSmallModel(Txts(['only-model']), 'only-model'), '', 'a list of one: nothing else');
+  CheckEq(GuessSmallModel(nil, ''), '', 'no list');
+end;
+
 begin
   TestNotes;
   TestFacts;
@@ -1629,6 +1651,7 @@ begin
   TestMarkdown;
   TestToolParts;
   TestSetup;
+  TestModelGuess;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');
