@@ -216,7 +216,6 @@ begin
              ' s -- it may be busy or closed. Try again, or ask the person.';
       Exit;
     end;
-    Obj := nil;
     try
       Obj := TJsonObject.Parse(P.Body);
     except
@@ -292,7 +291,6 @@ function WithMember(const ArgsJSON, Key, Value: string): string;
 var
   Obj: TJsonObject;
 begin
-  Obj := nil;
   try
     Obj := TJsonObject.Parse(ArgsObject(ArgsJSON));
   except
@@ -390,7 +388,6 @@ begin
     ErrMsg := 'ui_type needs "name": the text box''s name as ui_tree lists it.';
     Exit;
   end;
-  HasText := False;
   try
     Obj := TJsonObject.Parse(ArgsJSON);
     try
