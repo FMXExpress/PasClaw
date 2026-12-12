@@ -548,6 +548,22 @@ begin
      FileExists(AppFile('gem-app', 'style_css')),
      'nor one whose dotted name is sent too: ' + Err);
 
+  (* And then "index" for index.html, the extension gone altogether (the
+     same Gemini, the same app, once index_html was put right). *)
+  Out_ := Call('{"action":"app","name":"bare-app","kind":"html","entry":"index.html",' +
+               '"files":{"index":"<p>bare</p>"}}', Err);
+  Ok((Err = '') and (ReadFileText(AppFile('bare-app', 'index.html')) = '<p>bare</p>') and
+     not FileExists(AppFile('bare-app', 'index')),
+     'the entry sent as "index" is written as index.html: ' + Err);
+  Ok(Has(Out_, 'index -> index.html'), 'and the answer says so: ' + Copy(Out_, 1, 300));
+  Out_ := Call('{"action":"app","name":"bare-app","files":{"index":"<p>two</p>","index.html":"<p>three</p>"}}', Err);
+  Ok((Err = '') and (ReadFileText(AppFile('bare-app', 'index.html')) = '<p>three</p>') and
+     FileExists(AppFile('bare-app', 'index')),
+     'not when index.html is sent too: ' + Err);
+  Out_ := Call('{"action":"app","name":"py-bare","kind":"python","files":{"main":"print(1)"}}', Err);
+  Ok((Err = '') and FileExists(AppFile('py-bare', 'main.py')),
+     'a python app''s "main" is its main.py: ' + Err);
+
   ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":{"app/index.html":"x"}}',
                 'This call sent "app/index.html"', 'a missing entry names the paths the call sent');
   ExpectRefused('{"action":"app","name":"miss-app","kind":"html","files":{}}',

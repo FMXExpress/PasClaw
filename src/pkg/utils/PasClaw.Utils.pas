@@ -1031,7 +1031,7 @@ begin
   {$ENDIF}{$ENDIF}
   { Beside it, so the rename stays on one filesystem; unique per call, so
     two saves at once do not share a temp file. }
-  Tmp := NPath + '.tmp-' + IntToStr(NativeUInt(GetCurrentThreadId)) + '-' +
+  Tmp := NPath + '.tmp-' + IntToStr(NativeUInt(TThread.CurrentThread.ThreadID)) + '-' +
          IntToStr({$IFDEF FPC}InterLockedIncrement{$ELSE}AtomicIncrement{$ENDIF}(GAtomicWriteSeq));
   try
     WriteFileText(Tmp, Content);
