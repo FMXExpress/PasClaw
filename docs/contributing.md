@@ -281,7 +281,7 @@ For feature requests, sketch the use case and the smallest API change that would
 
 ## Releasing
 
-Releases follow GitHub Releases convention. The updater (`pasclaw update`) hits the GitHub Releases API and downloads the asset matching the host platform.
+Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`.
 
 Tag a release:
 

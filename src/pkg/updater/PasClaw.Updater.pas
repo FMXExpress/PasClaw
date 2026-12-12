@@ -1,20 +1,25 @@
 (*
-  PasClaw.Updater - self-update over GitHub releases.
+  PasClaw.Updater - self-update from the GitHub release assets.
 
   Flow:
-    1. GET https://api.github.com/repos/<owner>/<repo>/releases/latest
-    2. Parse tag_name (e.g. "v0.2.0") and compare against the build version.
-    3. Pick the asset matching the host OS+CPU (naming convention:
-       pasclaw_<os>_<cpu>[.exe]).
-    4. Download to <binary>.new alongside the current binary.
-    5. On POSIX, rename(<binary>.new, <binary>) -- replacing an executable
-       while it runs is legal on Linux/macOS.
-    6. On Windows, leave <binary>.new in place and print instructions; an
-       upgrade helper or restart script does the actual swap. (Phase 10
-       can add a Windows-native MoveFileEx/MOVEFILE_DELAY_UNTIL_REBOOT path.)
-
-  No release exists yet; the code paths are exercised by `pasclaw update
-  --check` which only queries the API.
+    1. GET <api>/repos/<owner>/<repo>/releases/latest (api is
+       https://api.github.com, or $PASCLAW_UPDATE_API for a mirror/test).
+    2. Compare tag_name (e.g. "v0.2.0") against this build's version.
+    3. Pick the asset this build installs from, by how its name ends:
+         Windows x64 / ARM64   PasClaw-<ver>-x64-setup.zip  (x64 runs
+                                emulated on Windows on ARM)
+         Windows x86           PasClaw-<ver>-x86-setup.zip
+         Linux x86_64          pasclaw-<ver>-linux-x86_64.tar.gz
+         Linux aarch64         pasclaw-<ver>-linux-aarch64.tar.gz
+       No other platform has a published build.
+    4. Download the bytes to a work dir; when the release lists a
+       sha256 digest for the asset, check it.
+    5. Windows: unzip, then open the setup exe with /DIR set to this
+       binary's folder, so the copy that ran `pasclaw update` is the one
+       replaced (a running .exe can't be overwritten; the installer can,
+       once pasclaw exits). Linux: untar, copy the new `pasclaw` next to
+       this one, then rename it over -- replacing a running executable
+       is legal there.
 *)
 unit PasClaw.Updater;
 
@@ -24,98 +29,116 @@ unit PasClaw.Updater;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+  PasClaw.JSON;
 
 type
   TReleaseInfo = record
-    TagName:    string;
-    Name:       string;
-    HtmlUrl:    string;
-    AssetUrl:   string;
-    AssetName:  string;
-    AssetSize:  Int64;
-    Found:      Boolean;
+    TagName:     string;
+    Name:        string;
+    HtmlUrl:     string;
+    AssetUrl:    string;
+    AssetName:   string;
+    AssetSize:   Int64;
+    AssetDigest: string;     { "sha256:<hex>" when GitHub lists one }
+    Found:       Boolean;
   end;
 
-function HostPlatformSuffix: string;
+{ This build's OS and CPU, as the release names spell them: windows-x64,
+  linux-x86_64, ... }
+function HostPlatformName: string;
+{ How the name of the asset this build updates from ends; '' when no
+  release asset is built for this platform. }
+function HostAssetSuffix: string;
 function CompareVersions(const A, B: string): Integer;     { -1, 0, +1 }
 function NormalizeVersion(const V: string): string;
+{ The first asset whose name ends with Suffix (case-insensitive). }
+function PickAsset(Assets: TJsonArray; const Suffix: string;
+                   out Url, Name, Digest: string; out Size: Int64): Boolean;
 function FetchLatestRelease(const Owner, Repo: string;
                             out Info: TReleaseInfo;
                             out ErrMsg: string): Boolean;
-function DownloadAsset(const URL, DestPath: string;
+{ Raw bytes of URL into DestPath. With Digest ("sha256:<hex>") the file
+  must match it; Checked says whether it was checked. }
+function DownloadAsset(const URL, DestPath, Digest: string;
+                       out Checked: Boolean;
                        out ErrMsg: string): Boolean;
-function InstallUpdate(const DownloadedPath, TargetBinary: string;
-                       out ErrMsg: string): Boolean;
+{ Install from the downloaded archive (a setup zip on Windows, a tarball
+  elsewhere) over TargetBinary. Done says what happened, for the user. }
+function InstallUpdate(const Archive, TargetBinary: string;
+                       out Done, ErrMsg: string): Boolean;
+{ Delete Dir and everything under it. }
+function RemoveTree(const Dir: string): Boolean;
 
 implementation
 
 uses
   Classes,
+  { No Winapi.Windows: its DeleteFile and FindClose would hide SysUtils'. }
   {$IFDEF FPC}{$IFDEF UNIX} BaseUnix, {$ENDIF}{$ENDIF}
-  {$IFNDEF FPC}{$IFDEF MSWINDOWS} Winapi.Windows, {$ENDIF}{$ENDIF}
   {$IFNDEF FPC}{$IFDEF POSIX} Posix.SysStat, Posix.UniStd, Posix.Errno, {$ENDIF}{$ENDIF}
-  PasClaw.JSON,
-  PasClaw.Logger,
-  PasClaw.Providers.HTTP;
+  PasClaw.Crypto.HMAC,
+  PasClaw.Platform,
+  PasClaw.Providers.HTTP,
+  PasClaw.Skills.Zip;
 
+{$IFNDEF MSWINDOWS}
 function LastOSErrno: Integer;
-(* Cross-compiler errno read for the "rename failed" diagnostic. Skips
-   System.SysUtils.GetLastOSError because dcc64 has refused it on the
-   builds we've hit: on Delphi Linux it isn't declared at all (E2003
-   was the original report -- PR #229), and on dcc64 Windows the
-   declaration's call-through to GetLastError won't resolve unless
-   Winapi.Windows is in scope, so leaning on the SysUtils wrapper
-   would still re-import the Windows API anyway. Going straight to the
-   per-platform primitive is one fewer indirection and one fewer
-   surprise. *)
+(* errno for the "rename failed" diagnostic (the Windows install runs
+   the installer instead). Not SysUtils.GetLastOSError: Delphi for Linux
+   doesn't declare it (E2003, PR #229). *)
 begin
   {$IFDEF FPC}
   Result := GetLastOSError;
   {$ELSE}
-  {$IFDEF MSWINDOWS}
-  Result := Integer(GetLastError);
-  {$ELSE}
   Result := errno;
   {$ENDIF}
-  {$ENDIF}
 end;
+{$ENDIF}
 
-function HostPlatformSuffix: string;
+function HostPlatformName: string;
 begin
   {$IF DEFINED(MSWINDOWS) OR DEFINED(WINDOWS)}
-    { Delphi 13's Windows-on-ARM target (when it ships) defines
-      CPUARM64; FPC's Windows-aarch64 cross-build defines
-      CPUAARCH64. Check both so the right suffix lands regardless
-      of compiler. For the 64-bit Windows-x64 case, Delphi defines
-      CPU64BITS (the Embarcadero canonical name for "running on a
-      64-bit CPU") and FPC defines CPUX86_64; the older CPU_X64 /
-      CPU64 spellings we used to check aren't standard on either
-      compiler. (Codex P2 on PR #115.) }
+    { Delphi's Windows-on-ARM target (if it ships) would define
+      CPUARM64; FPC's Windows-aarch64 cross-build defines CPUAARCH64.
+      For 64-bit x86, Delphi defines CPUX64 / CPU64BITS and FPC
+      CPUX86_64. (Codex P2 on PR #115.) }
     {$IF DEFINED(CPUARM64) OR DEFINED(CPUAARCH64)}
-      Result := 'windows_arm64.exe';
-    {$ELSEIF DEFINED(CPUX86_64) OR DEFINED(CPU64BITS)}
-      Result := 'windows_amd64.exe';
+      Result := 'windows-arm64';
+    {$ELSEIF DEFINED(CPUX86_64) OR DEFINED(CPUX64) OR DEFINED(CPU64BITS)}
+      Result := 'windows-x64';
     {$ELSE}
-      Result := 'windows_386.exe';
+      Result := 'windows-x86';
     {$ENDIF}
-  {$ELSEIF DEFINED(DARWIN)}
-    {$IF DEFINED(CPUAARCH64) OR DEFINED(CPU_ARM64)}
-      Result := 'darwin_arm64';
+  {$ELSEIF DEFINED(DARWIN) OR DEFINED(MACOS)}
+    {$IF DEFINED(CPUAARCH64) OR DEFINED(CPUARM64)}
+      Result := 'macos-arm64';
     {$ELSE}
-      Result := 'darwin_amd64';
+      Result := 'macos-x86_64';
     {$ENDIF}
-  {$ELSEIF DEFINED(LINUX) OR DEFINED(UNIX)}
-    {$IF DEFINED(CPUAARCH64) OR DEFINED(CPU_ARM64)}
-      Result := 'linux_arm64';
-    {$ELSEIF DEFINED(CPUX86_64) OR DEFINED(CPU_X64)}
-      Result := 'linux_amd64';
+  {$ELSEIF DEFINED(LINUX)}
+    {$IF DEFINED(CPUAARCH64) OR DEFINED(CPUARM64)}
+      Result := 'linux-aarch64';
+    {$ELSEIF DEFINED(CPUX86_64) OR DEFINED(CPUX64)}
+      Result := 'linux-x86_64';
     {$ELSE}
-      Result := 'linux_386';
+      Result := 'linux-i386';
     {$ENDIF}
   {$ELSE}
     Result := 'unknown';
   {$ENDIF}
+end;
+
+function HostAssetSuffix: string;
+var
+  P: string;
+begin
+  P := HostPlatformName;
+  if (P = 'windows-x64') or (P = 'windows-arm64') then Result := '-x64-setup.zip'
+  else if P = 'windows-x86' then Result := '-x86-setup.zip'
+  else if (P = 'linux-x86_64') or (P = 'linux-aarch64') then
+    Result := '-' + P + '.tar.gz'
+  else Result := '';
 end;
 
 function NormalizeVersion(const V: string): string;
@@ -224,8 +247,14 @@ begin
   Result := 0;
 end;
 
+function EndsWithText(const S, Tail: string): Boolean;
+begin
+  Result := (Tail <> '') and (Length(S) >= Length(Tail)) and
+            SameText(Copy(S, Length(S) - Length(Tail) + 1, MaxInt), Tail);
+end;
+
 function PickAsset(Assets: TJsonArray; const Suffix: string;
-                   out Url, Name: string; out Size: Int64): Boolean;
+                   out Url, Name, Digest: string; out Size: Int64): Boolean;
 var
   i: Integer;
   Obj: TJsonObject;
@@ -233,26 +262,36 @@ var
 begin
   Url := '';
   Name := '';
+  Digest := '';
   Size := 0;
   Result := False;
-  if Assets = nil then Exit;
+  if (Assets = nil) or (Suffix = '') then Exit;
   for i := 0 to Assets.Count - 1 do
   begin
     Obj := Assets.ItemObject(i);
     if Obj = nil then Continue;
     try
       AName := Obj.GetStr('name', '');
-      if (AName <> '') and (Pos(LowerCase(Suffix), LowerCase(AName)) > 0) then
+      if EndsWithText(AName, Suffix) then
       begin
-        Name := AName;
-        Url  := Obj.GetStr('browser_download_url', '');
-        Size := Obj.GetInt('size', 0);
-        Exit(True);
+        Name   := AName;
+        Url    := Obj.GetStr('browser_download_url', '');
+        Size   := Obj.GetInt('size', 0);
+        Digest := Obj.GetStr('digest', '');
+        Exit(Url <> '');
       end;
     finally
       Obj.Free;
     end;
   end;
+end;
+
+function UpdateApiBase: string;
+begin
+  Result := Trim(GetEnvironmentVariable('PASCLAW_UPDATE_API'));
+  if Result = '' then Result := 'https://api.github.com';
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
 end;
 
 function FetchLatestRelease(const Owner, Repo: string;
@@ -264,18 +303,20 @@ var
   Resp: THTTPResult;
   Root: TJsonObject;
   Assets: TJsonArray;
-  Suffix: string;
 begin
   ErrMsg := '';
-  FillChar(Info, SizeOf(Info), 0);
+  Info := Default(TReleaseInfo);
   SetLength(Headers, 2);
   Headers[0] := MakeHeader('Accept',     'application/vnd.github+json');
   Headers[1] := MakeHeader('X-GitHub-Api-Version', '2022-11-28');
-  Url := Format('https://api.github.com/repos/%s/%s/releases/latest', [Owner, Repo]);
+  Url := Format('%s/repos/%s/%s/releases/latest', [UpdateApiBase, Owner, Repo]);
   Resp := GetJSONURL(Url, Headers, 30);
   if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
   begin
-    ErrMsg := Format('github API status=%d', [Resp.StatusCode]);
+    if Resp.StatusCode = 0 then
+      ErrMsg := 'github API: ' + Resp.ErrorMsg
+    else
+      ErrMsg := Format('github API status=%d', [Resp.StatusCode]);
     Exit(False);
   end;
 
@@ -286,11 +327,11 @@ begin
     Info.Name    := Root.GetStr('name',     Info.TagName);
     Info.HtmlUrl := Root.GetStr('html_url', '');
     Info.Found   := Info.TagName <> '';
-    Suffix := HostPlatformSuffix;
     Assets := Root.ChildArray('assets');
     if Assets <> nil then
     try
-      PickAsset(Assets, Suffix, Info.AssetUrl, Info.AssetName, Info.AssetSize);
+      PickAsset(Assets, HostAssetSuffix, Info.AssetUrl, Info.AssetName,
+                Info.AssetDigest, Info.AssetSize);
     finally
       Assets.Free;
     end;
@@ -300,34 +341,42 @@ begin
   Result := Info.Found;
 end;
 
-function DownloadAsset(const URL, DestPath: string;
+function FileSHA256Hex(const Path: string): string;
+var
+  F: TFileStream;
+  B: TBytes;
+begin
+  F := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(B, F.Size);
+    if Length(B) > 0 then F.ReadBuffer(B[0], Length(B));
+  finally
+    F.Free;
+  end;
+  Result := BytesToHexLower(SHA256Bytes(B));
+end;
+
+function DownloadAsset(const URL, DestPath, Digest: string;
+                       out Checked: Boolean;
                        out ErrMsg: string): Boolean;
 var
-  Empty: array of THeaderPair;
+  Headers: array of THeaderPair;
   Resp: THTTPResult;
   Strm: TFileStream;
-  Bytes: TBytes;
+  Want, Got: string;
 begin
   ErrMsg := '';
-  SetLength(Empty, 0);
-  { GitHub redirects asset downloads to a signed CDN URL; Indy follows
-    redirects by default. The asset URL is a "browser_download_url" so a
-    plain GET is enough. }
-  Resp := GetJSONURL(URL, Empty, 120);
-  if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
-  begin
-    ErrMsg := Format('download status=%d', [Resp.StatusCode]);
-    Exit(False);
-  end;
+  Checked := False;
+  Result := False;
+  SetLength(Headers, 1);
+  Headers[0] := MakeHeader('Accept', 'application/octet-stream');
+  { browser_download_url redirects to a signed CDN URL; GetURLToStream
+    follows it, and writes the bytes as they are (GetJSONURL decoded
+    them as UTF-8, which mangled every binary download). }
   try
     Strm := TFileStream.Create(DestPath, fmCreate);
     try
-      if Resp.Body <> '' then
-      begin
-        Bytes := TEncoding.UTF8.GetBytes(Resp.Body);
-        if Length(Bytes) > 0 then
-          Strm.WriteBuffer(Bytes[0], Length(Bytes));
-      end;
+      Resp := GetURLToStream(URL, Strm, Headers, 120);
     finally
       Strm.Free;
     end;
@@ -335,35 +384,245 @@ begin
     on E: Exception do
     begin
       ErrMsg := 'write failed: ' + E.Message;
-      Exit(False);
+      DeleteFile(DestPath);
+      Exit;
     end;
+  end;
+  if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
+  begin
+    if Resp.StatusCode = 0 then ErrMsg := Resp.ErrorMsg
+    else ErrMsg := Format('download status=%d', [Resp.StatusCode]);
+    DeleteFile(DestPath);
+    Exit;
+  end;
+  if SameText(Copy(Digest, 1, 7), 'sha256:') then
+  begin
+    Want := LowerCase(Trim(Copy(Digest, 8, MaxInt)));
+    try
+      Got := FileSHA256Hex(DestPath);
+    except
+      on E: Exception do
+      begin
+        ErrMsg := 'cannot read the download: ' + E.Message;
+        Exit;
+      end;
+    end;
+    if Got <> Want then
+    begin
+      ErrMsg := 'checksum mismatch (sha256 ' + Got + ', the release lists ' + Want + ')';
+      DeleteFile(DestPath);
+      Exit;
+    end;
+    Checked := True;
   end;
   Result := True;
 end;
 
-function InstallUpdate(const DownloadedPath, TargetBinary: string;
-                       out ErrMsg: string): Boolean;
+function RemoveTree(const Dir: string): Boolean;
+const
+  SymLinkAttr = $400;   { faSymLink; Delphi marks the name platform-only }
+var
+  SR: TSearchRec;
+  Child: string;
 begin
+  if FindFirst(IncludeTrailingPathDelimiter(Dir) + '*', faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      Child := IncludeTrailingPathDelimiter(Dir) + SR.Name;
+      { A symlink to a directory is removed as a link, not followed. }
+      if ((SR.Attr and faDirectory) <> 0) and ((SR.Attr and SymLinkAttr) = 0) then
+        RemoveTree(Child)
+      else
+        DeleteFile(Child);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  Result := RemoveDir(Dir);
+end;
+
+{ A file directly in Dir named Name, or ending with it when EndsWith. }
+function FindFileIn(const Dir, Name: string; EndsWith: Boolean): string;
+var
+  SR: TSearchRec;
+  Base: string;
+  Hit: Boolean;
+begin
+  Result := '';
+  Base := IncludeTrailingPathDelimiter(Dir);
+  if FindFirst(Base + '*', faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Attr and faDirectory) <> 0 then Continue;
+      if EndsWith then Hit := EndsWithText(SR.Name, Name)
+      else Hit := SR.Name = Name;
+      if Hit then Exit(Base + SR.Name);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+end;
+
+{ FindFileIn on Dir, then on each folder directly under it: the archives
+  wrap their contents in a <name>-<ver>-<arch>/ folder. }
+function FindInArchiveDir(const Dir, Name: string; EndsWith: Boolean): string;
+var
+  SR: TSearchRec;
+  Base: string;
+begin
+  Result := FindFileIn(Dir, Name, EndsWith);
+  if Result <> '' then Exit;
+  Base := IncludeTrailingPathDelimiter(Dir);
+  if FindFirst(Base + '*', faDirectory, SR) = 0 then
+  try
+    repeat
+      if (SR.Name = '.') or (SR.Name = '..') or ((SR.Attr and faDirectory) = 0) then
+        Continue;
+      Result := FindFileIn(Base + SR.Name, Name, EndsWith);
+      if Result <> '' then Exit;
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+end;
+
+{$IFDEF MSWINDOWS}
+const
+  SW_SHOWNORMAL_ = 1;
+function ShellExecuteW(hwnd: NativeUInt;
+                       lpOperation, lpFile, lpParameters, lpDirectory: PWideChar;
+                       nShowCmd: Integer): NativeUInt; stdcall;
+  external 'shell32.dll' name 'ShellExecuteW';
+
+function InstallUpdate(const Archive, TargetBinary: string;
+                       out Done, ErrMsg: string): Boolean;
+var
+  Dir, Setup, InstallDir: string;
+  SetupW, ParamsW, DirW: UnicodeString;
+  Rc: NativeUInt;
+begin
+  Done := '';
   ErrMsg := '';
-  {$IFDEF MSWINDOWS}
-  { Windows can't replace a running .exe; leave the .new file in place. }
-  LogInfo('updater: new binary at %s -- restart pasclaw and move it over.', [DownloadedPath]);
-  Result := True;
-  {$ELSE}
-  if not RenameFile(DownloadedPath, TargetBinary) then
+  Result := False;
+  Dir := ChangeFileExt(Archive, '') + '-files';
+  if not ExtractZipToDir(Archive, Dir, ErrMsg) then
   begin
-    ErrMsg := 'rename failed (errno=' + IntToStr(LastOSErrno) + ')';
-    Exit(False);
+    ErrMsg := 'unzip: ' + ErrMsg;
+    Exit;
+  end;
+  Setup := FindInArchiveDir(Dir, '-setup.exe', True);
+  if Setup = '' then
+  begin
+    ErrMsg := 'no *-setup.exe in ' + ExtractFileName(Archive);
+    Exit;
+  end;
+  (* Into the folder this binary runs from, so an installed copy is
+     upgraded in place and a portable copy is replaced where it is. No
+     trailing backslash: before a closing quote it would escape it. *)
+  InstallDir := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(TargetBinary)));
+  SetupW  := UnicodeString(Setup);
+  ParamsW := UnicodeString('/DIR="' + InstallDir + '"');
+  DirW    := UnicodeString(ExtractFileDir(Setup));
+  { The shell, not CreateProcess: the installer asks for elevation. }
+  Rc := ShellExecuteW(0, 'open', PWideChar(SetupW), PWideChar(ParamsW),
+                      PWideChar(DirW), SW_SHOWNORMAL_);
+  if Rc <= 32 then
+  begin
+    ErrMsg := Format('could not start %s (ShellExecute %d)', [Setup, Integer(Rc)]);
+    Exit;
+  end;
+  Done := 'the installer is open: finish it there. It installs into ' +
+          InstallDir + ' (close any other running pasclaw first).';
+  Result := True;
+end;
+{$ELSE}
+
+function CopyFileBytes(const Src, Dst: string): Boolean;
+var
+  I, O: TFileStream;
+begin
+  I := TFileStream.Create(Src, fmOpenRead or fmShareDenyWrite);
+  try
+    O := TFileStream.Create(Dst, fmCreate);
+    try
+      if I.Size > 0 then O.CopyFrom(I, I.Size);
+    finally
+      O.Free;
+    end;
+  finally
+    I.Free;
+  end;
+  Result := True;
+end;
+
+function InstallUpdate(const Archive, TargetBinary: string;
+                       out Done, ErrMsg: string): Boolean;
+var
+  Dir, NewBin, Staged, Output: string;
+  Args: TStringList;
+  Rc: Integer;
+begin
+  Done := '';
+  ErrMsg := '';
+  Result := False;
+  Dir := Archive + '-files';
+  if not ForceDirectories(Dir) then
+  begin
+    ErrMsg := 'cannot create ' + Dir;
+    Exit;
+  end;
+  { tar from its argv: no shell sees the paths. }
+  Args := TStringList.Create;
+  try
+    Args.Add('-xzf');
+    Args.Add(Archive);
+    Args.Add('-C');
+    Args.Add(Dir);
+    Rc := RunArgvCapture('tar', Args, '', Output, 120000);
+  finally
+    Args.Free;
+  end;
+  if Rc <> 0 then
+  begin
+    ErrMsg := Format('tar exited %d: %s', [Rc, Trim(Output)]);
+    Exit;
+  end;
+  NewBin := FindInArchiveDir(Dir, 'pasclaw', False);
+  if NewBin = '' then
+  begin
+    ErrMsg := 'no pasclaw binary in ' + ExtractFileName(Archive);
+    Exit;
+  end;
+  { Staged next to the target, so the rename stays on one filesystem
+    and is atomic. }
+  Staged := TargetBinary + '.new';
+  try
+    CopyFileBytes(NewBin, Staged);
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'cannot write ' + Staged + ': ' + E.Message +
+                ' (does this user own ' + ExtractFileDir(TargetBinary) + '?)';
+      DeleteFile(Staged);
+      Exit;
+    end;
   end;
   {$IFDEF FPC}{$IFDEF UNIX}
-  { Best-effort chmod 0755; ignore errors. }
-  FpChmod(TargetBinary, &755);
+  FpChmod(Staged, &755);
   {$ENDIF}{$ENDIF}
   {$IFNDEF FPC}{$IFDEF POSIX}
-  Posix.SysStat.chmod(PAnsiChar(AnsiString(TargetBinary)), $1ED);  { 0755 }
+  Posix.SysStat.chmod(PAnsiChar(AnsiString(Staged)), $1ED);  { 0755 }
   {$ENDIF}{$ENDIF}
+  if not RenameFile(Staged, TargetBinary) then
+  begin
+    ErrMsg := 'rename failed (errno=' + IntToStr(LastOSErrno) + ')';
+    DeleteFile(Staged);
+    Exit;
+  end;
+  Done := 'replaced ' + TargetBinary;
   Result := True;
-  {$ENDIF}
 end;
+{$ENDIF}
 
 end.

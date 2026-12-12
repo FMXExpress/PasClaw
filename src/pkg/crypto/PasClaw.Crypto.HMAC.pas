@@ -37,11 +37,16 @@ function ConstantTimeEqual(const A, B: string): Boolean;
 
 implementation
 
+(* Words are UInt32, not LongWord: on Delphi for Linux (and macOS, iOS)
+   LongWord is 64 bits wide, so the rotations and additions below did not
+   wrap at 32 bits there and every SHA-256 and HMAC came out wrong (a
+   release digest never matched, a LINE or WhatsApp signature never
+   checked). *)
 const
   SHA256_BLOCK = 64;
   SHA256_HASH  = 32;
 
-  K: array[0..63] of LongWord = (
+  K: array[0..63] of UInt32 = (
     $428a2f98, $71374491, $b5c0fbcf, $e9b5dba5, $3956c25b, $59f111f1, $923f82a4, $ab1c5ed5,
     $d807aa98, $12835b01, $243185be, $550c7dc3, $72be5d74, $80deb1fe, $9bdc06a7, $c19bf174,
     $e49b69c1, $efbe4786, $0fc19dc6, $240ca1cc, $2de92c6f, $4a7484aa, $5cb0a9dc, $76f988da,
@@ -52,52 +57,52 @@ const
     $748f82ee, $78a5636f, $84c87814, $8cc70208, $90befffa, $a4506ceb, $bef9a3f7, $c67178f2
   );
 
-function RotR(X: LongWord; N: Byte): LongWord; inline;
+function RotR(X: UInt32; N: Byte): UInt32; inline;
 begin
   Result := (X shr N) or (X shl (32 - N));
 end;
 
-function Ch(x, y, z: LongWord): LongWord; inline;
+function Ch(x, y, z: UInt32): UInt32; inline;
 begin
   Result := (x and y) xor ((not x) and z);
 end;
 
-function Maj(x, y, z: LongWord): LongWord; inline;
+function Maj(x, y, z: UInt32): UInt32; inline;
 begin
   Result := (x and y) xor (x and z) xor (y and z);
 end;
 
-function BigSig0(x: LongWord): LongWord; inline;
+function BigSig0(x: UInt32): UInt32; inline;
 begin
   Result := RotR(x, 2) xor RotR(x, 13) xor RotR(x, 22);
 end;
 
-function BigSig1(x: LongWord): LongWord; inline;
+function BigSig1(x: UInt32): UInt32; inline;
 begin
   Result := RotR(x, 6) xor RotR(x, 11) xor RotR(x, 25);
 end;
 
-function LilSig0(x: LongWord): LongWord; inline;
+function LilSig0(x: UInt32): UInt32; inline;
 begin
   Result := RotR(x, 7) xor RotR(x, 18) xor (x shr 3);
 end;
 
-function LilSig1(x: LongWord): LongWord; inline;
+function LilSig1(x: UInt32): UInt32; inline;
 begin
   Result := RotR(x, 17) xor RotR(x, 19) xor (x shr 10);
 end;
 
-procedure ProcessBlock(var State: array of LongWord; const Block: array of Byte);
+procedure ProcessBlock(var State: array of UInt32; const Block: array of Byte);
 var
-  W: array[0..63] of LongWord;
+  W: array[0..63] of UInt32;
   i: Integer;
-  va, vb, vc, vd, ve, vf, vg, vh, T1, T2: LongWord;
+  va, vb, vc, vd, ve, vf, vg, vh, T1, T2: UInt32;
 begin
   for i := 0 to 15 do
-    W[i] := (LongWord(Block[i * 4    ]) shl 24) or
-            (LongWord(Block[i * 4 + 1]) shl 16) or
-            (LongWord(Block[i * 4 + 2]) shl  8) or
-             LongWord(Block[i * 4 + 3]);
+    W[i] := (UInt32(Block[i * 4    ]) shl 24) or
+            (UInt32(Block[i * 4 + 1]) shl 16) or
+            (UInt32(Block[i * 4 + 2]) shl  8) or
+             UInt32(Block[i * 4 + 3]);
   for i := 16 to 63 do
     W[i] := LilSig1(W[i - 2]) + W[i - 7] + LilSig0(W[i - 15]) + W[i - 16];
 
@@ -120,7 +125,7 @@ end;
 
 function SHA256Bytes(const Data: TBytes): TBytes;
 var
-  State: array[0..7] of LongWord;
+  State: array[0..7] of UInt32;
   PadLen, Total, i, Pos: Integer;
   Buf: array of Byte;
   BitLen: UInt64;
@@ -244,7 +249,7 @@ const
 var
   i, Triplets, Rem, OutLen, OPos: Integer;
   B1, B2, B3: Byte;
-  N: LongWord;
+  N: UInt32;
 begin
   Triplets := Length(B) div 3;
   Rem      := Length(B) mod 3;
@@ -256,7 +261,7 @@ begin
     B1 := B[i * 3];
     B2 := B[i * 3 + 1];
     B3 := B[i * 3 + 2];
-    N := (LongWord(B1) shl 16) or (LongWord(B2) shl 8) or LongWord(B3);
+    N := (UInt32(B1) shl 16) or (UInt32(B2) shl 8) or UInt32(B3);
     Result[OPos]     := Alphabet[(N shr 18) and $3F];
     Result[OPos + 1] := Alphabet[(N shr 12) and $3F];
     Result[OPos + 2] := Alphabet[(N shr  6) and $3F];

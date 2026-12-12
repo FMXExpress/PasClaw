@@ -3,14 +3,51 @@ program updater_version_tests;
   whether the latest release is newer than this build. A dev build's version
   is `git describe` output (v0.1.5-36-g4f611ca); comparing it with the tag it
   sits on (v0.1.5) used to loop for ever. Run it under a time limit when
-  checking that: a regression hangs rather than fails. }
+  checking that: a regression hangs rather than fails.
+
+  Then PickAsset: which file of a release each platform installs from. The
+  names are the ones release-artifacts.yml uploads; the setup zip must win
+  over the portable zip and over a bare setup exe. }
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
 {$APPTYPE CONSOLE}
 uses
-  SysUtils, PasClaw.Updater;
+  SysUtils, PasClaw.JSON, PasClaw.Updater;
 
 var
   Fails: Integer = 0;
+
+const
+  ReleaseAssets =
+    '[{"name":"PasClaw-0.1.6-x64-portable.zip","browser_download_url":"https://x/p64","size":1},' +
+    ' {"name":"PasClaw-0.1.6-x64-setup.exe","browser_download_url":"https://x/e64","size":2},' +
+    ' {"name":"PasClaw-0.1.6-x64-setup.zip","browser_download_url":"https://x/s64","size":3,' +
+    '  "digest":"sha256:abc"},' +
+    ' {"name":"PasClaw-0.1.6-x86-portable.zip","browser_download_url":"https://x/p86","size":4},' +
+    ' {"name":"PasClaw-0.1.6-x86-setup.zip","browser_download_url":"https://x/s86","size":5},' +
+    ' {"name":"pasclaw-0.1.6-linux-aarch64.tar.gz","browser_download_url":"https://x/la","size":6},' +
+    ' {"name":"pasclaw-0.1.6-linux-x86_64.tar.gz","browser_download_url":"https://x/lx","size":7}]';
+
+procedure CheckPick(const Suffix, WantName, WantUrl: string);
+var
+  Arr: TJsonArray;
+  Url, Name, Digest: string;
+  Size: Int64;
+  Got: Boolean;
+begin
+  Arr := TJsonArray.Parse(ReleaseAssets);
+  try
+    Got := PickAsset(Arr, Suffix, Url, Name, Digest, Size);
+  finally
+    Arr.Free;
+  end;
+  if (Got = (WantName <> '')) and (Name = WantName) and (Url = WantUrl) then
+    WriteLn(Format('  ok: %s -> %s', [Suffix, Name]))
+  else
+  begin
+    WriteLn(Format('FAIL: %s -> %s %s, want %s %s', [Suffix, Name, Url, WantName, WantUrl]));
+    Inc(Fails);
+  end;
+end;
 
 procedure Check(const A, B: string; Want: Integer);
 var
@@ -47,6 +84,24 @@ begin
   { No version from git at all: terminates, and the release counts as newer. }
   Check('dev', 'v0.1.5', -1);
   Check('', 'v0.1.5', -1);
+
+  { Each platform's asset. }
+  CheckPick('-x64-setup.zip', 'PasClaw-0.1.6-x64-setup.zip', 'https://x/s64');
+  CheckPick('-x86-setup.zip', 'PasClaw-0.1.6-x86-setup.zip', 'https://x/s86');
+  CheckPick('-linux-x86_64.tar.gz', 'pasclaw-0.1.6-linux-x86_64.tar.gz', 'https://x/lx');
+  CheckPick('-linux-aarch64.tar.gz', 'pasclaw-0.1.6-linux-aarch64.tar.gz', 'https://x/la');
+  { Case does not matter; no suffix (no published build) picks nothing. }
+  CheckPick('-X64-SETUP.ZIP', 'PasClaw-0.1.6-x64-setup.zip', 'https://x/s64');
+  CheckPick('', '', '');
+  CheckPick('-linux-riscv64.tar.gz', '', '');
+  { This build's own suffix is one of those (Linux CI) or none. }
+  if (HostPlatformName = 'linux-x86_64') and (HostAssetSuffix <> '-linux-x86_64.tar.gz') then
+  begin
+    WriteLn('FAIL: HostAssetSuffix on linux-x86_64 = ' + HostAssetSuffix);
+    Inc(Fails);
+  end
+  else
+    WriteLn('  ok: ' + HostPlatformName + ' installs from *' + HostAssetSuffix);
   if Fails > 0 then
   begin
     WriteLn(Format('updater_version_tests: %d failed', [Fails]));
