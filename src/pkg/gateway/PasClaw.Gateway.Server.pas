@@ -259,6 +259,10 @@ type
                           var VHandled: Boolean);
     procedure HandleHealth(AResp: TIdHTTPResponseInfo);
     procedure HandleVersion(AResp: TIdHTTPResponseInfo);
+    { GET/POST /v1/update, POST /v1/update/restart: the web UI's update. }
+    procedure HandleUpdateCheck(AResp: TIdHTTPResponseInfo);
+    procedure HandleUpdateApply(AResp: TIdHTTPResponseInfo);
+    procedure HandleUpdateRestart(AResp: TIdHTTPResponseInfo);
     procedure HandleStatus(AResp: TIdHTTPResponseInfo);
     procedure HandleTools(AResp: TIdHTTPResponseInfo);
     procedure HandleContext(ARequest: TIdHTTPRequestInfo;
@@ -938,6 +942,7 @@ uses
   IdTCPConnection,
   PasClaw.Logger,
   PasClaw.Utils,
+  PasClaw.Updater,   { the web UI's update: /v1/update }
   PasClaw.Crypto.HMAC,        { Base64ToBytes -- decode binary KB uploads }
   PasClaw.Crypto.Random,      { GetRandomBytes -- per-process relay token }
   PasClaw.Skills.Loader,
@@ -2516,6 +2521,9 @@ begin
       { handled }
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/health')  then HandleHealth(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/version') then HandleVersion(AResponse)
+    else if (ARequest.Command = 'GET')  and (Doc = '/v1/update')  then HandleUpdateCheck(AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/update')  then HandleUpdateApply(AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/update/restart') then HandleUpdateRestart(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/status')  then HandleStatus(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/tools')   then HandleTools(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/context') then HandleContext(ARequest, AResponse)
@@ -2741,6 +2749,159 @@ end;
 procedure TGatewayServer.HandleVersion(AResp: TIdHTTPResponseInfo);
 begin
   WriteJSON(AResp, 200, '{"version":"' + FormatVersion + '","build":"' + FormatBuildInfo + '"}');
+end;
+
+(* ---- update, from the web UI ----
+
+   What `pasclaw update` does, over HTTP, for whoever holds the gateway (the
+   routes are behind the token like the rest of /v1, and a page on another
+   site is refused as for any POST). GET says what there is and whether
+   this PasClaw can install it -- not in a container, whose binary comes
+   from its image; not where it cannot write its own folder; not on a
+   platform with no release build (SelfUpdateBlocker). POST installs it as
+   the CLI does (ApplyUpdate): on Linux the binary is replaced and the
+   running gateway carries on as the old one until POST
+   /v1/update/restart starts the new one in this process (RestartSelf, the
+   same process id, so a supervisor sees no exit); on Windows the
+   installer opens on this machine. One install at a time. *)
+
+var
+  GUpdateBusy: Integer = 0;
+  GUpdateInstalled: Boolean = False;
+
+type
+  TRestartThread = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TRestartThread.Execute;
+begin
+  { Long enough for the 202 to reach the page. }
+  Sleep(700);
+  LogInfo('gateway: restarting into the updated binary (%s)', [ParamStr(0)]);
+  RestartSelf;
+  LogWarn('gateway: restart failed (exec of %s); PasClaw carries on as it was', [ParamStr(0)]);
+end;
+
+procedure TGatewayServer.HandleUpdateCheck(AResp: TIdHTTPResponseInfo);
+var
+  Info: TReleaseInfo;
+  Err, Blocker: string;
+  J: TJsonObject;
+begin
+  J := TJsonObject.Create;
+  try
+    J.PutStr('current', FormatVersion);
+    J.PutStr('platform', HostPlatformName);
+    J.PutBool('in_container', InContainer);
+    J.PutBool('can_restart', CanRestartSelf);
+    J.PutBool('installed', GUpdateInstalled);
+    Blocker := SelfUpdateBlocker(ParamStr(0));
+    if not FetchLatestRelease(DefaultUpdateOwner, DefaultUpdateRepo, Info, Err) then
+    begin
+      { Still 200: the page says what went wrong. }
+      J.PutStr('error', Err);
+      J.PutBool('can_install', False);
+      WriteJSON(AResp, 200, J.ToJSON);
+      Exit;
+    end;
+    J.PutStr('latest', Info.TagName);
+    J.PutStr('release_url', Info.HtmlUrl);
+    J.PutBool('available', CompareVersions(FormatVersion, Info.TagName) < 0);
+    J.PutStr('asset', Info.AssetName);
+    J.PutInt('size', Info.AssetSize);
+    if (Blocker = '') and (Info.AssetUrl = '') then
+      Blocker := 'this release has no ' + HostPlatformName + ' build';
+    J.PutBool('can_install', Blocker = '');
+    if Blocker <> '' then J.PutStr('blocker', Blocker);
+    WriteJSON(AResp, 200, J.ToJSON);
+  finally
+    J.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleUpdateApply(AResp: TIdHTTPResponseInfo);
+var
+  Info: TReleaseInfo;
+  Err, Blocker, Done: string;
+  Checked: Boolean;
+  J: TJsonObject;
+begin
+  if {$IFDEF FPC}InterLockedExchange{$ELSE}AtomicExchange{$ENDIF}(GUpdateBusy, 1) <> 0 then
+  begin
+    WriteJSON(AResp, 409, '{"error":"an update is already being installed"}');
+    Exit;
+  end;
+  try
+    Blocker := SelfUpdateBlocker(ParamStr(0));
+    if Blocker <> '' then
+    begin
+      WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Blocker) + '"}');
+      Exit;
+    end;
+    if not FetchLatestRelease(DefaultUpdateOwner, DefaultUpdateRepo, Info, Err) then
+    begin
+      WriteJSON(AResp, 502, '{"error":"' + JsonEscape(Err) + '"}');
+      Exit;
+    end;
+    if CompareVersions(FormatVersion, Info.TagName) >= 0 then
+    begin
+      WriteJSON(AResp, 409, '{"error":"already up to date (' + JsonEscape(FormatVersion) +
+                ', the latest release is ' + JsonEscape(Info.TagName) + ')"}');
+      Exit;
+    end;
+    LogInfo('gateway: installing %s (%s), asked from the web UI', [Info.TagName, Info.AssetName]);
+    if not ApplyUpdate(Info, ParamStr(0), Checked, Done, Err) then
+    begin
+      LogWarn('gateway: update to %s failed: %s', [Info.TagName, Err]);
+      WriteJSON(AResp, 500, '{"error":"' + JsonEscape(Err) + '"}');
+      Exit;
+    end;
+    LogInfo('gateway: %s: %s', [Info.TagName, Done]);
+    {$IFNDEF MSWINDOWS}
+    GUpdateInstalled := True;
+    {$ENDIF}
+    J := TJsonObject.Create;
+    try
+      J.PutBool('ok', True);
+      J.PutStr('version', Info.TagName);
+      J.PutStr('done', Done);
+      J.PutBool('checked', Checked);
+      {$IFDEF MSWINDOWS}
+      J.PutBool('installer', True);
+      J.PutBool('restart', False);
+      {$ELSE}
+      J.PutBool('installer', False);
+      J.PutBool('restart', CanRestartSelf);
+      {$ENDIF}
+      WriteJSON(AResp, 200, J.ToJSON);
+    finally
+      J.Free;
+    end;
+  finally
+    {$IFDEF FPC}InterLockedExchange{$ELSE}AtomicExchange{$ENDIF}(GUpdateBusy, 0);
+  end;
+end;
+
+procedure TGatewayServer.HandleUpdateRestart(AResp: TIdHTTPResponseInfo);
+var
+  T: TRestartThread;
+begin
+  if not CanRestartSelf then
+  begin
+    WriteJSON(AResp, 501, '{"error":"this PasClaw cannot restart itself: restart it the way you started it"}');
+    Exit;
+  end;
+  if not GUpdateInstalled then
+  begin
+    WriteJSON(AResp, 409, '{"error":"no update was installed: nothing to restart into"}');
+    Exit;
+  end;
+  WriteJSON(AResp, 202, '{"restarting":true}');
+  T := TRestartThread.Create(True);
+  T.FreeOnTerminate := True;
+  T.Start;
 end;
 
 procedure TGatewayServer.HandleStatus(AResp: TIdHTTPResponseInfo);

@@ -590,6 +590,8 @@ Reads the latest GitHub release and, when it is newer than this build, installs 
 | Windows x86 | `PasClaw-<ver>-x86-setup.zip` | the same |
 | Linux x86_64 / aarch64 | `pasclaw-<ver>-linux-<arch>.tar.gz` | replaces this binary with the one in the tarball |
 
+**From the web UI:** Settings shows a banner when a newer release is out (it asks once, when Settings is first opened; **Check for updates** in its sidebar asks again), with **What's new** and **Update now**, which installs it on the PasClaw machine. On Linux **Restart now** then starts the new binary in the same process, and the page reloads once it answers; on Windows the installer opens on that machine. A PasClaw in a container -- Docker, containerd, podman, Kubernetes; `/.dockerenv`, `/run/.containerenv`, or a root filesystem that is an overlay of container layers -- is updated by its image, so the banner says that (`docker pull fmxexpress/pasclaw`, then recreate the container; on a hosted server, relaunch it) instead of offering a button, and `pasclaw update` refuses there too. `PASCLAW_IN_CONTAINER=1` or `0` overrides what is detected. The routes are [`/v1/update`](gateway.md).
+
 When the release lists a sha256 digest for the asset (GitHub adds one to every upload), the download must match it. The download goes into a new, randomly named folder under the temp folder that only you can read. There is no macOS build to update from. `PASCLAW_UPDATE_API` points it at another API base than `https://api.github.com` (a mirror, or a test server).
 
 ## version

@@ -2342,6 +2342,9 @@
   .set-banner.err{border-color:var(--danger-line);background:var(--danger-soft)}
   .set-banner svg.ic{margin-top:2px;color:var(--warn)}
   .set-banner.err svg.ic{color:var(--danger)}
+  .set-banner.ok{border-color:var(--border);background:var(--surface-2)}
+  .set-banner.ok svg.ic{color:var(--ok)}
+  .set-banner .upd-acts{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
   .set-nomatch{padding:2.5rem 1rem;text-align:center;font-size:13px;color:var(--text-3)}
 
   /* Advanced: the whole file as JSON. */
@@ -4222,9 +4225,12 @@
                   title="Step through provider, model, profile, MCP servers, memory and safety"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span class="lbl">Run setup</span></button>
           <button type="button" class="icon-btn" id="config-reload"
                   title="Load config.json from the server again"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span class="lbl">Reload</span></button>
+          <button type="button" class="icon-btn" id="update-check"
+                  title="Ask GitHub for the latest PasClaw release, and install it"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="lbl">Check for updates</span></button>
         </div>
       </div>
       <div class="set-main" id="set-main">
+        <div class="set-banners" id="set-update" hidden aria-live="polite"></div>
         <div class="set-banners" id="set-banners"></div>
         <div class="set-form" id="config-form"><div class="empty-pane">Loading settings…</div></div>
         <div class="set-raw" id="set-raw" hidden>
@@ -10670,7 +10676,130 @@ function settingsInit() {
   };
   window.addEventListener("beforeunload", e => { if (dirtyCount()) { e.preventDefault(); e.returnValue = ""; } });
   load();
+  updCheck(false);
 }
+
+/* ===== Update: GET/POST /v1/update, POST /v1/update/restart =====
+   `pasclaw update` from the page. Settings asks once when it is first
+   opened and shows a banner only when there is something newer; "Check for
+   updates" asks again and says either way. Update installs the platform's
+   release asset on the PasClaw machine (the gateway checks its sha256);
+   on Linux the binary is replaced and Restart starts it in the same
+   process, then the page reloads once the gateway answers again; on
+   Windows the installer opens on that machine. Where this PasClaw cannot
+   replace itself -- a container, whose binary comes from its image -- the
+   banner says how it is updated instead. */
+const upd = { busy: false };
+function updEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function updIc(name) { const t = document.createElement("template"); t.innerHTML = icon(name); return t.content.firstChild; }
+function updBanner(cls, iconName, body) {
+  const box = $("#set-update");
+  const b = updEl("div", "set-banner" + (cls ? " " + cls : ""));
+  b.append(updIc(iconName), body);
+  box.replaceChildren(b);
+  box.hidden = false;
+  return b;
+}
+async function updCheck(manual) {
+  if (upd.busy) return;
+  const btn = $("#update-check");
+  if (manual) btn.disabled = true;
+  let j = null, err = "";
+  try {
+    const r = await gwFetch("/v1/update", { cache: "no-store" });
+    j = await r.json();
+    if (!r.ok) err = j.error || ("HTTP " + r.status);
+    else if (j.error) err = j.error;
+  } catch (e) { err = String((e && e.message) || e); }
+  if (manual) btn.disabled = false;
+  if (err) {
+    if (manual) updBanner("err", "alert", updEl("div", null, "Couldn't check for updates: " + err));
+    return;
+  }
+  if (!j.available) {
+    if (manual) updBanner("ok", "check", updEl("div", null, "PasClaw " + j.current + " is up to date (the latest release is " + j.latest + ")."));
+    else $("#set-update").hidden = true;
+    return;
+  }
+  updPaintAvailable(j);
+}
+function updPaintAvailable(j) {
+  const t = updEl("div");
+  t.append(updEl("b", null, "PasClaw " + j.latest + " is out"), document.createTextNode(" — this is " + j.current + ". "));
+  if (j.release_url) {
+    const a = updEl("a", null, "What's new");
+    a.href = j.release_url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    t.append(a);
+  }
+  if (j.can_install) {
+    const acts = updEl("div", "upd-acts");
+    const go = updEl("button", "primary", "Update now");
+    go.type = "button"; go.id = "update-install";
+    go.addEventListener("click", () => updInstall(j));
+    acts.append(go);
+    t.append(acts);
+  } else if (j.blocker) {
+    t.append(updEl("div", "set-desc", "It is not installed from here: " + j.blocker + "."));
+  }
+  updBanner("", "download", t);
+}
+async function updInstall(j) {
+  if (upd.busy) return;
+  if (!confirm("Install PasClaw " + j.latest + " on the machine PasClaw runs on?\n\n" +
+               "It downloads " + (j.asset || "the release") + " and checks its sha256. " +
+               "On Linux PasClaw then needs a restart, which stops any turn that is running.")) return;
+  upd.busy = true;
+  const go = $("#update-install");
+  if (go) { go.disabled = true; go.textContent = "Installing…"; }
+  let r, k = {};
+  try {
+    r = await gwFetch("/v1/update", { method: "POST" });
+    k = await r.json();
+  } catch (e) { k = { error: String((e && e.message) || e) }; r = { ok: false }; }
+  upd.busy = false;
+  if (!r.ok || !k.ok) {
+    updBanner("err", "alert", updEl("div", null, "The update was not installed: " + (k.error || "no answer") + "."));
+    return;
+  }
+  const t = updEl("div");
+  t.append(updEl("b", null, "Installed PasClaw " + k.version + "."), document.createTextNode(" "));
+  if (k.installer) {
+    t.append(document.createTextNode("The installer is open on the machine PasClaw runs on: finish it there."));
+  } else if (k.restart) {
+    t.append(document.createTextNode("Restart PasClaw to run it. A turn running now is stopped."));
+    const acts = updEl("div", "upd-acts");
+    const rs = updEl("button", "primary", "Restart now");
+    rs.type = "button"; rs.id = "update-restart";
+    rs.addEventListener("click", updRestart);
+    acts.append(rs);
+    t.append(acts);
+  } else {
+    t.append(document.createTextNode("Restart PasClaw the way you started it to run it."));
+  }
+  updBanner("ok", "check", t);
+}
+async function updRestart() {
+  const rs = $("#update-restart");
+  if (rs) { rs.disabled = true; rs.textContent = "Restarting…"; }
+  let r;
+  try { r = await gwFetch("/v1/update/restart", { method: "POST" }); } catch (e) { r = null; }
+  if (!r || r.status !== 202) {
+    let msg = "no answer";
+    try { msg = (await r.json()).error || msg; } catch {}
+    updBanner("err", "alert", updEl("div", null, "PasClaw did not restart: " + msg + "."));
+    return;
+  }
+  /* The gateway goes away for a moment and comes back as the new binary;
+     the page reloads once it answers again. */
+  await new Promise(res => setTimeout(res, 1500));
+  const t0 = Date.now();
+  while (Date.now() - t0 < 60000) {
+    try { if ((await fetch("/v1/health", { cache: "no-store" })).ok) { location.reload(); return; } } catch {}
+    await new Promise(res => setTimeout(res, 500));
+  }
+  updBanner("err", "alert", updEl("div", null, "PasClaw has not answered since the restart. Reload the page when it is back."));
+}
+$("#update-check").addEventListener("click", () => updCheck(true));
 
 /* ===== Loaders for the read-only tabs (lazy-bound on first show) ===== */
 const tabLoaders = {
