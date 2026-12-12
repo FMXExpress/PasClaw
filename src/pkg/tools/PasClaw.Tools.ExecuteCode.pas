@@ -479,7 +479,7 @@ var
 
   function IsIdentStart(const S: string; At: Integer): Boolean;
   begin
-    Result := (At <= Length(S)) and (S[At] in ['a'..'z', 'A'..'Z', '_']);
+    Result := (At <= Length(S)) and CharInSet(S[At], ['a'..'z', 'A'..'Z', '_']);
   end;
 
   function PyLine(const S: string): Boolean;

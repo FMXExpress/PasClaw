@@ -2411,8 +2411,11 @@ begin
      of this origin could read the stored token -- is what the sandbox
      below takes away: the answer carries CSP `sandbox`, so the document is
      an opaque origin even opened top-level, with no reach into this
-     origin's storage or its API. *)
-  KeyedNoBearer := (not FAppsOnly) and (GetEffectiveGatewayToken(FCfg) <> '') and
+     origin's storage or its API. Not when an apps listener runs
+     (--apps-port): the clients frame apps from there, and the main port
+     keeps wanting the token as it always has. *)
+  KeyedNoBearer := (not FAppsOnly) and (AppsOrigin = '') and
+                   (GetEffectiveGatewayToken(FCfg) <> '') and
                    ((ARequest.Command = 'GET') or (ARequest.Command = 'HEAD')) and
                    IsKeyedAppPath(Doc);
   if (not (FAppsOnly and

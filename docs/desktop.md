@@ -722,8 +722,8 @@ is the one request a token-less gateway does not refuse for its origin, and its 
 **On a gateway with a token** the key is the credential for those files. A
 frame cannot send the bearer, so without `--apps-port` no client could show
 an app -- and a gateway behind one proxied port, a hosted one, has no second
-port to give. So on the main port a `GET` (or `HEAD`) under a valid keyed
-path is served without the bearer, and only that: the plain
+port to give. So on the main port of a gateway with no apps listener, a `GET` (or
+`HEAD`) under a valid keyed path is served without the bearer, and only that: the plain
 `/apps/<project>/`, a wrong key, one project's key on another, a `POST`, a
 `..` out of the path and every API route still want the token. What the
 token also guarded -- app code opened as a page of the gateway's origin
