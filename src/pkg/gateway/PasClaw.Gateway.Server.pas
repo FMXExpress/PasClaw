@@ -2287,7 +2287,7 @@ var
   ResponseStarted: Boolean;
   HttpSpan: TOtelSpan;
   ParentTP, LocalRefusal, FetchSite, RefusalOrigin: string;
-  AppFrame: Boolean;
+  AppFrame, KeyedNoBearer: Boolean;
 begin
   Doc := ARequest.Document;
   IsChatCompletionsStream := False;
@@ -2400,9 +2400,25 @@ begin
      main listener is untouched -- there these same paths still require the
      bearer. Operators who need the apps origin private keep it on
      localhost or in front of their own proxy auth. *)
+  (* And on the main listener of a gateway WITH a token, the app frame's
+     keyed URL. A frame cannot send the bearer, so without --apps-port the
+     web UI's App pane and the desktop could show no app at all -- and a
+     gateway behind one proxied port (a hosted one) has no second port to
+     give. The key is the credential here: only the operator's UI is handed
+     it (GET /v1/apps/<p>, behind the token), it opens that one project's
+     app files and nothing else, GET and HEAD only, and a wrong key is a
+     404. What the token also protected -- that app code opened as a page
+     of this origin could read the stored token -- is what the sandbox
+     below takes away: the answer carries CSP `sandbox`, so the document is
+     an opaque origin even opened top-level, with no reach into this
+     origin's storage or its API. *)
+  KeyedNoBearer := (not FAppsOnly) and (GetEffectiveGatewayToken(FCfg) <> '') and
+                   ((ARequest.Command = 'GET') or (ARequest.Command = 'HEAD')) and
+                   IsKeyedAppPath(Doc);
   if (not (FAppsOnly and
            (HasPrefix(Doc, '/apps/') or HasPrefix(Doc, '/pages/') or
             IsAppScopedPath(Doc))))
+     and not KeyedNoBearer
      and (not CheckGatewayAuth(GetEffectiveGatewayToken(FCfg),
                             ARequest.Command, Doc,
                             ARequest.RawHeaders.Values['Authorization'],
@@ -2429,6 +2445,11 @@ begin
     answer varies by Origin. }
   if AppFrame then
     AResponse.CustomHeaders.AddValue('Access-Control-Allow-Origin', 'null');
+  { The keyed app file served without the bearer (above): sandboxed as the
+    UIs frame it, whoever opens it -- a top-level tab included. }
+  if KeyedNoBearer then
+    AResponse.CustomHeaders.AddValue('Content-Security-Policy',
+      'sandbox allow-scripts allow-forms allow-pointer-lock');
 
   { MCP-only listener: when this gateway was spun up as the
     --mcp-port companion, the only routes it honours are the
