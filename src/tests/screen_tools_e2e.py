@@ -121,7 +121,9 @@ class FakeDesktop:
         self.client = None
         self.requests = []      # screen_request events addressed to us
         self.asks = []          # permission_request events
-        self.ask_answer = "deny"
+        # Every desktop sees every question; only the one that offers its
+        # screen answers here, or two answers would race for each question.
+        self.ask_answer = "deny" if screen else None
         self.screen_answer = {"ok": True}
         self.resp = None
         self.ready = threading.Event()
@@ -165,7 +167,7 @@ class FakeDesktop:
                         ans["text"] = "SCREEN do=%s args=%s" % (ev.get("do"), json.dumps(ev.get("args"), sort_keys=True))
                     threading.Thread(target=self.post, daemon=True,
                                      args=("/v1/desktop/screen/" + ev["id"], ans)).start()
-                elif t == "permission_request":
+                elif t == "permission_request" and self.ask_answer is not None:
                     ask = ev.get("ask") or {}
                     self.asks.append(ask)
                     threading.Thread(target=self.post, daemon=True,
@@ -302,7 +304,7 @@ def main():
             fail("the second click was not asked: %r" % desk.asks)
         clicks = [r for r in desk.requests if r.get("do") == "click"]
         if len(clicks) != 1 or clicks[0].get("args", {}).get("name") != "Send":
-            fail("an allowed click did not reach the desktop: %r" % desk.requests)
+            fail("an allowed click did not reach the desktop: %r asks=%r body=%s" % (desk.requests, desk.asks, body[:500]))
         if "SCREEN do=click" not in body:
             fail("the click's answer did not reach the model: " + body[:400])
         ok("allowed, the click reaches the desktop and its answer reaches the model")
