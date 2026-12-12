@@ -18,8 +18,8 @@ name: Release artifacts
 #         PasClaw-x86.exe   (the Win32 build)
 #      The Linux tarball needs no attachments -- CI builds it.
 #   3. Publishing the release triggers this workflow, which attaches:
-#         PasClaw-<ver>-x64-setup.exe
-#         PasClaw-<ver>-x86-setup.exe
+#         PasClaw-<ver>-x64-setup.zip   (the installer, zipped: see below)
+#         PasClaw-<ver>-x86-setup.zip
 #         pasclaw-<ver>-linux-x86_64.tar.gz
 #      (Re-run manually via "Run workflow" and pass the tag if needed.)
 #   4. Nothing here writes the Release's description. Put the notes in
@@ -131,14 +131,42 @@ jobs:
           }
           Get-ChildItem installer\Output
 
-      - name: Upload installers to the release
+      - name: Upload the installers to the release, zipped
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem installer\Output\*.exe | ForEach-Object { $_.FullName }
-          if ($files) { gh release upload '${{ needs.meta.outputs.tag }}' @files --clobber }
-          else { throw "no installers were produced" }
+          # Zipped, like the portable exe below. The installers are not
+          # code-signed, and browsers warn hard on downloading an unsigned
+          # .exe ("isn't commonly downloaded" / "could harm your device"); a
+          # .zip draws far less of that. Windows still shows its SmartScreen
+          # prompt when the extracted setup is run -- only signing changes
+          # that. Each zip holds the one setup exe under its own name:
+          #   PasClaw-<ver>-<arch>-setup.exe -> PasClaw-<ver>-<arch>-setup.zip
+          $tag = '${{ needs.meta.outputs.tag }}'
+          $exes = @(Get-ChildItem installer\Output\*.exe)
+          if ($exes.Count -eq 0) { throw "no installers were produced" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zips = @()
+          foreach ($e in $exes) {
+            $zip = Join-Path (Resolve-Path dist) ($e.BaseName + '.zip')
+            if (Test-Path $zip) { Remove-Item $zip -Force }
+            Compress-Archive -Path $e.FullName -DestinationPath $zip
+            $zips += $zip
+          }
+          gh release upload $tag @zips --clobber
+          if ($LASTEXITCODE -ne 0) { throw "uploading the installer zips failed" }
+          # A bare setup .exe left by an earlier run (every release before
+          # this change, or a re-run of one): the zip replaces it. Only names
+          # that exist are deleted, so a fresh release is a no-op here.
+          $assets = @(gh release view $tag --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) { throw "could not read assets for release $tag" }
+          foreach ($e in $exes) {
+            if ($assets -contains $e.Name) {
+              gh release delete-asset $tag $e.Name --yes
+              if ($LASTEXITCODE -ne 0) { throw "removing the bare $($e.Name) failed" }
+            }
+          }
 
       - name: Publish the self-contained exe as a portable zip
         shell: pwsh
@@ -149,7 +177,7 @@ jobs:
           # no-installer PasClaw. Ship it zipped (browsers/AV are happier with a
           # .zip than a bare .exe) as PasClaw-<ver>-<arch>-portable.zip, and
           # remove the raw upload name so the release lists intentional downloads
-          # (setup + portable) rather than the CI input.
+          # (setup zip + portable zip) rather than the CI input.
           $tag = '${{ needs.meta.outputs.tag }}'
           $ver = '${{ needs.meta.outputs.version }}'
           # Snapshot the assets BEFORE we delete, so the delete is conditional on

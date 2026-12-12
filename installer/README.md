@@ -12,7 +12,7 @@ So the installer ships just the exe plus `LICENSE`, `README.md`, and `docs\`. Th
 
 > The FPC build links `libsqlite3` dynamically and would need `sqlite3.dll`; this installer targets the **Delphi Release** build, which does not.
 
-There is a **separate installer per architecture** — `PasClaw-<version>-x64-setup.exe` and `PasClaw-<version>-x86-setup.exe`.
+There is a **separate installer per architecture** — `PasClaw-<version>-x64-setup.exe` and `PasClaw-<version>-x86-setup.exe`. A release ships each one zipped, as `PasClaw-<version>-x64-setup.zip` / `-x86-setup.zip`: the installers are not code-signed, and browsers warn far harder about downloading an unsigned `.exe` than a `.zip`. Windows still shows its SmartScreen prompt when the unzipped setup is run; only signing removes that.
 
 **Windows on ARM:** the x64 installer is marked `x64compatible`, so it also
 installs and runs on Windows on ARM through the OS's built-in x64 emulation.
@@ -78,13 +78,14 @@ and CI turns those exes into the two setup installers.
    about the missing one.
 3. Publishing the release runs the workflow. It downloads those exes, installs
    Inno Setup via Chocolatey, runs `iscc` with the matching `/DArch` + version,
-   and uploads `PasClaw-<version>-x64-setup.exe` /
-   `PasClaw-<version>-x86-setup.exe` back to the same release.
+   zips each installer, and uploads `PasClaw-<version>-x64-setup.zip` /
+   `PasClaw-<version>-x86-setup.zip` back to the same release (removing a bare
+   `-setup.exe` an earlier run left there).
 4. Because the Delphi build is self-contained, the same exe is also a working
    no-installer binary. The job zips it up as
    `PasClaw-<version>-x64-portable.zip` (and `-x86-`, each holding `PasClaw.exe`)
    and **removes the raw `PasClaw-x64.exe` / `PasClaw-x86.exe` upload name**, so
-   the finished release lists intentional downloads (setup + portable zip)
+   the finished release lists intentional downloads (setup zip + portable zip)
    instead of the CI input. A re-run can still find the binary — it falls back to
    the portable zip (extracting the exe) when the raw name is gone.
 
