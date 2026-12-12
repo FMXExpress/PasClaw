@@ -11,7 +11,11 @@ A copy of the binary is updated, never the build itself. Checked:
   - a sha256 digest the download does not match stops it, binary untouched;
   - a release already installed (or older) downloads nothing;
   - a release without this platform's asset says so and changes nothing;
-  - a failed download changes nothing.
+  - a failed download changes nothing;
+  - the work folder, seen while the download is served, is new, randomly
+    named and readable only by this user (0700): a predictable name
+    another user could make first would let them plant the `pasclaw`
+    that gets installed.
 
 usage: update_e2e.py <pasclaw-binary>
 """
@@ -21,6 +25,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import stat
@@ -30,7 +35,7 @@ import tarfile
 import tempfile
 import threading
 
-STATE = {"release": None, "files": {}, "downloads": 0}
+STATE = {"release": None, "files": {}, "downloads": 0, "tmp": None, "seen": []}
 
 
 def fail(msg, out=None):
@@ -68,6 +73,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(200, json.dumps(STATE["release"]).encode(), "application/json")
         elif self.path.startswith("/dl/") and self.path[4:] in STATE["files"]:
             STATE["downloads"] += 1
+            # The work folder as it stands while pasclaw downloads into it.
+            STATE["seen"].append([(n, os.lstat(os.path.join(STATE["tmp"], n)).st_mode)
+                                  for n in os.listdir(STATE["tmp"])])
             self.send(200, STATE["files"][self.path[4:]], "application/octet-stream")
         else:
             self.send(404, b'{"message":"Not Found"}', "application/json")
@@ -107,6 +115,7 @@ def main():
         home = os.path.join(work, "home")
         for d in (bindir, tmp, home):
             os.makedirs(d)
+        STATE["tmp"] = tmp
         target = os.path.join(bindir, "pasclaw")
         shutil.copy2(src_bin, target)
         original = open(target, "rb").read()
@@ -212,6 +221,13 @@ def main():
             fail("leftovers after the update: %s" % os.listdir(tmp), out)
         ok("updated: byte-exact, executable, sha256 checked, nothing left behind")
 
+        work_dirs = STATE["seen"][-1]
+        if (len(work_dirs) != 1 or not re.fullmatch(r"pasclaw-update-[0-9a-f]{24}", work_dirs[0][0])
+                or not stat.S_ISDIR(work_dirs[0][1]) or stat.S_IMODE(work_dirs[0][1]) != 0o700):
+            fail("the work folder should be one new pasclaw-update-<random> dir, mode 0700: %s"
+                 % [(n, oct(m)) for n, m in work_dirs], out)
+        ok("the work folder is %s..., mode 0700" % work_dirs[0][0][:20])
+
         # No digest listed: still installs, without claiming a check.
         shutil.copy2(src_bin, target)
         release("v99.0.0", [asset(name, tgz, digest=False)])
@@ -219,6 +235,10 @@ def main():
         if code != 0 or open(target, "rb").read() != payload or "sha256" in out:
             fail("an asset without a digest should install, unchecked", out)
         ok("an asset without a digest installs, no check claimed")
+        names = set(n for seen in STATE["seen"] for n, _ in seen)
+        if len(names) != len(STATE["seen"]):
+            fail("each update should use a new work folder name: %s" % sorted(names))
+        ok("each of the %d downloads used a new work folder name" % len(names))
     finally:
         srv.shutdown()
         shutil.rmtree(work, ignore_errors=True)

@@ -26,7 +26,6 @@ implementation
 
 uses
   SysUtils,
-  {$IFNDEF FPC}System.IOUtils,{$ENDIF}
   PasClaw.Config,
   PasClaw.CliUI,
   PasClaw.Logger,
@@ -46,15 +45,6 @@ begin
   Owner := Copy(Slug, 1, p - 1);
   Repo  := Copy(Slug, p + 1, MaxInt);
   Result := (Owner <> '') and (Repo <> '');
-end;
-
-function TempRoot: string;
-begin
-  {$IFDEF FPC}
-  Result := GetTempDir;
-  {$ELSE}
-  Result := TPath.GetTempPath;
-  {$ENDIF}
 end;
 
 function Cmd_Update_Run(const Argv: array of string): Integer;
@@ -127,14 +117,11 @@ begin
   if CheckOnly then Exit(0);
 
   BinPath := ParamStr(0);
-  { A fixed archive name in a fresh folder: the asset name comes from
-    the release and never becomes part of a path. }
-  WorkDir := IncludeTrailingPathDelimiter(TempRoot) +
-             'pasclaw-update-' + NormalizeVersion(Info.TagName) + '-' +
-             FormatDateTime('yyyymmdd-hhnnsszzz', Now);
-  if not ForceDirectories(WorkDir) then
+  { A fixed archive name in a new private folder: the asset name comes
+    from the release and never becomes part of a path. }
+  if not CreatePrivateWorkDir(WorkDir, Err) then
   begin
-    PrintLn(Ansi.Red + '  cannot create ' + WorkDir + Ansi.Reset);
+    PrintLn(Ansi.Red + '  ' + Err + Ansi.Reset);
     Exit(1);
   end;
   if SameText(ExtractFileExt(Info.AssetName), '.zip') then

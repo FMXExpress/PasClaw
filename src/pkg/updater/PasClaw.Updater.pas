@@ -67,6 +67,10 @@ function DownloadAsset(const URL, DestPath, Digest: string;
   elsewhere) over TargetBinary. Done says what happened, for the user. }
 function InstallUpdate(const Archive, TargetBinary: string;
                        out Done, ErrMsg: string): Boolean;
+{ A new folder for one update's files, under the temp folder: a random
+  name, made in one step that fails when the name exists, readable only
+  by this user (0700 on POSIX; Windows' %TEMP% is the user's own). }
+function CreatePrivateWorkDir(out Dir, ErrMsg: string): Boolean;
 { Delete Dir and everything under it. }
 function RemoveTree(const Dir: string): Boolean;
 
@@ -76,8 +80,10 @@ uses
   Classes,
   { No Winapi.Windows: its DeleteFile and FindClose would hide SysUtils'. }
   {$IFDEF FPC}{$IFDEF UNIX} BaseUnix, {$ENDIF}{$ENDIF}
+  {$IFNDEF FPC} System.IOUtils, {$ENDIF}
   {$IFNDEF FPC}{$IFDEF POSIX} Posix.SysStat, Posix.UniStd, Posix.Errno, {$ENDIF}{$ENDIF}
   PasClaw.Crypto.HMAC,
+  PasClaw.Crypto.Random,
   PasClaw.Platform,
   PasClaw.Providers.HTTP,
   PasClaw.Skills.Zip;
@@ -416,6 +422,57 @@ begin
     Checked := True;
   end;
   Result := True;
+end;
+
+function TempRoot: string;
+begin
+  {$IFDEF FPC}
+  Result := GetTempDir;
+  {$ELSE}
+  Result := TPath.GetTempPath;
+  {$ENDIF}
+end;
+
+(* Not a predictable name made with ForceDirectories: on a shared /tmp
+   another user could create that folder first, with their own `pasclaw`
+   in it where the extracted one is looked for, and ForceDirectories
+   takes a folder that is already there. (Codex P1 on PR #719.) *)
+function CreatePrivateWorkDir(out Dir, ErrMsg: string): Boolean;
+var
+  Tries: Integer;
+  Name: string;
+begin
+  Dir := '';
+  ErrMsg := '';
+  Result := False;
+  for Tries := 1 to 5 do
+  begin
+    try
+      Name := IncludeTrailingPathDelimiter(TempRoot) + 'pasclaw-update-' +
+              BytesToHexLower(GetRandomBytes(12));
+    except
+      on E: Exception do
+      begin
+        ErrMsg := E.Message;
+        Exit;
+      end;
+    end;
+    { CreateDir is mkdir / CreateDirectory: it fails when the name exists,
+      a symlink included. Nobody else can write into it even before the
+      chmod (the umask leaves at most 0755). }
+    if CreateDir(Name) then
+    begin
+      {$IFDEF FPC}{$IFDEF UNIX}
+      FpChmod(Name, &700);
+      {$ENDIF}{$ENDIF}
+      {$IFNDEF FPC}{$IFDEF POSIX}
+      Posix.SysStat.chmod(PAnsiChar(UTF8String(Name)), $1C0);  { 0700 }
+      {$ENDIF}{$ENDIF}
+      Dir := Name;
+      Exit(True);
+    end;
+  end;
+  ErrMsg := 'cannot create a private folder in ' + TempRoot;
 end;
 
 function RemoveTree(const Dir: string): Boolean;
