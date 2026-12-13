@@ -131,6 +131,21 @@ type
 procedure SetActiveShellBackend(Backend: IShellBackend);
 function  GetActiveShellBackend: IShellBackend;
 
+{ True when tool commands run on this host: the local backend, or none set. }
+function ShellBackendIsLocal: Boolean;
+
+(* What the model is told about script interpreters. With commands run here,
+   the host's PATH (PasClaw.Utils.InterpretersNote). With another backend
+   they run in its container, whose PATH the host's says nothing about: say
+   so, and to check there first. It told the model the host's list under the
+   Docker backend too, so Python only in the container read as "do not call
+   it" (Codex review on #722). *)
+function ScriptInterpretersNote: string;
+
+{ True when Name is known to be there for tool commands: on the host's PATH
+  with the local backend; never known with another. }
+function ScriptInterpreterKnown(const Name: string): Boolean;
+
 { Convenience wrappers that dispatch through the active backend.
   Tool_Shell and Tool_ExecuteCode call these instead of the
   Platform.RunOneShot* primitives directly. SessionId carries
@@ -192,6 +207,7 @@ implementation
 
 uses
   SyncObjs,
+  PasClaw.Utils,      { InterpretersNote / InterpreterInstalled -- the host's PATH }
   PasClaw.Platform;   { used by the local-fallback path when no
                         backend is installed at call time -- keeps
                         legacy test paths working without changes }
@@ -215,6 +231,26 @@ end;
 function GetActiveShellBackend: IShellBackend;
 begin
   Result := GActive;
+end;
+
+function ShellBackendIsLocal: Boolean;
+begin
+  Result := (GActive = nil) or SameText(GActive.Name, 'local');
+end;
+
+function ScriptInterpretersNote: string;
+begin
+  if ShellBackendIsLocal then
+    Result := InterpretersNote
+  else
+    Result := 'Commands run in the ' + GActive.Name + ' shell backend, not on ' +
+      'this host: check an interpreter there (command -v python3) before ' +
+      'relying on it.';
+end;
+
+function ScriptInterpreterKnown(const Name: string): Boolean;
+begin
+  Result := ShellBackendIsLocal and InterpreterInstalled(Name);
 end;
 
 (* The configured shell timeout is applied HERE, not in RunOneShot.

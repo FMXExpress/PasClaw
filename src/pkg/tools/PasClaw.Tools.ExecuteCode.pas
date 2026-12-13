@@ -599,12 +599,12 @@ begin
       '"files"; ';
     { Name the interpreter only when it is there: in the Docker image there is
       no python3, and this used to send the model to it anyway. }
-    if InterpreterInstalled(Interp) then
+    if ScriptInterpreterKnown(Interp) or not ShellBackendIsLocal then
       ErrMsg := ErrMsg + 'to run ' + Foreign + ', write it with write_file and ' +
         'run it with shell_exec (e.g. ' + Interp + ' script.' +
         Copy('pyjs', 1 + 2 * Ord(Interp = 'node'), 2) + ').'
     else
-      ErrMsg := ErrMsg + Foreign + ' cannot run here: ' + InterpretersNote;
+      ErrMsg := ErrMsg + Foreign + ' cannot run here: ' + ScriptInterpretersNote;
     Exit;
   end;
   if ResolvedLang = 'powershell' then
@@ -767,18 +767,20 @@ begin
   { The example interpreter is one that is installed, and the line after it
     says which are: in the Docker image (bash and perl-base) the python3
     example sent the model to an interpreter that is not there. }
-  if InterpreterInstalled('python3') then
+  { With another shell backend nothing is known about its interpreters:
+    the usual example, and the note says to check. }
+  if ScriptInterpreterKnown('python3') or not ShellBackendIsLocal then
     Example := 'e.g. `python3 foo.py`, or a heredoc `python3 - <<''EOF''` ... `EOF`'
-  else if InterpreterInstalled('node') then
+  else if ScriptInterpreterKnown('node') then
     Example := 'e.g. `node foo.js`'
-  else if InterpreterInstalled('perl') then
+  else if ScriptInterpreterKnown('perl') then
     Example := 'e.g. `perl foo.pl`'
   else
     Example := 'when one is installed';
   T.Description := 'Run a multi-line SHELL script (bash or PowerShell -- set `lang`). ' +
                    'The body is shell, not program source: to run Python/Node/etc., ' +
                    'invoke the interpreter from the script -- ' + Example + '. ' +
-                   InterpretersNote + ' Good for loops, ' +
+                   ScriptInterpretersNote + ' Good for loops, ' +
                    'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
                    'combined stdout+stderr and exit code; same sandbox/denylist as ' +
                    'shell_exec -- in bash no $(...), backticks or ${...}; in ' +

@@ -32,6 +32,7 @@ uses
   PasClaw.Config,
   PasClaw.Tools.Sandbox,
   PasClaw.Utils,
+  PasClaw.Shell.Backend,
   PasClaw.Tools.ExecuteCode;
 
 procedure Fail_(const Msg: string);
@@ -218,6 +219,70 @@ begin
     ConfigureSandbox(Cfg.Sandbox, '');
     Cfg.Free;
     RemoveDir(D);
+  end;
+end;
+
+type
+  { A backend that runs nothing: only its name matters here. }
+  TFakeDockerBackend = class(TInterfacedObject, IShellBackend)
+    function Name: string;
+    function Describe: string;
+    procedure StartSession(const SessionId: string);
+    procedure CloseSession(const SessionId: string);
+    function Exec(const SessionId, Cmd, WorkDir: string; ExtraEnv: TStringList;
+      out Output: string): Integer;
+  end;
+
+function TFakeDockerBackend.Name: string;
+begin
+  Result := 'docker';
+end;
+
+function TFakeDockerBackend.Describe: string;
+begin
+  Result := 'docker (test)';
+end;
+
+procedure TFakeDockerBackend.StartSession(const SessionId: string);
+begin
+end;
+
+procedure TFakeDockerBackend.CloseSession(const SessionId: string);
+begin
+end;
+
+function TFakeDockerBackend.Exec(const SessionId, Cmd, WorkDir: string;
+  ExtraEnv: TStringList; out Output: string): Integer;
+begin
+  Output := '';
+  Result := 0;
+end;
+
+(* The interpreter line follows where commands run. With the local backend,
+   the host's PATH; with the Docker backend, commands run in its container,
+   whose PATH the host's says nothing about -- so no claim, and the model is
+   told to check there. It gave the host's list under Docker too (Codex
+   review on #722). *)
+procedure TestInterpretersFollowTheBackend;
+var
+  Fake: IShellBackend;
+  N, Err: string;
+begin
+  SetActiveShellBackend(nil);
+  AssertEqStr(ScriptInterpretersNote, InterpretersNote, 'local: the host''s PATH');
+  Fake := TFakeDockerBackend.Create;
+  SetActiveShellBackend(Fake);
+  try
+    N := ScriptInterpretersNote;
+    AssertContains(N, 'docker shell backend', 'docker: says where commands run');
+    AssertTrue(Pos('Not installed', N) = 0, 'docker: claims nothing missing (' + N + ')');
+    AssertTrue(Pos('installed here', N) = 0, 'docker: claims nothing installed');
+    AssertTrue(not ScriptInterpreterKnown('perl'), 'docker: no interpreter known');
+    SetupSandbox;
+    Tool_ExecuteCode('{"code":"import os\nimport sys\nprint(1)"}', Err);
+    AssertContains(Err, 'python3 script.py', 'docker: Python is pointed at python3, not refused as missing');
+  finally
+    SetActiveShellBackend(nil);
   end;
 end;
 
@@ -531,6 +596,7 @@ begin
   TestDenylistRejectsScriptBody;
   TestForeignLanguage;
   TestInterpretersNote;
+  TestInterpretersFollowTheBackend;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestMissingCodeArg;
