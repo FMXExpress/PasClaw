@@ -37,6 +37,8 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.Sandbox,
+  PasClaw.Tools.Shell,
+  PasClaw.Permissions,
   PasClaw.Agent.SpawnTypes,
   PasClaw.Agent.Subagent,
   PasClaw.Agent.SubagentBg;
@@ -134,7 +136,7 @@ begin
   Result := TToolRegistry.Create;
   AddPlain(Result, 'read_file');
   AddPlain(Result, 'write_file');
-  AddPlain(Result, 'shell_exec');
+  RegisterShellTool(Result);       { the real one: the build check runs it }
   AddPlain(Result, 'web_fetch');   { not one of the build loop's }
 end;
 
@@ -500,6 +502,78 @@ end;
 
 { ---- the build loop as a job, and its follow-up ---- }
 
+procedure TestBuildCheckGated;
+{ The BUILD command runs as a shell_exec call the loop makes: a rule that
+  denies shell_exec, or asks with nobody to ask, stops it -- and the model
+  is not sent back to find another command. }
+var
+  Cfg: TConfig;
+  R, Err: string;
+begin
+  Cfg := TConfig.Create;
+  try
+    SetPermissionRules(ParsePermissionRules(
+      '[{"tool":"shell_exec","resource":"test *","effect":"deny"}]', 'test'));
+    R := RunBuild(Cfg, 0, 'g1', Err);
+    AssertEqI(GCalls, 1, 'a denied BUILD command is not handed back');
+    AssertContains(R, 'PasClaw did not re-run the build', 'and the result says so');
+    AssertTrue(not FileExists(IncludeTrailingPathDelimiter(GProjDir) + 'ok.txt'), 'nothing ran');
+
+    SetPermissionRules(ParsePermissionRules(
+      '[{"tool":"shell_exec","effect":"ask"}]', 'test'));
+    R := RunBuild(Cfg, 0, 'g2', Err);
+    AssertEqI(GCalls, 1, 'an ask with nobody to answer it does not run either');
+    AssertContains(R, 'PasClaw did not re-run the build', 'reported');
+  finally
+    SetPermissionRules(nil);
+    Cfg.Free;
+  end;
+  WriteLn('  ok: the BUILD re-run meets the permission rules');
+end;
+
+procedure TestClaudeGitMount;
+{ A claude run in a linked worktree: its .git file points into the main
+  repository's .git, outside the mount -- that directory is mounted too. }
+var
+  Main, Wt, GitWt: string;
+  R: TClaudeRun;
+  A: TStringList;
+  All: string;
+  i: Integer;
+begin
+  Main := IncludeTrailingPathDelimiter(Root) + 'repo';
+  Wt := IncludeTrailingPathDelimiter(Root) + 'repo-worktrees' + PathDelim + 'feat';
+  GitWt := Main + PathDelim + '.git' + PathDelim + 'worktrees' + PathDelim + 'feat';
+  ForceDirectories(GitWt);
+  ForceDirectories(Wt);
+  WriteFileText(Wt + PathDelim + '.git', 'gitdir: ' + GitWt + #10);
+  WriteFileText(GitWt + PathDelim + 'commondir', '../..' + #10);
+  {$IFDEF MSWINDOWS}
+  AssertEqS(ClaudeGitMount(Wt, Wt), '', 'not on Windows');
+  {$ELSE}
+  AssertEqS(ClaudeGitMount(Wt, Wt), Main + PathDelim + '.git', 'the main .git, through commondir');
+  AssertEqS(ClaudeGitMount(Main, Main), '', 'a plain checkout: its .git is in the mount already');
+  ForceDirectories(Main + PathDelim + 'sub');
+  AssertEqS(ClaudeGitMount(Main + PathDelim + 'sub', Main + PathDelim + 'sub'),
+            Main + PathDelim + '.git', 'a base below the root: the .git above it');
+  AssertEqS(ClaudeGitMount(Root + PathDelim + 'apps', Root + PathDelim + 'apps'), '', 'no repository: nothing');
+  R := Default(TClaudeRun);
+  R.Base := Wt; R.Dir := Wt; R.Prompt := 'x'; R.ContainerName := 'c'; R.HomeDir := '/h';
+  R.Cfg := ClaudeSpawnConfig(nil);
+  A := TStringList.Create;
+  try
+    BuildClaudeArgv(R, A);
+    All := #10;
+    for i := 0 to A.Count - 1 do All := All + A[i] + #10;
+    AssertContains(All, #10'-v'#10 + Main + PathDelim + '.git:' + Main + PathDelim + '.git'#10,
+                   'the worktree''s git metadata is mounted at its own path');
+  finally
+    A.Free;
+  end;
+  {$ENDIF}
+  WriteLn('  ok: a claude run in a worktree gets its git metadata');
+end;
+
 procedure TestBuildBackground;
 var
   Reg: TToolRegistry;
@@ -709,6 +783,8 @@ begin
   TestConfigRoundTrip;
   TestSchemaAndRefusals;
   TestBuildLoopInline;
+  TestBuildCheckGated;
+  TestClaudeGitMount;
   TestBuildBackground;
   TestClaude;
   WriteLn('spawn_types_tests: all passed');

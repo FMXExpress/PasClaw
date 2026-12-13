@@ -36,7 +36,8 @@ uses
   SysUtils, Classes,
   PasClaw.Config,
   PasClaw.Tools.Types,
-  PasClaw.Tools.Registry;
+  PasClaw.Tools.Registry,
+  PasClaw.Tools.ToolLoop;   { TToolLoopRunFn -- the build check runs through the loop }
 
 type
   TSpawnType = (stDefault, stBuild, stClaude);
@@ -93,11 +94,15 @@ function ExtractBuildCommand(const Answer: string): string;
 
 type
   (* Checks a build loop's final answer (TToolLoopConfig.CheckAnswer):
-     re-runs its BUILD command in the project folder through the active
-     shell backend. A failure -- or no BUILD line, or a command the shell
-     refuses -- goes back to the model as one more turn, at most
-     MaxRounds times; after that the answer stands and Report says what
-     PasClaw saw. MaxRounds 0 never re-runs anything. *)
+     re-runs its BUILD command in the project folder as a shell_exec call
+     the loop makes (RunTool), so through every gate the model's own
+     shell_exec meets -- the permission rules and their ask, plan mode, the
+     denylist -- and the active shell backend. A failed build, or no BUILD
+     line, goes back to the model as one more turn, at most MaxRounds
+     times; after that the answer stands and Report says what PasClaw saw.
+     A command PasClaw may not run is reported, not handed back: the model
+     is not invited to word its way past a rule. MaxRounds 0 never re-runs
+     anything. *)
   TBuildLoopCheck = class
   private
     FDir, FSessionId: string;
@@ -106,7 +111,8 @@ type
     FVerified: Boolean;
   public
     constructor Create(const ADir, ASessionId: string; AMaxRounds: Integer);
-    function Check(const Answer: string; out Feedback: string): Boolean;
+    function Check(const Answer: string; const RunTool: TToolLoopRunFn;
+      out Feedback: string): Boolean;
     { One line for the result: what PasClaw re-ran and how it went; ''
       when it checked nothing. }
     property Report: string read FReport;
@@ -149,6 +155,13 @@ function RunClaudeBlocking(const R: TClaudeRun; TimeoutMs: Integer;
 procedure RemoveClaudeContainer(const Name: string);
 (* `docker` argv (without `docker`) for one `claude -p` run. *)
 procedure BuildClaudeArgv(const R: TClaudeRun; Args: TStrings);
+(* The git directory a run in Dir needs that the Base mount does not hold,
+   or '': Dir in a linked worktree (its `.git` is a file naming a directory
+   under the main repository's .git, which `commondir` leads back to), or
+   Base below the repository's root. Mounted at its own path, so the
+   worktree's references resolve in the container. POSIX only: a Windows
+   path cannot be mounted at itself. *)
+function ClaudeGitMount(const Base, Dir: string): string;
 (* What a run printed, made a result: Claude Code's answer and a footer
    (turns, cost, the session id to resume). Failed when the run did not
    answer -- its error, with a hint for a missing image or login. *)
@@ -165,8 +178,9 @@ uses
   PasClaw.Utils,            { ExeOnPath, Utf8SafeTruncate }
   PasClaw.Platform,         { RunArgvCapture }
   PasClaw.Crypto.Random,    { GetRandomBytes -- container names }
-  PasClaw.Tools.Sandbox,    { ShellAllowed, PathInsideDirectory }
-  PasClaw.Shell.Backend     { RunOneShotWithEnvViaBackend, the backend's name }
+  PasClaw.Tools.Sandbox,    { PathInsideDirectory }
+  PasClaw.Tools.Worktree,   { FindRepoRootOnDisk -- the git dir a claude run needs }
+  PasClaw.Shell.Backend     { the backend's name, for the build loop's prompt }
   {$IF DEFINED(FPC) AND DEFINED(UNIX) AND NOT DEFINED(FREEPASCALOS)}
   , BaseUnix                { FpGetuid / FpGetgid: the container runs as us }
   {$IFEND}
@@ -517,10 +531,12 @@ begin
   FMaxRounds := AMaxRounds;
 end;
 
-function TBuildLoopCheck.Check(const Answer: string; out Feedback: string): Boolean;
+function TBuildLoopCheck.Check(const Answer: string; const RunTool: TToolLoopRunFn;
+  out Feedback: string): Boolean;
 var
-  Cmd, Reason, Output: string;
-  Code: Integer;
+  Cmd, Output, Args, Line1: string;
+  Code, NL: Integer;
+  O: TJsonObject;
 begin
   Feedback := '';
   Result := True;
@@ -543,25 +559,34 @@ begin
     FReport := 'No clean build: the subagent said it could not build (BUILD: none).';
     Exit;
   end;
-  if not ShellAllowed(Cmd, Reason) then
-  begin
-    FReport := 'PasClaw did not re-run the build (' + Cmd + '): ' + Reason;
-    if FRounds >= FMaxRounds then Exit;
-    Inc(FRounds);
-    Feedback := 'PasClaw could not run your BUILD command: ' + Reason +
-                #10'Give a build command the shell allows, on the last line as before.';
-    Exit(False);
+  O := TJsonObject.Create;
+  try
+    O.PutStr('command', Cmd);
+    O.PutStr('cwd', FDir);
+    Args := O.ToJSON;
+  finally
+    O.Free;
   end;
   Output := '';
-  try
-    Code := RunOneShotWithEnvViaBackend(FSessionId, Cmd, FDir, nil, Output);
-  except
-    on E: Exception do
-    begin
-      Code := -1;
-      Output := E.Message;
-    end;
+  if not Assigned(RunTool) then
+  begin
+    FReport := 'PasClaw did not re-run the build (' + Cmd + '): nothing to run it with.';
+    Exit;
   end;
+  if not RunTool('shell_exec', Args, Output) then
+  begin
+    { Refused by a rule, an ask nobody granted, the denylist -- or no
+      shell_exec here at all. Said, not handed back. }
+    FReport := 'PasClaw did not re-run the build -- `' + Cmd + '`: ' +
+               OutputTail(Trim(Output), 600);
+    LogInfo('spawn build check: dir=%s not run: %s', [FDir, Copy(Output, 1, 200)]);
+    Exit;
+  end;
+  { shell_exec: "exit=N", then the cwd, then the output. }
+  Code := -1;
+  NL := Pos(#10, Output);
+  if NL > 0 then Line1 := Copy(Output, 1, NL - 1) else Line1 := Output;
+  if Copy(Line1, 1, 5) = 'exit=' then Code := StrToIntDef(Trim(Copy(Line1, 6, MaxInt)), -1);
   LogInfo('spawn build check: dir=%s exit=%d cmd=%s', [FDir, Code, Copy(Cmd, 1, 160)]);
   if Code = 0 then
   begin
@@ -687,13 +712,69 @@ begin
   {$ENDIF}
 end;
 
+function FirstLine(const Path: string): string;
+var
+  L: TStringList;
+begin
+  Result := '';
+  L := TStringList.Create;
+  try
+    try
+      L.LoadFromFile(Path);
+    except
+      Exit;
+    end;
+    if L.Count > 0 then Result := Trim(L[0]);
+  finally
+    L.Free;
+  end;
+end;
+
+function ClaudeGitMount(const Base, Dir: string): string;
+var
+  Root, G, Gd, Cd, B: string;
+begin
+  Result := '';
+  {$IFDEF MSWINDOWS}
+  Exit;
+  {$ENDIF}
+  Root := FindRepoRootOnDisk(Dir);
+  if Root = '' then Exit;
+  G := IncludeTrailingPathDelimiter(Root) + '.git';
+  if DirectoryExists(G) then
+    Gd := G
+  else if FileExists(G) then
+  begin
+    { "gitdir: <path>" -- relative to the worktree when not absolute }
+    Gd := FirstLine(G);
+    if not SameText(Copy(Gd, 1, 7), 'gitdir:') then Exit;
+    Gd := Trim(Copy(Gd, 8, MaxInt));
+    if (Gd = '') then Exit;
+    if Gd[1] <> PathDelim then Gd := IncludeTrailingPathDelimiter(Root) + Gd;
+    { a linked worktree's own dir sits under the main .git; commondir says where }
+    Cd := FirstLine(IncludeTrailingPathDelimiter(Gd) + 'commondir');
+    if Cd <> '' then
+    begin
+      if Cd[1] <> PathDelim then Cd := IncludeTrailingPathDelimiter(Gd) + Cd;
+      Gd := Cd;
+    end;
+  end
+  else
+    Exit;
+  Gd := ExcludeTrailingPathDelimiter(ExpandFileName(Gd));
+  if not DirectoryExists(Gd) then Exit;
+  B := ExcludeTrailingPathDelimiter(ExpandFileName(Base));
+  if SameFileName(Gd, B) or PathInsideDirectory(Gd, B) then Exit;
+  Result := Gd;
+end;
+
 procedure BuildClaudeArgv(const R: TClaudeRun; Args: TStrings);
 const
   PassEnv: array[0..2] of string = (
     'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL');
 var
   i: Integer;
-  Model, Prompt: string;
+  Model, Prompt, GitDir: string;
 begin
   Args.Add('run');
   Args.Add('--rm');
@@ -706,6 +787,13 @@ begin
   end;
   Args.Add('-v');
   Args.Add(R.Base + ':' + InContainer(R.Base, R.Base));
+  { git: a worktree's metadata lives in the main repository's .git }
+  GitDir := ClaudeGitMount(R.Base, R.Dir);
+  if GitDir <> '' then
+  begin
+    Args.Add('-v');
+    Args.Add(GitDir + ':' + GitDir);
+  end;
   Args.Add('-v');
   Args.Add(R.HomeDir + ':/claude-home');
   Args.Add('-e');
