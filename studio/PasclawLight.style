@@ -5980,6 +5980,12 @@ object TStyleContainer
         YRadius = 2.000000000000000000
       end
     end
+    object TLabel
+      StyleName = 'prompt'
+      Locked = True
+      Opacity = 0.500000000000000000
+      Visible = False
+    end
     object TPath
       StyleName = 'arrow'
       Align = Right

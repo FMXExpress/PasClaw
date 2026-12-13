@@ -319,7 +319,7 @@ full text. A list, because a model writes the keys of a free-form object as it
 likes: Gemini sent `index.html` as `index_html` and the app was refused for
 want of its entry. The older object form, `{"index.html": "..."}`, is still
 taken, and a key spelled like `index_html` (no `.`, an extension after the
-last `_`) is written as `index.html`, the answer's `note` saying so. `name`
+last `_`) is written as `index.html`, and so is the entry sent with no extension at all (`index` when the entry is `index.html` and is not sent too), the answer's `note` saying so. `name`
 may be left out in a conversation that is one project's -- the desktop's
 `desktop-<project>` chat, or one already linked to a project -- and `project`
 is taken for it. `run` and `build`

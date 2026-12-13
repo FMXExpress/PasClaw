@@ -49,6 +49,17 @@ begin
   end;
 end;
 
+procedure CheckContainer(const Mountinfo: string; Want: Boolean; const What: string);
+begin
+  if MountinfoSaysContainer(Mountinfo) = Want then
+    WriteLn('  ok: mountinfo of ' + What + ': container ' + BoolToStr(Want, True))
+  else
+  begin
+    WriteLn('FAIL: mountinfo of ' + What + ': want container ' + BoolToStr(Want, True));
+    Inc(Fails);
+  end;
+end;
+
 procedure Check(const A, B: string; Want: Integer);
 var
   Got: Integer;
@@ -94,6 +105,22 @@ begin
   CheckPick('-X64-SETUP.ZIP', 'PasClaw-0.1.6-x64-setup.zip', 'https://x/s64');
   CheckPick('', '', '');
   CheckPick('-linux-riscv64.tar.gz', '', '');
+  { The root filesystem says container: a hosted gateway's (containerd), a
+    Docker one, a podman one -- not a plain disk, nor an overlay that is
+    not a container's layers. }
+  CheckContainer('3089 2850 0:345 / / rw,relatime - overlay overlay rw,lowerdir=' +
+    '/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/13/fs,upperdir=' +
+    '/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/14/fs', True, 'containerd');
+  CheckContainer('612 580 0:52 / / rw,relatime master:309 - overlay overlay rw,lowerdir=' +
+    '/var/lib/docker/overlay2/l/ABC:/var/lib/docker/overlay2/l/DEF', True, 'docker');
+  CheckContainer('20 1 0:40 / / rw - overlay overlay rw,lowerdir=/home/u/.local/share/containers/storage/overlay/l/X',
+    True, 'podman');
+  CheckContainer('28 1 254:0 / / rw,relatime - ext4 /dev/vda rw,discard', False, 'a plain disk');
+  CheckContainer('25 1 0:22 / / rw - overlay overlay rw,lowerdir=/run/live/rootfs/filesystem.squashfs',
+    False, 'a live CD''s overlay');
+  CheckContainer('99 28 0:60 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A'#10 +
+    '28 1 254:0 / / rw,relatime - ext4 /dev/vda rw', False, 'a host running Docker (its own root is a disk)');
+
   { This build's own suffix is one of those (Linux CI) or none. }
   if (HostPlatformName = 'linux-x86_64') and (HostAssetSuffix <> '-linux-x86_64.tar.gz') then
   begin

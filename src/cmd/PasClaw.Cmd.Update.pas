@@ -51,14 +51,14 @@ function Cmd_Update_Run(const Argv: array of string): Integer;
 var
   i: Integer;
   CheckOnly, Checked: Boolean;
-  Owner, Repo, Err, Done: string;
+  Owner, Repo, Err, Done, Blocker: string;
   Info: TReleaseInfo;
-  Current, BinPath, WorkDir, Archive: string;
+  Current, BinPath: string;
   Cmp: Integer;
 begin
   CheckOnly := False;
-  Owner := 'FMXExpress';
-  Repo  := 'PasClaw';
+  Owner := DefaultUpdateOwner;
+  Repo  := DefaultUpdateRepo;
   i := 0;
   while i <= High(Argv) do
   begin
@@ -117,39 +117,22 @@ begin
   if CheckOnly then Exit(0);
 
   BinPath := ParamStr(0);
-  { A fixed archive name in a new private folder: the asset name comes
-    from the release and never becomes part of a path. }
-  if not CreatePrivateWorkDir(WorkDir, Err) then
+  Blocker := SelfUpdateBlocker(BinPath);
+  if Blocker <> '' then
   begin
+    PrintLn(Ansi.Yellow + '  ' + Blocker + Ansi.Reset);
+    Exit(1);
+  end;
+  PrintLn('  downloading...');
+  if not ApplyUpdate(Info, BinPath, Checked, Done, Err) then
+  begin
+    if Checked then PrintLn('  sha256 matches the release.');
     PrintLn(Ansi.Red + '  ' + Err + Ansi.Reset);
     Exit(1);
   end;
-  if SameText(ExtractFileExt(Info.AssetName), '.zip') then
-    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.zip'
-  else
-    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.tar.gz';
-  PrintLn('  downloading...');
-  if not DownloadAsset(Info.AssetUrl, Archive, Info.AssetDigest, Checked, Err) then
-  begin
-    PrintLn(Ansi.Red + '  download failed: ' + Err + Ansi.Reset);
-    RemoveTree(WorkDir);
-    Exit(1);
-  end;
   if Checked then PrintLn('  sha256 matches the release.');
+  PrintLn(Ansi.Green + '  ' + Info.TagName + ': ' + Done + Ansi.Reset);
   Result := 0;
-  if not InstallUpdate(Archive, BinPath, Done, Err) then
-  begin
-    PrintLn(Ansi.Red + '  install failed: ' + Err + Ansi.Reset);
-    Result := 1;
-  end
-  else
-    PrintLn(Ansi.Green + '  ' + Info.TagName + ': ' + Done + Ansi.Reset);
-  {$IFDEF MSWINDOWS}
-  { The installer runs from WorkDir; Windows clears %TEMP% in time. }
-  if Result <> 0 then RemoveTree(WorkDir);
-  {$ELSE}
-  RemoveTree(WorkDir);
-  {$ENDIF}
 end;
 
 end.

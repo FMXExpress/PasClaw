@@ -471,7 +471,7 @@ begin
   try
     Obj.PutStr('active_workspace', Name);
     EnsureDir(ExtractFileDir(GetConfigPath));
-    WriteFileText(GetConfigPath, Obj.ToJSON);
+    WriteFileTextAtomic(GetConfigPath, Obj.ToJSON);
   finally
     Obj.Free;
   end;
@@ -520,7 +520,7 @@ begin
     end;
     if Profile = '' then Map.Remove(Name)
     else Map.PutStr(Name, Profile);
-    WriteFileText(GetConfigPath, Root.ToJSON);
+    WriteFileTextAtomic(GetConfigPath, Root.ToJSON);
     Result := True;
   finally
     Root.Free;

@@ -186,7 +186,25 @@ async function startGateway(cfg, tag) {
     await page.selectOption("#ob-model-pick", "big-model");
     await page.selectOption("#ob2-provider", "vllm");
     if (await page.isVisible("#ob2-base")) fail("the same provider's second model asks for its URL again");
-    await page.fill("#ob2-model", "small-model");
+    /* The same provider's second model is picked from its list, as the
+       main one is -- a smaller tier picked already -- not typed. */
+    if (!(await page.isVisible("#ob2-model-pick")) || await page.isVisible("#ob2-model")) fail("the second model is not a list");
+    const opts2 = await page.$$eval("#ob2-model-pick option", os => os.map(o => o.value));
+    if (!opts2.includes("big-model") || !opts2.includes("small-model")) fail("the second model's list: " + JSON.stringify(opts2));
+    if ((await page.inputValue("#ob2-model-pick")) !== "small-model") fail("the smaller tier is not picked: " + await page.inputValue("#ob2-model-pick"));
+    await page.selectOption("#ob2-model-pick", { label: "Another model…" });
+    if (!(await page.isVisible("#ob2-model"))) fail("Another model… shows no field to type it");
+    await page.selectOption("#ob2-model-pick", "small-model");
+    if (await page.isVisible("#ob2-model")) fail("picking from the list again leaves the typed field");
+    /* Which model is picked first: a smaller tier of the same family. */
+    const guess = (list, main) => page.evaluate(([l, m]) => obGuessSmall(l.map(id => ({ id })), m), [list, main]);
+    const gem = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"];
+    if ((await guess(gem, "gemini-3.5-flash")) !== "gemini-3.5-flash-lite") fail("Gemini, main flash: " + await guess(gem, "gemini-3.5-flash"));
+    if ((await guess(gem, "gemini-3.5-pro")) !== "gemini-3.5-flash-lite") fail("Gemini, main pro: " + await guess(gem, "gemini-3.5-pro"));
+    if ((await guess(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"], "claude-opus-5-5")) !== "claude-haiku-5-5") fail("Anthropic: haiku");
+    if ((await guess(["gpt-5", "gpt-5-mini", "gpt-5-nano"], "gpt-5")) !== "gpt-5-mini") fail("OpenAI: mini first");
+    if ((await guess(["MiniMax-M2", "gpt-5", "gpt-5-mini"], "gpt-5")) !== "gpt-5-mini") fail("MiniMax is not a mini: " + await guess(["MiniMax-M2", "gpt-5", "gpt-5-mini"], "gpt-5"));
+    if ((await guess(["only-model"], "only-model")) !== "") fail("a list of one: nothing else to pick");
     await page.check("#ob2-fallback");
     await shot("2-model.png");
     await next();
@@ -195,7 +213,7 @@ async function startGateway(cfg, tag) {
     if (c.default_model !== "big-model" || c.providers.find(p => p.name === "vllm").model !== "big-model") fail("the model: " + c.default_model);
     if (!c.auto_router || c.auto_router.easy_provider !== "vllm" || c.auto_router.easy_model !== "small-model") fail("the router: " + JSON.stringify(c.auto_router));
     if (JSON.stringify(c.fallbacks) !== '["vllm"]' || JSON.stringify(c.fallback_models) !== '["small-model"]') fail("the fallbacks: " + JSON.stringify([c.fallbacks, c.fallback_models]));
-    ok("Model: the server's own list; big-model the default, small-model for simple turns and rate limits");
+    ok("Model: the server's own list for both; big-model the default, small-model (picked already, from the list) for simple turns and rate limits");
 
     /* ---- profile ---- */
     await until(async () => (await page.locator("#ob-profiles .ob-prof").count()) > 2, "the profile cards");
@@ -398,8 +416,14 @@ async function startGateway(cfg, tag) {
     /* ---- setup done elsewhere: neither web client opens it by itself ---- */
     const onb = await (await fetch(C.base + "/v1/onboarding")).json();
     if (!onb.done || onb.by !== "cli" || onb.usable) fail("GET /v1/onboarding: " + JSON.stringify(onb));
+    /* The chat list answers last, as it did when this flaked: drawing the
+       chat clears the transcript, and a note written before that was gone. */
+    await page.route("**/v1/sessions*", async r => { await sleep(800); await r.continue(); });
     await page.goto(C.base + "/");
     await until(async () => /No provider can be used yet/.test(await page.textContent("#log")), "the note on a set-up gateway with no provider");
+    await sleep(1200);
+    if (!/No provider can be used yet/.test(await page.textContent("#log"))) fail("the note was cleared by the chat drawn after it");
+    await page.unroute("**/v1/sessions*");
     if (await page.isVisible("#onboard-overlay")) fail("the web UI opened setup though the CLI did it");
     await page.goto(C.base + "/desktop");
     await until(() => page.evaluate(() => typeof WINS !== "undefined" && document.querySelector("#taskbar") !== null), "the desktop");

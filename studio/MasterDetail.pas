@@ -9,7 +9,7 @@ uses
   System.IOUtils, System.StrUtils, System.Math, System.DateUtils,
   FMX.Types, FMX.Controls, FMX.Forms,
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
-  FMX.Memo, FMX.Edit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
+  FMX.Memo, FMX.Edit, FMX.ComboEdit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText;
@@ -386,13 +386,19 @@ type
     FProviderCombo: TComboBox;
     FProviderFallbackCheck: TCheckBox;
     FProviderKeyEdit: TEdit;
-    FProviderModelEdit: TEdit;
+    { The model fields are typed or picked: a dropdown of the provider's
+      own models once it is saved (GET /v1/providers/<name>/models). }
+    FProviderModelEdit: TComboEdit;
+    FProviderModelIds: TTextArray;
+    FProviderModelIdsKind: string;
+    FProviderModelSeq: Integer;
     FProviderNotesLabel: TLabel;
     FProviderRouteCheck: TCheckBox;
     FProviderSecondaryBaseEdit: TEdit;
     FProviderSecondaryCombo: TComboBox;
     FProviderSecondaryKeyEdit: TEdit;
-    FProviderSecondaryModelEdit: TEdit;
+    FProviderSecondaryModelEdit: TComboEdit;
+    FProviderSecondaryModelSeq: Integer;
     FQueueLabel: TLabel;
     FRefreshButton: TButton;
     FRelayAutoRefreshCheck: TCheckBox;
@@ -1135,6 +1141,11 @@ type
     procedure ProviderComboChange(Sender: TObject);
     procedure ProviderSaveClick(Sender: TObject);
     procedure ProviderSecondaryComboChange(Sender: TObject);
+    procedure ProviderFillModels(Combo: TComboEdit; const Ids: TTextArray;
+      const Pick: string);
+    procedure ProviderLoadModels(Secondary: Boolean; const Name: string);
+    function ProviderSavedName(const Kind: string): string;
+    procedure ProviderSecondarySameModels;
     procedure QueueAssistantUpdate(const Text: string);
     procedure QueueLogAppend(const Text: string; Gen: Integer);
     procedure LogsStart;
@@ -10530,7 +10541,7 @@ begin
   Row.Height := ROW_BAR;
   SetControlMargins(Row, 0, GAP_S, 0, 0);
 
-  FProviderModelEdit := TEdit.Create(Self);
+  FProviderModelEdit := TComboEdit.Create(Self);
   FProviderModelEdit.Parent := Row;
   FProviderModelEdit.Align := TAlignLayout.Right;
   FProviderModelEdit.Width := 230;
@@ -10573,7 +10584,7 @@ begin
   FProviderSecondaryKeyEdit.TextPrompt := 'secondary key';
   SetControlMargins(FProviderSecondaryKeyEdit, GAP_S, 0, 0, 0);
 
-  FProviderSecondaryModelEdit := TEdit.Create(Self);
+  FProviderSecondaryModelEdit := TComboEdit.Create(Self);
   FProviderSecondaryModelEdit.Parent := Row;
   FProviderSecondaryModelEdit.Align := TAlignLayout.Right;
   FProviderSecondaryModelEdit.Width := 220;
@@ -12846,6 +12857,7 @@ begin
   finally
     Root.Free;
   end;
+  ProviderLoadModels(False, Kind);
   ProviderSecondaryComboChange(nil);
 end;
 
@@ -12879,6 +12891,13 @@ begin
   begin
     FProviderSecondaryModelEdit.Enabled := Kind <> '';
     if Kind = '' then
+    begin
+      Inc(FProviderSecondaryModelSeq);
+      ProviderFillModels(FProviderSecondaryModelEdit, nil, '');
+    end
+    else if SameAsPrimary then
+      { Picked again below, from the main list: what it held was another
+        provider's model. }
       FProviderSecondaryModelEdit.Text := '';
   end;
   if FProviderRouteCheck <> nil then
@@ -12929,6 +12948,226 @@ begin
   finally
     Root.Free;
   end;
+  { The second model's list: the main one's when the provider is the same,
+    with a smaller tier picked from it; else that provider's own. }
+  if SameAsPrimary then
+  begin
+    Inc(FProviderSecondaryModelSeq);
+    ProviderSecondarySameModels;
+  end
+  else
+    ProviderLoadModels(True, Kind);
+end;
+
+procedure TMasterDetailForm.ProviderFillModels(Combo: TComboEdit;
+  const Ids: TTextArray; const Pick: string);
+var
+  I: Integer;
+begin
+  if Combo = nil then
+    Exit;
+  Combo.Items.BeginUpdate;
+  try
+    Combo.Items.Clear;
+    for I := 0 to High(Ids) do
+      Combo.Items.Add(Ids[I]);
+  finally
+    Combo.Items.EndUpdate;
+  end;
+  Combo.ItemIndex := Combo.Items.IndexOf(Pick);
+  { Set last: an id that is not in the list stays as typed. }
+  Combo.Text := Pick;
+end;
+
+procedure TMasterDetailForm.ProviderLoadModels(Secondary: Boolean;
+  const Name: string);
+(* Fills a model field's dropdown with the provider's own models, as the
+   web wizard's pickers do: the gateway's discovery and cache, model ids
+   only. A provider that is not saved yet answers 404 and the field stays
+   typed; ProviderSaveClick loads again once it is. The model it is saved
+   with replaces the catalog's default when nothing was typed meanwhile. *)
+var
+  Base: string;
+  Before: string;
+  Combo: TComboEdit;
+  ProvName: string;
+  Seq: Integer;
+  SessionId: string;
+  Token: string;
+  UrlName: string;
+  IsSecondary: Boolean;
+begin
+  IsSecondary := Secondary;
+  if IsSecondary then
+    Combo := FProviderSecondaryModelEdit
+  else
+    Combo := FProviderModelEdit;
+  if Combo = nil then
+    Exit;
+  if IsSecondary then
+  begin
+    Inc(FProviderSecondaryModelSeq);
+    Seq := FProviderSecondaryModelSeq;
+  end
+  else
+  begin
+    Inc(FProviderModelSeq);
+    Seq := FProviderModelSeq;
+    FProviderModelIds := nil;
+    FProviderModelIdsKind := '';
+  end;
+  ProviderFillModels(Combo, nil, Combo.Text);
+  ProvName := Name;
+  if ProvName = '' then
+    Exit;
+  UrlName := ProviderSavedName(ProvName);
+  Before := Combo.Text;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+
+  TTask.Run(
+    procedure
+    var
+      Arr: TJSONArray;
+      I: Integer;
+      Id: string;
+      Ids: TTextArray;
+      ResponseText: string;
+      Root: TJSONValue;
+      Saved: string;
+      Status: Integer;
+      Value: TJSONValue;
+    begin
+      Ids := nil;
+      Saved := '';
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'GET',
+          '/v1/providers/' + UrlEncode(UrlName) + '/models', '', '',
+          'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          Root := TJSONObject.ParseJSONValue(ResponseText);
+          try
+            if Root is TJSONObject then
+            begin
+              Saved := JsonAsString(TJSONObject(Root), 'default_model');
+              Value := TJSONObject(Root).GetValue('models');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if Arr.Items[I] is TJSONObject then
+                  begin
+                    Id := JsonAsString(TJSONObject(Arr.Items[I]), 'id');
+                    if Id = '' then
+                      Continue;
+                    SetLength(Ids, Length(Ids) + 1);
+                    Ids[High(Ids)] := Id;
+                  end;
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+        end;
+      except
+        { The gateway is away: the field stays typed. }
+        Ids := nil;
+      end;
+
+      TThread.Queue(nil,
+        procedure
+        var
+          Pick: string;
+        begin
+          if IsSecondary then
+          begin
+            if Seq <> FProviderSecondaryModelSeq then
+              Exit;
+          end
+          else if Seq <> FProviderModelSeq then
+            Exit;
+          Pick := Combo.Text;
+          if (Pick = Before) and (Saved <> '') then
+            Pick := Saved;
+          ProviderFillModels(Combo, Ids, Pick);
+          if not IsSecondary then
+          begin
+            FProviderModelIds := Ids;
+            FProviderModelIdsKind := ProvName;
+            if SameText(ComboSelectedText(FProviderSecondaryCombo), ProvName) then
+              ProviderSecondarySameModels;
+          end;
+        end);
+    end);
+end;
+
+function TMasterDetailForm.ProviderSavedName(const Kind: string): string;
+{ The saved provider entry a catalog kind is: the one named after it (a save
+  here names it so), else the first of that kind (named in the web UI or
+  config.json), else the kind itself. }
+var
+  Arr: TJSONArray;
+  I: Integer;
+  Obj: TJSONObject;
+  Root: TJSONValue;
+  Value: TJSONValue;
+begin
+  Result := Kind;
+  if (Kind = '') or (FConfigSavedText = '') then
+    Exit;
+  Root := TJSONObject.ParseJSONValue(FConfigSavedText);
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    Value := TJSONObject(Root).GetValue('providers');
+    if not (Value is TJSONArray) then
+      Exit;
+    Arr := TJSONArray(Value);
+    for I := 0 to Arr.Count - 1 do
+      if (Arr.Items[I] is TJSONObject) and
+        SameText(JsonAsString(TJSONObject(Arr.Items[I]), 'name'), Kind) then
+        Exit;
+    for I := 0 to Arr.Count - 1 do
+      if Arr.Items[I] is TJSONObject then
+      begin
+        Obj := TJSONObject(Arr.Items[I]);
+        if SameText(JsonAsString(Obj, 'kind'), Kind) and
+          (JsonAsString(Obj, 'name') <> '') then
+        begin
+          Result := JsonAsString(Obj, 'name');
+          Exit;
+        end;
+      end;
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.ProviderSecondarySameModels;
+(* The same provider for both: the second model is picked from the main
+   model's list -- what was typed, else a smaller tier (GuessSmallModel,
+   the web wizard's obGuessSmall). Until that list is in, nothing: it calls
+   here when it comes. *)
+var
+  Main: string;
+  Pick: string;
+begin
+  if (FProviderSecondaryModelEdit = nil) or (FProviderModelEdit = nil) then
+    Exit;
+  if not SameText(FProviderModelIdsKind,
+    ComboSelectedText(FProviderSecondaryCombo)) then
+  begin
+    ProviderFillModels(FProviderSecondaryModelEdit, nil,
+      FProviderSecondaryModelEdit.Text);
+    Exit;
+  end;
+  Main := Trim(FProviderModelEdit.Text);
+  Pick := Trim(FProviderSecondaryModelEdit.Text);
+  if (Pick = '') or (Pick = Main) then
+    Pick := GuessSmallModel(FProviderModelIds, Main);
+  ProviderFillModels(FProviderSecondaryModelEdit, FProviderModelIds, Pick);
 end;
 
 procedure TMasterDetailForm.ProviderSaveClick(Sender: TObject);
@@ -13174,6 +13413,11 @@ begin
               Status.ToString + sLineBreak + sLineBreak + ResponseText;
           SetStatus('provider saved');
           LoadModels;
+          { Saved with its key now: each model field lists its provider's
+            models (before the save the gateway had no such provider). }
+          ProviderLoadModels(False, Kind);
+          if (SecondaryKind <> '') and not SameText(SecondaryKind, Kind) then
+            ProviderLoadModels(True, SecondaryKind);
           { Setup sent you here: saved, it comes back at the profile step,
             as the web wizard moves on once the provider is saved. A save
             made outside setup does not open it. }

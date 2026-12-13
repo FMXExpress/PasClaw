@@ -675,6 +675,21 @@ begin
       Err := Reason;
       Exit;
     end;
+    (* The entry sent without its extension -- "index" for index.html, what
+       Gemini sent once index_html was put right -- when the entry itself
+       is not sent: written as the entry, and the note says so. *)
+    if (Files <> nil) and not Files.Has(Entry) then
+    begin
+      S := Copy(Entry, 1, Length(Entry) - Length(ExtractFileExt(Entry)));
+      if (S <> '') and (S <> Entry) and Files.Has(S) and
+         (Copy(TrimLeft(Files.GetRaw(S, '')), 1, 1) = '"') then
+      begin
+        Files.PutRaw(Entry, Files.GetRaw(S, ''));
+        Files.Remove(S);
+        if Renamed <> '' then Renamed := Renamed + ', ';
+        Renamed := Renamed + S + ' -> ' + Entry;
+      end;
+    end;
     EntryComing := False;
     Sent := '';
     if Files <> nil then
@@ -816,8 +831,8 @@ begin
     Res.PutStr('project', Name_);
     Res.PutArray('written', Written);
     if Renamed <> '' then
-      Res.PutStr('note', 'File names with "_" for the extension''s "." were ' +
-        'written with the dot: ' + Renamed + '. Send a path as the file''s name, ' +
+      Res.PutStr('note', 'File names sent without their extension''s "." were ' +
+        'written as: ' + Renamed + '. Send a path as the file''s whole name, ' +
         'e.g. "index.html".');
     S := AppStatusJSON(Name_);
     if S <> '' then Res.PutRaw('app', S);

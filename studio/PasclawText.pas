@@ -1058,6 +1058,15 @@ function SetupClashText(const Name: string; const ProfPaths, ProfVals,
 function SetupDoneText(const Lines: TTextArray; Recorded, Restart: Boolean): string;
 (* A JSON string value's text (unquoted, unescaped); other JSON as written. *)
 function SetupJsonText(const JsonValue: string): string;
+(* How many names of a small model tier (lite, mini, haiku, flash, small,
+   nano, tiny, fast) a model id has, as words: "gemini-3.5-flash-lite" has
+   two, "gpt-5-mini" one, "gemini-3.5-pro" and "MiniMax-M2" none. *)
+function ModelSmallScore(const Id: string): Integer;
+(* The model to pick first for the second model (simple turns, rate-limit
+   fallback) from a provider's list: the id with the most small-tier
+   names, not Main; else the first that is not Main; else ''. The web
+   wizard's obGuessSmall. *)
+function GuessSmallModel(const Ids: TTextArray; const Main: string): string;
 
 implementation
 
@@ -5850,6 +5859,68 @@ begin
     Result := JsonUnescapeText(Copy(S, 2, Length(S) - 2))
   else
     Result := S;
+end;
+
+function ModelSmallScore(const Id: string): Integer;
+const
+  SmallWords: array[0..7] of string =
+    ('lite', 'mini', 'haiku', 'flash', 'small', 'nano', 'tiny', 'fast');
+var
+  I, J: Integer;
+  Part: string;
+  C: Char;
+  procedure Take;
+  var
+    K: Integer;
+  begin
+    for K := Low(SmallWords) to High(SmallWords) do
+      if Part = SmallWords[K] then
+      begin
+        Inc(Result);
+        Break;
+      end;
+    Part := '';
+  end;
+begin
+  Result := 0;
+  Part := '';
+  J := Length(Id);
+  for I := 1 to J do
+  begin
+    C := Id[I];
+    if (C >= 'A') and (C <= 'Z') then
+      Part := Part + Chr(Ord(C) + 32)
+    else if (C >= 'a') and (C <= 'z') then
+      Part := Part + C
+    else
+      Take;
+  end;
+  Take;
+end;
+
+function GuessSmallModel(const Ids: TTextArray; const Main: string): string;
+var
+  I, Score, Best: Integer;
+  First: string;
+begin
+  Result := '';
+  First := '';
+  Best := 0;
+  for I := 0 to High(Ids) do
+  begin
+    if (Ids[I] = '') or (Ids[I] = Main) then
+      Continue;
+    if First = '' then
+      First := Ids[I];
+    Score := ModelSmallScore(Ids[I]);
+    if Score > Best then
+    begin
+      Best := Score;
+      Result := Ids[I];
+    end;
+  end;
+  if Result = '' then
+    Result := First;
 end;
 
 end.

@@ -32,6 +32,11 @@ uses
   SysUtils,
   PasClaw.JSON;
 
+const
+  { Where releases come from, unless `pasclaw update --repo` says. }
+  DefaultUpdateOwner = 'FMXExpress';
+  DefaultUpdateRepo  = 'PasClaw';
+
 type
   TReleaseInfo = record
     TagName:     string;
@@ -74,6 +79,36 @@ function CreatePrivateWorkDir(out Dir, ErrMsg: string): Boolean;
 { Delete Dir and everything under it. }
 function RemoveTree(const Dir: string): Boolean;
 
+{ The whole install, as `pasclaw update` and POST /v1/update run it: a
+  private work folder, the download (its digest checked when the release
+  lists one), InstallUpdate over TargetBinary, the folder removed (left on
+  Windows, where the installer runs from it). Checked says whether a
+  digest was checked; Done what happened, for the person. }
+function ApplyUpdate(const Info: TReleaseInfo; const TargetBinary: string;
+                     out Checked: Boolean; out Done, ErrMsg: string): Boolean;
+
+(* True when /proc/self/mountinfo's text says the root filesystem is a
+   container's: an overlay whose layers live under docker, containerd or
+   podman. Pure, for tests; InContainer reads the real file. *)
+function MountinfoSaysContainer(const Mountinfo: string): Boolean;
+{ This process runs in a container (Docker, containerd, podman, k8s);
+  PASCLAW_IN_CONTAINER=1 or 0 overrides what is detected. }
+function InContainer: Boolean;
+
+(* Why this PasClaw cannot replace itself, '' when it can: no release
+   build for the platform; a container, whose binary comes from its image
+   and is back the next time it is recreated; or a binary folder this user
+   cannot write. *)
+function SelfUpdateBlocker(const TargetBinary: string): string;
+
+(* Start this binary again in this process, with the same arguments:
+   every inherited descriptor is closed on exec, so the listening ports are
+   free for the new one, and the process id stays (a supervisor sees no
+   exit). False where that is not done (Windows, Delphi builds): restart
+   PasClaw by hand there. Does not return when it works. *)
+function RestartSelf: Boolean;
+function CanRestartSelf: Boolean;
+
 implementation
 
 uses
@@ -84,6 +119,7 @@ uses
   {$IFNDEF FPC}{$IFDEF POSIX} Posix.SysStat, Posix.UniStd, Posix.Errno, {$ENDIF}{$ENDIF}
   PasClaw.Crypto.HMAC,
   PasClaw.Crypto.Random,
+  PasClaw.Utils,
   PasClaw.Platform,
   PasClaw.Providers.HTTP,
   PasClaw.Skills.Zip;
@@ -681,5 +717,166 @@ begin
   Result := True;
 end;
 {$ENDIF}
+
+function ApplyUpdate(const Info: TReleaseInfo; const TargetBinary: string;
+                     out Checked: Boolean; out Done, ErrMsg: string): Boolean;
+var
+  WorkDir, Archive: string;
+begin
+  Result := False;
+  Checked := False;
+  Done := '';
+  ErrMsg := '';
+  if Info.AssetUrl = '' then
+  begin
+    ErrMsg := 'this release has no ' + HostPlatformName + ' build';
+    Exit;
+  end;
+  { A fixed archive name in a new private folder: the asset name comes
+    from the release and never becomes part of a path. }
+  if not CreatePrivateWorkDir(WorkDir, ErrMsg) then Exit;
+  if SameText(ExtractFileExt(Info.AssetName), '.zip') then
+    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.zip'
+  else
+    Archive := IncludeTrailingPathDelimiter(WorkDir) + 'update.tar.gz';
+  if not DownloadAsset(Info.AssetUrl, Archive, Info.AssetDigest, Checked, ErrMsg) then
+  begin
+    ErrMsg := 'download failed: ' + ErrMsg;
+    RemoveTree(WorkDir);
+    Exit;
+  end;
+  Result := InstallUpdate(Archive, TargetBinary, Done, ErrMsg);
+  if not Result then ErrMsg := 'install failed: ' + ErrMsg;
+  {$IFDEF MSWINDOWS}
+  { The installer runs from WorkDir; Windows clears %TEMP% in time. }
+  if not Result then RemoveTree(WorkDir);
+  {$ELSE}
+  RemoveTree(WorkDir);
+  {$ENDIF}
+end;
+
+function MountinfoSaysContainer(const Mountinfo: string): Boolean;
+var
+  Lines, F: TStringList;
+  I: Integer;
+  L: string;
+begin
+  Result := False;
+  Lines := TStringList.Create;
+  F := TStringList.Create;
+  try
+    Lines.Text := Mountinfo;
+    F.Delimiter := ' ';
+    F.StrictDelimiter := True;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      F.DelimitedText := Lines[I];
+      { id parent major:minor root mountpoint options ... - fstype source superopts }
+      if (F.Count < 5) or (F[4] <> '/') then Continue;
+      L := LowerCase(Lines[I]);
+      Exit((Pos(' - overlay ', L) > 0) and
+           ((Pos('/containerd/', L) > 0) or (Pos('/docker/', L) > 0) or
+            (Pos('/containers/storage/', L) > 0) or (Pos('libpod', L) > 0)));
+    end;
+  finally
+    F.Free;
+    Lines.Free;
+  end;
+end;
+
+function InContainer: Boolean;
+var
+  Env: string;
+begin
+  { PASCLAW_IN_CONTAINER=1 or 0 says so, whatever is detected: for tests,
+    and for a container whose binary lives on a volume of its own. }
+  Env := Trim(GetEnvironmentVariable('PASCLAW_IN_CONTAINER'));
+  if Env = '1' then Exit(True);
+  if Env = '0' then Exit(False);
+  {$IFDEF MSWINDOWS}
+  Result := False;
+  {$ELSE}
+  Result := FileExists('/.dockerenv') or FileExists('/run/.containerenv');
+  if Result then Exit;
+  try
+    if FileExists('/proc/self/mountinfo') then
+      Result := MountinfoSaysContainer(ReadFileText('/proc/self/mountinfo'));
+  except
+    Result := False;
+  end;
+  {$ENDIF}
+end;
+
+function SelfUpdateBlocker(const TargetBinary: string): string;
+{$IFNDEF MSWINDOWS}
+var
+  Dir, Probe: string;
+{$ENDIF}
+begin
+  Result := '';
+  if HostAssetSuffix = '' then
+    Exit('releases have no ' + HostPlatformName + ' build; build it from source');
+  if InContainer then
+    Exit('this PasClaw runs in a container, whose binary comes from its image: ' +
+         'update the image (docker pull fmxexpress/pasclaw, then recreate the ' +
+         'container; on a hosted server, relaunch it); a binary replaced inside ' +
+         'the container goes back to the old one when the container is recreated');
+  {$IFNDEF MSWINDOWS}
+  Dir := ExtractFileDir(TargetBinary);
+  Probe := IncludeTrailingPathDelimiter(Dir) + '.pasclaw-update-probe';
+  try
+    WriteFileText(Probe, 'x');
+    DeleteFile(Probe);
+  except
+    Result := 'this user cannot write ' + Dir + ', where PasClaw is installed: ' +
+              'run pasclaw update as the user who installed it';
+  end;
+  {$ENDIF}
+end;
+
+function CanRestartSelf: Boolean;
+begin
+  {$IF DEFINED(FPC) AND DEFINED(LINUX)}
+  Result := True;
+  {$ELSE}
+  Result := False;
+  {$IFEND}
+end;
+
+function RestartSelf: Boolean;
+{$IF DEFINED(FPC) AND DEFINED(LINUX)}
+const
+  FD_CLOEXEC = 1;   { <fcntl.h>; BaseUnix has F_SETFD but not this }
+var
+  Argv: array of PAnsiChar;
+  Args: array of AnsiString;
+  I, Fd: Integer;
+  Exe: AnsiString;
+begin
+  Result := False;
+  { ParamStr(0): FPC reads it from /proc/self/exe when the program starts,
+    so it is the path the new binary was renamed to -- where /proc/self/exe
+    itself now says "(deleted)". }
+  Exe := AnsiString(ParamStr(0));
+  SetLength(Args, ParamCount + 1);
+  SetLength(Argv, ParamCount + 2);
+  for I := 0 to ParamCount do
+  begin
+    Args[I] := AnsiString(ParamStr(I));
+    Argv[I] := PAnsiChar(Args[I]);
+  end;
+  Argv[ParamCount + 1] := nil;
+  { Close every inherited descriptor on exec -- the listening sockets above
+    all, or the new process could not bind its ports. 0-2 stay. }
+  for Fd := 3 to 4095 do
+    FpFcntl(Fd, F_SETFD, FD_CLOEXEC);
+  FpExecv(PAnsiChar(Exe), PPAnsiChar(@Argv[0]));
+  { Only here when the exec failed. }
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$IFEND}
 
 end.

@@ -5951,6 +5951,14 @@ end
         end
       end
     end
+    object TLabel
+      StyleName = 'prompt'
+      Locked = True
+      Opacity = 0.600000023841858000
+      StyledSettings = [Family, Size, Style, Other]
+      TextSettings.FontColor = xFF8A92A1
+      Visible = False
+    end
     object TLayout
       StyleName = 'arrow'
       Align = Right
