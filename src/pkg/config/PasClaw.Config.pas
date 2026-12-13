@@ -230,6 +230,34 @@ type
     Directory: string;
   end;
 
+  (* spawn(type:"sweetconsole") -- a subagent that builds one project
+     folder until its build is clean (PasClaw.Agent.SpawnTypes). MaxIter
+     is its tool-step budget; VerifyRounds is how many times PasClaw
+     re-runs the build command its answer names and hands a failure back
+     (0: never re-run it). *)
+  TBuildSpawnConfig = record
+    MaxIter:      Integer;
+    VerifyRounds: Integer;
+  end;
+
+  (* spawn(type:"claude") -- Claude Code (`claude -p`) in a Docker
+     container with the workspace mounted. Offered when Enabled and docker
+     is on PATH. Image must have `claude` on its PATH (docker/claude-code).
+     Model / MaxTurns: '' / 0 leave Claude Code's own defaults. Network:
+     the container's --network, '' for docker's default. Env: names of
+     extra variables passed through from PasClaw's environment, by name
+     only (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN and
+     ANTHROPIC_BASE_URL always are). *)
+  TClaudeSpawnConfig = record
+    Enabled:     Boolean;
+    Image:       string;
+    Model:       string;
+    MaxTurns:    Integer;
+    TimeoutMins: Integer;
+    Network:     string;
+    Env:         array of string;
+  end;
+
   (* Terminal behaviour. Attach: should `pasclaw agent` / `pasclaw tui`
      become a client of a running gateway instead of running their own
      loop? 'off' (default) never; 'auto' when <home>/run/gateway.json
@@ -1111,6 +1139,8 @@ type
        waits for POST /v1/permissions/<id>. *)
     PermissionsAskTimeoutSec: Integer;
     Worktree:              TWorktreeConfig;
+    SpawnBuild:            TBuildSpawnConfig;    (* "spawn_types": {"sweetconsole": ...} *)
+    SpawnClaude:           TClaudeSpawnConfig;   (* "spawn_types": {"claude": ...} *)
     Cli:                   TCliConfig;
     (* Instruction sources appended to the Project Rules section after
        AGENTS.md: files and globs relative to the workspace
@@ -1636,6 +1666,15 @@ begin
   PermissionsAskTimeoutSec := 300; { five minutes to answer an ask; then deny }
   Worktree.Enabled   := True;      { worktree_* tools + spawn worktree:"<branch>" }
   Worktree.Directory := '';        { beside the repo: <repo>-worktrees/ }
+  SpawnBuild.MaxIter      := 80;
+  SpawnBuild.VerifyRounds := 3;
+  SpawnClaude.Enabled     := True;   { offered only when docker is on PATH }
+  SpawnClaude.Image       := 'pasclaw/claude-code';
+  SpawnClaude.Model       := '';
+  SpawnClaude.MaxTurns    := 0;
+  SpawnClaude.TimeoutMins := 30;
+  SpawnClaude.Network     := '';
+  SetLength(SpawnClaude.Env, 0);
   Cli.Attach         := 'off';     { the terminal runs its own loop unless asked }
   PromptCache.Warm   := False;     { keep-alive pings cost requests; opt in }
   SetLength(Instructions, 0);
@@ -1820,6 +1859,104 @@ begin
     Result := K.Count > 0;
   finally
     K.Free;
+  end;
+end;
+
+(* "spawn_types": {"sweetconsole": {max_iter, verify_rounds},
+                   "claude": {enabled, image, model, max_turns, timeout_mins,
+                              network, env}}. Only what differs from the
+   defaults is written. *)
+procedure SaveSpawnTypes(Root: TJsonObject; const B: TBuildSpawnConfig;
+  const C: TClaudeSpawnConfig);
+var
+  Top, Sub: TJsonObject;
+  Arr: TJsonArray;
+  i: Integer;
+  Any: Boolean;
+begin
+  Any := False;
+  Top := TJsonObject.Create;
+  try
+    if (B.MaxIter <> 80) or (B.VerifyRounds <> 3) then
+    begin
+      Any := True;
+      Sub := TJsonObject.Create;
+      if B.MaxIter <> 80 then Sub.PutInt('max_iter', B.MaxIter);
+      if B.VerifyRounds <> 3 then Sub.PutInt('verify_rounds', B.VerifyRounds);
+      Top.PutObject('sweetconsole', Sub);
+    end;
+    if (not C.Enabled) or (C.Image <> 'pasclaw/claude-code') or (C.Model <> '') or
+       (C.MaxTurns <> 0) or (C.TimeoutMins <> 30) or (C.Network <> '') or
+       (Length(C.Env) > 0) then
+    begin
+      Any := True;
+      Sub := TJsonObject.Create;
+      if not C.Enabled then Sub.PutBool('enabled', False);
+      if C.Image <> 'pasclaw/claude-code' then Sub.PutStr('image', C.Image);
+      if C.Model <> '' then Sub.PutStr('model', C.Model);
+      if C.MaxTurns <> 0 then Sub.PutInt('max_turns', C.MaxTurns);
+      if C.TimeoutMins <> 30 then Sub.PutInt('timeout_mins', C.TimeoutMins);
+      if C.Network <> '' then Sub.PutStr('network', C.Network);
+      if Length(C.Env) > 0 then
+      begin
+        Arr := TJsonArray.Create;
+        for i := 0 to High(C.Env) do Arr.AddStr(C.Env[i]);
+        Sub.PutArray('env', Arr);
+      end;
+      Top.PutObject('claude', Sub);
+    end;
+    if Any then Root.PutObject('spawn_types', Top);
+  finally
+    Top.Free;   { nil once PutObject took it }
+  end;
+end;
+
+procedure LoadSpawnTypes(Obj: TJsonObject; var B: TBuildSpawnConfig;
+  var C: TClaudeSpawnConfig);
+var
+  Sub: TJsonObject;
+  Arr: TJsonArray;
+  i: Integer;
+  V: string;
+begin
+  Sub := Obj.ChildObject('sweetconsole');
+  if Sub <> nil then
+  try
+    B.MaxIter      := Integer(Sub.GetInt('max_iter', B.MaxIter));
+    B.VerifyRounds := Integer(Sub.GetInt('verify_rounds', B.VerifyRounds));
+    if B.MaxIter < 1 then B.MaxIter := 1;
+    if B.VerifyRounds < 0 then B.VerifyRounds := 0;
+  finally
+    Sub.Free;
+  end;
+  Sub := Obj.ChildObject('claude');
+  if Sub <> nil then
+  try
+    C.Enabled     := Sub.GetBool('enabled', C.Enabled);
+    C.Image       := Trim(Sub.GetStr('image', C.Image));
+    if C.Image = '' then C.Image := 'pasclaw/claude-code';
+    C.Model       := Trim(Sub.GetStr('model', C.Model));
+    C.MaxTurns    := Integer(Sub.GetInt('max_turns', C.MaxTurns));
+    if C.MaxTurns < 0 then C.MaxTurns := 0;
+    C.TimeoutMins := Integer(Sub.GetInt('timeout_mins', C.TimeoutMins));
+    if C.TimeoutMins < 1 then C.TimeoutMins := 1;
+    C.Network     := Trim(Sub.GetStr('network', C.Network));
+    Arr := Sub.ChildArray('env');
+    if Arr <> nil then
+    try
+      SetLength(C.Env, 0);
+      for i := 0 to Arr.Count - 1 do
+      begin
+        V := Trim(Arr.ItemStr(i, ''));
+        if V = '' then Continue;
+        SetLength(C.Env, Length(C.Env) + 1);
+        C.Env[High(C.Env)] := V;
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    Sub.Free;
   end;
 end;
 
@@ -2085,6 +2222,7 @@ begin
         Tmp.Free;   { nil after PutObject took ownership }
       end;
     end;
+    SaveSpawnTypes(Root, SpawnBuild, SpawnClaude);
     if Cli.Attach <> 'off' then
     begin
       Tmp := TJsonObject.Create;
@@ -2921,6 +3059,13 @@ begin
     try
       Worktree.Enabled   := Obj.GetBool('enabled', Worktree.Enabled);
       Worktree.Directory := Trim(Obj.GetStr('directory', Worktree.Directory));
+    finally
+      Obj.Free;
+    end;
+    Obj := Root.ChildObject('spawn_types');
+    if Obj <> nil then
+    try
+      LoadSpawnTypes(Obj, SpawnBuild, SpawnClaude);
     finally
       Obj.Free;
     end;

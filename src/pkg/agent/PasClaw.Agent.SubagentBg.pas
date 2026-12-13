@@ -80,6 +80,7 @@ uses
   PasClaw.Providers.Intf,      { ILLMProvider -- RegisterSubagentTools param }
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
+  PasClaw.Agent.SpawnTypes,    { TSpawnType, TClaudeRun -- typed jobs }
   PasClaw.Agent.Subagent;
 
 const
@@ -209,6 +210,21 @@ type
        inherited both, and runs as a job too now. *)
     FCallerAgent:    string;
     FStoreWorkspace: string;
+    (* A typed spawn (PasClaw.Agent.SpawnTypes). FSpec is the spec a build
+       loop ran -- not a configured agent, so a follow-up takes it from
+       here -- and FProjectDir its folder (a claude run's too). *)
+    FSpawnKind:  TSpawnType;
+    FSpec:       TSubagentSpec;
+    FProjectDir: string;
+    (* claude: a process job (kill, timeout) whose result is an answer, not
+       output. FArgv is the `docker` argv run instead of `/bin/sh -c`
+       (owned); FContainer the container a kill removes; FClaudeRun what a
+       follow-up resumes from; FClaudeSession the session its result named. *)
+    FClaude:     Boolean;
+    FArgv:       TStringList;
+    FContainer:  string;
+    FClaudeRun:  TClaudeRun;
+    FClaudeSession: string;
     procedure RunShellJob;
     procedure NotifyDone;
     { RunToolLoop callbacks (the job's own thread) feeding FMessages. }
@@ -280,8 +296,10 @@ type
       foreground one takes none, and is pinned for the waiter. Tool names
       the caller in errors. }
     function StartSubagent(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
-      const Tool, AgentName, Prompt, Model, Worktree: string; Foreground: Boolean;
+      const Tool: string; const Req: TSpawnRequest; Foreground: Boolean;
       out Job: TBgJob; out ErrMsg: string): Boolean;
+    function NewClaudeJob(const R: TClaudeRun; TimeoutMs: Integer;
+      Foreground: Boolean): TBgJob;
     { A foreground job the waiter is done with: off the list, and freed --
       by us when its thread is past deciding, else by itself. }
     procedure ReleaseForeground(Job: TBgJob);
@@ -330,7 +348,7 @@ type
        chat later like any background job's. Stops with the turn: when the
        turn's loop is told to stop, the job is cancelled. *)
     function RunForeground(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
-      const AgentName, Prompt, Model, Worktree: string; out ErrMsg: string): string;
+      const Req: TSpawnRequest; out ErrMsg: string): string;
     (* Send foreground jobs to the background: the one named Handle, or with
        Handle '' every one of chat Session. Each detached handle is added to
        Handles. Outcome is bdoDetached when any was; else why not. *)
@@ -474,7 +492,16 @@ type
   TLoopCfgBox = class
   public
     Cfg: TToolLoopConfig;
+    { A build loop's answer check, bound into Cfg.CheckAnswer; owned. }
+    Check: TBuildLoopCheck;
+    destructor Destroy; override;
   end;
+
+destructor TLoopCfgBox.Destroy;
+begin
+  Check.Free;
+  inherited Destroy;
+end;
 
 var
   { key -> coordinator map the ToolLoop drain hook consults. Guarded
@@ -752,7 +779,7 @@ begin
   try
     St := FState;
     Fg := FForeground;
-    if FKind = bjkShell then
+    if (FKind = bjkShell) and (not FClaude) then
     begin
       Kind := 'shell';
       if St = bjDone then Summary := Format('exit=%d: %s', [FExitCode, Copy(FCommand, 1, 80)])
@@ -794,8 +821,9 @@ var
   N, Total, Code, LiveLen: Integer;
   Out_: string;
   StartT: TDateTime;
-  TimedOut, Cancelled, Ok, Spawned: Boolean;
+  TimedOut, Cancelled, Ok, Spawned, Failed: Boolean;
   Bytes: TBytes;
+  Answer, Sid: string;
 
   procedure KillTree;
   (* Kill the job's whole process tree, not just the /bin/sh (or cmd.exe)
@@ -818,6 +846,9 @@ var
   begin
     TerminateProcessTree(P.ProcessId);
     if P.Running then try P.Terminate; except end;
+    { A claude run: the docker client going does not take its container
+      with it. }
+    if FContainer <> '' then RemoveClaudeContainer(FContainer);
   end;
 
 begin
@@ -853,7 +884,10 @@ begin
       FStateLock.Enter;
       try Cancelled := FState = bjCancelled; finally FStateLock.Leave; end;
       Spawned := False;
-      if not Cancelled then
+      if (not Cancelled) and (FArgv <> nil) then
+        { claude: docker itself, with an argv no shell ever parses }
+        Spawned := P.Spawn('docker', FArgv, {MergeStderr=}True, '', nil)
+      else if not Cancelled then
       begin
         {$IFDEF MSWINDOWS}
         Args.Add('/C'); Args.Add(FCommand);
@@ -866,7 +900,10 @@ begin
       if Cancelled then
         Out_ := 'cancelled before the command started'
       else if not Spawned then
-        Out_ := 'failed to spawn the shell'
+      begin
+        if FArgv <> nil then Out_ := 'failed to start docker'
+        else Out_ := 'failed to spawn the shell';
+      end
       else
       begin
         FStateLock.Enter;
@@ -927,12 +964,42 @@ begin
     end;
   end;
 
+  { claude: the answer in what it printed (or why there is none). }
+  Failed := False;
+  Answer := '';
+  Sid := '';
+  if FClaude and Ok then
+    Answer := ClaudeResultText(Out_, Code, FClaudeRun.Cfg.Image, Failed, Sid);
+
   FStateLock.Enter;
   try
     FFinishedAt := Now;
     FExitCode := Code;
     FLiveOut := nil;   { the result below has it all now }
-    if FState = bjCancelled then
+    if FClaude then
+    begin
+      FClaudeSession := Sid;
+      if (Answer <> '') and (Length(FMessages) > 0) then
+      begin
+        SetLength(FMessages, Length(FMessages) + 1);
+        FMessages[High(FMessages)] := MakeMessage(mrAssistant, Answer);
+      end;
+      if FState = bjCancelled then
+        { the cancel path set it; what it said, for the Background view }
+        FResultText := Answer
+      else if Ok and (not Failed) then
+      begin
+        FState := bjDone;
+        FResultText := Answer;
+      end
+      else
+      begin
+        FState := bjFailed;
+        if Answer <> '' then FErrMsg := Answer else FErrMsg := Out_;
+        if FErrMsg = '' then FErrMsg := 'claude run failed';
+      end;
+    end
+    else if FState = bjCancelled then
     begin
       { The cancel path set the state. Nothing delivers a cancelled job's
         result to the model, but what a killed command printed is what
@@ -1063,6 +1130,9 @@ begin
     begin
       FState      := bjDone;
       FResultText := LoopResultText(Loop);   { never a bare '' for a done job }
+      { A build loop: what PasClaw saw when it re-ran the build. }
+      if TLoopCfgBox(FCfg).Check <> nil then
+        FResultText := BuildLoopResult(FResultText, TLoopCfgBox(FCfg).Check);
     end
     else
     begin
@@ -1118,6 +1188,7 @@ begin
   FChildReg.Free;
   FChildDisc.Free;   { non-primary disclosure bound to FChildReg }
   FCfg.Free;
+  FArgv.Free;
   FStateLock.Free;
   inherited Destroy;
 end;
@@ -1358,14 +1429,58 @@ begin
   end;
 end;
 
+function TBackgroundSpawnCoordinator.NewClaudeJob(const R: TClaudeRun;
+  TimeoutMs: Integer; Foreground: Boolean): TBgJob;
+{ A claude job, suspended, not yet listed: the run, its argv, a container
+  name of its own, the prompt as its transcript's first message. Who it
+  reports to (drain key, session, caller) is the caller's to set: a
+  follow-up takes them from the job it continues. Caller holds FLock. }
+begin
+  Result := TBgJob.Create(True);
+  Result.FStateLock := TCriticalSection.Create;
+  Result.FKind      := bjkShell;     { a process: kill, timeout, live state }
+  Result.FClaude    := True;
+  Result.FSpawnKind := stClaude;
+  Result.FHandle    := NewHandle('bg-');
+  Result.FAgentName := SpawnTypeNames[stClaude];
+  Result.FPrompt    := R.Prompt;
+  Result.FProjectDir := R.Dir;
+  Result.FClaudeRun := R;
+  Result.FClaudeRun.ContainerName := ClaudeContainerName('');
+  Result.FContainer := Result.FClaudeRun.ContainerName;
+  Result.FArgv      := TStringList.Create;
+  BuildClaudeArgv(Result.FClaudeRun, Result.FArgv);
+  Result.FLocalShell := True;        { docker runs here, whatever the shell backend }
+  Result.FTimeoutMs := TimeoutMs;
+  Result.FState     := bjRunning;
+  Result.FStartedAt := Now;
+  Result.FForeground := Foreground;
+  SetLength(Result.FMessages, 1);
+  Result.FMessages[0] := MakeMessage(mrUser, R.Prompt);
+end;
+
 function TBackgroundSpawnCoordinator.StartSubagent(const Ctx: TSubagentContext;
-  const Spec: TSubagentSpec; const Tool, AgentName, Prompt, Model, Worktree: string;
+  const Spec: TSubagentSpec; const Tool: string; const Req: TSpawnRequest;
   Foreground: Boolean; out Job: TBgJob; out ErrMsg: string): Boolean;
 var
-  WorkDir, WtErr: string;
+  WorkDir, WtErr, ProjectDir, DirErr, Base: string;
   Box: TLoopCfgBox;
   MaxIter: Integer;
   SysPrompt, DeferredSec: string;
+  RunSpec: TSubagentSpec;
+  CR: TClaudeRun;
+
+  procedure GiveBackSlot;
+  begin
+    if Foreground then Exit;
+    FLock.Enter;
+    try
+      Dec(FReserved);
+    finally
+      FLock.Leave;
+    end;
+  end;
+
 begin
   Result := False;
   Job := nil;
@@ -1402,38 +1517,80 @@ begin
     exists: a git failure is this call's error, and the path is known
     when the handle is returned. }
   WorkDir := '';
-  if Worktree <> '' then
-    if not EnsureWorktree(Worktree, WorkDir, WtErr) then
+  if Req.Worktree <> '' then
+    if not EnsureWorktree(Req.Worktree, WorkDir, WtErr) then
     begin
-      if not Foreground then
-      begin
-        FLock.Enter;
-        try
-          Dec(FReserved);
-        finally
-          FLock.Leave;
-        end;
-      end;
+      GiveBackSlot;
       ErrMsg := Tool + ': ' + WtErr;
       Exit;
     end;
+
+  { A typed spawn's folder: inside the worktree, else the workspace --
+    this thread's, the spawning turn's. }
+  ProjectDir := '';
+  Base := '';
+  if Req.Kind <> stDefault then
+  begin
+    if WorkDir <> '' then Base := WorkDir else Base := CurrentWorkspace;
+    if not ResolveSpawnDir(Base, Req.Dir, True, ProjectDir, DirErr) then
+    begin
+      GiveBackSlot;
+      ErrMsg := Tool + ': ' + DirErr;
+      Exit;
+    end;
+  end;
+  RunSpec := Spec;
+  if Req.Kind = stBuild then
+    RunSpec := BuildLoopSpec(Ctx.Cfg, Ctx.ParentRegistry, ProjectDir);
 
   FLock.Enter;
   try
     if not Foreground then Dec(FReserved);   { the reservation becomes this job, below }
 
-    MaxIter := Spec.MaxIter;
+    if Req.Kind = stClaude then
+    begin
+      CR := Default(TClaudeRun);
+      CR.Base    := Base;
+      CR.Dir     := ProjectDir;
+      CR.Prompt  := Req.Prompt;
+      CR.Model   := Req.Model;
+      CR.Resume  := Req.Resume;
+      CR.HomeDir := ClaudeHomeDir;
+      CR.Cfg     := ClaudeSpawnConfig(Ctx.Cfg);
+      Job := NewClaudeJob(CR, ClaudeTimeoutMs(Ctx.Cfg), Foreground);
+      Job.FCheckpointHandle := CurrentCheckpointHandle;
+      Job.FDrainKey := CurrentDispatchDrainKey;
+      if Job.FDrainKey = '' then Job.FDrainKey := FKey;
+      Job.FShellSessionId := GetCurrentSessionId;
+      Job.FCallerAgent    := CallingAgent;
+      Job.FStoreWorkspace := ThreadWorkspace;
+      Job.FWorkDir  := WorkDir;
+      Job.FWorktree := Req.Worktree;
+      if Foreground then Inc(Job.FPins);
+      FJobs.Add(Job);
+      PruneHistory;
+      LogInfo('subagent spawn: handle=%s type=claude container=%s dir=%s image=%s foreground=%s',
+              [Job.FHandle, Job.FContainer, ProjectDir, CR.Cfg.Image,
+               BoolToStr(Foreground, True)]);
+      Job.Start;
+      Exit(True);
+    end;
+
+    MaxIter := RunSpec.MaxIter;
     if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
 
     Job := TBgJob.Create(True);   { suspended }
     Job.FStateLock := TCriticalSection.Create;
     Job.FKind      := bjkSubagent;
     Job.FHandle    := NewHandle('bg-');
-    Job.FAgentName := AgentName;
-    Job.FPrompt    := Prompt;
+    Job.FAgentName := Req.AgentName;
+    Job.FPrompt    := Req.Prompt;
     Job.FState     := bjRunning;
     Job.FStartedAt := Now;
     Job.FForeground := Foreground;
+    Job.FSpawnKind  := Req.Kind;
+    Job.FSpec       := RunSpec;
+    Job.FProjectDir := ProjectDir;
     { Capture on THIS (parent) thread -- the worker thread can't see the
       parent's threadvar-scoped context. }
     Job.FCheckpointHandle := CurrentCheckpointHandle;
@@ -1442,13 +1599,13 @@ begin
     Job.FShellSessionId := GetCurrentSessionId;
     Job.FCallerAgent    := CallingAgent;
     Job.FStoreWorkspace := ThreadWorkspace;
-    Job.FChildReg  := BuildFilteredRegistry(Ctx.ParentRegistry, Spec.Tools);
+    Job.FChildReg  := BuildFilteredRegistry(Ctx.ParentRegistry, RunSpec.Tools);
     Box := TLoopCfgBox.Create;
     { Give a child that inherited deferred MCP tools its own registry-bound
       tool_search + "## Deferred Tools" prompt section -- same progressive
       disclosure as the parent. FChildDisc lives as long as the job (freed in
       the job's destructor with FChildReg). }
-    SysPrompt := Spec.SystemPrompt;
+    SysPrompt := RunSpec.SystemPrompt;
     if (Ctx.Cfg <> nil) and (Length(Job.FChildReg.DeferredNames) > 0) then
     begin
       Job.FChildDisc := RegisterMCPDisclosureTools(Job.FChildReg, Ctx.Cfg, False);
@@ -1458,7 +1615,7 @@ begin
     end;
     Box.Cfg.Provider      := Ctx.Provider;
     Box.Cfg.Registry      := Job.FChildReg;
-    Box.Cfg.Model         := Model;
+    Box.Cfg.Model         := Req.Model;
     Box.Cfg.MaxIterations := MaxIter;
     Box.Cfg.Parallel      := True;
     Box.Cfg.Fallbacks     := Ctx.Fallbacks;
@@ -1476,11 +1633,20 @@ begin
     Box.Cfg.ShellSessionId := Job.FShellSessionId;
     if WorkDir <> '' then
       Box.Cfg.Options.SystemPrompt := Box.Cfg.Options.SystemPrompt + sLineBreak + sLineBreak +
-        'You are working in the git worktree ' + WorkDir + ' (branch ' + Worktree + '). ' +
+        'You are working in the git worktree ' + WorkDir + ' (branch ' + Req.Worktree + '). ' +
         'Relative paths and shell commands resolve there. Commit your work on that branch.';
+    { The build loop works in its project folder, and PasClaw re-runs the
+      build its answer names before that answer stands. }
+    if Req.Kind = stBuild then
+    begin
+      Box.Cfg.Workspace := ProjectDir;
+      Box.Check := TBuildLoopCheck.Create(ProjectDir, Job.FShellSessionId,
+                                          BuildLoopVerifyRounds(Ctx.Cfg));
+      Box.Cfg.CheckAnswer := Box.Check.Check;
+    end;
     Job.FCfg := Box;
     Job.FWorkDir  := WorkDir;
-    Job.FWorktree := Worktree;
+    Job.FWorktree := Req.Worktree;
     { The waiter holds it outside the lock: pinned, so a prune cannot free
       it under the waiter the moment it finishes. }
     if Foreground then Inc(Job.FPins);
@@ -1488,10 +1654,10 @@ begin
     PruneHistory;
     if Foreground then
       LogInfo('subagent spawn: handle=%s name=%s model=%s tools=%d workspace=%s (the turn waits on it)',
-              [Job.FHandle, AgentName, Model, Job.FChildReg.Count, WorkDir])
+              [Job.FHandle, Req.AgentName, Req.Model, Job.FChildReg.Count, Box.Cfg.Workspace])
     else
       LogInfo('subagent bg-spawn: handle=%s name=%s model=%s tools=%d workspace=%s',
-              [Job.FHandle, AgentName, Model, Job.FChildReg.Count, WorkDir]);
+              [Job.FHandle, Req.AgentName, Req.Model, Job.FChildReg.Count, Box.Cfg.Workspace]);
     Job.Start;
     Result := True;
   finally
@@ -1502,46 +1668,67 @@ end;
 function TBackgroundSpawnCoordinator.HandleSpawnBackground(
   const ArgsJSON: string; out ErrMsg: string): string;
 var
-  AgentName, Prompt, Model, Worktree: string;
   Spec: TSubagentSpec;
   Ctx: TSubagentContext;
   Job: TBgJob;
+  Req: TSpawnRequest;
+  TypeArg: string;
 begin
   Result := '';
   ErrMsg := '';
-  AgentName := ParseArgStr(ArgsJSON, 'agent');
-  Prompt    := ParseArgStr(ArgsJSON, 'prompt');
-  Worktree  := Trim(ParseArgStr(ArgsJSON, 'worktree'));
-  if AgentName = '' then begin ErrMsg := 'spawn_background: agent name required'; Exit; end;
-  if Prompt    = '' then begin ErrMsg := 'spawn_background: prompt required'; Exit; end;
-  if not FindSpec(AgentName, Spec) then
-  begin
-    ErrMsg := 'spawn_background: no subagent named "' + AgentName + '"';
-    Exit;
-  end;
+  Req := Default(TSpawnRequest);
+  Req.AgentName := Trim(ParseArgStr(ArgsJSON, 'agent'));
+  Req.Prompt    := ParseArgStr(ArgsJSON, 'prompt');
+  Req.Worktree  := Trim(ParseArgStr(ArgsJSON, 'worktree'));
+  Req.Dir       := Trim(ParseArgStr(ArgsJSON, 'dir'));
+  Req.Resume    := Trim(ParseArgStr(ArgsJSON, 'resume'));
+  TypeArg       := ParseArgStr(ArgsJSON, 'type');
   FLock.Enter;
   try
     Ctx := FCtx;
   finally
     FLock.Leave;
   end;
-  if (Worktree <> '') and (not WorktreeArgEnabled(Ctx.Cfg)) then
+  if not CheckSpawnType(Ctx.Cfg, 'spawn_background', TypeArg, Req, ErrMsg) then Exit;
+  if Req.Kind = stDefault then
+  begin
+    if Req.AgentName = '' then begin ErrMsg := 'spawn_background: agent name required'; Exit; end;
+    if Req.Prompt    = '' then begin ErrMsg := 'spawn_background: prompt required'; Exit; end;
+    if not FindSpec(Req.AgentName, Spec) then
+    begin
+      ErrMsg := 'spawn_background: no subagent named "' + Req.AgentName + '"';
+      Exit;
+    end;
+  end
+  else
+  begin
+    if Req.Prompt = '' then begin ErrMsg := 'spawn_background: prompt required'; Exit; end;
+    Spec := Default(TSubagentSpec);
+    Spec.Name := SpawnTypeNames[Req.Kind];
+    Req.AgentName := Spec.Name;
+  end;
+  if (Req.Worktree <> '') and (not WorktreeArgEnabled(Ctx.Cfg)) then
   begin
     ErrMsg := WorktreeDisabledRefusal('spawn_background');
     Exit;
   end;
-  Model := Spec.Model;
-  if Model = '' then Model := Ctx.DefaultModel;
-  if not StartSubagent(Ctx, Spec, 'spawn_background', AgentName, Prompt, Model,
-                       Worktree, False, Job, ErrMsg) then
+  { claude: the config's model, else Claude Code's own. }
+  if Req.Kind <> stClaude then
+  begin
+    Req.Model := Spec.Model;
+    if Req.Model = '' then Req.Model := Ctx.DefaultModel;
+  end;
+  if not StartSubagent(Ctx, Spec, 'spawn_background', Req, False, Job, ErrMsg) then
     Exit;
   Result := Format('started background subagent "%s" -- handle=%s. ' +
                    'Its result will be delivered to you automatically when ' +
                    'it completes; you can keep working meanwhile, or call ' +
                    'spawn_status("%s") / spawn_wait("%s") explicitly.',
-                   [AgentName, Job.FHandle, Job.FHandle, Job.FHandle]);
+                   [Req.AgentName, Job.FHandle, Job.FHandle, Job.FHandle]);
+  if Job.FProjectDir <> '' then
+    Result := Result + ' It works in ' + Job.FProjectDir + '.';
   if Job.FWorkDir <> '' then
-    Result := Result + ' It works in worktree ' + Job.FWorkDir + ' (branch ' + Worktree + ').';
+    Result := Result + ' It works in worktree ' + Job.FWorkDir + ' (branch ' + Req.Worktree + ').';
 end;
 
 procedure TBackgroundSpawnCoordinator.ReleaseForeground(Job: TBgJob);
@@ -1569,18 +1756,18 @@ begin
 end;
 
 function TBackgroundSpawnCoordinator.RunForeground(const Ctx: TSubagentContext;
-  const Spec: TSubagentSpec; const AgentName, Prompt, Model, Worktree: string;
-  out ErrMsg: string): string;
+  const Spec: TSubagentSpec; const Req: TSpawnRequest; out ErrMsg: string): string;
 var
   Job: TBgJob;
   St: TBgJobState;
   Fg: Boolean;
-  Handle, Res, Err, WorkDir, Dummy: string;
+  Handle, Res, Err, WorkDir, Dummy, AgentName, Worktree: string;
 begin
   Result := '';
   ErrMsg := '';
-  if not StartSubagent(Ctx, Spec, 'spawn', AgentName, Prompt, Model, Worktree,
-                       True, Job, ErrMsg) then
+  AgentName := Req.AgentName;
+  Worktree  := Req.Worktree;
+  if not StartSubagent(Ctx, Spec, 'spawn', Req, True, Job, ErrMsg) then
     Exit;
   Handle := Job.FHandle;
   WorkDir := Job.FWorkDir;
@@ -1828,7 +2015,7 @@ begin
         ElapsedSec := SecondsBetween(Now, Job.FStartedAt)
       else
         ElapsedSec := SecondsBetween(Job.FFinishedAt, Job.FStartedAt);
-      if Job.FKind = bjkShell then
+      if (Job.FKind = bjkShell) and (not Job.FClaude) then
         Result := Format('handle=%s shell state=%s elapsed=%ds command=%s',
                          [Job.FHandle, StateLabel(Job.FState), ElapsedSec,
                           Copy(Job.FCommand, 1, 120)])
@@ -2026,7 +2213,7 @@ begin
           Continue;   { a foreground job's result is its call's }
         if (Key <> '') and (Job.FDrainKey <> Key) then
           Continue;   { another session's job; its own turn will collect it }
-        if Job.FKind = bjkShell then
+        if (Job.FKind = bjkShell) and (not Job.FClaude) then
           Who := 'shell "' + Copy(Job.FCommand, 1, 80) + '"'
         else
           Who := 'agent "' + Job.FAgentName + '"';
@@ -2050,7 +2237,7 @@ begin
                           [Job.FHandle, Who, Job.FErrMsg]);
         if Length(Block) + Length(ShellBlock) + Length(Entry) > MaxChars then Break;
         Job.FCollected := True;
-        if Job.FKind = bjkShell then
+        if (Job.FKind = bjkShell) and (not Job.FClaude) then
         begin
           if ShellBlock <> '' then ShellBlock := ShellBlock + sLineBreak;
           ShellBlock := ShellBlock + Entry;
@@ -2105,7 +2292,10 @@ begin
   J.FStateLock.Enter;
   try
     Info.Handle    := J.FHandle;
-    if J.FKind = bjkShell then Info.Kind := 'shell' else Info.Kind := 'subagent';
+    { A claude run is a process underneath, but what it gives back is an
+      answer: it shows as a subagent. }
+    if (J.FKind = bjkShell) and (not J.FClaude) then Info.Kind := 'shell'
+    else Info.Kind := 'subagent';
     Info.AgentName := J.FAgentName;
     Info.Command   := J.FCommand;
     Info.Prompt    := J.FPrompt;
@@ -2121,7 +2311,8 @@ begin
     Info.ResultText := J.FResultText;
     Info.ErrMsg     := J.FErrMsg;
     Info.ExitCode   := -1;
-    if (J.FKind = bjkShell) and (J.FFinishedAt <> 0) then Info.ExitCode := J.FExitCode;
+    if (J.FKind = bjkShell) and (not J.FClaude) and (J.FFinishedAt <> 0) then
+      Info.ExitCode := J.FExitCode;
     Info.Collected  := J.FCollected;
     Info.Killable   := (J.FKind = bjkShell) and J.FLocalShell and (J.FState = bjRunning);
     Info.Worktree   := J.FWorktree;
@@ -2129,7 +2320,7 @@ begin
     Info.ContinuedBy   := J.FContinuedBy;
     Info.Foreground    := J.FForeground;
     if not WithDetail then Exit;
-    if J.FKind = bjkSubagent then
+    if (J.FKind = bjkSubagent) or J.FClaude then
     begin
       { A copy: FMessages goes on changing on the job's thread. }
       Info.Messages := Copy(J.FMessages, 0, Length(J.FMessages));
@@ -2209,9 +2400,11 @@ var
   Old, Job: TBgJob;
   Spec: TSubagentSpec;
   Box: TLoopCfgBox;
+  OldCheck: TBuildLoopCheck;
   Hist: TMessageArray;
-  SysPrompt: string;
-  Busy: Boolean;
+  SysPrompt, Sid: string;
+  Busy, Tr: Boolean;
+  CR: TClaudeRun;
 begin
   NewJobHandle := '';
   Msg := '';
@@ -2228,7 +2421,7 @@ begin
       Msg := 'no job with handle ' + Handle;
       Exit(bmoNotFound);
     end;
-    if Old.FKind <> bjkSubagent then
+    if (Old.FKind <> bjkSubagent) and (not Old.FClaude) then
     begin
       Msg := 'job ' + Handle + ' is a shell command, not a subagent: there is ' +
              'no conversation to continue';
@@ -2241,6 +2434,7 @@ begin
       Busy := Old.FFinishedAt = 0;
       Hist := Copy(Old.FMessages, 0, Length(Old.FMessages));
       SysPrompt := Old.FFinalSystemPrompt;
+      Sid := Old.FClaudeSession;
     finally
       Old.FStateLock.Leave;
     end;
@@ -2249,7 +2443,55 @@ begin
       Msg := 'job ' + Handle + ' is still running; message it once it has finished';
       Exit(bmoRunning);
     end;
-    if not FindSpec(Old.FAgentName, Spec) then
+    (* A claude run is continued by Claude Code itself: a new run that
+       resumes its session, in the same folder, reporting where it did. *)
+    if Old.FClaude then
+    begin
+      if Sid = '' then
+      begin
+        Msg := 'job ' + Handle + ' left no Claude Code session to continue';
+        Exit(bmoNotSubagent);
+      end;
+      if SlotsInUse >= MaxJobs then
+      begin
+        Msg := Format('%d job(s) already running (cap %d); try again when one ' +
+                      'has finished', [SlotsInUse, MaxJobs]);
+        Exit(bmoAtCap);
+      end;
+      CR := Old.FClaudeRun;
+      CR.Prompt := Text;
+      CR.Resume := Sid;
+      Job := NewClaudeJob(CR, Old.FTimeoutMs, False);
+      Job.FCheckpointHandle := Old.FCheckpointHandle;
+      Job.FDrainKey  := Old.FDrainKey;
+      Job.FShellSessionId := Old.FShellSessionId;
+      Job.FWorkDir   := Old.FWorkDir;
+      Job.FWorktree  := Old.FWorktree;
+      Job.FCallerAgent := Old.FCallerAgent;
+      Job.FStoreWorkspace := Old.FStoreWorkspace;
+      SetLength(Hist, Length(Hist) + 1);
+      Hist[High(Hist)] := MakeMessage(mrUser, Text);
+      Job.FMessages := BoundTranscript(Hist, Tr);
+      Job.FTrimmed := Tr;
+      Job.FContinuedFrom := Old.FHandle;
+      Old.FStateLock.Enter;
+      try
+        Old.FContinuedBy := Job.FHandle;
+      finally
+        Old.FStateLock.Leave;
+      end;
+      FJobs.Add(Job);
+      PruneHistory;
+      LogInfo('subagent bg-follow-up: handle=%s continues=%s type=claude session=%s',
+              [Job.FHandle, Handle, Sid]);
+      NewJobHandle := Job.FHandle;
+      Job.Start;
+      Exit(bmoStarted);
+    end;
+    { A build loop's spec is not a configured agent: it is on the job. }
+    if Old.FSpawnKind = stBuild then
+      Spec := Old.FSpec
+    else if not FindSpec(Old.FAgentName, Spec) then
     begin
       Msg := 'no subagent named "' + Old.FAgentName + '" any more';
       Exit(bmoNoSuchAgent);
@@ -2278,6 +2520,9 @@ begin
     Job.FStoreWorkspace := Old.FStoreWorkspace;
     Job.FSeedHistory := Hist;
     Job.FContinuedFrom := Old.FHandle;
+    Job.FSpawnKind  := Old.FSpawnKind;
+    Job.FSpec       := Old.FSpec;
+    Job.FProjectDir := Old.FProjectDir;
     Job.FChildReg  := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
     { The old job's loop settings (model, iterations, fallbacks, prompt
       options, workspace, shell session) on a registry of its own: the old
@@ -2288,6 +2533,16 @@ begin
     if (FCtx.Cfg <> nil) and (Length(Job.FChildReg.DeferredNames) > 0) then
       Job.FChildDisc := RegisterMCPDisclosureTools(Job.FChildReg, FCtx.Cfg, False);
     if SysPrompt <> '' then Box.Cfg.Options.SystemPrompt := SysPrompt;
+    { The old job's build check is the old job's (it may be freed while
+      this one runs): a fresh one, same folder and rounds. }
+    Box.Cfg.CheckAnswer := nil;
+    OldCheck := TLoopCfgBox(Old.FCfg).Check;
+    if OldCheck <> nil then
+    begin
+      Box.Check := TBuildLoopCheck.Create(OldCheck.Dir, OldCheck.SessionId,
+                                          OldCheck.MaxRounds);
+      Box.Cfg.CheckAnswer := Box.Check.Check;
+    end;
     WireJobLoop(Job, Box);
     Job.FCfg := Box;
     Old.FStateLock.Enter;
@@ -2650,7 +2905,7 @@ function RegisterBackgroundSpawnTools(Reg: TToolRegistry;
                                       : TBackgroundSpawnCoordinator;
 var
   T: TTool;
-  Names: string;
+  Names, Extra: string;
   i: Integer;
 begin
   Result := nil;
@@ -2686,22 +2941,23 @@ begin
                      '[background subagent results] block). Use for slow ' +
                      'research / analysis you don''t need before your next ' +
                      'step. Available subagents: ' + Names + '. ' +
+                     'Besides those (`type`): ' + SpawnTypesBlurb(Ctx.Cfg) + ' ' +
                      'Cap: ' + IntToStr(MaxConcurrentBackground) + ' concurrent.';
     { worktree is advertised only when the feature is on -- a property
-      the handler would refuse is worse than none. }
+      the handler would refuse is worse than none; resume only when claude
+      is offered. `agent` names a default subagent; a typed one has none. }
+    Extra := '"type":' + SpawnTypeParamJSON(Ctx.Cfg) + ',' +
+             '"dir":' + SpawnDirParamJSON;
+    if ClaudeSpawnAvailable(Ctx.Cfg) then
+      Extra := Extra + ',"resume":' + SpawnResumeParamJSON;
     if WorktreeArgEnabled(Ctx.Cfg) then
-      T.Schema :=
-        '{"type":"object","properties":{' +
-        '"agent":{"type":"string","description":"Name of the subagent to spawn."},' +
-        '"prompt":{"type":"string","description":"The prompt to hand the subagent."},' +
-        '"worktree":{"type":"string","description":"Optional git branch: run the subagent in a worktree for it (created if needed), so parallel jobs edit separate checkouts."}},' +
-        '"required":["agent","prompt"]}'
-    else
-      T.Schema :=
-        '{"type":"object","properties":{' +
-        '"agent":{"type":"string","description":"Name of the subagent to spawn."},' +
-        '"prompt":{"type":"string","description":"The prompt to hand the subagent."}},' +
-        '"required":["agent","prompt"]}';
+      Extra := Extra + ',"worktree":{"type":"string","description":"Optional git branch: run the subagent in a worktree for it (created if needed), so parallel jobs edit separate checkouts."}';
+    T.Schema :=
+      '{"type":"object","properties":{' +
+      '"agent":{"type":"string","description":"Name of the subagent to spawn (type \"default\")."},' +
+      '"prompt":{"type":"string","description":"The prompt to hand the subagent."},' +
+      Extra + '},' +
+      '"required":["prompt"]}';
     T.Handler     := nil;
     T.HandlerObj  := Result.HandleSpawnBackground;
     T.IsCore      := True;
@@ -2804,8 +3060,7 @@ end;
    background. None there (an embedder that registered `spawn` alone):
    Handled = False, and the spawn tool runs it inline as it always did. *)
 function ForegroundSpawnRunner(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
-  const AgentName, Prompt, Model, Worktree: string;
-  out Handled: Boolean; out ErrMsg: string): string;
+  const Req: TSpawnRequest; out Handled: Boolean; out ErrMsg: string): string;
 var
   Coord: TObject;
 begin
@@ -2816,8 +3071,7 @@ begin
   Coord := Ctx.ParentRegistry.BackgroundJobs;
   if not (Coord is TBackgroundSpawnCoordinator) then Exit;
   Handled := True;
-  Result := TBackgroundSpawnCoordinator(Coord).RunForeground(Ctx, Spec, AgentName,
-              Prompt, Model, Worktree, ErrMsg);
+  Result := TBackgroundSpawnCoordinator(Coord).RunForeground(Ctx, Spec, Req, ErrMsg);
 end;
 
 procedure FreeCoordinators;

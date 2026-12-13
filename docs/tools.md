@@ -169,6 +169,25 @@ Optional `worktree: "<branch>"` runs the child inside a git worktree for that br
 
 A subagent's tools run as the agent that started it, and in its thread's workspace pin, in both tools: a team agent's [lanes](teams.md#lanes) bind its subagents' file writes too. A `spawn_background` subagent used to run with neither, so it could write outside its agent's lane.
 
+### Spawn types (`type`)
+
+`spawn` and `spawn_background` take a `type`. With none (or `"default"`) they start the subagent named by `agent`, as above. Two more need no `agent`:
+
+| type | what runs | where |
+|---|---|---|
+| `sweetconsole` | A build loop with short instructions, in the way of [SweetConsole](https://github.com/FMXExpress/SweetConsole): write the code, build it, fix the first error and build again until the build is clean, keep `CLAUDE.md` as the project's memory, answer in a few lines that end `BUILD: <command>`. It is PasClaw's own subagent on the parent's provider, with the file tools and `shell_exec` only; SweetConsole itself is not involved. | `dir`, a folder inside the workspace (or the worktree), created if missing; its relative paths and shell commands resolve there. |
+| `claude` | Claude Code, `claude -p`, in a Docker container, with every permission inside the container and nothing outside it. Offered when `docker` is on PATH. | The workspace (or the worktree) is mounted at its own path; Claude Code works in `dir`. |
+
+**The build loop is checked.** When the loop answers, PasClaw runs the answer's `BUILD:` command itself, in the project folder, as a `shell_exec` call the loop makes: it meets every gate the subagent's own `shell_exec` meets (plan mode, the [permission rules](security.md#permissions-ordered-rules) and their ask, the denylist, the shell backend). A failure goes back to the subagent with the command's exit code and the end of its output, and it fixes and builds again; an answer with no `BUILD:` line is asked for one. A command PasClaw may not run (a deny rule, an ask nobody answers -- a subagent has nobody to ask) is reported in the result and not handed back, so the subagent is never sent to find a wording a rule lets through. At most `spawn_types.sweetconsole.verify_rounds` (3) times; then the answer stands. Either way the result ends with what PasClaw saw: `(PasClaw re-ran the build -- `make` -- and it passed (exit 0).)`, or that it failed, with the output. `BUILD: none` is the subagent saying it could not build (a toolchain missing), and is reported as that. A follow-up sent to a finished build-loop job from the Background view continues it with a check of its own.
+
+**Claude Code** runs as one `docker run --rm` per call (in a git checkout whose git directory is outside the mount -- a linked worktree's, or the repository's when the workspace is a folder below its root -- that directory is mounted too, at its own path, so git works in the container; not on Windows): `claude -p "<prompt>" --output-format json --dangerously-skip-permissions`, as your user (`-u uid:gid`, so the files it writes are yours), with HOME on `$PASCLAW_HOME/claude-code` so a login and its sessions carry over. Its account comes from PasClaw's environment: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` makes one) and `ANTHROPIC_BASE_URL` are passed to the container by name, never on the command line. The result is Claude Code's answer and a footer with its turns, its cost and its session id; pass the id back as `resume` to continue that conversation, or send the finished job a follow-up from the Background view, which does the same. `model` goes to Claude Code (`sonnet`, `opus` or a full name). A cancel kills the run and removes its container; so does `spawn_types.claude.timeout_mins` (30). Build the image once from the repository:
+
+```sh
+docker build -t pasclaw/claude-code docker/claude-code
+```
+
+A missing image, or no account, comes back as the call's error with the command or the variable to set. Add the toolchains your projects need to that Dockerfile. Settings: [configuration.md](configuration.md#spawn-types). Implementation: `src/pkg/agent/PasClaw.Agent.SpawnTypes.pas`.
+
 ### `spawn_background(agent, prompt)` (asynchronous)
 
 Returns a handle and the parent loop keeps working. When the job finishes its result is pushed into the next loop iteration as a `[background subagent results]` block in the system prompt (same channel `pasclaw steer` uses). Companion tools: `spawn_status(handle)`, `spawn_wait(handle, timeout_sec)`, `spawn_cancel(handle)`; a cancelled subagent stops at its next step (a model call already in flight finishes first) and its result is discarded. Up to `background_jobs_max` (6) concurrent jobs per session. Jobs die with the session — coordinator teardown abandons still-running workers and they self-free. The last 50 finished jobs are kept for `spawn_status` / `spawn_wait` and the gateway's **Background** tab, which shows each one's transcript or output and can stop a job or send a finished subagent a follow-up ([gateway.md](gateway.md#v1background--background-jobs)). Takes the same `worktree` argument as `spawn`.

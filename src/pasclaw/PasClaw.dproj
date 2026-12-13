@@ -332,6 +332,7 @@
         <!-- pkg/agent -->
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.Prompt.pas"/>
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.Compact.pas"/>
+        <DCCReference Include="..\pkg\agent\PasClaw.Agent.SpawnTypes.pas"/>
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.Subagent.pas"/>
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.SubagentBg.pas"/>
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.Hooks.pas"/>

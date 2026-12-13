@@ -337,6 +337,37 @@ Off by default. `OTEL_EXPORTER_OTLP_ENDPOINT` env var flips `enabled` to `true` 
 
 Each entry registers a `spawn(agent="<name>", prompt="...")` tool the parent agent can call. Optional `model` overrides the parent's default for that subagent.
 
+### Spawn types
+
+`spawn` and `spawn_background` also start a build loop (`type: "sweetconsole"`) and Claude Code in Docker (`type: "claude"`), with no `subagents` entry ([tools.md](tools.md#spawn-types-type)). Their settings, all optional:
+
+```json
+"spawn_types": {
+  "sweetconsole": { "max_iter": 80, "verify_rounds": 3 },
+  "claude": {
+    "enabled": true,
+    "image": "pasclaw/claude-code",
+    "model": "",
+    "max_turns": 0,
+    "timeout_mins": 30,
+    "network": "",
+    "env": ["GITHUB_TOKEN"]
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sweetconsole.max_iter` | 80 | Tool steps the build loop may take. |
+| `sweetconsole.verify_rounds` | 3 | How many times PasClaw re-runs the answer's `BUILD:` command and hands a failure back. 0 never re-runs it. |
+| `claude.enabled` | true | Offer `type: "claude"` (only when `docker` is on PATH). |
+| `claude.image` | `pasclaw/claude-code` | The image to run; it needs `claude` on its PATH. `docker build -t pasclaw/claude-code docker/claude-code` makes it. |
+| `claude.model` | `""` | `--model` when the call gives none; `""` leaves Claude Code's own. |
+| `claude.max_turns` | 0 | `--max-turns`; 0 sets none. |
+| `claude.timeout_mins` | 30 | A run still going after this is killed and its container removed. |
+| `claude.network` | `""` | The container's `--network`; `""` is Docker's default. |
+| `claude.env` | `[]` | More variables passed through from PasClaw's environment, by name. `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_BASE_URL` always are. |
+
 ## Environment variables
 
 ### Core

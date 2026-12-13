@@ -35,6 +35,19 @@ uses
 type
   { A piece of a reply as the model writes it; First marks a round's first. }
   TToolLoopTextDeltaFn = procedure(const Delta: string; First: Boolean) of object;
+  (* One tool call made the way the loop makes the model's: the same gates
+     (plan and space mode, the permission rules, an ask through Cfg.OnAsk),
+     then the sandbox and the tool itself, in the loop's workspace and
+     shell session. True with the tool's result; False with the refusal or
+     the tool's error. What a CheckAnswer hook runs a command with, so a
+     command named in an answer can do no more than the model's own call. *)
+  TToolLoopRunFn = function(const ToolName, ArgsJSON: string; out Output: string): Boolean of object;
+  (* A check on the model's final answer: True accepts it; False with
+     Feedback hands Feedback back as one more user turn and the loop goes
+     on. The check bounds its own rounds. RunTool runs a tool call through
+     the loop's gates (above). *)
+  TToolLoopAnswerCheckFn = function(const Answer: string; const RunTool: TToolLoopRunFn;
+    out Feedback: string): Boolean of object;
 
   TToolLoopConfig = record
     Provider:      ILLMProvider;
@@ -220,6 +233,10 @@ type
        records rounds, pass/fail counts and Verified. *)
     ScenariosDir:    string;
     VerifyMaxRounds: Integer;
+    (* Checked after held-out verification, on every final answer: the
+       spawn build loop (PasClaw.Agent.SpawnTypes) re-runs the build the
+       answer names and sends a failure back. nil = none. *)
+    CheckAnswer:     TToolLoopAnswerCheckFn;
     (* Who answers when a permission rule says "ask". Called on the
        dispatching thread and expected to block until a human answers
        (TUI footer, CLI prompt, gateway permission_request event, the
@@ -1361,6 +1378,57 @@ begin
   end;
 end;
 
+type
+  { TToolLoopRunFn for Cfg.CheckAnswer: one call through DispatchOneToolCall,
+    so through every gate the model's own calls meet. }
+  TLoopCallRunner = class
+  public
+    Cfg:  PToolLoopConfig;
+    Turn: TDispatchTurn;
+    function Run(const ToolName, ArgsJSON: string; out Output: string): Boolean;
+  end;
+
+function TLoopCallRunner.Run(const ToolName, ArgsJSON: string; out Output: string): Boolean;
+var
+  D: TToolCallDispatch;
+begin
+  D := Default(TToolCallDispatch);
+  D.Call.Id := 'pasclaw-answer-check';
+  D.Call.Kind := 'function';
+  D.Call.Func.Name := ToolName;
+  D.Call.Func.Arguments := ArgsJSON;
+  D.Turn := Turn;
+  DispatchOneToolCall(Cfg^, D);
+  if D.Refused then
+  begin
+    Output := D.ResultText;
+    Exit(False);
+  end;
+  if D.Err <> '' then
+  begin
+    Output := D.Err;
+    Exit(False);
+  end;
+  Output := D.ResultText;
+  Result := True;
+end;
+
+function CheckFinalAnswer(const Cfg: TToolLoopConfig; Turn: TDispatchTurn;
+  const Answer: string; out Feedback: string): Boolean;
+var
+  R: TLoopCallRunner;
+begin
+  Feedback := '';
+  R := TLoopCallRunner.Create;
+  try
+    R.Cfg := @Cfg;
+    R.Turn := Turn;
+    Result := Cfg.CheckAnswer(Answer, R.Run, Feedback);
+  finally
+    R.Free;
+  end;
+end;
+
 constructor TToolCallWorker.Create(const ACfg: TToolLoopConfig;
                                     ASlot: PToolCallDispatch);
 begin
@@ -2493,6 +2561,7 @@ var
   TruncRetries: Integer;      { truncation-recovery: retries spent so far }
   VerifyRound, VerifyMax: Integer;   { held-out scenario rounds run / allowed }
   VerifyResults: TScenarioResults;
+  CheckFeedback: string;             { Cfg.CheckAnswer's word on a final answer }
   TruncNudgePending: Boolean; { fold the corrective nudge next iteration }
   OverflowRetries: Integer;   { reactive-compaction retries spent so far }
   LastPruneIter: Integer;     { 0 = never; the "not every turn" gate }
@@ -3267,6 +3336,15 @@ begin
                                     FormatVerificationFeedback(VerifyResults, VerifyRound, VerifyMax));
           Continue;
         end;
+      end;
+      if Assigned(Cfg.CheckAnswer) and
+         (not CheckFinalAnswer(Cfg, Turn, Resp.Content, CheckFeedback)) and
+         (CheckFeedback <> '') then
+      begin
+        SetLength(Hist, Length(Hist) + 2);
+        Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+        Hist[High(Hist)]     := MakeMessage(mrUser, CheckFeedback);
+        Continue;
       end;
       Loop.Content    := Resp.Content;
       Loop.Iterations := Iter;

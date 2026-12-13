@@ -44,7 +44,8 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
-  PasClaw.Tools.Obj;
+  PasClaw.Tools.Obj,
+  PasClaw.Agent.SpawnTypes;   { TSpawnType: what kind of subagent a call starts }
 
 const
   { Default per-spawn tool-iteration cap used when a subagent spec leaves
@@ -121,12 +122,32 @@ type
    the call here, inline, as before. Ctx and Spec are this tool's; Model
    is the one resolved for the call; Worktree is still to be created. *)
 type
+  (* One spawn call, parsed. Kind is its `type`; AgentName is the agent's
+     name for a default spawn and the type's name otherwise. Model is the
+     one resolved for the call. Dir (a typed spawn's folder, as given) and
+     Worktree are still to be resolved and created. Resume: a claude
+     session to continue. *)
+  TSpawnRequest = record
+    Kind:      TSpawnType;
+    AgentName: string;
+    Prompt:    string;
+    Model:     string;
+    Worktree:  string;
+    Dir:       string;
+    Resume:    string;
+  end;
+
   TSpawnRunner = function(const Ctx: TSubagentContext; const Spec: TSubagentSpec;
-    const AgentName, Prompt, Model, Worktree: string;
-    out Handled: Boolean; out ErrMsg: string): string;
+    const Req: TSpawnRequest; out Handled: Boolean; out ErrMsg: string): string;
 
 var
   GSpawnRunner: TSpawnRunner = nil;
+
+(* The `type` argument of spawn / spawn_background (Tool names which, for
+   the error) into Req.Kind: an unknown type, claude where it is not
+   offered, and `resume` on anything but claude are refused. *)
+function CheckSpawnType(Cfg: TConfig; const Tool, TypeArg: string;
+  var Req: TSpawnRequest; out ErrMsg: string): Boolean;
 
 (* worktree.enabled, as the spawn tools see it. A nil Cfg (tests, an
    embedder that never set one) reads as the documented default, on.
@@ -189,6 +210,31 @@ uses
   PasClaw.Tools.Sandbox,    { ThreadSandboxWorkspace -- the parent's, for the child }
   PasClaw.Shell.Backend,    { GetCurrentSessionId -- the parent's shell session }
   PasClaw.Tools.ToolLoop;
+
+function CheckSpawnType(Cfg: TConfig; const Tool, TypeArg: string;
+  var Req: TSpawnRequest; out ErrMsg: string): Boolean;
+begin
+  Result := False;
+  ErrMsg := '';
+  if not ParseSpawnType(TypeArg, Req.Kind) then
+  begin
+    ErrMsg := Format('%s: unknown type "%s" -- default, sweetconsole or claude',
+                     [Tool, Trim(TypeArg)]);
+    Exit;
+  end;
+  if (Req.Kind = stClaude) and (not ClaudeSpawnAvailable(Cfg)) then
+  begin
+    ErrMsg := Tool + ': type "claude" is not available here -- it needs docker on ' +
+              'PATH, and spawn_types.claude.enabled on';
+    Exit;
+  end;
+  if (Req.Resume <> '') and (Req.Kind <> stClaude) then
+  begin
+    ErrMsg := Tool + ': resume is for type "claude"';
+    Exit;
+  end;
+  Result := True;
+end;
 
 function RegisterSpawnTool(Reg: TToolRegistry;
                             const Ctx: TSubagentContext;
@@ -424,6 +470,7 @@ begin
     end;
     Result := Result + '.';
   end;
+  Result := Result + ' Besides those (`type`): ' + SpawnTypesBlurb(FCtx.Cfg);
 end;
 
 function TSpawnTool.BuildSchema: string;
@@ -442,7 +489,7 @@ begin
       Agent := TJsonObject.Create;
       try
         Agent.PutStr('type', 'string');
-        Agent.PutStr('description', 'Name of the subagent to spawn.');
+        Agent.PutStr('description', 'Name of the subagent to spawn (type "default").');
         if Length(FSpecs) > 0 then
         begin
           Enum := TJsonArray.Create;
@@ -474,6 +521,11 @@ begin
         Props.PutObject('model', ModelP);
       end;
 
+      Props.PutRaw('type', SpawnTypeParamJSON(FCtx.Cfg));
+      Props.PutRaw('dir', SpawnDirParamJSON);
+      if ClaudeSpawnAvailable(FCtx.Cfg) then
+        Props.PutRaw('resume', SpawnResumeParamJSON);
+
       { Offered only when the feature is on; see WorktreeArgEnabled. }
       if WorktreeArgEnabled(FCtx.Cfg) then
       begin
@@ -492,8 +544,8 @@ begin
       Obj.PutObject('properties', Props);
     end;
 
+    { `agent` names a default subagent; a typed one has none. }
     Req := TJsonArray.Create;
-    Req.AddStr('agent');
     Req.AddStr('prompt');
     Obj.PutArray('required', Req);
 
@@ -519,7 +571,7 @@ end;
 function TSpawnTool.Run(const ArgsJSON: string; out ErrMsg: string): string;
 var
   Args: TJsonObject;
-  AgentName, Prompt: string;
+  AgentName, Prompt, TypeArg: string;
   Spec: TSubagentSpec;
   ChildCfg: TToolLoopConfig;
   ChildReg: TToolRegistry;
@@ -528,12 +580,16 @@ var
   ChildHist: TMessageArray;
   Loop: TToolLoopResult;
   Model, ReqModel: string;
-  Worktree, WorkDir, WtErr: string;
+  Worktree, WorkDir, WtErr, ProjectDir, DirErr, Base, Sid: string;
   MaxIter: Integer;
-  Handled: Boolean;
+  Handled, Failed: Boolean;
+  Req: TSpawnRequest;
+  Check: TBuildLoopCheck;
+  CR: TClaudeRun;
 begin
   Result := '';
   ErrMsg := '';
+  Req := Default(TSpawnRequest);
   Args := TJsonObject.Parse(ArgsJSON);
   if Args = nil then
   begin
@@ -541,28 +597,48 @@ begin
     Exit;
   end;
   try
-    AgentName := Args.GetStr('agent', '');
+    AgentName := Trim(Args.GetStr('agent', ''));
     Prompt    := Args.GetStr('prompt', '');
     ReqModel  := Trim(Args.GetStr('model', ''));
     Worktree  := Trim(Args.GetStr('worktree', ''));
+    TypeArg   := Args.GetStr('type', '');
+    Req.Dir    := Trim(Args.GetStr('dir', ''));
+    Req.Resume := Trim(Args.GetStr('resume', ''));
   finally
     Args.Free;
   end;
-  if AgentName = '' then
+  if not CheckSpawnType(FCtx.Cfg, 'spawn', TypeArg, Req, ErrMsg) then Exit;
+  if Req.Kind = stDefault then
   begin
-    ErrMsg := 'spawn: agent name required';
-    Exit;
-  end;
-  if Prompt = '' then
+    if AgentName = '' then
+    begin
+      ErrMsg := 'spawn: agent name required';
+      Exit;
+    end;
+    if Prompt = '' then
+    begin
+      ErrMsg := 'spawn: prompt required';
+      Exit;
+    end;
+    if not FindSpec(AgentName, Spec) then
+    begin
+      ErrMsg := Format('spawn: no subagent named "%s" -- available: %s',
+                       [AgentName, JoinSpecNames]);
+      Exit;
+    end;
+  end
+  else
   begin
-    ErrMsg := 'spawn: prompt required';
-    Exit;
-  end;
-  if not FindSpec(AgentName, Spec) then
-  begin
-    ErrMsg := Format('spawn: no subagent named "%s" -- available: %s',
-                     [AgentName, JoinSpecNames]);
-    Exit;
+    if Prompt = '' then
+    begin
+      ErrMsg := 'spawn: prompt required';
+      Exit;
+    end;
+    { A typed spawn is not a configured agent: its spec is made where its
+      folder is known (BuildLoopSpec), or it has none (claude). }
+    Spec := Default(TSubagentSpec);
+    Spec.Name := SpawnTypeNames[Req.Kind];
+    AgentName := Spec.Name;
   end;
   if (Worktree <> '') and (not WorktreeArgEnabled(FCtx.Cfg)) then
   begin
@@ -574,17 +650,26 @@ begin
     model can pick a cheaper/faster sibling from the SAME active provider
     (e.g. a Haiku researcher spawned from an Opus parent); else the subagent
     spec's configured Model; else the parent's model. The string is handed to
-    the parent's provider verbatim, so it must be one that provider serves. }
+    the parent's provider verbatim, so it must be one that provider serves.
+    For claude it goes to Claude Code (--model); '' leaves the config's or
+    Claude Code's own. }
   Model := ReqModel;
-  if Model = '' then Model := Spec.Model;
-  if Model = '' then Model := FCtx.DefaultModel;
+  if Req.Kind <> stClaude then
+  begin
+    if Model = '' then Model := Spec.Model;
+    if Model = '' then Model := FCtx.DefaultModel;
+  end;
+  Req.AgentName := AgentName;
+  Req.Prompt    := Prompt;
+  Req.Model     := Model;
+  Req.Worktree  := Worktree;
 
   { A background coordinator on this registry runs it as a job this call
     waits on, which the operator can send to the background. It makes the
     worktree itself, so this comes before ours. }
   if Assigned(GSpawnRunner) then
   begin
-    Result := GSpawnRunner(FCtx, Spec, AgentName, Prompt, Model, Worktree, Handled, ErrMsg);
+    Result := GSpawnRunner(FCtx, Spec, Req, Handled, ErrMsg);
     if Handled then Exit;
     Result := '';
     ErrMsg := '';
@@ -603,9 +688,45 @@ begin
       Exit;
     end;
 
+  { A typed spawn's folder: inside the worktree, else the workspace. }
+  ProjectDir := '';
+  Base := '';
+  if Req.Kind <> stDefault then
+  begin
+    if WorkDir <> '' then Base := WorkDir else Base := CurrentWorkspace;
+    if not ResolveSpawnDir(Base, Req.Dir, True, ProjectDir, DirErr) then
+    begin
+      ErrMsg := 'spawn: ' + DirErr;
+      Exit;
+    end;
+  end;
+
+  if Req.Kind = stClaude then
+  begin
+    CR := Default(TClaudeRun);
+    CR.Base   := Base;
+    CR.Dir    := ProjectDir;
+    CR.Prompt := Prompt;
+    CR.Model  := Model;
+    CR.Resume := Req.Resume;
+    CR.ContainerName := ClaudeContainerName('');
+    CR.HomeDir := ClaudeHomeDir;
+    CR.Cfg    := ClaudeSpawnConfig(FCtx.Cfg);
+    Result := RunClaudeBlocking(CR, ClaudeTimeoutMs(FCtx.Cfg), Failed, Sid);
+    if Failed then
+    begin
+      ErrMsg := 'spawn: ' + Result;
+      Result := '';
+    end;
+    Exit;
+  end;
+  if Req.Kind = stBuild then
+    Spec := BuildLoopSpec(FCtx.Cfg, FCtx.ParentRegistry, ProjectDir);
+
   MaxIter := Spec.MaxIter;
   if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
 
+  Check := nil;
   ChildReg := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
   ChildDisc := nil;
   try
@@ -649,15 +770,25 @@ begin
       ChildCfg.Options.SystemPrompt := ChildCfg.Options.SystemPrompt + sLineBreak + sLineBreak +
         'You are working in the git worktree ' + WorkDir + ' (branch ' + Worktree + '). ' +
         'Relative paths and shell commands resolve there. Commit your work on that branch.';
+    { The build loop works in its project folder, and PasClaw re-runs the
+      build its answer names before that answer stands. }
+    if Req.Kind = stBuild then
+    begin
+      ChildCfg.Workspace := ProjectDir;
+      Check := TBuildLoopCheck.Create(ProjectDir, ChildCfg.ShellSessionId,
+                                      BuildLoopVerifyRounds(FCtx.Cfg));
+      ChildCfg.CheckAnswer := Check.Check;
+    end;
 
     SetLength(ChildHist, 1);
     ChildHist[0] := MakeMessage(mrUser, Prompt);
 
     LogInfo('subagent spawn: name=%s model=%s tools=%d workspace=%s',
-            [AgentName, Model, ChildReg.Count, WorkDir]);
+            [AgentName, Model, ChildReg.Count, ChildCfg.Workspace]);
     if RunToolLoop(ChildCfg, ChildHist, Loop) then
     begin
       Result := LoopResultText(Loop);   { never a bare '' for a successful run }
+      if Check <> nil then Result := BuildLoopResult(Result, Check);
       if WorkDir <> '' then
         Result := '(worked in worktree ' + WorkDir + ', branch ' + Worktree + ')' + sLineBreak + Result;
     end
@@ -666,6 +797,7 @@ begin
   finally
     ChildReg.Free;
     ChildDisc.Free;   { non-primary disclosure -- this handler owns it }
+    Check.Free;
   end;
 end;
 
