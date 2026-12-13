@@ -35,6 +35,10 @@ uses
 type
   { A piece of a reply as the model writes it; First marks a round's first. }
   TToolLoopTextDeltaFn = procedure(const Delta: string; First: Boolean) of object;
+  (* A check on the model's final answer: True accepts it; False with
+     Feedback hands Feedback back as one more user turn and the loop goes
+     on. The check bounds its own rounds. *)
+  TToolLoopAnswerCheckFn = function(const Answer: string; out Feedback: string): Boolean of object;
 
   TToolLoopConfig = record
     Provider:      ILLMProvider;
@@ -220,6 +224,10 @@ type
        records rounds, pass/fail counts and Verified. *)
     ScenariosDir:    string;
     VerifyMaxRounds: Integer;
+    (* Checked after held-out verification, on every final answer: the
+       spawn build loop (PasClaw.Agent.SpawnTypes) re-runs the build the
+       answer names and sends a failure back. nil = none. *)
+    CheckAnswer:     TToolLoopAnswerCheckFn;
     (* Who answers when a permission rule says "ask". Called on the
        dispatching thread and expected to block until a human answers
        (TUI footer, CLI prompt, gateway permission_request event, the
@@ -2493,6 +2501,7 @@ var
   TruncRetries: Integer;      { truncation-recovery: retries spent so far }
   VerifyRound, VerifyMax: Integer;   { held-out scenario rounds run / allowed }
   VerifyResults: TScenarioResults;
+  CheckFeedback: string;             { Cfg.CheckAnswer's word on a final answer }
   TruncNudgePending: Boolean; { fold the corrective nudge next iteration }
   OverflowRetries: Integer;   { reactive-compaction retries spent so far }
   LastPruneIter: Integer;     { 0 = never; the "not every turn" gate }
@@ -3267,6 +3276,14 @@ begin
                                     FormatVerificationFeedback(VerifyResults, VerifyRound, VerifyMax));
           Continue;
         end;
+      end;
+      if Assigned(Cfg.CheckAnswer) and
+         (not Cfg.CheckAnswer(Resp.Content, CheckFeedback)) and (CheckFeedback <> '') then
+      begin
+        SetLength(Hist, Length(Hist) + 2);
+        Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+        Hist[High(Hist)]     := MakeMessage(mrUser, CheckFeedback);
+        Continue;
       end;
       Loop.Content    := Resp.Content;
       Loop.Iterations := Iter;

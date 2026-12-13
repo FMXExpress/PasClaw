@@ -139,6 +139,9 @@ function InterpretersNote: string;
 { True when Name (one of the interpreters above) is on this process's PATH;
   python3 also counts a "python". Worked out once, with InterpretersNote. }
 function InterpreterInstalled(const Name: string): Boolean;
+{ True when Exe (or Exe.exe on Windows) is on PathVar; the Store's
+  WindowsApps stubs do not count. }
+function ExeOnPath(const Exe, PathVar: string): Boolean;
 procedure WriteFileText(const Path, Content: string);
 (* WriteFileText's content, put in place in one step: written to a file
    beside Path, then renamed over it, so a reader sees the old text or the
