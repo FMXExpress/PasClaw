@@ -11,6 +11,9 @@ program atomic_write_tests;
       writer replaces the file (WriteFileText fails this within a few
       hundred reads);
     - the file's mode is kept (a 0600 config.json stays 0600);
+    - while a 0600 file is saved, its temp file is never readable by
+      others: it was made with the default mode and chmodded after the
+      text was in it (Codex review on #721);
     - a symbolic link is written through, and stays a link;
     - no temp file is left beside it;
     - a file that is not there yet is made.
@@ -103,6 +106,48 @@ begin
   end;
 end;
 
+{$IFDEF FPC}{$IFDEF UNIX}
+{ Watches the temp files of a 0600 file while a writer saves it again and
+  again: how many it saw, and how many of those others could read. }
+procedure TempModes(Scans: Integer; out Seen, Loose: Integer);
+var
+  W: TWriter;
+  I: Integer;
+  SR: TSearchRec;
+  St: Stat;
+  P: string;
+begin
+  Seen := 0;
+  Loose := 0;
+  P := JoinPath(Dir, 'secret.json');
+  WriteFileText(P, Version(0));
+  FpChmod(P, &600);
+  W := TWriter.Create(True);
+  W.Path := P;
+  W.Atomic := True;
+  W.FreeOnTerminate := False;
+  W.Start;
+  try
+    for I := 1 to Scans do
+      if FindFirst(P + '.tmp-*', faAnyFile, SR) = 0 then
+      begin
+        repeat
+          if FpStat(JoinPath(Dir, SR.Name), St) = 0 then
+          begin
+            Inc(Seen);
+            if (St.st_mode and &077) <> 0 then Inc(Loose);
+          end;
+        until FindNext(SR) <> 0;
+        FindClose(SR);
+      end;
+  finally
+    W.Terminate;
+    W.WaitFor;
+    W.Free;
+  end;
+end;
+{$ENDIF}{$ENDIF}
+
 function TempLeft: Boolean;
 var
   SR: TSearchRec;
@@ -117,7 +162,7 @@ end;
 
 var
   P, L: string;
-  Torn: Integer;
+  Torn, Seen, Loose: Integer;
   {$IFDEF FPC}{$IFDEF UNIX}
   St: Stat;
   {$ENDIF}{$ENDIF}
@@ -141,6 +186,12 @@ begin
     Check((FpStat(P, St) = 0) and ((St.st_mode and &777) = &600),
           'a 0600 file stays 0600');
 
+    TempModes(20000, Seen, Loose);
+    Check(Seen > 0, Format('saving a 0600 file: its temp files are seen (%d)', [Seen]));
+    Check(Loose = 0, Format('and none is readable by others (%d of %d)', [Loose, Seen]));
+    Check((FpStat(JoinPath(Dir, 'secret.json'), St) = 0) and ((St.st_mode and &777) = &600),
+          'the file is still 0600');
+
     L := JoinPath(Dir, 'link.json');
     FpSymlink(PChar(P), PChar(L));
     WriteFileTextAtomic(L, '{"a":4}');
@@ -156,6 +207,7 @@ begin
     DeleteFile(JoinPath(Dir, 'race.json'));
     DeleteFile(JoinPath(Dir, 'new.json'));
     DeleteFile(JoinPath(Dir, 'link.json'));
+    DeleteFile(JoinPath(Dir, 'secret.json'));
     RemoveDir(Dir);
   end;
   if Fails > 0 then

@@ -133,8 +133,9 @@ procedure WriteFileText(const Path, Content: string);
    For config.json, which the gateway, the CLI and the web UI read while
    others save it (a setup-wizard test read it empty, and the gateway's own
    SavedConfigJSON falls back to its in-memory copy on a bad read). The
-   file's mode is kept (a 0600 config.json stays 0600); a symbolic link is
-   written through, as WriteFileText does, rather than replaced by a file.
+   file's mode is kept (a 0600 config.json stays 0600), and on Unix the text
+   is never in a file more readable than it while it is saved; a symbolic
+   link is written through, as WriteFileText does, rather than replaced.
    Where no one-step rename is to hand it is WriteFileText. *)
 procedure WriteFileTextAtomic(const Path, Content: string);
 { On Windows, convert '/' to '\' so RTL path parsing (ExtractFilePath,
@@ -968,11 +969,25 @@ begin
     Result := UTF8BytesToStr(Latin1BytesToUTF8(Bytes));
 end;
 
+function ContentUTF8Bytes(const Content: string): TBytes;
+var
+  Tagged: string;
+begin
+  Result := nil;
+  if Content = '' then Exit;
+  { Retag before GetBytes -- see PasClaw.Utils.TagUTF8 doc. Without this,
+    FPC interprets a CP_0 Content as the system codepage and double-encodes
+    any non-ASCII to UTF-8 on disk. }
+  Tagged := Content;
+  TagUTF8(Tagged);
+  Result := TEncoding.UTF8.GetBytes(Tagged);
+end;
+
 procedure WriteFileText(const Path, Content: string);
 var
   Strm: TFileStream;
   Bytes: TBytes;
-  Tagged, NPath, Dir: string;
+  NPath, Dir: string;
 begin
   NPath := NormalizePathSep(Path);
   { Only force-create the directory when there is one -- ExtractFilePath of
@@ -982,16 +997,9 @@ begin
   if Dir <> '' then EnsureDir(Dir);
   Strm := TFileStream.Create(NPath, fmCreate);
   try
-    if Content <> '' then
-    begin
-      { Retag before GetBytes -- see PasClaw.Utils.TagUTF8 doc.
-        Without this, FPC interprets a CP_0 Content as the system
-        codepage and double-encodes any non-ASCII to UTF-8 on disk. }
-      Tagged := Content;
-      TagUTF8(Tagged);
-      Bytes := TEncoding.UTF8.GetBytes(Tagged);
+    Bytes := ContentUTF8Bytes(Content);
+    if Length(Bytes) > 0 then
       Strm.WriteBuffer(Bytes[0], Length(Bytes));
-    end;
   finally
     Strm.Free;
   end;
@@ -1008,6 +1016,38 @@ function MoveFileExW_(lpExistingFileName, lpNewFileName: PWideChar;
 var
   GAtomicWriteSeq: Integer = 0;
 
+{$IFDEF FPC}{$IFDEF UNIX}
+(* Path made new -- O_EXCL, so not a file or a link someone put there
+   first -- with Mode, and Bytes written whole through its descriptor.
+   False when any step fails. *)
+function WriteNewFile(const Path: string; const Bytes: TBytes; Mode: TMode): Boolean;
+var
+  Fd: cint;
+  Off, N: TSsize;
+begin
+  Result := False;
+  Fd := FpOpen(PChar(Path), O_WRONLY or O_CREAT or O_EXCL, Mode);
+  if Fd < 0 then Exit;
+  try
+    Off := 0;
+    while Off < Length(Bytes) do
+    begin
+      N := FpWrite(Fd, Bytes[Off], Length(Bytes) - Off);
+      if N < 0 then
+      begin
+        if fpgeterrno = ESysEINTR then Continue;
+        Exit;
+      end;
+      if N = 0 then Exit;
+      Inc(Off, N);
+    end;
+    Result := True;
+  finally
+    if FpClose(Fd) <> 0 then Result := False;
+  end;
+end;
+{$ENDIF}{$ENDIF}
+
 procedure WriteFileTextAtomic(const Path, Content: string);
 const
   MOVEFILE_REPLACE_EXISTING_ = 1;
@@ -1017,6 +1057,7 @@ var
   Done: Boolean;
   {$IFDEF FPC}{$IFDEF UNIX}
   St: Stat;
+  Dir: string;
   {$ENDIF}{$ENDIF}
 begin
   NPath := NormalizePathSep(Path);
@@ -1034,13 +1075,26 @@ begin
   Tmp := NPath + '.tmp-' + IntToStr(NativeUInt(TThread.CurrentThread.ThreadID)) + '-' +
          IntToStr({$IFDEF FPC}InterLockedIncrement{$ELSE}AtomicIncrement{$ENDIF}(GAtomicWriteSeq));
   try
-    WriteFileText(Tmp, Content);
     {$IFDEF FPC}{$IFDEF UNIX}
+    (* The text is never readable by more than the file is: for a file that
+       is there, the temp file is made 0600 and only given the file's own
+       mode once written, just before the rename. It was written with the
+       default mode (0644 under the usual umask) and chmodded after, so a
+       0600 config.json was readable by anyone on the machine while it was
+       being saved, and for good if PasClaw died before the chmod (Codex
+       review on #721). A new file gets the default mode, as WriteFileText
+       gives it. *)
+    Dir := ExtractFilePath(NPath);
+    if Dir <> '' then EnsureDir(Dir);
     if FpStat(NPath, St) = 0 then
-      FpChmod(Tmp, St.st_mode and &7777);
-    Done := FpRename(Tmp, NPath) = 0;
+      Done := WriteNewFile(Tmp, ContentUTF8Bytes(Content), &600) and
+              (FpChmod(Tmp, St.st_mode and &7777) = 0)
+    else
+      Done := WriteNewFile(Tmp, ContentUTF8Bytes(Content), &666);
+    Done := Done and (FpRename(Tmp, NPath) = 0);
     {$ENDIF}{$ENDIF}
     {$IFDEF MSWINDOWS}
+    WriteFileText(Tmp, Content);
     Done := MoveFileExW_(PWideChar(UnicodeString(Tmp)), PWideChar(UnicodeString(NPath)),
                          MOVEFILE_REPLACE_EXISTING_ or MOVEFILE_WRITE_THROUGH_);
     {$ENDIF}
