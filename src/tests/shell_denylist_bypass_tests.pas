@@ -31,10 +31,12 @@ program shell_denylist_bypass_tests;
 
 uses
   SysUtils,
+  PasClaw.Config,
   PasClaw.Tools.Sandbox;
 
 var
   Failures: Integer = 0;
+  Pol: TSandboxPolicy;
 
 procedure Check(const Cmd: string; WantAllowed: Boolean; const What: string);
 var
@@ -94,6 +96,48 @@ begin
   Check('ls -la /usr/local/bin',       True, 'listing a bin directory');
   Check('node scripts/build.js',       True, 'script with a path');
   Check('dcc32 C:\proj\kill.pas',      True, 'windows path whose basename is not a token');
+
+  (* Quoted here-documents fed to a script interpreter: the body is that
+     language's program, not shell, so the shell denylist does not read it
+     (Perl's eval and ${name}, Python's del were refused as commands). *)
+  Check('python3 - <<''EOF'''#10'import os'#10'del x'#10'print(f"{a}")'#10'EOF',
+        True, 'python heredoc: del in Python is not the Windows del');
+  Check('perl - <<''PL'''#10'eval { 1 };'#10'my $x = "${y}";'#10'PL',
+        True, 'perl heredoc: eval and ${name} are Perl');
+  Check('/usr/bin/python3 - <<"PY"'#10'kill = 1'#10'PY',
+        True, 'interpreter by path, double-quoted delimiter');
+  Check('python3 - <<-''EOF'''#10#9'reg = 2'#10#9'EOF',
+        True, '<<- with a tab-indented terminator');
+  Check('X=1 python3 - <<''EOF'''#10'del x'#10'EOF'#10'echo done',
+        True, 'an assignment before the interpreter, a command after');
+  { Still read: the shell around it, and here-documents that are shell. }
+  Check('bash <<''EOF'''#10'rm -rf /tmp/x'#10'EOF',
+        False, 'a here-document fed to bash is shell');
+  Check('cat > x.sh <<''EOF'''#10'rm -rf /tmp/x'#10'EOF',
+        False, 'fed to cat: a file that can be run later');
+  Check('python3 - <<PY'#10'print(1)'#10'$(id)'#10'PY',
+        False, 'unquoted: the shell expands the body');
+  Check('python3 - <<''EOF'''#10'print(1)'#10'EOF'#10'rm -rf /tmp/x',
+        False, 'after the terminator it is shell again');
+  Check('python3 - <<''EOF'' && rm -rf /tmp/x'#10'print(1)'#10'EOF',
+        False, 'the line that starts it is shell');
+  Check('sudo python3 - <<''EOF'''#10'print(1)'#10'EOF',
+        False, 'sudo in front');
+  Check('python3 - <<''EOF'''#10'del x',
+        False, 'no terminator: all of it is read');
+
+  { The workspace rules still read the body: a path outside the workspace
+    in a Python here-document is refused as it is on a shell line. }
+  Pol := Default(TSandboxPolicy);
+  Pol.ShellDenyEnabled := True;
+  Pol.RestrictToWorkspace := True;
+  ConfigureSandbox(Pol, '/tmp/pasclaw-ws-test');
+  Check('python3 - <<''EOF'''#10'del x'#10'EOF',
+        True, 'restricted: the body is still not read as shell');
+  Check('python3 - <<''EOF'''#10'open("/etc/passwd").read()'#10'EOF',
+        False, 'restricted: an outside path in the body is refused');
+  Pol.RestrictToWorkspace := False;
+  ConfigureSandbox(Pol, '');
 
   { Documented limit -- asserted so it cannot silently change. }
   Check('a=rm; $a -rf /tmp/x', True,

@@ -55,6 +55,7 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Tools.Outline,   { code_outline registers beside grep_files }
   PasClaw.Tools.Notes,
+  PasClaw.KB.PDF,          { ExtractPDFText -- read_file on a .pdf returns its text }
   PasClaw.Checkpoints;
 
 var
@@ -254,8 +255,8 @@ end;
 
 function Tool_FSRead(const ArgsJSON: string; out ErrMsg: string): string;
 var
-  Path, Body, Reason: string;
-  Hashline: Boolean;
+  Path, Body, Reason, PdfErr: string;
+  Hashline, IsPDF: Boolean;
   StartLn, EndLn, Total, i, LimitN: Integer;
   Lines: TStringList;
 begin
@@ -276,6 +277,21 @@ begin
     ErrMsg := 'no such file: ' + Path + '.' + SuggestSimilarFiles(Path);
     Exit('');
   end;
+  (* A PDF comes back as its text, through the reader the knowledge base
+     uses. It came back as its bytes, so a model asked about a PDF went to
+     pdftotext or python3 -- in the Docker image neither is there -- and
+     ended up decoding the PDF's streams by hand in Perl. *)
+  IsPDF := SameText(ExtractFileExt(Path), '.pdf');
+  if IsPDF then
+  begin
+    if not ExtractPDFText(Path, Body, PdfErr) then
+    begin
+      ErrMsg := 'could not read the text of ' + Path + ': ' + PdfErr +
+        ' (a scanned PDF holds pictures of text, not text)';
+      Exit('');
+    end;
+  end
+  else
   try
     Body := ReadFileText(Path);
   except
@@ -349,7 +365,8 @@ begin
     there's no patch consumer, so a header would just be noise). The legacy
     plain:true arg is still accepted and, since plain is now the default,
     is a harmless no-op. }
-  Hashline := GHashlineEnabled and ParseBoolArg(ArgsJSON, 'hashline', False);
+  { A PDF's text is not the file: no hash header to edit it by. }
+  Hashline := GHashlineEnabled and (not IsPDF) and ParseBoolArg(ArgsJSON, 'hashline', False);
   if Hashline then
     Result := FormatHashlineRead(Path, Body)
   else
@@ -1770,7 +1787,7 @@ begin
   T.Name := 'read_file';
   if UseHashline then
   begin
-    T.Description := 'Read the contents of a file. Returns plain text by default. ' +
+    T.Description := 'Read the contents of a file (a PDF comes back as its text). Returns plain text by default. ' +
                      'Pass {"hashline":true} for the ' + HL_FILE_PREFIX +
                      'path#hash header + LINENO:line format used to build an ' +
                      'edit_file `patch` (advanced).';
@@ -1783,7 +1800,7 @@ begin
   end
   else
   begin
-    T.Description := 'Read the contents of a file from the local filesystem.';
+    T.Description := 'Read the contents of a file from the local filesystem (a PDF comes back as its text).';
     T.Schema      := '{"type":"object","properties":{"path":{"type":"string","description":"Absolute or relative path to the file."},' +
                      '"start_line":{"type":"integer","minimum":1,"description":"First line to return (1-based). Alias: offset."},' +
                      '"end_line":{"type":"integer","minimum":1,"description":"Last line to return (inclusive; clamped)."},' +

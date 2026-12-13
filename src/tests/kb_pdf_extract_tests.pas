@@ -278,6 +278,150 @@ begin
   end;
 end;
 
+{ A simple WinAnsi font with no /ToUnicode, followed within a few hundred
+  bytes by a Type0 font that has one -- Word's /F1 (body text) then /F2.
+  The font scan read 800 characters from each object's start, past its
+  endobj, so /F1 took /F2's two-byte map and its text decoded to nothing:
+  a Word staff report lost two thirds of its text in the knowledge base. }
+procedure TestFontDictStopsAtEndobj;
+var
+  Dir, Path, Text, Err, CMap: string;
+  OK: Boolean;
+  P: string;
+const
+  CR = #13#10;
+begin
+  CMap := '/CIDInit /ProcSet findresource begin 12 dict begin begincmap' + CR +
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange' + CR +
+    '1 beginbfchar <0003> <201C> endbfchar' + CR +
+    'endcmap CMapName currentdict /CMap defineresource pop end end';
+  P :=
+    '%PDF-1.7' + CR +
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' + CR +
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' + CR +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]' +
+      '/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 9 0 R>>>>>>endobj' + CR +
+    '4 0 obj<</Length 120>>' + CR +
+    'stream' + CR +
+    'BT' + CR +
+    '/F1 12 Tf' + CR +
+    '72 700 Td' + CR +
+    '[(Nove)6(mber)5( 24, 2026)] TJ' + CR +
+    'ET' + CR +
+    'BT' + CR +
+    '/F2 12 Tf' + CR +
+    '72 680 Td' + CR +
+    '<0003> Tj' + CR +
+    'ET' + CR +
+    'endstream' + CR +
+    'endobj' + CR +
+    '5 0 obj' + CR +
+    '<</Type/Font/Subtype/TrueType/Name/F1/BaseFont/BCDEEE+TimesNewRomanPSMT' +
+      '/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 167>>' + CR +
+    'endobj' + CR +
+    '9 0 obj' + CR +
+    '<</Type/Font/Subtype/Type0/BaseFont/BCDFEE+TimesNewRomanPSMT' +
+      '/Encoding/Identity-H/ToUnicode 10 0 R>>' + CR +
+    'endobj' + CR +
+    '10 0 obj<</Length ' + IntToStr(Length(CMap)) + '>>' + CR +
+    'stream' + CR + CMap + CR + 'endstream' + CR + 'endobj' + CR +
+    'trailer<</Size 11/Root 1 0 R>>' + CR +
+    '%%EOF' + CR;
+  Dir := GetTempDir(False);
+  Path := Dir + 'pasclaw_kb_pdf_test_adjacent_fonts.pdf';
+  WriteRaw(Path, P);
+  try
+    OK := ExtractPDFText(Path, Text, Err);
+    AssertTrue(OK, 'adjacent-fonts PDF extracts (err=' + Err + ')');
+    AssertContains(Text, 'November 24, 2026',
+      'the WinAnsi font''s text survives a Type0 font right after it');
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
+{ Widths for a Times-like simple font, codes 32..122, as a PDF array. }
+function TimesWidths: string;
+var
+  C, W: Integer;
+begin
+  Result := '[';
+  for C := 32 to 122 do
+  begin
+    case Chr(C) of
+      ' ', ',': W := 250;
+      'N', 'H': W := 722;
+      'W': W := 944;
+      'e': W := 444;
+      'm': W := 778;
+      'r': W := 333;
+      'l': W := 278;
+    else
+      W := 500;
+    end;
+    Result := Result + IntToStr(W) + ' ';
+  end;
+  Result := Result + ']';
+end;
+
+{ Word writes each run of a line in its own BT block at an absolute Tm
+  position: "November 2", "4", ",", " 2026". Each became a line of its own,
+  so "November 24" was never in the text a search could find. Runs on the
+  same baseline now join the line before them -- with no space when the
+  next run starts where the last ended (widths from the font), a space when
+  there is a gap (a producer that places words one by one), and not at all
+  across a new baseline or a cm. }
+procedure TestSameLineRunsJoin;
+var
+  Dir, Path, Text, Err, Content: string;
+  OK: Boolean;
+  P: string;
+const
+  CR = #13#10;
+begin
+  Content :=
+    'BT /F1 12 Tf 1 0 0 1 258.17 639.82 Tm [(Nove)6(mber)5( 2)] TJ ET' + CR +
+    'BT /F1 12 Tf 1 0 0 1 317.69 639.82 Tm [(4)] TJ ET' + CR +
+    'BT /F1 12 Tf 1 0 0 1 323.69 639.82 Tm [(,)] TJ ET' + CR +
+    'BT /F1 12 Tf 1 0 0 1 326.69 639.82 Tm [( 2026)] TJ ET' + CR +
+    'BT /F1 12 Tf 1 0 0 1 72 600 Tm (Hello) Tj ET' + CR +
+    'BT /F1 12 Tf 1 0 0 1 101.66 600 Tm (World) Tj ET' + CR +
+    'q 1 0 0 1 0 -20 cm' + CR +
+    'BT /F1 12 Tf 1 0 0 1 140 600 Tm (Moved) Tj ET' + CR +
+    'Q' + CR +
+    'BT /F1 12 Tf 1 0 0 1 72 580 Tm (Below) Tj ET' + CR;
+  P :=
+    '%PDF-1.7' + CR +
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' + CR +
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' + CR +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]' +
+      '/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj' + CR +
+    '4 0 obj<</Length ' + IntToStr(Length(Content)) + '>>' + CR +
+    'stream' + CR + Content + 'endstream' + CR + 'endobj' + CR +
+    '5 0 obj' + CR +
+    '<</Type/Font/Subtype/TrueType/Name/F1/BaseFont/BCDEEE+TimesNewRomanPSMT' +
+      '/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 122/Widths 6 0 R>>' + CR +
+    'endobj' + CR +
+    '6 0 obj' + CR + TimesWidths + CR + 'endobj' + CR +
+    'trailer<</Size 7/Root 1 0 R>>' + CR +
+    '%%EOF' + CR;
+  Dir := GetTempDir(False);
+  Path := Dir + 'pasclaw_kb_pdf_test_runs.pdf';
+  WriteRaw(Path, P);
+  try
+    OK := ExtractPDFText(Path, Text, Err);
+    AssertTrue(OK, 'runs PDF extracts (err=' + Err + ')');
+    AssertContains(Text, 'November 24, 2026', 'Word''s runs of one line are one line again');
+    AssertContains(Text, 'Hello World', 'words placed one by one keep the space between them');
+    AssertFalse(Pos('WorldMoved', Text) + Pos('World Moved', Text) > 0,
+      'a cm between blocks: not joined (got "' + Text + '")');
+    AssertFalse(Pos('Moved Below', Text) + Pos('MovedBelow', Text) > 0,
+      'a new baseline: not joined');
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
 begin
   TestMissingFile;
   TestNonPDF;
@@ -285,5 +429,7 @@ begin
   TestPositionedTjSpacing;
   TestNonZeroGenerationContent;
   TestEmptyTextPDF;
+  TestFontDictStopsAtEndobj;
+  TestSameLineRunsJoin;
   Writeln('ok - kb pdf extract tests passed');
 end.

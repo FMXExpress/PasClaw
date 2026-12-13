@@ -272,8 +272,10 @@ begin
       { advisor: listed while an advisor model is set (config, --advisor,
         /advisor). }
       RegisterAdvisorTool(Reg, Cfg);
+      { db_* connections first: RegisterSkills lists the db_* tools only when
+        there is one. }
+      SetDBConfigFromJSON(Cfg.DatabaseJSON);
       RegisterSkills(Reg, Skills);
-      SetDBConfigFromJSON(Cfg.DatabaseJSON);   { db_* connections (inert if no "database" section) }
       RegisterSkillManageTool(Reg, Cfg);
       RegisterSkillDisclosureTools(Reg, Cfg);
     end;

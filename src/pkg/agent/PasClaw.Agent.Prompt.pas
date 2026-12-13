@@ -300,6 +300,7 @@ uses
   PasClaw.Agent.Orient,   { task-aware MEMORY slicing (Cfg.OrientTaskAware) }
   PasClaw.Memory.Facts,   { distilled-fact injection (Cfg.MemoryDistillEnabled) }
   PasClaw.Tools.Sandbox,  { CurrentWorkspace -- the working dir the prompt advertises }
+  PasClaw.Shell.Backend,  { ScriptInterpretersNote -- where tool commands run }
   PasClaw.Tools.WebFetch, { FetchTextGuarded -- `instructions` URLs through the SSRF guard }
   PasClaw.Crypto.HMAC,    { SHA256Bytes -- the instructions cache key }
   PasClaw.MCP.Disclosure; { deferred-tools section (Cfg.MCPProgressiveDisclosure) }
@@ -364,7 +365,12 @@ begin
     'or machine. Do not go looking for compilers or build tools (dcc, fpc, ' +
     'gcc, ...) on your own initiative -- only when the user''s task actually ' +
     'concerns them (building something, or explicitly asking about, installing, ' +
-    'or configuring a toolchain).';
+    'or configuring a toolchain).' + sLineBreak +
+    sLineBreak +
+    { What scripts can run on: the Docker image has bash and perl-base and
+      nothing else, and a model told nothing tried python3, then perl. }
+    '## This machine' + sLineBreak +
+    ScriptInterpretersNote;
 end;
 
 const

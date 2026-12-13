@@ -327,8 +327,10 @@ begin
       SetTeamActionsAllowed(Cfg.AgentToolsEnabled);
       SetClaimLeaseMinutes(Cfg.TeamsClaimLeaseMinutes);
       Skills := LoadSkillManifests(GetHome);
+      { db_* connections first: RegisterSkills lists the db_* tools only when
+        there is one. }
+      SetDBConfigFromJSON(Cfg.DatabaseJSON);
       RegisterSkills(Reg, Skills);
-      SetDBConfigFromJSON(Cfg.DatabaseJSON);   { db_* connections (inert if no "database" section) }
       RegisterSkillManageTool(Reg, Cfg);
       RegisterSkillDisclosureTools(Reg, Cfg);
       if Length(Skills) > 0 then

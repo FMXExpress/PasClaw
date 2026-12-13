@@ -169,6 +169,50 @@ begin
   Idx := nil;
 end;
 
+(* A knowledge base made after the registry was built (the web UI's KB tab
+   on a running gateway) has kb_search on the next lookup. It was
+   registered once at start, so in a fresh Docker container a document
+   added in the KB tab could not be searched until a restart: the model
+   found db_tables through tool_search instead and got "no database
+   configured". *)
+procedure TestKbToolsAppearWithoutRestart;
+var
+  Err, Out_, KbDb, SrcDir: string;
+  Idx: IKBIndex;
+  Files, Chunks: Integer;
+  R3: TToolRegistry;
+  T3: TTool;
+begin
+  KbDb   := JoinPath(JoinPath(Home, ActiveWorkspaceName), 'kb.db');
+  SrcDir := JoinPath(Home, 'kblive');
+  WriteFile_(JoinPath(SrcDir, 'guide.md'),
+    '# Guide'#10#10'The flux capacitor needs 1.21 gigawatts.'#10);
+  R3 := TToolRegistry.Create;
+  try
+    RegisterKBTools(R3);
+    Check('no knowledge base: no kb_search', not R3.Find('kb_search', T3));
+    Check('and no kb.db made by looking', not FileExists(KbDb));
+
+    Idx := NewKBIndex;
+    Check('kb made after the registry', Idx.Open(KbDb));
+    Check('kb is empty: still no kb_search', not R3.Find('kb_search', T3));
+    Check('a source added', Idx.AddSource(SrcDir, Err));
+    Idx.Sync(Files, Chunks);
+    Idx := nil;
+
+    Check('and kb_get', R3.Find('kb_get', T3));
+    Check('kb_search is there without a restart', R3.Find('kb_search', T3));
+    Check('its description has the size', Pos('1 document(s)', T3.Description) > 0);
+    Out_ := R3.RunTool('kb_search', '{"query":"gigawatts"}', Err);
+    Check('and it finds the new document', (Err = '') and (Pos('guide.md', Out_) > 0));
+
+    DeleteFile(KbDb);
+    Check('kb.db gone: kb_search gone', not R3.Find('kb_search', T3));
+  finally
+    R3.Free;
+  end;
+end;
+
 procedure TestKbSearchReportsTheDriverReason;
 (* Regression test for the two PasClaw.Tools.KB sites that read
    LastError AFTER releasing Idx, and so reported the generic backend
@@ -240,6 +284,7 @@ begin
     TestFindsATermInOneFileOnly;
     TestCleanMissOnAbsentTerm;
     TestLastErrorEmptyOnSuccess;
+    TestKbToolsAppearWithoutRestart;
     TestKbSearchReportsTheDriverReason;
   finally
     R.Free;

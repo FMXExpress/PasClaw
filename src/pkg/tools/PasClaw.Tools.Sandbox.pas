@@ -1396,6 +1396,240 @@ begin
     Result := '';
 end;
 
+{ The workspace restriction's checks on a command: the cd family, absolute
+  paths outside the workspace, ".." -- all of its text, here-documents too. }
+function CheckWorkspaceRules(const Cmd: string; out Reason: string): Boolean;
+var
+  Hit, Path: string;
+begin
+  Reason := '';
+  Result := False;
+  if GPolicy.RestrictToWorkspace then
+  begin
+    { cd / chdir / pushd / popd only matter when restriction is on --
+      they'd let the model escape the workspace cwd pin. In
+      unrestricted mode the model can chdir freely (regular CLI use,
+      no cwd to pin). Gating these here, rather than in the
+      always-on ForbiddenTokens above, fixes the "cmd /c cd <proj> &&
+      dcc32 …" Delphi/Windows compile flow that worked before
+      sandbox landed. }
+    if GPolicy.ShellDenyEnabled and MatchesAnyWorkspaceEscape(Cmd, Hit) then
+    begin
+      Reason := 'refused: command contains workspace-escape token "' + Hit +
+                '" (sandbox.restrict_to_workspace=true pins shell cwd to "' +
+                CurrentWorkspace + '"; cd would defeat that). Use absolute paths ' +
+                'inside the workspace instead.';
+      Exit;
+    end;
+    if HasOutsideAbsolutePath(Cmd, Path) then
+    begin
+      Reason := 'refused: command references absolute path "' + Path +
+                '" which is outside the workspace "' + CurrentWorkspace +
+                '" and does not match any allow_*_paths pattern ' +
+                '(sandbox.restrict_to_workspace=true)';
+      Exit;
+    end;
+    if HasTraversalToken(Cmd, Path) then
+    begin
+      Reason := 'refused: command contains path-traversal token "' + Path +
+                '". Tool_Shell pins the working directory to the workspace, ' +
+                'so .. would escape it. Rewrite with absolute paths that ' +
+                'stay inside "' + CurrentWorkspace + '" or list the target under ' +
+                'sandbox.allow_read_paths / allow_write_paths.';
+      Exit;
+    end;
+  end;
+
+  Result := True;
+end;
+
+{ A script interpreter that reads a program on stdin: what a quoted
+  here-document fed to it is, a program in that language, not shell. }
+function IsScriptInterpreter(const Name: string): Boolean;
+var
+  N: string;
+begin
+  N := LowerCase(Name);
+  Result := (Copy(N, 1, 6) = 'python') or (N = 'node') or (N = 'nodejs') or
+            (N = 'perl') or (N = 'ruby') or (N = 'php') or (N = 'lua') or
+            (N = 'rscript');
+end;
+
+(* Cmd without the bodies of the quoted here-documents it feeds to a script
+   interpreter: `python3 - <<'EOF'` ... `EOF`, the way execute_code's own
+   description shows. The shell expands nothing in a quoted here-document
+   and the interpreter reads the body as its program, so the denylist,
+   which is about shell -- its words, $(, ${, backticks -- read Python or
+   Perl as shell: Perl's `eval { }` and `${name}`, Python's `del`, refused
+   as commands. A body run that way can do no more than the same program
+   saved with write_file and run as `python3 x.py`, which was never
+   scanned. Kept, and scanned: the line that starts it, everything after
+   its terminator, an unquoted here-document (the shell expands that one),
+   one fed to anything else (bash, sh, cat, tee: a shell, or a file that
+   can be run later), and one whose terminator never comes. *)
+function SkipInterpreterHeredocs(const Cmd: string): string;
+type
+  THereDoc = record
+    Delim: string;
+    StripTabs: Boolean;
+    Skip: Boolean;
+  end;
+var
+  Lines: TStringList;
+  Pending: array of THereDoc;
+  Kept: TStringList;
+  I, K, P, Q, SegStart, PIdx, BodyEnd: Integer;
+  Line, Bare, Word, Cmd0: string;
+  InS, InD, Quoted, Found: Boolean;
+  H: THereDoc;
+
+  function Unterminated(const D: THereDoc; From: Integer; out EndAt: Integer): Boolean;
+  var
+    J: Integer;
+    L: string;
+  begin
+    Result := True;
+    for J := From to Lines.Count - 1 do
+    begin
+      L := Lines[J];
+      if (L <> '') and (L[Length(L)] = #13) then SetLength(L, Length(L) - 1);
+      if D.StripTabs then
+        while (L <> '') and (L[1] = #9) do Delete(L, 1, 1);
+      if L = D.Delim then
+      begin
+        EndAt := J;
+        Exit(False);
+      end;
+    end;
+  end;
+
+begin
+  Result := Cmd;
+  if Pos('<<', Cmd) = 0 then Exit;
+  Lines := TStringList.Create;
+  Kept := TStringList.Create;
+  try
+    Lines.LineBreak := #10;
+    Lines.StrictDelimiter := True;
+    Lines.Text := Cmd;
+    Found := False;
+    I := 0;
+    while I < Lines.Count do
+    begin
+      Line := Lines[I];
+      Kept.Add(Line);
+      Inc(I);
+      { The here-document operators on this line, in order, outside quotes. }
+      SetLength(Pending, 0);
+      InS := False;
+      InD := False;
+      SegStart := 1;
+      P := 1;
+      while P <= Length(Line) do
+      begin
+        if InS then
+        begin
+          if Line[P] = '''' then InS := False;
+        end
+        else if InD then
+        begin
+          if Line[P] = '"' then InD := False;
+        end
+        else if Line[P] = '''' then InS := True
+        else if Line[P] = '"' then InD := True
+        else if CharInSet(Line[P], [';', '&', '|', '(']) then
+          SegStart := P + 1
+        else if (Line[P] = '<') and (P < Length(Line)) and (Line[P + 1] = '<') then
+        begin
+          if (P + 2 <= Length(Line)) and (Line[P + 2] = '<') then
+          begin
+            Inc(P, 3);   { <<< here-string: no body }
+            Continue;
+          end;
+          H.StripTabs := False;
+          Q := P + 2;
+          if (Q <= Length(Line)) and (Line[Q] = '-') then
+          begin
+            H.StripTabs := True;
+            Inc(Q);
+          end;
+          while (Q <= Length(Line)) and CharInSet(Line[Q], [' ', #9]) do Inc(Q);
+          Quoted := False;
+          H.Delim := '';
+          if (Q <= Length(Line)) and CharInSet(Line[Q], ['''', '"']) then
+          begin
+            Quoted := True;
+            K := Q + 1;
+            while (K <= Length(Line)) and (Line[K] <> Line[Q]) do Inc(K);
+            H.Delim := Copy(Line, Q + 1, K - Q - 1);
+            Q := K + 1;
+          end
+          else
+          begin
+            if (Q <= Length(Line)) and (Line[Q] = '\') then
+            begin
+              Quoted := True;
+              Inc(Q);
+            end;
+            K := Q;
+            while (K <= Length(Line)) and
+                  not CharInSet(Line[K], [' ', #9, #13, ';', '&', '|', '<', '>', ')']) do
+              Inc(K);
+            H.Delim := Copy(Line, Q, K - Q);
+            Q := K;
+          end;
+          { The command the here-document feeds: the first word of this
+            segment of the line, past variable assignments and env. }
+          Bare := Trim(Copy(Line, SegStart, P - SegStart));
+          Cmd0 := '';
+          while Bare <> '' do
+          begin
+            K := 1;
+            while (K <= Length(Bare)) and not CharInSet(Bare[K], [' ', #9]) do Inc(K);
+            Word := Copy(Bare, 1, K - 1);
+            Bare := TrimLeft(Copy(Bare, K, MaxInt));
+            if (Pos('=', Word) > 0) or (Word = 'env') then Continue;
+            Cmd0 := Word;
+            Break;
+          end;
+          K := LastDelimiter('/\', Cmd0);
+          if K > 0 then Cmd0 := Copy(Cmd0, K + 1, MaxInt);
+          H.Skip := Quoted and (H.Delim <> '') and IsScriptInterpreter(Cmd0);
+          if H.Delim <> '' then
+          begin
+            SetLength(Pending, Length(Pending) + 1);
+            Pending[High(Pending)] := H;
+          end;
+          P := Q;
+          Continue;
+        end;
+        Inc(P);
+      end;
+      { Their bodies follow, one after another. }
+      for PIdx := 0 to High(Pending) do
+      begin
+        if Unterminated(Pending[PIdx], I, BodyEnd) then
+          Exit(Cmd);   { the rest is all one body: scan it all }
+        if Pending[PIdx].Skip then
+          Found := True
+        else
+          for K := I to BodyEnd - 1 do
+            Kept.Add(Lines[K]);
+        Kept.Add(Lines[BodyEnd]);
+        I := BodyEnd + 1;
+      end;
+    end;
+    if Found then
+    begin
+      Kept.LineBreak := #10;
+      Result := Kept.Text;
+    end;
+  finally
+    Kept.Free;
+    Lines.Free;
+  end;
+end;
+
 function CheckShell(const Cmd, BacktickInput: string; out Reason: string;
                     PowerShell: Boolean = False): Boolean;
 var
@@ -1454,48 +1688,20 @@ begin
     end;
   end;
 
-  if GPolicy.RestrictToWorkspace then
-  begin
-    { cd / chdir / pushd / popd only matter when restriction is on --
-      they'd let the model escape the workspace cwd pin. In
-      unrestricted mode the model can chdir freely (regular CLI use,
-      no cwd to pin). Gating these here, rather than in the
-      always-on ForbiddenTokens above, fixes the "cmd /c cd <proj> &&
-      dcc32 …" Delphi/Windows compile flow that worked before
-      sandbox landed. }
-    if GPolicy.ShellDenyEnabled and MatchesAnyWorkspaceEscape(Cmd, Hit) then
-    begin
-      Reason := 'refused: command contains workspace-escape token "' + Hit +
-                '" (sandbox.restrict_to_workspace=true pins shell cwd to "' +
-                CurrentWorkspace + '"; cd would defeat that). Use absolute paths ' +
-                'inside the workspace instead.';
-      Exit(False);
-    end;
-    if HasOutsideAbsolutePath(Cmd, Path) then
-    begin
-      Reason := 'refused: command references absolute path "' + Path +
-                '" which is outside the workspace "' + CurrentWorkspace +
-                '" and does not match any allow_*_paths pattern ' +
-                '(sandbox.restrict_to_workspace=true)';
-      Exit(False);
-    end;
-    if HasTraversalToken(Cmd, Path) then
-    begin
-      Reason := 'refused: command contains path-traversal token "' + Path +
-                '". Tool_Shell pins the working directory to the workspace, ' +
-                'so .. would escape it. Rewrite with absolute paths that ' +
-                'stay inside "' + CurrentWorkspace + '" or list the target under ' +
-                'sandbox.allow_read_paths / allow_write_paths.';
-      Exit(False);
-    end;
-  end;
+  if not CheckWorkspaceRules(Cmd, Reason) then Exit(False);
 
   Result := True;
 end;
 
 function ShellAllowed(const Cmd: string; out Reason: string): Boolean;
+var
+  Shell: string;
 begin
-  Result := CheckShell(Cmd, Cmd, Reason);
+  { The denylist reads the shell; an interpreter's here-document program is
+    not shell. The workspace rules still read everything. }
+  Shell := SkipInterpreterHeredocs(Cmd);
+  Result := CheckShell(Shell, Shell, Reason) and
+            ((Shell = Cmd) or CheckWorkspaceRules(Cmd, Reason));
 end;
 
 function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;

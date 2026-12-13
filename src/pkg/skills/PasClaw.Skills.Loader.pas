@@ -850,9 +850,9 @@ begin
     config.workflows_enabled. }
   RegisterWorkflowTools(Reg);
 
-  { Database tools ride the same hook. They are inert until SetDBConfig is given
-    a connection (Phase 2 wires the config.json "database" section at each entry
-    point), so registering them unconditionally here is harmless. }
+  { Database tools ride the same hook, registered only when a connection is
+    configured: each entry point installs config.json's "database" section
+    (SetDBConfigFromJSON) before it gets here. }
   RegisterDBTools(Reg);
 end;
 

@@ -58,8 +58,14 @@ omit it for the first (default) one.
 
 Add a `database` array to `config.json`. It's read at every entry point (CLI
 agent, TUI, gateway, serve), kept verbatim across a config save/load, and parsed
-by `PasClaw.Tools.DB.SetDBConfigFromJSON`; until a connection is installed the
-tools are registered but inert.
+by `PasClaw.Tools.DB.SetDBConfigFromJSON`. Without one the `db_*` tools are not
+registered at all, so a model is never offered a database that isn't there. A
+change to the section takes effect at the next start.
+
+This is for a SQL database of your own. The knowledge base (documents added
+with `pasclaw kb add` or the web UI's KB tab) needs no `database` section: it
+has its own store (`workspace/kb.db`) and its own tools, `kb_search` and
+`kb_get`.
 
 ```json
 {

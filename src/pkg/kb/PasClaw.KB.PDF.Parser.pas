@@ -52,6 +52,32 @@ type
     destructor Destroy; override;
   end;
 
+  { A font's glyph widths, in thousandths of the text size: /FirstChar and
+    /Widths for a simple font, the descendant's /W and /DW for a Type0 (CID)
+    one. Only to know where a run of text ends on its line. }
+  TFontWidths = class
+  public
+    CID: Boolean;
+    FirstChar: Integer;
+    Widths: TArray<Double>;
+    CIDW: TDictionary<Integer, Double>;
+    DW: Double;
+    Missing: Double;
+    constructor Create;
+    destructor Destroy; override;
+    { The advance of Raw's character codes, in thousandths of the size. }
+    function Advance(const Raw: string): Double;
+  end;
+
+  { Where a BT block's text sits, in text space: the first shown string's
+    start, the last one's end, and the text size. Valid only when the block
+    placed its text with Tm (Word's way: every run in its own BT block at
+    an absolute position). }
+  TTextGeo = record
+    Valid: Boolean;
+    StartX, StartY, EndX, EndY, Size: Double;
+  end;
+
   TPDFParser = class
   private
     class function BytesToString(const Bytes: TBytes): string; static;
@@ -60,7 +86,15 @@ type
     class function DecodeHexPDFString(const HexStr: string): string; static;
     class function ParseTextOperators(const BlockS: string;
       const ResFontMap: TDictionary<string, Integer>;
-      const Fonts: TObjectDictionary<Integer, TFontInfo>): string; static;
+      const Fonts: TObjectDictionary<Integer, TFontInfo>;
+      const WidthMap: TDictionary<string, Integer>;
+      const WidthFonts: TObjectDictionary<Integer, TFontWidths>;
+      out Geo: TTextGeo): string; static;
+    class procedure BuildFontWidths(const S: string;
+      const ObjIndex: TDictionary<Integer, Integer>;
+      const WidthFonts: TObjectDictionary<Integer, TFontWidths>); static;
+    class function BuildWidthNameMap(const S: string;
+      const WidthFonts: TObjectDictionary<Integer, TFontWidths>): TDictionary<string, Integer>; static;
     class function CollapseWhitespace(const Line: string): string; static;
     class function CleanText(const S: string): string; static;
     class function ExtractMetaValue(const S, Key: string): string; static;
@@ -102,6 +136,175 @@ begin
   if Assigned(ToUni) then
     ToUni.Free;
   inherited Destroy;
+end;
+
+{ TFontWidths }
+
+constructor TFontWidths.Create;
+begin
+  inherited Create;
+  CID := False;
+  FirstChar := 0;
+  Widths := nil;
+  CIDW := nil;
+  DW := 1000;
+  Missing := 500;
+end;
+
+destructor TFontWidths.Destroy;
+begin
+  if Assigned(CIDW) then
+    CIDW.Free;
+  inherited Destroy;
+end;
+
+function TFontWidths.Advance(const Raw: string): Double;
+var
+  K, Code, Len: Integer;
+  W: Double;
+begin
+  Result := 0;
+  Len := Length(Raw);
+  if CID then
+  begin
+    K := 1;
+    while K + 1 <= Len do
+    begin
+      Code := (Ord(Raw[K]) shl 8) or Ord(Raw[K + 1]);
+      if (CIDW = nil) or (not CIDW.TryGetValue(Code, W)) then
+        W := DW;
+      Result := Result + W;
+      Inc(K, 2);
+    end;
+  end
+  else
+    for K := 1 to Len do
+    begin
+      Code := Ord(Raw[K]) - FirstChar;
+      if (Code >= 0) and (Code < Length(Widths)) then
+        Result := Result + Widths[Code]
+      else
+        Result := Result + Missing;
+    end;
+end;
+
+{ ---- small readers for font dictionaries (widths only) ---- }
+
+function IsPDFWS(C: Char): Boolean;
+begin
+  Result := CharInSet(C, [#0, #9, #10, #12, #13, #32]);
+end;
+
+{ The body of object ObjID: from its "N G obj" to its endobj, at most 64 KB. }
+function PDFObjectText(const S: string; const ObjIndex: TDictionary<Integer, Integer>;
+  ObjID: Integer): string;
+var
+  P, E: Integer;
+begin
+  Result := '';
+  if not ObjIndex.TryGetValue(ObjID, P) then Exit;
+  E := Pos('endobj', S, P);
+  if (E = 0) or (E - P > 65536) then E := P + 65536;
+  Result := Copy(S, P, E - P);
+end;
+
+{ Where the value of Key starts in T (after the key and blanks), or 0. The key
+  must end there: /W is not /Widths. }
+function PDFValuePos(const T, Key: string): Integer;
+var
+  P, Q: Integer;
+begin
+  Result := 0;
+  P := Pos(Key, T);
+  while P > 0 do
+  begin
+    Q := P + Length(Key);
+    if (Q > Length(T)) or not CharInSet(T[Q], ['A'..'Z', 'a'..'z', '0'..'9']) then
+    begin
+      while (Q <= Length(T)) and IsPDFWS(T[Q]) do Inc(Q);
+      Exit(Q);
+    end;
+    P := Pos(Key, T, P + 1);
+  end;
+end;
+
+function PDFNumberAt(const T: string; var P: Integer; out V: Double): Boolean;
+var
+  Q, Code: Integer;
+begin
+  Result := False;
+  while (P <= Length(T)) and IsPDFWS(T[P]) do Inc(P);
+  Q := P;
+  while (Q <= Length(T)) and CharInSet(T[Q], ['0'..'9', '.', '-', '+']) do Inc(Q);
+  if Q = P then Exit;
+  Val(Copy(T, P, Q - P), V, Code);
+  P := Q;
+  Result := Code = 0;
+end;
+
+function PDFNumberAfter(const T, Key: string; out V: Double): Boolean;
+var
+  P: Integer;
+begin
+  P := PDFValuePos(T, Key);
+  Result := (P > 0) and PDFNumberAt(T, P, V);
+end;
+
+{ "N G R" at P: the object number. }
+function PDFRefAt(const T: string; P: Integer; out ObjID: Integer): Boolean;
+var
+  N, G: Double;
+begin
+  Result := False;
+  if not PDFNumberAt(T, P, N) then Exit;
+  if not PDFNumberAt(T, P, G) then Exit;
+  while (P <= Length(T)) and IsPDFWS(T[P]) do Inc(P);
+  if (P > Length(T)) or (T[P] <> 'R') then Exit;
+  ObjID := Trunc(N);
+  Result := True;
+end;
+
+{ The inside of the array that starts at the first '[' from P (nested
+  arrays kept whole). }
+function PDFArrayFrom(const T: string; P: Integer; out Inner: string): Boolean;
+var
+  Depth, Q: Integer;
+begin
+  Result := False;
+  while (P <= Length(T)) and (T[P] <> '[') do Inc(P);
+  if P > Length(T) then Exit;
+  Depth := 0;
+  Q := P;
+  while Q <= Length(T) do
+  begin
+    if T[Q] = '[' then Inc(Depth)
+    else if T[Q] = ']' then
+    begin
+      Dec(Depth);
+      if Depth = 0 then
+      begin
+        Inner := Copy(T, P + 1, Q - P - 1);
+        Exit(True);
+      end;
+    end;
+    Inc(Q);
+  end;
+end;
+
+{ The array that is Key's value in T, written there or held by another
+  object ("/Widths 467 0 R"). }
+function PDFArrayValue(const S, T, Key: string;
+  const ObjIndex: TDictionary<Integer, Integer>; out Inner: string): Boolean;
+var
+  P, Ref: Integer;
+begin
+  Result := False;
+  P := PDFValuePos(T, Key);
+  if P = 0 then Exit;
+  if (P <= Length(T)) and (T[P] = '[') then
+    Exit(PDFArrayFrom(T, P, Inner));
+  if PDFRefAt(T, P, Ref) then
+    Result := PDFArrayFrom(PDFObjectText(S, ObjIndex, Ref), 1, Inner);
 end;
 
 { Split a string on any of the given delimiter characters. Portable replacement
@@ -394,10 +597,21 @@ var
   TUId: Integer;
   CMapBytes: TBytes;
   FI: TFontInfo;
+  EndObj: Integer;
 begin
   for Pair in ObjIndex do
   begin
-    Head := Copy(S, Pair.Value, 800);
+    (* This object's own dictionary only: up to its endobj, at most 800
+       characters. The 800 alone ran on into the objects after it, so a
+       simple WinAnsi font (Word's /F1, body text) followed closely by a
+       Type0 font with a /ToUnicode took that font's two-byte map, and its
+       one-byte strings decoded to nothing: a Word staff report kept a
+       third of its text, every plain body line gone. *)
+    EndObj := Pos('endobj', S, Pair.Value);
+    if (EndObj > 0) and (EndObj - Pair.Value < 800) then
+      Head := Copy(S, Pair.Value, EndObj - Pair.Value)
+    else
+      Head := Copy(S, Pair.Value, 800);
     TUPos := Pos('/ToUnicode', Head);
     if TUPos = 0 then Continue;
 
@@ -454,6 +668,141 @@ begin
       Name := M.Groups[1].Value;
       Result.AddOrSetValue(Name, ObjID);
     end;
+    M := M.NextMatch;
+  end;
+end;
+
+(* Glyph widths for every font object that has them, keyed by object id.
+   A Type0 font's come from its descendant CIDFont (/W, /DW). *)
+class procedure TPDFParser.BuildFontWidths(const S: string;
+  const ObjIndex: TDictionary<Integer, Integer>;
+  const WidthFonts: TObjectDictionary<Integer, TFontWidths>);
+var
+  Pair: TPair<Integer, Integer>;
+  T, D, A: string;
+  P, Ref, K, C1, C2, Code: Integer;
+  FW: TFontWidths;
+  V, Sum: Double;
+  Nums: TList<Double>;
+  N: Integer;
+begin
+  Nums := TList<Double>.Create;
+  try
+    for Pair in ObjIndex do
+    begin
+      T := Copy(S, Pair.Value, 400);
+      if Pos('/Font', T) = 0 then Continue;
+      T := PDFObjectText(S, ObjIndex, Pair.Key);
+      if Pos('stream', T) > 0 then Continue;
+      if (PDFValuePos(T, '/Widths') = 0) and (Pos('/Type0', T) = 0) then Continue;
+
+      FW := TFontWidths.Create;
+      try
+        if Pos('/Type0', T) > 0 then
+        begin
+          FW.CID := True;
+          { /DescendantFonts [11 0 R], or 10 0 R holding [11 0 R] }
+          if not PDFArrayValue(S, T, '/DescendantFonts', ObjIndex, A) then A := '';
+          if (A <> '') and PDFRefAt(A, 1, Ref) then
+          begin
+            D := PDFObjectText(S, ObjIndex, Ref);
+            if PDFNumberAfter(D, '/DW', V) then FW.DW := V;
+            if PDFArrayValue(S, D, '/W', ObjIndex, A) then
+            begin
+              { c [w1 w2 ...]  or  c1 c2 w }
+              FW.CIDW := TDictionary<Integer, Double>.Create;
+              Nums.Clear;
+              P := 1;
+              while P <= Length(A) do
+              begin
+                while (P <= Length(A)) and IsPDFWS(A[P]) do Inc(P);
+                if P > Length(A) then Break;
+                if A[P] = '[' then
+                begin
+                  if PDFArrayFrom(A, P, D) and (Nums.Count >= 1) then
+                  begin
+                    C1 := Trunc(Nums[Nums.Count - 1]);
+                    K := 1;
+                    N := 0;
+                    while PDFNumberAt(D, K, V) do
+                    begin
+                      FW.CIDW.AddOrSetValue(C1 + N, V);
+                      Inc(N);
+                    end;
+                  end;
+                  Nums.Clear;
+                  while (P <= Length(A)) and (A[P] <> ']') do Inc(P);
+                  Inc(P);
+                end
+                else if PDFNumberAt(A, P, V) then
+                begin
+                  Nums.Add(V);
+                  if Nums.Count = 3 then
+                  begin
+                    C1 := Trunc(Nums[0]);
+                    C2 := Trunc(Nums[1]);
+                    if (C2 >= C1) and (C2 - C1 < 65536) then
+                      for Code := C1 to C2 do
+                        FW.CIDW.AddOrSetValue(Code, Nums[2]);
+                    Nums.Clear;
+                  end;
+                end
+                else
+                  Inc(P);
+              end;
+            end;
+          end;
+        end
+        else
+        begin
+          if PDFNumberAfter(T, '/FirstChar', V) then FW.FirstChar := Trunc(V);
+          if PDFArrayValue(S, T, '/Widths', ObjIndex, A) then
+          begin
+            Nums.Clear;
+            P := 1;
+            while PDFNumberAt(A, P, V) do Nums.Add(V);
+            SetLength(FW.Widths, Nums.Count);
+            Sum := 0;
+            N := 0;
+            for K := 0 to Nums.Count - 1 do
+            begin
+              FW.Widths[K] := Nums[K];
+              if Nums[K] > 0 then
+              begin
+                Sum := Sum + Nums[K];
+                Inc(N);
+              end;
+            end;
+            { A code outside the table: the font's average, not 0 }
+            if N > 0 then FW.Missing := Sum / N;
+          end;
+        end;
+        WidthFonts.AddOrSetValue(Pair.Key, FW);
+        FW := nil;
+      finally
+        FW.Free;
+      end;
+    end;
+  finally
+    Nums.Free;
+  end;
+end;
+
+{ Font resource name -> font object id, for the fonts BuildFontWidths knows
+  (the same document-wide map, and limitation, as BuildResourceFontMap). }
+class function TPDFParser.BuildWidthNameMap(const S: string;
+  const WidthFonts: TObjectDictionary<Integer, TFontWidths>): TDictionary<string, Integer>;
+var
+  M: TMatch;
+  ObjID: Integer;
+begin
+  Result := TDictionary<string, Integer>.Create;
+  M := TRegEx.Match(S, '/([A-Za-z][A-Za-z0-9]*)\s+(\d+)\s+\d+\s+R\b');
+  while M.Success do
+  begin
+    ObjID := StrToIntDef(M.Groups[2].Value, -1);
+    if (ObjID >= 0) and WidthFonts.ContainsKey(ObjID) then
+      Result.AddOrSetValue(M.Groups[1].Value, ObjID);
     M := M.NextMatch;
   end;
 end;
@@ -699,7 +1048,10 @@ end;
 
 class function TPDFParser.ParseTextOperators(const BlockS: string;
   const ResFontMap: TDictionary<string, Integer>;
-  const Fonts: TObjectDictionary<Integer, TFontInfo>): string;
+  const Fonts: TObjectDictionary<Integer, TFontInfo>;
+  const WidthMap: TDictionary<string, Integer>;
+  const WidthFonts: TObjectDictionary<Integer, TFontWidths>;
+  out Geo: TTextGeo): string;
 var
   I, J, Len: Integer;
   InParen: Boolean;
@@ -709,9 +1061,9 @@ var
   CurrentStr: string;
   CurrentHex: string;
   NumStr: string;
-  Val: Integer;
   OctVal, OctCount: Integer;
   CurFont: TFontInfo;
+  CurW: TFontWidths;
   LastName: string;
   FID: Integer;
   { Set when a positioning operator (Td/TD/Tm/T*/'/") follows an
@@ -722,6 +1074,47 @@ var
     already handled below covers only positioned glyphs inside a
     single TJ operand. }
   NeedSpaceBeforeNext: Boolean;
+  { The text state, as much of it as says where shown text sits on its
+    line: the operands of the operator being read, the font size, the
+    text matrix's scale (a, d) and origin, the line start and leading. }
+  Ops: array[0..5] of Double;
+  NOps: Integer;
+  OpWord: string;
+  Num: Double;
+  ValCode: Integer;
+  FontSize, TA, TDy, TX, TY, LX, LY, TL: Double;
+  Placed: Boolean;
+
+  procedure PushOp(V: Double);
+  var
+    K: Integer;
+  begin
+    if NOps = Length(Ops) then
+    begin
+      for K := 0 to High(Ops) - 1 do
+        Ops[K] := Ops[K + 1];
+      Dec(NOps);
+    end;
+    Ops[NOps] := V;
+    Inc(NOps);
+  end;
+
+  { The operand FromEnd places from the last (1 = the last one). }
+  function Op(FromEnd: Integer): Double;
+  begin
+    if FromEnd <= NOps then
+      Result := Ops[NOps - FromEnd]
+    else
+      Result := 0;
+  end;
+
+  procedure MoveLine(DX, DY: Double);
+  begin
+    LX := LX + DX * TA;
+    LY := LY + DY * TDy;
+    TX := LX;
+    TY := LY;
+  end;
 
   procedure EmitWithSpacing(const Decoded: string);
   begin
@@ -732,6 +1125,34 @@ var
       NeedSpaceBeforeNext := False;
     end;
     Result := Result + Decoded;
+  end;
+
+  { A string shown: its text, and how far it moves the pen -- from the
+    font's widths, or half the size a character without them. }
+  procedure Show(const Raw: string);
+  var
+    Decoded: string;
+    Adv: Double;
+  begin
+    Decoded := DecodeStringBytes(Raw, CurFont);
+    if Placed and (Decoded <> '') and (not Geo.Valid) then
+    begin
+      Geo.Valid := True;
+      Geo.StartX := TX;
+      Geo.StartY := TY;
+    end;
+    EmitWithSpacing(Decoded);
+    if CurW <> nil then
+      Adv := CurW.Advance(Raw)
+    else
+      Adv := 500 * Length(Decoded);
+    TX := TX + Adv / 1000 * FontSize * TA;
+    if Geo.Valid then
+    begin
+      Geo.EndX := TX;
+      Geo.EndY := TY;
+      Geo.Size := Abs(FontSize * TA);
+    end;
   end;
 
 begin
@@ -745,8 +1166,25 @@ begin
   CurrentHex := '';
   InsideTJ := False;
   CurFont := nil;
+  CurW := nil;
   LastName := '';
   NeedSpaceBeforeNext := False;
+  NOps := 0;
+  FontSize := 0;
+  TA := 1;
+  TDy := 1;
+  TX := 0;
+  TY := 0;
+  LX := 0;
+  LY := 0;
+  TL := 0;
+  Placed := False;
+  Geo.Valid := False;
+  Geo.StartX := 0;
+  Geo.StartY := 0;
+  Geo.EndX := 0;
+  Geo.EndY := 0;
+  Geo.Size := 0;
 
   while I <= Len do
   begin
@@ -799,7 +1237,7 @@ begin
         if ParenDepth = 0 then
         begin
           InParen := False;
-          EmitWithSpacing(DecodeStringBytes(CurrentStr, CurFont));
+          Show(CurrentStr);
           CurrentStr := '';
         end
         else
@@ -815,7 +1253,7 @@ begin
       if BlockS[I] = '>' then
       begin
         InHex := False;
-        EmitWithSpacing(DecodeStringBytes(HexToRawBytes(CurrentHex), CurFont));
+        Show(HexToRawBytes(CurrentHex));
         CurrentHex := '';
       end
       else if CharInSet(BlockS[I], ['0'..'9', 'a'..'f', 'A'..'F']) then
@@ -854,34 +1292,6 @@ begin
         end;
         I := J - 1;
       end
-      else if (BlockS[I] = 'T') and (I < Len) and (BlockS[I + 1] = 'f') then
-      begin
-        CurFont := nil;
-        if (ResFontMap <> nil) and ResFontMap.TryGetValue(LastName, FID) then
-          Fonts.TryGetValue(FID, CurFont);
-        Inc(I);
-      end
-      else if (BlockS[I] = 'T') and (I < Len) and
-              ((BlockS[I + 1] = 'd') or (BlockS[I + 1] = 'D') or
-               (BlockS[I + 1] = 'm') or (BlockS[I + 1] = '*')) then
-      begin
-        { Td (translate), TD (translate + set leading), Tm (set matrix),
-          T* (next line): all position operators between text shows.
-          Mark that we need a space before the next emission so word-
-          per-Tj layouts ("BT (Hello) Tj 50 0 Td (World) Tj ET") don't
-          run together. }
-        if Result <> '' then
-          NeedSpaceBeforeNext := True;
-        Inc(I);
-      end
-      else if (BlockS[I] = '''') or (BlockS[I] = '"') then
-      begin
-        { ' (move to next line + show string) and " (move + show + adjust
-          spacings) are text-show ops preceded by an implicit line break,
-          so always treat as a word boundary. }
-        if Result <> '' then
-          NeedSpaceBeforeNext := True;
-      end
       else if BlockS[I] = '[' then
       begin
         InsideTJ := True;
@@ -890,22 +1300,91 @@ begin
       begin
         InsideTJ := False;
       end
-      else if (BlockS[I] = '-') and InsideTJ then
+      else if CharInSet(BlockS[I], ['0'..'9', '.', '-', '+']) then
       begin
-        NumStr := '';
-        Inc(I);
-        while (I <= Len) and CharInSet(BlockS[I], ['0'..'9']) do
+        J := I;
+        while (J <= Len) and CharInSet(BlockS[J], ['0'..'9', '.', '-', '+']) do
+          Inc(J);
+        NumStr := Copy(BlockS, I, J - I);
+        I := J - 1;
+        Val(NumStr, Num, ValCode);
+        if ValCode = 0 then
         begin
-          NumStr := NumStr + BlockS[I];
-          Inc(I);
+          if InsideTJ then
+          begin
+            { A TJ adjustment: thousandths of the size, moving the pen
+              left. A large negative one is a word gap. }
+            TX := TX - Num / 1000 * FontSize * TA;
+            if Trunc(-Num) > 120 then
+              Result := Result + ' ';
+          end
+          else
+            PushOp(Num);
         end;
-        Dec(I);
-        if NumStr <> '' then
+      end
+      else if (BlockS[I] = '''') or (BlockS[I] = '"') then
+      begin
+        { ' (move to next line + show string) and " (move + show + adjust
+          spacings) are text-show ops preceded by an implicit line break,
+          so always treat as a word boundary. }
+        if Result <> '' then
+          NeedSpaceBeforeNext := True;
+        MoveLine(0, -TL);
+        NOps := 0;
+      end
+      else if CharInSet(BlockS[I], ['A'..'Z', 'a'..'z', '*']) then
+      begin
+        J := I;
+        while (J <= Len) and CharInSet(BlockS[J], ['A'..'Z', 'a'..'z', '*']) do
+          Inc(J);
+        OpWord := Copy(BlockS, I, J - I);
+        I := J - 1;
+        if OpWord = 'Tf' then
         begin
-          Val := StrToIntDef(NumStr, 0);
-          if Val > 120 then
-            Result := Result + ' ';
-        end;
+          CurFont := nil;
+          if (ResFontMap <> nil) and ResFontMap.TryGetValue(LastName, FID) then
+            Fonts.TryGetValue(FID, CurFont);
+          CurW := nil;
+          if (WidthMap <> nil) and WidthMap.TryGetValue(LastName, FID) then
+            WidthFonts.TryGetValue(FID, CurW);
+          if NOps >= 1 then
+            FontSize := Op(1);
+        end
+        else if (OpWord = 'Td') or (OpWord = 'TD') or (OpWord = 'Tm') or
+                (OpWord = 'T*') then
+        begin
+          { Td (translate), TD (translate + set leading), Tm (set matrix),
+            T* (next line): all position operators between text shows.
+            Mark that we need a space before the next emission so word-
+            per-Tj layouts ("BT (Hello) Tj 50 0 Td (World) Tj ET") don't
+            run together. }
+          if Result <> '' then
+            NeedSpaceBeforeNext := True;
+          if OpWord = 'Tm' then
+          begin
+            if NOps >= 6 then
+            begin
+              TA := Op(6);
+              TDy := Op(3);
+              LX := Op(2);
+              LY := Op(1);
+              TX := LX;
+              TY := LY;
+              Placed := True;
+            end;
+          end
+          else if OpWord = 'T*' then
+            MoveLine(0, -TL)
+          else
+          begin
+            if OpWord = 'TD' then
+              TL := -Op(1);
+            MoveLine(Op(2), Op(1));
+          end;
+        end
+        else if OpWord = 'TL' then
+          TL := Op(1);
+        NOps := 0;
       end;
     end;
     Inc(I);
@@ -1161,6 +1640,56 @@ begin
   end;
 end;
 
+{ True when T has the cm operator (a new coordinate system for what follows). }
+function HasCmOperator(const T: string): Boolean;
+var
+  P: Integer;
+begin
+  Result := False;
+  P := Pos('cm', T);
+  while P > 0 do
+  begin
+    if ((P = 1) or IsPDFWS(T[P - 1])) and
+       ((P + 2 > Length(T)) or IsPDFWS(T[P + 2])) then
+      Exit(True);
+    P := Pos('cm', T, P + 2);
+  end;
+end;
+
+(* A block's text onto the lines: on the line before it when it carries on
+   that line -- the same baseline, to the right of where the last block
+   ended, no new coordinate system (cm) between them. Word writes each run
+   of a line in its own BT block at an absolute position ("November 2", "4",
+   ",", " 2026"), and each became a line of its own, so "November 24" was
+   never in the text to find. A gap wider than a sixth of the size between
+   them is a space; none is a run that carries on the same word. *)
+procedure AddTextBlock(Lines: TList<string>; const BlockText: string;
+  const Geo: TTextGeo; var Prev: TTextGeo; const Between: string);
+var
+  Sz, Gap: Double;
+  Last: string;
+begin
+  if BlockText = '' then Exit;
+  Sz := Prev.Size;
+  if Geo.Size > Sz then Sz := Geo.Size;
+  if Sz < 1 then Sz := 1;
+  if Prev.Valid and Geo.Valid and (Lines.Count > 0) and
+     (Abs(Geo.StartY - Prev.EndY) <= 0.3 * Sz) and
+     (Geo.StartX >= Prev.EndX - 0.3 * Sz) and
+     (not HasCmOperator(Between)) then
+  begin
+    Gap := Geo.StartX - Prev.EndX;
+    Last := Lines[Lines.Count - 1];
+    if (Gap > Sz / 6) and (Last <> '') and (Last[Length(Last)] <> ' ') and
+       (BlockText[1] <> ' ') then
+      Last := Last + ' ';
+    Lines[Lines.Count - 1] := Last + BlockText;
+  end
+  else
+    Lines.Add(BlockText);
+  Prev := Geo;
+end;
+
 class function TPDFParser.ExtractTextAndMetadata(const FilePath: string; out Text: string; out Meta: TPDFMetadata; const MaxPages: Integer = 0; const PagesRange: string = ''): Boolean;
 var
   Bytes, StreamBytes, Decompressed: TBytes;
@@ -1176,6 +1705,10 @@ var
   ObjIndex: TDictionary<Integer, Integer>;
   Fonts: TObjectDictionary<Integer, TFontInfo>;
   ResFontMap: TDictionary<string, Integer>;
+  WidthFonts: TObjectDictionary<Integer, TFontWidths>;
+  WidthMap: TDictionary<string, Integer>;
+  Geo, PrevGeo: TTextGeo;
+  PrevEnd: Integer;
 begin
   Result := False;
   Text := '';
@@ -1197,6 +1730,8 @@ begin
     ObjIndex := nil;
     Fonts := nil;
     ResFontMap := nil;
+    WidthFonts := nil;
+    WidthMap := nil;
     TextBuilder := TList<string>.Create;
     ContentIDs := nil;
     try
@@ -1204,6 +1739,9 @@ begin
       Fonts := TObjectDictionary<Integer, TFontInfo>.Create([doOwnsValues]);
       BuildFonts(S, Bytes, ObjIndex, Fonts);
       ResFontMap := BuildResourceFontMap(S, Fonts);
+      WidthFonts := TObjectDictionary<Integer, TFontWidths>.Create([doOwnsValues]);
+      BuildFontWidths(S, ObjIndex, WidthFonts);
+      WidthMap := BuildWidthNameMap(S, WidthFonts);
 
       ContentIDs := GetPageContentStreamIDs(S, MaxPages, PagesRange, ParsedPageCount);
 
@@ -1251,11 +1789,16 @@ begin
                   begin
                     DecompressedStr := BytesToString(Decompressed);
                     M := TRegEx.Match(DecompressedStr, '\bBT\b([\s\S]*?)\bET\b', [roIgnoreCase]);
+                    PrevGeo.Valid := False;
+                    PrevGeo.Size := 0;
+                    PrevEnd := 1;
                     while M.Success do
                     begin
-                      BlockText := ParseTextOperators(M.Groups[1].Value, ResFontMap, Fonts);
-                      if BlockText <> '' then
-                        TextBuilder.Add(BlockText);
+                      BlockText := ParseTextOperators(M.Groups[1].Value, ResFontMap, Fonts,
+                        WidthMap, WidthFonts, Geo);
+                      AddTextBlock(TextBuilder, BlockText, Geo, PrevGeo,
+                        Copy(DecompressedStr, PrevEnd, M.Index - PrevEnd));
+                      PrevEnd := M.Index + Length(M.Value);
                       M := M.NextMatch;
                     end;
                   end;
@@ -1322,11 +1865,16 @@ begin
 
                 if IsPageInRange(PagesProcessed, PagesRange) then
                 begin
+                  PrevGeo.Valid := False;
+                  PrevGeo.Size := 0;
+                  PrevEnd := 1;
                   while M.Success do
                   begin
-                    BlockText := ParseTextOperators(M.Groups[1].Value, ResFontMap, Fonts);
-                    if BlockText <> '' then
-                      TextBuilder.Add(BlockText);
+                    BlockText := ParseTextOperators(M.Groups[1].Value, ResFontMap, Fonts,
+                      WidthMap, WidthFonts, Geo);
+                    AddTextBlock(TextBuilder, BlockText, Geo, PrevGeo,
+                      Copy(DecompressedStr, PrevEnd, M.Index - PrevEnd));
+                    PrevEnd := M.Index + Length(M.Value);
                     M := M.NextMatch;
                   end;
                 end;
@@ -1350,6 +1898,8 @@ begin
       TextBuilder.Free;
       if Assigned(ContentIDs) then
         ContentIDs.Free;
+      WidthMap.Free;
+      WidthFonts.Free;
       ResFontMap.Free;
       Fonts.Free;
       ObjIndex.Free;
