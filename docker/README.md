@@ -43,6 +43,16 @@ docker run --rm -p 127.0.0.1:8088:8088 \
 
 Provider API keys live in `config.json` under `providers[].api_key`. Alternatively set them via env on `docker run` and reference `${ENV_VAR}` from config — env vars take precedence when both are set.
 
+## Claude Code image (`spawn` type `claude`)
+
+`docker/claude-code/Dockerfile` is a second, separate image: Node and Claude Code, for `spawn(type: "claude")`, which runs `claude -p` in a fresh container per call with the workspace mounted ([docs/tools.md](../docs/tools.md#spawn-types-type)).
+
+```sh
+docker build -t pasclaw/claude-code docker/claude-code
+```
+
+PasClaw starts it with the host's `docker`, so it is for PasClaw running on a host with Docker, not inside the PasClaw image. Add the compilers your projects need to it. Give PasClaw `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in its environment; the container gets them by name.
+
 ## Pinned port + bind
 
 The image's default `CMD` is `gateway --addr 0.0.0.0 --port 8088` — both flags matter:
