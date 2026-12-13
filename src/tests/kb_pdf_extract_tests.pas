@@ -278,6 +278,68 @@ begin
   end;
 end;
 
+{ A simple WinAnsi font with no /ToUnicode, followed within a few hundred
+  bytes by a Type0 font that has one -- Word's /F1 (body text) then /F2.
+  The font scan read 800 characters from each object's start, past its
+  endobj, so /F1 took /F2's two-byte map and its text decoded to nothing:
+  a Word staff report lost two thirds of its text in the knowledge base. }
+procedure TestFontDictStopsAtEndobj;
+var
+  Dir, Path, Text, Err, CMap: string;
+  OK: Boolean;
+  P: string;
+const
+  CR = #13#10;
+begin
+  CMap := '/CIDInit /ProcSet findresource begin 12 dict begin begincmap' + CR +
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange' + CR +
+    '1 beginbfchar <0003> <201C> endbfchar' + CR +
+    'endcmap CMapName currentdict /CMap defineresource pop end end';
+  P :=
+    '%PDF-1.7' + CR +
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' + CR +
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' + CR +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]' +
+      '/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 9 0 R>>>>>>endobj' + CR +
+    '4 0 obj<</Length 120>>' + CR +
+    'stream' + CR +
+    'BT' + CR +
+    '/F1 12 Tf' + CR +
+    '72 700 Td' + CR +
+    '[(Nove)6(mber)5( 24, 2026)] TJ' + CR +
+    'ET' + CR +
+    'BT' + CR +
+    '/F2 12 Tf' + CR +
+    '72 680 Td' + CR +
+    '<0003> Tj' + CR +
+    'ET' + CR +
+    'endstream' + CR +
+    'endobj' + CR +
+    '5 0 obj' + CR +
+    '<</Type/Font/Subtype/TrueType/Name/F1/BaseFont/BCDEEE+TimesNewRomanPSMT' +
+      '/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 167>>' + CR +
+    'endobj' + CR +
+    '9 0 obj' + CR +
+    '<</Type/Font/Subtype/Type0/BaseFont/BCDFEE+TimesNewRomanPSMT' +
+      '/Encoding/Identity-H/ToUnicode 10 0 R>>' + CR +
+    'endobj' + CR +
+    '10 0 obj<</Length ' + IntToStr(Length(CMap)) + '>>' + CR +
+    'stream' + CR + CMap + CR + 'endstream' + CR + 'endobj' + CR +
+    'trailer<</Size 11/Root 1 0 R>>' + CR +
+    '%%EOF' + CR;
+  Dir := GetTempDir(False);
+  Path := Dir + 'pasclaw_kb_pdf_test_adjacent_fonts.pdf';
+  WriteRaw(Path, P);
+  try
+    OK := ExtractPDFText(Path, Text, Err);
+    AssertTrue(OK, 'adjacent-fonts PDF extracts (err=' + Err + ')');
+    AssertContains(Text, 'November 24, 2026',
+      'the WinAnsi font''s text survives a Type0 font right after it');
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
 begin
   TestMissingFile;
   TestNonPDF;
@@ -285,5 +347,6 @@ begin
   TestPositionedTjSpacing;
   TestNonZeroGenerationContent;
   TestEmptyTextPDF;
+  TestFontDictStopsAtEndobj;
   Writeln('ok - kb pdf extract tests passed');
 end.

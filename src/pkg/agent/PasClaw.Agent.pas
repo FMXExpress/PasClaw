@@ -383,6 +383,7 @@ uses
   PasClaw.Agent.SkillDistiller,
   PasClaw.Tools.Sandbox,
   PasClaw.Skills.Loader,
+  PasClaw.Tools.DB,          { SetDBConfigFromJSON -- the config's db_* connections }
   PasClaw.Workflow.Dispatch,   { SetWorkflowConfig -- llm workflow nodes }
   PasClaw.Agent.Prompt,
   PasClaw.Agent.AutoRouter.Apply,
@@ -615,6 +616,11 @@ begin
   RegisterSendMessageTool(FRegistry);
   { advisor: listed while FConfig names an advisor model. }
   RegisterAdvisorTool(FRegistry, FConfig);
+  { The config's db_* connections, before RegisterSkills lists the db_* tools
+    (only when there is one). Not cleared when the config has none: an
+    embedder may have called SetDBConfig itself. }
+  if Trim(FConfig.DatabaseJSON) <> '' then
+    SetDBConfigFromJSON(FConfig.DatabaseJSON);
   Skills := LoadSkillManifests(GetHome);
   RegisterSkills(FRegistry, Skills);
   SetWorkflowConfig(FConfig);   { workflow llm nodes -> configured providers }
@@ -1112,6 +1118,8 @@ begin
       and the CLI surfaces, so it must register the tool separately. }
     RegisterSendMessageTool(FRegistry);
     RegisterAdvisorTool(FRegistry, FConfig);
+    if Trim(FConfig.DatabaseJSON) <> '' then
+      SetDBConfigFromJSON(FConfig.DatabaseJSON);
     Skills := LoadSkillManifests(GetHome);
     RegisterSkills(FRegistry, Skills);
     SetWorkflowConfig(FConfig);   { workflow llm nodes -> configured providers }

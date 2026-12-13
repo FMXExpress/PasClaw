@@ -7,9 +7,10 @@
     db_query     run a read query (SELECT/WITH/EXPLAIN) with :name params
     db_execute   run a write/DDL statement -- gated by the connection's mode
 
-  Registered alongside skills/workflows at every registry-build site; inert
-  until SetDBConfig supplies at least one connection (Phase 2 wires config.json
-  at each entry point). The safety model mirrors TMS' FireDAC MCP server:
+  Registered alongside skills/workflows at every registry-build site, and only
+  when SetDBConfig has supplied at least one connection: each entry point
+  installs config.json's "database" section before it builds its registry. The
+  safety model mirrors TMS' FireDAC MCP server:
 
     - capability by mode: db_execute refuses on a readonly connection; DDL/other
       refuse outside "full". Gating is per-connection (each named connection
@@ -47,7 +48,12 @@ function SetDBConfigFromJSON(const ArrayJSON: string): Integer;
 { How many connections are currently configured. }
 function DBConnectionCount: Integer;
 
-{ Register db_info / db_tables / db_describe / db_query / db_execute on Reg. }
+(* Register the db_* tools on Reg -- only when a connection is configured, so
+   call it after SetDBConfig / SetDBConfigFromJSON. With none they used to be
+   registered anyway, deferred: tool_search offered them to a model that asked
+   for a database, and each call failed with "no database configured" (the
+   Docker image has no "database" section). A database is read at start, so a
+   registry built without one never needs them. *)
 procedure RegisterDBTools(Reg: TToolRegistry);
 
 implementation
@@ -632,7 +638,7 @@ end;
 
 procedure RegisterDBTools(Reg: TToolRegistry);
 begin
-  if Reg = nil then Exit;
+  if (Reg = nil) or (DBConnectionCount = 0) then Exit;
   Reg1(Reg, 'db_info',
     'Report the active database: driver, access mode (readonly/readwrite/full), ' +
     'row cap, and a password-redacted connection string. Optional "connection" ' +

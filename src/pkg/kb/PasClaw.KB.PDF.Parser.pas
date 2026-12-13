@@ -394,10 +394,21 @@ var
   TUId: Integer;
   CMapBytes: TBytes;
   FI: TFontInfo;
+  EndObj: Integer;
 begin
   for Pair in ObjIndex do
   begin
-    Head := Copy(S, Pair.Value, 800);
+    (* This object's own dictionary only: up to its endobj, at most 800
+       characters. The 800 alone ran on into the objects after it, so a
+       simple WinAnsi font (Word's /F1, body text) followed closely by a
+       Type0 font with a /ToUnicode took that font's two-byte map, and its
+       one-byte strings decoded to nothing: a Word staff report kept a
+       third of its text, every plain body line gone. *)
+    EndObj := Pos('endobj', S, Pair.Value);
+    if (EndObj > 0) and (EndObj - Pair.Value < 800) then
+      Head := Copy(S, Pair.Value, EndObj - Pair.Value)
+    else
+      Head := Copy(S, Pair.Value, 800);
     TUPos := Pos('/ToUnicode', Head);
     if TUPos = 0 then Continue;
 

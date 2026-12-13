@@ -126,6 +126,19 @@ function BytesAreValidUTF8(const B: TBytes): Boolean;
   Delphi (UTF-16) it backs off a dangling high surrogate. The result stays
   valid text for a JSON encoder or a strict reader. }
 function Utf8SafeTruncate(const S: string; MaxLen: Integer): string;
+(* Which script interpreters (python3, python, node, perl, ruby, php) are on
+   PathVar, as a line for the model: "Interpreters installed here: perl. Not
+   installed: python3, node, ruby, php -- do not call those." The Docker
+   image has bash and Debian's perl-base and nothing else, and a model told
+   nothing wrote python3, then perl, into execute_code; PasClaw's own
+   execute_code text named python3 as its example. On Windows the Store's
+   python.exe stub (WindowsApps) is not an interpreter. *)
+function InterpretersNoteFor(const PathVar: string): string;
+{ InterpretersNoteFor this process's PATH, worked out once. }
+function InterpretersNote: string;
+{ True when Name (one of the interpreters above) is on this process's PATH;
+  python3 also counts a "python". Worked out once, with InterpretersNote. }
+function InterpreterInstalled(const Name: string): Boolean;
 procedure WriteFileText(const Path, Content: string);
 (* WriteFileText's content, put in place in one step: written to a file
    beside Path, then renamed over it, so a reader sees the old text or the
@@ -967,6 +980,98 @@ begin
     Result := UTF8BytesToStr(Bytes)
   else if not AnsiBytesToStr(Bytes, Result) then
     Result := UTF8BytesToStr(Latin1BytesToUTF8(Bytes));
+end;
+
+const
+  ScriptInterpreters: array[0..5] of string =
+    ('python3', 'python', 'node', 'perl', 'ruby', 'php');
+
+function ExeOnPath(const Exe, PathVar: string): Boolean;
+var
+  Found: string;
+begin
+  Found := FileSearch(Exe, PathVar);
+  {$IFDEF MSWINDOWS}
+  if Found = '' then Found := FileSearch(Exe + '.exe', PathVar);
+  if Pos('\WindowsApps\', Found) > 0 then Found := '';
+  {$ENDIF}
+  Result := Found <> '';
+end;
+
+function InterpretersFound(const PathVar: string; out Have, Missing: string): Integer;
+var
+  i: Integer;
+  Py: Boolean;
+  procedure Add(var L: string; const N: string);
+  begin
+    if L <> '' then L := L + ', ';
+    L := L + N;
+  end;
+begin
+  Result := 0;
+  Have := '';
+  Missing := '';
+  Py := False;
+  for i := Low(ScriptInterpreters) to High(ScriptInterpreters) do
+    if ExeOnPath(ScriptInterpreters[i], PathVar) then
+    begin
+      Add(Have, ScriptInterpreters[i]);
+      Inc(Result);
+      if i <= 1 then Py := True;
+    end
+    else if i >= 2 then
+      Add(Missing, ScriptInterpreters[i]);
+  if not Py then
+    if Missing = '' then Missing := 'python3' else Missing := 'python3, ' + Missing;
+end;
+
+function InterpretersNoteFor(const PathVar: string): string;
+var
+  Have, Missing: string;
+begin
+  InterpretersFound(PathVar, Have, Missing);
+  if Have = '' then
+    Result := 'No script interpreter is installed here (python3, node, perl, ' +
+      'ruby and php are not on PATH): write scripts in the shell itself.'
+  else
+  begin
+    Result := 'Interpreters installed here: ' + Have + '.';
+    if Missing <> '' then
+      Result := Result + ' Not installed: ' + Missing +
+        ' -- do not call those; use one that is here, or the shell.';
+  end;
+end;
+
+var
+  GInterpNote: string = '';
+  GInterpHave: string = '';
+  GInterpDone: Boolean = False;
+
+procedure EnsureInterpreters;
+var
+  Missing: string;
+begin
+  if GInterpDone then Exit;
+  InterpretersFound(GetEnvironmentVariable('PATH'), GInterpHave, Missing);
+  GInterpNote := InterpretersNoteFor(GetEnvironmentVariable('PATH'));
+  GInterpDone := True;
+end;
+
+function InterpretersNote: string;
+begin
+  EnsureInterpreters;
+  Result := GInterpNote;
+end;
+
+function InterpreterInstalled(const Name: string): Boolean;
+var
+  L: string;
+begin
+  EnsureInterpreters;
+  L := ', ' + GInterpHave + ',';
+  Result := Pos(', ' + Name + ',', L) > 0;
+  if (not Result) and (Name = 'python3') then
+    Result := Pos(', python,', L) > 0;
 end;
 
 function ContentUTF8Bytes(const Content: string): TBytes;

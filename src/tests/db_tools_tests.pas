@@ -17,6 +17,7 @@ program db_tools_tests;
 uses
   SysUtils, Classes,
   PasClaw.JSON,
+  PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.DB,
   PasClaw.Tools.DB;
@@ -132,18 +133,34 @@ var
   Reg: TToolRegistry;
   Err, Res, CountBefore: string;
   RW: TDBConn;
+  T: TTool;
 begin
   { fresh db }
   if FileExists(DbPath) then DeleteFile(DbPath);
 
+  { No database configured: no db_* tools at all. They were registered
+    anyway, deferred, so tool_search offered db_tables to a model asked to
+    search a knowledge base and every call failed with "no database
+    configured" (the Docker image has no "database" section). }
+  SetDBConfig([]);
   Reg := TToolRegistry.Create;
   try
     RegisterDBTools(Reg);
+    Check(not Reg.Find('db_tables', T) and not Reg.Find('db_query', T),
+          'no database configured: no db_* tools registered');
+  finally
+    Reg.Free;
+  end;
 
-    { full-mode connection so we can create + seed a table }
+  Reg := TToolRegistry.Create;
+  try
+    { full-mode connection so we can create + seed a table; installed before
+      the tools are registered, as every entry point now does }
     RW := MkConn('main', dbmFull);
     SetDBConfig([RW]);
     Check(DBConnectionCount = 1, 'config: one connection registered');
+    RegisterDBTools(Reg);
+    Check(Reg.Find('db_tables', T), 'a database configured: db_* tools registered');
 
     Res := Reg.RunTool('db_execute',
       '{"sql":"CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"}', Err);

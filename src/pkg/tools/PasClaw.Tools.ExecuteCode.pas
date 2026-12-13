@@ -417,7 +417,9 @@ begin
   Result := False;
   Path   := '';
   ErrMsg := '';
-  Dir := JoinPath(GetHome, 'tmp');
+  { Absolute: the script now starts in the workspace, so a relative
+    PASCLAW_HOME would leave the shell looking for it in the wrong place. }
+  Dir := ExpandFileName(JoinPath(GetHome, 'tmp'));
   if not DirectoryExists(Dir) then
     if not ForceDirectories(Dir) then
     begin
@@ -562,6 +564,7 @@ function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
 var
   Lang, Code, ResolvedLang, ScriptPath, RunScriptPath, Reason, WorkDir, Cmd, Out_: string;
   Foreign: string;
+  Interp: string;
   Argv: TStringArray;
   ExitCode, i: Integer;
   Server: TToolRPCServer;
@@ -589,11 +592,19 @@ begin
   Foreign := ForeignScriptLanguage(Code);
   if Foreign <> '' then
   begin
+    if Foreign = 'Python' then Interp := 'python3' else Interp := 'node';
     ErrMsg := 'execute_code runs ' + ResolvedLang + ' (lang: bash or ' +
       'powershell), and this script is ' + Foreign + '. To write a file, use ' +
       'write_file; to make an app''s files, project action="app" with ' +
-      '"files"; to run ' + Foreign + ', write it with write_file and run it ' +
-      'with shell_exec (e.g. python3 script.py).';
+      '"files"; ';
+    { Name the interpreter only when it is there: in the Docker image there is
+      no python3, and this used to send the model to it anyway. }
+    if InterpreterInstalled(Interp) then
+      ErrMsg := ErrMsg + 'to run ' + Foreign + ', write it with write_file and ' +
+        'run it with shell_exec (e.g. ' + Interp + ' script.' +
+        Copy('pyjs', 1 + 2 * Ord(Interp = 'node'), 2) + ').'
+    else
+      ErrMsg := ErrMsg + Foreign + ' cannot run here: ' + InterpretersNote;
     Exit;
   end;
   if ResolvedLang = 'powershell' then
@@ -687,9 +698,13 @@ begin
           Cmd := Cmd + Argv[i];
       end;
 
-      if RestrictionActive then
-        WorkDir := CurrentWorkspace
-      else
+      (* The workspace, as shell_exec and the file tools use, restricted or
+         not. Only with the restriction on did it start there: otherwise it
+         inherited the gateway's own directory (/home/pasclaw in the Docker
+         image), so a script that opened kb.db, which shell_exec had just
+         listed, found no such file. *)
+      WorkDir := CurrentWorkspace;
+      if (WorkDir <> '') and (not DirectoryExists(WorkDir)) then
         WorkDir := '';
       LogDebug('execute_code (lang=%s cwd=%s rpc=%s): %s',
                [ResolvedLang, WorkDir,
@@ -731,6 +746,7 @@ procedure RegisterExecuteCodeTool(R: TToolRegistry);
 var
   T: TTool;
   Runner: TExecuteCodeRunner;
+  Example: string;
 begin
   { Per-registry runner: each TToolRegistry that registers
     execute_code gets its own runner instance carrying a pointer
@@ -748,10 +764,21 @@ begin
   GRunners.Add(Runner);
 
   T.Name        := 'execute_code';
+  { The example interpreter is one that is installed, and the line after it
+    says which are: in the Docker image (bash and perl-base) the python3
+    example sent the model to an interpreter that is not there. }
+  if InterpreterInstalled('python3') then
+    Example := 'e.g. `python3 foo.py`, or a heredoc `python3 - <<''EOF''` ... `EOF`'
+  else if InterpreterInstalled('node') then
+    Example := 'e.g. `node foo.js`'
+  else if InterpreterInstalled('perl') then
+    Example := 'e.g. `perl foo.pl`'
+  else
+    Example := 'when one is installed';
   T.Description := 'Run a multi-line SHELL script (bash or PowerShell -- set `lang`). ' +
                    'The body is shell, not program source: to run Python/Node/etc., ' +
-                   'invoke the interpreter from the script -- e.g. `python3 foo.py`, ' +
-                   'or a heredoc `python3 - <<''EOF''` ... `EOF`. Good for loops, ' +
+                   'invoke the interpreter from the script -- ' + Example + '. ' +
+                   InterpretersNote + ' Good for loops, ' +
                    'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
                    'combined stdout+stderr and exit code; same sandbox/denylist as ' +
                    'shell_exec -- in bash no $(...), backticks or ${...}; in ' +

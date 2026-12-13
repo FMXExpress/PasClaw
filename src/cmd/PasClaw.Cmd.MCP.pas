@@ -682,8 +682,8 @@ begin
     try
       if Trim(Cfg.DatabaseJSON) <> '' then
       begin
-        RegisterDBTools(Reg);
         NDb := SetDBConfigFromJSON(Cfg.DatabaseJSON);
+        RegisterDBTools(Reg);
         if AllowWrite then WriteNote := ' (writes allowed)' else WriteNote := ' (read-only)';
         LogInfo('mcp stdio: exposing db_* tools for %d connection(s)%s', [NDb, WriteNote]);
       end;

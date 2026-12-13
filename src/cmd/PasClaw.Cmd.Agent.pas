@@ -618,11 +618,12 @@ begin
     or /advisor in the REPL. Cmd_Agent_Run / Cmd_ACP_Run seed the settings
     from the loaded config and the flags before any registry is built. }
   RegisterAdvisorTool(Result, nil);
+  { Install the configured db_* connections before RegisterSkills, which lists
+    the db_* tools only when there is one. Process-global, so one call per
+    surface suffices. }
+  SetDBConfigFromJSON(DBConfigJSON);
   Skills := LoadSkillManifests(GetHome);
   RegisterSkills(Result, Skills);
-  { Install the configured db_* connections (inert when the "database" section
-    is absent). Process-global, so one call per surface suffices. }
-  SetDBConfigFromJSON(DBConfigJSON);
 end;
 
 { When the operator declared subagents in config.json, install the

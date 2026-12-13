@@ -31,6 +31,7 @@ uses
   SysUtils, Classes,
   PasClaw.Config,
   PasClaw.Tools.Sandbox,
+  PasClaw.Utils,
   PasClaw.Tools.ExecuteCode;
 
 procedure Fail_(const Msg: string);
@@ -193,6 +194,33 @@ begin
   AssertContains(Out_, 'line 3', 'third iteration of loop in output');
 end;
 
+(* execute_code starts in the workspace, as shell_exec does, with the
+   workspace restriction off as well as on. Off, it inherited the process's
+   own directory (/home/pasclaw in the Docker image): a script that opened
+   kb.db, which shell_exec had just listed in the workspace, found no such
+   file. *)
+procedure TestRunsInTheWorkspace;
+var
+  Cfg: TConfig;
+  D, Out_, Err: string;
+begin
+  D := ExcludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(GetTempDir) +
+         'pasclaw-ec-ws-' + IntToStr(GetProcessID));
+  ForceDirectories(D);
+  Cfg := LoadConfig;
+  try
+    Cfg.Sandbox.RestrictToWorkspace := False;
+    ConfigureSandbox(Cfg.Sandbox, D);
+    Out_ := Tool_ExecuteCode('{"lang":"bash","code":"pwd -P"}', Err);
+    AssertEqStr(Err, '', 'pwd runs');
+    AssertContains(Out_, ExpandFileName(D), 'unrestricted: the script starts in the workspace');
+  finally
+    ConfigureSandbox(Cfg.Sandbox, '');
+    Cfg.Free;
+    RemoveDir(D);
+  end;
+end;
+
 procedure TestDenylistRejectsScriptBody;
 (* The denylist is the safety floor. If the model wrote
    `rm -rf /` inside a bash heredoc, that has to be refused
@@ -216,6 +244,40 @@ begin
             Err);
   AssertEqStr(Out_, '', 'denied script returns empty result');
   AssertTrue(Err <> '', 'denied script populates ErrMsg');
+end;
+
+(* InterpretersNoteFor: which interpreters a PATH has, told to the model
+   (system prompt and execute_code) so it stops writing python3 where there
+   is none -- the Docker image has bash and perl-base only. *)
+procedure TestInterpretersNote;
+var
+  D, N: string;
+  procedure Touch(const Name: string);
+  var F: TFileStream;
+  begin
+    F := TFileStream.Create(IncludeTrailingPathDelimiter(D) + Name, fmCreate);
+    F.Free;
+  end;
+begin
+  D := IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-interp-' + IntToStr(GetProcessID);
+  ForceDirectories(D);
+  try
+    N := InterpretersNoteFor(D);
+    AssertTrue(Pos('No script interpreter', N) > 0, 'an empty PATH: none, use the shell (' + N + ')');
+    Touch('perl');
+    N := InterpretersNoteFor(D);
+    AssertTrue(Pos('installed here: perl.', N) > 0, 'perl alone: installed (' + N + ')');
+    AssertTrue(Pos('Not installed: python3, node, ruby, php', N) > 0,
+      'and the rest not installed, python3 first (' + N + ')');
+    Touch('python');
+    N := InterpretersNoteFor(D);
+    AssertTrue(Pos('python3', N) = 0, 'a "python" counts for python3 (' + N + ')');
+    AssertTrue(Pos('installed here: python, perl.', N) > 0, 'python, perl (' + N + ')');
+  finally
+    DeleteFile(IncludeTrailingPathDelimiter(D) + 'perl');
+    DeleteFile(IncludeTrailingPathDelimiter(D) + 'python');
+    RemoveDir(D);
+  end;
 end;
 
 procedure TestPowerShellNewlineDelimiter;
@@ -463,8 +525,12 @@ begin
   TestResolvePowerShellExeFallback;
   TestBuildArgvUnknownLang;
   TestEndToEndRoundTrip;
+  {$IFNDEF MSWINDOWS}
+  TestRunsInTheWorkspace;
+  {$ENDIF}
   TestDenylistRejectsScriptBody;
   TestForeignLanguage;
+  TestInterpretersNote;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestMissingCodeArg;

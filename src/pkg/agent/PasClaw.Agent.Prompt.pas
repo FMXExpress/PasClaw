@@ -364,7 +364,12 @@ begin
     'or machine. Do not go looking for compilers or build tools (dcc, fpc, ' +
     'gcc, ...) on your own initiative -- only when the user''s task actually ' +
     'concerns them (building something, or explicitly asking about, installing, ' +
-    'or configuring a toolchain).';
+    'or configuring a toolchain).' + sLineBreak +
+    sLineBreak +
+    { What scripts can run on: the Docker image has bash and perl-base and
+      nothing else, and a model told nothing tried python3, then perl. }
+    '## This machine' + sLineBreak +
+    InterpretersNote;
 end;
 
 const
