@@ -720,7 +720,7 @@ begin
   L := TStringList.Create;
   try
     try
-      L.LoadFromFile(Path);
+      L.LoadFromFile(Path, TEncoding.UTF8);
     except
       Exit;
     end;
