@@ -14,7 +14,11 @@ program read_file_encoding_tests;
 
 uses
   SysUtils, Classes,
-  PasClaw.Utils;
+  PasClaw.Utils,
+  PasClaw.Config,
+  PasClaw.Tools.Sandbox,
+  PasClaw.Tools.Registry,
+  PasClaw.Tools.FS;
 
 var
   Failures: Integer = 0;
@@ -45,7 +49,9 @@ begin
 end;
 
 var
-  Dir, Path, Body: string;
+  Dir, Path, Body, Err, PdfDoc: string;
+  Cfg: TConfig;
+  Reg: TToolRegistry;
 begin
   Dir := GetTempDir(False);
   if Dir = '' then Dir := '.';
@@ -116,6 +122,42 @@ begin
   Body := ReadFileText(Path);
   Check(Body = 'hi', 'bom: stripped (got "' + Body + '")');
   DeleteFile(Path);
+
+  { --- read_file on a PDF: its text, not its bytes --- }
+  Path := IncludeTrailingPathDelimiter(Dir) + 'pasclaw_read.pdf';
+  PdfDoc :=
+    '%PDF-1.4'#13#10 +
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj'#13#10 +
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj'#13#10 +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]' +
+      '/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj'#13#10 +
+    '4 0 obj<</Length 44>>'#13#10'stream'#13#10 +
+    'BT /F1 24 Tf 60 90 Td (Quarterly grant report) Tj ET'#13#10 +
+    'endstream'#13#10'endobj'#13#10 +
+    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj'#13#10 +
+    'trailer<</Size 6/Root 1 0 R>>'#13#10'%%EOF'#13#10;
+  with TFileStream.Create(Path, fmCreate) do
+  try
+    WriteBuffer(PdfDoc[1], Length(PdfDoc));
+  finally
+    Free;
+  end;
+  Cfg := LoadConfig;
+  Reg := TToolRegistry.Create;
+  try
+    ConfigureSandbox(Cfg.Sandbox, Dir);
+    RegisterFSTools(Reg);
+    Body := Reg.RunTool('read_file', '{"path":"pasclaw_read.pdf"}', Err);
+    Check(Err = '', 'pdf: read without error (' + Err + ')');
+    Check(Pos('Quarterly grant report', Body) > 0, 'pdf: the text comes back (got "' + Copy(Body, 1, 80) + '")');
+    Check(Pos('%PDF', Body) = 0, 'pdf: not its bytes');
+    Body := Reg.RunTool('read_file', '{"path":"pasclaw_read.pdf","start_line":1,"end_line":1}', Err);
+    Check(Pos('Quarterly grant report', Body) > 0, 'pdf: a line range reads the text too');
+  finally
+    Reg.Free;
+    Cfg.Free;
+    DeleteFile(Path);
+  end;
 
   if Failures = 0 then WriteLn('read_file_encoding_tests: OK')
   else begin WriteLn('read_file_encoding_tests: ', Failures, ' failure(s)'); Halt(1); end;

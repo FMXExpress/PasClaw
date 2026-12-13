@@ -1,6 +1,6 @@
 # Docker
 
-PasClaw ships as a single ~110 MB image. Multi-stage Dockerfile: `debian:bookworm` builder (apt-installs FPC 3.2.2 + units), `debian:bookworm-slim` runtime with the resulting `pasclaw` binary and `libssl.so.1.0.2` + `libcrypto.so.1.0.2` (the `libssl1.0.2_1.0.2u-1~deb9u7` Debian package) bundled next to the binary so the TLS path works without depending on the host's OpenSSL 3.x.
+PasClaw ships as a single image, about 160 MB: the runtime carries `python3` and the `sqlite3` command (about 50 MB of it) for the agent's scripts, since a model reaches for Python first and the system prompt tells it what is installed. PDFs need no extra tools: `read_file` and the knowledge base read them with PasClaw's own reader. Multi-stage Dockerfile: `debian:bookworm` builder (apt-installs FPC 3.2.2 + units), `debian:bookworm-slim` runtime with the resulting `pasclaw` binary and `libssl.so.1.0.2` + `libcrypto.so.1.0.2` (the `libssl1.0.2_1.0.2u-1~deb9u7` Debian package) bundled next to the binary so the TLS path works without depending on the host's OpenSSL 3.x.
 
 The builder uses Debian-packaged FPC rather than the upstream `freepascal/fpc:*` image because our Makefile is written against the `/usr/lib/x86_64-linux-gnu/fpc/3.2.2/units/x86_64-linux/` layout that `apt install fpc fp-units-*` produces; the upstream image puts units under `/usr/local/lib/fpc/` and the Makefile would need a Docker-specific override fork.
 

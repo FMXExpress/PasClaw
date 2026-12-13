@@ -127,12 +127,20 @@ ARG PASCLAW_UID=1000
 #   tzdata           timestamps in logs + session ids
 #   curl             HEALTHCHECK probe (~250 KB)
 #   patchelf         set RPATH on the binary at install time only
+#   python3          for the agent's scripts: execute_code and shell_exec
+#                    calls models reach for first (~45 MB). Without it the
+#                    model tried python3, then Perl, then decoded a PDF's
+#                    streams by hand. PDFs need nothing extra: read_file and
+#                    the knowledge base read them with PasClaw's own reader.
+#   sqlite3          the sqlite3 command, to look inside a .db (~2 MB)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         libsqlite3-0 \
         tzdata \
         curl \
         patchelf \
+        python3 \
+        sqlite3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid ${PASCLAW_UID} --shell /bin/bash pasclaw
 
