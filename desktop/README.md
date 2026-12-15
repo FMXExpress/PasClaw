@@ -99,11 +99,38 @@ how PAServer deployment works, not observed.
 
 2. Open `desktop/PasclawDesktop.dproj` in RAD Studio and run it.
 
+### Finding the gateway
+
+The desktop tries these addresses in order and connects to the first that
+answers:
+
+1. `PASCLAW_GATEWAY`, when it is set. Only that address is tried.
+2. The address saved by the **Connect to PasClaw** window (`[gateway] url`
+   in `desktop.ini`).
+3. The gateway this machine is running now, from `run/gateway.json` in
+   PasClaw's home (`$PASCLAW_HOME`, else `~/.pasclaw`). This works whatever
+   port it was started on (`pasclaw gateway --port 9000`).
+4. `http://127.0.0.1:8088`, the gateway's default.
+
+The token comes from `PASCLAW_TOKEN`. Without it, the desktop uses the saved
+token if it connected to the saved address. For a gateway on this machine
+with no token given, it uses `gateway.token` from this machine's
+`config.json`, the same token `pasclaw agent --attach` uses.
+
+When nothing answers, or the gateway answers but refuses the token, the
+**Connect to PasClaw** window opens. It has the address and the token, and
+says which addresses were tried. **Connect** tests the address (`/v1/health`,
+then an authed call) before saving it, and then the desktop starts. The
+window is also in the Menu (**Connect to PasClaw...**). There, a new address
+is saved and used from the next start, since the open windows belong to the
+gateway they came from. The token is saved in `desktop.ini` in plain text, as
+Studio saves its own.
+
 Environment:
 
 | Variable | Meaning |
 |---|---|
-| `PASCLAW_GATEWAY` | Gateway base URL (default `http://127.0.0.1:8088`) |
+| `PASCLAW_GATEWAY` | Gateway base URL; when set, the only address tried |
 | `PASCLAW_TOKEN` | Bearer token, when the gateway is token-gated |
 | `RETRO_STYLES_DIR` | A styles directory to use instead of the vendored one |
 
