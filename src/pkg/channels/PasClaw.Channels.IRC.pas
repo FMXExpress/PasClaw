@@ -94,6 +94,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.Types,
@@ -254,6 +255,7 @@ begin
     else
       Response := '(sorry -- model returned no content)';
   end;
+  RecordChannelMessage('irc', ReplyTarget, SenderNick, UserText, Response);
 
   if FClient = nil then Exit;
 

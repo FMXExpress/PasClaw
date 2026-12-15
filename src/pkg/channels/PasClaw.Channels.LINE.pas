@@ -80,6 +80,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.HTTP,
@@ -320,6 +321,7 @@ begin
     else
       Response := '(sorry -- model returned no content)';
   end;
+  RecordChannelMessage('line', SourceId, SourceId, Text, Response);
 
   { Try Reply first -- free, fast, single-use. If the token expired or
     was already consumed (RunToolLoop took >30 s) fall back to Push so

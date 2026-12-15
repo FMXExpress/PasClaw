@@ -998,6 +998,7 @@ uses
   PasClaw.Gateway.Background, { /v1/background -- the background-jobs view }
   PasClaw.Cron.State,       { last_fired on GET /v1/cron }
   PasClaw.Gateway.WebUI,
+  PasClaw.Gateway.Suite,    { the newer suite apps: SetSuitePathGuard, SetSuiteConfigApplier }
   PasClaw.Gateway.Desktop,  { desktop client surface: workspaces, projects,
                               tasks, jobs, apps, pages }
   PasClaw.Desktop.Events,   { the /v1/desktop/events fan-out }
@@ -10668,9 +10669,28 @@ begin
   RunWorkflowForApp(WorkflowId, Body, WORKFLOW_APP_RUN_TIMEOUT_MS, Status, Answer);
 end;
 
+{ The Vault app saved a provider key to config.json: apply it as a
+  /v1/config save would, so the running gateway uses it now. }
+procedure SuiteApplyProviderKeys;
+var
+  Live: TConfig;
+begin
+  if GDesktopGateway = nil then Exit;
+  Live := LoadConfig('');
+  try
+    GDesktopGateway.ApplyProviderConfig(Live);
+  finally
+    Live.Free;
+  end;
+end;
+
 procedure InstallDesktopCallbacks(AGateway: TGatewayServer);
 begin
   GDesktopGateway := AGateway;
+  { The newer suite apps: Files reads behind the file browser's secret
+    check, and a key the Vault app sets applies at once. }
+  SetSuitePathGuard(IsRestrictedFsPath);
+  SetSuiteConfigApplier(SuiteApplyProviderKeys);
   SetPageGenerator(DesktopPageGenerator);
   SetJobRunner(DesktopJobRunner);
   SetTextGenerator(DesktopTextGenerator);

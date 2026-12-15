@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<!--
+  Editor -- markdown and plain text in the workspace, with "rewrite this
+  selection".
+
+    pasclaw.action("file-read",  {path})        open
+    pasclaw.action("file-write", {path, text})  save
+    pasclaw.action("rewrite", {text, instruction, before, after})
+        one model call; answers {text}, the selection rewritten. The words
+        around it ride along so the rewrite fits, but only the selection
+        comes back and only the selection is replaced -- and nothing is
+        saved until you press Save.
+  The recent list is this app's own state (pasclaw.getJSON("recent")).
+-->
+<style>
+body{font:13px/1.5 "MS Sans Serif",Tahoma,Geneva,Verdana,sans-serif;margin:0;padding:10px;background:#fff;color:#111}
+h1{font-size:15px;margin:0 0 8px}
+.row{display:flex;gap:6px;margin-bottom:6px;align-items:center;flex-wrap:wrap}
+input,textarea,select{font:inherit;padding:3px 4px;border:1px solid #7f7f7f;border-top-color:#404040;border-left-color:#404040;background:#fff}
+input[type=text]{flex:1 1 160px}
+button{font:inherit;padding:3px 10px;background:#c0c0c0;border:1px solid #000;border-top-color:#fff;border-left-color:#fff;cursor:default}
+button:active{border-color:#404040 #fff #fff #404040}
+button:disabled{color:#808080}
+.muted{color:#808080}
+.err{color:#a00000}
+#wrap{display:flex;gap:8px}
+#text{flex:1 1 50%;min-height:340px;font:13px/1.45 Consolas,"Courier New",monospace;resize:vertical;box-sizing:border-box}
+#preview{flex:1 1 50%;min-height:340px;border:1px solid #808080;padding:6px 10px;overflow:auto;display:none}
+#preview h1,#preview h2,#preview h3{margin:.4em 0 .2em}
+#preview pre{background:#f4f4f4;padding:6px;overflow:auto}
+#preview code{background:#f4f4f4}
+#rw{display:none;background:#f4f4f4;border:1px solid #808080;padding:6px;margin-bottom:6px}
+#rwout{width:100%;min-height:80px;box-sizing:border-box;font:13px/1.45 Consolas,"Courier New",monospace}
+</style>
+</head>
+<body>
+<h1>Editor</h1>
+<div class="row">
+  <input type="text" id="path" placeholder="notes/plan.md (a path in the workspace)" list="recent">
+  <datalist id="recent"></datalist>
+  <button id="open">Open</button>
+  <button id="save" disabled>Save</button>
+  <button id="prev" title="Show the markdown rendered beside the text">Preview</button>
+</div>
+<div class="row">
+  <input type="text" id="instr" placeholder="Rewrite the selection: e.g. shorter, friendlier, fix the grammar">
+  <button id="rewrite">Rewrite selection</button>
+</div>
+<div id="rw">
+  <div class="muted" id="rwnote">Rewriting...</div>
+  <textarea id="rwout"></textarea>
+  <div class="row" style="margin-top:4px"><button id="accept">Replace the selection</button><button id="discard">Discard</button></div>
+</div>
+<div id="wrap">
+  <textarea id="text" placeholder="Open a file, or type and Save to a new path."></textarea>
+  <div id="preview"></div>
+</div>
+<div class="muted" id="status">&nbsp;</div>
+<script src="pasclaw.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+let cur = "", recent = [], selA = 0, selB = 0, showPrev = false;
+const say = (t, bad) => { const s = $("#status"); s.textContent = t || "\u00a0"; s.className = bad ? "err" : "muted"; };
+
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+/* A small markdown renderer: headings, lists, code, emphasis, links. Enough to
+   read a note; the file stays the plain text you typed. */
+function md(src) {
+  const out = []; let inCode = false, list = "";
+  const inline = t => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/\*([^*]+)\*/g, "<i>$1</i>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const close = () => { if (list) { out.push("</" + list + ">"); list = ""; } };
+  src.split("\n").forEach(l => {
+    if (l.startsWith("```")) { close(); out.push(inCode ? "</pre>" : "<pre>"); inCode = !inCode; return; }
+    if (inCode) { out.push(esc(l)); return; }
+    let m;
+    if ((m = l.match(/^(#{1,3})\s+(.*)/))) { close(); out.push("<h" + m[1].length + ">" + inline(m[2]) + "</h" + m[1].length + ">"); }
+    else if ((m = l.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push("<li>" + inline(m[1]) + "</li>"); }
+    else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push("<li>" + inline(m[1]) + "</li>"); }
+    else if (!l.trim()) { close(); out.push(""); }
+    else { close(); out.push("<p>" + inline(l) + "</p>"); }
+  });
+  close(); if (inCode) out.push("</pre>");
+  return out.join("\n");
+}
+function paintPreview() { if (showPrev) $("#preview").innerHTML = md($("#text").value); }
+
+async function remember(p) {
+  recent = [p].concat(recent.filter(x => x !== p)).slice(0, 12);
+  const dl = $("#recent"); dl.innerHTML = "";
+  recent.forEach(r => { const o = document.createElement("option"); o.value = r; dl.appendChild(o); });
+  try { await pasclaw.setJSON("recent", recent); } catch (e) {}
+}
+
+$("#open").onclick = async () => {
+  const p = $("#path").value.trim(); if (!p) return;
+  say("Opening " + p + "...");
+  try {
+    const r = await pasclaw.action("file-read", { path: p });
+    if (r.binary || r.image) { say(p + " is not text.", true); return; }
+    $("#text").value = r.text; cur = p; $("#save").disabled = !!r.truncated;
+    say(r.truncated ? "Too large to edit here; showing the start only." : "Opened " + p);
+    paintPreview(); pasclaw.markClean(); remember(p);
+  } catch (e) {
+    /* A path that does not exist yet is a new file: Save creates it. */
+    if (/no such file/i.test(String(e.message))) { cur = p; $("#text").value = ""; $("#save").disabled = false; say(p + " is new; Save creates it."); }
+    else say(String(e.message || e), true);
+  }
+};
+$("#path").addEventListener("keydown", e => { if (e.key === "Enter") $("#open").click(); });
+$("#save").onclick = async () => {
+  const p = $("#path").value.trim() || cur; if (!p) { say("Name a path to save to.", true); return; }
+  try {
+    await pasclaw.action("file-write", { path: p, text: $("#text").value, create: true });
+    cur = p; say("Saved " + p); pasclaw.markClean(); remember(p);
+  } catch (e) { say(String(e.message || e), true); }
+};
+$("#text").oninput = () => { $("#save").disabled = false; paintPreview(); };
+$("#prev").onclick = () => { showPrev = !showPrev; $("#preview").style.display = showPrev ? "block" : "none"; paintPreview(); };
+
+$("#rewrite").onclick = async () => {
+  const t = $("#text"); selA = t.selectionStart; selB = t.selectionEnd;
+  if (selB <= selA) { say("Select the text to rewrite first.", true); return; }
+  const all = t.value;
+  $("#rw").style.display = "block"; $("#rwnote").textContent = "Rewriting..."; $("#rwout").value = "";
+  $("#rewrite").disabled = true;
+  try {
+    const r = await pasclaw.action("rewrite", {
+      text: all.slice(selA, selB),
+      instruction: $("#instr").value.trim() || "Improve the writing; keep the meaning.",
+      before: all.slice(Math.max(0, selA - 1500), selA),
+      after: all.slice(selB, selB + 500)
+    });
+    $("#rwout").value = r.text || ""; $("#rwnote").textContent = "Edit if you like, then replace the selection.";
+  } catch (e) { $("#rwnote").textContent = String(e.message || e); }
+  $("#rewrite").disabled = false;
+};
+$("#accept").onclick = () => {
+  const t = $("#text"), v = t.value;
+  t.value = v.slice(0, selA) + $("#rwout").value + v.slice(selB);
+  t.selectionStart = selA; t.selectionEnd = selA + $("#rwout").value.length; t.focus();
+  $("#rw").style.display = "none"; $("#save").disabled = false; pasclaw.markDirty(); paintPreview();
+  say("Replaced. Save to keep it.");
+};
+$("#discard").onclick = () => { $("#rw").style.display = "none"; };
+
+(async () => {
+  try { recent = await pasclaw.getJSON("recent", []); } catch (e) { recent = []; }
+  if (recent.length) { const r = recent; recent = []; for (const p of r.slice().reverse()) await remember(p); $("#path").value = r[0]; }
+  pasclaw.markClean();
+})();
+</script>
+</body>
+</html>

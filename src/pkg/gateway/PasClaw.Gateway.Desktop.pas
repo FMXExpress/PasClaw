@@ -182,6 +182,7 @@ uses
   PasClaw.Suite,            { SeedSuite -- POST /v1/suite }
   PasClaw.Suite.Mail,       { the mail-sync action }
   PasClaw.Suite.Notes,      { the notes surface + note-save/note-delete }
+  PasClaw.Gateway.Suite,    { the newer suite apps' surfaces and actions }
   PasClaw.Memory.Facts,     { the memory surface -- what Brain shows }
   PasClaw.Memory.Distill,   { TFact, for a fact the user types themselves }
   PasClaw.Tools.Cron,       { Tool_Cron -- Calendar schedules through it }
@@ -3004,6 +3005,8 @@ var
   Srcs: TKBSourceArray;
   Q: string;
   OldestTurn, NewestTurn: Integer;
+  SuiteStatus: Integer;
+  SuiteAnswer: string;
 begin
   Result := True;
   Root := TJsonObject.Create;
@@ -3212,9 +3215,17 @@ begin
     else
     begin
       Arr.Free;
+      { The newer suite apps' surfaces (PasClaw.Gateway.Suite): files, jobs,
+        turns, usage, logs, doctor, keys, messages, channels, media. }
+      if SuiteReadSurface(Project, Surface, Query, SuiteStatus, SuiteAnswer) then
+      begin
+        ReplyJSON(Resp, SuiteStatus, SuiteAnswer);
+        Exit;
+      end;
       ReplyErr(Resp, 404, 'no such surface: ' + Surface +
                ' (cron, sessions, providers, pages, projects, memory, notes,' +
-               ' skills, tasks, kb, checkpoints)');
+               ' skills, tasks, kb, checkpoints, files, jobs, turns, usage,' +
+               ' logs, doctor, keys, messages, channels, media)');
       Exit;
     end;
 
@@ -3598,6 +3609,13 @@ begin
     finally
       Root.Free;
     end;
+    Exit;
+  end;
+  { The newer suite apps' actions (PasClaw.Gateway.Suite), each paired
+    with its app there. }
+  if SuiteAppAction(Project, Action, Body, Status, Out_) then
+  begin
+    ReplyJSON(Resp, Status, Out_);
     Exit;
   end;
   ReplyErr(Resp, 404, 'no such action: ' + Action);

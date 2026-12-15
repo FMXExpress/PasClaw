@@ -27,6 +27,7 @@ unit PasClaw.Channels.Discord;
 interface
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   SysUtils, Classes,
   PasClaw.Config,
   PasClaw.Providers.Intf,
@@ -266,6 +267,7 @@ begin
         LoopCfg.OnToolResult  := nil;
         if RunToolLoop(LoopCfg, Msgs, Loop) and (Loop.Content <> '') then
           PostMessage(Loop.Content);
+        RecordChannelMessage('discord', FChannel, AuthorName, Content, Loop.Content);
       finally
         Msg.Free;
       end;

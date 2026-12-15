@@ -95,6 +95,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.HTTP,
@@ -422,6 +423,7 @@ begin
     else
       Response := '(sorry -- model returned no content)';
   end;
+  RecordChannelMessage('matrix', RoomId, Sender, Body, Response);
 
   PostSend(RoomId, Response);
 end;

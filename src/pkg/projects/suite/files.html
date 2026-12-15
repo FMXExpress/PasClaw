@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Files</title>
+<!--
+  Files -- the workspace PasClaw works in, browsed, previewed and edited.
+
+  Built on two things the gateway gives this app and no other:
+    pasclaw.read("files", dir)            the folder's entries
+    pasclaw.action("file-read",  {path})  a file's text (or an image)
+    pasclaw.action("file-write", {path, text})
+    pasclaw.action("file-delete", {path})
+  Every path is relative to the workspace and checked on the server: one
+  that leaves the workspace is refused there, whatever this page sends.
+-->
+<style>
+body{font:13px/1.5 "MS Sans Serif",Tahoma,Geneva,Verdana,sans-serif;margin:0;padding:10px;background:#fff;color:#111}
+h1{font-size:15px;margin:0 0 8px}
+.row{display:flex;gap:6px;margin-bottom:8px;align-items:center}
+input,textarea,select{font:inherit;padding:3px 4px;border:1px solid #7f7f7f;border-top-color:#404040;border-left-color:#404040;background:#fff}
+input[type=text]{flex:1 1 auto}
+button{font:inherit;padding:3px 10px;background:#c0c0c0;border:1px solid #000;border-top-color:#fff;border-left-color:#fff;cursor:default}
+button:active{border-color:#404040 #fff #fff #404040}
+button:disabled{color:#808080}
+.muted{color:#808080}
+.err{color:#a00000}
+#crumbs a{color:#000080;cursor:pointer;text-decoration:underline}
+#wrap{display:flex;gap:8px;min-height:300px}
+#list{flex:0 0 40%;max-height:70vh;overflow:auto;border:1px solid #808080;list-style:none;margin:0;padding:0}
+#list li{display:flex;gap:6px;padding:2px 4px;cursor:default;border-bottom:1px solid #eee}
+#list li:hover{background:#e8e8f8}
+#list li.on{background:#000080;color:#fff}
+#list li .n{flex:1 1 auto;word-break:break-all}
+#list li .s{color:#808080;font-size:11px}
+#list li.on .s{color:#ddd}
+#pane{flex:1 1 auto;display:flex;flex-direction:column;min-width:0}
+#text{flex:1 1 auto;width:100%;min-height:260px;font:12px/1.4 Consolas,"Courier New",monospace;resize:vertical;box-sizing:border-box}
+#img{max-width:100%;max-height:60vh;display:none;border:1px solid #808080}
+#confirm{display:none;background:#ffffe0;border:1px solid #808080;padding:4px 6px;margin-bottom:6px}
+</style>
+</head>
+<body>
+<h1>Files</h1>
+<div class="row"><span id="crumbs"></span></div>
+<div class="row">
+  <input type="text" id="newname" placeholder="new-file.md (in this folder)">
+  <button id="new">New file</button>
+  <button id="up" title="Up one folder">Up</button>
+  <button id="reload">Reload</button>
+</div>
+<div id="wrap">
+  <ul id="list"></ul>
+  <div id="pane">
+    <div class="row">
+      <b id="fname" class="muted">Pick a file</b>
+      <span style="flex:1 1 auto"></span>
+      <button id="save" disabled>Save</button>
+      <button id="del" disabled>Delete</button>
+    </div>
+    <div id="confirm">Delete <b id="cname"></b>? <button id="yes">Delete</button> <button id="no">Keep</button></div>
+    <img id="img" alt="">
+    <textarea id="text" placeholder="The file's text shows here." disabled></textarea>
+    <div class="muted" id="status">&nbsp;</div>
+  </div>
+</div>
+<script src="pasclaw.js"></script>
+<script>
+let dir = "", cur = null, dirty = false;
+const $ = s => document.querySelector(s);
+const say = (t, bad) => { const s = $("#status"); s.textContent = t || "\u00a0"; s.className = bad ? "err" : "muted"; };
+const join = (a, b) => a ? a + "/" + b : b;
+const size = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+
+function crumbs() {
+  const c = $("#crumbs"); c.innerHTML = "";
+  const parts = dir ? dir.split("/") : [];
+  const add = (label, to) => { const a = document.createElement("a"); a.textContent = label; a.onclick = () => go(to); c.appendChild(a); };
+  add("workspace", "");
+  parts.forEach((p, i) => { c.appendChild(document.createTextNode(" / ")); add(p, parts.slice(0, i + 1).join("/")); });
+}
+
+async function go(d) {
+  if (dirty && cur && !await leave()) return;
+  dir = d; crumbs(); $("#up").disabled = !dir;
+  let items = [];
+  try { items = await pasclaw.read("files", dir); }
+  catch (e) { say(String(e.message || e), true); }
+  const ul = $("#list"); ul.innerHTML = "";
+  if (!items.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "(empty folder)"; ul.appendChild(li); }
+  items.forEach(it => {
+    const li = document.createElement("li");
+    const n = document.createElement("span"); n.className = "n";
+    n.textContent = (it.dir ? "\u{1F4C1} " : "") + it.name;
+    const s = document.createElement("span"); s.className = "s";
+    s.textContent = it.dir ? "" : size(it.size || 0);
+    li.appendChild(n); li.appendChild(s);
+    li.ondblclick = li.onclick = () => it.dir ? go(it.path) : open(it.path, li);
+    if (cur === it.path) li.className = "on";
+    ul.appendChild(li);
+  });
+}
+
+async function leave() {
+  say("Unsaved changes in " + cur + " -- Save first, or click again to drop them.", true);
+  dirty = false; pasclaw.markClean();
+  return false;
+}
+
+async function open(path, li) {
+  if (dirty && cur !== path && !await leave()) return;
+  document.querySelectorAll("#list li").forEach(x => x.classList.remove("on"));
+  if (li) li.classList.add("on");
+  cur = path; $("#fname").textContent = path; $("#fname").className = "";
+  $("#confirm").style.display = "none";
+  say("Opening...");
+  try {
+    const r = await pasclaw.action("file-read", { path });
+    $("#del").disabled = false;
+    if (r.image) {
+      $("#img").src = r.image; $("#img").style.display = "block";
+      $("#text").style.display = "none"; $("#save").disabled = true;
+      say(size(r.size) + " image");
+    } else if (r.binary) {
+      $("#img").style.display = "none"; $("#text").style.display = "block";
+      $("#text").value = ""; $("#text").disabled = true; $("#save").disabled = true;
+      say(size(r.size) + " -- not text, so not shown here.");
+    } else {
+      $("#img").style.display = "none"; $("#text").style.display = "block";
+      $("#text").value = r.text; $("#text").disabled = !!r.truncated;
+      $("#save").disabled = true;
+      say(r.truncated ? "Only the first " + size(r.text.length) + " of " + size(r.size) + " shown; too large to edit here." : size(r.size));
+    }
+  } catch (e) { say(String(e.message || e), true); }
+  dirty = false; pasclaw.markClean();
+}
+
+$("#text").oninput = () => { if (!cur) return; dirty = true; $("#save").disabled = false; pasclaw.markDirty(); };
+$("#save").onclick = async () => {
+  if (!cur) return;
+  try {
+    const r = await pasclaw.action("file-write", { path: cur, text: $("#text").value });
+    dirty = false; $("#save").disabled = true; pasclaw.markClean();
+    say("Saved (" + size(r.size || 0) + ")");
+  } catch (e) { say(String(e.message || e), true); }
+};
+$("#del").onclick = () => { if (!cur) return; $("#cname").textContent = cur; $("#confirm").style.display = "block"; };
+$("#no").onclick = () => { $("#confirm").style.display = "none"; };
+$("#yes").onclick = async () => {
+  $("#confirm").style.display = "none";
+  try {
+    await pasclaw.action("file-delete", { path: cur });
+    say("Deleted " + cur); cur = null; dirty = false;
+    $("#text").value = ""; $("#text").disabled = true; $("#fname").textContent = "Pick a file";
+    $("#save").disabled = true; $("#del").disabled = true; $("#img").style.display = "none";
+    go(dir);
+  } catch (e) { say(String(e.message || e), true); }
+};
+$("#new").onclick = async () => {
+  const n = $("#newname").value.trim(); if (!n) return;
+  const path = join(dir, n);
+  try {
+    await pasclaw.action("file-write", { path, text: "", create: true });
+    $("#newname").value = ""; await go(dir); open(path);
+  } catch (e) { say(String(e.message || e), true); }
+};
+$("#newname").addEventListener("keydown", e => { if (e.key === "Enter") $("#new").click(); });
+$("#up").onclick = () => go(dir.split("/").slice(0, -1).join("/"));
+$("#reload").onclick = () => go(dir);
+go("");
+</script>
+</body>
+</html>

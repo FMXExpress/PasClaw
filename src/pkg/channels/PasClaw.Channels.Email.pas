@@ -102,6 +102,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   DateUtils,
   IdSMTP, IdIMAP4, IdMessage, IdSSLOpenSSL, IdExplicitTLSClientServerBase,
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}IdSSL, PasClaw.Net.TLS,{$IFEND}
@@ -485,6 +486,8 @@ begin
             else if RunToolLoop(LoopCfg, RToolMsgs, Loop) and (Loop.Content <> '') then
             begin
               Reply := Loop.Content;
+              RecordChannelMessage('email', FromAddr, FromAddr,
+                Subj + #10#10 + BodyText, Reply);
               ReplyAttempted := True;
               ReplySent := Push(FromAddr, 'Re: ' + Subj, Reply, PushErr);
               if not ReplySent then

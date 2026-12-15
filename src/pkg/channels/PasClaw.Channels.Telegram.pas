@@ -65,6 +65,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.Types,
@@ -230,6 +231,7 @@ begin
     SendMessage(ChatId, Loop.Content)
   else
     SendMessage(ChatId, '(sorry -- model returned no content)');
+  RecordChannelMessage('telegram', IntToStr(ChatId), FromName, Text, Loop.Content);
 end;
 
 procedure TTelegramChannel.Run;

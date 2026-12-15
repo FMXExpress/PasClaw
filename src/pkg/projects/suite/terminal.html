@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal</title>
+<!--
+  Terminal -- commands run by PasClaw's own shell_exec, through the gateway.
+
+    pasclaw.action("shell", {command, cwd})
+        -> {output, exit_code, cwd, timed_out}
+
+  The same handler the agent's shell_exec tool uses: the same denylist,
+  the same backend (a Docker or remote backend runs it there, not here),
+  the same timeout and output cap. A command the denylist refuses comes
+  back as an error with the reason. One command per press, no session:
+  `cd` is remembered by this page and sent as the next command's cwd.
+-->
+<style>
+body{margin:0;padding:0;background:#000;color:#c0c0c0;font:13px/1.35 Consolas,"Lucida Console","Courier New",monospace}
+#out{padding:8px 10px;white-space:pre-wrap;word-break:break-word;min-height:calc(100vh - 44px);box-sizing:border-box}
+.cmd{color:#fff}
+.err{color:#ff6060}
+.dim{color:#808080}
+#bar{position:sticky;bottom:0;display:flex;gap:6px;background:#000;padding:6px 10px;border-top:1px solid #404040}
+#bar span{color:#00c000;white-space:nowrap}
+#in{flex:1 1 auto;background:#000;color:#fff;border:0;outline:0;font:inherit;caret-color:#fff}
+</style>
+</head>
+<body>
+<div id="out"><span class="dim">PasClaw terminal. Commands run through shell_exec, with its denylist and backend.
+Up/Down: history.  "clear": clear the screen.  "cd DIR": change folder for the next command.
+</span></div>
+<div id="bar"><span id="ps">$</span><input id="in" autocomplete="off" spellcheck="false" autofocus></div>
+<script src="pasclaw.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+let cwd = "", hist = [], at = 0, busy = false;
+function line(text, cls) {
+  const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = text;
+  $("#out").appendChild(d); window.scrollTo(0, document.body.scrollHeight);
+}
+function prompt() { $("#ps").textContent = (cwd || "~") + " $"; }
+async function run(cmd) {
+  line((cwd || "~") + " $ " + cmd, "cmd");
+  if (cmd === "clear") { $("#out").innerHTML = ""; return; }
+  const m = cmd.match(/^cd(?:\s+(.*))?$/);
+  if (m) {
+    /* A real cd would be lost when the command's shell exits, so ask the
+       shell where it lands and keep that for the next command. */
+    const to = (m[1] || "").trim();
+    try {
+      const r = await pasclaw.action("shell", { command: to ? "cd " + to + " && pwd" : "pwd", cwd: to ? cwd : "" });
+      if (r.exit_code === 0) cwd = (r.output || "").trim().split("\n").pop(); else line(r.output || "cd failed", "err");
+    } catch (e) { line(String(e.message || e), "err"); }
+    prompt(); return;
+  }
+  try {
+    const r = await pasclaw.action("shell", { command: cmd, cwd });
+    if (r.output) line(r.output.replace(/\n$/, ""));
+    if (r.timed_out) line("(stopped: it ran past the shell timeout)", "err");
+    else if (r.exit_code) line("(exit " + r.exit_code + ")", "dim");
+  } catch (e) { line(String(e.message || e), "err"); }
+}
+$("#in").addEventListener("keydown", async e => {
+  if (e.key === "ArrowUp" && hist.length) { at = Math.max(0, at - 1); $("#in").value = hist[at] || ""; e.preventDefault(); return; }
+  if (e.key === "ArrowDown" && hist.length) { at = Math.min(hist.length, at + 1); $("#in").value = hist[at] || ""; e.preventDefault(); return; }
+  if (e.key !== "Enter" || busy) return;
+  const cmd = $("#in").value.trim(); $("#in").value = "";
+  if (!cmd) return;
+  hist.push(cmd); hist = hist.slice(-200); at = hist.length;
+  busy = true; $("#in").disabled = true;
+  await run(cmd);
+  busy = false; $("#in").disabled = false; $("#in").focus();
+  try { await pasclaw.setJSON("history", hist); } catch (err) {}
+  pasclaw.markClean();
+});
+document.body.addEventListener("click", () => { if (!getSelection().toString()) $("#in").focus(); });
+(async () => {
+  try { hist = await pasclaw.getJSON("history", []); } catch (e) { hist = []; }
+  at = hist.length; prompt(); pasclaw.markClean();
+})();
+</script>
+</body>
+</html>

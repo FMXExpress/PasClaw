@@ -100,6 +100,7 @@ type
 implementation
 
 uses
+  PasClaw.Channels.Inbox,   { RecordChannelMessage: the Messages app }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.HTTP,
@@ -345,6 +346,7 @@ begin
     else
       Response := '(sorry -- model returned no content)';
   end;
+  RecordChannelMessage('whatsapp', FromNumber, FromNumber, Text, Response);
 
   FPush.Push(FromNumber, Response);
 end;
