@@ -649,6 +649,12 @@ type
     FOnboardingDismissed: Boolean;
     FOnboardingCard: TRectangle;
     FOnboardingOverlay: TLayout;
+    { "Connect to PasClaw": opened when the gateway cannot be reached }
+    FConnectOverlay: TLayout;
+    FConnectCard: TRectangle;
+    FConnectUrlEdit, FConnectTokenEdit: TEdit;
+    FConnectNote: TLabel;
+    FConnectPrompted, FConnectBusy: Boolean;
     FOnboardingStatusLabel: TLabel;
     FOnboardingPrimaryButton: TButton;
     FOnboardingSkipButton: TButton;
@@ -846,6 +852,11 @@ type
     procedure BuildMemorySetupPanel(AParent: TFmxObject);
     procedure BuildMcpPanel(AParent: TFmxObject);
     procedure BuildOnboardingOverlay;
+    procedure BuildConnectOverlay;
+    procedure ShowConnectPrompt(const Why: string);
+    procedure ConnectPromptGo(Sender: TObject);
+    procedure ConnectPromptCancel(Sender: TObject);
+    procedure HeaderConnectClick(Sender: TObject);
     procedure BuildProviderSetupPanel(AParent: TFmxObject);
     procedure BuildRelayPanel(AParent: TFmxObject);
     procedure BuildSkillsPanel(AParent: TFmxObject);
@@ -1447,7 +1458,11 @@ var
   GToolImagesAlive: Boolean = False;
 
 const
-  DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
+  { The gateway's own default port (gateway.port, `pasclaw gateway`). This
+    was 8080, which no PasClaw listens on unless told to: a fresh Studio
+    could not find a fresh gateway. }
+  DEFAULT_GATEWAY = 'http://127.0.0.1:8088';
+  OLD_DEFAULT_GATEWAY = 'http://127.0.0.1:8080';
   { the monospace face for code, JSON and logs }
 {$IF DEFINED(MSWINDOWS)}
   CODE_FONT_FAMILY = 'Consolas';
@@ -5177,7 +5192,7 @@ begin
   FRefreshButton.Align := TAlignLayout.Right;
   FRefreshButton.Width := 92;
   RenderConnectButton;
-  FRefreshButton.OnClick := RefreshClick;
+  FRefreshButton.OnClick := HeaderConnectClick;
   SetControlMargins(FRefreshButton, GAP_S, 9, 0, 9);
 
   FThemeButton := TButton.Create(Self);
@@ -5779,6 +5794,7 @@ begin
   SettingsTabs.TabIndex := 0;
 
   BuildOnboardingOverlay;
+  BuildConnectOverlay;
   FTabControl.TabIndex := 0;
   FLastActivatedTab := 'Chat';
   FTabControl.OnChange := TabControlChange;
@@ -8639,6 +8655,206 @@ begin
   FRelayWorkerTimer.Enabled := False;
   FRelayWorkerTimer.OnTimer := RelayWorkerTimerTick;
   RelayWorkerUpdateControls('local worker idle');
+end;
+
+procedure TMasterDetailForm.BuildConnectOverlay;
+{ "Connect to PasClaw": where the gateway is, and its token. The setup card
+  cannot ask this -- it talks to the gateway -- so it is a card of its own,
+  over the same shade. It writes the Settings fields (Server URL, Bearer
+  token) only once the address answered and let us in: those fields stay
+  the one home of the setting. }
+var
+  Btn: TButton;
+  Row: TLayout;
+  Shade: TRectangle;
+  Title, L: TLabel;
+begin
+  FConnectOverlay := TLayout.Create(Self);
+  FConnectOverlay.Parent := Self;
+  FConnectOverlay.Align := TAlignLayout.Contents;
+  FConnectOverlay.Visible := False;
+  FConnectOverlay.HitTest := True;
+
+  Shade := TRectangle.Create(Self);
+  Shade.Parent := FConnectOverlay;
+  Shade.Align := TAlignLayout.Contents;
+  Shade.Fill.Color := $E6000000;
+  Shade.Stroke.Kind := TBrushKind.None;
+
+  FConnectCard := TRectangle.Create(Self);
+  FConnectCard.Parent := FConnectOverlay;
+  FConnectCard.Align := TAlignLayout.Center;
+  FConnectCard.Width := 520;
+  FConnectCard.Height := 300;
+  FConnectCard.XRadius := 8;
+  FConnectCard.YRadius := 8;
+  FConnectCard.HitTest := False;
+  ApplyOnboardingTheme;
+  SetControlPadding(FConnectCard, 22, 20, 22, 20);
+
+  Title := TLabel.Create(Self);
+  Title.Parent := FConnectCard;
+  Title.Align := TAlignLayout.Top;
+  Title.Height := ROW_LIST;
+  Title.Text := 'Connect to PasClaw';
+  Title.StyledSettings := Title.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Style, TStyledSetting.Size];
+  UseStyledLabelColor(Title);
+  Title.TextSettings.Font.Style := [TFontStyle.fsBold];
+  Title.TextSettings.Font.Size := TXT_DISPLAY;
+
+  FConnectNote := TLabel.Create(Self);
+  FConnectNote.Parent := FConnectCard;
+  StackTop(FConnectNote);
+  FConnectNote.Align := TAlignLayout.Top;
+  FConnectNote.Height := 44;
+  FConnectNote.WordWrap := True;
+  StyleLabel(FConnectNote, UI_MUTED, TXT_CAPTION, False);
+
+  L := TLabel.Create(Self);
+  L.Parent := FConnectCard;
+  StackTop(L);
+  L.Align := TAlignLayout.Top;
+  L.Height := 20;
+  L.Text := 'Server URL';
+
+  FConnectUrlEdit := TEdit.Create(Self);
+  FConnectUrlEdit.Parent := FConnectCard;
+  StackTop(FConnectUrlEdit);
+  FConnectUrlEdit.Align := TAlignLayout.Top;
+  FConnectUrlEdit.Height := H_INPUT;
+  FConnectUrlEdit.TextPrompt := DEFAULT_GATEWAY;
+
+  L := TLabel.Create(Self);
+  L.Parent := FConnectCard;
+  StackTop(L);
+  L.Align := TAlignLayout.Top;
+  L.Height := 20;
+  SetControlMargins(L, 0, GAP_S, 0, 0);
+  L.Text := 'Bearer token (empty when the gateway has none)';
+
+  FConnectTokenEdit := TEdit.Create(Self);
+  FConnectTokenEdit.Parent := FConnectCard;
+  StackTop(FConnectTokenEdit);
+  FConnectTokenEdit.Align := TAlignLayout.Top;
+  FConnectTokenEdit.Height := H_INPUT;
+  FConnectTokenEdit.Password := True;
+
+  Row := TLayout.Create(Self);
+  Row.Parent := FConnectCard;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Connect';
+  Btn.Default := True;
+  Btn.OnClick := ConnectPromptGo;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  SetControlMargins(Btn, 0, 0, GAP_S, 0);
+  Btn.Text := 'Cancel';
+  Btn.Cancel := True;
+  Btn.OnClick := ConnectPromptCancel;
+end;
+
+procedure TMasterDetailForm.ShowConnectPrompt(const Why: string);
+begin
+  if FConnectOverlay = nil then
+    Exit;
+  FConnectPrompted := True;
+  FConnectUrlEdit.Text := GatewayBaseUrl;
+  FConnectTokenEdit.Text := FTokenEdit.Text;
+  if Why <> '' then
+    FConnectNote.Text := Why
+  else
+    FConnectNote.Text := 'Where PasClaw runs: this machine or another one. ' +
+      'Studio keeps the address in Settings > Gateway connection.';
+  FConnectOverlay.Visible := True;
+  FConnectOverlay.BringToFront;
+  FConnectUrlEdit.SetFocus;
+end;
+
+procedure TMasterDetailForm.ConnectPromptCancel(Sender: TObject);
+begin
+  if FConnectOverlay <> nil then
+    FConnectOverlay.Visible := False;
+end;
+
+procedure TMasterDetailForm.HeaderConnectClick(Sender: TObject);
+{ Online, the button reloads, as before. Offline, "Connect" means where:
+  the card, with what was tried. }
+begin
+  if FStatusOnline then
+    RefreshClick(Sender)
+  else
+    ShowConnectPrompt('');
+end;
+
+procedure TMasterDetailForm.ConnectPromptGo(Sender: TObject);
+var
+  Base, Token: string;
+begin
+  if FConnectBusy then
+    Exit;
+  Base := CleanBaseUrl(FConnectUrlEdit.Text);
+  { "localhost:8090" is an address too }
+  if Pos('://', Base) = 0 then
+    Base := 'http://' + Base;
+  Token := Trim(FConnectTokenEdit.Text);
+  if Base = '' then
+  begin
+    FConnectNote.Text := 'Type the address PasClaw runs at.';
+    Exit;
+  end;
+  FConnectBusy := True;
+  FConnectNote.Text := 'Connecting to ' + Base + '...';
+  TTask.Run(
+    procedure
+    var
+      Err: string;
+      Status: Integer;
+    begin
+      Err := '';
+      try
+        { /v1/health answers without a token; /v1/sessions says the token
+          lets us in }
+        HttpText(Base, '', '', 'GET', '/v1/health', '', '', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          Err := Format('nothing that looks like PasClaw answered there (HTTP %d)', [Status])
+        else
+        begin
+          HttpText(Base, Token, '', 'GET', '/v1/sessions', '', '', 'application/json', Status);
+          if (Status = 401) or (Status = 403) then
+            Err := 'PasClaw answered, but did not accept the token'
+          else if not IsHttpOk(Status) then
+            Err := Format('PasClaw answered with HTTP %d', [Status]);
+        end;
+      except
+        on E: Exception do
+          Err := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FConnectBusy := False;
+          if Err <> '' then
+          begin
+            FConnectNote.Text := 'Could not connect to ' + Base + ': ' + Err + '.';
+            Exit;
+          end;
+          FConnectOverlay.Visible := False;
+          { the one home of the setting; RefreshClick saves it and reconnects }
+          FGatewayEdit.Text := Base;
+          FTokenEdit.Text := Token;
+          RefreshClick(nil);
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.BuildOnboardingOverlay;
@@ -20429,6 +20645,14 @@ begin
   FOnboardingCard.Fill.Color := ThemePaintColor(UI_PANEL);
   FOnboardingCard.Stroke.Kind := TBrushKind.Solid;
   FOnboardingCard.Stroke.Color := ThemePaintStroke(UI_BORDER);
+  { the Connect card floats over the same shade }
+  if FConnectCard <> nil then
+  begin
+    FConnectCard.Fill.Kind := TBrushKind.Solid;
+    FConnectCard.Fill.Color := ThemePaintColor(UI_PANEL);
+    FConnectCard.Stroke.Kind := TBrushKind.Solid;
+    FConnectCard.Stroke.Color := ThemePaintStroke(UI_BORDER);
+  end;
 end;
 
 procedure TMasterDetailForm.ApplyHeaderRuleTheme;
@@ -24261,6 +24485,13 @@ begin
   Ini := TIniFile.Create(FConfigFile);
   try
     FGatewayEdit.Text := Ini.ReadString('gateway', 'url', DEFAULT_GATEWAY);
+    { Every save wrote the URL, so an install that never changed it has the
+      old wrong default saved as if it were chosen: treat it as the default.
+      Once: a save from this version marks the URL as chosen (port_8088), so
+      a gateway really run on 8080 and set here again stays set. }
+    if (not Ini.ReadBool('gateway', 'port_8088', False)) and
+       SameText(CleanBaseUrl(FGatewayEdit.Text), OLD_DEFAULT_GATEWAY) then
+      FGatewayEdit.Text := DEFAULT_GATEWAY;
     FTokenEdit.Text := Ini.ReadString('gateway', 'token', '');
     FMode := Ini.ReadString('chat', 'mode', 'build');
     FSavedModel := Ini.ReadString('chat', 'model', '');
@@ -24307,6 +24538,7 @@ begin
   Ini := TIniFile.Create(FConfigFile);
   try
     Ini.WriteString('gateway', 'url', GatewayBaseUrl);
+    Ini.WriteBool('gateway', 'port_8088', True);
     Ini.WriteString('gateway', 'token', FTokenEdit.Text);
     Ini.WriteString('chat', 'mode', FMode);
     Ini.WriteString('chat', 'model', CurrentModel);
@@ -31782,6 +32014,11 @@ begin
             FOnlineIdentity := '';
             RenderConnectButton;
             SetStatus('offline: ' + ErrorText);
+            { the first time this run: say where, instead of a status line
+              nobody connects with Settings }
+            if not FConnectPrompted then
+              ShowConnectPrompt('No PasClaw answered at ' + Base + ' (' +
+                ErrorText + '). Start it with "pasclaw gateway", or say where it runs.');
             Exit;
           end;
           { the endpoint that ACTUALLY answered, captured for this request --

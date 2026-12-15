@@ -352,6 +352,18 @@ type
     FConsoleWin: TRetroWindow;
     { Setup: the web UI's wizard (/?setup=fmx-desktop), in a window. }
     FSetupWin: TRetroWindow;
+    (* Where PasClaw is. The setup wizard cannot ask this: it is a page the
+       gateway serves, so it is the one thing that does not load when the
+       address is wrong. FGatewayCandidates are tried in order at startup
+       (see ResolveGateway); the Connect window asks when none answers, or
+       answers without letting us in, and from the Start menu. *)
+    FSavedGatewayURL, FSavedGatewayToken: string;
+    FGatewayCandidates: TArray<string>;
+    FSessionStarted: Boolean;
+    FConnectWin: TRetroWindow;
+    FConnectUrlEdit, FConnectTokenEdit: TEdit;
+    FConnectNote: TLabel;
+    FConnectBusy: Boolean;
     (* The style and colour scheme the person picked, remembered in prefs.
        Both empty: nothing was picked, and the desktop wears PasClaw --
        dark or light as the system is, following it as it changes. *)
@@ -689,6 +701,13 @@ type
     procedure OpenSetup;
     procedure SetupBrowserLoaded(ASender: TObject);
     procedure MaybeOpenSetup;
+    { ---- where PasClaw is ---- }
+    procedure ResolveGateway;
+    procedure StartSession;
+    procedure OpenConnect(const Why: string);
+    procedure ConnectGo(Sender: TObject);
+    procedure ConnectCancel(Sender: TObject);
+    procedure SaveGatewayPrefs(const Url, Token: string);
     procedure OpenFromLink(const Project: string);
     procedure OpenLinkChatConfirmed(Sender: TObject);
     { ---- the PasClaw style ---- }
@@ -1654,10 +1673,8 @@ end;
 
 procedure TFormMain.FormCreate(Sender: TObject);
 var
-  Gateway, StartStyle, StartSkin, SkinPath, Ver, State: string;
+  StartStyle, StartSkin, SkinPath: string;
   I: Integer;
-  Rows: TProjectRows;
-  Detail: TBoardDetails;
 begin
   Caption := 'PasClaw Desktop';
 
@@ -1745,13 +1762,12 @@ begin
   FRunTimer.Enabled := False;
   FRunTimer.OnTimer := RunTimerTick;
 
-  Gateway := GetEnvironmentVariable('PASCLAW_GATEWAY');
-  if Gateway = '' then Gateway := DefaultGateway;
-  FClient := TPasClawClient.Create(Gateway);
+  FClient := TPasClawClient.Create(DefaultGateway);
   { This desktop shows the agent its screen: the gateway then offers
     ui_tree / ui_click / ui_type while it is connected. }
   FClient.ScreenAccess := True;
-  FClient.Token := GetEnvironmentVariable('PASCLAW_TOKEN');
+  { Where PasClaw is, and its token: see ResolveGateway. }
+  ResolveGateway;
   { Always on. Tracing you have to enable is tracing you do not have when
     the thing you wanted to see already happened; the Log window is where
     it surfaces, and nothing accumulates while that window is closed. }
@@ -1802,75 +1818,7 @@ begin
     end;
   end;
 
-  (* Startup, in ONE trip and off the UI thread.
-
-     This used to be four blocking calls in a row before the form was ever
-     shown, so a gateway that was slow -- or on another machine, or not
-     running -- meant an application that appeared to hang at launch with no
-     window to say why. Now the shell comes up immediately and fills in.
-
-     One Async rather than four, because the order matters: the layout can
-     only be restored once the board it names is loaded. *)
-  Ver := '';
-  State := '';
-  Async('Startup',
-    procedure
-    begin
-      if not FClient.Ping(Ver) then
-      begin
-        Ver := '';
-        Exit;
-      end;
-      FWorkspaces := FClient.Workspaces;
-      Rows := FClient.Projects(FShowArchived, FArchivedCount);
-      { no Projects window yet: the tree reads tasks when it opens }
-      Detail := ReadBoardDetail(Rows, False);
-      State := FClient.DesktopState;
-      if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
-    end,
-    procedure
-    begin
-      if Ver = '' then
-      begin
-        Say('No gateway at ' + Gateway + '. Start one with: pasclaw gateway');
-        Exit;
-      end;
-      Say('Connected to PasClaw ' + Ver + ' at ' + Gateway);
-      ApplyWorkspaces;
-      TakeBoard(Rows, Detail, False);
-      ApplyProjects;
-      PaintPager;
-      StartEventWatch;
-      { Events say when the queue changes; the timer is the backstop for
-        one missed while the feed reconnected. }
-      LoadNeedsYou;
-      FNeedsTimer := TTimer.Create(Self);
-      FNeedsTimer.Interval := 30000;
-      FNeedsTimer.OnTimer := NeedsTimerTick;
-      FNeedsTimer.Enabled := True;
-      { The layout this workspace was left in, from whichever client left it. }
-      RestoreDesktopStateFrom(State);
-      (* A first run has no saved layout and would otherwise open to bare
-         wallpaper with no way in that is not the Menu. Give it the project
-         window; anyone who closes it has said what they want and gets an
-         empty desktop from then on.
-
-         Asked as "did the restore open anything", not "are there no
-         windows": BuildStylePicker has already created the (hidden) Display
-         Properties window by this point, so a window count is never zero and
-         the test would never fire. *)
-      if not FRestoredAnything then
-        OpenTree;
-      { a link or --open names a project: open it now that the workspace,
-        the projects and the saved layout are in }
-      if FOpenOnStart <> '' then
-      begin
-        OpenFromLink(FOpenOnStart);
-        FOpenOnStart := '';
-      end;
-      { last, over the restored layout: setup on a gateway that has none }
-      MaybeOpenSetup;
-    end);
+  StartSession;
 end;
 
 procedure TFormMain.FormDestroy(Sender: TObject);
@@ -3248,6 +3196,7 @@ begin
   end;
   if Length(FProjects) > 0 then Sep;
 
+  Item('Connect to PasClaw...', 'connect', False);
   Item('Switch Workspace...', 'pickws',  False);
   Item('New Workspace...',    'newws',   False);
   Item('Display Properties',  'display', False);
@@ -3306,6 +3255,7 @@ begin
   else if Action = 'factory' then OpenFactory('')
   else if Action = 'console' then OpenConsole
   else if Action = 'setup' then OpenSetup
+  else if Action = 'connect' then OpenConnect('')
   else if Action = 'tree' then OpenTree
   else if (Action = 'tasks') and (Arg <> '') then OpenTreeAt(Arg)
   else if Action = 'newproject' then NewProjectClick(nil)
@@ -4553,6 +4503,8 @@ begin
       FScreenAuto := Ini.ReadBool('ui', 'screen_auto', False);
       FSavedStyle := Ini.ReadString('ui', 'style', '');
       FSavedSkin := Ini.ReadString('ui', 'skin', '');
+      FSavedGatewayURL := Ini.ReadString('gateway', 'url', '');
+      FSavedGatewayToken := Ini.ReadString('gateway', 'token', '');
     finally
       Ini.Free;
     end;
@@ -9960,6 +9912,525 @@ end;
 (* On start: setup opens by itself only on a gateway with no provider it
    can use where setup was never done -- by this client, the web UI, the
    web desktop, Studio or `pasclaw onboard` (GET /v1/onboarding). *)
+{ ---- where PasClaw is ---- }
+
+{ <home> as the pasclaw on this machine has it: $PASCLAW_HOME, else
+  ~/.pasclaw. }
+function PasClawHomeDir: string;
+begin
+  Result := GetEnvironmentVariable('PASCLAW_HOME');
+  if Result = '' then Result := JoinPath(HomeDir, '.pasclaw');
+end;
+
+{ http://host:port from <home>/run/gateway.json, the file `pasclaw gateway`
+  and `pasclaw serve` write with the port they actually bound; '' when there
+  is none. A wildcard bind is reached on loopback. A stale file (the gateway
+  was killed) is not weeded out here: its address simply does not answer,
+  and the next one is tried. }
+function RunFileGateway: string;
+var
+  Path, Bind: string;
+  Obj: TJsonObject;
+  Port: Integer;
+begin
+  Result := '';
+  Path := JoinPath(JoinPath(PasClawHomeDir, 'run'), 'gateway.json');
+  if not FileExists(Path) then Exit;
+  try
+    Obj := TJsonObject.Parse(TFile.ReadAllText(Path, TEncoding.UTF8));
+  except
+    Exit;   { being rewritten or removed as we read it }
+  end;
+  if Obj = nil then Exit;
+  try
+    Port := Integer(Obj.GetInt('port', 0));
+    Bind := Trim(Obj.GetStr('bind', ''));
+  finally
+    Obj.Free;
+  end;
+  if Port <= 0 then Exit;
+  if (Bind = '') or (Bind = '0.0.0.0') or (Bind = '::') or (Bind = '[::]') then
+    Bind := '127.0.0.1';
+  if (Pos(':', Bind) > 0) and (Bind[1] <> '[') then Bind := '[' + Bind + ']';
+  Result := Format('http://%s:%d', [Bind, Port]);
+end;
+
+(* gateway.token from this machine's config.json, for a gateway found on this
+   machine; a "${NAME}" marker is the environment variable NAME. '' when there
+   is none. *)
+function LocalGatewayToken: string;
+var
+  Path: string;
+  Obj, Gw: TJsonObject;
+begin
+  Result := '';
+  Path := JoinPath(PasClawHomeDir, 'config.json');
+  if not FileExists(Path) then Exit;
+  try
+    Obj := TJsonObject.Parse(TFile.ReadAllText(Path, TEncoding.UTF8));
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    Gw := Obj.ChildObject('gateway');
+    if Gw <> nil then
+    try
+      Result := Trim(Gw.GetStr('token', ''));
+    finally
+      Gw.Free;
+    end;
+  finally
+    Obj.Free;
+  end;
+  if (Length(Result) > 3) and (Copy(Result, 1, 2) = '${') and (Result[Length(Result)] = '}') then
+    Result := GetEnvironmentVariable(Copy(Result, 3, Length(Result) - 3));
+end;
+
+{ "localhost:8090", "127.0.0.1:8090/" -> http://...:8090 }
+function CleanGatewayUrl(const S: string): string;
+begin
+  Result := Trim(S);
+  if Result = '' then Exit;
+  if (Pos('://', Result) = 0) then Result := 'http://' + Result;
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+(* The host part of a URL, lower case: what sits between "://" and the
+   path, after any user@ and without the port. "[::1]" keeps its brackets. *)
+function UrlHost(const Url: string): string;
+var
+  P, I: Integer;
+begin
+  Result := LowerCase(Url);
+  P := Pos('://', Result);
+  if P > 0 then Result := Copy(Result, P + 3, MaxInt);
+  for I := 1 to Length(Result) do
+    if CharInSet(Result[I], ['/', '?', '#', '\']) then
+    begin
+      Result := Copy(Result, 1, I - 1);
+      Break;
+    end;
+  P := LastDelimiter('@', Result);
+  if P > 0 then Result := Copy(Result, P + 1, MaxInt);
+  if (Result <> '') and (Result[1] = '[') then
+  begin
+    P := Pos(']', Result);
+    if P > 0 then Result := Copy(Result, 1, P);
+  end
+  else
+  begin
+    P := Pos(':', Result);
+    if P > 0 then Result := Copy(Result, 1, P - 1);
+  end;
+end;
+
+(* A gateway on this machine: the host IS loopback -- localhost, [::1], or
+   an IPv4 address in 127/8 -- not merely a name that starts like one
+   ("localhost.example.com", "127.example.com" are other machines). Only
+   such a gateway is offered this machine's gateway.token. *)
+function IsLocalUrl(const Url: string): Boolean;
+var
+  H: string;
+  Parts: TArray<string>;
+  I, N: Integer;
+begin
+  H := UrlHost(Url);
+  if (H = 'localhost') or (H = '[::1]') then Exit(True);
+  Parts := H.Split(['.']);
+  Result := (Length(Parts) = 4) and (Parts[0] = '127');
+  if Result then
+    for I := 0 to 3 do
+      if not TryStrToInt(Parts[I], N) or (N < 0) or (N > 255) or
+         (Parts[I] <> IntToStr(N)) then
+        Exit(False);
+end;
+
+procedure TFormMain.ResolveGateway;
+(* Which address to try, in order:
+     PASCLAW_GATEWAY      set by hand for this run: that one only
+     the saved address    what the Connect window last saved (desktop.ini)
+     the run file         a gateway this machine is running now, on
+                          whatever port it bound
+     127.0.0.1:8088       the default
+   StartSession takes the first that answers. The token: PASCLAW_TOKEN, else
+   the saved one, else -- for a gateway on this machine -- the one in this
+   machine's config.json. *)
+var
+  Env, Run: string;
+  L: TList<string>;
+
+  procedure Add(const U: string);
+  var
+    C: string;
+  begin
+    C := CleanGatewayUrl(U);
+    if (C <> '') and (L.IndexOf(C) < 0) then L.Add(C);
+  end;
+
+begin
+  L := TList<string>.Create;
+  try
+    Env := GetEnvironmentVariable('PASCLAW_GATEWAY');
+    if Env <> '' then
+      Add(Env)
+    else
+    begin
+      Add(FSavedGatewayURL);
+      Run := RunFileGateway;
+      Add(Run);
+      Add(DefaultGateway);
+    end;
+    FGatewayCandidates := L.ToArray;
+  finally
+    L.Free;
+  end;
+  FClient.BaseURL := FGatewayCandidates[0];
+  FClient.Token := GetEnvironmentVariable('PASCLAW_TOKEN');
+  if FClient.Token = '' then FClient.Token := FSavedGatewayToken;
+end;
+
+procedure TFormMain.SaveGatewayPrefs(const Url, Token: string);
+var
+  Ini: TIniFile;
+begin
+  FSavedGatewayURL := Url;
+  FSavedGatewayToken := Token;
+  try
+    TDirectory.CreateDirectory(ExtractFilePath(PrefsPath));
+    Ini := TIniFile.Create(PrefsPath);
+    try
+      Ini.WriteString('gateway', 'url', Url);
+      Ini.WriteString('gateway', 'token', Token);
+      Ini.UpdateFile;
+    finally
+      Ini.Free;
+    end;
+  except
+    { not saved: it still works for this run }
+  end;
+end;
+
+procedure TFormMain.StartSession;
+var
+  Ver, State, Tried: string;
+  Rows: TProjectRows;
+  Detail: TBoardDetails;
+  NeedToken: Boolean;
+  Cands: TArray<string>;
+  EnvToken, SavedUrl, SavedToken: string;
+begin
+  (* Startup, in ONE trip and off the UI thread.
+
+     This used to be four blocking calls in a row before the form was ever
+     shown, so a gateway that was slow -- or on another machine, or not
+     running -- meant an application that appeared to hang at launch with no
+     window to say why. Now the shell comes up immediately and fills in.
+
+     One Async rather than four, because the order matters: the layout can
+     only be restored once the board it names is loaded.
+
+     The addresses ResolveGateway lined up are tried in turn, so a saved
+     address that went stale falls through to the gateway this machine is
+     running now. None answering, or one answering without letting us in,
+     opens the Connect window instead of leaving a dead desktop. *)
+  Ver := '';
+  State := '';
+  NeedToken := False;
+  Cands := Copy(FGatewayCandidates);
+  Tried := String.Join(', ', Cands);
+  EnvToken := GetEnvironmentVariable('PASCLAW_TOKEN');
+  SavedUrl := CleanGatewayUrl(FSavedGatewayURL);
+  SavedToken := FSavedGatewayToken;
+  Async('Startup',
+    procedure
+    var
+      C: string;
+      Answered: Boolean;
+    begin
+      Answered := False;
+      { Probe with no token: /v1/health needs none, and a candidate the
+        saved address fell through to must not be sent credentials meant
+        for another gateway. The token for the one that answers is chosen
+        below. }
+      FClient.Token := '';
+      for C in Cands do
+      begin
+        FClient.BaseURL := C;
+        if FClient.Ping(Ver) then
+        begin
+          Answered := True;
+          Break;
+        end;
+      end;
+      if not Answered then
+      begin
+        Ver := '';
+        FClient.BaseURL := Cands[0];
+        { what the Connect window offers to try again with }
+        if EnvToken <> '' then FClient.Token := EnvToken
+        else if SameText(Cands[0], SavedUrl) then FClient.Token := SavedToken;
+        Exit;
+      end;
+      { The token for the address that answered: PASCLAW_TOKEN; else the
+        saved one, when this is the saved address (a stale saved address
+        falls through to another gateway, which its token is not for); else,
+        for a gateway on this machine, the one in this machine's config,
+        which is what `pasclaw agent --attach` uses too. }
+      if EnvToken <> '' then
+        FClient.Token := EnvToken
+      else
+      begin
+        if SameText(FClient.BaseURL, SavedUrl) then
+          FClient.Token := SavedToken
+        else
+          FClient.Token := '';
+        if (FClient.Token = '') and IsLocalUrl(FClient.BaseURL) then
+          FClient.Token := LocalGatewayToken;
+      end;
+      try
+        FWorkspaces := FClient.Workspaces;
+      except
+        on E: EPasClawClient do
+          if (E.Status = 401) or (E.Status = 403) then
+          begin
+            NeedToken := True;
+            Exit;
+          end
+          else
+            raise;
+      end;
+      Rows := FClient.Projects(FShowArchived, FArchivedCount);
+      { no Projects window yet: the tree reads tasks when it opens }
+      Detail := ReadBoardDetail(Rows, False);
+      State := FClient.DesktopState;
+      if not FClient.Desktops(FDeskCur, FDeskCount) then FDeskCount := 0;
+    end,
+    procedure
+    begin
+      if NeedToken then
+      begin
+        Say('PasClaw at ' + FClient.BaseURL + ' wants a token.');
+        OpenConnect('PasClaw answered at ' + FClient.BaseURL +
+          ', but it needs its access token (gateway.token in its config.json).');
+        Exit;
+      end;
+      if Ver = '' then
+      begin
+        Say('No PasClaw at ' + Tried + '. Start one with: pasclaw gateway');
+        OpenConnect('No PasClaw answered at ' + Tried + '. Start it with ' +
+          '"pasclaw gateway", or say where it runs.');
+        Exit;
+      end;
+      FSessionStarted := True;
+      Say('Connected to PasClaw ' + Ver + ' at ' + FClient.BaseURL);
+      ApplyWorkspaces;
+      TakeBoard(Rows, Detail, False);
+      ApplyProjects;
+      PaintPager;
+      StartEventWatch;
+      { Events say when the queue changes; the timer is the backstop for
+        one missed while the feed reconnected. }
+      LoadNeedsYou;
+      FNeedsTimer := TTimer.Create(Self);
+      FNeedsTimer.Interval := 30000;
+      FNeedsTimer.OnTimer := NeedsTimerTick;
+      FNeedsTimer.Enabled := True;
+      { The layout this workspace was left in, from whichever client left it. }
+      RestoreDesktopStateFrom(State);
+      (* A first run has no saved layout and would otherwise open to bare
+         wallpaper with no way in that is not the Menu. Give it the project
+         window; anyone who closes it has said what they want and gets an
+         empty desktop from then on.
+
+         Asked as "did the restore open anything", not "are there no
+         windows": BuildStylePicker has already created the (hidden) Display
+         Properties window by this point, so a window count is never zero and
+         the test would never fire. *)
+      if not FRestoredAnything then
+        OpenTree;
+      { a link or --open names a project: open it now that the workspace,
+        the projects and the saved layout are in }
+      if FOpenOnStart <> '' then
+      begin
+        OpenFromLink(FOpenOnStart);
+        FOpenOnStart := '';
+      end;
+      { last, over the restored layout: setup on a gateway that has none }
+      MaybeOpenSetup;
+    end);
+end;
+
+procedure TFormMain.OpenConnect(const Why: string);
+var
+  W: TRetroWindow;
+  L: TLabel;
+  Row: TLayout;
+  B: TButton;
+begin
+  if WindowAlive(FConnectWin) then
+  begin
+    FConnectWin.BringToFront;
+    if Why <> '' then FConnectNote.Text := Why;
+    Exit;
+  end;
+  W := TrackWindow(FDesktop.CreateWindow('Connect to PasClaw', 440, 250));
+  W.ShowMax := False;
+  W.ShowMin := False;
+  W.Sizeable := False;
+  FConnectWin := W;
+
+  Row := TLayout.Create(W);
+  Row.Parent := W.Client;
+  Row.Align := TAlignLayout.Bottom;
+  Row.Height := 34;
+
+  B := TButton.Create(W);
+  B.Parent := Row;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 4, 8, 4);
+  B.Text := 'Cancel';
+  B.OnClick := ConnectCancel;
+
+  B := TButton.Create(W);
+  B.Parent := Row;
+  B.Align := TAlignLayout.Right;
+  B.Width := 80;
+  B.Margins.Rect := TRectF.Create(4, 4, 0, 4);
+  B.Text := 'Connect';
+  B.Default := True;
+  B.OnClick := ConnectGo;
+
+  FConnectNote := TLabel.Create(W);
+  FConnectNote.Parent := W.Client;
+  { Top-aligned controls stack by Position.Y, not by creation order }
+  FConnectNote.Position.Y := 0;
+  FConnectNote.Align := TAlignLayout.Top;
+  FConnectNote.Height := 48;
+  FConnectNote.Margins.Rect := TRectF.Create(10, 8, 10, 0);
+  FConnectNote.WordWrap := True;
+  if Why <> '' then
+    FConnectNote.Text := Why
+  else
+    FConnectNote.Text := 'Connected to ' + FClient.BaseURL + '. Another address ' +
+      'is saved and used from the next start.';
+
+  L := TLabel.Create(W);
+  L.Parent := W.Client;
+  L.Position.Y := 1000;
+  L.Align := TAlignLayout.Top;
+  L.Height := 18;
+  L.Margins.Rect := TRectF.Create(10, 6, 10, 0);
+  L.Text := 'Address (for example http://127.0.0.1:8088)';
+
+  FConnectUrlEdit := TEdit.Create(W);
+  FConnectUrlEdit.Parent := W.Client;
+  FConnectUrlEdit.Position.Y := 2000;
+  FConnectUrlEdit.Align := TAlignLayout.Top;
+  FConnectUrlEdit.Margins.Rect := TRectF.Create(10, 2, 10, 0);
+  FConnectUrlEdit.Text := FClient.BaseURL;
+
+  L := TLabel.Create(W);
+  L.Parent := W.Client;
+  L.Position.Y := 3000;
+  L.Align := TAlignLayout.Top;
+  L.Height := 18;
+  L.Margins.Rect := TRectF.Create(10, 6, 10, 0);
+  L.Text := 'Token (empty when the gateway has none)';
+
+  FConnectTokenEdit := TEdit.Create(W);
+  FConnectTokenEdit.Parent := W.Client;
+  FConnectTokenEdit.Position.Y := 4000;
+  FConnectTokenEdit.Align := TAlignLayout.Top;
+  FConnectTokenEdit.Margins.Rect := TRectF.Create(10, 2, 10, 0);
+  FConnectTokenEdit.Password := True;
+  FConnectTokenEdit.Text := FClient.Token;
+end;
+
+procedure TFormMain.ConnectCancel(Sender: TObject);
+begin
+  if WindowAlive(FConnectWin) then FConnectWin.Close;
+  FConnectWin := nil;
+end;
+
+procedure TFormMain.ConnectGo(Sender: TObject);
+var
+  Url, Tok, Err, Ver: string;
+  Ok: Boolean;
+begin
+  if FConnectBusy or not WindowAlive(FConnectWin) then Exit;
+  Url := CleanGatewayUrl(FConnectUrlEdit.Text);
+  Tok := Trim(FConnectTokenEdit.Text);
+  if Url = '' then
+  begin
+    FConnectNote.Text := 'Type the address PasClaw runs at.';
+    Exit;
+  end;
+  FConnectBusy := True;
+  FConnectNote.Text := 'Connecting to ' + Url + '...';
+  Ok := False;
+  Err := '';
+  Ver := '';
+  { Tried on a client of its own: the desktop's may be in use. Ping says
+    something answered; Workspaces says the token lets us in. }
+  Async('Connect',
+    procedure
+    var
+      C: TPasClawClient;
+    begin
+      C := TPasClawClient.Create(Url);
+      try
+        C.Token := Tok;
+        if not C.Ping(Ver) then
+        begin
+          Err := 'nothing answered there';
+          Exit;
+        end;
+        try
+          C.Workspaces;
+          Ok := True;
+        except
+          on E: EPasClawClient do
+            if (E.Status = 401) or (E.Status = 403) then
+              Err := 'PasClaw answered, but did not accept the token'
+            else
+              Err := E.Message;
+          on E: Exception do
+            Err := E.Message;
+        end;
+      finally
+        C.Free;
+      end;
+    end,
+    procedure
+    begin
+      FConnectBusy := False;
+      if not WindowAlive(FConnectWin) then Exit;
+      if not Ok then
+      begin
+        FConnectNote.Text := 'Could not connect to ' + Url + ': ' + Err + '.';
+        Exit;
+      end;
+      SaveGatewayPrefs(Url, Tok);
+      FConnectWin.Close;
+      FConnectWin := nil;
+      if FSessionStarted then
+      begin
+        { Windows, boards and chats belong to the gateway this session opened
+          with; moving them under another one is a fresh start. }
+        Inform('Connect to PasClaw', 'Saved. PasClaw Desktop connects to ' + Url +
+          ' (PasClaw ' + Ver + ') the next time it starts.');
+        Exit;
+      end;
+      FGatewayCandidates := [Url];
+      FClient.BaseURL := Url;
+      FClient.Token := Tok;
+      StartSession;
+    end);
+end;
+
 procedure TFormMain.MaybeOpenSetup;
 var
   Known, Done, Usable: Boolean;
