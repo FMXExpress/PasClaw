@@ -311,6 +311,17 @@ begin
                      'and its board requires review');
   ExpectBodyContains('GET', '/v1/projects/tally-counter', '', '"reviewers":["qa"]',
                      'with the template''s reviewer');
+  (* A name that is not a template is answered with the names that are:
+     the desktop's team_up reaches this route with whatever the model
+     chose to call the team, and has no way to list them. *)
+  ExpectStatus('POST', '/v1/teams/up',
+               '{"template":"marketing","goal":"launch the app","parked":true}', 404,
+               'an unknown template is a 404');
+  ExpectBodyContains('POST', '/v1/teams/up',
+                     '{"template":"marketing","goal":"launch the app","parked":true}',
+                     'marketing-team', 'that names the templates there are');
+  ExpectBodyContains('GET', '/v1/teams', '', '"marketing-team"',
+                     'the marketing team is in the catalogue the desktops list');
   if Req2('GET', '/v1/projects/review-routes/activity', 'task=T0001&limit=2', '', R) then
   begin
     Obj := TJsonObject.Parse(R.Body);
