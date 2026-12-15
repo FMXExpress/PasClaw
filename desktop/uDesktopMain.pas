@@ -9997,12 +9997,54 @@ begin
     SetLength(Result, Length(Result) - 1);
 end;
 
+(* The host part of a URL, lower case: what sits between "://" and the
+   path, after any user@ and without the port. "[::1]" keeps its brackets. *)
+function UrlHost(const Url: string): string;
+var
+  P, I: Integer;
+begin
+  Result := LowerCase(Url);
+  P := Pos('://', Result);
+  if P > 0 then Result := Copy(Result, P + 3, MaxInt);
+  for I := 1 to Length(Result) do
+    if CharInSet(Result[I], ['/', '?', '#', '\']) then
+    begin
+      Result := Copy(Result, 1, I - 1);
+      Break;
+    end;
+  P := LastDelimiter('@', Result);
+  if P > 0 then Result := Copy(Result, P + 1, MaxInt);
+  if (Result <> '') and (Result[1] = '[') then
+  begin
+    P := Pos(']', Result);
+    if P > 0 then Result := Copy(Result, 1, P);
+  end
+  else
+  begin
+    P := Pos(':', Result);
+    if P > 0 then Result := Copy(Result, 1, P - 1);
+  end;
+end;
+
+(* A gateway on this machine: the host IS loopback -- localhost, [::1], or
+   an IPv4 address in 127/8 -- not merely a name that starts like one
+   ("localhost.example.com", "127.example.com" are other machines). Only
+   such a gateway is offered this machine's gateway.token. *)
 function IsLocalUrl(const Url: string): Boolean;
 var
-  L: string;
+  H: string;
+  Parts: TArray<string>;
+  I, N: Integer;
 begin
-  L := LowerCase(Url);
-  Result := (Pos('://127.', L) > 0) or (Pos('://localhost', L) > 0) or (Pos('://[::1]', L) > 0);
+  H := UrlHost(Url);
+  if (H = 'localhost') or (H = '[::1]') then Exit(True);
+  Parts := H.Split(['.']);
+  Result := (Length(Parts) = 4) and (Parts[0] = '127');
+  if Result then
+    for I := 0 to 3 do
+      if not TryStrToInt(Parts[I], N) or (N < 0) or (N > 255) or
+         (Parts[I] <> IntToStr(N)) then
+        Exit(False);
 end;
 
 procedure TFormMain.ResolveGateway;
@@ -10108,6 +10150,11 @@ begin
       Answered: Boolean;
     begin
       Answered := False;
+      { Probe with no token: /v1/health needs none, and a candidate the
+        saved address fell through to must not be sent credentials meant
+        for another gateway. The token for the one that answers is chosen
+        below. }
+      FClient.Token := '';
       for C in Cands do
       begin
         FClient.BaseURL := C;
@@ -10121,6 +10168,9 @@ begin
       begin
         Ver := '';
         FClient.BaseURL := Cands[0];
+        { what the Connect window offers to try again with }
+        if EnvToken <> '' then FClient.Token := EnvToken
+        else if SameText(Cands[0], SavedUrl) then FClient.Token := SavedToken;
         Exit;
       end;
       { The token for the address that answered: PASCLAW_TOKEN; else the
