@@ -70,6 +70,9 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/onboarding` | GET, POST | Whether setup was done and a provider can be used: `done`, `done_at`, `by` (from `config.json`'s `onboarding`, written by `pasclaw onboard` and each client's setup) and `usable` (a provider this gateway has can be called: of a kind that needs no key, or with a key that is not an unset `${VAR}`). Every client opens setup by itself only when neither holds. POST `{"by": "<client>"}` records setup done by that client (`web`, `desktop`, `studio`, `fmx-desktop`; lower case, digits and `-`). |
 | `/v1/tts` | GET, POST | Reading aloud. GET: what would speak a reply now: `engine` (`replicate` or `off`), `setting` (what `config.json` says; empty is automatic), `available`, `reason` (why not, in words for a person), `has_key`, `key_source` (`config.json` or `env:REPLICATE_API_TOKEN`; never the key), `voice`, `voices`. POST `{"text", "voice"?}`: the text as an audio file (`audio/mpeg`). The text is cleaned for speaking first: code blocks become "Code omitted.", markdown marks and link targets go, a bare URL is said as "link", and a very long reply is cut at a sentence (6,000 characters). 400 nothing to say, 503 no engine set up or the key refused (with the reason), 502 the voice service failed (with its error). See [Reading aloud](#reading-aloud). |
 | `/v1/tts/config` | POST | Set reading aloud: `{"engine"?: "auto"\|"replicate"\|"off", "voice"?, "replicate_api_key"?}`. Only the fields sent change. Saved to `config.json`'s `tts` and in use at once; answers with the new status. |
+| `/v1/stt` | GET, POST | Speech to text. GET: what would listen now: `engine` (`whisper`, `replicate` or `off`), `setting`, `available`, `reason`, `model`, `model_present`, `runtime_ok`, `has_key`, `language`, `models` (each with `name`, `note`, `mb`, `present`) and `download` (`active`, `model`, `step`, `error`). POST: the body is the audio file (`Content-Type: audio/wav`; `?language=de` for a multilingual model), the answer `{"text"}`. WAV of any rate and channel count is read directly; other formats are converted when `ffmpeg` is on PATH. Up to 20 MB. 400 unreadable or empty audio, 503 nothing set up (with the reason), 502 the engine failed. See [Dictation](#dictation). |
+| `/v1/stt/config` | POST | Set speech to text: `{"engine"?: "auto"\|"whisper"\|"replicate"\|"off", "model"?, "language"?}`. Saved to `config.json`'s `stt` and in use at once; answers with the new status. |
+| `/v1/stt/model` | POST | `{"name"}`: download a Whisper model (and the ONNX Runtime when it is not loadable) in the background; 202 with the status, whose `download` reports progress. 409 for an unknown name or while a download runs. |
 | `/v1/fs?path=…` | GET | Directory listing (entries with `name`, `size`, `dir` and `mtime`, the modified time in Unix seconds); defaults to `$PASCLAW_HOME/workspace`. A relative `path` here and on the routes below means the agent's workspace, as it does for the file tools, so the chat's Files menu gets the file `write_file("out.txt")` wrote; the listing reports its `path`, `workspace_root` and `cwd_root` absolute. |
 | `/v1/fs/read?path=…` | GET | File contents capped at 256 KB; `truncated` flag on response. |
 | `/v1/uploads?session=<chat>&name=<file>` | POST | A chat attachment: the body is the file's raw bytes (`application/octet-stream`). Saved in the workspace the file tools use at `uploads/<chat>/<name>`; answers `{"path", "name", "bytes"}` with that workspace-relative path. The name and the chat are each cut to one plain path segment (letters, digits, `.`, `-`, `_`: `My Clip (1).mp4` is saved as `My_Clip_1.mp4`, `../../x` as `x`; no dotfiles, no Windows device names), the target must lie inside the workspace before and after symlinks are resolved (403 otherwise), an existing file is never overwritten (`clip-2.mp4`), and the body is capped at 64 MB (413). 400 for an empty body or no `name`. The web UI's and the desktop's chat composers send every file that is not text here. |
@@ -123,7 +126,7 @@ The web UI's `pasclaw onboard`, a step at a time. It opens by itself when no pro
 3. **Profile** — the profiles from `/v1/profiles`: **stock** first, marked Recommended (PasClaw's defaults, the ones its benchmark runs settled on; the same as no profile), then `baseline`, `low-token`, `security`, `max-build`, `all-on` and your own, each with what it sets; or **Customize each setting**, which takes the profile out and adds a step for the loop-shaping and tool switches. `config.json` wins over a profile, so when it sets one of the picked profile's settings its own way the step says which, and clears them so the profile's apply (on by default).
 4. **MCP servers** — the pasclaw.dev directory's servers, to add; one with a key reads it from a `${VAR}` named in the summary, one that signs in does so from the MCP tab. Whether MCP tools wait behind `tool_search`.
 5. **Memory** — semantic memory search and reranking (`/v1/memory/provision`, which starts the model downloads), distilling facts, and documents to upload to the knowledge base.
-6. **Voice** — reading replies aloud: the engine (automatic, Replicate, off), a Replicate API key, the voice, and **Save and test the voice**, which plays a sentence. See [Reading aloud](#reading-aloud).
+6. **Voice** — reading replies aloud: the engine (automatic, Replicate, off), a Replicate API key, the voice, and **Save and test the voice**, which plays a sentence. And dictation: the speech-to-text engine (automatic, Whisper on this machine, Replicate, off) and the Whisper model, with **Download this model**. See [Reading aloud](#reading-aloud) and [Dictation](#dictation).
 7. **Safety** — where commands run (and the Docker image), restricting the file tools to the workspace, edit checkpoints, usage counters, the heartbeat and its interval.
 8. **Done** — what was saved, and what waits for the gateway's next start (the profile and the settings outside the provider, model, router and MCP servers).
 
@@ -151,6 +154,32 @@ The voice engine is a setting because there will be more than one. The first is 
 Set it in setup's **Voice** step, in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/tts/config`; each takes effect without a restart. With no key the button says "no voice" and its tooltip says why.
 
 What is read aloud is sent to Replicate, and each reading is billed to that Replicate account. Nothing is sent until a speak button is pressed: replies are not read automatically.
+
+### Dictation
+
+The message box has a **Dictate** button: press it, speak, press it again, and the words are added to the box. The page records plain audio and sends it as a 16 kHz WAV file to `POST /v1/stt`; nothing is recorded until the button is pressed and the recording is not kept. Browsers only allow the microphone on `https` or on `localhost`. The FireMonkey desktop's chat windows and Studio's chat have a **Mic** button beside Attach that records through the system microphone and uses the same route, so they have no such limit.
+
+Two engines:
+
+- **Whisper, on the PasClaw machine.** OpenAI's Whisper run inside PasClaw itself (`PasClaw.Whisper`): the spectrogram, the decoding loop and the vocabulary are Pascal, and the two networks run on the ONNX Runtime PasClaw already uses for memory search. No whisper.cpp, no Python, no separate service, and the audio does not leave the machine. It needs a model, downloaded once from Hugging Face (`onnx-community/whisper-*`) into `cache/localvector/models/whisper-<name>/`:
+
+  | Model | Languages | Download |
+  |---|---|---|
+  | `tiny.en` | English | about 150 MB |
+  | `base.en` (the default) | English | about 290 MB |
+  | `small.en` | English | about 970 MB |
+  | `tiny`, `base`, `small` | many | the same sizes |
+
+  Any folder in that layout works, so another export can be put there by hand. A model downloaded but never picked is used anyway.
+- **Replicate.** [`vaibhavs10/incredibly-fast-whisper`](https://replicate.com/vaibhavs10/incredibly-fast-whisper) (Whisper large-v3 on a GPU), with the same Replicate API key reading aloud uses. The recording is sent to Replicate and billed to that account.
+
+```json
+"stt": { "engine": "", "model": "base.en", "language": "" }
+```
+
+`engine` empty is automatic: Whisper here when its model is downloaded and the runtime loads, else Replicate when there is a key, else off. Set it in setup's **Voice** step (which also downloads the model), in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/stt/config`.
+
+First-version limits of the local engine: it decodes greedily without timestamps, so a recording over 30 seconds is transcribed in 30-second pieces (a word on a boundary can be split), and it runs the decoder without its cache, which is quick for the small models (an 11-second clip takes about a second with `tiny.en` on four CPU cores) and slow for large ones. The larger `large-v3` exports are not in the list for that reason.
 
 ## OpenAI-compatible client
 

@@ -86,6 +86,12 @@ function ReplicateRequestJSON(const Text, Voice: string): string;
 function ParsePrediction(const Body: string; out State, OutputURL, PollURL,
   PredErr: string): Boolean;
 
+(* The Replicate API key in effect (config.json's, else REPLICATE_API_TOKEN)
+   and where it came from, and the API's address. Speech to text on
+   Replicate uses the same ones. *)
+function TTSReplicateKey(const T: TTTSConfig; out Source: string): string;
+function TTSReplicateBase(const T: TTTSConfig): string;
+
 { The voices offered in settings: MiniMax's built-in ones. A voice id from
   MiniMax's voice-cloning model works too; it is typed, not listed. }
 function TTSVoices: TStringArray;
@@ -211,6 +217,16 @@ begin
   finally
     O.Free;
   end;
+end;
+
+function TTSReplicateKey(const T: TTTSConfig; out Source: string): string;
+begin
+  Result := ReplicateKey(T, Source);
+end;
+
+function TTSReplicateBase(const T: TTTSConfig): string;
+begin
+  Result := ReplicateBase(T);
 end;
 
 { ------------------------------------------------------------------ text -- }

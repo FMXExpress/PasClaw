@@ -375,6 +375,20 @@ Env values win over `web_search.api_key` so secrets stay out of `config.json`.
 | `replicate_api_key` | The Replicate API key. Empty falls back to `REPLICATE_API_TOKEN` in the gateway's environment. Masked in `GET /v1/config`. |
 | `replicate_base_url` | Only for a proxy. Empty uses `REPLICATE_API_BASE`, else `https://api.replicate.com`. |
 
+### Dictation (`stt`)
+
+```json
+"stt": { "engine": "", "model": "base.en", "language": "" }
+```
+
+| Key | Meaning |
+|---|---|
+| `engine` | Empty: automatic (Whisper on this machine when its model is downloaded, else Replicate with a key, else off). `whisper`, `replicate`, or `off`. |
+| `model` | The local Whisper model: `tiny.en`, `base.en`, `small.en`, `tiny`, `base`, `small`. Empty uses `base.en`, or whichever one is downloaded. |
+| `language` | For a multilingual model: `en`, `de`, `es`, ... Empty is English. |
+
+Replicate's speech to text uses `tts.replicate_api_key` (or `REPLICATE_API_TOKEN`). See [Gateway → Dictation](gateway.md#dictation).
+
 The speak buttons in the web UI, the desktops and Studio all use this through `POST /v1/tts`. See [Gateway → Reading aloud](gateway.md#reading-aloud).
 
 ### Channels

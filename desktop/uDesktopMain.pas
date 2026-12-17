@@ -285,6 +285,16 @@ type
     FSpeechStarted: TDateTime;
     FSpeechPlayer: TMediaPlayer;
     FSpeechTimer: TTimer;
+    (* Mic, beside Attach: records from the system microphone into a
+       temporary file and sends it to the gateway's POST /v1/stt; the
+       words are added to the chat's message box. One recording at a time
+       across the desktop: FDictKey is the chat recording ('' when none),
+       FDictBusy is true while a recording is being transcribed. *)
+    FChatMicBtns: TDictionary<string, TButton>;
+    FDictKey: string;
+    FDictFile: string;
+    FDictBusy: Boolean;
+    FDictMic: TAudioCaptureDevice;
     (* What a turn in flight is doing, for as long as it runs: a row above
        the composer with three pulsing dots, "Thinking..." or the tool it is
        running, and the time so far -- the web UI's run status. Send turning
@@ -924,6 +934,11 @@ type
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
     procedure SpeechBtnText(const Key, Text_: string);
+    { Mic / Stop: see FChatMicBtns. }
+    procedure ChatMicClick(Sender: TObject);
+    procedure DictStart(const Key: string);
+    procedure DictStop(Transcribe: Boolean);
+    procedure DictBtnText(const Key, Text_: string);
     { A chat with subagents it sent away: when they are done and it is open
       and idle, it carries on with their results. }
     procedure BgAwayCheck(const Key: string);
@@ -1723,6 +1738,7 @@ begin
   FChatSendBtns := TDictionary<string, TButton>.Create;
   FChatBgBtns := TDictionary<string, TButton>.Create;
   FChatSpeakBtns := TDictionary<string, TButton>.Create;
+  FChatMicBtns := TDictionary<string, TButton>.Create;
   FChatSpawns := TDictionary<string, Integer>.Create;
   FChatStatus := TDictionary<string, TLayout>.Create;
   FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
@@ -1921,6 +1937,8 @@ begin
   FreeAndNil(FChatSendBtns);
   FreeAndNil(FChatBgBtns);
   SpeechStop;                { and its temporary file }
+  DictStop(False);           { a recording is dropped, not sent }
+  FreeAndNil(FChatMicBtns);
   FreeAndNil(FChatSpeakBtns);
   FreeAndNil(FChatSpawns);
   FreeAndNil(FChatStatus);
@@ -2234,6 +2252,9 @@ begin
       FChatBgBtns.Remove(Key);
       { a reading stops with its chat's window }
       if FSpeechKey = Key then SpeechStop;
+      { and a recording: dropped, its box is going away }
+      if FDictKey = Key then DictStop(False);
+      FChatMicBtns.Remove(Key);
       FChatSpeakBtns.Remove(Key);
       FChatSpawns.Remove(Key);
       FChatStatus.Remove(Key);    { the row was the window's too }
@@ -5925,7 +5946,7 @@ var
   W: TRetroWindow;
   Log, Input: TMemo;
   Bar: TLayout;
-  Send, Vers, BgBtn, SpeakBtn, AttachBtn: TButton;
+  Send, Vers, BgBtn, SpeakBtn, AttachBtn, MicBtn: TButton;
   Tray: THorzScrollBox;
   Row: TProjectRow;
   Title: string;
@@ -6054,6 +6075,19 @@ begin
   AttachBtn.TagString := Project;
   AttachBtn.OnClick := ChatAttachClick;
   AttachBtn.Visible := Project <> ResearchChatKey;
+
+  MicBtn := TButton.Create(W);
+  MicBtn.Parent := Bar;
+  MicBtn.Align := TAlignLayout.Left;
+  MicBtn.Width := 52;
+  MicBtn.Margins.Right := 4;
+  MicBtn.Text := 'Mic';
+  MicBtn.Hint := 'Dictate: record from the microphone and put the words in ' +
+                 'the box. Press again to stop.';
+  MicBtn.ShowHint := True;
+  MicBtn.TagString := Project;
+  MicBtn.OnClick := ChatMicClick;
+  FChatMicBtns.AddOrSetValue(Project, MicBtn);
 
   Input := TMemo.Create(W);
   Input.Parent := Bar;
@@ -8089,6 +8123,127 @@ begin
   if (FSpeechPlayer.State <> TMediaState.Playing) or
      ((FSpeechPlayer.Duration > 0) and (FSpeechPlayer.CurrentTime >= FSpeechPlayer.Duration)) then
     SpeechStop;
+end;
+
+procedure TFormMain.DictBtnText(const Key, Text_: string);
+var
+  B: TButton;
+begin
+  if (FChatMicBtns <> nil) and FChatMicBtns.TryGetValue(Key, B) then B.Text := Text_;
+end;
+
+procedure TFormMain.DictStart(const Key: string);
+begin
+  FDictMic := TCaptureDeviceManager.Current.DefaultAudioCaptureDevice;
+  if FDictMic = nil then
+  begin
+    AppendTurn(Key, 'toolerr', 'Could not dictate: this computer has no microphone the desktop can use.');
+    RenderTranscript(Key);
+    Exit;
+  end;
+  FDictFile := TIOPath.Combine(TIOPath.GetTempPath,
+    Format('pasclaw-dictate-%d.wav', [Int64(TThread.GetTickCount)]));
+  try
+    FDictMic.FileName := FDictFile;
+    FDictMic.StartCapture;
+  except
+    on E: Exception do
+    begin
+      FDictMic := nil;
+      FDictFile := '';
+      AppendTurn(Key, 'toolerr', 'Could not dictate: the microphone would not start (' + E.Message + ').');
+      RenderTranscript(Key);
+      Exit;
+    end;
+  end;
+  FDictKey := Key;
+  DictBtnText(Key, 'Stop');
+end;
+
+(* End the recording. Transcribe: send it to the gateway and put the words
+   in the chat's box; otherwise it is dropped (the window closed). *)
+procedure TFormMain.DictStop(Transcribe: Boolean);
+var
+  Key, FileName, Text_, Err: string;
+  Mem: TMemoryStream;
+  Ok: Boolean;
+begin
+  if FDictKey = '' then Exit;
+  Key := FDictKey;
+  FileName := FDictFile;
+  FDictKey := '';
+  FDictFile := '';
+  try
+    if (FDictMic <> nil) and (FDictMic.State = TCaptureDeviceState.Capturing) then
+      FDictMic.StopCapture;
+  except
+    { a microphone that will not stop is no reason to lose the click }
+  end;
+  FDictMic := nil;
+  DictBtnText(Key, 'Mic');
+  if (not Transcribe) or FClosing then
+  begin
+    try if TFile.Exists(FileName) then TFile.Delete(FileName); except end;
+    Exit;
+  end;
+  FDictBusy := True;
+  DictBtnText(Key, '...');
+  Mem := TMemoryStream.Create;
+  Ok := False;
+  Async('dictate',
+    procedure
+    begin
+      try
+        if TFile.Exists(FileName) then Mem.LoadFromFile(FileName);
+      except
+        on E: Exception do Err := E.Message;
+      end;
+      try if TFile.Exists(FileName) then TFile.Delete(FileName); except end;
+      if Mem.Size = 0 then
+      begin
+        if Err = '' then Err := 'nothing was recorded';
+        Exit;
+      end;
+      Ok := FClient.Transcribe(Mem, 'audio/wav', '', Text_, Err);
+    end,
+    procedure
+    var
+      Input: TMemo;
+      Was: string;
+    begin
+      try
+        FDictBusy := False;
+        DictBtnText(Key, 'Mic');
+        if not Ok then
+        begin
+          AppendTurn(Key, 'toolerr', 'Could not dictate: ' + Err);
+          RenderTranscript(Key);
+          Exit;
+        end;
+        if (Text_ <> '') and FChatInputs.TryGetValue(Key, Input) then
+        begin
+          Was := Input.Text;
+          if (Was <> '') and not CharInSet(Was[Length(Was)], [' ', #10, #13, #9]) then Was := Was + ' ';
+          Input.Text := Was + Text_;
+          Input.GoToTextEnd;
+          if Input.CanFocus then Input.SetFocus;
+        end;
+      finally
+        Mem.Free;
+      end;
+    end);
+end;
+
+procedure TFormMain.ChatMicClick(Sender: TObject);
+var
+  Key: string;
+begin
+  Key := (Sender as TButton).TagString;
+  if FDictBusy then Exit;                    { the last one is still being read }
+  if FDictKey = Key then begin DictStop(True); Exit; end;
+  if FDictKey <> '' then DictStop(True);     { another chat was recording: finish it there }
+  if FDictBusy then Exit;
+  DictStart(Key);
 end;
 
 procedure TFormMain.ChatSpeakClick(Sender: TObject);

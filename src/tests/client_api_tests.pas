@@ -475,6 +475,9 @@ var
   P: TProjectRow;
   A: TAppRow;
   Iso: Boolean;
+  VoiceMem: TMemoryStream;
+  VoiceMime, VoiceErr, VoiceText: string;
+  VoiceWav: AnsiString;
   SetupDone, SetupUsable: Boolean;
   Origin, TokenBase: string;
   C2: TPasClawClient;
@@ -1041,6 +1044,24 @@ begin
     ExpectTrue(C.Onboarding(SetupDone, SetupUsable), 'the setup state reads');
     ExpectTrue(not SetupDone and not SetupUsable,
                'a fresh gateway: setup never done, no provider it can use');
+    { voice, on a gateway with neither set up: both calls come back False
+      with the gateway's own reason, which is what the buttons show }
+    if GetEnvironmentVariable('REPLICATE_API_TOKEN') = '' then
+    begin
+      VoiceMem := TMemoryStream.Create;
+      try
+        ExpectTrue(not C.Speak('Hello.', '', VoiceMem, VoiceMime, VoiceErr) and
+                   (Pos('Replicate API key', VoiceErr) > 0) and (VoiceMem.Size = 0),
+                   'Speak with no voice engine gives the reason: ' + VoiceErr);
+        VoiceWav := 'RIFF____WAVEfmt this is not really audio';
+        VoiceMem.WriteBuffer(VoiceWav[1], Length(VoiceWav));
+        ExpectTrue(not C.Transcribe(VoiceMem, 'audio/wav', '', VoiceText, VoiceErr) and
+                   (Pos('Whisper model', VoiceErr) > 0) and (VoiceText = ''),
+                   'Transcribe with nothing set up gives the reason: ' + VoiceErr);
+      finally
+        VoiceMem.Free;
+      end;
+    end;
     ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
     ExpectTrue(not Iso and (Origin = ''),
                'a gateway without --apps-port has no apps origin');
