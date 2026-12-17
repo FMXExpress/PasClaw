@@ -10,7 +10,7 @@ program tts_tests;
 {$H+}
 
 uses
-  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS;
+  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS, PasClaw.TTS.Windows;
 
 var
   Failures: Integer = 0;
@@ -192,7 +192,24 @@ begin
   TTSTestWindows := 0;
 end;
 
+(* What is handed to Windows' synthesiser is UTF-16 made from the UTF-8
+   PasClaw carries, not a code-page reading of its bytes. *)
+procedure TestWide;
+var
+  W: WideString;
+  S: string;
 begin
+  S := 'caf' + #$C3#$A9 + ' ' + #$E6#$97#$A5#$E6#$9C#$AC;     { "cafe" with e-acute, then two CJK characters }
+  W := TTSToWide(S);
+  ExpectTrue(Length(W) = 7, 'seven characters, not eleven bytes: ' + IntToStr(Length(W)));
+  ExpectTrue((Length(W) = 7) and (Ord(W[4]) = $E9) and (Ord(W[6]) = $65E5) and (Ord(W[7]) = $672C),
+    'e-acute is U+00E9 and the CJK characters are theirs');
+  ExpectStr(TTSFromWide(W), S, 'and back to the same UTF-8');
+  ExpectStr(TTSFromWide(TTSToWide('plain ASCII')), 'plain ASCII', 'ASCII is untouched');
+end;
+
+begin
+  TestWide;
   TestText;
   TestRequest;
   TestPrediction;

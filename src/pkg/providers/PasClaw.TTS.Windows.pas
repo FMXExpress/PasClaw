@@ -42,6 +42,11 @@ function WindowsVoices: TStringArray;
 { Whether this machine can speak with Windows voices: it has at least one. }
 function WindowsVoicesAvailable: Boolean;
 
+(* A PasClaw string as Windows wants it (UTF-16), and one of Windows'
+   back. Public for tests. *)
+function TTSToWide(const S: string): WideString;
+function TTSFromWide(const W: WideString): string;
+
 (* Speak Text with the voice called VoiceName ('' or a name that is not
    installed: the system's default voice) into Audio, as a WAV file. False
    with Err, in words for a person, when it could not. Blocks until the
@@ -55,6 +60,30 @@ implementation
 
 uses
   Windows, ActiveX, ComObj, Variants, SyncObjs, DateUtils;
+
+(* PasClaw's strings to Windows' and back. Under Free Pascal a string here
+   holds UTF-8 bytes whatever the system code page is, and a plain cast to
+   WideString would read them as that code page's ("é" spoken as two odd
+   letters on a Western Windows, far worse on others); under Delphi a
+   string is UTF-16 already. *)
+function TTSToWide(const S: string): WideString;
+begin
+  {$IFDEF FPC}
+  Result := UTF8Decode(RawByteString(S));
+  {$ELSE}
+  Result := S;
+  {$ENDIF}
+end;
+
+function TTSFromWide(const W: WideString): string;
+begin
+  {$IFDEF FPC}
+  Result := string(UTF8Encode(W));
+  {$ELSE}
+  Result := W;
+  {$ENDIF}
+end;
+
 
 const
   SAFT22kHz16BitMono  = 22;
@@ -125,7 +154,7 @@ begin
       N := Tokens.Count;
       SetLength(Result, N);
       for I := 0 to N - 1 do
-        Result[I] := Trim(string(Tokens.Item(I).GetDescription(0)));
+        Result[I] := Trim(TTSFromWide(WideString(Tokens.Item(I).GetDescription(0))));
     except
       { no synthesiser on this Windows: no voices }
       SetLength(Result, 0);
@@ -193,7 +222,7 @@ begin
         for I := 0 to Tokens.Count - 1 do
         begin
           Tok := Tokens.Item(I);
-          if SameText(Trim(string(Tok.GetDescription(0))), Trim(VoiceName)) then
+          if SameText(Trim(TTSFromWide(WideString(Tok.GetDescription(0)))), Trim(VoiceName)) then
           begin
             PutRef(IDispatch(Voice), 'Voice', IDispatch(Tok));
             Break;
@@ -205,12 +234,12 @@ begin
       Step := 'opening the audio file';
       Stream := CreateOleObject('SAPI.SpFileStream');
       Stream.Format.&Type := SAFT22kHz16BitMono;    { & : Type is a keyword }
-      Stream.Open(WideString(FileName), SSFMCreateForWrite, False);
+      Stream.Open(TTSToWide(FileName), SSFMCreateForWrite, False);
       Opened := True;
       Step := 'pointing the voice at the file';
       PutRef(IDispatch(Voice), 'AudioOutputStream', IDispatch(Stream));
       Step := 'speaking';
-      Voice.Speak(WideString(Text), SVSFIsNotXML);
+      Voice.Speak(TTSToWide(Text), SVSFIsNotXML);
       Step := 'closing the audio file';
       Stream.Close;
       Opened := False;
@@ -260,6 +289,29 @@ finalization
   Lock.Free;
 
 {$ELSE}
+
+(* PasClaw's strings to Windows' and back. Under Free Pascal a string here
+   holds UTF-8 bytes whatever the system code page is, and a plain cast to
+   WideString would read them as that code page's ("é" spoken as two odd
+   letters on a Western Windows, far worse on others); under Delphi a
+   string is UTF-16 already. *)
+function TTSToWide(const S: string): WideString;
+begin
+  {$IFDEF FPC}
+  Result := UTF8Decode(RawByteString(S));
+  {$ELSE}
+  Result := S;
+  {$ENDIF}
+end;
+
+function TTSFromWide(const W: WideString): string;
+begin
+  {$IFDEF FPC}
+  Result := string(UTF8Encode(W));
+  {$ELSE}
+  Result := W;
+  {$ENDIF}
+end;
 
 function WindowsVoices: TStringArray;
 begin
