@@ -12,6 +12,7 @@ uses
   FMX.Memo, FMX.Edit, FMX.ComboEdit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
   FMX.Media,   { TMediaPlayer: reading a reply aloud }
+  PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText;
 
@@ -1247,6 +1248,8 @@ type
     procedure SpeakClick(Sender: TObject);
     procedure MicClick(Sender: TObject);
     procedure DictStop(Transcribe: Boolean);
+    { Nothing is set up to speak or listen with: offer the web UI's Voice step. }
+    procedure OfferVoiceSetup(const Why: string);
     procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
@@ -36911,6 +36914,19 @@ begin
     SpeechStop;
 end;
 
+procedure OpenToolImageInBrowser(const URL: string); forward;
+
+procedure TMasterDetailForm.OfferVoiceSetup(const Why: string);
+(* Reading aloud and dictation are chosen in setup's Voice step, which is
+   the web UI's: opened in the browser on that step alone. Asked first --
+   a browser window nobody asked for is worse than a line of status. *)
+begin
+  if TDialogServiceSync.MessageDialog(Why + sLineBreak + sLineBreak +
+       'Open voice setup in the browser?', TMsgDlgType.mtConfirmation,
+       [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0) = mrYes then
+    OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/?setup=studio&step=voice'));
+end;
+
 procedure TMasterDetailForm.MicClick(Sender: TObject);
 begin
   if FDictBusy then Exit;              { the last one is still being read }
@@ -36979,9 +36995,11 @@ begin
       Resp: IHTTPResponse;
       Root: TJSONValue;
       Err, Text_, Body: string;
+      NeedsSetup: Boolean;
     begin
       Err := '';
       Text_ := '';
+      NeedsSetup := False;
       Mem := TMemoryStream.Create;
       try
         try
@@ -37010,7 +37028,10 @@ begin
                   if IsHttpOk(Resp.StatusCode) then
                     Text_ := Trim(JsonAsString(TJSONObject(Root), 'text'))
                   else
+                  begin
                     Err := JsonAsString(TJSONObject(Root), 'error');
+                    NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
+                  end;
                 end;
               finally
                 Root.Free;
@@ -37037,6 +37058,7 @@ begin
           if Err <> '' then
           begin
             SetStatus('could not dictate: ' + Err);
+            if NeedsSetup then OfferVoiceSetup('Dictation is not set up yet. ' + Err);
             Exit;
           end;
           if (Text_ <> '') and (FPromptMemo <> nil) then
@@ -37086,11 +37108,15 @@ begin
       Resp: IHTTPResponse;
       Body: TJSONObject;
       Root: TJSONValue;
-      Err, Mime, Text_: string;
+      Err, Mime, Text_, Plain, LocalErr: string;
       Raw: TBytes;
+      NeedsSetup, Local: Boolean;
     begin
       Err := '';
       Mime := '';
+      Plain := '';
+      NeedsSetup := False;
+      Local := False;
       Mem := TMemoryStream.Create;
       Req := nil;
       try
@@ -37124,11 +37150,30 @@ begin
             Text_ := TEncoding.UTF8.GetString(Raw);
             Root := TJSONObject.ParseJSONValue(Text_);
             try
-              if Root is TJSONObject then Err := JsonAsString(TJSONObject(Root), 'error');
+              if Root is TJSONObject then
+              begin
+                Err := JsonAsString(TJSONObject(Root), 'error');
+                Plain := JsonAsString(TJSONObject(Root), 'text');
+                NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
+              end;
             finally
               Root.Free;
             end;
             if Err = '' then Err := Format('the gateway answered %d', [Resp.StatusCode]);
+            (* PasClaw has no voice engine: on Windows this computer has
+               voices of its own, so the reply is read with those (the
+               gateway sent it back cleaned for speaking). *)
+            if NeedsSetup and (Plain <> '') and WindowsVoicesAvailable then
+            begin
+              Mem.Clear;
+              if WindowsSpeak(Plain, '', Mem, LocalErr) then
+              begin
+                Err := '';
+                Mime := 'audio/wav';
+                Local := True;
+                Mem.Position := 0;
+              end;
+            end;
           end;
         finally
           Client.Free;
@@ -37152,7 +37197,10 @@ begin
             begin
               SpeechStop;
               SetStatus('could not read that aloud: ' + Err);
-            end;
+              if NeedsSetup then OfferVoiceSetup('Reading aloud is not set up yet. ' + Err);
+            end
+            else if Local then
+              SetStatus('read with this computer''s Windows voice (no voice engine is set up in PasClaw)');
           finally
             Mem.Free;
           end;

@@ -22,6 +22,7 @@ uses
   PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
   PasClaw.JSON in '..\src\pkg\json\PasClaw.JSON.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
+  PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   FMX.RetroWindows in 'retro\FMX.RetroWindows.pas',
   FMX.RetroSkins in 'retro\FMX.RetroSkins.pas';
 

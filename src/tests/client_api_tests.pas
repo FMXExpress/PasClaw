@@ -476,7 +476,8 @@ var
   A: TAppRow;
   Iso: Boolean;
   VoiceMem: TMemoryStream;
-  VoiceMime, VoiceErr, VoiceText: string;
+  VoiceMime, VoiceErr, VoiceText, VoicePlain: string;
+  VoiceSetup: Boolean;
   VoiceWav: AnsiString;
   SetupDone, SetupUsable: Boolean;
   Origin, TokenBase: string;
@@ -1053,9 +1054,15 @@ begin
         ExpectTrue(not C.Speak('Hello.', '', VoiceMem, VoiceMime, VoiceErr) and
                    (Pos('Replicate API key', VoiceErr) > 0) and (VoiceMem.Size = 0),
                    'Speak with no voice engine gives the reason: ' + VoiceErr);
+        { and they say it is setup that is missing, with the reply as it
+          would have been spoken, for a client with a voice of its own }
+        VoiceMem.Clear;
+        ExpectTrue(not C.Speak('## Title' + #10 + 'The **bold** word.', '', VoiceMem, VoiceMime, VoiceErr, VoicePlain, VoiceSetup)
+                   and VoiceSetup and (VoicePlain = 'Title. The bold word.'),
+                   'Speak with no engine: setup is what is missing, and the text comes back speakable: ' + VoicePlain);
         VoiceWav := 'RIFF____WAVEfmt this is not really audio';
         VoiceMem.WriteBuffer(VoiceWav[1], Length(VoiceWav));
-        ExpectTrue(not C.Transcribe(VoiceMem, 'audio/wav', '', VoiceText, VoiceErr) and
+        ExpectTrue(not C.Transcribe(VoiceMem, 'audio/wav', '', VoiceText, VoiceErr, VoiceSetup) and VoiceSetup and
                    (Pos('Whisper model', VoiceErr) > 0) and (VoiceText = ''),
                    'Transcribe with nothing set up gives the reason: ' + VoiceErr);
       finally

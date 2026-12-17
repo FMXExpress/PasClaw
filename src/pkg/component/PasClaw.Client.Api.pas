@@ -682,7 +682,13 @@ type
        the voice service failed -- or the transport error. Can take as
        long as the voice service does: not for the UI thread. *)
     function Speak(const Text, Voice: string; Audio: TStream;
-      out Mime, Err: string): Boolean;
+      out Mime, Err: string): Boolean; overload;
+    (* The same, saying more about a refusal. NeedsSetup: the gateway has
+       no voice engine (not a failure of one), and PlainText is then the
+       reply as it would have been spoken -- code and markdown taken out --
+       for a client that has a voice of its own to read it with. *)
+    function Speak(const Text, Voice: string; Audio: TStream;
+      out Mime, Err, PlainText: string; out NeedsSetup: Boolean): Boolean; overload;
     (* POST /v1/stt: an audio file (the whole of Audio, from its start)
        to the words in it. Mime is what the file is ('audio/wav');
        Language '' uses the configured one. On False, Err is the gateway's
@@ -690,7 +696,10 @@ type
        -- or the transport error. Takes as long as the engine does: not
        for the UI thread. *)
     function Transcribe(Audio: TStream; const Mime, Language: string;
-      out Text, Err: string): Boolean;
+      out Text, Err: string): Boolean; overload;
+    { The same; NeedsSetup says nothing is set up to listen with. }
+    function Transcribe(Audio: TStream; const Mime, Language: string;
+      out Text, Err: string; out NeedsSetup: Boolean): Boolean; overload;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -4620,6 +4629,15 @@ end;
 function TPasClawClient.Speak(const Text, Voice: string; Audio: TStream;
   out Mime, Err: string): Boolean;
 var
+  Plain: string;
+  Setup: Boolean;
+begin
+  Result := Speak(Text, Voice, Audio, Mime, Err, Plain, Setup);
+end;
+
+function TPasClawClient.Speak(const Text, Voice: string; Audio: TStream;
+  out Mime, Err, PlainText: string; out NeedsSetup: Boolean): Boolean;
+var
   Http: TIdHTTP;
   Req: TStringStream;
   Body: TJsonObject;
@@ -4628,6 +4646,8 @@ begin
   Result := False;
   Mime := '';
   Err := '';
+  PlainText := '';
+  NeedsSetup := False;
   FLastError := '';
   Started := Now;
   Body := TJsonObject.Create;
@@ -4652,6 +4672,8 @@ begin
       on E: EIdHTTPProtocolException do
       begin
         Err := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+        PlainText := JsonReadStr(E.ErrorMessage, 'text', '');
+        NeedsSetup := JsonReadBool(E.ErrorMessage, 'setup', False);
         FLastError := Err;
         Trace('POST', '/v1/tts', E.ErrorCode, MilliSecondsBetween(Now, Started), Err);
       end;
@@ -4672,6 +4694,14 @@ end;
 function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;
   out Text, Err: string): Boolean;
 var
+  Setup: Boolean;
+begin
+  Result := Transcribe(Audio, Mime, Language, Text, Err, Setup);
+end;
+
+function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;
+  out Text, Err: string; out NeedsSetup: Boolean): Boolean;
+var
   Http: TIdHTTP;
   Resp: TStringStream;
   Path: string;
@@ -4680,6 +4710,7 @@ begin
   Result := False;
   Text := '';
   Err := '';
+  NeedsSetup := False;
   FLastError := '';
   Started := Now;
   Path := '/v1/stt';
@@ -4701,6 +4732,7 @@ begin
       on E: EIdHTTPProtocolException do
       begin
         Err := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+        NeedsSetup := JsonReadBool(E.ErrorMessage, 'setup', False);
         FLastError := Err;
         Trace('POST', '/v1/stt', E.ErrorCode, MilliSecondsBetween(Now, Started), Err);
       end;
