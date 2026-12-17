@@ -2554,7 +2554,13 @@ begin
   Agent := '';
   PairToolCalls(ToolJson, Names, ArgTexts, Closed);
   for K := High(Names) downto 0 do
-    if (Names[K] = 'spawn') and not Closed[K] then
+    if (Names[K] = 'shell_exec') and not Closed[K] then
+    begin
+      { a running shell command can be sent to the background as well }
+      Agent := 'shell command';
+      Exit(True);
+    end
+    else if (Names[K] = 'spawn') and not Closed[K] then
     begin
       Args := TJSONObject.ParseJSONValue(ArgTexts[K]);
       try
@@ -6225,7 +6231,7 @@ begin
   FChatBgButton.Text := 'Send to background';
   FChatBgButton.TagString := 'noicon';
   FChatBgButton.Hint := 'Let the chat carry on without waiting; the result ' +
-    'comes back when the subagent is done';
+    'comes back when the subagent or command is done';
   FChatBgButton.ShowHint := True;
   FChatBgButton.Visible := False;
   FChatBgButton.OnClick := ChatBgSendClick;
@@ -33636,7 +33642,9 @@ begin
       else if FChatSpawnOpen then
       begin
         { the reply waits for the subagent: say which }
-        if FChatSpawnAgent <> '' then
+        if FChatSpawnAgent = 'shell command' then
+          StatusText := 'Running a shell command'
+        else if FChatSpawnAgent <> '' then
           StatusText := 'Waiting on subagent ' + FChatSpawnAgent
         else
           StatusText := 'Waiting on a subagent';

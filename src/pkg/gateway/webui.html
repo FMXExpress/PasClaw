@@ -548,6 +548,13 @@
   .run-status .typing{padding:0}
   .run-status .rs-t{font-variant-numeric:tabular-nums}
   .run-status .rs-t:empty{display:none}
+  /* Send to background, on the line of a command that is running: there
+     when the line is pointed at or the button has the keyboard; always on
+     a screen with no pointer to hover with */
+  .run-status .rs-bg{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
+  .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled]{opacity:1}
+  .run-status .rs-bg[hidden]{display:none}
+  @media(hover:none){.run-status .rs-bg{opacity:1}}
   /* The turn's checklist (todo_write), pinned between its reply and the
      status line until every item is done (see paintRunTasks). */
   .run-tasks{margin:.6rem 0 .1rem;padding:.5rem .75rem .55rem;max-width:36rem;
@@ -6550,6 +6557,12 @@ function runOpenSpawn(run) {
   const open = pairToolDetails(run.tools).filter(p => p.name === "spawn" && p.result === undefined && p.err === undefined);
   return open.length ? open[open.length - 1] : null;
 }
+/* The shell command the turn is waiting on, if that is what it is doing. */
+function runOpenShell(run) {
+  const open = pairToolDetails(run.tools).filter(p => p.result === undefined && p.err === undefined);
+  const last = open.length ? open[open.length - 1] : null;
+  return last && last.name === "shell_exec" ? last : null;
+}
 function spawnAgentName(p) {
   try { return JSON.parse(p.args || "{}").agent || "subagent"; } catch { return "subagent"; }
 }
@@ -6637,7 +6650,7 @@ async function bgAwayCheckOnce(sid, set) {
   }
   if (!set.size && bgAway.get(sid) === set) bgAway.delete(sid);
   if (!ready.length) return;
-  const who = ready.map(j => `${j.agent || "subagent"} (${j.handle})`).join(", ");
+  const who = ready.map(j => j.kind === "shell" ? `the command you were running (${j.handle})` : `${j.agent || "subagent"} (${j.handle})`).join(", ");
   submitUser(`[Background] ${who} finished. Its result is with you now; carry on.`);
 }
 function scheduleRunPaint(run) {
@@ -6677,10 +6690,18 @@ function paintRunStatus(run) {
     el = document.createElement("div");
     el.className = "run-status";
     el.innerHTML = TYPING_HTML + '<span class="rs-w" role="status"></span>' +
-      '<span class="rs-t" aria-hidden="true"></span>';
+      '<span class="rs-t" aria-hidden="true"></span>' +
+      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>';
+    el.querySelector(".rs-bg").addEventListener("click", () => bgSendRun(run));
     run.bub.appendChild(el);
   }
-  const what = runStatusWhat(run);
+  /* a shell command the turn is waiting on can be sent to the background
+     (POST /v1/background/detach, as a waiting subagent can) */
+  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg");
+  bg.hidden = !sh;
+  bg.disabled = !!run.bgSending;
+  bg.textContent = run.bgSending ? "Sending…" : "Send to background";
+  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr : runStatusWhat(run);
   const w = el.querySelector(".rs-w");
   if (w.textContent !== what) w.textContent = what;
   el.querySelector(".rs-t").textContent = runElapsed(run);
@@ -11934,7 +11955,7 @@ function renderBgDetail(j) {
     + `<button class="icon-btn bg-back" type="button" aria-label="Back to the jobs">${icon("back")}Jobs</button>`
     + bgChip(j) + `<b>${escapeHtml(bgName(j))}</b><span class="bg-h">${escapeHtml(j.handle)}</span>`
     + `<span class="spacer"></span>`
-    + (j.can_detach ? `<button class="icon-btn" id="bg-detach" type="button" title="Its chat carries on without waiting; the result goes to it when the subagent is done">Send to background</button>` : "")
+    + (j.can_detach ? `<button class="icon-btn" id="bg-detach" type="button" title="Its chat carries on without waiting; the result goes to it when this is done">Send to background</button>` : "")
     + (j.can_cancel ? `<button class="icon-btn" id="bg-stop" type="button" title="Cancel this job">${icon("stop")}Stop</button>` : "")
     + `</div><div class="bg-dmeta">${meta.join("")}</div>`
     + `<div class="bg-note${bg.noteErr ? " err" : ""}" role="status">${escapeHtml(bg.note)}</div></div>`
