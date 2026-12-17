@@ -8,7 +8,9 @@ uses
   PasclawAccessibility in 'PasclawAccessibility.pas',
   PasclawAccessibilityMac in 'PasclawAccessibilityMac.pas',
   PasclawAccessibilityLinux in 'PasclawAccessibilityLinux.pas',
-  PasclawText in 'PasclawText.pas';
+  PasclawText in 'PasclawText.pas',
+  PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
+  PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas';
 
 {$R *.res}
 

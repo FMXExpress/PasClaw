@@ -198,6 +198,8 @@ def main():
         code, j = js(b, "POST", "/v1/tts", {"text": "Hello."})
         if code != 503 or "Replicate API key" not in j.get("error", "") or posts():
             fail("speaking with no key: %d %r hits=%r" % (code, j, HITS))
+        if j.get("setup") is not True or "Hello" not in j.get("text", ""):
+            fail("nothing set up should say so and carry the text: %r" % (j,))
         print("  ok: no key -> unavailable with the reason, 503, no call made")
 
         # -- a key saved from a client works at once ------------------------
@@ -280,6 +282,15 @@ def main():
         code, j = js(b, "POST", "/v1/tts", {"text": "Hello."})
         if code != 503 or "turned off" not in j.get("error", "") or len(posts()) != n:
             fail("speaking while off: %d %r" % (code, j))
+        if "setup" in j or "text" in j:
+            fail("turned off is a choice: no setup offer and no text for a client's own voice: %r" % (j,))
+        code, st = js(b, "POST", "/v1/stt/config", {"engine": "off"})
+        if code != 200:
+            fail("dictation off: %d %r" % (code, st))
+        code, j = js(b, "POST", "/v1/stt", {"audio": "stand-in"})
+        if code != 503 or "setup" in j:
+            fail("dictating while off should be a plain 503: %d %r" % (code, j))
+        js(b, "POST", "/v1/stt/config", {"engine": "auto"})
         code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
         if code != 200 or st.get("available") is not True or st.get("voice") != "Deep_Voice_Man" \
                 or st.get("has_key") is not True:

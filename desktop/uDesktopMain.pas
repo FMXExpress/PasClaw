@@ -47,7 +47,8 @@ uses
   PasClaw.Client.Markdown,
   PasClaw.Client.Attach,   { attachments: the message text the web chats write }
   PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
-  PasClaw.Client.LocalCommands;   { what Ask PasClaw runs with no model call }
+  PasClaw.Client.LocalCommands,   { what Ask PasClaw runs with no model call }
+  PasClaw.TTS.Windows;     { this computer's own voices, when PasClaw has none }
 
 type
   (* What a line of the screen list (PasClaw.Client.Screen's TScreenNode)
@@ -295,6 +296,8 @@ type
     FDictFile: string;
     FDictBusy: Boolean;
     FDictMic: TAudioCaptureDevice;
+    FSetupVoiceOnly: Boolean;      { the next Setup window opens on Voice alone }
+    FSpeechLocalNoted: Boolean;    { said once that Windows' own voice is reading }
     (* What a turn in flight is doing, for as long as it runs: a row above
        the composer with three pulsing dots, "Thinking..." or the tool it is
        running, and the time so far -- the web UI's run status. Send turning
@@ -724,6 +727,8 @@ type
     { ---- the Agent Console, and opening from a link ---- }
     procedure OpenConsole;
     procedure OpenSetup;
+    { Setup on its Voice step alone: where reading aloud and dictation are set. }
+    procedure OpenVoiceSetup;
     procedure SetupBrowserLoaded(ASender: TObject);
     procedure MaybeOpenSetup;
     { ---- where PasClaw is ---- }
@@ -8167,7 +8172,7 @@ procedure TFormMain.DictStop(Transcribe: Boolean);
 var
   Key, FileName, Text_, Err: string;
   Mem: TMemoryStream;
-  Ok: Boolean;
+  Ok, Setup: Boolean;
 begin
   if FDictKey = '' then Exit;
   Key := FDictKey;
@@ -8191,6 +8196,7 @@ begin
   DictBtnText(Key, '...');
   Mem := TMemoryStream.Create;
   Ok := False;
+  Setup := False;
   Async('dictate',
     procedure
     begin
@@ -8205,7 +8211,7 @@ begin
         if Err = '' then Err := 'nothing was recorded';
         Exit;
       end;
-      Ok := FClient.Transcribe(Mem, 'audio/wav', '', Text_, Err);
+      Ok := FClient.Transcribe(Mem, 'audio/wav', '', Text_, Err, Setup);
     end,
     procedure
     var
@@ -8219,6 +8225,8 @@ begin
         begin
           AppendTurn(Key, 'toolerr', 'Could not dictate: ' + Err);
           RenderTranscript(Key);
+          { nothing set up to listen with: open where it is }
+          if Setup then OpenVoiceSetup;
           Exit;
         end;
         if (Text_ <> '') and FChatInputs.TryGetValue(Key, Input) then
@@ -8249,7 +8257,8 @@ end;
 
 procedure TFormMain.ChatSpeakClick(Sender: TObject);
 var
-  Key, Say, Mime, Err: string;
+  Key, Say, Mime, Err, Plain, LocalErr: string;
+  Setup, Local: Boolean;
   L: TStringList;
   I, Seq: Integer;
   Mem: TMemoryStream;
@@ -8274,15 +8283,38 @@ begin
   SpeechBtnText(Key, '...');
   Mem := TMemoryStream.Create;
   Ok := False;
+  Setup := False;
+  Local := False;
   Async('speak',
     procedure
     begin
-      Ok := FClient.Speak(Say, '', Mem, Mime, Err);
+      Ok := FClient.Speak(Say, '', Mem, Mime, Err, Plain, Setup);
+      (* PasClaw has no voice engine: on Windows this computer has voices
+         of its own, so the reply is read with those (the gateway sent it
+         back cleaned for speaking). Nothing to set up, nothing sent out. *)
+      if (not Ok) and Setup and (Plain <> '') and WindowsVoicesAvailable then
+      begin
+        Mem.Clear;
+        if WindowsSpeak(Plain, '', Mem, LocalErr) then
+        begin
+          Ok := True;
+          Local := True;
+          Mime := 'audio/wav';
+          Mem.Position := 0;
+        end;
+      end;
     end,
     procedure
     begin
       try
         if Seq <> FSpeechSeq then Exit;       { stopped, or another chat asked }
+        if Ok and Local and not FSpeechLocalNoted then
+        begin
+          FSpeechLocalNoted := True;
+          AppendTurn(Key, 'tool', 'Read with this computer''s Windows voice: PasClaw has no ' +
+            'voice engine set up. Menu > Set up PasClaw has the others, under Voice.');
+          RenderTranscript(Key);
+        end;
         if Ok then
         try
           SpeechPlay(Key, Mem, Mime);
@@ -8294,6 +8326,8 @@ begin
           SpeechStop;
           AppendTurn(Key, 'toolerr', 'Could not read that aloud: ' + Err);
           RenderTranscript(Key);
+          { nothing to read with: straight to where a voice is set up }
+          if Setup then OpenVoiceSetup;
         end;
       finally
         Mem.Free;
@@ -10175,6 +10209,14 @@ end;
    the page, or Start chatting, is a navigation to ...&closed=close|chat
    (a web view has no page around it to tell), which closes the window
    here; Start chatting opens Chat. *)
+procedure TFormMain.OpenVoiceSetup;
+begin
+  { a Setup window already open stays on what it shows }
+  FSetupVoiceOnly := FSetupWin = nil;
+  OpenSetup;
+  FSetupVoiceOnly := False;
+end;
+
 procedure TFormMain.OpenSetup;
 var
   Host: TLayout;
@@ -10205,7 +10247,11 @@ begin
   Browser.Parent := Host;
   Browser.Align := TAlignLayout.Client;
   Browser.OnDidFinishLoad := SetupBrowserLoaded;
-  Browser.URL := FClient.BaseURL + '/?setup=fmx-desktop';
+  if FSetupVoiceOnly then
+    Browser.URL := FClient.BaseURL + '/?setup=fmx-desktop&step=voice'
+  else
+    Browser.URL := FClient.BaseURL + '/?setup=fmx-desktop';
+  FSetupVoiceOnly := False;
   TrackBrowser(Browser, Snap);
   MarkLayoutDirty;
 end;

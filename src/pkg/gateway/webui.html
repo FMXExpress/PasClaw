@@ -6368,7 +6368,11 @@ async function dictateStop() {
   try {
     const r = await gwFetch("/v1/stt", { method: "POST", headers: { "content-type": "audio/wav" }, body: dictateWav(chunks, rate) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
+    if (!r.ok) {
+      const e = new Error(j.error || ("The gateway answered " + r.status + "."));
+      e.setup = !!j.setup;
+      throw e;
+    }
     const text = String(j.text || "").trim();
     if (text) {
       const box = $("#m"), was = box.value;
@@ -6381,7 +6385,11 @@ async function dictateStop() {
     dictateLabel("Dictate", false);
     if (!text) dictateFail("No words were heard in that recording.");
   } catch (e) {
-    dictateFail(String(e && e.message || e));
+    const why = String(e && e.message || e);
+    dictateFail(why);
+    /* nothing is set up to listen with: open where it is (a model to
+       download, or a key), instead of a label that only says no */
+    if (e && e.setup && !OB_HOSTED) voiceSetup(why);
   }
 }
 function dictateToggle() {
@@ -6397,6 +6405,7 @@ function dictateToggle() {
 const speech = { audio: null, btn: null, url: "", seq: 0 };
 function speakStop() {
   speech.seq++;
+  if (speech.synth) { speech.synth = false; try { window.speechSynthesis.cancel(); } catch {} }
   if (speech.audio) { try { speech.audio.pause(); } catch {} speech.audio = null; }
   if (speech.url) { URL.revokeObjectURL(speech.url); speech.url = ""; }
   if (speech.btn) { speech.btn.textContent = "speak"; speech.btn.classList.remove("ok"); speech.btn = null; }
@@ -6406,9 +6415,11 @@ async function speakFetch(text, voice) {
   if (voice) body.voice = voice;
   const r = await gwFetch("/v1/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) {
-    let why = "";
-    try { why = (await r.json()).error || ""; } catch {}
-    throw new Error(why || ("The gateway answered " + r.status + "."));
+    let j = {};
+    try { j = await r.json(); } catch {}
+    const e = new Error(j.error || ("The gateway answered " + r.status + "."));
+    e.setup = !!j.setup; e.plain = String(j.text || "");
+    throw e;
   }
   return r.blob();
 }
@@ -6430,9 +6441,61 @@ async function speakToggle(text, btn) {
     if (seq !== speech.seq) return;
     speakStop();
     const why = String(e && e.message || e);
+    /* PasClaw has no voice set up: read it with the browser's own, so the
+       button works with nothing set up, and say where the better voices are */
+    if (e && e.setup && e.plain && speakBrowser(e.plain, btn, why)) {
+      btn.title = "Read with this browser's built-in voice, because PasClaw has no voice engine set up (" + why + ") Type /voice to choose one.";
+      return;
+    }
     btn.title = why; btn.textContent = "no voice";
     setTimeout(() => { if (btn.textContent === "no voice") btn.textContent = "speak"; }, 2500);
+    /* nothing to speak with at all: straight to where a voice is set up */
+    if (e && e.setup && !OB_HOSTED) voiceSetup(why);
   }
+}
+/* The browser's own speech synthesiser: free, nothing to set up, there in
+   every current browser; the quality is whatever the system's voices are. */
+function speakBrowser(text, btn, why) {
+  const synth = window.speechSynthesis;
+  if (!synth || typeof SpeechSynthesisUtterance !== "function") return false;
+  try {
+    const u = new SpeechSynthesisUtterance(text), seq = speech.seq;
+    let started = false;
+    const mine = () => speech.seq === seq && speech.btn === btn;
+    const done = () => { if (mine()) speakStop(); };
+    /* nothing was said: show it on the button and open voice setup */
+    const failed = () => {
+      if (!mine()) return;
+      speakStop();
+      btn.title = why; btn.textContent = "no voice";
+      setTimeout(() => { if (btn.textContent === "no voice") btn.textContent = "speak"; }, 2500);
+      if (!OB_HOSTED) voiceSetup(why);
+    };
+    u.onstart = () => { started = true; };
+    u.onend = done;
+    /* an error that is not our own stop (synthesis-unavailable,
+       voice-unavailable, ...) is no voice, the same as silence below */
+    u.onerror = ev => {
+      const code = String(ev && ev.error || "");
+      if (code === "interrupted" || code === "canceled") done(); else failed();
+    };
+    speech.btn = btn; speech.synth = true;
+    btn.textContent = "stop"; btn.classList.add("ok");
+    synth.cancel();
+    synth.speak(u);
+    /* a browser with no voices installed takes the request and says
+       nothing, with no event either: then it is setup after all */
+    setTimeout(() => {
+      if (!mine() || started || synth.speaking || synth.pending) return;
+      failed();
+    }, 1800);
+    return true;
+  } catch { return false; }
+}
+/* Setup, opened on its Voice step alone: where reading aloud and dictation
+   are chosen. Why (optional) is shown there: what was missing. */
+function voiceSetup(why) {
+  obShow("voice").then(() => { if (why) obErr(why); });
 }
 
 /* Drop the turn at `index` and everything after it, then re-stream a fresh
@@ -8161,6 +8224,7 @@ const SLASH = {
   settings() { showTab("settings"); }, mcp() { showTab("mcp"); },
   cron() { showTab("cron"); }, skills() { showTab("skills"); },
   onboard() { obShow(); },
+  voice() { voiceSetup(""); },
 };
 
 /* Persist one or more top-level config keys via PUT /v1/config (read-merge-write
@@ -8743,6 +8807,7 @@ const SLASH_DESC = {
   memory: "open the Memory tab", logs: "open the Logs tab", settings: "open the Settings tab",
   mcp: "open the MCP tab", cron: "open the Cron tab", skills: "open the Skills tab",
   onboard: "step through setup: provider, model, profile, MCP servers, memory, safety",
+  voice: "choose how replies are read aloud and how dictation listens",
 };
 const slashMenu = $("#slash-menu");
 let slashList = [], slashActive = 0;
@@ -15781,10 +15846,11 @@ async function obGo(step) {
   obErr("");
   obPaintSteps();
   const last = step === "done";
-  $("#ob-back").hidden = obSteps().indexOf(step) <= 0;
-  $("#onboard-skip").hidden = last;
+  $("#ob-back").hidden = !!ob.solo || obSteps().indexOf(step) <= 0;
+  $("#onboard-skip").hidden = last || !!ob.solo;
+  $("#ob-steps").hidden = !!ob.solo;
   $("#ob-settings").hidden = !last || OB_HOSTED;
-  $("#onboard-next").textContent = last ? "Start chatting" : "Save & continue";
+  $("#onboard-next").textContent = last ? "Start chatting" : ob.solo ? "Save" : "Save & continue";
   h.focus();
   const enter = { model: obEnterModel, profile: obEnterProfile, custom: obEnterCustom, mcp: obEnterMcp,
                   memory: obEnterMemory, voice: obEnterVoice, safety: obEnterSafety, done: obEnterDone }[step];
@@ -15803,9 +15869,10 @@ async function obNext() {
   ob.busy = true; btn.disabled = true; btn.textContent = "Saving…"; obErr("");
   let failed = "";
   try { if (save) await save(); } catch (e) { failed = String(e && e.message || e); }
-  ob.busy = false; btn.disabled = false; btn.textContent = "Save & continue";
+  ob.busy = false; btn.disabled = false; btn.textContent = ob.solo ? "Save" : "Save & continue";
   if (seq !== ob.seq) return;   // closed meanwhile
   if (failed) { obErr(failed); return; }
+  if (ob.solo) { obHide(); return; }   // the one step it was opened for
   obGo(obNextStep());
 }
 function obSkip() {
@@ -16404,8 +16471,11 @@ function obEnterDone() {
 }
 
 /* ----- open and close ----- */
-async function obShow() {
+/* only: open on that one step by itself (Voice, from a speak or Dictate
+   button or /voice): Save closes it, and there is no Back or Skip. */
+async function obShow(only) {
   const seq = ++ob.seq;
+  ob.solo = typeof only === "string" ? only : "";   // a click handler passes its event
   $("#ob-shared-note").hidden = true;
   Object.assign(ob, { marked: false, step: "provider", prov: "", profiles: null, profActive: "", picked: false, dir: null, mem: null, memWas: null,
     kbSent: new Set(), log: {}, warn: [], restart: false, busy: false, keyNew: false, custom: false, custom0: false, pick: "stock" });
@@ -16428,7 +16498,7 @@ async function obShow() {
   if (seq !== ob.seq) return;
   ob.prov = String(ob.cfg.default_provider || "");
   obFillProviders();
-  await obGo("provider");
+  await obGo(ob.solo || "provider");
   if (err || !obCatalog.length) obErr(err || "The provider list couldn't be loaded.");
 }
 function obHide() {
@@ -17864,7 +17934,9 @@ if (OB_HOSTED) document.documentElement.classList.add("ob-hosted");
     maybeOnboard();
   }
 })();
-if (OB_HOSTED) { if (OB_CLOSED) obShowClosed(); else obShow(); } else m.focus();
+/* /?setup=<client>&step=voice: a host opening setup on its Voice step alone */
+const OB_STEP_ONLY = (() => { try { const s = new URLSearchParams(location.search).get("step") || ""; return s === "voice" ? s : ""; } catch { return ""; } })();
+if (OB_HOSTED) { if (OB_CLOSED) obShowClosed(); else obShow(OB_STEP_ONLY); } else m.focus();
 
 /* ===== KB tab implementation =====
    tabLoaders.kb runs setupKbTab once; tabHooks.kb reloads on each later
