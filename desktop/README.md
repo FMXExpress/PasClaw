@@ -205,6 +205,11 @@ Environment:
   their contents; **View** opens a text file's. The message format is
   `PasClaw.Client.Attach`, checked against the web chats' own by
   `make test-client-attach`.
+  **Mic** records from the system microphone until it is pressed again,
+  and the words are added to the box (the gateway's `POST /v1/stt`:
+  Whisper on the PasClaw machine, or Replicate, as set up in Voice); one
+  recording at a time across the desktop, and closing the window drops
+  it.
   **Speak** reads the last reply aloud and becomes **Stop** while it
   plays; one reading at a time across the desktop. The audio comes from
   the gateway (`POST /v1/tts`), so the voice is the one chosen in

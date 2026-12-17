@@ -67,6 +67,14 @@ type
     FSpeechStarted: TDateTime;
     FSpeechPlayer: TMediaPlayer;
     FSpeechTimer: TTimer;
+    (* Mic, beside Attach: records from the system microphone into a
+       temporary file and sends it to the gateway's POST /v1/stt; the
+       words are added to the message box. *)
+    FMicButton: TButton;
+    FDictating: Boolean;
+    FDictBusy: Boolean;
+    FDictFile: string;
+    FDictMic: TAudioCaptureDevice;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
     FConfigList: TListBox;
@@ -1237,6 +1245,8 @@ type
     procedure ChatCodeCopyClick(Sender: TObject);
     procedure SendClick(Sender: TObject);
     procedure SpeakClick(Sender: TObject);
+    procedure MicClick(Sender: TObject);
+    procedure DictStop(Transcribe: Boolean);
     procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
@@ -2865,6 +2875,7 @@ end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  DictStop(False);   { a recording is dropped, not sent }
   SpeechStop;   { a reading, and its temporary file }
   { Drop the accessibility hooks before the handle goes away. All three
     are called because PasclawStudio.dpr installs all three; each is a
@@ -6151,6 +6162,17 @@ begin
   FAttachButton.Text := 'Attach';
   FAttachButton.OnClick := AttachFilesClick;
   SetControlMargins(FAttachButton, 0, 0, GAP_S, 0);
+
+  FMicButton := TButton.Create(Self);
+  FMicButton.Parent := SendPanel;
+  FMicButton.Align := TAlignLayout.Left;
+  FMicButton.Width := 60;
+  FMicButton.Text := 'Mic';
+  FMicButton.TagString := 'noicon';
+  FMicButton.Hint := 'Dictate: record from the microphone and put the words in the box. Press again to stop.';
+  FMicButton.ShowHint := True;
+  FMicButton.OnClick := MicClick;
+  SetControlMargins(FMicButton, 0, 0, GAP_S, 0);
 
   FModelCombo := TComboBox.Create(Self);
   FModelCombo.Parent := SendPanel;
@@ -36887,6 +36909,147 @@ begin
   if (FSpeechPlayer.State <> TMediaState.Playing) or
      ((FSpeechPlayer.Duration > 0) and (FSpeechPlayer.CurrentTime >= FSpeechPlayer.Duration)) then
     SpeechStop;
+end;
+
+procedure TMasterDetailForm.MicClick(Sender: TObject);
+begin
+  if FDictBusy then Exit;              { the last one is still being read }
+  if FDictating then
+  begin
+    DictStop(True);
+    Exit;
+  end;
+  FDictMic := TCaptureDeviceManager.Current.DefaultAudioCaptureDevice;
+  if FDictMic = nil then
+  begin
+    SetStatus('could not dictate: no microphone');
+    Exit;
+  end;
+  FDictFile := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath,
+    Format('pasclaw-studio-dictate-%d.wav', [Int64(TThread.GetTickCount)]));
+  try
+    FDictMic.FileName := FDictFile;
+    FDictMic.StartCapture;
+  except
+    on E: Exception do
+    begin
+      FDictMic := nil;
+      FDictFile := '';
+      SetStatus('could not dictate: the microphone would not start (' + E.Message + ')');
+      Exit;
+    end;
+  end;
+  FDictating := True;
+  FMicButton.Text := 'Stop';
+end;
+
+(* End the recording. Transcribe: send it to the gateway and put the words
+   in the message box; otherwise it is dropped (the form is closing). *)
+procedure TMasterDetailForm.DictStop(Transcribe: Boolean);
+var
+  Base, Token, FileName: string;
+begin
+  if not FDictating then Exit;
+  FDictating := False;
+  FileName := FDictFile;
+  FDictFile := '';
+  try
+    if (FDictMic <> nil) and (FDictMic.State = TCaptureDeviceState.Capturing) then
+      FDictMic.StopCapture;
+  except
+    { a microphone that will not stop is no reason to lose the click }
+  end;
+  FDictMic := nil;
+  if FMicButton <> nil then FMicButton.Text := 'Mic';
+  if not Transcribe then
+  begin
+    try if System.IOUtils.TFile.Exists(FileName) then System.IOUtils.TFile.Delete(FileName); except end;
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FDictBusy := True;
+  FMicButton.Text := '...';
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      Headers: TNetHeaders;
+      Mem: TMemoryStream;
+      Resp: IHTTPResponse;
+      Root: TJSONValue;
+      Err, Text_, Body: string;
+    begin
+      Err := '';
+      Text_ := '';
+      Mem := TMemoryStream.Create;
+      try
+        try
+          if System.IOUtils.TFile.Exists(FileName) then Mem.LoadFromFile(FileName);
+          try if System.IOUtils.TFile.Exists(FileName) then System.IOUtils.TFile.Delete(FileName); except end;
+          if Mem.Size = 0 then
+            Err := 'nothing was recorded'
+          else
+          begin
+            Headers := nil;
+            AddHeader(Headers, 'Accept', 'application/json');
+            AddHeader(Headers, 'Content-Type', 'audio/wav');
+            if Token <> '' then
+              AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+            Client := THTTPClient.Create;
+            try
+              Client.ConnectionTimeout := 10000;
+              Client.ResponseTimeout := 300000;
+              Mem.Position := 0;
+              Resp := Client.Post(ComposeUrl(Base, '/v1/stt'), Mem, nil, Headers);
+              Body := Resp.ContentAsString(TEncoding.UTF8);
+              Root := TJSONObject.ParseJSONValue(Body);
+              try
+                if Root is TJSONObject then
+                begin
+                  if IsHttpOk(Resp.StatusCode) then
+                    Text_ := Trim(JsonAsString(TJSONObject(Root), 'text'))
+                  else
+                    Err := JsonAsString(TJSONObject(Root), 'error');
+                end;
+              finally
+                Root.Free;
+              end;
+              if (not IsHttpOk(Resp.StatusCode)) and (Err = '') then
+                Err := Format('the gateway answered %d', [Resp.StatusCode]);
+            finally
+              Client.Free;
+            end;
+          end;
+        except
+          on E: Exception do Err := E.Message;
+        end;
+      finally
+        Mem.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Was: string;
+        begin
+          FDictBusy := False;
+          if FMicButton <> nil then FMicButton.Text := 'Mic';
+          if Err <> '' then
+          begin
+            SetStatus('could not dictate: ' + Err);
+            Exit;
+          end;
+          if (Text_ <> '') and (FPromptMemo <> nil) then
+          begin
+            Was := FPromptMemo.Text;
+            if (Was <> '') and not CharInSet(Was[Length(Was)], [' ', #10, #13, #9]) then Was := Was + ' ';
+            FPromptMemo.Text := Was + Text_;
+            FPromptMemo.GoToTextEnd;
+          end
+          else if Text_ = '' then
+            SetStatus('no words were heard in that recording');
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.SpeakClick(Sender: TObject);

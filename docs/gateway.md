@@ -157,7 +157,7 @@ What is read aloud is sent to Replicate, and each reading is billed to that Repl
 
 ### Dictation
 
-The message box has a **Dictate** button: press it, speak, press it again, and the words are added to the box. The page records plain audio and sends it as a 16 kHz WAV file to `POST /v1/stt`; nothing is recorded until the button is pressed and the recording is not kept. Browsers only allow the microphone on `https` or on `localhost`.
+The message box has a **Dictate** button: press it, speak, press it again, and the words are added to the box. The page records plain audio and sends it as a 16 kHz WAV file to `POST /v1/stt`; nothing is recorded until the button is pressed and the recording is not kept. Browsers only allow the microphone on `https` or on `localhost`. The FireMonkey desktop's chat windows and Studio's chat have a **Mic** button beside Attach that records through the system microphone and uses the same route, so they have no such limit.
 
 Two engines:
 
