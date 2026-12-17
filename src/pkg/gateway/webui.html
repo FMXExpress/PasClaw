@@ -716,6 +716,8 @@
   #m:focus{border:0;box-shadow:none}
   /* The composer's bar sits on its own row beneath the input. */
   .composer-bar{display:flex;align-items:center;gap:.35rem;flex-basis:100%;order:1}
+  /* on a phone the bar has no room for the word: the microphone alone */
+  @media(max-width:640px){#dictate-btn .lbl{display:none}}
   .composer-spacer{flex:1}
   .composer-bar .icon-btn{border-color:transparent}
   .composer-add{padding:.24rem .4rem}

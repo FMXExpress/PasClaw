@@ -106,7 +106,13 @@ async function dictate(page, ms) {
     const B = await startGateway("replicate", { stt: { engine: "replicate" }, tts: { replicate_api_key: RKEY } }); gws.push(B);
     await page.goto(B.base + "/");
     await until(() => page.isVisible("#dictate-btn"), "the Dictate button");
-    await page.fill("#m", "Already typed.");
+    /* the page draws its newest chat as it starts, which empties the box:
+       type once that has settled */
+    await until(async () => {
+      await page.fill("#m", "Already typed.");
+      await sleep(600);
+      return (await page.inputValue("#m")) === "Already typed.";
+    }, "the typed text staying in the box");
     end = await dictate(page, 1200);
     if (end !== "Dictate") fail("Replicate: the button ended at " + end + " / " + await page.getAttribute("#dictate-btn", "title"));
     if ((await page.inputValue("#m")) !== "Already typed. hello from the fake transcriber") fail("the box: " + JSON.stringify(await page.inputValue("#m")));
