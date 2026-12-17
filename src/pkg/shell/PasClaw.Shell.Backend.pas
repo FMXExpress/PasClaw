@@ -150,6 +150,12 @@ function ScriptInterpreterKnown(const Name: string): Boolean;
   Tool_Shell and Tool_ExecuteCode call these instead of the
   Platform.RunOneShot* primitives directly. SessionId carries
   through so the Docker backend can pick the right container. }
+(* The wall-clock bound a tool's shell command gets on this thread: the
+   per-call override when one is set, else the configured shell timeout,
+   else the process default. What RunOneShotViaBackend applies, for a
+   caller that runs the command itself. 0 = no bound. *)
+function ToolShellTimeoutMs: Integer;
+
 function RunOneShotViaBackend(const SessionId, Cmd, WorkDir: string;
                               out Output: string): Integer;
 function RunOneShotWithEnvViaBackend(const SessionId, Cmd, WorkDir: string;
@@ -283,6 +289,19 @@ begin
   if not Applied then Exit;
   if Prev > 0 then SetShellTimeoutOverrideMs(Prev)
   else SetShellTimeoutOverrideMs(-1);   { -1 clears }
+end;
+
+function ToolShellTimeoutMs: Integer;
+var
+  Prev: Integer;
+  Applied: Boolean;
+begin
+  Applied := ApplyToolTimeout(Prev);
+  try
+    Result := EffectiveShellTimeoutMs;
+  finally
+    RestoreToolTimeout(Applied, Prev);
+  end;
 end;
 
 function RunOneShotViaBackend(const SessionId, Cmd, WorkDir: string;

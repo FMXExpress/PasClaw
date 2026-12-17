@@ -6026,8 +6026,8 @@ begin
   BgBtn.Width := 132;
   BgBtn.Margins.Left := 4;
   BgBtn.Text := 'Send to background';
-  BgBtn.Hint := 'The chat carries on without waiting; the subagent''s result ' +
-                'comes back to it when it is done';
+  BgBtn.Hint := 'The chat carries on without waiting for the subagent or ' +
+                'command it is running; the result comes back when it is done';
   BgBtn.ShowHint := True;
   BgBtn.TagString := Project;
   BgBtn.OnClick := ChatBgClick;
@@ -7066,8 +7066,9 @@ var
   Open: Integer;
 begin
   if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
-  { a subagent the turn now waits on, or one that came back }
-  if Name = 'spawn' then
+  { a subagent or a shell command the turn now waits on, or one that came
+    back: either can be sent to the background while it runs }
+  if (Name = 'spawn') or (Name = 'shell_exec') then
   begin
     if not FChatSpawns.TryGetValue(Key, Open) then Open := 0;
     if Kind = 'call' then Inc(Open)

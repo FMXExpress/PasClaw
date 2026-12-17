@@ -54,6 +54,29 @@ begin
 end;
 {$ENDIF}
 
+procedure TestCmdExeCommandLine;
+var
+  A: TStringList;
+  L: string;
+begin
+  A := TStringList.Create;
+  try
+    A.Add('/C'); A.Add('python -c "print(''hello'')"');
+    AssertTrue(CmdExeCommandLine('cmd.exe', A, L), 'cmd.exe /C is recognised');
+    AssertTrue(L = 'cmd.exe /C "python -c "print(''hello'')""',
+      'the command keeps its quotes unescaped inside one outer pair: ' + L);
+    AssertTrue(Pos('\"', L) = 0, 'no MSVCRT-style escaped quote');
+    AssertTrue(CmdExeCommandLine('CMD', A, L), 'cmd without .exe, any case');
+    AssertTrue(not CmdExeCommandLine('/bin/sh', A, L), 'another program is left alone');
+    A.Add('extra');
+    AssertTrue(not CmdExeCommandLine('cmd.exe', A, L), 'more than one command argument is left alone');
+    A.Clear; A.Add('/K'); A.Add('dir');
+    AssertTrue(not CmdExeCommandLine('cmd.exe', A, L), 'only /C');
+  finally
+    A.Free;
+  end;
+end;
+
 var
   Out_, Err, J: string;
   Code: Integer;
@@ -64,6 +87,7 @@ var
   Waited: Integer;
   {$ENDIF}
 begin
+  TestCmdExeCommandLine;
   {$IFDEF UNIX}
   { The bound, set the way a tool call sets it. }
   SetShellTimeoutOverrideMs(700);
