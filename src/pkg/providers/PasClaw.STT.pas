@@ -93,6 +93,7 @@ implementation
 
 uses
   StrUtils, SyncObjs,
+  {$IFNDEF FPC}System.IOUtils,{$ENDIF}
   PasClaw.JSON,
   PasClaw.Utils,
   PasClaw.Logger,
@@ -161,12 +162,6 @@ begin
   Result := FindModel(Name, E);
 end;
 
-function ModelName(const S: TSTTConfig): string;
-begin
-  Result := LowerCase(Trim(S.Model));
-  if Result = '' then Result := STTDefaultModel;
-end;
-
 function STTModelDir(const Home, ModelName: string): string;
 var
   N: string;
@@ -188,6 +183,21 @@ begin
   Result := WhisperModelUsable(STTModelDir(Home, Name), Why);
 end;
 
+(* The model in use: the one config names; with none named, the default
+   when it is downloaded, else whichever one is, so a model downloaded and
+   never picked is still heard through. *)
+function ModelName(const S: TSTTConfig; const Home: string): string;
+var
+  I: Integer;
+begin
+  Result := LowerCase(Trim(S.Model));
+  if Result <> '' then Exit;
+  Result := STTDefaultModel;
+  if ModelPresent(Home, Result) then Exit;
+  for I := 0 to High(Catalog) do
+    if ModelPresent(Home, Catalog[I].Name) then Exit(Catalog[I].Name);
+end;
+
 { ---------------------------------------------------------------- status -- }
 
 function STTStatusOf(const S: TSTTConfig; const T: TTTSConfig; const Home: string): TSTTStatus;
@@ -196,7 +206,7 @@ var
 begin
   Result := Default(TSTTStatus);
   Result.Setting := LowerCase(Trim(S.Engine));
-  Result.Model := ModelName(S);
+  Result.Model := ModelName(S, Home);
   Result.Language := LowerCase(Trim(S.Language));
   Result.ModelPresent := ModelPresent(Home, Result.Model);
   Result.RuntimeOk := Result.ModelPresent and OrtLoadable(Home);
@@ -449,8 +459,8 @@ begin
            'Send WAV (the web UI''s microphone button does).';
     Exit;
   end;
-  Tmp := IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-stt-' +
-         IntToStr(GetTickCount64) + '-' + IntToStr(Random(1000000));
+  Tmp := IncludeTrailingPathDelimiter({$IFDEF FPC}GetTempDir{$ELSE}TPath.GetTempPath{$ENDIF}) +
+         'pasclaw-stt-' + FormatDateTime('hhnnsszzz', Now) + '-' + IntToStr(Random(1000000));
   InF := Tmp + '.in';
   OutF := Tmp + '.wav';
   try

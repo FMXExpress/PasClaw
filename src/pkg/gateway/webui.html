@@ -3234,6 +3234,8 @@
             title="Cycle mode: build / plan / improve / space.">Build</button>
           <button class="icon-btn composer-add" id="attach-btn" type="button"
             aria-label="Attach files" title="Attach files -- or drop or paste them into the chat. Text goes with the message; anything else is saved in the workspace and the message names it."><svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+          <button class="icon-btn" id="dictate-btn" type="button" aria-pressed="false"
+            title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><span class="lbl">Dictate</span></button>
           <span class="composer-spacer"></span>
           <select id="model-sel" title="Model used for new messages (empty = server default)"></select>
           <button class="primary" id="b"><svg class="ic" aria-hidden="true"><use href="#i-chat-send"/></svg><span class="lbl">Send</span></button>
@@ -4402,6 +4404,22 @@
       <div class="ob-field">
         <div><button type="button" class="ob-btn-ghost" id="ob-tts-test">Save and test the voice</button></div>
         <div class="ob-note" id="ob-tts-note" role="status"></div>
+      </div>
+      <p class="ob-sub" style="margin-top:.8rem"><b>Dictation</b> puts a microphone button in the message box. Whisper runs on the PasClaw machine, so the recording stays there; it needs a model downloaded once. Replicate transcribes on its servers with the key above.</p>
+      <div class="ob-field">
+        <label for="ob-stt-engine">Speech to text</label>
+        <select id="ob-stt-engine" class="cfg-input">
+          <option value="auto">Automatic: Whisper here when its model is downloaded, else Replicate with a key, else off</option>
+          <option value="whisper">Whisper on this machine</option>
+          <option value="replicate">Replicate (incredibly-fast-whisper)</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <div class="ob-field" id="ob-stt-model-f">
+        <label for="ob-stt-model">Whisper model</label>
+        <select id="ob-stt-model" class="cfg-input"></select>
+        <div style="margin-top:.35rem"><button type="button" class="ob-btn-ghost" id="ob-stt-get">Download this model</button></div>
+        <div class="ob-note" id="ob-stt-note" role="status"></div>
       </div>
     </section>
 
@@ -6252,6 +6270,104 @@ function attachActions(row, role, index) {
   /* Inside the bubble so the action row never changes the bubble's
      footprint -- user and assistant bubbles stay the same width. */
   (row.querySelector(".bub") || row).appendChild(bar);
+}
+
+/* ----- dictation -----
+   The microphone to text in the message box. The page records plain PCM
+   (no codec to depend on), brings it to 16 kHz mono and sends it as a WAV
+   file to POST /v1/stt, which answers with the words: the gateway's
+   speech-to-text engine, whichever setup chose (Whisper on this machine,
+   or Replicate). Nothing is recorded until the button is pressed, and the
+   recording is not kept. */
+const dictation = { on: false, busy: false, ctx: null, stream: null, src: null, node: null, chunks: [], rate: 0 };
+function dictateLabel(t, on) {
+  const b = $("#dictate-btn"); if (!b) return;
+  b.querySelector(".lbl").textContent = t;
+  b.classList.toggle("on", !!on); b.setAttribute("aria-pressed", on ? "true" : "false");
+}
+function dictateFail(why) {
+  const b = $("#dictate-btn");
+  dictation.on = false; dictation.busy = false;
+  b.title = why; b.disabled = false; dictateLabel("No dictation", false);
+  b.dataset.err = why;
+  setTimeout(() => { if (b.querySelector(".lbl").textContent === "No dictation") dictateLabel("Dictate", false); }, 3000);
+}
+function dictateRelease() {
+  try { if (dictation.node) dictation.node.disconnect(); } catch {}
+  try { if (dictation.src) dictation.src.disconnect(); } catch {}
+  try { if (dictation.stream) dictation.stream.getTracks().forEach(t => t.stop()); } catch {}
+  try { if (dictation.ctx) dictation.ctx.close(); } catch {}
+  dictation.node = dictation.src = dictation.stream = dictation.ctx = null;
+}
+/* Float32 chunks at `rate` -> a 16 kHz mono 16-bit WAV. Going down, each
+   output sample is the mean of the input samples it covers. */
+function dictateWav(chunks, rate) {
+  let n = 0; for (const c of chunks) n += c.length;
+  const all = new Float32Array(n); let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = rate / 16000, outN = Math.floor(n / ratio);
+  const buf = new ArrayBuffer(44 + outN * 2), v = new DataView(buf);
+  const str = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + outN * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, outN * 2, true);
+  for (let i = 0; i < outN; i++) {
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.min(n, Math.floor((i + 1) * ratio)));
+    let sum = 0; for (let k = a; k < b; k++) sum += all[k];
+    const x = Math.max(-1, Math.min(1, sum / (b - a)));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+async function dictateStart() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return dictateFail("This browser only allows the microphone on https or on localhost.");
+  try {
+    dictation.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    return dictateFail("The microphone could not be used: " + (e && e.message || e));
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  dictation.ctx = new AC();
+  dictation.rate = dictation.ctx.sampleRate;
+  dictation.chunks = [];
+  dictation.src = dictation.ctx.createMediaStreamSource(dictation.stream);
+  dictation.node = dictation.ctx.createScriptProcessor(4096, 1, 1);
+  dictation.node.onaudioprocess = e => { if (dictation.on) dictation.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+  dictation.src.connect(dictation.node); dictation.node.connect(dictation.ctx.destination);
+  dictation.on = true;
+  dictateLabel("Stop", true);
+}
+async function dictateStop() {
+  const b = $("#dictate-btn");
+  dictation.on = false;
+  const chunks = dictation.chunks, rate = dictation.rate;
+  dictation.chunks = [];
+  dictateRelease();
+  if (!chunks.length) return dictateFail("Nothing was recorded.");
+  dictation.busy = true; b.disabled = true; dictateLabel("…", false);
+  try {
+    const r = await gwFetch("/v1/stt", { method: "POST", headers: { "content-type": "audio/wav" }, body: dictateWav(chunks, rate) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
+    const text = String(j.text || "").trim();
+    if (text) {
+      const box = $("#m"), was = box.value;
+      box.value = was + (was && !/\s$/.test(was) ? " " : "") + text;
+      autosizeMsg(); box.focus();
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    dictation.busy = false; b.disabled = false; delete b.dataset.err;
+    b.title = "Dictate: record from the microphone and put the words in the box. Press again to stop.";
+    dictateLabel("Dictate", false);
+    if (!text) dictateFail("No words were heard in that recording.");
+  } catch (e) {
+    dictateFail(String(e && e.message || e));
+  }
+}
+function dictateToggle() {
+  if (dictation.busy) return;
+  if (dictation.on) dictateStop(); else dictateStart();
 }
 
 /* ----- reading a reply aloud -----
@@ -9382,6 +9498,11 @@ const SET_SECTIONS = [
         SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
           ["", "Automatic: Replicate when a key is set, otherwise off"], ["replicate", "Replicate (MiniMax Speech 2.8 Turbo)"], ["off", "Off"]] }),
         SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
+        SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { def: "", opts: [
+          ["", "Automatic: Whisper here when its model is downloaded, else Replicate with a key"], ["whisper", "Whisper on this machine"], ["replicate", "Replicate (incredibly-fast-whisper)"], ["off", "Off"]] }),
+        SET_F("stt.model", "select", "Whisper model", "Downloaded in setup's Voice step. The `.en` models are English only.", { def: "", opts: [
+          ["", "base.en"], ["tiny.en", "tiny.en"], ["base.en", "base.en"], ["small.en", "small.en"], ["tiny", "tiny"], ["base", "base"], ["small", "small"]] }),
+        SET_F("stt.language", "text", "Spoken language", "For a multilingual model: `en`, `de`, `es`... Blank is English.", { def: "", mono: 1 }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
       { title: "Optional tools", fields: [
@@ -16078,7 +16199,69 @@ const obSaveSafety = () => obSaveRows($("#ob-safety"), "safety");
 
 /* 6b. voice: which engine reads replies aloud (GET /v1/tts says what is
    there; POST /v1/tts/config saves it, live). */
+/* speech to text in the same step: GET /v1/stt, POST /v1/stt/config,
+   POST /v1/stt/model (a background download, watched here). */
+async function obSttLoad() {
+  let st = {};
+  try { const r = await gwFetch("/v1/stt"); if (r.ok) st = await r.json(); } catch {}
+  ob.stt = st;
+  return st;
+}
+function obSttFill() {
+  const st = ob.stt || {}, sel = $("#ob-stt-model"), keep = sel.value || st.model;
+  sel.textContent = "";
+  for (const m of st.models || []) {
+    const o = obEl("option", null, m.name + " — " + m.note + ", " + (m.mb >= 1000 ? (m.mb / 1000).toFixed(1) + " GB" : m.mb + " MB") + (m.present ? " (downloaded)" : ""));
+    o.value = m.name; sel.appendChild(o);
+  }
+  sel.value = keep || "";
+  if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+}
+function obSttPaint() {
+  const st = ob.stt || {}, eng = $("#ob-stt-engine").value, name = $("#ob-stt-model").value;
+  const m = (st.models || []).find(x => x.name === name) || {}, dl = st.download || {};
+  $("#ob-stt-model-f").hidden = eng === "replicate" || eng === "off";
+  $("#ob-stt-get").hidden = !!m.present || !!dl.active;
+  $("#ob-stt-note").textContent = dl.active ? "Downloading " + dl.model + ": " + (dl.step || "starting") + "…"
+    : dl.error ? dl.error
+    : m.present ? (st.runtime_ok === false && st.model === name ? "Downloaded, but the ONNX Runtime did not load." : "Downloaded and ready.")
+    : "Not downloaded yet.";
+}
+async function obSttDownload() {
+  const name = $("#ob-stt-model").value;
+  const r = await gwFetch("/v1/stt/model", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $("#ob-stt-note").textContent = j.error || ("The gateway answered " + r.status + "."); return; }
+  ob.stt = j; obSttPaint(); obSttWatch();
+}
+function obSttWatch() {
+  clearTimeout(ob.sttTimer);
+  ob.sttTimer = setTimeout(async () => {
+    if (ob.step !== "voice") return;
+    const st = await obSttLoad();
+    obSttFill(); obSttPaint();
+    if (st.download && st.download.active) obSttWatch();
+  }, 1500);
+}
+async function obSttSave() {
+  const st = ob.stt || {}, body = {};
+  const eng = $("#ob-stt-engine").value, name = $("#ob-stt-model").value;
+  if (eng !== (st.setting || "auto")) body.engine = eng;
+  if (name && name !== st.model && eng !== "replicate" && eng !== "off") body.model = name;
+  if (!Object.keys(body).length) return null;
+  const r = await gwFetch("/v1/stt/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
+  ob.stt = j;
+  return j;
+}
 async function obEnterVoice() {
+  const stt = await obSttLoad();
+  if (ob.step !== "voice") return;
+  $("#ob-stt-engine").value = stt.setting || "auto";
+  $("#ob-stt-model").value = "";
+  obSttFill(); obSttPaint();
+  if (stt.download && stt.download.active) obSttWatch();
   let st = {};
   try { const r = await gwFetch("/v1/tts"); if (r.ok) st = await r.json(); } catch {}
   if (ob.step !== "voice") return;
@@ -16119,6 +16302,9 @@ async function obVoiceSave() {
   return j;
 }
 async function obSaveVoice() {
+  const s = await obSttSave();
+  if (s) obLog("dictation", s.setting === "off" ? "off" : s.available ? (s.engine === "whisper" ? "Whisper here, model " + s.model : "Replicate")
+    : "not available yet (" + (s.reason || "nothing set up") + ")");
   const j = await obVoiceSave();
   if (!j) return;
   obLog("voice", j.setting === "off" ? "off" : j.available ? "Replicate, voice " + String(j.voice).replace(/_/g, " ")
@@ -16145,7 +16331,7 @@ async function obVoiceTest() {
 
 /* 7. done */
 const OB_LOG_NAMES = { provider: "Provider", model: "Model", profile: "Profile", custom: "Settings", mcp: "MCP servers",
-                       memory: "Memory", kb: "Knowledge base", voice: "Reading aloud", safety: "Safety" };
+                       memory: "Memory", kb: "Knowledge base", voice: "Reading aloud", dictation: "Dictation", safety: "Safety" };
 function obEnterDone() {
   obMarkDone();
   const ul = $("#ob-summary"), keys = Object.keys(OB_LOG_NAMES).filter(k => ob.log[k]);
@@ -16235,6 +16421,10 @@ $("#ob-profiles").addEventListener("change", e => {
 $("#ob-safety").addEventListener("change", obSafetyRows);
 $("#ob-mem-backend").addEventListener("change", obMemNote);
 $("#ob-tts-engine").addEventListener("change", obVoicePaint);
+$("#dictate-btn").addEventListener("click", dictateToggle);
+$("#ob-stt-engine").addEventListener("change", obSttPaint);
+$("#ob-stt-model").addEventListener("change", obSttPaint);
+$("#ob-stt-get").addEventListener("click", obSttDownload);
 $("#ob-tts-test").addEventListener("click", obVoiceTest);
 $("#onboard-next").addEventListener("click", obNext);
 $("#onboard-skip").addEventListener("click", obSkip);
