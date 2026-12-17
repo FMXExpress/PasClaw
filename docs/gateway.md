@@ -68,8 +68,8 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/config` | PUT | Replace `config.json` with the body, checked by parsing it as a config first. A secret sent back as `•••` keeps its saved value (list entries are matched by `name`, cron jobs by `id`); any other value replaces it. The provider, model, fallback and router settings apply at once, and so does every MCP server change when no turn is running (else when the running turns end: `mcp.pending` is true): the answer's `mcp` says which servers `connected` (added, turned on or changed) and which `stopped` (turned off or removed); `restart` lists any only under `--no-mcp`. The rest applies at the next restart. |
 | `/v1/profiles` | GET | The profiles there are to pick, for the web UI's setup: `profiles` (`name`, `description`, `builtin`, and `layers`, each body its `_inherits` chain applies in order, its secrets masked as `/v1/config` masks them; `error` when one can't be resolved), `active` (the profile this gateway runs with) and `saved` (the one `config.json` picks; empty for none, which is `stock`). |
 | `/v1/onboarding` | GET, POST | Whether setup was done and a provider can be used: `done`, `done_at`, `by` (from `config.json`'s `onboarding`, written by `pasclaw onboard` and each client's setup) and `usable` (a provider this gateway has can be called: of a kind that needs no key, or with a key that is not an unset `${VAR}`). Every client opens setup by itself only when neither holds. POST `{"by": "<client>"}` records setup done by that client (`web`, `desktop`, `studio`, `fmx-desktop`; lower case, digits and `-`). |
-| `/v1/tts` | GET, POST | Reading aloud. GET: what would speak a reply now: `engine` (`replicate` or `off`), `setting` (what `config.json` says; empty is automatic), `available`, `reason` (why not, in words for a person), `has_key`, `key_source` (`config.json` or `env:REPLICATE_API_TOKEN`; never the key), `voice`, `voices`. POST `{"text", "voice"?}`: the text as an audio file (`audio/mpeg`). The text is cleaned for speaking first: code blocks become "Code omitted.", markdown marks and link targets go, a bare URL is said as "link", and a very long reply is cut at a sentence (6,000 characters). 400 nothing to say, 503 no engine set up or the key refused (with the reason), 502 the voice service failed (with its error). See [Reading aloud](#reading-aloud). |
-| `/v1/tts/config` | POST | Set reading aloud: `{"engine"?: "auto"\|"replicate"\|"off", "voice"?, "replicate_api_key"?}`. Only the fields sent change. Saved to `config.json`'s `tts` and in use at once; answers with the new status. |
+| `/v1/tts` | GET, POST | Reading aloud. GET: what would speak a reply now: `engine` (`replicate` or `off`), `setting` (what `config.json` says; empty is automatic), `available`, `reason` (why not, in words for a person), `has_key`, `key_source` (`config.json` or `env:REPLICATE_API_TOKEN`; never the key), `voice` (the one the engine that would speak uses), `voices` and `replicate_voice` (Replicate's), `windows_available`, `windows_voices` and `windows_voice`. POST `{"text", "voice"?}`: the text as an audio file (`audio/mpeg` from Replicate, `audio/wav` from Windows voices). The text is cleaned for speaking first: code blocks become "Code omitted.", markdown marks and link targets go, a bare URL is said as "link", and a very long reply is cut at a sentence (6,000 characters). 400 nothing to say, 503 no engine set up or the key refused (with the reason), 502 the voice service failed (with its error). See [Reading aloud](#reading-aloud). |
+| `/v1/tts/config` | POST | Set reading aloud: `{"engine"?: "auto"\|"replicate"\|"windows"\|"off", "voice"?, "windows_voice"?, "replicate_api_key"?}`. Only the fields sent change. Saved to `config.json`'s `tts` and in use at once; answers with the new status. |
 | `/v1/stt` | GET, POST | Speech to text. GET: what would listen now: `engine` (`whisper`, `replicate` or `off`), `setting`, `available`, `reason`, `model`, `model_present`, `runtime_ok`, `has_key`, `language`, `models` (each with `name`, `note`, `mb`, `present`) and `download` (`active`, `model`, `step`, `error`). POST: the body is the audio file (`Content-Type: audio/wav`; `?language=de` for a multilingual model), the answer `{"text"}`. WAV of any rate and channel count is read directly; other formats are converted when `ffmpeg` is on PATH. Up to 20 MB. 400 unreadable or empty audio, 503 nothing set up (with the reason), 502 the engine failed. See [Dictation](#dictation). |
 | `/v1/stt/config` | POST | Set speech to text: `{"engine"?: "auto"\|"whisper"\|"replicate"\|"off", "model"?, "language"?}`. Saved to `config.json`'s `stt` and in use at once; answers with the new status. |
 | `/v1/stt/model` | POST | `{"name"}`: download a Whisper model (and the ONNX Runtime when it is not loadable) in the background; 202 with the status, whose `download` reports progress. 409 for an unknown name or while a download runs. |
@@ -136,24 +136,29 @@ Every setting is shown as it is in effect — `config.json`'s own value, else th
 
 Each reply in the Chat tab has a **speak** button (beside copy and regenerate); it plays the reply and becomes **stop** while it plays. The FireMonkey desktop's chat windows and Studio's chat have a **Speak** button beside Send, which reads the last reply. All of them call `POST /v1/tts`, so one setting decides the voice for every client.
 
-The voice engine is a setting because there will be more than one. The first is [MiniMax Speech 2.8 Turbo on Replicate](https://replicate.com/minimax/speech-2.8-turbo):
+There are two voice engines:
+
+- **Replicate**: [MiniMax Speech 2.8 Turbo](https://replicate.com/minimax/speech-2.8-turbo). Needs a Replicate API key; the text read aloud is sent to Replicate.
+- **Windows**: the voices built into Windows ("Microsoft David", "Microsoft Zira", and any a language pack added), when PasClaw itself runs on Windows. No key, nothing downloaded, nothing sent anywhere; the reply is spoken into a WAV file on the PasClaw machine. A PasClaw on Linux, macOS or in Docker has no such voices.
 
 ```json
 "tts": {
   "engine": "",
   "voice": "Wise_Woman",
-  "replicate_api_key": "r8_..."
+  "replicate_api_key": "r8_...",
+  "windows_voice": ""
 }
 ```
 
-- `engine`: empty is automatic (Replicate when a key is there, otherwise off), `replicate`, or `off`.
+- `engine`: empty is automatic (Replicate when a key is there, else Windows voices where the PasClaw machine has them, otherwise off), `replicate`, `windows`, or `off`. A chosen engine never falls back to the other.
+- `windows_voice`: an installed Windows voice's name, as `GET /v1/tts` lists them in `windows_voices`. Empty, or a name that is not installed, uses the first one Windows lists.
 - `replicate_api_key`: a secret like a provider's key (masked in `GET /v1/config`, kept when the masked value is sent back). Without it, `REPLICATE_API_TOKEN` from the gateway's environment is used. The Replicate MCP server's sign-in is separate and is not used for this.
 - `voice`: a MiniMax voice id (`Wise_Woman`, `Deep_Voice_Man`, `Calm_Woman`, `Friendly_Person`, ...; `GET /v1/tts` lists the built-in ones). A cloned voice's id works too.
 - `replicate_base_url`: only for a proxy; `REPLICATE_API_BASE` does the same.
 
-Set it in setup's **Voice** step, in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/tts/config`; each takes effect without a restart. With no key the button says "no voice" and its tooltip says why.
+Set it in setup's **Voice** step, in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/tts/config`; each takes effect without a restart. With no engine to use the button says "no voice" and its tooltip says why.
 
-What is read aloud is sent to Replicate, and each reading is billed to that Replicate account. Nothing is sent until a speak button is pressed: replies are not read automatically.
+With the Replicate engine, what is read aloud is sent to Replicate and each reading is billed to that Replicate account; with Windows voices nothing leaves the machine. Nothing is sent until a speak button is pressed: replies are not read automatically.
 
 ### Dictation
 

@@ -284,6 +284,23 @@ def main():
         if code != 200 or st.get("available") is not True or st.get("voice") != "Deep_Voice_Man" \
                 or st.get("has_key") is not True:
             fail("engine auto again (voice and key kept): %d %r" % (code, st))
+        # the Windows voices: accepted as a setting anywhere, and on a PasClaw
+        # that is not on Windows the status and the route say there are none
+        if os.name != "nt":
+            code, st = js(b, "POST", "/v1/tts/config", {"engine": "windows", "windows_voice": "Microsoft Zira"})
+            if code != 200 or st.get("available") is not False or st.get("setting") != "windows" \
+                    or st.get("windows_available") is not False or st.get("windows_voices") != [] \
+                    or "runs on" not in st.get("reason", ""):
+                fail("engine windows off Windows: %d %r" % (code, st))
+            if json.load(open(os.path.join(home, "config.json")))["tts"].get("windows_voice") != "Microsoft Zira":
+                fail("windows_voice was not saved")
+            code, j = js(b, "POST", "/v1/tts", {"text": "Hello."})
+            if code != 503 or "Windows voices" not in j.get("error", "") or len(posts()) != n:
+                fail("speaking with engine windows off Windows: %d %r" % (code, j))
+            code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
+            if code != 200 or st.get("engine") != "replicate":
+                fail("back to automatic: %d %r" % (code, st))
+            print("  ok: engine windows is saved anywhere; off Windows it says there are no such voices, and nothing is called")
         code, j = js(b, "POST", "/v1/tts/config", {"engine": "piper"})
         if code != 400:
             fail("an unknown engine: %d %r" % (code, j))

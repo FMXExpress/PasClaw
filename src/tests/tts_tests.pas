@@ -10,7 +10,7 @@ program tts_tests;
 {$H+}
 
 uses
-  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS;
+  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS, PasClaw.TTS.Windows;
 
 var
   Failures: Integer = 0;
@@ -153,9 +153,63 @@ begin
   S := TTSStatusOf(T);
   ExpectTrue((not S.Available) and (Pos('piper', S.Reason) > 0), 'an engine this build lacks says so');
   ExpectTrue(Pos('r8_x', TTSStatusJSON(T)) = 0, 'the status JSON never carries the key');
+
+  { Windows voices, pretended: this test does not run on Windows }
+  SetLength(TTSTestWindowsVoices, 2);
+  TTSTestWindowsVoices[0] := 'Microsoft David Desktop - English (United States)';
+  TTSTestWindowsVoices[1] := 'Microsoft Zira Desktop - English (United States)';
+  TTSTestWindows := 1;
+  T := Default(TTTSConfig);
+  T.ReplicateAPIKey := 'r8_x';
+  S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'replicate'), 'automatic with a key: replicate, even where Windows has voices');
+  T.Engine := 'windows';
+  S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'windows'), 'windows chosen: windows, key or not');
+  ExpectStr(S.Voice, TTSTestWindowsVoices[0], 'no Windows voice named: the first installed');
+  T.WindowsVoice := 'microsoft zira desktop - english (united states)';
+  ExpectStr(TTSStatusOf(T).Voice, TTSTestWindowsVoices[1], 'a named Windows voice, whatever its case');
+  T.WindowsVoice := 'Microsoft Nobody';
+  ExpectStr(TTSStatusOf(T).Voice, TTSTestWindowsVoices[0], 'a Windows voice that is not installed: the first one');
+  ExpectTrue((Pos('"windows_available" : true', TTSStatusJSON(T)) > 0) and (Pos('Zira', TTSStatusJSON(T)) > 0) and
+             (Pos('"sends_to" : ""', TTSStatusJSON(T)) > 0), 'the status JSON lists the Windows voices and sends nothing anywhere');
+  if not HadEnv then
+  begin
+    T := Default(TTTSConfig);
+    S := TTSStatusOf(T);
+    ExpectTrue(S.Available and (S.Engine = 'windows'), 'automatic with no key where Windows has voices: windows');
+    T.Engine := 'replicate';
+    S := TTSStatusOf(T);
+    ExpectTrue((not S.Available) and (Pos('Replicate API key', S.Reason) > 0), 'replicate chosen with no key does not fall back to Windows');
+  end;
+  TTSTestWindows := 2;
+  T := Default(TTTSConfig);
+  T.Engine := 'windows';
+  S := TTSStatusOf(T);
+  ExpectTrue((not S.Available) and (Pos('runs on', S.Reason) > 0), 'windows chosen where there are none says so');
+  T.ReplicateAPIKey := 'r8_x';
+  ExpectTrue(not TTSStatusOf(T).Available, 'windows chosen where there are none does not fall back to replicate');
+  TTSTestWindows := 0;
+end;
+
+(* What is handed to Windows' synthesiser is UTF-16 made from the UTF-8
+   PasClaw carries, not a code-page reading of its bytes. *)
+procedure TestWide;
+var
+  W: WideString;
+  S: string;
+begin
+  S := 'caf' + #$C3#$A9 + ' ' + #$E6#$97#$A5#$E6#$9C#$AC;     { "cafe" with e-acute, then two CJK characters }
+  W := TTSToWide(S);
+  ExpectTrue(Length(W) = 7, 'seven characters, not eleven bytes: ' + IntToStr(Length(W)));
+  ExpectTrue((Length(W) = 7) and (Ord(W[4]) = $E9) and (Ord(W[6]) = $65E5) and (Ord(W[7]) = $672C),
+    'e-acute is U+00E9 and the CJK characters are theirs');
+  ExpectStr(TTSFromWide(W), S, 'and back to the same UTF-8');
+  ExpectStr(TTSFromWide(TTSToWide('plain ASCII')), 'plain ASCII', 'ASCII is untouched');
 end;
 
 begin
+  TestWide;
   TestText;
   TestRequest;
   TestPrediction;

@@ -370,7 +370,8 @@ Env values win over `web_search.api_key` so secrets stay out of `config.json`.
 
 | Key | Meaning |
 |---|---|
-| `engine` | Empty: automatic (Replicate when a key is there, otherwise off). `replicate`, or `off`. |
+| `engine` | Empty: automatic (Replicate when a key is there, else Windows voices when PasClaw runs on Windows, otherwise off). `replicate`, `windows`, or `off`. |
+| `windows_voice` | For the `windows` engine: an installed voice's name. Empty uses the first one Windows lists. |
 | `voice` | A MiniMax voice id. Empty uses `Wise_Woman`. |
 | `replicate_api_key` | The Replicate API key. Empty falls back to `REPLICATE_API_TOKEN` in the gateway's environment. Masked in `GET /v1/config`. |
 | `replicate_base_url` | Only for a proxy. Empty uses `REPLICATE_API_BASE`, else `https://api.replicate.com`. |

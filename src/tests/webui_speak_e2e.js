@@ -155,6 +155,42 @@ const replicate = http.createServer((req, res) => {
     if ((await page.content()).includes(RKEY)) fail("Settings holds the Replicate key");
     ok("Settings has Reading aloud, and the page never holds the key");
 
+    /* ---- setup's Voice step on a PasClaw that has Windows voices ----
+       GET /v1/tts is answered here as a Windows gateway with no key would,
+       and the save is caught, so only the page is under test. */
+    const WIN = { engine: "windows", setting: "", available: true, reason: "", has_key: false, key_source: "",
+      voice: "Microsoft David Desktop", replicate_voice: "Wise_Woman", voices: ["Wise_Woman", "Calm_Woman"],
+      windows_available: true, windows_voice: "Microsoft David Desktop",
+      windows_voices: ["Microsoft David Desktop", "Microsoft Zira Desktop"], engines: ["replicate", "windows", "off"] };
+    const saves = [];
+    await page.route("**/v1/tts", r => r.request().method() === "GET"
+      ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(WIN) }) : r.continue());
+    await page.route("**/v1/tts/config", r => {
+      saves.push(JSON.parse(r.request().postData() || "{}"));
+      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(Object.assign({}, WIN, { windows_voice: "Microsoft Zira Desktop", voice: "Microsoft Zira Desktop" })) });
+    });
+    await page.goto(base + "/");
+    await page.fill("#m", "/onboard");
+    await page.press("#m", "Enter");
+    await until(() => page.isVisible("#onboard-overlay"), "setup opening");
+    for (let i = 0; i < 8 && (await page.textContent("#ob-step-h")) !== "Reading aloud"; i++) { await page.click("#onboard-skip"); await sleep(400); }
+    await until(async () => (await page.textContent("#ob-step-h")) === "Reading aloud", "the Voice step");
+    await until(async () => (await page.locator("#ob-tts-wvoice option").count()) === 2, "the Windows voices in the picker");
+    if (!(await page.isVisible("#ob-tts-wvoice")) || (await page.isVisible("#ob-tts-voice"))) fail("Automatic, no key, Windows voices: the Windows picker should show and the Replicate one not");
+    if (!/nothing is sent anywhere/.test(await page.textContent("#ob-tts-engine-note"))) fail("the note: " + await page.textContent("#ob-tts-engine-note"));
+    await page.fill("#ob-tts-key", "r8_typed");
+    if ((await page.isVisible("#ob-tts-wvoice")) || !(await page.isVisible("#ob-tts-voice"))) fail("a key being typed on Automatic: the Replicate voice picker should take over");
+    await page.fill("#ob-tts-key", "");
+    await page.selectOption("#ob-tts-engine", "replicate");
+    if (await page.isVisible("#ob-tts-wvoice")) fail("Replicate chosen still shows the Windows picker");
+    await page.selectOption("#ob-tts-engine", "windows");
+    if ((await page.isVisible("#ob-tts-key")) || !(await page.isVisible("#ob-tts-wvoice"))) fail("Windows chosen: no key field, the Windows picker");
+    await page.selectOption("#ob-tts-wvoice", "Microsoft Zira Desktop");
+    await page.click("#onboard-next");
+    await until(() => saves.length === 1, "the save");
+    if (JSON.stringify(saves[0]) !== JSON.stringify({ engine: "windows", windows_voice: "Microsoft Zira Desktop" })) fail("what was saved: " + JSON.stringify(saves[0]));
+    ok("setup on a PasClaw with Windows voices: the Windows picker on Automatic with no key and when chosen, the Replicate one otherwise; the engine and voice are what is saved");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("OK");
   } catch (e) {
