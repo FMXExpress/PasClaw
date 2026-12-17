@@ -33,7 +33,25 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry;
 
+type
+  (* How a run hook answered: it left the command alone (shell_exec runs
+     it the usual way), it ran it to the end (ExitCode and Output are the
+     command's), or the command is still running somewhere else and Output
+     is what to tell the model instead of a result. *)
+  TShellRunOutcome = (sroDeclined, sroRan, sroHandedOff);
+  TShellRunHook = function(const Cmd, WorkDir: string; out ExitCode: Integer;
+                           out Output: string): TShellRunOutcome of object;
+
 procedure RegisterShellTool(R: TToolRegistry);
+
+(* Run this thread's next shell_exec commands through Hook instead of the
+   shell backend (nil: as usual). Thread-scoped, so one chat's hook is
+   never another's. PasClaw.Agent.SubagentBg sets it around a shell_exec
+   call so the command runs as a job its turn waits on -- one the operator
+   can send to the background. Everything else shell_exec does (the
+   denylist, the cwd rules, the per-call timeout, the output filter, the
+   cwd line) stays in Tool_Shell. *)
+procedure SetShellRunHook(Hook: TShellRunHook);
 
 { The shell_exec handler itself, exposed for tests (the timeout and cwd
   contracts are pinned against it directly). Production goes through the
@@ -115,8 +133,18 @@ begin
   end;
 end;
 
+threadvar
+  GShellRunHook: TShellRunHook;
+
+procedure SetShellRunHook(Hook: TShellRunHook);
+begin
+  GShellRunHook := Hook;
+end;
+
 function Tool_Shell(const ArgsJSON: string; out ErrMsg: string): string;
 var
+  Hook: TShellRunHook;
+  Outcome: TShellRunOutcome;
   Cmd, Reason, WorkDir, ReqDir: string;
   ExitCode, TimeoutSec: Integer;
   Out_, RawOut: string;
@@ -190,10 +218,21 @@ begin
     call's choice into another's; cleared in the finally either way. }
   TimeoutSec := ParseIntArg(ArgsJSON, 'timeout_sec', 0);
   if TimeoutSec > 0 then SetShellTimeoutOverrideMs(TimeoutSec * 1000);
+  Outcome := sroDeclined;
   try
-    ExitCode := RunOneShotViaBackend(GetCurrentSessionId, Cmd, WorkDir, Out_);
+    Hook := GShellRunHook;
+    if Assigned(Hook) then Outcome := Hook(Cmd, WorkDir, ExitCode, Out_);
+    if Outcome = sroDeclined then
+      ExitCode := RunOneShotViaBackend(GetCurrentSessionId, Cmd, WorkDir, Out_);
   finally
     if TimeoutSec > 0 then SetShellTimeoutOverrideMs(-1);
+  end;
+  { Still running, somewhere this call no longer waits on: Out_ says so,
+    and there is no exit code or output to dress up. }
+  if Outcome = sroHandedOff then
+  begin
+    Result := Out_;
+    Exit;
   end;
   { Per-command condenser, gated on the reversible-condensation switch.
     Codex PR #289 P1: when CondenseReversibleEnabled is False the
