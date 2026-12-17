@@ -80,6 +80,7 @@ uses
   PasClaw.Providers.Intf,      { ILLMProvider -- RegisterSubagentTools param }
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
+  PasClaw.Tools.Shell,         { TShellRunOutcome: shell_exec run as a job }
   PasClaw.Agent.Subagent;
 
 const
@@ -302,6 +303,12 @@ type
     { shell_background: run a shell command as a job. Same denylist and
       cwd rules as shell_exec; returns an sh-<hex> handle. }
     function HandleShellBackground(const ArgsJSON: string; out ErrMsg: string): string;
+    (* shell_exec on a registry with background jobs: the same tool, with
+       the command run as a shell job its call waits on (RunShellForeground)
+       so the operator can send it to the background while it runs. *)
+    function HandleShellExec(const ArgsJSON: string; out ErrMsg: string): string;
+    function RunShellForeground(const Cmd, WorkDir: string; out ExitCode: Integer;
+      out Output: string): TShellRunOutcome;
     function HandleStatus(const ArgsJSON: string; out ErrMsg: string): string;
     function HandleWait(const ArgsJSON: string; out ErrMsg: string): string;
     function HandleCancel(const ArgsJSON: string; out ErrMsg: string): string;
@@ -905,6 +912,13 @@ begin
           if Cancelled then begin KillTree; Break; end;
         end;
         while P.Running do Sleep(10);
+        { What the command printed between the last empty read and its
+          exit is still in the pipe: without this the tail of a short
+          command's output was lost now and then. }
+        repeat
+          N := P.ReadAvailable(Buf, SizeOf(Buf));
+          if N > 0 then begin Acc.WriteBuffer(Buf, N); Inc(Total, N); end;
+        until (N <= 0) or (Total > OneShotMaxBytes);
         Code := P.ExitCode;
         if TimedOut then Code := 124;
         if Acc.Size > 0 then
@@ -1710,6 +1724,147 @@ begin
   finally
     FLock.Leave;
   end;
+end;
+
+function TBackgroundSpawnCoordinator.HandleShellExec(
+  const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  SetShellRunHook(RunShellForeground);
+  try
+    Result := Tool_Shell(ArgsJSON, ErrMsg);
+  finally
+    SetShellRunHook(nil);
+  end;
+end;
+
+(* One shell_exec command as a job its call waits on. It is on the
+   Background list while it runs ("foreground", "can_detach"), and:
+
+     - it finishes: the call gets its exit code and output, exactly what
+       the shell backend would have given, and the job is forgotten;
+     - the operator sends it to the background: the call returns at once
+       with a line saying so, the turn carries on, and the command is an
+       ordinary background shell job from then on -- its output arrives in
+       a [background shell results] block when it ends;
+     - the turn is stopped: the command is killed with it.
+
+   Only for the local backend, where there is a process of ours to keep
+   running and to kill; a docker backend's command runs the usual way. *)
+function TBackgroundSpawnCoordinator.RunShellForeground(const Cmd, WorkDir: string;
+  out ExitCode: Integer; out Output: string): TShellRunOutcome;
+var
+  Backend: IShellBackend;
+  Job: TBgJob;
+  St: TBgJobState;
+  Fg: Boolean;
+  Handle, Res, Err, Dummy: string;
+  P: Integer;
+begin
+  Result := sroDeclined;
+  ExitCode := -1;
+  Output := '';
+  Backend := GetActiveShellBackend;
+  if not ((Backend = nil) or SameText(Backend.Name, 'local')) then Exit;
+
+  FLock.Enter;
+  try
+    Job := TBgJob.Create(True);
+    Job.FStateLock := TCriticalSection.Create;
+    Job.FKind      := bjkShell;
+    Job.FHandle    := NewHandle('sh-');
+    Job.FAgentName := 'shell';
+    Job.FCommand   := Cmd;
+    Job.FWorkDir   := WorkDir;
+    Job.FLocalShell := True;
+    { on this thread: shell_exec's own timeout_sec is a thread-scoped override }
+    Job.FTimeoutMs := ToolShellTimeoutMs;
+    Job.FState     := bjRunning;
+    Job.FStartedAt := Now;
+    Job.FForeground := True;
+    Job.FCheckpointHandle := CurrentCheckpointHandle;
+    Job.FDrainKey := CurrentDispatchDrainKey;
+    if Job.FDrainKey = '' then Job.FDrainKey := FKey;
+    Job.FShellSessionId := GetCurrentSessionId;
+    Job.FChildReg := nil;
+    Job.FCfg := nil;
+    { held by this call outside the lock: pinned, so a prune cannot free it }
+    Inc(Job.FPins);
+    FJobs.Add(Job);
+    PruneHistory;
+    Handle := Job.FHandle;
+    Job.Start;
+  finally
+    FLock.Leave;
+  end;
+
+  repeat
+    Job.FStateLock.Enter;
+    try
+      St  := Job.FState;
+      Fg  := Job.FForeground;
+      Res := Job.FResultText;
+      Err := Job.FErrMsg;
+      ExitCode := Job.FExitCode;
+      { Finished while waited on: delivered here, never by the drain. }
+      if Fg and (St <> bjRunning) then Job.FCollected := True;
+    finally
+      Job.FStateLock.Leave;
+    end;
+    if not Fg then
+    begin
+      { Sent to the background: an ordinary job now, on the list. }
+      FLock.Enter;
+      try
+        Dec(Job.FPins);
+      finally
+        FLock.Leave;
+      end;
+      Output := Format('The operator sent this command to the background as job %s. ' +
+                       'It is still running; its output (exit code first) will be ' +
+                       'delivered to you automatically when it finishes (a ' +
+                       '[background shell results] block). Carry on with the rest ' +
+                       'of the task without it -- do not run it again -- or call ' +
+                       'spawn_wait("%s") if you cannot go on without its result. ' +
+                       'spawn_cancel("%s") kills it.', [Handle, Handle, Handle]);
+      LogInfo('shell exec: handle=%s sent to the background', [Handle]);
+      Exit(sroHandedOff);
+    end;
+    if St <> bjRunning then Break;
+    if CurrentDispatchCancelled then
+    begin
+      { The turn was stopped: the command goes with it. }
+      CancelJob(Handle, Dummy);
+      ReleaseForeground(Job);
+      ExitCode := 130;
+      Output := 'stopped with the turn: the command was killed';
+      Exit(sroRan);
+    end;
+    Sleep(25);
+  until False;
+
+  ReleaseForeground(Job);
+  case St of
+    bjDone:
+      begin
+        { the job keeps "exit=N" on line 1; shell_exec writes its own }
+        P := Pos(#10, Res);
+        if P > 0 then Output := Copy(Res, P + 1, MaxInt) else Output := '';
+      end;
+    bjFailed:
+      begin
+        ExitCode := -1;
+        Output := Err;
+      end;
+  else
+    begin
+      { stopped from the Background view while its call waited }
+      ExitCode := 130;
+      P := Pos(#10, Res);
+      if P > 0 then Output := Copy(Res, P + 1, MaxInt) else Output := '';
+      Output := Output + ' (stopped from the Background view)';
+    end;
+  end;
+  Result := sroRan;
 end;
 
 function TBackgroundSpawnCoordinator.HandleShellBackground(
@@ -2649,7 +2804,7 @@ function RegisterBackgroundSpawnTools(Reg: TToolRegistry;
                                       const Specs: TSubagentSpecArray)
                                       : TBackgroundSpawnCoordinator;
 var
-  T: TTool;
+  T, ShT: TTool;
   Names: string;
   i: Integer;
 begin
@@ -2707,6 +2862,16 @@ begin
     T.IsCore      := True;
     T.Category    := tcMutating;
     Reg.Register(T);
+  end;
+
+  (* shell_exec, when this registry has it: the same tool, its command run
+     as a job the call waits on, so it can be sent to the background while
+     it runs. The description and schema stay shell_exec's own. *)
+  if Reg.FindStatic('shell_exec', ShT) then
+  begin
+    ShT.Handler    := nil;
+    ShT.HandlerObj := Result.HandleShellExec;
+    Reg.Register(ShT);
   end;
 
   T.Name        := 'shell_background';
