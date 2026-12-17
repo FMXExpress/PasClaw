@@ -112,14 +112,45 @@ const replicate = http.createServer((req, res) => {
     await until(async () => (await btn.count()) === 1, "the speak button on the reply");
     if ((await page.locator(".row.u .msg-actions button", { hasText: "speak" }).count()) !== 0) fail("a user turn has a speak button");
 
-    /* ---- no key ---- */
+    /* ---- nothing set up: the browser's own voice reads it ----
+       (a stand-in synthesiser that records what it is asked to say) */
+    await page.evaluate(() => {
+      window.__said = [];
+      window.SpeechSynthesisUtterance = function (t) { this.text = t; };
+      const synth = { speaking: false, pending: false, cancel() { this.speaking = false; },
+        speak(u) { window.__said.push(u.text); this.speaking = true; if (u.onstart) u.onstart();
+                   setTimeout(() => { this.speaking = false; if (u.onend) u.onend(); }, window.__sayMs || 500); } };
+      Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
+    });
     await row.hover();
     await btn.click();
-    await until(async () => (await btn.textContent()) === "no voice", "the button saying no voice");
-    if (!/Replicate API key/.test(await btn.getAttribute("title"))) fail("the tooltip: " + await btn.getAttribute("title"));
+    await until(async () => (await btn.textContent()) === "stop", "the button saying stop while the browser reads");
+    const said0 = await page.evaluate(() => window.__said);
+    if (said0.length !== 1 || /hidden-code-line|\*\*|##/.test(said0[0]) || !/The build passed on the first try\./.test(said0[0]) || !/Code omitted\./.test(said0[0]))
+      fail("what the browser was asked to say: " + JSON.stringify(said0));
+    if (!/browser's built-in voice/.test(await btn.getAttribute("title")) || !/\/voice/.test(await btn.getAttribute("title"))) fail("the tooltip: " + await btn.getAttribute("title"));
     if (ttsHits.length) fail("Replicate was called without a key");
-    await until(async () => (await btn.textContent()) === "speak", "the button back to speak");
-    ok("no key: the button says no voice, the tooltip says a Replicate API key is needed, no call");
+    await until(async () => (await btn.textContent()) === "speak", "the button back to speak when the browser is done");
+    if (await page.isVisible("#onboard-overlay")) fail("setup opened although the browser could read it");
+    await page.evaluate(() => { window.__sayMs = 20000; });
+    await row.hover(); await btn.click();
+    await until(async () => (await btn.textContent()) === "stop", "reading again");
+    await btn.click();
+    await until(async () => (await btn.textContent()) === "speak", "stop while the browser reads");
+    if (await page.evaluate(() => window.speechSynthesis.speaking)) fail("stop did not stop the browser's voice");
+    ok("nothing set up: the browser's own voice reads the reply (cleaned for speaking), stop stops it, and no setup is forced");
+
+    /* ---- a browser with no voice either: setup opens on Voice, alone ---- */
+    await page.evaluate(() => { Object.defineProperty(window, "speechSynthesis", { value: undefined, configurable: true }); });
+    await row.hover(); await btn.click();
+    await until(async () => (await btn.textContent()) === "no voice", "the button saying no voice");
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup opening on the Voice step");
+    await until(async () => /Replicate API key/.test(await page.textContent("#onboard-err")), "setup saying what was missing");
+    if ((await page.isVisible("#ob-back")) || (await page.isVisible("#onboard-skip")) || (await page.textContent("#onboard-next")) !== "Save")
+      fail("the Voice step alone should have only Save");
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing it");
+    ok("no voice anywhere: setup opens on its Voice step alone, says what is missing, and Save closes it");
 
     /* ---- a key saved while the page is open ---- */
     const r = await fetch(base + "/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" },

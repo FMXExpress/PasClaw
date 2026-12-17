@@ -100,7 +100,10 @@ async function dictate(page, ms) {
     const why = await page.getAttribute("#dictate-btn", "title");
     if (end !== "No dictation" || !/Whisper model/.test(why) || !/Replicate API key/.test(why)) fail("nothing set up: " + end + " / " + why);
     if ((await page.inputValue("#m")) !== "" || hits.length) fail("nothing set up, yet something was transcribed");
-    ok("nothing set up: the button says No dictation, with the gateway's reason (a model or a key)");
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup opening on the Voice step");
+    await until(async () => /Whisper model/.test(await page.textContent("#onboard-err")) && (await page.isVisible("#ob-stt-get")),
+      "setup saying what is missing and offering the model download");
+    ok("nothing set up: the button says No dictation with the gateway's reason, and setup opens on Voice with the model download");
 
     /* ---- Replicate ---- */
     const B = await startGateway("replicate", { stt: { engine: "replicate" }, tts: { replicate_api_key: RKEY } }); gws.push(B);

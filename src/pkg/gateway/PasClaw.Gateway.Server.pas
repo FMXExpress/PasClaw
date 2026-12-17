@@ -3684,6 +3684,7 @@ end;
 
 procedure TGatewayServer.HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
 var
+  Cut: Boolean;
   T: TTTSConfig;
   Req: TJsonObject;
   Text, Voice, Mime, Err: string;
@@ -3714,7 +3715,15 @@ begin
   try
     if not Speak(T, Text, Voice, Audio, Mime, Err, Status) then
     begin
-      WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+      (* No voice engine here (503): the answer also carries the reply as
+         it would have been spoken, so a client with a voice of its own --
+         a browser's, or Windows' on the machine a desktop runs on -- can
+         read it without cleaning the markdown itself. *)
+      if Status = 503 then
+        WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '","setup":true,"text":"' +
+          JsonEscape(SpeakableText(Text, TTSMaxChars, Cut)) + '"}')
+      else
+        WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
       Exit;
     end;
     Audio.Position := 0;
@@ -3759,7 +3768,11 @@ begin
   if not Transcribe(S, T, GetHome, ARequest.PostStream, ARequest.ContentType,
                     ARequest.Params.Values['language'], Text, Err, Status) then
   begin
-    WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+    { 503: nothing is set up to listen with, which a client can offer to fix }
+    if Status = 503 then
+      WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '","setup":true}')
+    else
+      WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
     Exit;
   end;
   O := TJsonObject.Create;
