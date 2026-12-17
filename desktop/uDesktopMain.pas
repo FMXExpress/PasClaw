@@ -46,7 +46,8 @@ uses
   PasClaw.Client.Api,
   PasClaw.Client.Markdown,
   PasClaw.Client.Attach,   { attachments: the message text the web chats write }
-  PasClaw.Client.Screen;   { the screen tools: the control list, find by name }
+  PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
+  PasClaw.Client.LocalCommands;   { what Ask PasClaw runs with no model call }
 
 type
   (* What a line of the screen list (PasClaw.Client.Screen's TScreenNode)
@@ -948,6 +949,7 @@ type
     procedure PaintShellWhere;
     procedure ShellKindChange(Sender: TObject);
     procedure RunShellIntent(const Text: string);
+    function TryLocalCommand(const Text: string): Boolean;
     procedure StartShellTeam(const Goal: string);
     procedure TellShellTeam(const Team, Text: string);
     { The Browser answers Q, or researches it. }
@@ -12011,6 +12013,38 @@ begin
     StartTeam(A.Template, IfThenStr(A.Brief <> '', A.Brief, A.Title), A.Project);
     Exit('starting ' + IfThenStr(A.Template <> '', A.Template, 'software-team'));
   end;
+  { The two a typed command adds (PasClaw.Client.LocalCommands): a built-in
+    window by the Menu's name for it, and another desktop. }
+  if A.Do_ = LocalActOpenWindow then
+  begin
+    if A.Key = 'files' then OpenFiles
+    else if A.Key = 'browser' then OpenBrowser('')
+    else if A.Key = 'library' then OpenLibrary
+    else if A.Key = 'log' then OpenLog
+    else if A.Key = 'tree' then OpenTree
+    else if A.Key = 'agents' then OpenAgents
+    else if A.Key = 'needs' then OpenNeedsYou
+    else if A.Key = 'display' then OpenDisplayProperties
+    else if A.Key = 'console' then OpenConsole
+    else if A.Key = 'setup' then OpenSetup
+    else if A.Key = 'connect' then OpenConnect('')
+    else if A.Key = 'chat' then OpenPlainChat
+    else if A.Key = 'factory' then OpenFactory('')
+    else Exit('(open_window: no window called ' + A.Key + ')');
+    Exit('opened ' + A.Key);
+  end;
+  if A.Do_ = LocalActDesk then
+  begin
+    if FDeskCount <= 0 then Exit('(desk: this gateway has no desktops)');
+    if A.Id = 'next' then I := FDeskCur mod FDeskCount + 1
+    else if A.Id = 'prev' then I := (FDeskCur + FDeskCount - 2) mod FDeskCount + 1
+    else if A.Id = 'new' then I := FDeskCount + 1
+    else I := StrToIntDef(A.Id, 0);
+    if (I < 1) or (I > 9) or (I > FDeskCount + 1) then Exit('(desk: no desktop ' + A.Id + ')');
+    if I = FDeskCur then Exit(Format('already on desktop %d', [I]));
+    SwitchToDesktop(I);
+    Exit(Format('desktop %d', [I]));
+  end;
   Result := '(' + A.Do_ + ': not on this desktop)';
 end;
 
@@ -12189,6 +12223,9 @@ begin
   Id := ShellKindId;
   if (Id = 'auto') or (Id = 'control') then
   begin
+    { a sentence that is wholly a command the desktop knows runs here, now;
+      everything else is the model's, as before }
+    if TryLocalCommand(Text) then Exit;
     RunChatTurn(ShellChatKey, Text);
     Exit;
   end;
@@ -12219,6 +12256,73 @@ begin
   end
   else if Id = 'team' then
     StartShellTeam(Text);
+end;
+
+(* "tile the windows", "open files", "put notes on the left": run at once,
+   with no model call (PasClaw.Client.LocalCommands). True when Text was
+   one -- it has been run and said; False sends it to the model.
+
+   The turn is shown in the shell like any other, marked as done here, but
+   is not sent to the gateway's session: the next model turn reads the
+   desktop's state from its prompt, which is current whatever changed it. *)
+function TFormMain.TryLocalCommand(const Text: string): Boolean;
+var
+  Ctx: TLocalContext;
+  Acts: TDesktopActions;
+  L: TStringList;
+  Files: TArray<string>;
+  I: Integer;
+  Out_: string;
+begin
+  Result := False;
+  Ctx := Default(TLocalContext);
+  L := TStringList.Create;
+  try
+    ListWindowKeys(L);
+    SetLength(Ctx.Windows, L.Count);
+    for I := 0 to L.Count - 1 do
+    begin
+      Ctx.Windows[I].Key := L[I];
+      Ctx.Windows[I].Caption := TRetroWindow(L.Objects[I]).Caption;
+    end;
+  finally
+    L.Free;
+  end;
+  Ctx.Projects := FProjects;
+  if FStyleDir <> '' then
+  try
+    Files := TDirectory.GetFiles(FStyleDir, '*.style');
+    SetLength(Ctx.Styles, Length(Files));
+    for I := 0 to High(Files) do
+      Ctx.Styles[I] := TIOPath.GetFileNameWithoutExtension(Files[I]);
+  except
+    SetLength(Ctx.Styles, 0);
+  end;
+  Ctx.DeskCur := FDeskCur;
+  Ctx.DeskCount := FDeskCount;
+
+  case MatchLocalCommand(Text, Ctx, Acts) of
+    lmNone: Exit;
+    lmHelp:
+      begin
+        AppendTurn(ShellChatKey, 'user', Text);
+        ShellSay(LocalCommandHelp);
+        Exit(True);
+      end;
+  end;
+  AppendTurn(ShellChatKey, 'user', Text);
+  for I := 0 to High(Acts) do
+  begin
+    try
+      Out_ := RunDesktopAction(Acts[I], True);
+    except
+      on E: Exception do Out_ := '(' + Acts[I].Do_ + ' failed: ' + E.Message + ')';
+    end;
+    { said as done on this desktop, so it is plain no model was asked }
+    ShellSay(IfThenStr(Out_ <> '', Out_, Acts[I].Do_) + '  (done here, no model call)');
+  end;
+  MarkLayoutDirty;
+  Result := True;
 end;
 
 procedure TFormMain.AskInBrowser(const Q: string; Research: Boolean);

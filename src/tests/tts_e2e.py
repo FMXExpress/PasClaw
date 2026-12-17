@@ -61,6 +61,9 @@ class Replicate(http.server.BaseHTTPRequestHandler):
             return self._json(401, {"title": "Unauthenticated", "detail": "You did not pass a valid authentication token"})
         if STATE["mode"] == "fail":
             return self._json(201, {"id": "p1", "status": "failed", "error": "text contains a blocked word"})
+        if STATE["mode"] == "stuck":
+            return self._json(201, {"id": "p3", "status": "processing", "output": None,
+                                    "urls": {"get": base + "/v1/predictions/p3"}})
         if STATE["mode"] == "slow":
             STATE["polls"] = 0
             return self._json(201, {"id": "p2", "status": "processing", "output": None,
@@ -70,6 +73,10 @@ class Replicate(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         HITS.append(("GET", self.path, self.headers.get("Authorization", ""), ""))
         base = "http://127.0.0.1:%d" % STATE["port"]
+        if self.path == "/v1/predictions/p3":
+            time.sleep(4)          # a slow poll, and never finished
+            return self._json(200, {"id": "p3", "status": "processing",
+                                    "urls": {"get": base + "/v1/predictions/p3"}})
         if self.path == "/v1/predictions/p2":
             STATE["polls"] += 1
             if STATE["polls"] < 2:
@@ -243,6 +250,16 @@ def main():
         if any(h[2] for h in audio_gets):
             fail("the audio download carried the key (it goes to a file host)")
         print("  ok: an unfinished prediction is polled; the file fetch carries no key")
+
+        # never finished, and each poll takes 4 s: the 45 s deadline is by the
+        # clock (counting only the sleeps between polls it ran for minutes)
+        STATE["mode"] = "stuck"
+        t0 = time.time()
+        code, j = js(b, "POST", "/v1/tts", {"text": "Never done."})
+        took = time.time() - t0
+        if code != 502 or "did not finish in time" not in j.get("error", "") or took > 60:
+            fail("a prediction that never finishes: %d %r after %.0f s" % (code, j, took))
+        print("  ok: a prediction that never finishes gives up at the deadline (%.0f s), slow polls included" % took)
 
         STATE["mode"] = "fail"
         code, j = js(b, "POST", "/v1/tts", {"text": "Bad."})
