@@ -325,14 +325,19 @@ end;
 
 { ------------------------------------------------------------------- mel -- }
 
+type
+  { named, so a copy of one is the same type to Delphi }
+  TDoubleArr = array of Double;
+  TIntArr = array of Integer;
+
 var
   MelLock: TCriticalSection;
   CosT, SinT: array[0..NFFT - 1] of Double;
   Hann: array[0..NFFT - 1] of Double;
   TablesReady: Boolean = False;
   FilterMels: Integer = 0;
-  Filters: array of Double;          { FilterMels x NBins }
-  FilterLo, FilterHi: array of Integer;
+  Filters: TDoubleArr;               { FilterMels x NBins }
+  FilterLo, FilterHi: TIntArr;
 
 function HzToMel(F: Double): Double;
 const
@@ -411,8 +416,8 @@ var
   Padded: array of Double;
   Frame: array[0..NFFT - 1] of Double;
   Power: array[0..NBins - 1] of Double;
-  LocalF: array of Double;
-  LocalLo, LocalHi: array of Integer;
+  LocalF: TDoubleArr;
+  LocalLo, LocalHi: TIntArr;
   T, N, K, M, Idx, Src, Total: Integer;
   Re, Im, S, MaxV, V: Double;
 begin
