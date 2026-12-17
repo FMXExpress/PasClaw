@@ -163,6 +163,14 @@ function RunOneShotWithEnv(const Cmd, WorkingDir: string;
    actually uses: the override when set, else the default. *)
 procedure SetShellToolTimeoutMs(Ms: Integer);
 function  ShellToolTimeoutMs: Integer;
+(* The Windows command line for `cmd.exe /C <command>`, built so cmd's
+   own quote rule applies: the command goes in verbatim between one
+   outer pair of quotes, which cmd strips. True only for exactly that
+   shape (Cmd is cmd/cmd.exe, Args is /C plus one command). FPC's
+   TProcess.Parameters would instead escape embedded quotes the MSVCRT
+   way (\"), which cmd.exe does not understand. *)
+function  CmdExeCommandLine(const Cmd: string; Args: TStrings;
+                            out Line: string): Boolean;
 
 (* This process's id, on both compilers. FPC has SysUtils.GetProcessID;
    dcc64 does not (E2003), and goes through the platform RTL --
@@ -274,6 +282,16 @@ procedure SetShellToolTimeoutMs(Ms: Integer);
 begin
   if Ms < 0 then Ms := 0;
   GShellToolTimeoutMs := Ms;
+end;
+
+function CmdExeCommandLine(const Cmd: string; Args: TStrings;
+                           out Line: string): Boolean;
+begin
+  Line := '';
+  Result := (Args <> nil) and (Args.Count = 2) and
+            SameText(Args[0], '/C') and
+            (SameText(Cmd, 'cmd.exe') or SameText(Cmd, 'cmd'));
+  if Result then Line := 'cmd.exe /C "' + Args[1] + '"';
 end;
 
 function ShellToolTimeoutMs: Integer;
@@ -786,8 +804,17 @@ var
 begin
   if FStarted then Exit(False);
   P := TInternalProcess.Create(nil);
-  P.Executable := Cmd;
-  for i := 0 to Args.Count - 1 do P.Parameters.Add(Args[i]);
+  (* A cmd.exe /C command keeps its quotes as written; see
+     CmdExeCommandLine and the same workaround in RunOneShotWithEnv. *)
+  {$IFDEF MSWINDOWS}
+  if CmdExeCommandLine(Cmd, Args, Nm) then
+    P.CommandLine := Nm
+  else
+  {$ENDIF}
+  begin
+    P.Executable := Cmd;
+    for i := 0 to Args.Count - 1 do P.Parameters.Add(Args[i]);
+  end;
   { ExtraEnv: setting TProcess.Environment REPLACES the inherited env, so
     seed it with the parent's env first, then layer ExtraEnv on top (each
     KEY=VAL drops any prior KEY= line so the override wins, not duplicates).

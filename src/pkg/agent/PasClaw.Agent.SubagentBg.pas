@@ -912,6 +912,13 @@ begin
           if Cancelled then begin KillTree; Break; end;
         end;
         while P.Running do Sleep(10);
+        { What the command printed between the last empty read and its
+          exit is still in the pipe: without this the tail of a short
+          command's output was lost now and then. }
+        repeat
+          N := P.ReadAvailable(Buf, SizeOf(Buf));
+          if N > 0 then begin Acc.WriteBuffer(Buf, N); Inc(Total, N); end;
+        until (N <= 0) or (Total > OneShotMaxBytes);
         Code := P.ExitCode;
         if TimedOut then Code := 124;
         if Acc.Size > 0 then
