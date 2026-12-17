@@ -92,7 +92,7 @@ function STTKnownModel(const Name: string): Boolean;
 implementation
 
 uses
-  StrUtils, SyncObjs,
+  StrUtils, SyncObjs, DateUtils, Math,
   {$IFNDEF FPC}System.IOUtils,{$ENDIF}
   PasClaw.JSON,
   PasClaw.Utils,
@@ -130,6 +130,7 @@ const
 
 var
   Lock: TCriticalSection;
+  UseLock: TCriticalSection;       { the loaded model, while it is chosen and used }
   { the loaded model: one at a time, replaced when the setting changes }
   Loaded: TWhisperModel = nil;
   { the download job }
@@ -530,17 +531,21 @@ begin
   Dir := STTModelDir(Home, Model);
   try
     EnsureOnnxRuntime(CacheDir(Home), {AAllowDownload=} False, {AVerbose=} False);
-    { the model object under the lock; the transcription outside it (the
-      model serialises its own calls) }
-    Lock.Acquire;
+    (* UseLock is held from picking the model to the end of the
+       transcription, so a request that wants a different model waits for
+       this one to finish before it frees the model this one is using.
+       (One transcription at a time either way: the model serialises its
+       own calls.) Lock alone guards the status and the download job, which
+       must not wait on a transcription. *)
+    UseLock.Acquire;
     try
       if (Loaded <> nil) and not SameText(Loaded.Dir, Dir) then FreeAndNil(Loaded);
       if Loaded = nil then Loaded := TWhisperModel.Create(Dir);
       M := Loaded;
+      Text := M.Transcribe(Samples, Language, False);
     finally
-      Lock.Release;
+      UseLock.Release;
     end;
-    Text := M.Transcribe(Samples, Language, False);
     Status := 200;
     Result := True;
   except
@@ -600,7 +605,8 @@ var
   Key, Src, Base, Version, State, PollURL, PredErr, M: string;
   R: THTTPResult;
   O, Sub, Input: TJsonObject;
-  Waited: Integer;
+  Waited: Int64;
+  PollStart: TDateTime;
 begin
   Result := False;
   Text := '';
@@ -675,13 +681,16 @@ begin
     Exit;
   end;
   { a cold model takes longer than "Prefer: wait" holds the request }
-  Waited := 0;
+  PollStart := Now;
   while (State <> 'succeeded') and (State <> 'failed') and (State <> 'canceled') and
-        (PollURL <> '') and HttpsOrLocal(PollURL) and (Waited < 240000) do
+        (PollURL <> '') and HttpsOrLocal(PollURL) do
   begin
+    { by the clock: a slow poll counts against the four minutes too }
+    Waited := MilliSecondsBetween(Now, PollStart) + 1000;
+    if Waited >= 240000 then Break;
     Sleep(1000);
-    Inc(Waited, 1000);
-    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)], 30);
+    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)],
+                    Max(1, Min(30, (240000 - Waited + 999) div 1000)));
     if not ReplicateText(R.Body, State, Text, PollURL, PredErr) then Break;
   end;
   if State <> 'succeeded' then
@@ -747,7 +756,9 @@ end;
 
 initialization
   Lock := TCriticalSection.Create;
+  UseLock := TCriticalSection.Create;
 finalization
   FreeAndNil(Loaded);
+  UseLock.Free;
   Lock.Free;
 end.

@@ -6324,11 +6324,15 @@ function dictateWav(chunks, rate) {
 async function dictateStart() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
     return dictateFail("This browser only allows the microphone on https or on localhost.");
+  /* busy while the browser asks for the microphone: a second press in
+     that time must not open a second stream that nothing would close */
+  dictation.busy = true;
   try {
     dictation.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
     return dictateFail("The microphone could not be used: " + (e && e.message || e));
   }
+  dictation.busy = false;
   const AC = window.AudioContext || window.webkitAudioContext;
   dictation.ctx = new AC();
   dictation.rate = dictation.ctx.sampleRate;

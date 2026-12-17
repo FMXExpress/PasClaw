@@ -99,7 +99,7 @@ function TTSVoices: TStringArray;
 implementation
 
 uses
-  StrUtils,
+  StrUtils, DateUtils, Math,
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.HTTP;
@@ -439,7 +439,8 @@ function SpeakReplicate(const T: TTTSConfig; const Text, Voice: string;
 var
   Key, Src, Base, State, OutURL, PollURL, PredErr: string;
   R: THTTPResult;
-  Waited: Integer;
+  Waited: Int64;
+  PollStart: TDateTime;
   Start: Int64;
 begin
   Result := False;
@@ -478,13 +479,17 @@ begin
   end;
 
   { "Prefer: wait" usually returns it finished; when it does not, ask again }
-  Waited := 0;
+  (* By the clock, not by the sleeps: a slow poll counts against the
+     deadline too, and no single poll may run past it. *)
+  PollStart := Now;
   while (State <> 'succeeded') and (State <> 'failed') and (State <> 'canceled') and
-        (PollURL <> '') and HttpsOrLocal(PollURL) and (Waited < PollForSec * 1000) do
+        (PollURL <> '') and HttpsOrLocal(PollURL) do
   begin
+    Waited := MilliSecondsBetween(Now, PollStart) + PollEveryMs;
+    if Waited >= PollForSec * 1000 then Break;
     Sleep(PollEveryMs);
-    Inc(Waited, PollEveryMs);
-    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)], 30);
+    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)],
+                    Max(1, (PollForSec * 1000 - Waited + 999) div 1000));
     if not ParsePrediction(R.Body, State, OutURL, PollURL, PredErr) then Break;
   end;
   if State <> 'succeeded' then

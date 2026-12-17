@@ -128,6 +128,31 @@ async function dictate(page, ms) {
       fail("the WAV: " + JSON.stringify({ len: wav.length, ch: wav.readUInt16LE(22), rate: wav.readUInt32LE(24), bits: wav.readUInt16LE(34), samples: n, loud }));
     ok("Replicate: asked for the version, sent a 16 kHz mono WAV with sound and the key; its text joined what was typed");
 
+    /* ---- a second press while the browser is still asking for the microphone ---- */
+    const slow = await launch();
+    await slow.addInitScript(() => {
+      window.__gum = { calls: 0, streams: [] };
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async c => {
+        window.__gum.calls++;
+        await new Promise(r => setTimeout(r, 700));
+        const st = await real(c); window.__gum.streams.push(st); return st;
+      };
+    });
+    await slow.goto(B.base + "/");
+    await until(() => slow.isVisible("#dictate-btn"), "the Dictate button");
+    await slow.click("#dictate-btn");
+    await slow.click("#dictate-btn");               // before the first has its stream
+    await until(async () => (await slow.textContent("#dictate-btn .lbl")) === "Stop", "recording after the double press");
+    await sleep(900);
+    let g = await slow.evaluate(() => ({ calls: window.__gum.calls, live: window.__gum.streams.filter(s => s.getTracks().some(t => t.readyState === "live")).length }));
+    if (g.calls !== 1 || g.live !== 1) fail("a double press opened " + g.calls + " microphone requests, " + g.live + " live");
+    await slow.click("#dictate-btn");
+    await until(async () => ["Dictate", "No dictation"].includes(await slow.textContent("#dictate-btn .lbl")), "the double-press recording ending", 60000);
+    g = await slow.evaluate(() => window.__gum.streams.filter(s => s.getTracks().some(t => t.readyState === "live")).length);
+    if (g !== 0) fail("a microphone stream was left open after stopping: " + g);
+    ok("a second press while the microphone is being asked for opens no second stream, and stopping closes the one there is");
+
     /* ---- the real thing, when a model is given ---- */
     const M = process.env.WHISPER_E2E_MODEL, ORT = process.env.WHISPER_E2E_ORT, WAV = process.env.WHISPER_E2E_WAV;
     if (M && ORT && WAV) {
