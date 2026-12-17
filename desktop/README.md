@@ -246,6 +246,41 @@ desktop in the browser and this app opens with it.
 
 **F11** toggles fullscreen — the shell mode.
 
+## Instant commands
+
+Ask PasClaw sends what you type to the model, which decides what it was.
+For "tile the windows" that is a provider call and a wait to learn what
+the sentence already said. So the desktop reads the sentence first: when
+the **whole** of it is a command it knows, and any name in it fits exactly
+one thing, it runs at once, with no model call. The reply says so: *done
+here, no model call*.
+
+| Type | What happens |
+|---|---|
+| `tile` · `cascade` · `minimize all` · `close all` · `refresh` | The whole screen. `show the desktop` minimizes too. |
+| `open files` · `browser` · `library` · `log` · `projects` · `agents` · `needs you` · `display` · `console` · `setup` · `connect` · `chat` · `factory` | A built-in window. |
+| `open notes` · `open notes chat` | A project's app, or its conversation (also what `open` does for a project with no app). By slug or title. |
+| `switch to <window>` · `close <window>` · `maximize <window>` | A window that is up, by its title or key. |
+| `put files on the left` · `move browser to the top right` | Left, right, top, bottom, the four corners, or center. |
+| `theme <style name>` · `use the <name> style` | A style this desktop has. |
+| `next desktop` · `previous desktop` · `desktop 2` · `new desktop` | Another desktop. |
+| `help` | This list. |
+
+"Hey PasClaw", "could you", "please" and "the" are fine around any of
+them. Everything else goes to the model as before, and so does anything
+the desktop cannot be sure of: a sentence with more in it ("tile the
+windows and open the report"), a name that fits two things (two windows
+called Notes; a project named like a built-in window) or none. It does
+not guess. It runs in the **Auto** and **Control the desktop** modes of
+the box; the other modes say where the sentence goes and are left alone.
+
+A command run this way is shown in the conversation but not sent to the
+gateway; the model's next turn reads the desktop's state, which is current
+either way. The matcher is `PasClaw.Client.LocalCommands`, with no
+FireMonkey in it. The idea of checking a phrase against built-in commands
+before asking an AI is [Opensky](https://github.com/saadkamal/opensky)'s.
+This is the FireMonkey desktop only; the web desktop still asks the model.
+
 ## Design notes
 
 - **The window manager is not ours.** `TRetroDesktop` / `TRetroWindow` /
