@@ -166,8 +166,8 @@ var
   Wakes: TWakeReasonArray;
   Verdicts: TAgentVerdictArray;
   Task: TTaskInfo;
-  I: Integer;
-  Err, Out_, Delivered, TaskId, Proj, Proj2: string;
+  I, J, K: Integer;
+  Err, Out_, Delivered, TaskId, Proj, Proj2, Proj3: string;
   N2: Integer;
   Found: Boolean;
   Holder: TBusyHolder;
@@ -653,6 +653,128 @@ begin
   AssertTrue(RemoveTeam('executive-team', Removed, Err),
              'the c-suite retires: ' + Err);
   AssertEqInt(Length(Removed), 9, 'all nine went');
+
+  (* ------------------------------------------- the marketing team -- *)
+  (* A Head of Marketing routing seven specialists. Pinned here: the
+     shape, the economy (the executive team's: only a specialist handed
+     work wakes), and the wording that IS the behavior -- nothing is
+     published from the team, no number is invented, and AI answers
+     (AEO/GEO) are a named deliverable of the search role, not a
+     footnote to SEO. *)
+  AssertTrue(FindTeamTemplate('marketing-team', T), 'marketing-team loads');
+  AssertTrue(ValidateTeamTemplate(T, Err), 'and validates: ' + Err);
+  AssertEqInt(Length(T.Agents), 8, 'a head of marketing and seven specialists');
+  AssertEqInt(Length(TeamLeads(T)), 1, 'exactly one lead');
+  AssertEqStr(TeamLeads(T)[0], 'head', 'and it is the head of marketing');
+  for I := 1 to High(T.Agents) do
+    AssertEqStr(T.Agents[I].Parent, 'head',
+                'specialist "' + T.Agents[I].Name + '" reports to the head');
+  AssertEqInt(Length(TeamWakeList(T)), 8,
+              'every specialist is wake-eligible; the policy keeps the idle asleep');
+  AssertTrue(not T.SkipReview, 'its board requires review');
+  AssertEqInt(Length(T.ReviewBy), 0,
+              'with no review list: each specialist''s parent, the head, reviews');
+
+  (* Its slugs are its own. SeedTeam KEEPS an agent that already exists,
+     so a slug shared with another built-in would leave that team's agent
+     -- and its role -- answering to this one's name when both are up. *)
+  All := TeamTemplates;
+  for I := 0 to High(All) do
+    if All[I].Name <> 'marketing-team' then
+      for J := 0 to High(All[I].Agents) do
+        for K := 0 to High(T.Agents) do
+          if All[I].Agents[J].Name = T.Agents[K].Name then
+            Fail('marketing-team''s "' + T.Agents[K].Name +
+                 '" is also an agent of ' + All[I].Name);
+  WriteLn('  ok: no marketing-team slug is another built-in''s');
+
+  AssertContains(T.Agents[0].Role, 'three is a normal number',
+                 'the head routes narrowly by instruction');
+  AssertContains(T.Agents[0].Role, 'open_agent',
+                 'and owns the screen like the other leads');
+  AssertContains(T.Agents[0].Role, 'without the operator''s yes',
+                 'publishing and spending are the operator''s call');
+  AssertContains(T.Agents[0].Role, 'ask_operator',
+                 'asked through the Needs-you queue');
+  AssertContains(T.Agents[0].Role, 'marketing/plan.md', 'the head writes the plan first');
+  AssertContains(T.Kickoff, 'Nothing is published from here',
+                 'and the kickoff says so before anything is written');
+  Found := False;
+  for I := 1 to High(T.Agents) do
+  begin
+    AssertContains(T.Agents[I].Role, 'Nothing leaves this workspace on your say',
+                   T.Agents[I].Name + ' does not publish');
+    AssertContains(T.Agents[I].Role, 'Never invent',
+                   T.Agents[I].Name + ' does not invent numbers or quotes');
+    AssertContains(T.Agents[I].Role, 'projects/<project>/marketing/',
+                   T.Agents[I].Name + '''s deliverables are files in the project');
+    AssertContains(T.Agents[I].Role, 'never mark your own work done',
+                   T.Agents[I].Name + ' carries the team loop and the review rule');
+    if T.Agents[I].Name = 'search' then
+    begin
+      Found := True;
+      AssertContains(T.Agents[I].Role, 'AEO (answer engine optimization)',
+                     'the search role owns AEO by name');
+      AssertContains(T.Agents[I].Role, 'GEO (generative engine optimization)',
+                     'and GEO, as the same job');
+      AssertContains(T.Agents[I].Role, 'ai-visibility.md',
+                     'AI visibility is a deliverable of its own');
+      AssertContains(T.Agents[I].Role, 'Never write what an assistant "says" from memory',
+                     'and what an assistant answers is recorded, never recalled');
+      AssertContains(T.Agents[I].Role, 'keywords.md', 'beside the SEO files');
+    end;
+  end;
+  AssertTrue(Found, 'there is a search and AI visibility lead');
+  AssertEqStr(T.Agents[1].Name, 'strategist', 'the strategist is second');
+  AssertEqStr(T.Agents[1].Model, '',
+              'on the default tier: every other role writes from its file');
+  AssertContains(T.Agents[1].Role, 'positioning.md', 'which is positioning.md');
+  (* The paragraph that tells a specialist to wait for positioning.md is
+     not in the role that writes it. Found in a live run: the Strategist's
+     prompt told it to wait on its own deliverable. *)
+  AssertTrue(Pos('your task waits on it', T.Agents[1].Role) = 0,
+             'the strategist is not told to wait for its own file');
+  for I := 2 to High(T.Agents) do
+    AssertContains(T.Agents[I].Role, 'your task waits on it',
+                   T.Agents[I].Name + ' waits for positioning before writing');
+
+  { Seed it and prove the routing economy against the real wake policy. }
+  AssertTrue(SeedTeam(T, Created, Skipped, Err), 'the marketing team seeds: ' + Err);
+  AssertEqInt(Length(Created), 8, 'all eight are new agents, none borrowed');
+  Proj3 := CreateProject('Spring Launch', '', '', Err);
+  S := Default(TTeamState);
+  S.Name := 'marketing-team'; S.Project := Proj3; S.Enabled := True;
+  S.WakeMinutes := 15; S.WakeWho := TeamWakeList(T);
+  AssertTrue(SaveTeamState(S, Err), 'and is up');
+
+  Wakes := TeamWakeDecisions(S);
+  for I := 0 to High(Wakes) do
+    if Wakes[I].Wake then
+      Fail('"' + Wakes[I].Agent + '" woken with nothing to do: ' + Wakes[I].Why);
+  WriteLn('  ok: an unrouted marketing team sleeps -- all eight left alone');
+
+  { The head routes to two: a task for search, a message for the
+    strategist. Exactly those two wake; the other six sleep on. }
+  TaskId := CreateTask(Proj3, 'AI visibility audit', '', Err);
+  AssertTrue(UpdateTask(Proj3, TaskId, '', '-', '', Err, 'search'),
+             'a task is assigned to search: ' + Err);
+  AssertTrue(AgentSend('strategist', 'head', 'Positioning first, please',
+                       Delivered, Err), 'and the strategist gets a message');
+  Wakes := TeamWakeDecisions(S);
+  N2 := 0;
+  for I := 0 to High(Wakes) do
+    if Wakes[I].Wake then
+    begin
+      Inc(N2);
+      AssertTrue((Wakes[I].Agent = 'search') or (Wakes[I].Agent = 'strategist'),
+                 'only the routed specialists wake (got "' + Wakes[I].Agent +
+                 '": ' + Wakes[I].Why + ')');
+    end;
+  AssertEqInt(N2, 2, 'exactly the two routed specialists wake');
+
+  AssertTrue(RemoveTeam('marketing-team', Removed, Err),
+             'the marketing team retires: ' + Err);
+  AssertEqInt(Length(Removed), 8, 'all eight went');
 
   { --------------------------------------------------------------- export -- }
   Out_ := ExportRosterJSON('my-team', 'My Team');

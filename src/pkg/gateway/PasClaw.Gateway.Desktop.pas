@@ -1098,8 +1098,10 @@ begin
 
     if not FindTeamTemplate(Name_, T) then
     begin
+      { Name them: the desktop's team_up reaches here with a name the
+        model chose ("marketing"), and it cannot GET /v1/teams to look. }
       ReplyErr(Resp, 404, 'no team template called "' + Name_ +
-               '" -- GET /v1/teams lists them');
+               '" -- the templates are: ' + TeamTemplateNames);
       Exit;
     end;
     if (Project <> '') and not ProjectExists(Project) then

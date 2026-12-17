@@ -53,6 +53,7 @@ the whole transcript but no times.
 | `software-team` | Foreman, Product Manager, 10x Developer, UI Psychologist, Test Engineer, Security Engineer |
 | `security` | Foreman, Security Engineer — point it at a project that already exists; it sweeps the app, fixes what it finds, and keeps each hole shut ([Security](#security-a-sweep-that-stays-fixed)) |
 | `executive-team` | Chief of Staff routing eight C-suite officers — Strategy, Finance, People, Legal (General Counsel), Operations, Marketing, Product, Board Comms |
+| `marketing-team` | Head of Marketing routing seven specialists — Strategist, Content Writer, Social Media Manager, Search and AI Visibility Lead (SEO plus AEO/GEO), Lifecycle Marketer, Creative Director, Marketing Analyst ([Marketing](#the-marketing-team)) |
 
 `executive-team` is a port of
 [OpenExecutive](https://github.com/SenteLabsAI/OpenExecutive)'s virtual
@@ -103,6 +104,77 @@ Roles carry checklists rather than adjectives (the Test Engineer's is
 "empty input, wrong input, out of order, twice") and each ends on one
 anti-pattern line ("the 10x is never claiming done untested, not
 volume").
+
+## The marketing team
+
+The executive team's CMO writes a go-to-market *plan*. `marketing-team`
+does the marketing: the words, the calendar, the briefs and the reports,
+as files under `projects/<project>/marketing/`.
+
+```sh
+pasclaw team up marketing-team --goal "200 sign-ups in 30 days for Tally, a free invoicing app for freelance designers"
+```
+
+| Agent | Owns | Writes |
+|---|---|---|
+| `head` — Head of Marketing (lead) | the plan, the routing, the verdict on every piece | `plan.md`, then `summary.md`: what is ready to publish, in order |
+| `strategist` — Marketing Strategist | the audience, the position, the message, the voice | `positioning.md`, which every other role reads before writing |
+| `content` — Content Writer | long-form: articles, landing-page copy, case studies | `content/<piece>.md` |
+| `social` — Social Media Manager | short posts, each written for its network, and the calendar | `calendar.md`, `social/<week>.md` |
+| `search` — Search and AI Visibility Lead | being found in search engines *and* in AI answers | `search/keywords.md`, `search/briefs/`, `search/audit.md`, `search/ai-visibility.md` |
+| `lifecycle` — Lifecycle Marketer | email sequences and the newsletter's shape | `email/<sequence>.md` |
+| `creative` — Creative Director | the visual direction, image and video briefs, generated assets | `creative/direction.md`, `creative/briefs/`, `creative/assets/` |
+| `analyst` — Marketing Analyst | what the numbers say | `measurement.md`, `reports/<date>.md`, from exports you drop in `data/` |
+
+Eight agents price like the two or three the goal needs — the same wake
+policy as the executive team, and the Head is told *three is a normal
+number; seven means you did not think*. The Head and the Strategist run
+on the default model tier (the Head gives every verdict, and everything
+else is written from `positioning.md`); the rest on `fast`.
+
+**Search is one role for SEO and for AI answers.** Getting named and cited
+by ChatGPT, Claude, Gemini, Perplexity, Copilot and Google's AI Overviews
+goes by two names — AEO (answer engine optimization) and GEO (generative
+engine optimization) — for one job, and it shares most of its work with
+SEO: pages a machine can read that answer the question asked. So one agent
+owns both, and AI visibility is a deliverable of its own,
+`search/ai-visibility.md`:
+
+1. **The prompt set** — the 20–40 questions a buyer would ask an assistant
+   ("best *category* for *audience*", "*us* vs *alternative*", "how do I
+   *job*"), drawn from `positioning.md`.
+2. **Where we stand** — per prompt: named? cited with a link? who is named
+   instead? which pages does the answer cite?
+3. **Why** — whether `robots.txt` blocks the AI crawlers, whether the pages
+   show their text without JavaScript, whether the site says plainly what
+   the product is, for whom, at what price, and where third parties
+   describe it.
+4. **The fixes, ranked** — answer-first pages, passages that stand alone,
+   honest comparison pages, facts with sources, one consistent description
+   everywhere, structured data, the third-party mentions worth earning.
+
+Two rules are written into every role, because they are where a marketing
+agent goes wrong on its own:
+
+- **Nothing is published from the team.** No role posts, emails or messages
+  a channel. Work the Head accepted is *ready*; `summary.md` lists it for
+  you to publish. Anything that would go out, and any spend on ads, tools
+  or generated media in bulk, is asked through
+  [Needs you](#needs-you-one-queue-for-your-calls).
+- **No invented numbers.** A search volume, an open rate, a ranking, or
+  what an assistant answers comes from a tool the agent ran or a file under
+  `marketing/data/`, with its source, or is labelled an estimate. Part 2 of
+  `ai-visibility.md` records only what a tool showed; with no search tool
+  connected its rows are left for you to fill in.
+
+**What it can and cannot reach.** The team writes with the tools PasClaw
+has. Research uses web search when a search provider is configured. The
+Creative Director generates images and video when a tool for it is
+connected (the Replicate MCP server, for one) and otherwise delivers the
+brief and prompt. There is no built-in connection to X, LinkedIn or
+Instagram, and none to an analytics source: publishing is yours, and the
+Analyst reads the exports you give it. An MCP server for either would be
+used like any other tool, behind the same publishing rule.
 
 ## Security: a sweep that stays fixed
 
