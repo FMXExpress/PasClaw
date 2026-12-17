@@ -13,8 +13,13 @@
                 (replicate.com/minimax/speech-2.8-turbo). Needs a Replicate
                 API key: "tts": {"replicate_api_key": ...} in config.json,
                 or REPLICATE_API_TOKEN in the environment.
+    windows     the voices built into Windows (PasClaw.TTS.Windows), on a
+                PasClaw that runs on Windows: no key, nothing downloaded,
+                nothing sent anywhere. "tts": {"windows_voice": ...} picks
+                one of the installed voices.
     off         never speak.
-    ''          automatic: replicate when a key is there, otherwise off.
+    ''          automatic: replicate when a key is there, else windows
+                where there are Windows voices, otherwise off.
 
   The key is a secret like a provider's: it stays on the gateway, is masked
   in GET /v1/config, and the status this unit reports says only whether
@@ -38,6 +43,7 @@ uses
 
 const
   TTSEngineReplicate = 'replicate';
+  TTSEngineWindows   = 'windows';
   TTSEngineOff       = 'off';
   TTSDefaultVoice    = 'Wise_Woman';
   TTSReplicateModel  = 'minimax/speech-2.8-turbo';
@@ -53,8 +59,18 @@ type
     Reason:    string;    { why not, in words for a person; '' when available }
     HasKey:    Boolean;
     KeySource: string;    { config.json | env:REPLICATE_API_TOKEN | '' }
-    Voice:     string;
+    Voice:     string;    { the voice the engine that would speak uses }
   end;
+
+var
+  (* For tests, which do not run on Windows: 0 asks the machine, 1 pretends
+     the Windows voices in TTSTestWindowsVoices are installed, 2 pretends
+     there are none. *)
+  TTSTestWindows: Integer = 0;
+  TTSTestWindowsVoices: TStringArray;
+
+{ The installed Windows voices' names ([] where there are none). }
+function TTSWindowsVoices: TStringArray;
 
 { What would speak right now, and if nothing would, why. }
 function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
@@ -102,6 +118,7 @@ uses
   StrUtils, DateUtils, Math,
   PasClaw.JSON,
   PasClaw.Logger,
+  PasClaw.TTS.Windows,
   PasClaw.Providers.HTTP;
 
 const
@@ -150,9 +167,35 @@ begin
     SetLength(Result, Length(Result) - 1);
 end;
 
+function TTSWindowsVoices: TStringArray;
+begin
+  case TTSTestWindows of
+    1: Result := Copy(TTSTestWindowsVoices, 0, Length(TTSTestWindowsVoices));
+    2: SetLength(Result, 0);
+  else
+    Result := WindowsVoices;
+  end;
+end;
+
+(* The Windows voice to speak with: Wanted when it is installed, else the
+   first installed one ('' when there are none). *)
+function PickWindowsVoice(const Wanted: string): string;
+var
+  V: TStringArray;
+  I: Integer;
+begin
+  V := TTSWindowsVoices;
+  Result := '';
+  if Length(V) = 0 then Exit;
+  for I := 0 to High(V) do
+    if SameText(V[I], Trim(Wanted)) then Exit(V[I]);
+  Result := V[0];
+end;
+
 function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
 var
   Key: string;
+  HasWindows: Boolean;
 begin
   Result := Default(TTTSStatus);
   Result.Setting := LowerCase(Trim(T.Engine));
@@ -167,21 +210,41 @@ begin
     Result.Reason := 'Reading aloud is turned off.';
     Exit;
   end;
-  if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) then
+  if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) and
+     (Result.Setting <> TTSEngineWindows) then
   begin
     Result.Engine := TTSEngineOff;
     Result.Reason := 'This PasClaw has no voice engine called "' +
-      Result.Setting + '" (it has: replicate).';
+      Result.Setting + '" (it has: replicate, windows).';
     Exit;
   end;
-  if not Result.HasKey then
+  HasWindows := Length(TTSWindowsVoices) > 0;
+  if Result.Setting = TTSEngineWindows then
+  begin
+    if not HasWindows then
+    begin
+      Result.Engine := TTSEngineOff;
+      Result.Reason := 'Windows voices are only there when PasClaw runs on ' +
+        'Windows, and this one has none: choose another voice engine.';
+      Exit;
+    end;
+  end
+  else if Result.HasKey then
+  begin
+    Result.Engine := TTSEngineReplicate;
+    Result.Available := True;
+    Exit;
+  end
+  else if (Result.Setting = TTSEngineReplicate) or not HasWindows then
   begin
     Result.Engine := TTSEngineOff;
     Result.Reason := 'Reading aloud needs a Replicate API key: add one in ' +
       'setup, or set REPLICATE_API_TOKEN where PasClaw runs.';
     Exit;
   end;
-  Result.Engine := TTSEngineReplicate;
+  { chosen, or automatic with no key on a machine that has them }
+  Result.Engine := TTSEngineWindows;
+  Result.Voice := PickWindowsVoice(T.WindowsVoice);
   Result.Available := True;
 end;
 
@@ -203,14 +266,27 @@ begin
     O.PutBool('has_key',    S.HasKey);
     O.PutStr ('key_source', S.KeySource);
     O.PutStr ('voice',      S.Voice);
+    { the Replicate voice, whichever engine speaks: the form shows both }
+    if Trim(T.Voice) <> '' then O.PutStr('replicate_voice', Trim(T.Voice))
+    else O.PutStr('replicate_voice', TTSDefaultVoice);
     O.PutStr ('model',      TTSReplicateModel);
-    O.PutStr ('sends_to',   'Replicate (MiniMax Speech 2.8 Turbo)');
+    if S.Engine = TTSEngineWindows then
+      O.PutStr('sends_to', '')            { spoken on this machine }
+    else
+      O.PutStr('sends_to', 'Replicate (MiniMax Speech 2.8 Turbo)');
+    A := TJsonArray.Create;
+    V := TTSWindowsVoices;
+    for I := 0 to High(V) do A.AddStr(V[I]);
+    O.PutBool('windows_available', Length(V) > 0);
+    O.PutStr ('windows_voice', PickWindowsVoice(T.WindowsVoice));
+    O.PutArray('windows_voices', A);
     A := TJsonArray.Create;
     V := TTSVoices;
     for I := 0 to High(V) do A.AddStr(V[I]);
     O.PutArray('voices', A);
     A := TJsonArray.Create;
     A.AddStr(TTSEngineReplicate);
+    A.AddStr(TTSEngineWindows);
     A.AddStr(TTSEngineOff);
     O.PutArray('engines', A);
     Result := O.ToJSON;
@@ -546,6 +622,26 @@ begin
   begin
     Status := 400;
     Err := 'There is nothing to read aloud in that.';
+    Exit;
+  end;
+  if S.Engine = TTSEngineWindows then
+  begin
+    { a voice in the request when it is installed, else the configured one }
+    V := S.Voice;
+    if (Trim(Voice) <> '') and SameText(PickWindowsVoice(Voice), Trim(Voice)) then
+      V := PickWindowsVoice(Voice);
+    Result := WindowsSpeak(Say, V, Audio, Err);
+    if Result then
+    begin
+      Mime := 'audio/wav';
+      Status := 200;
+      LogInfo('tts: spoke %d characters with %s (windows)', [Length(Say), V]);
+    end
+    else
+    begin
+      Status := 502;
+      LogWarn('tts: %s', [Err]);
+    end;
     Exit;
   end;
   V := Trim(Voice);

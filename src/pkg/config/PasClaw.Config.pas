@@ -484,6 +484,9 @@ type
     Voice:            string;
     ReplicateAPIKey:  string;
     ReplicateBaseURL: string;
+    { the installed Windows voice the "windows" engine speaks with
+      ('' = the first one Windows lists) }
+    WindowsVoice:     string;
   end;
 
   (* TSTTConfig - speech to text ("stt" in config.json); PasClaw.STT does
@@ -1599,6 +1602,7 @@ begin
   TTS.Voice            := '';
   TTS.ReplicateAPIKey  := '';
   TTS.ReplicateBaseURL := '';
+  TTS.WindowsVoice     := '';
   STT.Engine           := '';
   STT.Model            := '';
   STT.Language         := '';
@@ -1989,13 +1993,14 @@ begin
     end;
 
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
-       or (TTS.ReplicateBaseURL <> '') then
+       or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '') then
     begin
       Tmp := TJsonObject.Create;
       if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
       if TTS.Voice <> '' then Tmp.PutStr('voice', TTS.Voice);
       if TTS.ReplicateAPIKey <> '' then Tmp.PutStr('replicate_api_key', TTS.ReplicateAPIKey);
       if TTS.ReplicateBaseURL <> '' then Tmp.PutStr('replicate_base_url', TTS.ReplicateBaseURL);
+      if TTS.WindowsVoice <> '' then Tmp.PutStr('windows_voice', TTS.WindowsVoice);
       Root.PutObject('tts', Tmp);
     end;
 
@@ -2853,6 +2858,7 @@ begin
       TTS.Voice            := Obj.GetStr('voice',              TTS.Voice);
       TTS.ReplicateAPIKey  := Obj.GetStr('replicate_api_key',  TTS.ReplicateAPIKey);
       TTS.ReplicateBaseURL := Obj.GetStr('replicate_base_url', TTS.ReplicateBaseURL);
+      TTS.WindowsVoice     := Obj.GetStr('windows_voice',      TTS.WindowsVoice);
     finally
       Obj.Free;
     end;

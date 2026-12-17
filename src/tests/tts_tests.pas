@@ -153,6 +153,43 @@ begin
   S := TTSStatusOf(T);
   ExpectTrue((not S.Available) and (Pos('piper', S.Reason) > 0), 'an engine this build lacks says so');
   ExpectTrue(Pos('r8_x', TTSStatusJSON(T)) = 0, 'the status JSON never carries the key');
+
+  { Windows voices, pretended: this test does not run on Windows }
+  SetLength(TTSTestWindowsVoices, 2);
+  TTSTestWindowsVoices[0] := 'Microsoft David Desktop - English (United States)';
+  TTSTestWindowsVoices[1] := 'Microsoft Zira Desktop - English (United States)';
+  TTSTestWindows := 1;
+  T := Default(TTTSConfig);
+  T.ReplicateAPIKey := 'r8_x';
+  S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'replicate'), 'automatic with a key: replicate, even where Windows has voices');
+  T.Engine := 'windows';
+  S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'windows'), 'windows chosen: windows, key or not');
+  ExpectStr(S.Voice, TTSTestWindowsVoices[0], 'no Windows voice named: the first installed');
+  T.WindowsVoice := 'microsoft zira desktop - english (united states)';
+  ExpectStr(TTSStatusOf(T).Voice, TTSTestWindowsVoices[1], 'a named Windows voice, whatever its case');
+  T.WindowsVoice := 'Microsoft Nobody';
+  ExpectStr(TTSStatusOf(T).Voice, TTSTestWindowsVoices[0], 'a Windows voice that is not installed: the first one');
+  ExpectTrue((Pos('"windows_available" : true', TTSStatusJSON(T)) > 0) and (Pos('Zira', TTSStatusJSON(T)) > 0) and
+             (Pos('"sends_to" : ""', TTSStatusJSON(T)) > 0), 'the status JSON lists the Windows voices and sends nothing anywhere');
+  if not HadEnv then
+  begin
+    T := Default(TTTSConfig);
+    S := TTSStatusOf(T);
+    ExpectTrue(S.Available and (S.Engine = 'windows'), 'automatic with no key where Windows has voices: windows');
+    T.Engine := 'replicate';
+    S := TTSStatusOf(T);
+    ExpectTrue((not S.Available) and (Pos('Replicate API key', S.Reason) > 0), 'replicate chosen with no key does not fall back to Windows');
+  end;
+  TTSTestWindows := 2;
+  T := Default(TTTSConfig);
+  T.Engine := 'windows';
+  S := TTSStatusOf(T);
+  ExpectTrue((not S.Available) and (Pos('runs on', S.Reason) > 0), 'windows chosen where there are none says so');
+  T.ReplicateAPIKey := 'r8_x';
+  ExpectTrue(not TTSStatusOf(T).Available, 'windows chosen where there are none does not fall back to replicate');
+  TTSTestWindows := 0;
 end;
 
 begin

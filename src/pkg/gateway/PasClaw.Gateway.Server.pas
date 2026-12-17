@@ -3873,9 +3873,10 @@ begin
   try
     Engine := LowerCase(Trim(Req.GetStr('engine', '')));
     if Engine = 'auto' then Engine := '';
-    if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineOff) then
+    if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineWindows) and
+       (Engine <> TTSEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, windows, off"}');
       Exit;
     end;
     (* The file as written, changed and saved (see LoadConfigAsWritten). *)
@@ -3883,6 +3884,7 @@ begin
     try
       if Req.Has('engine') then Saved.TTS.Engine := Engine;
       if Req.Has('voice') then Saved.TTS.Voice := Trim(Req.GetStr('voice', ''));
+      if Req.Has('windows_voice') then Saved.TTS.WindowsVoice := Trim(Req.GetStr('windows_voice', ''));
       if Req.Has('replicate_api_key') then
       begin
         { the masked placeholder back means "keep what is there" }
@@ -3903,6 +3905,7 @@ begin
       try
         if Req.Has('engine') then FCfg.TTS.Engine := Saved.TTS.Engine;
         if Req.Has('voice') then FCfg.TTS.Voice := Saved.TTS.Voice;
+        if Req.Has('windows_voice') then FCfg.TTS.WindowsVoice := Saved.TTS.WindowsVoice;
         if Req.Has('replicate_api_key') and
            (Copy(Saved.TTS.ReplicateAPIKey, 1, 2) <> '${') then
           FCfg.TTS.ReplicateAPIKey := Saved.TTS.ReplicateAPIKey;
