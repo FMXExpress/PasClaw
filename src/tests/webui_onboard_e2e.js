@@ -112,12 +112,45 @@ async function startHub() {
   return srv;
 }
 
+/* A fake Replicate: the speech prediction answers at once with a file it
+   serves (a short silent WAV, so the browser can really play it). */
+const RKEY = "r8_onboardkey_x3";
+const ttsHits = [];
+let ttsBase = "";
+function silentWav() {
+  const n = 800, b = Buffer.alloc(44 + n);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(8000, 28);
+  b.writeUInt16LE(1, 32); b.writeUInt16LE(8, 34); b.write("data", 36); b.writeUInt32LE(n, 40); b.fill(128, 44);
+  return b;
+}
+async function startReplicate() {
+  const port = await freePort();
+  const srv = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", d => body += d);
+    req.on("end", () => {
+      if (req.method === "POST" && /\/predictions$/.test(req.url)) {
+        ttsHits.push({ auth: req.headers.authorization || "", input: (JSON.parse(body || "{}").input) || {} });
+        res.writeHead(201, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ id: "p", status: "succeeded", output: ttsBase + "/out.wav" }));
+      }
+      if (req.url === "/out.wav") { res.writeHead(200, { "content-type": "audio/wav" }); return res.end(silentWav()); }
+      res.writeHead(404); res.end();
+    });
+  });
+  await new Promise(r => srv.listen(port, "127.0.0.1", r));
+  ttsBase = `http://127.0.0.1:${port}`;
+  return srv;
+}
+
 async function startGateway(cfg, tag) {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-onboard-" + tag + "-"));
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify(Object.assign({ gateway: { port, bind_addr: "127.0.0.1" } }, cfg)));
   const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1"],
-                     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase, OB_SECRET: SECRET, PASCLAW_PROFILE: "" }),
+                     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_MCP_HUB_URL: hubBase, OB_SECRET: SECRET, PASCLAW_PROFILE: "",
+                                                             REPLICATE_API_BASE: ttsBase, REPLICATE_API_TOKEN: "" }),
                        stdio: ["ignore", "pipe", "pipe"] });
   proc.stdout.on("data", d => gwLog += d); proc.stderr.on("data", d => gwLog += d);
   const base = `http://127.0.0.1:${port}`;
@@ -126,7 +159,7 @@ async function startGateway(cfg, tag) {
 }
 
 (async () => {
-  const modelSrv = await startModels(), hubSrv = await startHub();
+  const modelSrv = await startModels(), hubSrv = await startHub(), ttsSrv = await startReplicate();
   const A = await startGateway({ providers: [], default_provider: "", default_model: "",
     mcp_servers: [{ name: "keep", cmd: "/bin/false", args: "", env: "TOKEN=${OB_SECRET}", enabled: false }] }, "first");
   const B = await startGateway({ providers: [{ name: "vllm", kind: "vllm", api_base: modelBase, api_key: "", model: "big-model" }],
@@ -160,7 +193,7 @@ async function startGateway(cfg, tag) {
     await until(() => page.isVisible("#onboard-overlay"), "the wizard on a gateway with no provider");
     await atStep("Pick a provider");
     const p0 = await pills();
-    if (JSON.stringify(p0) !== JSON.stringify(["Provider", "Model", "Profile", "MCP", "Memory", "Safety", "Done"])) fail("steps: " + JSON.stringify(p0));
+    if (JSON.stringify(p0) !== JSON.stringify(["Provider", "Model", "Profile", "MCP", "Memory", "Voice", "Safety", "Done"])) fail("steps: " + JSON.stringify(p0));
     ok("no usable provider: the wizard opens by itself, steps " + p0.join(" › "));
 
     /* ---- provider ---- */
@@ -257,7 +290,7 @@ async function startGateway(cfg, tag) {
     await page.setInputFiles("#ob-kb-files", doc);
     await shot("5-memory.png");
     await next();
-    await atStep("Safety and background work");
+    await atStep("Reading aloud");
     const text = raw(A);
     c = JSON.parse(text);
     if (c.vector_search_enabled !== false || c.memory_distill_enabled !== true) fail("memory: " + JSON.stringify([c.vector_search_enabled, c.memory_distill_enabled]));
@@ -268,6 +301,32 @@ async function startGateway(cfg, tag) {
     const kbFile = path.join(A.home, "workspace", "kb-files", "notes-for-kb.md");
     await until(() => fs.existsSync(kbFile), "the document in workspace/kb-files");
     ok("Memory: saved through the memory route with the profile left out and ${OB_SECRET} kept; a fact setting; a document indexed");
+
+    /* ---- voice ---- */
+    await until(async () => (await page.locator("#ob-tts-voice option").count()) > 3, "the voices");
+    if ((await page.inputValue("#ob-tts-engine")) !== "auto") fail("the engine starts at " + await page.inputValue("#ob-tts-engine"));
+    if (!/stays off/.test(await page.textContent("#ob-tts-key-note"))) fail("no key: the note says " + await page.textContent("#ob-tts-key-note"));
+    await page.selectOption("#ob-tts-engine", "off");
+    if (await page.isVisible("#ob-tts-key") || await page.isVisible("#ob-tts-test")) fail("Off still shows the key and the test");
+    await page.selectOption("#ob-tts-engine", "auto");
+    await page.click("#ob-tts-test");
+    await until(async () => /Replicate API key/.test(await page.textContent("#ob-tts-note")), "the test without a key saying a key is needed");
+    if (ttsHits.length) fail("a test without a key called Replicate");
+    await page.fill("#ob-tts-key", RKEY);
+    await page.selectOption("#ob-tts-voice", "Calm_Woman");
+    await page.click("#ob-tts-test");
+    await until(async () => /^Playing/.test(await page.textContent("#ob-tts-note")), "the test voice playing, at " + await page.textContent("#ob-tts-note"));
+    if (ttsHits.length !== 1 || ttsHits[0].auth !== "Bearer " + RKEY || ttsHits[0].input.voice_id !== "Calm_Woman")
+      fail("what Replicate was asked: " + JSON.stringify(ttsHits.map(h => [h.auth.slice(0, 10), h.input.voice_id])));
+    if ((await page.inputValue("#ob-tts-key")) !== "" || !/saved in config\.json/.test(await page.textContent("#ob-tts-key-note"))) fail("the key field after saving");
+    if ((await page.content()).includes(RKEY)) fail("the page still holds the Replicate key");
+    await shot("5b-voice.png");
+    await next();
+    await atStep("Safety and background work");
+    c = disk(A);
+    if (!c.tts || c.tts.replicate_api_key !== RKEY || c.tts.voice !== "Calm_Woman" || "engine" in c.tts) fail("tts in config.json: " + JSON.stringify(c.tts));
+    if (c.profile !== "low-token" || !raw(A).includes("${OB_SECRET}")) fail("the voice save lost the profile or a ${VAR} marker");
+    ok("Voice: Off hides the key; no key says so without a call; a key and a voice are saved and the test plays through Replicate");
 
     /* ---- safety ---- */
     const vis = p => page.isVisible(`#ob-safety .ob-row[data-for="${p}"]`);
@@ -289,7 +348,7 @@ async function startGateway(cfg, tag) {
 
     /* ---- done ---- */
     const sum = await page.$$eval("#ob-summary li", ls => ls.map(l => l.textContent));
-    for (const k of ["Provider:", "Model:", "Profile:", "MCP servers:", "Memory:", "Knowledge base:", "Safety:"])
+    for (const k of ["Provider:", "Model:", "Profile:", "MCP servers:", "Memory:", "Knowledge base:", "Reading aloud:", "Safety:"])
       if (!sum.some(l => l.startsWith(k))) fail("the summary lacks " + k + " " + JSON.stringify(sum));
     if (!sum.some(l => /TOKENED_KEY where the gateway runs/.test(l))) fail("the summary does not say where the key comes from");
     if (!/next starts/.test(await page.textContent("#ob-restart-note"))) fail("no restart note");
@@ -360,6 +419,8 @@ async function startGateway(cfg, tag) {
     await page.click("#onboard-skip");
     await atStep("Memory and knowledge");
     await page.click("#onboard-skip");
+    await atStep("Reading aloud");
+    await page.click("#onboard-skip");
     await atStep("Safety and background work");
     const rw = '[data-path="sandbox.restrict_to_workspace"]';
     if (!(await page.isChecked(rw))) fail("security's restrict-to-workspace not shown on");
@@ -406,6 +467,8 @@ async function startGateway(cfg, tag) {
     if (await page.isChecked("#ob-mem-vector")) fail("the profile's search off is shown on");
     const memBefore = disk(B);
     await next();
+    await atStep("Reading aloud");
+    await page.click("#onboard-skip");
     await atStep("Safety and background work");
     c = disk(B);
     if ("rerank_backend" in c || "rerank_search_enabled" in c) fail("the profile's reranking was written into config.json: " + JSON.stringify([c.rerank_search_enabled, c.rerank_backend]));
@@ -445,7 +508,7 @@ async function startGateway(cfg, tag) {
     await fr.click("#onboard-next");
     await fStep("Pick a model");
     if ((disk(D).providers || [])[0]?.api_base !== modelBase) fail("the desktop's setup did not save the provider");
-    for (const t of ["Pick a profile", "Add MCP servers", "Memory and knowledge", "Safety and background work", "You're set"]) {
+    for (const t of ["Pick a profile", "Add MCP servers", "Memory and knowledge", "Reading aloud", "Safety and background work", "You're set"]) {
       await fr.click("#onboard-skip");
       await fStep(t);
     }
@@ -477,7 +540,7 @@ async function startGateway(cfg, tag) {
     if (await page.isVisible("#onboard-next")) fail("the closed page still has the wizard's buttons");
     await page.goto(D.base + "/?setup=fmx-desktop");
     await until(async () => (await page.textContent("#ob-step-h")) === "Pick a provider", "the wizard alone again");
-    for (const t of ["Pick a model", "Pick a profile", "Add MCP servers", "Memory and knowledge", "Safety and background work", "You're set"]) {
+    for (const t of ["Pick a model", "Pick a profile", "Add MCP servers", "Memory and knowledge", "Reading aloud", "Safety and background work", "You're set"]) {
       await page.click("#onboard-skip");
       await until(async () => (await page.textContent("#ob-step-h")) === t, "the hosted wizard at " + t);
     }
@@ -498,5 +561,6 @@ async function startGateway(cfg, tag) {
     for (const g of [A, B, C, D]) { g.proc.kill(); fs.rmSync(g.home, { recursive: true, force: true }); }
     modelSrv.close();
     hubSrv.close();
+    ttsSrv.close();
   }
 })();

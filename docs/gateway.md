@@ -68,6 +68,8 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/config` | PUT | Replace `config.json` with the body, checked by parsing it as a config first. A secret sent back as `•••` keeps its saved value (list entries are matched by `name`, cron jobs by `id`); any other value replaces it. The provider, model, fallback and router settings apply at once, and so does every MCP server change when no turn is running (else when the running turns end: `mcp.pending` is true): the answer's `mcp` says which servers `connected` (added, turned on or changed) and which `stopped` (turned off or removed); `restart` lists any only under `--no-mcp`. The rest applies at the next restart. |
 | `/v1/profiles` | GET | The profiles there are to pick, for the web UI's setup: `profiles` (`name`, `description`, `builtin`, and `layers`, each body its `_inherits` chain applies in order, its secrets masked as `/v1/config` masks them; `error` when one can't be resolved), `active` (the profile this gateway runs with) and `saved` (the one `config.json` picks; empty for none, which is `stock`). |
 | `/v1/onboarding` | GET, POST | Whether setup was done and a provider can be used: `done`, `done_at`, `by` (from `config.json`'s `onboarding`, written by `pasclaw onboard` and each client's setup) and `usable` (a provider this gateway has can be called: of a kind that needs no key, or with a key that is not an unset `${VAR}`). Every client opens setup by itself only when neither holds. POST `{"by": "<client>"}` records setup done by that client (`web`, `desktop`, `studio`, `fmx-desktop`; lower case, digits and `-`). |
+| `/v1/tts` | GET, POST | Reading aloud. GET: what would speak a reply now: `engine` (`replicate` or `off`), `setting` (what `config.json` says; empty is automatic), `available`, `reason` (why not, in words for a person), `has_key`, `key_source` (`config.json` or `env:REPLICATE_API_TOKEN`; never the key), `voice`, `voices`. POST `{"text", "voice"?}`: the text as an audio file (`audio/mpeg`). The text is cleaned for speaking first: code blocks become "Code omitted.", markdown marks and link targets go, a bare URL is said as "link", and a very long reply is cut at a sentence (6,000 characters). 400 nothing to say, 503 no engine set up or the key refused (with the reason), 502 the voice service failed (with its error). See [Reading aloud](#reading-aloud). |
+| `/v1/tts/config` | POST | Set reading aloud: `{"engine"?: "auto"\|"replicate"\|"off", "voice"?, "replicate_api_key"?}`. Only the fields sent change. Saved to `config.json`'s `tts` and in use at once; answers with the new status. |
 | `/v1/fs?path=…` | GET | Directory listing (entries with `name`, `size`, `dir` and `mtime`, the modified time in Unix seconds); defaults to `$PASCLAW_HOME/workspace`. A relative `path` here and on the routes below means the agent's workspace, as it does for the file tools, so the chat's Files menu gets the file `write_file("out.txt")` wrote; the listing reports its `path`, `workspace_root` and `cwd_root` absolute. |
 | `/v1/fs/read?path=…` | GET | File contents capped at 256 KB; `truncated` flag on response. |
 | `/v1/uploads?session=<chat>&name=<file>` | POST | A chat attachment: the body is the file's raw bytes (`application/octet-stream`). Saved in the workspace the file tools use at `uploads/<chat>/<name>`; answers `{"path", "name", "bytes"}` with that workspace-relative path. The name and the chat are each cut to one plain path segment (letters, digits, `.`, `-`, `_`: `My Clip (1).mp4` is saved as `My_Clip_1.mp4`, `../../x` as `x`; no dotfiles, no Windows device names), the target must lie inside the workspace before and after symlinks are resolved (403 otherwise), an existing file is never overwritten (`clip-2.mp4`), and the body is capped at 64 MB (413). 400 for an empty body or no `name`. The web UI's and the desktop's chat composers send every file that is not text here. |
@@ -121,10 +123,34 @@ The web UI's `pasclaw onboard`, a step at a time. It opens by itself when no pro
 3. **Profile** — the profiles from `/v1/profiles`: **stock** first, marked Recommended (PasClaw's defaults, the ones its benchmark runs settled on; the same as no profile), then `baseline`, `low-token`, `security`, `max-build`, `all-on` and your own, each with what it sets; or **Customize each setting**, which takes the profile out and adds a step for the loop-shaping and tool switches. `config.json` wins over a profile, so when it sets one of the picked profile's settings its own way the step says which, and clears them so the profile's apply (on by default).
 4. **MCP servers** — the pasclaw.dev directory's servers, to add; one with a key reads it from a `${VAR}` named in the summary, one that signs in does so from the MCP tab. Whether MCP tools wait behind `tool_search`.
 5. **Memory** — semantic memory search and reranking (`/v1/memory/provision`, which starts the model downloads), distilling facts, and documents to upload to the knowledge base.
-6. **Safety** — where commands run (and the Docker image), restricting the file tools to the workspace, edit checkpoints, usage counters, the heartbeat and its interval.
-7. **Done** — what was saved, and what waits for the gateway's next start (the profile and the settings outside the provider, model, router and MCP servers).
+6. **Voice** — reading replies aloud: the engine (automatic, Replicate, off), a Replicate API key, the voice, and **Save and test the voice**, which plays a sentence. See [Reading aloud](#reading-aloud).
+7. **Safety** — where commands run (and the Docker image), restricting the file tools to the workspace, edit checkpoints, usage counters, the heartbeat and its interval.
+8. **Done** — what was saved, and what waits for the gateway's next start (the profile and the settings outside the provider, model, router and MCP servers).
 
 Every setting is shown as it is in effect — `config.json`'s own value, else the profile's, else the default — and written only when changed, so one left alone stays with the profile. Under a profile, a setting turned back to PasClaw's default can't be held by `config.json` (a key at its default is left out of the file), so the profile's value stays; the summary says when that happened.
+
+### Reading aloud
+
+Each reply in the Chat tab has a **speak** button (beside copy and regenerate); it plays the reply and becomes **stop** while it plays. The FireMonkey desktop's chat windows and Studio's chat have a **Speak** button beside Send, which reads the last reply. All of them call `POST /v1/tts`, so one setting decides the voice for every client.
+
+The voice engine is a setting because there will be more than one. The first is [MiniMax Speech 2.8 Turbo on Replicate](https://replicate.com/minimax/speech-2.8-turbo):
+
+```json
+"tts": {
+  "engine": "",
+  "voice": "Wise_Woman",
+  "replicate_api_key": "r8_..."
+}
+```
+
+- `engine`: empty is automatic (Replicate when a key is there, otherwise off), `replicate`, or `off`.
+- `replicate_api_key`: a secret like a provider's key (masked in `GET /v1/config`, kept when the masked value is sent back). Without it, `REPLICATE_API_TOKEN` from the gateway's environment is used. The Replicate MCP server's sign-in is separate and is not used for this.
+- `voice`: a MiniMax voice id (`Wise_Woman`, `Deep_Voice_Man`, `Calm_Woman`, `Friendly_Person`, ...; `GET /v1/tts` lists the built-in ones). A cloned voice's id works too.
+- `replicate_base_url`: only for a proxy; `REPLICATE_API_BASE` does the same.
+
+Set it in setup's **Voice** step, in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/tts/config`; each takes effect without a restart. With no key the button says "no voice" and its tooltip says why.
+
+What is read aloud is sent to Replicate, and each reading is billed to that Replicate account. Nothing is sent until a speak button is pressed: replies are not read automatically.
 
 ## OpenAI-compatible client
 

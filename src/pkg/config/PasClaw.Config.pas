@@ -470,6 +470,22 @@ type
     MaxResults: Integer;
   end;
 
+  (* TTTSConfig - reading replies aloud ("tts" in config.json). One setting
+     for every surface; PasClaw.TTS does the speaking.
+       Engine:  '' = automatic (replicate when a key is there, else off),
+                'replicate' or 'off'.
+       Voice:   the voice id; '' = the engine's default.
+       ReplicateAPIKey:  a secret, masked on read like a provider's key.
+                         '' falls back to $REPLICATE_API_TOKEN.
+       ReplicateBaseURL: '' = https://api.replicate.com (or
+                         $REPLICATE_API_BASE); set for a proxy. *)
+  TTTSConfig = record
+    Engine:           string;
+    Voice:            string;
+    ReplicateAPIKey:  string;
+    ReplicateBaseURL: string;
+  end;
+
   (* TAutoRouterConfig -- task-difficulty router (UltraCode-Shim
      shape). When Enabled and EasyProvider names a configured
      provider, the agent classifies each user message as
@@ -817,6 +833,7 @@ type
        honoured when on; they appear alongside general-purpose. *)
     SubagentsEnabled: Boolean;
     WebSearch:  TWebSearchConfig;
+    TTS:        TTTSConfig;
     PromptCache: TPromptCacheConfig;
     (* Sender allowlist -- canonical PasClaw.Identity strings or
        wildcards ("slack:U123", "telegram:*", "*"). Channels call
@@ -1316,8 +1333,8 @@ const
    Restores every field MaskConfigSecretsJSON masks: providers[].api_key,
    mcp_servers[].env, channels[].target and decision_models.backends[].
    api_key (matched by name), crons[].channel_target (matched by id),
-   diagnostics.otel.headers (matched by header name), gateway.token and
-   web_search.api_key. Returns the merged JSON; raises on unparseable
+   diagnostics.otel.headers (matched by header name), gateway.token,
+   web_search.api_key and tts.replicate_api_key. Returns the merged JSON; raises on unparseable
    input. Exposed for tests. *)
 function RestoreMaskedConfigSecrets(const EditedJSON, CurrentJSON: string): string;
 
@@ -1330,8 +1347,8 @@ function MaskMCPArgs(const Cmd, Args: string): string;
 
 (* The read side of the same contract: a config JSON with every populated
    secret -- providers[].api_key, mcp_servers[].env, gateway.token,
-   web_search.api_key, decision_models.backends[].api_key, channels[].
-   target, crons[].channel_target and the values of diagnostics.otel.
+   web_search.api_key, tts.replicate_api_key, decision_models.backends[].
+   api_key, channels[].target, crons[].channel_target and the values of diagnostics.otel.
    headers -- replaced by MaskedSecretPlaceholder, and nothing
    else changed. What the gateway's GET /v1/config serves, and what
    `pasclaw backup` puts in the archive as config.redacted.json: enough to
@@ -1564,6 +1581,10 @@ begin
   WebSearch.APIKey     := '';
   WebSearch.BaseURL    := '';
   WebSearch.MaxResults := 5;
+  TTS.Engine           := '';
+  TTS.Voice            := '';
+  TTS.ReplicateAPIKey  := '';
+  TTS.ReplicateBaseURL := '';
   PromptCache.Enabled  := True;  { default-on; see TPromptCacheConfig comment }
   PromptCache.TTL      := '1h';  { 1h cache hits well across back-to-back runs (bench/swe/results/ablation.md). 5m was the historical default; 1h is one of the six zero-prompt-cost behavioral toggles the bench identified as a free upgrade. }
   VaultToolsEnabled    := False; { off by default per the bench-grounded "stock = lean-edit shape" verdict (bench/swe/README.md). Vault entries are never called across the bench's 45+ cells -- the model has them as training data. Onboarding asks (default Y for operators who DO use the vault). }
@@ -1948,6 +1969,17 @@ begin
       Tmp.PutStr('base_url',    WebSearch.BaseURL);
       Tmp.PutInt('max_results', WebSearch.MaxResults);
       Root.PutObject('web_search', Tmp);
+    end;
+
+    if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
+       or (TTS.ReplicateBaseURL <> '') then
+    begin
+      Tmp := TJsonObject.Create;
+      if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
+      if TTS.Voice <> '' then Tmp.PutStr('voice', TTS.Voice);
+      if TTS.ReplicateAPIKey <> '' then Tmp.PutStr('replicate_api_key', TTS.ReplicateAPIKey);
+      if TTS.ReplicateBaseURL <> '' then Tmp.PutStr('replicate_base_url', TTS.ReplicateBaseURL);
+      Root.PutObject('tts', Tmp);
     end;
 
     { Only emit prompt_cache when non-default -- keeps stock configs
@@ -2774,6 +2806,17 @@ begin
       WebSearch.APIKey     := Obj.GetStr('api_key',     WebSearch.APIKey);
       WebSearch.BaseURL    := Obj.GetStr('base_url',    WebSearch.BaseURL);
       WebSearch.MaxResults := Obj.GetInt('max_results', WebSearch.MaxResults);
+    finally
+      Obj.Free;
+    end;
+
+    Obj := Root.ChildObject('tts');
+    if Obj <> nil then
+    try
+      TTS.Engine           := Obj.GetStr('engine',             TTS.Engine);
+      TTS.Voice            := Obj.GetStr('voice',              TTS.Voice);
+      TTS.ReplicateAPIKey  := Obj.GetStr('replicate_api_key',  TTS.ReplicateAPIKey);
+      TTS.ReplicateBaseURL := Obj.GetStr('replicate_base_url', TTS.ReplicateBaseURL);
     finally
       Obj.Free;
     end;
@@ -3965,6 +4008,16 @@ begin
       Item.Free;
     end;
 
+    { tts.replicate_api_key: the voice service's key. }
+    Item := Root.ChildObject('tts');
+    if Item <> nil then
+    try
+      if Item.GetStr('replicate_api_key', '') <> '' then
+        Item.PutStr('replicate_api_key', MaskedSecretPlaceholder);
+    finally
+      Item.Free;
+    end;
+
     { decision_models.backends[].api_key: a decision model vendor's key. }
     Item := Root.ChildObject('decision_models');
     if Item <> nil then
@@ -4363,6 +4416,26 @@ begin
           end
           else
             EdGw.PutStr('api_key', '');
+        end;
+      finally
+        EdGw.Free;
+      end;
+
+      { tts.replicate_api_key -- single object. }
+      EdGw := Edited.ChildObject('tts');
+      if EdGw <> nil then
+      try
+        if IsMask(EdGw.GetStr('replicate_api_key', '')) then
+        begin
+          if Current <> nil then CurGw := Current.ChildObject('tts') else CurGw := nil;
+          if CurGw <> nil then
+          try
+            EdGw.PutStr('replicate_api_key', CurGw.GetStr('replicate_api_key', ''));
+          finally
+            CurGw.Free;
+          end
+          else
+            EdGw.PutStr('replicate_api_key', '');
         end;
       finally
         EdGw.Free;

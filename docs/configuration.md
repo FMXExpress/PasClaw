@@ -362,6 +362,21 @@ Each entry registers a `spawn(agent="<name>", prompt="...")` tool the parent age
 
 Env values win over `web_search.api_key` so secrets stay out of `config.json`.
 
+### Reading aloud (`tts`)
+
+```json
+"tts": { "engine": "", "voice": "Wise_Woman", "replicate_api_key": "${REPLICATE_API_TOKEN}" }
+```
+
+| Key | Meaning |
+|---|---|
+| `engine` | Empty: automatic (Replicate when a key is there, otherwise off). `replicate`, or `off`. |
+| `voice` | A MiniMax voice id. Empty uses `Wise_Woman`. |
+| `replicate_api_key` | The Replicate API key. Empty falls back to `REPLICATE_API_TOKEN` in the gateway's environment. Masked in `GET /v1/config`. |
+| `replicate_base_url` | Only for a proxy. Empty uses `REPLICATE_API_BASE`, else `https://api.replicate.com`. |
+
+The speak buttons in the web UI, the desktops and Studio all use this through `POST /v1/tts`. See [Gateway → Reading aloud](gateway.md#reading-aloud).
+
 ### Channels
 
 | Variable | Purpose |
