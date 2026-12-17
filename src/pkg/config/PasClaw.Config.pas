@@ -486,6 +486,19 @@ type
     ReplicateBaseURL: string;
   end;
 
+  (* TSTTConfig - speech to text ("stt" in config.json); PasClaw.STT does
+     the listening.
+       Engine:   '' = automatic (whisper when its model is downloaded,
+                 else replicate when there is a key, else off), 'whisper',
+                 'replicate' or 'off'.
+       Model:    the local Whisper model's name ('' = base.en).
+       Language: 'en', 'de', ... for a multilingual model ('' = English). *)
+  TSTTConfig = record
+    Engine:   string;
+    Model:    string;
+    Language: string;
+  end;
+
   (* TAutoRouterConfig -- task-difficulty router (UltraCode-Shim
      shape). When Enabled and EasyProvider names a configured
      provider, the agent classifies each user message as
@@ -834,6 +847,7 @@ type
     SubagentsEnabled: Boolean;
     WebSearch:  TWebSearchConfig;
     TTS:        TTTSConfig;
+    STT:        TSTTConfig;
     PromptCache: TPromptCacheConfig;
     (* Sender allowlist -- canonical PasClaw.Identity strings or
        wildcards ("slack:U123", "telegram:*", "*"). Channels call
@@ -1585,6 +1599,9 @@ begin
   TTS.Voice            := '';
   TTS.ReplicateAPIKey  := '';
   TTS.ReplicateBaseURL := '';
+  STT.Engine           := '';
+  STT.Model            := '';
+  STT.Language         := '';
   PromptCache.Enabled  := True;  { default-on; see TPromptCacheConfig comment }
   PromptCache.TTL      := '1h';  { 1h cache hits well across back-to-back runs (bench/swe/results/ablation.md). 5m was the historical default; 1h is one of the six zero-prompt-cost behavioral toggles the bench identified as a free upgrade. }
   VaultToolsEnabled    := False; { off by default per the bench-grounded "stock = lean-edit shape" verdict (bench/swe/README.md). Vault entries are never called across the bench's 45+ cells -- the model has them as training data. Onboarding asks (default Y for operators who DO use the vault). }
@@ -1980,6 +1997,15 @@ begin
       if TTS.ReplicateAPIKey <> '' then Tmp.PutStr('replicate_api_key', TTS.ReplicateAPIKey);
       if TTS.ReplicateBaseURL <> '' then Tmp.PutStr('replicate_base_url', TTS.ReplicateBaseURL);
       Root.PutObject('tts', Tmp);
+    end;
+
+    if (STT.Engine <> '') or (STT.Model <> '') or (STT.Language <> '') then
+    begin
+      Tmp := TJsonObject.Create;
+      if STT.Engine <> '' then Tmp.PutStr('engine', STT.Engine);
+      if STT.Model <> '' then Tmp.PutStr('model', STT.Model);
+      if STT.Language <> '' then Tmp.PutStr('language', STT.Language);
+      Root.PutObject('stt', Tmp);
     end;
 
     { Only emit prompt_cache when non-default -- keeps stock configs
@@ -2806,6 +2832,16 @@ begin
       WebSearch.APIKey     := Obj.GetStr('api_key',     WebSearch.APIKey);
       WebSearch.BaseURL    := Obj.GetStr('base_url',    WebSearch.BaseURL);
       WebSearch.MaxResults := Obj.GetInt('max_results', WebSearch.MaxResults);
+    finally
+      Obj.Free;
+    end;
+
+    Obj := Root.ChildObject('stt');
+    if Obj <> nil then
+    try
+      STT.Engine   := Obj.GetStr('engine',   STT.Engine);
+      STT.Model    := Obj.GetStr('model',    STT.Model);
+      STT.Language := Obj.GetStr('language', STT.Language);
     finally
       Obj.Free;
     end;

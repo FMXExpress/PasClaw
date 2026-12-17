@@ -1,0 +1,743 @@
+(*
+  PasClaw.STT - speech to text: audio in, the words out.
+
+  The other half of PasClaw.TTS, and built the same way: one function
+  behind one gateway route (POST /v1/stt), so the web UI's microphone
+  button, the desktops and Studio all hear through the same setting
+  ("stt" in config.json).
+
+  Engines:
+
+    whisper     OpenAI's Whisper, run in this process by PasClaw.Whisper on
+                the ONNX Runtime the memory embedder uses. Local: the audio
+                never leaves the machine. Needs a model, which
+                STTDownloadStart fetches from Hugging Face into
+                <home>/cache/localvector/models/whisper-<name>/ (tiny.en is about
+                150 MB, base.en 290 MB, small.en 970 MB).
+    replicate   vaibhavs10/incredibly-fast-whisper on Replicate
+                (replicate.com/vaibhavs10/incredibly-fast-whisper): Whisper
+                large-v3 on a GPU. Uses the Replicate API key reading
+                aloud uses (tts.replicate_api_key, else REPLICATE_API_TOKEN).
+                The audio is sent to Replicate.
+    off         never listen.
+    ''          automatic: whisper when its model is downloaded and the
+                runtime loads, else replicate when there is a key, else off.
+
+  Audio: the whisper engine reads WAV (any rate, any channel count); the
+  web UI's microphone button records exactly that. Anything else is
+  converted with ffmpeg when ffmpeg is on PATH, and refused with that
+  explanation when it is not.
+*)
+unit PasClaw.STT;
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$H+}
+
+interface
+
+uses
+  SysUtils, Classes,
+  PasClaw.Config;
+
+const
+  STTEngineWhisper   = 'whisper';
+  STTEngineReplicate = 'replicate';
+  STTEngineOff       = 'off';
+  STTDefaultModel    = 'base.en';
+  STTReplicateModel  = 'vaibhavs10/incredibly-fast-whisper';
+  { one request: about ten minutes of 16 kHz mono 16-bit WAV }
+  STTMaxAudioBytes   = 20 * 1024 * 1024;
+
+type
+  TSTTStatus = record
+    Engine:       string;    { the engine that would listen: whisper | replicate | off }
+    Setting:      string;    { what config says: '' (automatic), whisper, replicate, off }
+    Available:    Boolean;
+    Reason:       string;    { why not, in words for a person }
+    Model:        string;    { the whisper model's name }
+    ModelPresent: Boolean;
+    RuntimeOk:    Boolean;   { the ONNX Runtime loads }
+    HasKey:       Boolean;   { a Replicate key is there }
+    Language:     string;
+  end;
+
+{ What would listen right now, and if nothing would, why. Home is
+  PASCLAW_HOME: the models are under its cache. }
+function STTStatusOf(const S: TSTTConfig; const T: TTTSConfig; const Home: string): TSTTStatus;
+
+{ The status as JSON for GET /v1/stt: also the models there are to
+  download, which are present, and a download that is running. }
+function STTStatusJSON(const S: TSTTConfig; const T: TTTSConfig; const Home: string): string;
+
+(* Audio (a whole file, from the stream's current position) to text. Mime
+   is what the sender called it; Language '' uses the configured one. On
+   False, Err says why in words for a person and Status is the HTTP status
+   to answer with (400 bad audio, 503 not set up, 502 the engine failed). *)
+function Transcribe(const S: TSTTConfig; const T: TTTSConfig; const Home: string;
+  Audio: TStream; const Mime, Language: string;
+  out Text, Err: string; out Status: Integer): Boolean;
+
+(* Start downloading a whisper model (and the ONNX Runtime when it is not
+   loadable) in the background. False with Err when the name is not one
+   this knows or a download is already running. Progress is in
+   STTStatusJSON's "download". *)
+function STTDownloadStart(const Home, ModelName: string; out Err: string): Boolean;
+
+{ The folder a whisper model lives in. }
+function STTModelDir(const Home, ModelName: string): string;
+
+{ Whether Name is a model this can download. }
+function STTKnownModel(const Name: string): Boolean;
+
+implementation
+
+uses
+  StrUtils, SyncObjs,
+  PasClaw.JSON,
+  PasClaw.Utils,
+  PasClaw.Logger,
+  PasClaw.Platform,
+  PasClaw.Crypto.HMAC,          { BytesToBase64 }
+  PasClaw.Providers.HTTP,
+  PasClaw.Net.Download,
+  PasClaw.Memory.Provision,     { OrtLoadable }
+  {$IFNDEF MSWINDOWS}
+  PasClaw.Memory.OrtPosix,
+  {$ENDIF}
+  LocalVector.OrtProvision,
+  PasClaw.TTS,                  { the Replicate key and address }
+  PasClaw.Whisper;
+
+type
+  TModelEntry = record
+    Name, Repo, Note: string;
+    MB: Integer;
+  end;
+
+const
+  HFBase = 'https://huggingface.co/';
+  Catalog: array[0..5] of TModelEntry = (
+    (Name: 'tiny.en';  Repo: 'onnx-community/whisper-tiny.en';  Note: 'English, fastest';            MB: 150),
+    (Name: 'base.en';  Repo: 'onnx-community/whisper-base.en';  Note: 'English, a good default';     MB: 290),
+    (Name: 'small.en'; Repo: 'onnx-community/whisper-small.en'; Note: 'English, most accurate here'; MB: 970),
+    (Name: 'tiny';     Repo: 'onnx-community/whisper-tiny';     Note: 'Many languages, fastest';     MB: 150),
+    (Name: 'base';     Repo: 'onnx-community/whisper-base';     Note: 'Many languages';              MB: 290),
+    (Name: 'small';    Repo: 'onnx-community/whisper-small';    Note: 'Many languages, most accurate here'; MB: 970));
+  ModelFiles: array[0..5] of string = (
+    'config.json', 'generation_config.json', 'vocab.json', 'added_tokens.json',
+    'onnx/encoder_model.onnx', 'onnx/decoder_model.onnx');
+
+var
+  Lock: TCriticalSection;
+  { the loaded model: one at a time, replaced when the setting changes }
+  Loaded: TWhisperModel = nil;
+  { the download job }
+  DlActive: Boolean = False;
+  DlName, DlStep, DlError: string;
+
+{ where the memory models and the ONNX Runtime live too (PasClaw.Memory.Provision) }
+function CacheDir(const Home: string): string;
+begin
+  Result := JoinPath(JoinPath(Home, 'cache'), 'localvector');
+end;
+
+function FindModel(const Name: string; out E: TModelEntry): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Catalog) do
+    if SameText(Catalog[I].Name, Trim(Name)) then
+    begin
+      E := Catalog[I];
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function STTKnownModel(const Name: string): Boolean;
+var
+  E: TModelEntry;
+begin
+  Result := FindModel(Name, E);
+end;
+
+function ModelName(const S: TSTTConfig): string;
+begin
+  Result := LowerCase(Trim(S.Model));
+  if Result = '' then Result := STTDefaultModel;
+end;
+
+function STTModelDir(const Home, ModelName: string): string;
+var
+  N: string;
+  I: Integer;
+begin
+  { a name, never a path }
+  N := '';
+  for I := 1 to Length(ModelName) do
+    if CharInSet(ModelName[I], ['a'..'z', 'A'..'Z', '0'..'9', '.', '-', '_']) then
+      N := N + ModelName[I];
+  if (N = '') or (Pos('..', N) > 0) then N := STTDefaultModel;
+  Result := JoinPath(JoinPath(CacheDir(Home), 'models'), 'whisper-' + LowerCase(N));
+end;
+
+function ModelPresent(const Home, Name: string): Boolean;
+var
+  Why: string;
+begin
+  Result := WhisperModelUsable(STTModelDir(Home, Name), Why);
+end;
+
+{ ---------------------------------------------------------------- status -- }
+
+function STTStatusOf(const S: TSTTConfig; const T: TTTSConfig; const Home: string): TSTTStatus;
+var
+  TS: TTTSStatus;
+begin
+  Result := Default(TSTTStatus);
+  Result.Setting := LowerCase(Trim(S.Engine));
+  Result.Model := ModelName(S);
+  Result.Language := LowerCase(Trim(S.Language));
+  Result.ModelPresent := ModelPresent(Home, Result.Model);
+  Result.RuntimeOk := Result.ModelPresent and OrtLoadable(Home);
+  TS := TTSStatusOf(T);
+  Result.HasKey := TS.HasKey;
+  Result.Engine := STTEngineOff;
+
+  if Result.Setting = STTEngineOff then
+  begin
+    Result.Reason := 'Speech to text is turned off.';
+    Exit;
+  end;
+  if (Result.Setting <> '') and (Result.Setting <> STTEngineWhisper) and
+     (Result.Setting <> STTEngineReplicate) then
+  begin
+    Result.Reason := 'This PasClaw has no speech-to-text engine called "' +
+      Result.Setting + '" (it has: whisper, replicate).';
+    Exit;
+  end;
+
+  if (Result.Setting = STTEngineWhisper) or (Result.Setting = '') then
+  begin
+    if Result.ModelPresent and Result.RuntimeOk then
+    begin
+      Result.Engine := STTEngineWhisper;
+      Result.Available := True;
+      Exit;
+    end;
+    if Result.Setting = STTEngineWhisper then
+    begin
+      if not Result.ModelPresent then
+        Result.Reason := 'The Whisper model "' + Result.Model + '" is not downloaded yet: ' +
+          'download it in setup (Voice), or choose another engine.'
+      else
+        Result.Reason := 'The Whisper model is there but the ONNX Runtime did not load: ' +
+          'download it in setup (Voice), or install onnxruntime.';
+      Exit;
+    end;
+  end;
+
+  if Result.HasKey then
+  begin
+    Result.Engine := STTEngineReplicate;
+    Result.Available := True;
+    Exit;
+  end;
+  if Result.Setting = STTEngineReplicate then
+    Result.Reason := 'Speech to text on Replicate needs a Replicate API key: add one in ' +
+      'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
+  else
+    Result.Reason := 'Speech to text needs a Whisper model (download one in setup, under ' +
+      'Voice) or a Replicate API key.';
+end;
+
+function STTStatusJSON(const S: TSTTConfig; const T: TTTSConfig; const Home: string): string;
+var
+  St: TSTTStatus;
+  O, M, D: TJsonObject;
+  A: TJsonArray;
+  I: Integer;
+begin
+  St := STTStatusOf(S, T, Home);
+  O := TJsonObject.Create;
+  try
+    O.PutStr ('engine',        St.Engine);
+    O.PutStr ('setting',       St.Setting);
+    O.PutBool('available',     St.Available);
+    O.PutStr ('reason',        St.Reason);
+    O.PutStr ('model',         St.Model);
+    O.PutBool('model_present', St.ModelPresent);
+    O.PutBool('runtime_ok',    St.RuntimeOk);
+    O.PutBool('has_key',       St.HasKey);
+    O.PutStr ('language',      St.Language);
+    if St.Engine = STTEngineReplicate then
+      O.PutStr('sends_to', 'Replicate (' + STTReplicateModel + ')')
+    else
+      O.PutStr('sends_to', '');
+    A := TJsonArray.Create;
+    for I := 0 to High(Catalog) do
+    begin
+      M := TJsonObject.Create;
+      M.PutStr ('name', Catalog[I].Name);
+      M.PutStr ('note', Catalog[I].Note);
+      M.PutInt ('mb', Catalog[I].MB);
+      M.PutBool('present', ModelPresent(Home, Catalog[I].Name));
+      A.AddObject(M);
+    end;
+    O.PutArray('models', A);
+    A := TJsonArray.Create;
+    A.AddStr(STTEngineWhisper);
+    A.AddStr(STTEngineReplicate);
+    A.AddStr(STTEngineOff);
+    O.PutArray('engines', A);
+    D := TJsonObject.Create;
+    Lock.Acquire;
+    try
+      D.PutBool('active', DlActive);
+      D.PutStr ('model',  DlName);
+      D.PutStr ('step',   DlStep);
+      D.PutStr ('error',  DlError);
+    finally
+      Lock.Release;
+    end;
+    O.PutObject('download', D);
+    Result := O.ToJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+{ -------------------------------------------------------------- download -- }
+
+type
+  TDlThread = class(TThread)
+  private
+    FHome: string;
+    FEntry: TModelEntry;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure DlSet(const Step, Error: string; Active: Boolean);
+begin
+  Lock.Acquire;
+  try
+    DlStep := Step;
+    DlError := Error;
+    DlActive := Active;
+  finally
+    Lock.Release;
+  end;
+end;
+
+procedure TDlThread.Execute;
+var
+  Dir, Part, Dest, Cache: string;
+  I: Integer;
+  {$IFNDEF MSWINDOWS}
+  Msg: string;
+  {$ENDIF}
+begin
+  try
+    Cache := CacheDir(FHome);
+    ForceDirectories(Cache);
+    if not OrtLoadable(FHome) then
+    begin
+      DlSet('ONNX Runtime', '', True);
+      {$IFNDEF MSWINDOWS}
+      EnsurePosixOrt(Cache, Msg);
+      {$ENDIF}
+      try
+        EnsureOnnxRuntime(Cache, {AAllowDownload=} True, {AVerbose=} False);
+      except
+        on E: Exception do LogWarn('stt: onnxruntime: %s', [E.Message]);
+      end;
+    end;
+    Dir := STTModelDir(FHome, FEntry.Name);
+    ForceDirectories(JoinPath(Dir, 'onnx'));
+    for I := 0 to High(ModelFiles) do
+    begin
+      Dest := JoinPath(Dir, StringReplace(ModelFiles[I], '/', PathDelim, [rfReplaceAll]));
+      if FileExists(Dest) then Continue;       { a download picked up again }
+      DlSet(Format('%s (%d of %d)', [ModelFiles[I], I + 1, Length(ModelFiles)]), '', True);
+      Part := Dest + '.part';
+      DownloadURLToFile(HFBase + FEntry.Repo + '/resolve/main/' + ModelFiles[I], Part, 'pasclaw');
+      if FileExists(Dest) then SysUtils.DeleteFile(Dest);
+      if not RenameFile(Part, Dest) then
+        raise Exception.Create('could not put ' + ModelFiles[I] + ' in place');
+    end;
+    if not OrtLoadable(FHome) then
+      DlSet('', 'The model is downloaded, but the ONNX Runtime is not loadable: install it ' +
+            '(Debian: apt install libonnxruntime-dev; macOS: brew install onnxruntime).', False)
+    else
+      DlSet('done', '', False);
+    LogInfo('stt: whisper model %s is in %s', [FEntry.Name, Dir]);
+  except
+    on E: Exception do
+    begin
+      DlSet('', E.Message, False);
+      LogWarn('stt: model download failed: %s', [E.Message]);
+    end;
+  end;
+end;
+
+function STTDownloadStart(const Home, ModelName: string; out Err: string): Boolean;
+var
+  E: TModelEntry;
+  Th: TDlThread;
+begin
+  Result := False;
+  Err := '';
+  if not FindModel(ModelName, E) then
+  begin
+    Err := 'There is no Whisper model called "' + ModelName + '" to download.';
+    Exit;
+  end;
+  Lock.Acquire;
+  try
+    if DlActive then
+    begin
+      Err := 'A model download is already running (' + DlName + ').';
+      Exit;
+    end;
+    DlActive := True;
+    DlName := E.Name;
+    DlStep := 'starting';
+    DlError := '';
+  finally
+    Lock.Release;
+  end;
+  Th := TDlThread.Create(True);
+  Th.FHome := Home;
+  Th.FEntry := E;
+  Th.FreeOnTerminate := True;
+  Th.Start;
+  Result := True;
+end;
+
+{ --------------------------------------------------------------- whisper -- }
+
+function IsWav(const B: TBytes): Boolean;
+begin
+  Result := (Length(B) >= 12) and (B[0] = Ord('R')) and (B[1] = Ord('I')) and
+            (B[2] = Ord('F')) and (B[3] = Ord('F')) and (B[8] = Ord('W')) and
+            (B[9] = Ord('A')) and (B[10] = Ord('V')) and (B[11] = Ord('E'));
+end;
+
+function OnPath(const Exe: string): Boolean;
+var
+  P: string;
+begin
+  P := SysUtils.GetEnvironmentVariable('PATH');
+  Result := (FileSearch(Exe, P) <> '') {$IFDEF MSWINDOWS} or (FileSearch(Exe + '.exe', P) <> '') {$ENDIF};
+end;
+
+(* Audio that is not WAV, made WAV by ffmpeg. False when there is no
+   ffmpeg or it could not read the file. *)
+function ToWavWithFfmpeg(var B: TBytes; out Err: string): Boolean;
+var
+  Tmp, InF, OutF, Output: string;
+  Args: TStringList;
+  F: TFileStream;
+  Code: Integer;
+begin
+  Result := False;
+  Err := '';
+  if not OnPath('ffmpeg') then
+  begin
+    Err := 'That audio is not a WAV file, and there is no ffmpeg here to convert it. ' +
+           'Send WAV (the web UI''s microphone button does).';
+    Exit;
+  end;
+  Tmp := IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-stt-' +
+         IntToStr(GetTickCount64) + '-' + IntToStr(Random(1000000));
+  InF := Tmp + '.in';
+  OutF := Tmp + '.wav';
+  try
+    F := TFileStream.Create(InF, fmCreate);
+    try
+      if Length(B) > 0 then F.WriteBuffer(B[0], Length(B));
+    finally
+      F.Free;
+    end;
+    Args := TStringList.Create;
+    try
+      Args.Add('-nostdin'); Args.Add('-y'); Args.Add('-loglevel'); Args.Add('error');
+      Args.Add('-i'); Args.Add(InF);
+      Args.Add('-ac'); Args.Add('1'); Args.Add('-ar'); Args.Add('16000');
+      Args.Add('-f'); Args.Add('wav'); Args.Add(OutF);
+      Code := RunArgvCapture('ffmpeg', Args, '', Output, 120000);
+    finally
+      Args.Free;
+    end;
+    if (Code <> 0) or not FileExists(OutF) then
+    begin
+      Err := 'That audio could not be read (ffmpeg did not recognise it). Send WAV.';
+      Exit;
+    end;
+    F := TFileStream.Create(OutF, fmOpenRead or fmShareDenyWrite);
+    try
+      SetLength(B, F.Size);
+      if F.Size > 0 then F.ReadBuffer(B[0], F.Size);
+    finally
+      F.Free;
+    end;
+    Result := True;
+  finally
+    if FileExists(InF) then SysUtils.DeleteFile(InF);
+    if FileExists(OutF) then SysUtils.DeleteFile(OutF);
+  end;
+end;
+
+function TranscribeWhisper(const Home, Model, Language: string; var B: TBytes;
+  out Text, Err: string; out Status: Integer): Boolean;
+var
+  Mem: TBytesStream;
+  Samples: TSamples;
+  Dir: string;
+  M: TWhisperModel;
+begin
+  Result := False;
+  Text := '';
+  Status := 400;
+  if not IsWav(B) and not ToWavWithFfmpeg(B, Err) then Exit;
+  Mem := TBytesStream.Create(B);
+  try
+    if not LoadWav(Mem, Samples, Err) then
+    begin
+      Err := 'Could not read the audio: ' + Err + '.';
+      Exit;
+    end;
+  finally
+    Mem.Free;
+  end;
+  if Length(Samples) < WhisperSampleRate div 10 then
+  begin
+    Err := 'That recording is too short to hold a word.';
+    Exit;
+  end;
+  Status := 502;
+  Dir := STTModelDir(Home, Model);
+  try
+    EnsureOnnxRuntime(CacheDir(Home), {AAllowDownload=} False, {AVerbose=} False);
+    { the model object under the lock; the transcription outside it (the
+      model serialises its own calls) }
+    Lock.Acquire;
+    try
+      if (Loaded <> nil) and not SameText(Loaded.Dir, Dir) then FreeAndNil(Loaded);
+      if Loaded = nil then Loaded := TWhisperModel.Create(Dir);
+      M := Loaded;
+    finally
+      Lock.Release;
+    end;
+    Text := M.Transcribe(Samples, Language, False);
+    Status := 200;
+    Result := True;
+  except
+    on E: Exception do
+      Err := 'Whisper could not transcribe that: ' + E.Message;
+  end;
+end;
+
+{ ------------------------------------------------------------- replicate -- }
+
+function ReplicateText(const Body: string; out State, Text_, PollURL, PredErr: string): Boolean;
+var
+  O, Sub: TJsonObject;
+begin
+  State := ''; Text_ := ''; PollURL := ''; PredErr := '';
+  Result := False;
+  O := JsonTryParse(Body);
+  if O = nil then Exit;
+  try
+    State := O.GetStr('status', '');
+    PredErr := O.GetStr('error', '');
+    if PredErr = '' then PredErr := O.GetStr('detail', '');
+    Sub := O.ChildObject('output');
+    if Sub <> nil then
+    try
+      Text_ := Sub.GetStr('text', '');
+    finally
+      Sub.Free;
+    end
+    else
+      Text_ := O.GetStr('output', '');
+    Sub := O.ChildObject('urls');
+    if Sub <> nil then
+    try
+      PollURL := Sub.GetStr('get', '');
+    finally
+      Sub.Free;
+    end;
+    Result := (State <> '') or (PredErr <> '');
+  finally
+    O.Free;
+  end;
+end;
+
+function HttpsOrLocal(const Url: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Url);
+  Result := (Copy(L, 1, 8) = 'https://') or (Copy(L, 1, 17) = 'http://127.0.0.1:') or
+            (Copy(L, 1, 17) = 'http://localhost:');
+end;
+
+function TranscribeReplicate(const T: TTTSConfig; const B: TBytes; const Mime, Language: string;
+  out Text, Err: string; out Status: Integer): Boolean;
+var
+  Key, Src, Base, Version, State, PollURL, PredErr, M: string;
+  R: THTTPResult;
+  O, Sub, Input: TJsonObject;
+  Waited: Integer;
+begin
+  Result := False;
+  Text := '';
+  Status := 502;
+  Key := TTSReplicateKey(T, Src);
+  Base := TTSReplicateBase(T);
+
+  { a community model is run by its version: ask which is current }
+  R := GetJSONURL(Base + '/v1/models/' + STTReplicateModel,
+                  [MakeHeader('Authorization', 'Bearer ' + Key)], 30);
+  if R.StatusCode <= 0 then
+  begin
+    Err := 'Could not reach Replicate: ' + R.ErrorMsg;
+    Exit;
+  end;
+  if (R.StatusCode = 401) or (R.StatusCode = 403) then
+  begin
+    Status := 503;
+    Err := 'Replicate did not accept the API key (' + Src + ').';
+    Exit;
+  end;
+  Version := '';
+  O := JsonTryParse(R.Body);
+  if O <> nil then
+  try
+    Sub := O.ChildObject('latest_version');
+    if Sub <> nil then
+    try
+      Version := Sub.GetStr('id', '');
+    finally
+      Sub.Free;
+    end;
+  finally
+    O.Free;
+  end;
+  if Version = '' then
+  begin
+    Err := Format('Replicate answered %d without a version of %s to run.', [R.StatusCode, STTReplicateModel]);
+    Exit;
+  end;
+
+  M := Trim(Mime);
+  if (M = '') or (Pos('/', M) = 0) then M := 'audio/wav';
+  if Pos(';', M) > 0 then M := Trim(Copy(M, 1, Pos(';', M) - 1));
+  O := TJsonObject.Create;
+  try
+    O.PutStr('version', Version);
+    Input := TJsonObject.Create;
+    Input.PutStr('audio', 'data:' + M + ';base64,' + BytesToBase64(B));
+    Input.PutStr('task', 'transcribe');
+    if Trim(Language) <> '' then Input.PutStr('language', LowerCase(Trim(Language)));
+    Input.PutInt('batch_size', 24);
+    O.PutObject('input', Input);
+    R := PostJSON(Base + '/v1/predictions', O.ToJSON,
+                  [MakeHeader('Authorization', 'Bearer ' + Key), MakeHeader('Prefer', 'wait')], 90);
+  finally
+    O.Free;
+  end;
+  if R.StatusCode <= 0 then
+  begin
+    Err := 'Could not reach Replicate: ' + R.ErrorMsg;
+    Exit;
+  end;
+  if not ReplicateText(R.Body, State, Text, PollURL, PredErr) then
+  begin
+    Err := Format('Replicate answered %d with something that is not a prediction.', [R.StatusCode]);
+    Exit;
+  end;
+  if (R.StatusCode < 200) or (R.StatusCode >= 300) then
+  begin
+    Err := Format('Replicate answered %d', [R.StatusCode]) + IfThen(PredErr <> '', ': ' + PredErr, '.');
+    Exit;
+  end;
+  { a cold model takes longer than "Prefer: wait" holds the request }
+  Waited := 0;
+  while (State <> 'succeeded') and (State <> 'failed') and (State <> 'canceled') and
+        (PollURL <> '') and HttpsOrLocal(PollURL) and (Waited < 240000) do
+  begin
+    Sleep(1000);
+    Inc(Waited, 1000);
+    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)], 30);
+    if not ReplicateText(R.Body, State, Text, PollURL, PredErr) then Break;
+  end;
+  if State <> 'succeeded' then
+  begin
+    if PredErr <> '' then Err := 'Replicate could not transcribe it: ' + PredErr
+    else Err := 'Replicate did not finish in time (status: ' + State + ').';
+    Text := '';
+    Exit;
+  end;
+  Text := Trim(Text);
+  Status := 200;
+  Result := True;
+end;
+
+{ ------------------------------------------------------------ transcribe -- }
+
+function Transcribe(const S: TSTTConfig; const T: TTTSConfig; const Home: string;
+  Audio: TStream; const Mime, Language: string;
+  out Text, Err: string; out Status: Integer): Boolean;
+var
+  St: TSTTStatus;
+  B: TBytes;
+  N: Int64;
+  Lang: string;
+begin
+  Result := False;
+  Text := '';
+  Err := '';
+  St := STTStatusOf(S, T, Home);
+  if not St.Available then
+  begin
+    Status := 503;
+    Err := St.Reason;
+    Exit;
+  end;
+  N := Audio.Size - Audio.Position;
+  if N <= 0 then
+  begin
+    Status := 400;
+    Err := 'There is no audio in that request.';
+    Exit;
+  end;
+  if N > STTMaxAudioBytes then
+  begin
+    Status := 400;
+    Err := Format('That recording is too large (%d MB; the limit is %d MB).',
+                  [N div (1024 * 1024), STTMaxAudioBytes div (1024 * 1024)]);
+    Exit;
+  end;
+  SetLength(B, N);
+  Audio.ReadBuffer(B[0], N);
+  Lang := LowerCase(Trim(Language));
+  if Lang = '' then Lang := St.Language;
+  if St.Engine = STTEngineWhisper then
+    Result := TranscribeWhisper(Home, St.Model, Lang, B, Text, Err, Status)
+  else
+    Result := TranscribeReplicate(T, B, Mime, Lang, Text, Err, Status);
+  if Result then
+    LogInfo('stt: %d bytes of audio -> %d characters (%s)', [N, Length(Text), St.Engine])
+  else
+    LogWarn('stt: %s', [Err]);
+end;
+
+initialization
+  Lock := TCriticalSection.Create;
+finalization
+  FreeAndNil(Loaded);
+  Lock.Free;
+end.

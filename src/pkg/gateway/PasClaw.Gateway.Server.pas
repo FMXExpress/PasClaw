@@ -53,6 +53,7 @@ uses
   PasClaw.JSON,            { TJsonObject -- ResolveResponsesToolChoice param }
   PasClaw.Providers.Types,
   PasClaw.TTS,
+  PasClaw.STT,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -730,6 +731,14 @@ type
        {engine?, voice?, replicate_api_key?}: the setting, saved and live. *)
     procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    (* Speech to text (PasClaw.STT). GET /v1/stt: what would listen, the
+       models and a running download. POST /v1/stt: the body is an audio
+       file (WAV; ?language=xx), the answer {"text"}. POST /v1/stt/config
+       {engine?, model?, language?}. POST /v1/stt/model {name}: download a
+       Whisper model in the background. *)
+    procedure HandleSTT(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleSTTConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleSTTModel(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure WriteJSON(AResp: TIdHTTPResponseInfo; Code: Integer; const Body: string);
     { TGatewayServer.WriteSSE removed -- never called. The streaming
       response paths build their SSE frames via TSSEStreamer +
@@ -2555,6 +2564,12 @@ begin
       HandleTTS(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/config') then
       HandleTTSConfig(ARequest, AResponse)
+    else if ((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/stt') then
+      HandleSTT(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/stt/config') then
+      HandleSTTConfig(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/stt/model') then
+      HandleSTTModel(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
     else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
             ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
@@ -3712,6 +3727,138 @@ begin
   finally
     Audio.Free;
   end;
+end;
+
+procedure TGatewayServer.HandleSTT(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  S: TSTTConfig;
+  T: TTTSConfig;
+  Text, Err: string;
+  Status: Integer;
+  O: TJsonObject;
+begin
+  { copies: a transcription must not hold the apply lock }
+  FApplyLock.Acquire;
+  try
+    S := FCfg.STT;
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  if ARequest.Command = 'GET' then
+  begin
+    WriteJSON(AResp, 200, STTStatusJSON(S, T, GetHome));
+    Exit;
+  end;
+  if (ARequest.PostStream = nil) or (ARequest.PostStream.Size = 0) then
+  begin
+    WriteJSON(AResp, 400, '{"error":"the body is the audio file, and there is none"}');
+    Exit;
+  end;
+  ARequest.PostStream.Position := 0;
+  if not Transcribe(S, T, GetHome, ARequest.PostStream, ARequest.ContentType,
+                    ARequest.Params.Values['language'], Text, Err, Status) then
+  begin
+    WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  O := TJsonObject.Create;
+  try
+    O.PutStr('text', Text);
+    WriteJSON(AResp, 200, O.ToJSON);
+  finally
+    O.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleSTTConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Saved: TConfig;
+  Req: TJsonObject;
+  Engine, Model: string;
+  S: TSTTConfig;
+  T: TTTSConfig;
+begin
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Engine := LowerCase(Trim(Req.GetStr('engine', '')));
+    if Engine = 'auto' then Engine := '';
+    if (Engine <> '') and (Engine <> STTEngineWhisper) and (Engine <> STTEngineReplicate) and
+       (Engine <> STTEngineOff) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, whisper, replicate, off"}');
+      Exit;
+    end;
+    Model := LowerCase(Trim(Req.GetStr('model', '')));
+    if (Model <> '') and not STTKnownModel(Model) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"there is no Whisper model called \"' + JsonEscape(Model) + '\""}');
+      Exit;
+    end;
+    Saved := LoadConfigAsWritten;
+    try
+      if Req.Has('engine') then Saved.STT.Engine := Engine;
+      if Req.Has('model') then Saved.STT.Model := Model;
+      if Req.Has('language') then Saved.STT.Language := LowerCase(Trim(Req.GetStr('language', '')));
+      try
+        SaveConfig(Saved);
+      except
+        on E: Exception do
+        begin
+          WriteJSON(AResp, 500, '{"error":"could not save config.json: ' + JsonEscape(E.Message) + '"}');
+          Exit;
+        end;
+      end;
+      FApplyLock.Acquire;
+      try
+        FCfg.STT := Saved.STT;
+        S := FCfg.STT;
+        T := FCfg.TTS;
+      finally
+        FApplyLock.Release;
+      end;
+    finally
+      Saved.Free;
+    end;
+  finally
+    Req.Free;
+  end;
+  WriteJSON(AResp, 200, STTStatusJSON(S, T, GetHome));
+end;
+
+procedure TGatewayServer.HandleSTTModel(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Req: TJsonObject;
+  Name, Err: string;
+  S: TSTTConfig;
+  T: TTTSConfig;
+begin
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Name := LowerCase(Trim(Req.GetStr('name', '')));
+  finally
+    Req.Free;
+  end;
+  FApplyLock.Acquire;
+  try
+    S := FCfg.STT;
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  if Name = '' then
+  begin
+    Name := LowerCase(Trim(S.Model));
+    if Name = '' then Name := STTDefaultModel;
+  end;
+  if not STTDownloadStart(GetHome, Name, Err) then
+  begin
+    WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  WriteJSON(AResp, 202, STTStatusJSON(S, T, GetHome));
 end;
 
 procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
@@ -5553,6 +5700,7 @@ begin
       { Reading aloud is read per request, so its setting is live too. }
       FApplyLock.Acquire;
       try
+        FCfg.STT := Live.STT;
         FCfg.TTS := Live.TTS;
       finally
         FApplyLock.Release;
