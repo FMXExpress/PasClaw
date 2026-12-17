@@ -11,6 +11,7 @@ uses
   FMX.Platform, FMX.Graphics, FMX.Dialogs, FMX.StdCtrls, FMX.Layouts, FMX.ListBox,
   FMX.Memo, FMX.Edit, FMX.ComboEdit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
+  FMX.Media,   { TMediaPlayer: reading a reply aloud }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText;
 
@@ -55,6 +56,17 @@ type
     FBodyLayout: TLayout;
     FContentLayout: TLayout;
     FClearAttachmentsButton: TButton;
+    (* Speak, beside Send: reads the chat's last reply aloud through the
+       gateway's POST /v1/tts (the voice engine chosen in setup). FSpeaking
+       is true from the click until the reading ends or is stopped;
+       FSpeechSeq discards an answer that arrives after a stop. *)
+    FSpeakButton: TButton;
+    FSpeaking: Boolean;
+    FSpeechSeq: Integer;
+    FSpeechFile: string;
+    FSpeechStarted: TDateTime;
+    FSpeechPlayer: TMediaPlayer;
+    FSpeechTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
     FConfigList: TListBox;
@@ -1224,6 +1236,10 @@ type
     procedure SavePresetClick(Sender: TObject);
     procedure ChatCodeCopyClick(Sender: TObject);
     procedure SendClick(Sender: TObject);
+    procedure SpeakClick(Sender: TObject);
+    procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
+    procedure SpeechStop;
+    procedure SpeechTick(Sender: TObject);
     procedure SteerActiveTurn(const SteerText: string);
     procedure SessionExportClick(Sender: TObject);
     procedure SessionImportClick(Sender: TObject);
@@ -2849,6 +2865,7 @@ end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  SpeechStop;   { a reading, and its temporary file }
   { Drop the accessibility hooks before the handle goes away. All three
     are called because PasclawStudio.dpr installs all three; each is a
     no-op on the platforms it does not serve. The Mac and Linux halves
@@ -6153,6 +6170,17 @@ begin
   FSendButton.TagString := 'noicon';
   FSendButton.OnClick := SendClick;
   FSendButton.OnApplyStyleLookup := SendButtonApplyStyle;
+
+  FSpeakButton := TButton.Create(Self);
+  FSpeakButton.Parent := SendPanel;
+  FSpeakButton.Align := TAlignLayout.Right;
+  FSpeakButton.Width := 68;
+  FSpeakButton.Text := 'Speak';
+  FSpeakButton.TagString := 'noicon';
+  FSpeakButton.Hint := 'Read the last reply aloud (the voice is chosen in setup)';
+  FSpeakButton.ShowHint := True;
+  FSpeakButton.OnClick := SpeakClick;
+  SetControlMargins(FSpeakButton, 0, 0, GAP_S, 0);
 
   FClearAttachmentsButton := TButton.Create(Self);
   FClearAttachmentsButton.Parent := SendPanel;
@@ -36799,6 +36827,174 @@ begin
     '. Type /help for available commands.');
   RenderChat;
   SetStatus('unknown command');
+end;
+
+procedure TMasterDetailForm.SpeechStop;
+begin
+  Inc(FSpeechSeq);      { an answer still on its way is no longer wanted }
+  if FSpeechTimer <> nil then FSpeechTimer.Enabled := False;
+  if FSpeechPlayer <> nil then
+  try
+    if FSpeechPlayer.State = TMediaState.Playing then FSpeechPlayer.Stop;
+    FSpeechPlayer.Clear;        { lets go of the file }
+  except
+    { a player that will not stop is no reason to fail the click }
+  end;
+  if FSpeechFile <> '' then
+  begin
+    try System.IOUtils.TFile.Delete(FSpeechFile); except end;
+    FSpeechFile := '';
+  end;
+  FSpeaking := False;
+  if FSpeakButton <> nil then FSpeakButton.Text := 'Speak';
+end;
+
+procedure TMasterDetailForm.SpeechPlay(Audio: TMemoryStream; const Mime: string);
+var
+  Ext: string;
+begin
+  { the player goes by the file's extension }
+  if Pos('wav', LowerCase(Mime)) > 0 then Ext := '.wav'
+  else if Pos('flac', LowerCase(Mime)) > 0 then Ext := '.flac'
+  else Ext := '.mp3';
+  FSpeechFile := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath,
+    Format('pasclaw-studio-speak-%d-%d%s', [Int64(TThread.GetTickCount), FSpeechSeq, Ext]));
+  Audio.SaveToFile(FSpeechFile);
+  if FSpeechPlayer = nil then FSpeechPlayer := TMediaPlayer.Create(Self);
+  if FSpeechTimer = nil then
+  begin
+    FSpeechTimer := TTimer.Create(Self);
+    FSpeechTimer.Interval := 300;
+    FSpeechTimer.OnTimer := SpeechTick;
+  end;
+  FSpeechPlayer.FileName := FSpeechFile;
+  FSpeechPlayer.Play;
+  FSpeechStarted := Now;
+  FSpeakButton.Text := 'Stop';
+  FSpeechTimer.Enabled := True;
+end;
+
+(* The player has no "finished" event: this asks it. Some platforms leave
+   the state at Playing when the file ends, so the position counts too. *)
+procedure TMasterDetailForm.SpeechTick(Sender: TObject);
+begin
+  if (FSpeechPlayer = nil) or not FSpeaking then
+  begin
+    FSpeechTimer.Enabled := False;
+    Exit;
+  end;
+  if MilliSecondsBetween(Now, FSpeechStarted) < 600 then Exit;   { still starting }
+  if (FSpeechPlayer.State <> TMediaState.Playing) or
+     ((FSpeechPlayer.Duration > 0) and (FSpeechPlayer.CurrentTime >= FSpeechPlayer.Duration)) then
+    SpeechStop;
+end;
+
+procedure TMasterDetailForm.SpeakClick(Sender: TObject);
+var
+  Base, Token, Say: string;
+  I, Seq: Integer;
+begin
+  if FSpeaking then begin SpeechStop; Exit; end;
+  Say := '';
+  for I := FTurns.Count - 1 downto 0 do
+    if SameText(FTurns[I].Role, 'assistant') and (Trim(FTurns[I].Text) <> '') then
+    begin
+      Say := FTurns[I].Text;
+      Break;
+    end;
+  if Say = '' then
+  begin
+    SetStatus('nothing to read aloud yet');
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FSpeaking := True;
+  Inc(FSpeechSeq);
+  Seq := FSpeechSeq;
+  FSpeakButton.Text := '...';
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      Headers: TNetHeaders;
+      Req: TStringStream;
+      Mem: TMemoryStream;
+      Resp: IHTTPResponse;
+      Body: TJSONObject;
+      Root: TJSONValue;
+      Err, Mime, Text_: string;
+      Raw: TBytes;
+    begin
+      Err := '';
+      Mime := '';
+      Mem := TMemoryStream.Create;
+      Req := nil;
+      try
+        Body := TJSONObject.Create;
+        try
+          Body.AddPair('text', Say);
+          Req := TStringStream.Create(Body.ToJSON, TEncoding.UTF8);
+        finally
+          Body.Free;
+        end;
+        Headers := nil;
+        AddHeader(Headers, 'Accept', 'audio/*, application/json');
+        AddHeader(Headers, 'Content-Type', 'application/json');
+        if Token <> '' then
+          AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+        Client := THTTPClient.Create;
+        try
+          Client.ConnectionTimeout := 10000;
+          Client.ResponseTimeout := 120000;
+          Resp := Client.Post(ComposeUrl(Base, '/v1/tts'), Req, Mem, Headers);
+          Mime := Resp.MimeType;
+          if not IsHttpOk(Resp.StatusCode) then
+          begin
+            { the gateway's reason: no voice engine set up, the service failed }
+            SetLength(Raw, Mem.Size);
+            if Mem.Size > 0 then
+            begin
+              Mem.Position := 0;
+              Mem.ReadBuffer(Raw[0], Mem.Size);
+            end;
+            Text_ := TEncoding.UTF8.GetString(Raw);
+            Root := TJSONObject.ParseJSONValue(Text_);
+            try
+              if Root is TJSONObject then Err := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+            if Err = '' then Err := Format('the gateway answered %d', [Resp.StatusCode]);
+          end;
+        finally
+          Client.Free;
+          Req.Free;
+        end;
+      except
+        on E: Exception do Err := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          try
+            if Seq <> FSpeechSeq then Exit;       { stopped meanwhile }
+            if Err = '' then
+            try
+              SpeechPlay(Mem, Mime);
+            except
+              on E: Exception do Err := E.Message;
+            end;
+            if Err <> '' then
+            begin
+              SpeechStop;
+              SetStatus('could not read that aloud: ' + Err);
+            end;
+          finally
+            Mem.Free;
+          end;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.SendClick(Sender: TObject);

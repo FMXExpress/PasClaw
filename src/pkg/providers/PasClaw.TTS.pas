@@ -1,0 +1,541 @@
+(*
+  PasClaw.TTS - reading a reply aloud.
+
+  One function for every surface: text in, an audio file's bytes out. The
+  gateway serves it as POST /v1/tts, so the web UI, the web desktop, Studio
+  and the FireMonkey desktop all speak through the same code and the same
+  setting.
+
+  The engine is a setting ("tts": {"engine": ...}) because there will be
+  more than one. This unit has the first:
+
+    replicate   MiniMax Speech 2.8 Turbo on Replicate
+                (replicate.com/minimax/speech-2.8-turbo). Needs a Replicate
+                API key: "tts": {"replicate_api_key": ...} in config.json,
+                or REPLICATE_API_TOKEN in the environment.
+    off         never speak.
+    ''          automatic: replicate when a key is there, otherwise off.
+
+  The key is a secret like a provider's: it stays on the gateway, is masked
+  in GET /v1/config, and the status this unit reports says only whether
+  there is one and where it came from.
+
+  What is sent to Replicate is the reply's text, cleaned for speaking
+  (SpeakableText) -- so the setting says plainly that turning this on sends
+  what is read aloud to that service.
+*)
+unit PasClaw.TTS;
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$H+}
+
+interface
+
+uses
+  SysUtils, Classes,
+  PasClaw.Utils,     { TStringArray, for Delphi }
+  PasClaw.Config;
+
+const
+  TTSEngineReplicate = 'replicate';
+  TTSEngineOff       = 'off';
+  TTSDefaultVoice    = 'Wise_Woman';
+  TTSReplicateModel  = 'minimax/speech-2.8-turbo';
+  { What one request may speak. The model takes 10,000 characters; a reply
+    longer than this is cut at a sentence, and the status says so. }
+  TTSMaxChars        = 6000;
+
+type
+  TTTSStatus = record
+    Engine:    string;    { the engine that would speak: replicate | off }
+    Setting:   string;    { what config says: '' (automatic), replicate, off }
+    Available: Boolean;
+    Reason:    string;    { why not, in words for a person; '' when available }
+    HasKey:    Boolean;
+    KeySource: string;    { config.json | env:REPLICATE_API_TOKEN | '' }
+    Voice:     string;
+  end;
+
+{ What would speak right now, and if nothing would, why. }
+function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
+
+{ The status as JSON for GET /v1/tts, with the voices to choose from. Never
+  the key. }
+function TTSStatusJSON(const T: TTTSConfig): string;
+
+(* Speak Text. On True, Audio holds the file and Mime its type
+   (audio/mpeg). Voice '' uses the configured one. On False, Err says why
+   in words for a person and Status is the HTTP status to answer with
+   (400 nothing to say, 503 not set up, 502 the service failed). *)
+function Speak(const T: TTTSConfig; const Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+
+(* A reply as it should be read aloud: code blocks left out (said as "code
+   omitted" once per block), markdown marks, link targets, tables' pipes and
+   bare URLs removed, and the result cut at a sentence when it is longer
+   than MaxChars. Public for tests. *)
+function SpeakableText(const Markdown: string; MaxChars: Integer;
+  out Truncated: Boolean): string;
+
+{ The body of the Replicate prediction request. Public for tests. }
+function ReplicateRequestJSON(const Text, Voice: string): string;
+
+(* What a Replicate prediction answer says: its status, the output URL when
+   it has one, the URL to poll, and its error. False when Body is not a
+   prediction. Public for tests. *)
+function ParsePrediction(const Body: string; out State, OutputURL, PollURL,
+  PredErr: string): Boolean;
+
+{ The voices offered in settings: MiniMax's built-in ones. A voice id from
+  MiniMax's voice-cloning model works too; it is typed, not listed. }
+function TTSVoices: TStringArray;
+
+implementation
+
+uses
+  StrUtils,
+  PasClaw.JSON,
+  PasClaw.Logger,
+  PasClaw.Providers.HTTP;
+
+const
+  ReplicateDefaultBase = 'https://api.replicate.com';
+  { how long one reply may take to come back as audio }
+  PredictTimeoutSec  = 60;
+  PollEveryMs        = 700;
+  PollForSec         = 45;
+  MaxAudioBytes      = 32 * 1024 * 1024;
+
+function TTSVoices: TStringArray;
+const
+  V: array[0..11] of string = (
+    'Wise_Woman', 'Friendly_Person', 'Inspirational_girl', 'Deep_Voice_Man',
+    'Calm_Woman', 'Casual_Guy', 'Lively_Girl', 'Patient_Man', 'Young_Knight',
+    'Determined_Man', 'Lovely_Girl', 'Elegant_Man');
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(V));
+  for I := 0 to High(V) do Result[I] := V[I];
+end;
+
+{ ---------------------------------------------------------------- status -- }
+
+function ReplicateKey(const T: TTTSConfig; out Source: string): string;
+begin
+  Result := Trim(T.ReplicateAPIKey);
+  (* a ${VAR} marker whose variable is unset is no key *)
+  if (Copy(Result, 1, 2) = '${') then Result := '';
+  if Result <> '' then
+  begin
+    Source := 'config.json';
+    Exit;
+  end;
+  Result := Trim(GetEnvironmentVariable('REPLICATE_API_TOKEN'));
+  if Result <> '' then Source := 'env:REPLICATE_API_TOKEN' else Source := '';
+end;
+
+function ReplicateBase(const T: TTTSConfig): string;
+begin
+  Result := Trim(T.ReplicateBaseURL);
+  if Result = '' then Result := Trim(GetEnvironmentVariable('REPLICATE_API_BASE'));
+  if Result = '' then Result := ReplicateDefaultBase;
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
+var
+  Key: string;
+begin
+  Result := Default(TTTSStatus);
+  Result.Setting := LowerCase(Trim(T.Engine));
+  Result.Voice := Trim(T.Voice);
+  if Result.Voice = '' then Result.Voice := TTSDefaultVoice;
+  Key := ReplicateKey(T, Result.KeySource);
+  Result.HasKey := Key <> '';
+
+  if Result.Setting = TTSEngineOff then
+  begin
+    Result.Engine := TTSEngineOff;
+    Result.Reason := 'Reading aloud is turned off.';
+    Exit;
+  end;
+  if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) then
+  begin
+    Result.Engine := TTSEngineOff;
+    Result.Reason := 'This PasClaw has no voice engine called "' +
+      Result.Setting + '" (it has: replicate).';
+    Exit;
+  end;
+  if not Result.HasKey then
+  begin
+    Result.Engine := TTSEngineOff;
+    Result.Reason := 'Reading aloud needs a Replicate API key: add one in ' +
+      'setup, or set REPLICATE_API_TOKEN where PasClaw runs.';
+    Exit;
+  end;
+  Result.Engine := TTSEngineReplicate;
+  Result.Available := True;
+end;
+
+function TTSStatusJSON(const T: TTTSConfig): string;
+var
+  S: TTTSStatus;
+  O: TJsonObject;
+  A: TJsonArray;
+  V: TStringArray;
+  I: Integer;
+begin
+  S := TTSStatusOf(T);
+  O := TJsonObject.Create;
+  try
+    O.PutStr ('engine',     S.Engine);
+    O.PutStr ('setting',    S.Setting);
+    O.PutBool('available',  S.Available);
+    O.PutStr ('reason',     S.Reason);
+    O.PutBool('has_key',    S.HasKey);
+    O.PutStr ('key_source', S.KeySource);
+    O.PutStr ('voice',      S.Voice);
+    O.PutStr ('model',      TTSReplicateModel);
+    O.PutStr ('sends_to',   'Replicate (MiniMax Speech 2.8 Turbo)');
+    A := TJsonArray.Create;
+    V := TTSVoices;
+    for I := 0 to High(V) do A.AddStr(V[I]);
+    O.PutArray('voices', A);
+    A := TJsonArray.Create;
+    A.AddStr(TTSEngineReplicate);
+    A.AddStr(TTSEngineOff);
+    O.PutArray('engines', A);
+    Result := O.ToJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+{ ------------------------------------------------------------------ text -- }
+
+function IsUrlStart(const S: string; I: Integer): Boolean;
+begin
+  Result := (Copy(S, I, 7) = 'http://') or (Copy(S, I, 8) = 'https://');
+end;
+
+{ One line with its inline markdown taken off. }
+function CleanLine(const Line: string): string;
+var
+  I, J, K: Integer;
+  S: string;
+  C: Char;
+begin
+  S := Line;
+  { images go, links keep their words: ![alt](url) -> '', [words](url) -> words }
+  I := 1;
+  Result := '';
+  while I <= Length(S) do
+  begin
+    C := S[I];
+    if (C = '!') and (I < Length(S)) and (S[I + 1] = '[') then
+    begin
+      J := Pos(']', Copy(S, I, MaxInt));
+      if (J > 0) and (I + J <= Length(S)) and (S[I + J] = '(') then
+      begin
+        K := Pos(')', Copy(S, I + J, MaxInt));
+        if K > 0 then
+        begin
+          Inc(I, J + K);
+          Continue;
+        end;
+      end;
+    end;
+    if C = '[' then
+    begin
+      J := Pos(']', Copy(S, I, MaxInt));
+      if (J > 0) and (I + J <= Length(S)) and (S[I + J] = '(') then
+      begin
+        K := Pos(')', Copy(S, I + J, MaxInt));
+        if K > 0 then
+        begin
+          Result := Result + Copy(S, I + 1, J - 2);
+          Inc(I, J + K);
+          Continue;
+        end;
+      end;
+    end;
+    { a bare URL is noise read aloud }
+    if (C = 'h') and IsUrlStart(S, I) then
+    begin
+      while (I <= Length(S)) and (S[I] > ' ') do Inc(I);
+      Result := Result + 'link';
+      Continue;
+    end;
+    { emphasis, code ticks, table pipes, strike-through }
+    if (C = '*') or (C = '`') or (C = '|') or (C = '~') then
+    begin
+      if C = '|' then Result := Result + ' ';
+      Inc(I);
+      Continue;
+    end;
+    { _ only as emphasis: at a word's edge, not inside snake_case }
+    if (C = '_') and ((I = 1) or (S[I - 1] <= ' ') or (I = Length(S)) or
+                      (S[I + 1] <= ' ') or (S[I + 1] = '_') or (S[I - 1] = '_')) then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    Result := Result + C;
+    Inc(I);
+  end;
+  Result := Trim(Result);
+  { heading marks, quote marks, list bullets at the start }
+  while (Result <> '') and ((Result[1] = '#') or (Result[1] = '>')) do
+    Result := Trim(Copy(Result, 2, MaxInt));
+  if (Length(Result) > 1) and ((Result[1] = '-') or (Result[1] = '+')) and
+     (Result[2] = ' ') then
+    Result := Trim(Copy(Result, 3, MaxInt));
+  { a table's rule line: only dashes, colons and spaces }
+  K := 0;
+  for I := 1 to Length(Result) do
+    if not ((Result[I] = '-') or (Result[I] = ':') or (Result[I] = ' ')) then Inc(K);
+  if K = 0 then Result := '';
+end;
+
+function SpeakableText(const Markdown: string; MaxChars: Integer;
+  out Truncated: Boolean): string;
+var
+  Lines: TStringList;
+  I, Cut: Integer;
+  L, T: string;
+  InCode: Boolean;
+begin
+  Truncated := False;
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := StringReplace(Markdown, #13#10, #10, [rfReplaceAll]);
+    InCode := False;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      L := Lines[I];
+      T := Trim(L);
+      if (Copy(T, 1, 3) = '```') or (Copy(T, 1, 3) = '~~~') then
+      begin
+        InCode := not InCode;
+        if InCode then Result := Result + 'Code omitted. ';
+        Continue;
+      end;
+      if InCode then Continue;
+      T := CleanLine(L);
+      if T = '' then Continue;
+      { a line that does not end a sentence still ends a thought }
+      if not CharInSet(T[Length(T)], ['.', '!', '?', ':', ';', ',']) then T := T + '.';
+      Result := Result + T + ' ';
+    end;
+  finally
+    Lines.Free;
+  end;
+  Result := Trim(Result);
+  if (MaxChars > 0) and (Length(Result) > MaxChars) then
+  begin
+    Truncated := True;
+    Cut := MaxChars;
+    { back to the end of a sentence, when there is one in the last stretch }
+    I := Cut;
+    while (I > MaxChars - 400) and (I > 1) and
+          not CharInSet(Result[I], ['.', '!', '?']) do Dec(I);
+    if (I > 1) and CharInSet(Result[I], ['.', '!', '?']) then Cut := I;
+    Result := Utf8SafeTruncate(Result, Cut);
+  end;
+end;
+
+{ ------------------------------------------------------------- replicate -- }
+
+function ReplicateRequestJSON(const Text, Voice: string): string;
+var
+  O, Input: TJsonObject;
+begin
+  O := TJsonObject.Create;
+  try
+    Input := TJsonObject.Create;
+    Input.PutStr('text', Text);
+    Input.PutStr('voice_id', Voice);
+    Input.PutStr('audio_format', 'mp3');
+    Input.PutStr('emotion', 'auto');
+    Input.PutStr('language_boost', 'Automatic');
+    Input.PutBool('english_normalization', True);
+    O.PutObject('input', Input);
+    Result := O.ToJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+function ParsePrediction(const Body: string; out State, OutputURL, PollURL,
+  PredErr: string): Boolean;
+var
+  O, Urls: TJsonObject;
+  Arr: TJsonArray;
+begin
+  State := ''; OutputURL := ''; PollURL := ''; PredErr := '';
+  Result := False;
+  O := JsonTryParse(Body);
+  if O = nil then Exit;
+  try
+    State := O.GetStr('status', '');
+    PredErr := O.GetStr('error', '');
+    if PredErr = '' then PredErr := O.GetStr('detail', '');   { an API refusal }
+    OutputURL := O.GetStr('output', '');
+    if OutputURL = '' then
+    begin
+      { some models answer with a list of files }
+      Arr := O.ChildArray('output');
+      if Arr <> nil then
+      try
+        if Arr.Count > 0 then OutputURL := Arr.ItemStr(0, '');
+      finally
+        Arr.Free;      { a wrapper; the data stays O's }
+      end;
+    end;
+    Urls := O.ChildObject('urls');
+    if Urls <> nil then
+    try
+      PollURL := Urls.GetStr('get', '');
+    finally
+      Urls.Free;
+    end;
+    Result := (State <> '') or (PredErr <> '');
+  finally
+    O.Free;
+  end;
+end;
+
+function HttpsOrLocal(const Url: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Url);
+  Result := (Copy(L, 1, 8) = 'https://') or
+            (Copy(L, 1, 17) = 'http://127.0.0.1:') or
+            (Copy(L, 1, 17) = 'http://localhost:');
+end;
+
+function SpeakReplicate(const T: TTTSConfig; const Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+var
+  Key, Src, Base, State, OutURL, PollURL, PredErr: string;
+  R: THTTPResult;
+  Waited: Integer;
+  Start: Int64;
+begin
+  Result := False;
+  Mime := '';
+  Status := 502;
+  Key := ReplicateKey(T, Src);
+  Base := ReplicateBase(T);
+  R := PostJSON(Base + '/v1/models/' + TTSReplicateModel + '/predictions',
+                ReplicateRequestJSON(Text, Voice),
+                [MakeHeader('Authorization', 'Bearer ' + Key),
+                 MakeHeader('Prefer', 'wait')],
+                PredictTimeoutSec);
+  if R.StatusCode <= 0 then
+  begin
+    Err := 'Could not reach Replicate: ' + R.ErrorMsg;
+    Exit;
+  end;
+  if not ParsePrediction(R.Body, State, OutURL, PollURL, PredErr) then
+  begin
+    Err := Format('Replicate answered %d with something that is not a prediction.',
+                  [R.StatusCode]);
+    Exit;
+  end;
+  if (R.StatusCode = 401) or (R.StatusCode = 403) then
+  begin
+    Status := 503;
+    Err := 'Replicate did not accept the API key (' + Src + ')' +
+           IfThen(PredErr <> '', ': ' + PredErr, '.');
+    Exit;
+  end;
+  if (R.StatusCode < 200) or (R.StatusCode >= 300) then
+  begin
+    Err := Format('Replicate answered %d', [R.StatusCode]) +
+           IfThen(PredErr <> '', ': ' + PredErr, '.');
+    Exit;
+  end;
+
+  { "Prefer: wait" usually returns it finished; when it does not, ask again }
+  Waited := 0;
+  while (State <> 'succeeded') and (State <> 'failed') and (State <> 'canceled') and
+        (PollURL <> '') and HttpsOrLocal(PollURL) and (Waited < PollForSec * 1000) do
+  begin
+    Sleep(PollEveryMs);
+    Inc(Waited, PollEveryMs);
+    R := GetJSONURL(PollURL, [MakeHeader('Authorization', 'Bearer ' + Key)], 30);
+    if not ParsePrediction(R.Body, State, OutURL, PollURL, PredErr) then Break;
+  end;
+  if State <> 'succeeded' then
+  begin
+    if PredErr <> '' then Err := 'Replicate could not speak it: ' + PredErr
+    else Err := 'Replicate did not finish in time (status: ' + State + ').';
+    Exit;
+  end;
+  if (OutURL = '') or not HttpsOrLocal(OutURL) then
+  begin
+    Err := 'Replicate finished without an audio file.';
+    Exit;
+  end;
+
+  Start := Audio.Position;
+  R := GetURLToStream(OutURL, Audio, [], 60);
+  if (R.StatusCode < 200) or (R.StatusCode >= 300) then
+  begin
+    Err := Format('Could not fetch the audio (%d %s).', [R.StatusCode, R.ErrorMsg]);
+    Exit;
+  end;
+  if (Audio.Position - Start <= 0) or (Audio.Position - Start > MaxAudioBytes) then
+  begin
+    Err := 'The audio file was empty or too large.';
+    Exit;
+  end;
+  { what the file host says it is, when it says audio; we asked for mp3 }
+  Mime := LowerCase(Trim(R.ContentType));
+  if Pos(';', Mime) > 0 then Mime := Trim(Copy(Mime, 1, Pos(';', Mime) - 1));
+  if Copy(Mime, 1, 6) <> 'audio/' then Mime := 'audio/mpeg';
+  Status := 200;
+  Result := True;
+end;
+
+function Speak(const T: TTTSConfig; const Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+var
+  S: TTTSStatus;
+  Say, V: string;
+  Cut: Boolean;
+begin
+  Result := False;
+  Mime := '';
+  Err := '';
+  S := TTSStatusOf(T);
+  if not S.Available then
+  begin
+    Status := 503;
+    Err := S.Reason;
+    Exit;
+  end;
+  Say := SpeakableText(Text, TTSMaxChars, Cut);
+  if Say = '' then
+  begin
+    Status := 400;
+    Err := 'There is nothing to read aloud in that.';
+    Exit;
+  end;
+  V := Trim(Voice);
+  if V = '' then V := S.Voice;
+  { a voice id, not a sentence: MiniMax's are letters, digits, _ and - }
+  if (Length(V) > 80) or (Pos(' ', V) > 0) then V := S.Voice;
+  Result := SpeakReplicate(T, Say, V, Audio, Mime, Err, Status);
+  if Result then
+    LogInfo('tts: spoke %d characters with %s (%s)', [Length(Say), V, S.Engine])
+  else
+    LogWarn('tts: %s', [Err]);
+end;
+
+end.

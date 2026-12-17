@@ -675,6 +675,14 @@ type
        itself only when neither holds. False when the gateway did not
        answer (one too old for the route). *)
     function Onboarding(out Done, Usable: Boolean): Boolean;
+    (* POST /v1/tts: Text read aloud, as an audio file written to Audio.
+       Voice '' uses the configured one. The gateway cleans the text for
+       speaking (no code, no markdown marks). On False, Err is the
+       gateway's reason in words for a person -- no voice engine set up,
+       the voice service failed -- or the transport error. Can take as
+       long as the voice service does: not for the UI thread. *)
+    function Speak(const Text, Voice: string; Audio: TStream;
+      out Mime, Err: string): Boolean;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -4598,6 +4606,58 @@ begin
     Result := True;
   finally
     Obj.Free;
+  end;
+end;
+
+function TPasClawClient.Speak(const Text, Voice: string; Audio: TStream;
+  out Mime, Err: string): Boolean;
+var
+  Http: TIdHTTP;
+  Req: TStringStream;
+  Body: TJsonObject;
+  Started: TDateTime;
+begin
+  Result := False;
+  Mime := '';
+  Err := '';
+  FLastError := '';
+  Started := Now;
+  Body := TJsonObject.Create;
+  try
+    Body.PutStr('text', Text);
+    if Voice <> '' then Body.PutStr('voice', Voice);
+    Req := TStringStream.Create(Body.ToJSON, TEncoding.UTF8);
+  finally
+    Body.Free;
+  end;
+  { the voice service answers in seconds, a long reply in tens of them }
+  Http := NewHttp(FBaseURL, FToken, 120000);
+  TrackHttp(Http);
+  try
+    Http.Request.Accept := 'audio/*, application/json';
+    try
+      Http.Post(FBaseURL + '/v1/tts', Req, Audio);
+      Mime := Http.Response.ContentType;
+      Result := True;
+      Trace('POST', '/v1/tts', Http.ResponseCode, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EIdHTTPProtocolException do
+      begin
+        Err := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+        FLastError := Err;
+        Trace('POST', '/v1/tts', E.ErrorCode, MilliSecondsBetween(Now, Started), Err);
+      end;
+      on E: Exception do
+      begin
+        Err := E.Message;
+        FLastError := Err;
+        Trace('POST', '/v1/tts', 0, MilliSecondsBetween(Now, Started), Err);
+      end;
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+    Req.Free;
   end;
 end;
 

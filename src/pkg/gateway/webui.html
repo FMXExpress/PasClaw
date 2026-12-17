@@ -4380,6 +4380,31 @@
       </div>
     </section>
 
+    <section class="ob-step" data-step="voice" hidden>
+      <p class="ob-sub"><b>Reading aloud</b> puts a speak button on each reply. The first voice engine is MiniMax Speech on Replicate: the text that is read aloud is sent to Replicate, and each reading is billed to your Replicate account.</p>
+      <div class="ob-field">
+        <label for="ob-tts-engine">Voice engine</label>
+        <select id="ob-tts-engine" class="cfg-input">
+          <option value="auto">Automatic: Replicate when a key is set, otherwise off</option>
+          <option value="replicate">Replicate (MiniMax Speech 2.8 Turbo)</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <div class="ob-field" id="ob-tts-key-f">
+        <label for="ob-tts-key">Replicate API key</label>
+        <input id="ob-tts-key" class="cfg-input" type="password" autocomplete="off" placeholder="r8_…">
+        <div class="ob-note" id="ob-tts-key-note"></div>
+      </div>
+      <div class="ob-field" id="ob-tts-voice-f">
+        <label for="ob-tts-voice">Voice</label>
+        <select id="ob-tts-voice" class="cfg-input"></select>
+      </div>
+      <div class="ob-field">
+        <div><button type="button" class="ob-btn-ghost" id="ob-tts-test">Save and test the voice</button></div>
+        <div class="ob-note" id="ob-tts-note" role="status"></div>
+      </div>
+    </section>
+
     <section class="ob-step" data-step="safety" hidden>
       <p class="ob-sub">Where the agent's commands run, and what it keeps and does in the background.</p>
       <div id="ob-safety"></div>
@@ -6218,10 +6243,61 @@ function attachActions(row, role, index) {
   bar.appendChild(mk("copy", e => copyText(row._raw, e.currentTarget)));
   if (role === "u") bar.appendChild(mk("edit", () => editTurn(index)));
   if (role === "a") bar.appendChild(mk("regenerate", () => regenerateAt(index)));
+  if (role === "a") {
+    const sp = mk("speak", e => speakToggle(row._raw, e.currentTarget));
+    sp.title = "Read this reply aloud";
+    bar.appendChild(sp);
+  }
   if (role === "e") bar.appendChild(mk("retry", () => retryAt(index)));
   /* Inside the bubble so the action row never changes the bubble's
      footprint -- user and assistant bubbles stay the same width. */
   (row.querySelector(".bub") || row).appendChild(bar);
+}
+
+/* ----- reading a reply aloud -----
+   POST /v1/tts turns text into an audio file with the voice engine chosen
+   in setup; one reply plays at a time, and the button that started it
+   stops it. When no engine is set up the gateway says why, and that goes
+   on the button for a moment and in its tooltip. */
+const speech = { audio: null, btn: null, url: "", seq: 0 };
+function speakStop() {
+  speech.seq++;
+  if (speech.audio) { try { speech.audio.pause(); } catch {} speech.audio = null; }
+  if (speech.url) { URL.revokeObjectURL(speech.url); speech.url = ""; }
+  if (speech.btn) { speech.btn.textContent = "speak"; speech.btn.classList.remove("ok"); speech.btn = null; }
+}
+async function speakFetch(text, voice) {
+  const body = { text: String(text || "") };
+  if (voice) body.voice = voice;
+  const r = await gwFetch("/v1/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    let why = "";
+    try { why = (await r.json()).error || ""; } catch {}
+    throw new Error(why || ("The gateway answered " + r.status + "."));
+  }
+  return r.blob();
+}
+async function speakToggle(text, btn) {
+  const mine = speech.btn === btn;
+  speakStop();
+  if (mine) return;
+  const seq = speech.seq;
+  speech.btn = btn; btn.textContent = "…";
+  try {
+    const blob = await speakFetch(text);
+    if (seq !== speech.seq) return;                  // stopped or replaced meanwhile
+    speech.url = URL.createObjectURL(blob);
+    const a = speech.audio = new Audio(speech.url);
+    a.addEventListener("ended", () => { if (speech.audio === a) speakStop(); });
+    btn.textContent = "stop"; btn.classList.add("ok");
+    await a.play();
+  } catch (e) {
+    if (seq !== speech.seq) return;
+    speakStop();
+    const why = String(e && e.message || e);
+    btn.title = why; btn.textContent = "no voice";
+    setTimeout(() => { if (btn.textContent === "no voice") btn.textContent = "speak"; }, 2500);
+  }
 }
 
 /* Drop the turn at `index` and everything after it, then re-stream a fresh
@@ -9301,6 +9377,12 @@ const SET_SECTIONS = [
         SET_F("web_search.api_key", "secret", "Search API key", "Used when the provider's `PASCLAW_<NAME>_API_KEY` is not set in the environment.", { def: "" }),
         SET_F("web_search.base_url", "url", "SearXNG URL", "Your SearXNG instance. Other providers ignore it.", { def: "" }),
         SET_F("web_search.max_results", "num", "Results per query", "", { def: 5, min: 1, max: 25 }),
+      ] },
+      { title: "Reading aloud", fields: [
+        SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
+          ["", "Automatic: Replicate when a key is set, otherwise off"], ["replicate", "Replicate (MiniMax Speech 2.8 Turbo)"], ["off", "Off"]] }),
+        SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
+        SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
       { title: "Optional tools", fields: [
         SET_F("vault_tools_enabled", "bool", "Vault tools", "`vault_search` and `vault_get` over the pasclaw.dev registry.", { def: false }),
@@ -15143,6 +15225,7 @@ const OB_STEP = {
   custom: ["Settings", "Set each one"],
   mcp: ["MCP", "Add MCP servers"],
   memory: ["Memory", "Memory and knowledge"],
+  voice: ["Voice", "Reading aloud"],
   safety: ["Safety", "Safety and background work"],
   done: ["Done", "You're set"],
 };
@@ -15523,7 +15606,7 @@ function obSteps() {
   if (!s || s.needs_model !== false) out.push("model");   // relay: the worker says
   out.push("profile");
   if (ob.custom) out.push("custom");
-  out.push("mcp", "memory", "safety", "done");
+  out.push("mcp", "memory", "voice", "safety", "done");
   return out;
 }
 function obPaintSteps() {
@@ -15549,7 +15632,7 @@ async function obGo(step) {
   $("#onboard-next").textContent = last ? "Start chatting" : "Save & continue";
   h.focus();
   const enter = { model: obEnterModel, profile: obEnterProfile, custom: obEnterCustom, mcp: obEnterMcp,
-                  memory: obEnterMemory, safety: obEnterSafety, done: obEnterDone }[step];
+                  memory: obEnterMemory, voice: obEnterVoice, safety: obEnterSafety, done: obEnterDone }[step];
   if (enter) { try { await enter(); } catch (e) { if (ob.step === step) obErr(String(e && e.message || e)); } }
 }
 function obNextStep() { const s = obSteps(); return s[s.indexOf(ob.step) + 1] || "done"; }
@@ -15560,7 +15643,7 @@ async function obNext() {
     obHide(); showTab("chat"); const m = $("#m"); if (m) m.focus(); return;
   }
   const save = { provider: obSaveProvider, model: obSaveModel, profile: obSaveProfile, custom: obSaveCustom,
-                 mcp: obSaveMcp, memory: obSaveMemory, safety: obSaveSafety }[ob.step];
+                 mcp: obSaveMcp, memory: obSaveMemory, voice: obSaveVoice, safety: obSaveSafety }[ob.step];
   const btn = $("#onboard-next"), seq = ob.seq;
   ob.busy = true; btn.disabled = true; btn.textContent = "Saving…"; obErr("");
   let failed = "";
@@ -15993,9 +16076,76 @@ function obSafetyRows() {
 }
 const obSaveSafety = () => obSaveRows($("#ob-safety"), "safety");
 
+/* 6b. voice: which engine reads replies aloud (GET /v1/tts says what is
+   there; POST /v1/tts/config saves it, live). */
+async function obEnterVoice() {
+  let st = {};
+  try { const r = await gwFetch("/v1/tts"); if (r.ok) st = await r.json(); } catch {}
+  if (ob.step !== "voice") return;
+  ob.tts = st;
+  $("#ob-tts-engine").value = st.setting || "auto";
+  const sel = $("#ob-tts-voice"), voices = (st.voices || []).slice();
+  if (st.voice && !voices.includes(st.voice)) voices.unshift(st.voice);
+  sel.textContent = "";
+  for (const v of voices) { const o = obEl("option", null, v.replace(/_/g, " ")); o.value = v; sel.appendChild(o); }
+  sel.value = st.voice || "";
+  $("#ob-tts-key").value = "";
+  $("#ob-tts-note").textContent = "";
+  obVoicePaint();
+}
+function obVoicePaint() {
+  const st = ob.tts || {}, off = $("#ob-tts-engine").value === "off";
+  $("#ob-tts-key-f").hidden = off; $("#ob-tts-voice-f").hidden = off; $("#ob-tts-test").hidden = off;
+  $("#ob-tts-key").placeholder = st.has_key ? "leave empty to keep the key in use" : "r8_…";
+  $("#ob-tts-key-note").textContent = st.key_source === "config.json" ? "A key is saved in config.json."
+    : st.has_key ? "Using the key in REPLICATE_API_TOKEN. One saved here is used instead."
+    : "From replicate.com/account/api-tokens. Without one, reading aloud stays off.";
+}
+/* Saves only what differs from what GET /v1/tts reported. Returns the new
+   status, or null when nothing changed. */
+async function obVoiceSave() {
+  const st = ob.tts || {}, body = {};
+  const engine = $("#ob-tts-engine").value, voice = $("#ob-tts-voice").value, key = $("#ob-tts-key").value.trim();
+  if (engine !== (st.setting || "auto")) body.engine = engine;
+  if (engine !== "off") {
+    if (voice && voice !== st.voice) body.voice = voice;
+    if (key) body.replicate_api_key = key;
+  }
+  if (!Object.keys(body).length) return null;
+  const r = await gwFetch("/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
+  ob.tts = j; $("#ob-tts-key").value = ""; obVoicePaint();
+  return j;
+}
+async function obSaveVoice() {
+  const j = await obVoiceSave();
+  if (!j) return;
+  obLog("voice", j.setting === "off" ? "off" : j.available ? "Replicate, voice " + String(j.voice).replace(/_/g, " ")
+    : "not available yet (" + (j.reason || "no key") + ")");
+}
+async function obVoiceTest() {
+  const note = $("#ob-tts-note"), btn = $("#ob-tts-test");
+  btn.disabled = true; note.textContent = "Asking Replicate…";
+  try {
+    const j = await obVoiceSave();
+    if (j) obLog("voice", j.available ? "Replicate, voice " + String(j.voice).replace(/_/g, " ") : "not available yet");
+    const blob = await speakFetch("Hello. This is the voice PasClaw will read replies with.");
+    speakStop();
+    speech.url = URL.createObjectURL(blob);
+    const a = speech.audio = new Audio(speech.url);
+    a.addEventListener("ended", () => { if (speech.audio === a) speakStop(); });
+    await a.play();
+    note.textContent = "Playing. If you hear nothing, check this device's sound.";
+  } catch (e) {
+    note.textContent = String(e && e.message || e);
+  }
+  btn.disabled = false;
+}
+
 /* 7. done */
 const OB_LOG_NAMES = { provider: "Provider", model: "Model", profile: "Profile", custom: "Settings", mcp: "MCP servers",
-                       memory: "Memory", kb: "Knowledge base", safety: "Safety" };
+                       memory: "Memory", kb: "Knowledge base", voice: "Reading aloud", safety: "Safety" };
 function obEnterDone() {
   obMarkDone();
   const ul = $("#ob-summary"), keys = Object.keys(OB_LOG_NAMES).filter(k => ob.log[k]);
@@ -16084,6 +16234,8 @@ $("#ob-profiles").addEventListener("change", e => {
 });
 $("#ob-safety").addEventListener("change", obSafetyRows);
 $("#ob-mem-backend").addEventListener("change", obMemNote);
+$("#ob-tts-engine").addEventListener("change", obVoicePaint);
+$("#ob-tts-test").addEventListener("click", obVoiceTest);
 $("#onboard-next").addEventListener("click", obNext);
 $("#onboard-skip").addEventListener("click", obSkip);
 $("#ob-back").addEventListener("click", obBack);

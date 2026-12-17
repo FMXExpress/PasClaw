@@ -52,6 +52,7 @@ uses
   PasClaw.Config,
   PasClaw.JSON,            { TJsonObject -- ResolveResponsesToolChoice param }
   PasClaw.Providers.Types,
+  PasClaw.TTS,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -724,6 +725,11 @@ type
        every client opens setup on its own only when neither holds.
        POST {"by"} records setup done by that client. *)
     procedure HandleOnboarding(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    (* Reading aloud (PasClaw.TTS). GET /v1/tts: what would speak and why
+       not. POST /v1/tts {text, voice?}: the audio file. POST /v1/tts/config
+       {engine?, voice?, replicate_api_key?}: the setting, saved and live. *)
+    procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure WriteJSON(AResp: TIdHTTPResponseInfo; Code: Integer; const Body: string);
     { TGatewayServer.WriteSSE removed -- never called. The streaming
       response paths build their SSE frames via TSSEStreamer +
@@ -2545,6 +2551,10 @@ begin
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/profiles') then HandleProfiles(AResponse)
     else if ((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/onboarding') then
       HandleOnboarding(ARequest, AResponse)
+    else if ((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/tts') then
+      HandleTTS(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/config') then
+      HandleTTSConfig(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
     else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
             ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
@@ -3655,6 +3665,111 @@ begin
   if (Result = '') or (Length(Result) > 32) then Exit('web');
   for i := 1 to Length(Result) do
     if not CharInSet(Result[i], ['a'..'z', '0'..'9', '-']) then Exit('web');
+end;
+
+procedure TGatewayServer.HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  T: TTTSConfig;
+  Req: TJsonObject;
+  Text, Voice, Mime, Err: string;
+  Audio: TMemoryStream;
+  Status: Integer;
+begin
+  { a copy: the call to the voice service must not hold the apply lock }
+  FApplyLock.Acquire;
+  try
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  if ARequest.Command = 'GET' then
+  begin
+    WriteJSON(AResp, 200, TTSStatusJSON(T));
+    Exit;
+  end;
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Text := Req.GetStr('text', '');
+    Voice := Req.GetStr('voice', '');
+  finally
+    Req.Free;
+  end;
+  Audio := TMemoryStream.Create;
+  try
+    if not Speak(T, Text, Voice, Audio, Mime, Err, Status) then
+    begin
+      WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+      Exit;
+    end;
+    Audio.Position := 0;
+    AResp.ResponseNo        := 200;
+    AResp.ContentType       := Mime;
+    AResp.ContentStream     := Audio;
+    AResp.FreeContentStream := True;
+    AResp.ContentLength     := Audio.Size;
+    Audio := nil;
+  finally
+    Audio.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Saved: TConfig;
+  Req: TJsonObject;
+  Engine, Key: string;
+  T: TTTSConfig;
+begin
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Engine := LowerCase(Trim(Req.GetStr('engine', '')));
+    if Engine = 'auto' then Engine := '';
+    if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineOff) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, off"}');
+      Exit;
+    end;
+    (* The file as written, changed and saved (see LoadConfigAsWritten). *)
+    Saved := LoadConfigAsWritten;
+    try
+      if Req.Has('engine') then Saved.TTS.Engine := Engine;
+      if Req.Has('voice') then Saved.TTS.Voice := Trim(Req.GetStr('voice', ''));
+      if Req.Has('replicate_api_key') then
+      begin
+        { the masked placeholder back means "keep what is there" }
+        Key := Trim(Req.GetStr('replicate_api_key', ''));
+        if Key <> MaskedSecretPlaceholder then Saved.TTS.ReplicateAPIKey := Key;
+      end;
+      try
+        SaveConfig(Saved);
+      except
+        on E: Exception do
+        begin
+          WriteJSON(AResp, 500, '{"error":"could not save config.json: ' + JsonEscape(E.Message) + '"}');
+          Exit;
+        end;
+      end;
+      { live: the next read-aloud uses it, no restart }
+      FApplyLock.Acquire;
+      try
+        if Req.Has('engine') then FCfg.TTS.Engine := Saved.TTS.Engine;
+        if Req.Has('voice') then FCfg.TTS.Voice := Saved.TTS.Voice;
+        if Req.Has('replicate_api_key') and
+           (Copy(Saved.TTS.ReplicateAPIKey, 1, 2) <> '${') then
+          FCfg.TTS.ReplicateAPIKey := Saved.TTS.ReplicateAPIKey;
+        T := FCfg.TTS;
+      finally
+        FApplyLock.Release;
+      end;
+    finally
+      Saved.Free;
+    end;
+  finally
+    Req.Free;
+  end;
+  WriteJSON(AResp, 200, TTSStatusJSON(T));
 end;
 
 procedure TGatewayServer.HandleOnboarding(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
@@ -5435,6 +5550,13 @@ begin
     try
       Live.FromJSON(ExpandEnvVarsInJSON(Merged));
       Applied := ApplyProviderConfig(Live);
+      { Reading aloud is read per request, so its setting is live too. }
+      FApplyLock.Acquire;
+      try
+        FCfg.TTS := Live.TTS;
+      finally
+        FApplyLock.Release;
+      end;
       { An MCP change applies now: a server added or turned on connects, one
         changed starts again, one turned off or taken out stops. Only with
         --no-mcp does it wait for a restart (ApplyMCPServers says which). }

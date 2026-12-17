@@ -39,6 +39,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Dialogs,
   FMX.StdCtrls, FMX.Layouts, FMX.ListBox, FMX.Edit, FMX.Memo, FMX.Styles,
   FMX.Objects, FMX.TreeView, FMX.WebBrowser, FMX.ScrollBox,
+  FMX.Media,      { TMediaPlayer: reading a reply aloud }
   FMX.Platform,   { IFMXSystemAppearanceService: whether the system is dark }
   FMX.Controls.Presentation, FMX.TabControl,
   FMX.RetroWindows, FMX.RetroSkins, uDesktopGlyphs,
@@ -270,6 +271,19 @@ type
        those per chat, from the turn's tool events. *)
     FChatBgBtns: TDictionary<string, TButton>;
     FChatSpawns: TDictionary<string, Integer>;
+    (* Speak, beside Send: reads the chat's last reply aloud through the
+       gateway's POST /v1/tts (whatever voice engine setup chose). One
+       reading at a time across the desktop: FSpeechKey is the chat being
+       fetched or played ('' when none), FSpeechSeq discards an answer
+       that arrives after a stop, FSpeechFile is the temporary audio file
+       the player has open. *)
+    FChatSpeakBtns: TDictionary<string, TButton>;
+    FSpeechKey: string;
+    FSpeechSeq: Integer;
+    FSpeechFile: string;
+    FSpeechStarted: TDateTime;
+    FSpeechPlayer: TMediaPlayer;
+    FSpeechTimer: TTimer;
     (* What a turn in flight is doing, for as long as it runs: a row above
        the composer with three pulsing dots, "Thinking..." or the tool it is
        running, and the time so far -- the web UI's run status. Send turning
@@ -903,6 +917,12 @@ type
     { Send to background: the subagent the chat's turn waits on goes on
       without it (POST /v1/background/detach). }
     procedure ChatBgClick(Sender: TObject);
+    { Speak / Stop: see FChatSpeakBtns. }
+    procedure ChatSpeakClick(Sender: TObject);
+    procedure SpeechPlay(const Key: string; Audio: TMemoryStream; const Mime: string);
+    procedure SpeechStop;
+    procedure SpeechTick(Sender: TObject);
+    procedure SpeechBtnText(const Key, Text_: string);
     { A chat with subagents it sent away: when they are done and it is open
       and idle, it carries on with their results. }
     procedure BgAwayCheck(const Key: string);
@@ -1700,6 +1720,7 @@ begin
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
   FChatBgBtns := TDictionary<string, TButton>.Create;
+  FChatSpeakBtns := TDictionary<string, TButton>.Create;
   FChatSpawns := TDictionary<string, Integer>.Create;
   FChatStatus := TDictionary<string, TLayout>.Create;
   FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
@@ -1897,6 +1918,8 @@ begin
   DiscardHtmlFiles;
   FreeAndNil(FChatSendBtns);
   FreeAndNil(FChatBgBtns);
+  SpeechStop;                { and its temporary file }
+  FreeAndNil(FChatSpeakBtns);
   FreeAndNil(FChatSpawns);
   FreeAndNil(FChatStatus);
   if FChatAtts <> nil then
@@ -2207,6 +2230,9 @@ begin
       FChatInputs.Remove(Key);
       FChatSendBtns.Remove(Key);
       FChatBgBtns.Remove(Key);
+      { a reading stops with its chat's window }
+      if FSpeechKey = Key then SpeechStop;
+      FChatSpeakBtns.Remove(Key);
       FChatSpawns.Remove(Key);
       FChatStatus.Remove(Key);    { the row was the window's too }
       FChatTrays.Remove(Key);     { and the chips' strip, and the composer }
@@ -5897,7 +5923,7 @@ var
   W: TRetroWindow;
   Log, Input: TMemo;
   Bar: TLayout;
-  Send, Vers, BgBtn, AttachBtn: TButton;
+  Send, Vers, BgBtn, SpeakBtn, AttachBtn: TButton;
   Tray: THorzScrollBox;
   Row: TProjectRow;
   Title: string;
@@ -5980,6 +6006,20 @@ begin
   BgBtn.Visible := False;
   FChatBgBtns.AddOrSetValue(Project, BgBtn);
   MarkLayoutDirty;
+
+  SpeakBtn := TButton.Create(W);
+  SpeakBtn.Parent := Bar;
+  SpeakBtn.Align := TAlignLayout.Right;
+  SpeakBtn.Width := 60;
+  SpeakBtn.Margins.Left := 4;
+  SpeakBtn.Text := 'Speak';
+  SpeakBtn.Hint := 'Read the last reply aloud (the voice is chosen in Set up PasClaw)';
+  SpeakBtn.ShowHint := True;
+  SpeakBtn.TagString := Project;
+  SpeakBtn.OnClick := ChatSpeakClick;
+  { Research answers are pages, not replies in this window }
+  SpeakBtn.Visible := Project <> ResearchChatKey;
+  FChatSpeakBtns.AddOrSetValue(Project, SpeakBtn);
 
   (* Files, as the web chats take them: Attach picks them, or drop them on
      the window. Each shows as a chip in a strip across the top of the
@@ -7979,6 +8019,127 @@ begin
       end;
       { a subagent it sent away may be done already }
       BgAwayCheck(Project);
+    end);
+end;
+
+procedure TFormMain.SpeechBtnText(const Key, Text_: string);
+var
+  B: TButton;
+begin
+  if (FChatSpeakBtns <> nil) and FChatSpeakBtns.TryGetValue(Key, B) then B.Text := Text_;
+end;
+
+procedure TFormMain.SpeechStop;
+begin
+  Inc(FSpeechSeq);      { an answer still on its way is no longer wanted }
+  if FSpeechTimer <> nil then FSpeechTimer.Enabled := False;
+  if FSpeechPlayer <> nil then
+  try
+    if FSpeechPlayer.State = TMediaState.Playing then FSpeechPlayer.Stop;
+    FSpeechPlayer.Clear;        { lets go of the file }
+  except
+    { a player that will not stop is no reason to fail the click }
+  end;
+  if FSpeechFile <> '' then
+  begin
+    try TFile.Delete(FSpeechFile); except end;
+    FSpeechFile := '';
+  end;
+  if FSpeechKey <> '' then SpeechBtnText(FSpeechKey, 'Speak');
+  FSpeechKey := '';
+end;
+
+procedure TFormMain.SpeechPlay(const Key: string; Audio: TMemoryStream; const Mime: string);
+var
+  Ext: string;
+begin
+  { the player goes by the file's extension }
+  if Pos('wav', LowerCase(Mime)) > 0 then Ext := '.wav'
+  else if Pos('flac', LowerCase(Mime)) > 0 then Ext := '.flac'
+  else Ext := '.mp3';
+  FSpeechFile := TIOPath.Combine(TIOPath.GetTempPath,
+    Format('pasclaw-speak-%d-%d%s', [Int64(TThread.GetTickCount), FSpeechSeq, Ext]));
+  Audio.SaveToFile(FSpeechFile);
+  if FSpeechPlayer = nil then FSpeechPlayer := TMediaPlayer.Create(Self);
+  if FSpeechTimer = nil then
+  begin
+    FSpeechTimer := TTimer.Create(Self);
+    FSpeechTimer.Interval := 300;
+    FSpeechTimer.OnTimer := SpeechTick;
+  end;
+  FSpeechPlayer.FileName := FSpeechFile;
+  FSpeechPlayer.Play;
+  FSpeechStarted := Now;
+  SpeechBtnText(Key, 'Stop');
+  FSpeechTimer.Enabled := True;
+end;
+
+(* The player has no "finished" event: this asks it. Some platforms leave
+   the state at Playing when the file ends, so the position counts too. *)
+procedure TFormMain.SpeechTick(Sender: TObject);
+begin
+  if (FSpeechPlayer = nil) or (FSpeechKey = '') then
+  begin
+    FSpeechTimer.Enabled := False;
+    Exit;
+  end;
+  if MilliSecondsBetween(Now, FSpeechStarted) < 600 then Exit;   { still starting }
+  if (FSpeechPlayer.State <> TMediaState.Playing) or
+     ((FSpeechPlayer.Duration > 0) and (FSpeechPlayer.CurrentTime >= FSpeechPlayer.Duration)) then
+    SpeechStop;
+end;
+
+procedure TFormMain.ChatSpeakClick(Sender: TObject);
+var
+  Key, Say, Mime, Err: string;
+  L: TStringList;
+  I, Seq: Integer;
+  Mem: TMemoryStream;
+  Ok: Boolean;
+begin
+  Key := (Sender as TButton).TagString;
+  { the chat being read (or fetched): the button is Stop }
+  if FSpeechKey = Key then begin SpeechStop; Exit; end;
+  SpeechStop;
+  if FClosing then Exit;
+  Say := '';
+  if FChatTurns.TryGetValue(Key, L) then
+    for I := L.Count - 1 downto 0 do
+      if Copy(L[I], 1, 10) = 'assistant'#9 then
+      begin
+        Say := Copy(L[I], 11, MaxInt);
+        Break;
+      end;
+  if Trim(Say) = '' then Exit;
+  FSpeechKey := Key;
+  Seq := FSpeechSeq;
+  SpeechBtnText(Key, '...');
+  Mem := TMemoryStream.Create;
+  Ok := False;
+  Async('speak',
+    procedure
+    begin
+      Ok := FClient.Speak(Say, '', Mem, Mime, Err);
+    end,
+    procedure
+    begin
+      try
+        if Seq <> FSpeechSeq then Exit;       { stopped, or another chat asked }
+        if Ok then
+        try
+          SpeechPlay(Key, Mem, Mime);
+        except
+          on E: Exception do begin Ok := False; Err := E.Message; end;
+        end;
+        if not Ok then
+        begin
+          SpeechStop;
+          AppendTurn(Key, 'toolerr', 'Could not read that aloud: ' + Err);
+          RenderTranscript(Key);
+        end;
+      finally
+        Mem.Free;
+      end;
     end);
 end;
 

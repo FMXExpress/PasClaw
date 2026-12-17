@@ -205,6 +205,11 @@ Environment:
   their contents; **View** opens a text file's. The message format is
   `PasClaw.Client.Attach`, checked against the web chats' own by
   `make test-client-attach`.
+  **Speak** reads the last reply aloud and becomes **Stop** while it
+  plays; one reading at a time across the desktop. The audio comes from
+  the gateway (`POST /v1/tts`), so the voice is the one chosen in
+  **Set up PasClaw...** › Voice, the same for the web UI and Studio; with
+  no voice engine set up, the chat says why.
 - **App window** — the app in a `TWebBrowser`. An app that declares network
   access asks before it opens.
 - **Run window** — for `python` / `fpc` / `delphi` apps, which are programs

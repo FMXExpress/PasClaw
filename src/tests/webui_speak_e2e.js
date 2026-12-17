@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+/* The speak button on a reply in the web UI's Chat tab, against the real
+   gateway.
+
+   A fake OpenAI-compatible provider answers every chat with a fixed
+   markdown reply (a heading, bold text, a code block). A fake Replicate
+   answers the speech prediction with a file it serves (a short silent WAV,
+   so the browser really plays it) and records what it was asked. Through
+   headless Chromium:
+
+     - with no Replicate key, speak says "no voice", the reason is the
+       button's tooltip, and Replicate is not called;
+     - after a key is saved through POST /v1/tts/config (no restart, no
+       reload), speak plays the reply: the button says "stop" while it
+       plays and "speak" again when it ends; Replicate was sent the key
+       and the reply as speakable text (no code, no markdown marks);
+     - pressing the button while it plays stops it;
+     - Settings has the Reading aloud group, with the key masked.
+
+   usage: webui_speak_e2e.js <pasclaw-binary> */
+const fs = require("fs"), os = require("os"), path = require("path"), http = require("http");
+const { spawn } = require("child_process");
+const { chromium } = require("playwright");
+
+const binary = path.resolve(process.argv[2] || "build/pasclaw");
+const RKEY = "r8_speakkey_k5";
+const REPLY = "## Summary\n\nThe build **passed** on the first try.\n\n```sh\nmake hidden-code-line\n```\n\nNothing else to do.";
+let failures = 0, gwLog = "";
+const fail = msg => { console.log("FAIL: " + msg); failures++; throw new Error(msg); };
+const ok = msg => console.log("  ok: " + msg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(100); }
+  fail("timed out waiting for " + what);
+}
+function freePort() {
+  return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+}
+
+const provider = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", c => raw += c);
+  req.on("end", () => {
+    const body = JSON.parse(raw || "{}");
+    if (!body.stream) {
+      const out = JSON.stringify({ id: "c", object: "chat.completion", model: "m",
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: REPLY } }], usage: { prompt_tokens: 3, completion_tokens: 3 } });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(out) });
+      return res.end(out);
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const frame = o => res.write("data: " + JSON.stringify(o) + "\n\n");
+    frame({ choices: [{ index: 0, delta: { role: "assistant", content: REPLY } }] });
+    frame({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+    frame({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 3 } });
+    res.end("data: [DONE]\n\n");
+  });
+});
+
+/* seconds of silence: long enough to press stop on, short enough to end */
+function silentWav(seconds) {
+  const n = Math.round(8000 * seconds), b = Buffer.alloc(44 + n);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(8000, 28);
+  b.writeUInt16LE(1, 32); b.writeUInt16LE(8, 34); b.write("data", 36); b.writeUInt32LE(n, 40); b.fill(128, 44);
+  return b;
+}
+const ttsHits = [];
+let ttsBase = "", wavSeconds = 0.6;
+const replicate = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", d => body += d);
+  req.on("end", () => {
+    if (req.method === "POST" && /\/predictions$/.test(req.url)) {
+      ttsHits.push({ auth: req.headers.authorization || "", input: (JSON.parse(body || "{}").input) || {} });
+      res.writeHead(201, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ id: "p", status: "succeeded", output: ttsBase + "/out.wav" }));
+    }
+    if (req.url === "/out.wav") { res.writeHead(200, { "content-type": "audio/wav" }); return res.end(silentWav(wavSeconds)); }
+    res.writeHead(404); res.end();
+  });
+});
+
+(async () => {
+  const pport = await freePort(), gport = await freePort(), rport = await freePort();
+  await new Promise(r => provider.listen(pport, "127.0.0.1", r));
+  await new Promise(r => replicate.listen(rport, "127.0.0.1", r));
+  ttsBase = `http://127.0.0.1:${rport}`;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-speak-e2e-"));
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
+    providers: [{ name: "fake", kind: "openai", api_base: `http://127.0.0.1:${pport}/v1`, api_key: "sk-test", model: "m" }],
+    default_provider: "fake", default_model: "m", onboarding: { done_at: "2026-12-01T09:00:00Z", by: "cli" },
+    gateway: { port: gport, bind_addr: "127.0.0.1" } }));
+  const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
+    { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_PROFILE: "", REPLICATE_API_BASE: ttsBase, REPLICATE_API_TOKEN: "" }),
+      stdio: ["ignore", "pipe", "pipe"] });
+  gw.stdout.on("data", d => gwLog += d); gw.stderr.on("data", d => gwLog += d);
+  const base = `http://127.0.0.1:${gport}`;
+  let browser;
+  try {
+    await until(async () => (await fetch(base + "/v1/health")).ok, "the gateway");
+    browser = await chromium.launch();
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+    page.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+    await page.goto(base + "/");
+    await page.fill("#m", "how did the build go?");
+    await page.press("#m", "Enter");
+    const row = page.locator("#chat .row.a, .row.a").last();
+    await until(async () => /Nothing else to do/.test(await row.textContent()), "the reply");
+    const btn = row.locator(".msg-actions button", { hasText: /^(speak|stop|…|no voice)$/ });
+    await until(async () => (await btn.count()) === 1, "the speak button on the reply");
+    if ((await page.locator(".row.u .msg-actions button", { hasText: "speak" }).count()) !== 0) fail("a user turn has a speak button");
+
+    /* ---- no key ---- */
+    await row.hover();
+    await btn.click();
+    await until(async () => (await btn.textContent()) === "no voice", "the button saying no voice");
+    if (!/Replicate API key/.test(await btn.getAttribute("title"))) fail("the tooltip: " + await btn.getAttribute("title"));
+    if (ttsHits.length) fail("Replicate was called without a key");
+    await until(async () => (await btn.textContent()) === "speak", "the button back to speak");
+    ok("no key: the button says no voice, the tooltip says a Replicate API key is needed, no call");
+
+    /* ---- a key saved while the page is open ---- */
+    const r = await fetch(base + "/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ replicate_api_key: RKEY }) });
+    if (!r.ok || !(await r.json()).available) fail("saving the key");
+    await row.hover();
+    await btn.click();
+    await until(async () => (await btn.textContent()) === "stop", "the button saying stop while it plays");
+    const h = ttsHits[0] || { auth: "", input: {} }, said = String(h.input.text || "");
+    if (ttsHits.length !== 1 || h.auth !== "Bearer " + RKEY) fail("what Replicate was asked: " + JSON.stringify([ttsHits.length, h.auth.slice(0, 10)]));
+    if (/hidden-code-line|\*\*|##|```/.test(said) || !/The build passed on the first try\./.test(said) || !/Code omitted\./.test(said))
+      fail("the spoken text: " + JSON.stringify(said));
+    await until(async () => (await btn.textContent()) === "speak", "the button back to speak when the audio ends");
+    ok("with a key: the reply plays (stop while playing, speak again at the end); Replicate got the key and speakable text");
+
+    /* ---- stop ---- */
+    wavSeconds = 20;
+    await row.hover();
+    await btn.click();
+    await until(async () => (await btn.textContent()) === "stop", "playing the long one");
+    if (!(await page.evaluate(() => !!speech.audio && !speech.audio.paused))) fail("nothing is playing");
+    await btn.click();
+    await until(async () => (await btn.textContent()) === "speak", "stopped");
+    if (await page.evaluate(() => !!speech.audio)) fail("the audio is still there after stop");
+    if (ttsHits.length !== 2) fail("stop asked Replicate again: " + ttsHits.length);
+    ok("pressing it while it plays stops it");
+
+    /* ---- settings ---- */
+    await page.goto(base + "/#settings");
+    await until(() => page.isVisible('#set-nav button[data-sec="tools"]'), "Settings");
+    await page.click('#set-nav button[data-sec="tools"]');
+    await until(async () => /Reading aloud/.test(await page.textContent("body")), "the Reading aloud group in Settings");
+    if ((await page.content()).includes(RKEY)) fail("Settings holds the Replicate key");
+    ok("Settings has Reading aloud, and the page never holds the key");
+
+    if (failures) throw new Error(failures + " failure(s)");
+    console.log("OK");
+  } catch (e) {
+    console.log("FAIL: " + (e && e.message || e));
+    console.log("---- gateway log (tail) ----\n" + gwLog.split("\n").slice(-15).join("\n"));
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    gw.kill();
+    provider.close(); replicate.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+})();
