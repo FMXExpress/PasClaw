@@ -140,6 +140,20 @@ const replicate = http.createServer((req, res) => {
     if (await page.evaluate(() => window.speechSynthesis.speaking)) fail("stop did not stop the browser's voice");
     ok("nothing set up: the browser's own voice reads the reply (cleaned for speaking), stop stops it, and no setup is forced");
 
+    /* ---- the browser's voice reports an error: that is no voice too ---- */
+    await page.evaluate(() => {
+      const synth = { speaking: false, pending: false, cancel() {},
+        speak(u) { setTimeout(() => { if (u.onerror) u.onerror({ error: "synthesis-unavailable" }); }, 50); } };
+      Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
+    });
+    await row.hover(); await btn.click();
+    await until(async () => (await btn.textContent()) === "no voice", "no voice after a synthesis error");
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup opening after a synthesis error");
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing it");
+    await until(async () => (await btn.textContent()) === "speak", "the button back to speak");
+    ok("a synthesis error from the browser's voice shows no voice and opens setup");
+
     /* ---- a browser with no voice either: setup opens on Voice, alone ---- */
     await page.evaluate(() => { Object.defineProperty(window, "speechSynthesis", { value: undefined, configurable: true }); });
     await row.hover(); await btn.click();

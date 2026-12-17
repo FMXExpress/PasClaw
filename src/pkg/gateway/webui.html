@@ -6456,8 +6456,22 @@ function speakBrowser(text, btn, why) {
     let started = false;
     const mine = () => speech.seq === seq && speech.btn === btn;
     const done = () => { if (mine()) speakStop(); };
+    /* nothing was said: show it on the button and open voice setup */
+    const failed = () => {
+      if (!mine()) return;
+      speakStop();
+      btn.title = why; btn.textContent = "no voice";
+      setTimeout(() => { if (btn.textContent === "no voice") btn.textContent = "speak"; }, 2500);
+      if (!OB_HOSTED) voiceSetup(why);
+    };
     u.onstart = () => { started = true; };
-    u.onend = done; u.onerror = done;
+    u.onend = done;
+    /* an error that is not our own stop (synthesis-unavailable,
+       voice-unavailable, ...) is no voice, the same as silence below */
+    u.onerror = ev => {
+      const code = String(ev && ev.error || "");
+      if (code === "interrupted" || code === "canceled") done(); else failed();
+    };
     speech.btn = btn; speech.synth = true;
     btn.textContent = "stop"; btn.classList.add("ok");
     synth.cancel();
@@ -6466,10 +6480,7 @@ function speakBrowser(text, btn, why) {
        nothing, with no event either: then it is setup after all */
     setTimeout(() => {
       if (!mine() || started || synth.speaking || synth.pending) return;
-      speakStop();
-      btn.title = why; btn.textContent = "no voice";
-      setTimeout(() => { if (btn.textContent === "no voice") btn.textContent = "speak"; }, 2500);
-      if (!OB_HOSTED) voiceSetup(why);
+      failed();
     }, 1800);
     return true;
   } catch { return false; }
