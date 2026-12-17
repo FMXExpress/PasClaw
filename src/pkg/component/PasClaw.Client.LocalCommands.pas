@@ -308,6 +308,9 @@ var
 begin
   Result := '';
   Want := StyleNorm(Name);
+  { the desktop's list shows each style as "<name> Vibes"; either is it }
+  if (Length(Want) > 5) and EndsWith(Want, 'vibes') then
+    SetLength(Want, Length(Want) - 5);
   if Want = '' then Exit;
   if Want = 'pasclaw' then Exit('pasclaw');
   Hits := 0;

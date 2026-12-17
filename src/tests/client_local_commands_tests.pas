@@ -154,6 +154,7 @@ begin
   Runs('use the BeOS Vintage style', 'theme id=BeOS Vintage');
   Runs('windows 95 theme', 'theme id=Windows 95');
   Runs('theme pasclaw', 'theme id=pasclaw');
+  Runs('theme beos vintage vibes', 'theme id=BeOS Vintage');   { as the Display list names it }
   Runs('next desktop', 'desk id=next');
   Runs('go to desktop 2', 'desk id=2');
   Runs('desktop three', 'desk id=3');
