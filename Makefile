@@ -576,6 +576,7 @@ lint-studio:
 	@for f in studio/*.pas; do python3 scripts/lint-studio.py "$$f" || exit 1; done
 	@python3 scripts/gen-studio-icons.py --check
 	@python3 scripts/retone-light.py --check
+	@python3 scripts/round-studio-buttons.py --check
 
 # The web desktop's project icons are generated from the FMX desktop's
 # drawings (desktop/uDesktopGlyphs.pas) into desktop.html. A drawing changed

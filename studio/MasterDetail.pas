@@ -469,6 +469,17 @@ type
       update queued, so a burst of chunks is drawn once. }
     FChatWindowTurns: Integer;
     FChatRenderedFirst: Integer;
+    (* The transcript is virtual: only the turns in and near the view are
+       built as controls, the others are one empty row each, of the height
+       the turn had when it was last built (FChatRowH, by turn; 0 not yet
+       measured, then estimated from its text). Scrolling builds the rows
+       coming into view and lets go of the ones far behind. *)
+    FChatRowH: TArray<Single>;
+    FChatSyncing: Boolean;
+    FChatSyncQueued: Boolean;
+    { the turn Speak is reading (-1: none), and what its button says }
+    FSpeakTurn: Integer;
+    FSpeakLabel: string;
     FChatKeepTop: Boolean;
     { >= 0: the next build keeps the transcript scrolled here (a tool
       part's Raw, which builds its turn again, must not jump to the end) }
@@ -497,6 +508,10 @@ type
     FTurnStartTick: UInt64;
     FSendButton: TButton;
     FSettingsTabs: TTabControl;
+    { Settings' sections, listed down the left as the web UI's Settings
+      has them; picking one shows its page (FSettingsTabs has no tabs) }
+    FSettingsNav: TListBox;
+    FSettingsNavSyncing: Boolean;
     FSessionCache: TList<TPasClawSession>;
     FSessionList: TListBox;
     FSessionSearch: TEdit;
@@ -1175,6 +1190,12 @@ type
     procedure ProviderCatalogClick(Sender: TObject);
     procedure ProviderComboChange(Sender: TObject);
     procedure ProviderSaveClick(Sender: TObject);
+    procedure SettingsNavChange(Sender: TObject);
+    procedure SettingsTabsChange(Sender: TObject);
+    function AddSettingsCard(AParent: TFmxObject; const Title,
+      Description: string; out Actions: TLayout): TLayout;
+    function AddCardButton(Row: TLayout; const Caption: string;
+      Handler: TNotifyEvent; Primary: Boolean = False): TButton;
     procedure ProviderSecondaryComboChange(Sender: TObject);
     procedure ProviderFillModels(Combo: TComboEdit; const Ids: TTextArray;
       const Pick: string);
@@ -1216,6 +1237,11 @@ type
     procedure RenderAttachments;
     procedure RenderChat;
     procedure RenderChatFrom(FromIndex: Integer);
+    procedure ChatScrollViewportChange(Sender: TObject;
+      const OldViewportPosition, NewViewportPosition: TPointF;
+      const ContentSizeChanged: Boolean);
+    procedure ChatVirtualSync;
+    procedure SetSpeakLabel(const Value: string);
     procedure ChatShowEarlierClick(Sender: TObject);
     procedure EnsureThinkingRow;
     procedure UpdateThinkingRow;
@@ -1588,7 +1614,13 @@ const
     next bubbles. Only pathological content should ever reach this. }
   CHAT_ROW_MAX = 24000;
   { the turns a transcript draws at first; "Show earlier" adds as many again }
-  CHAT_WINDOW_TURNS = 30;
+  { rows not in view cost one empty control each, so the window can be wide }
+  CHAT_WINDOW_TURNS = 400;
+  { RenderChatFrom: build nothing new, only bring the rows in view up to date }
+  CHAT_SYNC_ONLY = -2;
+  { Settings' sections, in the order of its pages (FSettingsTabs) }
+  SETTINGS_SECTIONS: array[0..4] of string =
+    ('Gateway', 'Providers', 'Voice', 'Workspace', 'Advanced');
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -5153,7 +5185,10 @@ var
   NativeBar: TLayout;
   NavHost: TLayout;
   SessionButtons: TLayout;
-  WorkspaceLabel: TLabel;
+  SettingsBody: TLayout;
+  NavItem: TListBoxItem;
+  NavIdx: Integer;
+  Row: TLayout;
   ActionRow: TLayout;
   SettingsTab: TTabItem;
   SettingsTabs: TTabControl;
@@ -5758,63 +5793,37 @@ begin
   EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
     'The gateway connection, model providers, and every config setting under Advanced.');
 
-  NativeBar := TLayout.Create(Self);
-  NativeBar.Parent := EndpointBar.Parent;
-  NativeBar.Align := TAlignLayout.Top;
-  NativeBar.Height := ROW_BAR;
-  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+  (* The web UI's Settings: the sections down the left, one page at a
+     time beside them. The four buttons that sat in a row above the tabs
+     under "Workspace backup" (Voice, Onboard, Import ZIP, Save ZIP -- only
+     two of them backup) are pages of their own now: Voice, Workspace. *)
+  SettingsBody := TLayout.Create(Self);
+  SettingsBody.Parent := EndpointBar.Parent;
+  SettingsBody.Align := TAlignLayout.Client;
+  SetControlMargins(SettingsBody, GAP_M, GAP_S, GAP_M, GAP_S);
 
-  { name the row: three unrelated-looking buttons floating in a toolbar read
-    as leftovers; under a label they read as the workspace section }
-  WorkspaceLabel := TLabel.Create(Self);
-  WorkspaceLabel.Parent := NativeBar;
-  WorkspaceLabel.Align := TAlignLayout.Left;
-  WorkspaceLabel.Width := 160;
-  WorkspaceLabel.Text := 'Workspace backup';
-  WorkspaceLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(WorkspaceLabel, UI_CHROME_TEXT, TXT_BODY, True);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Save ZIP';
-  Btn.OnClick := WorkspaceExportClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Import ZIP';
-  Btn.OnClick := WorkspaceImportClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Onboard';
-  Btn.OnClick := OnboardingShowClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  { voice has no form of its own here: its setup is the web UI's Voice step }
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Voice';
-  Btn.Hint := 'Voice setup: the engines for Speak and Mic, their downloads and a test. Opens in the browser.';
-  Btn.ShowHint := True;
-  Btn.OnClick := OnboardingVoiceOpenClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FSettingsNav := TListBox.Create(Self);
+  FSettingsNav.Parent := SettingsBody;
+  FSettingsNav.Align := TAlignLayout.Left;
+  FSettingsNav.Width := 180;
+  FSettingsNav.OnApplyStyleLookup := ClearStyleFrame;
+  SetControlMargins(FSettingsNav, 0, 0, GAP_M, 0);
+  for NavIdx := 0 to High(SETTINGS_SECTIONS) do
+  begin
+    NavItem := TListBoxItem.Create(FSettingsNav);
+    NavItem.Parent := FSettingsNav;
+    NavItem.Text := SETTINGS_SECTIONS[NavIdx];
+    NavItem.Height := ROW_FORM + GAP_XS;
+    NavItem.StyledSettings := NavItem.StyledSettings - [TStyledSetting.Size];
+    NavItem.TextSettings.Font.Size := TXT_NAV;
+  end;
+  FSettingsNav.OnChange := SettingsNavChange;
 
   SettingsTabs := TTabControl.Create(Self);
   FSettingsTabs := SettingsTabs;
-  SettingsTabs.Parent := EndpointBar.Parent;
+  SettingsTabs.Parent := SettingsBody;
   SettingsTabs.Align := TAlignLayout.Client;
-  SettingsTabs.TabPosition := TTabPosition.Top;
-  SetControlMargins(SettingsTabs, GAP_M, GAP_S, GAP_M, GAP_S);
+  SettingsTabs.TabPosition := TTabPosition.None;
 
   GatewayTab := TTabItem.Create(Self);
   GatewayTab.Parent := SettingsTabs;
@@ -5880,13 +5889,39 @@ begin
   SettingsTab.Text := 'Providers';
   BuildProviderSetupPanel(SettingsTab);
 
+  { Voice: its setup is the web UI's Voice step, the same one setup opens }
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Voice';
+  AddSettingsCard(SettingsTab, 'Voice',
+    'Which engine reads replies aloud (Speak) and writes down what you say (Mic): ' +
+    'a voice on this machine, a speech server, or a provider''s. Its pickers, ' +
+    'downloads and a test are in the web UI''s voice setup, on the gateway this ' +
+    'Studio is connected to.', Row);
+  AddCardButton(Row, 'Open voice setup', OnboardingVoiceOpenClick, True).Width := 140;
+
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Workspace';
+  AddSettingsCard(SettingsTab, 'Backup',
+    'The whole workspace as one ZIP: the files the agent works on, its memory, ' +
+    'skills and settings. Import brings a ZIP back into this gateway''s workspace.', Row);
+  AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
+  AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
+  AddSettingsCard(SettingsTab, 'Setup',
+    'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
+  AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+
+
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   { 'Advanced', not 'Config': it is the raw gateway JSON, and naming it
     plainly keeps casual visitors in the Gateway/Providers forms }
   SettingsTab.Text := 'Advanced';
   BuildConfigEditorPanel(SettingsTab);
+  SettingsTabs.OnChange := SettingsTabsChange;
   SettingsTabs.TabIndex := 0;
+  FSettingsNav.ItemIndex := 0;
 
   BuildOnboardingOverlay;
   BuildConnectOverlay;
@@ -6136,6 +6171,7 @@ begin
   FChatScroll.Parent := TranscriptBody;
   FChatScroll.Align := TAlignLayout.Client;
   FChatScroll.ShowScrollBars := True;
+  FChatScroll.OnViewportPositionChange := ChatScrollViewportChange;
 
   FChatFlow := TFlowLayout.Create(Self);
   FChatFlow.Parent := FChatScroll;
@@ -6260,16 +6296,11 @@ begin
   FSendButton.OnClick := SendClick;
   FSendButton.OnApplyStyleLookup := SendButtonApplyStyle;
 
-  FSpeakButton := TButton.Create(Self);
-  FSpeakButton.Parent := SendPanel;
-  FSpeakButton.Align := TAlignLayout.Right;
-  FSpeakButton.Width := 68;
-  FSpeakButton.Text := 'Speak';
-  FSpeakButton.TagString := 'noicon';
-  FSpeakButton.Hint := 'Read the last reply aloud. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
-  FSpeakButton.ShowHint := True;
-  FSpeakButton.OnClick := SpeakClick;
-  SetControlMargins(FSpeakButton, 0, 0, GAP_S, 0);
+  { Speak is on each reply now (its corner actions, beside Copy), as in the
+    web UI: the composer has none. }
+  FSpeakButton := nil;
+  FSpeakTurn := -1;
+  FSpeakLabel := 'Speak';
 
   FClearAttachmentsButton := TButton.Create(Self);
   FClearAttachmentsButton.Parent := SendPanel;
@@ -10820,148 +10851,231 @@ begin
   SetControlMargins(FConfigValueMemo, 0, GAP_S, 0, 0);
 end;
 
+function TMasterDetailForm.AddSettingsCard(AParent: TFmxObject;
+  const Title, Description: string; out Actions: TLayout): TLayout;
+{ One Settings card, as the web UI's: a framed panel with a heading, a
+  muted line on what it is for, and an action row (CardRow) for its
+  buttons. Stacks under the cards made before it. }
+var
+  Desc: TLabel;
+  Row: TLayout;
+  Lines: Integer;
+begin
+  Result := TLayout.Create(Self);
+  Result.Parent := AParent;
+  StackTop(Result);
+  Result.Align := TAlignLayout.Top;
+  SetControlMargins(Result, 0, 0, 0, GAP_M);
+  SetControlPadding(Result, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Result, False);
+  AddSectionHeader(Result, Title);
+  Lines := 0;
+  if Description <> '' then
+  begin
+    Desc := TLabel.Create(Self);
+    Desc.Parent := Result;
+    StackTop(Desc);
+    Desc.Align := TAlignLayout.Top;
+    Desc.WordWrap := True;
+    Desc.Text := Description;
+    { room for the text at a narrow page: a fixed two lines clipped the long ones }
+    Lines := 1 + Length(Description) div 170;
+    Desc.Height := Lines * ROW_TEXT;
+    StyleLabel(Desc, UI_MUTED, TXT_BODY, False);
+    SetControlMargins(Desc, 0, 0, 0, GAP_S);
+  end;
+  Row := TLayout.Create(Self);
+  Row.Parent := Result;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+  Actions := Row;
+  Result.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + Lines * ROW_TEXT +
+    IfThen(Lines > 0, GAP_S, 0) + ROW_BAR;
+end;
+
+function TMasterDetailForm.AddCardButton(Row: TLayout; const Caption: string;
+  Handler: TNotifyEvent; Primary: Boolean): TButton;
+{ a button in a card's action row, left to right in the order made }
+begin
+  Result := TButton.Create(Self);
+  Result.Parent := Row;
+  Result.Position.X := 100000 + Row.ChildrenCount;   { after the ones made before }
+  Result.Align := TAlignLayout.Left;
+  Result.Width := BTN_W_M;
+  Result.Text := Caption;
+  Result.OnClick := Handler;
+  SetControlMargins(Result, 0, GAP_XS div 2, GAP_S, GAP_XS div 2);
+  StyleButton(Result, Primary);
+end;
+
+procedure TMasterDetailForm.SettingsNavChange(Sender: TObject);
+begin
+  if FSettingsNavSyncing or (FSettingsNav = nil) or (FSettingsTabs = nil) then
+    Exit;
+  if (FSettingsNav.ItemIndex >= 0) and (FSettingsNav.ItemIndex < FSettingsTabs.TabCount) then
+    FSettingsTabs.TabIndex := FSettingsNav.ItemIndex;
+end;
+
+procedure TMasterDetailForm.SettingsTabsChange(Sender: TObject);
+{ a page chosen from code (setup sends you to Providers): the list follows }
+begin
+  if (FSettingsNav = nil) or (FSettingsTabs = nil) then
+    Exit;
+  FSettingsNavSyncing := True;
+  try
+    FSettingsNav.ItemIndex := FSettingsTabs.TabIndex;
+  finally
+    FSettingsNavSyncing := False;
+  end;
+end;
+
 procedure TMasterDetailForm.BuildProviderSetupPanel(AParent: TFmxObject);
+(* Two cards of labelled rows on the shared form grid, as the web UI's
+   provider settings: the main model, then a second one. Was four rows of
+   bare boxes whose only labels were their placeholders, gone the moment
+   anything was typed. *)
 var
   Btn: TButton;
-  Panel: TLayout;
+  Card: TLayout;
+  Page: TVertScrollBox;
   Row: TLayout;
+  Note: TLabel;
 begin
-  Panel := TLayout.Create(Self);
-  Panel.Parent := AParent;
-  Panel.Align := TAlignLayout.Client;
-  SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
-  AddPanelChrome(Panel, False);
+  Page := TVertScrollBox.Create(Self);
+  Page.Parent := AParent;
+  Page.Align := TAlignLayout.Client;
+  Page.OnApplyStyleLookup := ClearStyleFrame;
 
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
+  { ---- the main model ---- }
+  Card := TLayout.Create(Self);
+  Card.Parent := Page;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  SetControlMargins(Card, 0, 0, 0, GAP_M);
+  SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Card, False);
+  AddSectionHeader(Card, 'Main model');
 
   FProviderCombo := TComboBox.Create(Self);
-  FProviderCombo.Parent := Row;
-  FProviderCombo.Align := TAlignLayout.Left;
-  FProviderCombo.Width := 170;
   FProviderCombo.OnChange := ProviderComboChange;
-  SetControlMargins(FProviderCombo, 0, 0, GAP_S, 0);
-
+  Row := AddFormRow(Card, 'Provider', FProviderCombo, 240);
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 108;
-  Btn.Text := 'Save Provider';
-  Btn.OnClick := ProviderSaveClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
+  { after the box: Left-aligned controls line up by X, and a new one starts at 0 }
+  Btn.Position.X := 100000;
+  Btn.Align := TAlignLayout.Left;
   Btn.Width := 112;
-  Btn.Text := 'Load Catalog';
+  Btn.Text := 'Load catalog';
+  Btn.Hint := 'Ask the gateway for the providers it knows, with their addresses and models.';
+  Btn.ShowHint := True;
   Btn.OnClick := ProviderCatalogClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  FProviderNotesLabel := TLabel.Create(Self);
-  FProviderNotesLabel.Parent := Row;
-  FProviderNotesLabel.Align := TAlignLayout.Client;
-  FProviderNotesLabel.Text := 'Pick a provider catalog entry to configure the gateway.';
-  FProviderNotesLabel.WordWrap := True;
-  FProviderNotesLabel.StyledSettings := FProviderNotesLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FProviderNotesLabel);
-
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
-
-  FProviderModelEdit := TComboEdit.Create(Self);
-  FProviderModelEdit.Parent := Row;
-  FProviderModelEdit.Align := TAlignLayout.Right;
-  FProviderModelEdit.Width := 230;
-  FProviderModelEdit.TextPrompt := 'model';
-  SetControlMargins(FProviderModelEdit, GAP_S, 0, 0, 0);
+  SetControlMargins(Btn, GAP_S, (ROW_FORM - H_INPUT) / 2, 0, (ROW_FORM - H_INPUT) / 2);
+  StyleButton(Btn, False);
 
   FProviderKeyEdit := TEdit.Create(Self);
-  FProviderKeyEdit.Parent := Row;
-  FProviderKeyEdit.Align := TAlignLayout.Left;
-  FProviderKeyEdit.Width := 240;
   FProviderKeyEdit.Password := True;
-  FProviderKeyEdit.TextPrompt := 'API key';
-  SetControlMargins(FProviderKeyEdit, 0, 0, GAP_S, 0);
+  FProviderKeyEdit.TextPrompt := 'leave empty to keep the key in use';
+  AddFormRow(Card, 'API key', FProviderKeyEdit);
 
   FProviderBaseEdit := TEdit.Create(Self);
-  FProviderBaseEdit.Parent := Row;
-  FProviderBaseEdit.Align := TAlignLayout.Client;
-  FProviderBaseEdit.TextPrompt := 'API base URL';
+  FProviderBaseEdit.TextPrompt := 'the provider''s own address when empty';
+  AddFormRow(Card, 'Base URL', FProviderBaseEdit);
+
+  FProviderModelEdit := TComboEdit.Create(Self);
+  FProviderModelEdit.TextPrompt := 'the provider''s default model when empty';
+  AddFormRow(Card, 'Model', FProviderModelEdit);
 
   Row := TLayout.Create(Self);
-  Row.Parent := Panel;
+  Row.Parent := Card;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
+  SetControlMargins(Row, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Left;
+  Btn.Width := 108;
+  Btn.Text := 'Save provider';
+  Btn.OnClick := ProviderSaveClick;
+  StyleButton(Btn, True);
+
+  Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + 4 * (ROW_FORM + GAP_XS) +
+    ROW_BAR + GAP_XS;
+
+  { ---- a second model ---- }
+  Card := TLayout.Create(Self);
+  Card.Parent := Page;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  SetControlMargins(Card, 0, 0, 0, GAP_M);
+  SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Card, False);
+  AddSectionHeader(Card, 'Second model');
+
+  Note := TLabel.Create(Self);
+  Note.Parent := Card;
+  StackTop(Note);
+  Note.Align := TAlignLayout.Top;
+  Note.Height := ROW_TEXT;
+  Note.Text := 'Optional: a cheaper model for easy turns, or one to fall back on when the main one fails.';
+  StyleLabel(Note, UI_MUTED, TXT_BODY, False);
+  ClipLabel(Note);
+  SetControlMargins(Note, 0, 0, 0, GAP_S);
 
   FProviderSecondaryCombo := TComboBox.Create(Self);
-  FProviderSecondaryCombo.Parent := Row;
-  FProviderSecondaryCombo.Align := TAlignLayout.Left;
-  FProviderSecondaryCombo.Width := 160;
   FProviderSecondaryCombo.Items.Add('(none)');
   FProviderSecondaryCombo.ItemIndex := 0;
   FProviderSecondaryCombo.OnChange := ProviderSecondaryComboChange;
-  SetControlMargins(FProviderSecondaryCombo, 0, 0, GAP_S, 0);
+  AddFormRow(Card, 'Provider', FProviderSecondaryCombo, 240);
 
   FProviderSecondaryKeyEdit := TEdit.Create(Self);
-  FProviderSecondaryKeyEdit.Parent := Row;
-  FProviderSecondaryKeyEdit.Align := TAlignLayout.Right;
-  FProviderSecondaryKeyEdit.Width := 190;
   FProviderSecondaryKeyEdit.Password := True;
-  FProviderSecondaryKeyEdit.TextPrompt := 'secondary key';
-  SetControlMargins(FProviderSecondaryKeyEdit, GAP_S, 0, 0, 0);
-
-  FProviderSecondaryModelEdit := TComboEdit.Create(Self);
-  FProviderSecondaryModelEdit.Parent := Row;
-  FProviderSecondaryModelEdit.Align := TAlignLayout.Right;
-  FProviderSecondaryModelEdit.Width := 220;
-  FProviderSecondaryModelEdit.TextPrompt := 'secondary model';
-  SetControlMargins(FProviderSecondaryModelEdit, GAP_S, 0, 0, 0);
+  (* empty keeps the key this provider already has saved; there is no
+     borrowing of the main key except for the same provider, where the
+     field is off (ProviderSecondaryComboChange says so) *)
+  FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to keep its saved key';
+  AddFormRow(Card, 'API key', FProviderSecondaryKeyEdit);
 
   FProviderSecondaryBaseEdit := TEdit.Create(Self);
-  FProviderSecondaryBaseEdit.Parent := Row;
-  FProviderSecondaryBaseEdit.Align := TAlignLayout.Client;
-  FProviderSecondaryBaseEdit.TextPrompt := 'secondary base URL';
+  FProviderSecondaryBaseEdit.TextPrompt := 'the provider''s own address when empty';
+  AddFormRow(Card, 'Base URL', FProviderSecondaryBaseEdit);
+
+  FProviderSecondaryModelEdit := TComboEdit.Create(Self);
+  FProviderSecondaryModelEdit.TextPrompt := 'model';
+  AddFormRow(Card, 'Model', FProviderSecondaryModelEdit);
 
   Row := TLayout.Create(Self);
-  Row.Parent := Panel;
+  Row.Parent := Card;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
+  Row.Height := ROW_FORM;
+  SetControlMargins(Row, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
 
   FProviderRouteCheck := TCheckBox.Create(Self);
   FProviderRouteCheck.Parent := Row;
   FProviderRouteCheck.Align := TAlignLayout.Left;
   FProviderRouteCheck.Width := 238;
-  FProviderRouteCheck.Text := 'Route easy turns to secondary';
-  SetControlMargins(FProviderRouteCheck, 0, 0, GAP_S, 0);
+  FProviderRouteCheck.Text := 'Route easy turns to it';
+  SetControlMargins(FProviderRouteCheck, 0, 0, GAP_M, 0);
 
   FProviderFallbackCheck := TCheckBox.Create(Self);
   FProviderFallbackCheck.Parent := Row;
   FProviderFallbackCheck.Align := TAlignLayout.Left;
-  FProviderFallbackCheck.Width := 238;
-  FProviderFallbackCheck.Text := 'Use secondary as fallback';
+  FProviderFallbackCheck.Width := 320;
+  FProviderFallbackCheck.Text := 'Fall back to it when the main one fails';
 
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Client;
-  SetControlMargins(Row, 0, GAP_XS, 0, 0);
+  Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + ROW_TEXT + GAP_S +
+    4 * (ROW_FORM + GAP_XS) + ROW_FORM + GAP_XS;
 
   FProviderNotesLabel := TLabel.Create(Self);
-  FProviderNotesLabel.Parent := Row;
-  FProviderNotesLabel.Align := TAlignLayout.Client;
+  FProviderNotesLabel.Parent := Page;
+  StackTop(FProviderNotesLabel);
+  FProviderNotesLabel.Align := TAlignLayout.Top;
+  FProviderNotesLabel.Height := ROW_TEXT * 2;
   FProviderNotesLabel.WordWrap := True;
-  FProviderNotesLabel.Text := 'Provider setup writes /v1/config and hot-reloads models when the gateway accepts it.';
-  FProviderNotesLabel.StyledSettings := FProviderNotesLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FProviderNotesLabel);
+  FProviderNotesLabel.Text := 'Saving writes the gateway''s config.json and reloads its models: no restart.';
+  StyleLabel(FProviderNotesLabel, UI_MUTED, TXT_BODY, False);
 end;
 
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
@@ -13263,8 +13377,16 @@ begin
             (FProviderSecondaryBaseEdit.Text <> ''));
         end;
         if FProviderSecondaryKeyEdit <> nil then
+        begin
           FProviderSecondaryKeyEdit.Enabled := (not SameAsPrimary) and
             JsonAsBool(Obj, 'needs_key');
+          if SameAsPrimary then
+            FProviderSecondaryKeyEdit.TextPrompt := 'the main provider''s key is used'
+          else if JsonAsBool(Obj, 'needs_key') then
+            FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to keep its saved key'
+          else
+            FProviderSecondaryKeyEdit.TextPrompt := 'this provider needs no key';
+        end;
         if FProviderSecondaryModelEdit <> nil then
         begin
           Value := Obj.GetValue('needs_model');
@@ -32322,6 +32444,8 @@ end;
 
 procedure TMasterDetailForm.NewSessionClick(Sender: TObject);
 begin
+  if FSpeaking then
+    SpeechStop;
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
   LoadChatParams('');
@@ -32395,6 +32519,8 @@ begin
           end;
           if FActiveSessionId = SessionId then
           begin
+            if FSpeaking then
+              SpeechStop;
             FActiveSessionId := '';
             LoadChatParams('');
             FTurns.Clear;
@@ -33130,7 +33256,12 @@ begin
   if SessionId = '' then
     Exit;
   if SessionId <> FActiveSessionId then
+  begin
     SaveChatParams(FActiveSessionId);
+    { a reply being read is the old chat's: its turn number means nothing here }
+    if FSpeaking then
+      SpeechStop;
+  end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FActiveSessionId := SessionId;
@@ -33932,6 +34063,8 @@ var
   Patch: Boolean;
   ShowLimit: Integer;
   ThinkingHere: Boolean;
+  SyncOnly, WasSyncing, SyncAgain: Boolean;
+  ViewTop: Single;
   ChatFlowHeight: Single;
   I: Integer;
   OtherCount: Integer;
@@ -34017,6 +34150,7 @@ var
     FillColor: TAlphaColor;
     Header: TLayout;
     HeaderCopyButton: TButton;
+    SpeakBtn: TButton;
     MaxBubbleWidth: Single;
     AvailableWidth: Single;
     MetaLabel: TLabel;
@@ -35340,6 +35474,29 @@ var
     HeaderCopyButton.OnMouseEnter := ChatCardMouseEnter;
     HeaderCopyButton.OnMouseLeave := ChatCardMouseLeave;
 
+    { Speak, beside Copy, on a reply that has something to read }
+    if SameText(RoleValue, 'assistant') and (Total > 0) and (Trim(BodyValue) <> '') then
+    begin
+      SpeakBtn := TButton.Create(Header);
+      SpeakBtn.Parent := Header;
+      SpeakBtn.Align := TAlignLayout.Right;
+      SpeakBtn.Width := 58;
+      if FSpeaking and (FSpeakTurn = Index) then
+        SpeakBtn.Text := FSpeakLabel
+      else
+        SpeakBtn.Text := 'Speak';
+      SpeakBtn.TagString := 'speak' + #9 + Index.ToString;
+      SpeakBtn.Hint := 'Read this reply aloud. Press again to stop. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
+      SpeakBtn.ShowHint := True;
+      SpeakBtn.OnClick := SpeakClick;
+      SetControlMargins(SpeakBtn, GAP_XS, 1, 0, 1);
+      StyleButton(SpeakBtn, False);
+      SpeakBtn.OnMouseEnter := ChatCardMouseEnter;
+      SpeakBtn.OnMouseLeave := ChatCardMouseLeave;
+      Header.Width := Header.Width + 62;
+      Header.Position.X := Card.Width - Header.Width - 2;
+    end;
+
     MetaLabel := TLabel.Create(Header);
     MetaLabel.Parent := Header;
     MetaLabel.Align := TAlignLayout.Right;
@@ -35422,6 +35579,122 @@ var
     if TranscriptItem <> nil then
       TranscriptItem.Height := RowHeight;
   end;
+  function EstRowHeight(TurnIndex: Integer): Single;
+  { a turn's height before it is built: what it measured last time, else a
+    guess from its text -- close enough for the scroll bar, and replaced by
+    the real height the moment the row is built }
+  var
+    T: TChatTurn;
+    Lines: Integer;
+  begin
+    if (TurnIndex >= 0) and (TurnIndex < Length(FChatRowH)) and (FChatRowH[TurnIndex] > 0) then
+      Exit(FChatRowH[TurnIndex]);
+    T := FTurns[TurnIndex];
+    Lines := Length(T.Text) div 90 + T.Text.CountChar(#10) + 1;
+    Result := Min(2200, Max(60, 50 + Lines * (TXT_CHAT + 7)));
+  end;
+
+  procedure AddPlaceholder(TurnIndex, AtChild: Integer);
+  { the row of a turn that is not built: its height, and nothing in it.
+    Tag 1 tells it from a built row (Tag 0). }
+  var
+    Row: TLayout;
+  begin
+    Row := TLayout.Create(FChatFlow);
+    Row.Parent := FChatFlow;
+    Row.Align := TAlignLayout.None;
+    Row.Width := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+    Row.Height := EstRowHeight(TurnIndex);
+    Row.TagString := TurnIndex.ToString;
+    Row.Tag := 1;
+    Row.HitTest := False;
+    if AtChild >= 0 then
+      Row.Index := AtChild;
+    ChatFlowHeight := ChatFlowHeight + Row.Height;
+  end;
+
+  procedure SyncRows(AnchorBottom: Boolean; var ViewTop: Single);
+  (* Builds the rows in and near the view and lets go of the built ones far
+     from it. The view is ViewTop down, or the end of the transcript
+     (AnchorBottom). A row built above the view moves ViewTop by what its
+     height changed, so what was in view stays put. Building changes
+     heights, which can bring another row into view: a few passes. *)
+  var
+    C, NewRow: TControl;
+    H, VH, Y, Total: Single;
+    N, Pass, T, Before: Integer;
+    Changed, Near, Far: Boolean;
+    Turn_: TChatTurn;
+  begin
+    VH := Max(FChatScroll.Height, 400);
+    for Pass := 1 to 8 do
+    begin
+      Changed := False;
+      if AnchorBottom then
+      begin
+        Total := 0;
+        for N := 0 to FChatFlow.ChildrenCount - 1 do
+          if FChatFlow.Children[N] is TControl then
+            Total := Total + TControl(FChatFlow.Children[N]).Height;
+        ViewTop := Max(0, Total - VH);
+      end;
+      Y := 0;
+      N := 0;
+      while N < FChatFlow.ChildrenCount do
+      begin
+        if not (FChatFlow.Children[N] is TControl) then
+        begin
+          Inc(N);
+          Continue;
+        end;
+        C := TControl(FChatFlow.Children[N]);
+        H := C.Height;
+        T := StrToIntDef(C.TagString, -1);
+        if (T >= 0) and (T < FTurns.Count) then
+        begin
+          { one view above and below is kept built, so a short scroll shows
+            turns at once; past four views a built row is let go }
+          Near := (Y + H >= ViewTop - VH) and (Y <= ViewTop + VH * 2);
+          Far := (Y + H < ViewTop - VH * 4) or (Y > ViewTop + VH * 5);
+          if (C.Tag = 1) and Near then
+          begin
+            Before := FChatFlow.ChildrenCount;
+            Turn_ := FTurns[T];
+            AddTranscriptCard(T, FTurns.Count, Turn_.Role, Turn_.Text, Turn_.ToolDetails);
+            if (FChatFlow.ChildrenCount > Before) and
+              (FChatFlow.Children[FChatFlow.ChildrenCount - 1] is TControl) then
+            begin
+              NewRow := TControl(FChatFlow.Children[FChatFlow.ChildrenCount - 1]);
+              NewRow.Index := N;
+              C.Free;
+              FChatRowH[T] := NewRow.Height;
+              if (not AnchorBottom) and (Y + H <= ViewTop) then
+                ViewTop := Max(0, ViewTop + NewRow.Height - H);
+              H := NewRow.Height;
+              Changed := True;
+            end;
+          end
+          else if (C.Tag = 0) and Far then
+          begin
+            FChatRowH[T] := H;
+            AddPlaceholder(T, N);
+            C.Free;
+          end;
+        end;
+        Y := Y + H;
+        Inc(N);
+      end;
+      if not Changed then
+        Break;
+    end;
+    (* Still building on the last pass: rows whose estimate was far taller
+       than what they drew (an attached file shown as one line) can leave
+       placeholders in view. Another sync after this one, outside the
+       scroll guard -- it stops when a pass builds nothing. *)
+    if Changed then
+      SyncAgain := True;
+  end;
+
   procedure AddEarlierRow(Hidden: Integer);
   { the turns above the window, not drawn: a row that draws more of them }
   var
@@ -35451,8 +35724,12 @@ var
   end;
 
 begin
+  SyncOnly := FromIndex = CHAT_SYNC_ONLY;
+  SyncAgain := False;
+  if SyncOnly and ((FChatFlow = nil) or (FChatScroll = nil) or (FTurns.Count = 0)) then
+    Exit;
   { the parts' texts are put back as the rows are built }
-  if FromIndex < 0 then
+  if FromIndex = -1 then
     FToolPartRaw.Clear;
   { the running turn is this chat's: a new chat's, or the one it was sent in }
   ThinkingHere := FSending and ((FActiveSessionId = '') or
@@ -35493,7 +35770,7 @@ begin
     (Trim(FChatTurnEdit.Text) <> '') then
     SelectedTurn := StrToIntDef(Trim(FChatTurnEdit.Text), 0) - 1;
 
-  if (FChatTurnList <> nil) and FChatTurnList.Visible then
+  if (FChatTurnList <> nil) and FChatTurnList.Visible and not SyncOnly then
   begin
     FChatTurnList.OnChange := nil;
     try
@@ -35532,8 +35809,20 @@ begin
     { One realign for the whole rebuild instead of one per control. A long
       session with expanded tool cards creates thousands of controls, and
       without this every single Free and Create realigns the flow. }
+    WasSyncing := FChatSyncing;
+    FChatSyncing := True;      { the scroll moves made here are not the user's }
     FChatFlow.BeginUpdate;
     try
+      if Length(FChatRowH) <> FTurns.Count then
+        SetLength(FChatRowH, FTurns.Count);
+      if SyncOnly then
+      begin
+        { scrolled: build what came into view, where the view is }
+        ViewTop := FChatScroll.ViewportPosition.Y;
+        SyncRows(False, ViewTop);
+      end
+      else
+      begin
       { kept across the rebuild, and put back at the foot below }
       if FThinkingRow <> nil then
         FThinkingRow.Parent := nil;
@@ -35550,17 +35839,11 @@ begin
             Break;
           Child.Free;
         end;
-        ChatFlowHeight := 0;
-        for I := 0 to FChatFlow.ChildrenCount - 1 do
-          if FChatFlow.Children[I] is TControl then
-            ChatFlowHeight := ChatFlowHeight +
-              TControl(FChatFlow.Children[I]).Height;
+        { the changed turn is measured again; the ones after it keep theirs }
+        if FromIndex < Length(FChatRowH) then
+          FChatRowH[FromIndex] := 0;
         for I := FromIndex to FTurns.Count - 1 do
-        begin
-          Turn := FTurns[I];
-          AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
-            Turn.ToolDetails);
-        end;
+          AddPlaceholder(I, -1);
       end
       else
       begin
@@ -35572,6 +35855,9 @@ begin
           FChatFlow.Children[FChatFlow.ChildrenCount - 1].Free;
         ChatFlowHeight := 0;
         ApplyChatMeasure;   { the one authority on the flow's width + margins }
+        { a new chat, width or theme: nothing measured holds }
+        for I := 0 to High(FChatRowH) do
+          FChatRowH[I] := 0;
         First := 0;
         if FTurns.Count = 0 then
           AddTranscriptCard(0, 0, 'assistant',
@@ -35586,15 +35872,32 @@ begin
             Dec(First);
           if First > 0 then
             AddEarlierRow(First);
+          { every turn an empty row; the ones in view are built just below }
           for I := First to FTurns.Count - 1 do
-          begin
-            Turn := FTurns[I];
-            AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
-              Turn.ToolDetails);
-          end;
+            AddPlaceholder(I, -1);
         end;
         FChatRenderedFirst := First;
       end;
+      { build the rows where the view will be: the top, a place kept, or the end }
+      if FTurns.Count > 0 then
+      begin
+        ViewTop := 0;
+        if FChatKeepTop then
+          SyncRows(False, ViewTop)
+        else if FChatKeepScrollY >= 0 then
+        begin
+          ViewTop := FChatKeepScrollY;
+          SyncRows(False, ViewTop);
+          FChatKeepScrollY := ViewTop;
+        end
+        else
+          SyncRows(True, ViewTop);
+      end;
+      ChatFlowHeight := 0;
+      for I := 0 to FChatFlow.ChildrenCount - 1 do
+        if FChatFlow.Children[I] is TControl then
+          ChatFlowHeight := ChatFlowHeight +
+            TControl(FChatFlow.Children[I]).Height;
       if ThinkingHere then
       begin
         EnsureThinkingRow;
@@ -35611,6 +35914,15 @@ begin
           FThinkingDots[I] := nil;
         FreeAndNil(FThinkingRow);
       end;
+      end;
+      if SyncOnly then
+      begin
+        ChatFlowHeight := 0;
+        for I := 0 to FChatFlow.ChildrenCount - 1 do
+          if FChatFlow.Children[I] is TControl then
+            ChatFlowHeight := ChatFlowHeight +
+              TControl(FChatFlow.Children[I]).Height;
+      end;
       if FChatScroll <> nil then
         FChatFlow.Height := Max(FChatScroll.Height, ChatFlowHeight + 8)
       else
@@ -35618,17 +35930,40 @@ begin
     finally
       FChatFlow.EndUpdate;
     end;
-    if FChatScroll <> nil then
-    begin
-      if FChatKeepTop then
-        FChatScroll.ViewportPosition := PointF(0, 0)
-      else if FChatKeepScrollY >= 0 then
-        FChatScroll.ViewportPosition := PointF(0, Min(FChatKeepScrollY,
-          Max(0, FChatFlow.Height - FChatScroll.Height)))
-      else
-        FChatScroll.ViewportPosition := PointF(0,
-          Max(0, FChatFlow.Height - FChatScroll.Height));
+    try
+      if FChatScroll <> nil then
+      begin
+        if SyncOnly then
+        begin
+          { a row built above the view changed height: what was in view stays }
+          if Abs(ViewTop - FChatScroll.ViewportPosition.Y) > 0.5 then
+            FChatScroll.ViewportPosition := PointF(0, Min(ViewTop,
+              Max(0, FChatFlow.Height - FChatScroll.Height)));
+        end
+        else if FChatKeepTop then
+          FChatScroll.ViewportPosition := PointF(0, 0)
+        else if FChatKeepScrollY >= 0 then
+          FChatScroll.ViewportPosition := PointF(0, Min(FChatKeepScrollY,
+            Max(0, FChatFlow.Height - FChatScroll.Height)))
+        else
+          FChatScroll.ViewportPosition := PointF(0,
+            Max(0, FChatFlow.Height - FChatScroll.Height));
+      end;
+    finally
+      FChatSyncing := WasSyncing;
     end;
+    if SyncAgain and not FChatSyncQueued then
+    begin
+      FChatSyncQueued := True;
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          FChatSyncQueued := False;
+          ChatVirtualSync;
+        end);
+    end;
+    if SyncOnly then
+      Exit;
     FChatKeepTop := False;
     FChatKeepScrollY := -1;
   end
@@ -36962,7 +37297,8 @@ begin
     FSpeechFile := '';
   end;
   FSpeaking := False;
-  if FSpeakButton <> nil then FSpeakButton.Text := 'Speak';
+  SetSpeakLabel('Speak');
+  FSpeakTurn := -1;
 end;
 
 procedure TMasterDetailForm.SpeechPlay(Audio: TMemoryStream; const Mime: string);
@@ -36986,7 +37322,7 @@ begin
   FSpeechPlayer.FileName := FSpeechFile;
   FSpeechPlayer.Play;
   FSpeechStarted := Now;
-  FSpeakButton.Text := 'Stop';
+  SetSpeakLabel('Stop');
   FSpeechTimer.Enabled := True;
 end;
 
@@ -37287,19 +37623,79 @@ begin
     end);
 end;
 
+procedure TMasterDetailForm.SetSpeakLabel(const Value: string);
+{ What the Speak button of the reply being read says (..., Stop, Speak).
+  The buttons are built with the transcript, so the one on screen is found
+  by its tag; a row built later reads FSpeakLabel itself. }
+  procedure Paint(Node: TFmxObject);
+  var
+    I: Integer;
+  begin
+    if (Node is TButton) and (Node.TagString = 'speak' + #9 + FSpeakTurn.ToString) then
+      TButton(Node).Text := Value;
+    for I := 0 to Node.ChildrenCount - 1 do
+      Paint(Node.Children[I]);
+  end;
+var
+  I: Integer;
+begin
+  FSpeakLabel := Value;
+  if (FChatFlow = nil) or (FSpeakTurn < 0) then Exit;
+  for I := 0 to FChatFlow.ChildrenCount - 1 do
+    if FChatFlow.Children[I].TagString = FSpeakTurn.ToString then
+      Paint(FChatFlow.Children[I]);
+end;
+
+procedure TMasterDetailForm.ChatScrollViewportChange(Sender: TObject;
+  const OldViewportPosition, NewViewportPosition: TPointF;
+  const ContentSizeChanged: Boolean);
+{ Scrolled: the rows coming into view are built after the event, once for
+  a burst of them. }
+begin
+  if FChatSyncing or FChatSyncQueued then Exit;
+  FChatSyncQueued := True;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      FChatSyncQueued := False;
+      ChatVirtualSync;
+    end);
+end;
+
+procedure TMasterDetailForm.ChatVirtualSync;
+begin
+  if (FChatFlow = nil) or (FChatScroll = nil) or FChatSyncing then Exit;
+  RenderChatFrom(CHAT_SYNC_ONLY);
+end;
+
 procedure TMasterDetailForm.SpeakClick(Sender: TObject);
 var
   Base, Token, Say: string;
-  I, Seq: Integer;
+  I, Seq, Wanted: Integer;
 begin
-  if FSpeaking then begin SpeechStop; Exit; end;
+  { the reply whose Speak was pressed; from anywhere else, the last one }
+  Wanted := -1;
+  if (Sender is TFmxObject) and StartsText('speak' + #9, TFmxObject(Sender).TagString) then
+    Wanted := StrToIntDef(Copy(TFmxObject(Sender).TagString, 7, MaxInt), -1);
+  if FSpeaking then
+  begin
+    I := FSpeakTurn;
+    SpeechStop;
+    { pressed on the reply being read: stop. On another: read that one. }
+    if (Wanted < 0) or (Wanted = I) then Exit;
+  end;
   Say := '';
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') and (Trim(FTurns[I].Text) <> '') then
-    begin
-      Say := FTurns[I].Text;
-      Break;
-    end;
+  if (Wanted >= 0) and (Wanted < FTurns.Count) then
+    Say := FTurns[Wanted].Text
+  else
+    for I := FTurns.Count - 1 downto 0 do
+      if SameText(FTurns[I].Role, 'assistant') and (Trim(FTurns[I].Text) <> '') then
+      begin
+        Say := FTurns[I].Text;
+        Wanted := I;
+        Break;
+      end;
+  if Trim(Say) = '' then Say := '';
   if Say = '' then
   begin
     SetStatus('nothing to read aloud yet');
@@ -37308,9 +37704,10 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FSpeaking := True;
+  FSpeakTurn := Wanted;
   Inc(FSpeechSeq);
   Seq := FSpeechSeq;
-  FSpeakButton.Text := '...';
+  SetSpeakLabel('...');
   TTask.Run(
     procedure
     var
