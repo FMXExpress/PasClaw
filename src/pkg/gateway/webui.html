@@ -456,6 +456,8 @@
   @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
   @media (max-width:640px){#voice-btn .lbl{display:none}}
   .ask-card .ask-title{font-weight:600}
+  .ask-card pre.ask-action{margin:.3rem 0 .4rem;padding:.45rem .55rem;border-radius:6px;background:var(--code);
+    font-size:12px;line-height:1.4;white-space:pre-wrap;word-break:break-word;max-height:16rem;overflow:auto}
   .ask-card .ask-why{font-size:12.5px;color:var(--text-2);margin:.2rem 0 .35rem;white-space:pre-wrap}
   .ask-card ol{margin:.25rem 0 .4rem 1.2rem;padding:0;font-size:12.5px}
   .ask-card ol code{font-size:11.5px;word-break:break-all}
@@ -4460,6 +4462,15 @@
           <option value="qwen3-tts">Qwen3-TTS (10 languages)</option>
         </select>
       </div>
+      <div class="ob-field" id="ob-tts-rvia-f">
+        <label for="ob-tts-rvia">Connect to Replicate with</label>
+        <select id="ob-tts-rvia" class="cfg-input">
+          <option value="">Automatic: an API key when there is one, else the Replicate MCP server</option>
+          <option value="key">An API key</option>
+          <option value="mcp">The Replicate MCP server PasClaw is signed in to</option>
+        </select>
+        <div class="ob-note" id="ob-tts-rvia-note"></div>
+      </div>
       <div class="ob-field" id="ob-tts-key-f">
         <label for="ob-tts-key">Replicate API key</label>
         <input id="ob-tts-key" class="cfg-input" type="password" autocomplete="off" placeholder="r8_…">
@@ -6545,7 +6556,9 @@ async function sttOffer(why, done, blob) {
    button then stops the reading and listens. */
 const voice = { on: false, phase: "", ctx: null, stream: null, src: null, node: null, rate: 0,
                 pre: [], chunks: [], speaking: false, quietMs: 0, spokeMs: 0, floor: 0.004,
-                audio: null, url: "", seq: 0, turns: null };
+                audio: null, url: "", seq: 0, turns: null,
+                /* "live" while the conversation runs over Gemini's Live API (voiceLive, below) */
+                mode: "chain" };
 const VOICE_END_MS = 900;      /* this long a pause ends what is being said */
 const VOICE_MIN_MS = 250;      /* shorter than this was a click, not speech */
 const VOICE_MAX_MS = 60000;
@@ -6555,11 +6568,13 @@ function voicePhase(p) {
   b.classList.toggle("on", voice.on); b.setAttribute("aria-pressed", voice.on ? "true" : "false");
   b.dataset.phase = p;
   b.querySelector(".lbl").textContent = !voice.on ? "Voice" : p === "listen" ? "Listening" : p === "hear" ? "Hearing you"
-    : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking" : "Voice";
+    : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking"
+    : p === "connect" ? "Connecting" : "Voice";
 }
 /* one block of microphone samples: is someone speaking, and has what they
    said ended */
 function voiceFeed(buf) {
+  if (voice.on && voice.mode === "live") return voiceLiveFeed(buf);
   if (!voice.on || (voice.phase !== "listen" && voice.phase !== "hear")) return;
   let sum = 0;
   for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
@@ -6625,6 +6640,7 @@ function voicePieces(md) {
   return out;
 }
 function voiceQuiet() {
+  voiceLiveHush();
   if (voice.audio) { try { voice.audio.pause(); } catch {} voice.audio = null; }
   if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = ""; }
   try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
@@ -6688,6 +6704,10 @@ async function voiceOn() {
   }
   /* cancelled while waiting: let the microphone go */
   if (voice.starting !== start) { try { stream.getTracks().forEach(t => t.stop()); } catch {} return; }
+  /* which way the conversation goes: live when the gateway offers it */
+  let live = false;
+  try { const r = await gwFetch("/v1/tts"); if (r.ok) { const j = await r.json(); live = !!(j.live && j.live.available); } } catch {}
+  if (voice.starting !== start) { try { stream.getTracks().forEach(t => t.stop()); } catch {} return; }
   voice.starting = null;
   const AC = window.AudioContext || window.webkitAudioContext;
   voice.stream = stream; voice.ctx = new AC(); voice.rate = voice.ctx.sampleRate;
@@ -6696,11 +6716,14 @@ async function voiceOn() {
   voice.node.onaudioprocess = e => voiceFeed(new Float32Array(e.inputBuffer.getChannelData(0)));
   voice.src.connect(voice.node); voice.node.connect(voice.ctx.destination);
   voice.on = true; voice.seq++; voice.speaking = false; voice.pre = []; voice.chunks = []; voice.floor = 0.004;
+  voice.mode = "chain";
   speakStop();
+  if (live) return voiceLiveStart();
   voicePhase("listen");
 }
 function voiceOff() {
   voice.on = false; voice.seq++; voice.starting = null;
+  voiceLiveEnd();
   voiceQuiet();
   try { if (voice.node) voice.node.disconnect(); } catch {}
   try { if (voice.src) voice.src.disconnect(); } catch {}
@@ -6715,8 +6738,233 @@ function voiceToggle() {
   if (voice.starting) { voice.starting = null; return; }
   if (!voice.on) return voiceOn();
   /* while it reads: stop reading and listen; otherwise end the conversation */
+  /* the rest of this answer is not played -- when there is a rest: one that
+     was already all sent (it comes faster than it plays) has none, and the
+     flag would silence the next answer instead */
+  if (voice.phase === "speak" && voice.mode === "live") { voiceLive.drop = !voiceLive.done; voiceLiveHush(); voicePhase("listen"); return; }
   if (voice.phase === "speak") { voice.seq++; voiceQuiet(); voicePhase("listen"); return; }
   voiceOff();
+}
+
+/* ----- live voice conversation -----
+   With a Gemini key on the gateway the conversation can run over Gemini's
+   Live API instead: the microphone is streamed to a speech-to-speech model
+   and its spoken answer streamed back, with none of the waits of writing
+   down, thinking and reading aloud, and speaking over the answer stops it.
+
+   This page talks to Google itself, over a WebSocket. POST /v1/voice/live
+   gives it a token good for one session, the address and the setup
+   message; the Gemini key stays on the PasClaw machine, and the token
+   already fixes the model, the instruction and that there are no tools.
+   So a live conversation is talk only: PasClaw's tools, files and memory
+   belong to the normal voice conversation above, which is also what is
+   used when the live one cannot start.
+
+   The wire, from Google's documentation (aistudio.google.com/docs/live-api/
+   get-started-websocket, .../capabilities, /api-reference/live):
+     out  {setup}, then {realtimeInput:{audio:{data, mimeType:"audio/pcm;rate=16000"}}}
+     in   {setupComplete}, then {serverContent:{modelTurn:{parts:[{inlineData}]},
+          inputTranscription:{text}, outputTranscription:{text}, interrupted,
+          generationComplete, turnComplete}}, {goAway}
+   Audio is 16-bit little-endian PCM, 16 kHz in and 24 kHz out. What was
+   said and answered comes as transcriptions and is recorded and saved as
+   ordinary turns of the open chat. */
+const voiceLive = { ws: null, ready: false, outRate: 24000, at: 0, sources: [], played: 0,
+                    drop: false, user: "", reply: "", uTurn: null, aTurn: null,
+                    turns: null, sid: null, paint: 0, quietMs: 0, cut: false, done: true };
+voice.live = voiceLive;
+const voiceLiveSaves = new WeakMap();   /* a chat's turns -> its last save, resolving to its session id */
+/* stop what is playing and forget what is queued */
+function voiceLiveHush() {
+  const L = voiceLive, was = L.sources;
+  L.sources = []; L.at = 0;
+  for (const s of was) { try { s.onended = null; s.stop(); } catch {} }
+}
+/* the live path could not be used: carry on the normal way, and say so */
+function voiceLiveFallback(why) {
+  const L = voiceLive, ws = L.ws;
+  L.ws = null; L.ready = false;
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch {} }
+  voice.mode = "chain";
+  composerNotice("Live conversation could not start" + (why ? " (" + why + ")" : "") + ", so the normal voice conversation is used.");
+  voicePhase("listen");
+}
+async function voiceLiveStart() {
+  const L = voiceLive, seq = voice.seq;
+  voice.mode = "live";
+  L.ready = false; L.drop = false; L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null;
+  L.turns = null; L.played = 0; L.quietMs = 0; L.cut = false;
+  voicePhase("connect");
+  let j = {};
+  try {
+    const r = await gwFetch("/v1/voice/live", { method: "POST" });
+    j = await r.json().catch(() => ({}));
+    if (!r.ok) j = { error: j.error || ("the gateway answered " + r.status) };
+  } catch (e) { j = { error: String(e && e.message || e) }; }
+  if (seq !== voice.seq || !voice.on) return;
+  if (j.error || !j.token || !j.url) return voiceLiveFallback(j.error || "the gateway gave no token");
+  L.outRate = j.output_rate || 24000;
+  let ws;
+  try { ws = new WebSocket(j.url + (j.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(j.token)); }
+  catch (e) { return voiceLiveFallback(String(e && e.message || e)); }
+  L.ws = ws; ws.binaryType = "arraybuffer";
+  ws.onopen = () => { try { ws.send(JSON.stringify({ setup: j.setup || {} })); } catch {} };
+  ws.onmessage = ev => {
+    if (L.ws !== ws) return;
+    /* the messages are JSON, in text frames or in binary ones */
+    let msg = null;
+    try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data)); } catch {}
+    if (msg) voiceLiveMessage(msg);
+  };
+  ws.onclose = ev => {
+    if (L.ws !== ws) return;
+    const why = String(ev.reason || "") || ("the connection closed" + (ev.code ? ", code " + ev.code : ""));
+    if (!L.ready) return voiceLiveFallback(why);
+    L.ws = null;
+    voiceOff();
+    composerNotice("The live conversation ended: " + why + ". Press Voice to start another.");
+  };
+}
+/* a turn of the live conversation begins: the chat it belongs to */
+function voiceLiveTurn() {
+  const L = voiceLive;
+  /* the chat this turn is in, and the session it is saved under: noted now,
+     because another chat may be open by the time the turn is kept */
+  if (!L.turns) { L.turns = activeTurns; L.sid = activeSessionId || null; }
+}
+/* redraw the chat the turn is in, at most a few times a second while it grows */
+function voiceLivePaint(now) {
+  const L = voiceLive;
+  if (L.turns !== activeTurns) return;
+  if (now) { clearTimeout(L.paint); L.paint = 0; renderActive(); return; }
+  if (!L.paint) L.paint = setTimeout(() => { L.paint = 0; if (L.turns === activeTurns) renderActive(); }, 250);
+}
+function voiceLiveHeard(text) {
+  const L = voiceLive;
+  if (!text) return;
+  voiceLiveTurn();
+  L.user += text;
+  if (L.uTurn) L.uTurn.text = L.user.trim();
+  else if (L.aTurn && L.turns.indexOf(L.aTurn) >= 0) {
+    /* the transcriptions come in no promised order: what was said goes before its answer */
+    L.uTurn = { role: "u", text: L.user.trim(), tools: undefined };
+    L.turns.splice(L.turns.indexOf(L.aTurn), 0, L.uTurn);
+  }
+  else { recordTurn("u", L.user.trim(), undefined, L.turns); L.uTurn = L.turns[L.turns.length - 1]; }
+  voiceLivePaint(false);
+}
+function voiceLiveSaid(text) {
+  const L = voiceLive;
+  if (!text) return;
+  voiceLiveTurn();
+  L.reply += text;
+  if (L.aTurn) L.aTurn.text = L.reply.trim();
+  else { recordTurn("a", L.reply.trim(), undefined, L.turns); L.aTurn = L.turns[L.turns.length - 1]; }
+  voiceLivePaint(false);
+}
+/* the turn is over (answered or cut short): keep it the way a typed turn is kept */
+async function voiceLiveCommit() {
+  const L = voiceLive, turns = L.turns, had = L.uTurn || L.aTurn, owner = L.sid;
+  L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null; L.turns = null; L.sid = null;
+  if (!turns || !had) return;
+  if (turns === activeTurns) { clearTimeout(L.paint); L.paint = 0; renderActive(); }
+  /* saved the way a typed turn is (persistTurns): one save at a time per
+     chat, each under the id the one before it was saved under */
+  const prev = voiceLiveSaves.get(turns) || Promise.resolve(turns === activeTurns ? activeSessionId : owner);
+  voiceLiveSaves.set(turns, prev.then(async sid => {
+    if (turns === activeTurns && activeSessionId) sid = activeSessionId;
+    const id = await persistTurns(sid || null, turns);
+    adoptSessionId(turns, id);
+    refreshSessions();
+    return id;
+  }).catch(() => null));
+}
+/* one piece of the answer: 16-bit PCM, played right after the piece before it */
+function voiceLivePlay(b64, mime) {
+  const L = voiceLive, ctx = voice.ctx;
+  if (!ctx || L.drop) return;
+  let bin; try { bin = atob(b64); } catch { return; }
+  const n = bin.length >> 1; if (!n) return;
+  const m = /rate=(\d+)/.exec(String(mime || "")), rate = m ? +m[1] : L.outRate;
+  const buf = ctx.createBuffer(1, n, rate), ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v & 0x8000) v -= 0x10000;
+    ch[i] = v / 0x8000;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.connect(ctx.destination);
+  L.at = Math.max(L.at, ctx.currentTime + 0.05);
+  src.start(L.at); L.at += buf.duration;
+  L.sources.push(src); L.played++;
+  src.onended = () => {
+    const i = L.sources.indexOf(src); if (i >= 0) L.sources.splice(i, 1);
+    if (!L.sources.length && voice.on && voice.mode === "live" && voice.phase === "speak") voicePhase("listen");
+  };
+  if (voice.phase !== "speak") voicePhase("speak");
+}
+function voiceLiveMessage(msg) {
+  const L = voiceLive;
+  if (msg.setupComplete) { L.ready = true; if (voice.phase === "connect") voicePhase("listen"); return; }
+  if (msg.goAway) { composerNotice("The live conversation is about to end on Google's side. Press Voice twice to start a new one."); return; }
+  const sc = msg.serverContent;
+  if (!sc) return;
+  if (sc.inputTranscription && sc.inputTranscription.text) voiceLiveHeard(sc.inputTranscription.text);
+  if (sc.outputTranscription && sc.outputTranscription.text) { L.cut = false; voiceLiveSaid(sc.outputTranscription.text); }
+  if (sc.modelTurn && Array.isArray(sc.modelTurn.parts)) {
+    L.cut = false; L.done = false;
+    for (const p of sc.modelTurn.parts) if (p && p.inlineData && p.inlineData.data) voiceLivePlay(p.inlineData.data, p.inlineData.mimeType);
+  }
+  /* spoken over: stop the answer where it is and listen. The turn ends
+     here with what was answered so far; what is said next is a new one
+     (the turnComplete that follows an interruption closes nothing). */
+  if (sc.interrupted) {
+    L.drop = false; L.cut = true;
+    voiceLiveHush();
+    voiceLiveCommit();
+    if (voice.phase === "speak") voicePhase("listen");
+  }
+  if (sc.turnComplete) {
+    L.drop = false; L.done = true;
+    if (L.cut) L.cut = false; else voiceLiveCommit();
+    if (!L.sources.length && voice.phase === "speak") voicePhase("listen");
+  }
+}
+/* one block of microphone samples, on its way to the model as 16 kHz PCM */
+function voiceLiveFeed(buf) {
+  const L = voiceLive, ws = L.ws;
+  const ms = buf.length / voice.rate * 1000;
+  /* the button says when it hears something; the model decides what was said */
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  const rms = Math.sqrt(sum / buf.length), loud = rms > Math.max(0.012, voice.floor * 3);
+  if (!loud) voice.floor = voice.floor * 0.95 + rms * 0.05;
+  if (voice.phase === "listen" && loud) { L.quietMs = 0; voicePhase("hear"); }
+  else if (voice.phase === "hear") {
+    L.quietMs = loud ? 0 : L.quietMs + ms;
+    if (L.quietMs >= 2500) voicePhase("listen");
+  }
+  if (!ws || !L.ready || ws.readyState !== 1) return;
+  const ratio = voice.rate / 16000, n = Math.floor(buf.length / ratio);
+  const bytes = new Uint8Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.min(buf.length, Math.floor((i + 1) * ratio)));
+    let t = 0; for (let k = a; k < b; k++) t += buf[k];
+    const x = Math.max(-1, Math.min(1, t / (b - a))), v = x < 0 ? x * 0x8000 : x * 0x7fff;
+    bytes[2 * i] = v & 255; bytes[2 * i + 1] = (v >> 8) & 255;
+  }
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  try { ws.send(JSON.stringify({ realtimeInput: { audio: { data: btoa(bin), mimeType: "audio/pcm;rate=16000" } } })); } catch {}
+}
+/* the conversation is over: close the session and keep what was said */
+function voiceLiveEnd() {
+  const L = voiceLive, ws = L.ws;
+  L.ws = null; L.ready = false; L.cut = false; L.drop = false;
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(1000, "done"); } catch {} }
+  voiceLiveHush();
+  voiceLiveCommit();
+  voice.mode = "chain";
 }
 
 function dictateToggle() {
@@ -7182,7 +7430,10 @@ function askCardHTML(a) {
   } else {
     title = `Allow <code>${escapeHtml(a.tool)}</code>`
           + (a.resource ? ` on <code>${escapeHtml(a.resource.length > 160 ? a.resource.slice(0, 157) + "…" : a.resource)}</code>` : "") + `?`;
-    body = a.reason ? `<div class="ask-why">${escapeHtml(a.reason)}</div>` : "";
+    /* The exact action: the tool and every argument it was called with
+       (a.action, from the gateway; an older one sends only args). */
+    body = (a.reason ? `<div class="ask-why">${escapeHtml(a.reason)}</div>` : "")
+         + `<pre class="ask-action">${escapeHtml(a.action || (a.tool + "\n  " + (a.args || "")))}</pre>`;
   }
   const state = { allow: "Allowed once", session: "Allowed for this chat", deny: "Denied",
                   nobody: "No answer — not allowed" }[a.answer];
@@ -9899,6 +10150,8 @@ const SET_SECTIONS = [
         SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
         SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
         SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
+        SET_F("tts.live", "select", "Live conversation", "The Voice button can talk with a Gemini speech-to-speech model directly: answers come at once and speaking over one stops it. It is talk only, with no tools, files or memory; the browser connects to Google itself with a short-lived token, and the Gemini key stays on the PasClaw machine. Off keeps the normal voice conversation, which runs tools. Needs a Gemini provider with a key.", { def: "", opts: [["", "Off: the normal voice conversation"], ["on", "On"]] }),
+        SET_F("tts.live_model", "text", "Live conversation model", "Blank uses `gemini-live-1`.", { def: "", mono: 1 }),
         SET_F("tts.openai_base_url", "url", "Speech server address", "A server with OpenAI's `/audio/speech` route, such as `http://host:8880/v1`. Blank is OpenAI itself, with the OpenAI provider's key.", { def: "" }),
         SET_F("tts.openai_api_key", "secret", "Speech server key", "Only when that server wants one, or to use another key than the OpenAI provider's.", { def: "" }),
         SET_F("tts.openai_model", "text", "Speech server model", "Blank uses `gpt-4o-mini-tts`.", { def: "", mono: 1 }),
@@ -9907,6 +10160,7 @@ const SET_SECTIONS = [
         SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { def: "", mono: 1 }),
         SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
         SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { def: "" }),
+        SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
         SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
@@ -9944,6 +10198,8 @@ const SET_SECTIONS = [
         SET_F("shell_backend_docker.privileged", "bool", "Privileged container", "Run the container with `--privileged`.", { def: false }),
       ] },
       { title: "Permissions", fields: [
+        SET_F("permissions_ask_before", "select", "Ask before", "When the agent must ask a person before it acts. An ask nobody answers counts as no. Deny rules and sandbox blocks hold at every level.", { live: 2, def: "important",
+          opts: [["important", "Important: only what the rules below ask about"], ["always", "Always: every action that changes something"], ["never", "Never: do not ask (for unattended use)"]] }),
         SET_F("permissions", "json", "Permission rules", "Ordered allow, deny and ask rules checked at every tool call; the last match wins. Edit them as JSON.", { def: [] }),
         SET_F("permissions_ask_timeout_sec", "num", "Ask timeout", "How long an ask waits for a person before it counts as refused.", { def: 300, min: 1, unit: "s" }),
       ] },
@@ -13635,9 +13891,35 @@ function wfKindOf(tool) {
   const t = String(tool || "");
   if (t === "llm") return ["llm", "LLM"];
   if (t === "replicate") return ["model", "Model"];
+  if (t === "wait_for") return ["tool", "Wait for"];
+  if (t === "expect") return ["tool", "Expect"];
   if (t.includes("__")) return ["mcp", "MCP"];
   return ["tool", "Tool"];
 }
+
+/* The steps that work PasClaw's own desktop: the engine's wait_for / expect
+   (PasClaw.Workflow) and the screen tools they sit between. The two engine
+   steps are not registered tools, so their forms' schemas live here. */
+const WF_UI_STEPS = [["wait_for", "Wait for a control"], ["expect", "Expect: check, or fail the run"],
+  ["ui_click", "Click a control"], ["ui_type", "Type into a text box"]];
+const WF_UI_CONTROL = {
+  name: { type: "string", description: "The control's name as ui_tree lists it, ignoring case. A part of the name finds it too, unless Exact is on." },
+  role: { type: "string", description: "Only controls of this role: button, edit, memo, checkbox, text, item, tab, window…" },
+  window: { type: "string", description: "Only in a window whose title contains this." },
+  exact: { type: "boolean", description: "The whole name, not a part of it." },
+  state: { type: "string", enum: ["present", "gone"], description: "On the screen (the default), or no longer there." },
+  equals: { type: "string", description: "Only when its value (a text box's text, else its name) is exactly this." },
+  contains: { type: "string", description: "Only when its value contains this." }
+};
+const WF_UI_SCHEMAS = {
+  wait_for: { type: "object", properties: Object.assign({}, WF_UI_CONTROL, {
+    interval_ms: { type: "integer", default: 500, description: "Wait this long between looks at the screen." },
+    timeout_ms: { type: "integer", default: 10000, description: "Give up, failing the run, after this much waiting." } }) },
+  expect: { type: "object", properties: Object.assign({
+    actual: { type: "string", description: "A value to check instead of a control, e.g. {{nodes.step.field}}: compared with Equals / Contains below; with neither, it must not be empty." } },
+    WF_UI_CONTROL, {
+    message: { type: "string", description: "What the run's error says first when this does not hold." } }) }
+};
 
 /* Walk the diagonal from (x,y) until a node dropped there would not OVERLAP
    one already placed. Measured as box intersection, not as a shared anchor:
@@ -13736,10 +14018,13 @@ async function wfLoadToolsOnce() {
       .forEach(t => { const s = wfSchemaObj(t.schema); if (s) schemas[t.name] = s; });
   } catch (e) {}
   wf.tools.forEach(t => { const s = wfSchemaObj(t.schema); if (s) schemas[t.name] = s; });
+  Object.assign(schemas, WF_UI_SCHEMAS);
   wf.schemas = schemas;
   document.getElementById("wfPalette").innerHTML = '<option value="">Choose a step…</option>' +
     '<optgroup label="Steps"><option value="llm">LLM: call a model</option>' +
     '<option value="replicate">Model: run one on Replicate</option></optgroup>' +
+    '<optgroup label="PasClaw desktop">' +
+    WF_UI_STEPS.map(([v, l]) => `<option value="${v}">${escapeHtml(l)}</option>`).join("") + '</optgroup>' +
     (wf.tools.length
       ? '<optgroup label="MCP tools">' +
         wf.tools.map(t => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`).join("") +
@@ -14185,7 +14470,9 @@ function wfCreateNode(tool, x, y) {
   while (wf.nodes.some(n => n.id === id)) id = short + (++k);
   const args =
     tool === "llm"       ? '{\n  "provider": "",\n  "model": "",\n  "prompt": "{{inputs.text}}"\n}' :
-    tool === "replicate" ? '{\n  "version": "",\n  "input": { "prompt": "{{inputs.prompt}}" }\n}' : "{}";
+    tool === "replicate" ? '{\n  "version": "",\n  "input": { "prompt": "{{inputs.prompt}}" }\n}' :
+    tool === "wait_for"  ? '{\n  "name": "",\n  "timeout_ms": 10000\n}' :
+    tool === "expect"    ? '{\n  "name": "",\n  "message": ""\n}' : "{}";
   delete wfRunStatus[id];   // a brand-new node has never run
   /* one owner for placement: every creation path (Add, palette, keyboard)
      lands somewhere genuinely clear rather than on top of an existing box */
@@ -14217,7 +14504,7 @@ function wfShowPalette(x, y) {
   const refresh = () => {
     const f = inp.value.trim().toLowerCase();
     list.innerHTML = "";
-    ["llm", "replicate"].concat(wf.tools.map(t => t.name))
+    ["llm", "replicate"].concat(WF_UI_STEPS.map(u => u[0]), wf.tools.map(t => t.name))
       .filter(t => !f || t.toLowerCase().includes(f)).slice(0, 40)
       .forEach(t => {
         const b = wfEl("button", "", t); b.type = "button";
@@ -16773,6 +17060,7 @@ async function obEnterVoice() {
   ob.tts = st;
   $("#ob-tts-engine").value = st.setting || "auto";
   $("#ob-tts-rmodel").value = st.replicate_model || "";
+  $("#ob-tts-rvia").value = st.replicate_via || "";
   obReplicateVoiceFill(st.replicate_voice || "");
   const gsel = $("#ob-tts-gvoice");
   gsel.textContent = "";
@@ -16892,7 +17180,14 @@ function obVoicePaint() {
   $("#ob-tts-sget").textContent = sit ? "Download " + sit.title + " (" + obMB(sit.mb) + ")" : "Download";
   $("#ob-tts-snote").textContent = obSherpaNote(sh, sit);
   $("#ob-tts-wy-f").hidden = eng !== "wyoming";
-  $("#ob-tts-key-f").hidden = off || eng === "windows" || local;
+  const rvia = $("#ob-tts-rvia").value;
+  $("#ob-tts-rvia-f").hidden = off || eng === "windows" || local || win;
+  $("#ob-tts-rvia-note").textContent = st.replicate_mcp
+      ? (rvia === "key" ? "A Replicate MCP server is connected too, and is not used with this choice."
+        : "A Replicate MCP server is connected and signed in: speech can run through it, with no API key.")
+    : rvia === "mcp" ? "No Replicate MCP server is connected and signed in yet: add Replicate in the MCP tab and sign in."
+    : "No Replicate MCP server is connected. With one signed in (MCP tab), no API key is needed.";
+  $("#ob-tts-key-f").hidden = off || eng === "windows" || local || rvia === "mcp";
   $("#ob-tts-voice-f").hidden = off || win || local;
   $("#ob-tts-wvoice-f").hidden = !win || !st.windows_available;
   $("#ob-tts-test").hidden = off;
@@ -16902,8 +17197,9 @@ function obVoicePaint() {
     : "";
   $("#ob-tts-key").placeholder = st.has_key ? "leave empty to keep the key in use" : "r8_…";
   $("#ob-tts-key-note").textContent = st.key_source === "config.json" ? "A key is saved in config.json."
+    : st.key_source === "mcp:replicate" ? "No key: Replicate is reached through its MCP server. A key saved here is used instead."
     : st.has_key ? "Using the key in REPLICATE_API_TOKEN. One saved here is used instead."
-    : "From replicate.com/account/api-tokens. Without one, reading aloud stays off.";
+    : "From replicate.com/account/api-tokens. Or connect the Replicate MCP server and sign in there.";
 }
 /* Saves only what differs from what GET /v1/tts reported. Returns the new
    status, or null when nothing changed. */
@@ -16915,7 +17211,8 @@ async function obVoiceSave() {
   if (engine !== "off") {
     const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai";
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
-    if (engine !== "windows" && !local && key) body.replicate_api_key = key;
+    if (engine !== "windows" && !local && key && $("#ob-tts-rvia").value !== "mcp") body.replicate_api_key = key;
+    if (engine !== "windows" && !local && $("#ob-tts-rvia").value !== (st.replicate_via || "")) body.replicate_via = $("#ob-tts-rvia").value;
     if (engine === "sherpa" && $("#ob-tts-svoice").value !== (st.sherpa_voice_setting || "")) body.sherpa_voice = $("#ob-tts-svoice").value;
     if (engine !== "windows" && !local && $("#ob-tts-rmodel").value !== (st.replicate_model || "")) {
       body.replicate_model = $("#ob-tts-rmodel").value;
@@ -17069,6 +17366,7 @@ $("#ob-safety").addEventListener("change", obSafetyRows);
 $("#ob-mem-backend").addEventListener("change", obMemNote);
 $("#ob-tts-engine").addEventListener("change", obVoicePaint);
 $("#ob-tts-key").addEventListener("input", obVoicePaint);
+$("#ob-tts-rvia").addEventListener("change", obVoicePaint);
 $("#dictate-btn").addEventListener("click", dictateToggle);
 $("#voice-btn").addEventListener("click", voiceToggle);
 $("#ob-stt-engine").addEventListener("change", obSttPaint);

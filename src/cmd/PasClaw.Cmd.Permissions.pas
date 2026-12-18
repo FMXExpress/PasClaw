@@ -88,6 +88,9 @@ begin
       PrintLn;
       PrintRules('config    (' + GetConfigPath + ' "permissions")', PermissionRules);
       PrintLn;
+      PrintLn(Ansi.Bold + 'ask before: ' + Ansi.Reset + AskBeforeName(AskBeforeLevel) +
+              Ansi.Dim + '  (permissions_ask_before: important | always | never)' + Ansi.Reset);
+      PrintLn;
       PrintLn(Ansi.Dim + '  evaluation: policies first; a policy deny is final and a policy ask' + Ansi.Reset);
       PrintLn(Ansi.Dim + '  outranks a config allow. Within a list the last matching rule wins.' + Ansi.Reset);
       PrintLn(Ansi.Dim + '  No match = no opinion: the sandbox and mode gates still apply.' + Ansi.Reset);
@@ -113,6 +116,13 @@ begin
             PrintLn('  by ' + PermissionAskReason(D));
           end;
       end;
+      { The level is applied after the rules; say so when it changes things. }
+      if AskBeforeLevel = abAlways then
+        PrintLn(Ansi.Dim + '  ask before is "always": unless denied, a call to a tool that is ' +
+                'not read-only is asked first' + Ansi.Reset)
+      else if AskBeforeLevel = abNever then
+        PrintLn(Ansi.Dim + '  ask before is "never": an ask from config.json goes ahead unasked ' +
+                '(a deny and a policies.json ask still hold)' + Ansi.Reset);
     end
     else
     begin

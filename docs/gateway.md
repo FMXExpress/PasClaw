@@ -84,7 +84,7 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/chat` | POST | PasClaw JSON chat endpoint accepting `{"message":"..."}`. With `verification.scenarios` configured the response carries `verification: {ok, rounds, passed, failed, summary}`, the result of the held-out checks PasClaw ran after the model's final answer. |
 | `/v1/chat/completions` | POST | OpenAI Chat Completions-compatible. Streams with `stream: true`. With `verification.scenarios` configured, an answer whose held-out checks still fail ends with `[verification: … -- this answer is NOT verified …]`, streamed or not, and a non-streaming reply also carries the `verification` object. When the provider refuses (bad key, unreachable, rate limit after retries) the answer is an error, not the provider's text dressed as a reply: HTTP 502 `{"error": {"message", "type": "provider_error", "upstream_status"}}`, or with `stream: true` an OpenAI error frame then `[DONE]`. A named session keeps the user's message and gains no assistant turn for it. |
 | `/v1/responses` | POST | OpenAI Responses-compatible. String or message-array `input`. Streams with `stream: true`. Held-out verification is reported as on `/v1/chat/completions` when PasClaw runs the tool loop (no client-supplied `tools`). |
-| `/v1/permissions` | GET | Permission requests waiting for an answer (`{"pending":[{id, session, tool, resource, args, reason}]}`). A request appears when a `permissions` rule says `ask` during a turn; the same object is published as a `permission_request` desktop event. |
+| `/v1/permissions` | GET | Permission requests waiting for an answer (`{"pending":[{id, session, tool, resource, args, reason, action}]}`). `action` is the exact action as text for a person: the tool's name, then one line per argument. A request appears when a `permissions` rule says `ask` during a turn, or for every call to a tool that is not read-only when `permissions_ask_before` is `always`; the same object is published as a `permission_request` desktop event. |
 | `/v1/permissions/<id>` | POST | Answer one: `{"answer":"allow"}` (once), `"session"` (remember for that session), or `"deny"`. 404 once it has been answered or has timed out (`permissions_ask_timeout_sec`, then refused as unanswered). A streamed `/v1/chat/completions` request sent with `X-PasClaw-Asks: inline` (the web UI sends it) also gets each ask as a `: pasclaw-ask {id, tool, resource, args, reason}` SSE comment and the outcome as `: pasclaw-ask-resolved {id, answer}`, and the web UI draws it as a card in the chat; other clients never see a question they cannot show. With neither that stream nor a desktop-events subscriber, an `ask` is not asked and is refused at once. See [Security → Permissions](./security.md#permissions-ordered-rules). |
 | `/v1/workflows` | GET, POST | Saved workflows; save one (the operator's saves are not staged). `/v1/workflows/<id>`: GET, PUT, DELETE. |
 | `/v1/workflows/<id>/run` | POST | Run one; the body is its inputs. Every step meets the permission rules; an `ask` is refused. Answers `ok`, `error`, `nodes` (each step's `node`, `tool`, `ok`, `text`, `result`, `error`) and, when the workflow declares outputs, `outputs` (name to value) and `output_errors` for any that didn't resolve. |
@@ -191,10 +191,39 @@ How the local engine decodes: greedily, without timestamps. A recording over 30 
 
 The **Voice** button in the message box starts a hands-free conversation: speak, pause, and what you said is sent as a message; the reply is read aloud; then it listens again. Press the button again to end it; while a reply is being read, a press stops the reading and listens.
 
+When it is turned on (`tts.live`: `on`) and there is a Gemini key, the button holds a [live voice conversation](#live-voice-conversation) instead; what follows is the normal one, which works with every engine and is the one that runs PasClaw's tools.
+
 - The page keeps the microphone open and decides by loudness when you started and stopped speaking: a pause of about a second ends a message. Nothing leaves the page until then.
 - The words go through the same routes as the buttons: `POST /v1/stt` writes down what was said, the chat answers, `POST /v1/tts` reads it. So it uses whichever engines setup chose, and with none for speech it reads with the browser's own voice.
 - A long reply is read paragraph by paragraph, each fetched while the one before plays, so the first sound does not wait for the whole reply.
 - While a reply is read the microphone is not listened to: the speaker would be heard as speech. There is no wake word.
+
+### Live voice conversation
+
+When PasClaw has a Gemini provider with a key, the **Voice** button holds the conversation with one of Gemini's speech-to-speech models over Google's [Live API](https://aistudio.google.com/docs/live-api) instead: the microphone is streamed to the model and its spoken answer streamed back. There is no writing down, thinking and reading aloud one after the other, so an answer starts at once, and speaking over an answer stops it. The button says Connecting, then Listening, Hearing you and Speaking as before; a press while it speaks stops the answer, a press otherwise ends the conversation.
+
+**It is talk only.** The live model is not PasClaw's agent: it has none of PasClaw's tools, files, memory or skills, does not see the earlier turns of the chat, and is told to say so when asked for something that needs them. The normal voice conversation above is what runs tools. Turn live conversation off in **Settings › Voice** (`"tts": {"live": "off"}`) to always get that one.
+
+**This was written from Google's documentation and has only been run against a stand-in server that speaks the documented protocol (`make test-webui-voice-live-e2e`). It has never been run against Google.** When a live session cannot start (no token, the connection refused, a model name Google does not know), the page says why above the message box and holds the normal voice conversation instead.
+
+How it works:
+
+- `GET /v1/tts` gains `"live": {"available", "reason", "model"}`. `available` is true with a Gemini key when `tts.live` is `on`.
+- `POST /v1/voice/live` (no body) asks Google for an [ephemeral token](https://aistudio.google.com/docs/live-api/ephemeral-tokens) (`POST <base>/v1beta/auth_tokens`, the key in `x-goog-api-key`) and answers `{"token", "url", "setup", "model", "voice", "input_rate": 16000, "output_rate": 24000}`. The token opens one session, has to be used within a minute, and its session takes messages for 30 minutes (Google's defaults). The whole session setup is locked into the token: the model, the voice, the instruction, both transcriptions, and no tools. A page holding the token cannot change any of that.
+- The browser, not the gateway, then opens the WebSocket `url` with `?access_token=<token>` and exchanges the Live API's JSON messages with Google: 16 kHz 16-bit PCM from the microphone in `realtimeInput.audio`, 24 kHz PCM back in `serverContent.modelTurn`, `interrupted` when it was spoken over. **The Gemini key stays on the PasClaw machine**; the browser only ever holds the token. The audio does not pass through the gateway, so the machine the browser runs on must be able to reach `generativelanguage.googleapis.com`.
+- The gateway's HTTP server has no WebSocket support and PasClaw has no WebSocket client, which is why the gateway hands out a token rather than relaying the audio. Ephemeral tokens are what Google documents for a browser talking to the Live API.
+- What was said and what was answered arrive as transcriptions (`inputTranscription`, `outputTranscription`) and become ordinary user and assistant turns of the open chat, saved in its session the way typed turns are (`POST`/`PUT /v1/sessions`). An answer that was cut short is saved as far as it got. They are the model's transcriptions, so they can differ a little from what was heard.
+- The address comes from the Gemini provider's `api_base` (Google's when it is empty), with `http` turned into `ws`.
+
+| `tts` field | |
+|---|---|
+| `live` | empty: off, the normal voice conversation. `on`: live conversation when there is a Gemini key. |
+| `live_model` | the Live API model; empty is `gemini-live-1`, the model Google's Live API guide uses in its WebSocket examples. It has to be one that works with `BidiGenerateContent`. |
+| `gemini_voice` | the voice, shared with the `gemini` reading-aloud engine (`Kore` unless set). |
+
+Not in this version: tools in a live conversation, the chat's earlier turns as context for the live model, resuming a session after its 30 minutes (press Voice again), and live conversation in the FireMonkey desktop or Studio. Use headphones or a device with echo cancellation: the microphone stays open while the answer plays, and an answer heard by the microphone interrupts itself.
+
+To try it with a real key: add a Gemini provider with its key (setup, or `providers` in `config.json`), start `pasclaw gateway`, open the web UI on `localhost` or over https (browsers allow the microphone nowhere else), check that `GET /v1/tts` says `"live": {"available": true, ...}`, press **Voice**, allow the microphone, and speak. If the button goes from Connecting to Listening with a notice above the message box, the notice says what Google answered; a wrong model name is set right with `tts.live_model`.
 
 ### When nothing listens yet
 
@@ -212,6 +241,8 @@ With no speech-to-text engine at all, `GET /v1/stt` carries `"suggest"`: the one
 Another OpenAI-compatible provider (Groq, a local server for chat) is not assumed to speak. `tts.openai_base_url` points the `openai` engine at any server with that route instead, which is how self-hosted voices that need a GPU are reached: Chatterbox, Qwen3-TTS and Kokoro servers all offer it. Such a server's own key, model and voice go in `tts.openai_api_key`, `tts.openai_model` and `tts.openai_voice`.
 
 Dictation has **`gemini`** too: the recording is handed to a Gemini model (`gemini-flash-lite-latest` unless `stt.gemini_model` names another) with the instruction to write down what is said. On Automatic it is the last resort, after a local model, a Wyoming server and a Replicate key. There is no `openai` dictation engine yet.
+
+Replicate is reached with an API key or, with none, through the **Replicate MCP server** when one is connected and signed in (its `create_predictions` and `get_predictions` tools); `tts.replicate_via` (`"key"`, `"mcp"`, empty for automatic) says which, and `GET /v1/tts` reports `replicate_mcp` and a `key_source` of `mcp:replicate`. Dictation on Replicate follows the same choice. What `POST /v1/tts` spoke is kept in memory for 30 minutes, so the same text with the same voice and engine is answered at once.
 
 On Replicate, `tts.replicate_model` chooses between MiniMax Speech (the default) and **Qwen3-TTS** (`"qwen3-tts"`: nine speakers, ten languages); `tts.voice` is then one of that model's voices.
 

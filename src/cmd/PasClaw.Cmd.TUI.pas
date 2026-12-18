@@ -24,6 +24,7 @@ uses
   PasClaw.Tools.Registry,
   PasClaw.Tools.FS,
   PasClaw.Tools.Shell,
+  PasClaw.Tools.ComputerUse,       { RegisterComputerUseTools }
   PasClaw.Tools.ExecuteCode,
   PasClaw.Tools.Memory,
   PasClaw.Memory.Facts.Embed,      { Phase 4c: semantic fact embedder }
@@ -272,6 +273,9 @@ begin
       { advisor: listed while an advisor model is set (config, --advisor,
         /advisor). }
       RegisterAdvisorTool(Reg, Cfg);
+      { screen_capture / screen_click / ...: the REAL screen. Nothing unless
+        config.json's computer_use.enabled is on (off by default). }
+      RegisterComputerUseTools(Reg, Cfg.ComputerUse);
       { db_* connections first: RegisterSkills lists the db_* tools only when
         there is one. }
       SetDBConfigFromJSON(Cfg.DatabaseJSON);

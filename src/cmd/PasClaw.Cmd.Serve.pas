@@ -76,6 +76,7 @@ uses
   PasClaw.Tools.Cron,             { cron tool -- gated on cron_tool_enabled }
   PasClaw.Projects.Tools,         { project / task -- the desktop board }
   PasClaw.Desktop.Screen,   { RegisterScreenTools }
+  PasClaw.Tools.ComputerUse,   { RegisterComputerUseTools }
   PasClaw.Projects.Store,         { SetClaimLeaseMinutes }
   PasClaw.Agents.Tools,           { agent -- standing agents and their mailbox }
   PasClaw.Tools.WebSearch,
@@ -318,6 +319,9 @@ begin
         worked by name. Listed only while a native desktop that offers its
         screen is connected (GET /v1/desktop/events?ui=1). }
       RegisterScreenTools(Reg);
+      { screen_capture / screen_click / ...: the REAL screen. Nothing unless
+        config.json's computer_use.enabled is on (off by default). }
+      RegisterComputerUseTools(Reg, Cfg.ComputerUse);
       (* task/rule and agent: always for a standing agent's turn (a team
          is those tools; starting one is the opt-in), and for an ordinary
          chat's model only when its flag is on; project is every chat's.

@@ -27,6 +27,9 @@
        not an object) and will not save it or go back to the form with it;
        valid JSON goes back into the form;
      - leaving the tab with unsaved changes asks first;
+     - Ask before offers important, always and never, a change is sent as
+       permissions_ask_before and counted as applied on save, and the card a
+       held call gets shows the exact action as text, never as HTML;
      - light theme: the panels and the switch take the light tokens;
      - phone width: no sideways scroll, the section list is a select.
 
@@ -380,6 +383,44 @@ const SECRET_VALUES = ["keep-0ab"];
     await until(async () => /^1 unsaved change$/.test(await status()), "the draft to survive leaving the tab");
     await page.click("#config-discard");
     ok("leaving the tab with unsaved changes asks; Cancel stays, OK leaves and the draft is still there on return");
+
+    /* ---- Ask before: three levels, applied on save ---- */
+    const secBefore = await page.evaluate(() => document.querySelector(".set-sec:not([hidden])").dataset.sec);
+    await go("tools");
+    const askSel = row("permissions_ask_before").locator("select");
+    if ((await row("permissions_ask_before").locator(".set-label").textContent()) !== "Ask before") fail("the Ask before row's label");
+    const askOpts = await askSel.locator("option").evaluateAll(os => os.map(o => o.value));
+    if (!eq(askOpts, ["important", "always", "never"])) fail("Ask before should offer important, always, never: " + askOpts);
+    if ((await askSel.inputValue()) !== "important") fail("Ask before should start at important, got " + await askSel.inputValue());
+    const putsBefore = puts.length;
+    await askSel.selectOption("always");
+    await until(async () => /^1 unsaved change$/.test(await status()), "1 unsaved change after picking always, got: " + await status());
+    await page.click("#config-save");
+    await until(() => puts.length === putsBefore + 1, "the Ask before PUT");
+    await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+    if (puts[puts.length - 1].permissions_ask_before !== "always") fail("PUT: permissions_ask_before should be always: " + puts[puts.length - 1].permissions_ask_before);
+    if (!/1 change applied now/.test(await status())) fail("Ask before should apply on save, not after a restart: " + await status());
+    if (/Ask before/.test(await page.textContent("#set-banners"))) fail("Ask before should not be listed as waiting for a restart");
+    if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).permissions_ask_before !== "always") fail("disk: permissions_ask_before");
+    /* The card a held call gets in the chat: the exact action, as text. */
+    const card = await page.evaluate(() => {
+      const d = document.createElement("div");
+      d.innerHTML = askCardHTML({ id: "ask-1", tool: "write_file", resource: "a.txt", reason: "why",
+        args: '{"path":"a.txt","content":"<b>x</b>"}', action: "write_file\n  path: a.txt\n  content: <b>x</b>" });
+      const pre = d.querySelector("pre.ask-action");
+      return { text: pre && pre.textContent, bold: d.querySelectorAll("pre.ask-action b").length,
+               btns: [...d.querySelectorAll("button[data-ans]")].map(b => b.dataset.ans) };
+    });
+    if (card.text !== "write_file\n  path: a.txt\n  content: <b>x</b>") fail("the ask card should show the exact action: " + JSON.stringify(card.text));
+    if (card.bold) fail("the ask card drew an argument as HTML");
+    if (!eq(card.btns, ["allow", "session", "deny"])) fail("the ask card's answers: " + card.btns);
+    await askSel.selectOption("important");
+    await page.click("#config-save");
+    await until(() => puts.length === putsBefore + 2, "the PUT back to important");
+    await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+    if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).permissions_ask_before !== "important") fail("disk: an explicit important is kept, to override a profile's level");
+    await go(secBefore);
+    ok("Ask before: important / always / never, saved through PUT and applied without a restart; a held call's card shows the exact action as text");
 
     /* ---- light theme ---- */
     const darkSwitch = await page.evaluate(() => { const i = document.querySelector('#config-form input[role="switch"]:checked'); return i && getComputedStyle(i.nextElementSibling).backgroundColor; });

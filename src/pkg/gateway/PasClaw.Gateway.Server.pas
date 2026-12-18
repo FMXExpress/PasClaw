@@ -56,6 +56,7 @@ uses
   PasClaw.STT,
   PasClaw.Sherpa,
   PasClaw.Speech.Providers,
+  PasClaw.MCP.Replicate,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -423,10 +424,12 @@ type
       HandleLogs; the desktop clients subscribe instead of polling.
       ?passive=1 subscribes a watcher that is not a desktop (the web UI's
       chat): see DesktopSubscribe. ?ui=1 says this desktop answers the
-      screen tools (PasClaw.Desktop.Screen). }
+      screen tools (PasClaw.Desktop.Screen); &uicaps= lists what it does
+      beyond the first three (point, numbers, takeover, changed). }
     procedure HandleDesktopEvents(AContext: TIdContext;
                                   AResp: TIdHTTPResponseInfo;
-                                  Passive, Screen: Boolean);
+                                  Passive, Screen: Boolean;
+                                  const ScreenCaps: string);
     procedure HandleCronList(AResp: TIdHTTPResponseInfo);
     { /v1/background and /v1/background/<handle>[/cancel|/message]: the
       background jobs of every chat (PasClaw.Gateway.Background). }
@@ -733,6 +736,7 @@ type
        {engine?, voice?, replicate_api_key?}: the setting, saved and live. *)
     procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleVoiceLive(AResp: TIdHTTPResponseInfo);
     (* Speech to text (PasClaw.STT). GET /v1/stt: what would listen, the
        models and a running download. POST /v1/stt: the body is an audio
        file (WAV; ?language=xx), the answer {"text"}. POST /v1/stt/config
@@ -1648,6 +1652,8 @@ begin
   FCfg      := Cfg;
   { the keys reading aloud and dictation can borrow from the model providers }
   SetSpeechKeys(SpeechKeysFromConfig(Cfg));
+  { and Replicate through its MCP server, where that is what is signed in }
+  InstallReplicateMCPSpeech;
   FProvider := Provider;
   FRegistry := Registry;
   FMaxIter  := 25;
@@ -2542,7 +2548,8 @@ begin
       HandleDesktopEvents(AContext, AResponse,
         Trim(ARequest.Params.Values['passive']) = '1',
         { ?ui=1: this desktop answers the screen tools (PasClaw.Desktop.Screen) }
-        Trim(ARequest.Params.Values['ui']) = '1')
+        Trim(ARequest.Params.Values['ui']) = '1',
+        Trim(ARequest.Params.Values['uicaps']))
     else if HandleDesktop(ARequest, AResponse, Doc) then
       { handled }
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/health')  then HandleHealth(AResponse)
@@ -2583,6 +2590,8 @@ begin
       HandleSTTModel(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/model') then
       HandleTTSModel(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/voice/live') then
+      HandleVoiceLive(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/voice/wyoming') then
       HandleVoiceWyoming(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
@@ -3755,6 +3764,64 @@ begin
   end;
 end;
 
+(* POST /v1/voice/live: what a browser needs to hold a live voice
+   conversation with Gemini's Live API itself -- a token good for one
+   session, the WebSocket address and the setup message. The Gemini key
+   stays here: the token is made with it (PasClaw.Speech.Providers,
+   GeminiLiveToken) and carries the session's whole setup, so the page can
+   neither read the key nor ask for another model or for tools. *)
+procedure TGatewayServer.HandleVoiceLive(AResp: TIdHTTPResponseInfo);
+var
+  T: TTTSConfig;
+  Keys: TSpeechKeys;
+  Setup, Token, Err, Model, Voice: string;
+  Status: Integer;
+  O: TJsonObject;
+begin
+  FApplyLock.Acquire;
+  try
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  Keys := SpeechKeys;
+  if not SameText(Trim(T.Live), 'on') then
+  begin
+    WriteJSON(AResp, 503, '{"error":"Live conversation is not turned on (tts.live)."}');
+    Exit;
+  end;
+  if Keys.GeminiKey = '' then
+  begin
+    WriteJSON(AResp, 503, '{"error":"Live conversation needs a Gemini provider with a key."}');
+    Exit;
+  end;
+  Model := Trim(T.LiveModel);
+  if Model = '' then Model := GeminiDefaultLiveModel;
+  Voice := Trim(T.GeminiVoice);
+  if Voice = '' then Voice := GeminiDefaultVoice;
+  Setup := GeminiLiveSetup(Model, Voice);
+  if not GeminiLiveToken(Keys.GeminiBase, Keys.GeminiKey, Setup, Token, Err, Status) then
+  begin
+    LogWarn('voice: no live conversation token: %s', [Err]);
+    WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  LogInfo('voice: a live conversation token for %s (%s)', [Model, Voice]);
+  O := TJsonObject.Create;
+  try
+    O.PutStr('token', Token);
+    O.PutStr('url', GeminiLiveWsUrl(Keys.GeminiBase));
+    O.PutStr('model', Model);
+    O.PutStr('voice', Voice);
+    O.PutRaw('setup', Setup);
+    O.PutInt('input_rate', 16000);
+    O.PutInt('output_rate', 24000);
+    WriteJSON(AResp, 200, O.ToJSON);
+  finally
+    O.Free;
+  end;
+end;
+
 procedure TGatewayServer.HandleSTT(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
 var
   S: TSTTConfig;
@@ -3976,7 +4043,7 @@ procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TI
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Key, SV, RM: string;
+  Engine, Key, SV, RM, RVia: string;
   T: TTTSConfig;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -3997,6 +4064,13 @@ begin
       WriteJSON(AResp, 400, '{"error":"replicate_model is empty (MiniMax Speech) or qwen3-tts"}');
       Exit;
     end;
+    RVia := LowerCase(Trim(Req.GetStr('replicate_via', '')));
+    if RVia = 'auto' then RVia := '';
+    if (RVia <> '') and (RVia <> 'key') and (RVia <> 'mcp') then
+    begin
+      WriteJSON(AResp, 400, '{"error":"replicate_via is one of: auto, key, mcp"}');
+      Exit;
+    end;
     SV := LowerCase(Trim(Req.GetStr('sherpa_voice', '')));
     if (SV <> '') and (SherpaVoiceItem(SV) = '') then
     begin
@@ -4013,6 +4087,7 @@ begin
       if Req.Has('wyoming') then Saved.TTS.Wyoming := Trim(Req.GetStr('wyoming', ''));
       if Req.Has('wyoming_voice') then Saved.TTS.WyomingVoice := Trim(Req.GetStr('wyoming_voice', ''));
       if Req.Has('replicate_model') then Saved.TTS.ReplicateModel := RM;
+      if Req.Has('replicate_via') then Saved.TTS.ReplicateVia := RVia;
       if Req.Has('gemini_model') then Saved.TTS.GeminiModel := Trim(Req.GetStr('gemini_model', ''));
       if Req.Has('gemini_voice') then Saved.TTS.GeminiVoice := Trim(Req.GetStr('gemini_voice', ''));
       if Req.Has('openai_base_url') then Saved.TTS.OpenAIBaseURL := Trim(Req.GetStr('openai_base_url', ''));
@@ -4048,6 +4123,7 @@ begin
         if Req.Has('wyoming') then FCfg.TTS.Wyoming := Saved.TTS.Wyoming;
         if Req.Has('wyoming_voice') then FCfg.TTS.WyomingVoice := Saved.TTS.WyomingVoice;
         if Req.Has('replicate_model') then FCfg.TTS.ReplicateModel := Saved.TTS.ReplicateModel;
+        if Req.Has('replicate_via') then FCfg.TTS.ReplicateVia := Saved.TTS.ReplicateVia;
         if Req.Has('gemini_model') then FCfg.TTS.GeminiModel := Saved.TTS.GeminiModel;
         if Req.Has('gemini_voice') then FCfg.TTS.GeminiVoice := Saved.TTS.GeminiVoice;
         if Req.Has('openai_base_url') then FCfg.TTS.OpenAIBaseURL := Saved.TTS.OpenAIBaseURL;
@@ -5784,6 +5860,9 @@ var
   Body, Merged, BaseJSON, MCPNow, MCPLater, MCPStopped, MCPPart: string;
   Tmp, Live, Old: TConfig;
   Applied, MCPWaits: Boolean;
+  AskReq: TJsonObject;
+  AskLevel: TAskBeforeLevel;
+  AskText: string;
 begin
   Applied := False;
   MCPWaits := False;
@@ -5816,6 +5895,23 @@ begin
       WriteJSON(AResp, 400, '{"error":"' + JsonEscape(E.Message) + '"}');
       Exit;
     end;
+  end;
+  { The ask-before level is one of three words. TConfig.FromJSON keeps
+    the level in force for anything else (a hand-edited file must still
+    load); a save is the place to say the word is wrong. }
+  AskReq := nil;
+  try AskReq := TJsonObject.Parse(Merged); except AskReq := nil; end;
+  if AskReq <> nil then
+  try
+    AskText := AskReq.GetStr('permissions_ask_before', '');
+    if AskReq.Has('permissions_ask_before') and not ParseAskBefore(AskText, AskLevel) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"invalid config: permissions_ask_before must be ' +
+        'important, always or never (got \"' + JsonEscape(AskText) + '\")"}');
+      Exit;
+    end;
+  finally
+    AskReq.Free;
   end;
   { Validate by round-tripping through TConfig before touching disk, so a
     malformed edit is rejected rather than persisted. }
@@ -5854,9 +5950,17 @@ begin
       try
         FCfg.STT := Live.STT;
         FCfg.TTS := Live.TTS;
+        FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
       finally
         FApplyLock.Release;
       end;
+      { The ask-before level is read at every tool call, so it is live
+        too: the next call follows it. (The rule list itself and the ask
+        timeout still wait for a restart.) }
+      if AskBeforeLevel <> Live.PermissionsAskBefore then
+        LogInfo('gateway: ask-before level is now "%s"',
+                [AskBeforeName(Live.PermissionsAskBefore)]);
+      SetAskBeforeLevel(Live.PermissionsAskBefore);
       { An MCP change applies now: a server added or turned on connects, one
         changed starts again, one turned off or taken out stops. Only with
         --no-mcp does it wait for a restart (ApplyMCPServers says which). }
@@ -5953,7 +6057,10 @@ begin
   if Length(A) > ArgsCap then A := Copy(A, 1, ArgsCap);   { a preview; the UI shows the resource }
   Result := '{"id":' + JsonStr(Id) + ',"session":' + JsonStr(Session) +
             ',"tool":' + JsonStr(Tool) + ',"resource":' + JsonStr(Resource) +
-            ',"args":' + JsonStr(A) + ',"reason":' + JsonStr(Reason) + '}';
+            ',"args":' + JsonStr(A) + ',"reason":' + JsonStr(Reason) +
+            { The exact action, readable, from the whole arguments -- not
+              from the preview above. }
+            ',"action":' + JsonStr(PermissionActionText(Tool, ArgsJSON)) + '}';
 end;
 
 function TGatewayServer.AskPermission(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
@@ -8757,7 +8864,8 @@ begin
 end;
 
 procedure TGatewayServer.HandleDesktopEvents(AContext: TIdContext;
-  AResp: TIdHTTPResponseInfo; Passive, Screen: Boolean);
+  AResp: TIdHTTPResponseInfo; Passive, Screen: Boolean;
+  const ScreenCaps: string);
 { Same shape as HandleLogs: emit SSE headers through the shared helper (so
   Indy's Content-Length/Transfer-Encoding bug doesn't poison the feed for
   strict proxies), then park, draining the subscriber's queue as events
@@ -8776,7 +8884,7 @@ begin
 
   Writer := TLogStreamWriter.Create;
   Writer.Conn := AContext.Connection;
-  Sub := DesktopSubscribe(Passive, Screen);
+  Sub := DesktopSubscribe(Passive, Screen, ScreenCaps);
   Idle := 0;
   (* A desktop is running, so the `desktop` tool is the one it needs. That
      tool is in the built-in long tail (its schema withheld behind

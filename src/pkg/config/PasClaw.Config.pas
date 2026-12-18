@@ -470,6 +470,35 @@ type
     MaxResults: Integer;
   end;
 
+  (* TComputerUseConfig - the agent sees and works the REAL screen
+     ("computer_use" in config.json; PasClaw.Tools.ComputerUse).
+       Enabled:      off by default. Off, none of the screen_* tools is
+                     registered. On alone, it is READ-ONLY: screen_capture
+                     and screen_windows (the list), nothing that moves the
+                     pointer or presses a key.
+       Control:      with Enabled, adds screen_click / screen_move /
+                     screen_scroll / screen_type / screen_key and bringing
+                     a window to the front. Each action still asks the
+                     operator unless a permissions rule or "allow for this
+                     session" has answered.
+       QuietMs:      after the person moves the pointer, how long it must
+                     stay still before the agent acts again.
+       MaxImageEdge: a screenshot whose longer side is over this many
+                     pixels is scaled down to it (the tools convert
+                     coordinates). 0 = never scale.
+       AttachImages: send the screenshot to the model as an image. Off,
+                     the result only says where the file is -- for a model
+                     that cannot take images.
+     The hard floors (PasClaw.Tools.ComputerUse) are not here on purpose:
+     no setting lifts them. *)
+  TComputerUseConfig = record
+    Enabled:      Boolean;
+    Control:      Boolean;
+    QuietMs:      Integer;
+    MaxImageEdge: Integer;
+    AttachImages: Boolean;
+  end;
+
   (* TTTSConfig - reading replies aloud ("tts" in config.json). One setting
      for every surface; PasClaw.TTS does the speaking.
        Engine:  '' = automatic (replicate when a key is there, else off),
@@ -498,10 +527,16 @@ type
     (* which Replicate model speaks: '' = MiniMax Speech, 'qwen3-tts' =
        Qwen3-TTS (Voice is then one of its speakers) *)
     ReplicateModel:   string;
+    ReplicateVia:     string;   { '' automatic | key | mcp (the Replicate MCP sign-in) }
     (* the "gemini" engine: the speech model and voice ('' = PasClaw's
        defaults); the key is the Gemini provider's *)
     GeminiModel:      string;
     GeminiVoice:      string;
+    (* live voice conversation in the web UI (Gemini's Live API, with the
+       Gemini provider's key and GeminiVoice): Live '' = used when there
+       is a key, 'off' = never; LiveModel '' = PasClaw's default *)
+    Live:             string;
+    LiveModel:        string;
     (* the "openai" engine: POST <base>/audio/speech. With no base it is
        OpenAI itself with the OpenAI provider's key; a base of one's own
        is a self-hosted server, with its key here when it wants one. *)
@@ -878,6 +913,7 @@ type
        honoured when on; they appear alongside general-purpose. *)
     SubagentsEnabled: Boolean;
     WebSearch:  TWebSearchConfig;
+    ComputerUse: TComputerUseConfig;
     TTS:        TTTSConfig;
     STT:        TSTTConfig;
     PromptCache: TPromptCacheConfig;
@@ -1173,6 +1209,18 @@ type
        seconds. The TUI and CLI askers wait for a key; the gateway asker
        waits for POST /v1/permissions/<id>. *)
     PermissionsAskTimeoutSec: Integer;
+    (* When a person is asked before a tool call: important (default --
+       what the rules above and the built-in consent checks ask about),
+       always (every call to a tool that is not read-only), never
+       (nothing is asked; a deny and a policies.json ask still hold).
+       "permissions_ask_before"; see PasClaw.Permissions. *)
+    PermissionsAskBefore:  TAskBeforeLevel;
+    (* The level was given in what FromJSON last read, whatever its value.
+       ToJSON then writes it even when it is the default: with a profile
+       that says "never", an operator's own "important" has to be on disk
+       to win at the next load. LoadConfig clears it after the profile
+       layers, so only config.json's own word counts. *)
+    PermissionsAskBeforeSet: Boolean;
     Worktree:              TWorktreeConfig;
     Cli:                   TCliConfig;
     (* Instruction sources appended to the Project Rules section after
@@ -1627,6 +1675,11 @@ begin
   WebSearch.APIKey     := '';
   WebSearch.BaseURL    := '';
   WebSearch.MaxResults := 5;
+  ComputerUse.Enabled      := False;  { off by default: the real screen, pointer and keyboard }
+  ComputerUse.Control      := False;  { enabled alone is read-only }
+  ComputerUse.QuietMs      := 3000;
+  ComputerUse.MaxImageEdge := 1568;
+  ComputerUse.AttachImages := True;
   TTS.Engine           := '';
   TTS.Voice            := '';
   TTS.ReplicateAPIKey  := '';
@@ -1636,8 +1689,11 @@ begin
   TTS.Wyoming          := '';
   TTS.WyomingVoice     := '';
   TTS.ReplicateModel   := '';
+  TTS.ReplicateVia     := '';
   TTS.GeminiModel      := '';
   TTS.GeminiVoice      := '';
+  TTS.Live             := '';
+  TTS.LiveModel        := '';
   TTS.OpenAIBaseURL    := '';
   TTS.OpenAIAPIKey     := '';
   TTS.OpenAIModel      := '';
@@ -1718,6 +1774,7 @@ begin
   BackgroundJobsMax      := 6;     { subagents + background shells, per coordinator }
   SetLength(Permissions, 0);       { no rules: the older gates alone, as before }
   PermissionsAskTimeoutSec := 300; { five minutes to answer an ask; then deny }
+  PermissionsAskBefore := abImportant;
   Worktree.Enabled   := True;      { worktree_* tools + spawn worktree:"<branch>" }
   Worktree.Directory := '';        { beside the repo: <repo>-worktrees/ }
   Cli.Attach         := 'off';     { the terminal runs its own loop unless asked }
@@ -2034,12 +2091,26 @@ begin
       Root.PutObject('web_search', Tmp);
     end;
 
+    { computer_use: written only once something differs from the
+      defaults, so an untouched config stays free of it. }
+    if ComputerUse.Enabled or ComputerUse.Control or (ComputerUse.QuietMs <> 3000)
+       or (ComputerUse.MaxImageEdge <> 1568) or (not ComputerUse.AttachImages) then
+    begin
+      Tmp := TJsonObject.Create;
+      Tmp.PutBool('enabled',        ComputerUse.Enabled);
+      Tmp.PutBool('control',        ComputerUse.Control);
+      Tmp.PutInt ('quiet_ms',       ComputerUse.QuietMs);
+      Tmp.PutInt ('max_image_edge', ComputerUse.MaxImageEdge);
+      Tmp.PutBool('attach_images',  ComputerUse.AttachImages);
+      Root.PutObject('computer_use', Tmp);
+    end;
+
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
        or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '')
        or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
-       or (TTS.ReplicateModel <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
+       or (TTS.ReplicateModel <> '') or (TTS.ReplicateVia <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
        or (TTS.OpenAIBaseURL <> '') or (TTS.OpenAIAPIKey <> '') or (TTS.OpenAIModel <> '')
-       or (TTS.OpenAIVoice <> '') then
+       or (TTS.OpenAIVoice <> '') or (TTS.Live <> '') or (TTS.LiveModel <> '') then
     begin
       Tmp := TJsonObject.Create;
       if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
@@ -2051,8 +2122,11 @@ begin
       if TTS.Wyoming <> '' then Tmp.PutStr('wyoming', TTS.Wyoming);
       if TTS.WyomingVoice <> '' then Tmp.PutStr('wyoming_voice', TTS.WyomingVoice);
       if TTS.ReplicateModel <> '' then Tmp.PutStr('replicate_model', TTS.ReplicateModel);
+      if TTS.ReplicateVia <> '' then Tmp.PutStr('replicate_via', TTS.ReplicateVia);
       if TTS.GeminiModel <> '' then Tmp.PutStr('gemini_model', TTS.GeminiModel);
       if TTS.GeminiVoice <> '' then Tmp.PutStr('gemini_voice', TTS.GeminiVoice);
+      if TTS.Live <> '' then Tmp.PutStr('live', TTS.Live);
+      if TTS.LiveModel <> '' then Tmp.PutStr('live_model', TTS.LiveModel);
       if TTS.OpenAIBaseURL <> '' then Tmp.PutStr('openai_base_url', TTS.OpenAIBaseURL);
       if TTS.OpenAIAPIKey <> '' then Tmp.PutStr('openai_api_key', TTS.OpenAIAPIKey);
       if TTS.OpenAIModel <> '' then Tmp.PutStr('openai_model', TTS.OpenAIModel);
@@ -2197,6 +2271,8 @@ begin
     end;
     if PermissionsAskTimeoutSec <> 300 then
       Root.PutInt('permissions_ask_timeout_sec', PermissionsAskTimeoutSec);
+    if (PermissionsAskBefore <> abImportant) or PermissionsAskBeforeSet then
+      Root.PutStr('permissions_ask_before', AskBeforeName(PermissionsAskBefore));
     if (not Worktree.Enabled) or (Worktree.Directory <> '') then
     begin
       Tmp := TJsonObject.Create;
@@ -2740,6 +2816,7 @@ var
   Arr, ToolsArr: TJsonArray;
   HdrKeys: TStringList;
   i, j: Integer;
+  AskLevel: TAskBeforeLevel;
 begin
   if Trim(S) = '' then Exit;
   Root := TJsonObject.Parse(S);
@@ -2901,6 +2978,21 @@ begin
       Obj.Free;
     end;
 
+    Obj := Root.ChildObject('computer_use');
+    if Obj <> nil then
+    try
+      ComputerUse.Enabled      := Obj.GetBool('enabled',        ComputerUse.Enabled);
+      ComputerUse.Control      := Obj.GetBool('control',        ComputerUse.Control);
+      ComputerUse.QuietMs      := Integer(Obj.GetInt('quiet_ms', ComputerUse.QuietMs));
+      ComputerUse.MaxImageEdge := Integer(Obj.GetInt('max_image_edge', ComputerUse.MaxImageEdge));
+      ComputerUse.AttachImages := Obj.GetBool('attach_images',  ComputerUse.AttachImages);
+      if ComputerUse.QuietMs < 0 then ComputerUse.QuietMs := 0;
+      if ComputerUse.QuietMs > 60000 then ComputerUse.QuietMs := 60000;
+      if ComputerUse.MaxImageEdge < 0 then ComputerUse.MaxImageEdge := 0;
+    finally
+      Obj.Free;
+    end;
+
     Obj := Root.ChildObject('stt');
     if Obj <> nil then
     try
@@ -2926,8 +3018,11 @@ begin
       TTS.Wyoming          := Obj.GetStr('wyoming',            TTS.Wyoming);
       TTS.WyomingVoice     := Obj.GetStr('wyoming_voice',      TTS.WyomingVoice);
       TTS.ReplicateModel   := Obj.GetStr('replicate_model',    TTS.ReplicateModel);
+      TTS.ReplicateVia     := LowerCase(Trim(Obj.GetStr('replicate_via', TTS.ReplicateVia)));
       TTS.GeminiModel      := Obj.GetStr('gemini_model',       TTS.GeminiModel);
       TTS.GeminiVoice      := Obj.GetStr('gemini_voice',       TTS.GeminiVoice);
+      TTS.Live             := Obj.GetStr('live',               TTS.Live);
+      TTS.LiveModel        := Obj.GetStr('live_model',         TTS.LiveModel);
       TTS.OpenAIBaseURL    := Obj.GetStr('openai_base_url',    TTS.OpenAIBaseURL);
       TTS.OpenAIAPIKey     := Obj.GetStr('openai_api_key',     TTS.OpenAIAPIKey);
       TTS.OpenAIModel      := Obj.GetStr('openai_model',       TTS.OpenAIModel);
@@ -3074,6 +3169,19 @@ begin
     end;
     PermissionsAskTimeoutSec := Integer(Root.GetInt('permissions_ask_timeout_sec', PermissionsAskTimeoutSec));
     if PermissionsAskTimeoutSec < 1 then PermissionsAskTimeoutSec := 1;
+    if Root.Has('permissions_ask_before') then
+    begin
+      { A value that is not one of the three keeps the level in force:
+        a typo must not quietly become "never". }
+      if ParseAskBefore(Root.GetStr('permissions_ask_before', ''), AskLevel) then
+      begin
+        PermissionsAskBefore := AskLevel;
+        PermissionsAskBeforeSet := True;
+      end
+      else
+        LogWarn('config: permissions_ask_before "%s" is not important, always or never -- keeping "%s"',
+                [Root.GetStr('permissions_ask_before', ''), AskBeforeName(PermissionsAskBefore)]);
+    end;
     Obj := Root.ChildObject('worktree');
     if Obj <> nil then
     try
@@ -3619,6 +3727,8 @@ begin
                       [ProfileName, i, E.Message]);
           end;
         end;
+        { a profile's level is not the operator's own: see the field }
+        Result.PermissionsAskBeforeSet := False;
         { Say this once per process, not once per LoadConfig. A gateway
           boot calls LoadConfig from several independent subsystems
           (sandbox repoint, tool registry, KB index, ...), each of which
@@ -3683,6 +3793,7 @@ begin
     config. The policies file beside config.json is loaded here too and
     re-read on its own when its mtime moves. }
   SetPermissionRules(C.Permissions);
+  SetAskBeforeLevel(C.PermissionsAskBefore);
   LoadPolicyFile(GetHome);
   { Reranker: which cross-encoder to load + whether retrieval reranks. The
     /v1/rerank endpoint and the memory_search rerank stage both read these

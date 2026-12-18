@@ -62,12 +62,19 @@ type
     ClientId: string;
     (* This reader can show the agent its screen and act on it for it
        (the screen tools, PasClaw.Desktop.Screen): it said so on connect
-       (GET /v1/desktop/events?ui=1). Only the native desktop does. *)
+       (GET /v1/desktop/events?ui=1). The native desktop and the browser
+       desktop do; Studio does not. *)
     Screen: Boolean;
     { Its "Agent clicks and typing" switch, set to allowed: a click or
       typing on this screen needs nobody's say-so while it is on. Set by
       the desktop (POST /v1/desktop/screen-auto); read under the lock. }
     ScreenAuto: Boolean;
+    (* What this screen does beyond the three tools, as it said on connect
+       (&uicaps=point,numbers,takeover,changed), lower case with a comma
+       at each end: ",point,numbers,". A desktop from before these says
+       nothing, and the tools then say what it cannot do rather than
+       pretend. *)
+    ScreenCaps: string;
     constructor Create;
     destructor Destroy; override;
     { Take up to Max queued events. Returns '' when there is nothing. Each
@@ -86,7 +93,7 @@ type
    with nobody to show it to is still refused at once rather than left
    waiting on a reader that does not draw questions. *)
 function DesktopSubscribe(Passive: Boolean = False;
-  Screen: Boolean = False): TEventSubscriber;
+  Screen: Boolean = False; const ScreenCaps: string = ''): TEventSubscriber;
 procedure DesktopUnsubscribe(Sub: TEventSubscriber);
 
 (* The desktop the screen tools act on: the oldest connected reader that
@@ -97,6 +104,11 @@ function DesktopScreenClient: string;
 function DesktopSetScreenAuto(const ClientId: string; On: Boolean): Boolean;
 { Is that screen's switch on? False for an unknown reader. }
 function DesktopScreenAuto(const ClientId: string): Boolean;
+(* Did that screen say it can do Cap -- point (highlight a control),
+   numbers (numbered badges, click by number), takeover (pause when the
+   person uses the mouse or keyboard), changed (say whether a click
+   changed anything)? False for an unknown reader. *)
+function DesktopScreenCan(const ClientId, Cap: string): Boolean;
 { Connected desktops -- passive readers are not counted. }
 function DesktopSubscriberCount: Integer;
 
@@ -254,11 +266,15 @@ end;
 
 { --------------------------------------------------------------- fan-out -- }
 
-function DesktopSubscribe(Passive: Boolean; Screen: Boolean): TEventSubscriber;
+function DesktopSubscribe(Passive: Boolean; Screen: Boolean;
+  const ScreenCaps: string): TEventSubscriber;
 begin
   Result := TEventSubscriber.Create;
   { a passive reader is not a desktop, so it has no screen to offer }
   Result.Screen := Screen and not Passive;
+  if Result.Screen then
+    Result.ScreenCaps := ',' + LowerCase(StringReplace(Trim(ScreenCaps), ' ', '',
+                                                       [rfReplaceAll])) + ',';
   GLock.Acquire;
   try
     if not Passive then
@@ -450,6 +466,26 @@ begin
       Sub := TEventSubscriber(GSubs[I]);
       if (Sub <> nil) and (Sub.ClientId = ClientId) then
         Exit(Sub.Screen and Sub.ScreenAuto);
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopScreenCan(const ClientId, Cap: string): Boolean;
+var
+  I: Integer;
+  Sub: TEventSubscriber;
+begin
+  Result := False;
+  if (ClientId = '') or (Cap = '') then Exit;
+  GLock.Acquire;
+  try
+    for I := 0 to GSubs.Count - 1 do
+    begin
+      Sub := TEventSubscriber(GSubs[I]);
+      if (Sub <> nil) and (Sub.ClientId = ClientId) then
+        Exit(Sub.Screen and (Pos(',' + LowerCase(Cap) + ',', Sub.ScreenCaps) > 0));
     end;
   finally
     GLock.Release;

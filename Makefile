@@ -198,7 +198,7 @@ FPCFLAGS = -MDelphi -Sh -O2 -Xs -XX \
 
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 
-.PHONY: all clean run test test-all test-studio-text test-atomic-write test-update-gateway-e2e test-webui-update-e2e test-app-frame-token-e2e test-updater-versions test-update-e2e test-sha256 test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-mcp-signin-e2e test-webui-mcp-signin-e2e test-mcp-live-apply-e2e test-mcp-ask-agent-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-tts test-tts-e2e test-webui-speak-e2e test-stt test-sherpa test-wyoming test-voice-engines-e2e test-voice-providers-e2e test-webui-voice-mode-e2e test-webui-voice-engines-e2e test-webui-dictate-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain test-maintain-auto-e2e openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-project-app test-mail test-desktop-routes test-desktop test-client-attach test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-sqlite-lib test-memory-search-roundtrip test-shell-cwd-report lint-studio lint-desktop-icons test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-compact-window test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy get-taurustls test-tls-chain webui-res browser test-background-view test-background-view-e2e test-shell-detach-e2e test-webui-shell-bg-e2e test-webui-background-e2e test-tui-bg-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-onboard-e2e test-onboard-cli test-webui-cron-e2e test-webui-chat-e2e test-webui-attach-e2e test-chat-uploads lint-chat-attach test-chat-attach lint-tool-view test-tool-view test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-app-link-e2e test-compacted-recall-e2e test-webui-app-builder-e2e test-desktop-style-e2e test-webui-desktop-open-e2e test-app-dirty-e2e test-app-errors-e2e test-workflow-app test-workflow-app-e2e test-webui-workflow-app-e2e
+.PHONY: all clean run test test-all test-studio-text test-atomic-write test-update-gateway-e2e test-webui-update-e2e test-app-frame-token-e2e test-updater-versions test-update-e2e test-sha256 test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-mcp-signin-e2e test-webui-mcp-signin-e2e test-mcp-live-apply-e2e test-mcp-ask-agent-e2e dos dos-host dos-toolchain test-dos test-dos-dosbox xp xp-toolchain test-xp test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-tts test-tts-e2e test-webui-speak-e2e test-stt test-sherpa test-wyoming test-voice-engines-e2e test-voice-providers-e2e test-webui-voice-mode-e2e test-webui-voice-engines-e2e test-webui-dictate-e2e test-webui-model-picker-e2e test-verify test-verify-routes test-steering-fastpath test-workspace-listing test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-memory-tiers test-backup test-maintain test-maintain-auto-e2e openssl-1.0 test-doctor test-provider-retry smoke lint-pascal-shape lint-version lint-utf8-file-io test-workspaces test-projects test-tool-schema test-teams test-apps test-project-app test-mail test-desktop-routes test-desktop test-client-attach test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-json-utf8-roundtrip test-stats-attribution test-sqlite-hint test-sqlite-lib test-memory-search-roundtrip test-shell-cwd-report lint-studio lint-desktop-icons test-read-file-encoding test-db-tools test-session-port test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-compact-window test-prune test-ansi-width test-shell-filters test-learn test-stream-reliability test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-delphi-build print-version get-indy get-taurustls test-tls-chain webui-res browser test-background-view test-background-view-e2e test-shell-detach-e2e test-webui-shell-bg-e2e test-webui-background-e2e test-tui-bg-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-onboard-e2e test-onboard-cli test-webui-cron-e2e test-webui-chat-e2e test-webui-attach-e2e test-chat-uploads lint-chat-attach test-chat-attach lint-tool-view test-tool-view test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-app-link-e2e test-compacted-recall-e2e test-webui-app-builder-e2e test-desktop-style-e2e test-desktop-screen-e2e test-webui-desktop-open-e2e test-app-dirty-e2e test-app-errors-e2e test-workflow-app test-workflow-app-e2e test-webui-workflow-app-e2e test-ask-before-e2e test-webui-voice-live-e2e test-workflow-ui test-workflow-ui-e2e test-computer-use
 
 all: $(WEBUI_RES) $(BIN)
 
@@ -769,7 +769,9 @@ test-client-markdown: | $(BUILDDIR)
 # compared byte for byte -- the web pages read what the desktop writes, and
 # the other way round. The node half skips without node.
 # The desktop's half of the screen tools that needs no FireMonkey: reading a
-# screen_request, the control list as the model reads it, find-by-name.
+# screen_request, the control list as the model reads it, find-by-name; the
+# numbered list and stale numbers; whether a click changed anything; when the
+# person has taken over, and for how long.
 test-client-screen: | $(BUILDDIR)
 	@mkdir -p $(BUILDDIR)/lib
 	$(TEST_FPC) src/tests/client_screen_tests.pas -o$(BUILDDIR)/client_screen_tests
@@ -785,7 +787,9 @@ test-client-local-commands: | $(BUILDDIR)
 
 # ui_tree / ui_click / ui_type end to end: the real gateway, a scripted model
 # and a fake desktop on the event feed -- offered only while a desktop offers
-# its screen, the round trip, ask-first for clicks, the auto switch.
+# its screen, the round trip, ask-first for clicks, the auto switch; what an
+# older desktop cannot do (point, number, pause, check) is said, not asked of
+# it; ui_point, "numbered", "number" and the turn's name reach one that can.
 test-screen-tools-e2e: $(BIN)
 	@python3 src/tests/screen_tools_e2e.py $(BIN)
 
@@ -813,6 +817,11 @@ test-voice-engines-e2e: $(BIN)
 test-webui-voice-mode-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_voice_mode_e2e.js $(BIN); \
 	else echo "  skip: test-webui-voice-mode-e2e needs node"; fi
+
+# Live voice conversation (Gemini's Live API) against a stand-in for Google.
+test-webui-voice-live-e2e: $(BIN)
+	@if command -v node >/dev/null 2>&1; then node src/tests/webui_voice_live_e2e.js $(BIN); \
+	else echo "  skip: test-webui-voice-live-e2e needs node"; fi
 
 test-voice-providers-e2e: $(BIN)
 	@python3 src/tests/voice_providers_e2e.py $(BIN)
@@ -1189,6 +1198,15 @@ test-decision-models-e2e: $(BIN)
 test-workflows-e2e: $(BIN)
 	@python3 -I src/tests/workflows_e2e.py $(BIN)
 
+# $(BIN) and a running gateway on free ports, with a fake provider: the
+# ask-before level (permissions_ask_before). important asks only what a
+# rule asks; always holds every call to a tool that is not read-only and
+# shows the exact action; never skips an ask rule but not a deny; changed
+# live through PUT /v1/config; and an ask nobody answers, declines or
+# hangs up on is a refusal -- the tool does not run.
+test-ask-before-e2e: $(BIN)
+	@python3 -I src/tests/ask_before_e2e.py $(BIN)
+
 # ---- DOS client (src/dos, docs/dos.md) ----
 # PCLAW.EXE runs the agent on an MS-DOS PC and reaches the model through
 # `pasclaw bridge` over a serial line. `make dos-toolchain` builds the
@@ -1545,6 +1563,18 @@ test-webui-app-builder-e2e: $(BIN)
 test-desktop-style-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/desktop_style_e2e.js $(BIN); \
 	else echo "  skip: test-desktop-style-e2e needs node"; fi
+# The screen tools on the browser desktop, against $(BIN) with a scripted
+# model and /desktop in headless Chromium: ui_tree lists a window; ui_point
+# rings one control and clicks nothing; a numbered ui_tree's numbers are the
+# badges on the desktop, a click by number clicks that control, and a number
+# whose control was replaced or renamed is refused; a click says whether it
+# changed anything; a real (trusted) click while a turn works the screen
+# refuses its next clicks until the person has been quiet; answering in
+# Needs you is not taking over; the person's own row and answers are refused.
+# Needs node with Playwright; skips without them.
+test-desktop-screen-e2e: $(BIN)
+	@if command -v node >/dev/null 2>&1; then node src/tests/desktop_screen_e2e.js $(BIN); \
+	else echo "  skip: test-desktop-screen-e2e needs node"; fi
 # The web UI's Files tab against $(BIN) in headless Chromium: the listing is
 # GET /v1/fs's (folders first, then by name, with size and modified time,
 # config.json hidden), the breadcrumb and keyboard move between folders, a
@@ -2027,6 +2057,19 @@ test-workflow: | $(BUILDDIR)
 	@rm -rf $(BUILDDIR)/workflow-gate-home
 	@PASCLAW_HOME=$(BUILDDIR)/workflow-gate-home $(BUILDDIR)/workflow_gate_tests
 
+# UI steps in workflows: the wait_for / expect sugar against a caller that
+# plays the desktop (appears, times out, gone; expect passes and fails with
+# its message; one workflow replayed with two sets of inputs), and the typed
+# args ui_click / ui_type forward. Then the same through the real gateway
+# and a fake desktop on the event feed.
+test-workflow-ui: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/workflow_ui_steps_tests.pas -o$(BUILDDIR)/workflow_ui_steps_tests
+	@$(BUILDDIR)/workflow_ui_steps_tests
+
+test-workflow-ui-e2e: $(BIN)
+	@python3 -I src/tests/workflow_ui_steps_e2e.py $(BIN)
+
 # Workflow export: the Python / Object Pascal generators (escaping, every node
 # kind, a loop, inputs, no secrets) and the portable workflow file's import;
 # then, against $(BIN), the exports RUN (python3 + the mcp SDK in a venv, fpc
@@ -2356,6 +2399,22 @@ test-progress-ledger: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/progress_ledger_tests.pas -o$(BUILDDIR)/progress_ledger_tests
 	@$(BUILDDIR)/progress_ledger_tests
 
+# Computer use (docs/computer-use.md): screen_capture / screen_click / ...
+# on the REAL screen. Against a stand-in screen: the tools are absent
+# when computer_use.enabled is off, read-only refuses everything that
+# acts, each hard floor refuses under an "allow" rule, the pause when the
+# person takes over and the resume, the operator's question, coordinates,
+# and the screenshot reaching the model as an image. Then the real Linux
+# backend: its environment cases, and a round trip (capture, click, type,
+# keys, takeover) on an Xvfb the script starts and stops -- skipped, with
+# the reason, where Xvfb, xdotool, xterm or import/scrot is not installed.
+test-computer-use: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	@rm -rf $(BUILDDIR)/computer-use-test-home
+	$(TEST_FPC) src/tests/computer_use_tests.pas -o$(BUILDDIR)/computer_use_tests
+	@PASCLAW_HOME=$(BUILDDIR)/computer-use-test-home $(BUILDDIR)/computer_use_tests 2>/dev/null
+	@sh src/tests/computer_use_x11_test.sh $(BUILDDIR)/computer_use_tests $(BUILDDIR)/computer-use-test-home/x11
+
 # A recorded team run, replayed through the real gateway (bench/teamboard):
 # the duo team's answers from a live run sent the instant each job arrives,
 # so the wall clock is the harness's -- handoff waits, calls, request bytes.
@@ -2556,7 +2615,7 @@ test-fs-grep-tier5-6: | $(BUILDDIR)
 # that falls back to the default home never writes to ~/.pasclaw.
 # `make test TEST_JOBS=1` runs them one at a time; `make test-all` runs
 # them with whatever -j you give it, without those steps.
-TEST_TARGETS = smoke test-studio-text test-atomic-write test-update-gateway-e2e test-webui-update-e2e test-updater-versions test-update-e2e test-sha256 test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-mcp-signin-e2e test-webui-mcp-signin-e2e test-mcp-live-apply-e2e test-doctor test-provider-retry test-gemini-free-key test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-gemini-schema-strip test-markdown-render test-json-utf8-roundtrip lint-utf8-file-io test-stats-attribution test-sqlite-hint test-sqlite-lib test-memory-search-roundtrip test-relay-servertools test-shell-cwd-report test-shell-denylist-bypass test-skills-provenance test-ssrf-guard test-read-file-encoding test-db-tools test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-compact-window test-prune test-ansi-width test-shell-filters test-learn test-export test-execute-code test-session-stats test-auto-router test-gateway-stats-buckets test-session-list-filter test-session-endpoints test-config-secret-merge test-skills-install test-self-improving-skills test-loop-shaping-defaults test-prompt-batching test-workspace-listing test-steering-fastpath test-verify test-verify-routes test-turn-clock test-max-iter-notice test-tool-cancel test-delphi-iface-types test-plan-build-mode test-config-profile test-tool-rpc test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-session-search test-session-port test-subagent-bg test-subagent-default test-subagent-model-arg test-zip-pack test-http-proxy test-tls-chain test-stream-reliability test-mcp-server test-mcp-ask-agent-e2e test-mcp-hub-projection test-checkpoints test-condense-json test-goals-runner test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-tiers test-backup test-maintain test-maintain-auto-e2e test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-promptware test-orient test-condense-reversible test-heartbeat test-shell-backend test-env-inject test-run-timeout test-shell-output-decode test-fs-grep-tier1-4 test-fs-grep-tier5-6 test-fs-tool-naming test-code-outline test-workspace-paths test-guardfall test-skills-prompt test-mcp-result test-mcp-compact test-mcp-disclosure test-desktop-reveal test-client-screen test-client-local-commands test-screen-tools-e2e test-app-frame-token-e2e test-config-mcp-flags test-workflow test-progress-ledger test-otel test-logger-level-quiet test-gateway-token test-gateway-local-only test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-tts test-tts-e2e test-webui-speak-e2e test-stt test-sherpa test-wyoming test-voice-engines-e2e test-voice-providers-e2e test-webui-voice-mode-e2e test-webui-voice-engines-e2e test-webui-dictate-e2e test-webui-model-picker-e2e test-acp test-streaming test-stale-units test-context-usage test-context-usage-e2e test-context-window-refresh-e2e test-provider-error-e2e test-gemini-free-key-e2e test-provider-usage test-usage-stats-e2e test-stats-reset-e2e test-oneshot-session-e2e test-fs-relative-path-e2e test-app-link-e2e test-compacted-recall-e2e test-webui-sessions-e2e test-decision-models test-decision-models-e2e test-workflows-e2e test-dos test-dos-dosbox test-xp test-webui-markdown test-acp-e2e test-fs-secret-gate test-config-env-subst test-delphi-build test-desktop lint-version test-background-view test-background-view-e2e test-shell-detach-e2e test-webui-shell-bg-e2e test-webui-background-e2e test-tui-bg-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-onboard-e2e test-onboard-cli test-webui-cron-e2e test-webui-chat-e2e test-webui-attach-e2e test-chat-uploads lint-chat-attach test-chat-attach lint-tool-view test-tool-view test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-webui-app-builder-e2e test-desktop-style-e2e test-webui-desktop-open-e2e test-app-dirty-e2e test-app-errors-e2e test-workflow-app test-workflow-app-e2e test-webui-workflow-app-e2e test-fpos-build test-fpos-qemu
+TEST_TARGETS = smoke test-studio-text test-atomic-write test-update-gateway-e2e test-webui-update-e2e test-updater-versions test-update-e2e test-sha256 test-advisor test-advisor-e2e test-mcp-client test-mcp-client-e2e test-mcp-signin-e2e test-webui-mcp-signin-e2e test-mcp-live-apply-e2e test-doctor test-provider-retry test-gemini-free-key test-hashline test-toolview test-anthropic-server-tools test-openai-server-tools test-tool-choice test-responses-tool-choice test-println-helper test-utf8-codepage-tag test-gemini-schema-strip test-markdown-render test-json-utf8-roundtrip lint-utf8-file-io test-stats-attribution test-sqlite-hint test-sqlite-lib test-memory-search-roundtrip test-relay-servertools test-shell-cwd-report test-shell-denylist-bypass test-skills-provenance test-ssrf-guard test-read-file-encoding test-db-tools test-json-lenient test-rerank test-sentencepiece test-rerank-eval test-model-discovery test-cron-tool test-provider-catalog test-output-cache test-agents test-working-state test-compact test-compact-window test-prune test-ansi-width test-shell-filters test-learn test-export test-execute-code test-session-stats test-auto-router test-gateway-stats-buckets test-session-list-filter test-session-endpoints test-config-secret-merge test-skills-install test-self-improving-skills test-loop-shaping-defaults test-prompt-batching test-workspace-listing test-steering-fastpath test-verify test-verify-routes test-turn-clock test-max-iter-notice test-tool-cancel test-delphi-iface-types test-plan-build-mode test-config-profile test-tool-rpc test-skill-args test-instructions test-runfile test-worktree test-permissions test-codemode test-rpc-gate test-skills-shell-gate test-shell-timeout test-session-search test-session-port test-subagent-bg test-subagent-default test-subagent-model-arg test-zip-pack test-http-proxy test-tls-chain test-stream-reliability test-mcp-server test-mcp-ask-agent-e2e test-mcp-hub-projection test-checkpoints test-condense-json test-goals-runner test-kb-index test-kb-pdf test-agents-md test-checkpoints-zpaq test-orient-preamble test-component-config test-autoroute-apply test-fallback-models test-memory-distill test-memory-facts test-memory-tiers test-backup test-maintain test-maintain-auto-e2e test-memory-static-embed test-browser-tools lint-browser-shape test-memory-autodistill test-checkpoints-redo test-build-roundtrip test-promptware test-orient test-condense-reversible test-heartbeat test-shell-backend test-env-inject test-run-timeout test-shell-output-decode test-fs-grep-tier1-4 test-fs-grep-tier5-6 test-fs-tool-naming test-code-outline test-workspace-paths test-guardfall test-skills-prompt test-mcp-result test-mcp-compact test-mcp-disclosure test-desktop-reveal test-client-screen test-client-local-commands test-screen-tools-e2e test-app-frame-token-e2e test-config-mcp-flags test-workflow test-progress-ledger test-otel test-logger-level-quiet test-gateway-token test-gateway-local-only test-gateway-listen-fail test-config-save-env-markers test-provider-models-e2e test-tts test-tts-e2e test-webui-speak-e2e test-stt test-sherpa test-wyoming test-voice-engines-e2e test-voice-providers-e2e test-webui-voice-mode-e2e test-webui-voice-engines-e2e test-webui-dictate-e2e test-webui-model-picker-e2e test-acp test-streaming test-stale-units test-context-usage test-context-usage-e2e test-context-window-refresh-e2e test-provider-error-e2e test-gemini-free-key-e2e test-provider-usage test-usage-stats-e2e test-stats-reset-e2e test-oneshot-session-e2e test-fs-relative-path-e2e test-app-link-e2e test-compacted-recall-e2e test-webui-sessions-e2e test-decision-models test-decision-models-e2e test-workflows-e2e test-dos test-dos-dosbox test-xp test-webui-markdown test-acp-e2e test-fs-secret-gate test-config-env-subst test-delphi-build test-desktop lint-version test-background-view test-background-view-e2e test-shell-detach-e2e test-webui-shell-bg-e2e test-webui-background-e2e test-tui-bg-e2e test-webui-settings-e2e test-webui-relay-e2e test-webui-mcp-e2e test-webui-onboard-e2e test-onboard-cli test-webui-cron-e2e test-webui-chat-e2e test-webui-attach-e2e test-chat-uploads lint-chat-attach test-chat-attach lint-tool-view test-tool-view test-webui-files-e2e test-webui-stats-e2e test-webui-vault-e2e test-webui-checkpoints-e2e test-webui-logs-e2e test-webui-skills-e2e test-webui-kb-e2e test-webui-memory-e2e test-webui-workflow-e2e test-webui-workflow-media-e2e test-workflow-export test-webui-chat-column-e2e test-webui-app-builder-e2e test-desktop-style-e2e test-desktop-screen-e2e test-webui-desktop-open-e2e test-app-dirty-e2e test-app-errors-e2e test-workflow-app test-workflow-app-e2e test-webui-workflow-app-e2e test-fpos-build test-fpos-qemu test-ask-before-e2e test-webui-voice-live-e2e test-workflow-ui test-workflow-ui-e2e test-computer-use
 TEST_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 # --output-sync is GNU make 4's; make 3.81 (macOS) interleaves instead.
 TEST_SYNC = $(if $(filter 3.%,$(MAKE_VERSION)),,--output-sync=target)

@@ -563,7 +563,7 @@ var
   Req: TJsonArray;
   i: Integer;
   ReadOnly: Boolean;
-  Steps: string;
+  Steps, UiTool: string;
   Reg: TToolRegistry;
 begin
   Result := Default(TTool);
@@ -593,6 +593,13 @@ begin
   begin
     if Steps <> '' then Steps := Steps + ' -> ';
     Steps := Steps + Spec.Nodes[i].Tool;
+    (* wait_for / expect are the engine's own: what counts is the tool they
+       read the screen with (ui_tree), or nothing for an expect on a value. *)
+    if WorkflowUiStep(Spec.Nodes[i], UiTool) then
+    begin
+      if (UiTool <> '') and not StepIsReadOnly(Reg, UiTool) then ReadOnly := False;
+      Continue;
+    end;
     if not StepIsReadOnly(Reg, Spec.Nodes[i].Tool) then ReadOnly := False;
     if Spec.Nodes[i].Await.Enabled and (Trim(Spec.Nodes[i].Await.PollTool) <> '') and
        not StepIsReadOnly(Reg, Spec.Nodes[i].Await.PollTool) then
@@ -700,7 +707,12 @@ begin
     'node output is the result URL (no create/get/await/selector wiring needed). ' +
     '(2) tool "llm" -- call a configured provider: args {provider, model, ' +
     'prompt}; output is the reply text. You can also use any raw MCP tool or ' +
-    'registered tool as a node. Wire data between nodes with {{inputs.NAME}} ' +
+    'registered tool as a node. For PasClaw''s own desktop (ui_click / ui_type): ' +
+    'tool "wait_for" polls ui_tree until a control is there -- args {name, role, ' +
+    'window, state:"present"|"gone", equals|contains (its value), interval_ms, ' +
+    'timeout_ms}; tool "expect" checks once and fails the run with a message -- ' +
+    'the same control args, or {actual:"<template>", equals|contains}, plus ' +
+    'optional "message". Wire data between nodes with {{inputs.NAME}} ' +
     'and {{nodes.ID}} (the upstream node''s output) or {{nodes.ID.selector}} ' +
     'for a dotted/[i] path into its JSON. For a raw Replicate model node the ' +
     'output is the prediction object with fields at the TOP level -- reference ' +
