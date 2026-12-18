@@ -126,6 +126,9 @@ type
   TAskRow = record
     Id, Session, Tool, Resource, Reason: string;
     Args: string;   { the call's arguments as JSON, cut to a preview }
+    { The exact action as text for a person: the tool's name, then one
+      line per argument. '' from a gateway older than the field. }
+    Action: string;
   end;
   TAskRows = array of TAskRow;
 
@@ -3214,6 +3217,7 @@ begin
   A.Tool := Item.GetStr('tool', '');
   A.Resource := Item.GetStr('resource', '');
   A.Args := Item.GetStr('args', '');
+  A.Action := Item.GetStr('action', '');
   A.Reason := Item.GetStr('reason', '');
 end;
 

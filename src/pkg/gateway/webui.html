@@ -456,6 +456,8 @@
   @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
   @media (max-width:640px){#voice-btn .lbl{display:none}}
   .ask-card .ask-title{font-weight:600}
+  .ask-card pre.ask-action{margin:.3rem 0 .4rem;padding:.45rem .55rem;border-radius:6px;background:var(--code);
+    font-size:12px;line-height:1.4;white-space:pre-wrap;word-break:break-word;max-height:16rem;overflow:auto}
   .ask-card .ask-why{font-size:12.5px;color:var(--text-2);margin:.2rem 0 .35rem;white-space:pre-wrap}
   .ask-card ol{margin:.25rem 0 .4rem 1.2rem;padding:0;font-size:12.5px}
   .ask-card ol code{font-size:11.5px;word-break:break-all}
@@ -7182,7 +7184,10 @@ function askCardHTML(a) {
   } else {
     title = `Allow <code>${escapeHtml(a.tool)}</code>`
           + (a.resource ? ` on <code>${escapeHtml(a.resource.length > 160 ? a.resource.slice(0, 157) + "…" : a.resource)}</code>` : "") + `?`;
-    body = a.reason ? `<div class="ask-why">${escapeHtml(a.reason)}</div>` : "";
+    /* The exact action: the tool and every argument it was called with
+       (a.action, from the gateway; an older one sends only args). */
+    body = (a.reason ? `<div class="ask-why">${escapeHtml(a.reason)}</div>` : "")
+         + `<pre class="ask-action">${escapeHtml(a.action || (a.tool + "\n  " + (a.args || "")))}</pre>`;
   }
   const state = { allow: "Allowed once", session: "Allowed for this chat", deny: "Denied",
                   nobody: "No answer — not allowed" }[a.answer];
@@ -9944,6 +9949,8 @@ const SET_SECTIONS = [
         SET_F("shell_backend_docker.privileged", "bool", "Privileged container", "Run the container with `--privileged`.", { def: false }),
       ] },
       { title: "Permissions", fields: [
+        SET_F("permissions_ask_before", "select", "Ask before", "When the agent must ask a person before it acts. An ask nobody answers counts as no. Deny rules and sandbox blocks hold at every level.", { live: 2, def: "important",
+          opts: [["important", "Important: only what the rules below ask about"], ["always", "Always: every action that changes something"], ["never", "Never: do not ask (for unattended use)"]] }),
         SET_F("permissions", "json", "Permission rules", "Ordered allow, deny and ask rules checked at every tool call; the last match wins. Edit them as JSON.", { def: [] }),
         SET_F("permissions_ask_timeout_sec", "num", "Ask timeout", "How long an ask waits for a person before it counts as refused.", { def: 300, min: 1, unit: "s" }),
       ] },

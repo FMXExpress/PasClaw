@@ -4073,6 +4073,12 @@ function paintNeedsYou(w) {
       } catch {}
     }
     r.appendChild(el("div", null, `${p.tool}: ${what || "(no details)"}`));
+    /* The exact action: the tool and every argument it was called with. */
+    if (p.action) {
+      const act = el("div", "muted", p.action);
+      act.style.cssText = "white-space:pre-wrap;font-family:monospace;word-break:break-word";
+      r.appendChild(act);
+    }
     if (p.reason) {
       const why = el("div", "muted", p.reason);
       why.style.whiteSpace = "normal";

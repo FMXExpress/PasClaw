@@ -729,6 +729,8 @@ begin
   PrintLn('');
   PrintLn(Ansi.Bold + 'permission: ' + Ansi.Reset + ToolName + Res);
   PrintLn(Ansi.Dim + '  (' + Reason + ')' + Ansi.Reset);
+  { The exact action: the tool and every argument it was called with. }
+  PrintLn(PermissionActionText(ToolName, ArgsJSON));
   Print('  allow [y]once / [s]ession / [n]o > ');
   if EOF then begin Result := aaNobody; Exit; end;
   ReadLn(Line);
