@@ -104,6 +104,7 @@ implementation
 uses
   PasClaw.JSON,
   PasClaw.Logger,
+  PasClaw.Providers.ToolImage,   { a screenshot a tool returned, as an image_url }
   PasClaw.Providers.Stream;
 
 function NoOpenAIServerTools: TOpenAIServerTools;
@@ -180,7 +181,45 @@ var
   MsgArr, ToolArr, TCArr: TJsonArray;
   i, j: Integer;
   Sys: string;
+  ToolImages: TToolImageArray;
+  PendingImages: array of Integer;
+
+  (* Pictures the tool results just written carry (a screenshot). Chat
+     Completions takes a picture only in a user message, and a tool
+     message must directly follow the assistant's tool_calls, so they go
+     out as one user message once the run of tool results has ended. *)
+  procedure FlushToolImages;
+  var
+    UM, Part, Url: TJsonObject;
+    Parts: TJsonArray;
+    k: Integer;
+  begin
+    if Length(PendingImages) = 0 then Exit;
+    UM := TJsonObject.Create;
+    UM.PutStr('role', 'user');
+    Parts := TJsonArray.Create;
+    Part := TJsonObject.Create;
+    Part.PutStr('type', 'text');
+    Part.PutStr('text', 'The image(s) the tool result(s) above refer to. Attached by PasClaw, ' +
+                        'not written by the user.');
+    Parts.AddObject(Part);
+    for k := 0 to High(PendingImages) do
+    begin
+      Part := TJsonObject.Create;
+      Part.PutStr('type', 'image_url');
+      Url := TJsonObject.Create;
+      Url.PutStr('url', 'data:' + ToolImages[PendingImages[k]].Mime + ';base64,' +
+                        ToolImages[PendingImages[k]].Data);
+      Part.PutObject('image_url', Url);
+      Parts.AddObject(Part);
+    end;
+    UM.PutArray('content', Parts);
+    MsgArr.AddObject(UM);
+    SetLength(PendingImages, 0);
+  end;
+
 begin
+  PendingImages := nil;
   Root := TJsonObject.Create;
   try
     Root.PutStr('model', Model);
@@ -232,17 +271,28 @@ begin
       MsgArr.AddObject(M);
     end;
 
+    ToolImages := ToolImagesToSend(Messages);
     for i := 0 to High(Messages) do
     begin
       if (Messages[i].Role = mrSystem) and (Sys <> '') then
         Continue;  { already added above }
+
+      if Messages[i].Role <> mrTool then FlushToolImages;
 
       M := TJsonObject.Create;
       M.PutStr('role', MsgRoleToString(Messages[i].Role));
       M.PutStr('content', Messages[i].Content);
 
       if Messages[i].Role = mrTool then
+      begin
         M.PutStr('tool_call_id', Messages[i].ToolCallId);
+        j := ToolImageFor(ToolImages, i);
+        if j >= 0 then
+        begin
+          SetLength(PendingImages, Length(PendingImages) + 1);
+          PendingImages[High(PendingImages)] := j;
+        end;
+      end;
 
       if Length(Messages[i].ToolCalls) > 0 then
       begin
@@ -263,6 +313,7 @@ begin
 
       MsgArr.AddObject(M);
     end;
+    FlushToolImages;
     Root.PutArray('messages', MsgArr);
 
     if Length(Tools) > 0 then

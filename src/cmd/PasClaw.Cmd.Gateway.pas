@@ -56,6 +56,7 @@ uses
   PasClaw.Tools.Cron,             { cron tool -- gated on cron_tool_enabled }
   PasClaw.Projects.Tools,         { project / task -- the desktop board }
   PasClaw.Desktop.Screen,   { RegisterScreenTools }
+  PasClaw.Tools.ComputerUse,   { RegisterComputerUseTools }
   PasClaw.Projects.Store,         { SetClaimLeaseMinutes }
   PasClaw.Agents.Tools,           { agent -- standing agents and their mailbox }
   PasClaw.Gateway.Desktop,        { SetAppsOrigin -- the apps listener's origin }
@@ -424,6 +425,9 @@ begin
         worked by name. Listed only while a native desktop that offers its
         screen is connected (GET /v1/desktop/events?ui=1). }
       RegisterScreenTools(Reg);
+      { screen_capture / screen_click / ...: the REAL screen. Nothing unless
+        config.json's computer_use.enabled is on (off by default). }
+      RegisterComputerUseTools(Reg, Cfg.ComputerUse);
       (* project -- every chat's: it builds the user's apps (action="app")
          and carries the app rules. task/rule -- the BOARD -- and agent,
          the mailbox between standing agents: a standing agent always has
