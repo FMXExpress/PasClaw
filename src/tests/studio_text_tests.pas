@@ -1552,8 +1552,10 @@ procedure TestSetup;
 var
   FP, FV, PP, PV, C: TTextArray;
 begin
-  CheckEq(SetupStepCaption(SETUP_PROFILE), 'Step 2 of 6: Profile', 'a step''s caption');
+  CheckEq(SetupStepCaption(SETUP_PROFILE), 'Step 2 of 7: Profile', 'a step''s caption');
   CheckEq(SetupStepName(SETUP_DONE), 'Done', 'the last step');
+  CheckEq(SetupStepCaption(SETUP_VOICE), 'Step 5 of 7: Voice', 'the voice step, before Safety');
+  Check(Pos('browser', SetupStepText(SETUP_VOICE)) > 0, 'the voice step says where it opens');
   Check(Pos('Stock', SetupStepText(SETUP_PROFILE)) > 0, 'the profile step names Stock');
   Check(Pos('recommended', SetupProfileText('stock', 'Stock TConfig.Create defaults')) > 0,
     'stock is the recommended one');

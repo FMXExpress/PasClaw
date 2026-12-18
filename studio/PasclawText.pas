@@ -1002,9 +1002,10 @@ const
   SETUP_PROFILE  = 1;
   SETUP_MCP      = 2;
   SETUP_MEMORY   = 3;
-  SETUP_SAFETY   = 4;
-  SETUP_DONE     = 5;
-  SETUP_STEPS    = 6;
+  SETUP_VOICE    = 4;
+  SETUP_SAFETY   = 5;
+  SETUP_DONE     = 6;
+  SETUP_STEPS    = 7;
 
 (* The safety step's settings: config.json paths, what the rows say, and
    PasClaw's defaults as JSON text (the web UI's Settings table). *)
@@ -5663,6 +5664,7 @@ begin
     SETUP_PROFILE:  Result := 'Profile';
     SETUP_MCP:      Result := 'MCP servers';
     SETUP_MEMORY:   Result := 'Memory';
+    SETUP_VOICE:    Result := 'Voice';
     SETUP_SAFETY:   Result := 'Safety';
     SETUP_DONE:     Result := 'Done';
   else
@@ -5694,6 +5696,11 @@ begin
       'Optional: local memory search lets the agent recall past notes and ' +
       'files by meaning - on-device embeddings, nothing leaves the host. ' +
       'Reranking sharpens the results.';
+    SETUP_VOICE: Result :=
+      'Optional: the Speak and Mic buttons in the chat. Voice setup opens ' +
+      'in the browser: pick a voice engine and a speech-to-text engine, ' +
+      'download a voice or a speech model that runs on the PasClaw machine, ' +
+      'and hear a test. Come back here when it is saved.';
     SETUP_SAFETY: Result :=
       'Where the agent''s commands run, and what it keeps and does in the ' +
       'background.';
