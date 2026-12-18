@@ -758,6 +758,8 @@ object TLayout
     Position.Y = 488.000000000000000000
     Width = 73.000000000000000000
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Kind = Gradient
@@ -814,6 +816,8 @@ object TLayout
         Trigger = 'IsMouseOver=true;IsPressed=true'
       end
       object TRectangle
+        XRadius = 8.000000000000000000
+        YRadius = 8.000000000000000000
         Align = Client
         Fill.Kind = None
         Height = 26.000000000000000000
@@ -827,6 +831,8 @@ object TLayout
         Stroke.Color = xFF22262F
         Width = 73.000000000000000000
         object TRectangle
+          XRadius = 7.000000000000000000
+          YRadius = 7.000000000000000000
           Align = Client
           Fill.Kind = None
           Height = 24.000000000000000000
@@ -2007,6 +2013,8 @@ end
     Position.Y = 489.000000000000000000
     Width = 91.000000000000000000
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFF0B0D11
@@ -2029,6 +2037,8 @@ end
         StopValue = xFF333A47
       end
       object TRectangle
+        XRadius = 5.000000000000000000
+        YRadius = 5.000000000000000000
         Align = Client
         Fill.Kind = None
         Height = 22.000000000000000000
@@ -2526,6 +2536,8 @@ end
     Position.Y = 489.000000000000000000
     Width = 91.000000000000000000
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFF1C2028
@@ -2569,6 +2581,8 @@ end
         Trigger = 'IsMouseOver=true;IsPressed=true'
       end
       object TRectangle
+        XRadius = 8.000000000000000000
+        YRadius = 8.000000000000000000
         Align = Client
         Fill.Kind = None
         Height = 24.000000000000000000
@@ -2582,6 +2596,8 @@ end
         Stroke.Color = xFF22262F
         Width = 91.000000000000000000
         object TRectangle
+          XRadius = 7.000000000000000000
+          YRadius = 7.000000000000000000
           Align = Client
           Fill.Kind = None
           Height = 22.000000000000000000
@@ -4975,6 +4991,8 @@ end
     Position.Y = 489.000000000000000000
     Width = 91.000000000000000000
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Kind = Gradient
@@ -5783,6 +5801,8 @@ end
     Position.Y = 488.000000000000000000
     Width = 89.000000000000000000
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Kind = Gradient
@@ -5811,6 +5831,8 @@ end
       Stroke.Color = xFF525B6D
       Width = 85.000000000000000000
       object TRectangle
+        XRadius = 8.000000000000000000
+        YRadius = 8.000000000000000000
         Align = Client
         Fill.Kind = None
         Height = 26.000000000000000000
@@ -5824,6 +5846,8 @@ end
         Stroke.Color = xFF22262F
         Width = 89.000000000000000000
         object TRectangle
+          XRadius = 7.000000000000000000
+          YRadius = 7.000000000000000000
           Align = Client
           Fill.Kind = None
           Height = 24.000000000000000000
