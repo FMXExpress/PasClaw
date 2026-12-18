@@ -263,7 +263,7 @@ async function startGateway(tag, gbase, pport, tts) {
     });
 
     /* ---- what the gateway says and hands out ---- */
-    const A = await startGateway("live", gbase, pport, null); gws.push(A);
+    const A = await startGateway("live", gbase, pport, { live: "on" }); gws.push(A);
     const st = await (await fetch(A.base + "/v1/tts")).json();
     if (!st.live || st.live.available !== true || st.live.model !== "gemini-live-1") fail("GET /v1/tts should offer live conversation: " + JSON.stringify(st.live));
     const tr = await fetch(A.base + "/v1/voice/live", { method: "POST" }), ttext = await tr.text();
@@ -445,16 +445,16 @@ async function startGateway(tag, gbase, pport, tts) {
     ok("Google gives no token: the normal voice conversation is used, with a word about why");
 
     /* ---- turned off ---- */
-    const B = await startGateway("off", gbase, pport, { live: "off" }); gws.push(B);
+    const B = await startGateway("off", gbase, pport, null); gws.push(B);
     const stB = await (await fetch(B.base + "/v1/tts")).json();
-    if (!stB.live || stB.live.available !== false || !/turned off/.test(stB.live.reason)) fail("tts.live off: " + JSON.stringify(stB.live));
+    if (!stB.live || stB.live.available !== false || !/not turned on/.test(stB.live.reason)) fail("tts.live off: " + JSON.stringify(stB.live));
     const offR = await fetch(B.base + "/v1/voice/live", { method: "POST" });
     if (offR.status !== 503) fail("POST /v1/voice/live when turned off: " + offR.status);
     const toks3 = G.tokenReqs.length;
     r = await chain(B.base, "off");
     if (r.posts.includes("/v1/voice/live") || G.tokenReqs.length !== toks3 || r.phases.includes("Connecting")) fail("turned off, nothing live should be tried: " + JSON.stringify(r));
     if (r.note) fail("turned off is not worth a notice: " + r.note);
-    ok("tts.live off: not offered, no token handed out, and the Voice button holds the normal conversation");
+    ok("tts.live not set (the default): not offered, no token handed out, and the Voice button holds the normal conversation");
 
     /* ---- the Settings choice ---- */
     const sp = (await launch("four", 2, [])).page;
@@ -465,9 +465,9 @@ async function startGateway(tag, gbase, pport, tts) {
         if (f.path === "tts.live" || f.path === "tts.live_model") out[f.path] = { type: f.type, opts: (f.opts || []).map(o => o[0]) };
       return out;
     });
-    if (!fields["tts.live"] || fields["tts.live"].type !== "select" || JSON.stringify(fields["tts.live"].opts) !== '["","off"]' || !fields["tts.live_model"])
+    if (!fields["tts.live"] || fields["tts.live"].type !== "select" || JSON.stringify(fields["tts.live"].opts) !== '["","on"]' || !fields["tts.live_model"])
       fail("the Settings fields: " + JSON.stringify(fields));
-    ok("Settings has the choice to turn live conversation off, and its model");
+    ok("Settings has the choice to turn live conversation on, and its model");
 
     if (failures) throw new Error("page errors");
     console.log("OK");

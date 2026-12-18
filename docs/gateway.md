@@ -191,7 +191,7 @@ How the local engine decodes: greedily, without timestamps. A recording over 30 
 
 The **Voice** button in the message box starts a hands-free conversation: speak, pause, and what you said is sent as a message; the reply is read aloud; then it listens again. Press the button again to end it; while a reply is being read, a press stops the reading and listens.
 
-With a Gemini key the button holds a [live voice conversation](#live-voice-conversation) instead, unless that is turned off; what follows is the normal one, which works with every engine and is the one that runs PasClaw's tools.
+When it is turned on (`tts.live`: `on`) and there is a Gemini key, the button holds a [live voice conversation](#live-voice-conversation) instead; what follows is the normal one, which works with every engine and is the one that runs PasClaw's tools.
 
 - The page keeps the microphone open and decides by loudness when you started and stopped speaking: a pause of about a second ends a message. Nothing leaves the page until then.
 - The words go through the same routes as the buttons: `POST /v1/stt` writes down what was said, the chat answers, `POST /v1/tts` reads it. So it uses whichever engines setup chose, and with none for speech it reads with the browser's own voice.
@@ -208,7 +208,7 @@ When PasClaw has a Gemini provider with a key, the **Voice** button holds the co
 
 How it works:
 
-- `GET /v1/tts` gains `"live": {"available", "reason", "model"}`. `available` is true with a Gemini key unless `tts.live` is `off`.
+- `GET /v1/tts` gains `"live": {"available", "reason", "model"}`. `available` is true with a Gemini key when `tts.live` is `on`.
 - `POST /v1/voice/live` (no body) asks Google for an [ephemeral token](https://aistudio.google.com/docs/live-api/ephemeral-tokens) (`POST <base>/v1beta/auth_tokens`, the key in `x-goog-api-key`) and answers `{"token", "url", "setup", "model", "voice", "input_rate": 16000, "output_rate": 24000}`. The token opens one session, has to be used within a minute, and its session takes messages for 30 minutes (Google's defaults). The whole session setup is locked into the token: the model, the voice, the instruction, both transcriptions, and no tools. A page holding the token cannot change any of that.
 - The browser, not the gateway, then opens the WebSocket `url` with `?access_token=<token>` and exchanges the Live API's JSON messages with Google: 16 kHz 16-bit PCM from the microphone in `realtimeInput.audio`, 24 kHz PCM back in `serverContent.modelTurn`, `interrupted` when it was spoken over. **The Gemini key stays on the PasClaw machine**; the browser only ever holds the token. The audio does not pass through the gateway, so the machine the browser runs on must be able to reach `generativelanguage.googleapis.com`.
 - The gateway's HTTP server has no WebSocket support and PasClaw has no WebSocket client, which is why the gateway hands out a token rather than relaying the audio. Ephemeral tokens are what Google documents for a browser talking to the Live API.
@@ -217,7 +217,7 @@ How it works:
 
 | `tts` field | |
 |---|---|
-| `live` | empty: live conversation whenever there is a Gemini key. `off`: never. |
+| `live` | empty: off, the normal voice conversation. `on`: live conversation when there is a Gemini key. |
 | `live_model` | the Live API model; empty is `gemini-live-1`, the model Google's Live API guide uses in its WebSocket examples. It has to be one that works with `BidiGenerateContent`. |
 | `gemini_voice` | the voice, shared with the `gemini` reading-aloud engine (`Kore` unless set). |
 

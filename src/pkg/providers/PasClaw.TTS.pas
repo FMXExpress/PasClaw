@@ -471,9 +471,10 @@ begin
     (* live voice conversation: the web UI's Voice button uses it when
        available is true *)
     Sh := TJsonObject.Create;
-    Sh.PutBool('available', (SpeechKeys.GeminiKey <> '') and not SameText(Trim(T.Live), 'off'));
-    if SameText(Trim(T.Live), 'off') then
-      Sh.PutStr('reason', 'Live conversation is turned off (tts.live).')
+    { opt-in: it is talk only, and the normal conversation is the one that runs tools }
+    Sh.PutBool('available', (SpeechKeys.GeminiKey <> '') and SameText(Trim(T.Live), 'on'));
+    if not SameText(Trim(T.Live), 'on') then
+      Sh.PutStr('reason', 'Live conversation is not turned on (tts.live).')
     else if SpeechKeys.GeminiKey = '' then
       Sh.PutStr('reason', 'Live conversation needs a Gemini provider with a key.')
     else

@@ -3779,9 +3779,9 @@ begin
     FApplyLock.Release;
   end;
   Keys := SpeechKeys;
-  if SameText(Trim(T.Live), 'off') then
+  if not SameText(Trim(T.Live), 'on') then
   begin
-    WriteJSON(AResp, 503, '{"error":"Live conversation is turned off (tts.live)."}');
+    WriteJSON(AResp, 503, '{"error":"Live conversation is not turned on (tts.live)."}');
     Exit;
   end;
   if Keys.GeminiKey = '' then
