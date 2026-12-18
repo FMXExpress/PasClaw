@@ -810,6 +810,8 @@ object TStyleContainer
     Visible = False
     TabOrder = 16
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFFF3F4F7
@@ -819,9 +821,9 @@ object TStyleContainer
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
       Stroke.Color = xFFD0D4DC
-      XRadius = 2.000000000000000000
-      YRadius = 2.000000000000000000
       object TRectangle
+        XRadius = 6.000000000000000000
+        YRadius = 6.000000000000000000
         Align = Client
         Corners = [TopLeft, TopRight]
         Fill.Kind = Gradient
@@ -841,9 +843,9 @@ object TStyleContainer
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
         Stroke.Color = xFFC5CAD4
-        XRadius = 2.000000000000000000
-        YRadius = 2.000000000000000000
         object TRectangle
+          XRadius = 6.000000000000000000
+          YRadius = 6.000000000000000000
           Align = Client
           Corners = [BottomLeft, BottomRight]
           Fill.Kind = Gradient
@@ -865,8 +867,6 @@ object TStyleContainer
           Size.Height = 24.000000000000000000
           Size.PlatformDefault = False
           Stroke.Color = xFFC5CAD4
-          XRadius = 2.000000000000000000
-          YRadius = 2.000000000000000000
           object TFloatAnimation
             Duration = 0.200000002980232200
             PropertyName = 'Opacity'
@@ -2119,6 +2119,8 @@ object TStyleContainer
     Visible = False
     TabOrder = 35
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFFFFFFFF
@@ -2555,6 +2557,8 @@ object TStyleContainer
     Visible = False
     TabOrder = 40
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFFEFF1F4
@@ -2563,9 +2567,9 @@ object TStyleContainer
       Size.Height = 24.000000000000000000
       Size.PlatformDefault = False
       Stroke.Color = xFFC5CAD4
-      XRadius = 3.000000000000000000
-      YRadius = 3.000000000000000000
       object TRectangle
+        XRadius = 6.000000000000000000
+        YRadius = 6.000000000000000000
         Align = Client
         Corners = [TopLeft, TopRight]
         Fill.Kind = Gradient
@@ -2585,10 +2589,10 @@ object TStyleContainer
         Size.Height = 22.000000000000000000
         Size.PlatformDefault = False
         Stroke.Color = xFFC5CAD4
-        XRadius = 2.000000000000000000
-        YRadius = 2.000000000000000000
       end
       object TRectangle
+        XRadius = 6.000000000000000000
+        YRadius = 6.000000000000000000
         Align = Client
         Fill.Color = xFF1D55D0
         Locked = True
@@ -2598,8 +2602,6 @@ object TStyleContainer
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
         Stroke.Color = xFF1D55D0
-        XRadius = 2.000000000000000000
-        YRadius = 2.000000000000000000
         object TFloatAnimation
           Duration = 0.200000002980232200
           PropertyName = 'Opacity'
@@ -5045,6 +5047,8 @@ object TStyleContainer
     Visible = False
     TabOrder = 43
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Corners = [TopLeft]
@@ -5065,8 +5069,6 @@ object TStyleContainer
       Size.Height = 22.000000000000000000
       Size.PlatformDefault = False
       Stroke.Color = xFFC5CAD4
-      XRadius = 3.000000000000000000
-      YRadius = 3.000000000000000000
     end
     object TGlyph
       StyleName = 'glyphstyle'
@@ -5857,6 +5859,8 @@ object TStyleContainer
     Visible = False
     TabOrder = 61
     object TRectangle
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
       StyleName = 'background'
       Align = Contents
       Fill.Color = xFFFFFFFF
@@ -5866,9 +5870,9 @@ object TStyleContainer
       Size.Height = 26.000000000000000000
       Size.PlatformDefault = False
       Stroke.Color = xFFC5CAD4
-      XRadius = 3.000000000000000000
-      YRadius = 3.000000000000000000
       object TRectangle
+        XRadius = 6.000000000000000000
+        YRadius = 6.000000000000000000
         Align = Client
         Corners = [TopLeft, TopRight]
         Fill.Kind = Gradient
@@ -5888,8 +5892,6 @@ object TStyleContainer
         Size.Height = 24.000000000000000000
         Size.PlatformDefault = False
         Stroke.Color = xFFC5CAD4
-        XRadius = 2.000000000000000000
-        YRadius = 2.000000000000000000
       end
     end
     object TPath
