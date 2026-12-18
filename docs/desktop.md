@@ -1593,6 +1593,66 @@ per-project manifest reads.
 
 ---
 
+## The hotkey and the tray (FireMonkey client)
+
+The FMX desktop (and Studio, which shares the code) can be reached from any
+app on the computer, an idea taken from Opensky:
+
+- **The Ask bar.** Press **Ctrl+Alt+Space** anywhere -- the desktop does not
+  need focus, and it can be minimised or hidden in the tray -- and a small
+  always-on-top bar with one text box appears on the screen the pointer is
+  on. **Enter** sends, **Esc** hides it (keeping what was typed), and
+  clicking elsewhere or pressing the chord again does too. The sentence goes
+  where the Ask PasClaw window's **Send** sends it: a local command ("open
+  files", "tile the windows", see `PasClaw.Client.LocalCommands`) runs at
+  once with no model call, anything else is a chat turn in Ask PasClaw, and
+  while a turn is running there it steers that turn. The desktop comes to
+  the front with the Ask PasClaw window open, so the answer is in view.
+- **The tray icon** (the Windows notification area). A left click shows the
+  desktop; the right-click menu has **Show PasClaw**, **Ask...** (the same
+  bar), **Stop** (every running chat turn, exactly as its Stop button does;
+  greyed when nothing runs), **Start at login** and **Quit**.
+- **Start at login** is a tick: on, it writes a value named `PasClaw Desktop`
+  under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` pointing at this
+  exe; off, it removes that value (only when it points at this exe). The
+  registry is the setting; nothing else stores it.
+- **Closing the window** quits, as before, unless **Menu → Keep in tray on
+  close** is on (the setting "Keep running in the tray when closed", off by
+  default): then the window hides and the tray icon brings it back. **Quit**
+  in the tray menu always quits.
+
+**Menu → Ask hotkey** changes the chord: Ctrl, Alt, Shift or Win with a
+letter, a digit, F1-F24 or Space (`Ctrl+Alt+K`, `Win+Shift+F9`), or `off`.
+Shift alone is refused, since it would take a capital letter away from every
+other app. Both settings are in `~/PasClaw/desktop.ini`:
+
+```ini
+[summon]
+hotkey=Ctrl+Alt+Space
+keep_in_tray=0
+```
+
+If another app already holds the chord, the status line says so once a
+moment after start, and the Menu row reads "(taken by another app)"; pick
+another chord. Windows only for now: elsewhere the Menu says the hotkey and
+tray are not on this system yet (`PasClaw.Client.Summon` compiles there and
+answers "not supported on this platform yet"; the default chord it names on
+macOS is Cmd+Option+Space, for when it is built).
+
+All of the Win32 -- `RegisterHotKey` and `WM_HOTKEY`, the bar (a plain
+Win32 window with one edit box, so it can come up over another app without
+bringing the desktop with it), `Shell_NotifyIcon` and the Run value -- is in
+`src/pkg/component/PasClaw.Client.Summon.pas`, which Studio uses too. The
+icon is put back if Explorer restarts, and if the taskbar is not up yet when
+the app starts (as at login) it is retried for a minute.
+
+Tested under Wine 9 on Xvfb, not on Windows: see the changelog entry for
+what was exercised. Under Wine the tray icon's picture did not draw (its
+place answered clicks and showed the tooltip), and after dismissing the tray
+menu with Esc the first word typed into the bar was sometimes lost.
+
+---
+
 <a id="the-agent-and-your-screen-firemonkey-client"></a>
 
 ## The agent and your screen

@@ -10,7 +10,8 @@ uses
   PasclawAccessibilityLinux in 'PasclawAccessibilityLinux.pas',
   PasclawText in 'PasclawText.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
-  PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas';
+  PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
+  PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas';
 
 {$R *.res}
 

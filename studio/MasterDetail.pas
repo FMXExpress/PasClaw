@@ -14,7 +14,8 @@ uses
   FMX.Media,   { TMediaPlayer: reading a reply aloud }
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
-  PasclawText;
+  PasclawText,
+  PasClaw.Client.Summon;   { the global hotkey's Ask bar and the tray icon }
 
 type
   TChatTurn = record
@@ -1471,6 +1472,34 @@ type
     procedure StatsResetClick(Sender: TObject);
     procedure WorkspaceExportClick(Sender: TObject);
     procedure WorkspaceImportClick(Sender: TObject);
+  private
+    { ---- the global hotkey and the tray icon (PasClaw.Client.Summon) ----
+      A chord pressed in any app opens a one-line Ask bar; what is typed
+      there is sent as if typed in the composer. Saved in the ini's
+      [summon] section; the group on Settings > Gateway sets it. }
+    FSummon: TSummon;
+    FSummonChord: string;          { hotkey=, 'off' for none }
+    FKeepInTray: Boolean;          { keep_in_tray=: closing hides to the tray }
+    FSummonQuit: Boolean;          { Quit from the tray menu: close for real }
+    FSummonNote: string;           { said once, a moment after start }
+    FSummonNoteTimer: TTimer;
+    FSummonChordEdit: TEdit;
+    FSummonKeepCheck: TCheckBox;
+    FSummonLoginCheck: TCheckBox;
+    FSummonStateLabel: TLabel;
+    procedure BuildSummonPanel(AParent: TFmxObject);
+    procedure StartSummon;
+    procedure ApplySummonHotkey;
+    procedure PaintSummonPanel;
+    procedure SummonNoteTick(Sender: TObject);
+    procedure SummonAsk(const Text: string);
+    procedure SummonMenu(Item: TSummonMenuItem);
+    function SummonRunning: Boolean;
+    procedure SummonShowWindow;
+    procedure SummonCloseQuery(Sender: TObject; var CanClose: Boolean);
+    procedure SummonApplyClick(Sender: TObject);
+    procedure SummonKeepClick(Sender: TObject);
+    procedure SummonLoginClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -1480,6 +1509,11 @@ var
   MasterDetailForm: TMasterDetailForm;
 
 implementation
+
+{$IFDEF MSWINDOWS}
+uses
+  FMX.Platform.Win;   { FormToHWND: the hotkey's bar brings this window forward }
+{$ENDIF}
 
 {$R *.fmx}
 
@@ -2886,10 +2920,15 @@ begin
   ApplyResponsiveLayout;
   RenderChat;
   RefreshClick(nil);
+  StartSummon;
 end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  { nothing from the hotkey, the bar or the tray while the rest goes }
+  FreeAndNil(FSummon);
+  if FSummonNoteTimer <> nil then
+    FSummonNoteTimer.Enabled := False;
   DictStop(False);   { a recording is dropped, not sent }
   SpeechStop;   { a reading, and its temporary file }
   { Drop the accessibility hooks before the handle goes away. All three
@@ -5833,6 +5872,8 @@ begin
     never disagree with what it contains }
   GatewayBody.Height := ROW_TEXT + GAP_XS + ROW_FORM * 2 + ROW_BAR +
                         GAP_XS * 3 + GAP_M * 2;
+  { the global hotkey and the tray: their own group, under the connection }
+  BuildSummonPanel(GatewayTab);
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
@@ -24600,6 +24641,8 @@ begin
       restoring an expanded preference must move the label with it. }
     UpdateToolsToggleCaption;
     FOnboardingDismissed := Ini.ReadBool('onboarding', 'dismissed', False);
+    FSummonChord := Ini.ReadString('summon', 'hotkey', DefaultSummonChord);
+    FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
   finally
     Ini.Free;
   end;
@@ -24643,6 +24686,12 @@ begin
     Ini.WriteBool('chat', 'tool_details_expanded', FChatToolsExpanded);
     Ini.WriteBool('ui', 'icon_buttons', FIconButtons);
     Ini.WriteBool('onboarding', 'dismissed', FOnboardingDismissed);
+    { only once read: a save before LoadLocalSettings must not turn it off }
+    if FSummonChord <> '' then
+    begin
+      Ini.WriteString('summon', 'hotkey', FSummonChord);
+      Ini.WriteBool('summon', 'keep_in_tray', FKeepInTray);
+    end;
   finally
     Ini.Free;
   end;
@@ -38370,6 +38419,304 @@ begin
           ShowToolImage(Src);
         end);
     end);
+end;
+
+{ ---- The global hotkey and the tray icon ---------------------------------- }
+
+(* The Ask bar from anywhere, and the icon in the notification area
+   (PasClaw.Client.Summon holds every line of Win32). What they do lands
+   here, on the main thread, and goes through what Studio already does: a
+   sentence from the bar is sent as the composer's Send sends it, Stop is
+   the composer's Stop.
+
+   Off Windows the unit says it is not supported and the group under
+   Settings > Gateway says so. Closing the window keeps Studio in the tray
+   only when "Keep running in the tray when closed" is ticked (off by
+   default). *)
+procedure TMasterDetailForm.BuildSummonPanel(AParent: TFmxObject);
+var
+  Body: TLayout;
+  Row: TLayout;
+  Btn: TButton;
+begin
+  Body := TLayout.Create(Self);
+  Body.Parent := AParent;
+  StackTop(Body);
+  Body.Align := TAlignLayout.Top;
+  SetControlPadding(Body, GAP_M, GAP_M, GAP_M, GAP_M);
+  SetControlMargins(Body, 0, GAP_M, 0, 0);
+  AddPanelChrome(Body, False);
+  AddSectionHeader(Body, 'Hotkey and tray');
+
+  FSummonChordEdit := TEdit.Create(Self);
+  FSummonChordEdit.TextPrompt := DefaultSummonChord + ', or off';
+  FSummonChordEdit.Hint := 'Keys that open the Ask bar from any app. ' +
+    'Ctrl, Alt, Shift or Win with a letter, a digit, F1-F24 or Space; ' +
+    'off turns the hotkey off.';
+  FSummonChordEdit.ShowHint := True;
+  Row := AddFormRow(Body, 'Ask hotkey', FSummonChordEdit, 220);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Left;
+  { after the box, not before it: left-aligned controls go in X order }
+  Btn.Position.X := FSummonChordEdit.Position.X + FSummonChordEdit.Width + 1;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Apply';
+  Btn.OnClick := SummonApplyClick;
+  SetControlMargins(Btn, GAP_S, (ROW_FORM - H_INPUT) / 2, 0,
+    (ROW_FORM - H_INPUT) / 2);
+
+  FSummonKeepCheck := TCheckBox.Create(Self);
+  FSummonKeepCheck.Text := 'Keep running in the tray when closed';
+  FSummonKeepCheck.OnChange := SummonKeepClick;
+  AddFormRow(Body, '', FSummonKeepCheck);
+
+  FSummonLoginCheck := TCheckBox.Create(Self);
+  FSummonLoginCheck.Text := 'Start at login';
+  FSummonLoginCheck.OnChange := SummonLoginClick;
+  AddFormRow(Body, '', FSummonLoginCheck);
+
+  FSummonStateLabel := TLabel.Create(Self);
+  FSummonStateLabel.Parent := Body;
+  StackTop(FSummonStateLabel);
+  FSummonStateLabel.Align := TAlignLayout.Top;
+  FSummonStateLabel.Height := ROW_TEXT;
+  FSummonStateLabel.WordWrap := False;
+  SetControlMargins(FSummonStateLabel, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+  StyleLabel(FSummonStateLabel, UI_MUTED, TXT_BODY, False);
+
+  Body.Height := ROW_TEXT + GAP_XS + ROW_FORM * 3 + GAP_XS * 4 + ROW_TEXT +
+                 GAP_M * 2;
+end;
+
+procedure TMasterDetailForm.PaintSummonPanel;
+begin
+  if FSummonChordEdit = nil then
+    Exit;
+  FSummonChordEdit.Text := FSummonChord;
+  { OnChange runs on a programmatic change too: no handler while it is set }
+  FSummonKeepCheck.OnChange := nil;
+  FSummonLoginCheck.OnChange := nil;
+  try
+    FSummonKeepCheck.IsChecked := FKeepInTray;
+    FSummonLoginCheck.IsChecked := StartAtLoginOn('PasClaw Studio');
+  finally
+    FSummonKeepCheck.OnChange := SummonKeepClick;
+    FSummonLoginCheck.OnChange := SummonLoginClick;
+  end;
+  FSummonChordEdit.Enabled := SummonSupported;
+  FSummonKeepCheck.Enabled := SummonSupported;
+  FSummonLoginCheck.Enabled := SummonSupported;
+  if not SummonSupported then
+    FSummonStateLabel.Text := SummonNotSupported
+  else if (FSummon <> nil) and (FSummon.HotkeyText <> '') then
+    FSummonStateLabel.Text := FSummon.HotkeyText +
+      ' opens the Ask bar from any app; the tray icon has the rest.'
+  else if SummonChordOff(FSummonChord) then
+    FSummonStateLabel.Text := 'No hotkey: the tray icon''s Ask opens the bar.'
+  else
+    FSummonStateLabel.Text := FSummonChord +
+      ' is not registered (another app may have it).';
+end;
+
+procedure TMasterDetailForm.StartSummon;
+var
+  Err: string;
+begin
+  OnCloseQuery := SummonCloseQuery;
+  if FSummonChord = '' then
+    FSummonChord := DefaultSummonChord;
+  if SummonSupported then
+  begin
+    FSummon := TSummon.Create('PasClaw Studio');
+    FSummon.OnAsk := SummonAsk;
+    FSummon.OnMenu := SummonMenu;
+    FSummon.OnRunning := SummonRunning;
+    if not FSummon.ShowTrayIcon(Err) then
+      FSummonNote := Err;
+    ApplySummonHotkey;
+    { What could not be had is said in the status line -- once the start-up
+      "Connected" has been said, which would write over it at once. }
+    if FSummonNote <> '' then
+    begin
+      FSummonNoteTimer := TTimer.Create(Self);
+      FSummonNoteTimer.OnTimer := SummonNoteTick;
+      FSummonNoteTimer.Interval := 2500;
+      FSummonNoteTimer.Enabled := True;
+    end;
+  end;
+  PaintSummonPanel;
+end;
+
+procedure TMasterDetailForm.ApplySummonHotkey;
+var
+  Err: string;
+begin
+  if FSummon = nil then
+    Exit;
+  if not FSummon.SetHotkey(FSummonChord, Err) then
+  begin
+    FSummonNote := Err;
+    SetStatus(Err);
+  end;
+end;
+
+procedure TMasterDetailForm.SummonNoteTick(Sender: TObject);
+begin
+  FSummonNoteTimer.Enabled := False;
+  if FSummonNote <> '' then
+    SetStatus(FSummonNote);
+  FSummonNote := '';
+end;
+
+procedure TMasterDetailForm.SummonShowWindow;
+begin
+  if WindowState = TWindowState.wsMinimized then
+    WindowState := TWindowState.wsNormal;
+  Show;
+  BringToFront;
+  {$IFDEF MSWINDOWS}
+  BringWindowForward(NativeUInt(FormToHWND(Self)));
+  {$ENDIF}
+end;
+
+(* A sentence from the bar, sent as the composer's Send sends it -- a slash
+   command included, and as a steer while a turn runs. What was in the
+   composer, text and files, is put back afterwards: the bar's sentence is
+   its own message, not an addition to a draft. *)
+procedure TMasterDetailForm.SummonAsk(const Text: string);
+var
+  Draft: string;
+  Held: TArray<TChatAttachment>;
+  A: TChatAttachment;
+begin
+  SummonShowWindow;
+  SelectTabByText('Chat');
+  if (FPromptMemo = nil) or (Trim(Text) = '') then
+    Exit;
+  if FSending then
+  begin
+    SteerActiveTurn(Text);
+    UpdateComposerState;
+    Exit;
+  end;
+  Draft := FPromptMemo.Lines.Text;
+  Held := FAttachments.ToArray;
+  FAttachments.Clear;
+  FPromptMemo.Lines.Text := Text;
+  try
+    SendClick(nil);
+  finally
+    FPromptMemo.Lines.Text := Draft;
+    for A in Held do
+      FAttachments.Add(A);
+    RenderAttachments;
+    UpdateComposerState;
+  end;
+end;
+
+function TMasterDetailForm.SummonRunning: Boolean;
+begin
+  Result := FSending;
+end;
+
+procedure TMasterDetailForm.SummonMenu(Item: TSummonMenuItem);
+begin
+  case Item of
+    smShow:
+      SummonShowWindow;
+    smAsk:
+      ;   { the unit opens the bar itself }
+    smStop:
+      { what the composer's Stop does }
+      if FSending then
+      begin
+        FChatAbort := True;
+        UpdateComposerState;
+        SetStatus('stopping chat...');
+      end
+      else
+        SetStatus('nothing is running');
+    smStartAtLogin:
+      begin
+        if FSummon.LastError <> '' then
+          SetStatus('start at login: ' + FSummon.LastError)
+        else if StartAtLoginOn('PasClaw Studio') then
+          SetStatus('Studio will start when you log in')
+        else
+          SetStatus('Studio will not start when you log in');
+        PaintSummonPanel;
+      end;
+    smQuit:
+      begin
+        FSummonQuit := True;
+        Close;
+      end;
+  end;
+end;
+
+procedure TMasterDetailForm.SummonCloseQuery(Sender: TObject;
+  var CanClose: Boolean);
+begin
+  { kept in the tray only when that was chosen, and never on Quit }
+  if FKeepInTray and (FSummon <> nil) and not FSummonQuit then
+  begin
+    CanClose := False;
+    Hide;
+  end;
+end;
+
+procedure TMasterDetailForm.SummonApplyClick(Sender: TObject);
+var
+  C: TSummonChord;
+  Chord: string;
+  Err: string;
+begin
+  Chord := Trim(FSummonChordEdit.Text);
+  if SummonChordOff(Chord) then
+    Chord := 'off'
+  else if not ParseSummonChord(Chord, C, Err) then
+  begin
+    SetStatus(Err);
+    Exit;
+  end
+  else
+    Chord := C.Text;
+  FSummonChord := Chord;
+  SaveLocalSettings;
+  ApplySummonHotkey;
+  PaintSummonPanel;
+  if (FSummon <> nil) and (FSummon.HotkeyText <> '') then
+    SetStatus(FSummon.HotkeyText + ' opens the Ask bar')
+  else if Chord = 'off' then
+    SetStatus('Ask hotkey off');
+end;
+
+procedure TMasterDetailForm.SummonKeepClick(Sender: TObject);
+begin
+  FKeepInTray := FSummonKeepCheck.IsChecked;
+  SaveLocalSettings;
+  if FKeepInTray then
+    SetStatus('closing the window keeps Studio in the tray')
+  else
+    SetStatus('closing the window quits Studio');
+end;
+
+procedure TMasterDetailForm.SummonLoginClick(Sender: TObject);
+var
+  Err: string;
+begin
+  if not SetStartAtLogin('PasClaw Studio', FSummonLoginCheck.IsChecked,
+    Err) then
+  begin
+    SetStatus('start at login: ' + Err);
+    PaintSummonPanel;   { the box goes back to what the Run key says }
+  end
+  else if FSummonLoginCheck.IsChecked then
+    SetStatus('Studio will start when you log in')
+  else
+    SetStatus('Studio will not start when you log in');
 end;
 
 end.
