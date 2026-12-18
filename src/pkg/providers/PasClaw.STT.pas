@@ -113,20 +113,29 @@ type
   TModelEntry = record
     Name, Repo, Note: string;
     MB: Integer;
+    Enc, Dec: string;      { the two model files under onnx/ ('' = the plain ones) }
   end;
 
 const
   HFBase = 'https://huggingface.co/';
-  Catalog: array[0..5] of TModelEntry = (
-    (Name: 'tiny.en';  Repo: 'onnx-community/whisper-tiny.en';  Note: 'English, fastest';            MB: 150),
-    (Name: 'base.en';  Repo: 'onnx-community/whisper-base.en';  Note: 'English, a good default';     MB: 290),
-    (Name: 'small.en'; Repo: 'onnx-community/whisper-small.en'; Note: 'English, most accurate here'; MB: 970),
-    (Name: 'tiny';     Repo: 'onnx-community/whisper-tiny';     Note: 'Many languages, fastest';     MB: 150),
-    (Name: 'base';     Repo: 'onnx-community/whisper-base';     Note: 'Many languages';              MB: 290),
-    (Name: 'small';    Repo: 'onnx-community/whisper-small';    Note: 'Many languages, most accurate here'; MB: 970));
-  ModelFiles: array[0..5] of string = (
-    'config.json', 'generation_config.json', 'vocab.json', 'added_tokens.json',
-    'onnx/encoder_model.onnx', 'onnx/decoder_model.onnx');
+  (* The decoder is the merged one: the same weights as decoder_model.onnx
+     in a file that can also keep what it worked out between words, which
+     is what makes decoding fast (PasClaw.Whisper). A model folder from
+     before, with decoder_model.onnx alone, still works, the slow way.
+     Turbo comes quantized: about a gigabyte instead of over three. *)
+  PlainEnc = 'encoder_model.onnx';
+  PlainDec = 'decoder_model_merged.onnx';
+  Catalog: array[0..6] of TModelEntry = (
+    (Name: 'tiny.en';  Repo: 'onnx-community/whisper-tiny.en';  Note: 'English, fastest';            MB: 150; Enc: ''; Dec: ''),
+    (Name: 'base.en';  Repo: 'onnx-community/whisper-base.en';  Note: 'English, a good default';     MB: 290; Enc: ''; Dec: ''),
+    (Name: 'small.en'; Repo: 'onnx-community/whisper-small.en'; Note: 'English, more accurate';      MB: 970; Enc: ''; Dec: ''),
+    (Name: 'tiny';     Repo: 'onnx-community/whisper-tiny';     Note: 'Many languages, fastest';     MB: 150; Enc: ''; Dec: ''),
+    (Name: 'base';     Repo: 'onnx-community/whisper-base';     Note: 'Many languages';              MB: 290; Enc: ''; Dec: ''),
+    (Name: 'small';    Repo: 'onnx-community/whisper-small';    Note: 'Many languages, more accurate'; MB: 970; Enc: ''; Dec: ''),
+    (Name: 'turbo';    Repo: 'onnx-community/whisper-large-v3-turbo'; Note: 'Many languages, the most accurate here (large-v3-turbo, quantized); slow without a fast CPU';
+     MB: 1040; Enc: 'encoder_model_quantized.onnx'; Dec: 'decoder_model_merged_quantized.onnx'));
+  ModelFiles: array[0..3] of string = (
+    'config.json', 'generation_config.json', 'vocab.json', 'added_tokens.json');
 
 var
   Lock: TCriticalSection;
@@ -345,6 +354,7 @@ procedure TDlThread.Execute;
 var
   Dir, Part, Dest, Cache: string;
   I: Integer;
+  Want: array of string;
   {$IFNDEF MSWINDOWS}
   Msg: string;
   {$ENDIF}
@@ -366,16 +376,22 @@ begin
     end;
     Dir := STTModelDir(FHome, FEntry.Name);
     ForceDirectories(JoinPath(Dir, 'onnx'));
-    for I := 0 to High(ModelFiles) do
+    SetLength(Want, Length(ModelFiles) + 2);
+    for I := 0 to High(ModelFiles) do Want[I] := ModelFiles[I];
+    if FEntry.Enc <> '' then Want[Length(ModelFiles)] := 'onnx/' + FEntry.Enc
+    else Want[Length(ModelFiles)] := 'onnx/' + PlainEnc;
+    if FEntry.Dec <> '' then Want[Length(ModelFiles) + 1] := 'onnx/' + FEntry.Dec
+    else Want[Length(ModelFiles) + 1] := 'onnx/' + PlainDec;
+    for I := 0 to High(Want) do
     begin
-      Dest := JoinPath(Dir, StringReplace(ModelFiles[I], '/', PathDelim, [rfReplaceAll]));
+      Dest := JoinPath(Dir, StringReplace(Want[I], '/', PathDelim, [rfReplaceAll]));
       if FileExists(Dest) then Continue;       { a download picked up again }
-      DlSet(Format('%s (%d of %d)', [ModelFiles[I], I + 1, Length(ModelFiles)]), '', True);
+      DlSet(Format('%s (%d of %d)', [Want[I], I + 1, Length(Want)]), '', True);
       Part := Dest + '.part';
-      DownloadURLToFile(HFBase + FEntry.Repo + '/resolve/main/' + ModelFiles[I], Part, 'pasclaw');
+      DownloadURLToFile(HFBase + FEntry.Repo + '/resolve/main/' + Want[I], Part, 'pasclaw');
       if FileExists(Dest) then SysUtils.DeleteFile(Dest);
       if not RenameFile(Part, Dest) then
-        raise Exception.Create('could not put ' + ModelFiles[I] + ' in place');
+        raise Exception.Create('could not put ' + Want[I] + ' in place');
     end;
     if not OrtLoadable(FHome) then
       DlSet('', 'The model is downloaded, but the ONNX Runtime is not loadable: install it ' +

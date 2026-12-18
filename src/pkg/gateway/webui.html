@@ -9600,7 +9600,7 @@ const SET_SECTIONS = [
         SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { def: "", opts: [
           ["", "Automatic: Whisper here when its model is downloaded, else Replicate with a key"], ["whisper", "Whisper on this machine"], ["replicate", "Replicate (incredibly-fast-whisper)"], ["off", "Off"]] }),
         SET_F("stt.model", "select", "Whisper model", "Downloaded in setup's Voice step. The `.en` models are English only.", { def: "", opts: [
-          ["", "base.en"], ["tiny.en", "tiny.en"], ["base.en", "base.en"], ["small.en", "small.en"], ["tiny", "tiny"], ["base", "base"], ["small", "small"]] }),
+          ["", "base.en"], ["tiny.en", "tiny.en"], ["base.en", "base.en"], ["small.en", "small.en"], ["tiny", "tiny"], ["base", "base"], ["small", "small"], ["turbo", "turbo (large-v3-turbo)"]] }),
         SET_F("stt.language", "text", "Spoken language", "For a multilingual model: `en`, `de`, `es`... Blank is English.", { def: "", mono: 1 }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
