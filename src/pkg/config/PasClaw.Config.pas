@@ -495,6 +495,20 @@ type
        host:port, and the voice to ask it for ('' = the server's own) *)
     Wyoming:          string;
     WyomingVoice:     string;
+    (* which Replicate model speaks: '' = MiniMax Speech, 'qwen3-tts' =
+       Qwen3-TTS (Voice is then one of its speakers) *)
+    ReplicateModel:   string;
+    (* the "gemini" engine: the speech model and voice ('' = PasClaw's
+       defaults); the key is the Gemini provider's *)
+    GeminiModel:      string;
+    GeminiVoice:      string;
+    (* the "openai" engine: POST <base>/audio/speech. With no base it is
+       OpenAI itself with the OpenAI provider's key; a base of one's own
+       is a self-hosted server, with its key here when it wants one. *)
+    OpenAIBaseURL:    string;
+    OpenAIAPIKey:     string;
+    OpenAIModel:      string;
+    OpenAIVoice:      string;
   end;
 
   (* TSTTConfig - speech to text ("stt" in config.json); PasClaw.STT does
@@ -513,6 +527,8 @@ type
     SherpaModel: string;
     { a Wyoming speech-to-text server (wyoming-faster-whisper and the like): host:port }
     Wyoming:     string;
+    { the Gemini model the "gemini" engine transcribes with ('' = PasClaw's default) }
+    GeminiModel: string;
   end;
 
   (* TAutoRouterConfig -- task-difficulty router (UltraCode-Shim
@@ -1619,10 +1635,18 @@ begin
   TTS.SherpaVoice      := '';
   TTS.Wyoming          := '';
   TTS.WyomingVoice     := '';
+  TTS.ReplicateModel   := '';
+  TTS.GeminiModel      := '';
+  TTS.GeminiVoice      := '';
+  TTS.OpenAIBaseURL    := '';
+  TTS.OpenAIAPIKey     := '';
+  TTS.OpenAIModel      := '';
+  TTS.OpenAIVoice      := '';
   STT.Engine           := '';
   STT.Model            := '';
   STT.SherpaModel      := '';
   STT.Wyoming          := '';
+  STT.GeminiModel      := '';
   STT.Language         := '';
   PromptCache.Enabled  := True;  { default-on; see TPromptCacheConfig comment }
   PromptCache.TTL      := '1h';  { 1h cache hits well across back-to-back runs (bench/swe/results/ablation.md). 5m was the historical default; 1h is one of the six zero-prompt-cost behavioral toggles the bench identified as a free upgrade. }
@@ -2012,7 +2036,10 @@ begin
 
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
        or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '')
-       or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '') then
+       or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
+       or (TTS.ReplicateModel <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
+       or (TTS.OpenAIBaseURL <> '') or (TTS.OpenAIAPIKey <> '') or (TTS.OpenAIModel <> '')
+       or (TTS.OpenAIVoice <> '') then
     begin
       Tmp := TJsonObject.Create;
       if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
@@ -2023,11 +2050,18 @@ begin
       if TTS.SherpaVoice <> '' then Tmp.PutStr('sherpa_voice', TTS.SherpaVoice);
       if TTS.Wyoming <> '' then Tmp.PutStr('wyoming', TTS.Wyoming);
       if TTS.WyomingVoice <> '' then Tmp.PutStr('wyoming_voice', TTS.WyomingVoice);
+      if TTS.ReplicateModel <> '' then Tmp.PutStr('replicate_model', TTS.ReplicateModel);
+      if TTS.GeminiModel <> '' then Tmp.PutStr('gemini_model', TTS.GeminiModel);
+      if TTS.GeminiVoice <> '' then Tmp.PutStr('gemini_voice', TTS.GeminiVoice);
+      if TTS.OpenAIBaseURL <> '' then Tmp.PutStr('openai_base_url', TTS.OpenAIBaseURL);
+      if TTS.OpenAIAPIKey <> '' then Tmp.PutStr('openai_api_key', TTS.OpenAIAPIKey);
+      if TTS.OpenAIModel <> '' then Tmp.PutStr('openai_model', TTS.OpenAIModel);
+      if TTS.OpenAIVoice <> '' then Tmp.PutStr('openai_voice', TTS.OpenAIVoice);
       Root.PutObject('tts', Tmp);
     end;
 
     if (STT.Engine <> '') or (STT.Model <> '') or (STT.Language <> '')
-       or (STT.SherpaModel <> '') or (STT.Wyoming <> '') then
+       or (STT.SherpaModel <> '') or (STT.Wyoming <> '') or (STT.GeminiModel <> '') then
     begin
       Tmp := TJsonObject.Create;
       if STT.Engine <> '' then Tmp.PutStr('engine', STT.Engine);
@@ -2035,6 +2069,7 @@ begin
       if STT.Language <> '' then Tmp.PutStr('language', STT.Language);
       if STT.SherpaModel <> '' then Tmp.PutStr('sherpa_model', STT.SherpaModel);
       if STT.Wyoming <> '' then Tmp.PutStr('wyoming', STT.Wyoming);
+      if STT.GeminiModel <> '' then Tmp.PutStr('gemini_model', STT.GeminiModel);
       Root.PutObject('stt', Tmp);
     end;
 
@@ -2874,6 +2909,7 @@ begin
       STT.Language := Obj.GetStr('language', STT.Language);
       STT.SherpaModel := Obj.GetStr('sherpa_model', STT.SherpaModel);
       STT.Wyoming  := Obj.GetStr('wyoming',  STT.Wyoming);
+      STT.GeminiModel := Obj.GetStr('gemini_model', STT.GeminiModel);
     finally
       Obj.Free;
     end;
@@ -2889,6 +2925,13 @@ begin
       TTS.SherpaVoice      := Obj.GetStr('sherpa_voice',       TTS.SherpaVoice);
       TTS.Wyoming          := Obj.GetStr('wyoming',            TTS.Wyoming);
       TTS.WyomingVoice     := Obj.GetStr('wyoming_voice',      TTS.WyomingVoice);
+      TTS.ReplicateModel   := Obj.GetStr('replicate_model',    TTS.ReplicateModel);
+      TTS.GeminiModel      := Obj.GetStr('gemini_model',       TTS.GeminiModel);
+      TTS.GeminiVoice      := Obj.GetStr('gemini_voice',       TTS.GeminiVoice);
+      TTS.OpenAIBaseURL    := Obj.GetStr('openai_base_url',    TTS.OpenAIBaseURL);
+      TTS.OpenAIAPIKey     := Obj.GetStr('openai_api_key',     TTS.OpenAIAPIKey);
+      TTS.OpenAIModel      := Obj.GetStr('openai_model',       TTS.OpenAIModel);
+      TTS.OpenAIVoice      := Obj.GetStr('openai_voice',       TTS.OpenAIVoice);
     finally
       Obj.Free;
     end;
@@ -4086,6 +4129,8 @@ begin
     try
       if Item.GetStr('replicate_api_key', '') <> '' then
         Item.PutStr('replicate_api_key', MaskedSecretPlaceholder);
+      if Item.GetStr('openai_api_key', '') <> '' then
+        Item.PutStr('openai_api_key', MaskedSecretPlaceholder);
     finally
       Item.Free;
     end;
@@ -4508,6 +4553,19 @@ begin
           end
           else
             EdGw.PutStr('replicate_api_key', '');
+        end;
+        { tts.openai_api_key, the same way }
+        if IsMask(EdGw.GetStr('openai_api_key', '')) then
+        begin
+          if Current <> nil then CurGw := Current.ChildObject('tts') else CurGw := nil;
+          if CurGw <> nil then
+          try
+            EdGw.PutStr('openai_api_key', CurGw.GetStr('openai_api_key', ''));
+          finally
+            CurGw.Free;
+          end
+          else
+            EdGw.PutStr('openai_api_key', '');
         end;
       finally
         EdGw.Free;

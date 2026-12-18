@@ -88,8 +88,26 @@ const wyoming = net.createServer(sock => {
     await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup on its Voice step");
     /* the step has loaded what is in use once the Replicate voices are listed */
     await until(async () => (await page.locator("#ob-tts-voice option").count()) > 0, "the step loading");
-    if ((await page.locator("#ob-tts-engine option").count()) !== 6) fail("six voice engines to choose from");
+    if ((await page.locator("#ob-tts-engine option").count()) !== 8) fail("eight voice engines to choose from");
     if (await page.isVisible("#ob-tts-svoice")) fail("the Kokoro/Piper picker shows before that engine is chosen");
+
+    /* ---- Replicate's two models, Gemini, a speech server: the fields each shows ---- */
+    await page.selectOption("#ob-tts-engine", "replicate");
+    if (!(await page.isVisible("#ob-tts-rmodel")) || (await page.inputValue("#ob-tts-voice")) !== "Wise_Woman") fail("Replicate: the model picker and MiniMax's voices");
+    await page.selectOption("#ob-tts-rmodel", "qwen3-tts");
+    if ((await page.inputValue("#ob-tts-voice")) !== "Serena" || (await page.locator("#ob-tts-voice option").count()) !== 9) fail("Qwen3-TTS: its nine speakers, Serena first: " + await page.inputValue("#ob-tts-voice"));
+    await page.selectOption("#ob-tts-rmodel", "");
+    await page.selectOption("#ob-tts-engine", "gemini");
+    if (!(await page.isVisible("#ob-tts-gvoice")) || (await page.isVisible("#ob-tts-key")) || (await page.isVisible("#ob-tts-rmodel"))) fail("Gemini: its voice picker alone");
+    if ((await page.locator("#ob-tts-gvoice option").count()) !== 30 || (await page.inputValue("#ob-tts-gvoice")) !== "Kore") fail("Gemini's voices");
+    if (!/no Gemini provider with a key/.test(await page.textContent("#ob-tts-gnote"))) fail("the note with no Gemini provider: " + await page.textContent("#ob-tts-gnote"));
+    await page.selectOption("#ob-tts-engine", "openai");
+    if (!(await page.isVisible("#ob-tts-obase")) || (await page.isVisible("#ob-tts-gvoice"))) fail("a speech server: its address field");
+    if ((await page.inputValue("#ob-tts-omodel")) !== "gpt-4o-mini-tts" || (await page.inputValue("#ob-tts-ovoice")) !== "alloy") fail("the speech server's default model and voice");
+    await page.fill("#ob-tts-obase", "http://127.0.0.1:9/v1");
+    if (!/the way OpenAI does/.test(await page.textContent("#ob-tts-onote"))) fail("the note for a server of one's own: " + await page.textContent("#ob-tts-onote"));
+    await page.fill("#ob-tts-obase", "");
+    ok("the engines' own fields: Replicate's model and its voices, Gemini's voices, a speech server's address, model and voice");
 
     /* ---- Kokoro or Piper ---- */
     await page.selectOption("#ob-tts-engine", "sherpa");

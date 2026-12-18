@@ -187,6 +187,25 @@ Two engines:
 
 How the local engine decodes: greedily, without timestamps. A recording over 30 seconds goes to the model in stretches cut at pauses (the quietest tenth of a second in the last third of each 30 seconds), so a cut does not fall inside a word. The decoder keeps what it worked out between words (the merged decoder export, `decoder_model_merged.onnx`), so each new word costs one small step; a model folder downloaded before that, with `decoder_model.onnx` alone, still works, the slower way, until the model is downloaded again. On four CPU cores an 11-second clip takes about half a second with `tiny.en`, under a second with `base.en` and about 3.5 seconds with `turbo`.
 
+### Voices from a provider you already use, and speech servers
+
+**`gemini`** and **`openai`** read aloud with the API key PasClaw already has for that model provider, so a PasClaw set up with Gemini or OpenAI speaks with nothing more to enter. On Automatic they come after a Replicate key, a Wyoming server and a downloaded voice, and before the Windows voices.
+
+| Engine | What it calls | Defaults | Key |
+|---|---|---|---|
+| `gemini` | Gemini's speech models: `generateContent` with the audio modality | model `gemini-3.8-flash-tts`, voice `Kore` (30 voices) | the first Gemini provider's |
+| `openai` | `POST <base>/audio/speech` | model `gpt-4o-mini-tts`, voice `alloy` | the OpenAI provider's (kind `openai` at `api.openai.com`) |
+
+Another OpenAI-compatible provider (Groq, a local server for chat) is not assumed to speak. `tts.openai_base_url` points the `openai` engine at any server with that route instead, which is how self-hosted voices that need a GPU are reached: Chatterbox, Qwen3-TTS and Kokoro servers all offer it. Such a server's own key, model and voice go in `tts.openai_api_key`, `tts.openai_model` and `tts.openai_voice`.
+
+Dictation has **`gemini`** too: the recording is handed to a Gemini model (`gemini-flash-lite-latest` unless `stt.gemini_model` names another) with the instruction to write down what is said. On Automatic it is the last resort, after a local model, a Wyoming server and a Replicate key. There is no `openai` dictation engine yet.
+
+On Replicate, `tts.replicate_model` chooses between MiniMax Speech (the default) and **Qwen3-TTS** (`"qwen3-tts"`: nine speakers, ten languages); `tts.voice` is then one of that model's voices.
+
+```json
+"tts": { "engine": "openai", "openai_base_url": "http://192.168.1.30:8004/v1", "openai_model": "chatterbox", "openai_voice": "narrator" }
+```
+
 ### Engines on your own computer, and Wyoming servers
 
 Two engines each for reading aloud and for dictation need no cloud key.

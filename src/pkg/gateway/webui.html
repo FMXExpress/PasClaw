@@ -4392,12 +4392,14 @@
     </section>
 
     <section class="ob-step" data-step="voice" hidden>
-      <p class="ob-sub"><b>Reading aloud</b> puts a speak button on each reply. Voice engines: MiniMax Speech on Replicate (the text read aloud is sent to Replicate, and each reading is billed to your Replicate account); Kokoro and Piper, which run on the PasClaw machine after a one-time download (free, and nothing is sent anywhere); a Wyoming server you run; and the voices built into Windows when PasClaw runs on Windows.</p>
+      <p class="ob-sub"><b>Reading aloud</b> puts a speak button on each reply. Voice engines: Gemini or OpenAI with the key PasClaw already has for them (the text is sent to that provider and billed there); MiniMax Speech or Qwen3-TTS on Replicate (sent to Replicate, billed to your Replicate account); Kokoro and Piper, which run on the PasClaw machine after a one-time download (free, and nothing is sent anywhere); a Wyoming server you run; and the voices built into Windows when PasClaw runs on Windows.</p>
       <div class="ob-field">
         <label for="ob-tts-engine">Voice engine</label>
         <select id="ob-tts-engine" class="cfg-input">
-          <option value="auto">Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off</option>
-          <option value="replicate">Replicate (MiniMax Speech 2.8 Turbo)</option>
+          <option value="auto">Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI when PasClaw has their key, else Windows voices</option>
+          <option value="replicate">Replicate (MiniMax Speech or Qwen3-TTS)</option>
+          <option value="gemini">Gemini (with the Gemini provider's key)</option>
+          <option value="openai">OpenAI, or a speech server of your own (Chatterbox, Kokoro-FastAPI and the like)</option>
           <option value="sherpa">Kokoro or Piper (on the PasClaw machine)</option>
           <option value="wyoming">A Wyoming server (wyoming-piper and the like)</option>
           <option value="windows">Windows built-in voices (on the PasClaw machine)</option>
@@ -4423,6 +4425,29 @@
         <select id="ob-tts-wyvoice" class="cfg-input"></select>
         <div class="ob-note" id="ob-tts-wynote" role="status"></div>
       </div>
+      <div class="ob-field" id="ob-tts-gem-f" hidden>
+        <label for="ob-tts-gvoice">Gemini voice</label>
+        <select id="ob-tts-gvoice" class="cfg-input"></select>
+        <div class="ob-note" id="ob-tts-gnote"></div>
+      </div>
+      <div class="ob-field" id="ob-tts-oai-f" hidden>
+        <label for="ob-tts-obase">Speech server address</label>
+        <input id="ob-tts-obase" class="cfg-input" autocomplete="off" placeholder="leave empty for OpenAI itself; or http://host:port/v1">
+        <label for="ob-tts-okey" style="margin-top:.35rem">Its API key</label>
+        <input id="ob-tts-okey" class="cfg-input" type="password" autocomplete="off" placeholder="only when the server wants one">
+        <label for="ob-tts-omodel" style="margin-top:.35rem">Model</label>
+        <input id="ob-tts-omodel" class="cfg-input" autocomplete="off">
+        <label for="ob-tts-ovoice" style="margin-top:.35rem">Voice</label>
+        <input id="ob-tts-ovoice" class="cfg-input" autocomplete="off">
+        <div class="ob-note" id="ob-tts-onote"></div>
+      </div>
+      <div class="ob-field" id="ob-tts-rmodel-f">
+        <label for="ob-tts-rmodel">Replicate model</label>
+        <select id="ob-tts-rmodel" class="cfg-input">
+          <option value="">MiniMax Speech 2.8 Turbo</option>
+          <option value="qwen3-tts">Qwen3-TTS (10 languages)</option>
+        </select>
+      </div>
       <div class="ob-field" id="ob-tts-key-f">
         <label for="ob-tts-key">Replicate API key</label>
         <input id="ob-tts-key" class="cfg-input" type="password" autocomplete="off" placeholder="r8_…">
@@ -4440,10 +4465,11 @@
       <div class="ob-field">
         <label for="ob-stt-engine">Speech to text</label>
         <select id="ob-stt-engine" class="cfg-input">
-          <option value="auto">Automatic: a model downloaded here, else Replicate with a key, else off</option>
+          <option value="auto">Automatic: a model downloaded here, else Replicate with a key, else Gemini when PasClaw has its key</option>
           <option value="whisper">Whisper on this machine</option>
           <option value="sherpa">Parakeet or Moonshine on this machine</option>
           <option value="wyoming">A Wyoming server (wyoming-faster-whisper and the like)</option>
+          <option value="gemini">Gemini (with the Gemini provider's key)</option>
           <option value="replicate">Replicate (incredibly-fast-whisper)</option>
           <option value="off">Off</option>
         </select>
@@ -9597,7 +9623,14 @@ const SET_SECTIONS = [
       ] },
       { title: "Reading aloud", fields: [
         SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
-          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off"], ["replicate", "Replicate (MiniMax Speech 2.8 Turbo)"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["off", "Off"]] }),
+          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["off", "Off"]] }),
+        SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
+        SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
+        SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
+        SET_F("tts.openai_base_url", "url", "Speech server address", "A server with OpenAI's `/audio/speech` route, such as `http://host:8880/v1`. Blank is OpenAI itself, with the OpenAI provider's key.", { def: "" }),
+        SET_F("tts.openai_api_key", "secret", "Speech server key", "Only when that server wants one, or to use another key than the OpenAI provider's.", { def: "" }),
+        SET_F("tts.openai_model", "text", "Speech server model", "Blank uses `gpt-4o-mini-tts`.", { def: "", mono: 1 }),
+        SET_F("tts.openai_voice", "text", "Speech server voice", "Blank uses `alloy`.", { def: "", mono: 1 }),
         SET_F("tts.sherpa_voice", "text", "Kokoro or Piper voice", "Such as `kokoro:af_heart` or `piper:amy`; setup's Voice step lists and downloads them. Blank uses whichever is downloaded.", { def: "", mono: 1 }),
         SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { def: "", mono: 1 }),
         SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
@@ -9607,7 +9640,8 @@ const SET_SECTIONS = [
       ] },
       { title: "Dictation", fields: [
         SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { def: "", opts: [
-          ["", "Automatic: a model downloaded here, else Replicate with a key"], ["whisper", "Whisper on this machine"], ["sherpa", "Parakeet or Moonshine on this machine"], ["wyoming", "A Wyoming server"], ["replicate", "Replicate (incredibly-fast-whisper)"], ["off", "Off"]] }),
+          ["", "Automatic: a model downloaded here, else Replicate with a key"], ["whisper", "Whisper on this machine"], ["sherpa", "Parakeet or Moonshine on this machine"], ["wyoming", "A Wyoming server"], ["gemini", "Gemini (the Gemini provider's key)"], ["replicate", "Replicate (incredibly-fast-whisper)"], ["off", "Off"]] }),
+        SET_F("stt.gemini_model", "text", "Gemini transcription model", "Blank uses PasClaw's default.", { def: "", mono: 1 }),
         SET_F("stt.sherpa_model", "select", "Parakeet or Moonshine model", "Downloaded in setup's Voice step. Blank uses whichever is downloaded.", { def: "", opts: [
           ["", "Whichever is downloaded"], ["parakeet-v3", "Parakeet TDT 0.6B v3"], ["moonshine-tiny", "Moonshine tiny"], ["moonshine-base", "Moonshine base"]] }),
         SET_F("stt.wyoming", "text", "Wyoming speech server", "`host:port` of a Wyoming speech-to-text server such as wyoming-faster-whisper (port 10300 unless said).", { def: "", mono: 1 }),
@@ -16397,7 +16431,7 @@ function obSttPaint() {
   $("#ob-stt-sget").hidden = !sm || !!sm.present || !!(sh.download || {}).active || sh.platform_ok === false;
   $("#ob-stt-snote").textContent = obSherpaNote(sh, sm);
   $("#ob-stt-wy-f").hidden = eng !== "wyoming";
-  $("#ob-stt-model-f").hidden = eng === "replicate" || eng === "off" || eng === "sherpa" || eng === "wyoming";
+  $("#ob-stt-model-f").hidden = eng === "replicate" || eng === "off" || eng === "sherpa" || eng === "wyoming" || eng === "gemini";
   $("#ob-stt-get").hidden = !!m.present || !!dl.active;
   $("#ob-stt-note").textContent = dl.active ? "Downloading " + dl.model + ": " + (dl.step || "starting") + "…"
     : dl.error ? dl.error
@@ -16466,11 +16500,16 @@ async function obEnterVoice() {
   if (ob.step !== "voice") return;
   ob.tts = st;
   $("#ob-tts-engine").value = st.setting || "auto";
-  const sel = $("#ob-tts-voice"), voices = (st.voices || []).slice(), rv = st.replicate_voice || "";
-  if (rv && !voices.includes(rv)) voices.unshift(rv);
-  sel.textContent = "";
-  for (const v of voices) { const o = obEl("option", null, v.replace(/_/g, " ")); o.value = v; sel.appendChild(o); }
-  sel.value = rv;
+  $("#ob-tts-rmodel").value = st.replicate_model || "";
+  obReplicateVoiceFill(st.replicate_voice || "");
+  const gsel = $("#ob-tts-gvoice");
+  gsel.textContent = "";
+  for (const v of st.gemini_voices || []) { const o = obEl("option", null, v); o.value = v; gsel.appendChild(o); }
+  gsel.value = st.gemini_voice || "";
+  $("#ob-tts-obase").value = st.openai_base_url || "";
+  $("#ob-tts-okey").value = "";
+  $("#ob-tts-omodel").value = st.openai_model || "";
+  $("#ob-tts-ovoice").value = st.openai_voice || "";
   const wsel = $("#ob-tts-wvoice");
   wsel.textContent = "";
   for (const v of st.windows_voices || []) { const o = obEl("option", null, v); o.value = v; wsel.appendChild(o); }
@@ -16484,6 +16523,16 @@ async function obEnterVoice() {
   $("#ob-tts-note").textContent = "";
   obVoicePaint();
   if (((st.sherpa || {}).download || {}).active) obTtsWatch();
+}
+/* the voices of the Replicate model picked: MiniMax's, or Qwen3-TTS's speakers */
+function obReplicateVoiceFill(keep) {
+  const st = ob.tts || {}, sel = $("#ob-tts-voice"), qwen = $("#ob-tts-rmodel").value === "qwen3-tts";
+  const voices = ((qwen ? st.qwen_voices : st.voices) || []).slice();
+  if (keep && !qwen && !voices.includes(keep)) voices.unshift(keep);
+  sel.textContent = "";
+  for (const v of voices) { const o = obEl("option", null, v.replace(/_/g, " ")); o.value = v; sel.appendChild(o); }
+  sel.value = keep;
+  if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
 }
 /* kokoro:af_heart -> "Kokoro · Heart (American, female)"; piper:amy -> "Piper · Amy" */
 function obSherpaVoiceName(v) {
@@ -16545,14 +16594,26 @@ function obVoiceSays(j) {
   return j.engine === "windows" ? "Windows voice " + j.voice
     : j.engine === "sherpa" ? obSherpaVoiceName(j.voice) + ", on the PasClaw machine"
     : j.engine === "wyoming" ? "the Wyoming server at " + j.wyoming
+    : j.engine === "gemini" ? "Gemini, voice " + j.voice
+    : j.engine === "openai" ? (j.openai_base_url ? "the speech server at " + j.openai_base_url : "OpenAI") + ", voice " + j.voice
+    : j.replicate_model === "qwen3-tts" ? "Replicate (Qwen3-TTS), voice " + String(j.voice).replace(/_/g, " ")
     : "Replicate, voice " + String(j.voice).replace(/_/g, " ");
 }
 function obVoicePaint() {
   const st = ob.tts || {}, eng = $("#ob-tts-engine").value, off = eng === "off";
   /* Windows voices speak when chosen, or on Automatic with no key where the
      PasClaw machine has them */
-  const local = eng === "sherpa" || eng === "wyoming";
-  const win = eng === "windows" || (eng === "auto" && !st.has_key && !$("#ob-tts-key").value.trim() && !!st.windows_available && st.engine !== "sherpa" && st.engine !== "wyoming");
+  const local = eng === "sherpa" || eng === "wyoming" || eng === "gemini" || eng === "openai";
+  const win = eng === "windows" || (eng === "auto" && !st.has_key && !$("#ob-tts-key").value.trim() && !!st.windows_available && st.engine === "windows");
+  $("#ob-tts-gem-f").hidden = eng !== "gemini";
+  $("#ob-tts-gnote").textContent = st.has_gemini ? "Uses the API key of the Gemini provider PasClaw is set up with. Speech is billed there."
+    : "PasClaw has no Gemini provider with a key yet: add one in setup's Provider step.";
+  $("#ob-tts-oai-f").hidden = eng !== "openai";
+  $("#ob-tts-onote").textContent = $("#ob-tts-obase").value.trim() ? "Any server that answers POST /audio/speech the way OpenAI does."
+    : st.has_openai ? "Uses the API key of the OpenAI provider PasClaw is set up with." + (st.openai_has_key ? " A key saved here is used instead." : "")
+    : st.openai_has_key ? "Uses the key saved here." : "PasClaw has no OpenAI provider with a key: add one in setup's Provider step, or give a server's address here.";
+  $("#ob-tts-okey").placeholder = st.openai_has_key ? "leave empty to keep the key in use" : "only when the server wants one";
+  $("#ob-tts-rmodel-f").hidden = off || eng === "windows" || local || win;
   const sh = st.sherpa || {}, sit = obSherpaItemOf();
   $("#ob-tts-sherpa-f").hidden = eng !== "sherpa";
   $("#ob-tts-sget").hidden = !sit || !!sit.present || !!(sh.download || {}).active || sh.platform_ok === false;
@@ -16580,10 +16641,22 @@ async function obVoiceSave() {
   const wvoice = $("#ob-tts-wvoice").value;
   if (engine !== (st.setting || "auto")) body.engine = engine;
   if (engine !== "off") {
-    const local = engine === "sherpa" || engine === "wyoming";
+    const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai";
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
     if (engine !== "windows" && !local && key) body.replicate_api_key = key;
     if (engine === "sherpa" && $("#ob-tts-svoice").value !== (st.sherpa_voice_setting || "")) body.sherpa_voice = $("#ob-tts-svoice").value;
+    if (engine !== "windows" && !local && $("#ob-tts-rmodel").value !== (st.replicate_model || "")) {
+      body.replicate_model = $("#ob-tts-rmodel").value;
+      if (voice) body.voice = voice;                       /* the voice belongs to the model */
+    }
+    if (engine === "gemini" && $("#ob-tts-gvoice").value && $("#ob-tts-gvoice").value !== (st.gemini_voice || "")) body.gemini_voice = $("#ob-tts-gvoice").value;
+    if (engine === "openai") {
+      const ob_ = $("#ob-tts-obase").value.trim(), ok_ = $("#ob-tts-okey").value.trim();
+      if (ob_ !== (st.openai_base_url || "")) body.openai_base_url = ob_;
+      if (ok_) body.openai_api_key = ok_;
+      if ($("#ob-tts-omodel").value.trim() !== (st.openai_model || "")) body.openai_model = $("#ob-tts-omodel").value.trim();
+      if ($("#ob-tts-ovoice").value.trim() !== (st.openai_voice || "")) body.openai_voice = $("#ob-tts-ovoice").value.trim();
+    }
     if (engine === "wyoming") {
       if ($("#ob-tts-wy").value.trim() !== (st.wyoming || "")) body.wyoming = $("#ob-tts-wy").value.trim();
       if ($("#ob-tts-wyvoice").value !== (st.wyoming_voice || "")) body.wyoming_voice = $("#ob-tts-wyvoice").value;
@@ -16594,14 +16667,15 @@ async function obVoiceSave() {
   const r = await gwFetch("/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
-  ob.tts = j; $("#ob-tts-key").value = ""; obVoicePaint();
+  ob.tts = j; $("#ob-tts-key").value = ""; $("#ob-tts-okey").value = ""; obVoicePaint();
   return j;
 }
 async function obSaveVoice() {
   const s = await obSttSave();
   if (s) obLog("dictation", s.setting === "off" ? "off" : s.available ? (s.engine === "whisper" ? "Whisper here, model " + s.model
       : s.engine === "sherpa" ? s.sherpa_model + ", on the PasClaw machine"
-      : s.engine === "wyoming" ? "the Wyoming server at " + s.wyoming : "Replicate")
+      : s.engine === "wyoming" ? "the Wyoming server at " + s.wyoming
+      : s.engine === "gemini" ? "Gemini" : "Replicate")
     : "not available yet (" + (s.reason || "nothing set up") + ")");
   const j = await obVoiceSave();
   if (!j) return;
@@ -16731,6 +16805,8 @@ $("#ob-stt-sget").addEventListener("click", obSttDownload);
 $("#ob-stt-smodel").addEventListener("change", obSttPaint);
 $("#ob-stt-wycheck").addEventListener("click", obSttWyCheck);
 $("#ob-tts-svoice").addEventListener("change", obVoicePaint);
+$("#ob-tts-rmodel").addEventListener("change", () => { obReplicateVoiceFill(""); obVoicePaint(); });
+$("#ob-tts-obase").addEventListener("input", obVoicePaint);
 $("#ob-tts-sget").addEventListener("click", obTtsDownload);
 $("#ob-tts-wycheck").addEventListener("click", obTtsWyCheck);
 $("#ob-tts-test").addEventListener("click", obVoiceTest);
