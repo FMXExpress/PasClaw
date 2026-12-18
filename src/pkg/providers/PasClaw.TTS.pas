@@ -494,6 +494,19 @@ begin
     V := GeminiVoices;
     for I := 0 to High(V) do A.AddStr(V[I]);
     O.PutArray('gemini_voices', A);
+    (* live voice conversation: the web UI's Voice button uses it when
+       available is true *)
+    Sh := TJsonObject.Create;
+    { opt-in: it is talk only, and the normal conversation is the one that runs tools }
+    Sh.PutBool('available', (SpeechKeys.GeminiKey <> '') and SameText(Trim(T.Live), 'on'));
+    if not SameText(Trim(T.Live), 'on') then
+      Sh.PutStr('reason', 'Live conversation is not turned on (tts.live).')
+    else if SpeechKeys.GeminiKey = '' then
+      Sh.PutStr('reason', 'Live conversation needs a Gemini provider with a key.')
+    else
+      Sh.PutStr('reason', '');
+    Sh.PutStr('model', IfThen(Trim(T.LiveModel) <> '', Trim(T.LiveModel), GeminiDefaultLiveModel));
+    O.PutObject('live', Sh);
     O.PutStr ('openai_base_url', Trim(T.OpenAIBaseURL));
     O.PutBool('openai_has_key', Trim(T.OpenAIAPIKey) <> '');
     O.PutStr ('openai_model', IfThen(Trim(T.OpenAIModel) <> '', Trim(T.OpenAIModel), OpenAIDefaultTTSModel));

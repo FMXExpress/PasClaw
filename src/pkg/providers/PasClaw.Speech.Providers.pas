@@ -35,6 +35,16 @@ const
   (* an alias Google keeps pointed at its current Flash-Lite model: it
      answers in a few seconds, where the larger Flash stalled on audio *)
   GeminiDefaultSTTModel = 'gemini-flash-lite-latest';
+  (* The realtime speech-to-speech model live voice conversation talks to,
+     unless tts.live_model names another. Taken from Google's Live API
+     documentation as read on 2026-12-18, whose WebSocket examples all use
+     it and which lists it as the stable model for BidiGenerateContent:
+       https://aistudio.google.com/docs/live-api
+       https://aistudio.google.com/docs/live-api/get-started-websocket *)
+  GeminiDefaultLiveModel = 'gemini-live-1';
+  (* Where a browser holding an ephemeral token connects (the token goes in
+     the access_token query parameter). *)
+  GeminiLiveWsPath      = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
   OpenAIDefaultBase     = 'https://api.openai.com/v1';
   OpenAIDefaultTTSModel = 'gpt-4o-mini-tts';
   OpenAIDefaultVoice    = 'alloy';
@@ -67,6 +77,51 @@ function OpenAISpeak(const Base, Key, Model, Voice, Text: string; Audio: TStream
    type (audio/wav, audio/webm, ...); Language '' leaves it to the model. *)
 function GeminiTranscribe(const Base, Key, Model: string; const Audio: TBytes;
   const Mime, Language: string; out Text, Err: string; out Status: Integer): Boolean;
+
+(* ---- live voice conversation (Gemini's Live API) ----
+
+   The browser talks to Google directly over a WebSocket, microphone audio
+   in and spoken audio out, and PasClaw's part is to hand it a short-lived
+   token so the Gemini key never leaves the PasClaw machine:
+
+     1. POST <base>/v1beta/auth_tokens with the key in x-goog-api-key and
+        the whole session setup under bidiGenerateContentSetup. With no
+        fieldMask the session's setup is "taken entirely from" that request
+        and "the setup message from the Live API connection is ignored", so
+        the model, the instruction and the absence of tools are fixed here
+        and a page cannot change them. uses is 1: one session per token.
+        By Google's defaults the token must be used within a minute and
+        the session it opens takes messages for 30 minutes.
+     2. The answer's "name" is the token. The browser opens
+        wss://<host><GeminiLiveWsPath>?access_token=<token>, sends
+        {"setup":...} first (required, though ignored here), waits for
+        {"setupComplete":{}}, then sends
+        {"realtimeInput":{"audio":{"data":<base64>,"mimeType":"audio/pcm;rate=16000"}}}
+        (16-bit little-endian mono) and receives {"serverContent":{...}}
+        with modelTurn.parts[].inlineData (24 kHz 16-bit PCM),
+        inputTranscription.text, outputTranscription.text, interrupted,
+        generationComplete and turnComplete.
+
+   Followed, as they stood on 2026-12-18:
+     https://aistudio.google.com/docs/live-api/get-started-websocket
+     https://aistudio.google.com/docs/live-api/ephemeral-tokens
+     https://aistudio.google.com/docs/live-api/capabilities
+     https://aistudio.google.com/api-reference/live
+     https://aistudio.google.com/api-reference/generate-content/create-token
+   (ai.google.dev/api/live and ai.google.dev/gemini-api/docs/live-guide
+   redirect to those.) Written from the documentation and run against a
+   stand-in server only, never against Google. *)
+
+(* The session setup, a JSON object: the model, spoken answers in Voice,
+   both transcriptions on, PasClaw's instruction, and no tools. *)
+function GeminiLiveSetup(const Model, Voice: string): string;
+(* The WebSocket address for Base (a Gemini provider's api_base; '' is
+   Google's): http becomes ws, https becomes wss. *)
+function GeminiLiveWsUrl(const Base: string): string;
+(* A one-session token for SetupJSON. On False, Err says why in words for a
+   person and Status is the HTTP status to answer with. *)
+function GeminiLiveToken(const Base, Key, SetupJSON: string; out Token, Err: string;
+  out Status: Integer): Boolean;
 
 { ---- public for tests ---- }
 
@@ -551,6 +606,108 @@ begin
   if not Answered('Gemini', R, Err, Status) then Exit;
   Status := 502;
   if not GeminiTextOf(R.Body, Text, Err) then Exit;
+  Status := 200;
+  Result := True;
+end;
+
+{ ------------------------------------------------------------------ live -- }
+
+const
+  LiveInstruction =
+    'You are PasClaw, an assistant, in a spoken conversation. Answer the way one ' +
+    'speaks: short, plain sentences, no lists, no markup. In this conversation you ' +
+    'cannot run tools, read or change files, browse the web or look anything up. ' +
+    'When asked for something that needs that, say so in a sentence and say that it ' +
+    'can be typed in the chat, or asked with live conversation turned off.';
+
+function GeminiLiveSetup(const Model, Voice: string): string;
+var
+  O, G, SC, VC, PV, SI, P, E: TJsonObject;
+  Mods, Parts: TJsonArray;
+  M, V: string;
+begin
+  M := Trim(Model);
+  if M = '' then M := GeminiDefaultLiveModel;
+  if Pos('models/', M) <> 1 then M := 'models/' + M;
+  V := Trim(Voice);
+  if V = '' then V := GeminiDefaultVoice;
+  O := TJsonObject.Create;
+  try
+    O.PutStr('model', M);
+    G := TJsonObject.Create;
+    Mods := TJsonArray.Create;
+    Mods.AddStr('AUDIO');
+    G.PutArray('responseModalities', Mods);
+    PV := TJsonObject.Create;
+    PV.PutStr('voiceName', V);
+    VC := TJsonObject.Create;
+    VC.PutObject('prebuiltVoiceConfig', PV);
+    SC := TJsonObject.Create;
+    SC.PutObject('voiceConfig', VC);
+    G.PutObject('speechConfig', SC);
+    O.PutObject('generationConfig', G);
+    P := TJsonObject.Create;
+    P.PutStr('text', LiveInstruction);
+    Parts := TJsonArray.Create;
+    Parts.AddObject(P);
+    SI := TJsonObject.Create;
+    SI.PutArray('parts', Parts);
+    O.PutObject('systemInstruction', SI);
+    E := TJsonObject.Create;
+    O.PutObject('inputAudioTranscription', E);
+    E := TJsonObject.Create;
+    O.PutObject('outputAudioTranscription', E);
+    Result := O.ToJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+function GeminiLiveWsUrl(const Base: string): string;
+var
+  B: string;
+begin
+  B := TrimBase(Base);
+  if B = '' then B := GeminiDefaultBase;
+  if SameText(Copy(B, 1, 8), 'https://') then B := 'wss://' + Copy(B, 9, MaxInt)
+  else if SameText(Copy(B, 1, 7), 'http://') then B := 'ws://' + Copy(B, 8, MaxInt);
+  Result := B + GeminiLiveWsPath;
+end;
+
+function GeminiLiveToken(const Base, Key, SetupJSON: string; out Token, Err: string;
+  out Status: Integer): Boolean;
+var
+  O: TJsonObject;
+  R: THTTPResult;
+  B, Body: string;
+begin
+  Result := False;
+  Token := '';
+  B := TrimBase(Base);
+  if B = '' then B := GeminiDefaultBase;
+  O := TJsonObject.Create;
+  try
+    O.PutInt('uses', 1);
+    O.PutRaw('bidiGenerateContentSetup', SetupJSON);
+    Body := O.ToJSON;
+  finally
+    O.Free;
+  end;
+  R := PostJSON(B + '/v1beta/auth_tokens', Body, [MakeHeader('x-goog-api-key', Key)], 30);
+  if not Answered('Gemini', R, Err, Status) then Exit;
+  Status := 502;
+  try O := TJsonObject.Parse(R.Body); except O := nil; end;
+  if O <> nil then
+  try
+    Token := Trim(O.GetStr('name', ''));
+  finally
+    O.Free;
+  end;
+  if Token = '' then
+  begin
+    Err := 'Gemini answered without a token for a live conversation.';
+    Exit;
+  end;
   Status := 200;
   Result := True;
 end;
