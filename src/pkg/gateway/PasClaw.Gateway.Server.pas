@@ -424,10 +424,12 @@ type
       HandleLogs; the desktop clients subscribe instead of polling.
       ?passive=1 subscribes a watcher that is not a desktop (the web UI's
       chat): see DesktopSubscribe. ?ui=1 says this desktop answers the
-      screen tools (PasClaw.Desktop.Screen). }
+      screen tools (PasClaw.Desktop.Screen); &uicaps= lists what it does
+      beyond the first three (point, numbers, takeover, changed). }
     procedure HandleDesktopEvents(AContext: TIdContext;
                                   AResp: TIdHTTPResponseInfo;
-                                  Passive, Screen: Boolean);
+                                  Passive, Screen: Boolean;
+                                  const ScreenCaps: string);
     procedure HandleCronList(AResp: TIdHTTPResponseInfo);
     { /v1/background and /v1/background/<handle>[/cancel|/message]: the
       background jobs of every chat (PasClaw.Gateway.Background). }
@@ -2546,7 +2548,8 @@ begin
       HandleDesktopEvents(AContext, AResponse,
         Trim(ARequest.Params.Values['passive']) = '1',
         { ?ui=1: this desktop answers the screen tools (PasClaw.Desktop.Screen) }
-        Trim(ARequest.Params.Values['ui']) = '1')
+        Trim(ARequest.Params.Values['ui']) = '1',
+        Trim(ARequest.Params.Values['uicaps']))
     else if HandleDesktop(ARequest, AResponse, Doc) then
       { handled }
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/health')  then HandleHealth(AResponse)
@@ -8861,7 +8864,8 @@ begin
 end;
 
 procedure TGatewayServer.HandleDesktopEvents(AContext: TIdContext;
-  AResp: TIdHTTPResponseInfo; Passive, Screen: Boolean);
+  AResp: TIdHTTPResponseInfo; Passive, Screen: Boolean;
+  const ScreenCaps: string);
 { Same shape as HandleLogs: emit SSE headers through the shared helper (so
   Indy's Content-Length/Transfer-Encoding bug doesn't poison the feed for
   strict proxies), then park, draining the subscriber's queue as events
@@ -8880,7 +8884,7 @@ begin
 
   Writer := TLogStreamWriter.Create;
   Writer.Conn := AContext.Connection;
-  Sub := DesktopSubscribe(Passive, Screen);
+  Sub := DesktopSubscribe(Passive, Screen, ScreenCaps);
   Idle := 0;
   (* A desktop is running, so the `desktop` tool is the one it needs. That
      tool is in the built-in long tail (its schema withheld behind

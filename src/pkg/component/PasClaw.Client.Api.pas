@@ -477,6 +477,7 @@ type
     FEventLock: TCriticalSection;
     FEventCancelled: Boolean;
     FScreenAccess: Boolean;
+    FScreenCaps: string;
     procedure TrackHttp(H: TObject);
     procedure UntrackHttp(H: TObject);
     procedure Trace(const Method, Path: string; Status, Millis: Integer;
@@ -847,6 +848,12 @@ type
        so on connect (?ui=1). It then answers each screen_request event
        addressed to it with ScreenAnswer. *)
     property ScreenAccess: Boolean read FScreenAccess write FScreenAccess;
+    (* Set with ScreenAccess: what this desktop does beyond the first
+       three tools, comma separated, from PasClaw.Client.Screen's
+       ScreenCap* names ("point,numbers,takeover,changed"). Said on
+       connect (&uicaps=); for what is left out, the gateway's tools say
+       the desktop cannot rather than ask it. *)
+    property ScreenCaps: string read FScreenCaps write FScreenCaps;
     (* The answer to screen request Id: PasClaw.Client.Screen's
        ScreenAnswerJSON. False when the gateway no longer waits on it. *)
     function ScreenAnswer(const Id, Body: string): Boolean;
@@ -2473,7 +2480,9 @@ begin
       FEventLock.Release;
     end;
     try
-      if FScreenAccess then
+      if FScreenAccess and (FScreenCaps <> '') then
+        Http.Get(FBaseURL + '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps, Sink)
+      else if FScreenAccess then
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1', Sink)
       else
         Http.Get(FBaseURL + '/v1/desktop/events', Sink);

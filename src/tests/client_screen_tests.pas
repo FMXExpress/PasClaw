@@ -3,7 +3,8 @@ program client_screen_tests;
   Pins PasClaw.Client.Screen: the desktop's half of the screen tools that
   needs no FireMonkey -- reading a screen_request, writing the control
   list as the text the model reads, and finding the control a click or
-  typing names.
+  typing names; the numbered list and when a number is stale; whether a
+  click changed anything; and when the person has taken over.
 *)
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
 {$H+}
@@ -253,6 +254,309 @@ begin
          'text goes into edits, memos and combo boxes only');
 end;
 
+{ ---- numbers ---- }
+
+procedure TestNumbered;
+var
+  Nodes: TScreenNodes;
+  N: TScreenNode;
+  Marks: TScreenMarks;
+  Nums: TScreenNumbers;
+  T, Plain: string;
+  F: Integer;
+  Err: string;
+  R: TScreenRequest;
+begin
+  Nodes := Sample;
+  N := Ctl('Projects', 'button', 'Archive');
+  N.Disabled := True;
+  Add(Nodes, N);
+  Add(Nodes, Ctl('Projects', 'text', 'Three projects'));
+  N := Ctl('', 'area', 'Taskbar');
+  Add(Nodes, N);
+  N := Ctl('', 'button', 'Needs you (1)');
+  N.PersonOnly := True;
+  Add(Nodes, N);
+  Add(Nodes, Ctl('', 'button', 'Ask'));
+
+  T := ScreenNumberedTreeText(Nodes, Marks);
+  Expect(Pos('  [1] button "Attach" at 1,2 3x4', T) > 0, 'the first control is 1: ' + T);
+  Expect(Pos('  [2] memo "Message" at', T) > 0, 'a text box is numbered');
+  Expect(Pos('  [3] button "Send" at', T) > 0, 'numbers run in the list''s order');
+  Expect(Pos('  [4] item "alpha (8)" at', T) > 0, 'and on across windows');
+  Expect(Pos('  [5] checkbox "Show archived" at', T) > 0, 'a check box is numbered');
+  Expect(Pos('  [8] titlebutton "Close" at', T) > 0, 'and a window''s title button');
+  Expect(Pos('  [9] button "Ask" at', T) > 0, 'and on into the taskbar');
+  Expect(Pos(#10'window "Projects" at', T) > 0, 'a window''s own line has no number');
+  Expect(Pos('  button "Archive" at 1,2 3x4 disabled', T) > 0, 'a disabled control has none');
+  Expect(Pos('  button "Send report" at 1,2 3x4 disabled', T) > 0, 'nor does this one');
+  Expect(Pos('  text "Three projects"', T) > 0, 'text has none');
+  Expect(Pos('  area "Taskbar"', T) > 0, 'an area has none');
+  Expect(Pos('  button "Needs you (1)"', T) > 0, 'what is the person''s alone has none');
+  Expect(Pos('Numbered 1 to 9', T) > 0, 'the answer says how far the numbers go: ' + T);
+  Expect(Marks.Valid and (Length(Marks.Labels) = 9), 'the numbering is remembered');
+  ExpectStr(Marks.Labels[2], 'button "Send" in "bench -- Chat"', 'what 3 meant');
+  Nums := ScreenNumberNodes(Nodes);
+  Expect((Length(Nums) = Length(Nodes)) and (Nums[0] = 0) and (Nums[1] = 1) and
+         (Nums[3] = 3) and (Nums[High(Nums)] = 9),
+         'the desktop draws by the same numbers, one per node');
+  Plain := Copy(T, 1, Pos(#10'Numbered 1 to', T) - 1);
+  for F := 1 to 9 do Plain := StringReplace(Plain, '[' + IntToStr(F) + '] ', '', []);
+  ExpectStr(ScreenTreeText(Nodes), Plain,
+            'the numbered list is the plain list with numbers before the controls');
+
+  { the same screen: each number finds what it meant }
+  Expect(ScreenResolveNumber(Nodes, Marks, 3, F, Err) and (Nodes[F].Name = 'Send'),
+         'number 3 finds Send: ' + Err);
+  R := Default(TScreenRequest);
+  R.Verb := 'click';
+  R.Number := 4;
+  R.Name := 'Attach';                    { a number, when given, is what counts }
+  Expect(ScreenLocate(Nodes, R, Marks, F, Err) and (Nodes[F].Name = 'alpha (8)'),
+         'a request with a number is found by number');
+  R.Number := 0;
+  R.Name := 'send';
+  Expect(ScreenLocate(Nodes, R, Marks, F, Err) and (Nodes[F].Name = 'Send'),
+         'and one without, by name');
+
+  { out of range, and before any numbering }
+  Expect((not ScreenResolveNumber(Nodes, Marks, 10, F, Err)) and
+         (Pos('There is no number 10', Err) > 0) and (Pos('1 to 9', Err) > 0),
+         'a number past the end is refused: ' + Err);
+  Expect(not ScreenResolveNumber(Nodes, Marks, 0, F, Err), 'so is 0');
+  Marks := Default(TScreenMarks);
+  Expect((not ScreenResolveNumber(Nodes, Marks, 1, F, Err)) and
+         (Pos('no numbers have been given out', Err) > 0),
+         'a number before any numbering is refused: ' + Err);
+end;
+
+(* A desktop that names no controls (Id = 0) is held to the whole list:
+   any change in what is numbered makes every number stale. *)
+procedure TestStaleByList;
+var
+  Nodes, Later: TScreenNodes;
+  Marks: TScreenMarks;
+  F, I: Integer;
+  Err: string;
+begin
+  Nodes := Sample;
+  ScreenNumberedTreeText(Nodes, Marks);
+  { a control appears before Send: 3 would now land on another control }
+  Later := nil;
+  for I := 0 to High(Nodes) do
+  begin
+    if Nodes[I].Name = 'Send' then Add(Later, Ctl('bench -- Chat', 'button', 'Stop'));
+    Add(Later, Nodes[I]);
+  end;
+  Expect((not ScreenResolveNumber(Later, Marks, 3, F, Err)) and (F = -1) and
+         (Pos('Number 3 is stale', Err) > 0) and
+         (Pos('button "Send" in "bench -- Chat"', Err) > 0) and
+         (Pos('Nothing was done', Err) > 0) and (Pos('"numbered": true', Err) > 0),
+         'a number from a list that has changed is stale, and says what it was: ' + Err);
+  Expect(not ScreenResolveNumber(Later, Marks, 1, F, Err),
+         'every number of that numbering is, even one whose line did not move');
+  { a control renamed in place }
+  Later := Copy(Nodes, 0, Length(Nodes));
+  Later[3].Name := 'Stop';
+  Expect(not ScreenResolveNumber(Later, Marks, 3, F, Err), 'a renamed control makes it stale');
+  { what is not numbered may come and go: a window, a question for the person }
+  Later := Copy(Nodes, 0, Length(Nodes));
+  Add(Later, Win('Needs you'));
+  Add(Later, Ctl('Needs you', 'button', 'Allow once'));
+  Later[High(Later)].PersonOnly := True;
+  Later[2].Value := 'typed since';
+  Later[2].Focused := False;
+  Expect(ScreenResolveNumber(Later, Marks, 3, F, Err) and (Later[F].Name = 'Send'),
+         'being asked something, or a value changing, does not: ' + Err);
+end;
+
+(* A desktop that names its controls: the number stays on its control. *)
+procedure TestStaleById;
+var
+  Nodes, Later: TScreenNodes;
+  Marks: TScreenMarks;
+  F, I: Integer;
+  Err: string;
+begin
+  Nodes := Sample;
+  for I := 0 to High(Nodes) do Nodes[I].Id := NativeUInt(1000 + I);
+  ScreenNumberedTreeText(Nodes, Marks);
+  Expect((Length(Marks.Ids) = 8) and (Marks.Ids[2] = 1003), 'the numbering remembers the control');
+  { the list shifts round it: the number follows the control }
+  Later := nil;
+  Add(Later, Win('New window'));
+  Add(Later, Ctl('New window', 'button', 'Send'));
+  Later[1].Id := 77;
+  for I := 0 to High(Nodes) do Add(Later, Nodes[I]);
+  Expect(ScreenResolveNumber(Later, Marks, 3, F, Err) and (Later[F].Id = 1003) and
+         (Later[F].Window = 'bench -- Chat'),
+         'a number follows its control when the list shifts: ' + Err);
+  { the control is gone, and another has its name }
+  Later := Copy(Nodes, 0, Length(Nodes));
+  Later[3].Id := 5555;
+  Expect((not ScreenResolveNumber(Later, Marks, 3, F, Err)) and
+         (Pos('Number 3 is stale', Err) > 0),
+         'another control of the same name is not the one that was numbered: ' + Err);
+  { the control is there, and says something else now }
+  Later := Copy(Nodes, 0, Length(Nodes));
+  Later[3].Name := 'Stop';
+  Expect(not ScreenResolveNumber(Later, Marks, 3, F, Err),
+         'the same control under another name is stale too');
+end;
+
+{ ---- did it change anything ---- }
+
+procedure TestChangeNote;
+var
+  A, B: TScreenNodes;
+  Changed: Boolean;
+  T: string;
+begin
+  A := Sample;
+  B := Sample;
+  T := ScreenChangeNote(A, B, Changed);
+  Expect((not Changed) and (Pos('Nothing on the screen changed', T) > 0) and
+         (Pos('do not go on as if it worked', T) > 0),
+         'the same list before and after: nothing changed: ' + T);
+  B[2].Value := 'other';
+  T := ScreenChangeNote(A, B, Changed);
+  Expect(Changed and (Pos('The screen changed after it: 1 line(s) new or different, 1 gone.', T) > 0) and
+         (Pos('First: memo "Message"', T) > 0),
+         'a value that differs is a change: ' + T);
+  B := Sample;
+  B[2].Focused := False;
+  ScreenChangeNote(A, B, Changed);
+  Expect(Changed, 'so is the focus moving');
+  B := Sample;
+  Add(B, Win('Saved'));
+  Add(B, Ctl('Saved', 'button', 'OK'));
+  T := ScreenChangeNote(A, B, Changed);
+  Expect(Changed and (Pos('2 line(s) new or different, 0 gone', T) > 0) and
+         (Pos('First: window "Saved"', T) > 0), 'a window that opened: ' + T);
+  SetLength(B, Length(A) - 1);
+  B := Copy(A, 0, Length(A) - 1);
+  T := ScreenChangeNote(A, B, Changed);
+  Expect(Changed and (Pos('0 line(s) new or different, 1 gone', T) > 0), 'a control that went: ' + T);
+  { the same lines in another order is the same screen, not a change of lines }
+  B := Sample;
+  B[1] := A[3];
+  B[3] := A[1];
+  ScreenChangeNote(A, B, Changed);
+  Expect(not Changed, 'lines are compared as a set');
+end;
+
+{ ---- who is at the controls ---- }
+
+procedure TestTakeover;
+var
+  T: TScreenTakeover;
+  Msg: string;
+begin
+  T := Default(TScreenTakeover);
+  { the message that starts a turn is typed before its first request }
+  TakeoverInput(T, 1000);
+  TakeoverRequest(T, 'r1', 1500);
+  Expect(TakeoverAllows(T, 'r1', 1500, Msg) and (Msg = ''),
+         'input from before the turn began is not a takeover');
+  { no input since: every click runs }
+  TakeoverRequest(T, 'r1', 3000);
+  Expect(TakeoverAllows(T, 'r1', 3000, Msg), 'a turn nobody interrupts clicks freely');
+
+  { the person clicks while the turn works the screen }
+  TakeoverInput(T, 5000);
+  TakeoverRequest(T, 'r1', 5200);
+  Expect((not TakeoverAllows(T, 'r1', 5200, Msg)) and (Pos('The person took control', Msg) > 0) and
+         (Pos('Stop here', Msg) > 0) and (Pos('stay paused', Msg) > 0) and (Pos('4 s', Msg) > 0),
+         'the next click is refused, and says so: ' + Msg);
+  TakeoverRequest(T, 'r1', 7000);
+  Expect(not TakeoverAllows(T, 'r1', 7000, Msg), 'still refused inside the quiet period');
+  { they move again: the quiet period starts over }
+  TakeoverInput(T, 8000);
+  TakeoverRequest(T, 'r1', 9500);
+  Expect(not TakeoverAllows(T, 'r1', 9500, Msg),
+         'more input starts the quiet period again (4.5 s after the first, 1.5 s after the last)');
+  TakeoverRequest(T, 'r1', 8000 + ScreenQuietMs - 1);
+  Expect(not TakeoverAllows(T, 'r1', 8000 + ScreenQuietMs - 1, Msg), 'refused to the last millisecond');
+  TakeoverRequest(T, 'r1', 8000 + ScreenQuietMs);
+  Expect(TakeoverAllows(T, 'r1', 8000 + ScreenQuietMs, Msg) and (Msg = ''),
+         'once they have been quiet for the period, the turn clicks again');
+  TakeoverRequest(T, 'r1', 60000);
+  Expect(TakeoverAllows(T, 'r1', 60000, Msg), 'and goes on clicking');
+
+  { input the turn was never told about: its next click is refused even
+    when it comes long after }
+  TakeoverInput(T, 70000);
+  TakeoverRequest(T, 'r1', 90000);
+  Expect((not TakeoverAllows(T, 'r1', 90000, Msg)) and (Pos('20 s ago', Msg) > 0) and
+         (Pos('stay paused', Msg) = 0),
+         'a click long after input it has not heard of is refused once: ' + Msg);
+  TakeoverRequest(T, 'r1', 90500);
+  Expect(TakeoverAllows(T, 'r1', 90500, Msg), 'then, told and with the person quiet, it clicks');
+
+  { the next turn starts clean: the person spoke to it after that input }
+  TakeoverInput(T, 100000);
+  TakeoverRequest(T, 'r2', 100300);
+  Expect(TakeoverAllows(T, 'r2', 100300, Msg), 'a new turn is not paused by what came before it');
+  TakeoverRequest(T, 'r1', 100400);
+  Expect(not TakeoverAllows(T, 'r1', 100400, Msg), 'the turn that was working still is');
+
+  { answering the question a find led to is not taking over }
+  T := Default(TScreenTakeover);
+  TakeoverRequest(T, 'r3', 1000);
+  TakeoverAsking(T, 'r3', 1001);
+  TakeoverInput(T, 3000);                 { the person opens Needs you and clicks Allow }
+  TakeoverRequest(T, 'r3', 3100);
+  Expect(TakeoverAllows(T, 'r3', 3100, Msg), 'the click they just allowed runs: ' + Msg);
+  TakeoverInput(T, 3200);                 { the question is over: this is theirs }
+  TakeoverRequest(T, 'r3', 3300);
+  Expect(not TakeoverAllows(T, 'r3', 3300, Msg), 'input after the question was answered counts again');
+  { a question nobody answered does not switch the pause off for good }
+  T := Default(TScreenTakeover);
+  TakeoverRequest(T, 'r4', 1000);
+  TakeoverAsking(T, 'r4', 1000);
+  TakeoverRequest(T, 'r5', 2000);
+  TakeoverInput(T, 1000 + ScreenAskMaxMs + 5);
+  TakeoverRequest(T, 'r5', 1000 + ScreenAskMaxMs + 10);
+  Expect(not TakeoverAllows(T, 'r5', 1000 + ScreenAskMaxMs + 10, Msg),
+         'an old unanswered question stops excusing input');
+
+  { requests that name no turn: one run until they stop for a while }
+  T := Default(TScreenTakeover);
+  TakeoverRequest(T, '', 1000);
+  TakeoverInput(T, 2000);
+  TakeoverRequest(T, '', 2100);
+  Expect(not TakeoverAllows(T, '', 2100, Msg), 'unnamed requests are paused like a turn');
+  T := Default(TScreenTakeover);
+  TakeoverRequest(T, '', 1000);
+  TakeoverInput(T, 2000);
+  TakeoverRequest(T, '', 2000 + ScreenRunIdleMs + 1);
+  Expect(TakeoverAllows(T, '', 2000 + ScreenRunIdleMs + 1, Msg),
+         'after a long gap they are a new run, and old input is before it');
+end;
+
+procedure TestPointTarget;
+var
+  Nodes: TScreenNodes;
+  R: TScreenRequest;
+  F: Integer;
+  Err: string;
+begin
+  Nodes := Sample;
+  Nodes[1].Disabled := True;
+  R := Default(TScreenRequest);
+  R.Verb := 'point';
+  R.Name := 'Attach';
+  Expect(ScreenFind(Nodes, R, F, Err) and ScreenCheckTarget(Nodes, R, F, Err),
+         'a disabled control can be pointed at: ' + Err);
+  R.Verb := 'click';
+  Expect(ScreenFind(Nodes, R, F, Err) and not ScreenCheckTarget(Nodes, R, F, Err),
+         'and still cannot be clicked');
+  Expect(ParseScreenRequest('{"type":"screen_request","id":"scr-1","client":"d1","run":"t0a-7",' +
+           '"do":"click","args":{"number":4,"numbered":true}}', R) and
+         (R.Run = 't0a-7') and (R.Number = 4) and R.Numbered and (R.Name = ''),
+         'a request carries its run, a number, and the numbered flag');
+end;
+
 begin
   TestParse;
   TestTree;
@@ -260,6 +564,12 @@ begin
   TestFindWindowNarrowing;
   TestCheckTarget;
   TestAnswer;
+  TestNumbered;
+  TestStaleByList;
+  TestStaleById;
+  TestChangeNote;
+  TestTakeover;
+  TestPointTarget;
   if Failures > 0 then
   begin
     WriteLn(Format('client_screen_tests: %d failure(s)', [Failures]));

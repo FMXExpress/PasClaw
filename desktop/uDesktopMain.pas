@@ -582,6 +582,14 @@ type
        refused while it is (SendNeedsAnswer): whichever window or dialog the
        click came through, an agent never gives them. *)
     FScreenActing: Boolean;
+    (* Who is at the controls (PasClaw.Client.Screen): fed every screen
+       request and every real mouse press and key (MouseDown / KeyDown
+       below), so a turn the person interrupts stops clicking. *)
+    FTakeover: TScreenTakeover;
+    { The last numbering a numbered ui_tree gave out, for ui_click by number. }
+    FScreenMarks: TScreenMarks;
+    { Takes the ring or the numbers off the glass again. }
+    FScreenMarkTimer: TTimer;
     FNotifyPending: TStringList;   { Title#1Body, oldest first }
     FNotifyLock: TCriticalSection;
     FNotifySeq: Integer;
@@ -1089,6 +1097,12 @@ type
       const T: TScreenTarget; out Done, Err: string): Boolean;
     procedure ScreenReply(const Id: string; Ok: Boolean; const Text: string);
     function ScreenForbidden(const T: TScreenTarget): string;
+    { What the screen tools draw for the person: a ring round one control
+      (Caption = ''), or a numbered badge on its corner. }
+    procedure ScreenDrawMark(const N: TScreenNode; const Caption: string);
+    procedure ScreenDrawNumbers(const Nodes: TScreenNodes; const Filter: string);
+    procedure ScreenClearMarks(Sender: TObject);
+    procedure ScreenMarksFor(Ms: Integer);
     procedure SendScreenAuto;
     procedure ToggleScreenAuto;
 
@@ -1123,6 +1137,15 @@ type
   protected
     procedure Notification(AComponent: TComponent;
       Operation: TOperation); override;
+  public
+    (* The person's own input, for the takeover pause. Every real mouse
+       press and key on this form comes through these two; what the screen
+       tools do never does -- they call the control's Click and KeyDown
+       directly -- which is how the two are told apart. *)
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState;
+      X, Y: Single); override;
+    procedure KeyDown(var Key: Word; var KeyChar: System.WideChar;
+      Shift: TShiftState); override;
   end;
 
 var
@@ -1814,6 +1837,10 @@ begin
   { This desktop shows the agent its screen: the gateway then offers
     ui_tree / ui_click / ui_type while it is connected. }
   FClient.ScreenAccess := True;
+  { ...and what it does beyond the first three: pointing, numbers, the
+    pause when the person takes over, and whether a click changed anything. }
+  FClient.ScreenCaps := ScreenCapPoint + ',' + ScreenCapNumbers + ',' +
+                        ScreenCapTakeover + ',' + ScreenCapChanged;
   { Where PasClaw is, and its token: see ResolveGateway. }
   ResolveGateway;
   { Always on. Tracing you have to enable is tracing you do not have when
@@ -1895,6 +1922,7 @@ begin
   if FEventTimer <> nil then FEventTimer.Enabled := False;
   if FRunTimer <> nil then FRunTimer.Enabled := False;
   if FChatClock <> nil then FChatClock.Enabled := False;
+  if FScreenMarkTimer <> nil then FScreenMarkTimer.Enabled := False;
 
   { Stop the watchers before the client they read through goes away. }
   StopEventWatch;
@@ -4790,6 +4818,8 @@ var
     Targets[High(Targets)].Kind := Kind;
     Targets[High(Targets)].Ctrl := C;
     Targets[High(Targets)].Win := CurWin;
+    { which control this is, so a number can be told to be still on it }
+    if Kind = stkControl then Nodes[High(Nodes)].Id := NativeUInt(Pointer(C));
   end;
 
   function NodeOf(C: TControl; const Role, Name: string): TScreenNode;
@@ -5111,6 +5141,102 @@ begin
     AddArea('Taskbar', FDesktop.Taskbar);
     Walk(FDesktop.Taskbar);
   end;
+  { What is the person's alone gets no number: see ScreenForbidden. }
+  for I := 0 to High(Nodes) do
+    if (not Nodes[I].IsWindow) and (ScreenForbidden(Targets[I]) <> '') then
+      Nodes[I].PersonOnly := True;
+end;
+
+(* The ring and the numbers. Plain rectangles on the form, over the
+   desktop and everything on it, that take no clicks; found again by their
+   TagString, so nothing has to keep a list of them. Positions are the
+   nodes' own -- the form's coordinates, as AbsoluteRect gives them. *)
+procedure TFormMain.ScreenDrawMark(const N: TScreenNode; const Caption: string);
+var
+  Mark: TRectangle;
+  Letters: TLabel;
+begin
+  Mark := TRectangle.Create(Self);
+  Mark.Parent := Self;
+  Mark.TagString := 'uimark';
+  Mark.HitTest := False;
+  if Caption = '' then
+  begin
+    Mark.SetBounds(N.X - 3, N.Y - 3, N.W + 6, N.H + 6);
+    Mark.Fill.Kind := TBrushKind.None;
+    Mark.Stroke.Thickness := 3;
+    Mark.Stroke.Color := $FFFFB000;
+    Mark.XRadius := 4;
+    Mark.YRadius := 4;
+  end
+  else
+  begin
+    Mark.SetBounds(N.X - 7, N.Y - 7, 22, 16);
+    Mark.Fill.Color := $FFD21F3C;
+    Mark.Stroke.Kind := TBrushKind.None;
+    Mark.XRadius := 8;
+    Mark.YRadius := 8;
+    Letters := TLabel.Create(Self);
+    Letters.Parent := Mark;
+    Letters.Align := TAlignLayout.Client;
+    Letters.StyledSettings := [];
+    Letters.TextSettings.Font.Size := 10;
+    Letters.TextSettings.Font.Style := [TFontStyle.fsBold];
+    Letters.TextSettings.FontColor := TAlphaColors.White;
+    Letters.TextSettings.HorzAlign := TTextAlign.Center;
+    Letters.TextSettings.WordWrap := False;
+    Letters.Text := Caption;
+    Letters.HitTest := False;
+  end;
+  Mark.BringToFront;
+end;
+
+procedure TFormMain.ScreenClearMarks(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FScreenMarkTimer <> nil then FScreenMarkTimer.Enabled := False;
+  for I := ChildrenCount - 1 downto 0 do
+    if (Children[I] is TRectangle) and (TRectangle(Children[I]).TagString = 'uimark') then
+      Children[I].Free;
+end;
+
+procedure TFormMain.ScreenMarksFor(Ms: Integer);
+begin
+  if FScreenMarkTimer = nil then
+  begin
+    FScreenMarkTimer := TTimer.Create(Self);
+    FScreenMarkTimer.OnTimer := ScreenClearMarks;
+  end;
+  FScreenMarkTimer.Enabled := False;
+  FScreenMarkTimer.Interval := Ms;
+  FScreenMarkTimer.Enabled := True;
+end;
+
+procedure TFormMain.ScreenDrawNumbers(const Nodes: TScreenNodes; const Filter: string);
+var
+  Numbers: TScreenNumbers;
+  I: Integer;
+begin
+  ScreenClearMarks(nil);
+  Numbers := ScreenNumberNodes(Nodes, Filter);
+  for I := 0 to High(Numbers) do
+    if Numbers[I] > 0 then ScreenDrawMark(Nodes[I], IntToStr(Numbers[I]));
+  ScreenMarksFor(ScreenBadgesMs);
+end;
+
+procedure TFormMain.MouseDown(Button: TMouseButton; Shift: TShiftState;
+  X, Y: Single);
+begin
+  if not FScreenActing then TakeoverInput(FTakeover, Int64(TThread.GetTickCount));
+  inherited;
+end;
+
+procedure TFormMain.KeyDown(var Key: Word; var KeyChar: System.WideChar;
+  Shift: TShiftState);
+begin
+  if not FScreenActing then TakeoverInput(FTakeover, Int64(TThread.GetTickCount));
+  inherited;
 end;
 
 procedure TFormMain.ScreenReply(const Id: string; Ok: Boolean; const Text: string);
@@ -5308,30 +5434,53 @@ end;
 procedure TFormMain.HandleScreenRequest(const Raw: string);
 var
   R: TScreenRequest;
-  Nodes: TScreenNodes;
+  Nodes, Before: TScreenNodes;
   Targets: TScreenTargets;
-  Found: Integer;
+  Found, I: Integer;
   Done, Err, Id: string;
-  Ok: Boolean;
+  Ok, ByNumber: Boolean;
+  NowMs: Int64;
+  Ctl: TControl;
 begin
   if not ParseScreenRequest(Raw, R) then Exit;
   Id := R.Id;
+  NowMs := Int64(TThread.GetTickCount);
+  TakeoverRequest(FTakeover, R.Run, NowMs);
   try
     ScreenWalk(Nodes, Targets);
     if R.Verb = 'tree' then
     begin
-      ScreenReply(Id, True, ScreenTreeText(Nodes, R.Window));
+      if R.Numbered then
+      begin
+        { the same numbers in the answer and on the glass }
+        ScreenReply(Id, True, ScreenNumberedTreeText(Nodes, FScreenMarks, R.Window));
+        ScreenDrawNumbers(Nodes, R.Window);
+      end
+      else
+        ScreenReply(Id, True, ScreenTreeText(Nodes, R.Window));
       Exit;
     end;
-    if (R.Verb <> 'find') and (R.Verb <> 'click') and (R.Verb <> 'type') then
+    if (R.Verb <> 'find') and (R.Verb <> 'click') and (R.Verb <> 'type') and
+       (R.Verb <> 'point') then
     begin
       ScreenReply(Id, False, 'This desktop does not know "' + R.Verb + '".');
       Exit;
     end;
-    if not ScreenFind(Nodes, R, Found, Err) or
+    if not ScreenLocate(Nodes, R, FScreenMarks, Found, Err) or
        not ScreenCheckTarget(Nodes, R, Found, Err) then
     begin
       ScreenReply(Id, False, Err);
+      Exit;
+    end;
+    { point: a ring round the one control, and nothing touched }
+    if R.Verb = 'point' then
+    begin
+      ScreenClearMarks(nil);
+      ScreenDrawMark(Nodes[Found], '');
+      ScreenMarksFor(ScreenPointMs);
+      ScreenReply(Id, True, 'Pointing at ' + ScreenNodeLabel(Nodes[Found]) +
+        ': it is highlighted on the desktop for ' +
+        IntToStr(ScreenPointMs div 1000) + ' s. Nothing was clicked.');
       Exit;
     end;
     Err := ScreenForbidden(Targets[Found]);
@@ -5340,12 +5489,47 @@ begin
       ScreenReply(Id, False, Err);
       Exit;
     end;
+    { The person is at the controls: nothing is clicked, and they are not
+      asked about a click that would be refused. }
+    if not TakeoverAllows(FTakeover, R.Run, NowMs, Err) then
+    begin
+      ScreenReply(Id, False, Err);
+      Exit;
+    end;
     { find: which one control the name means, so the question can name it }
     if R.Verb = 'find' then
     begin
+      TakeoverAsking(FTakeover, R.Run, NowMs);
       ScreenReply(Id, True, ScreenNodeLabel(Nodes[Found]));
       Exit;
     end;
+    (* A click lands on its window first, as one with the mouse does. That
+       is not the change the click is asked about, so the "before" is read
+       after it. *)
+    if (Targets[Found].Kind = stkControl) and (Targets[Found].Win <> nil) and
+       (FDesktop.ActiveWindow <> Targets[Found].Win) then
+    begin
+      Ctl := Targets[Found].Ctrl;
+      FDesktop.ActivateWindow(Targets[Found].Win);
+      ScreenWalk(Nodes, Targets);
+      Found := -1;
+      for I := 0 to High(Targets) do
+        if (Targets[I].Kind = stkControl) and (Targets[I].Ctrl = Ctl) then
+        begin
+          Found := I;
+          Break;
+        end;
+      if Found < 0 then
+      begin
+        ScreenReply(Id, False, 'The control went away as its window came ' +
+                               'forward. Read the screen again.');
+        Exit;
+      end;
+    end;
+    Before := Nodes;
+    ByNumber := R.Number > 0;
+    { the numbers were for the screen as it was }
+    ScreenClearMarks(nil);
     FScreenActing := True;
     try
       if R.Verb = 'type' then
@@ -5385,9 +5569,22 @@ begin
     var
       After: TScreenNodes;
       AfterT: TScreenTargets;
+      Changed: Boolean;
+      Note, Tree, Filter: string;
     begin
       ScreenWalk(After, AfterT);
-      ScreenReply(Id, True, Done + #10#10 + ScreenTreeText(After));
+      { did it change anything: the list before against the list now }
+      Note := ScreenChangeNote(Before, After, Changed);
+      if ByNumber then
+      begin
+        { a click by number gets the new numbers at once }
+        Filter := FScreenMarks.Filter;
+        Tree := ScreenNumberedTreeText(After, FScreenMarks, Filter);
+        ScreenDrawNumbers(After, Filter);
+      end
+      else
+        Tree := ScreenTreeText(After);
+      ScreenReply(Id, True, Done + #10 + Note + #10#10 + Tree);
     end);
 end;
 

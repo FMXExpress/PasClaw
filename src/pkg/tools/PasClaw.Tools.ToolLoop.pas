@@ -384,6 +384,14 @@ function CurrentDispatchSessionKey: string;
    of holding the turn until that work is done. *)
 function CurrentDispatchCancelled: Boolean;
 
+(* A name for the turn (one RunToolLoop) whose dispatch is in flight on the
+   calling thread: the same for every call that turn makes, different for
+   the next turn and after a restart. '' outside a tool loop's dispatch.
+   The desktop's screen tools send it with each request, so the desktop
+   can tell the person's input before a turn began working its screen
+   from input while it is. *)
+function CurrentDispatchTurnId: string;
+
 (* Ask the operator about the call dispatching on this thread, exactly as a
    permissions "ask" rule would -- the same question, the same "allow for
    this session" memory (keyed by tool and resource), the same refusals --
@@ -579,6 +587,7 @@ implementation
 
 uses
   SyncObjs,                 { TCriticalSection -- TDispatchTurn's counters }
+  DateUtils,                { MilliSecondOfTheDay -- a turn's id }
   PasClaw.Logger,
   PasClaw.JSON,
   PasClaw.Hashline,
@@ -639,16 +648,25 @@ type
     FCounts: TStringList;    { Key=count, guarded by FLock: parallel workers bump it }
   public
     Hist: ^TMessageArray;
+    Id: string;              { CurrentDispatchTurnId }
     constructor Create;
     destructor Destroy; override;
     function Bump(const Key: string): Integer;
   end;
+
+var
+  GTurnSeq: Integer = 0;
 
 constructor TDispatchTurn.Create;
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FCounts := TStringList.Create;
+  { The millisecond of the day keeps a restarted process's turns apart
+    from the ones a desktop may still remember. }
+  { AtomicIncrement is dcc64's intrinsic; FPC spells it InterlockedIncrement. }
+  Id := 't' + IntToHex(MilliSecondOfTheDay(Now) and $FFFFFF, 6) + '-' +
+        IntToStr({$IFDEF FPC}InterlockedIncrement(GTurnSeq){$ELSE}AtomicIncrement(GTurnSeq){$ENDIF});
 end;
 
 destructor TDispatchTurn.Destroy;
@@ -1062,6 +1080,12 @@ begin
   except
     Result := False;
   end;
+end;
+
+function CurrentDispatchTurnId: string;
+begin
+  if GDispatchingTurn = nil then Result := ''
+  else Result := GDispatchingTurn.Id;
 end;
 
 function CurrentDispatchHistory(out Hist: TMessageArray): Boolean;
