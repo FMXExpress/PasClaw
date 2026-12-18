@@ -1252,6 +1252,9 @@ type
     procedure DictStop(Transcribe: Boolean);
     { Nothing is set up to speak or listen with: offer the web UI's Voice step. }
     procedure OfferVoiceSetup(const Why: string);
+    procedure OfferSpeechModel(const Why: string);
+    function SttAsk(Client: THTTPClient; const Base: string; const Headers: TNetHeaders;
+      out Ready, Busy: Boolean; out Name, Title, Note: string; out MB: Integer): Boolean;
     procedure OpenVoiceSetupInBrowser;
     procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
     procedure SpeechStop;
@@ -36966,6 +36969,123 @@ begin
     OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/?setup=studio&step=voice'));
 end;
 
+function TMasterDetailForm.SttAsk(Client: THTTPClient; const Base: string;
+  const Headers: TNetHeaders; out Ready, Busy: Boolean; out Name, Title, Note: string;
+  out MB: Integer): Boolean;
+{ GET /v1/stt: whether something listens, whether a model is downloading,
+  and the download the gateway suggests when nothing does. }
+var
+  Resp: IHTTPResponse;
+  Root: TJSONValue;
+begin
+  Result := False;
+  Ready := False; Busy := False; Name := ''; Title := ''; Note := ''; MB := 0;
+  Resp := Client.Get(ComposeUrl(Base, '/v1/stt'), nil, Headers);
+  Root := TJSONObject.ParseJSONValue(Resp.ContentAsString(TEncoding.UTF8));
+  try
+    if not (Root is TJSONObject) then Exit;
+    Ready := TJSONObject(Root).GetValue('available') is TJSONTrue;
+    Busy := TJSONObject(Root).GetValue('downloading') is TJSONTrue;
+    Name := JsonAsString(TJSONObject(Root), 'suggest_name');
+    Title := JsonAsString(TJSONObject(Root), 'suggest_title');
+    MB := TJSONObject(Root).GetValue<Integer>('suggest_mb', 0);
+    Note := JsonAsString(TJSONObject(Root), 'download_error');
+    if Note = '' then Note := JsonAsString(TJSONObject(Root), 'download_step');
+    Result := True;
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.OfferSpeechModel(const Why: string);
+(* Nothing listens yet. Ask the gateway what it would download to change
+   that and offer it: on yes the download is started and watched, and the
+   status line says when the Mic button will work. With nothing suggested,
+   or on no, the way to voice setup is offered as before. *)
+var
+  Base, Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      Headers: TNetHeaders;
+      Resp: IHTTPResponse;
+      Body: TStringStream;
+      Name, Title, Err, Note: string;
+      MB, Tries, Answer: Integer;
+      Ready, Busy: Boolean;
+    begin
+      Name := ''; Title := ''; Err := ''; Note := ''; MB := 0; Answer := mrCancel;
+      Ready := False; Busy := False;
+      Headers := nil;
+      AddHeader(Headers, 'Accept', 'application/json');
+      AddHeader(Headers, 'Content-Type', 'application/json');
+      if Token <> '' then AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+      Client := THTTPClient.Create;
+      try
+        Client.ConnectionTimeout := 10000;
+        Client.ResponseTimeout := 30000;
+        try
+          SttAsk(Client, Base, Headers, Ready, Busy, Name, Title, Note, MB);
+        except
+          on E: Exception do Name := '';
+        end;
+        if Name = '' then
+        begin
+          TThread.Queue(nil, procedure begin OfferVoiceSetup(Why); end);
+          Exit;
+        end;
+        TThread.Synchronize(nil,
+          procedure
+          begin
+            Answer := TDialogServiceSync.MessageDialog('Dictation has nothing to listen with yet.' +
+              sLineBreak + sLineBreak + Title + ' (' + IntToStr(MB) + ' MB) runs on the PasClaw ' +
+              'machine, so recordings stay there. Download it now?' + sLineBreak + sLineBreak +
+              '(No opens voice setup, which has the other ways.)', TMsgDlgType.mtConfirmation,
+              [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo, TMsgDlgBtn.mbCancel], TMsgDlgBtn.mbYes, 0);
+            if Answer = mrYes then SetStatus('downloading ' + Title + ' for dictation...')
+            else if Answer = mrNo then OpenVoiceSetupInBrowser;
+          end);
+        if Answer <> mrYes then Exit;
+        try
+          Body := TStringStream.Create('{"name":"' + Name + '"}', TEncoding.UTF8);
+          try
+            Resp := Client.Post(ComposeUrl(Base, '/v1/stt/model'), Body, nil, Headers);
+          finally
+            Body.Free;
+          end;
+          if not IsHttpOk(Resp.StatusCode) and (Resp.StatusCode <> 409) then
+            Err := Format('the gateway answered %d', [Resp.StatusCode]);
+          Ready := False;
+          Tries := 0;
+          { up to half an hour, asked every two seconds }
+          while (Err = '') and (Tries < 900) do
+          begin
+            Sleep(2000);
+            Inc(Tries);
+            if not SttAsk(Client, Base, Headers, Ready, Busy, Name, Title, Note, MB) then Continue;
+            if Ready or not Busy then Break;
+            TThread.Queue(nil, procedure begin SetStatus('downloading ' + Title + ': ' + Note); end);
+          end;
+          if (Err = '') and not Ready then Err := Note;
+        except
+          on E: Exception do Err := E.Message;
+        end;
+      finally
+        Client.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if Err = '' then SetStatus(Title + ' is downloaded: the Mic button works now')
+          else SetStatus('the speech model was not downloaded: ' + Err);
+        end);
+    end);
+end;
+
 procedure TMasterDetailForm.OpenVoiceSetupInBrowser;
 begin
   OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/?setup=studio&step=voice'));
@@ -37102,7 +37222,7 @@ begin
           if Err <> '' then
           begin
             SetStatus('could not dictate: ' + Err);
-            if NeedsSetup then OfferVoiceSetup('Dictation is not set up yet. ' + Err);
+            if NeedsSetup then OfferSpeechModel('Dictation is not set up yet. ' + Err);
             Exit;
           end;
           if (Text_ <> '') and (FPromptMemo <> nil) then

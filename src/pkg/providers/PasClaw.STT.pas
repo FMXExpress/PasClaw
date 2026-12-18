@@ -388,6 +388,21 @@ begin
     end;
     O.PutArray('models', A);
     { Parakeet and Moonshine: the one in use, what is downloaded or downloading }
+    (* nothing listens and nothing was chosen: the one download that makes
+       it work, for a client to offer instead of sending the person to
+       setup -- the smallest Whisper model, which needs nothing else *)
+    if (not St.Available) and (St.Setting = '') then
+    begin
+      M := TJsonObject.Create;
+      M.PutStr('name', Catalog[0].Name);
+      M.PutStr('title', 'Whisper ' + Catalog[0].Name);
+      M.PutInt('mb', Catalog[0].MB);
+      O.PutObject('suggest', M);
+      { the same, flat, for clients that read one level }
+      O.PutStr('suggest_name', Catalog[0].Name);
+      O.PutStr('suggest_title', 'Whisper ' + Catalog[0].Name);
+      O.PutInt('suggest_mb', Catalog[0].MB);
+    end;
     O.PutStr('sherpa_model', St.SherpaModel);
     O.PutStr('sherpa_model_setting', LowerCase(Trim(S.SherpaModel)));
     Sh := TJsonObject.Create;
@@ -408,6 +423,9 @@ begin
       D.PutStr ('model',  DlName);
       D.PutStr ('step',   DlStep);
       D.PutStr ('error',  DlError);
+      O.PutBool('downloading', DlActive);
+      O.PutStr ('download_step', DlStep);
+      O.PutStr ('download_error', DlError);
     finally
       Lock.Release;
     end;

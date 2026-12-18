@@ -107,7 +107,8 @@ const replicate = http.createServer((req, res) => {
     await page.fill("#m", "how did the build go?");
     await page.press("#m", "Enter");
     const row = page.locator("#chat .row.a, .row.a").last();
-    await until(async () => /Nothing else to do/.test(await row.textContent()), "the reply");
+    /* generous: under a full parallel test run the first reply has taken over 15 s */
+    await until(async () => /Nothing else to do/.test(await row.textContent()), "the reply", 60000);
     const btn = row.locator(".msg-actions button", { hasText: /^(speak|stop|…|no voice)$/ });
     await until(async () => (await btn.count()) === 1, "the speak button on the reply");
     if ((await page.locator(".row.u .msg-actions button", { hasText: "speak" }).count()) !== 0) fail("a user turn has a speak button");

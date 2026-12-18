@@ -100,10 +100,15 @@ async function dictate(page, ms) {
     const why = await page.getAttribute("#dictate-btn", "title");
     if (end !== "No dictation" || !/Whisper model/.test(why) || !/Replicate API key/.test(why)) fail("nothing set up: " + end + " / " + why);
     if ((await page.inputValue("#m")) !== "" || hits.length) fail("nothing set up, yet something was transcribed");
-    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup opening on the Voice step");
+    /* a question above the box, with the way to everything else: setup's Voice step */
+    await until(() => page.isVisible("#voice-ask .ask-card"), "the question about downloading a model");
+    if (await page.isVisible("#onboard-overlay")) fail("setup should not open by itself any more");
+    await page.locator("#voice-ask .ask-card button", { hasText: "Other options" }).click();
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "Other options opening setup on the Voice step");
     await until(async () => /Whisper model/.test(await page.textContent("#onboard-err")) && (await page.isVisible("#ob-stt-get")),
       "setup saying what is missing and offering the model download");
-    ok("nothing set up: the button says No dictation with the gateway's reason, and setup opens on Voice with the model download");
+    if (await page.isVisible("#voice-ask")) fail("the question should close when setup opens");
+    ok("nothing set up: the button says No dictation with the gateway's reason, a question offers the download, and Other options opens setup on Voice");
 
     /* ---- Replicate ---- */
     const B = await startGateway("replicate", { stt: { engine: "replicate" }, tts: { replicate_api_key: RKEY } }); gws.push(B);
