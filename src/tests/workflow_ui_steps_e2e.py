@@ -329,8 +329,8 @@ def main():
             fail("a control that never shows should time out by name: %d %r" % (st, j))
         if desk.did("type") or len(j.get("nodes", [])) != 1:
             fail("nothing after a timed-out wait_for runs: %r" % j)
-        if len(desk.did("tree")) != 100:
-            fail("2000 ms at 20 ms is 100 looks, got %d" % len(desk.did("tree")))
+        if len(desk.did("tree")) != 101:
+            fail("2000 ms at 20 ms is 101 looks (one at the start, one after each 20 ms), got %d" % len(desk.did("tree")))
         ok("wait_for times out as a failed step: " + j["error"])
 
         # 5. expect fails the run with the author's message.

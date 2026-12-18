@@ -182,8 +182,16 @@ begin
   CheckHas(Err, 'node "w" (wait_for) failed', 'wait_for timeout: the step is named');
   CheckHas(Err, 'timed out after 30 ms waiting for button "OK" in window "New Project" to appear',
     'wait_for timeout: the message names what it waited for');
-  Check(GTreeCalls = 3, Format('wait_for timeout: 3 looks in 30 ms at 10 ms, got %d', [GTreeCalls]));
+  Check(GTreeCalls = 4, Format('wait_for timeout: 4 looks in 30 ms at 10 ms (0, 10, 20, 30), got %d', [GTreeCalls]));
   Check((Length(Res) = 1) and (not Res[0].Ok), 'wait_for timeout: a failed step result');
+  { an interval as long as the timeout still waits it out: a control that
+    appears meanwhile is seen at the last look }
+  ResetDesktop;
+  GAppearAt := 2;
+  Check(Run(OneNode('{"id":"w","tool":"wait_for","args":{"name":"OK","role":"button",' +
+    '"window":"New Project","exact":true,"interval_ms":40,"timeout_ms":40}}'), '{}', Res, Err),
+    'wait_for: interval = timeout still looks again after waiting (' + Err + ')');
+  Check(GTreeCalls = 2, Format('wait_for: interval = timeout is two looks, got %d', [GTreeCalls]));
   { "OK then" in the other window is a partial match: without exact it counts }
   ResetDesktop;
   Check(Run(OneNode('{"id":"w","tool":"wait_for","args":{"name":"OK","role":"button",' +
@@ -417,6 +425,13 @@ begin
   M.Name := 'total'; M.Role := 'edit';
   Check(UiTreeMatch(TreeText, M, Seen, Val) = WorkflowUiPresent, 'match: name ignores case');
   Check(Val = 'a "b" c', 'match: an escaped quote in a value is read back: ' + Val);
+  { a value of several lines: the screen writes the break as \n }
+  GTotal := 'one\ntwo';
+  M.HasEquals := True; M.Equals := 'one' + #10 + 'two';
+  Check(UiTreeMatch(TreeText, M, Seen, Val) = WorkflowUiPresent, 'match: equals with a line break in it');
+  M.HasEquals := False; M.HasContains := True; M.Contains := 'e' + #13#10 + 't';
+  Check(UiTreeMatch(TreeText, M, Seen, Val) = WorkflowUiPresent, 'match: contains across a line break');
+  M.HasContains := False;
   M.Window := 'projects';
   Check((UiTreeMatch(TreeText, M, Seen, Val) = WorkflowUiPresent) and (Val = 'other window'),
     'match: the window narrows it: ' + Val);

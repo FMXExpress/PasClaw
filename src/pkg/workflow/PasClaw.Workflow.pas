@@ -945,6 +945,16 @@ begin
   CallsTool := WorkflowUiTreeTool;
 end;
 
+(* A value as the screen writes it: the desktop puts a line break in a
+   value as the two characters \n (ClipValue in PasClaw.Client.Screen), so
+   text with real line breaks is compared in that form. *)
+function UiScreenText(const S: string): string;
+begin
+  Result := StringReplace(S, #13#10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '\n', [rfReplaceAll]);
+end;
+
 { Text from Line[P] on, which is an opening quote: up to the closing one,
   \" read as a quote (as the desktop writes a name). P ends past it. }
 function ReadUiQuoted(const Line: string; var P: Integer): string;
@@ -1022,8 +1032,8 @@ begin
       { the control is there; does it hold what was asked for? A text box's
         value, else the name (a label's text is its name). }
       if HasValue then Subject := Value else Subject := Name;
-      if (M.HasEquals and (Subject <> M.Equals)) or
-         (M.HasContains and (Pos(M.Contains, Subject) = 0)) then
+      if (M.HasEquals and (Subject <> UiScreenText(M.Equals))) or
+         (M.HasContains and (Pos(UiScreenText(M.Contains), Subject) = 0)) then
       begin
         if Seen = '' then begin Seen := Trim(SL[i]); SeenValue := Subject; end;
         Continue;
@@ -1279,7 +1289,7 @@ const
   MAX_POLLS = 100000;
 var
   PollArgs, PText, PJSON, CErr, Status, Seen, SeenValue, Want: string;
-  Elapsed, Polls: Integer;
+  Elapsed, Polls, Nap: Integer;
   Found: TJsonObject;
 begin
   Result := False;
@@ -1317,10 +1327,15 @@ begin
         Exit(True);
       end;
       FinalText := PText;   { the screen as last read, for whoever debugs it }
-      if not A.Once then Inc(Elapsed, A.IntervalMs);
+      { time counts once it has been waited: the last look comes when the
+        whole timeout has passed, however long the interval }
       if A.Once or (Elapsed >= A.TimeoutMs) then
       begin Err := UiFailText(A, Want, Seen, SeenValue, Elapsed); Exit; end;
-      Sleep(A.IntervalMs);
+      Nap := A.IntervalMs;
+      if Nap > A.TimeoutMs - Elapsed then Nap := A.TimeoutMs - Elapsed;
+      if Nap < 1 then Nap := 1;
+      Sleep(Nap);
+      Inc(Elapsed, Nap);
       Continue;
     end;
     if not ResolveArgs(A.PollArgsJSON, InputsJSON, CreateJSON, Prior, PollArgs, Err) then Exit;
