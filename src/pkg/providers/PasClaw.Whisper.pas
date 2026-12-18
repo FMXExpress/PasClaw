@@ -69,11 +69,14 @@ type
     FSuppress: array of Boolean;       { by id }
     FBeginSuppress: array of Integer;
     FMaxTokens: Integer;
+    FCached: Boolean;                  { the decoder is the merged one }
+    FLayers, FHeads, FDModel: Integer;
     procedure LoadVocab;
     procedure LoadConfig;
     function LangToken(const Language: string): Integer;
     function DecodeChunk(const Mel: TSamples; const Language: string;
       Translate: Boolean): RawByteString;
+    function PickToken(const Logits: TORTValue; First: Boolean): Integer;
   public
     (* Dir: the model folder. Raises EWhisper when a file it needs is not
        there. Nothing is loaded until the first use (or Load). *)
@@ -89,7 +92,18 @@ type
     property Dir: string read FDir;
     property Multilingual: Boolean read FMultilingual;
     property MelBins: Integer read FMels;
+    { decoding keeps what it worked out between words (the merged decoder) }
+    property Cached: Boolean read FCached;
   end;
+
+type
+  TWhisperCuts = array of Integer;
+
+(* Where a recording is cut into stretches of at most MaxLen samples, each
+   cut at the quietest tenth of a second in the last third of its stretch,
+   so a cut falls in a pause and not in a word. Returns the sample each
+   stretch starts at (the first is 0). *)
+function WhisperChunkStarts(const Samples: TSamples; MaxLen: Integer): TWhisperCuts;
 
 (* Whether Dir holds a model this unit can run; Why says what is missing. *)
 function WhisperModelUsable(const Dir: string; out Why: string): Boolean;
@@ -139,8 +153,19 @@ begin
     'encoder_model_int8.onnx', 'encoder_model_q4.onnx', 'encoder_model_fp16.onnx']);
 end;
 
+(* The merged decoder: one file that decodes with or without the cache of
+   what it already worked out. With it each new word costs one small step;
+   without it every word re-reads all the words before it. *)
+function MergedDecoderFile(const Dir: string): string;
+begin
+  Result := FirstExisting(Dir, ['decoder_model_merged.onnx', 'decoder_model_merged_quantized.onnx',
+    'decoder_model_merged_int8.onnx', 'decoder_model_merged_q4.onnx', 'decoder_model_merged_fp16.onnx']);
+end;
+
 function DecoderFile(const Dir: string): string;
 begin
+  Result := MergedDecoderFile(Dir);
+  if Result <> '' then Exit;
   Result := FirstExisting(Dir, ['decoder_model.onnx', 'decoder_model_quantized.onnx',
     'decoder_model_int8.onnx', 'decoder_model_q4.onnx', 'decoder_model_fp16.onnx']);
 end;
@@ -506,6 +531,7 @@ begin
     raise EWhisper.Create('Whisper model at ' + FDir + ': ' + Why);
   FEncPath := EncoderFile(FDir);
   FDecPath := DecoderFile(FDir);
+  FCached := (FDecPath <> '') and (FDecPath = MergedDecoderFile(FDir));
 end;
 
 destructor TWhisperModel.Destroy;
@@ -626,6 +652,7 @@ var
 
 begin
   FMels := 80;
+  FLayers := 0; FHeads := 0; FDModel := 0;
   VocabSize := 0;
   FMaxTokens := 448;
   Cfg := ReadJsonFile(IncludeTrailingPathDelimiter(FDir) + 'config.json');
@@ -634,6 +661,9 @@ begin
     FMels := Cfg.GetInt('num_mel_bins', 80);
     VocabSize := Cfg.GetInt('vocab_size', 0);
     FMaxTokens := Cfg.GetInt('max_target_positions', 448);
+    FLayers := Cfg.GetInt('decoder_layers', 0);
+    FHeads := Cfg.GetInt('decoder_attention_heads', 0);
+    FDModel := Cfg.GetInt('d_model', 0);
   finally
     Cfg.Free;
   end;
@@ -772,19 +802,61 @@ begin
   end;
 end;
 
+(* The most likely next token in a decoder answer's last position, leaving
+   out the ones Whisper is told never to say. -1 when there is none. *)
+function TWhisperModel.PickToken(const Logits: TORTValue; First: Boolean): Integer;
+var
+  Shape: TArray<Int64>;
+  T: TORTTensor<Single>;
+  Vocab, Base, I, B: Integer;
+  BestV, V: Single;
+begin
+  Shape := Logits.GetTensorTypeAndShapeInfo.GetShape;   { [1, n, vocab] }
+  if Length(Shape) <> 3 then raise EWhisper.Create('the decoder output has an unexpected shape');
+  Vocab := Shape[2];
+  T := TORTTensor<Single>.FromValue(Logits);
+  Base := (Shape[1] - 1) * Vocab;
+  Result := -1;
+  BestV := 0;
+  for I := 0 to Vocab - 1 do
+  begin
+    if (I < Length(FSuppress)) and FSuppress[I] then Continue;
+    if First then
+    begin
+      B := 0;
+      while (B < Length(FBeginSuppress)) and (FBeginSuppress[B] <> I) do Inc(B);
+      if B < Length(FBeginSuppress) then Continue;
+    end;
+    V := T.Index1[Base + I];
+    if (Result < 0) or (V > BestV) then
+    begin
+      Result := I;
+      BestV := V;
+    end;
+  end;
+end;
+
 function TWhisperModel.DecodeChunk(const Mel: TSamples; const Language: string;
   Translate: Boolean): RawByteString;
+const
+  PresentPrefix = 'present.';
+  PastPrefix = 'past_key_values.';
 var
-  Feat, Hidden, Logits: TORTTensor<Single>;
+  Feat: TORTTensor<Single>;
+  Empty: TORTTensor<Single>;
+  Flag: TORTTensor<Boolean>;
   Ids: TORTTensor<Int64>;
+  Hidden: TORTTensor<Single>;
   Inputs, Outputs: TORTNameValueList;
-  Shape: TArray<Int64>;
+  Shape, Rev: TArray<Int64>;
   Tokens: array of Int64;
-  I, N, Prompt, Step, Best, Vocab, Base, Limit, B: Integer;
+  I, N, Prompt, Step, Best, Limit, L, K, P: Integer;
   HidLen, HidDim: Int64;
-  BestV, V: Single;
-  EncVal: TORTValue;
-  First: Boolean;
+  Key, Name: string;
+  UseCache: Boolean;
+  { what the decoder keeps between words: copies, by input name }
+  PastNames: array of string;
+  PastT: array of TORTTensor<Single>;
 begin
   Result := '';
   { [1, mels, 3000]: the binding takes the shape reversed }
@@ -793,12 +865,13 @@ begin
   Inputs.Add('input_features', Feat.ToValue);
   Outputs := FEnc.Run(Inputs);
   if Outputs.Count = 0 then raise EWhisper.Create('the encoder returned nothing');
-  EncVal := Outputs.Values[0];
-  Shape := EncVal.GetTensorTypeAndShapeInfo.GetShape;      { [1, 1500, dim] }
+  Shape := Outputs.Values[0].GetTensorTypeAndShapeInfo.GetShape;      { [1, 1500, dim] }
   if Length(Shape) <> 3 then raise EWhisper.Create('the encoder output has an unexpected shape');
   HidLen := Shape[1];
   HidDim := Shape[2];
-  Hidden := TORTTensor<Single>.FromValue(EncVal);
+  (* a copy of our own: a value one run returned is not safe to hand to
+     the next run through this binding *)
+  Hidden := TORTTensor<Single>.FromValue(Outputs.Values[0]);
 
   SetLength(Tokens, 0);
   if FMultilingual then
@@ -817,42 +890,85 @@ begin
   end;
   Prompt := Length(Tokens);
   Limit := FMaxTokens div 2;          { 224 text tokens for 30 s, as the reference }
+  UseCache := FCached and (FLayers > 0) and (FHeads > 0) and (FDModel > 0);
+  SetLength(PastNames, 0);
+  SetLength(PastT, 0);
 
   for Step := 0 to Limit - 1 do
   begin
     N := Length(Tokens);
-    Ids := TORTTensor<Int64>.Create([N, 1]);
-    for I := 0 to N - 1 do Ids.Index1[I] := Tokens[I];
     Inputs := Default(TORTNameValueList);
+    if UseCache and (Step > 0) then
+    begin
+      (* only the newest token: the rest is in what the decoder kept *)
+      Ids := TORTTensor<Int64>.Create([1, 1]);
+      Ids.Index1[0] := Tokens[N - 1];
+    end
+    else
+    begin
+      Ids := TORTTensor<Int64>.Create([N, 1]);
+      for I := 0 to N - 1 do Ids.Index1[I] := Tokens[I];
+    end;
     Inputs.Add('input_ids', Ids.ToValue);
     Hidden.Shape := [HidDim, HidLen, 1];
     Inputs.Add('encoder_hidden_states', Hidden.ToValue);
+    if UseCache then
+    begin
+      Flag := TORTTensor<Boolean>.Create([1]);
+      Flag.Index1[0] := Step > 0;
+      Inputs.Add('use_cache_branch', Flag.ToValue);
+      if Step = 0 then
+      begin
+        (* nothing kept yet: empty tensors of the right shape,
+           [1, heads, 0, dim / heads] *)
+        for L := 0 to FLayers - 1 do
+          for K := 0 to 3 do
+          begin
+            Empty := TORTTensor<Single>.Create([FDModel div FHeads, 0, FHeads, 1]);
+            case K of
+              0: Name := 'decoder.key';
+              1: Name := 'decoder.value';
+              2: Name := 'encoder.key';
+            else
+              Name := 'encoder.value';
+            end;
+            Inputs.Add(ortstring(PastPrefix + IntToStr(L) + '.' + Name), Empty.ToValue);
+          end;
+      end
+      else
+        for I := 0 to High(PastT) do Inputs.Add(ortstring(PastNames[I]), PastT[I].ToValue);
+    end;
     Outputs := FDec.Run(Inputs);
     if Outputs.Count = 0 then raise EWhisper.Create('the decoder returned nothing');
-    Shape := Outputs.Values[0].GetTensorTypeAndShapeInfo.GetShape;   { [1, n, vocab] }
-    if Length(Shape) <> 3 then raise EWhisper.Create('the decoder output has an unexpected shape');
-    Vocab := Shape[2];
-    Logits := TORTTensor<Single>.FromValue(Outputs.Values[0]);
-    Base := (N - 1) * Vocab;
-    First := Step = 0;
-    Best := -1;
-    BestV := 0;
-    for I := 0 to Vocab - 1 do
+    if UseCache then
     begin
-      if (I < Length(FSuppress)) and FSuppress[I] then Continue;
-      if First then
+      (* keep what it worked out: the words so far from every step, what
+         it read of the audio from the first step only (later steps hand
+         that back empty) *)
+      for I := 0 to Outputs.Count - 1 do
       begin
-        B := 0;
-        while (B < Length(FBeginSuppress)) and (FBeginSuppress[B] <> I) do Inc(B);
-        if B < Length(FBeginSuppress) then Continue;
+        Key := string(Outputs.Keys[I]);
+        if Copy(Key, 1, Length(PresentPrefix)) <> PresentPrefix then Continue;
+        if (Step > 0) and (Pos('.encoder.', Key) > 0) then Continue;
+        Name := PastPrefix + Copy(Key, Length(PresentPrefix) + 1, MaxInt);
+        P := 0;
+        while (P < Length(PastNames)) and (PastNames[P] <> Name) do Inc(P);
+        if P = Length(PastNames) then
+        begin
+          SetLength(PastNames, P + 1);
+          SetLength(PastT, P + 1);
+          PastNames[P] := Name;
+        end;
+        Shape := Outputs.Values[I].GetTensorTypeAndShapeInfo.GetShape;
+        SetLength(Rev, Length(Shape));
+        for K := 0 to High(Shape) do Rev[K] := Shape[High(Shape) - K];
+        PastT[P] := TORTTensor<Single>.FromValue(Outputs.Values[I]);
+        PastT[P].Shape := Rev;
       end;
-      V := Logits.Index1[Base + I];
-      if (Best < 0) or (V > BestV) then
-      begin
-        Best := I;
-        BestV := V;
-      end;
+      if Length(PastT) <> FLayers * 4 then
+        raise EWhisper.Create('the decoder did not hand back what it keeps between words');
     end;
+    Best := PickToken(Outputs.Values[0], Step = 0);
     if (Best < 0) or (Best = FEot) then Break;
     SetLength(Tokens, N + 1);
     Tokens[N] := Best;
@@ -866,12 +982,52 @@ begin
       Result := Result + FVocab[Tokens[I]];
 end;
 
+function WhisperChunkStarts(const Samples: TSamples; MaxLen: Integer): TWhisperCuts;
+var
+  Total, Frame, Start, From_, Until_, Best, N, I, J: Integer;
+  E, BestE: Double;
+begin
+  SetLength(Result, 1);
+  Result[0] := 0;
+  Total := Length(Samples);
+  Frame := WhisperSampleRate div 10;
+  if MaxLen < Frame * 3 then Exit;
+  Start := 0;
+  N := 1;
+  while Total - Start > MaxLen do
+  begin
+    From_ := Start + (MaxLen div 3) * 2;
+    Until_ := Start + MaxLen - Frame;
+    Best := Until_;
+    BestE := -1;
+    I := From_;
+    while I <= Until_ do
+    begin
+      E := 0;
+      for J := I to I + Frame - 1 do E := E + Abs(Samples[J]);
+      { on a tie the later one: fewer, longer stretches }
+      if (BestE < 0) or (E <= BestE) then
+      begin
+        BestE := E;
+        Best := I + Frame div 2;
+      end;
+      Inc(I, Frame);
+    end;
+    Start := Best;
+    SetLength(Result, N + 1);
+    Result[N] := Start;
+    Inc(N);
+  end;
+end;
+
 function TWhisperModel.Transcribe(const Samples: TSamples; const Language: string;
   Translate: Boolean): string;
 var
-  Offset, I: Integer;
+  Offset, Stop, I, C: Integer;
   Bytes, Piece: RawByteString;
   Peak: Single;
+  Cuts: TWhisperCuts;
+  Part: TSamples;
 begin
   Result := '';
   if Length(Samples) = 0 then Exit;
@@ -879,24 +1035,23 @@ begin
   FLock.Acquire;
   try
     Bytes := '';
-    Offset := 0;
-    while Offset < Length(Samples) do
+    (* Whisper takes 30 seconds at a time. A longer recording goes to it in
+       stretches cut at pauses, each on its own: a fixed 30-second grid cut
+       words in two. *)
+    Cuts := WhisperChunkStarts(Samples, WhisperChunkSamples);
+    for C := 0 to High(Cuts) do
     begin
-      { a silent window has nothing in it, and Whisper invents words for one }
+      Offset := Cuts[C];
+      if C < High(Cuts) then Stop := Cuts[C + 1] else Stop := Length(Samples);
+      { a silent stretch has nothing in it, and Whisper invents words for one }
       Peak := 0;
-      I := Offset;
-      while (I < Length(Samples)) and (I < Offset + WhisperChunkSamples) do
-      begin
+      for I := Offset to Stop - 1 do
         if Abs(Samples[I]) > Peak then Peak := Abs(Samples[I]);
-        Inc(I);
-      end;
-      { under a tenth of a second left over is not speech either }
-      if (Peak >= 0.003) and (Length(Samples) - Offset >= WhisperSampleRate div 10) then
-      begin
-        Piece := DecodeChunk(LogMel(Samples, Offset, FMels), Language, Translate);
-        Bytes := Bytes + Piece;
-      end;
-      Inc(Offset, WhisperChunkSamples);
+      { under a tenth of a second is not speech either }
+      if (Peak < 0.003) or (Stop - Offset < WhisperSampleRate div 10) then Continue;
+      Part := Copy(Samples, Offset, Stop - Offset);
+      Piece := DecodeChunk(LogMel(Part, 0, FMels), Language, Translate);
+      Bytes := Bytes + Piece;
     end;
   finally
     FLock.Release;
