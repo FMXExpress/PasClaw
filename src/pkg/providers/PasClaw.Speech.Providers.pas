@@ -96,6 +96,8 @@ var
 const
   { what stands in for the key when Replicate is reached through its MCP server }
   ReplicateViaMCPSource = 'mcp:replicate';
+  { before a model name given to Run: run that model's current version }
+  ReplicateLatestPrefix = '@latest:';
 
 function ReplicateMCPIsReady: Boolean;
 

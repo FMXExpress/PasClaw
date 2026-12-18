@@ -368,7 +368,7 @@ def main():
         with open(mlog) as f:
             calls = [json.loads(x) for x in f if x.strip()]
         made = [c for c in calls if c["tool"] == "create_predictions"][-1]["args"]
-        if code != 200 or j.get("text") != "heard through mcp" or made.get("version") != "vaibhavs10/incredibly-fast-whisper" \
+        if code != 200 or j.get("text") != "heard through mcp" or made.get("version") != "ver-incredibly-fast-whisper" \
                 or not made["input"].get("audio", "").startswith("data:audio/wav;base64,"):
             fail("dictation through the MCP server: %d %r %r" % (code, j, {k: str(v)[:40] for k, v in made.get("input", {}).items()}))
         # an API key only: the MCP sign-in is then not used

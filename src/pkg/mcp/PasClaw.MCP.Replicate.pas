@@ -95,10 +95,59 @@ begin
   Result := (State = 'succeeded') or (State = 'failed') or (State = 'canceled') or (State = 'aborted');
 end;
 
+(* A community model is run by a version id, not by its name (only
+   Replicate's official models take the bare name). The current one, asked
+   of the server's get_models; '' when it does not say. *)
+function LatestVersion(const Server, Model: string): string;
+var
+  O, Sub, Ver: TJsonObject;
+  Args, Txt, Js, E: string;
+  Cand: array[0..1] of string;
+  I, P: Integer;
+begin
+  Result := '';
+  P := Pos('/', Model);
+  if P = 0 then Exit;
+  O := TJsonObject.Create;
+  try
+    O.PutStr('model_owner', Copy(Model, 1, P - 1));
+    O.PutStr('model_name', Copy(Model, P + 1, MaxInt));
+    Args := O.ToJSON;
+  finally
+    O.Free;
+  end;
+  if not MCPCallStructured(Server + '__get_models', Args, Txt, Js, E) then Exit;
+  Cand[0] := Js; Cand[1] := Txt;
+  for I := 0 to 1 do
+  begin
+    if Trim(Cand[I]) = '' then Continue;
+    O := JsonTryParse(Cand[I]);
+    if O = nil then Continue;
+    try
+      Sub := O.ChildObject('structuredContent');
+      try
+        if Sub <> nil then Ver := Sub.ChildObject('latest_version')
+        else Ver := O.ChildObject('latest_version');
+        if Ver <> nil then
+        try
+          Result := Ver.GetStr('id', '');
+        finally
+          Ver.Free;
+        end;
+      finally
+        Sub.Free;
+      end;
+    finally
+      O.Free;
+    end;
+    if Result <> '' then Exit;
+  end;
+end;
+
 function Run(const Version, InputJSON: string; TimeoutSec: Integer;
   out Prediction, Err: string): Boolean;
 var
-  Server, Args, Txt, Js, E, Id, State, P: string;
+  Server, Args, Txt, Js, E, Id, State, P, Ver: string;
   O: TJsonObject;
   Start: TDateTime;
 begin
@@ -111,9 +160,18 @@ begin
     Err := 'no Replicate MCP server is connected and signed in.';
     Exit;
   end;
+  (* "@latest:owner/name" asks for that model's current version; when the
+     server will not say, the name itself is tried *)
+  Ver := Version;
+  if Copy(Ver, 1, 8) = ReplicateLatestPrefix then
+  begin
+    Ver := Copy(Ver, 9, MaxInt);
+    P := LatestVersion(Server, Ver);
+    if P <> '' then Ver := P;
+  end;
   O := TJsonObject.Create;
   try
-    O.PutStr('version', Version);
+    O.PutStr('version', Ver);
     Args := O.ToJSON;
   finally
     O.Free;

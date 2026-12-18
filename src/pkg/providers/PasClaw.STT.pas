@@ -762,7 +762,7 @@ begin
 
   if Src = ReplicateViaMCPSource then
   begin
-    { through the Replicate MCP server, which runs the model by its name }
+    { through the Replicate MCP server; a community model, so by its current version }
     M := Trim(Mime);
     if (M = '') or (Pos('/', M) = 0) then M := 'audio/wav';
     if Pos(';', M) > 0 then M := Trim(Copy(M, 1, Pos(';', M) - 1));
@@ -776,7 +776,7 @@ begin
     finally
       Input.Free;
     end;
-    if not ReplicateMCPRun(STTReplicateModel, Version, 240, Pred, Err) then
+    if not ReplicateMCPRun(ReplicateLatestPrefix + STTReplicateModel, Version, 240, Pred, Err) then
     begin
       Err := 'Replicate (through its MCP server): ' + Err;
       Exit;

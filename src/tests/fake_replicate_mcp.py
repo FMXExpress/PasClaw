@@ -17,6 +17,8 @@ PREDS = {}
 TOOLS = [
     {"name": "create_predictions", "description": "Create a prediction",
      "inputSchema": {"type": "object", "properties": {"version": {"type": "string"}, "input": {"type": "object"}}}},
+    {"name": "get_models", "description": "Get a model",
+     "inputSchema": {"type": "object", "properties": {"model_owner": {"type": "string"}, "model_name": {"type": "string"}}}},
     {"name": "get_predictions", "description": "Get a prediction",
      "inputSchema": {"type": "object", "properties": {"prediction_id": {"type": "string"}}}},
 ]
@@ -51,7 +53,14 @@ for line in sys.stdin:
         name, args = params.get("name"), params.get("arguments") or {}
         with open(LOG, "a") as f:
             f.write(json.dumps({"tool": name, "args": args}) + "\n")
-        if name == "create_predictions":
+        if name == "get_models":
+            out({"jsonrpc": "2.0", "id": rid, "result": text({
+                "owner": args.get("model_owner"), "name": args.get("model_name"),
+                "latest_version": {"id": "ver-" + str(args.get("model_name"))}})})
+        elif name == "create_predictions" and "/" in args.get("version", "") and "whisper" in args.get("version", ""):
+            # as Replicate does: a community model is not run by its bare name
+            out({"jsonrpc": "2.0", "id": rid, "result": text({"detail": "The specified version does not exist", "status": 422})})
+        elif name == "create_predictions":
             pid = "pred%d" % (len(PREDS) + 1)
             PREDS[pid] = args
             out({"jsonrpc": "2.0", "id": rid, "result": text({"id": pid, "status": "starting", "output": None})})
