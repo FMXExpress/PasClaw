@@ -32288,6 +32288,8 @@ end;
 
 procedure TMasterDetailForm.NewSessionClick(Sender: TObject);
 begin
+  if FSpeaking then
+    SpeechStop;
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
   LoadChatParams('');
@@ -32361,6 +32363,8 @@ begin
           end;
           if FActiveSessionId = SessionId then
           begin
+            if FSpeaking then
+              SpeechStop;
             FActiveSessionId := '';
             LoadChatParams('');
             FTurns.Clear;
@@ -33096,7 +33100,12 @@ begin
   if SessionId = '' then
     Exit;
   if SessionId <> FActiveSessionId then
+  begin
     SaveChatParams(FActiveSessionId);
+    { a reply being read is the old chat's: its turn number means nothing here }
+    if FSpeaking then
+      SpeechStop;
+  end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FActiveSessionId := SessionId;
@@ -33898,7 +33907,7 @@ var
   Patch: Boolean;
   ShowLimit: Integer;
   ThinkingHere: Boolean;
-  SyncOnly, WasSyncing: Boolean;
+  SyncOnly, WasSyncing, SyncAgain: Boolean;
   ViewTop: Single;
   ChatFlowHeight: Single;
   I: Integer;
@@ -35462,7 +35471,7 @@ var
     Turn_: TChatTurn;
   begin
     VH := Max(FChatScroll.Height, 400);
-    for Pass := 1 to 4 do
+    for Pass := 1 to 8 do
     begin
       Changed := False;
       if AnchorBottom then
@@ -35522,6 +35531,12 @@ var
       if not Changed then
         Break;
     end;
+    (* Still building on the last pass: rows whose estimate was far taller
+       than what they drew (an attached file shown as one line) can leave
+       placeholders in view. Another sync after this one, outside the
+       scroll guard -- it stops when a pass builds nothing. *)
+    if Changed then
+      SyncAgain := True;
   end;
 
   procedure AddEarlierRow(Hidden: Integer);
@@ -35554,6 +35569,7 @@ var
 
 begin
   SyncOnly := FromIndex = CHAT_SYNC_ONLY;
+  SyncAgain := False;
   if SyncOnly and ((FChatFlow = nil) or (FChatScroll = nil) or (FTurns.Count = 0)) then
     Exit;
   { the parts' texts are put back as the rows are built }
@@ -35779,6 +35795,16 @@ begin
       end;
     finally
       FChatSyncing := WasSyncing;
+    end;
+    if SyncAgain and not FChatSyncQueued then
+    begin
+      FChatSyncQueued := True;
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          FChatSyncQueued := False;
+          ChatVirtualSync;
+        end);
     end;
     if SyncOnly then
       Exit;
