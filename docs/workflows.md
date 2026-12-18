@@ -206,6 +206,136 @@ m4a, flac); a URL without one counts only under a field named for a kind,
 such as `image` or `video`. Nothing is fetched to find out. Only `http`,
 `https` and `data:` image, video and audio URLs are shown or linked, with
 no referrer; anything else, `javascript:` included, stays text.
+## UI steps: wait for, expect, and replay with inputs
+
+A workflow can work PasClaw's own desktop: its steps can call the
+[screen tools](./desktop.md#the-agent-and-your-screen-firemonkey-client)
+`ui_click` and `ui_type`, and two steps of the engine's own sit between
+them. `wait_for` waits until a control is on the screen (or gone);
+`expect` checks something and fails the run when it does not hold. Both are
+written like any other step, with a reserved name in `tool`, and both find
+a control the way `ui_click` does: by what `ui_tree` lists.
+
+```json
+{
+  "name": "new_project",
+  "inputs": [{"name": "title", "type": "string", "required": true}],
+  "nodes": [
+    {"id": "open",  "tool": "ui_click",
+     "args": {"name": "New Project...", "role": "button"}},
+    {"id": "ready", "tool": "wait_for",
+     "args": {"name": "OK", "role": "button", "window": "New Project", "timeout_ms": 5000}},
+    {"id": "name",  "tool": "ui_type",
+     "args": {"name": "What should this project be called?", "window": "New Project",
+              "text": "{{inputs.title}}"}},
+    {"id": "typed", "tool": "expect",
+     "args": {"role": "edit", "window": "New Project", "equals": "{{inputs.title}}",
+              "message": "The name box does not hold the title"}},
+    {"id": "ok",    "tool": "ui_click", "args": {"name": "OK", "window": "New Project"}},
+    {"id": "gone",  "tool": "wait_for",
+     "args": {"role": "window", "name": "New Project", "exact": true, "state": "gone"}}
+  ],
+  "edges": [{"from": "open", "to": "ready"}, {"from": "ready", "to": "name"},
+            {"from": "name", "to": "typed"}, {"from": "typed", "to": "ok"},
+            {"from": "ok", "to": "gone"}]
+}
+```
+
+The edges give the order: these steps act on one screen, and without an
+edge or a `{{nodes.<id>}}` reference between two steps nothing says which
+comes first.
+
+**The control** (`wait_for`, and `expect` on the screen):
+
+| Argument | |
+|---|---|
+| `name` | The control's name as `ui_tree` lists it, ignoring case. A part of the name finds it too. |
+| `role` | Only controls of this role: `button`, `edit`, `memo`, `checkbox`, `text`, `item`, `tab`, `window`... `name` or `role` is required. |
+| `window` | Only in a window whose title contains this. It is also passed to `ui_tree`, which then lists only that window's controls. |
+| `exact` | `true`: the whole name, not a part of it. Use it with `"state": "gone"`, or `OK` is still there while `OK then` is. |
+| `state` | `present` (the default) or `gone`. |
+| `equals`, `contains` | Only when the control's value is exactly this, or contains it. The value is a text box's text (`value="..."` in `ui_tree`), else the control's name, which is a label's text. Case matters here. |
+
+**`wait_for`** looks at the screen with `ui_tree`, and again every
+`interval_ms` (default 500) until the control is in the state asked for. After
+`timeout_ms` (default 10000) of waiting the step fails, and the run with
+it:
+
+```
+node "ready" (wait_for) failed: timed out after 5000 ms waiting for button "OK" in window "New Project" to appear
+```
+
+Its output (`{{nodes.ready}}`) is the control's line from `ui_tree`, or
+`gone`; `{{nodes.ready.value}}` is the control's value, `.line` the line and
+`.state` the state.
+
+**`expect`** looks once and does not wait. On the screen it takes the same
+arguments as `wait_for` (without the interval and timeout). On a value it
+takes `actual`, usually a template, with `equals` and/or `contains`; with
+neither, the value must not be empty. That form calls no tool. `message`
+is what the error says first:
+
+```json
+{"id": "total", "tool": "expect",
+ "args": {"actual": "{{nodes.sum.total}}", "equals": "42", "message": "Wrong total"}}
+```
+
+```
+node "typed" (expect) failed: The name box does not hold the title: expected an edit in window "New Project" with value "Q3 report", but its value is "Q3 repor"
+node "total" (expect) failed: Wrong total: expected "41" to equal "42"
+```
+
+A failed `expect` is a failed step like any other: the steps after it do
+not run, and the error is the run's error (`error` in the run route's
+answer, the tool error of `wf_<id>`).
+
+**Replay with other inputs.** Every argument of these steps, and of
+`ui_click` and `ui_type`, can be `{{inputs.<name>}}`, so one workflow is
+run again with other values: `POST /v1/workflows/new_project/run` with
+`{"title": "Q3 report"}`, then with `{"title": "Q4 plan"}`. Two things
+that stopped this are fixed:
+
+- A template always leaves text, so `"index": "{{inputs.which}}"` reached
+  the desktop as `"2"` and `"submit": "{{inputs.enter}}"` as `"true"`,
+  which it read as not given. `ui_click` and `ui_type` now pass `index` on
+  as a number and `double` / `submit` as true or false (`true`, `1`, `yes`
+  / `false`, `0`, `no`); text that is neither is dropped.
+- An input sent as a JSON number or true / false, which a `wf_<id>` tool's
+  schema invites for an `integer` or `boolean` input, was substituted as
+  nothing. It is now its text (`2`, `true`), for every step, not only
+  these.
+
+What to know:
+
+- **How it runs.** There is no second engine: a `wait_for` is the same
+  poll loop as a step's `await`, calling `ui_tree` and reading its text
+  instead of a status field; an `expect` on the screen is that loop run
+  once. Nothing of it is stored: the step is saved as you wrote it.
+- **The timeout counts the waits**, not the time each look takes, as
+  `await`'s does. A look is a round trip to the desktop, usually a few
+  milliseconds; a desktop that does not answer fails the step after 20
+  seconds with that error.
+- **The gates.** Each look is a `ui_tree` call through the usual gates.
+  `ui_click` and `ui_type` ask you first, as in a chat. A run with nobody
+  to ask (the web UI's Run button, the run route, an MCP client) has them
+  refused, which now fails the step instead of passing the refusal on as
+  its output, unless the desktop's **Agent clicks and typing** is set to
+  allowed or a permission rule allows them.
+- **A desktop has to be connected.** The screen tools exist only while a
+  FireMonkey desktop offers its screen; without one the step fails with
+  `ui_tree`'s error. A workflow with these steps always counts as
+  mutating, except one whose only steps are `expect` on a value.
+- **What `ui_tree` shortens**, a match cannot see: a name past 80
+  characters, a value past 200, and anything after 300 lines (name the
+  `window` to read one window in full).
+- **Exports.** The Pascal program runs them as PasClaw does (it needs the
+  desktop, so in practice the gateway). The Python script checks an
+  `expect` on a value itself and stops at a `wait_for`, or an `expect` on
+  the screen, saying it has no desktop. The workflow file's `requires`
+  lists `ui_tree`, not the step names.
+- **In the editor**, the palette's **PasClaw desktop** group has Wait for,
+  Expect, Click and Type, the first two with a form of these arguments.
+
 ## Export as code
 
 A saved workflow can leave PasClaw as a program you run on its own:

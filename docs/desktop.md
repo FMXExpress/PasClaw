@@ -1716,6 +1716,8 @@ The browser desktop keeps the same three. A click on anything in Needs you, on t
 
 A call made outside the tool loop, for example through PasClaw's MCP server, has nobody to ask, so it is refused unless the switch says allowed.
 
+**In a workflow.** The three tools are workflow steps like any other, and two steps of the workflow engine go with them: `wait_for` waits until a control is on the screen or gone, and `expect` fails the run when a control, its text or a value is not what it should be. See [UI steps](./workflows.md#ui-steps-wait-for-expect-and-replay-with-inputs).
+
 **Data first.** The tools are for what only the screen has: a dialog, an app window, what you are looking at. Projects, tasks and apps are quicker and surer through their own tools, and the tool descriptions say so.
 
 **Limits.** An app built as a web page runs in a browser view, and its contents are not FireMonkey controls, so it is listed as one `browser` line. A list or tree shows its rows, including ones scrolled out of view, and an answer stops at 300 lines. Use `window` to read one window in full.

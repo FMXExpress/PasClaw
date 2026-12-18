@@ -100,6 +100,15 @@ function ScreenRequest(const Verb, ArgsJSON: string; out Answer, Err: string;
    asked. *)
 function ScreenAnswer(const Id, Body: string): Boolean;
 
+(* The args as the desktop reads them: a JSON object ('{}' for anything
+   else) whose "index" is a number and whose "double" / "submit" are true
+   or false. A workflow step fills its args from a template, and a template
+   always leaves a STRING -- "index":"2", "submit":"true" -- which the
+   desktop's typed readers take as not given. Text that is not a number,
+   or not a yes or no, is dropped, which is what not given means. Public
+   for tests. *)
+function ScreenNormalizeArgs(const ArgsJSON: string): string;
+
 implementation
 
 uses
@@ -156,11 +165,48 @@ begin
   end;
 end;
 
+<<<<<<< HEAD
 function ArgInt(const ArgsJSON, Key: string): Integer;
 var
   Obj: TJsonObject;
 begin
   Result := 0;
+=======
+{ A member that should be a number, given as text: the number, or gone. }
+procedure NormalizeInt(Obj: TJsonObject; const Key: string);
+var
+  Raw: string;
+  N: Int64;
+begin
+  if not Obj.Has(Key) then Exit;
+  Raw := Trim(Obj.GetRaw(Key, ''));
+  if (Raw = '') or (Raw[1] <> '"') then Exit;   { a number already, or not ours to fix }
+  Raw := Trim(Obj.GetStr(Key, ''));
+  Obj.Remove(Key);
+  if TryStrToInt64(Raw, N) then Obj.PutInt(Key, N);
+end;
+
+{ A member that should be true or false, given as text. }
+procedure NormalizeBool(Obj: TJsonObject; const Key: string);
+var
+  Raw: string;
+begin
+  if not Obj.Has(Key) then Exit;
+  Raw := Trim(Obj.GetRaw(Key, ''));
+  if (Raw = '') or (Raw[1] <> '"') then Exit;
+  Raw := LowerCase(Trim(Obj.GetStr(Key, '')));
+  Obj.Remove(Key);
+  if (Raw = 'true') or (Raw = '1') or (Raw = 'yes') then Obj.PutBool(Key, True)
+  else if (Raw = 'false') or (Raw = '0') or (Raw = 'no') then Obj.PutBool(Key, False);
+end;
+
+function ScreenNormalizeArgs(const ArgsJSON: string): string;
+var
+  Obj: TJsonObject;
+begin
+  Result := '{}';
+  if Trim(ArgsJSON) = '' then Exit;
+>>>>>>> origin/main
   try
     Obj := TJsonObject.Parse(ArgsJSON);
   except
@@ -168,7 +214,14 @@ begin
   end;
   if Obj = nil then Exit;
   try
+<<<<<<< HEAD
     Result := Integer(Obj.GetInt(Key, 0));
+=======
+    NormalizeInt(Obj, 'index');
+    NormalizeBool(Obj, 'double');
+    NormalizeBool(Obj, 'submit');
+    Result := Obj.ToJSON;
+>>>>>>> origin/main
   finally
     Obj.Free;
   end;
@@ -180,7 +233,7 @@ var
 begin
   Result := False;
   try
-    Obj := TJsonObject.Parse(ArgsJSON);
+    Obj := TJsonObject.Parse(ScreenNormalizeArgs(ArgsJSON));
   except
     Exit;
   end;
@@ -194,24 +247,10 @@ end;
 
 (* The args as a JSON object to forward: an empty object for anything
    that is not one, so the desktop never has to defend against a bare
-   string. *)
+   string -- and typed as the desktop reads them (ScreenNormalizeArgs). *)
 function ArgsObject(const ArgsJSON: string): string;
-var
-  Obj: TJsonObject;
 begin
-  Result := '{}';
-  if Trim(ArgsJSON) = '' then Exit;
-  try
-    Obj := TJsonObject.Parse(ArgsJSON);
-  except
-    Exit;
-  end;
-  if Obj = nil then Exit;
-  try
-    Result := Obj.ToJSON;
-  finally
-    Obj.Free;
-  end;
+  Result := ScreenNormalizeArgs(ArgsJSON);
 end;
 
 function ScreenRequest(const Verb, ArgsJSON: string; out Answer, Err: string;
