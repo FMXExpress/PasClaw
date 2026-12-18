@@ -487,6 +487,14 @@ type
     { the installed Windows voice the "windows" engine speaks with
       ('' = the first one Windows lists) }
     WindowsVoice:     string;
+    (* the voice the "sherpa" engine (Kokoro, Piper, on this computer)
+       speaks with: kokoro:af_heart, piper:amy, ... ('' = whichever is
+       downloaded) *)
+    SherpaVoice:      string;
+    (* a Wyoming text-to-speech server (wyoming-piper and the like):
+       host:port, and the voice to ask it for ('' = the server's own) *)
+    Wyoming:          string;
+    WyomingVoice:     string;
   end;
 
   (* TSTTConfig - speech to text ("stt" in config.json); PasClaw.STT does
@@ -495,11 +503,16 @@ type
                  else replicate when there is a key, else off), 'whisper',
                  'replicate' or 'off'.
        Model:    the local Whisper model's name ('' = base.en).
+       SherpaModel: the model the "sherpa" engine (Parakeet, Moonshine, on
+                 this computer) listens with ('' = whichever is downloaded).
        Language: 'en', 'de', ... for a multilingual model ('' = English). *)
   TSTTConfig = record
     Engine:   string;
     Model:    string;
     Language: string;
+    SherpaModel: string;
+    { a Wyoming speech-to-text server (wyoming-faster-whisper and the like): host:port }
+    Wyoming:     string;
   end;
 
   (* TAutoRouterConfig -- task-difficulty router (UltraCode-Shim
@@ -1603,8 +1616,13 @@ begin
   TTS.ReplicateAPIKey  := '';
   TTS.ReplicateBaseURL := '';
   TTS.WindowsVoice     := '';
+  TTS.SherpaVoice      := '';
+  TTS.Wyoming          := '';
+  TTS.WyomingVoice     := '';
   STT.Engine           := '';
   STT.Model            := '';
+  STT.SherpaModel      := '';
+  STT.Wyoming          := '';
   STT.Language         := '';
   PromptCache.Enabled  := True;  { default-on; see TPromptCacheConfig comment }
   PromptCache.TTL      := '1h';  { 1h cache hits well across back-to-back runs (bench/swe/results/ablation.md). 5m was the historical default; 1h is one of the six zero-prompt-cost behavioral toggles the bench identified as a free upgrade. }
@@ -1993,7 +2011,8 @@ begin
     end;
 
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
-       or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '') then
+       or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '')
+       or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '') then
     begin
       Tmp := TJsonObject.Create;
       if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
@@ -2001,15 +2020,21 @@ begin
       if TTS.ReplicateAPIKey <> '' then Tmp.PutStr('replicate_api_key', TTS.ReplicateAPIKey);
       if TTS.ReplicateBaseURL <> '' then Tmp.PutStr('replicate_base_url', TTS.ReplicateBaseURL);
       if TTS.WindowsVoice <> '' then Tmp.PutStr('windows_voice', TTS.WindowsVoice);
+      if TTS.SherpaVoice <> '' then Tmp.PutStr('sherpa_voice', TTS.SherpaVoice);
+      if TTS.Wyoming <> '' then Tmp.PutStr('wyoming', TTS.Wyoming);
+      if TTS.WyomingVoice <> '' then Tmp.PutStr('wyoming_voice', TTS.WyomingVoice);
       Root.PutObject('tts', Tmp);
     end;
 
-    if (STT.Engine <> '') or (STT.Model <> '') or (STT.Language <> '') then
+    if (STT.Engine <> '') or (STT.Model <> '') or (STT.Language <> '')
+       or (STT.SherpaModel <> '') or (STT.Wyoming <> '') then
     begin
       Tmp := TJsonObject.Create;
       if STT.Engine <> '' then Tmp.PutStr('engine', STT.Engine);
       if STT.Model <> '' then Tmp.PutStr('model', STT.Model);
       if STT.Language <> '' then Tmp.PutStr('language', STT.Language);
+      if STT.SherpaModel <> '' then Tmp.PutStr('sherpa_model', STT.SherpaModel);
+      if STT.Wyoming <> '' then Tmp.PutStr('wyoming', STT.Wyoming);
       Root.PutObject('stt', Tmp);
     end;
 
@@ -2847,6 +2872,8 @@ begin
       STT.Engine   := Obj.GetStr('engine',   STT.Engine);
       STT.Model    := Obj.GetStr('model',    STT.Model);
       STT.Language := Obj.GetStr('language', STT.Language);
+      STT.SherpaModel := Obj.GetStr('sherpa_model', STT.SherpaModel);
+      STT.Wyoming  := Obj.GetStr('wyoming',  STT.Wyoming);
     finally
       Obj.Free;
     end;
@@ -2859,6 +2886,9 @@ begin
       TTS.ReplicateAPIKey  := Obj.GetStr('replicate_api_key',  TTS.ReplicateAPIKey);
       TTS.ReplicateBaseURL := Obj.GetStr('replicate_base_url', TTS.ReplicateBaseURL);
       TTS.WindowsVoice     := Obj.GetStr('windows_voice',      TTS.WindowsVoice);
+      TTS.SherpaVoice      := Obj.GetStr('sherpa_voice',       TTS.SherpaVoice);
+      TTS.Wyoming          := Obj.GetStr('wyoming',            TTS.Wyoming);
+      TTS.WyomingVoice     := Obj.GetStr('wyoming_voice',      TTS.WyomingVoice);
     finally
       Obj.Free;
     end;

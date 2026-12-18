@@ -44,6 +44,8 @@ uses
 const
   TTSEngineReplicate = 'replicate';
   TTSEngineWindows   = 'windows';
+  TTSEngineSherpa    = 'sherpa';     { Kokoro and Piper, on this computer }
+  TTSEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-piper }
   TTSEngineOff       = 'off';
   TTSDefaultVoice    = 'Wise_Woman';
   TTSReplicateModel  = 'minimax/speech-2.8-turbo';
@@ -72,19 +74,24 @@ var
 { The installed Windows voices' names ([] where there are none). }
 function TTSWindowsVoices: TStringArray;
 
-{ What would speak right now, and if nothing would, why. }
-function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
+(* What would speak right now, and if nothing would, why. Home is
+   PASCLAW_HOME, where downloaded voices are; without it there are none. *)
+function TTSStatusOf(const T: TTTSConfig): TTTSStatus; overload;
+function TTSStatusOf(const T: TTTSConfig; const Home: string): TTTSStatus; overload;
 
 { The status as JSON for GET /v1/tts, with the voices to choose from. Never
   the key. }
-function TTSStatusJSON(const T: TTTSConfig): string;
+function TTSStatusJSON(const T: TTTSConfig): string; overload;
+function TTSStatusJSON(const T: TTTSConfig; const Home: string): string; overload;
 
 (* Speak Text. On True, Audio holds the file and Mime its type
    (audio/mpeg). Voice '' uses the configured one. On False, Err says why
    in words for a person and Status is the HTTP status to answer with
    (400 nothing to say, 503 not set up, 502 the service failed). *)
 function Speak(const T: TTTSConfig; const Text, Voice: string;
-  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean; overload;
+function Speak(const T: TTTSConfig; const Home, Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean; overload;
 
 (* A reply as it should be read aloud: code blocks left out (said as "code
    omitted" once per block), markdown marks, link targets, tables' pipes and
@@ -108,6 +115,12 @@ function ParsePrediction(const Body: string; out State, OutputURL, PollURL,
 function TTSReplicateKey(const T: TTTSConfig; out Source: string): string;
 function TTSReplicateBase(const T: TTTSConfig): string;
 
+(* Ask the Wyoming server at Address (host:port) what it offers: the names
+   of its voices (Kind 'tts') or of its speech models (Kind 'asr'). False
+   with Err when the address is not one or the server does not answer. *)
+function WyomingOffers(const Address, Kind: string; out Names: TStringArray;
+  out Err: string): Boolean;
+
 { The voices offered in settings: MiniMax's built-in ones. A voice id from
   MiniMax's voice-cloning model works too; it is typed, not listed. }
 function TTSVoices: TStringArray;
@@ -119,6 +132,8 @@ uses
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.TTS.Windows,
+  PasClaw.Sherpa,
+  PasClaw.Wyoming,
   PasClaw.Providers.HTTP;
 
 const
@@ -193,9 +208,15 @@ begin
 end;
 
 function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
+begin
+  Result := TTSStatusOf(T, '');
+end;
+
+function TTSStatusOf(const T: TTTSConfig; const Home: string): TTTSStatus;
 var
-  Key: string;
-  HasWindows: Boolean;
+  Key, Local, WHost: string;
+  HasWindows, HasWyoming: Boolean;
+  WPort: Integer;
 begin
   Result := Default(TTTSStatus);
   Result.Setting := LowerCase(Trim(T.Engine));
@@ -211,14 +232,61 @@ begin
     Exit;
   end;
   if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) and
-     (Result.Setting <> TTSEngineWindows) then
+     (Result.Setting <> TTSEngineWindows) and (Result.Setting <> TTSEngineSherpa) and
+     (Result.Setting <> TTSEngineWyoming) then
   begin
     Result.Engine := TTSEngineOff;
     Result.Reason := 'This PasClaw has no voice engine called "' +
-      Result.Setting + '" (it has: replicate, windows).';
+      Result.Setting + '" (it has: replicate, sherpa, wyoming, windows).';
+    Exit;
+  end;
+  { a Wyoming server someone gave the address of }
+  HasWyoming := WyomingParseAddress(T.Wyoming, WyomingDefaultTTSPort, WHost, WPort);
+  if (Result.Setting = TTSEngineWyoming) or
+     ((Result.Setting = '') and not Result.HasKey and HasWyoming) then
+  begin
+    if not HasWyoming then
+    begin
+      Result.Engine := TTSEngineOff;
+      if Trim(T.Wyoming) = '' then
+        Result.Reason := 'Reading aloud through a Wyoming server needs its address ' +
+          '(host:port): add it in setup (Voice).'
+      else
+        Result.Reason := '"' + Trim(T.Wyoming) + '" is not a Wyoming server address (host:port).';
+      Exit;
+    end;
+    Result.Engine := TTSEngineWyoming;
+    Result.Voice := Trim(T.WyomingVoice);
+    Result.Available := True;
+    Exit;
+  end;
+  { a downloaded Kokoro or Piper voice, with the programs that run it }
+  Local := '';
+  if (Home <> '') and SherpaRuntimePresent(Home) then
+    Local := SherpaPickVoice(Home, T.SherpaVoice);
+  if Result.Setting = TTSEngineSherpa then
+  begin
+    if Local = '' then
+    begin
+      Result.Engine := TTSEngineOff;
+      Result.Reason := 'No voice is downloaded for this computer yet: download ' +
+        'Kokoro or a Piper voice in setup (Voice), or choose another voice engine.';
+      Exit;
+    end;
+    Result.Engine := TTSEngineSherpa;
+    Result.Voice := Local;
+    Result.Available := True;
     Exit;
   end;
   HasWindows := Length(TTSWindowsVoices) > 0;
+  { automatic, no key: a voice downloaded on purpose before the Windows ones }
+  if (Result.Setting = '') and not Result.HasKey and (Local <> '') then
+  begin
+    Result.Engine := TTSEngineSherpa;
+    Result.Voice := Local;
+    Result.Available := True;
+    Exit;
+  end;
   if Result.Setting = TTSEngineWindows then
   begin
     if not HasWindows then
@@ -249,14 +317,19 @@ begin
 end;
 
 function TTSStatusJSON(const T: TTTSConfig): string;
+begin
+  Result := TTSStatusJSON(T, '');
+end;
+
+function TTSStatusJSON(const T: TTTSConfig; const Home: string): string;
 var
   S: TTTSStatus;
-  O: TJsonObject;
+  O, Sh: TJsonObject;
   A: TJsonArray;
   V: TStringArray;
   I: Integer;
 begin
-  S := TTSStatusOf(T);
+  S := TTSStatusOf(T, Home);
   O := TJsonObject.Create;
   try
     O.PutStr ('engine',     S.Engine);
@@ -270,8 +343,10 @@ begin
     if Trim(T.Voice) <> '' then O.PutStr('replicate_voice', Trim(T.Voice))
     else O.PutStr('replicate_voice', TTSDefaultVoice);
     O.PutStr ('model',      TTSReplicateModel);
-    if S.Engine = TTSEngineWindows then
+    if (S.Engine = TTSEngineWindows) or (S.Engine = TTSEngineSherpa) then
       O.PutStr('sends_to', '')            { spoken on this machine }
+    else if S.Engine = TTSEngineWyoming then
+      O.PutStr('sends_to', 'the Wyoming server at ' + Trim(T.Wyoming))
     else
       O.PutStr('sends_to', 'Replicate (MiniMax Speech 2.8 Turbo)');
     A := TJsonArray.Create;
@@ -284,8 +359,34 @@ begin
     V := TTSVoices;
     for I := 0 to High(V) do A.AddStr(V[I]);
     O.PutArray('voices', A);
+    (* Kokoro and Piper: the voice that would be used, every voice with
+       the model it needs, and what is downloaded or downloading *)
+    if Home <> '' then
+    begin
+      O.PutStr('sherpa_voice', SherpaPickVoice(Home, T.SherpaVoice));
+      { what config says, which is not always what is used: a client
+        saving a choice compares against this }
+      O.PutStr('sherpa_voice_setting', LowerCase(Trim(T.SherpaVoice)));
+      A := TJsonArray.Create;
+      V := SherpaVoices;
+      for I := 0 to High(V) do
+      begin
+        Sh := TJsonObject.Create;
+        Sh.PutStr('voice', V[I]);
+        Sh.PutStr('item', SherpaVoiceItem(V[I]));
+        A.AddObject(Sh);
+      end;
+      O.PutArray('sherpa_voices', A);
+      Sh := TJsonObject.Create;
+      SherpaStatusInto(Sh, Home, SherpaKindVoice);
+      O.PutObject('sherpa', Sh);
+    end;
+    O.PutStr('wyoming', Trim(T.Wyoming));
+    O.PutStr('wyoming_voice', Trim(T.WyomingVoice));
     A := TJsonArray.Create;
     A.AddStr(TTSEngineReplicate);
+    A.AddStr(TTSEngineSherpa);
+    A.AddStr(TTSEngineWyoming);
     A.AddStr(TTSEngineWindows);
     A.AddStr(TTSEngineOff);
     O.PutArray('engines', A);
@@ -293,6 +394,86 @@ begin
   finally
     O.Free;
   end;
+end;
+
+function WyomingOffers(const Address, Kind: string; out Names: TStringArray;
+  out Err: string): Boolean;
+var
+  Host, Info, Sub: string;
+  Port, DefPort, I, J, N: Integer;
+  O, P, V: TJsonObject;
+  Progs, Items: TJsonArray;
+begin
+  Result := False;
+  SetLength(Names, 0);
+  if Kind = 'asr' then DefPort := WyomingDefaultSTTPort else DefPort := WyomingDefaultTTSPort;
+  if not WyomingParseAddress(Address, DefPort, Host, Port) then
+  begin
+    Err := '"' + Trim(Address) + '" is not a Wyoming server address (host:port).';
+    Exit;
+  end;
+  if not WyomingDescribe(Host, Port, 5000, Info, Err) then Exit;
+  if Kind = 'asr' then Sub := 'models' else Sub := 'voices';
+  try O := TJsonObject.Parse(Info); except O := nil; end;
+  if O = nil then
+  begin
+    Err := 'The Wyoming server answered with something that is not its description.';
+    Exit;
+  end;
+  N := 0;
+  try
+    Progs := O.ChildArray(Kind);
+    if Progs <> nil then
+    try
+      for I := 0 to Progs.Count - 1 do
+      begin
+        P := Progs.ItemObject(I);
+        if P = nil then Continue;
+        try
+          Items := P.ChildArray(Sub);
+          if Items <> nil then
+          try
+            for J := 0 to Items.Count - 1 do
+            begin
+              V := Items.ItemObject(J);
+              if V = nil then Continue;
+              try
+                if V.GetStr('name', '') <> '' then
+                begin
+                  SetLength(Names, N + 1);
+                  Names[N] := V.GetStr('name', '');
+                  Inc(N);
+                end;
+              finally
+                V.Free;
+              end;
+            end;
+          finally
+            Items.Free;
+          end;
+        finally
+          P.Free;
+        end;
+      end;
+    finally
+      Progs.Free;
+    end;
+  finally
+    O.Free;
+  end;
+  if (N = 0) and (Kind <> 'asr') then
+  begin
+    Err := 'The server at ' + Trim(Address) + ' is a Wyoming server, but it offers no voices ' +
+           '(is it a speech-to-text one?).';
+    Exit;
+  end;
+  if (Kind = 'asr') and (N = 0) then
+  begin
+    Err := 'The server at ' + Trim(Address) + ' is a Wyoming server, but it offers no speech ' +
+           'recognition (is it a text-to-speech one?).';
+    Exit;
+  end;
+  Result := True;
 end;
 
 function TTSReplicateKey(const T: TTTSConfig; out Source: string): string;
@@ -602,15 +783,22 @@ end;
 
 function Speak(const T: TTTSConfig; const Text, Voice: string;
   Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+begin
+  Result := Speak(T, '', Text, Voice, Audio, Mime, Err, Status);
+end;
+
+function Speak(const T: TTTSConfig; const Home, Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
 var
   S: TTTSStatus;
-  Say, V: string;
+  Say, V, WHost: string;
   Cut: Boolean;
+  WPort: Integer;
 begin
   Result := False;
   Mime := '';
   Err := '';
-  S := TTSStatusOf(T);
+  S := TTSStatusOf(T, Home);
   if not S.Available then
   begin
     Status := 503;
@@ -622,6 +810,43 @@ begin
   begin
     Status := 400;
     Err := 'There is nothing to read aloud in that.';
+    Exit;
+  end;
+  if S.Engine = TTSEngineWyoming then
+  begin
+    WyomingParseAddress(T.Wyoming, WyomingDefaultTTSPort, WHost, WPort);
+    Result := WyomingSynthesize(WHost, WPort, Say, S.Voice, 120000, Audio, Err);
+    if Result then
+    begin
+      Mime := 'audio/wav';
+      Status := 200;
+      LogInfo('tts: spoke %d characters (wyoming, %s)', [Length(Say), Trim(T.Wyoming)]);
+    end
+    else
+    begin
+      Status := 502;
+      LogWarn('tts: %s', [Err]);
+    end;
+    Exit;
+  end;
+  if S.Engine = TTSEngineSherpa then
+  begin
+    { a voice in the request when its model is downloaded, else the configured one }
+    V := S.Voice;
+    if (Trim(Voice) <> '') and SameText(SherpaPickVoice(Home, Voice), Trim(Voice)) then
+      V := LowerCase(Trim(Voice));
+    Result := SherpaSpeak(Home, V, Say, Audio, Err);
+    if Result then
+    begin
+      Mime := 'audio/wav';
+      Status := 200;
+      LogInfo('tts: spoke %d characters with %s (sherpa)', [Length(Say), V]);
+    end
+    else
+    begin
+      Status := 502;
+      LogWarn('tts: %s', [Err]);
+    end;
     Exit;
   end;
   if S.Engine = TTSEngineWindows then

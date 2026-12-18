@@ -156,7 +156,7 @@ There are two voice engines:
 - `voice`: a MiniMax voice id (`Wise_Woman`, `Deep_Voice_Man`, `Calm_Woman`, `Friendly_Person`, ...; `GET /v1/tts` lists the built-in ones). A cloned voice's id works too.
 - `replicate_base_url`: only for a proxy; `REPLICATE_API_BASE` does the same.
 
-Set it in setup's **Voice** step, in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/tts/config`; each takes effect without a restart. **With nothing set up the buttons still work, each client reading with a voice of its own.** `POST /v1/tts` then answers 503 with `"setup": true` and `"text"`, the reply as it would have been spoken, and: the web UI reads it with the browser's built-in speech synthesiser; the FireMonkey desktop and Studio, on Windows, read it with that computer's own Windows voices. Each says once that this is the stand-in voice and where the better ones are. Only where there is no voice at all (a browser without speech synthesis, a desktop not on Windows) does the button say "no voice", and then setup opens on its **Voice** step by itself, saying what is missing. An engine set to **Off** is a choice, not a gap: the 503 then carries neither `"setup"` nor `"text"`, so no client reads the reply with a voice of its own or opens setup (the same for dictation). `/voice` in the chat box opens that step any time; `/?setup=<client>&step=voice` is the same for a client that hosts the wizard.
+Set it in setup's **Voice** step, in **Settings › Voice** (its **Open voice setup** button opens that step), or with `POST /v1/tts/config`; each takes effect without a restart. **With nothing set up the buttons still work, each client reading with a voice of its own.** `POST /v1/tts` then answers 503 with `"setup": true` and `"text"`, the reply as it would have been spoken, and: the web UI reads it with the browser's built-in speech synthesiser; the FireMonkey desktop and Studio, on Windows, read it with that computer's own Windows voices. Each says once that this is the stand-in voice and where the better ones are. Only where there is no voice at all (a browser without speech synthesis, a desktop not on Windows) does the button say "no voice", and then setup opens on its **Voice** step by itself, saying what is missing. An engine set to **Off** is a choice, not a gap: the 503 then carries neither `"setup"` nor `"text"`, so no client reads the reply with a voice of its own or opens setup (the same for dictation). `/voice` in the chat box opens that step any time; `/?setup=<client>&step=voice` is the same for a client that hosts the wizard.
 
 With the Replicate engine, what is read aloud is sent to Replicate and each reading is billed to that Replicate account; with Windows voices nothing leaves the machine. Nothing is sent until a speak button is pressed: replies are not read automatically.
 
@@ -183,9 +183,35 @@ Two engines:
 "stt": { "engine": "", "model": "base.en", "language": "" }
 ```
 
-`engine` empty is automatic: Whisper here when its model is downloaded and the runtime loads, else Replicate when there is a key, else off. Set it in setup's **Voice** step (which also downloads the model), in **Settings › Tools & sandbox › Reading aloud**, or with `POST /v1/stt/config`.
+`engine` empty is automatic: Whisper here when its model is downloaded and the runtime loads, else Replicate when there is a key, else off. Set it in setup's **Voice** step (which also downloads the model), in **Settings › Voice** (its **Open voice setup** button opens that step), or with `POST /v1/stt/config`.
 
 How the local engine decodes: greedily, without timestamps. A recording over 30 seconds goes to the model in stretches cut at pauses (the quietest tenth of a second in the last third of each 30 seconds), so a cut does not fall inside a word. The decoder keeps what it worked out between words (the merged decoder export, `decoder_model_merged.onnx`), so each new word costs one small step; a model folder downloaded before that, with `decoder_model.onnx` alone, still works, the slower way, until the model is downloaded again. On four CPU cores an 11-second clip takes about half a second with `tiny.en`, under a second with `base.en` and about 3.5 seconds with `turbo`.
+
+### Engines on your own computer, and Wyoming servers
+
+Two engines each for reading aloud and for dictation need no cloud key.
+
+**`sherpa`** runs [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) models on the PasClaw machine. Nothing ships with PasClaw; setup's **Voice** step downloads what you pick, once, into `<home>/cache/sherpa-onnx/`:
+
+| | Download | Size | Notes |
+|---|---|---|---|
+| Reading aloud | Kokoro | 150 MB | 28 English voices in one model (`kokoro:af_heart`, `kokoro:bm_george`, ...); the most natural here; a few seconds per reply |
+| Reading aloud | Piper: Amy, Lessac, Ryan | 70 MB each | US English (`piper:amy`, ...); about a second per reply |
+| Dictation | Parakeet TDT 0.6B v3 | 660 MB | 25 European languages, punctuation; handles long recordings |
+| Dictation | Moonshine tiny, base | 120, 280 MB | English; smallest and fastest; long recordings are cut at pauses into stretches of at most 25 seconds |
+
+The first download also fetches sherpa-onnx's two command-line programs and their onnxruntime library (about 50 MB) from the sherpa-onnx wheels on PyPI; the version is fixed in PasClaw and each file's SHA-256 is checked. There are builds for Linux x64 and arm64 (glibc), Windows x64 and macOS. `POST /v1/tts/model {"name"}` and `POST /v1/stt/model {"name"}` start a download; its progress is under `"sherpa"` in `GET /v1/tts` and `GET /v1/stt`. On Automatic, a downloaded voice is used when there is no Replicate key (before the Windows voices), and a downloaded Parakeet or Moonshine model when there is no Whisper model.
+
+PasClaw does not link sherpa-onnx: it runs those programs as helpers, one run per request. That keeps their onnxruntime apart from the one PasClaw loads for Whisper and memory, and a helper that fails takes nothing with it; the cost is that the model is loaded for each request.
+
+Kokoro and Piper turn words into sounds by looking them up in a pronunciation lexicon, and say nothing for what is not in it. So PasClaw first makes the text sayable: numbers are written out (`37`, `2.5`, `1,234`, `$15`, `50%`, `3rd`, `2026`, `9:30`); a word the lexicon lacks is broken where its capitals say (PasClaw) or into words it has (gridrocket), and what is still unknown is spelled (JSON); marks between words are said or dropped (`README.md` is "readme dot M D"). They are English voices.
+
+**`wyoming`** talks to a [Wyoming](https://github.com/rhasspy/wyoming) server you run, for example `wyoming-piper` (port 10200) or `wyoming-faster-whisper` (port 10300): set `tts.wyoming` or `stt.wyoming` to its `host:port` (`tcp://host:port` works too). In setup, **Check** asks the server what it offers and lists its voices; `POST /v1/voice/wyoming {"address","kind"}` (`kind` is `tts` or `asr`) is that question. On Automatic a server whose address is set is used when there is no Replicate key (reading aloud) or no Whisper model (dictation).
+
+```json
+"tts": { "engine": "sherpa", "sherpa_voice": "kokoro:af_heart" },
+"stt": { "engine": "wyoming", "wyoming": "192.168.1.20:10300" }
+```
 
 ## OpenAI-compatible client
 
