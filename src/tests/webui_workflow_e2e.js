@@ -389,6 +389,22 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
       fail("a new workflow's editor");
     await shot("workflow-new-desktop-light.png");
     ok("with no workflows, the empty state shows, and New opens an empty editor");
+
+    /* ---- the desktop steps are in the palette, with a form ---- */
+    const uiOpts = await page.$$eval('#wfPalette optgroup[label="PasClaw desktop"] option', os => os.map(o => o.value));
+    if (uiOpts.join() !== "wait_for,expect,ui_click,ui_type") fail("the palette's desktop steps: " + uiOpts.join());
+    for (const [tool, label, fields] of [["wait_for", "Wait for", ["name", "role", "window", "state", "timeout_ms"]],
+                                         ["expect", "Expect", ["actual", "name", "equals", "contains", "message"]]]) {
+      await page.selectOption("#wfPalette", tool);
+      await page.click("#wfAddNode");
+      await until(async () => (await page.textContent("#wf-insp-kind")) === label, "the " + tool + " step's settings");
+      const form = (await page.textContent("#wfInspBody")).toLowerCase();
+      const missing = fields.filter(f => !form.includes(f.replace("_", " ")) && !form.includes(f));
+      if (missing.length) fail("the " + tool + " form lacks " + missing.join(", ") + ": " + form.slice(0, 300));
+    }
+    const kinds = await page.$$eval("#wfCanvas .wf-node .wf-kind", ks => ks.map(k => k.textContent));
+    if (kinds.join() !== "Wait for,Expect") fail("the new steps' labels on the canvas: " + kinds.join());
+    ok("Wait for and Expect are in the palette (with ui_click / ui_type), each with a form of its arguments");
   } catch (e) {
     if (!failures) { console.log("FAIL: " + (e && e.stack || e)); failures++; }
   } finally {

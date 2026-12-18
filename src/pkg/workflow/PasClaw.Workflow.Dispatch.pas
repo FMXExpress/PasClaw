@@ -245,6 +245,17 @@ begin
       ResultText := '';
       Exit(False);
     end;
+    (* ui_click / ui_type ask the person themselves, once they have found
+       the control, and hand a "no" (or nobody to ask) back as their result
+       text -- which a model reads, but which a workflow would take for a
+       click that happened and carry on. A refused step fails the run. *)
+    if ((ToolName = 'ui_click') or (ToolName = 'ui_type')) and
+       (Copy(ResultText, 1, 9) = 'refused: ') then
+    begin
+      ErrMsg := ResultText;
+      ResultText := '';
+      Exit(False);
+    end;
     ResultJSON := TextWrap(ResultText);
     Result := ErrMsg = '';
   end;

@@ -13891,9 +13891,35 @@ function wfKindOf(tool) {
   const t = String(tool || "");
   if (t === "llm") return ["llm", "LLM"];
   if (t === "replicate") return ["model", "Model"];
+  if (t === "wait_for") return ["tool", "Wait for"];
+  if (t === "expect") return ["tool", "Expect"];
   if (t.includes("__")) return ["mcp", "MCP"];
   return ["tool", "Tool"];
 }
+
+/* The steps that work PasClaw's own desktop: the engine's wait_for / expect
+   (PasClaw.Workflow) and the screen tools they sit between. The two engine
+   steps are not registered tools, so their forms' schemas live here. */
+const WF_UI_STEPS = [["wait_for", "Wait for a control"], ["expect", "Expect: check, or fail the run"],
+  ["ui_click", "Click a control"], ["ui_type", "Type into a text box"]];
+const WF_UI_CONTROL = {
+  name: { type: "string", description: "The control's name as ui_tree lists it, ignoring case. A part of the name finds it too, unless Exact is on." },
+  role: { type: "string", description: "Only controls of this role: button, edit, memo, checkbox, text, item, tab, window…" },
+  window: { type: "string", description: "Only in a window whose title contains this." },
+  exact: { type: "boolean", description: "The whole name, not a part of it." },
+  state: { type: "string", enum: ["present", "gone"], description: "On the screen (the default), or no longer there." },
+  equals: { type: "string", description: "Only when its value (a text box's text, else its name) is exactly this." },
+  contains: { type: "string", description: "Only when its value contains this." }
+};
+const WF_UI_SCHEMAS = {
+  wait_for: { type: "object", properties: Object.assign({}, WF_UI_CONTROL, {
+    interval_ms: { type: "integer", default: 500, description: "Wait this long between looks at the screen." },
+    timeout_ms: { type: "integer", default: 10000, description: "Give up, failing the run, after this much waiting." } }) },
+  expect: { type: "object", properties: Object.assign({
+    actual: { type: "string", description: "A value to check instead of a control, e.g. {{nodes.step.field}}: compared with Equals / Contains below; with neither, it must not be empty." } },
+    WF_UI_CONTROL, {
+    message: { type: "string", description: "What the run's error says first when this does not hold." } }) }
+};
 
 /* Walk the diagonal from (x,y) until a node dropped there would not OVERLAP
    one already placed. Measured as box intersection, not as a shared anchor:
@@ -13992,10 +14018,13 @@ async function wfLoadToolsOnce() {
       .forEach(t => { const s = wfSchemaObj(t.schema); if (s) schemas[t.name] = s; });
   } catch (e) {}
   wf.tools.forEach(t => { const s = wfSchemaObj(t.schema); if (s) schemas[t.name] = s; });
+  Object.assign(schemas, WF_UI_SCHEMAS);
   wf.schemas = schemas;
   document.getElementById("wfPalette").innerHTML = '<option value="">Choose a step…</option>' +
     '<optgroup label="Steps"><option value="llm">LLM: call a model</option>' +
     '<option value="replicate">Model: run one on Replicate</option></optgroup>' +
+    '<optgroup label="PasClaw desktop">' +
+    WF_UI_STEPS.map(([v, l]) => `<option value="${v}">${escapeHtml(l)}</option>`).join("") + '</optgroup>' +
     (wf.tools.length
       ? '<optgroup label="MCP tools">' +
         wf.tools.map(t => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`).join("") +
@@ -14441,7 +14470,9 @@ function wfCreateNode(tool, x, y) {
   while (wf.nodes.some(n => n.id === id)) id = short + (++k);
   const args =
     tool === "llm"       ? '{\n  "provider": "",\n  "model": "",\n  "prompt": "{{inputs.text}}"\n}' :
-    tool === "replicate" ? '{\n  "version": "",\n  "input": { "prompt": "{{inputs.prompt}}" }\n}' : "{}";
+    tool === "replicate" ? '{\n  "version": "",\n  "input": { "prompt": "{{inputs.prompt}}" }\n}' :
+    tool === "wait_for"  ? '{\n  "name": "",\n  "timeout_ms": 10000\n}' :
+    tool === "expect"    ? '{\n  "name": "",\n  "message": ""\n}' : "{}";
   delete wfRunStatus[id];   // a brand-new node has never run
   /* one owner for placement: every creation path (Add, palette, keyboard)
      lands somewhere genuinely clear rather than on top of an existing box */
@@ -14473,7 +14504,7 @@ function wfShowPalette(x, y) {
   const refresh = () => {
     const f = inp.value.trim().toLowerCase();
     list.innerHTML = "";
-    ["llm", "replicate"].concat(wf.tools.map(t => t.name))
+    ["llm", "replicate"].concat(WF_UI_STEPS.map(u => u[0]), wf.tools.map(t => t.name))
       .filter(t => !f || t.toLowerCase().includes(f)).slice(0, 40)
       .forEach(t => {
         const b = wfEl("button", "", t); b.type = "button";

@@ -202,7 +202,8 @@ def resolve(template, inputs, results, self_json=""):
             if rest not in inputs:
                 raise StepError('missing input "%s" for {{%s}}' % (rest, inner))
             v = inputs[rest]
-            val = v if isinstance(v, str) else ""
+            # a number or true/false is its JSON text, null is empty
+            val = v if isinstance(v, str) else "" if v is None else fp_json(v)
         elif kind == "self":
             val = eval_selector(self_json, rest)
             if val is None:
@@ -542,6 +543,45 @@ def call_tool(tool, args_json):
     return text, text_wrap(text)
 
 
+# --------------------------------------------------------------- wait_for / expect
+# `wait_for`, and an `expect` on a control, read the PasClaw desktop's screen
+# (ui_tree); this script has no desktop. An `expect` on a value ("actual") is
+# compared here, as the engine does.
+def _clip(s):
+    return s if len(s) <= 200 else s[:197] + "..."
+
+
+def expect_value(args_json):
+    a = _parse(args_json, dict)
+    if a is None:
+        raise StepError("the args are not a JSON object")
+
+    def text(key):
+        v = a.get(key)
+        return "" if v is None else (item_text(v) or "")
+
+    actual, err = text("actual"), ""
+    if "equals" in a and actual != text("equals"):
+        err = 'expected "%s" to equal "%s"' % (_clip(actual), _clip(text("equals")))
+    elif "contains" in a and text("contains") not in actual:
+        err = 'expected "%s" to contain "%s"' % (_clip(actual), _clip(text("contains")))
+    elif "equals" not in a and "contains" not in a and actual == "":
+        err = "expected a value, but it is empty"
+    if err:
+        note = pas_trim(text("message"))
+        raise StepError(note + ": " + err if note else err)
+    return actual, text_wrap(actual)
+
+
+def ui_step(kind, args_json):
+    """(text, json) of a wait_for / expect step, or StepError."""
+    a = _parse(args_json, dict)
+    if kind == "expect" and a is not None and "actual" in a:
+        return expect_value(args_json)
+    raise StepError('a "%s" step reads the PasClaw desktop\'s screen (ui_tree), which the exported '
+                    "script does not have: run the workflow in PasClaw, or export it as Pascal" % kind)
+
+
 # --------------------------------------------------------------- the run
 def poll_until_done(aw, create_json, inputs, results, replicate=False):
     if not pas_trim(aw.get("tool", "")):
@@ -590,14 +630,19 @@ def run_workflow(spec, inputs):
         except StepError as e:
             return False, results, 'node "%s": %s' % (nid, e)
         eff, aw = plan_node(node)
-        sugar = pas_trim(node["tool"]).lower() == "replicate"
+        kind = pas_trim(node["tool"]).lower()
+        sugar = kind == "replicate"
         r = {"node": nid, "tool": node["tool"], "ok": True, "text": "", "json": "", "error": ""}
         try:
-            if sugar:
-                text = js = replicate_create(args)
+            if kind in ("wait_for", "expect"):
+                r["text"], r["json"] = ui_step(kind, args)
+                aw = None
             else:
-                text, js = call_tool(eff, args)
-            r["text"], r["json"] = text, unwrap_result(js, text)
+                if sugar:
+                    text = js = replicate_create(args)
+                else:
+                    text, js = call_tool(eff, args)
+                r["text"], r["json"] = text, unwrap_result(js, text)
             if aw:
                 r["text"], r["json"] = poll_until_done(aw, r["json"], inputs, results, sugar)
                 if aw.get("output_selector"):
