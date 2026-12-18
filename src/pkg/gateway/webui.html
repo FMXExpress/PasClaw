@@ -6545,7 +6545,9 @@ async function sttOffer(why, done, blob) {
    button then stops the reading and listens. */
 const voice = { on: false, phase: "", ctx: null, stream: null, src: null, node: null, rate: 0,
                 pre: [], chunks: [], speaking: false, quietMs: 0, spokeMs: 0, floor: 0.004,
-                audio: null, url: "", seq: 0, turns: null };
+                audio: null, url: "", seq: 0, turns: null,
+                /* "live" while the conversation runs over Gemini's Live API (voiceLive, below) */
+                mode: "chain" };
 const VOICE_END_MS = 900;      /* this long a pause ends what is being said */
 const VOICE_MIN_MS = 250;      /* shorter than this was a click, not speech */
 const VOICE_MAX_MS = 60000;
@@ -6555,11 +6557,13 @@ function voicePhase(p) {
   b.classList.toggle("on", voice.on); b.setAttribute("aria-pressed", voice.on ? "true" : "false");
   b.dataset.phase = p;
   b.querySelector(".lbl").textContent = !voice.on ? "Voice" : p === "listen" ? "Listening" : p === "hear" ? "Hearing you"
-    : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking" : "Voice";
+    : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking"
+    : p === "connect" ? "Connecting" : "Voice";
 }
 /* one block of microphone samples: is someone speaking, and has what they
    said ended */
 function voiceFeed(buf) {
+  if (voice.on && voice.mode === "live") return voiceLiveFeed(buf);
   if (!voice.on || (voice.phase !== "listen" && voice.phase !== "hear")) return;
   let sum = 0;
   for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
@@ -6625,6 +6629,7 @@ function voicePieces(md) {
   return out;
 }
 function voiceQuiet() {
+  voiceLiveHush();
   if (voice.audio) { try { voice.audio.pause(); } catch {} voice.audio = null; }
   if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = ""; }
   try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
@@ -6688,6 +6693,10 @@ async function voiceOn() {
   }
   /* cancelled while waiting: let the microphone go */
   if (voice.starting !== start) { try { stream.getTracks().forEach(t => t.stop()); } catch {} return; }
+  /* which way the conversation goes: live when the gateway offers it */
+  let live = false;
+  try { const r = await gwFetch("/v1/tts"); if (r.ok) { const j = await r.json(); live = !!(j.live && j.live.available); } } catch {}
+  if (voice.starting !== start) { try { stream.getTracks().forEach(t => t.stop()); } catch {} return; }
   voice.starting = null;
   const AC = window.AudioContext || window.webkitAudioContext;
   voice.stream = stream; voice.ctx = new AC(); voice.rate = voice.ctx.sampleRate;
@@ -6696,11 +6705,14 @@ async function voiceOn() {
   voice.node.onaudioprocess = e => voiceFeed(new Float32Array(e.inputBuffer.getChannelData(0)));
   voice.src.connect(voice.node); voice.node.connect(voice.ctx.destination);
   voice.on = true; voice.seq++; voice.speaking = false; voice.pre = []; voice.chunks = []; voice.floor = 0.004;
+  voice.mode = "chain";
   speakStop();
+  if (live) return voiceLiveStart();
   voicePhase("listen");
 }
 function voiceOff() {
   voice.on = false; voice.seq++; voice.starting = null;
+  voiceLiveEnd();
   voiceQuiet();
   try { if (voice.node) voice.node.disconnect(); } catch {}
   try { if (voice.src) voice.src.disconnect(); } catch {}
@@ -6715,8 +6727,228 @@ function voiceToggle() {
   if (voice.starting) { voice.starting = null; return; }
   if (!voice.on) return voiceOn();
   /* while it reads: stop reading and listen; otherwise end the conversation */
+  if (voice.phase === "speak" && voice.mode === "live") { voiceLive.drop = true; voiceLiveHush(); voicePhase("listen"); return; }
   if (voice.phase === "speak") { voice.seq++; voiceQuiet(); voicePhase("listen"); return; }
   voiceOff();
+}
+
+/* ----- live voice conversation -----
+   With a Gemini key on the gateway the conversation can run over Gemini's
+   Live API instead: the microphone is streamed to a speech-to-speech model
+   and its spoken answer streamed back, with none of the waits of writing
+   down, thinking and reading aloud, and speaking over the answer stops it.
+
+   This page talks to Google itself, over a WebSocket. POST /v1/voice/live
+   gives it a token good for one session, the address and the setup
+   message; the Gemini key stays on the PasClaw machine, and the token
+   already fixes the model, the instruction and that there are no tools.
+   So a live conversation is talk only: PasClaw's tools, files and memory
+   belong to the normal voice conversation above, which is also what is
+   used when the live one cannot start.
+
+   The wire, from Google's documentation (aistudio.google.com/docs/live-api/
+   get-started-websocket, .../capabilities, /api-reference/live):
+     out  {setup}, then {realtimeInput:{audio:{data, mimeType:"audio/pcm;rate=16000"}}}
+     in   {setupComplete}, then {serverContent:{modelTurn:{parts:[{inlineData}]},
+          inputTranscription:{text}, outputTranscription:{text}, interrupted,
+          generationComplete, turnComplete}}, {goAway}
+   Audio is 16-bit little-endian PCM, 16 kHz in and 24 kHz out. What was
+   said and answered comes as transcriptions and is recorded and saved as
+   ordinary turns of the open chat. */
+const voiceLive = { ws: null, ready: false, outRate: 24000, at: 0, sources: [], played: 0,
+                    drop: false, user: "", reply: "", uTurn: null, aTurn: null,
+                    turns: null, paint: 0, quietMs: 0, cut: false };
+voice.live = voiceLive;
+const voiceLiveSaves = new WeakMap();   /* a chat's turns -> its last save, resolving to its session id */
+/* stop what is playing and forget what is queued */
+function voiceLiveHush() {
+  const L = voiceLive, was = L.sources;
+  L.sources = []; L.at = 0;
+  for (const s of was) { try { s.onended = null; s.stop(); } catch {} }
+}
+/* the live path could not be used: carry on the normal way, and say so */
+function voiceLiveFallback(why) {
+  const L = voiceLive, ws = L.ws;
+  L.ws = null; L.ready = false;
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch {} }
+  voice.mode = "chain";
+  composerNotice("Live conversation could not start" + (why ? " (" + why + ")" : "") + ", so the normal voice conversation is used.");
+  voicePhase("listen");
+}
+async function voiceLiveStart() {
+  const L = voiceLive, seq = voice.seq;
+  voice.mode = "live";
+  L.ready = false; L.drop = false; L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null;
+  L.turns = null; L.played = 0; L.quietMs = 0; L.cut = false;
+  voicePhase("connect");
+  let j = {};
+  try {
+    const r = await gwFetch("/v1/voice/live", { method: "POST" });
+    j = await r.json().catch(() => ({}));
+    if (!r.ok) j = { error: j.error || ("the gateway answered " + r.status) };
+  } catch (e) { j = { error: String(e && e.message || e) }; }
+  if (seq !== voice.seq || !voice.on) return;
+  if (j.error || !j.token || !j.url) return voiceLiveFallback(j.error || "the gateway gave no token");
+  L.outRate = j.output_rate || 24000;
+  let ws;
+  try { ws = new WebSocket(j.url + (j.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(j.token)); }
+  catch (e) { return voiceLiveFallback(String(e && e.message || e)); }
+  L.ws = ws; ws.binaryType = "arraybuffer";
+  ws.onopen = () => { try { ws.send(JSON.stringify({ setup: j.setup || {} })); } catch {} };
+  ws.onmessage = ev => {
+    if (L.ws !== ws) return;
+    /* the messages are JSON, in text frames or in binary ones */
+    let msg = null;
+    try { msg = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data)); } catch {}
+    if (msg) voiceLiveMessage(msg);
+  };
+  ws.onclose = ev => {
+    if (L.ws !== ws) return;
+    const why = String(ev.reason || "") || ("the connection closed" + (ev.code ? ", code " + ev.code : ""));
+    if (!L.ready) return voiceLiveFallback(why);
+    L.ws = null;
+    voiceOff();
+    composerNotice("The live conversation ended: " + why + ". Press Voice to start another.");
+  };
+}
+/* a turn of the live conversation begins: the chat it belongs to */
+function voiceLiveTurn() {
+  const L = voiceLive;
+  if (!L.turns) L.turns = activeTurns;
+}
+/* redraw the chat the turn is in, at most a few times a second while it grows */
+function voiceLivePaint(now) {
+  const L = voiceLive;
+  if (L.turns !== activeTurns) return;
+  if (now) { clearTimeout(L.paint); L.paint = 0; renderActive(); return; }
+  if (!L.paint) L.paint = setTimeout(() => { L.paint = 0; if (L.turns === activeTurns) renderActive(); }, 250);
+}
+function voiceLiveHeard(text) {
+  const L = voiceLive;
+  if (!text) return;
+  voiceLiveTurn();
+  L.user += text;
+  if (L.uTurn) L.uTurn.text = L.user.trim();
+  else if (L.aTurn && L.turns.indexOf(L.aTurn) >= 0) {
+    /* the transcriptions come in no promised order: what was said goes before its answer */
+    L.uTurn = { role: "u", text: L.user.trim(), tools: undefined };
+    L.turns.splice(L.turns.indexOf(L.aTurn), 0, L.uTurn);
+  }
+  else { recordTurn("u", L.user.trim(), undefined, L.turns); L.uTurn = L.turns[L.turns.length - 1]; }
+  voiceLivePaint(false);
+}
+function voiceLiveSaid(text) {
+  const L = voiceLive;
+  if (!text) return;
+  voiceLiveTurn();
+  L.reply += text;
+  if (L.aTurn) L.aTurn.text = L.reply.trim();
+  else { recordTurn("a", L.reply.trim(), undefined, L.turns); L.aTurn = L.turns[L.turns.length - 1]; }
+  voiceLivePaint(false);
+}
+/* the turn is over (answered or cut short): keep it the way a typed turn is kept */
+async function voiceLiveCommit() {
+  const L = voiceLive, turns = L.turns, had = L.uTurn || L.aTurn;
+  L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null; L.turns = null;
+  if (!turns || !had) return;
+  if (turns === activeTurns) { clearTimeout(L.paint); L.paint = 0; renderActive(); }
+  /* saved the way a typed turn is (persistTurns): one save at a time per
+     chat, each under the id the one before it was saved under */
+  const prev = voiceLiveSaves.get(turns) || Promise.resolve(turns === activeTurns ? activeSessionId : null);
+  voiceLiveSaves.set(turns, prev.then(async sid => {
+    if (turns === activeTurns && activeSessionId) sid = activeSessionId;
+    const id = await persistTurns(sid || null, turns);
+    adoptSessionId(turns, id);
+    refreshSessions();
+    return id;
+  }).catch(() => null));
+}
+/* one piece of the answer: 16-bit PCM, played right after the piece before it */
+function voiceLivePlay(b64, mime) {
+  const L = voiceLive, ctx = voice.ctx;
+  if (!ctx || L.drop) return;
+  let bin; try { bin = atob(b64); } catch { return; }
+  const n = bin.length >> 1; if (!n) return;
+  const m = /rate=(\d+)/.exec(String(mime || "")), rate = m ? +m[1] : L.outRate;
+  const buf = ctx.createBuffer(1, n, rate), ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v & 0x8000) v -= 0x10000;
+    ch[i] = v / 0x8000;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.connect(ctx.destination);
+  L.at = Math.max(L.at, ctx.currentTime + 0.05);
+  src.start(L.at); L.at += buf.duration;
+  L.sources.push(src); L.played++;
+  src.onended = () => {
+    const i = L.sources.indexOf(src); if (i >= 0) L.sources.splice(i, 1);
+    if (!L.sources.length && voice.on && voice.mode === "live" && voice.phase === "speak") voicePhase("listen");
+  };
+  if (voice.phase !== "speak") voicePhase("speak");
+}
+function voiceLiveMessage(msg) {
+  const L = voiceLive;
+  if (msg.setupComplete) { L.ready = true; if (voice.phase === "connect") voicePhase("listen"); return; }
+  if (msg.goAway) { composerNotice("The live conversation is about to end on Google's side. Press Voice twice to start a new one."); return; }
+  const sc = msg.serverContent;
+  if (!sc) return;
+  if (sc.inputTranscription && sc.inputTranscription.text) voiceLiveHeard(sc.inputTranscription.text);
+  if (sc.outputTranscription && sc.outputTranscription.text) { L.cut = false; voiceLiveSaid(sc.outputTranscription.text); }
+  if (sc.modelTurn && Array.isArray(sc.modelTurn.parts)) {
+    L.cut = false;
+    for (const p of sc.modelTurn.parts) if (p && p.inlineData && p.inlineData.data) voiceLivePlay(p.inlineData.data, p.inlineData.mimeType);
+  }
+  /* spoken over: stop the answer where it is and listen. The turn ends
+     here with what was answered so far; what is said next is a new one
+     (the turnComplete that follows an interruption closes nothing). */
+  if (sc.interrupted) {
+    L.drop = false; L.cut = true;
+    voiceLiveHush();
+    voiceLiveCommit();
+    if (voice.phase === "speak") voicePhase("listen");
+  }
+  if (sc.turnComplete) {
+    L.drop = false;
+    if (L.cut) L.cut = false; else voiceLiveCommit();
+    if (!L.sources.length && voice.phase === "speak") voicePhase("listen");
+  }
+}
+/* one block of microphone samples, on its way to the model as 16 kHz PCM */
+function voiceLiveFeed(buf) {
+  const L = voiceLive, ws = L.ws;
+  const ms = buf.length / voice.rate * 1000;
+  /* the button says when it hears something; the model decides what was said */
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  const rms = Math.sqrt(sum / buf.length), loud = rms > Math.max(0.012, voice.floor * 3);
+  if (!loud) voice.floor = voice.floor * 0.95 + rms * 0.05;
+  if (voice.phase === "listen" && loud) { L.quietMs = 0; voicePhase("hear"); }
+  else if (voice.phase === "hear") {
+    L.quietMs = loud ? 0 : L.quietMs + ms;
+    if (L.quietMs >= 2500) voicePhase("listen");
+  }
+  if (!ws || !L.ready || ws.readyState !== 1) return;
+  const ratio = voice.rate / 16000, n = Math.floor(buf.length / ratio);
+  const bytes = new Uint8Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.min(buf.length, Math.floor((i + 1) * ratio)));
+    let t = 0; for (let k = a; k < b; k++) t += buf[k];
+    const x = Math.max(-1, Math.min(1, t / (b - a))), v = x < 0 ? x * 0x8000 : x * 0x7fff;
+    bytes[2 * i] = v & 255; bytes[2 * i + 1] = (v >> 8) & 255;
+  }
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  try { ws.send(JSON.stringify({ realtimeInput: { audio: { data: btoa(bin), mimeType: "audio/pcm;rate=16000" } } })); } catch {}
+}
+/* the conversation is over: close the session and keep what was said */
+function voiceLiveEnd() {
+  const L = voiceLive, ws = L.ws;
+  L.ws = null; L.ready = false; L.cut = false; L.drop = false;
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(1000, "done"); } catch {} }
+  voiceLiveHush();
+  voiceLiveCommit();
+  voice.mode = "chain";
 }
 
 function dictateToggle() {
@@ -9899,6 +10131,8 @@ const SET_SECTIONS = [
         SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
         SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
         SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
+        SET_F("tts.live", "select", "Live conversation", "The Voice button can talk with a Gemini speech-to-speech model directly: answers come at once and speaking over one stops it. It is talk only, with no tools, files or memory; the browser connects to Google itself with a short-lived token, and the Gemini key stays on the PasClaw machine. Off keeps the normal voice conversation, which runs tools.", { def: "", opts: [["", "On when PasClaw has a Gemini key"], ["off", "Off"]] }),
+        SET_F("tts.live_model", "text", "Live conversation model", "Blank uses `gemini-live-1`.", { def: "", mono: 1 }),
         SET_F("tts.openai_base_url", "url", "Speech server address", "A server with OpenAI's `/audio/speech` route, such as `http://host:8880/v1`. Blank is OpenAI itself, with the OpenAI provider's key.", { def: "" }),
         SET_F("tts.openai_api_key", "secret", "Speech server key", "Only when that server wants one, or to use another key than the OpenAI provider's.", { def: "" }),
         SET_F("tts.openai_model", "text", "Speech server model", "Blank uses `gpt-4o-mini-tts`.", { def: "", mono: 1 }),

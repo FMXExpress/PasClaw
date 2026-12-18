@@ -502,6 +502,11 @@ type
        defaults); the key is the Gemini provider's *)
     GeminiModel:      string;
     GeminiVoice:      string;
+    (* live voice conversation in the web UI (Gemini's Live API, with the
+       Gemini provider's key and GeminiVoice): Live '' = used when there
+       is a key, 'off' = never; LiveModel '' = PasClaw's default *)
+    Live:             string;
+    LiveModel:        string;
     (* the "openai" engine: POST <base>/audio/speech. With no base it is
        OpenAI itself with the OpenAI provider's key; a base of one's own
        is a self-hosted server, with its key here when it wants one. *)
@@ -1638,6 +1643,8 @@ begin
   TTS.ReplicateModel   := '';
   TTS.GeminiModel      := '';
   TTS.GeminiVoice      := '';
+  TTS.Live             := '';
+  TTS.LiveModel        := '';
   TTS.OpenAIBaseURL    := '';
   TTS.OpenAIAPIKey     := '';
   TTS.OpenAIModel      := '';
@@ -2039,7 +2046,7 @@ begin
        or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
        or (TTS.ReplicateModel <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
        or (TTS.OpenAIBaseURL <> '') or (TTS.OpenAIAPIKey <> '') or (TTS.OpenAIModel <> '')
-       or (TTS.OpenAIVoice <> '') then
+       or (TTS.OpenAIVoice <> '') or (TTS.Live <> '') or (TTS.LiveModel <> '') then
     begin
       Tmp := TJsonObject.Create;
       if TTS.Engine <> '' then Tmp.PutStr('engine', TTS.Engine);
@@ -2053,6 +2060,8 @@ begin
       if TTS.ReplicateModel <> '' then Tmp.PutStr('replicate_model', TTS.ReplicateModel);
       if TTS.GeminiModel <> '' then Tmp.PutStr('gemini_model', TTS.GeminiModel);
       if TTS.GeminiVoice <> '' then Tmp.PutStr('gemini_voice', TTS.GeminiVoice);
+      if TTS.Live <> '' then Tmp.PutStr('live', TTS.Live);
+      if TTS.LiveModel <> '' then Tmp.PutStr('live_model', TTS.LiveModel);
       if TTS.OpenAIBaseURL <> '' then Tmp.PutStr('openai_base_url', TTS.OpenAIBaseURL);
       if TTS.OpenAIAPIKey <> '' then Tmp.PutStr('openai_api_key', TTS.OpenAIAPIKey);
       if TTS.OpenAIModel <> '' then Tmp.PutStr('openai_model', TTS.OpenAIModel);
@@ -2928,6 +2937,8 @@ begin
       TTS.ReplicateModel   := Obj.GetStr('replicate_model',    TTS.ReplicateModel);
       TTS.GeminiModel      := Obj.GetStr('gemini_model',       TTS.GeminiModel);
       TTS.GeminiVoice      := Obj.GetStr('gemini_voice',       TTS.GeminiVoice);
+      TTS.Live             := Obj.GetStr('live',               TTS.Live);
+      TTS.LiveModel        := Obj.GetStr('live_model',         TTS.LiveModel);
       TTS.OpenAIBaseURL    := Obj.GetStr('openai_base_url',    TTS.OpenAIBaseURL);
       TTS.OpenAIAPIKey     := Obj.GetStr('openai_api_key',     TTS.OpenAIAPIKey);
       TTS.OpenAIModel      := Obj.GetStr('openai_model',       TTS.OpenAIModel);
