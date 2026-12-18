@@ -298,6 +298,8 @@ type
     FDictMic: TAudioCaptureDevice;
     FSetupVoiceOnly: Boolean;      { the next Setup window opens on Voice alone }
     FSpeechLocalNoted: Boolean;    { said once that Windows' own voice is reading }
+    { the speech model offered when nothing listens, and the chat it was offered in }
+    FSttOfferName, FSttOfferTitle, FSttOfferKey: string;
     (* What a turn in flight is doing, for as long as it runs: a row above
        the composer with three pulsing dots, "Thinking..." or the tool it is
        running, and the time so far -- the web UI's run status. Send turning
@@ -729,6 +731,8 @@ type
     procedure OpenSetup;
     { Setup on its Voice step alone: where reading aloud and dictation are set. }
     procedure OpenVoiceSetup;
+    procedure OfferSpeechModel(const Key, Name, Title: string; MB: Integer);
+    procedure SpeechModelConfirmed(Sender: TObject);
     procedure SetupBrowserLoaded(ASender: TObject);
     procedure MaybeOpenSetup;
     { ---- where PasClaw is ---- }
@@ -8173,7 +8177,11 @@ var
   Key, FileName, Text_, Err: string;
   Mem: TMemoryStream;
   Ok, Setup: Boolean;
+  SttReady, SttBusy: Boolean;
+  SttNote, SugName, SugTitle: string;
+  SugMB: Integer;
 begin
+  SugName := ''; SugTitle := ''; SugMB := 0;
   if FDictKey = '' then Exit;
   Key := FDictKey;
   FileName := FDictFile;
@@ -8212,6 +8220,9 @@ begin
         Exit;
       end;
       Ok := FClient.Transcribe(Mem, 'audio/wav', '', Text_, Err, Setup);
+      { nothing listens: what the gateway would download to change that }
+      if (not Ok) and Setup then
+        FClient.SpeechListenState(SttReady, SttBusy, SttNote, SugName, SugTitle, SugMB);
     end,
     procedure
     var
@@ -8225,8 +8236,13 @@ begin
         begin
           AppendTurn(Key, 'toolerr', 'Could not dictate: ' + Err);
           RenderTranscript(Key);
-          { nothing set up to listen with: open where it is }
-          if Setup then OpenVoiceSetup;
+          (* nothing set up to listen with: ask to download the model the
+             gateway suggests; with none suggested, open where it is set up *)
+          if Setup then
+          begin
+            if SugName <> '' then OfferSpeechModel(Key, SugName, SugTitle, SugMB)
+            else OpenVoiceSetup;
+          end;
           Exit;
         end;
         if (Text_ <> '') and FChatInputs.TryGetValue(Key, Input) then
@@ -8240,6 +8256,60 @@ begin
       finally
         Mem.Free;
       end;
+    end);
+end;
+
+procedure TFormMain.OfferSpeechModel(const Key, Name, Title: string; MB: Integer);
+begin
+  FSttOfferName := Name;
+  FSttOfferTitle := Title;
+  FSttOfferKey := Key;
+  Confirm('Download a speech model?',
+    'Dictation has nothing to listen with yet. ' + Title + ' (' + IntToStr(MB) +
+    ' MB) runs on the PasClaw machine, so recordings stay there. Download it now? ' +
+    '(Setup''s Voice step has the other ways.)', SpeechModelConfirmed);
+end;
+
+procedure TFormMain.SpeechModelConfirmed(Sender: TObject);
+(* Start the download and watch it from a worker; the chat it was asked in
+   is told when the Mic button will work, or why it will not. *)
+var
+  Key, Name, Title, Err, Note, SN, ST: string;
+  Ready, Busy, Started: Boolean;
+  MB, Tries: Integer;
+begin
+  Key := FSttOfferKey;
+  Name := FSttOfferName;
+  Title := FSttOfferTitle;
+  if Name = '' then Exit;
+  FSttOfferName := '';
+  AppendTurn(Key, 'tool', 'Downloading ' + Title + ' for dictation...');
+  RenderTranscript(Key);
+  Ready := False;
+  Started := False;
+  Async('speech model',
+    procedure
+    begin
+      Started := FClient.SpeechModelDownload(Name, Err);
+      if not Started then Exit;
+      Tries := 0;
+      { up to half an hour, asked every two seconds; given up when the app closes }
+      while (Tries < 900) and not FClosing do
+      begin
+        Sleep(2000);
+        Inc(Tries);
+        if not FClient.SpeechListenState(Ready, Busy, Note, SN, ST, MB) then Continue;
+        if Ready or not Busy then Break;
+      end;
+      if (not Ready) and (Err = '') then Err := Note;
+    end,
+    procedure
+    begin
+      if Ready then
+        AppendTurn(Key, 'tool', Title + ' is downloaded: the Mic button works now.')
+      else
+        AppendTurn(Key, 'toolerr', 'The speech model was not downloaded: ' + Err);
+      RenderTranscript(Key);
     end);
 end;
 

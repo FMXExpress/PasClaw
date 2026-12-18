@@ -448,6 +448,13 @@
   .row.ask .bub{flex:1;display:flex;flex-direction:column;gap:.5rem;white-space:normal}
   .ask-card{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:.6rem .75rem}
   .ask-card.done{border-color:var(--border);background:var(--surface-2);opacity:.85}
+  #voice-ask{margin:0 0 .45rem}
+  #voice-ask[hidden]{display:none}
+  #voice-btn.on{border-color:var(--accent);color:var(--accent)}
+  #voice-btn.on[data-phase="listen"] .ic{animation:voice-pulse 1.2s ease-in-out infinite}
+  @keyframes voice-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
+  @media (max-width:640px){#voice-btn .lbl{display:none}}
   .ask-card .ask-title{font-weight:600}
   .ask-card .ask-why{font-size:12.5px;color:var(--text-2);margin:.2rem 0 .35rem;white-space:pre-wrap}
   .ask-card ol{margin:.25rem 0 .4rem 1.2rem;padding:0;font-size:12.5px}
@@ -725,6 +732,8 @@
   .composer-bar{display:flex;align-items:center;gap:.35rem;flex-basis:100%;order:1}
   /* on a phone the bar has no room for the word: the microphone alone */
   @media(max-width:640px){#dictate-btn .lbl{display:none}}
+  /* and with the Voice button beside it, the bar tightens to stay inside the screen */
+  @media(max-width:640px){.composer-bar{gap:.12rem} .composer-bar .icon-btn{padding-left:.3rem;padding-right:.3rem} #model-sel{min-width:2.5rem}}
   .composer-spacer{flex:1}
   .composer-bar .icon-btn{border-color:transparent}
   .composer-add{padding:.24rem .4rem}
@@ -3230,6 +3239,7 @@
         <div id="slash-menu" class="slash-menu" hidden></div>
         <div id="msg-queue" class="msg-queue"></div>
         <div id="attach-chips"></div>
+        <div id="voice-ask" hidden></div>
         <textarea id="m" rows="2"
           aria-label="Message"
           placeholder="Ask PasClaw…  / for commands"></textarea>
@@ -3245,6 +3255,8 @@
             aria-label="Attach files" title="Attach files -- or drop or paste them into the chat. Text goes with the message; anything else is saved in the workspace and the message names it."><svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
           <button class="icon-btn" id="dictate-btn" type="button" aria-pressed="false"
             title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><span class="lbl">Dictate</span></button>
+          <button class="icon-btn" id="voice-btn" type="button" aria-pressed="false"
+            title="Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></svg><span class="lbl">Voice</span></button>
           <span class="composer-spacer"></span>
           <select id="model-sel" title="Model used for new messages (empty = server default)"></select>
           <button class="primary" id="b"><svg class="ic" aria-hidden="true"><use href="#i-chat-send"/></svg><span class="lbl">Send</span></button>
@@ -6421,15 +6433,13 @@ async function dictateStop() {
   dictateRelease();
   if (!chunks.length) return dictateFail("Nothing was recorded.");
   dictation.busy = true; b.disabled = true; dictateLabel("…", false);
+  await dictateSend(dictateWav(chunks, rate));
+}
+/* a recording to the gateway, the words into the message box */
+async function dictateSend(blob) {
+  const b = $("#dictate-btn");
   try {
-    const r = await gwFetch("/v1/stt", { method: "POST", headers: { "content-type": "audio/wav" }, body: dictateWav(chunks, rate) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const e = new Error(j.error || ("The gateway answered " + r.status + "."));
-      e.setup = !!j.setup;
-      throw e;
-    }
-    const text = String(j.text || "").trim();
+    const text = await sttFetch(blob);
     if (text) {
       const box = $("#m"), was = box.value;
       box.value = was + (was && !/\s$/.test(was) ? " " : "") + text;
@@ -6443,11 +6453,253 @@ async function dictateStop() {
   } catch (e) {
     const why = String(e && e.message || e);
     dictateFail(why);
-    /* nothing is set up to listen with: open where it is (a model to
-       download, or a key), instead of a label that only says no */
-    if (e && e.setup && !OB_HOSTED) voiceSetup(why);
+    /* nothing is set up to listen with: offer the one download that makes
+       it work, and keep the recording to transcribe when it is there */
+    if (e && e.setup && !OB_HOSTED) sttOffer(why, text => {
+      if (!text) return;
+      const box = $("#m"), was = box.value;
+      box.value = was + (was && !/\s$/.test(was) ? " " : "") + text;
+      autosizeMsg(); box.focus();
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }, blob);
   }
 }
+/* POST /v1/stt: the words in a recording. Throws with .setup when the
+   gateway has nothing to listen with. */
+async function sttFetch(blob) {
+  const r = await gwFetch("/v1/stt", { method: "POST", headers: { "content-type": "audio/wav" }, body: blob });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(j.error || ("The gateway answered " + r.status + "."));
+    e.setup = !!j.setup;
+    throw e;
+  }
+  return String(j.text || "").trim();
+}
+/* ----- a question above the message box -----
+   One card at a time: a title, a line of why, and buttons. Used to ask
+   before a download instead of sending the person off to setup. */
+function voiceAskClose() { const box = $("#voice-ask"); box.hidden = true; box.textContent = ""; }
+function voiceAsk(title, why, buttons) {
+  const box = $("#voice-ask");
+  box.textContent = "";
+  const card = document.createElement("div"); card.className = "ask-card";
+  const t = document.createElement("div"); t.className = "ask-title"; t.textContent = title;
+  const w = document.createElement("div"); w.className = "ask-why"; w.textContent = why;
+  const row = document.createElement("div"); row.className = "ask-btns";
+  for (const [label, fn, primary] of buttons) {
+    const btn = document.createElement("button"); btn.type = "button"; btn.textContent = label;
+    if (primary) btn.className = "primary";
+    btn.addEventListener("click", () => fn(card));
+    row.appendChild(btn);
+  }
+  card.append(t, w, row);
+  box.appendChild(card); box.hidden = false;
+  return { card, why: w, row };
+}
+/* Nothing listens yet. Ask to download the small Whisper model the gateway
+   suggests; on yes, follow the download and then hand the kept recording
+   (when there is one) to done(text). */
+async function sttOffer(why, done, blob) {
+  let st = {};
+  try { const r = await gwFetch("/v1/stt"); if (r.ok) st = await r.json(); } catch {}
+  const sug = st.suggest;
+  if (!sug || !sug.name) return voiceSetup(why);
+  const size = sug.mb >= 1000 ? (sug.mb / 1000).toFixed(1) + " GB" : sug.mb + " MB";
+  const ask = voiceAsk("Download a speech model?",
+    "Dictation has nothing to listen with yet. " + sug.title + " (" + size + ") runs on the PasClaw machine, so recordings stay there. " +
+    "It is downloaded once" + (blob ? ", and what you just said is then written down." : "."),
+    [["Download " + sug.title, async () => {
+        ask.row.hidden = true;
+        ask.why.textContent = "Starting the download…";
+        const r = await gwFetch("/v1/stt/model", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: sug.name }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok && r.status !== 409) { ask.why.textContent = j.error || ("The gateway answered " + r.status + "."); ask.row.hidden = false; return; }
+        for (;;) {
+          await new Promise(res => setTimeout(res, 1500));
+          if ($("#voice-ask").firstChild !== ask.card) return;         /* closed meanwhile */
+          let s = null;
+          try { const rr = await gwFetch("/v1/stt"); if (rr.ok) s = await rr.json(); } catch {}
+          if (!s) continue;
+          const dl = s.download || {};
+          if (dl.error) { ask.why.textContent = dl.error; ask.row.hidden = false; return; }
+          if (dl.active) { ask.why.textContent = "Downloading " + sug.title + ": " + (dl.step || "starting") + "…"; continue; }
+          if (!s.available) { ask.why.textContent = s.reason || "The model is downloaded, but dictation is still not available."; ask.row.hidden = false; return; }
+          break;
+        }
+        if (!blob) { voiceAskClose(); done(""); return; }
+        ask.why.textContent = "Downloaded. Writing down what you said…";
+        try { const text = await sttFetch(blob); voiceAskClose(); done(text); }
+        catch (e) { ask.why.textContent = String(e && e.message || e); }
+      }, true],
+     ["Other options", () => { voiceAskClose(); voiceSetup(why); }],
+     ["Not now", () => voiceAskClose()]]);
+}
+/* ----- voice conversation -----
+   Hands-free: the microphone stays open, a stretch of speech followed by
+   a pause is one message, PasClaw's reply is read aloud, and then it
+   listens again. The words go through the same routes as the buttons
+   (POST /v1/stt, the chat, POST /v1/tts), so every engine setup offers
+   works here. While a reply is being spoken the microphone is not
+   listened to (the speaker would be heard as speech); pressing the Voice
+   button then stops the reading and listens. */
+const voice = { on: false, phase: "", ctx: null, stream: null, src: null, node: null, rate: 0,
+                pre: [], chunks: [], speaking: false, quietMs: 0, spokeMs: 0, floor: 0.004,
+                audio: null, url: "", seq: 0, turns: null };
+const VOICE_END_MS = 900;      /* this long a pause ends what is being said */
+const VOICE_MIN_MS = 250;      /* shorter than this was a click, not speech */
+const VOICE_MAX_MS = 60000;
+function voicePhase(p) {
+  voice.phase = p;
+  const b = $("#voice-btn"); if (!b) return;
+  b.classList.toggle("on", voice.on); b.setAttribute("aria-pressed", voice.on ? "true" : "false");
+  b.dataset.phase = p;
+  b.querySelector(".lbl").textContent = !voice.on ? "Voice" : p === "listen" ? "Listening" : p === "hear" ? "Hearing you"
+    : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking" : "Voice";
+}
+/* one block of microphone samples: is someone speaking, and has what they
+   said ended */
+function voiceFeed(buf) {
+  if (!voice.on || (voice.phase !== "listen" && voice.phase !== "hear")) return;
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  const rms = Math.sqrt(sum / buf.length), ms = buf.length / voice.rate * 1000;
+  /* the room's own noise, followed slowly while nobody speaks */
+  const loud = rms > Math.max(0.012, voice.floor * 3);
+  if (!voice.speaking) {
+    if (!loud) voice.floor = voice.floor * 0.95 + rms * 0.05;
+    voice.pre.push(buf); if (voice.pre.length > 4) voice.pre.shift();      /* a moment before the first word */
+    if (loud) { voice.speaking = true; voice.chunks = voice.pre.slice(); voice.pre = []; voice.spokeMs = ms; voice.quietMs = 0; voicePhase("hear"); }
+    return;
+  }
+  voice.chunks.push(buf);
+  if (loud) { voice.spokeMs += ms; voice.quietMs = 0; } else voice.quietMs += ms;
+  const total = voice.chunks.length * ms;
+  if (voice.quietMs >= VOICE_END_MS || total >= VOICE_MAX_MS) {
+    const chunks = voice.chunks, spoke = voice.spokeMs;
+    voice.speaking = false; voice.chunks = []; voice.quietMs = 0; voice.spokeMs = 0;
+    if (spoke < VOICE_MIN_MS) { voicePhase("listen"); return; }
+    voiceHeard(dictateWav(chunks, voice.rate));
+  }
+}
+async function voiceHeard(blob) {
+  const seq = voice.seq;
+  voicePhase("write");
+  let text = "";
+  try { text = await sttFetch(blob); }
+  catch (e) {
+    if (seq !== voice.seq) return;
+    const why = String(e && e.message || e);
+    voiceOff();
+    composerNotice("Voice conversation ended: " + why);
+    if (e && e.setup && !OB_HOSTED) sttOffer(why, () => {}, null);
+    return;
+  }
+  if (seq !== voice.seq || !voice.on) return;
+  if (!text) { voicePhase("listen"); return; }
+  /* said while a reply is still coming: wait for it rather than talk over it */
+  if (streaming) { voicePhase("think"); return; }
+  const box = $("#m");
+  box.value = text; autosizeMsg();
+  voice.turns = activeTurns;
+  voicePhase("think");
+  $("#f").requestSubmit();
+}
+/* a reply as pieces to speak one after another: paragraphs, with the
+   first piece short so the first sound comes soon */
+function voicePieces(md) {
+  const out = []; let cur = "", fence = false;
+  for (const line of String(md).split("\n")) {
+    if (/^\s*```/.test(line)) fence = !fence;
+    if (!fence && line.trim() === "" && cur.trim() && (cur.length >= (out.length ? 500 : 160))) { out.push(cur); cur = ""; continue; }
+    cur += line + "\n";
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+function voiceQuiet() {
+  if (voice.audio) { try { voice.audio.pause(); } catch {} voice.audio = null; }
+  if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = ""; }
+  try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
+}
+/* the finished reply, read aloud piece by piece; then listen again */
+async function voiceSay(md) {
+  const seq = voice.seq, pieces = voicePieces(md);
+  voicePhase("speak");
+  let next = pieces.length ? speakFetch(pieces[0]).catch(e => e) : null;
+  for (let i = 0; i < pieces.length; i++) {
+    const got = await next;
+    /* the next piece is fetched while this one plays */
+    next = i + 1 < pieces.length ? speakFetch(pieces[i + 1]).catch(e => e) : null;
+    if (seq !== voice.seq || !voice.on || voice.phase !== "speak") return;
+    if (got instanceof Blob) {
+      await new Promise(res => {
+        voice.url = URL.createObjectURL(got);
+        const a = voice.audio = new Audio(voice.url);
+        a.addEventListener("ended", res); a.addEventListener("error", res); a.addEventListener("pause", res);
+        a.play().catch(res);
+      });
+      if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = ""; }
+      voice.audio = null;
+    } else if (got && got.setup && got.plain && window.speechSynthesis && typeof SpeechSynthesisUtterance === "function") {
+      /* no voice engine on the gateway: this browser's own */
+      await new Promise(res => {
+        const u = new SpeechSynthesisUtterance(got.plain);
+        u.onend = res; u.onerror = res;
+        window.speechSynthesis.speak(u);
+        setTimeout(() => { if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) res(); }, 1800);
+      });
+    } else {
+      composerNotice("Voice conversation: the reply could not be read aloud. " + String(got && got.message || ""));
+      break;
+    }
+    if (seq !== voice.seq || !voice.on || voice.phase !== "speak") return;
+  }
+  if (seq === voice.seq && voice.on) voicePhase("listen");
+}
+/* called when a turn of the open chat finishes */
+function voiceTurnDone(run) {
+  if (!voice.on || voice.phase !== "think") return;
+  if (run.text && !run.error && !run.abort.signal.aborted) voiceSay(run.text);
+  else voicePhase("listen");
+}
+async function voiceOn() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    composerNotice("Voice conversation needs the microphone, which this browser only allows on https or on localhost.");
+    return;
+  }
+  if (dictation.on) dictateStop();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { composerNotice("The microphone could not be used: " + (e && e.message || e)); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  voice.stream = stream; voice.ctx = new AC(); voice.rate = voice.ctx.sampleRate;
+  voice.src = voice.ctx.createMediaStreamSource(stream);
+  voice.node = voice.ctx.createScriptProcessor(4096, 1, 1);
+  voice.node.onaudioprocess = e => voiceFeed(new Float32Array(e.inputBuffer.getChannelData(0)));
+  voice.src.connect(voice.node); voice.node.connect(voice.ctx.destination);
+  voice.on = true; voice.seq++; voice.speaking = false; voice.pre = []; voice.chunks = []; voice.floor = 0.004;
+  speakStop();
+  voicePhase("listen");
+}
+function voiceOff() {
+  voice.on = false; voice.seq++;
+  voiceQuiet();
+  try { if (voice.node) voice.node.disconnect(); } catch {}
+  try { if (voice.src) voice.src.disconnect(); } catch {}
+  try { if (voice.stream) voice.stream.getTracks().forEach(t => t.stop()); } catch {}
+  try { if (voice.ctx) voice.ctx.close(); } catch {}
+  voice.node = voice.src = voice.stream = voice.ctx = null;
+  voice.speaking = false; voice.chunks = []; voice.pre = [];
+  voicePhase("");
+}
+function voiceToggle() {
+  if (!voice.on) return voiceOn();
+  /* while it reads: stop reading and listen; otherwise end the conversation */
+  if (voice.phase === "speak") { voice.seq++; voiceQuiet(); voicePhase("listen"); return; }
+  voiceOff();
+}
+
 function dictateToggle() {
   if (dictation.busy) return;
   if (dictation.on) dictateStop(); else dictateStart();
@@ -7116,6 +7368,7 @@ async function streamAssistant() {
     if (!run.discard && turns.length) adoptSessionId(turns, await persistTurns(sid, turns));
     runs.delete(run);
     refreshApprovals();   /* the turn may have staged something */
+    if (shown) voiceTurnDone(run);
     renderSessions();
     /* The turn may have linked this chat to a project (it built an app). */
     rcAfterTurn(sid);
@@ -16798,6 +17051,7 @@ $("#ob-mem-backend").addEventListener("change", obMemNote);
 $("#ob-tts-engine").addEventListener("change", obVoicePaint);
 $("#ob-tts-key").addEventListener("input", obVoicePaint);
 $("#dictate-btn").addEventListener("click", dictateToggle);
+$("#voice-btn").addEventListener("click", voiceToggle);
 $("#ob-stt-engine").addEventListener("change", obSttPaint);
 $("#ob-stt-model").addEventListener("change", obSttPaint);
 $("#ob-stt-get").addEventListener("click", obSttDownload);

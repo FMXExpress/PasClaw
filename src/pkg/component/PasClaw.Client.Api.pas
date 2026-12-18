@@ -700,6 +700,16 @@ type
     { The same; NeedsSetup says nothing is set up to listen with. }
     function Transcribe(Audio: TStream; const Mime, Language: string;
       out Text, Err: string; out NeedsSetup: Boolean): Boolean; overload;
+    (* Speech to text as the gateway has it (GET /v1/stt). Ready: something
+       listens. Busy: a model is downloading, Note its step. When nothing
+       listens and nothing was chosen, SuggestName/Title/MB are the one
+       download the gateway offers ('' when it offers none). Note is the
+       download's error or the reason nothing listens. False when the
+       gateway could not be asked. *)
+    function SpeechListenState(out Ready, Busy: Boolean; out Note, SuggestName,
+      SuggestTitle: string; out SuggestMB: Integer): Boolean;
+    { Start downloading a speech model (POST /v1/stt/model). }
+    function SpeechModelDownload(const Name: string; out Err: string): Boolean;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -4697,6 +4707,48 @@ var
   Setup: Boolean;
 begin
   Result := Transcribe(Audio, Mime, Language, Text, Err, Setup);
+end;
+
+function TPasClawClient.SpeechListenState(out Ready, Busy: Boolean; out Note,
+  SuggestName, SuggestTitle: string; out SuggestMB: Integer): Boolean;
+var
+  Body: string;
+begin
+  Ready := False; Busy := False; Note := '';
+  SuggestName := ''; SuggestTitle := ''; SuggestMB := 0;
+  try
+    Body := GetJSON('/v1/stt');
+  except
+    on E: Exception do
+    begin
+      Note := E.Message;
+      Exit(False);
+    end;
+  end;
+  Ready := JsonReadBool(Body, 'available', False);
+  Busy := JsonReadBool(Body, 'downloading', False);
+  SuggestName := JsonReadStr(Body, 'suggest_name', '');
+  SuggestTitle := JsonReadStr(Body, 'suggest_title', '');
+  SuggestMB := JsonReadInt(Body, 'suggest_mb', 0);
+  Note := JsonReadStr(Body, 'download_error', '');
+  if (Note = '') and Busy then Note := JsonReadStr(Body, 'download_step', '');
+  if (Note = '') and not Ready then Note := JsonReadStr(Body, 'reason', '');
+  Result := True;
+end;
+
+function TPasClawClient.SpeechModelDownload(const Name: string; out Err: string): Boolean;
+begin
+  Err := '';
+  try
+    Request('POST', '/v1/stt/model', '{"name":"' + JsonEscape(Name) + '"}');
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      Err := E.Message;
+      Result := False;
+    end;
+  end;
 end;
 
 function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;

@@ -186,6 +186,19 @@ Two engines:
 
 First-version limits of the local engine: it decodes greedily without timestamps, so a recording over 30 seconds is transcribed in 30-second pieces (a word on a boundary can be split), and it runs the decoder without its cache, which is quick for the small models (an 11-second clip takes about a second with `tiny.en` on four CPU cores) and slow for large ones. The larger `large-v3` exports are not in the list for that reason.
 
+### Voice conversation
+
+The **Voice** button in the message box starts a hands-free conversation: speak, pause, and what you said is sent as a message; the reply is read aloud; then it listens again. Press the button again to end it; while a reply is being read, a press stops the reading and listens.
+
+- The page keeps the microphone open and decides by loudness when you started and stopped speaking: a pause of about a second ends a message. Nothing leaves the page until then.
+- The words go through the same routes as the buttons: `POST /v1/stt` writes down what was said, the chat answers, `POST /v1/tts` reads it. So it uses whichever engines setup chose, and with none for speech it reads with the browser's own voice.
+- A long reply is read paragraph by paragraph, each fetched while the one before plays, so the first sound does not wait for the whole reply.
+- While a reply is read the microphone is not listened to: the speaker would be heard as speech. There is no wake word.
+
+### When nothing listens yet
+
+With no speech-to-text engine at all, `GET /v1/stt` carries `"suggest"`: the one download that makes dictation work (`{"name":"tiny.en","title":"Whisper tiny.en","mb":150}`; also flat, as `suggest_name`, `suggest_title`, `suggest_mb`). Clients ask before fetching it. The web UI shows a card above the message box (**Download**, **Other options** for setup's Voice step, **Not now**), follows the download there, and then writes down the recording it kept. The FireMonkey desktop and Studio ask in a dialog, start the download and say in the chat or the status line when the Mic button works.
+
 ### Voices from a provider you already use, and speech servers
 
 **`gemini`** and **`openai`** read aloud with the API key PasClaw already has for that model provider, so a PasClaw set up with Gemini or OpenAI speaks with nothing more to enter. On Automatic they come after a Replicate key, a Wyoming server and a downloaded voice, and before the Windows voices.
