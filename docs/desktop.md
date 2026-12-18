@@ -1597,6 +1597,8 @@ per-project manifest reads.
 
 The agent can read the FireMonkey desktop's screen and work it the way you do: by the names of the controls, not by pixels. Three tools, offered only while a FireMonkey desktop is connected:
 
+(These reach PasClaw's own windows only. For the real screen of the machine, by pixels, see [Computer use](computer-use.md); it is a separate switch, off by default.)
+
 - **`ui_tree`** lists every open window, frontmost first, and the controls in each one, one per line: role, name in quotes, position and size, plus a text box's value and flags such as `focused`, `selected`, `checked` or `disabled`. After the windows come the desktop's icons and the taskbar. `window` narrows the list to one window; the others keep their one line.
 - **`ui_click`** clicks a control by its name as `ui_tree` lists it. An exact name (ignoring case) wins over a part of one. `role` and `window` narrow the search, and `index` picks one of several matches; without it, several matches are an error that lists them. `double` double-clicks, which opens a desktop icon or a tree item. A window's title-bar buttons are listed as `titlebutton "Close"`, `"Minimize"` and `"Maximize"`, and clicking a window's own line brings it to the front.
 - **`ui_type`** replaces the text in an edit or a memo, or picks a choice in a drop-down list by its text. `submit` presses Enter afterwards.

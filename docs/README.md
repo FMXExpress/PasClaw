@@ -33,6 +33,7 @@ The main `README.md` at the repo root is the landing page. These docs go deeper.
 - [Gateway and OpenAI-compatible API](./gateway.md) — `/v1/chat/completions`, `/v1/responses`, `/v1/mcp`, embedded web UI, route table.
 - [Editors: the Agent Client Protocol](./acp.md) — `pasclaw acp` for Zed, JetBrains and other ACP clients: tool calls with diffs, permission prompts, plans, modes, saved sessions.
 - [Desktop](./desktop.md) — the desktop client: workspaces, projects/tasks/jobs, the app factory, answer pages, and the system suite.
+- [Computer use](./computer-use.md) — the agent sees and works the real screen, mouse and keyboard (`screen_capture`, `screen_click`, `screen_type`, ...): off by default, read-only unless `control` is on, hard floors, the pause when you take over, the risks.
 - [Workspaces plan](./workspaces-plan.md) — making a workspace a real isolation boundary, and putting virtual desktops inside it.
 - [Auto-router upgrade plan](./autoroute-upgrade-plan.md) — typed reasons, circuits, one cheap tier, and an offline tuning loop, borrowed at scale from experiential.
 - [Agent teams](./teams.md) — ready-made team templates: pick one, point it at a goal or an existing project's task list, and it starts working.

@@ -104,6 +104,7 @@ uses
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
   PasClaw.Providers.Stream,
+  PasClaw.Providers.ToolImage,   { a screenshot a tool returned, as an image block }
   PasClaw.Logger;
 
 function NoAnthropicServerTools: TAnthropicServerTools;
@@ -206,9 +207,11 @@ function BuildRequest(const Messages: array of TMessage;
                       const ServerTools: TAnthropicServerTools): string;
 var
   Root, Block, ToolObj, Thinking, Msg, EmptyInput, SysBlock, CC: TJsonObject;
-  MsgArr, ToolArr, ContentArr, SysArr: TJsonArray;
-  i, j, Emitted, LastIdx: Integer;
+  ImgPart, ImgSrc: TJsonObject;
+  MsgArr, ToolArr, ContentArr, SysArr, ImgParts: TJsonArray;
+  i, j, Emitted, LastIdx, ImgIdx: Integer;
   Sys: string;
+  ToolImages: TToolImageArray;
 begin
   Root := TJsonObject.Create;
   try
@@ -261,6 +264,7 @@ begin
       Root.PutObject('thinking', Thinking);
     end;
 
+    ToolImages := ToolImagesToSend(Messages);
     MsgArr := TJsonArray.Create;
     for i := 0 to High(Messages) do
     begin
@@ -273,7 +277,28 @@ begin
         Block := TJsonObject.Create;
         Block.PutStr('type',        'tool_result');
         Block.PutStr('tool_use_id', Messages[i].ToolCallId);
-        Block.PutStr('content',     Messages[i].Content);
+        ImgIdx := ToolImageFor(ToolImages, i);
+        if ImgIdx >= 0 then
+        begin
+          { a picture the tool returned (a screenshot): the text, then
+            the image, as the tool_result's content blocks }
+          ImgParts := TJsonArray.Create;
+          ImgPart := TJsonObject.Create;
+          ImgPart.PutStr('type', 'text');
+          ImgPart.PutStr('text', Messages[i].Content);
+          ImgParts.AddObject(ImgPart);
+          ImgPart := TJsonObject.Create;
+          ImgPart.PutStr('type', 'image');
+          ImgSrc := TJsonObject.Create;
+          ImgSrc.PutStr('type',       'base64');
+          ImgSrc.PutStr('media_type', ToolImages[ImgIdx].Mime);
+          ImgSrc.PutStr('data',       ToolImages[ImgIdx].Data);
+          ImgPart.PutObject('source', ImgSrc);
+          ImgParts.AddObject(ImgPart);
+          Block.PutArray('content', ImgParts);
+        end
+        else
+          Block.PutStr('content',   Messages[i].Content);
         ContentArr.AddObject(Block);
       end
       else if Length(Messages[i].ToolCalls) > 0 then
