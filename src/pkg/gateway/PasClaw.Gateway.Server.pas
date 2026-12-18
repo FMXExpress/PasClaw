@@ -5784,6 +5784,9 @@ var
   Body, Merged, BaseJSON, MCPNow, MCPLater, MCPStopped, MCPPart: string;
   Tmp, Live, Old: TConfig;
   Applied, MCPWaits: Boolean;
+  AskReq: TJsonObject;
+  AskLevel: TAskBeforeLevel;
+  AskText: string;
 begin
   Applied := False;
   MCPWaits := False;
@@ -5816,6 +5819,23 @@ begin
       WriteJSON(AResp, 400, '{"error":"' + JsonEscape(E.Message) + '"}');
       Exit;
     end;
+  end;
+  { The ask-before level is one of three words. TConfig.FromJSON keeps
+    the level in force for anything else (a hand-edited file must still
+    load); a save is the place to say the word is wrong. }
+  AskReq := nil;
+  try AskReq := TJsonObject.Parse(Merged); except AskReq := nil; end;
+  if AskReq <> nil then
+  try
+    AskText := AskReq.GetStr('permissions_ask_before', '');
+    if AskReq.Has('permissions_ask_before') and not ParseAskBefore(AskText, AskLevel) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"invalid config: permissions_ask_before must be ' +
+        'important, always or never (got \"' + JsonEscape(AskText) + '\")"}');
+      Exit;
+    end;
+  finally
+    AskReq.Free;
   end;
   { Validate by round-tripping through TConfig before touching disk, so a
     malformed edit is rejected rather than persisted. }
@@ -5854,9 +5874,17 @@ begin
       try
         FCfg.STT := Live.STT;
         FCfg.TTS := Live.TTS;
+        FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
       finally
         FApplyLock.Release;
       end;
+      { The ask-before level is read at every tool call, so it is live
+        too: the next call follows it. (The rule list itself and the ask
+        timeout still wait for a restart.) }
+      if AskBeforeLevel <> Live.PermissionsAskBefore then
+        LogInfo('gateway: ask-before level is now "%s"',
+                [AskBeforeName(Live.PermissionsAskBefore)]);
+      SetAskBeforeLevel(Live.PermissionsAskBefore);
       { An MCP change applies now: a server added or turned on connects, one
         changed starts again, one turned off or taken out stops. Only with
         --no-mcp does it wait for a restart (ApplyMCPServers says which). }
@@ -5953,7 +5981,10 @@ begin
   if Length(A) > ArgsCap then A := Copy(A, 1, ArgsCap);   { a preview; the UI shows the resource }
   Result := '{"id":' + JsonStr(Id) + ',"session":' + JsonStr(Session) +
             ',"tool":' + JsonStr(Tool) + ',"resource":' + JsonStr(Resource) +
-            ',"args":' + JsonStr(A) + ',"reason":' + JsonStr(Reason) + '}';
+            ',"args":' + JsonStr(A) + ',"reason":' + JsonStr(Reason) +
+            { The exact action, readable, from the whole arguments -- not
+              from the preview above. }
+            ',"action":' + JsonStr(PermissionActionText(Tool, ArgsJSON)) + '}';
 end;
 
 function TGatewayServer.AskPermission(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
