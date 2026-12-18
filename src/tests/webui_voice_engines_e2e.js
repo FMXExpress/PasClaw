@@ -112,6 +112,9 @@ const wyoming = net.createServer(sock => {
     await until(async () => /Playing/.test(await page.textContent("#ob-tts-note")), "Save and test playing it");
     let tts = await getJ("/v1/tts");
     if (tts.setting !== "sherpa" || tts.voice !== "piper:amy" || !tts.available) fail("what was saved: " + JSON.stringify([tts.setting, tts.voice, tts.available]));
+    /* the only voice downloaded is also the fallback: it is saved as the choice all the same */
+    if (tts.sherpa_voice_setting !== "piper:amy" || JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).tts.sherpa_voice !== "piper:amy")
+      fail("the picked voice should be in config.json, not left to the fallback: " + JSON.stringify(tts.sherpa_voice_setting));
     const said = fs.readFileSync(path.join(home, "said.log"), "utf8");
     if (!/piper-amy\/model\.onnx/.test(said) || !/Hello\. This is the voice/.test(said)) fail("what the voice program was run with: " + said);
     ok("Kokoro or Piper: the picker says what to download, the button downloads it, the note follows, and Save and test plays it");
@@ -142,6 +145,7 @@ const wyoming = net.createServer(sock => {
     if (tts.setting !== "wyoming" || tts.wyoming !== "127.0.0.1:" + wport || tts.wyoming_voice !== "en_GB-alan-medium" || tts.engine !== "wyoming")
       fail("the Wyoming server as saved: " + JSON.stringify([tts.setting, tts.wyoming, tts.wyoming_voice, tts.engine]));
     const stt = await getJ("/v1/stt");
+    if (stt.sherpa_model_setting !== "moonshine-tiny") fail("the picked speech model should be saved as the choice: " + JSON.stringify(stt.sherpa_model_setting));
     if (stt.setting !== "sherpa" || stt.sherpa_model !== "moonshine-tiny" || !stt.available) fail("dictation as saved: " + JSON.stringify([stt.setting, stt.sherpa_model, stt.available]));
     ok("a Wyoming server: Check lists its voices and says when nothing answers; Parakeet or Moonshine downloads; Save keeps all of it");
 

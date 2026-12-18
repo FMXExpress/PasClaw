@@ -364,6 +364,9 @@ begin
     if Home <> '' then
     begin
       O.PutStr('sherpa_voice', SherpaPickVoice(Home, T.SherpaVoice));
+      { what config says, which is not always what is used: a client
+        saving a choice compares against this }
+      O.PutStr('sherpa_voice_setting', LowerCase(Trim(T.SherpaVoice)));
       A := TJsonArray.Create;
       V := SherpaVoices;
       for I := 0 to High(V) do

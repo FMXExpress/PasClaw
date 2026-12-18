@@ -329,6 +329,10 @@ begin
   { words the lexicon lacks }
   Says('PasClaw', 'Pas Claw');
   Says('gridrocket', 'grid rocket');
+  Says('rockets', 'rocket');
+  Says('builds in cases', 'build in case');
+  Says('building', 'build');
+  Says('snakes', 'snake');
   Says('HTTPServer', 'H T T P Server');
   Says('JSON', 'J S O N');
   Says('xqzv', 'X Q Z V');

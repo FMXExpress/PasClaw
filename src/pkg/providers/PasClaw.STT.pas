@@ -354,6 +354,7 @@ begin
     O.PutArray('models', A);
     { Parakeet and Moonshine: the one in use, what is downloaded or downloading }
     O.PutStr('sherpa_model', St.SherpaModel);
+    O.PutStr('sherpa_model_setting', LowerCase(Trim(S.SherpaModel)));
     Sh := TJsonObject.Create;
     SherpaStatusInto(Sh, Home, SherpaKindListen);
     O.PutObject('sherpa', Sh);

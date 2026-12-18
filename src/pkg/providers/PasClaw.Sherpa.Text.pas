@@ -13,7 +13,8 @@ unit PasClaw.Sherpa.Text;
       twenty twenty six, 3:45 -> three forty five, -5 -> minus five;
     - a word the lexicon does not have is broken where its capitals say
       (PasClaw -> Pas Claw, HTTPServer -> HTTP Server), then into words
-      the lexicon does have (gridrocket -> grid rocket), and what is still
+      the lexicon does have (gridrocket -> grid rocket), or said without an
+      ending the lexicon lacks (oranges -> orange), and what is still
       unknown is spelled out letter by letter (JSON -> J S O N);
     - e.g. and i.e. are said as "for example" and "that is";
     - marks between words are said or dropped: README.md -> readme dot md,
@@ -248,6 +249,42 @@ begin
   end;
 end;
 
+(* The word without its ending, when the lexicon has that: "oranges" is not
+   in every lexicon but "orange" is. The ending is lost, the word is said;
+   '' when no shorter form is known. *)
+function Stemmed(Lex: TStringList; const W: string): string;
+var
+  L: string;
+  N: Integer;
+  function Try_(const Cand: string): Boolean;
+  begin
+    Result := (Length(Cand) >= 3) and Known(Lex, Cand);
+    if Result then Stemmed := Copy(W, 1, Length(Cand) - 1) + Cand[Length(Cand)];
+  end;
+begin
+  Result := '';
+  L := LowerCase(W);
+  N := Length(L);
+  if N < 4 then Exit;
+  if Copy(L, N - 2, 3) = 'ies' then
+  begin
+    if Known(Lex, Copy(L, 1, N - 3) + 'y') then Exit(Copy(W, 1, N - 3) + 'y');
+  end;
+  if (Copy(L, N - 1, 2) = 'es') and Try_(Copy(L, 1, N - 2)) then Exit;
+  if (L[N] = 's') and Try_(Copy(L, 1, N - 1)) then Exit;
+  if Copy(L, N - 1, 2) = 'ed' then
+  begin
+    if Try_(Copy(L, 1, N - 1)) then Exit;          { baked -> bake }
+    if Try_(Copy(L, 1, N - 2)) then Exit;          { walked -> walk }
+  end;
+  if Copy(L, N - 2, 3) = 'ing' then
+  begin
+    if Try_(Copy(L, 1, N - 3)) then Exit;          { walking -> walk }
+    if Known(Lex, Copy(L, 1, N - 3) + 'e') then Exit(Copy(W, 1, N - 3) + 'e');   { baking -> bake }
+  end;
+  if (Copy(L, N - 1, 2) = 'ly') and Try_(Copy(L, 1, N - 2)) then Exit;
+end;
+
 { one run of ASCII letters the lexicon does not have as it is }
 function SayPiece(Lex: TStringList; const W: string): string;
 var
@@ -255,6 +292,8 @@ var
   I: Integer;
 begin
   if Known(Lex, W) then Exit(W);
+  Result := Stemmed(Lex, W);
+  if Result <> '' then Exit;
   AllCaps := True;
   for I := 1 to Length(W) do
     if not IsUpper(W[I]) then AllCaps := False;

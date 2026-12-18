@@ -16424,7 +16424,9 @@ async function obSttSave() {
   if (eng !== (st.setting || "auto")) body.engine = eng;
   if (name && name !== st.model && (eng === "auto" || eng === "whisper")) body.model = name;
   const sname = $("#ob-stt-smodel").value, wy = $("#ob-stt-wy").value.trim();
-  if (eng === "sherpa" && sname && sname !== (st.sherpa_model || "")) body.sherpa_model = sname;
+  /* against what config says, not the model in use: one that is only the
+     fallback today would be dropped for another downloaded tomorrow */
+  if (eng === "sherpa" && sname && sname !== (st.sherpa_model_setting || "")) body.sherpa_model = sname;
   if (eng === "wyoming" && wy !== (st.wyoming || "")) body.wyoming = wy;
   if (!Object.keys(body).length) return null;
   const r = await gwFetch("/v1/stt/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -16565,7 +16567,7 @@ async function obVoiceSave() {
     const local = engine === "sherpa" || engine === "wyoming";
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
     if (engine !== "windows" && !local && key) body.replicate_api_key = key;
-    if (engine === "sherpa" && $("#ob-tts-svoice").value !== (st.sherpa_voice || "")) body.sherpa_voice = $("#ob-tts-svoice").value;
+    if (engine === "sherpa" && $("#ob-tts-svoice").value !== (st.sherpa_voice_setting || "")) body.sherpa_voice = $("#ob-tts-svoice").value;
     if (engine === "wyoming") {
       if ($("#ob-tts-wy").value.trim() !== (st.wyoming || "")) body.wyoming = $("#ob-tts-wy").value.trim();
       if ($("#ob-tts-wyvoice").value !== (st.wyoming_voice || "")) body.wyoming_voice = $("#ob-tts-wyvoice").value;
