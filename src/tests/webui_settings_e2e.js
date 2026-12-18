@@ -418,7 +418,7 @@ const SECRET_VALUES = ["keep-0ab"];
     await page.click("#config-save");
     await until(() => puts.length === putsBefore + 2, "the PUT back to important");
     await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
-    if ("permissions_ask_before" in JSON.parse(fs.readFileSync(cfgPath, "utf8"))) fail("disk: the default level should not be written");
+    if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).permissions_ask_before !== "important") fail("disk: an explicit important is kept, to override a profile's level");
     await go(secBefore);
     ok("Ask before: important / always / never, saved through PUT and applied without a restart; a held call's card shows the exact action as text");
 

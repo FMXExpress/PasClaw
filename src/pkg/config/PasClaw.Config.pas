@@ -1179,6 +1179,12 @@ type
        (nothing is asked; a deny and a policies.json ask still hold).
        "permissions_ask_before"; see PasClaw.Permissions. *)
     PermissionsAskBefore:  TAskBeforeLevel;
+    (* The level was given in what FromJSON last read, whatever its value.
+       ToJSON then writes it even when it is the default: with a profile
+       that says "never", an operator's own "important" has to be on disk
+       to win at the next load. LoadConfig clears it after the profile
+       layers, so only config.json's own word counts. *)
+    PermissionsAskBeforeSet: Boolean;
     Worktree:              TWorktreeConfig;
     Cli:                   TCliConfig;
     (* Instruction sources appended to the Project Rules section after
@@ -2204,7 +2210,7 @@ begin
     end;
     if PermissionsAskTimeoutSec <> 300 then
       Root.PutInt('permissions_ask_timeout_sec', PermissionsAskTimeoutSec);
-    if PermissionsAskBefore <> abImportant then
+    if (PermissionsAskBefore <> abImportant) or PermissionsAskBeforeSet then
       Root.PutStr('permissions_ask_before', AskBeforeName(PermissionsAskBefore));
     if (not Worktree.Enabled) or (Worktree.Directory <> '') then
     begin
@@ -3089,7 +3095,10 @@ begin
       { A value that is not one of the three keeps the level in force:
         a typo must not quietly become "never". }
       if ParseAskBefore(Root.GetStr('permissions_ask_before', ''), AskLevel) then
-        PermissionsAskBefore := AskLevel
+      begin
+        PermissionsAskBefore := AskLevel;
+        PermissionsAskBeforeSet := True;
+      end
       else
         LogWarn('config: permissions_ask_before "%s" is not important, always or never -- keeping "%s"',
                 [Root.GetStr('permissions_ask_before', ''), AskBeforeName(PermissionsAskBefore)]);
@@ -3639,6 +3648,8 @@ begin
                       [ProfileName, i, E.Message]);
           end;
         end;
+        { a profile's level is not the operator's own: see the field }
+        Result.PermissionsAskBeforeSet := False;
         { Say this once per process, not once per LoadConfig. A gateway
           boot calls LoadConfig from several independent subsystems
           (sandbox repoint, tool registry, KB index, ...), each of which

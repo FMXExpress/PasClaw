@@ -518,6 +518,11 @@ begin
     AssertTrue(B.PermissionsAskBefore = abAlways, 'a wrong word keeps the level in force');
     B.FromJSON('{"permissions_ask_before":"never"}');
     AssertTrue(B.PermissionsAskBefore = abNever, 'config reads never');
+    { an explicit "important" is kept on disk: it is what overrides a
+      profile that says otherwise at the next load }
+    B.FromJSON('{"permissions_ask_before":"important"}');
+    AssertContains(B.ToJSON, '"permissions_ask_before"', 'an explicit important is written out');
+    B.FromJSON('{"permissions_ask_before":"never"}');
     ApplyConfigGlobals(B);
     AssertTrue(AskBeforeLevel = abNever, 'ApplyConfigGlobals installs the level');
     ApplyConfigGlobals(A);

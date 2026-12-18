@@ -346,8 +346,9 @@ def main():
         st, j = set_level("important")
         if st != 200:
             fail("PUT /v1/config with important answered %d %r" % (st, j))
-        if "permissions_ask_before" in api("GET", "/v1/config")[1]:
-            fail("the default level should not be written to config.json")
+        # an explicit "important" stays on disk: it is what overrides a profile's level
+        if api("GET", "/v1/config")[1].get("permissions_ask_before") != "important":
+            fail("an explicit important should be kept in config.json")
         asks = chat("write h.txt", inline=False)
         if written("h.txt") or "refused" not in last_tool_result():
             fail("back to important: the ask rule should refuse with nobody to ask (written=%r, model got %r)"
