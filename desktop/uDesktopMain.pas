@@ -48,6 +48,7 @@ uses
   PasClaw.Client.Attach,   { attachments: the message text the web chats write }
   PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
   PasClaw.Client.LocalCommands,   { what Ask PasClaw runs with no model call }
+  PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.TTS.Windows;     { this computer's own voices, when PasClaw has none }
 
 type
@@ -1134,6 +1135,30 @@ type
       browser dies -- FBrowsers holds it without owning it. }
     procedure TrackBrowser(ABrowser: TWebBrowser; ASnap: TImage);
     function ProjectByName(const Name: string; out Row: TProjectRow): Boolean;
+  private
+    { ---- the global hotkey and the tray icon (PasClaw.Client.Summon) ----
+      A chord pressed in any app opens a one-line Ask bar; what is typed
+      there goes where the Ask PasClaw window's Send sends it. The tray
+      icon's menu: Show, Ask, Stop, Start at login, Quit. Saved in
+      desktop.ini [summon]. }
+    FSummon: TSummon;
+    FSummonChord: string;      { hotkey=, 'off' for none }
+    FKeepInTray: Boolean;      { keep_in_tray=: closing hides to the tray }
+    FSummonQuit: Boolean;      { Quit from the tray menu: close for real }
+    FSummonNote: string;       { what could not be had, said once at start }
+    FSummonNoteTimer: TTimer;
+    procedure StartSummon;
+    procedure SummonNoteTick(Sender: TObject);
+    procedure ApplySummonHotkey;
+    procedure SummonAsk(const Text: string);
+    procedure SummonMenu(Item: TSummonMenuItem);
+    function SummonRunning: Boolean;
+    procedure SummonShowWindow;
+    procedure SummonStop;
+    procedure SummonCloseQuery(Sender: TObject; var CanClose: Boolean);
+    procedure SummonHotkeyClick;
+    procedure SummonHotkeyAccepted(Sender: TObject);
+    procedure ToggleKeepInTray;
   protected
     procedure Notification(AComponent: TComponent;
       Operation: TOperation); override;
@@ -1154,6 +1179,9 @@ var
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}
+  FMX.Platform.Win,   { FormToHWND: the hotkey's bar brings this window forward }
+  {$ENDIF}
   PasClaw.Utils,  { ShellSingleQuote -- the system browser on macOS / Linux }
   PasClaw.JSON;   { a todo_write call's checklist, out of its arguments }
 
@@ -1824,6 +1852,7 @@ begin
   FNotifyLock := TCriticalSection.Create;
   FNotify := TNotificationCenter.Create(Self);
   FNotifyOn := FNotify.Supported;
+  FSummonChord := DefaultSummonChord;
   LoadPrefs;
 
   { One poll for every Run window. A child's output arrives when it arrives,
@@ -1894,6 +1923,7 @@ begin
   end;
 
   StartSession;
+  StartSummon;
 end;
 
 procedure TFormMain.FormDestroy(Sender: TObject);
@@ -1918,6 +1948,10 @@ begin
   { Read by completions that may already be in flight, and it has to outlive
     this object for them to read it safely -- see GUIAlive. }
   GUIAlive := False;
+  { the hotkey, the bar and the tray icon go first: nothing from them may
+    arrive while the rest comes apart }
+  FreeAndNil(FSummon);
+  if FSummonNoteTimer <> nil then FSummonNoteTimer.Enabled := False;
 
   if FEventTimer <> nil then FEventTimer.Enabled := False;
   if FRunTimer <> nil then FRunTimer.Enabled := False;
@@ -3296,6 +3330,22 @@ begin
   { What an agent may do on this screen without asking: click and type. }
   Item('Agent clicks and typing: ' + IfThenStr(FScreenAuto, 'allowed', 'ask first'),
        'screenauto', False);
+  { the global hotkey and the tray (PasClaw.Client.Summon) }
+  if SummonSupported then
+  begin
+    if SummonChordOff(FSummonChord) then
+      Item('Ask hotkey: off', 'hotkey', False)
+    else if (FSummon <> nil) and (FSummon.HotkeyText = '') then
+      Item('Ask hotkey: ' + FSummonChord + ' (taken by another app)',
+           'hotkey', False)
+    else
+      Item('Ask hotkey: ' + FSummonChord, 'hotkey', False);
+    { "Keep running in the tray when closed", short enough for the Menu }
+    Item('Keep in tray on close: ' + IfThenStr(FKeepInTray, 'on', 'off'),
+         'keeptray', False);
+  end
+  else
+    Item('Ask hotkey and tray: not on this system yet', '', False);
 
   Content.Height := Y + 4;
 
@@ -3351,6 +3401,8 @@ begin
   else if Action = 'display' then OpenDisplayProperties
   else if Action = 'notify' then ToggleNotifications
   else if Action = 'screenauto' then ToggleScreenAuto
+  else if Action = 'hotkey' then SummonHotkeyClick
+  else if Action = 'keeptray' then ToggleKeepInTray
   else if (Action = 'project') and (Arg <> '') then OpenChat(Arg)
   else if (Action = 'app') and (Arg <> '') then OpenApp(Arg)
   else if (Action = 'run') and (Arg <> '') then OpenRun(Arg);
@@ -4591,6 +4643,8 @@ begin
       FSavedSkin := Ini.ReadString('ui', 'skin', '');
       FSavedGatewayURL := Ini.ReadString('gateway', 'url', '');
       FSavedGatewayToken := Ini.ReadString('gateway', 'token', '');
+      FSummonChord := Ini.ReadString('summon', 'hotkey', FSummonChord);
+      FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
     finally
       Ini.Free;
     end;
@@ -4611,6 +4665,8 @@ begin
       Ini.WriteBool('ui', 'screen_auto', FScreenAuto);
       Ini.WriteString('ui', 'style', FSavedStyle);
       Ini.WriteString('ui', 'skin', FSavedSkin);
+      Ini.WriteString('summon', 'hotkey', FSummonChord);
+      Ini.WriteBool('summon', 'keep_in_tray', FKeepInTray);
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -15206,6 +15262,209 @@ begin
     FFillingLists := False;
   end;
   FillSkinList;
+end;
+
+{ ------------------------------------- the global hotkey and the tray -- }
+
+(* The Ask bar from anywhere, and the icon in the notification area
+   (PasClaw.Client.Summon, which holds every line of Win32). Everything the
+   two can do lands here, on the main thread, and goes through what the
+   desktop already does: a sentence from the bar is what the Ask PasClaw
+   window's Send would have done with it, Stop is the chat windows' Stop.
+
+   Off Windows the unit says it is not supported, the Menu says so, and
+   nothing else changes. Closing the window keeps the app in the tray only
+   when "Keep running in the tray when closed" is on (off by default). *)
+procedure TFormMain.StartSummon;
+var
+  Err: string;
+begin
+  OnCloseQuery := SummonCloseQuery;
+  if not SummonSupported then Exit;
+  FSummon := TSummon.Create('PasClaw Desktop');
+  FSummon.OnAsk := SummonAsk;
+  FSummon.OnMenu := SummonMenu;
+  FSummon.OnRunning := SummonRunning;
+  if not FSummon.ShowTrayIcon(Err) then FSummonNote := Err;
+  ApplySummonHotkey;
+  { What could not be had is said in the status line -- once the start-up
+    connection has said its piece, which would write over it at once. }
+  if FSummonNote <> '' then
+  begin
+    FSummonNoteTimer := TTimer.Create(Self);
+    FSummonNoteTimer.OnTimer := SummonNoteTick;
+    FSummonNoteTimer.Interval := 2500;
+    FSummonNoteTimer.Enabled := True;
+  end;
+end;
+
+procedure TFormMain.SummonNoteTick(Sender: TObject);
+begin
+  FSummonNoteTimer.Enabled := False;
+  if (FSummonNote <> '') and not FClosing then Say(FSummonNote);
+  FSummonNote := '';
+end;
+
+procedure TFormMain.ApplySummonHotkey;
+var
+  Err: string;
+begin
+  if FSummon = nil then Exit;
+  { a chord another app holds: said, and kept for the start-up note }
+  if not FSummon.SetHotkey(FSummonChord, Err) then
+  begin
+    FSummonNote := Err;
+    Say(Err);
+  end
+  else if FSummon.HotkeyText <> '' then
+    Say(FSummon.HotkeyText + ' opens the Ask bar from anywhere.');
+end;
+
+procedure TFormMain.SummonShowWindow;
+begin
+  if FClosing then Exit;
+  if WindowState = TWindowState.wsMinimized then
+    WindowState := TWindowState.wsNormal;
+  Show;
+  BringToFront;
+  {$IFDEF MSWINDOWS}
+  BringWindowForward(NativeUInt(FormToHWND(Self)));
+  {$ENDIF}
+end;
+
+(* A sentence from the bar. The same journey as typing it into Ask PasClaw
+   and pressing Send: while a turn runs there it steers it; otherwise a
+   desktop command runs at once (TryLocalCommand) and the rest is a turn. *)
+procedure TFormMain.SummonAsk(const Text: string);
+var
+  Session, Title, Err: string;
+  Pending: Integer;
+  Log: TMemo;
+begin
+  if FClosing or (Trim(Text) = '') then Exit;
+  SummonShowWindow;
+  OpenShell;
+  SetClientContext('Chat');
+  if FChatRuns.ContainsKey(ShellChatKey) then
+  begin
+    Session := ChatSessionFor(ShellChatKey, Title);
+    if FClient.Steer(Session, Text, Pending, Err) then
+    begin
+      AppendTurn(ShellChatKey, 'user', #$00BB' ' + Text);
+      if FChatLogs.TryGetValue(ShellChatKey, Log) then
+      begin
+        MemoAppend(Log, sLineBreak + #$00BB' ' + Text + sLineBreak);
+        Log.GoToTextEnd;
+      end;
+    end
+    else
+      AppendTurn(ShellChatKey, 'toolerr', 'steer failed: ' + Err);
+    UpdateChatButton(ShellChatKey);
+    Exit;
+  end;
+  RunShellIntent(Text);
+end;
+
+function TFormMain.SummonRunning: Boolean;
+begin
+  Result := (FChatRuns <> nil) and (FChatRuns.Count > 0);
+end;
+
+{ What a chat window's Stop does, for every turn running. }
+procedure TFormMain.SummonStop;
+var
+  Keys: TArray<string>;
+  Key: string;
+  Run: TObject;
+begin
+  if not SummonRunning then
+  begin
+    Say('Nothing is running.');
+    Exit;
+  end;
+  Keys := FChatRuns.Keys.ToArray;
+  for Key in Keys do
+    if FChatRuns.TryGetValue(Key, Run) then
+    begin
+      TChatRun(Run).Stop := True;
+      UpdateChatButton(Key);
+      PaintChatStatus(Key);
+    end;
+  Say('Stopping.');
+end;
+
+procedure TFormMain.SummonMenu(Item: TSummonMenuItem);
+begin
+  if FClosing then Exit;
+  case Item of
+    smShow: SummonShowWindow;
+    smAsk:  ;   { the unit opens the bar itself }
+    smStop: SummonStop;
+    smStartAtLogin:
+      if FSummon.LastError <> '' then
+        Say('Start at login: ' + FSummon.LastError)
+      else if StartAtLoginOn('PasClaw Desktop') then
+        Say('PasClaw Desktop will start when you log in.')
+      else
+        Say('PasClaw Desktop will not start when you log in.');
+    smQuit:
+      begin
+        FSummonQuit := True;
+        Close;
+      end;
+  end;
+end;
+
+procedure TFormMain.SummonCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  { kept in the tray only when that was chosen, and never on Quit }
+  if FKeepInTray and (FSummon <> nil) and not FSummonQuit then
+  begin
+    CanClose := False;
+    Hide;
+  end;
+end;
+
+procedure TFormMain.SummonHotkeyClick;
+begin
+  AskText('Ask hotkey',
+    'Keys that open the Ask bar from any app, like ' + DefaultSummonChord +
+    ' -- or off:', IfThenStr(SummonChordOff(FSummonChord), 'off', FSummonChord),
+    SummonHotkeyAccepted);
+end;
+
+procedure TFormMain.SummonHotkeyAccepted(Sender: TObject);
+var
+  Chord: string;
+  C: TSummonChord;
+  Err: string;
+begin
+  if FDialogEdit = nil then Exit;
+  Chord := Trim(FDialogEdit.Text);
+  DialogCancel(Sender);
+  if SummonChordOff(Chord) then
+    Chord := 'off'
+  else if not ParseSummonChord(Chord, C, Err) then
+  begin
+    Say(Err);
+    Exit;
+  end
+  else
+    Chord := C.Text;
+  FSummonChord := Chord;
+  SavePrefs;
+  ApplySummonHotkey;
+  if Chord = 'off' then Say('The Ask hotkey is off.');
+end;
+
+procedure TFormMain.ToggleKeepInTray;
+begin
+  FKeepInTray := not FKeepInTray;
+  SavePrefs;
+  if FKeepInTray then
+    Say('Closing the window now keeps PasClaw running in the tray.')
+  else
+    Say('Closing the window now quits PasClaw.');
 end;
 
 end.

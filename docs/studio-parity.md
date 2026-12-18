@@ -51,6 +51,37 @@ All three are added by the first parity PR (see below).
 | `pasclaw.tooldetails.v1` (cards on/off) | —               | ❌ add `[chat] tool_details_visible` |
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
+| (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
+
+## Global hotkey and tray icon (Studio-only, Windows)
+
+Studio shares the desktop's `PasClaw.Client.Summon` (see
+[Desktop → The hotkey and the tray](desktop.md#the-hotkey-and-the-tray-firemonkey-client)).
+**Ctrl+Alt+Space** in any app opens a one-line **Ask PasClaw** bar; Enter
+sends the text as a message in the current chat, through the composer's own
+Send (`SendClick`: slash commands work, and while a turn runs it steers
+it), and Studio comes to the front on the Chat tab. Whatever was in the
+composer, text and attached files, is put back after the send. The tray
+icon's menu: **Show PasClaw** (also a left click), **Ask...**, **Stop** (what
+the composer's Stop does: `FChatAbort`), **Start at login** (the
+`PasClaw Studio` value under `HKCU\...\CurrentVersion\Run`) and **Quit**.
+
+Settings → Gateway has a **Hotkey and tray** group: the chord (`off` turns
+it off) with **Apply**, **Keep running in the tray when closed** (off by
+default, so closing still quits) and **Start at login**, plus a line saying
+whether the chord is registered. The chord and the close setting are saved
+in `pasclaw-studio.ini`:
+
+```ini
+[summon]
+hotkey=Ctrl+Alt+Space
+keep_in_tray=0
+```
+
+A chord another app holds is said once in the status pill a moment after
+start. On macOS and Linux the group is disabled and says "not supported on
+this platform yet". Exercised under Wine, not on Windows; see the
+2026-12-18 changelog entry.
 
 ## Gap matrix (operator's assessment, annotated)
 
