@@ -118,7 +118,7 @@ const SECRET_VALUES = ["keep-0ab"];
 
     /* ---- sections ---- */
     const secs = await page.$$eval("#set-nav button", bs => bs.map(b => b.dataset.sec));
-    for (const id of ["models", "agent", "tools", "memory", "mcp", "gateway", "channels", "scheduling", "diagnostics", "backup", "advanced", "other"])
+    for (const id of ["models", "agent", "voice", "tools", "memory", "mcp", "gateway", "channels", "scheduling", "diagnostics", "backup", "advanced", "other"])
       if (!secs.includes(id)) fail("no section " + id + " in " + secs);
     if (!(await secShown("models")) || await secShown("gateway")) fail("the first visit should show Models & providers alone");
     await go("gateway");

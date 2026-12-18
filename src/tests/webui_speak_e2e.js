@@ -194,11 +194,18 @@ const replicate = http.createServer((req, res) => {
 
     /* ---- settings ---- */
     await page.goto(base + "/#settings");
-    await until(() => page.isVisible('#set-nav button[data-sec="tools"]'), "Settings");
-    await page.click('#set-nav button[data-sec="tools"]');
+    await until(() => page.isVisible('#set-nav button[data-sec="voice"]'), "Settings");
+    await page.click('#set-nav button[data-sec="voice"]');
     await until(async () => /Reading aloud/.test(await page.textContent("body")), "the Reading aloud group in Settings");
     if ((await page.content()).includes(RKEY)) fail("Settings holds the Replicate key");
-    ok("Settings has Reading aloud, and the page never holds the key");
+    if (!(await page.isVisible("#set-voice-setup"))) fail("Settings › Voice has no Open voice setup button");
+    for (const t of ["Dictation", "Voice engine", "Speech to text"])
+      if (!(await page.textContent("#tab-settings, body")).includes(t)) fail("Settings › Voice should show " + t);
+    await page.click("#set-voice-setup");
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "the button opening setup's Voice step");
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing it");
+    ok("Settings has a Voice section: reading aloud, dictation, and a button that opens voice setup; the page never holds the key");
 
     /* ---- setup's Voice step on a PasClaw that has Windows voices ----
        GET /v1/tts is answered here as a Windows gateway with no key would,

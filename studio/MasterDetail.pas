@@ -1097,6 +1097,8 @@ type
     procedure NewSessionClick(Sender: TObject);
     procedure OnboardingFinishClick(Sender: TObject);
     procedure OnboardingMemoryClick(Sender: TObject);
+    procedure OnboardingVoiceClick(Sender: TObject);
+    procedure OnboardingVoiceOpenClick(Sender: TObject);
     procedure OnboardingProviderClick(Sender: TObject);
     procedure OnboardingSkipClick(Sender: TObject);
     procedure RenderOnboardingStep;
@@ -1250,6 +1252,7 @@ type
     procedure DictStop(Transcribe: Boolean);
     { Nothing is set up to speak or listen with: offer the web UI's Voice step. }
     procedure OfferVoiceSetup(const Why: string);
+    procedure OpenVoiceSetupInBrowser;
     procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
@@ -5753,6 +5756,17 @@ begin
   Btn.OnClick := OnboardingShowClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { voice has no form of its own here: its setup is the web UI's Voice step }
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Voice';
+  Btn.Hint := 'Voice setup: the engines for Speak and Mic, their downloads and a test. Opens in the browser.';
+  Btn.ShowHint := True;
+  Btn.OnClick := OnboardingVoiceOpenClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
   SettingsTabs := TTabControl.Create(Self);
   FSettingsTabs := SettingsTabs;
   SettingsTabs.Parent := EndpointBar.Parent;
@@ -6208,7 +6222,7 @@ begin
   FSpeakButton.Width := 68;
   FSpeakButton.Text := 'Speak';
   FSpeakButton.TagString := 'noicon';
-  FSpeakButton.Hint := 'Read the last reply aloud (the voice is chosen in setup)';
+  FSpeakButton.Hint := 'Read the last reply aloud. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
   FSpeakButton.ShowHint := True;
   FSpeakButton.OnClick := SpeakClick;
   SetControlMargins(FSpeakButton, 0, 0, GAP_S, 0);
@@ -9157,6 +9171,7 @@ begin
     SETUP_PROFILE:  Primary('Use this profile', OnboardingProfileSaveClick);
     SETUP_MCP:      Primary('Open MCP servers', OnboardingMcpClick);
     SETUP_MEMORY:   Primary('Memory setup', OnboardingMemoryClick);
+    SETUP_VOICE:    Primary('Open voice setup', OnboardingVoiceClick);
     SETUP_SAFETY:   Primary('Save', OnboardingSafetySaveClick);
     SETUP_DONE:     Primary('Finish', OnboardingDoneClick);
   end;
@@ -27211,6 +27226,22 @@ begin
   SetStatus('setup: memory, then Continue setup');
 end;
 
+procedure TMasterDetailForm.OnboardingVoiceClick(Sender: TObject);
+(* Voice setup is the web UI's Voice step (its pickers, downloads and test
+   play in a browser), opened on that step alone. The card moves on: what
+   is saved there is saved on the gateway, for every client. *)
+begin
+  OpenVoiceSetupInBrowser;
+  OnboardingLogLine('Voice: setup opened in the browser');
+  OnboardingGo(SETUP_SAFETY);
+end;
+
+procedure TMasterDetailForm.OnboardingVoiceOpenClick(Sender: TObject);
+begin
+  OpenVoiceSetupInBrowser;
+  SetStatus('voice setup opened in the browser');
+end;
+
 procedure TMasterDetailForm.OnboardingFinishClick(Sender: TObject);
 { Close: what is saved stays. Studio does not open setup by itself again
   (FOnboardingDismissed, kept in its settings); Settings > Onboard does. }
@@ -36933,6 +36964,11 @@ begin
        'Open voice setup in the browser?', TMsgDlgType.mtConfirmation,
        [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0) = mrYes then
     OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/?setup=studio&step=voice'));
+end;
+
+procedure TMasterDetailForm.OpenVoiceSetupInBrowser;
+begin
+  OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/?setup=studio&step=voice'));
 end;
 
 procedure TMasterDetailForm.MicClick(Sender: TObject);
