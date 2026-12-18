@@ -6583,7 +6583,9 @@ function voiceFeed(buf) {
   }
 }
 async function voiceHeard(blob) {
-  const seq = voice.seq;
+  /* the chat it was said in: writing it down takes a while, and another
+     chat may be open by then */
+  const seq = voice.seq, said = activeTurns;
   voicePhase("write");
   let text = "";
   try { text = await sttFetch(blob); }
@@ -6597,6 +6599,11 @@ async function voiceHeard(blob) {
   }
   if (seq !== voice.seq || !voice.on) return;
   if (!text) { voicePhase("listen"); return; }
+  if (activeTurns !== said) {
+    composerNotice("You changed chats while that was being written down, so it was not sent.");
+    voicePhase("listen");
+    return;
+  }
   /* said while a reply is still coming: wait for it rather than talk over it */
   if (streaming) { voicePhase("think"); return; }
   const box = $("#m");
@@ -6668,10 +6675,20 @@ async function voiceOn() {
     composerNotice("Voice conversation needs the microphone, which this browser only allows on https or on localhost.");
     return;
   }
+  /* one start at a time: the microphone can take a while to be granted,
+     and a second press meanwhile must not open a second stream */
+  if (voice.on || voice.starting) return;
   if (dictation.on) dictateStop();
   let stream;
+  const start = voice.starting = {};
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch (e) { composerNotice("The microphone could not be used: " + (e && e.message || e)); return; }
+  catch (e) {
+    if (voice.starting === start) { voice.starting = null; composerNotice("The microphone could not be used: " + (e && e.message || e)); }
+    return;
+  }
+  /* cancelled while waiting: let the microphone go */
+  if (voice.starting !== start) { try { stream.getTracks().forEach(t => t.stop()); } catch {} return; }
+  voice.starting = null;
   const AC = window.AudioContext || window.webkitAudioContext;
   voice.stream = stream; voice.ctx = new AC(); voice.rate = voice.ctx.sampleRate;
   voice.src = voice.ctx.createMediaStreamSource(stream);
@@ -6683,7 +6700,7 @@ async function voiceOn() {
   voicePhase("listen");
 }
 function voiceOff() {
-  voice.on = false; voice.seq++;
+  voice.on = false; voice.seq++; voice.starting = null;
   voiceQuiet();
   try { if (voice.node) voice.node.disconnect(); } catch {}
   try { if (voice.src) voice.src.disconnect(); } catch {}
@@ -6694,6 +6711,8 @@ function voiceOff() {
   voicePhase("");
 }
 function voiceToggle() {
+  /* pressed again before the microphone was granted: never mind */
+  if (voice.starting) { voice.starting = null; return; }
   if (!voice.on) return voiceOn();
   /* while it reads: stop reading and listen; otherwise end the conversation */
   if (voice.phase === "speak") { voice.seq++; voiceQuiet(); voicePhase("listen"); return; }

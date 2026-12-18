@@ -167,6 +167,47 @@ async function startGateway(tag, key, pport) {
     if ((await page.getAttribute("#voice-btn", "aria-pressed")) !== "false") fail("the button should not be pressed afterwards");
     ok("voice conversation: sound then a pause is a message, the reply is read aloud, it listens again, and a second press ends it");
 
+    /* ---- two presses before the microphone is granted ---- */
+    await page.evaluate(() => {
+      window.__gum = 0; window.__streams = [];
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async c => {
+        window.__gum++;
+        await new Promise(r => setTimeout(r, 500));
+        const st = await real(c); window.__streams.push(st); return st;
+      };
+      voiceOn(); voiceOn();
+    });
+    await until(async () => (await lbl.textContent()) === "Listening", "listening after two starts at once");
+    await page.waitForTimeout(700);
+    let live = await page.evaluate(() => ({ asked: window.__gum, open: window.__streams.filter(s => s.getTracks().some(t => t.readyState === "live")).length }));
+    if (live.asked !== 1 || live.open !== 1) fail("two starts at once should open one microphone: " + JSON.stringify(live));
+    await page.click("#voice-btn");
+    await until(async () => (await lbl.textContent()) === "Voice", "ending it");
+    await page.click("#voice-btn"); await page.click("#voice-btn");
+    await page.waitForTimeout(1200);
+    live = await page.evaluate(() => ({ on: voice.on, open: window.__streams.filter(s => s.getTracks().some(t => t.readyState === "live")).length }));
+    if (live.on || live.open !== 0 || (await lbl.textContent()) !== "Voice") fail("a second press before the microphone is granted should leave nothing open: " + JSON.stringify(live));
+    ok("two presses before the microphone is granted: one stream, or none when the second press cancels");
+
+    /* ---- said in one chat, written down after another was opened ---- */
+    await page.click("#voice-btn");
+    await until(async () => (await lbl.textContent()) === "Listening", "listening again");
+    const before = chats.length;
+    await page.route("**/v1/stt", r => r.request().method() === "POST"
+      ? setTimeout(() => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ text: "meant for the first chat" }) }), 800)
+      : r.fallback());
+    await page.evaluate(() => { voiceHeard(new Blob([new Uint8Array(64)], { type: "audio/wav" })); newSession(); });
+    await until(async () => (await lbl.textContent()) === "Listening", "listening again after the discarded message");
+    await page.waitForTimeout(800);
+    if (chats.length !== before) fail("what was said in one chat was sent in another");
+    if (await page.locator(".row.u").count()) fail("the new chat should have no message: " + await page.locator(".row.u").last().textContent());
+    if ((await page.inputValue("#m")) !== "") fail("the message box of the new chat should be empty");
+    await page.unroute("**/v1/stt");
+    await page.click("#voice-btn");
+    await until(async () => (await lbl.textContent()) === "Voice", "ending it again");
+    ok("said in one chat, written down after another was opened: not sent");
+
     /* ---- nothing to listen with: asked before a download ---- */
     const B = await startGateway("bare", "", pport); gws.push(B);
     page = await launch();
