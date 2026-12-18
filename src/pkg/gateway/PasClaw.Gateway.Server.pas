@@ -734,6 +734,7 @@ type
        {engine?, voice?, replicate_api_key?}: the setting, saved and live. *)
     procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleVoiceLive(AResp: TIdHTTPResponseInfo);
     (* Speech to text (PasClaw.STT). GET /v1/stt: what would listen, the
        models and a running download. POST /v1/stt: the body is an audio
        file (WAV; ?language=xx), the answer {"text"}. POST /v1/stt/config
@@ -2586,6 +2587,8 @@ begin
       HandleSTTModel(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/model') then
       HandleTTSModel(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/voice/live') then
+      HandleVoiceLive(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/voice/wyoming') then
       HandleVoiceWyoming(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
@@ -3755,6 +3758,64 @@ begin
     Audio := nil;
   finally
     Audio.Free;
+  end;
+end;
+
+(* POST /v1/voice/live: what a browser needs to hold a live voice
+   conversation with Gemini's Live API itself -- a token good for one
+   session, the WebSocket address and the setup message. The Gemini key
+   stays here: the token is made with it (PasClaw.Speech.Providers,
+   GeminiLiveToken) and carries the session's whole setup, so the page can
+   neither read the key nor ask for another model or for tools. *)
+procedure TGatewayServer.HandleVoiceLive(AResp: TIdHTTPResponseInfo);
+var
+  T: TTTSConfig;
+  Keys: TSpeechKeys;
+  Setup, Token, Err, Model, Voice: string;
+  Status: Integer;
+  O: TJsonObject;
+begin
+  FApplyLock.Acquire;
+  try
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  Keys := SpeechKeys;
+  if not SameText(Trim(T.Live), 'on') then
+  begin
+    WriteJSON(AResp, 503, '{"error":"Live conversation is not turned on (tts.live)."}');
+    Exit;
+  end;
+  if Keys.GeminiKey = '' then
+  begin
+    WriteJSON(AResp, 503, '{"error":"Live conversation needs a Gemini provider with a key."}');
+    Exit;
+  end;
+  Model := Trim(T.LiveModel);
+  if Model = '' then Model := GeminiDefaultLiveModel;
+  Voice := Trim(T.GeminiVoice);
+  if Voice = '' then Voice := GeminiDefaultVoice;
+  Setup := GeminiLiveSetup(Model, Voice);
+  if not GeminiLiveToken(Keys.GeminiBase, Keys.GeminiKey, Setup, Token, Err, Status) then
+  begin
+    LogWarn('voice: no live conversation token: %s', [Err]);
+    WriteJSON(AResp, Status, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  LogInfo('voice: a live conversation token for %s (%s)', [Model, Voice]);
+  O := TJsonObject.Create;
+  try
+    O.PutStr('token', Token);
+    O.PutStr('url', GeminiLiveWsUrl(Keys.GeminiBase));
+    O.PutStr('model', Model);
+    O.PutStr('voice', Voice);
+    O.PutRaw('setup', Setup);
+    O.PutInt('input_rate', 16000);
+    O.PutInt('output_rate', 24000);
+    WriteJSON(AResp, 200, O.ToJSON);
+  finally
+    O.Free;
   end;
 end;
 
