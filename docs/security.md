@@ -73,7 +73,26 @@ come through it — PasClaw's MCP server runs tools directly and has nobody to
 ask, so the board and agent tools are not exposed there and `team_up` is
 refused. A subagent's copied registry keeps the question.
 
-`pasclaw permissions list` prints both lists in evaluation order; `pasclaw permissions test shell_exec "git push origin main"` prints the decision and the rule that made it.
+### Ask-before level
+
+`permissions_ask_before` is one switch over all of the above for when a person is asked at all. It is in the web UI under Settings › Tools & sandbox › Permissions as **Ask before**.
+
+| Level | What is asked |
+|---|---|
+| `important` (default) | What the rules above ask about (`ask`), and the built-in consent questions. Everything else goes ahead. |
+| `always` | Every call to a tool that is not read-only — file writes and edits, shell commands, messages, MCP tools — whatever an `allow` rule says. Reads and searches are not asked about. It is the line plan mode draws between tools. *Allow for this session* still covers a repeat of the same tool and resource in that session. |
+| `never` | Nothing. A config `ask` rule and a built-in consent question (the desktop's click and type included) go ahead. For runs nobody watches. |
+
+What the level cannot do:
+
+- **`never` does not override a refusal.** A `deny` rule, plan and SPACE mode, the shell denylist, the workspace boundary and the SSRF guard refuse as before. An `ask` in `policies.json` is still asked: that file exists so that `config.json`, where this setting lives, cannot loosen it. `workflow_save` keeps its own switch (`workflows_auto_approve`) at `important` and `never`: an agent-saved workflow nobody approved is staged, not saved.
+- **No answer means no**, at every level. An ask that times out (`permissions_ask_timeout_sec`), is declined, has its chat closed on it, or finds nobody to ask is a refusal; the tool does not run and the model is told. So `always` on a turn nobody is watching — a cron job or an API call with no web UI or desktop connected — refuses every change rather than making it.
+
+**The exact action.** An ask shows what would run: the tool's name and every argument it was called with, one per line (`action` on `GET /v1/permissions`, the `permission_request` event and the chat stream). A multi-line string continues indented under its argument; a value over 4,000 characters is cut and says how many characters were left out. The web UI's card and the web desktop's Needs you list draw it as text; the CLI and the line-mode TUI print it under the prompt. The full-screen TUI footer shows the tool and its resource on one line.
+
+Saved through `PUT /v1/config` (or Settings), the level applies to the next tool call with no restart; a word that is not one of the three is refused with a 400. In a hand-edited `config.json` a wrong word is logged and the level in force is kept. The rule list and the timeout still take effect on restart.
+
+`pasclaw permissions list` prints both lists in evaluation order and the level; `pasclaw permissions test shell_exec "git push origin main"` prints the decision and the rule that made it.
 
 The permissions gate runs after the plan / SPACE mode gates and before the tool's own checks. Source: `src/pkg/config/PasClaw.Permissions.pas`, `PermissionGate` in `src/pkg/tools/PasClaw.Tools.ToolLoop.pas`.
 

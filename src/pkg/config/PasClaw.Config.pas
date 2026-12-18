@@ -1178,6 +1178,18 @@ type
        seconds. The TUI and CLI askers wait for a key; the gateway asker
        waits for POST /v1/permissions/<id>. *)
     PermissionsAskTimeoutSec: Integer;
+    (* When a person is asked before a tool call: important (default --
+       what the rules above and the built-in consent checks ask about),
+       always (every call to a tool that is not read-only), never
+       (nothing is asked; a deny and a policies.json ask still hold).
+       "permissions_ask_before"; see PasClaw.Permissions. *)
+    PermissionsAskBefore:  TAskBeforeLevel;
+    (* The level was given in what FromJSON last read, whatever its value.
+       ToJSON then writes it even when it is the default: with a profile
+       that says "never", an operator's own "important" has to be on disk
+       to win at the next load. LoadConfig clears it after the profile
+       layers, so only config.json's own word counts. *)
+    PermissionsAskBeforeSet: Boolean;
     Worktree:              TWorktreeConfig;
     Cli:                   TCliConfig;
     (* Instruction sources appended to the Project Rules section after
@@ -1725,6 +1737,7 @@ begin
   BackgroundJobsMax      := 6;     { subagents + background shells, per coordinator }
   SetLength(Permissions, 0);       { no rules: the older gates alone, as before }
   PermissionsAskTimeoutSec := 300; { five minutes to answer an ask; then deny }
+  PermissionsAskBefore := abImportant;
   Worktree.Enabled   := True;      { worktree_* tools + spawn worktree:"<branch>" }
   Worktree.Directory := '';        { beside the repo: <repo>-worktrees/ }
   Cli.Attach         := 'off';     { the terminal runs its own loop unless asked }
@@ -2206,6 +2219,8 @@ begin
     end;
     if PermissionsAskTimeoutSec <> 300 then
       Root.PutInt('permissions_ask_timeout_sec', PermissionsAskTimeoutSec);
+    if (PermissionsAskBefore <> abImportant) or PermissionsAskBeforeSet then
+      Root.PutStr('permissions_ask_before', AskBeforeName(PermissionsAskBefore));
     if (not Worktree.Enabled) or (Worktree.Directory <> '') then
     begin
       Tmp := TJsonObject.Create;
@@ -2749,6 +2764,7 @@ var
   Arr, ToolsArr: TJsonArray;
   HdrKeys: TStringList;
   i, j: Integer;
+  AskLevel: TAskBeforeLevel;
 begin
   if Trim(S) = '' then Exit;
   Root := TJsonObject.Parse(S);
@@ -3085,6 +3101,19 @@ begin
     end;
     PermissionsAskTimeoutSec := Integer(Root.GetInt('permissions_ask_timeout_sec', PermissionsAskTimeoutSec));
     if PermissionsAskTimeoutSec < 1 then PermissionsAskTimeoutSec := 1;
+    if Root.Has('permissions_ask_before') then
+    begin
+      { A value that is not one of the three keeps the level in force:
+        a typo must not quietly become "never". }
+      if ParseAskBefore(Root.GetStr('permissions_ask_before', ''), AskLevel) then
+      begin
+        PermissionsAskBefore := AskLevel;
+        PermissionsAskBeforeSet := True;
+      end
+      else
+        LogWarn('config: permissions_ask_before "%s" is not important, always or never -- keeping "%s"',
+                [Root.GetStr('permissions_ask_before', ''), AskBeforeName(PermissionsAskBefore)]);
+    end;
     Obj := Root.ChildObject('worktree');
     if Obj <> nil then
     try
@@ -3630,6 +3659,8 @@ begin
                       [ProfileName, i, E.Message]);
           end;
         end;
+        { a profile's level is not the operator's own: see the field }
+        Result.PermissionsAskBeforeSet := False;
         { Say this once per process, not once per LoadConfig. A gateway
           boot calls LoadConfig from several independent subsystems
           (sandbox repoint, tool registry, KB index, ...), each of which
@@ -3694,6 +3725,7 @@ begin
     config. The policies file beside config.json is loaded here too and
     re-read on its own when its mtime moves. }
   SetPermissionRules(C.Permissions);
+  SetAskBeforeLevel(C.PermissionsAskBefore);
   LoadPolicyFile(GetHome);
   { Reranker: which cross-encoder to load + whether retrieval reranks. The
     /v1/rerank endpoint and the memory_search rerank stage both read these
