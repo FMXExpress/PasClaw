@@ -470,6 +470,35 @@ type
     MaxResults: Integer;
   end;
 
+  (* TComputerUseConfig - the agent sees and works the REAL screen
+     ("computer_use" in config.json; PasClaw.Tools.ComputerUse).
+       Enabled:      off by default. Off, none of the screen_* tools is
+                     registered. On alone, it is READ-ONLY: screen_capture
+                     and screen_windows (the list), nothing that moves the
+                     pointer or presses a key.
+       Control:      with Enabled, adds screen_click / screen_move /
+                     screen_scroll / screen_type / screen_key and bringing
+                     a window to the front. Each action still asks the
+                     operator unless a permissions rule or "allow for this
+                     session" has answered.
+       QuietMs:      after the person moves the pointer, how long it must
+                     stay still before the agent acts again.
+       MaxImageEdge: a screenshot whose longer side is over this many
+                     pixels is scaled down to it (the tools convert
+                     coordinates). 0 = never scale.
+       AttachImages: send the screenshot to the model as an image. Off,
+                     the result only says where the file is -- for a model
+                     that cannot take images.
+     The hard floors (PasClaw.Tools.ComputerUse) are not here on purpose:
+     no setting lifts them. *)
+  TComputerUseConfig = record
+    Enabled:      Boolean;
+    Control:      Boolean;
+    QuietMs:      Integer;
+    MaxImageEdge: Integer;
+    AttachImages: Boolean;
+  end;
+
   (* TTTSConfig - reading replies aloud ("tts" in config.json). One setting
      for every surface; PasClaw.TTS does the speaking.
        Engine:  '' = automatic (replicate when a key is there, else off),
@@ -878,6 +907,7 @@ type
        honoured when on; they appear alongside general-purpose. *)
     SubagentsEnabled: Boolean;
     WebSearch:  TWebSearchConfig;
+    ComputerUse: TComputerUseConfig;
     TTS:        TTTSConfig;
     STT:        TSTTConfig;
     PromptCache: TPromptCacheConfig;
@@ -1627,6 +1657,11 @@ begin
   WebSearch.APIKey     := '';
   WebSearch.BaseURL    := '';
   WebSearch.MaxResults := 5;
+  ComputerUse.Enabled      := False;  { off by default: the real screen, pointer and keyboard }
+  ComputerUse.Control      := False;  { enabled alone is read-only }
+  ComputerUse.QuietMs      := 3000;
+  ComputerUse.MaxImageEdge := 1568;
+  ComputerUse.AttachImages := True;
   TTS.Engine           := '';
   TTS.Voice            := '';
   TTS.ReplicateAPIKey  := '';
@@ -2032,6 +2067,20 @@ begin
       Tmp.PutStr('base_url',    WebSearch.BaseURL);
       Tmp.PutInt('max_results', WebSearch.MaxResults);
       Root.PutObject('web_search', Tmp);
+    end;
+
+    { computer_use: written only once something differs from the
+      defaults, so an untouched config stays free of it. }
+    if ComputerUse.Enabled or ComputerUse.Control or (ComputerUse.QuietMs <> 3000)
+       or (ComputerUse.MaxImageEdge <> 1568) or (not ComputerUse.AttachImages) then
+    begin
+      Tmp := TJsonObject.Create;
+      Tmp.PutBool('enabled',        ComputerUse.Enabled);
+      Tmp.PutBool('control',        ComputerUse.Control);
+      Tmp.PutInt ('quiet_ms',       ComputerUse.QuietMs);
+      Tmp.PutInt ('max_image_edge', ComputerUse.MaxImageEdge);
+      Tmp.PutBool('attach_images',  ComputerUse.AttachImages);
+      Root.PutObject('computer_use', Tmp);
     end;
 
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
@@ -2897,6 +2946,21 @@ begin
       WebSearch.APIKey     := Obj.GetStr('api_key',     WebSearch.APIKey);
       WebSearch.BaseURL    := Obj.GetStr('base_url',    WebSearch.BaseURL);
       WebSearch.MaxResults := Obj.GetInt('max_results', WebSearch.MaxResults);
+    finally
+      Obj.Free;
+    end;
+
+    Obj := Root.ChildObject('computer_use');
+    if Obj <> nil then
+    try
+      ComputerUse.Enabled      := Obj.GetBool('enabled',        ComputerUse.Enabled);
+      ComputerUse.Control      := Obj.GetBool('control',        ComputerUse.Control);
+      ComputerUse.QuietMs      := Integer(Obj.GetInt('quiet_ms', ComputerUse.QuietMs));
+      ComputerUse.MaxImageEdge := Integer(Obj.GetInt('max_image_edge', ComputerUse.MaxImageEdge));
+      ComputerUse.AttachImages := Obj.GetBool('attach_images',  ComputerUse.AttachImages);
+      if ComputerUse.QuietMs < 0 then ComputerUse.QuietMs := 0;
+      if ComputerUse.QuietMs > 60000 then ComputerUse.QuietMs := 60000;
+      if ComputerUse.MaxImageEdge < 0 then ComputerUse.MaxImageEdge := 0;
     finally
       Obj.Free;
     end;

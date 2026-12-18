@@ -198,6 +198,7 @@
 
         <!-- pkg/providers -->
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.Types.pas"/>
+        <DCCReference Include="..\pkg\providers\PasClaw.Providers.ToolImage.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.Intf.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.HTTP.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.TTS.pas"/>
@@ -231,6 +232,7 @@
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.FS.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.Filters.pas"/>
+        <DCCReference Include="..\pkg\tools\PasClaw.Tools.ComputerUse.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ExecuteCode.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.RPC.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Memory.pas"/>
@@ -382,6 +384,7 @@
 
         <!-- pkg/platform -->
         <DCCReference Include="..\pkg\platform\PasClaw.Platform.pas"/>
+        <DCCReference Include="..\pkg\platform\PasClaw.Platform.Screen.pas"/>
 
         <!-- pkg/hashline -->
         <DCCReference Include="..\pkg\hashline\PasClaw.Hashline.pas"/>

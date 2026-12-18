@@ -319,6 +319,14 @@ Off by default. `OTEL_EXPORTER_OTLP_ENDPOINT` env var flips `enabled` to `true` 
 
 `pasclaw heartbeat` reads `$PASCLAW_HOME/workspace/heartbeat.md` every `interval_mins` minutes, runs the agent loop on the body, and optionally posts the reply to a named channel.
 
+## Computer use (the real screen)
+
+```json
+"computer_use": { "enabled": false, "control": false, "quiet_ms": 3000, "max_image_edge": 1568, "attach_images": true }
+```
+
+Off by default. `enabled` alone is read-only (`screen_capture`, `screen_windows`); `control` adds the tools that move the pointer, click, type and press keys. Each action still asks you first, and a short list of things is refused whatever is set here. Read [Computer use](./computer-use.md), the risks especially, before turning it on.
+
 ## Subagents
 
 ```json
