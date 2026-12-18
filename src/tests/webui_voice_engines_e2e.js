@@ -97,6 +97,13 @@ const wyoming = net.createServer(sock => {
     await page.selectOption("#ob-tts-rmodel", "qwen3-tts");
     if ((await page.inputValue("#ob-tts-voice")) !== "Serena" || (await page.locator("#ob-tts-voice option").count()) !== 9) fail("Qwen3-TTS: its nine speakers, Serena first: " + await page.inputValue("#ob-tts-voice"));
     await page.selectOption("#ob-tts-rmodel", "");
+    /* Replicate with an API key, or through its MCP server */
+    if (!(await page.isVisible("#ob-tts-rvia")) || !(await page.isVisible("#ob-tts-key"))) fail("Replicate: how to connect, and the key");
+    await page.selectOption("#ob-tts-rvia", "mcp");
+    if (await page.isVisible("#ob-tts-key")) fail("through the MCP server there is no key to give");
+    if (!/No Replicate MCP server is connected and signed in yet/.test(await page.textContent("#ob-tts-rvia-note"))) fail("the note should say no MCP server is connected: " + await page.textContent("#ob-tts-rvia-note"));
+    await page.selectOption("#ob-tts-rvia", "");
+    if (!(await page.isVisible("#ob-tts-key"))) fail("on Automatic the key field is back");
     await page.selectOption("#ob-tts-engine", "gemini");
     if (!(await page.isVisible("#ob-tts-gvoice")) || (await page.isVisible("#ob-tts-key")) || (await page.isVisible("#ob-tts-rmodel"))) fail("Gemini: its voice picker alone");
     if ((await page.locator("#ob-tts-gvoice option").count()) !== 30 || (await page.inputValue("#ob-tts-gvoice")) !== "Kore") fail("Gemini's voices");

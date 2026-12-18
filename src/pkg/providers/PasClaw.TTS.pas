@@ -137,7 +137,7 @@ function TTSVoices: TStringArray;
 implementation
 
 uses
-  StrUtils, DateUtils, Math,
+  StrUtils, DateUtils, Math, SyncObjs,
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.TTS.Windows,
@@ -204,17 +204,38 @@ begin
 end;
 
 function ReplicateKey(const T: TTTSConfig; out Source: string): string;
+var
+  Via: string;
 begin
-  Result := Trim(T.ReplicateAPIKey);
-  (* a ${VAR} marker whose variable is unset is no key *)
-  if (Copy(Result, 1, 2) = '${') then Result := '';
-  if Result <> '' then
+  (* tts.replicate_via: "key" an API key only, "mcp" the Replicate MCP
+     sign-in only, empty a key when there is one and the sign-in otherwise.
+     Through MCP there is no key: Source says so and the result is a
+     stand-in that is never sent anywhere. *)
+  Via := LowerCase(Trim(T.ReplicateVia));
+  Source := '';
+  Result := '';
+  if Via <> 'mcp' then
   begin
-    Source := 'config.json';
-    Exit;
+    Result := Trim(T.ReplicateAPIKey);
+    (* a ${VAR} marker whose variable is unset is no key *)
+    if (Copy(Result, 1, 2) = '${') then Result := '';
+    if Result <> '' then
+    begin
+      Source := 'config.json';
+      Exit;
+    end;
+    Result := Trim(GetEnvironmentVariable('REPLICATE_API_TOKEN'));
+    if Result <> '' then
+    begin
+      Source := 'env:REPLICATE_API_TOKEN';
+      Exit;
+    end;
   end;
-  Result := Trim(GetEnvironmentVariable('REPLICATE_API_TOKEN'));
-  if Result <> '' then Source := 'env:REPLICATE_API_TOKEN' else Source := '';
+  if (Via <> 'key') and ReplicateMCPIsReady then
+  begin
+    Source := ReplicateViaMCPSource;
+    Result := 'mcp';
+  end;
 end;
 
 function ReplicateBase(const T: TTTSConfig): string;
@@ -405,9 +426,12 @@ begin
   else if (Result.Setting = TTSEngineReplicate) or not HasWindows then
   begin
     Result.Engine := TTSEngineOff;
-    if Result.Setting = TTSEngineReplicate then
-      Result.Reason := 'Reading aloud needs a Replicate API key: add one in ' +
-        'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
+    if (Result.Setting = TTSEngineReplicate) and SameText(Trim(T.ReplicateVia), 'mcp') then
+      Result.Reason := 'Reading aloud is set to use the Replicate MCP server, and none is ' +
+        'connected and signed in: add Replicate under MCP and sign in, or use an API key.'
+    else if Result.Setting = TTSEngineReplicate then
+      Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
+        'REPLICATE_API_TOKEN where PasClaw runs) or the Replicate MCP server, signed in.'
     else
       Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
         'REPLICATE_API_TOKEN where PasClaw runs), a Gemini or OpenAI provider, or a ' +
@@ -442,6 +466,8 @@ begin
     O.PutStr ('reason',     S.Reason);
     O.PutBool('has_key',    S.HasKey);
     O.PutStr ('key_source', S.KeySource);
+    O.PutStr ('replicate_via', LowerCase(Trim(T.ReplicateVia)));
+    O.PutBool('replicate_mcp', ReplicateMCPIsReady);
     O.PutStr ('voice',      S.Voice);
     { the Replicate voice, whichever engine speaks: the form shows both }
     O.PutStr('replicate_voice', ReplicateVoice(T));
@@ -769,34 +795,37 @@ begin
   Result := ReplicateRequestJSON('', Text, Voice);
 end;
 
-function ReplicateRequestJSON(const Model, Text, Voice: string): string;
+function ReplicateInputJSON(const Model, Text, Voice: string): string;
 var
-  O, Input: TJsonObject;
+  Input: TJsonObject;
 begin
-  O := TJsonObject.Create;
+  Input := TJsonObject.Create;
   try
-    Input := TJsonObject.Create;
+    Input.PutStr('text', Text);
     if SameText(Trim(Model), TTSReplicateQwen) then
     begin
       { Qwen3-TTS: one of its preset speakers, the language found from the text }
-      Input.PutStr('text', Text);
       Input.PutStr('mode', 'custom_voice');
       Input.PutStr('speaker', Voice);
       Input.PutStr('language', 'auto');
-      O.PutObject('input', Input);
-      Exit(O.ToJSON);
+    end
+    else
+    begin
+      Input.PutStr('voice_id', Voice);
+      Input.PutStr('audio_format', 'mp3');
+      Input.PutStr('emotion', 'auto');
+      Input.PutStr('language_boost', 'Automatic');
+      Input.PutBool('english_normalization', True);
     end;
-    Input.PutStr('text', Text);
-    Input.PutStr('voice_id', Voice);
-    Input.PutStr('audio_format', 'mp3');
-    Input.PutStr('emotion', 'auto');
-    Input.PutStr('language_boost', 'Automatic');
-    Input.PutBool('english_normalization', True);
-    O.PutObject('input', Input);
-    Result := O.ToJSON;
+    Result := Input.ToJSON;
   finally
-    O.Free;
+    Input.Free;
   end;
+end;
+
+function ReplicateRequestJSON(const Model, Text, Voice: string): string;
+begin
+  Result := '{"input":' + ReplicateInputJSON(Model, Text, Voice) + '}';
 end;
 
 function ParsePrediction(const Body: string; out State, OutputURL, PollURL,
@@ -851,7 +880,7 @@ end;
 function SpeakReplicate(const T: TTTSConfig; const Text, Voice: string;
   Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
 var
-  Key, Src, Base, State, OutURL, PollURL, PredErr, ModelPath: string;
+  Key, Src, Base, State, OutURL, PollURL, PredErr, ModelPath, Body, Pred: string;
   R: THTTPResult;
   Waited: Int64;
   PollStart: TDateTime;
@@ -863,6 +892,25 @@ begin
   Key := ReplicateKey(T, Src);
   Base := ReplicateBase(T);
   if IsQwen(T) then ModelPath := TTSQwenModel else ModelPath := TTSReplicateModel;
+  if Src = ReplicateViaMCPSource then
+  begin
+    { through the Replicate MCP server: it runs the prediction, the file is fetched as usual }
+    Body := ReplicateInputJSON(T.ReplicateModel, Text, Voice);
+    { a different variable for the answer: an out string is emptied on the way in }
+    if not ReplicateMCPRun(ModelPath, Body, PollForSec, Pred, Err) then
+    begin
+      Err := 'Replicate (through its MCP server): ' + Err;
+      Exit;
+    end;
+    if not ParsePrediction(Pred, State, OutURL, PollURL, PredErr) then
+    begin
+      Err := 'The Replicate MCP server answered with something that is not a prediction.';
+      Exit;
+    end;
+    PollURL := '';
+  end
+  else
+  begin
   R := PostJSON(Base + '/v1/models/' + ModelPath + '/predictions',
                 ReplicateRequestJSON(T.ReplicateModel, Text, Voice),
                 [MakeHeader('Authorization', 'Bearer ' + Key),
@@ -907,6 +955,7 @@ begin
                     Max(1, (PollForSec * 1000 - Waited + 999) div 1000));
     if not ParsePrediction(R.Body, State, OutURL, PollURL, PredErr) then Break;
   end;
+  end;
   if State <> 'succeeded' then
   begin
     if PredErr <> '' then Err := 'Replicate could not speak it: ' + PredErr
@@ -948,7 +997,120 @@ begin
   Result := Speak(T, '', Text, Voice, Audio, Mime, Err, Status);
 end;
 
+(* ---------------------------------------------------------------- cache --
+   What was just spoken, kept for a while: pressing Speak on the same reply
+   again -- or a second client asking for it -- plays at once and is not
+   paid for twice. In memory only; a different voice, engine, model, key or
+   text is a different entry. *)
+const
+  SpeakCacheSeconds = 30 * 60;
+  SpeakCacheEntries = 24;
+  SpeakCacheBytes   = 48 * 1024 * 1024;
+
+type
+  TSpokenEntry = record
+    Key, Mime: string;
+    Data: TBytes;
+    At: TDateTime;
+  end;
+
+var
+  SpokenLock: TCriticalSection;
+  Spoken: array of TSpokenEntry;
+
+function SpokenKey(const T: TTTSConfig; const Home, Text, Voice: string): string;
+var
+  Src: string;
+  Keys: TSpeechKeys;
+begin
+  Keys := SpeechKeys;
+  ReplicateKey(T, Src);
+  Result := string.Join(#1, [T.Engine, T.Voice, T.ReplicateModel, T.ReplicateVia, T.ReplicateAPIKey,
+    T.ReplicateBaseURL, Src, T.GeminiModel, T.GeminiVoice, Keys.GeminiKey, T.OpenAIBaseURL,
+    T.OpenAIAPIKey, T.OpenAIModel, T.OpenAIVoice, Keys.OpenAIKey, T.SherpaVoice, T.Wyoming,
+    T.WyomingVoice, T.WindowsVoice, Home, Voice, Text]);
+end;
+
+function SpokenGet(const Key: string; Audio: TStream; out Mime: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  SpokenLock.Acquire;
+  try
+    for I := 0 to High(Spoken) do
+      if (Spoken[I].Key = Key) and (SecondsBetween(Now, Spoken[I].At) < SpeakCacheSeconds) and
+         (Length(Spoken[I].Data) > 0) then
+      begin
+        Audio.WriteBuffer(Spoken[I].Data[0], Length(Spoken[I].Data));
+        Mime := Spoken[I].Mime;
+        Exit(True);
+      end;
+  finally
+    SpokenLock.Release;
+  end;
+end;
+
+procedure SpokenPut(const Key, Mime: string; Audio: TStream; Start: Int64);
+var
+  I, N, Oldest: Integer;
+  Total: Int64;
+  E: TSpokenEntry;
+begin
+  N := Audio.Position - Start;
+  if (N <= 0) or (N > SpeakCacheBytes div 4) then Exit;
+  E.Key := Key; E.Mime := Mime; E.At := Now;
+  SetLength(E.Data, N);
+  Audio.Position := Start;
+  Audio.ReadBuffer(E.Data[0], N);
+  SpokenLock.Acquire;
+  try
+    { out with the stale ones and this key's earlier one; then the oldest until it fits }
+    for I := High(Spoken) downto 0 do
+      if (Spoken[I].Key = Key) or (SecondsBetween(Now, Spoken[I].At) >= SpeakCacheSeconds) then
+        Delete(Spoken, I, 1);
+    repeat
+      Total := N; Oldest := -1;
+      for I := 0 to High(Spoken) do
+      begin
+        Inc(Total, Length(Spoken[I].Data));
+        if (Oldest < 0) or (Spoken[I].At < Spoken[Oldest].At) then Oldest := I;
+      end;
+      if (Oldest >= 0) and ((Total > SpeakCacheBytes) or (Length(Spoken) >= SpeakCacheEntries)) then
+        Delete(Spoken, Oldest, 1)
+      else
+        Break;
+    until False;
+    SetLength(Spoken, Length(Spoken) + 1);
+    Spoken[High(Spoken)] := E;
+  finally
+    SpokenLock.Release;
+  end;
+end;
+
+function SpeakNow(const T: TTTSConfig; const Home, Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean; forward;
+
 function Speak(const T: TTTSConfig; const Home, Text, Voice: string;
+  Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
+var
+  Key: string;
+  Start: Int64;
+begin
+  Err := '';
+  Key := SpokenKey(T, Home, Text, Voice);
+  if SpokenGet(Key, Audio, Mime) then
+  begin
+    Status := 200;
+    LogInfo('tts: spoke %d characters again, from what was kept', [Length(Text)]);
+    Exit(True);
+  end;
+  Start := Audio.Position;
+  Result := SpeakNow(T, Home, Text, Voice, Audio, Mime, Err, Status);
+  if Result then SpokenPut(Key, Mime, Audio, Start);
+end;
+
+function SpeakNow(const T: TTTSConfig; const Home, Text, Voice: string;
   Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
 var
   S: TTTSStatus;
@@ -1082,5 +1244,11 @@ begin
   else
     LogWarn('tts: %s', [Err]);
 end;
+
+initialization
+  SpokenLock := TCriticalSection.Create;
+
+finalization
+  SpokenLock.Free;
 
 end.

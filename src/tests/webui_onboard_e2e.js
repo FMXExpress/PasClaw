@@ -305,7 +305,7 @@ async function startGateway(cfg, tag) {
     /* ---- voice ---- */
     await until(async () => (await page.locator("#ob-tts-voice option").count()) > 3, "the voices");
     if ((await page.inputValue("#ob-tts-engine")) !== "auto") fail("the engine starts at " + await page.inputValue("#ob-tts-engine"));
-    if (!/stays off/.test(await page.textContent("#ob-tts-key-note"))) fail("no key: the note says " + await page.textContent("#ob-tts-key-note"));
+    if (!/replicate\.com\/account\/api-tokens/.test(await page.textContent("#ob-tts-key-note"))) fail("no key: the note says " + await page.textContent("#ob-tts-key-note"));
     await page.selectOption("#ob-tts-engine", "off");
     if (await page.isVisible("#ob-tts-key") || await page.isVisible("#ob-tts-test")) fail("Off still shows the key and the test");
     await page.selectOption("#ob-tts-engine", "auto");
