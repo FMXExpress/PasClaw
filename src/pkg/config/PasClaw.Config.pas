@@ -498,6 +498,7 @@ type
     (* which Replicate model speaks: '' = MiniMax Speech, 'qwen3-tts' =
        Qwen3-TTS (Voice is then one of its speakers) *)
     ReplicateModel:   string;
+    ReplicateVia:     string;   { '' automatic | key | mcp (the Replicate MCP sign-in) }
     (* the "gemini" engine: the speech model and voice ('' = PasClaw's
        defaults); the key is the Gemini provider's *)
     GeminiModel:      string;
@@ -1653,6 +1654,7 @@ begin
   TTS.Wyoming          := '';
   TTS.WyomingVoice     := '';
   TTS.ReplicateModel   := '';
+  TTS.ReplicateVia     := '';
   TTS.GeminiModel      := '';
   TTS.GeminiVoice      := '';
   TTS.Live             := '';
@@ -2057,7 +2059,7 @@ begin
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
        or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '')
        or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
-       or (TTS.ReplicateModel <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
+       or (TTS.ReplicateModel <> '') or (TTS.ReplicateVia <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
        or (TTS.OpenAIBaseURL <> '') or (TTS.OpenAIAPIKey <> '') or (TTS.OpenAIModel <> '')
        or (TTS.OpenAIVoice <> '') or (TTS.Live <> '') or (TTS.LiveModel <> '') then
     begin
@@ -2071,6 +2073,7 @@ begin
       if TTS.Wyoming <> '' then Tmp.PutStr('wyoming', TTS.Wyoming);
       if TTS.WyomingVoice <> '' then Tmp.PutStr('wyoming_voice', TTS.WyomingVoice);
       if TTS.ReplicateModel <> '' then Tmp.PutStr('replicate_model', TTS.ReplicateModel);
+      if TTS.ReplicateVia <> '' then Tmp.PutStr('replicate_via', TTS.ReplicateVia);
       if TTS.GeminiModel <> '' then Tmp.PutStr('gemini_model', TTS.GeminiModel);
       if TTS.GeminiVoice <> '' then Tmp.PutStr('gemini_voice', TTS.GeminiVoice);
       if TTS.Live <> '' then Tmp.PutStr('live', TTS.Live);
@@ -2951,6 +2954,7 @@ begin
       TTS.Wyoming          := Obj.GetStr('wyoming',            TTS.Wyoming);
       TTS.WyomingVoice     := Obj.GetStr('wyoming_voice',      TTS.WyomingVoice);
       TTS.ReplicateModel   := Obj.GetStr('replicate_model',    TTS.ReplicateModel);
+      TTS.ReplicateVia     := LowerCase(Trim(Obj.GetStr('replicate_via', TTS.ReplicateVia)));
       TTS.GeminiModel      := Obj.GetStr('gemini_model',       TTS.GeminiModel);
       TTS.GeminiVoice      := Obj.GetStr('gemini_voice',       TTS.GeminiVoice);
       TTS.Live             := Obj.GetStr('live',               TTS.Live);

@@ -242,6 +242,8 @@ Another OpenAI-compatible provider (Groq, a local server for chat) is not assume
 
 Dictation has **`gemini`** too: the recording is handed to a Gemini model (`gemini-flash-lite-latest` unless `stt.gemini_model` names another) with the instruction to write down what is said. On Automatic it is the last resort, after a local model, a Wyoming server and a Replicate key. There is no `openai` dictation engine yet.
 
+Replicate is reached with an API key or, with none, through the **Replicate MCP server** when one is connected and signed in (its `create_predictions` and `get_predictions` tools); `tts.replicate_via` (`"key"`, `"mcp"`, empty for automatic) says which, and `GET /v1/tts` reports `replicate_mcp` and a `key_source` of `mcp:replicate`. Dictation on Replicate follows the same choice. What `POST /v1/tts` spoke is kept in memory for 30 minutes, so the same text with the same voice and engine is answered at once.
+
 On Replicate, `tts.replicate_model` chooses between MiniMax Speech (the default) and **Qwen3-TTS** (`"qwen3-tts"`: nine speakers, ten languages); `tts.voice` is then one of that model's voices.
 
 ```json
