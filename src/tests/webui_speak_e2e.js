@@ -67,7 +67,7 @@ function silentWav(seconds) {
   return b;
 }
 const ttsHits = [];
-let ttsBase = "", wavSeconds = 0.6;
+let ttsBase = "", wavSeconds = 4;
 const replicate = http.createServer((req, res) => {
   let body = "";
   req.on("data", d => body += d);
@@ -182,7 +182,7 @@ const replicate = http.createServer((req, res) => {
     ok("with a key: the reply plays (stop while playing, speak again at the end); Replicate got the key and speakable text");
 
     /* ---- stop ---- */
-    wavSeconds = 20;
+    /* the same reply again: the gateway kept the audio, Replicate is not asked twice */
     await row.hover();
     await btn.click();
     await until(async () => (await btn.textContent()) === "stop", "playing the long one");
@@ -190,8 +190,8 @@ const replicate = http.createServer((req, res) => {
     await btn.click();
     await until(async () => (await btn.textContent()) === "speak", "stopped");
     if (await page.evaluate(() => !!speech.audio)) fail("the audio is still there after stop");
-    if (ttsHits.length !== 2) fail("stop asked Replicate again: " + ttsHits.length);
-    ok("pressing it while it plays stops it");
+    if (ttsHits.length !== 1) fail("the same reply spoken again should not ask Replicate again: " + ttsHits.length);
+    ok("pressing it while it plays stops it; the same reply again comes from what the gateway kept");
 
     /* ---- settings ---- */
     await page.goto(base + "/#settings");

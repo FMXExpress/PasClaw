@@ -4460,6 +4460,15 @@
           <option value="qwen3-tts">Qwen3-TTS (10 languages)</option>
         </select>
       </div>
+      <div class="ob-field" id="ob-tts-rvia-f">
+        <label for="ob-tts-rvia">Connect to Replicate with</label>
+        <select id="ob-tts-rvia" class="cfg-input">
+          <option value="">Automatic: an API key when there is one, else the Replicate MCP server</option>
+          <option value="key">An API key</option>
+          <option value="mcp">The Replicate MCP server PasClaw is signed in to</option>
+        </select>
+        <div class="ob-note" id="ob-tts-rvia-note"></div>
+      </div>
       <div class="ob-field" id="ob-tts-key-f">
         <label for="ob-tts-key">Replicate API key</label>
         <input id="ob-tts-key" class="cfg-input" type="password" autocomplete="off" placeholder="r8_…">
@@ -9907,6 +9916,7 @@ const SET_SECTIONS = [
         SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { def: "", mono: 1 }),
         SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
         SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { def: "" }),
+        SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
         SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
@@ -16773,6 +16783,7 @@ async function obEnterVoice() {
   ob.tts = st;
   $("#ob-tts-engine").value = st.setting || "auto";
   $("#ob-tts-rmodel").value = st.replicate_model || "";
+  $("#ob-tts-rvia").value = st.replicate_via || "";
   obReplicateVoiceFill(st.replicate_voice || "");
   const gsel = $("#ob-tts-gvoice");
   gsel.textContent = "";
@@ -16892,7 +16903,14 @@ function obVoicePaint() {
   $("#ob-tts-sget").textContent = sit ? "Download " + sit.title + " (" + obMB(sit.mb) + ")" : "Download";
   $("#ob-tts-snote").textContent = obSherpaNote(sh, sit);
   $("#ob-tts-wy-f").hidden = eng !== "wyoming";
-  $("#ob-tts-key-f").hidden = off || eng === "windows" || local;
+  const rvia = $("#ob-tts-rvia").value;
+  $("#ob-tts-rvia-f").hidden = off || eng === "windows" || local || win;
+  $("#ob-tts-rvia-note").textContent = st.replicate_mcp
+      ? (rvia === "key" ? "A Replicate MCP server is connected too, and is not used with this choice."
+        : "A Replicate MCP server is connected and signed in: speech can run through it, with no API key.")
+    : rvia === "mcp" ? "No Replicate MCP server is connected and signed in yet: add Replicate in the MCP tab and sign in."
+    : "No Replicate MCP server is connected. With one signed in (MCP tab), no API key is needed.";
+  $("#ob-tts-key-f").hidden = off || eng === "windows" || local || rvia === "mcp";
   $("#ob-tts-voice-f").hidden = off || win || local;
   $("#ob-tts-wvoice-f").hidden = !win || !st.windows_available;
   $("#ob-tts-test").hidden = off;
@@ -16902,8 +16920,9 @@ function obVoicePaint() {
     : "";
   $("#ob-tts-key").placeholder = st.has_key ? "leave empty to keep the key in use" : "r8_…";
   $("#ob-tts-key-note").textContent = st.key_source === "config.json" ? "A key is saved in config.json."
+    : st.key_source === "mcp:replicate" ? "No key: Replicate is reached through its MCP server. A key saved here is used instead."
     : st.has_key ? "Using the key in REPLICATE_API_TOKEN. One saved here is used instead."
-    : "From replicate.com/account/api-tokens. Without one, reading aloud stays off.";
+    : "From replicate.com/account/api-tokens. Or connect the Replicate MCP server and sign in there.";
 }
 /* Saves only what differs from what GET /v1/tts reported. Returns the new
    status, or null when nothing changed. */
@@ -16915,7 +16934,8 @@ async function obVoiceSave() {
   if (engine !== "off") {
     const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai";
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
-    if (engine !== "windows" && !local && key) body.replicate_api_key = key;
+    if (engine !== "windows" && !local && key && $("#ob-tts-rvia").value !== "mcp") body.replicate_api_key = key;
+    if (engine !== "windows" && !local && $("#ob-tts-rvia").value !== (st.replicate_via || "")) body.replicate_via = $("#ob-tts-rvia").value;
     if (engine === "sherpa" && $("#ob-tts-svoice").value !== (st.sherpa_voice_setting || "")) body.sherpa_voice = $("#ob-tts-svoice").value;
     if (engine !== "windows" && !local && $("#ob-tts-rmodel").value !== (st.replicate_model || "")) {
       body.replicate_model = $("#ob-tts-rmodel").value;
@@ -17069,6 +17089,7 @@ $("#ob-safety").addEventListener("change", obSafetyRows);
 $("#ob-mem-backend").addEventListener("change", obMemNote);
 $("#ob-tts-engine").addEventListener("change", obVoicePaint);
 $("#ob-tts-key").addEventListener("input", obVoicePaint);
+$("#ob-tts-rvia").addEventListener("change", obVoicePaint);
 $("#dictate-btn").addEventListener("click", dictateToggle);
 $("#voice-btn").addEventListener("click", voiceToggle);
 $("#ob-stt-engine").addEventListener("change", obSttPaint);

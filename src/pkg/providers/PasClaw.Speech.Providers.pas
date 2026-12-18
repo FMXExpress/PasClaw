@@ -78,6 +78,27 @@ function GeminiAudioOf(const Body: string; out Bytes: TBytes; out Mime, Err: str
 { The text in a Gemini answer, or its error. }
 function GeminiTextOf(const Body: string; out Text, Err: string): Boolean;
 
+(* Replicate through its MCP server. Replicate's MCP signs in with OAuth,
+   so someone can have Replicate connected and no API key anywhere. The
+   gateway installs these two (PasClaw.MCP.Replicate); with neither set,
+   Replicate is reached with an API key only.
+     Ready   a Replicate MCP server is connected and signed in.
+     Run     start the prediction and wait for it; Prediction is the
+             finished prediction object as JSON (status, output, error). *)
+type
+  TReplicateMCPReady = function: Boolean;
+  TReplicateMCPRun = function(const Version, InputJSON: string; TimeoutSec: Integer;
+    out Prediction, Err: string): Boolean;
+var
+  ReplicateMCPReady: TReplicateMCPReady = nil;
+  ReplicateMCPRun: TReplicateMCPRun = nil;
+
+const
+  { what stands in for the key when Replicate is reached through its MCP server }
+  ReplicateViaMCPSource = 'mcp:replicate';
+
+function ReplicateMCPIsReady: Boolean;
+
 implementation
 
 uses
@@ -101,6 +122,11 @@ begin
     SetLength(Result, Length(Result) - 1);
 end;
 
+function ReplicateMCPIsReady: Boolean;
+begin
+  Result := Assigned(ReplicateMCPReady) and Assigned(ReplicateMCPRun) and ReplicateMCPReady();
+end;
+
 function SpeechKeysFromConfig(Cfg: TConfig): TSpeechKeys;
 var
   I: Integer;
@@ -119,6 +145,10 @@ begin
       Result.GeminiKey := Trim(Cfg.Providers[I].APIKey);
       Result.GeminiBase := Base;
     end
+    (* Gemini set up as an OpenAI-compatible provider, at Google's
+       .../v1beta/openai address: the same key speaks at the native one *)
+    else if (Result.GeminiKey = '') and (Pos('generativelanguage.googleapis.com', LowerCase(Base)) > 0) then
+      Result.GeminiKey := Trim(Cfg.Providers[I].APIKey)
     else if (Kind = 'openai') and (Result.OpenAIKey = '') and
             ((Base = '') or (Pos('api.openai.com', LowerCase(Base)) > 0)) then
     begin
