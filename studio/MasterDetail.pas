@@ -10990,7 +10990,10 @@ begin
 
   FProviderSecondaryKeyEdit := TEdit.Create(Self);
   FProviderSecondaryKeyEdit.Password := True;
-  FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to use the main key';
+  (* empty keeps the key this provider already has saved; there is no
+     borrowing of the main key except for the same provider, where the
+     field is off (ProviderSecondaryComboChange says so) *)
+  FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to keep its saved key';
   AddFormRow(Card, 'API key', FProviderSecondaryKeyEdit);
 
   FProviderSecondaryBaseEdit := TEdit.Create(Self);
@@ -13333,8 +13336,16 @@ begin
             (FProviderSecondaryBaseEdit.Text <> ''));
         end;
         if FProviderSecondaryKeyEdit <> nil then
+        begin
           FProviderSecondaryKeyEdit.Enabled := (not SameAsPrimary) and
             JsonAsBool(Obj, 'needs_key');
+          if SameAsPrimary then
+            FProviderSecondaryKeyEdit.TextPrompt := 'the main provider''s key is used'
+          else if JsonAsBool(Obj, 'needs_key') then
+            FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to keep its saved key'
+          else
+            FProviderSecondaryKeyEdit.TextPrompt := 'this provider needs no key';
+        end;
         if FProviderSecondaryModelEdit <> nil then
         begin
           Value := Obj.GetValue('needs_model');
