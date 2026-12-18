@@ -496,6 +496,10 @@ type
     FTurnStartTick: UInt64;
     FSendButton: TButton;
     FSettingsTabs: TTabControl;
+    { Settings' sections, listed down the left as the web UI's Settings
+      has them; picking one shows its page (FSettingsTabs has no tabs) }
+    FSettingsNav: TListBox;
+    FSettingsNavSyncing: Boolean;
     FSessionCache: TList<TPasClawSession>;
     FSessionList: TListBox;
     FSessionSearch: TEdit;
@@ -1174,6 +1178,12 @@ type
     procedure ProviderCatalogClick(Sender: TObject);
     procedure ProviderComboChange(Sender: TObject);
     procedure ProviderSaveClick(Sender: TObject);
+    procedure SettingsNavChange(Sender: TObject);
+    procedure SettingsTabsChange(Sender: TObject);
+    function AddSettingsCard(AParent: TFmxObject; const Title,
+      Description: string; out Actions: TLayout): TLayout;
+    function AddCardButton(Row: TLayout; const Caption: string;
+      Handler: TNotifyEvent; Primary: Boolean = False): TButton;
     procedure ProviderSecondaryComboChange(Sender: TObject);
     procedure ProviderFillModels(Combo: TComboEdit; const Ids: TTextArray;
       const Pick: string);
@@ -1555,6 +1565,9 @@ const
   CHAT_ROW_MAX = 24000;
   { the turns a transcript draws at first; "Show earlier" adds as many again }
   CHAT_WINDOW_TURNS = 30;
+  { Settings' sections, in the order of its pages (FSettingsTabs) }
+  SETTINGS_SECTIONS: array[0..4] of string =
+    ('Gateway', 'Providers', 'Voice', 'Workspace', 'Advanced');
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -5111,10 +5124,12 @@ var
   LogMemo: TMemo;
   MemoryTab: TTabItem;
   MemoryTabs: TTabControl;
-  NativeBar: TLayout;
+  SettingsBody: TLayout;
+  NavItem: TListBoxItem;
+  NavIdx: Integer;
+  Row: TLayout;
   NavHost: TLayout;
   SessionButtons: TLayout;
-  WorkspaceLabel: TLabel;
   ActionRow: TLayout;
   SettingsTab: TTabItem;
   SettingsTabs: TTabControl;
@@ -5560,222 +5575,37 @@ begin
   EndpointBar := BuildEndpointTab('logs', 'Logs', '/v1/logs',
     'The gateway''s live log. Pick levels, filter, pause; Clear empties this view only.');
 
-  NativeBar := TLayout.Create(Self);
-  NativeBar.Parent := EndpointBar.Parent;
-  NativeBar.Align := TAlignLayout.Top;
-  NativeBar.Height := ROW_BAR;
-  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+  (* The web UI's Settings: the sections down the left, one page at a
+     time beside them. The four buttons that sat in a row above the tabs
+     under "Workspace backup" (Voice, Onboard, Import ZIP, Save ZIP -- only
+     two of them backup) are pages of their own now: Voice, Workspace. *)
+  SettingsBody := TLayout.Create(Self);
+  SettingsBody.Parent := EndpointBar.Parent;
+  SettingsBody.Align := TAlignLayout.Client;
+  SetControlMargins(SettingsBody, GAP_M, GAP_S, GAP_M, GAP_S);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Clear';
-  Btn.Hint := 'Empty this view; the gateway keeps its own log';
-  Btn.OnClick := LogsClearClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Copy';
-  Btn.Hint := 'Copy the lines shown';
-  Btn.OnClick := LogsCopyClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Latest';
-  Btn.Hint := 'Jump to the newest line and keep following';
-  Btn.OnClick := LogsLatestClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  FLogsPauseButton := TButton.Create(Self);
-  FLogsPauseButton.Parent := NativeBar;
-  FLogsPauseButton.Align := TAlignLayout.Right;
-  FLogsPauseButton.Width := BTN_W_S;
-  FLogsPauseButton.Text := 'Pause';
-  FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
-  FLogsPauseButton.OnClick := LogsPauseClick;
-  SetControlMargins(FLogsPauseButton, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Stop';
-  Btn.Hint := 'Close the stream (Tail opens it again)';
-  Btn.TagString := 'stop';
-  Btn.OnClick := LogsClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_S;
-  Btn.Text := 'Tail';
-  Btn.Hint := 'Open the stream';
-  Btn.TagString := 'start';
-  Btn.OnClick := LogsClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  { Live, Paused · 12 new, Stopped, or why the stream is down. }
-  FLogsStatusLabel := TLabel.Create(Self);
-  FLogsStatusLabel.Parent := NativeBar;
-  FLogsStatusLabel.Align := TAlignLayout.Client;
-  FLogsStatusLabel.Height := H_INPUT;
-  FLogsStatusLabel.Text := 'Not connected';
-  FLogsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FLogsStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
-  StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(FLogsStatusLabel, GAP_S, 0, GAP_S, GAP_XS);
-
-  { Levels (with their counts), the filter, follow. }
-  NativeBar := TLayout.Create(Self);
-  NativeBar.Parent := EndpointBar.Parent;
-  NativeBar.Align := TAlignLayout.Top;
-  NativeBar.Height := ROW_FORM;
-  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
-
-  FLogsFollowCheck := TCheckBox.Create(Self);
-  FLogsFollowCheck.Parent := NativeBar;
-  FLogsFollowCheck.Align := TAlignLayout.Right;
-  FLogsFollowCheck.Width := 76;
-  FLogsFollowCheck.Text := 'Follow';
-  FLogsFollowCheck.Hint := 'Keep the newest line in view';
-  FLogsFollowCheck.IsChecked := True;
-  SetControlMargins(FLogsFollowCheck, GAP_S, 0, 0, 0);
-
-  FLogsCountLabel := TLabel.Create(Self);
-  FLogsCountLabel.Parent := NativeBar;
-  FLogsCountLabel.Align := TAlignLayout.Right;
-  FLogsCountLabel.Width := 170;
-  FLogsCountLabel.Text := '';
-  FLogsCountLabel.TextSettings.VertAlign := TTextAlign.Center;
-  FLogsCountLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
-  FLogsCountLabel.TextSettings.Trimming := TTextTrimming.Character;
-  StyleLabel(FLogsCountLabel, UI_MUTED, TXT_BODY, False);
-  SetControlMargins(FLogsCountLabel, GAP_S, 0, 0, 0);
-
-  for I := 0 to 3 do
+  FSettingsNav := TListBox.Create(Self);
+  FSettingsNav.Parent := SettingsBody;
+  FSettingsNav.Align := TAlignLayout.Left;
+  FSettingsNav.Width := 180;
+  FSettingsNav.OnApplyStyleLookup := ClearStyleFrame;
+  SetControlMargins(FSettingsNav, 0, 0, GAP_M, 0);
+  for NavIdx := 0 to High(SETTINGS_SECTIONS) do
   begin
-    FLogsLevelChecks[I] := TCheckBox.Create(Self);
-    FLogsLevelChecks[I].Parent := NativeBar;
-    FLogsLevelChecks[I].Align := TAlignLayout.Left;
-    FLogsLevelChecks[I].Width := 104;
-    FLogsLevelChecks[I].IsChecked := True;
-    FLogsLevelChecks[I].OnChange := LogsFilterChange;
-    SetControlMargins(FLogsLevelChecks[I], 0, 0, GAP_XS, 0);
+    NavItem := TListBoxItem.Create(FSettingsNav);
+    NavItem.Parent := FSettingsNav;
+    NavItem.Text := SETTINGS_SECTIONS[NavIdx];
+    NavItem.Height := ROW_FORM + GAP_XS;
+    NavItem.StyledSettings := NavItem.StyledSettings - [TStyledSetting.Size];
+    NavItem.TextSettings.Font.Size := TXT_NAV;
   end;
-  FLogsLevelChecks[0].Text := 'Error';
-  FLogsLevelChecks[1].Text := 'Warn';
-  FLogsLevelChecks[2].Text := 'Info';
-  FLogsLevelChecks[3].Text := 'Debug';
-  FLogsLevelChecks[3].Hint := 'Debug lines come only when gateway.log_level is debug';
-
-  FLogsFilterEdit := TEdit.Create(Self);
-  FLogsFilterEdit.Parent := NativeBar;
-  FLogsFilterEdit.Align := TAlignLayout.Client;
-  FLogsFilterEdit.TextPrompt := 'Filter the lines';
-  FLogsFilterEdit.OnChangeTracking := LogsFilterChange;
-  SetControlMargins(FLogsFilterEdit, GAP_S, 0, 0, 0);
-
-  FLogsReplayTimer := TTimer.Create(Self);
-  FLogsReplayTimer.Interval := 800;
-  FLogsReplayTimer.Enabled := False;
-  FLogsReplayTimer.OnTimer := LogsFlushReplay;
-
-  FLogsRetryTimer := TTimer.Create(Self);
-  FLogsRetryTimer.Enabled := False;
-  FLogsRetryTimer.OnTimer := LogsRetryTick;
-
-  if FPaneMemos.TryGetValue('logs', LogMemo) then
-  begin
-    LogMemo.Parent := EndpointBar.Parent;
-    LogMemo.Align := TAlignLayout.Client;
-    LogMemo.Visible := True;
-    LogMemo.ReadOnly := True;
-    LogMemo.WordWrap := False;
-    LogMemo.Lines.Clear;
-    SetControlMargins(LogMemo, GAP_M, 0, GAP_M, 10);
-  end;
-
-  EndpointBar := BuildEndpointTab('stats', 'Stats', '/v1/stats',
-    'Tokens, turns and tool calls the gateway has counted, by provider and by model.');
-  BuildStatsPanel(EndpointBar.Parent);
-
-  EndpointBar := BuildEndpointTab('checkpoints', 'Checkpoints',
-    '/v1/checkpoints',
-    'File snapshots taken each turn of the open chat. Undo, Redo and Restore rewind the workspace.');
-  BuildCheckpointPanel(EndpointBar.Parent);
-
-  EndpointBar := BuildEndpointTab('relay', 'Relay', '/v1/relay/status',
-    'Workers that run models on their own hardware and pull this gateway''s requests.');
-  BuildRelayPanel(EndpointBar.Parent);
-
-  EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
-    'The gateway connection, model providers, and every config setting under Advanced.');
-
-  NativeBar := TLayout.Create(Self);
-  NativeBar.Parent := EndpointBar.Parent;
-  NativeBar.Align := TAlignLayout.Top;
-  NativeBar.Height := ROW_BAR;
-  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
-
-  { name the row: three unrelated-looking buttons floating in a toolbar read
-    as leftovers; under a label they read as the workspace section }
-  WorkspaceLabel := TLabel.Create(Self);
-  WorkspaceLabel.Parent := NativeBar;
-  WorkspaceLabel.Align := TAlignLayout.Left;
-  WorkspaceLabel.Width := 160;
-  WorkspaceLabel.Text := 'Workspace backup';
-  WorkspaceLabel.TextSettings.VertAlign := TTextAlign.Center;
-  StyleLabel(WorkspaceLabel, UI_CHROME_TEXT, TXT_BODY, True);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Save ZIP';
-  Btn.OnClick := WorkspaceExportClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Import ZIP';
-  Btn.OnClick := WorkspaceImportClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Onboard';
-  Btn.OnClick := OnboardingShowClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  { voice has no form of its own here: its setup is the web UI's Voice step }
-  Btn := TButton.Create(Self);
-  Btn.Parent := NativeBar;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := BTN_W_M;
-  Btn.Text := 'Voice';
-  Btn.Hint := 'Voice setup: the engines for Speak and Mic, their downloads and a test. Opens in the browser.';
-  Btn.ShowHint := True;
-  Btn.OnClick := OnboardingVoiceOpenClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FSettingsNav.OnChange := SettingsNavChange;
 
   SettingsTabs := TTabControl.Create(Self);
   FSettingsTabs := SettingsTabs;
-  SettingsTabs.Parent := EndpointBar.Parent;
+  SettingsTabs.Parent := SettingsBody;
   SettingsTabs.Align := TAlignLayout.Client;
-  SettingsTabs.TabPosition := TTabPosition.Top;
-  SetControlMargins(SettingsTabs, GAP_M, GAP_S, GAP_M, GAP_S);
+  SettingsTabs.TabPosition := TTabPosition.None;
 
   GatewayTab := TTabItem.Create(Self);
   GatewayTab.Parent := SettingsTabs;
@@ -5839,13 +5669,38 @@ begin
   SettingsTab.Text := 'Providers';
   BuildProviderSetupPanel(SettingsTab);
 
+  { Voice: its setup is the web UI's Voice step, the same one setup opens }
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Voice';
+  AddSettingsCard(SettingsTab, 'Voice',
+    'Which engine reads replies aloud (Speak) and writes down what you say (Mic): ' +
+    'a voice on this machine, a speech server, or a provider''s. Its pickers, ' +
+    'downloads and a test are in the web UI''s voice setup, on the gateway this ' +
+    'Studio is connected to.', Row);
+  AddCardButton(Row, 'Open voice setup', OnboardingVoiceOpenClick, True).Width := 140;
+
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Workspace';
+  AddSettingsCard(SettingsTab, 'Backup',
+    'The whole workspace as one ZIP: the files the agent works on, its memory, ' +
+    'skills and settings. Import brings a ZIP back into this gateway''s workspace.', Row);
+  AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
+  AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
+  AddSettingsCard(SettingsTab, 'Setup',
+    'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
+  AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   { 'Advanced', not 'Config': it is the raw gateway JSON, and naming it
     plainly keeps casual visitors in the Gateway/Providers forms }
   SettingsTab.Text := 'Advanced';
   BuildConfigEditorPanel(SettingsTab);
+  SettingsTabs.OnChange := SettingsTabsChange;
   SettingsTabs.TabIndex := 0;
+  FSettingsNav.ItemIndex := 0;
 
   BuildOnboardingOverlay;
   BuildConnectOverlay;
@@ -10779,148 +10634,226 @@ begin
   SetControlMargins(FConfigValueMemo, 0, GAP_S, 0, 0);
 end;
 
+function TMasterDetailForm.AddSettingsCard(AParent: TFmxObject;
+  const Title, Description: string; out Actions: TLayout): TLayout;
+{ One Settings card, as the web UI's: a framed panel with a heading, a
+  muted line on what it is for, and an action row (CardRow) for its
+  buttons. Stacks under the cards made before it. }
+var
+  Desc: TLabel;
+  Row: TLayout;
+  Lines: Integer;
+begin
+  Result := TLayout.Create(Self);
+  Result.Parent := AParent;
+  StackTop(Result);
+  Result.Align := TAlignLayout.Top;
+  SetControlMargins(Result, 0, 0, 0, GAP_M);
+  SetControlPadding(Result, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Result, False);
+  AddSectionHeader(Result, Title);
+  Lines := 0;
+  if Description <> '' then
+  begin
+    Desc := TLabel.Create(Self);
+    Desc.Parent := Result;
+    StackTop(Desc);
+    Desc.Align := TAlignLayout.Top;
+    Desc.WordWrap := True;
+    Desc.Text := Description;
+    { room for the text at a narrow page: a fixed two lines clipped the long ones }
+    Lines := 1 + Length(Description) div 110;
+    Desc.Height := Lines * ROW_TEXT;
+    StyleLabel(Desc, UI_MUTED, TXT_BODY, False);
+    SetControlMargins(Desc, 0, 0, 0, GAP_S);
+  end;
+  Row := TLayout.Create(Self);
+  Row.Parent := Result;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+  Actions := Row;
+  Result.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + Lines * ROW_TEXT +
+    IfThen(Lines > 0, GAP_S, 0) + ROW_BAR;
+end;
+
+function TMasterDetailForm.AddCardButton(Row: TLayout; const Caption: string;
+  Handler: TNotifyEvent; Primary: Boolean): TButton;
+{ a button in a card's action row, left to right in the order made }
+begin
+  Result := TButton.Create(Self);
+  Result.Parent := Row;
+  Result.Position.X := 100000 + Row.ChildrenCount;   { after the ones made before }
+  Result.Align := TAlignLayout.Left;
+  Result.Width := BTN_W_M;
+  Result.Text := Caption;
+  Result.OnClick := Handler;
+  SetControlMargins(Result, 0, GAP_XS div 2, GAP_S, GAP_XS div 2);
+  StyleButton(Result, Primary);
+end;
+
+procedure TMasterDetailForm.SettingsNavChange(Sender: TObject);
+begin
+  if FSettingsNavSyncing or (FSettingsNav = nil) or (FSettingsTabs = nil) then
+    Exit;
+  if (FSettingsNav.ItemIndex >= 0) and (FSettingsNav.ItemIndex < FSettingsTabs.TabCount) then
+    FSettingsTabs.TabIndex := FSettingsNav.ItemIndex;
+end;
+
+procedure TMasterDetailForm.SettingsTabsChange(Sender: TObject);
+{ a page chosen from code (setup sends you to Providers): the list follows }
+begin
+  if (FSettingsNav = nil) or (FSettingsTabs = nil) then
+    Exit;
+  FSettingsNavSyncing := True;
+  try
+    FSettingsNav.ItemIndex := FSettingsTabs.TabIndex;
+  finally
+    FSettingsNavSyncing := False;
+  end;
+end;
+
 procedure TMasterDetailForm.BuildProviderSetupPanel(AParent: TFmxObject);
+(* Two cards of labelled rows on the shared form grid, as the web UI's
+   provider settings: the main model, then a second one. Was four rows of
+   bare boxes whose only labels were their placeholders, gone the moment
+   anything was typed. *)
 var
   Btn: TButton;
-  Panel: TLayout;
+  Card: TLayout;
+  Page: TVertScrollBox;
   Row: TLayout;
+  Note: TLabel;
 begin
-  Panel := TLayout.Create(Self);
-  Panel.Parent := AParent;
-  Panel.Align := TAlignLayout.Client;
-  SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
-  AddPanelChrome(Panel, False);
+  Page := TVertScrollBox.Create(Self);
+  Page.Parent := AParent;
+  Page.Align := TAlignLayout.Client;
+  Page.OnApplyStyleLookup := ClearStyleFrame;
 
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
+  { ---- the main model ---- }
+  Card := TLayout.Create(Self);
+  Card.Parent := Page;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  SetControlMargins(Card, 0, 0, 0, GAP_M);
+  SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Card, False);
+  AddSectionHeader(Card, 'Main model');
 
   FProviderCombo := TComboBox.Create(Self);
-  FProviderCombo.Parent := Row;
-  FProviderCombo.Align := TAlignLayout.Left;
-  FProviderCombo.Width := 170;
   FProviderCombo.OnChange := ProviderComboChange;
-  SetControlMargins(FProviderCombo, 0, 0, GAP_S, 0);
-
+  Row := AddFormRow(Card, 'Provider', FProviderCombo, 240);
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 108;
-  Btn.Text := 'Save Provider';
-  Btn.OnClick := ProviderSaveClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
+  Btn.Align := TAlignLayout.Left;
   Btn.Width := 112;
-  Btn.Text := 'Load Catalog';
+  Btn.Text := 'Load catalog';
+  Btn.Hint := 'Ask the gateway for the providers it knows, with their addresses and models.';
+  Btn.ShowHint := True;
   Btn.OnClick := ProviderCatalogClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
-
-  FProviderNotesLabel := TLabel.Create(Self);
-  FProviderNotesLabel.Parent := Row;
-  FProviderNotesLabel.Align := TAlignLayout.Client;
-  FProviderNotesLabel.Text := 'Pick a provider catalog entry to configure the gateway.';
-  FProviderNotesLabel.WordWrap := True;
-  FProviderNotesLabel.StyledSettings := FProviderNotesLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FProviderNotesLabel);
-
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
-
-  FProviderModelEdit := TComboEdit.Create(Self);
-  FProviderModelEdit.Parent := Row;
-  FProviderModelEdit.Align := TAlignLayout.Right;
-  FProviderModelEdit.Width := 230;
-  FProviderModelEdit.TextPrompt := 'model';
-  SetControlMargins(FProviderModelEdit, GAP_S, 0, 0, 0);
+  SetControlMargins(Btn, GAP_S, (ROW_FORM - H_INPUT) / 2, 0, (ROW_FORM - H_INPUT) / 2);
+  StyleButton(Btn, False);
 
   FProviderKeyEdit := TEdit.Create(Self);
-  FProviderKeyEdit.Parent := Row;
-  FProviderKeyEdit.Align := TAlignLayout.Left;
-  FProviderKeyEdit.Width := 240;
   FProviderKeyEdit.Password := True;
-  FProviderKeyEdit.TextPrompt := 'API key';
-  SetControlMargins(FProviderKeyEdit, 0, 0, GAP_S, 0);
+  FProviderKeyEdit.TextPrompt := 'leave empty to keep the key in use';
+  AddFormRow(Card, 'API key', FProviderKeyEdit);
 
   FProviderBaseEdit := TEdit.Create(Self);
-  FProviderBaseEdit.Parent := Row;
-  FProviderBaseEdit.Align := TAlignLayout.Client;
-  FProviderBaseEdit.TextPrompt := 'API base URL';
+  FProviderBaseEdit.TextPrompt := 'the provider''s own address when empty';
+  AddFormRow(Card, 'Base URL', FProviderBaseEdit);
+
+  FProviderModelEdit := TComboEdit.Create(Self);
+  FProviderModelEdit.TextPrompt := 'the provider''s default model when empty';
+  AddFormRow(Card, 'Model', FProviderModelEdit);
 
   Row := TLayout.Create(Self);
-  Row.Parent := Panel;
+  Row.Parent := Card;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
+  SetControlMargins(Row, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Left;
+  Btn.Width := 108;
+  Btn.Text := 'Save provider';
+  Btn.OnClick := ProviderSaveClick;
+  StyleButton(Btn, True);
+
+  Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + 4 * (ROW_FORM + GAP_XS) +
+    ROW_BAR + GAP_XS;
+
+  { ---- a second model ---- }
+  Card := TLayout.Create(Self);
+  Card.Parent := Page;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  SetControlMargins(Card, 0, 0, 0, GAP_M);
+  SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+  AddPanelChrome(Card, False);
+  AddSectionHeader(Card, 'Second model');
+
+  Note := TLabel.Create(Self);
+  Note.Parent := Card;
+  StackTop(Note);
+  Note.Align := TAlignLayout.Top;
+  Note.Height := ROW_TEXT;
+  Note.Text := 'Optional: a cheaper model for easy turns, or one to fall back on when the main one fails.';
+  StyleLabel(Note, UI_MUTED, TXT_BODY, False);
+  ClipLabel(Note);
+  SetControlMargins(Note, 0, 0, 0, GAP_S);
 
   FProviderSecondaryCombo := TComboBox.Create(Self);
-  FProviderSecondaryCombo.Parent := Row;
-  FProviderSecondaryCombo.Align := TAlignLayout.Left;
-  FProviderSecondaryCombo.Width := 160;
   FProviderSecondaryCombo.Items.Add('(none)');
   FProviderSecondaryCombo.ItemIndex := 0;
   FProviderSecondaryCombo.OnChange := ProviderSecondaryComboChange;
-  SetControlMargins(FProviderSecondaryCombo, 0, 0, GAP_S, 0);
+  AddFormRow(Card, 'Provider', FProviderSecondaryCombo, 240);
 
   FProviderSecondaryKeyEdit := TEdit.Create(Self);
-  FProviderSecondaryKeyEdit.Parent := Row;
-  FProviderSecondaryKeyEdit.Align := TAlignLayout.Right;
-  FProviderSecondaryKeyEdit.Width := 190;
   FProviderSecondaryKeyEdit.Password := True;
-  FProviderSecondaryKeyEdit.TextPrompt := 'secondary key';
-  SetControlMargins(FProviderSecondaryKeyEdit, GAP_S, 0, 0, 0);
-
-  FProviderSecondaryModelEdit := TComboEdit.Create(Self);
-  FProviderSecondaryModelEdit.Parent := Row;
-  FProviderSecondaryModelEdit.Align := TAlignLayout.Right;
-  FProviderSecondaryModelEdit.Width := 220;
-  FProviderSecondaryModelEdit.TextPrompt := 'secondary model';
-  SetControlMargins(FProviderSecondaryModelEdit, GAP_S, 0, 0, 0);
+  FProviderSecondaryKeyEdit.TextPrompt := 'leave empty to use the main key';
+  AddFormRow(Card, 'API key', FProviderSecondaryKeyEdit);
 
   FProviderSecondaryBaseEdit := TEdit.Create(Self);
-  FProviderSecondaryBaseEdit.Parent := Row;
-  FProviderSecondaryBaseEdit.Align := TAlignLayout.Client;
-  FProviderSecondaryBaseEdit.TextPrompt := 'secondary base URL';
+  FProviderSecondaryBaseEdit.TextPrompt := 'the provider''s own address when empty';
+  AddFormRow(Card, 'Base URL', FProviderSecondaryBaseEdit);
+
+  FProviderSecondaryModelEdit := TComboEdit.Create(Self);
+  FProviderSecondaryModelEdit.TextPrompt := 'model';
+  AddFormRow(Card, 'Model', FProviderSecondaryModelEdit);
 
   Row := TLayout.Create(Self);
-  Row.Parent := Panel;
+  Row.Parent := Card;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
-  SetControlMargins(Row, 0, GAP_S, 0, 0);
+  Row.Height := ROW_FORM;
+  SetControlMargins(Row, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
 
   FProviderRouteCheck := TCheckBox.Create(Self);
   FProviderRouteCheck.Parent := Row;
   FProviderRouteCheck.Align := TAlignLayout.Left;
   FProviderRouteCheck.Width := 238;
-  FProviderRouteCheck.Text := 'Route easy turns to secondary';
-  SetControlMargins(FProviderRouteCheck, 0, 0, GAP_S, 0);
+  FProviderRouteCheck.Text := 'Route easy turns to it';
+  SetControlMargins(FProviderRouteCheck, 0, 0, GAP_M, 0);
 
   FProviderFallbackCheck := TCheckBox.Create(Self);
   FProviderFallbackCheck.Parent := Row;
   FProviderFallbackCheck.Align := TAlignLayout.Left;
   FProviderFallbackCheck.Width := 238;
-  FProviderFallbackCheck.Text := 'Use secondary as fallback';
+  FProviderFallbackCheck.Text := 'Fall back to it when the main one fails';
 
-  Row := TLayout.Create(Self);
-  Row.Parent := Panel;
-  Row.Align := TAlignLayout.Client;
-  SetControlMargins(Row, 0, GAP_XS, 0, 0);
+  Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + ROW_TEXT + GAP_S +
+    4 * (ROW_FORM + GAP_XS) + ROW_FORM + GAP_XS;
 
   FProviderNotesLabel := TLabel.Create(Self);
-  FProviderNotesLabel.Parent := Row;
-  FProviderNotesLabel.Align := TAlignLayout.Client;
+  FProviderNotesLabel.Parent := Page;
+  StackTop(FProviderNotesLabel);
+  FProviderNotesLabel.Align := TAlignLayout.Top;
+  FProviderNotesLabel.Height := ROW_TEXT * 2;
   FProviderNotesLabel.WordWrap := True;
-  FProviderNotesLabel.Text := 'Provider setup writes /v1/config and hot-reloads models when the gateway accepts it.';
-  FProviderNotesLabel.StyledSettings := FProviderNotesLabel.StyledSettings -
-    [TStyledSetting.FontColor];
-  UseStyledLabelColor(FProviderNotesLabel);
+  FProviderNotesLabel.Text := 'Saving writes the gateway''s config.json and reloads its models: no restart.';
+  StyleLabel(FProviderNotesLabel, UI_MUTED, TXT_BODY, False);
 end;
 
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
