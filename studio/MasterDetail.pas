@@ -468,6 +468,17 @@ type
       update queued, so a burst of chunks is drawn once. }
     FChatWindowTurns: Integer;
     FChatRenderedFirst: Integer;
+    (* The transcript is virtual: only the turns in and near the view are
+       built as controls, the others are one empty row each, of the height
+       the turn had when it was last built (FChatRowH, by turn; 0 not yet
+       measured, then estimated from its text). Scrolling builds the rows
+       coming into view and lets go of the ones far behind. *)
+    FChatRowH: TArray<Single>;
+    FChatSyncing: Boolean;
+    FChatSyncQueued: Boolean;
+    { the turn Speak is reading (-1: none), and what its button says }
+    FSpeakTurn: Integer;
+    FSpeakLabel: string;
     FChatKeepTop: Boolean;
     { >= 0: the next build keeps the transcript scrolled here (a tool
       part's Raw, which builds its turn again, must not jump to the end) }
@@ -1215,6 +1226,11 @@ type
     procedure RenderAttachments;
     procedure RenderChat;
     procedure RenderChatFrom(FromIndex: Integer);
+    procedure ChatScrollViewportChange(Sender: TObject;
+      const OldViewportPosition, NewViewportPosition: TPointF;
+      const ContentSizeChanged: Boolean);
+    procedure ChatVirtualSync;
+    procedure SetSpeakLabel(const Value: string);
     procedure ChatShowEarlierClick(Sender: TObject);
     procedure EnsureThinkingRow;
     procedure UpdateThinkingRow;
@@ -1554,7 +1570,10 @@ const
     next bubbles. Only pathological content should ever reach this. }
   CHAT_ROW_MAX = 24000;
   { the turns a transcript draws at first; "Show earlier" adds as many again }
-  CHAT_WINDOW_TURNS = 30;
+  { rows not in view cost one empty control each, so the window can be wide }
+  CHAT_WINDOW_TURNS = 400;
+  { RenderChatFrom: build nothing new, only bring the rows in view up to date }
+  CHAT_SYNC_ONLY = -2;
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -6095,6 +6114,7 @@ begin
   FChatScroll.Parent := TranscriptBody;
   FChatScroll.Align := TAlignLayout.Client;
   FChatScroll.ShowScrollBars := True;
+  FChatScroll.OnViewportPositionChange := ChatScrollViewportChange;
 
   FChatFlow := TFlowLayout.Create(Self);
   FChatFlow.Parent := FChatScroll;
@@ -6219,16 +6239,11 @@ begin
   FSendButton.OnClick := SendClick;
   FSendButton.OnApplyStyleLookup := SendButtonApplyStyle;
 
-  FSpeakButton := TButton.Create(Self);
-  FSpeakButton.Parent := SendPanel;
-  FSpeakButton.Align := TAlignLayout.Right;
-  FSpeakButton.Width := 68;
-  FSpeakButton.Text := 'Speak';
-  FSpeakButton.TagString := 'noicon';
-  FSpeakButton.Hint := 'Read the last reply aloud. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
-  FSpeakButton.ShowHint := True;
-  FSpeakButton.OnClick := SpeakClick;
-  SetControlMargins(FSpeakButton, 0, 0, GAP_S, 0);
+  { Speak is on each reply now (its corner actions, beside Copy), as in the
+    web UI: the composer has none. }
+  FSpeakButton := nil;
+  FSpeakTurn := -1;
+  FSpeakLabel := 'Speak';
 
   FClearAttachmentsButton := TButton.Create(Self);
   FClearAttachmentsButton.Parent := SendPanel;
@@ -33883,6 +33898,8 @@ var
   Patch: Boolean;
   ShowLimit: Integer;
   ThinkingHere: Boolean;
+  SyncOnly, WasSyncing: Boolean;
+  ViewTop: Single;
   ChatFlowHeight: Single;
   I: Integer;
   OtherCount: Integer;
@@ -33968,6 +33985,7 @@ var
     FillColor: TAlphaColor;
     Header: TLayout;
     HeaderCopyButton: TButton;
+    SpeakBtn: TButton;
     MaxBubbleWidth: Single;
     AvailableWidth: Single;
     MetaLabel: TLabel;
@@ -35291,6 +35309,29 @@ var
     HeaderCopyButton.OnMouseEnter := ChatCardMouseEnter;
     HeaderCopyButton.OnMouseLeave := ChatCardMouseLeave;
 
+    { Speak, beside Copy, on a reply that has something to read }
+    if SameText(RoleValue, 'assistant') and (Total > 0) and (Trim(BodyValue) <> '') then
+    begin
+      SpeakBtn := TButton.Create(Header);
+      SpeakBtn.Parent := Header;
+      SpeakBtn.Align := TAlignLayout.Right;
+      SpeakBtn.Width := 58;
+      if FSpeaking and (FSpeakTurn = Index) then
+        SpeakBtn.Text := FSpeakLabel
+      else
+        SpeakBtn.Text := 'Speak';
+      SpeakBtn.TagString := 'speak' + #9 + Index.ToString;
+      SpeakBtn.Hint := 'Read this reply aloud. Press again to stop. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
+      SpeakBtn.ShowHint := True;
+      SpeakBtn.OnClick := SpeakClick;
+      SetControlMargins(SpeakBtn, GAP_XS, 1, 0, 1);
+      StyleButton(SpeakBtn, False);
+      SpeakBtn.OnMouseEnter := ChatCardMouseEnter;
+      SpeakBtn.OnMouseLeave := ChatCardMouseLeave;
+      Header.Width := Header.Width + 62;
+      Header.Position.X := Card.Width - Header.Width - 2;
+    end;
+
     MetaLabel := TLabel.Create(Header);
     MetaLabel.Parent := Header;
     MetaLabel.Align := TAlignLayout.Right;
@@ -35373,6 +35414,116 @@ var
     if TranscriptItem <> nil then
       TranscriptItem.Height := RowHeight;
   end;
+  function EstRowHeight(TurnIndex: Integer): Single;
+  { a turn's height before it is built: what it measured last time, else a
+    guess from its text -- close enough for the scroll bar, and replaced by
+    the real height the moment the row is built }
+  var
+    T: TChatTurn;
+    Lines: Integer;
+  begin
+    if (TurnIndex >= 0) and (TurnIndex < Length(FChatRowH)) and (FChatRowH[TurnIndex] > 0) then
+      Exit(FChatRowH[TurnIndex]);
+    T := FTurns[TurnIndex];
+    Lines := Length(T.Text) div 90 + T.Text.CountChar(#10) + 1;
+    Result := Min(2200, Max(60, 50 + Lines * (TXT_CHAT + 7)));
+  end;
+
+  procedure AddPlaceholder(TurnIndex, AtChild: Integer);
+  { the row of a turn that is not built: its height, and nothing in it.
+    Tag 1 tells it from a built row (Tag 0). }
+  var
+    Row: TLayout;
+  begin
+    Row := TLayout.Create(FChatFlow);
+    Row.Parent := FChatFlow;
+    Row.Align := TAlignLayout.None;
+    Row.Width := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+    Row.Height := EstRowHeight(TurnIndex);
+    Row.TagString := TurnIndex.ToString;
+    Row.Tag := 1;
+    Row.HitTest := False;
+    if AtChild >= 0 then
+      Row.Index := AtChild;
+    ChatFlowHeight := ChatFlowHeight + Row.Height;
+  end;
+
+  procedure SyncRows(AnchorBottom: Boolean; var ViewTop: Single);
+  (* Builds the rows in and near the view and lets go of the built ones far
+     from it. The view is ViewTop down, or the end of the transcript
+     (AnchorBottom). A row built above the view moves ViewTop by what its
+     height changed, so what was in view stays put. Building changes
+     heights, which can bring another row into view: a few passes. *)
+  var
+    C, NewRow: TControl;
+    H, VH, Y, Total: Single;
+    N, Pass, T, Before: Integer;
+    Changed, Near, Far: Boolean;
+    Turn_: TChatTurn;
+  begin
+    VH := Max(FChatScroll.Height, 400);
+    for Pass := 1 to 4 do
+    begin
+      Changed := False;
+      if AnchorBottom then
+      begin
+        Total := 0;
+        for N := 0 to FChatFlow.ChildrenCount - 1 do
+          if FChatFlow.Children[N] is TControl then
+            Total := Total + TControl(FChatFlow.Children[N]).Height;
+        ViewTop := Max(0, Total - VH);
+      end;
+      Y := 0;
+      N := 0;
+      while N < FChatFlow.ChildrenCount do
+      begin
+        if not (FChatFlow.Children[N] is TControl) then
+        begin
+          Inc(N);
+          Continue;
+        end;
+        C := TControl(FChatFlow.Children[N]);
+        H := C.Height;
+        T := StrToIntDef(C.TagString, -1);
+        if (T >= 0) and (T < FTurns.Count) then
+        begin
+          { one view above and below is kept built, so a short scroll shows
+            turns at once; past four views a built row is let go }
+          Near := (Y + H >= ViewTop - VH) and (Y <= ViewTop + VH * 2);
+          Far := (Y + H < ViewTop - VH * 4) or (Y > ViewTop + VH * 5);
+          if (C.Tag = 1) and Near then
+          begin
+            Before := FChatFlow.ChildrenCount;
+            Turn_ := FTurns[T];
+            AddTranscriptCard(T, FTurns.Count, Turn_.Role, Turn_.Text, Turn_.ToolDetails);
+            if (FChatFlow.ChildrenCount > Before) and
+              (FChatFlow.Children[FChatFlow.ChildrenCount - 1] is TControl) then
+            begin
+              NewRow := TControl(FChatFlow.Children[FChatFlow.ChildrenCount - 1]);
+              NewRow.Index := N;
+              C.Free;
+              FChatRowH[T] := NewRow.Height;
+              if (not AnchorBottom) and (Y + H <= ViewTop) then
+                ViewTop := Max(0, ViewTop + NewRow.Height - H);
+              H := NewRow.Height;
+              Changed := True;
+            end;
+          end
+          else if (C.Tag = 0) and Far then
+          begin
+            FChatRowH[T] := H;
+            AddPlaceholder(T, N);
+            C.Free;
+          end;
+        end;
+        Y := Y + H;
+        Inc(N);
+      end;
+      if not Changed then
+        Break;
+    end;
+  end;
+
   procedure AddEarlierRow(Hidden: Integer);
   { the turns above the window, not drawn: a row that draws more of them }
   var
@@ -35402,8 +35553,11 @@ var
   end;
 
 begin
+  SyncOnly := FromIndex = CHAT_SYNC_ONLY;
+  if SyncOnly and ((FChatFlow = nil) or (FChatScroll = nil) or (FTurns.Count = 0)) then
+    Exit;
   { the parts' texts are put back as the rows are built }
-  if FromIndex < 0 then
+  if FromIndex = -1 then
     FToolPartRaw.Clear;
   { the running turn is this chat's: a new chat's, or the one it was sent in }
   ThinkingHere := FSending and ((FActiveSessionId = '') or
@@ -35444,7 +35598,7 @@ begin
     (Trim(FChatTurnEdit.Text) <> '') then
     SelectedTurn := StrToIntDef(Trim(FChatTurnEdit.Text), 0) - 1;
 
-  if (FChatTurnList <> nil) and FChatTurnList.Visible then
+  if (FChatTurnList <> nil) and FChatTurnList.Visible and not SyncOnly then
   begin
     FChatTurnList.OnChange := nil;
     try
@@ -35483,8 +35637,20 @@ begin
     { One realign for the whole rebuild instead of one per control. A long
       session with expanded tool cards creates thousands of controls, and
       without this every single Free and Create realigns the flow. }
+    WasSyncing := FChatSyncing;
+    FChatSyncing := True;      { the scroll moves made here are not the user's }
     FChatFlow.BeginUpdate;
     try
+      if Length(FChatRowH) <> FTurns.Count then
+        SetLength(FChatRowH, FTurns.Count);
+      if SyncOnly then
+      begin
+        { scrolled: build what came into view, where the view is }
+        ViewTop := FChatScroll.ViewportPosition.Y;
+        SyncRows(False, ViewTop);
+      end
+      else
+      begin
       { kept across the rebuild, and put back at the foot below }
       if FThinkingRow <> nil then
         FThinkingRow.Parent := nil;
@@ -35501,17 +35667,11 @@ begin
             Break;
           Child.Free;
         end;
-        ChatFlowHeight := 0;
-        for I := 0 to FChatFlow.ChildrenCount - 1 do
-          if FChatFlow.Children[I] is TControl then
-            ChatFlowHeight := ChatFlowHeight +
-              TControl(FChatFlow.Children[I]).Height;
+        { the changed turn is measured again; the ones after it keep theirs }
+        if FromIndex < Length(FChatRowH) then
+          FChatRowH[FromIndex] := 0;
         for I := FromIndex to FTurns.Count - 1 do
-        begin
-          Turn := FTurns[I];
-          AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
-            Turn.ToolDetails);
-        end;
+          AddPlaceholder(I, -1);
       end
       else
       begin
@@ -35523,6 +35683,9 @@ begin
           FChatFlow.Children[FChatFlow.ChildrenCount - 1].Free;
         ChatFlowHeight := 0;
         ApplyChatMeasure;   { the one authority on the flow's width + margins }
+        { a new chat, width or theme: nothing measured holds }
+        for I := 0 to High(FChatRowH) do
+          FChatRowH[I] := 0;
         First := 0;
         if FTurns.Count = 0 then
           AddTranscriptCard(0, 0, 'assistant',
@@ -35537,15 +35700,32 @@ begin
             Dec(First);
           if First > 0 then
             AddEarlierRow(First);
+          { every turn an empty row; the ones in view are built just below }
           for I := First to FTurns.Count - 1 do
-          begin
-            Turn := FTurns[I];
-            AddTranscriptCard(I, FTurns.Count, Turn.Role, Turn.Text,
-              Turn.ToolDetails);
-          end;
+            AddPlaceholder(I, -1);
         end;
         FChatRenderedFirst := First;
       end;
+      { build the rows where the view will be: the top, a place kept, or the end }
+      if FTurns.Count > 0 then
+      begin
+        ViewTop := 0;
+        if FChatKeepTop then
+          SyncRows(False, ViewTop)
+        else if FChatKeepScrollY >= 0 then
+        begin
+          ViewTop := FChatKeepScrollY;
+          SyncRows(False, ViewTop);
+          FChatKeepScrollY := ViewTop;
+        end
+        else
+          SyncRows(True, ViewTop);
+      end;
+      ChatFlowHeight := 0;
+      for I := 0 to FChatFlow.ChildrenCount - 1 do
+        if FChatFlow.Children[I] is TControl then
+          ChatFlowHeight := ChatFlowHeight +
+            TControl(FChatFlow.Children[I]).Height;
       if ThinkingHere then
       begin
         EnsureThinkingRow;
@@ -35562,6 +35742,15 @@ begin
           FThinkingDots[I] := nil;
         FreeAndNil(FThinkingRow);
       end;
+      end;
+      if SyncOnly then
+      begin
+        ChatFlowHeight := 0;
+        for I := 0 to FChatFlow.ChildrenCount - 1 do
+          if FChatFlow.Children[I] is TControl then
+            ChatFlowHeight := ChatFlowHeight +
+              TControl(FChatFlow.Children[I]).Height;
+      end;
       if FChatScroll <> nil then
         FChatFlow.Height := Max(FChatScroll.Height, ChatFlowHeight + 8)
       else
@@ -35569,17 +35758,30 @@ begin
     finally
       FChatFlow.EndUpdate;
     end;
-    if FChatScroll <> nil then
-    begin
-      if FChatKeepTop then
-        FChatScroll.ViewportPosition := PointF(0, 0)
-      else if FChatKeepScrollY >= 0 then
-        FChatScroll.ViewportPosition := PointF(0, Min(FChatKeepScrollY,
-          Max(0, FChatFlow.Height - FChatScroll.Height)))
-      else
-        FChatScroll.ViewportPosition := PointF(0,
-          Max(0, FChatFlow.Height - FChatScroll.Height));
+    try
+      if FChatScroll <> nil then
+      begin
+        if SyncOnly then
+        begin
+          { a row built above the view changed height: what was in view stays }
+          if Abs(ViewTop - FChatScroll.ViewportPosition.Y) > 0.5 then
+            FChatScroll.ViewportPosition := PointF(0, Min(ViewTop,
+              Max(0, FChatFlow.Height - FChatScroll.Height)));
+        end
+        else if FChatKeepTop then
+          FChatScroll.ViewportPosition := PointF(0, 0)
+        else if FChatKeepScrollY >= 0 then
+          FChatScroll.ViewportPosition := PointF(0, Min(FChatKeepScrollY,
+            Max(0, FChatFlow.Height - FChatScroll.Height)))
+        else
+          FChatScroll.ViewportPosition := PointF(0,
+            Max(0, FChatFlow.Height - FChatScroll.Height));
+      end;
+    finally
+      FChatSyncing := WasSyncing;
     end;
+    if SyncOnly then
+      Exit;
     FChatKeepTop := False;
     FChatKeepScrollY := -1;
   end
@@ -36913,7 +37115,8 @@ begin
     FSpeechFile := '';
   end;
   FSpeaking := False;
-  if FSpeakButton <> nil then FSpeakButton.Text := 'Speak';
+  SetSpeakLabel('Speak');
+  FSpeakTurn := -1;
 end;
 
 procedure TMasterDetailForm.SpeechPlay(Audio: TMemoryStream; const Mime: string);
@@ -36937,7 +37140,7 @@ begin
   FSpeechPlayer.FileName := FSpeechFile;
   FSpeechPlayer.Play;
   FSpeechStarted := Now;
-  FSpeakButton.Text := 'Stop';
+  SetSpeakLabel('Stop');
   FSpeechTimer.Enabled := True;
 end;
 
@@ -37238,19 +37441,79 @@ begin
     end);
 end;
 
+procedure TMasterDetailForm.SetSpeakLabel(const Value: string);
+{ What the Speak button of the reply being read says (..., Stop, Speak).
+  The buttons are built with the transcript, so the one on screen is found
+  by its tag; a row built later reads FSpeakLabel itself. }
+  procedure Paint(Node: TFmxObject);
+  var
+    I: Integer;
+  begin
+    if (Node is TButton) and (Node.TagString = 'speak' + #9 + FSpeakTurn.ToString) then
+      TButton(Node).Text := Value;
+    for I := 0 to Node.ChildrenCount - 1 do
+      Paint(Node.Children[I]);
+  end;
+var
+  I: Integer;
+begin
+  FSpeakLabel := Value;
+  if (FChatFlow = nil) or (FSpeakTurn < 0) then Exit;
+  for I := 0 to FChatFlow.ChildrenCount - 1 do
+    if FChatFlow.Children[I].TagString = FSpeakTurn.ToString then
+      Paint(FChatFlow.Children[I]);
+end;
+
+procedure TMasterDetailForm.ChatScrollViewportChange(Sender: TObject;
+  const OldViewportPosition, NewViewportPosition: TPointF;
+  const ContentSizeChanged: Boolean);
+{ Scrolled: the rows coming into view are built after the event, once for
+  a burst of them. }
+begin
+  if FChatSyncing or FChatSyncQueued then Exit;
+  FChatSyncQueued := True;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      FChatSyncQueued := False;
+      ChatVirtualSync;
+    end);
+end;
+
+procedure TMasterDetailForm.ChatVirtualSync;
+begin
+  if (FChatFlow = nil) or (FChatScroll = nil) or FChatSyncing then Exit;
+  RenderChatFrom(CHAT_SYNC_ONLY);
+end;
+
 procedure TMasterDetailForm.SpeakClick(Sender: TObject);
 var
   Base, Token, Say: string;
-  I, Seq: Integer;
+  I, Seq, Wanted: Integer;
 begin
-  if FSpeaking then begin SpeechStop; Exit; end;
+  { the reply whose Speak was pressed; from anywhere else, the last one }
+  Wanted := -1;
+  if (Sender is TFmxObject) and StartsText('speak' + #9, TFmxObject(Sender).TagString) then
+    Wanted := StrToIntDef(Copy(TFmxObject(Sender).TagString, 7, MaxInt), -1);
+  if FSpeaking then
+  begin
+    I := FSpeakTurn;
+    SpeechStop;
+    { pressed on the reply being read: stop. On another: read that one. }
+    if (Wanted < 0) or (Wanted = I) then Exit;
+  end;
   Say := '';
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') and (Trim(FTurns[I].Text) <> '') then
-    begin
-      Say := FTurns[I].Text;
-      Break;
-    end;
+  if (Wanted >= 0) and (Wanted < FTurns.Count) then
+    Say := FTurns[Wanted].Text
+  else
+    for I := FTurns.Count - 1 downto 0 do
+      if SameText(FTurns[I].Role, 'assistant') and (Trim(FTurns[I].Text) <> '') then
+      begin
+        Say := FTurns[I].Text;
+        Wanted := I;
+        Break;
+      end;
+  if Trim(Say) = '' then Say := '';
   if Say = '' then
   begin
     SetStatus('nothing to read aloud yet');
@@ -37259,9 +37522,10 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FSpeaking := True;
+  FSpeakTurn := Wanted;
   Inc(FSpeechSeq);
   Seq := FSpeechSeq;
-  FSpeakButton.Text := '...';
+  SetSpeakLabel('...');
   TTask.Run(
     procedure
     var
