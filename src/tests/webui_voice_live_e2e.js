@@ -398,8 +398,11 @@ async function startGateway(tag, gbase, pport, tts) {
     }, "the interrupted conversation saved as its own session");
     /* a turn begun in one chat and finished after another was opened is
        saved in the chat it began in, not as a new session */
+    /* opened afresh, so this is the chat's first live turn in this page */
+    await page.reload();
+    await page.waitForSelector("#voice-btn");
+    await until(async () => (await page.locator(".row.u").count()) >= 1 && !!(await page.evaluate(() => activeSessionId)), "a saved chat opening again");
     const owner = await page.evaluate(() => activeSessionId);
-    if (!owner) fail("the conversation's chat should have a session by now");
     await page.evaluate(() => { voiceLiveHeard("one more thing"); newSession(); voiceLiveSaid("Noted."); voiceLiveMessage({ serverContent: { turnComplete: true } }); });
     await until(async () => {
       const m = (await (await fetch(A.base + "/v1/sessions/" + encodeURIComponent(owner))).json()).messages || [];
