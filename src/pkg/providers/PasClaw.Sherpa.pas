@@ -121,6 +121,10 @@ function SherpaParseTranscript(const Output: string): string;
    at the quietest tenth of a second in the last third of its stretch.
    Returns the sample index each stretch starts at (the first is 0). *)
 function SherpaChunkStarts(const Pcm: TBytes; Rate, MaxSec: Integer): TSherpaIntArray;
+(* The programs (Programs True) or the onnxruntime library found anywhere
+   under Dir, copied into Dest: what unpacking a wheel is followed by.
+   Returns how many of them Dest holds afterwards. *)
+function SherpaCollect(const Dir, Dest: string; Programs: Boolean): Integer;
 { A URL as fetched: itself, or under PASCLAW_SHERPA_MIRROR. }
 function SherpaMirrored(const Url: string): string;
 
@@ -849,7 +853,10 @@ begin
 end;
 
 (* Every file under Dir (at any depth) whose name Wanted accepts, copied
-   into Dest. Returns how many. *)
+   into Dest. Returns how many are in Dest for it: the ones copied now and
+   the ones an earlier attempt already put there, so a download that
+   stopped halfway is picked up, not refused. A file goes in under a
+   .part name and is renamed, so one that is there is whole. *)
 type
   TWantFile = function(const Name: string): Boolean;
 
@@ -857,6 +864,7 @@ function CopyWanted(const Dir, Dest: string; Wanted: TWantFile): Integer;
 var
   SR: TSearchRec;
   Src, Dst: TFileStream;
+  Target, Part: string;
 begin
   Result := 0;
   if FindFirst(JoinPath(Dir, '*'), faAnyFile, SR) <> 0 then Exit;
@@ -865,20 +873,27 @@ begin
       if (SR.Name = '.') or (SR.Name = '..') then Continue;
       if (SR.Attr and faDirectory) <> 0 then
         Inc(Result, CopyWanted(JoinPath(Dir, SR.Name), Dest, Wanted))
-      else if Wanted(SR.Name) and not FileExists(JoinPath(Dest, SR.Name)) then
+      else if Wanted(SR.Name) then
       begin
-        Src := TFileStream.Create(JoinPath(Dir, SR.Name), fmOpenRead or fmShareDenyWrite);
-        try
-          Dst := TFileStream.Create(JoinPath(Dest, SR.Name), fmCreate);
+        Target := JoinPath(Dest, SR.Name);
+        if not FileExists(Target) then
+        begin
+          Part := Target + '.part';
+          Src := TFileStream.Create(JoinPath(Dir, SR.Name), fmOpenRead or fmShareDenyWrite);
           try
-            Dst.CopyFrom(Src, 0);
+            Dst := TFileStream.Create(Part, fmCreate);
+            try
+              Dst.CopyFrom(Src, 0);
+            finally
+              Dst.Free;
+            end;
           finally
-            Dst.Free;
+            Src.Free;
           end;
-        finally
-          Src.Free;
+          if not RenameFile(Part, Target) then
+            raise Exception.Create('could not put ' + SR.Name + ' in place');
+          MakeExecutable(Target);
         end;
-        MakeExecutable(JoinPath(Dest, SR.Name));
         Inc(Result);
       end;
     until FindNext(SR) <> 0;
@@ -900,6 +915,12 @@ begin
   N := LowerCase(Name);
   Result := (Pos('onnxruntime', N) > 0) and
             ((Pos('.so', N) > 0) or AnsiEndsStr('.dll', N) or AnsiEndsStr('.dylib', N));
+end;
+
+function SherpaCollect(const Dir, Dest: string; Programs: Boolean): Integer;
+begin
+  if Programs then Result := CopyWanted(Dir, Dest, WantProgram)
+  else Result := CopyWanted(Dir, Dest, WantLibrary);
 end;
 
 procedure FetchWheel(const W: TWheel; const Work, Dest: string; Wanted: TWantFile;

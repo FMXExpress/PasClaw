@@ -321,6 +321,11 @@ begin
   Says('1.2.3', 'one dot two dot three');
   Says('it is 3.', 'it is three.');
   Says('#4', 'number four');
+  Says('it is -5', 'it is minus five');
+  Says('-2.5', 'minus two point five');
+  Says('(-3)', 'minus three');
+  Says('3-5', 'three five');
+  Says('in-5', 'in five');
   { words the lexicon lacks }
   Says('PasClaw', 'Pas Claw');
   Says('gridrocket', 'grid rocket');
@@ -342,6 +347,27 @@ begin
   Lex := nil;
   Says('PasClaw has 2 builds', 'PasClaw has two builds');
   WriteLn('  ok: numbers written out; unknown words broken up or spelled; marks said or dropped');
+end;
+
+procedure TestCollect;
+var
+  Src, Dest: string;
+begin
+  Src := TempHome('whl');
+  Dest := TempHome('rtd');
+  Touch(Src + '/a/data/bin/sherpa-onnx-offline', 'p1');
+  Touch(Src + '/a/data/bin/sherpa-onnx-offline-tts', 'p2');
+  Touch(Src + '/a/data/bin/sherpa-onnx-vad', 'no');
+  Touch(Src + '/lib/libonnxruntime.so', 'l1');
+  Touch(Src + '/lib/libsherpa-onnx-c-api.so', 'no');
+  Check(SherpaCollect(Src, Dest, True) = 2, 'the two programs are found at any depth');
+  Check(FileExists(Dest + '/sherpa-onnx-offline-tts') and not FileExists(Dest + '/sherpa-onnx-vad'), 'and only those');
+  { the library download failed last time; this attempt starts over }
+  Check(SherpaCollect(Src, Dest, True) = 2, 'programs already in place still count: a second attempt is not refused');
+  Check(SherpaCollect(Src, Dest, False) = 1, 'the library');
+  Check(FileExists(Dest + '/libonnxruntime.so') and not FileExists(Dest + '/libsherpa-onnx-c-api.so'), 'only onnxruntime');
+  Check(not FileExists(Dest + '/libonnxruntime.so.part'), 'no .part left');
+  WriteLn('  ok: unpacking the programs: found at any depth, and an attempt after a failed one goes through');
 end;
 
 procedure TestMirror;
@@ -420,6 +446,7 @@ begin
   TestParse;
   TestChunks;
   TestMirror;
+  TestCollect;
   TestSayable;
   {$IFDEF UNIX}
   TestHelpers;

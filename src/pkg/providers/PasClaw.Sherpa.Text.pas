@@ -10,7 +10,7 @@ unit PasClaw.Sherpa.Text;
 
     - numbers are written out: 37 -> thirty seven, 2.5 -> two point five,
       $15 -> fifteen dollars, 50% -> fifty percent, 3rd -> third, 2026 ->
-      twenty twenty six, 3:45 -> three forty five;
+      twenty twenty six, 3:45 -> three forty five, -5 -> minus five;
     - a word the lexicon does not have is broken where its capitals say
       (PasClaw -> Pas Claw, HTTPServer -> HTTP Server), then into words
       the lexicon does have (gridrocket -> grid rocket), and what is still
@@ -378,6 +378,15 @@ begin
     if (C = '$') and IsDigit(Peek(I + 1)) then
     begin
       Money := 'dollars';
+      Inc(I);
+      C := Text[I];
+    end;
+    (* -5: a minus when it starts a number (nothing or a space, bracket or
+       sign before it); 3-5 and a-5 stay a range and a name *)
+    if (Money = '') and (C = '-') and IsDigit(Peek(I + 1)) and
+       ((I = 1) or CharInSet(Peek(I - 1), [' ', #9, #10, #13, '(', '[', '=', ':', ',', '$'])) then
+    begin
+      Put('minus');
       Inc(I);
       C := Text[I];
     end;
