@@ -55,6 +55,7 @@ uses
   PasClaw.TTS,
   PasClaw.STT,
   PasClaw.Sherpa,
+  PasClaw.Speech.Providers,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -1645,6 +1646,8 @@ var
 begin
   inherited Create;
   FCfg      := Cfg;
+  { the keys reading aloud and dictation can borrow from the model providers }
+  SetSpeechKeys(SpeechKeysFromConfig(Cfg));
   FProvider := Provider;
   FRegistry := Registry;
   FMaxIter  := 25;
@@ -1863,6 +1866,7 @@ begin
     FCfg.DefaultProvider := NewCfg.DefaultProvider;
     FCfg.DefaultModel    := NewCfg.DefaultModel;
     FCfg.Providers       := Copy(NewCfg.Providers);
+    SetSpeechKeys(SpeechKeysFromConfig(FCfg));
     FCfg.Fallbacks       := Copy(NewCfg.Fallbacks);
     FCfg.FallbackModels  := Copy(NewCfg.FallbackModels);
     FCfg.AutoRouter      := NewCfg.AutoRouter;
@@ -3813,9 +3817,10 @@ begin
     Engine := LowerCase(Trim(Req.GetStr('engine', '')));
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> STTEngineWhisper) and (Engine <> STTEngineReplicate) and
-       (Engine <> STTEngineSherpa) and (Engine <> STTEngineWyoming) and (Engine <> STTEngineOff) then
+       (Engine <> STTEngineSherpa) and (Engine <> STTEngineWyoming) and (Engine <> STTEngineGemini) and
+       (Engine <> STTEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, whisper, sherpa, wyoming, replicate, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, whisper, sherpa, wyoming, gemini, replicate, off"}');
       Exit;
     end;
     SM := LowerCase(Trim(Req.GetStr('sherpa_model', '')));
@@ -3837,6 +3842,7 @@ begin
       if Req.Has('language') then Saved.STT.Language := LowerCase(Trim(Req.GetStr('language', '')));
       if Req.Has('sherpa_model') then Saved.STT.SherpaModel := SM;
       if Req.Has('wyoming') then Saved.STT.Wyoming := Trim(Req.GetStr('wyoming', ''));
+      if Req.Has('gemini_model') then Saved.STT.GeminiModel := Trim(Req.GetStr('gemini_model', ''));
       try
         SaveConfig(Saved);
       except
@@ -3970,7 +3976,7 @@ procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TI
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Key, SV: string;
+  Engine, Key, SV, RM: string;
   T: TTTSConfig;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -3979,9 +3985,16 @@ begin
     Engine := LowerCase(Trim(Req.GetStr('engine', '')));
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineWindows) and
-       (Engine <> TTSEngineSherpa) and (Engine <> TTSEngineWyoming) and (Engine <> TTSEngineOff) then
+       (Engine <> TTSEngineSherpa) and (Engine <> TTSEngineWyoming) and (Engine <> TTSEngineGemini) and
+       (Engine <> TTSEngineOpenAI) and (Engine <> TTSEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, sherpa, wyoming, windows, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, gemini, openai, sherpa, wyoming, windows, off"}');
+      Exit;
+    end;
+    RM := LowerCase(Trim(Req.GetStr('replicate_model', '')));
+    if (RM <> '') and (RM <> TTSReplicateQwen) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"replicate_model is empty (MiniMax Speech) or qwen3-tts"}');
       Exit;
     end;
     SV := LowerCase(Trim(Req.GetStr('sherpa_voice', '')));
@@ -3999,6 +4012,17 @@ begin
       if Req.Has('sherpa_voice') then Saved.TTS.SherpaVoice := SV;
       if Req.Has('wyoming') then Saved.TTS.Wyoming := Trim(Req.GetStr('wyoming', ''));
       if Req.Has('wyoming_voice') then Saved.TTS.WyomingVoice := Trim(Req.GetStr('wyoming_voice', ''));
+      if Req.Has('replicate_model') then Saved.TTS.ReplicateModel := RM;
+      if Req.Has('gemini_model') then Saved.TTS.GeminiModel := Trim(Req.GetStr('gemini_model', ''));
+      if Req.Has('gemini_voice') then Saved.TTS.GeminiVoice := Trim(Req.GetStr('gemini_voice', ''));
+      if Req.Has('openai_base_url') then Saved.TTS.OpenAIBaseURL := Trim(Req.GetStr('openai_base_url', ''));
+      if Req.Has('openai_model') then Saved.TTS.OpenAIModel := Trim(Req.GetStr('openai_model', ''));
+      if Req.Has('openai_voice') then Saved.TTS.OpenAIVoice := Trim(Req.GetStr('openai_voice', ''));
+      if Req.Has('openai_api_key') then
+      begin
+        Key := Trim(Req.GetStr('openai_api_key', ''));
+        if Key <> MaskedSecretPlaceholder then Saved.TTS.OpenAIAPIKey := Key;
+      end;
       if Req.Has('replicate_api_key') then
       begin
         { the masked placeholder back means "keep what is there" }
@@ -4023,6 +4047,14 @@ begin
         if Req.Has('sherpa_voice') then FCfg.TTS.SherpaVoice := Saved.TTS.SherpaVoice;
         if Req.Has('wyoming') then FCfg.TTS.Wyoming := Saved.TTS.Wyoming;
         if Req.Has('wyoming_voice') then FCfg.TTS.WyomingVoice := Saved.TTS.WyomingVoice;
+        if Req.Has('replicate_model') then FCfg.TTS.ReplicateModel := Saved.TTS.ReplicateModel;
+        if Req.Has('gemini_model') then FCfg.TTS.GeminiModel := Saved.TTS.GeminiModel;
+        if Req.Has('gemini_voice') then FCfg.TTS.GeminiVoice := Saved.TTS.GeminiVoice;
+        if Req.Has('openai_base_url') then FCfg.TTS.OpenAIBaseURL := Saved.TTS.OpenAIBaseURL;
+        if Req.Has('openai_model') then FCfg.TTS.OpenAIModel := Saved.TTS.OpenAIModel;
+        if Req.Has('openai_voice') then FCfg.TTS.OpenAIVoice := Saved.TTS.OpenAIVoice;
+        if Req.Has('openai_api_key') and (Copy(Saved.TTS.OpenAIAPIKey, 1, 2) <> '${') then
+          FCfg.TTS.OpenAIAPIKey := Saved.TTS.OpenAIAPIKey;
         if Req.Has('replicate_api_key') and
            (Copy(Saved.TTS.ReplicateAPIKey, 1, 2) <> '${') then
           FCfg.TTS.ReplicateAPIKey := Saved.TTS.ReplicateAPIKey;

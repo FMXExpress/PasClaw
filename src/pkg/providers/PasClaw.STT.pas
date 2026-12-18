@@ -44,6 +44,7 @@ const
   STTEngineReplicate = 'replicate';
   STTEngineSherpa    = 'sherpa';     { Parakeet and Moonshine, on this computer }
   STTEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-faster-whisper }
+  STTEngineGemini    = 'gemini';     { a Gemini model, with the Gemini provider's key }
   STTEngineOff       = 'off';
   STTDefaultModel    = 'base.en';
   STTReplicateModel  = 'vaibhavs10/incredibly-fast-whisper';
@@ -112,6 +113,7 @@ uses
   PasClaw.TTS,                  { the Replicate key and address }
   PasClaw.Sherpa,
   PasClaw.Wyoming,
+  PasClaw.Speech.Providers,
   PasClaw.Whisper;
 
 type
@@ -211,7 +213,7 @@ var
   TS: TTTSStatus;
   WHost: string;
   WPort: Integer;
-  HasWyoming: Boolean;
+  HasWyoming, HasGemini: Boolean;
 begin
   Result := Default(TSTTStatus);
   Result.Setting := LowerCase(Trim(S.Engine));
@@ -230,10 +232,23 @@ begin
   end;
   if (Result.Setting <> '') and (Result.Setting <> STTEngineWhisper) and
      (Result.Setting <> STTEngineReplicate) and (Result.Setting <> STTEngineSherpa) and
-     (Result.Setting <> STTEngineWyoming) then
+     (Result.Setting <> STTEngineWyoming) and (Result.Setting <> STTEngineGemini) then
   begin
     Result.Reason := 'This PasClaw has no speech-to-text engine called "' +
-      Result.Setting + '" (it has: whisper, sherpa, wyoming, replicate).';
+      Result.Setting + '" (it has: whisper, sherpa, wyoming, gemini, replicate).';
+    Exit;
+  end;
+  HasGemini := SpeechKeys.GeminiKey <> '';
+  if Result.Setting = STTEngineGemini then
+  begin
+    if not HasGemini then
+    begin
+      Result.Reason := 'Speech to text with Gemini uses the Gemini provider''s API key, and ' +
+        'PasClaw has no Gemini provider with one: add it in setup (Provider).';
+      Exit;
+    end;
+    Result.Engine := STTEngineGemini;
+    Result.Available := True;
     Exit;
   end;
   HasWyoming := WyomingParseAddress(S.Wyoming, WyomingDefaultSTTPort, WHost, WPort);
@@ -307,12 +322,19 @@ begin
     Result.Available := True;
     Exit;
   end;
+  { automatic, nothing else: the Gemini provider PasClaw already talks to }
+  if (Result.Setting = '') and HasGemini then
+  begin
+    Result.Engine := STTEngineGemini;
+    Result.Available := True;
+    Exit;
+  end;
   if Result.Setting = STTEngineReplicate then
     Result.Reason := 'Speech to text on Replicate needs a Replicate API key: add one in ' +
       'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
   else
     Result.Reason := 'Speech to text needs a Whisper model or another that runs here ' +
-      '(download one in setup, under Voice), or a Replicate API key.';
+      '(download one in setup, under Voice), a Gemini provider, or a Replicate API key.';
 end;
 
 function STTStatusJSON(const S: TSTTConfig; const T: TTTSConfig; const Home: string): string;
@@ -335,7 +357,11 @@ begin
     O.PutBool('has_key',       St.HasKey);
     O.PutStr ('language',      St.Language);
     O.PutStr('wyoming', Trim(S.Wyoming));
-    if St.Engine = STTEngineWyoming then
+    O.PutBool('has_gemini', SpeechKeys.GeminiKey <> '');
+    O.PutStr('gemini_model', IfThen(Trim(S.GeminiModel) <> '', Trim(S.GeminiModel), GeminiDefaultSTTModel));
+    if St.Engine = STTEngineGemini then
+      O.PutStr('sends_to', 'Google (Gemini, with the Gemini provider''s key)')
+    else if St.Engine = STTEngineWyoming then
       O.PutStr('sends_to', 'the Wyoming server at ' + Trim(S.Wyoming))
     else if St.Engine = STTEngineReplicate then
       O.PutStr('sends_to', 'Replicate (' + STTReplicateModel + ')')
@@ -362,6 +388,7 @@ begin
     A.AddStr(STTEngineWhisper);
     A.AddStr(STTEngineSherpa);
     A.AddStr(STTEngineWyoming);
+    A.AddStr(STTEngineGemini);
     A.AddStr(STTEngineReplicate);
     A.AddStr(STTEngineOff);
     O.PutArray('engines', A);
@@ -838,6 +865,7 @@ var
   B: TBytes;
   N: Int64;
   Lang: string;
+  Keys: TSpeechKeys;
 begin
   Result := False;
   Text := '';
@@ -873,6 +901,13 @@ begin
     Result := TranscribeSherpa(Home, St.SherpaModel, B, Text, Err, Status)
   else if St.Engine = STTEngineWyoming then
     Result := TranscribeWyoming(S.Wyoming, Lang, B, Text, Err, Status)
+  else if St.Engine = STTEngineGemini then
+  begin
+    { the spoken language only when someone set one: Gemini finds it itself }
+    Keys := SpeechKeys;
+    Result := GeminiTranscribe(Keys.GeminiBase, Keys.GeminiKey, S.GeminiModel, B, Mime,
+      Trim(IfThen(Trim(Language) <> '', Language, S.Language)), Text, Err, Status);
+  end
   else
     Result := TranscribeReplicate(T, B, Mime, Lang, Text, Err, Status);
   if Result then

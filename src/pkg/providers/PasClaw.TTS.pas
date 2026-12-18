@@ -46,6 +46,11 @@ const
   TTSEngineWindows   = 'windows';
   TTSEngineSherpa    = 'sherpa';     { Kokoro and Piper, on this computer }
   TTSEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-piper }
+  TTSEngineGemini    = 'gemini';     { Gemini's speech models, with the Gemini provider's key }
+  TTSEngineOpenAI    = 'openai';     { OpenAI, or any server with its /audio/speech route }
+  TTSReplicateQwen   = 'qwen3-tts';  { tts.replicate_model: Qwen3-TTS instead of MiniMax }
+  TTSQwenModel       = 'qwen/qwen3-tts';
+  TTSQwenDefaultVoice = 'Serena';
   TTSEngineOff       = 'off';
   TTSDefaultVoice    = 'Wise_Woman';
   TTSReplicateModel  = 'minimax/speech-2.8-turbo';
@@ -101,7 +106,11 @@ function SpeakableText(const Markdown: string; MaxChars: Integer;
   out Truncated: Boolean): string;
 
 { The body of the Replicate prediction request. Public for tests. }
-function ReplicateRequestJSON(const Text, Voice: string): string;
+function ReplicateRequestJSON(const Text, Voice: string): string; overload;
+{ The same for the Replicate model Model ('' = MiniMax, 'qwen3-tts'). }
+function ReplicateRequestJSON(const Model, Text, Voice: string): string; overload;
+{ Qwen3-TTS's preset speakers. }
+function TTSQwenVoices: TStringArray;
 
 (* What a Replicate prediction answer says: its status, the output URL when
    it has one, the URL to poll, and its error. False when Body is not a
@@ -134,6 +143,7 @@ uses
   PasClaw.TTS.Windows,
   PasClaw.Sherpa,
   PasClaw.Wyoming,
+  PasClaw.Speech.Providers,
   PasClaw.Providers.HTTP;
 
 const
@@ -158,6 +168,40 @@ begin
 end;
 
 { ---------------------------------------------------------------- status -- }
+
+function TTSQwenVoices: TStringArray;
+const
+  V: array[0..8] of string = ('Serena', 'Vivian', 'Sohee', 'Ono_anna', 'Aiden',
+    'Dylan', 'Eric', 'Ryan', 'Uncle_fu');
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(V));
+  for I := 0 to High(V) do Result[I] := V[I];
+end;
+
+function IsQwen(const T: TTTSConfig): Boolean;
+begin
+  Result := SameText(Trim(T.ReplicateModel), TTSReplicateQwen);
+end;
+
+{ the configured voice when the Replicate model in use has it, else that model's default }
+function ReplicateVoice(const T: TTTSConfig): string;
+var
+  V: TStringArray;
+  I: Integer;
+begin
+  Result := Trim(T.Voice);
+  if not IsQwen(T) then
+  begin
+    if Result = '' then Result := TTSDefaultVoice;
+    Exit;
+  end;
+  V := TTSQwenVoices;
+  for I := 0 to High(V) do
+    if SameText(V[I], Result) then Exit(V[I]);
+  Result := TTSQwenDefaultVoice;
+end;
 
 function ReplicateKey(const T: TTTSConfig; out Source: string): string;
 begin
@@ -215,13 +259,14 @@ end;
 function TTSStatusOf(const T: TTTSConfig; const Home: string): TTTSStatus;
 var
   Key, Local, WHost: string;
-  HasWindows, HasWyoming: Boolean;
+  HasWindows, HasWyoming, HasOpenAI: Boolean;
   WPort: Integer;
+  Keys: TSpeechKeys;
 begin
   Result := Default(TTTSStatus);
   Result.Setting := LowerCase(Trim(T.Engine));
-  Result.Voice := Trim(T.Voice);
-  if Result.Voice = '' then Result.Voice := TTSDefaultVoice;
+  Result.Voice := ReplicateVoice(T);
+  Keys := SpeechKeys;
   Key := ReplicateKey(T, Result.KeySource);
   Result.HasKey := Key <> '';
 
@@ -233,11 +278,44 @@ begin
   end;
   if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) and
      (Result.Setting <> TTSEngineWindows) and (Result.Setting <> TTSEngineSherpa) and
-     (Result.Setting <> TTSEngineWyoming) then
+     (Result.Setting <> TTSEngineWyoming) and (Result.Setting <> TTSEngineGemini) and
+     (Result.Setting <> TTSEngineOpenAI) then
   begin
     Result.Engine := TTSEngineOff;
     Result.Reason := 'This PasClaw has no voice engine called "' +
-      Result.Setting + '" (it has: replicate, sherpa, wyoming, windows).';
+      Result.Setting + '" (it has: replicate, gemini, openai, sherpa, wyoming, windows).';
+    Exit;
+  end;
+  { chosen: a provider PasClaw already has a key for, or a speech server }
+  HasOpenAI := (Trim(T.OpenAIBaseURL) <> '') or (Trim(T.OpenAIAPIKey) <> '') or (Keys.OpenAIKey <> '');
+  if Result.Setting = TTSEngineGemini then
+  begin
+    if Keys.GeminiKey = '' then
+    begin
+      Result.Engine := TTSEngineOff;
+      Result.Reason := 'Reading aloud with Gemini uses the Gemini provider''s API key, and ' +
+        'PasClaw has no Gemini provider with one: add it in setup (Provider).';
+      Exit;
+    end;
+    Result.Engine := TTSEngineGemini;
+    Result.Voice := Trim(T.GeminiVoice);
+    if Result.Voice = '' then Result.Voice := GeminiDefaultVoice;
+    Result.Available := True;
+    Exit;
+  end;
+  if Result.Setting = TTSEngineOpenAI then
+  begin
+    if not HasOpenAI then
+    begin
+      Result.Engine := TTSEngineOff;
+      Result.Reason := 'Reading aloud with OpenAI needs an OpenAI provider with an API key, ' +
+        'or the address of a speech server of your own: add one in setup (Voice).';
+      Exit;
+    end;
+    Result.Engine := TTSEngineOpenAI;
+    Result.Voice := Trim(T.OpenAIVoice);
+    if Result.Voice = '' then Result.Voice := OpenAIDefaultVoice;
+    Result.Available := True;
     Exit;
   end;
   { a Wyoming server someone gave the address of }
@@ -287,6 +365,27 @@ begin
     Result.Available := True;
     Exit;
   end;
+  (* automatic, nothing of its own set up: the provider PasClaw already
+     talks to, when that provider can speak -- Gemini, then OpenAI itself *)
+  if (Result.Setting = '') and not Result.HasKey then
+  begin
+    if Keys.GeminiKey <> '' then
+    begin
+      Result.Engine := TTSEngineGemini;
+      Result.Voice := Trim(T.GeminiVoice);
+      if Result.Voice = '' then Result.Voice := GeminiDefaultVoice;
+      Result.Available := True;
+      Exit;
+    end;
+    if Keys.OpenAIKey <> '' then
+    begin
+      Result.Engine := TTSEngineOpenAI;
+      Result.Voice := Trim(T.OpenAIVoice);
+      if Result.Voice = '' then Result.Voice := OpenAIDefaultVoice;
+      Result.Available := True;
+      Exit;
+    end;
+  end;
   if Result.Setting = TTSEngineWindows then
   begin
     if not HasWindows then
@@ -306,8 +405,13 @@ begin
   else if (Result.Setting = TTSEngineReplicate) or not HasWindows then
   begin
     Result.Engine := TTSEngineOff;
-    Result.Reason := 'Reading aloud needs a Replicate API key: add one in ' +
-      'setup, or set REPLICATE_API_TOKEN where PasClaw runs.';
+    if Result.Setting = TTSEngineReplicate then
+      Result.Reason := 'Reading aloud needs a Replicate API key: add one in ' +
+        'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
+    else
+      Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
+        'REPLICATE_API_TOKEN where PasClaw runs), a Gemini or OpenAI provider, or a ' +
+        'voice downloaded in setup (Voice).';
     Exit;
   end;
   { chosen, or automatic with no key on a machine that has them }
@@ -340,13 +444,49 @@ begin
     O.PutStr ('key_source', S.KeySource);
     O.PutStr ('voice',      S.Voice);
     { the Replicate voice, whichever engine speaks: the form shows both }
-    if Trim(T.Voice) <> '' then O.PutStr('replicate_voice', Trim(T.Voice))
-    else O.PutStr('replicate_voice', TTSDefaultVoice);
-    O.PutStr ('model',      TTSReplicateModel);
+    O.PutStr('replicate_voice', ReplicateVoice(T));
+    if IsQwen(T) then
+    begin
+      O.PutStr('replicate_model', TTSReplicateQwen);
+      O.PutStr('model', TTSQwenModel);
+    end
+    else
+    begin
+      O.PutStr('replicate_model', '');
+      O.PutStr('model', TTSReplicateModel);
+    end;
+    A := TJsonArray.Create;
+    V := TTSQwenVoices;
+    for I := 0 to High(V) do A.AddStr(V[I]);
+    O.PutArray('qwen_voices', A);
+    { Gemini and OpenAI: whether PasClaw has a key for them, and what is set }
+    O.PutBool('has_gemini', SpeechKeys.GeminiKey <> '');
+    O.PutBool('has_openai', SpeechKeys.OpenAIKey <> '');
+    O.PutStr ('gemini_model', IfThen(Trim(T.GeminiModel) <> '', Trim(T.GeminiModel), GeminiDefaultTTSModel));
+    O.PutStr ('gemini_voice', IfThen(Trim(T.GeminiVoice) <> '', Trim(T.GeminiVoice), GeminiDefaultVoice));
+    A := TJsonArray.Create;
+    V := GeminiVoices;
+    for I := 0 to High(V) do A.AddStr(V[I]);
+    O.PutArray('gemini_voices', A);
+    O.PutStr ('openai_base_url', Trim(T.OpenAIBaseURL));
+    O.PutBool('openai_has_key', Trim(T.OpenAIAPIKey) <> '');
+    O.PutStr ('openai_model', IfThen(Trim(T.OpenAIModel) <> '', Trim(T.OpenAIModel), OpenAIDefaultTTSModel));
+    O.PutStr ('openai_voice', IfThen(Trim(T.OpenAIVoice) <> '', Trim(T.OpenAIVoice), OpenAIDefaultVoice));
     if (S.Engine = TTSEngineWindows) or (S.Engine = TTSEngineSherpa) then
       O.PutStr('sends_to', '')            { spoken on this machine }
     else if S.Engine = TTSEngineWyoming then
       O.PutStr('sends_to', 'the Wyoming server at ' + Trim(T.Wyoming))
+    else if S.Engine = TTSEngineGemini then
+      O.PutStr('sends_to', 'Google (Gemini, with the Gemini provider''s key)')
+    else if S.Engine = TTSEngineOpenAI then
+    begin
+      if Trim(T.OpenAIBaseURL) <> '' then
+        O.PutStr('sends_to', 'the speech server at ' + Trim(T.OpenAIBaseURL))
+      else
+        O.PutStr('sends_to', 'OpenAI (with the OpenAI provider''s key)');
+    end
+    else if IsQwen(T) then
+      O.PutStr('sends_to', 'Replicate (Qwen3-TTS)')
     else
       O.PutStr('sends_to', 'Replicate (MiniMax Speech 2.8 Turbo)');
     A := TJsonArray.Create;
@@ -385,6 +525,8 @@ begin
     O.PutStr('wyoming_voice', Trim(T.WyomingVoice));
     A := TJsonArray.Create;
     A.AddStr(TTSEngineReplicate);
+    A.AddStr(TTSEngineGemini);
+    A.AddStr(TTSEngineOpenAI);
     A.AddStr(TTSEngineSherpa);
     A.AddStr(TTSEngineWyoming);
     A.AddStr(TTSEngineWindows);
@@ -623,12 +765,27 @@ end;
 { ------------------------------------------------------------- replicate -- }
 
 function ReplicateRequestJSON(const Text, Voice: string): string;
+begin
+  Result := ReplicateRequestJSON('', Text, Voice);
+end;
+
+function ReplicateRequestJSON(const Model, Text, Voice: string): string;
 var
   O, Input: TJsonObject;
 begin
   O := TJsonObject.Create;
   try
     Input := TJsonObject.Create;
+    if SameText(Trim(Model), TTSReplicateQwen) then
+    begin
+      { Qwen3-TTS: one of its preset speakers, the language found from the text }
+      Input.PutStr('text', Text);
+      Input.PutStr('mode', 'custom_voice');
+      Input.PutStr('speaker', Voice);
+      Input.PutStr('language', 'auto');
+      O.PutObject('input', Input);
+      Exit(O.ToJSON);
+    end;
     Input.PutStr('text', Text);
     Input.PutStr('voice_id', Voice);
     Input.PutStr('audio_format', 'mp3');
@@ -694,7 +851,7 @@ end;
 function SpeakReplicate(const T: TTTSConfig; const Text, Voice: string;
   Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean;
 var
-  Key, Src, Base, State, OutURL, PollURL, PredErr: string;
+  Key, Src, Base, State, OutURL, PollURL, PredErr, ModelPath: string;
   R: THTTPResult;
   Waited: Int64;
   PollStart: TDateTime;
@@ -705,8 +862,9 @@ begin
   Status := 502;
   Key := ReplicateKey(T, Src);
   Base := ReplicateBase(T);
-  R := PostJSON(Base + '/v1/models/' + TTSReplicateModel + '/predictions',
-                ReplicateRequestJSON(Text, Voice),
+  if IsQwen(T) then ModelPath := TTSQwenModel else ModelPath := TTSReplicateModel;
+  R := PostJSON(Base + '/v1/models/' + ModelPath + '/predictions',
+                ReplicateRequestJSON(T.ReplicateModel, Text, Voice),
                 [MakeHeader('Authorization', 'Bearer ' + Key),
                  MakeHeader('Prefer', 'wait')],
                 PredictTimeoutSec);
@@ -776,7 +934,10 @@ begin
   { what the file host says it is, when it says audio; we asked for mp3 }
   Mime := LowerCase(Trim(R.ContentType));
   if Pos(';', Mime) > 0 then Mime := Trim(Copy(Mime, 1, Pos(';', Mime) - 1));
-  if Copy(Mime, 1, 6) <> 'audio/' then Mime := 'audio/mpeg';
+  if Copy(Mime, 1, 6) <> 'audio/' then
+  begin
+    if AnsiEndsText('.wav', OutURL) then Mime := 'audio/wav' else Mime := 'audio/mpeg';
+  end;
   Status := 200;
   Result := True;
 end;
@@ -793,7 +954,9 @@ var
   S: TTTSStatus;
   Say, V, WHost: string;
   Cut: Boolean;
-  WPort: Integer;
+  WPort, QI: Integer;
+  Keys: TSpeechKeys;
+  QV: TStringArray;
 begin
   Result := False;
   Mime := '';
@@ -810,6 +973,33 @@ begin
   begin
     Status := 400;
     Err := 'There is nothing to read aloud in that.';
+    Exit;
+  end;
+  if S.Engine = TTSEngineGemini then
+  begin
+    Keys := SpeechKeys;
+    Result := GeminiSpeak(Keys.GeminiBase, Keys.GeminiKey, T.GeminiModel, S.Voice, Say,
+      Audio, Mime, Err, Status);
+    if Result then
+      LogInfo('tts: spoke %d characters with %s (gemini)', [Length(Say), S.Voice])
+    else
+      LogWarn('tts: %s', [Err]);
+    Exit;
+  end;
+  if S.Engine = TTSEngineOpenAI then
+  begin
+    Keys := SpeechKeys;
+    { a server of one's own with the key given for it; else OpenAI with its provider's }
+    if Trim(T.OpenAIBaseURL) <> '' then
+      Result := OpenAISpeak(T.OpenAIBaseURL, T.OpenAIAPIKey, T.OpenAIModel, S.Voice, Say,
+        Audio, Mime, Err, Status)
+    else
+      Result := OpenAISpeak(Keys.OpenAIBase, IfThen(Trim(T.OpenAIAPIKey) <> '', T.OpenAIAPIKey, Keys.OpenAIKey),
+        T.OpenAIModel, S.Voice, Say, Audio, Mime, Err, Status);
+    if Result then
+      LogInfo('tts: spoke %d characters with %s (openai)', [Length(Say), S.Voice])
+    else
+      LogWarn('tts: %s', [Err]);
     Exit;
   end;
   if S.Engine = TTSEngineWyoming then
@@ -873,6 +1063,19 @@ begin
   if V = '' then V := S.Voice;
   { a voice id, not a sentence: MiniMax's are letters, digits, _ and - }
   if (Length(V) > 80) or (Pos(' ', V) > 0) then V := S.Voice;
+  { Qwen3-TTS takes only its own speakers }
+  if IsQwen(T) then
+  begin
+    Cut := False;
+    QV := TTSQwenVoices;
+    for QI := 0 to High(QV) do
+      if SameText(QV[QI], V) then
+      begin
+        V := QV[QI];
+        Cut := True;
+      end;
+    if not Cut then V := S.Voice;
+  end;
   Result := SpeakReplicate(T, Say, V, Audio, Mime, Err, Status);
   if Result then
     LogInfo('tts: spoke %d characters with %s (%s)', [Length(Say), V, S.Engine])
