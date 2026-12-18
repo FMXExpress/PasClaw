@@ -23,6 +23,18 @@ program permissions_tests;
       timestamp is still seen
     - ResourceOf reaches every path-bearing tool, named or not
     - interactive asks take turns, and both console askers hold one
+    - the ask-before level (permissions_ask_before): important asks what
+      the rules ask; always asks before every call to a tool that is not
+      read-only, an "allow" rule included, and never before a read-only
+      one; never skips a config "ask" and a tool's own question but not
+      a deny, a policy deny or a policy ask
+    - no answer means no at every level: nobody to ask, an ask that
+      timed out (aaNobody) and a declined one all refuse, the tool never
+      runs
+    - PermissionActionText: the tool and every argument, readable, with
+      a long value cut out loud; the asker is handed the exact arguments
+    - the level's config round-trip, a wrong word keeping the level in
+      force, and ApplyConfigGlobals installing it
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -191,7 +203,7 @@ type
   TFakeAsker = class
   public
     Answer: TAskAnswer;
-    LastTool, LastResource: string;
+    LastTool, LastResource, LastArgs, LastReason: string;
     function Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
   end;
 
@@ -199,6 +211,7 @@ function TFakeAsker.Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAs
 begin
   Inc(GAsked);
   LastTool := ToolName; LastResource := Resource;
+  LastArgs := ArgsJSON; LastReason := Reason;
   Result := Answer;
 end;
 
@@ -287,6 +300,234 @@ begin
     Reg.Free;
   end;
   WriteLn('  ok: dispatch gate: deny / ask without asker / ask answers / session allow / mode first');
+end;
+
+function ReadOnlyTool(const ArgsJSON: string; out ErrMsg: string): string;
+begin ErrMsg := ''; Inc(GRan); Result := 'read'; end;
+
+{ A tool that asks its own question once it has looked, as the desktop's
+  click and type do. }
+function SelfAsking(const ArgsJSON: string; out ErrMsg: string): string;
+var
+  Refusal: string;
+begin
+  ErrMsg := '';
+  if not DispatchAskOperator('ui_click', ArgsJSON, 'click the Save button', Refusal) then
+    Exit(Refusal);
+  Inc(GRan);
+  Result := 'clicked';
+end;
+
+procedure TestAskBeforeLevels;
+(* permissions_ask_before: one switch for when a person is asked.
+
+   Every refusal case below also checks GRan: "no answer means no" is
+   only true if the tool did not run. *)
+const
+  Args = '{"command":"rm -rf build","timeout":30}';
+var
+  Reg: TToolRegistry;
+  T: TTool;
+  Cfg: TToolLoopConfig;
+  Rules: TPermRuleArray;
+  Asker: TFakeAsker;
+  Disp: IToolDispatcher;
+  Err, Res, Home, PPath, Txt: string;
+  L: TAskBeforeLevel;
+  A, B: TConfig;
+begin
+  { ---- pure ---- }
+  AssertTrue(ParseAskBefore('important', L) and (L = abImportant), 'parses important');
+  AssertTrue(ParseAskBefore(' Always ', L) and (L = abAlways), 'parses always, any case');
+  AssertTrue(ParseAskBefore('never', L) and (L = abNever), 'parses never');
+  AssertTrue(ParseAskBefore('', L) and (L = abImportant), 'empty is the default');
+  AssertTrue((not ParseAskBefore('nver', L)) and (L = abImportant), 'a wrong word is not a level');
+  AssertEqStr(AskBeforeName(abAlways), 'always', 'name always');
+  AssertEqStr(AskBeforeName(abNever), 'never', 'name never');
+  AssertEqStr(AskBeforeName(abImportant), 'important', 'name important');
+
+  AssertEqStr(PermissionActionText('shell_exec', Args),
+              'shell_exec'#10'  command: rm -rf build'#10'  timeout: 30',
+              'action text: the tool, then every argument');
+  AssertEqStr(PermissionActionText('write_file', '{"path":"a.txt","content":"one\ntwo","force":true,"lines":[7]}'),
+              'write_file'#10'  path: a.txt'#10'  content: one'#10'    two'#10'  force: true'#10'  lines: [7]',
+              'action text: multi-line string indented, other values as JSON');
+  AssertEqStr(PermissionActionText('noargs', ''), 'noargs', 'action text: no arguments');
+  AssertEqStr(PermissionActionText('odd', 'not json'), 'odd'#10'  not json', 'action text: arguments that are not an object are shown as they came');
+  Txt := PermissionActionText('write_file', '{"content":"' + StringOfChar('x', ActionValueCap + 25) + '"}');
+  AssertContains(Txt, '(25 more characters not shown)', 'action text: a cut value says how much was left out');
+
+  Reg := TToolRegistry.Create;
+  Asker := TFakeAsker.Create;
+  Home := JoinPath(GetTempDir, 'pasclaw-perm-askbefore-' + IntToStr(GetProcessID));
+  EnsureDir(Home);
+  PPath := PolicyFilePath(Home);
+  if FileExists(PPath) then DeleteFile(PPath);
+  LoadPolicyFile(Home);
+  try
+    FillChar(T, SizeOf(T), 0);
+    T.Name := 'shell_exec'; T.Description := 'd'; T.Schema := '{"type":"object"}';
+    T.Handler := @Danger; T.IsCore := True; T.Category := tcMutating;
+    Reg.Register(T);
+    FillChar(T, SizeOf(T), 0);
+    T.Name := 'read_file'; T.Description := 'd'; T.Schema := '{"type":"object"}';
+    T.Handler := @ReadOnlyTool; T.IsCore := True; T.Category := tcReadOnly;
+    Reg.Register(T);
+    FillChar(T, SizeOf(T), 0);
+    T.Name := 'ui_click'; T.Description := 'd'; T.Schema := '{"type":"object"}';
+    T.Handler := @SelfAsking; T.IsCore := True; T.Category := tcMutating;
+    Reg.Register(T);
+    Cfg := Default(TToolLoopConfig);
+    Cfg.Registry := Reg; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
+    Cfg.SteeringKey := 'sess-askbefore';
+    Cfg.OnAsk := Asker.Ask;
+    Disp := MakeLoopDispatcher(Cfg);
+    SetLength(Rules, 0); SetPermissionRules(Rules);
+
+    { ---- important (the default): only what a rule asks about ---- }
+    AssertTrue(AskBeforeLevel = abImportant, 'the level is important until something sets it');
+    Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqStr(Res, 'ran', 'important: no rule -> runs');
+    AssertEqInt(GAsked, 0, 'important: no rule -> not asked');
+    SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAsk); SetPermissionRules(Rules);
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqInt(GAsked, 1, 'important: an ask rule asks');
+    AssertEqStr(Asker.LastArgs, Args, 'the asker is handed the exact arguments');
+
+    { ---- always: every call to a tool that is not read-only ---- }
+    SetAskBeforeLevel(abAlways);
+    SetLength(Rules, 0); SetPermissionRules(Rules);
+    Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqStr(Res, 'ran', 'always: allowed -> runs');
+    AssertEqInt(GAsked, 1, 'always: a changing tool with no rule is asked');
+    AssertEqStr(Asker.LastTool, 'shell_exec', 'always: the asker saw the tool');
+    AssertEqStr(Asker.LastArgs, Args, 'always: the asker saw the exact arguments');
+    AssertContains(Asker.LastReason, 'always', 'always: the reason says why it asks');
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqInt(GAsked, 2, 'always: allow once asks again next time');
+    GAsked := 0; GRan := 0;
+    Res := Disp.Dispatch('read_file', '{"path":"a.txt"}', Err);
+    AssertEqStr(Res, 'read', 'always: a read-only tool runs');
+    AssertEqInt(GAsked, 0, 'always: a read-only tool is not asked');
+    SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAllow); SetPermissionRules(Rules);
+    GAsked := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqInt(GAsked, 1, 'always: an allow rule does not skip the ask');
+    Rules[0] := R('shell_exec', '', peDeny); SetPermissionRules(Rules);
+    GAsked := 0; GRan := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertContains(Res, 'is denied by', 'always: a deny rule refuses');
+    AssertEqInt(GAsked, 0, 'always: a deny is not asked about');
+    AssertEqInt(GRan, 0, 'always: denied call never ran');
+    SetLength(Rules, 0); SetPermissionRules(Rules);
+
+    { ---- no answer means no ---- }
+    Asker.Answer := aaNobody; GRan := 0; GAsked := 0;   { what a timed-out ask returns }
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqInt(GAsked, 1, 'unanswered: it was asked');
+    AssertContains(Res, 'refused', 'an ask nobody answered is a refusal');
+    AssertContains(Res, 'nobody answered', 'and the refusal says nobody answered');
+    AssertEqInt(GRan, 0, 'an ask nobody answered never runs the tool');
+    Asker.Answer := aaDeny; GRan := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertContains(Res, 'declined', 'a declined ask is a refusal');
+    AssertEqInt(GRan, 0, 'a declined ask never runs the tool');
+    Cfg.OnAsk := nil;
+    Disp := MakeLoopDispatcher(Cfg);
+    GRan := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertContains(Res, 'refused', 'always with nobody to ask refuses');
+    AssertEqInt(GRan, 0, 'always with nobody to ask never runs the tool');
+    Res := Disp.Dispatch('read_file', '{"path":"a.txt"}', Err);
+    AssertEqStr(Res, 'read', 'always with nobody to ask still reads');
+    Cfg.OnAsk := Asker.Ask;
+    Disp := MakeLoopDispatcher(Cfg);
+
+    { A tool with its own question is not asked twice about one call. }
+    Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    AssertEqStr(Res, 'clicked', 'always: self-asking tool runs once allowed');
+    AssertEqInt(GAsked, 1, 'always: one question for one call, not two');
+    { ...and the yes does not carry over to the next call. }
+    Asker.Answer := aaDeny; GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    AssertEqInt(GAsked, 1, 'always: the next call is asked again');
+    AssertEqInt(GRan, 0, 'always: and refused when declined');
+
+    { ---- never: optional asks are skipped, refusals are not ---- }
+    SetAskBeforeLevel(abNever);
+    SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAsk); SetPermissionRules(Rules);
+    Asker.Answer := aaDeny; GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqStr(Res, 'ran', 'never: an ask rule goes ahead');
+    AssertEqInt(GAsked, 0, 'never: nobody is asked');
+    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    AssertEqStr(Res, 'clicked', 'never: a tool''s own question is skipped');
+    AssertEqInt(GAsked, 0, 'never: still nobody asked');
+    SetLength(Rules, 2); Rules[1] := R('shell_exec', 'rm *', peDeny); SetPermissionRules(Rules);
+    GRan := 0;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertContains(Res, 'is denied by', 'never: a deny rule still refuses');
+    AssertEqInt(GRan, 0, 'never: denied call never ran');
+    { Plan mode is a refusal too. }
+    Cfg.Mode := pmPlan;
+    Disp := MakeLoopDispatcher(Cfg);
+    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    AssertEqStr(Res, PlanModeRefusal('shell_exec'), 'never: plan mode still refuses');
+    Cfg.Mode := pmBuild;
+    Disp := MakeLoopDispatcher(Cfg);
+    { policies.json: a deny holds, and so does an ask -- config.json, where
+      the level lives, must not be able to loosen that file. }
+    SetLength(Rules, 0); SetPermissionRules(Rules);
+    WriteFileText(PPath, '[{"tool":"shell_exec","effect":"ask"},' +
+                         '{"tool":"shell_exec","resource":"curl *","effect":"deny"}]');
+    LoadPolicyFile(Home);
+    GRan := 0; GAsked := 0;
+    Res := Disp.Dispatch('shell_exec', '{"command":"curl x"}', Err);
+    AssertContains(Res, 'policies.json', 'never: a policy deny still refuses');
+    AssertEqInt(GRan, 0, 'never: policy-denied call never ran');
+    Asker.Answer := aaNobody;
+    Res := Disp.Dispatch('shell_exec', Args, Err);
+    AssertEqInt(GAsked, 1, 'never: a policy ask is still asked');
+    AssertContains(Res, 'refused', 'never: an unanswered policy ask refuses');
+    AssertEqInt(GRan, 0, 'never: unanswered policy ask never ran');
+    DeleteFile(PPath);
+    LoadPolicyFile(Home);
+  finally
+    SetAskBeforeLevel(abImportant);
+    SetLength(Rules, 0); SetPermissionRules(Rules);
+    ForgetSessionAllows('sess-askbefore');
+    Asker.Free;
+    Reg.Free;
+  end;
+
+  { ---- config ---- }
+  A := TConfig.Create;
+  B := TConfig.Create;
+  try
+    AssertTrue(A.PermissionsAskBefore = abImportant, 'config default is important');
+    AssertTrue(Pos('permissions_ask_before', A.ToJSON) = 0, 'the default is not written out');
+    A.FromJSON('{"permissions_ask_before":"always"}');
+    AssertTrue(A.PermissionsAskBefore = abAlways, 'config reads always');
+    AssertContains(A.ToJSON, '"permissions_ask_before"', 'a non-default level is written');
+    B.FromJSON(A.ToJSON);
+    AssertTrue(B.PermissionsAskBefore = abAlways, 'the level round-trips');
+    B.FromJSON('{"permissions_ask_before":"nver"}');
+    AssertTrue(B.PermissionsAskBefore = abAlways, 'a wrong word keeps the level in force');
+    B.FromJSON('{"permissions_ask_before":"never"}');
+    AssertTrue(B.PermissionsAskBefore = abNever, 'config reads never');
+    ApplyConfigGlobals(B);
+    AssertTrue(AskBeforeLevel = abNever, 'ApplyConfigGlobals installs the level');
+    ApplyConfigGlobals(A);
+    AssertTrue(AskBeforeLevel = abAlways, 'and installs a change');
+  finally
+    SetAskBeforeLevel(abImportant);
+    A.Free;
+    B.Free;
+  end;
+  WriteLn('  ok: ask-before levels: important / always / never, no answer means no, exact action text, config');
 end;
 
 procedure TestConfig;
@@ -593,6 +834,7 @@ begin
   TestDecideAndPolicies;
   TestGate;
   TestConfig;
+  TestAskBeforeLevels;
   TestPolicyReloadKeepsLastGoodSet;
   TestResourceForEveryPathBearingTool;
   TestInteractiveAsksTakeTurns;

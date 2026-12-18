@@ -39,6 +39,19 @@
   the team case is a gateway that owns the file, the single-user case
   never has one.
 
+  Ask-before level (config.json "permissions_ask_before") is one switch
+  over all of the above for when a person is asked at all:
+    important  (default) what the rules and the built-in consent checks
+               ask about, as described above
+    always     every call to a tool that is not read-only is asked first,
+               whatever an "allow" rule says
+    never      nothing is asked: an "ask" from config.json or a built-in
+               consent check proceeds. A deny still refuses, and an "ask"
+               in policies.json is still asked -- that file is the one a
+               config edit must not be able to loosen.
+  The level never turns no answer into a yes: an ask that times out or
+  finds nobody is a refusal at every level.
+
   Everything that decides is pure and tested; the process-global state
   (the two rule lists, the session allow-list) lives here behind a lock
   because tool dispatch happens on loop threads and parallel workers.
@@ -80,6 +93,9 @@ type
     human answers or a timeout passes. Reason is one line for the UI:
     which rule asked, from which file. }
   TPermAskFn = function(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer of object;
+
+  { When a person is asked before a tool call -- see the unit comment. }
+  TAskBeforeLevel = (abImportant, abAlways, abNever);
 
   TPermDecision = record
     Effect:     TPermEffect;   { peNone when no rule matched }
@@ -127,7 +143,39 @@ function PermissionAskRefusal(const Tool, Resource: string; NobodyAsked: Boolean
 { One line for the asker UI: which rule, from which file. }
 function PermissionAskReason(const D: TPermDecision): string;
 
+{ important | always | never, case-insensitive. '' is the default
+  (important). False, with L = abImportant, for anything else. }
+function ParseAskBefore(const S: string; out L: TAskBeforeLevel): Boolean;
+function AskBeforeName(L: TAskBeforeLevel): string;
+{ One line for the asker UI when the level, not a rule, is why it asks. }
+function AskBeforeAlwaysReason: string;
+
+(* The exact action an ask is about, for a person to read: the tool's
+   name on the first line, then one line per argument in the order the
+   call gave them --
+
+     write_file
+       path: notes/out.txt
+       content: first line
+         second line
+
+   A string argument is shown as its text (a multi-line one continues,
+   indented), anything else as its JSON. Arguments that are not a JSON
+   object are shown as they came. Nothing is dropped silently: a value
+   longer than ActionValueCap is cut and says how many characters were
+   left out. Pure. *)
+function PermissionActionText(const ToolName, ArgsJSON: string): string;
+
+const
+  ActionValueCap = 4000;
+
 { ---- process-global state ---- }
+
+{ The ask-before level in force. ApplyConfigGlobals sets it from
+  config.json; the gateway sets it again when PUT /v1/config changes it,
+  so the next tool call follows the new level. }
+procedure SetAskBeforeLevel(L: TAskBeforeLevel);
+function  AskBeforeLevel: TAskBeforeLevel;
 
 procedure SetPermissionRules(const Rules: TPermRuleArray);
 function  PermissionRules: TPermRuleArray;
@@ -445,10 +493,93 @@ begin
   if D.Rule.Resource <> '' then Result := Result + ' resource=' + D.Rule.Resource;
 end;
 
+{ ---------------------------------------------------- ask-before level }
+
+function ParseAskBefore(const S: string; out L: TAskBeforeLevel): Boolean;
+var
+  T: string;
+begin
+  Result := True;
+  L := abImportant;
+  T := LowerCase(Trim(S));
+  if (T = '') or (T = 'important') then L := abImportant
+  else if T = 'always' then L := abAlways
+  else if T = 'never' then L := abNever
+  else Result := False;
+end;
+
+function AskBeforeName(L: TAskBeforeLevel): string;
+begin
+  case L of
+    abAlways: Result := 'always';
+    abNever:  Result := 'never';
+  else        Result := 'important';
+  end;
+end;
+
+function AskBeforeAlwaysReason: string;
+begin
+  Result := 'Ask before is set to "always" (permissions_ask_before): every ' +
+            'action that changes something waits for your answer.';
+end;
+
+function PermissionActionText(const ToolName, ArgsJSON: string): string;
+var
+  Obj: TJsonObject;
+  Keys: TStringList;
+  i, Cut: Integer;
+  Raw, V: string;
+
+  function Shown(const Text: string): string;
+  begin
+    Result := Text;
+    Cut := Length(Result) - ActionValueCap;
+    if Cut > 0 then
+      Result := Copy(Result, 1, ActionValueCap) + ' ... (' + IntToStr(Cut) +
+                ' more characters not shown)';
+    { A multi-line value stays under its own argument. }
+    Result := StringReplace(Result, #13#10, #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #10, #10 + '    ', [rfReplaceAll]);
+  end;
+
+begin
+  Result := ToolName;
+  if Trim(ArgsJSON) = '' then Exit;
+  Obj := nil;
+  if Copy(Trim(ArgsJSON), 1, 1) = '{' then
+    try
+      Obj := TJsonObject.Parse(ArgsJSON);
+    except
+      Obj := nil;
+    end;
+  if Obj = nil then
+  begin
+    Result := Result + #10 + '  ' + Shown(Trim(ArgsJSON));
+    Exit;
+  end;
+  try
+    Keys := Obj.Keys;
+    try
+      for i := 0 to Keys.Count - 1 do
+      begin
+        Raw := Trim(Obj.GetRaw(Keys[i], ''));
+        if Copy(Raw, 1, 1) = '"' then V := Obj.GetStr(Keys[i], '')
+        else V := Raw;
+        Result := Result + #10 + '  ' + Keys[i] + ': ' + Shown(V);
+      end;
+    finally
+      Keys.Free;
+    end;
+  finally
+    Obj.Free;
+  end;
+end;
+
 { ------------------------------------------------------------ state }
 
 var
   GLock:        TCriticalSection;
+  GAskBefore:   TAskBeforeLevel;
   GRules:       TPermRuleArray;
   GPolicies:    TPermRuleArray;
   GPolicyPath:  string;
@@ -459,6 +590,26 @@ var
   { Held for the whole of one interactive ask -- see BeginInteractiveAsk.
     Separate from GLock, which is only ever held for a field read. }
   GAskTurn:     TCriticalSection;
+
+procedure SetAskBeforeLevel(L: TAskBeforeLevel);
+begin
+  GLock.Enter;
+  try
+    GAskBefore := L;
+  finally
+    GLock.Leave;
+  end;
+end;
+
+function AskBeforeLevel: TAskBeforeLevel;
+begin
+  GLock.Enter;
+  try
+    Result := GAskBefore;
+  finally
+    GLock.Leave;
+  end;
+end;
 
 procedure SetPermissionRules(const Rules: TPermRuleArray);
 var
@@ -758,6 +909,7 @@ initialization
   GAllows := TStringList.Create;
   GAllows.Sorted := True;
   GAllows.Duplicates := dupIgnore;
+  GAskBefore := abImportant;
   SetLength(GRules, 0);
   SetLength(GPolicies, 0);
   GPolicyPath := '';
