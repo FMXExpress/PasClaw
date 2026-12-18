@@ -6727,7 +6727,10 @@ function voiceToggle() {
   if (voice.starting) { voice.starting = null; return; }
   if (!voice.on) return voiceOn();
   /* while it reads: stop reading and listen; otherwise end the conversation */
-  if (voice.phase === "speak" && voice.mode === "live") { voiceLive.drop = true; voiceLiveHush(); voicePhase("listen"); return; }
+  /* the rest of this answer is not played -- when there is a rest: one that
+     was already all sent (it comes faster than it plays) has none, and the
+     flag would silence the next answer instead */
+  if (voice.phase === "speak" && voice.mode === "live") { voiceLive.drop = !voiceLive.done; voiceLiveHush(); voicePhase("listen"); return; }
   if (voice.phase === "speak") { voice.seq++; voiceQuiet(); voicePhase("listen"); return; }
   voiceOff();
 }
@@ -6757,7 +6760,7 @@ function voiceToggle() {
    ordinary turns of the open chat. */
 const voiceLive = { ws: null, ready: false, outRate: 24000, at: 0, sources: [], played: 0,
                     drop: false, user: "", reply: "", uTurn: null, aTurn: null,
-                    turns: null, paint: 0, quietMs: 0, cut: false };
+                    turns: null, sid: null, paint: 0, quietMs: 0, cut: false, done: true };
 voice.live = voiceLive;
 const voiceLiveSaves = new WeakMap();   /* a chat's turns -> its last save, resolving to its session id */
 /* stop what is playing and forget what is queued */
@@ -6814,7 +6817,9 @@ async function voiceLiveStart() {
 /* a turn of the live conversation begins: the chat it belongs to */
 function voiceLiveTurn() {
   const L = voiceLive;
-  if (!L.turns) L.turns = activeTurns;
+  /* the chat this turn is in, and the session it is saved under: noted now,
+     because another chat may be open by the time the turn is kept */
+  if (!L.turns) { L.turns = activeTurns; L.sid = activeSessionId || null; }
 }
 /* redraw the chat the turn is in, at most a few times a second while it grows */
 function voiceLivePaint(now) {
@@ -6848,13 +6853,13 @@ function voiceLiveSaid(text) {
 }
 /* the turn is over (answered or cut short): keep it the way a typed turn is kept */
 async function voiceLiveCommit() {
-  const L = voiceLive, turns = L.turns, had = L.uTurn || L.aTurn;
-  L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null; L.turns = null;
+  const L = voiceLive, turns = L.turns, had = L.uTurn || L.aTurn, owner = L.sid;
+  L.user = ""; L.reply = ""; L.uTurn = L.aTurn = null; L.turns = null; L.sid = null;
   if (!turns || !had) return;
   if (turns === activeTurns) { clearTimeout(L.paint); L.paint = 0; renderActive(); }
   /* saved the way a typed turn is (persistTurns): one save at a time per
      chat, each under the id the one before it was saved under */
-  const prev = voiceLiveSaves.get(turns) || Promise.resolve(turns === activeTurns ? activeSessionId : null);
+  const prev = voiceLiveSaves.get(turns) || Promise.resolve(turns === activeTurns ? activeSessionId : owner);
   voiceLiveSaves.set(turns, prev.then(async sid => {
     if (turns === activeTurns && activeSessionId) sid = activeSessionId;
     const id = await persistTurns(sid || null, turns);
@@ -6896,7 +6901,7 @@ function voiceLiveMessage(msg) {
   if (sc.inputTranscription && sc.inputTranscription.text) voiceLiveHeard(sc.inputTranscription.text);
   if (sc.outputTranscription && sc.outputTranscription.text) { L.cut = false; voiceLiveSaid(sc.outputTranscription.text); }
   if (sc.modelTurn && Array.isArray(sc.modelTurn.parts)) {
-    L.cut = false;
+    L.cut = false; L.done = false;
     for (const p of sc.modelTurn.parts) if (p && p.inlineData && p.inlineData.data) voiceLivePlay(p.inlineData.data, p.inlineData.mimeType);
   }
   /* spoken over: stop the answer where it is and listen. The turn ends
@@ -6909,7 +6914,7 @@ function voiceLiveMessage(msg) {
     if (voice.phase === "speak") voicePhase("listen");
   }
   if (sc.turnComplete) {
-    L.drop = false;
+    L.drop = false; L.done = true;
     if (L.cut) L.cut = false; else voiceLiveCommit();
     if (!L.sources.length && voice.phase === "speak") voicePhase("listen");
   }

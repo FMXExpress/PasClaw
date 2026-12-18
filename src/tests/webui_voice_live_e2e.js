@@ -365,6 +365,25 @@ async function startGateway(tag, gbase, pport, tts) {
     await sleep(600);
     if ((await lbl2.textContent()) === "Speaking" || !(await page.evaluate(() => voice.on && voice.live.sources.length === 0)))
       fail("the button while speaking should stop the answer and keep listening: " + await lbl2.textContent());
+    /* an answer that was all sent before the button stopped it (it comes
+       faster than it plays): the next answer must still be heard */
+    const dropped = await page.evaluate(() => {
+      const L = voice.live, pcm = "A".repeat(64000), part = { inlineData: { data: pcm, mimeType: "audio/pcm;rate=24000" } };
+      const was = L.drop;
+      voiceLiveMessage({ serverContent: { turnComplete: true } });
+      voiceLiveHush();
+      voiceLiveMessage({ serverContent: { modelTurn: { parts: [part] } } });
+      voiceLiveMessage({ serverContent: { turnComplete: true } });
+      const playing = L.sources.length;
+      voiceToggle();                                   /* the button: stop this answer */
+      const before = L.played;
+      voiceLiveMessage({ serverContent: { modelTurn: { parts: [part] } } });
+      const next = L.played - before, on = voice.on;
+      voiceLiveMessage({ serverContent: { turnComplete: true } });
+      voiceLiveHush(); voicePhase("listen"); L.drop = was;
+      return { playing, next, on };
+    });
+    if (dropped.playing !== 1 || dropped.next !== 1 || !dropped.on) fail("an answer stopped after it was all sent should not silence the next one: " + JSON.stringify(dropped));
     await page.click("#voice-btn");
     await until(async () => (await lbl2.textContent()) === "Voice", "ending the conversation");
     /* ended in the middle of an answer: both exchanges are saved, each answer as far as it got */
@@ -377,6 +396,17 @@ async function startGateway(tag, gbase, pport, tts) {
       }
       return false;
     }, "the interrupted conversation saved as its own session");
+    /* a turn begun in one chat and finished after another was opened is
+       saved in the chat it began in, not as a new session */
+    const owner = await page.evaluate(() => activeSessionId);
+    if (!owner) fail("the conversation's chat should have a session by now");
+    await page.evaluate(() => { voiceLiveHeard("one more thing"); newSession(); voiceLiveSaid("Noted."); voiceLiveMessage({ serverContent: { turnComplete: true } }); });
+    await until(async () => {
+      const m = (await (await fetch(A.base + "/v1/sessions/" + encodeURIComponent(owner))).json()).messages || [];
+      return m.some(x => /one more thing/.test(x.content)) && m.some(x => /Noted\./.test(x.content));
+    }, "the turn saved in the chat it began in");
+    const count = ((await (await fetch(A.base + "/v1/sessions")).json()).sessions || []).length;
+    if (count !== 2) fail("a turn finished after the chat was left should not make a new session: " + count);
     if (got.bodies.concat(got.urls, got.sockets, got.frames).some(t => t.includes(GKEY))) fail("the browser was given the Gemini key");
     ok("speaking over an answer stops its playback (after " + cutAfter + " ms of a 20 s answer) and the next one is a new turn; the button stops it too");
 
