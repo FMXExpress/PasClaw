@@ -296,6 +296,19 @@ def main():
     finally:
         gw.stop()
 
+    # A provider base saved without /v1 (https://api.openai.com) still reaches
+    # /v1/audio/speech.
+    gw = Gateway(binary, [{"name": "openai", "kind": "openai", "api_key": OKEY, "api_base": F + "/openai/api.openai.com/"}])
+    try:
+        code, ctype, raw = call(gw.base, "POST", "/v1/tts", {"text": "Hi."})
+        h = HITS[-1]
+        if code != 200 or ctype != "audio/wav" or h["path"] != "/openai/api.openai.com/v1/audio/speech" \
+                or h["auth"] != "Bearer " + OKEY:
+            fail("an OpenAI provider base without /v1: %d %s %r" % (code, ctype, h["path"]))
+        print("  ok: an OpenAI provider base saved without /v1 still reaches /v1/audio/speech")
+    finally:
+        gw.stop()
+
     # -- Qwen3-TTS on Replicate ------------------------------------------------------
     gw = Gateway(binary, [], REPLICATE_API_BASE=F, REPLICATE_API_TOKEN=RKEY)
     try:

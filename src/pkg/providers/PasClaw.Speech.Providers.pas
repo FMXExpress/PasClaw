@@ -123,6 +123,10 @@ begin
             ((Base = '') or (Pos('api.openai.com', LowerCase(Base)) > 0)) then
     begin
       Result.OpenAIKey := Trim(Cfg.Providers[I].APIKey);
+      { The chat side adds /v1 to a base saved without it; speech needs
+        the same, or https://api.openai.com gives /audio/speech. }
+      if (Base <> '') and not SameText(Copy(Base, Length(Base) - 2, 3), '/v1') then
+        Base := Base + '/v1';
       Result.OpenAIBase := Base;
     end;
   end;
