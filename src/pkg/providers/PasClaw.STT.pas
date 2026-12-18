@@ -340,7 +340,7 @@ begin
   end;
   if Result.Setting = STTEngineReplicate then
     Result.Reason := 'Speech to text on Replicate needs a Replicate API key: add one in ' +
-      'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
+      'setup, set REPLICATE_API_TOKEN where PasClaw runs, or connect the Replicate MCP server.'
   else
     Result.Reason := 'Speech to text needs a Whisper model or another that runs here ' +
       '(download one in setup, under Voice), a Gemini provider, or a Replicate API key.';
@@ -748,7 +748,7 @@ end;
 function TranscribeReplicate(const T: TTTSConfig; const B: TBytes; const Mime, Language: string;
   out Text, Err: string; out Status: Integer): Boolean;
 var
-  Key, Src, Base, Version, State, PollURL, PredErr, M: string;
+  Key, Src, Base, Version, State, PollURL, PredErr, M, Pred: string;
   R: THTTPResult;
   O, Sub, Input: TJsonObject;
   Waited: Int64;
@@ -759,6 +759,39 @@ begin
   Status := 502;
   Key := TTSReplicateKey(T, Src);
   Base := TTSReplicateBase(T);
+
+  if Src = ReplicateViaMCPSource then
+  begin
+    { through the Replicate MCP server; a community model, so by its current version }
+    M := Trim(Mime);
+    if (M = '') or (Pos('/', M) = 0) then M := 'audio/wav';
+    if Pos(';', M) > 0 then M := Trim(Copy(M, 1, Pos(';', M) - 1));
+    Input := TJsonObject.Create;
+    try
+      Input.PutStr('audio', 'data:' + M + ';base64,' + BytesToBase64(B));
+      Input.PutStr('task', 'transcribe');
+      if Trim(Language) <> '' then Input.PutStr('language', LowerCase(Trim(Language)));
+      Input.PutInt('batch_size', 24);
+      Version := Input.ToJSON;
+    finally
+      Input.Free;
+    end;
+    if not ReplicateMCPRun(ReplicateLatestPrefix + STTReplicateModel, Version, 240, Pred, Err) then
+    begin
+      Err := 'Replicate (through its MCP server): ' + Err;
+      Exit;
+    end;
+    if not ReplicateText(Pred, State, Text, PollURL, PredErr) or (State <> 'succeeded') then
+    begin
+      if PredErr <> '' then Err := 'Replicate could not transcribe it: ' + PredErr
+      else Err := 'Replicate did not finish in time (status: ' + State + ').';
+      Text := '';
+      Exit;
+    end;
+    Text := Trim(Text);
+    Status := 200;
+    Exit(True);
+  end;
 
   { a community model is run by its version: ask which is current }
   R := GetJSONURL(Base + '/v1/models/' + STTReplicateModel,
