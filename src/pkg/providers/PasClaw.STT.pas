@@ -393,6 +393,16 @@ begin
       if not RenameFile(Part, Dest) then
         raise Exception.Create('could not put ' + Want[I] + ' in place');
     end;
+    (* The model in memory was opened from this folder as it was: let it
+       go, so the next transcription opens what was just downloaded (the
+       merged decoder a folder from before did not have). Under UseLock,
+       so a transcription that is running finishes with its model first. *)
+    UseLock.Acquire;
+    try
+      if (Loaded <> nil) and SameText(Loaded.Dir, Dir) then FreeAndNil(Loaded);
+    finally
+      UseLock.Release;
+    end;
     if not OrtLoadable(FHome) then
       DlSet('', 'The model is downloaded, but the ONNX Runtime is not loadable: install it ' +
             '(Debian: apt install libonnxruntime-dev; macOS: brew install onnxruntime).', False)
@@ -556,7 +566,14 @@ begin
     UseLock.Acquire;
     try
       if (Loaded <> nil) and not SameText(Loaded.Dir, Dir) then FreeAndNil(Loaded);
-      if Loaded = nil then Loaded := TWhisperModel.Create(Dir);
+      if Loaded = nil then
+      begin
+        Loaded := TWhisperModel.Create(Dir);
+        if Loaded.Cached then
+          LogInfo('stt: whisper model %s opened (merged decoder: decoding keeps its work)', [Model])
+        else
+          LogInfo('stt: whisper model %s opened (plain decoder: download the model again for the faster one)', [Model]);
+      end;
       M := Loaded;
       Text := M.Transcribe(Samples, Language, False);
     finally
