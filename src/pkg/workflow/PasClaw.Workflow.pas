@@ -30,6 +30,14 @@
                                  result JSON via a dotted/[i] selector, e.g.
                                  output[0] or content[0].text
 
+  Two more sugar nodes work PasClaw's own desktop (the ui_tree / ui_click /
+  ui_type tools), and both expand into the await machinery below:
+    "wait_for"  polls ui_tree until a control (name / role / window) is
+                present, or gone, with an interval and a timeout;
+    "expect"    checks once: a control on the screen (the same matcher), or
+                a value ("actual" against "equals" / "contains"), failing
+                the run with a message when it does not hold.
+
   Execution is a topological walk. Dependencies come from BOTH explicit edges
   AND {{nodes.ID..}} references, so ordering is correct even if an edge was
   omitted. Each node calls an INJECTED TWorkflowToolCaller -- production wires
@@ -72,6 +80,19 @@ type
     completed output). Fully tool-agnostic -- nothing here is Replicate-specific.
     In PollArgsJSON, the self.* template kind refers to the node's own initial
     (create) result. }
+  (* What a "wait_for" / "expect" step looks for in ui_tree's text: a control
+     line (role "name" at x,y wxh [value="..."] flags), by role and/or name,
+     optionally only in windows whose title contains Window, optionally only
+     when its value (a text box's value=, else its name) equals / contains a
+     text. Synthesised by the engine from the step's args; never stored. *)
+  TWorkflowUiMatch = record
+    Enabled: Boolean;
+    Role, Name, Window: string;
+    Exact: Boolean;            { the whole name (ignoring case), not a part }
+    HasEquals, HasContains: Boolean;
+    Equals, Contains: string;
+  end;
+
   TWorkflowAwait = record
     Enabled: Boolean;
     PollTool: string;          { tool to poll, e.g. replicate__get_predictions }
@@ -85,6 +106,14 @@ type
                                  path from the final result into the node's Text
                                  so a bare node reference downstream yields the
                                  output (non-fatal: unresolved leaves Text as-is) }
+    (* Set only by the wait_for / expect sugar: the poll's status is then
+       "present" or "gone", read from the poll tool's TEXT with Match instead
+       of from its JSON with StatusSelector. Once = look a single time (an
+       expect) rather than until the timeout; FailNote is the author's own
+       message for that failure. *)
+    Match: TWorkflowUiMatch;
+    Once: Boolean;
+    FailNote: string;
   end;
 
   TWorkflowNode = record
@@ -159,6 +188,27 @@ type
   { Plain-procedure variant so a non-method function can be injected too. }
   TWorkflowToolCallerFn = function(const ToolName, ArgsJSON: string;
     out ResultText, ResultJSON, ErrMsg: string): Boolean;
+
+const
+  { The reserved step names of the UI sugar, and the tool they read with. }
+  WorkflowStepWaitFor = 'wait_for';
+  WorkflowStepExpect  = 'expect';
+  WorkflowUiTreeTool  = 'ui_tree';
+  WorkflowUiPresent   = 'present';
+  WorkflowUiGone      = 'gone';
+
+(* Is this node a wait_for / expect step? CallsTool is then the registered
+   tool the engine calls for it: ui_tree, or '' for an expect that only
+   compares a value ("actual") and calls nothing. For read-only
+   classification, validation and the export's requirements. *)
+function WorkflowUiStep(const Node: TWorkflowNode; out CallsTool: string): Boolean;
+
+(* ui_tree's text against a match: WorkflowUiPresent when a control line
+   fits, else WorkflowUiGone. Seen is the fitting line (trimmed); when the
+   control is there but its value is not the one asked for, Seen is that
+   control's line, so a message can say what it holds instead. *)
+function UiTreeMatch(const TreeText: string; const M: TWorkflowUiMatch;
+  out Seen, SeenValue: string): string;
 
 { Parse a workflow spec from JSON. Returns False (with Err) on malformed JSON
   or a missing required field (name/nodes). }
@@ -249,6 +299,9 @@ begin
   A.IntervalMs := 2000;
   A.TimeoutMs := 300000;
   A.OutputSelector := '';
+  A.Match := Default(TWorkflowUiMatch);
+  A.Once := False;
+  A.FailNote := '';
   SetLength(A.Success, 0);
   SetLength(A.Failure, 0);
   if AObj = nil then Exit;
@@ -656,6 +709,20 @@ begin
     begin R := Prior[i]; Exit(True); end;
 end;
 
+(* An input's value as the text a template puts in. A string is itself. A
+   number or true / false is its JSON text ("2", "true"): the typed string
+   getter answers its default for those, so an input a caller sent as a
+   number -- which a wf_<id> tool's schema invites for an integer or boolean
+   input -- used to arrive as nothing. null is empty. *)
+function InputText(Inputs: TJsonObject; const Name: string): string;
+var Raw: string;
+begin
+  Raw := Trim(Inputs.GetRaw(Name, ''));
+  if (Raw <> '') and (Raw[1] = '"') then Result := Inputs.GetStr(Name, '')
+  else if Raw = 'null' then Result := ''
+  else Result := Raw;
+end;
+
 function ResolveArgs(const ArgsTemplate, InputsJSON: string;
   const Prior: TWorkflowNodeResultArray; out Resolved, Err: string): Boolean;
 begin
@@ -695,7 +762,7 @@ begin
       begin
         if (Inputs = nil) or (not Inputs.Has(Rest)) then
         begin Err := Format('missing input "%s" for {{%s}}', [Rest, Inner]); Exit; end;
-        Val := Inputs.GetStr(Rest, '');
+        Val := InputText(Inputs, Rest);
       end
       else if Kind = 'self' then
       begin
@@ -839,6 +906,284 @@ begin
   Result := True;
 end;
 
+{ ---------- UI sugar: wait_for / expect ---------- }
+
+function ArgsHasKey(const ArgsJSON, Key: string): Boolean;
+var O: TJsonObject;
+begin
+  Result := False;
+  try O := TJsonObject.Parse(ArgsJSON); except O := nil; end;
+  if O = nil then Exit;
+  try Result := O.Has(Key); finally O.Free; end;
+end;
+
+(* A member read as text whatever its JSON type: a template leaves "true"
+   or "500" as a STRING, and the typed getters differ between the two JSON
+   backends on a string (one converts or raises, the other defaults). *)
+function ArgLoose(O: TJsonObject; const Key: string): string;
+begin
+  Result := Trim(O.GetRaw(Key, ''));
+  if (Length(Result) >= 2) and (Result[1] = '"') then
+    Result := Trim(O.GetStr(Key, ''));
+end;
+
+function ArgFlag(O: TJsonObject; const Key: string): Boolean;
+var V: string;
+begin
+  V := LowerCase(ArgLoose(O, Key));
+  Result := (V = 'true') or (V = '1') or (V = 'yes');
+end;
+
+function WorkflowUiStep(const Node: TWorkflowNode; out CallsTool: string): Boolean;
+var T: string;
+begin
+  CallsTool := '';
+  T := LowerCase(Trim(Node.Tool));
+  Result := (T = WorkflowStepWaitFor) or (T = WorkflowStepExpect);
+  if not Result then Exit;
+  if (T = WorkflowStepExpect) and ArgsHasKey(Node.ArgsJSON, 'actual') then Exit;
+  CallsTool := WorkflowUiTreeTool;
+end;
+
+{ Text from Line[P] on, which is an opening quote: up to the closing one,
+  \" read as a quote (as the desktop writes a name). P ends past it. }
+function ReadUiQuoted(const Line: string; var P: Integer): string;
+begin
+  Result := '';
+  Inc(P);
+  while P <= Length(Line) do
+  begin
+    if (Line[P] = '\') and (P < Length(Line)) and (Line[P + 1] = '"') then
+    begin Result := Result + '"'; Inc(P, 2); Continue; end;
+    if Line[P] = '"' then begin Inc(P); Exit; end;
+    Result := Result + Line[P];
+    Inc(P);
+  end;
+end;
+
+(* One line of ui_tree: role "name" at x,y wxh [value="..."] flags. A
+   window's line starts at the margin; its controls are indented under it.
+   False for anything else (the "... N more lines" note, an empty screen). *)
+function ParseUiLine(const Line: string; out Indented: Boolean;
+  out Role, Name, Value: string; out HasValue: Boolean): Boolean;
+var
+  S: string;
+  P, V: Integer;
+begin
+  Result := False;
+  Role := ''; Name := ''; Value := ''; HasValue := False;
+  Indented := (Line <> '') and ((Line[1] = ' ') or (Line[1] = #9));
+  S := Trim(Line);
+  P := Pos(' "', S);
+  if P < 2 then Exit;
+  Role := Copy(S, 1, P - 1);
+  if Pos(' ', Role) > 0 then Exit;
+  Inc(P);
+  Name := ReadUiQuoted(S, P);
+  S := Copy(S, P, MaxInt);
+  V := Pos(' value="', S);
+  if V > 0 then
+  begin
+    HasValue := True;
+    V := V + Length(' value=');
+    Value := ReadUiQuoted(S, V);
+  end;
+  Result := True;
+end;
+
+function UiContainsCI(const Hay, Needle: string): Boolean;
+begin
+  Result := (Needle = '') or (Pos(LowerCase(Needle), LowerCase(Hay)) > 0);
+end;
+
+function UiTreeMatch(const TreeText: string; const M: TWorkflowUiMatch;
+  out Seen, SeenValue: string): string;
+var
+  SL: TStringList;
+  i: Integer;
+  Indented, HasValue: Boolean;
+  Role, Name, Value, Win, Subject: string;
+begin
+  Result := WorkflowUiGone;
+  Seen := ''; SeenValue := '';
+  Win := '';
+  SL := TStringList.Create;
+  try
+    SL.Text := TreeText;
+    for i := 0 to SL.Count - 1 do
+    begin
+      if not ParseUiLine(SL[i], Indented, Role, Name, Value, HasValue) then Continue;
+      if not Indented then Win := Name;
+      if (M.Role <> '') and not SameText(Role, M.Role) then Continue;
+      if not UiContainsCI(Win, M.Window) then Continue;
+      if M.Name <> '' then
+        if not (SameText(Name, M.Name) or
+                ((not M.Exact) and UiContainsCI(Name, M.Name))) then Continue;
+      { the control is there; does it hold what was asked for? A text box's
+        value, else the name (a label's text is its name). }
+      if HasValue then Subject := Value else Subject := Name;
+      if (M.HasEquals and (Subject <> M.Equals)) or
+         (M.HasContains and (Pos(M.Contains, Subject) = 0)) then
+      begin
+        if Seen = '' then begin Seen := Trim(SL[i]); SeenValue := Subject; end;
+        Continue;
+      end;
+      Seen := Trim(SL[i]);
+      SeenValue := Subject;
+      Exit(WorkflowUiPresent);
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+function UiClip(const S: string): string;
+begin
+  Result := S;
+  if Length(Result) > 200 then Result := Copy(Result, 1, 197) + '...';
+end;
+
+{ The control a match names, for a message: button "OK" in window "Login". }
+function UiWhat(const M: TWorkflowUiMatch): string;
+begin
+  if M.Role <> '' then Result := M.Role else Result := 'control';
+  if M.Name <> '' then Result := Result + ' "' + M.Name + '"'
+  else if Pos(Result[1], 'aeio') > 0 then Result := 'an ' + Result
+  else Result := 'a ' + Result;
+  if M.Window <> '' then Result := Result + ' in window "' + M.Window + '"';
+  if M.HasEquals then Result := Result + ' with value "' + UiClip(M.Equals) + '"';
+  if M.HasContains then Result := Result + ' with value containing "' + UiClip(M.Contains) + '"';
+end;
+
+(* Why a wait_for / expect did not hold: Want is the state asked for,
+   Seen / SeenValue what UiTreeMatch found last. *)
+function UiFailText(const A: TWorkflowAwait; const Want, Seen, SeenValue: string;
+  Elapsed: Integer): string;
+begin
+  if A.Once then
+  begin
+    if Want = WorkflowUiGone then
+      Result := Format('expected %s to be gone, but it is on the screen: %s',
+                       [UiWhat(A.Match), Seen])
+    else if Seen <> '' then
+      Result := Format('expected %s, but its value is "%s"',
+                       [UiWhat(A.Match), UiClip(SeenValue)])
+    else
+      Result := Format('expected %s on the screen, but it is not there', [UiWhat(A.Match)]);
+    if Trim(A.FailNote) <> '' then Result := Trim(A.FailNote) + ': ' + Result;
+    Exit;
+  end;
+  if Want = WorkflowUiGone then
+    Result := Format('timed out after %d ms waiting for %s to be gone (still there: %s)',
+                     [Elapsed, UiWhat(A.Match), Seen])
+  else
+  begin
+    Result := Format('timed out after %d ms waiting for %s to appear',
+                     [Elapsed, UiWhat(A.Match)]);
+    if Seen <> '' then
+      Result := Result + Format(' (it is there, with value "%s")', [UiClip(SeenValue)]);
+  end;
+end;
+
+(* The await plan of a wait_for / expect step that reads the screen, from
+   its RESOLVED args: poll ui_tree, status "present" / "gone" by Match.
+   Lenient (validation, before templates resolve) lets a templated state
+   pass. False with Err when the args do not say what to look for. *)
+function PlanUiStep(const StepKind, ArgsJSON: string; Lenient: Boolean;
+  out Aw: TWorkflowAwait; out Err: string): Boolean;
+var
+  O, W: TJsonObject;
+  State: string;
+begin
+  Result := False;
+  Err := '';
+  ParseAwait(nil, Aw);
+  try O := TJsonObject.Parse(ArgsJSON); except O := nil; end;
+  if O = nil then begin Err := 'the args are not a JSON object'; Exit; end;
+  try
+    Aw.Match.Enabled := True;
+    Aw.Match.Name   := Trim(O.GetStr('name', ''));
+    Aw.Match.Role   := LowerCase(Trim(O.GetStr('role', '')));
+    Aw.Match.Window := Trim(O.GetStr('window', ''));
+    Aw.Match.Exact  := ArgFlag(O, 'exact');
+    Aw.Match.HasEquals := O.Has('equals');
+    if Aw.Match.HasEquals then Aw.Match.Equals := O.GetStr('equals', '');
+    Aw.Match.HasContains := O.Has('contains');
+    if Aw.Match.HasContains then Aw.Match.Contains := O.GetStr('contains', '');
+    if (Aw.Match.Name = '') and (Aw.Match.Role = '') then
+    begin
+      Err := StepKind + ' needs "name" or "role": the control as ui_tree lists it' +
+             ' (or, for expect, "actual": a value to compare)';
+      Exit;
+    end;
+    State := LowerCase(Trim(O.GetStr('state', '')));
+    if State = '' then State := WorkflowUiPresent;
+    if Lenient and (Pos('{{', State) > 0) then State := WorkflowUiPresent;
+    if (State <> WorkflowUiPresent) and (State <> WorkflowUiGone) then
+    begin
+      Err := Format('%s: "state" is "%s"; it must be "%s" or "%s"',
+                    [StepKind, State, WorkflowUiPresent, WorkflowUiGone]);
+      Exit;
+    end;
+    Aw.Enabled := True;
+    Aw.PollTool := WorkflowUiTreeTool;
+    W := TJsonObject.Create;
+    try
+      if Aw.Match.Window <> '' then W.PutStr('window', Aw.Match.Window);
+      Aw.PollArgsJSON := W.ToJSON;
+    finally
+      W.Free;
+    end;
+    SetLength(Aw.Success, 1); Aw.Success[0] := State;
+    SetLength(Aw.Failure, 0);
+    if StepKind = WorkflowStepExpect then
+    begin
+      Aw.Once := True;
+      Aw.FailNote := O.GetStr('message', '');
+    end
+    else
+    begin
+      Aw.IntervalMs := StrToIntDef(ArgLoose(O, 'interval_ms'), 500);
+      Aw.TimeoutMs  := StrToIntDef(ArgLoose(O, 'timeout_ms'), 10000);
+      { the timeout counts the waits between looks, so there must be one }
+      if Aw.IntervalMs < 1 then Aw.IntervalMs := 500;
+      if Aw.TimeoutMs < 1 then Aw.TimeoutMs := 10000;
+    end;
+    Result := True;
+  finally
+    O.Free;
+  end;
+end;
+
+(* An expect that compares a value and calls no tool: "actual" against
+   "equals" and/or "contains"; with neither, it must not be empty. *)
+function CheckValueExpect(const ArgsJSON: string; out Actual, Err: string): Boolean;
+var
+  O: TJsonObject;
+  Note: string;
+begin
+  Result := False;
+  Actual := ''; Err := '';
+  try O := TJsonObject.Parse(ArgsJSON); except O := nil; end;
+  if O = nil then begin Err := 'the args are not a JSON object'; Exit; end;
+  try
+    Actual := O.GetStr('actual', '');
+    Note := Trim(O.GetStr('message', ''));
+    if O.Has('equals') and (Actual <> O.GetStr('equals', '')) then
+      Err := Format('expected "%s" to equal "%s"',
+                    [UiClip(Actual), UiClip(O.GetStr('equals', ''))])
+    else if O.Has('contains') and (Pos(O.GetStr('contains', ''), Actual) = 0) then
+      Err := Format('expected "%s" to contain "%s"',
+                    [UiClip(Actual), UiClip(O.GetStr('contains', ''))])
+    else if (not O.Has('equals')) and (not O.Has('contains')) and (Actual = '') then
+      Err := 'expected a value, but it is empty';
+    if (Err <> '') and (Note <> '') then Err := Note + ': ' + Err;
+    Result := Err = '';
+  finally
+    O.Free;
+  end;
+end;
+
 { ---------- validate ---------- }
 
 function ValidateWorkflow(const Spec: TWorkflowSpec;
@@ -846,7 +1191,8 @@ function ValidateWorkflow(const Spec: TWorkflowSpec;
 var
   i, j: Integer;
   Order: TStringList;
-  Err, DummyT, DummyJ, DummyE, T: string;
+  Err, DummyT, DummyJ, DummyE, T, UiTool: string;
+  UiAw: TWorkflowAwait;
   Errs: TStringList;
 begin
   Errs := TStringList.Create;
@@ -865,6 +1211,16 @@ begin
       { "llm" and "replicate" are reserved synthetic node types (handled by the
         dispatcher / engine), not registered tools -- don't probe them. }
       T := LowerCase(Trim(Spec.Nodes[i].Tool));
+      { "wait_for" and "expect" are the engine's own too. What they read with
+        (ui_tree) is offered only while a desktop is connected, so it is not
+        probed either; their args must say what to look for. }
+      if WorkflowUiStep(Spec.Nodes[i], UiTool) then
+      begin
+        if (UiTool <> '') and
+           not PlanUiStep(T, Spec.Nodes[i].ArgsJSON, True, UiAw, Err) then
+          Errs.Add(Format('node "%s": %s', [Spec.Nodes[i].Id, Err]));
+        Continue;
+      end;
       if Assigned(ToolExists) and (T <> '') and (T <> 'llm') and (T <> 'replicate') then
         if not ToolExists(Spec.Nodes[i].Tool, '', DummyT, DummyJ, DummyE) then
           Errs.Add(Format('node "%s": tool "%s" is not registered',
@@ -922,8 +1278,9 @@ function PollUntilDone(const A: TWorkflowAwait;
 const
   MAX_POLLS = 100000;
 var
-  PollArgs, PText, PJSON, CErr, Status: string;
+  PollArgs, PText, PJSON, CErr, Status, Seen, SeenValue, Want: string;
   Elapsed, Polls: Integer;
+  Found: TJsonObject;
 begin
   Result := False;
   FinalText := ''; FinalJSON := ''; Err := '';
@@ -931,6 +1288,41 @@ begin
   if Trim(A.PollTool) = '' then begin Err := 'await: no poll tool'; Exit; end;
   while True do
   begin
+    if A.Match.Enabled then
+    begin
+      (* wait_for / expect: the status is read from the screen's TEXT. The
+         poll args were built from the step's resolved args, so they are not
+         resolved again -- a window title may itself hold braces. *)
+      if Length(A.Success) > 0 then Want := A.Success[0] else Want := WorkflowUiPresent;
+      if not Caller(A.PollTool, A.PollArgsJSON, PText, PJSON, CErr) then
+      begin Err := 'could not read the screen with ' + A.PollTool + ': ' + CErr; Exit; end;
+      Status := UiTreeMatch(PText, A.Match, Seen, SeenValue);
+      if Status = Want then
+      begin
+        Found := TJsonObject.Create;
+        try
+          Found.PutStr('state', Status);
+          if Status = WorkflowUiPresent then
+          begin
+            Found.PutStr('line', Seen);
+            Found.PutStr('value', SeenValue);
+            FinalText := Seen;
+          end
+          else
+            FinalText := Status;
+          FinalJSON := Found.ToJSON;
+        finally
+          Found.Free;
+        end;
+        Exit(True);
+      end;
+      FinalText := PText;   { the screen as last read, for whoever debugs it }
+      if not A.Once then Inc(Elapsed, A.IntervalMs);
+      if A.Once or (Elapsed >= A.TimeoutMs) then
+      begin Err := UiFailText(A, Want, Seen, SeenValue, Elapsed); Exit; end;
+      Sleep(A.IntervalMs);
+      Continue;
+    end;
     if not ResolveArgs(A.PollArgsJSON, InputsJSON, CreateJSON, Prior, PollArgs, Err) then Exit;
     if not Caller(A.PollTool, PollArgs, PText, PJSON, CErr) then
     begin Err := 'await: poll call failed: ' + CErr; Exit; end;
@@ -1130,7 +1522,7 @@ var
   Order: TStringList;
   i, ni: Integer;
   NodeArgs, ResolvedArgs, Text, JSON, CallErr: string;
-  CreateJSON, FinalText, FinalJSON, EffTool, OutVal: string;
+  CreateJSON, FinalText, FinalJSON, EffTool, OutVal, StepKind: string;
   Aw: TWorkflowAwait;
   NR: TWorkflowNodeResult;
 
@@ -1166,13 +1558,36 @@ begin
       Text := ''; JSON := ''; CallErr := '';
       NR.NodeId := Spec.Nodes[ni].Id;
       NR.Tool   := Spec.Nodes[ni].Tool;   { report the authored tool (e.g. "replicate") }
-      NR.Ok     := Caller(EffTool, ResolvedArgs, Text, JSON, CallErr);
-      NR.Text   := Text;
-      { Normalize a text-block payload so downstream node selectors and the
-        poll's self.id select against the actual object, not the wrapper. }
-      JSON      := UnwrapResult(JSON, Text);
-      NR.JSON   := JSON;
-      NR.Error  := CallErr;
+      StepKind  := LowerCase(Trim(Spec.Nodes[ni].Tool));
+      if (StepKind = WorkflowStepExpect) and ArgsHasKey(ResolvedArgs, 'actual') then
+      begin
+        { an expect on a value: compared here, no tool is called }
+        Aw.Enabled := False;
+        NR.Ok    := CheckValueExpect(ResolvedArgs, Text, CallErr);
+        NR.Text  := Text;
+        NR.JSON  := '{"text":"' + JsonEscape(Text) + '"}';
+        NR.Error := CallErr;
+      end
+      else if (StepKind = WorkflowStepWaitFor) or (StepKind = WorkflowStepExpect) then
+      begin
+        (* wait_for / expect on the screen: no call of its own -- the step IS
+           its poll of ui_tree, planned from the resolved args (so name, role
+           and window can come from inputs), run by PollUntilDone below. *)
+        NR.Ok    := PlanUiStep(StepKind, ResolvedArgs, False, Aw, CallErr);
+        NR.Text  := '';
+        NR.JSON  := '';
+        NR.Error := CallErr;
+      end
+      else
+      begin
+        NR.Ok     := Caller(EffTool, ResolvedArgs, Text, JSON, CallErr);
+        NR.Text   := Text;
+        { Normalize a text-block payload so downstream node selectors and the
+          poll's self.id select against the actual object, not the wrapper. }
+        JSON      := UnwrapResult(JSON, Text);
+        NR.JSON   := JSON;
+        NR.Error  := CallErr;
+      end;
 
       { Async tools return a pending handle; poll until terminal so the node's
         stored result is the COMPLETED output that downstream nodes select on. }

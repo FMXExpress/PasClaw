@@ -540,7 +540,7 @@ end;
 function CollectWorkflowRequirements(const Spec: TWorkflowSpec; Cfg: TConfig): TWorkflowRequirements;
 var
   i: Integer;
-  T, L, M: string;
+  T, L, M, UiTool: string;
 begin
   Result := Default(TWorkflowRequirements);
   for i := 0 to High(Spec.Nodes) do
@@ -571,6 +571,13 @@ begin
         if M = '' then M := ArgStr(Spec.Nodes[i].ArgsJSON, 'version');
         AddUnique(Result.ReplicateModels, M);
       end;
+    end
+    else if WorkflowUiStep(Spec.Nodes[i], UiTool) then
+    begin
+      { the engine's own steps: what they need is the tool they read the
+        screen with (nothing, for an expect on a value) }
+      if UiTool <> '' then AddUnique(Result.Tools, UiTool);
+      Continue;
     end
     else if T <> '' then
       AddUnique(Result.Tools, T);
