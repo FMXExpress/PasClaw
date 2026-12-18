@@ -1768,6 +1768,23 @@ iframe.app { width: 100%; height: 100%; border: 0; background: var(--window); di
   background: var(--accent-solid); background-image: none; border-radius: 999px;
   transition: width .25s ease-out;
 }
+
+/* ---- what the screen tools draw for the person (ui_point, numbered ui_tree) ----
+   Over everything, and never in the way of a click. */
+#ui-overlay { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; overflow: hidden; }
+#ui-overlay .ui-badge {
+  position: fixed; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 8px; background: #d21f3c; color: #fff; text-align: center;
+  font: bold 11px/16px system-ui, sans-serif;
+  box-shadow: 0 0 0 1px #fff, 0 1px 3px rgba(0,0,0,.5);
+}
+#ui-overlay .ui-ring {
+  position: fixed; box-sizing: content-box; border: 3px solid #ffb000; border-radius: 6px;
+  box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 14px 4px rgba(255,176,0,.7);
+  animation: ui-ring-pulse .8s ease-in-out infinite alternate;
+}
+@keyframes ui-ring-pulse { from { opacity: 1; } to { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { #ui-overlay .ui-ring { animation: none; } }
 </style>
 </head>
 <body>
@@ -1824,6 +1841,20 @@ iframe.app { width: 100%; height: 100%; border: 0; background: var(--window); di
 </div>
 
 <script>
+/* Which elements something listens for clicks on. The screen tools list
+   what can be clicked (scrWalk), and a row or an icon that is a plain div
+   with a listener says so nowhere the page could read back -- so the
+   listeners are noted as they are added. First in the page, before any
+   are. */
+window.__uiClickable = new WeakSet();
+(function () {
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, fn, opts) {
+    if ((type === "click" || type === "dblclick") && this instanceof Element)
+      window.__uiClickable.add(this);
+    return add.call(this, type, fn, opts);
+  };
+})();
 /* BEGIN GENERATED CHAT ATTACH */
 /* GENERATED from src/pkg/gateway/chat-attach.js by scripts/gen-chat-attach.py -- do not edit here. */
 /* ChatAttach -- file attachments for the chat composers.
@@ -2799,6 +2830,11 @@ function activity(tag, text) {
 
 async function api(path, opts = {}) {
   const o = Object.assign({}, opts);
+  /* The person's own answers are not sent on the strength of a click the
+     agent made (scrPersonOnly). `own` is the page speaking for itself. */
+  const own = o.own; delete o.own;
+  if (!own && scrPersonOnly(path, o.method))
+    throw new Error("Only the person can do that: it was reached by a click an agent made.");
   o.headers = Object.assign({ "content-type": "application/json" }, o.headers || {});
   const t = token();
   if (t) o.headers["authorization"] = "Bearer " + t;
@@ -3516,7 +3552,11 @@ function onDesktopEvent(type, fn) {
 function subscribeEvents() {
   if (!window.EventSource) return;
   const t = token();
-  const url = "/v1/desktop/events" + (t ? "?token=" + encodeURIComponent(t) : "");
+  /* ui=1: this desktop shows the agent its screen (ui_tree and the rest,
+     see "The agent and this screen"); uicaps says what it does beyond
+     the first three tools. */
+  const url = "/v1/desktop/events?ui=1&uicaps=" + SCREEN_CAPS +
+              (t ? "&token=" + encodeURIComponent(t) : "");
   let src;
   try { src = new EventSource(url); } catch { return; }
   EV.src = src;
@@ -3810,6 +3850,10 @@ const MENU = [
   { label: "Switch Workspace...", icon: "disk", fn: pickWorkspace },
   { label: "New Workspace",     icon: "disk",   fn: newWorkspace },
   { label: "Display Properties", icon: "gear",  fn: openDisplay },
+  /* What an agent may do on this screen without asking: click and type.
+     The person's row -- the screen tools refuse to click it. */
+  { label: () => "Agent clicks and typing: " + (SCREEN.auto ? "allowed" : "ask first"),
+    icon: "gear", fn: () => toggleScreenAuto(), person: true },
   { sep: true },
   { label: "Set up PasClaw...", icon: "gear",   fn: () => openSetup() },
   { label: "Agent Console",     icon: "gear",   fn: () => openConsole() },
@@ -3878,7 +3922,8 @@ function buildMenu() {
     const g = el("span"); g.style.cssText = "width:18px;height:18px;flex:0 0 18px";
     g.innerHTML = icon(item.icon);
     n.appendChild(g);
-    n.appendChild(el("span", null, item.label));
+    n.appendChild(el("span", null, typeof item.label === "function" ? item.label() : item.label));
+    if (item.person) n.dataset.uiPerson = "1";
     n.addEventListener("click", () => { m.classList.remove("on"); item.fn(); });
     m.appendChild(n);
   });
@@ -4117,6 +4162,746 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("click", () => $("#menu").classList.remove("on"));
 $("#menu").addEventListener("click", e => e.stopPropagation());
+
+/* ==========================================================================
+   The agent and this screen -- ui_tree / ui_click / ui_type / ui_point
+
+   The gateway's screen tools (PasClaw.Desktop.Screen) run in the gateway
+   and the windows live here, so each call is a round trip on the event
+   feed: a screen_request naming this page arrives, the page walks what is
+   on the glass into a list, acts if asked, and POSTs the answer to
+   /v1/desktop/screen/<id>. This is the browser's half; the FireMonkey
+   desktop has the other, and PasClaw.Client.Screen holds the rules both
+   keep -- the list's text, find-by-name, numbers, the takeover pause, the
+   changed-or-not sentence. The functions named scr* below are that unit,
+   line for line where it matters, because the model reads the same text
+   from either desktop.
+
+   What the page offers on connect (?ui=1&uicaps=...):
+
+     point     ui_point draws a ring round one control for a few seconds
+               and clicks nothing.
+     numbers   ui_tree {"numbered":true} draws a numbered badge beside each
+               control and writes the same numbers in its answer; a click
+               may then name a number -- what the person means by "click
+               2". A number whose control has gone, or been replaced or
+               renamed, is refused, never guessed at.
+     takeover  when the person uses the mouse or keyboard while a turn is
+               working the screen, that turn's next click or typing is
+               refused, and stays refused until they have left the desktop
+               alone for a few seconds. The person's events are the
+               TRUSTED ones (event.isTrusted): the browser sets that only
+               for input that came from a device, and nothing a script
+               dispatches -- which is all the tools ever do -- can carry it.
+     changed   a click's answer says whether anything on the screen is
+               different after it.
+
+   The person's own answers are never given from here, asked or not: a
+   click on anything in Needs you is refused, and so is the row that stops
+   the asking; api() also refuses to send a permission answer, a decision,
+   a verdict or the switch while the last click on the page was the
+   agent's (scrPersonOnly), which covers every other way to them.
+   ========================================================================== */
+
+const SCREEN_CAPS = "point,numbers,takeover,changed";
+const SCREEN_AUTO_KEY = "pasclaw.desktop.screen_auto.v1";
+const SCR = {
+  NAME_MAX: 80, VALUE_MAX: 200, MAX_LINES: 300, TEXT_PER_WINDOW: 30,
+  QUIET_MS: 4000, ASK_MAX_MS: 10 * 60 * 1000, RUN_IDLE_MS: 60 * 1000,
+  POINT_MS: 3000, BADGES_MS: 120 * 1000, SETTLE_MS: 400,
+};
+const SCREEN = {
+  auto: false,          /* "Agent clicks and typing": allowed */
+  marks: null,          /* the last numbering: { filter, labels, els } */
+  take: { runs: [], inputMs: 0, askRun: "", askMs: 0 },
+  synthetic: false,     /* the last click or key on the page was the agent's */
+  badgeTimer: null, pointTimer: null, tick: null,
+};
+try { SCREEN.auto = localStorage.getItem(SCREEN_AUTO_KEY) === "1"; } catch {}
+
+/* ---- the rules (PasClaw.Client.Screen) ---- */
+
+function scrClip(s, max) {
+  let r = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  if (r.length > max) r = r.slice(0, max - 3) + "...";
+  return r;
+}
+function scrClipValue(s) {
+  let r = String(s == null ? "" : s).replace(/\r\n|\r|\n/g, "\\n");
+  if (r.length > SCR.VALUE_MAX) r = r.slice(0, SCR.VALUE_MAX - 3) + "...";
+  return r;
+}
+const scrQuote = s => '"' + String(s).replace(/"/g, '\\"') + '"';
+const scrHas = (hay, needle) => !needle || String(hay).toLowerCase().includes(String(needle).toLowerCase());
+const scrSame = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+function scrNodeLine(n) {
+  let r = n.role + " " + scrQuote(n.name) + ` at ${n.x},${n.y} ${n.w}x${n.h}`;
+  if (n.hasValue) r += " value=" + scrQuote(scrClipValue(n.value));
+  if (n.hasChecked) r += n.checked ? " checked" : " unchecked";
+  if (n.selected) r += " selected";
+  if (n.focused) r += " focused";
+  if (n.disabled) r += " disabled";
+  if (n.active) r += " active";
+  if (n.minimized) r += " minimized";
+  return r;
+}
+function scrLabel(n) {
+  let r = n.role + " " + scrQuote(n.name);
+  if (!n.isWindow && n.window) r += " in " + scrQuote(n.window);
+  return r;
+}
+/* What a number may go on: a control a click or typing can go to, and
+   never one that is the person's alone (Needs you, the switch) -- those
+   come and go with every question, and a numbering must not go stale
+   because the person was asked something. */
+const scrNumbered = n => !n.isWindow && !n.disabled && !n.personOnly &&
+  n.role !== "area" && n.role !== "frame" && n.role !== "text";
+
+function scrNumberNodes(nodes, filter, maxLines = SCR.MAX_LINES) {
+  const out = new Array(nodes.length).fill(0);
+  let shown = 0, next = 0, open = true;
+  nodes.forEach((n, i) => {
+    if (n.isWindow) open = scrHas(n.name, filter);
+    else if (!open) return;
+    if (shown >= maxLines) return;
+    shown++;
+    if (scrNumbered(n)) out[i] = ++next;
+  });
+  return out;
+}
+function scrTreeLines(nodes, numbers, filter, maxLines) {
+  const lines = [];
+  let shown = 0, skipped = 0, open = true;
+  nodes.forEach((n, i) => {
+    if (n.isWindow) open = scrHas(n.name, filter);
+    else if (!open) return;
+    if (shown >= maxLines) { skipped++; return; }
+    let line = scrNodeLine(n);
+    if (numbers && numbers[i] > 0) line = "[" + numbers[i] + "] " + line;
+    lines.push(n.isWindow ? line : "  " + line);
+    shown++;
+  });
+  if (skipped > 0)
+    lines.push(`... ${skipped} more lines not shown: pass "window" to read one window in full.`);
+  return lines;
+}
+function scrTreeText(nodes, filter = "", numbers = null, maxLines = SCR.MAX_LINES) {
+  const lines = scrTreeLines(nodes, numbers, filter, maxLines);
+  if (!lines.length)
+    lines.push(filter ? "No window's title contains " + scrQuote(filter) + "." : "Nothing is on the screen.");
+  return lines.join("\n").replace(/\s+$/, "");
+}
+/* The list with numbers, and the numbering to remember: what each number
+   meant, and -- the browser can do better than a name -- the very element. */
+function scrNumberedTree(nodes, targets, filter = "") {
+  const numbers = scrNumberNodes(nodes, filter);
+  const labels = [], els = [];
+  numbers.forEach((k, i) => { if (k > 0) { labels[k - 1] = scrLabel(nodes[i]); els[k - 1] = targets[i].el; } });
+  let text = scrTreeText(nodes, filter, numbers);
+  if (!labels.length)
+    text += "\nNothing listed can be clicked or typed into, so nothing is numbered.";
+  else
+    text += `\nNumbered 1 to ${labels.length}, and the same numbers are drawn on the desktop ` +
+            'beside each control. ui_click, ui_type and ui_point take "number" in place of ' +
+            '"name". A number holds while its control is still there.';
+  return { text, numbers, marks: { filter, labels, els } };
+}
+function scrResolveNumber(nodes, targets, marks, number) {
+  const again = ' Nothing was done. Call ui_tree with "numbered": true again and use the new numbers.';
+  if (!marks || !marks.labels.length)
+    return { err: `Number ${number} means nothing yet: no numbers have been given out on this desktop.` + again };
+  if (number < 1 || number > marks.labels.length)
+    return { err: `There is no number ${number}: the last numbering went from 1 to ${marks.labels.length}.` + again };
+  /* the very element the badge is on, wherever it is in the list now */
+  const found = targets.findIndex((t, i) => t.el === marks.els[number - 1] &&
+                                            scrLabel(nodes[i]) === marks.labels[number - 1]);
+  if (found < 0)
+    return { err: `Number ${number} is stale: the control it was drawn on (${marks.labels[number - 1]}) ` +
+                  "is gone, or is not that control any more." + again };
+  return { found };
+}
+function scrFind(nodes, R) {
+  const exact = [], partial = [];
+  nodes.forEach((n, i) => {
+    if (R.role && !scrSame(n.role, R.role)) return;
+    if (!scrHas(n.isWindow ? n.name : n.window, R.window)) return;
+    if (scrSame(n.name, R.name)) exact.push(i);
+    else if (R.name && scrHas(n.name, R.name)) partial.push(i);
+  });
+  const pick = exact.length ? exact : partial;
+  let where = "";
+  if (R.role) where += " with role " + R.role;
+  if (R.window) where += " in a window titled " + scrQuote(R.window);
+  if (!pick.length)
+    return { err: "Nothing on the screen is named " + scrQuote(R.name) + where +
+                  ". Read the screen with ui_tree for the names as they are." };
+  if (R.index > 0) {
+    if (R.index > pick.length)
+      return { err: `index ${R.index}, but only ${pick.length} control(s) match ${scrQuote(R.name)}${where}.` };
+    return { found: pick[R.index - 1] };
+  }
+  if (pick.length > 1) {
+    let err = `${pick.length} controls match ${scrQuote(R.name)}${where}:`;
+    for (let k = 0; k < pick.length; k++) {
+      if (k >= 20) { err += `\n  ... and ${pick.length - 20} more`; break; }
+      err += `\n  ${k + 1}. ${scrLabel(nodes[pick[k]])}`;
+    }
+    return { err: err + '\nPass "index" (1 = the first), "role" or "window" to say which.' };
+  }
+  return { found: pick[0] };
+}
+const scrTakesText = role => role === "edit" || role === "memo" || role === "combobox";
+/* '' when the found node may be acted on as R asks. */
+function scrCheckTarget(nodes, R, found) {
+  const n = nodes[found];
+  if (!n) return "Nothing on the screen is named " + scrQuote(R.name) + ".";
+  const action = R.verb === "find" ? R.for : R.verb;
+  if (action === "point") return "";
+  if (R.expect && scrLabel(n) !== R.expect)
+    return "The screen changed after the person allowed it: " + scrQuote(R.name) + " now finds " +
+           scrLabel(n) + ", not " + R.expect + ". Nothing was done; read the screen again.";
+  if (n.disabled) return scrLabel(n) + " is disabled.";
+  if (action === "type" && !scrTakesText(n.role))
+    return scrLabel(n) + " does not take text: type into an edit, a memo or a drop-down list.";
+  if (action !== "type" && n.role === "area")
+    return "The " + n.name + " itself is not something to click; click one of the controls listed under it.";
+  return "";
+}
+/* What a click or typing changed: the list before against the list after. */
+function scrChangeNote(before, after) {
+  const a = scrTreeLines(before, null, "", Infinity);
+  const b = scrTreeLines(after, null, "", Infinity);
+  let fresh = 0, first = "";
+  for (const line of b) {
+    const k = a.indexOf(line);
+    if (k >= 0) a.splice(k, 1);
+    else { fresh++; if (!first) first = line.trim(); }
+  }
+  const gone = a.length;
+  if (!fresh && !gone)
+    return { changed: false, text: "Nothing on the screen changed after it: no window, control, " +
+      "value or focus is different. It may have done nothing -- do not go on as if it worked." };
+  return { changed: true, text: `The screen changed after it: ${fresh} line(s) new or different, ` +
+    `${gone} gone.` + (first ? " First: " + first : "") };
+}
+
+/* Who is at the controls (TScreenTakeover). */
+function takeRequest(T, run, now) {
+  if (T.askMs > 0 && T.askRun === run) T.askMs = 0;
+  let r = T.runs.find(x => x.run === run);
+  if (!r) {
+    if (T.runs.length >= 8) T.runs.shift();
+    r = { run, firstMs: now, lastMs: now, toldMs: 0 };
+    T.runs.push(r);
+  } else if (run === "" && now - r.lastMs > SCR.RUN_IDLE_MS) r.firstMs = now;
+  r.lastMs = now;
+}
+function takeAsking(T, run, now) { T.askRun = run; T.askMs = now; }
+function takeInput(T, now) {
+  /* answering the question a find led to is not taking over */
+  if (T.askMs > 0 && now - T.askMs < SCR.ASK_MAX_MS) return;
+  T.inputMs = now;
+}
+/* '' when this run may click or type now, else the text the model reads. */
+function takeRefusal(T, run, now) {
+  const r = T.runs.find(x => x.run === run);
+  if (!r || !T.inputMs || T.inputMs <= r.firstMs) return "";
+  const ago = now - T.inputMs;
+  if (ago >= SCR.QUIET_MS && r.toldMs === T.inputMs) return "";
+  r.toldMs = T.inputMs;
+  let msg = "The person took control: they used the mouse or keyboard on the desktop " +
+    Math.floor(ago / 1000) + " s ago, while you were working on it, so this was not done. " +
+    "Stop here. Tell them what you were about to do and ask whether to go on; the screen " +
+    "may no longer be as you read it.";
+  const wait = SCR.QUIET_MS - ago;
+  if (wait > 0)
+    msg += " Clicks and typing stay paused until they have left the desktop alone for " +
+      Math.floor(SCR.QUIET_MS / 1000) + " s (about " + Math.floor((wait + 999) / 1000) + " s from now).";
+  return msg;
+}
+
+/* The person's input, told from the agent's by the browser itself. In the
+   capture phase on window, so nothing a handler does can keep it from
+   here. A press inside an app's frame never reaches this document; the
+   focus leaving for the frame does, and counts. */
+["pointerdown", "mousedown", "keydown", "wheel", "touchstart"].forEach(type =>
+  window.addEventListener(type, e => {
+    if (e.isTrusted) takeInput(SCREEN.take, Date.now());
+    if (type !== "wheel") SCREEN.synthetic = !e.isTrusted;
+  }, { capture: true, passive: true }));
+window.addEventListener("click", e => { SCREEN.synthetic = !e.isTrusted; }, true);
+window.addEventListener("blur", () => {
+  const acting = SCREEN.acting;
+  setTimeout(() => {
+    if (!acting && document.activeElement && document.activeElement.tagName === "IFRAME")
+      takeInput(SCREEN.take, Date.now());
+  }, 0);
+});
+
+/* What only the person may send, while the last click or key on the page
+   was the agent's: their answers, and the switch that stops the asking. */
+function scrPersonOnly(path, method) {
+  /* api() is called before this section has run, at boot */
+  try { if (!SCREEN.synthetic) return false; } catch { return false; }
+  if (String(method || "GET").toUpperCase() !== "POST") return false;
+  return /^\/v1\/permissions\//.test(path) || /^\/v1\/decisions\/[^/]+\/answer/.test(path) ||
+         /\/verdict$/.test(path) || path === "/v1/desktop/screen-auto";
+}
+
+/* ---- the walk: what is on the glass, as nodes ---- */
+
+/* Containers that listen for clicks for their own reasons -- to close the
+   menu, to bring a window forward -- and are not things to click. */
+const SCR_STRUCTURAL = "html, body, #desktop, #stage, #dock, #icons, #menu, #taskbar, #tasks, " +
+                       "#treebody, .win, .titlebar, .wbody, .chat, .log, .list";
+/* Where the page repaints by itself -- a transcript streaming, the log,
+   the clock -- so a change there says nothing about a click. */
+const SCR_LIVE = "#ui-overlay, #clock, .chat > .log, .ui-live";
+
+function scrRectOf(n) {
+  const r = n.getBoundingClientRect();
+  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+}
+function scrOwnText(n) {
+  let t = "";
+  for (const c of n.childNodes) if (c.nodeType === 3) t += c.nodeValue;
+  return t.replace(/\s+/g, " ").trim();
+}
+function scrTextOf(n) { return (n.textContent || "").replace(/\s+/g, " ").trim(); }
+const scrWordy = s => /[\p{L}\p{N}]/u.test(s);
+
+function scrClassify(n) {
+  const tag = n.tagName, type = (n.getAttribute("type") || "").toLowerCase();
+  const role = (n.getAttribute("role") || "").toLowerCase();
+  if (tag === "IFRAME") return { role: "frame", leaf: true };
+  if (tag === "TEXTAREA") return { role: "memo", leaf: true, hasValue: true, value: n.value };
+  if (tag === "SELECT") {
+    const o = n.options[n.selectedIndex];
+    return { role: "combobox", leaf: true, hasValue: true, value: o ? o.text : "" };
+  }
+  if (tag === "INPUT") {
+    if (type === "hidden") return { skip: true };
+    if (type === "checkbox") return { role: "checkbox", leaf: true, hasChecked: true, checked: n.checked };
+    if (type === "radio") return { role: "radio", leaf: true, hasChecked: true, checked: n.checked };
+    if (["button", "submit", "reset", "file", "image", "color"].includes(type)) return { role: "button", leaf: true };
+    /* a password's text is not the model's to read */
+    if (type === "password") return { role: "edit", leaf: true };
+    return { role: "edit", leaf: true, hasValue: true, value: n.value };
+  }
+  if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable))
+    return { role: "memo", leaf: true, hasValue: true, value: n.innerText || "" };
+  if (tag === "BUTTON" || role === "button" || tag === "SUMMARY") return { role: "button", leaf: true };
+  if (tag === "A" && n.hasAttribute("href")) return { role: "link", leaf: true };
+  if (role === "tab" || n.classList.contains("tab")) return { role: "tab", leaf: true };
+  if ((window.__uiClickable && window.__uiClickable.has(n)) || typeof n.onclick === "function" ||
+      role === "menuitem" || role === "option" || role === "link") {
+    if (n.matches(SCR_STRUCTURAL)) return null;
+    return { role: n.classList.contains("mi") ? "menuitem" : n.classList.contains("dicon") ? "icon" : "item",
+             leaf: false };
+  }
+  return null;
+}
+function scrNameOf(n, c, st) {
+  const aria = n.getAttribute("aria-label");
+  if (aria) return aria;
+  const label = () => {
+    try { if (n.labels && n.labels[0]) return scrTextOf(n.labels[0]); } catch {}
+    const l = n.closest("label");
+    return l ? scrTextOf(l) : "";
+  };
+  if (c.role === "edit" || c.role === "memo" || c.role === "combobox")
+    return label() || n.getAttribute("placeholder") || n.title || st.lastText ||
+           n.getAttribute("name") || n.id || "";
+  if (c.role === "checkbox" || c.role === "radio")
+    return label() || n.title || st.lastText || n.getAttribute("name") || n.id || "";
+  if (c.role === "frame") return n.title || n.getAttribute("name") || "app";
+  const text = n.tagName === "INPUT" ? (n.value || "") : scrTextOf(n);
+  if (scrWordy(text)) return text;
+  const img = n.querySelector && n.querySelector("img[alt]");
+  return n.title || (img && img.alt) || text;
+}
+
+function scrWalk() {
+  const nodes = [], targets = [];
+  const needs = WINS.get("needs");
+  const add = (node, target) => { nodes.push(node); targets.push(target); };
+  const blank = () => ({ isWindow: false, window: "", role: "", name: "", value: "", hasValue: false,
+    x: 0, y: 0, w: 0, h: 0, focused: false, disabled: false, selected: false,
+    hasChecked: false, checked: false, active: false, minimized: false, personOnly: false, live: false });
+
+  function walk(root, st, inControl, live) {
+    for (const n of root.children) {
+      const tag = n.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEMPLATE" || n.id === "ui-overlay") continue;
+      if (n.classList.contains("edge")) continue;                 /* a window's resize grips */
+      if (n instanceof SVGElement) continue;                      /* a drawing, not controls */
+      const cs = getComputedStyle(n);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const isLive = live || n.matches(SCR_LIVE);
+      const c = scrClassify(n);
+      if (c && c.skip) continue;
+      const r = scrRectOf(n);
+      const seen = r.w > 0 && r.h > 0;
+      if (c && seen) {
+        const node = Object.assign(blank(), r, { window: st.window, role: c.role,
+          name: scrClip(scrNameOf(n, c, st), SCR.NAME_MAX), live: isLive });
+        if (c.hasValue) { node.hasValue = true; node.value = c.value; }
+        if (c.hasChecked) { node.hasChecked = true; node.checked = c.checked; }
+        node.focused = document.activeElement === n;
+        node.disabled = !!n.disabled || n.getAttribute("aria-disabled") === "true";
+        node.selected = n.classList.contains("sel") || n.classList.contains("selected") ||
+                        n.getAttribute("aria-selected") === "true";
+        node.personOnly = st.personOnly || n.dataset.uiPerson === "1";
+        add(node, { kind: c.role === "frame" ? "frame" : "control", el: n, w: st.w });
+        if (c.leaf) continue;
+        walk(n, st, true, isLive);
+        continue;
+      }
+      /* Text that is nobody's name: what a dialog says. Capped per window,
+         because a long transcript is not the screen's controls. */
+      if (!inControl && seen) {
+        const t = scrOwnText(n);
+        if (t && scrWordy(t)) {
+          st.lastText = scrClip(t, SCR.NAME_MAX);
+          if (st.texts < SCR.TEXT_PER_WINDOW) {
+            st.texts++;
+            add(Object.assign(blank(), r, { window: st.window, role: "text", name: st.lastText, live: isLive }),
+                { kind: "text", el: n, w: st.w });
+          }
+        }
+      }
+      walk(n, st, inControl, isLive);
+    }
+  }
+  const state = (window_, w) => ({ window: window_, w: w || null, lastText: "", texts: 0,
+                                   personOnly: !!(w && w === needs) });
+
+  /* Windows, frontmost first; the ones put away last, with no controls. */
+  const wins = Array.from(WINS.values()).filter(w => w.node.isConnected);
+  const z = w => (w.minimized ? -1 : (parseInt(w.node.style.zIndex, 10) || 0));
+  wins.sort((a, b) => z(b) - z(a));
+  for (const w of wins) {
+    const title = scrClip(w.title, SCR.NAME_MAX);
+    const head = Object.assign(blank(), { isWindow: true, role: "window", name: title,
+      active: !w.minimized && w.node.classList.contains("active"), minimized: !!w.minimized });
+    if (!w.minimized) Object.assign(head, scrRectOf(w.node));
+    add(head, { kind: "window", el: w.node, w });
+    if (w.minimized) continue;
+    const st = state(title, w);
+    w.bar.querySelectorAll(".tbtn").forEach(b => {
+      add(Object.assign(blank(), scrRectOf(b), { window: title, role: "titlebutton",
+            name: b.title || scrTextOf(b), personOnly: st.personOnly }),
+          { kind: "control", el: b, w });
+    });
+    walk(w.body, st, false, false);
+  }
+  const area = (name, root) => {
+    if (!root) return;
+    const cs = getComputedStyle(root);
+    if (cs.display === "none" || cs.visibility === "hidden") return;
+    /* listed like a window, as the FireMonkey desktop lists them, so
+       "window": "Taskbar" narrows to it and its controls say where they are */
+    add(Object.assign(blank(), scrRectOf(root), { isWindow: true, role: "area", name }),
+        { kind: "area", el: root, w: null });
+    walk(root, state(name, null), false, false);
+  };
+  area("Desktop", $("#icons"));
+  area("Projects", $("#dock"));
+  if ($("#menu").classList.contains("on")) area("Menu", $("#menu"));
+  area("Taskbar", $("#taskbar"));
+  /* Whatever else sits on the page: a popup a control opened. */
+  for (const n of document.body.children) {
+    if (["desktop", "menu", "taskbar", "ui-overlay"].includes(n.id)) continue;
+    if (n.tagName === "SCRIPT" || n.tagName === "STYLE") continue;
+    const r = n.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) area("Popup", n);
+  }
+  /* Needs you in the taskbar is the person's too. */
+  targets.forEach((t, i) => { if (t.el && t.el.id === "tb-needs") nodes[i].personOnly = true; });
+  return { nodes, targets };
+}
+
+/* ---- what is drawn for the person: the ring and the numbers ---- */
+
+function scrOverlay() {
+  let o = $("#ui-overlay");
+  if (!o) { o = el("div"); o.id = "ui-overlay"; o.setAttribute("aria-hidden", "true"); document.body.appendChild(o); }
+  return o;
+}
+function scrPlace() {
+  const o = $("#ui-overlay");
+  if (!o) return;
+  for (const m of Array.from(o.children)) {
+    const t = m.__el;
+    if (!t || !t.isConnected) { m.remove(); continue; }
+    const r = t.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) { m.style.display = "none"; continue; }
+    m.style.display = "";
+    if (m.classList.contains("ui-ring")) {
+      m.style.left = (r.left - 3) + "px"; m.style.top = (r.top - 3) + "px";
+      m.style.width = r.width + "px"; m.style.height = r.height + "px";
+    } else {
+      /* on the control's top-left corner, kept on the glass */
+      m.style.left = Math.max(0, Math.min(window.innerWidth - 22, r.left - 7)) + "px";
+      m.style.top = Math.max(0, Math.min(window.innerHeight - 16, r.top - 7)) + "px";
+    }
+  }
+  if (!o.children.length && SCREEN.tick) { clearInterval(SCREEN.tick); SCREEN.tick = null; }
+}
+function scrTick() { if (!SCREEN.tick) SCREEN.tick = setInterval(scrPlace, 200); scrPlace(); }
+function scrClearBadges() {
+  clearTimeout(SCREEN.badgeTimer);
+  const o = $("#ui-overlay");
+  if (o) o.querySelectorAll(".ui-badge").forEach(b => b.remove());
+}
+function scrDrawBadges(marks) {
+  scrClearBadges();
+  const o = scrOverlay();
+  marks.els.forEach((t, k) => {
+    const b = el("div", "ui-badge", String(k + 1));
+    b.dataset.n = String(k + 1);
+    b.__el = t;
+    o.appendChild(b);
+  });
+  scrTick();
+  SCREEN.badgeTimer = setTimeout(scrClearBadges, SCR.BADGES_MS);
+}
+function scrPoint(target) {
+  clearTimeout(SCREEN.pointTimer);
+  const o = scrOverlay();
+  o.querySelectorAll(".ui-ring").forEach(x => x.remove());
+  const ring = el("div", "ui-ring");
+  ring.__el = target;
+  o.appendChild(ring);
+  scrTick();
+  SCREEN.pointTimer = setTimeout(() => ring.remove(), SCR.POINT_MS);
+}
+
+/* ---- acting ---- */
+
+const scrSleep = ms => new Promise(r => setTimeout(r, ms));
+function scrMouse(target, type, detail) {
+  const r = target.getBoundingClientRect();
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window,
+    detail: detail || 1, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 }));
+}
+function scrClick(R, node, t) {
+  if (t.kind === "area")
+    return { err: "The " + node.name + " itself is not something to click; click one of the controls listed under it." };
+  if (t.kind === "frame")
+    return { err: scrLabel(node) + " is an app's own page: the screen tools cannot reach inside it." };
+  if (t.kind === "text")
+    return { err: scrLabel(node) + " is text, not a control; click one of the controls listed." };
+  if (t.kind === "window") {
+    if (t.w.minimized) restoreWindow(t.w);
+    focusWindow(t.w);
+    return { done: 'Brought window "' + node.name + '" to the front.' };
+  }
+  const n = t.el;
+  if (node.role === "combobox")
+    return { err: "To choose in " + scrLabel(node) + ", use ui_type with the choice's text." };
+  if (node.role === "edit" || node.role === "memo") n.focus();
+  else {
+    /* click only: its window is already in front, and a synthetic press
+       would start a drag or re-stack the window for nothing */
+    n.click();
+    if (R.double) { n.click(); scrMouse(n, "dblclick", 2); }
+  }
+  return { done: (R.double ? "Double-clicked " : "Clicked ") + scrLabel(node) + "." };
+}
+function scrSetValue(n, text) {
+  const proto = n.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const d = Object.getOwnPropertyDescriptor(proto, "value");
+  if (d && d.set) d.set.call(n, text); else n.value = text;
+}
+function scrType(R, node, t) {
+  if (t.kind !== "control") return { err: scrLabel(node) + " does not take text." };
+  const n = t.el;
+  if (node.role === "combobox") {
+    const opts = Array.from(n.options);
+    let hit = opts.find(o => scrSame(o.text, R.text)) || opts.find(o => scrHas(o.text, R.text) && R.text);
+    if (!hit) {
+      const choices = opts.slice(0, 30).map(o => '"' + o.text + '"').join(", ") + (opts.length > 30 ? ", ..." : "");
+      return { err: scrLabel(node) + ' has no choice "' + R.text + '". Its choices: ' + choices + "." };
+    }
+    n.value = hit.value;
+    n.dispatchEvent(new Event("input", { bubbles: true }));
+    n.dispatchEvent(new Event("change", { bubbles: true }));
+    return { done: 'Chose "' + hit.text + '" in ' + scrLabel(node) + "." };
+  }
+  n.focus();
+  if (n.isContentEditable) n.textContent = R.text; else scrSetValue(n, R.text);
+  n.dispatchEvent(new Event("input", { bubbles: true }));
+  n.dispatchEvent(new Event("change", { bubbles: true }));
+  let done = "Typed into " + scrLabel(node) + ".";
+  if (R.submit) {
+    const key = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const down = new KeyboardEvent("keydown", key);
+    n.dispatchEvent(down);
+    n.dispatchEvent(new KeyboardEvent("keyup", key));
+    /* a field in a form: Enter submits it, as it does for the person */
+    if (!down.defaultPrevented && n.form && n.tagName === "INPUT") {
+      if (n.form.requestSubmit) n.form.requestSubmit(); else n.form.submit();
+    }
+    done += " Pressed Enter.";
+  }
+  return { done };
+}
+/* What an agent may not click or type into, asked or not. */
+function scrForbidden(t) {
+  const needs = WINS.get("needs");
+  if (needs && t.w === needs && t.kind !== "window")
+    return "Needs you is for the person: questions there are answered by them, never through the screen tools.";
+  if (t.el && t.el.id === "tb-needs")
+    return "Needs you is for the person: they open it themselves.";
+  if (t.el && t.el.dataset && t.el.dataset.uiPerson === "1")
+    return "Whether agents click and type without asking is the person's choice: only they can change it.";
+  return "";
+}
+
+function scrParse(ev) {
+  const a = ev.args || {};
+  const s = v => (v == null ? "" : String(v));
+  return {
+    id: s(ev.id), verb: s(ev.do).trim().toLowerCase(), run: s(ev.run),
+    name: s(a.name).trim(), role: s(a.role).trim().toLowerCase(), window: s(a.window).trim(),
+    text: s(a.text), hasText: "text" in a, index: parseInt(a.index, 10) || 0,
+    double: a.double === true, submit: a.submit === true,
+    numbered: a.numbered === true, number: parseInt(a.number, 10) || 0,
+    for: s(a.for).trim().toLowerCase(), expect: s(a.expect),
+  };
+}
+
+async function scrDo(R) {
+  const T = SCREEN.take;
+  takeRequest(T, R.run, Date.now());
+  let { nodes, targets } = scrWalk();
+  if (R.verb === "tree") {
+    if (!R.numbered) return { ok: true, text: scrTreeText(nodes, R.window) };
+    const nt = scrNumberedTree(nodes, targets, R.window);
+    SCREEN.marks = nt.marks;
+    scrDrawBadges(nt.marks);
+    return { ok: true, text: nt.text };
+  }
+  if (!["find", "click", "type", "point"].includes(R.verb))
+    return { ok: false, error: 'This desktop does not know "' + R.verb + '".' };
+
+  const hit = R.number > 0 ? scrResolveNumber(nodes, targets, SCREEN.marks, R.number) : scrFind(nodes, R);
+  if (hit.err) return { ok: false, error: hit.err };
+  let found = hit.found;
+  let err = scrCheckTarget(nodes, R, found);
+  if (err) return { ok: false, error: err };
+
+  if (R.verb === "point") {
+    const t = targets[found];
+    scrPoint(t.el);
+    let text = "Pointing at " + scrLabel(nodes[found]) + ": it is highlighted on the desktop for " +
+               Math.round(SCR.POINT_MS / 1000) + " s. Nothing was clicked.";
+    const r = t.el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (top && !t.el.contains(top) && !top.contains(t.el))
+      text += " Something else is in front of it just now, so the highlight shows where it is " +
+              "rather than the control itself.";
+    return { ok: true, text };
+  }
+
+  err = scrForbidden(targets[found]);
+  if (err) return { ok: false, error: err };
+  /* The person is at the controls: nothing is clicked, and they are not
+     asked about a click that would be refused. */
+  err = takeRefusal(T, R.run, Date.now());
+  if (err) return { ok: false, error: err };
+  if (R.verb === "find") {
+    takeAsking(T, R.run, Date.now());
+    return { ok: true, text: scrLabel(nodes[found]) };
+  }
+
+  /* A click lands on its window first, as one with the mouse does. That
+     is not the change the click is asked about, so the "before" is read
+     after it. */
+  const tw = targets[found].w;
+  if (tw && targets[found].kind !== "window" && !tw.node.classList.contains("active")) {
+    const target = targets[found].el;
+    focusWindow(tw);
+    ({ nodes, targets } = scrWalk());
+    found = targets.findIndex(t => t.el === target);
+    if (found < 0) return { ok: false, error: "The control went away as its window came forward. Read the screen again." };
+  }
+  const before = nodes;
+  scrOverlay();                 /* made now, so making it is not counted below */
+  let touched = 0;
+  const mo = new MutationObserver(list => {
+    for (const m of list) {
+      const n = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      if (!n || n.closest(SCR_LIVE) || n.closest("#taskbar")) continue;
+      /* an attribute set to what it already was is not a change */
+      if (m.type === "attributes" && m.target.getAttribute(m.attributeName) === m.oldValue) continue;
+      touched++;
+    }
+  });
+  mo.observe(document.body, { subtree: true, childList: true, attributes: true,
+                              attributeOldValue: true, characterData: true });
+  let res;
+  SCREEN.acting = true;
+  SCREEN.synthetic = true;
+  try {
+    res = R.verb === "type" ? scrType(R, nodes[found], targets[found]) : scrClick(R, nodes[found], targets[found]);
+  } finally {
+    SCREEN.acting = false;
+  }
+  if (res.err) { mo.disconnect(); return { ok: false, error: res.err }; }
+  /* What the click opened -- a dialog, a window -- is there a moment
+     later, and that is the screen the model should read next. */
+  await scrSleep(SCR.SETTLE_MS);
+  mo.disconnect();
+  const after = scrWalk();
+  const steady = list => list.filter(n => !n.live);
+  let note = scrChangeNote(steady(before), steady(after.nodes));
+  if (!note.changed && touched > 0)
+    note = { changed: true, text: "The controls listed are the same, but the page changed after it (" +
+      touched + " change(s) to its content, such as text the list does not carry)." };
+  /* The numbers were for the screen as it was. A click by number gets the
+     new ones at once; any other click takes them down. */
+  let tree;
+  if (R.number > 0) {
+    const nt = scrNumberedTree(after.nodes, after.targets, SCREEN.marks ? SCREEN.marks.filter : "");
+    SCREEN.marks = nt.marks;
+    scrDrawBadges(nt.marks);
+    tree = nt.text;
+  } else {
+    scrClearBadges();
+    tree = scrTreeText(after.nodes);
+  }
+  return { ok: true, text: res.done + "\n" + note.text + "\n\n" + tree };
+}
+
+onDesktopEvent("screen_request", ev => {
+  /* Every desktop on the feed sees the request; only the one it names answers. */
+  if (!ev || !MY_CLIENT || ev.client !== MY_CLIENT || !ev.id) return;
+  const R = scrParse(ev);
+  scrDo(R)
+    .catch(e => ({ ok: false, error: "The desktop raised " + (e && e.name || "an error") + ": " + (e && e.message || e) }))
+    .then(answer => api("/v1/desktop/screen/" + encodeURIComponent(R.id), { method: "POST", body: answer }))
+    .catch(() => {});
+});
+
+/* "Agent clicks and typing": allowed, or ask first. The gateway holds it
+   per connection, so it is said again on every hello. */
+function sendScreenAuto() {
+  if (!MY_CLIENT) return;
+  api("/v1/desktop/screen-auto", { method: "POST", own: true, body: { client: MY_CLIENT, on: SCREEN.auto } })
+    .catch(() => {});
+}
+function toggleScreenAuto() {
+  /* the person's choice: a click the agent made does not flip it */
+  if (SCREEN.synthetic) return;
+  SCREEN.auto = !SCREEN.auto;
+  try { localStorage.setItem(SCREEN_AUTO_KEY, SCREEN.auto ? "1" : "0"); } catch {}
+  buildMenu();
+  sendScreenAuto();
+}
+onDesktopEvent("hello", () => { if (SCREEN.auto) sendScreenAuto(); });
 
 /* ==========================================================================
    Workspaces
@@ -5365,7 +6150,9 @@ function openLog() {
   bar.appendChild(filter); bar.appendChild(pause); bar.appendChild(clear);
   w.body.appendChild(bar);
 
-  const out = el("div", "in");
+  /* ui-live: it repaints on its own, so the screen tools do not read a
+     change here as a click's doing */
+  const out = el("div", "in ui-live");
   out.style.cssText = "height:calc(100% - 30px);margin:3px;overflow:auto;" +
                       "font-family:ui-monospace,monospace;font-size:11px;" +
                       "white-space:pre-wrap;padding:3px";

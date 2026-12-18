@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The screen tools (ui_tree / ui_click / ui_type), end to end, against the
+"""The screen tools (ui_tree / ui_click / ui_type / ui_point), end to end, against the
 real gateway, a scripted fake model and a fake desktop.
 
 The fake desktop is what the native desktop does on the wire: it reads
-/v1/desktop/events (with ?ui=1 when it offers its screen), answers each
+/v1/desktop/events (with ?ui=1 when it offers its screen, and &uicaps= for
+what it does beyond the first three tools), answers each
 screen_request addressed to it with POST /v1/desktop/screen/<id>, and
 answers permission questions with POST /v1/permissions/<id>.
 
@@ -22,7 +23,18 @@ Checked:
   - the desktop's "Agent clicks and typing" switch (POST
     /v1/desktop/screen-auto) stops the question;
   - a desktop that says it cannot (ok:false) reaches the model as an error;
-  - the answer and switch routes refuse ids nobody knows.
+  - the answer and switch routes refuse ids nobody knows;
+  - a desktop that says nothing of pointing, numbers, the takeover pause
+    or the changed-or-not check (one from before them) is not asked to
+    point or to number -- the tool says the desktop cannot -- and its
+    answer to a click is followed by what it left unchecked;
+  - a desktop that says it does them: ui_point is a round trip that asks
+    nobody; ui_tree's "numbered" and ui_click's "number" reach it; asked,
+    a click by number looks first and carries what the person allowed;
+    nothing is added to its answers; its refusal because the person took
+    control reaches the model;
+  - every request names its turn ("run"): the same for a turn's calls,
+    another for the next turn.
 
 usage: screen_tools_e2e.py <pasclaw-binary>
 """
@@ -85,15 +97,21 @@ def reply(handler, msg, finish):
 
 
 SCRIPT = {
-    "TREE": ("ui_tree", {"window": "Chat"}),
-    "CLICK": ("ui_click", {"name": "Send", "window": "bench -- Chat"}),
-    "TYPE": ("ui_type", {"name": "Message", "text": "hello there", "submit": True}),
+    "TREE": [("ui_tree", {"window": "Chat"})],
+    "CLICK": [("ui_click", {"name": "Send", "window": "bench -- Chat"})],
+    "TYPE": [("ui_type", {"name": "Message", "text": "hello there", "submit": True})],
+    "POINT": [("ui_point", {"name": "Send"})],
+    "NUMTREE": [("ui_tree", {"numbered": True})],
+    "NUMCLICK": [("ui_click", {"number": 2})],
+    "NONAME": [("ui_click", {"role": "button"})],
+    "TWICE": [("ui_tree", {}), ("ui_point", {"name": "Send"})],
 }
 
 
 class Main(http.server.BaseHTTPRequestHandler):
     """Scripted on the first word of the user's message: TREE / CLICK / TYPE
-    make that one call, then answer "final: <tool result>"; else plain."""
+    and the rest make their calls, one a request, then answer
+    "final: <last tool result>"; else plain."""
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -103,8 +121,8 @@ class Main(http.server.BaseHTTPRequestHandler):
         users = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
         word = text_of(msgs[users[-1]]).split()[0] if users else ""
         results = [text_of(m) for m in msgs[users[-1] + 1:] if m.get("role") == "tool"] if users else []
-        if word in SCRIPT and not results:
-            name, args = SCRIPT[word]
+        if word in SCRIPT and len(results) < len(SCRIPT[word]):
+            name, args = SCRIPT[word][len(results)]
             call = {"id": "t1", "type": "function",
                     "function": {"name": name, "arguments": json.dumps(args)}}
             return reply(self, {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls")
@@ -119,7 +137,7 @@ class Main(http.server.BaseHTTPRequestHandler):
 class FakeDesktop:
     """Reads the event feed on a thread, as the native desktop does."""
 
-    def __init__(self, port, screen):
+    def __init__(self, port, screen, caps=""):
         self.port = port
         self.client = None
         self.requests = []      # screen_request events addressed to us
@@ -134,6 +152,8 @@ class FakeDesktop:
         url = "http://127.0.0.1:%d/v1/desktop/events" % port
         if screen:
             url += "?ui=1"
+            if caps:
+                url += "&uicaps=" + caps
         self.url = url
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -279,9 +299,9 @@ def main():
         desk = FakeDesktop(gport, screen=True)
         desks.append(desk)
         tools = get_tools(gport)
-        if not all(n in tools for n in ("ui_tree", "ui_click", "ui_type")):
-            fail("a desktop offering its screen did not bring the three tools: " + tools[:400])
-        ok("a desktop that offers its screen brings ui_tree, ui_click and ui_type")
+        if not all('"%s"' % n in tools for n in ("ui_tree", "ui_click", "ui_type", "ui_point")):
+            fail("a desktop offering its screen did not bring the four tools: " + tools[:400])
+        ok("a desktop that offers its screen brings ui_tree, ui_click, ui_type and ui_point")
 
         # 3. ui_tree: a round trip, asks nobody.
         body = chat(gport, "TREE read the screen")
@@ -369,11 +389,90 @@ def main():
             fail("screen-auto accepted a desktop that does not offer its screen")
         ok("the answer and switch routes refuse ids nobody knows")
 
-        # 10. Gone with the desktop.
+        # 10. A desktop from before pointing, numbers, the takeover pause and
+        # the changed-or-not check: it said nothing of them on connect, so
+        # the tools say what it cannot do instead of asking it.
+        before = len(desk.requests)
+        body = chat(gport, "POINT at the send button")
+        if "does not support ui_point" not in body or "nothing was shown" not in body:
+            fail("ui_point on a desktop that cannot point should say so: " + body[:400])
+        body = chat(gport, "NUMTREE number the controls")
+        if "does not draw numbers" not in body or "nothing was numbered" not in body:
+            fail("a numbered ui_tree on a desktop without numbers should say so: " + body[:400])
+        body = chat(gport, "NUMCLICK the second one")
+        if "gives out no numbers" not in body or "nothing was done" not in body:
+            fail("ui_click by number on a desktop without numbers should say so: " + body[:400])
+        if len(desk.requests) != before:
+            fail("a desktop that cannot was asked anyway: %r" % desk.requests[before:])
+        body = chat(gport, "CLICK the send button, unchecked")
+        if "SCREEN do=click" not in body or "Not checked" not in body \
+                or "does not say whether that changed anything" not in body \
+                or "does not pause when the person takes over" not in body:
+            fail("a click on a desktop that checks neither should say what was left unchecked: " + body[:600])
+        body = chat(gport, "NONAME a click with neither a name nor a number")
+        if 'needs \\"name\\"' not in body and 'needs "name"' not in body:
+            fail("a click naming nothing should be refused: " + body[:400])
+        ok("a desktop that cannot point, number, pause or check says so through the tools; it is not asked to")
+
+        # 11. Gone with the desktop.
         desk.close()
         if not wait_for(lambda: "ui_tree" not in get_tools(gport), 15):
             fail("ui_tree still listed after the desktop disconnected")
         ok("the tools go when the desktop disconnects")
+
+        # 12. A desktop that does all four.
+        new = FakeDesktop(gport, screen=True, caps="point,numbers,takeover,changed")
+        desks.append(new)
+        new.ask_answer = "allow"
+        if not wait_for(lambda: '"ui_point"' in get_tools(gport), 10):
+            fail("the new desktop did not bring the tools")
+        body = chat(gport, "POINT at the send button")
+        pts = [r for r in new.requests if r.get("do") == "point"]
+        if len(pts) != 1 or pts[0].get("args") != {"name": "Send"} or new.asks:
+            fail("ui_point should be one request to the desktop and ask nobody: %r asks=%r" % (new.requests, new.asks))
+        if "SCREEN do=point" not in body:
+            fail("ui_point's answer did not reach the model: " + body[:400])
+        ok("ui_point: the desktop is asked to point, the model gets its answer, nobody is asked")
+
+        body = chat(gport, "NUMTREE number the controls")
+        trees = [r for r in new.requests if r.get("do") == "tree"]
+        if len(trees) != 1 or trees[0].get("args") != {"numbered": True} or "SCREEN do=tree" not in body:
+            fail("a numbered ui_tree should reach the desktop as asked: %r body=%s" % (trees, body[:300]))
+        ok("ui_tree's \"numbered\" reaches a desktop that draws numbers")
+
+        before = len(new.requests)
+        body = chat(gport, "NUMCLICK the second one")
+        seq = [(r.get("do"), r.get("args")) for r in new.requests[before:]]
+        if len(seq) != 2 or seq[0] != ("find", {"number": 2, "for": "click"}) or seq[1][0] != "click" \
+                or seq[1][1].get("number") != 2 or not seq[1][1].get("expect"):
+            fail("a click by number should look first, then click carrying what was allowed: %r" % seq)
+        if len(new.asks) != 1 or new.asks[0].get("tool") != "ui_click":
+            fail("a click by number should ask once: %r" % new.asks)
+        if "SCREEN do=click" not in body or "Not checked" in body:
+            fail("a desktop that checks both should have nothing added to its answer: " + body[:500])
+        ok("ui_click by number: looked up, asked about, clicked with the number; nothing added to the answer")
+
+        # every request names its turn
+        runs = [r.get("run") for r in new.requests]
+        if not all(isinstance(x, str) and x for x in runs):
+            fail("every screen request should name its turn: %r" % runs)
+        if new.requests[before].get("run") != new.requests[before + 1].get("run"):
+            fail("a turn's find and click should name the same turn: %r" % runs)
+        before = len(new.requests)
+        chat(gport, "TWICE read then point")
+        two = new.requests[before:]
+        if len(two) != 2 or two[0].get("run") != two[1].get("run") or two[0].get("run") in runs:
+            fail("two calls in one turn share a run, and it is not an earlier turn's: %r then %r" % (runs, two))
+        ok("each request names its turn: one name for a turn's calls, another for the next turn")
+
+        # the desktop's takeover refusal is the tool's result
+        new.post("/v1/desktop/screen-auto", {"client": new.client, "on": True})
+        new.screen_answer = {"ok": False, "error": "The person took control: they used the mouse or keyboard "
+                             "on the desktop 1 s ago, while you were working on it, so this was not done. Stop here."}
+        body = chat(gport, "CLICK while the person is at the controls")
+        if "The person took control" not in body or "Stop here" not in body:
+            fail("the desktop's takeover refusal did not reach the model: " + body[:400])
+        ok("a desktop's refusal because the person took control reaches the model")
     finally:
         for d in desks:
             d.close()

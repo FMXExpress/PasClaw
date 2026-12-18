@@ -1325,7 +1325,7 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | POST | `/v1/agents/<n>/run` | give it a turn now |
 | GET | `/v1/agents/<n>/messages` | what it was told |
 | POST | `/v1/agents/supervise` | one supervision pass |
-| GET | `/v1/desktop/events` | SSE: board changes (`?passive=1`: a watcher, not a desktop; `?ui=1`: a desktop that answers the [screen tools](#the-agent-and-your-screen-firemonkey-client)) |
+| GET | `/v1/desktop/events` | SSE: board changes (`?passive=1`: a watcher, not a desktop; `?ui=1`: a desktop that answers the [screen tools](#the-agent-and-your-screen), with `&uicaps=point,numbers,takeover,changed` for what it does beyond the first three) |
 | POST | `/v1/desktop/screen/<id>` | a desktop's answer to a screen tool: `{"ok":true,"text":"..."}` or `{"ok":false,"error":"..."}` (404 when nothing waits on that id) |
 | POST | `/v1/desktop/screen-auto` | `{"client":"d1","on":true}` -- that desktop's **Agent clicks and typing** switch (404 for a desktop that does not offer its screen) |
 | GET | `/v1/desktop/config` | how apps are served (origin, isolation) |
@@ -1593,18 +1593,24 @@ per-project manifest reads.
 
 ---
 
-## The agent and your screen (FireMonkey client)
+<a id="the-agent-and-your-screen-firemonkey-client"></a>
 
-The agent can read the FireMonkey desktop's screen and work it the way you do: by the names of the controls, not by pixels. Three tools, offered only while a FireMonkey desktop is connected:
+## The agent and your screen
+
+The agent can read the desktop's screen and work it the way you do: by the names of the controls, not by pixels. Both desktops offer their screens, the FireMonkey one and the browser one at `/desktop`. Four tools, offered only while such a desktop is connected:
 
 - **`ui_tree`** lists every open window, frontmost first, and the controls in each one, one per line: role, name in quotes, position and size, plus a text box's value and flags such as `focused`, `selected`, `checked` or `disabled`. After the windows come the desktop's icons and the taskbar. `window` narrows the list to one window; the others keep their one line.
 - **`ui_click`** clicks a control by its name as `ui_tree` lists it. An exact name (ignoring case) wins over a part of one. `role` and `window` narrow the search, and `index` picks one of several matches; without it, several matches are an error that lists them. `double` double-clicks, which opens a desktop icon or a tree item. A window's title-bar buttons are listed as `titlebutton "Close"`, `"Minimize"` and `"Maximize"`, and clicking a window's own line brings it to the front.
 - **`ui_type`** replaces the text in an edit or a memo, or picks a choice in a drop-down list by its text. `submit` presses Enter afterwards.
+- **`ui_point`** highlights one control for a few seconds and clicks nothing. See [Pointing and picking by number](#pointing-and-picking-by-number).
 
-A click or typing answers with what it did and the screen a moment later, so the model sees the dialog its click opened:
+`ui_click`, `ui_type` and `ui_point` find a control the same way: by `name` (with `role`, `window` and `index` to narrow it), or by `number` from a numbered `ui_tree`.
+
+A click or typing answers with what it did, whether anything changed, and the screen a moment later, so the model sees the dialog its click opened:
 
 ```
 Clicked button "New Project..." in "PasClaw".
+The screen changed after it: 6 line(s) new or different, 1 gone. First: window "New Project" at 102,102 340x150 active
 
 window "New Project" at 102,102 340x150 active
   titlebutton "Close" at 420,104 20x18
@@ -1618,16 +1624,87 @@ window "Projects" at 50,50 380x460
 
 A text box with no name of its own is named by its prompt, its hint, or the label just before it, as the edit above is. The chat window's message box is named `Message`.
 
-**How a call travels.** The windows live in the desktop process and the agent's turn runs in the gateway, so each call is a round trip over the desktop's own event feed. The desktop subscribes with `?ui=1`. A tool call publishes a `screen_request` event naming that desktop and waits up to 20 seconds. The desktop walks its FireMonkey controls on the main thread, acts if it was asked to, and posts the answer to `/v1/desktop/screen/<id>`, which becomes the tool result. When several desktops offer their screens, the oldest connection answers. The tools are a live source on the tool registry, so they are listed exactly while such a desktop is connected. The browser desktop and Studio don't offer their screens.
+**How a call travels.** The windows live in the desktop process and the agent's turn runs in the gateway, so each call is a round trip over the desktop's own event feed. The desktop subscribes with `?ui=1`. A tool call publishes a `screen_request` event naming that desktop and the turn that asked (`"run"`), and waits up to 20 seconds. The desktop walks its controls (FireMonkey's, on the main thread; the page's elements in the browser), acts if it was asked to, and posts the answer to `/v1/desktop/screen/<id>`, which becomes the tool result. When several desktops offer their screens, the oldest connection answers; that includes a browser tab left open in the background. The tools are a live source on the tool registry, so they are listed exactly while such a desktop is connected. Studio doesn't offer its screen.
 
-**Asking first.** Reading the screen asks nobody. A click or typing changes something, so it asks you first with the gateway's usual permission question, which the desktop shows in **Needs you**. It looks before it asks:
+**What a desktop says it can do.** Beside `?ui=1` a desktop lists what it does beyond the first three tools: `&uicaps=point,numbers,takeover,changed`. Both desktops in this repository send all four. For one that sends none (a desktop built before 2026-12-18), the tools say so instead of pretending: `ui_point` and a numbered `ui_tree` answer that the desktop cannot do that and it is not asked to, and a click's answer ends with *(Not checked: this desktop does not say whether that changed anything, and does not pause when the person takes over the mouse or keyboard.)*
+
+### Pointing and picking by number
+
+Two ways for the agent to show you which control it means, and for you to choose one.
+
+**`ui_point`** draws a ring round one control for 3 seconds. Nothing is clicked and nobody is asked, because nothing changes. In the browser desktop its answer also says when something else is in front of the control.
+
+**`ui_tree` with `numbered: true`** writes a number before each control that can be clicked or typed into, and the desktop draws the same number in a small badge on that control's corner:
+
+```
+window "Bench" at 420,120 380x220 active
+  [1] titlebutton "Minimize" at 716,124 24x16
+  [2] titlebutton "Maximize" at 742,124 24x16
+  [3] titlebutton "Close" at 768,124 24x16
+  text "Count: 0" at 433,165 354x19
+  [4] button "Count" at 433,186 67x24
+  [5] button "Dead" at 502,186 60x24
+  [6] edit "Name" at 433,212 220x31 value=""
+Numbered 1 to 6, and the same numbers are drawn on the desktop beside each control. ui_click, ui_type and ui_point take "number" in place of "name". A number holds while its control is still there.
+```
+
+So you can say "click 4", and the agent calls `ui_click` with `{"number": 4}`. Windows, areas, plain text, disabled controls, and what is yours alone (Needs you, the **Agent clicks and typing** row) get no number.
+
+A number belongs to the control it was drawn on. It still works when other things on the screen move or change. It is refused, and nothing is clicked, once that control is gone, has been replaced by another (even one with the same name), or is listed under another name:
+
+```
+Number 5 is stale: the control it was drawn on (button "Dead" in "Bench") is gone, or is not that control any more. Nothing was done. Call ui_tree with "numbered": true again and use the new numbers.
+```
+
+A click by number answers with the screen numbered again, and the badges are redrawn to match. A click by name takes the badges down. Left alone, the badges go after two minutes; the numbers themselves stay good until the next numbering.
+
+### When you take the mouse
+
+While a turn is working the screen, your own mouse press or key on the desktop stops it: the turn's next `ui_click` or `ui_type` is not done, and answers
+
+```
+The person took control: they used the mouse or keyboard on the desktop 1 s ago, while you were working on it, so this was not done. Stop here. Tell them what you were about to do and ask whether to go on; the screen may no longer be as you read it. Clicks and typing stay paused until they have left the desktop alone for 4 s (about 3 s from now).
+```
+
+The rules, which both desktops share (`PasClaw.Client.Screen`):
+
+- The pause lasts until you have left the mouse and keyboard alone for 4 seconds. Each press starts the 4 seconds again.
+- The first click after your input is refused even when it comes later than that, once, so the model always hears that you were there.
+- Only input *after the turn began working the screen* counts. The click or the Enter that sent your message is before the turn's first screen call, so it pauses nothing. A new message starts a new turn, which starts clean.
+- Answering the question a click asks ([Asking first](#asking-first), below) is not taking over: from the lookup until that turn's next screen call, your input is not counted.
+- Reading (`ui_tree`) and pointing are never paused.
+
+How the desktop tells your input from the agent's:
+
+- **Browser.** By `event.isTrusted`. The browser sets it only on events that came from a device; nothing a script dispatches can carry it, and a script's dispatch is all the tools ever do. Mouse presses, keys, wheel and touch are watched in the capture phase on `window`. A press inside an app's frame never reaches the page; the focus moving into the frame does, and counts.
+- **FireMonkey.** By where the event comes in. Every real mouse press and key reaches the form's `MouseDown` and `KeyDown`. The tools never go through those: they call the control's own `Click` and `KeyDown`.
+
+### Did the click do anything
+
+After a click or typing the desktop waits 0.4 seconds, reads the screen again, and compares it with the screen from just before, line by line: windows, controls, values, check marks, selection and focus. The answer's second line says which it was:
+
+```
+The screen changed after it: 1 line(s) new or different, 1 gone. First: text "Count: 1" at 433,165 354x19
+```
+
+```
+Nothing on the screen changed after it: no window, control, value or focus is different. It may have done nothing -- do not go on as if it worked.
+```
+
+Bringing the control's window to the front happens before the "before" is read, so it is not counted as the click's doing.
+
+The browser desktop also watches the page itself during that wait, for text the list does not carry, and then says *The controls listed are the same, but the page changed after it*. It leaves out what repaints on its own (a chat's transcript while it streams, the Log window, the clock), so a reply arriving is not taken for the click's effect.
+
+### Asking first
+
+Reading the screen and pointing ask nobody. A click or typing changes something, so it asks you first with the gateway's usual permission question, which the desktop shows in **Needs you**. It looks before it asks:
 
 1. The gateway asks the desktop to *find* the control, without touching it.
 2. A name that finds nothing or several things goes straight back to the agent, and you're not asked.
 3. Otherwise the question names the one control found, even when the agent typed only part of its name: *An agent wants to click button "OK" in "New Project" on your desktop.*
 4. Allowed, the click carries that control's line, and the desktop refuses it if the name finds something else by then.
 
-**Allow for this session** stops the questions for that chat. To stop them for good, set **Agent clicks and typing** in the desktop's Menu to **allowed**. It is off by default (**ask first**), saved in `desktop.ini`, and sent to the gateway each time the desktop connects. A permissions rule for `ui_click` or `ui_type` answers in advance: `allow` skips the question, and `ask` asks at the tool loop's gate, before the lookup.
+**Allow for this session** stops the questions for that chat. To stop them for good, set **Agent clicks and typing** in the desktop's Menu to **allowed**. It is off by default (**ask first**), saved in `desktop.ini` (in the browser, in that browser's local storage), and sent to the gateway each time the desktop connects. A permissions rule for `ui_click` or `ui_type` answers in advance: `allow` skips the question, and `ask` asks at the tool loop's gate, before the lookup.
 
 What the desktop refuses, asked or not, whatever the switch says:
 
@@ -1635,18 +1712,31 @@ What the desktop refuses, asked or not, whatever the switch says:
 - **Anything in Needs you**, refused at the lookup, so you're not asked about a click that would be refused anyway.
 - **The Agent clicks and typing row itself**, so only you can stop the asking.
 
+The browser desktop keeps the same three. A click on anything in Needs you, on the taskbar's **Needs you** button or on the switch's row is refused at the lookup. And the page will not send a permission answer, a decision, a verdict or the switch while the last click or key on it was the agent's, whichever window the click came through; your next real click lifts that.
+
 A call made outside the tool loop, for example through PasClaw's MCP server, has nobody to ask, so it is refused unless the switch says allowed.
 
 **Data first.** The tools are for what only the screen has: a dialog, an app window, what you are looking at. Projects, tasks and apps are quicker and surer through their own tools, and the tool descriptions say so.
 
 **Limits.** An app built as a web page runs in a browser view, and its contents are not FireMonkey controls, so it is listed as one `browser` line. A list or tree shows its rows, including ones scrolled out of view, and an answer stops at 300 lines. Use `window` to read one window in full.
 
-Tests: `make test-client-screen` checks the list text and find-by-name. `make test-screen-tools-e2e` runs the real gateway with a scripted model and a fake desktop on the feed. It checks that the tools appear only while a desktop offers its screen, and the round trip. It checks that a click looks before it asks: a name that finds nothing is not asked about, and a found one is asked about by its line, then denied, then allowed and sent with that line. It also checks the switch, a desktop's error reaching the model, and that the tools go away when the desktop disconnects. The FireMonkey half was run under Wine against the real gateway:
+**The browser desktop's list.** The same text, made from the page: buttons, links, fields, check boxes, drop-down lists, and any element something listens for clicks on (a row, a desktop icon, a menu entry), which the page notes as listeners are added. After the windows come the `Desktop`, `Projects` (the dock), `Menu` (while open) and `Taskbar` areas. Plain text is listed as `text`, at most 30 lines a window, so a long transcript does not crowd out the controls. A password field's value is never listed. An app's frame is one `frame` line: its page is another origin and the tools cannot reach inside it, and a click on it is refused. What the tools click is the element's `click`; they press no mouse button, so nothing is dragged.
+
+**What is not covered.**
+
+- The FireMonkey desktop's numbers and ring are drawn where the controls were when they were numbered; they do not follow a window that is then moved. The browser's do. In FireMonkey a `ui_point` also takes the numbers off the glass (the numbering itself stays good).
+- FireMonkey's own pop-up forms (a drop-down list's, a menu's) are separate forms, and input there is not seen as yours.
+- In the browser, further input inside an app's frame after the first press is not seen.
+- The change check compares what the list carries (and, in the browser, the page). A click whose only effect is somewhere else — a file written, a request sent — reads as "nothing changed".
+
+Tests: `make test-client-screen` checks the list text and find-by-name, the numbered list and when a number is stale (by control, and by list for a desktop that names no controls), the changed-or-not sentence, and the takeover rules with the clock passed in. `make test-desktop-screen-e2e` runs the real gateway, a scripted model and `/desktop` in headless Chromium, where Playwright's mouse is the person (Chromium marks its events trusted, as it does a device's). It checks that `ui_point` rings one control and clicks nothing; that a numbered `ui_tree`'s numbers are the badges on the page, each on the control the answer names; that a click by number clicks that control; that a number stays on its control when the list shifts and is refused once the control is replaced or renamed; that a click which changed nothing says so; that a real click during a turn refuses the turn's next two clicks and the one after the quiet period goes through; that a click from before the turn pauses nothing; that answering in Needs you neither pauses the click nor makes its number stale; that Needs you, the switch's row and your answers are refused; and that the tools' own Enter and clicks are not taken for yours. Needs node with Playwright, and skips without them. `make test-screen-tools-e2e` runs the real gateway with a scripted model and a fake desktop on the feed. It checks that the tools appear only while a desktop offers its screen, and the round trip. It checks that a click looks before it asks: a name that finds nothing is not asked about, and a found one is asked about by its line, then denied, then allowed and sent with that line. It also checks the switch, a desktop's error reaching the model, and that the tools go away when the desktop disconnects; that a desktop which lists no `uicaps` is not asked to point or number and has the *Not checked* line added to its click; and that one which lists them gets `ui_point`, `numbered`, `number` and each turn's `run`. The FireMonkey half was run under Wine against the real gateway:
 
 - A scripted model read the screen, opened the Menu, clicked **New Project...**, typed a name and clicked **OK**. Each step was asked and allowed, and the project was made.
 - The desktop refused the agent's click on **Agent clicks and typing**. After that row was set to allowed with the mouse, the next clicks asked nothing.
 - With every question allowed, the agent opened a submitted task, clicked **Accept**, then **Yes**. The **Yes** was refused, the dialog closed, and the task stayed in review.
 - A click on a name that wasn't there came back to the agent without a question.
+
+The 2026-12-18 additions to the FireMonkey desktop were built for Win64 with Delphi 13 and run once the same way (Wine, Xvfb, a scripted model), by hand, with no test in the repository behind it: a numbered `ui_tree` drew 23 badges on the controls it numbered; `ui_point` drew its ring; a click by number closed the window it named and said what changed; number 999 was refused; and after a real X11 mouse click sent with `xdotool` the turn's next click answered *The person took control*, and the one 4.6 seconds later went through. Not run on the FireMonkey desktop: a stale number, a click that changes nothing, typing, the question-then-click path with numbers, a real key press, and anything on Windows itself or macOS.
 
 ## One command, many screens
 

@@ -1,17 +1,35 @@
 (*
   PasClaw.Desktop.Screen - the agent reads and works the desktop's screen.
 
-  Three tools: ui_tree lists every open window on the PasClaw desktop and
+  Four tools: ui_tree lists every open window on the PasClaw desktop and
   the controls in it, one line each (role, name, position and size, a text
   box's value); ui_click clicks one of them by name; ui_type types into a
-  text box. The same shape as a screen reader's view of a window, and as
-  olo's `olo-screen tree` / `click --name`.
+  text box; ui_point highlights one for a moment and clicks nothing. The
+  same shape as a screen reader's view of a window, and as olo's
+  `olo-screen tree` / `click --name`.
+
+  Three things keep the person in the picture, each done by the desktop
+  (PasClaw.Client.Screen has the rules) and each something a desktop says
+  it does on connect (&uicaps=). For one that does not, the tool says so
+  rather than pretend:
+
+    numbers   ui_tree {"numbered":true} writes [n] before each control
+              and the desktop draws the same n beside it; a click, typing
+              or pointing may then give "number" for "name". A number
+              whose control has since gone or changed is refused.
+    takeover  every request carries "run", the turn asking. When the
+              person uses the mouse or keyboard while that turn is working
+              the screen, its next click or typing is refused, and stays
+              refused until they have been quiet for a few seconds.
+    changed   a click's answer says whether anything on the screen is
+              different after it.
 
   The windows live in the desktop process, not here, so a tool call is a
   round trip over the desktop's own event feed:
 
     1. the tool publishes {"type":"screen_request","id":...,"client":...,
-       "do":"tree"|"click"|"type","args":{...}} on /v1/desktop/events;
+       "run":...,"do":"tree"|"find"|"click"|"type"|"point","args":{...}}
+       on /v1/desktop/events;
     2. the desktop named by "client" walks its controls (FMX's Children),
        acts if asked, and POSTs the answer to /v1/desktop/screen/<id>;
     3. ScreenAnswer wakes the waiting call, whose result is that answer.
@@ -19,8 +37,8 @@
   Offered only while a desktop that can answer is connected: a desktop
   says so on connect (GET /v1/desktop/events?ui=1), and ScreenTools is a
   live source on the registry, so the tools are in a request's tool list
-  exactly then. Only the native desktop says so; the browser desktop and
-  Studio do not.
+  exactly then. The native desktop and the browser desktop say so; Studio
+  does not.
 
   Reading asks nobody. A click or typing changes the screen, so it asks
   the person first, with the permission question the gateway already
@@ -53,6 +71,7 @@ const
   ScreenToolTree  = 'ui_tree';
   ScreenToolClick = 'ui_click';
   ScreenToolType  = 'ui_type';
+  ScreenToolPoint = 'ui_point';
 
   { How long a call waits for the desktop to answer. A desktop answers in
     well under a second; one that does not is hung or gone. }
@@ -63,7 +82,7 @@ const
    registries. *)
 procedure RegisterScreenTools(Reg: TToolRegistry);
 
-{ The live source itself: the three tools while DesktopScreenClient is
+{ The live source itself: the four tools while DesktopScreenClient is
   someone, else nothing. Public for tests. }
 function ScreenTools: TToolList;
 
@@ -88,7 +107,8 @@ uses
   PasClaw.JSON,
   PasClaw.Permissions,      { Decide / ResourceOf: has a rule spoken? }
   PasClaw.Tools.ToolLoop,   { DispatchAskOperator: the question, once found }
-  PasClaw.Desktop.Events;
+  PasClaw.Desktop.Events,
+  PasClaw.Client.Screen;    { ScreenCap*: what a desktop says it does }
 
 type
   TScreenPending = class
@@ -131,6 +151,24 @@ begin
   if Obj = nil then Exit;
   try
     Result := Trim(Obj.GetStr(Key, ''));
+  finally
+    Obj.Free;
+  end;
+end;
+
+function ArgInt(const ArgsJSON, Key: string): Integer;
+var
+  Obj: TJsonObject;
+begin
+  Result := 0;
+  try
+    Obj := TJsonObject.Parse(ArgsJSON);
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    Result := Integer(Obj.GetInt(Key, 0));
   finally
     Obj.Free;
   end;
@@ -208,6 +246,7 @@ begin
   try
     PublishRaw('{"type":"screen_request","id":"' + JsonEscape(Id) +
                '","client":"' + JsonEscape(Client) +
+               '","run":"' + JsonEscape(CurrentDispatchTurnId) +
                '","do":"' + JsonEscape(Verb) +
                '","args":' + ArgsObject(ArgsJSON) + '}');
     if P.Event.WaitFor(Cardinal(WaitMs)) <> wrSignaled then
@@ -317,6 +356,60 @@ begin
   Result := Decide(ToolName, ResourceOf(ToolName, ArgsJSON)).Effect = peNone;
 end;
 
+{ Does the desktop the tools act on say it does Cap (its &uicaps=)? }
+function Can(const Cap: string): Boolean;
+begin
+  Result := DesktopScreenCan(DesktopScreenClient, Cap);
+end;
+
+(* A control is named by "name", or by "number" from a numbered ui_tree.
+   False with the error when neither is given, or the desktop gives out
+   no numbers. *)
+function TargetGiven(const ToolName, ArgsJSON: string; out ErrMsg: string): Boolean;
+begin
+  Result := False;
+  ErrMsg := '';
+  if ArgInt(ArgsJSON, 'number') > 0 then
+  begin
+    if not Can(ScreenCapNumbers) then
+    begin
+      ErrMsg := 'The connected desktop gives out no numbers, so "number" ' +
+                'means nothing to it and nothing was done. Give "name": the ' +
+                'control''s name as ui_tree lists it.';
+      Exit;
+    end;
+    Exit(True);
+  end;
+  if ArgOf(ArgsJSON, 'name') = '' then
+  begin
+    ErrMsg := ToolName + ' needs "name" (the control''s name as ui_tree lists ' +
+              'it) or "number" (from ui_tree with "numbered": true).';
+    Exit;
+  end;
+  Result := True;
+end;
+
+(* What an older desktop leaves unchecked, said after its answer to a
+   click or typing so the model does not take silence for "it worked" or
+   for "nobody else is at the controls". '' for a desktop that does both. *)
+function UncheckedNote: string;
+var
+  NoChanged, NoTakeover: Boolean;
+begin
+  Result := '';
+  NoChanged := not Can(ScreenCapChanged);
+  NoTakeover := not Can(ScreenCapTakeover);
+  if NoChanged and NoTakeover then
+    Result := 'this desktop does not say whether that changed anything, and ' +
+              'does not pause when the person takes over the mouse or keyboard'
+  else if NoChanged then
+    Result := 'this desktop does not say whether that changed anything'
+  else if NoTakeover then
+    Result := 'this desktop does not pause when the person takes over the ' +
+              'mouse or keyboard';
+  if Result <> '' then Result := #10#10 + '(Not checked: ' + Result + '.)';
+end;
+
 (* A click or typing. Asked, it looks first: the desktop finds the control
    without touching it, and a name that finds nothing or several things
    goes back to the agent with nobody bothered. Found, the question names
@@ -328,9 +421,13 @@ var
 begin
   Result := '';
   ErrMsg := '';
+  if not TargetGiven(ToolName, ArgsJSON, ErrMsg) then Exit;
   if not NeedsAsk(ToolName, ArgsJSON) then
   begin
-    if not ScreenRequest(Verb, ArgsJSON, Result, ErrMsg) then Result := '';
+    if ScreenRequest(Verb, ArgsJSON, Result, ErrMsg) then
+      Result := Result + UncheckedNote
+    else
+      Result := '';
     Exit;
   end;
   (* Only a call that came round the tool loop has someone to ask. PasClaw's
@@ -358,24 +455,41 @@ begin
     Result := Refusal;
     Exit;
   end;
-  if not ScreenRequest(Verb, WithMember(ArgsJSON, 'expect', Found), Result, ErrMsg) then
+  if ScreenRequest(Verb, WithMember(ArgsJSON, 'expect', Found), Result, ErrMsg) then
+    Result := Result + UncheckedNote
+  else
     Result := '';
 end;
 
 function Tool_UITree(const ArgsJSON: string; out ErrMsg: string): string;
 begin
   Result := '';
+  if ArgBool(ArgsJSON, 'numbered') and not Can(ScreenCapNumbers) then
+  begin
+    ErrMsg := 'The connected desktop does not draw numbers on its controls, ' +
+              'so nothing was numbered. Call ui_tree without "numbered" and ' +
+              'name the control instead.';
+    Exit;
+  end;
   if not ScreenRequest('tree', ArgsJSON, Result, ErrMsg) then Result := '';
+end;
+
+function Tool_UIPoint(const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  Result := '';
+  if not Can(ScreenCapPoint) then
+  begin
+    ErrMsg := 'The connected desktop cannot highlight a control (it does not ' +
+              'support ui_point), so nothing was shown. Name the control to ' +
+              'the person in words instead.';
+    Exit;
+  end;
+  if not TargetGiven(ScreenToolPoint, ArgsJSON, ErrMsg) then Exit;
+  if not ScreenRequest('point', ArgsJSON, Result, ErrMsg) then Result := '';
 end;
 
 function Tool_UIClick(const ArgsJSON: string; out ErrMsg: string): string;
 begin
-  Result := '';
-  if ArgOf(ArgsJSON, 'name') = '' then
-  begin
-    ErrMsg := 'ui_click needs "name": the control''s name as ui_tree lists it.';
-    Exit;
-  end;
   Result := Act(ScreenToolClick, 'click', ArgsJSON, ErrMsg);
 end;
 
@@ -385,11 +499,7 @@ var
   HasText: Boolean;
 begin
   Result := '';
-  if ArgOf(ArgsJSON, 'name') = '' then
-  begin
-    ErrMsg := 'ui_type needs "name": the text box''s name as ui_tree lists it.';
-    Exit;
-  end;
+  if not TargetGiven(ScreenToolType, ArgsJSON, ErrMsg) then Exit;
   HasText := False;
   try
     Obj := TJsonObject.Parse(ArgsJSON);
@@ -421,7 +531,11 @@ const
       '(its title, or part of it)."},' +
     '"index":{"type":"integer","description":"Which of several matches, 1 = ' +
       'the first in ui_tree''s order. Without it, several matches are an ' +
-      'error that lists them."}';
+      'error that lists them."},' +
+    '"number":{"type":"integer","description":"Instead of a name: the ' +
+      'control''s number from the last ui_tree with numbered: true, the one ' +
+      'drawn beside it on the desktop -- what the person means by \"click ' +
+      '2\". Refused if that control has gone or changed since."}';
 
   TreeDesc =
     'Read the PasClaw desktop''s screen as text: each open window, then the ' +
@@ -432,29 +546,44 @@ const
   TreeSchema =
     '{"type":"object","properties":{"window":{"type":"string",' +
     '"description":"Only this window''s controls (its title, or part of ' +
-    'it). Leave it out for every window."}}}';
+    'it). Leave it out for every window."},' +
+    '"numbered":{"type":"boolean","description":"Number the controls: [n] ' +
+    'before each one here, and the same n drawn beside it on the desktop, ' +
+    'so the person can pick one by number and ui_click can take ' +
+    '\"number\"."}}}';
+
+  PointDesc =
+    'Show the person which control you mean: highlights one control on the ' +
+    'PasClaw desktop for a few seconds, found as ui_click finds it, and ' +
+    'clicks nothing. Use it before a click that matters, or to ask "this ' +
+    'one?".';
+  PointSchema =
+    '{"type":"object","properties":{' + TargetProps + '}}';
 
   ClickDesc =
     'Click a control on the PasClaw desktop, found by its name as ui_tree ' +
     'lists it. double: a double click, which opens a desktop icon or a ' +
     'tree item. Asks the person first, unless they let agents use the ' +
-    'screen. Returns the screen after the click.';
+    'screen. Says whether anything changed, then returns the screen after ' +
+    'the click: when nothing changed, do not go on as if it worked. ' +
+    'Refused while the person is using the mouse or keyboard themselves: ' +
+    'stop then, and ask them.';
   ClickSchema =
     '{"type":"object","properties":{' + TargetProps + ',' +
-    '"double":{"type":"boolean","description":"A double click."}},' +
-    '"required":["name"]}';
+    '"double":{"type":"boolean","description":"A double click."}}}';
 
   TypeDesc =
     'Type into a text box on the PasClaw desktop, found by name as ' +
     'ui_click finds a control. Replaces what is in it. submit: press Enter ' +
     'after. Asks the person first, unless they allowed agent clicks and typing. ' +
-    'Returns the screen after.';
+    'Says whether anything changed, then returns the screen after. Refused ' +
+    'while the person is using the mouse or keyboard themselves.';
   TypeSchema =
     '{"type":"object","properties":{' + TargetProps + ',' +
     '"text":{"type":"string","description":"What to type; \"\" clears ' +
       'it."},' +
     '"submit":{"type":"boolean","description":"Press Enter after typing."}},' +
-    '"required":["name","text"]}';
+    '"required":["text"]}';
 
 function MakeTool(const Name, Desc, Schema: string; H: TToolHandler;
   Cat: TToolCategory): TTool;
@@ -473,10 +602,11 @@ function ScreenTools: TToolList;
 begin
   Result := nil;
   if DesktopScreenClient = '' then Exit;
-  SetLength(Result, 3);
+  SetLength(Result, 4);
   Result[0] := MakeTool(ScreenToolTree, TreeDesc, TreeSchema, Tool_UITree, tcReadOnly);
   Result[1] := MakeTool(ScreenToolClick, ClickDesc, ClickSchema, Tool_UIClick, tcMutating);
   Result[2] := MakeTool(ScreenToolType, TypeDesc, TypeSchema, Tool_UIType, tcMutating);
+  Result[3] := MakeTool(ScreenToolPoint, PointDesc, PointSchema, Tool_UIPoint, tcReadOnly);
 end;
 
 procedure RegisterScreenTools(Reg: TToolRegistry);
