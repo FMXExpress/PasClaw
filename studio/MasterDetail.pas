@@ -5124,12 +5124,13 @@ var
   LogMemo: TMemo;
   MemoryTab: TTabItem;
   MemoryTabs: TTabControl;
+  NativeBar: TLayout;
+  NavHost: TLayout;
+  SessionButtons: TLayout;
   SettingsBody: TLayout;
   NavItem: TListBoxItem;
   NavIdx: Integer;
   Row: TLayout;
-  NavHost: TLayout;
-  SessionButtons: TLayout;
   ActionRow: TLayout;
   SettingsTab: TTabItem;
   SettingsTabs: TTabControl;
@@ -5575,6 +5576,165 @@ begin
   EndpointBar := BuildEndpointTab('logs', 'Logs', '/v1/logs',
     'The gateway''s live log. Pick levels, filter, pause; Clear empties this view only.');
 
+  NativeBar := TLayout.Create(Self);
+  NativeBar.Parent := EndpointBar.Parent;
+  NativeBar.Align := TAlignLayout.Top;
+  NativeBar.Height := ROW_BAR;
+  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Clear';
+  Btn.Hint := 'Empty this view; the gateway keeps its own log';
+  Btn.OnClick := LogsClearClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the lines shown';
+  Btn.OnClick := LogsCopyClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Latest';
+  Btn.Hint := 'Jump to the newest line and keep following';
+  Btn.OnClick := LogsLatestClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FLogsPauseButton := TButton.Create(Self);
+  FLogsPauseButton.Parent := NativeBar;
+  FLogsPauseButton.Align := TAlignLayout.Right;
+  FLogsPauseButton.Width := BTN_W_S;
+  FLogsPauseButton.Text := 'Pause';
+  FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  FLogsPauseButton.OnClick := LogsPauseClick;
+  SetControlMargins(FLogsPauseButton, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Stop';
+  Btn.Hint := 'Close the stream (Tail opens it again)';
+  Btn.TagString := 'stop';
+  Btn.OnClick := LogsClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := NativeBar;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Tail';
+  Btn.Hint := 'Open the stream';
+  Btn.TagString := 'start';
+  Btn.OnClick := LogsClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  { Live, Paused · 12 new, Stopped, or why the stream is down. }
+  FLogsStatusLabel := TLabel.Create(Self);
+  FLogsStatusLabel.Parent := NativeBar;
+  FLogsStatusLabel.Align := TAlignLayout.Client;
+  FLogsStatusLabel.Height := H_INPUT;
+  FLogsStatusLabel.Text := 'Not connected';
+  FLogsStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogsStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsStatusLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FLogsStatusLabel, GAP_S, 0, GAP_S, GAP_XS);
+
+  { Levels (with their counts), the filter, follow. }
+  NativeBar := TLayout.Create(Self);
+  NativeBar.Parent := EndpointBar.Parent;
+  NativeBar.Align := TAlignLayout.Top;
+  NativeBar.Height := ROW_FORM;
+  SetControlMargins(NativeBar, GAP_M, 0, GAP_M, GAP_S);
+
+  FLogsFollowCheck := TCheckBox.Create(Self);
+  FLogsFollowCheck.Parent := NativeBar;
+  FLogsFollowCheck.Align := TAlignLayout.Right;
+  FLogsFollowCheck.Width := 76;
+  FLogsFollowCheck.Text := 'Follow';
+  FLogsFollowCheck.Hint := 'Keep the newest line in view';
+  FLogsFollowCheck.IsChecked := True;
+  SetControlMargins(FLogsFollowCheck, GAP_S, 0, 0, 0);
+
+  FLogsCountLabel := TLabel.Create(Self);
+  FLogsCountLabel.Parent := NativeBar;
+  FLogsCountLabel.Align := TAlignLayout.Right;
+  FLogsCountLabel.Width := 170;
+  FLogsCountLabel.Text := '';
+  FLogsCountLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FLogsCountLabel.TextSettings.HorzAlign := TTextAlign.Trailing;
+  FLogsCountLabel.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FLogsCountLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FLogsCountLabel, GAP_S, 0, 0, 0);
+
+  for I := 0 to 3 do
+  begin
+    FLogsLevelChecks[I] := TCheckBox.Create(Self);
+    FLogsLevelChecks[I].Parent := NativeBar;
+    FLogsLevelChecks[I].Align := TAlignLayout.Left;
+    FLogsLevelChecks[I].Width := 104;
+    FLogsLevelChecks[I].IsChecked := True;
+    FLogsLevelChecks[I].OnChange := LogsFilterChange;
+    SetControlMargins(FLogsLevelChecks[I], 0, 0, GAP_XS, 0);
+  end;
+  FLogsLevelChecks[0].Text := 'Error';
+  FLogsLevelChecks[1].Text := 'Warn';
+  FLogsLevelChecks[2].Text := 'Info';
+  FLogsLevelChecks[3].Text := 'Debug';
+  FLogsLevelChecks[3].Hint := 'Debug lines come only when gateway.log_level is debug';
+
+  FLogsFilterEdit := TEdit.Create(Self);
+  FLogsFilterEdit.Parent := NativeBar;
+  FLogsFilterEdit.Align := TAlignLayout.Client;
+  FLogsFilterEdit.TextPrompt := 'Filter the lines';
+  FLogsFilterEdit.OnChangeTracking := LogsFilterChange;
+  SetControlMargins(FLogsFilterEdit, GAP_S, 0, 0, 0);
+
+  FLogsReplayTimer := TTimer.Create(Self);
+  FLogsReplayTimer.Interval := 800;
+  FLogsReplayTimer.Enabled := False;
+  FLogsReplayTimer.OnTimer := LogsFlushReplay;
+
+  FLogsRetryTimer := TTimer.Create(Self);
+  FLogsRetryTimer.Enabled := False;
+  FLogsRetryTimer.OnTimer := LogsRetryTick;
+
+  if FPaneMemos.TryGetValue('logs', LogMemo) then
+  begin
+    LogMemo.Parent := EndpointBar.Parent;
+    LogMemo.Align := TAlignLayout.Client;
+    LogMemo.Visible := True;
+    LogMemo.ReadOnly := True;
+    LogMemo.WordWrap := False;
+    LogMemo.Lines.Clear;
+    SetControlMargins(LogMemo, GAP_M, 0, GAP_M, 10);
+  end;
+
+  EndpointBar := BuildEndpointTab('stats', 'Stats', '/v1/stats',
+    'Tokens, turns and tool calls the gateway has counted, by provider and by model.');
+  BuildStatsPanel(EndpointBar.Parent);
+
+  EndpointBar := BuildEndpointTab('checkpoints', 'Checkpoints',
+    '/v1/checkpoints',
+    'File snapshots taken each turn of the open chat. Undo, Redo and Restore rewind the workspace.');
+  BuildCheckpointPanel(EndpointBar.Parent);
+
+  EndpointBar := BuildEndpointTab('relay', 'Relay', '/v1/relay/status',
+    'Workers that run models on their own hardware and pull this gateway''s requests.');
+  BuildRelayPanel(EndpointBar.Parent);
+
+  EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
+    'The gateway connection, model providers, and every config setting under Advanced.');
+
   (* The web UI's Settings: the sections down the left, one page at a
      time beside them. The four buttons that sat in a row above the tabs
      under "Workspace backup" (Voice, Onboard, Import ZIP, Save ZIP -- only
@@ -5691,6 +5851,7 @@ begin
   AddSettingsCard(SettingsTab, 'Setup',
     'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
   AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
