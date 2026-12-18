@@ -42,6 +42,8 @@ uses
 const
   STTEngineWhisper   = 'whisper';
   STTEngineReplicate = 'replicate';
+  STTEngineSherpa    = 'sherpa';     { Parakeet and Moonshine, on this computer }
+  STTEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-faster-whisper }
   STTEngineOff       = 'off';
   STTDefaultModel    = 'base.en';
   STTReplicateModel  = 'vaibhavs10/incredibly-fast-whisper';
@@ -59,6 +61,7 @@ type
     RuntimeOk:    Boolean;   { the ONNX Runtime loads }
     HasKey:       Boolean;   { a Replicate key is there }
     Language:     string;
+    SherpaModel:  string;    { the Parakeet or Moonshine model that is downloaded, '' when none }
   end;
 
 { What would listen right now, and if nothing would, why. Home is
@@ -107,6 +110,8 @@ uses
   {$ENDIF}
   LocalVector.OrtProvision,
   PasClaw.TTS,                  { the Replicate key and address }
+  PasClaw.Sherpa,
+  PasClaw.Wyoming,
   PasClaw.Whisper;
 
 type
@@ -204,6 +209,9 @@ end;
 function STTStatusOf(const S: TSTTConfig; const T: TTTSConfig; const Home: string): TSTTStatus;
 var
   TS: TTTSStatus;
+  WHost: string;
+  WPort: Integer;
+  HasWyoming: Boolean;
 begin
   Result := Default(TSTTStatus);
   Result.Setting := LowerCase(Trim(S.Engine));
@@ -221,10 +229,41 @@ begin
     Exit;
   end;
   if (Result.Setting <> '') and (Result.Setting <> STTEngineWhisper) and
-     (Result.Setting <> STTEngineReplicate) then
+     (Result.Setting <> STTEngineReplicate) and (Result.Setting <> STTEngineSherpa) and
+     (Result.Setting <> STTEngineWyoming) then
   begin
     Result.Reason := 'This PasClaw has no speech-to-text engine called "' +
-      Result.Setting + '" (it has: whisper, replicate).';
+      Result.Setting + '" (it has: whisper, sherpa, wyoming, replicate).';
+    Exit;
+  end;
+  HasWyoming := WyomingParseAddress(S.Wyoming, WyomingDefaultSTTPort, WHost, WPort);
+  if Result.Setting = STTEngineWyoming then
+  begin
+    if not HasWyoming then
+    begin
+      if Trim(S.Wyoming) = '' then
+        Result.Reason := 'Speech to text through a Wyoming server needs its address ' +
+          '(host:port): add it in setup (Voice).'
+      else
+        Result.Reason := '"' + Trim(S.Wyoming) + '" is not a Wyoming server address (host:port).';
+      Exit;
+    end;
+    Result.Engine := STTEngineWyoming;
+    Result.Available := True;
+    Exit;
+  end;
+  if SherpaRuntimePresent(Home) then
+    Result.SherpaModel := SherpaPickModel(Home, S.SherpaModel);
+  if Result.Setting = STTEngineSherpa then
+  begin
+    if Result.SherpaModel = '' then
+    begin
+      Result.Reason := 'No Parakeet or Moonshine model is downloaded yet: download ' +
+        'one in setup (Voice), or choose another engine.';
+      Exit;
+    end;
+    Result.Engine := STTEngineSherpa;
+    Result.Available := True;
     Exit;
   end;
 
@@ -248,6 +287,20 @@ begin
     end;
   end;
 
+  { automatic: a Wyoming server someone gave the address of is next }
+  if (Result.Setting = '') and HasWyoming then
+  begin
+    Result.Engine := STTEngineWyoming;
+    Result.Available := True;
+    Exit;
+  end;
+  { then a Parakeet or Moonshine model downloaded on purpose }
+  if (Result.Setting = '') and (Result.SherpaModel <> '') then
+  begin
+    Result.Engine := STTEngineSherpa;
+    Result.Available := True;
+    Exit;
+  end;
   if Result.HasKey then
   begin
     Result.Engine := STTEngineReplicate;
@@ -258,14 +311,14 @@ begin
     Result.Reason := 'Speech to text on Replicate needs a Replicate API key: add one in ' +
       'setup, or set REPLICATE_API_TOKEN where PasClaw runs.'
   else
-    Result.Reason := 'Speech to text needs a Whisper model (download one in setup, under ' +
-      'Voice) or a Replicate API key.';
+    Result.Reason := 'Speech to text needs a Whisper model or another that runs here ' +
+      '(download one in setup, under Voice), or a Replicate API key.';
 end;
 
 function STTStatusJSON(const S: TSTTConfig; const T: TTTSConfig; const Home: string): string;
 var
   St: TSTTStatus;
-  O, M, D: TJsonObject;
+  O, M, D, Sh: TJsonObject;
   A: TJsonArray;
   I: Integer;
 begin
@@ -281,7 +334,10 @@ begin
     O.PutBool('runtime_ok',    St.RuntimeOk);
     O.PutBool('has_key',       St.HasKey);
     O.PutStr ('language',      St.Language);
-    if St.Engine = STTEngineReplicate then
+    O.PutStr('wyoming', Trim(S.Wyoming));
+    if St.Engine = STTEngineWyoming then
+      O.PutStr('sends_to', 'the Wyoming server at ' + Trim(S.Wyoming))
+    else if St.Engine = STTEngineReplicate then
       O.PutStr('sends_to', 'Replicate (' + STTReplicateModel + ')')
     else
       O.PutStr('sends_to', '');
@@ -296,8 +352,16 @@ begin
       A.AddObject(M);
     end;
     O.PutArray('models', A);
+    { Parakeet and Moonshine: the one in use, what is downloaded or downloading }
+    O.PutStr('sherpa_model', St.SherpaModel);
+    O.PutStr('sherpa_model_setting', LowerCase(Trim(S.SherpaModel)));
+    Sh := TJsonObject.Create;
+    SherpaStatusInto(Sh, Home, SherpaKindListen);
+    O.PutObject('sherpa', Sh);
     A := TJsonArray.Create;
     A.AddStr(STTEngineWhisper);
+    A.AddStr(STTEngineSherpa);
+    A.AddStr(STTEngineWyoming);
     A.AddStr(STTEngineReplicate);
     A.AddStr(STTEngineOff);
     O.PutArray('engines', A);
@@ -396,9 +460,13 @@ function STTDownloadStart(const Home, ModelName: string; out Err: string): Boole
 var
   E: TModelEntry;
   Th: TDlThread;
+  It: TSherpaItem;
 begin
   Result := False;
   Err := '';
+  { a Parakeet or Moonshine model: sherpa-onnx's own download }
+  if SherpaFindItem(ModelName, It) and (It.Kind = SherpaKindListen) then
+    Exit(SherpaDownloadStart(Home, It.Name, Err));
   if not FindModel(ModelName, E) then
   begin
     Err := 'There is no Whisper model called "' + ModelName + '" to download.';
@@ -705,6 +773,61 @@ begin
   Result := True;
 end;
 
+{ ---------------------------------------------------------------- sherpa -- }
+
+function TranscribeSherpa(const Home, Model: string; var B: TBytes;
+  out Text, Err: string; out Status: Integer): Boolean;
+var
+  Tmp: string;
+  F: TFileStream;
+begin
+  Result := False;
+  Text := '';
+  Status := 400;
+  if not IsWav(B) and not ToWavWithFfmpeg(B, Err) then Exit;
+  Tmp := IncludeTrailingPathDelimiter({$IFDEF FPC}GetTempDir{$ELSE}TPath.GetTempPath{$ENDIF}) +
+         'pasclaw-stt-' + FormatDateTime('hhnnsszzz', Now) + '-' + IntToStr(Random(1000000)) + '.wav';
+  try
+    F := TFileStream.Create(Tmp, fmCreate);
+    try
+      if Length(B) > 0 then F.WriteBuffer(B[0], Length(B));
+    finally
+      F.Free;
+    end;
+    Status := 502;
+    Result := SherpaTranscribe(Home, Model, Tmp, Text, Err);
+    if Result then Status := 200;
+  finally
+    if FileExists(Tmp) then SysUtils.DeleteFile(Tmp);
+  end;
+end;
+
+function TranscribeWyoming(const Address, Language: string; var B: TBytes;
+  out Text, Err: string; out Status: Integer): Boolean;
+var
+  Host: string;
+  Port: Integer;
+  Mem: TBytesStream;
+begin
+  Result := False;
+  Text := '';
+  Status := 400;
+  if not IsWav(B) and not ToWavWithFfmpeg(B, Err) then Exit;
+  Status := 502;
+  WyomingParseAddress(Address, WyomingDefaultSTTPort, Host, Port);
+  Mem := TBytesStream.Create(B);
+  try
+    Result := WyomingTranscribe(Host, Port, Mem, Language, 180000, Text, Err);
+  finally
+    Mem.Free;
+  end;
+  if Result then
+  begin
+    Text := Trim(Text);
+    Status := 200;
+  end;
+end;
+
 { ------------------------------------------------------------ transcribe -- }
 
 function Transcribe(const S: TSTTConfig; const T: TTTSConfig; const Home: string;
@@ -746,6 +869,10 @@ begin
   if Lang = '' then Lang := St.Language;
   if St.Engine = STTEngineWhisper then
     Result := TranscribeWhisper(Home, St.Model, Lang, B, Text, Err, Status)
+  else if St.Engine = STTEngineSherpa then
+    Result := TranscribeSherpa(Home, St.SherpaModel, B, Text, Err, Status)
+  else if St.Engine = STTEngineWyoming then
+    Result := TranscribeWyoming(S.Wyoming, Lang, B, Text, Err, Status)
   else
     Result := TranscribeReplicate(T, B, Mime, Lang, Text, Err, Status);
   if Result then

@@ -54,6 +54,7 @@ uses
   PasClaw.Providers.Types,
   PasClaw.TTS,
   PasClaw.STT,
+  PasClaw.Sherpa,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -739,6 +740,12 @@ type
     procedure HandleSTT(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleSTTConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleSTTModel(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    (* POST /v1/tts/model {"name"}: download a Kokoro or Piper voice (and
+       the sherpa-onnx programs) in the background; progress is in GET
+       /v1/tts under "sherpa". POST /v1/voice/wyoming {"address","kind"}:
+       ask a Wyoming server what it offers ("tts" voices or "asr" models). *)
+    procedure HandleTTSModel(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    procedure HandleVoiceWyoming(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure WriteJSON(AResp: TIdHTTPResponseInfo; Code: Integer; const Body: string);
     { TGatewayServer.WriteSSE removed -- never called. The streaming
       response paths build their SSE frames via TSSEStreamer +
@@ -2570,6 +2577,10 @@ begin
       HandleSTTConfig(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/stt/model') then
       HandleSTTModel(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/model') then
+      HandleTTSModel(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/voice/wyoming') then
+      HandleVoiceWyoming(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/mcp')     then HandleMCPList(AResponse)
     else if (((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/mcp/auth')) or
             ((ARequest.Command = 'POST') and (Doc = '/v1/mcp/auth/redirect')) then
@@ -3700,7 +3711,7 @@ begin
   end;
   if ARequest.Command = 'GET' then
   begin
-    WriteJSON(AResp, 200, TTSStatusJSON(T));
+    WriteJSON(AResp, 200, TTSStatusJSON(T, GetHome));
     Exit;
   end;
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -3713,7 +3724,7 @@ begin
   end;
   Audio := TMemoryStream.Create;
   try
-    if not Speak(T, Text, Voice, Audio, Mime, Err, Status) then
+    if not Speak(T, GetHome, Text, Voice, Audio, Mime, Err, Status) then
     begin
       (* No voice engine here (503): the answer also carries the reply as
          it would have been spoken, so a client with a voice of its own --
@@ -3791,7 +3802,8 @@ procedure TGatewayServer.HandleSTTConfig(ARequest: TIdHTTPRequestInfo; AResp: TI
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Model: string;
+  Engine, Model, SM: string;
+  SIt: TSherpaItem;
   S: TSTTConfig;
   T: TTTSConfig;
 begin
@@ -3801,9 +3813,15 @@ begin
     Engine := LowerCase(Trim(Req.GetStr('engine', '')));
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> STTEngineWhisper) and (Engine <> STTEngineReplicate) and
-       (Engine <> STTEngineOff) then
+       (Engine <> STTEngineSherpa) and (Engine <> STTEngineWyoming) and (Engine <> STTEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, whisper, replicate, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, whisper, sherpa, wyoming, replicate, off"}');
+      Exit;
+    end;
+    SM := LowerCase(Trim(Req.GetStr('sherpa_model', '')));
+    if (SM <> '') and not (SherpaFindItem(SM, SIt) and (SIt.Kind = SherpaKindListen)) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"there is no speech model called \"' + JsonEscape(SM) + '\""}');
       Exit;
     end;
     Model := LowerCase(Trim(Req.GetStr('model', '')));
@@ -3817,6 +3835,8 @@ begin
       if Req.Has('engine') then Saved.STT.Engine := Engine;
       if Req.Has('model') then Saved.STT.Model := Model;
       if Req.Has('language') then Saved.STT.Language := LowerCase(Trim(Req.GetStr('language', '')));
+      if Req.Has('sherpa_model') then Saved.STT.SherpaModel := SM;
+      if Req.Has('wyoming') then Saved.STT.Wyoming := Trim(Req.GetStr('wyoming', ''));
       try
         SaveConfig(Saved);
       except
@@ -3877,11 +3897,80 @@ begin
   WriteJSON(AResp, 202, STTStatusJSON(S, T, GetHome));
 end;
 
+procedure TGatewayServer.HandleTTSModel(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Req: TJsonObject;
+  Name, Err: string;
+  It: TSherpaItem;
+  T: TTTSConfig;
+begin
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Name := LowerCase(Trim(Req.GetStr('name', '')));
+  finally
+    Req.Free;
+  end;
+  if not (SherpaFindItem(Name, It) and (It.Kind = SherpaKindVoice)) then
+  begin
+    WriteJSON(AResp, 400, '{"error":"there is no voice model called \"' + JsonEscape(Name) + '\" to download"}');
+    Exit;
+  end;
+  if not SherpaDownloadStart(GetHome, It.Name, Err) then
+  begin
+    WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Err) + '"}');
+    Exit;
+  end;
+  FApplyLock.Acquire;
+  try
+    T := FCfg.TTS;
+  finally
+    FApplyLock.Release;
+  end;
+  WriteJSON(AResp, 202, TTSStatusJSON(T, GetHome));
+end;
+
+procedure TGatewayServer.HandleVoiceWyoming(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+var
+  Req, O: TJsonObject;
+  A: TJsonArray;
+  Address, Kind, Err: string;
+  Names: TStringArray;
+  I: Integer;
+  Ok: Boolean;
+begin
+  try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+  if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+  try
+    Address := Trim(Req.GetStr('address', ''));
+    Kind := LowerCase(Trim(Req.GetStr('kind', 'tts')));
+  finally
+    Req.Free;
+  end;
+  if (Kind <> 'tts') and (Kind <> 'asr') then
+  begin
+    WriteJSON(AResp, 400, '{"error":"kind is tts or asr"}');
+    Exit;
+  end;
+  Ok := WyomingOffers(Address, Kind, Names, Err);
+  O := TJsonObject.Create;
+  try
+    O.PutBool('ok', Ok);
+    O.PutStr('error', Err);
+    A := TJsonArray.Create;
+    for I := 0 to High(Names) do A.AddStr(Names[I]);
+    O.PutArray('names', A);
+    WriteJSON(AResp, 200, O.ToJSON);
+  finally
+    O.Free;
+  end;
+end;
+
 procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Key: string;
+  Engine, Key, SV: string;
   T: TTTSConfig;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -3890,9 +3979,15 @@ begin
     Engine := LowerCase(Trim(Req.GetStr('engine', '')));
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineWindows) and
-       (Engine <> TTSEngineOff) then
+       (Engine <> TTSEngineSherpa) and (Engine <> TTSEngineWyoming) and (Engine <> TTSEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, windows, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, sherpa, wyoming, windows, off"}');
+      Exit;
+    end;
+    SV := LowerCase(Trim(Req.GetStr('sherpa_voice', '')));
+    if (SV <> '') and (SherpaVoiceItem(SV) = '') then
+    begin
+      WriteJSON(AResp, 400, '{"error":"there is no voice called \"' + JsonEscape(SV) + '\""}');
       Exit;
     end;
     (* The file as written, changed and saved (see LoadConfigAsWritten). *)
@@ -3901,6 +3996,9 @@ begin
       if Req.Has('engine') then Saved.TTS.Engine := Engine;
       if Req.Has('voice') then Saved.TTS.Voice := Trim(Req.GetStr('voice', ''));
       if Req.Has('windows_voice') then Saved.TTS.WindowsVoice := Trim(Req.GetStr('windows_voice', ''));
+      if Req.Has('sherpa_voice') then Saved.TTS.SherpaVoice := SV;
+      if Req.Has('wyoming') then Saved.TTS.Wyoming := Trim(Req.GetStr('wyoming', ''));
+      if Req.Has('wyoming_voice') then Saved.TTS.WyomingVoice := Trim(Req.GetStr('wyoming_voice', ''));
       if Req.Has('replicate_api_key') then
       begin
         { the masked placeholder back means "keep what is there" }
@@ -3922,6 +4020,9 @@ begin
         if Req.Has('engine') then FCfg.TTS.Engine := Saved.TTS.Engine;
         if Req.Has('voice') then FCfg.TTS.Voice := Saved.TTS.Voice;
         if Req.Has('windows_voice') then FCfg.TTS.WindowsVoice := Saved.TTS.WindowsVoice;
+        if Req.Has('sherpa_voice') then FCfg.TTS.SherpaVoice := Saved.TTS.SherpaVoice;
+        if Req.Has('wyoming') then FCfg.TTS.Wyoming := Saved.TTS.Wyoming;
+        if Req.Has('wyoming_voice') then FCfg.TTS.WyomingVoice := Saved.TTS.WyomingVoice;
         if Req.Has('replicate_api_key') and
            (Copy(Saved.TTS.ReplicateAPIKey, 1, 2) <> '${') then
           FCfg.TTS.ReplicateAPIKey := Saved.TTS.ReplicateAPIKey;
@@ -3935,7 +4036,7 @@ begin
   finally
     Req.Free;
   end;
-  WriteJSON(AResp, 200, TTSStatusJSON(T));
+  WriteJSON(AResp, 200, TTSStatusJSON(T, GetHome));
 end;
 
 procedure TGatewayServer.HandleOnboarding(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
