@@ -174,6 +174,7 @@ Two engines:
   | `base.en` (the default) | English | about 290 MB |
   | `small.en` | English | about 970 MB |
   | `tiny`, `base`, `small` | many | the same sizes |
+  | `turbo` (large-v3-turbo, quantized) | many | about 1 GB |
 
   Any folder in that layout works, so another export can be put there by hand. A model downloaded but never picked is used anyway.
 - **Replicate.** [`vaibhavs10/incredibly-fast-whisper`](https://replicate.com/vaibhavs10/incredibly-fast-whisper) (Whisper large-v3 on a GPU), with the same Replicate API key reading aloud uses. The recording is sent to Replicate and billed to that account.
@@ -184,7 +185,7 @@ Two engines:
 
 `engine` empty is automatic: Whisper here when its model is downloaded and the runtime loads, else Replicate when there is a key, else off. Set it in setup's **Voice** step (which also downloads the model), in **Settings › Voice** (its **Open voice setup** button opens that step), or with `POST /v1/stt/config`.
 
-First-version limits of the local engine: it decodes greedily without timestamps, so a recording over 30 seconds is transcribed in 30-second pieces (a word on a boundary can be split), and it runs the decoder without its cache, which is quick for the small models (an 11-second clip takes about a second with `tiny.en` on four CPU cores) and slow for large ones. The larger `large-v3` exports are not in the list for that reason.
+How the local engine decodes: greedily, without timestamps. A recording over 30 seconds goes to the model in stretches cut at pauses (the quietest tenth of a second in the last third of each 30 seconds), so a cut does not fall inside a word. The decoder keeps what it worked out between words (the merged decoder export, `decoder_model_merged.onnx`), so each new word costs one small step; a model folder downloaded before that, with `decoder_model.onnx` alone, still works, the slower way, until the model is downloaded again. On four CPU cores an 11-second clip takes about half a second with `tiny.en`, under a second with `base.en` and about 3.5 seconds with `turbo`.
 
 ### Voices from a provider you already use, and speech servers
 
