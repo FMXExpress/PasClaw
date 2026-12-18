@@ -139,12 +139,14 @@ def js(base, method, path, body=None, ctype="application/json"):
 
 
 class Gateway:
-    def __init__(self, binary, providers, **env_more):
+    def __init__(self, binary, providers, mcp=None, **env_more):
         self.home = tempfile.mkdtemp(prefix="pasclaw-voice-providers-e2e-")
         self.port = free_port()
         cfg = {"gateway": {"port": self.port, "bind_addr": "127.0.0.1"}, "providers": providers}
         if providers:
             cfg["default_provider"] = providers[0]["name"]
+        if mcp:
+            cfg["mcp_servers"] = mcp
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump(cfg, f)
         env = {k: v for k, v in os.environ.items()
@@ -154,7 +156,7 @@ class Gateway:
         LOG[0] = self.log
         with open(self.log, "w") as lf:
             self.proc = subprocess.Popen(
-                [binary, "gateway", "--port", str(self.port), "--addr", "127.0.0.1", "--no-tools"],
+                [binary, "gateway", "--port", str(self.port), "--addr", "127.0.0.1"] + ([] if mcp else ["--no-tools"]),
                 env=env, cwd=self.home, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT)
         self.base = "http://127.0.0.1:%d" % self.port
         for _ in range(80):
@@ -230,7 +232,7 @@ def main():
                 or base64.b64decode(parts[1]["inlineData"]["data"]) != wav() or "de" not in parts[0]["text"]:
             fail("what Gemini was sent to transcribe: %r" % (h["path"],))
         MODE["gemini"] = "down"
-        code, j = js(b, "POST", "/v1/tts", {"text": "Hi."})
+        code, j = js(b, "POST", "/v1/tts", {"text": "Hi again."})
         if code != 502 or "internal trouble" not in j.get("error", ""):
             fail("Gemini failing: %d %r" % (code, j))
         MODE["gemini"] = "ok"
@@ -306,6 +308,92 @@ def main():
                 or h["auth"] != "Bearer " + OKEY:
             fail("an OpenAI provider base without /v1: %d %s %r" % (code, ctype, h["path"]))
         print("  ok: an OpenAI provider base saved without /v1 still reaches /v1/audio/speech")
+    finally:
+        gw.stop()
+
+    # Gemini set up as an OpenAI-compatible provider at Google's address: the
+    # key is a Gemini key all the same.
+    gw = Gateway(binary, [{"name": "google", "kind": "openai", "api_key": GKEY,
+                           "api_base": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "m"}])
+    try:
+        code, st = js(gw.base, "GET", "/v1/tts")
+        if not st.get("has_gemini") or st.get("engine") != "gemini" or st.get("has_openai"):
+            fail("Gemini as an OpenAI-compatible provider: %r" % ({k: st.get(k) for k in ("engine", "has_gemini", "has_openai")},))
+        print("  ok: Gemini set up as an OpenAI-compatible provider is still a Gemini key for speech")
+    finally:
+        gw.stop()
+
+    # -- Replicate through its MCP server, with no API key -----------------------------
+    mlog = tempfile.mktemp(prefix="pasclaw-voice-mcp-", suffix=".log")
+    fake_mcp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_replicate_mcp.py")
+    gw = Gateway(binary, [], mcp=[{"name": "replicate", "cmd": sys.executable,
+                                   "args": "%s %s %s/qwen.wav" % (fake_mcp, mlog, F), "enabled": True}])
+    try:
+        st = {}
+        for _ in range(80):
+            code, st = js(gw.base, "GET", "/v1/tts")
+            if st.get("replicate_mcp"):
+                break
+            time.sleep(0.25)
+        if not st.get("replicate_mcp") or st.get("engine") != "replicate" or not st.get("available") \
+                or st.get("key_source") != "mcp:replicate":
+            fail("Replicate signed in through MCP, no key: %r" % ({k: st.get(k) for k in ("engine", "available", "key_source", "replicate_mcp", "reason")},))
+        before = len(HITS)
+        code, ctype, raw = call(gw.base, "POST", "/v1/tts", {"text": "The **build** passed."})
+        if code != 200 or ctype != "audio/wav" or raw != wav():
+            fail("speaking through the MCP server: %d %s %r" % (code, ctype, raw[:200]))
+        if any(h["path"].endswith("/predictions") for h in HITS[before:]):
+            fail("with no key nothing should go to Replicate's API")
+        with open(mlog) as f:
+            calls = [json.loads(x) for x in f if x.strip()]
+        if [c["tool"] for c in calls] != ["create_predictions", "get_predictions"] \
+                or calls[0]["args"].get("version") != "minimax/speech-2.8-turbo" \
+                or calls[0]["args"]["input"].get("text") != "The build passed." \
+                or calls[1]["args"] != {"prediction_id": "pred1"}:
+            fail("what the MCP server was asked: %r" % (calls,))
+        # the same reply asked for again comes from what was kept: nothing new is run
+        code, ctype, raw = call(gw.base, "POST", "/v1/tts", {"text": "The **build** passed."})
+        with open(mlog) as f:
+            again = [json.loads(x) for x in f if x.strip()]
+        if code != 200 or raw != wav() or len(again) != len(calls):
+            fail("the same reply again should come from the cache: %d, %d calls then, %d now" % (code, len(calls), len(again)))
+        code, j = js(gw.base, "POST", "/v1/tts", {"text": "Please fall over."})
+        if code == 200 or "the model fell over" not in j.get("error", ""):
+            fail("a prediction that fails says why: %d %r" % (code, j))
+        code, st2 = js(gw.base, "GET", "/v1/stt")
+        if st2.get("engine") != "replicate" or not st2.get("available"):
+            fail("dictation with Replicate through MCP: %r" % ({k: st2.get(k) for k in ("engine", "available", "reason")},))
+        code, ctype, raw = call(gw.base, "POST", "/v1/stt", wav(), "audio/wav")
+        j = json.loads(raw)
+        with open(mlog) as f:
+            calls = [json.loads(x) for x in f if x.strip()]
+        made = [c for c in calls if c["tool"] == "create_predictions"][-1]["args"]
+        if code != 200 or j.get("text") != "heard through mcp" or made.get("version") != "ver-incredibly-fast-whisper" \
+                or not made["input"].get("audio", "").startswith("data:audio/wav;base64,"):
+            fail("dictation through the MCP server: %d %r %r" % (code, j, {k: str(v)[:40] for k, v in made.get("input", {}).items()}))
+        # an API key only: the MCP sign-in is then not used
+        code, st = js(gw.base, "POST", "/v1/tts/config", {"replicate_via": "key"})
+        if code != 200 or st.get("replicate_via") != "key" or st.get("has_key") or st.get("engine") == "replicate":
+            fail("replicate_via key with no key: %d %r" % (code, {k: st.get(k) for k in ("replicate_via", "has_key", "engine")}))
+        code, st = js(gw.base, "POST", "/v1/tts/config", {"replicate_via": "mcp", "engine": "replicate"})
+        if code != 200 or st.get("engine") != "replicate" or not st.get("available") or st.get("key_source") != "mcp:replicate":
+            fail("replicate_via mcp: %d %r" % (code, {k: st.get(k) for k in ("replicate_via", "engine", "available", "key_source")}))
+        code, j = js(gw.base, "POST", "/v1/tts/config", {"replicate_via": "carrier pigeon"})
+        if code != 400:
+            fail("an unknown replicate_via should be refused: %d" % code)
+        print("  ok: Replicate signed in through its MCP server, no API key: it speaks and takes dictation through the server; replicate_via picks key or mcp")
+    finally:
+        gw.stop()
+        if os.path.exists(mlog):
+            os.remove(mlog)
+
+    # the MCP sign-in asked for, and no such server
+    gw = Gateway(binary, [])
+    try:
+        code, st = js(gw.base, "POST", "/v1/tts/config", {"replicate_via": "mcp", "engine": "replicate"})
+        if st.get("available") or "MCP" not in st.get("reason", ""):
+            fail("replicate_via mcp with no server: %r" % ({k: st.get(k) for k in ("available", "reason")},))
+        print("  ok: asked to use the MCP server with none connected: the reason says so")
     finally:
         gw.stop()
 

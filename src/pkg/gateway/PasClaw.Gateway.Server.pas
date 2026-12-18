@@ -56,6 +56,7 @@ uses
   PasClaw.STT,
   PasClaw.Sherpa,
   PasClaw.Speech.Providers,
+  PasClaw.MCP.Replicate,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,  { TToolLoopConfig/Result -- RunCheckpointedLoop sig }
@@ -1650,6 +1651,8 @@ begin
   FCfg      := Cfg;
   { the keys reading aloud and dictation can borrow from the model providers }
   SetSpeechKeys(SpeechKeysFromConfig(Cfg));
+  { and Replicate through its MCP server, where that is what is signed in }
+  InstallReplicateMCPSpeech;
   FProvider := Provider;
   FRegistry := Registry;
   FMaxIter  := 25;
@@ -3979,7 +3982,7 @@ procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TI
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Key, SV, RM: string;
+  Engine, Key, SV, RM, RVia: string;
   T: TTTSConfig;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -4000,6 +4003,13 @@ begin
       WriteJSON(AResp, 400, '{"error":"replicate_model is empty (MiniMax Speech) or qwen3-tts"}');
       Exit;
     end;
+    RVia := LowerCase(Trim(Req.GetStr('replicate_via', '')));
+    if RVia = 'auto' then RVia := '';
+    if (RVia <> '') and (RVia <> 'key') and (RVia <> 'mcp') then
+    begin
+      WriteJSON(AResp, 400, '{"error":"replicate_via is one of: auto, key, mcp"}');
+      Exit;
+    end;
     SV := LowerCase(Trim(Req.GetStr('sherpa_voice', '')));
     if (SV <> '') and (SherpaVoiceItem(SV) = '') then
     begin
@@ -4016,6 +4026,7 @@ begin
       if Req.Has('wyoming') then Saved.TTS.Wyoming := Trim(Req.GetStr('wyoming', ''));
       if Req.Has('wyoming_voice') then Saved.TTS.WyomingVoice := Trim(Req.GetStr('wyoming_voice', ''));
       if Req.Has('replicate_model') then Saved.TTS.ReplicateModel := RM;
+      if Req.Has('replicate_via') then Saved.TTS.ReplicateVia := RVia;
       if Req.Has('gemini_model') then Saved.TTS.GeminiModel := Trim(Req.GetStr('gemini_model', ''));
       if Req.Has('gemini_voice') then Saved.TTS.GeminiVoice := Trim(Req.GetStr('gemini_voice', ''));
       if Req.Has('openai_base_url') then Saved.TTS.OpenAIBaseURL := Trim(Req.GetStr('openai_base_url', ''));
@@ -4051,6 +4062,7 @@ begin
         if Req.Has('wyoming') then FCfg.TTS.Wyoming := Saved.TTS.Wyoming;
         if Req.Has('wyoming_voice') then FCfg.TTS.WyomingVoice := Saved.TTS.WyomingVoice;
         if Req.Has('replicate_model') then FCfg.TTS.ReplicateModel := Saved.TTS.ReplicateModel;
+        if Req.Has('replicate_via') then FCfg.TTS.ReplicateVia := Saved.TTS.ReplicateVia;
         if Req.Has('gemini_model') then FCfg.TTS.GeminiModel := Saved.TTS.GeminiModel;
         if Req.Has('gemini_voice') then FCfg.TTS.GeminiVoice := Saved.TTS.GeminiVoice;
         if Req.Has('openai_base_url') then FCfg.TTS.OpenAIBaseURL := Saved.TTS.OpenAIBaseURL;
