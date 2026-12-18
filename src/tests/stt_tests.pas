@@ -210,6 +210,45 @@ begin
   ExpectTrue(Pos('..', STTModelDir(Home, '../../etc')) = 0, 'a model name cannot climb out of the models folder');
 end;
 
+procedure TestCuts;
+var
+  S: TSamples;
+  C: TWhisperCuts;
+  I, R: Integer;
+  procedure Loud(FromSec, ToSec: Double);
+  var
+    K: Integer;
+  begin
+    for K := Round(FromSec * R) to Round(ToSec * R) - 1 do S[K] := 0.5;
+  end;
+begin
+  R := WhisperSampleRate;
+  SetLength(S, 20 * R);
+  for I := 0 to High(S) do S[I] := 0.5;
+  C := WhisperChunkStarts(S, WhisperChunkSamples);
+  ExpectTrue((Length(C) = 1) and (C[0] = 0), 'a recording under 30 s is one stretch');
+  { 80 s, loud but for pauses at 24-24.3 s and 49-49.3 s }
+  SetLength(S, 80 * R);
+  for I := 0 to High(S) do S[I] := 0;
+  Loud(0, 24); Loud(24.3, 49); Loud(49.3, 80);
+  C := WhisperChunkStarts(S, WhisperChunkSamples);
+  ExpectTrue(Length(C) >= 3, 'a long recording is cut');
+  if Length(C) >= 3 then
+  begin
+    ExpectTrue((C[1] >= 24 * R) and (C[1] <= Round(24.3 * R)),
+      Format('the first cut is in the pause at 24 s: %.2f', [C[1] / R]));
+    ExpectTrue((C[2] >= 49 * R) and (C[2] <= Round(49.3 * R)),
+      Format('the second in the pause at 49 s: %.2f', [C[2] / R]));
+  end;
+  for I := 1 to High(C) do
+    ExpectTrue((C[I] > C[I - 1]) and (C[I] - C[I - 1] <= WhisperChunkSamples), 'no stretch is over 30 s');
+  ExpectTrue(Length(S) - C[High(C)] <= WhisperChunkSamples, 'nor the last');
+  { no pause anywhere: still cut, as late as it can be }
+  for I := 0 to High(S) do S[I] := 0.5;
+  C := WhisperChunkStarts(S, WhisperChunkSamples);
+  ExpectTrue((Length(C) = 3) and (C[1] > 29 * R), 'with no pause the stretches are as long as they may be');
+end;
+
 procedure TestReal(const Dir, Wav, Want: string);
 var
   M: TWhisperModel;
@@ -229,6 +268,8 @@ begin
   try
     Got := M.Transcribe(S, 'en');
     WriteLn('  heard: ', Got);
+    if M.Cached then WriteLn('  (the merged decoder: decoding keeps what it worked out)')
+    else WriteLn('  (the plain decoder: every word re-reads the ones before)');
     ExpectTrue(Pos(LowerCase(Want), LowerCase(Got)) > 0, 'the transcript has "' + Want + '"');
     { the same model again, on audio longer than one 30 s window: the
       clip, silence up to 31 s, the clip again -- heard twice }
@@ -251,6 +292,7 @@ begin
   TestWav;
   TestMel;
   TestStatus;
+  TestCuts;
   if ParamCount >= 3 then TestReal(ParamStr(1), ParamStr(2), ParamStr(3))
   else WriteLn('  skip: the real transcription (stt_tests <model-dir> <wav> <words>)');
   if Failures = 0 then
