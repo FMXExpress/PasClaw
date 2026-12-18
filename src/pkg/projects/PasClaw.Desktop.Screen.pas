@@ -165,13 +165,24 @@ begin
   end;
 end;
 
-<<<<<<< HEAD
 function ArgInt(const ArgsJSON, Key: string): Integer;
 var
   Obj: TJsonObject;
 begin
   Result := 0;
-=======
+  try
+    Obj := TJsonObject.Parse(ArgsJSON);
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    Result := Integer(Obj.GetInt(Key, 0));
+  finally
+    Obj.Free;
+  end;
+end;
+
 { A member that should be a number, given as text: the number, or gone. }
 procedure NormalizeInt(Obj: TJsonObject; const Key: string);
 var
@@ -206,7 +217,6 @@ var
 begin
   Result := '{}';
   if Trim(ArgsJSON) = '' then Exit;
->>>>>>> origin/main
   try
     Obj := TJsonObject.Parse(ArgsJSON);
   except
@@ -214,14 +224,11 @@ begin
   end;
   if Obj = nil then Exit;
   try
-<<<<<<< HEAD
-    Result := Integer(Obj.GetInt(Key, 0));
-=======
     NormalizeInt(Obj, 'index');
+    NormalizeInt(Obj, 'number');
     NormalizeBool(Obj, 'double');
     NormalizeBool(Obj, 'submit');
     Result := Obj.ToJSON;
->>>>>>> origin/main
   finally
     Obj.Free;
   end;
