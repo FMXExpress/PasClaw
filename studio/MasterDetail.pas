@@ -10823,7 +10823,7 @@ begin
     Desc.WordWrap := True;
     Desc.Text := Description;
     { room for the text at a narrow page: a fixed two lines clipped the long ones }
-    Lines := 1 + Length(Description) div 110;
+    Lines := 1 + Length(Description) div 170;
     Desc.Height := Lines * ROW_TEXT;
     StyleLabel(Desc, UI_MUTED, TXT_BODY, False);
     SetControlMargins(Desc, 0, 0, 0, GAP_S);
@@ -10906,6 +10906,8 @@ begin
   Row := AddFormRow(Card, 'Provider', FProviderCombo, 240);
   Btn := TButton.Create(Self);
   Btn.Parent := Row;
+  { after the box: Left-aligned controls line up by X, and a new one starts at 0 }
+  Btn.Position.X := 100000;
   Btn.Align := TAlignLayout.Left;
   Btn.Width := 112;
   Btn.Text := 'Load catalog';
@@ -11001,7 +11003,7 @@ begin
   FProviderFallbackCheck := TCheckBox.Create(Self);
   FProviderFallbackCheck.Parent := Row;
   FProviderFallbackCheck.Align := TAlignLayout.Left;
-  FProviderFallbackCheck.Width := 238;
+  FProviderFallbackCheck.Width := 320;
   FProviderFallbackCheck.Text := 'Fall back to it when the main one fails';
 
   Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + ROW_TEXT + GAP_S +
