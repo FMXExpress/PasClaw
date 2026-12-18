@@ -94,6 +94,8 @@ type
     IsLocked: TScreenTri;
     Focus: string;
     Under: string;
+    AltTabTo: string;        { the window alt+tab gives the keyboard to; '' none }
+    KeysLog: string;         { every chord pressed, in order }
     Password: TScreenTri;
     Unavailable: string;
     { what it was told to do }
@@ -215,6 +217,9 @@ begin
   begin
     if i > 0 then LastKeys := LastKeys + ' ';
     LastKeys := LastKeys + ChordText(Chords[i]);
+    if KeysLog <> '' then KeysLog := KeysLog + ' ';
+    KeysLog := KeysLog + ChordText(Chords[i]);
+    if (ChordText(Chords[i]) = 'alt+tab') and (AltTabTo <> '') then Focus := AltTabTo;
   end;
   Result := True;
 end;
@@ -658,6 +663,19 @@ begin
   S.Focus := 'Notes';
   R := Call('screen_key', '{"keys":"enter"}');
   CheckHas(R, 'Pressed enter', 'another window is fine');
+  { a chord that moves the keyboard into PasClaw's window: what follows
+    it in the same call is not pressed }
+  S.KeysLog := '';
+  S.AltTabTo := 'PasClaw Desktop';
+  R := Call('screen_key', '{"keys":"alt+tab enter"}');
+  CheckHas(R, 'Pressed alt+tab, then stopped', 'the call says how far it got');
+  CheckHas(R, 'PasClaw''s own windows', 'and why it stopped');
+  Check(S.KeysLog = 'alt+tab', 'enter was not pressed into PasClaw''s window: ' + S.KeysLog);
+  S.AltTabTo := '';
+  S.Focus := 'Notes';
+  S.KeysLog := '';
+  R := Call('screen_key', '{"keys":"ctrl+a ctrl+c"}');
+  Check(S.KeysLog = 'ctrl+a ctrl+c', 'several chords elsewhere are all pressed, in order: ' + S.KeysLog);
   S.Focus := '';
   NoRules;
   WriteLn('  ok: hard floor: no clicking, typing or keys in PasClaw''s own windows');
@@ -875,6 +893,22 @@ begin
   CheckHas(R, 'screen pixel (1010, 520)', 'region image -> screen');
   R := Call('screen_capture', '{"x":1900,"y":0,"width":200,"height":100}');
   CheckHas(R, 'does not fit the screen', 'a region off the screen is an error');
+
+  { two conversations: each one's coordinates are pixels of its own last
+    screenshot, whatever the other captured in between }
+  ComputerUseTestSessionKey := 'chat-a';
+  R := Call('screen_capture', '{"x":1000,"y":500,"width":200,"height":100}');
+  ComputerUseTestSessionKey := 'chat-b';
+  R := Call('screen_capture', '{}');
+  ComputerUseTestSessionKey := 'chat-a';
+  Sleep(QuietMs + 80);
+  R := Call('screen_click', '{"x":10,"y":20}');
+  CheckHas(R, 'screen pixel (1010, 520)', 'chat A clicks by its own region, not chat B''s whole screen');
+  ComputerUseTestSessionKey := 'chat-b';
+  Sleep(QuietMs + 80);
+  R := Call('screen_click', '{"x":10,"y":20}');
+  CheckHas(R, 'screen pixel (42, 82)', 'chat B clicks by its own whole-screen image');
+  ComputerUseTestSessionKey := '';
 
   S.W := 1000; S.H := 500;
   AppCfg.ComputerUse.MaxImageEdge := 1568;

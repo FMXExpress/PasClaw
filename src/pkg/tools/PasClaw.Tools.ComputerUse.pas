@@ -69,6 +69,8 @@ const
   CUToolScroll  = 'screen_scroll';
   CUToolType    = 'screen_type';
   CUToolKey     = 'screen_key';
+  { between the chords of one screen_key call }
+  KeyChordSettleMs = 120;
 
   CUCapturesDirName = 'screen-captures';   { under the PasClaw home }
   CUCapturesKept    = 12;                  { older screenshots are deleted }
@@ -101,6 +103,10 @@ function LooksLikeCredentialPrompt(const S: string): Boolean;
 { Forget where the pointer was left and the last screenshot's geometry.
   For tests. }
 procedure ResetComputerUseState;
+
+var
+  { For tests: when set, the conversation every call is taken to belong to. }
+  ComputerUseTestSessionKey: string = '';
 
 implementation
 
@@ -254,12 +260,64 @@ var
   GHavePointer: Boolean = False;
   GPointer: TScreenPoint;
   GQuietUntil: Int64 = 0;         { NowMs before which nothing is done }
-  { the last screenshot: image pixel -> screen pixel }
-  GHaveShot: Boolean = False;
-  GShotOrigin: TScreenPoint;      { the screen pixel of the image's (0,0) }
-  GShotSrcW, GShotSrcH: Integer;  { screen pixels it covers }
-  GShotW, GShotH: Integer;        { the image's own size }
   GShotSeq: Integer = 0;
+
+(* The last screenshot of each conversation: image pixel -> screen pixel.
+   Kept per conversation, because a model's coordinates are pixels of the
+   image IT was given: with one shared geometry, another conversation's
+   capture in between would send this one's click somewhere else. *)
+type
+  TShotGeometry = record
+    Key: string;                  { the dispatch's session key; '' outside one }
+    Origin: TScreenPoint;         { the screen pixel of the image's (0,0) }
+    SrcW, SrcH: Integer;          { screen pixels it covers }
+    W, H: Integer;                { the image's own size }
+    Seq: Integer;                 { for letting the oldest go }
+  end;
+const
+  MaxShotGeometries = 64;
+var
+  GShots: array of TShotGeometry;
+
+function ShotKey: string;
+begin
+  Result := ComputerUseTestSessionKey;
+  if Result = '' then Result := CurrentDispatchSessionKey;
+end;
+
+{ Under GLock. -1 when this conversation has taken no screenshot. }
+function FindShot(const Key: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(GShots) do
+    if GShots[I].Key = Key then Exit(I);
+  Result := -1;
+end;
+
+{ Under GLock. }
+procedure RememberShot(const G: TShotGeometry);
+var
+  I, Oldest: Integer;
+begin
+  I := FindShot(G.Key);
+  if I < 0 then
+  begin
+    if Length(GShots) >= MaxShotGeometries then
+    begin
+      Oldest := 0;
+      for I := 1 to High(GShots) do
+        if GShots[I].Seq < GShots[Oldest].Seq then Oldest := I;
+      I := Oldest;
+    end
+    else
+    begin
+      SetLength(GShots, Length(GShots) + 1);
+      I := High(GShots);
+    end;
+  end;
+  GShots[I] := G;
+end;
 
 function NowMs: Int64;
 begin
@@ -272,7 +330,7 @@ begin
   try
     GHavePointer := False;
     GQuietUntil := 0;
-    GHaveShot := False;
+    SetLength(GShots, 0);
   finally
     GLock.Leave;
   end;
@@ -817,23 +875,32 @@ end;
 function ToScreen(B: TScreenBackend; IX, IY: Integer; out SX, SY: Integer;
   out Err: string): Boolean;
 var
-  W, H: Integer;
+  W, H, At: Integer;
+  G: TShotGeometry;
 begin
   Err := '';
   SX := IX;
   SY := IY;
-  if GHaveShot then
+  { this conversation's own last screenshot, not whoever captured last }
+  GLock.Enter;
+  try
+    At := FindShot(ShotKey);
+    if At >= 0 then G := GShots[At];
+  finally
+    GLock.Leave;
+  end;
+  if At >= 0 then
   begin
-    if (IX < 0) or (IY < 0) or (IX >= GShotW) or (IY >= GShotH) then
+    if (IX < 0) or (IY < 0) or (IX >= G.W) or (IY >= G.H) then
     begin
       Err := Format('(%d, %d) is outside the last screenshot, which is %dx%d pixels. ' +
         'Coordinates are pixels of the most recent screen_capture image, (0,0) top-left.',
-        [IX, IY, GShotW, GShotH]);
+        [IX, IY, G.W, G.H]);
       Exit(False);
     end;
     { the middle of the screen pixels this image pixel stands for }
-    SX := GShotOrigin.X + (IX * GShotSrcW + GShotSrcW div 2) div GShotW;
-    SY := GShotOrigin.Y + (IY * GShotSrcH + GShotSrcH div 2) div GShotH;
+    SX := G.Origin.X + (IX * G.SrcW + G.SrcW div 2) div G.W;
+    SY := G.Origin.Y + (IY * G.SrcH + G.SrcH div 2) div G.H;
     Exit(True);
   end;
   if not B.ScreenSize(W, H, Err) then Exit(False);
@@ -896,6 +963,7 @@ var
   Dir, FileName, What, Err: string;
   From, Cur: TScreenPoint;
   HaveCur: Boolean;
+  Geo: TShotGeometry;
 begin
   Result := '';
   ErrMsg := '';
@@ -964,13 +1032,15 @@ begin
       ErrMsg := 'the screenshot program did not write a PNG at ' + FileName;
       Exit;
     end;
-    GHaveShot := True;
-    GShotOrigin.X := Region.X;
-    GShotOrigin.Y := Region.Y;
-    GShotSrcW := SrcW;
-    GShotSrcH := SrcH;
-    GShotW := ImgW;
-    GShotH := ImgH;
+    Geo.Key := ShotKey;
+    Geo.Origin.X := Region.X;
+    Geo.Origin.Y := Region.Y;
+    Geo.SrcW := SrcW;
+    Geo.SrcH := SrcH;
+    Geo.W := ImgW;
+    Geo.H := ImgH;
+    Geo.Seq := GShotSeq;
+    RememberShot(Geo);
     { a look at the pointer too: if the person moved it, the quiet period
       starts now rather than at the agent's next action }
     HaveCur := ObservePointer(B, CU.QuietMs, Moved, From, Cur, Err);
@@ -1243,8 +1313,9 @@ function Tool_Key(const ArgsJSON: string; out ErrMsg: string): string;
 var
   CU: TComputerUseConfig;
   B: TScreenBackend;
-  Chords: TScreenChordArray;
-  Keys: string;
+  Chords, One: TScreenChordArray;
+  Keys, Done, Floor: string;
+  I: Integer;
 begin
   Result := '';
   ErrMsg := '';
@@ -1256,8 +1327,27 @@ begin
   GLock.Enter;
   try
     if not ActionAllows(CUToolKey, ArgsJSON, 'press ' + ChordsText(Chords), CU, B, Result) then Exit;
-    if OwnWindowFloor(CUToolKey, KeyboardWindowTitle(B), Result) then Exit;
-    if not B.PressKeys(Chords, ErrMsg) then Exit;
+    (* One chord at a time, and the window with the keyboard looked at
+       before each: a chord can move the keyboard (alt+tab), and the next
+       one must not then land in PasClaw's own window. *)
+    Done := '';
+    SetLength(One, 1);
+    for I := 0 to High(Chords) do
+    begin
+      if I > 0 then Sleep(KeyChordSettleMs);     { let a focus change land }
+      if OwnWindowFloor(CUToolKey, KeyboardWindowTitle(B), Floor) then
+      begin
+        RememberPointer(B);
+        if Done = '' then Result := Floor
+        else Result := 'Pressed ' + Done + ', then stopped: ' + Floor;
+        if Done <> '' then LogInfo('computer_use: screen_key %s, then stopped at PasClaw''s own window', [Done]);
+        Exit;
+      end;
+      One[0] := Chords[I];
+      if not B.PressKeys(One, ErrMsg) then Exit;
+      if Done <> '' then Done := Done + ' ';
+      Done := Done + ChordsText(One);
+    end;
     RememberPointer(B);
   finally
     GLock.Leave;
