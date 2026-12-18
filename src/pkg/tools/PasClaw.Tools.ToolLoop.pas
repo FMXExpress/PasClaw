@@ -1038,6 +1038,14 @@ end;
    SetThreadWorkspace. *)
 threadvar
   GSpacePlanDone: Boolean;
+  (* True while the call dispatching on this thread is one the operator
+     was just shown and allowed because the ask-before level is "always".
+     DispatchAskOperator reads it so a tool that asks its own question
+     (the desktop's click and type) does not ask a second time about the
+     call the person has that moment said yes to. Saved and restored
+     around a dispatch like the two below; never set by a session allow
+     or by a rule. *)
+  GAlwaysAskAllowed: Boolean;
   (* The config of the dispatch in flight on this thread, published for
      the duration of the handler. Two readers: CaptureLoopDispatcher, so
      execute_code can hand its RPC server a dispatcher that applies these
@@ -1168,6 +1176,10 @@ end;
 function DispatchAskOperator(const ToolName, ArgsJSON, Reason: string;
   out Refusal: string): Boolean;
 begin
+  Refusal := '';
+  { Ask-before "never": this is an optional ask, so it is skipped.
+    "always": the gate has just asked about this very call. }
+  if (AskBeforeLevel = abNever) or GAlwaysAskAllowed then Exit(True);
   if GDispatchingCfg = nil then
   begin
     Refusal := PermissionAskRefusal(ToolName, ResourceOf(ToolName, ArgsJSON), True);
@@ -1177,14 +1189,30 @@ begin
                            ResourceOf(ToolName, ArgsJSON), Reason, Refusal);
 end;
 
+(* "Changes something", for the ask-before level "always": a registered
+   tool that is not read-only -- the same line plan mode draws. A name
+   the registry does not know is not asked about; it fails as "no such
+   tool" a moment later. *)
+function ToolChangesSomething(const Cfg: TToolLoopConfig; const ToolName: string): Boolean;
+var
+  T: TTool;
+begin
+  Result := (Cfg.Registry <> nil) and Cfg.Registry.Find(ToolName, T) and
+            (T.Category = tcMutating);
+end;
+
 function PermissionGate(const Cfg: TToolLoopConfig; const ToolName, ArgsJSON: string;
                         out Refusal: string): Boolean;
 var
   Res, Why: string;
   Dec: TPermDecision;
+  Level: TAskBeforeLevel;
+  ByLevel: Boolean;
 begin
   Result := True;
   Refusal := '';
+  Level := AskBeforeLevel;
+  ByLevel := False;
   Res := ResourceOf(ToolName, ArgsJSON);
   Dec := Decide(ToolName, Res);
   { No rule has an opinion: the operator's say-so may still be needed. An
@@ -1195,6 +1223,24 @@ begin
     Why := OutsideAgentConsent(Cfg, ToolName, ArgsJSON);
     if Why <> '' then Dec.Effect := peAsk;
   end;
+  (* The ask-before level (permissions_ask_before), over what the rules
+     said. It only ever moves between "ask" and "go ahead": a deny is
+     out of its reach either way.
+       always  a call that would have gone ahead unasked -- no rule, or
+               an "allow" -- is asked first when the tool changes
+               something.
+       never   an "ask" goes ahead unasked. Not one from policies.json:
+               that file exists so that config.json, which this level
+               lives in, cannot loosen it. *)
+  if (Level = abAlways) and (Dec.Effect in [peNone, peAllow]) and
+     ToolChangesSomething(Cfg, ToolName) then
+  begin
+    Dec.Effect := peAsk;
+    Why := AskBeforeAlwaysReason;
+    ByLevel := True;
+  end
+  else if (Level = abNever) and (Dec.Effect = peAsk) and (not Dec.FromPolicy) then
+    Dec.Effect := peAllow;
   case Dec.Effect of
     peDeny:
       begin
@@ -1205,6 +1251,7 @@ begin
       begin
         if Why = '' then Why := PermissionAskReason(Dec);
         Result := AskOperatorFor(Cfg, ToolName, ArgsJSON, Res, Why, Refusal);
+        if Result and ByLevel then GAlwaysAskAllowed := True;
       end;
   end;
 end;
@@ -1266,7 +1313,7 @@ var
   SavedCfg: PToolLoopConfig;
   SavedTurn: TDispatchTurn;
   SavedWs, SavedSid: string;
-  SavedGate: Boolean;
+  SavedGate, SavedAsked: Boolean;
   SavedElicitor: TMCPElicitationHandler;
 begin
   { Publish this run's config to the dispatching thread (loop thread for
@@ -1283,6 +1330,8 @@ begin
   GDispatchingTurn := D.Turn;
   SavedGate := DispatchGatePassed;
   SetDispatchGatePassed(False);
+  SavedAsked := GAlwaysAskAllowed;
+  GAlwaysAskAllowed := False;
   SavedWs := ThreadSandboxWorkspace;
   if Cfg.Workspace <> '' then SetThreadSandboxWorkspace(Cfg.Workspace);
   SavedSid := ThreadShellSessionId;
@@ -1376,6 +1425,7 @@ begin
     end;
   finally
     SetDispatchGatePassed(SavedGate);
+    GAlwaysAskAllowed := SavedAsked;
     if Cfg.Workspace <> '' then SetThreadSandboxWorkspace(SavedWs);
     if Cfg.ShellSessionId <> '' then SetThreadShellSessionId(SavedSid);
     GDispatchingTurn := SavedTurn;
@@ -2304,8 +2354,15 @@ var
   Call: TToolCall;
   Cancelled: Boolean;
   Synthetic: string;
+  SavedAsked, Admitted: Boolean;
 begin
-  if not LoopAdmits(FCfg, Name, ArgsJSON, Refusal) then Exit(False);
+  { The gate's "the operator just said yes to this call" belongs to a
+    dispatch (DispatchOneToolCall); an admission on its own must not
+    leave it set for whatever this thread dispatches next. }
+  SavedAsked := GAlwaysAskAllowed;
+  Admitted := LoopAdmits(FCfg, Name, ArgsJSON, Refusal);
+  GAlwaysAskAllowed := SavedAsked;
+  if not Admitted then Exit(False);
   if Length(FCfg.Hooks) > 0 then
   begin
     Call := Default(TToolCall);
@@ -2359,6 +2416,9 @@ var
   Cfg: PToolLoopConfig;
 begin
   Cfg := GDispatchingCfg;
+  { Ask-before "always": the gate has just asked about this very call,
+    arguments and all, and was told yes. Not a second question. }
+  if GAlwaysAskAllowed then Exit(aaAllowOnce);
   if (Cfg = nil) or not Assigned(Cfg^.OnAsk) then Exit(aaNobody);
   if SessionAllowed(Cfg^.SteeringKey, ToolName, Resource) then Exit(aaAllowSession);
   Result := Cfg^.OnAsk(ToolName, ArgsJSON, Resource, Reason);
