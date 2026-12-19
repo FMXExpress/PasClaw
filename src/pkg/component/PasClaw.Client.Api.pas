@@ -478,6 +478,8 @@ type
     FEventCancelled: Boolean;
     FScreenAccess: Boolean;
     FScreenCaps: string;
+    FComputerOffer: string;
+    FComputerName: string;
     procedure TrackHttp(H: TObject);
     procedure UntrackHttp(H: TObject);
     procedure Trace(const Method, Path: string; Status, Millis: Integer;
@@ -861,6 +863,17 @@ type
        feed's hello gave it. On, a click or typing asks nobody. The gateway
        holds it for the connection, so say it again after a reconnect. *)
     function SetScreenAuto(const ClientId: string; On: Boolean): Boolean;
+    (* Set before WatchEvents: this client offers the computer it runs on
+       to the gateway's screen_* tools -- 'look' or 'act' -- under
+       ComputerName (PasClaw.Desktop.Computer). It connects as a passive
+       reader then (it is no desktop), says so on connect, and answers each
+       computer_request addressed to it with ComputerAnswer. '' offers
+       nothing. *)
+    property ComputerOffer: string read FComputerOffer write FComputerOffer;
+    property ComputerName: string read FComputerName write FComputerName;
+    (* The answer to computer request Id (PasClaw.ComputerUse.Act's
+       CUPerformJSON). False when the gateway no longer waits on it. *)
+    function ComputerAnswer(const Id, Body: string; out Err: string): Boolean;
 
     { ---- library ---- }
     (* Saved conversations, newest first as the gateway orders them. Pages
@@ -2480,7 +2493,10 @@ begin
       FEventLock.Release;
     end;
     try
-      if FScreenAccess and (FScreenCaps <> '') then
+      if FComputerOffer <> '' then
+        Http.Get(FBaseURL + '/v1/desktop/events?passive=1&computer=' +
+          UrlEncode_(FComputerOffer) + '&computer_name=' + UrlEncode_(FComputerName), Sink)
+      else if FScreenAccess and (FScreenCaps <> '') then
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps, Sink)
       else if FScreenAccess then
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1', Sink)
@@ -5169,6 +5185,15 @@ var
   Resp, Err: string;
 begin
   Result := (Id <> '') and Call(Self, 'POST', '/v1/desktop/screen/' + Id, Body, Resp, Err);
+end;
+
+function TPasClawClient.ComputerAnswer(const Id, Body: string; out Err: string): Boolean;
+var
+  Resp: string;
+begin
+  Err := '';
+  Result := (Id <> '') and Call(Self, 'POST', '/v1/desktop/computer/' + UrlEncode_(Id),
+                                Body, Resp, Err);
 end;
 
 function TPasClawClient.SetScreenAuto(const ClientId: string; On: Boolean): Boolean;

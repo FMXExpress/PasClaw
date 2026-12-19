@@ -430,11 +430,16 @@ type
       ?passive=1 subscribes a watcher that is not a desktop (the web UI's
       chat): see DesktopSubscribe. ?ui=1 says this desktop answers the
       screen tools (PasClaw.Desktop.Screen); &uicaps= lists what it does
-      beyond the first three (point, numbers, takeover, changed). }
+      beyond the first three (point, numbers, takeover, changed).
+      &computer=look|act&computer_name=<name> says this reader offers the
+      computer it runs on to the screen_* tools (Studio's "Let PasClaw use
+      this computer", PasClaw.Desktop.Computer). }
     procedure HandleDesktopEvents(AContext: TIdContext;
                                   AResp: TIdHTTPResponseInfo;
                                   Passive, Screen: Boolean;
-                                  const ScreenCaps: string);
+                                  const ScreenCaps: string;
+                                  Computer: Integer;
+                                  const ComputerName: string);
     procedure HandleCronList(AResp: TIdHTTPResponseInfo);
     { /v1/background and /v1/background/<handle>[/cancel|/message]: the
       background jobs of every chat (PasClaw.Gateway.Background). }
@@ -2342,6 +2347,17 @@ begin
   VHandled  := True;
 end;
 
+{ ?computer= on the event feed: 1 look, 2 look and act, 0 anything else. }
+function ComputerLevelOf(const S: string): Integer;
+var
+  L: string;
+begin
+  L := LowerCase(Trim(S));
+  if L = 'act' then Result := 2
+  else if L = 'look' then Result := 1
+  else Result := 0;
+end;
+
 procedure TGatewayServer.OnCommandGet(AContext: TIdContext;
                                      ARequest: TIdHTTPRequestInfo;
                                      AResponse: TIdHTTPResponseInfo);
@@ -2576,7 +2592,11 @@ begin
         Trim(ARequest.Params.Values['passive']) = '1',
         { ?ui=1: this desktop answers the screen tools (PasClaw.Desktop.Screen) }
         Trim(ARequest.Params.Values['ui']) = '1',
-        Trim(ARequest.Params.Values['uicaps']))
+        Trim(ARequest.Params.Values['uicaps']),
+        { ?computer=look|act: this reader offers its own computer to the
+          screen_* tools (PasClaw.Desktop.Computer) }
+        ComputerLevelOf(ARequest.Params.Values['computer']),
+        Trim(ARequest.Params.Values['computer_name']))
     else if HandleDesktop(ARequest, AResponse, Doc) then
       { handled }
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/health')  then HandleHealth(AResponse)
@@ -6379,7 +6399,6 @@ var
   AskReq: TJsonObject;
   AskLevel: TAskBeforeLevel;
   AskText: string;
-  CUTool: TTool;
 begin
   Applied := False;
   MCPWaits := False;
@@ -6484,9 +6503,8 @@ begin
       { against what the registry holds, not FCfg: other paths refresh
         FCfg from the saved file before this point }
       if (FRegistry <> nil) and
-        ((FRegistry.Find('screen_capture', CUTool) <> Live.ComputerUse.Enabled) or
-         (FRegistry.Find('screen_click', CUTool) <>
-          (Live.ComputerUse.Enabled and Live.ComputerUse.Control))) then
+        ((LocalComputerUse.Enabled <> Live.ComputerUse.Enabled) or
+         (LocalComputerUse.Control <> Live.ComputerUse.Control)) then
       begin
         ApplyComputerUseTools(FRegistry, Live.ComputerUse);
         if not Live.ComputerUse.Enabled then
@@ -9406,13 +9424,14 @@ end;
 
 procedure TGatewayServer.HandleDesktopEvents(AContext: TIdContext;
   AResp: TIdHTTPResponseInfo; Passive, Screen: Boolean;
-  const ScreenCaps: string);
+  const ScreenCaps: string; Computer: Integer; const ComputerName: string);
 { Same shape as HandleLogs: emit SSE headers through the shared helper (so
   Indy's Content-Length/Transfer-Encoding bug doesn't poison the feed for
   strict proxies), then park, draining the subscriber's queue as events
   arrive. A heartbeat comment keeps intermediaries from closing an idle
   connection and lets the client notice a dead server. }
 var
+  Lvl: string;
   Writer: TLogStreamWriter;
   Sub: TEventSubscriber;
   Batch: TStringList;
@@ -9425,7 +9444,13 @@ begin
 
   Writer := TLogStreamWriter.Create;
   Writer.Conn := AContext.Connection;
-  Sub := DesktopSubscribe(Passive, Screen, ScreenCaps);
+  Sub := DesktopSubscribe(Passive, Screen, ScreenCaps, Computer, ComputerName);
+  if Sub.ComputerId <> '' then
+  begin
+    if Sub.Computer >= 2 then Lvl := 'look and act' else Lvl := 'look only';
+    LogInfo('gateway: "%s" offers its computer to the screen_* tools (%s, %s)',
+            [Sub.ComputerName, Sub.ComputerId, Lvl]);
+  end;
   Idle := 0;
   (* A desktop is running, so the `desktop` tool is the one it needs. That
      tool is in the built-in long tail (its schema withheld behind
@@ -9445,8 +9470,15 @@ begin
     { The id the server knows this reader by. A desktop command names
       ONE client as the executor of its side-effecting actions, and the
       client needs its own name to recognise itself. }
-    Writer.WriteSSE('data: {"type":"hello","client":"' +
-                    JsonEscape(Sub.ClientId) + '"}'#10#10);
+    { "computer": the id a computer_request names this reader by, when
+      it offers its computer }
+    if Sub.ComputerId <> '' then
+      Writer.WriteSSE('data: {"type":"hello","client":"' +
+                      JsonEscape(Sub.ClientId) + '","computer":"' +
+                      JsonEscape(Sub.ComputerId) + '"}'#10#10)
+    else
+      Writer.WriteSSE('data: {"type":"hello","client":"' +
+                      JsonEscape(Sub.ClientId) + '"}'#10#10);
     while AContext.Connection.Connected do
     begin
       if FStopFlag.WaitFor(0) = wrSignaled then Break;
