@@ -17,6 +17,9 @@
                 PasClaw that runs on Windows: no key, nothing downloaded,
                 nothing sent anywhere. "tts": {"windows_voice": ...} picks
                 one of the installed voices.
+    beeps       no words: R2-style sounds that say what a reply means
+                (PasClaw.Sounds) -- an earcon, then a short chatter of its
+                first words. No key, nothing downloaded, nothing sent.
     off         never speak.
     ''          automatic: replicate when a key is there, else windows
                 where there are Windows voices, otherwise off.
@@ -48,6 +51,7 @@ const
   TTSEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-piper }
   TTSEngineGemini    = 'gemini';     { Gemini's speech models, with the Gemini provider's key }
   TTSEngineOpenAI    = 'openai';     { OpenAI, or any server with its /audio/speech route }
+  TTSEngineBeeps     = 'beeps';      { R2-style sounds instead of words (PasClaw.Sounds) }
   TTSReplicateQwen   = 'qwen3-tts';  { tts.replicate_model: Qwen3-TTS instead of MiniMax }
   TTSQwenModel       = 'qwen/qwen3-tts';
   TTSQwenDefaultVoice = 'Serena';
@@ -145,6 +149,7 @@ uses
   PasClaw.Sherpa,
   PasClaw.Wyoming,
   PasClaw.Speech.Providers,
+  PasClaw.Sounds,
   PasClaw.Providers.HTTP;
 
 const
@@ -301,11 +306,19 @@ begin
   if (Result.Setting <> '') and (Result.Setting <> TTSEngineReplicate) and
      (Result.Setting <> TTSEngineWindows) and (Result.Setting <> TTSEngineSherpa) and
      (Result.Setting <> TTSEngineWyoming) and (Result.Setting <> TTSEngineGemini) and
-     (Result.Setting <> TTSEngineOpenAI) then
+     (Result.Setting <> TTSEngineOpenAI) and (Result.Setting <> TTSEngineBeeps) then
   begin
     Result.Engine := TTSEngineOff;
     Result.Reason := 'This PasClaw has no voice engine called "' +
-      Result.Setting + '" (it has: replicate, gemini, openai, sherpa, wyoming, windows).';
+      Result.Setting + '" (it has: replicate, gemini, openai, sherpa, wyoming, windows, beeps).';
+    Exit;
+  end;
+  { beeps: made here, from nothing but the text }
+  if Result.Setting = TTSEngineBeeps then
+  begin
+    Result.Engine := TTSEngineBeeps;
+    Result.Voice := '';
+    Result.Available := True;
     Exit;
   end;
   { chosen: a provider PasClaw already has a key for, or a speech server }
@@ -512,7 +525,7 @@ begin
     O.PutBool('openai_has_key', Trim(T.OpenAIAPIKey) <> '');
     O.PutStr ('openai_model', IfThen(Trim(T.OpenAIModel) <> '', Trim(T.OpenAIModel), OpenAIDefaultTTSModel));
     O.PutStr ('openai_voice', IfThen(Trim(T.OpenAIVoice) <> '', Trim(T.OpenAIVoice), OpenAIDefaultVoice));
-    if (S.Engine = TTSEngineWindows) or (S.Engine = TTSEngineSherpa) then
+    if (S.Engine = TTSEngineWindows) or (S.Engine = TTSEngineSherpa) or (S.Engine = TTSEngineBeeps) then
       O.PutStr('sends_to', '')            { spoken on this machine }
     else if S.Engine = TTSEngineWyoming then
       O.PutStr('sends_to', 'the Wyoming server at ' + Trim(T.Wyoming))
@@ -570,6 +583,7 @@ begin
     A.AddStr(TTSEngineSherpa);
     A.AddStr(TTSEngineWyoming);
     A.AddStr(TTSEngineWindows);
+    A.AddStr(TTSEngineBeeps);
     A.AddStr(TTSEngineOff);
     O.PutArray('engines', A);
     Result := O.ToJSON;
@@ -1174,6 +1188,16 @@ begin
   begin
     Status := 400;
     Err := 'There is nothing to read aloud in that.';
+    Exit;
+  end;
+  if S.Engine = TTSEngineBeeps then
+  begin
+    { what the reply means, as an earcon, then a chatter of its first words }
+    RenderSound(ClassifyReply(Text), SoundSayText(SoundFinalAnswer(Text, Cut), SoundMaxText), ssR2, Audio);
+    Mime := 'audio/wav';
+    Status := 200;
+    Result := True;
+    LogInfo('tts: %d characters as beeps', [Length(Say)]);
     Exit;
   end;
   if S.Engine = TTSEngineGemini then

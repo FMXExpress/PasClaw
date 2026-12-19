@@ -480,6 +480,9 @@
   @keyframes voice-pulse{0%,100%{opacity:1}50%{opacity:.35}}
   @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
   @media (max-width:640px){#voice-btn .lbl{display:none}}
+  #sounds-btn.on{border-color:var(--accent);color:var(--accent)}
+  @media (max-width:640px){#sounds-btn .lbl{display:none}}
+  .set-actions .snd-preview{display:flex;flex-wrap:wrap;gap:.35rem}
   .ask-card .ask-title{font-weight:600}
   .ask-card pre.ask-action{margin:.3rem 0 .4rem;padding:.45rem .55rem;border-radius:6px;background:var(--code);
     font-size:12px;line-height:1.4;white-space:pre-wrap;word-break:break-word;max-height:16rem;overflow:auto}
@@ -3347,6 +3350,8 @@
             title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><span class="lbl">Dictate</span></button>
           <button class="icon-btn" id="voice-btn" type="button" aria-pressed="false"
             title="Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></svg><span class="lbl">Voice</span></button>
+          <button class="icon-btn" id="sounds-btn" type="button" aria-pressed="false" data-sounds="off"
+            title="Reply sounds: off. Press to hear a short tone when a reply is done -- yes, no, done, failed, needs you -- instead of reading it. Press again for tones with R2-style chatter, then off."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z"/><path d="M10.5 6l1.5 1.5M10.5 10l1.5-1.5M13 4.5c1 1 1.5 2.2 1.5 3.5s-.5 2.5-1.5 3.5"/></svg><span class="lbl">Sounds</span></button>
           <button class="icon-btn" id="autoread-btn" type="button" aria-pressed="false"
             title="Read replies aloud: when a reply finishes, PasClaw reads out what it said last -- not its tool calls. Press again to turn it off."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6v4h2.5l3.5 3V3L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8"/></svg><span class="lbl">Read aloud</span></button>
           <span class="composer-spacer"></span>
@@ -4528,6 +4533,7 @@
           <option value="sherpa">Kokoro or Piper (on the PasClaw machine)</option>
           <option value="wyoming">A Wyoming server (wyoming-piper and the like)</option>
           <option value="windows">Windows built-in voices (on the PasClaw machine)</option>
+          <option value="beeps">Beeps: R2-style sounds that say what a reply means, no words</option>
           <option value="off">Off</option>
         </select>
         <div class="ob-note" id="ob-tts-engine-note"></div>
@@ -6942,6 +6948,109 @@ function voiceToggle() {
   voiceOff();
 }
 
+/* ----- reply sounds -----
+   Like R2-D2's beeps: a short tone that says what a reply means -- yes,
+   no, done, failed, needs you, warning, a background job finished --
+   without reading it aloud (PasClaw.Sounds makes them). The Sounds button
+   cycles Off, then the style Settings > Voice picks (sounds.style), then
+   the other style, then Off again; this browser remembers it. "R2" is the
+   tone and then a second of chatter made from the reply's first words.
+
+   Which sound: the gateway decides (POST /v1/sounds/classify), so every
+   client gets the same answer -- this page passes what it knows (the turn
+   failed, a question waits) and the reply; the gateway reads the tool
+   lines and the words of the final answer. Then GET /v1/sounds/<kind>
+   plays, the tones alone cached by the browser. Nothing plays while a
+   voice conversation is on: that reads the reply itself. */
+const SOUND_KINDS = ["yes", "no", "done", "error", "question", "warning", "background"];
+const SOUND_SAMPLES = { yes: "Yes, it's done.", no: "No, that file does not exist.", done: "All done, the tests passed.",
+  error: "The build failed.", question: "Should I push it?", warning: "Note that it needs a restart.",
+  background: "The background job is finished." };
+const SOUNDS_KEY = "pasclaw.sounds.v1";
+const SOUNDS_DEFAULT = { style: "tones", volume: 60, on_reply: true, on_ask: true, on_failed: true, on_background: true };
+const sounds = { cfg: null, at: 0, audio: null, url: "", seq: 0 };
+function soundsMode() {
+  try { const v = localStorage.getItem(SOUNDS_KEY); return v === "tones" || v === "r2" ? v : "off"; } catch { return "off"; }
+}
+function soundsPaint() {
+  const b = $("#sounds-btn"); if (!b) return;
+  const m = soundsMode();
+  b.dataset.sounds = m;
+  b.classList.toggle("on", m !== "off");
+  b.setAttribute("aria-pressed", m !== "off" ? "true" : "false");
+  b.querySelector(".lbl").textContent = m === "r2" ? "R2" : m === "tones" ? "Tones" : "Sounds";
+  b.title = m === "off"
+    ? "Reply sounds: off. Press to hear a short tone when a reply is done -- yes, no, done, failed, needs you -- instead of reading it."
+    : "Reply sounds: " + (m === "r2" ? "tones with R2-style chatter" : "tones") + ". Press to change; the volume and which events sound are in Settings \u203a Voice.";
+}
+/* the "sounds" setting, read again at most every half minute */
+async function soundsSettings() {
+  if (sounds.cfg && Date.now() - sounds.at < 30000) return sounds.cfg;
+  try {
+    const r = await gwFetch("/v1/sounds", { noPrompt: true });
+    if (r.ok) { sounds.cfg = Object.assign({}, SOUNDS_DEFAULT, await r.json()); sounds.at = Date.now(); }
+  } catch {}
+  return sounds.cfg || SOUNDS_DEFAULT;
+}
+function soundsForget() { sounds.cfg = null; }
+async function soundsToggle() {
+  const cur = soundsMode(), cfg = await soundsSettings();
+  const first = cfg.style === "r2" ? "r2" : "tones", second = first === "r2" ? "tones" : "r2";
+  const next = cur === "off" ? first : cur === first ? second : "off";
+  try { localStorage.setItem(SOUNDS_KEY, next); } catch {}
+  soundsPaint();
+}
+/* play one: the earcon, and for r2 the chatter of `text` */
+async function soundsPlay(kind, style, text, volume) {
+  const preview = volume !== undefined;
+  const seq = ++sounds.seq;
+  let q = "?style=" + (style === "r2" ? "r2" : "tones");
+  if (style === "r2" && text) q += "&text=" + encodeURIComponent(String(text).slice(0, 300));
+  let blob;
+  try {
+    const r = await gwFetch("/v1/sounds/" + encodeURIComponent(kind) + q, { noPrompt: true });
+    if (!r.ok) return;
+    blob = await r.blob();
+  } catch { return; }
+  if (seq !== sounds.seq) return;          /* a newer one is on its way */
+  if (volume === undefined) volume = (await soundsSettings()).volume;
+  /* a voice conversation that began while this was fetched: not now (a
+     Settings preview passes its own volume and plays regardless) */
+  if (!preview && (voice.on || voice.starting)) return;
+  if (sounds.audio) { try { sounds.audio.pause(); } catch {} }
+  if (sounds.url) URL.revokeObjectURL(sounds.url);
+  sounds.url = URL.createObjectURL(blob);
+  const a = sounds.audio = new Audio(sounds.url);
+  a.volume = Math.max(0, Math.min(100, Number(volume) || 0)) / 100;
+  try { await a.play(); } catch {}
+}
+/* an event, if the switch is on and the setting lets this one sound */
+async function soundsCue(kind, event, text) {
+  const mode = soundsMode();
+  if (mode === "off") return;
+  /* none during a voice conversation, in any phase: it reads the replies
+     itself, and a sound while it listens would be heard by the microphone */
+  if (voice.on || voice.starting) return;
+  const cfg = await soundsSettings();
+  if (cfg[event] === false) return;
+  soundsPlay(kind, mode, mode === "r2" ? text : "");
+}
+/* a turn of the open chat finished */
+async function soundsTurnDone(run) {
+  if (soundsMode() === "off") return;
+  if (run.abort.signal.aborted && !run.error) return;   /* stopped: you know */
+  if (voice.on) return;                                 /* the conversation reads it */
+  const asking = (run.asks || []).some(a => !a.answer);
+  let kind = run.error ? "error" : asking ? "question" : "done", say = "";
+  try {
+    const r = await gwFetch("/v1/sounds/classify", { method: "POST", noPrompt: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: run.text || "", failed: !!run.error, asking }) });
+    if (r.ok) { const j = await r.json(); kind = j.kind || kind; say = j.say || ""; }
+  } catch {}
+  soundsCue(kind, kind === "error" && run.error ? "on_failed" : kind === "question" && asking ? "on_ask" : "on_reply", say);
+}
+
 /* ----- live voice conversation -----
    With a Gemini key on the gateway the conversation can run over Gemini's
    Live API instead: the microphone is streamed to a speech-to-speech model
@@ -7759,7 +7868,7 @@ async function streamAssistant() {
               if (a) { a.answer = r.answer; renderRunAsks(run); }
             } catch {}
           } else if (c.startsWith("pasclaw-ask ")) {
-            try { run.asks.push(JSON.parse(c.slice("pasclaw-ask ".length))); renderRunAsks(run); } catch {}
+            try { run.asks.push(JSON.parse(c.slice("pasclaw-ask ".length))); renderRunAsks(run); soundsCue("question", "on_ask", ""); } catch {}
           }
           continue;
         }
@@ -7825,6 +7934,7 @@ async function streamAssistant() {
     }
     syncStreaming();
     renderSessions();
+    if (shown && !run.discard) soundsTurnDone(run);
     /* Persist whatever we have, even when the assistant produced nothing
        (HTTP error / network failure / Stop before the first token). The
        user turn is already in this chat's turns from submitUser, and must
@@ -10350,7 +10460,7 @@ const SET_SECTIONS = [
       ] },
       { title: "Reading aloud", fields: [
         SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
-          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["off", "Off"]] }),
+          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["beeps", "Beeps: R2-style sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
         SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
         SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
         SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
@@ -10368,6 +10478,15 @@ const SET_SECTIONS = [
         SET_F("tts.replicate_base_url", "url", "Replicate address", "Blank uses api.replicate.com. For a proxy or a compatible server.", { def: "" }),
         SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
+      ] },
+      { title: "Reply sounds", fields: [
+        SET_F("$sounds", "action", "Hear them", "Short R2-style tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.", { action: "sounds" }),
+        SET_F("sounds.style", "select", "Style", "What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply's first words.", { def: "tones", opts: [["tones", "Tones"], ["r2", "R2: tones and chatter"]] }),
+        SET_F("sounds.volume", "num", "Volume", "How loud they play, 0 to 100.", { def: 60, min: 0, max: 100, unit: "%" }),
+        SET_F("sounds.on_reply", "bool", "When a reply is done", "Yes, no, done, warning or a question, from what the reply says.", { def: true }),
+        SET_F("sounds.on_ask", "bool", "When PasClaw needs you", "An approval or a question waits, in any chat.", { def: true }),
+        SET_F("sounds.on_failed", "bool", "When a turn fails", "The provider refused, or the turn broke off.", { def: true }),
+        SET_F("sounds.on_background", "bool", "When a background job finishes", "One you sent to the background.", { def: true }),
       ] },
       { title: "Dictation", fields: [
         SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { def: "", opts: [
@@ -11397,6 +11516,22 @@ function settingsInit() {
       box.append(vb);
       return { node: box, input: vb };
     }
+    if (f.action === "sounds") {
+      const row = el("div", "snd-preview");
+      for (const k of SOUND_KINDS) {
+        const b = el("button", "icon-btn"); b.type = "button"; b.dataset.sound = k;
+        b.textContent = k === "question" ? "needs you" : k;
+        b.title = "Hear the " + k + " sound, in the style chosen below";
+        b.addEventListener("click", () => {
+          const style = (getP(st.draft, ["sounds", "style"]) || "tones") === "r2" ? "r2" : "tones";
+          const v = getP(st.draft, ["sounds", "volume"]);
+          soundsPlay(k, style, style === "r2" ? SOUND_SAMPLES[k] : "", typeof v === "number" ? v : undefined);
+        });
+        row.append(b);
+      }
+      box.append(row);
+      return { node: box, input: row };
+    }
     if (f.action === "backups") return backupsControl(box);
     if (f.action === "doctor") return doctorControl(box);
     if (f.action === "workspaces") return workspacesControl(box);
@@ -11683,6 +11818,7 @@ function settingsInit() {
     if (what.mcp.length && !mcpRes) for (const l of what.mcp) st.pending.set(l, true);
     for (const n of mcpLater) st.pending.set("MCP server " + n, true);
     const wasRaw = st.raw;
+    soundsForget();
     await load();
     if (wasRaw) enterRaw();
     const now = what.sched.length + (applied ? what.live.length : 0);
@@ -18104,7 +18240,8 @@ function obTtsWatch() {
   }, 1500);
 }
 function obVoiceSays(j) {
-  return j.engine === "windows" ? "Windows voice " + j.voice
+  return j.engine === "beeps" ? "beeps (R2-style sounds, no words)"
+    : j.engine === "windows" ? "Windows voice " + j.voice
     : j.engine === "sherpa" ? obSherpaVoiceName(j.voice) + ", on the PasClaw machine"
     : j.engine === "wyoming" ? "the Wyoming server at " + j.wyoming
     : j.engine === "gemini" ? "Gemini, voice " + j.voice
@@ -18116,7 +18253,7 @@ function obVoicePaint() {
   const st = ob.tts || {}, eng = $("#ob-tts-engine").value, off = eng === "off";
   /* Windows voices speak when chosen, or on Automatic with no key where the
      PasClaw machine has them */
-  const local = eng === "sherpa" || eng === "wyoming" || eng === "gemini" || eng === "openai";
+  const local = eng === "sherpa" || eng === "wyoming" || eng === "gemini" || eng === "openai" || eng === "beeps";
   const win = eng === "windows" || (eng === "auto" && !st.has_key && !$("#ob-tts-key").value.trim() && !!st.windows_available && st.engine === "windows");
   $("#ob-tts-gem-f").hidden = eng !== "gemini";
   $("#ob-tts-gnote").textContent = st.has_gemini ? "Uses the API key of the Gemini provider PasClaw is set up with. Speech is billed there."
@@ -18162,7 +18299,7 @@ async function obVoiceSave() {
   const wvoice = $("#ob-tts-wvoice").value;
   if (engine !== (st.setting || "auto")) body.engine = engine;
   if (engine !== "off") {
-    const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai";
+    const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai" || engine === "beeps";
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
     if (engine !== "windows" && !local && key && $("#ob-tts-rvia").value !== "mcp") body.replicate_api_key = key;
     if (engine !== "windows" && !local && $("#ob-tts-rvia").value !== (st.replicate_via || "")) body.replicate_via = $("#ob-tts-rvia").value;
@@ -18322,6 +18459,8 @@ $("#ob-tts-key").addEventListener("input", obVoicePaint);
 $("#ob-tts-rvia").addEventListener("change", obVoicePaint);
 $("#dictate-btn").addEventListener("click", dictateToggle);
 $("#voice-btn").addEventListener("click", voiceToggle);
+$("#sounds-btn").addEventListener("click", soundsToggle);
+soundsPaint();
 $("#ob-stt-engine").addEventListener("change", obSttPaint);
 $("#ob-stt-model").addEventListener("change", obSttPaint);
 $("#ob-stt-get").addEventListener("click", obSttDownload);
@@ -19195,7 +19334,12 @@ function rcEvents() {
     }
     else if (ev.type === "app" && ev.project === rc.project && rc.view === "proc") rcProcRefresh();
     else if (ev.type === "gap") refreshSessions();
-    else if (ev.type === "background_done" && ev.session) bgAwayCheck(ev.session);
+    else if (ev.type === "background_done" && ev.session) {
+      /* one this page sent away: say so, whichever chat is open */
+      { const away = bgAway.get(ev.session);
+        if (away && ev.handle && away.has(ev.handle)) soundsCue("background", "on_background", ""); }
+      bgAwayCheck(ev.session);
+    }
   });
 }
 

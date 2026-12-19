@@ -27647,9 +27647,9 @@ end;
    in is never put back into its box. *)
 
 const
-  VO_TTS_ENGINES: array[0..7] of string =
-    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'off');
-  VO_TTS_ENGINE_LABELS: array[0..7] of string =
+  VO_TTS_ENGINES: array[0..8] of string =
+    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'beeps', 'off');
+  VO_TTS_ENGINE_LABELS: array[0..8] of string =
     ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices',
      'Replicate (MiniMax Speech or Qwen3-TTS)',
      'Gemini (with the Gemini provider''s key)',
@@ -27657,6 +27657,7 @@ const
      'Kokoro or Piper (on the PasClaw machine)',
      'A Wyoming server (wyoming-piper and the like)',
      'Windows built-in voices (on the PasClaw machine)',
+     'Beeps: R2-style sounds that say what a reply means, no words',
      'Off');
   VO_STT_ENGINES: array[0..6] of string =
     ('auto', 'whisper', 'sherpa', 'wyoming', 'gemini', 'replicate', 'off');
@@ -30407,7 +30408,9 @@ var
   Eng: string;
 begin
   Eng := VoStr(St, 'engine');
-  if Eng = 'windows' then
+  if Eng = 'beeps' then
+    Result := 'beeps (R2-style sounds, no words)'
+  else if Eng = 'windows' then
     Result := 'Windows voice ' + VoStr(St, 'voice')
   else if Eng = 'sherpa' then
     Result := VoSherpaVoiceName(VoStr(St, 'voice')) + ', on the PasClaw machine'
@@ -30439,7 +30442,7 @@ begin
   try
     Eng := VoValue(FVoTtsEngine);
     Off := Eng = 'off';
-    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai');
+    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps');
     (* Windows voices speak when chosen, or on Automatic with no key where
        the PasClaw machine has them *)
     Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
@@ -30600,7 +30603,7 @@ begin
       B.AddPair('engine', Engine);
     if Engine <> 'off' then
     begin
-      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai');
+      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai') or (Engine = 'beeps');
       if (Engine <> 'windows') and not Local then
       begin
         if (Voice <> '') and (Voice <> VoStr(St, 'replicate_voice')) then

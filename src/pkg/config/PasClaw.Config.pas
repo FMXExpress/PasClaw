@@ -546,6 +546,25 @@ type
     OpenAIVoice:      string;
   end;
 
+  (* TSoundsConfig - reply sounds ("sounds" in config.json; PasClaw.Sounds
+     makes them): short R2-style tones that say what a reply means. Each
+     client has its own on/off switch (the web UI's Sounds button, kept per
+     browser); these say how it sounds and when, for every client.
+       Style:  'tones' (the earcon alone) or 'r2' (the earcon, then a short
+               chatter of the reply) -- what the switch turns on first.
+       Volume: 0..100, applied by the client that plays it.
+       OnReply, OnAsk, OnFailed, OnBackground: which events sound -- a
+               reply done, an approval or question waiting, a failed turn,
+               a background job finished. *)
+  TSoundsConfig = record
+    Style:        string;
+    Volume:       Integer;
+    OnReply:      Boolean;
+    OnAsk:        Boolean;
+    OnFailed:     Boolean;
+    OnBackground: Boolean;
+  end;
+
   (* TSTTConfig - speech to text ("stt" in config.json); PasClaw.STT does
      the listening.
        Engine:   '' = automatic (whisper when its model is downloaded,
@@ -916,6 +935,7 @@ type
     ComputerUse: TComputerUseConfig;
     TTS:        TTTSConfig;
     STT:        TSTTConfig;
+    Sounds:     TSoundsConfig;
     PromptCache: TPromptCacheConfig;
     (* Sender allowlist -- canonical PasClaw.Identity strings or
        wildcards ("slack:U123", "telegram:*", "*"). Channels call
@@ -1686,6 +1706,12 @@ begin
   ComputerUse.QuietMs      := 3000;
   ComputerUse.MaxImageEdge := 1568;
   ComputerUse.AttachImages := True;
+  Sounds.Style        := 'tones';
+  Sounds.Volume       := 60;
+  Sounds.OnReply      := True;
+  Sounds.OnAsk        := True;
+  Sounds.OnFailed     := True;
+  Sounds.OnBackground := True;
   TTS.Engine           := '';
   TTS.Voice            := '';
   TTS.ReplicateAPIKey  := '';
@@ -2138,6 +2164,19 @@ begin
       if TTS.OpenAIModel <> '' then Tmp.PutStr('openai_model', TTS.OpenAIModel);
       if TTS.OpenAIVoice <> '' then Tmp.PutStr('openai_voice', TTS.OpenAIVoice);
       Root.PutObject('tts', Tmp);
+    end;
+
+    if (Sounds.Style <> 'tones') or (Sounds.Volume <> 60) or not Sounds.OnReply
+       or not Sounds.OnAsk or not Sounds.OnFailed or not Sounds.OnBackground then
+    begin
+      Tmp := TJsonObject.Create;
+      if Sounds.Style <> 'tones' then Tmp.PutStr('style', Sounds.Style);
+      if Sounds.Volume <> 60 then Tmp.PutInt('volume', Sounds.Volume);
+      if not Sounds.OnReply then Tmp.PutBool('on_reply', False);
+      if not Sounds.OnAsk then Tmp.PutBool('on_ask', False);
+      if not Sounds.OnFailed then Tmp.PutBool('on_failed', False);
+      if not Sounds.OnBackground then Tmp.PutBool('on_background', False);
+      Root.PutObject('sounds', Tmp);
     end;
 
     if (STT.Engine <> '') or (STT.Model <> '') or (STT.Language <> '')
@@ -3008,6 +3047,22 @@ begin
       STT.SherpaModel := Obj.GetStr('sherpa_model', STT.SherpaModel);
       STT.Wyoming  := Obj.GetStr('wyoming',  STT.Wyoming);
       STT.GeminiModel := Obj.GetStr('gemini_model', STT.GeminiModel);
+    finally
+      Obj.Free;
+    end;
+
+    Obj := Root.ChildObject('sounds');
+    if Obj <> nil then
+    try
+      Sounds.Style        := LowerCase(Trim(Obj.GetStr('style', Sounds.Style)));
+      if (Sounds.Style <> 'tones') and (Sounds.Style <> 'r2') then Sounds.Style := 'tones';
+      Sounds.Volume       := Integer(Obj.GetInt('volume', Sounds.Volume));
+      if Sounds.Volume < 0 then Sounds.Volume := 0;
+      if Sounds.Volume > 100 then Sounds.Volume := 100;
+      Sounds.OnReply      := Obj.GetBool('on_reply',      Sounds.OnReply);
+      Sounds.OnAsk        := Obj.GetBool('on_ask',        Sounds.OnAsk);
+      Sounds.OnFailed     := Obj.GetBool('on_failed',     Sounds.OnFailed);
+      Sounds.OnBackground := Obj.GetBool('on_background', Sounds.OnBackground);
     finally
       Obj.Free;
     end;
