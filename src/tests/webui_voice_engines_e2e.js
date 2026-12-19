@@ -88,7 +88,8 @@ const wyoming = net.createServer(sock => {
     await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup on its Voice step");
     /* the step has loaded what is in use once the Replicate voices are listed */
     await until(async () => (await page.locator("#ob-tts-voice option").count()) > 0, "the step loading");
-    if ((await page.locator("#ob-tts-engine option").count()) !== 8) fail("eight voice engines to choose from");
+    if ((await page.locator("#ob-tts-engine option").count()) !== 9) fail("nine voice engines to choose from (beeps among them)");
+    if ((await page.locator("#ob-tts-engine option[value=beeps]").count()) !== 1) fail("beeps is a voice engine to choose");
     if (await page.isVisible("#ob-tts-svoice")) fail("the Kokoro/Piper picker shows before that engine is chosen");
 
     /* ---- Replicate's two models, Gemini, a speech server: the fields each shows ---- */

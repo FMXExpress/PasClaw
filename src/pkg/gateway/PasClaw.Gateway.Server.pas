@@ -53,6 +53,7 @@ uses
   PasClaw.JSON,            { TJsonObject -- ResolveResponsesToolChoice param }
   PasClaw.Providers.Types,
   PasClaw.TTS,
+  PasClaw.Sounds,
   PasClaw.STT,
   PasClaw.Sherpa,
   PasClaw.Speech.Providers,
@@ -751,6 +752,12 @@ type
        {engine?, voice?, replicate_api_key?}: the setting, saved and live. *)
     procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
+    (* Reply sounds (PasClaw.Sounds). GET /v1/sounds: the "sounds" setting
+       and the kinds. GET /v1/sounds/<kind>?style=tones|r2&text=...: the
+       WAV (cacheable when there is no text). POST /v1/sounds/classify
+       {text, failed?, asking?, tool_failed?, background?}: {kind, say} --
+       which sound a reply gets, and the words its chatter would use. *)
+    procedure HandleSounds(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo; const Doc: string);
     procedure HandleVoiceLive(AResp: TIdHTTPResponseInfo);
     (* Speech to text (PasClaw.STT). GET /v1/stt: what would listen, the
        models and a running download. POST /v1/stt: the body is an audio
@@ -2602,6 +2609,9 @@ begin
       HandleTTS(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/tts/config') then
       HandleTTSConfig(ARequest, AResponse)
+    else if ((ARequest.Command = 'GET') and ((Doc = '/v1/sounds') or (Copy(Doc, 1, 11) = '/v1/sounds/'))) or
+            ((ARequest.Command = 'POST') and (Doc = '/v1/sounds/classify')) then
+      HandleSounds(ARequest, AResponse, Doc)
     else if ((ARequest.Command = 'GET') or (ARequest.Command = 'POST')) and (Doc = '/v1/stt') then
       HandleSTT(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/stt/config') then
@@ -3787,6 +3797,103 @@ begin
   end;
 end;
 
+procedure TGatewayServer.HandleSounds(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo; const Doc: string);
+var
+  Sn: TSoundsConfig;
+  O, Req: TJsonObject;
+  A: TJsonArray;
+  K: TSoundKind;
+  St: TSoundStyle;
+  Sg: TSoundSignals;
+  Name, Text, Answer: string;
+  Audio: TMemoryStream;
+  ToolFailed: Boolean;
+begin
+  if Doc = '/v1/sounds' then
+  begin
+    FApplyLock.Acquire;
+    try
+      Sn := FCfg.Sounds;
+    finally
+      FApplyLock.Release;
+    end;
+    O := TJsonObject.Create;
+    try
+      O.PutStr ('style',         Sn.Style);
+      O.PutInt ('volume',        Sn.Volume);
+      O.PutBool('on_reply',      Sn.OnReply);
+      O.PutBool('on_ask',        Sn.OnAsk);
+      O.PutBool('on_failed',     Sn.OnFailed);
+      O.PutBool('on_background', Sn.OnBackground);
+      A := TJsonArray.Create;
+      for K := Low(TSoundKind) to High(TSoundKind) do A.AddStr(SoundKindName(K));
+      O.PutArray('kinds', A);
+      A := TJsonArray.Create;
+      for St := Low(TSoundStyle) to High(TSoundStyle) do A.AddStr(SoundStyleName(St));
+      O.PutArray('styles', A);
+      WriteJSON(AResp, 200, O.ToJSON);
+    finally
+      O.Free;
+    end;
+    Exit;
+  end;
+  if Doc = '/v1/sounds/classify' then
+  begin
+    try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
+    if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
+    try
+      { a reply, not a document: the words are near its start and its end }
+      Text := Req.GetStr('text', '');
+      if Length(Text) > 200000 then Text := Copy(Text, Length(Text) - 200000 + 1, MaxInt);
+      Sg := Default(TSoundSignals);
+      Sg.Failed     := Req.GetBool('failed', False);
+      Sg.Asking     := Req.GetBool('asking', False);
+      Sg.ToolFailed := Req.GetBool('tool_failed', False);
+      Sg.Background := Req.GetBool('background', False);
+    finally
+      Req.Free;
+    end;
+    K := ClassifyReply(Text, Sg);
+    Answer := SoundFinalAnswer(Text, ToolFailed);
+    WriteJSON(AResp, 200, '{"kind":"' + SoundKindName(K) + '","say":"' +
+      JsonEscape(SoundSayText(Answer, SoundMaxText)) + '"}');
+    Exit;
+  end;
+  Name := Copy(Doc, 12, MaxInt);
+  if not SoundKindOf(Name, K) then
+  begin
+    WriteJSON(AResp, 404, '{"error":"no sound called \"' + JsonEscape(Name) +
+      '\" (there are: done, yes, no, error, question, warning, background)"}');
+    Exit;
+  end;
+  St := ssTones;
+  if (Trim(ARequest.Params.Values['style']) <> '') and
+     not SoundStyleOf(ARequest.Params.Values['style'], St) then
+  begin
+    WriteJSON(AResp, 400, '{"error":"style is tones or r2"}');
+    Exit;
+  end;
+  Text := Copy(ARequest.Params.Values['text'], 1, SoundMaxText);
+  Audio := TMemoryStream.Create;
+  try
+    RenderSound(K, Text, St, Audio);
+    Audio.Position := 0;
+    AResp.ResponseNo        := 200;
+    AResp.ContentType       := 'audio/wav';
+    { the same input is the same sound: an earcon alone keeps for a day }
+    if (St = ssTones) or (Trim(Text) = '') then
+      AResp.CustomHeaders.AddValue('Cache-Control', 'private, max-age=86400')
+    else
+      AResp.CustomHeaders.AddValue('Cache-Control', 'private, max-age=600');
+    AResp.ContentStream     := Audio;
+    AResp.FreeContentStream := True;
+    AResp.ContentLength     := Audio.Size;
+    Audio := nil;
+  finally
+    Audio.Free;
+  end;
+end;
+
 (* POST /v1/voice/live: what a browser needs to hold a live voice
    conversation with Gemini's Live API itself -- a token good for one
    session, the WebSocket address and the setup message. The Gemini key
@@ -4076,9 +4183,9 @@ begin
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineWindows) and
        (Engine <> TTSEngineSherpa) and (Engine <> TTSEngineWyoming) and (Engine <> TTSEngineGemini) and
-       (Engine <> TTSEngineOpenAI) and (Engine <> TTSEngineOff) then
+       (Engine <> TTSEngineOpenAI) and (Engine <> TTSEngineBeeps) and (Engine <> TTSEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, gemini, openai, sherpa, wyoming, windows, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, gemini, openai, sherpa, wyoming, windows, beeps, off"}');
       Exit;
     end;
     RM := LowerCase(Trim(Req.GetStr('replicate_model', '')));
@@ -6360,6 +6467,7 @@ begin
       try
         FCfg.STT := Live.STT;
         FCfg.TTS := Live.TTS;
+        FCfg.Sounds := Live.Sounds;   { GET /v1/sounds: how reply sounds play }
         FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
       finally
         FApplyLock.Release;
