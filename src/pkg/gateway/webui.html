@@ -6680,9 +6680,16 @@ async function voiceSay(md) {
         const u = new SpeechSynthesisUtterance(got.plain);
         u.onstart = () => { started = true; };
         u.onend = () => res("");
+        /* the browser's error code says which: a voice it lacks is a setup
+           matter, a blocked one is a permission, anything else is its own */
         u.onerror = ev => {
           const code = String(ev && ev.error || "");
-          res(code === "interrupted" || code === "canceled" ? "" : "noVoice");
+          if (code === "interrupted" || code === "canceled") res("");
+          else if (code === "not-allowed")
+            res("this browser blocked speaking. Click anywhere on the page, or allow sound for this site, then press Voice again.");
+          else if (code === "synthesis-unavailable" || code === "voice-unavailable" || code === "language-unavailable" || !code)
+            res("noVoice");
+          else res("this browser's own voice failed (" + code + "). Or choose a voice for PasClaw in Settings \u203a Voice.");
         };
         window.speechSynthesis.speak(u);
         setTimeout(() => {
