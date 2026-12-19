@@ -10109,6 +10109,11 @@ const SET_SECTIONS = [
         SET_F("advisor.max_calls_per_turn", "num", "Calls per turn", "Consultations allowed in one user turn. 0 or less means the default (3).", { def: 3, unit: "calls" }),
         SET_F("advisor.max_context_chars", "num", "Transcript sent", "Characters of transcript sent per call; the most recent part is kept.", { def: 60000, min: 0, unit: "chars" }),
       ] },
+      { title: "Retries", fields: [
+        SET_F("provider_retry_attempts", "num", "Retries", "How many times a request that failed for a passing reason (429, 5xx, an empty answer) is sent again before the fallback chain is tried.", { def: 2, min: 0, max: 10 }),
+        SET_F("provider_retry_backoff_ms", "num", "First wait", "Before the first retry; it doubles each time. A longer wait the provider asks for wins.", { def: 750, min: 0, unit: "ms" }),
+        SET_F("provider_retry_max_wait_ms", "num", "Longest wait honoured", "A provider asking for a longer wait (a daily quota) gets no retry: the fallback or the error comes at once.", { def: 60000, min: 0, unit: "ms" }),
+      ] },
       { title: "Prompt cache", fields: [
         SET_F("prompt_cache.enabled", "bool", "Prompt caching", "Mark the stable prefix of each request for the provider's prompt cache (Anthropic, OpenAI).", { def: true }),
         SET_F("prompt_cache.ttl", "select", "Cache lifetime", "Anthropic only; OpenAI manages its own.", { def: "1h", opts: [["1h", "1 hour"], ["5m", "5 minutes"]] }),
@@ -10191,6 +10196,7 @@ const SET_SECTIONS = [
         SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
         SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { def: "" }),
         SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
+        SET_F("tts.replicate_base_url", "url", "Replicate address", "Blank uses api.replicate.com. For a proxy or a compatible server.", { def: "" }),
         SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
       ] },
@@ -10232,6 +10238,15 @@ const SET_SECTIONS = [
           opts: [["important", "Important: only what the rules below ask about"], ["always", "Always: every action that changes something"], ["never", "Never: do not ask (for unattended use)"]] }),
         SET_F("permissions", "json", "Permission rules", "Ordered allow, deny and ask rules checked at every tool call; the last match wins. Edit them as JSON.", { def: [] }),
         SET_F("permissions_ask_timeout_sec", "num", "Ask timeout", "How long an ask waits for a person before it counts as refused.", { def: 300, min: 1, unit: "s" }),
+      ] },
+      { title: "Computer use", fields: [
+        SET_F("computer_use.enabled", "bool", "See the screen",
+          "Let the agent take screenshots of this computer's real screen and list its windows. Screenshots go to the model provider. Off by default.", { live: 1, def: false }),
+        SET_F("computer_use.control", "bool", "Use the mouse and keyboard",
+          "Also let it click, scroll, type and press keys on that screen, asking you first each time (allow once, for the session, or deny). It never closes or quits things by shortcut, types into password prompts, acts on a locked screen or touches PasClaw's own windows. Needs \u201cSee the screen\u201d.", { live: 1, def: false }),
+        SET_F("computer_use.quiet_ms", "num", "Wait after you move the mouse", "When you take over the pointer, the agent waits this long after it stops before acting again.", { def: 3000, min: 0, max: 60000, unit: "ms" }),
+        SET_F("computer_use.max_image_edge", "num", "Screenshot size", "Longest side a screenshot is scaled down to before it is sent. 0 sends it full size.", { def: 1568, min: 0, unit: "px" }),
+        SET_F("computer_use.attach_images", "bool", "Send screenshots as images", "Off, the agent only gets the screenshot's file path and size.", { def: true }),
       ] },
       { title: "Web", fields: [
         SET_F("web_fetch_enabled", "bool", "Web fetch", "The `web_fetch` tool.", { def: true }),
@@ -10302,6 +10317,7 @@ const SET_SECTIONS = [
       { title: "Access", fields: [
         SET_F("gateway.token", "secret", "Bearer token", "Required on `/v1/*` routes when set. `PASCLAW_GATEWAY_TOKEN` overrides it. Empty: only this machine, and other sites' pages are refused.", { def: "" }),
         SET_F("gateway.allowed_hosts", "list", "Allowed host names", "With no token, names besides localhost the gateway answers to, such as a reverse proxy's.", { def: [], mono: 1, add: "Add a host", placeholder: "pasclaw.lan" }),
+        SET_F("gateway.mcp_ask_agent", "bool", "Offer ask_agent over MCP", "On `/mcp`, let an MCP host (an editor, another agent) ask this agent a question and get its answer.", { def: true }),
         SET_F("cli.attach", "select", "Terminal attach", "Whether `pasclaw agent` and `pasclaw tui` use a running gateway instead of their own loop.", { def: "off", opts: [["off", "Off: run their own loop"], ["auto", "Auto: when a gateway is running"], ["on", "On: always"]] }),
       ] },
     ] },
