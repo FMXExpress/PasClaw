@@ -228,7 +228,8 @@ def main():
         items = {i["name"]: i for i in st["sherpa"]["items"]}
         if set(items) != {"kokoro", "piper-amy", "piper-lessac", "piper-ryan"} or any(i["present"] for i in items.values()):
             fail("the voices to download: %r" % (items,))
-        if len(st.get("sherpa_voices", [])) != 31 or st.get("sherpa_voice") != "" or st.get("available"):
+        # nothing downloaded: Automatic is the Darian voice built in
+        if len(st.get("sherpa_voices", [])) != 31 or st.get("sherpa_voice") != "" or st.get("engine") != "darian":
             fail("no voice yet: %r" % ({k: st.get(k) for k in ("sherpa_voice", "available", "engine")},))
         code, st = js(b, "POST", "/v1/tts/config", {"engine": "sherpa"})
         if code != 200 or st.get("available") or "download" not in st.get("reason", "").lower():

@@ -53,6 +53,7 @@ uses
   PasClaw.JSON,            { TJsonObject -- ResolveResponsesToolChoice param }
   PasClaw.Providers.Types,
   PasClaw.TTS,
+  PasClaw.TTS.Darian,
   PasClaw.Sounds,
   PasClaw.STT,
   PasClaw.Sherpa,
@@ -4173,7 +4174,7 @@ procedure TGatewayServer.HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TI
 var
   Saved: TConfig;
   Req: TJsonObject;
-  Engine, Key, SV, RM, RVia: string;
+  Engine, Key, SV, DV, RM, RVia: string;
   T: TTTSConfig;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
@@ -4183,9 +4184,16 @@ begin
     if Engine = 'auto' then Engine := '';
     if (Engine <> '') and (Engine <> TTSEngineReplicate) and (Engine <> TTSEngineWindows) and
        (Engine <> TTSEngineSherpa) and (Engine <> TTSEngineWyoming) and (Engine <> TTSEngineGemini) and
-       (Engine <> TTSEngineOpenAI) and (Engine <> TTSEngineBeeps) and (Engine <> TTSEngineOff) then
+       (Engine <> TTSEngineOpenAI) and (Engine <> TTSEngineBeeps) and (Engine <> TTSEngineDarian) and
+       (Engine <> TTSEngineOff) then
     begin
-      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, gemini, openai, sherpa, wyoming, windows, beeps, off"}');
+      WriteJSON(AResp, 400, '{"error":"engine is one of: auto, replicate, gemini, openai, sherpa, wyoming, windows, darian, beeps, off"}');
+      Exit;
+    end;
+    DV := LowerCase(Trim(Req.GetStr('darian_voice', '')));
+    if (DV <> '') and (DarianPickVoice(DV) <> DV) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"darian_voice is one of: clear, nano, pico"}');
       Exit;
     end;
     RM := LowerCase(Trim(Req.GetStr('replicate_model', '')));
@@ -4214,6 +4222,7 @@ begin
       if Req.Has('voice') then Saved.TTS.Voice := Trim(Req.GetStr('voice', ''));
       if Req.Has('windows_voice') then Saved.TTS.WindowsVoice := Trim(Req.GetStr('windows_voice', ''));
       if Req.Has('sherpa_voice') then Saved.TTS.SherpaVoice := SV;
+      if Req.Has('darian_voice') then Saved.TTS.DarianVoice := DV;
       if Req.Has('wyoming') then Saved.TTS.Wyoming := Trim(Req.GetStr('wyoming', ''));
       if Req.Has('wyoming_voice') then Saved.TTS.WyomingVoice := Trim(Req.GetStr('wyoming_voice', ''));
       if Req.Has('replicate_model') then Saved.TTS.ReplicateModel := RM;
@@ -4250,6 +4259,7 @@ begin
         if Req.Has('voice') then FCfg.TTS.Voice := Saved.TTS.Voice;
         if Req.Has('windows_voice') then FCfg.TTS.WindowsVoice := Saved.TTS.WindowsVoice;
         if Req.Has('sherpa_voice') then FCfg.TTS.SherpaVoice := Saved.TTS.SherpaVoice;
+        if Req.Has('darian_voice') then FCfg.TTS.DarianVoice := Saved.TTS.DarianVoice;
         if Req.Has('wyoming') then FCfg.TTS.Wyoming := Saved.TTS.Wyoming;
         if Req.Has('wyoming_voice') then FCfg.TTS.WyomingVoice := Saved.TTS.WyomingVoice;
         if Req.Has('replicate_model') then FCfg.TTS.ReplicateModel := Saved.TTS.ReplicateModel;

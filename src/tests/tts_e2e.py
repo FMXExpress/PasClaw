@@ -189,7 +189,41 @@ def main():
         gw = Gateway(binary, home, REPLICATE_API_BASE=fake)
         b = gw.base
 
+        # -- nothing set up: the Darian voice built in ---------------------
+        code, st = js(b, "GET", "/v1/tts")
+        if code != 200 or st.get("available") is not True or st.get("engine") != "darian" \
+                or st.get("voice") != "clear" or st.get("sends_to") != "" or "darian" not in st.get("engines", []) \
+                or st.get("darian_voices") != ["clear", "nano", "pico"]:
+            fail("status with nothing set up: %d %r" % (code, {k: st.get(k) for k in ("engine", "available", "voice", "reason")}))
+        code, ctype, raw = call(b, "POST", "/v1/tts", {"text": "The light is on.\n\u23fa shell_exec(ls)\n\u23bf 3 files"})
+        if code != 200 or not ctype.startswith("audio/wav") or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE" \
+                or len(raw) < 44 + 2 * 12000 or posts():
+            fail("speaking with the Darian voice: %d %s %d bytes" % (code, ctype, len(raw)))
+        rate = int.from_bytes(raw[24:28], "little")
+        if rate != 24000:
+            fail("the Darian voice's rate: %d" % rate)
+        code, ctype, raw2 = call(b, "POST", "/v1/tts", {"text": "The light is on."})
+        if code != 200 or raw2 != raw:
+            fail("the tool lines were spoken, or the voice is not the same each time: %d %d/%d bytes" % (code, len(raw2), len(raw)))
+        code, j = js(b, "POST", "/v1/tts", {"text": "\u041f\u0440\u0438\u0432\u0435\u0442, \u043a\u0430\u043a \u0434\u0435\u043b\u0430?"})
+        if code != 400 or "English" not in j.get("error", ""):
+            fail("text that is not English: %d %r" % (code, j))
+        code, st = js(b, "POST", "/v1/tts/config", {"darian_voice": "loud"})
+        if code != 400:
+            fail("an unknown darian voice should be refused: %d %r" % (code, st))
+        code, st = js(b, "POST", "/v1/tts/config", {"darian_voice": "pico"})
+        if code != 200 or st.get("voice") != "pico" or st.get("engine") != "darian":
+            fail("picking the pico voice: %d %r" % (code, st.get("voice")))
+        code, ctype, raw3 = call(b, "POST", "/v1/tts", {"text": "The light is on."})
+        if code != 200 or raw3 == raw or raw3[:4] != b"RIFF":
+            fail("pico should speak, and not as clear does: %d" % code)
+        print("  ok: nothing set up -> the Darian voice built in: WAV at 24 kHz, no call made, tool lines not spoken,"
+              " English only, the voice picked is used")
+
         # -- no key --------------------------------------------------------
+        code, st = js(b, "POST", "/v1/tts/config", {"engine": "replicate", "darian_voice": ""})
+        if code != 200 or st.get("setting") != "replicate":
+            fail("choosing replicate: %d %r" % (code, st))
         code, st = js(b, "GET", "/v1/tts")
         if code != 200 or st.get("available") is not False or st.get("has_key") is not False \
                 or "Replicate API key" not in st.get("reason", "") or st.get("engine") != "off" \
@@ -201,6 +235,9 @@ def main():
         if j.get("setup") is not True or "Hello" not in j.get("text", ""):
             fail("nothing set up should say so and carry the text: %r" % (j,))
         print("  ok: no key -> unavailable with the reason, 503, no call made")
+        code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
+        if code != 200 or st.get("setting") != "":
+            fail("back to automatic: %d %r" % (code, st))
 
         # -- a key saved from a client works at once ------------------------
         code, st = js(b, "POST", "/v1/tts/config", {"replicate_api_key": "r8_cfgkey_q7", "voice": "Deep_Voice_Man"})

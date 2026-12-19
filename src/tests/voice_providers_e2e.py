@@ -261,7 +261,7 @@ def main():
     gw = Gateway(binary, [{"name": "groq", "kind": "openai", "api_key": "gsk-x", "api_base": "https://api.groq.com/openai/v1"}])
     try:
         code, st = js(gw.base, "GET", "/v1/tts")
-        if st.get("available") or st.get("has_openai"):
+        if st.get("engine") != "darian" or st.get("has_openai"):
             fail("another OpenAI-compatible provider is not assumed to speak: %r" % ({k: st.get(k) for k in ("engine", "available", "has_openai")},))
         code, st = js(gw.base, "POST", "/v1/tts/config", {"engine": "openai", "openai_base_url": F + "/mine/v1", "openai_api_key": SKEY,
                                                            "openai_model": "chatterbox", "openai_voice": "narrator"})

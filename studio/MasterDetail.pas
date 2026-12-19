@@ -27647,16 +27647,17 @@ end;
    in is never put back into its box. *)
 
 const
-  VO_TTS_ENGINES: array[0..8] of string =
-    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'beeps', 'off');
-  VO_TTS_ENGINE_LABELS: array[0..8] of string =
-    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices',
+  VO_TTS_ENGINES: array[0..9] of string =
+    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'darian', 'beeps', 'off');
+  VO_TTS_ENGINE_LABELS: array[0..9] of string =
+    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices, else the Darian voice built in',
      'Replicate (MiniMax Speech or Qwen3-TTS)',
      'Gemini (with the Gemini provider''s key)',
      'OpenAI, or a speech server of your own',
      'Kokoro or Piper (on the PasClaw machine)',
      'A Wyoming server (wyoming-piper and the like)',
      'Windows built-in voices (on the PasClaw machine)',
+     'Darian: a small English voice built into PasClaw (no key, nothing to download)',
      'Beeps: R2-style sounds that say what a reply means, no words',
      'Off');
   VO_STT_ENGINES: array[0..6] of string =
@@ -30410,6 +30411,8 @@ begin
   Eng := VoStr(St, 'engine');
   if Eng = 'beeps' then
     Result := 'beeps (R2-style sounds, no words)'
+  else if Eng = 'darian' then
+    Result := 'the Darian voice built in (' + VoStr(St, 'voice') + ')'
   else if Eng = 'windows' then
     Result := 'Windows voice ' + VoStr(St, 'voice')
   else if Eng = 'sherpa' then
@@ -30442,7 +30445,7 @@ begin
   try
     Eng := VoValue(FVoTtsEngine);
     Off := Eng = 'off';
-    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps');
+    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps') or (Eng = 'darian');
     (* Windows voices speak when chosen, or on Automatic with no key where
        the PasClaw machine has them *)
     Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
@@ -30603,7 +30606,7 @@ begin
       B.AddPair('engine', Engine);
     if Engine <> 'off' then
     begin
-      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai') or (Engine = 'beeps');
+      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai') or (Engine = 'beeps') or (Engine = 'darian');
       if (Engine <> 'windows') and not Local then
       begin
         if (Voice <> '') and (Voice <> VoStr(St, 'replicate_voice')) then
