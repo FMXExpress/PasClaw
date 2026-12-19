@@ -286,6 +286,23 @@ const replicate = http.createServer((req, res) => {
       await ask("and now?");
       await until(() => said.length === 1, "the reply read aloud");
       if (said[0] !== "There are **42** files.") fail("only what it said last, without the tool, should be read: " + JSON.stringify(said[0]));
+      /* the chat changed while the turn was still being saved: not read
+         (the save is awaited after the stream; another chat is on screen
+         by the time it is done) */
+      let releaseSave = null;
+      await p2.route("**/v1/sessions/*", async r => {
+        if (r.request().method() !== "PUT" || releaseSave === false) return r.fallback();
+        await new Promise(res => { releaseSave = res; });
+        releaseSave = false;
+        r.fallback();
+      });
+      await p2.fill("#m", "and in a moment?"); await p2.press("#m", "Enter");
+      await until(async () => typeof releaseSave === "function", "the turn's save being held");
+      await p2.evaluate(() => newSession());
+      releaseSave();
+      await sleep(1200);
+      if (said.length !== 1) fail("a reply whose chat was left before it was saved should not be read: " + JSON.stringify(said));
+      await p2.unroute("**/v1/sessions/*");
       await p2.reload();
       if ((await p2.locator("#autoread-btn").getAttribute("aria-pressed")) !== "true") fail("Read aloud should be remembered across a reload");
       await p2.locator("#autoread-btn").click();

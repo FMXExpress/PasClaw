@@ -6864,6 +6864,12 @@ function autoReadSet(on) {
 function autoReadTurnDone(run) {
   if (!autoRead.on || voice.on) return;
   if (run.error || run.abort.signal.aborted) return;
+  /* Checked now, not when the stream ended: saving the turn is awaited
+     in between, and meanwhile the operator may have opened another chat
+     (the last speak button would be that chat's) or sent the next message
+     in this one (which stopped speech; this reply is old news then). */
+  if (activeTurns !== run.turns) return;
+  for (const r of runs) if (r !== run && r.turns === run.turns) return;
   const said = lastSaid(run.text);
   if (!said) return;
   /* the finished reply's own speak button: the last one in the log */
@@ -7829,7 +7835,7 @@ async function streamAssistant() {
     runs.delete(run);
     refreshApprovals();   /* the turn may have staged something */
     if (shown) voiceTurnDone(run);
-    if (shown) autoReadTurnDone(run);
+    autoReadTurnDone(run);
     renderSessions();
     /* The turn may have linked this chat to a project (it built an app). */
     rcAfterTurn(sid);
