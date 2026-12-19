@@ -12188,6 +12188,11 @@ async function wsSwitch(name, ask = true) {
   if (!name || name === wsState.active) return { ok: true };
   if (wsState.busy) return { ok: false, error: "A switch is already under way." };
   if (wsLocalTurnRunning()) return { ok: false, error: WS_BUSY, busy: true };
+  /* An open workflow belongs to this workspace: the switch closes it, so
+     unsaved edits are asked about first (saved there, it would land in the
+     other workspace, over a workflow of the same id). */
+  if (wfIsDirty() && !confirm(wfLeaveText() + "\n\nSwitching workspaces closes it. Discard the changes?"))
+    return { ok: false, cancelled: true };
   const from = wsState.active, label = wsLabelOf(name);
   if (ask && !confirm("Switch to " + label + "?\n\nMemory, chats, skills, files, projects and teams are per workspace: " +
                       "this page starts a new chat and shows " + label + "'s. Nothing is deleted; switch back any time.")) return { ok: false, cancelled: true };
@@ -12214,6 +12219,10 @@ async function wsSwitch(name, ask = true) {
    each tab that has loaded once (the next visit to the rest loads fresh). */
 function wsAfterSwitch() {
   try { newSession(); } catch {}
+  /* the open workflow was the old workspace's: close it, back to the list
+     (which the Workflow refresh below then loads from the new one) */
+  const wfEd = document.getElementById("wf-editor");
+  if (wfEd && !wfEd.hidden) { try { wfResetEditor(); wfShowView(false); } catch {} }
   refreshSessions();
   const refreshers = { memory: "#mem-refresh", kb: "#kb-refresh", skills: "#sk-refresh", cron: "#cron-refresh",
                        checkpoints: "#cp-refresh", background: "#bg-refresh", stats: "#stats-refresh", workflow: "#wf-refresh" };

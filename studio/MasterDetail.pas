@@ -29118,6 +29118,11 @@ begin
   { the teams and their templates are the workspace's too }
   FTmSel := '';
   FTmTemplatesJson := '';
+  { and so are the boards: emptied, the start form asks for the new
+    workspace's the next time Teams refreshes (an old pick would start on
+    a board that is not here, or on a same-named one that is) }
+  if FTmProject <> nil then
+    FTmProject.Clear;
   LoadSessions;
 end;
 

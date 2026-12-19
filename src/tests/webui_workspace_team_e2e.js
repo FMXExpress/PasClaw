@@ -208,6 +208,27 @@ function freePort() {
     ok("no switch while the gateway runs someone else's turn: its 409 reason in the menu");
     await page.keyboard.press("Escape");
 
+    /* ---- an open workflow is the old workspace's: asked about, then closed ---- */
+    await page.click('#tabs button[data-tab="workflow"]');
+    await page.click("#wfNew");
+    await page.waitForSelector("#wf-editor:not([hidden])");
+    await page.fill("#wfName", "draft from workspace2");
+    if (!(await page.evaluate(() => wfIsDirty()))) fail("a named new workflow should count as unsaved");
+    dialogs = []; answer = "dismiss";
+    const kept = await page.evaluate(() => wsSwitch("workspace", false));
+    if (!kept.cancelled || dialogs.length !== 1 || !/draft from workspace2 has unsaved changes/.test(dialogs[0]) || !/Switching workspaces closes it/.test(dialogs[0]))
+      fail("unsaved workflow edits should be asked about before a switch: " + JSON.stringify(kept) + " " + dialogs);
+    if (await active() !== "workspace2" || await page.$eval("#wf-editor", e => e.hidden)) fail("a dismissed ask should leave the switch and the editor alone");
+    dialogs = []; answer = "accept";
+    const went = await page.evaluate(() => wsSwitch("workspace", false));
+    if (!went.ok || await active() !== "workspace") fail("accepted, the switch should go through: " + JSON.stringify(went));
+    await until(async () => await page.$eval("#wf-editor", e => e.hidden), "the editor to close");
+    if (await page.evaluate(() => wf.current !== null || wf.savedSig !== null || document.getElementById("wfName").value !== ""))
+      fail("the old workspace's workflow should be cleared from the editor");
+    const back = await page.evaluate(() => wsSwitch("workspace2", false));
+    if (!back.ok || await active() !== "workspace2") fail("switching back for the rest of the test: " + JSON.stringify(back));
+    ok("an open workflow with unsaved edits is asked about before a switch, and the switch closes it");
+
     /* ---- Settings > Workspaces: back to 1, and a new one ---- */
     await page.goto(base + "/#settings");
     await page.waitForSelector('#set-nav button[data-sec="workspaces"]');
