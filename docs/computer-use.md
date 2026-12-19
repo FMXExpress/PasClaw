@@ -8,7 +8,14 @@ Source: `src/pkg/tools/PasClaw.Tools.ComputerUse.pas` (the tools and every rule 
 
 ## Turning it on
 
-In `config.json`:
+From a client, with no file to edit:
+
+- **Web UI:** Settings › Tools & sandbox › Computer use: **See the screen** and **Use the mouse and keyboard**.
+- **Studio:** Settings › Tools & safety: the same two switches.
+
+Both apply as soon as you save: the `screen_*` tools are added to, or taken out of, what the model is offered, with no restart.
+
+Or in `config.json`:
 
 ```json
 "computer_use": {
@@ -25,7 +32,7 @@ In `config.json`:
 | `max_image_edge` | `1568` | A screenshot whose longer side is over this many pixels is scaled down to it. `0` never scales. |
 | `attach_images` | `true` | Send the screenshot to the model as an image. Set `false` for a model that cannot take images: the result then only says where the file is and how large it is. |
 
-The tools are registered when `pasclaw gateway`, `pasclaw serve` or `pasclaw tui` starts, so restart after changing `enabled` or `control`. Turning either **off** takes effect at once: every call reads the setting again and is refused.
+The tools are registered when `pasclaw gateway`, `pasclaw serve` or `pasclaw tui` starts. A change saved through the gateway's settings (`PUT /v1/config`, which both clients use) adds or removes them at once. A change made by editing the file by hand needs a restart to turn them **on**. Turning either **off** always takes effect at once: every call reads the setting again and is refused.
 
 The one-shot `pasclaw agent` command and PasClaw's own MCP server do not offer these tools.
 
@@ -91,7 +98,7 @@ Start with `enabled` only (read-only), on a machine or a user account with nothi
 | --- | --- |
 | **Linux, X11** | Implemented and tested. Uses programs an X desktop usually has: `xdotool` (pointer, keys, window list), `import` from ImageMagick or `scrot` (screenshots), `loginctl` (lock state). A missing program is named in the error. |
 | **Linux, Wayland** | Not supported yet. The tools say so. |
-| **Windows** | Implemented with the Win32 API (SendInput, GetCursorPos / SetCursorPos, BitBlt and GetDIBits into a PNG, EnumWindows). **Never run.** It compiles with Free Pascal for 32-bit Windows; it has not been compiled with Delphi and has not been tried on a Windows machine. Only the primary display is captured. |
+| **Windows** | Implemented with the Win32 API (SendInput, GetCursorPos / SetCursorPos, BitBlt and GetDIBits into a PNG, EnumWindows). Built with Delphi for 64-bit Windows and **run under Wine**, not yet on a Windows desktop (see below). Only the primary display is captured. |
 | **macOS** | Not supported yet. The tools say so. |
 
 ## What was tested, and what was not
@@ -101,10 +108,23 @@ Start with `enabled` only (read-only), on a machine or a user account with nothi
 - against a stand-in screen: the tools are absent when disabled, read-only refuses everything that acts, each hard floor refuses with an `allow` rule in force, the pause and the resume, the question to the operator, coordinate conversion, and the screenshot reaching the model in the Anthropic and OpenAI request bodies;
 - against the real Linux backend: the Wayland, no-display, no-`xdotool` and locked-session cases, and a round trip on an Xvfb the test starts: a capture of the right size, a click that moves the real pointer, text typed into an `xterm` and read back, a refused chord, and a real pointer move by another program that pauses the agent.
 
+`make test-computer-use-win` runs the Windows backend: `src/tests/computer_use_win_tests.dpr`, built with Delphi (RAD Studio 13, Win64, from its `.dproj`), run under Wine 9.0 on an Xvfb of 1280x800 that the script starts. Point `CU_WIN_EXE` at the built exe; without it, wine or Xvfb the target says so and skips. The program opens its own windows (an edit control, a 200-line edit control, a password box, a window titled like PasClaw's, a red one) and, through the tools as the agent calls them, checks:
+
+- a capture of the screen's size whose pixels have the right colours (the red window reads red, so red and blue are not swapped), a scaled capture and a region capture, and a move through each landing on the right screen pixel;
+- `screen_windows` lists the windows with their rectangles and ids, and `raise` brings one to the front and gives it the keyboard;
+- a click moves the real pointer and puts the keyboard in the edit control; a double click selects a word;
+- typed text arrives in the edit control, read back with `WM_GETTEXT`: a line break, accented letters, a check mark, and an emoji (a character outside the BMP, sent as its two halves);
+- keys go out as a keyboard sends them, seen by a low-level keyboard hook: `home` with its scan code and the extended flag, `shift` with its scan code; and they do what they do: `shift+home` selects, then `backspace`, the arrows and `end`;
+- the wheel, down and back up, moves the edit control's first visible line;
+- the hard floors on the real thing: `alt+f4` and `ctrl+w` refused with the window still open, typing refused in an `ES_PASSWORD` box whose title does not say so (nothing arrives), and a click, typing and a key refused in the PasClaw-titled window;
+- the session reads as not locked;
+- a takeover: a second process moves the pointer, the agent pauses, and resumes after the quiet period.
+
 Not tested:
 
-- **Windows**, at all, beyond compiling for 32-bit Windows with Free Pascal.
-- **A real desktop with a window manager.** The X server in the test has none, so the focused-window title, `screen_windows` with `raise`, and the window under the pointer as a window manager reports it were not exercised there; the test takes the fallback path for each.
+- **A real Windows desktop.** Wine stands in for the Win32 calls, so what Wine does not have was not tried: the lock screen and UAC's secure desktop (the lock check, `OpenInputDesktop`, was only seen saying "not locked"); the foreground lock, which on Windows can stop `raise` from bringing a window to the front (Wine has none); display scaling above 100% (PasClaw's exe declares no DPI awareness, so on a scaled display Windows scales the coordinates and the picture it hands it; how well screenshots and clicks line up there is unknown, and Wine did not reproduce the scaling); windows of an elevated program, which Windows does not let `SendInput` reach; and a password box inside a browser or a toolkit that draws its own.
+- **More than one display.** Only the primary one is captured, on Windows as on Linux.
+- **On Linux, a real desktop with a window manager.** The X server in the test has none, so the focused-window title, `screen_windows` with `raise`, and the window under the pointer as a window manager reports it were not exercised there; the test takes the fallback path for each.
 - **`scrot`** as the screenshot program (only `import` was installed).
 - **A real model.** No provider was called with a screenshot. The request bodies are checked against the documented shapes only.
-- **More than one display**, and high-DPI scaling.
+- **High-DPI scaling** on Linux.

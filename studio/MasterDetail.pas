@@ -106,6 +106,12 @@ type
     FVoTtsMsg, FVoSttMsg, FVoTtsWyNote, FVoSttWyNote: string;
     FVoFilling: Boolean;
     FVoLoadSeq: Integer;
+    { Settings > Tools & safety }
+    FTsChecks: array[0..9] of TCheckBox;   { TS_SWITCH_COUNT, declared further down }
+    FTsAsk: TComboBox;
+    FTsMsg: TLabel;
+    FTsSave: TButton;
+    FTsFilling: Boolean;
     FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
@@ -1316,6 +1322,10 @@ type
     { Settings > Voice, native: see BuildVoiceSettingsPanel }
     procedure BuildVoiceSettingsPanel(AParent: TFmxObject);
     procedure VoiceLoad;
+    procedure BuildToolsSettingsPanel(AParent: TFmxObject);
+    procedure ToolsSettingsLoad;
+    procedure ToolsSettingsSaveClick(Sender: TObject);
+    procedure ToolsSettingsChanged(Sender: TObject);
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
     { Settings > Workspace: backups and the install check }
@@ -1699,8 +1709,29 @@ const
   { RenderChatFrom: build nothing new, only bring the rows in view up to date }
   CHAT_SYNC_ONLY = -2;
   { Settings' sections, in the order of its pages (FSettingsTabs) }
-  SETTINGS_SECTIONS: array[0..4] of string =
-    ('Gateway', 'Providers', 'Voice', 'Workspace', 'Advanced');
+  SETTINGS_SECTIONS: array[0..5] of string =
+    ('Gateway', 'Providers', 'Voice', 'Tools & safety', 'Workspace', 'Advanced');
+  { Settings > Tools & safety: the switches, by config.json path, with the
+    value PasClaw uses when the file does not say (TConfig's defaults) }
+  TS_SWITCH_COUNT = 10;
+  TS_PATHS: array[0..TS_SWITCH_COUNT - 1] of string = (
+    'computer_use.enabled', 'computer_use.control',
+    'web_fetch_enabled', 'subagents_enabled', 'workflows_enabled',
+    'worktree.enabled', 'vault_tools_enabled', 'cron_tool_enabled',
+    'desktop_tools_enabled', 'agent_tools_enabled');
+  TS_DEFAULTS: array[0..TS_SWITCH_COUNT - 1] of Boolean = (
+    False, False, True, True, True, True, False, False, False, False);
+  TS_LABELS: array[0..TS_SWITCH_COUNT - 1] of string = (
+    'See the screen: screenshots of this computer and its window list',
+    'Use the mouse and keyboard on it (asks you first each time)',
+    'Web fetch: read pages from the web',
+    'Subagents: hand work to helpers',
+    'Workflows',
+    'Git worktrees',
+    'Vault: search and fetch from the pasclaw.dev registry',
+    'Cron: let the agent add and remove scheduled jobs',
+    'Board: the project and task tools',
+    'Agents: standing agents and their messages');
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -6009,6 +6040,13 @@ begin
   SettingsTab.Parent := SettingsTabs;
   SettingsTab.Text := 'Voice';
   BuildVoiceSettingsPanel(SettingsTab);
+
+  { Tools & safety: computer use, when to ask, and the optional tools --
+    switches for what used to be config.json by hand }
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Tools & safety';
+  BuildToolsSettingsPanel(SettingsTab);
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
@@ -11042,6 +11080,8 @@ begin
   { the Workspace page lists the backups there are now }
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Workspace') then
     BackupsLoad;
+  if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
+    ToolsSettingsLoad;
 end;
 
 procedure TMasterDetailForm.BuildProviderSetupPanel(AParent: TFmxObject);
@@ -28738,6 +28778,293 @@ begin
     Summary := Summary + Format(' - %d warning(s)', [Warns]);
   VoSetNote(FDrNote, Summary + ' - checked ' + FormatDateTime('hh:nn:ss', Now));
   VoFitCard(FDrCard);
+end;
+
+(* ---- Settings > Tools & safety ----------------------------------------
+   The same keys as the web UI's Settings (Tools & sandbox): read from
+   GET /v1/config, written back by PUT /v1/config with the whole file as it
+   came and only these keys changed -- the way the web page saves, so a key
+   this page does not show goes back untouched and a masked secret is
+   restored by the gateway. Computer use and Ask before apply as soon as
+   they are saved; the optional tools when the gateway next starts. *)
+
+function TsPathGet(Root: TJSONObject; const Path: string; Def: Boolean): Boolean;
+var
+  Parts: TArray<string>;
+  O: TJSONObject;
+  V: TJSONValue;
+  I: Integer;
+begin
+  Result := Def;
+  Parts := Path.Split(['.']);
+  O := Root;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    if O = nil then
+      Exit;
+    V := O.GetValue(Parts[I]);
+    if V is TJSONObject then O := TJSONObject(V) else Exit;
+  end;
+  if O = nil then
+    Exit;
+  V := O.GetValue(Parts[High(Parts)]);
+  if V is TJSONTrue then Result := True
+  else if V is TJSONFalse then Result := False;
+end;
+
+procedure TsPathSet(Root: TJSONObject; const Path: string; const Value: TJSONValue);
+var
+  Parts: TArray<string>;
+  O, Child: TJSONObject;
+  V: TJSONValue;
+  I: Integer;
+begin
+  Parts := Path.Split(['.']);
+  O := Root;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    V := O.GetValue(Parts[I]);
+    if V is TJSONObject then
+      O := TJSONObject(V)
+    else
+    begin
+      if V <> nil then
+        O.RemovePair(Parts[I]).Free;
+      Child := TJSONObject.Create;
+      O.AddPair(Parts[I], Child);
+      O := Child;
+    end;
+  end;
+  if O.GetValue(Parts[High(Parts)]) <> nil then
+    O.RemovePair(Parts[High(Parts)]).Free;
+  O.AddPair(Parts[High(Parts)], Value);
+end;
+
+procedure TMasterDetailForm.BuildToolsSettingsPanel(AParent: TFmxObject);
+var
+  Page: TVertScrollBox;
+  Card: TLayout;
+  Row: TLayout;
+  Lbl: TLabel;
+  I: Integer;
+
+  function NewCard(const Title: string): TLayout;
+  begin
+    Result := TLayout.Create(Self);
+    Result.Parent := Page;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    SetControlPadding(Result, GAP_M, GAP_M, GAP_M, GAP_M);
+    SetControlMargins(Result, 0, 0, 0, GAP_M);
+    AddPanelChrome(Result, False);
+    AddSectionHeader(Result, Title);
+  end;
+
+  function NewNote(AParent: TLayout; const Text: string; Lines: Integer): TLabel;
+  begin
+    Result := TLabel.Create(Self);
+    Result.Parent := AParent;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Height := ROW_TEXT * Lines;
+    Result.WordWrap := True;
+    Result.Text := Text;
+    SetControlMargins(Result, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+    StyleLabel(Result, UI_MUTED, TXT_BODY, False);
+  end;
+
+  function NewCheck(Idx: Integer; AParent: TLayout): TCheckBox;
+  begin
+    Result := TCheckBox.Create(Self);
+    Result.Text := TS_LABELS[Idx];
+    Result.OnChange := ToolsSettingsChanged;
+    FTsChecks[Idx] := Result;
+    AddFormRow(AParent, '', Result);
+  end;
+
+begin
+  Page := TVertScrollBox.Create(Self);
+  Page.Parent := AParent;
+  Page.Align := TAlignLayout.Client;
+
+  { computer use }
+  Card := NewCard('Computer use');
+  NewCheck(0, Card);
+  NewCheck(1, Card);
+  NewNote(Card,
+    'The agent works the real screen of the computer PasClaw runs on, whichever ' +
+    'app you chat from. Screenshots go to the model provider. It asks before every ' +
+    'action (allow once, for this session, or deny) and never closes or quits things ' +
+    'by shortcut, types into password prompts, acts on a locked screen or touches ' +
+    'PasClaw''s own windows. Applies as soon as you save.', 4);
+  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 4 + GAP_XS +
+                 GAP_M * 2;
+
+  { when to ask }
+  Card := NewCard('Permissions');
+  FTsAsk := TComboBox.Create(Self);
+  FTsAsk.Items.Add('Important: only what the rules ask about');
+  FTsAsk.Items.Add('Always: every action that changes something');
+  FTsAsk.Items.Add('Never: do not ask (for unattended use)');
+  FTsAsk.OnChange := ToolsSettingsChanged;
+  AddFormRow(Card, 'Ask before', FTsAsk, 360);
+  NewNote(Card, 'An ask nobody answers counts as no. Deny rules and sandbox ' +
+    'blocks hold at every level. Applies as soon as you save.', 2);
+  Card.Height := ROW_TEXT + GAP_XS + ROW_FORM + GAP_XS + ROW_TEXT * 2 + GAP_XS +
+                 GAP_M * 2;
+
+  { the optional tools }
+  Card := NewCard('Tools');
+  for I := 2 to TS_SWITCH_COUNT - 1 do
+    NewCheck(I, Card);
+  NewNote(Card, 'These take effect when the gateway next starts.', 1);
+  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * (TS_SWITCH_COUNT - 2) +
+                 ROW_TEXT + GAP_XS + GAP_M * 2;
+
+  { save }
+  Row := TLayout.Create(Self);
+  Row.Parent := Page;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+  FTsSave := TButton.Create(Self);
+  FTsSave.Parent := Row;
+  FTsSave.Align := TAlignLayout.Left;
+  FTsSave.Width := BTN_W_M;
+  FTsSave.Text := 'Save';
+  FTsSave.OnClick := ToolsSettingsSaveClick;
+  FTsSave.Enabled := False;
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := Row;
+  Lbl.Align := TAlignLayout.Client;
+  Lbl.WordWrap := False;
+  SetControlMargins(Lbl, GAP_M, 0, 0, 0);
+  StyleLabel(Lbl, UI_MUTED, TXT_BODY, False);
+  FTsMsg := Lbl;
+end;
+
+procedure TMasterDetailForm.ToolsSettingsChanged(Sender: TObject);
+begin
+  if FTsFilling then
+    Exit;
+  { control needs the screen: ticking it ticks that, unticking the screen
+    unticks control }
+  FTsFilling := True;
+  try
+    if (Sender = FTsChecks[1]) and FTsChecks[1].IsChecked then
+      FTsChecks[0].IsChecked := True;
+    if (Sender = FTsChecks[0]) and not FTsChecks[0].IsChecked then
+      FTsChecks[1].IsChecked := False;
+  finally
+    FTsFilling := False;
+  end;
+  FTsSave.Enabled := True;
+  FTsMsg.Text := 'Not saved yet.';
+end;
+
+procedure TMasterDetailForm.ToolsSettingsLoad;
+begin
+  if FTsAsk = nil then
+    Exit;
+  FTsMsg.Text := 'Loading...';
+  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
+    procedure(Code: Integer; Text: string)
+    var
+      Root: TJSONObject;
+      I: Integer;
+      Ask: string;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        FTsMsg.Text := 'Could not read the settings: ' + VoErrorOf(Code, Text);
+        Exit;
+      end;
+      Root := VoParse(Text);
+      FTsFilling := True;
+      try
+        for I := 0 to TS_SWITCH_COUNT - 1 do
+          FTsChecks[I].IsChecked := TsPathGet(Root, TS_PATHS[I], TS_DEFAULTS[I]);
+        Ask := LowerCase(VoStr(Root, 'permissions_ask_before'));
+        if Ask = 'always' then FTsAsk.ItemIndex := 1
+        else if Ask = 'never' then FTsAsk.ItemIndex := 2
+        else FTsAsk.ItemIndex := 0;
+      finally
+        FTsFilling := False;
+        Root.Free;
+      end;
+      FTsSave.Enabled := False;
+      FTsMsg.Text := '';
+    end);
+end;
+
+procedure TMasterDetailForm.ToolsSettingsSaveClick(Sender: TObject);
+const
+  ASK_VALUES: array[0..2] of string = ('important', 'always', 'never');
+var
+  Want: array[0..TS_SWITCH_COUNT - 1] of Boolean;
+  AskWant: string;
+  I: Integer;
+begin
+  for I := 0 to TS_SWITCH_COUNT - 1 do
+    Want[I] := FTsChecks[I].IsChecked;
+  AskWant := ASK_VALUES[Max(0, Min(2, FTsAsk.ItemIndex))];
+  FTsSave.Enabled := False;
+  FTsMsg.Text := 'Saving...';
+  { the file as it is now, so nothing else on it is lost }
+  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
+    procedure(Code: Integer; Text: string)
+    var
+      Root: TJSONObject;
+      J: Integer;
+      Later: Boolean;
+      Current: string;
+    begin
+      Root := nil;
+      if IsHttpOk(Code) then
+        Root := VoParse(Text);
+      if Root = nil then
+      begin
+        FTsSave.Enabled := True;
+        FTsMsg.Text := 'Not saved: could not read the settings: ' + VoErrorOf(Code, Text);
+        Exit;
+      end;
+      Later := False;
+      try
+        { only what changed is written: a key left at what the file (or
+          PasClaw's default) already says stays as it was, so a profile's
+          level is not pinned by a Save that did not touch it }
+        for J := 0 to TS_SWITCH_COUNT - 1 do
+          if TsPathGet(Root, TS_PATHS[J], TS_DEFAULTS[J]) <> Want[J] then
+          begin
+            if J >= 2 then
+              Later := True;
+            TsPathSet(Root, TS_PATHS[J], TJSONBool.Create(Want[J]));
+          end;
+        Current := LowerCase(VoStr(Root, 'permissions_ask_before'));
+        if Current = '' then
+          Current := 'important';
+        if Current <> AskWant then
+          TsPathSet(Root, 'permissions_ask_before', TJSONString.Create(AskWant));
+        Text := Root.ToJSON;
+      finally
+        Root.Free;
+      end;
+      VoRequest('PUT', '/v1/config', Text,
+        procedure(Code2: Integer; Text2: string)
+        begin
+          if not IsHttpOk(Code2) then
+          begin
+            FTsSave.Enabled := True;
+            FTsMsg.Text := 'Not saved: ' + VoErrorOf(Code2, Text2);
+            Exit;
+          end;
+          if Later then
+            FTsMsg.Text := 'Saved. Computer use and Ask before apply now; the tool ' +
+              'switches when the gateway next starts.'
+          else
+            FTsMsg.Text := 'Saved and applied.';
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.VoiceLoad;

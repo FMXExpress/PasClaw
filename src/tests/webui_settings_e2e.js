@@ -419,12 +419,44 @@ const SECRET_VALUES = ["keep-0ab"];
     await until(() => puts.length === putsBefore + 2, "the PUT back to important");
     await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
     if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).permissions_ask_before !== "important") fail("disk: an explicit important is kept, to override a profile's level");
+    /* ---- Computer use: two switches, applied on save (the tools come and go) ---- */
+    const screenTools = async () => {
+      const r = await fetch(base + "/v1/tools"); const j = await r.json();
+      return (j.tools || []).map(t => t.name).filter(n => n.startsWith("screen_")).sort();
+    };
+    const cuSave = async (n, what) => {
+      await page.click("#config-save");
+      await until(() => puts.length === n, "the computer use PUT (" + what + ")");
+      await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+      if (!/applied now/.test(await status())) fail("computer use should apply on save: " + await status());
+    };
+    if ((await row("computer_use.enabled").locator(".set-label").textContent()) !== "See the screen") fail("the See the screen row's label");
+    if ((await row("computer_use.control").locator(".set-label").textContent()) !== "Use the mouse and keyboard") fail("the mouse and keyboard row's label");
+    if (await row("computer_use.enabled").locator("input[type=checkbox]").isChecked()) fail("computer use should start off");
+    if ((await screenTools()).length) fail("no screen_* tools while computer use is off");
+    const p0 = puts.length;
+    await row("computer_use.enabled").locator("input[type=checkbox]").check();
+    await cuSave(p0 + 1, "look");
+    if (!eq(await screenTools(), ["screen_capture", "screen_windows"])) fail("look only: capture and the window list, got " + await screenTools());
+    await row("computer_use.control").locator("input[type=checkbox]").check();
+    await cuSave(p0 + 2, "act");
+    if ((await screenTools()).length !== 7) fail("look and act: all seven screen_* tools, got " + await screenTools());
+    const cuDisk = JSON.parse(fs.readFileSync(cfgPath, "utf8")).computer_use || {};
+    if (cuDisk.enabled !== true || cuDisk.control !== true) fail("disk: computer_use " + JSON.stringify(cuDisk));
+    await row("computer_use.enabled").locator("input[type=checkbox]").uncheck();
+    await row("computer_use.control").locator("input[type=checkbox]").uncheck();
+    await cuSave(p0 + 3, "off");
+    if ((await screenTools()).length) fail("off: the screen_* tools should be gone without a restart, got " + await screenTools());
+    ok("Computer use: See the screen and Use the mouse and keyboard switches, saved and applied without a restart (the screen tools come and go)");
+
     await go(secBefore);
     ok("Ask before: important / always / never, saved through PUT and applied without a restart; a held call's card shows the exact action as text");
 
     /* ---- light theme ---- */
     const darkSwitch = await page.evaluate(() => { const i = document.querySelector('#config-form input[role="switch"]:checked'); return i && getComputedStyle(i.nextElementSibling).backgroundColor; });
     await page.click("#theme-btn");
+    /* a switch eases to its new colour (0.15s): read it once it has */
+    await page.waitForTimeout(300);
     const lite = await page.evaluate(() => {
       const i = document.querySelector('#config-form .set-sec:not([hidden]) input[role="switch"]:checked') || document.querySelector('#config-form input[role="switch"]:checked');
       return [document.documentElement.classList.contains("lite"), getComputedStyle(document.querySelector("#config-form .set-sec:not([hidden]) .set-panel")).backgroundColor,
