@@ -6649,6 +6649,10 @@ function voiceQuiet() {
 async function voiceSay(md) {
   const seq = voice.seq, pieces = voicePieces(md);
   voicePhase("speak");
+  /* why nothing was heard, when nothing was: said once in the composer.
+     Every way a reply can go unspoken ends here, so voice mode is never
+     silent without saying why. */
+  let why = "";
   let next = pieces.length ? speakFetch(pieces[0]).catch(e => e) : null;
   for (let i = 0; i < pieces.length; i++) {
     const got = await next;
@@ -6656,28 +6660,54 @@ async function voiceSay(md) {
     next = i + 1 < pieces.length ? speakFetch(pieces[i + 1]).catch(e => e) : null;
     if (seq !== voice.seq || !voice.on || voice.phase !== "speak") return;
     if (got instanceof Blob) {
-      await new Promise(res => {
+      why = await new Promise(res => {
         voice.url = URL.createObjectURL(got);
         const a = voice.audio = new Audio(voice.url);
-        a.addEventListener("ended", res); a.addEventListener("error", res); a.addEventListener("pause", res);
-        a.play().catch(res);
+        a.addEventListener("ended", () => res(""));
+        a.addEventListener("pause", () => res(""));
+        a.addEventListener("error", () => res("this browser could not play the audio the voice engine sent."));
+        a.play().catch(e => res(e && e.name === "NotAllowedError"
+          ? "this browser blocked playing sound. Click anywhere on the page, or allow sound for this site, then press Voice again."
+          : "this browser could not play the audio: " + String(e && e.message || e)));
       });
       if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = ""; }
       voice.audio = null;
     } else if (got && got.setup && got.plain && window.speechSynthesis && typeof SpeechSynthesisUtterance === "function") {
-      /* no voice engine on the gateway: this browser's own */
-      await new Promise(res => {
+      /* no voice engine on the gateway: this browser's own -- which may have
+         no voices at all, and then takes the request and says nothing */
+      why = await new Promise(res => {
+        let started = false;
         const u = new SpeechSynthesisUtterance(got.plain);
-        u.onend = res; u.onerror = res;
+        u.onstart = () => { started = true; };
+        u.onend = () => res("");
+        /* the browser's error code says which: a voice it lacks is a setup
+           matter, a blocked one is a permission, anything else is its own */
+        u.onerror = ev => {
+          const code = String(ev && ev.error || "");
+          if (code === "interrupted" || code === "canceled") res("");
+          else if (code === "not-allowed")
+            res("this browser blocked speaking. Click anywhere on the page, or allow sound for this site, then press Voice again.");
+          else if (code === "synthesis-unavailable" || code === "voice-unavailable" || code === "language-unavailable" || !code)
+            res("noVoice");
+          else res("this browser's own voice failed (" + code + "). Or choose a voice for PasClaw in Settings \u203a Voice.");
+        };
         window.speechSynthesis.speak(u);
-        setTimeout(() => { if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) res(); }, 1800);
+        setTimeout(() => {
+          if (!started && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) res("noVoice");
+        }, 1800);
       });
+      if (why === "noVoice")
+        why = "PasClaw has no voice set up (" + String(got.message || "").replace(/\.$/, "") +
+              ") and this browser has none of its own. Choose one in Settings \u203a Voice.";
+    } else if (got && got.setup) {
+      why = String(got.message || "PasClaw has no voice set up.").replace(/\.$/, "") + ". Choose one in Settings \u203a Voice.";
     } else {
-      composerNotice("Voice conversation: the reply could not be read aloud. " + String(got && got.message || ""));
-      break;
+      why = String(got && got.message || "the voice engine failed.");
     }
+    if (why) break;
     if (seq !== voice.seq || !voice.on || voice.phase !== "speak") return;
   }
+  if (why && seq === voice.seq && voice.on) composerNotice("The reply was not read aloud: " + why);
   if (seq === voice.seq && voice.on) voicePhase("listen");
 }
 /* called when a turn of the open chat finishes */
