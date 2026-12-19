@@ -82,6 +82,13 @@ const
    act as well when computer_use.control is on too. *)
 procedure RegisterComputerUseTools(R: TToolRegistry; const CU: TComputerUseConfig);
 
+(* The switch flipped while PasClaw runs (Settings saved): the screen_*
+   tools this registry has are taken back and the ones CU allows put in,
+   so turning computer use on, or control on, needs no restart. Turning
+   it off was already immediate (every call reads the setting again);
+   this also takes the tools out of what the model is shown. *)
+procedure ApplyComputerUseTools(R: TToolRegistry; const CU: TComputerUseConfig);
+
 { ---- the hard floors, public for their tests ---- }
 
 (* "ctrl+s", or a few presses separated by spaces ("ctrl+a ctrl+c"), as
@@ -1371,6 +1378,32 @@ begin
   T.IsCore := False;
   T.Category := Category;
   R.Register(T);
+end;
+
+type
+  TCUOwned = class
+    function Owned(const T: TTool): Boolean;
+  end;
+
+function TCUOwned.Owned(const T: TTool): Boolean;
+begin
+  Result := (T.Name = CUToolCapture) or (T.Name = CUToolWindows) or
+    (T.Name = CUToolMove) or (T.Name = CUToolClick) or
+    (T.Name = CUToolScroll) or (T.Name = CUToolType) or (T.Name = CUToolKey);
+end;
+
+procedure ApplyComputerUseTools(R: TToolRegistry; const CU: TComputerUseConfig);
+var
+  O: TCUOwned;
+begin
+  if R = nil then Exit;
+  O := TCUOwned.Create;
+  try
+    R.UnregisterWhere(O.Owned);
+  finally
+    O.Free;
+  end;
+  RegisterComputerUseTools(R, CU);
 end;
 
 procedure RegisterComputerUseTools(R: TToolRegistry; const CU: TComputerUseConfig);

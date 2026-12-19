@@ -8,7 +8,14 @@ Source: `src/pkg/tools/PasClaw.Tools.ComputerUse.pas` (the tools and every rule 
 
 ## Turning it on
 
-In `config.json`:
+From a client, with no file to edit:
+
+- **Web UI:** Settings › Tools & sandbox › Computer use: **See the screen** and **Use the mouse and keyboard**.
+- **Studio:** Settings › Tools & safety: the same two switches.
+
+Both apply as soon as you save: the `screen_*` tools are added to, or taken out of, what the model is offered, with no restart.
+
+Or in `config.json`:
 
 ```json
 "computer_use": {
@@ -25,7 +32,7 @@ In `config.json`:
 | `max_image_edge` | `1568` | A screenshot whose longer side is over this many pixels is scaled down to it. `0` never scales. |
 | `attach_images` | `true` | Send the screenshot to the model as an image. Set `false` for a model that cannot take images: the result then only says where the file is and how large it is. |
 
-The tools are registered when `pasclaw gateway`, `pasclaw serve` or `pasclaw tui` starts, so restart after changing `enabled` or `control`. Turning either **off** takes effect at once: every call reads the setting again and is refused.
+The tools are registered when `pasclaw gateway`, `pasclaw serve` or `pasclaw tui` starts. A change saved through the gateway's settings (`PUT /v1/config`, which both clients use) adds or removes them at once. A change made by editing the file by hand needs a restart to turn them **on**. Turning either **off** always takes effect at once: every call reads the setting again and is refused.
 
 The one-shot `pasclaw agent` command and PasClaw's own MCP server do not offer these tools.
 

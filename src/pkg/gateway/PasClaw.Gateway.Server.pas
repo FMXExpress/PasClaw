@@ -954,6 +954,7 @@ implementation
 
 uses
   PasClaw.Workspaces,
+  PasClaw.Tools.ComputerUse,   { ApplyComputerUseTools -- the Settings switch, live }
   PasClaw.Agent.Verify,   { FormatVerificationNotice -- every route says when a turn is NOT verified }
   DateUtils,
   {$IFDEF FPC}{$IFDEF UNIX}BaseUnix,{$ENDIF}{$ENDIF}
@@ -5863,6 +5864,7 @@ var
   AskReq: TJsonObject;
   AskLevel: TAskBeforeLevel;
   AskText: string;
+  CUTool: TTool;
 begin
   Applied := False;
   MCPWaits := False;
@@ -5961,6 +5963,29 @@ begin
         LogInfo('gateway: ask-before level is now "%s"',
                 [AskBeforeName(Live.PermissionsAskBefore)]);
       SetAskBeforeLevel(Live.PermissionsAskBefore);
+      { Computer use: the switch and control apply now -- the screen_*
+        tools come and go with them (they were only registered at start) }
+      { against what the registry holds, not FCfg: other paths refresh
+        FCfg from the saved file before this point }
+      if (FRegistry <> nil) and
+        ((FRegistry.Find('screen_capture', CUTool) <> Live.ComputerUse.Enabled) or
+         (FRegistry.Find('screen_click', CUTool) <>
+          (Live.ComputerUse.Enabled and Live.ComputerUse.Control))) then
+      begin
+        ApplyComputerUseTools(FRegistry, Live.ComputerUse);
+        if not Live.ComputerUse.Enabled then
+          LogInfo('gateway: computer use is now off', [])
+        else if Live.ComputerUse.Control then
+          LogInfo('gateway: computer use is now on (look and act)', [])
+        else
+          LogInfo('gateway: computer use is now on (look only)', []);
+      end;
+      FApplyLock.Acquire;
+      try
+        FCfg.ComputerUse := Live.ComputerUse;
+      finally
+        FApplyLock.Release;
+      end;
       { An MCP change applies now: a server added or turned on connects, one
         changed starts again, one turned off or taken out stops. Only with
         --no-mcp does it wait for a restart (ApplyMCPServers says which). }
