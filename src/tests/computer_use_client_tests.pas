@@ -74,6 +74,11 @@ begin
   if Got <> Want then Fail_(Format('%s (got %d, want %d)', [Msg, Got, Want]));
 end;
 
+procedure CheckStr(const Got, Want, Msg: string);
+begin
+  Check(Got = Want, Msg + ': got "' + Got + '", want "' + Want + '"');
+end;
+
 procedure CheckHas(const Hay, Needle, Msg: string);
 begin
   if Pos(Needle, Hay) = 0 then Fail_(Msg + ' -- expected "' + Needle + '" in: ' + Hay);
@@ -82,6 +87,23 @@ end;
 procedure CheckHasNot(const Hay, Needle, Msg: string);
 begin
   if Pos(Needle, Hay) > 0 then Fail_(Msg + ' -- did not expect "' + Needle + '" in: ' + Hay);
+end;
+
+(* What happened, in order, while GTracing: "ask" (with whether keys were
+   marked as going out then), "on"/"off" for Injecting, "type"/"keys" from
+   the screen (with the same mark). *)
+var
+  GTracing, GInjectOn: Boolean;
+  GTrail: string;
+
+procedure Note(const S: string);
+begin
+  if GTracing then GTrail := GTrail + S + ' ';
+end;
+
+function Mark: string;
+begin
+  if GInjectOn then Result := '+' else Result := '-';
 end;
 
 { ---- a stand-in screen ---- }
@@ -173,10 +195,10 @@ function TFakeScreen.Scroll(X, Y, DX, DY: Integer; out Err: string): Boolean;
 begin Err := ''; Pointer.X := X; Pointer.Y := Y; Result := True; end;
 
 function TFakeScreen.TypeText(const Text: string; out Err: string): Boolean;
-begin Err := ''; Inc(Types); LastTyped := Text; Result := True; end;
+begin Note('type' + Mark); Err := ''; Inc(Types); LastTyped := Text; Result := True; end;
 
 function TFakeScreen.PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean;
-begin Err := ''; Inc(Keys); Result := True; end;
+begin Note('keys' + Mark); Err := ''; Inc(Keys); Result := True; end;
 
 function TFakeScreen.ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean;
 begin
@@ -201,11 +223,19 @@ type
     LastWhat: string;
     function Allow(const Req: TCURequest; const What: string;
       out WasAsked: Boolean; out Refusal: string): Boolean; override;
+    procedure Injecting(On: Boolean); override;
   end;
+
+procedure TClientPerson.Injecting(On: Boolean);
+begin
+  GInjectOn := On;
+  if On then Note('on') else Note('off');
+end;
 
 function TClientPerson.Allow(const Req: TCURequest; const What: string;
   out WasAsked: Boolean; out Refusal: string): Boolean;
 begin
+  Note('ask' + Mark);
   Inc(Asked);
   LastWhat := What;
   WasAsked := False;   { answered from another device: the pointer stays put }
@@ -663,6 +693,35 @@ begin
   WriteLn('  ok: no answer: a timeout; the client gone mid-call: said at once');
 end;
 
+(* Keys count as the agent's (Studio ignores Escape then) only while they
+   are sent -- never while the person is being asked, or the Esc-Esc stop
+   would be deaf for as long as a typing question waits. *)
+procedure TestInjectingOnlyAroundKeys(S: TFakeScreen; P: TClientPerson);
+var
+  Body: string;
+begin
+  P.Yes := True;
+  GTracing := True;
+  try
+    GTrail := '';
+    Body := CUPerformJSON(S, 'type', 'screen_type', '{"text":"hello","quiet_ms":0}', P,
+      JoinPath(GetHome, 'inject-type.png'));
+    CheckStr(Trim(GTrail), 'ask- on type+ off', 'typing: asked with the keyboard free, marked only around the typing (' + Body + ')');
+    GTrail := '';
+    Body := CUPerformJSON(S, 'key', 'screen_key', '{"keys":"ctrl+s tab","quiet_ms":0}', P,
+      JoinPath(GetHome, 'inject-key.png'));
+    CheckStr(Trim(GTrail), 'ask- on keys+ off on keys+ off', 'keys: asked with the keyboard free, marked around each chord (' + Body + ')');
+    P.Yes := False;
+    GTrail := '';
+    CUPerformJSON(S, 'type', 'screen_type', '{"text":"no","quiet_ms":0}', P, JoinPath(GetHome, 'inject-no.png'));
+    CheckStr(Trim(GTrail), 'ask-', 'refused: never marked at all');
+    P.Yes := True;
+  finally
+    GTracing := False;
+  end;
+  WriteLn('  ok: the keyboard is the agent''s only while keys go out, not while the person is asked');
+end;
+
 procedure TestAnswerOnce;
 begin
   Check(not ComputerAnswer('cu-nobody-1', '{"ok":true}'), 'an answer nobody waits for is refused (404)');
@@ -688,6 +747,7 @@ begin
     TestLookOnlyAct(S, P);
     CheckEqInt(Local.Captures, 0, 'the gateway''s own screen was never captured while a client offered');
     TestSilentAndGone(S, P);
+    TestInjectingOnlyAroundKeys(S, P);
     TestAnswerOnce;
   finally
     SetScreenBackendForTests(nil);

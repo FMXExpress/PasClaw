@@ -461,15 +461,17 @@ end;
 
 procedure TStudioComputer.StripEscEsc;
 var
-  Run: string;
+  Conv: string;
 begin
   if FClient = nil then Exit;
-  Run := FClient.CurrentRun;
+  (* the conversation of the stopped turn, so the form stops its own chat
+     only when that is the turn this computer was serving *)
+  Conv := FClient.CurrentConv;
   FClient.StopCurrentRun;
   {$IFDEF MSWINDOWS}
   if FStrip <> nil then TComputerStrip(FStrip).Stopped;
   {$ENDIF}
-  if Assigned(FOnStop) then FOnStop(Run);
+  if Assigned(FOnStop) then FOnStop(Conv);
 end;
 
 procedure TStudioComputer.ShowAsk(const Question: string);

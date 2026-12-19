@@ -99,6 +99,12 @@ type
        gateway's "ask" rule)? Then the pointer moved because they
        answered, and only its coming to rest is waited for. *)
     function AskedBefore(const Req: TCURequest): Boolean; virtual;
+    (* Keys are being sent to the screen right now (On), or no longer.
+       Called around the injection itself only -- not around the question
+       or the wait before it -- so a client that ignores its own keyboard
+       while the agent types (Studio's Esc-Esc stop) listens again for as
+       long as the person is being asked. *)
+    procedure Injecting(On: Boolean); virtual;
   end;
 
   { Told about every action done and every one refused. }
@@ -186,6 +192,10 @@ uses
 function TCUAsker.AskedBefore(const Req: TCURequest): Boolean;
 begin
   Result := False;
+end;
+
+procedure TCUAsker.Injecting(On: Boolean);
+begin
 end;
 
 procedure Log(Warn: Boolean; const Line: string);
@@ -948,7 +958,12 @@ begin
   if CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
   O.Title := KeyboardWindowTitle(B);
   if OwnWindowFloor(Req.Tool, O.Title, O.Refusal) then Exit;
-  if not B.TypeText(Req.Text, O.Err) then Exit;
+  Asker.Injecting(True);
+  try
+    if not B.TypeText(Req.Text, O.Err) then Exit;
+  finally
+    Asker.Injecting(False);
+  end;
   RememberPointer(B);
   O.Done := True;
 end;
@@ -982,7 +997,12 @@ begin
       Exit;
     end;
     One[0] := Chords[I];
-    if not B.PressKeys(One, O.Err) then Exit;
+    Asker.Injecting(True);
+    try
+      if not B.PressKeys(One, O.Err) then Exit;
+    finally
+      Asker.Injecting(False);
+    end;
     if Done <> '' then Done := Done + ' ';
     Done := Done + ChordsText(One);
   end;

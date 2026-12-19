@@ -3129,11 +3129,14 @@ begin
         FCuNote.Text := Text;
     end;
   FComputer.OnStop :=
-    procedure(Run: string)
+    procedure(Conv: string)
     begin
-      { Esc Esc: the computer refuses the rest of that turn; a turn this
-        Studio is sending is stopped as Stop does }
-      if FSending and not FChatAbort then
+      (* Esc Esc: the computer refuses the rest of that turn. Studio's own
+         chat is stopped as Stop does only when it IS that turn (same
+         conversation): a turn another client started may be using this
+         computer while Studio sends something unrelated, which goes on. *)
+      if FSending and not FChatAbort and (Conv <> '') and
+        SameText(Conv, FChatTurnSessionId) then
       begin
         FChatAbort := True;
         UpdateComposerState;

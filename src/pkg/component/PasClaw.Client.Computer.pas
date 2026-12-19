@@ -75,6 +75,7 @@ type
     FAllowed: TStringList;          { conv + #1 + tool, "allow for this chat" }
     FStoppedRun: string;
     FCurrentRun: string;
+    FCurrentConv: string;     { its conversation (the session id) }
     FKeysUntil: TDateTime;
     FBaseURL, FToken, FName: string;
     FLevel: TComputerLevel;
@@ -96,6 +97,8 @@ type
     procedure StopCurrentRun;
     { The turn using (or that last used) this computer; '' none. }
     function CurrentRun: string;
+    { the conversation of the turn last served (the gateway's session id) }
+    function CurrentConv: string;
     { Is the agent typing or pressing keys right now? Then an Esc the host
       sees is the agent's, not the person's. }
     function AgentKeyboardBusy: Boolean;
@@ -329,7 +332,24 @@ type
     Conv, Run: string;
     function Allow(const Req: TCURequest; const What: string;
       out Asked: Boolean; out Refusal: string): Boolean; override;
+    procedure Injecting(On: Boolean); override;
   end;
+
+procedure TClientAsker.Injecting(On: Boolean);
+begin
+  (* Only while keys really go out: the Escapes the agent itself sends are
+     not the person's stop. A moment's tail after, for the keys still on
+     their way through the input queue. *)
+  Owner.FLock.Acquire;
+  try
+    if On then
+      Owner.FKeysUntil := IncSecond(Now, 600)
+    else
+      Owner.FKeysUntil := IncMilliSecond(Now, 400);
+  finally
+    Owner.FLock.Release;
+  end;
+end;
 
 function TClientAsker.Allow(const Req: TCURequest; const What: string;
   out Asked: Boolean; out Refusal: string): Boolean;
@@ -519,6 +539,16 @@ begin
   end;
 end;
 
+function TComputerClient.CurrentConv: string;
+begin
+  FLock.Acquire;
+  try
+    Result := FCurrentConv;
+  finally
+    FLock.Release;
+  end;
+end;
+
 function TComputerClient.AgentKeyboardBusy: Boolean;
 begin
   FLock.Acquire;
@@ -595,7 +625,7 @@ var
   Id, Client, Run, Conv, Tool, Verb, Args, Body, Err, Doing: string;
   V: TCUVerb;
   Asker: TClientAsker;
-  Stopped, Keys: Boolean;
+  Stopped: Boolean;
   B: TScreenBackend;
 begin
   O := TJsonObject.Parse(Raw);
@@ -616,6 +646,7 @@ begin
   try
     Stopped := (Run <> '') and (FStoppedRun = Run);
     FCurrentRun := Run;
+    FCurrentConv := Conv;
   finally
     FLock.Release;
   end;
@@ -632,7 +663,6 @@ begin
   begin
     B := FBackend;
     if B = nil then B := ScreenBackend;
-    Keys := V in [cvType, cvKey];
     case V of
       cvCapture: Doing := 'taking a screenshot';
       cvWindows: Doing := 'listing the windows';
@@ -647,23 +677,10 @@ begin
       Asker.Owner := Self;
       Asker.Conv := Conv;
       Asker.Run := Run;
-      if Keys then
-      begin
-        FLock.Acquire;
-        FKeysUntil := IncSecond(Now, 600);
-        FLock.Release;
-      end;
-      try
-        Body := CUPerformJSON(B, Verb, Tool, Args, Asker,
-          IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-computer-' + Id + '.png');
-      finally
-        if Keys then
-        begin
-          FLock.Acquire;
-          FKeysUntil := IncMilliSecond(Now, 400);
-          FLock.Release;
-        end;
-      end;
+      { the keyboard counts as the agent's only while keys go out
+        (TClientAsker.Injecting), not while the person is asked }
+      Body := CUPerformJSON(B, Verb, Tool, Args, Asker,
+        IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-computer-' + Id + '.png');
     finally
       Asker.Free;
       FHost.Busy(False, Doing);
