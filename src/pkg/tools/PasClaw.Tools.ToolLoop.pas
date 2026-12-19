@@ -455,6 +455,18 @@ function ActiveToolLoops: Integer;
 function TryHoldToolLoops: Boolean;
 procedure ReleaseToolLoops;
 
+(* For a runtime workspace switch. A turn that is not pinned to a
+   workspace (SetThreadWorkspace) -- a chat, an MCP ask -- resolves its
+   memory, sessions and sandbox through the ACTIVE one on every call, so
+   a switch under it would land the rest of its work in the other
+   workspace. Pinned work (board jobs, standing agents and their teams,
+   cron, background subagents) keeps its own and does not count. When no
+   such turn runs, holds new ones off -- RunToolLoop waits -- until
+   ReleaseWorkspaceSwitch, and returns True; False, nothing held, while
+   one runs or another hold is on. *)
+function TryHoldWorkspaceSwitch: Boolean;
+procedure ReleaseWorkspaceSwitch;
+
 type
   TToolLoopsIdleHook = procedure of object;
 
@@ -603,6 +615,7 @@ uses
   PasClaw.Utils,            { NowStampWithZone -- the per-turn clock }
   PasClaw.Providers.Models, { KnownContextWindow / NoteContextLimit -- compaction's window }
   PasClaw.Session.Store,    { IsSafeSessionId -- whether a loop has a saved record to point at }
+  PasClaw.Workspaces,       { ThreadWorkspace -- whether a loop is pinned (TryHoldWorkspaceSwitch) }
   PasClaw.Otel;             (* agent.turn / chat / execute_tool spans.
                                All helpers are no-ops when OTel is
                                disabled, so the wiring costs ~5 ns per
@@ -2442,6 +2455,8 @@ var
   GActiveLoops: Integer = 0;
   GActiveLoopsLock: TCriticalSection = nil;
   GLoopsHeld: Boolean = False;         { TryHoldToolLoops: new turns wait }
+  GFloatingLoops: Integer = 0;         { of those, ones not pinned to a workspace }
+  GFloatingHeld: Boolean = False;      { TryHoldWorkspaceSwitch: new unpinned turns wait }
 
 function TryHoldToolLoops: Boolean;
 begin
@@ -2459,6 +2474,27 @@ begin
   GActiveLoopsLock.Acquire;
   try
     GLoopsHeld := False;
+  finally
+    GActiveLoopsLock.Release;
+  end;
+end;
+
+function TryHoldWorkspaceSwitch: Boolean;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    Result := (GFloatingLoops = 0) and not GFloatingHeld;
+    if Result then GFloatingHeld := True;
+  finally
+    GActiveLoopsLock.Release;
+  end;
+end;
+
+procedure ReleaseWorkspaceSwitch;
+begin
+  GActiveLoopsLock.Acquire;
+  try
+    GFloatingHeld := False;
   finally
     GActiveLoopsLock.Release;
   end;
@@ -2484,17 +2520,24 @@ function RunToolLoop(const Cfg: TToolLoopConfig;
 var
   Left: Integer;
   Hook: TToolLoopsIdleHook;
-  Counted: Boolean;
+  Counted, Floating: Boolean;
 begin
   { Counted only while nothing is held. A hold lasts as long as an MCP
-    apply, so the wait is short, and a sleep rather than an event: this
-    unit's initialization runs in programs built without thread support,
-    where an event cannot be created. }
+    apply or a workspace switch, so the wait is short, and a sleep rather
+    than an event: this unit's initialization runs in programs built
+    without thread support, where an event cannot be created. A loop
+    with no workspace pin on its thread follows the active workspace,
+    so a switch waits for it (TryHoldWorkspaceSwitch). }
+  Floating := ThreadWorkspace = '';
   repeat
     GActiveLoopsLock.Acquire;
     try
-      Counted := not GLoopsHeld;
-      if Counted then Inc(GActiveLoops);
+      Counted := (not GLoopsHeld) and not (Floating and GFloatingHeld);
+      if Counted then
+      begin
+        Inc(GActiveLoops);
+        if Floating then Inc(GFloatingLoops);
+      end;
     finally
       GActiveLoopsLock.Release;
     end;
@@ -2506,6 +2549,7 @@ begin
     GActiveLoopsLock.Acquire;
     try
       Dec(GActiveLoops);
+      if Floating then Dec(GFloatingLoops);
       Left := GActiveLoops;
     finally
       GActiveLoopsLock.Release;

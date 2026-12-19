@@ -222,9 +222,11 @@ pasclaw workspace use workspace2
 A workspace is an isolated agent world -- its own memory, sessions, skills and
 projects. The original `workspace/` directory is #1; new ones are siblings
 (`workspace2`, `workspace3`, ...). `$PASCLAW_WORKSPACE` overrides the active
-one for a single process without touching config.json.
+one for a single process without touching config.json. `list`, `new` and
+`use` are also in the web UI (the header's workspace menu, Settings ›
+Workspaces) and Studio (Settings › Workspace); `bind` is command-line only.
 
-See [Desktop](./desktop.md).
+See [Desktop](./desktop.md#workspaces).
 
 ## project
 

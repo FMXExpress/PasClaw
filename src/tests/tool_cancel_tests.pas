@@ -33,6 +33,7 @@ uses
   PasClaw.Providers.Intf,
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
+  PasClaw.Workspaces,      { SetThreadWorkspace -- a pinned turn }
   PasClaw.Tools.ToolLoop;
 
 const
@@ -581,8 +582,119 @@ begin
   end;
 end;
 
+type
+  { A brake that asks: may the workspace switch now? }
+  TSwitchProbe = class
+  public
+    Asked: Integer;
+    GotHold: Boolean;
+    function Cancel: Boolean;
+  end;
+
+  { A turn pinned to a workspace, as board jobs, agents and cron run,
+    asking the same from inside its loop. }
+  TPinnedTurnThread = class(TThread)
+  public
+    Reg: TToolRegistry;
+    Probe: TSwitchProbe;
+    Ok: Boolean;
+    procedure Execute; override;
+  end;
+
+function TSwitchProbe.Cancel: Boolean;
+begin
+  Inc(Asked);
+  if TryHoldWorkspaceSwitch then
+  begin
+    GotHold := True;
+    ReleaseWorkspaceSwitch;
+  end;
+  Result := False;
+end;
+
+procedure TPinnedTurnThread.Execute;
+var
+  Cfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  Msgs: array of TMessage;
+begin
+  SetThreadWorkspace('workspace2');
+  try
+    Cfg := BaseConfig(Reg, TAnswersProvider.Create);
+    Cfg.ShouldCancel := Probe.Cancel;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, 'go');
+    Ok := RunToolLoop(Cfg, Msgs, Loop);
+  finally
+    SetThreadWorkspace('');
+  end;
+end;
+
+(* The workspace switch's hold: refused while a turn that follows the
+   active workspace runs (a chat), taken while only pinned work runs (a
+   team's agents), and a chat that starts under it waits. *)
+procedure TestWorkspaceSwitchHold;
+var
+  Reg: TToolRegistry;
+  T: TTurnThread;
+  P: TPinnedTurnThread;
+  Probe, Pinned: TSwitchProbe;
+  Cfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  Msgs: array of TMessage;
+begin
+  Reg := MakeRegistry;
+  Probe := TSwitchProbe.Create;
+  Pinned := TSwitchProbe.Create;
+  try
+    Cfg := BaseConfig(Reg, TAnswersProvider.Create);
+    Cfg.ShouldCancel := Probe.Cancel;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, 'go');
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'an unpinned turn runs');
+    AssertTrue(Probe.Asked > 0, 'its brake was asked');
+    AssertTrue(not Probe.GotHold, 'no switch while an unpinned turn runs');
+
+    P := TPinnedTurnThread.Create(True);
+    try
+      P.Reg := Reg;
+      P.Probe := Pinned;
+      P.Start;
+      P.WaitFor;
+      AssertTrue(P.Ok, 'the pinned turn ran');
+      AssertTrue(Pinned.Asked > 0, 'its brake was asked');
+      AssertTrue(Pinned.GotHold, 'a pinned turn does not hold a switch off');
+    finally
+      P.Free;
+    end;
+
+    AssertTrue(TryHoldWorkspaceSwitch, 'nothing runs: the switch hold is taken');
+    AssertTrue(not TryHoldWorkspaceSwitch, 'a second one is refused');
+    T := TTurnThread.Create(True);
+    try
+      T.Reg := Reg;
+      T.Start;
+      Sleep(400);
+      AssertEqI(ActiveToolLoops, 0, 'a chat started under the switch waits');
+      AssertTrue(not T.Finished, 'and has not run');
+      ReleaseWorkspaceSwitch;
+      T.WaitFor;
+      AssertTrue(T.Ok, 'released, it runs');
+    finally
+      T.Free;
+    end;
+    AssertTrue(TryHoldWorkspaceSwitch, 'once it ended, the hold is taken again');
+    ReleaseWorkspaceSwitch;
+  finally
+    Pinned.Free;
+    Probe.Free;
+    Reg.Free;
+  end;
+end;
+
 begin
   TestHoldKeepsNewTurnsOut;
+  TestWorkspaceSwitchHold;
   TestCancelBeforeFirstCall;
   TestCancelAfterToolBatch;
   TestNoHookRunsToTheCap;

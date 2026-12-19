@@ -191,7 +191,8 @@ uses
   PasClaw.MCP.Bridge,       { MCPServerStatuses -- servers waiting for a sign-in }
   PasClaw.MCP.SignIn,       {   and where each sign-in is, for Needs you }
   DateUtils,                { DateTimeToUnix }
-  PasClaw.Session.Store;    { session list for the Library app }
+  PasClaw.Session.Store,    { session list for the Library app }
+  PasClaw.Tools.ToolLoop;   { TryHoldWorkspaceSwitch -- no switch under a running chat }
 
 var
   GJobRunner: TJobRunner = nil;
@@ -1148,6 +1149,12 @@ begin
       Exit;
     end;
 
+    { Up again on the board it already works (a parked team resumed):
+      the goal it was started on stays its goal. Read before the state is
+      rebuilt below. }
+    if (Goal = '') and LoadTeamState(T.Name, S) and (S.Project = Project) then
+      Goal := S.Goal;
+
     { The state file is what the tick loop reads; parked = everything
       except the wake. }
     S := Default(TTeamState);
@@ -1975,6 +1982,7 @@ var
   I: Integer;
   Obj: TJsonObject;
   Name_, Err: string;
+  Ok: Boolean;
 begin
   Result := True;
 
@@ -2029,7 +2037,26 @@ begin
         Exit;
       end;
       Name_ := Obj.GetStr('name', '');
-      if not SetActiveWorkspace(Name_, Err) then
+      (* Not while a conversation runs. A chat turn is not pinned to a
+         workspace: its memory writes, its file tools and the transcript
+         saved at its end all go through the ACTIVE one, so a switch under
+         it splits the turn across two worlds. Board jobs, standing agents
+         (teams) and cron pin their own and carry on. Refused rather than
+         waited for, as a restore is -- the turn may take minutes -- and
+         409 so a client can tell "later" from "never". New turns wait
+         out the switch itself, which is a config write. *)
+      if not TryHoldWorkspaceSwitch then
+      begin
+        ReplyJSON(Resp, 409, '{"error":"a conversation is running; switch ' +
+          'workspaces when it has finished","busy":"turn"}');
+        Exit;
+      end;
+      try
+        Ok := SetActiveWorkspace(Name_, Err);
+      finally
+        ReleaseWorkspaceSwitch;
+      end;
+      if not Ok then
       begin
         ReplyErr(Resp, 400, Err);
         Exit;
