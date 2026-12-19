@@ -52,6 +52,9 @@ All three are added by the first parity PR (see below).
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
+| `pc.autoread` (Read aloud) | `[voice] read_aloud`         | ✅ |
+| `pasclaw.sounds.v1` (Sounds) | `[voice] sounds` (off/tones/r2) | ✅ |
+| (speak on this device — web: the browser's own voice) | `[voice] local_speak/local_engine/local_voice` | studio-only, see below |
 
 ## Global hotkey and tray icon (Studio-only, Windows)
 
@@ -82,6 +85,44 @@ A chord another app holds is said once in the status pill a moment after
 start. On macOS and Linux the group is disabled and says "not supported on
 this platform yet". Exercised under Wine, not on Windows; see the
 2026-12-18 changelog entry.
+
+## Voice in the composer
+
+The message box's bar has the web UI's voice controls in its order:
+**Mic** (dictate), **Voice**, **Sounds**, **Read aloud** -- caption buttons
+(`noicon`), the on ones in the accent.
+
+- **Voice** -- the hands-free conversation (web: `voiceOn/voiceOff/voiceToggle`).
+  The microphone stays open; a pause of 900 ms after at least 250 ms of speech
+  ends a message (the web's `VOICE_END_MS`/`VOICE_MIN_MS`, a minute at most);
+  it is written down by `POST /v1/stt` and sent; the reply's last words are
+  read aloud; then it listens again. Pressed while it reads: stops reading and
+  listens. Pressed otherwise: ends. The phases show on the button (Listening,
+  Hearing you, Writing, Thinking, Speaking). Failures are said in the
+  composer's status ("The reply was not read aloud: ...", "Voice conversation
+  ended: ...", the chat changed while writing it down). The ear, the WAV and
+  `lastSaid` are `PasClaw.Client.Voice` (`make test-client-voice`). FMX's
+  `TAudioCaptureDevice` only records to a file, so the conversation reads
+  Windows' `waveIn` device itself (Windows only; dictation keeps FMX's
+  capture). `PASCLAW_STUDIO_VOICE_WAV=<file.wav>` plays a WAV as the
+  microphone, looped with 4 s between, for testing without one.
+  Not ported: the Gemini Live mode, and reading a long reply piece by piece.
+- **Read aloud** -- each reply of the open chat read out when it finishes,
+  what it said after its last tool line, through that reply's own Speak
+  (so it shows Stop); only if that chat is still open and no queued message
+  goes next; quiet during a voice conversation; a new message stops it.
+- **Sounds** -- Off, then the style `GET /v1/sounds` picks, then the other,
+  then Off. On a turn's end `POST /v1/sounds/classify` (`failed`, `asking`)
+  and then `GET /v1/sounds/<kind>?style=...` at the setting's volume; also
+  when the stream announces a question card (`: pasclaw-ask`). Never during
+  a voice conversation; a stopped turn plays nothing. Studio draws no
+  question cards itself yet, so the cue is the only sign of one.
+- **Settings › Voice › This device** -- *Speak on this device*: Speak, Read
+  aloud and Voice read with this computer's Windows voices
+  (`PasClaw.TTS.Windows`, synthesised on a background thread) and the gateway
+  is not asked. Kept in Studio's ini, never in the gateway's config; off by
+  default. Other local engines join `LocalVoiceEngines`/`LocalSpeak` in
+  `PasClaw.Client.Voice`.
 
 ## Gap matrix (operator's assessment, annotated)
 
