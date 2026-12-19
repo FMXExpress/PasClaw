@@ -139,28 +139,43 @@ begin
   Result := Succeeded(Hr);
 end;
 
-function ListVoices: TStringArray;
+(* Every OleVariant of a SAPI call lives in one of the two *Com routines
+   below, never in the routine that calls CoUninitialize. A chained
+   late-bound call -- Tokens.Item(I).GetDescription(0), Stream.Format.&Type
+   -- leaves hidden OleVariant temporaries that the compiler finalizes only
+   in the routine's epilogue; setting the named variables to Unassigned
+   does not reach them. In the routine that also undid COM, that epilogue
+   ran after CoUninitialize had unloaded sapi.dll, and VariantClear's
+   Release on the dead object was an access violation in oleaut32.dll: the
+   gateway answered 500 to GET and POST /v1/tts once the "windows" engine
+   was chosen. Here the worker returns -- every temporary released -- while
+   COM is still up. *)
+function ListVoicesCom: TStringArray;
 var
   Voice, Tokens: OleVariant;
   I, N: Integer;
-  Undo: Boolean;
 begin
   SetLength(Result, 0);
+  try
+    Voice := CreateOleObject('SAPI.SpVoice');
+    Tokens := Voice.GetVoices('', '');
+    N := Tokens.Count;
+    SetLength(Result, N);
+    for I := 0 to N - 1 do
+      Result[I] := Trim(TTSFromWide(WideString(Tokens.Item(I).GetDescription(0))));
+  except
+    { no synthesiser on this Windows: no voices }
+    SetLength(Result, 0);
+  end;
+end;
+
+function ListVoices: TStringArray;
+var
+  Undo: Boolean;
+begin
   Undo := EnterCom;
   try
-    try
-      Voice := CreateOleObject('SAPI.SpVoice');
-      Tokens := Voice.GetVoices('', '');
-      N := Tokens.Count;
-      SetLength(Result, N);
-      for I := 0 to N - 1 do
-        Result[I] := Trim(TTSFromWide(WideString(Tokens.Item(I).GetDescription(0))));
-    except
-      { no synthesiser on this Windows: no voices }
-      SetLength(Result, 0);
-    end;
-    Voice := Unassigned;
-    Tokens := Unassigned;
+    Result := ListVoicesCom;
   finally
     if Undo then CoUninitialize;
   end;
@@ -198,64 +213,70 @@ begin
     [GetCurrentProcessId, GetCurrentThreadId, GetTickCount]);
 end;
 
+{ The SAPI half of WindowsSpeak: writes FileName, or says why not in Err.
+  A routine of its own for the reason given above ListVoicesCom. }
+procedure SpeakToFileCom(const Text, VoiceName, FileName: string; out Err: string);
+var
+  Voice, Stream, Tokens, Tok: OleVariant;
+  Step: string;
+  I: Integer;
+  Opened: Boolean;
+begin
+  Err := '';
+  Opened := False;
+  try
+    Step := 'starting the synthesiser';
+    Voice := CreateOleObject('SAPI.SpVoice');
+    if Trim(VoiceName) <> '' then
+    try
+      Tokens := Voice.GetVoices('', '');
+      for I := 0 to Tokens.Count - 1 do
+      begin
+        Tok := Tokens.Item(I);
+        if SameText(Trim(TTSFromWide(WideString(Tok.GetDescription(0)))), Trim(VoiceName)) then
+        begin
+          PutRef(IDispatch(Voice), 'Voice', IDispatch(Tok));
+          Break;
+        end;
+      end;
+    except
+      { a voice that will not be chosen leaves the default one speaking }
+    end;
+    Step := 'opening the audio file';
+    Stream := CreateOleObject('SAPI.SpFileStream');
+    Stream.Format.&Type := SAFT22kHz16BitMono;    { & : Type is a keyword }
+    Stream.Open(TTSToWide(FileName), SSFMCreateForWrite, False);
+    Opened := True;
+    Step := 'pointing the voice at the file';
+    PutRef(IDispatch(Voice), 'AudioOutputStream', IDispatch(Stream));
+    Step := 'speaking';
+    Voice.Speak(TTSToWide(Text), SVSFIsNotXML);
+    Step := 'closing the audio file';
+    Stream.Close;
+    Opened := False;
+  except
+    on E: Exception do
+    begin
+      Err := 'Windows could not speak it (' + Step + '): ' + E.Message;
+      if Opened then
+        try Stream.Close; except end;
+    end;
+  end;
+end;
+
 function WindowsSpeak(const Text, VoiceName: string; Audio: TStream;
   out Err: string): Boolean;
 var
-  Voice, Stream, Tokens, Tok: OleVariant;
-  FileName, Step: string;
-  I: Integer;
+  FileName: string;
   F: TFileStream;
-  Undo, Opened: Boolean;
+  Undo: Boolean;
 begin
   Result := False;
   Err := '';
   FileName := TempWavName;
-  Opened := False;
   Undo := EnterCom;
   try
-    try
-      Step := 'starting the synthesiser';
-      Voice := CreateOleObject('SAPI.SpVoice');
-      if Trim(VoiceName) <> '' then
-      try
-        Tokens := Voice.GetVoices('', '');
-        for I := 0 to Tokens.Count - 1 do
-        begin
-          Tok := Tokens.Item(I);
-          if SameText(Trim(TTSFromWide(WideString(Tok.GetDescription(0)))), Trim(VoiceName)) then
-          begin
-            PutRef(IDispatch(Voice), 'Voice', IDispatch(Tok));
-            Break;
-          end;
-        end;
-      except
-        { a voice that will not be chosen leaves the default one speaking }
-      end;
-      Step := 'opening the audio file';
-      Stream := CreateOleObject('SAPI.SpFileStream');
-      Stream.Format.&Type := SAFT22kHz16BitMono;    { & : Type is a keyword }
-      Stream.Open(TTSToWide(FileName), SSFMCreateForWrite, False);
-      Opened := True;
-      Step := 'pointing the voice at the file';
-      PutRef(IDispatch(Voice), 'AudioOutputStream', IDispatch(Stream));
-      Step := 'speaking';
-      Voice.Speak(TTSToWide(Text), SVSFIsNotXML);
-      Step := 'closing the audio file';
-      Stream.Close;
-      Opened := False;
-    except
-      on E: Exception do
-      begin
-        Err := 'Windows could not speak it (' + Step + '): ' + E.Message;
-        if Opened then
-          try Stream.Close; except end;
-      end;
-    end;
-    { let go of the objects before COM goes }
-    Tok := Unassigned;
-    Tokens := Unassigned;
-    Stream := Unassigned;
-    Voice := Unassigned;
+    SpeakToFileCom(Text, VoiceName, FileName, Err);
   finally
     if Undo then CoUninitialize;
   end;
