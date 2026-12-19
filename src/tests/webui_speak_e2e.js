@@ -244,6 +244,75 @@ const replicate = http.createServer((req, res) => {
     if (JSON.stringify(saves[0]) !== JSON.stringify({ engine: "windows", windows_voice: "Microsoft Zira Desktop" })) fail("what was saved: " + JSON.stringify(saves[0]));
     ok("setup on a PasClaw with Windows voices: the Windows picker on Automatic with no key and when chosen, the Replicate one otherwise; the engine and voice are what is saved");
 
+    /* ---- Read aloud: the chat screen's switch ----
+       A reply that used a tool: only what it said after the tool is read,
+       never the tool's name or arguments, and only with the switch on. */
+    {
+      const p2 = await browser.newPage();
+      p2.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+      const TOOLED = "Let me count them.\n\n\u23fa shell_exec(ls -la /etc | wc -l)\n  \u23bf 42\n\nThere are **42** files.";
+      await p2.route("**/v1/chat/completions", r => {
+        if (r.request().method() !== "POST") return r.fallback();
+        const frame = o => "data: " + JSON.stringify(o) + "\n\n";
+        r.fulfill({ status: 200, contentType: "text/event-stream",
+          body: frame({ choices: [{ index: 0, delta: { role: "assistant", content: TOOLED } }] }) +
+                frame({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "data: [DONE]\n\n" });
+      });
+      const said = [];
+      await p2.route("**/v1/tts", r => {
+        if (r.request().method() !== "POST") return r.fallback();
+        said.push(JSON.parse(r.request().postData() || "{}").text);
+        r.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(0.3) });
+      });
+      await p2.goto(base + "/");
+      await p2.waitForSelector("#autoread-btn");
+      const overlay = await p2.isVisible("#onboard-overlay");
+      if (overlay) await p2.evaluate(() => { const o = document.getElementById("onboard-overlay"); if (o) o.hidden = true; });
+      await p2.evaluate(() => newSession());
+      const ar = p2.locator("#autoread-btn");
+      if ((await ar.getAttribute("aria-pressed")) !== "false") fail("Read aloud should start off");
+      const ask = async q => {
+        const n = await p2.locator(".row.a").count();
+        await p2.fill("#m", q); await p2.press("#m", "Enter");
+        await until(async () => (await p2.locator(".row.a").count()) > n &&
+          /There are 42 files/.test(await p2.locator(".row.a").last().textContent()), "the tooled reply: " +
+          JSON.stringify(await p2.locator(".row").allTextContents().catch(() => [])));
+      };
+      await ask("how many files?");
+      await sleep(800);
+      if (said.length) fail("with Read aloud off nothing should be read: " + JSON.stringify(said));
+      await ar.click();
+      if ((await ar.getAttribute("aria-pressed")) !== "true") fail("Read aloud should be on after a press");
+      await ask("and now?");
+      await until(() => said.length === 1, "the reply read aloud");
+      if (said[0] !== "There are **42** files.") fail("only what it said last, without the tool, should be read: " + JSON.stringify(said[0]));
+      /* the chat changed while the turn was still being saved: not read
+         (the save is awaited after the stream; another chat is on screen
+         by the time it is done) */
+      let releaseSave = null;
+      await p2.route("**/v1/sessions/*", async r => {
+        if (r.request().method() !== "PUT" || releaseSave === false) return r.fallback();
+        await new Promise(res => { releaseSave = res; });
+        releaseSave = false;
+        r.fallback();
+      });
+      await p2.fill("#m", "and in a moment?"); await p2.press("#m", "Enter");
+      await until(async () => typeof releaseSave === "function", "the turn's save being held");
+      await p2.evaluate(() => newSession());
+      releaseSave();
+      await sleep(1200);
+      if (said.length !== 1) fail("a reply whose chat was left before it was saved should not be read: " + JSON.stringify(said));
+      await p2.unroute("**/v1/sessions/*");
+      await p2.reload();
+      if ((await p2.locator("#autoread-btn").getAttribute("aria-pressed")) !== "true") fail("Read aloud should be remembered across a reload");
+      await p2.locator("#autoread-btn").click();
+      await ask("once more?");
+      await sleep(800);
+      if (said.length !== 1) fail("turned off, nothing more should be read: " + JSON.stringify(said));
+      await p2.close();
+    }
+    ok("Read aloud: off by default; on, a finished reply's last words are read (not its tool call); remembered; off again, silent");
+
     if (failures) throw new Error(failures + " failure(s)");
     console.log("OK");
   } catch (e) {

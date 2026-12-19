@@ -103,9 +103,10 @@ function Speak(const T: TTTSConfig; const Home, Text, Voice: string;
   Audio: TStream; out Mime, Err: string; out Status: Integer): Boolean; overload;
 
 (* A reply as it should be read aloud: code blocks left out (said as "code
-   omitted" once per block), markdown marks, link targets, tables' pipes and
-   bare URLs removed, and the result cut at a sentence when it is longer
-   than MaxChars. Public for tests. *)
+   omitted" once per block), the tool lines the chat shows as cards ("⏺"
+   calls, "⎿" results, "✗" failures) left out entirely, markdown marks,
+   link targets, tables' pipes and bare URLs removed, and the result cut at
+   a sentence when it is longer than MaxChars. Public for tests. *)
 function SpeakableText(const Markdown: string; MaxChars: Integer;
   out Truncated: Boolean): string;
 
@@ -767,6 +768,29 @@ begin
   if K = 0 then Result := '';
 end;
 
+(* The tool lines a reply's text carries (PasClaw.Gateway.ToolView): a
+   call ("⏺ name(args)"), its result ("⎿ ..."), a failure ("✗ ..."). The
+   chat draws them as cards; spoken, they were the tool's name and its
+   arguments read out between the sentences. Encoded as ToolView does, for
+   either compiler's string type. *)
+const
+  {$IFDEF FPC}
+  SPEAK_SKIP_CALL   = #$E2#$8F#$BA;
+  SPEAK_SKIP_RESULT = #$E2#$8E#$BF;
+  SPEAK_SKIP_ERROR  = #$E2#$9C#$97;
+  {$ELSE}
+  SPEAK_SKIP_CALL   = #$23FA;
+  SPEAK_SKIP_RESULT = #$23BF;
+  SPEAK_SKIP_ERROR  = #$2717;
+  {$ENDIF}
+
+function IsToolLine(const T: string): Boolean;
+begin
+  Result := (Copy(T, 1, Length(SPEAK_SKIP_CALL)) = SPEAK_SKIP_CALL) or
+            (Copy(T, 1, Length(SPEAK_SKIP_RESULT)) = SPEAK_SKIP_RESULT) or
+            (Copy(T, 1, Length(SPEAK_SKIP_ERROR)) = SPEAK_SKIP_ERROR);
+end;
+
 function SpeakableText(const Markdown: string; MaxChars: Integer;
   out Truncated: Boolean): string;
 var
@@ -792,6 +816,8 @@ begin
         Continue;
       end;
       if InCode then Continue;
+      { a tool's call or result: never read out }
+      if IsToolLine(T) then Continue;
       T := CleanLine(L);
       if T = '' then Continue;
       { a line that does not end a sentence still ends a thought }

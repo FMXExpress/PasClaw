@@ -60,6 +60,14 @@ begin
   ExpectStr(Say('Line one'#13#10'Line two!'), 'Line one. Line two!', 'CRLF, and a line that ends itself');
   ExpectStr(Say('   '#10#10), '', 'nothing to say');
   ExpectStr(Say('```'#10'only code'#10'```'), 'Code omitted.', 'only code');
+  (* the tool lines the chat shows as cards: never read out, name or args.
+     UTF-8 bytes, as the gateway's text holds them under FPC. *)
+  ExpectStr(Say('Let me look.'#10#10#$E2#$8F#$BA' shell_exec(ls -la /etc)'#10 +
+                '  '#$E2#$8E#$BF' 42 lines'#10#10'There are 42 files.'),
+            'Let me look. There are 42 files.', 'a tool call and its result are left out');
+  ExpectStr(Say(#$E2#$8F#$BA' web_fetch({"url":"https://x"})'#10#$E2#$9C#$97' 404'#10'It is gone.'),
+            'It is gone.', 'a failed tool call is left out');
+  ExpectStr(Say(#$E2#$8F#$BA' fs_read(README.md)'#10#$E2#$8E#$BF' 10 lines'), '', 'a reply of only tool lines says nothing');
 
   Long_ := '';
   for I := 1 to 400 do Long_ := Long_ + 'This is sentence number ' + IntToStr(I) + '. ';
