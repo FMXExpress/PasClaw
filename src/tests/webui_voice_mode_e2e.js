@@ -167,6 +167,41 @@ async function startGateway(tag, key, pport) {
     if ((await page.getAttribute("#voice-btn", "aria-pressed")) !== "false") fail("the button should not be pressed afterwards");
     ok("voice conversation: sound then a pause is a message, the reply is read aloud, it listens again, and a second press ends it");
 
+    /* ---- a reply that cannot be read aloud says why, and listening goes on ---- */
+    await page.click("#voice-btn");
+    await until(async () => (await lbl.textContent()) === "Listening", "listening again for the silent cases");
+    const unspoken = async (route, browserSilent) => {
+      await page.unroute("**/v1/tts").catch(() => {});
+      await page.route("**/v1/tts", r => r.request().method() === "POST" ? route(r) : r.fallback());
+      return page.evaluate(async silent => {
+        const note = () => { const n = document.getElementById("attach-note"); return n && !n.hidden ? n.textContent : ""; };
+        const was = window.speechSynthesis && window.speechSynthesis.speak;
+        if (silent && window.speechSynthesis) window.speechSynthesis.speak = () => {};   /* a browser with no voices */
+        const n0 = document.getElementById("attach-note"); if (n0) { n0.textContent = ""; n0.hidden = true; }
+        voicePhase("think");
+        voiceTurnDone({ text: "It is done.", error: null, abort: new AbortController() });
+        const t0 = Date.now();
+        while (Date.now() - t0 < 8000 && voice.phase !== "listen") await new Promise(r => setTimeout(r, 100));
+        if (silent && was) window.speechSynthesis.speak = was;
+        return { note: note(), phase: voice.phase, on: voice.on };
+      }, browserSilent);
+    };
+    let u1 = await unspoken(r => r.fulfill({ status: 503, contentType: "application/json",
+      body: JSON.stringify({ error: "Reading aloud needs a voice.", setup: true, text: "It is done." }) }), true);
+    if (!/not read aloud/.test(u1.note) || !/no voice set up/.test(u1.note) || !/Settings . Voice/.test(u1.note) || u1.phase !== "listen" || !u1.on)
+      fail("no voice anywhere should say so and keep listening: " + JSON.stringify(u1));
+    let u2 = await unspoken(r => r.fulfill({ status: 200, contentType: "audio/mpeg", body: "this is not audio" }), false);
+    if (!/not read aloud/.test(u2.note) || !/could not play/.test(u2.note) || u2.phase !== "listen")
+      fail("audio the browser cannot play should say so: " + JSON.stringify(u2));
+    let u3 = await unspoken(r => r.fulfill({ status: 502, contentType: "application/json",
+      body: JSON.stringify({ error: "Replicate answered 500." }) }), false);
+    if (!/not read aloud: Replicate answered 500/.test(u3.note) || u3.phase !== "listen")
+      fail("a failed voice engine should say so: " + JSON.stringify(u3));
+    await page.unroute("**/v1/tts");
+    await page.click("#voice-btn");
+    await until(async () => (await lbl.textContent()) === "Voice", "ending it after the silent cases");
+    ok("a reply that cannot be read aloud says why (no voice, unplayable audio, a failed engine) and voice mode keeps listening");
+
     /* ---- two presses before the microphone is granted ---- */
     await page.evaluate(() => {
       window.__gum = 0; window.__streams = [];
