@@ -1428,6 +1428,8 @@ type
     procedure TokenClearClick(Sender: TObject);
     procedure TokenToggleClick(Sender: TObject);
     procedure SetSidebarVisible(Value: Boolean; Persist: Boolean);
+    function SessionsShown: Boolean;
+    procedure ShowSessionToggle;
     procedure ToggleSessionsClick(Sender: TObject);
     procedure SyncTemperatureTrackFromEdit;
     procedure UpdateLastAssistantTurn(const Text: string);
@@ -4530,6 +4532,7 @@ begin
   if FSessionToggleButton <> nil then
   begin
     FSessionToggleButton.Visible := True;
+    ShowSessionToggle;
     SetButtonWidth(FSessionToggleButton, ICON_BTN_W);
   end;
 
@@ -4585,7 +4588,7 @@ begin
     FSidebar.Visible := True;
     if FSessionSplitter <> nil then
     begin
-      FSessionSplitter.Visible := (not Compact) and FSidebarVisible;
+      FSessionSplitter.Visible := (not Compact) and SessionsShown;
       FSessionSplitter.Align := TAlignLayout.Left;
       FSessionSplitter.Width := 8;
     end;
@@ -4602,7 +4605,7 @@ begin
       SetControlPadding(FSidebar, GAP_S, GAP_S, GAP_S, GAP_S);
       if FTabControl <> nil then
         SetControlMargins(FTabControl, 0, 0, 0, 0);
-      if FSidebarVisible then
+      if SessionsShown then
         FSessionDrawer.ShowMaster
       else
         FSessionDrawer.HideMaster;
@@ -4612,7 +4615,7 @@ begin
       FSessionDrawer.Align := TAlignLayout.Left;
       FSessionDrawer.Mode := TMultiViewMode.Panel;
       SetControlPadding(FSidebar, 10, 10, GAP_S, 10);
-      if FSidebarVisible then
+      if SessionsShown then
       begin
         FSessionDrawer.Visible := True;
         FSessionDrawer.Width := FSessionDrawerWidth;
@@ -4630,7 +4633,7 @@ begin
   end;
 
   ChatW := W;
-  if (not Compact) and FSidebarVisible then
+  if (not Compact) and SessionsShown then
     ChatW := ChatW - FSessionDrawerWidth - 24;
   { docked, the column takes its width from the chat; floating, it does not }
   if (FDetailsPane <> nil) and FDetailsPane.Visible and
@@ -5193,7 +5196,7 @@ begin
   FSidebarVisible := Value;
   if FSessionDrawer <> nil then
   begin
-    if Value then
+    if SessionsShown then
       FSessionDrawer.ShowMaster
     else
       FSessionDrawer.HideMaster;
@@ -5211,6 +5214,10 @@ begin
         wider than the measure changes the margins and nothing else -- the
         bubbles are already the right width. Rebuilding every one of them to
         discover that is what made the toggle lag. }
+      { off Chat the transcript is not on screen: it is measured when the
+        Chat tab comes back, at the width it had, so nothing is rebuilt }
+      if not ActiveTabIs('Chat') then
+        Exit;
       PriorWidth := 0;
       if FChatFlow <> nil then
         PriorWidth := FChatFlow.Width;
@@ -5220,8 +5227,39 @@ begin
     end);
 end;
 
+function TMasterDetailForm.SessionsShown: Boolean;
+{ The sessions column belongs to the Chat tab, as the web UI's does: the
+  other tabs (Settings, Files, Workflows ...) get the whole width. Whether it
+  is open on Chat is still the user's choice, kept in FSidebarVisible. }
+begin
+  Result := FSidebarVisible and ActiveTabIs('Chat');
+end;
+
+procedure TMasterDetailForm.ShowSessionToggle;
+{ The toggle opens the sessions column, which is the Chat tab's, so off Chat
+  it is blanked out. It keeps its place: hidden, it took the logo and every
+  tab 40px to the left on each switch, and a click aimed at a tab landed on
+  its neighbour. }
+begin
+  if FSessionToggleButton = nil then
+    Exit;
+  FSessionToggleButton.Enabled := ActiveTabIs('Chat');
+  if FSessionToggleButton.Enabled then
+    FSessionToggleButton.Opacity := 1
+  else
+    FSessionToggleButton.Opacity := 0;
+end;
+
 procedure TMasterDetailForm.ToggleSessionsClick(Sender: TObject);
 begin
+  { a shortcut can reach this from another tab: there it opens the list
+    where it lives, on Chat }
+  if not ActiveTabIs('Chat') then
+  begin
+    SelectTabByText('Chat');
+    SetSidebarVisible(True, True);
+    Exit;
+  end;
   SetSidebarVisible(not FSidebarVisible, True);
 end;
 
@@ -7400,6 +7438,11 @@ end;
 
 procedure TMasterDetailForm.TabControlChange(Sender: TObject);
 begin
+  { the sessions column shows on Chat only; the layout pass opens or closes
+    it, and the toggle in the header goes with it }
+  if SameText(FLastActivatedTab, 'Chat') <> ActiveTabIs('Chat') then
+    SetSidebarVisible(FSidebarVisible, False);
+  ShowSessionToggle;
   UpdateNavButtons;
   UpdateFooterVisibility;
   { The pill said what the last tab did -- "skills loaded" over the Vault.
@@ -38634,6 +38677,9 @@ begin
 
   if Cmd = 'sessions' then
   begin
+    { the list is the Chat tab's }
+    if not ActiveTabIs('Chat') then
+      SelectTabByText('Chat');
     SetSidebarVisible(True, False);
     LoadSessions;
     SetStatus('sessions');
