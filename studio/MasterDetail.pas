@@ -28265,7 +28265,13 @@ begin
     VoFill(FVoWinVoice, Names, Names, Keep);
     if Full or (FVoSVoice.ItemIndex < 0) then
     begin
-      Keep := VoStr(St, 'sherpa_voice');
+      { the voice the user chose (sherpa_voice_setting), even one not yet
+        downloaded; sherpa_voice is the one that would speak now, a
+        downloaded stand-in, and filling the box with it would point
+        Download at another model and let the next Save overwrite the
+        choice }
+      Keep := VoStr(St, 'sherpa_voice_setting');
+      if Keep = '' then Keep := VoStr(St, 'sherpa_voice');
       if Keep = '' then Keep := 'kokoro:af_heart';
     end
     else
