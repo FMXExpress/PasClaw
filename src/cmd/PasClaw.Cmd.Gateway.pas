@@ -143,7 +143,7 @@ var
     different one -- see RepointSandbox. }
   GBootProfile: string = '';
 
-procedure RepointSandbox(const NewRoot: string);
+procedure RepointSandbox(const NewRoot: string; var Note: string);
 var
   Cfg: TConfig;
   Bound, Running: string;
@@ -165,6 +165,12 @@ begin
             'gateway is running under "%s" -- restart the gateway (or run ' +
             'a second one) for the binding to take effect',
             [Bound, Running]);
+    { And to whoever switched: the log is not where a click looks. }
+    if GBootProfile = '' then Running := 'no profile'
+    else Running := 'the "' + GBootProfile + '" profile';
+    Note := Format('this workspace works under the "%s" profile, but the ' +
+                   'gateway started under %s -- restart it for the profile ' +
+                   'to apply', [Bound, Running]);
   end;
 end;
 

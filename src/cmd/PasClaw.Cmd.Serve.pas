@@ -160,7 +160,7 @@ end;
 { Handler for a runtime workspace switch: repoint the sandbox at the new
   root. Unit-level, because a nested procedure cannot be assigned to a
   procedure-type variable. }
-procedure RepointSandbox(const NewRoot: string);
+procedure RepointSandbox(const NewRoot: string; var Note: string);
 var
   Cfg: TConfig;
 begin

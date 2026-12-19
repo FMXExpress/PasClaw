@@ -120,6 +120,29 @@
     font-size:12px;font-weight:600;color:var(--warn);background:var(--warn-soft);
     border:1px solid var(--warn);margin-right:.3rem;white-space:nowrap}
   .header-actions #approvals-btn[hidden]{display:none}
+  /* The workspace switcher: which agent world this page is in, one click
+     from the others. Its menu hangs under it (#ws-menu). */
+  .header-actions #ws-btn{width:auto;max-width:13rem;height:26px;gap:.35rem;padding:0 .6rem;border-radius:13px;
+    font-size:12px;color:var(--text-2);border:1px solid var(--border);margin-right:.3rem;white-space:nowrap}
+  .header-actions #ws-btn:hover,.header-actions #ws-btn[aria-expanded=true]{color:var(--text);border-color:var(--border-strong)}
+  #ws-lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .ws-menu{position:absolute;z-index:60;top:44px;right:.6rem;width:min(20rem,calc(100vw - 1.2rem));max-height:70vh;overflow:auto;
+    padding:.35rem;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface);box-shadow:var(--shadow-pop)}
+  .ws-menu[hidden]{display:none}
+  .ws-menu .ws-sub{padding:.3rem .5rem .35rem;font-size:11.5px;color:var(--text-3);line-height:1.4}
+  .ws-menu button.ws-item{display:flex;align-items:center;gap:.5rem;width:100%;text-align:left;padding:.42rem .5rem;
+    background:none;border:0;border-radius:var(--radius);color:var(--text);font-size:13px}
+  .ws-menu button.ws-item:hover:not(:disabled){background:var(--surface-2)}
+  .ws-menu button.ws-item:disabled{cursor:default;opacity:1}
+  .ws-item .ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ws-item .ws-n{flex:none;font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+  .ws-item .ws-tick{flex:none;width:16px;color:var(--accent)}
+  .ws-menu hr{border:0;border-top:1px solid var(--border);margin:.3rem 0}
+  .ws-menu .ws-status{padding:.2rem .5rem .35rem;font-size:12px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
+  .ws-menu .ws-status:empty{display:none}
+  .ws-menu .ws-status.err{color:var(--danger)}
+  .ws-menu .ws-status.warn{color:var(--warn)}
+  @media (max-width:640px){ .header-actions #ws-btn{max-width:8.5rem} }
   #approvals-overlay{position:fixed;inset:0;z-index:190;display:flex;align-items:flex-start;
     justify-content:center;background:rgba(8,10,14,.55);padding:4rem 1rem 1rem}
   #approvals-overlay[hidden]{display:none}
@@ -2211,6 +2234,36 @@
   .dr-badge{flex:none;min-width:3.6rem;justify-content:center}
   .dr-name{flex:0 0 5.5rem;font:12.5px var(--mono);color:var(--text)}
   .dr-reason{flex:1 1 16rem;min-width:0;font-size:12.5px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
+  /* Settings > Workspaces: the list of worlds, and a new one. */
+  .ws-new{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+  .ws-new input{flex:1 1 12rem;min-width:0}
+  .ws-row .ws-cur{flex:none}
+  /* ===== Teams: ready-made agent teams, started on a goal or a board ===== */
+  #tab-teams .two-col{min-height:0}
+  #tab-teams .tm-list{flex:0 0 23rem;display:flex;flex-direction:column;padding:0;overflow:hidden}
+  #tm-list{flex:1;overflow:auto;padding:.2rem .45rem .8rem}
+  .tm-pause{padding:.25rem .6rem .5rem .8rem;font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+  .tm-pause .tm-pause-what{flex:1 1 10rem;min-width:0}
+  .tm-pause.on{color:var(--warn)}
+  .tm-pause .icon-btn{padding:.2rem .5rem;font-size:12px}
+  .tm-form{width:100%;max-width:44rem;margin:0 auto;display:flex;flex-direction:column;gap:.7rem}
+  .tm-form label{display:flex;flex-direction:column;gap:.3rem;font-size:12.5px;color:var(--text-2)}
+  .tm-form label.tm-check{flex-direction:row;align-items:center;gap:.45rem}
+  .tm-form select,.tm-form textarea{width:100%;min-width:0}
+  .tm-form .tm-desc{font-size:12.5px;color:var(--text-3);line-height:1.5;margin:-.2rem 0 0}
+  .tm-form .tm-acts{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+  .tm-members{display:flex;flex-wrap:wrap;gap:.3rem}
+  .tm-asks{width:100%;max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:.3rem}
+  .tm-ask{font-size:12.5px;padding:.45rem .6rem;border:1px solid var(--warn);border-radius:8px;background:var(--warn-soft);color:var(--text)}
+  .tm-feed{list-style:none;width:100%;max-width:60rem;margin:0 auto;padding:0;display:flex;flex-direction:column;gap:.15rem}
+  .tm-feed li{display:grid;grid-template-columns:6.2rem 6.5rem minmax(0,1fr);gap:.5rem;padding:.3rem .2rem;font-size:12.5px;
+    border-bottom:1px solid var(--border);line-height:1.45}
+  .tm-feed .tm-at{color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tm-feed .tm-who{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tm-feed .tm-text{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--text)}
+  .tm-feed li.k-you .tm-who{color:var(--accent)}
+  .tm-feed li.k-board .tm-text{color:var(--text-2)}
+  .tm-feed li.failed .tm-text{color:var(--danger)}
   .cfg-input{flex:1;min-width:0}   /* the onboarding dialog's selects */
 
   /* ===== Settings tab =====
@@ -3095,6 +3148,12 @@
     #tab-background .bg-detail{display:none}
     #tab-background.bg-open .bg-list{display:none}
     #tab-background.bg-open .bg-detail{display:flex}
+    /* Teams: the list, or the open team, never both. */
+    #tab-teams .tm-list{flex:1 1 auto;border-right:0}
+    #tab-teams .bg-detail{display:none}
+    #tab-teams.tm-open .tm-list{display:none}
+    #tab-teams.tm-open .bg-detail{display:flex}
+    .tm-feed li{grid-template-columns:minmax(0,1fr);gap:.1rem}
     .bg-back{display:inline-flex}
     .bg-dhead{padding:.55rem .75rem}
     .bg-body{padding:.9rem .75rem 1.1rem}
@@ -3182,6 +3241,8 @@
   <symbol id="i-wf-audio" viewBox="0 0 16 16"><path d="M6 11.75V3.5l7-1.25v8.25"/><circle cx="4.25" cy="11.75" r="1.75"/><circle cx="11.25" cy="10.5" r="1.75"/></symbol>
   <symbol id="i-wf-expand" viewBox="0 0 16 16"><path d="M9.5 2.75h3.75V6.5M6.5 13.25H2.75V9.5M13.25 2.75 9 7M2.75 13.25 7 9"/></symbol>
   <symbol id="i-wf-fit" viewBox="0 0 16 16"><path d="M2.75 5.75v-3h3M10.25 2.75h3v3M13.25 10.25v3h-3M5.75 13.25h-3v-3"/><rect x="5.75" y="5.75" width="4.5" height="4.5" rx="1"/></symbol>
+  <symbol id="i-ws" viewBox="0 0 16 16"><rect x="2.25" y="2.25" width="8.5" height="8.5" rx="1.5"/><path d="M13.75 5.25v7a1.5 1.5 0 0 1-1.5 1.5h-7"/></symbol>
+  <symbol id="i-tm-team" viewBox="0 0 16 16"><circle cx="6" cy="5.25" r="2.25"/><path d="M1.75 13.25c.4-2.4 2.1-3.75 4.25-3.75s3.85 1.35 4.25 3.75"/><path d="M10.5 3.25a2.25 2.25 0 0 1 0 4.25M12 9.75c1.25.45 2 1.6 2.25 3.5"/></symbol>
 </defs></svg>
 <header>
   <span class="logo"><span class="blue">Pas</span><span class="red">Claw</span></span>
@@ -3189,6 +3250,7 @@
   <nav id="tabs">
     <button data-tab="chat" class="active">Chat</button>
     <button data-tab="background">Background<span class="tab-badge" id="bg-badge" hidden></span></button>
+    <button data-tab="teams">Teams</button>
     <button data-tab="memory">Memory</button>
     <button data-tab="kb">KB</button>
     <button data-tab="files">Files</button>
@@ -3204,10 +3266,13 @@
     <button data-tab="settings">Settings</button>
   </nav>
   <div class="header-actions">
+    <button id="ws-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="ws-menu"
+      title="Workspace: each one is its own agent world -- memory, chats, skills, files and teams"><svg class="ic" aria-hidden="true"><use href="#i-ws"/></svg><span id="ws-lbl">Workspace</span></button>
     <button id="approvals-btn" type="button" hidden title="Things the agent made that wait for your yes"></button>
     <button id="theme-btn" type="button" title="Switch between light and dark" aria-label="Switch between light and dark"><svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg></button>
     <button id="gw-token-btn" type="button" title="Set / clear gateway bearer token (used when PASCLAW_GATEWAY_TOKEN is set on the server)" aria-label="Gateway token"><svg class="ic" aria-hidden="true"><use href="#i-key"/></svg></button>
   </div>
+  <div id="ws-menu" class="ws-menu" hidden></div>
 </header>
 <main>
   <div id="tab-chat" class="tab active">
@@ -3629,6 +3694,27 @@
         <div id="bg-list"><div class="empty-pane">Loading…</div></div>
       </div>
       <div class="bg-detail" id="bg-detail"><div class="empty-pane">Pick a job to read its transcript or output.</div></div>
+    </div>
+  </div>
+
+  <div id="tab-teams" class="tab">
+    <!-- Teams: ready-made agent teams (GET /v1/teams the templates,
+         GET /v1/teams/status the ones up in this workspace). Start one on a
+         goal or a board (POST /v1/teams/up), watch it (GET
+         /v1/teams/<name>/feed), park it (POST /v1/teams/down), resume it (up
+         again on its board), remove it (DELETE /v1/teams/<name>); the brake
+         for every agent is /v1/agents/pause. -->
+    <div class="two-col">
+      <div class="col-list tm-list">
+        <div class="bg-head">
+          <span class="bg-title">Teams in this workspace</span>
+          <button class="icon-btn" id="tm-new" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Start a team</button>
+          <button class="icon-btn" id="tm-refresh" type="button" aria-label="Refresh" title="Refresh"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <div class="tm-pause" id="tm-pause" role="status"></div>
+        <div id="tm-list"><div class="empty-pane">Loading…</div></div>
+      </div>
+      <div class="bg-detail" id="tm-detail"><div class="empty-pane">Loading…</div></div>
     </div>
   </div>
 
@@ -10394,6 +10480,13 @@ const SET_SECTIONS = [
         SET_F("diagnostics.otel.headers", "headers", "Headers", "Sent on every export, usually the collector's key, so values are write-only.", { def: {} }),
       ] },
     ] },
+  { id: "workspaces", title: "Workspaces",
+    intro: "Separate agent worlds in this install: each has its own memory, chats, skills, files, projects and teams. The switcher at the top of the page changes the one you are in from any tab.",
+    groups: [
+      { title: "Workspaces", fields: [
+        SET_F("$workspaces", "action", "Workspaces", "Switching starts a new chat and shows that workspace's chats and files. It waits for a running conversation to finish; teams and scheduled jobs keep working in their own workspace. `pasclaw workspace` does the same from a terminal.", { action: "workspaces" }),
+      ] },
+    ] },
   { id: "backup", title: "Backup & transfer",
     intro: "Back up and restore this install, move a workspace between machines, and where `pasclaw backup` keeps its archives.",
     groups: [
@@ -11244,6 +11337,7 @@ function settingsInit() {
     }
     if (f.action === "backups") return backupsControl(box);
     if (f.action === "doctor") return doctorControl(box);
+    if (f.action === "workspaces") return workspacesControl(box);
     const btn = el("button", "icon-btn"); btn.type = "button"; btn.id = f.action === "export" ? "ws-export" : "ws-import";
     btn.append(ic(f.action === "export" ? "download" : "upload"), document.createTextNode(f.action === "export" ? "Download workspace.zip" : "Choose a zip…"));
     const note = el("span", "settings-status"); note.setAttribute("role", "status");
@@ -11334,6 +11428,8 @@ function settingsInit() {
       secSel.appendChild(new Option(sec.title, sec.id));
     }
   }
+  /* The header's "Manage workspaces" opens a section from outside. */
+  window.settingsGo = id => { if (st.secList && st.secList.some(s => s.id === id)) go(id, false); };
   function go(id, fromNav) {
     st.sec = id;
     try { localStorage.setItem(SEC_KEY, id); } catch {}
@@ -11502,6 +11598,11 @@ function settingsInit() {
       if (bad.length) { flash("err", "Fix " + plural(bad.length, "field") + " before saving."); reveal(bad[0]); return; }
       payload = clone(st.draft);
     }
+    /* A workspace switch since this page read config.json wrote
+       active_workspace; the raw text still carries the old one, and
+       saving it would switch back behind the person's back. */
+    if (st.wsOld !== undefined && payload.active_workspace === st.wsOld && st.base.active_workspace !== st.wsOld)
+      payload.active_workspace = st.base.active_workspace;
     const what = describe(st.base, payload);
     st.busy = true; st.busyText = "Saving…"; st.flash = null; paintBar();
     let ok = false, msg = "", applied = false, mcpRes = null;
@@ -11658,6 +11759,74 @@ function settingsInit() {
   }
 
   /* ---- Backups: /v1/backups, what `pasclaw backup` / `pasclaw restore` do ---- */
+  /* Settings > Workspaces: every workspace with its project count, the
+     current one marked, Switch on the others; a name and Create for a new
+     one. Switching goes through wsSwitch, as the header's menu does. */
+  wsSwitchHooks.push(name => {
+    if (!st.loaded) return;
+    if (st.wsOld === undefined) st.wsOld = st.base.active_workspace;
+    const keep = same(getP(st.draft, ["active_workspace"]), getP(st.base, ["active_workspace"]));
+    st.base.active_workspace = name;
+    if (keep) st.draft.active_workspace = name;
+    paintBar();
+  });
+  function workspacesControl(box) {
+    box.classList.add("set-tool");
+    box.id = "ws-panel";
+    const note = el("div", "settings-status bk-status"); note.id = "ws-set-status"; note.setAttribute("role", "status");
+    const list = el("ul", "bk-list"); list.id = "ws-list";
+    const form = el("form", "ws-new"); form.id = "ws-new";
+    const name = el("input"); name.type = "text"; name.id = "ws-new-name"; name.placeholder = "Name, e.g. Side business";
+    name.setAttribute("aria-label", "Name for the new workspace"); name.maxLength = 80;
+    const make = el("button", "icon-btn"); make.type = "submit"; make.id = "ws-new-go";
+    make.append(ic("plus"), document.createTextNode("New workspace"));
+    form.append(name, make);
+    box.append(list, form, note);
+    const say = (cls, text) => { note.className = "settings-status bk-status" + (cls ? " " + cls : ""); note.textContent = text; };
+    function paint() {
+      if (!box.isConnected) return;
+      list.textContent = "";
+      if (wsState.error && !wsState.list.length) { say("err", "Could not list the workspaces: " + wsState.error); return; }
+      for (const w of wsState.list) {
+        const li = el("li", "bk-item ws-row"); li.dataset.ws = w.name;
+        const info = el("div", "bk-info");
+        info.append(el("span", "bk-when", w.label || w.name),
+                    el("span", "bk-meta", w.name + " · " + plural(w.projects || 0, "project")));
+        li.appendChild(info);
+        if (w.name === wsState.active) {
+          const c = el("span", "set-chip ok ws-cur", "current"); li.appendChild(c);
+        } else {
+          const acts = el("div", "bk-acts");
+          const b = el("button", "icon-btn ws-use"); b.type = "button";
+          b.append(ic("play"), document.createTextNode("Switch to it"));
+          b.addEventListener("click", async () => {
+            b.disabled = true; say("", "Switching to " + (w.label || w.name) + "…");
+            const r = await wsSwitch(w.name);
+            if (r.cancelled) { say("", ""); b.disabled = false; return; }
+            if (!r.ok) { say("err", r.error); b.disabled = false; return; }
+            say(r.warning ? "warn" : "ok", "Now in " + (w.label || w.name) + ". A new chat is open; the chat list and the other tabs show this workspace." +
+                (r.warning ? " " + r.warning.replace(/^./, c => c.toUpperCase()) + "." : ""));
+          });
+          acts.appendChild(b); li.appendChild(acts);
+        }
+        list.appendChild(li);
+      }
+    }
+    wsListHooks.push(paint);
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      make.disabled = true; say("", "Making it…");
+      try {
+        const j = await wsCreate(name.value);
+        name.value = "";
+        say("ok", "Made " + (j.label || j.name) + " (" + j.name + "). Switch to it when you are ready; nothing changes until you do.");
+      } catch (err) { say("err", "Could not make it: " + (err && err.message || err)); }
+      make.disabled = false;
+    });
+    paint();
+    wsLoad();
+    return { node: box, input: make };
+  }
   function backupsControl(box) {
     box.classList.add("set-tool");
     box.id = "bk-panel";
@@ -11961,8 +12130,489 @@ async function updRestart() {
 $("#update-check").addEventListener("click", () => updCheck(true));
 
 /* ===== Loaders for the read-only tabs (lazy-bound on first show) ===== */
+/* ===== Workspaces =====
+   A workspace is a separate agent world under the PasClaw home: its own
+   memory, chats, skills, files, projects and teams (GET /v1/workspaces;
+   POST /v1/workspaces makes one, POST /v1/workspaces/activate switches).
+   The header's switcher shows which one this page is in and switches from
+   anywhere; Settings > Workspaces lists them and makes new ones. Both go
+   through wsSwitch, so a switch always does the same things: refuse while
+   a conversation runs (here, or anywhere on the gateway: its 409), then
+   start a new chat, reload the chat list and every tab already open, and
+   say what the gateway had to add (a profile it cannot take up live). */
+const wsState = { list: [], active: "", loaded: false, busy: false };
+/* Called after a switch with (newName, oldName): Settings keeps its copy
+   of config.json's active_workspace in step through this. */
+const wsSwitchHooks = [];
+/* Called after every list load: the Settings panel repaints from it. */
+const wsListHooks = [];
+
+function wsLabelOf(name) {
+  const w = wsState.list.find(x => x.name === name);
+  return w ? (w.label || w.name) : name;
+}
+async function wsErr(r) {
+  let m = "HTTP " + r.status;
+  try { const j = await r.json(); if (j.error) m = j.error; } catch {}
+  return m;
+}
+async function wsLoad() {
+  try {
+    const r = await gwFetch("/v1/workspaces", { cache: "no-store", noPrompt: true });
+    if (!r.ok) throw new Error(await wsErr(r));
+    const j = await r.json();
+    wsState.list = Array.isArray(j.workspaces) ? j.workspaces : [];
+    wsState.active = j.active || "";
+    wsState.loaded = true;
+    wsState.error = "";
+  } catch (e) { wsState.error = String(e && e.message || e); }
+  wsPaintButton();
+  for (const f of wsListHooks) try { f(); } catch {}
+  return wsState;
+}
+function wsPaintButton() {
+  const lbl = $("#ws-lbl"), btn = $("#ws-btn");
+  if (!lbl || !btn) return;
+  lbl.textContent = wsState.active ? wsLabelOf(wsState.active) : "Workspace";
+  btn.title = (wsState.active ? "Workspace: " + wsLabelOf(wsState.active) + " (" + wsState.active + "). " : "") +
+    "Each workspace is its own agent world: memory, chats, skills, files and teams. Click to switch.";
+}
+/* A turn this page is running or still saving: the gateway's own check
+   cannot see a turn whose transcript this page writes back afterwards. */
+function wsLocalTurnRunning() { return runs.size > 0; }
+const WS_BUSY = "A conversation is running; switch workspaces when it has finished.";
+
+/* Switch to `name`. Asks first (ask: false skips it, for a caller that
+   already asked). Resolves to { ok, error, warning }. */
+async function wsSwitch(name, ask = true) {
+  if (!name || name === wsState.active) return { ok: true };
+  if (wsState.busy) return { ok: false, error: "A switch is already under way." };
+  if (wsLocalTurnRunning()) return { ok: false, error: WS_BUSY, busy: true };
+  /* An open workflow belongs to this workspace: the switch closes it, so
+     unsaved edits are asked about first (saved there, it would land in the
+     other workspace, over a workflow of the same id). */
+  if (wfIsDirty() && !confirm(wfLeaveText() + "\n\nSwitching workspaces closes it. Discard the changes?"))
+    return { ok: false, cancelled: true };
+  const from = wsState.active, label = wsLabelOf(name);
+  if (ask && !confirm("Switch to " + label + "?\n\nMemory, chats, skills, files, projects and teams are per workspace: " +
+                      "this page starts a new chat and shows " + label + "'s. Nothing is deleted; switch back any time.")) return { ok: false, cancelled: true };
+  wsState.busy = true;
+  let j = {};
+  try {
+    const r = await gwFetch("/v1/workspaces/activate", { method: "POST", headers: { "content-type": "application/json" },
+                                                         body: JSON.stringify({ name }) });
+    if (!r.ok) {
+      const err = await wsErr(r);
+      return { ok: false, error: r.status === 409 ? err.replace(/^a/, "A") + (/\.$/.test(err) ? "" : ".") : "Could not switch: " + err, busy: r.status === 409 };
+    }
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    return { ok: false, error: "Could not switch: " + (e && e.message || e) };
+  } finally { wsState.busy = false; }
+  wsState.active = j.active || name;
+  for (const f of wsSwitchHooks) try { f(wsState.active, from); } catch {}
+  await wsLoad();
+  wsAfterSwitch();
+  return { ok: true, warning: j.warning || "" };
+}
+/* What a switch changes on this page: the open chat, the chat list, and
+   each tab that has loaded once (the next visit to the rest loads fresh). */
+function wsAfterSwitch() {
+  try { newSession(); } catch {}
+  /* the open workflow was the old workspace's: close it, back to the list
+     (which the Workflow refresh below then loads from the new one) */
+  const wfEd = document.getElementById("wf-editor");
+  if (wfEd && !wfEd.hidden) { try { wfResetEditor(); wfShowView(false); } catch {} }
+  refreshSessions();
+  const refreshers = { memory: "#mem-refresh", kb: "#kb-refresh", skills: "#sk-refresh", cron: "#cron-refresh",
+                       checkpoints: "#cp-refresh", background: "#bg-refresh", stats: "#stats-refresh", workflow: "#wf-refresh" };
+  for (const [tab, sel] of Object.entries(refreshers)) {
+    const b = tabLoaded[tab] && $(sel);
+    if (b && !b.disabled) b.click();
+  }
+  if (tabLoaded.files) { try { fsbLoad(""); } catch {} }
+  if (tabLoaded.teams) tmShowList(true);
+}
+async function wsCreate(label) {
+  const r = await gwFetch("/v1/workspaces", { method: "POST", headers: { "content-type": "application/json" },
+                                              body: JSON.stringify({ label: String(label || "").trim() }) });
+  if (!r.ok) throw new Error(await wsErr(r));
+  const j = await r.json();
+  await wsLoad();
+  return j;
+}
+
+/* The header's switcher and its menu. */
+(function wsMenuInit() {
+  const btn = $("#ws-btn"), menu = $("#ws-menu");
+  if (!btn || !menu) return;
+  let status = null;
+  const say = (cls, text) => { if (status) { status.className = "ws-status" + (cls ? " " + cls : ""); status.textContent = text; } };
+  function close(focus) {
+    if (menu.hidden) return;
+    menu.hidden = true; btn.setAttribute("aria-expanded", "false");
+    if (focus) btn.focus();
+  }
+  function build() {
+    menu.textContent = "";
+    const sub = document.createElement("div"); sub.className = "ws-sub";
+    sub.textContent = "Each workspace is its own agent world: memory, chats, skills, files and teams.";
+    menu.appendChild(sub);
+    for (const w of wsState.list) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "ws-item"; b.dataset.ws = w.name;
+      b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", w.name === wsState.active ? "true" : "false");
+      const tick = document.createElement("span"); tick.className = "ws-tick";
+      if (w.name === wsState.active) tick.innerHTML = icon("check");
+      const nm = document.createElement("span"); nm.className = "ws-name"; nm.textContent = w.label || w.name;
+      nm.title = w.name;
+      const n = document.createElement("span"); n.className = "ws-n";
+      n.textContent = w.name === wsState.active ? "current" : (w.projects ? w.projects + " project" + (w.projects === 1 ? "" : "s") : "");
+      b.append(tick, nm, n);
+      if (w.name === wsState.active) b.disabled = true;
+      else b.addEventListener("click", async () => {
+        say("", "Switching to " + (w.label || w.name) + "…");
+        const res = await wsSwitch(w.name);
+        if (res.cancelled) { say("", ""); return; }
+        if (!res.ok) { say("err", res.error); return; }
+        if (res.warning) { build(); say("warn", "Switched. " + res.warning.replace(/^./, c => c.toUpperCase()) + "."); return; }
+        close(true);
+      });
+      menu.appendChild(b);
+    }
+    menu.appendChild(document.createElement("hr"));
+    const add = document.createElement("button");
+    add.type = "button"; add.className = "ws-item"; add.id = "ws-menu-new";
+    add.innerHTML = '<span class="ws-tick">' + icon("plus") + '</span><span class="ws-name">New workspace…</span>';
+    add.addEventListener("click", async () => {
+      const label = prompt("Name for the new workspace:", "");
+      if (label === null) return;
+      try {
+        const j = await wsCreate(label);
+        build(); say("ok", "Made " + (j.label || j.name) + ". Pick it above to switch to it.");
+      } catch (e) { say("err", "Could not make it: " + (e && e.message || e)); }
+    });
+    const manage = document.createElement("button");
+    manage.type = "button"; manage.className = "ws-item"; manage.id = "ws-menu-manage";
+    manage.innerHTML = '<span class="ws-tick">' + icon("sliders") + '</span><span class="ws-name">Manage workspaces</span>';
+    manage.addEventListener("click", () => {
+      close(false);
+      try { localStorage.setItem("pasclaw.settings.section", "workspaces"); } catch {}
+      showTab("settings");
+      if (typeof settingsGo === "function") settingsGo("workspaces");
+    });
+    menu.append(add, manage);
+    status = document.createElement("div"); status.className = "ws-status"; status.id = "ws-status";
+    status.setAttribute("role", "status");
+    menu.appendChild(status);
+    if (wsState.error) say("err", "Could not list the workspaces: " + wsState.error);
+  }
+  btn.addEventListener("click", async e => {
+    e.stopPropagation();
+    if (!menu.hidden) { close(false); return; }
+    await wsLoad();
+    build();
+    menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+    const first = menu.querySelector("button.ws-item:not(:disabled)");
+    if (first) first.focus();
+  });
+  document.addEventListener("click", e => { if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) close(false); });
+  menu.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); close(true); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = [...menu.querySelectorAll("button.ws-item:not(:disabled)")];
+    const i = items.indexOf(document.activeElement);
+    const n = items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
+    if (n) { e.preventDefault(); n.focus(); }
+  });
+  wsLoad();
+})();
+
+/* ===== Teams =====
+   Ready-made agent teams: a lead that plans, members that build, review on
+   the board. A team runs on its own clock (it wakes every few minutes)
+   until it is parked or its work is done, so it is not a background job
+   of one chat -- it has its own lifecycle (start, park, resume, remove),
+   its own timeline and its own questions for you, and lives in the
+   workspace it was started in. Same routes as the desktop's Software
+   Factory. */
+const tm = { wired: false, templates: [], status: [], sel: null, timer: null, seq: 0, paused: null };
+const tmEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const tmIc = name => { const t = document.createElement("template"); t.innerHTML = icon(name); return t.content.firstChild; };
+async function tmJSON(path, opts) {
+  const r = await gwFetch(path, Object.assign({ cache: "no-store" }, opts || {}));
+  let j = {};
+  try { j = await r.json(); } catch {}
+  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+const tmPost = (path, body, method) => tmJSON(path, { method: method || "POST", headers: { "content-type": "application/json" },
+                                                       body: body === undefined ? undefined : JSON.stringify(body) });
+function tmActive() { const t = $("#tab-teams"); return !!t && t.classList.contains("active") && !document.hidden; }
+function tmState(t, busy) {
+  if (tm.paused) return ["paused", "stopping", "Every agent is paused: nothing new starts until you resume."];
+  if (!t.enabled && t.auto_parked) return ["finished", "done", "Its work is done; it parked itself until there is new work."];
+  if (!t.enabled) return ["parked", "", "Parked: agents, board and timeline stay, nothing wakes."];
+  if (busy) return ["working", "running", "An agent of this team is mid-turn."];
+  return ["on", "running", "Wakes every " + (t.wake_minutes || "few") + " min to work the board."];
+}
+function tmInit() {
+  if (!tm.wired) {
+    tm.wired = true;
+    $("#tm-refresh").addEventListener("click", () => tmShowList(false));
+    $("#tm-new").addEventListener("click", () => { tmOpenForm(); tmMarkList(true); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && tmActive()) tmSchedule(); });
+    tabHooks.teams = { show() { tmShowList(false); } };
+  }
+  return tmShowList(true);
+}
+function tmSchedule() {
+  clearTimeout(tm.timer);
+  tm.timer = setTimeout(async () => {
+    if (!tmActive()) return;
+    await tmShowList(false, true);
+    tmSchedule();
+  }, 4000);
+}
+/* The list, the pause strip, and the open team or the start form. */
+async function tmShowList(reset, quiet) {
+  const list = $("#tm-list");
+  if (!list) return;
+  const seq = ++tm.seq;
+  let st, pz;
+  try {
+    [st, pz] = await Promise.all([tmJSON("/v1/teams/status"), tmJSON("/v1/agents/pause").catch(() => null)]);
+    if (!tm.templates.length) tm.templates = (await tmJSON("/v1/teams")).teams || [];
+  } catch (e) {
+    if (seq !== tm.seq) return;
+    list.textContent = "";
+    list.appendChild(tmEl("div", "empty-pane", "Could not load the teams: " + e.message));
+    return;
+  }
+  if (seq !== tm.seq) return;
+  tm.status = st.teams || [];
+  tm.paused = pz ? !!pz.paused : null;
+  tmPaintPause(pz);
+  if (reset) tm.sel = null;
+  if (tm.sel && !tm.status.some(t => t.name === tm.sel)) tm.sel = null;
+  list.textContent = "";
+  if (!tm.status.length) {
+    const e = tmEl("div", "bg-empty");
+    e.append(tmEl("b", null, "No team is up in this workspace."),
+             tmEl("p", null, "A team is a lead that plans the work into tasks with checks, and members that build and review them on a board. Start one on a goal, or on a project you already have."));
+    list.appendChild(e);
+  }
+  for (const t of tm.status) list.appendChild(tmRow(t));
+  if (tm.sel) { if (!quiet || !$("#tm-detail .tm-form")) await tmOpen(tm.sel, quiet); }
+  else if (!quiet || !$("#tm-detail .tm-form")) { tmOpenForm(); if (reset) tmMarkList(false); }
+  if (tmActive()) tmSchedule();
+}
+function tmPaintPause(pz) {
+  const box = $("#tm-pause");
+  box.textContent = "";
+  if (!pz) return;
+  box.classList.toggle("on", !!pz.paused);
+  const what = tmEl("span", "tm-pause-what", pz.paused
+    ? "Every agent is paused" + (pz.note ? " (" + pz.note + ")" : "") + ": no new turns start."
+    : "Agents run on their teams' clocks.");
+  const b = tmEl("button", "icon-btn"); b.type = "button"; b.id = "tm-pause-btn";
+  b.append(tmIc(pz.paused ? "play" : "lg-pause"), document.createTextNode(pz.paused ? "Resume agents" : "Pause all agents"));
+  b.title = pz.paused ? "Let teams wake and start turns again" : "Start no new turn anywhere; agents mid-turn are asked to stop at their next safe point";
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      const j = await tmPost("/v1/agents/pause", { paused: !pz.paused });
+      const told = Array.isArray(j.told_to_wind_down) ? j.told_to_wind_down : [];
+      await tmShowList(false);
+      if (!pz.paused && told.length) $("#tm-pause .tm-pause-what").textContent += " Asked to stop: " + told.join(", ") + ".";
+    } catch (e) { what.textContent = "Could not " + (pz.paused ? "resume" : "pause") + ": " + e.message; b.disabled = false; }
+  });
+  box.append(what, b);
+}
+function tmRow(t) {
+  const b = tmEl("button", "bg-item" + (t.name === tm.sel ? " active" : ""));
+  b.type = "button"; b.dataset.team = t.name;
+  const [st, cls] = tmState(t, false);
+  const l1 = tmEl("span", "bg-l1");
+  l1.append(tmEl("span", "bg-name", t.title || t.name), tmEl("span", "bg-chip " + cls, st));
+  const l2 = tmEl("span", "bg-l2 mono", t.project || "(no board)");
+  const tasks = t.tasks != null ? (t.open_tasks || 0) + " open of " + t.tasks + " task" + (t.tasks === 1 ? "" : "s") : "";
+  const l3 = tmEl("span", "bg-l3", [tasks, t.last_tick ? "last woke " + String(t.last_tick).replace("T", " ").slice(5, 16) : "not woken yet"].filter(Boolean).join(" · "));
+  b.append(l1, l2, l3);
+  b.addEventListener("click", () => { tm.sel = t.name; tmMarkList(true); tmOpen(t.name); });
+  return b;
+}
+/* On a phone the list and the open pane take turns: `open` shows the pane. */
+function tmMarkList(open) {
+  $$("#tm-list .bg-item").forEach(x => x.classList.toggle("active", x.dataset.team === tm.sel));
+  if (open !== undefined) $("#tab-teams").classList.toggle("tm-open", !!open);
+}
+function tmBack() {
+  const b = tmEl("button", "icon-btn bg-back"); b.type = "button"; b.setAttribute("aria-label", "Back to the teams");
+  b.append(tmIc("back"));
+  b.addEventListener("click", () => { $("#tab-teams").classList.remove("tm-open"); });
+  return b;
+}
+/* Start a team: a template, and a goal (the team plans it on a new board)
+   or a board it should work. */
+async function tmOpenForm() {
+  tm.sel = null; tmMarkList();
+  const d = $("#tm-detail");
+  d.textContent = "";
+  const head = tmEl("div", "bg-dhead"), ttl = tmEl("div", "bg-dtitle");
+  ttl.append(tmBack(), tmEl("b", null, "Start a team"));
+  head.append(ttl, tmEl("div", "bg-dmeta", "The lead plans the goal into tasks with checks; members build and submit them; each one is reviewed before it is done."));
+  const body = tmEl("div", "bg-body");
+  const form = tmEl("form", "tm-form"); form.id = "tm-form";
+  const lt = tmEl("label", null, "Team");
+  const sel = tmEl("select"); sel.id = "tm-template";
+  for (const t of tm.templates) {
+    const o = tmEl("option", null, (t.title || t.name) + " — " + (t.agents || []).length + " agent" + ((t.agents || []).length === 1 ? "" : "s"));
+    o.value = t.name; sel.appendChild(o);
+  }
+  if (tm.templates.some(t => t.name === "software-team")) sel.value = "software-team";
+  const desc = tmEl("p", "tm-desc"); desc.id = "tm-template-desc";
+  const paintDesc = () => {
+    const t = tm.templates.find(x => x.name === sel.value);
+    desc.textContent = t ? (t.description || (t.agents || []).map(a => a.title || a.name).join(", ")) +
+      (t.up ? " Already up in this workspace: starting it again points it at the new work." : "") : "";
+  };
+  sel.addEventListener("change", paintDesc);
+  lt.appendChild(sel);
+  const lg = tmEl("label", null, "Goal");
+  const goal = tmEl("textarea"); goal.id = "tm-goal"; goal.rows = 4;
+  goal.placeholder = "What should the team build? e.g. A habit tracker: daily check-ins, streaks, a weekly chart";
+  lg.appendChild(goal);
+  const lp = tmEl("label", null, "Board");
+  const proj = tmEl("select"); proj.id = "tm-project";
+  const none = tmEl("option", null, "A new project, planned from the goal"); none.value = ""; proj.appendChild(none);
+  try {
+    for (const p of ((await tmJSON("/v1/projects")).projects || [])) {
+      const o = tmEl("option", null, (p.title || p.name) + (p.title && p.title !== p.name ? " (" + p.name + ")" : "")); o.value = p.name; proj.appendChild(o);
+    }
+  } catch {}
+  lp.appendChild(proj);
+  const lk = tmEl("label", "tm-check"), parked = tmEl("input"); parked.type = "checkbox"; parked.id = "tm-parked";
+  lk.append(parked, document.createTextNode("Start it parked: set up the team and the board, wake nobody yet"));
+  const acts = tmEl("div", "tm-acts");
+  const go = tmEl("button", "primary tm-go"); go.type = "submit"; go.id = "tm-start";
+  go.append(tmIc("play"), document.createTextNode("Start the team"));
+  const note = tmEl("div", "settings-status"); note.id = "tm-form-status"; note.setAttribute("role", "status");
+  acts.append(go, note);
+  form.append(lt, desc, lg, lp, lk, acts);
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const bodyJ = { template: sel.value };
+    if (proj.value) bodyJ.project = proj.value;
+    if (goal.value.trim()) bodyJ.goal = goal.value.trim();
+    if (!bodyJ.project && !bodyJ.goal) { note.className = "settings-status err"; note.textContent = "Give it a goal, or pick a board for it to work."; goal.focus(); return; }
+    if (parked.checked) bodyJ.parked = true;
+    go.disabled = true; note.className = "settings-status"; note.textContent = "Starting the team…";
+    try {
+      const j = await tmPost("/v1/teams/up", bodyJ);
+      tm.templates = [];
+      tm.sel = j.team;
+      await tmShowList(false);
+      if (j.warning) { const n = $("#tm-note"); if (n) { n.className = "bg-note err"; n.textContent = "The team is up, but: " + j.warning; } }
+    } catch (err) { note.className = "settings-status err"; note.textContent = "Could not start it: " + err.message; go.disabled = false; }
+  });
+  body.appendChild(form);
+  d.append(head, body);
+  paintDesc();
+}
+/* One team: who is on it and how each is doing, what it asks you, and its
+   timeline -- what you told the lead, what it said back, what the board saw. */
+async function tmOpen(name, quiet) {
+  const d = $("#tm-detail");
+  let j;
+  try { j = await tmJSON("/v1/teams/" + encodeURIComponent(name) + "/feed?limit=200"); }
+  catch (e) {
+    if (quiet) return;
+    d.textContent = ""; d.appendChild(tmEl("div", "empty-pane", "Could not load " + name + ": " + e.message)); return;
+  }
+  if (tm.sel !== name) return;
+  const t = tm.status.find(x => x.name === name) || { name, enabled: j.enabled, auto_parked: j.auto_parked };
+  t.enabled = j.enabled; t.auto_parked = j.auto_parked;
+  const busy = (j.members || []).some(m => m.busy);
+  const [st, cls, why] = tmState(t, busy);
+  const keepNote = $("#tm-note") && $("#tm-note").textContent ? [$("#tm-note").className, $("#tm-note").textContent] : null;
+  const feedBox = d.querySelector(".bg-body");
+  const atEnd = !feedBox || feedBox.scrollHeight - feedBox.scrollTop - feedBox.clientHeight < 40;
+  d.textContent = "";
+  d.dataset.team = name;
+  const head = tmEl("div", "bg-dhead"), ttl = tmEl("div", "bg-dtitle");
+  const chip = tmEl("span", "bg-chip " + cls, st); chip.id = "tm-state"; chip.title = why;
+  ttl.append(tmBack(), tmEl("b", null, j.title || name), chip, tmEl("span", "spacer"));
+  const mk = (id, iconName, label, title, fn) => { const b = tmEl("button", "icon-btn"); b.type = "button"; b.id = id; b.title = title;
+    b.append(tmIc(iconName), document.createTextNode(label)); b.addEventListener("click", () => fn(b)); return b; };
+  if (j.enabled) ttl.appendChild(mk("tm-park", "stop", "Park", "Stop waking the team. Agents, board and timeline stay; Resume puts it back to work.", tmPark));
+  else ttl.appendChild(mk("tm-resume", "play", "Resume", "Put the team back to work on its board", tmResume));
+  ttl.appendChild(mk("tm-remove", "trash", "Remove", "Retire the team: its agents go; its board and conversations stay", tmRemove));
+  const meta = tmEl("div", "bg-dmeta");
+  meta.append(tmEl("span", null, "Board: " + (j.project || "none")));
+  if (j.goal) meta.append(tmEl("span", null, "Goal: " + j.goal));
+  if (t.tasks != null) meta.append(tmEl("span", null, (t.open_tasks || 0) + " open of " + t.tasks + " tasks"));
+  const mem = tmEl("div", "tm-members"); mem.id = "tm-members";
+  for (const m of (j.members || [])) {
+    const c = tmEl("span", "bg-chip " + (m.busy ? "running" : "in-turn"), (m.title || m.name) + (m.pending ? " · " + m.pending + " waiting" : ""));
+    c.title = m.name + (m.busy ? ": working" : ": idle") + (m.pending ? ", " + m.pending + " message(s) waiting" : "");
+    c.dataset.member = m.name;
+    mem.appendChild(c);
+  }
+  const note = tmEl("div", "bg-note"); note.id = "tm-note"; note.setAttribute("role", "status");
+  if (keepNote) { note.className = keepNote[0]; note.textContent = keepNote[1]; }
+  head.append(ttl, meta, mem, note);
+  const body = tmEl("div", "bg-body");
+  if ((j.asks || []).length) {
+    const asks = tmEl("div", "tm-asks");
+    for (const a of j.asks) asks.appendChild(tmEl("div", "tm-ask", (a.asked_by || "The team") + " asks: " + a.question));
+    asks.appendChild(tmEl("div", "bg-info", "Answer from the desktop's Needs you, or tell the lead in a chat."));
+    body.appendChild(asks);
+  }
+  const feed = tmEl("ul", "tm-feed"); feed.id = "tm-feed";
+  const items = j.feed || [];
+  if (!items.length) feed.appendChild(tmEl("li", "bg-none", "Nothing has happened yet."));
+  for (const f of items) {
+    const li = tmEl("li", "k-" + (f.kind || "board") + (f.event === "failed" ? " failed" : ""));
+    const who = f.kind === "you" ? "you → " + f.who : f.kind === "lead" ? f.who : (f.who || "board");
+    li.append(tmEl("span", "tm-at", String(f.at || "").replace("T", " ").slice(5, 16)), tmEl("span", "tm-who", who), tmEl("span", "tm-text", f.text || ""));
+    feed.appendChild(li);
+  }
+  body.appendChild(feed);
+  d.append(head, body);
+  if (atEnd || !quiet) body.scrollTop = body.scrollHeight;
+}
+const tmSay = (cls, text) => { const n = $("#tm-note"); if (n) { n.className = "bg-note" + (cls ? " " + cls : ""); n.textContent = text; } };
+async function tmPark(b) {
+  b.disabled = true;
+  try { await tmPost("/v1/teams/down", { team: tm.sel }); await tmShowList(false); tmSay("", "Parked. Nothing wakes until you resume it."); }
+  catch (e) { tmSay("err", "Could not park it: " + e.message); b.disabled = false; }
+}
+async function tmResume(b) {
+  const t = tm.status.find(x => x.name === tm.sel);
+  if (!t || !t.project) { tmSay("err", "This team has no board to go back to."); return; }
+  b.disabled = true;
+  try { await tmPost("/v1/teams/up", { template: t.name, project: t.project }); await tmShowList(false); tmSay("", "Back to work on " + t.project + "."); }
+  catch (e) { tmSay("err", "Could not resume it: " + e.message); b.disabled = false; }
+}
+async function tmRemove(b) {
+  const name = tm.sel;
+  if (!confirm("Remove the team " + name + "?\n\nIts agents are retired and it stops waking. The board, its tasks and the conversations are kept.")) return;
+  b.disabled = true;
+  try {
+    await tmPost("/v1/teams/" + encodeURIComponent(name), undefined, "DELETE");
+    tm.sel = null; tm.templates = [];
+    tmMarkList(false);
+    await tmShowList(false);
+  } catch (e) {
+    tmSay("err", e.status === 409 ? "Not yet: " + e.message : "Could not remove it: " + e.message);
+    b.disabled = false;
+  }
+}
+
 const tabLoaders = {
   chat() { /* always loaded */ },
+  teams() { return tmInit(); },
   workflow() { wfInit(); },
   checkpoints() { renderCheckpoints(); },
   background() { bgInit(); },

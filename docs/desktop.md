@@ -60,6 +60,20 @@ pasclaw workspace new "Home"     # creates workspace2
 pasclaw workspace use workspace2
 ```
 
+Or without a terminal: the **web UI**'s header shows the active workspace
+and its menu switches to another or makes a new one, and **Settings ›
+Workspaces** lists them all; **Studio** has the same list on **Settings ›
+Workspace** and names the workspace in its window title. A switch from any
+client asks first, then starts a new chat and shows the new workspace's
+chats; it is refused (`409`, `"busy":"turn"`) while a chat turn runs,
+because a chat follows the active workspace and its memory, files and
+transcript would land half in each. Teams, board jobs and cron pin their
+own workspace and carry on. If the workspace is bound to a profile the
+running gateway did not start with, the switch says so (`warning`).
+A Settings save keeps `active_workspace` and `workspace_profiles` as the
+file has them (they are not TConfig fields; a save used to drop them and
+move the gateway back to workspace 1).
+
 `$PASCLAW_WORKSPACE` overrides the active workspace for a single process,
 which is how a subagent or a second gateway runs against another set of
 projects without editing your config.
@@ -1290,7 +1304,7 @@ Every route below sits inside the gateway's existing bearer-auth gate.
 | Method | Path | Purpose |
 |---|---|---|
 | GET/POST | `/v1/workspaces` | list / create |
-| POST | `/v1/workspaces/activate` | switch active workspace |
+| POST | `/v1/workspaces/activate` | switch active workspace (`{"name"}`); `409` `"busy":"turn"` while a chat turn runs; `warning` when the workspace's profile binding cannot apply until a restart |
 | GET/POST | `/v1/projects` | list / create |
 | GET/PATCH/DELETE | `/v1/projects/<name>` | inspect / edit / remove |
 | GET | `/v1/projects/<name>/blueprint` | export |

@@ -14,6 +14,15 @@ team**, **Start → New Team…**, or just type *"spin up a software team to
 build an invoice tracker"* into Ask PasClaw. All of them drive
 `POST /v1/teams/up`, and all of them open the team's factory window.
 
+The **web UI** and **Studio** have a **Teams** tab: the teams up in this
+workspace, **Start a team** (a template, a goal or an existing board,
+optionally parked), and for the open one its members (who is mid-turn),
+its open questions and its timeline, with **Park** / **Resume**, **Remove**
+(refused with the gateway's reason while a member is mid-turn) and **Pause
+all agents** / **Resume agents**. Resuming a parked team on its own board
+keeps the goal it was started on. `pasclaw team export` stays CLI-only (it
+writes a file on the gateway's machine).
+
 ## The Software Factory
 
 One sentence in, a team building it, one window to watch and steer it from.

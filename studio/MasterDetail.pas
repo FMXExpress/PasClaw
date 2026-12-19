@@ -89,6 +89,29 @@ type
     FBkKeys: TCheckBox;
     FBkKeysTouched: Boolean;
     FBkSeq: Integer;
+    (* Settings > Workspace's Workspaces card (/v1/workspaces, what
+       `pasclaw workspace` does): its list, its note, the new one's name,
+       and the active workspace's name and label (the window title). *)
+    FWsCard, FWsList: TLayout;
+    FWsNote: TLabel;
+    FWsNameEdit: TEdit;
+    FWsSeq: Integer;
+    FWsActive, FWsActiveLabel: string;
+    (* The Teams tab (BuildTeamsPanel): the teams up, the open one (FTmSel,
+       its board and whether its clock runs), the start form, the last
+       answers of /v1/teams and /v1/teams/status, and the agents' brake. *)
+    FTmList: TListBox;
+    FTmSummary, FTmTitle, FTmMeta, FTmMembers, FTmNote, FTmTemplateDesc,
+      FTmStartNote: TLabel;
+    FTmFeed, FTmGoal: TMemo;
+    FTmPauseButton, FTmParkButton, FTmRemoveButton, FTmStartButton: TButton;
+    FTmStartPane, FTmTeamPane: TLayout;
+    FTmTemplate, FTmProject: TComboBox;
+    FTmParked: TCheckBox;
+    FTmPollTimer: TTimer;
+    FTmTemplatesJson, FTmStatusJson, FTmSel, FTmSelProject: string;
+    FTmSelEnabled, FTmPaused: Boolean;
+    FTmSeq: Integer;
     FVoTtsEngine, FVoRModel, FVoRVia, FVoRVoice, FVoGVoice, FVoSVoice,
       FVoTWyVoice, FVoWinVoice: TComboBox;
     FVoRKey, FVoOBase, FVoOKey, FVoOModel, FVoOVoice, FVoTWy: TEdit;
@@ -1342,6 +1365,31 @@ type
     procedure BackupDelete(const Name: string);
     procedure DoctorRunClick(Sender: TObject);
     procedure DoctorShow(const Json: string);
+    { Settings > Workspace: the workspaces, switch and new }
+    procedure WorkspacesLoad;
+    procedure WorkspacesShow(const Json: string);
+    procedure WorkspaceRowClick(Sender: TObject);
+    procedure WorkspaceNewClick(Sender: TObject);
+    procedure RefreshWorkspacesClick(Sender: TObject);
+    procedure WorkspaceSwitched;
+    { the Teams tab }
+    procedure BuildTeamsPanel(AParent: TFmxObject);
+    procedure TeamsShowPane(StartPane: Boolean);
+    procedure TeamsRefresh;
+    procedure TeamsRender;
+    procedure TeamsFillTemplates;
+    procedure TeamTemplateChange(Sender: TObject);
+    procedure TeamNewClick(Sender: TObject);
+    procedure TeamStartClick(Sender: TObject);
+    procedure TeamsListChange(Sender: TObject);
+    procedure TeamOpen(const Name: string);
+    procedure TeamShowFeed(const Json: string);
+    procedure TeamSay(const Text: string);
+    procedure TeamParkClick(Sender: TObject);
+    procedure TeamRemoveClick(Sender: TObject);
+    procedure TeamPauseClick(Sender: TObject);
+    procedure TeamsRefreshClick(Sender: TObject);
+    procedure TeamsPollTick(Sender: TObject);
     procedure VoFitCard(Card: TLayout);
     function VoNoteLabel(Card: TLayout): TLabel;
     procedure VoSetNote(L: TLabel; const Text: string);
@@ -5773,6 +5821,11 @@ begin
     '(shell_background), from every chat. Scheduled work is on the Cron tab.');
   BuildBackgroundPanel(EndpointBar.Parent);
 
+  EndpointBar := BuildEndpointTab('teams', 'Teams', '/v1/teams/status',
+    'Ready-made agent teams: a lead plans a goal into tasks, members build them, each ' +
+    'is reviewed. Start one, watch it, park it, remove it.');
+  BuildTeamsPanel(EndpointBar.Parent);
+
   EndpointBar := BuildEndpointTab('vault', 'Vault', '/v1/vault?q=delphi',
     'The pasclaw.dev Code Vault: open-source Object Pascal libraries, components and samples.');
   BuildVaultPanel(EndpointBar.Parent);
@@ -7580,6 +7633,11 @@ begin
     BgRefresh;
     Exit;
   end;
+  if SameText(ActiveCaption, 'Teams') then
+  begin
+    TeamsRefresh;
+    Exit;
+  end;
   if SameText(ActiveCaption, 'Logs') then
   begin
     if not FLogsUserStopped then
@@ -7604,6 +7662,9 @@ begin
   if SameText(ActiveCaption, 'Settings') then
   begin
     ConfigRefreshClick(nil);
+    if (FSettingsTabs <> nil) and (FSettingsTabs.ActiveTab <> nil) and
+      (FSettingsTabs.ActiveTab.Text = 'Workspace') then
+      WorkspacesLoad;
     Exit;
   end;
 end;
@@ -11079,7 +11140,10 @@ begin
     VoiceLoad;
   { the Workspace page lists the backups there are now }
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Workspace') then
+  begin
+    WorkspacesLoad;
     BackupsLoad;
+  end;
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
     ToolsSettingsLoad;
 end;
@@ -25090,6 +25154,7 @@ begin
   LoadSessions;
   LoadModels;
   LoadSandboxStatus;
+  WorkspacesLoad;   { the window title names the workspace }
   FetchEndpoint('settings', 'GET', '/v1/status', '');
   VoiceLoad;
   CheckFirstBootOnboarding;
@@ -28189,6 +28254,31 @@ begin
   Page.Align := TAlignLayout.Client;
   Page.OnApplyStyleLookup := ClearStyleFrame;
 
+  { ---- Workspaces ---- }
+  FWsCard := AddSettingsCard(Page, 'Workspaces',
+    'Separate agent worlds in this install: each has its own memory, chats, skills, ' +
+    'files, projects and teams. Switching starts a new chat and shows that ' +
+    'workspace''s; it waits for a running conversation to finish.', Bar);
+  FWsNameEdit := TEdit.Create(Self);
+  FWsNameEdit.Parent := Bar;
+  FWsNameEdit.Position.X := 100000 + Bar.ChildrenCount;
+  FWsNameEdit.Align := TAlignLayout.Left;
+  FWsNameEdit.Width := 220;
+  FWsNameEdit.TextPrompt := 'Name, e.g. Side business';
+  FWsNameEdit.MaxLength := 80;
+  SetControlMargins(FWsNameEdit, 0, (ROW_BAR - H_INPUT) / 2, GAP_S, (ROW_BAR - H_INPUT) / 2);
+  AddCardButton(Bar, 'New workspace', WorkspaceNewClick).Width := BTN_W_L + 16;
+  AddCardButton(Bar, 'Refresh', RefreshWorkspacesClick);
+  FWsList := TLayout.Create(Self);
+  FWsList.Parent := FWsCard;
+  StackTop(FWsList);
+  FWsList.Align := TAlignLayout.Top;
+  FWsList.Height := ROW_TEXT;
+  FWsNote := VoNoteLabel(FWsCard);
+  SetControlMargins(FWsNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FWsNote, '');
+  VoFitCard(FWsCard);
+
   { ---- Backups ---- }
   FBkCard := AddSettingsCard(Page, 'Backups',
     'What pasclaw backup makes: the workspace, config.json (or a copy with the keys ' +
@@ -28791,6 +28881,1061 @@ begin
     Summary := Summary + Format(' - %d warning(s)', [Warns]);
   VoSetNote(FDrNote, Summary + ' - checked ' + FormatDateTime('hh:nn:ss', Now));
   VoFitCard(FDrCard);
+end;
+
+(* ---- Settings > Workspace: workspaces ----------------------------------
+
+   The page the clients without a terminal get for `pasclaw workspace`:
+   every workspace (GET /v1/workspaces) with its project count, the
+   current one marked, Switch on the others (POST /v1/workspaces/activate,
+   after a confirm that names what changes), and a name and New workspace
+   (POST /v1/workspaces). The gateway refuses a switch while a chat turn
+   runs (409) and says so; this Studio refuses first while its own turn
+   runs. After a switch the chat starts empty and the chat list is the new
+   workspace's (every other tab reloads when it is opened). The window's
+   title names the workspace. *)
+
+function TmJsonStr(const S: string): string;
+{ S as a JSON string, quotes and escapes included }
+var
+  J: TJSONString;
+begin
+  J := TJSONString.Create(S);
+  try
+    Result := J.ToJSON;
+  finally
+    J.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.WorkspacesLoad;
+var
+  Seq: Integer;
+begin
+  Inc(FWsSeq);
+  Seq := FWsSeq;
+  VoRequest('GET', '/v1/workspaces', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Seq <> FWsSeq then
+        Exit;
+      if IsHttpOk(Code) then
+        WorkspacesShow(Text)
+      else if FWsNote <> nil then
+      begin
+        VoSetNote(FWsNote, 'Could not list the workspaces: ' + VoErrorOf(Code, Text));
+        VoFitCard(FWsCard);
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.WorkspacesShow(const Json: string);
+var
+  O, It: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Row, Info: TLayout;
+  L: TLabel;
+  B: TButton;
+  Name, Lbl: string;
+  Y: Single;
+begin
+  O := VoParse(Json);
+  try
+    FWsActive := VoStr(O, 'active');
+    A := VoArr(O, 'workspaces');
+    FWsActiveLabel := FWsActive;
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if (A.Items[I] is TJSONObject) and
+          (VoStr(TJSONObject(A.Items[I]), 'name') = FWsActive) then
+          FWsActiveLabel := VoStr(TJSONObject(A.Items[I]), 'label');
+    if FWsActiveLabel <> '' then
+      Caption := 'PasClaw Studio - ' + FWsActiveLabel
+    else
+      Caption := 'PasClaw Studio';
+    if FWsList = nil then
+      Exit;
+    FWsList.BeginUpdate;
+    try
+      FWsList.DeleteChildren;
+      Y := 0;
+      if A <> nil then
+        for I := 0 to A.Count - 1 do
+        begin
+          if not (A.Items[I] is TJSONObject) then
+            Continue;
+          It := TJSONObject(A.Items[I]);
+          Name := VoStr(It, 'name');
+          Lbl := VoStr(It, 'label');
+          if Lbl = '' then
+            Lbl := Name;
+          Row := TLayout.Create(FWsList);
+          Row.Parent := FWsList;
+          Row.Position.Y := Y;
+          Row.Align := TAlignLayout.Top;
+          Row.Height := ROW_CARD;
+          Row.TagString := Name;
+          if Name = FWsActive then
+          begin
+            L := TLabel.Create(Row);
+            L.Parent := Row;
+            L.Align := TAlignLayout.Right;
+            L.Width := BTN_W_M;
+            L.Text := 'current';
+            L.TextSettings.HorzAlign := TTextAlign.Center;
+            StyleLabel(L, UI_ACCENT, TXT_BODY, True);
+          end
+          else
+          begin
+            B := TButton.Create(Row);
+            B.Parent := Row;
+            B.Align := TAlignLayout.Right;
+            B.Width := BTN_W_M + 16;
+            B.Text := 'Switch to it';
+            B.TagString := Name;
+            B.Hint := 'Make ' + Lbl + ' the workspace this gateway works in';
+            B.OnClick := WorkspaceRowClick;
+            SetControlMargins(B, GAP_S, (ROW_CARD - H_INPUT) / 2, 0, (ROW_CARD - H_INPUT) / 2);
+            StyleButton(B, False);
+          end;
+          Info := TLayout.Create(Row);
+          Info.Parent := Row;
+          Info.Align := TAlignLayout.Client;
+          SetControlPadding(Info, 0, GAP_XS, 0, GAP_XS);
+          L := TLabel.Create(Info);
+          L.Parent := Info;
+          L.Align := TAlignLayout.Top;
+          L.Height := ROW_TEXT;
+          L.Text := Lbl;
+          StyleLabel(L, UI_TEXT, TXT_BODY, True);
+          L := TLabel.Create(Info);
+          L.Parent := Info;
+          L.Position.Y := ROW_TEXT + 1;
+          L.Align := TAlignLayout.Top;
+          L.Height := ROW_TEXT;
+          if VoInt(It, 'projects') = 1 then
+            L.Text := Name + ' - 1 project'
+          else
+            L.Text := Name + ' - ' + IntToStr(VoInt(It, 'projects')) + ' projects';
+          StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+          Y := Y + ROW_CARD;
+        end;
+      FWsList.Height := Y;
+    finally
+      FWsList.EndUpdate;
+    end;
+  finally
+    O.Free;
+  end;
+  VoFitCard(FWsCard);
+end;
+
+procedure TMasterDetailForm.WorkspaceRowClick(Sender: TObject);
+var
+  Name, Lbl: string;
+  I: Integer;
+  Row: TFmxObject;
+begin
+  if not (Sender is TButton) then
+    Exit;
+  Name := TButton(Sender).TagString;
+  Lbl := Name;
+  { the row's first line is the label }
+  Row := TButton(Sender).Parent;
+  if Row <> nil then
+    for I := 0 to Row.ChildrenCount - 1 do
+      if (Row.Children[I] is TLayout) and (TLayout(Row.Children[I]).ChildrenCount > 0) and
+        (TLayout(Row.Children[I]).Children[0] is TLabel) then
+        Lbl := TLabel(TLayout(Row.Children[I]).Children[0]).Text;
+  if FSending then
+  begin
+    VoSetNote(FWsNote, 'A conversation is running; switch workspaces when it has finished.');
+    VoFitCard(FWsCard);
+    Exit;
+  end;
+  if not ConfirmAction('Switch to ' + Lbl + '?' + sLineBreak + sLineBreak +
+    'Memory, chats, skills, files, projects and teams are per workspace: Studio ' +
+    'starts a new chat and shows ' + Lbl + '''s. Nothing is deleted; switch back ' +
+    'any time.') then
+    Exit;
+  VoSetNote(FWsNote, 'Switching to ' + Lbl + '...');
+  VoFitCard(FWsCard);
+  VoRequest('POST', '/v1/workspaces/activate', '{"name":' + TmJsonStr(Name) + '}',
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+      Warn: string;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        if Code = 409 then
+          VoSetNote(FWsNote, VoSentence(VoCap(VoErrorOf(Code, Text))))
+        else
+          VoSetNote(FWsNote, 'Could not switch: ' + VoErrorOf(Code, Text));
+        VoFitCard(FWsCard);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        Warn := VoStr(O, 'warning');
+      finally
+        O.Free;
+      end;
+      WorkspaceSwitched;
+      if Warn <> '' then
+        VoSetNote(FWsNote, 'Now in ' + Lbl + '. ' + VoSentence(VoCap(Warn)))
+      else
+        VoSetNote(FWsNote, 'Now in ' + Lbl + '. A new chat is open; the chat list ' +
+          'and the other tabs show this workspace.');
+      VoFitCard(FWsCard);
+      WorkspacesLoad;
+    end);
+end;
+
+procedure TMasterDetailForm.WorkspaceSwitched;
+{ What depends on the workspace, made to follow it: the open chat (a new
+  one, as New chat does, without leaving this page) and the chat list.
+  The other tabs load what they show each time they are opened. }
+begin
+  if FSpeaking then
+    SpeechStop;
+  SaveChatParams(FActiveSessionId);
+  FActiveSessionId := '';
+  LoadChatParams('');
+  FTurns.Clear;
+  FChatWindowTurns := 0;
+  FPromptMemo.Lines.Clear;
+  if FAttachments <> nil then
+    FAttachments.Clear;
+  if FQueuedPrompts <> nil then
+    FQueuedPrompts.Clear;
+  RenderAttachments;
+  RenderQueue;
+  RenderChat;
+  ChatContextRefresh;
+  AppPaneRefresh(False);
+  { the teams and their templates are the workspace's too }
+  FTmSel := '';
+  FTmTemplatesJson := '';
+  { and so are the boards: emptied, the start form asks for the new
+    workspace's the next time Teams refreshes (an old pick would start on
+    a board that is not here, or on a same-named one that is) }
+  if FTmProject <> nil then
+    FTmProject.Clear;
+  LoadSessions;
+end;
+
+procedure TMasterDetailForm.RefreshWorkspacesClick(Sender: TObject);
+begin
+  WorkspacesLoad;
+end;
+
+procedure TMasterDetailForm.WorkspaceNewClick(Sender: TObject);
+var
+  Lbl: string;
+begin
+  Lbl := Trim(FWsNameEdit.Text);
+  VoSetNote(FWsNote, 'Making it...');
+  VoFitCard(FWsCard);
+  VoRequest('POST', '/v1/workspaces', '{"label":' + TmJsonStr(Lbl) + '}',
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        VoSetNote(FWsNote, 'Could not make it: ' + VoErrorOf(Code, Text));
+        VoFitCard(FWsCard);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        VoSetNote(FWsNote, 'Made ' + VoStr(O, 'label') + ' (' + VoStr(O, 'name') +
+          '). Switch to it when you are ready; nothing changes until you do.');
+      finally
+        O.Free;
+      end;
+      FWsNameEdit.Text := '';
+      VoFitCard(FWsCard);
+      WorkspacesLoad;
+    end);
+end;
+
+(* ---- Teams --------------------------------------------------------------
+
+   Ready-made agent teams, as the web UI's Teams tab and the desktop's
+   Software Factory have them: GET /v1/teams the templates, GET
+   /v1/teams/status the ones up in this workspace, POST /v1/teams/up to
+   start one on a goal or a board (and to resume a parked one on its
+   board), GET /v1/teams/<name>/feed one team's members and timeline, POST
+   /v1/teams/down to park it, DELETE /v1/teams/<name> to remove it, and
+   /v1/agents/pause the brake on every agent. Its own tab rather than a
+   corner of Background: a team runs on its own clock until parked, and
+   is not a job of one chat. While the tab is open it looks again every
+   few seconds. *)
+
+procedure TMasterDetailForm.BuildTeamsPanel(AParent: TFmxObject);
+var
+  ActionRow, Body, ListPane, Panel, Row: TLayout;
+  Btn: TButton;
+  L: TLabel;
+begin
+  Panel := TLayout.Create(Self);
+  Panel.Parent := AParent;
+  Panel.Align := TAlignLayout.Client;
+  SetControlPadding(Panel, GAP_M, GAP_S, GAP_M, 10);
+  AddPanelChrome(Panel, False);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := Panel;
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_M;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := TeamsRefreshClick;
+  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  FTmPauseButton := TButton.Create(Self);
+  FTmPauseButton.Parent := Row;
+  FTmPauseButton.Align := TAlignLayout.Right;
+  FTmPauseButton.Width := 132;
+  FTmPauseButton.Text := 'Pause all agents';
+  FTmPauseButton.TagString := 'noicon';
+  FTmPauseButton.Hint := 'Start no new turn anywhere; agents mid-turn are asked to stop ' +
+    'at their next safe point';
+  FTmPauseButton.ShowHint := True;
+  FTmPauseButton.OnClick := TeamPauseClick;
+  SetControlMargins(FTmPauseButton, GAP_S, 0, 0, 0);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Left;
+  Btn.Width := BTN_W_L;
+  Btn.Text := 'Start a team';
+  Btn.TagString := 'noicon';
+  Btn.OnClick := TeamNewClick;
+  StyleButton(Btn, True);
+  SetControlMargins(Btn, 0, 0, GAP_S, 0);
+
+  FTmSummary := TLabel.Create(Self);
+  FTmSummary.Parent := Row;
+  FTmSummary.Align := TAlignLayout.Client;
+  FTmSummary.Text := '';
+  FTmSummary.TextSettings.VertAlign := TTextAlign.Center;
+  FTmSummary.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FTmSummary, UI_MUTED, TXT_BODY, False);
+
+  Body := TLayout.Create(Self);
+  Body.Parent := Panel;
+  Body.Align := TAlignLayout.Client;
+  SetControlMargins(Body, 0, GAP_S, 0, 0);
+
+  ListPane := TLayout.Create(Self);
+  ListPane.Parent := Body;
+  ListPane.Align := TAlignLayout.Left;
+  ListPane.Width := 320;
+  SetControlMargins(ListPane, 0, 0, GAP_S, 0);
+  SetControlPadding(ListPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(ListPane, True);
+  AddSectionHeader(ListPane, 'Teams in this workspace');
+
+  FTmList := TListBox.Create(Self);
+  FTmList.Parent := ListPane;
+  FTmList.Align := TAlignLayout.Client;
+  FTmList.OnChange := TeamsListChange;
+
+  AddPaneSplitter(Body, TAlignLayout.Left);
+
+  { the open team }
+  FTmTeamPane := TLayout.Create(Self);
+  FTmTeamPane.Parent := Body;
+  FTmTeamPane.Align := TAlignLayout.Client;
+  FTmTeamPane.Visible := False;
+  SetControlPadding(FTmTeamPane, 10, GAP_S, 10, GAP_S);
+  AddPanelChrome(FTmTeamPane, True);
+
+  ActionRow := TLayout.Create(Self);
+  ActionRow.Parent := FTmTeamPane;
+  ActionRow.Align := TAlignLayout.Top;
+  ActionRow.Height := ROW_FORM;
+
+  FTmRemoveButton := TButton.Create(Self);
+  FTmRemoveButton.Parent := ActionRow;
+  FTmRemoveButton.Align := TAlignLayout.Right;
+  FTmRemoveButton.Width := BTN_W_M;
+  FTmRemoveButton.Text := 'Remove';
+  FTmRemoveButton.Hint := 'Retire the team: its agents go; its board and conversations stay';
+  FTmRemoveButton.OnClick := TeamRemoveClick;
+
+  FTmParkButton := TButton.Create(Self);
+  FTmParkButton.Parent := ActionRow;
+  FTmParkButton.Align := TAlignLayout.Right;
+  FTmParkButton.Width := BTN_W_M;
+  FTmParkButton.Text := 'Park';
+  FTmParkButton.OnClick := TeamParkClick;
+  SetControlMargins(FTmParkButton, 0, 0, GAP_S, 0);
+
+  FTmTitle := TLabel.Create(Self);
+  FTmTitle.Parent := ActionRow;
+  FTmTitle.Align := TAlignLayout.Client;
+  FTmTitle.Text := '';
+  FTmTitle.TextSettings.VertAlign := TTextAlign.Center;
+  FTmTitle.TextSettings.Trimming := TTextTrimming.Character;
+  StyleLabel(FTmTitle, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  FTmMeta := TLabel.Create(Self);
+  FTmMeta.Parent := FTmTeamPane;
+  FTmMeta.Align := TAlignLayout.Top;
+  FTmMeta.Position.Y := 1000;
+  FTmMeta.Height := ROW_TEXT * 2;
+  FTmMeta.WordWrap := True;
+  FTmMeta.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FTmMeta, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FTmMeta, 0, GAP_XS, 0, 0);
+
+  FTmMembers := TLabel.Create(Self);
+  FTmMembers.Parent := FTmTeamPane;
+  FTmMembers.Align := TAlignLayout.Top;
+  FTmMembers.Position.Y := 2000;
+  FTmMembers.Height := ROW_TEXT * 2;
+  FTmMembers.WordWrap := True;
+  FTmMembers.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FTmMembers, UI_TEXT, TXT_BODY, False);
+
+  FTmNote := TLabel.Create(Self);
+  FTmNote.Parent := FTmTeamPane;
+  FTmNote.Align := TAlignLayout.Top;
+  FTmNote.Position.Y := 3000;
+  FTmNote.Height := ROW_TEXT;
+  FTmNote.WordWrap := True;
+  FTmNote.Visible := False;
+  StyleLabel(FTmNote, UI_WARN, TXT_BODY, False);
+
+  L := TLabel.Create(Self);
+  L.Parent := FTmTeamPane;
+  L.Align := TAlignLayout.Top;
+  L.Position.Y := 4000;
+  L.Height := ROW_TEXT;
+  L.Text := 'Timeline: what you told the lead, what it said back, what the board saw';
+  StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, True);
+  SetControlMargins(L, 0, GAP_S, 0, 0);
+
+  FTmFeed := TMemo.Create(Self);
+  FTmFeed.Parent := FTmTeamPane;
+  FTmFeed.Align := TAlignLayout.Client;
+  FTmFeed.ReadOnly := True;
+  FTmFeed.WordWrap := True;
+  SetControlMargins(FTmFeed, 0, GAP_XS, 0, 0);
+
+  { start a team }
+  FTmStartPane := TLayout.Create(Self);
+  FTmStartPane.Parent := Body;
+  FTmStartPane.Align := TAlignLayout.Client;
+  SetControlPadding(FTmStartPane, 10, GAP_S, 10, GAP_S);
+  AddPanelChrome(FTmStartPane, True);
+  AddSectionHeader(FTmStartPane, 'Start a team');
+
+  L := TLabel.Create(Self);
+  L.Parent := FTmStartPane;
+  StackTop(L);
+  L.Align := TAlignLayout.Top;
+  L.Height := ROW_TEXT * 2;
+  L.WordWrap := True;
+  L.Text := 'The lead plans the goal into tasks with checks; members build and submit ' +
+    'them; each one is reviewed before it is done.';
+  StyleLabel(L, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(L, 0, 0, 0, GAP_S);
+
+  FTmTemplate := TComboBox.Create(Self);
+  FTmTemplate.OnChange := TeamTemplateChange;
+  AddFormRow(FTmStartPane, 'Team', FTmTemplate, 0);
+
+  FTmTemplateDesc := TLabel.Create(Self);
+  FTmTemplateDesc.Parent := FTmStartPane;
+  StackTop(FTmTemplateDesc);
+  FTmTemplateDesc.Align := TAlignLayout.Top;
+  FTmTemplateDesc.Height := ROW_TEXT * 3;
+  FTmTemplateDesc.WordWrap := True;
+  FTmTemplateDesc.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FTmTemplateDesc, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FTmTemplateDesc, FORM_LABEL_W + GAP_M, 0, 0, GAP_XS);
+
+  FTmGoal := TMemo.Create(Self);
+  FTmGoal.WordWrap := True;
+  FTmGoal.TextPrompt := 'What should the team build? e.g. A habit tracker: daily ' +
+    'check-ins, streaks, a weekly chart';
+  Row := AddFormRow(FTmStartPane, 'Goal', FTmGoal, 0);
+  Row.Height := ROW_FORM * 3;
+
+  FTmProject := TComboBox.Create(Self);
+  AddFormRow(FTmStartPane, 'Board', FTmProject, 0);
+
+  FTmParked := TCheckBox.Create(Self);
+  FTmParked.Text := 'Start it parked: set up the team and the board, wake nobody yet';
+  AddFormRow(FTmStartPane, '', FTmParked, 0);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := FTmStartPane;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_BAR;
+  SetControlMargins(Row, FORM_LABEL_W + GAP_M, GAP_S, 0, 0);
+  Btn := AddCardButton(Row, 'Start the team', TeamStartClick, True);
+  Btn.Width := BTN_W_L + 16;
+  FTmStartButton := Btn;
+
+  FTmStartNote := TLabel.Create(Self);
+  FTmStartNote.Parent := FTmStartPane;
+  StackTop(FTmStartNote);
+  FTmStartNote.Align := TAlignLayout.Top;
+  FTmStartNote.Height := ROW_TEXT * 2;
+  FTmStartNote.WordWrap := True;
+  FTmStartNote.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FTmStartNote, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FTmStartNote, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+
+  FTmPollTimer := TTimer.Create(Self);
+  FTmPollTimer.Interval := 4000;
+  FTmPollTimer.Enabled := False;
+  FTmPollTimer.OnTimer := TeamsPollTick;
+end;
+
+procedure TMasterDetailForm.TeamsShowPane(StartPane: Boolean);
+begin
+  if FTmStartPane <> nil then
+    FTmStartPane.Visible := StartPane;
+  if FTmTeamPane <> nil then
+    FTmTeamPane.Visible := not StartPane;
+end;
+
+procedure TMasterDetailForm.TeamsRefresh;
+{ The pause state, the templates (once), the teams up and, with one open,
+  its feed. Only the latest load lands. }
+var
+  Seq: Integer;
+begin
+  if FTmList = nil then
+    Exit;
+  Inc(FTmSeq);
+  Seq := FTmSeq;
+  if FTmPollTimer <> nil then
+    FTmPollTimer.Enabled := False;
+  if FTmList.Count = 0 then
+    SetListMessage(FTmList, 'Loading' + TEXT_ELLIPSIS);
+  VoRequest('GET', '/v1/agents/pause', '',
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+    begin
+      if (Seq <> FTmSeq) or not IsHttpOk(Code) then
+        Exit;
+      O := VoParse(Text);
+      try
+        FTmPaused := VoBool(O, 'paused');
+      finally
+        O.Free;
+      end;
+      if FTmPaused then
+        FTmPauseButton.Text := 'Resume agents'
+      else
+        FTmPauseButton.Text := 'Pause all agents';
+    end);
+  if FTmTemplatesJson = '' then
+    VoRequest('GET', '/v1/teams', '',
+      procedure(Code: Integer; Text: string)
+      begin
+        if IsHttpOk(Code) then
+        begin
+          FTmTemplatesJson := Text;
+          TeamsFillTemplates;
+        end;
+      end);
+  VoRequest('GET', '/v1/teams/status', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Seq <> FTmSeq then
+        Exit;
+      if not IsHttpOk(Code) then
+      begin
+        SetListMessage(FTmList, 'Couldn''t load the teams: ' + VoErrorOf(Code, Text));
+        ShowLoadNotice('teams', 'Couldn''t load the teams: ' + VoErrorOf(Code, Text) +
+          '. A gateway older than this Studio has no /v1/teams.');
+        Exit;
+      end;
+      ClearLoadNotice('teams');
+      FTmStatusJson := Text;
+      TeamsRender;
+      if FTmSel <> '' then
+        TeamOpen(FTmSel)
+      else if (FTmStartPane <> nil) and
+        (not FTmStartPane.Visible or (FTmProject.Count = 0)) then
+        TeamNewClick(nil);
+      if ActiveTabIs('Teams') and (FTmPollTimer <> nil) then
+        FTmPollTimer.Enabled := True;
+    end);
+end;
+
+function TeamStateText(T: TJSONObject; Paused, Busy: Boolean): string;
+begin
+  if Paused then
+    Result := 'paused'
+  else if (not VoBool(T, 'enabled')) and VoBool(T, 'auto_parked') then
+    Result := 'finished'
+  else if not VoBool(T, 'enabled') then
+    Result := 'parked'
+  else if Busy then
+    Result := 'working'
+  else
+    Result := 'on';
+end;
+
+procedure TMasterDetailForm.TeamsRender;
+var
+  O, T: TJSONObject;
+  A: TJSONArray;
+  I, N: Integer;
+  Item: TListBoxItem;
+  Name, Title, Line: string;
+begin
+  O := VoParse(FTmStatusJson);
+  try
+    A := VoArr(O, 'teams');
+    FTmList.OnChange := nil;
+    try
+      FTmList.BeginUpdate;
+      try
+        FTmList.Clear;
+        N := 0;
+        if A <> nil then
+          for I := 0 to A.Count - 1 do
+          begin
+            if not (A.Items[I] is TJSONObject) then
+              Continue;
+            T := TJSONObject(A.Items[I]);
+            Name := VoStr(T, 'name');
+            Title := VoStr(T, 'title');
+            if Title = '' then
+              Title := Name;
+            Line := TeamStateText(T, FTmPaused, False) + ' - ' + VoStr(T, 'project');
+            if T.GetValue('tasks') <> nil then
+              Line := Line + ' - ' + VoStr(T, 'open_tasks') + ' open of ' +
+                VoStr(T, 'tasks') + ' tasks';
+            Item := AddCardListItem(FTmList, Title, Line, 't' + #9 + Name, 58,
+              VoBool(T, 'enabled'));
+            SetCardHint(Item, 'Goal: ' + VoStr(T, 'goal'));
+            if Name = FTmSel then
+              FTmList.ItemIndex := FTmList.Count - 1;
+            Inc(N);
+          end;
+        if N = 0 then
+          SetListMessage(FTmList, 'No team is up in this workspace. Start a team ' +
+            'on a goal, or on a project you already have.');
+      finally
+        FTmList.EndUpdate;
+      end;
+    finally
+      FTmList.OnChange := TeamsListChange;
+    end;
+    if FTmSummary <> nil then
+    begin
+      if FTmPaused then
+        FTmSummary.Text := 'Every agent is paused: no new turns start.'
+      else if N = 1 then
+        FTmSummary.Text := '1 team up in ' + FWsActiveLabel
+      else
+        FTmSummary.Text := IntToStr(N) + ' teams up in ' + FWsActiveLabel;
+    end;
+  finally
+    O.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.TeamsFillTemplates;
+var
+  O, T: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Values, Labels: TArray<string>;
+begin
+  O := VoParse(FTmTemplatesJson);
+  try
+    A := VoArr(O, 'teams');
+    SetLength(Values, 0);
+    SetLength(Labels, 0);
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          T := TJSONObject(A.Items[I]);
+          Values := Values + [VoStr(T, 'name')];
+          if VoArr(T, 'agents') <> nil then
+            Labels := Labels + [VoStr(T, 'title') + ' - ' +
+              IntToStr(VoArr(T, 'agents').Count) + ' agents']
+          else
+            Labels := Labels + [VoStr(T, 'title')];
+        end;
+    VoFill(FTmTemplate, Values, Labels, 'software-team');
+  finally
+    O.Free;
+  end;
+  TeamTemplateChange(nil);
+end;
+
+procedure TMasterDetailForm.TeamTemplateChange(Sender: TObject);
+var
+  O, T: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Pick: string;
+begin
+  if FTmTemplateDesc = nil then
+    Exit;
+  Pick := VoValue(FTmTemplate);
+  FTmTemplateDesc.Text := '';
+  O := VoParse(FTmTemplatesJson);
+  try
+    A := VoArr(O, 'teams');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if (A.Items[I] is TJSONObject) and
+          (VoStr(TJSONObject(A.Items[I]), 'name') = Pick) then
+        begin
+          T := TJSONObject(A.Items[I]);
+          FTmTemplateDesc.Text := VoStr(T, 'description');
+          if VoBool(T, 'up') then
+            FTmTemplateDesc.Text := FTmTemplateDesc.Text + ' Already up in this ' +
+              'workspace: starting it again points it at the new work.';
+        end;
+  finally
+    O.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.TeamNewClick(Sender: TObject);
+begin
+  FTmSel := '';
+  if FTmList <> nil then
+  begin
+    FTmList.OnChange := nil;
+    FTmList.ItemIndex := -1;
+    FTmList.OnChange := TeamsListChange;
+  end;
+  TeamsShowPane(True);
+  FTmStartNote.Text := '';
+  FTmStartButton.Enabled := True;
+  if FTmTemplatesJson <> '' then
+    TeamsFillTemplates;
+  { the boards there are now }
+  VoRequest('GET', '/v1/projects', '',
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+      A: TJSONArray;
+      I: Integer;
+      Values, Labels: TArray<string>;
+    begin
+      Values := [''];
+      Labels := ['A new project, planned from the goal'];
+      if IsHttpOk(Code) then
+      begin
+        O := VoParse(Text);
+        try
+          A := VoArr(O, 'projects');
+          if A <> nil then
+            for I := 0 to A.Count - 1 do
+              if A.Items[I] is TJSONObject then
+              begin
+                Values := Values + [VoStr(TJSONObject(A.Items[I]), 'name')];
+                Labels := Labels + [VoStr(TJSONObject(A.Items[I]), 'title') + ' (' +
+                  VoStr(TJSONObject(A.Items[I]), 'name') + ')'];
+              end;
+        finally
+          O.Free;
+        end;
+      end;
+      VoFill(FTmProject, Values, Labels, '');
+    end);
+end;
+
+procedure TMasterDetailForm.TeamStartClick(Sender: TObject);
+var
+  Body, Goal, Project: string;
+begin
+  Goal := Trim(FTmGoal.Lines.Text);
+  Project := VoValue(FTmProject);
+  if (Goal = '') and (Project = '') then
+  begin
+    FTmStartNote.Text := 'Give it a goal, or pick a board for it to work.';
+    Exit;
+  end;
+  Body := '{"template":' + TmJsonStr(VoValue(FTmTemplate));
+  if Goal <> '' then
+    Body := Body + ',"goal":' + TmJsonStr(Goal);
+  if Project <> '' then
+    Body := Body + ',"project":' + TmJsonStr(Project);
+  if FTmParked.IsChecked then
+    Body := Body + ',"parked":true';
+  Body := Body + '}';
+  FTmStartButton.Enabled := False;
+  FTmStartNote.Text := 'Starting the team...';
+  VoRequest('POST', '/v1/teams/up', Body,
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+    begin
+      FTmStartButton.Enabled := True;
+      if not IsHttpOk(Code) then
+      begin
+        FTmStartNote.Text := 'Could not start it: ' + VoErrorOf(Code, Text);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        FTmSel := VoStr(O, 'team');
+      finally
+        O.Free;
+      end;
+      FTmTemplatesJson := '';
+      FTmGoal.Lines.Clear;
+      FTmStartNote.Text := '';
+      TeamsShowPane(False);
+      TeamsRefresh;
+    end);
+end;
+
+procedure TMasterDetailForm.TeamsListChange(Sender: TObject);
+var
+  Parts: TArray<string>;
+begin
+  if (FTmList = nil) or (FTmList.Selected = nil) then
+    Exit;
+  Parts := FTmList.Selected.TagString.Split([#9]);
+  if (Length(Parts) < 2) or (Parts[0] <> 't') then
+    Exit;
+  FTmSel := Parts[1];
+  FTmNote.Visible := False;
+  TeamOpen(FTmSel);
+end;
+
+procedure TMasterDetailForm.TeamOpen(const Name: string);
+begin
+  VoRequest('GET', '/v1/teams/' + TNetEncoding.URL.Encode(Name) + '/feed?limit=200', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Name <> FTmSel then
+        Exit;
+      if not IsHttpOk(Code) then
+      begin
+        FTmSel := '';
+        TeamsShowPane(True);
+        Exit;
+      end;
+      TeamShowFeed(Text);
+    end);
+end;
+
+procedure TMasterDetailForm.TeamShowFeed(const Json: string);
+var
+  O, M, F: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Busy: Boolean;
+  Members, Who, Meta, Feed: string;
+begin
+  O := VoParse(Json);
+  try
+    Busy := False;
+    Members := '';
+    A := VoArr(O, 'members');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          M := TJSONObject(A.Items[I]);
+          if Members <> '' then
+            Members := Members + ',   ';
+          Who := VoStr(M, 'title');
+          if Who = '' then
+            Who := VoStr(M, 'name');
+          if VoBool(M, 'busy') then
+          begin
+            Busy := True;
+            Members := Members + Who + ' (working)';
+          end
+          else
+            Members := Members + Who;
+          if VoInt(M, 'pending') > 0 then
+            Members := Members + ' - ' + VoStr(M, 'pending') + ' waiting';
+        end;
+    FTmSelEnabled := VoBool(O, 'enabled');
+    FTmSelProject := VoStr(O, 'project');
+    FTmTitle.Text := VoStr(O, 'title') + '  -  ' + TeamStateText(O, FTmPaused, Busy);
+    Meta := 'Board: ' + FTmSelProject;
+    if VoStr(O, 'goal') <> '' then
+      Meta := Meta + sLineBreak + 'Goal: ' + VoStr(O, 'goal');
+    FTmMeta.Text := Meta;
+    FTmMembers.Text := Members;
+    if FTmSelEnabled then
+    begin
+      FTmParkButton.Text := 'Park';
+      FTmParkButton.Hint := 'Stop waking the team. Agents, board and timeline stay; ' +
+        'Resume puts it back to work.';
+    end
+    else
+    begin
+      FTmParkButton.Text := 'Resume';
+      FTmParkButton.Hint := 'Put the team back to work on its board';
+    end;
+    Feed := '';
+    A := VoArr(O, 'asks');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+          Feed := Feed + '? ' + VoStr(TJSONObject(A.Items[I]), 'asked_by') + ' asks: ' +
+            VoStr(TJSONObject(A.Items[I]), 'question') + sLineBreak + sLineBreak;
+    A := VoArr(O, 'feed');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          F := TJSONObject(A.Items[I]);
+          if VoStr(F, 'kind') = 'you' then
+            Who := 'you -> ' + VoStr(F, 'who')
+          else
+            Who := VoStr(F, 'who');
+          Feed := Feed + StringReplace(Copy(VoStr(F, 'at'), 6, 11), 'T', ' ', []) +
+            '  ' + Who + ':  ' + VoStr(F, 'text') + sLineBreak + sLineBreak;
+        end;
+    if Feed = '' then
+      Feed := 'Nothing has happened yet.';
+    if FTmFeed.Lines.Text <> Feed then
+    begin
+      FTmFeed.Lines.Text := Feed;
+      FTmFeed.GoToTextEnd;
+    end;
+  finally
+    O.Free;
+  end;
+  TeamsShowPane(False);
+end;
+
+procedure TMasterDetailForm.TeamSay(const Text: string);
+begin
+  FTmNote.Text := Text;
+  FTmNote.Visible := Text <> '';
+end;
+
+procedure TMasterDetailForm.TeamParkClick(Sender: TObject);
+var
+  Team, Body, Path: string;
+begin
+  Team := FTmSel;
+  if Team = '' then
+    Exit;
+  if FTmSelEnabled then
+  begin
+    Path := '/v1/teams/down';
+    Body := '{"team":' + TmJsonStr(Team) + '}';
+  end
+  else
+  begin
+    if FTmSelProject = '' then
+    begin
+      TeamSay('This team has no board to go back to.');
+      Exit;
+    end;
+    Path := '/v1/teams/up';
+    Body := '{"template":' + TmJsonStr(Team) + ',"project":' +
+      TmJsonStr(FTmSelProject) + '}';
+  end;
+  FTmParkButton.Enabled := False;
+  VoRequest('POST', Path, Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      FTmParkButton.Enabled := True;
+      if not IsHttpOk(Code) then
+      begin
+        TeamSay('Could not do it: ' + VoErrorOf(Code, Text));
+        Exit;
+      end;
+      if Path = '/v1/teams/down' then
+        TeamSay('Parked. Nothing wakes until you resume it.')
+      else
+        TeamSay('Back to work on ' + FTmSelProject + '.');
+      TeamsRefresh;
+    end);
+end;
+
+procedure TMasterDetailForm.TeamRemoveClick(Sender: TObject);
+var
+  Team: string;
+begin
+  Team := FTmSel;
+  if Team = '' then
+    Exit;
+  if not ConfirmAction('Remove the team ' + Team + '?' + sLineBreak + sLineBreak +
+    'Its agents are retired and it stops waking. The board, its tasks and the ' +
+    'conversations are kept.') then
+    Exit;
+  FTmRemoveButton.Enabled := False;
+  VoRequest('DELETE', '/v1/teams/' + TNetEncoding.URL.Encode(Team), '',
+    procedure(Code: Integer; Text: string)
+    begin
+      FTmRemoveButton.Enabled := True;
+      if not IsHttpOk(Code) then
+      begin
+        if Code = 409 then
+          TeamSay('Not yet: ' + VoSentence(VoErrorOf(Code, Text)))
+        else
+          TeamSay('Could not remove it: ' + VoErrorOf(Code, Text));
+        Exit;
+      end;
+      FTmSel := '';
+      FTmTemplatesJson := '';
+      TeamsShowPane(True);
+      TeamsRefresh;
+    end);
+end;
+
+procedure TMasterDetailForm.TeamPauseClick(Sender: TObject);
+var
+  Body: string;
+begin
+  if FTmPaused then
+    Body := '{"paused":false}'
+  else
+    Body := '{"paused":true}';
+  FTmPauseButton.Enabled := False;
+  VoRequest('POST', '/v1/agents/pause', Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      FTmPauseButton.Enabled := True;
+      if not IsHttpOk(Code) then
+      begin
+        ShowTabNotice('teams', 'Couldn''t ' + IfThen(FTmPaused, 'resume', 'pause') +
+          ' the agents: ' + VoErrorOf(Code, Text));
+        Exit;
+      end;
+      TeamsRefresh;
+    end);
+end;
+
+procedure TMasterDetailForm.TeamsRefreshClick(Sender: TObject);
+begin
+  TeamsRefresh;
+end;
+
+procedure TMasterDetailForm.TeamsPollTick(Sender: TObject);
+begin
+  if FTmPollTimer <> nil then
+    FTmPollTimer.Enabled := False;
+  if ActiveTabIs('Teams') then
+    TeamsRefresh;
 end;
 
 (* ---- Settings > Tools & safety ----------------------------------------

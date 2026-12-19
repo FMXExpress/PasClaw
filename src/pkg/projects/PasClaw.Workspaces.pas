@@ -107,7 +107,8 @@ function CreateWorkspace(const ALabel: string = ''): string;
 function CreateWorkspaceSlot(Slot: Integer; const ALabel: string = ''): string;
 
 { Switch the active workspace, persisting to config.json. Fails (False) when
-  the name is malformed or the directory doesn't exist. }
+  the name is malformed or the directory doesn't exist. On success Err is a
+  non-fatal note for the person ('' when there is none). }
 function SetActiveWorkspace(const Name: string; out Err: string): Boolean;
 
 var
@@ -118,8 +119,11 @@ var
      otherwise leave those pointing into the OLD workspace -- the browse
      root still showing business A while the stores write into business B.
      The gateway installs a handler at startup; nil (the default) is fine
-     for one-shot commands, which resolve paths per call anyway. *)
-  OnWorkspaceSwitched: procedure(const NewRoot: string) = nil;
+     for one-shot commands, which resolve paths per call anyway. Note is
+     '' on entry; a handler sets it to something the person switching
+     should read (the workspace's profile binding that this process
+     cannot take up), and SetActiveWorkspace hands it back in Err. *)
+  OnWorkspaceSwitched: procedure(const NewRoot: string; var Note: string) = nil;
 
 (* Bind a workspace to a profile (config.json's workspace_profiles map).
    Raw-JSON edit like the cron tool's, so an active profile's resolved
@@ -432,7 +436,7 @@ end;
 function SetActiveWorkspace(const Name: string; out Err: string): Boolean;
 var
   Obj: TJsonObject;
-  Body: string;
+  Body, Note: string;
 begin
   Err := '';
   Result := False;
@@ -483,7 +487,13 @@ begin
     Err := 'saved, but $' + EnvWorkspace + ' overrides it for this process';
   Result := True;
   if Assigned(OnWorkspaceSwitched) then
-    OnWorkspaceSwitched(WorkspaceRoot(Name));
+  begin
+    Note := '';
+    OnWorkspaceSwitched(WorkspaceRoot(Name), Note);
+    if Note <> '' then
+      if Err = '' then Err := Note
+      else Err := Err + '; ' + Note;
+  end;
 end;
 
 
