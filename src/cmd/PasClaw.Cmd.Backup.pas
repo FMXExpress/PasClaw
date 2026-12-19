@@ -41,9 +41,6 @@ interface
 function Cmd_Backup_Run(const Argv: array of string): Integer;
 function Cmd_Restore_Run(const Argv: array of string): Integer;
 
-{ The backup directory for a config: backup.dir, else <home>/backups. }
-function ResolveBackupDir(const Home, ConfiguredDir: string): string;
-
 implementation
 
 uses
@@ -53,12 +50,6 @@ uses
   PasClaw.Config,
   PasClaw.Workspaces,
   PasClaw.Backup;
-
-function ResolveBackupDir(const Home, ConfiguredDir: string): string;
-begin
-  Result := Trim(ConfiguredDir);
-  if Result = '' then Result := JoinPath(Home, 'backups');
-end;
 
 procedure BackupHelp;
 begin

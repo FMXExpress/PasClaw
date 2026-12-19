@@ -19,8 +19,11 @@ program doctor_tests;
 {$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes, Process,
-  PasClaw.Utils;
+  PasClaw.Utils,
+  PasClaw.JSON,
+  PasClaw.Doctor;
 
 var
   BinPath, TmpRoot: string;
@@ -166,7 +169,46 @@ begin
   AssertTrue(Code = 1, 'a FAILing check exits 1 (got ' + IntToStr(Code) + ')');
 end;
 
+(* The shape GET /v1/doctor answers with (PasClaw.Doctor.DoctorReportJSON),
+   which the web UI and Studio read: {"ok", "checks":[{"name","level",
+   "reason"}]}, levels lower-case, ok False as soon as one check FAILs and
+   True with only WARNs. The CLI's --json keeps its own shape (above). *)
+procedure TestReportJSON;
+var
+  C: TDoctorChecks;
+  O, Item: TJsonObject;
+  A: TJsonArray;
 begin
+  SetLength(C, 3);
+  C[0].Name := 'config';    C[0].Level := dlPass; C[0].Reason := 'parsed "x"';
+  C[1].Name := 'memory';    C[1].Level := dlWarn; C[1].Reason := 'no MEMORY.md';
+  C[2].Name := 'workspace'; C[2].Level := dlFail; C[2].Reason := 'missing: /nope';
+  O := TJsonObject.Parse(DoctorReportJSON(C));
+  try
+    AssertTrue(not O.GetBool('ok', True), 'a FAIL makes ok false');
+    A := O.ChildArray('checks');
+    AssertTrue((A <> nil) and (A.Count = 3), 'three checks in the report');
+    Item := A.ItemObject(0);
+    AssertTrue((Item.GetStr('name') = 'config') and (Item.GetStr('level') = 'pass') and
+               (Item.GetStr('reason') = 'parsed "x"'), 'check 0 carries name / level / reason');
+    AssertTrue(A.ItemObject(1).GetStr('level') = 'warn', 'warn is lower-case');
+    AssertTrue(A.ItemObject(2).GetStr('level') = 'fail', 'fail is lower-case');
+  finally
+    O.Free;
+  end;
+  SetLength(C, 2);
+  O := TJsonObject.Parse(DoctorReportJSON(C));
+  try
+    AssertTrue(O.GetBool('ok', False), 'WARNs alone leave ok true');
+  finally
+    O.Free;
+  end;
+  AssertTrue(DoctorChecksToCliJSON(C) <> '', 'the CLI form still renders');
+  AssertTrue(Pos('"PASS"', DoctorChecksToCliJSON(C)) > 0, 'the CLI form keeps upper-case levels');
+end;
+
+begin
+  TestReportJSON;
   BinPath := 'build/pasclaw';
   if not FileExists(BinPath) then
   begin

@@ -2190,6 +2190,27 @@
   /* Status line shared by the KB and Skills tabs. */
   .settings-status{font-size:12.5px;color:var(--text-3)}
   .settings-status.ok{color:var(--ok)} .settings-status.err{color:var(--danger)}
+  .set-actions.set-tool{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:.55rem;min-width:0}
+  .bk-keys{display:inline-flex;align-items:center;gap:.3rem;font-size:12.5px;color:var(--text-2);cursor:pointer}
+  .bk-status{line-height:1.45;overflow-wrap:anywhere}
+  .bk-status:empty{display:none}
+  .bk-where{color:var(--text-3);overflow-wrap:anywhere}
+  .bk-list,.dr-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;
+    border:1px solid var(--border);border-radius:8px;background:var(--surface-2);min-width:0}
+  .bk-item,.dr-item{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .6rem;padding:.5rem .7rem;
+    border-top:1px solid var(--border);min-width:0}
+  .bk-item:first-child,.dr-item:first-child{border-top:0}
+  .bk-empty{padding:.6rem .7rem}
+  .bk-info{display:flex;flex-direction:column;gap:.1rem;flex:1 1 14rem;min-width:0}
+  .bk-when{font-size:13px;font-weight:550;color:var(--text)}
+  .bk-meta{font:11.5px/1.4 var(--mono);color:var(--text-3);overflow-wrap:anywhere}
+  .bk-acts{display:flex;flex-wrap:wrap;gap:.3rem}
+  .bk-acts .icon-btn{padding:.25rem .5rem;font-size:12.5px}
+  .bk-acts .bk-del:hover{color:var(--danger)}
+  .dr-item{align-items:baseline}
+  .dr-badge{flex:none;min-width:3.6rem;justify-content:center}
+  .dr-name{flex:0 0 5.5rem;font:12.5px var(--mono);color:var(--text)}
+  .dr-reason{flex:1 1 16rem;min-width:0;font-size:12.5px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
   .cfg-input{flex:1;min-width:0}   /* the onboarding dialog's selects */
 
   /* ===== Settings tab =====
@@ -10337,8 +10358,11 @@ const SET_SECTIONS = [
       ] },
     ] },
   { id: "diagnostics", title: "Diagnostics",
-    intro: "Usage counters and OpenTelemetry tracing.",
+    intro: "A check of this install, usage counters and OpenTelemetry tracing.",
     groups: [
+      { title: "Check this install", fields: [
+        SET_F("$doctor", "action", "Check this install", "What `pasclaw doctor` checks: config.json, the workspace, memory, the profile, the compiler, saved sessions and the TLS library, each passed, warned or failed with the reason.", { action: "doctor" }),
+      ] },
       { title: "Usage", fields: [
         SET_F("stats_collection_enabled", "bool", "Usage counters", "Save per-session token and tool counts for the Stats tab.", { def: true }),
       ] },
@@ -10355,8 +10379,11 @@ const SET_SECTIONS = [
       ] },
     ] },
   { id: "backup", title: "Backup & transfer",
-    intro: "Move a workspace between machines, and where `pasclaw backup` keeps its archives.",
+    intro: "Back up and restore this install, move a workspace between machines, and where `pasclaw backup` keeps its archives.",
     groups: [
+      { title: "Back up and restore", fields: [
+        SET_F("$backups", "action", "Archives", "What `pasclaw backup` makes: the workspace, config.json (or a copy with the keys masked) and a RESTORE.md. Older archives are thinned by the keep settings below after each backup.", { action: "backups" }),
+      ] },
       { title: "Workspace transfer", fields: [
         SET_F("$export", "action", "Export workspace", "Download workspace/ (memory, skills, KB, sessions) as a zip that `pasclaw build --workspace-in` accepts. config.json and its keys are not in it.", { action: "export" }),
         SET_F("$import", "action", "Import workspace", "Unpack a workspace.zip over workspace/: files in the zip replace yours, the rest are kept. Restart to pick up new skills.", { action: "import" }),
@@ -11199,6 +11226,8 @@ function settingsInit() {
       box.append(vb);
       return { node: box, input: vb };
     }
+    if (f.action === "backups") return backupsControl(box);
+    if (f.action === "doctor") return doctorControl(box);
     const btn = el("button", "icon-btn"); btn.type = "button"; btn.id = f.action === "export" ? "ws-export" : "ws-import";
     btn.append(ic(f.action === "export" ? "download" : "upload"), document.createTextNode(f.action === "export" ? "Download workspace.zip" : "Choose a zip…"));
     const note = el("span", "settings-status"); note.setAttribute("role", "status");
@@ -11575,6 +11604,172 @@ function settingsInit() {
     } catch (e) { note.className = "settings-status err"; note.textContent = "Export failed: " + e; }
     finally { btn.disabled = false; }
   }
+  /* ---- Diagnostics: GET /v1/doctor, the checks `pasclaw doctor` runs ---- */
+  function doctorControl(box) {
+    box.classList.add("set-tool");
+    const bar = el("div", "set-ctl");
+    const run = el("button", "icon-btn"); run.type = "button"; run.id = "doctor-run";
+    run.append(ic("play"), document.createTextNode("Run the checks"));
+    const note = el("span", "settings-status"); note.id = "doctor-status"; note.setAttribute("role", "status");
+    bar.append(run, note);
+    const list = el("ul", "dr-list"); list.id = "doctor-list"; list.hidden = true;
+    run.addEventListener("click", async () => {
+      run.disabled = true; note.className = "settings-status"; note.textContent = "Checking…";
+      try {
+        const r = await gwFetch("/v1/doctor", { cache: "no-store" });
+        let j = {}; try { j = await r.json(); } catch {}
+        if (!r.ok || !Array.isArray(j.checks)) { note.className = "settings-status err"; note.textContent = "Check failed: " + (j.error || ("HTTP " + r.status)); return; }
+        list.textContent = "";
+        const n = { pass: 0, warn: 0, fail: 0 };
+        for (const c of j.checks) {
+          const lv = ["pass", "warn", "fail"].includes(c.level) ? c.level : "fail";
+          n[lv]++;
+          const li = el("li", "dr-item"); li.dataset.check = String(c.name || ""); li.dataset.level = lv;
+          const chip = el("span", "set-chip dr-badge " + (lv === "pass" ? "ok" : lv === "warn" ? "warn" : "err"));
+          chip.append(ic(lv === "pass" ? "check" : lv === "warn" ? "alert" : "x"), document.createTextNode(lv === "pass" ? "Pass" : lv === "warn" ? "Warn" : "Fail"));
+          li.append(chip, el("span", "dr-name", String(c.name || "")), el("span", "dr-reason", String(c.reason || "")));
+          list.appendChild(li);
+        }
+        list.hidden = false;
+        note.className = "settings-status " + (j.ok ? "ok" : "err");
+        note.textContent = (j.ok ? "Nothing failed" : plural(n.fail, "check") + " failed") +
+          (n.warn ? " · " + plural(n.warn, "warning") : "") + " · checked " + new Date().toLocaleTimeString();
+      } catch (e) { note.className = "settings-status err"; note.textContent = "Check failed: " + e; }
+      finally { run.disabled = false; }
+    });
+    box.append(bar, list);
+    return { node: box, input: run };
+  }
+
+  /* ---- Backups: /v1/backups, what `pasclaw backup` / `pasclaw restore` do ---- */
+  function backupsControl(box) {
+    box.classList.add("set-tool");
+    box.id = "bk-panel";
+    const bar = el("div", "set-ctl");
+    const now = el("button", "icon-btn"); now.type = "button"; now.id = "bk-now";
+    now.append(ic("download"), document.createTextNode("Back up now"));
+    const keysLab = el("label", "bk-keys"), keys = el("input"); keys.type = "checkbox"; keys.id = "bk-keys";
+    keysLab.append(keys, document.createTextNode(" Include keys"));
+    keysLab.title = "Put the real config.json in the archive, so a restore brings your keys back. The archive is then a credential.";
+    const up = el("button", "icon-btn"); up.type = "button"; up.id = "bk-upload";
+    up.append(ic("upload"), document.createTextNode("Upload an archive…"));
+    const file = el("input"); file.type = "file"; file.accept = ".zip,application/zip"; file.hidden = true; file.id = "bk-upload-file";
+    bar.append(now, keysLab, up, file);
+    const note = el("div", "settings-status bk-status"); note.id = "bk-status"; note.setAttribute("role", "status");
+    const where = el("p", "set-desc bk-where"); where.id = "bk-where";
+    const list = el("ul", "bk-list"); list.id = "bk-list";
+    box.append(bar, note, list, where);
+    const say = (cls, text) => { note.className = "settings-status bk-status" + (cls ? " " + cls : ""); note.textContent = text; };
+    const errOf = async r => { let m = "HTTP " + r.status; try { const j = await r.json(); if (j.error) m = j.error; } catch {} return m; };
+    let keysTouched = false;
+    keys.addEventListener("change", () => { keysTouched = true; });
+
+    async function refresh() {
+      let j;
+      try {
+        const r = await gwFetch("/v1/backups", { cache: "no-store" });
+        if (!r.ok) { say("err", "Could not list the backups: " + await errOf(r)); return; }
+        j = await r.json();
+      } catch (e) { say("err", "Could not list the backups: " + e); return; }
+      if (!keysTouched) keys.checked = !!(j.policy && j.policy.include_secrets);
+      where.textContent = "";
+      rich(where, "In `" + (j.dir || "") + "`" + (j.policy ? " · keeps " + j.policy.keep_daily + " daily, " + j.policy.keep_weekly + " weekly, " + j.policy.keep_monthly + " monthly" : ""));
+      list.textContent = "";
+      const items = Array.isArray(j.backups) ? j.backups : [];
+      if (!items.length) { list.appendChild(el("li", "set-empty bk-empty", "No backups yet.")); return; }
+      for (const b of items) list.appendChild(itemRow(b));
+    }
+    function itemRow(b) {
+      const li = el("li", "bk-item"); li.dataset.name = b.name;
+      const when = new Date(String(b.taken_at || "").replace(" ", "T"));
+      const info = el("div", "bk-info");
+      info.append(el("span", "bk-when", isNaN(when) ? b.name : when.toLocaleString()),
+                  el("span", "bk-meta", fmtBytes(b.size) + " · " + b.name));
+      const chip = el("span", "set-chip " + (b.secrets === "included" ? "warn" : ""));
+      chip.textContent = b.secrets === "included" ? "keys inside" : b.secrets === "redacted" ? "keys masked" : b.secrets === "none" ? "no config" : "unreadable";
+      chip.title = b.secrets === "included" ? "This archive holds config.json with your API keys: store it like a password." : "";
+      const acts = el("div", "bk-acts");
+      const mk = (cls, icon, label, fn) => { const x = el("button", "icon-btn " + cls); x.type = "button"; x.append(ic(icon), document.createTextNode(label)); x.addEventListener("click", () => fn(x)); return x; };
+      acts.append(mk("bk-dl", "download", "Download", () => download(b)),
+                  mk("bk-restore", "undo", "Restore", x => restore(b, x)),
+                  mk("bk-del", "trash", "Delete", x => remove(b, x)));
+      li.append(info, chip, acts);
+      return li;
+    }
+    const enc = n => encodeURIComponent(n);
+    async function download(b) {
+      say("", "Downloading " + b.name + "…");
+      try {
+        const r = await gwFetch("/v1/backups/" + enc(b.name), { cache: "no-store" });
+        if (!r.ok) { say("err", "Download failed: " + await errOf(r)); return; }
+        const blob = await r.blob(), url = URL.createObjectURL(blob), a = document.createElement("a");
+        a.href = url; a.download = b.name; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        say("ok", "Downloaded " + b.name + " (" + fmtBytes(blob.size) + ").");
+      } catch (e) { say("err", "Download failed: " + e); }
+    }
+    async function remove(b, btn) {
+      if (!confirm("Delete the backup “" + b.name + "”?\n\nThe archive is removed from the backup directory. This cannot be undone.")) return;
+      btn.disabled = true;
+      try {
+        const r = await gwFetch("/v1/backups/" + enc(b.name), { method: "DELETE" });
+        if (!r.ok) { say("err", "Delete failed: " + await errOf(r)); btn.disabled = false; return; }
+        say("ok", "Deleted " + b.name + ".");
+        await refresh();
+      } catch (e) { say("err", "Delete failed: " + e); btn.disabled = false; }
+    }
+    async function restore(b, btn) {
+      const keysMsg = b.secrets === "included"
+        ? "It carries config.json with keys: your current config.json is kept as config.json.bak and replaced."
+        : "It carries no keys: config.json is left as it is, and the keys it masked are listed afterwards.";
+      if (!confirm("Restore “" + b.name + "” over this install?\n\n" +
+                   "Files in the archive replace your workspace files of the same name; files it does not have are kept. " + keysMsg +
+                   "\n\nRestart PasClaw straight afterwards: the running gateway keeps what it loaded when it started.")) return;
+      btn.disabled = true; say("", "Restoring " + b.name + "…");
+      try {
+        const r = await gwFetch("/v1/backups/" + enc(b.name) + "/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force: true }) });
+        let j = {}; try { j = await r.json(); } catch {}
+        if (!r.ok || !j.restored) { say("err", "Restore failed: " + (j.error || ("HTTP " + r.status))); return; }
+        let msg = "Restored " + plural(j.files, "file") + " into " + j.workspace + "/. ";
+        if (j.config_written) msg += "config.json came back from the archive" + (j.config_backup ? " (the previous one is " + String(j.config_backup).split(/[\\/]/).pop() + ")" : "") + ". ";
+        if (Array.isArray(j.redacted) && j.redacted.length) msg += "Re-enter these keys: " + j.redacted.join(", ") + ". ";
+        msg += "Restart PasClaw to load it all.";
+        say("ok", msg);
+      } catch (e) { say("err", "Restore failed: " + e); }
+      finally { btn.disabled = false; }
+    }
+    now.addEventListener("click", async () => {
+      now.disabled = true; say("", "Backing up…");
+      try {
+        const r = await gwFetch("/v1/backups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ include_secrets: keys.checked }) });
+        let j = {}; try { j = await r.json(); } catch {}
+        if (!r.ok || !j.name) { say("err", "Backup failed: " + (j.error || ("HTTP " + r.status))); return; }
+        let msg = "Backed up " + plural(j.files, "file") + " to " + j.name + ".";
+        if (j.with_secrets) msg += " Your keys are inside: store the archive like a password.";
+        else if (Array.isArray(j.redacted) && j.redacted.length) msg += " Keys masked: " + j.redacted.join(", ") + ".";
+        if (Array.isArray(j.pruned) && j.pruned.length) msg += " Rotation removed " + plural(j.pruned.length, "older archive") + ".";
+        say("ok", msg);
+        await refresh();
+      } catch (e) { say("err", "Backup failed: " + e); }
+      finally { now.disabled = false; }
+    });
+    up.addEventListener("click", () => file.click());
+    file.addEventListener("change", async () => {
+      const f = file.files[0]; if (!f) return;
+      up.disabled = true; say("", "Uploading " + f.name + "…");
+      try {
+        const r = await gwFetch("/v1/backups/upload?name=" + enc(f.name), { method: "POST", headers: { "Content-Type": "application/zip" }, body: f });
+        let j = {}; try { j = await r.json(); } catch {}
+        if (!r.ok || !j.name) { say("err", "Upload failed: " + (j.error || ("HTTP " + r.status))); return; }
+        say("ok", "Uploaded as " + j.name + ". Restore it from the list.");
+        await refresh();
+      } catch (e) { say("err", "Upload failed: " + e); }
+      finally { up.disabled = false; file.value = ""; }
+    });
+    refresh();
+    return { node: box, input: now };
+  }
+
   let importTarget = null;
   function importPick(btn, note) { importTarget = { btn, note }; $("#ws-import-file").click(); }
   /* POST the raw zip; the server checks every entry's path before it

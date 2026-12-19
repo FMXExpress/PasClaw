@@ -118,6 +118,10 @@ type
        restart. FApplyLock guards the swap so a request thread reads a
        consistent (primary, fallbacks) pair via SnapshotProviders. *)
     FApplyLock: TCriticalSection;
+    { One backup, restore, upload or delete at a time: RunBackup stages in
+      <dest>/.stage-<pid> and RunRestore in <home>/.restore-<pid>, so two
+      at once in this process would share a directory. }
+    FBackupLock: TCriticalSection;
     (* Permissions "ask" rules in the gateway. The loop thread parks a
        TPendingAsk here, publishes a permission_request desktop event and
        waits; a POST /v1/permissions/<id> from the web UI answers it.
@@ -474,6 +478,17 @@ type
       ExtractZipToDir's entry validation before anything is written. }
     procedure HandleWorkspaceImport(ARequest: TIdHTTPRequestInfo;
                                     AResp: TIdHTTPResponseInfo);
+    (* GET /v1/doctor -- `pasclaw doctor`'s checks (PasClaw.Doctor) as
+      {"ok","checks":[{"name","level","reason"}]}, for the clients that
+      have no terminal. *)
+    procedure HandleDoctor(AResp: TIdHTTPResponseInfo);
+    { /v1/backups[/<name>[/restore]] and /v1/backups/upload --
+      `pasclaw backup` / `pasclaw restore` (PasClaw.Backup) over HTTP:
+      list, take one now, download, delete, upload, restore into this
+      gateway's home. Names are only ever ones IsBackupArchiveName accepts;
+      anything else is a 404. FBackupLock keeps one at a time. }
+    procedure HandleBackups(const Doc: string; ARequest: TIdHTTPRequestInfo;
+                            AResp: TIdHTTPResponseInfo);
     procedure HandleKBList(AResp: TIdHTTPResponseInfo);
     procedure HandleKBUpload(ARequest: TIdHTTPRequestInfo;
                              AResp: TIdHTTPResponseInfo);
@@ -988,6 +1003,8 @@ uses
   PasClaw.MCP.Cache,          { CachePath -- POST /v1/mcp/refresh }
   PasClaw.Tools.Types,        { TTool -- MCP tool enumeration for the palette }
   PasClaw.Skills.Zip,       { PackDirToZip -- workspace export download }
+  PasClaw.Backup,           { /v1/backups -- RunBackup / RunRestore / ListBackupArchives }
+  PasClaw.Doctor,           { GET /v1/doctor -- RunDoctorChecks }
   PasClaw.Skills.Install,   { InstallSkillTarget / RemoveSkillFiles / IsSafeSkillName }
   PasClaw.Skills.Provenance, { ReadProvenance / VerifySkill -- GET /v1/skills }
   PasClaw.Skills.ClawHub,  { SearchClawHub -- catalog search (clawhub.ai) }
@@ -1719,6 +1736,7 @@ begin
   { Live provider hot-swap state. Cache the fallback chain now (relay queue is
     registered above, so a relay fallback resolves) -- rebuilt on config write. }
   FApplyLock := TCriticalSection.Create;
+  FBackupLock := TCriticalSection.Create;
   FMCPApplyLock := TCriticalSection.Create;
   FMCPPending := False;
   FAskLock := TCriticalSection.Create;
@@ -1760,6 +1778,7 @@ begin
   SetGlobalRelayQueue(nil);
   FRelayQueue.Free;
   FApplyLock.Free;
+  FBackupLock.Free;
   FMCPApplyLock.Free;
   FAskLock.Free;   { any pending ask has a loop thread that already stopped with the server }
   FRefusalLogLock.Free;
@@ -2615,6 +2634,9 @@ begin
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/kb/search') then HandleKBSearch(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/kb/upload') then HandleKBUpload(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/uploads') then HandleChatUpload(ARequest, AResponse)
+    else if (ARequest.Command = 'GET')  and (Doc = '/v1/doctor') then HandleDoctor(AResponse)
+    else if (Doc = '/v1/backups') or (Copy(Doc, 1, 12) = '/v1/backups/') then
+      HandleBackups(Doc, ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/workspace/export') then HandleWorkspaceExport(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/workspace/import') then HandleWorkspaceImport(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/kb')       then HandleKBList(AResponse)
@@ -5169,6 +5191,354 @@ begin
   WriteJSON(AResp, 200,
     '{"imported":true,"bytes":' + IntToStr(Size) +
     ',"note":"workspace updated; restart serve/gateway to pick up new skills/config"}');
+end;
+
+procedure TGatewayServer.HandleDoctor(AResp: TIdHTTPResponseInfo);
+var
+  Cfg: TConfig;
+  Checks: TDoctorChecks;
+begin
+  { config.json as it is on disk now, as `pasclaw doctor` would read it --
+    not this process's startup snapshot -- and without LoadConfig's
+    process-global side effects. }
+  Cfg := LoadConfigAsWritten;
+  try
+    Checks := RunDoctorChecks(Cfg);
+  finally
+    Cfg.Free;
+  end;
+  WriteJSON(AResp, 200, DoctorReportJSON(Checks));
+end;
+
+function BackupInfoJSON(const B: TBackupInfo): TJsonObject;
+begin
+  Result := TJsonObject.Create;
+  Result.PutStr('name', B.Name);
+  Result.PutInt('size', B.Size);
+  Result.PutStr('taken_at', FormatDateTime('yyyy-mm-dd"T"hh:nn:ss', B.When));
+  Result.PutStr('secrets', BackupSecretsName(B.Secrets));
+end;
+
+function StringsJSON(const A: array of string): TJsonArray;
+var
+  i: Integer;
+begin
+  Result := TJsonArray.Create;
+  for i := 0 to High(A) do Result.AddStr(A[i]);
+end;
+
+procedure TGatewayServer.HandleBackups(const Doc: string; ARequest: TIdHTTPRequestInfo;
+                                       AResp: TIdHTTPResponseInfo);
+const
+  UploadCap = Int64(512) * 1024 * 1024;   { as /v1/workspace/import }
+var
+  Cfg: TConfig;
+  Dir, Rest, Name, Path, Body, Err, Note: string;
+  Act: string;
+  Root, Item, Policy: TJsonObject;
+  Arr: TJsonArray;
+  List: TArray<TBackupInfo>;
+  BRes: TBackupResult;
+  RRes: TRestoreResult;
+  WithSecrets, Force: Boolean;
+  i, p: Integer;
+  FS: TFileStream;
+  Size: Int64;
+  Magic: array[0..1] of Byte;
+  W: TDateTime;
+
+  procedure Busy;
+  begin
+    WriteJSON(AResp, 409, '{"error":"another backup or restore is running; try again when it finishes"}');
+  end;
+
+begin
+  { The policy as config.json says now, so a change saved in Settings
+    applies to the next "Back up now" without a restart. }
+  Cfg := LoadConfigAsWritten;
+  try
+    Dir := ResolveBackupDir(GetHome, Cfg.Backup.Dir);
+    Rest := Copy(Doc, Length('/v1/backups') + 1, MaxInt);
+    if (Rest <> '') and (Rest[1] = '/') then Delete(Rest, 1, 1);
+
+    { ---- GET /v1/backups ---- }
+    if (Rest = '') and (ARequest.Command = 'GET') then
+    begin
+      List := ListBackupArchives(Dir);
+      Root := TJsonObject.Create;
+      try
+        Root.PutStr('dir', Dir);
+        Policy := TJsonObject.Create;
+        Policy.PutInt('keep_daily', Cfg.Backup.KeepDaily);
+        Policy.PutInt('keep_weekly', Cfg.Backup.KeepWeekly);
+        Policy.PutInt('keep_monthly', Cfg.Backup.KeepMonthly);
+        Policy.PutBool('include_secrets', Cfg.Backup.IncludeSecrets);
+        Root.PutObject('policy', Policy);
+        Root.PutStr('workspace', ActiveWorkspaceName);
+        Arr := TJsonArray.Create;
+        for i := 0 to High(List) do
+        begin
+          Item := BackupInfoJSON(List[i]);
+          Arr.AddObject(Item);
+        end;
+        Root.PutArray('backups', Arr);
+        WriteJSON(AResp, 200, Root.ToJSON);
+      finally
+        Root.Free;
+      end;
+      Exit;
+    end;
+
+    (* ---- POST /v1/backups  {"include_secrets":bool} ---- *)
+    if (Rest = '') and (ARequest.Command = 'POST') then
+    begin
+      WithSecrets := Cfg.Backup.IncludeSecrets;
+      Body := ReadRequestBody(ARequest);
+      if Trim(Body) <> '' then
+        try
+          Item := TJsonObject.Parse(Body);
+          try
+            if Item.Has('include_secrets') then
+              WithSecrets := Item.GetBool('include_secrets', WithSecrets);
+          finally
+            Item.Free;
+          end;
+        except
+          WriteJSON(AResp, 400, '{"error":"body is not a JSON object"}');
+          Exit;
+        end;
+      if not FBackupLock.TryEnter then begin Busy; Exit; end;
+      try
+        if not RunBackup(GetHome, ActiveWorkspaceName, Dir, FormatBuildInfo,
+                         Cfg.Backup.KeepDaily, Cfg.Backup.KeepWeekly, Cfg.Backup.KeepMonthly,
+                         WithSecrets, BRes, Err) then
+        begin
+          WriteJSON(AResp, 500, '{"error":"' + JsonEscape('backup failed: ' + Err) + '"}');
+          Exit;
+        end;
+      finally
+        FBackupLock.Release;
+      end;
+      LogInfo('gateway: backup -> %s (%d files)', [BRes.ZipPath, BRes.Files]);
+      Root := TJsonObject.Create;
+      try
+        Root.PutStr('name', ExtractFileName(BRes.ZipPath));
+        Root.PutStr('path', BRes.ZipPath);
+        Root.PutInt('files', BRes.Files);
+        Root.PutBool('with_secrets', BRes.WithSecrets);
+        Arr := StringsJSON(BRes.Pruned);   Root.PutArray('pruned', Arr);
+        Arr := StringsJSON(BRes.Redacted); Root.PutArray('redacted', Arr);
+        WriteJSON(AResp, 201, Root.ToJSON);
+      finally
+        Root.Free;
+      end;
+      Exit;
+    end;
+
+    { ---- POST /v1/backups/upload[?name=...] (raw zip body) ---- }
+    if (Rest = 'upload') and (ARequest.Command = 'POST') then
+    begin
+      if ARequest.PostStream = nil then
+      begin
+        WriteJSON(AResp, 400, '{"error":"missing zip body"}');
+        Exit;
+      end;
+      Size := ARequest.PostStream.Size;
+      if Size < 4 then
+      begin
+        WriteJSON(AResp, 400, '{"error":"empty zip body"}');
+        Exit;
+      end;
+      if Size > UploadCap then
+      begin
+        WriteJSON(AResp, 413, '{"error":"archive too large (max 512 MB)"}');
+        Exit;
+      end;
+      ARequest.PostStream.Position := 0;
+      ARequest.PostStream.ReadBuffer(Magic, 2);
+      if (Magic[0] <> Ord('P')) or (Magic[1] <> Ord('K')) then
+      begin
+        WriteJSON(AResp, 400, '{"error":"not a zip archive"}');
+        Exit;
+      end;
+      if not FBackupLock.TryEnter then begin Busy; Exit; end;
+      try
+        if not ForceDirectories(Dir) then
+        begin
+          WriteJSON(AResp, 500, '{"error":"' + JsonEscape('cannot create backup directory: ' + Dir) + '"}');
+          Exit;
+        end;
+        { Its own name when that is a backup name not taken yet; otherwise
+          a fresh stamp, so the archive can be addressed (and restored) by
+          name like any other. }
+        Name := ExtractFileName(Trim(ARequest.Params.Values['name']));
+        if (not IsBackupArchiveName(Name)) or FileExists(JoinPath(Dir, Name)) then
+        begin
+          W := Now;
+          repeat
+            Name := BackupFileName('upload', W);
+            W := IncSecond(W);
+          until not FileExists(JoinPath(Dir, Name));
+        end;
+        Path := JoinPath(Dir, Name);
+        try
+          FS := TFileStream.Create(Path, fmCreate);
+          try
+            ARequest.PostStream.Position := 0;
+            FS.CopyFrom(ARequest.PostStream, Size);
+          finally
+            FS.Free;
+          end;
+        except
+          on E: Exception do
+          begin
+            SysUtils.DeleteFile(Path);
+            WriteJSON(AResp, 500, '{"error":"' + JsonEscape('save upload: ' + E.Message) + '"}');
+            Exit;
+          end;
+        end;
+        if ArchiveSecrets(Path) = bsUnknown then
+        begin
+          SysUtils.DeleteFile(Path);
+          WriteJSON(AResp, 400, '{"error":"the upload does not read as a zip archive"}');
+          Exit;
+        end;
+      finally
+        FBackupLock.Release;
+      end;
+      LogInfo('gateway: backup upload -> %s (%d bytes)', [Path, Size]);
+      List := ListBackupArchives(Dir);
+      for i := 0 to High(List) do
+        if List[i].Name = Name then
+        begin
+          Item := BackupInfoJSON(List[i]);
+          try
+            WriteJSON(AResp, 201, Item.ToJSON);
+          finally
+            Item.Free;
+          end;
+          Exit;
+        end;
+      WriteJSON(AResp, 201, '{"name":"' + JsonEscape(Name) + '"}');
+      Exit;
+    end;
+
+    { ---- /v1/backups/<name>[/restore] ---- }
+    Act := '';
+    p := Pos('/', Rest);
+    if p > 0 then
+    begin
+      Name := Copy(Rest, 1, p - 1);
+      Act := Copy(Rest, p + 1, MaxInt);
+    end
+    else
+      Name := Rest;
+    Path := JoinPath(Dir, Name);
+    if (not IsBackupArchiveName(Name)) or ((Act <> '') and (Act <> 'restore')) or
+       not FileExists(Path) then
+    begin
+      WriteJSON(AResp, 404, '{"error":"no such backup"}');
+      Exit;
+    end;
+
+    if (Act = '') and (ARequest.Command = 'GET') then
+    begin
+      try
+        FS := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+      except
+        on E: Exception do
+        begin
+          WriteJSON(AResp, 500, '{"error":"' + JsonEscape(E.Message) + '"}');
+          Exit;
+        end;
+      end;
+      AResp.ResponseNo  := 200;
+      AResp.ContentType := 'application/zip';
+      AResp.CustomHeaders.AddValue('Content-Disposition', 'attachment; filename="' + Name + '"');
+      AResp.ContentStream     := FS;
+      AResp.FreeContentStream := True;
+      AResp.ContentLength     := FS.Size;
+      Exit;
+    end;
+
+    if (Act = '') and (ARequest.Command = 'DELETE') then
+    begin
+      if not FBackupLock.TryEnter then begin Busy; Exit; end;
+      try
+        if not SysUtils.DeleteFile(Path) then
+        begin
+          WriteJSON(AResp, 500, '{"error":"' + JsonEscape('could not delete ' + Path) + '"}');
+          Exit;
+        end;
+      finally
+        FBackupLock.Release;
+      end;
+      LogInfo('gateway: backup deleted %s', [Path]);
+      WriteJSON(AResp, 200, '{"deleted":true,"name":"' + JsonEscape(Name) + '"}');
+      Exit;
+    end;
+
+    if (Act = 'restore') and (ARequest.Command = 'POST') then
+    begin
+      Force := False;
+      Body := ReadRequestBody(ARequest);
+      if Trim(Body) <> '' then
+        try
+          Item := TJsonObject.Parse(Body);
+          try
+            Force := Item.GetBool('force', False);
+          finally
+            Item.Free;
+          end;
+        except
+          WriteJSON(AResp, 400, '{"error":"body is not a JSON object"}');
+          Exit;
+        end;
+      if not FBackupLock.TryEnter then begin Busy; Exit; end;
+      try
+        if not RunRestore(Path, GetHome, Force, RRes, Err) then
+        begin
+          { The one refusal a client should offer to override. }
+          if (not Force) and (Pos('already exists', Err) > 0) then
+            WriteJSON(AResp, 409, '{"error":"' + JsonEscape(Err) + '","needs_force":true}')
+          else
+            WriteJSON(AResp, 400, '{"error":"' + JsonEscape('restore failed: ' + Err) + '"}');
+          Exit;
+        end;
+      finally
+        FBackupLock.Release;
+      end;
+      LogInfo('gateway: restored %s -> %d files into %s', [Path, RRes.Files, RRes.Workspace]);
+      if RRes.ConfigWritten then
+        Note := 'config.json was restored from the archive'
+      else if Length(RRes.Redacted) > 0 then
+        Note := 'the archive carries no keys: re-enter the secrets listed'
+      else
+        Note := 'config.json was left as it was';
+      Root := TJsonObject.Create;
+      try
+        Root.PutBool('restored', True);
+        Root.PutStr('name', Name);
+        Root.PutStr('workspace', RRes.Workspace);
+        Root.PutStr('workspace_dir', JoinPath(GetHome, RRes.Workspace));
+        Root.PutInt('files', RRes.Files);
+        Root.PutBool('config_written', RRes.ConfigWritten);
+        Root.PutStr('config_backup', RRes.ConfigBackedUpTo);
+        Arr := StringsJSON(RRes.Redacted); Root.PutArray('redacted', Arr);
+        Root.PutBool('restart_required', True);
+        Root.PutStr('note', Note + '. Restart PasClaw to load everything the archive brought back ' +
+                    '(config, skills, memory); this gateway still runs on what it started with.');
+        WriteJSON(AResp, 200, Root.ToJSON);
+      finally
+        Root.Free;
+      end;
+      Exit;
+    end;
+
+    WriteJSON(AResp, 405, '{"error":"method not allowed"}');
+  finally
+    Cfg.Free;
+  end;
 end;
 
 procedure TGatewayServer.HandleKBList(AResp: TIdHTTPResponseInfo);
