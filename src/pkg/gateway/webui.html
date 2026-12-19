@@ -474,6 +474,8 @@
   #voice-ask{margin:0 0 .45rem}
   #voice-ask[hidden]{display:none}
   #voice-btn.on{border-color:var(--accent);color:var(--accent)}
+  #autoread-btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+  @media (max-width:640px){#autoread-btn .lbl{display:none}}
   #voice-btn.on[data-phase="listen"] .ic{animation:voice-pulse 1.2s ease-in-out infinite}
   @keyframes voice-pulse{0%,100%{opacity:1}50%{opacity:.35}}
   @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
@@ -3345,6 +3347,8 @@
             title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><span class="lbl">Dictate</span></button>
           <button class="icon-btn" id="voice-btn" type="button" aria-pressed="false"
             title="Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></svg><span class="lbl">Voice</span></button>
+          <button class="icon-btn" id="autoread-btn" type="button" aria-pressed="false"
+            title="Read replies aloud: when a reply finishes, PasClaw reads out what it said last -- not its tool calls. Press again to turn it off."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6v4h2.5l3.5 3V3L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8"/></svg><span class="lbl">Read aloud</span></button>
           <span class="composer-spacer"></span>
           <select id="model-sel" title="Model used for new messages (empty = server default)"></select>
           <button class="primary" id="b"><svg class="ic" aria-hidden="true"><use href="#i-chat-send"/></svg><span class="lbl">Send</span></button>
@@ -6817,12 +6821,67 @@ async function voiceSay(md) {
   if (why && seq === voice.seq && voice.on) composerNotice("The reply was not read aloud: " + why);
   if (seq === voice.seq && voice.on) voicePhase("listen");
 }
+/* What a reply said last: the text after its last tool line (a call "⏺",
+   a result "⎿", a failure "✗"), which is the answer the turn ended on --
+   not the "let me look" it said before its tools, and never the tools
+   themselves. A reply with no tools is all of it. */
+function lastSaid(md) {
+  const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+  let from = 0;
+  lines.forEach((ln, i) => {
+    const t = ln.replace(/^\s+/, "");
+    if (t.startsWith(TV_CALL) || t.startsWith(TV_RESULT) || t.startsWith(TV_ERR)) from = i + 1;
+  });
+  return lines.slice(from).join("\n").trim();
+}
 /* called when a turn of the open chat finishes */
 function voiceTurnDone(run) {
   if (!voice.on || voice.phase !== "think") return;
-  if (run.text && !run.error && !run.abort.signal.aborted) voiceSay(run.text);
+  const said = run.error || run.abort.signal.aborted ? "" : lastSaid(run.text);
+  if (said) voiceSay(said);
   else voicePhase("listen");
 }
+
+/* ---- Read replies aloud: the chat screen's switch ----
+   On, each reply of the open chat is read out when it finishes: what it
+   said last (lastSaid), through the reply's own speak button, so that
+   button shows "stop" while it plays and the voice is whatever Speak
+   uses. Off by default; remembered in this browser. Voice conversation
+   reads its replies itself, so this stays quiet while that is on. A new
+   message stops a reading that is still going. */
+const autoRead = { on: false };
+try { autoRead.on = localStorage.getItem("pc.autoread") === "1"; } catch {}
+function autoReadPaint() {
+  const b = $("#autoread-btn"); if (!b) return;
+  b.setAttribute("aria-pressed", autoRead.on ? "true" : "false");
+}
+function autoReadSet(on) {
+  autoRead.on = !!on;
+  try { localStorage.setItem("pc.autoread", autoRead.on ? "1" : "0"); } catch {}
+  if (!autoRead.on) speakStop();
+  autoReadPaint();
+}
+function autoReadTurnDone(run) {
+  if (!autoRead.on || voice.on) return;
+  if (run.error || run.abort.signal.aborted) return;
+  /* Checked now, not when the stream ended: saving the turn is awaited
+     in between, and meanwhile the operator may have opened another chat
+     (the last speak button would be that chat's) or sent the next message
+     in this one (which stopped speech; this reply is old news then). */
+  if (activeTurns !== run.turns) return;
+  for (const r of runs) if (r !== run && r.turns === run.turns) return;
+  const said = lastSaid(run.text);
+  if (!said) return;
+  /* the finished reply's own speak button: the last one in the log */
+  const btns = [...document.querySelectorAll("#log .msg-actions button")].filter(b => b.textContent === "speak");
+  const btn = btns.length ? btns[btns.length - 1] : document.createElement("button");
+  speakToggle(said, btn);
+}
+(function autoReadInit() {
+  const b = $("#autoread-btn"); if (!b) return;
+  b.addEventListener("click", () => autoReadSet(!autoRead.on));
+  autoReadPaint();
+})();
 async function voiceOn() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     composerNotice("Voice conversation needs the microphone, which this browser only allows on https or on localhost.");
@@ -7776,6 +7835,7 @@ async function streamAssistant() {
     runs.delete(run);
     refreshApprovals();   /* the turn may have staged something */
     if (shown) voiceTurnDone(run);
+    autoReadTurnDone(run);
     renderSessions();
     /* The turn may have linked this chat to a project (it built an app). */
     rcAfterTurn(sid);
@@ -7787,6 +7847,8 @@ async function streamAssistant() {
 
 function submitUser(msg) {
   histIdx = -1;
+  /* a new message: a reply still being read out is done with */
+  if (autoRead.on) speakStop();
   recordTurn("u", msg);
   renderActive();        // draw the user turn with its actions
   streamAssistant();
