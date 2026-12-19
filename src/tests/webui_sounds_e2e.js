@@ -155,6 +155,28 @@ function sse(reply) {
     if (got[0].kind !== "question") fail("the question card did not play question first: " + JSON.stringify(got));
     ok("a question card plays question as it appears");
 
+    /* ---- never during a voice conversation, in any phase ---- */
+    from = sounds.length;
+    await page.evaluate(() => { voice.on = true; voice.phase = "listen"; soundsCue("question", "on_ask", ""); });
+    await sleep(800);
+    await page.evaluate(() => { voice.on = false; voice.phase = ""; });
+    if (sounds.length !== from) fail("a cue while Voice listens should not sound: " + JSON.stringify(sounds.slice(from)));
+    ok("no sound while a voice conversation is on, listening included");
+
+    /* ---- background: only a job this page sent away ---- */
+    from = sounds.length;
+    await page.evaluate(() => { bgAwayAdd("sess-bg", ["sh-mine"]); });
+    await until(async () => await page.evaluate(() => !!(rcEv && rcEv.src)), "the event stream");
+    const bgEvent = h => page.evaluate(h => rcEv.src.dispatchEvent(new MessageEvent("message",
+      { data: JSON.stringify({ type: "background_done", session: "sess-bg", handle: h }) })), h);
+    await bgEvent("sh-someone-else");
+    await sleep(800);
+    if (sounds.length !== from) fail("another job finishing should not sound: " + JSON.stringify(sounds.slice(from)));
+    await bgEvent("sh-mine");
+    got = await soundAfter(from, "the job sent away");
+    if (got.length !== 1 || got[0].kind !== "background") fail("the job sent away: " + JSON.stringify(got));
+    ok("background: only the job this page sent away sounds, not another one in the same chat");
+
     /* ---- R2 ---- */
     await btn.click();
     await until(async () => (await btn.getAttribute("data-sounds")) !== "tones", "the switch to change");

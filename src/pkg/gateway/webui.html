@@ -7002,6 +7002,7 @@ async function soundsToggle() {
 }
 /* play one: the earcon, and for r2 the chatter of `text` */
 async function soundsPlay(kind, style, text, volume) {
+  const preview = volume !== undefined;
   const seq = ++sounds.seq;
   let q = "?style=" + (style === "r2" ? "r2" : "tones");
   if (style === "r2" && text) q += "&text=" + encodeURIComponent(String(text).slice(0, 300));
@@ -7013,6 +7014,9 @@ async function soundsPlay(kind, style, text, volume) {
   } catch { return; }
   if (seq !== sounds.seq) return;          /* a newer one is on its way */
   if (volume === undefined) volume = (await soundsSettings()).volume;
+  /* a voice conversation that began while this was fetched: not now (a
+     Settings preview passes its own volume and plays regardless) */
+  if (!preview && (voice.on || voice.starting)) return;
   if (sounds.audio) { try { sounds.audio.pause(); } catch {} }
   if (sounds.url) URL.revokeObjectURL(sounds.url);
   sounds.url = URL.createObjectURL(blob);
@@ -7024,7 +7028,9 @@ async function soundsPlay(kind, style, text, volume) {
 async function soundsCue(kind, event, text) {
   const mode = soundsMode();
   if (mode === "off") return;
-  if (voice.on && voice.phase === "speak") return;   /* never over a voice reading */
+  /* none during a voice conversation, in any phase: it reads the replies
+     itself, and a sound while it listens would be heard by the microphone */
+  if (voice.on || voice.starting) return;
   const cfg = await soundsSettings();
   if (cfg[event] === false) return;
   soundsPlay(kind, mode, mode === "r2" ? text : "");
@@ -19330,7 +19336,8 @@ function rcEvents() {
     else if (ev.type === "gap") refreshSessions();
     else if (ev.type === "background_done" && ev.session) {
       /* one this page sent away: say so, whichever chat is open */
-      if (bgAway.has(ev.session)) soundsCue("background", "on_background", "");
+      { const away = bgAway.get(ev.session);
+        if (away && ev.handle && away.has(ev.handle)) soundsCue("background", "on_background", ""); }
       bgAwayCheck(ev.session);
     }
   });
