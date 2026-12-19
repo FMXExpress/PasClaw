@@ -72,6 +72,19 @@ type
     ConfigBackedUpTo: string;   { the previous config.json, when --force replaced one }
   end;
 
+  { What the archive says about the config it carries. }
+  TBackupSecrets = (bsUnknown,   { the zip could not be read }
+                    bsIncluded,  { the real config.json: the archive is a credential }
+                    bsRedacted,  { config.redacted.json only }
+                    bsNone);     { no config at all (backed up before onboarding) }
+
+  TBackupInfo = record
+    Name:    string;            { basename, as IsBackupArchiveName accepts it }
+    Size:    Int64;
+    When:    TDateTime;         { from the name, ParseBackupStamp }
+    Secrets: TBackupSecrets;
+  end;
+
 { pasclaw-<workspace>-YYYYMMDD-HHMMSS.zip. Pure. }
 function BackupFileName(const Workspace: string; When: TDateTime): string;
 
@@ -105,6 +118,26 @@ function RunBackup(const Home, Workspace, DestDir, Version: string;
                    KeepDaily, KeepWeekly, KeepMonthly: Integer;
                    WithSecrets: Boolean;
                    out Res: TBackupResult; out Err: string): Boolean;
+
+{ The backup directory for a config: backup.dir, else <home>/backups. }
+function ResolveBackupDir(const Home, ConfiguredDir: string): string;
+
+{ A name a client may hand back to address one archive in the backup
+  directory: a bare basename ParseBackupStamp accepts, made of letters,
+  digits, '-', '_' and '.', with no '..'. Stricter than ParseBackupStamp,
+  which looks only at the basename of whatever it is given. Pure. }
+function IsBackupArchiveName(const Name: string): Boolean;
+
+{ included / redacted / none / unknown. Pure. }
+function BackupSecretsName(S: TBackupSecrets): string;
+
+{ Which config an archive carries, from its member names (the zip is not
+  extracted). bsUnknown when it cannot be read as a zip. }
+function ArchiveSecrets(const ZipPath: string): TBackupSecrets;
+
+{ The archives in Dir that IsBackupArchiveName accepts, newest first.
+  Other files are left out. An absent Dir is an empty list. }
+function ListBackupArchives(const Dir: string): TArray<TBackupInfo>;
 
 { Put an archive back under Home. Refuses when the workspace directory
   already exists unless Force, in which case the archive's files overlay
@@ -175,6 +208,125 @@ begin
      (H < 0) or (H > 23) or (Mi < 0) or (Mi > 59) or (S < 0) or (S > 59) then Exit;
   if not TryEncodeDateTime(Y, Mo, D, H, Mi, S, 0, When) then Exit;
   Result := True;
+end;
+
+function ResolveBackupDir(const Home, ConfiguredDir: string): string;
+begin
+  Result := Trim(ConfiguredDir);
+  if Result = '' then Result := JoinPath(Home, 'backups');
+end;
+
+function IsBackupArchiveName(const Name: string): Boolean;
+var
+  i: Integer;
+  When: TDateTime;
+begin
+  Result := False;
+  if (Name = '') or (Length(Name) > 200) or (Pos('..', Name) > 0) then Exit;
+  for i := 1 to Length(Name) do
+    if not CharInSet(Name[i], ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.']) then Exit;
+  Result := ParseBackupStamp(Name, When);
+end;
+
+function BackupSecretsName(S: TBackupSecrets): string;
+begin
+  case S of
+    bsIncluded: Result := 'included';
+    bsRedacted: Result := 'redacted';
+    bsNone:     Result := 'none';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function ArchiveSecrets(const ZipPath: string): TBackupSecrets;
+var
+  Names: TStringList;
+  i: Integer;
+{$IFDEF FPC}
+  UZ: TUnZipper;
+{$ELSE}
+  Z: TZipFile;
+{$ENDIF}
+begin
+  Result := bsUnknown;
+  Names := TStringList.Create;
+  try
+    try
+      {$IFDEF FPC}
+      UZ := TUnZipper.Create;
+      try
+        UZ.FileName := ZipPath;
+        UZ.Examine;
+        for i := 0 to UZ.Entries.Count - 1 do Names.Add(UZ.Entries[i].ArchiveFileName);
+      finally
+        UZ.Free;
+      end;
+      {$ELSE}
+      Z := TZipFile.Create;
+      try
+        Z.Open(ZipPath, zmRead);
+        try
+          for i := 0 to Z.FileCount - 1 do Names.Add(Z.FileNames[i]);
+        finally
+          Z.Close;
+        end;
+      finally
+        Z.Free;
+      end;
+      {$ENDIF}
+    except
+      Exit;
+    end;
+    { Top-level members only: a workspace file that happens to be called
+      config.json is not the archive's config. }
+    if Names.IndexOf(FullConfigName) >= 0 then Result := bsIncluded
+    else if Names.IndexOf(RedactedConfigName) >= 0 then Result := bsRedacted
+    else Result := bsNone;
+  finally
+    Names.Free;
+  end;
+end;
+
+function ListBackupArchives(const Dir: string): TArray<TBackupInfo>;
+var
+  SR: TSearchRec;
+  n, i, j: Integer;
+  T: TBackupInfo;
+  W: TDateTime;
+begin
+  SetLength(Result, 0);
+  n := 0;
+  if not DirectoryExists(Dir) then Exit;
+  if FindFirst(IncludeTrailingPathDelimiter(Dir) + BackupPrefix + '*' + BackupExt, faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Attr and faDirectory) <> 0 then Continue;
+      if not IsBackupArchiveName(SR.Name) then Continue;
+      if not ParseBackupStamp(SR.Name, W) then Continue;
+      SetLength(Result, n + 1);
+      Result[n].Name := SR.Name;
+      Result[n].Size := SR.Size;
+      Result[n].When := W;
+      Result[n].Secrets := ArchiveSecrets(IncludeTrailingPathDelimiter(Dir) + SR.Name);
+      Inc(n);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  { Newest first; ties by name so the order is stable. }
+  for i := 1 to n - 1 do
+  begin
+    T := Result[i];
+    j := i - 1;
+    while (j >= 0) and ((Result[j].When < T.When) or
+          ((Result[j].When = T.When) and (Result[j].Name > T.Name))) do
+    begin
+      Result[j + 1] := Result[j];
+      Dec(j);
+    end;
+    Result[j + 1] := T;
+  end;
 end;
 
 { ---------------------------------------------------------- rotation }

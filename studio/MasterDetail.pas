@@ -81,6 +81,14 @@ type
        their pickers and rows, and the last status GET /v1/tts and
        GET /v1/stt answered, as JSON text, which a save compares against. *)
     FVoTtsCard, FVoSttCard: TLayout;
+    (* Settings > Workspace, built in BuildWorkspaceSettingsPanel: the
+       Backups card (/v1/backups, what `pasclaw backup` and `pasclaw restore`
+       do) and Check this install (/v1/doctor, `pasclaw doctor`). *)
+    FBkCard, FBkList, FDrCard, FDrList: TLayout;
+    FBkNote, FBkWhere, FDrNote: TLabel;
+    FBkKeys: TCheckBox;
+    FBkKeysTouched: Boolean;
+    FBkSeq: Integer;
     FVoTtsEngine, FVoRModel, FVoRVia, FVoRVoice, FVoGVoice, FVoSVoice,
       FVoTWyVoice, FVoWinVoice: TComboBox;
     FVoRKey, FVoOBase, FVoOKey, FVoOModel, FVoOVoice, FVoTWy: TEdit;
@@ -1320,6 +1328,20 @@ type
     procedure ToolsSettingsChanged(Sender: TObject);
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
+    { Settings > Workspace: backups and the install check }
+    procedure BuildWorkspaceSettingsPanel(AParent: TFmxObject);
+    procedure BackupsLoad;
+    procedure BackupsShow(const Json: string);
+    procedure BackupNowClick(Sender: TObject);
+    procedure BackupUploadClick(Sender: TObject);
+    procedure BackupKeysChange(Sender: TObject);
+    procedure RefreshBackupsClick(Sender: TObject);
+    procedure BackupRowClick(Sender: TObject);
+    procedure BackupDownload(const Name: string);
+    procedure BackupRestore(const Name, Secrets: string);
+    procedure BackupDelete(const Name: string);
+    procedure DoctorRunClick(Sender: TObject);
+    procedure DoctorShow(const Json: string);
     procedure VoFitCard(Card: TLayout);
     function VoNoteLabel(Card: TLayout): TLabel;
     procedure VoSetNote(L: TLabel; const Text: string);
@@ -2482,14 +2504,14 @@ end;
 function LabelInkFor(Color: TAlphaColor; Dark: Boolean): TAlphaColor;
 { A label ink for the theme in force. Each of the palette's text inks has a
   twin in the other theme (webui.html :root and html.lite: text, text-2,
-  text-3, accent, warn), so an ink set under one theme maps to its twin
+  text-3, accent, warn, ok, danger), so an ink set under one theme maps to its twin
   under the other; any other colour is left as it is. Text and the chat's
   text share a light twin, which maps back to the chat's. }
 const
-  DARK_INKS: array[0..5] of TAlphaColor = ($FFECEEF2, $FFE7E9EE, $FFAEB5C2,
-    $FF8A92A1, $FF7EAAFF, $FFE0AC4A);
-  LIGHT_INKS: array[0..5] of TAlphaColor = ($FF1A1D23, $FF1A1D23, $FF4A5160,
-    $FF5F6775, $FF1D55C4, $FF8A5A00);
+  DARK_INKS: array[0..7] of TAlphaColor = ($FFECEEF2, $FFE7E9EE, $FFAEB5C2,
+    $FF8A92A1, $FF7EAAFF, $FFE0AC4A, $FF4CC38A, $FFFF7B72);
+  LIGHT_INKS: array[0..7] of TAlphaColor = ($FF1A1D23, $FF1A1D23, $FF4A5160,
+    $FF5F6775, $FF1D55C4, $FF8A5A00, $FF136C37, $FFB82B26);
 var
   I: Integer;
 begin
@@ -5313,7 +5335,6 @@ var
   SettingsBody: TLayout;
   NavItem: TListBoxItem;
   NavIdx: Integer;
-  Row: TLayout;
   ActionRow: TLayout;
   SettingsTab: TTabItem;
   SettingsTabs: TTabControl;
@@ -6030,14 +6051,7 @@ begin
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   SettingsTab.Text := 'Workspace';
-  AddSettingsCard(SettingsTab, 'Backup',
-    'The whole workspace as one ZIP: the files the agent works on, its memory, ' +
-    'skills and settings. Import brings a ZIP back into this gateway''s workspace.', Row);
-  AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
-  AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
-  AddSettingsCard(SettingsTab, 'Setup',
-    'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
-  AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+  BuildWorkspaceSettingsPanel(SettingsTab);
 
 
   SettingsTab := TTabItem.Create(Self);
@@ -11063,6 +11077,9 @@ begin
   { the Voice page shows what the gateway has now }
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Voice') then
     VoiceLoad;
+  { the Workspace page lists the backups there are now }
+  if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Workspace') then
+    BackupsLoad;
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
     ToolsSettingsLoad;
 end;
@@ -28146,6 +28163,634 @@ begin
           Done(Code, Text);
         end);
     end);
+end;
+
+(* ---- Settings > Workspace: backups and the install check ----
+
+   The page the clients without a terminal get for `pasclaw backup`,
+   `pasclaw restore` and `pasclaw doctor`, as the web UI's Settings has
+   them (Backup & transfer > Archives, Diagnostics > Check this install).
+   The doctor is here rather than on Advanced: Advanced is the raw config
+   editor and fills its page, and this page is already the one about the
+   install as a whole (its backups, moving it, running setup again). *)
+
+const
+  BK_OK = $FF4CC38A;       { --ok }
+  BK_DANGER = $FFFF7B72;   { --danger }
+
+procedure TMasterDetailForm.BuildWorkspaceSettingsPanel(AParent: TFmxObject);
+var
+  Page: TVertScrollBox;
+  Row, Bar: TLayout;
+  Btn: TButton;
+begin
+  Page := TVertScrollBox.Create(Self);
+  Page.Parent := AParent;
+  Page.Align := TAlignLayout.Client;
+  Page.OnApplyStyleLookup := ClearStyleFrame;
+
+  { ---- Backups ---- }
+  FBkCard := AddSettingsCard(Page, 'Backups',
+    'What pasclaw backup makes: the workspace, config.json (or a copy with the keys ' +
+    'masked) and a RESTORE.md, in the gateway''s backup folder. Older archives are ' +
+    'thinned by the keep settings (backup.* in Advanced) after each backup.', Bar);
+  Btn := AddCardButton(Bar, 'Back up now', BackupNowClick, True);
+  Btn.Width := BTN_W_L;
+  FBkKeys := TCheckBox.Create(Self);
+  FBkKeys.Parent := Bar;
+  FBkKeys.Position.X := 100000 + Bar.ChildrenCount;
+  FBkKeys.Align := TAlignLayout.Left;
+  FBkKeys.Width := 104;
+  FBkKeys.Text := 'Include keys';
+  FBkKeys.Hint := 'Put the real config.json in the archive, so a restore brings ' +
+    'your keys back. The archive is then a credential.';
+  FBkKeys.OnChange := BackupKeysChange;
+  SetControlMargins(FBkKeys, GAP_XS, GAP_XS div 2, GAP_S, GAP_XS div 2);
+  Btn := AddCardButton(Bar, 'Upload...', BackupUploadClick);
+  Btn.Hint := 'Add an archive from this computer to the list, to restore it';
+  AddCardButton(Bar, 'Refresh', RefreshBackupsClick);
+  FBkNote := VoNoteLabel(FBkCard);
+  SetControlMargins(FBkNote, 0, GAP_XS, 0, GAP_XS);
+  VoSetNote(FBkNote, '');
+  FBkList := TLayout.Create(Self);
+  FBkList.Parent := FBkCard;
+  StackTop(FBkList);
+  FBkList.Align := TAlignLayout.Top;
+  FBkList.Height := ROW_TEXT;
+  FBkWhere := VoNoteLabel(FBkCard);
+  SetControlMargins(FBkWhere, 0, GAP_XS, 0, 0);
+  VoSetNote(FBkWhere, '');
+  VoFitCard(FBkCard);
+
+  { ---- Check this install ---- }
+  FDrCard := AddSettingsCard(Page, 'Check this install',
+    'What pasclaw doctor checks: config.json, the workspace, memory, the profile, ' +
+    'the compiler, saved sessions and the TLS library, each passed, warned or ' +
+    'failed with the reason.', Bar);
+  AddCardButton(Bar, 'Run the checks', DoctorRunClick, True).Width := BTN_W_L + 16;
+  FDrNote := VoNoteLabel(FDrCard);
+  SetControlMargins(FDrNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FDrNote, '');
+  FDrList := TLayout.Create(Self);
+  FDrList.Parent := FDrCard;
+  StackTop(FDrList);
+  FDrList.Align := TAlignLayout.Top;
+  FDrList.Height := 0;
+  FDrList.Visible := False;
+  VoFitCard(FDrCard);
+
+  { ---- the workspace alone, and setup ---- }
+  AddSettingsCard(Page, 'Workspace transfer',
+    'The workspace alone as one ZIP: the files the agent works on, its memory, ' +
+    'skills and sessions, without config.json. Import brings a ZIP back into this ' +
+    'gateway''s workspace.', Row);
+  AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
+  AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
+  AddSettingsCard(Page, 'Setup',
+    'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
+  AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+end;
+
+procedure TMasterDetailForm.BackupsLoad;
+var
+  Seq: Integer;
+begin
+  if FBkList = nil then
+    Exit;
+  Inc(FBkSeq);
+  Seq := FBkSeq;
+  VoRequest('GET', '/v1/backups', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Seq <> FBkSeq then
+        Exit;
+      if IsHttpOk(Code) then
+        BackupsShow(Text)
+      else
+      begin
+        VoSetNote(FBkNote, 'Could not list the backups: ' + VoErrorOf(Code, Text));
+        VoFitCard(FBkCard);
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.BackupsShow(const Json: string);
+var
+  O, Pol, It: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Row, Info: TLayout;
+  L: TLabel;
+  B: TButton;
+  Name, Secrets, When, Meta: string;
+  Y: Single;
+
+  procedure RowButton(const Caption, Tag: string; Order, W: Integer);
+  begin
+    B := TButton.Create(Row);
+    B.Parent := Row;
+    B.Position.X := 100000 - Order;
+    B.Align := TAlignLayout.Right;
+    B.Width := W;
+    B.Text := Caption;
+    B.TagString := Tag;
+    B.OnClick := BackupRowClick;
+    SetControlMargins(B, GAP_S, (ROW_CARD - H_INPUT) / 2, 0, (ROW_CARD - H_INPUT) / 2);
+    StyleButton(B, False);
+  end;
+
+begin
+  O := VoParse(Json);
+  try
+    FBkList.BeginUpdate;
+    try
+      FBkList.DeleteChildren;
+      Pol := VoObj(O, 'policy');
+      if (Pol <> nil) and not FBkKeysTouched then
+      begin
+        FBkKeys.OnChange := nil;
+        FBkKeys.IsChecked := VoBool(Pol, 'include_secrets');
+        FBkKeys.OnChange := BackupKeysChange;
+      end;
+      if Pol <> nil then
+        VoSetNote(FBkWhere, 'In ' + VoStr(O, 'dir') + ' - keeps ' +
+          VoStr(Pol, 'keep_daily') + ' daily, ' + VoStr(Pol, 'keep_weekly') +
+          ' weekly, ' + VoStr(Pol, 'keep_monthly') + ' monthly')
+      else
+        VoSetNote(FBkWhere, '');
+      A := VoArr(O, 'backups');
+      Y := 0;
+      if (A = nil) or (A.Count = 0) then
+      begin
+        L := TLabel.Create(FBkList);
+        L.Parent := FBkList;
+        L.Align := TAlignLayout.Top;
+        L.Height := ROW_TEXT;
+        L.Text := 'No backups yet.';
+        StyleLabel(L, UI_MUTED, TXT_BODY, False);
+        Y := ROW_TEXT;
+      end
+      else
+        for I := 0 to A.Count - 1 do
+        begin
+          if not (A.Items[I] is TJSONObject) then
+            Continue;
+          It := TJSONObject(A.Items[I]);
+          Name := VoStr(It, 'name');
+          Secrets := VoStr(It, 'secrets');
+          When := StringReplace(Copy(VoStr(It, 'taken_at'), 1, 16), 'T', ' ', []);
+          if Secrets = 'included' then
+            Meta := 'keys inside'
+          else if Secrets = 'redacted' then
+            Meta := 'keys masked'
+          else if Secrets = 'none' then
+            Meta := 'no config'
+          else
+            Meta := 'unreadable';
+          Meta := FormatBytes(StrToInt64Def(VoStr(It, 'size'), 0)) + ' - ' + Meta +
+            ' - ' + Name;
+
+          Row := TLayout.Create(FBkList);
+          Row.Parent := FBkList;
+          Row.Position.Y := Y;
+          Row.Align := TAlignLayout.Top;
+          Row.Height := ROW_CARD;
+          Row.TagString := Name;
+          { right-aligned at the row's end: Delete (its trash icon), Restore,
+            Download, as Studio's other rows put the remove icon first }
+          RowButton('Delete', 'rm:' + Name, 3, BTN_W_S);
+          RowButton('Restore', 'rs:' + Secrets + ':' + Name, 2, BTN_W_S + 8);
+          RowButton('Download', 'dl:' + Name, 1, BTN_W_M);
+
+          Info := TLayout.Create(Row);
+          Info.Parent := Row;
+          Info.Align := TAlignLayout.Client;
+          SetControlPadding(Info, 0, GAP_XS, 0, GAP_XS);
+          L := TLabel.Create(Info);
+          L.Parent := Info;
+          L.Align := TAlignLayout.Top;
+          L.Height := ROW_TEXT;
+          L.Text := When;
+          StyleLabel(L, UI_TEXT, TXT_BODY, True);
+          L := TLabel.Create(Info);
+          L.Parent := Info;
+          L.Position.Y := ROW_TEXT + 1;
+          L.Align := TAlignLayout.Top;
+          L.Height := ROW_TEXT;
+          L.Text := Meta;
+          if Secrets = 'included' then
+          begin
+            L.Hint := 'This archive holds config.json with your API keys: store it like a password.';
+            StyleLabel(L, UI_WARN, TXT_CAPTION, False);
+          end
+          else
+            StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+          Y := Y + ROW_CARD;
+        end;
+      FBkList.Height := Y;
+    finally
+      FBkList.EndUpdate;
+    end;
+  finally
+    O.Free;
+  end;
+  VoFitCard(FBkCard);
+end;
+
+procedure TMasterDetailForm.BackupKeysChange(Sender: TObject);
+begin
+  FBkKeysTouched := True;
+end;
+
+procedure TMasterDetailForm.BackupNowClick(Sender: TObject);
+var
+  Body: string;
+begin
+  if FBkKeys.IsChecked then
+    Body := '{"include_secrets":true}'
+  else
+    Body := '{"include_secrets":false}';
+  VoSetNote(FBkNote, 'Backing up...');
+  VoFitCard(FBkCard);
+  VoRequest('POST', '/v1/backups', Body,
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+      Msg: string;
+      Red, Pruned: TArray<string>;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        VoSetNote(FBkNote, 'Backup failed: ' + VoErrorOf(Code, Text));
+        VoFitCard(FBkCard);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        Msg := 'Backed up ' + VoStr(O, 'files') + ' files to ' + VoStr(O, 'name') + '.';
+        Red := VoStrings(VoArr(O, 'redacted'));
+        Pruned := VoStrings(VoArr(O, 'pruned'));
+        if VoBool(O, 'with_secrets') then
+          Msg := Msg + ' Your keys are inside: store the archive like a password.'
+        else if Length(Red) > 0 then
+          Msg := Msg + ' Keys masked: ' + string.Join(', ', Red) + '.';
+        if Length(Pruned) > 0 then
+          Msg := Msg + Format(' Rotation removed %d older archive(s).', [Length(Pruned)]);
+      finally
+        O.Free;
+      end;
+      VoSetNote(FBkNote, Msg);
+      SetStatus('backed up');
+      BackupsLoad;
+    end);
+end;
+
+procedure TMasterDetailForm.RefreshBackupsClick(Sender: TObject);
+begin
+  VoSetNote(FBkNote, '');
+  BackupsLoad;
+end;
+
+procedure TMasterDetailForm.BackupRowClick(Sender: TObject);
+var
+  Tag, Rest: string;
+  P: Integer;
+begin
+  if not (Sender is TButton) then
+    Exit;
+  Tag := TButton(Sender).TagString;
+  Rest := Copy(Tag, 4, MaxInt);
+  if StartsStr('dl:', Tag) then
+    BackupDownload(Rest)
+  else if StartsStr('rm:', Tag) then
+    BackupDelete(Rest)
+  else if StartsStr('rs:', Tag) then
+  begin
+    P := Pos(':', Rest);
+    BackupRestore(Copy(Rest, P + 1, MaxInt), Copy(Rest, 1, P - 1));
+  end;
+end;
+
+procedure TMasterDetailForm.BackupDownload(const Name: string);
+var
+  Base, Token, FilePath: string;
+  Dialog: TSaveDialog;
+begin
+  Dialog := TSaveDialog.Create(Self);
+  try
+    Dialog.Filter := 'ZIP archive|*.zip|All files|*.*';
+    Dialog.FileName := Name;
+    if not Dialog.Execute then
+      Exit;
+    FilePath := Dialog.FileName;
+  finally
+    Dialog.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  VoSetNote(FBkNote, 'Downloading ' + Name + '...');
+  VoFitCard(FBkCard);
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      ErrorText: string;
+      Headers: TNetHeaders;
+      Response: IHTTPResponse;
+      Stream: TFileStream;
+      TmpPath: string;
+    begin
+      (* Into a file beside the one chosen, put in its place only once the
+         whole archive has arrived: choosing an existing archive in the
+         dialog must not cost it when the download then fails (a timeout,
+         an expired token, the archive rotated away meanwhile). *)
+      TmpPath := FilePath + '.part';
+      try
+        Headers := nil;
+        AddHeader(Headers, 'Accept', 'application/zip, application/octet-stream');
+        if Token <> '' then
+          AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+        Client := THTTPClient.Create;
+        Stream := TFileStream.Create(TmpPath, fmCreate);
+        try
+          Client.ConnectionTimeout := 10000;
+          Client.ResponseTimeout := 180000;
+          Response := Client.Get(ComposeUrl(Base, '/v1/backups/' +
+            TNetEncoding.URL.Encode(Name)), Stream, Headers);
+          if not IsHttpOk(Response.StatusCode) then
+            raise Exception.CreateFmt('the gateway answered %d', [Response.StatusCode]);
+          if (Response.ContentLength >= 0) and (Stream.Size <> Response.ContentLength) then
+            raise Exception.CreateFmt('the download stopped at %d of %d bytes',
+              [Stream.Size, Response.ContentLength]);
+        finally
+          Stream.Free;
+          Client.Free;
+        end;
+        if FileExists(FilePath) and not System.SysUtils.DeleteFile(FilePath) then
+          raise Exception.Create('could not replace ' + FilePath);
+        if not RenameFile(TmpPath, FilePath) then
+          raise Exception.Create('could not write ' + FilePath);
+      except
+        on E: Exception do
+        begin
+          ErrorText := E.Message;
+          System.SysUtils.DeleteFile(TmpPath);
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+            VoSetNote(FBkNote, 'Download failed: ' + ErrorText)
+          else
+            VoSetNote(FBkNote, 'Saved ' + Name + ' to ' + FilePath + '.');
+          VoFitCard(FBkCard);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.BackupRestore(const Name, Secrets: string);
+var
+  Keys: string;
+begin
+  if Secrets = 'included' then
+    Keys := 'It carries config.json with keys: your current config.json is kept as ' +
+      'config.json.bak and replaced.'
+  else
+    Keys := 'It carries no keys: config.json is left as it is, and the keys it ' +
+      'masked are listed afterwards.';
+  if not ConfirmAction('Restore ' + Name + ' over this install?' + sLineBreak + sLineBreak +
+    'Files in the archive replace your workspace files of the same name; files it ' +
+    'does not have are kept. ' + Keys + sLineBreak + sLineBreak +
+    'Restart PasClaw straight afterwards: the running gateway keeps what it ' +
+    'loaded when it started.') then
+    Exit;
+  VoSetNote(FBkNote, 'Restoring ' + Name + '...');
+  VoFitCard(FBkCard);
+  VoRequest('POST', '/v1/backups/' + TNetEncoding.URL.Encode(Name) + '/restore',
+    '{"force":true}',
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+      Msg: string;
+      Red: TArray<string>;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        VoSetNote(FBkNote, 'Restore failed: ' + VoErrorOf(Code, Text));
+        VoFitCard(FBkCard);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        Msg := 'Restored ' + VoStr(O, 'files') + ' files into ' + VoStr(O, 'workspace') + '. ';
+        if VoBool(O, 'config_written') then
+        begin
+          Msg := Msg + 'config.json came back from the archive';
+          if VoStr(O, 'config_backup') <> '' then
+            Msg := Msg + ' (the previous one is ' + ExtractFileName(VoStr(O, 'config_backup')) + ')';
+          Msg := Msg + '. ';
+        end;
+        Red := VoStrings(VoArr(O, 'redacted'));
+        if Length(Red) > 0 then
+          Msg := Msg + 'Re-enter these keys: ' + string.Join(', ', Red) + '. ';
+        Msg := Msg + 'Restart PasClaw to load it all.';
+      finally
+        O.Free;
+      end;
+      VoSetNote(FBkNote, Msg);
+      VoFitCard(FBkCard);
+      SetStatus('restored -- restart PasClaw');
+    end);
+end;
+
+procedure TMasterDetailForm.BackupDelete(const Name: string);
+begin
+  if not ConfirmAction('Delete the backup ' + Name + '?' + sLineBreak + sLineBreak +
+    'The archive is removed from the backup folder. This cannot be undone.') then
+    Exit;
+  VoRequest('DELETE', '/v1/backups/' + TNetEncoding.URL.Encode(Name), '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+        VoSetNote(FBkNote, 'Deleted ' + Name + '.')
+      else
+        VoSetNote(FBkNote, 'Delete failed: ' + VoErrorOf(Code, Text));
+      BackupsLoad;
+    end);
+end;
+
+procedure TMasterDetailForm.BackupUploadClick(Sender: TObject);
+var
+  Base, Token, FilePath: string;
+  Dialog: TOpenDialog;
+begin
+  Dialog := TOpenDialog.Create(Self);
+  try
+    Dialog.Filter := 'ZIP archive|*.zip|All files|*.*';
+    if not Dialog.Execute then
+      Exit;
+    FilePath := Dialog.FileName;
+  finally
+    Dialog.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  VoSetNote(FBkNote, 'Uploading ' + ExtractFileName(FilePath) + '...');
+  VoFitCard(FBkCard);
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text: string;
+    begin
+      Code := 0;
+      try
+        Text := HttpPostFile(Base, Token, '', '/v1/backups/upload?name=' +
+          TNetEncoding.URL.Encode(ExtractFileName(FilePath)), FilePath,
+          'application/zip', 'application/json', Code);
+      except
+        on E: Exception do
+        begin
+          Code := 0;
+          Text := E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          O: TJSONObject;
+        begin
+          if IsHttpOk(Code) then
+          begin
+            O := VoParse(Text);
+            try
+              VoSetNote(FBkNote, 'Uploaded as ' + VoStr(O, 'name') + '. Restore it from the list.');
+            finally
+              O.Free;
+            end;
+          end
+          else
+            VoSetNote(FBkNote, 'Upload failed: ' + VoErrorOf(Code, Text));
+          BackupsLoad;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.DoctorRunClick(Sender: TObject);
+begin
+  VoSetNote(FDrNote, 'Checking...');
+  VoFitCard(FDrCard);
+  VoRequest('GET', '/v1/doctor', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+        DoctorShow(Text)
+      else
+      begin
+        VoSetNote(FDrNote, 'Check failed: ' + VoErrorOf(Code, Text));
+        VoFitCard(FDrCard);
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.DoctorShow(const Json: string);
+var
+  O, It: TJSONObject;
+  A: TJSONArray;
+  I, Fails, Warns, Lines, PerLine: Integer;
+  Row: TLayout;
+  L: TLabel;
+  Level, Reason, Summary: string;
+  Y: Single;
+begin
+  O := VoParse(Json);
+  try
+    A := VoArr(O, 'checks');
+    Fails := 0;
+    Warns := 0;
+    Y := 0;
+    PerLine := 80;
+    if FDrCard.Width > 600 then
+      PerLine := Trunc((FDrCard.Width - 160 - GAP_M * 2) / 7);
+    FDrList.BeginUpdate;
+    try
+      FDrList.DeleteChildren;
+      if A <> nil then
+        for I := 0 to A.Count - 1 do
+        begin
+          if not (A.Items[I] is TJSONObject) then
+            Continue;
+          It := TJSONObject(A.Items[I]);
+          Level := VoStr(It, 'level');
+          Reason := VoStr(It, 'reason');
+          if Level = 'fail' then
+            Inc(Fails)
+          else if Level = 'warn' then
+            Inc(Warns);
+          { a line per what fits across the reason column, at about seven
+            pixels a character }
+          Lines := 1 + Length(Reason) div PerLine;
+          Row := TLayout.Create(FDrList);
+          Row.Parent := FDrList;
+          Row.Position.Y := Y;
+          Row.Align := TAlignLayout.Top;
+          Row.Height := ROW_TEXT * Lines + GAP_XS;
+          L := TLabel.Create(Row);
+          L.Parent := Row;
+          L.Align := TAlignLayout.Left;
+          L.Width := 52;
+          L.TextSettings.VertAlign := TTextAlign.Leading;
+          if Level = 'pass' then
+          begin
+            L.Text := 'Pass';
+            StyleLabel(L, BK_OK, TXT_BODY, True);
+          end
+          else if Level = 'warn' then
+          begin
+            L.Text := 'Warn';
+            StyleLabel(L, UI_WARN, TXT_BODY, True);
+          end
+          else
+          begin
+            L.Text := 'Fail';
+            StyleLabel(L, BK_DANGER, TXT_BODY, True);
+          end;
+          L := TLabel.Create(Row);
+          L.Parent := Row;
+          L.Position.X := 60;
+          L.Align := TAlignLayout.Left;
+          L.Width := 84;
+          L.Text := VoStr(It, 'name');
+          L.TextSettings.VertAlign := TTextAlign.Leading;
+          StyleLabel(L, UI_TEXT, TXT_BODY, False);
+          L.StyledSettings := L.StyledSettings - [TStyledSetting.Family];
+          L.TextSettings.Font.Family := CODE_FONT_FAMILY;
+          L := TLabel.Create(Row);
+          L.Parent := Row;
+          L.Align := TAlignLayout.Client;
+          L.WordWrap := True;
+          L.TextSettings.VertAlign := TTextAlign.Leading;
+          L.Text := Reason;
+          StyleLabel(L, UI_MUTED, TXT_BODY, False);
+          Y := Y + Row.Height;
+        end;
+      FDrList.Height := Y;
+      FDrList.Visible := Y > 0;
+    finally
+      FDrList.EndUpdate;
+    end;
+  finally
+    O.Free;
+  end;
+  if Fails > 0 then
+    Summary := Format('%d check(s) failed', [Fails])
+  else
+    Summary := 'Nothing failed';
+  if Warns > 0 then
+    Summary := Summary + Format(' - %d warning(s)', [Warns]);
+  VoSetNote(FDrNote, Summary + ' - checked ' + FormatDateTime('hh:nn:ss', Now));
+  VoFitCard(FDrCard);
 end;
 
 (* ---- Settings > Tools & safety ----------------------------------------

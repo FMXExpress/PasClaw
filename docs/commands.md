@@ -508,7 +508,7 @@ pasclaw backup --to /mnt/nas/pasclaw      # anywhere; put it on a mount for off-
 pasclaw backup list
 ```
 
-The archive holds the active workspace (minus the WebView2 profile, SQLite journals, `.git`, and the backup directory itself if it sits inside the workspace), your real `config.json` so a restore brings every connected API back (which makes the archive a credential; `--redact` or `backup.include_secrets: false` writes `config.redacted.json` with every secret masked instead), and `RESTORE.md`, which names the PasClaw version and the restore command. After a successful write the directory is rotated: the newest archive of each of the last 7 days / 4 ISO weeks / 6 months that have one is kept (`backup.keep_*`), the rest of what this command wrote is deleted, files it did not name are never touched. See [Backup](./backup.md).
+The archive holds the active workspace (minus the WebView2 profile, SQLite journals, `.git`, and the backup directory itself if it sits inside the workspace), your real `config.json` so a restore brings every connected API back (which makes the archive a credential; `--redact` or `backup.include_secrets: false` writes `config.redacted.json` with every secret masked instead), and `RESTORE.md`, which names the PasClaw version and the restore command. After a successful write the directory is rotated: the newest archive of each of the last 7 days / 4 ISO weeks / 6 months that have one is kept (`backup.keep_*`), the rest of what this command wrote is deleted, files it did not name are never touched. See [Backup](./backup.md). The same is in the apps with no terminal: the web UI's Settings › Backup & transfer › Archives and Studio's Settings › Workspace › Backups (back up now, list, download, upload, restore, delete), over `/v1/backups`.
 
 ## restore
 
@@ -519,6 +519,15 @@ pasclaw restore backup.zip --force                 # overlay an existing workspa
 ```
 
 Unpacks the workspace under `$PASCLAW_HOME` (or `--into`), refusing when that workspace already exists unless `--force`, which overlays it and keeps files not in the archive. An archive carrying `config.json` puts it in place when the home has none; with `--force` the existing one is kept as `config.json.bak` and replaced. A redacted archive never writes `config.json`: the redacted copy lands beside the workspace and the secrets to re-enter are printed. Then `pasclaw doctor`.
+
+## doctor
+
+```sh
+pasclaw doctor          # PASS / WARN / FAIL per check, with the reason
+pasclaw doctor --json   # [{"check","level","reason"}]
+```
+
+Checks `config.json` (parses, default provider resolves), the workspace (exists, writable), memory (`MEMORY.md`, `SCARS.md`), the profile, `fpc` on PATH, saved sessions (the newest parses) and, on Linux FPC builds, the TLS backend. Exit code 1 when any check FAILs; a WARN never fails. The web UI's Settings › Diagnostics › Check this install and Studio's Settings › Workspace › Check this install run the same checks on the gateway's machine through `GET /v1/doctor`.
 
 ## route
 

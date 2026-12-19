@@ -338,6 +338,15 @@ function ReadSessionLog(const Id: string; Offset, Limit: Integer;
    every acquire. *)
 function SessionTurnLock(const Id: string): TCriticalSection;
 
+(* For work no turn may run across (a restore that overwrites the saved
+   transcripts): takes every session's turn lock that exists, without
+   waiting. True with all of them held; False, nothing held, when any one
+   is taken -- a turn is running, or saving its transcript. A session with
+   no lock yet has never had a turn this run, so nothing of it is in
+   flight. Release with ReleaseSessionTurns. *)
+function TryHoldSessionTurns(out Held: TArray<TCriticalSection>): Boolean;
+procedure ReleaseSessionTurns(const Held: TArray<TCriticalSection>);
+
 (* The messages an EXPORT should carry: the record when one exists,
    the live transcript otherwise.
 
@@ -1082,6 +1091,47 @@ begin
   finally
     GTurnLocksLock.Leave;
   end;
+end;
+
+function TryHoldSessionTurns(out Held: TArray<TCriticalSection>): Boolean;
+var
+  I, N: Integer;
+  L: TCriticalSection;
+begin
+  Result := True;
+  SetLength(Held, 0);
+  GTurnLocksLock.Enter;
+  try
+    SetLength(Held, GTurnLocks.Count);
+    N := 0;
+    for I := 0 to GTurnLocks.Count - 1 do
+    begin
+      L := TCriticalSection(GTurnLocks.Objects[I]);
+      if not L.TryEnter then
+      begin
+        Result := False;
+        Break;
+      end;
+      Held[N] := L;
+      Inc(N);
+    end;
+    SetLength(Held, N);
+  finally
+    GTurnLocksLock.Leave;
+  end;
+  if not Result then
+  begin
+    ReleaseSessionTurns(Held);
+    SetLength(Held, 0);
+  end;
+end;
+
+procedure ReleaseSessionTurns(const Held: TArray<TCriticalSection>);
+var
+  I: Integer;
+begin
+  for I := High(Held) downto 0 do
+    Held[I].Leave;
 end;
 
 function SessionExportMessages(const Id: string): TMessageArray;

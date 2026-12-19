@@ -192,6 +192,7 @@
 
         <!-- pkg/config -->
         <DCCReference Include="..\pkg\config\PasClaw.Config.pas"/>
+        <DCCReference Include="..\pkg\config\PasClaw.Doctor.pas"/>
 
         <!-- pkg/json -->
         <DCCReference Include="..\pkg\json\PasClaw.JSON.pas"/>

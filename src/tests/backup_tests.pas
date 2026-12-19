@@ -344,6 +344,54 @@ begin
   WriteLn('  ok: with-secrets archive round-trips config.json; nested destination excluded');
 end;
 
+{ What the gateway's /v1/backups routes stand on: the name a client may
+  hand back, the listing (newest first, foreign files left out) and which
+  config each archive carries -- read from the zip, not guessed. }
+procedure TestListingAndNames;
+var
+  Home, Dest, Err: string;
+  Res: TBackupResult;
+  L: TArray<TBackupInfo>;
+begin
+  AssertTrue(IsBackupArchiveName('pasclaw-workspace-20261017-030405.zip'), 'a backup name is accepted');
+  AssertTrue(IsBackupArchiveName('pasclaw-my_ws.2-20261017-030405.zip'), 'workspace names with _ . - are accepted');
+  AssertTrue(not IsBackupArchiveName('../pasclaw-workspace-20261017-030405.zip'), 'a parent path is refused');
+  AssertTrue(not IsBackupArchiveName('sub/pasclaw-workspace-20261017-030405.zip'), 'a sub path is refused');
+  AssertTrue(not IsBackupArchiveName('sub\pasclaw-workspace-20261017-030405.zip'), 'a backslash path is refused');
+  AssertTrue(not IsBackupArchiveName('pasclaw-..-20261017-030405.zip'), '.. inside the name is refused');
+  AssertTrue(not IsBackupArchiveName('pasclaw-a b-20261017-030405.zip'), 'a space is refused');
+  AssertTrue(not IsBackupArchiveName('config.json'), 'a foreign name is refused');
+  AssertTrue(not IsBackupArchiveName(''), 'empty is refused');
+  AssertEqStr(ResolveBackupDir('/h', ''), JoinPath('/h', 'backups'), 'blank backup.dir is <home>/backups');
+  AssertEqStr(ResolveBackupDir('/h', '  /mnt/nas  '), '/mnt/nas', 'backup.dir is used, trimmed');
+  AssertEqStr(BackupSecretsName(bsIncluded) + BackupSecretsName(bsRedacted) + BackupSecretsName(bsNone) +
+              BackupSecretsName(bsUnknown), 'includedredactednoneunknown', 'secrets names');
+
+  Home := JoinPath(GTmp, 'home-l');
+  WriteF(JoinPath(Home, 'config.json'), CfgJSON);
+  WriteF(JoinPath(Home, 'workspace/notes/a.md'), 'a');
+  Dest := JoinPath(GTmp, 'backups-l');
+  AssertEqInt(Length(ListBackupArchives(Dest)), 0, 'an absent directory lists nothing');
+  AssertTrue(RunBackup(Home, 'workspace', Dest, 'v', 7, 4, 6, False, Res, Err), 'redacted backup: ' + Err);
+  AssertTrue(ArchiveSecrets(Res.ZipPath) = bsRedacted, 'a redacted archive reads as redacted');
+  Sleep(1100);
+  AssertTrue(RunBackup(Home, 'workspace', Dest, 'v', 0, 0, 0, True, Res, Err), 'with-secrets backup: ' + Err);
+  AssertTrue(ArchiveSecrets(Res.ZipPath) = bsIncluded, 'a with-secrets archive reads as included');
+  { An old one by name, a foreign zip, a non-zip under a backup name. }
+  WriteF(JoinPath(Dest, 'holiday.zip'), 'x');
+  WriteF(JoinPath(Dest, 'pasclaw-workspace-20200101-000000.zip'), 'not a zip');
+  L := ListBackupArchives(Dest);
+  { Rotation 0/0/0 on the second run kept only the newest of its own. }
+  AssertEqInt(Length(L), 2, 'listing: the kept archive and the planted one, not the foreign zip');
+  AssertEqStr(L[0].Name, ExtractFileName(Res.ZipPath), 'newest first');
+  AssertTrue(L[0].Secrets = bsIncluded, 'listing reads the secrets of each');
+  AssertTrue(L[0].Size > 0, 'listing carries the size');
+  AssertEqStr(L[1].Name, 'pasclaw-workspace-20200101-000000.zip', 'older after');
+  AssertTrue(L[1].Secrets = bsUnknown, 'an unreadable zip reads as unknown');
+  AssertEqStr(FormatDateTime('yyyy-mm-dd', L[1].When), '2020-01-01', 'taken-at from the name');
+  WriteLn('  ok: archive names a client may send, listing newest first without foreign files, secrets read from the zip');
+end;
+
 procedure RemoveTree(const Path: string);
 var
   SR: TSearchRec;
@@ -374,6 +422,7 @@ begin
   TestMask;
   TestBackupAndRestore;
   TestWithSecretsAndNestedDest;
+  TestListingAndNames;
   RemoveTree(GTmp);
   WriteLn('PASS');
 end.

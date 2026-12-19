@@ -1373,6 +1373,12 @@ function ModelOr(const Preferred, Fallback: string): string;
    explicit config-json choices always win. See PasClaw.Config.Profile
    for the catalogue and inheritance semantics. *)
 function LoadConfig(const ProfileOverride: string): TConfig; overload;
+(* LoadConfig's result -- profile layers, ${VAR} markers resolved, then
+   config.json -- without its process-global side effects
+   (ApplyConfigGlobals). For a running process that wants to look at the
+   configuration as it now stands on disk without changing how it itself
+   runs: the gateway's /v1/doctor. *)
+function LoadConfigNoGlobals(const ProfileOverride: string): TConfig;
 procedure SaveConfig(C: TConfig);
 
 { Propagate the process-global mirrors of config-derived flags
@@ -3645,7 +3651,19 @@ begin
   C.OnboardedBy := Client;
 end;
 
+function LoadConfigLayers(const ProfileOverride: string; ApplyGlobals: Boolean): TConfig; forward;
+
 function LoadConfig(const ProfileOverride: string): TConfig;
+begin
+  Result := LoadConfigLayers(ProfileOverride, True);
+end;
+
+function LoadConfigNoGlobals(const ProfileOverride: string): TConfig;
+begin
+  Result := LoadConfigLayers(ProfileOverride, False);
+end;
+
+function LoadConfigLayers(const ProfileOverride: string; ApplyGlobals: Boolean): TConfig;
 var
   Path, S, ProfileName, PErr, B, RawDb: string;
   Bodies: TProfileBodyArray;
@@ -3766,7 +3784,8 @@ begin
     { Propagate config-derived process globals. Centralised in
       ApplyConfigGlobals so code-driven embedders (no LoadConfig) can run
       the exact same side effects. }
-    ApplyConfigGlobals(Result);
+    if ApplyGlobals then
+      ApplyConfigGlobals(Result);
   end;
 end;
 

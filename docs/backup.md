@@ -45,6 +45,10 @@ Members are validated against the destination before extraction (no absolute pat
 
 `config.json` from the archive is written when the home has none. When one exists it is left alone unless `--force`, which keeps it as `config.json.bak` and replaces it. A redacted archive never writes `config.json`: `config.redacted.json` lands beside the workspace and the command prints the secrets to re-enter. Then `pasclaw doctor`, and `pasclaw memory status` if the hybrid search runtime needs provisioning again; model weights are not part of a backup.
 
+## From the apps
+
+The web UI's **Settings › Backup & transfer › Archives** and Studio's **Settings › Workspace › Backups** do all of the above with no terminal, on the gateway's machine: **Back up now** (with an **Include keys** choice that starts at `backup.include_secrets`, rotation applied as above), the archives in the backup directory newest first with their date, size and whether the keys are inside or masked, **Download**, **Upload an archive** (saved into the backup directory under its own name when that is a backup name not taken yet, else as `pasclaw-upload-<stamp>.zip`), **Delete** and **Restore**. Restore is `pasclaw restore --force` into the gateway's own home: the archive's files replace the workspace files of the same name, the rest are kept, an archive with keys replaces `config.json` keeping `config.json.bak`, and a redacted one lists the keys to re-enter. Restart PasClaw straight afterwards: the running gateway keeps the config, skills and open databases it loaded when it started. Both confirm before a restore or a delete. The routes are `/v1/backups` ([Gateway](./gateway.md#route-table)).
+
 ## Scheduling
 
 `pasclaw maintain --backup`, or `"maintenance": { "backup": true }`, runs a backup at the end of each [maintenance pass](./maintenance.md), including the one the gateway runs every night. There is no remote target built in: the directory can be a mount, and copying a directory elsewhere is a solved problem with better tools than this one.
