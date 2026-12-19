@@ -28498,14 +28498,20 @@ begin
       Headers: TNetHeaders;
       Response: IHTTPResponse;
       Stream: TFileStream;
+      TmpPath: string;
     begin
+      (* Into a file beside the one chosen, put in its place only once the
+         whole archive has arrived: choosing an existing archive in the
+         dialog must not cost it when the download then fails (a timeout,
+         an expired token, the archive rotated away meanwhile). *)
+      TmpPath := FilePath + '.part';
       try
         Headers := nil;
         AddHeader(Headers, 'Accept', 'application/zip, application/octet-stream');
         if Token <> '' then
           AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
         Client := THTTPClient.Create;
-        Stream := TFileStream.Create(FilePath, fmCreate);
+        Stream := TFileStream.Create(TmpPath, fmCreate);
         try
           Client.ConnectionTimeout := 10000;
           Client.ResponseTimeout := 180000;
@@ -28513,15 +28519,22 @@ begin
             TNetEncoding.URL.Encode(Name)), Stream, Headers);
           if not IsHttpOk(Response.StatusCode) then
             raise Exception.CreateFmt('the gateway answered %d', [Response.StatusCode]);
+          if (Response.ContentLength >= 0) and (Stream.Size <> Response.ContentLength) then
+            raise Exception.CreateFmt('the download stopped at %d of %d bytes',
+              [Stream.Size, Response.ContentLength]);
         finally
           Stream.Free;
           Client.Free;
         end;
+        if FileExists(FilePath) and not System.SysUtils.DeleteFile(FilePath) then
+          raise Exception.Create('could not replace ' + FilePath);
+        if not RenameFile(TmpPath, FilePath) then
+          raise Exception.Create('could not write ' + FilePath);
       except
         on E: Exception do
         begin
           ErrorText := E.Message;
-          System.SysUtils.DeleteFile(FilePath);
+          System.SysUtils.DeleteFile(TmpPath);
         end;
       end;
       TThread.Queue(nil,

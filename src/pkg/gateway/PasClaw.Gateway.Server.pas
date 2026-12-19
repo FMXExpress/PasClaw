@@ -5197,12 +5197,22 @@ end;
 procedure TGatewayServer.HandleDoctor(AResp: TIdHTTPResponseInfo);
 var
   Cfg: TConfig;
+  Prof: string;
   Checks: TDoctorChecks;
 begin
-  { config.json as it is on disk now, as `pasclaw doctor` would read it --
-    not this process's startup snapshot -- and without LoadConfig's
-    process-global side effects. }
-  Cfg := LoadConfigAsWritten;
+  (* The configuration as it stands on disk now, resolved the way this
+     gateway resolves its own -- its profile's layers, ${VAR} markers --
+     as `pasclaw doctor` does with LoadConfig, not the file alone: a
+     profile that supplies the providers would otherwise read as a broken
+     config. Not this process's startup snapshot, and without LoadConfig's
+     process-global side effects. *)
+  FApplyLock.Acquire;
+  try
+    Prof := FCfg.ProfileName;
+  finally
+    FApplyLock.Release;
+  end;
+  Cfg := LoadConfigNoGlobals(Prof);
   try
     Checks := RunDoctorChecks(Cfg);
   finally
@@ -5241,6 +5251,8 @@ var
   List: TArray<TBackupInfo>;
   BRes: TBackupResult;
   RRes: TRestoreResult;
+  TurnsHeld: TArray<TCriticalSection>;
+  RestoreOk: Boolean;
   WithSecrets, Force: Boolean;
   i, p: Integer;
   FS: TFileStream;
@@ -5497,7 +5509,33 @@ begin
         end;
       if not FBackupLock.TryEnter then begin Busy; Exit; end;
       try
-        if not RunRestore(Path, GetHome, Force, RRes, Err) then
+        (* No conversation may run across a restore: a turn's tools would
+           write over restored files, and a turn ending afterwards saves
+           its transcript as it had it, over the restored one. New turns
+           are held off (RunToolLoop waits) and every session's turn lock
+           is taken -- which also waits out a turn that has finished its
+           loop but is still saving. Any of them busy: refused, not
+           waited for. *)
+        if not TryHoldToolLoops then
+        begin
+          WriteJSON(AResp, 409, '{"error":"a conversation is running; restore when it has finished","busy":"turn"}');
+          Exit;
+        end;
+        try
+          if not TryHoldSessionTurns(TurnsHeld) then
+          begin
+            WriteJSON(AResp, 409, '{"error":"a conversation is running; restore when it has finished","busy":"turn"}');
+            Exit;
+          end;
+          try
+            RestoreOk := RunRestore(Path, GetHome, Force, RRes, Err);
+          finally
+            ReleaseSessionTurns(TurnsHeld);
+          end;
+        finally
+          ReleaseToolLoops;
+        end;
+        if not RestoreOk then
         begin
           { The one refusal a client should offer to override. }
           if (not Force) and (Pos('already exists', Err) > 0) then

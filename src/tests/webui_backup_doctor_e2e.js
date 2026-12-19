@@ -59,13 +59,31 @@ const KEY = "sk-backup-e2e-31337";
 const ORIGINAL = "# Plan\n\nthe original text\n";
 
 (async () => {
+  /* A provider that holds each chat request until told to answer: a turn
+     that is still running when a restore is asked for. */
+  let release = null;
+  const held = [];
+  const slow = http.createServer((req, res) => {
+    let body = ""; req.on("data", d => body += d);
+    req.on("end", () => {
+      /* only a chat call is a turn; the model list and the like are not */
+      if (req.method !== "POST" || !/chat\/completions/.test(req.url)) { res.writeHead(404); res.end("{}"); return; }
+      const answer = () => { res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: "x", object: "chat.completion", model: "m",
+          choices: [{ index: 0, message: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })); };
+      if (release) answer(); else held.push(answer);
+    });
+  }).listen(0, "127.0.0.1");
+  await new Promise(r => slow.on("listening", r));
+  const slowPort = slow.address().port;
   const gport = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-backup-e2e-"));
   const plan = path.join(home, "workspace", "notes", "plan.md");
   fs.mkdirSync(path.dirname(plan), { recursive: true });
   fs.writeFileSync(plan, ORIGINAL);
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
-    providers: [{ name: "fake", kind: "openai", api_base: "http://127.0.0.1:9/v1", api_key: KEY, model: "m" }],
+    providers: [{ name: "fake", kind: "openai", api_base: `http://127.0.0.1:${slowPort}/v1`, api_key: KEY, model: "m" }],
     default_provider: "fake", default_model: "m",
     gateway: { port: gport, bind_addr: "127.0.0.1", log_level: "info" },
     maintenance: { auto: false } }));
@@ -178,9 +196,47 @@ const ORIGINAL = "# Plan\n\nthe original text\n";
     }
     const nf = await fetch(base + "/v1/backups/" + up.name + "/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     if (nf.status !== 409 || !(await nf.json()).needs_force) fail("a restore over an existing workspace without force should be 409");
+    /* A restore while a conversation runs is refused, and goes through once it has ended. */
+    const turn = fetch(base + "/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hello" }] }) });
+    await until(() => held.length > 0, "the turn reaching the provider");
+    const busyR = await fetch(base + "/v1/backups/" + up.name + "/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"force":true}' });
+    const busyJ = await busyR.json();
+    if (busyR.status !== 409 || busyJ.busy !== "turn") fail("a restore during a running turn should be 409 busy:turn, got " + busyR.status + " " + JSON.stringify(busyJ));
+    release = true; held.splice(0).forEach(a => a());
+    const turnR = await turn;
+    if (!turnR.ok) fail("the held turn should finish: " + turnR.status);
+    await turnR.text();
+    const afterR = await fetch(base + "/v1/backups/" + up.name + "/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"force":true}' });
+    if (afterR.status !== 200) fail("the restore once the turn ended should go through, got " + afterR.status + " " + await afterR.text());
+    ok("a restore while a conversation runs is refused (409), and goes through once it has ended");
     const notZip = await fetch(base + "/v1/backups/upload", { method: "POST", headers: { "Content-Type": "application/zip" }, body: "hello there" });
     if (notZip.status !== 400) fail("an upload that is not a zip should be 400, got " + notZip.status);
     ok("routes: non-backup names are 404, a restore without force is 409, a non-zip upload is 400");
+
+    /* ---- the doctor reads the config as the gateway resolves it: a profile
+       that supplies the providers is a working config, not a broken one ---- */
+    {
+      const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-doctor-profile-"));
+      fs.mkdirSync(path.join(home2, "workspace"), { recursive: true });
+      fs.mkdirSync(path.join(home2, "profiles"), { recursive: true });
+      fs.writeFileSync(path.join(home2, "profiles", "team.json"), JSON.stringify({
+        providers: [{ name: "corp", kind: "openai", api_base: `http://127.0.0.1:${slowPort}/v1`, api_key: "${CORP_KEY}", model: "m" }],
+        default_provider: "corp", default_model: "m" }));
+      const gport2 = await freePort();
+      fs.writeFileSync(path.join(home2, "config.json"), JSON.stringify({ profile: "team", maintenance: { auto: false } }));
+      const gw2 = spawn(binary, ["gateway", "--port", String(gport2), "--addr", "127.0.0.1", "--no-mcp"],
+        { cwd: home2, env: Object.assign({}, process.env, { PASCLAW_HOME: home2, CORP_KEY: "k" }), stdio: "ignore" });
+      try {
+        const base2 = `http://127.0.0.1:${gport2}`;
+        await until(async () => { try { return (await fetch(base2 + "/v1/health")).ok; } catch { return false; } }, "the profile gateway");
+        const d = await (await fetch(base2 + "/v1/doctor")).json();
+        const c = d.checks.find(x => x.name === "config");
+        if (!c || c.level === "fail") fail("a profile that supplies the providers should not fail the config check: " + JSON.stringify(c));
+        if (!/corp/.test(c.reason)) fail("the config check should name the profile's provider: " + c.reason);
+      } finally { gw2.kill(); fs.rmSync(home2, { recursive: true, force: true }); }
+    }
+    ok("Diagnostics: a provider that comes from the profile counts, as the gateway resolves it");
 
     /* ---- Delete ---- */
     const sel = `#bk-list .bk-item[data-name="${up.name}"] .bk-del`;
@@ -224,6 +280,7 @@ const ORIGINAL = "# Plan\n\nthe original text\n";
   } finally {
     await browser.close();
     gw.kill();
+    slow.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 })();
