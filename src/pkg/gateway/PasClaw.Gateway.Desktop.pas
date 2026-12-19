@@ -178,6 +178,7 @@ uses
   PasClaw.Apps.Errors,      { /v1/apps/<p>/errors -- what the running app threw }
   PasClaw.Desktop.Events,
   PasClaw.Desktop.Screen,   { ScreenAnswer -- the desktop's answer to a screen tool }
+  PasClaw.Desktop.Computer, { ComputerAnswer -- a client computer's answer to a screen_* tool }
   PasClaw.Config,           { cron entries + provider names for the read surface }
   PasClaw.Suite,            { SeedSuite -- POST /v1/suite }
   PasClaw.Suite.Mail,       { the mail-sync action }
@@ -709,6 +710,8 @@ begin
          { the screen tools' answers and the ask-first switch }
          or (Copy(Doc, 1, 19) = '/v1/desktop/screen/')
          or (Doc = '/v1/desktop/screen-auto')
+         { a client computer's answers to the screen_* tools }
+         or (Copy(Doc, 1, 21) = '/v1/desktop/computer/')
          or (Doc = '/v1/suite')
          (* Needs you: what the operator decides -- an agent's question, a
             proven rule. DesktopRoute has answered these since they were
@@ -4562,6 +4565,17 @@ begin
       ReplyJSON(Resp, 200, '{"ok":true}')
     else
       ReplyErr(Resp, 404, 'no screen request waits on that id (answered, timed out, or never asked)');
+    Exit(True);
+  end;
+  (* POST /v1/desktop/computer/<id> -- a client computer's answer to a
+     screen_* tool (PasClaw.Desktop.Computer): {"ok":true,...}, a
+     screenshot inline as Base64. 404 once nobody waits on it. *)
+  if (M = 'POST') and (Copy(Doc, 1, 21) = '/v1/desktop/computer/') then
+  begin
+    if ComputerAnswer(Copy(Doc, 22, MaxInt), Body) then
+      ReplyJSON(Resp, 200, '{"ok":true}')
+    else
+      ReplyErr(Resp, 404, 'no computer request waits on that id (answered, timed out, or never asked)');
     Exit(True);
   end;
   (* POST /v1/desktop/screen-auto {"client":"d1","on":true} -- the desktop's

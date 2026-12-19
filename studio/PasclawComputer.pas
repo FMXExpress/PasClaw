@@ -1,0 +1,522 @@
+unit PasclawComputer;
+(*
+  "Let PasClaw use this computer": Studio offers the computer it runs on
+  to the gateway's screen_* tools, so an agent whose PasClaw runs on
+  another machine sees and works THIS one.
+
+  The work is PasClaw.Client.Computer (the event feed, the requests, the
+  floors and the takeover pause through PasClaw.ComputerUse.Act). This
+  unit is what the person here sees:
+
+    the strip  a small always-on-top bar, red-bordered, at the bottom of
+               the screen, shown while the agent is using the computer:
+               "PasClaw is using this computer -- move the mouse to pause,
+               Esc Esc to stop". It never takes the keyboard (it does not
+               activate), so the window the agent types into keeps it.
+               Its title says PasClaw, so the agent's own floor refuses a
+               click or a key on it -- it cannot answer its own question.
+    the ask    the question, in the strip: Allow once / Allow for this
+               chat / Deny. Nobody answering in 120 s is a no.
+    Esc Esc    Escape pressed twice within a second while the strip shows
+               (and the agent is not typing itself): the turn using the
+               computer gets nothing more from it, a question that is up
+               is answered no, and OnStop lets the form stop its own chat.
+
+  Windows only for now: the strip is Win32, and so is the screen backend
+  Studio has been tried with. Elsewhere Supported is False and the switch
+  says so.
+*)
+
+interface
+
+uses
+  System.SysUtils, System.Classes,
+  PasClaw.Client.Computer;
+
+type
+  TStudioComputer = class(TComputerHost)
+  private
+    FClient: TComputerClient;
+    FStrip: TObject;
+    FUse, FControl: Boolean;
+    FBaseURL, FToken: string;
+    FOnState: TProc<string>;
+    FOnStop: TProc<string>;
+    procedure StripAnswer(Kind: TComputerAnswerKind);
+    procedure StripEscEsc;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { Off, look, or look and act, against this gateway. Main thread. }
+    procedure Apply(const BaseURL, Token: string; Use, Control: Boolean);
+    class function Supported: Boolean;
+    { the connection's state, for Settings: called on the main thread }
+    property OnState: TProc<string> read FOnState write FOnState;
+    { Esc Esc: the run that was stopped. Main thread. }
+    property OnStop: TProc<string> read FOnStop write FOnStop;
+    procedure ShowAsk(const Question: string); override;
+    procedure HideAsk; override;
+    procedure Busy(Active: Boolean; const Doing: string); override;
+    procedure State(const Text: string; Connected: Boolean); override;
+  end;
+
+implementation
+
+{$IFDEF MSWINDOWS}
+uses
+  System.Types, Winapi.Windows, Winapi.Messages;
+
+const
+  STRIP_CLASS = 'PasClawComputerStrip';
+  STRIP_W = 760;
+  STRIP_H_WORK = 40;
+  STRIP_H_ASK = 104;
+  BORDER = 3;
+  TIMER_ID = 1;
+  LINGER_MS = 15000;     { the strip stays this long after the last request }
+
+type
+  TStripMode = (smHidden, smWorking, smAsking, smStopped);
+
+  TComputerStrip = class
+  private
+    FWnd: HWND;
+    FFont, FBold: HFONT;
+    FMode: TStripMode;
+    FQuestion: string;
+    FDoing: string;
+    FBusy: Integer;
+    FHideAt: Cardinal;
+    FEscDown: Boolean;
+    FLastEsc: Cardinal;
+    FButtons: array[0..2] of TRect;
+    procedure Paint;
+    procedure Place;
+    procedure Tick;
+    function WndProc(Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT;
+  public
+    OnAnswer: TProc<TComputerAnswerKind>;
+    OnEscEsc: TProc;
+    KeyboardBusy: TFunc<Boolean>;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Busy(Active: Boolean; const Doing: string);
+    procedure Ask(const Question: string);
+    procedure EndAsk;
+    procedure Stopped;
+  end;
+
+function StripWndProc(Wnd: HWND; Msg: UINT; WParam: WPARAM;
+  LParam: LPARAM): LRESULT; stdcall;
+var
+  S: TComputerStrip;
+begin
+  S := TComputerStrip(GetWindowLongPtr(Wnd, GWLP_USERDATA));
+  if S <> nil then
+    Result := S.WndProc(Msg, WParam, LParam)
+  else
+    Result := DefWindowProc(Wnd, Msg, WParam, LParam);
+end;
+
+var
+  GClassDone: Boolean = False;
+
+constructor TComputerStrip.Create;
+var
+  WC: TWndClassEx;
+begin
+  inherited Create;
+  if not GClassDone then
+  begin
+    FillChar(WC, SizeOf(WC), 0);
+    WC.cbSize := SizeOf(WC);
+    WC.lpfnWndProc := @StripWndProc;
+    WC.hInstance := HInstance;
+    WC.hCursor := LoadCursor(0, IDC_ARROW);
+    WC.lpszClassName := STRIP_CLASS;
+    Winapi.Windows.RegisterClassEx(WC);
+    GClassDone := True;
+  end;
+  FFont := CreateFont(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH,
+    'Segoe UI');
+  FBold := CreateFont(-15, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH,
+    'Segoe UI');
+  { never activated: the window the agent works keeps the keyboard }
+  FWnd := CreateWindowEx(WS_EX_TOPMOST or WS_EX_TOOLWINDOW or WS_EX_NOACTIVATE,
+    STRIP_CLASS, 'PasClaw is using this computer', WS_POPUP,
+    0, 0, STRIP_W, STRIP_H_WORK, 0, 0, HInstance, nil);
+  if FWnd <> 0 then
+  begin
+    SetWindowLongPtr(FWnd, GWLP_USERDATA, LONG_PTR(Self));
+    SetTimer(FWnd, TIMER_ID, 50, nil);
+  end;
+end;
+
+destructor TComputerStrip.Destroy;
+begin
+  if FWnd <> 0 then
+  begin
+    KillTimer(FWnd, TIMER_ID);
+    SetWindowLongPtr(FWnd, GWLP_USERDATA, 0);
+    DestroyWindow(FWnd);
+  end;
+  DeleteObject(FFont);
+  DeleteObject(FBold);
+  inherited Destroy;
+end;
+
+procedure TComputerStrip.Place;
+var
+  Work: TRect;
+  H, X, Y: Integer;
+  Title: string;
+begin
+  if FWnd = 0 then Exit;
+  if FMode = smHidden then
+  begin
+    ShowWindow(FWnd, SW_HIDE);
+    Exit;
+  end;
+  if FMode = smAsking then H := STRIP_H_ASK else H := STRIP_H_WORK;
+  if not SystemParametersInfo(SPI_GETWORKAREA, 0, @Work, 0) then
+    Work := Rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+  X := Work.Left + ((Work.Right - Work.Left) - STRIP_W) div 2;
+  Y := Work.Bottom - H - 12;
+  case FMode of
+    smAsking: Title := 'PasClaw asks: ' + FQuestion;
+    smStopped: Title := 'PasClaw stopped using this computer';
+  else
+    Title := 'PasClaw is using this computer';
+  end;
+  SetWindowText(FWnd, PChar(Title));
+  SetWindowPos(FWnd, HWND_TOPMOST, X, Y, STRIP_W, H,
+    SWP_NOACTIVATE or SWP_SHOWWINDOW);
+  InvalidateRect(FWnd, nil, True);
+end;
+
+procedure TComputerStrip.Busy(Active: Boolean; const Doing: string);
+begin
+  if Active then
+  begin
+    Inc(FBusy);
+    FDoing := Doing;
+    if FMode in [smHidden, smStopped] then FMode := smWorking;
+  end
+  else
+  begin
+    if FBusy > 0 then Dec(FBusy);
+    FHideAt := GetTickCount + LINGER_MS;
+  end;
+  Place;
+end;
+
+procedure TComputerStrip.Ask(const Question: string);
+begin
+  FQuestion := Question;
+  FMode := smAsking;
+  Place;
+  { the question wants to be seen: a short beep, as a message box does }
+  MessageBeep(MB_ICONQUESTION);
+end;
+
+procedure TComputerStrip.EndAsk;
+begin
+  if FMode = smAsking then
+  begin
+    FMode := smWorking;
+    FHideAt := GetTickCount + LINGER_MS;
+    Place;
+  end;
+end;
+
+procedure TComputerStrip.Stopped;
+begin
+  FMode := smStopped;
+  FHideAt := GetTickCount + 4000;
+  Place;
+end;
+
+procedure TComputerStrip.Tick;
+var
+  Down: Boolean;
+  T: Cardinal;
+begin
+  if FMode = smHidden then Exit;
+  T := GetTickCount;
+  { Esc Esc: two presses within a second, the person's not the agent's }
+  Down := (GetAsyncKeyState(VK_ESCAPE) and $8000) <> 0;
+  if Down and not FEscDown then
+  begin
+    if Assigned(KeyboardBusy) and KeyboardBusy() then
+      FLastEsc := 0
+    else if (FLastEsc <> 0) and (T - FLastEsc < 1000) then
+    begin
+      FLastEsc := 0;
+      if Assigned(OnEscEsc) then OnEscEsc();
+    end
+    else
+      FLastEsc := T;
+  end;
+  FEscDown := Down;
+  if (FMode <> smAsking) and (FBusy = 0) and (FHideAt <> 0) and
+     (Integer(T - FHideAt) >= 0) then
+  begin
+    FMode := smHidden;
+    FHideAt := 0;
+    Place;
+  end;
+end;
+
+procedure TComputerStrip.Paint;
+const
+  RED = $002626DC;      { BGR: 220, 38, 38 }
+  DARK = $001E1E1E;
+  BTN = $00403A36;
+  BTN_OK = $00507A2E;
+  CAPTIONS: array[0..2] of string = ('Allow once', 'Allow for this chat', 'Deny');
+var
+  PS: TPaintStruct;
+  DC: HDC;
+  R, Inner, TextR: TRect;
+  Br: HBRUSH;
+  I, BW, X: Integer;
+  Line: string;
+begin
+  DC := BeginPaint(FWnd, PS);
+  try
+    GetClientRect(FWnd, R);
+    Br := CreateSolidBrush(RED);
+    FillRect(DC, R, Br);
+    DeleteObject(Br);
+    Inner := R;
+    InflateRect(Inner, -BORDER, -BORDER);
+    Br := CreateSolidBrush(DARK);
+    FillRect(DC, Inner, Br);
+    DeleteObject(Br);
+    SetBkMode(DC, TRANSPARENT);
+    SetTextColor(DC, $00FFFFFF);
+    TextR := Inner;
+    InflateRect(TextR, -12, 0);
+    case FMode of
+      smStopped:
+        begin
+          SelectObject(DC, FBold);
+          Line := 'Stopped: PasClaw will not use this computer for the rest of that turn.';
+          DrawText(DC, PChar(Line), -1, TextR, DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS);
+        end;
+      smAsking:
+        begin
+          TextR.Top := Inner.Top + 8;
+          TextR.Bottom := Inner.Top + 52;
+          SelectObject(DC, FBold);
+          DrawText(DC, PChar(FQuestion), -1, TextR, DT_LEFT or DT_WORDBREAK or DT_END_ELLIPSIS);
+          SelectObject(DC, FFont);
+          BW := 160;
+          X := Inner.Right - 12 - 3 * BW - 2 * 8;
+          for I := 0 to 2 do
+          begin
+            FButtons[I] := Rect(X, Inner.Bottom - 40, X + BW, Inner.Bottom - 10);
+            if I = 0 then Br := CreateSolidBrush(BTN_OK) else Br := CreateSolidBrush(BTN);
+            FillRect(DC, FButtons[I], Br);
+            DeleteObject(Br);
+            DrawText(DC, PChar(CAPTIONS[I]), -1, FButtons[I],
+              DT_CENTER or DT_VCENTER or DT_SINGLELINE);
+            Inc(X, BW + 8);
+          end;
+          TextR := Rect(Inner.Left + 12, Inner.Bottom - 40, Inner.Right - 3 * BW - 40, Inner.Bottom - 10);
+          SetTextColor(DC, $00B0B0B0);
+          Line := 'Esc Esc to stop';
+          DrawText(DC, PChar(Line), -1, TextR, DT_LEFT or DT_VCENTER or DT_SINGLELINE);
+        end;
+    else
+      SelectObject(DC, FBold);
+      Line := 'PasClaw is using this computer';
+      if FDoing <> '' then Line := Line + ' (' + FDoing + ')';
+      Line := Line + '  --  move the mouse to pause, Esc Esc to stop';
+      DrawText(DC, PChar(Line), -1, TextR, DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS);
+    end;
+  finally
+    EndPaint(FWnd, PS);
+  end;
+end;
+
+function TComputerStrip.WndProc(Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT;
+var
+  P: TPoint;
+  I: Integer;
+begin
+  Result := 0;
+  case Msg of
+    WM_PAINT:
+      Paint;
+    WM_ERASEBKGND:
+      Result := 1;
+    WM_MOUSEACTIVATE:
+      Result := MA_NOACTIVATE;
+    WM_TIMER:
+      if WParam = TIMER_ID then Tick;
+    WM_LBUTTONUP:
+      if FMode = smAsking then
+      begin
+        P.X := SmallInt(LParam and $FFFF);
+        P.Y := SmallInt((LParam shr 16) and $FFFF);
+        for I := 0 to 2 do
+          if PtInRect(FButtons[I], P) then
+          begin
+            if Assigned(OnAnswer) then
+              case I of
+                0: OnAnswer(caOnce);
+                1: OnAnswer(caSession);
+              else
+                OnAnswer(caDeny);
+              end;
+            Break;
+          end;
+      end;
+  else
+    Result := DefWindowProc(FWnd, Msg, WParam, LParam);
+  end;
+end;
+{$ENDIF}
+
+{ ---- TStudioComputer ---- }
+
+var
+  { The live instance. A call queued to the main thread by one of the
+    client's threads checks it before touching anything, so one that runs
+    after Studio freed this does nothing. Compared, never dereferenced. }
+  GAlive: TStudioComputer = nil;
+
+constructor TStudioComputer.Create;
+begin
+  inherited Create;
+  FClient := TComputerClient.Create(Self);
+  GAlive := Self;
+end;
+
+destructor TStudioComputer.Destroy;
+begin
+  GAlive := nil;
+  FOnState := nil;
+  FOnStop := nil;
+  FreeAndNil(FClient);
+  {$IFDEF MSWINDOWS}
+  FreeAndNil(FStrip);
+  {$ENDIF}
+  inherited Destroy;
+end;
+
+class function TStudioComputer.Supported: Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := True;
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+procedure TStudioComputer.Apply(const BaseURL, Token: string; Use, Control: Boolean);
+var
+  Level: TComputerLevel;
+begin
+  if not Supported then
+  begin
+    State('Not supported on this operating system yet: only Studio on Windows can ' +
+      'let PasClaw use its computer.', False);
+    Exit;
+  end;
+  { the same again (a refresh with nothing changed): keep the connection }
+  if (Use = FUse) and (Control = FControl) and (BaseURL = FBaseURL) and
+     (Token = FToken) and (FClient.Level <> clOff) then
+    Exit;
+  FUse := Use;
+  FControl := Control;
+  FBaseURL := BaseURL;
+  FToken := Token;
+  {$IFDEF MSWINDOWS}
+  if FStrip = nil then
+  begin
+    FStrip := TComputerStrip.Create;
+    TComputerStrip(FStrip).OnAnswer := StripAnswer;
+    TComputerStrip(FStrip).OnEscEsc := StripEscEsc;
+    TComputerStrip(FStrip).KeyboardBusy :=
+      function: Boolean
+      begin
+        Result := (FClient <> nil) and FClient.AgentKeyboardBusy;
+      end;
+  end;
+  {$ENDIF}
+  if not Use then Level := clOff
+  else if Control then Level := clAct
+  else Level := clLook;
+  FClient.Start(BaseURL, Token, ThisComputerName, Level);
+end;
+
+procedure TStudioComputer.StripAnswer(Kind: TComputerAnswerKind);
+begin
+  if FClient <> nil then FClient.Answer(Kind);
+end;
+
+procedure TStudioComputer.StripEscEsc;
+var
+  Conv: string;
+begin
+  if FClient = nil then Exit;
+  (* the conversation of the stopped turn, so the form stops its own chat
+     only when that is the turn this computer was serving *)
+  Conv := FClient.CurrentConv;
+  FClient.StopCurrentRun;
+  {$IFDEF MSWINDOWS}
+  if FStrip <> nil then TComputerStrip(FStrip).Stopped;
+  {$ENDIF}
+  if Assigned(FOnStop) then FOnStop(Conv);
+end;
+
+procedure TStudioComputer.ShowAsk(const Question: string);
+begin
+  {$IFDEF MSWINDOWS}
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).Ask(Question);
+    end);
+  {$ELSE}
+  { nowhere to ask: no }
+  FClient.Answer(caDeny);
+  {$ENDIF}
+end;
+
+procedure TStudioComputer.HideAsk;
+begin
+  {$IFDEF MSWINDOWS}
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).EndAsk;
+    end);
+  {$ENDIF}
+end;
+
+procedure TStudioComputer.Busy(Active: Boolean; const Doing: string);
+begin
+  {$IFDEF MSWINDOWS}
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).Busy(Active, Doing);
+    end);
+  {$ENDIF}
+end;
+
+procedure TStudioComputer.State(const Text: string; Connected: Boolean);
+begin
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and Assigned(FOnState) then FOnState(Text);
+    end);
+end;
+
+end.
