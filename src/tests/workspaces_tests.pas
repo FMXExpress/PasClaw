@@ -45,8 +45,18 @@ begin
 end;
 
 var
+  HookRoot: string = '';
+
+procedure NoteHook(const NewRoot: string; var Note: string);
+begin
+  HookRoot := NewRoot;
+  Note := 'a note for the person';
+end;
+
+var
   List: TWorkspaceInfoArray;
-  Name_, Err: string;
+  Name_, Err, Body: string;
+  Cfg: TConfig;
 begin
   { Second pass: the Makefile re-runs this binary with PASCLAW_WORKSPACE set,
     against the home the first pass built. FPC has no portable setenv, and
@@ -132,6 +142,36 @@ begin
   ExpectStr(ActiveWorkspaceName, 'workspace2', 'failed switch changes nothing');
 
   ExpectTrue(not SetActiveWorkspace('../etc', Err), 'malformed name refused');
+
+  (* config.json's workspace keys are not TConfig fields: a whole-config
+     save (Settings' PUT /v1/config, `pasclaw config set`, onboarding)
+     writes TConfig, and used to drop them -- switching a running gateway
+     back to slot 1 and forgetting every binding. *)
+  ExpectTrue(BindWorkspaceProfile('workspace2', 'b-corp', Err), 'bind workspace2 to a profile');
+  Cfg := LoadConfig;
+  try
+    Cfg.DefaultModel := 'saved-through-tconfig';
+    SaveConfig(Cfg);
+  finally
+    Cfg.Free;
+  end;
+  Body := ReadFileText(GetConfigPath);
+  ExpectTrue(Pos('saved-through-tconfig', Body) > 0, 'the save happened');
+  ExpectStr(ActiveWorkspaceName, 'workspace2', 'a config save keeps the active workspace');
+  ExpectTrue(Pos('"b-corp"', Body) > 0, 'and the workspace''s profile binding');
+  ExpectTrue(BindWorkspaceProfile('workspace2', '', Err), 'clear the binding');
+
+  (* The switch hook can hand the person a note (the gateway: a profile
+     it cannot take up live), which comes back in Err of a switch that
+     worked. *)
+  OnWorkspaceSwitched := NoteHook;
+  try
+    ExpectTrue(SetActiveWorkspace('workspace3', Err), 'switch with a hook');
+    ExpectStr(Err, 'a note for the person', 'the hook''s note comes back');
+    ExpectStr(HookRoot, JoinPath(GetHome, 'workspace3'), 'the hook saw the new root');
+  finally
+    OnWorkspaceSwitched := nil;
+  end;
 
   { Switching back to slot 1 is always allowed, even before its dir exists. }
   ExpectTrue(SetActiveWorkspace('workspace', Err), 'switch back to slot 1');

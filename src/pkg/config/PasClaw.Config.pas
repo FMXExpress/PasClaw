@@ -4082,8 +4082,49 @@ begin
 end;
 
 procedure SaveConfig(C: TConfig);
+var
+  Body: string;
+  Root, Prev, Map: TJsonObject;
 begin
-  WriteFileTextAtomic(GetConfigPath, C.ToJSON);
+  Body := C.ToJSON;
+  (* Two keys of config.json are not TConfig's: active_workspace and
+     workspace_profiles belong to PasClaw.Workspaces, which edits them in
+     the raw file (`pasclaw workspace use` / `bind`, the clients' switch).
+     Written from TConfig alone, every save dropped them -- a Settings save
+     moved the running gateway back to workspace 1 behind the person, and
+     forgot which profile each workspace works under. The file's own
+     values are carried over; nothing else is touched. *)
+  if FileExists(GetConfigPath) then
+  begin
+    Prev := nil;
+    try
+      Prev := TJsonObject.Parse(ReadFileText(GetConfigPath));
+    except
+      Prev := nil;   { an unreadable file has nothing to carry over }
+    end;
+    if (Prev <> nil) and (Prev.Has('active_workspace') or
+                          (Prev.ChildObject('workspace_profiles') <> nil)) then
+    try
+      Root := TJsonObject.Parse(Body);
+      try
+        if Prev.Has('active_workspace') then
+          Root.PutStr('active_workspace', Prev.GetStr('active_workspace', ''));
+        if Prev.ChildObject('workspace_profiles') <> nil then
+        begin
+          Map := TJsonObject.Parse(Prev.ChildObject('workspace_profiles').ToJSON);
+          Root.PutObject('workspace_profiles', Map);
+        end;
+        Body := Root.ToJSON;
+      finally
+        Root.Free;
+      end;
+    finally
+      Prev.Free;
+    end
+    else
+      Prev.Free;
+  end;
+  WriteFileTextAtomic(GetConfigPath, Body);
 end;
 
 { Mask every non-empty value of a name -> value object whose values are all

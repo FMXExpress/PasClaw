@@ -34,6 +34,7 @@ uses
   PasClaw.Decisions,
   PasClaw.Agents,
   PasClaw.Teams,
+  PasClaw.Tools.ToolLoop,   { TryHoldWorkspaceSwitch -- a chat turn's hold }
   PasClaw.Gateway.Desktop;
 
 var
@@ -311,6 +312,14 @@ begin
                      'and its board requires review');
   ExpectBodyContains('GET', '/v1/projects/tally-counter', '', '"reviewers":["qa"]',
                      'with the template''s reviewer');
+  (* Resumed on its own board (up again with the project, no goal -- what
+     the clients' Resume sends), the team keeps the goal it was started
+     on: a resume that blanked it left the lead a kickoff with no goal. *)
+  ExpectStatus('POST', '/v1/teams/up',
+               '{"template":"software-team","project":"tally-counter","parked":true}', 200,
+               'up again on its board');
+  ExpectBodyContains('GET', '/v1/teams/status', '', '"goal" : "a tally counter"',
+                     'keeps the goal it was started on');
   (* A name that is not a template is answered with the names that are:
      the desktop's team_up reaches this route with whatever the model
      chose to call the team, and has no way to list them. *)
@@ -928,6 +937,27 @@ begin
                'malformed body is a 400');
   ExpectStatus('POST', '/v1/workspaces/activate', '{"name":"workspace"}', 200,
                'back to workspace 1');
+  (* A chat turn follows the active workspace, so no switch under one:
+     the hold a running chat keeps off is taken here, as a turn would
+     have it, and the switch is a 409 that names why and changes
+     nothing. Released, the same switch goes through. *)
+  ExpectTrue(TryHoldWorkspaceSwitch, 'nothing runs: the switch hold is free');
+  try
+    ExpectStatus('POST', '/v1/workspaces/activate', '{"name":"workspace2"}', 409,
+                 'no switch while a conversation runs');
+    ExpectBodyContains('POST', '/v1/workspaces/activate', '{"name":"workspace2"}',
+                       'a conversation is running', 'the refusal says why');
+    ExpectBodyContains('POST', '/v1/workspaces/activate', '{"name":"workspace2"}',
+                       '"busy":"turn"', 'and what is busy');
+    ExpectStr(ActiveWorkspaceName, 'workspace', 'the refused switch changed nothing');
+  finally
+    ReleaseWorkspaceSwitch;
+  end;
+  ExpectStatus('POST', '/v1/workspaces/activate', '{"name":"workspace2"}', 200,
+               'once the turn is over the switch goes through');
+  ExpectStr(ActiveWorkspaceName, 'workspace2', 'and takes effect');
+  ExpectStatus('POST', '/v1/workspaces/activate', '{"name":"workspace"}', 200,
+               'back to workspace 1 again');
 
   { ------------------------------------------------------------- projects -- }
   ExpectStatus('GET', '/v1/projects', '', 200, 'list projects');
