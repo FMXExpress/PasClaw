@@ -28335,7 +28335,7 @@ begin
   if FTsAsk = nil then
     Exit;
   FTsMsg.Text := 'Loading...';
-  VoRequest('GET', '/v1/config', '',
+  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
     procedure(Code: Integer; Text: string)
     var
       Root: TJSONObject;
@@ -28379,7 +28379,7 @@ begin
   FTsSave.Enabled := False;
   FTsMsg.Text := 'Saving...';
   { the file as it is now, so nothing else on it is lost }
-  VoRequest('GET', '/v1/config', '',
+  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
     procedure(Code: Integer; Text: string)
     var
       Root: TJSONObject;
