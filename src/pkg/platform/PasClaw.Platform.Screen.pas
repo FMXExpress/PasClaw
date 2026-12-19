@@ -19,10 +19,12 @@
              refused: xdotool cannot drive one.
     Windows  the Win32 API: SendInput, GetCursorPos / SetCursorPos, BitBlt
              and GetDIBits into the PNG writer below, EnumWindows.
-             NEVER RUN. This half compiles with Free Pascal for 32-bit
-             Windows (`make xp`) and that is all: it has not been
-             compiled with Delphi or for 64 bits, and has not been tried
-             on a Windows machine. Treat it as a draft until it has.
+             Built with Delphi for Win64 and run under Wine on an X
+             server by `make test-computer-use-win`
+             (src/tests/computer_use_win_tests.dpr); it also compiles with
+             Free Pascal for 32-bit Windows. Not yet run on a real
+             Windows desktop: the lock screen, UAC, DPI scaling, more
+             than one display and the foreground lock are untested.
     others   "not supported yet" (macOS, and anything else).
 
   The PNG writer (EncodePng) and reader of a PNG's size (PngSize) are
@@ -991,10 +993,7 @@ end;
 {$IFDEF MSWINDOWS}
 { ---- Windows: the Win32 API ----
 
-  NEVER RUN. It compiles with Free Pascal for 32-bit Windows (`make xp`);
-  it has not been compiled with Delphi or for 64 bits. Everything from
-  here to the matching ENDIF needs a first test on Windows before anyone
-  relies on it. }
+  Tested under Wine (see the unit header for what that does not cover). }
 
 type
   { INPUT, as SendInput takes it, declared here so both compilers see one
@@ -1037,6 +1036,7 @@ type
 const
   CU_INPUT_MOUSE    = 0;
   CU_INPUT_KEYBOARD = 1;
+  CU_EXTENDEDKEY    = $0001;
   CU_KEYUP          = $0002;
   CU_UNICODE        = $0004;
   CU_LEFTDOWN       = $0002;
@@ -1063,6 +1063,8 @@ function CU_GetAncestor(Wnd: HWND; gaFlags: Cardinal): HWND; stdcall;
   external 'user32.dll' name 'GetAncestor';
 function CU_GetClassNameW(Wnd: HWND; Buf: PWideChar; MaxCount: Integer): Integer; stdcall;
   external 'user32.dll' name 'GetClassNameW';
+function CU_MapVirtualKeyW(uCode, uMapType: Cardinal): Cardinal; stdcall;
+  external 'user32.dll' name 'MapVirtualKeyW';
 function CU_GetWindowTextW(Wnd: HWND; Buf: PWideChar; MaxCount: Integer): Integer; stdcall;
   external 'user32.dll' name 'GetWindowTextW';
 
@@ -1071,6 +1073,7 @@ type
   private
     function SendMouse(Flags, Data: Cardinal): Boolean;
     function SendKey(VK, Scan: Word; Flags: Cardinal): Boolean;
+    function SendVK(VK: Word; Up: Boolean): Boolean;
   public
     function Name: string; override;
     function Available(out Why: string): Boolean; override;
@@ -1403,9 +1406,9 @@ begin
   begin
     if W[i] = #13 then Continue;
     if W[i] = #10 then
-      Ok := SendKey($0D, 0, 0) and SendKey($0D, 0, CU_KEYUP)
+      Ok := SendVK($0D, False) and SendVK($0D, True)
     else if W[i] = #9 then
-      Ok := SendKey($09, 0, 0) and SendKey($09, 0, CU_KEYUP)
+      Ok := SendVK($09, False) and SendVK($09, True)
     else
       Ok := SendKey(0, Word(Ord(W[i])), CU_UNICODE) and
             SendKey(0, Word(Ord(W[i])), CU_UNICODE or CU_KEYUP);
@@ -1432,6 +1435,37 @@ begin
     Result := NamedKeys[NamedKeyIndex(Key)].VK;
 end;
 
+(* The keys that sit outside the numeric keypad's block on a keyboard:
+   the arrows, home, end, page up and down, insert, delete, the Windows
+   and menu keys, print screen. Their key events carry the "extended"
+   flag; without it Windows takes a press of, say, home for the keypad's
+   7 with Num Lock off, and with shift held and Num Lock on the keypad
+   key un-shifts: shift+home moves without selecting. *)
+function VKIsExtended(VK: Word): Boolean;
+begin
+  case VK of
+    $21..$28,          { page up, page down, end, home, the arrows }
+    $2C, $2D, $2E,     { print screen, insert, delete }
+    $5B, $5C, $5D:     { the Windows keys, menu }
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+(* A key down or up as a keyboard sends it: the virtual-key code, the
+   key's scan code (some applications read only that, and a 0 there is a
+   key no keyboard has) and the extended flag where the key has one. *)
+function TWinScreen.SendVK(VK: Word; Up: Boolean): Boolean;
+var
+  Flags: Cardinal;
+begin
+  Flags := 0;
+  if Up then Flags := CU_KEYUP;
+  if VKIsExtended(VK) then Flags := Flags or CU_EXTENDEDKEY;
+  Result := SendKey(VK, Word(CU_MapVirtualKeyW(VK, 0)), Flags);   { MAPVK_VK_TO_VSC }
+end;
+
 function TWinScreen.PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean;
 const
   ModVK: array[TScreenMod] of Word = ($11, $12, $10, $5B);   { ctrl, alt, shift, left Windows key }
@@ -1453,12 +1487,12 @@ begin
     VK := VKOf(Chords[i].Key);
     Ok := True;
     for M := Low(TScreenMod) to High(TScreenMod) do
-      if M in Chords[i].Mods then Ok := SendKey(ModVK[M], 0, 0) and Ok;
-    Ok := SendKey(VK, 0, 0) and Ok;
-    Ok := SendKey(VK, 0, CU_KEYUP) and Ok;
+      if M in Chords[i].Mods then Ok := SendVK(ModVK[M], False) and Ok;
+    Ok := SendVK(VK, False) and Ok;
+    Ok := SendVK(VK, True) and Ok;
     { modifiers come up whatever happened, so none is left held }
     for M := High(TScreenMod) downto Low(TScreenMod) do
-      if M in Chords[i].Mods then Ok := SendKey(ModVK[M], 0, CU_KEYUP) and Ok;
+      if M in Chords[i].Mods then Ok := SendVK(ModVK[M], True) and Ok;
     if not Ok then
     begin
       Err := 'SendInput refused the key press (a window of a higher integrity level is in front?)';
