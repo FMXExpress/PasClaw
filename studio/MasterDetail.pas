@@ -77,6 +77,28 @@ type
     FDictBusy: Boolean;
     FDictFile: string;
     FDictMic: TAudioCaptureDevice;
+    (* Settings > Voice, built here (BuildVoiceSettingsPanel): the cards,
+       their pickers and rows, and the last status GET /v1/tts and
+       GET /v1/stt answered, as JSON text, which a save compares against. *)
+    FVoTtsCard, FVoSttCard: TLayout;
+    FVoTtsEngine, FVoRModel, FVoRVia, FVoRVoice, FVoGVoice, FVoSVoice,
+      FVoTWyVoice, FVoWinVoice: TComboBox;
+    FVoRKey, FVoOBase, FVoOKey, FVoOModel, FVoOVoice, FVoTWy: TEdit;
+    FVoRModelRow, FVoRViaRow, FVoRKeyRow, FVoRVoiceRow, FVoGVoiceRow,
+      FVoOBaseRow, FVoOKeyRow, FVoOModelRow, FVoOVoiceRow, FVoSVoiceRow,
+      FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow: TLayout;
+    FVoSGetBtn, FVoTestBtn: TButton;
+    FVoTtsHint, FVoTtsStatus: TLabel;
+    FVoSttEngine, FVoWModel, FVoSModel: TComboBox;
+    FVoSWy, FVoLang: TEdit;
+    FVoWModelRow, FVoSModelRow, FVoSWyRow, FVoLangRow: TLayout;
+    FVoWGetBtn, FVoSMGetBtn: TButton;
+    FVoSttHint, FVoSttStatus: TLabel;
+    FVoTtsJson, FVoSttJson: string;
+    FVoTtsMsg, FVoSttMsg, FVoTtsWyNote, FVoSttWyNote: string;
+    FVoFilling: Boolean;
+    FVoLoadSeq: Integer;
+    FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
     FConfigList: TListBox;
@@ -1283,6 +1305,40 @@ type
     function SttAsk(Client: THTTPClient; const Base: string; const Headers: TNetHeaders;
       out Ready, Busy: Boolean; out Name, Title, Note: string; out MB: Integer): Boolean;
     procedure OpenVoiceSetupInBrowser;
+    { Settings > Voice, native: see BuildVoiceSettingsPanel }
+    procedure BuildVoiceSettingsPanel(AParent: TFmxObject);
+    procedure VoiceLoad;
+    procedure VoRequest(const Method, Path, Body: string;
+      const Done: TProc<Integer, string>);
+    procedure VoFitCard(Card: TLayout);
+    function VoNoteLabel(Card: TLayout): TLabel;
+    procedure VoSetNote(L: TLabel; const Text: string);
+    function VoRowButton(Row: TLayout; const Caption: string;
+      Handler: TNotifyEvent; Width: Single): TButton;
+    procedure VoFillReplicateVoices(const Keep: string);
+    procedure VoFillSherpaVoices(const Keep: string);
+    procedure VoTtsFill(Full: Boolean);
+    function VoTtsSays(St: TJSONObject): string;
+    procedure VoTtsPaint;
+    procedure VoTtsChange(Sender: TObject);
+    procedure VoTtsModelChange(Sender: TObject);
+    function VoTtsSaveBody: string;
+    procedure VoTtsSaveClick(Sender: TObject);
+    procedure VoTtsTestClick(Sender: TObject);
+    procedure VoTtsDownloadClick(Sender: TObject);
+    procedure VoTtsWatchIfBusy;
+    procedure VoTtsTimerTick(Sender: TObject);
+    procedure VoWyomingCheck(const Address, Kind: string;
+      const Done: TProc<Boolean, string, TArray<string>>);
+    procedure VoTtsWyCheckClick(Sender: TObject);
+    procedure VoSttFill(Full: Boolean);
+    procedure VoSttPaint;
+    procedure VoSttChange(Sender: TObject);
+    procedure VoSttSaveClick(Sender: TObject);
+    procedure VoSttDownloadClick(Sender: TObject);
+    procedure VoSttWatchIfBusy;
+    procedure VoSttTimerTick(Sender: TObject);
+    procedure VoSttWyCheckClick(Sender: TObject);
     procedure SpeechPlay(Audio: TMemoryStream; const Mime: string);
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
@@ -1372,6 +1428,8 @@ type
     procedure TokenClearClick(Sender: TObject);
     procedure TokenToggleClick(Sender: TObject);
     procedure SetSidebarVisible(Value: Boolean; Persist: Boolean);
+    function SessionsShown: Boolean;
+    procedure ShowSessionToggle;
     procedure ToggleSessionsClick(Sender: TObject);
     procedure SyncTemperatureTrackFromEdit;
     procedure UpdateLastAssistantTurn(const Text: string);
@@ -4474,6 +4532,7 @@ begin
   if FSessionToggleButton <> nil then
   begin
     FSessionToggleButton.Visible := True;
+    ShowSessionToggle;
     SetButtonWidth(FSessionToggleButton, ICON_BTN_W);
   end;
 
@@ -4529,7 +4588,7 @@ begin
     FSidebar.Visible := True;
     if FSessionSplitter <> nil then
     begin
-      FSessionSplitter.Visible := (not Compact) and FSidebarVisible;
+      FSessionSplitter.Visible := (not Compact) and SessionsShown;
       FSessionSplitter.Align := TAlignLayout.Left;
       FSessionSplitter.Width := 8;
     end;
@@ -4546,7 +4605,7 @@ begin
       SetControlPadding(FSidebar, GAP_S, GAP_S, GAP_S, GAP_S);
       if FTabControl <> nil then
         SetControlMargins(FTabControl, 0, 0, 0, 0);
-      if FSidebarVisible then
+      if SessionsShown then
         FSessionDrawer.ShowMaster
       else
         FSessionDrawer.HideMaster;
@@ -4556,7 +4615,7 @@ begin
       FSessionDrawer.Align := TAlignLayout.Left;
       FSessionDrawer.Mode := TMultiViewMode.Panel;
       SetControlPadding(FSidebar, 10, 10, GAP_S, 10);
-      if FSidebarVisible then
+      if SessionsShown then
       begin
         FSessionDrawer.Visible := True;
         FSessionDrawer.Width := FSessionDrawerWidth;
@@ -4574,7 +4633,7 @@ begin
   end;
 
   ChatW := W;
-  if (not Compact) and FSidebarVisible then
+  if (not Compact) and SessionsShown then
     ChatW := ChatW - FSessionDrawerWidth - 24;
   { docked, the column takes its width from the chat; floating, it does not }
   if (FDetailsPane <> nil) and FDetailsPane.Visible and
@@ -5137,7 +5196,7 @@ begin
   FSidebarVisible := Value;
   if FSessionDrawer <> nil then
   begin
-    if Value then
+    if SessionsShown then
       FSessionDrawer.ShowMaster
     else
       FSessionDrawer.HideMaster;
@@ -5155,6 +5214,10 @@ begin
         wider than the measure changes the margins and nothing else -- the
         bubbles are already the right width. Rebuilding every one of them to
         discover that is what made the toggle lag. }
+      { off Chat the transcript is not on screen: it is measured when the
+        Chat tab comes back, at the width it had, so nothing is rebuilt }
+      if not ActiveTabIs('Chat') then
+        Exit;
       PriorWidth := 0;
       if FChatFlow <> nil then
         PriorWidth := FChatFlow.Width;
@@ -5164,8 +5227,39 @@ begin
     end);
 end;
 
+function TMasterDetailForm.SessionsShown: Boolean;
+{ The sessions column belongs to the Chat tab, as the web UI's does: the
+  other tabs (Settings, Files, Workflows ...) get the whole width. Whether it
+  is open on Chat is still the user's choice, kept in FSidebarVisible. }
+begin
+  Result := FSidebarVisible and ActiveTabIs('Chat');
+end;
+
+procedure TMasterDetailForm.ShowSessionToggle;
+{ The toggle opens the sessions column, which is the Chat tab's, so off Chat
+  it is blanked out. It keeps its place: hidden, it took the logo and every
+  tab 40px to the left on each switch, and a click aimed at a tab landed on
+  its neighbour. }
+begin
+  if FSessionToggleButton = nil then
+    Exit;
+  FSessionToggleButton.Enabled := ActiveTabIs('Chat');
+  if FSessionToggleButton.Enabled then
+    FSessionToggleButton.Opacity := 1
+  else
+    FSessionToggleButton.Opacity := 0;
+end;
+
 procedure TMasterDetailForm.ToggleSessionsClick(Sender: TObject);
 begin
+  { a shortcut can reach this from another tab: there it opens the list
+    where it lives, on Chat }
+  if not ActiveTabIs('Chat') then
+  begin
+    SelectTabByText('Chat');
+    SetSidebarVisible(True, True);
+    Exit;
+  end;
   SetSidebarVisible(not FSidebarVisible, True);
 end;
 
@@ -5889,16 +5983,11 @@ begin
   SettingsTab.Text := 'Providers';
   BuildProviderSetupPanel(SettingsTab);
 
-  { Voice: its setup is the web UI's Voice step, the same one setup opens }
+  { Voice: reading aloud and dictation, as the web UI's voice setup has them }
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   SettingsTab.Text := 'Voice';
-  AddSettingsCard(SettingsTab, 'Voice',
-    'Which engine reads replies aloud (Speak) and writes down what you say (Mic): ' +
-    'a voice on this machine, a speech server, or a provider''s. Its pickers, ' +
-    'downloads and a test are in the web UI''s voice setup, on the gateway this ' +
-    'Studio is connected to.', Row);
-  AddCardButton(Row, 'Open voice setup', OnboardingVoiceOpenClick, True).Width := 140;
+  BuildVoiceSettingsPanel(SettingsTab);
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
@@ -7349,6 +7438,11 @@ end;
 
 procedure TMasterDetailForm.TabControlChange(Sender: TObject);
 begin
+  { the sessions column shows on Chat only; the layout pass opens or closes
+    it, and the toggle in the header goes with it }
+  if SameText(FLastActivatedTab, 'Chat') <> ActiveTabIs('Chat') then
+    SetSidebarVisible(FSidebarVisible, False);
+  ShowSessionToggle;
   UpdateNavButtons;
   UpdateFooterVisibility;
   { The pill said what the last tab did -- "skills loaded" over the Vault.
@@ -10928,6 +11022,9 @@ begin
   finally
     FSettingsNavSyncing := False;
   end;
+  { the Voice page shows what the gateway has now }
+  if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Voice') then
+    VoiceLoad;
 end;
 
 procedure TMasterDetailForm.BuildProviderSetupPanel(AParent: TFmxObject);
@@ -24937,6 +25034,7 @@ begin
   LoadModels;
   LoadSandboxStatus;
   FetchEndpoint('settings', 'GET', '/v1/status', '');
+  VoiceLoad;
   CheckFirstBootOnboarding;
 end;
 
@@ -27414,6 +27512,1620 @@ procedure TMasterDetailForm.OnboardingVoiceOpenClick(Sender: TObject);
 begin
   OpenVoiceSetupInBrowser;
   SetStatus('voice setup opened in the browser');
+end;
+
+(* ---- Settings > Voice, native ----------------------------------------
+   The web UI's voice setup (setup's Voice step and Settings > Voice) built
+   here: reading aloud (GET /v1/tts, POST /v1/tts/config, POST /v1/tts,
+   POST /v1/tts/model) and dictation (GET /v1/stt, POST /v1/stt/config,
+   POST /v1/stt/model), with POST /v1/voice/wyoming to ask a Wyoming server
+   what it offers. The last status each GET or POST answered is kept as
+   its JSON text (FVoTtsJson, FVoSttJson); a save sends only what differs
+   from it, as the web UI's obVoiceSave and obSttSave do, and a key typed
+   in is never put back into its box. *)
+
+const
+  VO_TTS_ENGINES: array[0..7] of string =
+    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'off');
+  VO_TTS_ENGINE_LABELS: array[0..7] of string =
+    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices',
+     'Replicate (MiniMax Speech or Qwen3-TTS)',
+     'Gemini (with the Gemini provider''s key)',
+     'OpenAI, or a speech server of your own',
+     'Kokoro or Piper (on the PasClaw machine)',
+     'A Wyoming server (wyoming-piper and the like)',
+     'Windows built-in voices (on the PasClaw machine)',
+     'Off');
+  VO_STT_ENGINES: array[0..6] of string =
+    ('auto', 'whisper', 'sherpa', 'wyoming', 'gemini', 'replicate', 'off');
+  VO_STT_ENGINE_LABELS: array[0..6] of string =
+    ('Automatic: a model downloaded here, else Replicate with a key, else Gemini',
+     'Whisper on this machine',
+     'Parakeet or Moonshine on this machine',
+     'A Wyoming server (wyoming-faster-whisper and the like)',
+     'Gemini (with the Gemini provider''s key)',
+     'Replicate (incredibly-fast-whisper)',
+     'Off');
+  VO_TEST_SENTENCE = 'Hello. This is the voice PasClaw will read replies with.';
+
+function VoParse(const Text: string): TJSONObject;
+{ the status JSON as an object, or nil; the caller frees it }
+var
+  V: TJSONValue;
+begin
+  Result := nil;
+  if Trim(Text) = '' then
+    Exit;
+  try
+    V := TJSONObject.ParseJSONValue(Text);
+  except
+    V := nil;
+  end;
+  if V is TJSONObject then
+    Result := TJSONObject(V)
+  else
+    V.Free;
+end;
+
+function VoStr(O: TJSONObject; const Name: string): string;
+var
+  V: TJSONValue;
+begin
+  Result := '';
+  if O = nil then
+    Exit;
+  V := O.GetValue(Name);
+  if (V <> nil) and not (V is TJSONNull) then
+    Result := V.Value;
+end;
+
+function VoBool(O: TJSONObject; const Name: string): Boolean;
+begin
+  Result := (O <> nil) and (O.GetValue(Name) is TJSONTrue);
+end;
+
+{ false only when the field is there and false: sherpa's platform_ok }
+function VoFalse(O: TJSONObject; const Name: string): Boolean;
+begin
+  Result := (O <> nil) and (O.GetValue(Name) is TJSONFalse);
+end;
+
+function VoObj(O: TJSONObject; const Name: string): TJSONObject;
+var
+  V: TJSONValue;
+begin
+  Result := nil;
+  if O = nil then
+    Exit;
+  V := O.GetValue(Name);
+  if V is TJSONObject then
+    Result := TJSONObject(V);
+end;
+
+function VoArr(O: TJSONObject; const Name: string): TJSONArray;
+var
+  V: TJSONValue;
+begin
+  Result := nil;
+  if O = nil then
+    Exit;
+  V := O.GetValue(Name);
+  if V is TJSONArray then
+    Result := TJSONArray(V);
+end;
+
+function VoInt(O: TJSONObject; const Name: string): Integer;
+begin
+  Result := StrToIntDef(VoStr(O, Name), 0);
+end;
+
+function VoMB(MB: Integer): string;
+begin
+  if MB >= 1000 then
+    Result := FormatFloat('0.0', MB / 1000) + ' GB'
+  else
+    Result := IntToStr(MB) + ' MB';
+end;
+
+function VoCap(const S: string): string;
+begin
+  Result := S;
+  if Result <> '' then
+    Result := UpperCase(Copy(Result, 1, 1)) + Copy(Result, 2, MaxInt);
+end;
+
+{ kokoro:af_heart -> "Kokoro - Heart (American, female)"; piper:amy -> "Piper - Amy" }
+function VoSherpaVoiceName(const Voice: string): string;
+var
+  Fam, Nm: string;
+  P: Integer;
+begin
+  P := Pos(':', Voice);
+  if P > 0 then
+  begin
+    Fam := Copy(Voice, 1, P - 1);
+    Nm := Copy(Voice, P + 1, MaxInt);
+  end
+  else
+  begin
+    Fam := Voice;
+    Nm := '';
+  end;
+  if (Fam = 'kokoro') and (Length(Nm) > 3) and CharInSet(Nm[1], ['a', 'b']) and
+     CharInSet(Nm[2], ['f', 'm']) and (Nm[3] = '_') then
+    Result := 'Kokoro - ' + VoCap(Copy(Nm, 4, MaxInt)) + ' (' +
+      IfThen(Nm[1] = 'a', 'American', 'British') + ', ' +
+      IfThen(Nm[2] = 'f', 'female', 'male') + ')'
+  else
+    Result := VoCap(Fam) + ' - ' + VoCap(Nm);
+end;
+
+{ what a sherpa-onnx download is doing, for the note under its picker }
+function VoSherpaNote(Sh, Item: TJSONObject): string;
+var
+  Dl: TJSONObject;
+begin
+  Dl := VoObj(Sh, 'download');
+  if VoBool(Dl, 'active') then
+    Result := 'Downloading ' + VoStr(Dl, 'item') + ': ' +
+      IfThen(VoStr(Dl, 'step') <> '', VoStr(Dl, 'step'), 'starting') + '...'
+  else if VoStr(Dl, 'error') <> '' then
+    Result := VoStr(Dl, 'error')
+  else if VoFalse(Sh, 'platform_ok') then
+    Result := 'sherpa-onnx has no build for the kind of computer PasClaw runs on.'
+  else if VoBool(Item, 'present') then
+    Result := 'Downloaded and ready.'
+  else if (Item <> nil) and not VoBool(Sh, 'runtime') then
+    Result := 'Not downloaded yet (the first download also fetches the sherpa-onnx programs, about 50 MB).'
+  else
+    Result := 'Not downloaded yet.';
+end;
+
+{ a closing full stop, unless the text has one (the gateway's reasons do) }
+function VoSentence(const S: string): string;
+begin
+  Result := TrimRight(S);
+  if (Result <> '') and not CharInSet(Result[Length(Result)], ['.', '!', '?']) then
+    Result := Result + '.';
+end;
+
+function VoFindItem(Sh: TJSONObject; const Name: string): TJSONObject;
+var
+  A: TJSONArray;
+  I: Integer;
+begin
+  Result := nil;
+  A := VoArr(Sh, 'items');
+  if (A = nil) or (Name = '') then
+    Exit;
+  for I := 0 to A.Count - 1 do
+    if (A.Items[I] is TJSONObject) and (VoStr(TJSONObject(A.Items[I]), 'name') = Name) then
+      Exit(TJSONObject(A.Items[I]));
+end;
+
+{ the gateway's "error", or what it answered }
+function VoErrorOf(Code: Integer; const Body: string): string;
+var
+  O: TJSONObject;
+begin
+  O := VoParse(Body);
+  try
+    Result := VoStr(O, 'error');
+  finally
+    O.Free;
+  end;
+  if Result = '' then
+  begin
+    if Code = 0 then
+      Result := Body
+    else
+      Result := Format('The gateway answered %d.', [Code]);
+  end;
+end;
+
+{ a picker's entries: what each one saves (TagString) and what it says }
+procedure VoFill(C: TComboBox; const Values, Labels: TArray<string>; const Keep: string);
+var
+  I, Sel: Integer;
+begin
+  C.Items.Clear;
+  Sel := -1;
+  for I := 0 to High(Values) do
+  begin
+    C.Items.Add(Labels[I]);
+    C.ListItems[C.Items.Count - 1].TagString := Values[I];
+    if Values[I] = Keep then
+      Sel := I;
+  end;
+  if (Sel < 0) and (C.Items.Count > 0) then
+    Sel := 0;
+  C.ItemIndex := Sel;
+end;
+
+function VoValue(C: TComboBox): string;
+var
+  P: Integer;
+begin
+  Result := '';
+  if (C = nil) or (C.ItemIndex < 0) or (C.ItemIndex >= C.Items.Count) then
+    Exit;
+  Result := C.ListItems[C.ItemIndex].TagString;
+  P := Pos(#9, Result);          { voice #9 the model it needs }
+  if P > 0 then
+    Result := Copy(Result, 1, P - 1);
+end;
+
+function VoExtra(C: TComboBox): string;
+var
+  P: Integer;
+begin
+  Result := '';
+  if (C = nil) or (C.ItemIndex < 0) or (C.ItemIndex >= C.Items.Count) then
+    Exit;
+  Result := C.ListItems[C.ItemIndex].TagString;
+  P := Pos(#9, Result);
+  if P > 0 then
+    Result := Copy(Result, P + 1, MaxInt)
+  else
+    Result := '';
+end;
+
+procedure VoSelect(C: TComboBox; const Value: string);
+var
+  I: Integer;
+begin
+  if VoValue(C) = Value then
+    Exit;
+  for I := 0 to C.Items.Count - 1 do
+    if (C.ListItems[I].TagString = Value) or
+       StartsStr(Value + #9, C.ListItems[I].TagString) then
+    begin
+      C.ItemIndex := I;
+      Exit;
+    end;
+end;
+
+function VoStrings(A: TJSONArray): TArray<string>;
+var
+  I: Integer;
+begin
+  SetLength(Result, 0);
+  if A = nil then
+    Exit;
+  SetLength(Result, A.Count);
+  for I := 0 to A.Count - 1 do
+    Result[I] := A.Items[I].Value;
+end;
+
+procedure TMasterDetailForm.VoFitCard(Card: TLayout);
+(* A card as tall as the rows it shows: hidden rows take no room. The rows
+   are also put back in the order they were made: FMX lays Top-aligned
+   rows out by Position.Y, and a hidden row keeps the Y it had, so one
+   shown again landed under the Save button (see RestackTopRows). *)
+var
+  I: Integer;
+  C: TControl;
+  H, Y: Single;
+begin
+  if Card = nil then
+    Exit;
+  H := Card.Padding.Top + Card.Padding.Bottom;
+  Y := Card.Padding.Top;
+  Card.BeginUpdate;
+  try
+    for I := 0 to Card.ChildrenCount - 1 do
+    begin
+      if not (Card.Children[I] is TControl) then
+        Continue;
+      C := TControl(Card.Children[I]);
+      if C.Align <> TAlignLayout.Top then
+        Continue;
+      if C.Visible then
+      begin
+        C.Position.Y := Y + C.Margins.Top;
+        Y := Y + C.Height + C.Margins.Top + C.Margins.Bottom;
+        H := H + C.Height + C.Margins.Top + C.Margins.Bottom;
+      end
+      else
+        C.Position.Y := Y + 0.5;
+    end;
+    Card.Height := H;
+  finally
+    Card.EndUpdate;
+  end;
+end;
+
+function TMasterDetailForm.VoNoteLabel(Card: TLayout): TLabel;
+{ a muted, wrapping line under a card's rows, on the inputs' edge }
+begin
+  Result := TLabel.Create(Self);
+  Result.Parent := Card;
+  StackTop(Result);
+  Result.Align := TAlignLayout.Top;
+  Result.WordWrap := True;
+  Result.Height := ROW_TEXT;
+  Result.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(Result, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(Result, FORM_LABEL_W + GAP_M, 0, 0, GAP_XS);
+end;
+
+procedure TMasterDetailForm.VoSetNote(L: TLabel; const Text: string);
+var
+  PerLine: Integer;
+begin
+  if L = nil then
+    Exit;
+  L.Text := Text;
+  L.Visible := Text <> '';
+  { a line per what fits across the card, at about seven pixels a character }
+  PerLine := 90;
+  if (L.ParentControl <> nil) and (L.ParentControl.Width > FORM_LABEL_W + 300) then
+    PerLine := Trunc((L.ParentControl.Width - FORM_LABEL_W - GAP_M * 4) / 7);
+  L.Height := ROW_TEXT * (1 + Length(Text) div PerLine);
+end;
+
+function TMasterDetailForm.VoRowButton(Row: TLayout; const Caption: string;
+  Handler: TNotifyEvent; Width: Single): TButton;
+{ a button after the input on a form row }
+begin
+  Result := TButton.Create(Self);
+  Result.Parent := Row;
+  Result.Position.X := 100000 + Row.ChildrenCount;
+  Result.Align := TAlignLayout.Left;
+  Result.Width := Width;
+  Result.Text := Caption;
+  Result.OnClick := Handler;
+  SetControlMargins(Result, GAP_S, (ROW_FORM - H_INPUT) / 2, 0, (ROW_FORM - H_INPUT) / 2);
+  StyleButton(Result, False);
+end;
+
+procedure TMasterDetailForm.BuildVoiceSettingsPanel(AParent: TFmxObject);
+var
+  Page: TVertScrollBox;
+  Card, Row: TLayout;
+  Desc: TLabel;
+  Btn: TButton;
+  I: Integer;
+  Vals, Labs: TArray<string>;
+
+  function NewCard(const Title, Text: string): TLayout;
+  begin
+    Result := TLayout.Create(Self);
+    Result.Parent := Page;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    SetControlMargins(Result, 0, 0, 0, GAP_M);
+    SetControlPadding(Result, GAP_M, GAP_M, GAP_M, GAP_M);
+    AddPanelChrome(Result, False);
+    AddSectionHeader(Result, Title);
+    Desc := TLabel.Create(Self);
+    Desc.Parent := Result;
+    StackTop(Desc);
+    Desc.Align := TAlignLayout.Top;
+    Desc.WordWrap := True;
+    Desc.Text := Text;
+    Desc.Height := ROW_TEXT * (1 + Length(Text) div 150);
+    StyleLabel(Desc, UI_MUTED, TXT_BODY, False);
+    SetControlMargins(Desc, 0, 0, 0, GAP_S);
+  end;
+
+  function NewCombo: TComboBox;
+  begin
+    Result := TComboBox.Create(Self);
+    Result.DropDownCount := 14;
+  end;
+
+  function NewEdit(const Prompt: string; Secret: Boolean): TEdit;
+  begin
+    Result := TEdit.Create(Self);
+    Result.TextPrompt := Prompt;
+    Result.Password := Secret;
+  end;
+
+  function ActionRow(C: TLayout): TLayout;
+  begin
+    Result := TLayout.Create(Self);
+    Result.Parent := C;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Height := ROW_BAR;
+    SetControlMargins(Result, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
+  end;
+
+begin
+  Page := TVertScrollBox.Create(Self);
+  Page.Parent := AParent;
+  Page.Align := TAlignLayout.Client;
+  Page.OnApplyStyleLookup := ClearStyleFrame;
+
+  { ---- reading aloud ---- }
+  Card := NewCard('Reading aloud',
+    'What the Speak button on a reply uses. Saved on the gateway, for every ' +
+    'client, and in use at once. The text read aloud is sent to the engine chosen ' +
+    '(none is for a voice on the PasClaw machine).');
+  FVoTtsCard := Card;
+
+  FVoTtsEngine := NewCombo;
+  SetLength(Vals, Length(VO_TTS_ENGINES));
+  SetLength(Labs, Length(VO_TTS_ENGINES));
+  for I := 0 to High(VO_TTS_ENGINES) do
+  begin
+    Vals[I] := VO_TTS_ENGINES[I];
+    Labs[I] := VO_TTS_ENGINE_LABELS[I];
+  end;
+  VoFill(FVoTtsEngine, Vals, Labs, 'auto');
+  FVoTtsEngine.OnChange := VoTtsChange;
+  AddFormRow(Card, 'Voice engine', FVoTtsEngine, 520);
+
+  FVoRModel := NewCombo;
+  VoFill(FVoRModel, ['', 'qwen3-tts'],
+    ['MiniMax Speech 2.8 Turbo', 'Qwen3-TTS (10 languages)'], '');
+  FVoRModel.OnChange := VoTtsModelChange;
+  FVoRModelRow := AddFormRow(Card, 'Replicate model', FVoRModel, 280);
+
+  FVoRVia := NewCombo;
+  VoFill(FVoRVia, ['', 'key', 'mcp'],
+    ['Automatic: an API key when there is one, else the Replicate MCP server',
+     'An API key', 'The Replicate MCP server PasClaw is signed in to'], '');
+  FVoRVia.OnChange := VoTtsChange;
+  FVoRViaRow := AddFormRow(Card, 'Connect with', FVoRVia, 520);
+
+  FVoRKey := NewEdit('r8_...', True);
+  FVoRKey.OnChangeTracking := VoTtsChange;
+  FVoRKeyRow := AddFormRow(Card, 'Replicate API key', FVoRKey);
+
+  FVoRVoice := NewCombo;
+  FVoRVoiceRow := AddFormRow(Card, 'Voice', FVoRVoice, 280);
+
+  FVoGVoice := NewCombo;
+  FVoGVoiceRow := AddFormRow(Card, 'Gemini voice', FVoGVoice, 280);
+
+  FVoOBase := NewEdit('leave empty for OpenAI itself; or http://host:port/v1', False);
+  FVoOBase.OnChangeTracking := VoTtsChange;
+  FVoOBaseRow := AddFormRow(Card, 'Speech server', FVoOBase);
+  FVoOKey := NewEdit('only when the server wants one', True);
+  FVoOKeyRow := AddFormRow(Card, 'Its API key', FVoOKey);
+  FVoOModel := NewEdit('', False);
+  FVoOModelRow := AddFormRow(Card, 'Model', FVoOModel, 280);
+  FVoOVoice := NewEdit('', False);
+  FVoOVoiceRow := AddFormRow(Card, 'Voice', FVoOVoice, 280);
+
+  FVoSVoice := NewCombo;
+  FVoSVoice.OnChange := VoTtsChange;
+  FVoSVoiceRow := AddFormRow(Card, 'Voice', FVoSVoice, 360);
+  FVoSGetBtn := VoRowButton(FVoSVoiceRow, 'Download', VoTtsDownloadClick, 170);
+
+  FVoTWy := NewEdit('host:10200', False);
+  FVoTWyRow := AddFormRow(Card, 'Wyoming server', FVoTWy, 280);
+  VoRowButton(FVoTWyRow, 'Check and list its voices', VoTtsWyCheckClick, 190);
+  FVoTWyVoice := NewCombo;
+  VoFill(FVoTWyVoice, [''], ['The server''s own default'], '');
+  FVoTWyVoiceRow := AddFormRow(Card, 'Voice', FVoTWyVoice, 280);
+
+  FVoWinVoice := NewCombo;
+  FVoWinVoiceRow := AddFormRow(Card, 'Windows voice', FVoWinVoice, 360);
+
+  FVoTtsHint := VoNoteLabel(Card);
+  FVoTtsStatus := VoNoteLabel(Card);
+  StyleLabel(FVoTtsStatus, UI_CHROME_TEXT, TXT_BODY, False);
+
+  Row := ActionRow(Card);
+  Btn := AddCardButton(Row, 'Save', VoTtsSaveClick, True);
+  FVoTestBtn := AddCardButton(Row, 'Test', VoTtsTestClick);
+  FVoTestBtn.Hint := 'Saves what changed, then reads a sentence aloud with it.';
+  FVoTestBtn.ShowHint := True;
+  Btn.Hint := 'Saves what changed to the gateway''s config.json.';
+  Btn.ShowHint := True;
+
+  { ---- dictation ---- }
+  Card := NewCard('Dictation',
+    'What the Mic button in the message box uses. Whisper, Parakeet and Moonshine ' +
+    'run on the PasClaw machine, so the recording stays there; each needs its model ' +
+    'downloaded once. Gemini and Replicate are sent the recording.');
+  FVoSttCard := Card;
+
+  FVoSttEngine := NewCombo;
+  SetLength(Vals, Length(VO_STT_ENGINES));
+  SetLength(Labs, Length(VO_STT_ENGINES));
+  for I := 0 to High(VO_STT_ENGINES) do
+  begin
+    Vals[I] := VO_STT_ENGINES[I];
+    Labs[I] := VO_STT_ENGINE_LABELS[I];
+  end;
+  VoFill(FVoSttEngine, Vals, Labs, 'auto');
+  FVoSttEngine.OnChange := VoSttChange;
+  AddFormRow(Card, 'Speech to text', FVoSttEngine, 520);
+
+  FVoWModel := NewCombo;
+  FVoWModel.OnChange := VoSttChange;
+  FVoWModelRow := AddFormRow(Card, 'Whisper model', FVoWModel, 360);
+  FVoWGetBtn := VoRowButton(FVoWModelRow, 'Download this model', VoSttDownloadClick, 170);
+  FVoWGetBtn.Tag := 0;
+
+  FVoSModel := NewCombo;
+  FVoSModel.OnChange := VoSttChange;
+  FVoSModelRow := AddFormRow(Card, 'Model', FVoSModel, 360);
+  FVoSMGetBtn := VoRowButton(FVoSModelRow, 'Download this model', VoSttDownloadClick, 170);
+  FVoSMGetBtn.Tag := 1;
+
+  FVoSWy := NewEdit('host:10300', False);
+  FVoSWyRow := AddFormRow(Card, 'Wyoming server', FVoSWy, 280);
+  VoRowButton(FVoSWyRow, 'Check the server', VoSttWyCheckClick, 150);
+
+  FVoLang := NewEdit('blank is English; en, de, es...', False);
+  FVoLangRow := AddFormRow(Card, 'Spoken language', FVoLang, 280);
+
+  FVoSttHint := VoNoteLabel(Card);
+  FVoSttStatus := VoNoteLabel(Card);
+  StyleLabel(FVoSttStatus, UI_CHROME_TEXT, TXT_BODY, False);
+
+  Row := ActionRow(Card);
+  AddCardButton(Row, 'Save', VoSttSaveClick, True);
+
+  { ---- the rest, in the web UI ---- }
+  AddSettingsCard(Page, 'More',
+    'The live conversation, the Gemini speech models and the rest are in the web ' +
+    'UI''s Settings > Voice, on the gateway this Studio is connected to.', Row);
+  AddCardButton(Row, 'Open the web voice setup', OnboardingVoiceOpenClick).Width := 200;
+
+  VoSetNote(FVoTtsStatus, 'Not loaded yet: Connect, or open this page again.');
+  VoSetNote(FVoSttStatus, '');
+  VoTtsPaint;
+  VoSttPaint;
+end;
+
+procedure TMasterDetailForm.VoRequest(const Method, Path, Body: string;
+  const Done: TProc<Integer, string>);
+{ one call to the gateway off the UI thread; Done runs on it, with the
+  status (0 when there was no answer, the body then being why) }
+var
+  Base, Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text: string;
+    begin
+      Code := 0;
+      try
+        Text := HttpText(Base, Token, '', Method, Path, Body, 'application/json',
+          'application/json', Code);
+      except
+        on E: Exception do
+        begin
+          Code := 0;
+          Text := E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          Done(Code, Text);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLoad;
+{ what the gateway has: both statuses, and every picker filled from them }
+var
+  Seq: Integer;
+begin
+  if FVoTtsEngine = nil then
+    Exit;
+  Inc(FVoLoadSeq);
+  Seq := FVoLoadSeq;
+  FVoTtsMsg := 'Loading...';
+  VoTtsPaint;
+  VoRequest('GET', '/v1/tts', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Seq <> FVoLoadSeq then
+        Exit;
+      if IsHttpOk(Code) then
+      begin
+        FVoTtsJson := Text;
+        FVoTtsMsg := '';
+        VoTtsFill(True);
+        VoTtsWatchIfBusy;
+      end
+      else
+      begin
+        FVoTtsMsg := 'Could not read the voice settings: ' + VoErrorOf(Code, Text);
+        VoTtsPaint;
+      end;
+    end);
+  VoRequest('GET', '/v1/stt', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Seq <> FVoLoadSeq then
+        Exit;
+      if IsHttpOk(Code) then
+      begin
+        FVoSttJson := Text;
+        FVoSttMsg := '';
+        VoSttFill(True);
+        VoSttWatchIfBusy;
+      end
+      else
+      begin
+        FVoSttMsg := 'Could not read the dictation settings: ' + VoErrorOf(Code, Text);
+        VoSttPaint;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoFillReplicateVoices(const Keep: string);
+{ the voices of the Replicate model picked: MiniMax's, or Qwen3-TTS's speakers }
+var
+  St: TJSONObject;
+  Qwen: Boolean;
+  Names, Labs: TArray<string>;
+  I: Integer;
+  Found: Boolean;
+begin
+  St := VoParse(FVoTtsJson);
+  try
+    Qwen := VoValue(FVoRModel) = 'qwen3-tts';
+    if Qwen then
+      Names := VoStrings(VoArr(St, 'qwen_voices'))
+    else
+      Names := VoStrings(VoArr(St, 'voices'));
+    if (Keep <> '') and not Qwen then
+    begin
+      Found := False;
+      for I := 0 to High(Names) do
+        if Names[I] = Keep then
+          Found := True;
+      if not Found then
+        Names := [Keep] + Names;
+    end;
+    SetLength(Labs, Length(Names));
+    for I := 0 to High(Names) do
+      Labs[I] := StringReplace(Names[I], '_', ' ', [rfReplaceAll]);
+    VoFill(FVoRVoice, Names, Labs, Keep);
+  finally
+    St.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.VoFillSherpaVoices(const Keep: string);
+var
+  St, Sh, It, V: TJSONObject;
+  A: TJSONArray;
+  Vals, Labs: TArray<string>;
+  I: Integer;
+  Voice, Item: string;
+begin
+  St := VoParse(FVoTtsJson);
+  try
+    Sh := VoObj(St, 'sherpa');
+    A := VoArr(St, 'sherpa_voices');
+    SetLength(Vals, 0);
+    SetLength(Labs, 0);
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          V := TJSONObject(A.Items[I]);
+          Voice := VoStr(V, 'voice');
+          Item := VoStr(V, 'item');
+          It := VoFindItem(Sh, Item);
+          Vals := Vals + [Voice + #9 + Item];
+          if VoBool(It, 'present') then
+            Labs := Labs + [VoSherpaVoiceName(Voice)]
+          else
+            Labs := Labs + [VoSherpaVoiceName(Voice) + ' - download ' + VoMB(VoInt(It, 'mb'))];
+        end;
+    VoFill(FVoSVoice, Vals, Labs, '');
+    VoSelect(FVoSVoice, Keep);
+  finally
+    St.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.VoTtsFill(Full: Boolean);
+{ Full: every box as the gateway has it (after a load or a save). Else
+  the lists only, each keeping what is picked (a download moved on). }
+var
+  St: TJSONObject;
+  Names: TArray<string>;
+  Keep: string;
+begin
+  St := VoParse(FVoTtsJson);
+  FVoFilling := True;
+  try
+    if Full then
+    begin
+      VoSelect(FVoTtsEngine, IfThen(VoStr(St, 'setting') <> '', VoStr(St, 'setting'), 'auto'));
+      VoSelect(FVoRModel, VoStr(St, 'replicate_model'));
+      VoSelect(FVoRVia, VoStr(St, 'replicate_via'));
+      FVoRKey.Text := '';
+      FVoOBase.Text := VoStr(St, 'openai_base_url');
+      FVoOKey.Text := '';
+      FVoOModel.Text := VoStr(St, 'openai_model');
+      FVoOVoice.Text := VoStr(St, 'openai_voice');
+      FVoTWy.Text := VoStr(St, 'wyoming');
+      FVoTtsWyNote := '';
+      if VoStr(St, 'wyoming_voice') <> '' then
+        VoFill(FVoTWyVoice, ['', VoStr(St, 'wyoming_voice')],
+          ['The server''s own default', VoStr(St, 'wyoming_voice')], VoStr(St, 'wyoming_voice'))
+      else
+        VoFill(FVoTWyVoice, [''], ['The server''s own default'], '');
+    end;
+    if Full then Keep := VoStr(St, 'replicate_voice') else Keep := VoValue(FVoRVoice);
+    VoFillReplicateVoices(Keep);
+    Names := VoStrings(VoArr(St, 'gemini_voices'));
+    if Full then Keep := VoStr(St, 'gemini_voice') else Keep := VoValue(FVoGVoice);
+    VoFill(FVoGVoice, Names, Names, Keep);
+    Names := VoStrings(VoArr(St, 'windows_voices'));
+    if Full then Keep := VoStr(St, 'windows_voice') else Keep := VoValue(FVoWinVoice);
+    VoFill(FVoWinVoice, Names, Names, Keep);
+    if Full or (FVoSVoice.ItemIndex < 0) then
+    begin
+      { the voice the user chose (sherpa_voice_setting), even one not yet
+        downloaded; sherpa_voice is the one that would speak now, a
+        downloaded stand-in, and filling the box with it would point
+        Download at another model and let the next Save overwrite the
+        choice }
+      Keep := VoStr(St, 'sherpa_voice_setting');
+      if Keep = '' then Keep := VoStr(St, 'sherpa_voice');
+      if Keep = '' then Keep := 'kokoro:af_heart';
+    end
+    else
+      Keep := VoValue(FVoSVoice);
+    VoFillSherpaVoices(Keep);
+  finally
+    FVoFilling := False;
+    St.Free;
+  end;
+  VoTtsPaint;
+end;
+
+function TMasterDetailForm.VoTtsSays(St: TJSONObject): string;
+{ the engine in use, in words (the web UI's obVoiceSays) }
+var
+  Eng: string;
+begin
+  Eng := VoStr(St, 'engine');
+  if Eng = 'windows' then
+    Result := 'Windows voice ' + VoStr(St, 'voice')
+  else if Eng = 'sherpa' then
+    Result := VoSherpaVoiceName(VoStr(St, 'voice')) + ', on the PasClaw machine'
+  else if Eng = 'wyoming' then
+    Result := 'the Wyoming server at ' + VoStr(St, 'wyoming')
+  else if Eng = 'gemini' then
+    Result := 'Gemini, voice ' + VoStr(St, 'voice')
+  else if Eng = 'openai' then
+    Result := IfThen(VoStr(St, 'openai_base_url') <> '',
+      'the speech server at ' + VoStr(St, 'openai_base_url'), 'OpenAI') +
+      ', voice ' + VoStr(St, 'voice')
+  else if VoStr(St, 'replicate_model') = 'qwen3-tts' then
+    Result := 'Replicate (Qwen3-TTS), voice ' + StringReplace(VoStr(St, 'voice'), '_', ' ', [rfReplaceAll])
+  else
+    Result := 'Replicate, voice ' + StringReplace(VoStr(St, 'voice'), '_', ' ', [rfReplaceAll]);
+end;
+
+procedure TMasterDetailForm.VoTtsPaint;
+{ which rows the engine picked needs (the web UI's obVoicePaint), the note
+  that goes with them, and what is in use }
+var
+  St, Sh, Sit: TJSONObject;
+  Eng, RVia, Hint, Line: string;
+  Off, Local, Win, RepRows: Boolean;
+begin
+  if FVoTtsEngine = nil then
+    Exit;
+  St := VoParse(FVoTtsJson);
+  try
+    Eng := VoValue(FVoTtsEngine);
+    Off := Eng = 'off';
+    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai');
+    (* Windows voices speak when chosen, or on Automatic with no key where
+       the PasClaw machine has them *)
+    Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
+      (Trim(FVoRKey.Text) = '') and VoBool(St, 'windows_available') and
+      (VoStr(St, 'engine') = 'windows'));
+    RVia := VoValue(FVoRVia);
+    RepRows := not (Off or (Eng = 'windows') or Local or Win);
+    FVoRModelRow.Visible := RepRows;
+    FVoRViaRow.Visible := RepRows;
+    FVoRKeyRow.Visible := not (Off or (Eng = 'windows') or Local or (RVia = 'mcp'));
+    FVoRVoiceRow.Visible := not (Off or Win or Local);
+    FVoGVoiceRow.Visible := Eng = 'gemini';
+    FVoOBaseRow.Visible := Eng = 'openai';
+    FVoOKeyRow.Visible := Eng = 'openai';
+    FVoOModelRow.Visible := Eng = 'openai';
+    FVoOVoiceRow.Visible := Eng = 'openai';
+    FVoSVoiceRow.Visible := Eng = 'sherpa';
+    FVoTWyRow.Visible := Eng = 'wyoming';
+    FVoTWyVoiceRow.Visible := Eng = 'wyoming';
+    FVoWinVoiceRow.Visible := Win and VoBool(St, 'windows_available');
+    FVoTestBtn.Visible := not Off;
+
+    Sh := VoObj(St, 'sherpa');
+    Sit := VoFindItem(Sh, VoExtra(FVoSVoice));
+    FVoSGetBtn.Visible := (Sit <> nil) and not VoBool(Sit, 'present') and
+      not VoBool(VoObj(Sh, 'download'), 'active') and not VoFalse(Sh, 'platform_ok');
+    if Sit <> nil then
+      FVoSGetBtn.Text := 'Download (' + VoMB(VoInt(Sit, 'mb')) + ')'
+    else
+      FVoSGetBtn.Text := 'Download';
+
+    if VoBool(St, 'has_key') then
+      FVoRKey.TextPrompt := 'leave empty to keep the key in use'
+    else
+      FVoRKey.TextPrompt := 'r8_...';
+    if VoBool(St, 'openai_has_key') then
+      FVoOKey.TextPrompt := 'leave empty to keep the key in use'
+    else
+      FVoOKey.TextPrompt := 'only when the server wants one';
+
+    Hint := '';
+    if Off then
+      Hint := ''
+    else if (Eng = 'windows') and not VoBool(St, 'windows_available') then
+      Hint := 'This PasClaw machine has no Windows voices: they are only there when PasClaw runs on Windows.'
+    else if Win then
+      Hint := 'Spoken by Windows on the PasClaw machine: no key, and nothing is sent anywhere.'
+    else if Eng = 'gemini' then
+    begin
+      if VoBool(St, 'has_gemini') then
+        Hint := 'Uses the API key of the Gemini provider PasClaw is set up with. Speech is billed there.'
+      else
+        Hint := 'PasClaw has no Gemini provider with a key yet: add one under Providers.';
+    end
+    else if Eng = 'openai' then
+    begin
+      if Trim(FVoOBase.Text) <> '' then
+        Hint := 'Any server that answers POST /audio/speech the way OpenAI does.'
+      else if VoBool(St, 'has_openai') then
+        Hint := 'Uses the API key of the OpenAI provider PasClaw is set up with.' +
+          IfThen(VoBool(St, 'openai_has_key'), ' A key saved here is used instead.', '')
+      else if VoBool(St, 'openai_has_key') then
+        Hint := 'Uses the key saved here.'
+      else
+        Hint := 'PasClaw has no OpenAI provider with a key: add one under Providers, or give a server''s address here.';
+    end
+    else if Eng = 'sherpa' then
+      Hint := VoSherpaNote(Sh, Sit)
+    else if Eng = 'wyoming' then
+      Hint := FVoTtsWyNote
+    else
+    begin
+      { Replicate, or Automatic reaching it }
+      if VoBool(St, 'replicate_mcp') then
+      begin
+        if RVia = 'key' then
+          Hint := 'A Replicate MCP server is connected too, and is not used with this choice.'
+        else
+          Hint := 'A Replicate MCP server is connected and signed in: speech can run through it, with no API key.';
+      end
+      else if RVia = 'mcp' then
+        Hint := 'No Replicate MCP server is connected and signed in yet: add Replicate in the MCP tab and sign in.'
+      else
+        Hint := 'No Replicate MCP server is connected. With one signed in (MCP tab), no API key is needed.';
+      if RVia <> 'mcp' then
+      begin
+        if VoStr(St, 'key_source') = 'config.json' then
+          Hint := Hint + ' A key is saved in config.json.'
+        else if VoStr(St, 'key_source') = 'mcp:replicate' then
+          Hint := Hint + ' No key: Replicate is reached through its MCP server. A key saved here is used instead.'
+        else if VoBool(St, 'has_key') then
+          Hint := Hint + ' Using the key in REPLICATE_API_TOKEN. One saved here is used instead.'
+        else
+          Hint := Hint + ' A key is from replicate.com/account/api-tokens.';
+      end;
+    end;
+    VoSetNote(FVoTtsHint, Hint);
+
+    if St = nil then
+      Line := ''
+    else if VoStr(St, 'setting') = 'off' then
+      Line := 'Reading aloud is off.'
+    else if VoBool(St, 'available') then
+    begin
+      Line := 'In use: ' + VoTtsSays(St) + '. ';
+      if VoStr(St, 'sends_to') <> '' then
+        Line := Line + 'What is read aloud is sent to ' + VoStr(St, 'sends_to') + '.'
+      else
+        Line := Line + 'Spoken on the PasClaw machine: nothing is sent anywhere.';
+    end
+    else
+      Line := VoSentence('Not available yet: ' + IfThen(VoStr(St, 'reason') <> '', VoStr(St, 'reason'), 'no key'));
+    if FVoTtsMsg <> '' then
+      Line := Trim(Line + ' ' + FVoTtsMsg);
+    if Line <> '' then
+      VoSetNote(FVoTtsStatus, Line);
+  finally
+    St.Free;
+  end;
+  VoFitCard(FVoTtsCard);
+end;
+
+procedure TMasterDetailForm.VoTtsChange(Sender: TObject);
+begin
+  if FVoFilling then
+    Exit;
+  FVoTtsMsg := '';     { what the last save or test said is about the old choice }
+  VoTtsPaint;
+end;
+
+procedure TMasterDetailForm.VoTtsModelChange(Sender: TObject);
+begin
+  if FVoFilling then
+    Exit;
+  FVoTtsMsg := '';
+  VoFillReplicateVoices('');
+  VoTtsPaint;
+end;
+
+function TMasterDetailForm.VoTtsSaveBody: string;
+{ what differs from what GET /v1/tts reported, as POST /v1/tts/config
+  takes it; '' when nothing does (the web UI's obVoiceSave) }
+var
+  St, B: TJSONObject;
+  Engine, Voice, Key, WVoice, RVia, S: string;
+  Local: Boolean;
+begin
+  Result := '';
+  St := VoParse(FVoTtsJson);
+  B := TJSONObject.Create;
+  try
+    Engine := VoValue(FVoTtsEngine);
+    Voice := VoValue(FVoRVoice);
+    Key := Trim(FVoRKey.Text);
+    WVoice := VoValue(FVoWinVoice);
+    RVia := VoValue(FVoRVia);
+    if Engine <> IfThen(VoStr(St, 'setting') <> '', VoStr(St, 'setting'), 'auto') then
+      B.AddPair('engine', Engine);
+    if Engine <> 'off' then
+    begin
+      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai');
+      if (Engine <> 'windows') and not Local then
+      begin
+        if (Voice <> '') and (Voice <> VoStr(St, 'replicate_voice')) then
+          B.AddPair('voice', Voice);
+        if (Key <> '') and (RVia <> 'mcp') then
+          B.AddPair('replicate_api_key', Key);
+        if RVia <> VoStr(St, 'replicate_via') then
+          B.AddPair('replicate_via', RVia);
+        if VoValue(FVoRModel) <> VoStr(St, 'replicate_model') then
+        begin
+          B.AddPair('replicate_model', VoValue(FVoRModel));
+          { the voice belongs to the model }
+          if (Voice <> '') and (B.GetValue('voice') = nil) then
+            B.AddPair('voice', Voice);
+        end;
+      end;
+      if (Engine = 'sherpa') and (VoValue(FVoSVoice) <> VoStr(St, 'sherpa_voice_setting')) then
+        B.AddPair('sherpa_voice', VoValue(FVoSVoice));
+      if (Engine = 'gemini') and (VoValue(FVoGVoice) <> '') and
+         (VoValue(FVoGVoice) <> VoStr(St, 'gemini_voice')) then
+        B.AddPair('gemini_voice', VoValue(FVoGVoice));
+      if Engine = 'openai' then
+      begin
+        S := Trim(FVoOBase.Text);
+        if S <> VoStr(St, 'openai_base_url') then B.AddPair('openai_base_url', S);
+        S := Trim(FVoOKey.Text);
+        if S <> '' then B.AddPair('openai_api_key', S);
+        S := Trim(FVoOModel.Text);
+        if S <> VoStr(St, 'openai_model') then B.AddPair('openai_model', S);
+        S := Trim(FVoOVoice.Text);
+        if S <> VoStr(St, 'openai_voice') then B.AddPair('openai_voice', S);
+      end;
+      if Engine = 'wyoming' then
+      begin
+        S := Trim(FVoTWy.Text);
+        if S <> VoStr(St, 'wyoming') then B.AddPair('wyoming', S);
+        if VoValue(FVoTWyVoice) <> VoStr(St, 'wyoming_voice') then
+          B.AddPair('wyoming_voice', VoValue(FVoTWyVoice));
+      end;
+      if FVoWinVoiceRow.Visible and (WVoice <> '') and (WVoice <> VoStr(St, 'windows_voice')) then
+        B.AddPair('windows_voice', WVoice);
+    end;
+    if B.Count > 0 then
+      Result := B.ToJSON;
+  finally
+    B.Free;
+    St.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.VoTtsSaveClick(Sender: TObject);
+var
+  Body: string;
+begin
+  Body := VoTtsSaveBody;
+  if Body = '' then
+  begin
+    FVoTtsMsg := 'Nothing changed.';
+    VoTtsPaint;
+    Exit;
+  end;
+  FVoTtsMsg := 'Saving...';
+  VoTtsPaint;
+  VoRequest('POST', '/v1/tts/config', Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+      begin
+        FVoTtsJson := Text;
+        FVoTtsMsg := 'Saved.';
+        VoTtsFill(True);
+        SetStatus('reading aloud saved');
+      end
+      else
+      begin
+        FVoTtsMsg := 'Not saved: ' + VoErrorOf(Code, Text);
+        VoTtsPaint;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoTtsTestClick(Sender: TObject);
+{ save what changed, then read a sentence aloud with it (POST /v1/tts)
+  and play it the way Speak does }
+var
+  Base, Token, Body: string;
+begin
+  Body := VoTtsSaveBody;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FVoTestBtn.Enabled := False;
+  FVoTtsMsg := 'Asking the voice engine...';
+  VoTtsPaint;
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      Headers: TNetHeaders;
+      Req, ErrText: TStringStream;
+      Mem: TMemoryStream;
+      Resp: IHTTPResponse;
+      J: TJSONObject;
+      Code: Integer;
+      NewJson, Err, Mime, Raw: string;
+    begin
+      NewJson := '';
+      Err := '';
+      Mime := '';
+      Mem := TMemoryStream.Create;
+      try
+        if Body <> '' then
+        begin
+          Raw := HttpText(Base, Token, '', 'POST', '/v1/tts/config', Body,
+            'application/json', 'application/json', Code);
+          if IsHttpOk(Code) then
+            NewJson := Raw
+          else
+            Err := 'Not saved: ' + VoErrorOf(Code, Raw);
+        end;
+        if Err = '' then
+        begin
+          Headers := nil;
+          AddHeader(Headers, 'Accept', 'audio/*, application/json');
+          AddHeader(Headers, 'Content-Type', 'application/json');
+          if Token <> '' then
+            AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+          J := TJSONObject.Create;
+          try
+            J.AddPair('text', VO_TEST_SENTENCE);
+            Req := TStringStream.Create(J.ToJSON, TEncoding.UTF8);
+          finally
+            J.Free;
+          end;
+          Client := THTTPClient.Create;
+          try
+            Client.ConnectionTimeout := 10000;
+            Client.ResponseTimeout := 120000;
+            Resp := Client.Post(ComposeUrl(Base, '/v1/tts'), Req, Mem, Headers);
+            Mime := Resp.MimeType;
+            if not IsHttpOk(Resp.StatusCode) then
+            begin
+              Mem.Position := 0;
+              ErrText := TStringStream.Create('', TEncoding.UTF8);
+              try
+                ErrText.CopyFrom(Mem, 0);
+                Err := VoErrorOf(Resp.StatusCode, ErrText.DataString);
+              finally
+                ErrText.Free;
+              end;
+            end;
+          finally
+            Client.Free;
+            Req.Free;
+          end;
+        end;
+      except
+        on E: Exception do
+          Err := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          try
+            FVoTestBtn.Enabled := True;
+            if NewJson <> '' then
+            begin
+              FVoTtsJson := NewJson;
+              VoTtsFill(True);
+            end;
+            if Err = '' then
+            try
+              SpeechStop;
+              FSpeaking := True;
+              FSpeakTurn := -1;
+              Mem.Position := 0;
+              SpeechPlay(Mem, Mime);
+              FVoTtsMsg := Format('Playing the test (%s, %d KB). If you hear nothing, check this computer''s sound.',
+                [Mime, (Mem.Size + 1023) div 1024]);
+            except
+              on E: Exception do
+              begin
+                SpeechStop;
+                Err := 'the audio came back, but this computer could not play it (' + E.Message + ')';
+              end;
+            end;
+            if Err <> '' then
+              FVoTtsMsg := 'The test did not play: ' + Err;
+            VoTtsPaint;
+          finally
+            Mem.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoTtsDownloadClick(Sender: TObject);
+var
+  Item: string;
+  J: TJSONObject;
+  Body: string;
+begin
+  Item := VoExtra(FVoSVoice);
+  if Item = '' then
+    Exit;
+  J := TJSONObject.Create;
+  try
+    J.AddPair('name', Item);
+    Body := J.ToJSON;
+  finally
+    J.Free;
+  end;
+  FVoSGetBtn.Visible := False;
+  FVoTtsMsg := '';
+  VoRequest('POST', '/v1/tts/model', Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+      begin
+        FVoTtsJson := Text;
+        VoTtsFill(False);
+        VoTtsWatchIfBusy;
+      end
+      else
+      begin
+        FVoTtsMsg := 'Not downloaded: ' + VoErrorOf(Code, Text);
+        VoTtsPaint;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoTtsWatchIfBusy;
+{ a voice downloading: ask again in a second and a half }
+var
+  St: TJSONObject;
+  Busy: Boolean;
+begin
+  St := VoParse(FVoTtsJson);
+  try
+    Busy := VoBool(VoObj(VoObj(St, 'sherpa'), 'download'), 'active');
+  finally
+    St.Free;
+  end;
+  if not Busy then
+    Exit;
+  if FVoTtsTimer = nil then
+  begin
+    FVoTtsTimer := TTimer.Create(Self);
+    FVoTtsTimer.Interval := 1500;
+    FVoTtsTimer.OnTimer := VoTtsTimerTick;
+  end;
+  FVoTtsTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.VoTtsTimerTick(Sender: TObject);
+begin
+  FVoTtsTimer.Enabled := False;
+  VoRequest('GET', '/v1/tts', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if not IsHttpOk(Code) then
+        Exit;
+      FVoTtsJson := Text;
+      VoTtsFill(False);
+      VoTtsWatchIfBusy;
+    end);
+end;
+
+procedure TMasterDetailForm.VoWyomingCheck(const Address, Kind: string;
+  const Done: TProc<Boolean, string, TArray<string>>);
+{ ask a Wyoming server what it offers: voices (tts) or speech models (asr) }
+var
+  J: TJSONObject;
+  Body: string;
+begin
+  J := TJSONObject.Create;
+  try
+    J.AddPair('address', Address);
+    J.AddPair('kind', Kind);
+    Body := J.ToJSON;
+  finally
+    J.Free;
+  end;
+  VoRequest('POST', '/v1/voice/wyoming', Body,
+    procedure(Code: Integer; Text: string)
+    var
+      O: TJSONObject;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        Done(False, VoErrorOf(Code, Text), nil);
+        Exit;
+      end;
+      O := VoParse(Text);
+      try
+        Done(VoBool(O, 'ok'), VoStr(O, 'error'), VoStrings(VoArr(O, 'names')));
+      finally
+        O.Free;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoTtsWyCheckClick(Sender: TObject);
+begin
+  FVoTtsWyNote := 'Asking the server...';
+  VoTtsPaint;
+  VoWyomingCheck(Trim(FVoTWy.Text), 'tts',
+    procedure(Ok: Boolean; Err: string; Names: TArray<string>)
+    var
+      Keep: string;
+    begin
+      if Ok then
+      begin
+        Keep := VoValue(FVoTWyVoice);
+        FVoFilling := True;
+        try
+          VoFill(FVoTWyVoice, [''] + Names, ['The server''s own default'] + Names, Keep);
+        finally
+          FVoFilling := False;
+        end;
+        FVoTtsWyNote := Format('It answers, with %d voices.', [Length(Names)]);
+      end
+      else
+        FVoTtsWyNote := Err;
+      VoTtsPaint;
+    end);
+end;
+
+procedure TMasterDetailForm.VoSttFill(Full: Boolean);
+var
+  St, Sh, M: TJSONObject;
+  A: TJSONArray;
+  Vals, Labs: TArray<string>;
+  I: Integer;
+  Keep: string;
+begin
+  St := VoParse(FVoSttJson);
+  FVoFilling := True;
+  try
+    if Full then
+    begin
+      VoSelect(FVoSttEngine, IfThen(VoStr(St, 'setting') <> '', VoStr(St, 'setting'), 'auto'));
+      FVoSWy.Text := VoStr(St, 'wyoming');
+      FVoLang.Text := VoStr(St, 'language');
+      FVoSttWyNote := '';
+    end;
+    { Whisper }
+    if Full then Keep := VoStr(St, 'model') else Keep := VoValue(FVoWModel);
+    SetLength(Vals, 0);
+    SetLength(Labs, 0);
+    A := VoArr(St, 'models');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          M := TJSONObject(A.Items[I]);
+          Vals := Vals + [VoStr(M, 'name')];
+          Labs := Labs + [VoStr(M, 'name') + ' - ' + VoStr(M, 'note') + ', ' +
+            VoMB(VoInt(M, 'mb')) + IfThen(VoBool(M, 'present'), ' (downloaded)', '')];
+        end;
+    VoFill(FVoWModel, Vals, Labs, Keep);
+    { Parakeet and Moonshine }
+    if Full then Keep := VoStr(St, 'sherpa_model') else Keep := VoValue(FVoSModel);
+    SetLength(Vals, 0);
+    SetLength(Labs, 0);
+    Sh := VoObj(St, 'sherpa');
+    A := VoArr(Sh, 'items');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if A.Items[I] is TJSONObject then
+        begin
+          M := TJSONObject(A.Items[I]);
+          Vals := Vals + [VoStr(M, 'name')];
+          Labs := Labs + [VoStr(M, 'title') + ' - ' + VoStr(M, 'note') + ', ' +
+            VoMB(VoInt(M, 'mb')) + IfThen(VoBool(M, 'present'), ' (downloaded)', '')];
+        end;
+    VoFill(FVoSModel, Vals, Labs, Keep);
+  finally
+    FVoFilling := False;
+    St.Free;
+  end;
+  VoSttPaint;
+end;
+
+procedure TMasterDetailForm.VoSttPaint;
+var
+  St, M, Dl, Sh, Sm: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+  Eng, Name, Hint, Line, Says: string;
+begin
+  if FVoSttEngine = nil then
+    Exit;
+  St := VoParse(FVoSttJson);
+  try
+    Eng := VoValue(FVoSttEngine);
+    Name := VoValue(FVoWModel);
+    M := nil;
+    A := VoArr(St, 'models');
+    if A <> nil then
+      for I := 0 to A.Count - 1 do
+        if (A.Items[I] is TJSONObject) and (VoStr(TJSONObject(A.Items[I]), 'name') = Name) then
+          M := TJSONObject(A.Items[I]);
+    Dl := VoObj(St, 'download');
+    Sh := VoObj(St, 'sherpa');
+    Sm := VoFindItem(Sh, VoValue(FVoSModel));
+
+    FVoWModelRow.Visible := (Eng = 'auto') or (Eng = 'whisper');
+    FVoWGetBtn.Visible := (M <> nil) and not VoBool(M, 'present') and not VoBool(Dl, 'active');
+    FVoSModelRow.Visible := Eng = 'sherpa';
+    FVoSMGetBtn.Visible := (Sm <> nil) and not VoBool(Sm, 'present') and
+      not VoBool(VoObj(Sh, 'download'), 'active') and not VoFalse(Sh, 'platform_ok');
+    FVoSWyRow.Visible := Eng = 'wyoming';
+    FVoLangRow.Visible := Eng <> 'off';
+
+    Hint := '';
+    if (Eng = 'auto') or (Eng = 'whisper') then
+    begin
+      if VoBool(Dl, 'active') then
+        Hint := 'Downloading ' + VoStr(Dl, 'model') + ': ' +
+          IfThen(VoStr(Dl, 'step') <> '', VoStr(Dl, 'step'), 'starting') + '...'
+      else if VoStr(Dl, 'error') <> '' then
+        Hint := VoStr(Dl, 'error')
+      else if VoBool(M, 'present') then
+      begin
+        if VoFalse(St, 'runtime_ok') and (VoStr(St, 'model') = Name) then
+          Hint := 'Downloaded, but the ONNX Runtime did not load.'
+        else
+          Hint := 'Downloaded and ready.';
+      end
+      else if M <> nil then
+        Hint := 'Not downloaded yet.';
+    end
+    else if Eng = 'sherpa' then
+      Hint := VoSherpaNote(Sh, Sm)
+    else if Eng = 'wyoming' then
+      Hint := FVoSttWyNote
+    else if Eng = 'gemini' then
+    begin
+      if VoBool(St, 'has_gemini') then
+        Hint := 'Uses the API key of the Gemini provider PasClaw is set up with.'
+      else
+        Hint := 'PasClaw has no Gemini provider with a key yet: add one under Providers.';
+    end
+    else if Eng = 'replicate' then
+    begin
+      if VoBool(St, 'has_key') then
+        Hint := 'Uses the Replicate key of Reading aloud.'
+      else
+        Hint := 'Needs a Replicate key: set one under Reading aloud.';
+    end;
+    VoSetNote(FVoSttHint, Hint);
+
+    if St = nil then
+      Line := ''
+    else if VoStr(St, 'setting') = 'off' then
+      Line := 'Dictation is off.'
+    else if VoBool(St, 'available') then
+    begin
+      Eng := VoStr(St, 'engine');
+      if Eng = 'whisper' then
+        Says := 'Whisper on the PasClaw machine, model ' + VoStr(St, 'model')
+      else if Eng = 'sherpa' then
+        Says := VoStr(St, 'sherpa_model') + ', on the PasClaw machine'
+      else if Eng = 'wyoming' then
+        Says := 'the Wyoming server at ' + VoStr(St, 'wyoming')
+      else if Eng = 'gemini' then
+        Says := 'Gemini'
+      else
+        Says := 'Replicate';
+      Line := 'In use: ' + Says + '. ';
+      if VoStr(St, 'sends_to') <> '' then
+        Line := Line + 'The recording is sent to ' + VoStr(St, 'sends_to') + '.'
+      else
+        Line := Line + 'The recording stays on the PasClaw machine.';
+    end
+    else
+      Line := VoSentence('Not available yet: ' + IfThen(VoStr(St, 'reason') <> '', VoStr(St, 'reason'), 'nothing set up'));
+    if FVoSttMsg <> '' then
+      Line := Trim(Line + ' ' + FVoSttMsg);
+    VoSetNote(FVoSttStatus, Line);
+  finally
+    St.Free;
+  end;
+  VoFitCard(FVoSttCard);
+end;
+
+procedure TMasterDetailForm.VoSttChange(Sender: TObject);
+begin
+  if FVoFilling then
+    Exit;
+  FVoSttMsg := '';
+  VoSttPaint;
+end;
+
+procedure TMasterDetailForm.VoSttSaveClick(Sender: TObject);
+{ what differs from GET /v1/stt, to POST /v1/stt/config (obSttSave) }
+var
+  St, B: TJSONObject;
+  Eng, Name, SName, Wy, Lang, Body: string;
+begin
+  St := VoParse(FVoSttJson);
+  B := TJSONObject.Create;
+  try
+    Eng := VoValue(FVoSttEngine);
+    Name := VoValue(FVoWModel);
+    SName := VoValue(FVoSModel);
+    Wy := Trim(FVoSWy.Text);
+    Lang := LowerCase(Trim(FVoLang.Text));
+    if Eng <> IfThen(VoStr(St, 'setting') <> '', VoStr(St, 'setting'), 'auto') then
+      B.AddPair('engine', Eng);
+    if (Name <> '') and (Name <> VoStr(St, 'model')) and ((Eng = 'auto') or (Eng = 'whisper')) then
+      B.AddPair('model', Name);
+    (* against what config says, not the model in use: one that is only
+       the fallback today would be dropped for another downloaded tomorrow *)
+    if (Eng = 'sherpa') and (SName <> '') and (SName <> VoStr(St, 'sherpa_model_setting')) then
+      B.AddPair('sherpa_model', SName);
+    if (Eng = 'wyoming') and (Wy <> VoStr(St, 'wyoming')) then
+      B.AddPair('wyoming', Wy);
+    if (Eng <> 'off') and (Lang <> VoStr(St, 'language')) then
+      B.AddPair('language', Lang);
+    if B.Count > 0 then
+      Body := B.ToJSON
+    else
+      Body := '';
+  finally
+    B.Free;
+    St.Free;
+  end;
+  if Body = '' then
+  begin
+    FVoSttMsg := 'Nothing changed.';
+    VoSttPaint;
+    Exit;
+  end;
+  FVoSttMsg := 'Saving...';
+  VoSttPaint;
+  VoRequest('POST', '/v1/stt/config', Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+      begin
+        FVoSttJson := Text;
+        FVoSttMsg := 'Saved.';
+        VoSttFill(True);
+        SetStatus('dictation saved');
+      end
+      else
+      begin
+        FVoSttMsg := 'Not saved: ' + VoErrorOf(Code, Text);
+        VoSttPaint;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoSttDownloadClick(Sender: TObject);
+var
+  Name, Body: string;
+  J: TJSONObject;
+begin
+  if (Sender is TComponent) and (TComponent(Sender).Tag = 1) then
+    Name := VoValue(FVoSModel)
+  else
+    Name := VoValue(FVoWModel);
+  if Name = '' then
+    Exit;
+  J := TJSONObject.Create;
+  try
+    J.AddPair('name', Name);
+    Body := J.ToJSON;
+  finally
+    J.Free;
+  end;
+  if Sender is TControl then
+    TControl(Sender).Visible := False;
+  FVoSttMsg := '';
+  VoRequest('POST', '/v1/stt/model', Body,
+    procedure(Code: Integer; Text: string)
+    begin
+      if IsHttpOk(Code) then
+      begin
+        FVoSttJson := Text;
+        VoSttFill(False);
+        VoSttWatchIfBusy;
+      end
+      else
+      begin
+        FVoSttMsg := 'Not downloaded: ' + VoErrorOf(Code, Text);
+        VoSttPaint;
+      end;
+    end);
+end;
+
+procedure TMasterDetailForm.VoSttWatchIfBusy;
+var
+  St: TJSONObject;
+  Busy: Boolean;
+begin
+  St := VoParse(FVoSttJson);
+  try
+    Busy := VoBool(VoObj(St, 'download'), 'active') or
+      VoBool(VoObj(VoObj(St, 'sherpa'), 'download'), 'active');
+  finally
+    St.Free;
+  end;
+  if not Busy then
+    Exit;
+  if FVoSttTimer = nil then
+  begin
+    FVoSttTimer := TTimer.Create(Self);
+    FVoSttTimer.Interval := 1500;
+    FVoSttTimer.OnTimer := VoSttTimerTick;
+  end;
+  FVoSttTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.VoSttTimerTick(Sender: TObject);
+begin
+  FVoSttTimer.Enabled := False;
+  VoRequest('GET', '/v1/stt', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if not IsHttpOk(Code) then
+        Exit;
+      FVoSttJson := Text;
+      VoSttFill(False);
+      VoSttWatchIfBusy;
+    end);
+end;
+
+procedure TMasterDetailForm.VoSttWyCheckClick(Sender: TObject);
+begin
+  FVoSttWyNote := 'Asking the server...';
+  VoSttPaint;
+  VoWyomingCheck(Trim(FVoSWy.Text), 'asr',
+    procedure(Ok: Boolean; Err: string; Names: TArray<string>)
+    begin
+      if Ok then
+        FVoSttWyNote := 'It answers, and offers: ' + String.Join(', ', Names) + '.'
+      else
+        FVoSttWyNote := Err;
+      VoSttPaint;
+    end);
 end;
 
 procedure TMasterDetailForm.OnboardingFinishClick(Sender: TObject);
@@ -36971,6 +38683,9 @@ begin
 
   if Cmd = 'sessions' then
   begin
+    { the list is the Chat tab's }
+    if not ActiveTabIs('Chat') then
+      SelectTabByText('Chat');
     SetSidebarVisible(True, False);
     LoadSessions;
     SetStatus('sessions');
