@@ -64,7 +64,7 @@ implementation
 
 {$IFDEF MSWINDOWS}
 uses
-  Winapi.Windows, Winapi.Messages;
+  System.Types, Winapi.Windows, Winapi.Messages;
 
 const
   STRIP_CLASS = 'PasClawComputerStrip';
