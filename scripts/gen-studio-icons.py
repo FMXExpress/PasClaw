@@ -459,20 +459,9 @@ SIZES = {
 _BUBBLE = [[(0.06, 0.10), (0.94, 0.10), (0.94, 0.68), (0.52, 0.68),
             (0.30, 0.95), (0.30, 0.68), (0.06, 0.68)]]
 
-# The mini bar's own buttons (studio/PasclawMini.pas). A microphone: the
-# capsule, the U of its holder, the stem and the foot.
-_MIC_HOLDER = ring(0.5, 0.47, 0.30, 0.21, 180.0, 360.0, steps=12)
-_MIC = [arc(0.5, 0.27, 0.16, 0.0, 180.0, steps=10) +
-        arc(0.5, 0.47, 0.16, 180.0, 360.0, steps=10),
-        _MIC_HOLDER,
-        wind(rect(0.455, 0.74, 0.545, 0.90), _MIC_HOLDER),
-        wind(rect(0.28, 0.88, 0.72, 0.97), _MIC_HOLDER)]
-
-# voice conversation: a level meter's five bars, tallest in the middle
-_VOICE = [rect(x - 0.055, 0.5 - h / 2, x + 0.055, 0.5 + h / 2)
-          for x, h in ((0.14, 0.30), (0.32, 0.62), (0.50, 0.92),
-                       (0.68, 0.62), (0.86, 0.30))]
-
+# The mini bar's own glyphs (studio/PasclawMini.pas). Its Dictate and
+# Voice are the composer's mictoolbutton and voicetoolbutton; with a style
+# that has neither, the same shapes (_MIC, _VOICE above) drawn by the code.
 # the bar's drag handle: two columns of three dots
 _GRIP = [rect(x, y, x + 0.16, y + 0.16)
          for x in (0.30, 0.62) for y in (0.14, 0.42, 0.70)]
