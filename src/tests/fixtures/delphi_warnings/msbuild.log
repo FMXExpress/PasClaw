@@ -1,0 +1,13 @@
+Build started 20/12/2026 10:00:00.
+Project "C:\work\PasClaw\desktop\PasclawDesktop.dproj" on node 1 (default targets).
+  Embarcadero Delphi for Win64 compiler version 37.0
+C:\work\PasClaw\src\pkg\json\PasClaw.JSON.pas(874,3): warning W1050: WideChar reduced to byte char in set expressions. [C:\work\PasClaw\desktop\PasclawDesktop.dproj]
+uDesktopMain.pas(88): warning W1000: Symbol 'FileAge' is deprecated [C:\work\PasClaw\desktop\PasclawDesktop.dproj]
+Build succeeded.
+
+"C:\work\PasClaw\desktop\PasclawDesktop.dproj" (default target) (1) ->
+  C:\work\PasClaw\src\pkg\json\PasClaw.JSON.pas(874,3): warning W1050: WideChar reduced to byte char in set expressions. [C:\work\PasClaw\desktop\PasclawDesktop.dproj]
+  uDesktopMain.pas(88): warning W1000: Symbol 'FileAge' is deprecated [C:\work\PasClaw\desktop\PasclawDesktop.dproj]
+
+    2 Warning(s)
+    0 Error(s)

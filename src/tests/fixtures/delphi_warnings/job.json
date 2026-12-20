@@ -1,0 +1,1 @@
+{"job_id":"00000000-0000-0000-0000-000000000000","status":"succeeded","done":true,"project_file":"studio/PasclawStudio.dproj","platform":"Win32","config":"Release","exit_code":0,"error_count":0,"warning_count":1,"lines":["MasterDetail.pas(29656): warning W1057: Implicit string cast from 'AnsiString' to 'string'"]}
