@@ -489,6 +489,11 @@ type
       {"ok","checks":[{"name","level","reason"}]}, for the clients that
       have no terminal. *)
     procedure HandleDoctor(AResp: TIdHTTPResponseInfo);
+    (* GET /v1/execute-code/langs -- execute_code.default_lang as it is
+      applied, what auto means here, what runs with no `lang`, and each
+      language with whether its interpreter is installed: the Settings
+      pages' "Code language" select. PasClaw.Tools.CodeLang. *)
+    procedure HandleCodeLangs(AResp: TIdHTTPResponseInfo);
     { /v1/backups[/<name>[/restore]] and /v1/backups/upload --
       `pasclaw backup` / `pasclaw restore` (PasClaw.Backup) over HTTP:
       list, take one now, download, delete, upload, restore into this
@@ -1019,6 +1024,8 @@ uses
   PasClaw.Skills.Zip,       { PackDirToZip -- workspace export download }
   PasClaw.Backup,           { /v1/backups -- RunBackup / RunRestore / ListBackupArchives }
   PasClaw.Doctor,           { GET /v1/doctor -- RunDoctorChecks }
+  PasClaw.Tools.CodeLang,   { execute_code.default_lang -- live apply, /v1/execute-code/langs }
+  PasClaw.Tools.ExecuteCode,{ RefreshExecuteCodeTool -- the description follows the setting }
   PasClaw.Skills.Install,   { InstallSkillTarget / RemoveSkillFiles / IsSafeSkillName }
   PasClaw.Skills.Provenance, { ReadProvenance / VerifySkill -- GET /v1/skills }
   PasClaw.Skills.ClawHub,  { SearchClawHub -- catalog search (clawhub.ai) }
@@ -2667,6 +2674,7 @@ begin
     else if (ARequest.Command = 'POST') and (Doc = '/v1/kb/upload') then HandleKBUpload(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/uploads') then HandleChatUpload(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/doctor') then HandleDoctor(AResponse)
+    else if (ARequest.Command = 'GET')  and (Doc = '/v1/execute-code/langs') then HandleCodeLangs(AResponse)
     else if (Doc = '/v1/backups') or (Copy(Doc, 1, 12) = '/v1/backups/') then
       HandleBackups(Doc, ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/workspace/export') then HandleWorkspaceExport(AResponse)
@@ -5331,6 +5339,11 @@ begin
     ',"note":"workspace updated; restart serve/gateway to pick up new skills/config"}');
 end;
 
+procedure TGatewayServer.HandleCodeLangs(AResp: TIdHTTPResponseInfo);
+begin
+  WriteJSON(AResp, 200, CodeLangStatusJSON);
+end;
+
 procedure TGatewayServer.HandleDoctor(AResp: TIdHTTPResponseInfo);
 var
   Cfg: TConfig;
@@ -6406,7 +6419,7 @@ var
   Body, Merged, BaseJSON, MCPNow, MCPLater, MCPStopped, MCPPart: string;
   Tmp, Live, Old: TConfig;
   Applied, MCPWaits: Boolean;
-  AskReq: TJsonObject;
+  AskReq, AskObj: TJsonObject;
   AskLevel: TAskBeforeLevel;
   AskText: string;
 begin
@@ -6456,6 +6469,21 @@ begin
         'important, always or never (got \"' + JsonEscape(AskText) + '\")"}');
       Exit;
     end;
+    { Same for execute_code.default_lang: FromJSON loads a word it does not
+      know as auto; a save says so. }
+    AskObj := AskReq.ChildObject('execute_code');
+    if AskObj <> nil then
+    try
+      AskText := AskObj.GetStr('default_lang', 'auto');
+      if NormalizeCodeLang(AskText) = '' then
+      begin
+        WriteJSON(AResp, 400, '{"error":"invalid config: execute_code.default_lang must be ' +
+          'auto, python, bash, powershell, node, php or pascal (got \"' + JsonEscape(AskText) + '\")"}');
+        Exit;
+      end;
+    finally
+      AskObj.Free;
+    end;
   finally
     AskReq.Free;
   end;
@@ -6498,9 +6526,17 @@ begin
         FCfg.TTS := Live.TTS;
         FCfg.Sounds := Live.Sounds;   { GET /v1/sounds: how reply sounds play }
         FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
+        FCfg.ExecuteCodeDefaultLang := Live.ExecuteCodeDefaultLang;
       finally
         FApplyLock.Release;
       end;
+      { execute_code's language: the next script with no `lang` runs as it,
+        and the next turn's tool description says so. }
+      if ExecuteCodeDefaultLang <> Live.ExecuteCodeDefaultLang then
+        LogInfo('gateway: execute_code default language is now "%s"',
+                [Live.ExecuteCodeDefaultLang]);
+      SetExecuteCodeDefaultLang(Live.ExecuteCodeDefaultLang);
+      RefreshExecuteCodeTool(FRegistry);
       { The ask-before level is read at every tool call, so it is live
         too: the next call follows it. (The rule list itself and the ask
         timeout still wait for a restart.) }

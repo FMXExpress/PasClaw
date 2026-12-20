@@ -238,6 +238,7 @@
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ComputerUse.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ExecuteCode.pas"/>
+        <DCCReference Include="..\pkg\tools\PasClaw.Tools.CodeLang.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.RPC.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Memory.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.DelphiBuild.pas"/>

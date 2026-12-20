@@ -193,6 +193,8 @@ type
     { Settings > Tools & safety }
     FTsChecks: array[0..9] of TCheckBox;   { TS_SWITCH_COUNT, declared further down }
     FTsAsk: TComboBox;
+    FTsCodeLang: TComboBox;   { execute_code.default_lang }
+    FTsCodeNote: TLabel;      { what Automatic means here, what is installed }
     FTsMsg: TLabel;
     FTsSave: TButton;
     FTsFilling: Boolean;
@@ -1454,6 +1456,7 @@ type
     procedure VoiceLoad;
     procedure BuildToolsSettingsPanel(AParent: TFmxObject);
     procedure ToolsSettingsLoad;
+    procedure ToolsCodeLangsLoad;
     procedure ToolsSettingsSaveClick(Sender: TObject);
     procedure ToolsSettingsChanged(Sender: TObject);
     procedure ComputerSwitchChanged(Sender: TObject);
@@ -1878,6 +1881,12 @@ const
     'desktop_tools_enabled', 'agent_tools_enabled');
   TS_DEFAULTS: array[0..TS_SWITCH_COUNT - 1] of Boolean = (
     False, False, True, True, True, True, False, False, False, False);
+  { Settings > Tools & safety > Code: execute_code.default_lang, in the
+    order of its drop-down }
+  TS_CODE_LANGS: array[0..6] of string = ('auto', 'python', 'bash', 'powershell', 'node',
+    'php', 'pascal');
+  TS_CODE_LANG_LABELS: array[0..6] of string = ('Automatic', 'Python', 'bash',
+    'PowerShell', 'JavaScript (node)', 'PHP', 'Pascal (instantfpc)');
   TS_LABELS: array[0..TS_SWITCH_COUNT - 1] of string = (
     'See the screen: screenshots of this computer and its window list',
     'Use the mouse and keyboard on it (asks you first each time)',
@@ -30326,6 +30335,29 @@ begin
   else if V is TJSONFalse then Result := False;
 end;
 
+function TsPathStr(Root: TJSONObject; const Path, Def: string): string;
+var
+  Parts: TArray<string>;
+  O: TJSONObject;
+  V: TJSONValue;
+  I: Integer;
+begin
+  Result := Def;
+  Parts := Path.Split(['.']);
+  O := Root;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    if O = nil then
+      Exit;
+    V := O.GetValue(Parts[I]);
+    if V is TJSONObject then O := TJSONObject(V) else Exit;
+  end;
+  if O = nil then
+    Exit;
+  V := O.GetValue(Parts[High(Parts)]);
+  if V is TJSONString then Result := TJSONString(V).Value;
+end;
+
 procedure TsPathSet(Root: TJSONObject; const Path: string; const Value: TJSONValue);
 var
   Parts: TArray<string>;
@@ -30453,6 +30485,20 @@ begin
   Card.Height := ROW_TEXT + GAP_XS + ROW_FORM + GAP_XS + ROW_TEXT * 2 + GAP_XS +
                  GAP_M * 2;
 
+  { what execute_code writes in: the same select as the web's Settings }
+  Card := NewCard('Code');
+  FTsCodeLang := TComboBox.Create(Self);
+  for I := 0 to High(TS_CODE_LANG_LABELS) do
+    FTsCodeLang.Items.Add(TS_CODE_LANG_LABELS[I]);
+  FTsCodeLang.OnChange := ToolsSettingsChanged;
+  AddFormRow(Card, 'Code language', FTsCodeLang, 240);
+  NewNote(Card, 'The language the agent writes when it does a task with code ' +
+    '(execute_code) and names none. Automatic is PowerShell on Windows and bash ' +
+    'elsewhere. Applies as soon as you save.', 2);
+  FTsCodeNote := NewNote(Card, '', 2);
+  Card.Height := ROW_TEXT + GAP_XS + ROW_FORM + GAP_XS + ROW_TEXT * 4 + GAP_XS * 2 +
+                 GAP_M * 2;
+
   { the optional tools }
   Card := NewCard('Tools');
   for I := 2 to TS_SWITCH_COUNT - 1 do
@@ -30565,12 +30611,80 @@ begin
         if Ask = 'always' then FTsAsk.ItemIndex := 1
         else if Ask = 'never' then FTsAsk.ItemIndex := 2
         else FTsAsk.ItemIndex := 0;
+        Ask := LowerCase(TsPathStr(Root, 'execute_code.default_lang', 'auto'));
+        FTsCodeLang.ItemIndex := 0;
+        for I := 0 to High(TS_CODE_LANGS) do
+          if TS_CODE_LANGS[I] = Ask then
+            FTsCodeLang.ItemIndex := I;
       finally
         FTsFilling := False;
         Root.Free;
       end;
       FTsSave.Enabled := False;
       FTsMsg.Text := '';
+    end);
+  ToolsCodeLangsLoad;
+end;
+
+procedure TMasterDetailForm.ToolsCodeLangsLoad;
+{ What Automatic means on the gateway's machine and which interpreters are
+  there (GET /v1/execute-code/langs), under the Code language drop-down. }
+begin
+  if FTsCodeNote = nil then
+    Exit;
+  VoRequest('GET', '/v1/execute-code/langs', '',
+    procedure(Code: Integer; Text: string)
+    var
+      Root, L: TJSONObject;
+      Arr: TJSONArray;
+      Have, Missing, Interp, Id, Note: string;
+      I: Integer;
+    begin
+      if not IsHttpOk(Code) then
+      begin
+        FTsCodeNote.Text := '';
+        Exit;
+      end;
+      Root := VoParse(Text);
+      if Root = nil then
+        Exit;
+      try
+        Have := '';
+        Missing := '';
+        if Root.GetValue('langs') is TJSONArray then
+        begin
+          Arr := TJSONArray(Root.GetValue('langs'));
+          for I := 0 to Arr.Count - 1 do
+            if Arr.Items[I] is TJSONObject then
+            begin
+              L := TJSONObject(Arr.Items[I]);
+              Id := VoStr(L, 'id');
+              Interp := VoStr(L, 'interpreter');
+              if L.GetValue('available') is TJSONTrue then
+              begin
+                if Have <> '' then Have := Have + ', ';
+                Have := Have + Id;
+                if (Interp <> '') and (Interp <> Id) then
+                  Have := Have + ' (' + Interp + ')';
+              end
+              else
+              begin
+                if Missing <> '' then Missing := Missing + ', ';
+                Missing := Missing + Id;
+              end;
+            end;
+        end;
+        if Have = '' then Have := 'none';
+        Note := 'On that machine Automatic is ' + VoStr(Root, 'auto') +
+                '. Installed: ' + Have + '.';
+        if Missing <> '' then
+          Note := Note + ' Not found: ' + Missing + '.';
+        if VoStr(Root, 'note') <> '' then
+          Note := Note + ' ' + VoStr(Root, 'note');
+        FTsCodeNote.Text := Note;
+      finally
+        Root.Free;
+      end;
     end);
 end;
 
@@ -30579,12 +30693,13 @@ const
   ASK_VALUES: array[0..2] of string = ('important', 'always', 'never');
 var
   Want: array[0..TS_SWITCH_COUNT - 1] of Boolean;
-  AskWant: string;
+  AskWant, LangWant: string;
   I: Integer;
 begin
   for I := 0 to TS_SWITCH_COUNT - 1 do
     Want[I] := FTsChecks[I].IsChecked;
   AskWant := ASK_VALUES[Max(0, Min(2, FTsAsk.ItemIndex))];
+  LangWant := TS_CODE_LANGS[Max(0, Min(High(TS_CODE_LANGS), FTsCodeLang.ItemIndex))];
   FTsSave.Enabled := False;
   FTsMsg.Text := 'Saving...';
   { the file as it is now, so nothing else on it is lost }
@@ -30622,6 +30737,8 @@ begin
           Current := 'important';
         if Current <> AskWant then
           TsPathSet(Root, 'permissions_ask_before', TJSONString.Create(AskWant));
+        if LowerCase(TsPathStr(Root, 'execute_code.default_lang', 'auto')) <> LangWant then
+          TsPathSet(Root, 'execute_code.default_lang', TJSONString.Create(LangWant));
         Text := Root.ToJSON;
       finally
         Root.Free;
@@ -30636,10 +30753,11 @@ begin
             Exit;
           end;
           if Later then
-            FTsMsg.Text := 'Saved. Computer use and Ask before apply now; the tool ' +
-              'switches when the gateway next starts.'
+            FTsMsg.Text := 'Saved. Computer use, Ask before and the code language ' +
+              'apply now; the tool switches when the gateway next starts.'
           else
             FTsMsg.Text := 'Saved and applied.';
+          ToolsCodeLangsLoad;
         end);
     end);
 end;

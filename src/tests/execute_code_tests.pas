@@ -33,6 +33,10 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Utils,
   PasClaw.Shell.Backend,
+  PasClaw.Tools.Types,
+  PasClaw.Tools.Registry,
+  PasClaw.Tools.CodeLang,
+  PasClaw.JSON,
   PasClaw.Tools.ExecuteCode;
 
 procedure Fail_(const Msg: string);
@@ -283,6 +287,479 @@ begin
     AssertContains(Err, 'python3 script.py', 'docker: Python is pointed at python3, not refused as missing');
   finally
     SetActiveShellBackend(nil);
+  end;
+end;
+
+(* execute_code.default_lang: what a script with no `lang` runs as. auto is
+   the platform pick (bash here, and under a non-local backend); a default
+   whose interpreter is here wins over it; an explicit lang wins over the
+   default; a default that is not installed falls back to auto and says so
+   once. *)
+function EmptyDir: string;
+begin
+  Result := ExcludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(GetTempDir) +
+    'pasclaw-ec-nopath-' + IntToStr(GetProcessID));
+  ForceDirectories(Result);
+end;
+
+procedure TestDefaultLangMatrix;
+var
+  Fake: IShellBackend;
+  Note, Out_, Err: string;
+begin
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'auto: the platform pick');
+  {$IFNDEF MSWINDOWS}
+  AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'auto on unix is bash');
+  {$ENDIF}
+  AssertEqStr(EffectiveCodeLang(Note), AutoCodeLang, 'auto: effective is auto');
+  AssertEqStr(Note, '', 'auto: no fallback note');
+  AssertEqStr(ResolveExecuteCodeLang('py'), 'python', 'py -> python');
+  AssertEqStr(ResolveExecuteCodeLang('python3'), 'python', 'python3 -> python');
+  AssertEqStr(ResolveExecuteCodeLang('JavaScript'), 'node', 'javascript -> node');
+  AssertEqStr(NormalizeCodeLang('cobol'), '', 'an unknown word is not a language');
+
+  if CodeLangAvailable('python') then
+  begin
+    SetExecuteCodeDefaultLang('python');
+    AssertEqStr(ExecuteCodeDefaultLang, 'python', 'the setting is stored');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'default python: no lang runs python');
+    AssertEqStr(ResolveExecuteCodeLang('auto'), 'python', 'default python: auto runs python');
+    AssertEqStr(ResolveExecuteCodeLang('nonsense'), 'python', 'default python: an unknown lang too');
+    AssertEqStr(ResolveExecuteCodeLang('bash'), 'bash', 'an explicit lang wins over the default');
+    AssertEqStr(ResolveExecuteCodeLang('powershell'), 'powershell', 'explicit powershell wins too');
+  end
+  else
+    WriteLn('  skip: no python here for the default-python rows');
+
+  SetExecuteCodeDefaultLang('bash');
+  AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'default bash');
+
+  { Not installed: an empty search path. Falls back to auto, says so once. }
+  CodeLangSearchPath := EmptyDir;
+  try
+    SetExecuteCodeDefaultLang('python');
+    AssertTrue(not CodeLangAvailable('python'), 'no python on an empty path');
+    AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'missing python: falls back to auto');
+    EffectiveCodeLang(Note);
+    AssertContains(Note, 'default_lang is "python"', 'the note names the setting');
+    AssertContains(Note, 'run as ' + AutoCodeLang + ' (auto)', 'and what runs instead');
+    {$IFNDEF MSWINDOWS}
+    Out_ := Tool_ExecuteCode('{"code":"echo fell-back"}', Err);
+    AssertEqStr(Err, '', 'the fallback runs');
+    AssertContains(Out_, 'fell-back', 'as bash');
+    AssertTrue(Copy(Out_, 1, 5) = 'exit=', 'exit= stays the first line: ' + Out_);
+    AssertContains(Out_, 'no Python interpreter was found', 'the first result carries the note');
+    Out_ := Tool_ExecuteCode('{"code":"echo again"}', Err);
+    AssertTrue(Pos('interpreter was found', Out_) = 0, 'only the first: ' + Out_);
+    {$ENDIF}
+    Out_ := Tool_ExecuteCode('{"lang":"python","code":"print(1)"}', Err);
+    AssertContains(Err, 'no python interpreter here', 'an explicit python that is missing says so');
+    AssertContains(Err, 'Languages that run here', 'and names what does');
+    SetExecuteCodeDefaultLang('powershell');
+    {$IFNDEF MSWINDOWS}
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'no pwsh: default powershell falls back');
+    {$ENDIF}
+  finally
+    RemoveDir(CodeLangSearchPath);
+    CodeLangSearchPath := '';
+  end;
+
+  { A non-local backend: auto is bash, python is python3 in its image. }
+  Fake := TFakeDockerBackend.Create;
+  SetActiveShellBackend(Fake);
+  try
+    SetExecuteCodeDefaultLang('auto');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: auto is bash');
+    SetExecuteCodeDefaultLang('python');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: default python runs python3 there');
+    AssertEqStr(CodeLangInterpreter('python'), 'python3', 'docker: as python3');
+    SetExecuteCodeDefaultLang('powershell');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: no PowerShell in the image');
+  finally
+    SetActiveShellBackend(nil);
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: default_lang resolution matrix');
+end;
+
+{ The execute_code arguments for Code in Lang ('' leaves lang out). }
+function Args(const Lang, Code: string): string;
+begin
+  Result := '{"code":"' + JsonEscape(Code) + '"';
+  if Lang <> '' then Result := Result + ',"lang":"' + Lang + '"';
+  Result := Result + '}';
+end;
+
+(* The classifier: JavaScript's `import x from '...'` is not Python's
+   `import x` (Codex P2 on #763), and PHP and Pascal are named. *)
+procedure TestForeignMoreLanguages;
+begin
+  AssertEqStr(ForeignScriptLanguage('import fs from ''node:fs'';'#10 +
+    'import path from ''node:path'';'#10'console.log(1);'#10), 'JavaScript',
+    'ES-module imports are JavaScript, not Python');
+  AssertEqStr(ForeignScriptLanguage('import {readFileSync} from "fs";'#10 +
+    'import * as p from "path";'#10), 'JavaScript', 'named and namespace imports');
+  AssertEqStr(ForeignScriptLanguage('import ''./setup.js'';'#10'import x from "y";'#10), 'JavaScript',
+    'a side-effect import');
+  AssertEqStr(ForeignScriptLanguage('import os'#10'import os.path as p'#10), 'Python',
+    'Python''s import is still Python');
+  AssertEqStr(ForeignScriptLanguage('from x import y'#10'import z'#10), 'Python', 'from-import');
+  AssertEqStr(ForeignScriptLanguage('<?php'#10'echo 1;'#10), 'PHP', 'the PHP tag');
+  AssertEqStr(ForeignScriptLanguage('#!/usr/bin/env php'#10'<?php echo 1;'#10), 'PHP', 'a php shebang');
+  AssertEqStr(ForeignScriptLanguage('program hello;'#10'begin'#10'  writeln(''hi'');'#10'end.'#10),
+    'Pascal', 'a Pascal program');
+  AssertEqStr(ForeignScriptLanguage('{$mode objfpc}'#10'uses SysUtils;'#10'begin'#10'end.'#10),
+    'Pascal', 'a directive, then uses');
+  AssertEqStr(ForeignScriptLanguage('WriteLn(''a'');'#10'WriteLn(''b'');'#10), 'Pascal',
+    'bare WriteLn statements');
+  AssertEqStr(ForeignScriptLanguage('#!/usr/bin/instantfpc'#10'begin end.'#10), 'Pascal',
+    'an instantfpc shebang');
+  AssertEqStr(ForeignScriptLanguage('echo begin'#10'echo end.'#10), '', 'bash that echoes Pascal words');
+  AssertEqStr(ForeignScriptLanguage('{ echo a; echo b; } > out.txt'#10'cat out.txt'#10), '',
+    'a shell brace group');
+  AssertEqStr(ForeignScriptLanguage('echo "<?php echo 1;" > a.php'#10'php a.php'#10), '',
+    'bash that writes PHP');
+  AssertEqStr(ForeignCodeLang('PHP'), 'php', 'PHP -> php');
+  AssertEqStr(ForeignCodeLang('Pascal'), 'pascal', 'Pascal -> pascal');
+  WriteLn('  ok: the classifier tells JavaScript imports from Python, names PHP and Pascal');
+end;
+
+(* The shell-oriented refusal is for SHELL defaults only: under node an
+   ES-module script runs (Codex P2 on #763), and under php or pascal a
+   script that looks like something else is that language's. *)
+procedure TestDetectionOnlyUnderShellDefaults;
+var
+  Out_, Err: string;
+begin
+  SetupSandbox;
+  if CodeLangAvailable('node') then
+  begin
+    SetExecuteCodeDefaultLang('node');
+    try
+      Out_ := Tool_ExecuteCode(Args('', 'import fs from ''node:fs'';'#10 +
+        'import path from ''node:path'';'#10 +
+        'console.log("esm", typeof fs.readFileSync, path.basename("/a/b.txt"));'#10), Err);
+      AssertEqStr(Err, '', 'default node: an ES-module script with no lang runs: ' + Err);
+      AssertContains(Out_, 'esm function b.txt', 'and prints');
+    finally
+      SetExecuteCodeDefaultLang('auto');
+    end;
+  end
+  else
+    WriteLn('  skip: no node here');
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode(Args('', 'import fs from ''node:fs'';'#10'import p from ''node:path'';'#10), Err);
+  AssertContains(Err, 'this script is JavaScript', 'auto: the ES-module script is named JavaScript');
+  if CodeLangAvailable('php') then
+  begin
+    Out_ := Tool_ExecuteCode(Args('', '<?php'#10'echo "x";'#10), Err);
+    AssertContains(Err, 'this script is PHP', 'auto: PHP is named');
+    AssertContains(Err, '"lang":"php"', 'with the way to run it');
+  end;
+  if CodeLangAvailable('pascal') then
+  begin
+    Out_ := Tool_ExecuteCode(Args('', 'program p;'#10'begin'#10'  writeln(1);'#10'end.'#10), Err);
+    AssertContains(Err, 'this script is Pascal', 'auto: Pascal is named');
+    AssertContains(Err, '"lang":"pascal"', 'with the way to run it');
+  end;
+  WriteLn('  ok: other languages are refused only under a shell default');
+end;
+
+(* The Python helper after the WHOLE future-import statement(s): a
+   parenthesised list over lines, a backslash continuation, several of them,
+   behind a shebang, an encoding line and a docstring (Codex P2 on #763),
+   run with the real python3. *)
+procedure TestPythonFutureImports;
+var
+  Out_, Err, Body: string;
+begin
+  Body := PrepareScriptBody('python', 'from __future__ import (' + #10 + '    annotations,' + #10 + ')' +
+    #10 + 'print(1)');
+  AssertTrue(Pos(')' + #10 + 'def tool(', Body) > 0, 'after the closing parenthesis: ' + Body);
+  Body := PrepareScriptBody('python', '#!/usr/bin/env python3' + #10 + '# -*- coding: utf-8 -*-' + #10 +
+    'print(1)');
+  AssertTrue(Pos('coding: utf-8 -*-' + #10 + 'def tool(', Body) > 0,
+    'no future import: after the shebang and encoding lines: ' + Body);
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here');
+    Exit;
+  end;
+  SetupSandbox;
+  Out_ := Tool_ExecuteCode(Args('python',
+    '#!/usr/bin/env python3'#10 +
+    '# -*- coding: utf-8 -*-'#10 +
+    '"""doc line'#10 +
+    'more doc"""'#10 +
+    '# a comment'#10 +
+    'from __future__ import ('#10 +
+    '    annotations,  # the one we need'#10 +
+    ')'#10 +
+    'from __future__ import \'#10 +
+    '    division'#10 +
+    'from __future__ import generator_stop'#10 +
+    'def f(x: int) -> int:'#10 +
+    '    return x'#10 +
+    'print("fut", f(3), callable(tool), __doc__.split()[0])'#10), Err);
+  AssertEqStr(Err, '', 'the script runs');
+  AssertContains(Out_, 'exit=0', 'no SyntaxError: ' + Out_);
+  AssertContains(Out_, 'fut 3 True doc', 'the docstring is still the module''s, tool is defined');
+  WriteLn('  ok: the Python helper goes after complete future imports');
+end;
+
+procedure TestPhpRun;
+var
+  Out_, Err, Body: string;
+begin
+  Body := PrepareScriptBody('php', 'echo 1;');
+  AssertTrue(Copy(Body, 1, 6) = '<?php'#10, 'the tag is added: ' + Copy(Body, 1, 40));
+  Body := PrepareScriptBody('php', '<?php'#10'declare('#10'  strict_types=1'#10');'#10'echo 1;');
+  AssertTrue(Pos(');'#10'function tool(', Body) > 0, 'the helper after the whole declare: ' + Body);
+  if not CodeLangAvailable('php') then
+  begin
+    WriteLn('  skip: no php here');
+    Exit;
+  end;
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode(Args('php', 'echo "php ", 6 * 7, "\n";'#10'fwrite(STDERR, "to-stderr\n");'#10 +
+    'exit(5);'#10), Err);
+  AssertEqStr(Err, '', 'php ran: ' + Err);
+  AssertContains(Out_, 'exit=5', 'its exit code');
+  AssertContains(Out_, 'php 42', 'its output, with no tag sent');
+  AssertContains(Out_, 'to-stderr', 'and stderr');
+  Out_ := Tool_ExecuteCode(Args('php', '<?php'#10'declare('#10'  strict_types=1'#10');'#10 +
+    'function add(int $a, int $b): int { return $a + $b; }'#10 +
+    'echo "strict ", add(2, 3), " ", is_callable(''tool'') ? "T" : "F", "\n";'#10), Err);
+  AssertEqStr(Err, '', 'strict_types php ran');
+  AssertContains(Out_, 'strict 5 T', 'declare stays first and tool is defined: ' + Out_);
+  SetExecuteCodeDefaultLang('php');
+  try
+    AssertEqStr(ResolveExecuteCodeLang(''), 'php', 'default php');
+    Out_ := Tool_ExecuteCode(Args('', '<?php'#10'echo "dflt-php\n";'#10), Err);
+    AssertEqStr(Err, '', 'default php: PHP with no lang runs');
+    AssertContains(Out_, 'dflt-php', 'and prints');
+    AssertEqStr(ResolveExecuteCodeLang('bash'), 'bash', 'explicit bash wins over php');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: php scripts run');
+end;
+
+procedure TestPascalRun;
+var
+  Out_, Err, Body: string;
+  Argv: TStringArray;
+begin
+  Body := PrepareScriptBody('pascal', 'WriteLn(1);');
+  AssertContains(Body, 'begin'#10'WriteLn(1);'#10'end.', 'statements are wrapped');
+  AssertContains(Body, 'uses SysUtils, Classes;', 'with SysUtils and Classes');
+  AssertContains(Body, '{$mode objfpc}{$H+}', 'and objfpc');
+  Body := PrepareScriptBody('pascal', '{$mode delphi}'#10'program p;'#10'begin end.');
+  AssertTrue(Pos('objfpc', Body) = 0, 'a program''s own mode is kept');
+  Body := PrepareScriptBody('pascal', 'program p;'#10'uses SysUtils, pasclaw_tool;'#10'begin end.');
+  AssertContains(Body, 'uses SysUtils;', 'pasclaw_tool comes from -Fa, not twice');
+  AssertTrue(BuildExecuteCodeArgv('pascal', '/tmp/x.pas', Argv), 'pascal argv');
+  AssertEqStr(Argv[0], 'instantfpc', 'instantfpc');
+  AssertContains(Argv[1], '--set-cache=', 'its cache under PasClaw''s tmp');
+  AssertEqStr(Argv[3], '-Fapasclaw_tool', 'the tool unit loaded');
+  AssertEqStr(Argv[High(Argv)], '/tmp/x.pas', 'script last');
+  if not CodeLangAvailable('pascal') then
+  begin
+    WriteLn('  skip: no instantfpc/fpc here');
+    Exit;
+  end;
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode(Args('pascal', 'WriteLn(''pas '', 6 * 7, '' '', ExtractFileExt(''a.txt''));'#10 +
+    'Halt(4);'#10), Err);
+  AssertEqStr(Err, '', 'pascal statements ran: ' + Err);
+  AssertContains(Out_, 'exit=4', 'their exit code: ' + Out_);
+  AssertContains(Out_, 'pas 42 .txt', 'their output (SysUtils in scope)');
+  Out_ := Tool_ExecuteCode(Args('fpc', 'program counting;'#10'uses SysUtils, pasclaw_tool;'#10 +
+    'var i: Integer;'#10'begin'#10'  for i := 1 to 3 do Write(i);'#10'  WriteLn;'#10'end.'#10), Err);
+  AssertEqStr(Err, '', 'a full program ran (lang fpc)');
+  AssertContains(Out_, '123', 'its output: ' + Out_);
+  Out_ := Tool_ExecuteCode(Args('instantfpc', 'WriteLn(undefined_thing);'#10), Err);
+  AssertContains(Out_, 'exit=1', 'a compile error is exit 1');
+  AssertContains(Out_, 'undefined_thing', 'with the compiler''s message');
+  SetExecuteCodeDefaultLang('pascal');
+  try
+    Out_ := Tool_ExecuteCode(Args('', 'program p;'#10'begin'#10'  writeln(''dflt-pas'');'#10'end.'#10), Err);
+    AssertEqStr(Err, '', 'default pascal: a program with no lang runs');
+    AssertContains(Out_, 'dflt-pas', 'and prints');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  AssertTrue(not FileExists(JoinPath(JoinPath(JoinPath(GetHome, 'tmp'), 'instantfpc'), 'exec-x.pas')) ,
+    'sanity');
+  WriteLn('  ok: pascal scripts run through instantfpc');
+end;
+
+procedure TestNewLangsFallback;
+var
+  Note: string;
+begin
+  CodeLangSearchPath := EmptyDir;
+  try
+    SetExecuteCodeDefaultLang('php');
+    AssertTrue(not CodeLangAvailable('php'), 'no php on an empty path');
+    AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'missing php: auto');
+    EffectiveCodeLang(Note);
+    AssertContains(Note, 'no PHP interpreter', 'the note names PHP');
+    SetExecuteCodeDefaultLang('pascal');
+    AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'missing instantfpc: auto');
+    EffectiveCodeLang(Note);
+    AssertContains(Note, 'instantfpc', 'the note names instantfpc');
+  finally
+    RemoveDir(CodeLangSearchPath);
+    CodeLangSearchPath := '';
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  AssertEqStr(NormalizeCodeLang('ifpc'), 'pascal', 'ifpc -> pascal');
+  AssertEqStr(NormalizeCodeLang('FPC'), 'pascal', 'fpc -> pascal');
+  AssertEqStr(NormalizeCodeLang('PHP'), 'php', 'PHP -> php');
+  WriteLn('  ok: php and pascal fall back when not installed');
+end;
+
+procedure TestBuildArgvPython;
+var
+  Argv: TStringArray;
+begin
+  Argv := nil;
+  AssertTrue(BuildExecuteCodeArgv('python', '/tmp/x.py', Argv), 'python argv builds');
+  AssertTrue((Argv[0] = 'python3') or (Argv[0] = 'python') or (Argv[0] = 'py'),
+    'python interpreter first: ' + Argv[0]);
+  AssertEqStr(Argv[High(Argv)], '/tmp/x.py', 'script path last');
+  AssertEqStr(Argv[High(Argv) - 1], '-u', 'unbuffered');
+  AssertEqStr(Argv[High(Argv) - 2], 'utf8', '-X utf8');
+  AssertTrue(BuildExecuteCodeArgv('node', '/tmp/x.js', Argv), 'node argv builds');
+  AssertEqStr(Argv[0], 'node', 'node');
+end;
+
+procedure TestPythonRun;
+var
+  Out_, Err: string;
+begin
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here');
+    Exit;
+  end;
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"import sys\nfor i in range(3):\n' +
+    '    print(\"row\", i * 7)\nprint(\"to-stderr\", file=sys.stderr)\nsys.exit(3)"}', Err);
+  AssertEqStr(Err, '', 'python ran');
+  AssertContains(Out_, 'exit=3', 'its exit code');
+  AssertContains(Out_, 'row 14', 'its output');
+  AssertContains(Out_, 'to-stderr', 'and its stderr');
+  { Python, not shell: the shell denylist does not read it. }
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"d = {\"a\": 1}\ndel d[\"a\"]\n' +
+    's = \"${x} $(y) `z`\"\nprint(\"ok\", len(d))"}', Err);
+  AssertEqStr(Err, '', 'del and ${ in Python are not shell: ' + Err);
+  AssertContains(Out_, 'ok 0', 'and it ran');
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"\"\"\"doc\"\"\"\nfrom __future__ import annotations\n' +
+    'def f(x: int) -> int:\n    return x\nprint(\"future\", f(5), callable(tool))"}', Err);
+  AssertEqStr(Err, '', 'a __future__ import runs');
+  AssertContains(Out_, 'future 5 True', 'with tool defined after it');
+
+  { No lang, Python: refused under a shell default, with the way to run it. }
+  Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 1}))"}', Err);
+  AssertContains(Err, 'this script is Python', 'auto: still named');
+  AssertContains(Err, '"lang":"python"', 'and told to pass lang python');
+  { ... and run under a python default. }
+  SetExecuteCodeDefaultLang('python');
+  try
+    Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 1}))"}', Err);
+    AssertEqStr(Err, '', 'default python: Python without lang runs');
+    AssertContains(Out_, '{"n": 1}', 'and prints');
+    Out_ := Tool_ExecuteCode('{"lang":"bash","code":"echo shell-still"}', Err);
+    AssertContains(Out_, 'shell-still', 'explicit bash still runs bash');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  if CodeLangAvailable('node') then
+  begin
+    Out_ := Tool_ExecuteCode('{"lang":"node","code":"console.log(\"js\", 6 * 7, typeof tool);\nprocess.exit(2)"}', Err);
+    AssertEqStr(Err, '', 'node ran');
+    AssertContains(Out_, 'exit=2', 'node exit code');
+    AssertContains(Out_, 'js 42 function', 'node output, tool defined');
+  end;
+  WriteLn('  ok: python (and node) scripts run');
+end;
+
+(* The description the model reads follows the setting: rebuilt by
+   RefreshExecuteCodeTool, which PUT /v1/config calls. *)
+procedure TestDescriptionFollowsTheSetting;
+var
+  Reg: TToolRegistry;
+  T: TTool;
+begin
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here');
+    Exit;
+  end;
+  SetExecuteCodeDefaultLang('auto');
+  Reg := TToolRegistry.Create;
+  try
+    RegisterExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    AssertContains(T.Description, 'SHELL script', 'auto: a shell script');
+    AssertContains(T.Description, 'With no `lang` it runs as ' + AutoCodeLang, 'auto: says which');
+    AssertContains(T.Description, 'set `lang` to "python"', 'auto: offers python when it is here');
+    AssertContains(T.Schema, '"python"', 'python is in the enum when it is here');
+    SetExecuteCodeDefaultLang('python');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'still registered');
+    AssertContains(T.Description, 'Python 3 script', 'python: a Python script');
+    AssertContains(T.Description, 'With no `lang` it runs as python (set as the default here)',
+      'python: says it is the default');
+    AssertContains(T.Description, 'tool("<name>", {...})', 'python: the tool call form');
+    AssertContains(T.Schema, 'default: auto -- python on this machine', 'schema says so too');
+    AssertTrue(Assigned(T.HandlerObj), 'the handler survives the refresh');
+    SetExecuteCodeDefaultLang('auto');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    AssertContains(T.Description, 'SHELL script', 'back to auto');
+  finally
+    Reg.Free;
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: the description follows execute_code.default_lang');
+end;
+
+procedure TestConfigRoundTrip;
+var
+  A, B: TConfig;
+  J: string;
+begin
+  A := TConfig.Create;
+  B := TConfig.Create;
+  try
+    AssertEqStr(A.ExecuteCodeDefaultLang, 'auto', 'defaults to auto');
+    AssertTrue(Pos('execute_code', A.ToJSON) = 0, 'auto is not written');
+    A.ExecuteCodeDefaultLang := 'python';
+    J := A.ToJSON;
+    AssertContains(J, '"default_lang"', 'python is written');
+    B.FromJSON(J);
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'python', 'and read back');
+    B.FromJSON('{"execute_code":{"default_lang":"PY"}}');
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'python', 'an alias loads canonical');
+    B.FromJSON('{"execute_code":{"default_lang":"cobol"}}');
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'auto', 'an unknown word loads as auto');
+    A.ExecuteCodeDefaultLang := 'node';
+    ApplyConfigGlobals(A);
+    AssertEqStr(ExecuteCodeDefaultLang, 'node', 'ApplyConfigGlobals installs it');
+    A.ExecuteCodeDefaultLang := 'auto';
+    ApplyConfigGlobals(A);
+    AssertEqStr(ExecuteCodeDefaultLang, 'auto', 'and back');
+  finally
+    A.Free;
+    B.Free;
   end;
 end;
 
@@ -597,6 +1074,17 @@ begin
   TestForeignLanguage;
   TestInterpretersNote;
   TestInterpretersFollowTheBackend;
+  TestDefaultLangMatrix;
+  TestBuildArgvPython;
+  TestPythonRun;
+  TestDescriptionFollowsTheSetting;
+  TestConfigRoundTrip;
+  TestForeignMoreLanguages;
+  TestDetectionOnlyUnderShellDefaults;
+  TestPythonFutureImports;
+  TestPhpRun;
+  TestPascalRun;
+  TestNewLangsFallback;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestMissingCodeArg;
