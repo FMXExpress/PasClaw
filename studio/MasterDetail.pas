@@ -2905,10 +2905,12 @@ begin
   Agent := '';
   PairToolCalls(ToolJson, Names, ArgTexts, Closed);
   for K := High(Names) downto 0 do
-    if (Names[K] = 'shell_exec') and not Closed[K] then
+    if ((Names[K] = 'shell_exec') or (Names[K] = 'execute_code')) and not Closed[K] then
     begin
-      { a running shell command can be sent to the background as well }
-      Agent := 'shell command';
+      { a running shell command or execute_code script can be sent to the
+        background as well }
+      if Names[K] = 'execute_code' then Agent := 'script'
+      else Agent := 'shell command';
       Exit(True);
     end
     else if (Names[K] = 'spawn') and not Closed[K] then
@@ -38256,6 +38258,8 @@ begin
         { the reply waits for the subagent: say which }
         if FChatSpawnAgent = 'shell command' then
           StatusText := 'Running a shell command'
+        else if FChatSpawnAgent = 'script' then
+          StatusText := 'Running an execute_code script'
         else if FChatSpawnAgent <> '' then
           StatusText := 'Waiting on subagent ' + FChatSpawnAgent
         else

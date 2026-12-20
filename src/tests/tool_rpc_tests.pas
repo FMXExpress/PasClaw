@@ -266,6 +266,41 @@ begin
   end;
 end;
 
+procedure TestRefusedServerAnswersTheRefusal;
+{ Refuse (an execute_code script sent to the background): an authenticated
+  call is answered with the refusal and never reaches the tool; before it,
+  the same call ran. A bad token is still "invalid token". }
+var
+  Reg: TToolRegistry;
+  Srv: TToolRPCServer;
+  Ok, Refused, BadTok: string;
+begin
+  Reg := MakeRegistryWith(@EchoA, 'echo');
+  try
+    Srv := TToolRPCServer.Create(Reg, TestInfoPath('refused'));
+    try
+      Srv.Start;
+      Ok := CallRPC(Srv.Port, '{"token":"' + Srv.Token + '","name":"echo","args":{}}');
+      AssertEqStr(ResponseErr(Ok), '', 'before Refuse the call runs');
+      Srv.Refuse('sent to the background: no tool calls');
+      AssertEqStr(Srv.Refusal, 'sent to the background: no tool calls', 'Refusal reads back');
+      Refused := CallRPC(Srv.Port, '{"token":"' + Srv.Token + '","name":"echo","args":{}}');
+      AssertEqStr(ResponseErr(Refused), 'sent to the background: no tool calls',
+                  'after Refuse the call is answered with the refusal');
+      AssertTrue(Pos('from-A:', Refused) = 0, 'the tool did not run: ' + Refused);
+      Refused := CallRPC(Srv.Port, '{"token":"' + Srv.Token + '","catalog":""}');
+      AssertEqStr(ResponseErr(Refused), 'sent to the background: no tool calls',
+                  'the catalog is refused too');
+      BadTok := CallRPC(Srv.Port, '{"token":"nope","name":"echo","args":{}}');
+      AssertEqStr(ResponseErr(BadTok), 'invalid token', 'a bad token is still a bad token');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Reg.Free;
+  end;
+end;
+
 procedure TestBadTokenRejected;
 var
   Reg: TToolRegistry;
@@ -928,6 +963,7 @@ end;
 begin
   TestStartWritesInfoStopRemovesIt;
   TestValidRequestRoundTrips;
+  TestRefusedServerAnswersTheRefusal;
   TestBadTokenRejected;
   TestUnknownToolSurfaces;
   TestFailingToolErrorPropagates;

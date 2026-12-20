@@ -7323,9 +7323,10 @@ var
   Open: Integer;
 begin
   if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
-  { a subagent or a shell command the turn now waits on, or one that came
-    back: either can be sent to the background while it runs }
-  if (Name = 'spawn') or (Name = 'shell_exec') then
+  { a subagent, a shell command or an execute_code script the turn now
+    waits on, or one that came back: each can be sent to the background
+    while it runs }
+  if (Name = 'spawn') or (Name = 'shell_exec') or (Name = 'execute_code') then
   begin
     if not FChatSpawns.TryGetValue(Key, Open) then Open := 0;
     if Kind = 'call' then Inc(Open)
