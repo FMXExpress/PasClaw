@@ -113,7 +113,13 @@ type
     FSndOnReply, FSndOnAsk, FSndOnFailed, FSndLoaded: Boolean;
     FSndAt: TDateTime;
     FSoundsSeq: Integer;
+    (* bumped by SoundsCancel: a sound asked for before it never plays *)
+    FSoundsEpoch: Integer;
     FSoundsPlayer: TMediaPlayer;
+    (* the composer bar: the model box's wanted width, and whether the
+       window is narrow, for when the bar alone is resized *)
+    FModelWant: Integer;
+    FComposerBarNarrow: Boolean;
     FSoundsFile: string;
     (* Speak on this device: read aloud with this computer's own voices
        (PasClaw.Client.Voice's LocalSpeak) rather than the gateway's
@@ -972,6 +978,8 @@ type
     procedure AttachFilesClick(Sender: TObject);
     procedure ApplyResponsiveLayout;
     procedure ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
+    procedure ComposerBarResize(Sender: TObject);
+    procedure ChatScrollResize(Sender: TObject);
     procedure PlaceLeftInOrder(const Controls: array of TControl);
     procedure ApplyTheme;
     function AppendTurnArray(const Turns: TArray<TChatTurn>; const Role,
@@ -1413,7 +1421,10 @@ type
     procedure SoundsPaint;
     procedure SoundsSettings(const Done: TProc);
     procedure SoundsCue(const Kind, Event, Say: string);
-    procedure SoundsPlay(const Kind, Style, Say: string);
+    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+    (* No sound asked for until now plays, and one playing stops: Sounds
+       turned off, a voice conversation begun, the chat changed. *)
+    procedure SoundsCancel;
     procedure SoundsTurnDone(const Text: string; Failed, Aborted, Asking: Boolean);
     (* A chat turn ended (SendClick's stream): voice conversation reads it,
        or Read aloud does, and Sounds plays. Gen is FChatGen when it was
@@ -4731,70 +4742,86 @@ begin
 end;
 
 procedure TMasterDetailForm.ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
-(* The composer's bar is the chat column's width (at most CHAT_MAX_W, less
-   the gutters and the card's padding), not the window's. Build, Attach, Mic
-   and Send keep their size. What gives way, in turn: the model box (to 150),
-   Voice, Sounds and Read aloud (to shorter widths), the model box (to 110),
-   then Read aloud, Sounds and Voice are left out, last of all the model box
-   shrinks to 96. Sized from the window, under Wine at 1300 px Mic and Attach
+(* The composer's bar is sized from its own width (the chat column's, at
+   most CHAT_MAX_W), not the window's; ChatW only stands in for it before
+   the bar is first laid out. Build, Attach, Mic and Send keep their size;
+   PasClaw.Client.Voice's VoiceBarFit says what the voice buttons and the
+   model box get in what is left, and what is left out, so nothing ends up
+   under Send. Sized from the window, under Wine at 1300 px Mic and Attach
    ended up under Send. *)
-const
-  WideW: array[0..2] of Integer = (104, 72, 100);
-  SlimW: array[0..2] of Integer = (86, 62, 84);
 var
   Btns: array[0..2] of TButton;
-  Shown: array[0..2] of Boolean;
-  Bar, Rest, Need, Model: Single;
-  Slim: Boolean;
+  Bar: Single;
+  Fit: TVoiceBarFit;
   I: Integer;
+  Moved: Boolean;
   function W(C: TControl): Single;
   begin
     if (C = nil) or not C.Visible then
       Exit(0);
     Result := C.Width + C.Margins.Left + C.Margins.Right;
   end;
-  function Buttons: Single;
-  var
-    J: Integer;
-  begin
-    Result := 0;
-    for J := 0 to 2 do
-      if Shown[J] then
-        Result := Result + IfThen(Slim, SlimW[J], WideW[J]) + GAP_S;
-  end;
 begin
   if (FModelCombo = nil) or (FVoiceButton = nil) or (FSoundsButton = nil) or
      (FReadAloudButton = nil) then
     Exit;
+  FComposerBarNarrow := Narrow;
   Btns[0] := FVoiceButton;
   Btns[1] := FSoundsButton;
   Btns[2] := FReadAloudButton;
-  for I := 0 to 2 do
-    Shown[I] := True;
-  Bar := Min(Max(ChatW - CHAT_GUTTER * 2, CHAT_MIN_W), CHAT_MAX_W) - 18;
-  Rest := Bar - W(FModeButton) - W(FAttachButton) - W(FMicButton) -
-    W(FSendButton) - GAP_S * 2;
-  Need := FModelCombo.Width;          { what ApplyResponsiveLayout gave it }
-  Slim := Narrow;
-  Model := Min(Need, Rest - Buttons);
-  if Model < 150 then
-  begin
-    Slim := True;
-    Model := Min(Need, Rest - Buttons);
-  end;
-  I := 2;
-  while (Model < 110) and (I >= 0) do
-  begin
-    Shown[I] := False;
-    Dec(I);
-    Model := Min(Need, Rest - Buttons);
-  end;
+  Bar := 0;
+  if FModelCombo.Parent is TControl then
+    Bar := TControl(FModelCombo.Parent).Width -
+      TControl(FModelCombo.Parent).Padding.Left -
+      TControl(FModelCombo.Parent).Padding.Right;
+  if (Bar < 1) and (ChatW > 0) then
+    { not laid out yet: the column less the gutters and the card's padding }
+    Bar := Min(Max(ChatW - CHAT_GUTTER * 2, CHAT_MIN_W), CHAT_MAX_W) - 18;
+  if Bar < 1 then
+    Exit;
+  Fit := VoiceBarFit(Floor(Bar - W(FModeButton) - W(FAttachButton) -
+    W(FMicButton) - W(FSendButton)), FModelWant, Narrow);
+  Moved := FModelCombo.Visible <> Fit.ModelShown;
   for I := 0 to 2 do
   begin
-    Btns[I].Visible := Shown[I];
-    SetButtonWidth(Btns[I], IfThen(Slim, SlimW[I], WideW[I]));
+    if Btns[I].Visible <> Fit.Shown[I] then
+      Moved := True;
+    Btns[I].Visible := Fit.Shown[I];
+    SetButtonWidth(Btns[I], Fit.Width[I]);
   end;
-  FModelCombo.Width := Max(96, Model);
+  FModelCombo.Visible := Fit.ModelShown;
+  if Fit.ModelShown then
+    FModelCombo.Width := Fit.Model;
+  { one shown again keeps the place it had when it went, which another may
+    have taken since: the web's order once more }
+  if Moved then
+    PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
+      FSoundsButton, FReadAloudButton, FModelCombo]);
+end;
+
+procedure TMasterDetailForm.ChatScrollResize(Sender: TObject);
+(* The transcript's box has its new width. ApplyResponsiveLayout measures
+   the column while the window is still being laid out, so a jump in width
+   (1580 px to 1100 px with the sessions column open, under Wine) left the
+   column and the composer at the old measure -- the composer 500 px wide
+   in an 800 px column, and its bar short of room -- until the next resize.
+   Measured again here; the bubbles are drawn again only if the column
+   moved. *)
+var
+  PriorWidth: Single;
+begin
+  if (FChatFlow = nil) or not ActiveTabIs('Chat') then
+    Exit;
+  PriorWidth := FChatFlow.Width;
+  ApplyChatMeasure;
+  if Abs(FChatFlow.Width - PriorWidth) > 0.5 then
+    RenderChat;
+end;
+
+procedure TMasterDetailForm.ComposerBarResize(Sender: TObject);
+{ the bar's own width changed (the column moved, a pane opened): fit again }
+begin
+  ApplyComposerBarWidths(0, FComposerBarNarrow);
 end;
 
 procedure TMasterDetailForm.ApplyResponsiveLayout;
@@ -4947,10 +4974,9 @@ begin
   { the composer's bar is as wide as the chat column, not the window: beside
     the sessions column and a docked Details column the 260px box ran over
     Send }
-  if FModelCombo <> nil then
-    FModelCombo.Width := IfThen(Narrow or (ChatW < 600), 150,
-      IfThen(Compact or (ChatW < 820), 210, 260));
-  ApplyComposerBarWidths(ChatW, Narrow);
+  { what the model box would like; ApplyComposerBarWidths gives it what fits }
+  FModelWant := IfThen(Narrow or (ChatW < 600), 150,
+    IfThen(Compact or (ChatW < 820), 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
   if FContextToggleButton <> nil then
@@ -4986,6 +5012,9 @@ begin
     SetButtonWidth(FSendButton, IfThen(Narrow, 78, 96));
   if FAttachButton <> nil then
     SetButtonWidth(FAttachButton, IfThen(Narrow, 76, 86));
+  { after Build, Attach, Mic and Send have their widths: the rest is fitted
+    to what they leave }
+  ApplyComposerBarWidths(ChatW, Narrow);
   if FClearAttachmentsButton <> nil then
   begin
     UpdateClearAttachmentsButton;
@@ -6562,6 +6591,7 @@ begin
   FChatScroll.Align := TAlignLayout.Client;
   FChatScroll.ShowScrollBars := True;
   FChatScroll.OnViewportPositionChange := ChatScrollViewportChange;
+  FChatScroll.OnResize := ChatScrollResize;
 
   FChatFlow := TFlowLayout.Create(Self);
   FChatFlow.Parent := FChatScroll;
@@ -6640,6 +6670,7 @@ begin
   SendPanel.Align := TAlignLayout.Bottom;
   SendPanel.Height := 42;
   SetControlPadding(SendPanel, 0, GAP_S, 0, 0);
+  SendPanel.OnResize := ComposerBarResize;
 
   FModeButton := TButton.Create(Self);
   FModeButton.Parent := SendPanel;
@@ -6705,6 +6736,7 @@ begin
   FModelCombo.Parent := SendPanel;
   FModelCombo.Align := TAlignLayout.Left;
   FModelCombo.Width := 260;
+  FModelWant := 260;
   FModelCombo.Items.Add('default model');
   FModelCombo.ItemIndex := 0;
   FModelCombo.OnChange := ModelComboChange;
@@ -29368,6 +29400,7 @@ procedure TMasterDetailForm.WorkspaceSwitched;
 begin
   if FSpeaking then
     SpeechStop;
+  SoundsCancel;
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
   Inc(FChatGen);
@@ -36546,6 +36579,7 @@ procedure TMasterDetailForm.NewSessionClick(Sender: TObject);
 begin
   if FSpeaking then
     SpeechStop;
+  SoundsCancel;
   Inc(FChatGen);
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
@@ -37363,6 +37397,7 @@ begin
     { a reply being read is the old chat's: its turn number means nothing here }
     if FSpeaking then
       SpeechStop;
+    SoundsCancel;
     Inc(FChatGen);
   end;
   Base := GatewayBaseUrl;
@@ -42113,6 +42148,7 @@ begin
   FVoiceEar := TVoiceListener.Create(FVoiceMic.Rate);
   FVoiceOn := True;
   Inc(FVoiceSeq);
+  SoundsCancel;
   if FSpeaking then
     SpeechStop;
   if FVoiceTimer = nil then
@@ -42402,6 +42438,8 @@ begin
         FSoundsMode := Second
       else
         FSoundsMode := 'off';
+      if FSoundsMode = 'off' then
+        SoundsCancel;
       VoiceIniSave;
       SoundsPaint;
     end);
@@ -42411,8 +42449,10 @@ procedure TMasterDetailForm.SoundsCue(const Kind, Event, Say: string);
 { an event, if the switch is on and the setting lets this one sound }
 var
   Mode: string;
+  Epoch: Integer;
 begin
   Mode := FSoundsMode;
+  Epoch := FSoundsEpoch;
   if Mode = 'off' then
     Exit;
   { none during a voice conversation, in any phase: it reads the replies
@@ -42422,18 +42462,33 @@ begin
   SoundsSettings(
     procedure
     begin
+      { the setting may have taken a moment: still wanted? }
+      if not VoiceSoundMayPlay(FSoundsMode, FVoiceOn, 0, 0, Epoch, FSoundsEpoch) then
+        Exit;
       if ((Event = 'on_reply') and not FSndOnReply) or
          ((Event = 'on_ask') and not FSndOnAsk) or
          ((Event = 'on_failed') and not FSndOnFailed) then
         Exit;
       if Mode = 'r2' then
-        SoundsPlay(Kind, Mode, Say)
+        SoundsPlay(Kind, Mode, Say, Epoch)
       else
-        SoundsPlay(Kind, Mode, '');
+        SoundsPlay(Kind, Mode, '', Epoch);
     end);
 end;
 
-procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string);
+procedure TMasterDetailForm.SoundsCancel;
+begin
+  Inc(FSoundsEpoch);
+  Inc(FSoundsSeq);
+  if FSoundsPlayer <> nil then
+  try
+    FSoundsPlayer.Stop;
+  except
+    { a player that will not stop is no reason to fail the click }
+  end;
+end;
+
+procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
 var
   Base, Token, Path: string;
   Seq: Integer;
@@ -42477,8 +42532,10 @@ begin
         procedure
         begin
           try
-            { a newer one is on its way, or a conversation began meanwhile }
-            if not Ok or (Seq <> FSoundsSeq) or FVoiceOn then Exit;
+            (* a newer one is on its way, or meanwhile Sounds went off, a
+               conversation began or the chat changed (SoundsCancel) *)
+            if not Ok or not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
+              Seq, FSoundsSeq, Epoch, FSoundsEpoch) then Exit;
             try
               if FSoundsPlayer = nil then
                 FSoundsPlayer := TMediaPlayer.Create(Self)
@@ -42511,9 +42568,11 @@ procedure TMasterDetailForm.SoundsTurnDone(const Text: string;
 var
   Body: TJSONObject;
   Kind: string;
+  Epoch: Integer;
 begin
   if FSoundsMode = 'off' then
     Exit;
+  Epoch := FSoundsEpoch;
   if Aborted and not Failed then
     Exit;                        { stopped: you know }
   if FVoiceOn then
@@ -42535,6 +42594,9 @@ begin
         Root: TJSONValue;
         K, Say, Event: string;
       begin
+        { the chat changed, or Sounds went off, while it was classified }
+        if Epoch <> FSoundsEpoch then
+          Exit;
         K := Kind;
         Say := '';
         if IsHttpOk(Code) then

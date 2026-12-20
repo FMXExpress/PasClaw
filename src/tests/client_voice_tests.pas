@@ -4,7 +4,9 @@
   a pause ends it, a click is not speech, the room's noise is followed),
   the WAV a recording is sent as and read back from, the file source a
   conversation is tested with, what a reply said last, the text read
-  aloud on this device, and the question cards in a chat stream.
+  aloud on this device, the question cards in a chat stream, and when a
+  reply sound that has arrived may still play, and how the composer
+  bar's voice buttons and model box fit beside the others.
 
   The Windows microphone (waveIn) cannot run here; the file source that
   stands in for it can.
@@ -281,6 +283,65 @@ begin
   end;
 end;
 
+function BarUsed(const F: TVoiceBarFit): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to 2 do
+    if F.Shown[I] then
+      Inc(Result, F.Width[I] + VoiceBarGap);
+  if F.ModelShown then
+    Inc(Result, F.Model + VoiceBarGap);
+end;
+
+procedure TestBarFit;
+const
+  { Studio's bar at the 800 cap: 800 less the card's 18, less Build 94,
+    Attach 86, Mic 60 (each with its 8 gap) and Send 96 }
+  CapRoom = 800 - 18 - (94 + 8) - (86 + 8) - (60 + 8) - 96;
+var
+  F: TVoiceBarFit;
+  Room: Integer;
+  Narrow: Boolean;
+begin
+  F := VoiceBarFit(CapRoom, 260, False);
+  Check(F.Shown[0] and F.Shown[1] and F.Shown[2], 'at the cap all three voice buttons show');
+  Check(F.ModelShown and (F.Model >= 110), 'at the cap the model box shows');
+  Check(BarUsed(F) <= CapRoom, Format('at the cap it fits: %d in %d', [BarUsed(F), CapRoom]));
+  F := VoiceBarFit(2000, 260, False);
+  Check(F.ModelShown and (F.Model = 260) and (F.Width[0] = 104), 'room to spare: as wide as wanted');
+  F := VoiceBarFit(40, 260, True);
+  Check(not F.Shown[0] and not F.Shown[1] and not F.Shown[2] and not F.ModelShown,
+    'no room: the voice buttons and the model box are left out');
+  for Narrow := False to True do
+    for Room := 0 to 1200 do
+    begin
+      F := VoiceBarFit(Room, 260, Narrow);
+      if BarUsed(F) > Room then
+      begin
+        Fail(Format('room %d: %d used', [Room, BarUsed(F)]));
+        Exit;
+      end;
+      if F.ModelShown and (F.Model < VoiceBarModelMin) then
+      begin
+        Fail(Format('room %d: a %d model box', [Room, F.Model]));
+        Exit;
+      end;
+    end;
+end;
+
+procedure TestSoundMayPlay;
+begin
+  Check(VoiceSoundMayPlay('tones', False, 3, 3, 1, 1), 'a sound still wanted plays');
+  Check(VoiceSoundMayPlay('r2', False, 3, 3, 1, 1), 'an R2 sound still wanted plays');
+  Check(not VoiceSoundMayPlay('off', False, 3, 3, 1, 1), 'Sounds turned off while it came: silent');
+  Check(not VoiceSoundMayPlay('', False, 3, 3, 1, 1), 'no setting: silent');
+  Check(not VoiceSoundMayPlay('tones', True, 3, 3, 1, 1), 'a conversation began: silent');
+  Check(not VoiceSoundMayPlay('tones', False, 3, 4, 1, 1), 'a newer sound is on its way: silent');
+  Check(not VoiceSoundMayPlay('tones', False, 3, 3, 1, 2), 'cancelled (off and on again, chat changed): silent');
+end;
+
 begin
   WriteLn('client_voice_tests');
   TestEar;
@@ -290,6 +351,8 @@ begin
   TestSpeakable;
   TestAsks;
   TestLocal;
+  TestSoundMayPlay;
+  TestBarFit;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

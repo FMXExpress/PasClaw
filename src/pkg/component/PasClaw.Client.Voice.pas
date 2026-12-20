@@ -54,6 +54,16 @@ const
 type
   TVoiceSamples = array of SmallInt;
 
+  (* How the composer bar's voice buttons and model box fit the room left
+     beside Build, Attach, Mic and Send (VoiceBarFit). Index 0 is Voice,
+     1 Sounds, 2 Read aloud. Widths are without the gap after each. *)
+  TVoiceBarFit = record
+    Shown: array[0..2] of Boolean;
+    Width: array[0..2] of Integer;
+    ModelShown: Boolean;
+    Model: Integer;
+  end;
+
   { what one Feed found }
   TVoiceEvent = (
     veNone,       { nothing changed }
@@ -162,6 +172,26 @@ function VoiceSpeakable(const Markdown: string; MaxChars: Integer): string;
    counts the cards that came. *)
 procedure VoiceScanAsks(var Pending: string; const Chunk: string;
   var Open, Appeared: Integer);
+
+const
+  VoiceBarGap = 8;                { the gap after each of them }
+  VoiceBarModelMin = 80;          { narrower than this the model box goes }
+
+(* The voice buttons and the model box in Room (the bar's width less
+   Build, Attach, Mic, Send and their gaps). What gives way, in turn: the
+   model box (to 150), the buttons' widths (Narrow starts them short), the
+   model box (to 110), then Read aloud, Sounds and Voice are left out, then
+   the model box narrows to VoiceBarModelMin, and below that it is left out
+   too. What is shown, gaps and all, is never wider than Room. *)
+function VoiceBarFit(Room, ModelWant: Integer; Narrow: Boolean): TVoiceBarFit;
+
+(* Whether a reply sound that has just arrived may still play: Sounds is
+   on (Mode is not 'off' or empty), no voice conversation runs, it is the
+   newest one asked for (Seq = CurrentSeq), and nothing cancelled sounds
+   since it was asked for (Epoch = CurrentEpoch: Sounds turned off, a
+   conversation begun, the chat changed). *)
+function VoiceSoundMayPlay(const Mode: string; VoiceOn: Boolean;
+  Seq, CurrentSeq, Epoch, CurrentEpoch: Integer): Boolean;
 
 { The engines that speak on this computer, the first the default. }
 function LocalVoiceEngines: TLocalVoiceEngines;
@@ -660,6 +690,74 @@ begin
 end;
 
 { ---- this device's voices ---- }
+
+function VoiceBarFit(Room, ModelWant: Integer; Narrow: Boolean): TVoiceBarFit;
+const
+  WideW: array[0..2] of Integer = (104, 72, 100);
+  SlimW: array[0..2] of Integer = (86, 62, 84);
+var
+  Shown: array[0..2] of Boolean;
+  Slim: Boolean;
+  I, Model: Integer;
+
+  function Left: Integer;
+  { the room the buttons shown leave the model box (and its gap) }
+  var
+    J: Integer;
+  begin
+    Result := Room - VoiceBarGap;
+    for J := 0 to 2 do
+      if Shown[J] then
+      begin
+        if Slim then
+          Dec(Result, SlimW[J] + VoiceBarGap)
+        else
+          Dec(Result, WideW[J] + VoiceBarGap);
+      end;
+  end;
+
+begin
+  for I := 0 to 2 do
+    Shown[I] := True;
+  if ModelWant < VoiceBarModelMin then
+    ModelWant := VoiceBarModelMin;
+  Slim := Narrow;
+  Model := Left;
+  if Model < 150 then
+  begin
+    Slim := True;
+    Model := Left;
+  end;
+  I := 2;
+  while (Model < 110) and (I >= 0) do
+  begin
+    Shown[I] := False;
+    Dec(I);
+    Model := Left;
+  end;
+  for I := 0 to 2 do
+  begin
+    Result.Shown[I] := Shown[I];
+    if Slim then
+      Result.Width[I] := SlimW[I]
+    else
+      Result.Width[I] := WideW[I];
+  end;
+  if Model > ModelWant then
+    Model := ModelWant;
+  Result.ModelShown := Model >= VoiceBarModelMin;
+  if Result.ModelShown then
+    Result.Model := Model
+  else
+    Result.Model := 0;
+end;
+
+function VoiceSoundMayPlay(const Mode: string; VoiceOn: Boolean;
+  Seq, CurrentSeq, Epoch, CurrentEpoch: Integer): Boolean;
+begin
+  Result := (Mode <> '') and (Mode <> 'off') and not VoiceOn and
+    (Seq = CurrentSeq) and (Epoch = CurrentEpoch);
+end;
 
 function LocalVoiceEngines: TLocalVoiceEngines;
 begin
