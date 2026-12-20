@@ -1607,6 +1607,47 @@ begin
   Check(Pos('next starts', SetupDoneText(Txts(['x']), False, True)) > 0, 'the restart note');
 end;
 
+procedure TestMiniBar;
+const
+  CALL = #$E2#$8F#$BA;
+  RES = #$E2#$8E#$BF;
+var
+  R: string;
+  E: TMiniEdge;
+begin
+  R := MiniReplyText('Looking.' + #10 + CALL + ' read_file(path=a-very-long-path/that/goes/on/and/on.txt)' +
+    #10 + '  ' + RES + ' 120 lines' + #10#10 + 'Done.', 30);
+  Check(Pos('Looking.', R) = 1, 'the reply text stays: ' + R);
+  Check(Pos('> read_file(path=a-very', R) > 0, 'the call line is kept: ' + R);
+  Check(Pos('on.txt', R) = 0, 'and cut to one short line: ' + R);
+  Check(Pos(TEXT_ELLIPSIS, R) > 0, 'with an ellipsis where it was cut');
+  Check(Pos(#10'    120 lines', R) > 0, 'the result line, indented: ' + R);
+  Check(Pos(CALL, R) + Pos(RES, R) = 0, 'no marks a font may not have: ' + R);
+  CheckEq(MiniReplyText(#10'  hi  '#10#10, 40), 'hi', 'blank ends dropped');
+  CheckEq(MiniRunningTool('x' + #10 + CALL + ' shell(cmd=ls)'), 'shell', 'a call with no result: running');
+  CheckEq(MiniRunningTool(CALL + ' shell(cmd=ls)' + #10 + '  ' + RES + ' ok'), '', 'a call with its result: not running');
+  CheckEq(MiniRunningTool('plain text'), '', 'no trace: no tool');
+  CheckEq(MiniStatusText(False, True, False, False, False, '', '', ''), 'disconnected', 'offline first');
+  CheckEq(MiniStatusText(True, True, False, False, False, '', '', ''), 'thinking ' + TEXT_ELLIPSIS, 'nothing yet: thinking');
+  CheckEq(MiniStatusText(True, True, False, False, False, '', '', CALL + ' web_fetch(url=x)'),
+    'running web_fetch ' + TEXT_ELLIPSIS, 'a tool running');
+  CheckEq(MiniStatusText(True, True, False, False, False, '', '', 'Hel'), 'replying ' + TEXT_ELLIPSIS, 'text coming');
+  CheckEq(MiniStatusText(True, False, False, False, False, '', '', 'Hello'), 'connected', 'idle');
+  CheckEq(MiniStatusText(True, True, False, False, False, '', 'read_file', 'Hel'),
+    'running read_file ' + TEXT_ELLIPSIS, 'the tool the window knows is running');
+  CheckEq(MiniStatusText(True, False, False, False, True, 'listen', '', ''), 'voice: listening', 'voice');
+  Check(MiniSnapTop(15, 56, 0, 900, 24, 8, E) = 8, 'near the top: snapped');
+  Check(E = meTop, 'to the top');
+  Check(MiniSnapTop(830, 56, 0, 900, 24, 8, E) = 900 - 8 - 56, 'near the bottom: snapped');
+  Check(E = meBottom, 'to the bottom');
+  Check(MiniSnapTop(400, 56, 0, 900, 24, 8, E) = 400, 'the middle: left where it is');
+  Check(E = meFree, 'free');
+  Check(MiniClampAxis(-300, 640, 0, 1600) = 0, 'off the left: back on');
+  Check(MiniClampAxis(1500, 640, 0, 1600) = 960, 'off the right: back on');
+  Check(MiniClampAxis(100, 2000, 0, 1600) = 0, 'too wide: at the start');
+  Check(MiniClampAxis(500, 640, 0, 1600) = 500, 'on screen: unchanged');
+end;
+
 procedure TestModelGuess;
 begin
   CheckEq(IntToStr(ModelSmallScore('gemini-3.5-flash-lite')), '2', 'flash-lite: two small names');
@@ -1654,6 +1695,7 @@ begin
   TestToolParts;
   TestSetup;
   TestModelGuess;
+  TestMiniBar;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

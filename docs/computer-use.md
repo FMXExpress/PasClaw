@@ -60,7 +60,7 @@ What protects you, and where it runs:
 | The chords that close or quit (`alt+f4`, `ctrl+w`...) | refused before anything is sent | refused again |
 | Typing that the call itself says goes into a password field (`into`), control characters, over 2000 characters | refused before anything is sent | refused again |
 | A focused password box, a window titled like a sign-in prompt, a locked screen | -- | refused (only Studio can see them) |
-| PasClaw's own windows: **Studio itself**, its strip, a PasClaw web page | -- | refused (by window title, on this screen) |
+| PasClaw's own windows: **Studio itself**, its mini bar, its strip, a PasClaw web page | -- | refused (by window title, on this screen) |
 | Look only: anything that acts | refused before anything is sent | refused again |
 | The pause when you move the mouse (`quiet_ms` from the gateway's config) | -- | on this computer, where your hand is |
 | The question | -- | asked **on this screen**, of you |
@@ -70,6 +70,8 @@ What protects you, and where it runs:
 **The strip.** While the agent works this computer, and for 15 s after, a red-bordered strip reads *PasClaw is using this computer -- move the mouse to pause, Esc Esc to stop*.
 
 **Esc twice to stop.** Pressing **Escape twice within a second** while the strip shows stops the turn that is using the computer: a question that is up is answered no, every further request of that turn is refused ("the person at this computer pressed Esc twice to stop the agent"), and if that turn is Studio's own chat it is stopped as **Stop** would. The next turn may use the computer again. Escape keys the agent sends itself are not taken for yours. Studio watches for Escape with a low-level keyboard hook only while the strip shows, so a quick double tap counts. The gateway's turn itself is not cancelled from here when it came from another client: it keeps running, but gets nothing more from this computer.
+
+**Studio out of the way.** While the agent works your screen, Studio's big window is in its way. **Ctrl+Shift+M** (or the header's Mini bar button, or the tray menu's **Mini bar**) shrinks Studio to a small always-on-top bar: the same chat, its latest reply and what the agent is doing, Send/Stop, Dictate and Voice. The agent cannot click or type in it (it is one of PasClaw's own windows), and it moves up out of the strip's way. See [the mini bar](./studio-parity.md#the-mini-bar-studio-only).
 
 Not yet:
 
