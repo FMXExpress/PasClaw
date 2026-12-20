@@ -7,10 +7,12 @@ downloaded, nothing sent anywhere.
 
 ## In the web UI
 
-The **Sounds** button in the message box, beside Dictate and Voice, is off
-at first. Pressed, it turns on the style Settings › Voice › Reply sounds
-picks (Tones unless changed); pressed again, the other style; a third press
-turns it off. This browser remembers it.
+The message box's **reply audio** button (the speaker, after Attach) opens
+a menu of how a finished reply is heard: **Off** (the default), **Tones**,
+**R2** or **Read aloud** -- one at a time. The button shows the one picked
+(in the accent colour unless Off), and this browser remembers it. The
+menu works from the keyboard too: ArrowDown on the button opens it, the
+arrows move, Enter picks, Escape closes.
 
 - **Tones**: the tone alone.
 - **R2**: the tone, then about a second and a half of R2-style chatter made
