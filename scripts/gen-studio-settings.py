@@ -74,42 +74,44 @@ SECTION_PAGE = {
 }
 
 # Fields one of Studio's hand-built cards already covers:
-#   path: (where, evidence string that card's code holds in MasterDetail.pas)
+#   path: (where, evidence string that card's code holds in MasterDetail.pas,
+#          the key Studio registers that card under -- SsRegisterCard -- so a
+#          search that matches the field keeps the card in view)
 VOICE_TTS = "Voice > Reading aloud"
 VOICE_STT = "Voice > Dictation"
 SPECIAL = {
-    "default_provider": ("Providers > Main model", "default_provider"),
-    "default_model": ("Providers > Main model", "default_model"),
-    "providers": ("Providers > Main model and Second model", "FProviderKeyEdit"),
-    "auto_router.enabled": ("Providers > Second model (Route easy turns to it)", "FProviderRouteCheck"),
-    "auto_router.easy_provider": ("Providers > Second model (Route easy turns to it)", "easy_provider"),
-    "auto_router.easy_model": ("Providers > Second model (Route easy turns to it)", "easy_model"),
-    "$voice": ("Voice (this page is the voice setup)", "BuildVoiceSettingsPanel"),
-    "tts.engine": (VOICE_TTS, "FVoTtsEngine"),
-    "tts.replicate_model": (VOICE_TTS, "'replicate_model'"),
-    "tts.replicate_via": (VOICE_TTS, "'replicate_via'"),
-    "tts.replicate_api_key": (VOICE_TTS, "'replicate_api_key'"),
-    "tts.voice": (VOICE_TTS, "FVoRVoice"),
-    "tts.gemini_voice": (VOICE_TTS, "'gemini_voice'"),
-    "tts.openai_base_url": (VOICE_TTS, "'openai_base_url'"),
-    "tts.openai_api_key": (VOICE_TTS, "'openai_api_key'"),
-    "tts.openai_model": (VOICE_TTS, "'openai_model'"),
-    "tts.openai_voice": (VOICE_TTS, "'openai_voice'"),
-    "tts.sherpa_voice": (VOICE_TTS, "'sherpa_voice'"),
-    "tts.wyoming": (VOICE_TTS, "FVoTWy"),
-    "tts.wyoming_voice": (VOICE_TTS, "'wyoming_voice'"),
-    "tts.windows_voice": (VOICE_TTS, "'windows_voice'"),
-    "tts.darian_voice": (VOICE_TTS, "'darian_voice'"),
-    "stt.engine": (VOICE_STT, "FVoSttEngine"),
-    "stt.model": (VOICE_STT, "FVoWModel"),
-    "stt.sherpa_model": (VOICE_STT, "'sherpa_model'"),
-    "stt.wyoming": (VOICE_STT, "FVoSWy"),
-    "stt.language": (VOICE_STT, "FVoLang"),
-    "$workspaces": ("Workspace > Workspaces", "FWsCard"),
-    "$backups": ("Workspace > Backups", "FBkCard"),
-    "$export": ("Workspace > Workspace transfer (Save ZIP)", "WorkspaceExportClick"),
-    "$import": ("Workspace > Workspace transfer (Import ZIP)", "WorkspaceImportClick"),
-    "$doctor": ("Workspace > Check this install", "FDrCard"),
+    "default_provider": ("Providers > Main model", "default_provider", "providers-main"),
+    "default_model": ("Providers > Main model", "default_model", "providers-main"),
+    "providers": ("Providers > Main model and Second model", "FProviderKeyEdit", "providers-main"),
+    "auto_router.enabled": ("Providers > Second model (Route easy turns to it)", "FProviderRouteCheck", "providers-second"),
+    "auto_router.easy_provider": ("Providers > Second model (Route easy turns to it)", "easy_provider", "providers-second"),
+    "auto_router.easy_model": ("Providers > Second model (Route easy turns to it)", "easy_model", "providers-second"),
+    "$voice": ("Voice (this page is the voice setup)", "BuildVoiceSettingsPanel", "voice-tts"),
+    "tts.engine": (VOICE_TTS, "FVoTtsEngine", "voice-tts"),
+    "tts.replicate_model": (VOICE_TTS, "'replicate_model'", "voice-tts"),
+    "tts.replicate_via": (VOICE_TTS, "'replicate_via'", "voice-tts"),
+    "tts.replicate_api_key": (VOICE_TTS, "'replicate_api_key'", "voice-tts"),
+    "tts.voice": (VOICE_TTS, "FVoRVoice", "voice-tts"),
+    "tts.gemini_voice": (VOICE_TTS, "'gemini_voice'", "voice-tts"),
+    "tts.openai_base_url": (VOICE_TTS, "'openai_base_url'", "voice-tts"),
+    "tts.openai_api_key": (VOICE_TTS, "'openai_api_key'", "voice-tts"),
+    "tts.openai_model": (VOICE_TTS, "'openai_model'", "voice-tts"),
+    "tts.openai_voice": (VOICE_TTS, "'openai_voice'", "voice-tts"),
+    "tts.sherpa_voice": (VOICE_TTS, "'sherpa_voice'", "voice-tts"),
+    "tts.wyoming": (VOICE_TTS, "FVoTWy", "voice-tts"),
+    "tts.wyoming_voice": (VOICE_TTS, "'wyoming_voice'", "voice-tts"),
+    "tts.windows_voice": (VOICE_TTS, "'windows_voice'", "voice-tts"),
+    "tts.darian_voice": (VOICE_TTS, "'darian_voice'", "voice-tts"),
+    "stt.engine": (VOICE_STT, "FVoSttEngine", "voice-stt"),
+    "stt.model": (VOICE_STT, "FVoWModel", "voice-stt"),
+    "stt.sherpa_model": (VOICE_STT, "'sherpa_model'", "voice-stt"),
+    "stt.wyoming": (VOICE_STT, "FVoSWy", "voice-stt"),
+    "stt.language": (VOICE_STT, "FVoLang", "voice-stt"),
+    "$workspaces": ("Workspace > Workspaces", "FWsCard", "ws-workspaces"),
+    "$backups": ("Workspace > Backups", "FBkCard", "ws-backups"),
+    "$export": ("Workspace > Workspace transfer (Save ZIP)", "WorkspaceExportClick", "ws-transfer"),
+    "$import": ("Workspace > Workspace transfer (Import ZIP)", "WorkspaceImportClick", "ws-transfer"),
+    "$doctor": ("Workspace > Check this install", "FDrCard", "ws-doctor"),
 }
 
 # Fields shown as a row with a button: path: (target, button caption, note)
@@ -341,10 +343,13 @@ def problems(sections):
     except OSError:
         studio = None
     if studio is not None:
-        for p, (where, ev) in SPECIAL.items():
+        for p, (where, ev, card) in SPECIAL.items():
             if ev not in studio:
                 out.append("%s: marked as covered by %s, but %r is gone from MasterDetail.pas"
                            % (p, where, ev))
+            if "SsRegisterCard('%s'" % card not in studio:
+                out.append("%s: its card %r is not registered (SsRegisterCard) in MasterDetail.pas,"
+                           " so a search for it would show nothing" % (p, card))
     return out
 
 
@@ -398,9 +403,10 @@ def generate(sections):
             deftext = json.dumps(d, separators=(",", ":"), ensure_ascii=True)
         p = f["path"]
         where = placement(f)
-        note, target, caption = "", "", ""
+        note, target, caption, card = "", "", "", ""
         if where == "swSpecial":
             note = SPECIAL[p][0]
+            card = SPECIAL[p][2]
         elif where == "swLink":
             target, caption, note = LINK[p]
         extra = ""
@@ -419,12 +425,12 @@ def generate(sections):
             "     Desc: %s;\n"
             "     Def: %s; MinV: %s; MaxV: %s; Units: %s; Live: %d;\n"
             "     Where: %s; Note: %s;\n"
-            "     Target: %s; Button: %s;\n"
+            "     Target: %s; Button: %s; Card: %s;\n"
             "     Paths: %s; Placeholder: %s; Prov: %s; NoneText: %s; Flags: [%s])" % (
                 gi, pas(p), KIND[typ], pas(f.get("label", ""), "      "),
                 pas(f.get("desc", ""), "      "), pas(deftext), pas(numtext(f.get("min"))),
                 pas(numtext(f.get("max"))), pas(f.get("unit", "")), int(f.get("live", 0)),
-                where, pas(note, "      "), pas(target), pas(caption), pas(extra),
+                where, pas(note, "      "), pas(target), pas(caption), pas(card), pas(extra),
                 pas(f.get("placeholder", "")), pas(f.get("prov", "")), pas(f.get("none", "")),
                 ", ".join(flags)))
     w(",\n".join(rows))

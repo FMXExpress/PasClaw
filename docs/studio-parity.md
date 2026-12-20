@@ -405,10 +405,20 @@ shows. Both draw from the same table: `SET_SECTIONS` in
   `PUT /v1/config`. The note under Save comes from the answer's `applied_now`
   and `after_restart`, for example: "Saved. Applied now: Volume. After the
   gateway restarts: Port." **Revert** puts every changed row back.
+  The editors stay live while a save is on its way. The save sends a
+  snapshot of the changes (`TSsEdits.Snapshot`), and its answer settles only
+  what it sent (`TSsEdits.Settle`). A change made in the meantime stays,
+  shown over the file's value, as not saved yet. A save that fails keeps
+  every change, and its reason comes first under Save (`SsBarText`).
 - **Search.** The **Search settings** box over the page list works like the
   web's. A row stays when every word typed is in its label, its description,
   its key, its group or its section. Pages with no match leave the list, and
-  the others show how many matches they have.
+  the others show how many matches they have. A setting held by one of Studio's own cards
+  (the Voice page's engines, the Providers page's models) keeps that card in
+  view. Each covered field names its card (`Card`, from the script's
+  `SPECIAL` table), and Studio registers the card under that key
+  (`SsRegisterCard`). `SsCardsForQuery` is tested, and the lint fails when a
+  card key is not registered.
 
 ### Pages
 

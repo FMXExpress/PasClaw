@@ -87,7 +87,10 @@ begin
       Check((SS_FIELDS[I].Target <> '') and (SS_FIELDS[I].Button <> ''),
         SS_FIELDS[I].Path + ': a link row has a target and a button');
     if SS_FIELDS[I].Where = swSpecial then
+    begin
       Check(SS_FIELDS[I].Note <> '', SS_FIELDS[I].Path + ': says which card covers it');
+      Check(SS_FIELDS[I].Card <> '', SS_FIELDS[I].Path + ': names the card a search keeps');
+    end;
     if SS_FIELDS[I].Kind = sfSelect then
     begin
       SsOptions(I, Vals, Caps);
@@ -278,6 +281,113 @@ begin
   end;
 end;
 
+procedure TestInFlight;
+{ a save on its way: changes made meanwhile survive its answer }
+var
+  E, Snap: TSsEdits;
+  C: TSsConfig;
+begin
+  E := TSsEdits.Create;
+  C := TSsConfig.Create;
+  try
+    E.Put('gateway.port', '8090');
+    E.Put('sounds.volume', '70');
+    Snap := E.Snapshot;
+    try
+      Check(Snap.Count = 2, 'the snapshot carries what is changed');
+      { while the save is on its way }
+      E.Put('sounds.volume', '80');        { changed again }
+      E.Put('gateway.log_level', 'warn');  { a new change }
+      Check(Snap.TextOf('sounds.volume') = '70', 'the snapshot is not touched by later edits');
+      Check(not Snap.Has('gateway.log_level'), 'nor gets new ones');
+      E.Settle(Snap);
+    finally
+      Snap.Free;
+    end;
+    Check(not E.Has('gateway.port'), 'a key saved as it is now is settled');
+    Check(E.Has('sounds.volume') and (E.TextOf('sounds.volume') = '80'),
+      'a key changed again since stays, with its newer value');
+    Check(E.Has('gateway.log_level'), 'a key changed during the save stays');
+    Check(E.Count = 2, 'and nothing else');
+    E.Settle(nil);
+    Check(E.Count = 2, 'Settle(nil) changes nothing');
+    { the file read again: a key it now says is no longer a change }
+    Check(C.Load('{"sounds":{"volume":80},"gateway":{"port":8090}}'), 'reloaded');
+    E.Prune(C);
+    Check(not E.Has('sounds.volume'), 'a change the file now says is pruned');
+    Check(E.Has('gateway.log_level'), 'a real change is kept');
+    E.Put('zz.unknown', 'x');
+    E.Prune(C);
+    Check(not E.Has('zz.unknown'), 'a key the schema has no row for is pruned');
+  finally
+    E.Free;
+    C.Free;
+  end;
+end;
+
+procedure TestBarText;
+var
+  E: TSsEdits;
+begin
+  E := TSsEdits.Create;
+  try
+    Eq(SsBarText(False, E, 'Saved.', False), 'Saved.', 'nothing changed: the note');
+    Eq(SsBarText(False, E, '', False), '', 'nothing at all');
+    E.Put('gateway.port', '8090');
+    Eq(SsBarText(False, E, 'Saved.', False), 'Not saved yet: Port.', 'a change wins over an old note');
+    Eq(SsBarText(True, E, 'x', True), 'Saving...', 'saving wins');
+    Eq(SsBarText(False, E, 'Not saved: HTTP 401.', True),
+      'Not saved: HTTP 401. The change is kept: Save to try again.',
+      'a failed save''s reason wins over the change count');
+    E.Put('sounds.volume', '75');
+    Eq(SsBarText(False, E, 'Not saved: no answer.', True),
+      'Not saved: no answer. The 2 changes are kept: Save to try again.', 'two kept');
+    Eq(SsBarText(False, E, '', True), '2 changes not saved yet: Port, Volume.',
+      'an empty error note does not hide the changes');
+    E.Clear;
+    Eq(SsBarText(False, E, 'Could not read the settings: x', True), 'Could not read the settings: x',
+      'an error with no changes');
+    Eq(SsPendingText(nil), '', 'no edits');
+  finally
+    E.Free;
+  end;
+end;
+
+procedure TestCardsForQuery;
+var
+  K: TSsStrings;
+
+  function Has(const Key: string): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := False;
+    for I := 0 to High(K) do
+      if K[I] = Key then
+        Result := True;
+  end;
+
+begin
+  Check(Length(SsCardsForQuery('')) = 0, 'no search: no cards kept');
+  K := SsCardsForQuery('tts.engine');
+  Check(Has('voice-tts'), 'tts.engine keeps the Reading aloud card');
+  Check(not Has('voice-stt'), 'and not the Dictation card');
+  K := SsCardsForQuery('default_model');
+  Check(Has('providers-main') and (Length(K) = 1), 'default_model keeps the Main model card only');
+  K := SsCardsForQuery('speech to text');
+  Check(Has('voice-stt'), 'a label''s words find the Dictation card');
+  K := SsCardsForQuery('easy');
+  Check(Has('providers-second'), 'the auto-router keeps the Second model card');
+  K := SsCardsForQuery('gateway.port');
+  Check(Length(K) = 0, 'a field drawn from the schema keeps no card');
+  K := SsCardsForQuery('voice');
+  Check(Length(K) = Length(SsCardsForQuery('voice')), 'stable');
+  Check(Has('voice-tts'), 'voice keeps Reading aloud');
+  K := SsCardsForQuery('wyoming');
+  Check(Has('voice-tts') and Has('voice-stt'), 'a key on both cards keeps both, once each');
+  Check(Length(K) = 2, 'no duplicates');
+end;
+
 procedure TestSearch;
 begin
   Check(SsFieldMatches(F('computer_use.quiet_ms'), ''), 'an empty search matches all');
@@ -294,6 +404,9 @@ begin
   TestMerge;
   TestNote;
   TestConfig;
+  TestInFlight;
+  TestBarText;
+  TestCardsForQuery;
   TestSearch;
   if Failures > 0 then
   begin

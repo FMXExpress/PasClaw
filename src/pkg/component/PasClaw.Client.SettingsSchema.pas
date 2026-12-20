@@ -73,6 +73,7 @@ type
     Where: TSsWhere;
     Note: string;
     Target, Button: string;
+    Card: string;         { swSpecial: the key Studio registers that card under }
     Paths: string;        { other keys it stands for, space-separated }
     Placeholder, Prov, NoneText: string;
     Flags: TSsFlags;
@@ -84,6 +85,8 @@ type
   end;
 
   TSsStrings = array of string;
+
+  TSsConfig = class;
 
   (* The fields a person has changed, by path, as editor text. Apply merges
      them into config.json as it is now: only these keys are written, every
@@ -105,6 +108,16 @@ type
     { FileJSON: GET /v1/config?source=file as it is now. False, with Err,
       when it does not parse or an edit is refused (Err names the field). }
     function Apply(const FileJSON: string; out Merged, Err: string): Boolean;
+    { A copy: what a save sends, taken when it starts, so the editors can
+      go on changing this set while the save is on its way. Caller frees. }
+    function Snapshot: TSsEdits;
+    (* After Saved went through: drop each key it carried whose text here is
+       still what it sent. A key changed again since (or one Saved did not
+       carry) stays, as a change not saved yet. *)
+    procedure Settle(Saved: TSsEdits);
+    { After config.json is read again: drop the keys that are no longer a
+      change from what it says. }
+    procedure Prune(Config: TSsConfig);
   end;
 
   (* config.json as GET /v1/config?source=file sent it, parsed once, for a
@@ -156,6 +169,17 @@ function SsChanged(Root: TJsonObject; Idx: Integer; const Text: string): Boolean
 function SsSaveNote(const ResponseJSON: string): string;
 { A label for a dotted path: the field's, else the path itself. }
 function SsLabelOf(const Path: string): string;
+
+{ The line under the Save buttons. Saving wins; then an error note (a save
+  that failed: its reason, with the changes kept for another try); then
+  the changes not saved yet; else Note (the last save's answer). }
+function SsPendingText(Edits: TSsEdits): string;
+function SsBarText(Busy: Boolean; Edits: TSsEdits; const Note: string;
+  NoteIsError: Boolean): string;
+
+{ The keys of Studio's own cards (TSsFieldDef.Card) that hold a field
+  matching Query: a search keeps them in view. Empty for an empty Query. }
+function SsCardsForQuery(const Query: string): TSsStrings;
 
 { The settings search: every word of Query is in the field's label,
   description, path, group or section title (any case). }
@@ -660,6 +684,126 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+function TSsEdits.Snapshot: TSsEdits;
+var
+  I: Integer;
+begin
+  Result := TSsEdits.Create;
+  for I := 0 to FPaths.Count - 1 do
+    Result.Put(FPaths[I], FTexts[I]);
+end;
+
+procedure TSsEdits.Settle(Saved: TSsEdits);
+var
+  I: Integer;
+  P: string;
+begin
+  if Saved = nil then
+    Exit;
+  for I := 0 to Saved.Count - 1 do
+  begin
+    P := Saved.PathAt(I);
+    if Has(P) and (TextOf(P) = Saved.TextOf(P)) then
+      Drop(P);
+  end;
+end;
+
+procedure TSsEdits.Prune(Config: TSsConfig);
+var
+  I, Idx: Integer;
+begin
+  if (Config = nil) or not Config.Loaded then
+    Exit;
+  for I := FPaths.Count - 1 downto 0 do
+  begin
+    Idx := SsFindField(FPaths[I]);
+    if (Idx < 0) or not Config.Changed(Idx, FTexts[I]) then
+    begin
+      FPaths.Delete(I);
+      FTexts.Delete(I);
+    end;
+  end;
+end;
+
+{ ---- the line under Save ---- }
+
+function SsPendingText(Edits: TSsEdits): string;
+var
+  N, I: Integer;
+  Names: string;
+begin
+  Result := '';
+  if Edits = nil then
+    Exit;
+  N := Edits.Count;
+  if N = 0 then
+    Exit;
+  Names := '';
+  for I := 0 to N - 1 do
+  begin
+    if I = 6 then
+    begin
+      Names := Names + ' and ' + IntToStr(N - 6) + ' more';
+      Break;
+    end;
+    if Names <> '' then Names := Names + ', ';
+    Names := Names + SsLabelOf(Edits.PathAt(I));
+  end;
+  if N = 1 then
+    Result := 'Not saved yet: ' + Names + '.'
+  else
+    Result := IntToStr(N) + ' changes not saved yet: ' + Names + '.';
+end;
+
+function SsBarText(Busy: Boolean; Edits: TSsEdits; const Note: string;
+  NoteIsError: Boolean): string;
+var
+  N: Integer;
+begin
+  N := 0;
+  if Edits <> nil then
+    N := Edits.Count;
+  if Busy then
+    Result := 'Saving...'
+  else if NoteIsError and (Note <> '') then
+  begin
+    Result := Note;
+    if N = 1 then
+      Result := Result + ' The change is kept: Save to try again.'
+    else if N > 1 then
+      Result := Result + ' The ' + IntToStr(N) + ' changes are kept: Save to try again.';
+  end
+  else if N > 0 then
+    Result := SsPendingText(Edits)
+  else
+    Result := Note;
+end;
+
+function SsCardsForQuery(const Query: string): TSsStrings;
+var
+  I, J, N: Integer;
+  Seen: Boolean;
+begin
+  Result := nil;
+  if Trim(Query) = '' then
+    Exit;
+  N := 0;
+  for I := 0 to SS_FIELD_COUNT - 1 do
+    if (SS_FIELDS[I].Where = swSpecial) and (SS_FIELDS[I].Card <> '') and
+      SsFieldMatches(I, Query) then
+    begin
+      Seen := False;
+      for J := 0 to N - 1 do
+        if Result[J] = SS_FIELDS[I].Card then
+          Seen := True;
+      if Seen then
+        Continue;
+      SetLength(Result, N + 1);
+      Result[N] := SS_FIELDS[I].Card;
+      Inc(N);
+    end;
 end;
 
 { ---- TSsConfig ---- }

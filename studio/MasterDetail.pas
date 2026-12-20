@@ -253,6 +253,12 @@ type
     FSsPages: TObjectList<TSsPage>;
     FSsFilling, FSsBusy: Boolean;
     FSsNote: string;
+    FSsNoteErr: Boolean;    { FSsNote is a save that failed: it wins over the change count }
+    FSsSaving: TSsEdits;    { what the save on its way carries (TSsEdits.Snapshot) }
+    { Studio's own cards that hold a setting (the Voice page's engines, the
+      Providers page's models), by the schema's Card key: a search that
+      matches one of their settings keeps them in view }
+    FSsCards: TDictionary<string, TControl>;
     FSsSearch: TEdit;
     { Settings > Tools & safety > This computer: per-Studio, in Studio's ini }
     FComputer: TStudioComputer;
@@ -1559,10 +1565,13 @@ type
     procedure SsControlChanged(Sender: TObject);
     procedure SsPaintBars;
     procedure SsSaveClick(Sender: TObject);
+    procedure SsSaveFailed(const Why: string);
     procedure SsRevertClick(Sender: TObject);
     procedure SsLinkClick(Sender: TObject);
     procedure SsSearchChange(Sender: TObject);
     procedure SsApplySearch;
+    procedure SsSearchPages(const Q: string; Keep: TList<TControl>);
+    procedure SsRegisterCard(const Key: string; Card: TControl);
     procedure ComputerSwitchChanged(Sender: TObject);
     procedure ApplyComputer;
     procedure VoRequest(const Method, Path, Body: string;
@@ -3391,6 +3400,8 @@ begin
   FreeAndNil(FSsRows);
   FreeAndNil(FSsEdits);
   FreeAndNil(FSsConfig);
+  FreeAndNil(FSsSaving);
+  FreeAndNil(FSsCards);
   { the computer's threads and strip first: they call back into the form }
   FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
@@ -11983,6 +11994,7 @@ begin
   SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
   AddPanelChrome(Card, False);
   AddSectionHeader(Card, 'Main model');
+  SsRegisterCard('providers-main', Card);   { a search for default_model keeps it }
 
   FProviderCombo := TComboBox.Create(Self);
   FProviderCombo.OnChange := ProviderComboChange;
@@ -12039,6 +12051,7 @@ begin
   SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
   AddPanelChrome(Card, False);
   AddSectionHeader(Card, 'Second model');
+  SsRegisterCard('providers-second', Card);
 
   Note := TLabel.Create(Self);
   Note.Parent := Card;
@@ -29046,6 +29059,7 @@ begin
     'client, and in use at once. The text read aloud is sent to the engine chosen ' +
     '(none is for a voice on the PasClaw machine).');
   FVoTtsCard := Card;
+  SsRegisterCard('voice-tts', Card);   { a search for tts.engine keeps it }
 
   FVoTtsEngine := NewCombo;
   SetLength(Vals, Length(VO_TTS_ENGINES));
@@ -29147,6 +29161,7 @@ begin
     'run on the PasClaw machine, so the recording stays there; each needs its model ' +
     'downloaded once. Gemini and Replicate are sent the recording.');
   FVoSttCard := Card;
+  SsRegisterCard('voice-stt', Card);
 
   FVoSttEngine := NewCombo;
   SetLength(Vals, Length(VO_STT_ENGINES));
@@ -29265,6 +29280,7 @@ begin
     'Separate agent worlds in this install: each has its own memory, chats, skills, ' +
     'files, projects and teams. Switching starts a new chat and shows that ' +
     'workspace''s; it waits for a running conversation to finish.', Bar);
+  SsRegisterCard('ws-workspaces', FWsCard);
   FWsNameEdit := TEdit.Create(Self);
   FWsNameEdit.Parent := Bar;
   FWsNameEdit.Position.X := 100000 + Bar.ChildrenCount;
@@ -29290,6 +29306,7 @@ begin
     'What pasclaw backup makes: the workspace, config.json (or a copy with the keys ' +
     'masked) and a RESTORE.md, in the gateway''s backup folder. Older archives are ' +
     'thinned by the keep settings (backup.* in Advanced) after each backup.', Bar);
+  SsRegisterCard('ws-backups', FBkCard);
   Btn := AddCardButton(Bar, 'Back up now', BackupNowClick, True);
   Btn.Width := BTN_W_L;
   FBkKeys := TCheckBox.Create(Self);
@@ -29323,6 +29340,7 @@ begin
     'What pasclaw doctor checks: config.json, the workspace, memory, the profile, ' +
     'the compiler, saved sessions and the TLS library, each passed, warned or ' +
     'failed with the reason.', Bar);
+  SsRegisterCard('ws-doctor', FDrCard);
   AddCardButton(Bar, 'Run the checks', DoctorRunClick, True).Width := BTN_W_L + 16;
   FDrNote := VoNoteLabel(FDrCard);
   SetControlMargins(FDrNote, 0, GAP_XS, 0, 0);
@@ -29336,10 +29354,10 @@ begin
   VoFitCard(FDrCard);
 
   { ---- the workspace alone, and setup ---- }
-  AddSettingsCard(Page, 'Workspace transfer',
+  SsRegisterCard('ws-transfer', AddSettingsCard(Page, 'Workspace transfer',
     'The workspace alone as one ZIP: the files the agent works on, its memory, ' +
     'skills and sessions, without config.json. Import brings a ZIP back into this ' +
-    'gateway''s workspace.', Row);
+    'gateway''s workspace.', Row));
   AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
   AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
   AddSettingsCard(Page, 'Setup',
@@ -31710,6 +31728,9 @@ begin
   if F.Where = swLink then
     Exit;
   T := FSsConfig.ValueText(R.Field);
+  { a change not saved yet (one made while a save was on its way) wins }
+  if FSsEdits.Has(F.Path) then
+    T := FSsEdits.TextOf(F.Path);
   if R.Ctl is TSwitch then
     TSwitch(R.Ctl).IsChecked := T = 'true'
   else if R.Ctl is TComboBox then
@@ -31812,6 +31833,7 @@ begin
       if not IsHttpOk(Code) then
       begin
         FSsNote := 'Could not read the settings: ' + VoErrorOf(Code, Text);
+        FSsNoteErr := True;
         SsPaintBars;
         Exit;
       end;
@@ -31820,14 +31842,20 @@ begin
       if not FSsConfig.Load(Text) then
       begin
         FSsNote := 'Could not read the settings: the gateway did not send a JSON object.';
+        FSsNoteErr := True;
         SsPaintBars;
         Exit;
       end;
-      FSsEdits.Clear;
+      { changes made since (during a save) stay, and are shown again over
+        the file's values; those the file now says are no longer changes }
+      FSsEdits.Prune(FSsConfig);
       if Force and (FConfigSavedText <> '') then
         ConfigTakeSaved(Text, False);
-      if Pos('Loading', FSsNote) = 1 then
+      if (Pos('Loading', FSsNote) = 1) or (Pos('Could not read', FSsNote) = 1) then
+      begin
         FSsNote := '';
+        FSsNoteErr := False;
+      end;
       SsFillAll;
       SsPaintBars;
     end);
@@ -31875,38 +31903,23 @@ begin
           (SS_FIELDS[Other.Field].Path = 'computer_use.control') then
           TSwitch(Other.Ctl).IsChecked := False;
       end;
-  FSsNote := '';
+  { a failed save's reason stays until the next Save or Revert }
+  if not FSsNoteErr then
+    FSsNote := '';
   SsPaintBars;
 end;
 
 procedure TMasterDetailForm.SsPaintBars;
 var
   P: TSsPage;
-  N, I: Integer;
-  Text, Names: string;
+  N: Integer;
+  Text: string;
 begin
   if FSsPages = nil then
     Exit;
   N := FSsEdits.Count;
-  if FSsBusy then
-    Text := 'Saving...'
-  else if N > 0 then
-  begin
-    Names := '';
-    for I := 0 to Min(N, 6) - 1 do
-    begin
-      if Names <> '' then Names := Names + ', ';
-      Names := Names + SsLabelOf(FSsEdits.PathAt(I));
-    end;
-    if N > 6 then
-      Names := Names + ' and ' + IntToStr(N - 6) + ' more';
-    if N = 1 then
-      Text := 'Not saved yet: ' + Names + '.'
-    else
-      Text := IntToStr(N) + ' changes not saved yet: ' + Names + '.';
-  end
-  else
-    Text := FSsNote;
+  { saving, else a failed save's reason, else the changes, else the note }
+  Text := SsBarText(FSsBusy, FSsEdits, FSsNote, FSsNoteErr);
   for P in FSsPages do
     if P.Bar <> nil then
     begin
@@ -31920,9 +31933,14 @@ begin
 end;
 
 procedure TMasterDetailForm.SsSaveClick(Sender: TObject);
+(* What is changed now is what this save sends: a snapshot of it goes out,
+   and the editors stay live. A change made while the save is on its way
+   goes into FSsEdits, not into the snapshot, and is still there when the
+   answer comes (TSsEdits.Settle drops only what the snapshot carried, and
+   only where it was not changed again). A save that fails keeps every
+   change and says why (SsBarText puts the reason first). *)
 var
   R: TSsRow;
-  P: TSsPage;
   Raw, Why: string;
 begin
   if FSsBusy or (FSsEdits = nil) or (FSsEdits.Count = 0) then
@@ -31931,17 +31949,16 @@ begin
     if FSsEdits.Has(SS_FIELDS[R.Field].Path) and
       not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
     begin
-      { the count of changes would hide the reason: say it alone }
       FSsNote := 'Not saved: ' + SS_FIELDS[R.Field].Caption + ' must be ' + Why + '.';
-      for P in FSsPages do
-        if P.Note <> nil then
-        begin
-          P.Note.Text := FSsNote;
-          P.Note.Visible := True;
-        end;
+      FSsNoteErr := True;
+      SsPaintBars;
       Exit;
     end;
+  FreeAndNil(FSsSaving);
+  FSsSaving := FSsEdits.Snapshot;
   FSsBusy := True;
+  FSsNote := '';
+  FSsNoteErr := False;
   SsPaintBars;
   { the file as it is now, so nothing else on it is lost }
   VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
@@ -31951,51 +31968,63 @@ begin
       Sounds: Boolean;
       I: Integer;
     begin
-      if FSsRows = nil then
+      if (FSsRows = nil) or (FSsSaving = nil) then
         Exit;
       if not IsHttpOk(Code) then
       begin
-        FSsBusy := False;
-        FSsNote := 'Not saved: could not read the settings: ' + VoErrorOf(Code, Text);
-        SsPaintBars;
+        SsSaveFailed('Not saved: could not read the settings: ' + VoErrorOf(Code, Text));
         Exit;
       end;
-      if not FSsEdits.Apply(Text, Merged, Err) then
+      if not FSsSaving.Apply(Text, Merged, Err) then
       begin
-        FSsBusy := False;
-        FSsNote := 'Not saved: ' + Err + '.';
-        SsPaintBars;
+        SsSaveFailed('Not saved: ' + Err);
         Exit;
       end;
       Sounds := False;
-      for I := 0 to FSsEdits.Count - 1 do
-        if Pos('sounds.', FSsEdits.PathAt(I)) = 1 then
+      for I := 0 to FSsSaving.Count - 1 do
+        if Pos('sounds.', FSsSaving.PathAt(I)) = 1 then
           Sounds := True;
       VoRequest('PUT', '/v1/config', Merged,
         procedure(Code2: Integer; Text2: string)
         begin
-          if FSsRows = nil then
+          if (FSsRows = nil) or (FSsSaving = nil) then
             Exit;
-          FSsBusy := False;
           if not IsHttpOk(Code2) then
           begin
-            FSsNote := 'Not saved: ' + VoErrorOf(Code2, Text2);
-            SsPaintBars;
+            SsSaveFailed('Not saved: ' + VoErrorOf(Code2, Text2));
             Exit;
           end;
+          FSsBusy := False;
           FSsNote := SsSaveNote(Text2);
-          FSsEdits.Clear;
+          FSsNoteErr := False;
+          { what this save carried is saved; what changed since is not }
+          FSsEdits.Settle(FSsSaving);
+          FreeAndNil(FSsSaving);
           SetStatus('settings saved');
           { the reply sounds are read again on the next reply }
           if Sounds then
             FSndLoaded := False;
-          { SsLoad(True) also hands the file as saved to the config.json
-            page (ConfigTakeSaved: not over edits of its own) }
+          { SsLoad(True) reads the file again, shows the changes still not
+            saved over it, and hands the file to the config.json page
+            (ConfigTakeSaved: not over edits of its own) }
           SsLoad(True);
           ToolsCodeLangsLoad;
           SsPaintBars;
         end);
     end);
+end;
+
+procedure TMasterDetailForm.SsSaveFailed(const Why: string);
+{ a save that did not go through: every change is kept, the reason shown }
+begin
+  FSsBusy := False;
+  FreeAndNil(FSsSaving);
+  { one full stop, whether the reason brought its own or not }
+  FSsNote := TrimRight(Why);
+  if (FSsNote <> '') and not CharInSet(FSsNote[Length(FSsNote)], ['.', '!', '?']) then
+    FSsNote := FSsNote + '.';
+  FSsNoteErr := True;
+  SsPaintBars;
 end;
 
 procedure TMasterDetailForm.SsRevertClick(Sender: TObject);
@@ -32005,7 +32034,15 @@ begin
   FSsEdits.Clear;
   SsFillAll;
   FSsNote := 'Changes undone.';
+  FSsNoteErr := False;
   SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsRegisterCard(const Key: string; Card: TControl);
+begin
+  if FSsCards = nil then
+    FSsCards := TDictionary<string, TControl>.Create;
+  FSsCards.AddOrSetValue(Key, Card);
 end;
 
 procedure TMasterDetailForm.SsLinkClick(Sender: TObject);
@@ -32037,25 +32074,17 @@ begin
   SsApplySearch;
 end;
 
-procedure TMasterDetailForm.SsApplySearch;
-(* The web's "Search settings": rows whose label, line, key, group or
-   section has every word typed; the cards, headings and Settings pages
-   with none are hidden, and a page with none is left for one with some. *)
+procedure TMasterDetailForm.SsSearchPages(const Q: string; Keep: TList<TControl>);
+{ SsApplySearch's half for the pages: rows, cards, headings, Save bars, and
+  Studio's own cards -- hidden while a search is on unless in Keep }
 var
-  Q: string;
   R: TSsRow;
   P: TSsPage;
   C, H: TLayout;
-  I, J, Hits, First, CurHits: Integer;
+  I: Integer;
   Any: Boolean;
-  Item: TListBoxItem;
   Ctl: TControl;
 begin
-  if (FSsRows = nil) or (FSsSearch = nil) then
-    Exit;
-  Q := Trim(FSsSearch.Text);
-  for R in FSsRows do
-    R.Row.Visible := SsFieldMatches(R.Field, Q);
   for P in FSsPages do
   begin
     { a page's own cards (the connection, the voice engines) give way to
@@ -32067,7 +32096,15 @@ begin
         if (Ctl = P.Bar) or (Ctl = P.Note) or P.Cards.Contains(TLayout(Ctl)) or
           P.Heads.Contains(TLayout(Ctl)) then
           Continue;
-        if (Q <> '') and Ctl.Visible then
+        if Keep.Contains(Ctl) then
+        begin
+          if Ctl.TagString = 'sshidden' then
+          begin
+            Ctl.Visible := True;
+            Ctl.TagString := '';
+          end;
+        end
+        else if (Q <> '') and Ctl.Visible then
         begin
           Ctl.Visible := False;
           Ctl.TagString := 'sshidden';
@@ -32104,6 +32141,36 @@ begin
       P.Bar.Visible := Any;
     end;
     SsFitPage(P);
+  end;
+end;
+
+procedure TMasterDetailForm.SsApplySearch;
+(* The web's "Search settings": rows whose label, line, key, group or
+   section has every word typed; the cards, headings and Settings pages
+   with none are hidden, and a page with none is left for one with some. *)
+var
+  Q, Key: string;
+  R: TSsRow;
+  I, J, Hits, First, CurHits: Integer;
+  Item: TListBoxItem;
+  Ctl: TControl;
+  Keep: TList<TControl>;
+begin
+  if (FSsRows = nil) or (FSsSearch = nil) then
+    Exit;
+  Q := Trim(FSsSearch.Text);
+  for R in FSsRows do
+    R.Row.Visible := SsFieldMatches(R.Field, Q);
+  { Studio's own cards that hold a matching setting stay in view }
+  Keep := TList<TControl>.Create;
+  try
+    if FSsCards <> nil then
+      for Key in SsCardsForQuery(Q) do
+        if FSsCards.TryGetValue(Key, Ctl) then
+          Keep.Add(Ctl);
+    SsSearchPages(Q, Keep);
+  finally
+    Keep.Free;
   end;
   { the pages: how many of the web's fields each has that match (those a
     Studio card covers count for the page they are on) }
