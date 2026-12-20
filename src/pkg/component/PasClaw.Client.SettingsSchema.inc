@@ -547,7 +547,8 @@ const
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 16; Path: 'tts.engine'; Kind: sfSelect;
      Caption: 'Voice engine';
-     Desc: 'What the speak button on a reply uses. The text read aloud is sent to that service.';
+     Desc: 'What the speak button on a reply uses. Automatic is the Darian voice built into PasClaw: it runs on the PasClaw machine, on any operating system, and sends nothing anywhere. Every ' +
+      'other engine speaks only when it is chosen here; with a service such as Replicate, Gemini or OpenAI, the text read aloud is sent to it.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: '';
@@ -1514,7 +1515,7 @@ const
   SS_OPTS: array[0..SS_OPT_COUNT - 1] of TSsOptDef = (
     (Field: 20; Value: '1h'; Caption: '1 hour'),
     (Field: 20; Value: '5m'; Caption: '5 minutes'),
-    (Field: 58; Value: ''; Caption: 'Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else the Darian voice built in'),
+    (Field: 58; Value: ''; Caption: 'Automatic: the Darian voice built in (nothing sent anywhere)'),
     (Field: 58; Value: 'replicate'; Caption: 'Replicate (MiniMax Speech or Qwen3-TTS)'),
     (Field: 58; Value: 'gemini'; Caption: 'Gemini (the Gemini provider''s key)'),
     (Field: 58; Value: 'openai'; Caption: 'OpenAI, or a speech server of your own'),

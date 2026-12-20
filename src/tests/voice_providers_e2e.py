@@ -4,10 +4,12 @@ Reading aloud and dictation through a model provider PasClaw already has
 a key for, and Qwen3-TTS on Replicate, through a real gateway against
 stand-ins for Gemini, an OpenAI-style speech server and Replicate:
 
-  - with a Gemini provider and nothing else set up, Automatic reads aloud
-    and transcribes through Gemini, with that provider's key;
-  - with an OpenAI provider, Automatic reads aloud through OpenAI's
-    /audio/speech; another OpenAI-compatible provider is not assumed to;
+  - with a Gemini provider, Automatic still reads aloud with the Darian
+    voice built in (nothing sent anywhere); chosen, Gemini reads aloud with
+    that provider's key, and Automatic dictation transcribes through it;
+  - with an OpenAI provider, Automatic is still Darian; chosen, OpenAI
+    reads aloud through /audio/speech; another OpenAI-compatible provider
+    is not assumed to;
   - a speech server of one's own: its address, its own key, model, voice;
   - Qwen3-TTS as the Replicate model: its request, its speakers;
   - keys never come back; a refused key and a failing service say so.
@@ -196,9 +198,13 @@ def main():
     b = gw.base
     try:
         code, st = js(b, "GET", "/v1/tts")
-        if st.get("engine") != "gemini" or not st.get("available") or st.get("setting") != "" or not st.get("has_gemini") \
+        if st.get("engine") != "darian" or not st.get("available") or st.get("setting") != "" or not st.get("has_gemini") \
+                or st.get("sends_to") != "":
+            fail("Automatic with a Gemini provider is darian: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
+        code, st = js(b, "POST", "/v1/tts/config", {"engine": "gemini"})
+        if st.get("engine") != "gemini" or not st.get("available") or st.get("setting") != "gemini" or not st.get("has_gemini") \
                 or st.get("voice") != "Kore" or "Google" not in st.get("sends_to", "") or "gemini" not in st.get("engines", []):
-            fail("Automatic with a Gemini provider: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
+            fail("gemini chosen with a Gemini provider: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
         code, ctype, raw = call(b, "POST", "/v1/tts", {"text": "## Done\n\nThe **build** passed."})
         if code != 200 or ctype != "audio/wav" or raw != wav():
             fail("speaking through Gemini: %d %s %d bytes" % (code, ctype, len(raw)))
@@ -243,13 +249,14 @@ def main():
         code, st = js(b, "POST", "/v1/tts/config", {"engine": "openai"})
         if st.get("available") or "OpenAI" not in st.get("reason", ""):
             fail("openai chosen with no OpenAI provider and no server: %r" % (st.get("reason"),))
-        print("  ok: a Gemini provider alone: Automatic reads aloud and transcribes through it, with its key; voice, model, failures")
+        print("  ok: a Gemini provider alone: Automatic reads aloud with darian; chosen, Gemini reads aloud, and Automatic dictation transcribes through it; voice, model, failures")
     finally:
         gw.stop()
 
     # -- a Gemini provider whose key is refused ------------------------------------
     gw = Gateway(binary, [{"name": "gemini", "kind": "gemini", "api_key": "AIza-wrong", "api_base": F}])
     try:
+        js(gw.base, "POST", "/v1/tts/config", {"engine": "gemini"})
         code, j = js(gw.base, "POST", "/v1/tts", {"text": "Hi."})
         if code != 503 or "did not accept the API key" not in j.get("error", ""):
             fail("a refused Gemini key: %d %r" % (code, j))
@@ -291,10 +298,13 @@ def main():
     gw = Gateway(binary, [{"name": "openai", "kind": "openai", "api_key": OKEY, "api_base": ""}])
     try:
         code, st = js(gw.base, "GET", "/v1/tts")
+        if st.get("engine") != "darian" or not st.get("has_openai") or st.get("sends_to") != "":
+            fail("Automatic with an OpenAI provider is darian: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
+        code, st = js(gw.base, "POST", "/v1/tts/config", {"engine": "openai"})
         if st.get("engine") != "openai" or not st.get("available") or not st.get("has_openai") or st.get("voice") != "alloy" \
                 or "OpenAI" not in st.get("sends_to", ""):
-            fail("Automatic with an OpenAI provider: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
-        print("  ok: an OpenAI provider alone: Automatic reads aloud through OpenAI")
+            fail("openai chosen with an OpenAI provider: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
+        print("  ok: an OpenAI provider alone: Automatic is darian; chosen, OpenAI reads aloud")
     finally:
         gw.stop()
 
@@ -302,6 +312,7 @@ def main():
     # /v1/audio/speech.
     gw = Gateway(binary, [{"name": "openai", "kind": "openai", "api_key": OKEY, "api_base": F + "/openai/api.openai.com/"}])
     try:
+        js(gw.base, "POST", "/v1/tts/config", {"engine": "openai"})
         code, ctype, raw = call(gw.base, "POST", "/v1/tts", {"text": "Hi."})
         h = HITS[-1]
         if code != 200 or ctype != "audio/wav" or h["path"] != "/openai/api.openai.com/v1/audio/speech" \
@@ -317,7 +328,7 @@ def main():
                            "api_base": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "m"}])
     try:
         code, st = js(gw.base, "GET", "/v1/tts")
-        if not st.get("has_gemini") or st.get("engine") != "gemini" or st.get("has_openai"):
+        if not st.get("has_gemini") or st.get("engine") != "darian" or st.get("has_openai"):
             fail("Gemini as an OpenAI-compatible provider: %r" % ({k: st.get(k) for k in ("engine", "has_gemini", "has_openai")},))
         print("  ok: Gemini set up as an OpenAI-compatible provider is still a Gemini key for speech")
     finally:
@@ -335,8 +346,11 @@ def main():
             if st.get("replicate_mcp"):
                 break
             time.sleep(0.25)
-        if not st.get("replicate_mcp") or st.get("engine") != "replicate" or not st.get("available") \
-                or st.get("key_source") != "mcp:replicate":
+        # signed in, Automatic is still darian; chosen, Replicate speaks through MCP
+        if not st.get("replicate_mcp") or st.get("engine") != "darian" or st.get("key_source") != "mcp:replicate":
+            fail("Replicate signed in through MCP, Automatic: %r" % ({k: st.get(k) for k in ("engine", "available", "key_source", "replicate_mcp", "reason")},))
+        code, st = js(gw.base, "POST", "/v1/tts/config", {"engine": "replicate"})
+        if st.get("engine") != "replicate" or not st.get("available") or st.get("key_source") != "mcp:replicate":
             fail("Replicate signed in through MCP, no key: %r" % ({k: st.get(k) for k in ("engine", "available", "key_source", "replicate_mcp", "reason")},))
         before = len(HITS)
         code, ctype, raw = call(gw.base, "POST", "/v1/tts", {"text": "The **build** passed."})
