@@ -1,0 +1,13 @@
+  Embarcadero Delphi for Win64 compiler version 37.0
+  Copyright (c) 1983,2026 Embarcadero Technologies, Inc.
+C:\src\PasClaw\src\pkg\utils\PasClaw.Utils.pas(1169): Hint warning H2077: Value assigned to 'Done' never used [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+C:\src\PasClaw\src\pkg\tools\PasClaw.Tools.Outline.pas(140): warning W1050: WideChar reduced to byte char in set expressions.  Consider using 'CharInSet' function in 'System.SysUtils' unit. [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+C:\src\PasClaw\src\pkg\tools\PasClaw.Tools.Outline.pas(145): warning W1050: WideChar reduced to byte char in set expressions.  Consider using 'CharInSet' function in 'System.SysUtils' unit. [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+C:\src\PasClaw\src\pkg\tools\PasClaw.Tools.KB.pas(230): warning W1000: Symbol 'Time' is deprecated [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+C:\src\PasClaw\src\pkg\tools\PasClaw.Tools.KB.pas(230): warning W1002: Symbol 'Time' is specific to a platform [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+C:\src\PasClaw\src\pasclaw\PasClaw.Main.pas(12): warning W1036: Variable 'X' might not have been initialized [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+  218890 lines, 7.80 seconds, 13032732 bytes code, 1318704 bytes data.
+Build succeeded.
+
+  C:\src\PasClaw\src\pkg\tools\PasClaw.Tools.KB.pas(230): warning W1000: Symbol 'Time' is deprecated [C:\src\PasClaw\src\pasclaw\PasClaw.dproj]
+    5 Warning(s)
