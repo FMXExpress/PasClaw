@@ -138,7 +138,7 @@ begin
   if (T <> '') and (T[1] = 'D') then T := Copy(T, 2, MaxInt);
   if (T = '') or (Length(T) > 9) then Exit;
   for I := 1 to Length(T) do
-    if not (T[I] in ['0'..'9']) then Exit;
+    if not CharInSet(T[I], ['0'..'9']) then Exit;
   N := StrToIntDef(T, 0);
   if N <= 0 then Exit;
   Result := 'D' + Format('%.4d', [N]);
@@ -441,15 +441,15 @@ begin
   if (Length(S) < 3) or not ((S[1] = 'D') or (S[1] = 'd')) then Exit;
   I := 2;
   Digits := '';
-  while (I <= Length(S)) and (S[I] in ['0'..'9']) do
+  while (I <= Length(S)) and CharInSet(S[I], ['0'..'9']) do
   begin
     Digits := Digits + S[I];
     Inc(I);
   end;
   if Digits = '' then Exit;
   { "D12yes" is not a reply; the id has to end. }
-  if (I <= Length(S)) and not (S[I] in [' ', ':', ',', '-', #9]) then Exit;
-  while (I <= Length(S)) and (S[I] in [' ', ':', ',', '-', #9]) do Inc(I);
+  if (I <= Length(S)) and not CharInSet(S[I], [' ', ':', ',', '-', #9]) then Exit;
+  while (I <= Length(S)) and CharInSet(S[I], [' ', ':', ',', '-', #9]) do Inc(I);
   Answer := Trim(Copy(S, I, MaxInt));
   if Answer = '' then Exit;
   Id := NormalizeDecisionId(Digits);

@@ -463,6 +463,10 @@ begin
   AssertTrue(not ParseDecisionReply('D2teal', R, Ans), 'the id has to end');
   AssertTrue(not ParseDecisionReply('Dave says hi', R, Ans), 'a sentence is not a reply');
   AssertTrue(not ParseDecisionReply('D2', R, Ans), 'an id with no answer is not one');
+  { U+012C (UTF-8 C4 AC) has low byte $2C, a comma. A byte-truncating
+    set test on Delphi took it for a separator; it is not one. }
+  AssertTrue(not ParseDecisionReply('D2' + #$C4#$AC + 'teal', R, Ans),
+             'a non-ASCII char is not an id separator');
 
   AssertTrue(HandleDecisionReply('D2 teal', 'telegram:999', ['telegram:123'], R),
              'a reply from someone not in answer_from is handled');

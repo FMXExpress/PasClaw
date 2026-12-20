@@ -163,7 +163,7 @@ begin
   for i := 1 to Length(Branch) do
   begin
     C := Branch[i];
-    if C in ['a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-'] then
+    if CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-']) then
       Result := Result + C
     else
       Result := Result + '-';
