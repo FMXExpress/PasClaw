@@ -175,7 +175,7 @@ begin
   if Tail = '' then
     Exit;
   for I := 1 to Length(Tail) do
-    if not (Tail[I] in ['0'..'9']) then
+    if not CharInSet(Tail[I], ['0'..'9']) then
       Exit(0);
   { 'workspace0' and 'workspace1' are not names we mint (slot 1 is the bare
      name); accepting them would give one directory two identities. }
