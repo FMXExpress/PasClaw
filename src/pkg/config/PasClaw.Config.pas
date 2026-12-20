@@ -1211,6 +1211,13 @@ type
        the model can act on. shell_exec's `timeout_sec` argument overrides
        it per call. 0 = no bound. *)
     ShellTimeoutSec:       Integer;
+    (* execute_code.default_lang: the language a script with no `lang`
+       runs as -- auto (PowerShell on Windows, bash elsewhere and under a
+       non-local shell backend), python, bash, powershell or node.
+       Canonical (PasClaw.Tools.CodeLang.NormalizeCodeLang); a word it does
+       not know loads as auto. Applied by ApplyConfigGlobals, and live by
+       PUT /v1/config. *)
+    ExecuteCodeDefaultLang: string;
     (* The default for mcp_servers[].codemode. On: an MCP server's tools
        live behind execute_code scripts (see TMCPServer.CodeMode) -- the
        OpenCode 2.0 shape, and the one that keeps fat catalogs (GitHub,
@@ -1608,6 +1615,7 @@ uses
   PasClaw.Config.Profile,     { ResolveProfileBodies / ExtractProfileField -- PR #291 }
   PasClaw.Logger,             { LogWarn / LogInfo on the profile-apply path }
   PasClaw.Platform,           { SetShellToolTimeoutMs -- the tool shells' default }
+  PasClaw.Tools.CodeLang,     { execute_code.default_lang -- NormalizeCodeLang, the global }
   PasClaw.Promptware,         { LoadConfig propagates promptware_enabled --
                                 see the comment inside LoadConfig }
   PasClaw.Tools.OutputCache,  { LoadConfig propagates condense_reversible
@@ -1806,6 +1814,7 @@ begin
   Verification.MaxRounds    := 2;
   DecisionModels.RequireBench := True;  { a backend is used only where a bench showed it helps }
   ShellTimeoutSec        := 600;   { ten minutes; long enough for a build, short enough to notice }
+  ExecuteCodeDefaultLang := 'auto';
   MCPCodeModeDefault     := True;  { MCP tools are script-callable by default; see TMCPServer.CodeMode }
   BackgroundJobsMax      := 6;     { subagents + background shells, per coordinator }
   SetLength(Permissions, 0);       { no rules: the older gates alone, as before }
@@ -2310,6 +2319,13 @@ begin
       Root.PutStr('background_model', BackgroundModel);
     if ShellTimeoutSec <> 600 then
       Root.PutInt('shell_timeout_sec', ShellTimeoutSec);
+    { execute_code: only once the default language is not auto. }
+    if (ExecuteCodeDefaultLang <> '') and (ExecuteCodeDefaultLang <> 'auto') then
+    begin
+      Tmp := TJsonObject.Create;
+      Tmp.PutStr('default_lang', ExecuteCodeDefaultLang);
+      Root.PutObject('execute_code', Tmp);
+    end;
     if not MCPCodeModeDefault then
       Root.PutBool('mcp_codemode_default', False);
     if BackgroundJobsMax <> 6 then
@@ -3225,6 +3241,14 @@ begin
     end;
     ShellTimeoutSec      := Integer(Root.GetInt('shell_timeout_sec', ShellTimeoutSec));
     if ShellTimeoutSec < 0 then ShellTimeoutSec := 0;
+    Obj := Root.ChildObject('execute_code');
+    if Obj <> nil then
+    try
+      ExecuteCodeDefaultLang := NormalizeCodeLang(Obj.GetStr('default_lang', ExecuteCodeDefaultLang));
+      if ExecuteCodeDefaultLang = '' then ExecuteCodeDefaultLang := 'auto';
+    finally
+      Obj.Free;
+    end;
     BackgroundJobsMax    := Integer(Root.GetInt('background_jobs_max', BackgroundJobsMax));
     if BackgroundJobsMax < 1 then BackgroundJobsMax := 1;
     Arr := Root.ChildArray('permissions');
@@ -3867,6 +3891,8 @@ begin
      benchmark agent are spawned and which must not inherit a shell
      command's bound. *)
   SetShellToolTimeoutMs(C.ShellTimeoutSec * 1000);
+  { What execute_code writes in when the model gives no `lang`. }
+  SetExecuteCodeDefaultLang(C.ExecuteCodeDefaultLang);
   { The permission rule list is read at every tool dispatch, on whichever
     thread dispatches, so it is a locked process-global in
     PasClaw.Permissions rather than a field threaded through every loop

@@ -12,7 +12,7 @@ PasClaw exposes a fixed set of tools to the model on every turn (plus MCP-bridge
 | `fs_grep` | Recursive substring search. Returns hashline-formatted matches. |
 | `fs_edit_hashline` | Apply a hashline patch (line-anchor + file-hash header). Race-safe: stale patches abort without writing. |
 | `shell_exec` | Run a shell command. Output capped at 1 MiB; denylist-gated. |
-| `execute_code` | Run a multi-line bash or PowerShell script. Same sandbox as `shell_exec`. |
+| `execute_code` | Run a multi-line script: bash, PowerShell, Python or JavaScript (node); the default comes from `execute_code.default_lang`. Same sandbox as `shell_exec`. |
 | `web_search` | DuckDuckGo / Brave / Tavily / SearXNG / Perplexity / Gemini-grounding (6 providers). |
 | `web_fetch` | HTTP GET → readable plain text. SSRF-guarded. Off by default. |
 | `memory_search` | SQLite FTS5 BM25 (+ optional hybrid vector) over `workspace/memory/*.md` and `MEMORY.md`, plus the distilled fact store. |
@@ -80,6 +80,24 @@ Runs `/bin/sh -c <cmd>` on POSIX or `cmd.exe /C <cmd>` on Windows. Output capped
 
 Model writes a multi-line bash or PowerShell script body via `execute_code({lang, code})`. PasClaw materialises it to `$PASCLAW_HOME/tmp/exec-*.{sh,ps1}`, spawns the right shell (`bash <file>` on unix, `pwsh -NoProfile -ExecutionPolicy Bypass -File <file>` on Windows), captures combined stdout+stderr, cleans up. Same `ShellAllowed` denylist runs against the script body — a buried `rm -rf /` in a heredoc gets refused identically to the inline form, with one exception: the body of a quoted here-document fed to a script interpreter (`python3 - <<'EOF'` … `EOF`, likewise `node`, `perl`, `ruby`, `php`, `lua`, `Rscript`) is that language's program, not shell, so the denylist does not read it (Perl's `eval { }` and `${name}`, Python's `del` were refused as shell). It can do no more than the same program saved with `write_file` and run as `python3 x.py`, which was never read either. The line that starts it, anything after its terminator, an unquoted here-document (the shell expands it), one fed to a shell or to `cat`/`tee`, and one with no terminator are still read; with `sandbox.restrict_to_workspace` the workspace rules (paths outside the workspace, `..`, the `cd` family) still read the body. A PowerShell script is read as PowerShell: `$(...)` is its subexpression operator (`"$($t.name)"`), not command substitution, so it is allowed where PowerShell evaluates it — in code and in double-quoted strings and here-strings; a value it yields never becomes a command name, and plain `( )` can do the same. As text PowerShell does not evaluate — in single quotes, a single-quoted here-string, after `--%` — it reaches whatever the text is handed to (`bash -c 'r$(printf m) x'`) as a shell's command substitution, so it is refused there, as it is when the script cannot be read cleanly (a string left open, curly quotes, a `#` that is not plainly a comment). Running a computed name takes `&` or `Invoke-Expression`, and `iex`, the blocked tokens, `${...}` and backtick escapes are refused as in bash, with the PowerShell way to write them (`[char]10` for a newline, `$env:NAME`). The tool's description says this, so the model writes it right the first time. Cwd pinned to the workspace when `sandbox.restrict_to_workspace`. A script that is plainly Python or JavaScript -- a python or node shebang, or a first line and at least one more of that language's own (`import json` and `import os`, `from x import y`, `def f():`, `const x = require(...)`, `console.log(...)`), each by how the line starts, so a shell line that writes or greps code (`echo 'const fs = require("fs");' > app.js`) stays the shell's -- is refused before the denylist reads it, with what to use instead (`write_file`, `project` action `app`, or `write_file` then `shell_exec`): a model that takes `execute_code` for Python (picoclaw's is) used to be told `forbidden token "del"` or `forbidden pattern "${"` about the text of an HTML string in its script, which never named the real mistake.
 
+#### The language (`lang`, `execute_code.default_lang`)
+
+`lang` is `bash`, `powershell`, `python` or `node` (aliases: `sh`, `pwsh`, `ps`, `py`, `python3`, `js`, `javascript`, `nodejs`). With no `lang` -- or `auto` -- the script runs as `execute_code.default_lang` in config.json:
+
+| `default_lang` | A script with no `lang` runs as |
+|---|---|
+| `auto` (default) | PowerShell on Windows, bash elsewhere, and bash under a non-local shell backend (its Linux image has no PowerShell) -- what it always did |
+| `python` | Python 3: `python3`, else `python`, else the Windows launcher `py -3`; `python3` in a Docker shell backend's container |
+| `bash` | bash |
+| `powershell` | `pwsh`, else Windows PowerShell 5.1 |
+| `node` | `node` (not in a Docker backend's stock image) |
+
+An explicit `lang` always wins. When the default's interpreter is not installed, scripts fall back to `auto` and the first result says so (`(note: execute_code.default_lang is "python" but no Python interpreter was found here ...)`, after the output so line 1 stays `exit=N`); `pasclaw doctor` and `GET /v1/doctor` WARN about it in the `code` check. An explicit `lang: "python"` with no Python installed is refused with the languages that do run. Python or JavaScript sent with no `lang` runs when the default is that language; under a shell default it is refused as before, now with `"lang":"python"` as the first way to run it.
+
+The model is told: the tool's description and the `lang` enum are built from the setting and from what is installed (`With no lang it runs as python (set as the default here). Languages that run here: python, bash, node`), and under a Python or node default the system prompt's *This machine* line and the code-mode MCP section say to write that language and call tools as `tool("<name>", {...})`. The setting applies live: `PUT /v1/config` re-reads it, so the next turn's tool list says the new default with no restart. `GET /v1/execute-code/langs` answers `{"default","auto","effective","note","local","langs":[{"id","available","interpreter"}]}`, which the web UI's **Settings › Tools & sandbox › Code language for execute_code** and Studio's **Settings › Tools & safety › Code** show under the select.
+
+A Python script is written to `exec-*.py` and run as `python3 -X utf8 -u <file>` (UTF-8 out on Windows, unbuffered so output and a traceback keep their order); a node script to `exec-*.js` and run as `node <file>`. Same timeout, working directory, output cap and `exit=N` line as the shells. They are programs, not shell, so the shell denylist does not read them -- the same as a quoted interpreter here-document; with `sandbox.restrict_to_workspace` the workspace rules (paths outside the workspace, `..`) still do. Line 1 defines `tool` for them too (below); a `from __future__` import stays first and the helper goes after it.
+
 The big win: fan-out patterns (list every `*.pas`, grep each for a symbol, summarise hits) that would take `1 + N + 1` inference rounds under `shell_exec` collapse to one tool call.
 
 ### Tool-RPC callback (`tool` / `pasclaw __tool`)
@@ -90,6 +108,13 @@ When `execute_code` spawns a script, PasClaw starts a loopback TCP server on a k
 for f in $(tool fs_list '{"path":"src/"}' | jq -r .files[]); do
   tool memory_search "{\"q\":\"$f\"}"
 done
+```
+
+In a Python or JavaScript script, `tool` is a function of a name and the arguments (a dict / object, or a JSON string). It pipes the JSON to `pasclaw __tool <name> --args-stdin` and returns the result text; a tool error raises `RuntimeError` (Python) or throws (JavaScript); `tool("--catalog")` / `tool("--catalog", "<server>")` returns the schemas:
+
+```python
+issues = json.loads(tool("github__list_issues", {"repo": "a/b", "state": "open"}))
+print(len([i for i in issues if "bug" in i["labels"]]))
 ```
 
 The arguments can also come from a file or standard input, where a shell makes the JSON awkward to pass:

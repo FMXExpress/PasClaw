@@ -64,11 +64,29 @@ uses
 
 procedure RegisterExecuteCodeTool(R: TToolRegistry);
 
-(* Resolve `auto` to the right host-default shell. Exposed so a test
-   can pin the contract -- the dispatch table changes if we ever
-   add fish or nu support and a silent change would either spawn
-   the wrong shell or quietly fall back to bash on a non-bash host. *)
+(* The language a call runs as: bash, powershell, python or node. An
+   explicit `lang` (or an alias: sh, pwsh, py, js, ...) wins; `auto`, ''
+   or a word we do not know is the configured default
+   (execute_code.default_lang, PasClaw.Tools.CodeLang) when its
+   interpreter is here, else the platform pick. Exposed so a test can pin
+   the contract -- a silent change would spawn the wrong interpreter. *)
 function ResolveExecuteCodeLang(const Requested: string): string;
+
+(* What the model is told about execute_code, from the setting and what is
+   installed: rebuilt at every registration and by RefreshExecuteCodeTool,
+   so a PUT /v1/config that changes the default reaches the next turn. *)
+function ExecuteCodeDescription: string;
+function ExecuteCodeSchema: string;
+
+(* Re-read the setting into R's execute_code (description and schema), if
+   R has one. Keeps the registered handler. *)
+procedure RefreshExecuteCodeTool(R: TToolRegistry);
+
+var
+  (* The binary a script's `tool` calls back through. '' is this
+     executable (the usual case); a test harness that is not pasclaw itself
+     points it at build/pasclaw. *)
+  ExecuteCodeToolBin: string = '';
 
 (* Build the argv the chosen shell should be invoked with for a
    given script file. Returns the executable in the first element
@@ -76,8 +94,9 @@ function ResolveExecuteCodeLang(const Requested: string): string;
    `-ExecutionPolicy Bypass -File <script>` so a stock Windows box
    doesn't refuse to run an unsigned script. Exposed so tests can
    pin the invocation contract without needing to spawn anything. *)
-{ The one-line `tool` function every script starts with, and the body it
-  is prepended to. Pure; exposed for tests. }
+(* The one-line `tool` function every script starts with, and the body it
+  is prepended to: a shell function in bash and PowerShell, a function of
+  (name, args) in Python and JavaScript. Pure; exposed for tests. *)
 function ScriptPrologue(const Lang: string): string;
 function PrepareScriptBody(const Lang, Code: string): string;
 
@@ -135,6 +154,7 @@ uses
   PasClaw.Platform,
   PasClaw.Utils,
   PasClaw.Tools.Sandbox,
+  PasClaw.Tools.CodeLang,  { execute_code.default_lang and what runs here }
   PasClaw.Tools.RPC,
   PasClaw.Shell.Backend;   { route the spawn through the active
                              shell backend so docker sessions
@@ -214,49 +234,32 @@ begin
   end;
 end;
 
-function HostDefaultLang: string;
-begin
-  {$IFDEF MSWINDOWS}
-  Result := 'powershell';
-  {$ELSE}
-  Result := 'bash';
-  {$ENDIF}
-end;
-
 function AutoLang: string;
 { Resolve 'auto'/'' to a shell that actually exists where the script will
-  RUN. Normally that's the host default, but when a non-local shell backend
-  (docker -> Linux container) is active the script runs in the container,
-  not on the host. PowerShell isn't in the debian image, so a Windows
-  host's "powershell" default fails with 'sh: powershell: not found'
-  (exit 127). Default to bash in that case. (Explicit lang=powershell is
-  still honoured -- and still fails clearly if the env lacks it.) }
-var
-  B: IShellBackend;
+  RUN (PasClaw.Tools.CodeLang.AutoCodeLang). Normally that's the host
+  default, but when a non-local shell backend (docker -> Linux container)
+  is active the script runs in the container, not on the host. PowerShell
+  isn't in the debian image, so a Windows host's "powershell" default
+  fails with 'sh: powershell: not found' (exit 127). Default to bash in
+  that case. (Explicit lang=powershell is still honoured -- and still
+  fails clearly if the env lacks it.) }
 begin
-  B := GetActiveShellBackend;
-  if (B <> nil) and (B.Name <> 'local') then
-    Result := 'bash'
-  else
-    Result := HostDefaultLang;
+  Result := AutoCodeLang;
 end;
 
 function ResolveExecuteCodeLang(const Requested: string): string;
 var
-  L: string;
+  L, Note: string;
 begin
-  L := LowerCase(Trim(Requested));
-  if (L = '') or (L = 'auto') then Exit(AutoLang);
   { 'sh' is a common ask from models that want maximum portability
     -- accept it but route to bash. /bin/sh is dash on Debian /
     Ubuntu which is missing common bashisms; pinning to bash is
     the less surprising default. Operators who genuinely want a
     POSIX-strict shell can run `bash --posix ...` inside their
-    code. }
-  if (L = 'bash') or (L = 'sh') then Exit('bash');
-  if (L = 'powershell') or (L = 'pwsh') or (L = 'ps') then
-    Exit('powershell');
-  Result := AutoLang;
+    code. (NormalizeCodeLang holds the alias table.) }
+  L := NormalizeCodeLang(Requested);
+  if (L = '') or (L = 'auto') then Exit(EffectiveCodeLang(Note));
+  Result := L;
 end;
 
 function FindOnPath(const Exe: string): Boolean;
@@ -296,6 +299,9 @@ end;
 
 function BuildExecuteCodeArgv(const Lang, ScriptPath: string;
                               out Argv: TStringArray): Boolean;
+var
+  Words: TStringArray;
+  i: Integer;
 begin
   Argv := nil;
   if Lang = 'bash' then
@@ -334,12 +340,38 @@ begin
     Argv[5] := ScriptPath;
     Exit(True);
   end;
+  if Lang = 'python' then
+  begin
+    { python3, python, or the Windows launcher `py -3` (CodeLangCommand
+      picks; python3 when none is found, so the spawn says what is
+      missing). -X utf8: Windows Python otherwise writes the console code
+      page, and the model's text is UTF-8; -u: unbuffered, so print()
+      and a traceback come back in the order they happened. }
+    CodeLangCommand('python', Words);
+    SetLength(Argv, Length(Words) + 4);
+    for i := 0 to High(Words) do Argv[i] := Words[i];
+    Argv[Length(Words)]     := '-X';
+    Argv[Length(Words) + 1] := 'utf8';
+    Argv[Length(Words) + 2] := '-u';
+    Argv[Length(Words) + 3] := ScriptPath;
+    Exit(True);
+  end;
+  if Lang = 'node' then
+  begin
+    SetLength(Argv, 2);
+    Argv[0] := 'node';
+    Argv[1] := ScriptPath;
+    Exit(True);
+  end;
   Result := False;
 end;
 
 function ScriptExtension(const Lang: string): string;
 begin
-  if Lang = 'powershell' then Result := '.ps1' else Result := '.sh';
+  if Lang = 'powershell' then Result := '.ps1'
+  else if Lang = 'python' then Result := '.py'
+  else if Lang = 'node' then Result := '.js'
+  else Result := '.sh';
 end;
 
 function ArgvNeedsQuoting(const Arg: string): Boolean;
@@ -381,7 +413,34 @@ function ScriptPrologue(const Lang: string): string;
    an argument; `tool x '@args.json'` goes through as it is, for __tool
    to read the file. *)
 begin
-  if (Lang = 'powershell') or (Lang = 'pwsh') then
+  if Lang = 'python' then
+    (* One line, like the others, so a traceback's line numbers are off by
+       exactly one. Pipes the JSON to --args-stdin (no quoting to get
+       wrong); a dict is dumped, a str goes as it is. Returns the result
+       text; a failed call raises RuntimeError with the tool's message.
+       stdout=-1/stderr=-1 (subprocess.PIPE) rather than capture_output,
+       which Python 3.6 lacks. *)
+    Result := 'def tool(name, args=None): import json as _j, os as _o, subprocess as _s; ' +
+      '_c = name == ''--catalog''; ' +
+      '_r = _s.run([_o.environ.get(''PASCLAW_BIN'') or ''pasclaw'', ''__tool'', name] + ' +
+      '(([args] if args else []) if _c else [''--args-stdin'']), ' +
+      'input='''' if _c else (args if isinstance(args, str) else _j.dumps({} if args is None else args)), ' +
+      'stdout=-1, stderr=-1, encoding=''utf-8''); ' +
+      'return _r.stdout.rstrip(''\n'') if _r.returncode == 0 else ' +
+      '(_ for _ in ()).throw(RuntimeError(''tool %s: %s'' % (name, (_r.stderr or _r.stdout).strip())))'
+  else if Lang = 'node' then
+    (* The same in JavaScript. getBuiltinModule when the file runs as an ES
+       module (Node 22 detects one), where there is no require. *)
+    Result := 'function tool(name, args) { const cp = typeof require === ''function'' ? ' +
+      'require(''child_process'') : process.getBuiltinModule(''child_process''); ' +
+      'const c = name === ''--catalog''; ' +
+      'const r = cp.spawnSync(process.env.PASCLAW_BIN || ''pasclaw'', [''__tool'', name].concat(' +
+      'c ? (args ? [args] : []) : [''--args-stdin'']), {input: c ? '''' : ' +
+      '(typeof args === ''string'' ? args : JSON.stringify(args === undefined ? {} : args)), ' +
+      'encoding: ''utf8''}); if (r.error) throw r.error; ' +
+      'if (r.status !== 0) throw new Error(''tool '' + name + '': '' + (r.stderr || r.stdout).trim()); ' +
+      'return r.stdout.replace(/\n$/, ''''); }'
+  else if (Lang = 'powershell') or (Lang = 'pwsh') then
     Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; ' +
       'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'' -and -not ([string]$args[1]).StartsWith(''@'')) { ' +
       '$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
@@ -395,12 +454,32 @@ begin
 end;
 
 function PrepareScriptBody(const Lang, Code: string): string;
+var
+  Lines: TStringList;
+  i, After: Integer;
 begin
   Result := ScriptPrologue(Lang) + #10 + Code;
+  if (Lang <> 'python') or (Pos('from __future__', Code) = 0) then Exit;
+  { A `from __future__` import has to come before any other statement, so
+    the prologue goes after the last one instead of on line 1. }
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Code;
+    After := -1;
+    for i := 0 to Lines.Count - 1 do
+      if Copy(TrimLeft(Lines[i]), 1, 15) = 'from __future__' then After := i;
+    if After < 0 then Exit;
+    Lines.Insert(After + 1, ScriptPrologue(Lang));
+    Lines.LineBreak := #10;
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function OwnExecutablePath: string;
 begin
+  if ExecuteCodeToolBin <> '' then Exit(ExpandFileName(ExecuteCodeToolBin));
   Result := ExpandFileName(ParamStr(0));
 end;
 
@@ -565,6 +644,7 @@ var
   Lang, Code, ResolvedLang, ScriptPath, RunScriptPath, Reason, WorkDir, Cmd, Out_: string;
   Foreign: string;
   Interp: string;
+  Explicit, FallbackNote: string;
   Argv: TStringArray;
   ExitCode, i: Integer;
   Server: TToolRPCServer;
@@ -587,14 +667,47 @@ begin
     Exit;
   end;
   Lang         := ParseStringArgOptional(ArgsJSON, 'lang', 'auto');
+  Explicit     := NormalizeCodeLang(Lang);
+  if Explicit = 'auto' then Explicit := '';
   ResolvedLang := ResolveExecuteCodeLang(Lang);
+  FallbackNote := '';
+  if Explicit = '' then
+  begin
+    EffectiveCodeLang(FallbackNote);
+    if (FallbackNote <> '') and not TakeFallbackNote then FallbackNote := '';
+  end;
 
-  Foreign := ForeignScriptLanguage(Code);
+  { An explicit lang whose interpreter is not here: say so, rather than a
+    spawn's "command not found". (bash and powershell keep their own
+    failure, as before: a Windows host may have bash only in a backend.) }
+  if ((Explicit = 'python') or (Explicit = 'node')) and not CodeLangAvailable(Explicit) then
+  begin
+    ErrMsg := 'execute_code: no ' + Explicit + ' interpreter here';
+    if Explicit = 'python' then
+      ErrMsg := ErrMsg + ' (looked for python3, python' +
+        {$IFDEF MSWINDOWS}' and py -3' +{$ENDIF} ')';
+    ErrMsg := ErrMsg + '. Languages that run here: ' + AvailableCodeLangs + '.';
+    Exit;
+  end;
+
+  (* Python or JavaScript sent with no lang, while the default is a shell.
+     When the default IS that language it simply runs. *)
+  Foreign := '';
+  if Explicit = '' then Foreign := ForeignScriptLanguage(Code);
+  if (Foreign = 'Python') and (ResolvedLang = 'python') then Foreign := '';
+  if (Foreign = 'JavaScript') and (ResolvedLang = 'node') then Foreign := '';
   if Foreign <> '' then
   begin
     if Foreign = 'Python' then Interp := 'python3' else Interp := 'node';
-    ErrMsg := 'execute_code runs ' + ResolvedLang + ' (lang: bash or ' +
-      'powershell), and this script is ' + Foreign + '. To write a file, use ' +
+    ErrMsg := 'execute_code runs ' + ResolvedLang + ' here by default, and this ' +
+      'script is ' + Foreign + '. ';
+    if (Foreign = 'Python') and CodeLangAvailable('python') then
+      ErrMsg := ErrMsg + 'To run it as Python, call execute_code again with ' +
+        '"lang":"python". '
+    else if (Foreign = 'JavaScript') and CodeLangAvailable('node') then
+      ErrMsg := ErrMsg + 'To run it as JavaScript, call execute_code again with ' +
+        '"lang":"node". ';
+    ErrMsg := ErrMsg + 'To write a file, use ' +
       'write_file; to make an app''s files, project action="app" with ' +
       '"files"; ';
     { Name the interpreter only when it is there: in the Docker image there is
@@ -610,6 +723,14 @@ begin
   if ResolvedLang = 'powershell' then
   begin
     if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;
+  end
+  else if (ResolvedLang = 'python') or (ResolvedLang = 'node') then
+  begin
+    if not InterpreterScriptAllowed(Code, Reason) then
+    begin
+      ErrMsg := Reason;
+      Exit;
+    end;
   end
   else if not ShellAllowed(Code, Reason) then
   begin
@@ -712,6 +833,13 @@ begin
       ExitCode := RunOneShotWithEnvViaBackend(GetCurrentSessionId, Cmd, WorkDir,
                                               ExtraEnv, Out_);
       Result := Format('exit=%d'#10'%s', [ExitCode, Out_]);
+      { Under another shell backend nothing told us python3 is in its image:
+        when it is not, say what to change instead of a bare 127. }
+      if (ExitCode = 127) and (ResolvedLang = 'python') and not ShellBackendIsLocal then
+        Result := Result + #10'(python3 is not installed in the shell backend''s ' +
+          'image: pass "lang":"bash", or set execute_code.default_lang to auto.)';
+      { After the output, not before: callers read the first line as exit=N. }
+      if FallbackNote <> '' then Result := Result + #10'(note: ' + FallbackNote + ')';
     finally
       if (ScriptPath <> '') and FileExists(ScriptPath) then
         DeleteFile(ScriptPath);
@@ -742,11 +870,120 @@ begin
   Result := Tool_ExecuteCodeImpl(nil, ArgsJSON, ErrMsg);
 end;
 
+function LangsLine: string;
+var
+  Eff, Note, D: string;
+begin
+  Eff := EffectiveCodeLang(Note);
+  D := ExecuteCodeDefaultLang;
+  Result := 'With no `lang` it runs as ' + Eff;
+  if D = 'auto' then
+    Result := Result + ' (this machine''s default)'
+  else if D = Eff then
+    Result := Result + ' (set as the default here)'
+  else
+    Result := Result + ' (the default here; ' + D + ' is set but not installed)';
+  Result := Result + '. Languages that run here: ' + AvailableCodeLangs +
+            ' -- set `lang` for another.';
+end;
+
+function ExecuteCodeDescription: string;
+var
+  Example, Eff, Note: string;
+begin
+  Eff := EffectiveCodeLang(Note);
+  if (Eff = 'python') or (Eff = 'node') then
+  begin
+    if Eff = 'python' then
+      Result := 'Run a multi-line Python 3 script. ' + LangsLine + ' Write Python ' +
+                'itself, not shell (use subprocess for a command, or `lang`:"bash"). ' +
+                'Inside the script, `tool("<name>", {...})` (defined on line 1; returns ' +
+                'the result text -- json.loads it when it is JSON; raises RuntimeError ' +
+                'when the tool fails)'
+    else
+      Result := 'Run a multi-line JavaScript (node) script. ' + LangsLine + ' Write ' +
+                'JavaScript itself, not shell (child_process for a command, or ' +
+                '`lang`:"bash"). Inside the script, `tool("<name>", {...})` (defined on ' +
+                'line 1; returns the result text -- JSON.parse it when it is JSON; ' +
+                'throws when the tool fails)';
+    Result := Result + ' calls any of your tools, including code-mode MCP tools; ' +
+              '`tool("--catalog")` or `tool("--catalog", "<server>")` returns their ' +
+              'schemas. Chain calls and filter in the script so only the result comes ' +
+              'back. Returns combined stdout+stderr and the exit code; starts in the ' +
+              'workspace, under the same workspace rules as shell_exec. ' +
+              ScriptInterpretersNote;
+    Exit;
+  end;
+  { The example interpreter is one that is installed, and the line after it
+    says which are: in the Docker image (bash and perl-base) the python3
+    example sent the model to an interpreter that is not there. }
+  { With another shell backend nothing is known about its interpreters:
+    the usual example, and the note says to check. }
+  if ScriptInterpreterKnown('python3') or not ShellBackendIsLocal then
+    Example := 'e.g. `python3 foo.py`, or a heredoc `python3 - <<''EOF''` ... `EOF`'
+  else if ScriptInterpreterKnown('node') then
+    Example := 'e.g. `node foo.js`'
+  else if ScriptInterpreterKnown('perl') then
+    Example := 'e.g. `perl foo.pl`'
+  else
+    Example := 'when one is installed';
+  Result := 'Run a multi-line SHELL script (bash or PowerShell -- set `lang`). ' +
+            LangsLine + ' ' +
+            'With a shell `lang` the body is shell, not program source: to run ' +
+            'Python/Node/etc., ';
+  if CodeLangAvailable('python') then
+    Result := Result + 'set `lang` to "python" (or "node"), or ';
+  Result := Result +
+            'invoke the interpreter from the script -- ' + Example + '. ' +
+            ScriptInterpretersNote + ' Good for loops, ' +
+            'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
+            'combined stdout+stderr and exit code; same sandbox/denylist as ' +
+            'shell_exec -- in bash no $(...), backticks or ${...}; in ' +
+            'PowerShell $(...) is fine, but no backtick escapes ([char]10 is ' +
+            'a newline). Inside the script, `tool <name> ''<json-args>''` ' +
+            '(JSON in single quotes, no backslashes; ' +
+            'a shell function defined on line 1) calls any of your tools, ' +
+            'including code-mode MCP tools; `tool --catalog [server]` prints ' +
+            'their schemas (in Python or JavaScript: `tool("<name>", {...})`). ' +
+            'Chain calls and filter in the script so only the ' +
+            'result comes back.';
+end;
+
+function ExecuteCodeSchema: string;
+var
+  Eff, Note, Enum: string;
+  i: Integer;
+begin
+  Eff := EffectiveCodeLang(Note);
+  { Every language that runs here, plus the shells' aliases as before. }
+  Enum := '"bash","sh","powershell","pwsh"';
+  for i := 1 to High(CodeLangChoices) do
+    if ((CodeLangChoices[i] = 'python') or (CodeLangChoices[i] = 'node')) and
+       ((CodeLangChoices[i] = Eff) or CodeLangAvailable(CodeLangChoices[i])) then
+      Enum := Enum + ',"' + CodeLangChoices[i] + '"';
+  Result :=
+    '{"type":"object",' +
+     '"properties":{' +
+       '"code":{"type":"string","description":"Multi-line script body. ' +
+              'No need to escape newlines, quotes, or heredocs -- the body ' +
+              'is materialised to a temp file before execution."},' +
+       '"lang":{"type":"string",' +
+              '"description":"' + StringReplace(AvailableCodeLangs, ', ', ' | ', [rfReplaceAll]) +
+              ' | auto (default: auto -- ' + Eff + ' on this machine).",' +
+              '"enum":[' + Enum + ',"auto"]}},' +
+     '"required":["code"]}';
+end;
+
+procedure FillExecuteCodeTool(var T: TTool);
+begin
+  T.Description := ExecuteCodeDescription;
+  T.Schema      := ExecuteCodeSchema;
+end;
+
 procedure RegisterExecuteCodeTool(R: TToolRegistry);
 var
   T: TTool;
   Runner: TExecuteCodeRunner;
-  Example: string;
 begin
   { Per-registry runner: each TToolRegistry that registers
     execute_code gets its own runner instance carrying a pointer
@@ -763,49 +1000,23 @@ begin
   Runner := TExecuteCodeRunner.Create(R);
   GRunners.Add(Runner);
 
+  FillChar(T, SizeOf(T), 0);
   T.Name        := 'execute_code';
-  { The example interpreter is one that is installed, and the line after it
-    says which are: in the Docker image (bash and perl-base) the python3
-    example sent the model to an interpreter that is not there. }
-  { With another shell backend nothing is known about its interpreters:
-    the usual example, and the note says to check. }
-  if ScriptInterpreterKnown('python3') or not ShellBackendIsLocal then
-    Example := 'e.g. `python3 foo.py`, or a heredoc `python3 - <<''EOF''` ... `EOF`'
-  else if ScriptInterpreterKnown('node') then
-    Example := 'e.g. `node foo.js`'
-  else if ScriptInterpreterKnown('perl') then
-    Example := 'e.g. `perl foo.pl`'
-  else
-    Example := 'when one is installed';
-  T.Description := 'Run a multi-line SHELL script (bash or PowerShell -- set `lang`). ' +
-                   'The body is shell, not program source: to run Python/Node/etc., ' +
-                   'invoke the interpreter from the script -- ' + Example + '. ' +
-                   ScriptInterpretersNote + ' Good for loops, ' +
-                   'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
-                   'combined stdout+stderr and exit code; same sandbox/denylist as ' +
-                   'shell_exec -- in bash no $(...), backticks or ${...}; in ' +
-                   'PowerShell $(...) is fine, but no backtick escapes ([char]10 is ' +
-                   'a newline). Inside the script, `tool <name> ''<json-args>''` ' +
-                   '(JSON in single quotes, no backslashes; ' +
-                   'a shell function defined on line 1) calls any of your tools, ' +
-                   'including code-mode MCP tools; `tool --catalog [server]` prints ' +
-                   'their schemas. Chain calls and filter in the script so only the ' +
-                   'result comes back.';
-  T.Schema      :=
-    '{"type":"object",' +
-     '"properties":{' +
-       '"code":{"type":"string","description":"Multi-line script body. ' +
-              'No need to escape newlines, quotes, or heredocs -- the body ' +
-              'is materialised to a temp file before execution."},' +
-       '"lang":{"type":"string",' +
-              '"description":"bash | powershell | auto (default: auto -- ' +
-              'picks bash on unix / macOS, PowerShell on Windows).",' +
-              '"enum":["bash","sh","powershell","pwsh","auto"]}},' +
-     '"required":["code"]}';
+  FillExecuteCodeTool(T);
   T.Handler     := nil;
   T.HandlerObj  := Runner.Execute;
   T.IsCore      := True;
   T.Category    := tcMutating;  { runs arbitrary code; mutating by default }
+  R.Register(T);
+end;
+
+procedure RefreshExecuteCodeTool(R: TToolRegistry);
+var
+  T: TTool;
+begin
+  if (R = nil) or not R.FindStatic('execute_code', T) then Exit;
+  FillExecuteCodeTool(T);
+  { Register replaces the entry in place (same name), handler and all. }
   R.Register(T);
 end;
 

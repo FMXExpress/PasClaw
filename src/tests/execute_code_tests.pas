@@ -33,6 +33,9 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Utils,
   PasClaw.Shell.Backend,
+  PasClaw.Tools.Types,
+  PasClaw.Tools.Registry,
+  PasClaw.Tools.CodeLang,
   PasClaw.Tools.ExecuteCode;
 
 procedure Fail_(const Msg: string);
@@ -283,6 +286,239 @@ begin
     AssertContains(Err, 'python3 script.py', 'docker: Python is pointed at python3, not refused as missing');
   finally
     SetActiveShellBackend(nil);
+  end;
+end;
+
+(* execute_code.default_lang: what a script with no `lang` runs as. auto is
+   the platform pick (bash here, and under a non-local backend); a default
+   whose interpreter is here wins over it; an explicit lang wins over the
+   default; a default that is not installed falls back to auto and says so
+   once. *)
+function EmptyDir: string;
+begin
+  Result := ExcludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(GetTempDir) +
+    'pasclaw-ec-nopath-' + IntToStr(GetProcessID));
+  ForceDirectories(Result);
+end;
+
+procedure TestDefaultLangMatrix;
+var
+  Fake: IShellBackend;
+  Note, Out_, Err: string;
+begin
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'auto: the platform pick');
+  {$IFNDEF MSWINDOWS}
+  AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'auto on unix is bash');
+  {$ENDIF}
+  AssertEqStr(EffectiveCodeLang(Note), AutoCodeLang, 'auto: effective is auto');
+  AssertEqStr(Note, '', 'auto: no fallback note');
+  AssertEqStr(ResolveExecuteCodeLang('py'), 'python', 'py -> python');
+  AssertEqStr(ResolveExecuteCodeLang('python3'), 'python', 'python3 -> python');
+  AssertEqStr(ResolveExecuteCodeLang('JavaScript'), 'node', 'javascript -> node');
+  AssertEqStr(NormalizeCodeLang('cobol'), '', 'an unknown word is not a language');
+
+  if CodeLangAvailable('python') then
+  begin
+    SetExecuteCodeDefaultLang('python');
+    AssertEqStr(ExecuteCodeDefaultLang, 'python', 'the setting is stored');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'default python: no lang runs python');
+    AssertEqStr(ResolveExecuteCodeLang('auto'), 'python', 'default python: auto runs python');
+    AssertEqStr(ResolveExecuteCodeLang('nonsense'), 'python', 'default python: an unknown lang too');
+    AssertEqStr(ResolveExecuteCodeLang('bash'), 'bash', 'an explicit lang wins over the default');
+    AssertEqStr(ResolveExecuteCodeLang('powershell'), 'powershell', 'explicit powershell wins too');
+  end
+  else
+    WriteLn('  skip: no python here for the default-python rows');
+
+  SetExecuteCodeDefaultLang('bash');
+  AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'default bash');
+
+  { Not installed: an empty search path. Falls back to auto, says so once. }
+  CodeLangSearchPath := EmptyDir;
+  try
+    SetExecuteCodeDefaultLang('python');
+    AssertTrue(not CodeLangAvailable('python'), 'no python on an empty path');
+    AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'missing python: falls back to auto');
+    EffectiveCodeLang(Note);
+    AssertContains(Note, 'default_lang is "python"', 'the note names the setting');
+    AssertContains(Note, 'run as ' + AutoCodeLang + ' (auto)', 'and what runs instead');
+    {$IFNDEF MSWINDOWS}
+    Out_ := Tool_ExecuteCode('{"code":"echo fell-back"}', Err);
+    AssertEqStr(Err, '', 'the fallback runs');
+    AssertContains(Out_, 'fell-back', 'as bash');
+    AssertTrue(Copy(Out_, 1, 5) = 'exit=', 'exit= stays the first line: ' + Out_);
+    AssertContains(Out_, 'no Python interpreter was found', 'the first result carries the note');
+    Out_ := Tool_ExecuteCode('{"code":"echo again"}', Err);
+    AssertTrue(Pos('interpreter was found', Out_) = 0, 'only the first: ' + Out_);
+    {$ENDIF}
+    Out_ := Tool_ExecuteCode('{"lang":"python","code":"print(1)"}', Err);
+    AssertContains(Err, 'no python interpreter here', 'an explicit python that is missing says so');
+    AssertContains(Err, 'Languages that run here', 'and names what does');
+    SetExecuteCodeDefaultLang('powershell');
+    {$IFNDEF MSWINDOWS}
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'no pwsh: default powershell falls back');
+    {$ENDIF}
+  finally
+    RemoveDir(CodeLangSearchPath);
+    CodeLangSearchPath := '';
+  end;
+
+  { A non-local backend: auto is bash, python is python3 in its image. }
+  Fake := TFakeDockerBackend.Create;
+  SetActiveShellBackend(Fake);
+  try
+    SetExecuteCodeDefaultLang('auto');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: auto is bash');
+    SetExecuteCodeDefaultLang('python');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: default python runs python3 there');
+    AssertEqStr(CodeLangInterpreter('python'), 'python3', 'docker: as python3');
+    SetExecuteCodeDefaultLang('powershell');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: no PowerShell in the image');
+  finally
+    SetActiveShellBackend(nil);
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: default_lang resolution matrix');
+end;
+
+procedure TestBuildArgvPython;
+var
+  Argv: TStringArray;
+begin
+  Argv := nil;
+  AssertTrue(BuildExecuteCodeArgv('python', '/tmp/x.py', Argv), 'python argv builds');
+  AssertTrue((Argv[0] = 'python3') or (Argv[0] = 'python') or (Argv[0] = 'py'),
+    'python interpreter first: ' + Argv[0]);
+  AssertEqStr(Argv[High(Argv)], '/tmp/x.py', 'script path last');
+  AssertEqStr(Argv[High(Argv) - 1], '-u', 'unbuffered');
+  AssertEqStr(Argv[High(Argv) - 2], 'utf8', '-X utf8');
+  AssertTrue(BuildExecuteCodeArgv('node', '/tmp/x.js', Argv), 'node argv builds');
+  AssertEqStr(Argv[0], 'node', 'node');
+end;
+
+procedure TestPythonRun;
+var
+  Out_, Err: string;
+begin
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here');
+    Exit;
+  end;
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"import sys\nfor i in range(3):\n' +
+    '    print(\"row\", i * 7)\nprint(\"to-stderr\", file=sys.stderr)\nsys.exit(3)"}', Err);
+  AssertEqStr(Err, '', 'python ran');
+  AssertContains(Out_, 'exit=3', 'its exit code');
+  AssertContains(Out_, 'row 14', 'its output');
+  AssertContains(Out_, 'to-stderr', 'and its stderr');
+  { Python, not shell: the shell denylist does not read it. }
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"d = {\"a\": 1}\ndel d[\"a\"]\n' +
+    's = \"${x} $(y) `z`\"\nprint(\"ok\", len(d))"}', Err);
+  AssertEqStr(Err, '', 'del and ${ in Python are not shell: ' + Err);
+  AssertContains(Out_, 'ok 0', 'and it ran');
+  Out_ := Tool_ExecuteCode('{"lang":"python","code":"\"\"\"doc\"\"\"\nfrom __future__ import annotations\n' +
+    'def f(x: int) -> int:\n    return x\nprint(\"future\", f(5), callable(tool))"}', Err);
+  AssertEqStr(Err, '', 'a __future__ import runs');
+  AssertContains(Out_, 'future 5 True', 'with tool defined after it');
+
+  { No lang, Python: refused under a shell default, with the way to run it. }
+  Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 1}))"}', Err);
+  AssertContains(Err, 'this script is Python', 'auto: still named');
+  AssertContains(Err, '"lang":"python"', 'and told to pass lang python');
+  { ... and run under a python default. }
+  SetExecuteCodeDefaultLang('python');
+  try
+    Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 1}))"}', Err);
+    AssertEqStr(Err, '', 'default python: Python without lang runs');
+    AssertContains(Out_, '{"n": 1}', 'and prints');
+    Out_ := Tool_ExecuteCode('{"lang":"bash","code":"echo shell-still"}', Err);
+    AssertContains(Out_, 'shell-still', 'explicit bash still runs bash');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  if CodeLangAvailable('node') then
+  begin
+    Out_ := Tool_ExecuteCode('{"lang":"node","code":"console.log(\"js\", 6 * 7, typeof tool);\nprocess.exit(2)"}', Err);
+    AssertEqStr(Err, '', 'node ran');
+    AssertContains(Out_, 'exit=2', 'node exit code');
+    AssertContains(Out_, 'js 42 function', 'node output, tool defined');
+  end;
+  WriteLn('  ok: python (and node) scripts run');
+end;
+
+(* The description the model reads follows the setting: rebuilt by
+   RefreshExecuteCodeTool, which PUT /v1/config calls. *)
+procedure TestDescriptionFollowsTheSetting;
+var
+  Reg: TToolRegistry;
+  T: TTool;
+begin
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here');
+    Exit;
+  end;
+  SetExecuteCodeDefaultLang('auto');
+  Reg := TToolRegistry.Create;
+  try
+    RegisterExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    AssertContains(T.Description, 'SHELL script', 'auto: a shell script');
+    AssertContains(T.Description, 'With no `lang` it runs as ' + AutoCodeLang, 'auto: says which');
+    AssertContains(T.Description, 'set `lang` to "python"', 'auto: offers python when it is here');
+    AssertContains(T.Schema, '"python"', 'python is in the enum when it is here');
+    SetExecuteCodeDefaultLang('python');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'still registered');
+    AssertContains(T.Description, 'Python 3 script', 'python: a Python script');
+    AssertContains(T.Description, 'With no `lang` it runs as python (set as the default here)',
+      'python: says it is the default');
+    AssertContains(T.Description, 'tool("<name>", {...})', 'python: the tool call form');
+    AssertContains(T.Schema, 'default: auto -- python on this machine', 'schema says so too');
+    AssertTrue(Assigned(T.HandlerObj), 'the handler survives the refresh');
+    SetExecuteCodeDefaultLang('auto');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    AssertContains(T.Description, 'SHELL script', 'back to auto');
+  finally
+    Reg.Free;
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: the description follows execute_code.default_lang');
+end;
+
+procedure TestConfigRoundTrip;
+var
+  A, B: TConfig;
+  J: string;
+begin
+  A := TConfig.Create;
+  B := TConfig.Create;
+  try
+    AssertEqStr(A.ExecuteCodeDefaultLang, 'auto', 'defaults to auto');
+    AssertTrue(Pos('execute_code', A.ToJSON) = 0, 'auto is not written');
+    A.ExecuteCodeDefaultLang := 'python';
+    J := A.ToJSON;
+    AssertContains(J, '"default_lang"', 'python is written');
+    B.FromJSON(J);
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'python', 'and read back');
+    B.FromJSON('{"execute_code":{"default_lang":"PY"}}');
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'python', 'an alias loads canonical');
+    B.FromJSON('{"execute_code":{"default_lang":"cobol"}}');
+    AssertEqStr(B.ExecuteCodeDefaultLang, 'auto', 'an unknown word loads as auto');
+    A.ExecuteCodeDefaultLang := 'node';
+    ApplyConfigGlobals(A);
+    AssertEqStr(ExecuteCodeDefaultLang, 'node', 'ApplyConfigGlobals installs it');
+    A.ExecuteCodeDefaultLang := 'auto';
+    ApplyConfigGlobals(A);
+    AssertEqStr(ExecuteCodeDefaultLang, 'auto', 'and back');
+  finally
+    A.Free;
+    B.Free;
   end;
 end;
 
@@ -597,6 +833,11 @@ begin
   TestForeignLanguage;
   TestInterpretersNote;
   TestInterpretersFollowTheBackend;
+  TestDefaultLangMatrix;
+  TestBuildArgvPython;
+  TestPythonRun;
+  TestDescriptionFollowsTheSetting;
+  TestConfigRoundTrip;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestMissingCodeArg;

@@ -197,6 +197,7 @@ implementation
 
 uses
   PasClaw.Tools.Types,
+  PasClaw.Tools.CodeLang,  { the `tool` call form in execute_code's default language }
   PasClaw.JSON,
   PasClaw.Logger;
 
@@ -604,7 +605,7 @@ var
   Names: TStringArray;
   Servers: TStringList;
   i, P: Integer;
-  Srv: string;
+  Srv, Eff, Note: string;
   Sb: TStringBuilder;
 begin
   Result := '';
@@ -632,6 +633,14 @@ begin
     Sb.Append('Chain calls and filter inside the script -- with jq, grep, a ');
     Sb.Append('loop -- and print only what you need; the intermediate results ');
     Sb.AppendLine('never have to enter this conversation.');
+    { execute_code.default_lang: in a Python or JavaScript script `tool` is
+      a function of (name, args), and that is what the model will write. }
+    Eff := EffectiveCodeLang(Note);
+    if (Eff = 'python') or (Eff = 'node') then
+    begin
+      Sb.Append('execute_code runs ' + Eff + ' here by default, where it is ');
+      Sb.AppendLine(CodeLangToolCall(Eff) + '.');
+    end;
     Sb.AppendLine;
     for i := 0 to Servers.Count - 1 do
     begin
