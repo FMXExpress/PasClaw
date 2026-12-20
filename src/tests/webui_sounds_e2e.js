@@ -8,13 +8,13 @@
    (POST /v1/sounds/classify, GET /v1/sounds/<kind>) and are recorded.
    Through headless Chromium:
 
-     - Sounds is off at first: a finished reply requests no sound;
-     - pressed once it is Tones: "Yes, it's done." plays yes, a reply with
+     - reply audio is Off at first: a finished reply requests no sound;
+     - Tones picked from the reply-audio menu: "Yes, it's done." plays yes, a reply with
        a failed tool (a ✗ result line) plays warning, a failed turn plays
        error, a reply ending "?" plays question -- none with text;
      - a question card while the turn runs plays question at once;
-     - pressed again it is R2: the sound request carries the reply's words;
-     - the choice is kept across a reload; a third press is off again;
+     - R2 picked: the sound request carries the reply's words;
+     - the choice is kept across a reload; Off from the menu turns it off;
      - Settings › Voice has the Reply sounds group, and its preview buttons
        play each kind.
 
@@ -92,9 +92,15 @@ function sse(reply) {
       await route.fulfill({ status: 200, contentType: "text/event-stream", body: sse(REPLIES[key]) });
     });
     await page.goto(base + "/");
-    const btn = page.locator("#sounds-btn");
-    await until(async () => (await btn.count()) === 1, "the Sounds button");
-    if ((await btn.getAttribute("data-sounds")) !== "off" || (await btn.getAttribute("aria-pressed")) !== "false") fail("Sounds is not off at first");
+    const btn = page.locator("#reply-audio-btn");
+    await until(async () => (await btn.count()) === 1, "the reply-audio button");
+    if ((await btn.getAttribute("data-mode")) !== "off") fail("reply audio is not off at first");
+    /* pick a mode from the reply-audio menu */
+    const pick = async mode => {
+      await page.locator("#reply-audio-btn").click();
+      await page.locator("#reply-audio-menu [data-mode=" + mode + "]").click();
+      await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === mode, mode + " picked");
+    };
 
     let n = 0;
     const send = async (msg, wait) => {
@@ -118,10 +124,9 @@ function sse(reply) {
     ok("off: a finished reply requests no sound");
 
     /* ---- Tones ---- */
-    await btn.click();
-    await until(async () => (await btn.getAttribute("data-sounds")) !== "off", "the switch to change");
-    if ((await btn.getAttribute("data-sounds")) !== "tones" || (await btn.textContent()).trim() !== "Tones" ||
-        (await btn.getAttribute("aria-pressed")) !== "true") fail("one press is not Tones: " + await btn.textContent());
+    await pick("tones");
+    if ((await btn.textContent()).trim() !== "Tones" || (await btn.getAttribute("aria-label")) !== "Reply audio: tones")
+      fail("Tones is not shown: " + await btn.textContent());
     let from = sounds.length;
     await send("q-yes", "it's done");
     let got = await soundAfter(from, "yes");
@@ -178,9 +183,8 @@ function sse(reply) {
     ok("background: only the job this page sent away sounds, not another one in the same chat");
 
     /* ---- R2 ---- */
-    await btn.click();
-    await until(async () => (await btn.getAttribute("data-sounds")) !== "tones", "the switch to change");
-    if ((await btn.getAttribute("data-sounds")) !== "r2" || (await btn.textContent()).trim() !== "R2") fail("two presses is not R2");
+    await pick("r2");
+    if ((await btn.textContent()).trim() !== "R2") fail("R2 is not shown");
     from = sounds.length;
     await send("q-yes", "it's done");
     got = await soundAfter(from, "yes in r2");
@@ -189,12 +193,11 @@ function sse(reply) {
 
     /* ---- kept ---- */
     await page.reload();
-    await until(async () => (await page.locator("#sounds-btn").getAttribute("data-sounds")) === "r2", "R2 after a reload");
-    await page.locator("#sounds-btn").click();
-    await until(async () => (await page.locator("#sounds-btn").getAttribute("data-sounds")) === "off", "three presses to be off");
+    await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "r2", "R2 after a reload");
+    await pick("off");
     await page.reload();
-    await until(async () => (await page.locator("#sounds-btn").getAttribute("data-sounds")) === "off", "off after a reload");
-    ok("the choice is kept across a reload, and a third press turns it off");
+    await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "off", "off after a reload");
+    ok("the choice is kept across a reload, and Off from the menu turns it off");
 
     /* ---- Settings › Voice: the group and its previews ---- */
     await page.goto(base + "/#settings");

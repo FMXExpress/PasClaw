@@ -473,15 +473,49 @@
   .ask-card.done{border-color:var(--border);background:var(--surface-2);opacity:.85}
   #voice-ask{margin:0 0 .45rem}
   #voice-ask[hidden]{display:none}
-  #voice-btn.on{border-color:var(--accent);color:var(--accent)}
-  #autoread-btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
-  @media (max-width:640px){#autoread-btn .lbl{display:none}}
+  /* Voice and Dictate are icons only: what they are doing shows in their
+     colour (and the title / aria-label say it in words). Voice: listening
+     in the accent, pulsing; hearing you in green; writing it down or
+     thinking in amber; speaking in the accent, solid. Dictate recording:
+     red, pulsing. */
+  #voice-btn.on{background:var(--accent-soft);color:var(--accent)}
   #voice-btn.on[data-phase="listen"] .ic{animation:voice-pulse 1.2s ease-in-out infinite}
+  #voice-btn.on[data-phase="hear"]{background:var(--ok-soft);color:var(--ok)}
+  #voice-btn.on[data-phase="write"],#voice-btn.on[data-phase="think"],#voice-btn.on[data-phase="connect"]{background:var(--warn-soft);color:var(--warn)}
+  #voice-btn.on[data-phase="write"] .ic,#voice-btn.on[data-phase="think"] .ic,#voice-btn.on[data-phase="connect"] .ic{animation:voice-pulse 2s ease-in-out infinite}
+  #dictate-btn.on{background:var(--danger-soft);color:var(--danger)}
+  #dictate-btn.on .ic{animation:voice-pulse 1.2s ease-in-out infinite}
   @keyframes voice-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-  @media (prefers-reduced-motion: reduce){#voice-btn.on .ic{animation:none}}
-  @media (max-width:640px){#voice-btn .lbl{display:none}}
-  #sounds-btn.on{border-color:var(--accent);color:var(--accent)}
-  @media (max-width:640px){#sounds-btn .lbl{display:none}}
+  @media (prefers-reduced-motion: reduce){#voice-btn.on .ic,#dictate-btn.on .ic{animation:none}}
+  /* Reply audio: one button, a menu of four. In the accent unless Off. */
+  #reply-audio-btn{gap:.2rem;padding-left:.4rem;padding-right:.3rem}
+  #reply-audio-btn:not([data-mode="off"]){background:var(--accent-soft);color:var(--accent)}
+  #reply-audio-btn .lbl:empty{display:none}
+  #reply-audio-btn .ra-caret{width:11px;height:11px;opacity:.7}
+  #reply-audio-btn[aria-expanded="true"] .ra-caret{transform:rotate(180deg)}
+  .ra-menu{position:absolute;bottom:calc(100% + .4rem);left:0;z-index:55;width:min(18.5rem,calc(100% - .5rem));
+    background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;
+    box-shadow:var(--shadow-pop);padding:.3rem}
+  .ra-menu[hidden]{display:none}
+  .ra-menu button{display:flex;align-items:center;gap:.6rem;width:100%;text-align:left;
+    background:transparent;border:0;border-radius:var(--radius);padding:.42rem .5rem;color:var(--text)}
+  .ra-menu button:hover,.ra-menu button:focus-visible{background:var(--surface-2);outline:none}
+  .ra-menu button:focus-visible{box-shadow:inset 0 0 0 1.5px var(--accent)}
+  .ra-menu button>span{display:flex;flex-direction:column;min-width:0;flex:1}
+  .ra-menu b{font-size:13px;font-weight:550}
+  .ra-menu small{font-size:11.5px;color:var(--text-3);line-height:1.35}
+  .ra-menu button[aria-checked="true"]{color:var(--accent)}
+  .ra-menu button[aria-checked="true"] small{color:var(--text-2)}
+  .ra-menu .ra-tick{visibility:hidden}
+  .ra-menu button[aria-checked="true"] .ra-tick{visibility:visible}
+  #cu-btn[data-mode="look"]{background:var(--accent-soft);color:var(--accent)}
+  #cu-btn[data-mode="control"]{background:var(--warn-soft);color:var(--warn)}
+  #cu-btn:disabled{opacity:.5}
+  .ra-menu .ra-link{border-top:1px solid var(--border);border-radius:0 0 var(--radius) var(--radius);margin-top:.2rem;color:var(--text-2)}
+  .ra-menu .ra-link .ra-tick{display:none}
+  .cu-menu{width:min(20rem,calc(100% - .5rem))}
+  .cu-menu button[data-mode="control"][aria-checked="true"]{color:var(--warn)}
+  .ra-foot{margin:.2rem .5rem .25rem;padding-top:.35rem;border-top:1px solid var(--border);font-size:11.5px;color:var(--text-3)}
   .set-actions .snd-preview{display:flex;flex-wrap:wrap;gap:.35rem}
   .ask-card .ask-title{font-weight:600}
   .ask-card pre.ask-action{margin:.3rem 0 .4rem;padding:.45rem .55rem;border-radius:6px;background:var(--code);
@@ -761,14 +795,33 @@
     padding:.3rem .35rem;font-size:14px;line-height:1.5;min-height:2.6rem;max-height:none;
     overflow-y:hidden;resize:none}
   #m:focus{border:0;box-shadow:none}
-  /* The composer's bar sits on its own row beneath the input. */
-  .composer-bar{display:flex;align-items:center;gap:.35rem;flex-basis:100%;order:1}
-  /* on a phone the bar has no room for the word: the microphone alone */
-  @media(max-width:640px){#dictate-btn .lbl{display:none}}
-  /* and with the Voice button beside it, the bar tightens to stay inside the screen */
-  @media(max-width:640px){.composer-bar{gap:.12rem} .composer-bar .icon-btn{padding-left:.3rem;padding-right:.3rem} #model-sel{min-width:2.5rem}}
-  .composer-spacer{flex:1}
+  /* The composer's bar sits on its own row beneath the input: Build,
+     Attach, Reply audio on the left; the model, Dictate, Voice and Send on
+     the right. Sized by its OWN width (a container), not the window's, so
+     side columns that narrow the chat narrow it too. Send, the icon
+     buttons and Build never shrink; the model picker gives way first
+     (down to its arrow), the reply-audio label goes, the gaps tighten,
+     Send and Build show their sign alone, and on the narrowest bar the
+     model picker is left out. Nothing ever runs
+     past the box. */
+  .composer-bar{display:flex;align-items:center;flex-basis:100%;order:1;min-width:0;
+    container-type:inline-size;container-name:cbar}
+  /* the gaps are margins, so a narrow bar (a container query styles only
+     what is inside it) can tighten them */
+  .composer-bar>*{flex:none}
+  .composer-bar>*+*{margin-left:.35rem}
+  #dictate-btn .lbl,#voice-btn .lbl{display:none}
+  #dictate-btn,#voice-btn{padding-left:.4rem;padding-right:.4rem}
+  .composer-spacer{flex:1 1 0;min-width:0}
   .composer-bar .icon-btn{border-color:transparent}
+  @container cbar (max-width:520px){#reply-audio-btn .lbl{display:none}}
+  @container cbar (max-width:420px){
+    .composer-bar>*+*{margin-left:.15rem}
+    .composer-bar .icon-btn{padding-left:.3rem;padding-right:.3rem}
+    #reply-audio-btn .ra-caret{display:none}}
+  /* the narrowest: Send and the mode keep their sign (the arrow, the coloured dot) and their name for screen readers and the tooltip */
+  @container cbar (max-width:380px){#b .lbl{display:none} #b{padding-left:.6rem;padding-right:.6rem} #mode-btn{font-size:0;gap:0;padding-left:.45rem;padding-right:.45rem}}
+  @container cbar (max-width:250px){#model-sel{display:none}}
   .composer-add{padding:.24rem .4rem}
   /* The mode button: a dot names the mode. Build is the quiet default; the
      others are coloured so a mode that restricts or redirects the agent is
@@ -780,7 +833,7 @@
   #mode-btn.mode-improve::before{background:var(--ok)}
   #mode-btn.mode-space{color:var(--accent);background:var(--accent-soft)}
   #mode-btn.mode-space::before{background:var(--accent)}
-  #model-sel{max-width:14rem;min-width:4rem;flex:0 1 auto;background:transparent;border-color:transparent;color:var(--text-2);
+  #model-sel{max-width:14rem;min-width:2.5rem;flex:0 1 auto;background:transparent;border-color:transparent;color:var(--text-2);
     font-size:12.5px;padding:.26rem .3rem;cursor:pointer}
   #model-sel:hover{background:var(--surface-2);color:var(--text)}
 
@@ -3230,6 +3283,13 @@
   <symbol id="i-browser" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.25h12M4.5 4.6h.01M6 4.6h.01"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4.75 6.5 2 1.75-2 1.75M8.5 10.25h2.75"/></symbol>
   <symbol id="i-sk-book" viewBox="0 0 16 16"><path d="M8 4.25C6.75 3.2 5 2.75 2.5 2.75v9.5c2.5 0 4.25.45 5.5 1.5 1.25-1.05 3-1.5 5.5-1.5v-9.5c-2.5 0-4.25.45-5.5 1.5Z"/><path d="M8 4.25v9.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 16 16"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></symbol>
+  <symbol id="i-ra-off" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="m10.75 6 3.5 4M14.25 6l-3.5 4"/></symbol>
+  <symbol id="i-ra-tones" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M13.5 10.25V4.25l1.25.5"/><circle cx="12.25" cy="10.5" r="1.25"/></symbol>
+  <symbol id="i-ra-r2" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M11 5h.01M13.25 8h.01M11 11h.01" stroke-width="2.4"/></symbol>
+  <symbol id="i-ra-read" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 16 16"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11v2.75"/></symbol>
   <symbol id="i-chat-send" viewBox="0 0 16 16"><path d="M8 13V3.25M4 7.25l4-4 4 4"/></symbol>
   <symbol id="i-chat-down" viewBox="0 0 16 16"><path d="M8 3v9.75M4 8.75l4 4 4-4"/></symbol>
   <symbol id="i-chat-bubble" viewBox="0 0 16 16"><path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8.25L5 13.5v-2.25H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75Z"/><path d="M5.25 6.25h5.5M5.25 8.5h3.5"/></symbol>
@@ -3349,17 +3409,42 @@
             title="Cycle mode: build / plan / improve / space.">Build</button>
           <button class="icon-btn composer-add" id="attach-btn" type="button"
             aria-label="Attach files" title="Attach files -- or drop or paste them into the chat. Text goes with the message; anything else is saved in the workspace and the message names it."><svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
-          <button class="icon-btn" id="dictate-btn" type="button" aria-pressed="false"
-            title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg><span class="lbl">Dictate</span></button>
-          <button class="icon-btn" id="voice-btn" type="button" aria-pressed="false"
-            title="Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></svg><span class="lbl">Voice</span></button>
-          <button class="icon-btn" id="sounds-btn" type="button" aria-pressed="false" data-sounds="off"
-            title="Reply sounds: off. Press to hear a short tone when a reply is done -- yes, no, done, failed, needs you -- instead of reading it. Press again for tones with R2-style chatter, then off."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z"/><path d="M10.5 6l1.5 1.5M10.5 10l1.5-1.5M13 4.5c1 1 1.5 2.2 1.5 3.5s-.5 2.5-1.5 3.5"/></svg><span class="lbl">Sounds</span></button>
-          <button class="icon-btn" id="autoread-btn" type="button" aria-pressed="false"
-            title="Read replies aloud: when a reply finishes, PasClaw reads out what it said last -- not its tool calls. Press again to turn it off."><svg class="ic" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6v4h2.5l3.5 3V3L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8"/></svg><span class="lbl">Read aloud</span></button>
+          <!-- Reply audio: how a finished reply is heard -- Off, Tones, R2 or
+               Read aloud, one at a time. A setting, so it sits with the other
+               settings on the left; its menu is #reply-audio-menu below. -->
+          <button class="icon-btn" id="reply-audio-btn" type="button" data-mode="off"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="reply-audio-menu"
+            aria-label="Reply audio: off" title="Reply audio: off. Choose a short tone, R2-style chatter or reading the reply aloud."><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span class="lbl"></span><svg class="ic ra-caret" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           <span class="composer-spacer"></span>
+          <!-- Computer use: the gateway's own screen (computer_use in
+               config.json, the same switches as Settings > Tools & sandbox).
+               Off, looking, or mouse and keyboard; its menu is #cu-menu. -->
+          <button class="icon-btn" id="cu-btn" type="button" data-mode="off"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="cu-menu"
+            aria-label="Computer use: off" title="Computer use: off. Let the agent see this computer's screen, or also use its mouse and keyboard."><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg></button>
           <select id="model-sel" title="Model used for new messages (empty = server default)"></select>
-          <button class="primary" id="b"><svg class="ic" aria-hidden="true"><use href="#i-chat-send"/></svg><span class="lbl">Send</span></button>
+          <!-- Dictate and Voice are actions on the next message, so they sit
+               beside Send: icon only, named by aria-label and title; Voice's
+               phase shows in its colour. -->
+          <button class="icon-btn" id="dictate-btn" type="button" aria-pressed="false" aria-label="Dictate"
+            title="Dictate: record from the microphone and put the words in the box. Press again to stop."><svg class="ic" aria-hidden="true"><use href="#i-mic"/></svg><span class="lbl">Dictate</span></button>
+          <button class="icon-btn" id="voice-btn" type="button" aria-pressed="false" aria-label="Voice conversation"
+            title="Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."><svg class="ic" aria-hidden="true"><use href="#i-voice"/></svg><span class="lbl">Voice</span></button>
+          <button class="primary" id="b" aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#i-chat-send"/></svg><span class="lbl">Send</span></button>
+        </div>
+        <div id="cu-menu" class="ra-menu cu-menu" role="menu" aria-label="Computer use" hidden>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="off" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg><span><b>Off</b><small>The agent cannot see or touch this computer</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="look" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg><span><b>See the screen</b><small>Screenshots and the list of windows; they go to the model provider</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="control" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>See and use mouse and keyboard</b><small>Clicks and types on this computer, asking you before each action</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitem" data-mode="settings" class="ra-link" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span><b>Computer use settings&hellip;</b></span></button>
+          <p class="ra-foot" id="cu-err" hidden></p>
+        </div>
+        <div id="reply-audio-menu" class="ra-menu" role="menu" aria-label="Reply audio" hidden>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="off" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span><b>Off</b><small>Nothing plays when a reply finishes</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="tones" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-tones"/></svg><span><b>Tones</b><small>A short tone: yes, no, done, failed, needs you</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="r2" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-r2"/></svg><span><b>R2</b><small>The tone, then R2-style chatter from the reply</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="read" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-read"/></svg><span><b>Read aloud</b><small>Reads out what the reply said last, not its tool calls</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <p class="ra-foot">Volume and which events sound: Settings &rsaquo; Voice</p>
         </div>
       </form>
     </div>
@@ -5836,6 +5921,8 @@ function showTab(name) {
     if (on && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + name));
+  /* the composer's computer-use button: Settings may have changed it */
+  if (name === "chat" && curName && curName !== "chat" && typeof cuRefresh === "function") cuRefresh();
   // Reflect the active tab in the URL hash so it survives a reload, is
   // bookmarkable, and rides browser back/forward. Skip the write when the
   // hash already matches -- avoids a redundant history entry and the
@@ -6503,6 +6590,9 @@ function dictateLabel(t, on) {
   const b = $("#dictate-btn"); if (!b) return;
   b.querySelector(".lbl").textContent = t;
   b.classList.toggle("on", !!on); b.setAttribute("aria-pressed", on ? "true" : "false");
+  /* the button is an icon: its name says what it is doing */
+  b.setAttribute("aria-label", t === "Stop" ? "Stop dictating" : t === "\u2026" ? "Dictate: writing it down"
+    : t === "No dictation" ? "Dictate: no dictation" : "Dictate");
 }
 function dictateFail(why) {
   const b = $("#dictate-btn");
@@ -6692,9 +6782,15 @@ function voicePhase(p) {
   const b = $("#voice-btn"); if (!b) return;
   b.classList.toggle("on", voice.on); b.setAttribute("aria-pressed", voice.on ? "true" : "false");
   b.dataset.phase = p;
-  b.querySelector(".lbl").textContent = !voice.on ? "Voice" : p === "listen" ? "Listening" : p === "hear" ? "Hearing you"
+  const lbl = !voice.on ? "Voice" : p === "listen" ? "Listening" : p === "hear" ? "Hearing you"
     : p === "write" ? "Writing it down" : p === "think" ? "Thinking" : p === "speak" ? "Speaking"
     : p === "connect" ? "Connecting" : "Voice";
+  b.querySelector(".lbl").textContent = lbl;
+  /* the button is an icon: its name and tooltip say the phase in words */
+  b.setAttribute("aria-label", voice.on ? "Voice conversation: " + lbl.toLowerCase() : "Voice conversation");
+  b.title = !voice.on ? "Voice conversation: speak, PasClaw answers aloud, and listens again. Press again to end it."
+    : p === "speak" ? "Voice conversation: speaking. Press to stop reading and listen again."
+    : "Voice conversation: " + lbl.toLowerCase() + ". Press to end it.";
 }
 /* one block of microphone samples: is someone speaking, and has what they
    said ended */
@@ -6856,7 +6952,7 @@ function voiceTurnDone(run) {
   else voicePhase("listen");
 }
 
-/* ---- Read replies aloud: the chat screen's switch ----
+/* ---- Read replies aloud: the reply-audio button's Read aloud mode ----
    On, each reply of the open chat is read out when it finishes: what it
    said last (lastSaid), through the reply's own speak button, so that
    button shows "stop" while it plays and the voice is whatever Speak
@@ -6865,16 +6961,6 @@ function voiceTurnDone(run) {
    message stops a reading that is still going. */
 const autoRead = { on: false };
 try { autoRead.on = localStorage.getItem("pc.autoread") === "1"; } catch {}
-function autoReadPaint() {
-  const b = $("#autoread-btn"); if (!b) return;
-  b.setAttribute("aria-pressed", autoRead.on ? "true" : "false");
-}
-function autoReadSet(on) {
-  autoRead.on = !!on;
-  try { localStorage.setItem("pc.autoread", autoRead.on ? "1" : "0"); } catch {}
-  if (!autoRead.on) speakStop();
-  autoReadPaint();
-}
 function autoReadTurnDone(run) {
   if (!autoRead.on || voice.on) return;
   if (run.error || run.abort.signal.aborted) return;
@@ -6891,11 +6977,6 @@ function autoReadTurnDone(run) {
   const btn = btns.length ? btns[btns.length - 1] : document.createElement("button");
   speakToggle(said, btn);
 }
-(function autoReadInit() {
-  const b = $("#autoread-btn"); if (!b) return;
-  b.addEventListener("click", () => autoReadSet(!autoRead.on));
-  autoReadPaint();
-})();
 async function voiceOn() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     composerNotice("Voice conversation needs the microphone, which this browser only allows on https or on localhost.");
@@ -6959,10 +7040,10 @@ function voiceToggle() {
 /* ----- reply sounds -----
    Like R2-D2's beeps: a short tone that says what a reply means -- yes,
    no, done, failed, needs you, warning, a background job finished --
-   without reading it aloud (PasClaw.Sounds makes them). The Sounds button
-   cycles Off, then the style Settings > Voice picks (sounds.style), then
-   the other style, then Off again; this browser remembers it. "R2" is the
-   tone and then a second of chatter made from the reply's first words.
+   without reading it aloud (PasClaw.Sounds makes them). Tones and R2 are
+   two of the reply-audio button's modes (below); this browser remembers
+   the choice. "R2" is the tone and then a second of chatter made from the
+   reply's first words.
 
    Which sound: the gateway decides (POST /v1/sounds/classify), so every
    client gets the same answer -- this page passes what it knows (the turn
@@ -6980,17 +7061,6 @@ const sounds = { cfg: null, at: 0, audio: null, url: "", seq: 0 };
 function soundsMode() {
   try { const v = localStorage.getItem(SOUNDS_KEY); return v === "tones" || v === "r2" ? v : "off"; } catch { return "off"; }
 }
-function soundsPaint() {
-  const b = $("#sounds-btn"); if (!b) return;
-  const m = soundsMode();
-  b.dataset.sounds = m;
-  b.classList.toggle("on", m !== "off");
-  b.setAttribute("aria-pressed", m !== "off" ? "true" : "false");
-  b.querySelector(".lbl").textContent = m === "r2" ? "R2" : m === "tones" ? "Tones" : "Sounds";
-  b.title = m === "off"
-    ? "Reply sounds: off. Press to hear a short tone when a reply is done -- yes, no, done, failed, needs you -- instead of reading it."
-    : "Reply sounds: " + (m === "r2" ? "tones with R2-style chatter" : "tones") + ". Press to change; the volume and which events sound are in Settings \u203a Voice.";
-}
 /* the "sounds" setting, read again at most every half minute */
 async function soundsSettings() {
   if (sounds.cfg && Date.now() - sounds.at < 30000) return sounds.cfg;
@@ -7001,13 +7071,6 @@ async function soundsSettings() {
   return sounds.cfg || SOUNDS_DEFAULT;
 }
 function soundsForget() { sounds.cfg = null; }
-async function soundsToggle() {
-  const cur = soundsMode(), cfg = await soundsSettings();
-  const first = cfg.style === "r2" ? "r2" : "tones", second = first === "r2" ? "tones" : "r2";
-  const next = cur === "off" ? first : cur === first ? second : "off";
-  try { localStorage.setItem(SOUNDS_KEY, next); } catch {}
-  soundsPaint();
-}
 /* play one: the earcon, and for r2 the chatter of `text` */
 async function soundsPlay(kind, style, text, volume) {
   const preview = volume !== undefined;
@@ -7039,7 +7102,12 @@ async function soundsCue(kind, event, text) {
   /* none during a voice conversation, in any phase: it reads the replies
      itself, and a sound while it listens would be heard by the microphone */
   if (voice.on || voice.starting) return;
+  /* the mode may change, or a voice conversation start, while the setting
+     is read: replyAudioSet bumps sounds.seq, so a cue begun before that
+     does not sound in the new mode */
+  const gen = sounds.seq;
   const cfg = await soundsSettings();
+  if (gen !== sounds.seq || soundsMode() !== mode || voice.on || voice.starting) return;
   if (cfg[event] === false) return;
   soundsPlay(kind, mode, mode === "r2" ? text : "");
 }
@@ -7058,6 +7126,185 @@ async function soundsTurnDone(run) {
   } catch {}
   soundsCue(kind, kind === "error" && run.error ? "on_failed" : kind === "question" && asking ? "on_ask" : "on_reply", say);
 }
+
+/* ----- reply audio: one switch for how a finished reply is heard -----
+   Off, Tones, R2 (the reply sounds above) or Read aloud (autoRead): one
+   at a time, picked from the composer's menu. The two settings it stands
+   for keep their own keys, so a choice made before they were one button
+   carries over: "pc.autoread" ("1" = Read aloud) and SOUNDS_KEY (off /
+   tones / r2). Both are written every time, so they never disagree; if an
+   older page left both on, Read aloud wins. None of it plays during a
+   voice conversation, which reads its replies itself. */
+const REPLY_AUDIO = {
+  off:   { icon: "i-ra-off",   lbl: "",           tip: "Reply audio: off. Choose a short tone, R2-style chatter or reading the reply aloud." },
+  tones: { icon: "i-ra-tones", lbl: "Tones",      tip: "Reply audio: tones -- a short tone when a reply is done: yes, no, done, failed, needs you." },
+  r2:    { icon: "i-ra-r2",    lbl: "R2",         tip: "Reply audio: R2 -- the tone, then R2-style chatter made from the reply's first words." },
+  read:  { icon: "i-ra-read",  lbl: "Read aloud", tip: "Reply audio: read aloud -- when a reply finishes, what it said last is read out, not its tool calls." },
+};
+function replyAudioMode() { return autoRead.on ? "read" : soundsMode(); }
+function replyAudioStore(m) {
+  try {
+    localStorage.setItem("pc.autoread", m === "read" ? "1" : "0");
+    localStorage.setItem(SOUNDS_KEY, m === "tones" || m === "r2" ? m : "off");
+  } catch {}
+}
+function replyAudioPaint() {
+  const b = $("#reply-audio-btn"); if (!b) return;
+  const m = replyAudioMode(), d = REPLY_AUDIO[m];
+  b.dataset.mode = m;
+  b.querySelector("use").setAttribute("href", "#" + d.icon);
+  b.querySelector(".lbl").textContent = d.lbl;
+  b.setAttribute("aria-label", "Reply audio: " + (m === "read" ? "read aloud" : m === "r2" ? "R2" : m));
+  b.title = d.tip + (m === "tones" || m === "r2" ? " Volume and which events sound: Settings \u203a Voice." : "");
+  for (const it of document.querySelectorAll("#reply-audio-menu [role=menuitemradio]"))
+    it.setAttribute("aria-checked", it.dataset.mode === m ? "true" : "false");
+}
+function replyAudioSet(m) {
+  if (!REPLY_AUDIO[m]) m = "off";
+  const was = replyAudioMode();
+  autoRead.on = m === "read";
+  replyAudioStore(m);
+  /* leaving Read aloud: a reply being read stops */
+  if (was === "read" && m !== "read") speakStop();
+  /* leaving a sound mode: one on its way (classify and fetch take a
+     moment) or playing does not sound in the new mode */
+  if ((was === "tones" || was === "r2") && m !== was) {
+    sounds.seq++;
+    if (sounds.audio) { try { sounds.audio.pause(); } catch {} }
+  }
+  replyAudioPaint();
+}
+/* A composer menu (reply audio, computer use): a button that opens a
+   small menu above it, inside the composer's box. The keyboard opens it
+   (ArrowDown / ArrowUp on the button), moves in it (arrows, Home, End),
+   picks (Enter, Space) and shuts it (Escape, Tab); a click elsewhere shuts
+   it too. `current()` names the checked item, `pick(mode)` is called with
+   the picked item's data-mode. */
+function composerMenu(btn, menu, current, pick) {
+  const items = () => [...menu.querySelectorAll("[role^=menuitem]")];
+  const shut = () => { if (menu.hidden) return; menu.hidden = true; btn.setAttribute("aria-expanded", "false"); };
+  const open = focusMode => {
+    menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+    const cur = current();
+    for (const it of items()) if (it.getAttribute("role") === "menuitemradio")
+      it.setAttribute("aria-checked", it.dataset.mode === cur ? "true" : "false");
+    const form = btn.closest("form"), fr = form.getBoundingClientRect(), br = btn.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(br.left - fr.left, fr.width - menu.offsetWidth - 4)) + "px";
+    const all = items();
+    (all.find(i => i.dataset.mode === (focusMode || cur)) || all[0]).focus();
+  };
+  const choose = it => { shut(); btn.focus(); pick(it.dataset.mode); };
+  btn.addEventListener("click", () => menu.hidden ? open() : shut());
+  btn.addEventListener("keydown", e => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const all = items();
+    open(e.key === "ArrowUp" ? all[all.length - 1].dataset.mode : null);
+  });
+  menu.addEventListener("click", e => { const it = e.target.closest("[role^=menuitem]"); if (it) choose(it); });
+  menu.addEventListener("keydown", e => {
+    const all = items(), i = all.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1].focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault(); if (i >= 0) choose(all[i]);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation(); shut(); btn.focus();
+    } else if (e.key === "Tab") shut();
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) shut();
+  }, true);
+  return { open, shut };
+}
+(function replyAudioInit() {
+  const b = $("#reply-audio-btn"), menu = $("#reply-audio-menu"); if (!b || !menu) return;
+  /* an older page could leave both on: Read aloud wins, and both keys agree from here on */
+  replyAudioStore(replyAudioMode());
+  composerMenu(b, menu, replyAudioMode, replyAudioSet);
+  replyAudioPaint();
+})();
+
+/* ----- computer use: the composer's switch -----
+   The gateway's own computer: computer_use.enabled (see the screen) and
+   computer_use.control (and use its mouse and keyboard), the switches
+   Settings > Tools & sandbox has, written the same way (PUT /v1/config,
+   which the gateway applies at once: the screen_* tools come and go). The
+   button shows what the gateway runs with, read again when the chat is
+   shown, after Settings saves, and before the menu opens. The first time
+   mouse and keyboard is turned on in this browser, it asks. */
+const CU_CONFIRM_KEY = "pasclaw.cu.control.ok";
+const cu = { mode: "off", busy: false };
+function cuPaint() {
+  const b = $("#cu-btn"); if (!b) return;
+  b.dataset.mode = cu.mode;
+  const said = cu.mode === "control" ? "using mouse and keyboard" : cu.mode === "look" ? "looking" : "off";
+  b.setAttribute("aria-label", "Computer use: " + said);
+  b.title = cu.mode === "control"
+    ? "Computer use: using mouse and keyboard. The agent can see this computer's screen and click and type on it, asking before each action."
+    : cu.mode === "look" ? "Computer use: looking. The agent can take screenshots of this computer's screen; they go to the model provider."
+    : "Computer use: off. Let the agent see this computer's screen, or also use its mouse and keyboard.";
+}
+function cuModeOf(c) { c = c || {}; return c.enabled ? (c.control ? "control" : "look") : "off"; }
+async function cuRefresh() {
+  try {
+    const r = await gwFetch("/v1/config", { noPrompt: true });
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!cu.busy) { cu.mode = cuModeOf(j && j.computer_use); cuPaint(); }
+  } catch {}
+}
+function cuSettings() {
+  try { localStorage.setItem("pasclaw.settings.section", "tools"); } catch {}
+  showTab("settings");
+  /* the section opens at its top: bring the Computer use group into view */
+  setTimeout(() => {
+    const h = [...document.querySelectorAll("#config-form h3, #config-form h4, #config-form legend")].find(x => /Computer use/.test(x.textContent));
+    if (h) h.scrollIntoView({ block: "start" });
+  }, 300);
+}
+async function cuSet(m) {
+  if (m === "settings") return cuSettings();
+  if (m === cu.mode || cu.busy) return;
+  if (m === "control") {
+    let asked = false; try { asked = localStorage.getItem(CU_CONFIRM_KEY) === "1"; } catch {}
+    if (!asked && !confirm("Let the agent click and type on this computer? It can change or send anything you could; it asks before each action."))
+      return;
+    try { localStorage.setItem(CU_CONFIRM_KEY, "1"); } catch {}
+  }
+  const err = $("#cu-err");
+  cu.busy = true;
+  try {
+    /* config.json as saved, so the running copy's profile values are not written into it */
+    /* a failed read must never be sent back: PUT /v1/config saves the body
+       it gets as the whole config, so an error object would wipe the rest */
+    const g = await gwFetch("/v1/config?source=file");
+    if (!g.ok) throw new Error("could not read the settings (HTTP " + g.status + ")");
+    const cur = await g.json();
+    if (!cur || typeof cur !== "object" || Array.isArray(cur) || cur.error !== undefined)
+      throw new Error("could not read the settings" + (cur && cur.error ? ": " + cur.error : ""));
+    cur.computer_use = Object.assign({}, cur.computer_use, { enabled: m !== "off", control: m === "control" });
+    const r = await gwFetch("/v1/config", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(cur) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.saved) throw new Error(j.error || ("HTTP " + r.status));
+    cu.mode = m;
+    if (err) err.hidden = true;
+  } catch (e) {
+    composerNotice("Computer use was not changed: " + (e && e.message || e));
+  } finally { cu.busy = false; }
+  cuPaint();
+}
+(function cuInit() {
+  const b = $("#cu-btn"), menu = $("#cu-menu"); if (!b || !menu) return;
+  const m = composerMenu(b, menu, () => cu.mode, cuSet);
+  /* what the gateway runs with, fresh, before the menu shows it */
+  b.addEventListener("pointerdown", () => { if (menu.hidden) cuRefresh(); });
+  cuPaint();
+  cuRefresh();
+})();
 
 /* ----- live voice conversation -----
    With a Gemini key on the gateway the conversation can run over Gemini's
@@ -7434,6 +7681,8 @@ function syncStreaming() {
   streaming = !!runForTurns(activeTurns);
   b.innerHTML = icon(streaming ? "stop" : "chat-send") + '<span class="lbl">' + (streaming ? "Stop" : "Send") + "</span>";
   b.classList.toggle("chat-stop", streaming);
+  /* named even when the narrowest bar shows the arrow alone */
+  b.setAttribute("aria-label", streaming ? "Stop" : "Send");
   b.disabled = false;
   /* A finished turn changed the conversation: recount the context. */
   if (was && !streaming && typeof ctxRefreshSoon === "function") ctxRefreshSoon();
@@ -11862,6 +12111,7 @@ function settingsInit() {
     for (const n of mcpLater) st.pending.set("MCP server " + n, true);
     const wasRaw = st.raw;
     soundsForget();
+    cuRefresh();
     await load();
     if (wasRaw) enterRaw();
     const now = what.sched.length + (applied ? what.live.length : 0);
@@ -18512,8 +18762,6 @@ $("#ob-tts-key").addEventListener("input", obVoicePaint);
 $("#ob-tts-rvia").addEventListener("change", obVoicePaint);
 $("#dictate-btn").addEventListener("click", dictateToggle);
 $("#voice-btn").addEventListener("click", voiceToggle);
-$("#sounds-btn").addEventListener("click", soundsToggle);
-soundsPaint();
 $("#ob-stt-engine").addEventListener("change", obSttPaint);
 $("#ob-stt-model").addEventListener("change", obSttPaint);
 $("#ob-stt-get").addEventListener("click", obSttDownload);
