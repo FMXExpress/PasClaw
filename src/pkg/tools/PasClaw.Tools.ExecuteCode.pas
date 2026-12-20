@@ -145,6 +145,26 @@ var
   is prepended to: a shell function in bash and PowerShell, a function of
   (name, args) in Python and JavaScript. Pure; exposed for tests. *)
 function ScriptPrologue(const Lang: string): string;
+(* What a script ends with: '' but for PowerShell. A PowerShell script
+   carries on past an error that does not stop it -- a cmdlet's error
+   (Get-Content of a missing file), a .NET method's exception outside a
+   try -- and `powershell -File` then exits 0, with the errors in the
+   output and nothing telling the model the run failed. The epilogue,
+   reached only when the script did not exit itself, counts the errors
+   it recorded in $Error (the prologue clears it): leaving out those a
+   command was told to keep quiet (-ErrorAction SilentlyContinue or
+   Ignore, or the same as the preference at the end) and a native
+   program's stderr lines (its exit code says how it went). Under a
+   preference of Stop at the end nothing is counted: an error that was
+   not caught would have stopped the script already. Any left:
+   a line saying how many and where the first was, and exit 1. An
+   explicit exit, and an error that stops the script (exit 1 already),
+   are as before. $ErrorActionPreference = 'Stop' as the default would
+   catch the same errors earlier, but changes what the script does --
+   it stops at the first, and Windows PowerShell 5.1 turns a native
+   program's redirected stderr into a stopping error -- so the script's
+   own preference stays, and this only reports. Pure; exposed for tests. *)
+function ScriptEpilogue(const Lang: string): string;
 function PrepareScriptBody(const Lang, Code: string): string;
 
 function BuildExecuteCodeArgv(const Lang, ScriptPath: string;
@@ -591,12 +611,39 @@ begin
       'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'' -and -not ([string]$args[1]).StartsWith(''@'')) { ' +
       '$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
       '([string]$args[1]) | & $b __tool $args[0] --args-stdin ' +
-      '} else { & $b __tool @args } }'
+      '} else { & $b __tool @args } }; $Error.Clear()'
   else
     (* No parameter-expansion braces here: the denylist rejects them in
        the model's own code, and the prologue should not be the one
        exception a reader has to know about. *)
     Result := 'tool() { local b="$PASCLAW_BIN"; [ -n "$b" ] || b=pasclaw; "$b" __tool "$@"; }';
+end;
+
+function ScriptEpilogue(const Lang: string): string;
+begin
+  if (Lang <> 'powershell') and (Lang <> 'pwsh') then Exit('');
+  (* One statement on one line. The line numbers are the model's: its
+     script starts on line 2, after the prologue. *)
+  Result :=
+    '$__pcErrs = @($Error | Where-Object { $__pcE = $_; ' +
+      '$__pcA = $null; ' +
+      'if ($__pcE -is [System.Management.Automation.ErrorRecord] -and $__pcE.InvocationInfo -and ' +
+        '$__pcE.InvocationInfo.BoundParameters -and $__pcE.InvocationInfo.BoundParameters.ContainsKey(''ErrorAction'')) ' +
+        '{ $__pcA = [string]$__pcE.InvocationInfo.BoundParameters[''ErrorAction''] }; ' +
+      '-not ((''SilentlyContinue'', ''Ignore'') -contains $__pcA) -and ' +
+      '-not ($__pcE -is [System.Management.Automation.ErrorRecord] -and ' +
+        '[string]$__pcE.FullyQualifiedErrorId -like ''NativeCommandError*'') }); ' +
+    'if ($__pcErrs.Count -gt 0 -and -not ((''SilentlyContinue'', ''Ignore'', ''Stop'') -contains [string]$ErrorActionPreference)) { ' +
+      '$__pcFirst = $__pcErrs[$__pcErrs.Count - 1]; $__pcAt = ''''; ' +
+      'if ($__pcFirst -is [System.Management.Automation.ErrorRecord] -and $__pcFirst.InvocationInfo -and ' +
+        '$__pcFirst.InvocationInfo.ScriptLineNumber -gt 1) ' +
+        '{ $__pcAt = '' (the first on line '' + ($__pcFirst.InvocationInfo.ScriptLineNumber - 1) + '')'' }; ' +
+      'Write-Host (''execute_code: '' + $__pcErrs.Count + '' PowerShell error(s) were written'' + $__pcAt + ' +
+        ''', and the script carried on after them (non-terminating errors), so this run ' +
+        'reports exit 1. Errors you caught or expected count too: end the script with ' +
+        'exit 0 when the run is fine, or set $ErrorActionPreference = ''''Stop'''' to stop ' +
+        'at the first error.''); ' +
+      'exit 1 }';
 end;
 
 function StartsText_(const S, P: string): Boolean;
@@ -782,6 +829,10 @@ begin
   if Lang = 'php' then Exit(PreparePhp(Code));
   if Lang = 'pascal' then Exit(PreparePascal(Code));
   Result := ScriptPrologue(Lang) + #10 + Code;
+  (* A blank line first: a last line that ends in a backtick continues
+     onto the next one, and would take the epilogue with it. *)
+  if ScriptEpilogue(Lang) <> '' then
+    Result := Result + #10#10 + ScriptEpilogue(Lang) + #10;
   if Lang <> 'python' then Exit;
   Lines := TStringList.Create;
   try
@@ -1477,8 +1528,10 @@ begin
             'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
             'combined stdout+stderr and exit code; same sandbox/denylist as ' +
             'shell_exec -- in bash no $(...), backticks or ${...}; in ' +
-            'PowerShell $(...) is fine, but no backtick escapes ([char]10 is ' +
-            'a newline). Inside the script, `tool <name> ''<json-args>''` ' +
+            'PowerShell $(...), ${name} and backtick escapes ("`n") are fine in ' +
+            'code and double-quoted strings (not as text in single quotes), and ' +
+            'a script that wrote errors and carried on reports exit 1. ' +
+            'Inside the script, `tool <name> ''<json-args>''` ' +
             '(JSON in single quotes, no backslashes; ' +
             'a shell function defined on line 1) calls any of your tools, ' +
             'including code-mode MCP tools; `tool --catalog [server]` prints ' +

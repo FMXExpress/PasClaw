@@ -894,16 +894,6 @@ begin
   end;
 end;
 
-(* True when a PowerShell script holds "$(" as text PowerShell does not
-   evaluate -- in a single-quoted string or here-string, or after the
-   stop-parsing token --% -- from where it reaches whatever the text is
-   handed to (bash -c '...', a file run later) as a POSIX shell's command
-   substitution. True too when the script cannot be read cleanly: a
-   string or subexpression left open, curly quotes (PowerShell quotes
-   with them), a # that is not plainly a comment. Unsure, so the rule
-   stays. A "$(" PowerShell evaluates itself -- in code, in a double-
-   quoted string or here-string, nested to any depth -- is its
-   subexpression operator. *)
 function HasCurlyQuote(const S: string): Boolean;
 { U+2018..U+201E, which PowerShell reads as quotes. By code unit, not by
   Pos with a literal: that converts through the process's code page and
@@ -921,7 +911,20 @@ begin
     {$ENDIF}
 end;
 
-function PowerShellLiteralSubstitution(const Code: string): Boolean;
+(* The text a PowerShell script hands on as it is, in Text: what reaches
+   whatever the text is given to (bash -c '...', a file run later). That
+   is the contents of single-quoted strings and here-strings, of double-
+   quoted ones with their escapes resolved (`$ is a dollar sign, `` a
+   backtick) and what PowerShell evaluates there ($name, ${name}, $(...))
+   left out, and a character a backtick escapes in code. Pieces run
+   together ('r$' + '(x)' reads as r$(x)), which errs towards refusing.
+   Code PowerShell runs is not text: a $( there is its subexpression
+   operator, ${name} a variable, a backtick its escape character.
+   False when the script cannot be read cleanly: a string, here-string or
+   subexpression left open, curly quotes (PowerShell quotes with them), a
+   # that is not plainly a comment, the stop-parsing token --% (the rest
+   of the line goes on as it is). *)
+function PowerShellLiteralText(const Code: string; out Text: string): Boolean;
 type
   TCtx = (cCode, cSub, cDouble, cHereDouble);
 var
@@ -929,7 +932,7 @@ var
   Parens: array of Integer;
   I, J, N, Top: Integer;
   C: Char;
-  Found, Bad, Closed: Boolean;
+  Bad, Closed: Boolean;
 
   function At(P: Integer; const S: string): Boolean;
   begin
@@ -974,22 +977,106 @@ var
     SetLength(Parens, Length(Parens) - 1);
   end;
 
+  { #1 stands for a value PowerShell fills in: it joins nothing }
+  procedure Add(Ch: Char);
+  begin
+    Text := Text + Ch;
+  end;
+
+  (* past ${name}: the name runs to the first } a backtick does not escape *)
+  function PastBracedName(P: Integer): Integer;
+  begin
+    P := P + 2;
+    while (P <= N) and (Code[P] <> '}') do
+    begin
+      if Code[P] = #96 then Inc(P);
+      Inc(P);
+    end;
+    if P > N then Bad := True;
+    Result := P + 1;
+  end;
+
+  { what `X stands for inside double quotes }
+  procedure AddEscaped(P: Integer);
+  begin
+    if P > N then Exit;
+    case Code[P] of
+      'n', 't', 'r', '0', 'a', 'b', 'f', 'v', 'e': Add(#1);
+    else
+      Add(Code[P]);
+    end;
+  end;
+
+  { at a $ in a double-quoted string or here-string; I moves past it }
+  procedure DollarInDouble;
+  var
+    Ch: Char;
+  begin
+    if At(I, '$(') then
+    begin
+      Add(#1);
+      Push(cSub);
+      Inc(I, 2);
+    end
+    else if At(I, '${') then
+    begin
+      Add(#1);
+      I := PastBracedName(I);
+    end
+    else
+    begin
+      Ch := #0;
+      if I < N then Ch := Code[I + 1];
+      if (Ch = '$') or (Ch = '?') or (Ch = '^') then
+      begin
+        Add(#1);
+        Inc(I, 2);
+      end
+      else if ((Ch >= 'a') and (Ch <= 'z')) or ((Ch >= 'A') and (Ch <= 'Z')) or
+              ((Ch >= '0') and (Ch <= '9')) or (Ch = '_') then
+      begin
+        Add(#1);
+        Inc(I);
+        while (I <= N) and (((Code[I] >= 'a') and (Code[I] <= 'z')) or
+                            ((Code[I] >= 'A') and (Code[I] <= 'Z')) or
+                            ((Code[I] >= '0') and (Code[I] <= '9')) or
+                            (Code[I] = '_') or (Code[I] = ':')) do Inc(I);
+      end
+      else
+      begin
+        { a $ PowerShell leaves alone: "costs $5", "$'" }
+        Add('$');
+        Inc(I);
+      end;
+    end;
+  end;
+
 begin
-  Result := True;
-  if (Pos('--%', Code) > 0) or HasCurlyQuote(Code) then Exit;
+  Text := '';
+  if (Pos('--%', Code) > 0) or HasCurlyQuote(Code) then
+  begin
+    Text := Code;
+    Exit(False);
+  end;
   N := Length(Code);
-  Found := False;
   Bad := False;
   Push(cCode);
   I := 1;
-  while (I <= N) and not (Found or Bad) do
+  while (I <= N) and not Bad do
   begin
     Top := High(Kinds);
     C := Code[I];
     case Kinds[Top] of
       cCode, cSub:
         if C = #96 then
-          Inc(I, 2)
+        begin
+          { an escaped character is text; a line continuation is not }
+          if (I < N) and (Code[I + 1] <> #10) and (Code[I + 1] <> #13) then
+            Add(Code[I + 1]);
+          Inc(I, 2);
+        end
+        else if At(I, '${') then
+          I := PastBracedName(I)
         else if C = #39 then
         begin
           { single-quoted: literal to the closing quote ('' is one quote) }
@@ -998,12 +1085,16 @@ begin
           while I <= N do
             if Code[I] = #39 then
             begin
-              if (I < N) and (Code[I + 1] = #39) then Inc(I, 2)
+              if (I < N) and (Code[I + 1] = #39) then
+              begin
+                Add(#39);
+                Inc(I, 2);
+              end
               else begin Inc(I); Closed := True; Break; end;
             end
             else
             begin
-              if At(I, '$(') then Found := True;
+              Add(Code[I]);
               Inc(I);
             end;
           if not Closed then Bad := True;
@@ -1033,7 +1124,7 @@ begin
                 Closed := True;
                 Break;
               end;
-              if At(J, '$(') then Found := True;
+              Add(Code[J]);
               Inc(J);
             end;
             if not Closed then Bad := True;
@@ -1069,19 +1160,26 @@ begin
           Inc(I);
       cDouble:
         if C = #96 then
-          Inc(I, 2)
-        else if C = '"' then
         begin
-          if (I < N) and (Code[I + 1] = '"') then Inc(I, 2)
-          else begin Pop; Inc(I); end;
-        end
-        else if At(I, '$(') then
-        begin
-          Push(cSub);
+          AddEscaped(I + 1);
           Inc(I, 2);
         end
+        else if C = '"' then
+        begin
+          if (I < N) and (Code[I + 1] = '"') then
+          begin
+            Add('"');
+            Inc(I, 2);
+          end
+          else begin Pop; Inc(I); end;
+        end
+        else if C = '$' then
+          DollarInDouble
         else
+        begin
+          Add(C);
           Inc(I);
+        end;
       cHereDouble:
         if (C = '"') and (I < N) and (Code[I + 1] = '@') and LineStart(I) then
         begin
@@ -1089,19 +1187,44 @@ begin
           Inc(I, 2);
         end
         else if C = #96 then
-          Inc(I, 2)
-        else if At(I, '$(') then
         begin
-          Push(cSub);
+          AddEscaped(I + 1);
           Inc(I, 2);
         end
+        else if C = '$' then
+          DollarInDouble
         else
+        begin
+          Add(C);
           Inc(I);
+        end;
     end;
   end;
   { a string, here-string or subexpression still open at the end }
   if Length(Kinds) <> 1 then Bad := True;
-  Result := Found or Bad;
+  if Bad then Text := Code;
+  Result := not Bad;
+end;
+
+(* The rules PowerShell reads differently from a POSIX shell, so that a
+   script is refused for them only where the construct is text it hands
+   on (PowerShellLiteralText): $( is its subexpression operator, ${name}
+   a variable, a backtick its escape character ("`n", "`t", "`"", a line
+   continuation). None of them builds a command word there: its value
+   never becomes a command name, which takes & or iex, both checked on
+   their own. *)
+function IsPowerShellTextRule(const Pattern: string): Boolean;
+begin
+  Result := (Pattern = '$(') or (Pattern = '${') or (Pattern = #96);
+end;
+
+function PowerShellTextHolds(const Code, Pattern: string): Boolean;
+var
+  T: string;
+begin
+  { unread: the whole script counts, as before }
+  PowerShellLiteralText(Code, T);
+  Result := Pos(Pattern, T) > 0;
 end;
 
 function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
@@ -1112,22 +1235,23 @@ var
 begin
   Lower := LowerCase(Cmd);
   for i := 0 to High(ForbiddenSubstrings) do
+  begin
+    if PowerShell and IsPowerShellTextRule(ForbiddenSubstrings[i]) then
+    begin
+      if PowerShellTextHolds(Cmd, ForbiddenSubstrings[i]) then
+      begin
+        Hit := ForbiddenSubstrings[i];
+        Exit(True);
+      end;
+      Continue;
+    end;
     if ((ForbiddenSubstrings[i] <> #96) or (Pos(#96, BacktickInput) > 0)) and
-       { In PowerShell $( is the subexpression operator ("$($t.name)"),
-         not command substitution: its value never becomes a command
-         name, and it can do nothing a plain ( ) -- not refused --
-         cannot. Running a computed name takes & or iex, which are
-         checked on their own. That holds where PowerShell evaluates it;
-         as text in single quotes it reaches whatever the text is handed
-         to -- bash -c 'r$(printf m) x' -- as substitution, and stays
-         refused (PowerShellLiteralSubstitution). }
-       not (PowerShell and (ForbiddenSubstrings[i] = '$(') and
-            not PowerShellLiteralSubstitution(Cmd)) and
        (Pos(ForbiddenSubstrings[i], Lower) > 0) then
     begin
       Hit := ForbiddenSubstrings[i];
       Exit(True);
     end;
+  end;
   for i := 0 to High(ForbiddenDeviceWrites) do
     if Pos(ForbiddenDeviceWrites[i], Lower) > 0 then
     begin
@@ -1387,18 +1511,22 @@ end;
 { What to write instead, in PowerShell, of a construct the denylist
   refuses there. '' when there is nothing PowerShell-specific to say. }
 function PowerShellAlternative(const Hit: string): string;
+const
+  Where = ' is fine in code and in double-quoted strings and here-strings, where ' +
+          'PowerShell reads it itself. As text in single quotes, a single-quoted ' +
+          'here-string or after --%, it reaches a shell it is handed to (bash -c ''...'') ' +
+          'as ';
+  Unread = ', so it is refused there, and so it is when the script cannot be read ' +
+           'cleanly (a string left open, curly quotes, a # inside a word).';
 begin
   if Hit = '$(' then
-    Result := ' In PowerShell, $(...) is fine in code and in double-quoted strings, ' +
-              'where PowerShell evaluates it. As text in single quotes, a here-string ' +
-              'or after --% it reaches a shell it is handed to (bash -c ''...'') as ' +
-              'command substitution, so it is refused there.'
+    Result := ' In PowerShell, $(...)' + Where + 'command substitution' + Unread
   else if Hit = #96 then
-    Result := ' In PowerShell, write a newline as [char]10 or [Environment]::NewLine and ' +
-              'a tab as [char]9 (-split "`n" and -join "`n" are rewritten for you); ' +
-              'split a long line without a backtick continuation.'
+    Result := ' In PowerShell, the backtick escape ("`n", "`t", a line continuation)' +
+              Where + 'command substitution' + Unread
   else if Hit = '${' then
-    Result := ' In PowerShell, write $name or $env:NAME instead of ${...}.'
+    Result := ' In PowerShell, ${name}' + Where + 'parameter expansion' + Unread +
+              ' $name or $env:NAME needs no braces.'
   else
     Result := '';
 end;
@@ -1723,62 +1851,12 @@ begin
 end;
 
 function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;
-var
-  Normalized: string;
-  I, J, OpStart: Integer;
-  Quote: Char;
 begin
-  { The denylist as PowerShell reads it: $( is allowed (see
-    MatchesAnySubstring) and a refusal names the PowerShell way. }
-  if CheckShell(Code, Code, Reason, True) then Exit(True);
-  Result := False;
-  if Pos(#96, Code) = 0 then Exit;
-  { Here-strings, block comments and smart quotes have their own delimiters.
-    Leave those scripts to the ordinary validator. }
-  if (Pos('@' + #39, Code) > 0) or (Pos('@"', Code) > 0) or
-     (Pos('<#', Code) > 0) or (Pos('‘', Code) > 0) or (Pos('’', Code) > 0) or
-     (Pos('“', Code) > 0) or (Pos('”', Code) > 0) then Exit;
-  Normalized := Code;
-  I := 1;
-  while I <= Length(Normalized) do
-  begin
-    if Normalized[I] = '#' then
-      while (I <= Length(Normalized)) and not (Normalized[I] in [#10, #13]) do Inc(I)
-    else if Normalized[I] in [#39, '"'] then
-    begin
-      Quote := Normalized[I];
-      if Copy(Normalized, I, 4) = '"' + #96 + 'n"' then
-      begin
-        J := I - 1;
-        while (J > 0) and (Normalized[J] in [' ', #9]) do Dec(J);
-        OpStart := J;
-        while (OpStart > 0) and (Normalized[OpStart] in ['a'..'z','A'..'Z']) do Dec(OpStart);
-        if (OpStart > 1) and (Normalized[OpStart-1] in [' ', #9]) and
-           (J < I - 1) and
-           (SameText(Copy(Normalized, OpStart, J-OpStart+1), '-join') or
-            SameText(Copy(Normalized, OpStart, J-OpStart+1), '-split')) and
-           ((I+4 > Length(Normalized)) or
-            (Normalized[I+4] in [' ', #9, #10, #13, ')', ';'])) then
-        begin
-          { Use the LF character on Windows as well as Unix. }
-          Delete(Normalized, I, 4);
-          Insert('([char]10)', Normalized, I);
-          Inc(I, Length('([char]10)'));
-          Continue;
-        end;
-      end;
-      Inc(I);
-      while (I <= Length(Normalized)) and (Normalized[I] <> Quote) do Inc(I);
-      Inc(I);
-    end
-    else Inc(I);
-  end;
-  if Normalized = Code then Exit;
-  { Apply operator-defined rules to the original, and every rule to the
-    exact script that will be written to disk. }
-  Result := CheckShell(Code, Normalized, Reason, True) and
-            CheckShell(Normalized, Normalized, Reason, True);
-  if Result then Code := Normalized;
+  (* The denylist as PowerShell reads it: $(, ${name} and the backtick are
+     refused only as text it hands on (see MatchesAnySubstring), and a
+     refusal names the PowerShell way. Code is left as it is: "`n" is
+     PowerShell's newline, so -split "`n" no longer needs rewriting. *)
+  Result := CheckShell(Code, Code, Reason, True);
 end;
 
 initialization

@@ -163,14 +163,30 @@ function RunOneShotWithEnv(const Cmd, WorkingDir: string;
    actually uses: the override when set, else the default. *)
 procedure SetShellToolTimeoutMs(Ms: Integer);
 function  ShellToolTimeoutMs: Integer;
-(* The Windows command line for `cmd.exe /C <command>`, built so cmd's
-   own quote rule applies: the command goes in verbatim between one
-   outer pair of quotes, which cmd strips. True only for exactly that
-   shape (Cmd is cmd/cmd.exe, Args is /C plus one command). FPC's
-   TProcess.Parameters would instead escape embedded quotes the MSVCRT
-   way (\"), which cmd.exe does not understand. *)
+(* The Windows command line shell_exec (and every RunOneShot) hands
+   CreateProcess for a command: `cmd.exe /S /C "<command>"`, the command
+   verbatim between one outer pair of quotes. /S makes cmd's rule fixed:
+   it strips exactly that first and last quote and runs the rest as
+   typed, so `python -c "import os; print(1)"` reaches python with its
+   own quotes. Quoting the command as one C-runtime argument instead
+   (\" for each quote, a doubled trailing backslash) is wrong for cmd,
+   which does not read \" -- python then got `"import` as its program and
+   the rest split at spaces. Pure, for the unit test. *)
+function  BuildWindowsShellCmdLine(const Command: string): string;
+
+(* CmdExeCommandLine: BuildWindowsShellCmdLine for exactly the shape
+   RunOneShot spawns (Cmd is cmd/cmd.exe, Args is /C plus one command);
+   False, Line '', for anything else, which keeps the C-runtime quoting
+   of each argument. Both the FPC and the Delphi spawn go through it. *)
 function  CmdExeCommandLine(const Cmd: string; Args: TStrings;
                             out Line: string): Boolean;
+
+(* The whole CreateProcess command line the Delphi Windows spawn
+   (TStdioProcess.Spawn) builds for Cmd and Args: CmdExeCommandLine's for
+   cmd.exe /C <command>, each argument quoted the C-runtime way
+   (WindowsQuoteArg) otherwise. Pure, so the Linux tests pin what the
+   Windows build sends. *)
+function  WindowsSpawnCmdLine(const Cmd: string; Args: TStrings): string;
 
 (* This process's id, on both compilers. FPC has SysUtils.GetProcessID;
    dcc64 does not (E2003), and goes through the platform RTL --
@@ -270,7 +286,7 @@ uses
     Posix.SysTime                  { timeval / Ptimeval for select() --
                                      NOT re-exported by Posix.SysSelect }
   {$ENDIF}{$ENDIF}
-  {$IFDEF MSWINDOWS}, PasClaw.Utils {$ENDIF}  { WindowsQuoteArg }
+  , PasClaw.Utils   { WindowsQuoteArg (WindowsSpawnCmdLine, on every host for its test) }
   ;
 
 var
@@ -291,7 +307,22 @@ begin
   Result := (Args <> nil) and (Args.Count = 2) and
             SameText(Args[0], '/C') and
             (SameText(Cmd, 'cmd.exe') or SameText(Cmd, 'cmd'));
-  if Result then Line := 'cmd.exe /C "' + Args[1] + '"';
+  if Result then Line := BuildWindowsShellCmdLine(Args[1]);
+end;
+
+function BuildWindowsShellCmdLine(const Command: string): string;
+begin
+  Result := 'cmd.exe /S /C "' + Command + '"';
+end;
+
+function WindowsSpawnCmdLine(const Cmd: string; Args: TStrings): string;
+var
+  i: Integer;
+begin
+  if CmdExeCommandLine(Cmd, Args, Result) then Exit;
+  Result := WindowsQuoteArg(Cmd);
+  if Args <> nil then
+    for i := 0 to Args.Count - 1 do Result := Result + ' ' + WindowsQuoteArg(Args[i]);
 end;
 
 function ShellToolTimeoutMs: Integer;
@@ -957,18 +988,15 @@ begin
        cmd.exe's `cmd /C "<stuff>"` outer-quote-strip rule then
        handles the common case cleanly:
 
-         CommandLine := 'cmd.exe /C "python -c "with open(...)""'
-                        ^                                     ^
-                        +-- cmd strips these (first + last char) -+
+         CommandLine := 'cmd.exe /S /C "python -c "with open(...)""'
+           (cmd strips the quote after /C and the last one)
          -> cmd executes: python -c "with open(...)"
 
-       Limitation: if `Cmd` contains an unquoted shell operator
-       (`&&`, `|`, `>`) AND no internal quotes, cmd's strip rule
-       may still apply incorrectly. The model rarely emits such
-       commands -- and the FPC.Parameters path's mangling was a
-       guaranteed bug for every quoted command, so this is a
-       net improvement. *)
-    P.CommandLine := 'cmd.exe /C "' + Cmd + '"';
+       With /S (BuildWindowsShellCmdLine) cmd strips exactly the first
+       and last quote whatever lies between them; without it a command
+       with exactly two quotes and an unquoted operator could take cmd's
+       other rule and keep them. *)
+    P.CommandLine := BuildWindowsShellCmdLine(Cmd);
     {$ELSE}
     P.Executable := '/bin/sh';
     P.Parameters.Add('-c'); P.Parameters.Add(Cmd);
@@ -1105,18 +1133,15 @@ begin
        cmd.exe's `cmd /C "<stuff>"` outer-quote-strip rule then
        handles the common case cleanly:
 
-         CommandLine := 'cmd.exe /C "python -c "with open(...)""'
-                        ^                                     ^
-                        +-- cmd strips these (first + last char) -+
+         CommandLine := 'cmd.exe /S /C "python -c "with open(...)""'
+           (cmd strips the quote after /C and the last one)
          -> cmd executes: python -c "with open(...)"
 
-       Limitation: if `Cmd` contains an unquoted shell operator
-       (`&&`, `|`, `>`) AND no internal quotes, cmd's strip rule
-       may still apply incorrectly. The model rarely emits such
-       commands -- and the FPC.Parameters path's mangling was a
-       guaranteed bug for every quoted command, so this is a
-       net improvement. *)
-    P.CommandLine := 'cmd.exe /C "' + Cmd + '"';
+       With /S (BuildWindowsShellCmdLine) cmd strips exactly the first
+       and last quote whatever lies between them; without it a command
+       with exactly two quotes and an unquoted operator could take cmd's
+       other rule and keep them. *)
+    P.CommandLine := BuildWindowsShellCmdLine(Cmd);
     {$ELSE}
     P.Executable := '/bin/sh';
     P.Parameters.Add('-c'); P.Parameters.Add(Cmd);
@@ -1271,15 +1296,6 @@ begin
   inherited Destroy;
 end;
 
-(* The C runtime's quoting, which the child reads back with its rules --
-   PasClaw itself does since ProgramArgs. This escaped a quote but not the
-   backslashes before it or before the closing quote, so "C:\a b\" came
-   back as C:\a b", and an empty argument vanished. *)
-function QuoteArg(const S: string): string;
-begin
-  Result := PasClaw.Utils.WindowsQuoteArg(S);
-end;
-
 function TStdioProcess.Spawn(const Cmd: string; Args: TStrings;
                               MergeStderr: Boolean;
                               const WorkingDir: string;
@@ -1293,7 +1309,6 @@ var
   CurDirPtr: PWideChar;
   EnvPtr: Pointer;
   Flags: DWORD;
-  i: Integer;
 begin
   if FStarted then Exit(False);
   SA.nLength := SizeOf(SA);
@@ -1326,8 +1341,12 @@ begin
   else
     SI.hStdError := GetStdHandle(STD_ERROR_HANDLE);
 
-  CmdLine := QuoteArg(Cmd);
-  for i := 0 to Args.Count - 1 do CmdLine := CmdLine + ' ' + QuoteArg(Args[i]);
+  (* cmd.exe /C <command>: the command as typed, inside one pair of
+     quotes cmd strips. It went through QuoteArg like any argument, and
+     cmd does not read the \" that makes: `python -c "import os"` reached
+     python as `"import` and `os"`. Every other program still gets each
+     argument quoted the C-runtime way. See WindowsSpawnCmdLine. *)
+  CmdLine := WindowsSpawnCmdLine(Cmd, Args);
 
   { Pass WorkingDir via lpCurrentDirectory so the child's cwd is set
     by the kernel at CreateProcess time -- no need for a parent-side
