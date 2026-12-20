@@ -341,6 +341,20 @@ begin
   Ok('the gate: shut until a passing run against this exact baseline, for this model');
 end;
 
+(* A bench file name is ASCII only. U+0161 (UTF-8 C5 A1) has the low byte
+   of 'a'; Delphi's WideChar `in` test took it for 'a' and kept it. *)
+procedure TestBenchPathAscii;
+var
+  Name: string;
+  i: Integer;
+begin
+  AssertEqStr(ExtractFileName(DecisionBenchPath('rerank')), 'rerank.json', 'ASCII point unchanged');
+  Name := ExtractFileName(DecisionBenchPath('r'#$C5#$A1));
+  AssertTrue(Copy(Name, 1, 1) = 'r', 'the ASCII part survives');
+  for i := 1 to Length(Name) do
+    AssertTrue(Ord(Name[i]) < 128, 'no non-ASCII in a bench file name: ' + Name);
+end;
+
 procedure TestConfig;
 var
   C, C2: TConfig;
@@ -519,6 +533,7 @@ begin
   TestParseLive;
   TestResolve;
   TestGate;
+  TestBenchPathAscii;
   TestGateUnderConcurrentSave;
   TestConfig;
   WriteLn('decision_models_tests: OK');

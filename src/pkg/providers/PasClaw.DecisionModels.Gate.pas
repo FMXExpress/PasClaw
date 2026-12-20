@@ -180,7 +180,7 @@ var
 begin
   Result := LowerCase(Point);
   for i := 1 to Length(Result) do
-    if not (Result[i] in ['a'..'z', '0'..'9', '-', '_']) then Result[i] := '_';
+    if not CharInSet(Result[i], ['a'..'z', '0'..'9', '-', '_']) then Result[i] := '_';
   if Result = '' then Result := '_';
 end;
 

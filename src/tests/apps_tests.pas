@@ -177,6 +177,9 @@ begin
 
   ExpectTrue(not StateGet('spam-filter', 'nothing', Val), 'missing key reports missing');
   ExpectTrue(not StateSet('spam-filter', 'bad key!', 'x', Err), 'illegal key refused');
+  { U+0161 (UTF-8 C5 A1) has the low byte of 'a'; Delphi's WideChar `in`
+    test took it for 'a'. A state key is ASCII only. }
+  ExpectTrue(not StateSet('spam-filter', 'ke'#$C5#$A1, 'x', Err), 'non-ASCII key refused');
   ExpectTrue(not StateSet('nope', 'k', 'v', Err), 'state on a missing project refused');
 
   ExpectTrue(StateSet('spam-filter', 'count', '3', Err), 'second key');

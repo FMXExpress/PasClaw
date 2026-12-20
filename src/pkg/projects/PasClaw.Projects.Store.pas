@@ -786,7 +786,7 @@ begin
   if Length(Id) < 2 then Exit;
   if (Id[1] <> 'T') and (Id[1] <> 't') then Exit;
   for I := 2 to Length(Id) do
-    if not (Id[I] in ['0'..'9']) then Exit;
+    if not CharInSet(Id[I], ['0'..'9']) then Exit;
   Result := True;
 end;
 
@@ -798,7 +798,7 @@ begin
   if Length(Id) < 2 then Exit;
   if (Id[1] <> 'J') and (Id[1] <> 'j') then Exit;
   for I := 2 to Length(Id) do
-    if not (Id[I] in ['0'..'9']) then Exit;
+    if not CharInSet(Id[I], ['0'..'9']) then Exit;
   Result := True;
 end;
 

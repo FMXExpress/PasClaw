@@ -910,6 +910,7 @@ var
   N, i: Integer;
   Skipped: TStringArray;
   Found: Boolean;
+  NonAsciiNote: TNoteInfo;
 begin
   { --------------------------------------------------------- unowned paths -- }
   ExpectTrue(not Req('GET', '/v1/health', '', R), 'health is not ours');
@@ -1481,6 +1482,28 @@ begin
   ExpectTrue(SlugForNote('!!!') <> '', 'an unsluggable title still gets a name');
   ExpectStr(SlugForNote('Hello, World!'), 'hello-world', 'ordinary slug');
   ExpectStr(SlugForNote('  spaced  out  '), 'spaced-out', 'no leading/trailing dashes');
+
+  (* Non-ASCII never reaches a note filename. U+0161 (UTF-8 C5 A1) has the
+     low byte of 'a': on Delphi a plain `in ['a'..'z']` test on the WideChar
+     took it for 'a', so the slug kept it and PathForNote accepted it. *)
+  ExpectStr(SlugForNote('Ko'#$C5#$A1'ice'), 'ko-ice', 'non-ASCII letters become dashes');
+  ExpectTrue(not GetNote('ko'#$C5#$A1'ice', NonAsciiNote),
+             'a non-ASCII note name is not a note');
+  ExpectTrue(SaveNote('ko'#$C5#$A1'ice', 'x', 'y', Err) = '',
+             'a non-ASCII note name is refused on save');
+
+  { Page ids are P + ASCII digits only. U+0131 (C4 B1) has the low byte of '1'. }
+  ExpectTrue(PageDir('P0001') <> '', 'an ordinary page id has a directory');
+  ExpectStr(PageDir('P1'#$C4#$B1), '', 'a non-ASCII digit lookalike is not a page id');
+
+  { The sanitizer's ASCII sets must not match non-ASCII lookalikes either.
+    U+0120 (C4 A0) has the low byte of a space, U+02A2 (CA A2) that of '"'. }
+  ExpectStr(SanitizeBodyHTML('<p onclick=a'#$C4#$A0'b>hi</p>'), '<p>hi</p>',
+            'an unquoted handler value runs to a real space or >');
+  ExpectStr(SanitizeBodyHTML('<p onclick='#$CA#$A2'a>hi</p><b>kept</b>'),
+            '<p>hi</p><b>kept</b>', 'a lookalike quote does not swallow the rest');
+  ExpectStr(SanitizeBodyHTML('<p onclick="x" title=t>a</p><script>bad()</script>'),
+            '<p title=t>a</p>', 'ASCII handlers and scripts are still stripped');
 
   { Deleting twice is not an error -- the caller wanted it gone and it is. }
   ExpectStatus('POST', '/v1/apps/notes/action/note-delete',

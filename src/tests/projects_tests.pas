@@ -80,6 +80,9 @@ begin
   ExpectStr(ProjectDir('../escape'), '', 'ProjectDir refuses unsafe names');
   ExpectStr(TaskDir('spam-filter', '../..'), '', 'TaskDir refuses non-ids');
   ExpectStr(JobDir('spam-filter', 'T0001', 'nope'), '', 'JobDir refuses non-ids');
+  { U+0131 (UTF-8 C4 B1) has the low byte of '1': ids are ASCII digits only. }
+  ExpectStr(TaskDir('spam-filter', 'T1'#$C4#$B1), '', 'TaskDir refuses a non-ASCII digit lookalike');
+  ExpectStr(JobDir('spam-filter', 'T0001', 'J1'#$C4#$B1), '', 'JobDir refuses a non-ASCII digit lookalike');
 
   { ------------------------------------------------------------- projects -- }
   Slug := CreateProject('Spam Filter', '', 'Filter my email', Err);
