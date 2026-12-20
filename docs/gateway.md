@@ -434,6 +434,18 @@ the gateway records `S` → `p` (the newest link wins) in the session's meta (`"
 
 The web UI's App pane follows both: it appears when the open chat is linked and reloads on `app-updated`; the desktop reloads an open window of that app on `app-updated` too. The web UI subscribes with `GET /v1/desktop/events?passive=1`: it gets every event, but it is not a desktop -- it has no client id, so a desktop command never names it as the screen that runs its side effects, and it is not counted when the gateway decides whether anyone can answer a permission question.
 
+## A client's computer: `computer_request`
+
+PasClaw Studio's **Let PasClaw use this computer** (Settings › Tools & safety › This computer) offers the computer Studio runs on to the `screen_*` tools, so an agent whose gateway runs elsewhere works the person's own screen ([Computer use](./computer-use.md#from-studio-on-your-own-computer)). On the wire:
+
+| Route / event | What |
+|---|---|
+| `GET /v1/desktop/events?passive=1&computer=look\|act&computer_name=<name>` | Subscribe as a reader that offers its computer: `look` for screenshots and the window list, `act` for the mouse and keyboard as well. It is passive (no desktop client id, not counted as a desktop). Its `hello` carries `"computer":"c<N>"`, the id requests name it by. The newest such reader is the one the tools use; while one is connected, `GET /v1/tools` and every request's tool list carry `screen_capture` and `screen_windows` (and, for `act`, `screen_move`, `screen_click`, `screen_scroll`, `screen_type`, `screen_key`), described as that computer's, whatever `computer_use.enabled` says. |
+| event `computer_request` | `{"type":"computer_request","id":"cu-…","client":"c<N>","run":"<turn>","conv":"<session>","tool":"screen_click","do":"capture\|windows\|raise\|move\|click\|scroll\|type\|key","args":{…}}`. Points in `args` are the client's **screen** pixels (the gateway has converted the model's image pixels with that conversation's last screenshot of that computer). `args` also carries `quiet_ms` and, for a capture, `max_edge` (`computer_use.max_image_edge`). Only the reader named by `client` acts on it. |
+| `POST /v1/desktop/computer/<id>` | The answer: `{"ok":true,…}` with `screen_w`, `screen_h`, `image_w`, `image_h`, `pointer`, `image` (the PNG, Base64) for a capture, `windows` for a list, `title` for typing; `{"ok":false,"refusal":"…"}` (the tool's result) or `{"ok":false,"error":"…"}`. 404 when nothing waits on that id. A picture over 24 MB, one that is not a PNG, or one larger than `max_edge` is refused. |
+
+A call waits up to 150 s for the answer (the person may be deciding), and ends at once with "the computer went away" when the reader that was asked disconnects. Requests to a client's computer are made one at a time.
+
 ## `/v1/sessions/<id>` — the live transcript and the record
 
 A session on disk is the model's **working context**. When the tool loop compacts — replacing the older half of a conversation with a summary so the next turn fits — every surface writes that result back as the session, so the compacted turns leave the file. That is correct for a resume (replaying them would undo the compaction) and wrong for a reader.

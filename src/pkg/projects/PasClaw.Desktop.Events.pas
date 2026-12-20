@@ -75,6 +75,16 @@ type
        nothing, and the tools then say what it cannot do rather than
        pretend. *)
     ScreenCaps: string;
+    (* This reader offers the computer it runs on to the screen_* tools
+       (PasClaw.Desktop.Computer): 1 to look (screenshots, the window
+       list), 2 to look and act. Said on connect (?computer=look|act);
+       Studio's "Let PasClaw use this computer". 0 for every other
+       reader. ComputerId names it in a computer_request (a passive
+       reader has no ClientId), ComputerName is the name it gave
+       (&computer_name=), shown to the model and in the tools' results. *)
+    Computer: Integer;
+    ComputerId: string;
+    ComputerName: string;
     constructor Create;
     destructor Destroy; override;
     { Take up to Max queued events. Returns '' when there is nothing. Each
@@ -93,7 +103,8 @@ type
    with nobody to show it to is still refused at once rather than left
    waiting on a reader that does not draw questions. *)
 function DesktopSubscribe(Passive: Boolean = False;
-  Screen: Boolean = False; const ScreenCaps: string = ''): TEventSubscriber;
+  Screen: Boolean = False; const ScreenCaps: string = '';
+  Computer: Integer = 0; const ComputerName: string = ''): TEventSubscriber;
 procedure DesktopUnsubscribe(Sub: TEventSubscriber);
 
 (* The desktop the screen tools act on: the oldest connected reader that
@@ -109,6 +120,14 @@ function DesktopScreenAuto(const ClientId: string): Boolean;
    person uses the mouse or keyboard), changed (say whether a click
    changed anything)? False for an unknown reader. *)
 function DesktopScreenCan(const ClientId, Cap: string): Boolean;
+
+(* The computer the screen_* tools act on when a client offers one: the
+   reader that offered it most recently (the last to connect, or to turn
+   the switch on, which reconnects). '' when none does. Level: 1 look,
+   2 look and act. *)
+function DesktopComputerClient(out Name: string; out Level: Integer): string;
+{ Is the reader that offered computer Id still connected? }
+function DesktopComputerConnected(const Id: string): Boolean;
 { Connected desktops -- passive readers are not counted. }
 function DesktopSubscriberCount: Integer;
 
@@ -215,6 +234,8 @@ var
   { Names for connected desktops. Server-assigned rather than
     browser-chosen, so two tabs cannot claim the same one. }
   GClientSeq: Int64 = 0;
+  { Names for readers that offer their computer: "c1", "c2"... }
+  GComputerSeq: Int64 = 0;
 
 { ------------------------------------------------------------ subscriber -- }
 
@@ -267,9 +288,24 @@ end;
 { --------------------------------------------------------------- fan-out -- }
 
 function DesktopSubscribe(Passive: Boolean; Screen: Boolean;
-  const ScreenCaps: string): TEventSubscriber;
+  const ScreenCaps: string; Computer: Integer;
+  const ComputerName: string): TEventSubscriber;
+var
+  N: string;
+  I: Integer;
 begin
   Result := TEventSubscriber.Create;
+  if (Computer = 1) or (Computer = 2) then
+  begin
+    Result.Computer := Computer;
+    { a name to show, not to trust: printable, short }
+    N := '';
+    for I := 1 to Length(ComputerName) do
+      if ComputerName[I] >= ' ' then N := N + ComputerName[I];
+    N := Trim(Copy(N, 1, 64));
+    if N = '' then N := 'this computer';
+    Result.ComputerName := N;
+  end;
   { a passive reader is not a desktop, so it has no screen to offer }
   Result.Screen := Screen and not Passive;
   if Result.Screen then
@@ -281,6 +317,11 @@ begin
     begin
       Inc(GClientSeq);
       Result.ClientId := 'd' + IntToStr(GClientSeq);
+    end;
+    if Result.Computer > 0 then
+    begin
+      Inc(GComputerSeq);
+      Result.ComputerId := 'c' + IntToStr(GComputerSeq);
     end;
     GSubs.Add(Result);
   finally
@@ -487,6 +528,48 @@ begin
       if (Sub <> nil) and (Sub.ClientId = ClientId) then
         Exit(Sub.Screen and (Pos(',' + LowerCase(Cap) + ',', Sub.ScreenCaps) > 0));
     end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopComputerClient(out Name: string; out Level: Integer): string;
+var
+  I: Integer;
+  Sub: TEventSubscriber;
+begin
+  Result := '';
+  Name := '';
+  Level := 0;
+  GLock.Acquire;
+  try
+    { newest first: the one that offered most recently wins }
+    for I := GSubs.Count - 1 downto 0 do
+    begin
+      Sub := TEventSubscriber(GSubs[I]);
+      if (Sub <> nil) and (Sub.Computer > 0) and (Sub.ComputerId <> '') then
+      begin
+        Result := Sub.ComputerId;
+        Name := Sub.ComputerName;
+        Level := Sub.Computer;
+        Exit;
+      end;
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function DesktopComputerConnected(const Id: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if Id = '' then Exit;
+  GLock.Acquire;
+  try
+    for I := 0 to GSubs.Count - 1 do
+      if TEventSubscriber(GSubs[I]).ComputerId = Id then Exit(True);
   finally
     GLock.Release;
   end;
