@@ -101,7 +101,10 @@ async function startGateway(tag, key, pport) {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
     providers: [{ name: "fake", kind: "openai", api_base: `http://127.0.0.1:${pport}/v1`, api_key: "sk-test", model: "m" }],
     default_provider: "fake", default_model: "m", onboarding: { done_at: "2026-12-01T09:00:00Z", by: "cli" },
-    gateway: { port, bind_addr: "127.0.0.1" } }));
+    gateway: { port, bind_addr: "127.0.0.1" },
+    /* the fake Replicate reads aloud only when chosen: Automatic is the
+       Darian voice built in, whatever key there is */
+    tts: key ? { engine: "replicate" } : {} }));
   const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1", "--no-mcp", "--no-tools"],
     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_PROFILE: "", REPLICATE_API_TOKEN: key, REPLICATE_API_BASE: fakeBase }),
       stdio: ["ignore", "pipe", "pipe"] });

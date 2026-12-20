@@ -4206,6 +4206,7 @@ var
   Req: TJsonObject;
   Engine, Key, SV, DV, RM, RVia: string;
   T: TTTSConfig;
+  Chosen: Boolean;
 begin
   try Req := TJsonObject.Parse(ReadRequestBody(ARequest)); except Req := nil; end;
   if Req = nil then begin WriteJSON(AResp, 400, '{"error":"the body is not a JSON object"}'); Exit; end;
@@ -4273,6 +4274,27 @@ begin
         Key := Trim(Req.GetStr('replicate_api_key', ''));
         if Key <> MaskedSecretPlaceholder then Saved.TTS.ReplicateAPIKey := Key;
       end;
+      (* Automatic is the Darian voice built in, and every other engine
+         speaks only when it is chosen. A save that stays on Automatic but
+         brings what one engine needs -- a new Replicate key, the MCP
+         sign-in, a Replicate model or voice, a Wyoming server, a
+         downloaded voice -- chooses that engine, so what was set up is
+         what speaks. A request that names an engine, Automatic included,
+         is taken as it says. *)
+      Chosen := False;
+      if (not Req.Has('engine')) and (Trim(Saved.TTS.Engine) = '') then
+      begin
+        Key := Trim(Req.GetStr('replicate_api_key', ''));
+        if ((Key <> '') and (Key <> MaskedSecretPlaceholder)) or
+           (Req.Has('replicate_via') and (RVia = 'mcp')) or (RM <> '') or
+           (Trim(Req.GetStr('voice', '')) <> '') then
+          Saved.TTS.Engine := TTSEngineReplicate
+        else if Trim(Req.GetStr('wyoming', '')) <> '' then
+          Saved.TTS.Engine := TTSEngineWyoming
+        else if SV <> '' then
+          Saved.TTS.Engine := TTSEngineSherpa;
+        Chosen := Saved.TTS.Engine <> '';
+      end;
       try
         SaveConfig(Saved);
       except
@@ -4285,7 +4307,7 @@ begin
       { live: the next read-aloud uses it, no restart }
       FApplyLock.Acquire;
       try
-        if Req.Has('engine') then FCfg.TTS.Engine := Saved.TTS.Engine;
+        if Req.Has('engine') or Chosen then FCfg.TTS.Engine := Saved.TTS.Engine;
         if Req.Has('voice') then FCfg.TTS.Voice := Saved.TTS.Voice;
         if Req.Has('windows_voice') then FCfg.TTS.WindowsVoice := Saved.TTS.WindowsVoice;
         if Req.Has('sherpa_voice') then FCfg.TTS.SherpaVoice := Saved.TTS.SherpaVoice;

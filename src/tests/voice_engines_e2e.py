@@ -6,7 +6,9 @@ The voice engines that need no cloud key, through a real gateway:
     voice and of a speech model from a stand-in for Hugging Face and
     GitHub (PASCLAW_SHERPA_MIRROR), speaking and listening through
     stand-ins for sherpa-onnx's two programs (PASCLAW_SHERPA_DIR), and
-    how Automatic picks them up once something is downloaded;
+    that Automatic stays the Darian voice built in once something is
+    downloaded, and that a voice or server saved on Automatic chooses its
+    engine;
   - a Wyoming server (a stand-in that speaks the protocol): asking what it
     offers, speaking and listening through it;
   - what is refused: unknown engines, voices and models; Off stays off.
@@ -267,8 +269,12 @@ def main():
                 fail("not on disk: " + f)
         if [f for _, _, fs in os.walk(mdir) for f in fs if f.endswith(".part")]:
             fail("a .part file was left behind")
-        if st.get("engine") != "sherpa" or not st.get("available") or st.get("voice") != "piper:amy" or st.get("sends_to") != "":
-            fail("Automatic with a downloaded voice and no key: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
+        # Automatic is the Darian voice built in: a download does not change it
+        if st.get("engine") != "darian" or not st.get("available") or st.get("sherpa_voice") != "piper:amy" or st.get("sends_to") != "":
+            fail("Automatic with a downloaded voice: %r" % ({k: st.get(k) for k in ("engine", "available", "sherpa_voice", "sends_to")},))
+        code, st = js(b, "POST", "/v1/tts/config", {"engine": "sherpa"})
+        if code != 200 or st.get("engine") != "sherpa" or st.get("voice") != "piper:amy" or st.get("sends_to") != "":
+            fail("sherpa chosen with a downloaded voice: %r" % ({k: st.get(k) for k in ("engine", "available", "voice", "sends_to")},))
         code, ctype, raw = call(b, "POST", "/v1/tts", {"text": "## Done\n\nThe **build** passed."})
         said = raw.decode(errors="replace")
         if code != 200 or ctype != "audio/wav" or not raw.startswith(b"RIFF"):
@@ -297,7 +303,7 @@ def main():
             cfg = json.load(f)
         if cfg.get("tts") != {"engine": "sherpa", "sherpa_voice": "piper:ryan"}:
             fail("config.json: %r" % (cfg.get("tts"),))
-        print("  ok: a voice downloads (its files, the shared lexicon once), Automatic uses it, and it speaks the cleaned text")
+        print("  ok: a voice downloads (its files, the shared lexicon once), Automatic stays darian, chosen it speaks the cleaned text")
 
         # -- download a speech model, listen --------------------------------------
         code, st = js(b, "GET", "/v1/stt")
@@ -367,12 +373,20 @@ def main():
         if code != 503 or "setup" in j:
             fail("off with voices downloaded: %d %r" % (code, j))
         code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
-        if st.get("engine") != "wyoming":
-            fail("Automatic with a Wyoming address prefers the server: %r" % (st.get("engine"),))
-        code, st = js(b, "POST", "/v1/tts/config", {"wyoming": ""})
-        if st.get("engine") != "sherpa" or st.get("voice") != "piper:ryan":
-            fail("and without it the downloaded voice: %r %r" % (st.get("engine"), st.get("voice")))
-        print("  ok: Off stays off; Automatic goes server, then downloaded voice")
+        if st.get("engine") != "darian" or st.get("setting") != "" or st.get("sends_to") != "":
+            fail("Automatic with a Wyoming address and a downloaded voice is still darian: %r" % (st.get("engine"),))
+        # on Automatic, saving a server or a voice without an engine chooses it
+        code, st = js(b, "POST", "/v1/tts/config", {"wyoming": wy_addr})
+        if st.get("setting") != "wyoming" or st.get("engine") != "wyoming":
+            fail("a Wyoming server saved on Automatic chooses wyoming: %r %r" % (st.get("setting"), st.get("engine")))
+        js(b, "POST", "/v1/tts/config", {"engine": "auto"})
+        code, st = js(b, "POST", "/v1/tts/config", {"sherpa_voice": "piper:ryan"})
+        if st.get("setting") != "sherpa" or st.get("engine") != "sherpa" or st.get("voice") != "piper:ryan":
+            fail("a voice saved on Automatic chooses sherpa: %r %r" % (st.get("setting"), st.get("voice")))
+        with open(os.path.join(home, "config.json")) as f:
+            if json.load(f).get("tts", {}).get("engine") != "sherpa":
+                fail("the chosen engine is on disk")
+        print("  ok: Off stays off; Automatic is darian with a server and a voice there; saving one on Automatic chooses it")
     finally:
         gw.stop()
         mirror.shutdown()

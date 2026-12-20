@@ -71,6 +71,7 @@ const wyoming = net.createServer(sock => {
     gateway: { port: gport, bind_addr: "127.0.0.1" } }));
   const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_PROFILE: "", REPLICATE_API_TOKEN: "",
+        REPLICATE_API_BASE: `http://127.0.0.1:${dead}`,
         PASCLAW_SHERPA_DIR: rt, PASCLAW_SHERPA_MIRROR: `http://127.0.0.1:${mport}` }),
       stdio: ["ignore", "pipe", "pipe"] });
   gw.stdout.on("data", d => gwLog += d); gw.stderr.on("data", d => gwLog += d);
@@ -198,6 +199,34 @@ const wyoming = net.createServer(sock => {
     if ((await page.inputValue("#ob-tts-wyvoice")) !== "en_GB-alan-medium") fail("the saved Wyoming voice: " + await page.inputValue("#ob-tts-wyvoice"));
     if ((await page.inputValue("#ob-stt-engine")) !== "sherpa" || (await page.inputValue("#ob-stt-smodel")) !== "moonshine-tiny") fail("the saved dictation choice");
     ok("opened again, the step shows what is in use");
+
+    /* ---- Automatic: Test with nothing new, then Save, stays Automatic ---- */
+    const tdisk = () => JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).tts || {};
+    const testDone = async () => !(await page.isDisabled("#ob-tts-test")) && !/Asking/.test(await page.textContent("#ob-tts-note"));
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing setup");
+    await fetch(base + "/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ engine: "auto" }) });
+    await page.evaluate(() => voiceSetup());
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.inputValue("#ob-tts-engine")) === "auto", "setup on Automatic");
+    await page.click("#ob-tts-test");
+    await until(testDone, "Test on Automatic", 30000);
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing setup");
+    if ((tdisk().engine || "") !== "" || (await getJ("/v1/tts")).engine !== "darian")
+      fail("Test with nothing new, then Save, should stay on Automatic: " + JSON.stringify(tdisk().engine));
+
+    /* ---- Automatic: a Replicate key typed in, Test, then Save: Replicate ---- */
+    await page.evaluate(() => voiceSetup());
+    await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.isVisible("#ob-tts-key")), "the key field on Automatic");
+    await page.fill("#ob-tts-key", "r8_wizard_k1");
+    await page.click("#ob-tts-test");
+    await until(testDone, "Test with a key", 30000);
+    if ((await page.inputValue("#ob-tts-engine")) !== "replicate") fail("after Test the engine picker should show what was saved: " + await page.inputValue("#ob-tts-engine"));
+    await page.click("#onboard-next");
+    await until(async () => !(await page.isVisible("#onboard-overlay")), "Save closing setup");
+    if (tdisk().engine !== "replicate" || tdisk().replicate_api_key !== "r8_wizard_k1" || (await getJ("/v1/tts")).setting !== "replicate")
+      fail("a key on Automatic, Test, then Save should keep Replicate: " + JSON.stringify([tdisk().engine, (await getJ("/v1/tts")).setting]));
+    ok("on Automatic: Test with nothing new then Save stays Automatic; a Replicate key, Test, then Save keeps Replicate");
     if (failures) throw new Error("page errors");
     console.log("OK");
   } catch (e) {
