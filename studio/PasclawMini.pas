@@ -534,8 +534,8 @@ begin
   end;
 end;
 
-{ the glyph in the style's icon: bigger than the style's 8 px on the bar,
-  in the colour the state says }
+{ the glyph in the style's icon, in the colour the state says: the web's
+  16 px box on the bar, smaller in the reply's head }
 procedure TMiniBar.PaintIcon(Button: TButton);
 var
   Obj: TFmxObject;
@@ -547,9 +547,9 @@ begin
     Exit;
   P := TPath(Obj);
   if (Button = FReplySizeButton) or (Button = FReplyHideButton) then
-    Size := 9
+    Size := 13
   else
-    Size := 14;
+    Size := 18;
   P.Width := Size;
   P.Height := Size;
   P.Fill.Color := IconColor(Button);
