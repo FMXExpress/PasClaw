@@ -42,7 +42,7 @@ output with '{ --- generated --- }' marker lines; to the object-text parser a
 the loader swallowed the exception, and the app silently fell back to the
 platform default style -- broken theme, dead Light/Dark toggle, and the
 platform's own glyphs where ours should be. Generated blocks are therefore
-identified by their StyleName (the 16 lookup names belong to this script and
+identified by their StyleName (the generated lookup names belong to this script and
 nothing else), and validate() enforces the real parser rule -- everything
 inside braces must be hex -- across the whole file before a byte is written.
 """
@@ -70,7 +70,11 @@ CUSTOM = {"SunToolButton", "MoonToolButton",
           "MenuToolButton", "SlidersToolButton",
           "ExpandToolButton", "CollapseToolButton",
           "LinkedToolButton", "UnlinkedToolButton",
-          "CloseToolButton"}
+          "CloseToolButton",
+          "AttachToolButton", "MicToolButton", "VoiceToolButton",
+          "SpeakerToolButton", "SpeakerOffToolButton",
+          "SpeakerTonesToolButton", "SpeakerR2ToolButton",
+          "ComputerToolButton"}
 
 PAS_SOURCE = "studio/MasterDetail.pas"
 
@@ -206,6 +210,247 @@ _COLLAPSE = [_ARROW_IN_L, flip_x(_ARROW_IN_L)]
 _LINKED = [arc(0.5, 0.5, 0.35, 0.0, 360.0)]
 _UNLINKED = [ring(0.5, 0.5, 0.37, 0.21)]
 
+# ------------------------------------------------- stroked glyphs (web SVG) --
+# The composer's icons are the web UI's own (webui.html's <symbol>s, 16-unit
+# viewBox, drawn with a 1.4 stroke). They are ported, not redrawn: the SVG
+# path text is sampled here and each stroke turned into its OUTLINE -- one
+# closed polygon per open stroke (both sides plus round caps), an outer and a
+# reversed inner loop per closed one -- so the TPath only fills, like every
+# other glyph in the book. One polygon per stroke rather than a quad per
+# segment: overlapping pieces fill correctly only under the nonzero rule, and
+# a canvas that fills even-odd would punch a hole at every joint.
+
+def _svg_tokens(d):
+    return re.findall(r"[MmLlHhVvAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?", d)
+
+
+def _arc_points(x0, y0, rx, ry, rot, large, sweep, x1, y1, step_deg=10.0):
+    """SVG endpoint arc -> points (SVG 1.1 F.6.5; rot is always 0 here)."""
+    if rx == 0 or ry == 0 or (x0 == x1 and y0 == y1):
+        return [(x1, y1)]
+    dx, dy = (x0 - x1) / 2.0, (y0 - y1) / 2.0
+    lam = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    num = rx * rx * ry * ry - rx * rx * dy * dy - ry * ry * dx * dx
+    den = rx * rx * dy * dy + ry * ry * dx * dx
+    co = math.sqrt(max(0.0, num / den)) * (-1 if large == sweep else 1)
+    cxp, cyp = co * rx * dy / ry, -co * ry * dx / rx
+    cx, cy = cxp + (x0 + x1) / 2.0, cyp + (y0 + y1) / 2.0
+    t0 = math.atan2((dy - cyp) / ry, (dx - cxp) / rx)
+    t1 = math.atan2((-dy - cyp) / ry, (-dx - cxp) / rx)
+    dt = t1 - t0
+    if sweep and dt < 0:
+        dt += 2 * math.pi
+    elif not sweep and dt > 0:
+        dt -= 2 * math.pi
+    n = max(2, int(abs(math.degrees(dt)) / step_deg + 0.5))
+    return [(cx + rx * math.cos(t0 + dt * i / n), cy + ry * math.sin(t0 + dt * i / n))
+            for i in range(1, n + 1)]
+
+
+def svg_polylines(d):
+    """SVG path data (M L H V A Z, either case) -> [(points, closed)]."""
+    toks, i, out = _svg_tokens(d), 0, []
+    cur, x, y, sx, sy, cmd = None, 0.0, 0.0, 0.0, 0.0, None
+
+    def num():
+        nonlocal i
+        i += 1
+        return float(toks[i - 1])
+
+    while i < len(toks):
+        if re.match(r"[A-Za-z]", toks[i]):
+            cmd = toks[i]
+            i += 1
+        rel = cmd.islower()
+        c = cmd.upper()
+        if c == "Z":
+            if cur:
+                out.append((cur, True))
+            cur, x, y = None, sx, sy
+            continue
+        if c == "M":
+            nx, ny = num(), num()
+            x, y = (x + nx, y + ny) if rel else (nx, ny)
+            if cur and len(cur) > 1:
+                out.append((cur, False))
+            cur, sx, sy = [(x, y)], x, y
+            cmd = "l" if rel else "L"      # implicit lineto after a moveto
+            continue
+        if c == "L":
+            nx, ny = num(), num()
+            x, y = (x + nx, y + ny) if rel else (nx, ny)
+            cur.append((x, y))
+        elif c == "H":
+            nx = num()
+            x = x + nx if rel else nx
+            cur.append((x, y))
+        elif c == "V":
+            ny = num()
+            y = y + ny if rel else ny
+            cur.append((x, y))
+        elif c == "A":
+            rx, ry, rot, large, sweep, nx, ny = (num() for _ in range(7))
+            ex, ey = (x + nx, y + ny) if rel else (nx, ny)
+            cur.extend(_arc_points(x, y, rx, ry, rot, int(large), int(sweep), ex, ey))
+            x, y = ex, ey
+        else:
+            raise SystemExit("svg_polylines: unsupported command %r" % cmd)
+    if cur and len(cur) > 1:
+        out.append((cur, False))
+    return out
+
+
+def _dedupe(pts, closed):
+    out = []
+    for p in pts:
+        if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 1e-6:
+            out.append(p)
+    if closed and len(out) > 1 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) < 1e-6:
+        out.pop()
+    return out
+
+
+def _offset(pts, h, closed):
+    """The points of one side of a stroke, h to the left, mitred joins."""
+    n = len(pts)
+
+    def normal(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy)
+        return (-dy / ln, dx / ln)
+
+    out = []
+    for k in range(n):
+        if closed:
+            n0, n1 = normal(pts[k - 1], pts[k]), normal(pts[k], pts[(k + 1) % n])
+        elif k == 0:
+            n0 = n1 = normal(pts[0], pts[1])
+        elif k == n - 1:
+            n0 = n1 = normal(pts[k - 1], pts[k])
+        else:
+            n0, n1 = normal(pts[k - 1], pts[k]), normal(pts[k], pts[k + 1])
+        mx, my = n0[0] + n1[0], n0[1] + n1[1]
+        ml = math.hypot(mx, my)
+        if ml < 1e-6:
+            mx, my, ml = n1[0], n1[1], 1.0
+        mx, my = mx / ml, my / ml
+        cosh = max(0.5, mx * n1[0] + my * n1[1])      # miter limit 2
+        out.append((pts[k][0] + mx * h / cosh, pts[k][1] + my * h / cosh))
+    return out
+
+
+def _cap(p, toward, h, steps=6):
+    """A round cap at p, from the left side round to the right side."""
+    dx, dy = p[0] - toward[0], p[1] - toward[1]
+    a = math.atan2(dy, dx)
+    return [(p[0] + h * math.cos(a + math.pi / 2 - math.pi * i / steps),
+             p[1] + h * math.sin(a + math.pi / 2 - math.pi * i / steps))
+            for i in range(1, steps)]
+
+
+# every filled piece turns this way, every hole the other: pieces that touch
+# (a stand on a monitor's frame) add up under nonzero
+_REF = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+
+def stroke_outline(d, width, box=16.0):
+    """Web SVG path data -> filled subpaths in the 0..1 box."""
+    h = width / 2.0
+    subs = []
+    for pts, closed in svg_polylines(d):
+        pts = _dedupe(pts, closed)
+        if len(pts) < 2:
+            continue
+        if closed:
+            outer, inner = _offset(pts, h, True), _offset(pts, -h, True)
+            # one loop each way: a hole under nonzero AND even-odd
+            if abs(area(outer)) < abs(area(inner)):
+                outer, inner = inner, outer
+            subs.append(wind(outer, _REF))
+            subs.append(wind(inner, list(reversed(_REF))))
+        else:
+            left, right = _offset(pts, h, False), _offset(pts, -h, False)
+            poly = (left + _cap(pts[-1], pts[-2], h) + list(reversed(right)) +
+                    _cap(pts[0], pts[1], h))
+            subs.append(wind(poly, _REF))
+    return [[(x / box, y / box) for x, y in s] for s in subs]
+
+
+def disc(cx, cy, r, box=16.0, steps=16):
+    return [[((cx + r * math.cos(2 * math.pi * i / steps)) / box,
+              (cy + r * math.sin(2 * math.pi * i / steps)) / box) for i in range(steps)]]
+
+
+def filled(d, box=16.0):
+    """Web SVG path data, closed, FILLED rather than stroked."""
+    return [[(x / box, y / box) for x, y in _dedupe(p, True)] for p, _ in svg_polylines(d)]
+
+
+def same_wind(subs):
+    """Every subpath turning one way, so pieces that touch add up."""
+    return [wind(s, _REF) for s in subs]
+
+
+# The stroke: the web draws 1.4 units of 16; at the button's 14 px that is a
+# hair over a pixel and breaks up, so a little heavier.
+_SW = 1.6
+
+_MIC = same_wind(stroke_outline("M3 7.5a5 5 0 0 0 10 0M8 12.5v2", _SW)) + \
+    stroke_outline("M8 1.5a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 1.5Z", _SW)
+_VOICE = stroke_outline("M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4", _SW)
+# the speaker itself is solid: an outlined cone is mush at this size
+_SPEAKER = same_wind(filled("M1.5 5.75v4.5h2.75L8 13.25V2.75L4.25 5.75Z"))
+
+
+def cross(cx, cy, ax, ay, h, box=16.0):
+    """Two crossed bars as ONE outline, so the crossing is not an overlap:
+    a canvas filling even-odd (GDI+, Studio under Wine) leaves no hole.
+    (ax, ay) is the half-extent of an arm; h half the stroke."""
+    ln = math.hypot(ax, ay)
+    # the four arms in angular order; each arm's left normal faces the next
+    arms = [(ax / ln, ay / ln), (-ax / ln, ay / ln),
+            (-ax / ln, -ay / ln), (ax / ln, -ay / ln)]
+    pts = []
+    for k, (ux, uy) in enumerate(arms):
+        vx, vy = arms[(k + 1) % 4]
+        nx, ny = -uy, ux
+        pts.append((cx + ux * ln - nx * h, cy + uy * ln - ny * h))
+        pts.append((cx + ux * ln + nx * h, cy + uy * ln + ny * h))
+        # the inside corner to the next arm: h from both, on the bisector
+        bx, by = ux + vx, uy + vy
+        bl = math.hypot(bx, by)
+        d = h * bl / abs(ux * vy - uy * vx)
+        pts.append((cx + bx / bl * d, cy + by / bl * d))
+    return [[(x / box, y / box) for x, y in pts]]
+
+
+_SPEAKER_OFF = _SPEAKER + same_wind(cross(12.5, 8.0, 2.1, 2.4, _SW / 2.0))
+_SPEAKER_TONES = _SPEAKER + same_wind(stroke_outline("M13.5 10.25V4.25l1.25.5", _SW) +
+                                      disc(12.25, 10.5, 1.6))
+_SPEAKER_R2 = _SPEAKER + same_wind(disc(11, 5, 1.25) + disc(13.5, 8, 1.25) + disc(11, 11, 1.25))
+_SPEAKER_READ = _SPEAKER + same_wind(stroke_outline(
+    "M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8", _SW))
+_MONITOR = stroke_outline(
+    "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-9.5"
+    "a1.5 1.5 0 0 1-1.5-1.5V4a1.5 1.5 0 0 1 1.5-1.5Z", _SW) + \
+    same_wind(stroke_outline("M5.5 13.75h5M8 11.75v2", _SW))
+_PAPERCLIP = stroke_outline(
+    "M13 7.5 8.1 12.4a3 3 0 0 1-4.25-4.25L8.9 3.1a2 2 0 0 1 2.85 2.85"
+    "L6.8 10.9a1 1 0 0 1-1.4-1.4L9.9 5", _SW)
+
+# The composer's icons are drawn at the web's size, not the 8 px of the
+# toolbar glyphs: they stand beside a 30 px Send and a model picker, and are
+# the whole of their button.
+COMPOSER_PX = 14
+SIZES = {
+    "AttachToolButton": COMPOSER_PX, "MicToolButton": COMPOSER_PX,
+    "VoiceToolButton": COMPOSER_PX, "SpeakerToolButton": COMPOSER_PX,
+    "SpeakerOffToolButton": COMPOSER_PX, "SpeakerTonesToolButton": COMPOSER_PX,
+    "SpeakerR2ToolButton": COMPOSER_PX, "ComputerToolButton": COMPOSER_PX,
+}
+
 # ------------------------------------------------------------------ glyphs --
 # Each entry: lookup name -> list of closed subpaths.
 
@@ -255,6 +500,15 @@ GLYPHS = {
     "CollapseToolButton":   _COLLAPSE,
     "LinkedToolButton":     _LINKED,
     "UnlinkedToolButton":   _UNLINKED,
+
+    "AttachToolButton":       _PAPERCLIP,
+    "MicToolButton":          _MIC,
+    "VoiceToolButton":        _VOICE,
+    "SpeakerToolButton":      _SPEAKER_READ,
+    "SpeakerOffToolButton":   _SPEAKER_OFF,
+    "SpeakerTonesToolButton": _SPEAKER_TONES,
+    "SpeakerR2ToolButton":    _SPEAKER_R2,
+    "ComputerToolButton":     _MONITOR,
 
     "SunToolButton":        _SUN,
     "MoonToolButton":       _MOON,
@@ -331,6 +585,7 @@ def path_hex(subpaths):
 
 def path_object(name, fill, indent):
     hx = path_hex(GLYPHS[name])
+    px = "%d.000000000000000000" % SIZES.get(name, 8)
     rows = [hx[i:i + 64] for i in range(0, len(hx), 64)]
     body = ("\n" + indent + "    ").join(rows)
     return "\n".join([
@@ -343,8 +598,8 @@ def path_object(name, fill, indent):
         indent + "  Locked = True",
         indent + "  Stroke.Kind = None",
         indent + "  WrapMode = Fit",
-        indent + "  Height = 8.000000000000000000",
-        indent + "  Width = 8.000000000000000000",
+        indent + "  Height = " + px,
+        indent + "  Width = " + px,
         indent + "  Data.Path = {",
         indent + "    " + body + "}",
         indent + "end",
@@ -390,6 +645,20 @@ def icon_style(name, fill, hover, focus, indent):
         pad + "DesignVisible = False",
         pad + "Height = 24.000000000000000000",
         pad + "Width = 34.000000000000000000",
+        # A state wash the CODE sets (a mode that is on, a phase of a
+        # voice conversation): invisible until then. Its own element, so
+        # hover and press still animate the hoverwash over it.
+        pad + "object TRectangle",
+        pad + "  StyleName = 'tintwash'",
+        pad + "  Align = Contents",
+        pad + "  Fill.Color = " + hover,
+        pad + "  HitTest = False",
+        pad + "  Locked = True",
+        pad + "  Opacity = 0.000000000000000000",
+        pad + "  Stroke.Kind = None",
+        pad + "  XRadius = 6.000000000000000000",
+        pad + "  YRadius = 6.000000000000000000",
+        pad + "end",
         pad + "object TRectangle",
         pad + "  StyleName = 'hoverwash'",
         pad + "  Align = Contents",
@@ -444,7 +713,7 @@ def icon_style(name, fill, hover, focus, indent):
 
 def strip_generated(lines):
     """Remove this script's previous output: legacy marker lines, and any
-    object whose StyleName is one of the 16 generated lookup names."""
+    object whose StyleName is one of the generated lookup names."""
     gen_names = {n.lower() for n in GLYPHS}
     out, i = [], 0
     while i < len(lines):
@@ -453,7 +722,7 @@ def strip_generated(lines):
             i += 1
             continue
         if s.startswith("object ") and i + 1 < len(lines):
-            m = re.match(r"^StyleName = '([a-z]+)'$", lines[i + 1].strip())
+            m = re.match(r"^StyleName = '([a-z0-9]+)'$", lines[i + 1].strip())
             if m and m.group(1) in gen_names:
                 indent = len(lines[i]) - len(lines[i].lstrip())
                 j = i + 1

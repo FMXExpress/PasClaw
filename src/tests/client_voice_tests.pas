@@ -284,51 +284,112 @@ begin
 end;
 
 function BarUsed(const F: TVoiceBarFit): Integer;
+{ counted here, not with the unit's VoiceBarUsed: the test must not trust
+  the arithmetic it checks }
 var
-  I: Integer;
+  I: TVoiceBarItem;
+  N: Integer;
 begin
-  Result := 0;
-  for I := 0 to 2 do
+  Result := F.Extra;
+  N := 0;
+  for I := Low(TVoiceBarItem) to High(TVoiceBarItem) do
     if F.Shown[I] then
-      Inc(Result, F.Width[I] + VoiceBarGap);
-  if F.ModelShown then
-    Inc(Result, F.Model + VoiceBarGap);
+    begin
+      Inc(Result, F.Width[I]);
+      Inc(N);
+    end;
+  if N > 1 then
+    Inc(Result, (N - 1) * F.Gap);
 end;
 
 procedure TestBarFit;
 const
-  { Studio's bar at the 800 cap: 800 less the card's 18, less Build 94,
-    Attach 86, Mic 60 (each with its 8 gap) and Send 96 }
-  CapRoom = 800 - 18 - (94 + 8) - (86 + 8) - (60 + 8) - 96;
+  { Studio's bar at the 800 cap: 800 less the card's 18 }
+  CapRoom = 800 - 18;
+  Extras: array[0..1] of Integer = (0, 82);
+  Labels: array[0..1] of Integer = (0, 72);
 var
-  F: TVoiceBarFit;
-  Room: Integer;
+  F, Prev: TVoiceBarFit;
+  Z: TVoiceBarSizes;
+  Room, E, L, Least: Integer;
   Narrow: Boolean;
+  Why: string;
 begin
-  F := VoiceBarFit(CapRoom, 260, False);
-  Check(F.Shown[0] and F.Shown[1] and F.Shown[2], 'at the cap all three voice buttons show');
-  Check(F.ModelShown and (F.Model >= 110), 'at the cap the model box shows');
+  Z := VoiceBarDefaultSizes(72);
+  FillChar(Prev, SizeOf(Prev), 0);
+  { the least the bar can be: Build, Dictate, Voice and Send, by their signs }
+  Least := Z.BuildSlimW + 2 * Z.IconW + Z.SendSlimW + 3 * VoiceBarGapTight;
+  F := VoiceBarFit(CapRoom, 0, 260, Z, False);
+  Check(F.Shown[vbAttach] and F.Shown[vbReplyAudio] and F.Shown[vbComputer] and
+    F.Shown[vbDictate] and F.Shown[vbVoice] and F.Shown[vbSend],
+    'at the cap every button shows');
+  Check(F.Shown[vbModel] and (F.Width[vbModel] = 260), 'at the cap the model box is as wide as wanted');
+  Check((F.Gap = VoiceBarGap) and not F.Slim and F.RaLabel and F.RaCaret,
+    'at the cap: full gaps, Send and Build in words, Reply audio named, with its caret');
+  Check(F.Width[vbReplyAudio] = Z.IconW + Z.RaCaretW + Z.RaLabelW, 'Reply audio: icon, name and caret');
   Check(BarUsed(F) <= CapRoom, Format('at the cap it fits: %d in %d', [BarUsed(F), CapRoom]));
-  F := VoiceBarFit(2000, 260, False);
-  Check(F.ModelShown and (F.Model = 260) and (F.Width[0] = 104), 'room to spare: as wide as wanted');
-  F := VoiceBarFit(40, 260, True);
-  Check(not F.Shown[0] and not F.Shown[1] and not F.Shown[2] and not F.ModelShown,
-    'no room: the voice buttons and the model box are left out');
-  for Narrow := False to True do
-    for Room := 0 to 1200 do
-    begin
-      F := VoiceBarFit(Room, 260, Narrow);
-      if BarUsed(F) > Room then
-      begin
-        Fail(Format('room %d: %d used', [Room, BarUsed(F)]));
-        Exit;
-      end;
-      if F.ModelShown and (F.Model < VoiceBarModelMin) then
-      begin
-        Fail(Format('room %d: a %d model box', [Room, F.Model]));
-        Exit;
-      end;
-    end;
+  F := VoiceBarFit(CapRoom, 0, 260, VoiceBarDefaultSizes(0), False);
+  Check(not F.RaLabel and (F.Width[vbReplyAudio] = Z.IconW + Z.RaCaretW), 'Off has no name: icon and caret');
+  F := VoiceBarFit(CapRoom, 0, 260, Z, True);
+  Check(F.Gap = VoiceBarGapTight, 'a narrow window starts with tight gaps');
+  F := VoiceBarFit(600, 0, 260, Z, False);
+  Check(F.Shown[vbModel] and (F.Width[vbModel] < 260) and (F.Gap = VoiceBarGap) and F.RaLabel,
+    Format('at 600 the model box narrows (%d) before anything else gives way', [F.Width[vbModel]]));
+  F := VoiceBarFit(Least, 0, 260, Z, False);
+  Check(F.Shown[vbBuild] and F.Shown[vbDictate] and F.Shown[vbVoice] and F.Shown[vbSend] and
+    not F.Shown[vbModel] and not F.Shown[vbComputer] and not F.Shown[vbReplyAudio] and
+    not F.Shown[vbAttach] and F.Slim, 'at the least: Build, Dictate, Voice and Send alone, by their signs');
+  for L := 0 to High(Labels) do
+    for E := 0 to High(Extras) do
+      for Narrow := False to True do
+        for Room := 0 to 1200 do
+        begin
+          Z := VoiceBarDefaultSizes(Labels[L]);
+          F := VoiceBarFit(Room, Extras[E], 260, Z, Narrow);
+          Why := '';
+          if (Room >= Least + Extras[E]) and (BarUsed(F) > Room) then
+            Why := Format('%d used: past Send', [BarUsed(F)])
+          else if not (F.Shown[vbBuild] and F.Shown[vbDictate] and F.Shown[vbVoice] and F.Shown[vbSend]) then
+            Why := 'Build, Dictate, Voice or Send left out'
+          else if (F.Width[vbDictate] <> Z.IconW) or (F.Width[vbVoice] <> Z.IconW) or
+             (F.Shown[vbAttach] and (F.Width[vbAttach] <> Z.IconW)) or
+             (F.Shown[vbComputer] and (F.Width[vbComputer] <> Z.IconW)) then
+            Why := 'an icon button resized'
+          else if (F.Slim and ((F.Width[vbBuild] <> Z.BuildSlimW) or (F.Width[vbSend] <> Z.SendSlimW))) or
+             (not F.Slim and ((F.Width[vbBuild] <> Z.BuildW) or (F.Width[vbSend] <> Z.SendW))) then
+            Why := 'Build or Send at a width of their own'
+          else if F.Shown[vbReplyAudio] and (F.Width[vbReplyAudio] <> Z.IconW +
+             Ord(F.RaCaret) * Z.RaCaretW + Ord(F.RaLabel) * Z.RaLabelW) then
+            Why := 'Reply audio''s width is not its parts'
+          else if F.Shown[vbModel] and ((F.Width[vbModel] < VoiceBarModelMin) or (F.Width[vbModel] > 260)) then
+            Why := Format('a %d model box', [F.Width[vbModel]])
+          else if F.RaLabel and (F.Gap = VoiceBarGapTight) and not Narrow then
+            Why := 'the gaps tightened before Reply audio''s name went'
+          else if (not F.RaCaret) and (F.Gap <> VoiceBarGapTight) then
+            Why := 'the caret went before the gaps tightened'
+          else if F.Slim and F.RaCaret then
+            Why := 'Send and Build went to signs before the caret went'
+          else if not F.Shown[vbModel] and not F.Slim then
+            Why := 'the model box left out before Send and Build went to signs'
+          else if not F.Shown[vbComputer] and F.Shown[vbModel] then
+            Why := 'Computer use left out before the model box'
+          else if not F.Shown[vbReplyAudio] and F.Shown[vbComputer] then
+            Why := 'Reply audio left out before Computer use'
+          else if not F.Shown[vbAttach] and F.Shown[vbReplyAudio] then
+            Why := 'Attach left out before Reply audio'
+          else if (Room > 0) and not Narrow and
+             (Ord(Prev.Shown[vbModel]) + Ord(Prev.RaLabel) + Ord(Prev.RaCaret) + Ord(not Prev.Slim) >
+              Ord(F.Shown[vbModel]) + Ord(F.RaLabel) + Ord(F.RaCaret) + Ord(not F.Slim)) then
+            Why := 'more room, less shown';
+          if Why <> '' then
+          begin
+            Fail(Format('room %d, extra %d, name %d, narrow %s: %s',
+              [Room, Extras[E], Labels[L], BoolToStr(Narrow, True), Why]));
+            Exit;
+          end;
+          Prev := F;
+        end;
+  Check(True, 'every width 0..1200: nothing past Send, the order of giving way kept');
 end;
 
 procedure TestSoundMayPlay;

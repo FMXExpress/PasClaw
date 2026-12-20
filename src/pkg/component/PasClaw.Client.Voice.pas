@@ -54,14 +54,28 @@ const
 type
   TVoiceSamples = array of SmallInt;
 
-  (* How the composer bar's voice buttons and model box fit the room left
-     beside Build, Attach, Mic and Send (VoiceBarFit). Index 0 is Voice,
-     1 Sounds, 2 Read aloud. Widths are without the gap after each. *)
+  (* The composer bar, in the web UI's order: Build, Attach and Reply
+     audio on the left; then Computer use, the model, Dictate, Voice and
+     Send on the right (VoiceBarFit). *)
+  TVoiceBarItem = (vbBuild, vbAttach, vbReplyAudio, vbComputer, vbModel,
+    vbDictate, vbVoice, vbSend);
+
+  (* What VoiceBarFit gives each: shown or left out, its width, and the one
+     gap between neighbours (after each but Send). RaLabel and RaCaret:
+     Reply audio shows its mode's name and its menu's caret; Slim: Send and
+     Build show their sign alone. *)
   TVoiceBarFit = record
-    Shown: array[0..2] of Boolean;
-    Width: array[0..2] of Integer;
-    ModelShown: Boolean;
-    Model: Integer;
+    Shown: array[TVoiceBarItem] of Boolean;
+    Width: array[TVoiceBarItem] of Integer;
+    Gap: Integer;
+    Extra: Integer;     { the bar's other buttons, gaps and all }
+    RaLabel, RaCaret, Slim: Boolean;
+  end;
+
+  (* The sizes the bar is made of. RaLabelW and RaCaretW are what the name
+     and the caret add to Reply audio's icon (0 for no name: Off). *)
+  TVoiceBarSizes = record
+    BuildW, BuildSlimW, IconW, RaLabelW, RaCaretW, SendW, SendSlimW: Integer;
   end;
 
   { what one Feed found }
@@ -174,16 +188,30 @@ procedure VoiceScanAsks(var Pending: string; const Chunk: string;
   var Open, Appeared: Integer);
 
 const
-  VoiceBarGap = 8;                { the gap after each of them }
-  VoiceBarModelMin = 80;          { narrower than this the model box goes }
+  VoiceBarGap = 8;                { the gap between two of them }
+  VoiceBarGapTight = 2;           { ... when the bar is short of room }
+  VoiceBarIconW = 34;             { an icon button: Attach, Dictate, ... }
+  VoiceBarModelMin = 64;          { narrower than this the model box goes }
 
-(* The voice buttons and the model box in Room (the bar's width less
-   Build, Attach, Mic, Send and their gaps). What gives way, in turn: the
-   model box (to 150), the buttons' widths (Narrow starts them short), the
-   model box (to 110), then Read aloud, Sounds and Voice are left out, then
-   the model box narrows to VoiceBarModelMin, and below that it is left out
-   too. What is shown, gaps and all, is never wider than Room. *)
-function VoiceBarFit(Room, ModelWant: Integer; Narrow: Boolean): TVoiceBarFit;
+(* Studio's sizes: Build 94 (40 as its sign), icons 34, Send 84 (40 as its
+   arrow), the caret 8; RaLabelW is the mode name's, or 0. *)
+function VoiceBarDefaultSizes(RaLabelW: Integer): TVoiceBarSizes;
+
+(* The composer bar in Room (its whole width). Extra is the width, gaps
+   and all, of the bar's other buttons that are showing (Clear, Send to
+   background). The icon buttons keep their size; what gives way, in turn,
+   as in the web UI: the model box narrows (from ModelWant to
+   VoiceBarModelMin), Reply audio drops its name, the gaps tighten (Narrow
+   starts them tight) and its caret goes, Send and Build show their sign
+   alone, and the model box is left out. Only if even that does not fit
+   are Computer use, Reply audio and Attach left out, in turn: Build,
+   Dictate, Voice and Send always show. What is shown is never wider than
+   Room unless even those four do not fit. *)
+function VoiceBarFit(Room, Extra, ModelWant: Integer;
+  const Sizes: TVoiceBarSizes; Narrow: Boolean): TVoiceBarFit;
+
+(* The width a fit takes: the shown items, the gaps between them, Extra. *)
+function VoiceBarUsed(const Fit: TVoiceBarFit): Integer;
 
 (* Whether a reply sound that has just arrived may still play: Sounds is
    on (Mode is not 'off' or empty), no voice conversation runs, it is the
@@ -691,65 +719,124 @@ end;
 
 { ---- this device's voices ---- }
 
-function VoiceBarFit(Room, ModelWant: Integer; Narrow: Boolean): TVoiceBarFit;
-const
-  WideW: array[0..2] of Integer = (104, 72, 100);
-  SlimW: array[0..2] of Integer = (86, 62, 84);
+function VoiceBarUsed(const Fit: TVoiceBarFit): Integer;
 var
-  Shown: array[0..2] of Boolean;
-  Slim: Boolean;
-  I, Model: Integer;
+  I: TVoiceBarItem;
+  N: Integer;
+begin
+  Result := Fit.Extra;
+  N := 0;
+  for I := Low(TVoiceBarItem) to High(TVoiceBarItem) do
+    if Fit.Shown[I] then
+    begin
+      Inc(Result, Fit.Width[I]);
+      Inc(N);
+    end;
+  if N > 1 then
+    Inc(Result, Fit.Gap * (N - 1));
+end;
 
-  function Left: Integer;
-  { the room the buttons shown leave the model box (and its gap) }
-  var
-    J: Integer;
+function VoiceBarDefaultSizes(RaLabelW: Integer): TVoiceBarSizes;
+begin
+  Result.BuildW := 94;
+  Result.BuildSlimW := 40;
+  Result.IconW := VoiceBarIconW;
+  Result.RaLabelW := RaLabelW;
+  Result.RaCaretW := 8;
+  Result.SendW := 84;
+  Result.SendSlimW := 40;
+end;
+
+function VoiceBarFit(Room, Extra, ModelWant: Integer;
+  const Sizes: TVoiceBarSizes; Narrow: Boolean): TVoiceBarFit;
+var
+  F: TVoiceBarFit;
+  I: TVoiceBarItem;
+
+  procedure Size;
+  { the widths for the stage reached }
   begin
-    Result := Room - VoiceBarGap;
-    for J := 0 to 2 do
-      if Shown[J] then
-      begin
-        if Slim then
-          Dec(Result, SlimW[J] + VoiceBarGap)
-        else
-          Dec(Result, WideW[J] + VoiceBarGap);
-      end;
+    F.Width[vbReplyAudio] := Sizes.IconW;
+    if F.RaCaret then
+      Inc(F.Width[vbReplyAudio], Sizes.RaCaretW);
+    if F.RaLabel then
+      Inc(F.Width[vbReplyAudio], Sizes.RaLabelW);
+    if F.Slim then
+    begin
+      F.Width[vbBuild] := Sizes.BuildSlimW;
+      F.Width[vbSend] := Sizes.SendSlimW;
+    end
+    else
+    begin
+      F.Width[vbBuild] := Sizes.BuildW;
+      F.Width[vbSend] := Sizes.SendW;
+    end;
+  end;
+
+  function ModelFits: Boolean;
+  { give the model box what the others leave, up to ModelWant }
+  var
+    Left: Integer;
+  begin
+    Size;
+    F.Shown[vbModel] := False;
+    F.Width[vbModel] := 0;
+    Left := Room - VoiceBarUsed(F) - F.Gap;
+    if Left > ModelWant then
+      Left := ModelWant;
+    Result := Left >= VoiceBarModelMin;
+    if Result then
+    begin
+      F.Shown[vbModel] := True;
+      F.Width[vbModel] := Left;
+    end;
   end;
 
 begin
-  for I := 0 to 2 do
-    Shown[I] := True;
   if ModelWant < VoiceBarModelMin then
     ModelWant := VoiceBarModelMin;
-  Slim := Narrow;
-  Model := Left;
-  if Model < 150 then
+  if Extra < 0 then
+    Extra := 0;
+  for I := Low(TVoiceBarItem) to High(TVoiceBarItem) do
   begin
-    Slim := True;
-    Model := Left;
+    F.Shown[I] := True;
+    F.Width[I] := Sizes.IconW;
   end;
-  I := 2;
-  while (Model < 110) and (I >= 0) do
-  begin
-    Shown[I] := False;
-    Dec(I);
-    Model := Left;
-  end;
-  for I := 0 to 2 do
-  begin
-    Result.Shown[I] := Shown[I];
-    if Slim then
-      Result.Width[I] := SlimW[I]
-    else
-      Result.Width[I] := WideW[I];
-  end;
-  if Model > ModelWant then
-    Model := ModelWant;
-  Result.ModelShown := Model >= VoiceBarModelMin;
-  if Result.ModelShown then
-    Result.Model := Model
+  F.Extra := Extra;
+  F.RaLabel := Sizes.RaLabelW > 0;
+  F.RaCaret := True;
+  F.Slim := False;
+  if Narrow then
+    F.Gap := VoiceBarGapTight
   else
-    Result.Model := 0;
+    F.Gap := VoiceBarGap;
+  if not ModelFits then
+  begin
+    F.RaLabel := False;
+    if not ModelFits then
+    begin
+      F.Gap := VoiceBarGapTight;
+      F.RaCaret := False;
+      if not ModelFits then
+      begin
+        F.Slim := True;
+        if not ModelFits then
+        begin
+          { the model box is out; then the icons that are settings }
+          if VoiceBarUsed(F) > Room then
+            F.Shown[vbComputer] := False;
+          if VoiceBarUsed(F) > Room then
+            F.Shown[vbReplyAudio] := False;
+          if VoiceBarUsed(F) > Room then
+            F.Shown[vbAttach] := False;
+        end;
+      end;
+    end;
+  end;
+  for I := Low(TVoiceBarItem) to High(TVoiceBarItem) do
+    if not F.Shown[I] then
+      F.Width[I] := 0;
+  Result := F;
 end;
 
 function VoiceSoundMayPlay(const Mode: string; VoiceOn: Boolean;
