@@ -1216,21 +1216,21 @@ begin
     Cfg.SteeringKey := 'sess-consent';
     SetLength(Rules, 0); SetPermissionRules(Rules);
     Disp := MakeLoopDispatcher(Cfg);
-    Out_ := Disp.Dispatch('task', List, Err);
+    Out_ := Disp.DispatchTool('task', List, Err);
     AssertContains(Out_, 'no one is here to ask', 'with nobody to ask, a chat''s call is refused');
 
     Cfg.OnAsk := Asker.Ask;
     Disp := MakeLoopDispatcher(Cfg);
     Asker.Answer := aaDeny; Asker.Asked := 0;
-    Out_ := Disp.Dispatch('task', List, Err);
+    Out_ := Disp.DispatchTool('task', List, Err);
     AssertTrue(Asker.Asked = 1, 'a chat''s call asks the operator');
     AssertContains(Asker.LastReason, 'manage the project board (task list)', 'saying what and why');
     AssertContains(Out_, 'declined', 'and a no is a refusal');
     Asker.Answer := aaAllowOnce;
-    Out_ := Disp.Dispatch('task', List, Err);
+    Out_ := Disp.DispatchTool('task', List, Err);
     AssertContains(Out_, 'Tasks in newwork', 'a yes runs it');
     Asker.Answer := aaDeny; Asker.Asked := 0;
-    Disp.Dispatch('agent', '{"action":"list"}', Err);
+    Disp.DispatchTool('agent', '{"action":"list"}', Err);
     AssertContains(Asker.LastReason, 'work with standing agents (agent list)', 'the agent tool asks too');
 
     SetLength(Rules, 1);
@@ -1238,25 +1238,25 @@ begin
     Rules[0].Source := 'config';
     SetPermissionRules(Rules);
     Asker.Asked := 0;
-    Out_ := Disp.Dispatch('task', List, Err);
+    Out_ := Disp.DispatchTool('task', List, Err);
     AssertTrue((Asker.Asked = 0) and (Pos('Tasks in newwork', Out_) > 0),
                'a permissions allow rule answers yes in advance');
     SetLength(Rules, 0); SetPermissionRules(Rules);
 
     Asker.Answer := aaDeny; Asker.Asked := 0;
-    Out_ := Disp.Dispatch('desktop', TeamUp, Err);
+    Out_ := Disp.DispatchTool('desktop', TeamUp, Err);
     AssertTrue(Asker.Asked = 1, 'a chat''s team_up asks');
     AssertContains(Asker.LastReason, 'start an agent team', 'naming what it starts');
     Asker.Asked := 0;
-    Disp.Dispatch('desktop', Tile, Err);
+    Disp.DispatchTool('desktop', Tile, Err);
     AssertTrue(Asker.Asked = 0, 'tiling windows asks nothing');
     Asker.Answer := aaAllowOnce;
-    Out_ := Disp.Dispatch('desktop', TeamUp, Err);
+    Out_ := Disp.DispatchTool('desktop', TeamUp, Err);
     AssertTrue((Err = '') and (Pos('desktop action', Out_) > 0),
                'a yes lets team_up through to the desktop: ' + Err);
     Asker.Answer := aaDeny; Asker.Asked := 0;
     SetTeamActionsAllowed(True);
-    Disp.Dispatch('desktop', TeamUp, Err);
+    Disp.DispatchTool('desktop', TeamUp, Err);
     AssertTrue(Asker.Asked = 0, 'agent_tools_enabled still says yes for good');
     SetTeamActionsAllowed(False);
 
@@ -1264,10 +1264,10 @@ begin
     AssertTrue(Offered(R, 'task') and Offered(R, 'agent') and Offered(R, 'project') and
                Offered(R, 'rule'), 'a standing agent''s turn is offered all of them');
     Asker.Asked := 0;
-    Out_ := Disp.Dispatch('task', List, Err);
+    Out_ := Disp.DispatchTool('task', List, Err);
     AssertTrue((Asker.Asked = 0) and (Pos('Tasks in newwork', Out_) > 0),
                'and is never asked for its own tools');
-    Disp.Dispatch('desktop', TeamUp, Err);
+    Disp.DispatchTool('desktop', TeamUp, Err);
     AssertTrue(Asker.Asked = 1, 'but starting another team is not its own to do: that asks');
     SetCallingAgent('');
     ForgetSessionAllows('sess-consent');

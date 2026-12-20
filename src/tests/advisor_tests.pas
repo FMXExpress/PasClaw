@@ -565,7 +565,7 @@ begin
     Cfg := Default(TToolLoopConfig);
     Cfg.Registry := Reg;
     Disp := MakeLoopDispatcher(Cfg);
-    Disp.Dispatch('probe', '{}', Err);
+    Disp.DispatchTool('probe', '{}', Err);
     Check((GSeen.Count = 1) and Has(GSeen[0], 'got=False count=0'),
           'through the script dispatcher: no history, no counter');
   finally

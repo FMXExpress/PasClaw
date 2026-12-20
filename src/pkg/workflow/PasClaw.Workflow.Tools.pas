@@ -629,7 +629,7 @@ begin
     repeat
       if (Info.Attr and faDirectory) = 0 then
         Result := Result + Info.Name + ':' + IntToStr(Info.Size) + ':' +
-                  IntToStr(Info.Time) + ';';
+                  DateTimeKey(SearchRecDateTime(Info)) + ';';
     until FindNext(Info) <> 0;
   finally
     FindClose(Info);

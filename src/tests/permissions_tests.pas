@@ -240,23 +240,23 @@ begin
     SetLength(Rules, 0); SetPermissionRules(Rules);
     GRan := 0;
     Disp := MakeLoopDispatcher(Cfg);
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqStr(Res, 'ran', 'no rule -> runs');
 
     { Deny. }
     SetLength(Rules, 1); Rules[0] := R('shell_exec', 'rm *', peDeny); SetPermissionRules(Rules);
     GRan := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"rm -rf x"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"rm -rf x"}', Err);
     AssertEqStr(Err, '', 'deny is a result, not an error');
     AssertContains(Res, 'refused: tool "shell_exec" on "rm -rf x"', 'deny refusal text');
     AssertEqInt(GRan, 0, 'denied call never ran');
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqStr(Res, 'ran', 'unmatched resource runs');
 
     { Ask with nobody to ask: deny. }
     Rules[0] := R('shell_exec', '', peAsk); SetPermissionRules(Rules);
     GRan := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertContains(Res, 'refused', 'ask without an asker refuses');
     AssertContains(Res, 'no one', 'and says why');
     AssertEqInt(GRan, 0, 'did not run');
@@ -265,25 +265,25 @@ begin
     Cfg.OnAsk := Asker.Ask;
     Disp := MakeLoopDispatcher(Cfg);
     Asker.Answer := aaDeny; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqInt(GAsked, 1, 'asker consulted');
     AssertEqStr(Asker.LastResource, 'ls', 'asker saw the resource');
     AssertContains(Res, 'refused', 'asker deny refuses');
     AssertEqInt(GRan, 0, 'did not run');
 
     Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqStr(Res, 'ran', 'allow once runs');
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqInt(GAsked, 2, 'allow once asks again next time');
 
     Asker.Answer := aaAllowSession; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"make"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"make"}', Err);
     AssertEqStr(Res, 'ran', 'allow session runs');
-    Res := Disp.Dispatch('shell_exec', '{"command":"make"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"make"}', Err);
     AssertEqStr(Res, 'ran', 'second call runs');
     AssertEqInt(GAsked, 1, 'allow session is not asked again for the same resource');
-    Res := Disp.Dispatch('shell_exec', '{"command":"make clean"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"make clean"}', Err);
     AssertEqInt(GAsked, 2, 'a different resource is asked');
     ForgetSessionAllows('sess-perm');
 
@@ -291,7 +291,7 @@ begin
     Cfg.Mode := pmPlan;
     Disp := MakeLoopDispatcher(Cfg);
     GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqStr(Res, PlanModeRefusal('shell_exec'), 'plan mode refuses before permissions');
     AssertEqInt(GAsked, 0, 'no ask in plan mode');
     SetLength(Rules, 0); SetPermissionRules(Rules);
@@ -387,11 +387,11 @@ begin
     { ---- important (the default): only what a rule asks about ---- }
     AssertTrue(AskBeforeLevel = abImportant, 'the level is important until something sets it');
     Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqStr(Res, 'ran', 'important: no rule -> runs');
     AssertEqInt(GAsked, 0, 'important: no rule -> not asked');
     SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAsk); SetPermissionRules(Rules);
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqInt(GAsked, 1, 'important: an ask rule asks');
     AssertEqStr(Asker.LastArgs, Args, 'the asker is handed the exact arguments');
 
@@ -399,25 +399,25 @@ begin
     SetAskBeforeLevel(abAlways);
     SetLength(Rules, 0); SetPermissionRules(Rules);
     Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqStr(Res, 'ran', 'always: allowed -> runs');
     AssertEqInt(GAsked, 1, 'always: a changing tool with no rule is asked');
     AssertEqStr(Asker.LastTool, 'shell_exec', 'always: the asker saw the tool');
     AssertEqStr(Asker.LastArgs, Args, 'always: the asker saw the exact arguments');
     AssertContains(Asker.LastReason, 'always', 'always: the reason says why it asks');
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqInt(GAsked, 2, 'always: allow once asks again next time');
     GAsked := 0; GRan := 0;
-    Res := Disp.Dispatch('read_file', '{"path":"a.txt"}', Err);
+    Res := Disp.DispatchTool('read_file', '{"path":"a.txt"}', Err);
     AssertEqStr(Res, 'read', 'always: a read-only tool runs');
     AssertEqInt(GAsked, 0, 'always: a read-only tool is not asked');
     SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAllow); SetPermissionRules(Rules);
     GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqInt(GAsked, 1, 'always: an allow rule does not skip the ask');
     Rules[0] := R('shell_exec', '', peDeny); SetPermissionRules(Rules);
     GAsked := 0; GRan := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertContains(Res, 'is denied by', 'always: a deny rule refuses');
     AssertEqInt(GAsked, 0, 'always: a deny is not asked about');
     AssertEqInt(GRan, 0, 'always: denied call never ran');
@@ -425,34 +425,34 @@ begin
 
     { ---- no answer means no ---- }
     Asker.Answer := aaNobody; GRan := 0; GAsked := 0;   { what a timed-out ask returns }
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqInt(GAsked, 1, 'unanswered: it was asked');
     AssertContains(Res, 'refused', 'an ask nobody answered is a refusal');
     AssertContains(Res, 'nobody answered', 'and the refusal says nobody answered');
     AssertEqInt(GRan, 0, 'an ask nobody answered never runs the tool');
     Asker.Answer := aaDeny; GRan := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertContains(Res, 'declined', 'a declined ask is a refusal');
     AssertEqInt(GRan, 0, 'a declined ask never runs the tool');
     Cfg.OnAsk := nil;
     Disp := MakeLoopDispatcher(Cfg);
     GRan := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertContains(Res, 'refused', 'always with nobody to ask refuses');
     AssertEqInt(GRan, 0, 'always with nobody to ask never runs the tool');
-    Res := Disp.Dispatch('read_file', '{"path":"a.txt"}', Err);
+    Res := Disp.DispatchTool('read_file', '{"path":"a.txt"}', Err);
     AssertEqStr(Res, 'read', 'always with nobody to ask still reads');
     Cfg.OnAsk := Asker.Ask;
     Disp := MakeLoopDispatcher(Cfg);
 
     { A tool with its own question is not asked twice about one call. }
     Asker.Answer := aaAllowOnce; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    Res := Disp.DispatchTool('ui_click', '{"name":"Save"}', Err);
     AssertEqStr(Res, 'clicked', 'always: self-asking tool runs once allowed');
     AssertEqInt(GAsked, 1, 'always: one question for one call, not two');
     { ...and the yes does not carry over to the next call. }
     Asker.Answer := aaDeny; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    Res := Disp.DispatchTool('ui_click', '{"name":"Save"}', Err);
     AssertEqInt(GAsked, 1, 'always: the next call is asked again');
     AssertEqInt(GRan, 0, 'always: and refused when declined');
 
@@ -460,21 +460,21 @@ begin
     SetAskBeforeLevel(abNever);
     SetLength(Rules, 1); Rules[0] := R('shell_exec', '', peAsk); SetPermissionRules(Rules);
     Asker.Answer := aaDeny; GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqStr(Res, 'ran', 'never: an ask rule goes ahead');
     AssertEqInt(GAsked, 0, 'never: nobody is asked');
-    Res := Disp.Dispatch('ui_click', '{"name":"Save"}', Err);
+    Res := Disp.DispatchTool('ui_click', '{"name":"Save"}', Err);
     AssertEqStr(Res, 'clicked', 'never: a tool''s own question is skipped');
     AssertEqInt(GAsked, 0, 'never: still nobody asked');
     SetLength(Rules, 2); Rules[1] := R('shell_exec', 'rm *', peDeny); SetPermissionRules(Rules);
     GRan := 0;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertContains(Res, 'is denied by', 'never: a deny rule still refuses');
     AssertEqInt(GRan, 0, 'never: denied call never ran');
     { Plan mode is a refusal too. }
     Cfg.Mode := pmPlan;
     Disp := MakeLoopDispatcher(Cfg);
-    Res := Disp.Dispatch('shell_exec', '{"command":"ls"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"ls"}', Err);
     AssertEqStr(Res, PlanModeRefusal('shell_exec'), 'never: plan mode still refuses');
     Cfg.Mode := pmBuild;
     Disp := MakeLoopDispatcher(Cfg);
@@ -485,11 +485,11 @@ begin
                          '{"tool":"shell_exec","resource":"curl *","effect":"deny"}]');
     LoadPolicyFile(Home);
     GRan := 0; GAsked := 0;
-    Res := Disp.Dispatch('shell_exec', '{"command":"curl x"}', Err);
+    Res := Disp.DispatchTool('shell_exec', '{"command":"curl x"}', Err);
     AssertContains(Res, 'policies.json', 'never: a policy deny still refuses');
     AssertEqInt(GRan, 0, 'never: policy-denied call never ran');
     Asker.Answer := aaNobody;
-    Res := Disp.Dispatch('shell_exec', Args, Err);
+    Res := Disp.DispatchTool('shell_exec', Args, Err);
     AssertEqInt(GAsked, 1, 'never: a policy ask is still asked');
     AssertContains(Res, 'refused', 'never: an unanswered policy ask refuses');
     AssertEqInt(GRan, 0, 'never: unanswered policy ask never ran');

@@ -651,12 +651,15 @@ var
   SR: TSearchRec;
 begin
   Result := False;
+  { faSymLink is flagged platform, but is right on Windows too. }
+  {$WARN SYMBOL_PLATFORM OFF}
   if FindFirst(Path, faAnyFile or faSymLink, SR) = 0 then
     try
       Result := (SR.Attr and faSymLink) <> 0;
     finally
       FindClose(SR);
     end;
+  {$WARN SYMBOL_PLATFORM ON}
 end;
 
 function AppPathCrossesLink(const Project, RelPath: string): Boolean;

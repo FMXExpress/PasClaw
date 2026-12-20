@@ -114,6 +114,16 @@ function ExpandHome(const Path: string): string;
 function HomeDir: string;
 function JoinPath(const A, B: string): string;
 function FileExistsCI(const Path: string): Boolean;
+(* A TSearchRec's last-write time, local, as a TDateTime. Delphi marks the
+   DOS-date Time field deprecated and platform-specific and offers
+   TimeStamp; FPC keeps Time, which is what PasClaw always read there. *)
+function SearchRecDateTime(const SR: TSearchRec): TDateTime;
+(* A file time as a change-detection key: digits only, millisecond
+   resolution, the same under any locale. *)
+function DateTimeKey(const DT: TDateTime): string;
+(* Path's last-write time as a DateTimeKey, or '-1' when there is no such
+   file -- what the deprecated one-argument FileAge gave. *)
+function FileTimeKey(const Path: string): string;
 { UTF-8 bytes as a string, with no trip through the system code page:
   FPC keeps the bytes and tags them CP_UTF8, Delphi decodes. Never raises. }
 function UTF8BytesToStr(const B: TBytes): string;
@@ -789,6 +799,30 @@ end;
 function FileExistsCI(const Path: string): Boolean;
 begin
   Result := FileExists(Path);
+end;
+
+function SearchRecDateTime(const SR: TSearchRec): TDateTime;
+begin
+  {$IFDEF FPC}
+  Result := FileDateToDateTime(SR.Time);
+  {$ELSE}
+  Result := SR.TimeStamp;
+  {$ENDIF}
+end;
+
+function DateTimeKey(const DT: TDateTime): string;
+begin
+  Result := FormatDateTime('yyyymmddhhnnsszzz', DT);
+end;
+
+function FileTimeKey(const Path: string): string;
+var
+  DT: TDateTime;
+begin
+  if FileAge(Path, DT) then
+    Result := DateTimeKey(DT)
+  else
+    Result := '-1';
 end;
 
 function NormalizePathSep(const P: string): string;
