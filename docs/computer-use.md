@@ -47,6 +47,8 @@ PasClaw often runs on another machine -- a server, a box in a cupboard -- while 
 
 These are saved in Studio's own settings file (`pasclaw-studio.ini`, section `[computer]`), not in the gateway's `config.json`: they are about this PC, and each Studio decides for itself. They apply at once. The note under them says whether the gateway has taken the offer.
 
+The same switch is in the message box: the **monitor button** beside the model picker opens **Off**, **See the screen**, **See and use mouse and keyboard** and **Computer use settings…**. It sets exactly these two (the Settings switches follow it, and it follows them), is in the accent while the agent can look and amber while it can use the mouse and keyboard, and asks once, naming the risk, the first time mouse and keyboard is picked (`[computer] control_confirmed`).
+
 What happens:
 
 - While this Studio is connected and the switch is on, the model is offered the `screen_*` tools **described as this computer's** (by its name), at the level you chose -- even when the gateway's own `computer_use.enabled` is off. When it disconnects or you turn the switch off, they go away again (unless the gateway's own computer use is on, in which case they are the gateway's again).

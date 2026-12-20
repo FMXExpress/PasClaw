@@ -12,6 +12,7 @@ uses
   FMX.Memo, FMX.Edit, FMX.ComboEdit, FMX.TabControl, FMX.Controls.Presentation, FMX.WebBrowser,
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
   FMX.Media,   { TMediaPlayer: reading a reply aloud }
+  FMX.Menus,   { TPopupMenu: the composer's reply-audio and computer-use menus }
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
@@ -99,16 +100,32 @@ type
     FVoiceMic: TVoiceMic;
     FVoiceEar: TVoiceListener;
     FVoiceTimer: TTimer;
-    (* Read aloud: each reply of the open chat read out when it finishes,
-       what it said last, through the reply's own Speak. Remembered in the
-       ini ([voice] read_aloud). *)
-    FReadAloudButton: TButton;
+    (* Reply audio: how a finished reply is heard, one at a time, picked
+       from the composer button's menu (ReplyAudioSet): off, tones, r2 or
+       read. Two settings stand behind it, kept in their own ini keys.
+       Read aloud ([voice] read_aloud): each reply of the open chat read
+       out when it finishes, what it said last, through the reply's own
+       Speak. Sounds ([voice] sounds: off, tones or r2): a short sound for
+       how a turn went (POST /v1/sounds/classify, GET /v1/sounds/<kind>);
+       the gateway's sounds setting, read again at most every half minute. *)
+    FReplyAudioButton: TButton;
+    FReplyAudioMenu: TPopupMenu;
+    FRaLabel: TLabel;
+    FRaCaret: TPath;
+    (* the bar is short of room: Send and Build show their sign alone;
+       Send's is drawn (FSendGlyph: the web's arrow, or a square for
+       Stop), a font may not have the character *)
+    FComposerSlim: Boolean;
+    FSendGlyph: TPath;
     FReadAloud: Boolean;
-    (* Sounds: off, tones or r2 ([voice] sounds); a short sound for how a
-       turn went (POST /v1/sounds/classify, GET /v1/sounds/<kind>). The
-       gateway's sounds setting, read again at most every half minute. *)
-    FSoundsButton: TButton;
     FSoundsMode: string;
+    (* Computer use, beside the model box: "This computer" from the
+       composer (CuSet), the same switches as Settings > Tools & safety.
+       FCuConfirmed: mouse and keyboard was agreed to once ([computer]
+       control_confirmed). *)
+    FCuButton: TButton;
+    FCuMenu: TPopupMenu;
+    FCuConfirmed: Boolean;
     FSndStyle: string;
     FSndVolume: Integer;
     FSndOnReply, FSndOnAsk, FSndOnFailed, FSndLoaded: Boolean;
@@ -987,6 +1004,7 @@ type
     procedure ComposerBarResize(Sender: TObject);
     procedure ChatScrollResize(Sender: TObject);
     procedure PlaceLeftInOrder(const Controls: array of TControl);
+    procedure PlaceRightInOrder(const Controls: array of TControl);
     procedure ApplyTheme;
     function AppendTurnArray(const Turns: TArray<TChatTurn>; const Role,
       Text: string): TArray<TChatTurn>;
@@ -1421,10 +1439,37 @@ type
     procedure VoiceTick(Sender: TObject);
     procedure VoiceHeard(const Wav: TBytes);
     procedure VoiceSay(const Said: string);
-    procedure ReadAloudClick(Sender: TObject);
-    procedure ReadAloudPaint;
-    procedure SoundsClick(Sender: TObject);
-    procedure SoundsPaint;
+    (* The composer's reply-audio button: its menu (Click), a mode picked
+       from it (Pick), the mode in force ('off', 'tones', 'r2', 'read'),
+       changing it (Set: what was playing for the old mode stops) and
+       showing it (Paint). *)
+    procedure ReplyAudioClick(Sender: TObject);
+    procedure ReplyAudioPick(Sender: TObject);
+    function ReplyAudioMode: string;
+    procedure ReplyAudioSet(const Mode: string);
+    procedure ReplyAudioPaint;
+    (* The composer's computer-use button: its menu, a choice from it, and
+       CuSet -- the one way the composer changes This computer, saved and
+       applied as Settings' switches are, and they follow it. *)
+    procedure CuButtonClick(Sender: TObject);
+    procedure CuPick(Sender: TObject);
+    procedure CuSet(Use, Control: Boolean);
+    procedure CuPaint;
+    procedure MicPaint;
+    (* An icon button's state colour (an ICON_TINT_ constant): the glyph in that ink on
+       a wash of it, or with no icon, the caption in it. Kept in the
+       button's Tag and put back each time its style is applied. *)
+    procedure SetIconTint(Button: TButton; Kind: Integer);
+    procedure IconTintApplyStyle(Sender: TObject);
+    procedure ApplyIconTint(Button: TButton);
+    procedure PopupAbove(Menu: TPopupMenu; Anchor: TControl);
+    (* One item of a composer menu: its name and what it does, on one
+       line; its mode in TagString. Title '-' is a separator; no handler,
+       a note. *)
+    procedure AddMenuItem(Menu: TPopupMenu; const Title, Desc, Mode: string;
+      Handler: TNotifyEvent);
+    procedure ComposerPlaceInOrder;
+    procedure SendCaption;
     procedure SoundsSettings(const Done: TProc);
     procedure SoundsCue(const Kind, Event, Say: string);
     procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
@@ -1441,7 +1486,6 @@ type
     procedure VoiceIniSave;
     procedure VoLocalChange(Sender: TObject);
     procedure VoLocalPaint;
-    procedure PaintVoiceToggle(Button: TButton);
     procedure DictStop(Transcribe: Boolean);
     { Nothing is set up to speak or listen with: offer the web UI's Voice step. }
     procedure OfferVoiceSetup(const Why: string);
@@ -2000,11 +2044,26 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..10] of string = (
-    'closetoolbutton', 'collapsetoolbutton', 'expandtoolbutton', 'exporttoolbutton',
+  PASCLAW_ONLY_LOOKUPS: array[0..18] of string = (
+    'attachtoolbutton', 'closetoolbutton', 'collapsetoolbutton',
+    'computertoolbutton', 'expandtoolbutton', 'exporttoolbutton',
     'importtoolbutton', 'linkedtoolbutton', 'menutoolbutton',
-    'moontoolbutton', 'sliderstoolbutton', 'suntoolbutton',
-    'unlinkedtoolbutton');
+    'mictoolbutton', 'moontoolbutton', 'sliderstoolbutton',
+    'speakerofftoolbutton', 'speakerr2toolbutton', 'speakertonestoolbutton',
+    'speakertoolbutton', 'suntoolbutton', 'unlinkedtoolbutton',
+    'voicetoolbutton');
+  (* An icon button's state colour (SetIconTint): none, then the web's
+     --accent, --ok, --warn and --danger, as their dark-theme inks
+     (LabelInkFor gives the light twin). *)
+  ICON_TINT_NONE = 0;
+  ICON_TINT_ACCENT = 1;
+  ICON_TINT_OK = 2;
+  ICON_TINT_WARN = 3;
+  ICON_TINT_DANGER = 4;
+  ICON_TINT_INKS: array[ICON_TINT_ACCENT..ICON_TINT_DANGER] of TAlphaColor = (
+    $FF7EAAFF, $FF4CC38A, $FFE0AC4A, $FFFF7B72);
+  { the wash under a tinted glyph: the web's --*-soft, over the composer }
+  ICON_TINT_WASH = 0.16;
   WF_IO_W = 104;
   WF_IO_H = 46;      { the IO box's base height before its fields grow it }
   { The painted size of a node box. The occupancy test measures with these,
@@ -4495,7 +4554,8 @@ begin
     StyleLookupExists probe keeps captions on any style without them. }
   else if SameText(Cap, '+ Session') or (Cap = '+') then
     begin Lookup := 'addtoolbutton'; IconOnly := True; HintText := 'New session'; end
-  else if SameText(Cap, 'Attach')  then begin Lookup := 'addtoolbutton';  IconOnly := True; HintText := 'Attach files'; end
+  else if SameText(Cap, 'Attach')  then begin Lookup := 'attachtoolbutton'; IconOnly := True;
+    HintText := 'Attach files -- or drop or paste them into the chat'; end
   else if SameText(Cap, 'Light')   then begin Lookup := 'suntoolbutton';  IconOnly := True; HintText := 'Switch to the light style'; end
   else if SameText(Cap, 'Dark')    then begin Lookup := 'moontoolbutton'; IconOnly := True; HintText := 'Switch to the dark style'; end
   else if SameText(Cap, 'Delete Session') then
@@ -4567,25 +4627,178 @@ begin
   Button.TextSettings.Font.Size := IfThen(Primary, 12.5, 12.0);
   if Button = FSendButton then
     PaintSendButton;
-  if (Button = FVoiceButton) or (Button = FSoundsButton) or (Button = FReadAloudButton) then
-    PaintVoiceToggle(Button);
+  if (Button = FVoiceButton) or (Button = FMicButton) or
+     (Button = FReplyAudioButton) or (Button = FCuButton) then
+    ApplyIconTint(Button);
 end;
 
-procedure TMasterDetailForm.PaintVoiceToggle(Button: TButton);
-{ the composer's Voice, Sounds and Read aloud: in the accent while on }
-var
-  IsOn: Boolean;
+procedure TMasterDetailForm.SetIconTint(Button: TButton; Kind: Integer);
 begin
-  IsOn := ((Button = FVoiceButton) and FVoiceOn) or
-    ((Button = FSoundsButton) and (FSoundsMode <> 'off')) or
-    ((Button = FReadAloudButton) and FReadAloud);
-  if IsOn then
+  if Button = nil then
+    Exit;
+  if (Kind < ICON_TINT_NONE) or (Kind > ICON_TINT_DANGER) then
+    Kind := ICON_TINT_NONE;
+  Button.Tag := Kind;
+  ApplyIconTint(Button);
+end;
+
+procedure TMasterDetailForm.IconTintApplyStyle(Sender: TObject);
+{ a fresh copy of the style: the state colour goes on again }
+begin
+  if Sender is TButton then
+    ApplyIconTint(TButton(Sender));
+end;
+
+procedure TMasterDetailForm.ApplyIconTint(Button: TButton);
+(* The glyph and the 'tintwash' the bundled books give every icon button
+   (scripts/gen-studio-icons.py). The glyph's own ink is kept on it the
+   first time, so taking the tint off puts the style's colour back without
+   applying the style again. A button showing its caption instead (no
+   icons, or a style without the glyph) carries the state in its text.
+
+   Reply audio also lays out its label and caret here: with either, the
+   glyph moves to the left edge to make room. *)
+var
+  Kind: Integer;
+  Ink, Plain: TAlphaColor;
+  Icon, Wash: TFmxObject;
+  LabelW: Single;
+begin
+  if Button = nil then
+    Exit;
+  Kind := Button.Tag;
+  if (Kind > ICON_TINT_NONE) and (Kind <= ICON_TINT_DANGER) then
+    Ink := LabelInkFor(ICON_TINT_INKS[Kind], FDarkStyleEnabled)
+  else
   begin
-    Button.StyledSettings := Button.StyledSettings - [TStyledSetting.FontColor];
-    Button.TextSettings.FontColor := LabelInkFor(UI_ACCENT, FDarkStyleEnabled);
+    Kind := ICON_TINT_NONE;
+    Ink := 0;
+  end;
+  Icon := nil;
+  Wash := nil;
+  if Button.StyleLookup <> '' then
+  begin
+    Icon := Button.FindStyleResource('icon');
+    Wash := Button.FindStyleResource('tintwash');
+  end;
+  Plain := LabelInkFor($FFAEB5C2, FDarkStyleEnabled);   { --text-2 }
+  if Icon is TPath then
+  begin
+    if TPath(Icon).TagString = '' then
+      TPath(Icon).TagString := IntToHex(TPath(Icon).Fill.Color, 8);
+    if Kind <> ICON_TINT_NONE then
+      TPath(Icon).Fill.Color := Ink
+    else
+    begin
+      TPath(Icon).Fill.Color := TAlphaColor(StrToInt64('$' + TPath(Icon).TagString));
+      Plain := TPath(Icon).Fill.Color;
+    end;
+  end;
+  if Wash is TRectangle then
+  begin
+    if Kind <> ICON_TINT_NONE then
+    begin
+      TRectangle(Wash).Fill.Color := Ink;
+      TRectangle(Wash).Opacity := ICON_TINT_WASH;
+    end
+    else
+      TRectangle(Wash).Opacity := 0;
+  end;
+  if Button.StyleLookup = '' then
+  begin
+    { the caption: the state is its colour }
+    if Kind <> ICON_TINT_NONE then
+    begin
+      Button.StyledSettings := Button.StyledSettings - [TStyledSetting.FontColor];
+      Button.TextSettings.FontColor := Ink;
+    end
+    else
+      Button.StyledSettings := Button.StyledSettings + [TStyledSetting.FontColor];
+  end;
+  if (Button = FReplyAudioButton) and (FRaLabel <> nil) and (FRaCaret <> nil) then
+  begin
+    if Button.StyleLookup = '' then
+    begin
+      FRaLabel.Visible := False;
+      FRaCaret.Visible := False;
+    end;
+    if Icon is TPath then
+    begin
+      if FRaCaret.Visible or FRaLabel.Visible then
+      begin
+        TPath(Icon).Align := TAlignLayout.Left;
+        TPath(Icon).Margins.Left := 10;
+      end
+      else
+      begin
+        TPath(Icon).Align := TAlignLayout.Center;
+        TPath(Icon).Margins.Left := 0;
+      end;
+    end;
+    LabelW := Button.Width - 29 - 19;
+    FRaLabel.SetBounds(29, 0, Max(0, LabelW), Button.Height);
+    FRaLabel.StyledSettings := FRaLabel.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Size];
+    FRaLabel.TextSettings.Font.Size := 12;
+    if Kind <> ICON_TINT_NONE then
+      FRaLabel.TextSettings.FontColor := Ink
+    else
+      FRaLabel.TextSettings.FontColor := Plain;
+    FRaCaret.SetBounds(Button.Width - 16, (Button.Height - 4) / 2, 8, 4);
+    if Kind <> ICON_TINT_NONE then
+      FRaCaret.Stroke.Color := Ink
+    else
+      FRaCaret.Stroke.Color := Plain;
+  end;
+end;
+
+procedure TMasterDetailForm.AddMenuItem(Menu: TPopupMenu;
+  const Title, Desc, Mode: string; Handler: TNotifyEvent);
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem.Create(Self);
+  { FMX's menu item is one line of text: the name, then what it does
+    (the web's menu puts that on a second, smaller line) }
+  if Desc <> '' then
+    Item.Text := Title + '   ' + #$2014 + '   ' + LowerCase(Copy(Desc, 1, 1)) +
+      Copy(Desc, 2, MaxInt)
+  else
+    Item.Text := Title;
+  Menu.AddObject(Item);
+  if Title = '-' then
+    Exit;
+  Item.TagString := Mode;
+  Item.AutoCheck := False;
+  if Assigned(Handler) then
+  begin
+    Item.RadioItem := Mode <> 'settings';
+    Item.GroupIndex := 1;
+    Item.OnClick := Handler;
   end
   else
-    Button.StyledSettings := Button.StyledSettings + [TStyledSetting.FontColor];
+    Item.Enabled := False;
+end;
+
+procedure TMasterDetailForm.PopupAbove(Menu: TPopupMenu; Anchor: TControl);
+(* A composer menu opens over its button, as the web's does: the button's
+   left edge, the menu's foot just above it. The menu's height is the
+   items' (a separator is shorter); the screen keeps it in view. *)
+var
+  P: TPointF;
+  H: Single;
+  I: Integer;
+begin
+  if (Menu = nil) or (Anchor = nil) then
+    Exit;
+  H := 8;
+  for I := 0 to Menu.ItemsCount - 1 do
+    if Menu.Items[I].Text = '-' then
+      H := H + 8
+    else
+      H := H + 24;
+  P := Anchor.LocalToScreen(PointF(0, 0));
+  Menu.Popup(P.X, P.Y - H - 4);
 end;
 
 procedure TMasterDetailForm.StyleTextControl(Control: TControl;
@@ -4775,34 +4988,54 @@ begin
       Controls[I].Position.X := 100000 + I * 1000;
 end;
 
+procedure TMasterDetailForm.PlaceRightInOrder(const Controls: array of TControl);
+{ Right-aligned siblings, in this order from the left. }
+var
+  I: Integer;
+begin
+  for I := 0 to High(Controls) do
+    if Controls[I] <> nil then
+      Controls[I].Position.X := 100000 + I * 1000;
+end;
+
+procedure TMasterDetailForm.ComposerPlaceInOrder;
+begin
+  PlaceLeftInOrder([FModeButton, FAttachButton, FReplyAudioButton]);
+  PlaceRightInOrder([FChatBgButton, FClearAttachmentsButton, FCuButton,
+    FModelCombo, FMicButton, FVoiceButton, FSendButton]);
+end;
+
 procedure TMasterDetailForm.ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
 (* The composer's bar is sized from its own width (the chat column's, at
    most CHAT_MAX_W), not the window's; ChatW only stands in for it before
-   the bar is first laid out. Build, Attach, Mic and Send keep their size;
-   PasClaw.Client.Voice's VoiceBarFit says what the voice buttons and the
-   model box get in what is left, and what is left out, so nothing ends up
-   under Send. Sized from the window, under Wine at 1300 px Mic and Attach
-   ended up under Send. *)
+   the bar is first laid out. PasClaw.Client.Voice's VoiceBarFit says, as
+   the web UI does: the icon buttons keep their size, the model box
+   narrows, Reply audio loses its name, the gaps tighten and its caret
+   goes, Send and Build show their sign alone, the model box is left out
+   -- so nothing ever ends up under Send. *)
 var
-  Btns: array[0..2] of TButton;
   Bar: Single;
   Fit: TVoiceBarFit;
-  I: Integer;
-  Moved: Boolean;
-  function W(C: TControl): Single;
+  Sizes: TVoiceBarSizes;
+  Items: array[TVoiceBarItem] of TControl;
+  I: TVoiceBarItem;
+  WasSlim: Boolean;
+  Extra: Integer;
+  RaName: string;
+
+  function W(C: TControl): Integer;
   begin
     if (C = nil) or not C.Visible then
       Exit(0);
-    Result := C.Width + C.Margins.Left + C.Margins.Right;
+    Result := Ceil(C.Width) + GAP_S;
   end;
+
 begin
-  if (FModelCombo = nil) or (FVoiceButton = nil) or (FSoundsButton = nil) or
-     (FReadAloudButton = nil) then
+  if (FModelCombo = nil) or (FVoiceButton = nil) or (FReplyAudioButton = nil) or
+     (FCuButton = nil) or (FMicButton = nil) or (FSendButton = nil) or
+     (FModeButton = nil) or (FAttachButton = nil) then
     Exit;
   FComposerBarNarrow := Narrow;
-  Btns[0] := FVoiceButton;
-  Btns[1] := FSoundsButton;
-  Btns[2] := FReadAloudButton;
   Bar := 0;
   if FModelCombo.Parent is TControl then
     Bar := TControl(FModelCombo.Parent).Width -
@@ -4813,24 +5046,58 @@ begin
     Bar := Min(Max(ChatW - CHAT_GUTTER * 2, CHAT_MIN_W), CHAT_MAX_W) - 18;
   if Bar < 1 then
     Exit;
-  Fit := VoiceBarFit(Floor(Bar - W(FModeButton) - W(FAttachButton) -
-    W(FMicButton) - W(FSendButton)), FModelWant, Narrow);
-  Moved := FModelCombo.Visible <> Fit.ModelShown;
-  for I := 0 to 2 do
+  { Reply audio's name, measured, and what it adds: a gap and the text }
+  RaName := '';
+  if FRaLabel <> nil then
+    RaName := FRaLabel.Text;
+  if RaName <> '' then
+    Sizes := VoiceBarDefaultSizes(6 + Ceil(TextWidthAt(RaName, 12)) + 2)
+  else
+    Sizes := VoiceBarDefaultSizes(0);
+  { a style without the glyphs: the buttons are their captions }
+  if not (FIconButtons and StyleLookupExists('mictoolbutton')) then
   begin
-    if Btns[I].Visible <> Fit.Shown[I] then
-      Moved := True;
-    Btns[I].Visible := Fit.Shown[I];
-    SetButtonWidth(Btns[I], Fit.Width[I]);
+    Sizes.IconW := 64;
+    Sizes.RaLabelW := 0;
+    Sizes.RaCaretW := 0;
   end;
-  FModelCombo.Visible := Fit.ModelShown;
-  if Fit.ModelShown then
-    FModelCombo.Width := Fit.Model;
-  { one shown again keeps the place it had when it went, which another may
-    have taken since: the web's order once more }
-  if Moved then
-    PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
-      FSoundsButton, FReadAloudButton, FModelCombo]);
+  Extra := W(FChatBgButton) + W(FClearAttachmentsButton);
+  Fit := VoiceBarFit(Floor(Bar) - 1, Extra, FModelWant, Sizes, Narrow);
+  Items[vbBuild] := FModeButton;
+  Items[vbAttach] := FAttachButton;
+  Items[vbReplyAudio] := FReplyAudioButton;
+  Items[vbComputer] := FCuButton;
+  Items[vbModel] := FModelCombo;
+  Items[vbDictate] := FMicButton;
+  Items[vbVoice] := FVoiceButton;
+  Items[vbSend] := FSendButton;
+  for I := Low(TVoiceBarItem) to High(TVoiceBarItem) do
+  begin
+    Items[I].Visible := Fit.Shown[I];
+    if Fit.Shown[I] then
+      Items[I].Width := Fit.Width[I];
+    if I = vbSend then
+      Items[I].Margins.Right := 0
+    else
+      Items[I].Margins.Right := Fit.Gap;
+  end;
+  if FRaLabel <> nil then
+    FRaLabel.Visible := Fit.RaLabel and (RaName <> '');
+  if FRaCaret <> nil then
+    FRaCaret.Visible := Fit.RaCaret and (Sizes.RaCaretW > 0);
+  ApplyIconTint(FReplyAudioButton);
+  WasSlim := FComposerSlim;
+  FComposerSlim := Fit.Slim;
+  if WasSlim <> FComposerSlim then
+  begin
+    RenderModeButton;
+    SendCaption;
+  end;
+  (* The web's order once more, every time: one shown again keeps the place
+    it had when it went, and a width change can swap two right-aligned
+    neighbours (under Wine, after Settings had the window, the model box
+    ended up right of Voice). *)
+  ComposerPlaceInOrder;
 end;
 
 procedure TMasterDetailForm.ChatScrollResize(Sender: TObject);
@@ -5003,8 +5270,7 @@ begin
   if FNavCombo <> nil then
     FNavCombo.Visible := False;
 
-  if FModeButton <> nil then
-    SetButtonWidth(FModeButton, IfThen(Narrow, 76, 94));
+  { Build's width is the composer bar's to give (ApplyComposerBarWidths) }
   { the composer's bar is as wide as the chat column, not the window: beside
     the sessions column and a docked Details column the 260px box ran over
     Send }
@@ -6721,54 +6987,77 @@ begin
   FAttachButton.OnClick := AttachFilesClick;
   SetControlMargins(FAttachButton, 0, 0, GAP_S, 0);
 
-  FMicButton := TButton.Create(Self);
-  FMicButton.Parent := SendPanel;
-  FMicButton.Align := TAlignLayout.Left;
-  FMicButton.Width := 60;
-  FMicButton.Text := 'Mic';
-  FMicButton.TagString := 'noicon';
-  FMicButton.Hint := 'Dictate: record from the microphone and put the words in the box. Press again to stop.';
-  FMicButton.ShowHint := True;
-  FMicButton.OnClick := MicClick;
-  SetControlMargins(FMicButton, 0, 0, GAP_S, 0);
-
-  { Then the web UI's order: Voice, Sounds, Read aloud. Captions, not
-    glyphs ('noicon'), like Mic: their words change with their state. }
-  FVoiceButton := TButton.Create(Self);
-  FVoiceButton.Parent := SendPanel;
-  FVoiceButton.Align := TAlignLayout.Left;
-  FVoiceButton.Width := 104;
-  FVoiceButton.TagString := 'noicon';
-  FVoiceButton.ShowHint := True;
-  FVoiceButton.OnClick := VoiceToggleClick;
-  SetControlMargins(FVoiceButton, 0, 0, GAP_S, 0);
-  FVoicePhase := '';
-  VoiceSetPhase('');
-
-  FSoundsButton := TButton.Create(Self);
-  FSoundsButton.Parent := SendPanel;
-  FSoundsButton.Align := TAlignLayout.Left;
-  FSoundsButton.Width := 72;
-  FSoundsButton.TagString := 'noicon';
-  FSoundsButton.ShowHint := True;
-  FSoundsButton.OnClick := SoundsClick;
-  SetControlMargins(FSoundsButton, 0, 0, GAP_S, 0);
+  (* Reply audio: how a finished reply is heard -- Off, Tones, R2 or Read
+     aloud, one at a time, from its menu. A setting, so it sits with the
+     others on the left, as in the web UI. Its glyph names the mode; while
+     there is room, so do a label and the menu's caret (FRaLabel,
+     FRaCaret: children laid over the button, ApplyIconTint). *)
+  FReplyAudioButton := TButton.Create(Self);
+  FReplyAudioButton.Parent := SendPanel;
+  FReplyAudioButton.Align := TAlignLayout.Left;
+  FReplyAudioButton.Width := ICON_BTN_W;
+  FReplyAudioButton.OnClick := ReplyAudioClick;
+  FReplyAudioButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FReplyAudioButton, 0, 0, GAP_S, 0);
+  FRaLabel := TLabel.Create(Self);
+  FRaLabel.Parent := FReplyAudioButton;
+  FRaLabel.HitTest := False;
+  FRaLabel.Align := TAlignLayout.None;
+  FRaLabel.WordWrap := False;
+  FRaLabel.AutoSize := False;
+  FRaLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FRaLabel.Visible := False;
+  FRaCaret := TPath.Create(Self);
+  FRaCaret.Parent := FReplyAudioButton;
+  FRaCaret.HitTest := False;
+  FRaCaret.Data.Data := 'M0,0 L4,4 L8,0';
+  FRaCaret.Fill.Kind := TBrushKind.None;
+  FRaCaret.Stroke.Thickness := 1.4;
+  FRaCaret.WrapMode := TPathWrapMode.Fit;
+  FRaCaret.Width := 8;
+  FRaCaret.Height := 4;
+  FRaCaret.Opacity := 0.7;
+  FRaCaret.Visible := False;
+  FReplyAudioMenu := TPopupMenu.Create(Self);
+  FReplyAudioMenu.Parent := Self;
+  AddMenuItem(FReplyAudioMenu, 'Off', 'Nothing plays when a reply finishes',
+    'off', ReplyAudioPick);
+  AddMenuItem(FReplyAudioMenu, 'Tones', 'A short tone: yes, no, done, failed, needs you',
+    'tones', ReplyAudioPick);
+  AddMenuItem(FReplyAudioMenu, 'R2', 'The tone, then R2-style chatter from the reply',
+    'r2', ReplyAudioPick);
+  AddMenuItem(FReplyAudioMenu, 'Read aloud', 'Reads out what the reply said last, not its tool calls',
+    'read', ReplyAudioPick);
+  AddMenuItem(FReplyAudioMenu, '-', '', '', nil);
+  AddMenuItem(FReplyAudioMenu, 'Volume and which events sound: Settings ' + #$203A +
+    ' Voice', '', '', nil);
   FSoundsMode := 'off';
-  SoundsPaint;
+  ReplyAudioPaint;
 
-  FReadAloudButton := TButton.Create(Self);
-  FReadAloudButton.Parent := SendPanel;
-  FReadAloudButton.Align := TAlignLayout.Left;
-  FReadAloudButton.Width := 100;
-  FReadAloudButton.TagString := 'noicon';
-  FReadAloudButton.ShowHint := True;
-  FReadAloudButton.OnClick := ReadAloudClick;
-  SetControlMargins(FReadAloudButton, 0, 0, GAP_S, 0);
-  ReadAloudPaint;
+  (* Computer use, beside the model box: This computer (Settings > Tools &
+     safety), off, looking, or mouse and keyboard, from its menu. *)
+  FCuButton := TButton.Create(Self);
+  FCuButton.Parent := SendPanel;
+  FCuButton.Align := TAlignLayout.Right;
+  FCuButton.Width := ICON_BTN_W;
+  FCuButton.OnClick := CuButtonClick;
+  FCuButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FCuButton, 0, 0, GAP_S, 0);
+  FCuMenu := TPopupMenu.Create(Self);
+  FCuMenu.Parent := Self;
+  AddMenuItem(FCuMenu, 'Off', 'The agent cannot see or touch this computer',
+    'off', CuPick);
+  AddMenuItem(FCuMenu, 'See the screen', 'Screenshots and the list of windows; they go to the model provider',
+    'look', CuPick);
+  AddMenuItem(FCuMenu, 'See and use mouse and keyboard', 'Clicks and types on this computer, asking you before each action',
+    'control', CuPick);
+  AddMenuItem(FCuMenu, '-', '', '', nil);
+  AddMenuItem(FCuMenu, 'Computer use settings' + #$2026, '', 'settings', CuPick);
+  CuPaint;
 
   FModelCombo := TComboBox.Create(Self);
   FModelCombo.Parent := SendPanel;
-  FModelCombo.Align := TAlignLayout.Left;
+  FModelCombo.Align := TAlignLayout.Right;
   FModelCombo.Width := 260;
   FModelWant := 260;
   FModelCombo.Items.Add('default model');
@@ -6776,14 +7065,32 @@ begin
   FModelCombo.OnChange := ModelComboChange;
   SetControlMargins(FModelCombo, 0, 0, GAP_S, 0);
 
-  (* The web's order: Build, Attach, Mic, Voice, Sounds, Read aloud, the
-     model, Send. FMX lays Left-aligned controls out by Position.X, and these
-     were all made at 0, so the bar came out in no set order (the model box
-     second, Attach last). Each is moved past all the others in turn, so the
-     last one placed is the last in the row. *)
-  PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
-    FSoundsButton, FReadAloudButton, FModelCombo]);
+  (* Dictate and Voice act on the next message, so they sit beside Send,
+     as in the web UI: icons, named by their hints; what they are doing
+     shows in their colour (MicPaint, VoiceSetPhase). *)
+  FMicButton := TButton.Create(Self);
+  FMicButton.Parent := SendPanel;
+  FMicButton.Align := TAlignLayout.Right;
+  FMicButton.Width := ICON_BTN_W;
+  FMicButton.OnClick := MicClick;
+  FMicButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FMicButton, 0, 0, GAP_S, 0);
+  MicPaint;
 
+  FVoiceButton := TButton.Create(Self);
+  FVoiceButton.Parent := SendPanel;
+  FVoiceButton.Align := TAlignLayout.Right;
+  FVoiceButton.Width := ICON_BTN_W;
+  FVoiceButton.OnClick := VoiceToggleClick;
+  FVoiceButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FVoiceButton, 0, 0, GAP_S, 0);
+  FVoicePhase := '';
+  VoiceSetPhase('');
+
+  (* The web's order: Build, Attach, Reply audio on the left; Computer use,
+     the model, Dictate, Voice and Send on the right. FMX lays aligned
+     controls out by Position.X, and these were all made at 0, so each is
+     moved past the others in turn (ComposerPlaceInOrder). *)
   FSendButton := TButton.Create(Self);
   FSendButton.Parent := SendPanel;
   FSendButton.Align := TAlignLayout.Right;
@@ -6807,7 +7114,7 @@ begin
   FClearAttachmentsButton.Text := 'Clear';
   FClearAttachmentsButton.Visible := False;   { appears with attachments }
   FClearAttachmentsButton.OnClick := ClearAttachmentsClick;
-  SetControlMargins(FClearAttachmentsButton, GAP_S, 0, 0, 0);
+  SetControlMargins(FClearAttachmentsButton, 0, 0, GAP_S, 0);
 
   { While the turn waits on a subagent (a `spawn` call with no result
     yet), the turn can stop waiting for it: the subagent goes on as a
@@ -6825,7 +7132,8 @@ begin
   FChatBgButton.ShowHint := True;
   FChatBgButton.Visible := False;
   FChatBgButton.OnClick := ChatBgSendClick;
-  SetControlMargins(FChatBgButton, GAP_S, 0, 0, 0);
+  SetControlMargins(FChatBgButton, 0, 0, GAP_S, 0);
+  ComposerPlaceInOrder;
 
   FBgAwayTimer := TTimer.Create(Self);
   FBgAwayTimer.Interval := 3000;
@@ -23624,10 +23932,70 @@ begin
     FMode := 'build';
     FModeButton.Text := 'Build';
   end;
-  FModeButton.Hint := 'Build runs tools; Plan only proposes; Improve ' +
-    'benchmarks before and after; Space refuses edits until the plan ' +
-    'is written. Click to cycle.';
+  FModeButton.Hint := FModeButton.Text + '. Build runs tools; Plan only ' +
+    'proposes; Improve benchmarks before and after; Space refuses edits ' +
+    'until the plan is written. Click to cycle.';
   FModeButton.ShowHint := True;
+  { short of room, its sign alone: the mode's initial (the hint names it) }
+  if FComposerSlim then
+    FModeButton.Text := Copy(FModeButton.Text, 1, 1);
+end;
+
+procedure TMasterDetailForm.SendCaption;
+(* Send, Stop or Stopping; short of room (FComposerSlim) the sign alone, as
+   the web's arrow: the hint names it. *)
+var
+  Words: string;
+begin
+  if FSendButton = nil then
+    Exit;
+  if FSending then
+  begin
+    if FChatAbort then
+      Words := 'Stopping'
+    else
+      Words := 'Stop';
+  end
+  else
+    Words := 'Send';
+  if FSendGlyph = nil then
+  begin
+    FSendGlyph := TPath.Create(Self);
+    FSendGlyph.Parent := FSendButton;
+    FSendGlyph.HitTest := False;
+    FSendGlyph.Align := TAlignLayout.Center;
+    FSendGlyph.WrapMode := TPathWrapMode.Fit;
+    FSendGlyph.Stroke.Thickness := 1.6;
+    FSendGlyph.Stroke.Cap := TStrokeCap.Round;
+    FSendGlyph.Stroke.Join := TStrokeJoin.Round;
+  end;
+  FSendGlyph.Visible := FComposerSlim;
+  if not FComposerSlim then
+    FSendButton.Text := Words
+  else
+  begin
+    FSendButton.Text := ' ';
+    if Words = 'Send' then
+    begin
+      FSendGlyph.Data.Data := 'M8 13V3.25M4 7.25l4-4 4 4';
+      FSendGlyph.Fill.Kind := TBrushKind.None;
+      FSendGlyph.SetBounds(0, 0, 12, 14);
+    end
+    else
+    begin
+      FSendGlyph.Data.Data := 'M4 4h8v8h-8Z';
+      FSendGlyph.Fill.Kind := TBrushKind.Solid;
+      FSendGlyph.SetBounds(0, 0, 10, 10);
+    end;
+    { white on the solid accent; while it runs, Stop is the quiet face }
+    if FSending then
+      FSendGlyph.Stroke.Color := LabelInkFor($FFE7E9EE, FDarkStyleEnabled)
+    else
+      FSendGlyph.Stroke.Color := UI_ON_ACCENT;
+    FSendGlyph.Fill.Color := FSendGlyph.Stroke.Color;
+  end;
+  FSendButton.Hint := Words;
+  FSendButton.ShowHint := FComposerSlim;
 end;
 
 function TMasterDetailForm.CleanBaseUrl(const Value: string): string;
@@ -25296,11 +25664,20 @@ begin
     FLocalVoice := Ini.ReadString('voice', 'local_voice', '');
     FCuUseOn := Ini.ReadBool('computer', 'use', False);
     FCuControlOn := FCuUseOn and Ini.ReadBool('computer', 'control', False);
+    FCuConfirmed := Ini.ReadBool('computer', 'control_confirmed', False);
   finally
     Ini.Free;
   end;
-  ReadAloudPaint;
-  SoundsPaint;
+  (* Reply audio is one of four: an ini from when Read aloud and Sounds
+     were two buttons can have both on. Read aloud wins, and both keys are
+     written agreeing from here on. *)
+  if FReadAloud and (FSoundsMode <> 'off') then
+  begin
+    FSoundsMode := 'off';
+    VoiceIniSave;
+  end;
+  ReplyAudioPaint;
+  CuPaint;
   VoLocalPaint;
   if (FCuUse <> nil) and (FCuControl <> nil) then
   begin
@@ -28493,7 +28870,7 @@ begin
 
   { ---- dictation ---- }
   Card := NewCard('Dictation',
-    'What the Mic button in the message box uses. Whisper, Parakeet and Moonshine ' +
+    'What the Dictate button (the microphone, beside Send) uses. Whisper, Parakeet and Moonshine ' +
     'run on the PasClaw machine, so the recording stays there; each needs its model ' +
     'downloaded once. Gemini and Replicate are sent the recording.');
   FVoSttCard := Card;
@@ -30509,6 +30886,8 @@ begin
     Ini.Free;
   end;
   ApplyComputer;
+  { the composer's computer-use button follows }
+  CuPaint;
 end;
 
 procedure TMasterDetailForm.ApplyComputer;
@@ -38081,18 +38460,10 @@ begin
   if FSendButton <> nil then
   begin
     if FSending then
-    begin
-      FSendButton.Enabled := True;
-      if FChatAbort then
-        FSendButton.Text := 'Stopping'
-      else
-        FSendButton.Text := 'Stop';
-    end
+      FSendButton.Enabled := True
     else
-    begin
       FSendButton.Enabled := HasDraft;
-      FSendButton.Text := 'Send';
-    end;
+    SendCaption;
     StyleButton(FSendButton, FSending or HasDraft);
   end;
 
@@ -41752,7 +42123,7 @@ begin
       TThread.Queue(nil,
         procedure
         begin
-          if Err = '' then SetStatus(Title + ' is downloaded: the Mic button works now')
+          if Err = '' then SetStatus(Title + ' is downloaded: Dictate works now')
           else SetStatus('the speech model was not downloaded: ' + Err);
         end);
     end);
@@ -41792,7 +42163,7 @@ begin
     end;
   end;
   FDictating := True;
-  FMicButton.Text := 'Stop';
+  MicPaint;
 end;
 
 function TMasterDetailForm.SttTranscribe(const Base, Token: string; Audio: TStream;
@@ -41863,7 +42234,7 @@ begin
     { a microphone that will not stop is no reason to lose the click }
   end;
   FDictMic := nil;
-  if FMicButton <> nil then FMicButton.Text := 'Mic';
+  MicPaint;
   if not Transcribe then
   begin
     try if System.IOUtils.TFile.Exists(FileName) then System.IOUtils.TFile.Delete(FileName); except end;
@@ -41872,7 +42243,7 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FDictBusy := True;
-  FMicButton.Text := '...';
+  MicPaint;
   TTask.Run(
     procedure
     var
@@ -41904,7 +42275,7 @@ begin
           Was: string;
         begin
           FDictBusy := False;
-          if FMicButton <> nil then FMicButton.Text := 'Mic';
+          MicPaint;
           if Err <> '' then
           begin
             SetStatus('could not dictate: ' + Err);
@@ -42204,42 +42575,78 @@ begin
   if not FVoiceOn then
   begin
     Lbl := 'Voice';
-    Tip := 'Voice conversation: talk, and a pause sends what you said; the ' +
-      'reply is read aloud, then it listens again. Press again to end.';
+    Tip := 'talk, and a pause sends what you said; the reply is read ' +
+      'aloud, then it listens again. Press again to end it.';
   end
   else if Phase = 'listen' then
   begin
     Lbl := 'Listening';
-    Tip := 'Listening: say something, and pause when you are done. Press to end the conversation.';
+    Tip := 'Say something, and pause when you are done. Press to end it.';
   end
   else if Phase = 'hear' then
   begin
     Lbl := 'Hearing you';
-    Tip := 'Hearing you: a pause sends it. Press to end the conversation.';
+    Tip := 'A pause sends it. Press to end it.';
   end
   else if Phase = 'write' then
   begin
-    Lbl := 'Writing';
-    Tip := 'Writing down what you said. Press to end the conversation.';
+    Lbl := 'Writing it down';
+    Tip := 'Press to end it.';
   end
   else if Phase = 'think' then
   begin
     Lbl := 'Thinking';
-    Tip := 'PasClaw is answering. Press to end the conversation.';
+    Tip := 'PasClaw is answering. Press to end it.';
   end
   else if Phase = 'speak' then
   begin
     Lbl := 'Speaking';
-    Tip := 'Reading the reply aloud. Press to stop reading and listen again.';
+    Tip := 'Press to stop reading and listen again.';
   end
   else
   begin
     Lbl := 'Voice';
-    Tip := 'Voice conversation';
+    Tip := 'Press to end it.';
   end;
-  FVoiceButton.Text := Lbl;
-  FVoiceButton.Hint := Tip;
-  StyleButton(FVoiceButton);
+  { an icon: the hint says the phase in words, the colour shows it }
+  if not FVoiceOn then
+    SetIconButton(FVoiceButton, 'voicetoolbutton', 'Voice conversation: ' + Tip, Lbl)
+  else
+    SetIconButton(FVoiceButton, 'voicetoolbutton', 'Voice conversation: ' +
+      LowerCase(Lbl) + '. ' + Tip, Lbl);
+  if not FVoiceOn then
+    SetIconTint(FVoiceButton, ICON_TINT_NONE)
+  else if Phase = 'hear' then
+    SetIconTint(FVoiceButton, ICON_TINT_OK)
+  else if (Phase = 'write') or (Phase = 'think') or (Phase = 'connect') then
+    SetIconTint(FVoiceButton, ICON_TINT_WARN)
+  else
+    SetIconTint(FVoiceButton, ICON_TINT_ACCENT);
+end;
+
+procedure TMasterDetailForm.MicPaint;
+{ Dictate, an icon: red while it records, amber while it is written down }
+begin
+  if FMicButton = nil then
+    Exit;
+  if FDictating then
+  begin
+    SetIconButton(FMicButton, 'mictoolbutton',
+      'Dictate: recording. Press to stop and put the words in the box.', 'Stop');
+    SetIconTint(FMicButton, ICON_TINT_DANGER);
+  end
+  else if FDictBusy then
+  begin
+    SetIconButton(FMicButton, 'mictoolbutton', 'Dictate: writing it down' + #$2026, #$2026);
+    SetIconTint(FMicButton, ICON_TINT_WARN);
+  end
+  else
+  begin
+    SetIconButton(FMicButton, 'mictoolbutton',
+      'Dictate: record from the microphone and put the words in the box. Press again to stop.',
+      'Mic');
+    SetIconTint(FMicButton, ICON_TINT_NONE);
+  end;
 end;
 
 procedure TMasterDetailForm.VoiceToggleClick(Sender: TObject);
@@ -42463,57 +42870,231 @@ begin
     end);
 end;
 
-{ ---- Read aloud ---- }
+{ ---- Reply audio: Off, Tones, R2 or Read aloud ---- }
 
-procedure TMasterDetailForm.ReadAloudPaint;
+function TMasterDetailForm.ReplyAudioMode: string;
+{ an older ini could have both on: Read aloud wins (LoadLocalSettings
+  writes them back agreeing) }
 begin
-  if FReadAloudButton = nil then
-    Exit;
   if FReadAloud then
+    Result := 'read'
+  else if (FSoundsMode = 'tones') or (FSoundsMode = 'r2') then
+    Result := FSoundsMode
+  else
+    Result := 'off';
+end;
+
+procedure TMasterDetailForm.ReplyAudioPaint;
+(* The glyph names the mode (a speaker with a cross, a note, beeps,
+   waves); not Off, it is in the accent and, with room, named. *)
+var
+  Mode, Lookup, Name, Tip: string;
+  I: Integer;
+  Item: TMenuItem;
+begin
+  if FReplyAudioButton = nil then
+    Exit;
+  Mode := ReplyAudioMode;
+  if Mode = 'read' then
   begin
-    FReadAloudButton.Text := 'Reading';
-    FReadAloudButton.Hint := 'Read aloud is on: each reply is read out when it ' +
-      'finishes (what it said last). Press to turn it off.';
+    Lookup := 'speakertoolbutton';
+    Name := 'Read aloud';
+    Tip := 'Reply audio: read aloud -- when a reply finishes, what it said ' +
+      'last is read out, not its tool calls.';
+  end
+  else if Mode = 'r2' then
+  begin
+    Lookup := 'speakerr2toolbutton';
+    Name := 'R2';
+    Tip := 'Reply audio: R2 -- the tone, then R2-style chatter made from the ' +
+      'reply''s first words.';
+  end
+  else if Mode = 'tones' then
+  begin
+    Lookup := 'speakertonestoolbutton';
+    Name := 'Tones';
+    Tip := 'Reply audio: tones -- a short tone when a reply is done: yes, ' +
+      'no, done, failed, needs you.';
   end
   else
   begin
-    FReadAloudButton.Text := 'Read aloud';
-    FReadAloudButton.Hint := 'Read aloud is off. Press to have each reply read ' +
-      'out when it finishes.';
+    Lookup := 'speakerofftoolbutton';
+    Name := '';
+    Tip := 'Reply audio: off. Choose a short tone, R2-style chatter or ' +
+      'reading the reply aloud.';
   end;
-  StyleButton(FReadAloudButton);
+  if (Mode = 'tones') or (Mode = 'r2') then
+    Tip := Tip + ' Volume and which events sound: Settings ' + #$203A + ' Voice.';
+  if Name = '' then
+    SetIconButton(FReplyAudioButton, Lookup, Tip, 'Audio')
+  else
+    SetIconButton(FReplyAudioButton, Lookup, Tip, Name);
+  if FRaLabel <> nil then
+    FRaLabel.Text := Name;
+  if FReplyAudioMenu <> nil then
+    for I := 0 to FReplyAudioMenu.ItemsCount - 1 do
+    begin
+      Item := FReplyAudioMenu.Items[I];
+      if Item.RadioItem then
+        Item.IsChecked := Item.TagString = Mode;
+    end;
+  if Mode = 'off' then
+    SetIconTint(FReplyAudioButton, ICON_TINT_NONE)
+  else
+    SetIconTint(FReplyAudioButton, ICON_TINT_ACCENT);
+  { the name is a different width: fit the bar again }
+  ApplyComposerBarWidths(0, FComposerBarNarrow);
 end;
 
-procedure TMasterDetailForm.ReadAloudClick(Sender: TObject);
+procedure TMasterDetailForm.ReplyAudioSet(const Mode: string);
+var
+  Was: string;
 begin
-  FReadAloud := not FReadAloud;
+  Was := ReplyAudioMode;
+  FReadAloud := Mode = 'read';
+  if (Mode = 'tones') or (Mode = 'r2') then
+    FSoundsMode := Mode
+  else
+    FSoundsMode := 'off';
   VoiceIniSave;
-  { off: a reply being read stops (not a voice conversation's) }
-  if not FReadAloud and FSpeaking and (FSpeakTurn >= 0) then
+  { leaving Read aloud: a reply being read stops (not a voice
+    conversation's) }
+  if (Was = 'read') and (Mode <> 'read') and FSpeaking and (FSpeakTurn >= 0) then
     SpeechStop;
-  ReadAloudPaint;
+  { leaving a sound mode: one on its way or playing does not sound }
+  if ((Was = 'tones') or (Was = 'r2')) and (Mode <> Was) then
+    SoundsCancel;
+  ReplyAudioPaint;
 end;
 
-{ ---- Sounds ---- }
-
-procedure TMasterDetailForm.SoundsPaint;
+procedure TMasterDetailForm.ReplyAudioClick(Sender: TObject);
 begin
-  if FSoundsButton = nil then
+  ReplyAudioPaint;
+  PopupAbove(FReplyAudioMenu, FReplyAudioButton);
+end;
+
+procedure TMasterDetailForm.ReplyAudioPick(Sender: TObject);
+begin
+  if Sender is TMenuItem then
+    ReplyAudioSet(TMenuItem(Sender).TagString);
+end;
+
+{ ---- Computer use, from the composer ---- }
+
+procedure TMasterDetailForm.CuPaint;
+var
+  Mode, Tip: string;
+  I: Integer;
+  Item: TMenuItem;
+begin
+  if FCuButton = nil then
     Exit;
-  if FSoundsMode = 'r2' then
-    FSoundsButton.Text := 'R2'
-  else if FSoundsMode = 'tones' then
-    FSoundsButton.Text := 'Tones'
+  if FCuUseOn and FCuControlOn then
+  begin
+    Mode := 'control';
+    Tip := 'Computer use: using mouse and keyboard. The agent can see this ' +
+      'computer''s screen and click and type on it, asking before each action.';
+  end
+  else if FCuUseOn then
+  begin
+    Mode := 'look';
+    Tip := 'Computer use: looking. The agent can take screenshots of this ' +
+      'computer''s screen; they go to the model provider.';
+  end
   else
-    FSoundsButton.Text := 'Sounds';
-  if FSoundsMode = 'off' then
-    FSoundsButton.Hint := 'Reply sounds: off. Press to hear a short tone when a ' +
-      'reply is done -- yes, no, done, failed, needs you -- instead of reading it.'
+  begin
+    Mode := 'off';
+    Tip := 'Computer use: off. Let the agent see this computer''s screen, ' +
+      'or also use its mouse and keyboard.';
+  end;
+  if not TStudioComputer.Supported then
+    Tip := 'Computer use: not supported on this operating system yet (Windows only).';
+  SetIconButton(FCuButton, 'computertoolbutton', Tip, 'Screen');
+  FCuButton.Enabled := TStudioComputer.Supported;
+  if Mode = 'control' then
+    SetIconTint(FCuButton, ICON_TINT_WARN)
+  else if Mode = 'look' then
+    SetIconTint(FCuButton, ICON_TINT_ACCENT)
   else
-    FSoundsButton.Hint := 'Reply sounds: ' + IfThen(FSoundsMode = 'r2',
-      'tones with R2-style chatter', 'tones') + '. Press to change; the volume ' +
-      'and which events sound are in the web UI''s Settings > Voice.';
-  StyleButton(FSoundsButton);
+    SetIconTint(FCuButton, ICON_TINT_NONE);
+  if FCuMenu <> nil then
+    for I := 0 to FCuMenu.ItemsCount - 1 do
+    begin
+      Item := FCuMenu.Items[I];
+      if Item.RadioItem then
+        Item.IsChecked := Item.TagString = Mode;
+    end;
+end;
+
+procedure TMasterDetailForm.CuButtonClick(Sender: TObject);
+begin
+  CuPaint;
+  PopupAbove(FCuMenu, FCuButton);
+end;
+
+procedure TMasterDetailForm.CuPick(Sender: TObject);
+var
+  Mode: string;
+  I: Integer;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Mode := TMenuItem(Sender).TagString;
+  if Mode = 'settings' then
+  begin
+    SelectTabByText('Settings');
+    if FSettingsTabs <> nil then
+      for I := 0 to High(SETTINGS_SECTIONS) do
+        if SETTINGS_SECTIONS[I] = 'Tools & safety' then
+          FSettingsTabs.TabIndex := I;
+    Exit;
+  end;
+  CuSet(Mode <> 'off', Mode = 'control');
+end;
+
+procedure TMasterDetailForm.CuSet(Use, Control: Boolean);
+(* This computer, from the composer: what the Settings switches do (saved
+   in Studio's ini, applied at once: the screen_* tools come and go), and
+   the switches follow. The first time mouse and keyboard is turned on
+   here, it asks, naming the risk. *)
+var
+  Ini: TIniFile;
+begin
+  Control := Use and Control;
+  if (Use = FCuUseOn) and (Control = FCuControlOn) then
+    Exit;
+  if Control and not FCuConfirmed then
+  begin
+    if not ConfirmAction('Let the agent click and type on this computer? It ' +
+      'can change or send anything you could; it asks before each action.') then
+      Exit;
+    FCuConfirmed := True;
+  end;
+  FCuUseOn := Use;
+  FCuControlOn := Control;
+  if (FCuUse <> nil) and (FCuControl <> nil) then
+  begin
+    FCuFilling := True;
+    try
+      FCuUse.IsChecked := FCuUseOn;
+      FCuControl.IsChecked := FCuControlOn;
+    finally
+      FCuFilling := False;
+    end;
+  end;
+  if FConfigFile <> '' then
+  begin
+    Ini := TIniFile.Create(FConfigFile);
+    try
+      Ini.WriteBool('computer', 'use', FCuUseOn);
+      Ini.WriteBool('computer', 'control', FCuControlOn);
+      Ini.WriteBool('computer', 'control_confirmed', FCuConfirmed);
+    finally
+      Ini.Free;
+    end;
+  end;
+  ApplyComputer;
+  CuPaint;
 end;
 
 procedure TMasterDetailForm.SoundsSettings(const Done: TProc);
@@ -42559,29 +43140,6 @@ begin
         end;
       end;
       Done();
-    end);
-end;
-
-procedure TMasterDetailForm.SoundsClick(Sender: TObject);
-{ Off, then the style the setting picks, then the other, then Off }
-begin
-  SoundsSettings(
-    procedure
-    var
-      First, Second: string;
-    begin
-      First := IfThen(FSndStyle = 'r2', 'r2', 'tones');
-      Second := IfThen(First = 'r2', 'tones', 'r2');
-      if FSoundsMode = 'off' then
-        FSoundsMode := First
-      else if FSoundsMode = First then
-        FSoundsMode := Second
-      else
-        FSoundsMode := 'off';
-      if FSoundsMode = 'off' then
-        SoundsCancel;
-      VoiceIniSave;
-      SoundsPaint;
     end);
 end;
 
