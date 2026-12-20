@@ -460,7 +460,8 @@ end;
    and tags by the spec's tokenizer rules, and then WRITES A NEW DOCUMENT:
 
      - text, with every `<` escaped, so no text can become a tag;
-     - start and end tags whose name is on SafeElements, with only the
+     - start and end tags whose name is allowed where they stand (HTML
+       elements outside <svg>, SVG elements inside it), with only the
        attributes on SafeAttributes, each re-quoted with double quotes;
      - nothing else. Comments, CDATA, doctypes and processing instructions
        are dropped; an unknown tag is dropped but its text kept; the
@@ -468,33 +469,50 @@ end;
        with their content; a tag cut off by the end of input is dropped,
        as a browser drops it.
 
+   The output is also BALANCED. A stack of open elements is kept: an end
+   tag closes everything opened after its element, a stray end tag is
+   dropped, and whatever is still open when the body ends is closed there.
+   The page shell's sources footer follows the body, and an unclosed
+   <div>, <td> or <details> would otherwise have swallowed it.
+
    URL attributes (href, src, cite) are decoded the way a browser decodes
    them -- character references, tab/CR/LF removed, C0 and space trimmed,
    case folded -- and kept only for http(s), mailto and tel (src: http(s)
    and raster data:image), or for a relative URL. A style attribute is
-   kept only when it cannot import, call or escape anything.
+   kept only when it cannot import, call or escape anything, nor lift
+   content out of the flow to hide or cover the footer.
 
    Because the output contains no raw-text element, no comment and no `<`
    outside a tag, a browser tokenises it exactly as this function did:
-   what was checked is what runs. *)
+   what was checked is what runs. Every loop here is linear in its input:
+   the body is model output and may be large. *)
 
 const
-  { Lower-case names, space-delimited so InNameList can match whole words. }
-  SafeElements =
+  { Lower-case names, space-delimited so InNameList can match whole words.
+    `svg` is how SVG is entered; inside it only SvgElements apply, so no
+    HTML element can break out of it into a context this function did not
+    track. }
+  HtmlElements =
     ' a abbr address article aside b bdi bdo blockquote br caption cite' +
     ' code col colgroup data dd del details dfn div dl dt em figcaption' +
     ' figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i img ins kbd li' +
     ' main mark meter nav ol p pre progress q rp rt ruby s samp section' +
     ' small span strong sub summary sup table tbody td tfoot th thead time' +
-    ' tr u ul var wbr' +
-    { Inline SVG for charts -- shapes and text only. No <a>, <use>,
-      <image>, <foreignObject>, <animate>/<set> or <script>/<style>. }
-    ' svg g path rect circle ellipse line polyline polygon text tspan desc' +
-    ' defs lineargradient radialgradient stop ';
+    ' tr u ul var wbr svg ';
+
+  { Inline SVG for charts -- shapes, text and tooltips only. No <use>,
+    <image>, <foreignObject>, <animate>/<set> or <script>/<style>. }
+  SvgElements =
+    ' svg g path rect circle ellipse line polyline polygon text tspan' +
+    ' title desc defs lineargradient radialgradient stop a ';
+
+  { HTML void elements on HtmlElements: never pushed, never closed. }
+  VoidElements = ' br hr img wbr col ';
 
   (* Dropped together with everything up to their end tag. These are the
      elements a browser reads as raw text (or never shows), so their
-     content is not markup and must not be passed through as if it were. *)
+     content is not markup and must not be passed through as if it were.
+     `title` only outside <svg>: inside, it is a chart's tooltip. *)
   RawTextElements =
     ' script style iframe noembed noframes noscript xmp textarea title' +
     ' template plaintext ';
@@ -512,6 +530,54 @@ const
     ' text-anchor dominant-baseline font-size font-family font-weight' +
     ' offset stop-color stop-opacity gradientunits gradienttransform' +
     ' preserveaspectratio ';
+
+  { Deeper than this, start tags are dropped (their text kept): it bounds
+    the end-tag search, and a browser flattens such trees anyway. }
+  MaxOpenElements = 256;
+
+type
+  (* An output buffer that grows by doubling, so building the result is
+     linear however many pieces it is made of. *)
+  TSanBuf = record
+    S:   string;
+    Len: Integer;
+  end;
+
+procedure BufAdd(var B: TSanBuf; const Piece: string);
+var
+  N, Cap: Integer;
+begin
+  N := Length(Piece);
+  if N = 0 then Exit;
+  Cap := Length(B.S);
+  if B.Len + N > Cap then
+  begin
+    if Cap < 64 then Cap := 64;
+    while B.Len + N > Cap do Cap := Cap * 2;
+    SetLength(B.S, Cap);
+  end;
+  Move(Piece[1], B.S[B.Len + 1], N * SizeOf(Char));
+  Inc(B.Len, N);
+end;
+
+procedure BufAddChar(var B: TSanBuf; C: Char);
+var
+  Cap: Integer;
+begin
+  Cap := Length(B.S);
+  if B.Len + 1 > Cap then
+  begin
+    if Cap < 64 then Cap := 64 else Cap := Cap * 2;
+    SetLength(B.S, Cap);
+  end;
+  Inc(B.Len);
+  B.S[B.Len] := C;
+end;
+
+function BufText(const B: TSanBuf): string;
+begin
+  Result := Copy(B.S, 1, B.Len);
+end;
 
 function IsHtmlSpace(C: Char): Boolean;
 begin
@@ -540,18 +606,19 @@ type
 (* Tokenise one tag starting at S[P], the first character after `<` (or
    after `</`). Returns False when the input ends inside the tag -- the
    spec's eof-in-tag, where the browser emits nothing. NextPos is the
-   index after the closing `>`. *)
+   index after the closing `>`; Attrs holds AttrCount entries. *)
 function ScanTag(const S: string; P: Integer; out Name: string;
-  out Attrs: TSanAttrArray; out SelfClosing: Boolean;
+  out Attrs: TSanAttrArray; out AttrCount: Integer; out SelfClosing: Boolean;
   out NextPos: Integer): Boolean;
 var
-  N, Start_, K: Integer;
+  N, Start_: Integer;
   Quote: Char;
   A: TSanAttr;
 begin
   Result := False;
   N := Length(S);
   SetLength(Attrs, 0);
+  AttrCount := 0;
   SelfClosing := False;
   NextPos := N + 1;
 
@@ -618,19 +685,13 @@ begin
       end;
     end;
 
-    K := Length(Attrs);
-    SetLength(Attrs, K + 1);
-    Attrs[K] := A;
+    if AttrCount = Length(Attrs) then
+      SetLength(Attrs, 2 * AttrCount + 4);
+    Attrs[AttrCount] := A;
+    Inc(AttrCount);
   until False;
 end;
 
-(* A copy of an attribute value as the browser will act on it, reduced to
-   what the safety checks need: character references decoded (numeric with
-   or without `;`, and the named ones that spell URL punctuation), every
-   non-ASCII character and NUL turned into `_` so it can never pass for a
-   scheme letter or a delimiter, and ASCII lower-cased. A reference it
-   does not know stays as a literal `&`, which the checks treat as
-   suspect. *)
 function CheckChar(Code: Integer): Char;
 begin
   if (Code > 0) and (Code < 128) then
@@ -639,15 +700,23 @@ begin
     Result := '_';
 end;
 
+(* A copy of an attribute value as the browser will act on it, reduced to
+   what the safety checks need: character references decoded (numeric with
+   or without `;`, and the named ones that spell URL punctuation), every
+   non-ASCII character and NUL turned into `_` so it can never pass for a
+   scheme letter or a delimiter, and ASCII lower-cased. A reference it
+   does not know stays as a literal `&`, which the checks treat as
+   suspect. Decoding only shrinks, so the result fits in Length(V). *)
 function DecodeForCheck(const V: string): string;
 var
-  I, N, J, CP: Integer;
-  Hex, Big: Boolean;
+  I, N, J, K, CP: Integer;
+  Hex, Big, Digits: Boolean;
   Ref: string;
   C: Char;
 begin
-  Result := '';
   N := Length(V);
+  SetLength(Result, N);
+  K := 0;
   I := 1;
   while I <= N do
   begin
@@ -659,12 +728,12 @@ begin
       if Hex then Inc(J);
       CP := 0;
       Big := False;
-      Ref := '';
+      Digits := False;
       while (J <= N) and
             ((Hex and CharInSet(V[J], ['0'..'9', 'a'..'f', 'A'..'F'])) or
              ((not Hex) and CharInSet(V[J], ['0'..'9']))) do
       begin
-        Ref := Ref + V[J];
+        Digits := True;
         if not Big then
         begin
           if Hex then
@@ -675,15 +744,16 @@ begin
         end;
         Inc(J);
       end;
-      if Ref = '' then
+      if not Digits then
       begin
-        Result := Result + '&';       { "&#" with no digits is literal }
+        Inc(K);
+        Result[K] := '&';             { "&#" with no digits is literal }
         Inc(I);
         Continue;
       end;
       if (J <= N) and (V[J] = ';') then Inc(J);
-      if Big then Result := Result + '_'
-      else Result := Result + CheckChar(CP);
+      Inc(K);
+      if Big then Result[K] := '_' else Result[K] := CheckChar(CP);
       I := J;
       Continue;
     end;
@@ -693,7 +763,7 @@ begin
       J := I + 1;
       while (J <= N) and CharInSet(V[J], ['a'..'z', 'A'..'Z', '0'..'9']) do
         Inc(J);
-      if (J <= N) and (V[J] = ';') then
+      if (J <= N) and (V[J] = ';') and (J - I <= 12) then
       begin
         Ref := Copy(V, I + 1, J - I - 1);
         { Names are case-sensitive in HTML. }
@@ -716,22 +786,26 @@ begin
         else C := #0;
         if C <> #0 then
         begin
-          Result := Result + C;
+          Inc(K);
+          Result[K] := C;
           I := J + 1;
           Continue;
         end;
       end;
-      Result := Result + '&';
+      Inc(K);
+      Result[K] := '&';
       Inc(I);
       Continue;
     end;
 
+    Inc(K);
     if (Ord(C) >= 128) or (C = #0) then
-      Result := Result + '_'
+      Result[K] := '_'
     else
-      Result := Result + C;
+      Result[K] := C;
     Inc(I);
   end;
+  SetLength(Result, K);
   Result := LowerCase(Result);
 end;
 
@@ -745,15 +819,22 @@ end;
 function SafeURL(const V: string; AllowDataImage: Boolean): Boolean;
 var
   D, T, Scheme, Rest: string;
-  I, Cut: Integer;
+  I, K, First, Last, Cut: Integer;
 begin
   D := DecodeForCheck(V);
-  T := '';
+  SetLength(T, Length(D));
+  K := 0;
   for I := 1 to Length(D) do
     if not CharInSet(D[I], [#9, #10, #13]) then
-      T := T + D[I];
-  while (T <> '') and (T[1] <= ' ') do Delete(T, 1, 1);
-  while (T <> '') and (T[Length(T)] <= ' ') do Delete(T, Length(T), 1);
+    begin
+      Inc(K);
+      T[K] := D[I];
+    end;
+  First := 1;
+  while (First <= K) and (T[First] <= ' ') do Inc(First);
+  Last := K;
+  while (Last >= First) and (T[Last] <= ' ') do Dec(Last);
+  T := Copy(T, First, Last - First + 1);
 
   Cut := 0;
   for I := 1 to Length(T) do
@@ -782,14 +863,33 @@ begin
               HasPrefix(Rest, 'image/avif');
 end;
 
+(* One declaration of a style attribute, Prop and Value lower-cased with
+   all whitespace removed. False for the ones that take content out of
+   the flow or out of sight -- which is how a body would hide or cover the
+   page's sources footer -- and for negative margins, which pull it under
+   the body. *)
+function SafeDeclaration(const Prop, Value: string): Boolean;
+begin
+  Result := not ((Prop = 'position') or (Prop = 'z-index') or
+                 (Prop = 'transform') or (Prop = 'translate') or
+                 (Prop = 'rotate') or (Prop = 'scale') or
+                 (Prop = 'inset') or (Prop = 'visibility') or
+                 (Prop = 'content-visibility') or (Prop = 'zoom') or
+                 ((Prop = 'display') and (Value = 'none')) or
+                 (HasPrefix(Prop, 'overflow') and (Value = 'visible')) or
+                 (HasPrefix(Prop, 'margin') and (Pos('-', Value) > 0)));
+end;
+
 (* Is V safe as a style attribute? Pages are script-free and offline, so a
    declaration has no business importing, calling, binding or escaping:
    no url(), expression(), @import, behavior, -moz-binding, javascript:,
    CSS escapes or comments (which could split a banned word), and no
-   undecoded `&`. Colour, size, alignment and the like pass. *)
+   undecoded `&`. Each declaration must also pass SafeDeclaration. Colour,
+   size, alignment and the like pass. *)
 function SafeStyle(const V: string): Boolean;
 var
-  D: string;
+  D, Decl: string;
+  I, Start_, Colon, K: Integer;
 begin
   D := DecodeForCheck(V);
   Result := (Pos('&', D) = 0) and (Pos('\', D) = 0) and (Pos('/*', D) = 0) and
@@ -797,6 +897,57 @@ begin
             (Pos('@import', D) = 0) and (Pos('behavior', D) = 0) and
             (Pos('binding', D) = 0) and (Pos('javascript', D) = 0) and
             (Pos('vbscript', D) = 0) and (Pos('image-set', D) = 0);
+  if not Result then Exit;
+
+  { Strip whitespace once, then walk the declarations. }
+  SetLength(Decl, Length(D));
+  K := 0;
+  for I := 1 to Length(D) do
+    if not IsHtmlSpace(D[I]) then
+    begin
+      Inc(K);
+      Decl[K] := D[I];
+    end;
+  SetLength(Decl, K);
+  D := Decl + ';';
+  Start_ := 1;
+  for I := 1 to Length(D) do
+    if D[I] = ';' then
+    begin
+      Decl := Copy(D, Start_, I - Start_);
+      Start_ := I + 1;
+      if Decl = '' then Continue;
+      Colon := Pos(':', Decl);
+      if Colon = 0 then Continue;
+      if not SafeDeclaration(Copy(Decl, 1, Colon - 1),
+                             Copy(Decl, Colon + 1, MaxInt)) then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end;
+end;
+
+(* A rel that names `opener` gives the page a citation opens a handle back
+   on this one; links open without it. *)
+function SafeRel(const V: string): Boolean;
+var
+  D: string;
+  I, Start_: Integer;
+begin
+  Result := True;
+  D := DecodeForCheck(V) + ' ';
+  Start_ := 1;
+  for I := 1 to Length(D) do
+    if IsHtmlSpace(D[I]) then
+    begin
+      if Copy(D, Start_, I - Start_) = 'opener' then
+      begin
+        Result := False;
+        Exit;
+      end;
+      Start_ := I + 1;
+    end;
 end;
 
 function IsAriaName(const Name: string): Boolean;
@@ -822,38 +973,58 @@ begin
   else if A.Name = 'src' then
     Result := SafeURL(A.Value, True)
   else if A.Name = 'style' then
-    Result := SafeStyle(A.Value);
+    Result := SafeStyle(A.Value)
+  else if A.Name = 'rel' then
+    Result := SafeRel(A.Value);
 end;
 
-function SerializeTag(const Name: string; const Attrs: TSanAttrArray;
-  SelfClosing: Boolean): string;
+procedure SerializeTag(var B: TSanBuf; const Name: string;
+  const Attrs: TSanAttrArray; AttrCount: Integer; SelfClosing: Boolean);
 var
   I: Integer;
 begin
-  Result := '<' + Name;
-  for I := 0 to High(Attrs) do
+  BufAddChar(B, '<');
+  BufAdd(B, Name);
+  for I := 0 to AttrCount - 1 do
     if KeepAttribute(Attrs[I]) then
     begin
-      Result := Result + ' ' + Attrs[I].Name;
+      BufAddChar(B, ' ');
+      BufAdd(B, Attrs[I].Name);
       if Attrs[I].HasValue then
-        Result := Result + '="' +
-          StringReplace(Attrs[I].Value, '"', '&quot;', [rfReplaceAll]) + '"';
+      begin
+        BufAdd(B, '="');
+        BufAdd(B, StringReplace(Attrs[I].Value, '"', '&quot;', [rfReplaceAll]));
+        BufAddChar(B, '"');
+      end;
     end;
-  if SelfClosing then Result := Result + ' /';
-  Result := Result + '>';
+  if SelfClosing then BufAdd(B, ' /');
+  BufAddChar(B, '>');
 end;
 
-{ Index just past `>` of the first `-->`/`--!>` at or after From, or past
-  the end. }
+(* Index just past the end of a comment whose text starts at From: the
+   first `--` followed by `>` or `!>`, or past the end of input. One
+   forward search for `--`, so a body of many comments is linear. *)
 function CommentEnd(const S: string; From: Integer): Integer;
 var
-  A, B: Integer;
+  J, N: Integer;
 begin
-  A := PosEx('-->', S, From);
-  B := PosEx('--!>', S, From);
-  if (A = 0) and (B = 0) then Result := Length(S) + 1
-  else if (B = 0) or ((A > 0) and (A < B)) then Result := A + 3
-  else Result := B + 4;
+  N := Length(S);
+  J := PosEx('--', S, From);
+  while J > 0 do
+  begin
+    if (J + 2 <= N) and (S[J + 2] = '>') then
+    begin
+      Result := J + 3;
+      Exit;
+    end;
+    if (J + 3 <= N) and (S[J + 2] = '!') and (S[J + 3] = '>') then
+    begin
+      Result := J + 4;
+      Exit;
+    end;
+    J := PosEx('--', S, J + 1);
+  end;
+  Result := N + 1;
 end;
 
 { Index just past the first `>` at or after From, or past the end. }
@@ -866,16 +1037,36 @@ end;
 function SanitizeBodyHTML(const S: string): string;
 var
   Src, Lower_, Name: string;
-  N, I, J, Next_: Integer;
+  N, I, J, K, Next_, AttrCount, Depth, SvgDepth: Integer;
   Attrs: TSanAttrArray;
-  SelfClosing: Boolean;
+  Open_: array of string;
+  SelfClosing, InSvg: Boolean;
+  Out_: TSanBuf;
+
+  procedure CloseTo(Level: Integer);
+  { Close the open elements above Level (0 closes them all). }
+  begin
+    while Depth > Level do
+    begin
+      BufAdd(Out_, '</');
+      BufAdd(Out_, Open_[Depth - 1]);
+      BufAddChar(Out_, '>');
+      if Open_[Depth - 1] = 'svg' then Dec(SvgDepth);
+      Dec(Depth);
+    end;
+  end;
+
 begin
-  Result := '';
   { NUL is gone before anything looks at the input, so what is checked and
     what is written are the same characters. }
   Src := StringReplace(S, #0, '', [rfReplaceAll]);
   Lower_ := LowerCase(Src);   { ASCII-only, so indices line up with Src }
   N := Length(Src);
+  Out_.S := '';
+  Out_.Len := 0;
+  SetLength(Open_, MaxOpenElements);
+  Depth := 0;
+  SvgDepth := 0;
   I := 1;
   while I <= N do
   begin
@@ -883,14 +1074,14 @@ begin
     begin
       J := I;
       while (J <= N) and (Src[J] <> '<') do Inc(J);
-      Result := Result + Copy(Src, I, J - I);
+      BufAdd(Out_, Copy(Src, I, J - I));
       I := J;
       Continue;
     end;
 
     if I = N then
     begin
-      Result := Result + '&lt;';
+      BufAdd(Out_, '&lt;');
       Break;
     end;
 
@@ -923,7 +1114,7 @@ begin
     begin
       if I + 2 > N then
       begin
-        Result := Result + '&lt;/';
+        BufAdd(Out_, '&lt;/');
         Break;
       end;
       if Src[I + 2] = '>' then
@@ -936,9 +1127,14 @@ begin
         I := BogusEnd(Src, I + 2);
         Continue;
       end;
-      if not ScanTag(Src, I + 2, Name, Attrs, SelfClosing, Next_) then Break;
-      if InNameList(SafeElements, Name) then
-        Result := Result + '</' + Name + '>';
+      if not ScanTag(Src, I + 2, Name, Attrs, AttrCount, SelfClosing,
+                     Next_) then
+        Break;
+      { Close the innermost open element of that name, and everything
+        opened inside it. Not open: a stray end tag, dropped. }
+      K := Depth - 1;
+      while (K >= 0) and (Open_[K] <> Name) do Dec(K);
+      if K >= 0 then CloseTo(K);
       I := Next_;
       Continue;
     end;
@@ -946,14 +1142,18 @@ begin
     if not IsAsciiAlpha(Src[I + 1]) then
     begin
       { A `<` that starts no tag is text -- written escaped. }
-      Result := Result + '&lt;';
+      BufAdd(Out_, '&lt;');
       Inc(I);
       Continue;
     end;
 
-    if not ScanTag(Src, I + 1, Name, Attrs, SelfClosing, Next_) then Break;
+    if not ScanTag(Src, I + 1, Name, Attrs, AttrCount, SelfClosing,
+                   Next_) then
+      Break;
+    InSvg := SvgDepth > 0;
 
-    if InNameList(RawTextElements, Name) then
+    if InNameList(RawTextElements, Name) and
+       not (InSvg and ((Name = 'title') or (Name = 'desc'))) then
     begin
       { Skip to the matching end tag: `</name` followed by a character that
         ends a tag name. No end tag drops the rest -- the browser would have
@@ -967,30 +1167,65 @@ begin
            (Src[I] = '>') then
           Break;
       until False;
-      if (J = 0) or not ScanTag(Src, J + 2, Name, Attrs, SelfClosing, Next_) then
+      if (J = 0) or not ScanTag(Src, J + 2, Name, Attrs, AttrCount,
+                                SelfClosing, Next_) then
         Break;
       I := Next_;
       Continue;
     end;
 
-    if InNameList(SafeElements, Name) then
-      Result := Result + SerializeTag(Name, Attrs, SelfClosing);
     I := Next_;
+    if InSvg then
+    begin
+      if not InNameList(SvgElements, Name) then Continue;
+      if SelfClosing then
+      begin
+        { Honoured in SVG: a whole element, nothing left open. }
+        SerializeTag(Out_, Name, Attrs, AttrCount, True);
+        Continue;
+      end;
+    end
+    else
+    begin
+      if not InNameList(HtmlElements, Name) then Continue;
+      if InNameList(VoidElements, Name) then
+      begin
+        SerializeTag(Out_, Name, Attrs, AttrCount, False);
+        Continue;
+      end;
+      { `/>` on an HTML element is ignored by the browser: it stays open,
+        so it is written plainly and tracked as open. }
+      if SelfClosing and (Name = 'svg') then
+      begin
+        SerializeTag(Out_, Name, Attrs, AttrCount, False);
+        BufAdd(Out_, '</svg>');
+        Continue;
+      end;
+    end;
+    if Depth >= MaxOpenElements then Continue;
+    SerializeTag(Out_, Name, Attrs, AttrCount, False);
+    Open_[Depth] := Name;
+    Inc(Depth);
+    if Name = 'svg' then Inc(SvgDepth);
   end;
+  CloseTo(0);
+  Result := BufText(Out_);
 end;
 
-(* Run the sanitiser again over the body region of a rendered page: from
-   the shell's `<div class="pg-body">` (the first one -- the head above it
-   is all escaped text) to its `<div class="pg-src">` footer (the LAST one,
-   since a sanitised body may itself contain that markup). A document
-   without both is sanitised whole, which loses its styling but keeps it
-   inert. *)
+(* Run the sanitiser again over the body of a rendered page: from just
+   after the shell's `<div class="pg-body">` (the first one -- the head
+   above it is all escaped text) to the `</div>` that closes it, the last
+   one before the `<div class="pg-src">` footer (the LAST footer marker,
+   since a sanitised body may itself contain that markup). The shell's own
+   `</div>` stays outside, so the body's balancing cannot spend it. A
+   document without that shape is sanitised whole, which loses its styling
+   but keeps it inert. *)
 function ResanitizeRenderedPage(const Doc: string): string;
 const
   BodyMark = '<div class="pg-body">';
   SrcMark  = '<div class="pg-src">';
 var
-  B, F, K: Integer;
+  B, F, E, K: Integer;
 begin
   B := Pos(BodyMark, Doc);
   F := 0;
@@ -1000,14 +1235,24 @@ begin
     F := K;
     K := PosEx(SrcMark, Doc, K + 1);
   end;
-  if (B = 0) or (F <= B) then
+  E := 0;
+  if (B > 0) and (F > B) then
+  begin
+    K := PosEx('</div>', Doc, B);
+    while (K > 0) and (K < F) do
+    begin
+      E := K;
+      K := PosEx('</div>', Doc, K + 1);
+    end;
+  end;
+  if (B = 0) or (E = 0) then
   begin
     Result := SanitizeBodyHTML(Doc);
     Exit;
   end;
   B := B + Length(BodyMark);
-  Result := Copy(Doc, 1, B - 1) + SanitizeBodyHTML(Copy(Doc, B, F - B)) +
-            Copy(Doc, F, MaxInt);
+  Result := Copy(Doc, 1, B - 1) + SanitizeBodyHTML(Copy(Doc, B, E - B)) +
+            Copy(Doc, E, MaxInt);
 end;
 
 { --------------------------------------------------------------- renderer -- }

@@ -9141,8 +9141,14 @@ function openBrowser(pageId, initialQuery, initialKind) {
   bar.appendChild(q); bar.appendChild(go); bar.appendChild(deep); bar.appendChild(mk);
   w.body.appendChild(bar);
 
+  /* A page runs no script (its CSP says script-src 'none' and sandboxes it
+     again), so popups are the only thing added here: a citation is a
+     target="_blank" link, and the site it opens must not inherit the
+     sandbox. Links open without an opener (the sanitiser drops
+     rel="opener"), so the cited site gets no handle on this frame. */
   const frame = el("iframe", "app");
-  frame.setAttribute("sandbox", "allow-same-origin");
+  frame.setAttribute("sandbox",
+    "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   frame.style.height = "calc(100% - 30px)";
   w.body.appendChild(frame);
 

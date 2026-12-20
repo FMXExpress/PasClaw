@@ -914,7 +914,7 @@ type
   end;
 
 const
-  SanBenign: array[0..15] of TSanCase = (
+  SanBenign: array[0..19] of TSanCase = (
     (Name: 'plain attributes';
      Input: '<p class="note" title="Go on">Hello</p>';
      Want: '<p class="note" title="Go on">Hello</p>'),
@@ -958,7 +958,7 @@ const
      Input: '<ol start=3><li>a</li></ol><pre><code>x &amp;&amp; y</code><' +
       '/pre><br/>';
      Want: '<ol start="3"><li>a</li></ol><pre><code>x &amp;&amp; y</code' +
-      '></pre><br />'),
+      '></pre><br>'),
     (Name: 'inline svg chart';
      Input: '<svg viewBox="0 0 10 10" role="img" aria-label="bar"><rect x' +
       '=1 y=1 width=8 height=8 fill="#c00"/><text x="5" y="5">t</te' +
@@ -978,9 +978,29 @@ const
      Want: '<p>x</p>'),
     (Name: 'details';
      Input: '<details open><summary>More</summary>body</details>';
-     Want: '<details open><summary>More</summary>body</details>'));
+     Want: '<details open><summary>More</summary>body</details>'),
+    (Name: 'svg tooltips and description';
+     Input: '<svg viewBox="0 0 4 4"><title>Revenue</title><desc>By quarte' +
+      'r</desc><rect width=1 height=3><title>Q1: 3</title></rect></' +
+      'svg>';
+     Want: '<svg viewbox="0 0 4 4"><title>Revenue</title><desc>By quarte' +
+      'r</desc><rect width="1" height="3"><title>Q1: 3</title></rec' +
+      't></svg>'),
+    (Name: 'harmless style declarations';
+     Input: '<p style="color:#333; text-align:center; margin:0 0 1em">c</' +
+      'p>';
+     Want: '<p style="color:#333; text-align:center; margin:0 0 1em">c</' +
+      'p>'),
+    (Name: 'noopener kept';
+     Input: '<a href="https://x.example/" target=_blank rel="noopener nor' +
+      'eferrer">t</a>';
+     Want: '<a href="https://x.example/" target="_blank" rel="noopener n' +
+      'oreferrer">t</a>'),
+    (Name: 'self-closed svg';
+     Input: '<p>a<svg/>b</p>';
+     Want: '<p>a<svg></svg>b</p>'));
 
-  SanBypass: array[0..59] of TSanCase = (
+  SanBypass: array[0..73] of TSanCase = (
     (Name: 'slash after tag name';
      Input: '<img/onerror=window.__x=1 src=x>';
      Want: '<img src="x">'),
@@ -989,7 +1009,7 @@ const
      Want: '<img src="x/">'),
     (Name: 'svg slash onload';
      Input: '<svg/onload=window.__x=1>';
-     Want: '<svg>'),
+     Want: '<svg></svg>'),
     (Name: 'no separator after quoted value';
      Input: '<img src="x"onerror="window.__x=1">';
      Want: '<img src="x">'),
@@ -1144,10 +1164,10 @@ const
      Want: '<p>a</p>'),
     (Name: 'unclosed tag';
      Input: '<p>ok<img src=x onerror=window.__x=1';
-     Want: '<p>ok'),
+     Want: '<p>ok</p>'),
     (Name: 'unterminated quote';
      Input: '<p>ok<img src=x onerror="window.__x=1>';
-     Want: '<p>ok'),
+     Want: '<p>ok</p>'),
     (Name: 'nested script name';
      Input: '<scr<script>ipt>window.__x=1</scr</script>ipt>';
      Want: 'ipt>window.__x=1ipt>'),
@@ -1170,7 +1190,52 @@ const
     (Name: 'svg style mXSS';
      Input: '<svg></p><style><a id="</style><img src=1 onerror=window.__x' +
       '=1>">';
-     Want: '<svg></p><img src="1">">'),
+     Want: '<svg>"></svg>'),
+    (Name: 'unclosed div swallowing the footer';
+     Input: '<div style="display:none"><div><p>x';
+     Want: '<div><div><p>x</p></div></div>'),
+    (Name: 'unclosed table cell';
+     Input: '<table><tr><td>x';
+     Want: '<table><tr><td>x</td></tr></table>'),
+    (Name: 'unclosed details';
+     Input: '<details><summary>s</summary>hidden';
+     Want: '<details><summary>s</summary>hidden</details>'),
+    (Name: 'fixed overlay';
+     Input: '<div style="position:fixed;inset:0;z-index:99;background:#ff' +
+      'f">cover</div>';
+     Want: '<div>cover</div>'),
+    (Name: 'absolute overlay';
+     Input: '<div style="position: absolute; top:0">cover</div>';
+     Want: '<div>cover</div>'),
+    (Name: 'transform over the footer';
+     Input: '<div style="transform:translateY(200px)">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'negative margin';
+     Input: '<div style="margin-bottom:-400px">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'visibility hidden';
+     Input: '<div style="visibility:hidden">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'svg overflow visible';
+     Input: '<svg style="overflow:visible"><rect width=9 height=9 /></svg' +
+      '>';
+     Want: '<svg><rect width="9" height="9" /></svg>'),
+    (Name: 'stray end tags';
+     Input: '</div></td></table></svg><p>x</p>';
+     Want: '<p>x</p>'),
+    (Name: 'misnested formatting';
+     Input: '<b><i>x</b>y</i>';
+     Want: '<b><i>x</i></b>y'),
+    (Name: 'title outside svg is dropped';
+     Input: '<title>T</title><p>x</p>';
+     Want: '<p>x</p>'),
+    (Name: 'html inside svg';
+     Input: '<svg><p>x</p><img src=x onerror=window.__x=1></svg>';
+     Want: '<svg>x</svg>'),
+    (Name: 'rel opener';
+     Input: '<a href="https://x.example/" target=_blank rel="opener">t</a' +
+      '>';
+     Want: '<a href="https://x.example/" target="_blank">t</a>'),
     (Name: 'processing instruction';
      Input: '<?xml version="1.0"?><p>x</p>';
      Want: '<p>x</p>'));
@@ -1228,13 +1293,51 @@ procedure TestPageSanitizer;
 var
   I: Integer;
   Sources: TPageSourceArray;
-  PageId, Path, Doc, Err: string;
+  PageId, Path, Doc, Err, Big, Got: string;
   R: TDesktopResponse;
+  T0: QWord;
 begin
   for I := Low(SanBenign) to High(SanBenign) do
     CheckSanCase(SanBenign[I], 'keeps');
   for I := Low(SanBypass) to High(SanBypass) do
     CheckSanCase(SanBypass[I], 'neutralises');
+
+  (* The body is model output and can be large, so the sanitiser must be
+     linear. Each of these took seconds to minutes when a loop rescanned
+     the input; the bound is generous so a slow machine does not flake. *)
+  Big := '';
+  for I := 1 to 55000 do Big := Big + '<p>x<!-- c --></p>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'a 1 MB body of comments sanitises in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+  ExpectTrue(Length(Got) = 55000 * Length('<p>x</p>'),
+             'and every comment is gone');
+
+  Big := '<a href="' + StringOfChar(' ', 1000000) + 'x">t</a>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'a URL padded with 1M spaces is checked in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+
+  Big := '<p';
+  for I := 1 to 50000 do Big := Big + ' a' + IntToStr(I) + '=1';
+  Big := Big + ' class="k">x</p>' + StringOfChar('<', 200000) +
+         StringOfChar('&', 200000);
+  for I := 1 to 20000 do Big := Big + '<div><span>';
+  for I := 1 to 20000 do Big := Big + '</b>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'many attributes, bare < and &, deep nesting and stray end ' +
+             'tags sanitise in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+  ExpectTrue(Pos('<p class="k">x</p>', Got) = 1,
+             'only the allowlisted attribute of 50000 survives');
+  ExpectTrue(Copy(Got, Length(Got) - 5, 6) = '</div>',
+             'nesting past the cap is still closed at the end');
 
   (* Promotion sanitises again. The app a page becomes may run inline
      script, so a page stored by an older, weaker sanitiser must not carry
