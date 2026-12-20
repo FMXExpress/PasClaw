@@ -240,12 +240,16 @@ def main():
             fail("back to automatic: %d %r" % (code, st))
 
         # -- a key saved from a client works at once ------------------------
+        # on Automatic, a new key saved without an engine chooses replicate
+        # (Automatic itself is the Darian voice, whatever keys there are)
         code, st = js(b, "POST", "/v1/tts/config", {"replicate_api_key": "r8_cfgkey_q7", "voice": "Deep_Voice_Man"})
         if code != 200 or st.get("available") is not True or st.get("engine") != "replicate" \
+                or st.get("setting") != "replicate" or st.get("automatic") != "darian" \
                 or st.get("key_source") != "config.json" or st.get("voice") != "Deep_Voice_Man":
             fail("saving the key: %d %r" % (code, st))
         disk = json.load(open(os.path.join(home, "config.json")))
-        if disk.get("tts", {}).get("replicate_api_key") != "r8_cfgkey_q7" or disk["tts"].get("voice") != "Deep_Voice_Man":
+        if disk.get("tts", {}).get("replicate_api_key") != "r8_cfgkey_q7" or disk["tts"].get("voice") != "Deep_Voice_Man" \
+                or disk["tts"].get("engine") != "replicate":
             fail("config.json after saving: %r" % disk.get("tts"))
         code, cfg = js(b, "GET", "/v1/config")
         shown = (cfg.get("tts") or {}).get("replicate_api_key", "")
@@ -329,9 +333,9 @@ def main():
             fail("dictating while off should be a plain 503: %d %r" % (code, j))
         js(b, "POST", "/v1/stt/config", {"engine": "auto"})
         code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
-        if code != 200 or st.get("available") is not True or st.get("voice") != "Deep_Voice_Man" \
-                or st.get("has_key") is not True:
-            fail("engine auto again (voice and key kept): %d %r" % (code, st))
+        if code != 200 or st.get("available") is not True or st.get("replicate_voice") != "Deep_Voice_Man" \
+                or st.get("has_key") is not True or st.get("engine") != "darian" or st.get("sends_to") != "":
+            fail("engine auto again (voice and key kept, and Automatic is darian): %d %r" % (code, st))
         # the Windows voices: accepted as a setting anywhere, and on a PasClaw
         # that is not on Windows the status and the route say there are none
         if os.name != "nt":
@@ -346,7 +350,7 @@ def main():
             if code != 503 or "Windows voices" not in j.get("error", "") or len(posts()) != n:
                 fail("speaking with engine windows off Windows: %d %r" % (code, j))
             code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto"})
-            if code != 200 or st.get("engine") != "replicate":
+            if code != 200 or st.get("engine") != "darian":
                 fail("back to automatic: %d %r" % (code, st))
             print("  ok: engine windows is saved anywhere; off Windows it says there are no such voices, and nothing is called")
         code, j = js(b, "POST", "/v1/tts/config", {"engine": "piper"})
@@ -356,25 +360,42 @@ def main():
         if code != 400 or len(posts()) != n:
             fail("empty text: %d %r" % (code, j))
         # the masked value sent back keeps the key
+        # (and, being no new key, it leaves Automatic as it is)
         code, st = js(b, "POST", "/v1/tts/config", {"replicate_api_key": shown, "voice": ""})
         disk = json.load(open(os.path.join(home, "config.json")))
         if code != 200 or disk.get("tts", {}).get("replicate_api_key") != "r8_cfgkey_q7" \
-                or st.get("voice") != "Wise_Woman":
+                or st.get("replicate_voice") != "Wise_Woman" or st.get("setting") != "" or st.get("engine") != "darian":
             fail("the masked key sent back: %d %r disk=%r" % (code, st, disk.get("tts")))
+        # a request that names Automatic is taken as it says, key or not
+        code, st = js(b, "POST", "/v1/tts/config", {"engine": "auto", "replicate_api_key": "r8_cfgkey_q7"})
+        if code != 200 or st.get("setting") != "" or st.get("engine") != "darian":
+            fail("engine auto named with a key: %d %r" % (code, st))
         print("  ok: off stops it, auto restores it, bad engine and empty text are 400s, masked key is kept")
         gw.stop()
 
         # -- key from the environment ---------------------------------------
         gw2 = Gateway(binary, home2, REPLICATE_API_BASE=fake, REPLICATE_API_TOKEN="r8_envkey_q7")
+        # a key in the environment alone does not send Automatic to the cloud
         code, st = js(gw2.base, "GET", "/v1/tts")
-        if code != 200 or st.get("available") is not True or st.get("key_source") != "env:REPLICATE_API_TOKEN":
+        if code != 200 or st.get("available") is not True or st.get("key_source") != "env:REPLICATE_API_TOKEN" \
+                or st.get("engine") != "darian" or st.get("sends_to") != "":
             fail("status with the key in the environment: %d %r" % (code, st))
+        n2 = len(posts())
+        code, ctype, raw = call(gw2.base, "POST", "/v1/tts", {"text": "From the environment."})
+        if code != 200 or not ctype.startswith("audio/wav") or len(posts()) != n2:
+            fail("Automatic with the environment's key should be darian, with no call: %d %s" % (code, ctype))
+        if "tts" in json.load(open(os.path.join(home2, "config.json"))):
+            fail("the environment's key was written to config.json")
+        # chosen, Replicate speaks with it
+        code, st = js(gw2.base, "POST", "/v1/tts/config", {"engine": "replicate"})
+        if code != 200 or st.get("engine") != "replicate" or st.get("key_source") != "env:REPLICATE_API_TOKEN":
+            fail("choosing replicate with the key in the environment: %d %r" % (code, st))
         code, ctype, raw = call(gw2.base, "POST", "/v1/tts", {"text": "From the environment."})
         if code != 200 or raw != AUDIO or posts()[-1][2] != "Bearer r8_envkey_q7":
             fail("speaking with the environment's key: %d" % code)
-        if "tts" in json.load(open(os.path.join(home2, "config.json"))):
+        if "replicate_api_key" in json.load(open(os.path.join(home2, "config.json"))).get("tts", {}):
             fail("the environment's key was written to config.json")
-        print("  ok: REPLICATE_API_TOKEN alone works and is not written to config.json")
+        print("  ok: REPLICATE_API_TOKEN alone leaves Automatic on darian; chosen, Replicate uses it, and it is not written to config.json")
         print("OK")
     finally:
         for g in (gw, gw2):
