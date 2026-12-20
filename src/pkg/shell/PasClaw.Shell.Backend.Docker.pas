@@ -382,7 +382,7 @@ begin
   for i := 1 to Length(SessionId) do
   begin
     c := SessionId[i];
-    if (c in ['a'..'z', 'A'..'Z', '0'..'9', '_', '.', '-']) then
+    if CharInSet(c, ['a'..'z', 'A'..'Z', '0'..'9', '_', '.', '-']) then
       Safe := Safe + c
     else
       Safe := Safe + '_';

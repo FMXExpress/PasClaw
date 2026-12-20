@@ -639,7 +639,7 @@ begin
   Result := False;
   if Copy(S, 1, 9) <> 'workspace' then Exit;
   for I := 10 to Length(S) do
-    if not (S[I] in ['0'..'9']) then Exit;
+    if not CharInSet(S[I], ['0'..'9']) then Exit;
   Result := True;
 end;
 

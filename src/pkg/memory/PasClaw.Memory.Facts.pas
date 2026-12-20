@@ -695,7 +695,7 @@ begin
   SetLength(Terms, 0);
   Cur := '';
   for i := 1 to Length(Query) do
-    if (Query[i] in ['a'..'z','A'..'Z','0'..'9']) or (Ord(Query[i]) >= $80) then
+    if CharInSet(Query[i], ['a'..'z','A'..'Z','0'..'9']) or (Ord(Query[i]) >= $80) then
       Cur := Cur + Query[i]
     else begin AddTerm(Cur); Cur := ''; end;
   AddTerm(Cur);

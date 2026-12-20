@@ -62,7 +62,7 @@ var
 begin
   Result := S <> '';
   for I := 1 to Length(S) do
-    if not (S[I] in ['a'..'z', '0'..'9', '-']) then Exit(False);
+    if not CharInSet(S[I], ['a'..'z', '0'..'9', '-']) then Exit(False);
 end;
 
 function SnapshotsRoot(const Project: string): string;
@@ -80,7 +80,7 @@ begin
   Result := (Length(S) >= 2) and (UpCase(S[1]) = Prefix);
   if not Result then Exit;
   for I := 2 to Length(S) do
-    if not (S[I] in ['0'..'9']) then Exit(False);
+    if not CharInSet(S[I], ['0'..'9']) then Exit(False);
 end;
 
 function SnapshotDir(const Project, TaskId, SnapId: string): string;

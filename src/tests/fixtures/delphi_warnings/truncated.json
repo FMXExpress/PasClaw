@@ -1,0 +1,1 @@
+{"job_id":"00000000-0000-0000-0000-000000000001","status":"succeeded","done":true,"project_file":"src/pasclaw/PasClaw.dproj","platform":"Win64","config":"Release","exit_code":0,"error_count":0,"warning_count":2,"lines":["src\\pkg\\tools\\PasClaw.Tools.KB.pas(230): warning W1000: Symbol 'Time' is deprecated"]}

@@ -230,7 +230,7 @@ begin
     else if InDq then
     begin
       if S[i] = '"' then InDq := False
-      else if (S[i] = '\') and (i < Length(S)) and (S[i + 1] in ['"', '\']) then
+      else if (S[i] = '\') and (i < Length(S)) and CharInSet(S[i + 1], ['"', '\']) then
       begin
         Cur := Cur + S[i + 1];
         Inc(i);
@@ -269,7 +269,7 @@ begin
   Result := Pos('$ARGUMENTS', Template) > 0;
   if Result then Exit;
   for i := 1 to Length(Template) - 1 do
-    if (Template[i] = '$') and (Template[i + 1] in ['0'..'9']) then Exit(True);
+    if (Template[i] = '$') and CharInSet(Template[i + 1], ['0'..'9']) then Exit(True);
 end;
 
 { The highest $1..$9 the template uses: that one absorbs the rest. }
@@ -279,7 +279,7 @@ var
 begin
   Result := 0;
   for i := 1 to Length(Template) - 1 do
-    if (Template[i] = '$') and (Template[i + 1] in ['1'..'9']) then
+    if (Template[i] = '$') and CharInSet(Template[i + 1], ['1'..'9']) then
       if Ord(Template[i + 1]) - Ord('0') > Result then Result := Ord(Template[i + 1]) - Ord('0');
 end;
 
@@ -303,7 +303,7 @@ begin
     Len := 10;
     Exit(True);
   end;
-  if (i >= Length(Template)) or not (Template[i + 1] in ['0'..'9']) then Exit;
+  if (i >= Length(Template)) or not CharInSet(Template[i + 1], ['0'..'9']) then Exit;
   N := Ord(Template[i + 1]) - Ord('0');
   if N = 0 then Value := Arguments
   else if N <= Length(Toks) then

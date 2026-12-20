@@ -137,12 +137,12 @@ begin
   if Copy(S, 1, Length(W)) <> W then Exit;
   if Length(S) = Length(W) then Exit(True);
   C := S[Length(W) + 1];
-  Result := not (C in ['a'..'z', 'A'..'Z', '0'..'9', '_']);
+  Result := not CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '_']);
 end;
 
 function IsIdentChar(C: Char): Boolean;
 begin
-  Result := C in ['a'..'z', 'A'..'Z', '0'..'9', '_'];
+  Result := CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '_']);
 end;
 
 { The identifier (dots allowed: Owner.Method) at the start of S, after
@@ -213,7 +213,7 @@ var
     Y: string;
   begin
     Y := Trim(X);
-    while (Y <> '') and (Y[1] in ['*', '/', '#', '!']) do Y := TrimLeft(Copy(Y, 2, MaxInt));
+    while (Y <> '') and CharInSet(Y[1], ['*', '/', '#', '!']) do Y := TrimLeft(Copy(Y, 2, MaxInt));
     Result := Y;
   end;
 

@@ -681,7 +681,7 @@ begin
   S := Trim(P);
   S := Trim(Copy(S, Pos(' ', S) + 1, MaxInt));
   I := 1;
-  while (I <= Length(S)) and (S[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.']) do Inc(I);
+  while (I <= Length(S)) and CharInSet(S[I], ['A'..'Z', 'a'..'z', '0'..'9', '_', '.']) do Inc(I);
   Result := Copy(S, 1, I - 1);
 end;
 

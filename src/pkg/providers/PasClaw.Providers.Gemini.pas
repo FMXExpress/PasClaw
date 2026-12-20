@@ -269,7 +269,7 @@ begin
   while P > 0 do
   begin
     Q := P + Length(Needle);
-    while (Q <= Length(Body)) and (Body[Q] in [' ', #9, #10, #13, ':']) do Inc(Q);
+    while (Q <= Length(Body)) and CharInSet(Body[Q], [' ', #9, #10, #13, ':']) do Inc(Q);
     if (Q <= Length(Body)) and (Body[Q] = '"') then
     begin
       Start := Q + 1;
