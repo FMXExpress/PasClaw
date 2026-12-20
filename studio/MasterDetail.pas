@@ -2147,6 +2147,10 @@ var
     same blue as what the style book paints. }
   UI_ACCENT_INK: TAlphaColor   = $FF7EAAFF;
   UI_SOLID_INK: TAlphaColor    = $FF2A66DD;
+  { the solid accent under the pointer (--accent-solid-hover) and held down
+    (the web has no :active; one step past the hover, darker) }
+  UI_SOLID_HOVER: TAlphaColor  = $FF3170E6;
+  UI_SOLID_PRESS: TAlphaColor  = $FF2459C4;
 
 type
   TWinSecurityAttributes = record
@@ -3466,6 +3470,8 @@ begin
     UI_COMPOSER_BORDER := $FF3A4150;
     UI_ACCENT_INK      := $FF7EAAFF;
     UI_SOLID_INK       := $FF2A66DD;
+    UI_SOLID_HOVER     := $FF3170E6;
+    UI_SOLID_PRESS     := $FF2459C4;
   end
   else
   begin
@@ -3479,6 +3485,8 @@ begin
     UI_COMPOSER_BORDER := $FFC5CAD4;
     UI_ACCENT_INK      := $FF1D55C4;
     UI_SOLID_INK       := $FF2563EB;
+    UI_SOLID_HOVER     := $FF1D55D0;
+    UI_SOLID_PRESS     := $FF1A4AB8;
   end;
 
   if FDarkStyleEnabled then
@@ -37435,18 +37443,63 @@ begin
 end;
 
 procedure TMasterDetailForm.PaintSendButton;
-(* Send is the web's button.primary: the solid accent with white text. FMX
-   draws a button from the style book's 'background' rectangle, so the fill
-   goes on that object -- and on its hover animations, or the first hover
-   would fade it back to the book's grey. While a turn runs the button is
-   Stop, which the web draws quiet: the style book's own look, restored by
-   re-applying the style when this had painted it. *)
+(* Send is the web's button.primary: the solid accent with white text, a
+   deeper accent under the pointer and held down, and faded (FMX's disabled
+   opacity) while there is nothing to send. FMX draws a button from the style book's
+   'background' rectangle, but the books lay more on top of it: the light
+   book's face is a second, gradient-filled rectangle covering the whole
+   button (and a focus wash over that), the dark book's a pair of frame
+   rings. Painting only 'background' left the light book's grey face on top
+   with white text forced onto it -- Send all but vanished once there was a
+   draft. So the face is the background alone: whatever rectangles the book
+   stacks inside it are hidden, the book's own hover fades on it are
+   replaced by the accent's, and the caption's (and an icon face's glyph)
+   focus fade, which would put the book's grey back on blur, goes. The
+   book's focus glow on the root stays, so a focused Send still shows it.
+   This works on any button face cut from 'buttonstyle', whatever it adds
+   (an icon + label face keeps its 'icon' path, painted white here).
+   While a turn runs the button is Stop, which the web draws quiet: the
+   style book's own look, restored by re-applying the style when this had
+   painted it. *)
+
+  procedure DropAnimations(Obj: TFmxObject; const Prefix: string);
+  var
+    I: Integer;
+    Gone: TArray<TFmxObject>;
+  begin
+    for I := 0 to Obj.ChildrenCount - 1 do
+      if Prefix = '' then
+      begin
+        if Obj.Children[I] is TAnimation then
+          Gone := Gone + [Obj.Children[I]];
+      end
+      else if (Obj.Children[I] is TColorAnimation) and
+         StartsText(Prefix, TColorAnimation(Obj.Children[I]).PropertyName) then
+        Gone := Gone + [Obj.Children[I]];
+    for I := 0 to High(Gone) do
+      Gone[I].Free;
+  end;
+
+  function AddFade(Bg: TFmxObject; FromColor, ToColor: TAlphaColor;
+    const Trigger, Inverse: string): TColorAnimation;
+  begin
+    Result := TColorAnimation.Create(Bg);
+    Result.Parent := Bg;
+    Result.StyleName := 'sendfade';
+    Result.PropertyName := 'Fill.Color';
+    Result.Duration := 0.12;
+    Result.StartValue := FromColor;
+    Result.StopValue := ToColor;
+    Result.Trigger := Trigger;
+    Result.TriggerInverse := Inverse;
+  end;
+
 var
-  Anim: TColorAnimation;
   Bg: TFmxObject;
-  Hover: TAlphaColor;
   I: Integer;
+  Icon: TFmxObject;
   Solid: TAlphaColor;
+  Txt: TFmxObject;
 begin
   if FSendButton = nil then
     Exit;
@@ -37454,10 +37507,6 @@ begin
   if not (Bg is TRectangle) then
     Exit;
   Solid := UI_SOLID_INK;
-  if FDarkStyleEnabled then
-    Hover := $FF3170E6           { --accent-solid-hover }
-  else
-    Hover := $FF1D55D0;
   if FSending then
   begin
     if TRectangle(Bg).Fill.Color = Solid then
@@ -37469,24 +37518,32 @@ begin
   end;
   TRectangle(Bg).Fill.Kind := TBrushKind.Solid;
   TRectangle(Bg).Fill.Color := Solid;
+  TRectangle(Bg).Stroke.Kind := TBrushKind.Solid;
   TRectangle(Bg).Stroke.Color := Solid;
-  for I := 0 to Bg.ChildrenCount - 1 do
-    if Bg.Children[I] is TColorAnimation then
-    begin
-      Anim := TColorAnimation(Bg.Children[I]);
-      if not SameText(Anim.PropertyName, 'Fill.Color') then
-        Continue;
-      if Pos('IsMouseOver=true', Anim.Trigger) > 0 then
+  { once per copy of the style: the copy is new after every lookup }
+  if Bg.FindStyleResource('sendfade') = nil then
+  begin
+    for I := 0 to Bg.ChildrenCount - 1 do
+      if Bg.Children[I] is TRectangle then
       begin
-        Anim.StartValue := Solid;
-        Anim.StopValue := Hover;
-      end
-      else
-      begin
-        Anim.StartValue := Hover;
-        Anim.StopValue := Solid;
+        DropAnimations(Bg.Children[I], '');
+        TRectangle(Bg.Children[I]).Visible := False;
       end;
-    end;
+    DropAnimations(Bg, 'Fill.');
+    DropAnimations(Bg, 'Stroke.');
+    AddFade(Bg, Solid, UI_SOLID_HOVER, 'IsMouseOver=true', 'IsMouseOver=false');
+    AddFade(Bg, UI_SOLID_HOVER, UI_SOLID_PRESS, 'IsPressed=true', 'IsPressed=false');
+    Txt := FSendButton.FindStyleResource('text');
+    if Txt <> nil then
+      DropAnimations(Txt, '');
+  end;
+  Icon := FSendButton.FindStyleResource('icon');
+  if Icon is TShape then
+  begin
+    DropAnimations(Icon, '');
+    TShape(Icon).Fill.Color := UI_ON_ACCENT;
+    TShape(Icon).Stroke.Color := UI_ON_ACCENT;
+  end;
   FSendButton.StyledSettings := FSendButton.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Style];
   FSendButton.TextSettings.FontColor := UI_ON_ACCENT;
