@@ -1956,7 +1956,12 @@ begin
     end;
     if not Fg then
     begin
-      { Sent to the background: an ordinary job now, on the list. }
+      { Sent to the background: an ordinary job now, on the list. The
+        output so far is copied while the job is still pinned: once the
+        pin goes, a prune (it may finish at any moment) can free it, so
+        Job is not touched after the Dec. }
+      if Run <> nil then
+        Res := LiveOutputSoFar(Job, ExecuteCodeSoFarChars);
       FLock.Enter;
       try
         Dec(Job.FPins);
@@ -1965,7 +1970,7 @@ begin
       end;
       if Run <> nil then
       begin
-        Output := ExecuteCodeHandOffText(Handle, LiveOutputSoFar(Job, ExecuteCodeSoFarChars));
+        Output := ExecuteCodeHandOffText(Handle, Res);
         LogInfo('execute_code: handle=%s sent to the background', [Handle]);
         Exit(sroHandedOff);
       end;
