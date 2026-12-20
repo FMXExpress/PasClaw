@@ -144,7 +144,7 @@ Every setting is shown as it is in effect — `config.json`'s own value, else th
 
 ### Reading aloud
 
-Each reply in the Chat tab has a **speak** button (beside copy and regenerate); it plays the reply and becomes **stop** while it plays. The FireMonkey desktop's chat windows and Studio's chat have a **Speak** button beside Send, which reads the last reply. All of them call `POST /v1/tts`, so one setting decides the voice for every client.
+Each reply in the Chat tab has a **speak** button (beside copy and regenerate); it plays the reply and becomes **stop** while it plays. To have every reply read out when it finishes, pick **Read aloud** in the message box's reply-audio menu (the speaker button after Attach, which also holds Off and the [reply sounds](./sounds.md) Tones and R2): only what the reply said after its tool lines is read. The FireMonkey desktop's chat windows and Studio's chat have a **Speak** button beside Send, which reads the last reply. All of them call `POST /v1/tts`, so one setting decides the voice for every client.
 
 There are two voice engines:
 
@@ -172,7 +172,7 @@ With the Replicate engine, what is read aloud is sent to Replicate and each read
 
 ### Dictation
 
-The message box has a **Dictate** button: press it, speak, press it again, and the words are added to the box. The page records plain audio and sends it as a 16 kHz WAV file to `POST /v1/stt`; nothing is recorded until the button is pressed and the recording is not kept. Browsers only allow the microphone on `https` or on `localhost`. Dictation has no stand-in engine: with no Whisper model downloaded and no Replicate key, `POST /v1/stt` answers 503 with `"setup": true`, and the client opens setup's Voice step (the web UI and the FireMonkey desktop in place; Studio offers to open it in the browser), where **Download this model** is one click. The FireMonkey desktop's chat windows and Studio's chat have a **Mic** button beside Attach that records through the system microphone and uses the same route, so they have no such limit.
+The message box has a **Dictate** button (the microphone icon left of Voice and Send; it turns red while recording): press it, speak, press it again, and the words are added to the box. The page records plain audio and sends it as a 16 kHz WAV file to `POST /v1/stt`; nothing is recorded until the button is pressed and the recording is not kept. Browsers only allow the microphone on `https` or on `localhost`. Dictation has no stand-in engine: with no Whisper model downloaded and no Replicate key, `POST /v1/stt` answers 503 with `"setup": true`, and the client opens setup's Voice step (the web UI and the FireMonkey desktop in place; Studio offers to open it in the browser), where **Download this model** is one click. The FireMonkey desktop's chat windows and Studio's chat have a **Mic** button beside Attach that records through the system microphone and uses the same route, so they have no such limit.
 
 Two engines:
 
@@ -199,7 +199,7 @@ How the local engine decodes: greedily, without timestamps. A recording over 30 
 
 ### Voice conversation
 
-The **Voice** button in the message box starts a hands-free conversation: speak, pause, and what you said is sent as a message; the reply is read aloud; then it listens again. Press the button again to end it; while a reply is being read, a press stops the reading and listens.
+The **Voice** button in the message box (the waveform icon just left of Send) starts a hands-free conversation: speak, pause, and what you said is sent as a message; the reply is read aloud; then it listens again. Press the button again to end it; while a reply is being read, a press stops the reading and listens. The button is an icon, so its colour says what it is doing -- listening in the accent colour, pulsing; hearing you in green; writing it down or thinking in amber; speaking in the accent -- and its tooltip says it in words.
 
 When it is turned on (`tts.live`: `on`) and there is a Gemini key, the button holds a [live voice conversation](#live-voice-conversation) instead; what follows is the normal one, which works with every engine and is the one that runs PasClaw's tools.
 

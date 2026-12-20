@@ -10,7 +10,7 @@ Source: `src/pkg/tools/PasClaw.Tools.ComputerUse.pas` (the tools: which computer
 
 From a client, with no file to edit:
 
-- **Web UI:** Settings › Tools & sandbox › Computer use: **See the screen** and **Use the mouse and keyboard**.
+- **Web UI:** the monitor button in the message box, beside the model picker: **Off**, **See the screen**, or **See and use mouse and keyboard** (asked once in each browser before the first time), and **Computer use settings…**. It sets the same two switches as Settings › Tools & sandbox › Computer use (**See the screen** and **Use the mouse and keyboard**), applied at once; the button is tinted while looking, amber while it may use the mouse and keyboard.
 - **Studio:** Settings › Tools & safety: the same two switches.
 
 Both apply as soon as you save: the `screen_*` tools are added to, or taken out of, what the model is offered, with no restart.
