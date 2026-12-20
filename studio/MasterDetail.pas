@@ -16,7 +16,8 @@ uses
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
-  PasClaw.Client.Voice;    { voice conversation's ear, what a reply said last, this device's voices }
+  PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
+  PasclawComputer;   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
 
 type
   TChatTurn = record
@@ -195,6 +196,11 @@ type
     FTsMsg: TLabel;
     FTsSave: TButton;
     FTsFilling: Boolean;
+    { Settings > Tools & safety > This computer: per-Studio, in Studio's ini }
+    FComputer: TStudioComputer;
+    FCuUse, FCuControl: TCheckBox;
+    FCuNote: TLabel;
+    FCuUseOn, FCuControlOn, FCuFilling: Boolean;
     FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
@@ -1450,6 +1456,8 @@ type
     procedure ToolsSettingsLoad;
     procedure ToolsSettingsSaveClick(Sender: TObject);
     procedure ToolsSettingsChanged(Sender: TObject);
+    procedure ComputerSwitchChanged(Sender: TObject);
+    procedure ApplyComputer;
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
     { Settings > Workspace: backups and the install check }
@@ -3213,10 +3221,36 @@ begin
   RenderChat;
   RefreshClick(nil);
   StartSummon;
+  { "Let PasClaw use this computer" (Settings > Tools & safety) }
+  FComputer := TStudioComputer.Create;
+  FComputer.OnState :=
+    procedure(Text: string)
+    begin
+      if (FCuNote <> nil) and TStudioComputer.Supported then
+        FCuNote.Text := Text;
+    end;
+  FComputer.OnStop :=
+    procedure(Conv: string)
+    begin
+      (* Esc Esc: the computer refuses the rest of that turn. Studio's own
+         chat is stopped as Stop does only when it IS that turn (same
+         conversation): a turn another client started may be using this
+         computer while Studio sends something unrelated, which goes on. *)
+      if FSending and not FChatAbort and (Conv <> '') and
+        SameText(Conv, FChatTurnSessionId) then
+      begin
+        FChatAbort := True;
+        UpdateComposerState;
+      end;
+      SetStatus('stopped: Esc pressed twice while PasClaw was using this computer');
+    end;
+  ApplyComputer;
 end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  { the computer's threads and strip first: they call back into the form }
+  FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
   FreeAndNil(FSummon);
   if FSummonNoteTimer <> nil then
@@ -25260,12 +25294,24 @@ begin
     FLocalSpeak := Ini.ReadBool('voice', 'local_speak', False);
     FLocalEngine := Ini.ReadString('voice', 'local_engine', LocalEngineWindows);
     FLocalVoice := Ini.ReadString('voice', 'local_voice', '');
+    FCuUseOn := Ini.ReadBool('computer', 'use', False);
+    FCuControlOn := FCuUseOn and Ini.ReadBool('computer', 'control', False);
   finally
     Ini.Free;
   end;
   ReadAloudPaint;
   SoundsPaint;
   VoLocalPaint;
+  if (FCuUse <> nil) and (FCuControl <> nil) then
+  begin
+    FCuFilling := True;
+    try
+      FCuUse.IsChecked := FCuUseOn;
+      FCuControl.IsChecked := FCuControlOn;
+    finally
+      FCuFilling := False;
+    end;
+  end;
   LoadChatParams('');
 end;
 
@@ -25438,6 +25484,8 @@ begin
   FetchEndpoint('settings', 'GET', '/v1/status', '');
   VoiceLoad;
   CheckFirstBootOnboarding;
+  { a gateway or token changed: the computer is offered to that one }
+  ApplyComputer;
 end;
 
 procedure TMasterDetailForm.CronClearClick(Sender: TObject);
@@ -30360,6 +30408,32 @@ begin
   Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 4 + GAP_XS +
                  GAP_M * 2;
 
+  { this computer: Studio's own, not the gateway's -- stored in Studio's ini }
+  Card := NewCard('This computer');
+  FCuUse := TCheckBox.Create(Self);
+  FCuUse.Text := 'Let PasClaw use this computer';
+  FCuUse.OnChange := ComputerSwitchChanged;
+  AddFormRow(Card, '', FCuUse);
+  FCuControl := TCheckBox.Create(Self);
+  FCuControl.Text := 'And its mouse and keyboard (not just look)';
+  FCuControl.OnChange := ComputerSwitchChanged;
+  AddFormRow(Card, '', FCuControl);
+  NewNote(Card,
+    'For a PasClaw that runs on another machine: the agent''s screenshots, clicks ' +
+    'and typing happen HERE, on the computer Studio runs on, instead of there. ' +
+    'You are asked on this screen before each one (allow once, for this chat, or ' +
+    'deny); a red strip shows while it works: move the mouse to pause it, press ' +
+    'Esc twice to stop it. Applies at once; only for this Studio.', 4);
+  FCuNote := NewNote(Card, '', 1);
+  if not TStudioComputer.Supported then
+  begin
+    FCuUse.Enabled := False;
+    FCuControl.Enabled := False;
+    FCuNote.Text := 'Not supported on this operating system yet (Windows only).';
+  end;
+  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 5 + GAP_XS * 2 +
+                 GAP_M * 2;
+
   { when to ask }
   Card := NewCard('Permissions');
   FTsAsk := TComboBox.Create(Self);
@@ -30401,6 +30475,43 @@ begin
   SetControlMargins(Lbl, GAP_M, 0, 0, 0);
   StyleLabel(Lbl, UI_MUTED, TXT_BODY, False);
   FTsMsg := Lbl;
+end;
+
+procedure TMasterDetailForm.ComputerSwitchChanged(Sender: TObject);
+{ This computer's switches: saved to Studio's ini and applied at once.
+  The mouse and keyboard need the computer: ticking that ticks this,
+  unticking this unticks that. }
+var
+  Ini: TIniFile;
+begin
+  if FCuFilling or (FCuUse = nil) or (FCuControl = nil) then
+    Exit;
+  FCuFilling := True;
+  try
+    if (Sender = FCuControl) and FCuControl.IsChecked then
+      FCuUse.IsChecked := True;
+    if (Sender = FCuUse) and not FCuUse.IsChecked then
+      FCuControl.IsChecked := False;
+  finally
+    FCuFilling := False;
+  end;
+  FCuUseOn := FCuUse.IsChecked;
+  FCuControlOn := FCuControl.IsChecked;
+  Ini := TIniFile.Create(FConfigFile);
+  try
+    Ini.WriteBool('computer', 'use', FCuUseOn);
+    Ini.WriteBool('computer', 'control', FCuControlOn);
+  finally
+    Ini.Free;
+  end;
+  ApplyComputer;
+end;
+
+procedure TMasterDetailForm.ApplyComputer;
+begin
+  if FComputer = nil then
+    Exit;
+  FComputer.Apply(GatewayBaseUrl, FTokenEdit.Text, FCuUseOn, FCuControlOn);
 end;
 
 procedure TMasterDetailForm.ToolsSettingsChanged(Sender: TObject);

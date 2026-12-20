@@ -12,7 +12,15 @@ uses
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas',
-  PasClaw.Client.Voice in '..\src\pkg\component\PasClaw.Client.Voice.pas';
+  PasClaw.Client.Voice in '..\src\pkg\component\PasClaw.Client.Voice.pas',
+  PasClaw.JSON in '..\src\pkg\json\PasClaw.JSON.pas',
+  PasClaw.Crypto.HMAC in '..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas',
+  PasClaw.Platform in '..\src\pkg\platform\PasClaw.Platform.pas',
+  PasClaw.Platform.Screen in '..\src\pkg\platform\PasClaw.Platform.Screen.pas',
+  PasClaw.ComputerUse.Act in '..\src\pkg\tools\PasClaw.ComputerUse.Act.pas',
+  PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
+  PasClaw.Client.Computer in '..\src\pkg\component\PasClaw.Client.Computer.pas',
+  PasclawComputer in 'PasclawComputer.pas';
 
 {$R *.res}
 

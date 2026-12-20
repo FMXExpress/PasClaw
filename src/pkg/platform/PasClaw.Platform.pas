@@ -739,7 +739,7 @@ begin
     { Fall back to UTF-8 if the OEM decode failed -- better than
       returning empty. Catches the case where GetOEMCP returned an
       unsupported codepage on a weird locale. }
-    Result := UTF8Encode(TEncoding.UTF8.GetString(Bytes, 0, Len));
+    Result := {$IFDEF FPC}UTF8Encode({$ENDIF}TEncoding.UTF8.GetString(Bytes, 0, Len){$IFDEF FPC}){$ENDIF};
     Exit;
   end;
   SetLength(Wide, WideLen);
@@ -748,7 +748,7 @@ begin
     implicit assignment would go via DefaultSystemCodepage which on
     Windows is the ANSI codepage, not UTF-8 -- exactly the bug we're
     avoiding. }
-  Result := UTF8Encode(Wide);
+  Result := {$IFDEF FPC}UTF8Encode(Wide){$ELSE}Wide{$ENDIF}; { Delphi: string is UTF-16 already }
   {$ELSE}
   { POSIX shells (bash, sh, zsh) output UTF-8 -- just decode as such.
     Codepage param is honoured for tests so a fixture exercising the

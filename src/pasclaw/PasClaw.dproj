@@ -235,6 +235,7 @@
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.Filters.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ComputerUse.pas"/>
+        <DCCReference Include="..\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ExecuteCode.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.RPC.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Memory.pas"/>
@@ -407,6 +408,7 @@
         <DCCReference Include="..\pkg\projects\PasClaw.Pages.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Desktop.Events.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Desktop.Screen.pas"/>
+        <DCCReference Include="..\pkg\projects\PasClaw.Desktop.Computer.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.Mail.pas"/>
         <DCCReference Include="..\pkg\projects\PasClaw.Suite.Notes.pas"/>
