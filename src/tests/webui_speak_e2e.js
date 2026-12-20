@@ -268,12 +268,13 @@ const replicate = http.createServer((req, res) => {
         r.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(0.3) });
       });
       await p2.goto(base + "/");
-      await p2.waitForSelector("#autoread-btn");
+      await p2.waitForSelector("#reply-audio-btn");
       const overlay = await p2.isVisible("#onboard-overlay");
       if (overlay) await p2.evaluate(() => { const o = document.getElementById("onboard-overlay"); if (o) o.hidden = true; });
       await p2.evaluate(() => newSession());
-      const ar = p2.locator("#autoread-btn");
-      if ((await ar.getAttribute("aria-pressed")) !== "false") fail("Read aloud should start off");
+      const ar = p2.locator("#reply-audio-btn");
+      const pick = async mode => { await ar.click(); await p2.locator("#reply-audio-menu [data-mode=" + mode + "]").click(); };
+      if ((await ar.getAttribute("data-mode")) !== "off") fail("Read aloud should start off");
       const ask = async q => {
         const n = await p2.locator(".row.a").count();
         await p2.fill("#m", q); await p2.press("#m", "Enter");
@@ -284,8 +285,8 @@ const replicate = http.createServer((req, res) => {
       await ask("how many files?");
       await sleep(800);
       if (said.length) fail("with Read aloud off nothing should be read: " + JSON.stringify(said));
-      await ar.click();
-      if ((await ar.getAttribute("aria-pressed")) !== "true") fail("Read aloud should be on after a press");
+      await pick("read");
+      if ((await ar.getAttribute("data-mode")) !== "read") fail("Read aloud should be on once picked");
       await ask("and now?");
       await until(() => said.length === 1, "the reply read aloud");
       if (said[0] !== "There are **42** files.") fail("only what it said last, without the tool, should be read: " + JSON.stringify(said[0]));
@@ -307,8 +308,8 @@ const replicate = http.createServer((req, res) => {
       if (said.length !== 1) fail("a reply whose chat was left before it was saved should not be read: " + JSON.stringify(said));
       await p2.unroute("**/v1/sessions/*");
       await p2.reload();
-      if ((await p2.locator("#autoread-btn").getAttribute("aria-pressed")) !== "true") fail("Read aloud should be remembered across a reload");
-      await p2.locator("#autoread-btn").click();
+      if ((await ar.getAttribute("data-mode")) !== "read") fail("Read aloud should be remembered across a reload");
+      await pick("off");
       await ask("once more?");
       await sleep(800);
       if (said.length !== 1) fail("turned off, nothing more should be read: " + JSON.stringify(said));
