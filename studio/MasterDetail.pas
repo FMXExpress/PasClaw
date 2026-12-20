@@ -1430,6 +1430,7 @@ type
       const ContentSizeChanged: Boolean);
     procedure ChatVirtualSync;
     procedure SetSpeakLabel(const Value: string);
+    procedure PaintSpeakButton(Button: TButton; const Value: string);
     procedure ChatShowEarlierClick(Sender: TObject);
     procedure EnsureThinkingRow;
     procedure UpdateThinkingRow;
@@ -1447,6 +1448,10 @@ type
     procedure UpdateFooterVisibility;
     procedure SetIconButton(Button: TButton; const Lookup, HintText,
       FallbackCaption: string);
+    procedure SetIconFace(Button: TButton; const Lookup, HintText,
+      FallbackCaption: string);
+    procedure SetIconLabel(Button: TButton; const Lookup, Caption: string);
+    procedure FitIconLabel(Button: TButton);
     function GatewayIdentity: string;
     procedure GatewaySettingsChange(Sender: TObject);
     procedure RenderSessionSearchBox;
@@ -1893,7 +1898,6 @@ type
     procedure MiniApplyTheme;
     function MiniState: TMiniState;
     procedure MiniButtonClick(Sender: TObject);
-    procedure MiniButtonApplyStyle(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -2105,14 +2109,25 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..18] of string = (
-    'attachtoolbutton', 'closetoolbutton', 'collapsetoolbutton',
-    'computertoolbutton', 'expandtoolbutton', 'exporttoolbutton',
-    'importtoolbutton', 'linkedtoolbutton', 'menutoolbutton',
-    'mictoolbutton', 'moontoolbutton', 'sliderstoolbutton',
+  PASCLAW_ONLY_LOOKUPS: array[0..28] of string = (
+    'attachtoolbutton', 'checktoolbutton', 'closetoolbutton',
+    'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
+    'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
+    'fittoolbutton', 'importtoolbutton', 'keytoolbutton',
+    'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
+    'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
+    'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
     'speakerofftoolbutton', 'speakerr2toolbutton', 'speakertonestoolbutton',
-    'speakertoolbutton', 'suntoolbutton', 'unlinkedtoolbutton',
-    'voicetoolbutton');
+    'speakertoolbutton', 'suntoolbutton', 'undotoolbutton',
+    'unlinkedtoolbutton', 'voicetoolbutton');
+  (* Icon + label styles (glyph before the caption) are all Pasclaw's own:
+     gen-studio-icons.py names each <glyph>iconbutton, and StyleLookupExists
+     knows them by this suffix rather than by a second list. *)
+  ICON_LABEL_SUFFIX = 'iconbutton';
+  (* The room an icon + label face takes besides its caption: the glyph's
+     16 px and gap (LABEL_GAP in the generator) and the face's own padding
+     either side. *)
+  ICON_LABEL_ROOM = 18 + 2 * 12;
   (* An icon button's state colour (SetIconTint): none, then the web's
      --accent, --ok, --warn and --danger, as their dark-theme inks
      (LabelInkFor gives the light twin). *)
@@ -4417,7 +4432,8 @@ begin
     Exit(False);
   if StyleBook = nil then
     { platform style in use: its own icons exist, ours do not }
-    Exit(not MatchText(LowerCase(LookupName), PASCLAW_ONLY_LOOKUPS));
+    Exit(not MatchText(LowerCase(LookupName), PASCLAW_ONLY_LOOKUPS) and
+      not EndsText(ICON_LABEL_SUFFIX, LookupName));
   { Key on the book, not on FDarkStyleEnabled: they agree today, but a cache
     keyed off a second opinion is exactly how these drift. }
   Key := IntToHex(NativeInt(StyleBook), 16) + '|' + LowerCase(LookupName);
@@ -4606,18 +4622,42 @@ begin
   else if SameText(Cap, 'Delete')  then begin Lookup := 'trashtoolbutton';   IconOnly := True; HintText := 'Delete'; end
   else if SameText(Cap, 'Remove')  then begin Lookup := 'trashtoolbutton';   IconOnly := True; end
   else if SameText(Cap, 'Clear')   then begin Lookup := 'trashtoolbutton';   IconOnly := True; end
-  else if SameText(Cap, 'Add')     then begin Lookup := 'addtoolbutton';     IconOnly := True; end
-  else if SameText(Cap, 'New')     then begin Lookup := 'addtoolbutton';     IconOnly := True; end
   else if SameText(Cap, 'Copy')    then begin Lookup := 'actiontoolbutton';  IconOnly := True; HintText := 'Copy to clipboard'; end
   { Tier 2 -- tight rows where width is already squeezed. }
   else if SameText(Cap, 'Send')    then begin Lookup := 'arrowuptoolbutton'; IconOnly := True; HintText := 'Send (steers the turn while streaming)'; end
   else if SameText(Cap, 'Stop')    then begin Lookup := 'stoptoolbutton';    IconOnly := True; HintText := 'Stop the running turn'; end
-  else if SameText(Cap, 'Undo')    then begin Lookup := 'arrowlefttoolbutton';  IconOnly := True; end
-  else if SameText(Cap, 'Redo')    then begin Lookup := 'arrowrighttoolbutton'; IconOnly := True; end
+  else if SameText(Cap, 'Undo')    then begin Lookup := 'undotoolbutton';    IconOnly := True; HintText := 'Undo the last turn''s file edits'; end
+  else if SameText(Cap, 'Redo')    then begin Lookup := 'redotoolbutton';    IconOnly := True; HintText := 'Redo the file edits undone last'; end
   else if SameText(Cap, 'Edit')    then begin Lookup := 'composetoolbutton'; IconOnly := True; end
-  else if SameText(Cap, 'Run')     then begin Lookup := 'playtoolbutton';    IconOnly := True; end
-  else if SameText(Cap, 'Pause')   then begin Lookup := 'pausetoolbutton';   IconOnly := True; end
   else if SameText(Cap, 'Preview') then begin Lookup := 'detailstoolbutton'; IconOnly := True; HintText := 'Preview'; end
+  else if SameText(Cap, 'Reload')  then begin Lookup := 'refreshtoolbutton'; IconOnly := True; HintText := 'Reload'; end
+  { Icon + label: the web's primary and creating actions keep their words
+    beside the glyph (webui.html draws these as <svg> + text), and so does
+    any verb whose glyph alone could be read two ways. }
+  else if SameText(Cap, 'Run')     then Lookup := 'playiconbutton'
+  else if SameText(Cap, 'Run setup') then Lookup := 'playiconbutton'
+  else if SameText(Cap, 'Pause')   then Lookup := 'pauseiconbutton'
+  else if SameText(Cap, 'New')     then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Add')     then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Add Node') then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Add Item') then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Remember') then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Start a team') then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'New workspace') then Lookup := 'addiconbutton'
+  else if SameText(Cap, 'Upload')  then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Upload...') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Download') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Install') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Install selected') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Save ZIP') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Import ZIP') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Latest')  then begin Lookup := 'arrowdowniconbutton'; HintText := 'Jump to the latest line'; end
+  else if SameText(Cap, 'Fit')     then begin Lookup := 'fiticonbutton'; HintText := 'Scroll the canvas to the steps'; end
+  else if SameText(Cap, 'Refresh Tools') then Lookup := 'refreshiconbutton'
+  else if SameText(Cap, 'Refresh Inputs') then Lookup := 'refreshiconbutton'
+  else if SameText(Cap, 'Approve') then Lookup := 'checkiconbutton'
+  else if SameText(Cap, 'Reject')  then Lookup := 'closeiconbutton'
+  else if SameText(Cap, 'Files')   then begin Lookup := 'fileiconbutton'; HintText := 'Files this chat made'; end
   { Chrome verbs whose captions were the loudest text on screen. sun/moon are
     Pasclaw-custom lookups (the platform table has no theme-toggle glyph);
     they are defined by gen-studio-icons.py in our own books, and the
@@ -4631,7 +4671,7 @@ begin
   else if SameText(Cap, 'Delete Session') then
     begin Lookup := 'trashtoolbutton'; IconOnly := True; HintText := 'Delete session'; end
   else if SameText(Cap, 'Forget')  then begin Lookup := 'trashtoolbutton'; IconOnly := True; HintText := 'Forget this fact'; end
-  else if Cap = 'X'                then begin Lookup := 'trashtoolbutton'; IconOnly := True; HintText := 'Remove'; end
+  else if Cap = 'X'                then begin Lookup := 'closetoolbutton'; IconOnly := True; HintText := 'Remove'; end
   else if SameText(Cap, 'Up')      then begin Lookup := 'arrowuptoolbutton'; IconOnly := True; HintText := 'Up one directory'; end
   else if SameText(Cap, 'Import')  then begin Lookup := 'importtoolbutton'; IconOnly := True; HintText := 'Import a session export file'; end
   else if SameText(Cap, 'Export')  then begin Lookup := 'exporttoolbutton'; IconOnly := True; HintText := 'Export'; end
@@ -4648,20 +4688,26 @@ begin
     RenderModeButton) -- they change with state, so a static table cannot
     describe them }
   else if SameText(Cap, 'Tools +')  then HintText := 'Show tool activity cards'
-  else if SameText(Cap, 'Tools -')  then HintText := 'Hide tool activity cards'
-  else if SameText(Cap, 'Files')   then begin Lookup := 'organizetoolbutton'; IconOnly := True; HintText := 'Workspace files'; end;
+  else if SameText(Cap, 'Tools -')  then HintText := 'Hide tool activity cards';
   { 'Save' deliberately has no icon: the platform table offers no save glyph,
     and DoneToolButton -- the near miss -- is one of the tint-less entries, so
     it would render as an empty coloured pill. A caption beats a wrong icon. }
 
   { Hint is set for EVERY button we recognise, icon or not -- ShowHint alone
-    is what makes Hint do anything in FMX, and it was never enabled here. }
-  Button.Hint := HintText;
+    is what makes Hint do anything in FMX, and it was never enabled here.
+    An icon + label face still shows its words, so a hint the code gave it
+    (which says more than the caption) is kept. }
+  if (Lookup = '') or IconOnly or (Button.Hint = '') then
+    Button.Hint := HintText;
   Button.ShowHint := True;
   if (Lookup = '') or (not FIconButtons) then
   begin
     if Button.Text = '' then
       Button.Text := Cap;   { restore when icons are switched off }
+    { and the face that went with the icon: a glyph style on a button that
+      shows its caption again would draw the glyph and no words }
+    if (Lookup <> '') and SameText(Button.StyleLookup, Lookup) then
+      Button.StyleLookup := '';
     Exit;
   end;
   { The caption is the fallback that keeps the UI usable, so only surrender it
@@ -4673,17 +4719,18 @@ begin
     Exit;
   end;
   Button.StyleLookup := Lookup;
-  if IconOnly then
+  if not IconOnly then
   begin
-    Button.Text := '';
-    { A face with no text should not keep the width its caption needed --
-      "Copy" at 54px as a bare icon reads as a mis-sized control. Only ever
-      SHRINK, so a deliberately large control keeps its footprint. }
-    if Button.Width > ICON_BTN_W then
-      Button.Width := ICON_BTN_W;
-  end
-  else
     Button.Text := Cap;
+    FitIconLabel(Button);
+    Exit;
+  end;
+  Button.Text := '';
+  { A face with no text should not keep the width its caption needed --
+    "Copy" at 54px as a bare icon reads as a mis-sized control. Only ever
+    SHRINK, so a deliberately large control keeps its footprint. }
+  if Button.Width > ICON_BTN_W then
+    Button.Width := ICON_BTN_W;
 end;
 
 procedure TMasterDetailForm.StyleButton(Button: TButton; Primary: Boolean);
@@ -6047,7 +6094,7 @@ begin
   FSessionToggleButton.Align := TAlignLayout.Left;
   FSessionToggleButton.Width := ICON_BTN_W;
   FSessionToggleButton.OnClick := ToggleSessionsClick;
-  SetIconButton(FSessionToggleButton, 'menutoolbutton',
+  SetIconButton(FSessionToggleButton, 'sidebartoolbutton',
     'Show or hide the sessions drawer', #$2630);
   SetControlMargins(FSessionToggleButton, 0, 7, GAP_S, 7);
 
@@ -6122,8 +6169,8 @@ begin
   SetControlMargins(FThemeButton, GAP_S, 7, 0, 7);
 
   { the mini bar: this window made small (PasclawMini). The style's flat
-    icon button with a glyph of our own in it (MiniButtonApplyStyle), or,
-    with no style book, a plain button with the glyph drawn over it. }
+    icon button (minibartoolbutton), or, with no style book, a plain button
+    with the same glyph (GLYPH_MINIBAR) drawn over it. }
   FMiniButton := TButton.Create(Self);
   FMiniButton.Parent := FHeaderRow;
   FMiniButton.Align := TAlignLayout.Right;
@@ -6133,7 +6180,6 @@ begin
   FMiniButton.Hint := 'Mini bar: Studio as a small bar over the screen (Ctrl+Shift+M)';
   FMiniButton.ShowHint := True;
   FMiniButton.OnClick := MiniButtonClick;
-  FMiniButton.OnApplyStyleLookup := MiniButtonApplyStyle;
   SetControlMargins(FMiniButton, GAP_S, 7, 0, 7);
   MiniGlyph := TPath.Create(Self);
   MiniGlyph.Parent := FMiniButton;
@@ -6503,8 +6549,10 @@ begin
   FLogsPauseButton.Parent := NativeBar;
   FLogsPauseButton.Align := TAlignLayout.Right;
   FLogsPauseButton.Width := BTN_W_S;
-  FLogsPauseButton.Text := 'Pause';
+  FLogsPauseButton.TagString := 'noicon';
+  SetIconLabel(FLogsPauseButton, 'pauseiconbutton', 'Pause');
   FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
+  FLogsPauseButton.ShowHint := True;
   FLogsPauseButton.OnClick := LogsPauseClick;
   SetControlMargins(FLogsPauseButton, GAP_S, 0, 0, 0);
 
@@ -6850,8 +6898,10 @@ begin
   FChatJobsButton.Parent := TopLine;
   FChatJobsButton.Align := TAlignLayout.Right;
   FChatJobsButton.Width := BTN_W_M;
-  FChatJobsButton.Text := 'Jobs';
+  FChatJobsButton.TagString := 'noicon';
   FChatJobsButton.Hint := 'This chat''s background jobs, on the Background tab';
+  FChatJobsButton.ShowHint := True;
+  SetIconLabel(FChatJobsButton, 'listiconbutton', 'Jobs');
   FChatJobsButton.OnClick := ChatJobsClick;
   SetControlMargins(FChatJobsButton, GAP_S, 0, 0, 0);
 
@@ -7236,7 +7286,7 @@ begin
   FSendButton := TButton.Create(Self);
   FSendButton.Parent := SendPanel;
   FSendButton.Align := TAlignLayout.Right;
-  FSendButton.Width := 84;
+  FSendButton.Width := 92;
   FSendButton.Text := 'Send';
   { a captioned, filled button as on the web, not the arrow icon }
   FSendButton.TagString := 'noicon';
@@ -10033,10 +10083,8 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := ICON_BTN_W;
-  Btn.Text := #$2715;
-  Btn.TagString := 'noicon';
-  Btn.Hint := 'Close: what is saved stays, and Settings > Onboard opens this again';
-  Btn.ShowHint := True;
+  SetIconButton(Btn, 'closetoolbutton',
+    'Close: what is saved stays, and Settings > Onboard opens this again', #$2715);
   Btn.OnClick := OnboardingFinishClick;
 
   FOnboardingStepLabel := TLabel.Create(Self);
@@ -12168,7 +12216,7 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
-  Btn.Text := '+ Node';
+  Btn.Text := 'Add Node';
   Btn.Hint := 'Add a node to the canvas (or double-click the canvas)';
   Btn.ShowHint := True;
   Btn.OnClick := WorkflowAddNodeToolbarClick;
@@ -21690,7 +21738,7 @@ begin
   begin
     if FLogsPauseButton <> nil then
     begin
-      FLogsPauseButton.Text := 'Resume';
+      SetIconLabel(FLogsPauseButton, 'playiconbutton', 'Resume');
       FLogsPauseButton.Hint := 'Show the lines that came in while paused, and keep going';
     end;
     if FLogsRunning then
@@ -21699,7 +21747,7 @@ begin
   end;
   if FLogsPauseButton <> nil then
   begin
-    FLogsPauseButton.Text := 'Pause';
+    SetIconLabel(FLogsPauseButton, 'pauseiconbutton', 'Pause');
     FLogsPauseButton.Hint := 'Stop new lines from appearing; they wait until you resume';
   end;
   Held := FLogsHeld;
@@ -21785,6 +21833,18 @@ begin
   if Button = nil then
     Exit;
   Button.TagString := 'noicon';
+  SetIconFace(Button, Lookup, HintText, FallbackCaption);
+end;
+
+procedure TMasterDetailForm.SetIconFace(Button: TButton;
+  const Lookup, HintText, FallbackCaption: string);
+{ SetIconButton without the 'noicon' tag, for a button whose TagString
+  already says what it is (a reply's Speak: 'speak'#9<turn>). The tag is
+  not needed to keep ApplyButtonIcon off it: a blank caption with a hint
+  is a button ApplyButtonIcon has already done. }
+begin
+  if Button = nil then
+    Exit;
   Button.Hint := HintText;
   Button.ShowHint := True;
   if FIconButtons and StyleLookupExists(Lookup) then
@@ -21799,6 +21859,44 @@ begin
     Button.StyleLookup := '';
     Button.Text := FallbackCaption;
   end;
+end;
+
+procedure TMasterDetailForm.SetIconLabel(Button: TButton;
+  const Lookup, Caption: string);
+{ An icon + label face (an *iconbutton lookup) for a button whose glyph
+  follows its state: Pause/Resume, Send/Stop. The caption is always there,
+  so with no such style it is simply a captioned button. Hint and TagString
+  are the caller's. }
+begin
+  if Button = nil then
+    Exit;
+  Button.Text := Caption;
+  if FIconButtons and StyleLookupExists(Lookup) then
+  begin
+    if Button.StyleLookup <> Lookup then
+      Button.StyleLookup := Lookup;
+    FitIconLabel(Button);
+  end
+  else if EndsText(ICON_LABEL_SUFFIX, Button.StyleLookup) then
+    Button.StyleLookup := '';
+end;
+
+procedure TMasterDetailForm.FitIconLabel(Button: TButton);
+{ The glyph needs room beside the words: a button laid out by its own width
+  grows to hold both (never shrinks -- a deliberately wide one keeps its
+  footprint). One stretched by its parent is the parent's to size. }
+var
+  Need: Single;
+begin
+  if (Button = nil) or (Button.Text = '') then
+    Exit;
+  if not (Button.Align in [TAlignLayout.None, TAlignLayout.Left,
+    TAlignLayout.Right, TAlignLayout.Center, TAlignLayout.MostLeft,
+    TAlignLayout.MostRight]) then
+    Exit;
+  Need := Round(MeasuredWidth(Button.Text, 12.5) + ICON_LABEL_ROOM);
+  if Button.Width < Need then
+    Button.Width := Need;
 end;
 
 function TMasterDetailForm.GatewayIdentity: string;
@@ -22005,9 +22103,12 @@ procedure TMasterDetailForm.RenderParamsButton;
 begin
   if FParamsToggleButton = nil then
     Exit;
-  SetIconButton(FParamsToggleButton, 'sliderstoolbutton',
-    IfThen(FChatParamsVisible, 'Hide this chat''s parameters',
-    'This chat''s system prompt and sampling, in Details'), 'Params');
+  { the web's button: its sliders and the word }
+  FParamsToggleButton.TagString := 'noicon';
+  FParamsToggleButton.Hint := IfThen(FChatParamsVisible, 'Hide this chat''s parameters',
+    'This chat''s system prompt and sampling, in Details');
+  FParamsToggleButton.ShowHint := True;
+  SetIconLabel(FParamsToggleButton, 'slidersiconbutton', 'Params');
 end;
 
 procedure TMasterDetailForm.ParamsToggleClick(Sender: TObject);
@@ -22033,7 +22134,10 @@ begin
   Caption := 'Context';
   if FContextGlance <> '' then
     Caption := Caption + ' ' + FContextGlance;
-  FContextToggleButton.Text := Caption;
+  { the web's context glyph before the count }
+  FContextToggleButton.TagString := 'noicon';
+  FContextToggleButton.ShowHint := True;
+  SetIconLabel(FContextToggleButton, 'contexticonbutton', Caption);
   if FChatContextVisible then
     FContextToggleButton.Hint := 'Hide the context breakdown'
   else
@@ -24097,8 +24201,11 @@ end;
 
 procedure TMasterDetailForm.SendCaption;
 (* Send, Stop or Stopping; short of room (FComposerSlim) the sign alone, as
-   the web's arrow: the hint names it. *)
+   the web's arrow: the hint names it. With room, the web's face: the arrow
+   (or the stop square) and the word, from the style books' icon + label
+   faces when the book has them. *)
 var
+  Face: string;
   Words: string;
 begin
   if FSendButton = nil then
@@ -24125,9 +24232,21 @@ begin
   end;
   FSendGlyph.Visible := FComposerSlim;
   if not FComposerSlim then
-    FSendButton.Text := Words
+  begin
+    if FSending then
+      Face := 'stopiconbutton'
+    else
+      Face := 'arrowupiconbutton';
+    if not (FIconButtons and StyleLookupExists(Face)) then
+      Face := '';
+    if FSendButton.StyleLookup <> Face then
+      FSendButton.StyleLookup := Face;
+    FSendButton.Text := Words;
+  end
   else
   begin
+    if FSendButton.StyleLookup <> '' then
+      FSendButton.StyleLookup := '';
     FSendButton.Text := ' ';
     if Words = 'Send' then
     begin
@@ -30108,8 +30227,8 @@ begin
   Btn.Parent := Row;
   Btn.Align := TAlignLayout.Left;
   Btn.Width := BTN_W_L;
-  Btn.Text := 'Start a team';
   Btn.TagString := 'noicon';
+  SetIconLabel(Btn, 'addiconbutton', 'Start a team');
   Btn.OnClick := TeamNewClick;
   StyleButton(Btn, True);
   SetControlMargins(Btn, 0, 0, GAP_S, 0);
@@ -38318,6 +38437,10 @@ begin
     [TStyledSetting.FontColor, TStyledSetting.Style];
   FSendButton.TextSettings.FontColor := UI_ON_ACCENT;
   FSendButton.TextSettings.Font.Style := [TFontStyle.fsBold];
+  { the arrow of an icon + label face is the caption's colour }
+  Bg := FSendButton.FindStyleResource('icon');
+  if Bg is TPath then
+    TPath(Bg).Fill.Color := UI_ON_ACCENT;
 end;
 
 procedure TMasterDetailForm.ClearStyleFrame(Sender: TObject);
@@ -41147,19 +41270,17 @@ var
       SpeakBtn.Parent := Header;
       SpeakBtn.Align := TAlignLayout.Right;
       SpeakBtn.Width := 58;
-      if FSpeaking and (FSpeakTurn = Index) then
-        SpeakBtn.Text := FSpeakLabel
-      else
-        SpeakBtn.Text := 'Speak';
       SpeakBtn.TagString := 'speak' + #9 + Index.ToString;
-      SpeakBtn.Hint := 'Read this reply aloud. Press again to stop. The voice is chosen in setup''s Voice step (the Voice button in Settings).';
-      SpeakBtn.ShowHint := True;
       SpeakBtn.OnClick := SpeakClick;
       SetControlMargins(SpeakBtn, GAP_XS, 1, 0, 1);
       StyleButton(SpeakBtn, False);
+      if FSpeaking and (FSpeakTurn = Index) then
+        PaintSpeakButton(SpeakBtn, FSpeakLabel)
+      else
+        PaintSpeakButton(SpeakBtn, 'Speak');
       SpeakBtn.OnMouseEnter := ChatCardMouseEnter;
       SpeakBtn.OnMouseLeave := ChatCardMouseLeave;
-      Header.Width := Header.Width + 62;
+      Header.Width := Header.Width + SpeakBtn.Width + GAP_XS;
       Header.Position.X := Card.Width - Header.Width - 2;
     end;
 
@@ -43312,6 +43433,32 @@ begin
     end);
 end;
 
+procedure TMasterDetailForm.PaintSpeakButton(Button: TButton; const Value: string);
+{ A reply's Speak: the web's speaker (i-ra-read) while it is idle, the stop
+  square while that reply is being read, the speaker in the accent while
+  the voice gets ready ('...'). A style without the glyphs shows the word. }
+begin
+  if Value = 'Speak' then
+  begin
+    SetIconFace(Button, 'speakertoolbutton', 'Read this reply aloud. Press ' +
+      'again to stop. The voice is chosen in setup''s Voice step (the Voice ' +
+      'button in Settings).', Value);
+    SetIconTint(Button, ICON_TINT_NONE);
+  end
+  else if Value = 'Stop' then
+  begin
+    SetIconFace(Button, 'stoptoolbutton', 'Stop reading this reply aloud', Value);
+    SetIconTint(Button, ICON_TINT_ACCENT);
+  end
+  else
+  begin
+    SetIconFace(Button, 'speakertoolbutton', 'Getting the voice ready' +
+      #$2026, Value);
+    SetIconTint(Button, ICON_TINT_ACCENT);
+  end;
+  Button.OnApplyStyleLookup := IconTintApplyStyle;
+end;
+
 procedure TMasterDetailForm.SetSpeakLabel(const Value: string);
 { What the Speak button of the reply being read says (..., Stop, Speak).
   The buttons are built with the transcript, so the one on screen is found
@@ -43321,7 +43468,7 @@ procedure TMasterDetailForm.SetSpeakLabel(const Value: string);
     I: Integer;
   begin
     if (Node is TButton) and (Node.TagString = 'speak' + #9 + FSpeakTurn.ToString) then
-      TButton(Node).Text := Value;
+      PaintSpeakButton(TButton(Node), Value);
     for I := 0 to Node.ChildrenCount - 1 do
       Paint(Node.Children[I]);
   end;
@@ -45859,19 +46006,6 @@ begin
   MiniEnter;
 end;
 
-procedure TMasterDetailForm.MiniButtonApplyStyle(Sender: TObject);
-var
-  Obj: TFmxObject;
-begin
-  Obj := FMiniButton.FindStyleResource('icon');
-  if Obj is TPath then
-  begin
-    TPath(Obj).Data.Data := GLYPH_MINIBAR;
-    TPath(Obj).Width := 12;
-    TPath(Obj).Height := 12;
-  end;
-end;
-
 procedure TMasterDetailForm.MiniApplyTheme;
 var
   Pal: TMiniPalette;
@@ -45880,7 +46014,7 @@ var
 begin
   if FMiniButton <> nil then
   begin
-    SetIconButton(FMiniButton, 'menutoolbutton',
+    SetIconButton(FMiniButton, 'minibartoolbutton',
       'Mini bar: Studio as a small bar over the screen (Ctrl+Shift+M)', '');
     Styled := FMiniButton.StyleLookup <> '';
     for I := 0 to FMiniButton.ChildrenCount - 1 do

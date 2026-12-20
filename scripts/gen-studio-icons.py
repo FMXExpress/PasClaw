@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the platform icon button styles for the bundled Studio styles.
+"""Generate the icon button styles for the bundled Studio styles.
 
 Why this exists
 ---------------
@@ -11,19 +11,24 @@ so with them applied not one of the lookups resolved and every button kept its
 caption (which is what `StyleLookupExists` is for: it refuses to blank a caption
 for a lookup the style does not have). Correct, but it meant no icons ever.
 
-This script closes that hole: it clones each style book's own `buttonstyle`
-entry once per icon name, swaps the TGlyph placeholder for a TPath glyph, and
-writes the result back. Cloning rather than authoring from scratch means the
-icon buttons inherit the theme's exact background, hover/press animations and
-focus glow -- they cannot drift from the rest of the chrome.
+This script closes that hole: it writes each icon's style into both books.
+Two faces: a flat icon-only button (`<name>toolbutton`, see icon_style) and an
+icon + label button (`<name>iconbutton`, see label_style), the latter a clone
+of the theme's own `buttonstyle` so it keeps the theme's background,
+hover/press animations and focus glow and cannot drift from the chrome.
 
-The names below are the subset of
+The glyphs are the web UI's: read from webui.html's <symbol id="i-...">
+icons, outlined at the web's stroke and joined into one outline each (see
+union), so the two clients draw the same icon.
+
+The PLATFORM names are the subset of
 https://docwiki.embarcadero.com/RADStudio/Sydney/en/Using_Styled_and_Colored_Buttons_on_Target_Platforms
 that (a) is available on Windows and (b) has an IconTintColor entry -- the
 column is the giveaway for which lookups actually carry a glyph. Names such as
 DeleteToolButton or DoneToolButton are real but tint-less: they are coloured
 button *shapes*, not icons, so an icon-only button using one renders blank.
-Do not add a name here that is not in that table.
+Every other name is Pasclaw's own (CUSTOM) and must be listed in
+MasterDetail.pas's PASCLAW_ONLY_LOOKUPS (--check verifies it).
 
 Glyph geometry is in a 0..1 box; TPath.WrapMode defaults to Fit, so it scales
 to whatever size the style gives the path. Data.Path streams as
@@ -65,16 +70,15 @@ STYLES = [
 # them as unavailable when no book is loaded (otherwise an icon-only button
 # blanks its caption and renders empty on the fallback path), so it carries the
 # same list as PASCLAW_ONLY_LOOKUPS and --check verifies the two agree.
-CUSTOM = {"SunToolButton", "MoonToolButton",
-          "ImportToolButton", "ExportToolButton",
-          "MenuToolButton", "SlidersToolButton",
-          "ExpandToolButton", "CollapseToolButton",
-          "LinkedToolButton", "UnlinkedToolButton",
-          "CloseToolButton",
-          "AttachToolButton", "MicToolButton", "VoiceToolButton",
-          "SpeakerToolButton", "SpeakerOffToolButton",
-          "SpeakerTonesToolButton", "SpeakerR2ToolButton",
-          "ComputerToolButton"}
+# Every OTHER name is Pasclaw's own (CUSTOM, computed below the glyph table):
+# the names Embarcadero's platform table defines, which a platform style
+# resolves too.
+PLATFORM = {"ArrowUpToolButton", "ArrowDownToolButton", "ArrowLeftToolButton",
+            "ArrowRightToolButton", "StopToolButton", "PlayToolButton",
+            "PauseToolButton", "AddToolButton", "TrashToolButton",
+            "RefreshToolButton", "SearchToolButton", "ComposeToolButton",
+            "ActionToolButton", "OrganizeToolButton", "InfoToolButton",
+            "DetailsToolButton", "PriorToolButton", "NextToolButton"}
 
 PAS_SOURCE = "studio/MasterDetail.pas"
 
@@ -150,66 +154,6 @@ def swap(sub):
     return [(y, x) for x, y in sub]
 
 
-ARROW_UP = [(0.50, 0.03), (0.97, 0.50), (0.70, 0.50), (0.70, 0.97),
-            (0.30, 0.97), (0.30, 0.50), (0.03, 0.50)]
-
-# Refresh: an open ring plus the arrowhead that closes its sweep. The sweep
-# runs 100 -> 365 degrees, so "forward" at the open end is a larger angle --
-# the head sits past the rim's last point, not on top of it.
-_REFRESH_RING = ring(0.5, 0.5, 0.45, 0.30, 100.0, 365.0)
-_REFRESH_HEAD = wind([polar(0.5, 0.5, 5.0, 0.60),
-                      polar(0.5, 0.5, 5.0, 0.15),
-                      polar(0.5, 0.5, 52.0, 0.375)], _REFRESH_RING)
-
-# Sun: disc + 8 rays; moon: one closed path -- an outer arc plus a concave
-# return arc, so nonzero winding needs no cancellation tricks. These two are
-# PASCLAW-CUSTOM lookup names (no platform equivalent exists for a theme
-# toggle); they are safe for the same reason every name here is: only styles
-# this generator writes define them, and StyleLookupExists keeps captions on
-# any style that does not.
-_SUN = [ring(0.5, 0.5, 0.30, 0.19)] + [
-    wind([polar(0.5, 0.5, a - 7.0, 0.38), polar(0.5, 0.5, a + 7.0, 0.38),
-          polar(0.5, 0.5, a + 5.0, 0.50), polar(0.5, 0.5, a - 5.0, 0.50)],
-         [(0, 0), (1, 0), (1, 1), (0, 1)])
-    for a in range(0, 360, 45)]
-
-_MOON = [arc(0.5, 0.5, 0.42, 50.0, 310.0) +
-         arc(0.78, 0.5, 0.322, 268.0, 92.0)]
-
-# import/export: a tray with an arrow entering or leaving it
-_TRAY = [(0.06, 0.60), (0.20, 0.60), (0.20, 0.80), (0.80, 0.80),
-         (0.80, 0.60), (0.94, 0.60), (0.94, 0.96), (0.06, 0.96)]
-_ARROW_INTO = [(0.42, 0.02), (0.58, 0.02), (0.58, 0.34), (0.76, 0.34),
-               (0.50, 0.66), (0.24, 0.34), (0.42, 0.34)]
-
-# pager ends: a double chevron
-_CHEV_L = [[(x, 0.50), (x + 0.26, 0.06), (x + 0.40, 0.14),
-            (x + 0.19, 0.50), (x + 0.40, 0.86), (x + 0.26, 0.94)]
-           for x in (0.06, 0.48)]
-
-# Chrome controls that carry no caption at all. Each is a shape that has to
-# survive at 8px, so they are built from bars, discs and blunt arrows -- a
-# chain link or a plug would be mush at this size.
-_MENU = [rect(0.05, 0.13, 0.95, 0.27),
-         rect(0.05, 0.43, 0.95, 0.57),
-         rect(0.05, 0.73, 0.95, 0.87)]
-
-# two tracks, each with its handle at a different position
-_SLIDERS = [rect(0.04, 0.17, 0.96, 0.29), rect(0.58, 0.07, 0.78, 0.39),
-            rect(0.04, 0.61, 0.96, 0.73), rect(0.22, 0.51, 0.42, 0.83)]
-
-# arrows leaving the centre (expand) and arriving at it (collapse)
-_ARROW_OUT_L = [(0.02, 0.50), (0.30, 0.20), (0.30, 0.39),
-                (0.46, 0.39), (0.46, 0.61), (0.30, 0.61), (0.30, 0.80)]
-_EXPAND = [_ARROW_OUT_L, flip_x(_ARROW_OUT_L)]
-_ARROW_IN_L = [(0.46, 0.50), (0.18, 0.20), (0.18, 0.39),
-               (0.02, 0.39), (0.02, 0.61), (0.18, 0.61), (0.18, 0.80)]
-_COLLAPSE = [_ARROW_IN_L, flip_x(_ARROW_IN_L)]
-
-# live = solid, offline = hollow; the oldest status convention there is
-_LINKED = [arc(0.5, 0.5, 0.35, 0.0, 360.0)]
-_UNLINKED = [ring(0.5, 0.5, 0.37, 0.21)]
-
 # ------------------------------------------------- stroked glyphs (web SVG) --
 # The composer's icons are the web UI's own (webui.html's <symbol>s, 16-unit
 # viewBox, drawn with a 1.4 stroke). They are ported, not redrawn: the SVG
@@ -221,7 +165,7 @@ _UNLINKED = [ring(0.5, 0.5, 0.37, 0.21)]
 # a canvas that fills even-odd would punch a hole at every joint.
 
 def _svg_tokens(d):
-    return re.findall(r"[MmLlHhVvAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?", d)
+    return re.findall(r"[MmLlHhVvCcSsAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?", d)
 
 
 def _arc_points(x0, y0, rx, ry, rot, large, sweep, x1, y1, step_deg=10.0):
@@ -250,9 +194,10 @@ def _arc_points(x0, y0, rx, ry, rot, large, sweep, x1, y1, step_deg=10.0):
 
 
 def svg_polylines(d):
-    """SVG path data (M L H V A Z, either case) -> [(points, closed)]."""
+    """SVG path data (M L H V C S A Z, either case) -> [(points, closed)]."""
     toks, i, out = _svg_tokens(d), 0, []
     cur, x, y, sx, sy, cmd = None, 0.0, 0.0, 0.0, 0.0, None
+    last_c = None
 
     def num():
         nonlocal i
@@ -265,6 +210,8 @@ def svg_polylines(d):
             i += 1
         rel = cmd.islower()
         c = cmd.upper()
+        if c not in "CS":
+            last_c = None
         if c == "Z":
             if cur:
                 out.append((cur, True))
@@ -290,6 +237,26 @@ def svg_polylines(d):
             ny = num()
             y = y + ny if rel else ny
             cur.append((x, y))
+        elif c in "CS":
+            if c == "C":
+                x1, y1 = num(), num()
+                if rel:
+                    x1, y1 = x + x1, y + y1
+            elif last_c is not None:
+                x1, y1 = 2 * x - last_c[0], 2 * y - last_c[1]
+            else:
+                x1, y1 = x, y
+            x2, y2, nx, ny = num(), num(), num(), num()
+            if rel:
+                x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
+            for k in range(1, 9):
+                t = k / 8.0
+                mt = 1 - t
+                cur.append((mt ** 3 * x + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t ** 3 * nx,
+                            mt ** 3 * y + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t ** 3 * ny))
+            last_c = (x2, y2)
+            x, y = nx, ny
+            continue
         elif c == "A":
             rx, ry, rot, large, sweep, nx, ny = (num() for _ in range(7))
             ex, ey = (x + nx, y + ny) if rel else (nx, ny)
@@ -393,15 +360,6 @@ def same_wind(subs):
     return [wind(s, _REF) for s in subs]
 
 
-# The stroke: the web draws 1.4 units of 16; at the button's 14 px that is a
-# hair over a pixel and breaks up, so a little heavier.
-_SW = 1.6
-
-_MIC = same_wind(stroke_outline("M3 7.5a5 5 0 0 0 10 0M8 12.5v2", _SW)) + \
-    stroke_outline("M8 1.5a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 1.5Z", _SW)
-_VOICE = stroke_outline("M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4", _SW)
-# the speaker itself is solid: an outlined cone is mush at this size
-_SPEAKER = same_wind(filled("M1.5 5.75v4.5h2.75L8 13.25V2.75L4.25 5.75Z"))
 
 
 def cross(cx, cy, ax, ay, h, box=16.0):
@@ -426,141 +384,368 @@ def cross(cx, cy, ax, ay, h, box=16.0):
     return [[(x / box, y / box) for x, y in pts]]
 
 
-_SPEAKER_OFF = _SPEAKER + same_wind(cross(12.5, 8.0, 2.1, 2.4, _SW / 2.0))
-_SPEAKER_TONES = _SPEAKER + same_wind(stroke_outline("M13.5 10.25V4.25l1.25.5", _SW) +
-                                      disc(12.25, 10.5, 1.6))
-_SPEAKER_R2 = _SPEAKER + same_wind(disc(11, 5, 1.25) + disc(13.5, 8, 1.25) + disc(11, 11, 1.25))
-_SPEAKER_READ = _SPEAKER + same_wind(stroke_outline(
-    "M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8", _SW))
-_MONITOR = stroke_outline(
-    "M3.25 2.5h9.5a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-9.5"
-    "a1.5 1.5 0 0 1-1.5-1.5V4a1.5 1.5 0 0 1 1.5-1.5Z", _SW) + \
-    same_wind(stroke_outline("M5.5 13.75h5M8 11.75v2", _SW))
-_PAPERCLIP = stroke_outline(
-    "M13 7.5 8.1 12.4a3 3 0 0 1-4.25-4.25L8.9 3.1a2 2 0 0 1 2.85 2.85"
-    "L6.8 10.9a1 1 0 0 1-1.4-1.4L9.9 5", _SW)
+# ------------------------------------------------------------------ union --
+# GDI+ (Studio under Wine, any canvas without Skia) fills a path EVEN-ODD:
+# where two pieces of one glyph overlap -- a stem meeting a frame, a line
+# meeting a ring, the two bars of a plus -- the overlap is a hole. Winding
+# pieces alike only helps under nonzero. So every glyph is reduced to the
+# outline of its UNION before it is written: each edge is split where it
+# meets another, and only the pieces with filled ground on one side and
+# empty ground on the other are kept and chained into loops. Nothing
+# overlaps any more, so both fill rules draw the same shape.
 
-# The composer's icons are drawn at the web's size, not the 8 px of the
-# toolbar glyphs: they stand beside a 30 px Send and a model picker, and are
-# the whole of their button.
-COMPOSER_PX = 14
-SIZES = {
-    "AttachToolButton": COMPOSER_PX, "MicToolButton": COMPOSER_PX,
-    "VoiceToolButton": COMPOSER_PX, "SpeakerToolButton": COMPOSER_PX,
-    "SpeakerOffToolButton": COMPOSER_PX, "SpeakerTonesToolButton": COMPOSER_PX,
-    "SpeakerR2ToolButton": COMPOSER_PX, "ComputerToolButton": COMPOSER_PX,
-}
+def _cross(ax, ay, bx, by):
+    return ax * by - ay * bx
+
+
+def _winding(px, py, edges):
+    w = 0
+    for (ax, ay), (bx, by) in edges:
+        if ay <= py:
+            if by > py and _cross(bx - ax, by - ay, px - ax, py - ay) > 0:
+                w += 1
+        elif by <= py and _cross(bx - ax, by - ay, px - ax, py - ay) < 0:
+            w -= 1
+    return w
+
+
+def union(subs):
+    """Closed subpaths (nonzero) -> the loops of their union."""
+    edges = []
+    for sub in subs:
+        for a, b in zip(sub, sub[1:] + sub[:1]):
+            if a != b:
+                edges.append((a, b))
+    n = len(edges)
+    boxes = [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+             for a, b in edges]
+    cuts = [[(0.0, a), (1.0, b)] for a, b in edges]
+    tol = 1e-9
+    for i in range(n):
+        (ax, ay), (bx, by) = edges[i]
+        bi = boxes[i]
+        rx, ry = bx - ax, by - ay
+        l2 = rx * rx + ry * ry
+        for j in range(i + 1, n):
+            bj = boxes[j]
+            if bj[0] > bi[2] + tol or bj[2] < bi[0] - tol or \
+               bj[1] > bi[3] + tol or bj[3] < bi[1] - tol:
+                continue
+            (cx, cy), (dx, dy) = edges[j]
+            sx, sy = dx - cx, dy - cy
+            den = _cross(rx, ry, sx, sy)
+            if abs(den) > 1e-12:
+                t = _cross(cx - ax, cy - ay, sx, sy) / den
+                u = _cross(cx - ax, cy - ay, rx, ry) / den
+                if -tol <= t <= 1 + tol and -tol <= u <= 1 + tol:
+                    # an end that lies on the other edge is that exact vertex
+                    if abs(u) < 1e-7:
+                        p = (cx, cy)
+                    elif abs(u - 1) < 1e-7:
+                        p = (dx, dy)
+                    elif abs(t) < 1e-7:
+                        p = (ax, ay)
+                    elif abs(t - 1) < 1e-7:
+                        p = (bx, by)
+                    else:
+                        p = (ax + rx * t, ay + ry * t)
+                    cuts[i].append((min(1.0, max(0.0, t)), p))
+                    cuts[j].append((min(1.0, max(0.0, u)), p))
+            elif l2 > 0 and abs(_cross(rx, ry, cx - ax, cy - ay)) < 1e-9 * math.sqrt(l2):
+                # collinear: each splits the other at its ends
+                s2 = sx * sx + sy * sy
+                for p in ((cx, cy), (dx, dy)):
+                    t = ((p[0] - ax) * rx + (p[1] - ay) * ry) / l2
+                    if tol < t < 1 - tol:
+                        cuts[i].append((t, p))
+                for p in ((ax, ay), (bx, by)):
+                    if s2 > 0:
+                        u = ((p[0] - cx) * sx + (p[1] - cy) * sy) / s2
+                        if tol < u < 1 - tol:
+                            cuts[j].append((u, p))
+    keep = {}
+    eps = 1e-5
+    for i in range(n):
+        pts = sorted(cuts[i], key=lambda c: c[0])
+        for (t0, p0), (t1, p1) in zip(pts, pts[1:]):
+            if p0 == p1 or math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1e-9:
+                continue
+            mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
+            ln = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            nx, ny = -(p1[1] - p0[1]) / ln, (p1[0] - p0[0]) / ln
+            left = _winding(mx + nx * eps, my + ny * eps, edges) != 0
+            right = _winding(mx - nx * eps, my - ny * eps, edges) != 0
+            if left and not right:
+                keep[(p0, p1)] = True
+            elif right and not left:
+                keep[(p1, p0)] = True
+    out_of = {}
+    for a, b in keep:
+        out_of.setdefault(a, []).append(b)
+    loops = []
+    used = set()
+    for a, b in sorted(keep):
+        if (a, b) in used:
+            continue
+        loop = [a]
+        cur, nxt = a, b
+        while True:
+            used.add((cur, nxt))
+            if nxt == a:
+                break
+            loop.append(nxt)
+            cands = [c for c in out_of.get(nxt, []) if (nxt, c) not in used]
+            if not cands:
+                break
+            cur, nxt = nxt, cands[0]
+        if len(loop) >= 3:
+            loops.append(_simplify(loop))
+    return [lp for lp in loops if len(lp) >= 3]
+
+
+def _simplify(loop):
+    """Drop points that sit on the straight line between their neighbours."""
+    changed = True
+    while changed and len(loop) > 3:
+        changed = False
+        out = []
+        m = len(loop)
+        for k in range(m):
+            p, q, r = loop[k - 1], loop[k], loop[(k + 1) % m]
+            if abs(_cross(q[0] - p[0], q[1] - p[1], r[0] - q[0], r[1] - q[1])) < 1e-12 and \
+               (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]) >= 0:
+                changed = True
+                continue
+            out.append(q)
+        loop = out
+    return loop
+
+
+# ------------------------------------------------------- the web's symbols --
+# webui.html carries the product's icon set as <symbol id="i-...">: a 16-unit
+# box, drawn with a 1.5 stroke, round caps and joins. Studio's glyphs are
+# read from there, not redrawn, so an icon cannot look one way in the browser
+# and another in Studio. A web icon changed is a --check failure here until
+# this script is run again.
+
+WEB_HTML = "src/pkg/gateway/webui.html"
+
+# the web's svg.ic stroke-width
+WEB_SW = 1.5
+
+
+def _attrs(s):
+    return dict(re.findall(r'([\w-]+)="([^"]*)"', s))
+
+
+def _f(v):
+    return float(v)
+
+
+def _rect_d(a):
+    x, y, w, h = _f(a["x"]), _f(a["y"]), _f(a["width"]), _f(a["height"])
+    r = min(_f(a.get("rx", "0")), w / 2.0, h / 2.0)
+    if r <= 0:
+        return "M%g %gH%gV%gH%gZ" % (x, y, x + w, y + h, x)
+    return ("M%g %gH%gA%g %g 0 0 1 %g %gV%gA%g %g 0 0 1 %g %gH%gA%g %g 0 0 1 %g %g"
+            "V%gA%g %g 0 0 1 %g %gZ" %
+            (x + r, y, x + w - r, r, r, x + w, y + r, y + h - r, r, r, x + w - r, y + h,
+             x + r, r, r, x, y + h - r, y + r, r, r, x + r, y))
+
+
+def _circle_d(a):
+    cx, cy, r = _f(a["cx"]), _f(a["cy"]), _f(a["r"])
+    return "M%g %gA%g %g 0 1 0 %g %gA%g %g 0 1 0 %g %gZ" % (
+        cx - r, cy, r, r, cx + r, cy, r, r, cx - r, cy)
+
+
+def web_symbols(path=WEB_HTML):
+    """id (without 'i-') -> [(path data, stroke width)]"""
+    try:
+        html = open(path, encoding="utf-8", errors="replace").read()
+    except OSError as exc:
+        raise SystemExit("%s: cannot read (%s)" % (path, exc))
+    out = {}
+    for sid, body in re.findall(r'<symbol id="i-([\w-]+)" viewBox="0 0 16 16">(.*?)</symbol>',
+                                html, re.S):
+        parts = []
+        for tag, attrs in re.findall(r"<(path|rect|circle)\b([^>]*?)/?>", body):
+            a = _attrs(attrs)
+            d = a["d"] if tag == "path" else _rect_d(a) if tag == "rect" else _circle_d(a)
+            parts.append((d, _f(a.get("stroke-width", str(WEB_SW)))))
+        out[sid] = parts
+    return out
+
+
+_WEB = None
+
+
+def web(sid):
+    """A web icon as filled outline subpaths in the 0..1 box."""
+    global _WEB
+    if _WEB is None:
+        _WEB = web_symbols()
+    if sid not in _WEB:
+        raise SystemExit("%s: no <symbol id=\"i-%s\">" % (WEB_HTML, sid))
+    subs = []
+    for d, w in _WEB[sid]:
+        subs += stroke_outline(d, w)
+    return subs
+
+
+def butt(x0, y0, x1, y1, w, box=16.0):
+    """A straight stroke with square ends, for a piece Studio draws itself."""
+    ln = math.hypot(x1 - x0, y1 - y0)
+    nx, ny = -(y1 - y0) / ln * w / 2.0, (x1 - x0) / ln * w / 2.0
+    return [[((x0 + nx) / box, (y0 + ny) / box), ((x1 + nx) / box, (y1 + ny) / box),
+             ((x1 - nx) / box, (y1 - ny) / box), ((x0 - nx) / box, (y0 - ny) / box)]]
+
 
 # ------------------------------------------------------------------ glyphs --
-# Each entry: lookup name -> list of closed subpaths.
+# Each entry: lookup name -> list of closed subpaths in the 0..1 box.
+
+# The stroke of the shapes drawn here rather than read from the web: the
+# web's own weight.
+_SW = WEB_SW
+
+# The composer's audio and screen icons are the web's shapes with two
+# changes for 16 px: the speaker cone is solid (an outlined cone is mush at
+# this size), and R2's dots and the tones' note are discs.
+_SPEAKER = same_wind(filled("M1.5 5.75v4.5h2.75L8 13.25V2.75L4.25 5.75Z"))
+_SPEAKER_OFF = _SPEAKER + cross(12.5, 8.0, 2.1, 2.4, _SW / 2.0)
+_SPEAKER_TONES = _SPEAKER + stroke_outline("M13.5 10.25V4.25l1.25.5", _SW) + \
+    disc(12.25, 10.5, 1.6)
+_SPEAKER_R2 = _SPEAKER + disc(11, 5, 1.25) + disc(13.5, 8, 1.25) + disc(11, 11, 1.25)
+_SPEAKER_READ = _SPEAKER + stroke_outline(
+    "M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8", _SW)
+
+# Collapse: the web's expand (i-wf-expand), its arrows turned inward.
+_COLLAPSE = stroke_outline("M13.25 6.5H9.5V2.75M2.75 9.5H6.5v3.75"
+                           "M9.5 6.5l3.75-3.75M6.5 9.5l-3.75 3.75", _SW)
+
+# Pager ends (hex viewer): a double chevron, the web's i-back twice.
+_FIRST = stroke_outline("M8.25 3.5 3.75 8l4.5 4.5M12.75 3.5 8.25 8l4.5 4.5", _SW)
+
+# Three bars: the web draws no menu glyph; its strokes, its weight.
+_MENU = stroke_outline("M2.75 4.25h10.5M2.75 8h10.5M2.75 11.75h10.5", _SW)
+
+# "Mini bar": a screen with a small bar floating near its foot. No web
+# icon; drawn on the web's grid and stroke.
+_MINIBAR = stroke_outline("M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1"
+                          "-1.75 1.75h-9a1.75 1.75 0 0 1-1.75-1.75v-7A1.75 1.75 0 0 1"
+                          " 3.5 2.75Z", _SW) + \
+    butt(5.25, 9.75, 10.75, 9.75, 2.0)
 
 # A speech bubble: body plus a tail. Drawn at row scale in the sessions list,
-# so it stays blunt -- corners are chamfers, not arcs.
+# so it stays blunt -- corners are chamfers, not arcs. (Code-drawn only.)
 _BUBBLE = [[(0.06, 0.10), (0.94, 0.10), (0.94, 0.68), (0.52, 0.68),
             (0.30, 0.95), (0.30, 0.68), (0.06, 0.68)]]
 
-# The mini bar's own glyphs (studio/PasclawMini.pas). Its Dictate and
-# Voice are the composer's mictoolbutton and voicetoolbutton; with a style
-# that has neither, the same shapes (_MIC, _VOICE above) drawn by the code.
-# the bar's drag handle: two columns of three dots
+# the mini bar's drag handle: two columns of three dots (code-drawn only)
 _GRIP = [rect(x, y, x + 0.16, y + 0.16)
          for x in (0.30, 0.62) for y in (0.14, 0.42, 0.70)]
 
-# "mini bar": a screen with a small bar floating near its foot
-_MINIBAR = [rect(0.04, 0.10, 0.96, 0.90), rect_rev(0.13, 0.19, 0.87, 0.81),
-            rect(0.25, 0.62, 0.75, 0.72)]
+# live = solid, offline = hollow: the connection light, not an icon, so it
+# keeps its own 8 px dot
+_LINKED = [arc(0.5, 0.5, 0.35, 0.0, 360.0)]
+_UNLINKED = [arc(0.5, 0.5, 0.37, 0.0, 360.0), arc(0.5, 0.5, 0.21, 360.0, 0.0)]
+
 
 # name -> subpaths, emitted to GLYPH_INC as SVG path data for code to draw
-CODE_GLYPHS = {
-    "SESSION": _BUBBLE,
-    "MIC": _MIC,
-    "VOICE": _VOICE,
-    "GRIP": _GRIP,
-    "MINIBAR": _MINIBAR,
-}
+# (the mini bar's fallbacks when a style has no lookup, and its grip)
+def code_glyphs():
+    return {
+        "SESSION": _BUBBLE,
+        "MIC": GLYPHS["MicToolButton"],
+        "VOICE": GLYPHS["VoiceToolButton"],
+        "GRIP": _GRIP,
+        "MINIBAR": GLYPHS["MinibarToolButton"],
+    }
 
+
+# Lookup -> glyph. The names Embarcadero's platform table defines keep their
+# names (a platform style resolves them too); their SHAPES are the web's.
 GLYPHS = {
-    "ArrowUpToolButton":    [ARROW_UP],
-    "ArrowDownToolButton":  [flip_y(ARROW_UP)],
-    "ArrowLeftToolButton":  [swap(ARROW_UP)],
-    "ArrowRightToolButton": [flip_x(swap(ARROW_UP))],
+    # Embarcadero platform names, drawn as the web draws the same verb
+    "ArrowUpToolButton":    web("chat-send"),
+    "ArrowDownToolButton":  web("chat-down"),
+    "ArrowLeftToolButton":  web("back"),
+    "ArrowRightToolButton": [flip_x(s) for s in web("back")],
+    "StopToolButton":       web("stop"),
+    "PlayToolButton":       web("play"),
+    "PauseToolButton":      web("lg-pause"),
+    "AddToolButton":        web("plus"),
+    "TrashToolButton":      web("trash"),
+    "RefreshToolButton":    web("refresh"),
+    "SearchToolButton":     web("search"),
+    "ComposeToolButton":    web("mcp-edit"),
+    "ActionToolButton":     web("copy"),
+    "OrganizeToolButton":   web("files-folder"),
+    "InfoToolButton":       web("info"),
+    "DetailsToolButton":    web("eye"),
+    "PriorToolButton":      _FIRST,
+    "NextToolButton":       [flip_x(s) for s in _FIRST],
 
-    "StopToolButton":       [rect(0.18, 0.18, 0.82, 0.82)],
-
-    # two crossed bars, wound alike so the crossing fills under nonzero
-    "CloseToolButton":      [[(0.10, 0.22), (0.22, 0.10), (0.90, 0.78), (0.78, 0.90)],
-                             [(0.78, 0.10), (0.90, 0.22), (0.22, 0.90), (0.10, 0.78)]],
-
-    "PlayToolButton":       [[(0.22, 0.06), (0.92, 0.50), (0.22, 0.94)]],
-    "PauseToolButton":      [rect(0.20, 0.08, 0.42, 0.92),
-                             rect(0.58, 0.08, 0.80, 0.92)],
-
-    "AddToolButton":        [[(0.36, 0.05), (0.64, 0.05), (0.64, 0.36),
-                              (0.95, 0.36), (0.95, 0.64), (0.64, 0.64),
-                              (0.64, 0.95), (0.36, 0.95), (0.36, 0.64),
-                              (0.05, 0.64), (0.05, 0.36), (0.36, 0.36)]],
-
-    # lid bar + lid handle + tapered body
-    "TrashToolButton":      [rect(0.08, 0.17, 0.92, 0.29),
-                             rect(0.37, 0.04, 0.63, 0.17),
-                             [(0.17, 0.33), (0.83, 0.33),
-                              (0.74, 0.96), (0.26, 0.96)]],
-
-    "RefreshToolButton":    [_REFRESH_RING, _REFRESH_HEAD],
-
-    # lens ring + handle
+    # Pasclaw's own (CUSTOM below)
+    "CloseToolButton":      web("x"),
     "MenuToolButton":       _MENU,
-    "SlidersToolButton":    _SLIDERS,
-    "ExpandToolButton":     _EXPAND,
+    "SidebarToolButton":    web("sidebar"),
+    "SlidersToolButton":    web("sliders"),
+    "ContextToolButton":    web("context"),
+    "ListToolButton":       web("list"),
+    "FileToolButton":       web("file"),
+    "UndoToolButton":       web("undo"),
+    "RedoToolButton":       web("redo"),
+    "ImportToolButton":     web("upload"),
+    "ExportToolButton":     web("download"),
+    "CheckToolButton":      web("check"),
+    "FitToolButton":        web("wf-fit"),
+    "KeyToolButton":        web("key"),
+    "ExpandToolButton":     web("wf-expand"),
     "CollapseToolButton":   _COLLAPSE,
+    "SunToolButton":        web("sun"),
+    "MoonToolButton":       web("moon"),
+    "MinibarToolButton":    _MINIBAR,
     "LinkedToolButton":     _LINKED,
     "UnlinkedToolButton":   _UNLINKED,
 
-    "AttachToolButton":       _PAPERCLIP,
-    "MicToolButton":          _MIC,
-    "VoiceToolButton":        _VOICE,
+    "AttachToolButton":       web("paperclip"),
+    "MicToolButton":          web("mic"),
+    "VoiceToolButton":        web("voice"),
     "SpeakerToolButton":      _SPEAKER_READ,
     "SpeakerOffToolButton":   _SPEAKER_OFF,
     "SpeakerTonesToolButton": _SPEAKER_TONES,
     "SpeakerR2ToolButton":    _SPEAKER_R2,
-    "ComputerToolButton":     _MONITOR,
-
-    "SunToolButton":        _SUN,
-    "MoonToolButton":       _MOON,
-
-    "ImportToolButton":     [_TRAY, _ARROW_INTO],
-    "ExportToolButton":     [_TRAY, flip_y([(x, y + 0.36) for x, y in _ARROW_INTO])],
-    "PriorToolButton":      _CHEV_L,
-    "NextToolButton":       [flip_x(s) for s in _CHEV_L],
-
-    "SearchToolButton":     [ring(0.42, 0.40, 0.36, 0.23),
-                             [(0.60, 0.66), (0.70, 0.56),
-                              (0.98, 0.84), (0.88, 0.94)]],
-
-    # pencil body + tip
-    "ComposeToolButton":    [[(0.79, 0.09), (0.91, 0.21),
-                              (0.34, 0.78), (0.22, 0.66)],
-                             [(0.22, 0.66), (0.34, 0.78), (0.12, 0.88)]],
-
-    # back sheet (L) + front sheet drawn as an outlined rectangle
-    "ActionToolButton":     [[(0.05, 0.05), (0.62, 0.05), (0.62, 0.18),
-                              (0.23, 0.18), (0.23, 0.76), (0.05, 0.76)],
-                             rect(0.32, 0.24, 0.95, 0.95),
-                             rect_rev(0.44, 0.36, 0.83, 0.83)],
-
-    "OrganizeToolButton":   [[(0.04, 0.16), (0.40, 0.16), (0.49, 0.30),
-                              (0.96, 0.30), (0.96, 0.86), (0.04, 0.86)]],
-
-    # ring + dot + stem
-    "InfoToolButton":       [ring(0.5, 0.5, 0.48, 0.36),
-                             rect(0.42, 0.18, 0.58, 0.32),
-                             rect(0.42, 0.40, 0.58, 0.82)],
-
-    # three rows of "dot + bar"
-    "DetailsToolButton":    [s for i, y in enumerate((0.09, 0.42, 0.75))
-                             for s in (rect(0.03, y, 0.19, y + 0.16),
-                                       rect(0.29, y, 0.97, y + 0.16))],
+    "ComputerToolButton":     web("monitor"),
 }
+
+# Every glyph is drawn in the web's 16 px box -- the whole box, not the
+# glyph's own extent, so a plus and a paperclip keep the web's proportions --
+# except the connection light, which is a dot.
+ICON_PX = 16
+SIZES = {"LinkedToolButton": 8, "UnlinkedToolButton": 8}
+BOXED = set(GLYPHS) - set(SIZES)
+
+# Icon + label: a clone of the theme's own buttonstyle (its face, border,
+# hover and focus) with the glyph set before the caption, the two centred
+# together. Named <glyph>iconbutton. Only the glyphs a captioned button uses.
+ICON_LABEL = {"ArrowUpToolButton", "ArrowDownToolButton", "StopToolButton",
+              "PlayToolButton", "PauseToolButton", "AddToolButton",
+              "SlidersToolButton", "ContextToolButton", "ListToolButton",
+              "FileToolButton", "ImportToolButton", "ExportToolButton",
+              "FitToolButton", "DetailsToolButton", "CheckToolButton",
+              "CloseToolButton", "RefreshToolButton"}
+
+
+# The icon + label styles (*iconbutton) are all custom too; MasterDetail.pas
+# knows them by their suffix rather than by a list.
+CUSTOM = set(GLYPHS) - PLATFORM
+
+
+def label_name(name):
+    return name[:-len("ToolButton")].lower() + "iconbutton"
+
+
 
 
 # ------------------------------------------------------------- DFM encoding --
@@ -583,8 +768,9 @@ def build_inc():
     ]
     # Delphi takes at most 255 characters in one string literal (E2056), so
     # a long path is written as several, joined with +
-    for name in sorted(CODE_GLYPHS):
-        data = svg_path(CODE_GLYPHS[name])
+    code = code_glyphs()
+    for name in sorted(code):
+        data = svg_path(outline(code[name]))
         parts = []
         while len(data) > 200:
             cut = data.rindex(" ", 0, 200)
@@ -607,15 +793,37 @@ def path_hex(subpaths):
     return blob.hex().upper()
 
 
-def path_object(name, fill, indent):
-    hx = path_hex(GLYPHS[name])
-    px = "%d.000000000000000000" % SIZES.get(name, 8)
+_OUTLINES = {}
+
+
+def outline(subs):
+    """The union of a glyph's pieces, worked out once per glyph."""
+    key = id(subs)
+    if key not in _OUTLINES:
+        _OUTLINES[key] = (subs, union(subs))
+    return _OUTLINES[key][1]
+
+
+# Two zero-area pieces at the box's corners. TPath's WrapMode Fit scales the
+# path's own extent to the control; with these the extent IS the web's 16
+# unit box, so each glyph keeps its place and size in it. They cover nothing.
+_BOX = [[(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)], [(1.0, 1.0), (1.0, 1.0), (1.0, 1.0)]]
+
+
+def glyph_paths(name):
+    subs = outline(GLYPHS[name])
+    return subs + _BOX if name in BOXED else subs
+
+
+def path_object(name, fill, indent, align="Center", extra=()):
+    hx = path_hex(glyph_paths(name))
+    px = "%d.000000000000000000" % SIZES.get(name, ICON_PX)
     rows = [hx[i:i + 64] for i in range(0, len(hx), 64)]
     body = ("\n" + indent + "    ").join(rows)
     return "\n".join([
         indent + "object TPath",
         indent + "  StyleName = 'icon'",
-        indent + "  Align = Center",
+        indent + "  Align = " + align] + [indent + "  " + e for e in extra] + [
         indent + "  Fill.Color = " + fill,
         indent + "  Fill.Kind = Solid",
         indent + "  HitTest = False",
@@ -735,10 +943,78 @@ def icon_style(name, fill, hover, focus, indent):
     ])
 
 
+# the room the glyph takes before the caption: its 16 px box and 2 px, which
+# with the space the box leaves round the web's strokes is a 5 px gap
+LABEL_GAP = 18
+
+
+def _block_end(lines, start):
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    j = start + 1
+    while not (lines[j].strip() == "end" and len(lines[j]) - len(lines[j].lstrip()) == indent):
+        j += 1
+    return j
+
+
+def label_style(name, face):
+    """An icon + label button: the theme's buttonstyle with its caption set
+    centred at its own width and the glyph standing just before it.
+
+    The caption ('text') is a TText sized to its words (AutoSize) and
+    centred, its left margin the glyph's room, so caption and glyph centre
+    TOGETHER on any width the button is given. The glyph is the caption's
+    child, laid out to its left in that margin, so it follows the words
+    wherever they go and takes their height. Everything else -- the face,
+    the border, hover, press and the focus glow -- is the theme's own, so an
+    icon + label button cannot drift from a plain one. Its ink is the
+    caption's."""
+    out = list(face)
+    out[1] = out[1].replace("'buttonstyle'", "'%s'" % label_name(name))
+    # no image-list glyph: the TPath is the glyph
+    for i, ln in enumerate(out):
+        if ln.strip() == "object TGlyph":
+            j = _block_end(out, i)
+            del out[i:j + 1]
+            break
+    for i, ln in enumerate(out):
+        if ln.strip() == "object TText" and out[i + 1].strip() == "StyleName = 'text'":
+            t0 = i
+            break
+    else:
+        raise SystemExit("buttonstyle has no 'text'")
+    t1 = _block_end(out, t0)
+    pad = " " * (len(out[t0]) - len(out[t0].lstrip()) + 2)
+    ink = None
+    props, rest, k = [], [], t0 + 1
+    while k < t1 and not out[k].strip().startswith("object "):
+        props.append(out[k])
+        k += 1
+    rest = out[k:t1]
+    kept = []
+    for ln in props:
+        key = ln.strip().split(" = ")[0]
+        if key in ("Color", "TextSettings.FontColor"):
+            ink = ln.strip().split(" = ")[1]
+        if key in ("Align", "Position.X", "Position.Y", "Width", "Height",
+                   "Margins.Left", "Margins.Right", "AutoSize", "Size.Width", "Size.Height",
+                   "Size.PlatformDefault"):
+            continue
+        kept.append(ln)
+    if ink is None:
+        raise SystemExit("buttonstyle's text has no colour")
+    kept += [pad + "Align = Center",
+             pad + "AutoSize = True",
+             pad + "Margins.Left = %d.000000000000000000" % LABEL_GAP]
+    icon = path_object(name, ink, pad, "Left",
+                       ["Margins.Left = -%d.000000000000000000" % LABEL_GAP])
+    out[t0:t1 + 1] = [out[t0]] + kept + rest + [icon, out[t1]]
+    return "\n".join(out)
+
+
 def strip_generated(lines):
     """Remove this script's previous output: legacy marker lines, and any
     object whose StyleName is one of the generated lookup names."""
-    gen_names = {n.lower() for n in GLYPHS}
+    gen_names = {n.lower() for n in GLYPHS} | {label_name(n) for n in ICON_LABEL}
     out, i = [], 0
     while i < len(lines):
         s = lines[i].strip()
@@ -809,6 +1085,9 @@ def build(path, fill, hover, focus):
     generated = []
     for name in sorted(GLYPHS):
         generated.append(icon_style(name, fill, hover, focus, indent))
+    face = lines[start:end + 1]
+    for name in sorted(ICON_LABEL):
+        generated.append(label_style(name, face))
 
     return "\n".join(lines[:end + 1] + generated + lines[end + 1:])
 
@@ -855,13 +1134,13 @@ def main(argv):
     except OSError:
         have_inc = None
     if have_inc == inc:
-        print("%s: up to date (%d glyphs)" % (GLYPH_INC, len(CODE_GLYPHS)))
+        print("%s: up to date (%d glyphs)" % (GLYPH_INC, len(code_glyphs())))
     elif check:
         print("%s: OUT OF DATE -- run scripts/gen-studio-icons.py" % GLYPH_INC)
         bad += 1
     else:
         open(GLYPH_INC, "w", encoding="utf-8", newline="").write(inc)
-        print("%s: wrote %d glyphs" % (GLYPH_INC, len(CODE_GLYPHS)))
+        print("%s: wrote %d glyphs" % (GLYPH_INC, len(code_glyphs())))
     for path, fill, hover, focus in STYLES:
         want = build(path, fill, hover, focus)
         if not validate(want, path):
