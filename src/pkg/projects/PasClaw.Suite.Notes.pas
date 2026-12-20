@@ -93,8 +93,8 @@ begin
   for I := 1 to Length(Title) do
   begin
     C := Title[I];
-    if C in ['A'..'Z'] then C := Chr(Ord(C) + 32);
-    if C in ['a'..'z', '0'..'9'] then
+    if CharInSet(C, ['A'..'Z']) then C := Chr(Ord(C) + 32);
+    if CharInSet(C, ['a'..'z', '0'..'9']) then
     begin
       Result := Result + C;
       Last := C;
@@ -130,7 +130,7 @@ begin
   Result := '';
   if (Name = '') or (Length(Name) > MaxSlug) then Exit;
   for I := 1 to Length(Name) do
-    if not (Name[I] in ['a'..'z', '0'..'9', '-']) then Exit;
+    if not CharInSet(Name[I], ['a'..'z', '0'..'9', '-']) then Exit;
   Result := JoinPath(NotesDir, Name + '.md');
 end;
 

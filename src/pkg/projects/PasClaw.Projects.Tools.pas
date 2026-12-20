@@ -1875,7 +1875,7 @@ var
 begin
   S := '';
   for I := 1 to Length(Name) do
-    if LowerCase(Name)[I] in ['a'..'z', '0'..'9', '-', '_', '.'] then
+    if CharInSet(LowerCase(Name)[I], ['a'..'z', '0'..'9', '-', '_', '.']) then
       S := S + LowerCase(Name)[I];
   while (S <> '') and (S[1] = '.') do Delete(S, 1, 1);
   if S = '' then S := Cause;

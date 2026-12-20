@@ -1168,7 +1168,7 @@ begin
   Result := False;
   if (Key = '') or (Length(Key) > 128) then Exit;
   for I := 1 to Length(Key) do
-    if not (Key[I] in ['a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.', ':']) then
+    if not CharInSet(Key[I], ['a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.', ':']) then
       Exit;
   Result := True;
 end;

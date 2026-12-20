@@ -225,7 +225,7 @@ begin
   if Length(Id) < 2 then Exit;
   if (Id[1] <> 'P') and (Id[1] <> 'p') then Exit;
   for I := 2 to Length(Id) do
-    if not (Id[I] in ['0'..'9']) then Exit;
+    if not CharInSet(Id[I], ['0'..'9']) then Exit;
   Result := True;
 end;
 
@@ -466,7 +466,7 @@ begin
     { Make sure this is the tag and not a prefix of a longer name. }
     AfterOpen := Open_ + Length(Tag) + 1;
     if (AfterOpen <= Length(Res)) and
-       not (Res[AfterOpen] in [' ', '>', '/', #9, #10, #13]) then
+       not CharInSet(Res[AfterOpen], [' ', '>', '/', #9, #10, #13]) then
     begin
       I := Open_ + 1;
       Continue;
@@ -501,20 +501,20 @@ begin
   I := 1;
   while I < Length(Res) - 3 do
   begin
-    if (Res[I] in [' ', #9, #10, #13]) and
+    if CharInSet(Res[I], [' ', #9, #10, #13]) and
        ((Res[I + 1] = 'o') or (Res[I + 1] = 'O')) and
        ((Res[I + 2] = 'n') or (Res[I + 2] = 'N')) then
     begin
       J := I + 3;
-      while (J <= Length(Res)) and (Res[J] in ['a'..'z', 'A'..'Z']) do Inc(J);
+      while (J <= Length(Res)) and CharInSet(Res[J], ['a'..'z', 'A'..'Z']) do Inc(J);
       { Allow whitespace before '='. }
       Start_ := J;
-      while (J <= Length(Res)) and (Res[J] in [' ', #9]) do Inc(J);
+      while (J <= Length(Res)) and CharInSet(Res[J], [' ', #9]) do Inc(J);
       if (J <= Length(Res)) and (Res[J] = '=') and (Start_ > I + 3) then
       begin
         Inc(J);
-        while (J <= Length(Res)) and (Res[J] in [' ', #9]) do Inc(J);
-        if (J <= Length(Res)) and (Res[J] in ['"', '''']) then
+        while (J <= Length(Res)) and CharInSet(Res[J], [' ', #9]) do Inc(J);
+        if (J <= Length(Res)) and CharInSet(Res[J], ['"', '''']) then
         begin
           Quote := Res[J];
           Inc(J);
@@ -522,7 +522,7 @@ begin
           if J <= Length(Res) then Inc(J);
         end
         else
-          while (J <= Length(Res)) and not (Res[J] in [' ', '>', #9, #10, #13]) do Inc(J);
+          while (J <= Length(Res)) and not CharInSet(Res[J], [' ', '>', #9, #10, #13]) do Inc(J);
         Delete(Res, I, J - I);
         Continue;   { re-test at the same index -- handlers can be adjacent }
       end;
