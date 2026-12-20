@@ -1908,7 +1908,7 @@ begin
   for I := 1 to Length(S) do
   begin
     C := S[I];
-    if (C in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '/']) then
+    if CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '/']) then
       Result := Result + C
     else
       Result := Result + '%' + IntToHex(Ord(C), 2);

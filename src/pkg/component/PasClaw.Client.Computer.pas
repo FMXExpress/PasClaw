@@ -116,6 +116,7 @@ implementation
 uses
   DateUtils,
   {$IFDEF MSWINDOWS}{$IFDEF FPC}Windows,{$ELSE}Winapi.Windows,{$ENDIF}{$ENDIF}
+  {$IFNDEF FPC}System.IOUtils,{$ENDIF}
   PasClaw.JSON;
 
 procedure TComputerHost.Busy(Active: Boolean; const Doing: string);
@@ -680,7 +681,7 @@ begin
       { the keyboard counts as the agent's only while keys go out
         (TClientAsker.Injecting), not while the person is asked }
       Body := CUPerformJSON(B, Verb, Tool, Args, Asker,
-        IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-computer-' + Id + '.png');
+        IncludeTrailingPathDelimiter({$IFDEF FPC}GetTempDir{$ELSE}TPath.GetTempPath{$ENDIF}) + 'pasclaw-computer-' + Id + '.png');
     finally
       Asker.Free;
       FHost.Busy(False, Doing);

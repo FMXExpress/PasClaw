@@ -21,6 +21,10 @@ unit PasclawComputer;
                (and the agent is not typing itself): the turn using the
                computer gets nothing more from it, a question that is up
                is answered no, and OnStop lets the form stop its own chat.
+               Seen by a low-level keyboard hook, installed only while the
+               strip shows, so a quick double tap is not missed between
+               two polls; polled with GetAsyncKeyState if the hook cannot
+               be installed.
 
   Windows only for now: the strip is Win32, and so is the screen backend
   Studio has been tried with. Elsewhere Supported is False and the switch
@@ -30,7 +34,7 @@ unit PasclawComputer;
 interface
 
 uses
-  System.SysUtils, System.Classes,
+  System.SysUtils, System.Classes, System.SyncObjs,
   PasClaw.Client.Computer;
 
 type
@@ -38,6 +42,7 @@ type
   private
     FClient: TComputerClient;
     FStrip: TObject;
+    FAskGone: TEvent;     { set once the question is off the screen }
     FUse, FControl: Boolean;
     FBaseURL, FToken: string;
     FOnState: TProc<string>;
@@ -74,9 +79,20 @@ const
   BORDER = 3;
   TIMER_ID = 1;
   LINGER_MS = 15000;     { the strip stays this long after the last request }
+  WM_STRIP_ESC = WM_APP + 77;   { from the keyboard hook: Escape went down }
 
 type
   TStripMode = (smHidden, smWorking, smAsking, smStopped);
+
+  { the low-level keyboard hook's record (WinUser.h KBDLLHOOKSTRUCT) }
+  TStripKbdHook = record
+    vkCode: DWORD;
+    scanCode: DWORD;
+    flags: DWORD;
+    time: DWORD;
+    dwExtraInfo: ULONG_PTR;
+  end;
+  PStripKbdHook = ^TStripKbdHook;
 
   TComputerStrip = class
   private
@@ -93,6 +109,8 @@ type
     procedure Paint;
     procedure Place;
     procedure Tick;
+    procedure EscPressed;
+    procedure Hook(On: Boolean);
     function WndProc(Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT;
   public
     OnAnswer: TProc<TComputerAnswerKind>;
@@ -120,6 +138,52 @@ end;
 
 var
   GClassDone: Boolean = False;
+  { the keyboard hook, while a strip shows (there is one strip) }
+  GHook: HHOOK = 0;
+  GHookWnd: HWND = 0;
+  GHookEscDown: Boolean = False;
+
+function StripKeyProc(Code: Integer; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
+var
+  K: PStripKbdHook;
+begin
+  (* Only notes Escape and passes every key on: the work is done in the
+     strip's window procedure, not here, where the whole system's keyboard
+     waits. A key held down repeats its key-down: one press. *)
+  if (Code = HC_ACTION) and (GHookWnd <> 0) then
+  begin
+    K := PStripKbdHook(LParam);
+    if K.vkCode = VK_ESCAPE then
+      case WParam of
+        WM_KEYDOWN, WM_SYSKEYDOWN:
+          begin
+            if not GHookEscDown then
+              PostMessage(GHookWnd, WM_STRIP_ESC, 0, 0);
+            GHookEscDown := True;
+          end;
+        WM_KEYUP, WM_SYSKEYUP:
+          GHookEscDown := False;
+      end;
+  end;
+  Result := CallNextHookEx(GHook, Code, WParam, LParam);
+end;
+
+procedure TComputerStrip.Hook(On: Boolean);
+begin
+  if On and (GHook = 0) and (FWnd <> 0) then
+  begin
+    GHookWnd := FWnd;
+    GHookEscDown := False;
+    GHook := SetWindowsHookEx(WH_KEYBOARD_LL, @StripKeyProc, HInstance, 0);
+    if GHook = 0 then GHookWnd := 0;
+  end
+  else if (not On) and (GHook <> 0) then
+  begin
+    UnhookWindowsHookEx(GHook);
+    GHook := 0;
+    GHookWnd := 0;
+  end;
+end;
 
 constructor TComputerStrip.Create;
 var
@@ -156,6 +220,7 @@ end;
 
 destructor TComputerStrip.Destroy;
 begin
+  Hook(False);
   if FWnd <> 0 then
   begin
     KillTimer(FWnd, TIMER_ID);
@@ -176,9 +241,11 @@ begin
   if FWnd = 0 then Exit;
   if FMode = smHidden then
   begin
+    Hook(False);
     ShowWindow(FWnd, SW_HIDE);
     Exit;
   end;
+  Hook(True);
   if FMode = smAsking then H := STRIP_H_ASK else H := STRIP_H_WORK;
   if not SystemParametersInfo(SPI_GETWORKAREA, 0, @Work, 0) then
     Work := Rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -207,6 +274,7 @@ begin
   else
   begin
     if FBusy > 0 then Dec(FBusy);
+    if FBusy = 0 then FDoing := '';
     FHideAt := GetTickCount + LINGER_MS;
   end;
   Place;
@@ -228,6 +296,8 @@ begin
     FMode := smWorking;
     FHideAt := GetTickCount + LINGER_MS;
     Place;
+    { painted now, not on the next idle: a screenshot follows at once }
+    if FWnd <> 0 then UpdateWindow(FWnd);
   end;
 end;
 
@@ -238,6 +308,24 @@ begin
   Place;
 end;
 
+procedure TComputerStrip.EscPressed;
+var
+  T: Cardinal;
+begin
+  { Esc Esc: two presses within a second, the person's not the agent's }
+  if FMode = smHidden then Exit;
+  T := GetTickCount;
+  if Assigned(KeyboardBusy) and KeyboardBusy() then
+    FLastEsc := 0
+  else if (FLastEsc <> 0) and (T - FLastEsc < 1000) then
+  begin
+    FLastEsc := 0;
+    if Assigned(OnEscEsc) then OnEscEsc();
+  end
+  else
+    FLastEsc := T;
+end;
+
 procedure TComputerStrip.Tick;
 var
   Down: Boolean;
@@ -245,21 +333,13 @@ var
 begin
   if FMode = smHidden then Exit;
   T := GetTickCount;
-  { Esc Esc: two presses within a second, the person's not the agent's }
-  Down := (GetAsyncKeyState(VK_ESCAPE) and $8000) <> 0;
-  if Down and not FEscDown then
+  { no hook (it could not be installed): poll the key }
+  if GHook = 0 then
   begin
-    if Assigned(KeyboardBusy) and KeyboardBusy() then
-      FLastEsc := 0
-    else if (FLastEsc <> 0) and (T - FLastEsc < 1000) then
-    begin
-      FLastEsc := 0;
-      if Assigned(OnEscEsc) then OnEscEsc();
-    end
-    else
-      FLastEsc := T;
+    Down := (GetAsyncKeyState(VK_ESCAPE) and $8000) <> 0;
+    if Down and not FEscDown then EscPressed;
+    FEscDown := Down;
   end;
-  FEscDown := Down;
   if (FMode <> smAsking) and (FBusy = 0) and (FHideAt <> 0) and
      (Integer(T - FHideAt) >= 0) then
   begin
@@ -357,6 +437,8 @@ begin
       Result := MA_NOACTIVATE;
     WM_TIMER:
       if WParam = TIMER_ID then Tick;
+    WM_STRIP_ESC:
+      EscPressed;
     WM_LBUTTONUP:
       if FMode = smAsking then
       begin
@@ -392,6 +474,7 @@ var
 constructor TStudioComputer.Create;
 begin
   inherited Create;
+  FAskGone := TEvent.Create(nil, True, False, '');
   FClient := TComputerClient.Create(Self);
   GAlive := Self;
 end;
@@ -405,6 +488,7 @@ begin
   {$IFDEF MSWINDOWS}
   FreeAndNil(FStrip);
   {$ENDIF}
+  FreeAndNil(FAskGone);
   inherited Destroy;
 end;
 
@@ -491,11 +575,23 @@ end;
 procedure TStudioComputer.HideAsk;
 begin
   {$IFDEF MSWINDOWS}
+  (* Waited for, briefly: what comes next is often a screenshot, and it
+     must not show the question and its buttons (the model would see an
+     "Allow once" it might try to click). A second at most, so a busy or
+     closing main thread never holds the request; then a moment for the
+     windows the taller strip covered to repaint. *)
+  FAskGone.ResetEvent;
   TThread.Queue(nil,
     procedure
     begin
-      if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).EndAsk;
+      if GAlive = Self then
+      begin
+        if FStrip <> nil then TComputerStrip(FStrip).EndAsk;
+        FAskGone.SetEvent;
+      end;
     end);
+  if FAskGone.WaitFor(1000) = wrSignaled then
+    Sleep(150);
   {$ENDIF}
 end;
 
