@@ -129,6 +129,41 @@ begin
   ExpectTrue(not ParsePrediction('{}', St, OutURL, Poll, Err), 'an empty object is not a prediction');
 end;
 
+procedure TestDarianSpeak;
+var
+  T: TTTSConfig;
+  A, B: TMemoryStream;
+  Mime, Err: string;
+  Status: Integer;
+begin
+  T := Default(TTTSConfig);
+  T.Engine := 'darian';
+  T.DarianVoice := 'pico';
+  A := TMemoryStream.Create;
+  B := TMemoryStream.Create;
+  try
+    ExpectTrue(Speak(T, 'Hello there.', '', A, Mime, Err, Status), 'darian speaks: ' + Err);
+    ExpectStr(Mime, 'audio/wav', 'darian answers a WAV');
+    ExpectTrue((Status = 200) and (A.Size > 44 + 24000), 'darian: a second or so of audio');
+    (* the tool lines a reply carries are never read: the same words with
+       and without them are the same audio (the voice is deterministic) *)
+    ExpectTrue(Speak(T, 'Hello there.'#10 + {$IFDEF FPC}#$E2#$8F#$BA{$ELSE}#$23FA{$ENDIF} +
+      ' shell_exec(ls -la)'#10 + {$IFDEF FPC}#$E2#$8E#$BF{$ELSE}#$23BF{$ENDIF} + ' 12 files', '', B, Mime, Err, Status),
+      'darian speaks a reply with tool lines: ' + Err);
+    ExpectTrue((A.Size = B.Size) and CompareMem(A.Memory, B.Memory, A.Size), 'tool lines are not spoken');
+    A.Clear;
+    ExpectTrue(not Speak(T, 'Привет, как дела? Это не английский.', '', A, Mime, Err, Status) and
+      (Status = 400) and (Pos('English', Err) > 0), 'darian refuses text that is not English, and says why');
+    T.DarianVoice := '';
+    A.Clear;
+    ExpectTrue(Speak(T, 'Hello there.', 'pico', A, Mime, Err, Status) and (A.Size = B.Size),
+      'a darian voice asked for in the request is used');
+  finally
+    A.Free;
+    B.Free;
+  end;
+end;
+
 procedure TestStatus;
 var
   T: TTTSConfig;
@@ -140,9 +175,16 @@ begin
   if not HadEnv then
   begin
     S := TTSStatusOf(T);
+    (* nothing set up at all, and no Windows voices: the Darian voice built in *)
+    ExpectTrue(S.Available and (S.Engine = 'darian') and (S.Reason = ''),
+      'no key, nothing set up: the built-in darian voice');
+    ExpectStr(S.Voice, 'clear', 'darian''s default voice');
+    T.Engine := 'replicate';
+    S := TTSStatusOf(T);
     ExpectTrue((not S.Available) and (S.Engine = 'off') and (Pos('Replicate API key', S.Reason) > 0),
-      'no key: unavailable, with the reason');
+      'replicate chosen with no key: unavailable, with the reason, and no fallback');
     ExpectStr(S.Voice, TTSDefaultVoice, 'the default voice');
+    T.Engine := '';
     T.ReplicateAPIKey := '${NOT_SET_ANYWHERE}';
     ExpectTrue(not TTSStatusOf(T).HasKey, 'an unresolved ${VAR} marker is no key');
   end;
@@ -198,6 +240,21 @@ begin
   T.ReplicateAPIKey := 'r8_x';
   ExpectTrue(not TTSStatusOf(T).Available, 'windows chosen where there are none does not fall back to replicate');
   TTSTestWindows := 0;
+
+  { darian: built in, chosen or automatic }
+  T := Default(TTTSConfig);
+  T.Engine := 'darian';
+  T.ReplicateAPIKey := 'r8_x';
+  S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'darian') and (S.Voice = 'clear'), 'darian chosen: darian, key or not');
+  T.DarianVoice := 'Pico';
+  ExpectStr(TTSStatusOf(T).Voice, 'pico', 'a darian voice, whatever its case');
+  T.DarianVoice := 'nobody';
+  ExpectStr(TTSStatusOf(T).Voice, 'clear', 'a darian voice there is not: clear');
+  ExpectTrue((Pos('"darian_available" : true', TTSStatusJSON(T)) > 0) and (Pos('"pico"', TTSStatusJSON(T)) > 0) and
+             (Pos('"sends_to" : ""', TTSStatusJSON(T)) > 0) and (Pos('"darian"', TTSStatusJSON(T)) > 0),
+    'the status JSON lists the darian voices and engine, and sends nothing anywhere');
+  TestDarianSpeak;
 end;
 
 (* What is handed to Windows' synthesiser is UTF-16 made from the UTF-8

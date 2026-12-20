@@ -520,6 +520,9 @@ type
        speaks with: kokoro:af_heart, piper:amy, ... ('' = whichever is
        downloaded) *)
     SherpaVoice:      string;
+    (* the voice the "darian" engine (built in, PasClaw.TTS.Darian) speaks
+       with: clear, nano or pico ('' = clear) *)
+    DarianVoice:      string;
     (* a Wyoming text-to-speech server (wyoming-piper and the like):
        host:port, and the voice to ask it for ('' = the server's own) *)
     Wyoming:          string;
@@ -1718,6 +1721,7 @@ begin
   TTS.ReplicateBaseURL := '';
   TTS.WindowsVoice     := '';
   TTS.SherpaVoice      := '';
+  TTS.DarianVoice      := '';
   TTS.Wyoming          := '';
   TTS.WyomingVoice     := '';
   TTS.ReplicateModel   := '';
@@ -2139,7 +2143,7 @@ begin
 
     if (TTS.Engine <> '') or (TTS.Voice <> '') or (TTS.ReplicateAPIKey <> '')
        or (TTS.ReplicateBaseURL <> '') or (TTS.WindowsVoice <> '')
-       or (TTS.SherpaVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
+       or (TTS.SherpaVoice <> '') or (TTS.DarianVoice <> '') or (TTS.Wyoming <> '') or (TTS.WyomingVoice <> '')
        or (TTS.ReplicateModel <> '') or (TTS.ReplicateVia <> '') or (TTS.GeminiModel <> '') or (TTS.GeminiVoice <> '')
        or (TTS.OpenAIBaseURL <> '') or (TTS.OpenAIAPIKey <> '') or (TTS.OpenAIModel <> '')
        or (TTS.OpenAIVoice <> '') or (TTS.Live <> '') or (TTS.LiveModel <> '') then
@@ -2151,6 +2155,7 @@ begin
       if TTS.ReplicateBaseURL <> '' then Tmp.PutStr('replicate_base_url', TTS.ReplicateBaseURL);
       if TTS.WindowsVoice <> '' then Tmp.PutStr('windows_voice', TTS.WindowsVoice);
       if TTS.SherpaVoice <> '' then Tmp.PutStr('sherpa_voice', TTS.SherpaVoice);
+      if TTS.DarianVoice <> '' then Tmp.PutStr('darian_voice', TTS.DarianVoice);
       if TTS.Wyoming <> '' then Tmp.PutStr('wyoming', TTS.Wyoming);
       if TTS.WyomingVoice <> '' then Tmp.PutStr('wyoming_voice', TTS.WyomingVoice);
       if TTS.ReplicateModel <> '' then Tmp.PutStr('replicate_model', TTS.ReplicateModel);
@@ -3076,6 +3081,7 @@ begin
       TTS.ReplicateBaseURL := Obj.GetStr('replicate_base_url', TTS.ReplicateBaseURL);
       TTS.WindowsVoice     := Obj.GetStr('windows_voice',      TTS.WindowsVoice);
       TTS.SherpaVoice      := Obj.GetStr('sherpa_voice',       TTS.SherpaVoice);
+      TTS.DarianVoice      := Obj.GetStr('darian_voice',       TTS.DarianVoice);
       TTS.Wyoming          := Obj.GetStr('wyoming',            TTS.Wyoming);
       TTS.WyomingVoice     := Obj.GetStr('wyoming_voice',      TTS.WyomingVoice);
       TTS.ReplicateModel   := Obj.GetStr('replicate_model',    TTS.ReplicateModel);

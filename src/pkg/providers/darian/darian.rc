@@ -1,0 +1,13 @@
+/* The Darian voices (PasClaw.TTS.Darian), compiled into darian.res next to
+   the unit by `make darian-res` (fpcres; brcc32 takes the same file), and
+   embedded with {$R darian.res}.
+
+   From github.com/AustinAWay/Darian-Voice (commit 757bff9): the weights
+   are MIT (LICENSE), the dictionaries' entries are CMUdict's
+   (CMUDICT-LICENSE). */
+
+DARIAN_PICO        RCDATA "pico.bin"
+DARIAN_NANO        RCDATA "nano.bin"
+DARIAN_CLEAR       RCDATA "clear.bin"
+DARIAN_COMPACT_LEX RCDATA "compact.lex"
+DARIAN_ENGLISH_LEX RCDATA "english.lex"

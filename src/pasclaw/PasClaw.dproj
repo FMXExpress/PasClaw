@@ -204,6 +204,7 @@
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.HTTP.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.TTS.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Sounds.pas"/>
+        <DCCReference Include="..\pkg\providers\PasClaw.TTS.Darian.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.Catalog.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.Anthropic.pas"/>
         <DCCReference Include="..\pkg\providers\PasClaw.Providers.OpenAI.pas"/>

@@ -17,7 +17,7 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}
   cthreads,   { Indy uses TThread; FPC/Linux needs the pthreads driver first }
   {$ENDIF}{$ENDIF}
-  SysUtils, Classes, DateUtils, Sockets, PasClaw.JSON, PasClaw.Client.Api;
+  SysUtils, Classes, DateUtils, Sockets, PasClaw.JSON, PasClaw.Providers.HTTP, PasClaw.Client.Api;
 
 var Failures: Integer = 0;
 
@@ -1051,6 +1051,12 @@ begin
     begin
       VoiceMem := TMemoryStream.Create;
       try
+        { nothing set up: Automatic speaks with the Darian voice built in }
+        ExpectTrue(C.Speak('Hello.', '', VoiceMem, VoiceMime, VoiceErr) and (VoiceMime = 'audio/wav') and
+                   (VoiceMem.Size > 44), 'Speak with nothing set up uses the built-in voice: ' + VoiceErr);
+        { Replicate chosen, with no key: no voice engine }
+        PostJSON(Base + '/v1/tts/config', '{"engine":"replicate"}', [], 10);
+        VoiceMem.Clear;
         ExpectTrue(not C.Speak('Hello.', '', VoiceMem, VoiceMime, VoiceErr) and
                    (Pos('Replicate API key', VoiceErr) > 0) and (VoiceMem.Size = 0),
                    'Speak with no voice engine gives the reason: ' + VoiceErr);
@@ -1065,6 +1071,7 @@ begin
         ExpectTrue(not C.Transcribe(VoiceMem, 'audio/wav', '', VoiceText, VoiceErr, VoiceSetup) and VoiceSetup and
                    (Pos('Whisper model', VoiceErr) > 0) and (VoiceText = ''),
                    'Transcribe with nothing set up gives the reason: ' + VoiceErr);
+        PostJSON(Base + '/v1/tts/config', '{"engine":"auto"}', [], 10);
       finally
         VoiceMem.Free;
       end;
