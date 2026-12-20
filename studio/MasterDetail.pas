@@ -971,6 +971,8 @@ type
     procedure AttachmentRemoveClick(Sender: TObject);
     procedure AttachFilesClick(Sender: TObject);
     procedure ApplyResponsiveLayout;
+    procedure ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
+    procedure PlaceLeftInOrder(const Controls: array of TControl);
     procedure ApplyTheme;
     function AppendTurnArray(const Turns: TArray<TChatTurn>; const Role,
       Text: string): TArray<TChatTurn>;
@@ -4718,6 +4720,83 @@ begin
   ApplyResponsiveLayout;
 end;
 
+procedure TMasterDetailForm.PlaceLeftInOrder(const Controls: array of TControl);
+{ Left-aligned siblings, in this order from the left. }
+var
+  I: Integer;
+begin
+  for I := 0 to High(Controls) do
+    if Controls[I] <> nil then
+      Controls[I].Position.X := 100000 + I * 1000;
+end;
+
+procedure TMasterDetailForm.ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
+(* The composer's bar is the chat column's width (at most CHAT_MAX_W, less
+   the gutters and the card's padding), not the window's. Build, Attach, Mic
+   and Send keep their size. What gives way, in turn: the model box (to 150),
+   Voice, Sounds and Read aloud (to shorter widths), the model box (to 110),
+   then Read aloud, Sounds and Voice are left out, last of all the model box
+   shrinks to 96. Sized from the window, under Wine at 1300 px Mic and Attach
+   ended up under Send. *)
+const
+  WideW: array[0..2] of Integer = (104, 72, 100);
+  SlimW: array[0..2] of Integer = (86, 62, 84);
+var
+  Btns: array[0..2] of TButton;
+  Shown: array[0..2] of Boolean;
+  Bar, Rest, Need, Model: Single;
+  Slim: Boolean;
+  I: Integer;
+  function W(C: TControl): Single;
+  begin
+    if (C = nil) or not C.Visible then
+      Exit(0);
+    Result := C.Width + C.Margins.Left + C.Margins.Right;
+  end;
+  function Buttons: Single;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    for J := 0 to 2 do
+      if Shown[J] then
+        Result := Result + IfThen(Slim, SlimW[J], WideW[J]) + GAP_S;
+  end;
+begin
+  if (FModelCombo = nil) or (FVoiceButton = nil) or (FSoundsButton = nil) or
+     (FReadAloudButton = nil) then
+    Exit;
+  Btns[0] := FVoiceButton;
+  Btns[1] := FSoundsButton;
+  Btns[2] := FReadAloudButton;
+  for I := 0 to 2 do
+    Shown[I] := True;
+  Bar := Min(Max(ChatW - CHAT_GUTTER * 2, CHAT_MIN_W), CHAT_MAX_W) - 18;
+  Rest := Bar - W(FModeButton) - W(FAttachButton) - W(FMicButton) -
+    W(FSendButton) - GAP_S * 2;
+  Need := FModelCombo.Width;          { what ApplyResponsiveLayout gave it }
+  Slim := Narrow;
+  Model := Min(Need, Rest - Buttons);
+  if Model < 150 then
+  begin
+    Slim := True;
+    Model := Min(Need, Rest - Buttons);
+  end;
+  I := 2;
+  while (Model < 110) and (I >= 0) do
+  begin
+    Shown[I] := False;
+    Dec(I);
+    Model := Min(Need, Rest - Buttons);
+  end;
+  for I := 0 to 2 do
+  begin
+    Btns[I].Visible := Shown[I];
+    SetButtonWidth(Btns[I], IfThen(Slim, SlimW[I], WideW[I]));
+  end;
+  FModelCombo.Width := Max(96, Model);
+end;
+
 procedure TMasterDetailForm.ApplyResponsiveLayout;
 var
   ChatW: Single;
@@ -4871,10 +4950,7 @@ begin
   if FModelCombo <> nil then
     FModelCombo.Width := IfThen(Narrow or (ChatW < 600), 150,
       IfThen(Compact or (ChatW < 820), 210, 260));
-  { Voice, Sounds and Read aloud give up room before the model box does }
-  SetButtonWidth(FVoiceButton, IfThen(Narrow or (ChatW < 720), 86, 104));
-  SetButtonWidth(FSoundsButton, IfThen(Narrow or (ChatW < 720), 62, 72));
-  SetButtonWidth(FReadAloudButton, IfThen(Narrow or (ChatW < 720), 84, 100));
+  ApplyComposerBarWidths(ChatW, Narrow);
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
   if FContextToggleButton <> nil then
@@ -6633,6 +6709,14 @@ begin
   FModelCombo.ItemIndex := 0;
   FModelCombo.OnChange := ModelComboChange;
   SetControlMargins(FModelCombo, 0, 0, GAP_S, 0);
+
+  (* The web's order: Build, Attach, Mic, Voice, Sounds, Read aloud, the
+     model, Send. FMX lays Left-aligned controls out by Position.X, and these
+     were all made at 0, so the bar came out in no set order (the model box
+     second, Attach last). Each is moved past all the others in turn, so the
+     last one placed is the last in the row. *)
+  PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
+    FSoundsButton, FReadAloudButton, FModelCombo]);
 
   FSendButton := TButton.Create(Self);
   FSendButton.Parent := SendPanel;
@@ -41810,7 +41894,6 @@ begin
       NeedsSetup := False;
       Fallback := False;
       Mem := TMemoryStream.Create;
-      Req := nil;
       try
         if Here then
         begin

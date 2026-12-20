@@ -89,8 +89,13 @@ this platform yet". Exercised under Wine, not on Windows; see the
 ## Voice in the composer
 
 The message box's bar has the web UI's voice controls in its order:
-**Mic** (dictate), **Voice**, **Sounds**, **Read aloud** -- caption buttons
-(`noicon`), the on ones in the accent.
+Build, Attach, **Mic** (dictate), **Voice**, **Sounds**, **Read aloud**, the
+model, Send -- caption buttons (`noicon`), the on ones in the accent. The bar
+is sized from the chat column: the model box narrows first, then the voice
+buttons, then Read aloud, Sounds and Voice are left out
+(`ApplyComposerBarWidths`). Built with Delphi for Win64 and run under Wine
+(not Windows) with a WAV as the microphone; see the changelog for what that
+covered.
 
 - **Voice** -- the hands-free conversation (web: `voiceOn/voiceOff/voiceToggle`).
   The microphone stays open; a pause of 900 ms after at least 250 ms of speech
