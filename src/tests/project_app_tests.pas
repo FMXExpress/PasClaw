@@ -360,7 +360,7 @@ begin
       Cfg.Registry := R; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
       Cfg.SteeringKey := 'chat-one';
       Disp := MakeLoopDispatcher(Cfg);
-      Out_ := Disp.Dispatch('project', '{"action":"app","name":"notes-app","files":{"index.html":"<p>v3</p>"}}', Err);
+      Out_ := Disp.DispatchTool('project', '{"action":"app","name":"notes-app","files":{"index.html":"<p>v3</p>"}}', Err);
       Ok(Err = '', 'project app runs in an ordinary chat, unasked: ' + Err + ' ' + Copy(Out_, 1, 120));
       Ok(PendingSessionProject('chat-one') = 'notes-app', 'the chat is linked to the project');
       Ev := DrainAll(Watcher);
@@ -374,7 +374,7 @@ begin
         link wins. }
       Policy := Default(TSandboxPolicy);
       ConfigureSandbox(Policy, ActiveWorkspaceRoot);
-      Out_ := Disp.Dispatch('write_file',
+      Out_ := Disp.DispatchTool('write_file',
         '{"path":"projects/tally-app/app/extra.py","content":"x = 1\n"}', Err);
       Ok(Err = '', 'write_file into an app folder: ' + Err);
       Ok(FileExists(AppFile('tally-app', 'extra.py')), 'the file is there');
@@ -382,7 +382,7 @@ begin
       Ev := DrainAll(Watcher);
       Ok(Has(Ev, '"type":"app-updated","project":"tally-app","session":"chat-one"'),
          'and its app-updated is published: ' + Ev);
-      Out_ := Disp.Dispatch('write_file', '{"path":"notes/plain.txt","content":"x"}', Err);
+      Out_ := Disp.DispatchTool('write_file', '{"path":"notes/plain.txt","content":"x"}', Err);
       Ev := DrainAll(Watcher);
       Ok((PendingSessionProject('chat-one') = 'tally-app') and not Has(Ev, 'app-updated'),
          'a file outside any app folder links nothing');
@@ -453,20 +453,20 @@ begin
     Cfg.SteeringKey := 'rules-chat';
     Disp := MakeLoopDispatcher(Cfg);
 
-    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-demo"}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"app","name":"rules-demo"}', Err);
     Ok((Err = '') and Has(Out_, AppAuthoringRules),
        'an app call with only a name answers with the app rules: ' + Err + Copy(Out_, 1, 120));
     Ok(Has(Out_, 'no project "rules-demo" yet') and not ProjectExists('rules-demo'),
        'says there is no project yet, and makes none');
 
     Before := ReadFileText(AppFile('notes-app', 'app.json'));
-    Out_ := Disp.Dispatch('project', '{"action":"app","name":"notes-app"}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"app","name":"notes-app"}', Err);
     Ok((Err = '') and Has(Out_, AppAuthoringRules) and Has(Out_, '"servable"'),
        'for an app that exists: its state, then the rules');
     Ok(ReadFileText(AppFile('notes-app', 'app.json')) = Before, 'and nothing is written');
 
     { Having had them, this conversation's first write is not sent them again. }
-    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-demo","kind":"html",' +
+    Out_ := Disp.DispatchTool('project', '{"action":"app","name":"rules-demo","kind":"html",' +
       '"files":{"index.html":"<p>hi</p>"}}', Err);
     Ok((Err = '') and ProjectExists('rules-demo') and not Has(Out_, '"rules"'),
        'a conversation given the rules writes its new app without being sent them again: ' + Copy(Out_, 1, 200));
@@ -475,7 +475,7 @@ begin
       brings them, once. }
     Cfg.SteeringKey := 'skipped-rules';
     Disp := MakeLoopDispatcher(Cfg);
-    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-late","kind":"html",' +
+    Out_ := Disp.DispatchTool('project', '{"action":"app","name":"rules-late","kind":"html",' +
       '"files":{"index.html":"<p>hi</p>"}}', Err);
     Ans := JsonTryParse(Out_);
     try
@@ -486,17 +486,17 @@ begin
     finally
       Ans.Free;
     end;
-    Out_ := Disp.Dispatch('project', '{"action":"app","name":"rules-late",' +
+    Out_ := Disp.DispatchTool('project', '{"action":"app","name":"rules-late",' +
       '"files":{"index.html":"<p>hi again</p>"}}', Err);
     Ok((Err = '') and not Has(Out_, '"rules"'), 'but not with the next write');
 
     { create brings them too, to a conversation that has not had them. }
     Cfg.SteeringKey := 'create-chat';
     Disp := MakeLoopDispatcher(Cfg);
-    Out_ := Disp.Dispatch('project', '{"action":"create","title":"Rules Create"}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"create","title":"Rules Create"}', Err);
     Ok((Err = '') and Has(Out_, 'Created project') and Has(Out_, AppAuthoringRules),
        'a create answers with the app rules: ' + Copy(Out_, 1, 120));
-    Out_ := Disp.Dispatch('project', '{"action":"create","title":"Rules Create Two"}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"create","title":"Rules Create Two"}', Err);
     Ok((Err = '') and not Has(Out_, AppAuthoringRules), 'once per conversation');
   finally
     R.Free;
@@ -584,10 +584,10 @@ begin
     Cfg.Registry := R; Cfg.Mode := pmBuild; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
     Cfg.SteeringKey := 'desktop-gem-app';
     Disp := MakeLoopDispatcher(Cfg);
-    Out_ := Disp.Dispatch('project', '{"action":"app","files":[{"path":"style.css","content":"c{}"}]}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"app","files":[{"path":"style.css","content":"c{}"}]}', Err);
     Ok((Err = '') and (ReadFileText(AppFile('gem-app', 'style.css')) = 'c{}'),
        'in desktop-gem-app a call with no name writes gem-app''s app: ' + Err);
-    Out_ := Disp.Dispatch('project', '{"action":"app","project":"list-form","files":[{"path":"b.txt","content":"b"}]}', Err);
+    Out_ := Disp.DispatchTool('project', '{"action":"app","project":"list-form","files":[{"path":"b.txt","content":"b"}]}', Err);
     Ok((Err = '') and FileExists(AppFile('list-form', 'b.txt')),
        '"project" names the project too, over the conversation''s: ' + Err);
   finally

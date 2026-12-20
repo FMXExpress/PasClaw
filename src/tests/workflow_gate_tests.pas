@@ -546,7 +546,7 @@ begin
     Asker.Answer := aaAllowOnce;
     ResetCounts;
     Disp := MakeLoopDispatcher(LC);
-    Out_ := Disp.Dispatch('workflow_save', SPEC_A, Err);
+    Out_ := Disp.DispatchTool('workflow_save', SPEC_A, Err);
     Check(GAsked = 1, 'chat save: the operator was asked');
     Check((GLastAskTool = 'workflow_save') and (GLastAskResource = 'chatflow'),
           'chat save: asked about workflow_save on the workflow''s id');
@@ -561,7 +561,7 @@ begin
     { Deny: neither saved nor staged; the saved version is untouched. }
     Asker.Answer := aaDeny;
     ResetCounts;
-    Out_ := Disp.Dispatch('workflow_save',
+    Out_ := Disp.DispatchTool('workflow_save',
       '{"name":"chatflow","description":"CHANGED","nodes":[{"id":"w","tool":"t_write","args":{}}]}', Err);
     Check(GAsked = 1, 'chat save denied: asked');
     Check(Pos('replacing the saved one', GLastAskReason) > 0, 'an update says it replaces the saved one');
@@ -572,13 +572,13 @@ begin
 
     { Nobody answered: staged for later, as with no chat at all. }
     Asker.Answer := aaNobody;
-    Out_ := Disp.Dispatch('workflow_save', '{"name":"later2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Out_ := Disp.DispatchTool('workflow_save', '{"name":"later2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
     Check(not WorkflowExists('later2') and (PendingWorkflowSha('later2') <> ''),
           'chat save unanswered: staged, not saved: ' + Out_);
 
     { Approving in the chat supersedes a version staged earlier. }
     Asker.Answer := aaAllowOnce;
-    Out_ := Disp.Dispatch('workflow_save', '{"name":"later2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Out_ := Disp.DispatchTool('workflow_save', '{"name":"later2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
     Check(WorkflowExists('later2') and (PendingWorkflowSha('later2') = ''),
           'chat save allowed: an earlier staged copy is dropped: ' + Out_);
 
@@ -586,18 +586,18 @@ begin
       same session; asked about another one. }
     Asker.Answer := aaAllowSession;
     ResetCounts;
-    Disp.Dispatch('workflow_save', '{"name":"sticky","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
-    Disp.Dispatch('workflow_save', '{"name":"sticky","description":"v2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Disp.DispatchTool('workflow_save', '{"name":"sticky","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Disp.DispatchTool('workflow_save', '{"name":"sticky","description":"v2","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
     Check(GAsked = 1, 'allow for this chat: asked once for two saves of one workflow (asked ' + IntToStr(GAsked) + ')');
     Check(Reg.Find('wf_sticky', T) and (Pos('v2', T.Description) > 0), 'the second save landed');
     Asker.Answer := aaDeny;
-    Disp.Dispatch('workflow_save', '{"name":"other","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Disp.DispatchTool('workflow_save', '{"name":"other","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
     Check(GAsked = 2, 'another workflow is asked about');
 
     { No asker on the turn (a team agent, an API call): staged. }
     LC.OnAsk := nil;
     ResetCounts;
-    Out_ := MakeLoopDispatcher(LC).Dispatch('workflow_save', '{"name":"noasker","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
+    Out_ := MakeLoopDispatcher(LC).DispatchTool('workflow_save', '{"name":"noasker","nodes":[{"id":"a","tool":"t_read","args":{}}]}', Err);
     Check((GAsked = 0) and (PendingWorkflowSha('noasker') <> ''), 'no asker: staged: ' + Out_);
 
     RejectPendingWorkflow('noasker', Err);

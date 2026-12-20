@@ -2284,7 +2284,7 @@ type
     FCfg: TToolLoopConfig;
   public
     constructor Create(const ACfg: TToolLoopConfig);
-    function Dispatch(const Name, ArgsJSON: string; out ErrMsg: string): string;
+    function DispatchTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
     { IToolGate: the same gates, for a caller that makes the call itself. }
     function Admit(const Name, ArgsJSON: string; out Refusal: string): Boolean;
     procedure Finish(const Name, ArgsJSON: string; var ResultText, ErrMsg: string);
@@ -2298,8 +2298,8 @@ begin
   FCfg := ACfg;
 end;
 
-function TLoopDispatcher.Dispatch(const Name, ArgsJSON: string;
-                                  out ErrMsg: string): string;
+function TLoopDispatcher.DispatchTool(const Name, ArgsJSON: string;
+                                      out ErrMsg: string): string;
 var
   D: TToolCallDispatch;
   Truncated: Boolean;
@@ -2355,7 +2355,7 @@ begin
     ErrMsg := D.Err;
     Exit;
   end;
-  { No output cap here, unlike Dispatch: a workflow step's output is the
+  { No output cap here, unlike DispatchTool: a workflow step's output is the
     next step's input (selectors read into it), not text for the model's
     context, and a truncated JSON result breaks the chain. The workflow's
     own result is capped like any tool result where it reaches the model. }

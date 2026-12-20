@@ -356,7 +356,7 @@ begin
   if FindFirst(JoinPath(Dir, '*.json'), faAnyFile, Rec) <> 0 then Exit;
   try
     repeat
-      if ((Rec.Attr and faDirectory) = 0) and (FileDateToDateTime(Rec.Time) > Since) then
+      if ((Rec.Attr and faDirectory) = 0) and (SearchRecDateTime(Rec) > Since) then
         Exit(True);
     until FindNext(Rec) <> 0;
   finally

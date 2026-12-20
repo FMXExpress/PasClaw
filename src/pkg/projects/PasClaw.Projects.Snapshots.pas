@@ -115,7 +115,10 @@ begin
   try
     repeat
       if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      { faSymLink is flagged platform, but is right on Windows too. }
+      {$WARN SYMBOL_PLATFORM OFF}
       if (SR.Attr and faSymLink) <> 0 then Continue;
+      {$WARN SYMBOL_PLATFORM ON}
       if Skipped(SR.Name, TopLevel) then Continue;
       if (SR.Attr and faDirectory) <> 0 then
         Result := Result + TreeBytes(JoinPath(Dir, SR.Name), False, Limit - Result)
@@ -154,7 +157,10 @@ begin
   try
     repeat
       if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      { faSymLink is flagged platform, but is right on Windows too. }
+      {$WARN SYMBOL_PLATFORM OFF}
       if (SR.Attr and faSymLink) <> 0 then Continue;
+      {$WARN SYMBOL_PLATFORM ON}
       if Skipped(SR.Name, TopLevel) then Continue;
       if (SR.Attr and faDirectory) <> 0 then
         CopyTree(JoinPath(FromDir, SR.Name), JoinPath(ToDir, SR.Name), False)
@@ -178,10 +184,13 @@ begin
     repeat
       if (SR.Name = '.') or (SR.Name = '..') then Continue;
       Full := JoinPath(Dir, SR.Name);
+      { faSymLink is flagged platform, but is right on Windows too. }
+      {$WARN SYMBOL_PLATFORM OFF}
       if ((SR.Attr and faDirectory) <> 0) and ((SR.Attr and faSymLink) = 0) then
         Result := RemoveTree(Full) and Result
       else
         Result := SysUtils.DeleteFile(Full) and Result;
+      {$WARN SYMBOL_PLATFORM ON}
     until FindNext(SR) <> 0;
   finally
     FindClose(SR);

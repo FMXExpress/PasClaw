@@ -133,17 +133,17 @@ begin
   try
     GRan := 0;
     Disp := MakeLoopDispatcher(MakeCfg(Reg, pmPlan));
-    R := Disp.Dispatch('danger', '{}', Err);
+    R := Disp.DispatchTool('danger', '{}', Err);
     AssertEqStr(Err, '', 'plan-mode refusal is a result, not an error');
     AssertEqStr(R, PlanModeRefusal('danger'), 'plan mode refuses through the RPC path with the same text');
     AssertTrue(GRan = 0, 'the handler did not run in plan mode');
 
     Disp := MakeLoopDispatcher(MakeCfg(Reg, pmBuild));
-    R := Disp.Dispatch('danger', '{}', Err);
+    R := Disp.DispatchTool('danger', '{}', Err);
     AssertEqStr(R, 'ran', 'build mode runs it');
     AssertTrue(GRan = 1, 'handler ran once');
 
-    R := Disp.Dispatch('nosuch', '{}', Err);
+    R := Disp.DispatchTool('nosuch', '{}', Err);
     AssertTrue(Err <> '', 'unknown tool is an error');
   finally
     Reg.Free;
@@ -168,12 +168,12 @@ begin
     Cfg.ToolOutputCap := 200;
     GRan := 0;
     Disp := MakeLoopDispatcher(Cfg);
-    R := Disp.Dispatch('danger', '{}', Err);
+    R := Disp.DispatchTool('danger', '{}', Err);
     AssertEqStr(R, 'nope: hook said so', 'a cancelling hook supplies the result');
     AssertTrue(GRan = 0, 'cancelled call never reached the handler');
     AssertTrue(Hook.Fired = 1, 'hook fired once');
 
-    R := Disp.Dispatch('big', '{}', Err);
+    R := Disp.DispatchTool('big', '{}', Err);
     AssertTrue(Length(R) < 5000, 'output cap applied on the RPC path');
     AssertContains(R, 'tool_output_get', 'capped output carries the retrieval hint');
   finally
@@ -198,7 +198,7 @@ begin
     Cfg := MakeCfg(Reg, pmBuild);
     Cfg.BackgroundDrainKey := 'sess-A';
     Disp := MakeLoopDispatcher(Cfg);
-    R := Disp.Dispatch('probe', '{}', Err);
+    R := Disp.DispatchTool('probe', '{}', Err);
     AssertEqStr(R, 'probed', 'probe ran');
     AssertEqStr(GSeenKey, 'sess-A', 'a handler sees the dispatching loop''s drain key');
     AssertTrue(GSeenCapture, 'a handler can capture a live dispatcher');

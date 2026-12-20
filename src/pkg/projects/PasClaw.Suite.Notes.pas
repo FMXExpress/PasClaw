@@ -184,7 +184,7 @@ begin
       Tmp.Body     := ReadFileText(JoinPath(Dir, Rec.Name));
       Tmp.Title    := TitleOf(Tmp.Body, Slug);
       Tmp.Modified := FormatDateTime('yyyy-mm-dd hh:nn',
-                        FileDateToDateTime(Rec.Time));
+                        SearchRecDateTime(Rec));
       SetLength(Result, N + 1);
       Result[N] := Tmp;
       Inc(N);
@@ -213,15 +213,15 @@ end;
 function GetNote(const Name: string; out Note: TNoteInfo): Boolean;
 var
   Path: string;
+  Modified: TDateTime;
 begin
   Result := False;
   Path := PathForNote(Name);
-  if (Path = '') or not FileExists(Path) then Exit;
+  if (Path = '') or not FileExists(Path) or not FileAge(Path, Modified) then Exit;
   Note.Name     := Name;
   Note.Body     := ReadFileText(Path);
   Note.Title    := TitleOf(Note.Body, Name);
-  Note.Modified := FormatDateTime('yyyy-mm-dd hh:nn',
-                     FileDateToDateTime(FileAge(Path)));
+  Note.Modified := FormatDateTime('yyyy-mm-dd hh:nn', Modified);
   Result := True;
 end;
 

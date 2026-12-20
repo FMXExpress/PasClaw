@@ -42,7 +42,7 @@ type
      caller, such as a test harness, keeps the old RunTool path. *)
   IToolDispatcher = interface
     ['{2E7B4C1A-9D3F-4E6B-8A5C-1F0D7B3E9A21}']
-    function Dispatch(const Name, ArgsJSON: string; out ErrMsg: string): string;
+    function DispatchTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
   end;
   TCaptureDispatcherFn = function: IToolDispatcher;
   { A dispatcher with the same gates and no loop behind it: the rules in
@@ -54,10 +54,10 @@ type
 
   (* The admission half of the gates, for a caller that must make the call
      itself -- a workflow's MCP node needs MCPCallStructured's JSON, which a
-     text-only Dispatch cannot hand back. Admit runs the mode gates, the
+     text-only DispatchTool cannot hand back. Admit runs the mode gates, the
      permission rules (asking where there is someone to ask) and the
      BeforeToolCall hooks; Finish runs AfterToolResult and the promptware
-     scan over the text. DispatchChecked is Dispatch for a caller that must
+     scan over the text. DispatchChecked is DispatchTool for a caller that must
      tell a refusal from a result -- a workflow, which would otherwise feed
      "refused: ..." to its next node as data. The loop's dispatcher
      implements both interfaces. *)

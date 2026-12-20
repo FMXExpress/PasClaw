@@ -227,7 +227,7 @@ begin
   Result := P + '|';
   if FindFirst(P, faAnyFile, Info) <> 0 then Exit(Result + 'none');
   try
-    Result := Result + IntToStr(Info.Size) + ':' + IntToStr(Info.Time);
+    Result := Result + IntToStr(Info.Size) + ':' + DateTimeKey(SearchRecDateTime(Info));
   finally
     FindClose(Info);
   end;

@@ -344,6 +344,14 @@ test-atomic-write: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/atomic_write_tests.pas -o$(BUILDDIR)/atomic_write_tests
 	@$(BUILDDIR)/atomic_write_tests
 
+# SearchRecDateTime / DateTimeKey / FileTimeKey (PasClaw.Utils): the file
+# times that replaced Delphi's deprecated TSearchRec.Time and FileAge(Path).
+.PHONY: test-file-times
+test-file-times: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/file_times_tests.pas -o$(BUILDDIR)/file_times_tests
+	@$(BUILDDIR)/file_times_tests
+
 # The web UI's update: GET/POST /v1/update and POST /v1/update/restart on a
 # real gateway against a fake GitHub API, then the same through Chromium.
 test-update-gateway-e2e: $(BIN)
@@ -2821,6 +2829,8 @@ test: $(BIN)
 	@rm -rf $(BUILDDIR)/test-home $(BUILDDIR)/lib/t && mkdir -p $(BUILDDIR)/test-home
 	@PASCLAW_HOME=$(abspath $(BUILDDIR))/test-home $(MAKE) --no-print-directory \
 		SWEPT_LIB=$(BUILDDIR)/lib -j$(TEST_JOBS) $(TEST_SYNC) test-all
+
+TEST_TARGETS += test-file-times
 
 test-all: $(TEST_TARGETS)
 

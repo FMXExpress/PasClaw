@@ -334,7 +334,7 @@ function Call(const Tool, Args: string): string;
 var
   Err: string;
 begin
-  Result := Disp.Dispatch(Tool, Args, Err);
+  Result := Disp.DispatchTool(Tool, Args, Err);
   if Err <> '' then Result := 'ERROR: ' + Err;
 end;
 

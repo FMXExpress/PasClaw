@@ -4137,7 +4137,7 @@ var
   Key, Hosts: string;
 begin
   { Indy serves on worker threads; the warned-set is shared state. }
-  Key := Path + '|' + IntToStr(FileAge(Path));
+  Key := Path + '|' + FileTimeKey(Path);
   GOffOriginLock.Enter;
   try
     if GOffOriginWarned = nil then
