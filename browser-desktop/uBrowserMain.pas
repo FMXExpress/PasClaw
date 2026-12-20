@@ -187,6 +187,10 @@ type
     procedure TurnStarted;
     procedure TurnFinished(Ok: Boolean; const Reply, Err: string);
     procedure TurnDropped;
+    { ---- called by the form from the worker thread around a turn; each
+      queues the matching UI-thread call above ---- }
+    procedure QueueTurnStarted;
+    procedure QueueTurnFinished(Ok: Boolean; Reply, Err: string);
     { ---- called by the form from the worker thread; each queues to the UI ---- }
     procedure StreamText(const Text: string);
     procedure ShowToolCall(const Name: string);
@@ -243,6 +247,7 @@ implementation
 {$R *.fmx}
 
 uses
+  {$IFDEF MSWINDOWS}Winapi.Windows,{$ENDIF}   { SetEnvironmentVariable }
   PasClaw.Config;   { GetHome -- the user's PASCLAW_HOME, shared with the CLI }
 
 const
@@ -814,6 +819,29 @@ begin
   SetBusy(False);
 end;
 
+(* Worker thread. The two closures live here rather than in
+   TFormMain.RunTurn: written there, dcc32 and dcc64 both reject the
+   TThread.Queue calls (E2250, no matching overload). *)
+procedure TBrowserTab.QueueTurnStarted;
+begin
+  TThread.Queue(TThread.CurrentThread,
+    procedure
+    begin
+      if not FForm.FClosing then TurnStarted;
+    end);
+end;
+
+procedure TBrowserTab.QueueTurnFinished(Ok: Boolean; Reply, Err: string);
+begin
+  TThread.Queue(TThread.CurrentThread,
+    procedure
+    begin
+      TurnFinished(Ok, Reply, Err);
+      { The close the user asked for, now that nothing is in flight. }
+      if FForm.FClosing and FForm.FWorker.IsIdle then FForm.Close;
+    end);
+end;
+
 procedure TBrowserTab.StreamText(const Text: string);
 begin
   { Worker thread. Append the chunk to the last memo line. Tagged with the
@@ -1092,11 +1120,7 @@ begin
   Tab := Req.Tab;
   FRunningTab := Tab;
   FSwitch.SetCurrent(Tab.Bridge);   { ignored once Shutdown has run; the turn then fails fast }
-  TThread.Queue(TThread.CurrentThread,
-    procedure
-    begin
-      if not FClosing then Tab.TurnStarted;
-    end);
+  Tab.QueueTurnStarted;
   try
     try
       Ok := FAgent.ChatHistory(Req.History, Reply, Err);
@@ -1111,13 +1135,7 @@ begin
     FSwitch.SetCurrent(nil);
     FRunningTab := nil;
   end;
-  TThread.Queue(TThread.CurrentThread,
-    procedure
-    begin
-      Tab.TurnFinished(Ok, Reply, Err);
-      { The close the user asked for, now that nothing is in flight. }
-      if FClosing and FWorker.IsIdle then Close;
-    end);
+  Tab.QueueTurnFinished(Ok, Reply, Err);
 end;
 
 procedure TFormMain.AgentText(Sender: TObject; const Text: string);

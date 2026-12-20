@@ -897,7 +897,11 @@ begin
   for Step := 0 to Limit - 1 do
   begin
     N := Length(Tokens);
-    Inputs := Default(TORTNameValueList);
+    (* start each step with no inputs. Not Default(TORTNameValueList):
+       on a generic record with Initialize/Finalize operators dcc32 stops
+       with internal error C32048; emptying both arrays is the same reset *)
+    SetLength(Inputs.Keys, 0);
+    SetLength(Inputs.Values, 0);
     if UseCache and (Step > 0) then
     begin
       (* only the newest token: the rest is in what the decoder kept *)
