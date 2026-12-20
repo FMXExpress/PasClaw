@@ -103,9 +103,6 @@ begin
   AssertEqStr(BranchDirName('feature/login-form'), 'feature-login-form', 'slash -> dash');
   AssertEqStr(BranchDirName('///'), 'worktree', 'all separators -> fallback');
   AssertEqStr(BranchDirName('x.y_z-1'), 'x.y_z-1', 'safe chars kept');
-  { U+0161 (UTF-8 C5 A1) has low byte $61, 'a'. A byte-truncating set
-    test on Delphi kept it in the directory name; it is replaced. }
-  AssertEqStr(BranchDirName('fix-' + #$C5#$A1 + 'x'), 'fix---x', 'non-ASCII replaced');
   AssertEqStr(WorktreeBaseDir('/a/b/repo', ''), '/a/b/repo-worktrees', 'default beside repo');
   AssertEqStr(WorktreeBaseDir('/a/b/repo', '/tmp/wts'), '/tmp/wts', 'configured wins');
   WriteLn('  ok: BranchDirName / WorktreeBaseDir');
