@@ -4520,9 +4520,15 @@ begin
     Resp.ContentType := 'text/html; charset=utf-8';
     Resp.Body        := '';
     Resp.FilePath    := Info.Path;
-    { A page is a document: no scripts, no network, ever. }
+    (* A page is a document: no scripts, no network, ever. The sandbox
+       makes it an opaque origin as well, even opened in a tab of its own,
+       so a page that somehow ran script still could not reach this
+       origin's storage or API. Popups stay allowed, unsandboxed, because
+       citations open with target="_blank". *)
     Resp.Headers     := 'Content-Security-Policy: ' +
-                        AppContentSecurityPolicy(akPage, Host) + #13#10 +
+                        AppContentSecurityPolicy(akPage, Host) +
+                        '; sandbox allow-popups allow-popups-to-escape-sandbox' +
+                        #13#10 +
                         'X-Content-Type-Options: nosniff' + #13#10 +
                         'Referrer-Policy: no-referrer';
   finally

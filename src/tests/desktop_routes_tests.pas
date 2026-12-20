@@ -899,6 +899,476 @@ begin
   SetWorkflowAppRunner(nil);
 end;
 
+{ ------------------------------------------------------- page sanitiser -- }
+(* SanitizeBodyHTML rebuilds a page body from an allowlist, tokenising the
+   way the HTML spec does. The table pins both halves of that: BYPASS rows
+   are markup a browser would run (every one tries to set window.__x), and
+   each must come out inert -- here, exactly as written in Want; BENIGN rows
+   are what pages legitimately contain, and must survive with at most their
+   quoting normalised. Every row is also checked for idempotence (promotion
+   sanitises an already-sanitised page again) and against a structural net
+   that knows nothing about the row. *)
+type
+  TSanCase = record
+    Name, Input, Want: string;
+  end;
+
+const
+  SanBenign: array[0..19] of TSanCase = (
+    (Name: 'plain attributes';
+     Input: '<p class="note" title="Go on">Hello</p>';
+     Want: '<p class="note" title="Go on">Hello</p>'),
+    (Name: 'onboarding as a value';
+     Input: '<span title="onboarding" class=onboarding>onboarding</span>';
+     Want: '<span title="onboarding" class="onboarding">onboarding</span' +
+      '>'),
+    (Name: 'onclick in prose';
+     Input: '<p>Set the onclick attribute, or use onerror=handler.</p>';
+     Want: '<p>Set the onclick attribute, or use onerror=handler.</p>'),
+    (Name: 'javascript: in prose';
+     Input: '<p>Never paste javascript: links.</p>';
+     Want: '<p>Never paste javascript: links.</p>'),
+    (Name: 'table';
+     Input: '<table><tr><th scope=col>A</th></tr><tr><td colspan=2 style=' +
+      '"text-align:right">1 &lt; 2</td></tr></table>';
+     Want: '<table><tr><th scope="col">A</th></tr><tr><td colspan="2" st' +
+      'yle="text-align:right">1 &lt; 2</td></tr></table>'),
+    (Name: 'https link with query';
+     Input: '<a href="https://example.com/a?b=1&amp;c=2" target="_blank" ' +
+      'rel="noopener">x</a>';
+     Want: '<a href="https://example.com/a?b=1&amp;c=2" target="_blank" ' +
+      'rel="noopener">x</a>'),
+    (Name: 'relative and fragment links';
+     Input: '<a href="/pages/P0002/">p</a> <a href="#s2">s</a> <a href="n' +
+      'otes.html">n</a>';
+     Want: '<a href="/pages/P0002/">p</a> <a href="#s2">s</a> <a href="n' +
+      'otes.html">n</a>'),
+    (Name: 'mailto and tel';
+     Input: '<a href="mailto:a@b.example">m</a><a href="tel:+15551234">t<' +
+      '/a>';
+     Want: '<a href="mailto:a@b.example">m</a><a href="tel:+15551234">t<' +
+      '/a>'),
+    (Name: 'raster data image';
+     Input: '<img src="data:image/png;base64,iVBORw0KGgo=" alt="dot">';
+     Want: '<img src="data:image/png;base64,iVBORw0KGgo=" alt="dot">'),
+    (Name: 'single quotes re-quoted';
+     Input: '<p title=''say "hi"''>q</p>';
+     Want: '<p title="say &quot;hi&quot;">q</p>'),
+    (Name: 'lists and code';
+     Input: '<ol start=3><li>a</li></ol><pre><code>x &amp;&amp; y</code><' +
+      '/pre><br/>';
+     Want: '<ol start="3"><li>a</li></ol><pre><code>x &amp;&amp; y</code' +
+      '></pre><br>'),
+    (Name: 'inline svg chart';
+     Input: '<svg viewBox="0 0 10 10" role="img" aria-label="bar"><rect x' +
+      '=1 y=1 width=8 height=8 fill="#c00"/><text x="5" y="5">t</te' +
+      'xt></svg>';
+     Want: '<svg viewbox="0 0 10 10" role="img" aria-label="bar"><rect x' +
+      '="1" y="1" width="8" height="8" fill="#c00" /><text x="5" y=' +
+      '"5">t</text></svg>'),
+    (Name: 'bare less-than in text';
+     Input: 'a < b and c > d, 3<4';
+     Want: 'a &lt; b and c > d, 3&lt;4'),
+    (Name: 'unknown tag keeps its text';
+     Input: '<font color=red>red</font> <center>c</center>';
+     Want: 'red c'),
+    (Name: 'document wrapper discarded';
+     Input: '<html><head><title>T</title></head><body><p>x</p></body></ht' +
+      'ml>';
+     Want: '<p>x</p>'),
+    (Name: 'details';
+     Input: '<details open><summary>More</summary>body</details>';
+     Want: '<details open><summary>More</summary>body</details>'),
+    (Name: 'svg tooltips and description';
+     Input: '<svg viewBox="0 0 4 4"><title>Revenue</title><desc>By quarte' +
+      'r</desc><rect width=1 height=3><title>Q1: 3</title></rect></' +
+      'svg>';
+     Want: '<svg viewbox="0 0 4 4"><title>Revenue</title><desc>By quarte' +
+      'r</desc><rect width="1" height="3"><title>Q1: 3</title></rec' +
+      't></svg>'),
+    (Name: 'harmless style declarations';
+     Input: '<p style="color:#333; text-align:center; margin:0 0 1em">c</' +
+      'p>';
+     Want: '<p style="color:#333; text-align:center; margin:0 0 1em">c</' +
+      'p>'),
+    (Name: 'noopener kept';
+     Input: '<a href="https://x.example/" target=_blank rel="noopener nor' +
+      'eferrer">t</a>';
+     Want: '<a href="https://x.example/" target="_blank" rel="noopener n' +
+      'oreferrer">t</a>'),
+    (Name: 'self-closed svg';
+     Input: '<p>a<svg/>b</p>';
+     Want: '<p>a<svg></svg>b</p>'));
+
+  SanBypass: array[0..73] of TSanCase = (
+    (Name: 'slash after tag name';
+     Input: '<img/onerror=window.__x=1 src=x>';
+     Want: '<img src="x">'),
+    (Name: 'slash between attributes';
+     Input: '<img src=x/ /onerror=window.__x=1>';
+     Want: '<img src="x/">'),
+    (Name: 'svg slash onload';
+     Input: '<svg/onload=window.__x=1>';
+     Want: '<svg></svg>'),
+    (Name: 'no separator after quoted value';
+     Input: '<img src="x"onerror="window.__x=1">';
+     Want: '<img src="x">'),
+    (Name: 'href then slash then handler';
+     Input: '<a href="https://ok.example/"/onclick=window.__x=1>t</a>';
+     Want: '<a href="https://ok.example/">t</a>'),
+    (Name: 'form feed before handler';
+     Input: '<img src=x'#12'onerror=window.__x=1>';
+     Want: '<img src="x">'),
+    (Name: 'form feed after script name';
+     Input: '<script'#12'>window.__x=1</script>';
+     Want: ''),
+    (Name: 'form feed in script end tag';
+     Input: '<script>window.__x=1</script'#12'>after';
+     Want: 'after'),
+    (Name: 'spaces around equals';
+     Input: '<img src=x onerror =  window.__x=1>';
+     Want: '<img src="x">'),
+    (Name: 'equals-led attribute name';
+     Input: '<img src="x" =onerror=window.__x=1>';
+     Want: '<img src="x">'),
+    (Name: 'several handlers';
+     Input: '<a href="x" onclick="window.__x=1" onmouseover=''window.__x=' +
+      '1'' onfocus=window.__x=1 autofocus>t</a>';
+     Want: '<a href="x">t</a>'),
+    (Name: 'ontoggle on details';
+     Input: '<details open ontoggle=window.__x=1>d</details>';
+     Want: '<details open>d</details>'),
+    (Name: 'mixed case handler';
+     Input: '<a href=x OnClick=window.__x=1>t</a>';
+     Want: '<a href="x">t</a>'),
+    (Name: 'upper case everything';
+     Input: '<IMG SRC=X ONERROR=window.__x=1>';
+     Want: '<img src="X">'),
+    (Name: 'entity in handler name';
+     Input: '<img src=x on&#101;rror=window.__x=1>';
+     Want: '<img src="x">'),
+    (Name: 'NUL in handler name';
+     Input: '<img src=x on'#0'error=window.__x=1>';
+     Want: '<img src="x">'),
+    (Name: 'javascript href';
+     Input: '<a href="javascript:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'unquoted javascript href';
+     Input: '<a href=javascript:window.__x=1>t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'padded mixed-case scheme';
+     Input: '<a href="  JaVaScRiPt:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'leading control char';
+     Input: '<a href="'#1'javascript:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'raw tab in scheme';
+     Input: '<a href="java'#9'script:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'entity tab in scheme';
+     Input: '<a href="java&#x09;script:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'named Tab in scheme';
+     Input: '<a href="ja&Tab;vascript:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'decimal entities';
+     Input: '<a href="&#106;avascript&#58;window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'hex entities, no semicolons';
+     Input: '<a href="&#x6A&#x61vascript:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'zero-padded entity';
+     Input: '<a href="&#0000106avascript:window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'named colon';
+     Input: '<a href="javascript&colon;window.__x=1">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'vbscript';
+     Input: '<a href="vbscript:msgbox(1)">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'data text/html href';
+     Input: '<a href="data:text/html,<script>window.__x=1</script>">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'data base64 href';
+     Input: '<a href="data:text/html;base64,PHNjcmlwdD53aW5kb3cuX194PTE8L' +
+      '3NjcmlwdD4=">t</a>';
+     Want: '<a>t</a>'),
+    (Name: 'javascript img src';
+     Input: '<img src="javascript:window.__x=1">';
+     Want: '<img>'),
+    (Name: 'svg data image src';
+     Input: '<img src="data:image/svg+xml,<svg onload=window.__x=1>">';
+     Want: '<img>'),
+    (Name: 'javascript blockquote cite';
+     Input: '<blockquote cite="javascript:window.__x=1">q</blockquote>';
+     Want: '<blockquote>q</blockquote>'),
+    (Name: 'form action and formaction';
+     Input: '<form action="javascript:window.__x=1"><button formaction="j' +
+      'avascript:window.__x=1">go</button><input type=submit></form' +
+      '>';
+     Want: 'go'),
+    (Name: 'svg xlink href';
+     Input: '<svg><a xlink:href="javascript:window.__x=1"><text>t</text><' +
+      '/a></svg>';
+     Want: '<svg><a><text>t</text></a></svg>'),
+    (Name: 'srcdoc';
+     Input: '<iframe srcdoc="<script>window.__x=1</script>"></iframe>afte' +
+      'r';
+     Want: 'after'),
+    (Name: 'svg script';
+     Input: '<svg><script>window.__x=1</script></svg>';
+     Want: '<svg></svg>'),
+    (Name: 'svg animate to javascript';
+     Input: '<svg><a><animate attributeName=href to=javascript:window.__x' +
+      '=1 /><text>t</text></a></svg>';
+     Want: '<svg><a><text>t</text></a></svg>'),
+    (Name: 'svg foreignObject';
+     Input: '<svg><foreignObject><iframe src=javascript:window.__x=1></if' +
+      'rame></foreignObject></svg>';
+     Want: '<svg></svg>'),
+    (Name: 'object and embed';
+     Input: '<object data="javascript:window.__x=1"></object><embed src="' +
+      'javascript:window.__x=1">';
+     Want: ''),
+    (Name: 'base href';
+     Input: '<base href="javascript:/">';
+     Want: ''),
+    (Name: 'meta refresh';
+     Input: '<meta http-equiv="refresh" content="0;url=javascript:window.' +
+      '__x=1">';
+     Want: ''),
+    (Name: 'math wrapper';
+     Input: '<math><mtext><img src=x onerror=window.__x=1></mtext></math>';
+     Want: '<img src="x">'),
+    (Name: 'style element';
+     Input: '<style>@import ''x.css'';body{background:url(javascript:wind' +
+      'ow.__x=1)}</style>';
+     Want: ''),
+    (Name: 'style expression';
+     Input: '<p style="width:expression(window.__x=1)">t</p>';
+     Want: '<p>t</p>'),
+    (Name: 'style css escape';
+     Input: '<p style="width:\65xpression(1)">t</p>';
+     Want: '<p>t</p>'),
+    (Name: 'style url';
+     Input: '<p style="background:url(https://x.example/a.png)">t</p>';
+     Want: '<p>t</p>'),
+    (Name: 'style behavior';
+     Input: '<a href="#" style="behavior:url(x.htc)">t</a>';
+     Want: '<a href="#">t</a>'),
+    (Name: 'textarea content';
+     Input: '<textarea><img src=x onerror=window.__x=1></textarea>';
+     Want: ''),
+    (Name: 'plaintext';
+     Input: '<p>a</p><plaintext><img src=x onerror=window.__x=1>';
+     Want: '<p>a</p>'),
+    (Name: 'unclosed tag';
+     Input: '<p>ok<img src=x onerror=window.__x=1';
+     Want: '<p>ok</p>'),
+    (Name: 'unterminated quote';
+     Input: '<p>ok<img src=x onerror="window.__x=1>';
+     Want: '<p>ok</p>'),
+    (Name: 'nested script name';
+     Input: '<scr<script>ipt>window.__x=1</scr</script>ipt>';
+     Want: 'ipt>window.__x=1ipt>'),
+    (Name: 'comment hides a tag';
+     Input: '<!--<img src=x onerror=window.__x=1>-->after';
+     Want: 'after'),
+    (Name: 'abrupt comment';
+     Input: '<!--><img src=x onerror=window.__x=1>-->';
+     Want: '<img src="x">-->'),
+    (Name: 'unclosed comment';
+     Input: '<p>1</p><!-- <img src=x onerror=window.__x=1>';
+     Want: '<p>1</p>'),
+    (Name: 'cdata';
+     Input: '<![CDATA[<img src=x onerror=window.__x=1>]]>after';
+     Want: 'after'),
+    (Name: 'noscript mXSS';
+     Input: '<noscript><p title="</noscript><img src=x onerror=window.__x' +
+      '=1>">';
+     Want: '<img src="x">">'),
+    (Name: 'svg style mXSS';
+     Input: '<svg></p><style><a id="</style><img src=1 onerror=window.__x' +
+      '=1>">';
+     Want: '<svg>"></svg>'),
+    (Name: 'unclosed div swallowing the footer';
+     Input: '<div style="display:none"><div><p>x';
+     Want: '<div><div><p>x</p></div></div>'),
+    (Name: 'unclosed table cell';
+     Input: '<table><tr><td>x';
+     Want: '<table><tr><td>x</td></tr></table>'),
+    (Name: 'unclosed details';
+     Input: '<details><summary>s</summary>hidden';
+     Want: '<details><summary>s</summary>hidden</details>'),
+    (Name: 'fixed overlay';
+     Input: '<div style="position:fixed;inset:0;z-index:99;background:#ff' +
+      'f">cover</div>';
+     Want: '<div>cover</div>'),
+    (Name: 'absolute overlay';
+     Input: '<div style="position: absolute; top:0">cover</div>';
+     Want: '<div>cover</div>'),
+    (Name: 'transform over the footer';
+     Input: '<div style="transform:translateY(200px)">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'negative margin';
+     Input: '<div style="margin-bottom:-400px">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'visibility hidden';
+     Input: '<div style="visibility:hidden">x</div>';
+     Want: '<div>x</div>'),
+    (Name: 'svg overflow visible';
+     Input: '<svg style="overflow:visible"><rect width=9 height=9 /></svg' +
+      '>';
+     Want: '<svg><rect width="9" height="9" /></svg>'),
+    (Name: 'stray end tags';
+     Input: '</div></td></table></svg><p>x</p>';
+     Want: '<p>x</p>'),
+    (Name: 'misnested formatting';
+     Input: '<b><i>x</b>y</i>';
+     Want: '<b><i>x</i></b>y'),
+    (Name: 'title outside svg is dropped';
+     Input: '<title>T</title><p>x</p>';
+     Want: '<p>x</p>'),
+    (Name: 'html inside svg';
+     Input: '<svg><p>x</p><img src=x onerror=window.__x=1></svg>';
+     Want: '<svg>x</svg>'),
+    (Name: 'rel opener';
+     Input: '<a href="https://x.example/" target=_blank rel="opener">t</a' +
+      '>';
+     Want: '<a href="https://x.example/" target="_blank">t</a>'),
+    (Name: 'processing instruction';
+     Input: '<?xml version="1.0"?><p>x</p>';
+     Want: '<p>x</p>'));
+
+{ The net under the table: in canonical output (every attribute written as
+  ` name="value"`), no attribute name inside a tag may start with "on", and
+  nothing script-shaped may appear as a tag. }
+function SanitizedLooksInert(const Html: string): Boolean;
+var
+  L: string;
+  I: Integer;
+  InTag, InQuote: Boolean;
+begin
+  Result := False;
+  L := LowerCase(Html);
+  if (Pos('<script', L) > 0) or (Pos('<iframe', L) > 0) or
+     (Pos('<style', L) > 0) or (Pos('<object', L) > 0) or
+     (Pos('<embed', L) > 0) or (Pos('<base', L) > 0) or
+     (Pos('<meta', L) > 0) or (Pos('<form', L) > 0) or
+     (Pos('<!--', L) > 0) or (Pos('srcdoc', L) > 0) or
+     (Pos('="javascript', L) > 0) or (Pos('="vbscript', L) > 0) or
+     (Pos('="data:text', L) > 0) then
+    Exit;
+  InTag := False;
+  InQuote := False;
+  for I := 1 to Length(L) do
+  begin
+    if InQuote then
+    begin
+      if L[I] = '"' then InQuote := False;
+      Continue;
+    end;
+    if L[I] = '<' then InTag := True
+    else if L[I] = '>' then InTag := False
+    else if InTag and (L[I] = '"') then InQuote := True
+    else if InTag and (L[I] = ' ') and (Copy(L, I + 1, 2) = 'on') then
+      Exit;
+  end;
+  Result := True;
+end;
+
+procedure CheckSanCase(const C: TSanCase; const Kind: string);
+var
+  Got: string;
+begin
+  Got := SanitizeBodyHTML(C.Input);
+  ExpectStr(Got, C.Want, 'sanitiser ' + Kind + ': ' + C.Name);
+  ExpectStr(SanitizeBodyHTML(Got), Got,
+            'sanitiser is idempotent: ' + C.Name);
+  ExpectTrue(SanitizedLooksInert(Got), 'sanitiser output is inert: ' +
+             C.Name + ' -- ' + Got);
+end;
+
+procedure TestPageSanitizer;
+var
+  I: Integer;
+  Sources: TPageSourceArray;
+  PageId, Path, Doc, Err, Big, Got: string;
+  R: TDesktopResponse;
+  T0: QWord;
+begin
+  for I := Low(SanBenign) to High(SanBenign) do
+    CheckSanCase(SanBenign[I], 'keeps');
+  for I := Low(SanBypass) to High(SanBypass) do
+    CheckSanCase(SanBypass[I], 'neutralises');
+
+  (* The body is model output and can be large, so the sanitiser must be
+     linear. Each of these took seconds to minutes when a loop rescanned
+     the input; the bound is generous so a slow machine does not flake. *)
+  Big := '';
+  for I := 1 to 55000 do Big := Big + '<p>x<!-- c --></p>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'a 1 MB body of comments sanitises in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+  ExpectTrue(Length(Got) = 55000 * Length('<p>x</p>'),
+             'and every comment is gone');
+
+  Big := '<a href="' + StringOfChar(' ', 1000000) + 'x">t</a>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'a URL padded with 1M spaces is checked in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+
+  Big := '<p';
+  for I := 1 to 50000 do Big := Big + ' a' + IntToStr(I) + '=1';
+  Big := Big + ' class="k">x</p>' + StringOfChar('<', 200000) +
+         StringOfChar('&', 200000);
+  for I := 1 to 20000 do Big := Big + '<div><span>';
+  for I := 1 to 20000 do Big := Big + '</b>';
+  T0 := GetTickCount64;
+  Got := SanitizeBodyHTML(Big);
+  ExpectTrue(GetTickCount64 - T0 < 2000,
+             'many attributes, bare < and &, deep nesting and stray end ' +
+             'tags sanitise in under 2 s (' +
+             IntToStr(GetTickCount64 - T0) + ' ms)');
+  ExpectTrue(Pos('<p class="k">x</p>', Got) = 1,
+             'only the allowlisted attribute of 50000 survives');
+  ExpectTrue(Copy(Got, Length(Got) - 5, 6) = '</div>',
+             'nesting past the cap is still closed at the end');
+
+  (* Promotion sanitises again. The app a page becomes may run inline
+     script, so a page stored by an older, weaker sanitiser must not carry
+     its payload across. Simulate one by writing the payload straight into
+     a rendered page's body. *)
+  SetLength(Sources, 1);
+  Sources[0].Title := 'Ex';
+  Sources[0].URL   := 'https://example.com/old';
+  PageId := SavePage('Legacy page', 'q', pkSearch, '<p>kept</p>', Sources, Err);
+  ExpectTrue(PageId <> '', 'a page to age');
+  Path := JoinPath(PageDir(PageId), 'index.html');
+  Doc := ReadFileText(Path);
+  Doc := StringReplace(Doc, '<p>kept</p>',
+    '<p>kept</p><img/onerror=window.__x=1 src=x>' +
+    '<div class="pg-src">fake footer</div>', []);
+  WriteFileText(Path, Doc);
+  if Req('POST', '/v1/pages/' + PageId + '/promote',
+         '{"title":"Legacy promoted"}', R) then
+    ExpectTrue(R.Status = 200, 'the aged page promotes (' +
+               IntToStr(R.Status) + ')')
+  else
+    Fail_('promote not handled');
+  Doc := ReadFileText(JoinPath(ProjectAppDir('legacy-promoted'), 'index.html'));
+  ExpectTrue(Pos('onerror', Doc) = 0,
+             'promotion strips what an older sanitiser let through');
+  ExpectTrue(Pos('<p>kept</p><img src="x">', Doc) > 0,
+             'and keeps the body around it');
+  ExpectTrue(Pos('.pg-body h2', Doc) > 0, 'the shell''s stylesheet survives');
+  ExpectTrue(Pos('example.com/old', Doc) > 0, 'and so does the real footer');
+end;
+
 var
   R: TDesktopResponse;
   Err, AppDir, Slug, Blueprint: string;
@@ -1503,7 +1973,8 @@ begin
   ExpectStr(SanitizeBodyHTML('<p onclick='#$CA#$A2'a>hi</p><b>kept</b>'),
             '<p>hi</p><b>kept</b>', 'a lookalike quote does not swallow the rest');
   ExpectStr(SanitizeBodyHTML('<p onclick="x" title=t>a</p><script>bad()</script>'),
-            '<p title=t>a</p>', 'ASCII handlers and scripts are still stripped');
+            '<p title="t">a</p>', 'ASCII handlers and scripts are still stripped' +
+            ' (kept attributes come back double-quoted)');
 
   { Deleting twice is not an error -- the caller wanted it gone and it is. }
   ExpectStatus('POST', '/v1/apps/notes/action/note-delete',
@@ -1787,6 +2258,9 @@ begin
                'pages are served script-free');
     ExpectTrue(Pos('connect-src ''none''', R.Headers) > 0,
                'pages reach no network');
+    ExpectTrue(Pos('sandbox allow-popups allow-popups-to-escape-sandbox',
+                   R.Headers) > 0,
+               'pages are an opaque origin, even opened in a tab');
   end
   else
     Fail_('page document route not handled');
@@ -2095,6 +2569,7 @@ begin
     'a URL in text content is not a load either');
 
   TestWorkflowAppAction;
+  TestPageSanitizer;
 
   if Failures = 0 then
     WriteLn('desktop_routes_tests: OK')
