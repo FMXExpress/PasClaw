@@ -13,6 +13,7 @@ uses
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas',
   PasClaw.Client.Voice in '..\src\pkg\component\PasClaw.Client.Voice.pas',
+  PasClaw.Client.SettingsSchema in '..\src\pkg\component\PasClaw.Client.SettingsSchema.pas',
   PasClaw.JSON in '..\src\pkg\json\PasClaw.JSON.pas',
   PasClaw.Crypto.HMAC in '..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas',
   PasClaw.Platform in '..\src\pkg\platform\PasClaw.Platform.pas',
