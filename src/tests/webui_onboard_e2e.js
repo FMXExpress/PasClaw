@@ -310,7 +310,8 @@ async function startGateway(cfg, tag) {
     if (await page.isVisible("#ob-tts-key") || await page.isVisible("#ob-tts-test")) fail("Off still shows the key and the test");
     await page.selectOption("#ob-tts-engine", "auto");
     await page.click("#ob-tts-test");
-    await until(async () => /Replicate API key/.test(await page.textContent("#ob-tts-note")), "the test without a key saying a key is needed");
+    /* no key and nothing else set up: Automatic speaks with the Darian voice built in */
+    await until(async () => /^Playing/.test(await page.textContent("#ob-tts-note")), "the test without a key playing the built-in voice, at " + await page.textContent("#ob-tts-note"));
     if (ttsHits.length) fail("a test without a key called Replicate");
     await page.fill("#ob-tts-key", RKEY);
     await page.selectOption("#ob-tts-voice", "Calm_Woman");
@@ -326,7 +327,7 @@ async function startGateway(cfg, tag) {
     c = disk(A);
     if (!c.tts || c.tts.replicate_api_key !== RKEY || c.tts.voice !== "Calm_Woman" || "engine" in c.tts) fail("tts in config.json: " + JSON.stringify(c.tts));
     if (c.profile !== "low-token" || !raw(A).includes("${OB_SECRET}")) fail("the voice save lost the profile or a ${VAR} marker");
-    ok("Voice: Off hides the key; no key says so without a call; a key and a voice are saved and the test plays through Replicate");
+    ok("Voice: Off hides the key; no key plays the built-in voice without a call; a key and a voice are saved and the test plays through Replicate");
 
     /* ---- safety ---- */
     const vis = p => page.isVisible(`#ob-safety .ob-row[data-for="${p}"]`);

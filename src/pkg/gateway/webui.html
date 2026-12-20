@@ -4522,21 +4522,26 @@
     </section>
 
     <section class="ob-step" data-step="voice" hidden>
-      <p class="ob-sub"><b>Reading aloud</b> puts a speak button on each reply. Voice engines: Gemini or OpenAI with the key PasClaw already has for them (the text is sent to that provider and billed there); MiniMax Speech or Qwen3-TTS on Replicate (sent to Replicate, billed to your Replicate account); Kokoro and Piper, which run on the PasClaw machine after a one-time download (free, and nothing is sent anywhere); a Wyoming server you run; and the voices built into Windows when PasClaw runs on Windows.</p>
+      <p class="ob-sub"><b>Reading aloud</b> puts a speak button on each reply. Voice engines: Gemini or OpenAI with the key PasClaw already has for them (the text is sent to that provider and billed there); MiniMax Speech or Qwen3-TTS on Replicate (sent to Replicate, billed to your Replicate account); Kokoro and Piper, which run on the PasClaw machine after a one-time download (free, and nothing is sent anywhere); a Wyoming server you run; the voices built into Windows when PasClaw runs on Windows; and Darian, a small English voice built into PasClaw itself (nothing to set up, download or send).</p>
       <div class="ob-field">
         <label for="ob-tts-engine">Voice engine</label>
         <select id="ob-tts-engine" class="cfg-input">
-          <option value="auto">Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI when PasClaw has their key, else Windows voices</option>
+          <option value="auto">Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI when PasClaw has their key, else Windows voices, else the Darian voice built in</option>
           <option value="replicate">Replicate (MiniMax Speech or Qwen3-TTS)</option>
           <option value="gemini">Gemini (with the Gemini provider's key)</option>
           <option value="openai">OpenAI, or a speech server of your own (Chatterbox, Kokoro-FastAPI and the like)</option>
           <option value="sherpa">Kokoro or Piper (on the PasClaw machine)</option>
           <option value="wyoming">A Wyoming server (wyoming-piper and the like)</option>
           <option value="windows">Windows built-in voices (on the PasClaw machine)</option>
+          <option value="darian">Darian: a small English voice built into PasClaw (no key, nothing to download)</option>
           <option value="beeps">Beeps: R2-style sounds that say what a reply means, no words</option>
           <option value="off">Off</option>
         </select>
         <div class="ob-note" id="ob-tts-engine-note"></div>
+      </div>
+      <div class="ob-field" id="ob-tts-darian-f" hidden>
+        <label for="ob-tts-dvoice">Darian voice</label>
+        <select id="ob-tts-dvoice" class="cfg-input"></select>
       </div>
       <div class="ob-field" id="ob-tts-wvoice-f" hidden>
         <label for="ob-tts-wvoice">Windows voice</label>
@@ -10460,7 +10465,7 @@ const SET_SECTIONS = [
       ] },
       { title: "Reading aloud", fields: [
         SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
-          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else off"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["beeps", "Beeps: R2-style sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
+          ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else the Darian voice built in"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["darian", "Darian: a small English voice built into PasClaw (nothing to download, nothing sent)"], ["beeps", "Beeps: R2-style sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
         SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
         SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
         SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
@@ -10473,6 +10478,7 @@ const SET_SECTIONS = [
         SET_F("tts.sherpa_voice", "text", "Kokoro or Piper voice", "Such as `kokoro:af_heart` or `piper:amy`; setup's Voice step lists and downloads them. Blank uses whichever is downloaded.", { def: "", mono: 1 }),
         SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { def: "", mono: 1 }),
         SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
+        SET_F("tts.darian_voice", "select", "Darian voice", "The voice built into PasClaw, English only: Clear sounds best, Pico is the smallest and fastest.", { def: "", opts: [["", "Default (Clear)"], ["clear", "Clear"], ["nano", "Nano"], ["pico", "Pico"]] }),
         SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { def: "" }),
         SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
         SET_F("tts.replicate_base_url", "url", "Replicate address", "Blank uses api.replicate.com. For a proxy or a compatible server.", { def: "" }),
@@ -18163,6 +18169,10 @@ async function obEnterVoice() {
   wsel.textContent = "";
   for (const v of st.windows_voices || []) { const o = obEl("option", null, v); o.value = v; wsel.appendChild(o); }
   wsel.value = st.windows_voice || "";
+  const dsel = $("#ob-tts-dvoice"), dnames = { clear: "Clear (the best sounding)", nano: "Nano", pico: "Pico (the smallest and fastest)" };
+  dsel.textContent = "";
+  for (const v of st.darian_voices || []) { const o = obEl("option", null, dnames[v] || v); o.value = v; dsel.appendChild(o); }
+  dsel.value = st.darian_voice || "clear";
   $("#ob-tts-svoice").value = "";
   obSherpaVoiceFill();
   $("#ob-tts-wy").value = st.wyoming || "";
@@ -18241,6 +18251,7 @@ function obTtsWatch() {
 }
 function obVoiceSays(j) {
   return j.engine === "beeps" ? "beeps (R2-style sounds, no words)"
+    : j.engine === "darian" ? "the Darian voice built in (" + j.voice + ")"
     : j.engine === "windows" ? "Windows voice " + j.voice
     : j.engine === "sherpa" ? obSherpaVoiceName(j.voice) + ", on the PasClaw machine"
     : j.engine === "wyoming" ? "the Wyoming server at " + j.wyoming
@@ -18253,8 +18264,11 @@ function obVoicePaint() {
   const st = ob.tts || {}, eng = $("#ob-tts-engine").value, off = eng === "off";
   /* Windows voices speak when chosen, or on Automatic with no key where the
      PasClaw machine has them */
-  const local = eng === "sherpa" || eng === "wyoming" || eng === "gemini" || eng === "openai" || eng === "beeps";
+  const local = eng === "sherpa" || eng === "wyoming" || eng === "gemini" || eng === "openai" || eng === "beeps" || eng === "darian";
   const win = eng === "windows" || (eng === "auto" && !st.has_key && !$("#ob-tts-key").value.trim() && !!st.windows_available && st.engine === "windows");
+  /* the voice built in: chosen, or what Automatic resolves to with nothing set up */
+  const dar = eng === "darian" || (eng === "auto" && !st.has_key && !$("#ob-tts-key").value.trim() && st.engine === "darian");
+  $("#ob-tts-darian-f").hidden = !dar || st.darian_available === false;
   $("#ob-tts-gem-f").hidden = eng !== "gemini";
   $("#ob-tts-gnote").textContent = st.has_gemini ? "Uses the API key of the Gemini provider PasClaw is set up with. Speech is billed there."
     : "PasClaw has no Gemini provider with a key yet: add one in setup's Provider step.";
@@ -18284,6 +18298,7 @@ function obVoicePaint() {
   $("#ob-tts-engine-note").textContent = eng === "windows" && !st.windows_available
       ? "This PasClaw machine has no Windows voices: they are only there when PasClaw runs on Windows."
     : win ? "Spoken by Windows on the PasClaw machine: no key, and nothing is sent anywhere."
+    : dar ? "Spoken by the Darian voice built into PasClaw: English only, no key, nothing to download, and nothing is sent anywhere."
     : "";
   $("#ob-tts-key").placeholder = st.has_key ? "leave empty to keep the key in use" : "r8_…";
   $("#ob-tts-key-note").textContent = st.key_source === "config.json" ? "A key is saved in config.json."
@@ -18299,7 +18314,8 @@ async function obVoiceSave() {
   const wvoice = $("#ob-tts-wvoice").value;
   if (engine !== (st.setting || "auto")) body.engine = engine;
   if (engine !== "off") {
-    const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai" || engine === "beeps";
+    const local = engine === "sherpa" || engine === "wyoming" || engine === "gemini" || engine === "openai" || engine === "beeps" || engine === "darian";
+    if (!$("#ob-tts-darian-f").hidden && $("#ob-tts-dvoice").value && $("#ob-tts-dvoice").value !== (st.darian_voice_setting || "clear")) body.darian_voice = $("#ob-tts-dvoice").value;
     if (engine !== "windows" && !local && voice && voice !== (st.replicate_voice || "")) body.voice = voice;
     if (engine !== "windows" && !local && key && $("#ob-tts-rvia").value !== "mcp") body.replicate_api_key = key;
     if (engine !== "windows" && !local && $("#ob-tts-rvia").value !== (st.replicate_via || "")) body.replicate_via = $("#ob-tts-rvia").value;

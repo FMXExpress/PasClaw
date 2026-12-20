@@ -15,7 +15,9 @@ uses
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
-  PasClaw.Client.Summon;   { the global hotkey's Ask bar and the tray icon }
+  PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
+  PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
+  PasclawComputer;   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
 
 type
   TChatTurn = record
@@ -47,6 +49,13 @@ type
   TStreamChunkProc = reference to procedure(const ChunkText: string;
     var Abort: Boolean);
 
+  (* What a reading came to (SpeechFetch), on the UI thread: the audio and
+     its type, or why there is none. NeedsSetup: the gateway has no voice
+     engine. Fallback: read with this computer's Windows voice because of
+     that. Mem belongs to SpeechFetch, which frees it afterwards. *)
+  TSpeechDone = reference to procedure(Mem: TMemoryStream; const Mime, Err: string;
+    NeedsSetup, Fallback: Boolean);
+
   TMasterDetailForm = class(TForm)
   private
     FActiveSessionId: string;
@@ -77,6 +86,58 @@ type
     FDictBusy: Boolean;
     FDictFile: string;
     FDictMic: TAudioCaptureDevice;
+    (* Voice, beside Mic: the hands-free conversation (VoiceToggleClick).
+       The microphone stays open (FVoiceMic, read by FVoiceTimer), a pause
+       ends a message (FVoiceEar), it is written down by POST /v1/stt and
+       sent, the reply is read aloud, and it listens again. FVoicePhase is
+       '' (off), listen, hear, write, think or speak; FVoiceSeq discards
+       an answer from before a stop. *)
+    FVoiceButton: TButton;
+    FVoiceOn: Boolean;
+    FVoicePhase: string;
+    FVoiceSeq: Integer;
+    FVoiceMic: TVoiceMic;
+    FVoiceEar: TVoiceListener;
+    FVoiceTimer: TTimer;
+    (* Read aloud: each reply of the open chat read out when it finishes,
+       what it said last, through the reply's own Speak. Remembered in the
+       ini ([voice] read_aloud). *)
+    FReadAloudButton: TButton;
+    FReadAloud: Boolean;
+    (* Sounds: off, tones or r2 ([voice] sounds); a short sound for how a
+       turn went (POST /v1/sounds/classify, GET /v1/sounds/<kind>). The
+       gateway's sounds setting, read again at most every half minute. *)
+    FSoundsButton: TButton;
+    FSoundsMode: string;
+    FSndStyle: string;
+    FSndVolume: Integer;
+    FSndOnReply, FSndOnAsk, FSndOnFailed, FSndLoaded: Boolean;
+    FSndAt: TDateTime;
+    FSoundsSeq: Integer;
+    (* bumped by SoundsCancel: a sound asked for before it never plays *)
+    FSoundsEpoch: Integer;
+    FSoundsPlayer: TMediaPlayer;
+    (* the composer bar: the model box's wanted width, and whether the
+       window is narrow, for when the bar alone is resized *)
+    FModelWant: Integer;
+    FComposerBarNarrow: Boolean;
+    FSoundsFile: string;
+    (* Speak on this device: read aloud with this computer's own voices
+       (PasClaw.Client.Voice's LocalSpeak) rather than the gateway's
+       engine. Studio's ini only ([voice] local_speak, local_engine,
+       local_voice), never the gateway's config. *)
+    FLocalSpeak: Boolean;
+    FLocalEngine, FLocalVoice: string;
+    FVoLocalCheck: TCheckBox;
+    FVoLocalVoice: TComboBox;
+    FVoLocalVoiceRow: TLayout;
+    FVoLocalNote: TLabel;
+    FVoLocalFilling: Boolean;
+    { which chat is open: one more each time another is opened or a new one
+      started, so a turn's end knows whether its chat is still the one shown }
+    FChatGen: Integer;
+    { a line for the composer's status, until the next message }
+    FComposerNotice: string;
     (* Settings > Voice, built here (BuildVoiceSettingsPanel): the cards,
        their pickers and rows, and the last status GET /v1/tts and
        GET /v1/stt answered, as JSON text, which a save compares against. *)
@@ -113,11 +174,11 @@ type
     FTmSelEnabled, FTmPaused: Boolean;
     FTmSeq: Integer;
     FVoTtsEngine, FVoRModel, FVoRVia, FVoRVoice, FVoGVoice, FVoSVoice,
-      FVoTWyVoice, FVoWinVoice: TComboBox;
+      FVoTWyVoice, FVoWinVoice, FVoDVoice: TComboBox;
     FVoRKey, FVoOBase, FVoOKey, FVoOModel, FVoOVoice, FVoTWy: TEdit;
     FVoRModelRow, FVoRViaRow, FVoRKeyRow, FVoRVoiceRow, FVoGVoiceRow,
       FVoOBaseRow, FVoOKeyRow, FVoOModelRow, FVoOVoiceRow, FVoSVoiceRow,
-      FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow: TLayout;
+      FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow, FVoDVoiceRow: TLayout;
     FVoSGetBtn, FVoTestBtn: TButton;
     FVoTtsHint, FVoTtsStatus: TLabel;
     FVoSttEngine, FVoWModel, FVoSModel: TComboBox;
@@ -135,6 +196,11 @@ type
     FTsMsg: TLabel;
     FTsSave: TButton;
     FTsFilling: Boolean;
+    { Settings > Tools & safety > This computer: per-Studio, in Studio's ini }
+    FComputer: TStudioComputer;
+    FCuUse, FCuControl: TCheckBox;
+    FCuNote: TLabel;
+    FCuUseOn, FCuControlOn, FCuFilling: Boolean;
     FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
@@ -917,6 +983,10 @@ type
     procedure AttachmentRemoveClick(Sender: TObject);
     procedure AttachFilesClick(Sender: TObject);
     procedure ApplyResponsiveLayout;
+    procedure ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
+    procedure ComposerBarResize(Sender: TObject);
+    procedure ChatScrollResize(Sender: TObject);
+    procedure PlaceLeftInOrder(const Controls: array of TControl);
     procedure ApplyTheme;
     function AppendTurnArray(const Turns: TArray<TChatTurn>; const Role,
       Text: string): TArray<TChatTurn>;
@@ -1334,7 +1404,44 @@ type
     procedure ChatCodeCopyClick(Sender: TObject);
     procedure SendClick(Sender: TObject);
     procedure SpeakClick(Sender: TObject);
+    { read Say aloud through the reply Turn's Speak button (-1: none) }
+    procedure SpeakText(const Say: string; Turn: Integer);
+    (* Say as audio, off the UI thread: this device's voices when chosen,
+       else the gateway's POST /v1/tts (with this computer's Windows voice
+       when the gateway has none). Done runs on the UI thread. *)
+    procedure SpeechFetch(const Say: string; const Done: TSpeechDone);
     procedure MicClick(Sender: TObject);
+    { POST /v1/stt, off the UI thread: the words in Audio (a WAV) }
+    function SttTranscribe(const Base, Token: string; Audio: TStream;
+      out Words, Err: string; out NeedsSetup: Boolean): Boolean;
+    procedure VoiceToggleClick(Sender: TObject);
+    procedure VoiceStart;
+    procedure VoiceEnd;
+    procedure VoiceSetPhase(const Phase: string);
+    procedure VoiceTick(Sender: TObject);
+    procedure VoiceHeard(const Wav: TBytes);
+    procedure VoiceSay(const Said: string);
+    procedure ReadAloudClick(Sender: TObject);
+    procedure ReadAloudPaint;
+    procedure SoundsClick(Sender: TObject);
+    procedure SoundsPaint;
+    procedure SoundsSettings(const Done: TProc);
+    procedure SoundsCue(const Kind, Event, Say: string);
+    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+    (* No sound asked for until now plays, and one playing stops: Sounds
+       turned off, a voice conversation begun, the chat changed. *)
+    procedure SoundsCancel;
+    procedure SoundsTurnDone(const Text: string; Failed, Aborted, Asking: Boolean);
+    (* A chat turn ended (SendClick's stream): voice conversation reads it,
+       or Read aloud does, and Sounds plays. Gen is FChatGen when it was
+       sent; NewerTurn, a queued message goes out next. *)
+    procedure ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
+      Gen: Integer; NewerTurn, Asking: Boolean);
+    procedure ComposerNotice(const Text: string);
+    procedure VoiceIniSave;
+    procedure VoLocalChange(Sender: TObject);
+    procedure VoLocalPaint;
+    procedure PaintVoiceToggle(Button: TButton);
     procedure DictStop(Transcribe: Boolean);
     { Nothing is set up to speak or listen with: offer the web UI's Voice step. }
     procedure OfferVoiceSetup(const Why: string);
@@ -1349,6 +1456,8 @@ type
     procedure ToolsSettingsLoad;
     procedure ToolsSettingsSaveClick(Sender: TObject);
     procedure ToolsSettingsChanged(Sender: TObject);
+    procedure ComputerSwitchChanged(Sender: TObject);
+    procedure ApplyComputer;
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
     { Settings > Workspace: backups and the install check }
@@ -3112,16 +3221,51 @@ begin
   RenderChat;
   RefreshClick(nil);
   StartSummon;
+  { "Let PasClaw use this computer" (Settings > Tools & safety) }
+  FComputer := TStudioComputer.Create;
+  FComputer.OnState :=
+    procedure(Text: string)
+    begin
+      if (FCuNote <> nil) and TStudioComputer.Supported then
+        FCuNote.Text := Text;
+    end;
+  FComputer.OnStop :=
+    procedure(Conv: string)
+    begin
+      (* Esc Esc: the computer refuses the rest of that turn. Studio's own
+         chat is stopped as Stop does only when it IS that turn (same
+         conversation): a turn another client started may be using this
+         computer while Studio sends something unrelated, which goes on. *)
+      if FSending and not FChatAbort and (Conv <> '') and
+        SameText(Conv, FChatTurnSessionId) then
+      begin
+        FChatAbort := True;
+        UpdateComposerState;
+      end;
+      SetStatus('stopped: Esc pressed twice while PasClaw was using this computer');
+    end;
+  ApplyComputer;
 end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  { the computer's threads and strip first: they call back into the form }
+  FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
   FreeAndNil(FSummon);
   if FSummonNoteTimer <> nil then
     FSummonNoteTimer.Enabled := False;
   DictStop(False);   { a recording is dropped, not sent }
+  VoiceEnd;     { the microphone goes }
   SpeechStop;   { a reading, and its temporary file }
+  if FSoundsPlayer <> nil then
+  try
+    FSoundsPlayer.Stop;
+    FSoundsPlayer.Clear;
+  except
+  end;
+  if FSoundsFile <> '' then
+    try System.IOUtils.TFile.Delete(FSoundsFile); except end;
   { Drop the accessibility hooks before the handle goes away. All three
     are called because PasclawStudio.dpr installs all three; each is a
     no-op on the platforms it does not serve. The Mac and Linux halves
@@ -4423,6 +4567,25 @@ begin
   Button.TextSettings.Font.Size := IfThen(Primary, 12.5, 12.0);
   if Button = FSendButton then
     PaintSendButton;
+  if (Button = FVoiceButton) or (Button = FSoundsButton) or (Button = FReadAloudButton) then
+    PaintVoiceToggle(Button);
+end;
+
+procedure TMasterDetailForm.PaintVoiceToggle(Button: TButton);
+{ the composer's Voice, Sounds and Read aloud: in the accent while on }
+var
+  IsOn: Boolean;
+begin
+  IsOn := ((Button = FVoiceButton) and FVoiceOn) or
+    ((Button = FSoundsButton) and (FSoundsMode <> 'off')) or
+    ((Button = FReadAloudButton) and FReadAloud);
+  if IsOn then
+  begin
+    Button.StyledSettings := Button.StyledSettings - [TStyledSetting.FontColor];
+    Button.TextSettings.FontColor := LabelInkFor(UI_ACCENT, FDarkStyleEnabled);
+  end
+  else
+    Button.StyledSettings := Button.StyledSettings + [TStyledSetting.FontColor];
 end;
 
 procedure TMasterDetailForm.StyleTextControl(Control: TControl;
@@ -4602,6 +4765,99 @@ begin
   ApplyResponsiveLayout;
 end;
 
+procedure TMasterDetailForm.PlaceLeftInOrder(const Controls: array of TControl);
+{ Left-aligned siblings, in this order from the left. }
+var
+  I: Integer;
+begin
+  for I := 0 to High(Controls) do
+    if Controls[I] <> nil then
+      Controls[I].Position.X := 100000 + I * 1000;
+end;
+
+procedure TMasterDetailForm.ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
+(* The composer's bar is sized from its own width (the chat column's, at
+   most CHAT_MAX_W), not the window's; ChatW only stands in for it before
+   the bar is first laid out. Build, Attach, Mic and Send keep their size;
+   PasClaw.Client.Voice's VoiceBarFit says what the voice buttons and the
+   model box get in what is left, and what is left out, so nothing ends up
+   under Send. Sized from the window, under Wine at 1300 px Mic and Attach
+   ended up under Send. *)
+var
+  Btns: array[0..2] of TButton;
+  Bar: Single;
+  Fit: TVoiceBarFit;
+  I: Integer;
+  Moved: Boolean;
+  function W(C: TControl): Single;
+  begin
+    if (C = nil) or not C.Visible then
+      Exit(0);
+    Result := C.Width + C.Margins.Left + C.Margins.Right;
+  end;
+begin
+  if (FModelCombo = nil) or (FVoiceButton = nil) or (FSoundsButton = nil) or
+     (FReadAloudButton = nil) then
+    Exit;
+  FComposerBarNarrow := Narrow;
+  Btns[0] := FVoiceButton;
+  Btns[1] := FSoundsButton;
+  Btns[2] := FReadAloudButton;
+  Bar := 0;
+  if FModelCombo.Parent is TControl then
+    Bar := TControl(FModelCombo.Parent).Width -
+      TControl(FModelCombo.Parent).Padding.Left -
+      TControl(FModelCombo.Parent).Padding.Right;
+  if (Bar < 1) and (ChatW > 0) then
+    { not laid out yet: the column less the gutters and the card's padding }
+    Bar := Min(Max(ChatW - CHAT_GUTTER * 2, CHAT_MIN_W), CHAT_MAX_W) - 18;
+  if Bar < 1 then
+    Exit;
+  Fit := VoiceBarFit(Floor(Bar - W(FModeButton) - W(FAttachButton) -
+    W(FMicButton) - W(FSendButton)), FModelWant, Narrow);
+  Moved := FModelCombo.Visible <> Fit.ModelShown;
+  for I := 0 to 2 do
+  begin
+    if Btns[I].Visible <> Fit.Shown[I] then
+      Moved := True;
+    Btns[I].Visible := Fit.Shown[I];
+    SetButtonWidth(Btns[I], Fit.Width[I]);
+  end;
+  FModelCombo.Visible := Fit.ModelShown;
+  if Fit.ModelShown then
+    FModelCombo.Width := Fit.Model;
+  { one shown again keeps the place it had when it went, which another may
+    have taken since: the web's order once more }
+  if Moved then
+    PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
+      FSoundsButton, FReadAloudButton, FModelCombo]);
+end;
+
+procedure TMasterDetailForm.ChatScrollResize(Sender: TObject);
+(* The transcript's box has its new width. ApplyResponsiveLayout measures
+   the column while the window is still being laid out, so a jump in width
+   (1580 px to 1100 px with the sessions column open, under Wine) left the
+   column and the composer at the old measure -- the composer 500 px wide
+   in an 800 px column, and its bar short of room -- until the next resize.
+   Measured again here; the bubbles are drawn again only if the column
+   moved. *)
+var
+  PriorWidth: Single;
+begin
+  if (FChatFlow = nil) or not ActiveTabIs('Chat') then
+    Exit;
+  PriorWidth := FChatFlow.Width;
+  ApplyChatMeasure;
+  if Abs(FChatFlow.Width - PriorWidth) > 0.5 then
+    RenderChat;
+end;
+
+procedure TMasterDetailForm.ComposerBarResize(Sender: TObject);
+{ the bar's own width changed (the column moved, a pane opened): fit again }
+begin
+  ApplyComposerBarWidths(0, FComposerBarNarrow);
+end;
+
 procedure TMasterDetailForm.ApplyResponsiveLayout;
 var
   ChatW: Single;
@@ -4752,9 +5008,9 @@ begin
   { the composer's bar is as wide as the chat column, not the window: beside
     the sessions column and a docked Details column the 260px box ran over
     Send }
-  if FModelCombo <> nil then
-    FModelCombo.Width := IfThen(Narrow or (ChatW < 600), 150,
-      IfThen(Compact or (ChatW < 820), 210, 260));
+  { what the model box would like; ApplyComposerBarWidths gives it what fits }
+  FModelWant := IfThen(Narrow or (ChatW < 600), 150,
+    IfThen(Compact or (ChatW < 820), 210, 260));
   if FParamsToggleButton <> nil then
     SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
   if FContextToggleButton <> nil then
@@ -4790,6 +5046,9 @@ begin
     SetButtonWidth(FSendButton, IfThen(Narrow, 78, 96));
   if FAttachButton <> nil then
     SetButtonWidth(FAttachButton, IfThen(Narrow, 76, 86));
+  { after Build, Attach, Mic and Send have their widths: the rest is fitted
+    to what they leave }
+  ApplyComposerBarWidths(ChatW, Narrow);
   if FClearAttachmentsButton <> nil then
   begin
     UpdateClearAttachmentsButton;
@@ -6366,6 +6625,7 @@ begin
   FChatScroll.Align := TAlignLayout.Client;
   FChatScroll.ShowScrollBars := True;
   FChatScroll.OnViewportPositionChange := ChatScrollViewportChange;
+  FChatScroll.OnResize := ChatScrollResize;
 
   FChatFlow := TFlowLayout.Create(Self);
   FChatFlow.Parent := FChatScroll;
@@ -6444,6 +6704,7 @@ begin
   SendPanel.Align := TAlignLayout.Bottom;
   SendPanel.Height := 42;
   SetControlPadding(SendPanel, 0, GAP_S, 0, 0);
+  SendPanel.OnResize := ComposerBarResize;
 
   FModeButton := TButton.Create(Self);
   FModeButton.Parent := SendPanel;
@@ -6471,14 +6732,57 @@ begin
   FMicButton.OnClick := MicClick;
   SetControlMargins(FMicButton, 0, 0, GAP_S, 0);
 
+  { Then the web UI's order: Voice, Sounds, Read aloud. Captions, not
+    glyphs ('noicon'), like Mic: their words change with their state. }
+  FVoiceButton := TButton.Create(Self);
+  FVoiceButton.Parent := SendPanel;
+  FVoiceButton.Align := TAlignLayout.Left;
+  FVoiceButton.Width := 104;
+  FVoiceButton.TagString := 'noicon';
+  FVoiceButton.ShowHint := True;
+  FVoiceButton.OnClick := VoiceToggleClick;
+  SetControlMargins(FVoiceButton, 0, 0, GAP_S, 0);
+  FVoicePhase := '';
+  VoiceSetPhase('');
+
+  FSoundsButton := TButton.Create(Self);
+  FSoundsButton.Parent := SendPanel;
+  FSoundsButton.Align := TAlignLayout.Left;
+  FSoundsButton.Width := 72;
+  FSoundsButton.TagString := 'noicon';
+  FSoundsButton.ShowHint := True;
+  FSoundsButton.OnClick := SoundsClick;
+  SetControlMargins(FSoundsButton, 0, 0, GAP_S, 0);
+  FSoundsMode := 'off';
+  SoundsPaint;
+
+  FReadAloudButton := TButton.Create(Self);
+  FReadAloudButton.Parent := SendPanel;
+  FReadAloudButton.Align := TAlignLayout.Left;
+  FReadAloudButton.Width := 100;
+  FReadAloudButton.TagString := 'noicon';
+  FReadAloudButton.ShowHint := True;
+  FReadAloudButton.OnClick := ReadAloudClick;
+  SetControlMargins(FReadAloudButton, 0, 0, GAP_S, 0);
+  ReadAloudPaint;
+
   FModelCombo := TComboBox.Create(Self);
   FModelCombo.Parent := SendPanel;
   FModelCombo.Align := TAlignLayout.Left;
   FModelCombo.Width := 260;
+  FModelWant := 260;
   FModelCombo.Items.Add('default model');
   FModelCombo.ItemIndex := 0;
   FModelCombo.OnChange := ModelComboChange;
   SetControlMargins(FModelCombo, 0, 0, GAP_S, 0);
+
+  (* The web's order: Build, Attach, Mic, Voice, Sounds, Read aloud, the
+     model, Send. FMX lays Left-aligned controls out by Position.X, and these
+     were all made at 0, so the bar came out in no set order (the model box
+     second, Attach last). Each is moved past all the others in turn, so the
+     last one placed is the last in the row. *)
+  PlaceLeftInOrder([FModeButton, FAttachButton, FMicButton, FVoiceButton,
+    FSoundsButton, FReadAloudButton, FModelCombo]);
 
   FSendButton := TButton.Create(Self);
   FSendButton.Parent := SendPanel;
@@ -24983,8 +25287,30 @@ begin
     FOnboardingDismissed := Ini.ReadBool('onboarding', 'dismissed', False);
     FSummonChord := Ini.ReadString('summon', 'hotkey', DefaultSummonChord);
     FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
+    FReadAloud := Ini.ReadBool('voice', 'read_aloud', False);
+    FSoundsMode := LowerCase(Ini.ReadString('voice', 'sounds', 'off'));
+    if (FSoundsMode <> 'tones') and (FSoundsMode <> 'r2') then
+      FSoundsMode := 'off';
+    FLocalSpeak := Ini.ReadBool('voice', 'local_speak', False);
+    FLocalEngine := Ini.ReadString('voice', 'local_engine', LocalEngineWindows);
+    FLocalVoice := Ini.ReadString('voice', 'local_voice', '');
+    FCuUseOn := Ini.ReadBool('computer', 'use', False);
+    FCuControlOn := FCuUseOn and Ini.ReadBool('computer', 'control', False);
   finally
     Ini.Free;
+  end;
+  ReadAloudPaint;
+  SoundsPaint;
+  VoLocalPaint;
+  if (FCuUse <> nil) and (FCuControl <> nil) then
+  begin
+    FCuFilling := True;
+    try
+      FCuUse.IsChecked := FCuUseOn;
+      FCuControl.IsChecked := FCuControlOn;
+    finally
+      FCuFilling := False;
+    end;
   end;
   LoadChatParams('');
 end;
@@ -25158,6 +25484,8 @@ begin
   FetchEndpoint('settings', 'GET', '/v1/status', '');
   VoiceLoad;
   CheckFirstBootOnboarding;
+  { a gateway or token changed: the computer is offered to that one }
+  ApplyComputer;
 end;
 
 procedure TMasterDetailForm.CronClearClick(Sender: TObject);
@@ -27647,16 +27975,17 @@ end;
    in is never put back into its box. *)
 
 const
-  VO_TTS_ENGINES: array[0..8] of string =
-    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'beeps', 'off');
-  VO_TTS_ENGINE_LABELS: array[0..8] of string =
-    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices',
+  VO_TTS_ENGINES: array[0..9] of string =
+    ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'darian', 'beeps', 'off');
+  VO_TTS_ENGINE_LABELS: array[0..9] of string =
+    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices, else the Darian voice built in',
      'Replicate (MiniMax Speech or Qwen3-TTS)',
      'Gemini (with the Gemini provider''s key)',
      'OpenAI, or a speech server of your own',
      'Kokoro or Piper (on the PasClaw machine)',
      'A Wyoming server (wyoming-piper and the like)',
      'Windows built-in voices (on the PasClaw machine)',
+     'Darian: a small English voice built into PasClaw (no key, nothing to download)',
      'Beeps: R2-style sounds that say what a reply means, no words',
      'Off');
   VO_STT_ENGINES: array[0..6] of string =
@@ -28128,6 +28457,9 @@ begin
   FVoWinVoice := NewCombo;
   FVoWinVoiceRow := AddFormRow(Card, 'Windows voice', FVoWinVoice, 360);
 
+  FVoDVoice := NewCombo;
+  FVoDVoiceRow := AddFormRow(Card, 'Darian voice', FVoDVoice, 360);
+
   FVoTtsHint := VoNoteLabel(Card);
   FVoTtsStatus := VoNoteLabel(Card);
   StyleLabel(FVoTtsStatus, UI_CHROME_TEXT, TXT_BODY, False);
@@ -28139,6 +28471,25 @@ begin
   FVoTestBtn.ShowHint := True;
   Btn.Hint := 'Saves what changed to the gateway''s config.json.';
   Btn.ShowHint := True;
+
+  (* ---- this device ----
+     Studio's own choice, kept in its ini and not the gateway's config: the
+     PasClaw machine may be another computer, and this one may have voices
+     of its own. The engines are PasClaw.Client.Voice's LocalVoiceEngines
+     (Windows' voices; a built-in voice would join them there). *)
+  Card := NewCard('This device',
+    'Read replies aloud with this computer''s own voices instead of asking the ' +
+    'PasClaw machine. Saved in Studio''s settings on this computer only; the voice ' +
+    'engine above stays the default for every other client.');
+  FVoLocalCheck := TCheckBox.Create(Self);
+  FVoLocalCheck.Text := 'Speak on this device';
+  FVoLocalCheck.OnChange := VoLocalChange;
+  AddFormRow(Card, 'Read aloud', FVoLocalCheck, 360);
+  FVoLocalVoice := NewCombo;
+  FVoLocalVoice.OnChange := VoLocalChange;
+  FVoLocalVoiceRow := AddFormRow(Card, 'Voice', FVoLocalVoice, 360);
+  FVoLocalNote := VoNoteLabel(Card);
+  VoLocalPaint;
 
   { ---- dictation ---- }
   Card := NewCard('Dictation',
@@ -29101,8 +29452,10 @@ procedure TMasterDetailForm.WorkspaceSwitched;
 begin
   if FSpeaking then
     SpeechStop;
+  SoundsCancel;
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
+  Inc(FChatGen);
   LoadChatParams('');
   FTurns.Clear;
   FChatWindowTurns := 0;
@@ -30059,6 +30412,32 @@ begin
   Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 4 + GAP_XS +
                  GAP_M * 2;
 
+  { this computer: Studio's own, not the gateway's -- stored in Studio's ini }
+  Card := NewCard('This computer');
+  FCuUse := TCheckBox.Create(Self);
+  FCuUse.Text := 'Let PasClaw use this computer';
+  FCuUse.OnChange := ComputerSwitchChanged;
+  AddFormRow(Card, '', FCuUse);
+  FCuControl := TCheckBox.Create(Self);
+  FCuControl.Text := 'And its mouse and keyboard (not just look)';
+  FCuControl.OnChange := ComputerSwitchChanged;
+  AddFormRow(Card, '', FCuControl);
+  NewNote(Card,
+    'For a PasClaw that runs on another machine: the agent''s screenshots, clicks ' +
+    'and typing happen HERE, on the computer Studio runs on, instead of there. ' +
+    'You are asked on this screen before each one (allow once, for this chat, or ' +
+    'deny); a red strip shows while it works: move the mouse to pause it, press ' +
+    'Esc twice to stop it. Applies at once; only for this Studio.', 4);
+  FCuNote := NewNote(Card, '', 1);
+  if not TStudioComputer.Supported then
+  begin
+    FCuUse.Enabled := False;
+    FCuControl.Enabled := False;
+    FCuNote.Text := 'Not supported on this operating system yet (Windows only).';
+  end;
+  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 5 + GAP_XS * 2 +
+                 GAP_M * 2;
+
   { when to ask }
   Card := NewCard('Permissions');
   FTsAsk := TComboBox.Create(Self);
@@ -30100,6 +30479,43 @@ begin
   SetControlMargins(Lbl, GAP_M, 0, 0, 0);
   StyleLabel(Lbl, UI_MUTED, TXT_BODY, False);
   FTsMsg := Lbl;
+end;
+
+procedure TMasterDetailForm.ComputerSwitchChanged(Sender: TObject);
+{ This computer's switches: saved to Studio's ini and applied at once.
+  The mouse and keyboard need the computer: ticking that ticks this,
+  unticking this unticks that. }
+var
+  Ini: TIniFile;
+begin
+  if FCuFilling or (FCuUse = nil) or (FCuControl = nil) then
+    Exit;
+  FCuFilling := True;
+  try
+    if (Sender = FCuControl) and FCuControl.IsChecked then
+      FCuUse.IsChecked := True;
+    if (Sender = FCuUse) and not FCuUse.IsChecked then
+      FCuControl.IsChecked := False;
+  finally
+    FCuFilling := False;
+  end;
+  FCuUseOn := FCuUse.IsChecked;
+  FCuControlOn := FCuControl.IsChecked;
+  Ini := TIniFile.Create(FConfigFile);
+  try
+    Ini.WriteBool('computer', 'use', FCuUseOn);
+    Ini.WriteBool('computer', 'control', FCuControlOn);
+  finally
+    Ini.Free;
+  end;
+  ApplyComputer;
+end;
+
+procedure TMasterDetailForm.ApplyComputer;
+begin
+  if FComputer = nil then
+    Exit;
+  FComputer.Apply(GatewayBaseUrl, FTokenEdit.Text, FCuUseOn, FCuControlOn);
 end;
 
 procedure TMasterDetailForm.ToolsSettingsChanged(Sender: TObject);
@@ -30349,8 +30765,9 @@ procedure TMasterDetailForm.VoTtsFill(Full: Boolean);
   the lists only, each keeping what is picked (a download moved on). }
 var
   St: TJSONObject;
-  Names: TArray<string>;
+  Names, Labels: TArray<string>;
   Keep: string;
+  I: Integer;
 begin
   St := VoParse(FVoTtsJson);
   FVoFilling := True;
@@ -30381,6 +30798,16 @@ begin
     Names := VoStrings(VoArr(St, 'windows_voices'));
     if Full then Keep := VoStr(St, 'windows_voice') else Keep := VoValue(FVoWinVoice);
     VoFill(FVoWinVoice, Names, Names, Keep);
+    Names := VoStrings(VoArr(St, 'darian_voices'));
+    SetLength(Labels, Length(Names));
+    for I := 0 to High(Names) do
+      if Names[I] = 'clear' then Labels[I] := 'Clear (the best sounding)'
+      else if Names[I] = 'nano' then Labels[I] := 'Nano'
+      else if Names[I] = 'pico' then Labels[I] := 'Pico (the smallest and fastest)'
+      else Labels[I] := Names[I];
+    if Full then Keep := IfThen(VoStr(St, 'darian_voice') <> '', VoStr(St, 'darian_voice'), 'clear')
+    else Keep := VoValue(FVoDVoice);
+    VoFill(FVoDVoice, Names, Labels, Keep);
     if Full or (FVoSVoice.ItemIndex < 0) then
     begin
       { the voice the user chose (sherpa_voice_setting), even one not yet
@@ -30410,6 +30837,8 @@ begin
   Eng := VoStr(St, 'engine');
   if Eng = 'beeps' then
     Result := 'beeps (R2-style sounds, no words)'
+  else if Eng = 'darian' then
+    Result := 'the Darian voice built in (' + VoStr(St, 'voice') + ')'
   else if Eng = 'windows' then
     Result := 'Windows voice ' + VoStr(St, 'voice')
   else if Eng = 'sherpa' then
@@ -30434,7 +30863,7 @@ procedure TMasterDetailForm.VoTtsPaint;
 var
   St, Sh, Sit: TJSONObject;
   Eng, RVia, Hint, Line: string;
-  Off, Local, Win, RepRows: Boolean;
+  Off, Local, Win, Dar, RepRows: Boolean;
 begin
   if FVoTtsEngine = nil then
     Exit;
@@ -30442,12 +30871,16 @@ begin
   try
     Eng := VoValue(FVoTtsEngine);
     Off := Eng = 'off';
-    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps');
+    Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps') or (Eng = 'darian');
     (* Windows voices speak when chosen, or on Automatic with no key where
        the PasClaw machine has them *)
     Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
       (Trim(FVoRKey.Text) = '') and VoBool(St, 'windows_available') and
       (VoStr(St, 'engine') = 'windows'));
+    { the voice built in: chosen, or what Automatic resolves to with
+      nothing set up }
+    Dar := (Eng = 'darian') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
+      (Trim(FVoRKey.Text) = '') and (VoStr(St, 'engine') = 'darian'));
     RVia := VoValue(FVoRVia);
     RepRows := not (Off or (Eng = 'windows') or Local or Win);
     FVoRModelRow.Visible := RepRows;
@@ -30463,6 +30896,7 @@ begin
     FVoTWyRow.Visible := Eng = 'wyoming';
     FVoTWyVoiceRow.Visible := Eng = 'wyoming';
     FVoWinVoiceRow.Visible := Win and VoBool(St, 'windows_available');
+    FVoDVoiceRow.Visible := Dar and not VoFalse(St, 'darian_available');
     FVoTestBtn.Visible := not Off;
 
     Sh := VoObj(St, 'sherpa');
@@ -30490,6 +30924,9 @@ begin
       Hint := 'This PasClaw machine has no Windows voices: they are only there when PasClaw runs on Windows.'
     else if Win then
       Hint := 'Spoken by Windows on the PasClaw machine: no key, and nothing is sent anywhere.'
+    else if Dar then
+      Hint := 'Spoken by the Darian voice built into PasClaw: English only, no key, ' +
+        'nothing to download, and nothing is sent anywhere.'
     else if Eng = 'gemini' then
     begin
       if VoBool(St, 'has_gemini') then
@@ -30603,7 +31040,7 @@ begin
       B.AddPair('engine', Engine);
     if Engine <> 'off' then
     begin
-      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai') or (Engine = 'beeps');
+      Local := (Engine = 'sherpa') or (Engine = 'wyoming') or (Engine = 'gemini') or (Engine = 'openai') or (Engine = 'beeps') or (Engine = 'darian');
       if (Engine <> 'windows') and not Local then
       begin
         if (Voice <> '') and (Voice <> VoStr(St, 'replicate_voice')) then
@@ -30645,6 +31082,10 @@ begin
       end;
       if FVoWinVoiceRow.Visible and (WVoice <> '') and (WVoice <> VoStr(St, 'windows_voice')) then
         B.AddPair('windows_voice', WVoice);
+      if FVoDVoiceRow.Visible and (VoValue(FVoDVoice) <> '') and
+         (VoValue(FVoDVoice) <> IfThen(VoStr(St, 'darian_voice_setting') <> '',
+           VoStr(St, 'darian_voice_setting'), 'clear')) then
+        B.AddPair('darian_voice', VoValue(FVoDVoice));
     end;
     if B.Count > 0 then
       Result := B.ToJSON;
@@ -36278,6 +36719,8 @@ procedure TMasterDetailForm.NewSessionClick(Sender: TObject);
 begin
   if FSpeaking then
     SpeechStop;
+  SoundsCancel;
+  Inc(FChatGen);
   SaveChatParams(FActiveSessionId);
   FActiveSessionId := '';
   LoadChatParams('');
@@ -36354,6 +36797,7 @@ begin
             if FSpeaking then
               SpeechStop;
             FActiveSessionId := '';
+            Inc(FChatGen);
             LoadChatParams('');
             FTurns.Clear;
             FChatWindowTurns := 0;
@@ -37093,6 +37537,8 @@ begin
     { a reply being read is the old chat's: its turn number means nothing here }
     if FSpeaking then
       SpeechStop;
+    SoundsCancel;
+    Inc(FChatGen);
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -37717,6 +38163,12 @@ begin
     begin
       StatusColor := UI_TEXT;
       StatusText := Format('Draft: %d char(s)', [PromptChars]);
+    end
+    else if FComposerNotice <> '' then
+    begin
+      { why the voice controls did not do what they were asked }
+      StatusColor := UI_WARN;
+      StatusText := FComposerNotice;
     end
     else
       StatusText := 'Ready';
@@ -41343,6 +41795,57 @@ begin
   FMicButton.Text := 'Stop';
 end;
 
+function TMasterDetailForm.SttTranscribe(const Base, Token: string; Audio: TStream;
+  out Words, Err: string; out NeedsSetup: Boolean): Boolean;
+var
+  Client: THTTPClient;
+  Headers: TNetHeaders;
+  Resp: IHTTPResponse;
+  Root: TJSONValue;
+  Body: string;
+begin
+  Words := '';
+  Err := '';
+  NeedsSetup := False;
+  try
+    Headers := nil;
+    AddHeader(Headers, 'Accept', 'application/json');
+    AddHeader(Headers, 'Content-Type', 'audio/wav');
+    if Token <> '' then
+      AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+    Client := THTTPClient.Create;
+    try
+      Client.ConnectionTimeout := 10000;
+      Client.ResponseTimeout := 300000;
+      Audio.Position := 0;
+      Resp := Client.Post(ComposeUrl(Base, '/v1/stt'), Audio, nil, Headers);
+      Body := Resp.ContentAsString(TEncoding.UTF8);
+      Root := TJSONObject.ParseJSONValue(Body);
+      try
+        if Root is TJSONObject then
+        begin
+          if IsHttpOk(Resp.StatusCode) then
+            Words := Trim(JsonAsString(TJSONObject(Root), 'text'))
+          else
+          begin
+            Err := JsonAsString(TJSONObject(Root), 'error');
+            NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
+          end;
+        end;
+      finally
+        Root.Free;
+      end;
+      if (not IsHttpOk(Resp.StatusCode)) and (Err = '') then
+        Err := Format('the gateway answered %d', [Resp.StatusCode]);
+    finally
+      Client.Free;
+    end;
+  except
+    on E: Exception do Err := E.Message;
+  end;
+  Result := Err = '';
+end;
+
 (* End the recording. Transcribe: send it to the gateway and put the words
    in the message box; otherwise it is dropped (the form is closing). *)
 procedure TMasterDetailForm.DictStop(Transcribe: Boolean);
@@ -41373,12 +41876,8 @@ begin
   TTask.Run(
     procedure
     var
-      Client: THTTPClient;
-      Headers: TNetHeaders;
       Mem: TMemoryStream;
-      Resp: IHTTPResponse;
-      Root: TJSONValue;
-      Err, Text_, Body: string;
+      Err, Text_: string;
       NeedsSetup: Boolean;
     begin
       Err := '';
@@ -41392,40 +41891,7 @@ begin
           if Mem.Size = 0 then
             Err := 'nothing was recorded'
           else
-          begin
-            Headers := nil;
-            AddHeader(Headers, 'Accept', 'application/json');
-            AddHeader(Headers, 'Content-Type', 'audio/wav');
-            if Token <> '' then
-              AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
-            Client := THTTPClient.Create;
-            try
-              Client.ConnectionTimeout := 10000;
-              Client.ResponseTimeout := 300000;
-              Mem.Position := 0;
-              Resp := Client.Post(ComposeUrl(Base, '/v1/stt'), Mem, nil, Headers);
-              Body := Resp.ContentAsString(TEncoding.UTF8);
-              Root := TJSONObject.ParseJSONValue(Body);
-              try
-                if Root is TJSONObject then
-                begin
-                  if IsHttpOk(Resp.StatusCode) then
-                    Text_ := Trim(JsonAsString(TJSONObject(Root), 'text'))
-                  else
-                  begin
-                    Err := JsonAsString(TJSONObject(Root), 'error');
-                    NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
-                  end;
-                end;
-              finally
-                Root.Free;
-              end;
-              if (not IsHttpOk(Resp.StatusCode)) and (Err = '') then
-                Err := Format('the gateway answered %d', [Resp.StatusCode]);
-            finally
-              Client.Free;
-            end;
-          end;
+            SttTranscribe(Base, Token, Mem, Text_, Err, NeedsSetup);
         except
           on E: Exception do Err := E.Message;
         end;
@@ -41505,8 +41971,8 @@ end;
 
 procedure TMasterDetailForm.SpeakClick(Sender: TObject);
 var
-  Base, Token, Say: string;
-  I, Seq, Wanted: Integer;
+  Say: string;
+  I, Wanted: Integer;
 begin
   { the reply whose Speak was pressed; from anywhere else, the last one }
   Wanted := -1;
@@ -41536,13 +42002,53 @@ begin
     SetStatus('nothing to read aloud yet');
     Exit;
   end;
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
+  SpeakText(Say, Wanted);
+end;
+
+procedure TMasterDetailForm.SpeakText(const Say: string; Turn: Integer);
+var
+  Seq: Integer;
+begin
   FSpeaking := True;
-  FSpeakTurn := Wanted;
+  FSpeakTurn := Turn;
   Inc(FSpeechSeq);
   Seq := FSpeechSeq;
   SetSpeakLabel('...');
+  SpeechFetch(Say,
+    procedure(Mem: TMemoryStream; const Mime, Err: string; NeedsSetup, Fallback: Boolean)
+    var
+      Why: string;
+    begin
+      if Seq <> FSpeechSeq then Exit;       { stopped meanwhile }
+      Why := Err;
+      if Why = '' then
+      try
+        SpeechPlay(Mem, Mime);
+      except
+        on E: Exception do Why := E.Message;
+      end;
+      if Why <> '' then
+      begin
+        SpeechStop;
+        SetStatus('could not read that aloud: ' + Why);
+        if NeedsSetup then OfferVoiceSetup('Reading aloud is not set up yet. ' + Why);
+      end
+      else if Fallback then
+        SetStatus('read with this computer''s Windows voice (no voice engine is set up in PasClaw)');
+    end);
+end;
+
+procedure TMasterDetailForm.SpeechFetch(const Say: string; const Done: TSpeechDone);
+var
+  Base, Token, Engine, Voice: string;
+  Here: Boolean;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  { "Speak on this device", when this computer has an engine to do it }
+  Here := FLocalSpeak and (Length(LocalVoiceEngines) > 0);
+  Engine := FLocalEngine;
+  Voice := FLocalVoice;
   TTask.Run(
     procedure
     var
@@ -41555,74 +42061,87 @@ begin
       Root: TJSONValue;
       Err, Mime, Text_, Plain, LocalErr: string;
       Raw: TBytes;
-      NeedsSetup, Local: Boolean;
+      NeedsSetup, Fallback: Boolean;
     begin
       Err := '';
       Mime := '';
       Plain := '';
       NeedsSetup := False;
-      Local := False;
+      Fallback := False;
       Mem := TMemoryStream.Create;
-      Req := nil;
       try
-        Body := TJSONObject.Create;
-        try
-          Body.AddPair('text', Say);
-          Req := TStringStream.Create(Body.ToJSON, TEncoding.UTF8);
-        finally
-          Body.Free;
-        end;
-        Headers := nil;
-        AddHeader(Headers, 'Accept', 'audio/*, application/json');
-        AddHeader(Headers, 'Content-Type', 'application/json');
-        if Token <> '' then
-          AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
-        Client := THTTPClient.Create;
-        try
-          Client.ConnectionTimeout := 10000;
-          Client.ResponseTimeout := 120000;
-          Resp := Client.Post(ComposeUrl(Base, '/v1/tts'), Req, Mem, Headers);
-          Mime := Resp.MimeType;
-          if not IsHttpOk(Resp.StatusCode) then
+        if Here then
+        begin
+          { synthesised here, on this thread; the gateway is not asked }
+          if LocalSpeak(Engine, VoiceSpeakable(Say, 4000), Voice, Mem, LocalErr) then
           begin
-            { the gateway's reason: no voice engine set up, the service failed }
-            SetLength(Raw, Mem.Size);
-            if Mem.Size > 0 then
-            begin
-              Mem.Position := 0;
-              Mem.ReadBuffer(Raw[0], Mem.Size);
-            end;
-            Text_ := TEncoding.UTF8.GetString(Raw);
-            Root := TJSONObject.ParseJSONValue(Text_);
-            try
-              if Root is TJSONObject then
-              begin
-                Err := JsonAsString(TJSONObject(Root), 'error');
-                Plain := JsonAsString(TJSONObject(Root), 'text');
-                NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
-              end;
-            finally
-              Root.Free;
-            end;
-            if Err = '' then Err := Format('the gateway answered %d', [Resp.StatusCode]);
-            (* PasClaw has no voice engine: on Windows this computer has
-               voices of its own, so the reply is read with those (the
-               gateway sent it back cleaned for speaking). *)
-            if NeedsSetup and (Plain <> '') and WindowsVoicesAvailable then
-            begin
-              Mem.Clear;
-              if WindowsSpeak(Plain, '', Mem, LocalErr) then
-              begin
-                Err := '';
-                Mime := 'audio/wav';
-                Local := True;
-                Mem.Position := 0;
-              end;
-            end;
+            Mime := 'audio/wav';
+            Mem.Position := 0;
+          end
+          else
+            Err := 'this device could not read it aloud: ' + LocalErr;
+        end
+        else
+        begin
+          Body := TJSONObject.Create;
+          try
+            Body.AddPair('text', Say);
+            Req := TStringStream.Create(Body.ToJSON, TEncoding.UTF8);
+          finally
+            Body.Free;
           end;
-        finally
-          Client.Free;
-          Req.Free;
+          Headers := nil;
+          AddHeader(Headers, 'Accept', 'audio/*, application/json');
+          AddHeader(Headers, 'Content-Type', 'application/json');
+          if Token <> '' then
+            AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+          Client := THTTPClient.Create;
+          try
+            Client.ConnectionTimeout := 10000;
+            Client.ResponseTimeout := 120000;
+            Resp := Client.Post(ComposeUrl(Base, '/v1/tts'), Req, Mem, Headers);
+            Mime := Resp.MimeType;
+            if not IsHttpOk(Resp.StatusCode) then
+            begin
+              { the gateway's reason: no voice engine set up, the service failed }
+              SetLength(Raw, Mem.Size);
+              if Mem.Size > 0 then
+              begin
+                Mem.Position := 0;
+                Mem.ReadBuffer(Raw[0], Mem.Size);
+              end;
+              Text_ := TEncoding.UTF8.GetString(Raw);
+              Root := TJSONObject.ParseJSONValue(Text_);
+              try
+                if Root is TJSONObject then
+                begin
+                  Err := JsonAsString(TJSONObject(Root), 'error');
+                  Plain := JsonAsString(TJSONObject(Root), 'text');
+                  NeedsSetup := TJSONObject(Root).GetValue('setup') is TJSONTrue;
+                end;
+              finally
+                Root.Free;
+              end;
+              if Err = '' then Err := Format('the gateway answered %d', [Resp.StatusCode]);
+              (* PasClaw has no voice engine: on Windows this computer has
+                 voices of its own, so the reply is read with those (the
+                 gateway sent it back cleaned for speaking). *)
+              if NeedsSetup and (Plain <> '') and WindowsVoicesAvailable then
+              begin
+                Mem.Clear;
+                if WindowsSpeak(Plain, '', Mem, LocalErr) then
+                begin
+                  Err := '';
+                  Mime := 'audio/wav';
+                  Fallback := True;
+                  Mem.Position := 0;
+                end;
+              end;
+            end;
+          finally
+            Client.Free;
+            Req.Free;
+          end;
         end;
       except
         on E: Exception do Err := E.Message;
@@ -41631,26 +42150,721 @@ begin
         procedure
         begin
           try
-            if Seq <> FSpeechSeq then Exit;       { stopped meanwhile }
-            if Err = '' then
-            try
-              SpeechPlay(Mem, Mime);
-            except
-              on E: Exception do Err := E.Message;
-            end;
-            if Err <> '' then
-            begin
-              SpeechStop;
-              SetStatus('could not read that aloud: ' + Err);
-              if NeedsSetup then OfferVoiceSetup('Reading aloud is not set up yet. ' + Err);
-            end
-            else if Local then
-              SetStatus('read with this computer''s Windows voice (no voice engine is set up in PasClaw)');
+            Done(Mem, Mime, Err, NeedsSetup, Fallback);
           finally
             Mem.Free;
           end;
         end);
     end);
+end;
+
+(* ---- the composer's voice controls ----
+
+   As the web UI's message box has them (webui.html: voiceToggle,
+   autoReadSet, soundsToggle), in its order: Dictate (Mic), Voice, Sounds,
+   Read aloud. The logic that is not drawing -- the ear, what a reply said
+   last, the stream's question cards, this device's voices -- is in
+   PasClaw.Client.Voice, tested under Free Pascal. *)
+
+procedure TMasterDetailForm.ComposerNotice(const Text: string);
+{ said once, in the composer's status, until the next message is sent }
+begin
+  FComposerNotice := Text;
+  SetStatus(Text);
+  UpdateComposerState;
+end;
+
+procedure TMasterDetailForm.VoiceIniSave;
+var
+  Ini: TIniFile;
+begin
+  if FConfigFile = '' then
+    Exit;
+  Ini := TIniFile.Create(FConfigFile);
+  try
+    Ini.WriteBool('voice', 'read_aloud', FReadAloud);
+    Ini.WriteString('voice', 'sounds', FSoundsMode);
+    Ini.WriteBool('voice', 'local_speak', FLocalSpeak);
+    Ini.WriteString('voice', 'local_engine', FLocalEngine);
+    Ini.WriteString('voice', 'local_voice', FLocalVoice);
+  finally
+    Ini.Free;
+  end;
+end;
+
+{ ---- voice conversation ---- }
+
+procedure TMasterDetailForm.VoiceSetPhase(const Phase: string);
+var
+  Lbl, Tip: string;
+begin
+  FVoicePhase := Phase;
+  if FVoiceButton = nil then
+    Exit;
+  if not FVoiceOn then
+  begin
+    Lbl := 'Voice';
+    Tip := 'Voice conversation: talk, and a pause sends what you said; the ' +
+      'reply is read aloud, then it listens again. Press again to end.';
+  end
+  else if Phase = 'listen' then
+  begin
+    Lbl := 'Listening';
+    Tip := 'Listening: say something, and pause when you are done. Press to end the conversation.';
+  end
+  else if Phase = 'hear' then
+  begin
+    Lbl := 'Hearing you';
+    Tip := 'Hearing you: a pause sends it. Press to end the conversation.';
+  end
+  else if Phase = 'write' then
+  begin
+    Lbl := 'Writing';
+    Tip := 'Writing down what you said. Press to end the conversation.';
+  end
+  else if Phase = 'think' then
+  begin
+    Lbl := 'Thinking';
+    Tip := 'PasClaw is answering. Press to end the conversation.';
+  end
+  else if Phase = 'speak' then
+  begin
+    Lbl := 'Speaking';
+    Tip := 'Reading the reply aloud. Press to stop reading and listen again.';
+  end
+  else
+  begin
+    Lbl := 'Voice';
+    Tip := 'Voice conversation';
+  end;
+  FVoiceButton.Text := Lbl;
+  FVoiceButton.Hint := Tip;
+  StyleButton(FVoiceButton);
+end;
+
+procedure TMasterDetailForm.VoiceToggleClick(Sender: TObject);
+begin
+  if not FVoiceOn then
+  begin
+    VoiceStart;
+    Exit;
+  end;
+  { while it reads: stop reading and listen; otherwise end the conversation }
+  if FVoicePhase = 'speak' then
+  begin
+    Inc(FVoiceSeq);
+    SpeechStop;
+    VoiceSetPhase('listen');
+    Exit;
+  end;
+  VoiceEnd;
+end;
+
+procedure TMasterDetailForm.VoiceStart;
+var
+  Err, WavPath: string;
+  Ok: Boolean;
+begin
+  if FVoiceOn then
+    Exit;
+  { a dictation still recording is written down into the box first }
+  if FDictating then
+    DictStop(True);
+  FVoiceMic := TVoiceMic.Create;
+  (* PASCLAW_STUDIO_VOICE_WAV: a WAV played as the microphone, again and
+     again with four seconds between -- how a conversation is tested where
+     there is no microphone (under Wine, say). *)
+  WavPath := Trim(GetEnvironmentVariable('PASCLAW_STUDIO_VOICE_WAV'));
+  if WavPath <> '' then
+    Ok := FVoiceMic.StartFile(WavPath, 4000, Err)
+  else
+    Ok := FVoiceMic.Start(VoiceRate, Err);
+  if not Ok then
+  begin
+    FreeAndNil(FVoiceMic);
+    ComposerNotice('The microphone could not be used: ' + Err);
+    Exit;
+  end;
+  FVoiceEar := TVoiceListener.Create(FVoiceMic.Rate);
+  FVoiceOn := True;
+  Inc(FVoiceSeq);
+  SoundsCancel;
+  if FSpeaking then
+    SpeechStop;
+  if FVoiceTimer = nil then
+  begin
+    FVoiceTimer := TTimer.Create(Self);
+    FVoiceTimer.Interval := VoiceBlockMs;
+    FVoiceTimer.OnTimer := VoiceTick;
+  end;
+  FVoiceTimer.Enabled := True;
+  VoiceSetPhase('listen');
+end;
+
+procedure TMasterDetailForm.VoiceEnd;
+begin
+  if not FVoiceOn and (FVoiceMic = nil) then
+    Exit;
+  FVoiceOn := False;
+  Inc(FVoiceSeq);
+  if FVoiceTimer <> nil then
+    FVoiceTimer.Enabled := False;
+  if FVoiceMic <> nil then
+  try
+    FVoiceMic.Stop;
+  except
+    { a microphone that will not close is no reason to fail the click }
+  end;
+  FreeAndNil(FVoiceMic);
+  FreeAndNil(FVoiceEar);
+  { a reply being read for the conversation stops with it }
+  if FSpeaking and (FSpeakTurn < 0) then
+    SpeechStop;
+  VoiceSetPhase('');
+end;
+
+procedure TMasterDetailForm.VoiceTick(Sender: TObject);
+var
+  Got: TVoiceSamples;
+  N: Integer;
+  Heard: TVoiceSamples;
+begin
+  if not FVoiceOn or (FVoiceMic = nil) or (FVoiceEar = nil) then
+    Exit;
+  { always read, so what came while it was busy is not heard later }
+  N := FVoiceMic.Read(Got);
+  { the reading ended (or was stopped from elsewhere): listen again }
+  if (FVoicePhase = 'speak') and not FSpeaking then
+    VoiceSetPhase('listen');
+  if (N = 0) or not ((FVoicePhase = 'listen') or (FVoicePhase = 'hear')) then
+    Exit;
+  case FVoiceEar.Feed(Got, N) of
+    veStarted:
+      VoiceSetPhase('hear');
+    veTooShort:
+      VoiceSetPhase('listen');
+    veEnded:
+      begin
+        Heard := FVoiceEar.TakeHeard;
+        VoiceHeard(VoiceWav(Heard, Length(Heard), FVoiceEar.Rate));
+      end;
+  end;
+end;
+
+procedure TMasterDetailForm.VoiceHeard(const Wav: TBytes);
+{ one message, said: written down, then sent in the chat it was said in }
+var
+  Base, Token: string;
+  Seq, Gen: Integer;
+begin
+  Seq := FVoiceSeq;
+  Gen := FChatGen;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  VoiceSetPhase('write');
+  TTask.Run(
+    procedure
+    var
+      Mem: TMemoryStream;
+      Words, Err: string;
+      NeedsSetup: Boolean;
+    begin
+      Words := '';
+      Err := '';
+      NeedsSetup := False;
+      Mem := TMemoryStream.Create;
+      try
+        try
+          if Length(Wav) > 0 then
+            Mem.WriteBuffer(Wav[0], Length(Wav));
+          SttTranscribe(Base, Token, Mem, Words, Err, NeedsSetup);
+        except
+          on E: Exception do Err := E.Message;
+        end;
+      finally
+        Mem.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if Seq <> FVoiceSeq then Exit;      { ended or restarted meanwhile }
+          if Err <> '' then
+          begin
+            VoiceEnd;
+            ComposerNotice('Voice conversation ended: ' + Err);
+            if NeedsSetup then OfferSpeechModel('Dictation is not set up yet. ' + Err);
+            Exit;
+          end;
+          if not FVoiceOn then Exit;
+          if Words = '' then
+          begin
+            VoiceSetPhase('listen');
+            Exit;
+          end;
+          if Gen <> FChatGen then
+          begin
+            ComposerNotice('You changed chats while that was being written down, so it was not sent.');
+            VoiceSetPhase('listen');
+            Exit;
+          end;
+          { said while a reply is still coming: wait for it rather than talk over it }
+          if FSending then
+          begin
+            VoiceSetPhase('think');
+            Exit;
+          end;
+          FPromptMemo.Lines.Text := Words;
+          VoiceSetPhase('think');
+          SendClick(FSendButton);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceSay(const Said: string);
+{ the finished reply, read aloud; then it listens again (VoiceTick) }
+var
+  Seq, VSeq: Integer;
+begin
+  if FSpeaking then
+    SpeechStop;
+  VoiceSetPhase('speak');
+  FSpeaking := True;
+  FSpeakTurn := -1;
+  Inc(FSpeechSeq);
+  Seq := FSpeechSeq;
+  VSeq := FVoiceSeq;
+  SpeechFetch(Said,
+    procedure(Mem: TMemoryStream; const Mime, Err: string; NeedsSetup, Fallback: Boolean)
+    var
+      Why: string;
+    begin
+      if (Seq <> FSpeechSeq) or (VSeq <> FVoiceSeq) or not FVoiceOn or
+         (FVoicePhase <> 'speak') then
+        Exit;
+      Why := Err;
+      if Why = '' then
+      try
+        SpeechPlay(Mem, Mime);
+      except
+        on E: Exception do Why := 'this computer could not play the audio: ' + E.Message;
+      end;
+      if Why = '' then
+        Exit;
+      { never silent without saying why }
+      SpeechStop;
+      if NeedsSetup then
+      begin
+        if EndsStr('.', Why) then
+          Why := Copy(Why, 1, Length(Why) - 1);
+        Why := Why + '. Choose one in Settings > Voice.';
+      end;
+      ComposerNotice('The reply was not read aloud: ' + Why);
+      VoiceSetPhase('listen');
+    end);
+end;
+
+{ ---- Read aloud ---- }
+
+procedure TMasterDetailForm.ReadAloudPaint;
+begin
+  if FReadAloudButton = nil then
+    Exit;
+  if FReadAloud then
+  begin
+    FReadAloudButton.Text := 'Reading';
+    FReadAloudButton.Hint := 'Read aloud is on: each reply is read out when it ' +
+      'finishes (what it said last). Press to turn it off.';
+  end
+  else
+  begin
+    FReadAloudButton.Text := 'Read aloud';
+    FReadAloudButton.Hint := 'Read aloud is off. Press to have each reply read ' +
+      'out when it finishes.';
+  end;
+  StyleButton(FReadAloudButton);
+end;
+
+procedure TMasterDetailForm.ReadAloudClick(Sender: TObject);
+begin
+  FReadAloud := not FReadAloud;
+  VoiceIniSave;
+  { off: a reply being read stops (not a voice conversation's) }
+  if not FReadAloud and FSpeaking and (FSpeakTurn >= 0) then
+    SpeechStop;
+  ReadAloudPaint;
+end;
+
+{ ---- Sounds ---- }
+
+procedure TMasterDetailForm.SoundsPaint;
+begin
+  if FSoundsButton = nil then
+    Exit;
+  if FSoundsMode = 'r2' then
+    FSoundsButton.Text := 'R2'
+  else if FSoundsMode = 'tones' then
+    FSoundsButton.Text := 'Tones'
+  else
+    FSoundsButton.Text := 'Sounds';
+  if FSoundsMode = 'off' then
+    FSoundsButton.Hint := 'Reply sounds: off. Press to hear a short tone when a ' +
+      'reply is done -- yes, no, done, failed, needs you -- instead of reading it.'
+  else
+    FSoundsButton.Hint := 'Reply sounds: ' + IfThen(FSoundsMode = 'r2',
+      'tones with R2-style chatter', 'tones') + '. Press to change; the volume ' +
+      'and which events sound are in the web UI''s Settings > Voice.';
+  StyleButton(FSoundsButton);
+end;
+
+procedure TMasterDetailForm.SoundsSettings(const Done: TProc);
+{ the gateway's "sounds" setting (GET /v1/sounds), at most every half minute }
+begin
+  if FSndLoaded and (SecondsBetween(Now, FSndAt) < 30) then
+  begin
+    Done();
+    Exit;
+  end;
+  VoRequest('GET', '/v1/sounds', '',
+    procedure(Code: Integer; Text: string)
+    var
+      Root: TJSONValue;
+      O: TJSONObject;
+    begin
+      if not FSndLoaded then
+      begin
+        FSndStyle := 'tones';
+        FSndVolume := 60;
+        FSndOnReply := True;
+        FSndOnAsk := True;
+        FSndOnFailed := True;
+      end;
+      if IsHttpOk(Code) then
+      begin
+        Root := TJSONObject.ParseJSONValue(Text);
+        try
+          if Root is TJSONObject then
+          begin
+            O := TJSONObject(Root);
+            FSndStyle := LowerCase(JsonAsString(O, 'style'));
+            if FSndStyle <> 'r2' then FSndStyle := 'tones';
+            FSndVolume := EnsureRange(O.GetValue<Integer>('volume', 60), 0, 100);
+            FSndOnReply := not (O.GetValue('on_reply') is TJSONFalse);
+            FSndOnAsk := not (O.GetValue('on_ask') is TJSONFalse);
+            FSndOnFailed := not (O.GetValue('on_failed') is TJSONFalse);
+            FSndLoaded := True;
+            FSndAt := Now;
+          end;
+        finally
+          Root.Free;
+        end;
+      end;
+      Done();
+    end);
+end;
+
+procedure TMasterDetailForm.SoundsClick(Sender: TObject);
+{ Off, then the style the setting picks, then the other, then Off }
+begin
+  SoundsSettings(
+    procedure
+    var
+      First, Second: string;
+    begin
+      First := IfThen(FSndStyle = 'r2', 'r2', 'tones');
+      Second := IfThen(First = 'r2', 'tones', 'r2');
+      if FSoundsMode = 'off' then
+        FSoundsMode := First
+      else if FSoundsMode = First then
+        FSoundsMode := Second
+      else
+        FSoundsMode := 'off';
+      if FSoundsMode = 'off' then
+        SoundsCancel;
+      VoiceIniSave;
+      SoundsPaint;
+    end);
+end;
+
+procedure TMasterDetailForm.SoundsCue(const Kind, Event, Say: string);
+{ an event, if the switch is on and the setting lets this one sound }
+var
+  Mode: string;
+  Epoch: Integer;
+begin
+  Mode := FSoundsMode;
+  Epoch := FSoundsEpoch;
+  if Mode = 'off' then
+    Exit;
+  { none during a voice conversation, in any phase: it reads the replies
+    itself, and a sound while it listens would be heard by the microphone }
+  if FVoiceOn then
+    Exit;
+  SoundsSettings(
+    procedure
+    begin
+      { the setting may have taken a moment: still wanted? }
+      if not VoiceSoundMayPlay(FSoundsMode, FVoiceOn, 0, 0, Epoch, FSoundsEpoch) then
+        Exit;
+      if ((Event = 'on_reply') and not FSndOnReply) or
+         ((Event = 'on_ask') and not FSndOnAsk) or
+         ((Event = 'on_failed') and not FSndOnFailed) then
+        Exit;
+      if Mode = 'r2' then
+        SoundsPlay(Kind, Mode, Say, Epoch)
+      else
+        SoundsPlay(Kind, Mode, '', Epoch);
+    end);
+end;
+
+procedure TMasterDetailForm.SoundsCancel;
+begin
+  Inc(FSoundsEpoch);
+  Inc(FSoundsSeq);
+  if FSoundsPlayer <> nil then
+  try
+    FSoundsPlayer.Stop;
+  except
+    { a player that will not stop is no reason to fail the click }
+  end;
+end;
+
+procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+var
+  Base, Token, Path: string;
+  Seq: Integer;
+begin
+  Inc(FSoundsSeq);
+  Seq := FSoundsSeq;
+  Path := '/v1/sounds/' + UrlEncode(Kind) + '?style=' + IfThen(Style = 'r2', 'r2', 'tones');
+  if (Style = 'r2') and (Say <> '') then
+    Path := Path + '&text=' + UrlEncode(Copy(Say, 1, 300));
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Client: THTTPClient;
+      Headers: TNetHeaders;
+      Resp: IHTTPResponse;
+      Mem: TMemoryStream;
+      Ok: Boolean;
+    begin
+      Ok := False;
+      Mem := TMemoryStream.Create;
+      try
+        Headers := nil;
+        AddHeader(Headers, 'Accept', 'audio/wav');
+        if Token <> '' then
+          AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
+        Client := THTTPClient.Create;
+        try
+          Client.ConnectionTimeout := 5000;
+          Client.ResponseTimeout := 20000;
+          Resp := Client.Get(ComposeUrl(Base, Path), Mem, Headers);
+          Ok := IsHttpOk(Resp.StatusCode) and (Mem.Size > 44);
+        finally
+          Client.Free;
+        end;
+      except
+        Ok := False;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          try
+            (* a newer one is on its way, or meanwhile Sounds went off, a
+               conversation began or the chat changed (SoundsCancel) *)
+            if not Ok or not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
+              Seq, FSoundsSeq, Epoch, FSoundsEpoch) then Exit;
+            try
+              if FSoundsPlayer = nil then
+                FSoundsPlayer := TMediaPlayer.Create(Self)
+              else
+              begin
+                FSoundsPlayer.Stop;
+                FSoundsPlayer.Clear;
+              end;
+              if FSoundsFile <> '' then
+                try System.IOUtils.TFile.Delete(FSoundsFile); except end;
+              FSoundsFile := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath,
+                Format('pasclaw-studio-sound-%d-%d.wav', [Int64(TThread.GetTickCount), Seq]));
+              Mem.SaveToFile(FSoundsFile);
+              FSoundsPlayer.FileName := FSoundsFile;
+              FSoundsPlayer.Volume := FSndVolume / 100;
+              FSoundsPlayer.Play;
+            except
+              { a sound that will not play is not worth a message }
+            end;
+          finally
+            Mem.Free;
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.SoundsTurnDone(const Text: string;
+  Failed, Aborted, Asking: Boolean);
+{ which sound the gateway decides (POST /v1/sounds/classify) }
+var
+  Body: TJSONObject;
+  Kind: string;
+  Epoch: Integer;
+begin
+  if FSoundsMode = 'off' then
+    Exit;
+  Epoch := FSoundsEpoch;
+  if Aborted and not Failed then
+    Exit;                        { stopped: you know }
+  if FVoiceOn then
+    Exit;                        { the conversation reads it }
+  if Failed then
+    Kind := 'error'
+  else if Asking then
+    Kind := 'question'
+  else
+    Kind := 'done';
+  Body := TJSONObject.Create;
+  try
+    Body.AddPair('text', Text);
+    Body.AddPair('failed', TJSONBool.Create(Failed));
+    Body.AddPair('asking', TJSONBool.Create(Asking));
+    VoRequest('POST', '/v1/sounds/classify', Body.ToJSON,
+      procedure(Code: Integer; Answer: string)
+      var
+        Root: TJSONValue;
+        K, Say, Event: string;
+      begin
+        { the chat changed, or Sounds went off, while it was classified }
+        if Epoch <> FSoundsEpoch then
+          Exit;
+        K := Kind;
+        Say := '';
+        if IsHttpOk(Code) then
+        begin
+          Root := TJSONObject.ParseJSONValue(Answer);
+          try
+            if Root is TJSONObject then
+            begin
+              if JsonAsString(TJSONObject(Root), 'kind') <> '' then
+                K := JsonAsString(TJSONObject(Root), 'kind');
+              Say := JsonAsString(TJSONObject(Root), 'say');
+            end;
+          finally
+            Root.Free;
+          end;
+        end;
+        if (K = 'error') and Failed then
+          Event := 'on_failed'
+        else if (K = 'question') and Asking then
+          Event := 'on_ask'
+        else
+          Event := 'on_reply';
+        SoundsCue(K, Event, Say);
+      end);
+  finally
+    Body.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
+  Gen: Integer; NewerTurn, Asking: Boolean);
+var
+  Said: string;
+  I, Turn: Integer;
+begin
+  { a voice conversation reads its own replies, and nothing else sounds }
+  if FVoiceOn then
+  begin
+    if FVoicePhase = 'think' then
+    begin
+      Said := '';
+      if not Failed and not Aborted and (Gen = FChatGen) then
+        Said := VoiceLastSaid(Text);
+      if Said <> '' then
+        VoiceSay(Said)
+      else
+        VoiceSetPhase('listen');
+    end;
+    Exit;
+  end;
+  { only a turn of the chat still open }
+  if Gen <> FChatGen then
+    Exit;
+  SoundsTurnDone(Text, Failed, Aborted, Asking);
+  if not FReadAloud or Failed or Aborted or NewerTurn then
+    Exit;
+  Said := VoiceLastSaid(Text);
+  if Said = '' then
+    Exit;
+  { the finished reply's own Speak: the last reply in the chat }
+  Turn := -1;
+  for I := FTurns.Count - 1 downto 0 do
+    if SameText(FTurns[I].Role, 'assistant') then
+    begin
+      Turn := I;
+      Break;
+    end;
+  if FSpeaking then
+    SpeechStop;
+  SpeakText(Said, Turn);
+end;
+
+{ ---- Settings > Voice > This device ---- }
+
+procedure TMasterDetailForm.VoLocalPaint;
+var
+  Engines: TLocalVoiceEngines;
+  Names: TLocalVoiceNames;
+  Vals, Labs: TArray<string>;
+  I: Integer;
+begin
+  if FVoLocalCheck = nil then
+    Exit;
+  FVoLocalFilling := True;
+  try
+    Engines := LocalVoiceEngines;
+    FVoLocalCheck.IsChecked := FLocalSpeak;
+    FVoLocalCheck.Enabled := Length(Engines) > 0;
+    Names := LocalVoiceNames(FLocalEngine);
+    SetLength(Vals, Length(Names));
+    SetLength(Labs, Length(Names));
+    for I := 0 to High(Names) do
+    begin
+      Vals[I] := Names[I];
+      if Names[I] = '' then
+        Labs[I] := 'This computer''s default voice'
+      else
+        Labs[I] := Names[I];
+    end;
+    VoFill(FVoLocalVoice, Vals, Labs, FLocalVoice);
+    FVoLocalVoiceRow.Visible := FLocalSpeak and (Length(Engines) > 0);
+    if Length(Engines) = 0 then
+      VoSetNote(FVoLocalNote, 'This computer has no voices of its own that Studio ' +
+        'can use (Windows voices are needed), so replies are read by the PasClaw machine.')
+    else if FLocalSpeak then
+      VoSetNote(FVoLocalNote, 'Speak, Read aloud and voice conversation read with ' +
+        Engines[0].Title + ' on this computer; the PasClaw machine is not asked.')
+    else
+      VoSetNote(FVoLocalNote, 'Off: replies are read by the voice engine above, on ' +
+        'the PasClaw machine.');
+    if FVoLocalVoiceRow.ParentControl is TLayout then
+      VoFitCard(TLayout(FVoLocalVoiceRow.ParentControl));
+  finally
+    FVoLocalFilling := False;
+  end;
+end;
+
+procedure TMasterDetailForm.VoLocalChange(Sender: TObject);
+begin
+  if FVoLocalFilling or (FVoLocalCheck = nil) then
+    Exit;
+  FLocalSpeak := FVoLocalCheck.IsChecked;
+  if FLocalSpeak and (FLocalEngine = '') then
+    FLocalEngine := LocalEngineWindows;
+  if Sender = FVoLocalVoice then
+    FLocalVoice := VoValue(FVoLocalVoice);
+  VoiceIniSave;
+  VoLocalPaint;
 end;
 
 procedure TMasterDetailForm.SendClick(Sender: TObject);
@@ -41665,6 +42879,7 @@ var
   Temperature: string;
   Token: string;
   Turns: TArray<TChatTurn>;
+  TurnGen: Integer;
 begin
   if FSending then
   begin
@@ -41699,6 +42914,12 @@ begin
   end;
   Prompt := ComposePrompt(Prompt);
 
+  { a new message stops a reading that is still going, and the composer's
+    last notice is old news }
+  if FSpeaking then
+    SpeechStop;
+  FComposerNotice := '';
+  TurnGen := FChatGen;
   SaveLocalSettings;
   SaveChatParams(FActiveSessionId);
   AddTurn('user', Prompt);
@@ -41758,8 +42979,13 @@ begin
       StreamToolDetails: TStringList;
       ToolDetailsText: string;
       WasAborted: Boolean;
+      AskPending: string;
+      AsksOpen, AsksCame: Integer;
     begin
       SessionId := CurrentSession;
+      AskPending := '';
+      AsksOpen := 0;
+      AsksCame := 0;
       StreamToolDetails := TStringList.Create;
       WasAborted := False;
       try
@@ -41795,6 +43021,7 @@ begin
             Delta: string;
             Done: Boolean;
             OldToolCount: Integer;
+            OldAsks: Integer;
             ToolJson: string;
           begin
             Abort := FChatAbort;
@@ -41802,6 +43029,15 @@ begin
               Exit;
             if Pos('data:', ChunkText) > 0 then
               SawSse := True;
+            { a question or approval card came: Sounds says so }
+            OldAsks := AsksCame;
+            VoiceScanAsks(AskPending, ChunkText, AsksOpen, AsksCame);
+            if AsksCame > OldAsks then
+              TThread.Queue(nil,
+                procedure
+                begin
+                  SoundsCue('question', 'on_ask', '');
+                end);
             OldToolCount := StreamToolDetails.Count;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
               StreamToolDetails);
@@ -41885,6 +43121,7 @@ begin
         procedure
         var
           NextPrompt: string;
+          NewerTurn: Boolean;
         begin
           FSending := False;
           FChatAbort := False;
@@ -41919,6 +43156,14 @@ begin
           BgRefresh;
           { the agent may have changed the app in this turn }
           AppPaneRefresh(True);
+          { voice conversation, Read aloud and Sounds: before a queued
+            message goes out, which would make this reply old news }
+          NewerTurn := (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0);
+          if ErrorText <> '' then
+            ChatTurnDone('', True, WasAborted, TurnGen, NewerTurn, AsksOpen > 0)
+          else
+            ChatTurnDone(AssistantText, False, WasAborted, TurnGen, NewerTurn,
+              AsksOpen > 0);
           if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
           begin
             NextPrompt := FQueuedPrompts.Dequeue;

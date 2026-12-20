@@ -91,6 +91,9 @@ const replicate = http.createServer((req, res) => {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
     providers: [{ name: "fake", kind: "openai", api_base: `http://127.0.0.1:${pport}/v1`, api_key: "sk-test", model: "m" }],
     default_provider: "fake", default_model: "m", onboarding: { done_at: "2026-12-01T09:00:00Z", by: "cli" },
+    /* Replicate chosen, and no key: no voice engine (the Darian voice built in
+       is what Automatic would use; tts_e2e.py speaks with it) */
+    tts: { engine: "replicate" },
     gateway: { port: gport, bind_addr: "127.0.0.1" } }));
   const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
     { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home, PASCLAW_PROFILE: "", REPLICATE_API_BASE: ttsBase, REPLICATE_API_TOKEN: "" }),

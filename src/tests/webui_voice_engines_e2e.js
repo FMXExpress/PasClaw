@@ -88,7 +88,10 @@ const wyoming = net.createServer(sock => {
     await until(async () => (await page.isVisible("#onboard-overlay")) && (await page.textContent("#ob-step-h")) === "Reading aloud", "setup on its Voice step");
     /* the step has loaded what is in use once the Replicate voices are listed */
     await until(async () => (await page.locator("#ob-tts-voice option").count()) > 0, "the step loading");
-    if ((await page.locator("#ob-tts-engine option").count()) !== 9) fail("nine voice engines to choose from (beeps among them)");
+    if ((await page.locator("#ob-tts-engine option").count()) !== 10) fail("ten voice engines to choose from (darian and beeps among them)");
+    if ((await page.locator("#ob-tts-engine option[value=darian]").count()) !== 1) fail("darian is a voice engine to choose");
+    /* nothing set up: Automatic is the Darian voice built in, and its picker shows */
+    if (!(await page.isVisible("#ob-tts-dvoice")) || (await page.inputValue("#ob-tts-dvoice")) !== "clear") fail("Automatic with nothing set up: the Darian picker, on Clear");
     if ((await page.locator("#ob-tts-engine option[value=beeps]").count()) !== 1) fail("beeps is a voice engine to choose");
     if (await page.isVisible("#ob-tts-svoice")) fail("the Kokoro/Piper picker shows before that engine is chosen");
 
@@ -116,6 +119,20 @@ const wyoming = net.createServer(sock => {
     if (!/the way OpenAI does/.test(await page.textContent("#ob-tts-onote"))) fail("the note for a server of one's own: " + await page.textContent("#ob-tts-onote"));
     await page.fill("#ob-tts-obase", "");
     ok("the engines' own fields: Replicate's model and its voices, Gemini's voices, a speech server's address, model and voice");
+
+    /* ---- Darian, built in: nothing to download; Save and test speaks with it ---- */
+    await page.selectOption("#ob-tts-engine", "darian");
+    if ((await page.locator("#ob-tts-dvoice option").count()) !== 3) fail("Darian's three voices");
+    if ((await page.isVisible("#ob-tts-key")) || (await page.isVisible("#ob-tts-voice")) || (await page.isVisible("#ob-tts-rmodel"))) fail("Darian: no Replicate key, voice or model");
+    if (!/nothing is sent anywhere/.test(await page.textContent("#ob-tts-engine-note"))) fail("the Darian note: " + await page.textContent("#ob-tts-engine-note"));
+    await page.selectOption("#ob-tts-dvoice", "pico");
+    await page.click("#ob-tts-test");
+    await until(async () => /Playing/.test(await page.textContent("#ob-tts-note")), "Save and test playing the Darian voice", 30000);
+    let dar = await getJ("/v1/tts");
+    if (dar.setting !== "darian" || dar.engine !== "darian" || dar.voice !== "pico" || !dar.available || dar.darian_voice_setting !== "pico")
+      fail("Darian as saved: " + JSON.stringify([dar.setting, dar.engine, dar.voice, dar.darian_voice_setting]));
+    if (JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).tts.darian_voice !== "pico") fail("the Darian voice in config.json");
+    ok("Darian: built in, its three voices, no key or download, and Save and test speaks with the one picked");
 
     /* ---- Kokoro or Piper ---- */
     await page.selectOption("#ob-tts-engine", "sherpa");

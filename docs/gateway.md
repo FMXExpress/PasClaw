@@ -159,13 +159,13 @@ There are two voice engines:
 }
 ```
 
-- `engine`: empty is automatic (Replicate when a key is there, else Windows voices where the PasClaw machine has them, otherwise off), `replicate`, `windows`, or `off`. A chosen engine never falls back to the other.
+- `engine`: empty is automatic (Replicate when a key is there, else Windows voices where the PasClaw machine has them, otherwise the Darian voice built in), `replicate`, `windows`, `darian`, or `off` (and the engines below). A chosen engine never falls back to the other.
 - `windows_voice`: an installed Windows voice's name, as `GET /v1/tts` lists them in `windows_voices`. Empty, or a name that is not installed, uses the first one Windows lists.
 - `replicate_api_key`: a secret like a provider's key (masked in `GET /v1/config`, kept when the masked value is sent back). Without it, `REPLICATE_API_TOKEN` from the gateway's environment is used. The Replicate MCP server's sign-in is separate and is not used for this.
 - `voice`: a MiniMax voice id (`Wise_Woman`, `Deep_Voice_Man`, `Calm_Woman`, `Friendly_Person`, ...; `GET /v1/tts` lists the built-in ones). A cloned voice's id works too.
 - `replicate_base_url`: only for a proxy; `REPLICATE_API_BASE` does the same.
 
-Set it in setup's **Voice** step, in **Settings › Voice** (the web UI's, or Studio's, which has the same choices), or with `POST /v1/tts/config`; each takes effect without a restart. **With nothing set up the buttons still work, each client reading with a voice of its own.** `POST /v1/tts` then answers 503 with `"setup": true` and `"text"`, the reply as it would have been spoken, and: the web UI reads it with the browser's built-in speech synthesiser; the FireMonkey desktop and Studio, on Windows, read it with that computer's own Windows voices. Each says once that this is the stand-in voice and where the better ones are. Only where there is no voice at all (a browser without speech synthesis, a desktop not on Windows) does the button say "no voice", and then setup opens on its **Voice** step by itself, saying what is missing. An engine set to **Off** is a choice, not a gap: the 503 then carries neither `"setup"` nor `"text"`, so no client reads the reply with a voice of its own or opens setup (the same for dictation). `/voice` in the chat box opens that step any time; `/?setup=<client>&step=voice` is the same for a client that hosts the wizard.
+Set it in setup's **Voice** step, in **Settings › Voice** (the web UI's, or Studio's, which has the same choices), or with `POST /v1/tts/config`; each takes effect without a restart. **With nothing set up the buttons still work:** Automatic then uses the [Darian voice built in](#the-voice-built-in-darian). Where no engine can speak at all (one chosen and not set up, say Replicate with no key), each client reads with a voice of its own. `POST /v1/tts` then answers 503 with `"setup": true` and `"text"`, the reply as it would have been spoken, and: the web UI reads it with the browser's built-in speech synthesiser; the FireMonkey desktop and Studio, on Windows, read it with that computer's own Windows voices. Each says once that this is the stand-in voice and where the better ones are. Only where there is no voice at all (a browser without speech synthesis, a desktop not on Windows) does the button say "no voice", and then setup opens on its **Voice** step by itself, saying what is missing. An engine set to **Off** is a choice, not a gap: the 503 then carries neither `"setup"` nor `"text"`, so no client reads the reply with a voice of its own or opens setup (the same for dictation). `/voice` in the chat box opens that step any time; `/?setup=<client>&step=voice` is the same for a client that hosts the wizard.
 
 With the Replicate engine, what is read aloud is sent to Replicate and each reading is billed to that Replicate account; with Windows voices nothing leaves the machine. Nothing is sent until a speak button is pressed: replies are not read automatically.
 
@@ -285,6 +285,26 @@ Kokoro and Piper turn words into sounds by looking them up in a pronunciation le
 "tts": { "engine": "sherpa", "sherpa_voice": "kokoro:af_heart" },
 "stt": { "engine": "wyoming", "wyoming": "192.168.1.20:10300" }
 ```
+
+### The voice built in: Darian
+
+**`darian`** is a small English voice that is part of PasClaw: a Pascal port (`PasClaw.TTS.Darian`) of [Darian](https://github.com/AustinAWay/Darian-Voice) by Austin Way. No key, nothing to download, nothing sent anywhere, no GPU, and the same on every operating system PasClaw builds for: the weights and the pronunciation dictionary are compiled into the binary (`src/pkg/providers/darian.res`, about 1.1 MB), so it speaks on a fresh install. Three voices, as Darian has them:
+
+| `tts.darian_voice` | Parameters | Speed here (one core of a 2.3 GHz Xeon) | Whisper's word error rate on ten Harvard sentences (`base.en` / `tiny.en`) |
+|---|---|---|---|
+| `clear` (the default) | 756,399 | 23 to 31x real time | 3.8% / 6.3% |
+| `nano` | 161,543 | 45 to 50x | |
+| `pico` | 93,087 | about 57x | 1.3% / 8.8% |
+
+Each includes the 31,580 parameters of the letter-to-sound model that pronounces words the dictionary does not have. A voice is loaded on first use (a few tens of milliseconds) and kept; every request has its own buffers, so requests run side by side. It writes a 24 kHz mono WAV. Numbers, money, times, ordinals, years, initials (`CPU`, `U.S.A.`) and titles (`Dr.`) are made into words by the port itself. It is English only: text that is mostly in another script is refused with a 400 that says so, rather than spelled out as nonsense.
+
+On **Automatic** it is the last choice: used when there is no Replicate key, no Wyoming server, no downloaded Kokoro or Piper voice, no Gemini or OpenAI provider and no Windows voices -- which is to say, on a PasClaw with nothing set up. So the speak buttons read aloud from the start, with this voice instead of the browser's.
+
+```json
+"tts": { "engine": "darian", "darian_voice": "pico" }
+```
+
+The weights are Darian's own files (`src/pkg/providers/darian/`: `pico.bin`, `nano.bin`, `clear.bin`, `compact.lex`, `english.lex`), MIT licensed like the code (`LICENSE` there); the dictionary's entries come from CMUdict, whose licence (`CMUDICT-LICENSE`) is kept with them. `make darian-res` rebuilds the resource from them. `make test-darian` checks the port (the parameter counts above, the dictionary, the same speech for the same seed, a sane WAV, no clipping, the speed); `make test-darian-wer` has PasClaw's own Whisper transcribe the voices and holds the word error rate under 25% (it needs a Whisper model under `PASCLAW_HOME`; `DARIAN_WER_DOWNLOAD=1` downloads one, `DARIAN_WER_MODEL` picks it).
 
 ## OpenAI-compatible client
 
@@ -413,6 +433,18 @@ the gateway records `S` → `p` (the newest link wins) in the session's meta (`"
 | `GET /v1/desktop/events` | `{"type":"session-project","project":p,"session":S}` when `S` is newly linked; `{"type":"app-updated","project":p,"session":S}` whenever the app's files changed that way (`session` is `""` for a turn with no session) |
 
 The web UI's App pane follows both: it appears when the open chat is linked and reloads on `app-updated`; the desktop reloads an open window of that app on `app-updated` too. The web UI subscribes with `GET /v1/desktop/events?passive=1`: it gets every event, but it is not a desktop -- it has no client id, so a desktop command never names it as the screen that runs its side effects, and it is not counted when the gateway decides whether anyone can answer a permission question.
+
+## A client's computer: `computer_request`
+
+PasClaw Studio's **Let PasClaw use this computer** (Settings › Tools & safety › This computer) offers the computer Studio runs on to the `screen_*` tools, so an agent whose gateway runs elsewhere works the person's own screen ([Computer use](./computer-use.md#from-studio-on-your-own-computer)). On the wire:
+
+| Route / event | What |
+|---|---|
+| `GET /v1/desktop/events?passive=1&computer=look\|act&computer_name=<name>` | Subscribe as a reader that offers its computer: `look` for screenshots and the window list, `act` for the mouse and keyboard as well. It is passive (no desktop client id, not counted as a desktop). Its `hello` carries `"computer":"c<N>"`, the id requests name it by. The newest such reader is the one the tools use; while one is connected, `GET /v1/tools` and every request's tool list carry `screen_capture` and `screen_windows` (and, for `act`, `screen_move`, `screen_click`, `screen_scroll`, `screen_type`, `screen_key`), described as that computer's, whatever `computer_use.enabled` says. |
+| event `computer_request` | `{"type":"computer_request","id":"cu-…","client":"c<N>","run":"<turn>","conv":"<session>","tool":"screen_click","do":"capture\|windows\|raise\|move\|click\|scroll\|type\|key","args":{…}}`. Points in `args` are the client's **screen** pixels (the gateway has converted the model's image pixels with that conversation's last screenshot of that computer). `args` also carries `quiet_ms` and, for a capture, `max_edge` (`computer_use.max_image_edge`). Only the reader named by `client` acts on it. |
+| `POST /v1/desktop/computer/<id>` | The answer: `{"ok":true,…}` with `screen_w`, `screen_h`, `image_w`, `image_h`, `pointer`, `image` (the PNG, Base64) for a capture, `windows` for a list, `title` for typing; `{"ok":false,"refusal":"…"}` (the tool's result) or `{"ok":false,"error":"…"}`. 404 when nothing waits on that id. A picture over 24 MB, one that is not a PNG, or one larger than `max_edge` is refused. |
+
+A call waits up to 150 s for the answer (the person may be deciding), and ends at once with "the computer went away" when the reader that was asked disconnects. Requests to a client's computer are made one at a time.
 
 ## `/v1/sessions/<id>` — the live transcript and the record
 
