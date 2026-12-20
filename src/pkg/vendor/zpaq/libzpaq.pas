@@ -3918,6 +3918,7 @@ begin
 
   { SHA1 of input }
   sha1ptr := nil;
+  sha1 := nil;  { PasClaw: the finally reads sha1; set it on every path }
   if dosha1 then begin
     sha1 := TSHA1.Create;
     try
