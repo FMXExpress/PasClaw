@@ -34,6 +34,7 @@ uses
   PasClaw.Platform,
   PasClaw.Shell.Backend,
   PasClaw.Config,
+  PasClaw.Utils,          { SplitWindowsCommandLine, WindowsQuoteArg }
   PasClaw.Tools.Shell;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
@@ -63,7 +64,7 @@ begin
   try
     A.Add('/C'); A.Add('python -c "print(''hello'')"');
     AssertTrue(CmdExeCommandLine('cmd.exe', A, L), 'cmd.exe /C is recognised');
-    AssertTrue(L = 'cmd.exe /C "python -c "print(''hello'')""',
+    AssertTrue(L = 'cmd.exe /S /C "python -c "print(''hello'')""',
       'the command keeps its quotes unescaped inside one outer pair: ' + L);
     AssertTrue(Pos('\"', L) = 0, 'no MSVCRT-style escaped quote');
     AssertTrue(CmdExeCommandLine('CMD', A, L), 'cmd without .exe, any case');
@@ -77,6 +78,172 @@ begin
   end;
 end;
 
+(* What cmd.exe makes of the command line shell_exec hands CreateProcess
+   on Windows, modelled here so it is pinned on every host. cmd /C (with
+   /S always; without it, whenever the line holds more than two quotes)
+   drops the quote after /C and the last quote and runs the rest as
+   typed. In what is left, outside double quotes, ^ escapes the next
+   character and & and | end a command; %NAME% of an undefined name stays
+   as typed. The program it starts then splits its own command line by
+   the C runtime's rules, which SplitWindowsCommandLine is. *)
+function CmdRuns(const Line: string): string;
+var
+  P: Integer;
+begin
+  P := Pos('/C "', Line);
+  AssertTrue(P > 0, 'a cmd /C line: ' + Line);
+  Result := Copy(Line, P + 4, MaxInt);
+  P := Length(Result);
+  while (P > 0) and (Result[P] <> '"') do Dec(P);
+  AssertTrue(P > 0, 'with a closing quote: ' + Line);
+  Delete(Result, P, 1);
+end;
+
+function CmdCommands(const S: string): TStringList;
+var
+  i: Integer;
+  Cur: string;
+  InQ: Boolean;
+begin
+  Result := TStringList.Create;
+  Cur := '';
+  InQ := False;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if S[i] = '"' then InQ := not InQ;
+    if (not InQ) and (S[i] = '^') and (i < Length(S)) then
+    begin
+      Cur := Cur + S[i + 1];
+      Inc(i, 2);
+      Continue;
+    end;
+    if (not InQ) and ((S[i] = '&') or (S[i] = '|')) then
+    begin
+      Result.Add(Trim(Cur));
+      Cur := '';
+      if (i < Length(S)) and (S[i + 1] = S[i]) then Inc(i);
+      Inc(i);
+      Continue;
+    end;
+    Cur := Cur + S[i];
+    Inc(i);
+  end;
+  Result.Add(Trim(Cur));
+end;
+
+(* The arguments the program gets for shell_exec's Command, through
+   BuildWindowsShellCmdLine, cmd and the C runtime: [0] is the program. *)
+function ProgramArgv(const Command: string; out Commands: Integer): TArray<string>;
+var
+  C: TStringList;
+begin
+  C := CmdCommands(CmdRuns(BuildWindowsShellCmdLine(Command)));
+  try
+    Commands := C.Count;
+    Result := SplitWindowsCommandLine(C[0]);
+  finally
+    C.Free;
+  end;
+end;
+
+procedure AssertArgv(const Command: string; const Want: array of string; const Msg: string);
+var
+  Got: TArray<string>;
+  N, i: Integer;
+begin
+  Got := ProgramArgv(Command, N);
+  AssertEqInt(N, 1, Msg + ': one command');
+  AssertEqInt(Length(Got), Length(Want), Msg + ': argument count');
+  for i := 0 to High(Want) do
+    AssertTrue(Got[i] = Want[i], Msg + Format(': argument %d is [%s], want [%s]', [i, Got[i], Want[i]]));
+end;
+
+(* shell_exec on Windows (the Delphi build) sent `python -X utf8 -c
+   "import os; ..."` to cmd as one C-runtime-quoted argument: cmd.exe /C
+   "python -X utf8 -c \"import os; ...\"". cmd does not read \", so python
+   got "import as its program and the rest split at spaces: SyntaxError:
+   unterminated string literal, every time. The cases are the commands
+   from that chat, then quotes in quotes, & | % ^ and a trailing
+   backslash. *)
+procedure TestWindowsShellCmdLine;
+const
+  Re = 'import re; html=open(''tmp_page.html'',encoding=''utf-8'').read(); ' +
+       'print(''IMAGES:'', re.findall(r''<img[^>]+>'', html)[:15]); ' +
+       'print(''NAV_SNIPPET:'', html[:3500])';
+  Pil = 'import os; from PIL import Image; d=''demo''; ' +
+        'print([(f, Image.open(os.path.join(d,f)).size, Image.open(os.path.join(d,f)).mode) ' +
+        'for f in sorted(os.listdir(d))])';
+var
+  A: TStringList;
+  Old, Line, Refusal: string;
+  Got: TArray<string>;
+  N: Integer;
+begin
+  AssertTrue(BuildWindowsShellCmdLine('dir') = 'cmd.exe /S /C "dir"', 'the shape: cmd.exe /S /C "<command>"');
+  AssertArgv('python -X utf8 -c "' + Re + '"', ['python', '-X', 'utf8', '-c', Re],
+    'the regex one-liner reaches python whole');
+  AssertArgv('python -X utf8 -c "' + Pil + '"', ['python', '-X', 'utf8', '-c', Pil],
+    'and the PIL one');
+  AssertArgv('python -c "print(\"hi there\")"', ['python', '-c', 'print("hi there")'],
+    'a quote escaped for the program inside double quotes');
+  AssertArgv('python -c "print(''a & b'')"', ['python', '-c', 'print(''a & b'')'],
+    '& inside double quotes is text');
+  AssertArgv('python -c "print(1|2)"', ['python', '-c', 'print(1|2)'], '| inside double quotes is text');
+  AssertArgv('python -c "print(''100%'')"', ['python', '-c', 'print(''100%'')'], 'a lone % stays');
+  AssertArgv('python -c "print(''^'')"', ['python', '-c', 'print(''^'')'], '^ inside double quotes stays');
+  AssertArgv('echo a^&b', ['echo', 'a&b'], '^ outside quotes escapes for cmd, as typed in a console');
+  AssertArgv('dir C:\temp\', ['dir', 'C:\temp\'], 'a trailing backslash is not doubled');
+  AssertArgv('"C:\Program Files\Python312\python.exe" -c "print(1)"',
+    ['C:\Program Files\Python312\python.exe', '-c', 'print(1)'], 'a quoted program path with a space');
+  Got := ProgramArgv('echo a & echo b', N);
+  AssertEqInt(N, 2, '& outside quotes still separates commands');
+  Got := ProgramArgv('dir | findstr x', N);
+  AssertEqInt(N, 2, 'and | still pipes');
+
+  { what the Delphi build sent before, through the same model: the chat's
+    error, reproduced }
+  Old := 'cmd.exe /C ' + WindowsQuoteArg('python -X utf8 -c "' + Re + '"');
+  Got := SplitWindowsCommandLine(CmdRuns(Old));
+  AssertTrue(Got[4] = '"import', 'the old line gave python "import: ' + Got[4]);
+
+  { the Delphi spawn's whole line }
+  A := TStringList.Create;
+  try
+    A.Add('/C'); A.Add('python -c "import os; print(1)"');
+    AssertTrue(WindowsSpawnCmdLine('cmd.exe', A) = BuildWindowsShellCmdLine('python -c "import os; print(1)"'),
+      'the Delphi spawn sends cmd the command as typed: ' + WindowsSpawnCmdLine('cmd.exe', A));
+    A.Clear; A.Add('-c'); A.Add('a b');
+    AssertTrue(WindowsSpawnCmdLine('python', A) = 'python -c "a b"', 'another program: C-runtime quoting');
+    A.Clear; A.Add('C:\a b\');
+    AssertTrue(WindowsSpawnCmdLine('x', A) = 'x "C:\a b\\"', 'with its backslash rule');
+  finally
+    A.Free;
+  end;
+
+  { cmd runs one line }
+  AssertTrue(WindowsShellCommand('python -c "print(1)"', Line, Refusal), 'one line runs');
+  AssertTrue(Line = 'python -c "print(1)"', 'as it is');
+  AssertTrue(WindowsShellCommand('dir' + #13#10 + '  ', Line, Refusal), 'a trailing line break runs');
+  AssertTrue(Line = 'dir', 'without it');
+  AssertTrue(not WindowsShellCommand('python -X utf8 -c "' + #10 + 'import os, urllib.request' + #10 +
+    'os.makedirs(''out'', exist_ok=True)' + #10 + '"', Line, Refusal), 'a multi-line python -c is refused');
+  AssertContains(Refusal, 'execute_code with "lang":"python"', 'pointing at execute_code');
+  AssertContains(Refusal, 'here-string', 'or a PowerShell here-string');
+  AssertTrue(not WindowsShellCommand('cd src' + #10 + 'make', Line, Refusal), 'two commands on two lines');
+  AssertContains(Refusal, '&&', 'join them with &&');
+
+  { the hint after a failed inline program }
+  AssertContains(WindowsInlineCodeHint('python -X utf8 -c "' + Re + '"', 1), 'execute_code with "lang":"python"',
+    'a failed python -c is pointed at execute_code');
+  AssertContains(WindowsInlineCodeHint('"C:\Python312\python.exe" -c "x"', 1), 'hint:', 'by path too');
+  AssertContains(WindowsInlineCodeHint('node -e "x"', 2), 'hint:', 'node -e');
+  AssertTrue(WindowsInlineCodeHint('python -c "print(1)"', 0) = '', 'not when it worked');
+  AssertTrue(WindowsInlineCodeHint('python script.py', 1) = '', 'not for a script file');
+  AssertTrue(WindowsInlineCodeHint('dir /s', 1) = '', 'not for another command');
+  WriteLn('  ok: the Windows shell command line keeps the command as typed');
+end;
+
 var
   Out_, Err, J: string;
   Code: Integer;
@@ -88,6 +255,7 @@ var
   {$ENDIF}
 begin
   TestCmdExeCommandLine;
+  TestWindowsShellCmdLine;
   {$IFDEF UNIX}
   { The bound, set the way a tool call sets it. }
   SetShellTimeoutOverrideMs(700);

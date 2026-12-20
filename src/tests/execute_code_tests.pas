@@ -832,12 +832,11 @@ begin
   Code := Source;
   AssertTrue(not ShellAllowed(Code, Reason), 'generic shell keeps backtick rule');
   AssertTrue(PreparePowerShellForExecution(Code, Reason), 'accept PowerShell newline delimiters');
-  AssertEqStr(Code, '$lines = $raw -split ([char]10)' + #10 +
-                    '$text = $lines -join ([char]10)', 'emit LF for both delimiters');
+  AssertEqStr(Code, Source, 'and run them as written: "`n" is PowerShell''s newline');
   Code := Source + #10 + 'Write-Output `other';
-  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'reject other backticks');
+  AssertTrue(PreparePowerShellForExecution(Code, Reason), 'a backtick escape in code is PowerShell''s too');
   Code := 'Write-Output ' + #39 + Source + #39;
-  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'leave quoted script data alone');
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a backtick as text in single quotes is refused');
   if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
   begin
     Output := Tool_ExecuteCode(
@@ -847,6 +846,81 @@ begin
     AssertEqStr(Reason, '', 'PowerShell split/join script accepted');
     AssertContains(Output, 'True', 'PowerShell split and join preserve LF');
   end;
+end;
+
+(* The two PowerShell scripts a Windows chat had refused with `forbidden
+   pattern "`" (command substitution)`, as the model wrote them: a "`n"
+   newline in Write-Host, and "$j`: ..." -- a backtick keeping the colon
+   out of the variable's name. In PowerShell the backtick is the escape
+   character, not command substitution; it is refused only where it is
+   text handed on, as $( is. *)
+procedure TestPowerShellBacktick;
+const
+  Search =
+    '$cat = tool --catalog media | ConvertFrom-Json' + #10 +
+    '$cat | ForEach-Object { "$($_.name) : $($_.schema.required -join '', '')" }' + #10 +
+    '' + #10 +
+    'Write-Host "`n--- SEARCH: product photo ---"' + #10 +
+    '$q1 = @{ query = "product photo"; jq_filter = "{models: [.models[0:10][] | {owner: .model.owner, name: .model.name}]}" } | ConvertTo-Json -Depth 10 -Compress' + #10 +
+    'tool media__search $q1' + #10;
+  Lines =
+    '$ErrorActionPreference = ''Stop''' + #10 +
+    '$cat = tool --catalog media' + #10 +
+    '$lines = $cat -split [char]10' + #10 +
+    'for ($i = 0; $i -lt $lines.Count; $i++) {' + #10 +
+    '    if ($lines[$i] -match ''predictions'') {' + #10 +
+    '        $start = [Math]::Max(0, $i - 1)' + #10 +
+    '        $end = [Math]::Min($lines.Count - 1, $i + 10)' + #10 +
+    '        for ($j = $start; $j -le $end; $j++) { Write-Output "$j`: $($lines[$j])" }' + #10 +
+    '        Write-Output "---"' + #10 +
+    '    }' + #10 +
+    '}' + #10;
+var
+  Code, Reason: string;
+  Ok: Boolean;
+begin
+  SetupSandbox;
+  Code := Search;
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a "`n" newline in Write-Host is accepted: ' + Reason);
+  AssertEqStr(Code, Search, 'and runs as written');
+  Code := Lines;
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, '"$j`: ..." is accepted: ' + Reason);
+  Code := 'Get-ChildItem . |' + #10 + '  Select-Object Name `' + #10 + '  -First 3';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a backtick line continuation is accepted: ' + Reason);
+  Code := 'Write-Output "tab`there, quote`" inside, dollar `$HOME"';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'escapes in double quotes are accepted: ' + Reason);
+  Code := '$s = @"' + #10 + 'a`tb' + #10 + '"@';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'and in a double-quoted here-string: ' + Reason);
+  AssertTrue(not ShellAllowed(Search, Reason), 'bash keeps the backtick rule');
+
+  { a backtick that reaches a shell as one stays refused }
+  Code := 'bash -c ''echo `id`''';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a backtick in single quotes, for bash');
+  AssertContains(Reason, 'single quotes', 'and says why');
+  AssertTrue(Pos('[char]10', Reason) = 0, 'not the old [char]10 advice');
+  Code := '$x = @''' + #10 + 'echo `id`' + #10 + '''@' + #10 + 'bash -c $x';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'so in a single-quoted here-string');
+  Code := 'bash -c "echo ``id``"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'an escaped backtick is a backtick in the text');
+  Code := 'bash -c "echo `$(id)"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '`$( hands bash a $(');
+  AssertContains(Reason, '"$("', 'refused for the $( it makes');
+  Code := 'bash -c "r`${X}m victim"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '`${ hands bash a ${');
+  Code := 'bash -c (''r$'' + ''(printf m) victim'')';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'pieces of text are read together');
+  Code := 'bash --% -c "echo `id`"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'after --%');
+  Code := 'Write-Output "a`tb';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a string left open keeps the rule');
+  Code := 'Write-Output a#b "`t"';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'so does a # inside a word');
+  WriteLn('  ok: PowerShell backticks are its escape character');
 end;
 
 procedure TestPowerShellSubexpression;
@@ -926,13 +1000,16 @@ begin
   Code := 'Write-Output "$(Get-Date)"' + #10 + 'rm -r -fo ./x';
   AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a blocked token is still refused');
   AssertContains(Reason, '"rm"', 'and named');
-  Code := 'Write-Output "${env:HOME}"';
-  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '${...} is still refused');
+  Code := 'Write-Output "${env:ProgramFiles(x86)}"; $n = ${env:PATH}';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, '${name} is a PowerShell variable: ' + Reason);
+  Code := 'bash -c ''r${X}m victim''';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), '${ as text in single quotes is refused');
   AssertContains(Reason, '$env:NAME', 'with the PowerShell way');
-  Code := 'Write-Output "a`tb"';
-  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'a backtick escape is still refused');
-  AssertContains(Reason, '[char]10', 'with the PowerShell way');
   AssertTrue(Pos('yes X | head', Reason) = 0, 'not the bash advice');
+  Code := 'Write-Output "a`tb"';
+  Ok := PreparePowerShellForExecution(Code, Reason);
+  AssertTrue(Ok, 'a backtick escape is PowerShell''s: ' + Reason);
 
   if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
   begin
@@ -949,6 +1026,144 @@ begin
   end;
 end;
 
+
+(* With the backtick allowed as PowerShell's escape character, r`m is a
+   word the token denylist did not know: PowerShell reads it as rm and
+   deletes the file (Codex P1 on #766). Each blocked word is checked in
+   the script as PowerShell reads it too, a command name PowerShell
+   builds is refused, and PowerShell's own names for removing things are
+   blocked words. What the chat's scripts do stays allowed. *)
+procedure TestPowerShellEscapedWords;
+  procedure Refused(const Code, Msg: string);
+  var
+    C, Reason: string;
+  begin
+    C := Code;
+    AssertTrue(not PreparePowerShellForExecution(C, Reason), Msg + ' is refused: ' + Code);
+  end;
+  procedure Allowed(const Code, Msg: string);
+  var
+    C, Reason: string;
+  begin
+    C := Code;
+    AssertTrue(PreparePowerShellForExecution(C, Reason), Msg + ' is allowed: ' + Reason);
+  end;
+var
+  Code, Reason: string;
+  Pol: TSandboxPolicy;
+  Ws: string;
+begin
+  SetupSandbox;
+  Code := 'r`m victim.txt';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'r`m victim.txt is refused');
+  AssertContains(Reason, '"rm"', 'as rm');
+  AssertContains(Reason, 'backtick escapes resolved', 'saying how it was read');
+  Refused('R`e`m`o`v`e-Item victim.txt', 'R`e`m`o`v`e-Item');
+  Refused('Remove-Item -Recurse -Force .\x', 'Remove-Item');
+  Refused('ri x', 'the alias ri');
+  Refused('del x', 'del');
+  Refused('erase x', 'erase');
+  Refused('rd x', 'rd');
+  Refused('rmdir x', 'rmdir');
+  Refused('Get-ChildItem *.log | Remove-Item', 'Remove-Item in a pipeline');
+  Refused('Stop-Process -Name x', 'Stop-Process');
+  Refused('d`el x', 'd`el');
+  Refused('f`ormat c:', 'f`ormat');
+  Refused('& (''r''+''m'') x', '& (''r''+''m'')');
+  Refused('&"r`m" x', '&"r`m"');
+  Refused('& "r$x" victim', 'a name built from a variable in a string');
+  Refused('& $(''r''+''m'') x', 'a name from a subexpression');
+  Refused('. "rm" x', 'dot-sourcing the word');
+  Refused('. (''r''+''m'') x', 'dot-sourcing an expression');
+  Refused('$c = ''r'' + ''m''; iex "$c x"', 'iex with a built string');
+  Refused('Invoke-Expression $s', 'Invoke-Expression');
+  Refused('[scriptblock]::Create($s).Invoke()', 'a scriptblock made from a string');
+  Refused('Write-Output "$(& (''r''+''m'') x)"', 'a computed call inside a string''s subexpression');
+
+  { the workspace rules read the resolved words too }
+  Ws := IncludeTrailingPathDelimiter(GetTempDir) + 'ps-escape-ws';
+  ForceDirectories(Ws);
+  Pol := Default(TSandboxPolicy);
+  Pol.RestrictToWorkspace := True;
+  Pol.ShellDenyEnabled := True;
+  ConfigureSandbox(Pol, Ws);
+  try
+    Refused('Get-Content `/etc/passwd', 'an escaped path outside the workspace');
+    Refused('Get-Content .`.\secret.txt', 'an escaped .. path');
+    Refused('c`d /tmp', 'an escaped cd');
+    Allowed('Get-Content notes.txt', 'a path inside the workspace');
+  finally
+    SetupSandbox;
+    RemoveDir(Ws);
+  end;
+
+  { what is not a computed call, and what the chat wrote }
+  Allowed('$out = & $exe --version 2>&1', 'a plain variable call and 2>&1');
+  Allowed('& ''C:\Tools\x.exe'' --help', 'a literal path');
+  Allowed('& { Write-Output hi }', 'a script block');
+  Allowed('Write-Output "a & b (c)"', '& in a string');
+  Allowed('$r = 1..(3)', 'a range');
+  Allowed('$a.(''Name'')', 'a member by name');
+  Allowed('git status && Write-Output ok', '&&');
+  Allowed('Write-Host "`n--- SEARCH ---"', 'a "`n" newline');
+  Allowed('for ($j = 0; $j -lt 3; $j++) { Write-Output "$j`: $($l[$j])" }', '"$j`: ..."');
+  Allowed('Get-ChildItem . |' + #10 + '  Select-Object Name `' + #10 + '  -First 3', 'a line continuation');
+  Allowed('Write-Output "${env:ProgramFiles(x86)}"', '${env:X}');
+  Allowed('$b = $env:PASCLAW_BIN; & $b __tool x', 'the prologue''s own call shape');
+  WriteLn('  ok: PowerShell words are read with their escapes resolved');
+end;
+
+(* A PowerShell script that wrote errors and carried on (Get-Content of a
+   file that is not there, then [regex]::Matches on the $null it got)
+   came back exit=0. The epilogue makes that exit 1 with a line saying
+   so; a script that exits itself keeps its code, as the epilogue runs
+   only at the end, after the model's own last line. *)
+procedure TestPowerShellEpilogue;
+const
+  Failing =
+    '$html = Get-Content -Raw -Encoding UTF8 "tmp_page.html"' + #10 +
+    'Write-Host "=== HTML LENGTH: $($html.Length) ==="' + #10 +
+    '[regex]::Matches($html, ''<link[^>]+preload[^>]+>'') | ForEach-Object { $_.Value }';
+var
+  Body, Epi, Reason, Output: string;
+begin
+  Body := PrepareScriptBody('powershell', Failing);
+  Epi := ScriptEpilogue('powershell');
+  AssertTrue(Epi <> '', 'PowerShell has an epilogue');
+  AssertEqStr(ScriptEpilogue('bash'), '', 'bash has none');
+  AssertEqStr(ScriptEpilogue('python'), '', 'python has none');
+  AssertTrue(Pos(#10, Epi) = 0, 'the epilogue is one line');
+  AssertContains(ScriptPrologue('powershell'), '$Error.Clear()', 'the prologue starts with no errors');
+  AssertTrue(Pos(Failing + #10#10 + Epi + #10, Body) > 0,
+    'the epilogue follows the script, after a blank line a trailing backtick cannot reach');
+  AssertTrue(Pos(#10, Body) = Length(ScriptPrologue('powershell')) + 1, 'the prologue is still one line');
+  AssertContains(Epi, '$Error', 'it counts the errors PowerShell recorded');
+  AssertContains(Epi, 'exit 1', 'and exits 1 when there are any');
+  AssertContains(Epi, '''SilentlyContinue'', ''Ignore''', 'leaving out the ones a command was told to keep quiet');
+  AssertContains(Epi, 'NativeCommandError', 'and a native program''s stderr');
+  AssertContains(Epi, '''Stop'') -contains [string]$ErrorActionPreference',
+    'and everything under Stop, where an error not caught has stopped the script');
+  AssertContains(Epi, 'ScriptLineNumber - 1', 'naming the line in the model''s numbering');
+  AssertContains(Epi, 'carried on after them (non-terminating errors)', 'and saying what happened');
+  AssertTrue(Pos('ErrorActionPreference', ScriptPrologue('powershell')) = 0,
+    'the script''s own error preference is left alone');
+  AssertTrue(Pos('{ $ErrorActionPreference', Epi) + Pos('; $ErrorActionPreference', Epi) = 0,
+    'the epilogue only names it');
+  AssertTrue((Pos(#96, Epi) = 0) and (Pos('${', Epi) = 0), 'the epilogue uses nothing the denylist reads');
+  if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
+  begin
+    SetupSandbox;
+    Output := Tool_ExecuteCode('{"lang":"powershell","code":"Get-Content nope-not-here.txt\nWrite-Output after"}', Reason);
+    AssertContains(Output, 'exit=1', 'an error the script carried on after is exit 1');
+    AssertContains(Output, 'after', 'and the script did carry on');
+    AssertContains(Output, 'PowerShell error(s) were written (the first on line 1)', 'with the line');
+    Output := Tool_ExecuteCode('{"lang":"powershell","code":"Get-Content nope-not-here.txt\nexit 0"}', Reason);
+    AssertContains(Output, 'exit=0', 'an explicit exit 0 is kept');
+    Output := Tool_ExecuteCode('{"lang":"powershell","code":"$p = Get-Command nope-not-here -ErrorAction SilentlyContinue\nWrite-Output fine"}', Reason);
+    AssertContains(Output, 'exit=0', 'a probe told to keep quiet is no failure');
+  end;
+  WriteLn('  ok: PowerShell errors a script carried on after are exit 1');
+end;
 
 (* What gemini-3.5-flash sent from a hosted gateway: Python, no "lang".
    The denylist used to answer first -- "forbidden token del" for the
@@ -1087,6 +1302,9 @@ begin
   TestNewLangsFallback;
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
+  TestPowerShellBacktick;
+  TestPowerShellEscapedWords;
+  TestPowerShellEpilogue;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');

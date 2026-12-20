@@ -422,6 +422,11 @@ begin
   end;
 end;
 
+const
+  { what a cut page ends with after '(truncated' }
+  TruncatedNote = ' at max_chars; nothing was saved -- raise max_chars, or pass ' +
+                  'save_to for the whole body as a workspace file)';
+
 function Tool_WebFetch(const ArgsJSON: string; out ErrMsg: string): string;
 var
   URL, SaveTo, SandboxReason, Preview: string;
@@ -461,6 +466,12 @@ begin
   ParseStringArg(ArgsJSON, 'save_to', SaveTo);
   if SaveTo <> '' then
   begin
+    (* Relative to the workspace, as write_file and read_file resolve it.
+       It was opened as given, so relative to the process's own directory:
+       a gateway saved `page.html` somewhere else, the receipt said "saved
+       to page.html", and read_file / a script in the workspace found no
+       such file. *)
+    SaveTo := ResolveWorkspacePath(SaveTo);
     if not CanWritePath(SaveTo, SandboxReason) then
     begin
       ErrMsg := 'web_fetch: save_to refused: ' + SandboxReason;
@@ -534,7 +545,8 @@ begin
     else
       Preview := '';
 
-    Result := Format('web_fetch: saved %d bytes to %s (status %d, content-type %s)',
+    Result := Format('web_fetch: saved %d bytes to %s (status %d, content-type %s; ' +
+                     'read it with read_file or grep_files by that path)',
                      [WrittenBytes, SaveTo, Resp.StatusCode, Resp.ContentType]);
     if Trim(Preview) <> '' then
       Result := Result + sLineBreak + 'preview: ' + Preview
@@ -564,12 +576,17 @@ begin
   if (Pos('text/html',             Resp.ContentType) > 0) or
      (Pos('application/xhtml+xml', Resp.ContentType) > 0) or
      (Resp.ContentType = '') then
-    Result := HTMLToText(Resp.Body, MaxChars)
+  begin
+    Result := HTMLToText(Resp.Body, MaxChars);
+    { the cut text is all there is: say how to get the rest }
+    if (Length(Result) > 11) and (Copy(Result, Length(Result) - 10, 11) = '(truncated)') then
+      Result := Copy(Result, 1, Length(Result) - 1) + TruncatedNote;
+  end
   else if Pos('text/', Resp.ContentType) = 1 then
   begin
     Result := Resp.Body;
     if Length(Result) > MaxChars then
-      Result := Copy(Result, 1, MaxChars) + #10 + '…(truncated)';
+      Result := Copy(Result, 1, MaxChars) + #10 + '…(truncated' + TruncatedNote;
   end
   else
   begin

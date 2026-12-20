@@ -58,6 +58,21 @@ procedure SetShellRunHook(Hook: TShellRunHook);
   registry. }
 function Tool_Shell(const ArgsJSON: string; out ErrMsg: string): string;
 
+(* A shell_exec command as Windows' cmd.exe will run it: Line is Cmd
+   without trailing line breaks and blanks. cmd ends a command at a line
+   break, so a command with one inside -- several commands one per line,
+   or a multi-line `python -c "..."` -- would run its first line only,
+   the program cut off after its opening quote. False then, with Refusal
+   saying what to use instead. Pure, so it is tested on every host;
+   Tool_Shell applies it on Windows with the local backend. *)
+function WindowsShellCommand(const Cmd: string; out Line, Refusal: string): Boolean;
+
+(* The hint after a failed command that ran a program from its command
+   line (python -c, node -e, php -r ...) under cmd.exe: what cmd does to
+   quotes, and where a longer program goes instead. '' for any other
+   command or a run that succeeded. Pure, like the above. *)
+function WindowsInlineCodeHint(const Cmd: string; ExitCode: Integer): string;
+
 implementation
 
 uses
@@ -133,6 +148,77 @@ begin
   end;
 end;
 
+function WindowsShellCommand(const Cmd: string; out Line, Refusal: string): Boolean;
+var
+  N: Integer;
+begin
+  N := Length(Cmd);
+  while (N > 0) and CharInSet(Cmd[N], [#10, #13, ' ', #9]) do Dec(N);
+  Line := Copy(Cmd, 1, N);
+  Refusal := '';
+  Result := (Pos(#10, Line) = 0) and (Pos(#13, Line) = 0);
+  if not Result then
+    Refusal := 'refused: on Windows shell_exec runs the command with cmd.exe, which ends ' +
+      'a command at a line break: only the first line would run, and a program spread ' +
+      'over lines (python -c "...") would reach the interpreter cut off after its opening ' +
+      'quote. For a program of more than one line, call execute_code with "lang":"python" ' +
+      '(or "node", or "powershell" with a here-string) -- the body is written to a file, ' +
+      'with nothing to quote -- or write it with write_file and run that file here. For ' +
+      'several commands, put them on one line joined with &&.';
+end;
+
+function WindowsInlineCodeHint(const Cmd: string; ExitCode: Integer): string;
+const
+  Interpreters: array[0..7] of string = (
+    'python', 'python3', 'py', 'node', 'php', 'ruby', 'perl', 'pwsh');
+  Flags: array[0..4] of string = ('-c', '-e', '-r', '--eval', '-command');
+var
+  Words: TStringList;
+  W: string;
+  i, j, k, P: Integer;
+  SawInterp: Boolean;
+begin
+  Result := '';
+  if ExitCode = 0 then Exit;
+  Words := TStringList.Create;
+  try
+    Words.Delimiter := ' ';
+    Words.StrictDelimiter := True;
+    Words.DelimitedText := StringReplace(LowerCase(Cmd), #9, ' ', [rfReplaceAll]);
+    SawInterp := False;
+    for i := 0 to Words.Count - 1 do
+    begin
+      W := Words[i];
+      if (W <> '') and (W[1] = '"') then Delete(W, 1, 1);
+      if (W <> '') and (W[Length(W)] = '"') then SetLength(W, Length(W) - 1);
+      { the program's own name: no directory, no .exe }
+      P := Length(W);
+      while (P > 0) and (W[P] <> '\') and (W[P] <> '/') do Dec(P);
+      W := Copy(W, P + 1, MaxInt);
+      if (Length(W) > 4) and (Copy(W, Length(W) - 3, 4) = '.exe') then SetLength(W, Length(W) - 4);
+      if not SawInterp then
+      begin
+        for j := 0 to High(Interpreters) do
+          if W = Interpreters[j] then SawInterp := True;
+      end
+      else
+        for k := 0 to High(Flags) do
+          if W = Flags[k] then
+          begin
+            Result := #10'hint: on Windows shell_exec runs cmd.exe, which hands double ' +
+              'quotes on as typed, does not take single quotes as quotes, and reads ' +
+              '%NAME%, and ^ & | < > outside double quotes, as its own. A program longer ' +
+              'than a line is easier as execute_code with "lang":"python" (or "node", or ' +
+              '"powershell" with a here-string): the body goes to a file, with nothing ' +
+              'to quote.';
+            Exit;
+          end;
+    end;
+  finally
+    Words.Free;
+  end;
+end;
+
 threadvar
   GShellRunHook: TShellRunHook;
 
@@ -150,6 +236,7 @@ var
   Out_, RawOut: string;
   ExplicitCwd: Boolean;
   EffDir, Tail: string;
+  {$IFDEF MSWINDOWS}Line: string;{$ENDIF}
 begin
   ErrMsg := '';
   if not ParseStringArg(ArgsJSON, 'command', Cmd) then
@@ -162,6 +249,18 @@ begin
     ErrMsg := Reason;
     Exit('');
   end;
+  {$IFDEF MSWINDOWS}
+  { cmd.exe runs one line: see WindowsShellCommand }
+  if ShellBackendIsLocal then
+  begin
+    if not WindowsShellCommand(Cmd, Line, Reason) then
+    begin
+      ErrMsg := Reason;
+      Exit('');
+    end;
+    Cmd := Line;
+  end;
+  {$ENDIF}
   { Start the shell in the SAME directory relative file paths resolve to
     (CurrentWorkspace), so write_file("x") and shell_exec("cat x") agree --
     otherwise, with restriction off, the FS tools wrote into the workspace
@@ -295,6 +394,9 @@ begin
     Tail := #10'hint: cwd was not specified, so this ran in the directory '
           + 'above. If these paths are relative to a different root, pass '
           + 'cwd, or use an absolute path.';
+  {$IFDEF MSWINDOWS}
+  if ShellBackendIsLocal then Tail := Tail + WindowsInlineCodeHint(Cmd, ExitCode);
+  {$ENDIF}
 
   Result := Format('exit=%d'#10'cwd=%s'#10'%s%s', [ExitCode, EffDir, Out_, Tail]);
 end;
@@ -323,6 +425,13 @@ begin
                    '(both /bin/sh and cmd.exe), so `fpc x | tail` reports tail''s 0 ' +
                    'even when fpc failed -- run a compiler/test WITHOUT a pipe to ' +
                    'see its real exit status.' + BackendNote;
+  {$IFDEF MSWINDOWS}
+  if (Backend = nil) or (Backend.Name = 'local') then
+    T.Description := T.Description +
+      ' Here cmd.exe runs the command as typed, on ONE line: quote with double ' +
+      'quotes (cmd does not take single quotes as quotes), and run a program of ' +
+      'more than one line with execute_code ("lang":"python" ...), not python -c.';
+  {$ENDIF}
   T.Schema      := '{"type":"object","properties":' +
                    '{"command":{"type":"string","description":"Shell command to execute."},' +
                    '"cwd":{"type":"string","description":"Directory to run in. Defaults to the workspace -- set this when the files you are working on live somewhere else, or the command runs in the wrong place and reports success anyway."},' +

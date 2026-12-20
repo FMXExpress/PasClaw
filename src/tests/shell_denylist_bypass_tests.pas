@@ -38,6 +38,23 @@ var
   Failures: Integer = 0;
   Pol: TSandboxPolicy;
 
+(* The same denylist read as PowerShell (execute_code lang powershell):
+   the backtick is its escape character, so r`m is rm. *)
+procedure CheckPS(const Code: string; WantAllowed: Boolean; const What: string);
+var
+  C, Why: string;
+  Got: Boolean;
+begin
+  C := Code;
+  Got := PreparePowerShellForExecution(C, Why);
+  if Got <> WantAllowed then
+  begin
+    WriteLn(Format('FAIL (PowerShell): %s -- %s (allowed=%s, wanted %s) %s',
+                   [Code, What, BoolToStr(Got, True), BoolToStr(WantAllowed, True), Why]));
+    Inc(Failures);
+  end;
+end;
+
 procedure Check(const Cmd: string; WantAllowed: Boolean; const What: string);
 var
   Why: string;
@@ -138,6 +155,19 @@ begin
         False, 'restricted: an outside path in the body is refused');
   Pol.RestrictToWorkspace := False;
   ConfigureSandbox(Pol, '');
+
+  { PowerShell: escapes, computed names and its own names for rm. }
+  CheckPS('r`m victim.txt',                 False, 'escaped rm (Codex P1 on #766)');
+  CheckPS('R`e`m`o`v`e-Item victim.txt',    False, 'escaped Remove-Item');
+  CheckPS('Remove-Item -Recurse x',         False, 'Remove-Item');
+  CheckPS('ri x',                           False, 'ri, an alias of Remove-Item');
+  CheckPS('d`el x',                         False, 'escaped del');
+  CheckPS('s`udo whoami',                   False, 'escaped sudo');
+  CheckPS('& (''r''+''m'') x',              False, 'a name built from pieces');
+  CheckPS('&"r`m" x',                       False, 'an escaped name in quotes');
+  CheckPS('i`ex $s',                        False, 'escaped iex');
+  CheckPS('Write-Host "`n--- x ---"',       True,  'a "`n" newline is not a word');
+  CheckPS('& $exe --version',               True,  'a variable call, as $VAR in bash');
 
   { Documented limit -- asserted so it cannot silently change. }
   Check('a=rm; $a -rf /tmp/x', True,
