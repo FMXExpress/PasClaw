@@ -99,7 +99,7 @@ PasClaw.<Caller>.pas(N): F2613 Unit 'PasClaw.<Newpackage>' not found.
 **This is not a CI job.** GitHub's runners have no Delphi and the relay that builds with Delphi can't be reached from CI, so the gate is run by hand, by whoever (person or agent) builds a change with Delphi. With the GridRocket relay:
 
 1. Build each project you touched with the relay's `compile`, then `get_job` until it is done.
-2. Save each result under `build/delphi-results/` (any layout): the `result_zip_url` download as is, or its `build.log`, or the `get_job` JSON as `job.json`. A `job.json` next to a `build.log` names that build; otherwise the project comes from the `[...dproj]` at the end of the log's lines and the platform from the compiler banner. The JSON holds at most 200 lines, so keep the zip or `build.log` for bigger builds. Delete the compiled `output/` to save disk; only `build.log` is read.
+2. Save each result under `build/delphi-results/` (any layout): the `result_zip_url` download as is, or its `build.log`, or the `get_job` JSON as `job.json`. A `job.json` next to a `build.log` names that build; otherwise the project comes from the `[...dproj]` at the end of the log's lines and the platform from the compiler banner. The JSON holds at most 200 lines: when its `warning_count` is more than the lines it kept, the check and `--update` refuse it (exit 2) and ask for the zip's `build.log`, and a `build.log` of the same build among the inputs is always used over the JSON. Delete the compiled `output/` to save disk; only `build.log` is read.
 3. Run the check:
 
 ```sh
@@ -113,7 +113,7 @@ It prints each build's total next to the baseline's and exits 1 when a warning i
 python3 -I scripts/delphi-warnings.py --update delphi-warnings-baseline.txt build/delphi-results
 ```
 
-and commit the smaller file. `python3 -I scripts/delphi-warnings.py <results>` prints the warnings it finds without comparing. A local MSBuild or dcc log works too (absolute paths are cut back to the repo and MSBuild's repeated summary is skipped); pass `--project src/pasclaw/PasClaw.dproj --platform Win64` if the log doesn't say. `make test-delphi-warnings` (in `make test`) tests the parser and the gate on the samples in `src/tests/fixtures/delphi_warnings/`.
+and commit the smaller file. `python3 -I scripts/delphi-warnings.py <results>` prints the warnings it finds without comparing. A local MSBuild or dcc log works too (absolute paths are cut back to the repo, whose root is found from the project's known path at the end, so a checkout in `C:\src\PasClaw` works, and MSBuild's repeated summary is skipped); pass `--project src/pasclaw/PasClaw.dproj --platform Win64` if the log doesn't say. `make test-delphi-warnings` (in `make test`) tests the parser and the gate on the samples in `src/tests/fixtures/delphi_warnings/`.
 
 ## Test conventions
 

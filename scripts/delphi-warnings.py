@@ -35,6 +35,7 @@ The relay cannot run in CI, so this is a tool for whoever builds with
 Delphi (see docs/contributing.md), not a CI job.
 """
 import argparse
+import glob
 import io
 import json
 import os
@@ -76,26 +77,71 @@ def top_dirs():
 TOP_DIRS = top_dirs() | {'src', 'studio', 'desktop', 'browser-desktop'}
 
 
+def known_projects():
+    """Repo paths of the .dproj files, longest first."""
+    found = {'src/pasclaw/PasClaw.dproj', 'studio/PasclawStudio.dproj',
+             'desktop/PasclawDesktop.dproj',
+             'browser-desktop/PasclawBrowser.dproj'}
+    for pat in ('*/*.dproj', '*/*/*.dproj'):
+        for f in glob.glob(os.path.join(REPO, pat)):
+            rel = os.path.relpath(f, REPO).replace(os.sep, '/')
+            if not rel.startswith(('.', 'build/', 'vendor/')):
+                found.add(rel)
+    return sorted(found, key=lambda r: (-len(r), r))
+
+
+KNOWN_PROJECTS = known_projects()
+
+
+def is_abs(p):
+    return bool(re.match(r'^[A-Za-z]:/', p)) or p.startswith('/')
+
+
+def longest_repo_suffix(p):
+    """The longest tail of an absolute path that exists in this checkout."""
+    parts = p.split('/')
+    for i in range(1, len(parts)):
+        tail = '/'.join(parts[i:])
+        if tail and os.path.exists(os.path.join(REPO, *tail.split('/'))):
+            return '/'.join(parts[:i]) + '/', tail
+    return None
+
+
 def norm_project(p):
-    """'src\\pasclaw\\PasClaw.dproj' or an absolute path -> repo path."""
+    """A .dproj as printed -> (repo path, checkout root or '').
+
+    For an absolute path the checkout root is found from the END of the
+    path: the known repo path of the project (src/pasclaw/PasClaw.dproj,
+    ...) or else the longest tail that exists in this checkout. Cutting at
+    the first folder named like a repo folder would be wrong for a
+    checkout under C:\\src\\PasClaw.
+    """
     if not p:
-        return ''
-    return strip_to_repo(p.replace('\\', '/'))
+        return '', ''
+    p = p.strip().replace('\\', '/')
+    if not is_abs(p):
+        return posixpath.normpath(p), ''
+    low = p.lower()
+    for rel in KNOWN_PROJECTS:
+        if low.endswith('/' + rel.lower()):
+            return rel, p[:len(p) - len(rel)]
+    hit = longest_repo_suffix(p)
+    if hit:
+        return hit[1], hit[0]
+    return p, ''
 
 
-def strip_to_repo(p):
-    """Cut an absolute path down to the part under the repo."""
-    p = p.replace('\\', '/')
-    if re.match(r'^[A-Za-z]:/', p) or p.startswith('/'):
-        parts = p.split('/')
-        for i, seg in enumerate(parts):
-            if seg in TOP_DIRS:
-                return '/'.join(parts[i:])
-        return parts[-1]
-    return p
+def strip_to_repo(p, root):
+    """Cut an absolute warning path down to the part under the repo."""
+    if root and p.lower().startswith(root.lower()):
+        return p[len(root):]
+    hit = longest_repo_suffix(p)
+    if hit:
+        return hit[1]
+    return p        # outside the checkout (say the RTL): keep it whole
 
 
-def norm_file(f, project):
+def norm_file(f, project, root=''):
     """Make a warning's file path repo-relative.
 
     dcc prints paths relative to the project's directory: a unit found
@@ -104,8 +150,8 @@ def norm_file(f, project):
     MasterDetail.pas for studio/PasclawStudio.dproj.
     """
     f = f.strip().replace('\\', '/')
-    if re.match(r'^[A-Za-z]:/', f) or f.startswith('/'):
-        return strip_to_repo(f)
+    if is_abs(f):
+        return posixpath.normpath(strip_to_repo(f, root))
     first = f.split('/', 1)[0]
     if first in TOP_DIRS:
         return posixpath.normpath(f)
@@ -120,7 +166,19 @@ class Build:
         self.source = source
         self.project = ''
         self.platform = ''
+        self.root = ''          # checkout root, for absolute paths
         self.raw = []           # (file as printed, code, message)
+        self.from_json = False
+        self.reported = None    # the JSON's warning_count
+
+    def set_project(self, p):
+        self.project, root = norm_project(p)
+        if root:
+            self.root = root
+
+    def incomplete(self):
+        """The relay's JSON keeps at most 200 lines: count must match."""
+        return self.reported is not None and self.reported != len(self.raw)
 
     def keys(self):
         out = {}
@@ -131,7 +189,7 @@ class Build:
 
     def items(self):
         for f, code, msg in self.raw:
-            yield norm_file(f, self.project), code, msg
+            yield norm_file(f, self.project, self.root), code, msg
 
 
 def parse_lines(lines, build):
@@ -149,7 +207,7 @@ def parse_lines(lines, build):
         if pm:
             line = line[:pm.start()]
             if not build.project:
-                build.project = norm_project(pm.group('proj'))
+                build.set_project(pm.group('proj'))
         m = WARN_RE.match(line) or IDE_RE.match(line)
         if m:
             msg = re.sub(r'\s+', ' ', m.group('msg')).strip()
@@ -159,8 +217,11 @@ def parse_lines(lines, build):
 
 def parse_json(data, source):
     b = Build(source)
-    b.project = norm_project(data.get('project_file') or '')
+    b.set_project(data.get('project_file') or '')
     b.platform = data.get('platform') or ''
+    b.from_json = True
+    if isinstance(data.get('warning_count'), int):
+        b.reported = data['warning_count']
     return parse_lines(data.get('lines') or [], b)
 
 
@@ -202,7 +263,7 @@ def parse_zip(path):
 
 def apply_meta(b, data):
     if data.get('project_file'):
-        b.project = norm_project(data['project_file'])
+        b.set_project(data['project_file'])
     if data.get('platform'):
         b.platform = data['platform']
 
@@ -238,17 +299,37 @@ def load(inputs, project='', platform=''):
                 with open(side, 'rb') as fh:
                     apply_meta(b, json.loads(decode(fh.read())))
         if project:
-            b.project = norm_project(project)
+            b.set_project(project)
         if platform:
             b.platform = platform
         builds.append(b)
     return builds
 
 
+def die(msg):
+    """Refuse to judge the build: exit 2, never a pass or a plain fail."""
+    print(msg, file=sys.stderr)
+    sys.exit(2)
+
+
 def merge(builds):
-    """{(project, platform): {key: count}}; refuses unnamed builds."""
+    """{(project, platform): {key: count}}.
+
+    Refuses builds it can't name, and relay JSON whose lines were cut
+    (warning_count higher than the lines kept) unless a build.log for the
+    same build is among the inputs, which is then used instead.
+    """
+    logs = {(b.project, b.platform) for b in builds if not b.from_json}
     out = {}
     for b in builds:
+        if b.from_json and (b.project, b.platform) in logs:
+            continue        # the build.log of this build is here: use it
+        if b.incomplete():
+            die(
+                'error: %s: the JSON lists %d warning line(s) but reports'
+                ' warning_count %d; the relay keeps only 200 lines. Use'
+                ' the build.log from the result zip (result_zip_url)'
+                ' instead.' % (b.source, len(b.raw), b.reported))
         if not b.project or not b.platform:
             if not b.raw:
                 print('note: %s: no warnings and no project/platform found;'
@@ -256,7 +337,7 @@ def merge(builds):
                       ' it, or pass --project/--platform)' % b.source,
                       file=sys.stderr)
                 continue
-            raise SystemExit('error: %s: cannot tell the project or platform;'
+            die('error: %s: cannot tell the project or platform;'
                              ' pass --project/--platform' % b.source)
         scope = out.setdefault((b.project, b.platform), {})
         for k, n in b.keys().items():

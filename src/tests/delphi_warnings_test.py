@@ -9,6 +9,9 @@ Samples live in src/tests/fixtures/delphi_warnings/:
   fewer.log   one copy of a warning fixed                -> pass + notice
   job.json    the relay's get_job JSON (lines, no suffix)
   msbuild.log absolute paths, (line,col), MSBuild's repeated summary
+  srcroot.log main.log from a local MSBuild in C:\\src\\PasClaw (a checkout
+              under a folder named like a repo folder)
+  truncated.json relay JSON whose lines were cut (warning_count 2, 1 line)
 
 Usage: python3 -I src/tests/delphi_warnings_test.py   (exit 0 when all hold)
 """
@@ -177,6 +180,67 @@ def test_inputs(tmp):
                                       'studio/x.pas|W1000|'), out)
 
 
+def test_checkout_root(tmp):
+    """A checkout under C:\\src\\PasClaw keys the same as the relay build."""
+    rc, relay = run(fix('main.log'))
+    rc2, local = run(fix('srcroot.log'))
+    expect('root: C:\\src\\PasClaw log gives the relay\'s keys',
+           rc == 0 and rc2 == 0 and local == relay, local)
+    base = os.path.join(tmp, 'root-baseline.txt')
+    run('--update', base, fix('main.log'))
+    rc, out = run('--check', base, fix('srcroot.log'))
+    expect('root: checks clean against the relay baseline',
+           rc == 0 and 'NEW WARNING' not in out and 'notice' not in out, out)
+    d = os.path.join(tmp, 'desk')
+    os.makedirs(d)
+    with open(os.path.join(d, 'b.log'), 'w') as fh:
+        fh.write('  Embarcadero Delphi for Win64 compiler version 37.0\n'
+                 'C:\\src\\PasClaw\\src\\pkg\\json\\PasClaw.JSON.pas(874): '
+                 'warning W1050: x [C:\\src\\PasClaw\\desktop\\'
+                 'PasclawDesktop.dproj]\n'
+                 'uDesktopMain.pas(88): warning W1000: y '
+                 '[C:\\src\\PasClaw\\desktop\\PasclawDesktop.dproj]\n')
+    rc, out = run(d)
+    expect('root: desktop project and its paths are repo paths',
+           out.splitlines() == [
+               'desktop/PasclawDesktop.dproj|Win64|desktop/uDesktopMain.pas'
+               '|W1000|y|1',
+               'desktop/PasclawDesktop.dproj|Win64|src/pkg/json/'
+               'PasClaw.JSON.pas|W1050|x|1'], out)
+
+
+def test_truncated_json(tmp):
+    """Relay JSON keeps 200 lines; a cut list must not pass or shrink."""
+    base = os.path.join(tmp, 'trunc-baseline.txt')
+    run('--update', base, fix('main.log'))
+    with open(base) as fh:
+        before = fh.read()
+    rc, out = run('--check', base, fix('truncated.json'))
+    expect('truncated: --check refuses (exit 2)', rc == 2, out)
+    expect('truncated: says to use the build.log',
+           'build.log' in out and 'warning_count 2' in out, out)
+    rc, out = run('--update', base, fix('truncated.json'))
+    with open(base) as fh:
+        after = fh.read()
+    expect('truncated: --update refuses and leaves the baseline',
+           rc == 2 and after == before, out)
+
+    # With the full log next to it (in a zip, or as a sidecar), the log
+    # is used and the cut JSON is ignored.
+    zp = os.path.join(tmp, 'both.zip')
+    with zipfile.ZipFile(zp, 'w') as z:
+        z.write(fix('main.log'), 'build.log')
+        z.write(fix('truncated.json'), 'job.json')
+    rc, out = run('--check', base, zp)
+    expect('truncated: a zip with the log uses the log', rc == 0, out)
+    d = os.path.join(tmp, 'side')
+    os.makedirs(d)
+    shutil.copy(fix('main.log'), os.path.join(d, 'build.log'))
+    shutil.copy(fix('truncated.json'), os.path.join(d, 'job.json'))
+    rc, out = run('--check', base, d)
+    expect('truncated: a build.log beside the JSON wins', rc == 0, out)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='delphi-warnings-test-')
     try:
@@ -185,6 +249,8 @@ def main():
         test_msbuild()
         test_gate(tmp)
         test_inputs(tmp)
+        test_checkout_root(tmp)
+        test_truncated_json(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if failures:
