@@ -710,23 +710,30 @@ end;
    layout measures the wrapped text once, not on every tick. *)
 procedure TMiniBar.MeasureReply;
 var
-  TextH, Cap: Single;
+  Layout: TTextLayout;
+  TextH, Cap, W: Single;
 begin
   FReplyH := 0;
   if (FReply = '') or FReplyHidden then
     Exit;
-  { the label sizes itself to its wrapped text at this width: measured as
-    it is drawn, so no line falls off the end }
-  FReplyLabel.AutoSize := False;
-  FReplyLabel.SetBounds(0, 0, BAR_W - 28 - 16, 20);
-  FReplyLabel.Text := FReply;
-  FReplyLabel.AutoSize := True;
-  { and a line to spare: a word too long for a line (a path, a URL) is
-    broken where it is drawn but not always where it is measured, and the
-    line that makes is the reply's last }
-  TextH := FReplyLabel.Height + FONT_SIZE + 6;
-  FReplyLabel.AutoSize := False;
-  FReplyLabel.SetBounds(0, 0, BAR_W - 28 - 16, TextH);
+  { measured by a layout in the label's font at its width, now: a label's
+    own AutoSize settles later, and read at once gave the last height }
+  W := BAR_W - 28 - 16;
+  Layout := TTextLayoutManager.DefaultTextLayout.Create;
+  try
+    Layout.BeginUpdate;
+    Layout.Font.Assign(FReplyLabel.TextSettings.Font);
+    Layout.WordWrap := True;
+    Layout.MaxSize := PointF(W, 100000);
+    Layout.Text := FReply;
+    Layout.EndUpdate;
+    { and a line to spare: a word too long for a line (a path, a URL) is
+      broken where it is drawn but not always where it is measured }
+    TextH := Ceil(Layout.TextHeight) + FONT_SIZE + 6;
+  finally
+    Layout.Free;
+  end;
+  FReplyLabel.SetBounds(0, 0, W, TextH);
   if FExpanded then
     Cap := REPLY_EXPANDED - REPLY_HEAD_H
   else

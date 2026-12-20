@@ -249,8 +249,15 @@ expand/collapse, docking at the top and back at the bottom, back to Studio,
 the tray item, a restart. Not tried on Windows itself, with display scaling,
 on more than one monitor, or next to the computer-use strip.
 
-Once the composer's reply-audio button and computer-use switch land, the bar
-gets them too.
+Trouble with the microphone, Voice or dictation (no microphone, it would
+not start, nothing was heard, the gateway could not write it down) is said
+on the bar's status line, in red, for 8 s or until the next press; cut to
+one line, the whole of it in the line's hint. A reply put away with the x
+or Esc stays away while it streams and comes back with the next one.
+Dictate and Voice are the composer's `mictoolbutton` and `voicetoolbutton`.
+
+Still to come to the bar: the composer's reply-audio button and
+computer-use switch.
 
 ## Gap matrix (operator's assessment, annotated)
 
