@@ -529,7 +529,7 @@ pasclaw doctor          # PASS / WARN / FAIL per check, with the reason
 pasclaw doctor --json   # [{"check","level","reason"}]
 ```
 
-Checks `config.json` (parses, default provider resolves), the workspace (exists, writable), memory (`MEMORY.md`, `SCARS.md`), the profile, `fpc` on PATH, saved sessions (the newest parses) and, on Linux FPC builds, the TLS backend. Exit code 1 when any check FAILs; a WARN never fails. The web UI's Settings › Diagnostics › Check this install and Studio's Settings › Workspace › Check this install run the same checks on the gateway's machine through `GET /v1/doctor`.
+Checks `config.json` (parses, default provider resolves), the workspace (exists, writable), memory (`MEMORY.md`, `SCARS.md`), the profile, `fpc` on PATH, execute_code's language (`code`: what a script with no `lang` runs as, WARN when `execute_code.default_lang` names one that is not installed), saved sessions (the newest parses) and, on Linux FPC builds, the TLS backend. Exit code 1 when any check FAILs; a WARN never fails. The web UI's Settings › Diagnostics › Check this install and Studio's Settings › Workspace › Check this install run the same checks on the gateway's machine through `GET /v1/doctor`.
 
 ## route
 

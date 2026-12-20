@@ -3,7 +3,7 @@ unit PasClaw.Doctor;
   PasClaw.Doctor -- the install diagnostic behind `pasclaw doctor` and the
   gateway's GET /v1/doctor.
 
-  Six checks (seven on Linux FPC builds), each PASS / WARN / FAIL plus a
+  Seven checks (eight on Linux FPC builds), each PASS / WARN / FAIL plus a
   one-line reason:
 
     config      config.json exists, parses, and names a resolvable
@@ -13,6 +13,9 @@ unit PasClaw.Doctor;
                 are present
     profile     the profile this process resolved, and whether it applied
     toolchain   fpc on PATH -- skills may build code
+    code        execute_code's language: what a script with no `lang`
+                runs as, and WARN when execute_code.default_lang names one
+                that is not installed (it then falls back to auto)
     sessions    how many sessions are saved, and whether the newest parses
     tls         (Linux FPC builds only) the TLS backend https uses in this
                 process -- openssl3, openssl10 or curl, with the library's
@@ -66,6 +69,7 @@ uses
   PasClaw.Utils,
   PasClaw.JSON,
   PasClaw.Workspaces,
+  PasClaw.Tools.CodeLang,   { execute_code.default_lang -- what runs here }
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   PasClaw.Session.Store;
 
@@ -251,6 +255,27 @@ begin
     AddResult(Arr, 'toolchain', dlPass, 'fpc at ' + P);
 end;
 
+procedure CheckExecuteCode(var Arr: TDoctorChecks; const Cfg: TConfig);
+var
+  D: string;
+begin
+  D := 'auto';
+  if Cfg <> nil then D := NormalizeCodeLang(Cfg.ExecuteCodeDefaultLang);
+  if D = '' then D := 'auto';
+  if D = 'auto' then
+    AddResult(Arr, 'code', dlPass,
+              'default auto (' + AutoCodeLang + '); languages here: ' + AvailableCodeLangs)
+  else if CodeLangAvailable(D) then
+    AddResult(Arr, 'code', dlPass,
+              'default ' + D + ' (' + CodeLangInterpreter(D) + '); languages here: ' +
+              AvailableCodeLangs)
+  else
+    AddResult(Arr, 'code', dlWarn,
+              'execute_code.default_lang is ' + D + ' but no ' + D + ' interpreter ' +
+              'was found -- scripts without "lang" run as ' + AutoCodeLang +
+              ' (auto). Install it, or set the default to auto.');
+end;
+
 procedure CheckSessions(var Arr: TDoctorChecks);
 var
   Metas: TSessionMetaArray;
@@ -316,6 +341,7 @@ begin
   CheckMemory(Result);
   CheckProfile(Result);
   CheckToolchain(Result);
+  CheckExecuteCode(Result, Cfg);
   CheckSessions(Result);
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}
   CheckTLS(Result);
