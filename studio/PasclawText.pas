@@ -1099,8 +1099,10 @@ function MiniSnapTop(BarTop, BarH, WorkTop, WorkBottom, Reach, Inset: Single;
 (* Pos moved so Pos..Pos+Size lies within Lo..Hi (at Lo when it cannot). *)
 function MiniClampAxis(Pos, Size, Lo, Hi: Single): Single;
 (* Whether a reply the person put away stays away: yes while it is the
-   same reply (NowId = ShownId) however much text it gains as it streams;
-   a new reply (another id) comes back into view. *)
+   same reply however much text it gains as it streams; a new reply comes
+   back into view. An id is "chat|message": the same message in the same
+   chat is the same reply, and so is it in a new chat that has just been
+   given its id (the chat part was ''). *)
 function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
 
 const
@@ -6131,8 +6133,17 @@ begin
 end;
 
 function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
+var
+  P, Q: Integer;
 begin
-  Result := Hidden and (ShownId = NowId);
+  if not Hidden then
+    Exit(False);
+  if ShownId = NowId then
+    Exit(True);
+  P := Pos('|', ShownId);
+  Q := Pos('|', NowId);
+  Result := (P = 1) and (Q > 0) and
+    (Copy(ShownId, P + 1, MaxInt) = Copy(NowId, Q + 1, MaxInt));
 end;
 
 function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,

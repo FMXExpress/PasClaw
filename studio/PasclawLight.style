@@ -2667,6 +2667,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -2740,6 +2751,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -2811,6 +2833,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -2880,6 +2913,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -2951,6 +2995,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3021,6 +3076,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3086,10 +3152,145 @@ object TStyleContainer
     end
   end
   object TLayout
+    StyleName = 'attachtoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        7D00000000000000E7AF4C3FB545D73E010000001950533FB545D73E01000000
+        0C0D593FE8E5DD3E01000000255D5C3FCE5FE93E01000000255D5C3F32A0F63E
+        010000000C0D593F0C0D013F010000007C410A3F9DD84F3F010000009C8C023F
+        0D50563F01000000BCB3F23E909F5B3F01000000A5BDDE3E85415F3F01000000
+        38D2C93EAD19613F010000002E94B43EAD19613F01000000C1A89F3E85415F3F
+        01000000ABB28B3E909F5B3F010000005F9A723E0D50563F01000000CF0E523E
+        4C7C4F3F01000000CCBF363E6859473F01000000C181213EAB263E3F01000000
+        EAF9123E9F2B343F010000004E990B3EE9B5293F010000004E990B3EE4161F3F
+        01000000EAF9123E2DA1143F01000000C181213E22A60A3F01000000CCBF363E
+        6473013F010000008D9D503E097DF33E0100000084BE053F8D9D203E01000000
+        F3550B3F18D90D3E010000009424123F5341FC3D010000007287193F93BFE63D
+        010000001745213F3CD4DB3D010000004F21293F3CD4DB3D01000000F4DE303F
+        93BFE63D01000000D241383F5341FC3D0100000073103F3F18D90D3E01000000
+        E615453FCF0E223E0100000053234A3F99243A3E010000006F114E3F1F5F553E
+        01000000A7C1503F95EA723E01000000121F523F95F0883E01000000121F523F
+        04A9983E01000000A7C1503F4F24A83E010000006F114E3F0AEAB63E01000000
+        54234A3F4D87C43E010000003672453F2BB6CF3E010000009699E93E8080383F
+        01000000F444E03EA8633B3F01000000B2B1D63EEB463D3F01000000B999CC3E
+        BF483E3F010000003D4FC23EEE603E3F010000001426B83EB48E3D3F01000000
+        FF70AE3EC1D83B3F01000000117FA53E044D393F0100000025999D3E3A00363F
+        0100000092FF963E440D323F0100000018E8913E4D942D3F01000000327C8E3E
+        C3B9283F01000000BED78C3E2EA5233F010000001C088D3EF17F1E3F01000000
+        C30B8F3EF473193F010000004AD2923E53AA143F010000009998983E0200103F
+        010000005A59153FE8E58D3E010000004D161B3FB545873E0100000080B6213F
+        B545873E010000007373273FE8E58D3E010000008CC32A3FCE5F993E01000000
+        8CC32A3F32A0A63E010000007373273F181AB23E010000000101C13EFEFF1F3F
+        0100000052C5C03E3630203F01000000D55BC03EFAB5203F010000008E23C03E
+        FB42213F01000000471EC03EBED2213F010000002A4CC03EB060223F01000000
+        C3ABC03E4CE8223F01000000053AC13E4265233F010000006BF2C13E97D3233F
+        0100000016CFC23ECA2F243F0100000002C9C33EEC76243F010000003AD8C43E
+        B8A6243F010000001DF4C53EA9BD243F01000000A313C73E06BB243F01000000
+        A62DC83EE29E243F010000002D39C93E246A243F010000009D99C93E4C4C243F
+        01000000CA8D323FA216AD3E010000006D16353F9A0CA73E010000002BC7363F
+        8A31A13E010000002EEF373FF5D69A3E010000007985383F492E943E01000000
+        7985383F516B8D3E010000002EEF373FA4C2863E010000002BC7363F1068803E
+        010000006D16353FFE19753E010000001AEA323FFEBD6A3E010000001A53303F
+        B30C623E0100000092652D3FBB495B3E0100000047382A3FADA9563E01000000
+        F1E3263F8450543E010000007582233F8450543E010000001F2E203FADA9563E
+        01000000D5001D3FBB495B3E010000004C131A3FB30C623E01000000480E173F
+        3F2F6C3E01000000A0178E3E480E0B3F01000000B379853EBE30103F01000000
+        D3AA7E3E6282153F01000000CE43763EDA471B3F01000000B4FF713E4154213F
+        01000000B4FF713E8B78273F01000000CE43763EF3842D3F01000000D3AA7E3E
+        6A4A333F01000000B379853E0F9C383F01000000FF5E8D3E80503D3F01000000
+        E2C7963E2643413F010000002B6BA13E4B55443F010000001BF6AC3E0D6F463F
+        01000000E90EB93E1380473F010000007D57C53E1380473F010000004B70D13E
+        0D6F463F010000003BFBDC3E4B55443F01000000849EE73E2643413F01000000
+        6FE3F13E30F43C3F01000000F4F2463FE8E5DD3E01000000E7AF4C3FB545D73E}
+    end
+  end
+  object TLayout
     StyleName = 'closetoolbutton'
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3160,6 +3361,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3234,6 +3446,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3299,10 +3522,141 @@ object TStyleContainer
     end
   end
   object TLayout
+    StyleName = 'computertoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        7000000000000000BAC34D3E9A99D93D01000000118F4C3F9A99D93D01000000
+        1466523FF9AFDD3D01000000629A583FA7FCEA3D01000000A96C5E3F085A003E
+        010000009FAF633FA4160F3E01000000573A683F8641213E010000007EE96B3F
+        5E4D363E010000006BA06E3F76964D3E01000000014A703FB067663E01000000
+        CDCC703FBAC37D3E01000000CDCC703F118F183F01000000014A703F14661E3F
+        010000006BA06E3F629A243F010000007EE96B3FA96C2A3F01000000573A683F
+        9FAF2F3F010000009FAF633F573A343F01000000A96C5E3F7EE9373F01000000
+        629A583F6BA03A3F010000001466523F014A3C3F01000000118F4C3FCDCC3C3F
+        01000000BAC34D3ECDCC3C3F01000000B067363E014A3C3F0100000076961D3E
+        6BA03A3F010000005E4D063E7EE9373F010000000C83E23D573A343F01000000
+        482DBE3D9FAF2F3F0100000010B4A03DA96C2A3F01000000A7FC8A3D629A243F
+        01000000F15F7B3D14661E3F010000003333733D118F183F010000003333733D
+        BAC37D3E01000000F15F7B3DB067663E01000000A7FC8A3D76964D3E01000000
+        10B4A03D5E4D363E01000000482DBE3D8641213E010000000C83E23DA4160F3E
+        010000005E4D063E085A003E0100000076961D3EA7FCEA3D01000000B067363E
+        F9AFDD3D01000000BAC34D3E9A99D93D000000002841483EBE12543E01000000
+        90BE403EE715563E01000000A2B2393E165F593E010000002E54333EBED45D3E
+        01000000BED42D3E2E54633E01000000165F293EA2B2693E01000000E715263E
+        90BE703E01000000BE12243E2841783E010000003333233E231E813E01000000
+        3333233EEF70173F01000000BE12243EB6EF193F01000000E715263E5CD01B3F
+        01000000165F293E57931D3F01000000BED42D3EF42A1F3F010000002E54333E
+        D08A203F01000000A2B2393E3AA8213F0100000090BE403E867A223F01000000
+        2841483E50FB223F01000000463C523E3333233F01000000EF704B3F3333233F
+        01000000B6EF4D3F50FB223F010000005CD04F3F867A223F010000005793513F
+        3AA8213F01000000F42A533FD08A203F01000000D08A543FF42A1F3F01000000
+        3AA8553F57931D3F01000000867A563F5CD01B3F0100000050FB563FB6EF193F
+        010000003333573FEF70173F010000003333573F231E813E0100000050FB563F
+        2841783E01000000867A563F90BE703E010000003AA8553FA2B2693E01000000
+        D08A543F2E54633E01000000F42A533FBED45D3E010000005793513F165F593E
+        010000005CD04F3FE715563E01000000B6EF4D3FBE12543E01000000EF704B3F
+        3333533E01000000463C523E3333533E010000002841483EBE12543E00000000
+        3333A33ECB15673F010000006AD4993E6666623F010000006666963E00005C3F
+        010000006AD4993E9A99553F010000003333A33E35EA503F010000000000B03E
+        33334F3F010000000000283F33334F3F0100000066662E3F35EA503F01000000
+        CB15333F9A99553F01000000CDCC343F00005C3F01000000CB15333F6666623F
+        0100000066662E3FCB15673F010000000000283FCDCC683F010000000000B03E
+        CDCC683F010000003333A33ECB15673F000000006AD4E93E9A99353F01000000
+        3333F33E35EA303F010000000000003F33332F3F010000006666063F35EA303F
+        01000000CB150B3F9A99353F01000000CDCC0C3F00003C3F01000000CDCC0C3F
+        00005C3F01000000CB150B3F6666623F010000006666063FCB15673F01000000
+        0000003FCDCC683F010000003333F33ECB15673F010000006AD4E93E6666623F
+        010000006666E63E00005C3F010000006666E63E00003C3F010000006AD4E93E
+        9A99353F}
+    end
+  end
+  object TLayout
     StyleName = 'detailstoolbutton'
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3382,6 +3736,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3454,6 +3819,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3528,6 +3904,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3600,6 +3987,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3696,6 +4094,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3774,6 +4183,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -3841,10 +4261,152 @@ object TStyleContainer
     end
   end
   object TLayout
+    StyleName = 'mictoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        8E00000000000000D898113E542EE53E0100000005A2223E9B07DB3E01000000
+        A2893B3E577FD63E0100000058A3553E6CCCD83E01000000CAF0693E0251E13E
+        010000005301733ED1C4ED3E01000000EE79773E21A9033F0100000015CC813E
+        8FF70E3F01000000DDB08B3E5793193F01000000581E993EF529233F01000000
+        15ACA93ED4702B3F0100000051D9BC3E9127323F01000000E110D23EF519373F
+        01000000BDADE83E85213A3F010000000000003FAF263B3F0100000021A90B3F
+        85213A3F010000008FF7163FF519373F010000005793213F9127323F01000000
+        F5292B3FD4702B3F01000000D470333FF529233F0100000091273A3F5793193F
+        01000000F5193F3F8FF70E3F010000008521423F21A9033F01000000AB3F433F
+        D1C4ED3E01000000CD83453F0251E13E010000002A974A3F6CCCD83E01000000
+        981D513F577FD63E010000007F57573F9B07DB3E01000000CA995B3F542EE53E
+        0100000055C05C3F2F3BF23E0100000035705B3F801F083F01000000DA3F573F
+        96C1173F01000000D568503FA96C263F010000005A20473F9FAE333F01000000
+        9FAE3B3F5A203F3F01000000A96C2E3FD568483F0100000096C11F3FDA3F4F3F
+        01000000801F103F3570533F010000000000003F51D9543F0100000001C1DF3E
+        3570533F01000000D47CC03EDA3F4F3F01000000AF26A33ED568483F01000000
+        C1A2883E5A203F3F01000000967E633E9FAE333F01000000AC5C3E3EA96C263F
+        010000009800233E96C1173F010000002C3F123E801F083F01000000ADFE0C3E
+        2F3BF23E01000000D898113E542EE53E000000006AD4E93E9A99413F01000000
+        3333F33E35EA3C3F010000000000003F33333B3F010000006666063F35EA3C3F
+        01000000CB150B3F9A99413F01000000CDCC0C3F0000483F01000000CDCC0C3F
+        0000683F01000000CB150B3F66666E3F010000006666063FCB15733F01000000
+        0000003FCDCC743F010000003333F33ECB15733F010000006AD4E93E66666E3F
+        010000006666E63E0000683F010000006666E63E0000483F010000006AD4E93E
+        9A99413F000000000000003FEE6A323D01000000572D093F95433F3D01000000
+        4D13123F9D69653D01000000A96C1A3F25DA913D010000007AF8213F891FBC3D
+        010000000F7C283F2F3CF03D01000000BBC42D3F5E4D163E0100000066A9313F
+        CEB2373E01000000C70B343FA34A5B3E01000000CDCC343FBAC37D3E01000000
+        CDCC343F231EE13E01000000C70B343FAF5AF23E0100000066A9313F4D13023F
+        01000000BBC42D3FA96C0A3F010000000F7C283F7AF8113F010000007AF8213F
+        0F7C183F01000000A96C1A3FBBC41D3F010000004D13123F66A9213F01000000
+        572D093FC70B243F010000000000003F51D9243F0100000051A5ED3EC70B243F
+        0100000067D9DB3E66A9213F01000000AF26CB3EBBC41D3F010000000C0FBC3E
+        0F7C183F01000000E207AF3E7AF8113F010000008976A43EA96C0A3F01000000
+        34AD9C3E4D13023F0100000073E8973EAF5AF23E010000006666963E231EE13E
+        010000006666963EBAC37D3E0100000073E8973EA34A5B3E0100000034AD9C3E
+        CEB2373E010000008976A43E5E4D163E01000000E207AF3E2F3CF03D01000000
+        0C0FBC3E891FBC3D01000000AF26CB3E25DA913D0100000067D9DB3E9D69653D
+        0100000051A5ED3E95433F3D010000000000003FEE6A323D000000000E92F63E
+        A70B153E01000000746DED3EFAF1193E0100000051D9E43E21F2213E01000000
+        6018DD3EDFCD2C3E01000000F066D63EBF303A3E0100000010F9D03EA2B2493E
+        01000000FDF8CC3EE8DA5A3E01000000D485CA3E1B246D3E010000009A99C93E
+        231E813E010000009A99C93EDDE1DE3E01000000D485CA3EF26DE93E01000000
+        FDF8CC3E8C92F23E0100000010F9D03EAF26FB3E01000000F066D63ED073013F
+        010000006018DD3E88CC043F0100000051D9E43E7883073F01000000746DED3E
+        8183093F010000000E92F63E16BD0A3F010000000000003FAF260B3F01000000
+        F9B6043F16BD0A3F010000004649093F8183093F0100000057930D3F7883073F
+        01000000D073113F88CC043F0100000088CC143FD073013F010000007883173F
+        AF26FB3E010000008183193F8C92F23E0100000016BD1A3FF26DE93E01000000
+        33331B3FDDE1DE3E0100000033331B3F231E813E0100000016BD1A3F1B246D3E
+        010000008183193FE8DA5A3E010000007883173FA2B2493E0100000088CC143F
+        BF303A3E01000000D073113FDFCD2C3E0100000057930D3F21F2213E01000000
+        4649093FFAF1193E01000000F9B6043FA70B153E010000000000003F4465133E
+        010000000E92F63EA70B153E}
+    end
+  end
+  object TLayout
     StyleName = 'moontoolbutton'
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -3935,6 +4497,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -4007,6 +4580,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -4075,6 +4659,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4146,6 +4741,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -4213,6 +4819,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4285,6 +4902,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4378,6 +5006,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4473,6 +5112,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -4542,10 +5192,401 @@ object TStyleContainer
     end
   end
   object TLayout
+    StyleName = 'speakerofftoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        14000000000000000000883E0000B83E010000000000003F0000303E01000000
+        0000003F0000543F010000000000883E0000243F010000000000C03D0000243F
+        010000000000C03D0000B83E010000000000883E0000B83E00000000A53B733F
+        9DF81D3F010000008FF75F3F30D42E3F010000000000483F2070133F01000000
+        7108303F30D42E3F010000005BC41C3F9DF81D3F01000000E4FD363F0000003F
+        010000005BC41C3FC70EC43E010000007108303FA057A23E010000000000483F
+        C11FD93E010000008FF75F3FA057A23E01000000A53B733FC70EC43E01000000
+        1C02593F0000003F01000000A53B733F9DF81D3F}
+    end
+  end
+  object TLayout
+    StyleName = 'speakerr2toolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        3A000000000000000000883E0000B83E010000000000003F0000303E01000000
+        0000003F0000543F010000000000883E0000243F010000000000C03D0000243F
+        010000000000C03D0000B83E010000000000883E0000B83E000000000000443F
+        0000A03E01000000437A423FAE4EAF3E0100000063243E3FC648BC3E01000000
+        57A7373F87F4C43E010000000000303F0000C83E01000000A958283F87F4C43E
+        010000009DDB213FC648BC3E01000000BD851D3FAE4EAF3E0100000000001C3F
+        0000A03E01000000BD851D3F52B1903E010000009DDB213F3AB7833E01000000
+        A958283FF216763E010000000000303F0000703E0100000057A7373FF216763E
+        0100000063243E3F3AB7833E01000000437A423F52B1903E010000000000443F
+        0000A03E0000000000006C3F0000003F01000000437A6A3F57A7073F01000000
+        6324663F63240E3F0100000057A75F3F437A123F010000000000583F0000143F
+        01000000A958503F437A123F010000009DDB493F63240E3F01000000BD85453F
+        57A7073F010000000000443F0000003F01000000BD85453F52B1F03E01000000
+        9DDB493F3AB7E33E01000000A958503F790BDB3E010000000000583F0000D83E
+        0100000057A75F3F790BDB3E010000006324663F3AB7E33E01000000437A6A3F
+        52B1F03E0100000000006C3F0000003F000000000000443F0000303F01000000
+        437A423F57A7373F0100000063243E3F63243E3F0100000057A7373F437A423F
+        010000000000303F0000443F01000000A958283F437A423F010000009DDB213F
+        63243E3F01000000BD851D3F57A7373F0100000000001C3F0000303F01000000
+        BD851D3FA958283F010000009DDB213F9DDB213F01000000A958283FBD851D3F
+        010000000000303F00001C3F0100000057A7373FBD851D3F0100000063243E3F
+        9DDB213F01000000437A423FA958283F010000000000443F0000303F}
+    end
+  end
+  object TLayout
+    StyleName = 'speakertonestoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        29000000000000000000883E0000B83E010000000000003F0000303E01000000
+        0000003F0000543F010000000000883E0000243F010000000000C03D0000243F
+        010000000000C03D0000B83E010000000000883E0000B83E00000000CB15633F
+        66662A3F0100000066665E3FCB152F3F010000000000583FCDCC303F01000000
+        9A99513FCB152F3F0100000035EA4C3F66662A3F0100000033334B3F0000243F
+        0100000033334B3F3C60443E01000000F9C0703F233B803E01000000250F763F
+        532B883E010000004FAB783F6D59943E010000006FE2773FF281A13E01000000
+        56EA733F4B1EAC3E0100000049D36D3F9F56B13E01000000073F673FDDC4AF3E
+        01000000CDCC643FE2CFAD3E01000000CDCC643F0000243F01000000CB15633F
+        66662A3F000000009A995D3F0000283F01000000BDA65B3FF4CB313F01000000
+        181A563F181A3A3F01000000F4CB4D3FBDA63F3F010000000000443F9A99413F
+        010000000C343A3FBDA63F3F01000000E8E5313F181A3A3F0100000043592C3F
+        F4CB313F0100000066662A3F0000283F0100000043592C3F0C341E3F01000000
+        E8E5313FE8E5153F010000000C343A3F4359103F010000000000443F66660E3F
+        01000000F4CB4D3F4359103F01000000181A563FE8E5153F01000000BDA65B3F
+        0C341E3F010000009A995D3F0000283F}
+    end
+  end
+  object TLayout
+    StyleName = 'speakertoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        45000000000000000000883E0000B83E010000000000003F0000303E01000000
+        0000003F0000543F010000000000883E0000243F010000000000C03D0000243F
+        010000000000C03D0000B83E010000000000883E0000B83E00000000476A1B3F
+        84ACB43E01000000C7EE1B3F7E76A73E0100000008AF1F3F128A9C3E01000000
+        BEA9253F8DD4963E01000000C1442C3F8DDD973E01000000F7BA313F105E9F3E
+        0100000047E4383F2320B03E01000000AA0A3F3F4619C53E010000005740433F
+        86E8DB3E01000000B663453FD5D7F33E01000000B663453F1614063F01000000
+        5740433FBD0B123F01000000AA0A3F3F5D731D3F0100000047E4383FEEEF273F
+        01000000F7BA313FF850303F01000000C1442C3F3911343F01000000BEA9253F
+        B995343F0100000008AF1F3FF7BA313F01000000C7EE1B3FC1442C3F01000000
+        476A1B3FBEA9253F0100000009451E3F08AF1F3F01000000F6F4233F8C07193F
+        01000000A9CF273F1375123F0100000010732A3F494F0B3F010000001CCA2B3F
+        3BCF033F010000001CCA2B3F8A61F83E0100000010732A3F6E61E93E01000000
+        A9CF273FDA15DB3E01000000F6F4233FE7F0CD3E0100000009451E3FF0A1C03E
+        01000000476A1B3F84ACB43E00000000BA46383FF2FA703E01000000B1A1383F
+        EC83563E01000000593F3C3F824E403E01000000AA27423F1B4E343E01000000
+        6BC5483FF7B9353E01000000C6524E3F9630443E0100000063D35A3F35E07B3E
+        010000000D33653F52DE9F3E0100000050506C3FD101C53E0100000066EE6F3F
+        4F1DEC3E0100000066EE6F3F58F1093F0100000050506C3F187F1D3F01000000
+        0D33653FD710303F0100000063D35A3FF307413F01000000C6524E3FDBF34E3F
+        010000006BC5483F8291523F01000000AA27423F79EC523F01000000593F3C3F
+        5FEC4F3F01000000B1A1383F055F4A3F01000000BA46383F44C1433F01000000
+        D4463B3FF2D83D3F01000000CA35463F48AC313F0100000047224E3FDEB6243F
+        010000006C91533FC987163F01000000CC54563F3998073F01000000CC54563F
+        8ECFF03E010000006C91533F6DF0D23E0100000047224E3F4592B63E01000000
+        CA35463F70A79C3E01000000D4463B3F1B4E843E01000000BA46383FF2FA703E}
+    end
+  end
+  object TLayout
     StyleName = 'stoptoolbutton'
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4614,6 +5655,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4722,6 +5774,17 @@ object TStyleContainer
     Height = 24.000000000000000000
     Width = 34.000000000000000000
     object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
       Fill.Color = claBlack
@@ -4793,6 +5856,17 @@ object TStyleContainer
     DesignVisible = False
     Height = 24.000000000000000000
     Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
     object TRectangle
       StyleName = 'hoverwash'
       Align = Contents
@@ -4878,6 +5952,112 @@ object TStyleContainer
         010000009903263FCDF8B33E0100000027B32C3FDD43C43E01000000F3AA313F
         98DAD63E010000001EBA343F1E06EB3E010000008FC2353F0000003F01000000
         52B85E3F0000003F}
+    end
+  end
+  object TLayout
+    StyleName = 'voicetoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 14.000000000000000000
+      Width = 14.000000000000000000
+      Data.Path = {
+        4B00000000000000AA51E73D3333C33E010000006666063E6AD4B93E01000000
+        0000203E6666B63E010000009A99393E6AD4B93E010000002B574C3E3333C33E
+        010000003333533E0000D03E010000003333533E0000183F010000002B574C3E
+        66661E3F010000009A99393ECB15233F010000000000203ECDCC243F01000000
+        6666063ECB15233F01000000AA51E73D66661E3F010000009A99D93D0000183F
+        010000009A99D93D0000D03E01000000AA51E73D3333C33E000000006AD4993E
+        6666663E010000003333A33ED5A8533E010000000000B03ECDCC4C3E01000000
+        CDCCBC3ED5A8533E01000000962BC63E6666663E010000009A99C93E0000803E
+        010000009A99C93E0000403F01000000962BC63E6666463F01000000CDCCBC3E
+        CB154B3F010000000000B03ECDCC4C3F010000003333A33ECB154B3F01000000
+        6AD4993E6666463F010000006666963E0000403F010000006666963E0000803E
+        010000006AD4993E6666663E000000006AD4F93E6666063E010000009A99013F
+        AA51E73D010000000000083F9A99D93D0100000066660E3FAA51E73D01000000
+        CB15133F6666063E01000000CDCC143F0000203E01000000CDCC143F0000583F
+        01000000CB15133F66665E3F0100000066660E3FCB15633F010000000000083F
+        CDCC643F010000009A99013FCB15633F010000006AD4F93E66665E3F01000000
+        6666F63E0000583F010000006666F63E0000203E010000006AD4F93E6666063E
+        0000000035EA2C3F3333933E010000009A99313F6AD4893E010000000000383F
+        6666863E0100000066663E3F6AD4893E01000000CB15433F3333933E01000000
+        CDCC443F0000A03E01000000CDCC443F0000303F01000000CB15433F6666363F
+        0100000066663E3FCB153B3F010000000000383FCDCC3C3F010000009A99313F
+        CB153B3F0100000035EA2C3F6666363F0100000033332B3F0000303F01000000
+        33332B3F0000A03E0100000035EA2C3F3333933E0000000035EA543FCDCCCC3E
+        010000009A99593F046EC33E010000000000603F0000C03E010000006666663F
+        046EC33E01000000CB156B3FCDCCCC3E01000000CDCC6C3F9A99D93E01000000
+        CDCC6C3F3333133F01000000CB156B3F9A99193F010000006666663FFE481E3F
+        010000000000603F0000203F010000009A99593FFE481E3F0100000035EA543F
+        9A99193F010000003333533F3333133F010000003333533F9A99D93E01000000
+        35EA543FCDCCCC3E}
     end
   end
   object TLayout

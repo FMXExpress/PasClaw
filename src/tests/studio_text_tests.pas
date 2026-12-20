@@ -1647,10 +1647,15 @@ begin
   Check(MiniClampAxis(100, 2000, 0, 1600) = 0, 'too wide: at the start');
   Check(MiniClampAxis(500, 640, 0, 1600) = 500, 'on screen: unchanged');
   { a reply put away stays away while it streams; the next one comes back }
-  Check(MiniReplyStaysHidden(True, '3:4', '3:4'), 'the same reply, more text: still away');
-  Check(not MiniReplyStaysHidden(True, '3:4', '3:6'), 'a new reply: back in view');
-  Check(not MiniReplyStaysHidden(True, '3:4', '4:4'), 'another chat: back in view');
-  Check(not MiniReplyStaysHidden(False, '3:4', '3:4'), 'not put away: shown');
+  Check(MiniReplyStaysHidden(True, 'abc|3:4', 'abc|3:4'), 'the same reply, more text: still away');
+  Check(not MiniReplyStaysHidden(True, 'abc|3:4', 'abc|3:6'), 'a new reply: back in view');
+  Check(not MiniReplyStaysHidden(True, 'abc|3:4', 'abc|4:4'), 'a new chat: back in view');
+  Check(not MiniReplyStaysHidden(True, 'abc|3:4', 'xyz|3:4'), 'another chat, the same place: back in view');
+  Check(MiniReplyStaysHidden(True, '|3:4', 'xyz|3:4'), 'a new chat given its id while it streams: still away');
+  Check(not MiniReplyStaysHidden(True, '|3:4', 'xyz|3:6'), 'and its next reply: back in view');
+  Check(not MiniReplyStaysHidden(True, 'abc|3:4', '|3:4'), 'from a chat to a new one: back in view');
+  Check(not MiniReplyStaysHidden(False, 'abc|3:4', 'abc|3:4'), 'not put away: shown');
+  Check(not MiniReplyStaysHidden(True, '|3:4', '3:4'), 'an id with no chat part is not the same reply');
   { notices: for 8 s, until the next action }
   Check(MiniNoticeShows('no microphone', 1000, 900, 1000), 'just came: shows');
   Check(MiniNoticeShows('no microphone', 1000, 1000, 8999), 'the action that caused it, same ms: shows');

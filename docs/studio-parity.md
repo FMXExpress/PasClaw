@@ -52,8 +52,9 @@ All three are added by the first parity PR (see below).
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
-| `pc.autoread` (Read aloud) | `[voice] read_aloud`         | ✅ |
-| `pasclaw.sounds.v1` (Sounds) | `[voice] sounds` (off/tones/r2) | ✅ |
+| `pc.autoread` (Reply audio: Read aloud) | `[voice] read_aloud` | ✅ |
+| `pasclaw.sounds.v1` (Reply audio: Tones, R2) | `[voice] sounds` (off/tones/r2) | ✅ (written with `read_aloud`, never both on) |
+| `pasclaw.cu.control.ok` (asked once about mouse and keyboard) | `[computer] control_confirmed` | ✅ |
 | (speak on this device — web: the browser's own voice) | `[voice] local_speak/local_engine/local_voice` | studio-only, see below |
 
 ## Global hotkey and tray icon (Studio-only, Windows)
@@ -88,22 +89,52 @@ this platform yet". Exercised under Wine, not on Windows; see the
 
 ## Voice in the composer
 
-The message box's bar has the web UI's voice controls in its order:
-Build, Attach, **Mic** (dictate), **Voice**, **Sounds**, **Read aloud**, the
-model, Send -- caption buttons (`noicon`), the on ones in the accent. The bar
-is sized from the chat column: the model box narrows first, then the voice
-buttons, then Read aloud, Sounds and Voice are left out
-(`ApplyComposerBarWidths`). Built with Delphi for Win64 and run under Wine
-(not Windows) with a WAV as the microphone; see the changelog for what that
-covered.
+The message box's bar is the web UI's, in its order: **Build**, **Attach**,
+**Reply audio** on the left; then **Computer use**, the model, **Dictate**,
+**Voice** and **Send** on the right. Attach, Reply audio, Computer use,
+Dictate and Voice are icons from the style books (below), named by their
+hints; what they are doing shows in their colour.
 
+The bar is fitted to its own width (`ApplyComposerBarWidths`, which asks
+`VoiceBarFit` in `PasClaw.Client.Voice`; `make test-client-voice` sweeps every
+width from 0 to 1200 and checks the order things give way in). The icon
+buttons never shrink. What gives way, in turn, as on the web: the model box
+narrows (to 64 px), Reply audio drops its label, the gaps tighten and its
+caret goes, Send and Build show their sign alone (an arrow, the mode's
+initial), and the model box is left out. Only if even that does not fit are
+Computer use, Reply audio and Attach left out; nothing is ever under or past
+Send. Built with Delphi and run under Wine (not Windows); see the
+changelog for what that covered.
+
+- **Reply audio** -- one button for how a finished reply is heard, from its
+  menu: **Off**, **Tones**, **R2** or **Read aloud**, one at a time, the
+  current one checked, with "Volume and which events sound: Settings ›
+  Voice" at the foot. Its glyph names the mode (a speaker with a cross, a
+  note, beeps, waves); not Off it is in the accent and, with room, labelled
+  "Tones", "R2" or "Read aloud" with a caret. Leaving Read aloud stops a
+  reading; leaving Tones or R2 cancels a sound still on its way
+  (`SoundsCancel`). Kept in `[voice] read_aloud` and `[voice] sounds`,
+  always written agreeing; an older ini with both on reads as Read aloud.
+- **Computer use** -- beside the model box: **Off**, **See the screen**, **See
+  and use mouse and keyboard**, **Computer use settings…** (Settings › Tools
+  & safety). It is *This computer* (below, and
+  [Computer use](./computer-use.md#from-studio-on-your-own-computer)): the
+  same `[computer] use/control`, applied the same way, and the Settings
+  switches follow it both ways; the `screen_*` tools come and go with it.
+  In the accent while looking, amber with mouse and keyboard; the first
+  time mouse and keyboard is picked it asks, naming the risk. Greyed out on
+  macOS and Linux. (The web UI's button switches the gateway's own
+  `computer_use`; Studio's switches the computer Studio runs on.)
+- **Dictate** -- a microphone: red while it records, amber while it is
+  written down.
 - **Voice** -- the hands-free conversation (web: `voiceOn/voiceOff/voiceToggle`).
   The microphone stays open; a pause of 900 ms after at least 250 ms of speech
   ends a message (the web's `VOICE_END_MS`/`VOICE_MIN_MS`, a minute at most);
   it is written down by `POST /v1/stt` and sent; the reply's last words are
   read aloud; then it listens again. Pressed while it reads: stops reading and
-  listens. Pressed otherwise: ends. The phases show on the button (Listening,
-  Hearing you, Writing, Thinking, Speaking). Failures are said in the
+  listens. Pressed otherwise: ends. The phases show in the button's colour
+  (listening and speaking in the accent, hearing you in green, writing it
+  down and thinking in amber) and its hint says them in words. Failures are said in the
   composer's status ("The reply was not read aloud: ...", "Voice conversation
   ended: ...", the chat changed while writing it down). The ear, the WAV and
   `lastSaid` are `PasClaw.Client.Voice` (`make test-client-voice`). FMX's
@@ -112,22 +143,40 @@ covered.
   capture). `PASCLAW_STUDIO_VOICE_WAV=<file.wav>` plays a WAV as the
   microphone, looped with 4 s between, for testing without one.
   Not ported: the Gemini Live mode, and reading a long reply piece by piece.
-- **Read aloud** -- each reply of the open chat read out when it finishes,
-  what it said after its last tool line, through that reply's own Speak
-  (so it shows Stop); only if that chat is still open and no queued message
-  goes next; quiet during a voice conversation; a new message stops it.
-- **Sounds** -- Off, then the style `GET /v1/sounds` picks, then the other,
-  then Off. On a turn's end `POST /v1/sounds/classify` (`failed`, `asking`)
-  and then `GET /v1/sounds/<kind>?style=...` at the setting's volume; also
-  when the stream announces a question card (`: pasclaw-ask`). Never during
-  a voice conversation; a stopped turn plays nothing. Studio draws no
-  question cards itself yet, so the cue is the only sign of one.
+- **Read aloud** (a Reply audio mode) -- each reply of the open chat read
+  out when it finishes, what it said after its last tool line, through that
+  reply's own Speak (so it shows Stop); only if that chat is still open and
+  no queued message goes next; quiet during a voice conversation; a new
+  message stops it.
+- **Tones** and **R2** (Reply audio modes) -- on a turn's end
+  `POST /v1/sounds/classify` (`failed`, `asking`) and then
+  `GET /v1/sounds/<kind>?style=...` at the setting's volume; also when the
+  stream announces a question card (`: pasclaw-ask`). Never during a voice
+  conversation; a stopped turn plays nothing. Studio draws no question cards
+  itself yet, so the cue is the only sign of one.
 - **Settings › Voice › This device** -- *Speak on this device*: Speak, Read
   aloud and Voice read with this computer's Windows voices
   (`PasClaw.TTS.Windows`, synthesised on a background thread) and the gateway
   is not asked. Kept in Studio's ini, never in the gateway's config; off by
   default. Other local engines join `LocalVoiceEngines`/`LocalSpeak` in
   `PasClaw.Client.Voice`.
+
+### Icons from the style books
+
+Studio's icon buttons are `TButton.StyleLookup`s into the bundled
+`PasclawDark.style` / `PasclawLight.style`, generated by
+`scripts/gen-studio-icons.py` (`make lint-studio` checks the books are up to
+date). The composer's are the web UI's own `<symbol>`s, ported from their
+SVG path text: `attachtoolbutton` (paperclip), `mictoolbutton`,
+`voicetoolbutton` (waveform), `speakerofftoolbutton`,
+`speakertonestoolbutton`, `speakerr2toolbutton`, `speakertoolbutton` (read
+aloud), `computertoolbutton` (monitor), drawn at 14 px. Each style has a
+`tintwash` the code colours for a state (`SetIconTint`). These names exist
+only in Pasclaw's books (`PASCLAW_ONLY_LOOKUPS`), so with another style a
+button keeps a caption instead of going blank. Still words where the web has
+an icon: Build (the mode), Send (the web has an arrow beside the word),
+Clear and Send to background in the composer; Jobs, Context and Params in
+the chat header; most Settings and tab buttons.
 
 ## The mini bar (Studio-only)
 

@@ -140,7 +140,8 @@ type
     function NewGlyphButton(const Glyph, HintText: string;
       out Path: TPath): TButton;
     procedure SetIcon(Button: TButton; const Lookup, Caption, HintText: string);
-    procedure SetGlyphIcon(Button: TButton; Own: TPath; const HintText: string);
+    procedure SetGlyphIcon(Button: TButton; Own: TPath;
+      const Lookup, HintText: string);
     function IconColor(Button: TButton): TAlphaColor;
     procedure PaintIcon(Button: TButton);
     procedure IconStyleApplied(Sender: TObject);
@@ -487,20 +488,19 @@ begin
   end;
 end;
 
-(* Dictate and Voice have no lookup of their own in the style books: they
-   borrow an icon button's (its flat face, hover wash and focus ring) and
-   draw their own glyph in it (IconStyleApplied). With no style book, the
-   plain button shows the glyph as a path of its own. *)
+(* Dictate and Voice: the composer's icons from the style books
+   (mictoolbutton, voicetoolbutton). With a style that has none, the plain
+   button shows the glyph as a path of its own. *)
 procedure TMiniBar.SetGlyphIcon(Button: TButton; Own: TPath;
-  const HintText: string);
+  const Lookup, HintText: string);
 begin
   Button.Hint := HintText;
   Button.ShowHint := True;
   Button.Text := '';
-  if HasLookup('stoptoolbutton') then
+  if HasLookup(Lookup) then
   begin
-    if Button.StyleLookup <> 'stoptoolbutton' then
-      Button.StyleLookup := 'stoptoolbutton';
+    if Button.StyleLookup <> Lookup then
+      Button.StyleLookup := Lookup;
     Own.Visible := False;
   end
   else
@@ -534,8 +534,8 @@ begin
   end;
 end;
 
-{ the glyph in the style's icon: ours for Dictate and Voice, bigger than
-  the style's 8 px on the bar, in the colour the state says }
+{ the glyph in the style's icon: bigger than the style's 8 px on the bar,
+  in the colour the state says }
 procedure TMiniBar.PaintIcon(Button: TButton);
 var
   Obj: TFmxObject;
@@ -546,10 +546,6 @@ begin
   if not (Obj is TPath) then
     Exit;
   P := TPath(Obj);
-  if Button = FMicButton then
-    P.Data.Data := GLYPH_MIC
-  else if Button = FVoiceButton then
-    P.Data.Data := GLYPH_VOICE;
   if (Button = FReplySizeButton) or (Button = FReplyHideButton) then
     Size := 9
   else
@@ -606,9 +602,9 @@ begin
     SetIcon(FSendButton, 'stoptoolbutton', 'Stop', 'Stop the running turn')
   else
     SetIcon(FSendButton, 'arrowuptoolbutton', 'Send', 'Send (Enter)');
-  SetGlyphIcon(FMicButton, FMicPath, 'Dictate: speak, and the words go ' +
+  SetGlyphIcon(FMicButton, FMicPath, 'mictoolbutton', 'Dictate: speak, and the words go ' +
     'in the box; press again to stop');
-  SetGlyphIcon(FVoiceButton, FVoicePath, 'Voice: talk with PasClaw, ' +
+  SetGlyphIcon(FVoiceButton, FVoicePath, 'voicetoolbutton', 'Voice: talk with PasClaw, ' +
     'hands free; press again to end');
   FMicPath.Fill.Color := IconColor(FMicButton);
   FVoicePath.Fill.Color := IconColor(FVoiceButton);
