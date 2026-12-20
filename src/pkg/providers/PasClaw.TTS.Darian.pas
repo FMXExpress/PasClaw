@@ -177,7 +177,6 @@ const
   TMax = 640;          { phones in a phrase }
   FMax = 2400;         { frames in a phrase (25.6 s) }
   NLabels = 126;
-  Stride = FMax - 96;  { speech.h stride with these sizes; see Decode }
   PiF: Single = 3.14159265358979323846;
 
 type
@@ -1666,7 +1665,7 @@ procedure TPhrase.Decode(Total: Integer);
 var
   F, I, J, K, Q, C: Integer;
   P, X, A: PF;
-  Angle, Floor_, Carry, Hi, Gain: Double;
+  Angle, Floor_, Hi, Gain: Double;
   Partial: array[0..12] of Double;
   Pf32: Single;
 begin
@@ -1696,8 +1695,9 @@ begin
     for J := 79 downto 0 do X^[I * 85 + J] := X^[I * 80 + J] + 0.54 * P^[I * 5 + 4];
     for J := 0 to 4 do X^[I * 85 + 80 + J] := P^[I * 5 + J];
   end;
+  { The nasal-ending fix. speech.h also keeps a carried floor for the
+    streaming runtime; a whole phrase never needs it. }
   Floor_ := 1e9;
-  Carry := Floor_;
   J := N - 1;
   K := Total;
   while (J > 0) and (T[J] < 17) do
@@ -1710,7 +1710,6 @@ begin
     I := Max(0, K - BoundI(L[J], 0, 18));
     while (I < K) and (I < F) do
     begin
-      if I = Stride then Carry := Floor_;
       A := At(X, 85 * I);
       Hi := 0;
       for Q := 40 to 79 do Hi := Hi + A^[Q] / 40.0;
@@ -1720,7 +1719,6 @@ begin
       Inc(I);
     end;
   end;
-  if Carry < 0 then Floor_ := Carry;   { Carry is the streaming runtime's; unused when the phrase is whole }
 end;
 
 function TPhrase.Plan(Speed: Double): Integer;

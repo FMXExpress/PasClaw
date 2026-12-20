@@ -113,11 +113,11 @@ type
     FTmSelEnabled, FTmPaused: Boolean;
     FTmSeq: Integer;
     FVoTtsEngine, FVoRModel, FVoRVia, FVoRVoice, FVoGVoice, FVoSVoice,
-      FVoTWyVoice, FVoWinVoice: TComboBox;
+      FVoTWyVoice, FVoWinVoice, FVoDVoice: TComboBox;
     FVoRKey, FVoOBase, FVoOKey, FVoOModel, FVoOVoice, FVoTWy: TEdit;
     FVoRModelRow, FVoRViaRow, FVoRKeyRow, FVoRVoiceRow, FVoGVoiceRow,
       FVoOBaseRow, FVoOKeyRow, FVoOModelRow, FVoOVoiceRow, FVoSVoiceRow,
-      FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow: TLayout;
+      FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow, FVoDVoiceRow: TLayout;
     FVoSGetBtn, FVoTestBtn: TButton;
     FVoTtsHint, FVoTtsStatus: TLabel;
     FVoSttEngine, FVoWModel, FVoSModel: TComboBox;
@@ -28129,6 +28129,9 @@ begin
   FVoWinVoice := NewCombo;
   FVoWinVoiceRow := AddFormRow(Card, 'Windows voice', FVoWinVoice, 360);
 
+  FVoDVoice := NewCombo;
+  FVoDVoiceRow := AddFormRow(Card, 'Darian voice', FVoDVoice, 360);
+
   FVoTtsHint := VoNoteLabel(Card);
   FVoTtsStatus := VoNoteLabel(Card);
   StyleLabel(FVoTtsStatus, UI_CHROME_TEXT, TXT_BODY, False);
@@ -30350,8 +30353,9 @@ procedure TMasterDetailForm.VoTtsFill(Full: Boolean);
   the lists only, each keeping what is picked (a download moved on). }
 var
   St: TJSONObject;
-  Names: TArray<string>;
+  Names, Labels: TArray<string>;
   Keep: string;
+  I: Integer;
 begin
   St := VoParse(FVoTtsJson);
   FVoFilling := True;
@@ -30382,6 +30386,16 @@ begin
     Names := VoStrings(VoArr(St, 'windows_voices'));
     if Full then Keep := VoStr(St, 'windows_voice') else Keep := VoValue(FVoWinVoice);
     VoFill(FVoWinVoice, Names, Names, Keep);
+    Names := VoStrings(VoArr(St, 'darian_voices'));
+    SetLength(Labels, Length(Names));
+    for I := 0 to High(Names) do
+      if Names[I] = 'clear' then Labels[I] := 'Clear (the best sounding)'
+      else if Names[I] = 'nano' then Labels[I] := 'Nano'
+      else if Names[I] = 'pico' then Labels[I] := 'Pico (the smallest and fastest)'
+      else Labels[I] := Names[I];
+    if Full then Keep := IfThen(VoStr(St, 'darian_voice') <> '', VoStr(St, 'darian_voice'), 'clear')
+    else Keep := VoValue(FVoDVoice);
+    VoFill(FVoDVoice, Names, Labels, Keep);
     if Full or (FVoSVoice.ItemIndex < 0) then
     begin
       { the voice the user chose (sherpa_voice_setting), even one not yet
@@ -30437,7 +30451,7 @@ procedure TMasterDetailForm.VoTtsPaint;
 var
   St, Sh, Sit: TJSONObject;
   Eng, RVia, Hint, Line: string;
-  Off, Local, Win, RepRows: Boolean;
+  Off, Local, Win, Dar, RepRows: Boolean;
 begin
   if FVoTtsEngine = nil then
     Exit;
@@ -30451,6 +30465,10 @@ begin
     Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
       (Trim(FVoRKey.Text) = '') and VoBool(St, 'windows_available') and
       (VoStr(St, 'engine') = 'windows'));
+    { the voice built in: chosen, or what Automatic resolves to with
+      nothing set up }
+    Dar := (Eng = 'darian') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
+      (Trim(FVoRKey.Text) = '') and (VoStr(St, 'engine') = 'darian'));
     RVia := VoValue(FVoRVia);
     RepRows := not (Off or (Eng = 'windows') or Local or Win);
     FVoRModelRow.Visible := RepRows;
@@ -30466,6 +30484,7 @@ begin
     FVoTWyRow.Visible := Eng = 'wyoming';
     FVoTWyVoiceRow.Visible := Eng = 'wyoming';
     FVoWinVoiceRow.Visible := Win and VoBool(St, 'windows_available');
+    FVoDVoiceRow.Visible := Dar and not VoFalse(St, 'darian_available');
     FVoTestBtn.Visible := not Off;
 
     Sh := VoObj(St, 'sherpa');
@@ -30493,6 +30512,9 @@ begin
       Hint := 'This PasClaw machine has no Windows voices: they are only there when PasClaw runs on Windows.'
     else if Win then
       Hint := 'Spoken by Windows on the PasClaw machine: no key, and nothing is sent anywhere.'
+    else if Dar then
+      Hint := 'Spoken by the Darian voice built into PasClaw: English only, no key, ' +
+        'nothing to download, and nothing is sent anywhere.'
     else if Eng = 'gemini' then
     begin
       if VoBool(St, 'has_gemini') then
@@ -30648,6 +30670,10 @@ begin
       end;
       if FVoWinVoiceRow.Visible and (WVoice <> '') and (WVoice <> VoStr(St, 'windows_voice')) then
         B.AddPair('windows_voice', WVoice);
+      if FVoDVoiceRow.Visible and (VoValue(FVoDVoice) <> '') and
+         (VoValue(FVoDVoice) <> IfThen(VoStr(St, 'darian_voice_setting') <> '',
+           VoStr(St, 'darian_voice_setting'), 'clear')) then
+        B.AddPair('darian_voice', VoValue(FVoDVoice));
     end;
     if B.Count > 0 then
       Result := B.ToJSON;
