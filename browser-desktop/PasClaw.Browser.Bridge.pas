@@ -265,10 +265,12 @@ begin
             (* Not Chr(): on FPC `string` is UTF-8 bytes here, so Chr(233)
                for é would emit one byte where two are needed and the
                result is a broken sequence. Go through UnicodeString and
-               UTF8Encode, which is right on both compilers -- Delphi
-               converts the UTF-8 back to UTF-16 on assignment, FPC keeps
-               the bytes -- and which also handles a surrogate pair
-               (😀) when both halves are present. *)
+               UTF8Encode, which is right on both compilers -- FPC keeps
+               the bytes, Delphi converts the UTF-8 back to UTF-16 (said
+               with UTF8ToString, which is what the implicit cast did, so
+               a lone surrogate still becomes U+FFFD) -- and which also
+               handles a surrogate pair (😀) when both halves are
+               present. *)
             W := UnicodeString(WideChar(StrToIntDef('$' + Copy(T, i + 1, 4), Ord('?'))));
             Inc(i, 4);
             if (Word(W[1]) >= $D800) and (Word(W[1]) <= $DBFF) and
@@ -277,7 +279,11 @@ begin
               W := W + UnicodeString(WideChar(StrToIntDef('$' + Copy(T, i + 3, 4), Ord('?'))));
               Inc(i, 6);
             end;
+            {$IFDEF FPC}
             Result := Result + UTF8Encode(W);
+            {$ELSE}
+            Result := Result + UTF8ToString(UTF8Encode(W));
+            {$ENDIF}
           end;
       else
         Result := Result + '\' + T[i];

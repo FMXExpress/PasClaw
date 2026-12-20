@@ -6,7 +6,7 @@
 
     {"port": 8088, "bind": "127.0.0.1", "pid": 4242,
      "token_hash": "<sha256 hex of gateway.token, or ''>",
-     "started_at": "2026-10-17T12:00:00Z", "version": "0.1.6"}
+     "started_at": "2026-10-17T12:00:00Z", "version": "0.1.7"}
 
   `pasclaw status`, `pasclaw agent --attach` and `pasclaw tui --attach`
   read it. A file whose pid is no longer alive is stale (the gateway was
