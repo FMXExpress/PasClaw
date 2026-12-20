@@ -18659,7 +18659,12 @@ async function obVoiceSave() {
   const r = await gwFetch("/v1/tts/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ("The gateway answered " + r.status + "."));
-  ob.tts = j; $("#ob-tts-key").value = ""; $("#ob-tts-okey").value = ""; obVoicePaint();
+  ob.tts = j; $("#ob-tts-key").value = ""; $("#ob-tts-okey").value = "";
+  /* the engine as saved: on Automatic the gateway chooses one when the
+     save brings what it needs (a Replicate key, say), and a later Save
+     must not send Automatic back over it */
+  $("#ob-tts-engine").value = j.setting || "auto";
+  obVoicePaint();
   return j;
 }
 async function obSaveVoice() {

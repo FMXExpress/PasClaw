@@ -325,7 +325,7 @@ async function startGateway(cfg, tag) {
     await next();
     await atStep("Safety and background work");
     c = disk(A);
-    if (!c.tts || c.tts.replicate_api_key !== RKEY || c.tts.voice !== "Calm_Woman" || "engine" in c.tts) fail("tts in config.json: " + JSON.stringify(c.tts));
+    if (!c.tts || c.tts.replicate_api_key !== RKEY || c.tts.voice !== "Calm_Woman" || c.tts.engine !== "replicate") fail("a key saved on Automatic chooses Replicate, and Save keeps it -- tts in config.json: " + JSON.stringify(c.tts));
     if (c.profile !== "low-token" || !raw(A).includes("${OB_SECRET}")) fail("the voice save lost the profile or a ${VAR} marker");
     ok("Voice: Off hides the key; no key plays the built-in voice without a call; a key and a voice are saved and the test plays through Replicate");
 
