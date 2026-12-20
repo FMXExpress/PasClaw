@@ -32,9 +32,13 @@ if not errorlevel 1 (
   exit /b 0
 )
 
-where dcc64.exe >nul 2>nul
+rem Without MSBuild: dcc32 for 32-bit Windows, dcc64 otherwise.
+set "DCC=dcc64.exe"
+if /i "%PLATFORM%"=="Win32" set "DCC=dcc32.exe"
+
+where %DCC% >nul 2>nul
 if errorlevel 1 (
-  echo ERROR: Neither msbuild.exe nor dcc64.exe was found on PATH.
+  echo ERROR: Neither msbuild.exe nor %DCC% was found on PATH.
   echo Open a RAD Studio command prompt, or run rsvars.bat before this script.
   exit /b 1
 )
@@ -42,16 +46,16 @@ if errorlevel 1 (
 if not exist "build\delphi\%PLATFORM%\%CONFIG%" mkdir "build\delphi\%PLATFORM%\%CONFIG%" || exit /b 1
 if not exist "build\delphi\%PLATFORM%\%CONFIG%\dcu" mkdir "build\delphi\%PLATFORM%\%CONFIG%\dcu" || exit /b 1
 
-set "UNIT_PATH=src\cmd;src\pkg\cliui;src\pkg\utils;src\pkg\logger;src\pkg\config;src\pkg\json;src\pkg\providers;src\pkg\stream;src\pkg\tokenizer;src\pkg\tools;src\pkg\mcp;src\pkg\gateway;src\pkg\channels;src\pkg\crypto;src\pkg\net;src\pkg\search;src\pkg\cron;src\pkg\skills;src\pkg\checkpoints;src\pkg\condense;src\pkg\session;src\pkg\identity;src\pkg\agent;src\pkg\memory;src\pkg\memory\localvector;src\pkg\kb;src\pkg\updater;src\pkg\membench;src\pkg\tui;src\pkg\platform;src\pkg\hashline;src\pkg\component;src\pkg\markdown;src\pkg\shell;src\pkg\vendor\dmvcframework"
+set "UNIT_PATH=src\cmd;src\pkg\cliui;src\pkg\utils;src\pkg\logger;src\pkg\config;src\pkg\json;src\pkg\providers;src\pkg\stream;src\pkg\tokenizer;src\pkg\tools;src\pkg\db;src\pkg\mcp;src\pkg\workflow;src\pkg\gateway;src\pkg\channels;src\pkg\crypto;src\pkg\net;src\pkg\search;src\pkg\cron;src\pkg\skills;src\pkg\checkpoints;src\pkg\condense;src\pkg\session;src\pkg\identity;src\pkg\agent;src\pkg\memory;src\pkg\memory\localvector;src\pkg\kb;src\pkg\updater;src\pkg\membench;src\pkg\tui;src\pkg\platform;src\pkg\hashline;src\pkg\component;src\pkg\markdown;src\pkg\projects;src\pkg\acp;src\pkg\bridge;src\pkg\shell;src\pkg\otel;src\pkg\vendor\dmvcframework;src\pkg\vendor\zpaq"
 
-echo Building %DPR% with dcc64.exe...
+echo Building %DPR% with %DCC%...
 rem -DPASCLAW_NETHTTP routes outbound HTTP through System.Net.HttpClient
 rem so the Delphi build uses SChannel for TLS instead of needing the
 rem OpenSSL DLLs shipped alongside pasclaw.exe. The .dproj path picks
-rem this up via DCC_Define; the direct-dcc64 path needs it explicitly.
-dcc64.exe -B -CC -E"build\delphi\%PLATFORM%\%CONFIG%" -N0"build\delphi\%PLATFORM%\%CONFIG%\dcu" -U"%UNIT_PATH%" -NSSystem;System.Net;System.Win;Xml;Data;Datasnap;Web;Soap;Winapi -DPASCLAW_NETHTTP "%DPR%"
+rem this up via DCC_Define; the direct-dcc path needs it explicitly.
+%DCC% -B -CC -E"build\delphi\%PLATFORM%\%CONFIG%" -N0"build\delphi\%PLATFORM%\%CONFIG%\dcu" -U"%UNIT_PATH%" -NSSystem;System.Net;System.Win;Xml;Data;Datasnap;Web;Soap;Winapi -DPASCLAW_NETHTTP "%DPR%"
 if errorlevel 1 (
-  echo ERROR: Delphi dcc64 build failed.
+  echo ERROR: Delphi %DCC% build failed.
   exit /b 1
 )
 
