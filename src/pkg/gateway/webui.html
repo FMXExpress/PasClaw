@@ -588,10 +588,13 @@
   /* Send to background, on the line of a command that is running: there
      when the line is pointed at or the button has the keyboard; always on
      a screen with no pointer to hover with */
-  .run-status .rs-bg{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
-  .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled]{opacity:1}
-  .run-status .rs-bg[hidden]{display:none}
-  @media(hover:none){.run-status .rs-bg{opacity:1}}
+  .run-status .rs-bg,.run-status .rs-stop{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
+  .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled],
+  .run-status:hover .rs-stop,.run-status .rs-stop:focus-visible,.run-status .rs-stop[disabled]{opacity:1}
+  .run-status .rs-bg[hidden],.run-status .rs-stop[hidden]{display:none}
+  @media(hover:none){.run-status .rs-bg,.run-status .rs-stop{opacity:1}}
+  /* a command that has kept the turn waiting a while shows them unasked */
+  .run-status.rs-long .rs-bg,.run-status.rs-long .rs-stop{opacity:1}
   /* The turn's checklist (todo_write), pinned between its reply and the
      status line until every item is done (see paintRunTasks). */
   .run-tasks{margin:.6rem 0 .1rem;padding:.5rem .75rem .55rem;max-width:36rem;
@@ -7505,11 +7508,14 @@ function runOpenSpawn(run) {
   const open = pairToolDetails(run.tools).filter(p => p.name === "spawn" && p.result === undefined && p.err === undefined);
   return open.length ? open[open.length - 1] : null;
 }
-/* The shell command the turn is waiting on, if that is what it is doing. */
+/* The shell command -- a shell_exec, or an execute_code script -- the turn
+   is waiting on, if that is what it is doing. Both run as a job the turn
+   waits on, which POST /v1/background/detach sends to the background. */
+const BG_SENDABLE_TOOLS = new Set(["shell_exec", "execute_code"]);
 function runOpenShell(run) {
   const open = pairToolDetails(run.tools).filter(p => p.result === undefined && p.err === undefined);
   const last = open.length ? open[open.length - 1] : null;
-  return last && last.name === "shell_exec" ? last : null;
+  return last && BG_SENDABLE_TOOLS.has(last.name) ? last : null;
 }
 function spawnAgentName(p) {
   try { return JSON.parse(p.args || "{}").agent || "subagent"; } catch { return "subagent"; }
@@ -7543,6 +7549,30 @@ async function bgSendRun(run) {
     else run.bgErr = j.error || ("http " + r.status);
   } catch (e) { run.bgErr = String(e); }
   run.bgSending = false;
+  scheduleRunPaint(run);
+  if (typeof bgPoke === "function") bgPoke();
+}
+
+/* Stop the command (shell_exec or execute_code) the turn waits on: its job
+   is on the Background list, "foreground" in this chat; cancelling it kills
+   the process tree and the call answers exit=130 with what it printed, so
+   the turn carries on. Stop in the composer stops the whole turn instead. */
+async function bgStopRunCommand(run) {
+  if (run.bgStopping) return;
+  run.bgStopping = true;
+  run.bgStopErr = "";
+  scheduleRunPaint(run);
+  try {
+    const r = await gwFetch("/v1/background", { noPrompt: true });
+    const j = await r.json().catch(() => ({}));
+    const mine = (j.jobs || []).filter(x => x.session === run.sid && x.foreground && x.state === "running" && x.kind === "shell");
+    if (!mine.length) run.bgStopErr = "it has already finished";
+    for (const x of mine) {
+      const c = await gwFetch("/v1/background/" + encodeURIComponent(x.handle) + "/cancel", { method: "POST" });
+      if (!c.ok) { const e = await c.json().catch(() => ({})); run.bgStopErr = e.error || ("http " + c.status); }
+    }
+  } catch (e) { run.bgStopErr = String(e); }
+  run.bgStopping = false;
   scheduleRunPaint(run);
   if (typeof bgPoke === "function") bgPoke();
 }
@@ -7639,17 +7669,24 @@ function paintRunStatus(run) {
     el.className = "run-status";
     el.innerHTML = TYPING_HTML + '<span class="rs-w" role="status"></span>' +
       '<span class="rs-t" aria-hidden="true"></span>' +
-      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>';
+      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>' +
+      '<button type="button" class="icon-btn rs-stop" hidden title="Kill this command (and what it started); the turn carries on with what it printed">Stop</button>';
     el.querySelector(".rs-bg").addEventListener("click", () => bgSendRun(run));
+    el.querySelector(".rs-stop").addEventListener("click", () => bgStopRunCommand(run));
     run.bub.appendChild(el);
   }
   /* a shell command the turn is waiting on can be sent to the background
      (POST /v1/background/detach, as a waiting subagent can) */
-  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg");
+  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg"), stop = el.querySelector(".rs-stop");
   bg.hidden = !sh;
-  bg.disabled = !!run.bgSending;
+  bg.disabled = !!run.bgSending || !!run.bgStopping;
   bg.textContent = run.bgSending ? "Sending…" : "Send to background";
-  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr : runStatusWhat(run);
+  stop.hidden = !sh;
+  stop.disabled = !!run.bgSending || !!run.bgStopping;
+  stop.textContent = run.bgStopping ? "Stopping…" : "Stop";
+  el.classList.toggle("rs-long", !!sh && (Date.now() - (run.t0 || Date.now())) >= 5000);
+  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr
+             : sh && run.bgStopErr ? "Could not stop it: " + run.bgStopErr : runStatusWhat(run);
   const w = el.querySelector(".rs-w");
   if (w.textContent !== what) w.textContent = what;
   el.querySelector(".rs-t").textContent = runElapsed(run);

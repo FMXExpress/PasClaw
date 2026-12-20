@@ -60,7 +60,54 @@ interface
 uses
   SysUtils, Classes,
   PasClaw.Tools.Types,
-  PasClaw.Tools.Registry;
+  PasClaw.Tools.Registry,
+  PasClaw.Tools.Shell;     { TShellRunOutcome: a run hook answers as shell_exec's does }
+
+type
+  (* What one execute_code run holds until its script is done: the script
+     file, the tool-RPC server its `tool` calls reach, and the env that
+     tells the script where that server is. Freed by whoever ends up
+     waiting for the process: the call itself, or -- when a run hook took
+     the run (see SetExecuteCodeRunHook) -- the hook's job, which may
+     outlive the call when the script is sent to the background. Freeing
+     deletes the script and stops the server. *)
+  TExecuteCodeRun = class
+  private
+    FServer:     TObject;       { TToolRPCServer, owned; nil without code mode }
+    FEnv:        TStringList;   { owned; nil without code mode }
+    FScriptPath: string;
+  public
+    Code, Lang: string;         { the model's script and the shell it runs in }
+    destructor Destroy; override;
+    (* The script was sent to the background: from now on its `tool` calls
+       are refused with ExecuteCodeBackgroundToolRefusal (the turn whose
+       gates they went through has moved on without it). Thread-safe. *)
+    procedure SentToBackground;
+    property Env: TStringList read FEnv;
+    property ScriptPath: string read FScriptPath;
+  end;
+
+  (* A run hook answers like shell_exec's (TShellRunHook): sroDeclined
+     leaves the run to execute_code as usual, and the run stays the
+     call's; sroRan or sroHandedOff mean the hook took the run and frees
+     it when the process is done. Cmd is the command line that starts the
+     script, ExitCode/Output as with shell_exec. *)
+  TExecuteCodeRunHook = function(const Cmd, WorkDir: string; Run: TExecuteCodeRun;
+    out ExitCode: Integer; out Output: string): TShellRunOutcome of object;
+
+const
+  ExecuteCodeBackgroundToolRefusal =
+    'tool calls are not available to an execute_code script that was sent to ' +
+    'the background: the turn that ran it has moved on. Make the call yourself, ' +
+    'or run the script again in the foreground.';
+
+(* Run this thread's next execute_code scripts through Hook instead of the
+   shell backend (nil: as usual). Thread-scoped, like SetShellRunHook.
+   PasClaw.Agent.SubagentBg sets it around an execute_code call so the
+   script runs as a job its turn waits on -- one the operator can send to
+   the background. Everything else execute_code does (the language, the
+   denylist, the script file, the tool-RPC server, the cwd) stays here. *)
+procedure SetExecuteCodeRunHook(Hook: TExecuteCodeRunHook);
 
 procedure RegisterExecuteCodeTool(R: TToolRegistry);
 
@@ -166,6 +213,32 @@ var
     finalization. Small (one runner per registry that registered
     execute_code), per-process. }
   GRunners: TList = nil;
+
+threadvar
+  GExecuteCodeRunHook: TExecuteCodeRunHook;
+
+procedure SetExecuteCodeRunHook(Hook: TExecuteCodeRunHook);
+begin
+  GExecuteCodeRunHook := Hook;
+end;
+
+destructor TExecuteCodeRun.Destroy;
+begin
+  { The server first: its info file goes and its port is released, so a
+    late call from something the script left behind sees a clean
+    "tool-rpc info file is missing". }
+  FServer.Free;
+  FEnv.Free;
+  if (FScriptPath <> '') and FileExists(FScriptPath) then
+    DeleteFile(FScriptPath);
+  inherited;
+end;
+
+procedure TExecuteCodeRun.SentToBackground;
+begin
+  if FServer <> nil then
+    TToolRPCServer(FServer).Refuse(ExecuteCodeBackgroundToolRefusal);
+end;
 
 constructor TExecuteCodeRunner.Create(Registry: TToolRegistry);
 begin
@@ -571,6 +644,9 @@ var
   ExtraEnv: TStringList;
   InfoPath: string;
   Disp: IToolDispatcher;
+  Run: TExecuteCodeRun;
+  Hook: TExecuteCodeRunHook;
+  Outcome: TShellRunOutcome;
 begin
   ErrMsg := '';
   Result := '';
@@ -658,9 +734,16 @@ begin
       end;
     end;
 
+  { From here the run owns the server, the env and the script file. }
+  Run := TExecuteCodeRun.Create;
+  Run.FServer := Server;
+  Run.FEnv    := ExtraEnv;
+  Run.Code    := Code;
+  Run.Lang    := ResolvedLang;
   try
     if not MakeTempScript(ResolvedLang, Code, ScriptPath, ErrMsg) then Exit;
-    try
+    Run.FScriptPath := ScriptPath;
+    begin
       { The temp file is written/deleted at the HOST path (ScriptPath),
         but the command that runs it must reference the path the active
         backend sees. Identity on the local backend and on POSIX docker
@@ -709,21 +792,29 @@ begin
       LogDebug('execute_code (lang=%s cwd=%s rpc=%s): %s',
                [ResolvedLang, WorkDir,
                 BoolToStr(Server <> nil, True), ScriptPath]);
-      ExitCode := RunOneShotWithEnvViaBackend(GetCurrentSessionId, Cmd, WorkDir,
-                                              ExtraEnv, Out_);
-      Result := Format('exit=%d'#10'%s', [ExitCode, Out_]);
-    finally
-      if (ScriptPath <> '') and FileExists(ScriptPath) then
-        DeleteFile(ScriptPath);
+      { A run hook (the background-job coordinator) may take the run: the
+        script then runs as a job this call waits on, which the operator
+        can send to the background. Declined: the usual one-shot. }
+      Outcome := sroDeclined;
+      Hook := GExecuteCodeRunHook;
+      if Assigned(Hook) then
+      begin
+        Outcome := Hook(Cmd, WorkDir, Run, ExitCode, Out_);
+        if Outcome <> sroDeclined then Run := nil;   { the hook's now }
+      end;
+      if Outcome = sroDeclined then
+        ExitCode := RunOneShotWithEnvViaBackend(GetCurrentSessionId, Cmd, WorkDir,
+                                                ExtraEnv, Out_);
+      { Still running, somewhere this call no longer waits on: Out_ says
+        so, and there is no exit code to report. }
+      if Outcome = sroHandedOff then Result := Out_
+      else Result := Format('exit=%d'#10'%s', [ExitCode, Out_]);
     end;
   finally
     { Tear the RPC server down before returning so the info file
-      goes away and the port is released. A late RPC call from a
-      script that backgrounded itself past the parent loop's
-      window will see the file gone and surface a clean
-      "tool-rpc info file is missing" error. }
-    if Server   <> nil then Server.Free;
-    if ExtraEnv <> nil then ExtraEnv.Free;
+      goes away and the port is released (TExecuteCodeRun.Destroy),
+      unless a run hook took the run and frees it itself. }
+    Run.Free;
   end;
 end;
 

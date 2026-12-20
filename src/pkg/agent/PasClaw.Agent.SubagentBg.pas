@@ -81,6 +81,7 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
   PasClaw.Tools.Shell,         { TShellRunOutcome: shell_exec run as a job }
+  PasClaw.Tools.ExecuteCode,   { TExecuteCodeRun: execute_code run as a job }
   PasClaw.Agent.Subagent;
 
 const
@@ -107,6 +108,11 @@ const
   { The shell output kept for viewing: the TAIL, where a build or a test
     run says how it ended. Also the cap on a running job's live tail. }
   BgOutputViewChars = 65536;
+  { An execute_code job: how much of its script a viewer's "command" line
+    carries, and how much of its output so far goes back to the model when
+    it is sent to the background (the tail). }
+  ExecuteCodeLabelChars = 400;
+  ExecuteCodeSoFarChars = 4000;
 
 type
   { The job handles the routines below hand back. A name of this unit's own
@@ -143,6 +149,15 @@ type
       between was reported advisory and the command started anyway. }
     FLocalShell: Boolean;
     FProc:       TObject;
+    (* An execute_code script run as a shell job: FCommand is what a viewer
+       reads (the script), FSpawnCmd the command line that starts it, and
+       FExecRun the TExecuteCodeRun it owns -- the script file, the
+       tool-RPC server and the env (FExecRun.Env) the process starts with.
+       Freed by the job's thread once the process is done, whether its call
+       still waits or it was sent to the background. FExecRun under
+       FStateLock. *)
+    FSpawnCmd:   string;
+    FExecRun:    TExecuteCodeRun;
     FExitCode:   Integer;
     FChildReg:   TToolRegistry;      { owned }
     FChildDisc:  TObject;            { owned TMCPDisclosure when the child inherited
@@ -266,6 +281,9 @@ type
       worktree outside the lock. Counted against MaxJobs like a running
       job, so nothing else can take the slot meanwhile. Under FLock. }
     FReserved: Integer;
+    { The execute_code handler this coordinator wraps (HandleExecuteCode);
+      nil when the registry had none. }
+    FExecCodeInner: TToolHandlerObj;
     function FindSpec(const N: string; out S: TSubagentSpec): Boolean;
     function FindJob(const Handle: string): TBgJob;
     function RunningCount: Integer;
@@ -309,6 +327,16 @@ type
     function HandleShellExec(const ArgsJSON: string; out ErrMsg: string): string;
     function RunShellForeground(const Cmd, WorkDir: string; out ExitCode: Integer;
       out Output: string): TShellRunOutcome;
+    (* execute_code on a registry with background jobs: the registry's own
+       execute_code (FExecCodeInner, bound to that registry for code
+       mode), with the script run as a shell job its call waits on
+       (RunExecCodeForeground), as shell_exec's command is. *)
+    function HandleExecuteCode(const ArgsJSON: string; out ErrMsg: string): string;
+    function RunExecCodeForeground(const Cmd, WorkDir: string; Run: TExecuteCodeRun;
+      out ExitCode: Integer; out Output: string): TShellRunOutcome;
+    (* The job both of those wait on. Run is nil for shell_exec. *)
+    function RunCommandForeground(const Cmd, WorkDir: string; Run: TExecuteCodeRun;
+      out ExitCode: Integer; out Output: string): TShellRunOutcome;
     function HandleStatus(const ArgsJSON: string; out ErrMsg: string): string;
     function HandleWait(const ArgsJSON: string; out ErrMsg: string): string;
     function HandleCancel(const ArgsJSON: string; out ErrMsg: string): string;
@@ -447,6 +475,13 @@ function BackgroundJobsFreedWhileRunning: Integer;
   thread waits on it (up to 10 s) before it checks for a cancel and
   spawns, so a test can cancel in that gap. nil (the default) clears it. }
 procedure SetShellSpawnGateForTests(Gate: TEvent);
+
+(* An execute_code job's "command" for viewers: "execute_code (<lang>): "
+   and the script, cut at ExecuteCodeLabelChars. And what its call answers
+   when the operator sends it to the background: the job handle, its output
+   so far ('' reads "(nothing yet)"), and the job verbs. Pure; for tests. *)
+function ExecuteCodeJobLabel(const Lang, Code: string): string;
+function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
 
 (* Apply the transcript bounds (the BgTranscript constants). Cut messages keep
    their role and structure; dropped ones go from the front, after the
@@ -803,6 +838,9 @@ var
   StartT: TDateTime;
   TimedOut, Cancelled, Ok, Spawned: Boolean;
   Bytes: TBytes;
+  SpawnCmd: string;
+  SpawnEnv: TStrings;
+  ExecRun: TExecuteCodeRun;
 
   procedure KillTree;
   (* Kill the job's whole process tree, not just the /bin/sh (or cmd.exe)
@@ -862,12 +900,16 @@ begin
       Spawned := False;
       if not Cancelled then
       begin
+        { an execute_code script: its own command line, and the env that
+          points its `tool` calls at the run's RPC server }
+        if FSpawnCmd <> '' then SpawnCmd := FSpawnCmd else SpawnCmd := FCommand;
+        if FExecRun <> nil then SpawnEnv := FExecRun.Env else SpawnEnv := nil;
         {$IFDEF MSWINDOWS}
-        Args.Add('/C'); Args.Add(FCommand);
-        Spawned := P.Spawn('cmd.exe', Args, {MergeStderr=}True, FWorkDir, nil);
+        Args.Add('/C'); Args.Add(SpawnCmd);
+        Spawned := P.Spawn('cmd.exe', Args, {MergeStderr=}True, FWorkDir, SpawnEnv);
         {$ELSE}
-        Args.Add('-c'); Args.Add(FCommand);
-        Spawned := P.Spawn('/bin/sh', Args, {MergeStderr=}True, FWorkDir, nil);
+        Args.Add('-c'); Args.Add(SpawnCmd);
+        Spawned := P.Spawn('/bin/sh', Args, {MergeStderr=}True, FWorkDir, SpawnEnv);
         {$ENDIF}
       end;
       if Cancelled then
@@ -940,6 +982,18 @@ begin
       P.Free;
     end;
   end;
+
+  (* An execute_code script's run: the process is done with its script
+     file and its RPC server, so they go now -- the script deleted, the
+     server's port released -- before anyone can read the job as finished. *)
+  FStateLock.Enter;
+  try
+    ExecRun := FExecRun;
+    FExecRun := nil;
+  finally
+    FStateLock.Leave;
+  end;
+  ExecRun.Free;
 
   FStateLock.Enter;
   try
@@ -1125,6 +1179,8 @@ begin
     Terminate;
     WaitFor;
   end;
+  { a job never started still owns its execute_code run }
+  FreeAndNil(FExecRun);
   { AtomicIncrement is dcc64's intrinsic (its InterlockedIncrement is in
     Winapi.Windows), as in PasClaw.Workflow.Store. }
   if (not Finished) and (not Suspended) then
@@ -1714,6 +1770,9 @@ begin
       J.FStateLock.Enter;
       try
         J.FForeground := False;
+        { an execute_code script: its turn moves on, and so the `tool`
+          calls it makes from now on are refused (TExecuteCodeRun) }
+        if J.FExecRun <> nil then J.FExecRun.SentToBackground;
       finally
         J.FStateLock.Leave;
       end;
@@ -1752,6 +1811,83 @@ end;
    running and to kill; a docker backend's command runs the usual way. *)
 function TBackgroundSpawnCoordinator.RunShellForeground(const Cmd, WorkDir: string;
   out ExitCode: Integer; out Output: string): TShellRunOutcome;
+begin
+  Result := RunCommandForeground(Cmd, WorkDir, nil, ExitCode, Output);
+end;
+
+function TBackgroundSpawnCoordinator.HandleExecuteCode(
+  const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  ErrMsg := '';
+  if not Assigned(FExecCodeInner) then
+  begin
+    ErrMsg := 'execute_code is not available';
+    Exit('');
+  end;
+  SetExecuteCodeRunHook(RunExecCodeForeground);
+  try
+    Result := FExecCodeInner(ArgsJSON, ErrMsg);
+  finally
+    SetExecuteCodeRunHook(nil);
+  end;
+end;
+
+(* One execute_code script as a job its call waits on -- the same job, the
+   same Background list entry and the same three endings as a shell_exec
+   command (RunCommandForeground). Declined (the call runs the script the
+   usual way) off the local backend. *)
+function TBackgroundSpawnCoordinator.RunExecCodeForeground(const Cmd, WorkDir: string;
+  Run: TExecuteCodeRun; out ExitCode: Integer; out Output: string): TShellRunOutcome;
+begin
+  Result := RunCommandForeground(Cmd, WorkDir, Run, ExitCode, Output);
+end;
+
+function ExecuteCodeJobLabel(const Lang, Code: string): string;
+var
+  C: string;
+begin
+  C := Trim(Code);
+  if Length(C) > ExecuteCodeLabelChars then
+    C := Copy(C, 1, ExecuteCodeLabelChars) + '...';
+  Result := 'execute_code (' + Lang + '): ' + C;
+end;
+
+function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
+var
+  Shown: string;
+begin
+  if SoFar = '' then Shown := '(nothing yet)' else Shown := SoFar;
+  Result := Format('execute_code is still running in the background as job %s -- ' +
+                   'the operator sent it there. Its output so far:' + sLineBreak +
+                   '%s' + sLineBreak +
+                   'Its full output (exit code first) will be delivered to you ' +
+                   'automatically when it finishes (a [background shell results] ' +
+                   'block). Carry on with the rest of the task without it -- do not ' +
+                   'run it again. spawn_status("%s") checks on it, spawn_wait("%s") ' +
+                   'waits for it, spawn_cancel("%s") kills it. Its `tool` calls are ' +
+                   'refused from now on.', [Handle, Shown, Handle, Handle, Handle]);
+end;
+
+(* What an execute_code script sent to the background has printed so far:
+   the tail of its live output, cut to the last MaxChars characters. *)
+function LiveOutputSoFar(Job: TBgJob; MaxChars: Integer): string;
+var
+  B: TBytes;
+begin
+  Job.FStateLock.Enter;
+  try
+    B := Copy(Job.FLiveOut, 0, Length(Job.FLiveOut));
+  finally
+    Job.FStateLock.Leave;
+  end;
+  if Length(B) = 0 then Exit('');
+  Result := DecodeShellOutputBytes(B, Length(B));
+  if Length(Result) > MaxChars then
+    Result := '...' + Copy(Result, Length(Result) - MaxChars + 1, MaxChars);
+end;
+
+function TBackgroundSpawnCoordinator.RunCommandForeground(const Cmd, WorkDir: string;
+  Run: TExecuteCodeRun; out ExitCode: Integer; out Output: string): TShellRunOutcome;
 var
   Backend: IShellBackend;
   Job: TBgJob;
@@ -1774,6 +1910,14 @@ begin
     Job.FHandle    := NewHandle('sh-');
     Job.FAgentName := 'shell';
     Job.FCommand   := Cmd;
+    if Run <> nil then
+    begin
+      { a viewer reads the script; the job spawns the command that runs it }
+      Job.FAgentName := 'execute_code';
+      Job.FCommand   := ExecuteCodeJobLabel(Run.Lang, Run.Code);
+      Job.FSpawnCmd  := Cmd;
+      Job.FExecRun   := Run;
+    end;
     Job.FWorkDir   := WorkDir;
     Job.FLocalShell := True;
     { on this thread: shell_exec's own timeout_sec is a thread-scoped override }
@@ -1818,6 +1962,12 @@ begin
         Dec(Job.FPins);
       finally
         FLock.Leave;
+      end;
+      if Run <> nil then
+      begin
+        Output := ExecuteCodeHandOffText(Handle, LiveOutputSoFar(Job, ExecuteCodeSoFarChars));
+        LogInfo('execute_code: handle=%s sent to the background', [Handle]);
+        Exit(sroHandedOff);
       end;
       Output := Format('The operator sent this command to the background as job %s. ' +
                        'It is still running; its output (exit code first) will be ' +
@@ -2871,6 +3021,18 @@ begin
   begin
     ShT.Handler    := nil;
     ShT.HandlerObj := Result.HandleShellExec;
+    Reg.Register(ShT);
+  end;
+
+  (* execute_code, likewise: its script run as a job the call waits on.
+     The registry's own handler stays the one that runs the call (it is
+     bound to this registry, which its tool-RPC server dispatches to);
+     only the spawn goes through the job. *)
+  if Reg.FindStatic('execute_code', ShT) and Assigned(ShT.HandlerObj) then
+  begin
+    Result.FExecCodeInner := ShT.HandlerObj;
+    ShT.Handler    := nil;
+    ShT.HandlerObj := Result.HandleExecuteCode;
     Reg.Register(ShT);
   end;
 
