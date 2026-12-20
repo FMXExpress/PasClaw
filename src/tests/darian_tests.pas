@@ -12,8 +12,9 @@ program darian_tests;
   Whether the speech can be understood is darian_wer_tests' job: local
   Whisper listens to it (make test-darian-wer).
 *)
-{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+{$IFDEF FPC}{$MODE DELPHI}{$CODEPAGE UTF8}{$ENDIF}
 {$H+}
+(* the literals below are UTF-8 text, so UTF8Encode gives their bytes *)
 
 uses
   SysUtils, Classes, DateUtils, Math, PasClaw.TTS.Darian;
@@ -150,6 +151,54 @@ begin
     (Pos('English', Err) > 0), 'speaking Russian says why it does not');
 end;
 
+function SameSamples(const A, B: TDarianSamples): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if Result then
+    for I := 0 to High(A) do
+      if A[I] <> B[I] then Exit(False);
+end;
+
+(* Emoji, symbols and punctuation are not letters of another script: an
+   English reply with them is English, and they are left unsaid -- a gap
+   between words at most, never glued onto one or spelt out. *)
+procedure TestEmoji;
+var
+  S, S2: TDarianSamples;
+  Err: string;
+  M: TDarianModel;
+  Wav: TBytes;
+begin
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('OK 👍👍')), '"OK" with two thumbs up is English');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('Great job 🎉')), '"Great job" with a party popper is English');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('Hi 👋🏽 ❤️ 👨‍👩‍👧')),
+    'skin tones, variation selectors and joined emoji are not letters');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('Yes ✅✅✅ → done ★★★ ©®™ ½')), 'symbols are not letters');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('café au lait')), 'café au lait is English');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('Dvořák and Łódź')), 'Latin Extended letters are Latin');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('So — “yes” … ‘no’ – ok')), 'curly quotes and dashes are not letters');
+  ExpectTrue(not DarianLooksNonEnglish(UTF8Encode('Go 「」、。！？')), 'CJK punctuation is not letters');
+  ExpectTrue(DarianLooksNonEnglish(UTF8Encode('我今天很高兴。')), 'Chinese is not English');
+  ExpectTrue(DarianLooksNonEnglish(UTF8Encode('我今天很高兴 👍👍👍👍 OK')), 'Chinese with emoji is not English');
+  ExpectTrue(DarianLooksNonEnglish(UTF8Encode('Γειά σου κόσμε')), 'Greek is not English');
+  M := DarianVoice(DarianVoicePico, Err);
+  if M = nil then Exit;
+  ExpectTrue(DarianSpeak('OK 👍👍', 'pico', 1, DarianDefaultSeed, Wav, Err), '"OK" with emoji is spoken: ' + Err);
+  ExpectTrue(DarianSpeak('Great job 🎉', 'pico', 1, DarianDefaultSeed, Wav, Err), '"Great job" with emoji is spoken: ' + Err);
+  ExpectTrue(DarianRender(M, 'Great job.', 1, DarianDefaultSeed, S, Err), 'plain: ' + Err);
+  ExpectTrue(DarianRender(M, UTF8Encode('Great 🎉 job 👍🏽.'), 1, DarianDefaultSeed, S2, Err), 'with emoji: ' + Err);
+  ExpectTrue(SameSamples(S, S2), 'emoji are not said');
+  ExpectTrue(DarianRender(M, 'well done', 1, DarianDefaultSeed, S, Err), 'two words: ' + Err);
+  ExpectTrue(DarianRender(M, UTF8Encode('well👍done'), 1, DarianDefaultSeed, S2, Err), 'emoji between: ' + Err);
+  ExpectTrue(SameSamples(S, S2), 'an emoji keeps two words apart');
+  ExpectTrue(DarianRender(M, 'naive', 1, DarianDefaultSeed, S, Err), 'naive: ' + Err);
+  ExpectTrue(DarianRender(M, UTF8Encode('naïve'), 1, DarianDefaultSeed, S2, Err), 'combining: ' + Err);
+  ExpectTrue(SameSamples(S, S2), 'a combining accent does not split a word');
+  ExpectTrue(not DarianRender(M, UTF8Encode('👍👍 🎉'), 1, DarianDefaultSeed, S, Err), 'only emoji: nothing to say');
+end;
+
 procedure TestLong;
 var
   S: TDarianSamples;
@@ -232,6 +281,7 @@ begin
   TestSpeech(DarianVoiceNano);
   TestSpeech(DarianVoiceClear);
   TestText;
+  TestEmoji;
   TestLong;
   Bench(DarianVoicePico);
   Bench(DarianVoiceNano);

@@ -887,13 +887,92 @@ begin
   Result := ((C or 32) >= Ord('a')) and ((C or 32) <= Ord('z'));
 end;
 
+(* The code point that starts at Text[I] (1-based) and how many bytes it
+   takes. A byte that does not start a well-formed sequence is one byte of
+   U+FFFD, so a broken text still moves on. *)
+function Utf8CodePoint(const Text: RawByteString; I: Integer; out Len: Integer): Integer;
+var
+  B, Need, J, C: Integer;
+begin
+  B := Ord(Text[I]);
+  Len := 1;
+  Result := $FFFD;
+  if B < $80 then begin Result := B; Exit; end;
+  if (B >= $C2) and (B <= $DF) then begin Need := 1; Result := B and $1F; end
+  else if (B >= $E0) and (B <= $EF) then begin Need := 2; Result := B and $0F; end
+  else if (B >= $F0) and (B <= $F4) then begin Need := 3; Result := B and $07; end
+  else Exit;
+  for J := 1 to Need do
+  begin
+    if I + J > Length(Text) then begin Result := $FFFD; Exit; end;
+    C := Ord(Text[I + J]);
+    if (C and $C0) <> $80 then begin Result := $FFFD; Exit; end;
+    Result := (Result shl 6) or (C and $3F);
+  end;
+  Len := Need + 1;
+end;
+
+(* A character that joins or marks the one before it rather than standing
+   apart: combining accents, zero-width (non-)joiners, the soft hyphen,
+   the emoji variation selectors and the emoji skin tones and tags. *)
+function JoinsLetters(CP: Integer): Boolean;
+begin
+  Result := ((CP >= $0300) and (CP <= $036F)) or (CP = $00AD) or (CP = $200C) or (CP = $200D) or
+    ((CP >= $FE00) and (CP <= $FE0F)) or (CP = $FEFF) or ((CP >= $1AB0) and (CP <= $1AFF)) or
+    ((CP >= $1DC0) and (CP <= $1DFF)) or ((CP >= $20D0) and (CP <= $20FF));
+end;
+
+(* A letter of the Latin script, accented or not. *)
+function LatinLetter(CP: Integer): Boolean;
+begin
+  if CP < $80 then Result := IsLetter(Byte(CP))
+  else
+    Result := ((CP >= $00C0) and (CP <= $024F) and (CP <> $00D7) and (CP <> $00F7)) or
+      ((CP >= $1E00) and (CP <= $1EFF)) or ((CP >= $2C60) and (CP <= $2C7F)) or
+      ((CP >= $A720) and (CP <= $A7FF)) or ((CP >= $FF21) and (CP <= $FF3A)) or
+      ((CP >= $FF41) and (CP <= $FF5A));
+end;
+
+(* A letter of a script other than Latin: Greek, Cyrillic, Hebrew, Arabic,
+   the Indic scripts, Thai, Georgian, Hangul, kana, the CJK ideographs ...
+   Not emoji, symbols, punctuation (CJK's included), digits or marks. *)
+function OtherScriptLetter(CP: Integer): Boolean;
+begin
+  if CP < $0370 then Exit(False);
+  if CP < $2000 then
+    Result := ((CP <= $03FF) and (CP <> $037E) and (CP <> $0387) and (CP <> $0375)) or
+      ((CP >= $0400) and (CP <= $052F) and not ((CP >= $0482) and (CP <= $0489))) or
+      ((CP >= $0531) and (CP <= $0587)) or
+      ((CP >= $05D0) and (CP <= $05F2)) or
+      ((CP >= $0620) and (CP <= $064A)) or ((CP >= $0671) and (CP <= $06D3)) or
+      ((CP >= $0710) and (CP <= $074F)) or ((CP >= $0780) and (CP <= $07A5)) or
+      ((CP >= $0900) and (CP <= $0DFF) and (CP <> $0964) and (CP <> $0965)) or
+      ((CP >= $0E01) and (CP <= $0EFF)) or ((CP >= $0F00) and (CP <= $0FFF)) or
+      ((CP >= $1000) and (CP <= $109F)) or ((CP >= $10A0) and (CP <= $10FF)) or
+      ((CP >= $1100) and (CP <= $11FF)) or ((CP >= $1200) and (CP <= $139F)) or
+      ((CP >= $13A0) and (CP <= $13FF)) or ((CP >= $1780) and (CP <= $17DD)) or
+      ((CP >= $1820) and (CP <= $18AF)) or ((CP >= $1F00) and (CP <= $1FFF))
+  else
+    Result := ((CP >= $2D30) and (CP <= $2D7F)) or
+      ((CP >= $3041) and (CP <= $3096)) or ((CP >= $30A1) and (CP <= $30FA)) or
+      ((CP >= $3105) and (CP <= $312F)) or ((CP >= $3131) and (CP <= $318E)) or
+      ((CP >= $31F0) and (CP <= $31FF)) or ((CP >= $3400) and (CP <= $4DBF)) or
+      ((CP >= $4E00) and (CP <= $9FFF)) or ((CP >= $A000) and (CP <= $A4CF)) or
+      ((CP >= $AC00) and (CP <= $D7A3)) or ((CP >= $F900) and (CP <= $FAFF)) or
+      ((CP >= $FB1D) and (CP <= $FB4F)) or ((CP >= $FB50) and (CP <= $FDFB)) or
+      ((CP >= $FE70) and (CP <= $FEFC)) or ((CP >= $FF66) and (CP <= $FF9F)) or
+      ((CP >= $FFA0) and (CP <= $FFDC)) or ((CP >= $20000) and (CP <= $3134F));
+end;
+
 function TDarianRun.Parse(const Text: RawByteString): Boolean;
 const
   Latin: RawByteString = 'aaaaaaaceeeeiiiidnoooooxouuuuypsaaaaaaaceeeeiiiidnoooooxouuuuypy';
   Punct: RawByteString = ',.?!;:';
+  LatinA: RawByteString = 'aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkklllllll' +
+    'lllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs';
 var
   Clean: array of Byte;
-  K, I, Len: Integer;
+  K, I, Len, CP, CPLen: Integer;
   B: PByte;
   P, Q: Integer;
 
@@ -1072,6 +1151,7 @@ begin
         152, 153: begin Clean[K] := Ord(''''); Inc(K); end;
         147, 148: begin Clean[K] := Ord(','); Inc(K); end;
         166: begin Clean[K] := Ord('.'); Inc(K); end;
+        128..138, 168, 169, 175: begin Clean[K] := Ord(' '); Inc(K); end;
       end;
       Inc(I, 2);
     end
@@ -1080,6 +1160,27 @@ begin
       Clean[K] := Ord('-');
       Inc(K);
       Inc(I, 2);
+    end
+    else if ((B[I - 1] = 196) or (B[I - 1] = 197)) and (I < Len) and (B[I] >= 128) and (B[I] < 192) then
+    begin
+      (* Latin Extended-A, U+0100 to U+017F: the letter without its accent *)
+      Clean[K] := Ord(LatinA[(B[I - 1] - 196) * 64 + B[I] - 128 + 1]);
+      Inc(K);
+      Inc(I);
+    end
+    else if B[I - 1] >= 192 then
+    begin
+      (* any other character -- an emoji, a symbol, a letter the voice
+         cannot say -- is a gap between words, never glued onto one or
+         spelt out; an accent, a joiner or a variation selector is not
+         even that *)
+      CP := Utf8CodePoint(Text, I, CPLen);
+      if not JoinsLetters(CP) then
+      begin
+        Clean[K] := Ord(' ');
+        Inc(K);
+      end;
+      Inc(I, CPLen - 1);
     end;
     Inc(I);
   end;
@@ -2993,34 +3094,24 @@ end;
 
 function DarianLooksNonEnglish(const Utf8Text: RawByteString): Boolean;
 var
-  I, Ascii, Other: Integer;
-  B: Byte;
+  I, Len, CP, Latin, Other: Integer;
 begin
-  Ascii := 0;
+  (* count letters, one per code point: Latin ones (accented too, as in
+     cafe or Dvorak written properly) against those of another script.
+     Emoji, symbols, punctuation (curly quotes, dashes, CJK's), digits,
+     marks and joiners count as neither, so "OK" and two thumbs-up emoji
+     is still English. *)
+  Latin := 0;
   Other := 0;
   I := 1;
   while I <= Length(Utf8Text) do
   begin
-    B := Ord(Utf8Text[I]);
-    if B < 128 then
-    begin
-      if IsLetter(B) then Inc(Ascii);
-      Inc(I);
-    end
-    else
-    begin
-      (* a letter from Latin-1 / Latin Extended (C3, C4, C5) counts as
-         Latin; general punctuation (E2 80..) as nothing; anything else that
-         starts a character (Greek, Cyrillic, CJK, Arabic ...) as another
-         script *)
-      if B in [$C3, $C4, $C5] then Inc(Ascii)
-      else if (B = $E2) then
-      else if B >= $C0 then Inc(Other);
-      Inc(I);
-      while (I <= Length(Utf8Text)) and (Ord(Utf8Text[I]) and $C0 = $80) do Inc(I);
-    end;
+    CP := Utf8CodePoint(Utf8Text, I, Len);
+    if LatinLetter(CP) then Inc(Latin)
+    else if OtherScriptLetter(CP) then Inc(Other);
+    Inc(I, Len);
   end;
-  Result := (Other > 0) and (Other >= Ascii);
+  Result := (Other > 0) and (Other >= Latin);
 end;
 
 function DarianSpeak(const Text, VoiceName: string; Speed: Double; Seed: Cardinal;
