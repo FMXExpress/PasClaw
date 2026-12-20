@@ -4,7 +4,7 @@
 
 This is a first version. It is **off by default**, and you should read [the risks](#the-risks-plainly) before turning it on.
 
-Source: `src/pkg/tools/PasClaw.Tools.ComputerUse.pas` (the tools and every rule about whether to act), `src/pkg/platform/PasClaw.Platform.Screen.pas` (the screen itself, per platform), `src/pkg/providers/PasClaw.Providers.ToolImage.pas` (the screenshot as an image for the model).
+Source: `src/pkg/tools/PasClaw.Tools.ComputerUse.pas` (the tools: which computer, the switch, coordinates, results), `src/pkg/tools/PasClaw.ComputerUse.Act.pas` (the hard floors, the pause on takeover, the question and the action -- run in the gateway for its own screen and in Studio for Studio's), `src/pkg/platform/PasClaw.Platform.Screen.pas` (the screen itself, per platform), `src/pkg/providers/PasClaw.Providers.ToolImage.pas` (the screenshot as an image for the model); for a client's computer, `src/pkg/projects/PasClaw.Desktop.Computer.pas` (the round trip), `src/pkg/component/PasClaw.Client.Computer.pas` (the client side) and `studio/PasclawComputer.pas` (Studio's strip, question and Esc Esc).
 
 ## Turning it on
 
@@ -35,6 +35,47 @@ Or in `config.json`:
 The tools are registered when `pasclaw gateway`, `pasclaw serve` or `pasclaw tui` starts. A change saved through the gateway's settings (`PUT /v1/config`, which both clients use) adds or removes them at once. A change made by editing the file by hand needs a restart to turn them **on**. Turning either **off** always takes effect at once: every call reads the setting again and is refused.
 
 The one-shot `pasclaw agent` command and PasClaw's own MCP server do not offer these tools.
+
+## From Studio on your own computer
+
+PasClaw often runs on another machine -- a server, a box in a cupboard -- while you sit at your own PC with Studio. The settings above are about the **gateway's** screen. To have the agent work **the computer Studio runs on** instead, turn it on in Studio:
+
+**Settings › Tools & safety › This computer:**
+
+- **Let PasClaw use this computer** -- the agent may take screenshots of this screen and list its windows.
+- **And its mouse and keyboard (not just look)** -- it may also move the pointer, click, scroll, type and press keys.
+
+These are saved in Studio's own settings file (`pasclaw-studio.ini`, section `[computer]`), not in the gateway's `config.json`: they are about this PC, and each Studio decides for itself. They apply at once. The note under them says whether the gateway has taken the offer.
+
+What happens:
+
+- While this Studio is connected and the switch is on, the model is offered the `screen_*` tools **described as this computer's** (by its name), at the level you chose -- even when the gateway's own `computer_use.enabled` is off. When it disconnects or you turn the switch off, they go away again (unless the gateway's own computer use is on, in which case they are the gateway's again).
+- **A client's computer is preferred** over the gateway's own screen: if you turned it on in Studio, you meant that computer. When several Studios offer theirs, the one that offered most recently wins. Every tool result on a client's computer says which one (`On "KIMS-PC", the computer whose PasClaw Studio offers it.`).
+- Each request travels over the gateway's desktop event feed to Studio, which does it and sends the result back ([on the wire](./gateway.md#a-clients-computer-computer_request)). A screenshot is taken and scaled (to the gateway's `computer_use.max_image_edge`) in Studio, sent back as a PNG, saved in the gateway's `screen-captures/` and handed to the model exactly like one of the gateway's own; coordinates work the same way.
+
+What protects you, and where it runs:
+
+| Check | Gateway | Studio |
+| --- | --- | --- |
+| The chords that close or quit (`alt+f4`, `ctrl+w`...) | refused before anything is sent | refused again |
+| Typing that the call itself says goes into a password field (`into`), control characters, over 2000 characters | refused before anything is sent | refused again |
+| A focused password box, a window titled like a sign-in prompt, a locked screen | -- | refused (only Studio can see them) |
+| PasClaw's own windows: **Studio itself**, its strip, a PasClaw web page | -- | refused (by window title, on this screen) |
+| Look only: anything that acts | refused before anything is sent | refused again |
+| The pause when you move the mouse (`quiet_ms` from the gateway's config) | -- | on this computer, where your hand is |
+| The question | -- | asked **on this screen**, of you |
+
+**The question.** Before each screenshot and each action, Studio shows a strip at the bottom of the screen: what the agent wants to do and where ("PasClaw wants to click the left button at (412, 300) on this computer."), with **Allow once**, **Allow for this chat** and **Deny**. Nobody answering within 120 s is a no. Once answered, the question is off the screen before the screenshot is taken, so the model never sees the buttons. The strip does not take the keyboard, so the window being typed into keeps it, and the agent cannot click it (its title says PasClaw). A permissions rule on the gateway still applies first: a `deny` for `screen_*` refuses every call, and an `ask` rule (or the ask-before level `always`) asks the gateway's own question as well.
+
+**The strip.** While the agent works this computer, and for 15 s after, a red-bordered strip reads *PasClaw is using this computer -- move the mouse to pause, Esc Esc to stop*.
+
+**Esc twice to stop.** Pressing **Escape twice within a second** while the strip shows stops the turn that is using the computer: a question that is up is answered no, every further request of that turn is refused ("the person at this computer pressed Esc twice to stop the agent"), and if that turn is Studio's own chat it is stopped as **Stop** would. The next turn may use the computer again. Escape keys the agent sends itself are not taken for yours. Studio watches for Escape with a low-level keyboard hook only while the strip shows, so a quick double tap counts. The gateway's turn itself is not cancelled from here when it came from another client: it keeps running, but gets nothing more from this computer.
+
+Not yet:
+
+- **Windows only.** Studio on macOS and Linux shows the switches greyed out, with "not supported on this operating system yet".
+- **Private mode**: there is no way yet to keep a window out of the screenshots; whatever is on this screen is sent to the model provider.
+- More than one display, display scaling, and the lock screen are as untested as for the gateway on Windows (see below).
 
 ## The tools
 
@@ -90,7 +131,7 @@ These are refused whatever `config.json`, a permissions rule, "allow for this se
 - **Anyone who can change `config.json` can turn this on,** including through the gateway's settings API. To pin it off, put `{"tool": "screen_*", "effect": "deny"}` in `policies.json`.
 - **Answering on the same screen takes the keyboard away.** If you answer each question in PasClaw's web UI on the screen being driven, the browser gets the keyboard and the agent's next `screen_type` is refused (PasClaw's own window). Use "allow for this session", or answer from another device.
 
-Start with `enabled` only (read-only), on a machine or a user account with nothing you would mind losing, and watch.
+Start with `enabled` only (read-only), on a machine or a user account with nothing you would mind losing, and watch. The same goes for Studio's **This computer**: start with look only.
 
 ## Platforms
 
@@ -119,6 +160,10 @@ Start with `enabled` only (read-only), on a machine or a user account with nothi
 - the hard floors on the real thing: `alt+f4` and `ctrl+w` refused with the window still open, typing refused in an `ES_PASSWORD` box whose title does not say so (nothing arrives), and a click, typing and a key refused in the PasClaw-titled window;
 - the session reads as not locked;
 - a takeover: a second process moves the pointer, the agent pauses, and resumes after the quiet period.
+
+`make test-computer-use` also runs `src/tests/computer_use_client_tests.pas`, the gateway's side of a client's computer against a stand-in Studio in the same process (subscribed to the event feed as Studio is, running the same `CUPerformJSON` against a stand-in screen): the tools come and go with the client and its level; a screenshot comes back as a PNG and converts a click to the client's screen pixels; the person there decides; the floors refused before sending and the client's own (a click on Studio's window, a password box, the strip); the takeover pause at the client; a client that does not answer and one that goes away mid-call; the newest client wins; a client is preferred over the gateway's screen.
+
+`make test-computer-use-client-e2e` runs the real gateway, a scripted model and `PasClaw.Client.Computer` -- the unit Studio runs -- in a stand-in program on an Xvfb with two xterms: the tools only while it offers; a capture of the client's 1024x768 screen reaching the model as an 800x600 PNG; a click through it landing the real pointer; typing and Enter reaching the xterm; a no, an unanswered question, allow for this chat; a click on a window titled "PasClaw Studio" refused there; `ctrl+w` never leaving the gateway; Esc twice stopping the rest of the turn unasked; look only.
 
 Not tested:
 
