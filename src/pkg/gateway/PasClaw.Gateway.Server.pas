@@ -545,8 +545,9 @@ type
     function SavedConfigJSON(const Fallback: string): string;
     { PUT /v1/config -- persist an edited config from the web UI. Secrets
       sent back as the mask placeholder are preserved from the current
-      config (client can set keys, never view them). Writes config.json;
-      changes apply on the next restart. }
+      config (client can set keys, never view them). Writes config.json,
+      applies what can be applied live, and answers with what did
+      (applied_now) and what waits for a restart (after_restart). }
     procedure HandleConfigWrite(ARequest: TIdHTTPRequestInfo;
                                 AResp: TIdHTTPResponseInfo);
     { Lock-guarded snapshot of the live provider state (rebuilt on config write):
@@ -987,6 +988,7 @@ implementation
 
 uses
   PasClaw.Workspaces,
+  PasClaw.Gateway.ConfigApply,   { what a PUT /v1/config applied now, what waits }
   PasClaw.Tools.ComputerUse,   { ApplyComputerUseTools -- the Settings switch, live }
   PasClaw.Agent.Verify,   { FormatVerificationNotice -- every route says when a turn is NOT verified }
   DateUtils,
@@ -6417,8 +6419,10 @@ procedure TGatewayServer.HandleConfigWrite(ARequest: TIdHTTPRequestInfo;
                                            AResp: TIdHTTPResponseInfo);
 var
   Body, Merged, BaseJSON, MCPNow, MCPLater, MCPStopped, MCPPart: string;
+  Note, ApplyPart, SavedJSON: string;
   Tmp, Live, Old: TConfig;
-  Applied, MCPWaits: Boolean;
+  Applied, MCPWaits, ProvChanged: Boolean;
+  LiveKeys, LaterKeys: TStringList;
   AskReq, AskObj: TJsonObject;
   AskLevel: TAskBeforeLevel;
   AskText: string;
@@ -6500,6 +6504,9 @@ begin
         Exit;
       end;
     end;
+    { what was saved, read the way BaseJSON was (TConfig, markers kept), so
+      the two compare key by key below }
+    SavedJSON := Tmp.ToJSON;
     try
       SaveConfig(Tmp);
     except
@@ -6511,7 +6518,9 @@ begin
     end;
     (* Hot-swap the primary provider + fallback chain from the just-saved
        config so a provider/model change takes effect without a restart.
-       Other settings (sandbox, mcp, crons) still need a restart. From a
+       Voice, sounds, ask-before, the code language, computer use and MCP
+       are applied below; PasClaw.Gateway.ConfigApply lists what is live
+       and what (sandbox, gateway, ...) waits for a restart. From a
        copy with its ${VAR} markers resolved, as LoadConfig resolves them at
        the next start: the file keeps the markers (Merged has them, see
        SavedConfigJSON), the running provider needs the values. *)
@@ -6609,18 +6618,29 @@ begin
   end;
   MCPPart := ',"mcp":{"connected":' + MCPNow + ',"restart":' + MCPLater +
              ',"stopped":' + MCPStopped + ',"pending":' + LowerCase(BoolToStr(MCPWaits, True)) + '}';
-  if Applied then
-  begin
-    LogInfo('gateway: config.json updated via /v1/config (provider applied live)');
-    WriteJSON(AResp, 200,
-      '{"saved":true,"applied":true,"note":"saved -- provider/model applied live; other settings take effect on restart"' + MCPPart + '}');
-  end
-  else
-  begin
-    LogInfo('gateway: config.json updated via /v1/config (restart to apply)');
-    WriteJSON(AResp, 200,
-      '{"saved":true,"applied":false,"note":"saved to config.json -- restart pasclaw for changes to take effect"' + MCPPart + '}');
+  (* What this save applied now and what waits for a restart, key by key
+     against the file it replaced: reading aloud, dictation, sounds, the
+     ask-before level and the rest that HandleConfigWrite applies are live
+     even when the provider swap is not. "applied" keeps meaning the
+     provider swap went through. *)
+  LiveKeys := TStringList.Create;
+  LaterKeys := TStringList.Create;
+  try
+    ProvChanged := ConfigChangeSplit(BaseJSON, SavedJSON, Applied, LiveKeys, LaterKeys);
+    Note := ConfigApplyNote(LiveKeys, LaterKeys, Applied, ProvChanged);
+    ApplyPart := ',"applied_now":' + JsonStrArray(LiveKeys) +
+                 ',"after_restart":' + JsonStrArray(LaterKeys);
+  finally
+    LiveKeys.Free;
+    LaterKeys.Free;
   end;
+  if Applied then
+    LogInfo('gateway: config.json updated via /v1/config (%s)', [Note])
+  else
+    LogInfo('gateway: config.json updated via /v1/config, provider not switched (%s)', [Note]);
+  WriteJSON(AResp, 200,
+    '{"saved":true,"applied":' + LowerCase(BoolToStr(Applied, True)) +
+    ',"note":"' + JsonEscape(Note) + '"' + ApplyPart + MCPPart + '}');
 end;
 
 function JsonStr(const S: string): string;

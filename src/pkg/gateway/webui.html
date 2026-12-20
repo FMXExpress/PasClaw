@@ -10750,46 +10750,46 @@ const SET_SECTIONS = [
         SET_F("$voice", "action", "Voice setup", "Choose the engines, download a voice or a speech model, check a Wyoming server, and hear a test. `/voice` in the chat box opens it too.", { action: "voice" }),
       ] },
       { title: "Reading aloud", fields: [
-        SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { def: "", opts: [
+        SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. The text read aloud is sent to that service.", { live: 2, def: "", opts: [
           ["", "Automatic: Replicate with a key, else a downloaded voice, else Windows voices, else the Darian voice built in"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["darian", "Darian: a small English voice built into PasClaw (nothing to download, nothing sent)"], ["beeps", "Beeps: R2-style sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
-        SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
-        SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { def: "", mono: 1 }),
-        SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { def: "", mono: 1 }),
-        SET_F("tts.live", "select", "Live conversation", "The Voice button can talk with a Gemini speech-to-speech model directly: answers come at once and speaking over one stops it. It is talk only, with no tools, files or memory; the browser connects to Google itself with a short-lived token, and the Gemini key stays on the PasClaw machine. Off keeps the normal voice conversation, which runs tools. Needs a Gemini provider with a key.", { def: "", opts: [["", "Off: the normal voice conversation"], ["on", "On"]] }),
-        SET_F("tts.live_model", "text", "Live conversation model", "Blank uses `gemini-live-1`.", { def: "", mono: 1 }),
-        SET_F("tts.openai_base_url", "url", "Speech server address", "A server with OpenAI's `/audio/speech` route, such as `http://host:8880/v1`. Blank is OpenAI itself, with the OpenAI provider's key.", { def: "" }),
-        SET_F("tts.openai_api_key", "secret", "Speech server key", "Only when that server wants one, or to use another key than the OpenAI provider's.", { def: "" }),
-        SET_F("tts.openai_model", "text", "Speech server model", "Blank uses `gpt-4o-mini-tts`.", { def: "", mono: 1 }),
-        SET_F("tts.openai_voice", "text", "Speech server voice", "Blank uses `alloy`.", { def: "", mono: 1 }),
-        SET_F("tts.sherpa_voice", "text", "Kokoro or Piper voice", "Such as `kokoro:af_heart` or `piper:amy`; setup's Voice step lists and downloads them. Blank uses whichever is downloaded.", { def: "", mono: 1 }),
-        SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { def: "", mono: 1 }),
-        SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { def: "", mono: 1 }),
-        SET_F("tts.darian_voice", "select", "Darian voice", "The voice built into PasClaw, English only: Clear sounds best, Pico is the smallest and fastest.", { def: "", opts: [["", "Default (Clear)"], ["clear", "Clear"], ["nano", "Nano"], ["pico", "Pico"]] }),
-        SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { def: "" }),
-        SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
-        SET_F("tts.replicate_base_url", "url", "Replicate address", "Blank uses api.replicate.com. For a proxy or a compatible server.", { def: "" }),
-        SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { def: "" }),
-        SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { def: "", mono: 1 }),
+        SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { live: 2, def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
+        SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.live", "select", "Live conversation", "The Voice button can talk with a Gemini speech-to-speech model directly: answers come at once and speaking over one stops it. It is talk only, with no tools, files or memory; the browser connects to Google itself with a short-lived token, and the Gemini key stays on the PasClaw machine. Off keeps the normal voice conversation, which runs tools. Needs a Gemini provider with a key.", { live: 2, def: "", opts: [["", "Off: the normal voice conversation"], ["on", "On"]] }),
+        SET_F("tts.live_model", "text", "Live conversation model", "Blank uses `gemini-live-1`.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.openai_base_url", "url", "Speech server address", "A server with OpenAI's `/audio/speech` route, such as `http://host:8880/v1`. Blank is OpenAI itself, with the OpenAI provider's key.", { live: 2, def: "" }),
+        SET_F("tts.openai_api_key", "secret", "Speech server key", "Only when that server wants one, or to use another key than the OpenAI provider's.", { live: 2, def: "" }),
+        SET_F("tts.openai_model", "text", "Speech server model", "Blank uses `gpt-4o-mini-tts`.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.openai_voice", "text", "Speech server voice", "Blank uses `alloy`.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.sherpa_voice", "text", "Kokoro or Piper voice", "Such as `kokoro:af_heart` or `piper:amy`; setup's Voice step lists and downloads them. Blank uses whichever is downloaded.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.wyoming", "text", "Wyoming voice server", "`host:port` of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.wyoming_voice", "text", "Wyoming voice", "A voice name the server offers. Blank uses the server's own.", { live: 2, def: "", mono: 1 }),
+        SET_F("tts.darian_voice", "select", "Darian voice", "The voice built into PasClaw, English only: Clear sounds best, Pico is the smallest and fastest.", { live: 2, def: "", opts: [["", "Default (Clear)"], ["clear", "Clear"], ["nano", "Nano"], ["pico", "Pico"]] }),
+        SET_F("tts.windows_voice", "text", "Windows voice", "An installed voice's name, as setup's Voice step lists them. Blank uses the first one Windows has.", { live: 2, def: "" }),
+        SET_F("tts.replicate_via", "select", "Connect to Replicate with", "An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.", { live: 2, def: "", opts: [["", "Automatic: a key when there is one, else the MCP server"], ["key", "An API key"], ["mcp", "The Replicate MCP server"]] }),
+        SET_F("tts.replicate_base_url", "url", "Replicate address", "Blank uses api.replicate.com. For a proxy or a compatible server.", { live: 2, def: "" }),
+        SET_F("tts.replicate_api_key", "secret", "Replicate API key", "Used when `REPLICATE_API_TOKEN` is not set in the environment.", { live: 2, def: "" }),
+        SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { live: 2, def: "", mono: 1 }),
       ] },
       { title: "Reply sounds", fields: [
         SET_F("$sounds", "action", "Hear them", "Short R2-style tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.", { action: "sounds" }),
-        SET_F("sounds.style", "select", "Style", "What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply's first words.", { def: "tones", opts: [["tones", "Tones"], ["r2", "R2: tones and chatter"]] }),
-        SET_F("sounds.volume", "num", "Volume", "How loud they play, 0 to 100.", { def: 60, min: 0, max: 100, unit: "%" }),
-        SET_F("sounds.on_reply", "bool", "When a reply is done", "Yes, no, done, warning or a question, from what the reply says.", { def: true }),
-        SET_F("sounds.on_ask", "bool", "When PasClaw needs you", "An approval or a question waits, in any chat.", { def: true }),
-        SET_F("sounds.on_failed", "bool", "When a turn fails", "The provider refused, or the turn broke off.", { def: true }),
-        SET_F("sounds.on_background", "bool", "When a background job finishes", "One you sent to the background.", { def: true }),
+        SET_F("sounds.style", "select", "Style", "What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply's first words.", { live: 2, def: "tones", opts: [["tones", "Tones"], ["r2", "R2: tones and chatter"]] }),
+        SET_F("sounds.volume", "num", "Volume", "How loud they play, 0 to 100.", { live: 2, def: 60, min: 0, max: 100, unit: "%" }),
+        SET_F("sounds.on_reply", "bool", "When a reply is done", "Yes, no, done, warning or a question, from what the reply says.", { live: 2, def: true }),
+        SET_F("sounds.on_ask", "bool", "When PasClaw needs you", "An approval or a question waits, in any chat.", { live: 2, def: true }),
+        SET_F("sounds.on_failed", "bool", "When a turn fails", "The provider refused, or the turn broke off.", { live: 2, def: true }),
+        SET_F("sounds.on_background", "bool", "When a background job finishes", "One you sent to the background.", { live: 2, def: true }),
       ] },
       { title: "Dictation", fields: [
-        SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { def: "", opts: [
+        SET_F("stt.engine", "select", "Speech to text", "What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.", { live: 2, def: "", opts: [
           ["", "Automatic: a model downloaded here, else Replicate with a key"], ["whisper", "Whisper on this machine"], ["sherpa", "Parakeet or Moonshine on this machine"], ["wyoming", "A Wyoming server"], ["gemini", "Gemini (the Gemini provider's key)"], ["replicate", "Replicate (incredibly-fast-whisper)"], ["off", "Off"]] }),
-        SET_F("stt.gemini_model", "text", "Gemini transcription model", "Blank uses PasClaw's default.", { def: "", mono: 1 }),
-        SET_F("stt.sherpa_model", "select", "Parakeet or Moonshine model", "Downloaded in setup's Voice step. Blank uses whichever is downloaded.", { def: "", opts: [
+        SET_F("stt.gemini_model", "text", "Gemini transcription model", "Blank uses PasClaw's default.", { live: 2, def: "", mono: 1 }),
+        SET_F("stt.sherpa_model", "select", "Parakeet or Moonshine model", "Downloaded in setup's Voice step. Blank uses whichever is downloaded.", { live: 2, def: "", opts: [
           ["", "Whichever is downloaded"], ["parakeet-v3", "Parakeet TDT 0.6B v3"], ["moonshine-tiny", "Moonshine tiny"], ["moonshine-base", "Moonshine base"]] }),
-        SET_F("stt.wyoming", "text", "Wyoming speech server", "`host:port` of a Wyoming speech-to-text server such as wyoming-faster-whisper (port 10300 unless said).", { def: "", mono: 1 }),
-        SET_F("stt.model", "select", "Whisper model", "Downloaded in setup's Voice step. The `.en` models are English only.", { def: "", opts: [
+        SET_F("stt.wyoming", "text", "Wyoming speech server", "`host:port` of a Wyoming speech-to-text server such as wyoming-faster-whisper (port 10300 unless said).", { live: 2, def: "", mono: 1 }),
+        SET_F("stt.model", "select", "Whisper model", "Downloaded in setup's Voice step. The `.en` models are English only.", { live: 2, def: "", opts: [
           ["", "base.en"], ["tiny.en", "tiny.en"], ["base.en", "base.en"], ["small.en", "small.en"], ["tiny", "tiny"], ["base", "base"], ["small", "small"], ["turbo", "turbo (large-v3-turbo)"]] }),
-        SET_F("stt.language", "text", "Spoken language", "For a multilingual model: `en`, `de`, `es`... Blank is English.", { def: "", mono: 1 }),
+        SET_F("stt.language", "text", "Spoken language", "For a multilingual model: `en`, `de`, `es`... Blank is English.", { live: 2, def: "", mono: 1 }),
       ] },
     ] },
   { id: "tools", title: "Tools & sandbox",
@@ -10824,9 +10824,9 @@ const SET_SECTIONS = [
       ] },
       { title: "Computer use", fields: [
         SET_F("computer_use.enabled", "bool", "See the screen",
-          "Let the agent take screenshots of this computer's real screen and list its windows. Screenshots go to the model provider. Off by default.", { live: 1, def: false }),
+          "Let the agent take screenshots of this computer's real screen and list its windows. Screenshots go to the model provider. Off by default.", { live: 2, def: false }),
         SET_F("computer_use.control", "bool", "Use the mouse and keyboard",
-          "Also let it click, scroll, type and press keys on that screen, asking you first each time (allow once, for the session, or deny). It never closes or quits things by shortcut, types into password prompts, acts on a locked screen or touches PasClaw's own windows. Needs \u201cSee the screen\u201d.", { live: 1, def: false }),
+          "Also let it click, scroll, type and press keys on that screen, asking you first each time (allow once, for the session, or deny). It never closes or quits things by shortcut, types into password prompts, acts on a locked screen or touches PasClaw's own windows. Needs \u201cSee the screen\u201d.", { live: 2, def: false }),
         SET_F("computer_use.quiet_ms", "num", "Wait after you move the mouse", "When you take over the pointer, the agent waits this long after it stops before acting again.", { def: 3000, min: 0, max: 60000, unit: "ms" }),
         SET_F("computer_use.max_image_edge", "num", "Screenshot size", "Longest side a screenshot is scaled down to before it is sent. 0 sends it full size.", { def: 1568, min: 0, unit: "px" }),
         SET_F("computer_use.attach_images", "bool", "Send screenshots as images", "Off, the agent only gets the screenshot's file path and size.", { def: true }),
@@ -12072,9 +12072,12 @@ function settingsInit() {
     paintBanners(); paintBar();
   }
   /* What changed, by label: what the provider swap applies on save (live: 1),
-     what is picked up without it (live: 2, the cron scheduler watches the
+     what is applied on save without it (live: 2: reading aloud, dictation
+     and sounds are read per request, ask-before and the code language per
+     tool call, computer use swaps its tools, the cron scheduler watches the
      file), and what waits for a restart -- which includes every key the
-     table does not know. */
+     table does not know. The PUT's applied_now / after_restart say the
+     same from the gateway's side (PasClaw.Gateway.ConfigApply). */
   function describe(a, b) {
     const live = [], sched = [], restart = [], mcp = [];
     const seen = new Set();

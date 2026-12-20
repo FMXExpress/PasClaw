@@ -30,6 +30,9 @@
      - Ask before offers important, always and never, a change is sent as
        permissions_ask_before and counted as applied on save, and the card a
        held call gets shows the exact action as text, never as HTML;
+     - Voice: picking Darian over the beeps and turning dictation off is
+       "2 changes applied now" with no restart, and the next POST /v1/tts
+       speaks Darian, POST /v1/stt is off;
      - light theme: the panels and the switch take the light tokens;
      - phone width: no sideways scroll, the section list is a select.
 
@@ -83,7 +86,8 @@ const SECRET_VALUES = ["keep-0ab"];
     gateway: { port: gport, bind_addr: "127.0.0.1", log_level: "info" },
     sandbox: { allow_read_paths: ["^/usr/share/.*"] },
     channels: [{ name: "ops", kind: "discord", target: SECRETS[2] }],
-    mcp_servers: [{ name: "gh", cmd: "npx", args: "-y server-gh", env: SECRETS[3], enabled: true }] }));
+    mcp_servers: [{ name: "gh", cmd: "npx", args: "-y server-gh", env: SECRETS[3], enabled: true }],
+    tts: { engine: "beeps" } }));
   const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
                    { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home }), stdio: ["ignore", "pipe", "pipe"] });
   gw.stdout.on("data", d => gwLog += d); gw.stderr.on("data", d => gwLog += d);
@@ -419,6 +423,42 @@ const SECRET_VALUES = ["keep-0ab"];
     await until(() => puts.length === putsBefore + 2, "the PUT back to important");
     await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
     if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).permissions_ask_before !== "important") fail("disk: an explicit important is kept, to override a profile's level");
+    /* ---- Voice: the engines apply on save, no restart ---- */
+    await go("voice");
+    const speak = async () => {
+      const r = await fetch(base + "/v1/tts", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "Hello there, this is a test of reading aloud." }) });
+      return [r.status, Buffer.from(await r.arrayBuffer())];
+    };
+    const ttsEngine = async () => (await (await fetch(base + "/v1/tts")).json()).engine;
+    const sttEngine = async () => (await (await fetch(base + "/v1/stt")).json()).engine;
+    if (await ttsEngine() !== "beeps") fail("the gateway should start reading aloud as beeps, got " + await ttsEngine());
+    const [bc, beepWav] = await speak();
+    if (bc !== 200 || beepWav.slice(0, 4).toString() !== "RIFF") fail("beeps should speak a WAV: " + bc);
+    const ttsSel = row("tts.engine").locator("select");
+    if ((await ttsSel.inputValue()) !== "beeps") fail("Voice engine should show beeps, got " + await ttsSel.inputValue());
+    const pv = puts.length;
+    await ttsSel.selectOption("darian");
+    await row("stt.engine").locator("select").selectOption("off");
+    await until(async () => /^2 unsaved changes$/.test(await status()), "2 unsaved changes after picking darian and off, got: " + await status());
+    await page.click("#config-save");
+    await until(() => puts.length === pv + 1, "the voice PUT");
+    await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+    if (puts[puts.length - 1].tts.engine !== "darian" || puts[puts.length - 1].stt.engine !== "off") fail("PUT: tts / stt " + JSON.stringify([puts[puts.length - 1].tts, puts[puts.length - 1].stt]));
+    if (!/2 changes applied now/.test(await status())) fail("the voice engines should apply on save: " + await status());
+    if (/restart/i.test(await status())) fail("a voice engine change should not say restart: " + await status());
+    if (/Voice engine|Speech to text/.test(await page.textContent("#set-banners"))) fail("the voice engines should not be listed as waiting for a restart: " + await page.textContent("#set-banners"));
+    if (await row("tts.engine").locator(".set-after").count() && /restart/.test(await row("tts.engine").locator(".set-after").textContent())) fail("the Voice engine row says it waits for a restart");
+    if (await page.locator('.set-sec[data-sec="voice"] .set-chip').count()) fail("the Voice section should carry no Restart chip");
+    if (await ttsEngine() !== "darian") fail("GET /v1/tts after the save should say darian, got " + await ttsEngine());
+    const [dc, darianWav] = await speak();
+    if (dc !== 200 || darianWav.slice(0, 4).toString() !== "RIFF" || darianWav.equals(beepWav)) fail("the next /v1/tts should speak darian, not the beeps: " + dc + " " + darianWav.length + " / " + beepWav.length);
+    if (await sttEngine() !== "off") fail("GET /v1/stt after the save should say off, got " + await sttEngine());
+    const dict = await fetch(base + "/v1/stt", { method: "POST", headers: { "content-type": "audio/wav" }, body: Buffer.from("RIFF0000WAVE") });
+    if (dict.status !== 503) fail("dictation turned off should refuse at once: " + dict.status);
+    ok("Voice: beeps -> darian and dictation off, saved and applied now (no restart): the next /v1/tts speaks darian, /v1/stt is off");
+    await go("tools");
+
     /* ---- Computer use: two switches, applied on save (the tools come and go) ---- */
     const screenTools = async () => {
       const r = await fetch(base + "/v1/tools"); const j = await r.json();
