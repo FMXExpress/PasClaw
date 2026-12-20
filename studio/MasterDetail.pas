@@ -1783,6 +1783,12 @@ type
     { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
     FMini: TMiniBar;
     FMiniButton: TButton;
+    { the latest trouble with the microphone, Voice or dictation, and when
+      (TThread.GetTickCount64): the bar's status line shows it, since the
+      window that says it is hidden }
+    FMiniNotice: string;
+    FMiniNoticeAt: UInt64;
+    procedure MiniNotice(const Text: string);
     function MiniActive: Boolean;
     procedure MiniEnter;
     procedure MiniToggle;
@@ -41949,6 +41955,7 @@ begin
   if FDictMic = nil then
   begin
     SetStatus('could not dictate: no microphone');
+    MiniNotice('could not dictate: no microphone');
     Exit;
   end;
   FDictFile := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath,
@@ -41962,6 +41969,7 @@ begin
       FDictMic := nil;
       FDictFile := '';
       SetStatus('could not dictate: the microphone would not start (' + E.Message + ')');
+      MiniNotice('could not dictate: the microphone would not start (' + E.Message + ')');
       Exit;
     end;
   end;
@@ -42082,6 +42090,7 @@ begin
           if Err <> '' then
           begin
             SetStatus('could not dictate: ' + Err);
+            MiniNotice('could not dictate: ' + Err);
             if NeedsSetup then OfferSpeechModel('Dictation is not set up yet. ' + Err);
             Exit;
           end;
@@ -42095,7 +42104,10 @@ begin
             FPromptMemo.GoToTextEnd;
           end
           else if Text_ = '' then
+          begin
             SetStatus('no words were heard in that recording');
+            MiniNotice('no words were heard in that recording');
+          end;
         end);
     end);
 end;
@@ -42347,6 +42359,7 @@ procedure TMasterDetailForm.ComposerNotice(const Text: string);
 begin
   FComposerNotice := Text;
   SetStatus(Text);
+  MiniNotice(Text);
   UpdateComposerState;
 end;
 
@@ -44448,6 +44461,12 @@ begin
     MiniEnter;
 end;
 
+procedure TMasterDetailForm.MiniNotice(const Text: string);
+begin
+  FMiniNotice := Text;
+  FMiniNoticeAt := TThread.GetTickCount64;
+end;
+
 procedure TMasterDetailForm.MiniButtonClick(Sender: TObject);
 begin
   MiniEnter;
@@ -44530,11 +44549,19 @@ begin
   Result.VoicePhase := FVoicePhase;
   Result.Reply := '';
   Result.RunningTool := '';
+  Result.Notice := FMiniNotice;
+  Result.NoticeAt := FMiniNoticeAt;
+  Result.ReplyId := '';
   if FTurns = nil then
     Exit;
   First := FTurns.Count;
   while (First > 0) and not SameText(FTurns[First - 1].Role, 'user') do
     Dec(First);
+  { which reply: the chat, and the message it answers (where it is and
+    what it said: opening another chat changes one or the other) }
+  Result.ReplyId := IntToStr(FChatGen) + ':' + IntToStr(First);
+  if First > 0 then
+    Result.ReplyId := Result.ReplyId + ':' + FTurns[First - 1].Text;
   for I := First to FTurns.Count - 1 do
   begin
     if not SameText(FTurns[I].Role, 'assistant') then

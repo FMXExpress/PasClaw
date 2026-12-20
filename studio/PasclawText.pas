@@ -1098,6 +1098,24 @@ function MiniSnapTop(BarTop, BarH, WorkTop, WorkBottom, Reach, Inset: Single;
   out Edge: TMiniEdge): Single;
 (* Pos moved so Pos..Pos+Size lies within Lo..Hi (at Lo when it cannot). *)
 function MiniClampAxis(Pos, Size, Lo, Hi: Single): Single;
+(* Whether a reply the person put away stays away: yes while it is the
+   same reply (NowId = ShownId) however much text it gains as it streams;
+   a new reply (another id) comes back into view. *)
+function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
+
+const
+  { how long a notice (the microphone would not start...) shows in the
+    bar's status line, in ms }
+  MINI_NOTICE_MS = 8000;
+
+(* Whether the bar's status line shows a notice that came at NoticeAt
+   (ms on the same clock as NowMs): for MINI_NOTICE_MS, and only until the
+   person does something after it came (LastAction, ms; 0 for nothing). *)
+function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
+  NowMs: UInt64): Boolean;
+(* A notice for one status line: its first line, cut to MaxChars with an
+   ellipsis; the whole of it goes in the line's hint. *)
+function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
 
 implementation
 
@@ -6110,6 +6128,34 @@ begin
     Result := Hi - Size;
   if Result < Lo then
     Result := Lo;
+end;
+
+function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
+begin
+  Result := Hidden and (ShownId = NowId);
+end;
+
+function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
+  NowMs: UInt64): Boolean;
+begin
+  Result := (Trim(Notice) <> '') and (NoticeAt >= LastAction) and
+    (NowMs >= NoticeAt) and (NowMs < NoticeAt + MINI_NOTICE_MS);
+end;
+
+function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
+var
+  Lines: TTextArray;
+begin
+  Result := '';
+  Lines := MiniLines(Trim(Notice));
+  if Length(Lines) > 0 then
+    Result := Trim(Lines[0]);
+  if (Length(Result) > MaxChars) or (Length(Lines) > 1) then
+  begin
+    if Length(Result) > MaxChars then
+      Result := TrimRight(TvCutAt(Result, MaxChars));
+    Result := Result + TEXT_ELLIPSIS;
+  end;
 end;
 
 end.

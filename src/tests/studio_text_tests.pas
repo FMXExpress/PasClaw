@@ -1646,6 +1646,21 @@ begin
   Check(MiniClampAxis(1500, 640, 0, 1600) = 960, 'off the right: back on');
   Check(MiniClampAxis(100, 2000, 0, 1600) = 0, 'too wide: at the start');
   Check(MiniClampAxis(500, 640, 0, 1600) = 500, 'on screen: unchanged');
+  { a reply put away stays away while it streams; the next one comes back }
+  Check(MiniReplyStaysHidden(True, '3:4', '3:4'), 'the same reply, more text: still away');
+  Check(not MiniReplyStaysHidden(True, '3:4', '3:6'), 'a new reply: back in view');
+  Check(not MiniReplyStaysHidden(True, '3:4', '4:4'), 'another chat: back in view');
+  Check(not MiniReplyStaysHidden(False, '3:4', '3:4'), 'not put away: shown');
+  { notices: for 8 s, until the next action }
+  Check(MiniNoticeShows('no microphone', 1000, 900, 1000), 'just came: shows');
+  Check(MiniNoticeShows('no microphone', 1000, 1000, 8999), 'the action that caused it, same ms: shows');
+  Check(not MiniNoticeShows('no microphone', 1000, 900, 1000 + MINI_NOTICE_MS), 'after 8 s: gone');
+  Check(not MiniNoticeShows('no microphone', 1000, 1001, 1500), 'an action after it: gone');
+  Check(not MiniNoticeShows('', 1000, 0, 1000), 'no notice: nothing');
+  Check(not MiniNoticeShows('x', 2000, 0, 1000), 'a clock that went back: nothing');
+  CheckEq(MiniNoticeLine('could not dictate: no microphone', 80), 'could not dictate: no microphone', 'short: as it is');
+  CheckEq(MiniNoticeLine('abcdefghij', 4), 'abcd' + TEXT_ELLIPSIS, 'long: cut');
+  CheckEq(MiniNoticeLine('first line'#10'second', 80), 'first line' + TEXT_ELLIPSIS, 'one line of it');
 end;
 
 procedure TestModelGuess;

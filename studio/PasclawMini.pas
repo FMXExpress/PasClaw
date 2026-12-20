@@ -58,6 +58,13 @@ type
       call (U+23FA and its one-line summary), then its text }
     Reply: string;
     RunningTool: string; { the call without a result yet, while sending }
+    { which reply it is (the chat and the message it answers): put away,
+      a reply stays away until this changes }
+    ReplyId: string;
+    { the latest trouble with the microphone, Voice or dictation, and when
+      it came (TThread.GetTickCount64) }
+    Notice: string;
+    NoticeAt: UInt64;
   end;
 
   { The main window's palette for the theme in force. }
@@ -113,6 +120,8 @@ type
     FReplyH: Single;         { the reply block's height; 0 when none shows }
     FReply: string;          { as shown (MiniReplyText) }
     FReplyRaw: string;
+    FReplyId: string;
+    FLastAction: UInt64;     { when the person last pressed something here }
     FState: TMiniState;
     FMemoLines: Integer;
     FDragging: Boolean;
@@ -212,6 +221,7 @@ const
   MEMO_LINE_H = 19;
   MEMO_MAX_LINES = 4;
   FONT_SIZE = 13;
+  NOTICE_CHARS = 88;     { a notice on the status line; all of it in the hint }
   TOOL_LINE_CHARS = 76;  { a tool line stays on one line of the bar }
   STRIP_CLASS = 'PasClawComputerStrip';   { PasclawComputer's strip }
 
@@ -374,7 +384,9 @@ begin
   FStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
   FStatusLabel.TextSettings.WordWrap := False;
   FStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
-  FStatusLabel.HitTest := False;
+  { hit-testable for its hint: a notice cut short is whole there }
+  FStatusLabel.HitTest := True;
+  FStatusLabel.ShowHint := True;
 
   FBarRow := TLayout.Create(Self);
   FBarRow.Parent := FCard;
@@ -633,15 +645,36 @@ begin
   begin
     FReplyRaw := S.Reply;
     FReply := MiniReplyText(S.Reply, TOOL_LINE_CHARS);
-    FReplyHidden := False;      { a new reply comes back into view }
     Changed := True;
   end;
-  FStatusLabel.Text := MiniStatusText(S.Online, S.Sending, S.Dictating,
-    S.DictBusy, S.VoiceOn, S.VoicePhase, S.RunningTool, S.Reply);
-  if S.Online then
-    FStatusDot.Fill.Color := FPal.Ok
-  else
+  { put away, it stays away while it streams; the next reply comes back }
+  if S.ReplyId <> FReplyId then
+  begin
+    FReplyHidden := MiniReplyStaysHidden(FReplyHidden, FReplyId, S.ReplyId);
+    FReplyId := S.ReplyId;
+    Changed := True;
+  end;
+  { trouble with the microphone or Voice is said here: the window that
+    says it is hidden }
+  if MiniNoticeShows(S.Notice, S.NoticeAt, FLastAction,
+    TThread.GetTickCount64) then
+  begin
+    FStatusLabel.Text := MiniNoticeLine(S.Notice, NOTICE_CHARS);
+    FStatusLabel.Hint := S.Notice;
+    FStatusLabel.TextSettings.FontColor := FPal.Danger;
     FStatusDot.Fill.Color := FPal.Danger;
+  end
+  else
+  begin
+    FStatusLabel.Text := MiniStatusText(S.Online, S.Sending, S.Dictating,
+      S.DictBusy, S.VoiceOn, S.VoicePhase, S.RunningTool, S.Reply);
+    FStatusLabel.Hint := '';
+    FStatusLabel.TextSettings.FontColor := FPal.Muted;
+    if S.Online then
+      FStatusDot.Fill.Color := FPal.Ok
+    else
+      FStatusDot.Fill.Color := FPal.Danger;
+  end;
   if Force or (Old.Sending <> S.Sending) or (Old.Dictating <> S.Dictating) or
     (Old.DictBusy <> S.DictBusy) or (Old.VoiceOn <> S.VoiceOn) then
     PaintButtons;
@@ -1127,6 +1160,7 @@ procedure TMiniBar.SendClick(Sender: TObject);
 var
   Text: string;
 begin
+  FLastAction := TThread.GetTickCount64;
   Text := Trim(FMemo.Text);
   if Text = '' then
   begin
@@ -1143,6 +1177,7 @@ end;
 
 procedure TMiniBar.MicClick(Sender: TObject);
 begin
+  FLastAction := TThread.GetTickCount64;
   if Assigned(FOnDictate) then
     FOnDictate();
   Refresh(True);
@@ -1150,6 +1185,7 @@ end;
 
 procedure TMiniBar.VoiceClick(Sender: TObject);
 begin
+  FLastAction := TThread.GetTickCount64;
   if Assigned(FOnVoice) then
     FOnVoice();
   Refresh(True);
