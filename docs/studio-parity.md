@@ -310,3 +310,327 @@ degrades to plain text instead of blank buttons.
    list refresh + transcripts; export a session and re-import it
 6. skills install/remove, MCP invoke, workflow create/run/save/load
 7. relay connect; light/dark switch; restart app → all INI settings restored
+
+## Settings parity
+
+Studio's Settings shows every config.json setting the web UI's Settings
+shows. Both draw from the same table: `SET_SECTIONS` in
+`src/pkg/gateway/webui.html`.
+
+### How it works
+
+- **The table.** `scripts/gen-studio-settings.py` reads `SET_SECTIONS` and
+  writes it as Pascal constants to
+  `src/pkg/component/PasClaw.Client.SettingsSchema.inc`. That covers sections,
+  groups and fields, and for each field its config path, control, label,
+  description, default, limits, unit and choices. The unit
+  `PasClaw.Client.SettingsSchema` has no UI. It holds the table and the logic
+  around it:
+  - reading a value from config.json by dotted path, or the default when the
+    file leaves it out;
+  - turning an editor's text back into JSON, and refusing a number out of
+    range or broken JSON with the reason;
+  - merging only the changed keys into config.json as it is now (`TSsEdits`);
+  - the line a save answers with;
+  - the search.
+
+  `make test-client-settings-schema` tests it under Free Pascal.
+- **The renderer.** In `studio/MasterDetail.pas`, `SsBuildPage` builds a
+  Settings page from the table. Each web section names the Studio page it
+  lands on (`SECTION_PAGE` in the script). Each group becomes a card, with one
+  row per field:
+
+  | Field type | Control |
+  |---|---|
+  | bool | a switch |
+  | num | an edit with its unit; the default is the prompt |
+  | select | a drop-down |
+  | provider, channel | a drop-down of config.json's own providers or channels |
+  | model | an editable drop-down of the gateway's models |
+  | secret | a masked edit |
+  | text, path, url | an edit |
+  | list | a memo, one item per line |
+  | json, headers | a JSON memo, checked before save |
+
+  The web's description wraps under each control. A value the field cannot
+  take is named in red under it, and Save refuses it.
+- **Saving.** Changes on every page go into one set. **Save** on any page
+  reads `GET /v1/config?source=file` again and writes only the changed keys
+  into it. A key no row shows goes back as it came, and a masked key goes back
+  as its mask, which the gateway restores. It then sends the file with one
+  `PUT /v1/config`. The note under Save comes from the answer's `applied_now`
+  and `after_restart`, for example: "Saved. Applied now: Volume. After the
+  gateway restarts: Port." **Revert** puts every changed row back.
+- **Search.** The **Search settings** box over the page list works like the
+  web's. A row stays when every word typed is in its label, its description,
+  its key, its group or its section. Pages with no match leave the list, and
+  the others show how many matches they have.
+
+### Pages
+
+| Studio page | Its own cards (kept) | Drawn from the schema |
+|---|---|---|
+| Gateway | the connection (URL and token), the hotkey and tray (both Studio's own) | Gateway & security |
+| Providers | Main model, Second model | the rest of Models & providers |
+| Agent | (none) | Agent |
+| Voice | Reading aloud, This device, Dictation, the web voice setup | the rest of Voice: Gemini speech model, live conversation, Replicate address, reply sounds, Gemini transcription |
+| Tools & safety | This computer (Studio's ini); the code language keeps its note on what Automatic is on the gateway's machine | Tools & sandbox |
+| Memory & knowledge | (none) | Memory & knowledge |
+| MCP servers | (none) | MCP servers |
+| Channels | (none) | Channels |
+| Scheduling | (none) | Scheduling |
+| Diagnostics | (none) | Diagnostics |
+| Workspace | Workspaces, Backups, Check this install, Workspace transfer, Setup | Backup & transfer's backup settings |
+| Advanced | (none) | Advanced |
+| config.json | the raw editor (was named Advanced) | (none) |
+
+### What opens elsewhere
+
+| Field | Button | Why |
+|---|---|---|
+| `crons` | Open Cron | The Cron tab adds, runs and removes jobs |
+| `mcp_servers` | Open MCP | The MCP tab adds, signs in to and removes servers |
+| `skills` | Open Skills | The Skills tab installs and removes them |
+| `fallbacks` | Open in the web UI | Providers > Second model adds one fallback; the whole chain is a card list |
+| `subagents` | Open in the web UI | A card list |
+| `channels` | Open in the web UI | A card list with write-only targets |
+| `$sounds` | Hear them in the web UI | Plays the tones in the browser |
+
+### The drift guard
+
+`make lint-studio-settings` is part of `make test`. It runs
+`python3 scripts/gen-studio-settings.py --check`, which fails in any of these
+cases:
+
+- the `.inc` is not what the script makes from `webui.html` now, because a
+  web field was added or changed and has not reached Studio;
+- a web field has a type the renderer does not know, and has no entry in
+  `SPECIAL` (covered by a Studio card) or `LINK` (a button);
+- a `SPECIAL` or `LINK` entry names a path the web table no longer has;
+- a `SPECIAL` entry's evidence string (for example `FVoTtsEngine` or
+  `'replicate_via'`) is gone from `studio/MasterDetail.pas`. That means the
+  card that covered the field was removed, and the field would disappear from
+  Studio without anyone noticing.
+
+The fix is usually `python3 scripts/gen-studio-settings.py`, then commit the
+`.inc`. `--table` prints the table below.
+
+### The table
+
+Before this change, Studio's Settings had a control for 45 of the web's 195
+fields. Now it has all 195.
+
+| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Button to another page |
+|---|---:|---:|---:|---|---:|---:|---:|
+| Models & providers | 29 | 7 | 29 | Providers | 22 | 6 | 1 |
+| Agent | 28 | 1 | 28 | Agent | 27 | 0 | 1 |
+| Voice | 33 | 21 | 33 | Voice | 11 | 21 | 1 |
+| Tools & sandbox | 45 | 11 | 45 | Tools & safety | 44 | 0 | 1 |
+| Memory & knowledge | 7 | 0 | 7 | Memory & knowledge | 7 | 0 | 0 |
+| MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 1 |
+| Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 |
+| Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 |
+| Scheduling | 11 | 0 | 11 | Scheduling | 10 | 0 | 1 |
+| Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 |
+| Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 |
+| Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 |
+| Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 |
+| **All** | **195** | **45** | **195** | | **156** | **32** | **7** |
+
+| Section | Group | Key | How Studio shows it |
+|---|---|---|---|
+| Models & providers | Default model | `default_provider` | card: Providers > Main model |
+| Models & providers | Default model | `default_model` | card: Providers > Main model |
+| Models & providers | Providers | `providers` | card: Providers > Main model and Second model |
+| Models & providers | Fallbacks | `fallbacks` | button: web:settings |
+| Models & providers | Model tiers | `fast_model` | schema (model) |
+| Models & providers | Model tiers | `plan_model` | schema (model) |
+| Models & providers | Model tiers | `background_model` | schema (model) |
+| Models & providers | Model tiers | `context_window` | schema (num) |
+| Models & providers | Auto-router | `auto_router.enabled` | card: Providers > Second model (Route easy turns to it) |
+| Models & providers | Auto-router | `auto_router.easy_provider` | card: Providers > Second model (Route easy turns to it) |
+| Models & providers | Auto-router | `auto_router.easy_model` | card: Providers > Second model (Route easy turns to it) |
+| Models & providers | Auto-router | `auto_router.easy_max_tokens` | schema (num) |
+| Models & providers | Advisor | `advisor.model` | schema (model) |
+| Models & providers | Advisor | `advisor.provider` | schema (provider) |
+| Models & providers | Advisor | `advisor.max_calls_per_turn` | schema (num) |
+| Models & providers | Advisor | `advisor.max_context_chars` | schema (num) |
+| Models & providers | Retries | `provider_retry_attempts` | schema (num) |
+| Models & providers | Retries | `provider_retry_backoff_ms` | schema (num) |
+| Models & providers | Retries | `provider_retry_max_wait_ms` | schema (num) |
+| Models & providers | Prompt cache | `prompt_cache.enabled` | schema (bool) |
+| Models & providers | Prompt cache | `prompt_cache.ttl` | schema (select) |
+| Models & providers | Prompt cache | `prompt_cache.warm` | schema (bool) |
+| Models & providers | Provider-side tools | `anthropic_server_tools.web_search` | schema (bool) |
+| Models & providers | Provider-side tools | `anthropic_server_tools.web_search_max_uses` | schema (num) |
+| Models & providers | Provider-side tools | `anthropic_server_tools.web_fetch` | schema (bool) |
+| Models & providers | Provider-side tools | `anthropic_server_tools.web_fetch_max_uses` | schema (num) |
+| Models & providers | Provider-side tools | `openai_server_tools.web_search` | schema (bool) |
+| Models & providers | Provider-side tools | `gemini_server_tools.google_search` | schema (bool) |
+| Models & providers | Provider-side tools | `relay_wait_timeout_ms` | schema (num) |
+| Agent | Subagents | `subagents_enabled` | schema (bool) |
+| Agent | Subagents | `subagents` | button: web:settings |
+| Agent | Subagents | `background_jobs_max` | schema (num) |
+| Agent | Context | `compaction.enabled` | schema (bool) |
+| Agent | Context | `compaction.threshold_tokens` | schema (num) |
+| Agent | Context | `compaction.retain_budget_tokens` | schema (num) |
+| Agent | Context | `compaction.recent_turns` | schema (num) |
+| Agent | Context | `compaction.summary_budget` | schema (num) |
+| Agent | Context | `prune.enabled` | schema (bool) |
+| Agent | Context | `prune.threshold_tokens` | schema (num) |
+| Agent | Context | `prune.protect_tail_tokens` | schema (num) |
+| Agent | Context | `prune.min_candidate_tokens` | schema (num) |
+| Agent | Context | `prune.preview_chars` | schema (num) |
+| Agent | Context | `prune.min_iterations` | schema (num) |
+| Agent | Context | `tool_output_cap` | schema (num) |
+| Agent | Context | `condense_reversible` | schema (bool) |
+| Agent | Instructions | `instructions` | schema (list) |
+| Agent | Instructions | `orient_task_aware` | schema (bool) |
+| Agent | Instructions | `hashline_enabled` | schema (bool) |
+| Agent | Instructions | `promptware_enabled` | schema (bool) |
+| Agent | Instructions | `render_markdown` | schema (bool) |
+| Agent | Verification | `verification.scenarios` | schema (path) |
+| Agent | Verification | `verification.max_rounds` | schema (num) |
+| Agent | Teams and decisions | `teams.claim_lease_minutes` | schema (num) |
+| Agent | Teams and decisions | `decisions.channel` | schema (channel) |
+| Agent | Teams and decisions | `decisions.answer_from` | schema (list) |
+| Agent | Checkpoints | `checkpoints_enabled` | schema (bool) |
+| Agent | Checkpoints | `checkpoints_keep_last` | schema (num) |
+| Voice | Set up | `$voice` | card: Voice (this page is the voice setup) |
+| Voice | Reading aloud | `tts.engine` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.replicate_model` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.gemini_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.gemini_model` | schema (text) |
+| Voice | Reading aloud | `tts.live` | schema (select) |
+| Voice | Reading aloud | `tts.live_model` | schema (text) |
+| Voice | Reading aloud | `tts.openai_base_url` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.openai_api_key` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.openai_model` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.openai_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.sherpa_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.wyoming` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.wyoming_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.darian_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.windows_voice` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.replicate_via` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.replicate_base_url` | schema (url) |
+| Voice | Reading aloud | `tts.replicate_api_key` | card: Voice > Reading aloud |
+| Voice | Reading aloud | `tts.voice` | card: Voice > Reading aloud |
+| Voice | Reply sounds | `$sounds` | button: web:settings |
+| Voice | Reply sounds | `sounds.style` | schema (select) |
+| Voice | Reply sounds | `sounds.volume` | schema (num) |
+| Voice | Reply sounds | `sounds.on_reply` | schema (bool) |
+| Voice | Reply sounds | `sounds.on_ask` | schema (bool) |
+| Voice | Reply sounds | `sounds.on_failed` | schema (bool) |
+| Voice | Reply sounds | `sounds.on_background` | schema (bool) |
+| Voice | Dictation | `stt.engine` | card: Voice > Dictation |
+| Voice | Dictation | `stt.gemini_model` | schema (text) |
+| Voice | Dictation | `stt.sherpa_model` | card: Voice > Dictation |
+| Voice | Dictation | `stt.wyoming` | card: Voice > Dictation |
+| Voice | Dictation | `stt.model` | card: Voice > Dictation |
+| Voice | Dictation | `stt.language` | card: Voice > Dictation |
+| Tools & sandbox | Sandbox | `sandbox.restrict_to_workspace` | schema (bool) |
+| Tools & sandbox | Sandbox | `sandbox.workspace` | schema (path) |
+| Tools & sandbox | Sandbox | `sandbox.allow_read_outside_workspace` | schema (bool) |
+| Tools & sandbox | Sandbox | `sandbox.allow_read_paths` | schema (list) |
+| Tools & sandbox | Sandbox | `sandbox.allow_write_paths` | schema (list) |
+| Tools & sandbox | Sandbox | `sandbox.shell_deny_enabled` | schema (bool) |
+| Tools & sandbox | Sandbox | `sandbox.custom_shell_deny` | schema (list) |
+| Tools & sandbox | Sandbox | `sandbox.block_private_networks` | schema (bool) |
+| Tools & sandbox | Shell | `shell_backend` | schema (select) |
+| Tools & sandbox | Shell | `execute_code.default_lang` | schema (select) |
+| Tools & sandbox | Shell | `shell_timeout_sec` | schema (num) |
+| Tools & sandbox | Shell | `shell_backend_docker.image` | schema (text) |
+| Tools & sandbox | Shell | `shell_backend_docker.network` | schema (select) |
+| Tools & sandbox | Shell | `shell_backend_docker.user` | schema (text) |
+| Tools & sandbox | Shell | `shell_backend_docker.privileged` | schema (bool) |
+| Tools & sandbox | Permissions | `permissions_ask_before` | schema (select) |
+| Tools & sandbox | Permissions | `permissions` | schema (json) |
+| Tools & sandbox | Permissions | `permissions_ask_timeout_sec` | schema (num) |
+| Tools & sandbox | Computer use | `computer_use.enabled` | schema (bool) |
+| Tools & sandbox | Computer use | `computer_use.control` | schema (bool) |
+| Tools & sandbox | Computer use | `computer_use.quiet_ms` | schema (num) |
+| Tools & sandbox | Computer use | `computer_use.max_image_edge` | schema (num) |
+| Tools & sandbox | Computer use | `computer_use.attach_images` | schema (bool) |
+| Tools & sandbox | Web | `web_fetch_enabled` | schema (bool) |
+| Tools & sandbox | Web | `web_search.provider` | schema (select) |
+| Tools & sandbox | Web | `web_search.api_key` | schema (secret) |
+| Tools & sandbox | Web | `web_search.base_url` | schema (url) |
+| Tools & sandbox | Web | `web_search.max_results` | schema (num) |
+| Tools & sandbox | Optional tools | `vault_tools_enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `cron_tool_enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `desktop_tools_enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `agent_tools_enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `builtin_progressive_disclosure` | schema (bool) |
+| Tools & sandbox | Optional tools | `workflows_enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `workflows_auto_approve` | schema (bool) |
+| Tools & sandbox | Optional tools | `worktree.enabled` | schema (bool) |
+| Tools & sandbox | Optional tools | `worktree.directory` | schema (path) |
+| Tools & sandbox | Skills | `skills` | button: tab:Skills |
+| Tools & sandbox | Skills | `self_improving_skills.distiller.enabled` | schema (bool) |
+| Tools & sandbox | Skills | `self_improving_skills.distiller.min_tool_calls` | schema (num) |
+| Tools & sandbox | Skills | `self_improving_skills.distiller.model` | schema (model) |
+| Tools & sandbox | Skills | `self_improving_skills.self_manage` | schema (bool) |
+| Tools & sandbox | Skills | `self_improving_skills.progressive_disclosure` | schema (bool) |
+| Tools & sandbox | Skills | `self_improving_skills.auto_approve` | schema (bool) |
+| Tools & sandbox | Skills | `self_improving_skills.guard_deny` | schema (list) |
+| Memory & knowledge | Search | `vector_search_enabled` | schema (bool) |
+| Memory & knowledge | Search | `rerank_search_enabled` | schema (bool) |
+| Memory & knowledge | Search | `rerank_backend` | schema (select) |
+| Memory & knowledge | Search | `rerank_model` | schema (text) |
+| Memory & knowledge | Facts and memory files | `memory_distill_enabled` | schema (bool) |
+| Memory & knowledge | Facts and memory files | `memory_facts_budget` | schema (num) |
+| Memory & knowledge | Facts and memory files | `memory_core_budget_bytes` | schema (num) |
+| MCP servers | Servers | `mcp_servers` | button: tab:MCP |
+| MCP servers | Tool exposure | `mcp_codemode_default` | schema (bool) |
+| MCP servers | Tool exposure | `mcp_progressive_disclosure` | schema (bool) |
+| MCP servers | Tool exposure | `mcp_compact_results` | schema (bool) |
+| MCP servers | Tool exposure | `mcp_oauth_client_metadata_url` | schema (url) |
+| Gateway & security | Listening | `gateway.bind_addr` | schema (text) |
+| Gateway & security | Listening | `gateway.port` | schema (num) |
+| Gateway & security | Listening | `gateway.log_level` | schema (select) |
+| Gateway & security | Access | `gateway.token` | schema (secret) |
+| Gateway & security | Access | `gateway.allowed_hosts` | schema (list) |
+| Gateway & security | Access | `gateway.mcp_ask_agent` | schema (bool) |
+| Gateway & security | Access | `cli.attach` | schema (select) |
+| Channels | Outbound channels | `channels` | button: web:settings |
+| Channels | Inbound | `allow_senders` | schema (list) |
+| Scheduling | Cron jobs | `crons` | button: tab:Cron |
+| Scheduling | Heartbeat | `heartbeat.enabled` | schema (bool) |
+| Scheduling | Heartbeat | `heartbeat.interval_mins` | schema (num) |
+| Scheduling | Heartbeat | `heartbeat.content_path` | schema (path) |
+| Scheduling | Heartbeat | `heartbeat.channel` | schema (channel) |
+| Scheduling | Maintenance pass | `maintenance.auto` | schema (bool) |
+| Scheduling | Maintenance pass | `maintenance.at` | schema (text) |
+| Scheduling | Maintenance pass | `maintenance.keep_superseded_days` | schema (num) |
+| Scheduling | Maintenance pass | `maintenance.unused_skill_days` | schema (num) |
+| Scheduling | Maintenance pass | `maintenance.review` | schema (bool) |
+| Scheduling | Maintenance pass | `maintenance.backup` | schema (bool) |
+| Diagnostics | Check this install | `$doctor` | card: Workspace > Check this install |
+| Diagnostics | Usage | `stats_collection_enabled` | schema (bool) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.enabled` | schema (bool) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.endpoint` | schema (url) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.protocol` | schema (select) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.serviceName` | schema (text) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.sampleRate` | schema (num) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.traces` | schema (bool) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.metrics` | schema (bool) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.logs` | schema (bool) |
+| Diagnostics | OpenTelemetry | `diagnostics.otel.headers` | schema (headers) |
+| Workspaces | Workspaces | `$workspaces` | card: Workspace > Workspaces |
+| Backup & transfer | Back up and restore | `$backups` | card: Workspace > Backups |
+| Backup & transfer | Workspace transfer | `$export` | card: Workspace > Workspace transfer (Save ZIP) |
+| Backup & transfer | Workspace transfer | `$import` | card: Workspace > Workspace transfer (Import ZIP) |
+| Backup & transfer | Backups | `backup.dir` | schema (path) |
+| Backup & transfer | Backups | `backup.keep_daily` | schema (num) |
+| Backup & transfer | Backups | `backup.keep_weekly` | schema (num) |
+| Backup & transfer | Backups | `backup.keep_monthly` | schema (num) |
+| Backup & transfer | Backups | `backup.include_secrets` | schema (bool) |
+| Advanced | Profile | `profile` | schema (text) |
+| Advanced | Stream reliability | `stream_reliability.empty_retry_attempts` | schema (num) |
+| Advanced | Stream reliability | `stream_reliability.empty_retry_backoff_ms` | schema (num) |
+| Advanced | Stream reliability | `stream_reliability.stream_idle_timeout_ms` | schema (num) |
+| Advanced | Stream reliability | `stream_reliability.tool_call_repair_enabled` | schema (bool) |
+| Advanced | Edited as JSON | `auto_router.weights` | schema (json) |
+| Advanced | Edited as JSON | `decision_models` | schema (json) |
+| Advanced | Edited as JSON | `database` | schema (json) |
