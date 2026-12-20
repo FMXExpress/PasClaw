@@ -92,6 +92,29 @@ A PR that updates one but not the other fails the next dcc64 build:
 PasClaw.<Caller>.pas(N): F2613 Unit 'PasClaw.<Newpackage>' not found.
 ```
 
+### Delphi warnings gate
+
+`delphi-warnings-baseline.txt` at the repo root lists every Delphi compiler warning (W codes, not H hints) on main, one row per kind: `project|platform|file|code|message|count`. Line numbers are left out, so moving code doesn't change a row; the count says how often that warning occurs in that file. The header lists the builds it covers: `src/pasclaw/PasClaw.dproj` Win64 and Win32 Release, `studio/PasclawStudio.dproj` Win64 and Win32, `desktop/PasclawDesktop.dproj` Win64 and `browser-desktop/PasclawBrowser.dproj` Win64.
+
+**This is not a CI job.** GitHub's runners have no Delphi and the relay that builds with Delphi can't be reached from CI, so the gate is run by hand, by whoever (person or agent) builds a change with Delphi. With the GridRocket relay:
+
+1. Build each project you touched with the relay's `compile`, then `get_job` until it is done.
+2. Save each result under `build/delphi-results/` (any layout): the `result_zip_url` download as is, or its `build.log`, or the `get_job` JSON as `job.json`. A `job.json` next to a `build.log` names that build; otherwise the project comes from the `[...dproj]` at the end of the log's lines and the platform from the compiler banner. The JSON holds at most 200 lines, so keep the zip or `build.log` for bigger builds. Delete the compiled `output/` to save disk; only `build.log` is read.
+3. Run the check:
+
+```sh
+make delphi-warnings-check                       # reads build/delphi-results
+make delphi-warnings-check DELPHI_RESULTS=/path/to/results
+```
+
+It prints each build's total next to the baseline's and exits 1 when a warning is new or occurs more often than in the baseline. Only the builds you saved are compared, so checking one project doesn't need all six. When counts go down it passes and says the baseline can shrink: once the change is on main, rewrite the rows for the builds you have with
+
+```sh
+python3 -I scripts/delphi-warnings.py --update delphi-warnings-baseline.txt build/delphi-results
+```
+
+and commit the smaller file. `python3 -I scripts/delphi-warnings.py <results>` prints the warnings it finds without comparing. A local MSBuild or dcc log works too (absolute paths are cut back to the repo and MSBuild's repeated summary is skipped); pass `--project src/pasclaw/PasClaw.dproj --platform Win64` if the log doesn't say. `make test-delphi-warnings` (in `make test`) tests the parser and the gate on the samples in `src/tests/fixtures/delphi_warnings/`.
+
 ## Test conventions
 
 ### One test program per feature
