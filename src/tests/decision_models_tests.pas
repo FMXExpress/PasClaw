@@ -341,8 +341,8 @@ begin
   Ok('the gate: shut until a passing run against this exact baseline, for this model');
 end;
 
-(* A bench file name is ASCII only. U+0161 (UTF-8 C5 A1) has the low byte
-   of 'a'; Delphi's WideChar `in` test took it for 'a' and kept it. *)
+(* Regression test: a bench file name is ASCII only, whatever the point is
+   called. U+0161 (UTF-8 C5 A1) must not survive into it. *)
 procedure TestBenchPathAscii;
 var
   Name: string;

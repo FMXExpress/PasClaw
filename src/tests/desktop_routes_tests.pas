@@ -1483,21 +1483,21 @@ begin
   ExpectStr(SlugForNote('Hello, World!'), 'hello-world', 'ordinary slug');
   ExpectStr(SlugForNote('  spaced  out  '), 'spaced-out', 'no leading/trailing dashes');
 
-  (* Non-ASCII never reaches a note filename. U+0161 (UTF-8 C5 A1) has the
-     low byte of 'a': on Delphi a plain `in ['a'..'z']` test on the WideChar
-     took it for 'a', so the slug kept it and PathForNote accepted it. *)
+  (* Regression tests for the ASCII-only contract: non-ASCII never reaches a
+     note filename. U+0161 (UTF-8 C5 A1) is a letter whose low byte is 'a',
+     the kind of input a character-set check must not let through. *)
   ExpectStr(SlugForNote('Ko'#$C5#$A1'ice'), 'ko-ice', 'non-ASCII letters become dashes');
   ExpectTrue(not GetNote('ko'#$C5#$A1'ice', NonAsciiNote),
              'a non-ASCII note name is not a note');
   ExpectTrue(SaveNote('ko'#$C5#$A1'ice', 'x', 'y', Err) = '',
              'a non-ASCII note name is refused on save');
 
-  { Page ids are P + ASCII digits only. U+0131 (C4 B1) has the low byte of '1'. }
+  { Page ids are P + ASCII digits only; U+0131 (C4 B1) is not a digit. }
   ExpectTrue(PageDir('P0001') <> '', 'an ordinary page id has a directory');
   ExpectStr(PageDir('P1'#$C4#$B1), '', 'a non-ASCII digit lookalike is not a page id');
 
-  { The sanitizer's ASCII sets must not match non-ASCII lookalikes either.
-    U+0120 (C4 A0) has the low byte of a space, U+02A2 (CA A2) that of '"'. }
+  { The sanitizer's whitespace and quote sets are ASCII: U+0120 (C4 A0) is
+    not a space and U+02A2 (CA A2) is not a quote. }
   ExpectStr(SanitizeBodyHTML('<p onclick=a'#$C4#$A0'b>hi</p>'), '<p>hi</p>',
             'an unquoted handler value runs to a real space or >');
   ExpectStr(SanitizeBodyHTML('<p onclick='#$CA#$A2'a>hi</p><b>kept</b>'),
