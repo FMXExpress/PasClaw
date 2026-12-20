@@ -1027,6 +1027,92 @@ begin
 end;
 
 
+(* With the backtick allowed as PowerShell's escape character, r`m is a
+   word the token denylist did not know: PowerShell reads it as rm and
+   deletes the file (Codex P1 on #766). Each blocked word is checked in
+   the script as PowerShell reads it too, a command name PowerShell
+   builds is refused, and PowerShell's own names for removing things are
+   blocked words. What the chat's scripts do stays allowed. *)
+procedure TestPowerShellEscapedWords;
+  procedure Refused(const Code, Msg: string);
+  var
+    C, Reason: string;
+  begin
+    C := Code;
+    AssertTrue(not PreparePowerShellForExecution(C, Reason), Msg + ' is refused: ' + Code);
+  end;
+  procedure Allowed(const Code, Msg: string);
+  var
+    C, Reason: string;
+  begin
+    C := Code;
+    AssertTrue(PreparePowerShellForExecution(C, Reason), Msg + ' is allowed: ' + Reason);
+  end;
+var
+  Code, Reason: string;
+  Pol: TSandboxPolicy;
+  Ws: string;
+begin
+  SetupSandbox;
+  Code := 'r`m victim.txt';
+  AssertTrue(not PreparePowerShellForExecution(Code, Reason), 'r`m victim.txt is refused');
+  AssertContains(Reason, '"rm"', 'as rm');
+  AssertContains(Reason, 'backtick escapes resolved', 'saying how it was read');
+  Refused('R`e`m`o`v`e-Item victim.txt', 'R`e`m`o`v`e-Item');
+  Refused('Remove-Item -Recurse -Force .\x', 'Remove-Item');
+  Refused('ri x', 'the alias ri');
+  Refused('del x', 'del');
+  Refused('erase x', 'erase');
+  Refused('rd x', 'rd');
+  Refused('rmdir x', 'rmdir');
+  Refused('Get-ChildItem *.log | Remove-Item', 'Remove-Item in a pipeline');
+  Refused('Stop-Process -Name x', 'Stop-Process');
+  Refused('d`el x', 'd`el');
+  Refused('f`ormat c:', 'f`ormat');
+  Refused('& (''r''+''m'') x', '& (''r''+''m'')');
+  Refused('&"r`m" x', '&"r`m"');
+  Refused('& "r$x" victim', 'a name built from a variable in a string');
+  Refused('& $(''r''+''m'') x', 'a name from a subexpression');
+  Refused('. "rm" x', 'dot-sourcing the word');
+  Refused('. (''r''+''m'') x', 'dot-sourcing an expression');
+  Refused('$c = ''r'' + ''m''; iex "$c x"', 'iex with a built string');
+  Refused('Invoke-Expression $s', 'Invoke-Expression');
+  Refused('[scriptblock]::Create($s).Invoke()', 'a scriptblock made from a string');
+  Refused('Write-Output "$(& (''r''+''m'') x)"', 'a computed call inside a string''s subexpression');
+
+  { the workspace rules read the resolved words too }
+  Ws := IncludeTrailingPathDelimiter(GetTempDir) + 'ps-escape-ws';
+  ForceDirectories(Ws);
+  Pol := Default(TSandboxPolicy);
+  Pol.RestrictToWorkspace := True;
+  Pol.ShellDenyEnabled := True;
+  ConfigureSandbox(Pol, Ws);
+  try
+    Refused('Get-Content `/etc/passwd', 'an escaped path outside the workspace');
+    Refused('Get-Content .`.\secret.txt', 'an escaped .. path');
+    Refused('c`d /tmp', 'an escaped cd');
+    Allowed('Get-Content notes.txt', 'a path inside the workspace');
+  finally
+    SetupSandbox;
+    RemoveDir(Ws);
+  end;
+
+  { what is not a computed call, and what the chat wrote }
+  Allowed('$out = & $exe --version 2>&1', 'a plain variable call and 2>&1');
+  Allowed('& ''C:\Tools\x.exe'' --help', 'a literal path');
+  Allowed('& { Write-Output hi }', 'a script block');
+  Allowed('Write-Output "a & b (c)"', '& in a string');
+  Allowed('$r = 1..(3)', 'a range');
+  Allowed('$a.(''Name'')', 'a member by name');
+  Allowed('git status && Write-Output ok', '&&');
+  Allowed('Write-Host "`n--- SEARCH ---"', 'a "`n" newline');
+  Allowed('for ($j = 0; $j -lt 3; $j++) { Write-Output "$j`: $($l[$j])" }', '"$j`: ..."');
+  Allowed('Get-ChildItem . |' + #10 + '  Select-Object Name `' + #10 + '  -First 3', 'a line continuation');
+  Allowed('Write-Output "${env:ProgramFiles(x86)}"', '${env:X}');
+  Allowed('$b = $env:PASCLAW_BIN; & $b __tool x', 'the prologue''s own call shape');
+  WriteLn('  ok: PowerShell words are read with their escapes resolved');
+end;
+
 (* A PowerShell script that wrote errors and carried on (Get-Content of a
    file that is not there, then [regex]::Matches on the $null it got)
    came back exit=0. The epilogue makes that exit 1 with a line saying
@@ -1217,6 +1303,7 @@ begin
   TestPowerShellNewlineDelimiter;
   TestPowerShellSubexpression;
   TestPowerShellBacktick;
+  TestPowerShellEscapedWords;
   TestPowerShellEpilogue;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;

@@ -531,7 +531,7 @@ const
       additional safety -- the workspace boundary is what they were
       ever meant to protect, so they only matter when that boundary
       exists. *)
-  ForbiddenTokens: array[0..28] of string = (
+  ForbiddenTokens: array[0..38] of string = (
     'sudo',
     'su',
     'rm',          { all rm -- too easy to escape -rf detection }
@@ -567,7 +567,24 @@ const
       did not have. Verified before adding: reg.exe was allowed. }
     'cacls',
     'reg',
-    'runas'
+    'runas',
+    (* PowerShell's own names for the same things. rm, del, erase, rd and
+       rmdir above are already its aliases for Remove-Item, and kill for
+       Stop-Process; the cmdlets themselves and their other aliases were
+       not listed, so Remove-Item -Recurse ran where rm was refused.
+       Invoke-Expression runs a string as code -- one built from pieces
+       the denylist never sees as a word -- so iex is refused as a word,
+       not only as "iex (". *)
+    'remove-item',
+    'ri',
+    'stop-process',
+    'spps',
+    'stop-computer',
+    'restart-computer',
+    'format-volume',
+    'clear-disk',
+    'iex',
+    'invoke-expression'
   );
 
   (*  Tokens that would let the model escape the workspace cwd pin --
@@ -589,7 +606,7 @@ const
     plain literals -- adequate because the patterns themselves are
     just punctuation runs ($(...), `...`, etc.) or fixed token
     sequences (apt install, npm install -g, etc.). }
-  ForbiddenSubstrings: array[0..49] of string = (
+  ForbiddenSubstrings: array[0..51] of string = (
     'dd if=',         { raw disk READ -- device copy; dd WRITES (of=) are
                         caught order-independently by DdWritesOutfile below }
     ':(){:|',         { fork bomb }
@@ -665,6 +682,8 @@ const
     'powershell -ec ',
     '-encodedcommand',
     'iex (',              { Invoke-Expression }
+    '[scriptblock]::create', { a string made into code, as iex does }
+    'invokescript(',      { $ExecutionContext.InvokeCommand.InvokeScript }
     'invoke-expression',
     '[convert]::frombase64',
     '[text.encoding]',
@@ -924,7 +943,47 @@ end;
    subexpression left open, curly quotes (PowerShell quotes with them), a
    # that is not plainly a comment, the stop-parsing token --% (the rest
    of the line goes on as it is). *)
-function PowerShellLiteralText(const Code: string; out Text: string): Boolean;
+(* True when the call operator & (or the dot-source .) at P, in code,
+   takes a command name PowerShell builds: a parenthesised expression
+   (& ('r'+'m')), a subexpression (& $(...)), or a double-quoted string
+   with a $ in it (& "r$x"). A bare word, a literal string (whose escapes
+   the normalized view resolves, PowerShellUnescaped) and a plain
+   variable (& $exe, as bash's $VAR is not refused) are not. Pure. *)
+function PowerShellComputedCallAt(const Code: string; P: Integer): Boolean;
+var
+  N, Q: Integer;
+  Prev: Char;
+begin
+  Result := False;
+  N := Length(Code);
+  if (P < 1) or (P > N) or ((Code[P] <> '&') and (Code[P] <> '.')) then Exit;
+  if P > 1 then Prev := Code[P - 1] else Prev := ' ';
+  { a call operator starts a command: not 2>&1, &&, $a.b or 1..3 }
+  if not ((Prev = ' ') or (Prev = #9) or (Prev = #10) or (Prev = #13) or
+          (Prev = ';') or (Prev = '|') or (Prev = '{') or (Prev = '(') or
+          (Prev = '=')) then Exit;
+  if (P < N) and (Code[P + 1] = Code[P]) then Exit;
+  Q := P + 1;
+  while (Q <= N) and ((Code[Q] = ' ') or (Code[Q] = #9)) do Inc(Q);
+  if Q > N then Exit;
+  { a dot right against a path or a number is not dot-sourcing }
+  if (Code[P] = '.') and (Q = P + 1) and (Code[Q] <> '(') then Exit;
+  if Code[Q] = '(' then Exit(True);
+  if (Code[Q] = '$') and (Q < N) and (Code[Q + 1] = '(') then Exit(True);
+  if Code[Q] = '"' then
+  begin
+    Inc(Q);
+    while (Q <= N) and (Code[Q] <> '"') do
+    begin
+      if Code[Q] = #96 then Inc(Q)
+      else if Code[Q] = '$' then Exit(True);
+      Inc(Q);
+    end;
+  end;
+end;
+
+function ScanPowerShell(const Code: string; out Text: string;
+                        out ComputedCall: Boolean): Boolean;
 type
   TCtx = (cCode, cSub, cDouble, cHereDouble);
 var
@@ -1051,11 +1110,26 @@ var
     end;
   end;
 
+  { unread: any & or . anywhere that looks like a computed call counts }
+  procedure AnyComputedCall;
+  var
+    K: Integer;
+  begin
+    for K := 1 to Length(Code) do
+      if PowerShellComputedCallAt(Code, K) then
+      begin
+        ComputedCall := True;
+        Exit;
+      end;
+  end;
+
 begin
   Text := '';
+  ComputedCall := False;
   if (Pos('--%', Code) > 0) or HasCurlyQuote(Code) then
   begin
     Text := Code;
+    AnyComputedCall;
     Exit(False);
   end;
   N := Length(Code);
@@ -1066,6 +1140,9 @@ begin
   begin
     Top := High(Kinds);
     C := Code[I];
+    if ((Kinds[Top] = cCode) or (Kinds[Top] = cSub)) and ((C = '&') or (C = '.')) and
+       PowerShellComputedCallAt(Code, I) then
+      ComputedCall := True;
     case Kinds[Top] of
       cCode, cSub:
         if C = #96 then
@@ -1202,8 +1279,64 @@ begin
   end;
   { a string, here-string or subexpression still open at the end }
   if Length(Kinds) <> 1 then Bad := True;
-  if Bad then Text := Code;
+  if Bad then
+  begin
+    Text := Code;
+    AnyComputedCall;
+  end;
   Result := not Bad;
+end;
+
+function PowerShellLiteralText(const Code: string; out Text: string): Boolean;
+var
+  Computed: Boolean;
+begin
+  Result := ScanPowerShell(Code, Text, Computed);
+end;
+
+function PowerShellComputedCall(const Code: string): Boolean;
+var
+  T: string;
+begin
+  ScanPowerShell(Code, T, Result);
+end;
+
+(* The script as PowerShell reads its words: every backtick escape
+   resolved -- `X is X, a backtick line continuation a space -- and the
+   rest as written. Outside double quotes PowerShell reads `n as n, not a
+   newline, so a word spelled with escapes is that word (R`e`m`o`v`e-Item;
+   `e would be ESC in a string in PowerShell 7); inside a string the
+   letter is as good as the control character for finding words.
+   r`m and R`e`m`o`v`e-Item are rm and Remove-Item to PowerShell, so the
+   token denylist and the workspace rules read this view as well as the
+   original. Escapes in single quotes, where a backtick is text, are
+   resolved too: no tracking of quotes for a bypass to confuse, at the
+   cost of refusing 'r`m' as a word, the fail-safe direction the token
+   denylist already takes with quoted words. Pure. *)
+function PowerShellUnescaped(const Code: string): string;
+var
+  I, N: Integer;
+begin
+  Result := '';
+  N := Length(Code);
+  I := 1;
+  while I <= N do
+  begin
+    if (Code[I] = #96) and (I < N) then
+    begin
+      case Code[I + 1] of
+        #10, #13: Result := Result + ' ';
+      else
+        Result := Result + Code[I + 1];
+      end;
+      Inc(I, 2);
+    end
+    else
+    begin
+      Result := Result + Code[I];
+      Inc(I);
+    end;
+  end;
 end;
 
 (* The rules PowerShell reads differently from a POSIX shell, so that a
@@ -1228,7 +1361,8 @@ begin
 end;
 
 function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
-                             PowerShell: Boolean = False): Boolean;
+                             PowerShell: Boolean = False;
+                             SkipTextRules: Boolean = False): Boolean;
 var
   Lower: string;
   i: Integer;
@@ -1238,7 +1372,7 @@ begin
   begin
     if PowerShell and IsPowerShellTextRule(ForbiddenSubstrings[i]) then
     begin
-      if PowerShellTextHolds(Cmd, ForbiddenSubstrings[i]) then
+      if (not SkipTextRules) and PowerShellTextHolds(Cmd, ForbiddenSubstrings[i]) then
       begin
         Hit := ForbiddenSubstrings[i];
         Exit(True);
@@ -1765,8 +1899,8 @@ begin
   end;
 end;
 
-function CheckShell(const Cmd, BacktickInput: string; out Reason: string;
-                    PowerShell: Boolean = False): Boolean;
+function CheckShellText(const Cmd, BacktickInput: string; out Reason: string;
+                        PowerShell, SkipTextRules: Boolean): Boolean;
 var
   Hit, Path: string;
 begin
@@ -1793,7 +1927,7 @@ begin
                 'write_file / append_file / edit_file / find_files / grep_files.';
       Exit(False);
     end;
-    if MatchesAnySubstring(Cmd, BacktickInput, Hit, PowerShell) then
+    if MatchesAnySubstring(Cmd, BacktickInput, Hit, PowerShell, SkipTextRules) then
     begin
       Reason := 'refused: command contains forbidden pattern "' + Hit +
                 '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ';
@@ -1826,6 +1960,39 @@ begin
   if not CheckWorkspaceRules(Cmd, Reason) then Exit(False);
 
   Result := True;
+end;
+
+(* The denylist and the workspace rules over a command. A PowerShell
+   script is read twice: as written, and as PowerShell reads its words
+   (PowerShellUnescaped), so r`m victim.txt is the rm it runs and a path
+   spelled with escapes is the path it opens. The rules PowerShell reads
+   differently ($(, ${, the backtick) are judged on the original only,
+   where PowerShellLiteralText can tell code from text. And a command
+   name PowerShell computes -- & ('r'+'m'), & "r$x", & $(...) -- is
+   refused, since no word in the script is the command it runs. *)
+function CheckShell(const Cmd, BacktickInput: string; out Reason: string;
+                    PowerShell: Boolean = False): Boolean;
+var
+  Norm: string;
+begin
+  Result := CheckShellText(Cmd, BacktickInput, Reason, PowerShell, False);
+  if (not Result) or (not PowerShell) then Exit;
+  if GPolicy.ShellDenyEnabled and PowerShellComputedCall(Cmd) then
+  begin
+    Reason := 'refused: the script calls a command whose name PowerShell builds ' +
+              '(& or . followed by ( ), $( ) or a double-quoted string with a $ in it; ' +
+              'built-in shell denylist), so the denylist cannot see which command runs. ' +
+              'Call the command by its name or by a literal path, e.g. & ''C:\Tools\x.exe''.';
+    Exit(False);
+  end;
+  Norm := PowerShellUnescaped(Cmd);
+  if Norm <> Cmd then
+  begin
+    Result := CheckShellText(Norm, Norm, Reason, True, True);
+    if not Result then
+      Reason := Reason + ' (read with PowerShell''s backtick escapes resolved: ' +
+                'PowerShell runs r`m as rm)';
+  end;
 end;
 
 function ShellAllowed(const Cmd: string; out Reason: string): Boolean;
