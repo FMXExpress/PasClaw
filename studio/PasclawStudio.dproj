@@ -322,6 +322,7 @@
         <DCCReference Include="..\src\pkg\utils\PasClaw.Utils.pas"/>
         <DCCReference Include="..\src\pkg\providers\PasClaw.TTS.Windows.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Summon.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Voice.pas"/>
         <DCCReference Include="..\src\pkg\json\PasClaw.JSON.pas"/>
         <DCCReference Include="..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.pas"/>
