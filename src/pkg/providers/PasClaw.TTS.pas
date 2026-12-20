@@ -25,10 +25,13 @@
                 nothing downloaded, nothing sent, any operating system.
                 "tts": {"darian_voice": "clear" | "nano" | "pico"}.
     off         never speak.
-    ''          automatic: replicate when a key is there, else a Wyoming
-                server, a downloaded voice, the Gemini or OpenAI provider,
-                the Windows voices -- and when there is none of those,
-                darian, so a fresh install reads aloud with nothing set up.
+    ''          automatic: darian, the voice built in -- local, on any
+                operating system, nothing sent anywhere. Every other engine
+                speaks only when it is chosen. Only on a build without
+                darian does automatic look further: a Wyoming server, a
+                downloaded voice, the Windows voices, and last the services
+                that are sent the text (Gemini, OpenAI, Replicate with a
+                key).
 
   The key is a secret like a provider's: it stays on the gateway, is masked
   in GET /v1/config, and the status this unit reports says only whether
@@ -86,6 +89,9 @@ var
      there are none. *)
   TTSTestWindows: Integer = 0;
   TTSTestWindowsVoices: TStringArray;
+  (* For tests: 0 asks the build, 1 pretends the Darian voices are built
+     in, 2 pretends they are not. *)
+  TTSTestDarian: Integer = 0;
 
 { The installed Windows voices' names ([] where there are none). }
 function TTSWindowsVoices: TStringArray;
@@ -286,6 +292,17 @@ begin
   Result := V[0];
 end;
 
+(* Whether the Darian voices are built in (TTSTestDarian can pretend). *)
+function DarianHere: Boolean;
+begin
+  case TTSTestDarian of
+    1: Result := True;
+    2: Result := False;
+  else
+    Result := DarianBuiltIn;
+  end;
+end;
+
 function TTSStatusOf(const T: TTTSConfig): TTTSStatus;
 begin
   Result := TTSStatusOf(T, '');
@@ -325,12 +342,24 @@ begin
   { darian: built in, chosen }
   if Result.Setting = TTSEngineDarian then
   begin
-    if not DarianBuiltIn then
+    if not DarianHere then
     begin
       Result.Engine := TTSEngineOff;
       Result.Reason := 'This PasClaw was built without its Darian voices: choose another voice engine.';
       Exit;
     end;
+    Result.Engine := TTSEngineDarian;
+    Result.Voice := DarianPickVoice(T.DarianVoice);
+    Result.Available := True;
+    Exit;
+  end;
+  (* automatic: the voice built in comes first -- local, any operating
+     system, nothing sent anywhere. A Wyoming server, a downloaded voice,
+     the Windows voices and the services that are sent the text speak
+     when they are chosen; automatic looks for them only on a build
+     without darian. *)
+  if (Result.Setting = '') and DarianHere then
+  begin
     Result.Engine := TTSEngineDarian;
     Result.Voice := DarianPickVoice(T.DarianVoice);
     Result.Available := True;
@@ -376,10 +405,11 @@ begin
     Result.Available := True;
     Exit;
   end;
-  { a Wyoming server someone gave the address of }
+  (* a Wyoming server someone gave the address of: chosen, or automatic on
+     a build without darian *)
   HasWyoming := WyomingParseAddress(T.Wyoming, WyomingDefaultTTSPort, WHost, WPort);
   if (Result.Setting = TTSEngineWyoming) or
-     ((Result.Setting = '') and not Result.HasKey and HasWyoming) then
+     ((Result.Setting = '') and HasWyoming) then
   begin
     if not HasWyoming then
     begin
@@ -415,17 +445,35 @@ begin
     Exit;
   end;
   HasWindows := Length(TTSWindowsVoices) > 0;
-  { automatic, no key: a voice downloaded on purpose before the Windows ones }
-  if (Result.Setting = '') and not Result.HasKey and (Local <> '') then
+  (* From here on Setting is '', windows or replicate; '' only on a build
+     without darian. Automatic: a voice downloaded on purpose, then the
+     Windows voices -- both on this machine -- and only then the services
+     that are sent the text. *)
+  if (Result.Setting = '') and (Local <> '') then
   begin
     Result.Engine := TTSEngineSherpa;
     Result.Voice := Local;
     Result.Available := True;
     Exit;
   end;
-  (* automatic, nothing of its own set up: the provider PasClaw already
-     talks to, when that provider can speak -- Gemini, then OpenAI itself *)
-  if (Result.Setting = '') and not Result.HasKey then
+  if (Result.Setting = TTSEngineWindows) or ((Result.Setting = '') and HasWindows) then
+  begin
+    if not HasWindows then
+    begin
+      Result.Engine := TTSEngineOff;
+      Result.Reason := 'Windows voices are only there when PasClaw runs on ' +
+        'Windows, and this one has none: choose another voice engine.';
+      Exit;
+    end;
+    Result.Engine := TTSEngineWindows;
+    Result.Voice := PickWindowsVoice(T.WindowsVoice);
+    Result.Available := True;
+    Exit;
+  end;
+  (* automatic with nothing local at all: the provider PasClaw already
+     talks to, when that provider can speak -- Gemini, then OpenAI itself --
+     then Replicate with a key *)
+  if Result.Setting = '' then
   begin
     if Keys.GeminiKey <> '' then
     begin
@@ -444,50 +492,23 @@ begin
       Exit;
     end;
   end;
-  if Result.Setting = TTSEngineWindows then
-  begin
-    if not HasWindows then
-    begin
-      Result.Engine := TTSEngineOff;
-      Result.Reason := 'Windows voices are only there when PasClaw runs on ' +
-        'Windows, and this one has none: choose another voice engine.';
-      Exit;
-    end;
-  end
-  else if Result.HasKey then
+  if Result.HasKey then
   begin
     Result.Engine := TTSEngineReplicate;
     Result.Available := True;
     Exit;
-  end
-  else if (Result.Setting = '') and not HasWindows and DarianBuiltIn then
-  begin
-    (* automatic with nothing set up: the voice built in, rather than no
-       voice at all (and the browser's) *)
-    Result.Engine := TTSEngineDarian;
-    Result.Voice := DarianPickVoice(T.DarianVoice);
-    Result.Available := True;
-    Exit;
-  end
-  else if (Result.Setting = TTSEngineReplicate) or not HasWindows then
-  begin
-    Result.Engine := TTSEngineOff;
-    if (Result.Setting = TTSEngineReplicate) and SameText(Trim(T.ReplicateVia), 'mcp') then
-      Result.Reason := 'Reading aloud is set to use the Replicate MCP server, and none is ' +
-        'connected and signed in: add Replicate under MCP and sign in, or use an API key.'
-    else if Result.Setting = TTSEngineReplicate then
-      Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
-        'REPLICATE_API_TOKEN where PasClaw runs) or the Replicate MCP server, signed in.'
-    else
-      Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
-        'REPLICATE_API_TOKEN where PasClaw runs), a Gemini or OpenAI provider, or a ' +
-        'voice downloaded in setup (Voice).';
-    Exit;
   end;
-  { chosen, or automatic with no key on a machine that has them }
-  Result.Engine := TTSEngineWindows;
-  Result.Voice := PickWindowsVoice(T.WindowsVoice);
-  Result.Available := True;
+  Result.Engine := TTSEngineOff;
+  if (Result.Setting = TTSEngineReplicate) and SameText(Trim(T.ReplicateVia), 'mcp') then
+    Result.Reason := 'Reading aloud is set to use the Replicate MCP server, and none is ' +
+      'connected and signed in: add Replicate under MCP and sign in, or use an API key.'
+  else if Result.Setting = TTSEngineReplicate then
+    Result.Reason := 'Reading aloud needs a Replicate API key (add one in setup, or set ' +
+      'REPLICATE_API_TOKEN where PasClaw runs) or the Replicate MCP server, signed in.'
+  else
+    Result.Reason := 'This PasClaw was built without its Darian voice, and nothing else ' +
+      'that reads aloud is set up: download a voice in setup (Voice), or add a Replicate ' +
+      'API key, a Gemini or OpenAI provider, or a Wyoming server.';
 end;
 
 function TTSStatusJSON(const T: TTTSConfig): string;
@@ -498,6 +519,7 @@ end;
 function TTSStatusJSON(const T: TTTSConfig; const Home: string): string;
 var
   S: TTTSStatus;
+  C: TTTSConfig;
   O, Sh: TJsonObject;
   A: TJsonArray;
   V: TStringArray;
@@ -508,6 +530,11 @@ begin
   try
     O.PutStr ('engine',     S.Engine);
     O.PutStr ('setting',    S.Setting);
+    (* what Automatic would use, whatever is chosen: darian whenever it is
+       built in, so a client can say so beside the choice *)
+    C := T;
+    C.Engine := '';
+    O.PutStr ('automatic',  TTSStatusOf(C, Home).Engine);
     O.PutBool('available',  S.Available);
     O.PutStr ('reason',     S.Reason);
     O.PutBool('has_key',    S.HasKey);
@@ -610,7 +637,7 @@ begin
     O.PutStr('wyoming', Trim(T.Wyoming));
     O.PutStr('wyoming_voice', Trim(T.WyomingVoice));
     { the voice built in: whether it is, the one that would speak, what config says }
-    O.PutBool('darian_available', DarianBuiltIn);
+    O.PutBool('darian_available', DarianHere);
     O.PutStr('darian_voice', DarianPickVoice(T.DarianVoice));
     O.PutStr('darian_voice_setting', LowerCase(Trim(T.DarianVoice)));
     A := TJsonArray.Create;

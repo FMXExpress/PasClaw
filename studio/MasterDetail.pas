@@ -28543,7 +28543,7 @@ const
   VO_TTS_ENGINES: array[0..9] of string =
     ('auto', 'replicate', 'gemini', 'openai', 'sherpa', 'wyoming', 'windows', 'darian', 'beeps', 'off');
   VO_TTS_ENGINE_LABELS: array[0..9] of string =
-    ('Automatic: Replicate with a key, else a downloaded voice, else Gemini or OpenAI, else Windows voices, else the Darian voice built in',
+    ('Automatic: the Darian voice built into PasClaw (no key, nothing sent anywhere)',
      'Replicate (MiniMax Speech or Qwen3-TTS)',
      'Gemini (with the Gemini provider''s key)',
      'OpenAI, or a speech server of your own',
@@ -31538,7 +31538,7 @@ procedure TMasterDetailForm.VoTtsPaint;
   that goes with them, and what is in use }
 var
   St, Sh, Sit: TJSONObject;
-  Eng, RVia, Hint, Line: string;
+  Eng, RVia, Hint, Line, AutoEng: string;
   Off, Local, Win, Dar, RepRows: Boolean;
 begin
   if FVoTtsEngine = nil then
@@ -31548,15 +31548,17 @@ begin
     Eng := VoValue(FVoTtsEngine);
     Off := Eng = 'off';
     Local := (Eng = 'sherpa') or (Eng = 'wyoming') or (Eng = 'gemini') or (Eng = 'openai') or (Eng = 'beeps') or (Eng = 'darian');
-    (* Windows voices speak when chosen, or on Automatic with no key where
-       the PasClaw machine has them *)
-    Win := (Eng = 'windows') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
+    (* what Automatic uses: the gateway's "automatic" (Darian wherever it
+       is built in), or on an older gateway the engine in use *)
+    AutoEng := IfThen(VoStr(St, 'automatic') <> '', VoStr(St, 'automatic'), VoStr(St, 'engine'));
+    (* Windows voices speak when chosen, or on Automatic on a PasClaw built
+       without Darian, where the machine has them *)
+    Win := (Eng = 'windows') or ((Eng = 'auto') and
       (Trim(FVoRKey.Text) = '') and VoBool(St, 'windows_available') and
-      (VoStr(St, 'engine') = 'windows'));
-    { the voice built in: chosen, or what Automatic resolves to with
-      nothing set up }
-    Dar := (Eng = 'darian') or ((Eng = 'auto') and not VoBool(St, 'has_key') and
-      (Trim(FVoRKey.Text) = '') and (VoStr(St, 'engine') = 'darian'));
+      (AutoEng = 'windows'));
+    { the voice built in: chosen, or Automatic }
+    Dar := (Eng = 'darian') or ((Eng = 'auto') and
+      (Trim(FVoRKey.Text) = '') and (AutoEng = 'darian'));
     RVia := VoValue(FVoRVia);
     RepRows := not (Off or (Eng = 'windows') or Local or Win);
     FVoRModelRow.Visible := RepRows;
@@ -31602,7 +31604,9 @@ begin
       Hint := 'Spoken by Windows on the PasClaw machine: no key, and nothing is sent anywhere.'
     else if Dar then
       Hint := 'Spoken by the Darian voice built into PasClaw: English only, no key, ' +
-        'nothing to download, and nothing is sent anywhere.'
+        'nothing to download, and nothing is sent anywhere.' +
+        IfThen(Eng = 'auto', ' To use Replicate, Gemini, OpenAI, a downloaded voice or ' +
+          'a Wyoming server, choose it above.', '')
     else if Eng = 'gemini' then
     begin
       if VoBool(St, 'has_gemini') then

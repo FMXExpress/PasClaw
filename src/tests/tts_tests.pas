@@ -10,7 +10,8 @@ program tts_tests;
 {$H+}
 
 uses
-  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS, PasClaw.TTS.Windows;
+  SysUtils, Classes, PasClaw.Config, PasClaw.JSON, PasClaw.TTS, PasClaw.TTS.Windows,
+  PasClaw.Sherpa, PasClaw.Speech.Providers;
 
 var
   Failures: Integer = 0;
@@ -164,6 +165,123 @@ begin
   end;
 end;
 
+procedure Touch(const Path: string);
+var
+  F: TFileStream;
+begin
+  ForceDirectories(ExtractFileDir(Path));
+  F := TFileStream.Create(Path, fmCreate);
+  try
+    F.WriteBuffer(PAnsiChar('x')^, 1);
+  finally
+    F.Free;
+  end;
+end;
+
+(* What Automatic ('' engine) resolves to, for each thing that can be set
+   up, with darian built in and without (TTSTestDarian). Darian comes
+   first whenever it is built in; without it: a Wyoming server, a
+   downloaded voice, the Windows voices, Gemini, OpenAI, Replicate. *)
+procedure TestAutomatic;
+var
+  T: TTTSConfig;
+  K: TSpeechKeys;
+  Home, Rt: string;
+  HadEnv: Boolean;
+
+  function Auto(const Wy: string; const Key: string; Gem, Oai, Win: Boolean;
+    const H: string): string;
+  var
+    C: TTTSConfig;
+  begin
+    C := Default(TTTSConfig);
+    C.Wyoming := Wy;
+    C.ReplicateAPIKey := Key;
+    K := Default(TSpeechKeys);
+    if Gem then K.GeminiKey := 'g_x';
+    if Oai then K.OpenAIKey := 'sk_x';
+    SetSpeechKeys(K);
+    if Win then TTSTestWindows := 1 else TTSTestWindows := 2;
+    Result := TTSStatusOf(C, H).Engine;
+  end;
+
+begin
+  HadEnv := GetEnvironmentVariable('REPLICATE_API_TOKEN') <> '';
+  SetLength(TTSTestWindowsVoices, 1);
+  TTSTestWindowsVoices[0] := 'Microsoft Zira Desktop - English (United States)';
+  { a downloaded Piper voice, with stand-in programs }
+  Home := IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-tts-auto-' + IntToStr(GetProcessID);
+  Rt := Home + '-rt';
+  Touch(Home + '/cache/sherpa-onnx/models/piper-ryan/model.onnx');
+  Touch(Home + '/cache/sherpa-onnx/models/piper-ryan/tokens.txt');
+  Touch(Home + '/cache/sherpa-onnx/models/shared/lexicon-en-us.txt');
+  Touch(Rt + '/sherpa-onnx-offline-tts');
+  Touch(Rt + '/sherpa-onnx-offline');
+  SherpaTestRuntimeDir := Rt;
+  ExpectTrue(SherpaPickVoice(Home, '') = 'piper:ryan', 'the stand-in Piper voice is downloaded');
+
+  TTSTestDarian := 1;
+  if not HadEnv then
+    ExpectStr(Auto('', '', False, False, False, ''), 'darian', 'automatic, nothing set up: darian');
+  ExpectStr(Auto('', '', True, False, False, ''), 'darian', 'automatic, a Gemini provider only: darian');
+  ExpectStr(Auto('', '', False, True, False, ''), 'darian', 'automatic, OpenAI only: darian');
+  ExpectStr(Auto('', 'r8_x', False, False, False, ''), 'darian', 'automatic, a Replicate key only: darian');
+  ExpectStr(Auto('', '', False, False, True, ''), 'darian', 'automatic, Windows voices: darian');
+  ExpectStr(Auto('', '', False, False, False, Home), 'darian', 'automatic, a downloaded voice: darian');
+  ExpectStr(Auto('127.0.0.1:10200', '', False, False, False, ''), 'darian', 'automatic, a Wyoming server: darian');
+  ExpectStr(Auto('127.0.0.1:10200', 'r8_x', True, True, True, Home), 'darian',
+    'automatic, everything set up at once: darian');
+  ExpectTrue(Pos('"sends_to" : ""', TTSStatusJSON(Default(TTTSConfig))) > 0, 'automatic sends nothing anywhere');
+
+  { chosen engines still win over darian }
+  T := Default(TTTSConfig);
+  T.Wyoming := '127.0.0.1:10200';
+  T.ReplicateAPIKey := 'r8_x';
+  K := Default(TSpeechKeys);
+  K.GeminiKey := 'g_x';
+  K.OpenAIKey := 'sk_x';
+  SetSpeechKeys(K);
+  TTSTestWindows := 1;
+  T.Engine := 'replicate'; ExpectStr(TTSStatusOf(T, Home).Engine, 'replicate', 'replicate chosen: replicate');
+  T.Engine := 'gemini';    ExpectStr(TTSStatusOf(T, Home).Engine, 'gemini', 'gemini chosen: gemini');
+  T.Engine := 'openai';    ExpectStr(TTSStatusOf(T, Home).Engine, 'openai', 'openai chosen: openai');
+  T.Engine := 'wyoming';   ExpectStr(TTSStatusOf(T, Home).Engine, 'wyoming', 'wyoming chosen: wyoming');
+  T.Engine := 'sherpa';    ExpectStr(TTSStatusOf(T, Home).Engine, 'sherpa', 'sherpa chosen: sherpa');
+  T.Engine := 'windows';   ExpectStr(TTSStatusOf(T, Home).Engine, 'windows', 'windows chosen: windows');
+  T.Engine := 'beeps';     ExpectStr(TTSStatusOf(T, Home).Engine, 'beeps', 'beeps chosen: beeps');
+  T.Engine := 'off';       ExpectStr(TTSStatusOf(T, Home).Engine, 'off', 'off chosen: off');
+
+  { a build without darian: the old fallbacks, local first }
+  TTSTestDarian := 2;
+  ExpectStr(Auto('127.0.0.1:10200', 'r8_x', True, True, True, Home), 'wyoming',
+    'no darian, everything: a Wyoming server first');
+  ExpectStr(Auto('', 'r8_x', True, True, True, Home), 'sherpa', 'no darian: then a downloaded voice');
+  ExpectStr(Auto('', 'r8_x', True, True, True, ''), 'windows', 'no darian: then the Windows voices');
+  ExpectStr(Auto('', 'r8_x', True, True, False, ''), 'gemini', 'no darian, nothing local: Gemini');
+  ExpectStr(Auto('', 'r8_x', False, True, False, ''), 'openai', 'no darian, nothing local: then OpenAI');
+  ExpectStr(Auto('', 'r8_x', False, False, False, ''), 'replicate', 'no darian, nothing local: then Replicate with a key');
+  if not HadEnv then
+  begin
+    ExpectStr(Auto('', '', False, False, False, ''), 'off', 'no darian, nothing at all: off');
+    ExpectTrue(Pos('without its Darian voice', TTSStatusOf(Default(TTTSConfig)).Reason) > 0,
+      'and the reason says darian is not built in');
+  end;
+  T := Default(TTTSConfig);
+  T.Engine := 'darian';
+  ExpectTrue(not TTSStatusOf(T).Available, 'darian chosen on a build without it: unavailable');
+  ExpectTrue(Pos('"darian_available" : false', TTSStatusJSON(T)) > 0, 'and the status says so');
+
+  TTSTestDarian := 0;
+  TTSTestWindows := 0;
+  SetSpeechKeys(Default(TSpeechKeys));
+  SherpaTestRuntimeDir := '';
+  DeleteFile(Home + '/cache/sherpa-onnx/models/piper-ryan/model.onnx');
+  DeleteFile(Home + '/cache/sherpa-onnx/models/piper-ryan/tokens.txt');
+  DeleteFile(Home + '/cache/sherpa-onnx/models/shared/lexicon-en-us.txt');
+  DeleteFile(Rt + '/sherpa-onnx-offline-tts');
+  DeleteFile(Rt + '/sherpa-onnx-offline');
+end;
+
 procedure TestStatus;
 var
   T: TTTSConfig;
@@ -191,8 +309,12 @@ begin
   T.ReplicateAPIKey := 'r8_x';
   T.Voice := 'Deep_Voice_Man';
   S := TTSStatusOf(T);
+  ExpectTrue(S.Available and (S.Engine = 'darian') and (S.KeySource = 'config.json') and S.HasKey,
+    'automatic with a key: still darian, the key is reported');
+  T.Engine := 'replicate';
+  S := TTSStatusOf(T);
   ExpectTrue(S.Available and (S.Engine = 'replicate') and (S.KeySource = 'config.json') and (S.Reason = ''),
-    'a key: replicate, from config.json');
+    'replicate chosen with a key: replicate, from config.json');
   ExpectStr(S.Voice, 'Deep_Voice_Man', 'the configured voice');
   T.Engine := 'off';
   S := TTSStatusOf(T);
@@ -212,7 +334,7 @@ begin
   T := Default(TTTSConfig);
   T.ReplicateAPIKey := 'r8_x';
   S := TTSStatusOf(T);
-  ExpectTrue(S.Available and (S.Engine = 'replicate'), 'automatic with a key: replicate, even where Windows has voices');
+  ExpectTrue(S.Available and (S.Engine = 'darian'), 'automatic with a key where Windows has voices: darian');
   T.Engine := 'windows';
   S := TTSStatusOf(T);
   ExpectTrue(S.Available and (S.Engine = 'windows'), 'windows chosen: windows, key or not');
@@ -227,7 +349,7 @@ begin
   begin
     T := Default(TTTSConfig);
     S := TTSStatusOf(T);
-    ExpectTrue(S.Available and (S.Engine = 'windows'), 'automatic with no key where Windows has voices: windows');
+    ExpectTrue(S.Available and (S.Engine = 'darian'), 'automatic with no key where Windows has voices: darian');
     T.Engine := 'replicate';
     S := TTSStatusOf(T);
     ExpectTrue((not S.Available) and (Pos('Replicate API key', S.Reason) > 0), 'replicate chosen with no key does not fall back to Windows');
@@ -255,6 +377,7 @@ begin
              (Pos('"sends_to" : ""', TTSStatusJSON(T)) > 0) and (Pos('"darian"', TTSStatusJSON(T)) > 0),
     'the status JSON lists the darian voices and engine, and sends nothing anywhere');
   TestDarianSpeak;
+  TestAutomatic;
 end;
 
 (* What is handed to Windows' synthesiser is UTF-16 made from the UTF-8
