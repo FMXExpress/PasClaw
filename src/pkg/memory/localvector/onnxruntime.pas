@@ -918,6 +918,8 @@ end;
 {$endif}
 function OrtTensorType(const typinf:PTypeInfo):ONNXTensorElementDataType;
 begin
+   // PasClaw: defined result for a type not listed below; ORT rejects UNDEFINED
+   result := ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
    if typinf=TypeInfo(single     ) then begin result := ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT   ;exit end;
    if typinf=TypeInfo(Float16_t  ) then begin result := ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ;exit  end;
    if typinf=TypeInfo(BFloat16_t ) then begin result := ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16;exit  end;
@@ -983,7 +985,7 @@ begin
   FShape:=AValue;
   FSize:=FShape[0];
   for i:=1 to High(FShape) do
-    FSize:=FSize*FShape[i];
+    FSize:=FSize*size_t(FShape[i]);  // PasClaw: dims are >= 0; explicit cast
 end;
 
 function TORTTensor<T>.ElementCount: size_t;
@@ -993,7 +995,7 @@ end;
 
 function TORTTensor<T>.ByteCount: size_t;
 begin
-  result:=FSize*SizeOf(T)
+  result:=FSize*size_t(SizeOf(T))
 end;
 
 function TORTTensor<T>.DimensionCount: size_t;
@@ -1090,7 +1092,7 @@ begin
     ThrowOnError(GetApi().GetTensorMutableData(val.p_,@_data));
     if copyData then begin
       result:=TORTTensor<T>.Create(TTools.reverse<int64_t>(Val.GetTensorShape()));
-      move(_data^,result.Fdata[0],SizeOf(T)*result.FSize);
+      move(_data^,result.Fdata[0],size_t(SizeOf(T))*result.FSize);
     end else begin
       result.Shape:=TTools.reverse<int64_t>(Val.GetTensorShape());
       result.FData:=TArray<T>(_data)
@@ -1275,6 +1277,7 @@ end;
 function TOrderedKeyValueList<TK,TV>.GetValues( key: TK): TV;
 var i:integer;
 begin
+  result:=Default(TV);  // PasClaw: defined result for a missing key
   i:= IndexOfKey(Key);
   if i>=0 then
     result:=Values[i]
@@ -1920,7 +1923,7 @@ begin
   //  writeln('Implicit, OrtEnv, RefCount: ', HouseKeeper[result.p_]^);
 
   if not Assigned(v) then
-    raise OrtException.Create(format('Allocation failure: %s',[TTypeInfo(TypeInfo(T)^).name]),ORT_FAIL)
+    raise OrtException.Create(ortstring(format('Allocation failure: %s',[TTypeInfo(TypeInfo(T)^).name])),ORT_FAIL)
 end;
 
 {.$PackRecords C}
@@ -2474,14 +2477,16 @@ begin
 end;
 
 function TORTTensorTypeAndShapeInfoHelper.GetSymbolicDimensions(const values_count:size_t): TArray<ortstring>;
-var i:size_t;strs:PPOrtChar;
+var i:integer;strs:TArray<POrtChar>;
 begin
-  GetSymbolicDimensions(strs,values_count);
+  // PasClaw: the C API fills a caller-allocated array of values_count
+  // pointers; upstream passed an uninitialised pointer instead.
   setLength(result,values_count);
-  for i:=0 to High(result) do begin
-    result[i]:=ortstring(strs^);
-    inc(strs)
-  end;
+  if values_count=0 then exit;
+  setLength(strs,values_count);
+  GetSymbolicDimensions(@strs[0],values_count);
+  for i:=0 to High(result) do
+    result[i]:=ortstring(strs[i]);
 end;
 
 function TORTTensorTypeAndShapeInfoHelper.GetShape: TArray<int64_t>;
@@ -2543,7 +2548,7 @@ var i:integer;
 begin
   result:='';
   for i:=0 to high(arr) do
-    result:=result+Delimiter+IntToStr(arr[i]);
+    result:=result+Delimiter+ortstring(IntToStr(arr[i]));
   if length(result)>0 then
     delete(result,1,length(Delimiter))
 end;
