@@ -13,15 +13,49 @@ uses
   FMX.ScrollBox, FMX.MultiView, FMX.Objects, FMX.DialogService.Sync, FMX.Ani,
   FMX.Media,   { TMediaPlayer: reading a reply aloud }
   FMX.Menus,   { TPopupMenu: the composer's reply-audio and computer-use menus }
+  FMX.TextLayout,   { TTextLayout: how tall a setting's wrapped description is }
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
+  PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
   PasclawMini;       { the mini bar: Studio made small, over the screen }
 
 type
+  TSsPage = class;
+
+  (* One setting drawn from PasClaw.Client.SettingsSchema on a Settings
+     page: the field, its row and the control that edits it. *)
+  TSsRow = class
+  public
+    Field: Integer;
+    Page: TSsPage;
+    Card: TLayout;
+    Row, Body, Holder: TLayout;
+    Cap, Desc, Err, Extra, UnitLbl: TLabel;
+    Ctl: TControl;
+    Values: TSsStrings;   { a choice's values, by item index }
+  end;
+
+  (* A Settings page's share of the schema: its cards, the section
+     headings over them, and the Save bar under them. *)
+  TSsPage = class
+  public
+    Name: string;
+    Scroll: TVertScrollBox;
+    Cards: TList<TLayout>;
+    Heads: TList<TLayout>;
+    Bar: TLayout;
+    Save, Revert: TButton;
+    Note: TLabel;
+    FitW: Single;      { the width the rows were last fitted to }
+    Fitting: Boolean;  { a fit's own relayout must not start another }
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
   TChatTurn = record
     Role: string;
     Text: string;
@@ -208,14 +242,24 @@ type
     FVoTtsMsg, FVoSttMsg, FVoTtsWyNote, FVoSttWyNote: string;
     FVoFilling: Boolean;
     FVoLoadSeq: Integer;
-    { Settings > Tools & safety }
-    FTsChecks: array[0..9] of TCheckBox;   { TS_SWITCH_COUNT, declared further down }
-    FTsAsk: TComboBox;
-    FTsCodeLang: TComboBox;   { execute_code.default_lang }
-    FTsCodeNote: TLabel;      { what Automatic means here, what is installed }
-    FTsMsg: TLabel;
-    FTsSave: TButton;
-    FTsFilling: Boolean;
+    { Settings > Tools & safety: under the code language, what Automatic
+      means on the gateway's machine and what is installed there }
+    FTsCodeNote: TLabel;
+    { Settings drawn from the schema (SsBuildPage): config.json as last
+      read, what has been changed and not saved, the rows and pages }
+    FSsConfig: TSsConfig;
+    FSsEdits: TSsEdits;
+    FSsRows: TObjectList<TSsRow>;
+    FSsPages: TObjectList<TSsPage>;
+    FSsFilling, FSsBusy: Boolean;
+    FSsNote: string;
+    FSsNoteErr: Boolean;    { FSsNote is a save that failed: it wins over the change count }
+    FSsSaving: TSsEdits;    { what the save on its way carries (TSsEdits.Snapshot) }
+    { Studio's own cards that hold a setting (the Voice page's engines, the
+      Providers page's models), by the schema's Card key: a search that
+      matches one of their settings keeps them in view }
+    FSsCards: TDictionary<string, TControl>;
+    FSsSearch: TEdit;
     { Settings > Tools & safety > This computer: per-Studio, in Studio's ini }
     FComputer: TStudioComputer;
     FCuUse, FCuControl: TCheckBox;
@@ -1505,10 +1549,29 @@ type
     procedure BuildVoiceSettingsPanel(AParent: TFmxObject);
     procedure VoiceLoad;
     procedure BuildToolsSettingsPanel(AParent: TFmxObject);
-    procedure ToolsSettingsLoad;
     procedure ToolsCodeLangsLoad;
-    procedure ToolsSettingsSaveClick(Sender: TObject);
-    procedure ToolsSettingsChanged(Sender: TObject);
+    { Settings drawn from PasClaw.Client.SettingsSchema }
+    function SsNewPage(AParent: TFmxObject): TVertScrollBox;
+    procedure SsBuildPage(Scroll: TVertScrollBox; const PageName: string);
+    function SsBuildRow(P: TSsPage; Card: TLayout; Idx: Integer): TSsRow;
+    function SsPageOf(const PageName: string): TSsPage;
+    procedure SsFitPage(P: TSsPage);
+    procedure SsPageResize(Sender: TObject);
+    function SsTextHeight(L: TLabel; const Text: string; Width: Single): Single;
+    function SsControlText(R: TSsRow): string;
+    procedure SsFillRow(R: TSsRow);
+    procedure SsFillAll;
+    procedure SsLoad(Force: Boolean);
+    procedure SsControlChanged(Sender: TObject);
+    procedure SsPaintBars;
+    procedure SsSaveClick(Sender: TObject);
+    procedure SsSaveFailed(const Why: string);
+    procedure SsRevertClick(Sender: TObject);
+    procedure SsLinkClick(Sender: TObject);
+    procedure SsSearchChange(Sender: TObject);
+    procedure SsApplySearch;
+    procedure SsSearchPages(const Q: string; Keep: TList<TControl>);
+    procedure SsRegisterCard(const Key: string; Card: TControl);
     procedure ComputerSwitchChanged(Sender: TObject);
     procedure ApplyComputer;
     procedure VoRequest(const Method, Path, Body: string;
@@ -1936,36 +1999,14 @@ const
   CHAT_WINDOW_TURNS = 400;
   { RenderChatFrom: build nothing new, only bring the rows in view up to date }
   CHAT_SYNC_ONLY = -2;
-  { Settings' sections, in the order of its pages (FSettingsTabs) }
-  SETTINGS_SECTIONS: array[0..5] of string =
-    ('Gateway', 'Providers', 'Voice', 'Tools & safety', 'Workspace', 'Advanced');
-  { Settings > Tools & safety: the switches, by config.json path, with the
-    value PasClaw uses when the file does not say (TConfig's defaults) }
-  TS_SWITCH_COUNT = 10;
-  TS_PATHS: array[0..TS_SWITCH_COUNT - 1] of string = (
-    'computer_use.enabled', 'computer_use.control',
-    'web_fetch_enabled', 'subagents_enabled', 'workflows_enabled',
-    'worktree.enabled', 'vault_tools_enabled', 'cron_tool_enabled',
-    'desktop_tools_enabled', 'agent_tools_enabled');
-  TS_DEFAULTS: array[0..TS_SWITCH_COUNT - 1] of Boolean = (
-    False, False, True, True, True, True, False, False, False, False);
-  { Settings > Tools & safety > Code: execute_code.default_lang, in the
-    order of its drop-down }
-  TS_CODE_LANGS: array[0..6] of string = ('auto', 'python', 'bash', 'powershell', 'node',
-    'php', 'pascal');
-  TS_CODE_LANG_LABELS: array[0..6] of string = ('Automatic', 'Python', 'bash',
-    'PowerShell', 'JavaScript (node)', 'PHP', 'Pascal (instantfpc)');
-  TS_LABELS: array[0..TS_SWITCH_COUNT - 1] of string = (
-    'See the screen: screenshots of this computer and its window list',
-    'Use the mouse and keyboard on it (asks you first each time)',
-    'Web fetch: read pages from the web',
-    'Subagents: hand work to helpers',
-    'Workflows',
-    'Git worktrees',
-    'Vault: search and fetch from the pasclaw.dev registry',
-    'Cron: let the agent add and remove scheduled jobs',
-    'Board: the project and task tools',
-    'Agents: standing agents and their messages');
+  { Settings' sections, in the order of its pages (FSettingsTabs). Each
+    name is also the Page the schema's sections land on
+    (scripts/gen-studio-settings.py SECTION_PAGE): the web's Settings
+    sections, some joined to a page Studio has its own cards on. }
+  SETTINGS_SECTIONS: array[0..12] of string =
+    ('Gateway', 'Providers', 'Agent', 'Voice', 'Tools & safety',
+     'Memory & knowledge', 'MCP servers', 'Channels', 'Scheduling',
+     'Diagnostics', 'Workspace', 'Advanced', 'config.json');
   { Square-ish footprint for an icon-only button. }
   ICON_BTN_W = 34;
   { the session-row rail: wide enough to read as a bubble at row scale }
@@ -3354,6 +3395,13 @@ end;
 
 destructor TMasterDetailForm.Destroy;
 begin
+  { the schema pages' rows and pages: plain objects; the controls are the form's }
+  FreeAndNil(FSsPages);
+  FreeAndNil(FSsRows);
+  FreeAndNil(FSsEdits);
+  FreeAndNil(FSsConfig);
+  FreeAndNil(FSsSaving);
+  FreeAndNil(FSsCards);
   { the computer's threads and strip first: they call back into the form }
   FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
@@ -5995,6 +6043,8 @@ var
   NavHost: TLayout;
   SessionButtons: TLayout;
   SettingsBody: TLayout;
+  NavCol: TLayout;
+  GatewayPage: TVertScrollBox;
   NavItem: TListBoxItem;
   NavIdx: Integer;
   ActionRow: TLayout;
@@ -6643,12 +6693,23 @@ begin
   SettingsBody.Align := TAlignLayout.Client;
   SetControlMargins(SettingsBody, GAP_M, GAP_S, GAP_M, GAP_S);
 
+  { the pages down the left, under the web's "Search settings" box }
+  NavCol := TLayout.Create(Self);
+  NavCol.Parent := SettingsBody;
+  NavCol.Align := TAlignLayout.Left;
+  NavCol.Width := 190;
+  SetControlMargins(NavCol, 0, 0, GAP_M, 0);
+  FSsSearch := TEdit.Create(Self);
+  FSsSearch.Parent := NavCol;
+  FSsSearch.Align := TAlignLayout.Top;
+  FSsSearch.Height := H_INPUT;
+  FSsSearch.TextPrompt := 'Search settings';
+  FSsSearch.OnChangeTracking := SsSearchChange;
+  SetControlMargins(FSsSearch, 0, 0, 0, GAP_S);
   FSettingsNav := TListBox.Create(Self);
-  FSettingsNav.Parent := SettingsBody;
-  FSettingsNav.Align := TAlignLayout.Left;
-  FSettingsNav.Width := 180;
+  FSettingsNav.Parent := NavCol;
+  FSettingsNav.Align := TAlignLayout.Client;
   FSettingsNav.OnApplyStyleLookup := ClearStyleFrame;
-  SetControlMargins(FSettingsNav, 0, 0, GAP_M, 0);
   for NavIdx := 0 to High(SETTINGS_SECTIONS) do
   begin
     NavItem := TListBoxItem.Create(FSettingsNav);
@@ -6677,8 +6738,10 @@ begin
 
     Now two labelled rows on the shared form grid. The panel sizes itself
     from them, so the guess is gone, and each field is named. }
+  GatewayPage := SsNewPage(GatewayTab);
   GatewayBody := TLayout.Create(Self);
-  GatewayBody.Parent := GatewayTab;
+  GatewayBody.Parent := GatewayPage;
+  StackTop(GatewayBody);
   GatewayBody.Align := TAlignLayout.Top;
   SetControlPadding(GatewayBody, GAP_M, GAP_M, GAP_M, GAP_M);
   AddPanelChrome(GatewayBody, False);
@@ -6723,7 +6786,9 @@ begin
   GatewayBody.Height := ROW_TEXT + GAP_XS + ROW_FORM * 2 + ROW_BAR +
                         GAP_XS * 3 + GAP_M * 2;
   { the global hotkey and the tray: their own group, under the connection }
-  BuildSummonPanel(GatewayTab);
+  BuildSummonPanel(GatewayPage);
+  { the gateway's own: where it listens and who may call it }
+  SsBuildPage(GatewayPage, 'Gateway');
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
@@ -6731,6 +6796,11 @@ begin
   BuildProviderSetupPanel(SettingsTab);
 
   { Voice: reading aloud and dictation, as the web UI's voice setup has them }
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  SettingsTab.Text := 'Agent';
+  SsBuildPage(SsNewPage(SettingsTab), 'Agent');
+
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   SettingsTab.Text := 'Voice';
@@ -6743,6 +6813,15 @@ begin
   SettingsTab.Text := 'Tools & safety';
   BuildToolsSettingsPanel(SettingsTab);
 
+  { the web's sections Studio had no page for, drawn from the schema }
+  for NavIdx := 5 to 9 do
+  begin
+    SettingsTab := TTabItem.Create(Self);
+    SettingsTab.Parent := SettingsTabs;
+    SettingsTab.Text := SETTINGS_SECTIONS[NavIdx];
+    SsBuildPage(SsNewPage(SettingsTab), SETTINGS_SECTIONS[NavIdx]);
+  end;
+
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
   SettingsTab.Text := 'Workspace';
@@ -6751,9 +6830,14 @@ begin
 
   SettingsTab := TTabItem.Create(Self);
   SettingsTab.Parent := SettingsTabs;
-  { 'Advanced', not 'Config': it is the raw gateway JSON, and naming it
-    plainly keeps casual visitors in the Gateway/Providers forms }
   SettingsTab.Text := 'Advanced';
+  SsBuildPage(SsNewPage(SettingsTab), 'Advanced');
+
+  SettingsTab := TTabItem.Create(Self);
+  SettingsTab.Parent := SettingsTabs;
+  { the raw gateway JSON, every key, named for what it is: the pages above
+    keep casual visitors in forms }
+  SettingsTab.Text := 'config.json';
   BuildConfigEditorPanel(SettingsTab);
   SettingsTabs.OnChange := SettingsTabsChange;
   SettingsTabs.TabIndex := 0;
@@ -8396,6 +8480,9 @@ begin
     if (FSettingsTabs <> nil) and (FSettingsTabs.ActiveTab <> nil) and
       (FSettingsTabs.ActiveTab.Text = 'Workspace') then
       WorkspacesLoad;
+    if (FSettingsTabs <> nil) and (FSettingsTabs.ActiveTab <> nil) and
+      (SsPageOf(FSettingsTabs.ActiveTab.Text) <> nil) then
+      SsLoad(False);
     Exit;
   end;
 end;
@@ -11874,7 +11961,11 @@ begin
     BackupsLoad;
   end;
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
-    ToolsSettingsLoad;
+    ToolsCodeLangsLoad;
+  { a page drawn from the schema shows config.json as it is now (unless
+    there are changes not saved yet) }
+  if (FSettingsTabs.ActiveTab <> nil) and (SsPageOf(FSettingsTabs.ActiveTab.Text) <> nil) then
+    SsLoad(False);
 end;
 
 procedure TMasterDetailForm.BuildProviderSetupPanel(AParent: TFmxObject);
@@ -11903,6 +11994,7 @@ begin
   SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
   AddPanelChrome(Card, False);
   AddSectionHeader(Card, 'Main model');
+  SsRegisterCard('providers-main', Card);   { a search for default_model keeps it }
 
   FProviderCombo := TComboBox.Create(Self);
   FProviderCombo.OnChange := ProviderComboChange;
@@ -11959,6 +12051,7 @@ begin
   SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
   AddPanelChrome(Card, False);
   AddSectionHeader(Card, 'Second model');
+  SsRegisterCard('providers-second', Card);
 
   Note := TLabel.Create(Self);
   Note.Parent := Card;
@@ -12023,6 +12116,11 @@ begin
   FProviderNotesLabel.WordWrap := True;
   FProviderNotesLabel.Text := 'Saving writes the gateway''s config.json and reloads its models: no restart.';
   StyleLabel(FProviderNotesLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FProviderNotesLabel, 0, 0, 0, GAP_M);
+
+  { the rest of the web's Models & providers: model tiers, the advisor,
+    retries, the prompt cache, the providers' own tools }
+  SsBuildPage(Page, 'Providers');
 end;
 
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
@@ -28961,6 +29059,7 @@ begin
     'client, and in use at once. The text read aloud is sent to the engine chosen ' +
     '(none is for a voice on the PasClaw machine).');
   FVoTtsCard := Card;
+  SsRegisterCard('voice-tts', Card);   { a search for tts.engine keeps it }
 
   FVoTtsEngine := NewCombo;
   SetLength(Vals, Length(VO_TTS_ENGINES));
@@ -29062,6 +29161,7 @@ begin
     'run on the PasClaw machine, so the recording stays there; each needs its model ' +
     'downloaded once. Gemini and Replicate are sent the recording.');
   FVoSttCard := Card;
+  SsRegisterCard('voice-stt', Card);
 
   FVoSttEngine := NewCombo;
   SetLength(Vals, Length(VO_STT_ENGINES));
@@ -29101,11 +29201,15 @@ begin
   Row := ActionRow(Card);
   AddCardButton(Row, 'Save', VoSttSaveClick, True);
 
-  { ---- the rest, in the web UI ---- }
-  AddSettingsCard(Page, 'More',
-    'The live conversation, the Gemini speech models and the rest are in the web ' +
-    'UI''s Settings > Voice, on the gateway this Studio is connected to.', Row);
+  { ---- the web's voice setup ---- }
+  AddSettingsCard(Page, 'Voice setup in the browser',
+    'The web UI''s voice setup, on the gateway this Studio is connected to: the ' +
+    'same engines, with a test you hear in the browser.', Row);
   AddCardButton(Row, 'Open the web voice setup', OnboardingVoiceOpenClick).Width := 200;
+
+  { ---- the rest of the web's Voice: the live conversation, the Gemini
+    speech models, the reply sounds ---- }
+  SsBuildPage(Page, 'Voice');
 
   VoSetNote(FVoTtsStatus, 'Not loaded yet: Connect, or open this page again.');
   VoSetNote(FVoSttStatus, '');
@@ -29176,6 +29280,7 @@ begin
     'Separate agent worlds in this install: each has its own memory, chats, skills, ' +
     'files, projects and teams. Switching starts a new chat and shows that ' +
     'workspace''s; it waits for a running conversation to finish.', Bar);
+  SsRegisterCard('ws-workspaces', FWsCard);
   FWsNameEdit := TEdit.Create(Self);
   FWsNameEdit.Parent := Bar;
   FWsNameEdit.Position.X := 100000 + Bar.ChildrenCount;
@@ -29201,6 +29306,7 @@ begin
     'What pasclaw backup makes: the workspace, config.json (or a copy with the keys ' +
     'masked) and a RESTORE.md, in the gateway''s backup folder. Older archives are ' +
     'thinned by the keep settings (backup.* in Advanced) after each backup.', Bar);
+  SsRegisterCard('ws-backups', FBkCard);
   Btn := AddCardButton(Bar, 'Back up now', BackupNowClick, True);
   Btn.Width := BTN_W_L;
   FBkKeys := TCheckBox.Create(Self);
@@ -29234,6 +29340,7 @@ begin
     'What pasclaw doctor checks: config.json, the workspace, memory, the profile, ' +
     'the compiler, saved sessions and the TLS library, each passed, warned or ' +
     'failed with the reason.', Bar);
+  SsRegisterCard('ws-doctor', FDrCard);
   AddCardButton(Bar, 'Run the checks', DoctorRunClick, True).Width := BTN_W_L + 16;
   FDrNote := VoNoteLabel(FDrCard);
   SetControlMargins(FDrNote, 0, GAP_XS, 0, 0);
@@ -29247,15 +29354,18 @@ begin
   VoFitCard(FDrCard);
 
   { ---- the workspace alone, and setup ---- }
-  AddSettingsCard(Page, 'Workspace transfer',
+  SsRegisterCard('ws-transfer', AddSettingsCard(Page, 'Workspace transfer',
     'The workspace alone as one ZIP: the files the agent works on, its memory, ' +
     'skills and sessions, without config.json. Import brings a ZIP back into this ' +
-    'gateway''s workspace.', Row);
+    'gateway''s workspace.', Row));
   AddCardButton(Row, 'Save ZIP', WorkspaceExportClick, True);
   AddCardButton(Row, 'Import ZIP', WorkspaceImportClick);
   AddSettingsCard(Page, 'Setup',
     'The first-run steps again: the provider and its key, memory, voice and safety.', Row);
   AddCardButton(Row, 'Run setup', OnboardingShowClick).Width := 104;
+
+  { where pasclaw backup writes and how many archives it keeps }
+  SsBuildPage(Page, 'Workspace');
 end;
 
 procedure TMasterDetailForm.BackupsLoad;
@@ -30858,107 +30968,15 @@ begin
 end;
 
 (* ---- Settings > Tools & safety ----------------------------------------
-   The same keys as the web UI's Settings (Tools & sandbox): read from
-   GET /v1/config, written back by PUT /v1/config with the whole file as it
-   came and only these keys changed -- the way the web page saves, so a key
-   this page does not show goes back untouched and a masked secret is
-   restored by the gateway. Computer use and Ask before apply as soon as
-   they are saved; the optional tools when the gateway next starts. *)
-
-function TsPathGet(Root: TJSONObject; const Path: string; Def: Boolean): Boolean;
-var
-  Parts: TArray<string>;
-  O: TJSONObject;
-  V: TJSONValue;
-  I: Integer;
-begin
-  Result := Def;
-  Parts := Path.Split(['.']);
-  O := Root;
-  for I := 0 to High(Parts) - 1 do
-  begin
-    if O = nil then
-      Exit;
-    V := O.GetValue(Parts[I]);
-    if V is TJSONObject then O := TJSONObject(V) else Exit;
-  end;
-  if O = nil then
-    Exit;
-  V := O.GetValue(Parts[High(Parts)]);
-  if V is TJSONTrue then Result := True
-  else if V is TJSONFalse then Result := False;
-end;
-
-function TsPathStr(Root: TJSONObject; const Path, Def: string): string;
-var
-  Parts: TArray<string>;
-  O: TJSONObject;
-  V: TJSONValue;
-  I: Integer;
-begin
-  Result := Def;
-  Parts := Path.Split(['.']);
-  O := Root;
-  for I := 0 to High(Parts) - 1 do
-  begin
-    if O = nil then
-      Exit;
-    V := O.GetValue(Parts[I]);
-    if V is TJSONObject then O := TJSONObject(V) else Exit;
-  end;
-  if O = nil then
-    Exit;
-  V := O.GetValue(Parts[High(Parts)]);
-  if V is TJSONString then Result := TJSONString(V).Value;
-end;
-
-procedure TsPathSet(Root: TJSONObject; const Path: string; const Value: TJSONValue);
-var
-  Parts: TArray<string>;
-  O, Child: TJSONObject;
-  V: TJSONValue;
-  I: Integer;
-begin
-  Parts := Path.Split(['.']);
-  O := Root;
-  for I := 0 to High(Parts) - 1 do
-  begin
-    V := O.GetValue(Parts[I]);
-    if V is TJSONObject then
-      O := TJSONObject(V)
-    else
-    begin
-      if V <> nil then
-        O.RemovePair(Parts[I]).Free;
-      Child := TJSONObject.Create;
-      O.AddPair(Parts[I], Child);
-      O := Child;
-    end;
-  end;
-  if O.GetValue(Parts[High(Parts)]) <> nil then
-    O.RemovePair(Parts[High(Parts)]).Free;
-  O.AddPair(Parts[High(Parts)], Value);
-end;
+   This computer (Studio's own, in its ini), then the web's Tools & sandbox
+   section drawn from the schema (SsBuildPage) -- computer use, when to ask,
+   the code language, the sandbox, the shell, web search and the optional
+   tools -- saved the way every schema page saves. *)
 
 procedure TMasterDetailForm.BuildToolsSettingsPanel(AParent: TFmxObject);
 var
   Page: TVertScrollBox;
   Card: TLayout;
-  Row: TLayout;
-  Lbl: TLabel;
-  I: Integer;
-
-  function NewCard(const Title: string): TLayout;
-  begin
-    Result := TLayout.Create(Self);
-    Result.Parent := Page;
-    StackTop(Result);
-    Result.Align := TAlignLayout.Top;
-    SetControlPadding(Result, GAP_M, GAP_M, GAP_M, GAP_M);
-    SetControlMargins(Result, 0, 0, 0, GAP_M);
-    AddPanelChrome(Result, False);
-    AddSectionHeader(Result, Title);
-  end;
 
   function NewNote(AParent: TLayout; const Text: string; Lines: Integer): TLabel;
   begin
@@ -30973,35 +30991,18 @@ var
     StyleLabel(Result, UI_MUTED, TXT_BODY, False);
   end;
 
-  function NewCheck(Idx: Integer; AParent: TLayout): TCheckBox;
-  begin
-    Result := TCheckBox.Create(Self);
-    Result.Text := TS_LABELS[Idx];
-    Result.OnChange := ToolsSettingsChanged;
-    FTsChecks[Idx] := Result;
-    AddFormRow(AParent, '', Result);
-  end;
-
 begin
-  Page := TVertScrollBox.Create(Self);
-  Page.Parent := AParent;
-  Page.Align := TAlignLayout.Client;
-
-  { computer use }
-  Card := NewCard('Computer use');
-  NewCheck(0, Card);
-  NewCheck(1, Card);
-  NewNote(Card,
-    'The agent works the real screen of the computer PasClaw runs on, whichever ' +
-    'app you chat from. Screenshots go to the model provider. It asks before every ' +
-    'action (allow once, for this session, or deny) and never closes or quits things ' +
-    'by shortcut, types into password prompts, acts on a locked screen or touches ' +
-    'PasClaw''s own windows. Applies as soon as you save.', 4);
-  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 4 + GAP_XS +
-                 GAP_M * 2;
+  Page := SsNewPage(AParent);
 
   { this computer: Studio's own, not the gateway's -- stored in Studio's ini }
-  Card := NewCard('This computer');
+  Card := TLayout.Create(Self);
+  Card.Parent := Page;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+  SetControlMargins(Card, 0, 0, 0, GAP_M);
+  AddPanelChrome(Card, False);
+  AddSectionHeader(Card, 'This computer');
   FCuUse := TCheckBox.Create(Self);
   FCuUse.Text := 'Let PasClaw use this computer';
   FCuUse.OnChange := ComputerSwitchChanged;
@@ -31026,61 +31027,8 @@ begin
   Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * 2 + ROW_TEXT * 5 + GAP_XS * 2 +
                  GAP_M * 2;
 
-  { when to ask }
-  Card := NewCard('Permissions');
-  FTsAsk := TComboBox.Create(Self);
-  FTsAsk.Items.Add('Important: only what the rules ask about');
-  FTsAsk.Items.Add('Always: every action that changes something');
-  FTsAsk.Items.Add('Never: do not ask (for unattended use)');
-  FTsAsk.OnChange := ToolsSettingsChanged;
-  AddFormRow(Card, 'Ask before', FTsAsk, 360);
-  NewNote(Card, 'An ask nobody answers counts as no. Deny rules and sandbox ' +
-    'blocks hold at every level. Applies as soon as you save.', 2);
-  Card.Height := ROW_TEXT + GAP_XS + ROW_FORM + GAP_XS + ROW_TEXT * 2 + GAP_XS +
-                 GAP_M * 2;
-
-  { what execute_code writes in: the same select as the web's Settings }
-  Card := NewCard('Code');
-  FTsCodeLang := TComboBox.Create(Self);
-  for I := 0 to High(TS_CODE_LANG_LABELS) do
-    FTsCodeLang.Items.Add(TS_CODE_LANG_LABELS[I]);
-  FTsCodeLang.OnChange := ToolsSettingsChanged;
-  AddFormRow(Card, 'Code language', FTsCodeLang, 240);
-  NewNote(Card, 'The language the agent writes when it does a task with code ' +
-    '(execute_code) and names none. Automatic is PowerShell on Windows and bash ' +
-    'elsewhere. Applies as soon as you save.', 2);
-  FTsCodeNote := NewNote(Card, '', 2);
-  Card.Height := ROW_TEXT + GAP_XS + ROW_FORM + GAP_XS + ROW_TEXT * 4 + GAP_XS * 2 +
-                 GAP_M * 2;
-
-  { the optional tools }
-  Card := NewCard('Tools');
-  for I := 2 to TS_SWITCH_COUNT - 1 do
-    NewCheck(I, Card);
-  NewNote(Card, 'These take effect when the gateway next starts.', 1);
-  Card.Height := ROW_TEXT + GAP_XS + (ROW_FORM + GAP_XS) * (TS_SWITCH_COUNT - 2) +
-                 ROW_TEXT + GAP_XS + GAP_M * 2;
-
-  { save }
-  Row := TLayout.Create(Self);
-  Row.Parent := Page;
-  StackTop(Row);
-  Row.Align := TAlignLayout.Top;
-  Row.Height := ROW_BAR;
-  FTsSave := TButton.Create(Self);
-  FTsSave.Parent := Row;
-  FTsSave.Align := TAlignLayout.Left;
-  FTsSave.Width := BTN_W_M;
-  FTsSave.Text := 'Save';
-  FTsSave.OnClick := ToolsSettingsSaveClick;
-  FTsSave.Enabled := False;
-  Lbl := TLabel.Create(Self);
-  Lbl.Parent := Row;
-  Lbl.Align := TAlignLayout.Client;
-  Lbl.WordWrap := False;
-  SetControlMargins(Lbl, GAP_M, 0, 0, 0);
-  StyleLabel(Lbl, UI_MUTED, TXT_BODY, False);
-  FTsMsg := Lbl;
+  { the gateway's: the web's Tools & sandbox, with execute_code's note }
+  SsBuildPage(Page, 'Tools & safety');
 end;
 
 procedure TMasterDetailForm.ComputerSwitchChanged(Sender: TObject);
@@ -31122,66 +31070,6 @@ begin
   FComputer.Apply(GatewayBaseUrl, FTokenEdit.Text, FCuUseOn, FCuControlOn);
 end;
 
-procedure TMasterDetailForm.ToolsSettingsChanged(Sender: TObject);
-begin
-  if FTsFilling then
-    Exit;
-  { control needs the screen: ticking it ticks that, unticking the screen
-    unticks control }
-  FTsFilling := True;
-  try
-    if (Sender = FTsChecks[1]) and FTsChecks[1].IsChecked then
-      FTsChecks[0].IsChecked := True;
-    if (Sender = FTsChecks[0]) and not FTsChecks[0].IsChecked then
-      FTsChecks[1].IsChecked := False;
-  finally
-    FTsFilling := False;
-  end;
-  FTsSave.Enabled := True;
-  FTsMsg.Text := 'Not saved yet.';
-end;
-
-procedure TMasterDetailForm.ToolsSettingsLoad;
-begin
-  if FTsAsk = nil then
-    Exit;
-  FTsMsg.Text := 'Loading...';
-  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
-    procedure(Code: Integer; Text: string)
-    var
-      Root: TJSONObject;
-      I: Integer;
-      Ask: string;
-    begin
-      if not IsHttpOk(Code) then
-      begin
-        FTsMsg.Text := 'Could not read the settings: ' + VoErrorOf(Code, Text);
-        Exit;
-      end;
-      Root := VoParse(Text);
-      FTsFilling := True;
-      try
-        for I := 0 to TS_SWITCH_COUNT - 1 do
-          FTsChecks[I].IsChecked := TsPathGet(Root, TS_PATHS[I], TS_DEFAULTS[I]);
-        Ask := LowerCase(VoStr(Root, 'permissions_ask_before'));
-        if Ask = 'always' then FTsAsk.ItemIndex := 1
-        else if Ask = 'never' then FTsAsk.ItemIndex := 2
-        else FTsAsk.ItemIndex := 0;
-        Ask := LowerCase(TsPathStr(Root, 'execute_code.default_lang', 'auto'));
-        FTsCodeLang.ItemIndex := 0;
-        for I := 0 to High(TS_CODE_LANGS) do
-          if TS_CODE_LANGS[I] = Ask then
-            FTsCodeLang.ItemIndex := I;
-      finally
-        FTsFilling := False;
-        Root.Free;
-      end;
-      FTsSave.Enabled := False;
-      FTsMsg.Text := '';
-    end);
-  ToolsCodeLangsLoad;
-end;
-
 procedure TMasterDetailForm.ToolsCodeLangsLoad;
 { What Automatic means on the gateway's machine and which interpreters are
   there (GET /v1/execute-code/langs), under the Code language drop-down. }
@@ -31199,6 +31087,8 @@ begin
       if not IsHttpOk(Code) then
       begin
         FTsCodeNote.Text := '';
+        FTsCodeNote.Visible := False;
+        SsFitPage(SsPageOf('Tools & safety'));
         Exit;
       end;
       Root := VoParse(Text);
@@ -31238,84 +31128,1088 @@ begin
         if VoStr(Root, 'note') <> '' then
           Note := Note + ' ' + VoStr(Root, 'note');
         FTsCodeNote.Text := Note;
+        FTsCodeNote.Visible := True;
+        SsFitPage(SsPageOf('Tools & safety'));
       finally
         Root.Free;
       end;
     end);
 end;
 
-procedure TMasterDetailForm.ToolsSettingsSaveClick(Sender: TObject);
+(* ---- Settings drawn from the schema ------------------------------------
+   PasClaw.Client.SettingsSchema is the web UI's SET_SECTIONS as Pascal
+   (scripts/gen-studio-settings.py), so a key the web's Settings shows is
+   shown here as well -- make lint-studio-settings fails when one is not.
+   Each Settings page names the web sections it carries (the schema's
+   Page); SsBuildPage draws their groups as cards, a row per field: a
+   switch, an edit, a number with its unit, a choice, a masked key, a list
+   or a JSON block, with the web's line on what it does under it. A field
+   one of Studio's own cards already covers (the Voice page's, the
+   Providers page's) is left out; a list of cards (cron jobs, MCP servers)
+   is a button to the tab that edits it.
+
+   The rows read config.json as GET /v1/config?source=file sends it. What
+   is changed goes into FSsEdits, across every page; Save reads the file
+   again, writes only those keys into it (TSsEdits.Apply) and sends the
+   whole file back with one PUT /v1/config, the way the web page saves --
+   a key no row shows goes back as it came, a masked key is restored by the
+   gateway. The answer's applied_now and after_restart say what took effect
+   and what waits for a restart. *)
+
+{ the web UI's page, in the browser (defined with the tool images) }
+procedure OpenToolImageInBrowser(const URL: string); forward;
+
 const
-  ASK_VALUES: array[0..2] of string = ('important', 'always', 'never');
+  SS_CAP_W = 220;      { the label column: the web's labels are long }
+  SS_INPUT_W = 440;    { an edit or a choice, at most }
+  SS_NUM_W = 130;
+  SS_JSON_W = 680;
+
+function SsPlain(const S: string): string;
+{ a label's text: FMX reads '&' as an accelerator and drops it }
+begin
+  Result := StringReplace(S, ' & ', ' and ', [rfReplaceAll]);
+end;
+
+constructor TSsPage.Create;
+begin
+  inherited Create;
+  Cards := TList<TLayout>.Create;
+  Heads := TList<TLayout>.Create;
+end;
+
+destructor TSsPage.Destroy;
+begin
+  Cards.Free;
+  Heads.Free;
+  inherited;
+end;
+
+function TMasterDetailForm.SsNewPage(AParent: TFmxObject): TVertScrollBox;
+begin
+  Result := TVertScrollBox.Create(Self);
+  Result.Parent := AParent;
+  Result.Align := TAlignLayout.Client;
+  Result.OnApplyStyleLookup := ClearStyleFrame;
+end;
+
+function TMasterDetailForm.SsPageOf(const PageName: string): TSsPage;
 var
-  Want: array[0..TS_SWITCH_COUNT - 1] of Boolean;
-  AskWant, LangWant: string;
+  P: TSsPage;
+begin
+  Result := nil;
+  if FSsPages <> nil then
+    for P in FSsPages do
+      if P.Name = PageName then
+        Exit(P);
+end;
+
+procedure TMasterDetailForm.SsBuildPage(Scroll: TVertScrollBox; const PageName: string);
+var
+  P: TSsPage;
+  S, G, I, Shown: Integer;
+  HeadDone: Boolean;
+  Head, Card: TLayout;
+  L: TLabel;
+  Btn: TButton;
+begin
+  if FSsRows = nil then
+  begin
+    FSsRows := TObjectList<TSsRow>.Create(True);
+    FSsPages := TObjectList<TSsPage>.Create(True);
+    FSsEdits := TSsEdits.Create;
+    FSsConfig := TSsConfig.Create;
+  end;
+  P := TSsPage.Create;
+  P.Name := PageName;
+  P.Scroll := Scroll;
+  FSsPages.Add(P);
+  for S := 0 to SS_SECTION_COUNT - 1 do
+  begin
+    if SS_SECTIONS[S].Page <> PageName then
+      Continue;
+    HeadDone := False;
+    for G := 0 to SS_GROUP_COUNT - 1 do
+    begin
+      if SS_GROUPS[G].Section <> S then
+        Continue;
+      Shown := 0;
+      for I := 0 to SS_FIELD_COUNT - 1 do
+        if (SS_FIELDS[I].Group = G) and (SS_FIELDS[I].Where <> swSpecial) then
+          Inc(Shown);
+      if Shown = 0 then
+        Continue;
+      if not HeadDone then
+      begin
+        { the web section's title and what it is about, over its cards }
+        HeadDone := True;
+        Head := TLayout.Create(Self);
+        Head.Parent := Scroll;
+        StackTop(Head);
+        Head.Align := TAlignLayout.Top;
+        Head.Tag := S;
+        SetControlMargins(Head, 0, GAP_S, 0, GAP_S);
+        L := TLabel.Create(Self);
+        L.Parent := Head;
+        StackTop(L);
+        L.Align := TAlignLayout.Top;
+        L.Height := ROW_TEXT + GAP_XS;
+        L.Text := SsPlain(SS_SECTIONS[S].Title);
+        StyleLabel(L, UI_CHROME_TEXT, TXT_NAV + 2, True);
+        L := TLabel.Create(Self);
+        L.Parent := Head;
+        StackTop(L);
+        L.Align := TAlignLayout.Top;
+        L.WordWrap := True;
+        L.TagString := 'ssfit';
+        L.Text := SS_SECTIONS[S].Intro;
+        StyleLabel(L, UI_MUTED, TXT_BODY, False);
+        P.Heads.Add(Head);
+      end;
+      Card := TLayout.Create(Self);
+      Card.Parent := Scroll;
+      StackTop(Card);
+      Card.Align := TAlignLayout.Top;
+      Card.Tag := S;
+      SetControlMargins(Card, 0, 0, 0, GAP_M);
+      SetControlPadding(Card, GAP_M, GAP_M, GAP_M, GAP_M);
+      AddPanelChrome(Card, False);
+      AddSectionHeader(Card, SsPlain(SS_GROUPS[G].Title));
+      if SS_GROUPS[G].Desc <> '' then
+      begin
+        L := TLabel.Create(Self);
+        L.Parent := Card;
+        StackTop(L);
+        L.Align := TAlignLayout.Top;
+        L.WordWrap := True;
+        L.TagString := 'ssfit';
+        L.Text := SS_GROUPS[G].Desc;
+        StyleLabel(L, UI_MUTED, TXT_BODY, False);
+        SetControlMargins(L, 0, 0, 0, GAP_S);
+      end;
+      for I := 0 to SS_FIELD_COUNT - 1 do
+        if (SS_FIELDS[I].Group = G) and (SS_FIELDS[I].Where <> swSpecial) then
+          SsBuildRow(P, Card, I);
+      P.Cards.Add(Card);
+    end;
+  end;
+  if P.Cards.Count > 0 then
+  begin
+    { Save and Revert, for every page's changes at once }
+    P.Bar := TLayout.Create(Self);
+    P.Bar.Parent := Scroll;
+    StackTop(P.Bar);
+    P.Bar.Align := TAlignLayout.Top;
+    P.Bar.Height := ROW_BAR;
+    SetControlMargins(P.Bar, 0, 0, 0, GAP_M);
+    Btn := TButton.Create(Self);
+    Btn.Parent := P.Bar;
+    Btn.Align := TAlignLayout.Left;
+    Btn.Width := BTN_W_M;
+    Btn.Text := 'Save';
+    Btn.Hint := 'Saves what changed on every Settings page to the gateway''s config.json.';
+    Btn.ShowHint := True;
+    Btn.OnClick := SsSaveClick;
+    Btn.Enabled := False;
+    StyleButton(Btn, True);
+    SetControlMargins(Btn, 0, GAP_XS div 2, GAP_S, GAP_XS div 2);
+    P.Save := Btn;
+    Btn := TButton.Create(Self);
+    Btn.Parent := P.Bar;
+    Btn.Position.X := 100000;
+    Btn.Align := TAlignLayout.Left;
+    Btn.Width := BTN_W_M;
+    Btn.Text := 'Revert';
+    Btn.Hint := 'Puts every changed setting back to what config.json says.';
+    Btn.ShowHint := True;
+    Btn.OnClick := SsRevertClick;
+    Btn.Enabled := False;
+    StyleButton(Btn, False);
+    SetControlMargins(Btn, 0, GAP_XS div 2, GAP_S, GAP_XS div 2);
+    P.Revert := Btn;
+    P.Note := TLabel.Create(Self);
+    P.Note.Parent := Scroll;
+    StackTop(P.Note);
+    P.Note.Align := TAlignLayout.Top;
+    P.Note.WordWrap := True;
+    P.Note.TextSettings.VertAlign := TTextAlign.Leading;
+    StyleLabel(P.Note, UI_CHROME_TEXT, TXT_BODY, False);
+    SetControlMargins(P.Note, 0, 0, 0, GAP_M);
+  end;
+  Scroll.OnResize := SsPageResize;
+  SsFitPage(P);
+  SsPaintBars;
+end;
+
+function TMasterDetailForm.SsBuildRow(P: TSsPage; Card: TLayout; Idx: Integer): TSsRow;
+var
+  R: TSsRow;
+  F: TSsFieldDef;
+  E: TEdit;
+  CE: TComboEdit;
+  CB: TComboBox;
+  M: TMemo;
+  Sw: TSwitch;
+  Btn: TButton;
+  Caps: TSsStrings;
+  I: Integer;
+  DescText: string;
+begin
+  F := SS_FIELDS[Idx];
+  R := TSsRow.Create;
+  R.Field := Idx;
+  R.Page := P;
+  R.Card := Card;
+  FSsRows.Add(R);
+
+  R.Row := TLayout.Create(Self);
+  R.Row.Parent := Card;
+  StackTop(R.Row);
+  R.Row.Align := TAlignLayout.Top;
+  R.Row.Height := ROW_FORM;
+  SetControlMargins(R.Row, 0, GAP_XS, 0, GAP_XS);
+
+  R.Cap := TLabel.Create(Self);
+  R.Cap.Parent := R.Row;
+  R.Cap.Align := TAlignLayout.Left;
+  R.Cap.Width := SS_CAP_W;
+  R.Cap.WordWrap := True;
+  R.Cap.HitTest := False;
+  R.Cap.Text := SsPlain(F.Caption);
+  R.Cap.TextSettings.HorzAlign := TTextAlign.Trailing;
+  R.Cap.TextSettings.VertAlign := TTextAlign.Leading;
+  SetControlMargins(R.Cap, 0, 5, GAP_M, 0);
+  StyleLabel(R.Cap, UI_CHROME_TEXT, TXT_BODY, False);
+
+  R.Body := TLayout.Create(Self);
+  R.Body.Parent := R.Row;
+  R.Body.Align := TAlignLayout.Client;
+
+  R.Holder := TLayout.Create(Self);
+  R.Holder.Parent := R.Body;
+  StackTop(R.Holder);
+  R.Holder.Align := TAlignLayout.Top;
+  R.Holder.Height := H_INPUT;
+
+  DescText := F.Desc;
+  if F.Where = swLink then
+  begin
+    Btn := TButton.Create(Self);
+    Btn.Text := F.Button;
+    Btn.Width := Max(BTN_W_L, 24 + 7 * Length(F.Button));
+    Btn.OnClick := SsLinkClick;
+    StyleButton(Btn, False);
+    R.Ctl := Btn;
+    if (F.Note <> '') and (Pos(F.Note, DescText) = 0) then
+      DescText := Trim(DescText + ' ' + F.Note);
+  end
+  else
+    case F.Kind of
+      sfBool:
+        begin
+          Sw := TSwitch.Create(Self);
+          Sw.Width := 48;
+          Sw.OnSwitch := SsControlChanged;
+          R.Ctl := Sw;
+        end;
+      sfNum:
+        begin
+          E := TEdit.Create(Self);
+          E.FilterChar := '0123456789.-';
+          E.Width := SS_NUM_W;
+          E.OnChangeTracking := SsControlChanged;
+          R.Ctl := E;
+          if F.Units <> '' then
+          begin
+            R.UnitLbl := TLabel.Create(Self);
+            R.UnitLbl.Parent := R.Holder;
+            R.UnitLbl.Position.X := 100000;
+            R.UnitLbl.Align := TAlignLayout.Left;
+            R.UnitLbl.Width := 16 + 7 * Length(F.Units);
+            R.UnitLbl.Text := F.Units;
+            R.UnitLbl.TextSettings.VertAlign := TTextAlign.Center;
+            SetControlMargins(R.UnitLbl, GAP_S, 0, 0, 0);
+            StyleLabel(R.UnitLbl, UI_MUTED, TXT_BODY, False);
+          end;
+        end;
+      sfSelect, sfProvider, sfChannel:
+        begin
+          CB := TComboBox.Create(Self);
+          CB.DropDownCount := 14;
+          CB.Width := SS_INPUT_W;
+          if F.Kind = sfSelect then
+          begin
+            SsOptions(Idx, R.Values, Caps);
+            for I := 0 to High(Caps) do
+              CB.Items.Add(Caps[I]);
+          end;
+          CB.OnChange := SsControlChanged;
+          R.Ctl := CB;
+        end;
+      sfModel:
+        begin
+          CE := TComboEdit.Create(Self);
+          CE.Width := SS_INPUT_W;
+          CE.TextPrompt := 'blank: as the line below says';
+          CE.OnChangeTracking := SsControlChanged;
+          R.Ctl := CE;
+        end;
+      sfList, sfJson, sfHeaders:
+        begin
+          M := TMemo.Create(Self);
+          if F.Kind = sfList then
+          begin
+            R.Holder.Height := ROW_TEXT * 3 + 10;
+            M.TextPrompt := 'one per line';
+            if F.Placeholder <> '' then
+              M.TextPrompt := 'one per line, such as ' + F.Placeholder;
+          end
+          else
+          begin
+            R.Holder.Height := ROW_TEXT * 6 + 10;
+            M.TextPrompt := 'JSON; empty for PasClaw''s default';
+          end;
+          if (F.Kind <> sfList) or (sffMono in F.Flags) then
+            UseCodeFont(M);
+          M.WordWrap := F.Kind = sfList;
+          M.OnChangeTracking := SsControlChanged;
+          R.Ctl := M;
+        end;
+    else
+      begin
+        E := TEdit.Create(Self);
+        E.Width := SS_INPUT_W;
+        E.Password := F.Kind = sfSecret;
+        if F.Placeholder <> '' then
+          E.TextPrompt := F.Placeholder
+        else if F.Kind = sfSecret then
+          E.TextPrompt := 'not set';
+        E.OnChangeTracking := SsControlChanged;
+        R.Ctl := E;
+      end;
+    end;
+  R.Ctl.Parent := R.Holder;
+  R.Ctl.Tag := FSsRows.Count - 1;
+  if (R.Ctl is TMemo) then
+  begin
+    R.Ctl.Align := TAlignLayout.Left;
+    R.Ctl.Width := SS_INPUT_W;
+  end
+  else
+  begin
+    R.Ctl.Align := TAlignLayout.Left;
+    if R.Ctl is TSwitch then
+      SetControlMargins(R.Ctl, 0, 2, 0, 2)
+    else
+      R.Ctl.Height := H_INPUT;
+  end;
+
+  R.Desc := TLabel.Create(Self);
+  R.Desc.Parent := R.Body;
+  StackTop(R.Desc);
+  R.Desc.Align := TAlignLayout.Top;
+  R.Desc.WordWrap := True;
+  R.Desc.HitTest := False;
+  R.Desc.Text := DescText;
+  R.Desc.Visible := DescText <> '';
+  R.Desc.TextSettings.VertAlign := TTextAlign.Leading;
+  SetControlMargins(R.Desc, 0, GAP_XS, 0, 0);
+  StyleLabel(R.Desc, UI_MUTED, TXT_BODY, False);
+
+  R.Err := TLabel.Create(Self);
+  R.Err.Parent := R.Body;
+  StackTop(R.Err);
+  R.Err.Align := TAlignLayout.Top;
+  R.Err.WordWrap := True;
+  R.Err.Visible := False;
+  SetControlMargins(R.Err, 0, GAP_XS, 0, 0);
+  StyleLabel(R.Err, BK_DANGER, TXT_BODY, False);
+
+  { the code language: what Automatic is on the gateway's machine }
+  if F.Path = 'execute_code.default_lang' then
+  begin
+    R.Extra := TLabel.Create(Self);
+    R.Extra.Parent := R.Body;
+    StackTop(R.Extra);
+    R.Extra.Align := TAlignLayout.Top;
+    R.Extra.WordWrap := True;
+    R.Extra.Visible := False;
+    SetControlMargins(R.Extra, 0, GAP_XS, 0, 0);
+    StyleLabel(R.Extra, UI_CHROME_TEXT, TXT_BODY, False);
+    FTsCodeNote := R.Extra;
+  end;
+  Result := R;
+end;
+
+function TMasterDetailForm.SsTextHeight(L: TLabel; const Text: string;
+  Width: Single): Single;
+{ how tall Text wraps at Width in L's font }
+var
+  Layout: TTextLayout;
+begin
+  Result := ROW_TEXT;
+  if (L = nil) or (Text = '') or (Width < 20) then
+    Exit;
+  Layout := TTextLayoutManager.DefaultTextLayout.Create;
+  try
+    Layout.BeginUpdate;
+    try
+      Layout.Font.Assign(L.TextSettings.Font);
+      Layout.WordWrap := True;
+      Layout.MaxSize := TPointF.Create(Width, 100000);
+      Layout.Text := Text;
+    finally
+      Layout.EndUpdate;
+    end;
+    Result := Max(ROW_TEXT - 4, Ceil(Layout.TextHeight) + 4);
+  finally
+    Layout.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.SsFitPage(P: TSsPage);
+(* Every row as tall as its label and its wrapped description at the
+   page's width now; the cards as tall as their rows (VoFitCard). *)
+var
+  W, Inner, BodyW, H, Y: Single;
+  Ctl: TControl;
+  R: TSsRow;
+  C: TLayout;
+  I: Integer;
+  L: TLabel;
+begin
+  if (P = nil) or (P.Scroll = nil) or (FSsRows = nil) or P.Fitting then
+    Exit;
+  P.Fitting := True;
+  P.FitW := P.Scroll.Width;
+  W := P.Scroll.Width - 20;
+  if W < 360 then
+    W := 360;
+  Inner := W - GAP_M * 2;
+  BodyW := Inner - SS_CAP_W - GAP_M;
+  if BodyW < 220 then
+    BodyW := 220;
+  P.Scroll.BeginUpdate;
+  try
+    for C in P.Heads do
+    begin
+      H := 0;
+      for I := 0 to C.ChildrenCount - 1 do
+        if C.Children[I] is TLabel then
+        begin
+          L := TLabel(C.Children[I]);
+          if L.TagString = 'ssfit' then
+            L.Height := SsTextHeight(L, L.Text, W);
+          H := H + L.Height;
+        end;
+      C.Height := H;
+    end;
+    for R in FSsRows do
+    begin
+      if R.Page <> P then
+        Continue;
+      if (R.Ctl is TEdit) or (R.Ctl is TComboBox) or (R.Ctl is TComboEdit) then
+      begin
+        if R.Ctl.Width <> SS_NUM_W then
+          R.Ctl.Width := Min(SS_INPUT_W, BodyW);
+      end
+      else if R.Ctl is TMemo then
+      begin
+        { a list is a column of short items; a JSON block wants more room }
+        if SS_FIELDS[R.Field].Kind = sfList then
+          R.Ctl.Width := Min(SS_INPUT_W, BodyW)
+        else
+          R.Ctl.Width := Min(SS_JSON_W, BodyW);
+      end;
+      H := R.Holder.Height;
+      if R.Desc.Visible then
+      begin
+        R.Desc.Height := SsTextHeight(R.Desc, R.Desc.Text, BodyW);
+        H := H + R.Desc.Height + GAP_XS;
+      end;
+      if R.Err.Visible then
+      begin
+        R.Err.Height := SsTextHeight(R.Err, R.Err.Text, BodyW);
+        H := H + R.Err.Height + GAP_XS;
+      end;
+      if (R.Extra <> nil) and R.Extra.Visible then
+      begin
+        R.Extra.Height := SsTextHeight(R.Extra, R.Extra.Text, BodyW);
+        H := H + R.Extra.Height + GAP_XS;
+      end;
+      R.Cap.Height := SsTextHeight(R.Cap, R.Cap.Text, SS_CAP_W);
+      R.Row.Height := Max(H, R.Cap.Height + 5);
+    end;
+    for C in P.Cards do
+    begin
+      for I := 0 to C.ChildrenCount - 1 do
+        if (C.Children[I] is TLabel) and (TLabel(C.Children[I]).TagString = 'ssfit') then
+        begin
+          L := TLabel(C.Children[I]);
+          L.Height := SsTextHeight(L, L.Text, Inner);
+        end;
+      VoFitCard(C);
+    end;
+    if P.Note <> nil then
+    begin
+      P.Note.Visible := (P.Note.Text <> '') and P.Bar.Visible;
+      if P.Note.Visible then
+        P.Note.Height := SsTextHeight(P.Note, P.Note.Text, W);
+    end;
+    (* The page's blocks in the order they were made. FMX lays Top rows out
+       by Position.Y, and one hidden by a search keeps the Y it had, so the
+       Save bar came back above the cards (as VoFitCard does in a card). *)
+    Y := 0;
+    for I := 0 to TScrollBoxAccess(P.Scroll).Content.ChildrenCount - 1 do
+      if TScrollBoxAccess(P.Scroll).Content.Children[I] is TControl then
+      begin
+        Ctl := TControl(TScrollBoxAccess(P.Scroll).Content.Children[I]);
+        if Ctl.Align <> TAlignLayout.Top then
+          Continue;
+        if Ctl.Visible then
+        begin
+          Ctl.Position.Y := Y + Ctl.Margins.Top;
+          Y := Y + Ctl.Height + Ctl.Margins.Top + Ctl.Margins.Bottom;
+        end
+        else
+          Ctl.Position.Y := Y + 0.5;
+      end;
+  finally
+    P.Scroll.EndUpdate;
+    P.Fitting := False;
+  end;
+end;
+
+procedure TMasterDetailForm.SsPageResize(Sender: TObject);
+var
+  P: TSsPage;
+begin
+  if FSsPages = nil then
+    Exit;
+  { only a change of width rewraps the rows: a scroll bar that comes and
+    goes as a fit changes the content's height must not start another }
+  for P in FSsPages do
+    if (P.Scroll = Sender) and (Abs(P.Scroll.Width - P.FitW) > 24) then
+      SsFitPage(P);
+end;
+
+function TMasterDetailForm.SsControlText(R: TSsRow): string;
+var
   I: Integer;
 begin
-  for I := 0 to TS_SWITCH_COUNT - 1 do
-    Want[I] := FTsChecks[I].IsChecked;
-  AskWant := ASK_VALUES[Max(0, Min(2, FTsAsk.ItemIndex))];
-  LangWant := TS_CODE_LANGS[Max(0, Min(High(TS_CODE_LANGS), FTsCodeLang.ItemIndex))];
-  FTsSave.Enabled := False;
-  FTsMsg.Text := 'Saving...';
+  Result := '';
+  if R.Ctl is TSwitch then
+  begin
+    if TSwitch(R.Ctl).IsChecked then Result := 'true' else Result := 'false';
+  end
+  else if R.Ctl is TComboBox then
+  begin
+    I := TComboBox(R.Ctl).ItemIndex;
+    if (I >= 0) and (I <= High(R.Values)) then
+      Result := R.Values[I];
+  end
+  else if R.Ctl is TComboEdit then
+    Result := TComboEdit(R.Ctl).Text
+  else if R.Ctl is TMemo then
+    Result := StringReplace(TMemo(R.Ctl).Lines.Text, #13, '', [rfReplaceAll])
+  else if R.Ctl is TEdit then
+    Result := TEdit(R.Ctl).Text;
+end;
+
+procedure TMasterDetailForm.SsFillRow(R: TSsRow);
+var
+  F: TSsFieldDef;
+  T: string;
+  CB: TComboBox;
+  Names, Caps: TSsStrings;
+  I, At: Integer;
+begin
+  F := SS_FIELDS[R.Field];
+  if F.Where = swLink then
+    Exit;
+  T := FSsConfig.ValueText(R.Field);
+  { a change not saved yet (one made while a save was on its way) wins }
+  if FSsEdits.Has(F.Path) then
+    T := FSsEdits.TextOf(F.Path);
+  if R.Ctl is TSwitch then
+    TSwitch(R.Ctl).IsChecked := T = 'true'
+  else if R.Ctl is TComboBox then
+  begin
+    CB := TComboBox(R.Ctl);
+    if F.Kind in [sfProvider, sfChannel] then
+    begin
+      { the providers or channels config.json has, as the web's does }
+      if F.Kind = sfProvider then
+        Names := FSsConfig.Names('providers', 'name')
+      else
+        Names := FSsConfig.Names('channels', 'name');
+      CB.Items.Clear;
+      SetLength(R.Values, 0);
+      SetLength(R.Values, Length(Names) + 1);
+      R.Values[0] := '';
+      if F.NoneText <> '' then CB.Items.Add(F.NoneText) else CB.Items.Add('None');
+      for I := 0 to High(Names) do
+      begin
+        R.Values[I + 1] := Names[I];
+        CB.Items.Add(Names[I]);
+      end;
+    end
+    else if CB.Items.Count <> Length(R.Values) then
+    begin
+      { a value the list did not have, added last time: start again }
+      SsOptions(R.Field, R.Values, Caps);
+      CB.Items.Clear;
+      for I := 0 to High(Caps) do
+        CB.Items.Add(Caps[I]);
+    end;
+    At := -1;
+    for I := 0 to High(R.Values) do
+      if R.Values[I] = T then
+        At := I;
+    if (At < 0) and (T <> '') then
+    begin
+      { kept, and said, rather than shown as another choice }
+      SetLength(R.Values, Length(R.Values) + 1);
+      R.Values[High(R.Values)] := T;
+      CB.Items.Add(T + ' (not in the list)');
+      At := High(R.Values);
+    end;
+    CB.ItemIndex := At;
+  end
+  else if R.Ctl is TComboEdit then
+  begin
+    if (FModelCombo <> nil) and (TComboEdit(R.Ctl).Items.Count = 0) then
+      for I := 0 to FModelCombo.Items.Count - 1 do
+        TComboEdit(R.Ctl).Items.Add(FModelCombo.Items[I]);
+    TComboEdit(R.Ctl).Text := T;
+  end
+  else if R.Ctl is TMemo then
+    TMemo(R.Ctl).Lines.Text := StringReplace(T, #10, sLineBreak, [rfReplaceAll])
+  else if R.Ctl is TEdit then
+  begin
+    TEdit(R.Ctl).Text := T;
+    if (F.Kind = sfNum) and (F.Def <> '') then
+      TEdit(R.Ctl).TextPrompt := 'default ' + F.Def;
+  end;
+  R.Err.Visible := False;
+end;
+
+procedure TMasterDetailForm.SsFillAll;
+var
+  R: TSsRow;
+  P: TSsPage;
+begin
+  if (FSsRows = nil) or not FSsConfig.Loaded then
+    Exit;
+  FSsFilling := True;
+  try
+    for R in FSsRows do
+      SsFillRow(R);
+  finally
+    FSsFilling := False;
+  end;
+  for P in FSsPages do
+    SsFitPage(P);
+end;
+
+procedure TMasterDetailForm.SsLoad(Force: Boolean);
+{ config.json from the gateway, into every schema row. Changes not saved
+  yet are kept: the rows are only filled again when there are none. }
+begin
+  if (FSsRows = nil) or FSsBusy then
+    Exit;
+  if (FSsEdits.Count > 0) and not Force then
+    Exit;
+  if not FSsConfig.Loaded then
+  begin
+    FSsNote := 'Loading the settings...';
+    SsPaintBars;
+  end;
+  VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if FSsRows = nil then
+        Exit;
+      if not IsHttpOk(Code) then
+      begin
+        FSsNote := 'Could not read the settings: ' + VoErrorOf(Code, Text);
+        FSsNoteErr := True;
+        SsPaintBars;
+        Exit;
+      end;
+      if (FSsEdits.Count > 0) and not Force then
+        Exit;
+      if not FSsConfig.Load(Text) then
+      begin
+        FSsNote := 'Could not read the settings: the gateway did not send a JSON object.';
+        FSsNoteErr := True;
+        SsPaintBars;
+        Exit;
+      end;
+      { changes made since (during a save) stay, and are shown again over
+        the file's values; those the file now says are no longer changes }
+      FSsEdits.Prune(FSsConfig);
+      if Force and (FConfigSavedText <> '') then
+        ConfigTakeSaved(Text, False);
+      if (Pos('Loading', FSsNote) = 1) or (Pos('Could not read', FSsNote) = 1) then
+      begin
+        FSsNote := '';
+        FSsNoteErr := False;
+      end;
+      SsFillAll;
+      SsPaintBars;
+    end);
+end;
+
+procedure TMasterDetailForm.SsControlChanged(Sender: TObject);
+var
+  R, Other: TSsRow;
+  T, Raw, Why, Path: string;
+  WasErr: Boolean;
+begin
+  if FSsFilling or (FSsRows = nil) or not (Sender is TFmxObject) then
+    Exit;
+  if (TFmxObject(Sender).Tag < 0) or (TFmxObject(Sender).Tag >= FSsRows.Count) then
+    Exit;
+  R := FSsRows[TFmxObject(Sender).Tag];
+  if not FSsConfig.Loaded then
+    Exit;
+  Path := SS_FIELDS[R.Field].Path;
+  T := SsControlText(R);
+  if FSsConfig.Changed(R.Field, T) then
+    FSsEdits.Put(Path, T)
+  else
+    FSsEdits.Drop(Path);
+  WasErr := R.Err.Visible;
+  if SsTextToRaw(R.Field, T, Raw, Why) then
+    R.Err.Visible := False
+  else
+  begin
+    R.Err.Text := 'Must be ' + Why + '.';
+    R.Err.Visible := True;
+  end;
+  if WasErr or R.Err.Visible then
+    SsFitPage(R.Page);
+  { mouse and keyboard need the screen, as the web's switches do }
+  if (R.Ctl is TSwitch) and ((Path = 'computer_use.control') or
+    (Path = 'computer_use.enabled')) then
+    for Other in FSsRows do
+      if Other.Ctl is TSwitch then
+      begin
+        if (Path = 'computer_use.control') and TSwitch(R.Ctl).IsChecked and
+          (SS_FIELDS[Other.Field].Path = 'computer_use.enabled') then
+          TSwitch(Other.Ctl).IsChecked := True;
+        if (Path = 'computer_use.enabled') and not TSwitch(R.Ctl).IsChecked and
+          (SS_FIELDS[Other.Field].Path = 'computer_use.control') then
+          TSwitch(Other.Ctl).IsChecked := False;
+      end;
+  { a failed save's reason stays until the next Save or Revert }
+  if not FSsNoteErr then
+    FSsNote := '';
+  SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsPaintBars;
+var
+  P: TSsPage;
+  N: Integer;
+  Text: string;
+begin
+  if FSsPages = nil then
+    Exit;
+  N := FSsEdits.Count;
+  { saving, else a failed save's reason, else the changes, else the note }
+  Text := SsBarText(FSsBusy, FSsEdits, FSsNote, FSsNoteErr);
+  for P in FSsPages do
+    if P.Bar <> nil then
+    begin
+      P.Save.Enabled := (N > 0) and not FSsBusy and FSsConfig.Loaded;
+      P.Revert.Enabled := (N > 0) and not FSsBusy;
+      P.Note.Text := Text;
+      P.Note.Visible := (Text <> '') and P.Bar.Visible;
+      if P.Note.Visible then
+        P.Note.Height := SsTextHeight(P.Note, Text, Max(360, P.Scroll.Width - 20));
+    end;
+end;
+
+procedure TMasterDetailForm.SsSaveClick(Sender: TObject);
+(* What is changed now is what this save sends: a snapshot of it goes out,
+   and the editors stay live. A change made while the save is on its way
+   goes into FSsEdits, not into the snapshot, and is still there when the
+   answer comes (TSsEdits.Settle drops only what the snapshot carried, and
+   only where it was not changed again). A save that fails keeps every
+   change and says why (SsBarText puts the reason first). *)
+var
+  R: TSsRow;
+  Raw, Why: string;
+begin
+  if FSsBusy or (FSsEdits = nil) or (FSsEdits.Count = 0) then
+    Exit;
+  for R in FSsRows do
+    if FSsEdits.Has(SS_FIELDS[R.Field].Path) and
+      not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
+    begin
+      FSsNote := 'Not saved: ' + SS_FIELDS[R.Field].Caption + ' must be ' + Why + '.';
+      FSsNoteErr := True;
+      SsPaintBars;
+      Exit;
+    end;
+  FreeAndNil(FSsSaving);
+  FSsSaving := FSsEdits.Snapshot;
+  FSsBusy := True;
+  FSsNote := '';
+  FSsNoteErr := False;
+  SsPaintBars;
   { the file as it is now, so nothing else on it is lost }
   VoRequest('GET', CONFIG_SAVED_ENDPOINT, '',
     procedure(Code: Integer; Text: string)
     var
-      Root: TJSONObject;
-      J: Integer;
-      Later: Boolean;
-      Current: string;
+      Merged, Err: string;
+      Sounds: Boolean;
+      I: Integer;
     begin
-      Root := nil;
-      if IsHttpOk(Code) then
-        Root := VoParse(Text);
-      if Root = nil then
+      if (FSsRows = nil) or (FSsSaving = nil) then
+        Exit;
+      if not IsHttpOk(Code) then
       begin
-        FTsSave.Enabled := True;
-        FTsMsg.Text := 'Not saved: could not read the settings: ' + VoErrorOf(Code, Text);
+        SsSaveFailed('Not saved: could not read the settings: ' + VoErrorOf(Code, Text));
         Exit;
       end;
-      Later := False;
-      try
-        { only what changed is written: a key left at what the file (or
-          PasClaw's default) already says stays as it was, so a profile's
-          level is not pinned by a Save that did not touch it }
-        for J := 0 to TS_SWITCH_COUNT - 1 do
-          if TsPathGet(Root, TS_PATHS[J], TS_DEFAULTS[J]) <> Want[J] then
-          begin
-            if J >= 2 then
-              Later := True;
-            TsPathSet(Root, TS_PATHS[J], TJSONBool.Create(Want[J]));
-          end;
-        Current := LowerCase(VoStr(Root, 'permissions_ask_before'));
-        if Current = '' then
-          Current := 'important';
-        if Current <> AskWant then
-          TsPathSet(Root, 'permissions_ask_before', TJSONString.Create(AskWant));
-        if LowerCase(TsPathStr(Root, 'execute_code.default_lang', 'auto')) <> LangWant then
-          TsPathSet(Root, 'execute_code.default_lang', TJSONString.Create(LangWant));
-        Text := Root.ToJSON;
-      finally
-        Root.Free;
+      if not FSsSaving.Apply(Text, Merged, Err) then
+      begin
+        SsSaveFailed('Not saved: ' + Err);
+        Exit;
       end;
-      VoRequest('PUT', '/v1/config', Text,
+      Sounds := False;
+      for I := 0 to FSsSaving.Count - 1 do
+        if Pos('sounds.', FSsSaving.PathAt(I)) = 1 then
+          Sounds := True;
+      VoRequest('PUT', '/v1/config', Merged,
         procedure(Code2: Integer; Text2: string)
         begin
+          if (FSsRows = nil) or (FSsSaving = nil) then
+            Exit;
           if not IsHttpOk(Code2) then
           begin
-            FTsSave.Enabled := True;
-            FTsMsg.Text := 'Not saved: ' + VoErrorOf(Code2, Text2);
+            SsSaveFailed('Not saved: ' + VoErrorOf(Code2, Text2));
             Exit;
           end;
-          if Later then
-            FTsMsg.Text := 'Saved. Computer use, Ask before and the code language ' +
-              'apply now; the tool switches when the gateway next starts.'
-          else
-            FTsMsg.Text := 'Saved and applied.';
+          FSsBusy := False;
+          FSsNote := SsSaveNote(Text2);
+          FSsNoteErr := False;
+          { what this save carried is saved; what changed since is not }
+          FSsEdits.Settle(FSsSaving);
+          FreeAndNil(FSsSaving);
+          SetStatus('settings saved');
+          { the reply sounds are read again on the next reply }
+          if Sounds then
+            FSndLoaded := False;
+          { SsLoad(True) reads the file again, shows the changes still not
+            saved over it, and hands the file to the config.json page
+            (ConfigTakeSaved: not over edits of its own) }
+          SsLoad(True);
           ToolsCodeLangsLoad;
+          SsPaintBars;
         end);
     end);
+end;
+
+procedure TMasterDetailForm.SsSaveFailed(const Why: string);
+{ a save that did not go through: every change is kept, the reason shown }
+begin
+  FSsBusy := False;
+  FreeAndNil(FSsSaving);
+  { one full stop, whether the reason brought its own or not }
+  FSsNote := TrimRight(Why);
+  if (FSsNote <> '') and not CharInSet(FSsNote[Length(FSsNote)], ['.', '!', '?']) then
+    FSsNote := FSsNote + '.';
+  FSsNoteErr := True;
+  SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsRevertClick(Sender: TObject);
+begin
+  if FSsBusy or (FSsEdits = nil) then
+    Exit;
+  FSsEdits.Clear;
+  SsFillAll;
+  FSsNote := 'Changes undone.';
+  FSsNoteErr := False;
+  SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsRegisterCard(const Key: string; Card: TControl);
+begin
+  if FSsCards = nil then
+    FSsCards := TDictionary<string, TControl>.Create;
+  FSsCards.AddOrSetValue(Key, Card);
+end;
+
+procedure TMasterDetailForm.SsLinkClick(Sender: TObject);
+var
+  T: string;
+  I: Integer;
+begin
+  if (FSsRows = nil) or not (Sender is TFmxObject) or (TFmxObject(Sender).Tag < 0) or
+    (TFmxObject(Sender).Tag >= FSsRows.Count) then
+    Exit;
+  T := SS_FIELDS[FSsRows[TFmxObject(Sender).Tag].Field].Target;
+  if Pos('tab:', T) = 1 then
+    SelectTabByText(Copy(T, 5, MaxInt))
+  else if Pos('page:', T) = 1 then
+  begin
+    for I := 0 to High(SETTINGS_SECTIONS) do
+      if SETTINGS_SECTIONS[I] = Copy(T, 6, MaxInt) then
+        FSettingsTabs.TabIndex := I;
+  end
+  else if Pos('web:', T) = 1 then
+  begin
+    OpenToolImageInBrowser(ComposeUrl(GatewayBaseUrl, '/#' + Copy(T, 5, MaxInt)));
+    SetStatus('opened the web UI''s Settings in the browser');
+  end;
+end;
+
+procedure TMasterDetailForm.SsSearchChange(Sender: TObject);
+begin
+  SsApplySearch;
+end;
+
+procedure TMasterDetailForm.SsSearchPages(const Q: string; Keep: TList<TControl>);
+{ SsApplySearch's half for the pages: rows, cards, headings, Save bars, and
+  Studio's own cards -- hidden while a search is on unless in Keep }
+var
+  R: TSsRow;
+  P: TSsPage;
+  C, H: TLayout;
+  I: Integer;
+  Any: Boolean;
+  Ctl: TControl;
+begin
+  for P in FSsPages do
+  begin
+    { a page's own cards (the connection, the voice engines) give way to
+      the matches while a search is on, and come back after it }
+    for I := 0 to TScrollBoxAccess(P.Scroll).Content.ChildrenCount - 1 do
+      if TScrollBoxAccess(P.Scroll).Content.Children[I] is TControl then
+      begin
+        Ctl := TControl(TScrollBoxAccess(P.Scroll).Content.Children[I]);
+        if (Ctl = P.Bar) or (Ctl = P.Note) or P.Cards.Contains(TLayout(Ctl)) or
+          P.Heads.Contains(TLayout(Ctl)) then
+          Continue;
+        if Keep.Contains(Ctl) then
+        begin
+          if Ctl.TagString = 'sshidden' then
+          begin
+            Ctl.Visible := True;
+            Ctl.TagString := '';
+          end;
+        end
+        else if (Q <> '') and Ctl.Visible then
+        begin
+          Ctl.Visible := False;
+          Ctl.TagString := 'sshidden';
+        end
+        else if (Q = '') and (Ctl.TagString = 'sshidden') then
+        begin
+          Ctl.Visible := True;
+          Ctl.TagString := '';
+        end;
+      end;
+    P.Scroll.ViewportPosition := TPointF.Create(0, 0);
+    for C in P.Cards do
+    begin
+      Any := False;
+      for R in FSsRows do
+        if (R.Card = C) and R.Row.Visible then
+          Any := True;
+      C.Visible := Any;
+    end;
+    for H in P.Heads do
+    begin
+      Any := False;
+      for C in P.Cards do
+        if (C.Tag = H.Tag) and C.Visible then
+          Any := True;
+      H.Visible := Any;
+    end;
+    if P.Bar <> nil then
+    begin
+      Any := False;
+      for C in P.Cards do
+        if C.Visible then
+          Any := True;
+      P.Bar.Visible := Any;
+    end;
+    SsFitPage(P);
+  end;
+end;
+
+procedure TMasterDetailForm.SsApplySearch;
+(* The web's "Search settings": rows whose label, line, key, group or
+   section has every word typed; the cards, headings and Settings pages
+   with none are hidden, and a page with none is left for one with some. *)
+var
+  Q, Key: string;
+  R: TSsRow;
+  I, J, Hits, First, CurHits: Integer;
+  Item: TListBoxItem;
+  Ctl: TControl;
+  Keep: TList<TControl>;
+begin
+  if (FSsRows = nil) or (FSsSearch = nil) then
+    Exit;
+  Q := Trim(FSsSearch.Text);
+  for R in FSsRows do
+    R.Row.Visible := SsFieldMatches(R.Field, Q);
+  { Studio's own cards that hold a matching setting stay in view }
+  Keep := TList<TControl>.Create;
+  try
+    if FSsCards <> nil then
+      for Key in SsCardsForQuery(Q) do
+        if FSsCards.TryGetValue(Key, Ctl) then
+          Keep.Add(Ctl);
+    SsSearchPages(Q, Keep);
+  finally
+    Keep.Free;
+  end;
+  { the pages: how many of the web's fields each has that match (those a
+    Studio card covers count for the page they are on) }
+  First := -1;
+  CurHits := -1;
+  for I := 0 to FSettingsNav.Count - 1 do
+  begin
+    Item := FSettingsNav.ListItems[I];
+    if Q = '' then
+    begin
+      Item.Visible := True;
+      Item.Text := SETTINGS_SECTIONS[I];
+      Continue;
+    end;
+    Hits := 0;
+    for J := 0 to SS_FIELD_COUNT - 1 do
+      if (SS_SECTIONS[SsSectionOfField(J)].Page = SETTINGS_SECTIONS[I]) and
+        SsFieldMatches(J, Q) then
+        Inc(Hits);
+    Item.Visible := Hits > 0;
+    Item.Text := SETTINGS_SECTIONS[I] + ' (' + IntToStr(Hits) + ')';
+    if (Hits > 0) and (First < 0) then
+      First := I;
+    if I = FSettingsTabs.TabIndex then
+      CurHits := Hits;
+  end;
+  { a page with nothing found gives way to the first that has some }
+  if (Q <> '') and (First >= 0) and (CurHits = 0) then
+    FSettingsTabs.TabIndex := First
+  else
+  begin
+    { the list lost its highlight when items around it were hidden }
+    FSettingsNavSyncing := True;
+    try
+      FSettingsNav.ItemIndex := FSettingsTabs.TabIndex;
+    finally
+      FSettingsNavSyncing := False;
+    end;
+  end;
 end;
 
 procedure TMasterDetailForm.VoiceLoad;
@@ -42303,8 +43197,6 @@ begin
      ((FSpeechPlayer.Duration > 0) and (FSpeechPlayer.CurrentTime >= FSpeechPlayer.Duration)) then
     SpeechStop;
 end;
-
-procedure OpenToolImageInBrowser(const URL: string); forward;
 
 procedure TMasterDetailForm.OfferVoiceSetup(const Why: string);
 (* Reading aloud and dictation are chosen in setup's Voice step, which is
