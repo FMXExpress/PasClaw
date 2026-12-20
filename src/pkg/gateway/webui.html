@@ -7099,7 +7099,12 @@ async function soundsCue(kind, event, text) {
   /* none during a voice conversation, in any phase: it reads the replies
      itself, and a sound while it listens would be heard by the microphone */
   if (voice.on || voice.starting) return;
+  /* the mode may change, or a voice conversation start, while the setting
+     is read: replyAudioSet bumps sounds.seq, so a cue begun before that
+     does not sound in the new mode */
+  const gen = sounds.seq;
   const cfg = await soundsSettings();
+  if (gen !== sounds.seq || soundsMode() !== mode || voice.on || voice.starting) return;
   if (cfg[event] === false) return;
   soundsPlay(kind, mode, mode === "r2" ? text : "");
 }
@@ -7271,7 +7276,13 @@ async function cuSet(m) {
   cu.busy = true;
   try {
     /* config.json as saved, so the running copy's profile values are not written into it */
-    const cur = await (await gwFetch("/v1/config?source=file")).json();
+    /* a failed read must never be sent back: PUT /v1/config saves the body
+       it gets as the whole config, so an error object would wipe the rest */
+    const g = await gwFetch("/v1/config?source=file");
+    if (!g.ok) throw new Error("could not read the settings (HTTP " + g.status + ")");
+    const cur = await g.json();
+    if (!cur || typeof cur !== "object" || Array.isArray(cur) || cur.error !== undefined)
+      throw new Error("could not read the settings" + (cur && cur.error ? ": " + cur.error : ""));
     cur.computer_use = Object.assign({}, cur.computer_use, { enabled: m !== "off", control: m === "control" });
     const r = await gwFetch("/v1/config", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(cur) });
     const j = await r.json().catch(() => ({}));

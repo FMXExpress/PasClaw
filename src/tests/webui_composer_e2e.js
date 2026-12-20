@@ -263,6 +263,43 @@ function measure() {
     await until(async () => (await page.locator("#cu-btn").getAttribute("data-mode")) === "off", "the button following Settings");
     if ((await tools()).includes("screen_capture")) fail("screen_capture still offered once computer use is off");
     ok("kept across a reload; Settings shows it, and a change saved there shows on the button");
+
+    /* a failed settings read is never sent back as the whole config */
+    const marker = await page.evaluate(async () => {
+      const cur = await (await gwFetch("/v1/config?source=file")).json();
+      return JSON.stringify(cur.providers || cur.agents || Object.keys(cur));
+    });
+    let puts = 0;
+    await page.route("**/v1/config?source=file", r => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"read failed"}' }));
+    const onReq = q => { if (q.method() === "PUT" && /\/v1\/config/.test(q.url())) puts++; };
+    page.on("request", onReq);
+    await page.evaluate(() => cuSet("look"));
+    await page.unroute("**/v1/config?source=file");
+    page.off("request", onReq);
+    if (puts) fail("a failed config read was followed by a PUT (" + puts + ")");
+    const after = await page.evaluate(async () => {
+      const cur = await (await gwFetch("/v1/config?source=file")).json();
+      return JSON.stringify(cur.providers || cur.agents || Object.keys(cur));
+    });
+    if (after !== marker) fail("the config changed after a failed read: " + after);
+    if ((await page.locator("#cu-btn").getAttribute("data-mode")) !== "off") fail("the button should stay off after a failed read");
+    ok("a failed settings read stops the change: nothing is written");
+
+    /* a sound waiting for its setting does not play once the mode changed */
+    let held, played = 0;
+    await page.route("**/v1/sounds", r => { held = r; });
+    await page.route("**/v1/sounds/*", r => { played++; r.fulfill({ status: 404, body: "" }); });
+    await page.evaluate(() => { soundsForget(); replyAudioSet("tones"); window.__cue = soundsCue("done", "on_reply", ""); });
+    await until(async () => !!held, "the held sounds setting");
+    await page.evaluate(() => replyAudioSet("read"));
+    await held.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    await page.evaluate(() => window.__cue);
+    await sleep(300);
+    await page.unroute("**/v1/sounds");
+    await page.unroute("**/v1/sounds/*");
+    if (played) fail("a sound waiting for its setting played after switching to Read aloud (" + played + ")");
+    await page.evaluate(() => replyAudioSet("off"));
+    ok("a sound waiting for its setting does not play after the mode changed");
     await ctx.close();
   } catch (e) {
     if (!failures) { console.log("FAIL: " + (e && e.stack || e)); failures++; }
