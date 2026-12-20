@@ -178,6 +178,87 @@ an icon: Build (the mode), Send (the web has an arrow beside the word),
 Clear and Send to background in the composer; Jobs, Context and Params in
 the chat header; most Settings and tab buttons.
 
+## The mini bar (Studio-only)
+
+Studio made small: a floating bar over the screen for when the big window
+is in the way -- above all while the agent is using this computer
+(Settings › Tools & safety › This computer, [computer use](computer-use.md#from-studio-on-your-own-computer)).
+`studio/PasclawMini.pas`.
+
+**Getting there and back.** The header's **Mini bar** button (a screen with
+a bar in it, left of the status pill), **Ctrl+Shift+M** in the window, or
+**Mini bar** in the tray icon's menu (under Show PasClaw) hides the window
+and shows the bar. The bar's **back to Studio** button (the expand arrows),
+Ctrl+Shift+M in the bar, the tray's Mini bar or Show PasClaw (or a left
+click on the icon), or Alt+F4 on the bar bring the window back. The global
+hotkey's Ask bar keeps working in mini mode, and its answer shows in the
+mini bar instead of bringing the window up.
+
+**What it has**, left to right: the grip (drag the bar by it), the message
+box (one line, growing to four as you type; **Enter** sends,
+**Shift+Enter** is a new line), **Dictate** (the microphone: the words go
+into the bar's box), **Voice** (the hands-free conversation), **Send** --
+**Stop** while a turn runs (Enter with text in the box steers the running
+turn, as the composer's Send does) -- and **back to Studio**. Above it a
+status line: connected or disconnected (the dot), thinking, running
+*tool*, replying, listening, voice. Above that the **latest reply**,
+streaming as it comes: a line per tool call (`> read_file(path=a.txt)`, the
+summary a tool card's header shows), then the text. Compact (about five
+lines, with a scroll), or expanded to 320 px with the arrow in its corner;
+the x puts it away until the next reply; it is gone while there is no
+reply. Esc shrinks it, then puts it away.
+
+**The same chat.** The bar is a view of the window's chat, not a second
+client: it sends through the composer's own path (`SendAside`, what the
+Ask bar uses: a slash command works, the composer's draft and attachments
+are left alone), stops through `StopTurn`, and Dictate and Voice are the
+composer's Mic and Voice. What it shows is read from the window a few times
+a second (`MiniState`: the turns since your last message). So a message
+sent from the bar is in the transcript, one sent in the window shows in
+the bar, and switching back and forth keeps the conversation.
+
+**Where it sits.** 640 px wide, bottom-centre of the screen's work area
+the first time. Dragged within 28 px of the top or bottom edge it docks
+there (10 px in); docked at the top, the reply opens below the bar instead
+of above it. Borderless, always on top, rounded, with a shadow in the
+theme's colours (dark and light follow the window's theme). Its place,
+edge and whether the reply is expanded are kept in `pasclaw-studio.ini`
+and put back next time on a screen that is there (off every screen, it
+comes back on the main one):
+
+```ini
+[mini]
+x=480
+y=814
+edge=bottom
+expanded=0
+```
+
+**With computer use.** The bar's window is titled `PasClaw mini bar`
+(`STUDIO_MINI_BAR_TITLE` in `PasClaw.ComputerUse.Act`), so the agent's floor
+refuses a click, typing or a key in it, as for Studio's other windows
+(`make test-computer-use` checks it). While the red "PasClaw is using this
+computer" strip shows, the bar moves up out of its way (Windows), and goes
+back when the strip has gone.
+
+The text rules -- the reply's tool lines cut to one line, the running tool,
+the status line, docking and keeping the bar on a screen -- are in
+`PasclawText` (`make test-studio-text`). Run under Wine (Win64 build, 1600x900,
+dark and light, a stand-in model): sending, streaming, tool lines,
+expand/collapse, docking at the top and back at the bottom, back to Studio,
+the tray item, a restart. Not tried on Windows itself, with display scaling,
+on more than one monitor, or next to the computer-use strip.
+
+Trouble with the microphone, Voice or dictation (no microphone, it would
+not start, nothing was heard, the gateway could not write it down) is said
+on the bar's status line, in red, for 8 s or until the next press; cut to
+one line, the whole of it in the line's hint. A reply put away with the x
+or Esc stays away while it streams and comes back with the next one.
+Dictate and Voice are the composer's `mictoolbutton` and `voicetoolbutton`.
+
+Still to come to the bar: the composer's reply-audio button and
+computer-use switch.
+
 ## Gap matrix (operator's assessment, annotated)
 
 | Area | Finding | Priority |

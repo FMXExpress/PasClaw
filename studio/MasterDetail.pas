@@ -18,7 +18,8 @@ uses
   PasclawText,
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
-  PasclawComputer;   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
+  PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
+  PasclawMini;       { the mini bar: Studio made small, over the screen }
 
 type
   TChatTurn = record
@@ -1820,6 +1821,25 @@ type
     procedure SummonApplyClick(Sender: TObject);
     procedure SummonKeepClick(Sender: TObject);
     procedure SummonLoginClick(Sender: TObject);
+    procedure SendAside(const Text: string);
+    procedure StopTurn;
+  private
+    { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
+    FMini: TMiniBar;
+    FMiniButton: TButton;
+    { the latest trouble with the microphone, Voice or dictation, and when
+      (TThread.GetTickCount64): the bar's status line shows it, since the
+      window that says it is hidden }
+    FMiniNotice: string;
+    FMiniNoticeAt: UInt64;
+    procedure MiniNotice(const Text: string);
+    function MiniActive: Boolean;
+    procedure MiniEnter;
+    procedure MiniToggle;
+    procedure MiniApplyTheme;
+    function MiniState: TMiniState;
+    procedure MiniButtonClick(Sender: TObject);
+    procedure MiniButtonApplyStyle(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -3323,6 +3343,7 @@ begin
   FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
   FreeAndNil(FSummon);
+  FreeAndNil(FMini);
   if FSummonNoteTimer <> nil then
     FSummonNoteTimer.Enabled := False;
   DictStop(False);   { a recording is dropped, not sent }
@@ -3480,6 +3501,7 @@ begin
   ApplyHeaderRuleTheme;
   ApplyOnboardingTheme;
   ReapplyChromeTheme(Self);
+  MiniApplyTheme;
   { a new style book leaves every hidden page to be styled again on the
     first visit }
   StartStyleWarm;
@@ -4950,6 +4972,15 @@ procedure TMasterDetailForm.FormKeyDown(Sender: TObject; var Key: Word;
 var
   ActiveTab: string;
 begin
+  { Ctrl+Shift+M: the mini bar, from anywhere in the window }
+  if (ssCtrl in Shift) and (ssShift in Shift) and
+    ((Key = vkM) or (UpCase(KeyChar) = 'M')) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    MiniToggle;
+    Exit;
+  end;
   if (Focused is TEdit) or (Focused is TMemo) or (Focused is TComboBox) then
     Exit;
   if (FTabControl = nil) or (FTabControl.TabIndex < 0) or
@@ -5924,6 +5955,7 @@ var
   SettingsTabs: TTabControl;
   TokenRow: TLayout;
   SearchLabel: TLabel;
+  MiniGlyph: TPath;
 begin
   Fill.Color := UI_BG;
   OnKeyDown := FormKeyDown;
@@ -6049,6 +6081,32 @@ begin
   FThemeButton.Text := 'Light';
   FThemeButton.OnClick := ThemeClick;
   SetControlMargins(FThemeButton, GAP_S, 7, 0, 7);
+
+  { the mini bar: this window made small (PasclawMini). The style's flat
+    icon button with a glyph of our own in it (MiniButtonApplyStyle), or,
+    with no style book, a plain button with the glyph drawn over it. }
+  FMiniButton := TButton.Create(Self);
+  FMiniButton.Parent := FHeaderRow;
+  FMiniButton.Align := TAlignLayout.Right;
+  FMiniButton.Width := ICON_BTN_W;
+  FMiniButton.Text := '';
+  FMiniButton.TagString := 'noicon';
+  FMiniButton.Hint := 'Mini bar: Studio as a small bar over the screen (Ctrl+Shift+M)';
+  FMiniButton.ShowHint := True;
+  FMiniButton.OnClick := MiniButtonClick;
+  FMiniButton.OnApplyStyleLookup := MiniButtonApplyStyle;
+  SetControlMargins(FMiniButton, GAP_S, 7, 0, 7);
+  MiniGlyph := TPath.Create(Self);
+  MiniGlyph.Parent := FMiniButton;
+  MiniGlyph.Align := TAlignLayout.Center;
+  MiniGlyph.Width := 16;
+  MiniGlyph.Height := 16;
+  MiniGlyph.HitTest := False;
+  MiniGlyph.Stroke.Kind := TBrushKind.None;
+  MiniGlyph.Fill.Kind := TBrushKind.Solid;
+  MiniGlyph.Fill.Color := UI_CHROME_TEXT;
+  MiniGlyph.WrapMode := TPathWrapMode.Fit;
+  MiniGlyph.Data.Data := GLYPH_MINIBAR;
 
   { the web's #meta: a pill, a dot for the connection, then what is going
     on, sized to what it says (SetStatus) }
@@ -42268,6 +42326,7 @@ begin
   if FDictMic = nil then
   begin
     SetStatus('could not dictate: no microphone');
+    MiniNotice('could not dictate: no microphone');
     Exit;
   end;
   FDictFile := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath,
@@ -42281,6 +42340,7 @@ begin
       FDictMic := nil;
       FDictFile := '';
       SetStatus('could not dictate: the microphone would not start (' + E.Message + ')');
+      MiniNotice('could not dictate: the microphone would not start (' + E.Message + ')');
       Exit;
     end;
   end;
@@ -42401,10 +42461,13 @@ begin
           if Err <> '' then
           begin
             SetStatus('could not dictate: ' + Err);
+            MiniNotice('could not dictate: ' + Err);
             if NeedsSetup then OfferSpeechModel('Dictation is not set up yet. ' + Err);
             Exit;
           end;
-          if (Text_ <> '') and (FPromptMemo <> nil) then
+          if (Text_ <> '') and MiniActive then
+            FMini.AddDictation(Text_)
+          else if (Text_ <> '') and (FPromptMemo <> nil) then
           begin
             Was := FPromptMemo.Text;
             if (Was <> '') and not CharInSet(Was[Length(Was)], [' ', #10, #13, #9]) then Was := Was + ' ';
@@ -42412,7 +42475,10 @@ begin
             FPromptMemo.GoToTextEnd;
           end
           else if Text_ = '' then
+          begin
             SetStatus('no words were heard in that recording');
+            MiniNotice('no words were heard in that recording');
+          end;
         end);
     end);
 end;
@@ -42664,6 +42730,7 @@ procedure TMasterDetailForm.ComposerNotice(const Text: string);
 begin
   FComposerNotice := Text;
   SetStatus(Text);
+  MiniNotice(Text);
   UpdateComposerState;
 end;
 
@@ -44690,6 +44757,7 @@ begin
     FSummon.OnAsk := SummonAsk;
     FSummon.OnMenu := SummonMenu;
     FSummon.OnRunning := SummonRunning;
+    FSummon.MiniItem := 'Mini bar';
     if not FSummon.ShowTrayIcon(Err) then
       FSummonNote := Err;
     ApplySummonHotkey;
@@ -44729,6 +44797,9 @@ end;
 
 procedure TMasterDetailForm.SummonShowWindow;
 begin
+  { the full window back: the mini bar goes }
+  if MiniActive then
+    FMini.Leave;
   if WindowState = TWindowState.wsMinimized then
     WindowState := TWindowState.wsNormal;
   Show;
@@ -44743,12 +44814,21 @@ end;
    composer, text and files, is put back afterwards: the bar's sentence is
    its own message, not an addition to a draft. *)
 procedure TMasterDetailForm.SummonAsk(const Text: string);
+begin
+  { in mini mode the bar shows the reply: the big window stays away }
+  if not MiniActive then
+    SummonShowWindow;
+  SendAside(Text);
+end;
+
+(* Text sent as its own message, past whatever draft the composer holds:
+   the Ask bar's sentence, the mini bar's. *)
+procedure TMasterDetailForm.SendAside(const Text: string);
 var
   Draft: string;
   Held: TArray<TChatAttachment>;
   A: TChatAttachment;
 begin
-  SummonShowWindow;
   SelectTabByText('Chat');
   if (FPromptMemo = nil) or (Trim(Text) = '') then
     Exit;
@@ -44786,15 +44866,9 @@ begin
     smAsk:
       ;   { the unit opens the bar itself }
     smStop:
-      { what the composer's Stop does }
-      if FSending then
-      begin
-        FChatAbort := True;
-        UpdateComposerState;
-        SetStatus('stopping chat...');
-      end
-      else
-        SetStatus('nothing is running');
+      StopTurn;
+    smMini:
+      MiniToggle;
     smStartAtLogin:
       begin
         if FSummon.LastError <> '' then
@@ -44874,6 +44948,201 @@ begin
     SetStatus('Studio will start when you log in')
   else
     SetStatus('Studio will not start when you log in');
+end;
+
+{ what the composer's Stop does }
+procedure TMasterDetailForm.StopTurn;
+begin
+  if FSending then
+  begin
+    FChatAbort := True;
+    UpdateComposerState;
+    SetStatus('stopping chat...');
+  end
+  else
+    SetStatus('nothing is running');
+end;
+
+{ ---- The mini bar --------------------------------------------------------- }
+
+(* Studio as a small floating bar (PasclawMini), for when this window is in
+   the way -- above all while the agent uses this computer. The bar is a
+   view of this window's chat: it sends through SendAside (Send, a steer
+   while a turn runs), stops through StopTurn, dictates and talks through
+   the composer's own Mic and Voice, and reads what it shows from here
+   (MiniState). Ctrl+Shift+M, the header's button and the tray menu go
+   there and back. *)
+function TMasterDetailForm.MiniActive: Boolean;
+begin
+  Result := (FMini <> nil) and FMini.Active;
+end;
+
+procedure TMasterDetailForm.MiniEnter;
+begin
+  if FMini = nil then
+  begin
+    FMini := TMiniBar.CreateBar(nil, FConfigFile);
+    FMini.LookupExists :=
+      function(Lookup: string): Boolean
+      begin
+        Result := FIconButtons and StyleLookupExists(Lookup);
+      end;
+    FMini.OnState := MiniState;
+    FMini.OnSend :=
+      procedure(Text: string)
+      begin
+        SendAside(Text);
+      end;
+    FMini.OnStop := StopTurn;
+    FMini.OnDictate :=
+      procedure
+      begin
+        MicClick(nil);
+      end;
+    FMini.OnVoice :=
+      procedure
+      begin
+        VoiceToggleClick(nil);
+      end;
+    FMini.OnBack := SummonShowWindow;
+  end;
+  MiniApplyTheme;
+  FMini.Enter;
+  Hide;
+end;
+
+procedure TMasterDetailForm.MiniToggle;
+begin
+  if MiniActive then
+    SummonShowWindow
+  else
+    MiniEnter;
+end;
+
+procedure TMasterDetailForm.MiniNotice(const Text: string);
+begin
+  FMiniNotice := Text;
+  FMiniNoticeAt := TThread.GetTickCount64;
+end;
+
+procedure TMasterDetailForm.MiniButtonClick(Sender: TObject);
+begin
+  MiniEnter;
+end;
+
+procedure TMasterDetailForm.MiniButtonApplyStyle(Sender: TObject);
+var
+  Obj: TFmxObject;
+begin
+  Obj := FMiniButton.FindStyleResource('icon');
+  if Obj is TPath then
+  begin
+    TPath(Obj).Data.Data := GLYPH_MINIBAR;
+    TPath(Obj).Width := 12;
+    TPath(Obj).Height := 12;
+  end;
+end;
+
+procedure TMasterDetailForm.MiniApplyTheme;
+var
+  Pal: TMiniPalette;
+  I: Integer;
+  Styled: Boolean;
+begin
+  if FMiniButton <> nil then
+  begin
+    SetIconButton(FMiniButton, 'menutoolbutton',
+      'Mini bar: Studio as a small bar over the screen (Ctrl+Shift+M)', '');
+    Styled := FMiniButton.StyleLookup <> '';
+    for I := 0 to FMiniButton.ChildrenCount - 1 do
+      if FMiniButton.Children[I] is TPath then
+      begin
+        TPath(FMiniButton.Children[I]).Fill.Color := UI_CHROME_TEXT;
+        TPath(FMiniButton.Children[I]).Visible := not Styled;
+      end;
+  end;
+  if FMini = nil then
+    Exit;
+  Pal.Dark := FDarkStyleEnabled;
+  Pal.Card := UI_COMPOSER_FILL;
+  Pal.Border := UI_COMPOSER_BORDER;
+  Pal.Text := UI_CHAT_TEXT;
+  Pal.Accent := UI_ACCENT_INK;
+  Pal.Icon := UI_CHROME_TEXT;
+  if FDarkStyleEnabled then
+  begin
+    Pal.Rule := UI_SEPARATOR;
+    Pal.Muted := UI_MUTED;
+    Pal.Ok := $FF4CC38A;
+    Pal.Danger := $FFFF7B72;
+  end
+  else
+  begin
+    Pal.Rule := $FFE6E8EC;
+    Pal.Muted := $FF5F6775;
+    Pal.Ok := $FF136C37;
+    Pal.Danger := $FFB82B26;
+  end;
+  FMini.ApplyTheme(Pal, StyleBook);
+end;
+
+(* What the bar shows: the state, and the chat's latest reply -- every
+   assistant turn since the last message of the person's -- with its tool
+   calls. A chat loaded from the gateway has them in its text, as the
+   trace lines (U+23FA, U+23BF) the bar cuts to one line; a reply that is
+   streaming has them only in its tool events, so a line per call is made
+   from those (the summary a tool card's header shows), before the text. *)
+function TMasterDetailForm.MiniState: TMiniState;
+var
+  First, I, K: Integer;
+  Names, Args: TArray<string>;
+  Closed: TArray<Boolean>;
+  Part: string;
+begin
+  Result.Online := FStatusOnline;
+  Result.Sending := FSending;
+  Result.Dictating := FDictating;
+  Result.DictBusy := FDictBusy;
+  Result.VoiceOn := FVoiceOn;
+  Result.VoicePhase := FVoicePhase;
+  Result.Reply := '';
+  Result.RunningTool := '';
+  Result.Notice := FMiniNotice;
+  Result.NoticeAt := FMiniNoticeAt;
+  Result.ReplyId := '';
+  if FTurns = nil then
+    Exit;
+  First := FTurns.Count;
+  while (First > 0) and not SameText(FTurns[First - 1].Role, 'user') do
+    Dec(First);
+  { which reply: the chat, and the message it answers (MiniReplyStaysHidden
+    reads it as "chat|message") }
+  Result.ReplyId := FActiveSessionId + '|' + IntToStr(FChatGen) + ':' +
+    IntToStr(First);
+  for I := First to FTurns.Count - 1 do
+  begin
+    if not SameText(FTurns[I].Role, 'assistant') then
+      Continue;
+    Part := '';
+    if (Pos(#$23FA, FTurns[I].Text) = 0) and
+      (Trim(FTurns[I].ToolDetails) <> '') then
+    begin
+      PairToolCalls(FTurns[I].ToolDetails, Names, Args, Closed);
+      for K := 0 to High(Names) do
+      begin
+        Part := Part + #$23FA + ' ' + ToolCallSummary(Names[K], Args[K]) + #10;
+        if FSending and (I = FTurns.Count - 1) and (K = High(Names)) and
+          not Closed[K] then
+          Result.RunningTool := Names[K];
+      end;
+    end;
+    Part := Trim(Part + FTurns[I].Text);
+    if Part = '' then
+      Continue;
+    if Result.Reply <> '' then
+      Result.Reply := Result.Reply + #10;
+    Result.Reply := Result.Reply + Part;
+  end;
 end;
 
 end.

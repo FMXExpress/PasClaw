@@ -59,6 +59,10 @@ unit PasclawText;
       source. The Memory tab's Source button shows the file as saved.
     - Chat's tool cards: a call's args, result and error for reading
       (ToolPartView), and the pictures a result holds.
+    - The mini bar (PasclawMini): the latest reply with each tool line cut
+      to one line, the tool a turn is running, what its status line says,
+      and where it goes when dragged near a screen edge or restored onto
+      a screen that is no longer there.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -1068,6 +1072,52 @@ function ModelSmallScore(const Id: string): Integer;
    names, not Main; else the first that is not Main; else ''. The web
    wizard's obGuessSmall. *)
 function GuessSmallModel(const Ids: TTextArray; const Main: string): string;
+
+type
+  { Where the mini bar sits: free, or snapped to the work area's top or
+    bottom edge. }
+  TMiniEdge = (meFree, meTop, meBottom);
+
+(* The latest reply as the mini bar shows it: the gateway's tool trace
+   lines (a call, U+23FA, and its result, U+23BF) each cut to MaxChars on
+   one line -- a call as "> name(args)", a result indented under it, in
+   marks every font has -- the rest as it came, blank lines at the ends
+   left out. *)
+function MiniReplyText(const Reply: string; MaxChars: Integer): string;
+(* The tool the turn is running: the name of the last call line when no
+   result line came after it; '' otherwise. *)
+function MiniRunningTool(const Reply: string): string;
+(* The mini bar's status line: disconnected, thinking, running a tool,
+   replying, listening, connected. Tool: the tool running, when known;
+   '' to take it from the reply's trace (MiniRunningTool). *)
+function MiniStatusText(Online, Sending, Dictating, DictBusy, VoiceOn: Boolean;
+  const VoicePhase, Tool, Reply: string): string;
+(* The bar's top after a drag ends: within Reach of the work area's top or
+   bottom edge it snaps there, Inset in from it, and Edge says which. *)
+function MiniSnapTop(BarTop, BarH, WorkTop, WorkBottom, Reach, Inset: Single;
+  out Edge: TMiniEdge): Single;
+(* Pos moved so Pos..Pos+Size lies within Lo..Hi (at Lo when it cannot). *)
+function MiniClampAxis(Pos, Size, Lo, Hi: Single): Single;
+(* Whether a reply the person put away stays away: yes while it is the
+   same reply however much text it gains as it streams; a new reply comes
+   back into view. An id is "chat|message": the same message in the same
+   chat is the same reply, and so is it in a new chat that has just been
+   given its id (the chat part was ''). *)
+function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
+
+const
+  { how long a notice (the microphone would not start...) shows in the
+    bar's status line, in ms }
+  MINI_NOTICE_MS = 8000;
+
+(* Whether the bar's status line shows a notice that came at NoticeAt
+   (ms on the same clock as NowMs): for MINI_NOTICE_MS, and only until the
+   person does something after it came (LastAction, ms; 0 for nothing). *)
+function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
+  NowMs: UInt64): Boolean;
+(* A notice for one status line: its first line, cut to MaxChars with an
+   ellipsis; the whole of it goes in the line's hint. *)
+function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
 
 implementation
 
@@ -5928,6 +5978,195 @@ begin
   end;
   if Result = '' then
     Result := First;
+end;
+
+{ ---- The mini bar ---------------------------------------------------- }
+
+const
+{$IFDEF FPC}
+  MINI_CALL = #$E2#$8F#$BA;     { U+23FA, a tool call's line }
+  MINI_RESULT = #$E2#$8E#$BF;   { U+23BF, its result's }
+{$ELSE}
+  MINI_CALL = #$23FA;
+  MINI_RESULT = #$23BF;
+{$ENDIF}
+
+function MiniLines(const S: string): TTextArray;
+var
+  T: string;
+  I, Start, N: Integer;
+begin
+  T := StringReplace(S, #13#10, #10, [rfReplaceAll]);
+  T := StringReplace(T, #13, #10, [rfReplaceAll]);
+  Result := nil;
+  N := 0;
+  Start := 1;
+  for I := 1 to Length(T) + 1 do
+    if (I > Length(T)) or (T[I] = #10) then
+    begin
+      SetLength(Result, N + 1);
+      Result[N] := Copy(T, Start, I - Start);
+      Inc(N);
+      Start := I + 1;
+    end;
+end;
+
+function MiniStartsWith(const S, Prefix: string): Boolean;
+begin
+  Result := Copy(S, 1, Length(Prefix)) = Prefix;
+end;
+
+function MiniReplyText(const Reply: string; MaxChars: Integer): string;
+var
+  Lines: TTextArray;
+  I: Integer;
+  L, T: string;
+begin
+  Lines := MiniLines(Reply);
+  Result := '';
+  for I := 0 to High(Lines) do
+  begin
+    L := TrimRight(Lines[I]);
+    T := TrimLeft(L);
+    if MiniStartsWith(T, MINI_CALL) or MiniStartsWith(T, MINI_RESULT) then
+    begin
+      { marks every font has: a call is "> name(args)", its result
+        indented under it }
+      if MiniStartsWith(T, MINI_RESULT) then
+        T := '    ' + TrimLeft(Copy(T, Length(MINI_RESULT) + 1, MaxInt))
+      else
+        T := '> ' + TrimLeft(Copy(T, Length(MINI_CALL) + 1, MaxInt));
+      if Length(T) > MaxChars then
+        T := TrimRight(TvCutAt(T, MaxChars)) + TEXT_ELLIPSIS;
+      L := T;
+    end;
+    if Result <> '' then
+      Result := Result + #10;
+    Result := Result + L;
+  end;
+  Result := Trim(Result);
+end;
+
+function MiniRunningTool(const Reply: string): string;
+var
+  Lines: TTextArray;
+  I, P: Integer;
+  T: string;
+begin
+  Result := '';
+  Lines := MiniLines(Reply);
+  for I := High(Lines) downto 0 do
+  begin
+    T := Trim(Lines[I]);
+    if MiniStartsWith(T, MINI_RESULT) then
+      Exit('');
+    if MiniStartsWith(T, MINI_CALL) then
+    begin
+      T := Trim(Copy(T, Length(MINI_CALL) + 1, MaxInt));
+      P := Pos('(', T);
+      if P > 0 then
+        T := Copy(T, 1, P - 1);
+      Exit(Trim(T));
+    end;
+  end;
+end;
+
+function MiniStatusText(Online, Sending, Dictating, DictBusy, VoiceOn: Boolean;
+  const VoicePhase, Tool, Reply: string): string;
+var
+  Running: string;
+begin
+  if not Online then
+    Exit('disconnected');
+  if Dictating then
+    Exit('listening ' + TEXT_ELLIPSIS + ' press the mic again to stop');
+  if DictBusy then
+    Exit('reading what you said ' + TEXT_ELLIPSIS);
+  if Sending then
+  begin
+    Running := Tool;
+    if Running = '' then
+      Running := MiniRunningTool(Reply);
+    if Running <> '' then
+      Exit('running ' + Running + ' ' + TEXT_ELLIPSIS);
+    if Trim(Reply) = '' then
+      Exit('thinking ' + TEXT_ELLIPSIS);
+    Exit('replying ' + TEXT_ELLIPSIS);
+  end;
+  if VoiceOn then
+  begin
+    if VoicePhase = 'listen' then
+      Exit('voice: listening');
+    if VoicePhase = 'think' then
+      Exit('voice: thinking ' + TEXT_ELLIPSIS);
+    if VoicePhase = 'speak' then
+      Exit('voice: speaking');
+    Exit('voice on');
+  end;
+  Result := 'connected';
+end;
+
+function MiniSnapTop(BarTop, BarH, WorkTop, WorkBottom, Reach, Inset: Single;
+  out Edge: TMiniEdge): Single;
+begin
+  Edge := meFree;
+  Result := BarTop;
+  if BarTop - WorkTop <= Reach then
+  begin
+    Edge := meTop;
+    Result := WorkTop + Inset;
+  end
+  else if WorkBottom - (BarTop + BarH) <= Reach then
+  begin
+    Edge := meBottom;
+    Result := WorkBottom - Inset - BarH;
+  end;
+end;
+
+function MiniClampAxis(Pos, Size, Lo, Hi: Single): Single;
+begin
+  Result := Pos;
+  if Result + Size > Hi then
+    Result := Hi - Size;
+  if Result < Lo then
+    Result := Lo;
+end;
+
+function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;
+var
+  P, Q: Integer;
+begin
+  if not Hidden then
+    Exit(False);
+  if ShownId = NowId then
+    Exit(True);
+  P := Pos('|', ShownId);
+  Q := Pos('|', NowId);
+  Result := (P = 1) and (Q > 0) and
+    (Copy(ShownId, P + 1, MaxInt) = Copy(NowId, Q + 1, MaxInt));
+end;
+
+function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
+  NowMs: UInt64): Boolean;
+begin
+  Result := (Trim(Notice) <> '') and (NoticeAt >= LastAction) and
+    (NowMs >= NoticeAt) and (NowMs < NoticeAt + MINI_NOTICE_MS);
+end;
+
+function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
+var
+  Lines: TTextArray;
+begin
+  Result := '';
+  Lines := MiniLines(Trim(Notice));
+  if Length(Lines) > 0 then
+    Result := Trim(Lines[0]);
+  if (Length(Result) > MaxChars) or (Length(Lines) > 1) then
+  begin
+    if Length(Result) > MaxChars then
+      Result := TrimRight(TvCutAt(Result, MaxChars));
+    Result := Result + TEXT_ELLIPSIS;
+  end;
 end;
 
 end.

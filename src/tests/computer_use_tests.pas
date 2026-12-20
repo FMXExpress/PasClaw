@@ -56,7 +56,8 @@ uses
   PasClaw.Tools.ToolLoop,
   PasClaw.Platform,
   PasClaw.Platform.Screen,
-  PasClaw.Tools.ComputerUse;
+  PasClaw.Tools.ComputerUse,
+  PasClaw.ComputerUse.Act;   { IsOwnWindowTitle, STUDIO_MINI_BAR_TITLE }
 
 procedure Fail_(const Msg: string);
 begin
@@ -653,7 +654,17 @@ begin
   R := Call('screen_click', '{"x":50,"y":50}');
   CheckHas(R, 'PasClaw''s own windows', 'a click on PasClaw''s window is refused');
   CheckEqInt(S.Clicks, 0, 'no click landed on PasClaw''s window');
+  { Studio's mini bar floats over the screen being worked: it is PasClaw's
+    window too }
+  Check(IsOwnWindowTitle(STUDIO_MINI_BAR_TITLE), 'the mini bar''s title is PasClaw''s own');
+  S.Under := STUDIO_MINI_BAR_TITLE;
+  R := Call('screen_click', '{"x":50,"y":50}');
+  CheckHas(R, 'PasClaw''s own windows', 'a click on the mini bar is refused');
+  CheckEqInt(S.Clicks, 0, 'no click landed on the mini bar');
   S.Under := '';
+  S.Focus := STUDIO_MINI_BAR_TITLE;
+  R := Call('screen_type', '{"text":"yes"}');
+  CheckHas(R, 'PasClaw''s own windows', 'typing into the mini bar is refused');
   S.Focus := 'PasClaw Desktop';
   R := Call('screen_type', '{"text":"yes"}');
   CheckHas(R, 'PasClaw''s own windows', 'typing into PasClaw''s window is refused');

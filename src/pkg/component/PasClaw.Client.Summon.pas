@@ -47,8 +47,9 @@ type
   end;
 
   { What the tray menu offers. smStartAtLogin is handled here (the Run
-    value is written or removed) and then reported, so the app can say so. }
-  TSummonMenuItem = (smShow, smAsk, smStop, smStartAtLogin, smQuit);
+    value is written or removed) and then reported, so the app can say so.
+    smMini is offered only when the app names it (MiniItem). }
+  TSummonMenuItem = (smShow, smAsk, smStop, smStartAtLogin, smQuit, smMini);
 
   TSummonTextEvent = procedure(const Text: string) of object;
   TSummonMenuEvent = procedure(Item: TSummonMenuItem) of object;
@@ -69,6 +70,7 @@ type
     FOnRunning: TSummonQueryEvent;
     FLastError: string;
     FPending: string;
+    FMiniItem: string;
     {$IFDEF SUMMON_WIN}
     FWnd: HWND;
     FBar: HWND;
@@ -113,6 +115,9 @@ type
     property OnRunning: TSummonQueryEvent read FOnRunning write FOnRunning;
     { why the last Start at login change failed; '' when it did not }
     property LastError: string read FLastError;
+    { The tray menu's item for the app's small window ('Mini bar'), under
+      Show; none when ''. OnMenu gets smMini. }
+    property MiniItem: string read FMiniItem write FMiniItem;
   end;
 
 const
@@ -280,6 +285,7 @@ const
   ID_STOP  = 3;
   ID_LOGIN = 4;
   ID_QUIT  = 5;
+  ID_MINI  = 6;
   TrayRetryTimer = 1;
   TrayRetries = 30;     { every 2 s: a minute for the taskbar to appear }
   BarClass = 'PasClawAskBar';
@@ -550,6 +556,8 @@ begin
   if M = 0 then Exit;
   try
     AppendMenuW(M, MF_STRING, ID_SHOW, 'Show PasClaw');
+    if FMiniItem <> '' then
+      AppendMenuW(M, MF_STRING, ID_MINI, PWideChar(FMiniItem));
     Ask := 'Ask'#$2026;
     if HotkeyText <> '' then Ask := Ask + #9 + HotkeyText;
     AppendMenuW(M, MF_STRING, ID_ASK, PWideChar(Ask));
@@ -574,6 +582,7 @@ begin
   end;
   case Cmd of
     ID_SHOW: if Assigned(FOnMenu) then FOnMenu(smShow);
+    ID_MINI: if Assigned(FOnMenu) then FOnMenu(smMini);
     ID_ASK:  ShowAskBar;
     ID_STOP: if Assigned(FOnMenu) then FOnMenu(smStop);
     ID_LOGIN:

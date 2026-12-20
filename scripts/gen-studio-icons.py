@@ -459,9 +459,24 @@ SIZES = {
 _BUBBLE = [[(0.06, 0.10), (0.94, 0.10), (0.94, 0.68), (0.52, 0.68),
             (0.30, 0.95), (0.30, 0.68), (0.06, 0.68)]]
 
+# The mini bar's own glyphs (studio/PasclawMini.pas). Its Dictate and
+# Voice are the composer's mictoolbutton and voicetoolbutton; with a style
+# that has neither, the same shapes (_MIC, _VOICE above) drawn by the code.
+# the bar's drag handle: two columns of three dots
+_GRIP = [rect(x, y, x + 0.16, y + 0.16)
+         for x in (0.30, 0.62) for y in (0.14, 0.42, 0.70)]
+
+# "mini bar": a screen with a small bar floating near its foot
+_MINIBAR = [rect(0.04, 0.10, 0.96, 0.90), rect_rev(0.13, 0.19, 0.87, 0.81),
+            rect(0.25, 0.62, 0.75, 0.72)]
+
 # name -> subpaths, emitted to GLYPH_INC as SVG path data for code to draw
 CODE_GLYPHS = {
     "SESSION": _BUBBLE,
+    "MIC": _MIC,
+    "VOICE": _VOICE,
+    "GRIP": _GRIP,
+    "MINIBAR": _MINIBAR,
 }
 
 GLYPHS = {
@@ -566,8 +581,17 @@ def build_inc():
         "  the button styles in the .style books, so a shape cannot differ",
         "  between a button and a hand-built TPath. }",
     ]
+    # Delphi takes at most 255 characters in one string literal (E2056), so
+    # a long path is written as several, joined with +
     for name in sorted(CODE_GLYPHS):
-        lines.append("  GLYPH_%s = '%s';" % (name, svg_path(CODE_GLYPHS[name])))
+        data = svg_path(CODE_GLYPHS[name])
+        parts = []
+        while len(data) > 200:
+            cut = data.rindex(" ", 0, 200)
+            parts.append(data[:cut])
+            data = data[cut:]
+        parts.append(data)
+        lines.append("  GLYPH_%s = '%s';" % (name, "' +\n    '".join(parts)))
     return "\n".join(lines) + "\n"
 
 

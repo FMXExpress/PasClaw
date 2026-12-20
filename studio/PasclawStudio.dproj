@@ -331,6 +331,7 @@
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Api.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Computer.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
+        <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="MasterDetail.pas">
             <Form>MasterDetailForm</Form>
             <FormType>fmx</FormType>

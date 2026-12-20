@@ -133,9 +133,15 @@ function ChordsText(const Chords: TScreenChordArray): string;
 function LooksLikeCredentialPrompt(const S: string): Boolean;
 
 (* Is a window with this title one of PasClaw's own -- the web UI, the
-   desktop, Studio, Studio's "PasClaw is using this computer" strip --
-   where the agent's own questions are answered? *)
+   desktop, Studio, Studio's mini bar, Studio's "PasClaw is using this
+   computer" strip -- where the agent's own questions are answered? *)
 function IsOwnWindowTitle(const Title: string): Boolean;
+
+const
+  { The title of Studio's mini bar (studio/PasclawMini.pas), which floats
+    over the screen the agent may be working: IsOwnWindowTitle answers
+    True for it, so the agent cannot click, type or press keys in it. }
+  STUDIO_MINI_BAR_TITLE = 'PasClaw mini bar';
 
 (* True with the refusal when one of Chords is a hard floor. Tool names
    the tool for the log. *)
