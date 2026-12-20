@@ -20,11 +20,13 @@
      this unit writes the frame. A rendered page reads as more authoritative
      than chat text, so it has to carry its receipts.
 
-  2. NO SCRIPTS. A page is a document. The body is sanitised of <script>,
-     event-handler attributes and javascript: URLs before it is framed, and
-     the gateway serves it under a script-free CSP (PasClaw.Apps). Belt and
+  2. NO SCRIPTS. A page is a document. The body is rebuilt from an
+     allowlist of elements and attributes before it is framed (no <script>,
+     no event handlers, no javascript: URLs -- see SanitizeBodyHTML), and
+     the gateway serves it under a script-free, sandboxed CSP. Belt and
      braces, because the body is model-authored text derived from web pages
-     that may themselves be hostile.
+     that may themselves be hostile -- and because a promoted page becomes
+     an app that MAY run script, where the sanitiser is all that is left.
 
   Grounding is the caller's job -- BuildPagePrompt tells the agent to search,
   read, and cite -- but "no sources" is representable and renders as an
@@ -131,8 +133,10 @@ function CountSources(const JSONArray: string): Integer;
 function RenderDocument(const Title, Query: string; Kind: TPageKind;
   const BodyHTML: string; const Sources: TPageSourceArray): string;
 
-{ Strip scripts, event handlers and javascript: URLs from model-authored
-  HTML. Exposed for tests -- this is a security boundary, not a nicety. }
+{ Rebuild model-authored HTML from an allowlist of elements and
+  attributes: no scripts, event handlers, javascript: URLs, frames, forms
+  or comments survive. Exposed for tests -- this is a security boundary,
+  not a nicety. }
 function SanitizeBodyHTML(const S: string): string;
 
 { Persist a page and return its id. Sources may be empty, which renders the
@@ -438,145 +442,572 @@ end;
 
 { ------------------------------------------------------------- sanitising -- }
 
-{ Case-insensitive search from a start index. }
-function PosFrom(const Needle, Haystack: string; Start: Integer): Integer;
-var
-  Tail: string;
-  P: Integer;
+(* An ALLOWLIST sanitiser, tokenising the way the HTML spec does.
+
+   The body is model-authored and derived from web pages that may be
+   hostile, and a page does not stay a page: PromotePage copies it into an
+   `html` app, whose CSP lets inline script run. So this function, not the
+   page CSP, is the boundary that matters once a page is promoted.
+
+   The earlier version was a denylist of string searches ("<script",
+   " on...=", "javascript:"), and every search was a guess about how a
+   browser splits markup. The guesses missed: a `/` separates attributes
+   as well as whitespace does, a form feed is whitespace, a quoted value
+   needs nothing after it before the next attribute, and a scheme can be
+   spelled with character references or padded with tabs.
+
+   This version does not guess. It splits the input into text, comments
+   and tags by the spec's tokenizer rules, and then WRITES A NEW DOCUMENT:
+
+     - text, with every `<` escaped, so no text can become a tag;
+     - start and end tags whose name is on SafeElements, with only the
+       attributes on SafeAttributes, each re-quoted with double quotes;
+     - nothing else. Comments, CDATA, doctypes and processing instructions
+       are dropped; an unknown tag is dropped but its text kept; the
+       raw-text elements (script, style, iframe, textarea, ...) are dropped
+       with their content; a tag cut off by the end of input is dropped,
+       as a browser drops it.
+
+   URL attributes (href, src, cite) are decoded the way a browser decodes
+   them -- character references, tab/CR/LF removed, C0 and space trimmed,
+   case folded -- and kept only for http(s), mailto and tel (src: http(s)
+   and raster data:image), or for a relative URL. A style attribute is
+   kept only when it cannot import, call or escape anything.
+
+   Because the output contains no raw-text element, no comment and no `<`
+   outside a tag, a browser tokenises it exactly as this function did:
+   what was checked is what runs. *)
+
+const
+  { Lower-case names, space-delimited so InNameList can match whole words. }
+  SafeElements =
+    ' a abbr address article aside b bdi bdo blockquote br caption cite' +
+    ' code col colgroup data dd del details dfn div dl dt em figcaption' +
+    ' figure footer h1 h2 h3 h4 h5 h6 header hgroup hr i img ins kbd li' +
+    ' main mark meter nav ol p pre progress q rp rt ruby s samp section' +
+    ' small span strong sub summary sup table tbody td tfoot th thead time' +
+    ' tr u ul var wbr' +
+    { Inline SVG for charts -- shapes and text only. No <a>, <use>,
+      <image>, <foreignObject>, <animate>/<set> or <script>/<style>. }
+    ' svg g path rect circle ellipse line polyline polygon text tspan desc' +
+    ' defs lineargradient radialgradient stop ';
+
+  (* Dropped together with everything up to their end tag. These are the
+     elements a browser reads as raw text (or never shows), so their
+     content is not markup and must not be passed through as if it were. *)
+  RawTextElements =
+    ' script style iframe noembed noframes noscript xmp textarea title' +
+    ' template plaintext ';
+
+  SafeAttributes =
+    ' class id title lang dir role style' +
+    ' align alt border cellpadding cellspacing cite colspan datetime' +
+    ' headers height href hreflang loading decoding open rel reversed' +
+    ' rowspan scope span src start target type valign value width abbr' +
+    ' min max low high optimum' +
+    { SVG presentation; the HTML parser restores viewBox etc. }
+    ' viewbox xmlns x y x1 y1 x2 y2 cx cy r rx ry d dx dy points fill' +
+    ' fill-opacity fill-rule clip-rule stroke stroke-width stroke-opacity' +
+    ' stroke-dasharray stroke-linecap stroke-linejoin opacity transform' +
+    ' text-anchor dominant-baseline font-size font-family font-weight' +
+    ' offset stop-color stop-opacity gradientunits gradienttransform' +
+    ' preserveaspectratio ';
+
+function IsHtmlSpace(C: Char): Boolean;
 begin
-  Result := 0;
-  if Start > Length(Haystack) then Exit;
-  Tail := Copy(Haystack, Start, MaxInt);
-  P := Pos(LowerCase(Needle), LowerCase(Tail));
-  if P > 0 then
-    Result := P + Start - 1;
+  { The spec's ASCII whitespace: tab, LF, FF, CR, space. }
+  Result := CharInSet(C, [#9, #10, #12, #13, ' ']);
 end;
 
-{ Drop <tag>...</tag> and everything between, wherever it appears. }
-function StripElement(const S, Tag: string): string;
-var
-  Res: string;
-  I, Open_, Close_, AfterOpen: Integer;
+function IsAsciiAlpha(C: Char): Boolean;
 begin
-  Res := S;
-  I := 1;
-  repeat
-    Open_ := PosFrom('<' + Tag, Res, I);
-    if Open_ = 0 then Break;
-    { Make sure this is the tag and not a prefix of a longer name. }
-    AfterOpen := Open_ + Length(Tag) + 1;
-    if (AfterOpen <= Length(Res)) and
-       not CharInSet(Res[AfterOpen], [' ', '>', '/', #9, #10, #13]) then
-    begin
-      I := Open_ + 1;
-      Continue;
-    end;
-    Close_ := PosFrom('</' + Tag, Res, Open_);
-    if Close_ = 0 then
-    begin
-      { Unclosed: drop the remainder rather than leave a live tag. }
-      Res := Copy(Res, 1, Open_ - 1);
-      Break;
-    end;
-    Close_ := PosFrom('>', Res, Close_);
-    if Close_ = 0 then
-    begin
-      Res := Copy(Res, 1, Open_ - 1);
-      Break;
-    end;
-    Delete(Res, Open_, Close_ - Open_ + 1);
-    I := Open_;
-  until False;
-  Result := Res;
+  Result := CharInSet(C, ['a'..'z', 'A'..'Z']);
 end;
 
-{ Remove on*="..." attributes. Scans for ' on' followed by letters and '='. }
-function StripEventHandlers(const S: string): string;
+function InNameList(const List, Name: string): Boolean;
+begin
+  Result := (Name <> '') and (Pos(' ' + Name + ' ', List) > 0);
+end;
+
+type
+  TSanAttr = record
+    Name:     string;   { lower-cased }
+    Value:    string;   { raw, references undecoded -- as the browser sees it }
+    HasValue: Boolean;
+  end;
+  TSanAttrArray = array of TSanAttr;
+
+(* Tokenise one tag starting at S[P], the first character after `<` (or
+   after `</`). Returns False when the input ends inside the tag -- the
+   spec's eof-in-tag, where the browser emits nothing. NextPos is the
+   index after the closing `>`. *)
+function ScanTag(const S: string; P: Integer; out Name: string;
+  out Attrs: TSanAttrArray; out SelfClosing: Boolean;
+  out NextPos: Integer): Boolean;
 var
-  Res: string;
-  I, J, Start_: Integer;
+  N, Start_, K: Integer;
   Quote: Char;
+  A: TSanAttr;
 begin
-  Res := S;
-  I := 1;
-  while I < Length(Res) - 3 do
-  begin
-    if CharInSet(Res[I], [' ', #9, #10, #13]) and
-       ((Res[I + 1] = 'o') or (Res[I + 1] = 'O')) and
-       ((Res[I + 2] = 'n') or (Res[I + 2] = 'N')) then
+  Result := False;
+  N := Length(S);
+  SetLength(Attrs, 0);
+  SelfClosing := False;
+  NextPos := N + 1;
+
+  { Tag name: up to whitespace, `/` or `>`. }
+  Start_ := P;
+  while (P <= N) and not IsHtmlSpace(S[P]) and (S[P] <> '/') and
+        (S[P] <> '>') do
+    Inc(P);
+  Name := LowerCase(Copy(S, Start_, P - Start_));
+
+  repeat
+    { Before an attribute name, whitespace and `/` are both separators.
+      `/` directly before `>` is the self-closing flag. }
+    while (P <= N) and (IsHtmlSpace(S[P]) or (S[P] = '/')) do
     begin
-      J := I + 3;
-      while (J <= Length(Res)) and CharInSet(Res[J], ['a'..'z', 'A'..'Z']) do Inc(J);
-      { Allow whitespace before '='. }
-      Start_ := J;
-      while (J <= Length(Res)) and CharInSet(Res[J], [' ', #9]) do Inc(J);
-      if (J <= Length(Res)) and (Res[J] = '=') and (Start_ > I + 3) then
+      if (S[P] = '/') and (P < N) and (S[P + 1] = '>') then
+        SelfClosing := True;
+      Inc(P);
+    end;
+    if P > N then Exit;
+    if S[P] = '>' then
+    begin
+      NextPos := P + 1;
+      Result := True;
+      Exit;
+    end;
+
+    { Attribute name: the first character is taken whatever it is (an `=`
+      here starts a name), then up to whitespace, `/`, `>` or `=`. }
+    Start_ := P;
+    Inc(P);
+    while (P <= N) and not IsHtmlSpace(S[P]) and (S[P] <> '/') and
+          (S[P] <> '>') and (S[P] <> '=') do
+      Inc(P);
+    A.Name := LowerCase(Copy(S, Start_, P - Start_));
+    A.Value := '';
+    A.HasValue := False;
+
+    while (P <= N) and IsHtmlSpace(S[P]) do Inc(P);
+    if (P <= N) and (S[P] = '=') then
+    begin
+      Inc(P);
+      while (P <= N) and IsHtmlSpace(S[P]) do Inc(P);
+      if P > N then Exit;
+      A.HasValue := True;
+      if CharInSet(S[P], ['"', '''']) then
       begin
-        Inc(J);
-        while (J <= Length(Res)) and CharInSet(Res[J], [' ', #9]) do Inc(J);
-        if (J <= Length(Res)) and CharInSet(Res[J], ['"', '''']) then
-        begin
-          Quote := Res[J];
-          Inc(J);
-          while (J <= Length(Res)) and (Res[J] <> Quote) do Inc(J);
-          if J <= Length(Res) then Inc(J);
-        end
-        else
-          while (J <= Length(Res)) and not CharInSet(Res[J], [' ', '>', #9, #10, #13]) do Inc(J);
-        Delete(Res, I, J - I);
-        Continue;   { re-test at the same index -- handlers can be adjacent }
+        Quote := S[P];
+        Inc(P);
+        Start_ := P;
+        while (P <= N) and (S[P] <> Quote) do Inc(P);
+        if P > N then Exit;           { unterminated quote: eof-in-tag }
+        A.Value := Copy(S, Start_, P - Start_);
+        Inc(P);
+        { No separator is needed after a quoted value: the next attribute
+          may follow at once, so the loop goes straight back round. }
+      end
+      else if S[P] <> '>' then
+      begin
+        Start_ := P;
+        while (P <= N) and not IsHtmlSpace(S[P]) and (S[P] <> '>') do
+          Inc(P);
+        A.Value := Copy(S, Start_, P - Start_);
       end;
     end;
-    Inc(I);
-  end;
-  Result := Res;
+
+    K := Length(Attrs);
+    SetLength(Attrs, K + 1);
+    Attrs[K] := A;
+  until False;
 end;
 
-{ Neutralise javascript:/vbscript:/data:text/html URLs in href/src. }
-function StripScriptURLs(const S: string): string;
-var
-  Res: string;
-  P: Integer;
+(* A copy of an attribute value as the browser will act on it, reduced to
+   what the safety checks need: character references decoded (numeric with
+   or without `;`, and the named ones that spell URL punctuation), every
+   non-ASCII character and NUL turned into `_` so it can never pass for a
+   scheme letter or a delimiter, and ASCII lower-cased. A reference it
+   does not know stays as a literal `&`, which the checks treat as
+   suspect. *)
+function CheckChar(Code: Integer): Char;
 begin
-  Res := S;
-  repeat
-    P := Pos('javascript:', LowerCase(Res));
-    if P = 0 then Break;
-    Delete(Res, P, Length('javascript:'));
-    Insert('about:blank#', Res, P);
-  until False;
-  repeat
-    P := Pos('vbscript:', LowerCase(Res));
-    if P = 0 then Break;
-    Delete(Res, P, Length('vbscript:'));
-    Insert('about:blank#', Res, P);
-  until False;
-  repeat
-    P := Pos('data:text/html', LowerCase(Res));
-    if P = 0 then Break;
-    Delete(Res, P, Length('data:text/html'));
-    Insert('about:blank#', Res, P);
-  until False;
-  Result := Res;
+  if (Code > 0) and (Code < 128) then
+    Result := Chr(Code)
+  else
+    Result := '_';
+end;
+
+function DecodeForCheck(const V: string): string;
+var
+  I, N, J, CP: Integer;
+  Hex, Big: Boolean;
+  Ref: string;
+  C: Char;
+begin
+  Result := '';
+  N := Length(V);
+  I := 1;
+  while I <= N do
+  begin
+    C := V[I];
+    if (C = '&') and (I < N) and (V[I + 1] = '#') then
+    begin
+      J := I + 2;
+      Hex := (J <= N) and CharInSet(V[J], ['x', 'X']);
+      if Hex then Inc(J);
+      CP := 0;
+      Big := False;
+      Ref := '';
+      while (J <= N) and
+            ((Hex and CharInSet(V[J], ['0'..'9', 'a'..'f', 'A'..'F'])) or
+             ((not Hex) and CharInSet(V[J], ['0'..'9']))) do
+      begin
+        Ref := Ref + V[J];
+        if not Big then
+        begin
+          if Hex then
+            CP := CP * 16 + StrToInt('$' + V[J])
+          else
+            CP := CP * 10 + Ord(V[J]) - Ord('0');
+          if CP > $10FFFF then Big := True;
+        end;
+        Inc(J);
+      end;
+      if Ref = '' then
+      begin
+        Result := Result + '&';       { "&#" with no digits is literal }
+        Inc(I);
+        Continue;
+      end;
+      if (J <= N) and (V[J] = ';') then Inc(J);
+      if Big then Result := Result + '_'
+      else Result := Result + CheckChar(CP);
+      I := J;
+      Continue;
+    end;
+
+    if C = '&' then
+    begin
+      J := I + 1;
+      while (J <= N) and CharInSet(V[J], ['a'..'z', 'A'..'Z', '0'..'9']) do
+        Inc(J);
+      if (J <= N) and (V[J] = ';') then
+      begin
+        Ref := Copy(V, I + 1, J - I - 1);
+        { Names are case-sensitive in HTML. }
+        if Ref = 'colon' then C := ':'
+        else if Ref = 'Tab' then C := #9
+        else if Ref = 'NewLine' then C := #10
+        else if Ref = 'sol' then C := '/'
+        else if Ref = 'quest' then C := '?'
+        else if Ref = 'num' then C := '#'
+        else if Ref = 'period' then C := '.'
+        else if Ref = 'lpar' then C := '('
+        else if Ref = 'rpar' then C := ')'
+        else if Ref = 'bsol' then C := '\'
+        else if Ref = 'commat' then C := '@'
+        else if (Ref = 'amp') or (Ref = 'AMP') then C := '&'
+        else if (Ref = 'quot') or (Ref = 'QUOT') then C := '"'
+        else if Ref = 'apos' then C := ''''
+        else if (Ref = 'lt') or (Ref = 'LT') then C := '<'
+        else if (Ref = 'gt') or (Ref = 'GT') then C := '>'
+        else C := #0;
+        if C <> #0 then
+        begin
+          Result := Result + C;
+          I := J + 1;
+          Continue;
+        end;
+      end;
+      Result := Result + '&';
+      Inc(I);
+      Continue;
+    end;
+
+    if (Ord(C) >= 128) or (C = #0) then
+      Result := Result + '_'
+    else
+      Result := Result + C;
+    Inc(I);
+  end;
+  Result := LowerCase(Result);
+end;
+
+(* Is V safe as a URL attribute? Mirrors the URL parser: tab, CR and LF are
+   removed anywhere, C0 controls and space are trimmed from the ends, and
+   the scheme is everything before the first `:` that comes ahead of any
+   `/`, `?` or `#`. An allowlisted scheme or no scheme at all passes;
+   anything else -- javascript:, vbscript:, data:text/html, an unknown
+   scheme -- fails. So does a `&` left undecoded in the scheme part, since
+   the browser may know a reference this function does not. *)
+function SafeURL(const V: string; AllowDataImage: Boolean): Boolean;
+var
+  D, T, Scheme, Rest: string;
+  I, Cut: Integer;
+begin
+  D := DecodeForCheck(V);
+  T := '';
+  for I := 1 to Length(D) do
+    if not CharInSet(D[I], [#9, #10, #13]) then
+      T := T + D[I];
+  while (T <> '') and (T[1] <= ' ') do Delete(T, 1, 1);
+  while (T <> '') and (T[Length(T)] <= ' ') do Delete(T, Length(T), 1);
+
+  Cut := 0;
+  for I := 1 to Length(T) do
+    if CharInSet(T[I], [':', '/', '?', '#', '\']) then
+    begin
+      Cut := I;
+      Break;
+    end;
+
+  if (Cut = 0) or (T[Cut] <> ':') then
+  begin
+    { Relative: a path, a query or a fragment. }
+    if Cut = 0 then Cut := Length(T) + 1;
+    Result := Pos('&', Copy(T, 1, Cut - 1)) = 0;
+    Exit;
+  end;
+
+  Scheme := Copy(T, 1, Cut - 1);
+  Rest := Copy(T, Cut + 1, MaxInt);
+  Result := (Scheme = 'http') or (Scheme = 'https') or
+            ((not AllowDataImage) and
+             ((Scheme = 'mailto') or (Scheme = 'tel')));
+  if (not Result) and AllowDataImage and (Scheme = 'data') then
+    Result := HasPrefix(Rest, 'image/png') or HasPrefix(Rest, 'image/jpeg') or
+              HasPrefix(Rest, 'image/gif') or HasPrefix(Rest, 'image/webp') or
+              HasPrefix(Rest, 'image/avif');
+end;
+
+(* Is V safe as a style attribute? Pages are script-free and offline, so a
+   declaration has no business importing, calling, binding or escaping:
+   no url(), expression(), @import, behavior, -moz-binding, javascript:,
+   CSS escapes or comments (which could split a banned word), and no
+   undecoded `&`. Colour, size, alignment and the like pass. *)
+function SafeStyle(const V: string): Boolean;
+var
+  D: string;
+begin
+  D := DecodeForCheck(V);
+  Result := (Pos('&', D) = 0) and (Pos('\', D) = 0) and (Pos('/*', D) = 0) and
+            (Pos('url(', D) = 0) and (Pos('expression', D) = 0) and
+            (Pos('@import', D) = 0) and (Pos('behavior', D) = 0) and
+            (Pos('binding', D) = 0) and (Pos('javascript', D) = 0) and
+            (Pos('vbscript', D) = 0) and (Pos('image-set', D) = 0);
+end;
+
+function IsAriaName(const Name: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := HasPrefix(Name, 'aria-') and (Length(Name) > 5);
+  if not Result then Exit;
+  for I := 6 to Length(Name) do
+    if not CharInSet(Name[I], ['a'..'z', '-']) then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function KeepAttribute(const A: TSanAttr): Boolean;
+begin
+  Result := InNameList(SafeAttributes, A.Name) or IsAriaName(A.Name);
+  if not Result then Exit;
+  if (A.Name = 'href') or (A.Name = 'cite') then
+    Result := SafeURL(A.Value, False)
+  else if A.Name = 'src' then
+    Result := SafeURL(A.Value, True)
+  else if A.Name = 'style' then
+    Result := SafeStyle(A.Value);
+end;
+
+function SerializeTag(const Name: string; const Attrs: TSanAttrArray;
+  SelfClosing: Boolean): string;
+var
+  I: Integer;
+begin
+  Result := '<' + Name;
+  for I := 0 to High(Attrs) do
+    if KeepAttribute(Attrs[I]) then
+    begin
+      Result := Result + ' ' + Attrs[I].Name;
+      if Attrs[I].HasValue then
+        Result := Result + '="' +
+          StringReplace(Attrs[I].Value, '"', '&quot;', [rfReplaceAll]) + '"';
+    end;
+  if SelfClosing then Result := Result + ' /';
+  Result := Result + '>';
+end;
+
+{ Index just past `>` of the first `-->`/`--!>` at or after From, or past
+  the end. }
+function CommentEnd(const S: string; From: Integer): Integer;
+var
+  A, B: Integer;
+begin
+  A := PosEx('-->', S, From);
+  B := PosEx('--!>', S, From);
+  if (A = 0) and (B = 0) then Result := Length(S) + 1
+  else if (B = 0) or ((A > 0) and (A < B)) then Result := A + 3
+  else Result := B + 4;
+end;
+
+{ Index just past the first `>` at or after From, or past the end. }
+function BogusEnd(const S: string; From: Integer): Integer;
+begin
+  Result := PosEx('>', S, From);
+  if Result = 0 then Result := Length(S) + 1 else Inc(Result);
 end;
 
 function SanitizeBodyHTML(const S: string): string;
+var
+  Src, Lower_, Name: string;
+  N, I, J, Next_: Integer;
+  Attrs: TSanAttrArray;
+  SelfClosing: Boolean;
 begin
-  Result := S;
-  Result := StripElement(Result, 'script');
-  Result := StripElement(Result, 'iframe');
-  Result := StripElement(Result, 'object');
-  Result := StripElement(Result, 'embed');
-  Result := StripElement(Result, 'form');
-  { <style> is dropped because the shell owns the look -- a model-authored
-    stylesheet would fight the desktop palette and could hide the sources
-    footer, which is the one thing that must always be visible. }
-  Result := StripElement(Result, 'style');
-  Result := StripElement(Result, 'link');
-  Result := StripElement(Result, 'meta');
-  Result := StripElement(Result, 'base');
-  Result := StripEventHandlers(Result);
-  Result := StripScriptURLs(Result);
+  Result := '';
+  { NUL is gone before anything looks at the input, so what is checked and
+    what is written are the same characters. }
+  Src := StringReplace(S, #0, '', [rfReplaceAll]);
+  Lower_ := LowerCase(Src);   { ASCII-only, so indices line up with Src }
+  N := Length(Src);
+  I := 1;
+  while I <= N do
+  begin
+    if Src[I] <> '<' then
+    begin
+      J := I;
+      while (J <= N) and (Src[J] <> '<') do Inc(J);
+      Result := Result + Copy(Src, I, J - I);
+      I := J;
+      Continue;
+    end;
+
+    if I = N then
+    begin
+      Result := Result + '&lt;';
+      Break;
+    end;
+
+    if Src[I + 1] = '!' then
+    begin
+      if Copy(Src, I, 4) = '<!--' then
+      begin
+        { `<!-->` and `<!--->` are whole comments. }
+        if (I + 4 <= N) and (Src[I + 4] = '>') then I := I + 5
+        else if Copy(Src, I + 4, 2) = '->' then I := I + 6
+        else I := CommentEnd(Src, I + 4);
+      end
+      else if Copy(Src, I, 9) = '<![CDATA[' then
+      begin
+        J := PosEx(']]>', Src, I + 9);
+        if J = 0 then I := N + 1 else I := J + 3;
+      end
+      else
+        I := BogusEnd(Src, I + 2);    { doctype and other declarations }
+      Continue;
+    end;
+
+    if Src[I + 1] = '?' then
+    begin
+      I := BogusEnd(Src, I + 2);
+      Continue;
+    end;
+
+    if Src[I + 1] = '/' then
+    begin
+      if I + 2 > N then
+      begin
+        Result := Result + '&lt;/';
+        Break;
+      end;
+      if Src[I + 2] = '>' then
+      begin
+        I := I + 3;
+        Continue;
+      end;
+      if not IsAsciiAlpha(Src[I + 2]) then
+      begin
+        I := BogusEnd(Src, I + 2);
+        Continue;
+      end;
+      if not ScanTag(Src, I + 2, Name, Attrs, SelfClosing, Next_) then Break;
+      if InNameList(SafeElements, Name) then
+        Result := Result + '</' + Name + '>';
+      I := Next_;
+      Continue;
+    end;
+
+    if not IsAsciiAlpha(Src[I + 1]) then
+    begin
+      { A `<` that starts no tag is text -- written escaped. }
+      Result := Result + '&lt;';
+      Inc(I);
+      Continue;
+    end;
+
+    if not ScanTag(Src, I + 1, Name, Attrs, SelfClosing, Next_) then Break;
+
+    if InNameList(RawTextElements, Name) then
+    begin
+      { Skip to the matching end tag: `</name` followed by a character that
+        ends a tag name. No end tag drops the rest -- the browser would have
+        read all of it as this element's raw text. }
+      I := Next_;
+      repeat
+        J := PosEx('</' + Name, Lower_, I);
+        if J = 0 then Break;
+        I := J + 2 + Length(Name);
+        if (I > N) or IsHtmlSpace(Src[I]) or (Src[I] = '/') or
+           (Src[I] = '>') then
+          Break;
+      until False;
+      if (J = 0) or not ScanTag(Src, J + 2, Name, Attrs, SelfClosing, Next_) then
+        Break;
+      I := Next_;
+      Continue;
+    end;
+
+    if InNameList(SafeElements, Name) then
+      Result := Result + SerializeTag(Name, Attrs, SelfClosing);
+    I := Next_;
+  end;
+end;
+
+(* Run the sanitiser again over the body region of a rendered page: from
+   the shell's `<div class="pg-body">` (the first one -- the head above it
+   is all escaped text) to its `<div class="pg-src">` footer (the LAST one,
+   since a sanitised body may itself contain that markup). A document
+   without both is sanitised whole, which loses its styling but keeps it
+   inert. *)
+function ResanitizeRenderedPage(const Doc: string): string;
+const
+  BodyMark = '<div class="pg-body">';
+  SrcMark  = '<div class="pg-src">';
+var
+  B, F, K: Integer;
+begin
+  B := Pos(BodyMark, Doc);
+  F := 0;
+  K := PosEx(SrcMark, Doc, 1);
+  while K > 0 do
+  begin
+    F := K;
+    K := PosEx(SrcMark, Doc, K + 1);
+  end;
+  if (B = 0) or (F <= B) then
+  begin
+    Result := SanitizeBodyHTML(Doc);
+    Exit;
+  end;
+  B := B + Length(BodyMark);
+  Result := Copy(Doc, 1, B - 1) + SanitizeBodyHTML(Copy(Doc, B, F - B)) +
+            Copy(Doc, F, MaxInt);
 end;
 
 { --------------------------------------------------------------- renderer -- }
@@ -980,8 +1411,13 @@ begin
   Slug := CreateProject(Title, PreferredName, Info.Query, Err);
   if Slug = '' then Exit;
 
+  (* The body is sanitised again on the way out. The app this becomes runs
+     inline script, so the page CSP that kept a stored page inert does not
+     come with it -- and a page saved before the sanitiser last changed was
+     cleaned by an older, weaker one. *)
   try
-    WriteFileText(JoinPath(ProjectAppDir(Slug), 'index.html'), WithSDKTag(Doc));
+    WriteFileText(JoinPath(ProjectAppDir(Slug), 'index.html'),
+      WithSDKTag(ResanitizeRenderedPage(Doc)));
   except
     on E: Exception do
     begin
