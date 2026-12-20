@@ -237,7 +237,7 @@ begin
     Cfg.Workspace := JoinPath(Root, 'elsewhere');
     Disp := MakeLoopDispatcher(Cfg);
     GHandlerSawWs := '';
-    Disp.Dispatch('probe', '{}', Err);
+    Disp.DispatchTool('probe', '{}', Err);
     AssertEqStr(GHandlerSawWs, JoinPath(Root, 'elsewhere'), 'dispatch brackets Cfg.Workspace');
     AssertEqStr(CurrentWorkspace, Repo, 'restored after dispatch');
   finally
@@ -431,7 +431,7 @@ begin
       Cfg.Registry := Reg; Cfg.Model := 'fake'; Cfg.MaxIterations := 1;
       Cfg.ShellSessionId := 'sess-x';
       Disp := MakeLoopDispatcher(Cfg);
-      Disp.Dispatch('sprobe', '{}', Err);
+      Disp.DispatchTool('sprobe', '{}', Err);
       AssertTrue((GSeen.Count = 1) and (Copy(GSeen[0], 1, 7) = 'sess-x|'),
                  'dispatch brackets Cfg.ShellSessionId');
       AssertEqStr(GetCurrentSessionId, 'global', 'restored after dispatch');

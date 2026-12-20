@@ -14775,7 +14775,8 @@ procedure TGatewayServer.HandleEmbeddings(ARequest: TIdHTTPRequestInfo;
   OpenAI Python SDK asks for). No outbound call -- vectors are computed
   on-host and never leave. }
 var
-  Body, EncFmt, ReqModel, ModelId, OneInput, VecJson, NumStr: string;
+  Body, EncFmt, ReqModel, ModelId, OneInput, VecJson: string;
+  NumStr: ShortString;   { what Str() writes; converted explicitly below }
   Req, Root, Item, Usage: TJsonObject;
   InArr, DataArr: TJsonArray;
   Inputs: array of string;
@@ -14884,7 +14885,7 @@ begin
               parameterless TFormatSettings.Create). 7 decimals comfortably
               covers a unit-normalised float32 component. }
             Str(Vec[j]:0:7, NumStr);
-            VecJson := VecJson + Trim(NumStr);
+            VecJson := VecJson + Trim(string(NumStr));
           end;
           VecJson := VecJson + ']';
           Item.PutRaw('embedding', VecJson);

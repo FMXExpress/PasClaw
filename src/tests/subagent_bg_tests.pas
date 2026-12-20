@@ -673,7 +673,7 @@ begin
     Cfg.MaxIterations := 2; Cfg.Options := DefaultChatOptions;
     Cfg.BackgroundDrainKey := 'gw-A';
     Disp := MakeLoopDispatcher(Cfg);
-    Out_ := Disp.Dispatch('spawn_background',
+    Out_ := Disp.DispatchTool('spawn_background',
       '{"agent":"researcher","prompt":"gateway job payload"}', Err);
     AssertTrue(Err = '', 'spawn via dispatcher: ' + Err);
     Handle := ExtractHandle(Out_);

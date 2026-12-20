@@ -522,7 +522,7 @@ begin
   end;
 
   if FDispatcher <> nil then
-    ResultText := FDispatcher.Dispatch(Name, ArgsJSON, ErrMsg)
+    ResultText := FDispatcher.DispatchTool(Name, ArgsJSON, ErrMsg)
   else
     ResultText := Reg.RunTool(Name, ArgsJSON, ErrMsg);
   RespObj := TJsonObject.Create;
