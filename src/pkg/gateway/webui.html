@@ -622,10 +622,13 @@
   /* Send to background, on the line of a command that is running: there
      when the line is pointed at or the button has the keyboard; always on
      a screen with no pointer to hover with */
-  .run-status .rs-bg{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
-  .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled]{opacity:1}
-  .run-status .rs-bg[hidden]{display:none}
-  @media(hover:none){.run-status .rs-bg{opacity:1}}
+  .run-status .rs-bg,.run-status .rs-stop{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
+  .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled],
+  .run-status:hover .rs-stop,.run-status .rs-stop:focus-visible,.run-status .rs-stop[disabled]{opacity:1}
+  .run-status .rs-bg[hidden],.run-status .rs-stop[hidden]{display:none}
+  @media(hover:none){.run-status .rs-bg,.run-status .rs-stop{opacity:1}}
+  /* a command that has kept the turn waiting a while shows them unasked */
+  .run-status.rs-long .rs-bg,.run-status.rs-long .rs-stop{opacity:1}
   /* The turn's checklist (todo_write), pinned between its reply and the
      status line until every item is done (see paintRunTasks). */
   .run-tasks{margin:.6rem 0 .1rem;padding:.5rem .75rem .55rem;max-width:36rem;
@@ -7754,11 +7757,14 @@ function runOpenSpawn(run) {
   const open = pairToolDetails(run.tools).filter(p => p.name === "spawn" && p.result === undefined && p.err === undefined);
   return open.length ? open[open.length - 1] : null;
 }
-/* The shell command the turn is waiting on, if that is what it is doing. */
+/* The shell command -- a shell_exec, or an execute_code script -- the turn
+   is waiting on, if that is what it is doing. Both run as a job the turn
+   waits on, which POST /v1/background/detach sends to the background. */
+const BG_SENDABLE_TOOLS = new Set(["shell_exec", "execute_code"]);
 function runOpenShell(run) {
   const open = pairToolDetails(run.tools).filter(p => p.result === undefined && p.err === undefined);
   const last = open.length ? open[open.length - 1] : null;
-  return last && last.name === "shell_exec" ? last : null;
+  return last && BG_SENDABLE_TOOLS.has(last.name) ? last : null;
 }
 function spawnAgentName(p) {
   try { return JSON.parse(p.args || "{}").agent || "subagent"; } catch { return "subagent"; }
@@ -7792,6 +7798,30 @@ async function bgSendRun(run) {
     else run.bgErr = j.error || ("http " + r.status);
   } catch (e) { run.bgErr = String(e); }
   run.bgSending = false;
+  scheduleRunPaint(run);
+  if (typeof bgPoke === "function") bgPoke();
+}
+
+/* Stop the command (shell_exec or execute_code) the turn waits on: its job
+   is on the Background list, "foreground" in this chat; cancelling it kills
+   the process tree and the call answers exit=130 with what it printed, so
+   the turn carries on. Stop in the composer stops the whole turn instead. */
+async function bgStopRunCommand(run) {
+  if (run.bgStopping) return;
+  run.bgStopping = true;
+  run.bgStopErr = "";
+  scheduleRunPaint(run);
+  try {
+    const r = await gwFetch("/v1/background", { noPrompt: true });
+    const j = await r.json().catch(() => ({}));
+    const mine = (j.jobs || []).filter(x => x.session === run.sid && x.foreground && x.state === "running" && x.kind === "shell");
+    if (!mine.length) run.bgStopErr = "it has already finished";
+    for (const x of mine) {
+      const c = await gwFetch("/v1/background/" + encodeURIComponent(x.handle) + "/cancel", { method: "POST" });
+      if (!c.ok) { const e = await c.json().catch(() => ({})); run.bgStopErr = e.error || ("http " + c.status); }
+    }
+  } catch (e) { run.bgStopErr = String(e); }
+  run.bgStopping = false;
   scheduleRunPaint(run);
   if (typeof bgPoke === "function") bgPoke();
 }
@@ -7888,17 +7918,24 @@ function paintRunStatus(run) {
     el.className = "run-status";
     el.innerHTML = TYPING_HTML + '<span class="rs-w" role="status"></span>' +
       '<span class="rs-t" aria-hidden="true"></span>' +
-      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>';
+      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>' +
+      '<button type="button" class="icon-btn rs-stop" hidden title="Kill this command (and what it started); the turn carries on with what it printed">Stop</button>';
     el.querySelector(".rs-bg").addEventListener("click", () => bgSendRun(run));
+    el.querySelector(".rs-stop").addEventListener("click", () => bgStopRunCommand(run));
     run.bub.appendChild(el);
   }
   /* a shell command the turn is waiting on can be sent to the background
      (POST /v1/background/detach, as a waiting subagent can) */
-  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg");
+  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg"), stop = el.querySelector(".rs-stop");
   bg.hidden = !sh;
-  bg.disabled = !!run.bgSending;
+  bg.disabled = !!run.bgSending || !!run.bgStopping;
   bg.textContent = run.bgSending ? "Sending…" : "Send to background";
-  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr : runStatusWhat(run);
+  stop.hidden = !sh;
+  stop.disabled = !!run.bgSending || !!run.bgStopping;
+  stop.textContent = run.bgStopping ? "Stopping…" : "Stop";
+  el.classList.toggle("rs-long", !!sh && (Date.now() - (run.t0 || Date.now())) >= 5000);
+  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr
+             : sh && run.bgStopErr ? "Could not stop it: " + run.bgStopErr : runStatusWhat(run);
   const w = el.querySelector(".rs-w");
   if (w.textContent !== what) w.textContent = what;
   el.querySelector(".rs-t").textContent = runElapsed(run);
@@ -10770,6 +10807,9 @@ const SET_SECTIONS = [
       ] },
       { title: "Shell", fields: [
         SET_F("shell_backend", "select", "Run commands", "Where shell commands run.", { def: "local", opts: [["local", "On this machine"], ["docker", "In a Docker container"]] }),
+        SET_F("execute_code.default_lang", "select", "Code language for execute_code",
+          "The language the agent writes when it does a task with code and gives no language. Automatic is PowerShell on Windows and bash elsewhere (and bash in a Docker container). The agent can still ask for another one per script.",
+          { live: 2, def: "auto", status: "codelangs", opts: [["auto", "Automatic"], ["python", "Python"], ["bash", "bash"], ["powershell", "PowerShell"], ["node", "JavaScript (node)"], ["php", "PHP"], ["pascal", "Pascal (instantfpc)"]] }),
         SET_F("shell_timeout_sec", "num", "Command time limit", "For `shell_exec`, `execute_code` and shell skills. The command and everything it started are killed. 0 means no limit.", { def: 600, min: 0, unit: "s" }),
         SET_F("shell_backend_docker.image", "text", "Docker image", "Image the container runs.", { def: "debian:bookworm-slim", mono: 1 }),
         SET_F("shell_backend_docker.network", "select", "Docker network", "The container's network mode.", { def: "bridge", opts: [["bridge", "bridge"], ["host", "host"], ["none", "none"]] }),
@@ -11750,6 +11790,7 @@ function settingsInit() {
     if (f.desc) { const d = rich(el("p", "set-desc"), f.desc); d.id = id + "-d"; text.appendChild(d);
       if (ctl.input && ctl.input.setAttribute)
         ctl.input.setAttribute("aria-describedby", ctl.secret ? d.id + " " + ctl.input.getAttribute("aria-describedby") : d.id); }
+    if (f.status === "codelangs") { const n = el("p", "set-desc set-langs"); n.id = id + "-langs"; text.appendChild(n); codeLangsInto(n, ctl.input); }
     const err = el("div", "set-err"); err.setAttribute("aria-live", "polite");
     ctl.errEl = err;
     const after = el("div", "set-after");
@@ -11760,6 +11801,25 @@ function settingsInit() {
     if (f.type === "cards") r.hayFn = () => names(getP(st.draft, f.path.split("."))).join(" ").toLowerCase() + " " + (getP(st.draft, f.path.split(".")) || []).map(it => it && (it.id || "")).join(" ");
     st.rows.push(r);
     return row;
+  }
+  /* execute_code.default_lang: what Automatic means on this machine and
+     which interpreters are here, from GET /v1/execute-code/langs. A language
+     that is not installed stays selectable (it falls back to Automatic) and
+     says so in its option. */
+  async function codeLangsInto(n, sel) {
+    let j = null;
+    try { const r = await gwFetch("/v1/execute-code/langs", { noPrompt: true }); if (r.ok) j = await r.json(); } catch {}
+    if (!j || !Array.isArray(j.langs)) { n.textContent = ""; return; }
+    const have = j.langs.filter(l => l.available).map(l => l.id + (l.interpreter && l.interpreter !== l.id ? " (" + l.interpreter + ")" : ""));
+    let t = "On this machine Automatic is " + j.auto + ". Installed: " + (have.length ? have.join(", ") : "none") + ".";
+    const missing = j.langs.filter(l => !l.available).map(l => l.id);
+    if (missing.length) t += " Not found: " + missing.join(", ") + ".";
+    if (j.note) t += " " + j.note;
+    n.textContent = t;
+    if (sel && sel.options) for (const o of sel.options) {
+      const l = j.langs.find(x => x.id === o.value);
+      if (l && !l.available && !/not installed/.test(o.textContent)) o.textContent += " (not installed)";
+    }
   }
   /* Workspace export and import live with the backups, apart from Save. */
   function actionControl(f, id) {

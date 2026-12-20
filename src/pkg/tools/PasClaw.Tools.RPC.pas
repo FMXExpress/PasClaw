@@ -84,6 +84,7 @@ type
     FBindIP:   string;
     FAdvertiseHost: string;
     FLock:     TCriticalSection;
+    FRefusal:  string;              { under FLock; see Refuse }
     procedure OnExecute(Ctx: TIdContext);
     procedure WriteInfoFile;
     procedure DeleteInfoFile;
@@ -124,6 +125,16 @@ type
        same file it always did. *)
     property BindIP: string read FBindIP write FBindIP;
     property AdvertiseHost: string read FAdvertiseHost write FAdvertiseHost;
+
+    (* From now on answer every tool call (and catalog request) with
+       Why as the error instead of running it. execute_code calls this when
+       its script is sent to the background: the dispatcher it was given
+       applies the gates of the turn that started the script (plan mode,
+       hooks, its cancel), and that turn moves on without it -- a call
+       made through it later would run against a turn that is over. A
+       call already running finishes. Thread-safe. *)
+    procedure Refuse(const Why: string);
+    function Refusal: string;
   end;
 
 (* Compose a per-call info-file path under $PASCLAW_HOME/run/
@@ -380,6 +391,26 @@ begin
   end;
 end;
 
+procedure TToolRPCServer.Refuse(const Why: string);
+begin
+  FLock.Enter;
+  try
+    FRefusal := Why;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TToolRPCServer.Refusal: string;
+begin
+  FLock.Enter;
+  try
+    Result := FRefusal;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 procedure TToolRPCServer.OnExecute(Ctx: TIdContext);
 { One request / one response. Connection closes after. }
 var
@@ -434,6 +465,17 @@ begin
   if ReqToken <> FToken then
   begin
     Ctx.Connection.IOHandler.WriteLn('{"err":"invalid token"}');
+    Exit;
+  end;
+  if Refusal <> '' then
+  begin
+    RespObj := TJsonObject.Create;
+    try
+      RespObj.PutStr('err', Refusal);
+      Ctx.Connection.IOHandler.WriteLn(RespObj.ToJSON);
+    finally
+      RespObj.Free;
+    end;
     Exit;
   end;
   (* Catalog verb -- a request carrying "catalog" (a server name, or

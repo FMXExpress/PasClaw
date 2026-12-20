@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+/* Settings › Tools & sandbox › "Code language for execute_code", against the
+   real gateway, through headless Chromium:
+
+     - the row is there with its label, key and the five choices, starting
+       at Automatic;
+     - under it, what Automatic means on this machine and which interpreters
+       were found (GET /v1/execute-code/langs);
+     - picking Python and saving sends execute_code.default_lang, counts as
+       applied now (no restart banner), lands in config.json, and the
+       gateway's GET /v1/execute-code/langs and execute_code's description
+       (GET /v1/tools) follow at once;
+     - back to Automatic drops the key from the file.
+
+   Needs node with Playwright and a Chromium; skips without them.
+   usage: node webui_execute_code_lang_e2e.js <pasclaw-binary> */
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn, execSync } = require("child_process");
+
+let chromium;
+try { ({ chromium } = require("playwright")); }
+catch { console.log("  skip: needs Playwright (require('playwright') failed)"); process.exit(0); }
+
+const binary = process.argv[2] && path.resolve(process.argv[2]);
+if (!binary || !fs.existsSync(binary)) { console.log("  skip: needs the pasclaw binary"); process.exit(0); }
+let havePython = true;
+try { execSync("command -v python3 || command -v python", { stdio: "ignore", shell: "/bin/sh" }); } catch { havePython = false; }
+
+let failures = 0, gwLog = "";
+const fail = msg => { console.log("FAIL: " + msg); failures++; throw new Error(msg); };
+const ok = msg => console.log("  ok: " + msg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(50); }
+  fail("timed out waiting for " + what);
+}
+function freePort() {
+  return new Promise(r => { const s = http.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+}
+
+(async () => {
+  const gport = await freePort();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-eclang-e2e-"));
+  const cfgPath = path.join(home, "config.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    providers: [{ name: "fake", kind: "openai", api_base: "http://127.0.0.1:9/v1", api_key: "sk-x", model: "m" }],
+    default_provider: "fake", default_model: "m",
+    gateway: { port: gport, bind_addr: "127.0.0.1" } }));
+  const gw = spawn(binary, ["gateway", "--port", String(gport), "--addr", "127.0.0.1", "--no-mcp"],
+                   { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home }), stdio: ["ignore", "pipe", "pipe"] });
+  gw.stdout.on("data", d => gwLog += d); gw.stderr.on("data", d => gwLog += d);
+  const base = `http://127.0.0.1:${gport}`;
+  await until(async () => (await fetch(base + "/v1/health")).ok, "the gateway");
+
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  page.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+  const puts = [];
+  page.on("request", r => { if (r.method() === "PUT" && /\/v1\/config$/.test(r.url())) puts.push(JSON.parse(r.postData() || "null")); });
+  const P = "execute_code.default_lang";
+  const row = page.locator(`#config-form .set-row[data-path="${P}"]`);
+  const status = () => page.textContent("#config-status");
+  const execDesc = async () => {
+    const j = await (await fetch(base + "/v1/tools")).json();
+    const t = (j.tools || []).find(t => t.name === "execute_code");
+    return t ? (t.description || "") : "";
+  };
+  try {
+    await page.goto(base + "/#settings");
+    await page.waitForSelector('#config-form .set-row[data-path="default_provider"]');
+    await page.click('#set-nav button[data-sec="tools"]');
+    await until(async () => await row.isVisible(), "the code language row");
+    if ((await row.locator(".set-label").textContent()) !== "Code language for execute_code") fail("the row's label");
+    if ((await row.locator(".set-key").textContent()) !== P) fail("the row's key");
+    const sel = row.locator("select");
+    const opts = await sel.locator("option").evaluateAll(os => os.map(o => o.value));
+    if (JSON.stringify(opts) !== JSON.stringify(["auto", "python", "bash", "powershell", "node", "php", "pascal"])) fail("choices: " + opts);
+    if ((await sel.inputValue()) !== "auto") fail("should start at auto, got " + await sel.inputValue());
+    await until(async () => /Automatic is (bash|powershell)\. Installed: /.test(await row.locator(".set-langs").textContent()),
+                "the status line under the select");
+    const line = await row.locator(".set-langs").textContent();
+    if (havePython && !/python \(python3?\)|python(,|\.)/.test(line)) fail("python should be listed as installed: " + line);
+    ok("the row, its seven choices and the line under it: " + line);
+
+    if (!havePython) { console.log("  skip: no python here for the save half"); }
+    else {
+      await sel.selectOption("python");
+      await until(async () => /^1 unsaved change$/.test(await status()), "1 unsaved change, got: " + await status());
+      await page.click("#config-save");
+      await until(() => puts.length === 1, "the PUT");
+      await until(async () => /^Saved\./.test(await status()), "saved, got: " + await status());
+      const put = puts[0];
+      if (!put.execute_code || put.execute_code.default_lang !== "python") fail("PUT should carry execute_code.default_lang python: " + JSON.stringify(put.execute_code));
+      if (!/1 change applied now/.test(await status())) fail("should apply now, not after a restart: " + await status());
+      const disk = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (!disk.execute_code || disk.execute_code.default_lang !== "python") fail("disk: " + JSON.stringify(disk.execute_code));
+      const langs = await (await fetch(base + "/v1/execute-code/langs")).json();
+      if (langs.default !== "python" || langs.effective !== "python") fail("langs after save: " + JSON.stringify(langs));
+      if (!/Python 3 script/.test(await execDesc())) fail("execute_code's description should now be Python's: " + (await execDesc()).slice(0, 200));
+      ok("Python saved: PUT carries it, applied now, on disk, and the gateway's description follows");
+
+      await sel.selectOption("auto");
+      await page.click("#config-save");
+      await until(() => puts.length === 2, "the PUT back");
+      await until(async () => /^Saved\./.test(await status()), "saved again");
+      const disk2 = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (disk2.execute_code) fail("auto should leave no execute_code key: " + JSON.stringify(disk2.execute_code));
+      if (!/SHELL script/.test(await execDesc())) fail("back to a shell description");
+      ok("back to Automatic: the key leaves config.json, the description is the shell one again");
+      const langs2 = await (await fetch(base + "/v1/execute-code/langs")).json();
+      for (const id of ["php", "pascal"]) {
+        const l = (langs2.langs || []).find(x => x.id === id);
+        if (!l) fail("langs should list " + id);
+        if (!l.available) { console.log("  skip: " + id + " is not installed here"); continue; }
+        await sel.selectOption(id);
+        const n = puts.length;
+        await page.click("#config-save");
+        await until(() => puts.length === n + 1, "the " + id + " PUT");
+        await until(async () => /^Saved\./.test(await status()), "saved " + id);
+        if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).execute_code.default_lang !== id) fail("disk: " + id);
+        if (!new RegExp("runs as " + id).test(await execDesc())) fail(id + ": the description should say so");
+        ok(id + " saved: on disk, and execute_code's description says it");
+      }
+    }
+    if (failures) throw new Error(failures + " failure(s)");
+    console.log("webui_execute_code_lang_e2e: OK");
+  } catch (e) {
+    if (!failures) console.log("FAIL: " + e.message);
+    console.log("---- gateway log (tail) ----\n" + gwLog.split("\n").slice(-25).join("\n"));
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+    gw.kill();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+})();

@@ -169,7 +169,7 @@ tool github__list_issues '{"repo":"FMXExpress/PasClaw","state":"open"}' \
   | while read n; do tool github__get_issue "{\"number\":$n}" | jq .body; done
 ```
 
-Why: a chain of MCP calls becomes one tool round, and the intermediate results never enter the conversation. That is the cost win OpenCode 2.0 ships under the same name, without a second runtime: the script is still bash or PowerShell. The system prompt lists each code-mode server with its tool count and the recipe above; `code_catalog(server?)` returns the same catalog without a script; `tool_search` tells the model when it asks for a code-mode tool the classic way.
+Why: a chain of MCP calls becomes one tool round, and the intermediate results never enter the conversation. That is the cost win OpenCode 2.0 ships under the same name, without a second runtime: the script is bash or PowerShell, or Python or JavaScript when `execute_code.default_lang` says so (there `tool("<server>__<name>", {...})` returns the result; see [execute_code's language](./tools.md#the-language-lang-execute_codedefault_lang)). The system prompt lists each code-mode server with its tool count and the recipe above; `code_catalog(server?)` returns the same catalog without a script; `tool_search` tells the model when it asks for a code-mode tool the classic way.
 
 A script's calls go through the same dispatch gates as direct tool calls (plan mode refuses mutating MCP tools from a script too, hooks see them, output is capped).
 

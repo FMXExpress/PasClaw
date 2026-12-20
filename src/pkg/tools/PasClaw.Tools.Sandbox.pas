@@ -96,6 +96,13 @@ var
 function ShellAllowed(const Cmd:  string; out Reason: string): Boolean;
 function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;
 
+(* A Python or JavaScript program execute_code runs as itself (lang python
+   or node): the workspace rules, not the shell denylist. The denylist reads
+   shell -- its words, $(, ${, backticks -- and would refuse Python's `del`
+   or a template literal; the same program in a quoted interpreter
+   here-document is not scanned by it either (SkipInterpreterHeredocs). *)
+function InterpreterScriptAllowed(const Code: string; out Reason: string): Boolean;
+
 { Like CanReadPath, but the workspace boundary is ALWAYS enforced regardless of
   RestrictToWorkspace / AllowReadOutsideWorkspace. The gateway's HTTP file
   endpoints (/v1/fs, /v1/fs/read, /v1/fs/download, /v1/fs/peek) use this so a
@@ -1702,6 +1709,17 @@ begin
   Shell := SkipInterpreterHeredocs(Cmd);
   Result := CheckShell(Shell, Shell, Reason) and
             ((Shell = Cmd) or CheckWorkspaceRules(Cmd, Reason));
+end;
+
+function InterpreterScriptAllowed(const Code: string; out Reason: string): Boolean;
+begin
+  Reason := '';
+  if Trim(Code) = '' then
+  begin
+    Reason := 'refused: empty script';
+    Exit(False);
+  end;
+  Result := CheckWorkspaceRules(Code, Reason);
 end;
 
 function PreparePowerShellForExecution(var Code: string; out Reason: string): Boolean;

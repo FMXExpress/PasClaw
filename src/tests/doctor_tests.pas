@@ -10,7 +10,10 @@ program doctor_tests;
   otherwise. Anything reading `pasclaw doctor` in CI keys on that, and text
   wording is free to change.
 
-  On Linux (FPC builds) there is a seventh check, tls: the TLS backend
+  The code check says what execute_code writes in (execute_code.default_lang)
+  and WARNs when that language is not installed.
+
+  On Linux (FPC builds) there is an eighth check, tls: the TLS backend
   this process would use (PasClaw.Net.TLS), or a WARN naming what each
   one answered when none loads.
 *)
@@ -100,7 +103,38 @@ begin
   AssertTrue(Pos('profile', Out_) > 0,   'text mode names the profile check');
   AssertTrue(Pos('toolchain', Out_) > 0, 'text mode names the toolchain check');
   AssertTrue(Pos('sessions', Out_) > 0,  'text mode names the sessions check');
+  AssertTrue(Pos('code      default auto (', Out_) > 0, 'text mode names the code check: ' + Out_);
   AssertTrue(Code = 0, 'a writable workspace with no config does not FAIL');
+end;
+
+{ execute_code.default_lang naming a language that is not installed: a WARN
+  that says what runs instead, not a FAIL. PowerShell is not on a Linux box
+  without pwsh. }
+procedure TestCodeLangNotInstalledWarns;
+var
+  Home, Out_: string;
+  Code: Integer;
+  L: TStringList;
+begin
+  if FileSearch('pwsh', GetEnvironmentVariable('PATH')) <> '' then
+  begin
+    WriteLn('  skip: pwsh is installed here');
+    Exit;
+  end;
+  Home := JoinPath(TmpRoot, 'home-codelang');
+  ForceDirectories(JoinPath(Home, 'workspace'));
+  L := TStringList.Create;
+  try
+    L.Text := '{"execute_code":{"default_lang":"powershell"}}';
+    L.SaveToFile(JoinPath(Home, 'config.json'));
+  finally
+    L.Free;
+  end;
+  Code := RunDoctor(Home, '', Out_);
+  AssertTrue(Pos('WARN  code      execute_code.default_lang is powershell', Out_) > 0,
+             'a default that is not installed WARNs: ' + Out_);
+  AssertTrue(Pos('run as bash (auto)', Out_) > 0, 'and says what runs instead');
+  AssertTrue(Code <> -1, 'doctor ran');
 end;
 
 procedure TestJsonModeParsesAndCarriesEveryCheck;
@@ -116,10 +150,10 @@ begin
   for i := 1 to Length(Out_) - 6 do
     if Copy(Out_, i, 7) = '"check"' then Inc(Count_);
   {$IFDEF LINUX}
-  AssertTrue(Count_ = 7, 'seven checks in the JSON array, tls the seventh (got ' +
+  AssertTrue(Count_ = 8, 'eight checks in the JSON array, tls the eighth (got ' +
                          IntToStr(Count_) + ')');
   {$ELSE}
-  AssertTrue(Count_ = 6, 'six checks in the JSON array (got ' +
+  AssertTrue(Count_ = 7, 'seven checks in the JSON array (got ' +
                          IntToStr(Count_) + ')');
   {$ENDIF}
   AssertTrue(Pos('"level"', Out_) > 0,  '--json carries a level per check');
@@ -222,6 +256,7 @@ begin
   try
     TestTextModeReportsEveryCheck;
     TestJsonModeParsesAndCarriesEveryCheck;
+    TestCodeLangNotInstalledWarns;
     {$IFDEF LINUX}
     TestTLSCheckNamesTheBackend;
     {$ENDIF}

@@ -42,6 +42,7 @@ uses
   PasClaw.Tools.ExecuteCode,
   PasClaw.Platform,
   PasClaw.Shell.Backend,
+  PasClaw.Tools.CodeLang,
   PasClaw.MCP.Disclosure;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
@@ -496,6 +497,95 @@ begin
   WriteLn('  ok: script prologue');
 end;
 
+(* `tool` from Python and JavaScript: the prologue's function pipes the JSON
+   to the real `pasclaw __tool`, which calls back into THIS registry. Needs
+   build/pasclaw (the Makefile target builds it first). *)
+procedure TestToolFromPythonAndNode;
+var
+  Reg: TToolRegistry;
+  Out_, Err, Body: string;
+begin
+  Body := PrepareScriptBody('python', 'print(1)');
+  AssertTrue(Copy(Body, 1, 9) = 'def tool(', 'python prologue defines tool');
+  AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('python')) + 1, 'python prologue is one line');
+  AssertContains(Body, '--args-stdin', 'python sends JSON on stdin');
+  Body := PrepareScriptBody('node', 'console.log(1)');
+  AssertTrue(Copy(Body, 1, 14) = 'function tool(', 'node prologue defines tool');
+  AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('node')) + 1, 'node prologue is one line');
+  if not FileExists('build/pasclaw') then
+  begin
+    WriteLn('  skip: python/node tool calls need build/pasclaw');
+    Exit;
+  end;
+  Reg := MakeReg;
+  ExecuteCodeToolBin := 'build/pasclaw';
+  try
+    RegisterExecuteCodeTool(Reg);
+    if CodeLangAvailable('python') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"python","code":' +
+        '"r = tool(\"gh__list\", {\"repo\": \"a/b\", \"n\": 2})\nprint(\"GOT\", r)\n' +
+        'print(\"STR\", tool(\"fs_read\", ''{\"path\": \"x\"}''))\n' +
+        'print(\"CAT\", \"gh__get\" in tool(\"--catalog\", \"gh\"))\n' +
+        'try:\n    tool(\"no_such_tool\", {})\nexcept RuntimeError as e:\n    print(\"RAISED\", \"no_such_tool\" in str(e))\n"}', Err);
+      AssertEqStr(Err, '', 'the python script ran');
+      AssertContains(Out_, 'exit=0', 'exit 0: ' + Out_);
+      AssertContains(Out_, 'GOT echo:{ "repo" : "a/b", "n" : 2 }', 'a dict reaches the tool as JSON');
+      AssertContains(Out_, 'STR echo:{ "path" : "x" }', 'a str goes as it is');
+      AssertContains(Out_, 'CAT True', 'the catalog');
+      AssertContains(Out_, 'RAISED True', 'a failed call raises');
+    end
+    else
+      WriteLn('  skip: no python here');
+    if CodeLangAvailable('node') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"node","code":' +
+        '"console.log(\"GOT\", tool(\"gh__list\", {repo: \"c\"}));\n' +
+        'try { tool(\"no_such_tool\"); } catch (e) { console.log(\"THREW\", /no_such_tool/.test(e.message)); }"}', Err);
+      AssertEqStr(Err, '', 'the node script ran');
+      AssertContains(Out_, 'GOT echo:{ "repo" : "c" }', 'node reaches the tool');
+      AssertContains(Out_, 'THREW true', 'a failed call throws');
+    end;
+    if CodeLangAvailable('php') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"php","code":"' + JsonEscape(
+        'echo "GOT ", tool("gh__list", ["repo" => "p/q"]), "\n";' + #10 +
+        'echo "STR ", tool("fs_read", ''{"path": "y"}''), "\n";' + #10 +
+        'echo "EMPTY ", tool("fs_read", []), "\n";' + #10 +
+        'echo "CAT ", str_contains(tool("--catalog", "gh"), "gh__get") ? "yes" : "no", "\n";' + #10 +
+        'try { tool("no_such_tool"); } catch (RuntimeException $e) { echo "THREW ", str_contains($e->getMessage(), "no_such_tool") ? "yes" : "no", "\n"; }' + #10) +
+        '"}', Err);
+      AssertEqStr(Err, '', 'the php script ran');
+      AssertContains(Out_, 'GOT echo:{ "repo" : "p/q" }', 'php reaches the tool: ' + Out_);
+      AssertContains(Out_, 'STR echo:{ "path" : "y" }', 'a JSON string goes as it is');
+      AssertContains(Out_, 'EMPTY echo:{}', 'an empty array goes as {}');
+      AssertContains(Out_, 'CAT yes', 'the catalog');
+      AssertContains(Out_, 'THREW yes', 'a failed call throws');
+    end
+    else
+      WriteLn('  skip: no php here');
+    if CodeLangAvailable('pascal') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"pascal","code":"' + JsonEscape(
+        'WriteLn(''GOT '', tool(''gh__list'', ''{"repo": "pas"}''));' + #10 +
+        'WriteLn(''CAT '', Pos(''gh__get'', tool(''--catalog'', ''gh'')) > 0);' + #10 +
+        'try' + #10 + '  tool(''no_such_tool'');' + #10 +
+        'except' + #10 + '  on E: EPasClawTool do WriteLn(''RAISED '', Pos(''no_such_tool'', E.Message) > 0);' + #10 +
+        'end;' + #10) + '"}', Err);
+      AssertEqStr(Err, '', 'the pascal script ran');
+      AssertContains(Out_, 'GOT echo:{ "repo" : "pas" }', 'pascal reaches the tool: ' + Out_);
+      AssertContains(Out_, 'CAT TRUE', 'the catalog');
+      AssertContains(Out_, 'RAISED TRUE', 'a failed call raises');
+    end
+    else
+      WriteLn('  skip: no instantfpc here');
+  finally
+    ExecuteCodeToolBin := '';
+    Reg.Free;
+  end;
+  WriteLn('  ok: tool() from Python, JavaScript, PHP and Pascal calls back into the registry');
+end;
+
 begin
   TestRegistry;
   TestDisclosureAndCatalogTool;
@@ -503,6 +593,7 @@ begin
   TestConfig;
   TestPrologue;
   TestScriptIsToldWhereToCallBack;
+  TestToolFromPythonAndNode;
   TestMcpAddFollowsTheDefault;
   WriteLn('PASS');
 end.

@@ -301,6 +301,7 @@ uses
   PasClaw.Memory.Facts,   { distilled-fact injection (Cfg.MemoryDistillEnabled) }
   PasClaw.Tools.Sandbox,  { CurrentWorkspace -- the working dir the prompt advertises }
   PasClaw.Shell.Backend,  { ScriptInterpretersNote -- where tool commands run }
+  PasClaw.Tools.CodeLang, { execute_code.default_lang -- the language scripts are written in }
   PasClaw.Tools.WebFetch, { FetchTextGuarded -- `instructions` URLs through the SSRF guard }
   PasClaw.Crypto.HMAC,    { SHA256Bytes -- the instructions cache key }
   PasClaw.MCP.Disclosure; { deferred-tools section (Cfg.MCPProgressiveDisclosure) }
@@ -343,6 +344,20 @@ begin
   {$ENDIF}
 end;
 
+(* execute_code.default_lang, when it is not a shell: the model should
+   write that language in execute_code, and call tools as a function. *)
+function ExecuteCodeLangNote: string;
+var
+  Eff, Note: string;
+begin
+  Result := '';
+  Eff := EffectiveCodeLang(Note);
+  if IsShellCodeLang(Eff) then Exit;
+  Result := ' execute_code runs ' + Eff + ' here when no `lang` is given (the ' +
+    'operator''s choice): write it in that language, and call tools from it as ' +
+    CodeLangToolCall(Eff) + '.';
+end;
+
 function BuildIdentitySection: string;
 begin
   Result :=
@@ -370,7 +385,7 @@ begin
     { What scripts can run on: the Docker image has bash and perl-base and
       nothing else, and a model told nothing tried python3, then perl. }
     '## This machine' + sLineBreak +
-    ScriptInterpretersNote;
+    ScriptInterpretersNote + ExecuteCodeLangNote;
 end;
 
 const
