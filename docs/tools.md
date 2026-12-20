@@ -82,7 +82,7 @@ Model writes a multi-line bash or PowerShell script body via `execute_code({lang
 
 #### The language (`lang`, `execute_code.default_lang`)
 
-`lang` is `bash`, `powershell`, `python` or `node` (aliases: `sh`, `pwsh`, `ps`, `py`, `python3`, `js`, `javascript`, `nodejs`). With no `lang` -- or `auto` -- the script runs as `execute_code.default_lang` in config.json:
+`lang` is `bash`, `powershell`, `python`, `node`, `php` or `pascal` (aliases: `sh`, `pwsh`, `ps`, `py`, `python3`, `js`, `javascript`, `nodejs`, `instantfpc`, `ifpc`, `fpc`). With no `lang` -- or `auto` -- the script runs as `execute_code.default_lang` in config.json:
 
 | `default_lang` | A script with no `lang` runs as |
 |---|---|
@@ -91,12 +91,14 @@ Model writes a multi-line bash or PowerShell script body via `execute_code({lang
 | `bash` | bash |
 | `powershell` | `pwsh`, else Windows PowerShell 5.1 |
 | `node` | `node` (not in a Docker backend's stock image) |
+| `php` | `php -f` (`php.exe` on Windows) |
+| `pascal` | Free Pascal through `instantfpc`, which needs `fpc` on PATH too |
 
-An explicit `lang` always wins. When the default's interpreter is not installed, scripts fall back to `auto` and the first result says so (`(note: execute_code.default_lang is "python" but no Python interpreter was found here ...)`, after the output so line 1 stays `exit=N`); `pasclaw doctor` and `GET /v1/doctor` WARN about it in the `code` check. An explicit `lang: "python"` with no Python installed is refused with the languages that do run. Python or JavaScript sent with no `lang` runs when the default is that language; under a shell default it is refused as before, now with `"lang":"python"` as the first way to run it.
+An explicit `lang` always wins. When the default's interpreter is not installed, scripts fall back to `auto` and the first result says so (`(note: execute_code.default_lang is "python" but no Python interpreter was found here ...)`, after the output so line 1 stays `exit=N`); `pasclaw doctor` and `GET /v1/doctor` WARN about it in the `code` check. An explicit `lang: "python"` with no Python installed is refused with the languages that do run. The "this is Python" check is for shell defaults only: under a `bash` or `powershell` default, a script that is plainly Python, JavaScript (an ES-module `import x from 'y'` is JavaScript's, not Python's), PHP (`<?php`) or Pascal (`program`, `uses`, `begin` ... `end.`, `{$mode ...}`, `WriteLn(...)`) and sent with no `lang` is refused, naming the `lang` to pass when that interpreter is here. Under any other default the script is simply that language's.
 
 The model is told: the tool's description and the `lang` enum are built from the setting and from what is installed (`With no lang it runs as python (set as the default here). Languages that run here: python, bash, node`), and under a Python or node default the system prompt's *This machine* line and the code-mode MCP section say to write that language and call tools as `tool("<name>", {...})`. The setting applies live: `PUT /v1/config` re-reads it, so the next turn's tool list says the new default with no restart. `GET /v1/execute-code/langs` answers `{"default","auto","effective","note","local","langs":[{"id","available","interpreter"}]}`, which the web UI's **Settings › Tools & sandbox › Code language for execute_code** and Studio's **Settings › Tools & safety › Code** show under the select.
 
-A Python script is written to `exec-*.py` and run as `python3 -X utf8 -u <file>` (UTF-8 out on Windows, unbuffered so output and a traceback keep their order); a node script to `exec-*.js` and run as `node <file>`. Same timeout, working directory, output cap and `exit=N` line as the shells. They are programs, not shell, so the shell denylist does not read them -- the same as a quoted interpreter here-document; with `sandbox.restrict_to_workspace` the workspace rules (paths outside the workspace, `..`) still do. Line 1 defines `tool` for them too (below); a `from __future__` import stays first and the helper goes after it.
+A Python script is written to `exec-*.py` and run as `python3 -X utf8 -u <file>` (UTF-8 out on Windows, unbuffered so output and a traceback keep their order); a node script to `exec-*.js` and run as `node <file>`; a PHP script to `exec-*.php` (its `<?php` tag added when missing) and run as `php -f <file>`; a Pascal script to `exec-*.pas` and run as `instantfpc --set-cache=$PASCLAW_HOME/tmp/instantfpc -Fu$PASCLAW_HOME/tmp/pascal -Fapasclaw_tool <file>` -- the first run of a script compiles it (a second or a few; the compile counts against the timeout), a compile error is `exit=1` with fpc's messages, and the cached copy and binary are deleted with the script. A Pascal script is a whole program (given `{$mode objfpc}{$H+}` when it names no mode), or statements, run in a `begin ... end.` that uses `SysUtils` and `Classes`. Same timeout, working directory, output cap and `exit=N` line as the shells. They are programs, not shell, so the shell denylist does not read them -- the same as a quoted interpreter here-document; with `sandbox.restrict_to_workspace` the workspace rules (paths outside the workspace, `..`) still do. Line 1 defines `tool` for them too (below). In Python the helper goes after every `from __future__` import, each read to the end of its statement (a parenthesised list, a backslash continuation), and behind a shebang and an encoding line; in PHP after the opening tag, or after a `declare(...);` that follows it, read to its `;`.
 
 The big win: fan-out patterns (list every `*.pas`, grep each for a symbol, summarise hits) that would take `1 + N + 1` inference rounds under `shell_exec` collapse to one tool call.
 
@@ -113,6 +115,8 @@ done
 ```
 
 In a Python or JavaScript script, `tool` is a function of a name and the arguments (a dict / object, or a JSON string). It pipes the JSON to `pasclaw __tool <name> --args-stdin` and returns the result text; a tool error raises `RuntimeError` (Python) or throws (JavaScript); `tool("--catalog")` / `tool("--catalog", "<server>")` returns the schemas:
+
+PHP's is the same (`tool('read_file', ['path' => 'a.txt'])`; an array is JSON-encoded, an empty one as `{}`; throws `RuntimeException`). Pascal's comes from a small unit, `pasclaw_tool`, which PasClaw writes under `$PASCLAW_HOME/tmp/pascal` and loads into every Pascal script (`-Fa`), so a program does not list it in `uses` (PasClaw takes it out if it does): `tool('read_file', '{"path": "a.txt"}')` returns a `string` and raises `EPasClawTool` on failure.
 
 ```python
 issues = json.loads(tool("github__list_issues", {"repo": "a/b", "state": "open"}))

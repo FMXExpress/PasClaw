@@ -636,7 +636,7 @@ begin
     { execute_code.default_lang: in a Python or JavaScript script `tool` is
       a function of (name, args), and that is what the model will write. }
     Eff := EffectiveCodeLang(Note);
-    if (Eff = 'python') or (Eff = 'node') then
+    if not IsShellCodeLang(Eff) then
     begin
       Sb.Append('execute_code runs ' + Eff + ' here by default, where it is ');
       Sb.AppendLine(CodeLangToolCall(Eff) + '.');

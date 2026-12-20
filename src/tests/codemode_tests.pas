@@ -546,11 +546,44 @@ begin
       AssertContains(Out_, 'GOT echo:{ "repo" : "c" }', 'node reaches the tool');
       AssertContains(Out_, 'THREW true', 'a failed call throws');
     end;
+    if CodeLangAvailable('php') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"php","code":"' + JsonEscape(
+        'echo "GOT ", tool("gh__list", ["repo" => "p/q"]), "\n";' + #10 +
+        'echo "STR ", tool("fs_read", ''{"path": "y"}''), "\n";' + #10 +
+        'echo "EMPTY ", tool("fs_read", []), "\n";' + #10 +
+        'echo "CAT ", str_contains(tool("--catalog", "gh"), "gh__get") ? "yes" : "no", "\n";' + #10 +
+        'try { tool("no_such_tool"); } catch (RuntimeException $e) { echo "THREW ", str_contains($e->getMessage(), "no_such_tool") ? "yes" : "no", "\n"; }' + #10) +
+        '"}', Err);
+      AssertEqStr(Err, '', 'the php script ran');
+      AssertContains(Out_, 'GOT echo:{ "repo" : "p/q" }', 'php reaches the tool: ' + Out_);
+      AssertContains(Out_, 'STR echo:{ "path" : "y" }', 'a JSON string goes as it is');
+      AssertContains(Out_, 'EMPTY echo:{}', 'an empty array goes as {}');
+      AssertContains(Out_, 'CAT yes', 'the catalog');
+      AssertContains(Out_, 'THREW yes', 'a failed call throws');
+    end
+    else
+      WriteLn('  skip: no php here');
+    if CodeLangAvailable('pascal') then
+    begin
+      Out_ := Reg.RunTool('execute_code', '{"lang":"pascal","code":"' + JsonEscape(
+        'WriteLn(''GOT '', tool(''gh__list'', ''{"repo": "pas"}''));' + #10 +
+        'WriteLn(''CAT '', Pos(''gh__get'', tool(''--catalog'', ''gh'')) > 0);' + #10 +
+        'try' + #10 + '  tool(''no_such_tool'');' + #10 +
+        'except' + #10 + '  on E: EPasClawTool do WriteLn(''RAISED '', Pos(''no_such_tool'', E.Message) > 0);' + #10 +
+        'end;' + #10) + '"}', Err);
+      AssertEqStr(Err, '', 'the pascal script ran');
+      AssertContains(Out_, 'GOT echo:{ "repo" : "pas" }', 'pascal reaches the tool: ' + Out_);
+      AssertContains(Out_, 'CAT TRUE', 'the catalog');
+      AssertContains(Out_, 'RAISED TRUE', 'a failed call raises');
+    end
+    else
+      WriteLn('  skip: no instantfpc here');
   finally
     ExecuteCodeToolBin := '';
     Reg.Free;
   end;
-  WriteLn('  ok: tool() from Python and JavaScript calls back into the registry');
+  WriteLn('  ok: tool() from Python, JavaScript, PHP and Pascal calls back into the registry');
 end;
 
 begin

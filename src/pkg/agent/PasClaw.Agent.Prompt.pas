@@ -352,7 +352,7 @@ var
 begin
   Result := '';
   Eff := EffectiveCodeLang(Note);
-  if (Eff <> 'python') and (Eff <> 'node') then Exit;
+  if IsShellCodeLang(Eff) then Exit;
   Result := ' execute_code runs ' + Eff + ' here when no `lang` is given (the ' +
     'operator''s choice): write it in that language, and call tools from it as ' +
     CodeLangToolCall(Eff) + '.';

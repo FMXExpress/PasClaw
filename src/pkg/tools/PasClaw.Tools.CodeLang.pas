@@ -11,6 +11,8 @@
     bash        bash
     powershell  pwsh, else Windows PowerShell 5.1
     node        node
+    php         php (php.exe)
+    pascal      instantfpc, which needs fpc (Free Pascal) on PATH too
 
   One setting, read in one place, so the tool's description, the run
   itself, the code-mode hints in the system prompt, the doctor check and
@@ -36,18 +38,20 @@ uses
 
 const
   { What the setting accepts, in the order the Settings pages list them. }
-  CodeLangChoices: array[0..4] of string =
-    ('auto', 'python', 'bash', 'powershell', 'node');
+  CodeLangChoices: array[0..6] of string =
+    ('auto', 'python', 'bash', 'powershell', 'node', 'php', 'pascal');
 
 var
   (* Where interpreters are looked for: '' is $PATH. A test points it at an
      empty directory to see the "not installed" fallback. *)
   CodeLangSearchPath: string = '';
 
-(* Canonical name for a language word: auto, python, bash, powershell or
-   node. '' and 'auto' are 'auto'; the aliases a model or an operator
-   writes (sh, pwsh, ps, py, python3, js, javascript, nodejs) map to their
-   language. Anything else is ''. *)
+(* Canonical name for a language word: auto, python, bash, powershell,
+   node, php or pascal. '' and 'auto' are 'auto'; the aliases a model or an
+   operator writes (sh, pwsh, ps, py, python3, js, javascript, nodejs,
+   instantfpc, ifpc, fpc, pas) map to their language. Anything else is ''. *)
+{ True for bash and powershell: the languages whose body is shell. }
+function IsShellCodeLang(const Lang: string): Boolean;
 function NormalizeCodeLang(const S: string): string;
 
 { The configured default, canonical ('auto' when unset or unknown). }
@@ -112,7 +116,15 @@ begin
   if (L = 'powershell') or (L = 'pwsh') or (L = 'ps') then Exit('powershell');
   if (L = 'python') or (L = 'python3') or (L = 'py') then Exit('python');
   if (L = 'node') or (L = 'nodejs') or (L = 'js') or (L = 'javascript') then Exit('node');
+  if L = 'php' then Exit('php');
+  if (L = 'pascal') or (L = 'instantfpc') or (L = 'ifpc') or (L = 'fpc') or
+     (L = 'pas') or (L = 'freepascal') then Exit('pascal');
   Result := '';
+end;
+
+function IsShellCodeLang(const Lang: string): Boolean;
+begin
+  Result := (Lang = 'bash') or (Lang = 'powershell');
 end;
 
 procedure SetExecuteCodeDefaultLang(const Lang: string);
@@ -189,8 +201,12 @@ begin
     else if L = 'bash' then Put('bash')
     else
     begin
-      { node and PowerShell: not in the backend's stock Linux image }
-      if L = 'node' then Put('node') else Put('pwsh');
+      { node, php, instantfpc and PowerShell: not in the backend's stock
+        Linux image }
+      if L = 'node' then Put('node')
+      else if L = 'php' then Put('php')
+      else if L = 'pascal' then Put('instantfpc')
+      else Put('pwsh');
       Result := False;
     end;
     Exit;
@@ -235,6 +251,17 @@ begin
     Put('node');
     Result := OnPath('node');
   end
+  else if L = 'php' then
+  begin
+    Put('php');
+    Result := OnPath('php');
+  end
+  else if L = 'pascal' then
+  begin
+    { instantfpc compiles with the fpc it finds on PATH: both or neither }
+    Put('instantfpc');
+    Result := OnPath('instantfpc') and OnPath('fpc');
+  end
   else
     Result := False;
 end;
@@ -265,6 +292,8 @@ begin
   if L = 'python' then Result := 'Python'
   else if L = 'powershell' then Result := 'PowerShell'
   else if L = 'node' then Result := 'JavaScript (node)'
+  else if L = 'php' then Result := 'PHP'
+  else if L = 'pascal' then Result := 'Pascal (instantfpc and fpc)'
   else Result := L;
 end;
 
@@ -311,6 +340,10 @@ function CodeLangToolCall(const Lang: string): string;
 begin
   if (Lang = 'python') or (Lang = 'node') then
     Result := '`tool("<name>", {...})` (returns the result text)'
+  else if Lang = 'php' then
+    Result := '`tool(''<name>'', [...])` (an array or a JSON string; returns the result text)'
+  else if Lang = 'pascal' then
+    Result := '`tool(''<name>'', ''<json>'')` (returns the result as a string)'
   else
     Result := '`tool <name> ''<json-args>''`';
 end;

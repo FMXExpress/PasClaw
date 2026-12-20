@@ -170,14 +170,17 @@ function ResolvePowerShellExe: string;
    cmd.exe bug without spawning anything. *)
 function ArgvNeedsQuoting(const Arg: string): Boolean;
 
-(* 'Python' or 'JavaScript' when Code is plainly that language and not a
-   shell script; '' otherwise. A model used to execute_code being Python
+(* 'Python', 'JavaScript', 'PHP' or 'Pascal' when Code is plainly that
+   language and not a shell script; '' otherwise. Asked only when the
+   default language is a shell. A model used to execute_code being Python
    (picoclaw's is) sends Python with no "lang": bash cannot run it, and the
    shell denylist read the script's text as commands first -- a Python
    `del`, or the `${` of a JavaScript template literal inside an HTML
    string, came back as a forbidden command, which says nothing about the
    real mistake. Read the first lines that are not blank or comments. *)
 function ForeignScriptLanguage(const Code: string): string;
+{ The execute_code language for one of those names; '' for another. }
+function ForeignCodeLang(const Foreign: string): string;
 
 (* The tool handler itself. Exposed (rather than only registered)
    so a regression test can drive it without standing up a full
@@ -242,6 +245,21 @@ begin
   GExecuteCodeRunHook := Hook;
 end;
 
+{ The copies instantfpc made of ScriptPath in its cache: <name>.pas and the
+  binary <name> (<name>.exe), plus fpc's .o next to them. }
+procedure RemovePascalCacheCopies(const ScriptPath: string);
+var
+  Base, Dir: string;
+begin
+  Dir := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'instantfpc'));
+  Base := ChangeFileExt(ExtractFileName(ScriptPath), '');
+  if Base = '' then Exit;
+  DeleteFile(JoinPath(Dir, Base + '.pas'));
+  DeleteFile(JoinPath(Dir, Base));
+  DeleteFile(JoinPath(Dir, Base + '.exe'));
+  DeleteFile(JoinPath(Dir, Base + '.o'));
+end;
+
 destructor TExecuteCodeRun.Destroy;
 begin
   { The server first: its info file goes and its port is released, so a
@@ -251,6 +269,10 @@ begin
   FEnv.Free;
   if (FScriptPath <> '') and FileExists(FScriptPath) then
     DeleteFile(FScriptPath);
+  { instantfpc keeps a copy of a Pascal script and its binary in the
+    cache, by the script's name: one per run, so they go with it. }
+  if (Lang = 'pascal') and (FScriptPath <> '') then
+    RemovePascalCacheCopies(FScriptPath);
   inherited;
 end;
 
@@ -370,6 +392,17 @@ begin
   {$ENDIF}
 end;
 
+{ instantfpc's cache and the pasclaw_tool unit, under $PASCLAW_HOME/tmp. }
+function PascalCacheDir: string;
+begin
+  Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'instantfpc'));
+end;
+
+function PascalUnitDir: string;
+begin
+  Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'pascal'));
+end;
+
 function BuildExecuteCodeArgv(const Lang, ScriptPath: string;
                               out Argv: TStringArray): Boolean;
 var
@@ -436,6 +469,27 @@ begin
     Argv[1] := ScriptPath;
     Exit(True);
   end;
+  if Lang = 'php' then
+  begin
+    SetLength(Argv, 3);
+    Argv[0] := 'php';
+    Argv[1] := '-f';
+    Argv[2] := ScriptPath;
+    Exit(True);
+  end;
+  if Lang = 'pascal' then
+  begin
+    { instantfpc compiles the script with fpc into its cache, then runs
+      it. The cache under PasClaw's tmp, not ~/.cache; the unit holding
+      `tool` is loaded into every script (-Fa) from where it is written. }
+    SetLength(Argv, 5);
+    Argv[0] := 'instantfpc';
+    Argv[1] := '--set-cache=' + PascalCacheDir;
+    Argv[2] := '-Fu' + PascalUnitDir;
+    Argv[3] := '-Fapasclaw_tool';
+    Argv[4] := ScriptPath;
+    Exit(True);
+  end;
   Result := False;
 end;
 
@@ -444,6 +498,8 @@ begin
   if Lang = 'powershell' then Result := '.ps1'
   else if Lang = 'python' then Result := '.py'
   else if Lang = 'node' then Result := '.js'
+  else if Lang = 'php' then Result := '.php'
+  else if Lang = 'pascal' then Result := '.pas'
   else Result := '.sh';
 end;
 
@@ -513,6 +569,23 @@ begin
       'encoding: ''utf8''}); if (r.error) throw r.error; ' +
       'if (r.status !== 0) throw new Error(''tool '' + name + '': '' + (r.stderr || r.stdout).trim()); ' +
       'return r.stdout.replace(/\n$/, ''''); }'
+  else if Lang = 'php' then
+    (* PHP's: proc_open with an argument array (no shell, PHP 7.4+), the JSON
+       on stdin; an array or object is encoded (an empty one as {}), a string
+       goes as it is. Returns the result text, throws RuntimeException when
+       the tool fails. One line, like the others. *)
+    Result :=
+      'function tool($name, $args = null) { $b = getenv(''PASCLAW_BIN'') ?: ''pasclaw''; $c = $name === ''--catalog''; ' +
+      '$cmd = array_merge([$b, ''__tool'', $name], $c ? ($args ? [$args] : []) : [''--args-stdin'']); ' +
+      '$p = proc_open($cmd, [0 => [''pipe'', ''r''], 1 => [''pipe'', ''w''], 2 => [''pipe'', ''w'']], $pipes); ' +
+      'if (!is_resource($p)) { throw new RuntimeException("tool $name: could not start $b"); } ' +
+      'fwrite($pipes[0], $c ? '''' : (is_string($args) ? $args : json_encode(($args === null || $args === []) ? new stdClass() : $args))); ' +
+      'fclose($pipes[0]); $out = stream_get_contents($pipes[1]); $err = stream_get_contents($pipes[2]); fclose($pipes[1]); fclose($pipes[2]); ' +
+      'if (proc_close($p) !== 0) { throw new RuntimeException("tool $name: " . trim($err !== '''' ? $err : $out)); } ' +
+      'return rtrim($out, "\n"); }'
+  else if Lang = 'pascal' then
+    { Pascal's is a unit (pasclaw_tool), not a line: PreparePascal }
+    Result := ''
   else if (Lang = 'powershell') or (Lang = 'pwsh') then
     Result := 'function tool { $b = $env:PASCLAW_BIN; if (-not $b) { $b = ''pasclaw'' }; ' +
       'if ($args.Count -eq 2 -and $args[0] -ne ''--catalog'' -and -not ([string]$args[1]).StartsWith(''@'')) { ' +
@@ -526,27 +599,316 @@ begin
     Result := 'tool() { local b="$PASCLAW_BIN"; [ -n "$b" ] || b=pasclaw; "$b" __tool "$@"; }';
 end;
 
-function PrepareScriptBody(const Lang, Code: string): string;
+function StartsText_(const S, P: string): Boolean;
+begin
+  Result := SameText(Copy(S, 1, Length(P)), P);
+end;
+
+(* Where the Python helper goes: after every `from __future__` import, each
+   read to the end of its statement -- a parenthesised name list over
+   several lines, a backslash continuation (Codex P2 on #763: it went in
+   after the statement's first line, inside the parentheses) -- and after a
+   module docstring or comments before them; with no future import, after a
+   shebang and an encoding line, which must stay on lines 1-2. *)
+function PythonHelperIndex(Lines: TStringList): Integer;
+var
+  i, j, Depth: Integer;
+  T, Q, Rest: string;
+  Cont: Boolean;
+begin
+  i := 0;
+  while (i < Lines.Count) and (i < 2) and (Copy(TrimLeft(Lines[i]), 1, 1) = '#') do Inc(i);
+  Result := i;
+  while i < Lines.Count do
+  begin
+    T := Trim(Lines[i]);
+    if (T = '') or (T[1] = '#') then begin Inc(i); Continue; end;
+    { a docstring: an optional r/u/b prefix, then three quotes }
+    Rest := T;
+    if (Rest <> '') and CharInSet(Rest[1], ['r', 'R', 'u', 'U', 'b', 'B']) then Delete(Rest, 1, 1);
+    Q := Copy(Rest, 1, 3);
+    if (Q = '"""') or (Q = '''''''') then
+    begin
+      Delete(Rest, 1, 3);
+      if Pos(Q, Rest) = 0 then
+      begin
+        Inc(i);
+        while (i < Lines.Count) and (Pos(Q, Lines[i]) = 0) do Inc(i);
+      end;
+      Inc(i);
+      Continue;
+    end;
+    if Copy(T, 1, 15) <> 'from __future__' then Break;
+    Depth := 0;
+    repeat
+      T := Lines[i];
+      Cont := False;
+      for j := 1 to Length(T) do
+      begin
+        if T[j] = '#' then Break;
+        if T[j] = '(' then Inc(Depth)
+        else if T[j] = ')' then Dec(Depth);
+      end;
+      j := Pos('#', T);
+      if j > 0 then T := Copy(T, 1, j - 1);
+      T := TrimRight(T);
+      Cont := (Depth > 0) or ((T <> '') and (T[Length(T)] = '\'));
+      Inc(i);
+    until (not Cont) or (i >= Lines.Count);
+    Result := i;
+  end;
+end;
+
+(* PHP: the code needs its opening tag, added when it has none; the helper
+   goes on the line after it, or after a `declare(...);` that follows it --
+   which must be the file's first statement -- read to its `;` across
+   lines. A shebang stays on line 1. *)
+function PreparePhp(const Code: string): string;
 var
   Lines: TStringList;
-  i, After: Integer;
+  i, Tag, j, Depth: Integer;
+  T: string;
+  Done: Boolean;
 begin
-  Result := ScriptPrologue(Lang) + #10 + Code;
-  if (Lang <> 'python') or (Pos('from __future__', Code) = 0) then Exit;
-  { A `from __future__` import has to come before any other statement, so
-    the prologue goes after the last one instead of on line 1. }
   Lines := TStringList.Create;
   try
     Lines.Text := Code;
-    After := -1;
-    for i := 0 to Lines.Count - 1 do
-      if Copy(TrimLeft(Lines[i]), 1, 15) = 'from __future__' then After := i;
-    if After < 0 then Exit;
-    Lines.Insert(After + 1, ScriptPrologue(Lang));
+    i := 0;
+    if (Lines.Count > 0) and (Copy(Lines[0], 1, 2) = '#!') then i := 1;
+    while (i < Lines.Count) and (Trim(Lines[i]) = '') do Inc(i);
+    if (i < Lines.Count) and StartsText_(TrimLeft(Lines[i]), '<?php') then
+      Tag := i
+    else
+    begin
+      if i >= Lines.Count then i := Lines.Count;
+      Lines.Insert(i, '<?php');
+      Tag := i;
+    end;
+    { after the tag: blank lines and line comments, then maybe declare }
+    T := Trim(Copy(TrimLeft(Lines[Tag]), 6, MaxInt));
+    i := Tag;
+    if T = '' then
+    begin
+      j := Tag + 1;
+      while (j < Lines.Count) and ((Trim(Lines[j]) = '') or
+            (Copy(Trim(Lines[j]), 1, 2) = '//') or (Copy(Trim(Lines[j]), 1, 1) = '#')) do Inc(j);
+      if (j < Lines.Count) then T := Trim(Lines[j]);
+      if StartsText_(T, 'declare') then i := j;
+    end;
+    if StartsText_(T, 'declare') then
+    begin
+      Depth := 0;
+      Done := False;
+      while (i < Lines.Count) and not Done do
+      begin
+        T := Lines[i];
+        if i = Tag then T := Copy(TrimLeft(T), 6, MaxInt);
+        for j := 1 to Length(T) do
+          if T[j] = '(' then Inc(Depth)
+          else if T[j] = ')' then Dec(Depth)
+          else if (T[j] = ';') and (Depth <= 0) then begin Done := True; Break; end;
+        if not Done then Inc(i);
+      end;
+      if not Done then i := Tag;
+    end;
+    Lines.Insert(i + 1, ScriptPrologue('php'));
     Lines.LineBreak := #10;
     Result := Lines.Text;
   finally
     Lines.Free;
+  end;
+end;
+
+(* Pascal through instantfpc: a whole program as it is (with
+   {$mode objfpc}{$H+} first when it names no mode), or statements wrapped
+   in a main block that uses SysUtils and Classes. `tool` comes from the
+   pasclaw_tool unit, loaded with -Fa, so a program must not list it as
+   well (fpc: duplicate identifier) -- taken out of a uses clause here. A
+   shebang line is blanked: the directive goes in front of it. *)
+function PreparePascal(const Code: string): string;
+var
+  Lines: TStringList;
+  i: Integer;
+  T, Body: string;
+  Full: Boolean;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Code;
+    if (Lines.Count > 0) and (Copy(Lines[0], 1, 2) = '#!') then Lines[0] := '';
+    Full := False;
+    for i := 0 to Lines.Count - 1 do
+    begin
+      T := LowerCase(Trim(Lines[i]));
+      if (Copy(T, 1, 8) = 'program ') or (T = 'end.') or
+         ((Length(T) > 4) and (Copy(T, Length(T) - 3, 4) = 'end.') and
+          CharInSet(T[Length(T) - 4], [' ', ';', #9])) then
+        Full := True;
+      { pasclaw_tool comes with -Fa }
+      T := Lines[i];
+      T := StringReplace(T, 'uses pasclaw_tool;', '', [rfIgnoreCase]);
+      T := StringReplace(T, ', pasclaw_tool', '', [rfIgnoreCase]);
+      T := StringReplace(T, ',pasclaw_tool', '', [rfIgnoreCase]);
+      T := StringReplace(T, 'pasclaw_tool, ', '', [rfIgnoreCase]);
+      T := StringReplace(T, 'pasclaw_tool,', '', [rfIgnoreCase]);
+      Lines[i] := T;
+    end;
+    Lines.LineBreak := #10;
+    Body := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+  if Full then
+  begin
+    if Pos('{$mode', LowerCase(Body)) = 0 then
+      Result := '{$mode objfpc}{$H+}' + #10 + Body
+    else
+      Result := Body;
+  end
+  else
+  begin
+    while (Body <> '') and CharInSet(Body[Length(Body)], [#10, #13]) do
+      SetLength(Body, Length(Body) - 1);
+    Result := '{$mode objfpc}{$H+}' + #10 + 'uses SysUtils, Classes;' + #10 + 'begin' + #10 +
+              Body + #10 + 'end.' + #10;
+  end;
+end;
+
+function PrepareScriptBody(const Lang, Code: string): string;
+var
+  Lines: TStringList;
+  At: Integer;
+begin
+  if Lang = 'php' then Exit(PreparePhp(Code));
+  if Lang = 'pascal' then Exit(PreparePascal(Code));
+  Result := ScriptPrologue(Lang) + #10 + Code;
+  if Lang <> 'python' then Exit;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Code;
+    At := PythonHelperIndex(Lines);
+    if At = 0 then Exit;
+    Lines.Insert(At, ScriptPrologue(Lang));
+    Lines.LineBreak := #10;
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function PascalToolUnitSource: string;
+begin
+  Result :=
+    'unit pasclaw_tool;'#10 +
+    '{ execute_code''s `tool` for Pascal scripts: calls one of the agent''s tools'#10 +
+    '  through `pasclaw __tool <name> --args-stdin` and returns its result.'#10 +
+    '  Written by PasClaw; loaded into every Pascal script (-Fa). }'#10 +
+    '{$mode objfpc}{$H+}'#10 +
+    'interface'#10 +
+    'uses SysUtils, Classes, Process;'#10 +
+    'type'#10 +
+    '  EPasClawTool = class(Exception);'#10 +
+    '{ Name: the tool; ArgsJSON: its arguments as a JSON object. Raises'#10 +
+    '  EPasClawTool when the tool fails. tool(''--catalog'', ''<server>'') returns'#10 +
+    '  the code-mode schemas. }'#10 +
+    'function tool(const Name: string; const ArgsJSON: string = ''{}''): string;'#10 +
+    'implementation'#10 +
+    'function tool(const Name: string; const ArgsJSON: string): string;'#10 +
+    'var'#10 +
+    '  P: TProcess;'#10 +
+    '  Bin, Err: string;'#10 +
+    '  Buf: array[0..4095] of Byte;'#10 +
+    '  N: LongInt;'#10 +
+    '  O, E: TMemoryStream;'#10 +
+    '  Busy: Boolean;'#10 +
+    '  procedure Drain;'#10 +
+    '  begin'#10 +
+    '    while P.Output.NumBytesAvailable > 0 do'#10 +
+    '    begin'#10 +
+    '      N := P.Output.Read(Buf, SizeOf(Buf));'#10 +
+    '      if N > 0 then begin O.WriteBuffer(Buf, N); Busy := True; end;'#10 +
+    '    end;'#10 +
+    '    while P.Stderr.NumBytesAvailable > 0 do'#10 +
+    '    begin'#10 +
+    '      N := P.Stderr.Read(Buf, SizeOf(Buf));'#10 +
+    '      if N > 0 then begin E.WriteBuffer(Buf, N); Busy := True; end;'#10 +
+    '    end;'#10 +
+    '  end;'#10 +
+    '  function Text(S: TMemoryStream): string;'#10 +
+    '  begin'#10 +
+    '    SetLength(Result, S.Size);'#10 +
+    '    if S.Size > 0 then Move(S.Memory^, Result[1], S.Size);'#10 +
+    '  end;'#10 +
+    'begin'#10 +
+    '  Bin := GetEnvironmentVariable(''PASCLAW_BIN'');'#10 +
+    '  if Bin = '''' then Bin := ''pasclaw'';'#10 +
+    '  P := TProcess.Create(nil);'#10 +
+    '  O := TMemoryStream.Create;'#10 +
+    '  E := TMemoryStream.Create;'#10 +
+    '  try'#10 +
+    '    P.Executable := Bin;'#10 +
+    '    P.Parameters.Add(''__tool'');'#10 +
+    '    P.Parameters.Add(Name);'#10 +
+    '    if Name = ''--catalog'' then'#10 +
+    '    begin'#10 +
+    '      if (ArgsJSON <> '''') and (ArgsJSON <> ''{}'') then P.Parameters.Add(ArgsJSON);'#10 +
+    '    end'#10 +
+    '    else'#10 +
+    '      P.Parameters.Add(''--args-stdin'');'#10 +
+    '    P.Options := [poUsePipes];'#10 +
+    '    try'#10 +
+    '      P.Execute;'#10 +
+    '    except'#10 +
+    '      on X: Exception do'#10 +
+    '        raise EPasClawTool.Create(''tool '' + Name + '': could not start '' + Bin + '': '' + X.Message);'#10 +
+    '    end;'#10 +
+    '    if (Name <> ''--catalog'') and (ArgsJSON <> '''') then'#10 +
+    '      P.Input.WriteBuffer(ArgsJSON[1], Length(ArgsJSON));'#10 +
+    '    P.CloseInput;'#10 +
+    '    repeat'#10 +
+    '      Busy := False;'#10 +
+    '      Drain;'#10 +
+    '      if not Busy then Sleep(2);'#10 +
+    '    until not P.Running;'#10 +
+    '    Drain;'#10 +
+    '    Result := Text(O);'#10 +
+    '    while (Result <> '''') and (Result[Length(Result)] in [#10, #13]) do'#10 +
+    '      SetLength(Result, Length(Result) - 1);'#10 +
+    '    if P.ExitCode <> 0 then'#10 +
+    '    begin'#10 +
+    '      Err := Trim(Text(E));'#10 +
+    '      if Err = '''' then Err := Result;'#10 +
+    '      raise EPasClawTool.Create(''tool '' + Name + '': '' + Err);'#10 +
+    '    end;'#10 +
+    '  finally'#10 +
+    '    E.Free;'#10 +
+    '    O.Free;'#10 +
+    '    P.Free;'#10 +
+    '  end;'#10 +
+    'end;'#10 +
+    'end.'#10;
+end;
+
+{ Write pasclaw_tool.pas where -Fu points, unless it is there already. }
+function EnsurePascalToolUnit(out ErrMsg: string): Boolean;
+var
+  P, Want: string;
+begin
+  ErrMsg := '';
+  Result := True;
+  Want := PascalToolUnitSource;
+  P := JoinPath(PascalUnitDir, 'pasclaw_tool.pas');
+  try
+    ForceDirectories(PascalUnitDir);
+    ForceDirectories(PascalCacheDir);
+    if FileExists(P) and (ReadFileText(P) = Want) then Exit;
+    WriteFileText(P, Want);
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'execute_code: could not write the Pascal tool unit: ' + E.Message;
+      Result := False;
+    end;
   end;
 end;
 
@@ -622,16 +984,28 @@ function ForeignScriptLanguage(const Code: string): string;
    happens to start with ImageMagick's `import` is left alone. Every test
    is on how a line STARTS: a shell line that writes or greps code
    (echo 'const fs = require("fs");' > app.js) starts with its command,
-   and is the shell's. (Codex P2 on PR #720: require( matched anywhere.) *)
+   and is the shell's. (Codex P2 on PR #720: require( matched anywhere.)
+
+   The two `import`s are told apart: JavaScript's names a module in quotes
+   (`import fs from 'node:fs';`, `import {a} from "x"`, `import './x.js';`),
+   Python's never does (`import os`, `import os.path as p`) -- an ES-module
+   script read as Python was refused under a node default (Codex P2 on
+   #763). PHP opens with its tag; Pascal starts with `program`, `uses`,
+   `begin` or a compiler directive and ends `end.`. *)
 var
   Lines: TStringList;
-  I, Seen, Py, Js: Integer;
-  L: string;
-  FirstPy, FirstJs: Boolean;
+  I, Seen, Py, Js, Pas: Integer;
+  L, LL: string;
+  FirstPy, FirstJs, FirstPas: Boolean;
 
   function StartsWith(const S, P: string): Boolean;
   begin
     Result := Copy(S, 1, Length(P)) = P;
+  end;
+
+  function EndsWith(const S, P: string): Boolean;
+  begin
+    Result := (Length(S) >= Length(P)) and (Copy(S, Length(S) - Length(P) + 1, Length(P)) = P);
   end;
 
   function IsIdentStart(const S: string; At: Integer): Boolean;
@@ -639,11 +1013,24 @@ var
     Result := (At <= Length(S)) and CharInSet(S[At], ['a'..'z', 'A'..'Z', '_']);
   end;
 
+  function HasQuote(const S: string): Boolean;
+  begin
+    Result := (Pos('''', S) > 0) or (Pos('"', S) > 0) or (Pos('`', S) > 0);
+  end;
+
+  function JsImport(const S: string): Boolean;
+  begin
+    Result := StartsWith(S, 'import ') and
+      ((Pos(' from ''', S) + Pos(' from "', S) > 0) or
+       StartsWith(S, 'import ''') or StartsWith(S, 'import "') or
+       StartsWith(S, 'import {') or StartsWith(S, 'import * as '));
+  end;
+
   function PyLine(const S: string): Boolean;
   begin
-    Result := (StartsWith(S, 'import ') and IsIdentStart(S, 8) and (Pos(' -', S) = 0)) or
-              (StartsWith(S, 'from ') and (Pos(' import ', S) > 0) and (Pos('''', S) = 0) and
-               (Pos('"', S) = 0)) or
+    Result := (StartsWith(S, 'import ') and IsIdentStart(S, 8) and (Pos(' -', S) = 0) and
+               not HasQuote(S) and (Pos(';', S) = 0) and (Pos('{', S) = 0)) or
+              (StartsWith(S, 'from ') and (Pos(' import ', S) > 0) and not HasQuote(S)) or
               ((StartsWith(S, 'def ') or StartsWith(S, 'class ')) and
                (S[Length(S)] = ':')) or
               StartsWith(S, 'if __name__') or StartsWith(S, 'print(') or
@@ -656,7 +1043,19 @@ var
                (Pos(' = ', S) > 0)) or
               StartsWith(S, 'console.log(') or StartsWith(S, '''use strict''') or
               StartsWith(S, '"use strict"') or StartsWith(S, 'require(') or
-              (StartsWith(S, 'import ') and (Pos(' from ''', S) + Pos(' from "', S) > 0));
+              JsImport(S);
+  end;
+
+  { S is lower-cased. }
+  function PasLine(const S: string): Boolean;
+  begin
+    Result := (StartsWith(S, 'program ') and EndsWith(S, ';')) or
+              (StartsWith(S, 'uses ') and EndsWith(S, ';')) or
+              (S = 'begin') or (S = 'end.') or (S = 'var') or
+              StartsWith(S, '{$') or
+              StartsWith(S, 'writeln(') or StartsWith(S, 'writeln;') or
+              ((StartsWith(S, 'procedure ') or StartsWith(S, 'function ')) and
+               EndsWith(S, ';') and (Pos('{', S) = 0));
   end;
 
 begin
@@ -664,28 +1063,41 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Text := Code;
-    Seen := 0; Py := 0; Js := 0;
-    FirstPy := False; FirstJs := False;
+    Seen := 0; Py := 0; Js := 0; Pas := 0;
+    FirstPy := False; FirstJs := False; FirstPas := False;
     for I := 0 to Lines.Count - 1 do
     begin
       L := Trim(Lines[I]);
       if L = '' then Continue;
+      LL := LowerCase(L);
       if (Seen = 0) and StartsWith(L, '#!') then
       begin
         if Pos('python', L) > 0 then Exit('Python');
         if Pos('node', L) > 0 then Exit('JavaScript');
+        if Pos('php', L) > 0 then Exit('PHP');
+        if (Pos('instantfpc', L) > 0) or (Pos('ifpc', L) > 0) then Exit('Pascal');
         Exit;   { a shell's own shebang }
       end;
+      if (Seen = 0) and StartsWith(LL, '<?php') then Exit('PHP');
       if StartsWith(L, '#') or StartsWith(L, '//') then Continue;
-      if PyLine(L) then
+      { A Pascal comment line -- a brace comment or a (* *) one -- not a
+        shell brace group, which holds a ';'. }
+      if (StartsWith(L, '{ ') and EndsWith(L, '}') and (Pos(';', L) = 0)) or
+         StartsWith(L, '(*') then Continue;
+      if JsLine(L) then
+      begin
+        Inc(Js);
+        if Seen = 0 then FirstJs := True;
+      end
+      else if PyLine(L) then
       begin
         Inc(Py);
         if Seen = 0 then FirstPy := True;
       end
-      else if JsLine(L) then
+      else if PasLine(LL) then
       begin
-        Inc(Js);
-        if Seen = 0 then FirstJs := True;
+        Inc(Pas);
+        if Seen = 0 then FirstPas := True;
       end;
       Inc(Seen);
       if Seen >= 30 then Break;
@@ -694,7 +1106,17 @@ begin
     Lines.Free;
   end;
   if FirstPy and (Py >= 2) then Result := 'Python'
-  else if FirstJs and (Js >= 2) then Result := 'JavaScript';
+  else if FirstJs and (Js >= 2) then Result := 'JavaScript'
+  else if FirstPas and (Pas >= 2) then Result := 'Pascal';
+end;
+
+function ForeignCodeLang(const Foreign: string): string;
+begin
+  if Foreign = 'Python' then Result := 'python'
+  else if Foreign = 'JavaScript' then Result := 'node'
+  else if Foreign = 'PHP' then Result := 'php'
+  else if Foreign = 'Pascal' then Result := 'pascal'
+  else Result := '';
 end;
 
 function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
@@ -717,7 +1139,7 @@ var
   Lang, Code, ResolvedLang, ScriptPath, RunScriptPath, Reason, WorkDir, Cmd, Out_: string;
   Foreign: string;
   Interp: string;
-  Explicit, FallbackNote: string;
+  Explicit, FallbackNote, FLang, Ext: string;
   Argv: TStringArray;
   ExitCode, i: Integer;
   Server: TToolRPCServer;
@@ -756,42 +1178,47 @@ begin
   { An explicit lang whose interpreter is not here: say so, rather than a
     spawn's "command not found". (bash and powershell keep their own
     failure, as before: a Windows host may have bash only in a backend.) }
-  if ((Explicit = 'python') or (Explicit = 'node')) and not CodeLangAvailable(Explicit) then
+  if (Explicit <> '') and not IsShellCodeLang(Explicit) and not CodeLangAvailable(Explicit) then
   begin
     ErrMsg := 'execute_code: no ' + Explicit + ' interpreter here';
     if Explicit = 'python' then
       ErrMsg := ErrMsg + ' (looked for python3, python' +
-        {$IFDEF MSWINDOWS}' and py -3' +{$ENDIF} ')';
+        {$IFDEF MSWINDOWS}' and py -3' +{$ENDIF} ')'
+    else if Explicit = 'pascal' then
+      ErrMsg := ErrMsg + ' (it needs instantfpc and fpc on PATH)';
     ErrMsg := ErrMsg + '. Languages that run here: ' + AvailableCodeLangs + '.';
     Exit;
   end;
 
-  (* Python or JavaScript sent with no lang, while the default is a shell.
-     When the default IS that language it simply runs. *)
+  (* A program in another language sent with no lang while the default is
+     a SHELL: bash cannot run it, and the shell denylist would read its
+     text as commands. Only then -- under a python, node, php or pascal
+     default the script is that language's, whatever it looks like to a
+     classifier written for shell (Codex P2 on #763: node's ES imports read
+     as Python). *)
   Foreign := '';
-  if Explicit = '' then Foreign := ForeignScriptLanguage(Code);
-  if (Foreign = 'Python') and (ResolvedLang = 'python') then Foreign := '';
-  if (Foreign = 'JavaScript') and (ResolvedLang = 'node') then Foreign := '';
+  if (Explicit = '') and IsShellCodeLang(ResolvedLang) then
+    Foreign := ForeignScriptLanguage(Code);
   if Foreign <> '' then
   begin
-    if Foreign = 'Python' then Interp := 'python3' else Interp := 'node';
+    FLang := ForeignCodeLang(Foreign);
+    if FLang = 'python' then begin Interp := 'python3'; Ext := 'py'; end
+    else if FLang = 'node' then begin Interp := 'node'; Ext := 'js'; end
+    else if FLang = 'php' then begin Interp := 'php'; Ext := 'php'; end
+    else begin Interp := 'instantfpc'; Ext := 'pas'; end;
     ErrMsg := 'execute_code runs ' + ResolvedLang + ' here by default, and this ' +
       'script is ' + Foreign + '. ';
-    if (Foreign = 'Python') and CodeLangAvailable('python') then
-      ErrMsg := ErrMsg + 'To run it as Python, call execute_code again with ' +
-        '"lang":"python". '
-    else if (Foreign = 'JavaScript') and CodeLangAvailable('node') then
-      ErrMsg := ErrMsg + 'To run it as JavaScript, call execute_code again with ' +
-        '"lang":"node". ';
+    if CodeLangAvailable(FLang) then
+      ErrMsg := ErrMsg + 'To run it as ' + Foreign + ', call execute_code again with ' +
+        '"lang":"' + FLang + '". ';
     ErrMsg := ErrMsg + 'To write a file, use ' +
       'write_file; to make an app''s files, project action="app" with ' +
       '"files"; ';
     { Name the interpreter only when it is there: in the Docker image there is
       no python3, and this used to send the model to it anyway. }
-    if ScriptInterpreterKnown(Interp) or not ShellBackendIsLocal then
+    if ScriptInterpreterKnown(Interp) or CodeLangAvailable(FLang) or not ShellBackendIsLocal then
       ErrMsg := ErrMsg + 'to run ' + Foreign + ', write it with write_file and ' +
-        'run it with shell_exec (e.g. ' + Interp + ' script.' +
-        Copy('pyjs', 1 + 2 * Ord(Interp = 'node'), 2) + ').'
+        'run it with shell_exec (e.g. ' + Interp + ' script.' + Ext + ').'
     else
       ErrMsg := ErrMsg + Foreign + ' cannot run here: ' + ScriptInterpretersNote;
     Exit;
@@ -800,13 +1227,15 @@ begin
   begin
     if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;
   end
-  else if (ResolvedLang = 'python') or (ResolvedLang = 'node') then
+  else if not IsShellCodeLang(ResolvedLang) then
   begin
     if not InterpreterScriptAllowed(Code, Reason) then
     begin
       ErrMsg := Reason;
       Exit;
     end;
+    { Pascal scripts reach `tool` through a unit beside them. }
+    if (ResolvedLang = 'pascal') and not EnsurePascalToolUnit(ErrMsg) then Exit;
   end
   else if not ShellAllowed(Code, Reason) then
   begin
@@ -986,7 +1415,7 @@ var
   Example, Eff, Note: string;
 begin
   Eff := EffectiveCodeLang(Note);
-  if (Eff = 'python') or (Eff = 'node') then
+  if not IsShellCodeLang(Eff) then
   begin
     if Eff = 'python' then
       Result := 'Run a multi-line Python 3 script. ' + LangsLine + ' Write Python ' +
@@ -994,12 +1423,27 @@ begin
                 'Inside the script, `tool("<name>", {...})` (defined on line 1; returns ' +
                 'the result text -- json.loads it when it is JSON; raises RuntimeError ' +
                 'when the tool fails)'
-    else
+    else if Eff = 'node' then
       Result := 'Run a multi-line JavaScript (node) script. ' + LangsLine + ' Write ' +
                 'JavaScript itself, not shell (child_process for a command, or ' +
                 '`lang`:"bash"). Inside the script, `tool("<name>", {...})` (defined on ' +
                 'line 1; returns the result text -- JSON.parse it when it is JSON; ' +
-                'throws when the tool fails)';
+                'throws when the tool fails)'
+    else if Eff = 'php' then
+      Result := 'Run a multi-line PHP script (php -f). ' + LangsLine + ' Write PHP ' +
+                'itself, not shell; the opening <?php tag is added when it is missing. ' +
+                'Inside the script, `tool(''<name>'', [...])` (an array or a JSON ' +
+                'string; defined after the tag; returns the result text -- json_decode ' +
+                'it when it is JSON; throws RuntimeException when the tool fails)'
+    else
+      Result := 'Run a Free Pascal script (compiled and run by instantfpc; the first ' +
+                'run of a script compiles it, a few seconds). ' + LangsLine + ' Send ' +
+                'a whole program, or just statements, which run in a main block that ' +
+                'uses SysUtils and Classes (declare variables in a full program). ' +
+                '{$mode objfpc}{$H+} is added when no mode is given. Inside the ' +
+                'script, `tool(''<name>'', ''<json>'')` (from the pasclaw_tool unit, ' +
+                'already loaded -- do not list it in uses; returns the result as a ' +
+                'string; raises EPasClawTool when the tool fails)';
     Result := Result + ' calls any of your tools, including code-mode MCP tools; ' +
               '`tool("--catalog")` or `tool("--catalog", "<server>")` returns their ' +
               'schemas. Chain calls and filter in the script so only the result comes ' +
@@ -1026,7 +1470,7 @@ begin
             'With a shell `lang` the body is shell, not program source: to run ' +
             'Python/Node/etc., ';
   if CodeLangAvailable('python') then
-    Result := Result + 'set `lang` to "python" (or "node"), or ';
+    Result := Result + 'set `lang` to "python" (or another language listed), or ';
   Result := Result +
             'invoke the interpreter from the script -- ' + Example + '. ' +
             ScriptInterpretersNote + ' Good for loops, ' +
@@ -1038,7 +1482,8 @@ begin
             '(JSON in single quotes, no backslashes; ' +
             'a shell function defined on line 1) calls any of your tools, ' +
             'including code-mode MCP tools; `tool --catalog [server]` prints ' +
-            'their schemas (in Python or JavaScript: `tool("<name>", {...})`). ' +
+            'their schemas (in Python, JavaScript, PHP or Pascal: a `tool(name, args)` ' +
+            'function). ' +
             'Chain calls and filter in the script so only the ' +
             'result comes back.';
 end;
@@ -1052,7 +1497,7 @@ begin
   { Every language that runs here, plus the shells' aliases as before. }
   Enum := '"bash","sh","powershell","pwsh"';
   for i := 1 to High(CodeLangChoices) do
-    if ((CodeLangChoices[i] = 'python') or (CodeLangChoices[i] = 'node')) and
+    if not IsShellCodeLang(CodeLangChoices[i]) and
        ((CodeLangChoices[i] = Eff) or CodeLangAvailable(CodeLangChoices[i])) then
       Enum := Enum + ',"' + CodeLangChoices[i] + '"';
   Result :=

@@ -14,6 +14,8 @@ what the model is told. Checked:
   - PUT /v1/config to bash, no restart: the next turn's description says
     bash, and the same Python is refused with the way to run it
     ("lang":"python"); a word that is not a language is a 400;
+  - PUT to php, then pascal: a PHP script and a Pascal program with no lang
+    run as the new default and call read_file back through `tool`;
   - GET /v1/doctor carries the code check.
 
 Skips (passes) when there is no python3 on PATH.
@@ -43,6 +45,15 @@ SCRIPTS = {
     "callback": ("import json\nimport sys\n"
                  "text = tool('read_file', {'path': 'note.txt'})\n"
                  "print('CALLBACK', 'hello from the workspace' in text)\n"),
+    "php": ("<?php\ndeclare(strict_types=1);\n"
+            "$t = tool('read_file', ['path' => 'note.txt']);\n"
+            "echo 'PHP ', str_contains($t, 'hello from the workspace') ? 'yes' : 'no', \"\\n\";\n"),
+    "pascal": ("program readnote;\n"
+               "var t: string;\n"
+               "begin\n"
+               "  t := tool('read_file', '{\"path\": \"note.txt\"}');\n"
+               "  WriteLn('PAS ', Pos('hello from the workspace', t) > 0);\n"
+               "end.\n"),
 }
 
 
@@ -207,6 +218,23 @@ def main():
         if "this script is Python" not in res or '"lang":"python"' not in res:
             fail("default bash: Python with no lang should be refused with the way to run it, got %r" % res[:400])
         print("  ok: PUT /v1/config to bash applies live: description says bash, Python is pointed at lang python")
+
+        for lang, key, want in (("php", "php", "PHP yes"), ("pascal", "pascal", "PAS TRUE")):
+            st, j = api("GET", "/v1/execute-code/langs")
+            row = [l for l in j.get("langs", []) if l.get("id") == lang]
+            if not row or not row[0].get("available"):
+                print("  skip: %s is not installed here" % lang)
+                continue
+            st, j = set_lang(lang)
+            if st != 200:
+                fail("PUT %s answered %d %r" % (lang, st, j))
+            desc, res = turn(key)
+            if "runs as " + lang not in desc:
+                fail("default %s: the description should say so, got %r" % (lang, desc[:300]))
+            if "exit=0" not in res or want not in res:
+                fail("default %s: the script should run and call read_file back, got %r" % (lang, res[:500]))
+            print("  ok: default %s (live): a %s script with no lang runs and calls tool('read_file')" % (lang, lang))
+        set_lang("bash")
 
         st, j = api("GET", "/v1/doctor")
         checks = {c.get("name"): c for c in j.get("checks", [])}

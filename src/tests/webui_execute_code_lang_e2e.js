@@ -78,13 +78,13 @@ function freePort() {
     if ((await row.locator(".set-key").textContent()) !== P) fail("the row's key");
     const sel = row.locator("select");
     const opts = await sel.locator("option").evaluateAll(os => os.map(o => o.value));
-    if (JSON.stringify(opts) !== JSON.stringify(["auto", "python", "bash", "powershell", "node"])) fail("choices: " + opts);
+    if (JSON.stringify(opts) !== JSON.stringify(["auto", "python", "bash", "powershell", "node", "php", "pascal"])) fail("choices: " + opts);
     if ((await sel.inputValue()) !== "auto") fail("should start at auto, got " + await sel.inputValue());
     await until(async () => /Automatic is (bash|powershell)\. Installed: /.test(await row.locator(".set-langs").textContent()),
                 "the status line under the select");
     const line = await row.locator(".set-langs").textContent();
     if (havePython && !/python \(python3?\)|python(,|\.)/.test(line)) fail("python should be listed as installed: " + line);
-    ok("the row, its five choices and the line under it: " + line);
+    ok("the row, its seven choices and the line under it: " + line);
 
     if (!havePython) { console.log("  skip: no python here for the save half"); }
     else {
@@ -111,6 +111,20 @@ function freePort() {
       if (disk2.execute_code) fail("auto should leave no execute_code key: " + JSON.stringify(disk2.execute_code));
       if (!/SHELL script/.test(await execDesc())) fail("back to a shell description");
       ok("back to Automatic: the key leaves config.json, the description is the shell one again");
+      const langs2 = await (await fetch(base + "/v1/execute-code/langs")).json();
+      for (const id of ["php", "pascal"]) {
+        const l = (langs2.langs || []).find(x => x.id === id);
+        if (!l) fail("langs should list " + id);
+        if (!l.available) { console.log("  skip: " + id + " is not installed here"); continue; }
+        await sel.selectOption(id);
+        const n = puts.length;
+        await page.click("#config-save");
+        await until(() => puts.length === n + 1, "the " + id + " PUT");
+        await until(async () => /^Saved\./.test(await status()), "saved " + id);
+        if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).execute_code.default_lang !== id) fail("disk: " + id);
+        if (!new RegExp("runs as " + id).test(await execDesc())) fail(id + ": the description should say so");
+        ok(id + " saved: on disk, and execute_code's description says it");
+      }
     }
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_execute_code_lang_e2e: OK");

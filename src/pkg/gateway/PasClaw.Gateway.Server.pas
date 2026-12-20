@@ -6478,7 +6478,7 @@ begin
       if NormalizeCodeLang(AskText) = '' then
       begin
         WriteJSON(AResp, 400, '{"error":"invalid config: execute_code.default_lang must be ' +
-          'auto, python, bash, powershell or node (got \"' + JsonEscape(AskText) + '\")"}');
+          'auto, python, bash, powershell, node, php or pascal (got \"' + JsonEscape(AskText) + '\")"}');
         Exit;
       end;
     finally

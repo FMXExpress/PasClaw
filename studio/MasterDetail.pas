@@ -1883,9 +1883,10 @@ const
     False, False, True, True, True, True, False, False, False, False);
   { Settings > Tools & safety > Code: execute_code.default_lang, in the
     order of its drop-down }
-  TS_CODE_LANGS: array[0..4] of string = ('auto', 'python', 'bash', 'powershell', 'node');
-  TS_CODE_LANG_LABELS: array[0..4] of string = ('Automatic', 'Python', 'bash',
-    'PowerShell', 'JavaScript (node)');
+  TS_CODE_LANGS: array[0..6] of string = ('auto', 'python', 'bash', 'powershell', 'node',
+    'php', 'pascal');
+  TS_CODE_LANG_LABELS: array[0..6] of string = ('Automatic', 'Python', 'bash',
+    'PowerShell', 'JavaScript (node)', 'PHP', 'Pascal (instantfpc)');
   TS_LABELS: array[0..TS_SWITCH_COUNT - 1] of string = (
     'See the screen: screenshots of this computer and its window list',
     'Use the mouse and keyboard on it (asks you first each time)',
