@@ -31,7 +31,7 @@ end;
 procedure RunChecks;
 var
   Args: TStrings;
-  Output: string;
+  Output, Marker: string;
   Code: Integer;
   StartT: TDateTime;
   Elapsed: Int64;
@@ -77,6 +77,60 @@ begin
   end;
   if (Code <> 0) or (Trim(Output) <> 'ok') then
     Fail_('TimeoutMs=0 path regressed: code=' + IntToStr(Code) + ' out=' + Output);
+
+  (* 4. Output over the cap: the child runs to its end with its own exit
+        code, the rest is dropped and the output says so. It was killed at
+        the cap and reported 124 with no note. (The Docker backend's
+        commands come through here.) *)
+  Marker := IncludeTrailingPathDelimiter(GetTempDir) +
+            'pasclaw-argv-cap-' + IntToStr(CurrentPid) + '.txt';
+  if FileExists(Marker) then DeleteFile(Marker);
+  Args := TStringList.Create;
+  try
+    Args.Add('-c');
+    Args.Add('seq 1 300000; echo done > "' + Marker + '"; exit 7');
+    Code := RunArgvCapture('/bin/sh', Args, '', Output, 20000);
+  finally
+    Args.Free;
+  end;
+  if Code <> 7 then Fail_(Format('over the cap: want the child''s own exit 7, got %d', [Code]));
+  if not FileExists(Marker) then Fail_('over the cap: the step after the big print did not run');
+  DeleteFile(Marker);
+  if Pos('output truncated: only the first ' + IntToStr(OneShotMaxBytes) + ' of 1988895 bytes',
+         Copy(Output, Length(Output) - 400, 401)) = 0 then
+    Fail_('over the cap: no truncation note at the end: ' + Copy(Output, Length(Output) - 200, 201));
+  if Length(Output) > OneShotMaxBytes + 1024 then
+    Fail_('over the cap: kept more than 1 MiB: ' + IntToStr(Length(Output)));
+
+  { 5. A flood that never ends is stopped at the hard limit: 124 and a note. }
+  Args := TStringList.Create;
+  try
+    Args.Add('-c');
+    Args.Add('yes flood');
+    Code := RunArgvCapture('/bin/sh', Args, '', Output, 60000);
+  finally
+    Args.Free;
+  end;
+  if Code <> OneShotStoppedExitCode then
+    Fail_(Format('endless output: want 124, got %d', [Code]));
+  if Pos('stopped: the command printed more than', Copy(Output, Length(Output) - 400, 401)) = 0 then
+    Fail_('endless output: no stopped note');
+  if Pos('timed out', Output) > 0 then Fail_('endless output: stopped by the byte limit, not the clock');
+
+  { 6. stdin is closed: a child that reads it gets end-of-file at once. }
+  Args := TStringList.Create;
+  try
+    Args.Add('-c');
+    Args.Add('cat; echo after-cat');
+    StartT := Now;
+    Code := RunArgvCapture('/bin/sh', Args, '', Output, 5000);
+    Elapsed := ElapsedMs(StartT);
+  finally
+    Args.Free;
+  end;
+  if (Code <> 0) or (Pos('after-cat', Output) = 0) then
+    Fail_('stdin: cat should end at once: code=' + IntToStr(Code) + ' out=' + Output);
+  if Elapsed > 3000 then Fail_(Format('stdin: cat waited %d ms', [Elapsed]));
 end;
 {$ENDIF}
 

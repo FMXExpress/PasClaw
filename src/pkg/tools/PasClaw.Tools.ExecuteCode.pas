@@ -141,10 +141,29 @@ var
    `-ExecutionPolicy Bypass -File <script>` so a stock Windows box
    doesn't refuse to run an unsigned script. Exposed so tests can
    pin the invocation contract without needing to spawn anything. *)
-(* The one-line `tool` function every script starts with, and the body it
-  is prepended to: a shell function in bash and PowerShell, a function of
-  (name, args) in Python and JavaScript. Pure; exposed for tests. *)
+(* The one-line `tool` function every script gets: a shell function in bash
+  and PowerShell, a function of (name, args) in Python, JavaScript and PHP.
+  Pure; exposed for tests.
+
+  PrepareScriptBody puts it where it does not move the script's lines, so
+  an error names the line the model wrote (it was a line of its own, line
+  1, and every number was one too high):
+    bash, PowerShell  in front of the script's first line, on that line
+    JavaScript, PHP   after the script's last line (a function declaration
+                      is hoisted), left out when the script declares its
+                      own `tool`; PHP's opening tag, when it has to be
+                      added, goes in front of the first line
+    Pascal            the mode directive and the main block's `begin` go
+                      in front of the first line (`tool` is a unit)
+    Python            not in the script at all: PythonRunnerSource runs it
+  A `#!` line stays alone on line 1. *)
 function ScriptPrologue(const Lang: string): string;
+(* The file a Python script is run through (python <runner> <script>): it
+   defines `tool`, then compiles and runs the script as __main__ under its
+   own file name, so a traceback shows the script's lines and nothing of
+   the runner. PythonRunnerPath: where it is, beside ScriptPath. *)
+function PythonRunnerSource: string;
+function PythonRunnerPath(const ScriptPath: string): string;
 (* What a script ends with: '' but for PowerShell. A PowerShell script
    carries on past an error that does not stop it -- a cmdlet's error
    (Get-Content of a missing file), a .NET method's exception outside a
@@ -211,8 +230,22 @@ function ForeignCodeLang(const Foreign: string): string;
    sed, awk, ...) for bash; a command both shells have (echo, ls, cd, cat,
    tool, ...) for ShellAutoCodeLang. Any line that reads as Python (an
    import, def, class, print(, x = ..., a line ending in ':') and it is
-   ''. Pure; exposed for tests. *)
+   '' -- unless the script's first statement is `set -e` / `set -euo
+   pipefail` / `set -o ...`, which only a shell script starts with and
+   which decides it at once (the lines of an awk program further down
+   read as Python assignments). A command with arguments piped into a
+   Unix filter (`sort -t, f | head -3`) is bash too. Pure; exposed for
+   tests. *)
 function ShellScriptLanguage(const Code: string): string;
+
+(* The note for a script sent with NO `lang` that the language it was run
+   as could not even parse -- most often a shell script run as Python under
+   Automatic, which came back as a bare SyntaxError (or, for a line like
+   `sort -t, f | head`, which is a legal Python expression, a NameError for
+   its command word). '' when Output does not look like that. RanAs is the
+   language it ran as, Why how that was chosen, Others what else runs here.
+   Pure; exposed for tests. *)
+function WrongLanguageNote(const RanAs, Why, Code, Output, Others: string): string;
 
 (* The tool handler itself. Exposed (rather than only registered)
    so a regression test can drive it without standing up a full
@@ -486,12 +519,14 @@ begin
       page, and the model's text is UTF-8; -u: unbuffered, so print()
       and a traceback come back in the order they happened. }
     CodeLangCommand('python', Words);
-    SetLength(Argv, Length(Words) + 4);
+    SetLength(Argv, Length(Words) + 5);
     for i := 0 to High(Words) do Argv[i] := Words[i];
     Argv[Length(Words)]     := '-X';
     Argv[Length(Words) + 1] := 'utf8';
     Argv[Length(Words) + 2] := '-u';
-    Argv[Length(Words) + 3] := ScriptPath;
+    { The runner, then the script it runs: see PythonRunnerSource. }
+    Argv[Length(Words) + 3] := PythonRunnerPath(ScriptPath);
+    Argv[Length(Words) + 4] := ScriptPath;
     Exit(True);
   end;
   if Lang = 'node' then
@@ -568,15 +603,15 @@ function ScriptPrologue(const Lang: string): string;
    __tool`, so a model writes `tool github__list_issues '<json>' | jq ...`
    instead of spelling the binary and the subcommand. $PASCLAW_BIN is the
    running executable (set in the script's env by Tool_ExecuteCodeImpl);
-   the fallback is a `pasclaw` on PATH. One line, so line numbers in the
-   model's own script shift by exactly one. PowerShell's pipes the JSON
+   the fallback is a `pasclaw` on PATH. One line, which PrepareScriptBody
+   places so the model's own line numbers do not shift. PowerShell's pipes the JSON
    to --args-stdin, since Windows PowerShell 5.1 drops the quotes inside
    an argument; `tool x '@args.json'` goes through as it is, for __tool
    to read the file. *)
 begin
   if Lang = 'python' then
-    (* One line, like the others, so a traceback's line numbers are off by
-       exactly one. Pipes the JSON to --args-stdin (no quoting to get
+    (* One line, like the others; it lives in the runner file, not the
+       script (PythonRunnerSource). Pipes the JSON to --args-stdin (no quoting to get
        wrong); a dict is dumped, a str goes as it is. Returns the result
        text; a failed call raises RuntimeError with the tool's message.
        stdout=-1/stderr=-1 (subprocess.PIPE) rather than capture_output,
@@ -634,8 +669,8 @@ end;
 function ScriptEpilogue(const Lang: string): string;
 begin
   if (Lang <> 'powershell') and (Lang <> 'pwsh') then Exit('');
-  (* One statement on one line. The line numbers are the model's: its
-     script starts on line 2, after the prologue. *)
+  (* One statement on one line. The line numbers are the model's: the
+     prologue shares the script's first line. *)
   Result :=
     '$__pcErrs = @($Error | Where-Object { $__pcE = $_; ' +
       '$__pcA = $null; ' +
@@ -648,8 +683,8 @@ begin
     'if ($__pcErrs.Count -gt 0 -and -not ((''SilentlyContinue'', ''Ignore'', ''Stop'') -contains [string]$ErrorActionPreference)) { ' +
       '$__pcFirst = $__pcErrs[$__pcErrs.Count - 1]; $__pcAt = ''''; ' +
       'if ($__pcFirst -is [System.Management.Automation.ErrorRecord] -and $__pcFirst.InvocationInfo -and ' +
-        '$__pcFirst.InvocationInfo.ScriptLineNumber -gt 1) ' +
-        '{ $__pcAt = '' (the first on line '' + ($__pcFirst.InvocationInfo.ScriptLineNumber - 1) + '')'' }; ' +
+        '$__pcFirst.InvocationInfo.ScriptLineNumber -gt 0) ' +
+        '{ $__pcAt = '' (the first on line '' + $__pcFirst.InvocationInfo.ScriptLineNumber + '')'' }; ' +
       'Write-Host (''execute_code: '' + $__pcErrs.Count + '' PowerShell error(s) were written'' + $__pcAt + ' +
         ''', and the script carried on after them (non-terminating errors), so this run ' +
         'reports exit 1. Errors you caught or expected count too: end the script with ' +
@@ -663,119 +698,131 @@ begin
   Result := SameText(Copy(S, 1, Length(P)), P);
 end;
 
-(* Where the Python helper goes: after every `from __future__` import, each
-   read to the end of its statement -- a parenthesised name list over
-   several lines, a backslash continuation (Codex P2 on #763: it went in
-   after the statement's first line, inside the parentheses) -- and after a
-   module docstring or comments before them; with no future import, after a
-   shebang and an encoding line, which must stay on lines 1-2. *)
-function PythonHelperIndex(Lines: TStringList): Integer;
+(* Prefix in front of Code's first line, on that line -- or its second,
+   when the first is a `#!` line, which stays alone on line 1. *)
+function PrefixFirstLine(const Prefix, Code: string): string;
 var
-  i, j, Depth: Integer;
-  T, Q, Rest: string;
-  Cont: Boolean;
+  P: Integer;
 begin
-  i := 0;
-  while (i < Lines.Count) and (i < 2) and (Copy(TrimLeft(Lines[i]), 1, 1) = '#') do Inc(i);
-  Result := i;
-  while i < Lines.Count do
+  if Copy(Code, 1, 2) <> '#!' then Exit(Prefix + Code);
+  P := Pos(#10, Code);
+  if P = 0 then Exit(Code + #10 + Prefix);
+  Result := Copy(Code, 1, P) + Prefix + Copy(Code, P + 1, MaxInt);
+end;
+
+(* Does Code declare a function called `tool` itself? `function tool(`,
+   with any spacing; PHP's keywords in any case. Then ours is left out: the
+   script's own would replace it anyway (JavaScript), or the two would be
+   a redeclaration error (PHP). *)
+function DeclaresToolFunction(const Code: string; IgnoreCase: Boolean): Boolean;
+var
+  Hay: string;
+  P, Q: Integer;
+begin
+  Result := False;
+  if IgnoreCase then Hay := LowerCase(Code) else Hay := Code;
+  P := 1;
+  while True do
   begin
-    T := Trim(Lines[i]);
-    if (T = '') or (T[1] = '#') then begin Inc(i); Continue; end;
-    { a docstring: an optional r/u/b prefix, then three quotes }
-    Rest := T;
-    if (Rest <> '') and CharInSet(Rest[1], ['r', 'R', 'u', 'U', 'b', 'B']) then Delete(Rest, 1, 1);
-    Q := Copy(Rest, 1, 3);
-    if (Q = '"""') or (Q = '''''''') then
+    Q := Pos('function', Copy(Hay, P, MaxInt));
+    if Q = 0 then Exit;
+    P := P + Q - 1 + 8;
+    Q := P;
+    while (Q <= Length(Hay)) and CharInSet(Hay[Q], [' ', #9, '&', '*']) do Inc(Q);
+    if (Q > P) and (Copy(Hay, Q, 4) = 'tool') then
     begin
-      Delete(Rest, 1, 3);
-      if Pos(Q, Rest) = 0 then
-      begin
-        Inc(i);
-        while (i < Lines.Count) and (Pos(Q, Lines[i]) = 0) do Inc(i);
-      end;
-      Inc(i);
-      Continue;
+      Inc(Q, 4);
+      while (Q <= Length(Hay)) and CharInSet(Hay[Q], [' ', #9]) do Inc(Q);
+      if (Q <= Length(Hay)) and (Hay[Q] = '(') then Exit(True);
     end;
-    if Copy(T, 1, 15) <> 'from __future__' then Break;
-    Depth := 0;
-    repeat
-      T := Lines[i];
-      Cont := False;
-      for j := 1 to Length(T) do
-      begin
-        if T[j] = '#' then Break;
-        if T[j] = '(' then Inc(Depth)
-        else if T[j] = ')' then Dec(Depth);
-      end;
-      j := Pos('#', T);
-      if j > 0 then T := Copy(T, 1, j - 1);
-      T := TrimRight(T);
-      Cont := (Depth > 0) or ((T <> '') and (T[Length(T)] = '\'));
-      Inc(i);
-    until (not Cont) or (i >= Lines.Count);
-    Result := i;
   end;
 end;
 
-(* PHP: the code needs its opening tag, added when it has none; the helper
-   goes on the line after it, or after a `declare(...);` that follows it --
-   which must be the file's first statement -- read to its `;` across
-   lines. A shebang stays on line 1. *)
+{ Code, then Helper on a line of its own after it. }
+function AppendHelperLine(const Code, Helper: string): string;
+begin
+  Result := Code;
+  if (Result <> '') and (Result[Length(Result)] <> #10) then Result := Result + #10;
+  Result := Result + Helper + #10;
+end;
+
+function PythonRunnerSource: string;
+begin
+  Result :=
+    '# Written by PasClaw: execute_code runs a Python script through this file'#10 +
+    '# (python pasclaw_run.py <script>). It defines tool(), then runs the script'#10 +
+    '# as __main__ under its own name, so a traceback shows the script''s lines.'#10 +
+    ScriptPrologue('python') + #10 +
+    'def _pasclaw_run():'#10 +
+    '    import sys'#10 +
+    '    path = sys.argv[1]'#10 +
+    '    del sys.argv[0]'#10 +
+    '    g = globals()'#10 +
+    '    del g[''_pasclaw_run'']'#10 +
+    '    g[''__file__''] = path'#10 +
+    '    with open(path, ''rb'') as f:'#10 +
+    '        src = f.read()'#10 +
+    '    try:'#10 +
+    '        exec(compile(src, path, ''exec'', dont_inherit=True), g)'#10 +
+    '    except SystemExit:'#10 +
+    '        raise'#10 +
+    '    except BaseException:'#10 +
+    '        t, v, tb = sys.exc_info()'#10 +
+    '        tb = tb.tb_next  # not this file''s frame'#10 +
+    '        sys.excepthook(t, v.with_traceback(tb), tb)'#10 +
+    '        sys.exit(1)'#10 +
+    '_pasclaw_run()'#10;
+end;
+
+function PythonRunnerPath(const ScriptPath: string): string;
+var
+  i: Integer;
+begin
+  { Either separator: under the Docker backend on Windows this is the
+    container's path for a script written at a Windows one. }
+  i := Length(ScriptPath);
+  while (i > 0) and not CharInSet(ScriptPath[i], ['/', '\']) do Dec(i);
+  Result := Copy(ScriptPath, 1, i) + 'pasclaw_run.py';
+end;
+
+(* PHP: the code needs its opening tag: when it has none, `<?php` goes in
+   front of its first line, on that line (after a shebang, which stays on
+   line 1). The helper goes after the last line -- PHP declares a file's
+   top-level functions before it runs anything -- behind a new opening tag
+   when the script ended in HTML mode. Nothing of the script moves. *)
 function PreparePhp(const Code: string): string;
 var
-  Lines: TStringList;
-  i, Tag, j, Depth: Integer;
-  T: string;
-  Done: Boolean;
+  First, P, LastOpen, LastClose, Q: Integer;
+  Body, Rest, Helper: string;
 begin
-  Lines := TStringList.Create;
-  try
-    Lines.Text := Code;
-    i := 0;
-    if (Lines.Count > 0) and (Copy(Lines[0], 1, 2) = '#!') then i := 1;
-    while (i < Lines.Count) and (Trim(Lines[i]) = '') do Inc(i);
-    if (i < Lines.Count) and StartsText_(TrimLeft(Lines[i]), '<?php') then
-      Tag := i
-    else
-    begin
-      if i >= Lines.Count then i := Lines.Count;
-      Lines.Insert(i, '<?php');
-      Tag := i;
-    end;
-    { after the tag: blank lines and line comments, then maybe declare }
-    T := Trim(Copy(TrimLeft(Lines[Tag]), 6, MaxInt));
-    i := Tag;
-    if T = '' then
-    begin
-      j := Tag + 1;
-      while (j < Lines.Count) and ((Trim(Lines[j]) = '') or
-            (Copy(Trim(Lines[j]), 1, 2) = '//') or (Copy(Trim(Lines[j]), 1, 1) = '#')) do Inc(j);
-      if (j < Lines.Count) then T := Trim(Lines[j]);
-      if StartsText_(T, 'declare') then i := j;
-    end;
-    if StartsText_(T, 'declare') then
-    begin
-      Depth := 0;
-      Done := False;
-      while (i < Lines.Count) and not Done do
-      begin
-        T := Lines[i];
-        if i = Tag then T := Copy(TrimLeft(T), 6, MaxInt);
-        for j := 1 to Length(T) do
-          if T[j] = '(' then Inc(Depth)
-          else if T[j] = ')' then Dec(Depth)
-          else if (T[j] = ';') and (Depth <= 0) then begin Done := True; Break; end;
-        if not Done then Inc(i);
-      end;
-      if not Done then i := Tag;
-    end;
-    Lines.Insert(i + 1, ScriptPrologue('php'));
-    Lines.LineBreak := #10;
-    Result := Lines.Text;
-  finally
-    Lines.Free;
+  Body := Code;
+  { where the script proper starts: after a shebang line }
+  First := 1;
+  if Copy(Body, 1, 2) = '#!' then
+  begin
+    P := Pos(#10, Body);
+    if P = 0 then begin Body := Body + #10; P := Length(Body); end;
+    First := P + 1;
   end;
+  Rest := TrimLeft(Copy(Body, First, MaxInt));
+  if not StartsText_(Rest, '<?php') then
+    Insert('<?php ', Body, First);
+  if DeclaresToolFunction(Body, True) then Exit(Body);
+  { in PHP or in HTML at the end? }
+  LastOpen := 0; LastClose := 0;
+  P := 1;
+  repeat
+    Q := Pos('<?', Copy(Body, P, MaxInt));
+    if Q > 0 then begin LastOpen := P + Q - 1; P := LastOpen + 2; end;
+  until Q = 0;
+  P := 1;
+  repeat
+    Q := Pos('?>', Copy(Body, P, MaxInt));
+    if Q > 0 then begin LastClose := P + Q - 1; P := LastClose + 2; end;
+  until Q = 0;
+  Helper := ScriptPrologue('php');
+  if LastClose > LastOpen then Helper := '<?php ' + Helper;
+  Result := AppendHelperLine(Body, Helper);
 end;
 
 (* Pascal through instantfpc: a whole program as it is (with
@@ -783,7 +830,8 @@ end;
    in a main block that uses SysUtils and Classes. `tool` comes from the
    pasclaw_tool unit, loaded with -Fa, so a program must not list it as
    well (fpc: duplicate identifier) -- taken out of a uses clause here. A
-   shebang line is blanked: the directive goes in front of it. *)
+   shebang line is blanked. What is added goes in front of the first line,
+   on that line, so fpc's (line,column) are the script's lines. *)
 function PreparePascal(const Code: string): string;
 var
   Lines: TStringList;
@@ -820,7 +868,7 @@ begin
   if Full then
   begin
     if Pos('{$mode', LowerCase(Body)) = 0 then
-      Result := '{$mode objfpc}{$H+}' + #10 + Body
+      Result := '{$mode objfpc}{$H+} ' + Body
     else
       Result := Body;
   end
@@ -828,35 +876,32 @@ begin
   begin
     while (Body <> '') and CharInSet(Body[Length(Body)], [#10, #13]) do
       SetLength(Body, Length(Body) - 1);
-    Result := '{$mode objfpc}{$H+}' + #10 + 'uses SysUtils, Classes;' + #10 + 'begin' + #10 +
+    Result := '{$mode objfpc}{$H+} uses SysUtils, Classes; begin ' +
               Body + #10 + 'end.' + #10;
   end;
 end;
 
 function PrepareScriptBody(const Lang, Code: string): string;
 var
-  Lines: TStringList;
-  At: Integer;
+  Helper: string;
 begin
   if Lang = 'php' then Exit(PreparePhp(Code));
   if Lang = 'pascal' then Exit(PreparePascal(Code));
-  Result := ScriptPrologue(Lang) + #10 + Code;
+  { Python's `tool` is in the runner the script is started through. }
+  if Lang = 'python' then Exit(Code);
+  Helper := ScriptPrologue(Lang);
+  if Lang = 'node' then
+  begin
+    if DeclaresToolFunction(Code, False) then Exit(Code);
+    Exit(AppendHelperLine(Code, Helper));
+  end;
+  { bash and PowerShell define a function when its line runs: it has to
+    come first, so it shares the script's first line. }
+  Result := PrefixFirstLine(Helper + '; ', Code);
   (* A blank line first: a last line that ends in a backtick continues
      onto the next one, and would take the epilogue with it. *)
   if ScriptEpilogue(Lang) <> '' then
     Result := Result + #10#10 + ScriptEpilogue(Lang) + #10;
-  if Lang <> 'python' then Exit;
-  Lines := TStringList.Create;
-  try
-    Lines.Text := Code;
-    At := PythonHelperIndex(Lines);
-    if At = 0 then Exit;
-    Lines.Insert(At, ScriptPrologue(Lang));
-    Lines.LineBreak := #10;
-    Result := Lines.Text;
-  finally
-    Lines.Free;
-  end;
 end;
 
 function PascalToolUnitSource: string;
@@ -970,6 +1015,30 @@ begin
     on E: Exception do
     begin
       ErrMsg := 'execute_code: could not write the Pascal tool unit: ' + E.Message;
+      Result := False;
+    end;
+  end;
+end;
+
+{ Write the Python runner beside the scripts, unless it is there already. }
+function EnsurePythonRunner(out ErrMsg: string): Boolean;
+var
+  Dir, P, Want: string;
+begin
+  ErrMsg := '';
+  Result := True;
+  Want := PythonRunnerSource;
+  Dir := ExpandFileName(JoinPath(GetHome, 'tmp'));
+  P := JoinPath(Dir, 'pasclaw_run.py');
+  try
+    ForceDirectories(Dir);
+    if FileExists(P) and (ReadFileText(P) = Want) then Exit;
+    { Atomic: another script may be starting through it right now. }
+    WriteFileTextAtomic(P, Want);
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'execute_code: could not write the Python runner: ' + E.Message;
       Result := False;
     end;
   end;
@@ -1224,6 +1293,10 @@ const
   Bare: array[0..9] of string =
     ('ls', 'pwd', 'whoami', 'uname', 'df', 'then', 'fi', 'do', 'done', 'esac');
   { Cmdlet verbs (Verb-Noun). }
+  { What a pipe feeds: `<command> <args> | <one of these>` is a shell line. }
+  Filters: array[0..13] of string =
+    ('grep', 'egrep', 'sed', 'awk', 'head', 'tail', 'wc', 'uniq', 'cut',
+     'tr', 'xargs', 'jq', 'sort', 'tee');
   Verbs: array[0..38] of string =
     ('Get', 'Set', 'New', 'Remove', 'Write', 'Read', 'Test', 'Invoke', 'Start',
      'Stop', 'Out', 'Select', 'Where', 'ForEach', 'Sort', 'Measure', 'Import',
@@ -1232,7 +1305,7 @@ const
      'Compress', 'Wait', 'Update', 'Enable', 'Disable', 'Restart', 'Group');
 var
   Lines: TStringList;
-  I, Seen, J: Integer;
+  I, Seen, Stmts, J: Integer;
   L, Tok, Rest: string;
   Ps, Sh, Both: Boolean;
 
@@ -1314,6 +1387,50 @@ var
     Result := True;
   end;
 
+  (* `set -e`, `set -euo pipefail`, `set -o errexit -o nounset`, `set +x`:
+     the word set, then only option words. Python's `set - e` has spaces
+     round its operator, and nothing a program starts with. *)
+  function SetOptions(const S: string): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    if not (StartsWith(S, 'set -') or StartsWith(S, 'set +')) then Exit;
+    if (Length(S) < 6) or not CharInSet(S[6], ['a'..'z', 'A'..'Z']) then Exit;
+    for K := 5 to Length(S) do
+      if not CharInSet(S[K], ['a'..'z', 'A'..'Z', ' ', '-', '+']) then Exit;
+    Result := True;
+  end;
+
+  { a plain command word: lower-case letters, digits, - and _ }
+  function CommandWord(const S: string): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := (S <> '') and CharInSet(S[1], ['a'..'z']);
+    if Result then
+      for K := 2 to Length(S) do
+        if not CharInSet(S[K], ['a'..'z', '0'..'9', '-', '_']) then Exit(False);
+  end;
+
+  { ` | <filter>` at the end of S or before a space. }
+  function PipedToFilter(const S: string): Boolean;
+  var
+    K, E: Integer;
+    R: string;
+  begin
+    Result := False;
+    R := S;
+    repeat
+      K := Pos(' | ', R);
+      if K = 0 then Exit;
+      R := TrimLeft(Copy(R, K + 3, MaxInt));
+      E := 1;
+      while (E <= Length(R)) and (R[E] <> ' ') do Inc(E);
+      if InList(Copy(R, 1, E - 1), Filters) then Exit(True);
+    until False;
+  end;
+
   function Cmdlet(const T: string): Boolean;
   var
     D: Integer;
@@ -1330,6 +1447,7 @@ begin
   try
     Lines.Text := Code;
     Seen := 0;
+    Stmts := 0;
     for I := 0 to Lines.Count - 1 do
     begin
       L := Trim(Lines[I]);
@@ -1345,6 +1463,10 @@ begin
       Inc(Seen);
       if Seen > 40 then Break;
       if StartsWith(L, '#') or StartsWith(L, '<#') then Continue;
+      Inc(Stmts);
+      { The script's first statement sets shell options: a shell script,
+        whatever its later lines look like. }
+      if (Stmts = 1) and SetOptions(L) then Exit('bash');
       if PyLine(L) then Exit('');
       { the first word, up to a space or ; }
       J := 1;
@@ -1365,6 +1487,8 @@ begin
               (StartsWith(L, 'case ') and (Copy(L, Length(L) - 2, 3) = ' in')) or
               ((Pos('() {', L) > 1) and IsIdent(Copy(L, 1, Pos('() {', L) - 1))) then
         Sh := True
+      else if CommandWord(Tok) and CommandArgs(Rest) and PipedToFilter(Rest) then
+        Sh := True
       else if (Rest = '') and InList(Tok, Bare) then
       begin
         if InList(Tok, BashOnly) then Sh := True else Both := True;
@@ -1382,6 +1506,68 @@ begin
   if Ps then Result := 'powershell'
   else if Sh then Result := 'bash'
   else if Both then Result := ShellAutoCodeLang;
+end;
+
+function WrongLanguageNote(const RanAs, Why, Code, Output, Others: string): string;
+var
+  Parse: Boolean;
+  P, Q, I: Integer;
+  Name, L: string;
+  Lines: TStringList;
+begin
+  Result := '';
+  Parse := False;
+  if RanAs = 'python' then
+  begin
+    Parse := (Pos('SyntaxError:', Output) > 0) or (Pos('IndentationError:', Output) > 0) or
+             (Pos('TabError:', Output) > 0);
+    if not Parse then
+    begin
+      { NameError: name 'sort' is not defined -- and `sort` is how a line
+        of the script starts, as a command would. }
+      P := Pos('NameError: name ''', Output);
+      if P > 0 then
+      begin
+        P := P + Length('NameError: name ''');
+        Q := P;
+        while (Q <= Length(Output)) and (Output[Q] <> '''') do Inc(Q);
+        Name := Copy(Output, P, Q - P);
+        Lines := TStringList.Create;
+        try
+          Lines.Text := Code;
+          for I := 0 to Lines.Count - 1 do
+          begin
+            L := Trim(Lines[I]);
+            if (Name <> '') and (Copy(L, 1, Length(Name)) = Name) and
+               ((Length(L) = Length(Name)) or CharInSet(L[Length(Name) + 1], [' ', #9])) then
+            begin
+              Parse := True;
+              Break;
+            end;
+          end;
+        finally
+          Lines.Free;
+        end;
+      end;
+    end;
+  end
+  else if RanAs = 'bash' then
+    Parse := Pos('syntax error', Output) > 0
+  else if RanAs = 'powershell' then
+    Parse := (Pos('ParserError', Output) > 0) or (Pos('ParseException', Output) > 0)
+  else if RanAs = 'node' then
+    Parse := Pos('SyntaxError:', Output) > 0
+  else if RanAs = 'php' then
+    Parse := (Pos('Parse error:', Output) > 0) or (Pos('syntax error', Output) > 0)
+  else if RanAs = 'pascal' then
+    Parse := (Pos('Syntax error', Output) > 0) or (Pos('Illegal expression', Output) > 0);
+  if not Parse then Exit;
+  Result := 'no "lang" was given, so this ran as ' + RanAs + ' (' + Why + '), and it ' +
+    'does not read as ' + RanAs + '. If the script is in another language, call ' +
+    'execute_code again with "lang" set';
+  if (RanAs = 'python') and (Pos('bash', Others) > 0) then
+    Result := Result + ' ("lang":"bash" for a shell script)';
+  Result := Result + '. Languages that run here: ' + Others + '.';
 end;
 
 function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
@@ -1405,7 +1591,7 @@ var
   Foreign, ShellLang, ShellNote: string;
   AutoPython: Boolean;
   Interp: string;
-  Explicit, FallbackNote, FLang, Ext: string;
+  Explicit, FallbackNote, FLang, Ext, WhyLang, LangNote: string;
   Argv: TStringArray;
   ExitCode, i: Integer;
   Server: TToolRPCServer;
@@ -1533,6 +1719,8 @@ begin
     end;
     { Pascal scripts reach `tool` through a unit beside them. }
     if (ResolvedLang = 'pascal') and not EnsurePascalToolUnit(ErrMsg) then Exit;
+    { Python ones through the runner they are started with. }
+    if (ResolvedLang = 'python') and not EnsurePythonRunner(ErrMsg) then Exit;
   end
   else if not ShellAllowed(Code, Reason) then
   begin
@@ -1682,6 +1870,15 @@ begin
            (ResolvedLang = 'python') and ShellBackendIsLocal then
           ForgetPythonProbe;
         if ShellNote <> '' then Result := Result + #10'(note: ' + ShellNote + ')';
+        { No lang, and the language it ran as could not parse it: say which
+          language that was. A SyntaxError alone does not. }
+        if (Explicit = '') and (ShellNote = '') and (ExitCode <> 0) then
+        begin
+          if AutoPython then WhyLang := 'Automatic: Python was found on this machine'
+          else WhyLang := 'the default here';
+          LangNote := WrongLanguageNote(ResolvedLang, WhyLang, Code, Out_, AvailableCodeLangs);
+          if LangNote <> '' then Result := Result + #10'(note: ' + LangNote + ')';
+        end;
         { After the output, not before: callers read the first line as exit=N. }
         if FallbackNote <> '' then Result := Result + #10'(note: ' + FallbackNote + ')';
       end;
@@ -1746,6 +1943,23 @@ begin
             ' -- set `lang` for another.';
 end;
 
+(* Said in every description: what a script cannot count on. *)
+function RunLimitsNote: string;
+begin
+  Result := 'stdin is empty (a read gets end-of-file); output past 1 MiB is ' +
+            'cut, so write large output to a file.';
+end;
+
+(* What a model has to know before it writes bash here. Under a Python
+   default this was not said at all, and a model that passed `lang`:"bash"
+   met the denylist's refusals one at a time. *)
+function BashRulesNote: string;
+begin
+  Result := 'no $(...), backticks or ${...} (the denylist refuses them), and a ' +
+            'failed command does not stop the script or fail the run unless it ' +
+            'is the last one -- start with `set -e` for that.';
+end;
+
 function ExecuteCodeDescription: string;
 var
   Example, Eff, Note: string;
@@ -1756,20 +1970,20 @@ begin
     if Eff = 'python' then
       Result := 'Run a multi-line Python 3 script. ' + LangsLine + ' Write Python ' +
                 'itself, not shell (use subprocess for a command, or `lang`:"bash"). ' +
-                'Inside the script, `tool("<name>", {...})` (defined on line 1; returns ' +
+                'Inside the script, `tool("<name>", {...})` (predefined; returns ' +
                 'the result text -- json.loads it when it is JSON; raises RuntimeError ' +
                 'when the tool fails)'
     else if Eff = 'node' then
       Result := 'Run a multi-line JavaScript (node) script. ' + LangsLine + ' Write ' +
                 'JavaScript itself, not shell (child_process for a command, or ' +
-                '`lang`:"bash"). Inside the script, `tool("<name>", {...})` (defined on ' +
-                'line 1; returns the result text -- JSON.parse it when it is JSON; ' +
+                '`lang`:"bash"). Inside the script, `tool("<name>", {...})` (predefined; ' +
+                'returns the result text -- JSON.parse it when it is JSON; ' +
                 'throws when the tool fails)'
     else if Eff = 'php' then
       Result := 'Run a multi-line PHP script (php -f). ' + LangsLine + ' Write PHP ' +
                 'itself, not shell; the opening <?php tag is added when it is missing. ' +
                 'Inside the script, `tool(''<name>'', [...])` (an array or a JSON ' +
-                'string; defined after the tag; returns the result text -- json_decode ' +
+                'string; predefined; returns the result text -- json_decode ' +
                 'it when it is JSON; throws RuntimeException when the tool fails)'
     else
       Result := 'Run a Free Pascal script (compiled and run by instantfpc; the first ' +
@@ -1784,8 +1998,11 @@ begin
               '`tool("--catalog")` or `tool("--catalog", "<server>")` returns their ' +
               'schemas. Chain calls and filter in the script so only the result comes ' +
               'back. Returns combined stdout+stderr and the exit code; starts in the ' +
-              'workspace, under the same workspace rules as shell_exec. ' +
-              ScriptInterpretersNote;
+              'workspace, under the same workspace rules as shell_exec. ' + RunLimitsNote + ' ';
+    { Only where bash can be asked for. }
+    if CodeLangAvailable('bash') then
+      Result := Result + 'With `lang`:"bash": ' + BashRulesNote + ' ';
+    Result := Result + ScriptInterpretersNote;
     Exit;
   end;
   { The example interpreter is one that is installed, and the line after it
@@ -1811,14 +2028,14 @@ begin
             'invoke the interpreter from the script -- ' + Example + '. ' +
             ScriptInterpretersNote + ' Good for loops, ' +
             'heredocs, and fan-out a single shell_exec can''t express. Returns ' +
-            'combined stdout+stderr and exit code; same sandbox/denylist as ' +
-            'shell_exec -- in bash no $(...), backticks or ${...}; in ' +
-            'PowerShell $(...), ${name} and backtick escapes ("`n") are fine in ' +
+            'combined stdout+stderr and exit code. ' + RunLimitsNote + ' Same ' +
+            'sandbox/denylist as shell_exec -- in bash ' + BashRulesNote + ' In ' +
+            'PowerShell, $(...), ${name} and backtick escapes ("`n") are fine in ' +
             'code and double-quoted strings (not as text in single quotes), and ' +
             'a script that wrote errors and carried on reports exit 1. ' +
             'Inside the script, `tool <name> ''<json-args>''` ' +
             '(JSON in single quotes, no backslashes; ' +
-            'a shell function defined on line 1) calls any of your tools, ' +
+            'a predefined shell function) calls any of your tools, ' +
             'including code-mode MCP tools; `tool --catalog [server]` prints ' +
             'their schemas (in Python, JavaScript, PHP or Pascal: a `tool(name, args)` ' +
             'function). ' +

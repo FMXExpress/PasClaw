@@ -52,6 +52,13 @@ uses
 
 const
   OneShotMaxBytes = 1024 * 1024;  { 1 MiB cap on captured output }
+  (* Past the cap a command keeps running and what it prints is read and
+     thrown away (see AppendCapped). This is where that stops: a command
+     that has printed this much is taken for a runaway and killed. *)
+  OneShotHardStopBytes = 64 * 1024 * 1024;
+  { What a command stopped by PasClaw reports: the wall clock, or
+    OneShotHardStopBytes. The coreutils `timeout` convention. }
+  OneShotStoppedExitCode = 124;
   ReadBufferSize  = 4096;
 
 type
@@ -109,6 +116,14 @@ type
     function WriteBytes(const Buf; Count: Integer): Integer;
     function WriteLineUTF8(const S: string): Boolean;
 
+    (* Close our end of the child's stdin: its reads get end-of-file at
+       once. Every capture-only run calls this right after Spawn (the
+       one-shot runners, RunArgvCapture, a background job): nothing will
+       ever be written, and with the pipe left open a `cat`, a `read` or a
+       sys.stdin.read() waited for input until the wall clock killed it.
+       A caller that talks to the child (an MCP stdio server) does not. *)
+    procedure CloseStdin;
+
     { Read up to BufSize bytes from child stdout. Returns the count actually
       read; 0 = no data available right now (or child has exited and pipe
       is drained). Does not block longer than ~50 ms. }
@@ -128,8 +143,28 @@ type
     property ExitCode: Integer read FExitCode;
   end;
 
+(* The output cap, in one place for every capture loop here and the
+   background runner's. Buf's N bytes go into M while there is room under
+   OneShotMaxBytes; past it they are counted in Total and dropped. False
+   once Total passes OneShotHardStopBytes: the caller kills the tree.
+
+   Why a command over the cap keeps running: it was killed at the cap
+   before, mid-script, so what it had and had not done depended on how
+   much it happened to print, and it reported exit 0 with nothing said.
+   Reading on and discarding lets it finish, with its own exit code and
+   every side effect; the hard stop is for output that never ends. *)
+function AppendCapped(M: TStream; const Buf; N: Integer; var Total: Int64): Boolean;
+
+(* What a run's output ends with when it printed more than the cap: ''
+   under it. Truncated (the command finished; the exit code is its own),
+   or Stopped (killed at OneShotHardStopBytes, OneShotStoppedExitCode). *)
+function ShellOutputCapNote(Total: Int64; Stopped: Boolean): string;
+
 (* Run a shell command; capture combined stdout+stderr (UTF-8) up to
-   OneShotMaxBytes. Returns the exit code; -1 on failure to spawn.
+   OneShotMaxBytes. Returns the exit code; -1 on failure to spawn. A
+   command that prints more keeps running, the rest discarded, and Output
+   ends with ShellOutputCapNote. The child's stdin is closed: it reads
+   end-of-file.
 
    WorkingDir is the directory the child process starts in. Pass an
    empty string to inherit the parent's cwd (legacy behaviour); pass
@@ -227,8 +262,10 @@ procedure SetProcFSRootForTests(const Path: string);
 
 (* Run a program directly from its argv vector -- NO shell. Captures
    combined stdout+stderr (UTF-8) up to OneShotMaxBytes; returns the
-   exit code, -1 on spawn failure, 124 if output was truncated and the
-   child killed.
+   exit code, -1 on spawn failure, 124 on a timeout or when the child was
+   killed at OneShotHardStopBytes. Output over the cap is discarded while
+   the child runs on, as in RunOneShot, and noted the same way; the
+   child's stdin is closed.
 
    Unlike RunOneShot there is no `/bin/sh -c` or `cmd.exe /C` wrapper,
    so Args reach the program verbatim: no word-splitting, no glob, no
@@ -377,6 +414,37 @@ end;
 function ShellTimeoutNote(Ms: Integer): string;
 begin
   Result := Format(' (timed out after %d s)', [(Ms + 999) div 1000]);
+end;
+
+function AppendCapped(M: TStream; const Buf; N: Integer; var Total: Int64): Boolean;
+var
+  Room: Int64;
+begin
+  if N > 0 then
+  begin
+    Room := OneShotMaxBytes - Total;
+    if Room >= N then M.WriteBuffer(Buf, N)
+    else if Room > 0 then M.WriteBuffer(Buf, Integer(Room));
+    Inc(Total, N);
+  end;
+  Result := Total <= OneShotHardStopBytes;
+end;
+
+function ShellOutputCapNote(Total: Int64; Stopped: Boolean): string;
+begin
+  if Stopped then
+    Result := Format(#10'(stopped: the command printed more than %d bytes and ' +
+      'was killed, exit %d. It did NOT finish: steps after that point did not ' +
+      'run. Only the first %d bytes are shown. Write large output to a file ' +
+      'and print a summary or the part you need.)',
+      [OneShotHardStopBytes, OneShotStoppedExitCode, OneShotMaxBytes])
+  else if Total > OneShotMaxBytes then
+    Result := Format(#10'(output truncated: only the first %d of %d bytes are ' +
+      'shown, the rest was discarded. The command kept running to its end and ' +
+      'the exit code is its own. Write large output to a file and print a ' +
+      'summary or the part you need.)', [OneShotMaxBytes, Total])
+  else
+    Result := '';
 end;
 
 { ----------------------------------------------------- tree termination -- }
@@ -902,6 +970,16 @@ begin
   Result := WriteBytes(Pointer(Line)^, Length(Line)) = Length(Line);
 end;
 
+procedure TStdioProcess.CloseStdin;
+begin
+  if FProcess = nil then Exit;
+  (* Not on FreePascalOS: its pipes do not behave as POSIX ones do (see the
+     Drained notes in RunOneShot) and this could not be tried there. *)
+  {$IFNDEF FREEPASCALOS}
+  try TInternalProcess(FProcess).CloseInput; except end;
+  {$ENDIF}
+end;
+
 function TStdioProcess.ReadAvailable(var Buf; BufSize: Integer): Integer;
 var
   P: TInternalProcess;
@@ -963,9 +1041,10 @@ var
   M: TMemoryStream;
   Buf: array[0..ReadBufferSize - 1] of Byte;
   Bytes: TBytes;
-  N, Total, TimeoutMs: Integer;
+  N, TimeoutMs: Integer;
+  Total: Int64;
   StartT: TDateTime;
-  TimedOut: Boolean;
+  TimedOut, Stopped: Boolean;
   {$IFDEF FREEPASCALOS}Drained: Boolean;{$ENDIF}
 begin
   Result := -1;
@@ -1004,10 +1083,16 @@ begin
     if WorkingDir <> '' then P.CurrentDirectory := WorkingDir;
     P.Options := [poUsePipes, poStderrToOutPut];
     try P.Execute; except Exit; end;
+    { Nothing is ever written to the command: its stdin reads end-of-file
+      (see TStdioProcess.CloseStdin). }
+    {$IFNDEF FREEPASCALOS}
+    try P.CloseInput; except end;
+    {$ENDIF}
     Total := 0;
     TimeoutMs := EffectiveShellTimeoutMs;
     StartT := Now;
     TimedOut := False;
+    Stopped := False;
     {$IFDEF FREEPASCALOS}Drained := False;{$ENDIF}
     while (P.Running or (P.Output.NumBytesAvailable > 0))
           {$IFDEF FREEPASCALOS} and not Drained {$ENDIF} do
@@ -1020,17 +1105,20 @@ begin
           for good, and reading it gives 0: that is its end. }
         if N <= 0 then begin Drained := not P.Running; Break; end;
         {$ENDIF}
-        if N > 0 then begin M.WriteBuffer(Buf, N); Inc(Total, N); end;
-        if Total > OneShotMaxBytes then
+        if (N > 0) and not AppendCapped(M, Buf, N, Total) then
         begin
           { The tree here too: a command killed for flooding its output
             had started the flooders. #608 fixed the timeout exit and
             left this one signalling the shell alone. }
+          Stopped := True;
           TerminateProcessTree(P.ProcessID);
           if P.Running then try P.Terminate(124); except end;
           Break;
         end;
       end;
+      { Not back round the loop: a flooder that got away would keep the
+        pipe readable for good. }
+      if Stopped then Break;
       if (TimeoutMs > 0) and P.Running and
          (Trunc((Now - StartT) * 86400000.0) >= TimeoutMs) then
       begin
@@ -1045,7 +1133,7 @@ begin
     { ExitCode, not ExitStatus -- see TStdioProcess.Running for why the
       polling path has to use the normalised one. }
     Result := P.ExitCode;
-    if TimedOut then Result := 124;
+    if TimedOut or Stopped then Result := OneShotStoppedExitCode;
     if M.Size > 0 then
     begin
       { Hand the captured bytes to the shared decoder rather than
@@ -1059,6 +1147,7 @@ begin
       M.ReadBuffer(Bytes[0], M.Size);
       Output := DecodeShellOutputBytes(Bytes, Length(Bytes));
     end;
+    Output := Output + ShellOutputCapNote(Total, Stopped);
     if TimedOut then Output := Output + ShellTimeoutNote(TimeoutMs);
   finally
     M.Free;
@@ -1080,11 +1169,12 @@ var
   M: TMemoryStream;
   Buf: array[0..ReadBufferSize - 1] of Byte;
   Bytes: TBytes;
-  N, Total, i, EqPos, TimeoutMs: Integer;
+  N, i, EqPos, TimeoutMs: Integer;
+  Total: Int64;
   EnvList: TStringList;
   Name, Existing: string;
   StartT: TDateTime;
-  TimedOut: Boolean;
+  TimedOut, Stopped: Boolean;
   {$IFDEF FREEPASCALOS}Drained: Boolean;{$ENDIF}
 begin
   Result := -1;
@@ -1149,10 +1239,16 @@ begin
     if WorkingDir <> '' then P.CurrentDirectory := WorkingDir;
     P.Options := [poUsePipes, poStderrToOutPut];
     try P.Execute; except Exit; end;
+    { Nothing is ever written to the command: its stdin reads end-of-file
+      (see TStdioProcess.CloseStdin). }
+    {$IFNDEF FREEPASCALOS}
+    try P.CloseInput; except end;
+    {$ENDIF}
     Total := 0;
     TimeoutMs := EffectiveShellTimeoutMs;
     StartT := Now;
     TimedOut := False;
+    Stopped := False;
     {$IFDEF FREEPASCALOS}Drained := False;{$ENDIF}
     while (P.Running or (P.Output.NumBytesAvailable > 0))
           {$IFDEF FREEPASCALOS} and not Drained {$ENDIF} do
@@ -1165,17 +1261,20 @@ begin
           for good, and reading it gives 0: that is its end. }
         if N <= 0 then begin Drained := not P.Running; Break; end;
         {$ENDIF}
-        if N > 0 then begin M.WriteBuffer(Buf, N); Inc(Total, N); end;
-        if Total > OneShotMaxBytes then
+        if (N > 0) and not AppendCapped(M, Buf, N, Total) then
         begin
           { The tree here too: a command killed for flooding its output
             had started the flooders. #608 fixed the timeout exit and
             left this one signalling the shell alone. }
+          Stopped := True;
           TerminateProcessTree(P.ProcessID);
           if P.Running then try P.Terminate(124); except end;
           Break;
         end;
       end;
+      { Not back round the loop: a flooder that got away would keep the
+        pipe readable for good. }
+      if Stopped then Break;
       if (TimeoutMs > 0) and P.Running and
          (Trunc((Now - StartT) * 86400000.0) >= TimeoutMs) then
       begin
@@ -1189,7 +1288,7 @@ begin
     end;
     { ExitCode, not ExitStatus -- see TStdioProcess.Running. }
     Result := P.ExitCode;
-    if TimedOut then Result := 124;
+    if TimedOut or Stopped then Result := OneShotStoppedExitCode;
     if M.Size > 0 then
     begin
       { Same OEM-decode trick as RunOneShot above -- see the
@@ -1199,6 +1298,7 @@ begin
       M.ReadBuffer(Bytes[0], M.Size);
       Output := DecodeShellOutputBytes(Bytes, Length(Bytes));
     end;
+    Output := Output + ShellOutputCapNote(Total, Stopped);
     if TimedOut then Output := Output + ShellTimeoutNote(TimeoutMs);
   finally
     EnvList.Free;
@@ -1408,6 +1508,15 @@ begin
   Result := WriteBytes(Pointer(Line)^, Length(Line)) = Length(Line);
 end;
 
+procedure TStdioProcess.CloseStdin;
+begin
+  if FStdinWrite <> 0 then
+  begin
+    CloseHandle(FStdinWrite);
+    FStdinWrite := 0;
+  end;
+end;
+
 function TStdioProcess.ReadAvailable(var Buf; BufSize: Integer): Integer;
 var
   Avail, R: DWORD;
@@ -1469,11 +1578,12 @@ var
   P: TStdioProcess;
   Args: TStringList;
   Buf: array[0..ReadBufferSize - 1] of Byte;
-  Total, N, TimeoutMs: Integer;
+  N, TimeoutMs: Integer;
+  Total: Int64;
   Acc: TMemoryStream;
   Bytes: TBytes;
   StartT: TDateTime;
-  TimedOut: Boolean;
+  TimedOut, Stopped: Boolean;
 begin
   Result := -1;
   Output := '';
@@ -1486,20 +1596,21 @@ begin
       Spawn -- no parent-side ChDir, so two calls firing in parallel from
       the gateway can't trample each other's cwd. }
     if not P.Spawn('cmd.exe', Args, {MergeStderr=}True, WorkingDir, ExtraEnv) then Exit;
+    P.CloseStdin;   { the command reads end-of-file, not a pipe nobody writes }
     Total := 0;
     TimeoutMs := EffectiveShellTimeoutMs;
     StartT := Now;
     TimedOut := False;
+    Stopped := False;
     while True do
     begin
       N := P.ReadAvailable(Buf, SizeOf(Buf));
       if N > 0 then
       begin
-        Acc.WriteBuffer(Buf, N);
-        Inc(Total, N);
-        if Total > OneShotMaxBytes then
+        if not AppendCapped(Acc, Buf, N, Total) then
         begin
           { The tree here too -- see the timeout exit below. }
+          Stopped := True;
           TerminateProcessTree(P.ProcessId);
           if P.Running then P.Terminate;
           Break;
@@ -1518,7 +1629,7 @@ begin
     WaitForSingleObject(P.FProcHandle, INFINITE);
     P.Running;   { latches ExitCode via the side effect }
     Result := P.ExitCode;
-    if TimedOut then Result := 124;
+    if TimedOut or Stopped then Result := OneShotStoppedExitCode;
     if Acc.Size > 0 then
     begin
       SetLength(Bytes, Acc.Size);
@@ -1530,6 +1641,7 @@ begin
         in one comment block (see DecodeShellOutputBytes). }
       Output := DecodeShellOutputBytes(Bytes, Length(Bytes));
     end;
+    Output := Output + ShellOutputCapNote(Total, Stopped);
     if TimedOut then Output := Output + ShellTimeoutNote(TimeoutMs);
   finally
     Acc.Free;
@@ -1690,6 +1802,15 @@ begin
   Result := WriteBytes(Pointer(Line)^, Length(Line)) = Length(Line);
 end;
 
+procedure TStdioProcess.CloseStdin;
+begin
+  if FStdinFd >= 0 then
+  begin
+    __close(FStdinFd);
+    FStdinFd := -1;
+  end;
+end;
+
 function TStdioProcess.ReadAvailable(var Buf; BufSize: Integer): Integer;
 var
   Status, R, Waited: Integer;
@@ -1763,11 +1884,12 @@ var
   P: TStdioProcess;
   Args: TStringList;
   Buf: array[0..ReadBufferSize - 1] of Byte;
-  Total, N, Status, TimeoutMs: Integer;
+  N, Status, TimeoutMs: Integer;
+  Total: Int64;
   Acc: TMemoryStream;
   Bytes: TBytes;
   StartT: TDateTime;
-  TimedOut: Boolean;
+  TimedOut, Stopped: Boolean;
 begin
   Result := -1;
   Output := '';
@@ -1780,20 +1902,21 @@ begin
       no parent-side ChDir, so two calls firing in parallel from the
       gateway can't trample each other's cwd. }
     if not P.Spawn('/bin/sh', Args, {MergeStderr=}True, WorkingDir, ExtraEnv) then Exit;
+    P.CloseStdin;   { the command reads end-of-file, not a pipe nobody writes }
     Total := 0;
     TimeoutMs := EffectiveShellTimeoutMs;
     StartT := Now;
     TimedOut := False;
+    Stopped := False;
     while True do
     begin
       N := P.ReadAvailable(Buf, SizeOf(Buf));
       if N > 0 then
       begin
-        Acc.WriteBuffer(Buf, N);
-        Inc(Total, N);
-        if Total > OneShotMaxBytes then
+        if not AppendCapped(Acc, Buf, N, Total) then
         begin
           { The tree here too -- see the timeout exit below. }
+          Stopped := True;
           TerminateProcessTree(P.ProcessId);
           if P.Running then P.Terminate;
           Break;
@@ -1811,7 +1934,7 @@ begin
     end;
     waitpid(P.FPid, @Status, 0);   { PInteger stat_loc -- see Running }
     if WIFEXITED(Status) then Result := WEXITSTATUS(Status) else Result := -1;
-    if TimedOut then Result := 124;
+    if TimedOut or Stopped then Result := OneShotStoppedExitCode;
     if Acc.Size > 0 then
     begin
       SetLength(Bytes, Acc.Size);
@@ -1823,6 +1946,7 @@ begin
         in one comment block (see DecodeShellOutputBytes). }
       Output := DecodeShellOutputBytes(Bytes, Length(Bytes));
     end;
+    Output := Output + ShellOutputCapNote(Total, Stopped);
     if TimedOut then Output := Output + ShellTimeoutNote(TimeoutMs);
   finally
     Acc.Free;
@@ -1866,7 +1990,8 @@ var
   M: TMemoryStream;
   Buf: array[0..ReadBufferSize - 1] of Byte;
   Bytes: TBytes;
-  N, Total: Integer;
+  N: Integer;
+  Total: Int64;
   Overflow, TimedOut: Boolean;
   StartT: TDateTime;
 begin
@@ -1876,6 +2001,7 @@ begin
   M := TMemoryStream.Create;
   try
     if not P.Spawn(Exe, Args, {MergeStderr=}True, WorkingDir) then Exit;
+    P.CloseStdin;   { the program reads end-of-file, not a pipe nobody writes }
     Total := 0;
     Overflow := False;
     TimedOut := False;
@@ -1885,9 +2011,7 @@ begin
       N := P.ReadAvailable(Buf, SizeOf(Buf));
       if N > 0 then
       begin
-        M.WriteBuffer(Buf, N);
-        Inc(Total, N);
-        if Total > OneShotMaxBytes then
+        if not AppendCapped(M, Buf, N, Total) then
         begin
           Overflow := True;
           { The tree here too -- see the timeout exit below. }
@@ -1905,12 +2029,7 @@ begin
            caller sees a clean exit with nothing said. *)
         repeat
           N := P.ReadAvailable(Buf, SizeOf(Buf));
-          if N > 0 then
-          begin
-            M.WriteBuffer(Buf, N);
-            Inc(Total, N);
-          end;
-        until (N <= 0) or (Total > OneShotMaxBytes);
+        until (N <= 0) or not AppendCapped(M, Buf, N, Total);
         Break;
       end
       else
@@ -1928,7 +2047,7 @@ begin
       end;
     end;
     if Overflow or TimedOut then
-      Result := 124          { killed (byte cap or timeout); matches RunOneShot }
+      Result := OneShotStoppedExitCode   { killed (hard stop or timeout); matches RunOneShot }
     else
       Result := P.ExitCode;
     if M.Size > 0 then
@@ -1938,6 +2057,7 @@ begin
       M.ReadBuffer(Bytes[0], M.Size);
       Output := DecodeShellOutputBytes(Bytes, Length(Bytes));
     end;
+    Output := Output + ShellOutputCapNote(Total, Overflow);
     if TimedOut then
       Output := Trim(Output + Format(' (timed out after %d ms)', [TimeoutMs]));
   finally
