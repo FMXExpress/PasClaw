@@ -94,6 +94,7 @@ checked against the system's trust store. Only FPC builds of
 | `pasclaw.thinking.v1` (Thinking blocks shown) | —          | ❌ no toggle; the cards are always drawn |
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
+| (window size and position — web: the browser's) | `[window] width/height/left/top` | studio-only, see [Window sizes](#window-sizes) |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
 | `pc.autoread` (Reply audio: Read aloud) | `[voice] read_aloud` | ✅ |
 | `pasclaw.sounds.v1` (Reply audio: Tones, Droid) | `[voice] sounds` (off/tones/droid; an older `r2` is read as `droid`) | ✅ (written with `read_aloud`, never both on) |
@@ -352,6 +353,77 @@ Dictate and Voice are the composer's `mictoolbutton` and `voicetoolbutton`.
 
 Still to come to the bar: the composer's reply-audio button and
 computer-use switch.
+
+## Window sizes
+
+Studio lays itself out for the window it has, with the web UI's breakpoints
+as the model (`webui.html` switches at 760 px; Studio's header and toolbars
+are wider, so its numbers are a little higher). The rules are pure functions
+in `studio/PasclawText.pas` ("Window sizes"), tested by `make
+test-studio-text`; `MasterDetail.pas` applies them in one place
+(`ApplyResponsiveLayout` and the "window sizes" section above
+`PlaceLeftInOrder`). All sizes are FMX logical units, so they hold at any
+display scaling.
+
+| Client width | Class | What changes |
+|---|---|---|
+| 1100 and up | Wide | Everything side by side: sessions, chat, Details docked at the right. |
+| 820 to 1099 | Medium | Details floats over the chat once the chat would keep less than its minimum beside it (`DetailsPlan`; it goes by the room, so with the sessions column closed it can still dock). |
+| 560 to 819 | Compact | The sessions column is a drawer over the chat (`SessionsPlan`). Opening Details closes the drawer and the other way round, so one pane is over the chat at a time. List-and-detail pages stack. |
+| under 560 | Narrow | The chat's toolbar shows signs without words; Settings rows put the label above the control. |
+
+The sessions column, while docked, is between 220 px and 34% of the window
+(420 px at most); as a drawer it leaves at least 48 px of the chat showing.
+
+Other rules, each from the room the part itself has rather than the class:
+
+- **Header tabs** (`NavTabsShown`): the tabs that fit are shown, from the
+  left; the rest are in a **More** menu after the last one. When the open
+  page is one of the hidden, More carries its name and the underline, so
+  the header always says where you are. More is a tab like the others: it
+  takes the focus, and Enter or Space opens the menu.
+- **Chat toolbar** (`ChatBarFit`): Parameters and Context always show.
+  As the chat column narrows the parameters' summary goes, then every
+  button shows its sign alone, then Tools, Jobs, Undo and Redo, and Files
+  go, in that order. The composer's own bar keeps Send (`VoiceBarFit`).
+- **List beside detail** (`SplitPlan`; Files, MCP, Memory, KB, Vault,
+  config.json, Stats, Checkpoints, Skills, Relay, Cron, Background, Teams):
+  side by side while the detail keeps its minimum (240 to 440 px by page),
+  else the list above the detail at no more than 42% of the height. A page
+  with under 420 px of height has none to stack in: there the two stay
+  side by side while the detail keeps 240 px, the list at 42% of the width.
+- **Toolbars** that need more than one line take a second one under the
+  first when their row is too narrow (Logs' filter, Workflow's canvas
+  buttons, Memory setup's buttons, Stats' and config.json's status line,
+  the second model's switches). Logs' level boxes narrow and its line
+  count goes (`LogsBarPlan`).
+- **Settings**: under 760 px the section list is a choice box beside the
+  search, above the page (`SettingsNavIsCombo`). A page under 560 px wide
+  puts each label above its control (`SettingsRowsStacked`). An input with
+  a width of its own never runs past its row (`FormInputW`).
+- **Short windows** (under 520 px high, `ShortPlan`): each page's one-line
+  introduction and the chat's turn count go, and the composer loses its
+  spare line. Fixed blocks inside a pane (Skills' review list and preview,
+  Relay's snippets, worker detail and log) take a share of the pane
+  instead of a fixed height (`FlexBlockH`). The MCP server form and the
+  Teams start form scroll instead of being cut off.
+- **Minimum window**: 480 by 400 (`Constraints`).
+
+The window's size and position are kept in the ini (`[window] width,
+height, left, top`) and restored on the screen they were left on, moved
+and cut down to that screen's work area (`PlaceWindow`): a monitor that is
+gone, or a smaller one, never leaves the window out of reach. An ini from
+before the position was kept has a size alone and opens centred. The
+sessions column's width, and whether it, Details and the parameters are
+open, were already kept.
+
+Keyboard: **Ctrl+B** shows or hides the sessions column (or drawer),
+**Ctrl+Shift+D** the chat's Details. A pane that closes with the keyboard
+in it hands the focus to the composer; a header tab or the Settings list
+that folds away hands it to More or to the choice box.
+
+Not covered by a rule: at the minimum window, pages with two lists and two
+details (Skills, Relay) show little of each.
 
 ## Gap matrix (operator's assessment, annotated)
 

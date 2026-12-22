@@ -62,6 +62,41 @@ type
     ToolDetails: string;
   end;
 
+  { A page that is a list beside its detail (PasclawText's SplitPlan):
+    which pane is the list, the splitter beside it, and what it wants. }
+  TSplitReg = record
+    Pane: TControl;
+    Splitter: TControl;
+    WantW: Integer;
+    WantH: Integer;
+    MinDetailW: Integer;
+    AtEnd: Boolean;      { the list is at the right, or under the detail }
+    Stacked: Integer;    { -1 not laid out yet, 0 side by side, 1 stacked }
+    Size: Integer;
+  end;
+
+  (* A toolbar that takes a second line when its row is too narrow for
+     one: Moved go down to it (see RegisterWrapRow). *)
+  TWrapReg = record
+    Row: TLayout;
+    Line2: TLayout;
+    Moved: TArray<TControl>;
+    Order: TArray<TControl>;   { the row's parts as made, to keep their order }
+    NeedW: Integer;
+    LineH: Single;
+    Grow: TControl;            { a fixed-height card the row is in }
+    Wrapped: Boolean;
+  end;
+
+  (* A fixed block in a pane, sized from the pane (FlexBlockH). *)
+  TFlexReg = record
+    Host: TControl;
+    Block: TControl;
+    WantH: Integer;
+    MinH: Integer;
+    SharePct: Integer;
+  end;
+
   TPasClawSession = record
     Id: string;
     Title: string;
@@ -524,6 +559,25 @@ type
       accent underline, as the web's nav buttons. }
     FNavButtons: TDictionary<string, TButton>;
     FNavCombo: TComboBox;
+    { ---- window sizes: PasclawText's "Window sizes" rules, applied ---- }
+    FNavMore: TButton;
+    FNavMoreMenu: TPopupMenu;
+    FNavFitting: Boolean;
+    FNavShown: Integer;
+    FNavMoreW: Integer;         { More's width, measured once }
+    FSplits: TList<TSplitReg>;
+    FSettingsNavCol: TLayout;
+    FSettingsNavCombo: TComboBox;
+    FChatFilesButton: TButton;
+    FChatBarIcons: Boolean;
+    FChatBarPlaced: Boolean;
+    FTabIntros: TList<TLabel>;
+    FLayoutW: Integer;
+    FLayoutH: Integer;
+    FWrapRows: TList<TWrapReg>;
+    FWrapQueued: Boolean;
+    FFlex: TList<TFlexReg>;
+    FLogsBar: TLayout;
     FNavHost: TLayout;
     FNavScroll: THorzScrollBox;
     FMcpArgsPanel: TLayout;
@@ -1226,6 +1280,35 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
       Shift: TShiftState);
     procedure FormResize(Sender: TObject);
+    procedure QueueResponsiveLayout;
+    procedure RegisterSplit(Pane: TControl; WantW, WantH, MinDetailW: Integer;
+      AtEnd: Boolean = False);
+    procedure RegisterSplits;
+    procedure ApplySplits;
+    procedure BuildNavMore;
+    procedure ApplyNavFit;
+    procedure NavScrollResize(Sender: TObject);
+    procedure NavMoreClick(Sender: TObject);
+    procedure NavMoreItemClick(Sender: TObject);
+    procedure ApplyChatBar(ChatW: Single);
+    procedure BuildSettingsNavCombo;
+    procedure ApplySettingsNav;
+    procedure SettingsNavComboChange(Sender: TObject);
+    procedure ApplyShortWindow;
+    procedure PlaceWindowFromIni(Ini: TIniFile);
+    procedure RegisterWrapRow(Row: TLayout; NeedW: Integer;
+      const Moved: array of TControl; Grow: TControl = nil);
+    procedure WrapRowResize(Sender: TObject);
+    procedure ApplyWrapRows;
+    procedure RegisterFlex(Host, Block: TControl; WantH, MinH, SharePct: Integer);
+    procedure FlexHostResize(Sender: TObject);
+    procedure FormRowResize(Sender: TObject);
+    procedure WrapNoteResize(Sender: TObject);
+    function RowChildByText(Row: TControl; const Caption: string): TControl;
+    function FocusInside(Root: TFmxObject): Boolean;
+    procedure FocusComposer;
+    procedure ScrollTopRows(Host: TControl; ClientH: Single);
+    procedure CloseFloatingDetails;
     function GatewayBaseUrl: string;
     function HandleSlashCommand(const Typed: string): Boolean;
     function HttpText(const BaseUrl, Token, SessionId, Method, Endpoint,
@@ -3494,6 +3577,10 @@ begin
   FStyleBookTexts := TDictionary<TStyleBook, string>.Create;
   FBgAway := TDictionary<string, TArray<string>>.Create;
   FBgAwayChecks := TDictionary<string, Boolean>.Create;
+  FSplits := TList<TSplitReg>.Create;
+  FTabIntros := TList<TLabel>.Create;
+  FWrapRows := TList<TWrapReg>.Create;
+  FFlex := TList<TFlexReg>.Create;
 
   LoadStyleBooks;
   BuildInterface;
@@ -3542,6 +3629,10 @@ end;
 destructor TMasterDetailForm.Destroy;
 begin
   { the schema pages' rows and pages: plain objects; the controls are the form's }
+  FreeAndNil(FSplits);
+  FreeAndNil(FTabIntros);
+  FreeAndNil(FWrapRows);
+  FreeAndNil(FFlex);
   FreeAndNil(FSsPages);
   FreeAndNil(FSsRows);
   FreeAndNil(FSsEdits);
@@ -4205,6 +4296,9 @@ begin
     begin
       Control.Align := TAlignLayout.Left;
       Control.Width := ControlWidth;
+      { its natural width, kept inside a row narrower than it }
+      Control.TagFloat := ControlWidth;
+      Result.OnResize := FormRowResize;
     end
     else
       Control.Align := TAlignLayout.Client;
@@ -5226,6 +5320,23 @@ begin
     MiniToggle;
     Exit;
   end;
+  (* the panes a narrow window folds away, from the keyboard: Ctrl+B the
+     sessions column or drawer, Ctrl+Shift+D the chat's Details *)
+  if (Shift = [ssCtrl]) and ((Key = vkB) or (UpCase(KeyChar) = 'B')) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    ToggleSessionsClick(nil);
+    Exit;
+  end;
+  if (Shift = [ssCtrl, ssShift]) and ((Key = vkD) or (UpCase(KeyChar) = 'D')) and
+    ActiveTabIs('Chat') then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    ContextToggleClick(nil);
+    Exit;
+  end;
   if (Focused is TEdit) or (Focused is TMemo) or (Focused is TComboBox) then
     Exit;
   if (FTabControl = nil) or (FTabControl.TabIndex < 0) or
@@ -5262,7 +5373,935 @@ end;
 
 procedure TMasterDetailForm.FormResize(Sender: TObject);
 begin
+  QueueResponsiveLayout;
+end;
+
+{ ---- window sizes: PasclawText's rules, applied -------------------------- }
+
+procedure TMasterDetailForm.QueueResponsiveLayout;
+(* The window's size changed -- or FMX said so: a move reports here too,
+   and dragging an edge reports sizes it has already reported. The layout
+   is done once for a size, here and now, inside the pass that is laying
+   the window out: put off until after it, every step of a drag laid the
+   window out twice (measured: a fifth slower per step). *)
+begin
+  if (ClientWidth = FLayoutW) and (ClientHeight = FLayoutH) then
+    Exit;
   ApplyResponsiveLayout;
+end;
+
+procedure TMasterDetailForm.RegisterSplit(Pane: TControl; WantW, WantH,
+  MinDetailW: Integer; AtEnd: Boolean);
+var
+  I: Integer;
+  P: TFmxObject;
+  R: TSplitReg;
+begin
+  if (Pane = nil) or (FSplits = nil) then
+    Exit;
+  R.Pane := Pane;
+  R.Splitter := nil;
+  R.WantW := WantW;
+  R.WantH := WantH;
+  R.MinDetailW := MinDetailW;
+  R.AtEnd := AtEnd;
+  R.Stacked := -1;
+  R.Size := 0;
+  { the splitter beside it: its sibling on the same side }
+  P := Pane.Parent;
+  if P <> nil then
+    for I := 0 to P.ChildrenCount - 1 do
+      if (P.Children[I] is TSplitter) and
+        (TSplitter(P.Children[I]).Align = Pane.Align) then
+      begin
+        R.Splitter := TSplitter(P.Children[I]);
+        Break;
+      end;
+  FSplits.Add(R);
+end;
+
+procedure TMasterDetailForm.RegisterSplits;
+{ Every page that is a list beside its detail: the list's width, its height
+  once stacked, and the least the detail keeps beside it. }
+begin
+  RegisterSplit(FFileLeftPane, 340, 214, 240);
+  RegisterSplit(FMcpLeftPane, 340, 210, 440);
+  RegisterSplit(FMemoryFilesPane, 320, 220, 240);
+  RegisterSplit(FKBSourcesPane, 340, 300, 240, True);
+  RegisterSplit(FVaultListPane, 320, 190, 440);
+  RegisterSplit(FConfigListPane, 360, 108, 440);
+  RegisterSplit(FStatsLeftPane, 320, 140, 440);
+  RegisterSplit(FCheckpointListPane, 330, 210, 440);
+  RegisterSplit(FSkillLeftPane, 300, 290, 440);
+  RegisterSplit(FRelayLeftPane, 320, 230, 440);
+  RegisterSplit(FCronListPane, 330, 220, 440);
+  if FBgList <> nil then
+    RegisterSplit(FBgList.ParentControl, 380, 200, 400);
+  if FTmList <> nil then
+    RegisterSplit(FTmList.ParentControl, 320, 170, 400);
+  { Skills: the review list under the installed, the preview under the
+    catalog }
+  if (FSkillPendingList <> nil) and (FSkillLeftPane <> nil) then
+    RegisterFlex(FSkillLeftPane, FSkillPendingList.ParentControl, 190, 62, 45);
+  if (FSkillDetailMemo <> nil) and (FSkillDetailMemo.ParentControl <> nil) then
+    RegisterFlex(FSkillDetailMemo.ParentControl, FSkillDetailMemo, 130, 40, 40);
+  { Relay: the snippets under the counts, a worker's detail under the
+    workers, and Studio's own worker's log above them all }
+  if (FRelaySnippetsMemo <> nil) and (FRelaySnippetsMemo.ParentControl <> nil) then
+    RegisterFlex(FRelaySnippetsMemo.ParentControl, FRelaySnippetsMemo, 170, 36, 40);
+  if (FRelayWorkerDetailMemo <> nil) and (FRelayWorkerDetailMemo.ParentControl <> nil) then
+    RegisterFlex(FRelayWorkerDetailMemo.ParentControl, FRelayWorkerDetailMemo, 104, 24, 35);
+  if (FRelayWorkerLogMemo <> nil) and (FRelayWorkerLogMemo.ParentControl <> nil) then
+    RegisterFlex(FRelayWorkerLogMemo.ParentControl, FRelayWorkerLogMemo, 96, 36, 14);
+  { forms a short window would cut off scroll instead }
+  if FMcpServerStateLabel <> nil then
+    ScrollTopRows(FMcpServerStateLabel.ParentControl, 96);
+  ScrollTopRows(FTmStartPane, 0);
+end;
+
+procedure TMasterDetailForm.ApplySplits;
+(* From the window's own size, not each pane's: a page that is not the open
+   one has not been laid out at the size the window has now. A change of
+   arrangement sets the list's size; side by side it is then the
+   splitter's to move. *)
+var
+  AvailH: Integer;
+  AvailW: Integer;
+  I: Integer;
+  Plan: TSplitPlan;
+  R: TSplitReg;
+begin
+  if FSplits = nil then
+    Exit;
+  AvailH := ClientHeight - HEADER_H - 96;
+  for I := 0 to FSplits.Count - 1 do
+  begin
+    R := FSplits[I];
+    AvailW := ClientWidth - GAP_M * 2;
+    { Settings' config.json page has the sections column beside it }
+    if (R.Pane = FConfigListPane) and not SettingsNavIsCombo(ClientWidth) then
+      AvailW := AvailW - 190 - GAP_M;
+    Plan := SplitPlan(AvailW, AvailH, R.WantW, R.WantH, R.MinDetailW);
+    if (Ord(Plan.Stacked) = R.Stacked) and
+      ((not Plan.Stacked) or (Plan.ListSize = R.Size)) then
+      Continue;
+    if Plan.Stacked then
+    begin
+      if R.AtEnd then
+      begin
+        R.Pane.Align := TAlignLayout.Bottom;
+        SetControlMargins(R.Pane, 0, GAP_S, 0, 0);
+      end
+      else
+      begin
+        R.Pane.Align := TAlignLayout.Top;
+        SetControlMargins(R.Pane, 0, 0, 0, GAP_S);
+      end;
+      R.Pane.Height := Plan.ListSize;
+      if R.Splitter <> nil then
+      begin
+        R.Splitter.Align := R.Pane.Align;
+        R.Splitter.Height := 8;
+      end;
+    end
+    else
+    begin
+      if R.AtEnd then
+      begin
+        R.Pane.Align := TAlignLayout.Right;
+        SetControlMargins(R.Pane, 0, 0, 0, 0);
+      end
+      else
+      begin
+        R.Pane.Align := TAlignLayout.Left;
+        SetControlMargins(R.Pane, 0, 0, GAP_S, 0);
+      end;
+      R.Pane.Width := Plan.ListSize;
+      if R.Splitter <> nil then
+      begin
+        R.Splitter.Align := R.Pane.Align;
+        R.Splitter.Width := 8;
+      end;
+    end;
+    R.Stacked := Ord(Plan.Stacked);
+    R.Size := Plan.ListSize;
+    FSplits[I] := R;
+  end;
+end;
+
+procedure TMasterDetailForm.BuildNavMore;
+(* The header's tabs that do not fit are behind this one, after the last
+   that does: a tab like the others (focus, Enter or Space), which opens a menu
+   of the rest. It carries the open page's name when that page is one of
+   them, so the header always says where you are. *)
+var
+  I: Integer;
+  Caret: TPath;
+  Item: TMenuItem;
+  Rule: TRectangle;
+begin
+  if (FNavScroll = nil) or (FNavCombo = nil) then
+    Exit;
+  FNavMore := TButton.Create(Self);
+  FNavMore.OnApplyStyleLookup := ClearStyleFrame;
+  FNavMore.Parent := FNavScroll;
+  FNavMore.Align := TAlignLayout.Left;
+  FNavMore.Width := 64;
+  FNavMore.Text := 'More';
+  FNavMore.TagString := NAV_TAB_TAG;
+  FNavMore.Hint := 'The pages that do not fit in the header';
+  FNavMore.ShowHint := True;
+  FNavMore.CanFocus := True;
+  FNavMore.TabStop := True;
+  FNavMore.Cursor := crHandPoint;
+  FNavMore.Visible := False;
+  FNavMore.OnClick := NavMoreClick;
+  FNavMore.OnMouseEnter := NavTabMouseEnter;
+  FNavMore.OnMouseLeave := NavTabMouseLeave;
+  Rule := TRectangle.Create(FNavMore);
+  Rule.Parent := FNavMore;
+  Rule.Align := TAlignLayout.Bottom;
+  Rule.Height := 2;
+  Rule.HitTest := False;
+  Rule.Stroke.Kind := TBrushKind.None;
+  Rule.Fill.Kind := TBrushKind.Solid;
+  Rule.Visible := False;
+  { a drawn caret: the header's font may have no glyph for one }
+  Caret := TPath.Create(FNavMore);
+  Caret.Parent := FNavMore;
+  Caret.HitTest := False;
+  Caret.Data.Data := 'M0,0 L4,4 L8,0';
+  Caret.Fill.Kind := TBrushKind.None;
+  Caret.Stroke.Thickness := 1.4;
+  Caret.WrapMode := TPathWrapMode.Fit;
+  Caret.Opacity := 0.8;
+  Caret.SetBounds(0, 0, 8, 4);
+  ClearStyleFrame(FNavMore);
+  FNavMoreMenu := TPopupMenu.Create(Self);
+  FNavMoreMenu.Parent := Self;
+  for I := 0 to FNavCombo.Items.Count - 1 do
+  begin
+    Item := TMenuItem.Create(Self);
+    Item.Text := FNavCombo.Items[I];
+    Item.TagString := FNavCombo.Items[I];
+    Item.AutoCheck := False;
+    Item.OnClick := NavMoreItemClick;
+    FNavMoreMenu.AddObject(Item);
+  end;
+  FNavShown := FNavCombo.Items.Count;
+end;
+
+procedure TMasterDetailForm.NavScrollResize(Sender: TObject);
+begin
+  ApplyNavFit;
+end;
+
+procedure TMasterDetailForm.ApplyNavFit;
+(* Which tabs the header has room for (NavTabsShown), from the left; the
+   rest are in More's menu. More is in the strip with them, after the last
+   one shown. *)
+var
+  Active: string;
+  ActiveAt: Integer;
+  Avail: Integer;
+  B: TButton;
+  Cap: string;
+  Count: Integer;
+  I: Integer;
+  MoreW: Integer;
+  N: Integer;
+  Widths: TArray<Integer>;
+  X: Single;
+const
+  NAV_MORE_ROOM = 40;   { the tab's own margins and the caret }
+  NAV_TAB_ROOM = 16;    { what a tab adds to its caption (AddNavButton) }
+begin
+  if (FNavScroll = nil) or (FNavButtons = nil) or (FNavMore = nil) or
+     (FNavCombo = nil) or FNavFitting then
+    Exit;
+  Count := FNavCombo.Items.Count;
+  Avail := Floor(FNavScroll.Width);
+  if (Count = 0) or (Avail < 1) then
+    Exit;
+  Active := ActiveTabCaption;
+  FNavFitting := True;
+  try
+    ActiveAt := FNavCombo.Items.IndexOf(Active);
+    SetLength(Widths, Count);
+    for I := 0 to Count - 1 do
+      if FNavButtons.TryGetValue(LowerCase(FNavCombo.Items[I]), B) then
+        Widths[I] := Ceil(B.Width)
+      else
+        Widths[I] := 0;
+    Cap := 'More';
+    if FNavMoreW = 0 then
+      FNavMoreW := Ceil(MeasuredWidth(Cap, TXT_NAV)) + NAV_MORE_ROOM;
+    MoreW := FNavMoreW;
+    N := NavTabsShown(Widths, Avail, MoreW);
+    if (N < Count) and (ActiveAt >= N) then
+    begin
+      { the open page is one of the hidden: More carries its name, at the
+        width its own tab measured it }
+      Cap := Active;
+      MoreW := Widths[ActiveAt] - NAV_TAB_ROOM + NAV_MORE_ROOM;
+      N := NavTabsShown(Widths, Avail, MoreW);
+      if ActiveAt < N then
+        N := ActiveAt;
+      if N < 1 then
+        N := 1;
+    end;
+    (* every step of a drag asks, most of them for the answer it has: only
+       More's ink is seen to then (a change of theme restyles every button) *)
+    if (N = FNavShown) and (FNavMore.Text = Cap) and
+      (FNavMore.Visible = (N < Count)) then
+    begin
+      RenderNavTab(FNavMore, (N < Count) and (ActiveAt >= N), False);
+      Exit;
+    end;
+    X := 0;
+    for I := 0 to Count - 1 do
+      if FNavButtons.TryGetValue(LowerCase(FNavCombo.Items[I]), B) then
+      begin
+        { a tab that goes while it has the focus hands it to More }
+        if (I >= N) and B.IsFocused then
+          FNavMore.SetFocus;
+        if B.Visible <> (I < N) then
+          B.Visible := I < N;
+        if I < N then
+        begin
+          { in order: one shown again keeps the place it had when it went }
+          if Abs(B.Position.X - X) > 0.5 then
+            B.Position.X := X;
+          X := X + B.Width;
+        end;
+      end;
+    FNavMore.Position.X := X + 100000;
+    if FNavMore.Text <> Cap then
+      FNavMore.Text := Cap;
+    if Abs(FNavMore.Width - MoreW) > 0.5 then
+      FNavMore.Width := MoreW;
+    if FNavMore.Visible <> (N < Count) then
+      FNavMore.Visible := N < Count;
+    for I := 0 to FNavMore.ChildrenCount - 1 do
+      if FNavMore.Children[I] is TPath then
+        TPath(FNavMore.Children[I]).SetBounds(MoreW - 16,
+          (FNavMore.Height - 4) / 2, 8, 4);
+    { the page it stands for, as a tab's tag says its own (NavTabCaption) }
+    if (N < Count) and (ActiveAt >= N) then
+      FNavMore.TagString := NAV_TAB_TAG + Active
+    else
+      FNavMore.TagString := NAV_TAB_TAG;
+    RenderNavTab(FNavMore, (N < Count) and (ActiveAt >= N), False);
+    FNavShown := N;
+  finally
+    FNavFitting := False;
+  end;
+end;
+
+procedure TMasterDetailForm.NavMoreClick(Sender: TObject);
+var
+  Active: string;
+  I: Integer;
+  Item: TMenuItem;
+  P: TPointF;
+begin
+  if (FNavMoreMenu = nil) or (FNavMore = nil) then
+    Exit;
+  Active := ActiveTabCaption;
+  for I := 0 to FNavMoreMenu.ItemsCount - 1 do
+  begin
+    Item := FNavMoreMenu.Items[I];
+    Item.Visible := I >= FNavShown;
+    Item.IsChecked := SameText(Item.TagString, Active);
+  end;
+  P := ClientToScreen(FNavMore.LocalToAbsolute(PointF(0, FNavMore.Height)));
+  FNavMoreMenu.Popup(P.X, P.Y);
+end;
+
+procedure TMasterDetailForm.NavMoreItemClick(Sender: TObject);
+begin
+  if Sender is TMenuItem then
+    SelectTabByText(TMenuItem(Sender).TagString);
+end;
+
+procedure TMasterDetailForm.ApplyChatBar(ChatW: Single);
+(* The chat's toolbar in the room the chat column has (ChatBarFit):
+   Parameters and Context always; the summary, the words, then Tools, Jobs,
+   Undo and Redo, and Files give way. *)
+var
+  Avail: Single;
+  Fit: TChatBarFit;
+  Full: TChatBarWidths;
+  Icon: TChatBarWidths;
+  P: TChatBarPart;
+  Reorder: Boolean;
+  WasIcons: Boolean;
+
+  function WOf(C: TControl): Integer;
+  begin
+    if C = nil then
+      Result := 0
+    else
+      Result := Ceil(C.Width);
+  end;
+
+  procedure Show(C: TControl; Value: Boolean);
+  begin
+    if (C <> nil) and (C.Visible <> Value) then
+    begin
+      C.Visible := Value;
+      Reorder := True;
+    end;
+  end;
+
+begin
+  if (FParamsToggleButton = nil) or (FContextToggleButton = nil) then
+    Exit;
+  Reorder := not FChatBarPlaced;
+  FChatBarPlaced := True;
+  Avail := ChatW - CHAT_BODY_M * 2 - GAP_S;
+  { the App pane's own button is not ours to drop }
+  if (FAppToggleButton <> nil) and FAppToggleButton.Visible then
+    Avail := Avail - FAppToggleButton.Width - GAP_S;
+  for P := Low(TChatBarPart) to High(TChatBarPart) do
+  begin
+    Full[P] := 0;
+    Icon[P] := 0;
+  end;
+  Full[cbParams] := 82;
+  Icon[cbParams] := ICON_BTN_W + 6;
+  Full[cbContext] := Max(92, Ceil(MeasuredWidth(
+    ContextButtonText(FContextGlance, False), 12.5)) + ICON_LABEL_ROOM);
+  Icon[cbContext] := Max(ICON_BTN_W + 6, Ceil(MeasuredWidth(
+    ContextButtonText(FContextGlance, True), 12.5)) + ICON_LABEL_ROOM);
+  Full[cbFiles] := WOf(FChatFilesButton);
+  Icon[cbFiles] := Full[cbFiles];
+  Full[cbUndoRedo] := WOf(FUndoButton) + GAP_S + WOf(FRedoButton);
+  Icon[cbUndoRedo] := Full[cbUndoRedo];
+  Full[cbJobs] := WOf(FChatJobsButton);
+  Icon[cbJobs] := Full[cbJobs];
+  Full[cbTools] := WOf(FToolsToggleButton);
+  Icon[cbTools] := Full[cbTools];
+  Full[cbSummary] := WOf(FParamsSummaryLabel);
+  Fit := ChatBarFit(Floor(Avail), GAP_S, Full, Icon);
+  WasIcons := FChatBarIcons;
+  FChatBarIcons := Fit.Icons;
+  if Fit.Icons then
+  begin
+    FParamsToggleButton.Width := Icon[cbParams];
+    FContextToggleButton.Width := Icon[cbContext];
+  end
+  else
+  begin
+    FParamsToggleButton.Width := Full[cbParams];
+    FContextToggleButton.Width := Full[cbContext];
+  end;
+  if WasIcons <> FChatBarIcons then
+  begin
+    RenderParamsButton;
+    RenderContextButton;
+  end;
+  Show(FChatFilesButton, Fit.Shown[cbFiles]);
+  Show(FUndoButton, Fit.Shown[cbUndoRedo]);
+  Show(FRedoButton, Fit.Shown[cbUndoRedo]);
+  Show(FChatJobsButton, Fit.Shown[cbJobs]);
+  Show(FToolsToggleButton, Fit.Shown[cbTools]);
+  Show(FParamsSummaryLabel, Fit.Shown[cbSummary]);
+  (* back in the web's order when one of them came or went: one shown again
+     keeps the place it had when it went (Jobs came back left of Undo). Not
+     on every pass: each placing lays the bar out again, and a drag asks
+     at every step. *)
+  if Reorder then
+  begin
+    PlaceRightInOrder([FUndoButton, FRedoButton, FChatFilesButton,
+      FAppToggleButton, FChatJobsButton, FContextToggleButton,
+      FParamsToggleButton]);
+    PlaceLeftInOrder([FToolsToggleButton, FParamsSummaryLabel]);
+  end;
+end;
+
+procedure TMasterDetailForm.BuildSettingsNavCombo;
+{ Settings' sections as a choice box, for a window too narrow for the
+  column (the web UI's select under 760px). }
+var
+  I: Integer;
+begin
+  if FSettingsNavCol = nil then
+    Exit;
+  FSettingsNavCombo := TComboBox.Create(Self);
+  FSettingsNavCombo.Parent := FSettingsNavCol;
+  FSettingsNavCombo.Align := TAlignLayout.Client;
+  FSettingsNavCombo.Visible := False;
+  FSettingsNavCombo.Hint := 'Settings section';
+  FSettingsNavCombo.ShowHint := True;
+  for I := 0 to High(SETTINGS_SECTIONS) do
+    FSettingsNavCombo.Items.Add(SETTINGS_SECTIONS[I]);
+  FSettingsNavCombo.ItemIndex := 0;
+  FSettingsNavCombo.OnChange := SettingsNavComboChange;
+end;
+
+procedure TMasterDetailForm.SettingsNavComboChange(Sender: TObject);
+begin
+  if FSettingsNavSyncing or (FSettingsNavCombo = nil) or (FSettingsTabs = nil) then
+    Exit;
+  if (FSettingsNavCombo.ItemIndex >= 0) and
+    (FSettingsNavCombo.ItemIndex < FSettingsTabs.TabCount) then
+    FSettingsTabs.TabIndex := FSettingsNavCombo.ItemIndex;
+end;
+
+procedure TMasterDetailForm.ApplySettingsNav;
+(* Settings' sections: the column down the left, or -- under
+   WIN_SETTINGS_COMBO_W -- one row above the page, the choice box and the
+   search side by side, so the page has the window's whole width. *)
+var
+  Combo: Boolean;
+  HadFocus: Boolean;
+begin
+  if (FSettingsNavCol = nil) or (FSettingsNavCombo = nil) or
+     (FSettingsNav = nil) or (FSsSearch = nil) or (FSettingsTabs = nil) then
+    Exit;
+  Combo := SettingsNavIsCombo(ClientWidth);
+  if Combo then
+    FSsSearch.Width := Max(140.0, Round((ClientWidth - GAP_M * 2) * 0.45));
+  if Combo = FSettingsNavCombo.Visible then
+    Exit;
+  if Combo then
+  begin
+    HadFocus := FSettingsNav.IsFocused;
+    FSettingsNavCol.Align := TAlignLayout.Top;
+    FSettingsNavCol.Height := H_INPUT;
+    SetControlMargins(FSettingsNavCol, 0, 0, 0, GAP_S);
+    FSettingsNav.Visible := False;
+    FSsSearch.Align := TAlignLayout.Right;
+    SetControlMargins(FSsSearch, GAP_S, 0, 0, 0);
+    FSettingsNavSyncing := True;
+    try
+      FSettingsNavCombo.ItemIndex := FSettingsTabs.TabIndex;
+    finally
+      FSettingsNavSyncing := False;
+    end;
+    FSettingsNavCombo.Visible := True;
+    { the list going must not take the keyboard with it }
+    if HadFocus then
+      FSettingsNavCombo.SetFocus;
+  end
+  else
+  begin
+    HadFocus := FSettingsNavCombo.IsFocused;
+    FSettingsNavCombo.Visible := False;
+    FSettingsNavCol.Align := TAlignLayout.Left;
+    FSettingsNavCol.Width := 190;
+    SetControlMargins(FSettingsNavCol, 0, 0, GAP_M, 0);
+    FSsSearch.Align := TAlignLayout.Top;
+    FSsSearch.Height := H_INPUT;
+    SetControlMargins(FSsSearch, 0, 0, 0, GAP_S);
+    FSettingsNav.Visible := True;
+    if HadFocus then
+      FSettingsNav.SetFocus;
+  end;
+end;
+
+procedure TMasterDetailForm.ApplyShortWindow;
+{ A short window gives each page's one-line introduction back to the page
+  (ShortPlan); the chat's footer and the composer's spare line go with it
+  (UpdateFooterVisibility, UpdateComposerState). }
+var
+  L: TLabel;
+  Plan: TShortPlan;
+begin
+  if FTabIntros = nil then
+    Exit;
+  Plan := ShortPlan(ClientHeight, 0, 0);
+  for L in FTabIntros do
+    if L.Visible <> Plan.Intro then
+    begin
+      { shown again it is the page's first row, as it was made }
+      if Plan.Intro then
+        L.Position.Y := -1000;
+      L.Visible := Plan.Intro;
+    end;
+end;
+
+procedure TMasterDetailForm.RegisterWrapRow(Row: TLayout; NeedW: Integer;
+  const Moved: array of TControl; Grow: TControl);
+(* Row is a toolbar that needs NeedW for one line. Narrower than that, the
+   Moved parts go to a second line under the rest (ApplyWrapRows), and come
+   back when there is room. *)
+var
+  I: Integer;
+  N: Integer;
+  R: TWrapReg;
+begin
+  if (Row = nil) or (FWrapRows = nil) then
+    Exit;
+  R.Row := Row;
+  R.Line2 := nil;
+  R.NeedW := NeedW;
+  R.LineH := Row.Height;
+  R.Grow := Grow;
+  R.Wrapped := False;
+  N := 0;
+  SetLength(R.Moved, Length(Moved));
+  for I := 0 to High(Moved) do
+    if Moved[I] <> nil then
+    begin
+      R.Moved[N] := Moved[I];
+      Inc(N);
+    end;
+  SetLength(R.Moved, N);
+  N := 0;
+  SetLength(R.Order, Row.ChildrenCount);
+  for I := 0 to Row.ChildrenCount - 1 do
+    if Row.Children[I] is TControl then
+    begin
+      R.Order[N] := TControl(Row.Children[I]);
+      Inc(N);
+    end;
+  SetLength(R.Order, N);
+  FWrapRows.Add(R);
+  Row.OnResize := WrapRowResize;
+end;
+
+procedure TMasterDetailForm.WrapRowResize(Sender: TObject);
+(* A row's width changed, which it does inside its parent's layout pass:
+   the rows are redone after it, once for however many changed. *)
+begin
+  if FWrapQueued then
+    Exit;
+  FWrapQueued := True;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      FWrapQueued := False;
+      ApplyWrapRows;
+    end);
+end;
+
+procedure TMasterDetailForm.ApplyWrapRows;
+var
+  C: TControl;
+  I: Integer;
+  J: Integer;
+  N: Integer;
+  Plan: TLogsBarPlan;
+  R: TWrapReg;
+  Wrap: Boolean;
+begin
+  if FWrapRows = nil then
+    Exit;
+  for I := 0 to FWrapRows.Count - 1 do
+  begin
+    R := FWrapRows[I];
+    if R.Row.Width < 1 then
+      Continue;
+    Wrap := R.Row.Width < R.NeedW;
+    if Wrap = R.Wrapped then
+      Continue;
+    R.Row.BeginUpdate;
+    try
+      if Wrap then
+      begin
+        if R.Line2 = nil then
+        begin
+          R.Line2 := TLayout.Create(Self);
+          R.Line2.Parent := R.Row;
+          R.Line2.Align := TAlignLayout.Bottom;
+          R.Line2.Height := R.LineH;
+          SetControlMargins(R.Line2, 0, GAP_XS, 0, 0);
+        end;
+        R.Line2.Visible := True;
+        R.Row.Height := R.LineH * 2 + GAP_XS;
+        for C in R.Moved do
+          C.Parent := R.Line2;
+      end
+      else
+      begin
+        for C in R.Moved do
+          C.Parent := R.Row;
+        R.Line2.Visible := False;
+        R.Row.Height := R.LineH;
+      end;
+      { each line's parts in the order they were made: the first made is
+        the leftmost of the left ones and the rightmost of the right }
+      N := 0;
+      for J := 0 to High(R.Order) do
+        if R.Order[J].Align = TAlignLayout.Left then
+        begin
+          R.Order[J].Position.X := 100000 + N * 1000;
+          Inc(N);
+        end;
+      N := 0;
+      for J := High(R.Order) downto 0 do
+        if R.Order[J].Align = TAlignLayout.Right then
+        begin
+          R.Order[J].Position.X := 100000 + N * 1000;
+          Inc(N);
+        end;
+    finally
+      R.Row.EndUpdate;
+    end;
+    if R.Grow <> nil then
+      if Wrap then
+        R.Grow.Height := R.Grow.Height + R.LineH + GAP_XS
+      else
+        R.Grow.Height := R.Grow.Height - R.LineH - GAP_XS;
+    R.Wrapped := Wrap;
+    FWrapRows[I] := R;
+  end;
+  { the Logs bar's own parts (LogsBarPlan) }
+  if (FLogsBar <> nil) and (FLogsBar.Width >= 1) and (FLogsCountLabel <> nil) then
+  begin
+    Plan := LogsBarPlan(Floor(FLogsBar.Width));
+    for I := 0 to 3 do
+      if (FLogsLevelChecks[I] <> nil) and
+        (Abs(FLogsLevelChecks[I].Width - Plan.CheckW) > 0.5) then
+        FLogsLevelChecks[I].Width := Plan.CheckW;
+    if FLogsCountLabel.Visible <> (Plan.CountW > 0) then
+      FLogsCountLabel.Visible := Plan.CountW > 0;
+    if (Plan.CountW > 0) and (Abs(FLogsCountLabel.Width - Plan.CountW) > 0.5) then
+      FLogsCountLabel.Width := Plan.CountW;
+  end;
+end;
+
+procedure TMasterDetailForm.RegisterFlex(Host, Block: TControl; WantH, MinH,
+  SharePct: Integer);
+var
+  R: TFlexReg;
+begin
+  if (Host = nil) or (Block = nil) or (FFlex = nil) then
+    Exit;
+  R.Host := Host;
+  R.Block := Block;
+  R.WantH := WantH;
+  R.MinH := MinH;
+  R.SharePct := SharePct;
+  FFlex.Add(R);
+  Host.OnResize := FlexHostResize;
+end;
+
+procedure TMasterDetailForm.FlexHostResize(Sender: TObject);
+var
+  H: Integer;
+  I: Integer;
+begin
+  if FFlex = nil then
+    Exit;
+  for I := 0 to FFlex.Count - 1 do
+    if FFlex[I].Host = Sender then
+    begin
+      H := FlexBlockH(Floor(FFlex[I].Host.Height), FFlex[I].WantH,
+        FFlex[I].MinH, FFlex[I].SharePct);
+      if Abs(FFlex[I].Block.Height - H) > 0.5 then
+        FFlex[I].Block.Height := H;
+    end;
+end;
+
+procedure TMasterDetailForm.FormRowResize(Sender: TObject);
+(* A form row's input that has a width of its own (AddFormRow's
+   ControlWidth, kept in TagFloat) stays inside a row narrower than the
+   label, it and the row's buttons need (FormInputW). *)
+var
+  C: TControl;
+  I: Integer;
+  Inp: TControl;
+  Other: Single;
+  Row: TControl;
+  W: Integer;
+begin
+  if not (Sender is TControl) then
+    Exit;
+  Row := TControl(Sender);
+  Inp := nil;
+  Other := 0;
+  for I := 0 to Row.ChildrenCount - 1 do
+    if Row.Children[I] is TControl then
+    begin
+      C := TControl(Row.Children[I]);
+      if not C.Visible then
+        Continue;
+      if (Inp = nil) and (C.TagFloat > 0) and (C.Align = TAlignLayout.Left) then
+        Inp := C
+      else if (C.Align = TAlignLayout.Left) or (C.Align = TAlignLayout.Right) then
+        Other := Other + C.Width + C.Margins.Left + C.Margins.Right;
+    end;
+  if Inp = nil then
+    Exit;
+  W := FormInputW(Floor(Row.Width), 0, Ceil(Other), Round(Inp.TagFloat), 80);
+  if Abs(Inp.Width - W) > 0.5 then
+    Inp.Width := W;
+end;
+
+procedure TMasterDetailForm.WrapNoteResize(Sender: TObject);
+(* A wrapping note in a card of fixed height: as many lines as its text
+   takes at the width it has now, never fewer than it was made with, and
+   the card (its TagObject) as tall as its rows then are. *)
+var
+  H: Single;
+  L: TLabel;
+begin
+  if not (Sender is TLabel) then
+    Exit;
+  L := TLabel(Sender);
+  if L.Width < 1 then
+    Exit;
+  { measured again only for another width or other words (kept in
+    TagFloat and TagString) }
+  if (Abs(L.TagFloat - L.Width) < 0.5) and (L.TagString = L.Text) then
+    Exit;
+  L.TagFloat := L.Width;
+  L.TagString := L.Text;
+  H := ROW_TEXT * Max(Max(1, L.Tag), WrappedLines(L.Text, TXT_BODY, L.Width));
+  if Abs(L.Height - H) < 0.5 then
+    Exit;
+  L.Height := H;
+  if L.TagObject is TLayout then
+    VoFitCard(TLayout(L.TagObject));
+end;
+
+function TMasterDetailForm.RowChildByText(Row: TControl;
+  const Caption: string): TControl;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if Row = nil then
+    Exit;
+  for I := 0 to Row.ChildrenCount - 1 do
+    if (Row.Children[I] is TButton) and
+      SameText(TButton(Row.Children[I]).Text, Caption) then
+      Exit(TControl(Row.Children[I]));
+end;
+
+procedure TMasterDetailForm.ScrollTopRows(Host: TControl; ClientH: Single);
+(* Host's rows go into a scroll box that fills it, so a window too short
+   for the form scrolls it instead of cutting its last rows off. A row that
+   took what was left (Client) is ClientH high in there. Called while the
+   interface is built: RestackTopRows then orders the rows as made. *)
+var
+  Box: TVertScrollBox;
+  C: TControl;
+  I: Integer;
+  Kids: TList<TControl>;
+begin
+  if Host = nil then
+    Exit;
+  Kids := TList<TControl>.Create;
+  try
+    for I := 0 to Host.ChildrenCount - 1 do
+      if Host.Children[I] is TControl then
+      begin
+        C := TControl(Host.Children[I]);
+        if (C.Align = TAlignLayout.Top) or (C.Align = TAlignLayout.Client) then
+          Kids.Add(C);
+      end;
+    if Kids.Count = 0 then
+      Exit;
+    Box := TVertScrollBox.Create(Self);
+    Box.Parent := Host;
+    Box.Align := TAlignLayout.Client;
+    for C in Kids do
+    begin
+      if C.Align = TAlignLayout.Client then
+      begin
+        C.Align := TAlignLayout.Top;
+        C.Height := ClientH;
+      end;
+      C.Parent := Box;
+    end;
+  finally
+    Kids.Free;
+  end;
+end;
+
+function TMasterDetailForm.FocusInside(Root: TFmxObject): Boolean;
+{ Whether the control with the keyboard is Root or inside it. }
+var
+  O: TFmxObject;
+begin
+  Result := False;
+  if (Root = nil) or (Focused = nil) then
+    Exit;
+  O := Focused.GetObject;
+  while O <> nil do
+  begin
+    if O = Root then
+      Exit(True);
+    O := O.Parent;
+  end;
+end;
+
+procedure TMasterDetailForm.FocusComposer;
+{ A pane that closes with the keyboard in it hands it to the composer. }
+begin
+  if (FPromptMemo <> nil) and FPromptMemo.Visible and FPromptMemo.Enabled and
+    ActiveTabIs('Chat') then
+    FPromptMemo.SetFocus
+  else
+    Focused := nil;
+end;
+
+procedure TMasterDetailForm.CloseFloatingDetails;
+{ Details, when it floats over the chat, closes for the sessions drawer. }
+begin
+  if not (FChatContextVisible or FChatParamsVisible) then
+    Exit;
+  if (FDetailsPane = nil) or (FDetailsPane.Align <> TAlignLayout.None) then
+    Exit;
+  FChatContextVisible := False;
+  FChatParamsVisible := False;
+  if FocusInside(FDetailsPane) then
+    FocusComposer;
+  RenderContextButton;
+  RenderParamsButton;
+end;
+
+procedure TMasterDetailForm.PlaceWindowFromIni(Ini: TIniFile);
+(* The window where it was left, on the screen it was left on, moved and
+   cut down to lie within that screen's work area (PlaceWindow): a monitor
+   unplugged since, or a smaller one, never leaves it out of reach. An ini
+   from before the place was kept has a size alone: centred on the first
+   screen. Logical units throughout. *)
+var
+  Areas: TArray<TWinRect>;
+  HasPlace: Boolean;
+  I: Integer;
+  Placed: TWinRect;
+  R: TRectF;
+  Saved: TWinRect;
+begin
+  Saved.Width := Ini.ReadInteger('window', 'width', 0);
+  Saved.Height := Ini.ReadInteger('window', 'height', 0);
+  if (Saved.Width <= 0) or (Saved.Height <= 0) then
+    Exit;
+  HasPlace := Ini.ValueExists('window', 'left') and
+    Ini.ValueExists('window', 'top');
+  Saved.Left := Ini.ReadInteger('window', 'left', 0);
+  Saved.Top := Ini.ReadInteger('window', 'top', 0);
+  SetLength(Areas, Screen.DisplayCount);
+  for I := 0 to High(Areas) do
+  begin
+    R := Screen.Displays[I].WorkArea;
+    Areas[I].Left := Round(R.Left);
+    Areas[I].Top := Round(R.Top);
+    Areas[I].Width := Round(R.Width);
+    Areas[I].Height := Round(R.Height);
+  end;
+  if (not HasPlace) and (Length(Areas) > 0) then
+  begin
+    Saved.Left := Areas[0].Left + (Areas[0].Width - Saved.Width) div 2;
+    Saved.Top := Areas[0].Top + (Areas[0].Height - Saved.Height) div 2;
+  end;
+  Placed := PlaceWindow(Saved, Areas, WIN_MIN_W, WIN_MIN_H);
+  if HasPlace or (Length(Areas) > 0) then
+  begin
+    Position := TFormPosition.Designed;
+    SetBounds(Placed.Left, Placed.Top, Placed.Width, Placed.Height);
+  end
+  else
+  begin
+    Width := Placed.Width;
+    Height := Placed.Height;
+  end;
 end;
 
 procedure TMasterDetailForm.PlaceLeftInOrder(const Controls: array of TControl);
@@ -5416,7 +6455,6 @@ procedure TMasterDetailForm.ApplyResponsiveLayout;
 var
   ChatW: Single;
   Compact: Boolean;
-  MaxDrawerWidth: Single;
   Narrow: Boolean;
   ToolbarCompact: Boolean;
   W: Single;
@@ -5425,8 +6463,11 @@ begin
     Exit;
 
   W := ClientWidth;
-  Narrow := W < UI_NARROW_W;
-  Compact := W < 820;
+  FLayoutW := ClientWidth;
+  FLayoutH := ClientHeight;
+  { the breakpoints are PasclawText's (Window sizes) }
+  Narrow := WindowClassOf(ClientWidth) = wcNarrow;
+  Compact := WindowClassOf(ClientWidth) <= wcCompact;
   { the App pane leaves the transcript at least its narrowest column }
   { the Details column first: the transcript's measure, and the App pane's
     room, are taken from what it leaves }
@@ -5486,12 +6527,8 @@ begin
 
   if FSessionDrawer <> nil then
   begin
-    if Compact then
-      MaxDrawerWidth := Max(260.0, W - 48)
-    else
-      MaxDrawerWidth := Min(420.0, Max(260.0, W * 0.34));
-    FSessionDrawerWidth := Min(Max(FSessionDrawerWidth,
-      IfThen(Compact, 260.0, 220.0)), MaxDrawerWidth);
+    FSessionDrawerWidth := SessionsPlan(ClientWidth,
+      Round(FSessionDrawerWidth)).Width;
     FSessionDrawer.Width := FSessionDrawerWidth;
     FSessionDrawer.Height := FBodyLayout.Height;
     FSessionDrawer.TargetControl := FContentLayout;
@@ -5564,22 +6601,12 @@ begin
   { what the model box would like; ApplyComposerBarWidths gives it what fits }
   FModelWant := IfThen(Narrow or (ChatW < 600), 150,
     IfThen(Compact or (ChatW < 820), 210, 260));
-  if FParamsToggleButton <> nil then
-    SetButtonWidth(FParamsToggleButton, IfThen(Narrow, 64, 82));
-  if FContextToggleButton <> nil then
-    SetButtonWidth(FContextToggleButton, IfThen(Narrow, 92, 150));
-  if FChatJobsButton <> nil then
-    FChatJobsButton.Visible := ChatW >= 640;
   if FToolsToggleButton <> nil then
-  begin
-    FToolsToggleButton.Visible := ChatW >= 560;
     SetButtonWidth(FToolsToggleButton, IfThen(Narrow, 72, 86));
-  end;
   if FParamsSummaryLabel <> nil then
-  begin
-    FParamsSummaryLabel.Visible := ChatW >= 720;
     FParamsSummaryLabel.Width := IfThen(ChatW < 980, 110, 150);
-  end;
+  { which of the toolbar's parts fit (PasclawText's ChatBarFit) }
+  ApplyChatBar(ChatW);
   if FChatStatsLabel <> nil then
     UpdateFooterVisibility;   { one owner for the footer's size }
   if FSandboxLabel <> nil then
@@ -5632,34 +6659,6 @@ begin
     FProviderSecondaryModelEdit.Width := IfThen(Narrow, 130, 220);
   if FProviderNotesLabel <> nil then
     FProviderNotesLabel.Visible := not Narrow;
-  if FFileLeftPane <> nil then
-  begin
-    if Narrow then
-    begin
-      FFileLeftPane.Align := TAlignLayout.Top;
-      FFileLeftPane.Height := 214;
-      SetControlMargins(FFileLeftPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FFileLeftPane.Align := TAlignLayout.Left;
-      FFileLeftPane.Width := IfThen(Compact, 300, 360);
-      SetControlMargins(FFileLeftPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FFilePaneSplitter <> nil then
-  begin
-    if Narrow then
-    begin
-      FFilePaneSplitter.Align := TAlignLayout.Top;
-      FFilePaneSplitter.Height := 8;
-    end
-    else
-    begin
-      FFilePaneSplitter.Align := TAlignLayout.Left;
-      FFilePaneSplitter.Width := 8;
-    end;
-  end;
   if FFileViewerPane <> nil then
     FFileViewerPane.Align := TAlignLayout.Client;
   if FFilePreviewImage <> nil then
@@ -5668,34 +6667,6 @@ begin
     FFileDetailMemo.Align := TAlignLayout.Client;
   if FFileRootsList <> nil then
     FFileRootsList.Height := IfThen(Narrow, 56, 76);
-  if FMcpLeftPane <> nil then
-  begin
-    if Compact then
-    begin
-      FMcpLeftPane.Align := TAlignLayout.Top;
-      FMcpLeftPane.Height := IfThen(Narrow, 170, 210);
-      SetControlMargins(FMcpLeftPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FMcpLeftPane.Align := TAlignLayout.Left;
-      FMcpLeftPane.Width := 340;
-      SetControlMargins(FMcpLeftPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FMcpSplitter <> nil then
-  begin
-    if Compact then
-    begin
-      FMcpSplitter.Align := TAlignLayout.Top;
-      FMcpSplitter.Height := 8;
-    end
-    else
-    begin
-      FMcpSplitter.Align := TAlignLayout.Left;
-      FMcpSplitter.Width := 8;
-    end;
-  end;
   if FMcpRightPane <> nil then
     FMcpRightPane.Align := TAlignLayout.Client;
   if FMcpSchemaPanel <> nil then
@@ -5711,24 +6682,9 @@ begin
   if FMemoryModelCombo <> nil then
     FMemoryModelCombo.Width := IfThen(Narrow, 124, IfThen(Compact, 170, 220));
   if FMemoryDownloadEmbedCheck <> nil then
-    FMemoryDownloadEmbedCheck.Width := IfThen(Narrow, 132, 180);
+    FMemoryDownloadEmbedCheck.Width := 180;
   if FMemoryDownloadRerankCheck <> nil then
-    FMemoryDownloadRerankCheck.Width := IfThen(Narrow, 132, 180);
-  if FMemoryFilesPane <> nil then
-  begin
-    if Narrow then
-    begin
-      FMemoryFilesPane.Align := TAlignLayout.Top;
-      FMemoryFilesPane.Height := 220;
-      SetControlMargins(FMemoryFilesPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FMemoryFilesPane.Align := TAlignLayout.Left;
-      FMemoryFilesPane.Width := IfThen(Compact, 280, 340);
-      SetControlMargins(FMemoryFilesPane, 0, 0, GAP_S, 0);
-    end;
-  end;
+    FMemoryDownloadRerankCheck.Width := 180;
   if FMemoryFileDetailMemo <> nil then
     FMemoryFileDetailMemo.Align := TAlignLayout.Client;
   if FMemoryFactsPane <> nil then
@@ -5742,215 +6698,41 @@ begin
   { The Documents pane (Sources inside it, at its foot): beside the
     results, or under them in a narrow window, where the splitter between
     the two has nothing to resize. }
-  if FKBSourcesPane <> nil then
-  begin
-    if Narrow then
-    begin
-      FKBSourcesPane.Align := TAlignLayout.Bottom;
-      FKBSourcesPane.Height := 320;
-      SetControlMargins(FKBSourcesPane, 0, GAP_S, 0, 0);
-    end
-    else
-    begin
-      FKBSourcesPane.Align := TAlignLayout.Right;
-      FKBSourcesPane.Width := IfThen(Compact, 300, 360);
-      SetControlMargins(FKBSourcesPane, 0, 0, 0, 0);
-    end;
-  end;
-  if FKBSplitter <> nil then
-    FKBSplitter.Visible := not Narrow;
-  if FVaultListPane <> nil then
-  begin
-    if Compact then
-    begin
-      FVaultListPane.Align := TAlignLayout.Top;
-      FVaultListPane.Height := IfThen(Narrow, 150, 190);
-      SetControlMargins(FVaultListPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FVaultListPane.Align := TAlignLayout.Left;
-      FVaultListPane.Width := 320;
-      SetControlMargins(FVaultListPane, 0, 0, GAP_S, 0);
-    end;
-  end;
   if FVaultList <> nil then
     FVaultList.Align := TAlignLayout.Client;
   if FVaultDetailPane <> nil then
     FVaultDetailPane.Align := TAlignLayout.Client;
-  if FConfigListPane <> nil then
-  begin
-    if Compact then
-    begin
-      FConfigListPane.Align := TAlignLayout.Top;
-      FConfigListPane.Height := 108;
-      SetControlMargins(FConfigListPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FConfigListPane.Align := TAlignLayout.Left;
-      FConfigListPane.Width := 360;
-      SetControlMargins(FConfigListPane, 0, 0, GAP_S, 0);
-    end;
-  end;
   if FConfigEditorPane <> nil then
     FConfigEditorPane.Align := TAlignLayout.Client;
-  if FStatsLeftPane <> nil then
-  begin
-    if Compact then
-    begin
-      FStatsLeftPane.Align := TAlignLayout.Top;
-      FStatsLeftPane.Height := 140;
-      SetControlMargins(FStatsLeftPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FStatsLeftPane.Align := TAlignLayout.Left;
-      FStatsLeftPane.Width := 320;
-      SetControlMargins(FStatsLeftPane, 0, 0, GAP_S, 0);
-    end;
-  end;
   if FStatsRightPane <> nil then
     FStatsRightPane.Align := TAlignLayout.Client;
   if FStatsAutoRefreshCheck <> nil then
     FStatsAutoRefreshCheck.Width := IfThen(Narrow, 92, 118);
   if FStatsProviderList <> nil then
     FStatsProviderList.Height := IfThen(Narrow, 96, IfThen(Compact, 112, 132));
-  if FCheckpointListPane <> nil then
-  begin
-    if Compact then
-    begin
-      FCheckpointListPane.Align := TAlignLayout.Top;
-      FCheckpointListPane.Height := IfThen(Narrow, 160, 210);
-      SetControlMargins(FCheckpointListPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FCheckpointListPane.Align := TAlignLayout.Left;
-      FCheckpointListPane.Width := 330;
-      SetControlMargins(FCheckpointListPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FCheckpointSplitter <> nil then
-  begin
-    if Compact then
-    begin
-      FCheckpointSplitter.Align := TAlignLayout.Top;
-      FCheckpointSplitter.Height := 8;
-    end
-    else
-    begin
-      FCheckpointSplitter.Align := TAlignLayout.Left;
-      FCheckpointSplitter.Width := 8;
-    end;
-  end;
   if FCheckpointList <> nil then
     FCheckpointList.Align := TAlignLayout.Client;
   if FCheckpointDetailPane <> nil then
     FCheckpointDetailPane.Align := TAlignLayout.Client;
-  if FSkillLeftPane <> nil then
-  begin
-    if Compact then
-    begin
-      FSkillLeftPane.Align := TAlignLayout.Top;
-      FSkillLeftPane.Height := IfThen(Narrow, 250, 290);
-      SetControlMargins(FSkillLeftPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FSkillLeftPane.Align := TAlignLayout.Left;
-      FSkillLeftPane.Width := 300;
-      SetControlMargins(FSkillLeftPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FSkillSplitter <> nil then
-  begin
-    if Compact then
-    begin
-      FSkillSplitter.Align := TAlignLayout.Top;
-      FSkillSplitter.Height := 8;
-    end
-    else
-    begin
-      FSkillSplitter.Align := TAlignLayout.Left;
-      FSkillSplitter.Width := 8;
-    end;
-  end;
   if FSkillInstalledPane <> nil then
     FSkillInstalledPane.Align := TAlignLayout.Client;
   if FSkillPendingPane <> nil then
   begin
     FSkillPendingPane.Align := TAlignLayout.Bottom;
-    FSkillPendingPane.Height := IfThen(Narrow, 126, 190);
+    FlexHostResize(FSkillLeftPane);
     SetControlMargins(FSkillPendingPane, 0, GAP_S, 0, 0);
   end;
   if FSkillCatalogPane <> nil then
     FSkillCatalogPane.Align := TAlignLayout.Client;
   if FSkillDetailMemo <> nil then
-    FSkillDetailMemo.Height := IfThen(Narrow, 88, 130);
-  if FRelayLeftPane <> nil then
-  begin
-    if Compact then
-    begin
-      FRelayLeftPane.Align := TAlignLayout.Top;
-      FRelayLeftPane.Height := IfThen(Narrow, 180, 230);
-      SetControlMargins(FRelayLeftPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FRelayLeftPane.Align := TAlignLayout.Left;
-      FRelayLeftPane.Width := 320;
-      SetControlMargins(FRelayLeftPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FRelaySplitter <> nil then
-  begin
-    if Compact then
-    begin
-      FRelaySplitter.Align := TAlignLayout.Top;
-      FRelaySplitter.Height := 8;
-    end
-    else
-    begin
-      FRelaySplitter.Align := TAlignLayout.Left;
-      FRelaySplitter.Width := 8;
-    end;
-  end;
+    FlexHostResize(FSkillDetailMemo.ParentControl);
   if FRelayRightPane <> nil then
     FRelayRightPane.Align := TAlignLayout.Client;
   if FRelaySnippetsMemo <> nil then
-    FRelaySnippetsMemo.Height := IfThen(Narrow, 90, IfThen(Compact, 112, 170));
+    FlexHostResize(FRelaySnippetsMemo.ParentControl);
   if FRelayWorkerDetailMemo <> nil then
     FRelayWorkerDetailMemo.Height := IfThen(Narrow, 78, 104);
 
-  if FCronListPane <> nil then
-  begin
-    if Compact then
-    begin
-      FCronListPane.Align := TAlignLayout.Top;
-      FCronListPane.Height := IfThen(Narrow, 170, 220);
-      SetControlMargins(FCronListPane, 0, 0, 0, GAP_S);
-    end
-    else
-    begin
-      FCronListPane.Align := TAlignLayout.Left;
-      FCronListPane.Width := 330;
-      SetControlMargins(FCronListPane, 0, 0, GAP_S, 0);
-    end;
-  end;
-  if FCronSplitter <> nil then
-  begin
-    if Compact then
-    begin
-      FCronSplitter.Align := TAlignLayout.Top;
-      FCronSplitter.Height := 8;
-    end
-    else
-    begin
-      FCronSplitter.Align := TAlignLayout.Left;
-      FCronSplitter.Width := 8;
-    end;
-  end;
   if FCronEditorPane <> nil then
     FCronEditorPane.Align := TAlignLayout.Client;
   if FCronList <> nil then
@@ -6013,6 +6795,8 @@ begin
     FWorkflowGraphLabel.Visible := not Narrow;
     FWorkflowGraphLabel.Height := IfThen(Narrow, 0, ROW_TEXT);
   end;
+  if FWorkflowStateLabel <> nil then
+    FWorkflowStateLabel.Visible := not Narrow;
   if FWorkflowPickerCombo <> nil then
   begin
     FWorkflowPickerCombo.Visible := not Narrow;
@@ -6062,32 +6846,20 @@ begin
     FWorkflowRunResultsList.Height := IfThen(Narrow, 58, IfThen(Compact, 68, 88));
   if FWorkflowCanvas <> nil then
     FWorkflowCanvas.Repaint;
+  ApplySplits;
+  ApplySettingsNav;
+  ApplyShortWindow;
+  ApplyNavFit;
   OnboardingSizeCard;
 end;
 
 procedure TMasterDetailForm.SessionSplitterMoved(Sender: TObject);
-var
-  Compact: Boolean;
-  MaxDrawerWidth: Single;
-  MinDrawerWidth: Single;
 begin
   if FSessionDrawer = nil then
     Exit;
 
-  Compact := ClientWidth < 820;
-  if Compact then
-  begin
-    MinDrawerWidth := 260;
-    MaxDrawerWidth := Max(260.0, ClientWidth - 48);
-  end
-  else
-  begin
-    MinDrawerWidth := 220;
-    MaxDrawerWidth := Min(420.0, Max(260.0, ClientWidth * 0.34));
-  end;
-
-  FSessionDrawerWidth := Min(Max(FSessionDrawer.Width, MinDrawerWidth),
-    MaxDrawerWidth);
+  FSessionDrawerWidth := SessionsPlan(ClientWidth,
+    Round(FSessionDrawer.Width)).Width;
   if Abs(FSessionDrawer.Width - FSessionDrawerWidth) > 0.5 then
     FSessionDrawer.Width := FSessionDrawerWidth;
 end;
@@ -6106,6 +6878,9 @@ procedure TMasterDetailForm.SetSidebarVisible(Value: Boolean; Persist: Boolean);
   The refresh is deferred because at call time FChatScroll.Width is still the
   PRE-transition value; FMX applies the new alignment later in the frame. }
 begin
+  { the keyboard does not go away with the column: to the composer }
+  if (not Value) and FocusInside(FSessionDrawer) then
+    FocusComposer;
   FSidebarVisible := Value;
   if FSessionDrawer <> nil then
   begin
@@ -6173,6 +6948,10 @@ begin
     SetSidebarVisible(True, True);
     Exit;
   end;
+  { and the other way: the drawer opening over a narrow chat closes a
+    floating Details }
+  if (not FSidebarVisible) and SessionsPlan(ClientWidth, 0).Drawer then
+    CloseFloatingDetails;
   SetSidebarVisible(not FSidebarVisible, True);
 end;
 
@@ -6207,6 +6986,9 @@ begin
   Fill.Color := UI_BG;
   OnKeyDown := FormKeyDown;
   OnResize := FormResize;
+  { below this nothing more is promised (PasclawText: Window sizes) }
+  Constraints.MinWidth := WIN_MIN_W;
+  Constraints.MinHeight := WIN_MIN_H;
 
   FTopBar := TLayout.Create(Self);
   FTopBar.Parent := Self;
@@ -6256,7 +7038,7 @@ begin
   FSessionToggleButton.Width := ICON_BTN_W;
   FSessionToggleButton.OnClick := ToggleSessionsClick;
   SetIconButton(FSessionToggleButton, 'sidebartoolbutton',
-    'Show or hide the sessions drawer', #$2630);
+    'Show or hide the sessions (Ctrl+B)', #$2630);
   SetControlMargins(FSessionToggleButton, 0, 7, GAP_S, 7);
 
   { "PasClaw", as the web's logo draws it, and "Studio" so the two apps are
@@ -6585,6 +7367,7 @@ begin
   FNavScroll.Parent := FHeaderRow;
   FNavScroll.Align := TAlignLayout.Client;
   FNavScroll.ShowScrollBars := False;
+  FNavScroll.OnResize := NavScrollResize;
 
   FNavCombo := TComboBox.Create(Self);
   FNavCombo.Parent := NavHost;
@@ -6797,6 +7580,8 @@ begin
   FLogsFilterEdit.TextPrompt := 'Filter the lines';
   FLogsFilterEdit.OnChangeTracking := LogsFilterChange;
   SetControlMargins(FLogsFilterEdit, GAP_S, 0, 0, 0);
+  FLogsBar := NativeBar;
+  RegisterWrapRow(NativeBar, LOGS_BAR_ONE_ROW_W, [FLogsFilterEdit]);
 
   FLogsReplayTimer := TTimer.Create(Self);
   FLogsReplayTimer.Interval := 800;
@@ -6845,6 +7630,7 @@ begin
 
   { the pages down the left, under the web's "Search settings" box }
   NavCol := TLayout.Create(Self);
+  FSettingsNavCol := NavCol;
   NavCol.Parent := SettingsBody;
   NavCol.Align := TAlignLayout.Left;
   NavCol.Width := 190;
@@ -6993,6 +7779,9 @@ begin
   SettingsTabs.TabIndex := 0;
   FSettingsNav.ItemIndex := 0;
 
+  BuildSettingsNavCombo;
+  BuildNavMore;
+  RegisterSplits;
   BuildOnboardingOverlay;
   BuildConnectOverlay;
   FTabControl.TabIndex := 0;
@@ -7101,6 +7890,7 @@ begin
   Btn.Width := BTN_W_M;
   Btn.Text := 'Files';
   Btn.OnClick := ChatFilesClick;
+  FChatFilesButton := Btn;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
   FRedoButton := TButton.Create(Self);
@@ -7863,7 +8653,7 @@ procedure TMasterDetailForm.UpdateDetailsPane;
 var
   Avail: Single;
   Open: Boolean;
-  W: Single;
+  Plan: TDetailsPlan;
 begin
   if FDetailsPane = nil then
     Exit;
@@ -7875,28 +8665,21 @@ begin
   Avail := 0;
   if FDetailsPane.ParentControl <> nil then
     Avail := FDetailsPane.ParentControl.Width;
+  Plan := DetailsPlan(Round(Avail), DETAILS_W, DETAILS_MIN_W,
+    DETAILS_CHAT_MIN_W, 24);
   if not Open then
     FDetailsPane.Width := 0
-  else if (Avail > 0) and (Avail - DETAILS_CHAT_MIN_W - 24 < DETAILS_MIN_W) then
+  else if not Plan.Docked then
   begin
-    W := Avail * 0.88;
-    if W > DETAILS_W then
-      W := DETAILS_W;
     FDetailsPane.Align := TAlignLayout.None;
-    FDetailsPane.SetBounds(Avail - W, 0, W, FDetailsPane.ParentControl.Height);
+    FDetailsPane.SetBounds(Avail - Plan.Width, 0, Plan.Width,
+      FDetailsPane.ParentControl.Height);
     FDetailsPane.BringToFront;
   end
   else
   begin
-    W := DETAILS_W;
-    if Avail > 0 then
-    begin
-      W := Avail - DETAILS_CHAT_MIN_W - 24;
-      if W > DETAILS_W then
-        W := DETAILS_W;
-    end;
     FDetailsPane.Align := TAlignLayout.Right;
-    FDetailsPane.Width := W;
+    FDetailsPane.Width := Plan.Width;
   end;
   FDetailsPane.Visible := Open;
   if Open then
@@ -7985,6 +8768,19 @@ begin
   PriorWidth := 0;
   if FChatFlow <> nil then
     PriorWidth := FChatFlow.Width;
+  { closed with the keyboard in it: the composer has it }
+  if not (FChatContextVisible or FChatParamsVisible) and FocusInside(FDetailsPane) then
+    FocusComposer;
+  { one pane at a time over a narrow chat: Details opening over it puts the
+    sessions drawer away (the person's choice of it is kept for a wider
+    window: not saved) }
+  if (FChatContextVisible or FChatParamsVisible) and SessionsShown and
+    SessionsPlan(ClientWidth, 0).Drawer then
+  begin
+    FSidebarVisible := False;
+    if FSessionDrawer <> nil then
+      FSessionDrawer.HideMaster;
+  end;
   ApplyResponsiveLayout;
   if (FChatFlow <> nil) and (Abs(FChatFlow.Width - PriorWidth) > 0.5) then
     RenderChat;
@@ -8253,6 +9049,8 @@ begin
   Info.Text := Description;
   Info.Hint := Description;
   Info.ShowHint := True;
+  if FTabIntros <> nil then
+    FTabIntros.Add(Info);
   StyleLabel(Info, UI_MUTED, TXT_BODY, False);
   ClipLabel(Info);
   SetControlMargins(Info, GAP_M, GAP_S, GAP_M, 0);
@@ -8479,7 +9277,9 @@ begin
     begin
       TRectangle(Tab.Children[I]).Fill.Color := UI_ACCENT_INK;
       TRectangle(Tab.Children[I]).Visible := Active;
-    end;
+    end
+    else if Tab.Children[I] is TPath then
+      TPath(Tab.Children[I]).Stroke.Color := Tab.TextSettings.FontColor;
 end;
 
 procedure TMasterDetailForm.NavTabMouseEnter(Sender: TObject);
@@ -8648,6 +9448,7 @@ begin
   for Pair in FNavButtons do
     RenderNavTab(Pair.Value, SameText(NavTabCaption(Pair.Value), ActiveCaption),
       False);
+  ApplyNavFit;
   if FNavCombo <> nil then
   begin
     FNavCombo.OnChange := nil;
@@ -9518,6 +10319,7 @@ begin
   FStatsStatusLabel.StyledSettings := FStatsStatusLabel.StyledSettings -
     [TStyledSetting.FontColor];
   UseStyledLabelColor(FStatsStatusLabel);
+  RegisterWrapRow(Row, 680, [FStatsStatusLabel]);
 
   Body := TLayout.Create(Self);
   Body.Parent := Panel;
@@ -11836,6 +12638,8 @@ begin
   FMemoryDownloadRerankCheck.Width := 180;
   FMemoryDownloadRerankCheck.Text := 'Download reranker';
   FMemoryDownloadRerankCheck.IsChecked := True;
+  RegisterWrapRow(Row, 600, [RowChildByText(Row, 'Save && download'),
+    RowChildByText(Row, 'Load Setup')]);
 
   FMemoryStatusLabel := TLabel.Create(Self);
   FMemoryStatusLabel.Parent := Panel;
@@ -11926,6 +12730,7 @@ begin
   FConfigStateLabel.TextSettings.VertAlign := TTextAlign.Center;
   FConfigStateLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FConfigStateLabel, UI_MUTED, TXT_BODY, False);
+  RegisterWrapRow(Row, 640, [FConfigStateLabel]);
 
   { The web UI's sections, and a search over keys and values. They
     replace six quick-section buttons that each jumped to one key. }
@@ -12098,6 +12903,8 @@ begin
   FSettingsNavSyncing := True;
   try
     FSettingsNav.ItemIndex := FSettingsTabs.TabIndex;
+    if FSettingsNavCombo <> nil then
+      FSettingsNavCombo.ItemIndex := FSettingsTabs.TabIndex;
   finally
     FSettingsNavSyncing := False;
   end;
@@ -12254,6 +13061,7 @@ begin
   FProviderFallbackCheck.Align := TAlignLayout.Left;
   FProviderFallbackCheck.Width := 320;
   FProviderFallbackCheck.Text := 'Fall back to it when the main one fails';
+  RegisterWrapRow(Row, 238 + GAP_M + 320, [FProviderFallbackCheck], Card);
 
   Card.Height := GAP_M * 2 + ROW_TEXT + GAP_XS + ROW_TEXT + GAP_S +
     4 * (ROW_FORM + GAP_XS) + ROW_FORM + GAP_XS;
@@ -12408,6 +13216,10 @@ begin
   FWorkflowNameEdit.Parent := Row;
   FWorkflowNameEdit.Align := TAlignLayout.Client;
   FWorkflowNameEdit.TextPrompt := 'workflow name';
+  { the document's buttons stay by its name; the canvas's go under them }
+  RegisterWrapRow(Row, 1180, [RowChildByText(Row, 'New'),
+    RowChildByText(Row, 'Load Tools'), RowChildByText(Row, 'Fit'),
+    RowChildByText(Row, 'Add Node'), FWorkflowPickerCombo]);
 
   WorkflowTabs := TTabControl.Create(Self);
   WorkflowTabs.Parent := Panel;
@@ -22243,7 +23055,8 @@ procedure TMasterDetailForm.UpdateFooterVisibility;
 begin
   if FChatStatsLabel = nil then
     Exit;
-  FChatStatsLabel.Visible := ActiveTabIs('Chat');
+  FChatStatsLabel.Visible := ActiveTabIs('Chat') and
+    ShortPlan(ClientHeight, 0, 0).Footer;
   FChatStatsLabel.Height := IfThen(FChatStatsLabel.Visible, 20, 0);
 end;
 
@@ -22271,7 +23084,8 @@ begin
   FParamsToggleButton.Hint := IfThen(FChatParamsVisible, 'Hide this chat''s parameters',
     'This chat''s system prompt and sampling, in Details');
   FParamsToggleButton.ShowHint := True;
-  SetIconLabel(FParamsToggleButton, 'slidersiconbutton', 'Params');
+  SetIconLabel(FParamsToggleButton, 'slidersiconbutton',
+    IfThen(FChatBarIcons, '', 'Params'));
 end;
 
 procedure TMasterDetailForm.ParamsToggleClick(Sender: TObject);
@@ -22294,18 +23108,16 @@ begin
     Exit;
   { the glance, as the web's button; open or shut shows in Details itself,
     so no disclosure arrow }
-  Caption := 'Context';
-  if FContextGlance <> '' then
-    Caption := Caption + ' ' + FContextGlance;
+  Caption := ContextButtonText(FContextGlance, FChatBarIcons);
   { the web's context glyph before the count }
   FContextToggleButton.TagString := 'noicon';
   FContextToggleButton.ShowHint := True;
   SetIconLabel(FContextToggleButton, 'contexticonbutton', Caption);
   if FChatContextVisible then
-    FContextToggleButton.Hint := 'Hide the context breakdown'
+    FContextToggleButton.Hint := 'Hide the context breakdown (Ctrl+Shift+D)'
   else
     FContextToggleButton.Hint := 'What the next turn puts in front of the model, ' +
-      'by part, in Details';
+      'by part, in Details (Ctrl+Shift+D)';
   if FContextMetaLabel <> nil then
     FContextMetaLabel.Text := FContextGlance;
 end;
@@ -22498,7 +23310,12 @@ procedure TMasterDetailForm.RenderAppButton;
 begin
   if FAppToggleButton = nil then
     Exit;
-  FAppToggleButton.Visible := ChatProject <> '';
+  if FAppToggleButton.Visible <> (ChatProject <> '') then
+  begin
+    FAppToggleButton.Visible := ChatProject <> '';
+    { the chat's bar finds it a place, and the room, at its next pass }
+    FChatBarPlaced := False;
+  end;
   if FAppVisible then
   begin
     FAppToggleButton.Text := 'Hide App';
@@ -26043,8 +26860,6 @@ end;
 procedure TMasterDetailForm.LoadLocalSettings;
 var
   Ini: TIniFile;
-  SavedH: Integer;
-  SavedW: Integer;
   SoundsStored: string;
 begin
   SoundsStored := '';
@@ -26070,13 +26885,7 @@ begin
     FSidebarVisible := Ini.ReadBool('sidebar', 'visible', FSidebarVisible);
     FSessionDrawerWidth := Ini.ReadInteger('sidebar', 'width',
       Round(FSessionDrawerWidth));
-    SavedW := Ini.ReadInteger('window', 'width', 0);
-    SavedH := Ini.ReadInteger('window', 'height', 0);
-    if (SavedW >= 640) and (SavedH >= 480) then
-    begin
-      Width := Min(SavedW, Round(Screen.WorkAreaWidth));
-      Height := Min(SavedH, Round(Screen.WorkAreaHeight));
-    end;
+    PlaceWindowFromIni(Ini);
     if Ini.ReadBool('window', 'maximized', False) then
       WindowState := TWindowState.wsMaximized;
     FDarkStyleEnabled := Ini.ReadBool('ui', 'dark_style', FDarkStyleEnabled);
@@ -26162,6 +26971,8 @@ begin
     begin
       Ini.WriteInteger('window', 'width', Width);
       Ini.WriteInteger('window', 'height', Height);
+      Ini.WriteInteger('window', 'left', Left);
+      Ini.WriteInteger('window', 'top', Top);
     end;
     Ini.WriteBool('ui', 'dark_style', FDarkStyleEnabled);
     { Web-UI parity (pasclaw.tooldetails.v1): the tool-card expand/collapse
@@ -28499,14 +29310,50 @@ begin
 end;
 
 procedure TMasterDetailForm.RelayWorkerRefreshLog;
+(* The end of the worker's log, read on the UI thread by a timer: only its
+   last RELAY_LOG_TAIL bytes are read, however long the log has grown (the
+   whole file was read each time, to show its last 24000 characters). *)
+const
+  RELAY_LOG_TAIL = 96 * 1024;
 var
+  Bytes: TBytes;
+  Cut: Boolean;
+  FS: TFileStream;
+  I: Integer;
+  N: Int64;
   Text: string;
 begin
   if (FRelayWorkerLogMemo = nil) or (FRelayWorkerLogPath = '') or
     not TFile.Exists(FRelayWorkerLogPath) then
     Exit;
   try
-    Text := TFile.ReadAllText(FRelayWorkerLogPath, TEncoding.UTF8);
+    FS := TFileStream.Create(FRelayWorkerLogPath, fmOpenRead or fmShareDenyNone);
+    try
+      N := FS.Size;
+      Cut := N > RELAY_LOG_TAIL;
+      if Cut then
+      begin
+        FS.Position := N - RELAY_LOG_TAIL;
+        N := RELAY_LOG_TAIL;
+      end;
+      SetLength(Bytes, N);
+      if N > 0 then
+        FS.ReadBuffer(Bytes[0], N);
+    finally
+      FS.Free;
+    end;
+    { from the first whole line: the cut may fall inside a character }
+    I := 0;
+    if Cut then
+    begin
+      while (I < Length(Bytes)) and (Bytes[I] <> 10) do
+        Inc(I);
+      if I < Length(Bytes) then
+        Inc(I)
+      else
+        I := 0;
+    end;
+    Text := TEncoding.UTF8.GetString(Bytes, I, Length(Bytes) - I);
     if Length(Text) > 24000 then
       Text := Copy(Text, Length(Text) - 23999, 24000);
     if Trim(Text) = '' then
@@ -30544,6 +31391,9 @@ begin
   StackTop(FTmTemplateDesc);
   FTmTemplateDesc.Align := TAlignLayout.Top;
   FTmTemplateDesc.Height := ROW_TEXT * 3;
+  { three lines, or as many as the description takes at this width }
+  FTmTemplateDesc.Tag := 3;
+  FTmTemplateDesc.OnResize := WrapNoteResize;
   FTmTemplateDesc.WordWrap := True;
   FTmTemplateDesc.TextSettings.VertAlign := TTextAlign.Leading;
   StyleLabel(FTmTemplateDesc, UI_MUTED, TXT_BODY, False);
@@ -30798,6 +31648,7 @@ begin
   finally
     O.Free;
   end;
+  WrapNoteResize(FTmTemplateDesc);
 end;
 
 procedure TMasterDetailForm.TeamNewClick(Sender: TObject);
@@ -31142,6 +31993,9 @@ var
     Result.Height := ROW_TEXT * Lines;
     Result.WordWrap := True;
     Result.Text := Text;
+    Result.Tag := Lines;
+    Result.TagObject := AParent;
+    Result.OnResize := WrapNoteResize;
     SetControlMargins(Result, FORM_LABEL_W + GAP_M, GAP_XS, 0, 0);
     StyleLabel(Result, UI_MUTED, TXT_BODY, False);
   end;
@@ -31737,16 +32591,22 @@ var
   C: TLayout;
   I: Integer;
   L: TLabel;
+  Stack: Boolean;
 begin
   if (P = nil) or (P.Scroll = nil) or (FSsRows = nil) or P.Fitting then
     Exit;
   P.Fitting := True;
   P.FitW := P.Scroll.Width;
   W := P.Scroll.Width - 20;
-  if W < 360 then
-    W := 360;
+  if W < 280 then
+    W := 280;
   Inner := W - GAP_M * 2;
-  BodyW := Inner - SS_CAP_W - GAP_M;
+  { a narrow page puts each label above its control (the web UI's rows) }
+  Stack := SettingsRowsStacked(Round(P.Scroll.Width));
+  if Stack then
+    BodyW := Inner
+  else
+    BodyW := Inner - SS_CAP_W - GAP_M;
   if BodyW < 220 then
     BodyW := 220;
   P.Scroll.BeginUpdate;
@@ -31797,8 +32657,29 @@ begin
         R.Extra.Height := SsTextHeight(R.Extra, R.Extra.Text, BodyW);
         H := H + R.Extra.Height + GAP_XS;
       end;
-      R.Cap.Height := SsTextHeight(R.Cap, R.Cap.Text, SS_CAP_W);
-      R.Row.Height := Max(H, R.Cap.Height + 5);
+      if Stack then
+      begin
+        if R.Cap.Align <> TAlignLayout.Top then
+        begin
+          R.Cap.Align := TAlignLayout.Top;
+          R.Cap.TextSettings.HorzAlign := TTextAlign.Leading;
+          SetControlMargins(R.Cap, 0, 0, 0, 2);
+        end;
+        R.Cap.Height := SsTextHeight(R.Cap, R.Cap.Text, Inner);
+        R.Row.Height := R.Cap.Height + 2 + H;
+      end
+      else
+      begin
+        if R.Cap.Align <> TAlignLayout.Left then
+        begin
+          R.Cap.Align := TAlignLayout.Left;
+          R.Cap.Width := SS_CAP_W;
+          R.Cap.TextSettings.HorzAlign := TTextAlign.Trailing;
+          SetControlMargins(R.Cap, 0, 5, GAP_M, 0);
+        end;
+        R.Cap.Height := SsTextHeight(R.Cap, R.Cap.Text, SS_CAP_W);
+        R.Row.Height := Max(H, R.Cap.Height + 5);
+      end;
     end;
     for C in P.Cards do
     begin
@@ -39873,7 +40754,7 @@ begin
   if FComposerLayout <> nil then
   begin
     { message, bar and Send in one card, about the web composer's height }
-    ComposerHeight := IfThen(Narrow, 122, 132);
+    ComposerHeight := ShortPlan(ClientHeight, IfThen(Narrow, 122, 132), 96).ComposerH;
     if HasAttachments then
       ComposerHeight := ComposerHeight + IfThen(Narrow, 54, 60);
     if QueueCount > 0 then

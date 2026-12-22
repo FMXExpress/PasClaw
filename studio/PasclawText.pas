@@ -889,6 +889,143 @@ function ChatFooterText(Turns, Queued, Attachments: Integer; NewChat: Boolean): 
    size is unknown. *)
 function StudioWindowSide(Avail, Floor, Ceiling: Integer): Integer;
 
+(* ---- Window sizes: what the layout does at each size (logical units, so
+   the same at every display scale). The widths are the client area's.
+   Wide: sessions, chat and Details side by side. Medium: Details floats
+   over the chat once the chat cannot keep its measure beside it. Compact:
+   the sessions column is a drawer over the chat, and list-and-detail pages
+   stack. Narrow: one pane at a time, signs for words. *)
+const
+  { below these the window does not go, and nothing more is promised }
+  WIN_MIN_W = 480;
+  WIN_MIN_H = 400;
+  WIN_NARROW_W = 560;
+  WIN_COMPACT_W = 820;
+  WIN_MEDIUM_W = 1100;
+  { under this height the fixed blocks fold: the page's one-line
+    introduction, the chat's footer, the composer's spare line }
+  WIN_SHORT_H = 520;
+  { Settings' sections are a choice box, not a column, under this width
+    (the web UI's 760px) }
+  WIN_SETTINGS_COMBO_W = 760;
+  { a settings page narrower than this puts each label above its control }
+  WIN_SETTINGS_STACK_W = 560;
+  SPLIT_SHORT_H = 420;
+  SPLIT_SHORT_DETAIL_W = 240;
+
+type
+  TWindowClass = (wcNarrow, wcCompact, wcMedium, wcWide);
+
+function WindowClassOf(ClientW: Integer): TWindowClass;
+function WindowIsShort(ClientH: Integer): Boolean;
+function SettingsNavIsCombo(ClientW: Integer): Boolean;
+function SettingsRowsStacked(PageW: Integer): Boolean;
+
+(* The header's tabs: how many of them, from the left, are shown in Avail.
+   All of them when they fit; else as many as fit beside the "More" button
+   (MoreW), which lists the rest -- never fewer than one. *)
+function NavTabsShown(const Widths: array of Integer; Avail, MoreW: Integer): Integer;
+
+type
+  (* A page that is a list beside its detail: side by side while the detail
+     keeps MinDetailW, else the list above the detail, at most 42% of the
+     height so the detail keeps the larger share. A window with under
+     SPLIT_SHORT_H for the page has no height to stack in: there the two
+     stay side by side while the detail keeps SPLIT_SHORT_DETAIL_W. *)
+  TSplitPlan = record
+    Stacked: Boolean;
+    ListSize: Integer;   { the list's width side by side, its height stacked }
+  end;
+
+function SplitPlan(AvailW, AvailH, WantW, WantH, MinDetailW: Integer): TSplitPlan;
+
+type
+  (* The chat's Details column (Context, Parameters): docked at the right
+     while the chat keeps ChatMinW beside it, narrowing down to MinW; then
+     it floats over the chat, 88% of the width at most. *)
+  TDetailsPlan = record
+    Docked: Boolean;
+    Width: Integer;
+  end;
+
+function DetailsPlan(Avail, Want, MinW, ChatMinW, Gap: Integer): TDetailsPlan;
+
+type
+  (* The sessions column: a docked column, or (Compact and below) a drawer
+     over the chat. Width is WantW kept within what the window allows. *)
+  TSessionsPlan = record
+    Drawer: Boolean;
+    Width: Integer;
+  end;
+
+function SessionsPlan(ClientW, WantW: Integer): TSessionsPlan;
+
+type
+  (* The chat's toolbar. Parameters and Context always show; the rest give
+     way in this order as the bar narrows: the parameters' summary, then
+     every button shows its sign alone, then Tools, Jobs, Undo and Redo,
+     and Files go. *)
+  TChatBarPart = (cbParams, cbContext, cbFiles, cbUndoRedo, cbJobs, cbTools,
+    cbSummary);
+  TChatBarWidths = array[TChatBarPart] of Integer;
+  TChatBarFit = record
+    Shown: array[TChatBarPart] of Boolean;
+    Icons: Boolean;
+  end;
+
+(* Full: each part's width with its words; Icon: with its sign alone (the
+   summary has none: 0). A part that is not there at all has both 0. *)
+function ChatBarFit(Avail, Gap: Integer; const Full, Icon: TChatBarWidths): TChatBarFit;
+(* Context's caption: "Context 90k (45%)" in full, the glance's last word
+   ("45%") with the sign alone. *)
+function ContextButtonText(const Glance: string; Icons: Boolean): string;
+
+type
+  TWinRect = record
+    Left, Top, Width, Height: Integer;
+  end;
+
+(* Where the window opens: the place it was left, moved and cut down to lie
+   wholly within one screen's work area -- the one it overlapped most, else
+   the first (a monitor since unplugged). No smaller than MinW x MinH unless
+   the screen is. With no screens known, Saved at the minimum size at least. *)
+function PlaceWindow(const Saved: TWinRect; const Areas: array of TWinRect;
+  MinW, MinH: Integer): TWinRect;
+
+type
+  (* A short window: which fixed blocks give their rows back. *)
+  TShortPlan = record
+    Intro: Boolean;        { each page's one-line introduction }
+    Footer: Boolean;       { the chat's "12 turns" line }
+    ComposerH: Integer;    { the composer's text box }
+  end;
+
+function ShortPlan(ClientH, ComposerWantH, ComposerMinH: Integer): TShortPlan;
+
+const
+  LOGS_BAR_ONE_ROW_W = 854;   { under it the filter has a row of its own }
+
+type
+  (* The Logs tab's bar: four level boxes, the line count, Follow and the
+     filter. *)
+  TLogsBarPlan = record
+    Rows: Integer;      { 1, or 2: the filter under the rest }
+    CheckW: Integer;    { each level box }
+    CountW: Integer;    { the count; 0 = left out }
+  end;
+
+function LogsBarPlan(Avail: Integer): TLogsBarPlan;
+
+(* A fixed block inside a pane (a list under another, a preview under its
+   list) in a pane HostH high: SharePct of it, at most WantH and at least
+   MinH. *)
+function FlexBlockH(HostH, WantH, MinH, SharePct: Integer): Integer;
+
+(* A row's input of a natural width (WantW; 0 = it fills the row) in a row
+   RowW wide whose label takes LabelW and whose other parts take OtherW:
+   never past the row's edge, and never under MinW. *)
+function FormInputW(RowW, LabelW, OtherW, WantW, MinW: Integer): Integer;
+
 (* The project a chat belongs to: the one GET /v1/sessions links it to,
    else the desktop's own project conversations, desktop-<slug> (not
    desktop-shell); '' for none. *)
@@ -3997,6 +4134,322 @@ end;
 function IsSlugPart(C: Char): Boolean;
 begin
   Result := ((C >= 'a') and (C <= 'z')) or IsDigitChar(C);
+end;
+
+function WindowClassOf(ClientW: Integer): TWindowClass;
+begin
+  if ClientW < WIN_NARROW_W then
+    Result := wcNarrow
+  else if ClientW < WIN_COMPACT_W then
+    Result := wcCompact
+  else if ClientW < WIN_MEDIUM_W then
+    Result := wcMedium
+  else
+    Result := wcWide;
+end;
+
+function WindowIsShort(ClientH: Integer): Boolean;
+begin
+  Result := ClientH < WIN_SHORT_H;
+end;
+
+function SettingsNavIsCombo(ClientW: Integer): Boolean;
+begin
+  Result := ClientW < WIN_SETTINGS_COMBO_W;
+end;
+
+function SettingsRowsStacked(PageW: Integer): Boolean;
+begin
+  Result := PageW < WIN_SETTINGS_STACK_W;
+end;
+
+function NavTabsShown(const Widths: array of Integer; Avail, MoreW: Integer): Integer;
+var
+  I, Sum: Integer;
+begin
+  Sum := 0;
+  for I := 0 to High(Widths) do
+    Sum := Sum + Widths[I];
+  if Sum <= Avail then
+    Exit(Length(Widths));
+  Result := 0;
+  Sum := MoreW;
+  for I := 0 to High(Widths) do
+  begin
+    Sum := Sum + Widths[I];
+    if Sum > Avail then
+      Break;
+    Result := I + 1;
+  end;
+  if (Result < 1) and (Length(Widths) > 0) then
+    Result := 1;
+end;
+
+function SplitPlan(AvailW, AvailH, WantW, WantH, MinDetailW: Integer): TSplitPlan;
+var
+  Cap: Integer;
+  Need: Integer;
+begin
+  Need := MinDetailW;
+  if (AvailH < SPLIT_SHORT_H) and (Need > SPLIT_SHORT_DETAIL_W) then
+    Need := SPLIT_SHORT_DETAIL_W;
+  Result.Stacked := AvailW - WantW < Need;
+  if not Result.Stacked then
+  begin
+    Result.ListSize := WantW;
+    if AvailW - WantW < MinDetailW then
+    begin
+      { side by side only because the window is short: the list gives the
+        detail the larger share here too }
+      Cap := (AvailW * 42) div 100;
+      if Result.ListSize > Cap then
+        Result.ListSize := Cap;
+      if Result.ListSize < 200 then
+        Result.ListSize := 200;
+    end;
+    Exit;
+  end;
+  Cap := (AvailH * 42) div 100;
+  Result.ListSize := WantH;
+  if Result.ListSize > Cap then
+    Result.ListSize := Cap;
+  if Result.ListSize < 96 then
+    Result.ListSize := 96;
+end;
+
+function DetailsPlan(Avail, Want, MinW, ChatMinW, Gap: Integer): TDetailsPlan;
+begin
+  if Avail <= 0 then
+  begin
+    Result.Docked := True;
+    Result.Width := Want;
+    Exit;
+  end;
+  Result.Docked := Avail - ChatMinW - Gap >= MinW;
+  if Result.Docked then
+    Result.Width := Avail - ChatMinW - Gap
+  else
+    Result.Width := (Avail * 88) div 100;
+  if Result.Width > Want then
+    Result.Width := Want;
+end;
+
+function SessionsPlan(ClientW, WantW: Integer): TSessionsPlan;
+var
+  Lo, Hi: Integer;
+begin
+  Result.Drawer := ClientW < WIN_COMPACT_W;
+  if Result.Drawer then
+  begin
+    Lo := 260;
+    Hi := ClientW - 48;
+  end
+  else
+  begin
+    Lo := 220;
+    Hi := (ClientW * 34) div 100;
+    if Hi > 420 then
+      Hi := 420;
+  end;
+  if Hi < 260 then
+    Hi := 260;
+  Result.Width := WantW;
+  if Result.Width < Lo then
+    Result.Width := Lo;
+  if Result.Width > Hi then
+    Result.Width := Hi;
+end;
+
+function ChatBarFit(Avail, Gap: Integer; const Full, Icon: TChatBarWidths): TChatBarFit;
+
+  function Need(const F: TChatBarFit): Integer;
+  var
+    P: TChatBarPart;
+    W: Integer;
+  begin
+    Result := 0;
+    for P := Low(TChatBarPart) to High(TChatBarPart) do
+      if F.Shown[P] then
+      begin
+        if F.Icons then
+          W := Icon[P]
+        else
+          W := Full[P];
+        if W > 0 then
+          Result := Result + W + Gap;
+      end;
+  end;
+
+const
+  { what goes, in this order, once every button is its sign alone }
+  DROP: array[0..3] of TChatBarPart = (cbTools, cbJobs, cbUndoRedo, cbFiles);
+var
+  P: TChatBarPart;
+  I: Integer;
+begin
+  for P := Low(TChatBarPart) to High(TChatBarPart) do
+    Result.Shown[P] := (Full[P] > 0) or (Icon[P] > 0);
+  Result.Icons := False;
+  if Need(Result) <= Avail then
+    Exit;
+  Result.Shown[cbSummary] := False;
+  if Need(Result) <= Avail then
+    Exit;
+  Result.Icons := True;
+  for I := 0 to High(DROP) do
+  begin
+    if Need(Result) <= Avail then
+      Exit;
+    Result.Shown[DROP[I]] := False;
+  end;
+end;
+
+function ContextButtonText(const Glance: string; Icons: Boolean): string;
+var
+  G: string;
+  I: Integer;
+begin
+  G := Trim(Glance);
+  if not Icons then
+  begin
+    Result := 'Context';
+    if G <> '' then
+      Result := Result + ' ' + G;
+    Exit;
+  end;
+  I := Length(G);
+  while (I > 0) and (G[I] <> ' ') do
+    Dec(I);
+  Result := Copy(G, I + 1, MaxInt);
+end;
+
+function PlaceWindow(const Saved: TWinRect; const Areas: array of TWinRect;
+  MinW, MinH: Integer): TWinRect;
+
+  function Overlap(const A, B: TWinRect): Int64;
+  var
+    W, H: Integer;
+  begin
+    W := A.Left + A.Width;
+    if B.Left + B.Width < W then
+      W := B.Left + B.Width;
+    if A.Left > B.Left then
+      W := W - A.Left
+    else
+      W := W - B.Left;
+    H := A.Top + A.Height;
+    if B.Top + B.Height < H then
+      H := B.Top + B.Height;
+    if A.Top > B.Top then
+      H := H - A.Top
+    else
+      H := H - B.Top;
+    if (W <= 0) or (H <= 0) then
+      Result := 0
+    else
+      Result := Int64(W) * H;
+  end;
+
+  function Axis(Pos, Size, Lo, Len: Integer): Integer;
+  begin
+    Result := Pos;
+    if Result + Size > Lo + Len then
+      Result := Lo + Len - Size;
+    if Result < Lo then
+      Result := Lo;
+  end;
+
+var
+  I, Best: Integer;
+  Area, BestArea: Int64;
+  A: TWinRect;
+begin
+  Result := Saved;
+  if Result.Width < MinW then
+    Result.Width := MinW;
+  if Result.Height < MinH then
+    Result.Height := MinH;
+  if Length(Areas) = 0 then
+    Exit;
+  Best := 0;
+  BestArea := 0;
+  for I := 0 to High(Areas) do
+  begin
+    Area := Overlap(Result, Areas[I]);
+    if Area > BestArea then
+    begin
+      BestArea := Area;
+      Best := I;
+    end;
+  end;
+  A := Areas[Best];
+  if (A.Width <= 0) or (A.Height <= 0) then
+    Exit;
+  if Result.Width > A.Width then
+    Result.Width := A.Width;
+  if Result.Height > A.Height then
+    Result.Height := A.Height;
+  Result.Left := Axis(Result.Left, Result.Width, A.Left, A.Width);
+  Result.Top := Axis(Result.Top, Result.Height, A.Top, A.Height);
+end;
+
+function ShortPlan(ClientH, ComposerWantH, ComposerMinH: Integer): TShortPlan;
+begin
+  Result.Intro := not WindowIsShort(ClientH);
+  Result.Footer := Result.Intro;
+  if Result.Intro then
+    Result.ComposerH := ComposerWantH
+  else
+    Result.ComposerH := ComposerMinH;
+end;
+
+function LogsBarPlan(Avail: Integer): TLogsBarPlan;
+const
+  FOLLOW_W = 84;    { Follow and its gap }
+begin
+  Result.Rows := 2;
+  Result.CheckW := 104;
+  Result.CountW := 170;
+  if Avail >= LOGS_BAR_ONE_ROW_W then
+    Result.Rows := 1
+  else if Avail >= 4 * 108 + 178 + FOLLOW_W then
+    { two rows, everything at its own size }
+  else if Avail >= 4 * 96 + FOLLOW_W + 98 then
+  begin
+    Result.CheckW := 92;
+    Result.CountW := Avail - 4 * 96 - FOLLOW_W - 8;
+    if Result.CountW > 170 then
+      Result.CountW := 170;
+  end
+  else
+  begin
+    Result.CountW := 0;
+    Result.CheckW := (Avail - FOLLOW_W) div 4 - 4;
+    if Result.CheckW > 104 then
+      Result.CheckW := 104;
+    if Result.CheckW < 72 then
+      Result.CheckW := 72;
+  end;
+end;
+
+function FlexBlockH(HostH, WantH, MinH, SharePct: Integer): Integer;
+begin
+  Result := HostH * SharePct div 100;
+  if Result > WantH then
+    Result := WantH;
+  if Result < MinH then
+    Result := MinH;
+end;
+
+function FormInputW(RowW, LabelW, OtherW, WantW, MinW: Integer): Integer;
+begin
+  Result := WantW;
+  if Result > RowW - LabelW - OtherW then
+    Result := RowW - LabelW - OtherW;
+  if Result < MinW then
+    Result := MinW;
+  if (WantW > 0) and (Result > WantW) then
+    Result := WantW;
 end;
 
 function AppProjectOfSession(const SessionId, Linked: string): string;
