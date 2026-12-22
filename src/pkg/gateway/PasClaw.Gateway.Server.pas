@@ -8198,12 +8198,8 @@ begin
   end;
   if not SetSessionPinned(Id, Pinned, PinnedAt) then
   begin
-    { There a moment ago: it was deleted meanwhile, or a turn kept
-      rewriting it for five tries running. }
-    if FileExists(SessionPath(Id)) then
-      WriteJSON(AResp, 409, '{"error":"the session is being written; try again"}')
-    else
-      WriteJSON(AResp, 404, '{"error":"not found"}');
+    { There a moment ago: deleted meanwhile. }
+    WriteJSON(AResp, 404, '{"error":"not found"}');
     Exit;
   end;
   S := TSession.Create(Id);
@@ -8228,7 +8224,7 @@ var
   Query: string;
   K, i: Integer;
   Idx: ISessionSearchIndex;
-  Hits: TSessionHitArray;
+  Hits: TSessionChatHitArray;
   Root, Item: TJsonObject;
   Arr: TJsonArray;
 begin
@@ -8259,7 +8255,9 @@ begin
   end;
   try
     Idx.Sync;
-    Hits := Idx.Search(Query, K);
+    { K chats, not K messages: the index ranks messages, and one chat
+      with many matches would otherwise use up the whole limit. }
+    Hits := SearchSessionChats(Idx, Query, K);
   finally
     Idx := nil;
   end;
@@ -8269,13 +8267,17 @@ begin
     for i := 0 to High(Hits) do
     begin
       { The stats buckets are not conversations; the list hides them too. }
-      if IsGatewayBucketSessionId(Hits[i].Id) then Continue;
+      if IsGatewayBucketSessionId(Hits[i].Best.Id) then Continue;
       Item := TJsonObject.Create;
-      Item.PutStr('id',      Hits[i].Id);
-      Item.PutStr('title',   Hits[i].Title);
-      Item.PutInt('msg',     Hits[i].Msg);
-      Item.PutStr('role',    Hits[i].Role);
-      Item.PutStr('snippet', Hits[i].Snippet);
+      Item.PutStr('id',      Hits[i].Best.Id);
+      Item.PutStr('title',   Hits[i].Best.Title);
+      Item.PutInt('msg',     Hits[i].Best.Msg);
+      Item.PutStr('role',    Hits[i].Best.Role);
+      Item.PutStr('snippet', Hits[i].Best.Snippet);
+      { how many messages of the chat matched; "matches_more" when the
+        search stopped counting before the index ran out }
+      Item.PutInt('matches', Hits[i].Matches);
+      if not Hits[i].Exact then Item.PutBool('matches_more', True);
       Arr.AddObject(Item);
     end;
     Root.PutArray('hits', Arr);

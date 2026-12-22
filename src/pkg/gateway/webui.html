@@ -260,6 +260,7 @@
   .session-list li.s-hit .s-snip{flex:0 0 100%;order:5;min-width:0;overflow:hidden;text-overflow:ellipsis;
     font-size:11.5px;color:var(--text-3)}
   .session-list li.s-hit .s-snip mark{background:none;color:var(--text);font-weight:600}
+  .session-list li.s-hit .s-snip .s-n{margin-right:6px;font-variant-numeric:tabular-nums;color:var(--text-2)}
   /* A chat with a turn running in it, open or not: a pulsing accent dot
      before its title. The li's title says it in words. */
   .session-list li.running>span:first-child::before{content:"";display:inline-block;
@@ -6193,7 +6194,8 @@ let activeSessionId = null;  // server id, or null for an unsaved new chat
 let activeTurns = [];        // [{role:'u'|'a'|'e', text, tools?}] for the open chat ('e' = a failed turn: shown, never sent or saved)
 let sessionFilter = "";      // sidebar search, lower case (matches title; see sessionHits)
 /* Chats found by what was said in them, for the search as it stands:
-   {q, hits:[{id,title,snippet}]} from GET /v1/sessions/search. */
+   {q, hits:[{id,title,snippet,matches}]} from GET /v1/sessions/search:
+   one hit a chat, its best message. */
 let sessionHits = { q: "", hits: [] };
 
 async function refreshSessions() {
@@ -6343,6 +6345,15 @@ function sessionRow(s, hit) {
     sn.className = "s-snip";
     sn.innerHTML = sessionSnippetHTML(hit.snippet);
     sn.title = sn.textContent;
+    /* The best match of the chat; how many more of its messages matched. */
+    if (hit.matches > 1) {
+      const n = hit.matches + (hit.matches_more ? "+" : "");
+      const c = document.createElement("span");
+      c.className = "s-n"; c.textContent = n + "×";
+      c.title = n + " messages in this chat match";
+      sn.insertBefore(c, sn.firstChild);
+      sn.title = c.title + " · " + sn.title;
+    }
     li.appendChild(sn);
   }
   li.addEventListener("click", open);

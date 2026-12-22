@@ -92,7 +92,7 @@ pasclaw agent --session daily-2026-06-01 -m "and what did I say about the releas
 
 `meta.location` is the directory the session worked in: the sandbox workspace at its first save (a project checkout, a git worktree). `session list` shows it after the title, `session show` prints it, and `pasclaw resume` makes it the workspace again when it still exists, so a session resumed from another directory keeps editing the tree it started in.
 
-`meta.pinned_at` (unix seconds, absent when the chat is not pinned) is set when the chat is pinned to the top of the list in the web UI, Studio or through [`PUT /v1/sessions/<id>/pin`](./gateway.md#pinning-put-v1sessionsidpin). A save keeps the value on disk, so a pin made while a turn runs, or from another program, stays.
+The pin that keeps a chat at the top of the list (the web UI, Studio, [`PUT /v1/sessions/<id>/pin`](./gateway.md#pinning-put-v1sessionsidpin)) is not in this file. It is `<id>.pin` beside it, holding the unix time it was pinned, so that pinning never rewrites a transcript and a save never rewrites a pin. `pinned_at` appears in the meta the gateway returns and in an export, and an import turns it back into a pin file.
 
 Atomicity: writes go through `.tmp` then `rename`, so killing the process mid-write can never leave a half-written JSON file.
 

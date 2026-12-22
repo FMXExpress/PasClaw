@@ -66,9 +66,11 @@ function freePort() {
 const NOW = Math.floor(Date.now() / 1000);
 const CHATS = [
   { id: "20260101T000001-aaaaaaaa", title: "Alpha release notes", said: "the changelog needs a zeppelin entry" },
-  { id: "20260101T000002-bbbbbbbb", title: "Budget for the offsite", said: "numbers for the team trip" },
-  { id: "20260101T000003-cccccccc", title: "Cron job that mails me", said: "every morning at nine" },
-  { id: "20260101T000004-dddddddd", title: "Deploy script fails", said: "permission denied on the server" },
+  /* forty messages that say "quokka": a search limited by message would
+     return this chat alone and hide the two that say it once */
+  { id: "20260101T000002-bbbbbbbb", title: "Budget for the offsite", said: "numbers for the team trip", loud: 40 },
+  { id: "20260101T000003-cccccccc", title: "Cron job that mails me", said: "every morning at nine, long after the quokka has gone to sleep for the day" },
+  { id: "20260101T000004-dddddddd", title: "Deploy script fails", said: "permission denied on the server that the quokka team looks after these days" },
   { id: "20260101T000005-eeeeeeee", title: "Email to the landlord", said: "about the broken heating" },
   { id: "20260101T000006-ffffffff", title: "Fix the release pipeline", said: "the build is red again" },
 ];
@@ -93,7 +95,8 @@ async function startGateway() {
     fs.writeFileSync(path.join(dir, c.id + ".json"), JSON.stringify({
       meta: { id: c.id, created_at: at, updated_at: at, title: c.title, model: "m", provider: "fake", profile: "",
               system_prompt_override: "" },
-      messages: [{ role: "user", content: c.said }, { role: "assistant", content: "Noted: " + c.said + "." }] }));
+      messages: [{ role: "user", content: c.said }, { role: "assistant", content: "Noted: " + c.said + "." }]
+        .concat(Array.from({ length: c.loud || 0 }, () => ({ role: "user", content: "quokka quokka quokka quokka" }))) }));
   });
   const proc = spawn(binary, ["gateway", "--port", String(port), "--addr", "127.0.0.1", "--no-mcp"],
                      { cwd: home, env: Object.assign({}, process.env, { PASCLAW_HOME: home }), stdio: ["ignore", "pipe", "pipe"] });
@@ -177,6 +180,15 @@ async function startGateway() {
       if (!r.j.hits.some(h => h.id === A.id && /zeppelin/i.test(h.snippet))) fail("search did not find the word: " + r.text);
       if ((await api("GET", "/v1/sessions/search")).status !== 400) fail("search without q should be 400");
       ok("GET /v1/sessions/search finds a chat by a word said in it");
+      /* k counts chats: the loud chat's forty messages do not use it up */
+      r = await api("GET", "/v1/sessions/search?q=quokka&k=3");
+      const ids = r.j.hits.map(h => h.id);
+      if (ids.length !== 3 || new Set(ids).size !== 3) fail("k=3 should give three different chats: " + r.text);
+      if (ids[0] !== CHATS[1].id || r.j.hits[0].matches !== 40) fail("the loud chat first, with its 40 matches: " + r.text);
+      if (!ids.includes(CHATS[2].id) || !ids.includes(CHATS[3].id)) fail("the two quiet chats are missing: " + r.text);
+      r = await api("GET", "/v1/sessions/search?q=quokka&k=2");
+      if (r.j.hits.length !== 2 || r.j.hits[1].id === CHATS[1].id) fail("k=2: two different chats: " + r.text);
+      ok("the search limit counts chats, not messages: one chat with 40 matches does not hide the others");
     } else console.log("  note: no SQLite here (" + r.j.unavailable + "): content search not checked");
 
     for (const t of PROJECTS) {
@@ -275,6 +287,14 @@ async function startGateway() {
       if (!/^0 of 6 chats · 1 more in messages$/.test(cnt)) fail("the count reads " + JSON.stringify(cnt));
       await shot("sidebar-search-content-dark.png");
       ok("a word only said inside a chat finds it under In messages, with the words around it");
+      await page.fill("#session-search", "quokka");
+      await page.waitForFunction(() => document.querySelectorAll("#session-list li.s-hit").length === 3, null, { timeout: 8000 })
+        .catch(() => fail("timed out waiting for the three chats that say quokka"));
+      const loud = await page.locator("#session-list li.s-hit").first().evaluate(li =>
+        [li.querySelector(".s-title").textContent, (li.querySelector(".s-n") || {}).textContent || ""]);
+      if (loud[0] !== CHATS[1].title || loud[1] !== "40×") fail("the loud chat's row: " + JSON.stringify(loud));
+      if ((await page.textContent("#session-count")).trim() !== "0 of 6 chats · 3 more in messages") fail("the count reads " + await page.textContent("#session-count"));
+      ok("three chats found by content are three rows, the one with 40 matches says so");
     }
 
     await page.fill("#session-search", "qqqq-nothing");

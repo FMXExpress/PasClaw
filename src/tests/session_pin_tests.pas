@@ -1,18 +1,20 @@
 program session_pin_tests;
 (*
-  The pin on a chat session (meta.pinned_at, PasClaw.Session.Store):
+  The pin on a chat session (TSessionMeta.PinnedAt, stored in "<id>.pin"
+  beside the session file; PasClaw.Session.Store):
 
     - SetSessionPinned stamps the time, keeps it on a second pin, clears
-      it on unpin, and says False for a session that is not there. A
-      session that was never pinned has no "pinned_at" key in its file.
+      it on unpin, and says False for a session that is not there.
     - Pinning does not touch updated_at, and ListSessions stays
       newest-first: the pinned group is the clients' to draw.
-    - The pin is the FILE's. A handle loaded before the pin and saved
-      after it -- a rename, a compaction that swaps the transcript, a
-      turn that was running -- keeps the pin; one loaded while pinned
-      and saved after the unpin does not bring it back.
-    - A save that lands between SetSessionPinned's read and its swap is
-      not lost: the pin is tried again on the new file.
+    - A handle loaded before the pin and saved after it -- a rename, a
+      compaction that swaps the transcript, a turn that was running --
+      keeps the pin; one loaded while pinned and saved after the unpin
+      does not bring it back.
+    - Pinning and unpinning never write the session file; deleting the
+      session deletes the pin file.
+    - A session file from before the pin file (meta.pinned_at) reads as
+      pinned and is moved over; an unpin of it sticks.
     - ResetSessionStats keeps it; an export carries it and an import of
       that export is pinned too.
     - The maintenance pass removes no session, pinned or not, however old.
@@ -198,43 +200,68 @@ begin
   Check(LoadPinnedAt(Id) = 0, 'a stale handle does not bring an old pin back');
 end;
 
+procedure TestPinLeavesTheTranscriptAlone;
+(* The pin has a file of its own: pinning and unpinning must not write the
+   session file at all, so no save in flight can be overwritten by one. *)
 const
-  RaceId = '20260101T000005-pinrace0';
+  Id = '20260101T000005-pinfile0';
 var
-  RaceHits: Integer = 0;
+  At: Int64;
+  Before: string;
+begin
+  MakeSession(Id, 'apart', 5000, 3);
+  Before := ReadFileText(SessionPath(Id));
+  Check(Pos('pinned_at', Before) = 0, 'a new session file has no pinned_at');
+  Check(SetSessionPinned(Id, True, At), 'pin');
+  Check(ReadFileText(SessionPath(Id)) = Before, 'pinning does not write the session file');
+  Check(FileExists(SessionPinPath(Id)), 'the pin has its own file');
+  Check(Trim(ReadFileText(SessionPinPath(Id))) = IntToStr(At), 'holding the time');
+  Check(SetSessionPinned(Id, False, At), 'unpin');
+  Check(ReadFileText(SessionPath(Id)) = Before, 'nor does unpinning');
+  Check(not FileExists(SessionPinPath(Id)), 'and the pin file is gone');
+  { deleting the session takes its pin }
+  Check(SetSessionPinned(Id, True, At), 'pin again');
+  Check(DeleteSession(Id), 'delete');
+  Check(not FileExists(SessionPinPath(Id)), 'a deleted session leaves no pin file');
+end;
 
-procedure RaceProbe;
+procedure TestOlderFilePin;
+(* A session file from before the pin file carries meta.pinned_at. It reads
+   as pinned, the first load moves the pin into a pin file, and taking the
+   pin off sticks even while the session file still says pinned_at. *)
+const
+  Id = '20260101T000006-pinold00';
 var
+  At: Int64;
+  Text: string;
   S: TSession;
 begin
-  Inc(RaceHits);
-  if RaceHits > 1 then Exit;             { once: the retry must then go through }
-  S := TSession.Create(RaceId);
+  MakeSession(Id, 'older', 6000, 1);
+  Text := ReadFileText(SessionPath(Id));
+  Text := StringReplace(Text, '"title"', '"pinned_at":4242,"title"', []);
+  Check(Pos('"pinned_at":4242', Text) > 0, 'the older file was written');
+  WriteFileText(SessionPath(Id), Text);
+  Check(not FileExists(SessionPinPath(Id)), 'no pin file yet');
+  Check(StoredSessionPinnedAt(Id) = 4242, 'an older file reads as pinned');
+  Check(LoadPinnedAt(Id) = 4242, 'a load reads it');
+  Check(Trim(ReadFileText(SessionPinPath(Id))) = '4242', 'and moves it to a pin file');
+  Check(SetSessionPinned(Id, False, At), 'unpin');
+  Check(Pos('"pinned_at":4242', ReadFileText(SessionPath(Id))) > 0, 'the session file is not rewritten');
+  Check(LoadPinnedAt(Id) = 0, 'the unpin sticks though the file still says pinned_at');
+  Check(StoredSessionPinnedAt(Id) = 0, 'for the cheap read too');
+  S := TSession.Create(Id);
   try
-    S.Meta.Title := 'saved meanwhile';
     S.Save;
   finally
     S.Free;
   end;
-end;
-
-procedure TestConcurrentSaveIsNotLost;
-var
-  At: Int64;
-  S: TSession;
-begin
-  MakeSession(RaceId, 'racy', 5000, 1);
-  RaceHits := 0;
-  Check(SetSessionPinned(RaceId, True, At, RaceProbe), 'pin with a save in the middle');
-  Check(RaceHits = 2, 'the swap was refused once and tried again');
-  S := TSession.Create(RaceId);
-  try
-    Check(S.Meta.Title = 'saved meanwhile', 'the other save is still there');
-    Check(S.Meta.PinnedAt > 0, 'and so is the pin');
-  finally
-    S.Free;
-  end;
-  Check(not FileExists(SessionPath(RaceId) + '.pin.tmp'), 'no temp file left');
+  Check(Pos('pinned_at', ReadFileText(SessionPath(Id))) = 0, 'a save drops the old key');
+  Check(LoadPinnedAt(Id) = 0, 'still unpinned');
+  { a pin made before the first load is not replaced by the older one }
+  WriteFileText(SessionPath(Id), Text);
+  Check(SetSessionPinned(Id, True, At), 'pin');
+  Check(SetSessionPinned(Id, False, At), 'unpin again');
+  Check(LoadPinnedAt(Id) = 0, 'the load does not bring the older pin back');
 end;
 
 procedure TestStatsResetKeepsPin;
@@ -321,7 +348,8 @@ begin
   TestSetAndClear;
   TestListOrderUnchanged;
   TestStaleHandleKeepsPin;
-  TestConcurrentSaveIsNotLost;
+  TestPinLeavesTheTranscriptAlone;
+  TestOlderFilePin;
   TestStatsResetKeepsPin;
   TestExportImport;
   TestMaintenanceKeepsSessions;
