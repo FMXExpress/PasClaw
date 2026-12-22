@@ -11,8 +11,9 @@ program limit_wrapup_tests;
     - the extra call: exactly one, tool_choice "none", the instruction as
       the last message, the tool list still declared, and a history in
       which every tool call has its result;
-    - its text becomes the answer, through the same callbacks a final turn
-      uses, streamed or not, and its tokens are counted;
+    - its text becomes the answer and its tokens are counted; the caller's
+      text callbacks get it once, and only after it is accepted -- a
+      wrap-up that is rejected or stopped shows a streaming caller nothing;
     - HitMaxIterations stays True, with WrapUpDone beside it;
     - off (the loop's own switch, config, an embedder's config) is the old
       behaviour, call for call;
@@ -48,6 +49,8 @@ const
   CAP = 4;
   SUMMARY = 'Done: read the two files. Left: the patch. Next: edit main.pas line 12.';
   { What every scripted call reports, so the totals are easy to predict. }
+  { What a model that ignores tool_choice none writes before its tool call. }
+  TEXT_BEFORE_TOOL = 'Let me just check one more file first.';
   IN_PER_CALL  = 10;
   OUT_PER_CALL = 5;
 
@@ -186,7 +189,18 @@ begin
           Result.FinishReason := 'stop';
           Exit;
         end;
-      wmToolAnyway: ;   { falls through: ignores the setting }
+      wmToolAnyway:
+        begin
+          { Ignores the setting: writes some text, then asks for a tool. }
+          Result.Content := TEXT_BEFORE_TOOL;
+          SetLength(Result.ToolCalls, 1);
+          Result.ToolCalls[0].Id             := 'c' + IntToStr(Calls);
+          Result.ToolCalls[0].Kind           := 'function';
+          Result.ToolCalls[0].Func.Name      := 'fake_note';
+          Result.ToolCalls[0].Func.Arguments := '{}';
+          Result.FinishReason := 'tool_calls';
+          Exit;
+        end;
       wmError:
         begin
           Result.StatusCode := 500;
@@ -259,6 +273,8 @@ type
   public
     Texts: TStringList;      { one entry per OnText }
     Round: string;           { the deltas of the round being written }
+    AllDeltas: string;       { every delta of the turn, in order }
+    Rounds: Integer;         { how many rounds of deltas began }
     constructor Create;
     destructor Destroy; override;
     procedure OnText(const S: string);
@@ -276,8 +292,9 @@ begin Texts.Add(S); end;
 
 procedure TSink.OnDelta(const Delta: string; First: Boolean);
 begin
-  if First then Round := '';
+  if First then begin Round := ''; Inc(Rounds); end;
   Round := Round + Delta;
+  AllDeltas := AllDeltas + Delta;
 end;
 
 type
@@ -431,16 +448,25 @@ begin
   WriteLn('  ok: limit hit -> one tools-off call -> its text is the answer');
 end;
 
-(* ----- streamed: the summary arrives as deltas, like a final turn ----- *)
-procedure TestWrapUpStreams;
+(* ----- a streaming caller: nothing of the wrap-up is shown until it is
+   accepted, and then it is shown exactly once -----
+
+   The wrap-up call used to be streamed straight through OnTextDelta. Text
+   that arrived before the model went on to call a tool, or before the
+   operator pressed Stop, had already reached the user by the time the
+   answer was thrown away -- on screen, and in neither Loop.Content nor the
+   saved conversation. *)
+procedure TestStreamingCallerSeesOnlyAnAcceptedWrapUp;
 var
   Reg: TToolRegistry;
   Prov: TScriptProvider;
   IProv: ILLMProvider;
   Sink: TSink;
+  Brake: TBrake;
   Cfg: TToolLoopConfig;
   Loop: TToolLoopResult;
 begin
+  { accepted: delivered once, as deltas, and not again whole }
   Reg := MakeRegistry;
   Prov := TScriptProvider.Create;
   Prov.Streams := True;
@@ -451,17 +477,71 @@ begin
     Cfg.OnText := Sink.OnText;
     Cfg.OnTextDelta := Sink.OnDelta;
     RunCapped(Prov, Cfg, Loop);
-
     AssertEqI(Prov.Calls, CAP + 1, 'one wrap-up call');
     AssertTrue(Loop.WrapUpDone, 'summary written');
-    AssertEqS(Sink.Round, SUMMARY, 'the deltas of the last round spell the summary');
+    AssertEqS(Sink.Round, SUMMARY, 'the last round of deltas is the summary');
+    AssertEqI(Sink.Rounds, CAP + 1, 'it is a round of its own, after the steps');
+    AssertTrue(Pos(SUMMARY, Sink.AllDeltas) > 0, 'the summary is in what was streamed');
+    AssertEqI(Length(Sink.AllDeltas) - Length(StringReplace(Sink.AllDeltas, SUMMARY, '', [rfReplaceAll])),
+              Length(SUMMARY), 'exactly once');
     AssertEqI(Sink.Texts.Count, 0,
-      'and it is not sent a second time whole -- the text was already shown');
+      'and it is not sent a second time whole through OnText');
   finally
     Sink.Free;
     Reg.Free;
   end;
-  WriteLn('  ok: a streaming caller gets the summary as deltas, once');
+
+  { text, then a tool call despite tool_choice none: nothing delivered }
+  Reg := MakeRegistry;
+  Prov := TScriptProvider.Create;
+  Prov.Streams := True;
+  Prov.Mode := wmToolAnyway;
+  IProv := Prov;
+  Sink := TSink.Create;
+  try
+    Cfg := BaseConfig(Reg, IProv);
+    Cfg.OnText := Sink.OnText;
+    Cfg.OnTextDelta := Sink.OnDelta;
+    RunCapped(Prov, Cfg, Loop);
+    AssertEqI(Prov.WrapCalls, 1, 'tool anyway: the wrap-up was tried');
+    AssertOldBehaviour(Loop, 'streaming, tool anyway');
+    AssertTrue(Pos(TEXT_BEFORE_TOOL, Sink.AllDeltas) = 0,
+      'tool anyway: the rejected call''s text never reached the delta callback');
+    AssertEqI(Sink.Rounds, CAP, 'tool anyway: no round of deltas beyond the steps');
+    AssertEqI(Sink.Texts.Count, 0, 'tool anyway: nothing through OnText either');
+    AssertTrue(Pos(TEXT_BEFORE_TOOL, Loop.Content) = 0, 'tool anyway: nor is it the content');
+  finally
+    Sink.Free;
+    Reg.Free;
+  end;
+
+  { the operator stops while the summary is written: nothing delivered }
+  Reg := MakeRegistry;
+  Prov := TScriptProvider.Create;
+  Prov.Streams := True;
+  IProv := Prov;
+  Sink := TSink.Create;
+  Brake := TBrake.Create;
+  Brake.TripAfter := CAP * 2;
+  try
+    Cfg := BaseConfig(Reg, IProv);
+    Cfg.OnText := Sink.OnText;
+    Cfg.OnTextDelta := Sink.OnDelta;
+    Cfg.ShouldCancel := Brake.Cancel;
+    RunCapped(Prov, Cfg, Loop);
+    AssertEqI(Prov.WrapCalls, 1, 'stopped: the wrap-up call was made');
+    AssertOldBehaviour(Loop, 'streaming, stopped during the wrap-up');
+    AssertTrue(Pos(SUMMARY, Sink.AllDeltas) = 0,
+      'stopped: the dropped summary never reached the delta callback');
+    AssertEqI(Sink.Rounds, CAP, 'stopped: no round of deltas beyond the steps');
+    AssertEqI(Sink.Texts.Count, 0, 'stopped: nothing through OnText either');
+  finally
+    Brake.Free;
+    Sink.Free;
+    Reg.Free;
+  end;
+  WriteLn('  ok: a streaming caller sees an accepted wrap-up once, and nothing of a ' +
+          'rejected or stopped one');
 end;
 
 (* ----- wrap-up disabled -> old behaviour, three ways to say so ----- *)
@@ -847,7 +927,7 @@ end;
 
 begin
   TestWrapUpAtTheLimit;
-  TestWrapUpStreams;
+  TestStreamingCallerSeesOnlyAnAcceptedWrapUp;
   TestDisabled;
   TestConfigKey;
   TestFailureFallsBack;

@@ -2656,8 +2656,14 @@ end;
    prefix cache still hits. It is a user message because providers drop a
    system message from the history when a system prompt is set.
 
-   Text is delivered the way a final turn's is: streamed through
-   OnTextDelta when the caller streams, else handed to OnText whole. *)
+   Nothing is shown until the answer is accepted. The call is not
+   streamed to the caller: text handed on as it arrived could not be
+   taken back when the model went on to call a tool, the call failed
+   part way, or the operator stopped it -- the user would have read a
+   summary that is in neither Loop.Content nor the saved conversation.
+   So the reply is held whole, checked, and then delivered once: through
+   OnTextDelta for a caller that streams (as one piece -- it is a short
+   summary), else through OnText. The call's thinking is not passed on. *)
 function RunLimitWrapUp(const Cfg: TToolLoopConfig;
                         const Provider: ILLMProvider; const Model: string;
                         const CallHist: TMessageArray;
@@ -2667,8 +2673,6 @@ function RunLimitWrapUp(const Cfg: TToolLoopConfig;
 var
   Msgs: TMessageArray;
   Opts: TChatOptions;
-  Streamer: TLoopTextStreamer;
-  Streamed: string;
   i: Integer;
 begin
   Result := False;
@@ -2678,25 +2682,10 @@ begin
   Msgs[High(Msgs)] := MakeMessage(mrUser, LimitWrapUpInstruction);
   Opts := Options;
   Opts.ToolChoice := 'none';
-  Streamed := '';
   LogInfo('toolloop: step limit reached (%d) -- asking for a wrap-up, tools off',
           [Cfg.MaxIterations]);
   try
-    if (Assigned(Cfg.OnTextDelta) or Assigned(Cfg.OnThoughtDelta)) and
-       Provider.SupportsStreaming then
-    begin
-      Streamer := TLoopTextStreamer.Create;
-      try
-        Streamer.Fn := Cfg.OnTextDelta;
-        Streamer.ThoughtFn := Cfg.OnThoughtDelta;
-        Resp := Provider.ChatStream(Msgs, Tools, Model, Opts, Streamer.OnChunk);
-      finally
-        Streamed := Streamer.Text;
-        Streamer.Free;
-      end;
-    end
-    else
-      Resp := Provider.Chat(Msgs, Tools, Model, Opts);
+    Resp := Provider.Chat(Msgs, Tools, Model, Opts);
   except
     on E: Exception do
     begin
@@ -2730,11 +2719,10 @@ begin
     LogInfo('toolloop: stopped during the wrap-up call -- summary dropped', []);
     Exit;
   end;
-  if (Streamed <> '') and (Copy(Resp.Content, 1, Length(Streamed)) = Streamed) then
-  begin
-    if (Length(Resp.Content) > Length(Streamed)) and Assigned(Cfg.OnTextDelta) then
-      Cfg.OnTextDelta(Copy(Resp.Content, Length(Streamed) + 1, MaxInt), False);
-  end
+  { Accepted: now, and only now, the caller sees it. The same choice of
+    callback the loop's own rounds make. }
+  if Assigned(Cfg.OnTextDelta) and Provider.SupportsStreaming then
+    Cfg.OnTextDelta(Resp.Content, True)
   else if Assigned(Cfg.OnText) then
     Cfg.OnText(Resp.Content);
   Result := True;
