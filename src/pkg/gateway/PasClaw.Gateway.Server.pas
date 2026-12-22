@@ -12062,8 +12062,10 @@ type
        comment the web UI reads and OpenAI clients skip:
          : pasclaw-thinking {"round":2,"first":true,"text":"..."}
        round is the loop's round it belongs to, first marks that round's
-       first piece, text is the piece. Never a content delta: thinking is
-       not the reply. *)
+       first piece, text is the piece. A second first for a round a client
+       already has thinking for replaces it (a stream failed part way and
+       a retry or a fallback answered), with nothing when text is empty.
+       Never a content delta: thinking is not the reply. *)
     procedure NoteThought(const Delta: string; First: Boolean);
     procedure Finalize(const Content, FinishReason: string);
     { Writes the zero-length terminator chunk that ends a chunked
@@ -12440,7 +12442,9 @@ procedure TSSEStreamer.NoteThought(const Delta: string; First: Boolean);
 var
   O: TJsonObject;
 begin
-  if Delta = '' then Exit;
+  { an empty piece says something only as a round's first: "this round's
+    thinking starts over, with nothing" (a retry answered without any) }
+  if (Delta = '') and not First then Exit;
   O := TJsonObject.Create;
   try
     if FRound > 0 then O.PutInt('round', FRound) else O.PutInt('round', 1);

@@ -403,6 +403,8 @@ What the model thinks in each round of the tool loop is sent as SSE comment line
 
 `round` is the loop's round the thinking belongs to (1-based), `first` marks that round's first piece, `text` is the piece. A round's thinking comes before its tool calls, and the last round's before the answer. It is never a content delta: thinking is not the reply.
 
+A piece with `"first": true` for a round a client already holds thinking for **starts that round over**: drop what was shown for it and show this piece instead. It happens when a round's stream thought out loud and then failed (an overloaded provider), or said nothing, and a retry or a fallback is asked: the gateway sends `{"round":N,"first":true,"text":""}` at once, so the failed attempt's thinking is taken back, and then the answering attempt's thinking, if it has any, as the round's first piece. Only the answering attempt's thinking is stored.
+
 With a thinking level set (`"thinking"` in `config.json`, or a `"thinking": "off" | "low" | "medium" | "high" | "default"` field in the request, which wins for that turn) the provider is asked for thinking and each round's request is streamed, so the pieces arrive as they are written. With the default level the provider is called exactly as before, and whatever thinking its response still carries arrives as one piece once the round has answered. The mapping to each provider's parameters is in [Providers → Thinking](./providers.md#thinking).
 
 Each round's thinking is also stored with the session (below), so a client can draw it again after a reload.

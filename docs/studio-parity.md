@@ -26,7 +26,11 @@ tool loop comes as comment lines of its own, before that round's tool events:
 ```
 
 (`TSSEStreamer.NoteThought`; `round` is the loop's round, `first` marks its
-first piece.) Studio's `ExtractSseDeltas` folds the pieces of a round into one
+first piece. A `first` piece for a round that already has thinking starts the
+round over -- a failed stream's thinking is taken back with an empty one
+before a retry answers -- and `AddThinkingEvent` drops the round's entry then,
+as the web UI does. One gap: when that leaves the turn with no tool events at
+all, Studio's card for it stays until the next event or the turn's end.) Studio's `ExtractSseDeltas` folds the pieces of a round into one
 `{"t":"thinking","round":N,"text":"..."}` entry among the turn's tool events
 (`AddThinkingEvent`), shows the round's thinking on the thinking row's line as
 it comes (`QueueLiveThinking`), and draws it as a **Thinking** card ahead of

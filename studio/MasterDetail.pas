@@ -679,6 +679,10 @@ type
       turns. QueueLiveThinking sets it from the stream's thread. }
     FLiveThinking: string;
     FLiveThinkSeq: Integer;
+    { ExtractSseDeltas took a round's thinking back for another (a retry
+      answered): the stream's thread reads and clears it to redraw the
+      turn's cards. Touched on that thread only. }
+    FThinkingReplaced: Boolean;
     { A tool card's parts (args, result, error): each one's text as it came
       by its key (Copy), the ones shown Raw, and the pictures they hold --
       fetched once each and kept small, or the fetch's state (1 loading,
@@ -2961,26 +2965,57 @@ const
   { a tool-events entry that is a round's thinking, not a call }
   THINK_EVENT = 'thinking';
 
-function AddThinkingEvent(Items: TStrings; const Raw: string): string;
+function AddThinkingEvent(Items: TStrings; const Raw: string;
+  out Thought: string; out Replaced: Boolean): Boolean;
 (* One ": pasclaw-thinking {"round":2,"first":true,"text":"..."}" piece off
    the chat stream, into the turn's tool events as
    {"t":"thinking","round":2,"text":"..."}: the pieces of one round are one
    event, kept where they came among the calls, so the round's thinking is
-   drawn before the cards of the calls it led to. Returns that round's
-   thinking so far; '' when Raw is not a piece. *)
+   drawn before the cards of the calls it led to. A piece marked first
+   starts its round over: thinking the round already has (its stream broke
+   off, and a retry or a fallback answered) is taken out, and this piece
+   takes its place -- nothing, when it is empty. Thought: that round's
+   thinking so far. Replaced: thinking the round had was taken out. False
+   when Raw is not a piece or changes nothing. *)
 var
+  First: Boolean;
+  I: Integer;
   Last: TJSONObject;
   Merged: TJSONObject;
   Piece: string;
   Round: Integer;
   V: TJSONValue;
   W: TJSONValue;
+
+  function IsRoundThinking(const Item: string): Boolean;
+  var
+    E: TJSONValue;
+    K: TJSONValue;
+  begin
+    Result := False;
+    E := TJSONObject.ParseJSONValue(Item);
+    try
+      if E is TJSONObject then
+      begin
+        K := TJSONObject(E).GetValue('t');
+        Result := (K <> nil) and (K.Value = THINK_EVENT) and
+          (TJSONObject(E).GetValue('round') is TJSONNumber) and
+          (TJSONNumber(TJSONObject(E).GetValue('round')).AsInt = Round);
+      end;
+    finally
+      E.Free;
+    end;
+  end;
+
 begin
-  Result := '';
+  Result := False;
+  Replaced := False;
+  Thought := '';
   if Items = nil then
     Exit;
   Piece := '';
   Round := 0;
+  First := False;
   V := TJSONObject.ParseJSONValue(Raw);
   try
     if not (V is TJSONObject) then
@@ -2991,13 +3026,23 @@ begin
     W := TJSONObject(V).GetValue('round');
     if W is TJSONNumber then
       Round := TJSONNumber(W).AsInt;
+    First := TJSONObject(V).GetValue('first') is TJSONTrue;
   finally
     V.Free;
   end;
+  if First then
+    for I := Items.Count - 1 downto 0 do
+      if IsRoundThinking(Items[I]) then
+      begin
+        Items.Delete(I);
+        Result := True;
+        Replaced := True;
+      end;
   if Piece = '' then
     Exit;
-  Result := Piece;
-  if Items.Count > 0 then
+  Result := True;
+  Thought := Piece;
+  if (not First) and (Items.Count > 0) then
   begin
     V := TJSONObject.ParseJSONValue(Items[Items.Count - 1]);
     try
@@ -3011,7 +3056,7 @@ begin
         begin
           W := Last.GetValue('text');
           if W <> nil then
-            Result := W.Value + Piece;
+            Thought := W.Value + Piece;
           Items.Delete(Items.Count - 1);
         end;
       end;
@@ -3023,7 +3068,7 @@ begin
   try
     Merged.AddPair('t', THINK_EVENT);
     Merged.AddPair('round', TJSONNumber.Create(Round));
-    Merged.AddPair('text', Result);
+    Merged.AddPair('text', Thought);
     Items.Add(Merged.ToJSON);
   finally
     Merged.Free;
@@ -42607,6 +42652,7 @@ var
   Line: string;
   Lines: TArray<string>;
   P: Integer;
+  Replaced: Boolean;
   Thought: string;
 begin
   Result := '';
@@ -42642,10 +42688,14 @@ begin
       else if (ToolDetails <> nil) and StartsText(':', Line) and
         StartsText('pasclaw-thinking ', Trim(Copy(Line, 2, MaxInt))) then
       begin
-        Thought := AddThinkingEvent(ToolDetails, Trim(Copy(Trim(Copy(Line, 2,
-          MaxInt)), Length('pasclaw-thinking ') + 1, MaxInt)));
-        if Thought <> '' then
+        { also when it took the round's thinking back: the line goes blank }
+        if AddThinkingEvent(ToolDetails, Trim(Copy(Trim(Copy(Line, 2,
+          MaxInt)), Length('pasclaw-thinking ') + 1, MaxInt)), Thought,
+          Replaced) then
           QueueLiveThinking(Thought);
+        { the round's card is drawn again, not just grown }
+        if Replaced then
+          FThinkingReplaced := True;
       end;
     end;
 
@@ -45081,9 +45131,10 @@ begin
                   SoundsCue('question', 'on_ask', '');
                 end);
             OldToolCount := StreamToolDetails.Count;
+            FThinkingReplaced := False;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
               StreamToolDetails);
-            if StreamToolDetails.Count <> OldToolCount then
+            if (StreamToolDetails.Count <> OldToolCount) or FThinkingReplaced then
             begin
               ToolJson := RawToolDetailsToJson(StreamToolDetails);
               if ToolJson <> '' then

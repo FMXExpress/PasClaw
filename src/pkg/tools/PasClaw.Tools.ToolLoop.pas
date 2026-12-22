@@ -69,7 +69,12 @@ type
        A round that was not streamed (ThoughtsAfterRound, a provider that
        does not stream, a retry or a fallback) passes the thinking its
        response carried here in one piece, marked First, once the round
-       has answered. Either way each round's thinking is also kept, capped,
+       has answered. When a stream showed thinking and then failed (or
+       said nothing) and a retry or a fallback is asked instead, an EMPTY
+       Delta marked First is passed at once: the round's thinking starts
+       over, and what was shown for it goes. The answer's own thinking, if
+       it has any, then follows marked First as for any round.
+       Either way each round's thinking is also kept, capped,
        on the assistant message the round adds to the history
        (TMessage.Thinking) and, for the round that answered, in
        TToolLoopResult.FinalThinking. *)
@@ -922,6 +927,23 @@ begin
   for i := 0 to High(Calls) do Result.ToolCalls[i] := Calls[i];
   Result.Thinking := '';
   Result.ReasoningCarry := '';
+end;
+
+(* The stream's response is given up -- it failed, or said nothing, and a
+   retry or a fallback is asked instead. Whatever thinking the stream
+   showed is not the round's any more: the listener is told at once, with
+   an empty piece marked First ("this round's thinking starts over"), so a
+   reader does not watch a failed attempt's thinking while the next one
+   runs, and it is forgotten here: from now on StreamedThought holds
+   thinking only while the stream's own response is the one that answers,
+   so it can neither be kept as another attempt's thinking nor make that
+   attempt's own look already shown. *)
+procedure RetractStreamedThought(const Cfg: TToolLoopConfig;
+                                 var StreamedThought: string);
+begin
+  if StreamedThought = '' then Exit;
+  StreamedThought := '';
+  if Assigned(Cfg.OnThoughtDelta) then Cfg.OnThoughtDelta('', True);
 end;
 
 function MakeToolResult(const ToolCallId, Content: string): TMessage;
@@ -3047,8 +3069,12 @@ begin
             ChatWithEmptyRetry does for an unstreamed one. }
           if (StreamedText = '') and (Cfg.StreamReliability.EmptyRetryAttempts > 0) and
              (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) and IsEmptyTurn(Resp) then
+          begin
+            { another request answers the round }
+            RetractStreamedThought(Cfg, StreamedThought);
             Resp := ChatWithEmptyRetry(Cfg.Provider, CallHist, Tools, Cfg.Model,
                                         LiveOptions, Cfg.StreamReliability);
+          end;
         end
         else
           { Empty-turn auto-retry. When StreamReliability.EmptyRetryAttempts
@@ -3133,6 +3159,8 @@ begin
         RetryCancelled := True;
         Break;
       end;
+      { the retry answers, not the stream }
+      RetractStreamedThought(Cfg, StreamedThought);
       try
         Resp := Cfg.Provider.Chat(CallHist, Tools, Cfg.Model, LiveOptions);
         LastProviderErrText := '';
@@ -3167,6 +3195,8 @@ begin
                  [fbi, Cfg.Fallbacks[fbi].GetName, FallbackModel]);
         CallModel := FallbackModel;
         CallProvider := ProviderEntryName(Cfg.Fallbacks[fbi]);
+        { a fallback answers, not the stream }
+        RetractStreamedThought(Cfg, StreamedThought);
         try
           { CallHist, not Hist: a fallback answers the turn just as the
             primary would, and dropping the clock here would lose it during
@@ -3356,11 +3386,15 @@ begin
     end;
 
     (* The round's thinking, for a reader. A streamed round has shown it
-       already, piece by piece; any other round (not streamed, or answered
-       by a retry or a fallback after the stream) hands over what its
-       response carried, in one piece. Kept, capped, with the round's
-       message below -- never in Content, so it is not the reply, is not
-       sent back to a model as text, and is not what gets read aloud. *)
+       already, piece by piece -- when the stream's own response is the one
+       that answered. A round answered by anything else (not streamed, or a
+       retry or a fallback after the stream failed) hands over what ITS
+       response carried, in one piece marked First. What a failed stream
+       showed before it broke off is not the answer's thinking: it was
+       taken back when the stream's response was given up
+       (RetractStreamedThought), and is not kept. Kept, capped, with the round's message
+       below -- never in Content, so it is not the reply, is not sent back
+       to a model as text, and is not what gets read aloud. *)
     RoundThinking := Resp.Thinking;
     if RoundThinking = '' then RoundThinking := StreamedThought;
     if (StreamedThought = '') and (RoundThinking <> '') and

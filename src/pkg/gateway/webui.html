@@ -7785,7 +7785,12 @@ function paintRun(run) {
      may already be running, and the status line says so. */
   if (!bub) return;
   /* ...or some thinking has: it is drawn while it arrives, before any text. */
-  if (!run.text && !runHasThinking(run)) { paintRunTasks(run); paintRunStatus(run); return; }
+  if (!run.text && !runHasThinking(run)) {
+    /* thinking that was drawn and has been taken back (a retry answered
+       the round without any) leaves with it */
+    bub.querySelectorAll(":scope > details.think-card").forEach(d => d.remove());
+    paintRunTasks(run); paintRunStatus(run); return;
+  }
   const stick = logNearBottom();
   const openIdx = new Set(), thinkOpen = new Set();
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (d.open) openIdx.add(i); });
@@ -8215,6 +8220,15 @@ async function streamAssistant() {
                the cards of the calls it led to. Never part of the text. */
             try {
               const th = JSON.parse(c.slice("pasclaw-thinking ".length));
+              /* A round's first piece starts its thinking over: when the
+                 round already has some (its stream broke off and a retry
+                 or a fallback answered), that goes, and this takes its
+                 place -- nothing, when the piece is empty. */
+              if (th && th.first) {
+                const had = run.tools.length;
+                run.tools = run.tools.filter(e => !(e && e.t === "thinking" && e.round === (th.round || 0)));
+                if (run.tools.length !== had) scheduleRunPaint(run);
+              }
               if (th && th.text) {
                 run.tools.push({ t: "thinking", round: th.round || 0, text: String(th.text) });
                 scheduleRunPaint(run);

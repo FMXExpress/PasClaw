@@ -37,6 +37,12 @@ write_file, then a round that thinks and answers. Checked:
       reasoning_content arrives as thinking frames and is kept;
     - a model that refuses reasoning_effort: asked again without it, and
       not sent it again; a model not known to take it is never sent it.
+  a stream that thinks and then fails (overloaded), answered by the retry
+    - the retry's thinking arrives as the round's first piece again, so a
+      client replaces what the failed stream showed; the session keeps the
+      retry's thinking, not the failed stream's;
+    - when the retry thought nothing, an empty first piece takes the
+      round's thinking back, and none is saved.
 
 Needs no network.
 usage: thinking_e2e.py <pasclaw-binary>
@@ -64,6 +70,8 @@ T2 = "Round two: the file is written, so I can answer."
 SIG1, SIG2, RED = "SIG-ROUND-ONE==", "SIG-ROUND-TWO==", "REDACTED-BLOB=="
 ANSWER = "The file is written."
 BIG = "long thought " * 2000      # 26000 chars: over the cap
+STALE = "Stale: this stream is about to break off."
+FLAKED = set()     # the models whose first stream already failed
 
 
 def fail(msg):
@@ -111,11 +119,25 @@ class Model(http.server.BaseHTTPRequestHandler):
         second = any(isinstance(m.get("content"), list) and
                      any(b.get("type") == "tool_result" for b in m["content"])
                      for m in body.get("messages", []))
+        if "flaky" in model and body.get("stream") and model not in FLAKED:
+            # thinks out loud, then the stream fails: the loop retries
+            FLAKED.add(model)
+            return self.reply(200, sse([
+                {"type": "message_start", "message": {"id": "msg_f", "model": model,
+                                                      "usage": {"input_tokens": 1, "output_tokens": 1}}},
+                {"type": "content_block_start", "index": 0,
+                 "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "thinking_delta", "thinking": STALE}},
+                {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}]),
+                "text/event-stream")
         think = (T2 if second else T1)
         if "big" in model and not second:
             think = BIG
         sig = SIG2 if second else SIG1
         blocks = [{"type": "thinking", "thinking": think, "signature": sig}]
+        if "nothink" in model:
+            blocks = []
         if not second:
             blocks.append({"type": "redacted_thinking", "data": RED})
             blocks.append({"type": "tool_use", "id": "toolu_1", "name": "write_file",
@@ -277,6 +299,14 @@ def main():
     def joined(frames, rnd):
         return "".join(f["text"] for f in frames if f.get("round") == rnd)
 
+    def shown(frames, rnd):
+        """What a client shows for the round: a first piece starts it over."""
+        out = ""
+        for f in frames:
+            if f.get("round") == rnd:
+                out = f["text"] if f.get("first") else out + f["text"]
+        return out
+
     def session(sid):
         code, j = js("GET", "/v1/sessions/" + sid)
         if code != 200:
@@ -435,6 +465,37 @@ def main():
         if reqs[1][2]["messages"][-2]["content"][0] != {"type": "thinking", "thinking": T1, "signature": SIG1}:
             fail("the adaptive tool round hands the block back: %r" % reqs[1][2]["messages"][-2]["content"][0])
         ok("an adaptive model: adaptive + summarized + effort; the tool round's blocks with drop_block and its header")
+
+        # ---------------- a stream that thinks, then fails ----------------
+        frames, content, err, reqs = turn("think-flaky", model="claude-sonnet-4-5-flaky")
+        if err or ANSWER not in content:
+            fail("the retry should answer the turn: %r %r" % (err, content[-200:]))
+        if not reqs[0][2].get("stream") or reqs[1][2].get("stream"):
+            fail("premise: a failed stream, then the retry: %r" % [r[2].get("stream") for r in reqs])
+        if STALE not in joined(frames, 1):
+            fail("premise: the failed stream's thinking was shown: %r" % frames)
+        r1 = [f for f in frames if f.get("round") == 1]
+        if {"round": 1, "first": True, "text": ""} not in r1 or r1[-1].get("first") is not True or r1[-1]["text"] != T1:
+            fail("the stream's thinking is taken back (an empty first piece), then the retry's "
+                 "comes as the round's first piece: %r" % r1)
+        if shown(frames, 1) != T1:
+            fail("a client replacing on first shows the retry's thinking for the round: %r" % shown(frames, 1))
+        s = session("think-flaky")
+        saved = [m for m in s["messages"] if m.get("tool_calls")][-1].get("thinking")
+        if saved != T1 or "Stale" in json.dumps(s):
+            fail("the session keeps the answering retry's thinking, not the failed stream's: %r" % saved)
+        ok("a stream that thought and failed: the retry's thinking replaces it live and is what is saved")
+
+        frames, content, err, reqs = turn("think-flaky-none", model="claude-sonnet-4-5-flaky-nothink")
+        if err or ANSWER not in content:
+            fail("the retry without thinking should answer the turn: %r %r" % (err, content[-200:]))
+        r1 = [f for f in frames if f.get("round") == 1]
+        if not r1 or STALE not in joined(frames, 1) or r1[-1] != {"round": 1, "first": True, "text": ""}:
+            fail("an empty first piece takes the round's thinking back: %r" % r1)
+        s = session("think-flaky-none")
+        if "thinking" in [m for m in s["messages"] if m.get("tool_calls")][-1] or "Stale" in json.dumps(s):
+            fail("nothing is saved as the thinking of a retry that thought nothing: %r" % s["messages"])
+        ok("a retry that thought nothing: the round's thinking is taken back, and none is saved")
 
         # ---------------- the OpenAI-compatible provider ----------------
         j = put_config({"default_provider": "oai", "default_model": "gpt-5-mini"})

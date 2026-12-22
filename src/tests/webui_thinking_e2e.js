@@ -24,7 +24,11 @@
      - Parameters' Thinking select sends that chat's own level with the
        next request;
      - Settings has the Thinking level select, with its five values; a
-       change is saved and applied at once, and the next turn uses it.
+       change is saved and applied at once, and the next turn uses it;
+     - a stream that thinks and then fails, answered by the gateway's
+       retry: the block the failed stream filled is replaced by what the
+       retry thought, or goes when the retry thought nothing; the stale
+       thinking is not in the finished turn.
 
    Needs node with Playwright and a Chromium; skips when Playwright is not
    installed. usage: node webui_thinking_e2e.js <pasclaw-binary> */
@@ -57,6 +61,10 @@ const T2 = "The file is there, so I can answer now.";
 const ANSWER = "Wrote it, as asked.";
 const seen = [];              // every request body the model got
 let holdAnswer = false;       // round two stops after its thinking until released
+const STALE = "Stale: this stream is about to break off.";
+let holdFlaky = false;        // a flaky stream waits here before it fails
+const flaked = new Set();     // the flaky prompts whose first stream already failed
+let holdRetry = false;        // "flaky answer": the retry's answer waits for this
 function lastUserText(msgs) {
   for (let i = msgs.length - 1; i >= 0; i--)
     if (msgs[i].role === "user") {
@@ -77,7 +85,36 @@ const provider = http.createServer((req, res) => {
     const msgs = body.messages || [];
     const last = msgs[msgs.length - 1] || {};
     const second = last.role === "tool";
-    const plain = lastUserText(msgs) === "just answer";
+    const q = lastUserText(msgs);
+    const plain = q === "just answer";
+    /* "flaky think" / "flaky none": the first stream thinks out loud and
+       then fails; the gateway's retry (not streamed) answers, with other
+       thinking or with none. */
+    if (/^flaky/.test(q) && !second && body.stream && !flaked.has(q)) {
+      flaked.add(q);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: " + JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", reasoning_content: STALE } }] }) + "\n\n");
+      const breakOff = () => {
+        if (res.destroyed) return;
+        if (holdFlaky) return setTimeout(breakOff, 30);
+        res.write("data: " + JSON.stringify({ error: { message: "overloaded", type: "server_error" } }) + "\n\n");
+        res.end("data: [DONE]\n\n");
+      };
+      return breakOff();
+    }
+    const noThought = (q === "flaky none" && !second) || q === "flaky answer";
+    if (q === "flaky answer") {
+      /* the retry answers in words, with no thinking and no tool */
+      const answer = () => {
+        if (res.destroyed) return;
+        if (holdRetry) return setTimeout(answer, 30);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "c", object: "chat.completion", model: "m",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Answered on the retry." } }],
+          usage: { prompt_tokens: 3, completion_tokens: 3 } }));
+      };
+      return answer();
+    }
     const think = second ? T2 : T1;
     const message = second || plain
       ? { role: "assistant", content: plain ? "A plain answer." : ANSWER }
@@ -85,14 +122,14 @@ const provider = http.createServer((req, res) => {
           function: { name: "write_file", arguments: JSON.stringify({ path: "out.txt", content: "x" }) } }] };
     const finish = message.tool_calls ? "tool_calls" : "stop";
     if (!body.stream) {
-      if (!plain) message.reasoning_content = think;
+      if (!plain && !noThought) message.reasoning_content = think;
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ id: "c", object: "chat.completion", model: "m",
         choices: [{ index: 0, finish_reason: finish, message }], usage: { prompt_tokens: 3, completion_tokens: 3 } }));
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frame = o => res.write("data: " + JSON.stringify(o) + "\n\n");
-    if (!plain) {
+    if (!plain && !noThought) {
       const half = Math.floor(think.length / 2);
       frame({ choices: [{ index: 0, delta: { role: "assistant", reasoning_content: think.slice(0, half) } }] });
       frame({ choices: [{ index: 0, delta: { reasoning_content: think.slice(half) } }] });
@@ -296,6 +333,48 @@ function freePort() {
     await send("just answer");
     if (seen[seen.length - 1].reasoning_effort !== "medium") fail("the next turn should use the saved level: " + seen[seen.length - 1].reasoning_effort);
     else ok("Settings: the Thinking level select saves, applies at once, and the next turn uses it");
+
+    /* ---- a stream that thinks, then fails; the retry answers ---- */
+    const staleAnywhere = () => page.evaluate(() =>
+      /Stale: this stream/.test(document.querySelector("#log").textContent) ||
+      /Stale: this stream/.test(JSON.stringify(activeTurns)));
+    for (const [prompt, want, what] of [
+      ["flaky think", "think,card,think,text", "the retry's thinking takes the block's place"],
+      ["flaky none", "card,think,text", "a retry that thought nothing leaves no block for the round"]]) {
+      await page.click("#session-new");
+      holdFlaky = true;
+      await send(prompt, false);
+      await until(async () => { const p = await layout(-1); return p && kinds(p) === "think" && p[0].text === STALE; },
+                  "the failing stream's thinking in a live block", 12000)
+        .catch(async e => fail(prompt + ": " + e.message + " -- got " + JSON.stringify(await layout(-1))));
+      holdFlaky = false;
+      await until(async () => (await button()) === "Send", "the retried turn to finish", 30000);
+      const p = await layout(-1);
+      if (kinds(p) !== want) fail(prompt + ": " + what + "; got " + kinds(p) + " " + JSON.stringify(p));
+      else if (want.startsWith("think") && p[0].text !== T1) fail(prompt + ": the block should hold the retry's thinking: " + p[0].text);
+      else if (await staleAnywhere()) fail(prompt + ": the failed stream's thinking is still in the chat or the turn");
+      else ok("a stream that thought and failed: " + what);
+    }
+    /* the retry answers in words and thought nothing: the stale block is
+       gone while the answer is still on its way, not only once it is drawn */
+    await page.click("#session-new");
+    holdFlaky = true; holdRetry = true;
+    await send("flaky answer", false);
+    await until(async () => { const p = await layout(-1); return p && kinds(p) === "think" && p[0].text === STALE; },
+                "the failing stream's thinking before the answering retry", 12000)
+      .catch(e => fail("flaky answer: " + e.message));
+    holdFlaky = false;
+    await until(() => page.evaluate(() => {
+      const bub = [...document.querySelectorAll("#log .bub")].pop();
+      return !!bub && !bub.querySelector("details.think-card") && !!bub.querySelector(":scope > .run-status");
+    }), "the stale block to go while the retry is still answering", 15000)
+      .then(() => ok("thinking taken back leaves the reply at once, while the turn still runs"))
+      .catch(e => fail("flaky answer: " + e.message));
+    holdRetry = false;
+    await until(async () => (await button()) === "Send", "the retried answer", 30000);
+    const pa = await layout(-1);
+    if (kinds(pa) !== "text" || pa[0].text !== "Answered on the retry." || await staleAnywhere())
+      fail("flaky answer: only the retry's answer should remain: " + JSON.stringify(pa));
   } catch (e) {
     fail(String(e && e.stack || e));
   } finally {

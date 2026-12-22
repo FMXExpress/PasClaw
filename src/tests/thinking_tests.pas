@@ -859,6 +859,13 @@ type
     SeenLevels: string;
     SeenCarry: string;           { the carry on the history's tool rounds, per call }
     SeenThinking: Boolean;       { a message's Thinking reached a provider as content }
+    (* The stream of round FailAt (0-based) shows FailThoughts and then
+       fails with FailStatus, answering nothing: the loop's retry (Chat)
+       or its fallback gets the round's scripted answer. -1 = none. *)
+    FailAt: Integer;
+    FailThoughts: array of string;
+    FailStatus: Integer;
+    constructor Create;
     function Answer(const Messages: array of TMessage; const Options: TChatOptions): TLLMResponse;
     function Chat(const Messages: array of TMessage; const Tools: array of TToolDefinition;
                   const Model: string; const Options: TChatOptions): TLLMResponse;
@@ -871,6 +878,13 @@ type
     function SupportsNativeSearch: Boolean;
     function SupportsStreaming: Boolean;
   end;
+
+constructor TFake.Create;
+begin
+  inherited Create;
+  FailAt := -1;
+  FailStatus := 529;
+end;
 
 function TFake.Answer(const Messages: array of TMessage; const Options: TChatOptions): TLLMResponse;
 var
@@ -927,6 +941,23 @@ var
 begin
   Inc(StreamCalls);
   N := Call;
+  if N = FailAt then
+  begin
+    { thinks out loud, then breaks off: an overloaded stream }
+    FailAt := -1;
+    for i := 0 to High(FailThoughts) do
+    begin
+      C := Default(TStreamChunk);
+      C.Kind := 'thinking';
+      C.Text := FailThoughts[i];
+      if Assigned(OnChunk) then OnChunk(C);
+    end;
+    Result := Default(TLLMResponse);
+    Result.StatusCode := FailStatus;
+    Result.Content := 'fake stream error: overloaded';
+    Result.FinishReason := 'error';
+    Exit;
+  end;
   Result := Answer(Messages, Options);
   if (N <= High(Rounds)) and Assigned(OnChunk) then
   begin
@@ -992,7 +1023,7 @@ begin
 end;
 
 procedure RunLoop(P: TFake; Seen: TSeen; AfterRound: Boolean; const Level: string;
-                  out Loop: TToolLoopResult);
+                  out Loop: TToolLoopResult; const Fallback: ILLMProvider = nil);
 var
   Prov: ILLMProvider;
   Reg: TToolRegistry;
@@ -1021,6 +1052,18 @@ begin
       Cfg.OnText := Seen.OnText;
     end;
     Cfg.ThoughtsAfterRound := AfterRound;
+    { an empty streamed turn is asked again once }
+    Cfg.StreamReliability.EmptyRetryAttempts := 1;
+    Cfg.StreamReliability.EmptyRetryBackoffMs := 1;
+    { one quick retry on the same provider; or, with a fallback, none }
+    Cfg.ProviderRetryBackoffMs := 1;
+    if Fallback = nil then
+      Cfg.ProviderRetryAttempts := 1
+    else
+    begin
+      SetLength(Cfg.Fallbacks, 1);
+      Cfg.Fallbacks[0] := Fallback;
+    end;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'go');
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'the loop runs');
@@ -1161,6 +1204,145 @@ begin
   WriteLn('  ok: the loop: every round''s thinking delivered and kept, capped, never in the content; the blob kept');
 end;
 
+(* A stream that thinks out loud and then fails is not the round's answer:
+   what it showed is not the thinking of the retry or the fallback that
+   answered. *)
+procedure TestLoopFailedStream;
+var
+  P, F: TFake;
+  Hold, HoldF: ILLMProvider;
+  Seen: TSeen;
+  Loop: TToolLoopResult;
+begin
+  { ---- (a) the retry thought nothing: nothing is kept, and the listener
+         is told the round's thinking is gone ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  P.FailAt := 0;
+  SetLength(P.FailThoughts, 2);
+  P.FailThoughts[0] := 'STALE a ';
+  P.FailThoughts[1] := 'STALE b';
+  SetLength(P.Rounds, 2);
+  P.Rounds[0] := FR([], 'calling', True);
+  P.Rounds[1] := FR(['THOUGHT two'], 'the answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop);
+    AssertTrue((P.StreamCalls = 2) and (P.ChatCalls = 1), 'the failed stream, its retry, then round two''s stream');
+    AssertEq(Loop.Content, 'the answer', 'the turn answers');
+    AssertEq(Loop.FinalMessages[1].Thinking, '',
+             'a failed stream''s thinking is not saved as the thinking of the retry that answered');
+    AssertEq(Seen.Thoughts, '^STALE a +STALE b^^THOUGHT two',
+             'the listener saw the stream''s thinking, then an empty first piece taking it back, then round two''s');
+    AssertEq(Loop.FinalThinking, 'THOUGHT two', 'round two is its own');
+  finally
+    Seen.Free;
+  end;
+
+  { ---- (b) the retry thought something else: that is kept, and passed
+         on marked first, in the stale thinking's place ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  P.FailAt := 0;
+  SetLength(P.FailThoughts, 1);
+  P.FailThoughts[0] := 'STALE';
+  SetLength(P.Rounds, 2);
+  P.Rounds[0] := FR(['THOUGHT real'], '', True, 'fake:blob-real');
+  P.Rounds[1] := FR([], 'the answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop);
+    AssertEq(Loop.FinalMessages[1].Thinking, 'THOUGHT real', 'the answering retry''s thinking is the round''s');
+    AssertEq(Loop.FinalMessages[1].ReasoningCarry, 'fake:blob-real', 'and its reasoning blob');
+    AssertEq(Seen.Thoughts, '^STALE^^THOUGHT real',
+             'the stream''s thinking is taken back when the retry starts, then the retry''s is passed on');
+    AssertEq(Loop.FinalThinking, '', 'the answer thought nothing');
+  finally
+    Seen.Free;
+  end;
+
+  { ---- (c) the answering round itself: stream fails, the retry answers
+         with no thinking ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  P.FailAt := 0;
+  SetLength(P.FailThoughts, 1);
+  P.FailThoughts[0] := 'STALE';
+  SetLength(P.Rounds, 1);
+  P.Rounds[0] := FR([], 'the answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop);
+    AssertEq(Loop.Content, 'the answer', 'the retry''s answer');
+    AssertEq(Loop.FinalThinking, '', 'the answer''s thinking is not the failed stream''s');
+    AssertEq(Seen.Thoughts, '^STALE^', 'and the listener is told it is gone');
+  finally
+    Seen.Free;
+  end;
+
+  { ---- (d) a fallback provider answers instead ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  P.FailAt := 0;
+  SetLength(P.FailThoughts, 1);
+  P.FailThoughts[0] := 'STALE';
+  SetLength(P.Rounds, 0);
+  F := TFake.Create;
+  HoldF := F;
+  SetLength(F.Rounds, 1);
+  F.Rounds[0] := FR(['THOUGHT fallback'], 'the fallback''s answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop, HoldF);
+    AssertEq(Loop.Content, 'the fallback''s answer', 'the fallback answers');
+    AssertEq(Loop.FinalThinking, 'THOUGHT fallback', 'with its own thinking kept');
+    AssertEq(Seen.Thoughts, '^STALE^^THOUGHT fallback', 'the stale thinking taken back, the fallback''s passed on');
+  finally
+    Seen.Free;
+  end;
+
+  { ---- (e) a stream that only thought and said nothing is asked again
+         (the empty-turn retry): the second asking's answer is the round ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  SetLength(P.Rounds, 2);
+  P.Rounds[0] := FR(['STALE'], '', False);
+  P.Rounds[1] := FR([], 'the answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop);
+    AssertTrue((P.StreamCalls = 1) and (P.ChatCalls = 1), 'the empty stream, then asked again');
+    AssertEq(Loop.Content, 'the answer', 'the second asking answers');
+    AssertEq(Loop.FinalThinking, '', 'the empty stream''s thinking is not the answer''s');
+    AssertEq(Seen.Thoughts, '^STALE^', 'and is taken back');
+  finally
+    Seen.Free;
+  end;
+
+  { ---- a stream that answers is still its own: nothing is sent twice ---- }
+  P := TFake.Create;
+  Hold := P;
+  P.Streams := True;
+  SetLength(P.Rounds, 1);
+  P.Rounds[0] := FR(['THOUGHT a ', 'THOUGHT b'], 'the answer', False);
+  Seen := TSeen.Create;
+  try
+    RunLoop(P, Seen, False, 'high', Loop);
+    AssertEq(Seen.Thoughts, '^THOUGHT a +THOUGHT b', 'a stream that answered is not passed on again');
+    AssertEq(Loop.FinalThinking, 'THOUGHT a THOUGHT b', 'and is kept');
+  finally
+    Seen.Free;
+  end;
+  Hold := nil;
+  HoldF := nil;
+  WriteLn('  ok: the loop: a stream that thought and then failed leaves nothing behind; the retry''s or fallback''s thinking takes its place');
+end;
+
 var
   Golden: string;
 begin
@@ -1180,5 +1362,6 @@ begin
   else
     WriteLn('  skip: the session store checks need PASCLAW_HOME set to a scratch directory');
   TestLoop;
+  TestLoopFailedStream;
   WriteLn('thinking_tests: all checks passed');
 end.
