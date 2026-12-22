@@ -32,6 +32,17 @@ Both vendored pieces come from
 [Cross-Platform-Retro-OS-Styles](https://github.com/FMXExpress/Cross-Platform-Retro-OS-Styles);
 [`retro/README.md`](retro/README.md) says how to refresh either.
 
+### HTTPS gateways: no OpenSSL DLLs
+
+The Desktop reaches the gateway through `PasClaw.Client.Api`, which on a
+Delphi build uses `System.Net.HttpClient` -- the platform's own HTTP and TLS
+(WinHTTP and SChannel on Windows, NSURLSession on macOS). An `https://`
+gateway (a tunnel, a remote box) needs nothing beside the exe: no
+`libeay32.dll` / `ssleay32.dll`, and no Indy is linked in. The certificate
+is checked against the system's trust store, so a self-signed gateway needs
+its CA trusted on that machine first. FPC builds of the same unit (the tests,
+`pasclaw agent --attach`) keep Indy and its TLS (TaurusTLS / OpenSSL).
+
 ### WebView2 on Windows
 
 App windows and the Browser are `TWebBrowser`, and they ask for
