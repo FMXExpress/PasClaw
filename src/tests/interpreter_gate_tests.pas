@@ -247,6 +247,256 @@ begin
   WriteLn('  ok: the word that starts an interpreter, and the commands that only mention one');
 end;
 
+(* What stands between a wrapper and the command it runs: its options,
+   the words those options take, its own arguments. Each line in the first
+   half ran unasked when the scan stopped at the first word that was not
+   an option. *)
+procedure TestWrappers;
+begin
+  { env }
+  Starts('env -u PYTHONPATH python3 build.py', 'python3');
+  Starts('env --unset=PYTHONPATH python3 build.py', 'python3');
+  Starts('env --unset PYTHONPATH python3 build.py', 'python3');
+  Starts('env -C /tmp python3 x.py', 'python3');
+  Starts('env -i python3 x.py', 'python3');
+  Starts('env - python3 x.py', 'python3');
+  Starts('env -iu HOME python3 x.py', 'python3');
+  Starts('env -uHOME python3 x.py', 'python3');
+  Starts('env -i A=1 B=2 node x.js', 'node');
+  Starts('env -- python3 x.py', 'python3');
+  Starts('env -S "python3 x.py"', 'python3');
+  Starts('env -S"python3 x.py"', 'python3');
+  Starts('env --split-string="python3 x.py"', 'python3');
+  Starts('env --split-string "python3 x.py"', 'python3');
+  Starts('env -S python3', 'python3');
+  Starts('env -u A -u B python3 x.py', 'python3');
+  Starts('FOO=1 env BAR=2 python3 x.py', 'python3');
+  Starts('env --mystery PYTHONPATH python3 x.py', 'python3');
+  Starts('env --mystery python3 x.py', 'python3');
+  { timeout }
+  Starts('timeout -s KILL 5 python3 x.py', 'python3');
+  Starts('timeout --signal=KILL 5 python3 x.py', 'python3');
+  Starts('timeout --signal KILL 5s python3 x.py', 'python3');
+  Starts('timeout -k 3 -s TERM 10 node x.js', 'node');
+  Starts('timeout --foreground --preserve-status 5 python3 x.py', 'python3');
+  Starts('timeout 5 env -u X python3 x.py', 'python3');
+  { nice, ionice, chrt, taskset, stdbuf }
+  Starts('nice python3 x.py', 'python3');
+  Starts('nice -n 5 python3 x.py', 'python3');
+  Starts('nice -10 python3 x.py', 'python3');
+  Starts('nice --adjustment=5 python3 x.py', 'python3');
+  Starts('nice --adjustment 5 python3 x.py', 'python3');
+  Starts('ionice -c 2 -n 0 python3 x.py', 'python3');
+  Starts('ionice -c2 -n0 python3 x.py', 'python3');
+  Starts('ionice -t -c 3 node x.js', 'node');
+  Starts('chrt -f 10 python3 x.py', 'python3');
+  Starts('chrt 10 python3 x.py', 'python3');
+  Starts('taskset 0x3 python3 x.py', 'python3');
+  Starts('taskset -c 0,1 python3 x.py', 'python3');
+  Starts('stdbuf -oL python3 x.py', 'python3');
+  Starts('stdbuf -o L -e 0 python3 x.py', 'python3');
+  Starts('stdbuf --output=L python3 x.py', 'python3');
+  { nohup, setsid, time, command, exec }
+  Starts('nohup python3 x.py', 'python3');
+  Starts('setsid python3 x.py', 'python3');
+  Starts('setsid -f -w python3 x.py', 'python3');
+  Starts('time -p python3 x.py', 'python3');
+  Starts('/usr/bin/time -f "%e" -o t.txt python3 x.py', 'python3');
+  Starts('command python3 x.py', 'python3');
+  Starts('command -p python3 x.py', 'python3');
+  Starts('exec -a worker python3 x.py', 'python3');
+  Starts('exec -c python3 x.py', 'python3');
+  { xargs, watch, parallel, busybox }
+  Starts('ls | xargs python3', 'python3');
+  Starts('ls | xargs -I {} python3 {}', 'python3');
+  Starts('ls | xargs -I{} -P 4 python3 {}', 'python3');
+  Starts('ls | xargs -0 -n 1 -P 2 python3', 'python3');
+  Starts('ls | xargs --max-args 1 python3', 'python3');
+  Starts('ls | xargs --replace python3 {}', 'python3');
+  Starts('ls | xargs -a list.txt -d , node', 'node');
+  Starts('watch -n 5 python3 x.py', 'python3');
+  Starts('watch --interval 5 -d python3 x.py', 'python3');
+  Starts('watch "python3 x.py"', 'python3');
+  Starts('parallel python3 {} ::: a b', 'python3');
+  Starts('parallel -j 4 python3 {} ::: a b', 'python3');
+  Starts('parallel --jobs 4 --unknown-thing 3 python3 {} ::: a', 'python3');
+  Starts('busybox sh -c "python3 x.py"', 'python3');
+  Starts('busybox env python3 x.py', 'python3');
+  { wrappers in a row, and by path }
+  Starts('nohup nice -n 5 timeout -s INT 30 env -u X python3 x.py', 'python3');
+  Starts('/usr/bin/env -u X /usr/bin/python3 x.py', '/usr/bin/python3');
+  Starts('/usr/bin/timeout -k 1 5 ./venv/bin/python x.py', './venv/bin/python');
+  { find }
+  Starts('find . -name "*.txt" -exec python3 fix.py {} +', 'python3');
+  Starts('find . -execdir node x.js {} \;', 'node');
+  Starts('find . -ok perl -pi -e s/a/b/ {} \;', 'perl');
+  Starts('find . -exec env -u X python3 {} \;', 'python3');
+  { a shell behind a wrapper, and what it is handed }
+  Starts('env bash -c "python3 x.py"', 'python3');
+  Starts('timeout -s KILL 5 sh -c ''python3 x.py''', 'python3');
+  Starts('env -u X bash -o pipefail -c "node x.js"', 'node');
+  Starts('bash -c python3', 'python3');
+  Starts('bash <<< "python3 x.py"', 'python3');
+  Starts('env bash <<< "python3 x.py"', 'python3');
+  Starts('sh <<<''node x.js''', 'node');
+  Starts('timeout 5 bash -s <<< "python3 x.py"', 'python3');
+  Starts('mytool <<< "python3 x.py"', 'python3');
+  Starts('cat <(python3 gen.py)', 'python3');
+  Starts('diff <(python3 a.py) <(node b.js)', 'python3');
+  Starts('tee >(python3 sink.py)', 'python3');
+  { Windows }
+  Starts('cmd /c python x.py', 'python');
+  Starts('cmd.exe /d /s /c "python x.py"', 'python');
+  Starts('cmd /k python', 'python');
+  Starts('start python x.py', 'python');
+  Starts('start /b python x.py', 'python');
+  Starts('start /b /wait python x.py', 'python');
+  Starts('start "build" python x.py', 'python');
+  Starts('start "build" /min /d C:\work python.exe x.py', 'python.exe');
+  Starts('start "" "C:\Python312\python.exe" x.py', 'C:\Python312\python.exe');
+  Starts('call python x.py', 'python');
+  Starts('powershell -Command "python x.py"', 'python');
+  Starts('powershell -NoProfile -ExecutionPolicy Bypass -Command "python x.py"', 'python');
+  Starts('powershell -exec bypass -c "python x.py"', 'python');
+  Starts('pwsh -c python x.py', 'python');
+  Starts('pwsh -NoLogo -Command python x.py', 'python');
+  Starts('powershell python x.py', 'python');
+  Starts('powershell "python x.py"', 'python');
+  Starts('powershell -Command { python x.py }', 'python');
+  Starts('& python x.py', 'python');
+  Starts('& "C:\Python312\python.exe" x.py', 'C:\Python312\python.exe');
+  Starts('Start-Process python', 'python');
+  Starts('Start-Process -FilePath python -ArgumentList x.py', 'python');
+  Starts('Start-Process -Wait -NoNewWindow -FilePath node -ArgumentList x.js', 'node');
+  Starts('Start-Process -ArgumentList x.py -FilePath python', 'python');
+  Starts('Start-Process -WorkingDirectory C:\w -Wait python x.py', 'python');
+  Starts('saps python x.py', 'python');
+  Starts('wsl python3 x.py', 'python3');
+  Starts('wsl -d Ubuntu -u me -- python3 x.py', 'python3');
+  Starts('wsl -e python3 x.py', 'python3');
+
+  { the other direction: an option's word, a wrapper's own argument, a
+    question about an interpreter, a mention }
+  StartsNone('env');
+  StartsNone('env | grep PYTHONPATH');
+  StartsNone('env | grep -i python');
+  StartsNone('env -u PYTHONPATH make');
+  StartsNone('env -u python3 make');
+  StartsNone('env PYTHON=python3 make');
+  StartsNone('env -C python make');
+  StartsNone('env -S "cat python.txt"');
+  StartsNone('timeout 5 cat python.txt');
+  StartsNone('timeout 5 grep python notes.txt');
+  StartsNone('timeout -s KILL 5 grep node notes.txt');
+  StartsNone('timeout --foreground 5 grep python notes.txt');
+  StartsNone('timeout -k 2 5 ls python');
+  StartsNone('nice -n 5 grep python notes.txt');
+  StartsNone('nice -10 make');
+  StartsNone('ionice -c 2 -n 0 grep perl notes.txt');
+  StartsNone('stdbuf -oL grep ruby notes.txt');
+  StartsNone('nohup make python');
+  StartsNone('time -p grep python notes.txt');
+  StartsNone('exec -a python make');
+  StartsNone('command -v python3');
+  StartsNone('command -V node');
+  StartsNone('command -pv python3');
+  StartsNone('which python3');
+  StartsNone('type python3');
+  StartsNone('man python3');
+  StartsNone('whereis node');
+  StartsNone('hash python3');
+  StartsNone('apt-cache show python3');
+  StartsNone('ls | xargs -n 1 grep python');
+  StartsNone('ls | xargs -I {} cat {} python.txt');
+  StartsNone('ls | xargs -d python cat');
+  StartsNone('watch -n 5 ls python');
+  StartsNone('find . -name "*.py"');
+  StartsNone('find . -name python -type d');
+  StartsNone('find . -name "*.py" -exec grep python {} \;');
+  StartsNone('find . -exec cat {} \; -name node');
+  StartsNone('echo node > x');
+  StartsNone('echo python3 >> log.txt');
+  StartsNone('git log --grep=python');
+  StartsNone('git log --grep python');
+  StartsNone('git commit -m "run python3 in ci"');
+  StartsNone('bash build.sh python');
+  StartsNone('bash -c "grep python notes.txt"');
+  StartsNone('env bash -c "ls nodes"');
+  StartsNone('bash <<< "grep python notes.txt"');
+  StartsNone('grep fun <<< "python is fun"');
+  StartsNone('cat <<< "python3 x.py"');
+  StartsNone('read a b <<< "python3 x.py"');
+  StartsNone('cat <(grep python notes.txt)');
+  StartsNone('cmd /c dir python');
+  StartsNone('start "python" notepad');
+  StartsNone('start /d python notepad');
+  StartsNone('start /b notepad python.txt');
+  StartsNone('powershell -Command "Get-Content python.txt"');
+  StartsNone('powershell -File build.ps1 python');
+  StartsNone('Start-Process notepad -ArgumentList python');
+  StartsNone('Start-Process -FilePath notepad -WorkingDirectory python');
+  StartsNone('Start-Process notepad -Verb python');
+  StartsNone('Get-Command python');
+  StartsNone('wsl -d python ls');
+  StartsNone('wsl ls python');
+  WriteLn('  ok: env -u X python3, timeout -s KILL 5 python3 and the rest: the wrapper''s own words are read past, and only those');
+end;
+
+(* A here-document is commands when a shell reads it, whatever stands in
+   front of the shell; text when cat or grep does; and read as commands
+   when what reads it is not known. *)
+procedure TestHeredocs;
+const
+  Body = #10'echo start'#10'python3 build.py'#10'EOF';
+begin
+  Starts('bash <<EOF' + Body, 'python3');
+  Starts('bash <<''EOF''' + Body, 'python3');
+  Starts('env bash <<''EOF''' + Body, 'python3');
+  Starts('/usr/bin/env bash <<EOF' + Body, 'python3');
+  Starts('env -u X bash <<EOF' + Body, 'python3');
+  Starts('env -i PATH=/bin sh <<EOF' + Body, 'python3');
+  Starts('timeout 5 sh <<EOF' + Body, 'python3');
+  Starts('timeout -s KILL 5 sh <<EOF' + Body, 'python3');
+  Starts('VAR=1 sh <<EOF' + Body, 'python3');
+  Starts('A=1 B=2 nice -n 5 bash -s <<EOF' + Body, 'python3');
+  Starts('bash -s <<EOF' + Body, 'python3');
+  Starts('bash -s -- arg <<-EOF' + Body, 'python3');
+  Starts('zsh <<EOF' + Body, 'python3');
+  Starts('dash <<EOF' + Body, 'python3');
+  Starts('ksh <<EOF' + Body, 'python3');
+  Starts('nohup setsid bash <<EOF' + Body, 'python3');
+  Starts('busybox sh <<EOF' + Body, 'python3');
+  Starts('ls && env bash <<EOF' + Body, 'python3');
+  Starts('<<EOF bash' + Body, 'python3');
+  Starts('env <<EOF' + Body, 'python3');
+  { not known to read data: the body is read }
+  Starts('mytool --run <<EOF' + Body, 'python3');
+  Starts('ssh host <<EOF' + Body, 'python3');
+  { a here-document inside one a shell reads }
+  Starts('bash <<OUTER'#10'env sh <<EOF'#10'node x.js'#10'EOF'#10'OUTER', 'node');
+  { the opening line still counts when the body is the interpreter's }
+  Starts('python3 - <<''EOF'''#10'print(1)'#10'EOF', 'python3');
+  Starts('env -u X python3 - <<EOF'#10'print(1)'#10'EOF', 'python3');
+
+  StartsNone('cat <<EOF' + Body);
+  StartsNone('cat > build.sh <<''EOF''' + Body);
+  StartsNone('env cat <<EOF' + Body);
+  StartsNone('timeout 5 tee notes.txt <<EOF' + Body);
+  StartsNone('VAR=1 grep build <<EOF' + Body);
+  StartsNone('mkdir -p d && cat > d/README <<EOF' + Body);
+  StartsNone('git commit -F - <<EOF'#10'node: fix the build'#10'python3 was wrong'#10'EOF');
+  StartsNone('x=$(cat <<EOF' + Body + #10')');
+  StartsNone('tool write_file <<EOF' + Body);
+  { the terminator is a label, not a command }
+  StartsNone('cat <<PYTHON'#10'print(1)'#10'PYTHON');
+  StartsNone('cat <<PY'#10'x = 1'#10'PY'#10'ls');
+  StartsNone('bash <<NODE'#10'ls'#10'NODE');
+  { a shell reads it, and nothing in it starts one }
+  StartsNone('env bash <<EOF'#10'grep python notes.txt'#10'echo "python3 x.py"'#10'EOF');
+  StartsNone('timeout 5 sh <<EOF'#10'cat nodes.json'#10'EOF');
+  WriteLn('  ok: env bash <<EOF and its kin: the body a shell reads is read; cat''s is text; the terminator is a label');
+end;
+
 { ---- the matrix ---- }
 
 type
@@ -958,6 +1208,8 @@ begin
   ForceDirectories(GWs);
   GWs := ExpandFileName(GWs);
   TestScanner;
+  TestWrappers;
+  TestHeredocs;
   TestMatrix;
   TestTheQuestion;
   TestShellStartsOne;

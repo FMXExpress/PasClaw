@@ -151,7 +151,24 @@ Turning `restrict_to_workspace` on says the agent should stay in the workspace, 
 
 - **Automatic is the shell**, whether or not Python is installed, so the model is not sent round the rules as its normal path.
 - **A script in another language asks first**: an `execute_code` call that would run as python, node, php or pascal, however the language was chosen (`lang`, or `execute_code.default_lang` set to one of them: the setting is kept, and each script asks).
-- **A shell command that starts an interpreter asks first**, in `shell_exec`, `shell_background`, a shell skill, and a bash or PowerShell `execute_code` script: `python` / `python3` / `python3.11` / `pythonw` / `py` / `pypy` / `ipython`, `node` / `nodejs` / `deno` / `bun`, `perl`, `ruby`, `php`, `lua` / `luajit`, `instantfpc`, `tclsh`, `osascript`, `Rscript`. The name is matched as a whole word where a command stands: at the start, after `;` `&&` `|` or a newline, by a path (`/usr/bin/python3`, `C:\Python312\python.exe`), after `env` / `nohup` / `exec` / `time` / `timeout` / `nice` / `xargs` / `command` / `start`, after `find ... -exec`, after `NAME=value`, inside `sh -c "..."` / `cmd /c`, and in `$( )`. A mention is not a start: `grep python notes.txt`, `echo "python"`, `cat python-notes.txt`, `cat nodes.json` are not asked about.
+- **A shell command that starts an interpreter asks first**, in `shell_exec`, `shell_background`, a shell skill, and a bash or PowerShell `execute_code` script: `python` / `python3` / `python3.11` / `pythonw` / `py` / `pypy` / `ipython`, `node` / `nodejs` / `deno` / `bun`, `perl`, `ruby`, `php`, `lua` / `luajit`, `instantfpc`, `tclsh`, `osascript`, `Rscript`. The name is matched as a whole word where a command stands. A mention is not a start: `grep python notes.txt`, `echo "python"`, `cat python-notes.txt`, `cat nodes.json`, `git log --grep=python`, `find . -name "*.py"`, `echo node > x` are not asked about, and neither is a question about one (`which python3`, `command -v python3`, `man python3`).
+
+What the check resolves to find "where a command stands":
+
+| Written as | Read as |
+|---|---|
+| `ls && python3 x.py`, `a; b`, `a \| b`, a new line, `( )`, `{ }`, `$( )`, backticks, `<( )` | each part is a command |
+| `/usr/bin/python3`, `C:\Python312\python.exe`, `"python3"` | the name without its path, `.exe` and quotes |
+| `PYTHONPATH=lib python3 x.py`, `if`, `then`, `do`, `while`, `!` | the command after the assignments or the keyword |
+| `env`, `timeout`, `nice`, `ionice`, `chrt`, `taskset`, `stdbuf`, `nohup`, `setsid`, `time`, `command`, `exec`, `xargs`, `watch`, `parallel`, `busybox`, `doas`, `wsl`, in any order and by path | the command they run, past their own words: options, the word an option takes (`env -u NAME`, `timeout -s KILL`, `nice -n 5`, `ionice -c 2 -n 0`, `xargs -I {} -P 4`, `exec -a name`), `--opt=value`, `--`, `NAME=value` after `env`, and their own arguments (`timeout 5`, `chrt 10`, `taskset 0x3`). After an option the table does not know, the next word is read as the command if it is an interpreter, a shell or another wrapper, and otherwise the word after it is read as the command too |
+| `env -S "python3 x.py"`, `--split-string=...` | the string is a command line |
+| `find ... -exec` / `-execdir` / `-ok` | the command after it |
+| `sh -c "..."`, `bash -lc '...'`, `env bash -c "..."`, `cmd /c ...`, `powershell -Command "..."` (any beginning of `-Command`), `powershell python x.py`, `watch "..."` | the string, or the rest of the line, is read as commands |
+| `bash <<EOF`, `env bash <<'EOF'`, `timeout 5 sh <<EOF`, `VAR=1 bash -s <<EOF` | the here-document is commands, and is read. One fed to `cat`, `tee`, `grep`, `git` and other commands known to read data is text and is not read. One fed to a command the check does not know is read |
+| `bash <<< "python3 x.py"` | the here-string is commands, by the same rule |
+| `start [/b] [/wait] ["title"] [/d dir] cmd`, `call cmd`, `& cmd`, `Start-Process [-FilePath] cmd` | the command, past the title, the switches and the named arguments |
+
+`sudo`, `eval`, `Invoke-Expression` and a pipe into a shell are refused by the denylist before any of this.
 
 The question is the one a `permissions` `ask` rule asks ([above](#permissions-ordered-rules)), with its own reason: *restrict_to_workspace is on, and a python script is not read by the shell safety rules or held to the workspace. Allow this script?* **Allow once** runs that call; **allow for this session** also covers the same script or command again in that session; **deny** refuses it. How it meets the rest:
 
@@ -160,7 +177,7 @@ The question is the one a `permissions` `ask` rule asks ([above](#permissions-or
 - **Ask-before `never` lets it through**, as it does every built-in question; that level is for runs you have decided not to watch. With `always`, the one question that level asks about the call covers it.
 - A command the denylist or the workspace rules refuse is refused as before, and is not asked about.
 
-**It is still a guard rail.** The check sees an interpreter started by its own name. It does not see one under another name (a copied binary, a compiled helper, a `#!` script run as `./tool`), or a program that runs code for you (`make`, `npm run`, `pytest`, `awk`'s `system()`). If that matters, use the Docker backend.
+**It is still a guard rail.** The check reads the text of a command; it does not run it. It sees an interpreter started by its own name, through the forms in the table. It does not see one under another name (a copied or symlinked binary, a compiled helper, a `#!` script run as `./tool`), one whose name is built at run time (`$PY x.py`, `$(which python3) x.py`), a script file a shell is given (`bash build.sh`, `source x`), a program that runs code for you (`make`, `npm run`, `pytest`, `awk`'s `system()`, `ssh`), or a wrapper it has no table for. It errs toward asking: a here-document fed to an unknown command is read as commands, so a line of prose there that begins with `python` asks. If any of this matters, use the Docker backend: there the container holds whatever runs, and nothing needs to be recognised.
 
 `GET /v1/execute-code/langs` says which case is in force: `auto_reason` is `docker_python`, `docker_no_python`, `local_python`, `local_no_python` or `local_restricted`, and `gated_langs` lists the languages that ask (empty unless `local_restricted`). The tool's description, the `lang` enum, the system prompt and Settings say the same. Both settings are read at start, so a change to `shell_backend` or `restrict_to_workspace` takes effect, on every one of these, at the next restart (a workspace switch re-reads the restriction at once).
 

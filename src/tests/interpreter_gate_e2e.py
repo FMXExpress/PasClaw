@@ -51,6 +51,13 @@ CALLS = {
     "bash-nolang": ("execute_code", {"code": "for i in 1 2; do echo SH-$i; done\necho 1 > ran_sh.txt\n"}),
     "py": ("execute_code", {"lang": "python", "code": PY}),
     "shell-py": ("shell_exec", {"command": "python3 -c \"open('ran_py.txt','w').write('1')\""}),
+    # behind a wrapper whose option takes a word, and in a here-document a
+    # shell behind a wrapper reads
+    "wrap-py": ("shell_exec", {"command":
+                "env -u PYTHONPATH python3 -c \"open('ran_py.txt','w').write('1')\""}),
+    "heredoc-py": ("execute_code", {"lang": "bash",
+                   "code": "env bash <<'EOF'\npython3 -c \"open('ran_py.txt','w').write('1')\"\nEOF\n"}),
+    "wrap-grep": ("shell_exec", {"command": "env -u PYTHONPATH grep -c python notes.txt"}),
     "bash-py": ("execute_code", {"lang": "bash",
                                  "code": "echo start\npython3 -c \"open('ran_py.txt','w').write('1')\"\n"}),
     "grep": ("shell_exec", {"command": "grep -c python notes.txt"}),
@@ -154,7 +161,7 @@ def main():
                            "api_key": "sk-test", "model": "m"}],
             "default_provider": "fake", "default_model": "m",
             "sandbox": {"workspace": ws, "restrict_to_workspace": True},
-            "permissions_ask_timeout_sec": 2,
+            "permissions_ask_timeout_sec": 6,
             "gateway": {"port": gport, "bind_addr": "127.0.0.1"}}
     LOG = os.path.join(home, "gateway.log")
     base = "http://127.0.0.1:%d" % gport
@@ -332,6 +339,21 @@ def main():
         if asks or "1" not in res:
             fail("grep python notes.txt: should run unasked (asks=%r, result=%r)" % (asks, res[:300]))
         print("  ok: shell_exec and a bash script that start python3 ask; grep python does not")
+
+        for key, tool in (("wrap-py", "shell_exec"), ("heredoc-py", "execute_code")):
+            asks, res = chat(key, None, inline=False)
+            if took("ran_py.txt") or "nobody answered" not in res or "this starts python3" not in res:
+                fail("%s, nobody to ask: should be refused with the reason, got %r" % (key, res[:600]))
+            asks, res = chat(key, "deny")
+            if len(asks) != 1 or asks[0].get("tool") != tool or took("ran_py.txt"):
+                fail("%s, declined: should ask once and not run (asks=%r, %r)" % (key, asks, res[:300]))
+            asks, res = chat(key, "allow")
+            if len(asks) != 1 or "this starts python3" not in json.dumps(asks[0]) or not took("ran_py.txt"):
+                fail("%s, allowed: should ask once and run (asks=%r, %r)" % (key, asks, res[:300]))
+        asks, res = chat("wrap-grep", "deny")
+        if asks or "1" not in res:
+            fail("env -u PYTHONPATH grep python: should run unasked (asks=%r, result=%r)" % (asks, res[:300]))
+        print("  ok: env -u PYTHONPATH python3 and env bash <<EOF ... python3: refused with nobody, asked with an operator; env -u X grep python is not")
 
         asks, res = chat("py-nolang", "deny")
         if asks or 'this script is Python' not in res or '"lang":"python"' not in res:
