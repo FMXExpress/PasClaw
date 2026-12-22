@@ -230,6 +230,11 @@ type
        on wherever config allows it (max_iterations_wrapup, default true);
        True switches it off for this loop whatever config says. *)
     DisableLimitWrapUp: Boolean;
+    (* Added to LimitWrapUpInstruction on that call, after a space: how
+       this loop wants the wrap-up shaped. A subagent names its report
+       headings here, so a run stopped at its step limit still answers in
+       the shape its parent reads. '' (the default) adds nothing. *)
+    WrapUpExtra: string;
     (* Tool output truncation cap in bytes. When > 0, RunToolLoop
        runs each tool's ResultText through StashAndMaybeTruncate
        (PasClaw.Tools.OutputCache) before appending it to history:
@@ -424,6 +429,31 @@ function CurrentDispatchSessionKey: string;
    waiting on its subagent -- asks this so it stops with its turn instead
    of holding the turn until that work is done. *)
 function CurrentDispatchCancelled: Boolean;
+
+(* The mode of the loop whose dispatch is in flight on the calling thread;
+   pmBuild outside one. *)
+function CurrentDispatchMode: TPasClawMode;
+
+(* True when that loop is refusing mutating tools right now: plan mode, or
+   SPACE mode before its plan is written -- the two conditions LoopAdmits
+   tests, read the same way on the same thread. False outside a dispatch.
+   `spawn` asks, so a subagent never gets more than the turn that starts
+   it: under a read-only turn the child runs in plan mode. *)
+function CurrentDispatchReadOnly: Boolean;
+
+(* The system prompt that loop is running with at this moment -- a
+   compaction made earlier in the turn has folded its summary in -- or ''
+   outside a tool loop's own dispatch. Read with
+   PasClaw.Agent.Compact.CompactionSummaryBlock by a tool that hands the
+   conversation on (spawn's `context`). *)
+function CurrentDispatchSystemPrompt: string;
+
+(* The tools the plan and SPACE gates let through although they are
+   mutating: the ones that start or continue a subagent. They do not need
+   the gate because they carry it -- each reads CurrentDispatchReadOnly and
+   runs its child in plan mode under such a turn, where the same gate
+   refuses the child's own mutating calls. *)
+function IsModeCarryingSpawnTool(const Name: string): Boolean;
 
 (* A name for the turn (one RunToolLoop) whose dispatch is in flight on the
    calling thread: the same for every call that turn makes, different for
@@ -714,6 +744,7 @@ type
     FCounts: TStringList;    { Key=count, guarded by FLock: parallel workers bump it }
   public
     Hist: ^TMessageArray;
+    SysPrompt: ^string;      { the loop's live system prompt; CurrentDispatchSystemPrompt }
     Id: string;              { CurrentDispatchTurnId }
     constructor Create;
     destructor Destroy; override;
@@ -1173,6 +1204,33 @@ begin
   else Result := GDispatchingTurn.Id;
 end;
 
+function CurrentDispatchMode: TPasClawMode;
+begin
+  if GDispatchingCfg = nil then Result := pmBuild
+  else Result := GDispatchingCfg^.Mode;
+end;
+
+function CurrentDispatchReadOnly: Boolean;
+begin
+  Result := (GDispatchingCfg <> nil) and
+            ((GDispatchingCfg^.Mode = pmPlan) or
+             ((GDispatchingCfg^.Mode = pmSpace) and (not GSpacePlanDone)));
+end;
+
+function CurrentDispatchSystemPrompt: string;
+var
+  T: TDispatchTurn;
+begin
+  T := GDispatchingTurn;
+  if (T = nil) or (T.SysPrompt = nil) then Result := ''
+  else Result := T.SysPrompt^;
+end;
+
+function IsModeCarryingSpawnTool(const Name: string): Boolean;
+begin
+  Result := (Name = 'spawn') or (Name = 'spawn_background') or (Name = 'spawn_send');
+end;
+
 function CurrentDispatchHistory(out Hist: TMessageArray): Boolean;
 var
   T: TDispatchTurn;
@@ -1362,6 +1420,7 @@ begin
      lands in the result (not an error) so the "switch to build mode"
      hint reaches the model verbatim. *)
   if (Cfg.Mode = pmPlan) and (Cfg.Registry <> nil)
+     and (not IsModeCarryingSpawnTool(Name))
      and Cfg.Registry.Find(Name, PlanTool)
      and (PlanTool.Category = tcMutating) then
   begin
@@ -1374,6 +1433,7 @@ begin
      Search-phase tools. *)
   if (Cfg.Mode = pmSpace) and (not GSpacePlanDone)
      and (Cfg.Registry <> nil)
+     and (not IsModeCarryingSpawnTool(Name))
      and Cfg.Registry.Find(Name, PlanTool)
      and (PlanTool.Category = tcMutating) then
   begin
@@ -2725,7 +2785,10 @@ begin
   Resp := Default(TLLMResponse);
   SetLength(Msgs, Length(CallHist) + 1);
   for i := 0 to High(CallHist) do Msgs[i] := CallHist[i];
-  Msgs[High(Msgs)] := MakeMessage(mrUser, LimitWrapUpInstruction);
+  if Trim(Cfg.WrapUpExtra) <> '' then
+    Msgs[High(Msgs)] := MakeMessage(mrUser, LimitWrapUpInstruction + ' ' + Trim(Cfg.WrapUpExtra))
+  else
+    Msgs[High(Msgs)] := MakeMessage(mrUser, LimitWrapUpInstruction);
   Opts := Options;
   Opts.ToolChoice := 'none';
   LogInfo('toolloop: step limit reached (%d) -- asking for a wrap-up, tools off',
@@ -2890,6 +2953,7 @@ begin
   TurnSpan := StartSpan('openclaw.agent.turn', oskInternal, '');
   Turn := TDispatchTurn.Create;
   Turn.Hist := @Hist;
+  Turn.SysPrompt := @LiveOptions.SystemPrompt;
   try
     SetAttrStr(TurnSpan, 'gen_ai.request.model',  Cfg.Model);
     SetAttrStr(TurnSpan, 'gen_ai.operation.name', 'chat');

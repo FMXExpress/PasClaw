@@ -317,6 +317,8 @@ def main():
         h2 = r["handle"]
         d2 = gw.wait_job(h2, lambda j: j["state"] == "done", "the follow-up done")
         check(d2.get("continued_from") == h1, "the new job links back: %r" % d2)
+        check(d2.get("run") == 2 and d2.get("mode") == "build" and gw.job(h1).get("run") == 1,
+              "the follow-up is run 2 of a build-mode subagent: %r" % d2)
         check(gw.job(h1).get("continued_by") == h2, "the old job links forward")
         sent = SUB_REQUESTS[n_before:]
         check(sent, "the follow-up asked the model")

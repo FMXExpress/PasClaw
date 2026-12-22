@@ -1607,10 +1607,14 @@ begin
     'number you did not produce in this session.';
 end;
 
-function BuildSpaceModeSection: string;
+(* Heading is '## SPACE Mode'. LegacySpaceModeSection is the same text
+   under the heading it had before the name was written as the acronym
+   it is: a saved conversation's prompt may still carry that one, and
+   RetargetModeSection has to recognise it to take it out. *)
+function SpaceModeSectionUnder(const Heading: string): string;
 begin
   Result :=
-    '## Space Mode' + sLineBreak + sLineBreak +
+    Heading + sLineBreak + sLineBreak +
     'You are in **SPACE** mode: Search, Plan, Assert, Code, Evaluate. ' +
     'You are here to build something NEW and prove it correct as you ' +
     'go. The ground truth is an assertion written before the code ' +
@@ -1645,6 +1649,16 @@ begin
     'not exist yet.';
 end;
 
+function BuildSpaceModeSection: string;
+begin
+  Result := SpaceModeSectionUnder('## SPACE Mode');
+end;
+
+function LegacySpaceModeSection: string;
+begin
+  Result := SpaceModeSectionUnder('## Space Mode');
+end;
+
 function BuildModeSection(Mode: TPasClawMode): string;
 begin
   case Mode of
@@ -1671,6 +1685,12 @@ begin
     Result := StringReplace(Result, SectionSep + Sec, '', [rfReplaceAll]);
     Result := StringReplace(Result, Sec, '', [rfReplaceAll]);
   end;
+  { The SPACE section as an older build wrote it: always removed -- when
+    the target is SPACE the current one is put back just below. }
+  Sec := LegacySpaceModeSection;
+  Result := StringReplace(Result, Sec + SectionSep, '', [rfReplaceAll]);
+  Result := StringReplace(Result, SectionSep + Sec, '', [rfReplaceAll]);
+  Result := StringReplace(Result, Sec, '', [rfReplaceAll]);
   Sec := BuildModeSection(Mode);
   if (Sec <> '') and (Pos(Sec, Result) = 0) then
     Result := AppendSection(Sec, Result);

@@ -523,6 +523,8 @@ The jobs the model started with `spawn_background` (a subagent) and `shell_backg
 - `session` is the chat the job reports to: the `X-PasClaw-Session` of the turn that started it (the web UI's chat id), `""` when that turn named none. A job's result is folded into that session's next turn.
 - `delivered`: its result has reached the model, drained into a turn or fetched with `spawn_wait`.
 - `continued_from` / `continued_by` link a follow-up and the job it continues; `worktree` names a subagent's git branch when it has one.
+- A subagent also has `mode` (`build`, `plan`, `improve` or `space`) and `run` (1, then 2 for its first follow-up, and so on), and once finished `tokens_in` / `tokens_out` for that run. A follow-up is started here by the operator or by the model's `spawn_send`.
+- A `spawn` that finished while its turn waited stays in the list as a finished, delivered job (`foreground` false), so it can be opened and followed up. Before, it vanished when its call returned.
 - `foreground: true` is a `spawn`, a `shell_exec` command or an `execute_code` script (kind `shell`, agent `execute_code`, its `command` the script) its turn is waiting on, and `can_detach` says it can be sent to the background. It is listed while it runs; finished in its turn, its result went back as the call's and it leaves the list.
 - Finished jobs are kept for history, at most 50 (`history_max`): past that the oldest go, those already delivered before those that were not. Before this the gateway kept every job for its whole life.
 

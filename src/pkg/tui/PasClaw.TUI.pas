@@ -2046,7 +2046,7 @@ begin
     else if Text = '/help' then
       Flash('keys: Tab swap | Ctrl-B mode toggle | Ctrl-G subagent to background | N new | D del | Q quit | /theme /model /stats /tasks /undo [N] /redo [N] /mode [plan|build|improve] /advisor [off|on|model]')
     else if Text = '/mode' then
-      Flash('mode: ' + ModeName(FMode) + '  (Tab in chat to cycle; /mode plan|build|improve)')
+      Flash('mode: ' + ModeShown(FMode) + '  (Tab in chat to cycle; /mode plan|build|improve|space)')
     (* Through ParseMode, not a list of literals.
 
        Matching exact strings here meant this surface knew a different
@@ -2063,7 +2063,7 @@ begin
           pmPlan:    Flash('mode -> plan (read-only; mutating tools refuse)');
           pmImprove: Flash('mode -> improve (benchmark, profile, one ' +
                            'change, re-measure)');
-          pmSpace:   Flash('mode -> space (search, plan, assert, code, ' +
+          pmSpace:   Flash('mode -> SPACE (search, plan, assert, code, ' +
                            'evaluate; mutating tools unlock after plan_write)');
         else         Flash('mode -> build (full tool access)');
         end;
@@ -2448,7 +2448,7 @@ begin
   if Key = 2 then
   begin
     FMode := CycleMode(FMode);
-    Flash('mode -> ' + ModeName(FMode));
+    Flash('mode -> ' + ModeShown(FMode));
     Exit;
   end;
   (* Ctrl+G = send the subagent the running turn waits on to the
@@ -2480,7 +2480,7 @@ begin
      Always rendered (including "build") so the operator can tell at
      a glance which mode they are in -- otherwise Plan mode is
      invisible until a tool refusal surfaces. *)
-  ModeTag := '[' + ModeName(FMode) + ']';
+  ModeTag := '[' + ModeShown(FMode) + ']';
   Title   := ' PasClaw  ' + StatusLine(FProvider, FModel, FRegistry);
   Line    := Title;
   TailLen := Length(TimeStr) + 1 + Length(ModeTag) + 1;

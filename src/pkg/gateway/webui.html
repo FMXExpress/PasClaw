@@ -3438,7 +3438,7 @@
              lives next to the send box. -->
         <div class="composer-bar">
           <button id="mode-btn" class="icon-btn" type="button"
-            title="Cycle mode: build / plan / improve / space.">Build</button>
+            title="Cycle mode: Build / Plan / Improve / SPACE.">Build</button>
           <button class="icon-btn composer-add" id="attach-btn" type="button"
             aria-label="Attach files" title="Attach files -- or drop or paste them into the chat. Text goes with the message; anything else is saved in the workspace and the message names it."><svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
           <!-- Reply audio: how a finished reply is heard -- Off, Tones, Droid or
@@ -10747,8 +10747,8 @@ const MODES = {
              hint: "read-only: mutating tools refuse" },
   improve: { label: "Improve", cls: "mode-improve",
              hint: "benchmark, profile, one change, re-measure" },
-  space:   { label: "Space",   cls: "mode-space",
-             hint: "search, plan, assert, code, evaluate; mutating tools unlock after plan_write" },
+  space:   { label: "SPACE",   cls: "mode-space",
+             hint: "Search, Plan, Assert, Code, Evaluate; mutating tools unlock after plan_write" },
 };
 function applyModeUI() {
   const b = $("#mode-btn");
@@ -14085,11 +14085,15 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) { clearTimeout(bg.timer); bg.timer = null; } else bgPoke();
 });
 
+/* A subagent's mode as shown: SPACE is an acronym. */
+function bgModeLabel(m) { return m === "space" ? "SPACE" : m; }
 function bgItemHTML(j) {
   const what = j.kind === "shell" ? j.command : j.prompt;
   const chat = bgChatTitle(j.session);
   let l3 = chat ? "in " + escapeHtml(chat) : "";
   if (j.continued_from) l3 += (l3 ? " · " : "") + "follow-up to " + escapeHtml(j.continued_from);
+  if (j.run > 1) l3 += (l3 ? " · " : "") + "run " + j.run;
+  if (j.mode && j.mode !== "build") l3 += (l3 ? " · " : "") + bgModeLabel(j.mode) + " mode";
   if (j.exit_code !== undefined && j.kind === "shell") l3 += (l3 ? " · " : "") + "exit " + j.exit_code;
   return `<button type="button" class="bg-item${bg.open === j.handle ? " active" : ""}" data-h="${escapeHtml(j.handle)}">`
        + `<span class="bg-l1">${bgChip(j)}<span class="bg-name">${escapeHtml(bgName(j))}</span>`
@@ -14245,6 +14249,8 @@ function renderBgDetail(j) {
   if (j.worktree) meta.push(`<span>worktree <code>${escapeHtml(j.worktree)}</code></span>`);
   if (j.continued_from) meta.push(`<span>follow-up to <a data-job="${escapeHtml(j.continued_from)}">${escapeHtml(j.continued_from)}</a></span>`);
   if (j.continued_by) meta.push(`<span>continued by <a data-job="${escapeHtml(j.continued_by)}">${escapeHtml(j.continued_by)}</a></span>`);
+  if (j.run > 1) meta.push(`<span>run ${Number(j.run)}</span>`);
+  if (j.mode && j.mode !== "build") meta.push(`<span>${escapeHtml(bgModeLabel(j.mode))} mode</span>`);
   pane.innerHTML =
       `<div class="bg-dhead"><div class="bg-dtitle">`
     + `<button class="icon-btn bg-back" type="button" aria-label="Back to the jobs">${icon("back")}Jobs</button>`

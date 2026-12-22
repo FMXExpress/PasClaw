@@ -135,6 +135,13 @@ function SplitAdvisorSpec(const Spec: string; const ProviderNames: array of stri
   tail. }
 function BuildAdvisorTranscript(const Hist: TMessageArray; MaxChars: Integer): string;
 
+{ The same rendering for another reader of the conversation -- a subagent
+  given its parent's context (spawn's `context`). With ElideToolResults a
+  tool result is replaced by a one-line note of its size and a call's
+  arguments are cut short: what was said and done, without the bulk. }
+function BuildConversationTranscript(const Hist: TMessageArray; MaxChars: Integer;
+  ElideToolResults: Boolean): string;
+
 { The messages of the advisor's request: one user message carrying the
   transcript and then the question. One message, because some providers
   refuse two user messages in a row. }
@@ -489,12 +496,17 @@ begin
           Exit(Hist[i].ToolCalls[k].Func.Name);
 end;
 
-function RenderEntry(const Hist: TMessageArray; Idx, Cap: Integer): string;
+function RenderEntry(const Hist: TMessageArray; Idx, Cap: Integer;
+  Elide: Boolean): string;
+const
+  ElidedArgChars = 300;
 var
   M: TMessage;
-  k: Integer;
+  k, ArgCap: Integer;
   Nm: string;
 begin
+  ArgCap := Cap;
+  if Elide and (ArgCap > ElidedArgChars) then ArgCap := ElidedArgChars;
   M := Hist[Idx];
   Result := '';
   case M.Role of
@@ -508,18 +520,27 @@ begin
         for k := 0 to High(M.ToolCalls) do
           Result := Result + sLineBreak + '[assistant called ' +
                     M.ToolCalls[k].Func.Name + '] ' +
-                    CapMiddle(M.ToolCalls[k].Func.Arguments, Cap);
+                    CapMiddle(M.ToolCalls[k].Func.Arguments, ArgCap);
       end;
     mrTool:
       begin
         Nm := ToolNameForCall(Hist, Idx - 1, M.ToolCallId);
         if Nm = '' then Nm := 'a tool';
-        Result := '[result of ' + Nm + ']' + sLineBreak + CapMiddle(M.Content, Cap);
+        if Elide then
+          Result := Format('[result of %s: %d characters, not shown]', [Nm, Length(M.Content)])
+        else
+          Result := '[result of ' + Nm + ']' + sLineBreak + CapMiddle(M.Content, Cap);
       end;
   end;
 end;
 
 function BuildAdvisorTranscript(const Hist: TMessageArray; MaxChars: Integer): string;
+begin
+  Result := BuildConversationTranscript(Hist, MaxChars, False);
+end;
+
+function BuildConversationTranscript(const Hist: TMessageArray; MaxChars: Integer;
+  ElideToolResults: Boolean): string;
 const
   Sep = sLineBreak + sLineBreak;
 var
@@ -539,7 +560,7 @@ begin
   for i := 0 to High(Hist) do
   begin
     if Hist[i].Role = mrSystem then Continue;
-    Entries[n] := RenderEntry(Hist, i, Cap);
+    Entries[n] := RenderEntry(Hist, i, Cap, ElideToolResults);
     Src[n] := i;
     if (Hist[i].Role = mrUser) and (Trim(Hist[i].Content) <> '') then LastUser := n;
     Inc(n);
