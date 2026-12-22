@@ -9,7 +9,7 @@
        is inside it, and so is every other control;
      - Dictate and Voice are icons only, named by aria-label, and sit
        immediately left of Send (model, Dictate, Voice, Send);
-     - the reply-audio button opens a menu of Off, Tones, R2 and Read aloud
+     - the reply-audio button opens a menu of Off, Tones, Droid and Read aloud
        with the current one checked; the keyboard opens it (ArrowDown),
        moves in it and picks (Enter), Escape closes it; a click picks too;
        the choice is kept across a reload and written to both of the old
@@ -24,7 +24,7 @@
        show it, and a change saved there shows on the button.
 
    What each mode plays is tested where it was before: webui_sounds_e2e.js
-   (Tones, R2) and webui_speak_e2e.js (Read aloud reads only what a reply
+   (Tones, Droid) and webui_speak_e2e.js (Read aloud reads only what a reply
    said after its tool lines).
 
    usage: webui_composer_e2e.js <pasclaw-binary> */
@@ -155,7 +155,7 @@ function measure() {
     await until(() => menu.isVisible(), "the menu opening on ArrowDown");
     if ((await btn.getAttribute("aria-expanded")) !== "true") fail("aria-expanded should be true while open");
     const items = await menu.locator("[role=menuitemradio]").evaluateAll(a => a.map(i => [i.dataset.mode, i.getAttribute("aria-checked"), i.querySelector("b").textContent]));
-    if (JSON.stringify(items) !== JSON.stringify([["off", "true", "Off"], ["tones", "false", "Tones"], ["r2", "false", "R2"], ["read", "false", "Read aloud"]]))
+    if (JSON.stringify(items) !== JSON.stringify([["off", "true", "Off"], ["tones", "false", "Tones"], ["droid", "false", "Droid"], ["read", "false", "Read aloud"]]))
       fail("the menu's items: " + JSON.stringify(items));
     if ((await page.evaluate(() => document.activeElement.dataset.mode)) !== "off") fail("the checked item should have the focus");
     await page.keyboard.press("ArrowDown");
@@ -186,9 +186,10 @@ function measure() {
     await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "read", "Read aloud after a reload");
     await page.locator("#reply-audio-btn").click();
     if ((await menu.locator("[aria-checked=true]").getAttribute("data-mode")) !== "read") fail("Read aloud should be the checked item");
-    await menu.locator("[data-mode=r2]").click();
-    await until(async () => (await btn.getAttribute("data-mode")) === "r2", "R2 picked");
-    if (JSON.stringify(await keys()) !== JSON.stringify(["0", "r2"])) fail("R2 stored as " + JSON.stringify(await keys()));
+    await menu.locator("[data-mode=droid]").click();
+    await until(async () => (await btn.getAttribute("data-mode")) === "droid", "Droid picked");
+    if (JSON.stringify(await keys()) !== JSON.stringify(["0", "droid"])) fail("Droid stored as " + JSON.stringify(await keys()));
+    if ((await btn.getAttribute("aria-label")) !== "Reply audio: Droid" || !(await btn.textContent()).includes("Droid")) fail("the button should say Droid");
     ok("a click picks; the choice is kept across a reload, both keys agreeing");
 
     /* ---- an older page's settings: both on ---- */

@@ -125,14 +125,14 @@ begin
     Expect(Peak(A) >= 15, SoundKindName(K) + ': loud enough');
     B := Render(K, '', ssTones);
     Expect(Same(A, B), SoundKindName(K) + ': the same bytes twice');
-    { r2 with no text is the earcon alone }
-    Expect(Same(A, Render(K, '', ssR2)), SoundKindName(K) + ': r2 with no text is the tones');
-    { r2 with text: the earcon, then chatter, under the cap }
-    C := Render(K, 'Yes, it is done and all the tests passed.', ssR2);
-    Expect(Length(C) > Length(A) + SoundRate div 10, SoundKindName(K) + ': r2 adds chatter');
-    Expect(Ms(C) <= Ms(A) + 110 + SoundChatterMs + 60, SoundKindName(K) + ': r2 under the cap, is ' + IntToStr(Ms(C)));
-    Expect(CompareMem(@A[44], @C[44], Length(A) - 44), SoundKindName(K) + ': r2 starts with the earcon');
-    Expect(Same(C, Render(K, 'Yes, it is done and all the tests passed.', ssR2)), SoundKindName(K) + ': r2 the same twice');
+    { droid with no text is the earcon alone }
+    Expect(Same(A, Render(K, '', ssDroid)), SoundKindName(K) + ': droid with no text is the tones');
+    { droid with text: the earcon, then chatter, under the cap }
+    C := Render(K, 'Yes, it is done and all the tests passed.', ssDroid);
+    Expect(Length(C) > Length(A) + SoundRate div 10, SoundKindName(K) + ': droid adds chatter');
+    Expect(Ms(C) <= Ms(A) + 110 + SoundChatterMs + 60, SoundKindName(K) + ': droid under the cap, is ' + IntToStr(Ms(C)));
+    Expect(CompareMem(@A[44], @C[44], Length(A) - 44), SoundKindName(K) + ': droid starts with the earcon');
+    Expect(Same(C, Render(K, 'Yes, it is done and all the tests passed.', ssDroid)), SoundKindName(K) + ': droid the same twice');
     Crs[K] := Crossings(A);
     Lens[K] := Length(A);
   end;
@@ -149,14 +149,14 @@ begin
   { a long text: the chatter stops at the cap }
   Long_ := '';
   for I := 1 to 200 do Long_ := Long_ + 'word ';
-  A := Render(skDone, Long_, ssR2);
+  A := Render(skDone, Long_, ssDroid);
   B := Render(skDone, '', ssTones);
   Expect(Ms(A) <= Ms(B) + 110 + SoundChatterMs + 60, 'a long text is capped: ' + IntToStr(Ms(A)));
   Expect(Ms(A) >= Ms(B) + 110 + SoundChatterMs div 2, 'a long text fills the cap: ' + IntToStr(Ms(A)));
   { different texts, different chatter }
-  Expect(not Same(Render(skDone, 'Hello there', ssR2), Render(skDone, 'Goodbye now', ssR2)), 'the chatter follows the text');
+  Expect(not Same(Render(skDone, 'Hello there', ssDroid), Render(skDone, 'Goodbye now', ssDroid)), 'the chatter follows the text');
   { non-ASCII is quiet, not an error }
-  A := Render(skYes, 'caf' + #$C3#$A9 + ' ' + CALL, ssR2);
+  A := Render(skYes, 'caf' + #$C3#$A9 + ' ' + CALL, ssDroid);
   Expect(Length(A) > 44, 'non-ASCII text renders');
   for St := Low(TSoundStyle) to High(TSoundStyle) do
     Expect(SoundStyleName(St) <> '', 'a style has a name');
@@ -174,7 +174,18 @@ begin
   end;
   Expect(not SoundKindOf('beep', Got), 'an unknown kind');
   Expect(not SoundKindOf('', Got), 'no kind');
-  Expect(SoundStyleOf('r2', S) and (S = ssR2), 'style r2');
+  Expect(SoundStyleOf('droid', S) and (S = ssDroid), 'style droid');
+  Expect(SoundStyleName(ssDroid) = 'droid', 'the chatter style is named droid');
+  Expect(SoundStyleName(ssTones) = 'tones', 'the tone style is named tones');
+  { droid was called r2: still read, any case, never the name given back }
+  Expect(SoundStyleOf('r2', S) and (S = ssDroid), 'the older name r2 is droid');
+  Expect(SoundStyleOf(' R2 ', S) and (S = ssDroid), 'the older name, any case, with spaces');
+  Expect(SoundStyleCanonical('r2') = 'droid', 'a stored r2 is written droid');
+  Expect(SoundStyleCanonical('Droid') = 'droid', 'a stored droid stays droid');
+  Expect(SoundStyleCanonical('tones') = 'tones', 'a stored tones stays tones');
+  Expect(SoundStyleCanonical('loud') = 'tones', 'an unknown stored style is tones');
+  Expect(SoundStyleCanonical('') = 'tones', 'no stored style is tones');
+  Expect(Same(Render(skYes, 'Yes, done.', S), Render(skYes, 'Yes, done.', ssDroid)), 'r2 renders what droid does');
   Expect(SoundStyleOf('tones', S) and (S = ssTones), 'style tones');
   Expect(not SoundStyleOf('loud', S), 'an unknown style');
 end;

@@ -11,6 +11,11 @@ name: Release artifacts
 #   * Windows clients     -- HYBRID, like the installers. PasClaw Studio and
 #     PasClaw Desktop are FireMonkey apps, so YOU build them; this job zips
 #     each with the files it reads at run time (scripts/package-clients.sh).
+#   * DOS and Windows XP  -- FULLY IN CI, like Linux. PCLAW.EXE (the DOS
+#     client, docs/dos.md) and the Free Pascal pasclaw.exe for 32-bit
+#     Windows XP and later (docs/windows-xp.md) are cross-built from source
+#     on a Linux runner, tested, and zipped with their licences and a
+#     README (scripts/package-retro.sh). Nothing to upload by hand.
 #
 # Flow:
 #   1. (Windows only) Build Release/Win64 + Release/Win32 of
@@ -34,6 +39,8 @@ name: Release artifacts
 #         PasClaw-Studio-<ver>-x64-portable.zip / -x86-portable.zip
 #         PasClaw-Desktop-<ver>-x64-portable.zip / -x86-portable.zip
 #         pasclaw-<ver>-linux-x86_64.tar.gz / -linux-aarch64.tar.gz
+#         pasclaw-<ver>-dos.zip         (PCLAW.EXE + CWSDPMI.EXE)
+#         pasclaw-<ver>-winxp-x86.zip   (the FPC pasclaw.exe; no DLLs)
 #      and removes the raw exes and DLLs it packaged.
 #      (Re-run manually via "Run workflow" and pass the tag if needed.)
 #   4. Nothing here writes the Release's description. Put the notes in
@@ -63,6 +70,13 @@ name: Release artifacts
 #     renamed once it is complete, so a failed upload leaves the previous
 #     zip on the release.
 #   * Runs for the same tag wait for each other (concurrency below).
+#
+# Re-running the DOS and XP zips: they are built from the TAG's sources,
+# checked out a second time, with the toolchain and packaging scripts of
+# the ref the run starts from. A tag from before `make dos` / `make xp`
+# existed gets no such zip (a notice, not a failure). Each of the two is
+# its own job: one failing -- a toolchain download, a test -- leaves the
+# other, and every other asset, alone.
 
 on:
   release:
@@ -73,8 +87,8 @@ on:
         description: "Release tag to package (Windows installers also need PasClaw-x64.exe / PasClaw-x86.exe attached; the clients PasclawStudio-*.exe + sk4d-*.dll / PasclawDesktop-*.exe)"
         required: true
 
-# Read-only by default; the three jobs that attach files to the release ask
-# for contents: write themselves.
+# Read-only by default; the jobs that attach files to the release ask for
+# contents: write themselves.
 permissions:
   contents: read
 
@@ -553,3 +567,217 @@ jobs:
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           files: pasclaw-${{ needs.meta.outputs.version }}-linux-${{ matrix.tarch }}.tar.gz
+
+  # --- DOS and Windows XP: cross-build with FPC, test, zip ------------------
+  # PCLAW.EXE for MS-DOS (go32v2) and pasclaw.exe for 32-bit Windows XP and
+  # later (i386-win32), each from the tag's sources with the cross toolchain
+  # of scripts/setup-dos-toolchain.sh: a ppc386 built from fpc-source, and
+  # the units of the official FPC 3.2.2 DOS release and win32 installer,
+  # both pinned by sha256 in that script. The toolchain is cached under that
+  # script's hash. ubuntu-24.04, not -latest: the toolchain needs fpc 3.2.2
+  # and the Makefile's Lazarus 3.0 path, which that image's apt has.
+  #
+  # A zip is uploaded only after its tests pass: for DOS `make test-dos`
+  # (wire format, bridge, client, end to end) and `make test-dos-dosbox`
+  # (PCLAW.EXE itself in DOSBox-X); for XP `make test-xp` (the PE header
+  # and every import are ones XP SP2 has). No DLL is downloaded or shipped:
+  # the XP README says which ones HTTPS and SQLite need.
+  retro:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: dos
+            title: DOS
+            toolchain_args: ""
+            packages: dosbox-x
+            asset_suffix: dos
+          - target: xp
+            title: Windows XP
+            toolchain_args: "--win32"
+            packages: innoextract
+            asset_suffix: winxp-x86
+    name: retro (${{ matrix.title }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      DOS_TOOLCHAIN: /home/runner/.cache/pasclaw/dos-toolchain
+    steps:
+      # The toolchain and packaging scripts, from the ref this workflow
+      # runs at.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # What gets built, from the release's tag. Allowed to fail (a draft
+      # release whose tag does not exist yet): the next step then builds
+      # the checkout above and says so.
+      - name: Check out the tag's sources
+        id: tagsrc
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.meta.outputs.tag }}
+          path: tagsrc
+          persist-credentials: false
+
+      - name: Pick the sources to build
+        id: src
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          TITLE: ${{ matrix.title }}
+        run: |
+          set -euo pipefail
+          if [ -e tagsrc/.git ] && git -C tagsrc rev-parse -q --verify HEAD >/dev/null; then
+            root=$PWD/tagsrc
+            echo "Building $TITLE from $TAG ($(git -C tagsrc rev-parse --short HEAD))."
+          else
+            root=$PWD
+            echo "::warning::could not check out the sources of $TAG -- building $TITLE from this workflow's ref ($GITHUB_SHA)"
+          fi
+          # A tag from before this target existed: nothing to build, and
+          # that is not an error.
+          if ! grep -q "^$TARGET:" "$root/Makefile"; then
+            echo "::notice::$TAG has no 'make $TARGET' -- no $TITLE zip for it"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Every zip entry gets the commit's date, so a re-run with the
+          # same binaries gives the same bytes.
+          epoch=$(git -C "$root" log -1 --format=%ct)
+          {
+            echo "SRC_ROOT=$root"
+            echo "PACKAGE_ASSETS_ROOT=$root"
+            echo "INDY_DIR=$root/vendor/Indy"
+            echo "SOURCE_DATE_EPOCH=$epoch"
+          } >> "$GITHUB_ENV"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install build + packaging deps
+        if: steps.src.outputs.build == 'true'
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          # apt's mirrors drop a connection now and then.
+          apt_retry() {
+            local n
+            for n in 1 2 3; do
+              if sudo apt-get -o Acquire::Retries=3 "$@"; then return 0; fi
+              echo "apt-get $1 failed (try $n of 3)"; sleep 10
+            done
+            return 1
+          }
+          apt_retry update
+          # shellcheck disable=SC2086  # PACKAGES is a list of names
+          apt_retry install -y --no-install-recommends \
+            fpc fpc-source lazarus-src libsqlite3-dev \
+            make git curl ca-certificates zip unzip binutils python3 $PACKAGES
+          v=$(fpc -iV)
+          if [ "$v" != 3.2.2 ]; then
+            echo "::error::fpc is $v; the cross toolchain's units are for 3.2.2"
+            exit 1
+          fi
+
+      - name: Cache the cross toolchain
+        if: steps.src.outputs.build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DOS_TOOLCHAIN }}
+          key: retro-toolchain-${{ matrix.target }}-ubuntu-24.04-${{ hashFiles('scripts/setup-dos-toolchain.sh') }}
+
+      # On a cache hit this finds every part there and downloads nothing.
+      # The downloads are checked against the sha256 pinned in the script;
+      # a failed or wrong download stops this job, and only this one.
+      - name: Set up the cross toolchain
+        if: steps.src.outputs.build == 'true'
+        shell: bash
+        env:
+          TOOLCHAIN_ARGS: ${{ matrix.toolchain_args }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # empty, or the one flag
+          if ! sh scripts/setup-dos-toolchain.sh $TOOLCHAIN_ARGS; then
+            echo "::error::the cross toolchain could not be set up (see the log above: a download from downloads.freepascal.org, or its sha256)"
+            exit 1
+          fi
+          # The downloads are unpacked; keep them out of the cache.
+          rm -f "$DOS_TOOLCHAIN/dos322full.zip" "$DOS_TOOLCHAIN/fpc-3.2.2.i386-win32.exe"
+
+      - name: Build and test
+        if: steps.src.outputs.build == 'true'
+        shell: bash
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cd "$SRC_ROOT"
+          # A test that skips (a tool missing on the runner) would let an
+          # untested binary through: here a skip is a failure.
+          tested() {
+            local log
+            log=$(mktemp)
+            "$@" 2>&1 | tee "$log"
+            if grep -q '^ *skip:' "$log"; then
+              echo "::error::'$*' skipped instead of running"
+              exit 1
+            fi
+          }
+          mkdir -p "$GITHUB_WORKSPACE/in"
+          case $TARGET in
+            dos)
+              # test-dos runs PasClaw's own gateway and bridge, built here.
+              make get-indy get-taurustls
+              make VERSION="$VER" dos
+              tested make VERSION="$VER" test-dos
+              tested timeout 900 make VERSION="$VER" test-dos-dosbox
+              cp build/dos/PCLAW.EXE build/dos/CWSDPMI.EXE "$GITHUB_WORKSPACE/in/"
+              ;;
+            xp)
+              make get-indy
+              # Builds pasclaw.exe for win32, then checks its PE header and
+              # imports against Windows XP SP2.
+              tested make VERSION="$VER" test-xp
+              test -f build/xp/pasclaw.exe
+              cp build/xp/pasclaw.exe "$GITHUB_WORKSPACE/in/"
+              ;;
+          esac
+          ls -l "$GITHUB_WORKSPACE/in"
+
+      # PACKAGE_ASSETS_ROOT, INDY_DIR and SOURCE_DATE_EPOCH were set above.
+      - name: Package the zip
+        if: steps.src.outputs.build == 'true'
+        shell: bash
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+          SUFFIX: ${{ matrix.asset_suffix }}
+        run: |
+          set -euo pipefail
+          scripts/package-retro.sh "$VER" in dist
+          zip="dist/pasclaw-$VER-$SUFFIX.zip"
+          if [ ! -f "$zip" ]; then
+            echo "::error::$zip was not made"
+            exit 1
+          fi
+          unzip -l "$zip"
+          sha256sum "$zip"
+
+      - name: Upload the zip to the release
+        if: steps.src.outputs.build == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          SUFFIX: ${{ matrix.asset_suffix }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "dist/pasclaw-$VER-$SUFFIX.zip" --clobber
+          echo "uploaded pasclaw-$VER-$SUFFIX.zip"

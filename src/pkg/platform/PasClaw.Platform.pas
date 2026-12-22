@@ -52,6 +52,10 @@ uses
 
 const
   OneShotMaxBytes = 1024 * 1024;  { 1 MiB cap on captured output }
+  (* BuildFlavour of the Free Pascal build for 32-bit Windows: the one
+     made to load on Windows XP and shipped as pasclaw-<ver>-winxp-x86.zip
+     (docs/windows-xp.md). *)
+  WinXPBuildFlavour = 'winxp-x86';
   ReadBufferSize  = 4096;
 
 type
@@ -136,6 +140,14 @@ type
    an absolute path to bind the shell there -- Tool_Shell uses this
    to pin the shell to the sandbox workspace so a command can't
    reference relative paths above the boundary. *)
+(* Which build this is, where the OS and CPU do not say: WinXPBuildFlavour
+   for a Free Pascal build for 32-bit x86 Windows, '' for every other.
+   Decided when the program is compiled, never by the Windows it runs on:
+   that build on Windows 11 is still that build, and the Delphi build for
+   32-bit Windows is not it. `pasclaw version`, `status` and the updater
+   show and use it. *)
+function BuildFlavour: string;
+
 function RunOneShot   (const Cmd: string;                  out Output: string): Integer; overload;
 function RunOneShot   (const Cmd, WorkingDir: string;      out Output: string): Integer; overload;
 
@@ -298,6 +310,15 @@ procedure SetShellToolTimeoutMs(Ms: Integer);
 begin
   if Ms < 0 then Ms := 0;
   GShellToolTimeoutMs := Ms;
+end;
+
+function BuildFlavour: string;
+begin
+  {$IF DEFINED(FPC) AND DEFINED(MSWINDOWS) AND DEFINED(CPUI386)}
+  Result := WinXPBuildFlavour;
+  {$ELSE}
+  Result := '';
+  {$IFEND}
 end;
 
 function CmdExeCommandLine(const Cmd: string; Args: TStrings;

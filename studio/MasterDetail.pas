@@ -136,11 +136,12 @@ type
     FVoiceEar: TVoiceListener;
     FVoiceTimer: TTimer;
     (* Reply audio: how a finished reply is heard, one at a time, picked
-       from the composer button's menu (ReplyAudioSet): off, tones, r2 or
+       from the composer button's menu (ReplyAudioSet): off, tones, droid or
        read. Two settings stand behind it, kept in their own ini keys.
        Read aloud ([voice] read_aloud): each reply of the open chat read
        out when it finishes, what it said last, through the reply's own
-       Speak. Sounds ([voice] sounds: off, tones or r2): a short sound for
+       Speak. Sounds ([voice] sounds: off, tones or droid; droid's older
+       name, r2, is read too -- VoiceSoundsMode): a short sound for
        how a turn went (POST /v1/sounds/classify, GET /v1/sounds/<kind>);
        the gateway's sounds setting, read again at most every half minute. *)
     FReplyAudioButton: TButton;
@@ -162,6 +163,7 @@ type
     FCuMenu: TPopupMenu;
     FCuConfirmed: Boolean;
     FSndStyle: string;
+    FSndOlderGateway: Boolean;   { it knows Droid only by its older name }
     FSndVolume: Integer;
     FSndOnReply, FSndOnAsk, FSndOnFailed, FSndLoaded: Boolean;
     FSndAt: TDateTime;
@@ -1502,7 +1504,7 @@ type
     procedure VoiceHeard(const Wav: TBytes);
     procedure VoiceSay(const Said: string);
     (* The composer's reply-audio button: its menu (Click), a mode picked
-       from it (Pick), the mode in force ('off', 'tones', 'r2', 'read'),
+       from it (Pick), the mode in force ('off', 'tones', 'droid', 'read'),
        changing it (Set: what was playing for the old mode stops) and
        showing it (Paint). *)
     procedure ReplyAudioClick(Sender: TObject);
@@ -2138,7 +2140,7 @@ const
     'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
     'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
     'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
-    'speakerofftoolbutton', 'speakerr2toolbutton', 'speakertonestoolbutton',
+    'speakerdroidtoolbutton', 'speakerofftoolbutton', 'speakertonestoolbutton',
     'speakertoolbutton', 'suntoolbutton', 'undotoolbutton',
     'unlinkedtoolbutton', 'voicetoolbutton');
   (* Icon + label styles (glyph before the caption) are all Pasclaw's own:
@@ -7340,7 +7342,7 @@ begin
   FAttachButton.OnClick := AttachFilesClick;
   SetControlMargins(FAttachButton, 0, 0, GAP_S, 0);
 
-  (* Reply audio: how a finished reply is heard -- Off, Tones, R2 or Read
+  (* Reply audio: how a finished reply is heard -- Off, Tones, Droid or Read
      aloud, one at a time, from its menu. A setting, so it sits with the
      others on the left, as in the web UI. Its glyph names the mode; while
      there is room, so do a label and the menu's caret (FRaLabel,
@@ -7377,8 +7379,8 @@ begin
     'off', ReplyAudioPick);
   AddMenuItem(FReplyAudioMenu, 'Tones', 'A short tone: yes, no, done, failed, needs you',
     'tones', ReplyAudioPick);
-  AddMenuItem(FReplyAudioMenu, 'R2', 'The tone, then R2-style chatter from the reply',
-    'r2', ReplyAudioPick);
+  AddMenuItem(FReplyAudioMenu, 'Droid', 'The tone, then a beeping chatter from the reply',
+    VoiceSoundsDroid, ReplyAudioPick);
   AddMenuItem(FReplyAudioMenu, 'Read aloud', 'Reads out what the reply said last, not its tool calls',
     'read', ReplyAudioPick);
   AddMenuItem(FReplyAudioMenu, '-', '', '', nil);
@@ -26045,7 +26047,9 @@ var
   Ini: TIniFile;
   SavedH: Integer;
   SavedW: Integer;
+  SoundsStored: string;
 begin
+  SoundsStored := '';
   FGatewayEdit.Text := DEFAULT_GATEWAY;
   FMode := 'build';
   Ini := TIniFile.Create(FConfigFile);
@@ -26092,9 +26096,9 @@ begin
     FSummonChord := Ini.ReadString('summon', 'hotkey', DefaultSummonChord);
     FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
     FReadAloud := Ini.ReadBool('voice', 'read_aloud', False);
-    FSoundsMode := LowerCase(Ini.ReadString('voice', 'sounds', 'off'));
-    if (FSoundsMode <> 'tones') and (FSoundsMode <> 'r2') then
-      FSoundsMode := 'off';
+    { an ini from before Droid had that name says r2: read as droid }
+    SoundsStored := Ini.ReadString('voice', 'sounds', 'off');
+    FSoundsMode := VoiceSoundsMode(SoundsStored);
     FLocalSpeak := Ini.ReadBool('voice', 'local_speak', False);
     FLocalEngine := Ini.ReadString('voice', 'local_engine', LocalEngineWindows);
     FLocalVoice := Ini.ReadString('voice', 'local_voice', '');
@@ -26111,7 +26115,10 @@ begin
   begin
     FSoundsMode := 'off';
     VoiceIniSave;
-  end;
+  end
+  { the older name is written back under the new one }
+  else if SameText(Trim(SoundsStored), VoiceSoundsLegacyDroid) then
+    VoiceIniSave;
   ReplyAudioPaint;
   CuPaint;
   VoLocalPaint;
@@ -28799,7 +28806,7 @@ const
      'A Wyoming server (wyoming-piper and the like)',
      'Windows built-in voices (on the PasClaw machine)',
      'Darian: a small English voice built into PasClaw (no key, nothing to download)',
-     'Beeps: R2-style sounds that say what a reply means, no words',
+     'Beeps: beeping sounds that say what a reply means, no words',
      'Off');
   VO_STT_ENGINES: array[0..6] of string =
     ('auto', 'whisper', 'sherpa', 'wyoming', 'gemini', 'replicate', 'off');
@@ -32561,7 +32568,7 @@ var
 begin
   Eng := VoStr(St, 'engine');
   if Eng = 'beeps' then
-    Result := 'beeps (R2-style sounds, no words)'
+    Result := 'beeps (beeping sounds, no words)'
   else if Eng = 'darian' then
     Result := 'the Darian voice built in (' + VoStr(St, 'voice') + ')'
   else if Eng = 'windows' then
@@ -44411,7 +44418,7 @@ begin
     end);
 end;
 
-{ ---- Reply audio: Off, Tones, R2 or Read aloud ---- }
+{ ---- Reply audio: Off, Tones, Droid or Read aloud ---- }
 
 function TMasterDetailForm.ReplyAudioMode: string;
 { an older ini could have both on: Read aloud wins (LoadLocalSettings
@@ -44419,7 +44426,7 @@ function TMasterDetailForm.ReplyAudioMode: string;
 begin
   if FReadAloud then
     Result := 'read'
-  else if (FSoundsMode = 'tones') or (FSoundsMode = 'r2') then
+  else if (FSoundsMode = 'tones') or (FSoundsMode = VoiceSoundsDroid) then
     Result := FSoundsMode
   else
     Result := 'off';
@@ -44443,12 +44450,12 @@ begin
     Tip := 'Reply audio: read aloud -- when a reply finishes, what it said ' +
       'last is read out, not its tool calls.';
   end
-  else if Mode = 'r2' then
+  else if Mode = VoiceSoundsDroid then
   begin
-    Lookup := 'speakerr2toolbutton';
-    Name := 'R2';
-    Tip := 'Reply audio: R2 -- the tone, then R2-style chatter made from the ' +
-      'reply''s first words.';
+    Lookup := 'speakerdroidtoolbutton';
+    Name := 'Droid';
+    Tip := 'Reply audio: Droid -- the tone, then a short beeping chatter made ' +
+      'from the reply''s first words.';
   end
   else if Mode = 'tones' then
   begin
@@ -44461,10 +44468,10 @@ begin
   begin
     Lookup := 'speakerofftoolbutton';
     Name := '';
-    Tip := 'Reply audio: off. Choose a short tone, R2-style chatter or ' +
+    Tip := 'Reply audio: off. Choose a short tone, a beeping chatter or ' +
       'reading the reply aloud.';
   end;
-  if (Mode = 'tones') or (Mode = 'r2') then
+  if (Mode = 'tones') or (Mode = VoiceSoundsDroid) then
     Tip := Tip + ' Volume and which events sound: Settings ' + #$203A + ' Voice.';
   if Name = '' then
     SetIconButton(FReplyAudioButton, Lookup, Tip, 'Audio')
@@ -44493,8 +44500,8 @@ var
 begin
   Was := ReplyAudioMode;
   FReadAloud := Mode = 'read';
-  if (Mode = 'tones') or (Mode = 'r2') then
-    FSoundsMode := Mode
+  if VoiceSoundsMode(Mode) <> VoiceSoundsOff then
+    FSoundsMode := VoiceSoundsMode(Mode)
   else
     FSoundsMode := 'off';
   VoiceIniSave;
@@ -44503,7 +44510,7 @@ begin
   if (Was = 'read') and (Mode <> 'read') and FSpeaking and (FSpeakTurn >= 0) then
     SpeechStop;
   { leaving a sound mode: one on its way or playing does not sound }
-  if ((Was = 'tones') or (Was = 'r2')) and (Mode <> Was) then
+  if ((Was = 'tones') or (Was = VoiceSoundsDroid)) and (Mode <> Was) then
     SoundsCancel;
   ReplyAudioPaint;
 end;
@@ -44670,8 +44677,8 @@ begin
           if Root is TJSONObject then
           begin
             O := TJSONObject(Root);
-            FSndStyle := LowerCase(JsonAsString(O, 'style'));
-            if FSndStyle <> 'r2' then FSndStyle := 'tones';
+            { an older gateway still calls droid r2 }
+            FSndStyle := VoiceSoundsStyle(JsonAsString(O, 'style'));
             FSndVolume := EnsureRange(O.GetValue<Integer>('volume', 60), 0, 100);
             FSndOnReply := not (O.GetValue('on_reply') is TJSONFalse);
             FSndOnAsk := not (O.GetValue('on_ask') is TJSONFalse);
@@ -44711,7 +44718,7 @@ begin
          ((Event = 'on_ask') and not FSndOnAsk) or
          ((Event = 'on_failed') and not FSndOnFailed) then
         Exit;
-      if Mode = 'r2' then
+      if Mode = VoiceSoundsDroid then
         SoundsPlay(Kind, Mode, Say, Epoch)
       else
         SoundsPlay(Kind, Mode, '', Epoch);
@@ -44732,14 +44739,19 @@ end;
 
 procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
 var
-  Base, Token, Path: string;
+  Base, Token, Path, Tail: string;
   Seq: Integer;
+  Older: Boolean;
 begin
   Inc(FSoundsSeq);
   Seq := FSoundsSeq;
-  Path := '/v1/sounds/' + UrlEncode(Kind) + '?style=' + IfThen(Style = 'r2', 'r2', 'tones');
-  if (Style = 'r2') and (Say <> '') then
-    Path := Path + '&text=' + UrlEncode(Copy(Say, 1, 300));
+  (* style=droid; a gateway from before Droid had that name answers 400
+     to it, and is asked again, and from then on, by the older name *)
+  Older := FSndOlderGateway;
+  Path := '/v1/sounds/' + UrlEncode(Kind) + '?style=';
+  Tail := '';
+  if (Style = VoiceSoundsDroid) and (Say <> '') then
+    Tail := '&text=' + UrlEncode(Copy(Say, 1, 300));
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   TTask.Run(
@@ -44762,7 +44774,17 @@ begin
         try
           Client.ConnectionTimeout := 5000;
           Client.ResponseTimeout := 20000;
-          Resp := Client.Get(ComposeUrl(Base, Path), Mem, Headers);
+          Resp := Client.Get(ComposeUrl(Base, Path +
+            VoiceSoundsStyleParam(Style, Older) + Tail), Mem, Headers);
+          if VoiceSoundsRetryOlder(Style, Resp.StatusCode, Older) then
+          begin
+            Older := True;
+            Mem.Clear;
+            Resp := Client.Get(ComposeUrl(Base, Path +
+              VoiceSoundsStyleParam(Style, Older) + Tail), Mem, Headers);
+            if not IsHttpOk(Resp.StatusCode) then
+              Older := False;   { refused for another reason }
+          end;
           Ok := IsHttpOk(Resp.StatusCode) and (Mem.Size > 44);
         finally
           Client.Free;
@@ -44774,6 +44796,8 @@ begin
         procedure
         begin
           try
+            if Older then
+              FSndOlderGateway := True;
             (* a newer one is on its way, or meanwhile Sounds went off, a
                conversation began or the chat changed (SoundsCancel) *)
             if not Ok or not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
