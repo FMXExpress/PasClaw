@@ -11,9 +11,17 @@
   what lets it compile and be tested under FPC even though the FireMonkey
   client it serves needs Delphi.
 
-  Indy for transport under both compilers -- the repo already vendors it for
-  FPC and Delphi ships it, so there is one code path rather than an
-  {$IFDEF}-split between TIdHTTP and System.Net.HttpClient.
+  Transport, split by compiler:
+    FPC     Indy (TIdHTTP), exactly as the FPC builds have always used it --
+            TaurusTLS on OpenSSL 3/4 or Indy's 1.0.2 handler for https on
+            Linux, http only on FreePascalOS.
+    Delphi  System.Net.HttpClient (THTTPClient): the platform's own HTTP and
+            TLS -- WinHTTP and SChannel on Windows -- so Studio and Desktop
+            reach an https gateway with no OpenSSL DLLs beside the exe, and
+            no Indy is linked into them at all.
+  The split is {$IFDEF FPC} around each call that touches the wire; the
+  Delphi side shares one small request runner, TNetCall, further down.
+  Callers see the same results and errors either way.
 *)
 unit PasClaw.Client.Api;
 
@@ -1131,10 +1139,15 @@ uses
   PasClaw.Utils,
   DateUtils,                 { MilliSecondsBetween -- request timing }
   Math,                      { Ceil, Floor, Min, Max -- window geometry }
+  {$IFDEF FPC}
   IdHTTP, IdGlobal,
   {$IFNDEF FREEPASCALOS}IdSSLOpenSSL,{$ENDIF}   { FreePascalOS: no OpenSSL, see NewHttp }
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   IdComponent;
+  {$ELSE}
+  { Delphi: the platform's own HTTP stack, so no Indy and no OpenSSL. }
+  System.Net.URLClient, System.Net.HttpClient;
+  {$ENDIF}
 
 { Defined further down, used by the board calls above them. }
 function Call(C: TPasClawClient; const Method, Path, Body: string;
@@ -1565,6 +1578,8 @@ type
     function Write(const Buffer; Count: Longint): Longint; override;
     function Read(var Buffer; Count: Longint): Longint; override;
     function Seek(Offset: Longint; Origin: Word): Longint; override;
+
+    property Stopped: Boolean read FStop;
   end;
 
 constructor TEventStream.Create(AOnEvent: TDesktopEventProc);
@@ -1883,6 +1898,492 @@ begin
     raise EAbort.Create('event subscription stopped by caller');
 end;
 
+{$IFNDEF FPC}
+(* ---- Delphi transport: System.Net.HttpClient ----
+
+  Studio and Desktop are Delphi builds, and THTTPClient is the platform's
+  own HTTP stack -- WinHTTP and SChannel on Windows, NSURLSession on macOS
+  -- so an https gateway needs no OpenSSL DLLs next to the exe. FPC keeps
+  Indy above, TaurusTLS and all.
+
+  One TNetCall per request, the same lifetime as a TIdHTTP there: created
+  for the call, registered so another thread can cut it, freed after.
+  Errors come back the way Indy's did, so callers see no difference: a
+  non-2xx answer raises EGatewayStatus with the status line as its message
+  and the body alongside (EIdHTTPProtocolException's Message, ErrorCode
+  and ErrorMessage), and a sink that asks to stop surfaces as EAbort.
+
+  Cancelling is the part Indy made easy: Disconnect from another thread
+  and the blocked read fails. THTTPClient has IHTTPRequest.Cancel, but
+  whether that wakes a thread parked in a read depends on the platform
+  stack (under Wine it does not; the read waits for the next byte). So
+  the request runs on a thread of its own (TNetJob) and the caller waits
+  on an event instead: a cancel wakes the caller at once, whatever the
+  stack does. The job is then abandoned -- it still asks the request to
+  cancel, and frees itself whenever its read does end -- and it never
+  touches the caller's streams again: the body comes back to the caller's
+  thread through a buffer, and the upload source is read under a lock the
+  abandon takes. *)
+type
+  EGatewayStatus = class(Exception)
+  public
+    Code: Integer;
+    Body: string;
+  end;
+
+  TNetJob = class;
+
+  { What THTTPClient writes the body into: a hand-off to the waiting caller. }
+  TJobSink = class(TStream)
+  private
+    FJob: TNetJob;
+  public
+    constructor Create(AJob: TNetJob);
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+  { What THTTPClient reads the request body from: the caller's stream, read
+    under the job's lock so an abandoned job cannot reach it after the
+    caller has freed it. }
+  TJobSource = class(TStream)
+  private
+    FJob: TNetJob;
+    FSrc: TStream;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(AJob: TNetJob; ASrc: TStream);
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+  TNetJob = class
+  private
+    FRefs: Integer;
+  public
+    Lock: TCriticalSection;
+    Wake: TEvent;
+    Client: THTTPClient;
+    Req: IHTTPRequest;
+    Source: TJobSource;
+    Sink: TJobSink;
+    Pending: TBytesStream;    { body bytes not yet handed to the caller }
+    Sent: Int64;              { upload progress }
+    Headers: TNetHeaders;
+    Done, Abandoned: Boolean;
+    ErrMsg: string;
+    Failed: Boolean;
+    Code: Integer;
+    Mime, StatusText: string;
+    RespHeaders: TNetHeaders;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Release;
+    procedure Abandon;
+    procedure ReceiveData(const Sender: TObject; AContentLength: Int64;
+      AReadCount: Int64; var AAbort: Boolean);
+    procedure Execute;
+  end;
+
+  TNetCall = class
+  private
+    FLock: TCriticalSection;
+    FJob: TNetJob;
+    FCancelled: Boolean;
+    FHeaders: TNetHeaders;
+    FReadMs, FConnectMs: Integer;
+    FCode: Integer;
+    FMime: string;
+    FRespHeaders: TNetHeaders;
+    function SinkStopped: Boolean;
+  public
+    { A streamed sink's own stop flag, checked as data arrives. }
+    Stopped: TFunc<Boolean>;
+    { Upload progress: called on the caller's thread; Cancel stops it. }
+    OnProgress: TUploadProgressProc;
+    UploadCancelled: Boolean;
+    constructor Create(const Token: string; ReadTimeoutMs: Integer;
+      ConnectTimeoutMs: Integer = 15000);
+    destructor Destroy; override;
+    procedure Header(const Name, Value: string);
+    (* One request. A 2xx body goes to Dest: as it arrives when Streamed,
+       else once it is whole (so an error body never lands in, say, the
+       caller's audio stream). Dest may be nil. *)
+    procedure Run(const Method, URL: string; Src, Dest: TStream;
+      Streamed: Boolean = False);
+    { From any thread: wakes the caller now and gives up on the request. }
+    procedure Cancel;
+    function ResponseHeader(const Name: string): string;
+    property ResponseCode: Integer read FCode;
+    property MimeType: string read FMime;
+  end;
+
+function BytesText(const B: TBytes; Len: Integer): string;
+begin
+  if Len <= 0 then Exit('');
+  Result := TEncoding.UTF8.GetString(B, 0, Len);
+end;
+
+function TextStream(const S: string): TBytesStream;
+begin
+  Result := TBytesStream.Create(TEncoding.UTF8.GetBytes(S));
+end;
+
+{ TJobSink }
+
+constructor TJobSink.Create(AJob: TNetJob);
+begin
+  inherited Create;
+  FJob := AJob;
+end;
+
+function TJobSink.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := Count;
+  if Count <= 0 then Exit;
+  FJob.Lock.Acquire;
+  try
+    if FJob.Abandoned then
+      raise EAbort.Create('request abandoned');
+    FJob.Pending.WriteBuffer(Buffer, Count);
+  finally
+    FJob.Lock.Release;
+  end;
+  FJob.Wake.SetEvent;
+end;
+
+function TJobSink.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+function TJobSink.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  Result := 0;
+end;
+
+{ TJobSource }
+
+constructor TJobSource.Create(AJob: TNetJob; ASrc: TStream);
+begin
+  inherited Create;
+  FJob := AJob;
+  FSrc := ASrc;
+end;
+
+function TJobSource.GetSize: Int64;
+begin
+  FJob.Lock.Acquire;
+  try
+    if FJob.Abandoned then Exit(0);
+    Result := FSrc.Size;
+  finally
+    FJob.Lock.Release;
+  end;
+end;
+
+function TJobSource.Read(var Buffer; Count: Longint): Longint;
+begin
+  FJob.Lock.Acquire;
+  try
+    if FJob.Abandoned then
+      raise EAbort.Create('request abandoned');
+    Result := FSrc.Read(Buffer, Count);
+    Inc(FJob.Sent, Result);
+  finally
+    FJob.Lock.Release;
+  end;
+  if Result > 0 then FJob.Wake.SetEvent;
+end;
+
+function TJobSource.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+function TJobSource.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  FJob.Lock.Acquire;
+  try
+    if FJob.Abandoned then Exit(0);
+    Result := FSrc.Seek(Offset, Origin);
+    if (Origin = soBeginning) and (Offset = 0) then FJob.Sent := 0;
+  finally
+    FJob.Lock.Release;
+  end;
+end;
+
+{ TNetJob }
+
+constructor TNetJob.Create;
+begin
+  inherited Create;
+  FRefs := 2;                  { the caller and the job's thread }
+  Lock := TCriticalSection.Create;
+  Wake := TEvent.Create(nil, False, False, '');
+  Pending := TBytesStream.Create;
+  Client := THTTPClient.Create;
+  Sink := TJobSink.Create(Self);
+end;
+
+destructor TNetJob.Destroy;
+begin
+  Req := nil;
+  Client.Free;
+  Source.Free;
+  Sink.Free;
+  Pending.Free;
+  Wake.Free;
+  Lock.Free;
+  inherited;
+end;
+
+procedure TNetJob.Release;
+begin
+  if TInterlocked.Decrement(FRefs) = 0 then Free;
+end;
+
+procedure TNetJob.Abandon;
+begin
+  Lock.Acquire;
+  try
+    Abandoned := True;
+    { The platform's own cancel too: where it closes the connection, the
+      job's thread ends now rather than at the gateway's next byte. }
+    if (Req <> nil) and not Done then
+      try
+        Req.Cancel;
+      except
+      end;
+  finally
+    Lock.Release;
+  end;
+end;
+
+procedure TNetJob.ReceiveData(const Sender: TObject; AContentLength: Int64;
+  AReadCount: Int64; var AAbort: Boolean);
+begin
+  if Abandoned then AAbort := True;
+end;
+
+procedure TNetJob.Execute;
+var
+  Resp: IHTTPResponse;
+begin
+  try
+    try
+      Resp := Client.Execute(Req, Sink, Headers);
+      Code := Resp.StatusCode;
+      Mime := Resp.MimeType;
+      RespHeaders := Resp.Headers;
+      StatusText := Resp.StatusText;
+      Resp := nil;
+    except
+      on E: Exception do
+      begin
+        Failed := True;
+        ErrMsg := E.Message;
+      end;
+    end;
+  finally
+    Lock.Acquire;
+    try
+      Done := True;
+    finally
+      Lock.Release;
+    end;
+    Wake.SetEvent;
+    Release;
+  end;
+end;
+
+{ TNetCall }
+
+constructor TNetCall.Create(const Token: string; ReadTimeoutMs: Integer;
+  ConnectTimeoutMs: Integer);
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FReadMs := ReadTimeoutMs;
+  FConnectMs := ConnectTimeoutMs;
+  Header('Accept', 'application/json');
+  if Token <> '' then
+    Header('Authorization', 'Bearer ' + Token);
+end;
+
+destructor TNetCall.Destroy;
+begin
+  FLock.Free;
+  inherited;
+end;
+
+procedure TNetCall.Header(const Name, Value: string);
+var
+  I: Integer;
+begin
+  for I := 0 to High(FHeaders) do
+    if SameText(FHeaders[I].Name, Name) then
+    begin
+      FHeaders[I] := TNetHeader.Create(Name, Value);
+      Exit;
+    end;
+  FHeaders := FHeaders + [TNetHeader.Create(Name, Value)];
+end;
+
+function TNetCall.ResponseHeader(const Name: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(FRespHeaders) do
+    if SameText(FRespHeaders[I].Name, Name) then
+      Exit(FRespHeaders[I].Value);
+end;
+
+function TNetCall.SinkStopped: Boolean;
+begin
+  Result := Assigned(Stopped) and Stopped();
+end;
+
+procedure TNetCall.Cancel;
+begin
+  FLock.Acquire;
+  try
+    FCancelled := True;
+    if FJob <> nil then FJob.Wake.SetEvent;
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TNetCall.Run(const Method, URL: string; Src, Dest: TStream;
+  Streamed: Boolean);
+var
+  Job: TNetJob;
+  Body, Head: TBytesStream;
+  Chunk: TBytes;
+  N: Integer;
+  Finished, Gone, Cancel: Boolean;
+  Sent, LastSent, Total: Int64;
+  Text: string;
+  E2: EGatewayStatus;
+begin
+  Job := TNetJob.Create;
+  Body := TBytesStream.Create;
+  Head := TBytesStream.Create;
+  Gone := False;
+  try
+    Job.Client.HandleRedirects := True;
+    Job.Client.ConnectionTimeout := FConnectMs;
+    { 0 is Indy's "wait for the body indefinitely" -- a stream whose
+      liveness is the arrival of chunks. }
+    if FReadMs > 0 then
+      Job.Client.ResponseTimeout := FReadMs
+    else
+      Job.Client.ResponseTimeout := MaxInt;
+    Job.Client.OnReceiveData := Job.ReceiveData;
+    Job.Headers := FHeaders;
+    Job.Req := Job.Client.GetRequest(Method, URL);
+    Total := 0;
+    if Src <> nil then
+    begin
+      Job.Source := TJobSource.Create(Job, Src);
+      Job.Req.SourceStream := Job.Source;
+      Total := Src.Size;
+    end;
+    { Publish under the lock, refusing if a cancel got here first: a
+      cancel that finds nothing to wake must not be lost. }
+    FLock.Acquire;
+    try
+      if FCancelled then
+      begin
+        Job.Release;     { the thread's reference: it never starts }
+        raise Exception.Create('request cancelled');
+      end;
+      FJob := Job;
+    finally
+      FLock.Release;
+    end;
+    TThread.CreateAnonymousThread(Job.Execute).Start;
+    LastSent := 0;
+    repeat
+      Job.Wake.WaitFor(INFINITE);
+      Job.Lock.Acquire;
+      try
+        Finished := Job.Done;
+        Chunk := Copy(Job.Pending.Bytes, 0, Job.Pending.Size);
+        Job.Pending.Clear;
+        Sent := Job.Sent;
+      finally
+        Job.Lock.Release;
+      end;
+      N := Length(Chunk);
+      if N > 0 then
+      begin
+        if Streamed and (Dest <> nil) then
+        begin
+          { the first bytes are kept too, so an error answer can be read }
+          if Head.Size < 65536 then
+            Head.WriteBuffer(Chunk[0], Min(N, 65536 - Integer(Head.Size)));
+          Dest.WriteBuffer(Chunk[0], N);   { a sink's EAbort leaves from here }
+        end
+        else
+          Body.WriteBuffer(Chunk[0], N);
+      end;
+      if Assigned(OnProgress) and (Sent <> LastSent) then
+      begin
+        LastSent := Sent;
+        Cancel := False;
+        OnProgress(Min(Sent, Total), Total, Cancel);
+        if Cancel then
+        begin
+          UploadCancelled := True;
+          raise EAbort.Create('upload cancelled');
+        end;
+      end;
+      if SinkStopped then raise EAbort.Create('stopped by caller');
+      if FCancelled then raise Exception.Create('request cancelled');
+    until Finished;
+    Gone := True;
+    if Job.Failed then
+      raise Exception.Create(Job.ErrMsg);
+    FCode := Job.Code;
+    FMime := Job.Mime;
+    FRespHeaders := Job.RespHeaders;
+    if (FCode < 200) or (FCode > 299) then
+    begin
+      if Streamed and (Dest <> nil) then
+        Text := BytesText(Head.Bytes, Head.Size)
+      else
+        Text := BytesText(Body.Bytes, Body.Size);
+      E2 := EGatewayStatus.Create(Format('HTTP/1.1 %d %s', [FCode, Job.StatusText]));
+      E2.Code := FCode;
+      E2.Body := Text;
+      raise E2;
+    end;
+    if not Streamed and (Dest <> nil) and (Body.Size > 0) then
+      Dest.WriteBuffer(Body.Bytes[0], Body.Size);
+  finally
+    FLock.Acquire;
+    try
+      FJob := nil;
+    finally
+      FLock.Release;
+    end;
+    { Leaving early -- a cancel, a stop, a sink that raised: the job's
+      thread may still be inside the request. It is told to let go of the
+      caller's streams and left to free itself. }
+    if not Gone then Job.Abandon;
+    Job.Release;
+    Head.Free;
+    Body.Free;
+  end;
+end;
+{$ENDIF}
+
 { --------------------------------------------------------------- client -- }
 
 constructor TPasClawClient.Create(const ABaseURL: string);
@@ -1987,7 +2488,11 @@ begin
         read: the reader surfaces a socket error and unwinds. Swallowed
         because a race with normal completion is a no-op, not a problem. }
       try
+        {$IFDEF FPC}
         TIdHTTP(FLive[I]).Disconnect(False);
+        {$ELSE}
+        TNetCall(FLive[I]).Cancel;
+        {$ENDIF}
       except
       end;
   finally
@@ -1995,6 +2500,7 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
 function NewHttp(const BaseURL, Token: string; ReadTimeoutMs: Integer;
   ConnectTimeoutMs: Integer = 15000): TIdHTTP;
 {$IF DEFINED(FPC) AND DEFINED(LINUX)}
@@ -2027,6 +2533,7 @@ begin
   {$IFEND}
   {$ENDIF}
 end;
+{$ENDIF}
 
 constructor TLogStream.Create(AOnLine: TLogLineProc);
 begin
@@ -2109,6 +2616,7 @@ begin
   until False;
 end;
 
+{$IFDEF FPC}
 procedure TPasClawClient.WatchLogs(OnLine: TLogLineProc);
 var
   Http: TIdHTTP;
@@ -2150,6 +2658,44 @@ begin
     Sink.Free;
   end;
 end;
+{$ELSE}
+procedure TPasClawClient.WatchLogs(OnLine: TLogLineProc);
+var
+  Http: TNetCall;
+  Sink: TLogStream;
+begin
+  FLastError := '';
+  Sink := TLogStream.Create(OnLine);
+  Http := TNetCall.Create(FToken, 0);
+  try
+    Http.Header('Accept', 'text/event-stream');
+    Http.Stopped := function: Boolean begin Result := Sink.Stopped end;
+    FLogLock.Acquire;
+    try
+      if FLogCancelled then Exit;
+      FLogHttp := Http;
+    finally
+      FLogLock.Release;
+    end;
+    try
+      Http.Run('GET', FBaseURL + '/v1/logs', nil, Sink, True);
+    except
+      on E: EAbort do ;
+      on E: Exception do
+        if not FLogCancelled then FLastError := E.Message;
+    end;
+  finally
+    FLogLock.Acquire;
+    try
+      FLogHttp := nil;
+    finally
+      FLogLock.Release;
+    end;
+    Http.Free;
+    Sink.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TPasClawClient.CancelLogs;
 begin
@@ -2162,7 +2708,11 @@ begin
     FLogCancelled := True;
     if FLogHttp = nil then Exit;
     try
+      {$IFDEF FPC}
       TIdHTTP(FLogHttp).Disconnect(False);
+      {$ELSE}
+      TNetCall(FLogHttp).Cancel;
+      {$ENDIF}
     except
     end;
   finally
@@ -2204,7 +2754,11 @@ begin
       the reader surfaces a socket error and unwinds. Swallowed because a
       race with normal completion is a no-op, not a problem. }
     try
+      {$IFDEF FPC}
       TIdHTTP(FEventHttp).Disconnect(False);
+      {$ELSE}
+      TNetCall(FEventHttp).Cancel;
+      {$ENDIF}
     except
     end;
   finally
@@ -2312,6 +2866,7 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.PeekFile(const Path: string; Offset, Len: Int64;
   out Data: TBytes; out Total: Int64): Boolean;
 var
@@ -2360,7 +2915,55 @@ begin
     Http.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.PeekFile(const Path: string; Offset, Len: Int64;
+  out Data: TBytes; out Total: Int64): Boolean;
+var
+  Http: TNetCall;
+  Mem: TMemoryStream;
+  Started: TDateTime;
+begin
+  Result := False;
+  SetLength(Data, 0);
+  Total := 0;
+  FLastError := '';
+  Started := Now;
+  Http := TNetCall.Create(FToken, FTimeoutMs);
+  TrackHttp(Http);
+  Mem  := TMemoryStream.Create;
+  try
+    Http.Header('Accept', 'application/octet-stream');
+    try
+      Http.Run('GET', FBaseURL + '/v1/fs/peek?path=' + UrlEncode_(Path) +
+               '&offset=' + IntToStr(Offset) + '&len=' + IntToStr(Len), nil, Mem);
+    except
+      on E: Exception do
+      begin
+        FLastError := E.Message;
+        Trace('GET', '/v1/fs/peek', 0,
+              MilliSecondsBetween(Now, Started), E.Message);
+        Exit;
+      end;
+    end;
+    Trace('GET', '/v1/fs/peek', Http.ResponseCode,
+          MilliSecondsBetween(Now, Started), Path);
+    Total := StrToInt64Def(Trim(Http.ResponseHeader('X-File-Total')), Mem.Size);
+    SetLength(Data, Mem.Size);
+    if Mem.Size > 0 then
+    begin
+      Mem.Position := 0;
+      Mem.ReadBuffer(Data[0], Mem.Size);
+    end;
+    Result := True;
+  finally
+    Mem.Free;
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ENDIF}
 
+{$IFDEF FPC}
 type
   { Indy's work events, for UploadChatFile's progress: a method pointer, so
     a small object holds the caller's hook and the total. }
@@ -2384,6 +2987,9 @@ begin
   if Cancel then raise EAbort.Create('upload cancelled');
 end;
 
+{$ENDIF}
+
+{$IFDEF FPC}
 function TPasClawClient.UploadChatFile(const Session, Name, FileName: string;
   OnProgress: TUploadProgressProc; out Path, Err: string): Boolean;
 var
@@ -2458,7 +3064,80 @@ begin
   end;
   FLastError := Err;
 end;
+{$ELSE}
+function TPasClawClient.UploadChatFile(const Session, Name, FileName: string;
+  OnProgress: TUploadProgressProc; out Path, Err: string): Boolean;
+var
+  Http: TNetCall;
+  Src: TFileStream;
+  Resp: TBytesStream;
+  Url, Text: string;
+  Started: TDateTime;
+begin
+  Result := False;
+  Path := '';
+  Err := '';
+  FLastError := '';
+  try
+    Src := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  except
+    on E: Exception do
+    begin
+      Err := E.Message;
+      FLastError := Err;
+      Exit;
+    end;
+  end;
+  Started := Now;
+  Url := '/v1/uploads?session=' + UrlEncode_(Session) + '&name=' + UrlEncode_(Name);
+  if FTimeoutMs > 120000 then
+    Http := TNetCall.Create(FToken, FTimeoutMs)
+  else
+    Http := TNetCall.Create(FToken, 120000);
+  TrackHttp(Http);
+  Resp := TBytesStream.Create;
+  try
+    Http.Header('Content-Type', 'application/octet-stream');
+    Http.OnProgress := OnProgress;
+    try
+      Http.Run('POST', FBaseURL + Url, Src, Resp);
+      Text := BytesText(Resp.Bytes, Resp.Size);
+      Path := JsonReadStr(Text, 'path', '');
+      Trace('POST', '/v1/uploads', Http.ResponseCode,
+            MilliSecondsBetween(Now, Started), Path);
+      if Path = '' then
+        Err := 'the gateway saved nothing (no path in its answer)'
+      else
+        Result := True;
+    except
+      on E: EAbort do
+        Err := 'cancelled';
+      on E: EGatewayStatus do
+      begin
+        Err := JsonReadStr(E.Body, 'error', E.Message);
+        Trace('POST', '/v1/uploads', E.Code,
+              MilliSecondsBetween(Now, Started), Err);
+      end;
+      on E: Exception do
+        if Http.UploadCancelled then
+          Err := 'cancelled'
+        else
+        begin
+          Err := E.Message;
+          Trace('POST', '/v1/uploads', 0, MilliSecondsBetween(Now, Started), Err);
+        end;
+    end;
+  finally
+    UntrackHttp(Http);
+    Resp.Free;
+    Http.Free;
+    Src.Free;
+  end;
+  FLastError := Err;
+end;
+{$ENDIF}
 
+{$IFDEF FPC}
 procedure TPasClawClient.WatchEvents(OnEvent: TDesktopEventProc);
 var
   Http: TIdHTTP;
@@ -2525,6 +3204,55 @@ begin
     Sink.Free;
   end;
 end;
+{$ELSE}
+procedure TPasClawClient.WatchEvents(OnEvent: TDesktopEventProc);
+var
+  Http: TNetCall;
+  Sink: TEventStream;
+  Url: string;
+begin
+  FLastError := '';
+  Sink := TEventStream.Create(OnEvent);
+  Http := TNetCall.Create(FToken, 0);
+  try
+    Http.Header('Accept', 'text/event-stream');
+    Http.Stopped := function: Boolean begin Result := Sink.Stopped end;
+    { latch and publish in one critical section -- see the Indy version }
+    FEventLock.Acquire;
+    try
+      if FEventCancelled then Exit;
+      FEventHttp := Http;
+    finally
+      FEventLock.Release;
+    end;
+    if FComputerOffer <> '' then
+      Url := '/v1/desktop/events?passive=1&computer=' +
+        UrlEncode_(FComputerOffer) + '&computer_name=' + UrlEncode_(FComputerName)
+    else if FScreenAccess and (FScreenCaps <> '') then
+      Url := '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps
+    else if FScreenAccess then
+      Url := '/v1/desktop/events?ui=1'
+    else
+      Url := '/v1/desktop/events';
+    try
+      Http.Run('GET', FBaseURL + Url, nil, Sink, True);
+    except
+      on E: EAbort do ;
+      on E: Exception do
+        if not FEventCancelled then FLastError := E.Message;
+    end;
+  finally
+    FEventLock.Acquire;
+    try
+      FEventHttp := nil;
+    finally
+      FEventLock.Release;
+    end;
+    Http.Free;
+    Sink.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.Request(const Method, Path, Body: string): string;
 begin
@@ -2542,6 +3270,7 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.RequestT(const Method, Path, Body: string;
   TimeoutMs: Integer): string;
 var
@@ -2610,6 +3339,68 @@ begin
     Http.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.RequestT(const Method, Path, Body: string;
+  TimeoutMs: Integer): string;
+var
+  Http: TNetCall;
+  Req: TBytesStream;
+  Resp: TBytesStream;
+  E2: EPasClawClient;
+  Started: TDateTime;
+begin
+  Result := '';
+  FLastError := '';
+  Started := Now;
+  Http := TNetCall.Create(FToken, TimeoutMs);
+  TrackHttp(Http);
+  Req  := nil;
+  Resp := TBytesStream.Create;
+  try
+    try
+      if (Method <> 'GET') and (Method <> 'POST') and (Method <> 'PUT') and
+         (Method <> 'DELETE') and (Method <> 'PATCH') then
+        raise EPasClawClient.Create('unsupported method ' + Method);
+      if (Body <> '') and (Method <> 'GET') and (Method <> 'DELETE') then
+        Req := TextStream(Body);
+      if (Method = 'POST') or (Method = 'PUT') or (Method = 'PATCH') then
+        Http.Header('Content-Type', 'application/json');
+      { DELETE's body is dropped, as Indy's Delete(URL) drops it }
+      if Method = 'DELETE' then
+        Http.Run(Method, FBaseURL + Path, nil, nil)
+      else
+        Http.Run(Method, FBaseURL + Path, Req, Resp);
+      Result := BytesText(Resp.Bytes, Resp.Size);
+      Trace(Method, Path, Http.ResponseCode,
+            MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EGatewayStatus do
+      begin
+        FLastError := JsonReadStr(E.Body, 'error', E.Message);
+        Trace(Method, Path, E.Code,
+              MilliSecondsBetween(Now, Started), FLastError);
+        E2 := EPasClawClient.Create(FLastError);
+        E2.Status := E.Code;
+        E2.Body   := E.Body;
+        raise E2;
+      end;
+      on E: Exception do
+      begin
+        FLastError := E.Message;
+        Trace(Method, Path, 0, MilliSecondsBetween(Now, Started), E.Message);
+        E2 := EPasClawClient.Create(E.Message);
+        E2.Status := 0;
+        raise E2;
+      end;
+    end;
+  finally
+    UntrackHttp(Http);
+    Resp.Free;
+    Req.Free;
+    Http.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.GetJSON(const Path: string): string;
 begin
@@ -4674,6 +5465,7 @@ begin
   Result := Speak(Text, Voice, Audio, Mime, Err, Plain, Setup);
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.Speak(const Text, Voice: string; Audio: TStream;
   out Mime, Err, PlainText: string; out NeedsSetup: Boolean): Boolean;
 var
@@ -4729,6 +5521,63 @@ begin
     Req.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.Speak(const Text, Voice: string; Audio: TStream;
+  out Mime, Err, PlainText: string; out NeedsSetup: Boolean): Boolean;
+var
+  Http: TNetCall;
+  Req: TBytesStream;
+  Body: TJsonObject;
+  Started: TDateTime;
+begin
+  Result := False;
+  Mime := '';
+  Err := '';
+  PlainText := '';
+  NeedsSetup := False;
+  FLastError := '';
+  Started := Now;
+  Body := TJsonObject.Create;
+  try
+    Body.PutStr('text', Text);
+    if Voice <> '' then Body.PutStr('voice', Voice);
+    Req := TextStream(Body.ToJSON);
+  finally
+    Body.Free;
+  end;
+  Http := TNetCall.Create(FToken, 120000);
+  TrackHttp(Http);
+  try
+    Http.Header('Accept', 'audio/*, application/json');
+    Http.Header('Content-Type', 'application/json');
+    try
+      Http.Run('POST', FBaseURL + '/v1/tts', Req, Audio);
+      Mime := Http.MimeType;
+      Result := True;
+      Trace('POST', '/v1/tts', Http.ResponseCode, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EGatewayStatus do
+      begin
+        Err := JsonReadStr(E.Body, 'error', E.Message);
+        PlainText := JsonReadStr(E.Body, 'text', '');
+        NeedsSetup := JsonReadBool(E.Body, 'setup', False);
+        FLastError := Err;
+        Trace('POST', '/v1/tts', E.Code, MilliSecondsBetween(Now, Started), Err);
+      end;
+      on E: Exception do
+      begin
+        Err := E.Message;
+        FLastError := Err;
+        Trace('POST', '/v1/tts', 0, MilliSecondsBetween(Now, Started), Err);
+      end;
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+    Req.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;
   out Text, Err: string): Boolean;
@@ -4780,6 +5629,7 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;
   out Text, Err: string; out NeedsSetup: Boolean): Boolean;
 var
@@ -4830,6 +5680,57 @@ begin
     Resp.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.Transcribe(Audio: TStream; const Mime, Language: string;
+  out Text, Err: string; out NeedsSetup: Boolean): Boolean;
+var
+  Http: TNetCall;
+  Resp: TBytesStream;
+  Path: string;
+  Started: TDateTime;
+begin
+  Result := False;
+  Text := '';
+  Err := '';
+  NeedsSetup := False;
+  FLastError := '';
+  Started := Now;
+  Path := '/v1/stt';
+  if Trim(Language) <> '' then Path := Path + '?language=' + UrlEncode_(Trim(Language));
+  Http := TNetCall.Create(FToken, 300000);
+  TrackHttp(Http);
+  Resp := TBytesStream.Create;
+  try
+    if Mime <> '' then Http.Header('Content-Type', Mime)
+    else Http.Header('Content-Type', 'audio/wav');
+    try
+      Audio.Position := 0;
+      Http.Run('POST', FBaseURL + Path, Audio, Resp);
+      Text := Trim(JsonReadStr(BytesText(Resp.Bytes, Resp.Size), 'text', ''));
+      Result := True;
+      Trace('POST', '/v1/stt', Http.ResponseCode, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EGatewayStatus do
+      begin
+        Err := JsonReadStr(E.Body, 'error', E.Message);
+        NeedsSetup := JsonReadBool(E.Body, 'setup', False);
+        FLastError := Err;
+        Trace('POST', '/v1/stt', E.Code, MilliSecondsBetween(Now, Started), Err);
+      end;
+      on E: Exception do
+      begin
+        Err := E.Message;
+        FLastError := Err;
+        Trace('POST', '/v1/stt', 0, MilliSecondsBetween(Now, Started), Err);
+      end;
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+    Resp.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.Onboarding(out Done, Usable: Boolean): Boolean;
 var
@@ -4853,6 +5754,7 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.AppPageNeedsToken(const Url: string): Boolean;
 var
   Http: TIdHTTP;
@@ -4887,6 +5789,40 @@ begin
     Http.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.AppPageNeedsToken(const Url: string): Boolean;
+var
+  Http: TNetCall;
+  Started: TDateTime;
+  Code: Integer;
+begin
+  Result := False;
+  Code := 0;
+  Started := Now;
+  { no token: the request a window with no token makes }
+  Http := TNetCall.Create('', 10000);
+  TrackHttp(Http);
+  try
+    try
+      Http.Header('Accept', 'text/html');
+      Http.Run('GET', Url, nil, nil);
+      Code := Http.ResponseCode;
+    except
+      on E: EGatewayStatus do
+      begin
+        Code := E.Code;
+        Result := Code = 401;
+      end;
+      on E: Exception do
+        Code := 0;
+    end;
+    Trace('GET', Url, Code, MilliSecondsBetween(Now, Started), '');
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.StateGet(const Project, Key: string;
   out Value: string): Boolean;
@@ -5407,6 +6343,7 @@ begin
   Result := PostChat(SessionTurnBody(Turn), Turn.Session, OnChunk, OnTool, Err);
 end;
 
+{$IFDEF FPC}
 function TPasClawClient.PostChat(const Body, Session: string;
   OnChunk: TChatChunkProc; OnTool: TToolTraceProc; out Err: string): string;
 var
@@ -5463,6 +6400,56 @@ begin
     Sink.Free;
   end;
 end;
+{$ELSE}
+function TPasClawClient.PostChat(const Body, Session: string;
+  OnChunk: TChatChunkProc; OnTool: TToolTraceProc; out Err: string): string;
+var
+  Started: TDateTime;
+  Code: Integer;
+  Http: TNetCall;
+  Req: TBytesStream;
+  Sink: TSSEStream;
+begin
+  Result := '';
+  Err := '';
+  FLastError := '';
+  Sink := TSSEStream.Create(OnChunk, OnTool);
+  Req  := nil;
+  Started := Now;
+  { no read timeout and registered, for the reasons on the Indy version }
+  Http := TNetCall.Create(FToken, 0);
+  TrackHttp(Http);
+  try
+    Http.Header('Accept', 'text/event-stream');
+    Http.Header('Content-Type', 'application/json');
+    if Session <> '' then
+      Http.Header('X-PasClaw-Session', Session);
+    Http.Stopped := function: Boolean begin Result := Sink.Aborted end;
+    Req := TextStream(Body);
+    try
+      Http.Run('POST', FBaseURL + '/v1/chat/completions', Req, Sink, True);
+    except
+      on E: EAbort do
+        { caller stopped the stream -- keep what arrived }
+        ;
+      on E: EGatewayStatus do
+        Err := JsonReadStr(E.Body, 'error', E.Message);
+      on E: Exception do
+        Err := E.Message;
+    end;
+    FLastError := Err;
+    Result := Sink.Text;
+    if Err = '' then Code := 200 else Code := 0;
+    Trace('POST', '/v1/chat/completions', Code,
+          MilliSecondsBetween(Now, Started), Err);
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+    Req.Free;
+    Sink.Free;
+  end;
+end;
+{$ENDIF}
 
 function SessionTurnBody(const Turn: TSessionTurn): string;
 var
