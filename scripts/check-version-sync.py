@@ -34,6 +34,17 @@ upgrade comparisons, most inventory tooling. The string FileVersion can
 say one thing while the fixed block says another. The commit that added
 this lint had to change Release from 0 to 3 and still would have passed
 without this check (Codex P2 on PR #599).
+
+The native clients are checked too: studio/PasclawStudio.dproj and
+desktop/PasclawDesktop.dproj. They ship in the same release under the same
+version, and their exes said 1.0.0.0 in v0.1.7 because nothing bumped
+them. These two keep the version the way current RAD Studio writes it, as
+MSBuild properties in the Win32 and Win64 groups: VerInfo_MajorVer /
+VerInfo_MinorVer / VerInfo_Release (the fixed block) and the FileVersion=
+and ProductVersion= entries of VerInfo_Keys (the strings). Every
+occurrence has to agree, so one platform cannot be bumped without the
+other. Only the Windows keys are looked at; the Android versionName and
+the Apple CFBundleVersion entries in the same files are left alone.
 """
 import re
 import subprocess
@@ -43,6 +54,7 @@ CONFIG = 'src/pkg/config/PasClaw.Config.pas'
 DPROJ = 'src/pasclaw/PasClaw.dproj'
 ISS = 'installer/pasclaw.iss'
 ISS_DOC = 'installer/README.md'
+CLIENT_DPROJS = ['studio/PasclawStudio.dproj', 'desktop/PasclawDesktop.dproj']
 
 
 def parts(v):
@@ -58,6 +70,42 @@ def parts(v):
 def read(path, pattern):
     m = re.search(pattern, open(path).read())
     return m.group(1) if m else None
+
+
+def check_client_dproj(path, want, fallback, problems):
+    """A FireMonkey client's Windows version info must be `want` (x.y.z)."""
+    try:
+        text = open(path).read()
+    except OSError as e:
+        problems.append(f"{path}: cannot read ({e.strerror})")
+        return
+    for key in ('FileVersion', 'ProductVersion'):
+        # ";FileVersion=0.1.7.0;" inside a Windows VerInfo_Keys list.
+        found = re.findall(r'[>;]%s=([\d.]+);' % key, text)
+        if len(found) < 2:
+            problems.append(
+                f"{path}: expected {key}= in the Win32 and the Win64 "
+                f"VerInfo_Keys, found {len(found)}")
+        for got in found:
+            if '.'.join(str(n) for n in parts(got)[0]) != want:
+                problems.append(
+                    f"{path}: {key} is {got}, but VersionFallback is "
+                    f"{fallback}")
+    w = [int(x) for x in want.split('.')]
+    for prop, n in (('VerInfo_MajorVer', w[0]), ('VerInfo_MinorVer', w[1]),
+                    ('VerInfo_Release', w[2])):
+        found = re.findall(r'<%s>(\d+)</%s>' % (prop, prop), text)
+        if len(found) < 2:
+            problems.append(
+                f"{path}: expected {prop} in the Win32 and the Win64 "
+                f"group, found {len(found)} -- without it MSBuild writes "
+                f"1.0.0 into the exe's VS_FIXEDFILEINFO")
+        for got in found:
+            if int(got) != n:
+                problems.append(
+                    f"{path}: {prop} is {got}, but VersionFallback is "
+                    f"{fallback} -- the exe's VS_FIXEDFILEINFO would "
+                    f"report the stale one")
 
 
 def main():
@@ -109,6 +157,9 @@ def main():
                 f"{'.'.join(str(x) for x in got3)}, but FileVersion is "
                 f"{fileversion} -- Delphi writes the structured four into "
                 f"VS_FIXEDFILEINFO, so the binary would report the stale one")
+
+    for path in CLIENT_DPROJS:
+        check_client_dproj(path, want, fallback, problems)
 
     try:
         tag = subprocess.run(['git', 'describe', '--tags', '--abbrev=0'],
