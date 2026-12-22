@@ -234,6 +234,10 @@ type
   TSessionRow = record
     Id, Title, Model, Provider: string;
     Updated: Int64;
+    { When it was pinned to the top of the chat lists (unix seconds); 0
+      when it is not. Lists show the pinned ones first, newest pin first:
+      see PinnedFirst. }
+    Pinned: Int64;
   end;
   TSessionRows = array of TSessionRow;
 
@@ -846,6 +850,10 @@ type
     { POST /v1/sessions. Returns the new id, '' on failure. }
     function CreateSession(const Title: string = ''): string;
     function DeleteSession(const Id: string): Boolean;
+    (* PUT /v1/sessions/<id>/pin. Pins the chat to the top of every
+       client's list, or takes the pin off. False when the gateway said
+       no (no such session). *)
+    function PinSession(const Id: string; Pinned: Boolean): Boolean;
 
     { ---- chat ---- }
     (* Stream one turn through /v1/chat/completions. History is a JSON array
@@ -1045,6 +1053,10 @@ function AskSummary(const Tool, Resource, ArgsJSON: string): string;
 
 { The body of a session turn: the one new message, stream, session_context,
   and the title, system and mode when set. }
+{ A session list with the pinned ones first, newest pin first, and the
+  rest in the order given (the gateway's: newest first). What every chat
+  list shows. }
+function PinnedFirst(const Rows: TSessionRows): TSessionRows;
 function SessionTurnBody(const Turn: TSessionTurn): string;
 
 (* A piece of a chat stream through the reader PostChat uses, for a test:
@@ -2878,7 +2890,8 @@ begin
       Result[N].Title    := Item.GetStr('title', '');
       Result[N].Model    := Item.GetStr('model', '');
       Result[N].Provider := Item.GetStr('provider', '');
-      Result[N].Updated  := Item.GetInt('updated', 0);
+      Result[N].Updated  := Item.GetInt('updated_at', Item.GetInt('updated', 0));
+      Result[N].Pinned   := Item.GetInt('pinned_at', 0);
       if Result[N].Id <> '' then Inc(N);
     end;
     SetLength(Result, N);
@@ -6503,6 +6516,47 @@ begin
   except
     Result := False;
   end;
+end;
+
+function TPasClawClient.PinSession(const Id: string; Pinned: Boolean): Boolean;
+begin
+  Result := True;
+  try
+    if Pinned then
+      Request('PUT', '/v1/sessions/' + Id + '/pin', '{"pinned":true}')
+    else
+      Request('PUT', '/v1/sessions/' + Id + '/pin', '{"pinned":false}');
+  except
+    Result := False;
+  end;
+end;
+
+function PinnedFirst(const Rows: TSessionRows): TSessionRows;
+var
+  I, J, N: Integer;
+  Tmp: TSessionRow;
+begin
+  SetLength(Result, Length(Rows));
+  N := 0;
+  for I := 0 to High(Rows) do
+    if Rows[I].Pinned > 0 then
+    begin
+      Result[N] := Rows[I];
+      { newest pin first; a tie keeps the gateway's order }
+      J := N;
+      while (J > 0) and (Result[J - 1].Pinned < Result[J].Pinned) do
+      begin
+        Tmp := Result[J - 1]; Result[J - 1] := Result[J]; Result[J] := Tmp;
+        Dec(J);
+      end;
+      Inc(N);
+    end;
+  for I := 0 to High(Rows) do
+    if Rows[I].Pinned <= 0 then
+    begin
+      Result[N] := Rows[I];
+      Inc(N);
+    end;
 end;
 
 { ---- chat ---- }

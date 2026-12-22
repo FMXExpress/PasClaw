@@ -5810,6 +5810,101 @@ object TStyleContainer
     end
   end
   object TLayout
+    StyleName = 'pintoolbutton'
+    DesignVisible = False
+    Height = 24.000000000000000000
+    Width = 34.000000000000000000
+    object TRectangle
+      StyleName = 'tintwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+    end
+    object TRectangle
+      StyleName = 'hoverwash'
+      Align = Contents
+      Fill.Color = claBlack
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Kind = None
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.150000005960464500
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 0.100000001490116100
+        Trigger = 'IsMouseOver=true'
+        TriggerInverse = 'IsMouseOver=false'
+      end
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.100000001490116100
+        StopValue = 0.200000002980232200
+        Trigger = 'IsPressed=true'
+        TriggerInverse = 'IsPressed=false'
+      end
+    end
+    object TRectangle
+      StyleName = 'focusring'
+      Align = Contents
+      Fill.Kind = None
+      HitTest = False
+      Locked = True
+      Opacity = 0.000000000000000000
+      Stroke.Color = xFF2563EB
+      Stroke.Thickness = 1.500000000000000000
+      XRadius = 6.000000000000000000
+      YRadius = 6.000000000000000000
+      object TFloatAnimation
+        Duration = 0.100000001490116100
+        PropertyName = 'Opacity'
+        StartValue = 0.000000000000000000
+        StopValue = 1.000000000000000000
+        Trigger = 'IsFocused=true'
+        TriggerInverse = 'IsFocused=false'
+      end
+    end
+    object TPath
+      StyleName = 'icon'
+      Align = Center
+      Fill.Color = xFF4A5160
+      Fill.Kind = Solid
+      HitTest = False
+      Locked = True
+      Stroke.Kind = None
+      WrapMode = Fit
+      Height = 16.000000000000000000
+      Width = 16.000000000000000000
+      Data.Path = {
+        2E00000000000000D0AA3C3E5CEA1F3F010000000000B03E23AAB43E01000000
+        0000B03E0000403E010000000000A43EB891393E0100000024379B3E0000283E
+        010000000000983E0000103E0100000024379B3E0000F03D010000000000A43E
+        8FDCCC3D010000000000B03E0000C03D010000000000283F0000C03D01000000
+        00002E3F8FDCCC3D010000006E64323F0000F03D010000000000343F0000103E
+        010000006E64323F0000283E0100000000002E3FB891393E010000000000283F
+        0000403E010000000000283F23AAB43E010000004CD5503F5CEA1F3F01000000
+        00000C3F5CEA1F3F0100000000000C3F00005C3F010000006E640A3F0000623F
+        010000000000063F6E64663F010000000000003F0000683F010000000000F43E
+        6E64663F010000002437EB3E0000623F010000000000E83E00005C3F01000000
+        0000E83E5CEA1F3F01000000D0AA3C3E5CEA1F3F0000000098AAB13EA415083F
+        01000000765EFF3EA415083F010000000000003F0000083F01000000C550003F
+        A415083F01000000B42A273FA415083F010000000000103F43BCC13E01000000
+        0000103F0000403E010000000000E03E0000403E010000000000E03E43BCC13E
+        0100000098AAB13EA415083F0000000000000000000000000100000000000000
+        0000000001000000000000000000000001000000000000000000000000000000
+        0000803F0000803F010000000000803F0000803F010000000000803F0000803F
+        010000000000803F0000803F}
+    end
+  end
+  object TLayout
     StyleName = 'playtoolbutton'
     DesignVisible = False
     Height = 24.000000000000000000

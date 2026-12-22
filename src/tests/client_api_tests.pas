@@ -588,6 +588,7 @@ var
   PG: TPageRows;
   Cur, Cnt: Integer;
   Sess: TSessionRows;
+  PinA, PinB, PinC: string;
   Raw: TBytes;
   Total: Int64;
   Tracer: TTracer;
@@ -1356,6 +1357,36 @@ begin
       returns a list rather than throwing. }
     Sess := C.Sessions;
     ExpectTrue(Length(Sess) >= 0, 'sessions list');
+
+    (* A pin: PUT /v1/sessions/<id>/pin through PinSession, read back as
+       Pinned on the row; PinnedFirst lists it above a newer chat, and the
+       later of two pins first. *)
+    PinA := C.CreateSession('pin me first');
+    PinB := C.CreateSession('pin me second');
+    PinC := C.CreateSession('never pinned, newest');
+    ExpectTrue((PinA <> '') and (PinB <> '') and (PinC <> ''), 'three sessions made');
+    ExpectTrue(C.PinSession(PinA, True), 'pin A');
+    Sleep(1100);                       { pinned_at is in seconds }
+    ExpectTrue(C.PinSession(PinB, True), 'pin B');
+    ExpectTrue(not C.PinSession('20260101T000000-nosuch00', True), 'no such session: False');
+    Sess := C.Sessions;
+    for I := 0 to High(Sess) do
+    begin
+      if Sess[I].Id = PinA then ExpectTrue(Sess[I].Pinned > 0, 'A reads back pinned');
+      if Sess[I].Id = PinC then ExpectTrue(Sess[I].Pinned = 0, 'C reads back unpinned');
+      if (Sess[I].Id = PinA) or (Sess[I].Id = PinC) then
+        ExpectTrue(Sess[I].Updated > 0, 'updated_at is read');
+    end;
+    Sess := PinnedFirst(Sess);
+    ExpectTrue(Length(Sess) >= 3, 'the three are listed');
+    ExpectStr(Sess[0].Id, PinB, 'the later pin is first');
+    ExpectStr(Sess[1].Id, PinA, 'the earlier pin second');
+    ExpectTrue(Sess[2].Pinned = 0, 'then the unpinned ones');
+    ExpectTrue(C.PinSession(PinB, False), 'unpin B');
+    Sess := PinnedFirst(C.Sessions);
+    ExpectStr(Sess[0].Id, PinA, 'after the unpin A leads');
+    ExpectTrue(Sess[1].Pinned = 0, 'and is the only pinned one');
+    C.DeleteSession(PinA); C.DeleteSession(PinB); C.DeleteSession(PinC);
 
     { ----------------------------------------------------- raw bytes --- }
     (* The hex viewer's feed. A text file is bytes too, so this is testable
