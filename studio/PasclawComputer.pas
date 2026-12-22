@@ -63,6 +63,7 @@ type
     procedure HideAsk; override;
     procedure Busy(Active: Boolean; const Doing: string); override;
     procedure State(const Text: string; Connected: Boolean); override;
+    function PersonKeyAgeMs: Int64; override;
   end;
 
 implementation
@@ -76,6 +77,8 @@ const
   STRIP_W = 760;
   STRIP_H_WORK = 40;
   STRIP_H_ASK = 104;
+  STRIP_H_ASK_MAX = 320;  { a batch's question lists its steps }
+  ASK_FOOT = 46;          { the buttons' row, under the question }
   BORDER = 3;
   TIMER_ID = 1;
   LINGER_MS = 15000;     { the strip stays this long after the last request }
@@ -105,6 +108,7 @@ type
     FHideAt: Cardinal;
     FEscDown: Boolean;
     FLastEsc: Cardinal;
+    FAskH: Integer;       { the strip's height while it asks: by the question's length }
     FButtons: array[0..2] of TRect;
     procedure Paint;
     procedure Place;
@@ -142,6 +146,15 @@ var
   GHook: HHOOK = 0;
   GHookWnd: HWND = 0;
   GHookEscDown: Boolean = False;
+  (* When the PERSON last pressed a key, as the hook saw it (GetTickCount;
+     0 = not yet): a key the agent sent carries the "injected" flag and is
+     not counted. Written by the hook, read by the worker thread
+     (TStudioComputer.PersonKeyAgeMs) for the takeover rule. *)
+  GPersonKeyTick: Cardinal = 0;
+  GPersonKeySeen: Boolean = False;
+
+const
+  LLKHF_INJECTED_ANY = $10 or $02;   { LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED }
 
 function StripKeyProc(Code: Integer; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
 var
@@ -153,6 +166,12 @@ begin
   if (Code = HC_ACTION) and (GHookWnd <> 0) then
   begin
     K := PStripKbdHook(LParam);
+    if ((WParam = WM_KEYDOWN) or (WParam = WM_SYSKEYDOWN)) and
+       ((K.flags and LLKHF_INJECTED_ANY) = 0) then
+    begin
+      GPersonKeyTick := GetTickCount;
+      GPersonKeySeen := True;
+    end;
     if K.vkCode = VK_ESCAPE then
       case WParam of
         WM_KEYDOWN, WM_SYSKEYDOWN:
@@ -174,6 +193,7 @@ begin
   begin
     GHookWnd := FWnd;
     GHookEscDown := False;
+    GPersonKeySeen := False;
     GHook := SetWindowsHookEx(WH_KEYBOARD_LL, @StripKeyProc, HInstance, 0);
     if GHook = 0 then GHookWnd := 0;
   end
@@ -246,7 +266,13 @@ begin
     Exit;
   end;
   Hook(True);
-  if FMode = smAsking then H := STRIP_H_ASK else H := STRIP_H_WORK;
+  if FMode = smAsking then
+  begin
+    H := FAskH;
+    if H < STRIP_H_ASK then H := STRIP_H_ASK;
+  end
+  else
+    H := STRIP_H_WORK;
   if not SystemParametersInfo(SPI_GETWORKAREA, 0, @Work, 0) then
     Work := Rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
   X := Work.Left + ((Work.Right - Work.Left) - STRIP_W) div 2;
@@ -281,8 +307,31 @@ begin
 end;
 
 procedure TComputerStrip.Ask(const Question: string);
+var
+  DC: HDC;
+  R: TRect;
+  Old: HGDIOBJ;
 begin
   FQuestion := Question;
+  (* A batch's question lists every step: the strip grows to show all of
+     it (up to STRIP_H_ASK_MAX; past that it ends in an ellipsis), so the
+     person sees the whole sequence they are saying yes to. *)
+  FAskH := STRIP_H_ASK;
+  if FWnd <> 0 then
+  begin
+    DC := GetDC(FWnd);
+    if DC <> 0 then
+    begin
+      Old := SelectObject(DC, FBold);
+      R := Rect(0, 0, STRIP_W - 2 * BORDER - 24, 0);
+      DrawText(DC, PChar(FQuestion), -1, R, DT_CALCRECT or DT_LEFT or DT_WORDBREAK);
+      SelectObject(DC, Old);
+      ReleaseDC(FWnd, DC);
+      FAskH := (R.Bottom - R.Top) + 8 + ASK_FOOT + 2 * BORDER;
+      if FAskH < STRIP_H_ASK then FAskH := STRIP_H_ASK;
+      if FAskH > STRIP_H_ASK_MAX then FAskH := STRIP_H_ASK_MAX;
+    end;
+  end;
   FMode := smAsking;
   Place;
   { the question wants to be seen: a short beep, as a message box does }
@@ -389,7 +438,7 @@ begin
       smAsking:
         begin
           TextR.Top := Inner.Top + 8;
-          TextR.Bottom := Inner.Top + 52;
+          TextR.Bottom := Inner.Bottom - ASK_FOOT;
           SelectObject(DC, FBold);
           DrawText(DC, PChar(FQuestion), -1, TextR, DT_LEFT or DT_WORDBREAK or DT_END_ELLIPSIS);
           SelectObject(DC, FFont);
@@ -603,6 +652,17 @@ begin
     begin
       if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).Busy(Active, Doing);
     end);
+  {$ENDIF}
+end;
+
+function TStudioComputer.PersonKeyAgeMs: Int64;
+begin
+  Result := -1;
+  {$IFDEF MSWINDOWS}
+  { only while the hook is in (the strip shows): otherwise nothing is known }
+  if GHook = 0 then Exit;
+  if GPersonKeySeen then Result := Int64(Cardinal(GetTickCount - GPersonKeyTick))
+  else Result := High(Int64);    { watching, and no key yet }
   {$ENDIF}
 end;
 

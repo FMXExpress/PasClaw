@@ -282,10 +282,13 @@ edge=bottom
 expanded=0
 ```
 
-**With computer use.** The bar's window is titled `PasClaw mini bar`
-(`STUDIO_MINI_BAR_TITLE` in `PasClaw.ComputerUse.Act`), so the agent's floor
-refuses a click, typing or a key in it, as for Studio's other windows
-(`make test-computer-use` checks it). While the red "PasClaw is using this
+**With computer use.** The bar is a window of Studio's own process, so the
+agent's floor refuses a click, typing or a key in it, as for Studio's other
+windows: whose a window is goes by the process that made it
+([Computer use](./computer-use.md#the-hard-floors)). It is also titled
+`PasClaw mini bar` (`STUDIO_MINI_BAR_TITLE` in `PasClaw.ComputerUse.Act`),
+which is what refuses it where a window's process cannot be told
+(`make test-computer-use` checks both). While the red "PasClaw is using this
 computer" strip shows, the bar moves up out of its way (Windows), and goes
 back when the strip has gone.
 
@@ -604,7 +607,9 @@ fields. Now it has all 195.
 | Tools & sandbox | Computer use | `computer_use.enabled` | schema (bool) |
 | Tools & sandbox | Computer use | `computer_use.control` | schema (bool) |
 | Tools & sandbox | Computer use | `computer_use.quiet_ms` | schema (num) |
+| Tools & sandbox | Computer use | `computer_use.takeover_px` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.max_image_edge` | schema (num) |
+| Tools & sandbox | Computer use | `computer_use.keep_images` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.attach_images` | schema (bool) |
 | Tools & sandbox | Web | `web_fetch_enabled` | schema (bool) |
 | Tools & sandbox | Web | `web_search.provider` | schema (select) |

@@ -60,6 +60,11 @@ type
     procedure Busy(Active: Boolean; const Doing: string); virtual;
     { The connection, for the Settings page. }
     procedure State(const Text: string; Connected: Boolean); virtual;
+    (* How long ago, in milliseconds, the PERSON last pressed a key (not
+       a key the agent sent); -1 when the host cannot tell. With it, a
+       pointer that moved at all while the agent works is a takeover, not
+       only one that moved past the deadzone. *)
+    function PersonKeyAgeMs: Int64; virtual;
   end;
 
   TComputerClient = class
@@ -125,6 +130,11 @@ end;
 
 procedure TComputerHost.State(const Text: string; Connected: Boolean);
 begin
+end;
+
+function TComputerHost.PersonKeyAgeMs: Int64;
+begin
+  Result := -1;
 end;
 
 function ThisComputerName: string;
@@ -334,7 +344,34 @@ type
     function Allow(const Req: TCURequest; const What: string;
       out Asked: Boolean; out Refusal: string): Boolean; override;
     procedure Injecting(On: Boolean); override;
+    function Stopped(out Why: string): Boolean; override;
+    function PersonInputSince(AgoMs: Int64): Boolean; override;
   end;
+
+const
+  EscEscSaid = 'Stopped: the person at this computer pressed Esc twice to stop the ' +
+               'agent. Do not try again in this turn; ask them.';
+
+(* Esc Esc, looked at between the steps of a batch and while a wait runs:
+   the turn gets nothing more from this computer, at once. *)
+function TClientAsker.Stopped(out Why: string): Boolean;
+begin
+  Owner.FLock.Acquire;
+  try
+    Result := (Run <> '') and (Owner.FStoppedRun = Run);
+  finally
+    Owner.FLock.Release;
+  end;
+  if Result then Why := EscEscSaid else Why := '';
+end;
+
+function TClientAsker.PersonInputSince(AgoMs: Int64): Boolean;
+var
+  Age: Int64;
+begin
+  Age := Owner.FHost.PersonKeyAgeMs;
+  Result := (Age >= 0) and (Age <= AgoMs);
+end;
 
 procedure TClientAsker.Injecting(On: Boolean);
 begin
@@ -372,13 +409,16 @@ begin
   end;
   if Stopped then
   begin
-    Refusal := 'Stopped: the person at this computer pressed Esc twice to stop the ' +
-               'agent. Do not try again in this turn; ask them.';
+    Refusal := EscEscSaid;
     Exit(False);
   end;
   if Result then Exit;
   if Req.Verb = cvCapture then
     Question := 'PasClaw wants to take a screenshot of ' + What + ' and send it to the model.'
+  else if Req.Verb = cvRead then
+    Question := 'PasClaw wants to ' + What + ' on this computer, and send that text to the model.'
+  else if Req.Verb = cvWait then
+    Question := 'PasClaw wants to ' + What + ' on this computer. Nothing of it is sent anywhere.'
   else
     Question := 'PasClaw wants to ' + What + ' on this computer.';
   Owner.FAnswered.ResetEvent;
@@ -396,8 +436,7 @@ begin
   Asked := True;
   if Stopped then
   begin
-    Refusal := 'Stopped: the person at this computer pressed Esc twice to stop the ' +
-               'agent. Do not try again in this turn; ask them.';
+    Refusal := EscEscSaid;
     Exit(False);
   end;
   if Got <> wrSignaled then
@@ -628,6 +667,7 @@ var
   Asker: TClientAsker;
   Stopped: Boolean;
   B: TScreenBackend;
+  Req: TCURequest;
 begin
   O := TJsonObject.Parse(Raw);
   if O = nil then Exit;
@@ -652,11 +692,15 @@ begin
     FLock.Release;
   end;
   if Stopped then
-    Body := RefusalJSON('Stopped: the person at this computer pressed Esc twice to stop ' +
-      'the agent. Do not try again in this turn; ask them.')
+    Body := RefusalJSON(EscEscSaid)
   else if not CUVerbOf(Verb, V) then
     Body := '{"ok":false,"error":"this computer does not know how to ' + JsonEscape(Verb) + '"}'
-  else if (FLevel <> clAct) and not (V in [cvCapture, cvWindows]) then
+  (* Look only: whatever the gateway sends, nothing that moves the pointer
+     or presses a key -- a batch counts by its steps. A request that
+     cannot be read does nothing either: CUPerformJSON answers it as an
+     error. *)
+  else if (FLevel <> clAct) and CURequestFromJSON(Verb, Tool, Args, Req, Err) and
+          CURequestActs(Req) then
     Body := RefusalJSON('Refused: this computer lets PasClaw look only. Moving the ' +
       'pointer, clicking, typing and pressing keys need the person here to turn on ' +
       '"use the mouse and keyboard" in PasClaw Studio.')
@@ -669,6 +713,9 @@ begin
       cvWindows: Doing := 'listing the windows';
       cvType:    Doing := 'typing';
       cvKey:     Doing := 'pressing keys';
+      cvWait:    Doing := 'waiting for the screen';
+      cvRead:    Doing := 'reading a window';
+      cvBatch:   Doing := 'doing several steps';
     else
       Doing := 'using the mouse';
     end;

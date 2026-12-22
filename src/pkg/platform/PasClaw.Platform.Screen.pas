@@ -18,7 +18,10 @@
              missing program is named in the error. A Wayland session is
              refused: xdotool cannot drive one.
     Windows  the Win32 API: SendInput, GetCursorPos / SetCursorPos, BitBlt
-             and GetDIBits into the PNG writer below, EnumWindows.
+             and GetDIBits into the PNG writer below, EnumWindows;
+             GetForegroundWindow and GetWindowThreadProcessId for which
+             window is in front and whose it is; UI Automation (COM) for
+             a window's controls as text.
              Built with Delphi for Win64 and run under Wine on an X
              server by `make test-computer-use-win`
              (src/tests/computer_use_win_tests.dpr); it also compiles with
@@ -65,6 +68,29 @@ type
   end;
   TScreenWindowArray = array of TScreenWindow;
 
+  (* Whose window it is, as far as the machine can say: the process that
+     made it. The "PasClaw's own windows" floor goes by this where it is
+     known, not by what the title happens to say
+     (PasClaw.ComputerUse.Act.CUIsOwnWindow). *)
+  TScreenProc = record
+    Known: Boolean;    { the window's process could be told }
+    Own:   Boolean;    { it is THIS process, or a window one of its windows owns }
+    Exe:   string;     { the program's file name: lower case, no directory, no ".exe"; '' unknown }
+  end;
+
+  (* One element of a window as the accessibility layer describes it
+     (ReadUI): a button, a menu item, a status bar's text, a list's row. *)
+  TScreenNode = record
+    Depth: Integer;          { 0 = the element asked for }
+    Role:  string;           { "button", "menuitem", "statusbar", "edit"... }
+    Name:  string;
+    Value: string;           { an edit's text, a combo's choice; never a password's }
+    HasRect: Boolean;
+    Rect:  TScreenRect;      { screen pixels }
+    Disabled, Focused, Password, Checked, Selected: Boolean;
+  end;
+  TScreenNodeArray = array of TScreenNode;
+
   TScreenMod  = (smCtrl, smAlt, smShift, smSuper);
   TScreenMods = set of TScreenMod;
 
@@ -105,7 +131,44 @@ type
     function PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean; virtual; abstract;
     function ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean; virtual; abstract;
     function RaiseWindow(const Id: string; out Err: string): Boolean; virtual; abstract;
+
+    (* ---- what follows has a default, so a backend (or a test's
+       stand-in) that cannot say simply does not ---- *)
+
+    { The window the keyboard goes to: id, title, rectangle. False when
+      this machine cannot say. }
+    function Foreground(out W: TScreenWindow): Boolean; virtual;
+    { One window by its id (as ListWindows gives it). The default looks
+      it up in ListWindows. }
+    function WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean; virtual;
+    { Is window Id the one in front with the keyboard (or the owner of the
+      one that is: a dialog it has up)? stUnknown when unknowable. }
+    function IsForeground(const Id: string): TScreenTri; virtual;
+    { Whose is the window the keyboard goes to / the top-level window
+      under the pointer? Known = False when this machine cannot say. }
+    function FocusProc: TScreenProc; virtual;
+    function UnderPointerProc: TScreenProc; virtual;
+    { Is a key or a mouse button held down right now, by anyone? Asked
+      only while the agent itself presses nothing. stUnknown when
+      unknowable. }
+    function PersonInputNow: TScreenTri; virtual;
+    (* A small picture of Region (the whole screen when Region.W = 0) to
+       compare with the next one: ScreenSampleW x ScreenSampleH pixels,
+       three bytes each. Cheap: no file, no PNG. False with Err where it
+       cannot be had. *)
+    function Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean; virtual;
+    (* The accessibility tree under window WindowId -- or, with AtPoint,
+       under the element at screen pixel X, Y -- as a flat list in reading
+       order, at most MaxDepth deep and MaxNodes long (Truncated says more
+       was there). A password field's value is never read. False with Err
+       where there is no such layer. *)
+    function ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth, MaxNodes: Integer;
+      out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean; virtual;
   end;
+
+const
+  ScreenSampleW = 96;
+  ScreenSampleH = 54;
 
 { The backend for this machine. Owned here; never free it. }
 function ScreenBackend: TScreenBackend;
@@ -133,11 +196,11 @@ implementation
 uses
   {$IFDEF FPC}
     zstream
-    {$IFDEF MSWINDOWS}, Windows{$ENDIF}
+    {$IFDEF MSWINDOWS}, Windows, Variants{$ENDIF}
     {$IFDEF UNIX}, BaseUnix{$ENDIF}
   {$ELSE}
     System.ZLib
-    {$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF}
+    {$IFDEF MSWINDOWS}, Winapi.Windows, System.Variants{$ENDIF}
   {$ENDIF}
   {$IFDEF LINUX}
     , PasClaw.Platform   { RunArgvCapture: a program run from its argv, no shell }
@@ -391,6 +454,71 @@ begin
   end;
 end;
 
+{ ---- what a backend need not have ---- }
+
+function TScreenBackend.Foreground(out W: TScreenWindow): Boolean;
+begin
+  W := Default(TScreenWindow);
+  Result := False;
+end;
+
+function TScreenBackend.WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean;
+var
+  Wins: TScreenWindowArray;
+  i: Integer;
+begin
+  W := Default(TScreenWindow);
+  if not ListWindows(Wins, Err) then Exit(False);
+  for i := 0 to High(Wins) do
+    if Wins[i].Id = Id then
+    begin
+      W := Wins[i];
+      Exit(True);
+    end;
+  Err := 'no window has the id "' + Id + '" (use an id screen_windows listed)';
+  Result := False;
+end;
+
+function TScreenBackend.IsForeground(const Id: string): TScreenTri;
+var
+  W: TScreenWindow;
+begin
+  if not Foreground(W) then Exit(stUnknown);
+  if W.Id = Id then Result := stYes else Result := stNo;
+end;
+
+function TScreenBackend.FocusProc: TScreenProc;
+begin
+  Result := Default(TScreenProc);
+end;
+
+function TScreenBackend.UnderPointerProc: TScreenProc;
+begin
+  Result := Default(TScreenProc);
+end;
+
+function TScreenBackend.PersonInputNow: TScreenTri;
+begin
+  Result := stUnknown;
+end;
+
+function TScreenBackend.Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean;
+begin
+  Frame := nil;
+  Err := 'Watching the screen for changes is not supported on this platform yet.';
+  Result := False;
+end;
+
+function TScreenBackend.ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth,
+  MaxNodes: Integer; out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean;
+begin
+  Nodes := nil;
+  Truncated := False;
+  Err := 'Reading a window''s controls as text is not supported here yet (it needs ' +
+         'Windows UI Automation). Use screen_capture.';
+  Result := False;
+end;
+
 { ---- no backend: macOS, and anything else ---- }
 
 type
@@ -515,6 +643,8 @@ type
     function Run(const Exe: string; const Args: array of string;
       out Output: string): Integer;
     function XDo(const Args: array of string; out Output, Err: string): Boolean;
+    function ActiveId(out Id: string; out FromWM: Boolean): Boolean;
+    function ProcOfWindow(const Id: string): TScreenProc;
   public
     function Name: string; override;
     function Available(out Why: string): Boolean; override;
@@ -533,6 +663,12 @@ type
     function PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean; override;
     function ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean; override;
     function RaiseWindow(const Id: string; out Err: string): Boolean; override;
+    function Foreground(out W: TScreenWindow): Boolean; override;
+    function WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean; override;
+    function IsForeground(const Id: string): TScreenTri; override;
+    function FocusProc: TScreenProc; override;
+    function UnderPointerProc: TScreenProc; override;
+    function Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean; override;
   end;
 
 const
@@ -988,6 +1124,191 @@ begin
     if Result then Err := '' else Err := Err + '; ' + Err2;
   end;
 end;
+
+(* The window with the keyboard: the one the window manager calls active
+   (_NET_ACTIVE_WINDOW, FromWM), or, with no window manager to ask, the
+   one X gives the keys to. *)
+function TX11Screen.ActiveId(out Id: string; out FromWM: Boolean): Boolean;
+var
+  Outp, Err: string;
+begin
+  Id := '';
+  FromWM := XDo(['getactivewindow'], Outp, Err) and AllDigits(Trim(Outp));
+  if FromWM then
+  begin
+    Id := Trim(Outp);
+    Exit(True);
+  end;
+  Result := XDo(['getwindowfocus'], Outp, Err) and AllDigits(Trim(Outp));
+  if Result then Id := Trim(Outp);
+end;
+
+function TX11Screen.WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean;
+var
+  One, Geo: string;
+  P: Integer;
+begin
+  W := Default(TScreenWindow);
+  if not AllDigits(Id) then
+  begin
+    Err := 'not a window id: "' + Id + '" (use an id screen_windows listed)';
+    Exit(False);
+  end;
+  if not XDo(['getwindowname', Id, 'getwindowgeometry', '--shell', Id], One, Err) then
+  begin
+    Err := 'no window has the id ' + Id + ' (use an id screen_windows listed)';
+    Exit(False);
+  end;
+  P := Pos(#10, One);
+  if P = 0 then
+  begin
+    Err := 'xdotool did not describe window ' + Id;
+    Exit(False);
+  end;
+  Geo := Copy(One, P + 1, MaxInt);
+  Result := ShellVar(Geo, 'X', W.Rect.X) and ShellVar(Geo, 'Y', W.Rect.Y) and
+            ShellVar(Geo, 'WIDTH', W.Rect.W) and ShellVar(Geo, 'HEIGHT', W.Rect.H);
+  if not Result then
+  begin
+    Err := 'xdotool did not say where window ' + Id + ' is';
+    Exit;
+  end;
+  W.Id := Id;
+  W.Title := Trim(Copy(One, 1, P - 1));
+end;
+
+function TX11Screen.Foreground(out W: TScreenWindow): Boolean;
+var
+  Id, Err: string;
+  FromWM: Boolean;
+begin
+  W := Default(TScreenWindow);
+  Result := ActiveId(Id, FromWM) and WindowInfo(Id, W, Err);
+end;
+
+function TX11Screen.IsForeground(const Id: string): TScreenTri;
+var
+  Cur: string;
+  FromWM: Boolean;
+begin
+  if not ActiveId(Cur, FromWM) then Exit(stUnknown);
+  if StrToInt64Def(Cur, -1) = StrToInt64Def(Id, -2) then Exit(stYes);
+  { with no window manager the keys may go to a window INSIDE the one
+    named, which has another id: not a no }
+  if FromWM then Result := stNo else Result := stUnknown;
+end;
+
+(* The process a window says it belongs to (_NET_WM_PID), and its program.
+   A window that does not say -- or a process that cannot be looked at --
+   is not Known, and the caller goes by the title as before. *)
+function TX11Screen.ProcOfWindow(const Id: string): TScreenProc;
+var
+  Outp, Err: string;
+  Pid: Integer;
+  {$IFDEF FPC}
+  Link: string;
+  {$ENDIF}
+begin
+  Result := Default(TScreenProc);
+  if not AllDigits(Id) then Exit;
+  if not XDo(['getwindowpid', Id], Outp, Err) then Exit;
+  if (not TryStrToInt(Trim(Outp), Pid)) or (Pid <= 0) then Exit;
+  Result.Known := True;
+  Result.Own := Cardinal(Pid) = Cardinal(GetProcessID);
+  {$IFDEF FPC}
+  Link := string(fpReadLink('/proc/' + IntToStr(Pid) + '/exe'));
+  Result.Exe := LowerCase(ExtractFileName(Link));
+  {$ENDIF}
+  { a program that was replaced on disk while it runs }
+  if Pos(' (deleted)', Result.Exe) > 0 then
+    Result.Exe := Copy(Result.Exe, 1, Pos(' (deleted)', Result.Exe) - 1);
+end;
+
+function TX11Screen.FocusProc: TScreenProc;
+var
+  Id: string;
+  FromWM: Boolean;
+begin
+  Result := Default(TScreenProc);
+  if ActiveId(Id, FromWM) then Result := ProcOfWindow(Id);
+end;
+
+function TX11Screen.UnderPointerProc: TScreenProc;
+var
+  Outp, Err: string;
+  Id: Integer;
+begin
+  Result := Default(TScreenProc);
+  if not XDo(['getmouselocation', '--shell'], Outp, Err) then Exit;
+  { WINDOW=0 (no window manager): TitleUnderPointer names every window
+    there, and none of them is singled out to ask about }
+  if ShellVar(Outp, 'WINDOW', Id) and (Id > 0) then
+    Result := ProcOfWindow(IntToStr(Id));
+end;
+
+var
+  GSampleSeq: Integer = 0;
+
+function TX11Screen.Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean;
+var
+  Exe, Outp, Tmp: string;
+  L: TStringList;
+  Code: Integer;
+  F: TFileStream;
+begin
+  Frame := nil;
+  Err := '';
+  Result := False;
+  Exe := Tool('import');
+  if Exe = '' then
+  begin
+    Err := 'Watching the screen for changes needs import (ImageMagick), which is not installed (not on PATH).';
+    Exit;
+  end;
+  Inc(GSampleSeq);
+  Tmp := IncludeTrailingPathDelimiter(GetTempDir) +
+         Format('pasclaw-sample-%d-%d.rgb', [Integer(GetProcessID), GSampleSeq]);
+  L := TStringList.Create;
+  try
+    L.Add('-silent');
+    L.Add('-window'); L.Add('root');
+    if Region.W > 0 then
+    begin
+      L.Add('-crop');
+      L.Add(Format('%dx%d+%d+%d', [Region.W, Region.H, Region.X, Region.Y]));
+      L.Add('+repage');
+    end;
+    L.Add('-resize'); L.Add(Format('%dx%d!', [ScreenSampleW, ScreenSampleH]));
+    L.Add('-depth'); L.Add('8');
+    L.Add('rgb:' + Tmp);
+    Code := RunArgvCapture(Exe, L, '', Outp, X11RunMs);
+    if (Code <> 0) or not FileExists(Tmp) then
+    begin
+      Err := Format('import failed (exit %d): %s', [Code, Trim(Outp)]);
+      Exit;
+    end;
+    try
+      F := TFileStream.Create(Tmp, fmOpenRead or fmShareDenyNone);
+      try
+        if F.Size = ScreenSampleW * ScreenSampleH * 3 then
+        begin
+          SetLength(Frame, F.Size);
+          F.ReadBuffer(Frame[0], F.Size);
+          Result := True;
+        end
+        else
+          Err := 'import wrote a sample of the wrong size';
+      finally
+        F.Free;
+      end;
+    except
+      on E: Exception do Err := 'could not read the sample: ' + E.Message;
+    end;
+  finally
+    L.Free;
+    SysUtils.DeleteFile(Tmp);
+  end;
+end;
 {$ENDIF LINUX}
 
 {$IFDEF MSWINDOWS}
@@ -1067,6 +1388,113 @@ function CU_MapVirtualKeyW(uCode, uMapType: Cardinal): Cardinal; stdcall;
   external 'user32.dll' name 'MapVirtualKeyW';
 function CU_GetWindowTextW(Wnd: HWND; Buf: PWideChar; MaxCount: Integer): Integer; stdcall;
   external 'user32.dll' name 'GetWindowTextW';
+{ declared here, not taken from the compilers' own Windows units, which
+  give several of these different names and parameter types }
+function CU_GetWindowThreadProcessId(Wnd: HWND; Pid: Pointer): Cardinal; stdcall;
+  external 'user32.dll' name 'GetWindowThreadProcessId';
+function CU_AttachThreadInput(idAttach, idAttachTo: Cardinal; fAttach: LongBool): LongBool; stdcall;
+  external 'user32.dll' name 'AttachThreadInput';
+function CU_GetWindow(Wnd: HWND; Cmd: Cardinal): HWND; stdcall;
+  external 'user32.dll' name 'GetWindow';
+function CU_BringWindowToTop(Wnd: HWND): LongBool; stdcall;
+  external 'user32.dll' name 'BringWindowToTop';
+function CU_GetAsyncKeyState(vKey: Integer): SmallInt; stdcall;
+  external 'user32.dll' name 'GetAsyncKeyState';
+function CU_GetCurrentThreadId: Cardinal; stdcall;
+  external 'kernel32.dll' name 'GetCurrentThreadId';
+function CU_GetCurrentProcessId: Cardinal; stdcall;
+  external 'kernel32.dll' name 'GetCurrentProcessId';
+function CU_OpenProcess(Access: Cardinal; Inherit: LongBool; Pid: Cardinal): THandle; stdcall;
+  external 'kernel32.dll' name 'OpenProcess';
+function CU_GetTickCount: Cardinal; stdcall;
+  external 'kernel32.dll' name 'GetTickCount';
+function CU_CoInitializeEx(Reserved: Pointer; CoInit: Cardinal): HRESULT; stdcall;
+  external 'ole32.dll' name 'CoInitializeEx';
+procedure CU_CoUninitialize; stdcall;
+  external 'ole32.dll' name 'CoUninitialize';
+function CU_CoCreateInstance(const ClsId: TGUID; Outer: Pointer; ClsContext: Cardinal;
+  const IId: TGUID; out Obj): HRESULT; stdcall;
+  external 'ole32.dll' name 'CoCreateInstance';
+
+const
+  CU_GW_OWNER       = 4;
+  CU_GA_ROOT        = 2;
+  CU_PROCESS_QUERY_LIMITED = $1000;
+  CU_DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+
+(* ---- UI Automation (screen_read), the client side, as far as this unit
+   uses it. Each interface is declared only up to the last method called:
+   the methods are in the order of UIAutomationClient.h, which is what
+   the calls go by. ---- *)
+type
+  ICUElement = interface(IUnknown)
+    ['{D22108AA-8AC5-49A5-837B-37BBB3D7591E}']
+    function SetFocus: HRESULT; stdcall;
+    function GetRuntimeId(out RuntimeId: Pointer): HRESULT; stdcall;
+    function FindFirst(Scope: Integer; Condition: IUnknown; out Found: ICUElement): HRESULT; stdcall;
+    function FindAll(Scope: Integer; Condition: IUnknown; out Found: IUnknown): HRESULT; stdcall;
+    function FindFirstBuildCache(Scope: Integer; Condition, CacheRequest: IUnknown;
+      out Found: ICUElement): HRESULT; stdcall;
+    function FindAllBuildCache(Scope: Integer; Condition, CacheRequest: IUnknown;
+      out Found: IUnknown): HRESULT; stdcall;
+    function BuildUpdatedCache(CacheRequest: IUnknown; out Updated: ICUElement): HRESULT; stdcall;
+    function GetCurrentPropertyValue(PropertyId: Integer; out Value: OleVariant): HRESULT; stdcall;
+  end;
+
+  ICUWalker = interface(IUnknown)
+    ['{4042C624-389C-4AFC-A630-9DF854A541FC}']
+    function GetParentElement(Element: ICUElement; out Parent: ICUElement): HRESULT; stdcall;
+    function GetFirstChildElement(Element: ICUElement; out First: ICUElement): HRESULT; stdcall;
+    function GetLastChildElement(Element: ICUElement; out Last: ICUElement): HRESULT; stdcall;
+    function GetNextSiblingElement(Element: ICUElement; out Next: ICUElement): HRESULT; stdcall;
+  end;
+
+  ICUAutomation = interface(IUnknown)
+    ['{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}']
+    function CompareElements(El1, El2: ICUElement; out AreSame: LongBool): HRESULT; stdcall;
+    function CompareRuntimeIds(Id1, Id2: Pointer; out AreSame: LongBool): HRESULT; stdcall;
+    function GetRootElement(out Root: ICUElement): HRESULT; stdcall;
+    function ElementFromHandle(Wnd: Pointer; out Element: ICUElement): HRESULT; stdcall;
+    function ElementFromPoint(Pt: TPoint; out Element: ICUElement): HRESULT; stdcall;
+    function GetFocusedElement(out Element: ICUElement): HRESULT; stdcall;
+    function GetRootElementBuildCache(CacheRequest: IUnknown; out Root: ICUElement): HRESULT; stdcall;
+    function ElementFromHandleBuildCache(Wnd: Pointer; CacheRequest: IUnknown;
+      out Element: ICUElement): HRESULT; stdcall;
+    function ElementFromPointBuildCache(Pt: TPoint; CacheRequest: IUnknown;
+      out Element: ICUElement): HRESULT; stdcall;
+    function GetFocusedElementBuildCache(CacheRequest: IUnknown;
+      out Element: ICUElement): HRESULT; stdcall;
+    function CreateTreeWalker(Condition: IUnknown; out Walker: ICUWalker): HRESULT; stdcall;
+    function get_ControlViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
+    function get_ContentViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
+    function get_RawViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
+  end;
+
+const
+  CLSID_CUAutomation: TGUID = '{FF48DBA4-60EF-4201-AA87-54103EEF594E}';
+  IID_CUAutomation:   TGUID = '{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}';
+  { UIA property ids (UIAutomationClient.h) }
+  UIA_BoundingRectangle = 30001;
+  UIA_ControlType       = 30003;
+  UIA_Name              = 30005;
+  UIA_HasKeyboardFocus  = 30008;
+  UIA_IsEnabled         = 30010;
+  UIA_IsPassword        = 30019;
+  UIA_IsOffscreen       = 30022;
+  UIA_ValueValue        = 30045;
+  UIA_IsSelected        = 30079;
+  UIA_ToggleState       = 30086;
+  { control types run from 50000 (button) to 50040 (appbar), in this order }
+  UIA_FirstControlType  = 50000;
+  UIARoles: array[0..40] of string = (
+    'button', 'calendar', 'checkbox', 'combobox', 'edit', 'hyperlink', 'image',
+    'listitem', 'list', 'menu', 'menubar', 'menuitem', 'progressbar', 'radiobutton',
+    'scrollbar', 'slider', 'spinner', 'statusbar', 'tab', 'tabitem', 'text', 'toolbar',
+    'tooltip', 'tree', 'treeitem', 'custom', 'group', 'thumb', 'datagrid', 'dataitem',
+    'document', 'splitbutton', 'window', 'pane', 'header', 'headeritem', 'table',
+    'titlebar', 'separator', 'semanticzoom', 'appbar');
+  UIAReadMs     = 6000;   { a tree that takes longer is cut short }
+  UIAMaxSiblings = 200;
 
 type
   TWinScreen = class(TScreenBackend)
@@ -1074,6 +1502,8 @@ type
     function SendMouse(Flags, Data: Cardinal): Boolean;
     function SendKey(VK, Scan: Word; Flags: Cardinal): Boolean;
     function SendVK(VK: Word; Up: Boolean): Boolean;
+    function GrabRGB(SrcX, SrcY, SrcW, SrcH, W, H: Integer; out RGB: TBytes;
+      out Err: string): Boolean;
   public
     function Name: string; override;
     function Available(out Why: string): Boolean; override;
@@ -1092,6 +1522,15 @@ type
     function PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean; override;
     function ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean; override;
     function RaiseWindow(const Id: string; out Err: string): Boolean; override;
+    function Foreground(out W: TScreenWindow): Boolean; override;
+    function WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean; override;
+    function IsForeground(const Id: string): TScreenTri; override;
+    function FocusProc: TScreenProc; override;
+    function UnderPointerProc: TScreenProc; override;
+    function PersonInputNow: TScreenTri; override;
+    function Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean; override;
+    function ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth, MaxNodes: Integer;
+      out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean; override;
   end;
 
   TWinEnum = class
@@ -1224,35 +1663,20 @@ begin
     Result := stNo;
 end;
 
-function TWinScreen.Capture(const Region: TScreenRect; OutW, OutH: Integer;
-  const OutFile: string; out Err: string): Boolean;
+(* Width x Height screen pixels at SrcX, SrcY, scaled to W x H, as three
+   bytes a pixel (red, green, blue), rows top to bottom. *)
+function TWinScreen.GrabRGB(SrcX, SrcY, SrcW, SrcH, W, H: Integer; out RGB: TBytes;
+  out Err: string): Boolean;
 var
-  SrcX, SrcY, SrcW, SrcH, W, H, x, y: Integer;
+  x, y: Integer;
   ScreenDC, MemDC: HDC;
   Bmp, OldBmp: HBITMAP;
   Info: TBitmapInfo;
-  BGRA, RGB, Png: TBytes;
-  F: TFileStream;
+  BGRA: TBytes;
 begin
   Err := '';
+  RGB := nil;
   Result := False;
-  if Region.W > 0 then
-  begin
-    SrcX := Region.X; SrcY := Region.Y; SrcW := Region.W; SrcH := Region.H;
-  end
-  else
-  begin
-    SrcX := 0; SrcY := 0;
-    if not ScreenSize(SrcW, SrcH, Err) then Exit;
-  end;
-  if (OutW > 0) and (OutH > 0) then
-  begin
-    W := OutW; H := OutH;
-  end
-  else
-  begin
-    W := SrcW; H := SrcH;
-  end;
   ScreenDC := GetDC(0);
   if ScreenDC = 0 then
   begin
@@ -1308,6 +1732,36 @@ begin
       RGB[(y * W + x) * 3 + 1] := BGRA[(y * W + x) * 4 + 1];
       RGB[(y * W + x) * 3 + 2] := BGRA[(y * W + x) * 4];
     end;
+  Result := True;
+end;
+
+function TWinScreen.Capture(const Region: TScreenRect; OutW, OutH: Integer;
+  const OutFile: string; out Err: string): Boolean;
+var
+  SrcX, SrcY, SrcW, SrcH, W, H: Integer;
+  RGB, Png: TBytes;
+  F: TFileStream;
+begin
+  Err := '';
+  Result := False;
+  if Region.W > 0 then
+  begin
+    SrcX := Region.X; SrcY := Region.Y; SrcW := Region.W; SrcH := Region.H;
+  end
+  else
+  begin
+    SrcX := 0; SrcY := 0;
+    if not ScreenSize(SrcW, SrcH, Err) then Exit;
+  end;
+  if (OutW > 0) and (OutH > 0) then
+  begin
+    W := OutW; H := OutH;
+  end
+  else
+  begin
+    W := SrcW; H := SrcH;
+  end;
+  if not GrabRGB(SrcX, SrcY, SrcW, SrcH, W, H, RGB, Err) then Exit;
   Png := EncodePng(RGB, W, H);
   if Length(Png) = 0 then
   begin
@@ -1325,6 +1779,23 @@ begin
   except
     on E: Exception do Err := 'could not write ' + OutFile + ': ' + E.Message;
   end;
+end;
+
+function TWinScreen.Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean;
+var
+  SrcX, SrcY, SrcW, SrcH: Integer;
+begin
+  Frame := nil;
+  if Region.W > 0 then
+  begin
+    SrcX := Region.X; SrcY := Region.Y; SrcW := Region.W; SrcH := Region.H;
+  end
+  else
+  begin
+    SrcX := 0; SrcY := 0;
+    if not ScreenSize(SrcW, SrcH, Err) then Exit(False);
+  end;
+  Result := GrabRGB(SrcX, SrcY, SrcW, SrcH, ScreenSampleW, ScreenSampleH, Frame, Err);
 end;
 
 function TWinScreen.SendMouse(Flags, Data: Cardinal): Boolean;
@@ -1503,6 +1974,56 @@ begin
   Result := True;
 end;
 
+type
+  TDwmGetWindowAttribute = function(Wnd: HWND; Attr: Cardinal; Value: Pointer;
+    Size: Cardinal): HRESULT; stdcall;
+  TQueryFullProcessImageNameW = function(Process: THandle; Flags: Cardinal;
+    ExeName: PWideChar; var Size: Cardinal): LongBool; stdcall;
+
+var
+  GDwmTried: Boolean = False;
+  GDwmGetAttr: TDwmGetWindowAttribute = nil;
+  GQueryTried: Boolean = False;
+  GQueryImage: TQueryFullProcessImageNameW = nil;
+
+(* A window's rectangle as it is seen: on Windows 10 and later
+   GetWindowRect includes an invisible border for resizing, which the
+   desktop compositor leaves out. dwmapi.dll is looked for at run time,
+   so the same program still starts where there is none (Windows XP). *)
+function WinVisibleRect(Wnd: HWND; out R: TRect): Boolean;
+var
+  Lib: HMODULE;
+begin
+  if not GDwmTried then
+  begin
+    GDwmTried := True;
+    Lib := LoadLibrary('dwmapi.dll');
+    if Lib <> 0 then
+      GDwmGetAttr := TDwmGetWindowAttribute(GetProcAddress(Lib, PAnsiChar('DwmGetWindowAttribute')));
+  end;
+  if Assigned(GDwmGetAttr) and (not IsIconic(Wnd)) and
+     (GDwmGetAttr(Wnd, CU_DWMWA_EXTENDED_FRAME_BOUNDS, @R, SizeOf(R)) = 0) and
+     (R.Right > R.Left) and (R.Bottom > R.Top) then
+    Exit(True);
+  Result := GetWindowRect(Wnd, R);
+end;
+
+procedure FillWindow(Wnd: HWND; out W: TScreenWindow);
+var
+  R: TRect;
+begin
+  W := Default(TScreenWindow);
+  W.Id := IntToStr(NativeUInt(Wnd));
+  W.Title := WindowTitle(Wnd);
+  if WinVisibleRect(Wnd, R) then
+  begin
+    W.Rect.X := R.Left;
+    W.Rect.Y := R.Top;
+    W.Rect.W := R.Right - R.Left;
+    W.Rect.H := R.Bottom - R.Top;
+  end;
+end;
+
 function EnumProc(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
 var
   E: TWinEnum;
@@ -1515,7 +2036,7 @@ begin
   if not IsWindowVisible(Wnd) then Exit;
   T := WindowTitle(Wnd);
   if T = '' then Exit;
-  if not GetWindowRect(Wnd, R) then Exit;
+  if not WinVisibleRect(Wnd, R) then Exit;
   N := Length(E.Wins);
   if N >= 60 then Exit(False);
   SetLength(E.Wins, N + 1);
@@ -1543,27 +2064,490 @@ begin
   Result := True;
 end;
 
-function TWinScreen.RaiseWindow(const Id: string; out Err: string): Boolean;
+{ The window an id from the list names; 0 with Err when it names none. }
+function WndOfId(const Id: string; out Err: string): HWND;
 var
   V: Int64;
-  Wnd: HWND;
 begin
   Err := '';
+  Result := 0;
   if (not TryStrToInt64(Id, V)) or (V <= 0) then
   begin
     Err := 'not a window id: "' + Id + '" (use an id screen_windows listed)';
-    Exit(False);
+    Exit;
   end;
-  Wnd := HWND(NativeUInt(V));
-  if not IsWindow(Wnd) then
+  Result := HWND(NativeUInt(V));
+  if not IsWindow(Result) then
   begin
+    Result := 0;
     Err := 'no window has the id ' + Id + ' any more';
-    Exit(False);
   end;
+end;
+
+(* Windows lets a program take the foreground only in some cases (it has
+   it already, it received the last input, ...). SetForegroundWindow is
+   tried plainly first. When that does not arrive: joined to the input
+   queue of the thread that has the foreground, which may hand it on; and
+   last, a press of Alt, after which this process "received the last
+   input" -- skipped when the foreground is this process's own window,
+   which needs no trick and is not to be sent keys. Whether the window
+   really came to the front is for the caller to look at (IsForeground). *)
+function TWinScreen.RaiseWindow(const Id: string; out Err: string): Boolean;
+var
+  Wnd, Fg: HWND;
+  FgThread, Me, FgPid: Cardinal;
+begin
+  Wnd := WndOfId(Id, Err);
+  if Wnd = 0 then Exit(False);
   if IsIconic(Wnd) then ShowWindow(Wnd, SW_RESTORE);
-  Result := SetForegroundWindow(Wnd);
-  if not Result then
-    Err := 'Windows did not let PasClaw bring that window to the front';
+  Result := True;
+  if SetForegroundWindow(Wnd) and (GetForegroundWindow = Wnd) then Exit;
+  Fg := GetForegroundWindow;
+  FgPid := 0;
+  FgThread := 0;
+  if Fg <> 0 then FgThread := CU_GetWindowThreadProcessId(Fg, @FgPid);
+  Me := CU_GetCurrentThreadId;
+  if (FgThread <> 0) and (FgThread <> Me) and CU_AttachThreadInput(Me, FgThread, True) then
+  begin
+    CU_BringWindowToTop(Wnd);
+    SetForegroundWindow(Wnd);
+    CU_AttachThreadInput(Me, FgThread, False);
+  end;
+  if GetForegroundWindow = Wnd then Exit;
+  if (Fg <> 0) and (FgPid <> CU_GetCurrentProcessId) then
+  begin
+    SendVK($12, False);   { Alt down, up }
+    SendVK($12, True);
+    SetForegroundWindow(Wnd);
+  end;
+end;
+
+function TWinScreen.Foreground(out W: TScreenWindow): Boolean;
+var
+  Wnd: HWND;
+begin
+  W := Default(TScreenWindow);
+  Wnd := GetForegroundWindow;
+  Result := Wnd <> 0;
+  if Result then FillWindow(Wnd, W);
+end;
+
+function TWinScreen.WindowInfo(const Id: string; out W: TScreenWindow; out Err: string): Boolean;
+var
+  Wnd: HWND;
+begin
+  W := Default(TScreenWindow);
+  Wnd := WndOfId(Id, Err);
+  Result := Wnd <> 0;
+  if Result then FillWindow(Wnd, W);
+end;
+
+function TWinScreen.IsForeground(const Id: string): TScreenTri;
+var
+  Wnd, Fg: HWND;
+  Err: string;
+  i: Integer;
+begin
+  Wnd := WndOfId(Id, Err);
+  if Wnd = 0 then Exit(stNo);
+  Fg := GetForegroundWindow;
+  { the window itself, or a dialog it owns that Windows put in front of it }
+  for i := 0 to 8 do
+  begin
+    if Fg = 0 then Break;
+    if Fg = Wnd then Exit(stYes);
+    Fg := CU_GetWindow(Fg, CU_GW_OWNER);
+  end;
+  Result := stNo;
+end;
+
+(* The process a window belongs to. Own: it is this process's, or is owned
+   (as a dialog or a tool window is) by a window that is. *)
+function WinProcOf(Wnd: HWND): TScreenProc;
+var
+  Pid, OwnerPid, Me, Size: Cardinal;
+  Owner: HWND;
+  H: THandle;
+  Buf: array[0..1023] of WideChar;
+  W: WideString;
+  i: Integer;
+begin
+  Result := Default(TScreenProc);
+  if Wnd = 0 then Exit;
+  Pid := 0;
+  CU_GetWindowThreadProcessId(Wnd, @Pid);
+  if Pid = 0 then Exit;
+  Result.Known := True;
+  Me := CU_GetCurrentProcessId;
+  Result.Own := Pid = Me;
+  Owner := Wnd;
+  for i := 0 to 8 do
+  begin
+    if Result.Own then Break;
+    Owner := CU_GetWindow(Owner, CU_GW_OWNER);
+    if Owner = 0 then Break;
+    OwnerPid := 0;
+    CU_GetWindowThreadProcessId(Owner, @OwnerPid);
+    if OwnerPid = Me then Result.Own := True;
+  end;
+  if Result.Own then Exit;
+  if not GQueryTried then
+  begin
+    GQueryTried := True;
+    GQueryImage := TQueryFullProcessImageNameW(GetProcAddress(GetModuleHandle('kernel32.dll'),
+      PAnsiChar('QueryFullProcessImageNameW')));
+  end;
+  if not Assigned(GQueryImage) then Exit;
+  H := CU_OpenProcess(CU_PROCESS_QUERY_LIMITED, False, Pid);
+  if H = 0 then Exit;
+  try
+    Size := 1023;
+    if GQueryImage(H, 0, @Buf[0], Size) and (Size > 0) then
+    begin
+      SetString(W, PWideChar(@Buf[0]), Size);
+      Result.Exe := LowerCase(ExtractFileName(WideToStr(W)));
+      if Copy(Result.Exe, Length(Result.Exe) - 3, 4) = '.exe' then
+        Result.Exe := Copy(Result.Exe, 1, Length(Result.Exe) - 4);
+    end;
+  finally
+    CloseHandle(H);
+  end;
+end;
+
+function TWinScreen.FocusProc: TScreenProc;
+begin
+  Result := WinProcOf(GetForegroundWindow);
+end;
+
+function TWinScreen.UnderPointerProc: TScreenProc;
+var
+  Pt: TPoint;
+  Wnd, Top: HWND;
+begin
+  Result := Default(TScreenProc);
+  if not GetCursorPos(Pt) then Exit;
+  Wnd := WindowFromPoint(Pt);
+  if Wnd = 0 then Exit;
+  Top := CU_GetAncestor(Wnd, CU_GA_ROOT);
+  if Top = 0 then Top := Wnd;
+  Result := WinProcOf(Top);
+end;
+
+{ A mouse button or a key held down at this moment. }
+function TWinScreen.PersonInputNow: TScreenTri;
+var
+  VK: Integer;
+begin
+  Result := stNo;
+  for VK := 1 to 254 do
+    if (CU_GetAsyncKeyState(VK) and $8000) <> 0 then Exit(stYes);
+end;
+
+{ ---- UI Automation ---- }
+
+type
+  TUIAWalk = class
+  public
+    Auto: ICUAutomation;
+    Walker: ICUWalker;
+    Nodes: TScreenNodeArray;
+    Count, MaxNodes, MaxDepth: Integer;
+    Truncated: Boolean;
+    Start: Cardinal;
+    function Prop(const El: ICUElement; Id: Integer; out V: OleVariant): Boolean;
+    function PropStr(const El: ICUElement; Id: Integer): string;
+    function PropBool(const El: ICUElement; Id: Integer): Boolean;
+    function PropInt(const El: ICUElement; Id: Integer; Def: Integer): Integer;
+    procedure Walk(const El: ICUElement; Depth: Integer);
+  end;
+
+function TUIAWalk.Prop(const El: ICUElement; Id: Integer; out V: OleVariant): Boolean;
+begin
+  try
+    Result := (El.GetCurrentPropertyValue(Id, V) = 0) and not VarIsEmpty(V) and not VarIsNull(V);
+  except
+    Result := False;
+  end;
+end;
+
+function TUIAWalk.PropStr(const El: ICUElement; Id: Integer): string;
+var
+  V: OleVariant;
+  W: WideString;
+begin
+  Result := '';
+  if not Prop(El, Id, V) then Exit;
+  if (VarType(V) and varTypeMask) <> varOleStr then Exit;
+  try
+    W := V;
+    Result := WideToStr(W);
+  except
+    Result := '';
+  end;
+end;
+
+function TUIAWalk.PropBool(const El: ICUElement; Id: Integer): Boolean;
+var
+  V: OleVariant;
+begin
+  Result := False;
+  if not Prop(El, Id, V) then Exit;
+  if (VarType(V) and varTypeMask) <> varBoolean then Exit;
+  try
+    Result := V;
+  except
+    Result := False;
+  end;
+end;
+
+function TUIAWalk.PropInt(const El: ICUElement; Id: Integer; Def: Integer): Integer;
+var
+  V: OleVariant;
+begin
+  Result := Def;
+  if not Prop(El, Id, V) then Exit;
+  case VarType(V) and varTypeMask of
+    varSmallint, varInteger, varShortInt, varByte, varWord, varLongWord:
+      try
+        Result := V;
+      except
+        Result := Def;
+      end;
+  end;
+end;
+
+procedure TUIAWalk.Walk(const El: ICUElement; Depth: Integer);
+var
+  N: TScreenNode;
+  V: OleVariant;
+  CT, Kids: Integer;
+  Child, Next: ICUElement;
+  L, T, W, H: Double;
+begin
+  if El = nil then Exit;
+  if (Count >= MaxNodes) or (CU_GetTickCount - Start > UIAReadMs) then
+  begin
+    Truncated := True;
+    Exit;
+  end;
+  { what is scrolled out of sight is not on the screen to be read or
+    clicked: a list of ten thousand rows is its visible rows }
+  if (Depth > 0) and PropBool(El, UIA_IsOffscreen) then Exit;
+  N := Default(TScreenNode);
+  N.Depth := Depth;
+  CT := PropInt(El, UIA_ControlType, 0) - UIA_FirstControlType;
+  if (CT >= Low(UIARoles)) and (CT <= High(UIARoles)) then N.Role := UIARoles[CT]
+  else N.Role := 'element';
+  N.Name := PropStr(El, UIA_Name);
+  N.Password := PropBool(El, UIA_IsPassword);
+  { a password field's value is never asked for, let alone returned }
+  if not N.Password then N.Value := PropStr(El, UIA_ValueValue);
+  N.Disabled := not PropBool(El, UIA_IsEnabled);
+  N.Focused := PropBool(El, UIA_HasKeyboardFocus);
+  if (N.Role = 'checkbox') or (N.Role = 'radiobutton') or (N.Role = 'menuitem') or
+     (N.Role = 'button') then
+    N.Checked := PropInt(El, UIA_ToggleState, 0) = 1;
+  if (N.Role = 'listitem') or (N.Role = 'treeitem') or (N.Role = 'tabitem') or
+     (N.Role = 'dataitem') or (N.Role = 'radiobutton') then
+    N.Selected := PropBool(El, UIA_IsSelected);
+  if Prop(El, UIA_BoundingRectangle, V) and VarIsArray(V) and
+     (VarArrayHighBound(V, 1) - VarArrayLowBound(V, 1) = 3) then
+    try
+      L := V[VarArrayLowBound(V, 1)];
+      T := V[VarArrayLowBound(V, 1) + 1];
+      W := V[VarArrayLowBound(V, 1) + 2];
+      H := V[VarArrayLowBound(V, 1) + 3];
+      if (W >= 1) and (H >= 1) and (Abs(L) < 100000) and (Abs(T) < 100000) and
+         (W < 100000) and (H < 100000) then
+      begin
+        N.HasRect := True;
+        N.Rect.X := Round(L);
+        N.Rect.Y := Round(T);
+        N.Rect.W := Round(W);
+        N.Rect.H := Round(H);
+      end;
+    except
+      N.HasRect := False;
+    end;
+  if Count >= Length(Nodes) then SetLength(Nodes, Count + 64);
+  Nodes[Count] := N;
+  Inc(Count);
+  if Depth >= MaxDepth then Exit;
+  Kids := 0;
+  Child := nil;
+  try
+    if Walker.GetFirstChildElement(El, Child) <> 0 then Child := nil;
+  except
+    Child := nil;
+  end;
+  while Child <> nil do
+  begin
+    Walk(Child, Depth + 1);
+    if Truncated then Exit;
+    Inc(Kids);
+    if Kids >= UIAMaxSiblings then
+    begin
+      Truncated := True;
+      Exit;
+    end;
+    Next := nil;
+    try
+      if Walker.GetNextSiblingElement(Child, Next) <> 0 then Next := nil;
+    except
+      Next := nil;
+    end;
+    Child := Next;
+  end;
+end;
+
+type
+  TMenuEnum = class
+  public
+    Wnds: array of HWND;
+  end;
+
+{ The pop-up menus that are open: top-level windows of the class "#32768". }
+function MenuEnumProc(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
+var
+  E: TMenuEnum;
+  Cls: array[0..31] of WideChar;
+  N: Integer;
+  W: WideString;
+begin
+  Result := True;
+  E := TMenuEnum(Pointer(Param));
+  if not IsWindowVisible(Wnd) then Exit;
+  N := CU_GetClassNameW(Wnd, @Cls[0], 32);
+  if N <= 0 then Exit;
+  SetString(W, PWideChar(@Cls[0]), N);
+  if W <> '#32768' then Exit;
+  if Length(E.Wnds) >= 4 then Exit(False);
+  SetLength(E.Wnds, Length(E.Wnds) + 1);
+  E.Wnds[High(E.Wnds)] := Wnd;
+end;
+
+(* Everything that holds an interface lives in here, so all of them are
+   let go before the caller leaves COM. *)
+function UIARead(Wnd: HWND; AtPoint: Boolean; X, Y, MaxDepth, MaxNodes: Integer;
+  out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean;
+var
+  Walk: TUIAWalk;
+  Root: ICUElement;
+  Pt: TPoint;
+  Menus: TMenuEnum;
+  i: Integer;
+  Hr: HRESULT;
+begin
+  Nodes := nil;
+  Truncated := False;
+  Err := '';
+  Result := False;
+  Walk := TUIAWalk.Create;
+  try
+    try
+      Hr := CU_CoCreateInstance(CLSID_CUAutomation, nil, 1 { CLSCTX_INPROC_SERVER },
+        IID_CUAutomation, Walk.Auto);
+      if (Hr <> 0) or (Walk.Auto = nil) then
+      begin
+        Err := Format('Windows UI Automation is not available here (0x%.8x). Use screen_capture.',
+          [Cardinal(Hr)]);
+        Exit;
+      end;
+      { the controls as a person sees them; where that view is not to be
+        had (Wine), everything there is }
+      if (Walk.Auto.get_ControlViewWalker(Walk.Walker) <> 0) or (Walk.Walker = nil) then
+      begin
+        Walk.Walker := nil;
+        if (Walk.Auto.get_RawViewWalker(Walk.Walker) <> 0) or (Walk.Walker = nil) then
+        begin
+          Err := 'Windows UI Automation gave no way to walk a window''s controls. Use screen_capture.';
+          Exit;
+        end;
+      end;
+      Walk.MaxDepth := MaxDepth;
+      Walk.MaxNodes := MaxNodes;
+      Walk.Start := CU_GetTickCount;
+      Root := nil;
+      if AtPoint then
+      begin
+        Pt.X := X;
+        Pt.Y := Y;
+        Hr := Walk.Auto.ElementFromPoint(Pt, Root);
+      end
+      else
+        Hr := Walk.Auto.ElementFromHandle(Pointer(Wnd), Root);
+      if (Hr <> 0) or (Root = nil) then
+      begin
+        Err := Format('UI Automation could not read that (0x%.8x): the program may not ' +
+          'describe its controls. Use screen_capture.', [Cardinal(Hr)]);
+        Exit;
+      end;
+      Walk.Walk(Root, 0);
+      Root := nil;
+      if not AtPoint then
+      begin
+        { an open menu is a window of its own, not a child of the one read }
+        Menus := TMenuEnum.Create;
+        try
+          EnumWindows(@MenuEnumProc, LPARAM(Pointer(Menus)));
+          for i := 0 to High(Menus.Wnds) do
+          begin
+            if Walk.Truncated then Break;
+            Root := nil;
+            if (Walk.Auto.ElementFromHandle(Pointer(Menus.Wnds[i]), Root) = 0) and (Root <> nil) then
+              Walk.Walk(Root, 0);
+            Root := nil;
+          end;
+        finally
+          Menus.Free;
+        end;
+      end;
+      Nodes := Copy(Walk.Nodes, 0, Walk.Count);
+      Truncated := Walk.Truncated;
+      Result := True;
+    except
+      on E: Exception do
+      begin
+        Nodes := nil;
+        Err := 'UI Automation failed: ' + E.Message + '. Use screen_capture.';
+      end;
+    end;
+  finally
+    Root := nil;
+    Walk.Walker := nil;
+    Walk.Auto := nil;
+    Walk.Free;
+  end;
+end;
+
+function TWinScreen.ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth,
+  MaxNodes: Integer; out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean;
+var
+  Wnd: HWND;
+  Hr: HRESULT;
+begin
+  Nodes := nil;
+  Truncated := False;
+  Err := '';
+  Wnd := 0;
+  if not AtPoint then
+  begin
+    if WindowId = '' then Wnd := GetForegroundWindow
+    else Wnd := WndOfId(WindowId, Err);
+    if Wnd = 0 then
+    begin
+      if Err = '' then Err := 'no window has the keyboard';
+      Exit(False);
+    end;
+  end;
+  { the multithreaded apartment, as UI Automation asks of its clients. A
+    thread that already chose another keeps it, and is not left by us. }
+  Hr := CU_CoInitializeEx(nil, 0);
+  try
+    Result := UIARead(Wnd, AtPoint, X, Y, MaxDepth, MaxNodes, Nodes, Truncated, Err);
+  finally
+    if (Hr = 0) or (Hr = 1) then CU_CoUninitialize;
+  end;
 end;
 {$ENDIF MSWINDOWS}
 

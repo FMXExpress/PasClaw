@@ -7,15 +7,30 @@ program computer_use_win_tests;
   Built with Delphi for Win64 (src/tests/computer_use_win_tests.dproj).
   `make test-computer-use-win` runs it under Wine on an Xvfb when wine and
   the built exe are there (src/tests/computer_use_win_test.sh); it runs as
-  it is on a Windows desktop too. It opens its own windows, from a thread
-  of its own with its own message loop, as another application would:
+  it is on a Windows desktop too. The windows it works are ANOTHER
+  PROCESS's -- this exe started again with --windows -- because a window
+  of the process that runs the tools is one of "PasClaw's own", which the
+  agent never touches:
 
     cu-target-win        an edit control to type into
     cu-scroll-win        an edit control with 200 lines, to scroll
     cu-pass-win          a classic password box (ES_PASSWORD), with a
                          title that does not say so
-    PasClaw test window  titled like one of PasClaw's own windows
-    cu-red-win           solid red, to check the colours of a screenshot
+    PasclawStudio.dpr - cu-editor
+                         another program's window whose TITLE says
+                         PasclawStudio: not PasClaw's, and worked like any
+    cu-red-win           solid red, to check the colours of a screenshot;
+                         it flickers for a moment when asked, for screen_wait
+
+  and, for the own-window rule:
+
+    cu-own-process-win   a window of THIS process, with a title that says
+                         nothing: refused, by the process
+    PasClaw - Google Chrome
+                         a window of a copy of this exe named chrome.exe:
+                         a browser on a PasClaw page, refused by its title
+    Chat                 a window of a copy named pasclawhelper.exe:
+                         another PasClaw program, refused by its name
 
   and checks, through the tools as the agent calls them: a capture of the
   screen's size whose pixels are the right colours; the window list; a
@@ -26,7 +41,13 @@ program computer_use_win_tests;
   (alt+f4 and ctrl+w refused with the window still open, typing into the
   password box, PasClaw's own window); a scaled and a region capture; and
   a takeover: another process (this exe started again with --move) moves
-  the pointer and the agent pauses, then resumes after the quiet period.
+  the pointer and the agent pauses, then resumes after the quiet period;
+  the deadzone (a 1-pixel nudge by that process does not pause, 40 pixels
+  do); raise reporting the real foreground window; a capture of one
+  window and a move through it; screen_do (raise, type, key, capture) in
+  one call; a key with "window"; screen_wait on a window that is still,
+  that flickers, and that comes to rest; the own-window rule by process;
+  and screen_read where UI Automation answers (it prints what it read).
 
   CU_EXPECT_W / CU_EXPECT_H, when set, are the screen size to expect.
 *)
@@ -52,6 +73,7 @@ uses
   PasClaw.Tools.ToolLoop,
   PasClaw.Providers.ToolImage,
   PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Act,     { CUIsOwnWindow }
   PasClaw.Tools.ComputerUse;
 
 const
@@ -63,10 +85,18 @@ const
   PassX   = 600;  PassY   = 360;  PassW   = 400; PassH   = 120;
   OwnX    = 40;   OwnY    = 420;  OwnW    = 520; OwnH    = 200;
   RedX    = 1040; RedY    = 50;   RedW    = 200; RedH    = 200;
+  EdX     = 600;  EdY     = 500;  EdW     = 300; EdH     = 140;
+  ChromeX = 920;  ChromeY = 500;  ChromeW = 300; ChromeH = 140;
+  HelpX   = 920;  HelpY   = 650;  HelpW   = 300; HelpH   = 120;
+  EditorTitle = 'PasclawStudio.dpr - cu-editor';
+  OwnTitle    = 'cu-own-process-win';
+
+procedure EndChildren; forward;
 
 procedure Fail_(const Msg: string);
 begin
   WriteLn('FAIL: ' + Msg);
+  EndChildren;      { the processes this test started do not outlive it }
   Halt(1);
 end;
 
@@ -94,7 +124,10 @@ end;
 
 var
   GTargetWin, GTargetEdit, GScrollWin, GScrollEdit, GPassWin, GPassEdit,
-  GOwnWin, GOwnEdit, GRedWin: HWND;
+  GOwnWin, GOwnEdit, GRedWin, GEdWin, GEdEdit, GChromeWin, GHelpWin: HWND;
+  { the red window's flicker (the --windows process) }
+  GRedBlue: Boolean = False;
+  GRedTicks: Integer = 0;
   GUiThreadId: Cardinal = 0;
   GUiReady: Boolean = False;
   GUiError: string = '';
@@ -150,8 +183,16 @@ end;
 const
   WM_CU_FOCUS = WM_APP + 1;   { WP: the child to focus. From the main thread: a
                                 window's focus is set by the thread it belongs to }
+  WM_CU_FLICKER = WM_APP + 2; { the red window: change colour a few times, then rest }
+  FlickerTimer = 7;
+  FlickerTicks = 10;
+  FlickerMs = 150;
 
 function TestWndProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM): LRESULT; stdcall;
+var
+  R: TRect;
+  Br: HBRUSH;
+  Child: HWND;
 begin
   if Msg = WM_CU_FOCUS then
   begin
@@ -159,6 +200,39 @@ begin
     SetFocus(HWND(WP));
     Exit(0);
   end;
+  { as an application does: a window brought to the front hands the
+    keyboard to its edit control }
+  if Msg = WM_SETFOCUS then
+  begin
+    Child := FindWindowExW(Wnd, 0, 'EDIT', nil);
+    if Child <> 0 then SetFocus(Child);
+    Exit(0);
+  end;
+  if (Wnd = GRedWin) and (GRedWin <> 0) then
+    case Msg of
+      WM_CU_FLICKER:
+        begin
+          GRedTicks := FlickerTicks;
+          SetTimer(Wnd, FlickerTimer, FlickerMs, nil);
+          Exit(0);
+        end;
+      WM_TIMER:
+        begin
+          Dec(GRedTicks);
+          GRedBlue := (GRedTicks > 0) and not GRedBlue;
+          if GRedTicks <= 0 then KillTimer(Wnd, FlickerTimer);
+          InvalidateRect(Wnd, nil, True);
+          Exit(0);
+        end;
+      WM_ERASEBKGND:
+        begin
+          GetClientRect(Wnd, R);
+          if GRedBlue then Br := CreateSolidBrush($00FF0000) else Br := CreateSolidBrush($000000FF);
+          FillRect(HDC(WP), R, Br);
+          DeleteObject(Br);
+          Exit(1);
+        end;
+    end;
   { WM_CLOSE goes to DefWindowProc, which destroys the window: a chord
     that closes would be seen }
   Result := DefWindowProcW(Wnd, Msg, WP, LP);
@@ -180,12 +254,9 @@ begin
     0, 0, R.Right - R.Left, R.Bottom - R.Top, Parent, 0, HInstance, nil);
 end;
 
-procedure UiThreadProc;
+function RegisterTestClasses: Boolean;
 var
   WC: TWndClassW;
-  M: TMsg;
-  Lines: UnicodeString;
-  i: Integer;
 begin
   FillChar(WC, SizeOf(WC), 0);
   WC.lpfnWndProc := @TestWndProc;
@@ -193,16 +264,32 @@ begin
   WC.hbrBackground := GetStockObject(WHITE_BRUSH);
   WC.lpszClassName := 'CUTestWin';
   WC.hCursor := LoadCursor(0, IDC_ARROW);
-  if RegisterClassW(WC) = 0 then
-  begin
-    GUiError := 'RegisterClassW failed';
-    GUiReady := True;
-    Exit;
-  end;
+  Result := RegisterClassW(WC) <> 0;
+  if not Result then Exit;
   WC.hbrBackground := CreateSolidBrush($000000FF);   { COLORREF is 00BBGGRR: pure red }
   WC.lpszClassName := 'CUTestRed';
   RegisterClassW(WC);
+end;
 
+procedure PumpMessages;
+var
+  M: TMsg;
+begin
+  while GetMessageW(M, 0, 0, 0) do
+  begin
+    TranslateMessage(M);
+    DispatchMessageW(M);
+  end;
+end;
+
+(* --windows: the windows the agent works, as another application's. Runs
+   until the test that started it ends it. *)
+procedure RunWindows;
+var
+  Lines: UnicodeString;
+  i: Integer;
+begin
+  if not RegisterTestClasses then Halt(3);
   GTargetWin := MakeTop('CUTestWin', 'cu-target-win', TargetX, TargetY, TargetW, TargetH);
   GTargetEdit := MakeEdit(GTargetWin, ES_MULTILINE or ES_AUTOVSCROLL or ES_WANTRETURN);
   GScrollWin := MakeTop('CUTestWin', 'cu-scroll-win', ScrollX, ScrollY, ScrollW, ScrollH);
@@ -212,25 +299,132 @@ begin
   SendMessageW(GScrollEdit, WM_SETTEXT, 0, LPARAM(PWideChar(Lines)));
   GPassWin := MakeTop('CUTestWin', 'cu-pass-win', PassX, PassY, PassW, PassH);
   GPassEdit := MakeEdit(GPassWin, ES_PASSWORD or ES_AUTOHSCROLL);
-  GOwnWin := MakeTop('CUTestWin', 'PasClaw test window', OwnX, OwnY, OwnW, OwnH);
-  GOwnEdit := MakeEdit(GOwnWin, ES_MULTILINE or ES_WANTRETURN);
+  GEdWin := MakeTop('CUTestWin', EditorTitle, EdX, EdY, EdW, EdH);
+  GEdEdit := MakeEdit(GEdWin, ES_MULTILINE or ES_WANTRETURN);
   GRedWin := MakeTop('CUTestRed', 'cu-red-win', RedX, RedY, RedW, RedH);
-  if (GTargetEdit = 0) or (GScrollEdit = 0) or (GPassEdit = 0) or (GOwnEdit = 0) or (GRedWin = 0) then
-    GUiError := 'could not create the test windows (error ' + IntToStr(GetLastError) + ')';
+  if (GTargetEdit = 0) or (GScrollEdit = 0) or (GPassEdit = 0) or (GEdEdit = 0) or (GRedWin = 0) then
+    Halt(4);
+  PumpMessages;
+end;
+
+{ --one <title> <x> <y> <w> <h>: one window with an edit control. }
+procedure RunOne(const Title: string; X, Y, W, H: Integer);
+var
+  Wnd: HWND;
+begin
+  if not RegisterTestClasses then Halt(3);
+  Wnd := MakeTop('CUTestWin', UnicodeString(Title), X, Y, W, H);
+  if (Wnd = 0) or (MakeEdit(Wnd, ES_MULTILINE or ES_WANTRETURN) = 0) then Halt(4);
+  PumpMessages;
+end;
+
+(* In the test itself: the keyboard hook, which needs a thread that reads
+   its messages, and one window of THIS process -- the process that runs
+   the tools, so a window the agent must not touch whatever it is called. *)
+procedure UiThreadProc;
+begin
+  if not RegisterTestClasses then
+  begin
+    GUiError := 'RegisterClassW failed';
+    GUiReady := True;
+    Exit;
+  end;
+  GOwnWin := MakeTop('CUTestWin', OwnTitle, OwnX, OwnY, OwnW, OwnH);
+  GOwnEdit := MakeEdit(GOwnWin, ES_MULTILINE or ES_WANTRETURN);
+  if GOwnEdit = 0 then
+    GUiError := 'could not create the test''s own window (error ' + IntToStr(GetLastError) + ')';
   GHook := SetWindowsHookExW(13 { WH_KEYBOARD_LL }, @KbdHook, HInstance, 0);
   GUiThreadId := GetCurrentThreadId;
   GUiReady := True;
-  while GetMessageW(M, 0, 0, 0) do
-  begin
-    TranslateMessage(M);
-    DispatchMessageW(M);
-  end;
+  PumpMessages;
 end;
 
 function UiThreadMain(P: Pointer): Integer;
 begin
   UiThreadProc;
   Result := 0;
+end;
+
+{ ---- the other processes ---- }
+
+var
+  GChildren: array[0..3] of THandle;
+  GChildCount: Integer = 0;
+  GCopies: array[0..1] of string;
+  GCopyCount: Integer = 0;
+
+procedure StartChild(const Exe, Args: string);
+var
+  SI: TStartupInfoW;
+  PI: TProcessInformation;
+  Cmd: UnicodeString;
+begin
+  FillChar(SI, SizeOf(SI), 0);
+  SI.cb := SizeOf(SI);
+  FillChar(PI, SizeOf(PI), 0);
+  Cmd := '"' + UnicodeString(Exe) + '" ' + UnicodeString(Args);
+  UniqueString(Cmd);
+  if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, False, 0, nil, nil, SI, PI) then
+    Fail_('could not start ' + Exe + ' (error ' + IntToStr(GetLastError) + ')');
+  CloseHandle(PI.hThread);
+  GChildren[GChildCount] := PI.hProcess;
+  Inc(GChildCount);
+end;
+
+{ This exe under another name, beside it: the same program as far as it
+  goes, another one as far as Windows says. }
+function CopyAs(const Name: string): string;
+begin
+  Result := ExtractFilePath(ParamStr(0)) + Name;
+  if not CopyFileW(PWideChar(UnicodeString(ParamStr(0))), PWideChar(UnicodeString(Result)), False) then
+    Fail_('could not copy the test exe to ' + Result + ' (error ' + IntToStr(GetLastError) + ')');
+  GCopies[GCopyCount] := Result;
+  Inc(GCopyCount);
+end;
+
+{ Only what this test started. }
+procedure EndChildren;
+var
+  i: Integer;
+begin
+  for i := 0 to GChildCount - 1 do
+  begin
+    TerminateProcess(GChildren[i], 0);
+    WaitForSingleObject(GChildren[i], 5000);
+    CloseHandle(GChildren[i]);
+  end;
+  GChildCount := 0;
+  for i := 0 to GCopyCount - 1 do
+    SysUtils.DeleteFile(GCopies[i]);
+  GCopyCount := 0;
+end;
+
+function WaitWindow(const Title: string): HWND;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 1 to 800 do
+  begin
+    Result := FindWindowW(nil, PWideChar(UnicodeString(Title)));
+    if (Result <> 0) and IsWindowVisible(Result) then Exit;
+    Sleep(50);
+  end;
+  Fail_('the window "' + Title + '" did not come up');
+end;
+
+function EditOf(Wnd: HWND): HWND;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 1 to 100 do
+  begin
+    Result := FindWindowExW(Wnd, 0, 'EDIT', nil);
+    if Result <> 0 then Exit;
+    Sleep(50);
+  end;
+  Fail_('a test window has no edit control');
 end;
 
 function EditText(Edit: HWND): string;
@@ -486,16 +680,35 @@ var
   K: TKeySeen;
   Org: TPoint;
   Sel: Cardinal;
+  Fg: TScreenWindow;
+  TargetId, ScrollId, RedId: string;
 begin
   { the windows first: another application on the screen }
+  StartChild(ParamStr(0), '--windows');
+  GTargetWin := WaitWindow('cu-target-win');   GTargetEdit := EditOf(GTargetWin);
+  GScrollWin := WaitWindow('cu-scroll-win');   GScrollEdit := EditOf(GScrollWin);
+  GPassWin   := WaitWindow('cu-pass-win');     GPassEdit   := EditOf(GPassWin);
+  GEdWin     := WaitWindow(EditorTitle);       GEdEdit     := EditOf(GEdWin);
+  GRedWin    := WaitWindow('cu-red-win');
+  { the same program under two other names, for the own-window rule }
+  StartChild(CopyAs('chrome.exe'), Format('--one "PasClaw - Google Chrome" %d %d %d %d',
+    [ChromeX, ChromeY, ChromeW, ChromeH]));
+  StartChild(CopyAs('pasclawhelper.exe'), Format('--one "cu-helper-chat" %d %d %d %d',
+    [HelpX, HelpY, HelpW, HelpH]));
+  GChromeWin := WaitWindow('PasClaw - Google Chrome');
+  GHelpWin := WaitWindow('cu-helper-chat');
+  { and, in this process: the keyboard hook and one window of its own }
   BeginThread(nil, 0, UiThreadMain, nil, 0, Tid);
   for i := 1 to 100 do
   begin
     if GUiReady then Break;
     Sleep(50);
   end;
-  Check(GUiReady, 'the test windows came up');
+  Check(GUiReady, 'the test''s own window came up');
   Check(GUiError = '', GUiError);
+  TargetId := IntToStr(NativeUInt(GTargetWin));
+  ScrollId := IntToStr(NativeUInt(GScrollWin));
+  RedId := IntToStr(NativeUInt(GRedWin));
   Settle(500);
 
   B := ScreenBackend;
@@ -506,7 +719,7 @@ begin
   ExpH := GetEnvironmentVariable('CU_EXPECT_H');
   if ExpW <> '' then CheckEqInt(SW, StrToIntDef(ExpW, -1), 'the screen''s width');
   if ExpH <> '' then CheckEqInt(SH, StrToIntDef(ExpH, -1), 'the screen''s height');
-  Check((SW >= RedX + RedW) and (SH >= OwnY + OwnH), 'the screen is big enough for the test windows');
+  Check((SW >= RedX + RedW) and (SH >= HelpY + HelpH), 'the screen is big enough for the test windows');
   WriteLn('  ok: win: the screen is ', SW, 'x', SH);
   Check(B.Locked = stNo, 'win: the session is not locked (OpenInputDesktop)');
   WriteLn('  ok: win: the session reads as not locked');
@@ -663,25 +876,123 @@ begin
     WriteLn('  ok: win: typing into an ES_PASSWORD box is refused, and nothing arrived');
 
     { bring a window to the front }
-    R := Call('screen_windows', '{"raise":"' + IntToStr(NativeUInt(GScrollWin)) + '"}');
-    CheckHas(R, 'asked to come to the front', 'win: raise: ' + R);
-    Settle;
+    R := Call('screen_windows', '{"raise":"' + ScrollId + '"}');
+    CheckHas(R, 'it has the keyboard', 'win: raise says it arrived: ' + R);
+    CheckHas(R, 'The foreground window is ' + ScrollId + ' "cu-scroll-win"',
+      'win: raise names the real foreground window (GetForegroundWindow): ' + R);
+    CheckHasNot(R, 'Take a screenshot', 'win: raise does not ask for a screenshot to check');
     Check(GetForegroundWindow = GScrollWin, 'win: the raised window is in front');
     Check(B.FocusTitle = 'cu-scroll-win', 'win: and has the keyboard');
-    WriteLn('  ok: win: screen_windows raise brought cu-scroll-win to the front');
+    Check(B.Foreground(Fg) and (Fg.Id = ScrollId) and (Fg.Rect.W > 0), 'win: the backend names it too');
+    Check(B.IsForeground(ScrollId) = stYes, 'win: IsForeground says yes for it');
+    Check(B.IsForeground(TargetId) = stNo, 'win: and no for another');
+    WriteLn('  ok: win: raise brought cu-scroll-win to the front and reported it: ', Copy(R, 1, 120));
 
-    { PasClaw's own window }
+    (* PasClaw's own windows, by the PROCESS that made them.
+       1. a window of this process -- the one running the tools -- whose
+          title says nothing: refused. *)
     R := Call('screen_click', Format('{"x":%d,"y":%d}', [OwnX + 150, OwnY + 100]));
-    CheckHas(R, 'PasClaw''s own windows', 'win: a click on a PasClaw-titled window is refused: ' + R);
+    CheckHas(R, 'PasClaw''s own windows', 'win: a click on this process''s own window is refused, whatever its title: ' + R);
     SendMessageW(GOwnWin, WM_CU_FOCUS, WPARAM(GOwnEdit), 0);
     Settle;
+    Check(B.FocusTitle = OwnTitle, 'win: the test''s own window has the keyboard ("' + B.FocusTitle + '")');
+    Check(B.FocusProc.Known and B.FocusProc.Own, 'win: and is known to be this process''s');
     R := Call('screen_type', '{"text":"should not arrive"}');
     CheckHas(R, 'PasClaw''s own windows', 'win: typing into it is refused: ' + R);
     R := Call('screen_key', '{"keys":"enter"}');
     CheckHas(R, 'PasClaw''s own windows', 'win: a key into it is refused: ' + R);
     Settle;
-    Check(EditText(GOwnEdit) = '', 'win: nothing arrived in the PasClaw-titled window');
-    WriteLn('  ok: win: click, typing and keys refused on a window titled "PasClaw ..."');
+    Check(EditText(GOwnEdit) = '', 'win: nothing arrived in this process''s own window');
+    WriteLn('  ok: win: own-window rule: a window of this process ("', OwnTitle, '") is refused by its process');
+    { 2. another program's window whose TITLE says PasclawStudio: not ours }
+    R := Call('screen_click', Format('{"x":%d,"y":%d}', [EdX + 120, EdY + 80]));
+    CheckHas(R, 'Clicked', 'win: a click in another program''s window titled "' + EditorTitle + '" goes through: ' + R);
+    Settle;
+    Check(B.FocusTitle = EditorTitle, 'win: it has the keyboard ("' + B.FocusTitle + '")');
+    Check(B.FocusProc.Known and (not B.FocusProc.Own), 'win: and is known to be another process''s');
+    Check(not CUIsOwnWindow(B.FocusProc, B.FocusTitle), 'win: so it is not one of PasClaw''s own');
+    R := Call('screen_type', '{"text":"edited"}');
+    CheckHas(R, 'Typed 6 character', 'win: typing into it goes through: ' + R);
+    Settle(400);
+    Check(EditText(GEdEdit) = 'edited', 'win: and arrived: "' + EditText(GEdEdit) + '"');
+    WriteLn('  ok: win: own-window rule: "', EditorTitle, '" (program "', B.FocusProc.Exe,
+      '") was clicked and typed into');
+    { 3. a browser on a PasClaw page: by its title, as before }
+    R := Call('screen_click', Format('{"x":%d,"y":%d}', [ChromeX + 120, ChromeY + 80]));
+    CheckHas(R, 'PasClaw''s own windows', 'win: a click on a browser''s PasClaw page is still refused: ' + R);
+    Settle;
+    { 4. another PasClaw program: by its name }
+    R := Call('screen_click', Format('{"x":%d,"y":%d}', [HelpX + 120, HelpY + 70]));
+    CheckHas(R, 'PasClaw''s own windows', 'win: a click on another PasClaw program''s window is refused: ' + R);
+    Settle;
+    WriteLn('  ok: win: own-window rule: chrome.exe titled "PasClaw - Google Chrome" and pasclawhelper.exe are still refused');
+    Check(GChromeWin <> GHelpWin, 'win: two windows');
+
+    { a window's own picture, and a move through it }
+    R := Call('screen_capture', '{"window":"' + RedId + '"}');
+    CheckHas(R, 'window ' + RedId, 'win: a window capture names the window: ' + R);
+    Path := ToolImageMarkerPath(R);
+    Check(PngSize(Path, W, H) and (Abs(W - RedW) <= 16) and (Abs(H - RedH) <= 16),
+      Format('win: the PNG is the window''s size (%dx%d)', [W, H]));
+    Check(PngPixel(Path, W div 2, H div 2, PR, PG, PB) and (PR > 200) and (PG < 40) and (PB < 40),
+      Format('win: and shows the red window (r=%d g=%d b=%d)', [PR, PG, PB]));
+    CheckHas(R, 'Mapping: image pixel (ix, iy) is screen pixel (', 'win: the result states the mapping');
+    Check(B.WindowInfo(RedId, Win, Err), 'win: window info: ' + Err);
+    R := Call('screen_move', '{"x":10,"y":12}');
+    Check(ResultPoint(R, X, Y) and (X = Win.Rect.X + 10) and (Y = Win.Rect.Y + 12),
+      'win: a move through the window''s picture: ' + R);
+    Check(B.PointerPos(P, Err) and (P.X = Win.Rect.X + 10) and (P.Y = Win.Rect.Y + 12), 'win: the pointer is there');
+    WriteLn(Format('  ok: win: a %dx%d capture of window %s, and a move through it lands at (%d, %d)',
+      [W, H, RedId, X, Y]));
+
+    { one call: raise the edit window, type, a key, one picture of it }
+    R := Call('screen_capture', '{}');
+    R := Call('screen_do', '{"actions":[{"do":"raise","window":"' + TargetId + '"},' +
+      '{"do":"type","text":"B1"},{"do":"key","keys":"end"},' +
+      '{"do":"capture","window":"' + TargetId + '"}]}');
+    CheckHas(R, 'All 4 steps done', 'win: the batch ran: ' + R);
+    CheckHas(R, 'The foreground window is ' + TargetId + ' "cu-target-win"', 'win: and says which window is in front');
+    Check(PngSize(ToolImageMarkerPath(R), W, H) and (Abs(W - TargetW) <= 16) and (Abs(H - TargetH) <= 16),
+      Format('win: its one picture is the target window''s (%dx%d)', [W, H]));
+    Settle(400);
+    Txt := EditText(GTargetEdit);
+    Check(Pos('B1', Txt) > 0, 'win: what the batch typed arrived in the window it raised: "' + Txt + '"');
+    Check(GetForegroundWindow = GTargetWin, 'win: which is in front');
+    WriteLn('  ok: win: screen_do: raise + type + key + capture in one call; "B1" arrived, one ', W, 'x', H, ' picture');
+    { keys for a window: brought to the front in the same call }
+    R := Call('screen_key', '{"keys":"end","window":"' + ScrollId + '"}');
+    CheckHas(R, 'Pressed end', 'win: a key for a window: ' + R);
+    Check(GetForegroundWindow = GScrollWin, 'win: the window the key was for is in front');
+    WriteLn('  ok: win: screen_key with "window" raised cu-scroll-win first');
+
+    { waiting, here: a still window; one that flickers and comes to rest }
+    R := Call('screen_wait', '{"window":"' + RedId + '","stable_ms":400,"timeout_ms":8000}');
+    CheckHas(R, 'did not change at all', 'win: a still window is still: ' + R);
+    PostMessageW(GRedWin, WM_CU_FLICKER, 0, 0);
+    R := Call('screen_wait', '{"window":"' + RedId + '","until":"change","timeout_ms":8000}');
+    CheckHas(R, 'changed', 'win: a flicker is a change: ' + R);
+    CheckHasNot(R, 'the limit', 'win: seen before the limit');
+    R := Call('screen_wait', '{"window":"' + RedId + '","stable_ms":700,"timeout_ms":10000}');
+    CheckHas(R, 'stopped changing', 'win: and it comes to rest: ' + R);
+    CheckHasNot(R, 'the limit', 'win: before the limit');
+    WriteLn('  ok: win: screen_wait: ', R);
+
+    { a window's controls as text (UI Automation), where there is such a thing }
+    SendMessageW(GPassEdit, WM_SETTEXT, 0, LPARAM(PWideChar(UnicodeString('hunter2'))));
+    R := Call('screen_read', '{"window":"' + TargetId + '"}');
+    if Pos('ERROR:', R) = 1 then
+      WriteLn('  note: win: screen_read is not usable here: ', R)
+    else
+    begin
+      CheckHas(R, 'The controls of window ' + TargetId, 'win: screen_read: ' + R);
+      WriteLn('  ok: win: screen_read (UI Automation) of cu-target-win:');
+      WriteLn(R);
+      R := Call('screen_read', '{"window":"' + IntToStr(NativeUInt(GPassWin)) + '"}');
+      CheckHasNot(R, 'hunter2', 'win: a password box''s value is never read: ' + R);
+      WriteLn('  ok: win: screen_read of the password window does not give its value:');
+      WriteLn(R);
+    end;
+    SendMessageW(GPassEdit, WM_SETTEXT, 0, LPARAM(PWideChar(UnicodeString(''))));
 
     { a scaled capture, and a move through it }
     AppCfg.ComputerUse.MaxImageEdge := SW div 2;
@@ -733,6 +1044,19 @@ begin
     CheckEqInt(P.X, 310, 'win: resumed move x');
     WriteLn('  ok: win: a pointer move by another process pauses the agent; it resumes after the quiet period');
 
+    { the deadzone: one pixel is a tremble, forty are a hand }
+    MoveFromAnotherProcess(311, 710);
+    Check(B.PointerPos(P, Err) and (P.X = 311), 'win: the other process nudged the pointer by one pixel');
+    R := Call('screen_move', '{"x":320,"y":720}');
+    CheckHas(R, 'Pointer moved', 'win: a 1-pixel nudge does not pause the agent: ' + R);
+    MoveFromAnotherProcess(360, 720);
+    R := Call('screen_move', '{"x":330,"y":730}');
+    CheckHas(R, 'the person took over', 'win: a 40-pixel move does: ' + R);
+    CheckHas(R, '(320, 720)', 'win: from where the agent left it');
+    Sleep(QuietMs + 80);
+    Check(B.PersonInputNow <> stYes, 'win: no key or button reads as held down');
+    WriteLn('  ok: win: a 1-pixel nudge is not a takeover; a 40-pixel move is');
+
     NoRules;
   finally
     Disp := nil;
@@ -740,6 +1064,7 @@ begin
     AppCfg.Free;
   end;
   if GUiThreadId <> 0 then PostThreadMessageW(GUiThreadId, WM_QUIT, 0, 0);
+  EndChildren;
   WriteLn('computer_use_win_tests: all passed');
 end;
 
@@ -749,12 +1074,24 @@ begin
     SetCursorPos(StrToIntDef(ParamStr(2), 0), StrToIntDef(ParamStr(3), 0));
     Halt(0);
   end;
+  if (ParamCount >= 1) and (ParamStr(1) = '--windows') then
+  begin
+    RunWindows;
+    Halt(0);
+  end;
+  if (ParamCount >= 6) and (ParamStr(1) = '--one') then
+  begin
+    RunOne(ParamStr(2), StrToIntDef(ParamStr(3), 0), StrToIntDef(ParamStr(4), 0),
+      StrToIntDef(ParamStr(5), 300), StrToIntDef(ParamStr(6), 140));
+    Halt(0);
+  end;
   try
     RunWin;
   except
     on E: Exception do
     begin
       WriteLn('FAIL: exception ' + E.ClassName + ': ' + E.Message);
+      EndChildren;
       Halt(1);
     end;
   end;
