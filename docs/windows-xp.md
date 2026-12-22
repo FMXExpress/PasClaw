@@ -48,9 +48,45 @@ It holds no DLLs: see [What goes on the XP machine](#what-goes-on-the-xp-machine
 
 It is not the main Windows download. `PasClaw-<version>-x86-setup.zip` and
 `-x86-portable.zip` are the Delphi build, self-contained, for a newer
-Windows. `pasclaw update` and **Check for updates** install that Delphi
-build, so do not use them on XP: replace `pasclaw.exe` with the one from
-the next `-winxp-x86.zip` instead.
+Windows. This build never installs them: see [Updating](#updating).
+
+## Updating
+
+This build knows which one it is. That is decided when it is compiled
+(Free Pascal, 32-bit x86 Windows), not by the Windows it runs on:
+
+```
+C:\pasclaw> pasclaw version
+pasclaw 0.2.0 (fpc 3.2.2 Win32/i386, winxp-x86 build)
+```
+
+`pasclaw status` has a `build` line and `GET /v1/update` a `build` field
+saying the same.
+
+`pasclaw update`, and **Check for updates** in the web UI, update it from
+its own asset, `pasclaw-<version>-winxp-x86.zip`, and from nothing else:
+
+- **A newer release with that zip:** it is downloaded and checked against
+  the sha256 the release lists, the `pasclaw.exe` inside is put in place of
+  the running one, and the one that was there is kept beside it as
+  `pasclaw.exe.old` (Windows lets a running exe be renamed). The DLLs and
+  your settings are not touched. Restart pasclaw to run the new one. If
+  the new exe cannot be put in place, the old one is moved back.
+- **A newer release without it** (v0.1.7, or a release whose XP job
+  failed): "this release has no Windows XP build
+  (pasclaw-<version>-winxp-x86.zip); its other Windows downloads are a
+  different build, for a newer Windows, and are not installed over this
+  one". Nothing is downloaded. In the web UI that is a line under the
+  banner, not an error.
+- **No way to ask:** the check is HTTPS, so it needs the OpenSSL DLLs. When
+  it fails, the message adds how to update by hand: download the zip on
+  another machine and replace `pasclaw.exe`.
+
+The Delphi builds for Windows and the Linux builds update as before.
+None of this has run on an XP machine with a network yet: the asset
+choice and the replace, with its failure paths, are tested on Linux
+against a stand-in release server (`make test-update-winxp-e2e`), with the
+same code the XP build compiles.
 
 ## Build
 

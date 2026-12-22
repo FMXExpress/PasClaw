@@ -83,11 +83,16 @@ begin
   PrintLn('  current:  ' + Current);
   PrintLn('  repo:     ' + Owner + '/' + Repo);
   PrintLn('  platform: ' + HostPlatformName);
+  if HostBuildFlavour <> '' then
+    PrintLn('  build:    ' + HostBuildFlavour + ' (updates from pasclaw-<version>' +
+            HostAssetSuffix + ')');
   PrintLn('  fetching latest release...');
 
   if not FetchLatestRelease(Owner, Repo, Info, Err) then
   begin
     PrintLn(Ansi.Yellow + '  ' + Err + Ansi.Reset);
+    if ManualUpdateHint(HostBuildFlavour, Owner, Repo) <> '' then
+      PrintLn('  ' + ManualUpdateHint(HostBuildFlavour, Owner, Repo) + '.');
     if Pos('404', Err) > 0 then
       PrintLn('  (no releases published yet -- this is expected for a fresh repo)');
     Exit(0);
@@ -107,6 +112,9 @@ begin
     if HostAssetSuffix = '' then
       PrintLn(Ansi.Yellow + '  releases have no ' + HostPlatformName +
               ' build -- build it from source, see ' + Info.HtmlUrl + Ansi.Reset)
+    else if HostBuildFlavour <> '' then
+      PrintLn(Ansi.Yellow + '  ' + NoAssetMessage(HostPlatformName, HostBuildFlavour,
+              Info.TagName) + ' -- see ' + Info.HtmlUrl + Ansi.Reset)
     else
       PrintLn(Ansi.Yellow + '  no *' + HostAssetSuffix +
               ' in this release -- see ' + Info.HtmlUrl + Ansi.Reset);

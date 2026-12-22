@@ -304,7 +304,7 @@ For feature requests, sketch the use case and the smallest API change that would
 
 ## Releasing
 
-Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`. The DOS and Windows XP zips end in `-dos.zip` and `-winxp-x86.zip`, which none of those suffixes match (`make test-updater-versions` checks it): `pasclaw update` never installs them.
+Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`. The DOS and Windows XP zips end in `-dos.zip` and `-winxp-x86.zip`, which none of those suffixes match (`make test-updater-versions` checks it). The Windows XP build (`BuildFlavour` in `PasClaw.Platform`: Free Pascal, 32-bit Windows) updates from `-winxp-x86.zip` and nothing else, by replacing its `pasclaw.exe` ([Windows XP: Updating](windows-xp.md#updating)); `WinXPAssetSuffix` in `PasClaw.Updater` is that name's ending, and `make test-package-retro` holds the packaging script's zip name to it. `make test-update-winxp-e2e` runs that update on Linux against a stand-in release server. Nothing updates from `-dos.zip`.
 
 Cutting a release (`.github/workflows/release-artifacts.yml` has the same steps in its header):
 

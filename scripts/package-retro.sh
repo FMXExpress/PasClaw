@@ -40,9 +40,11 @@
 # README says what to get instead of the zip shipping somebody's binaries.
 #
 # The names are chosen so nothing mistakes them for another asset:
-# `pasclaw update` picks by suffix (-x64-setup.zip, -x86-setup.zip,
-# -linux-<arch>.tar.gz; src/pkg/updater), and these end in -dos.zip and
-# -winxp-x86.zip.
+# `pasclaw update` picks by suffix (src/pkg/updater). The Delphi and Linux
+# builds take -x64-setup.zip, -x86-setup.zip and -linux-<arch>.tar.gz; the
+# Windows XP build takes -winxp-x86.zip (WinXPAssetSuffix there, which
+# src/tests/package_retro_test.py holds this script's name to) and
+# nothing else; nothing takes -dos.zip.
 #
 # Environment:
 #
@@ -467,10 +469,15 @@ Different on XP
   - No colour in the console: XP's cannot show it, so pasclaw turns it
     off. Characters the console font lacks show as boxes or "?"; Lucida
     Console has the box-drawing ones.
-  - Do not use "pasclaw update" or "Check for updates" here. They fetch
-    the main Windows build, which is not made for XP. To update,
-    download the next pasclaw-<version>-winxp-x86.zip and replace
-    pasclaw.exe.
+  - "pasclaw version" says "winxp-x86 build". "pasclaw update" and
+    "Check for updates" in the web UI update this build from the next
+    pasclaw-<version>-winxp-x86.zip, never from the main Windows
+    installer: the new pasclaw.exe is put in place, the one that was
+    there is kept as pasclaw.exe.old, and the DLLs are left alone. Then
+    restart pasclaw. The update check is HTTPS, so it needs the OpenSSL
+    DLLs; without them, download the zip on another machine and replace
+    pasclaw.exe by hand. (Tested with a stand-in release server on
+    Linux, not yet on an XP machine.)
   - Not code-signed. On newer Windows, SmartScreen may say it "protected
     your PC"; choose More info, then Run anyway.
 

@@ -2930,6 +2930,8 @@ begin
   try
     J.PutStr('current', FormatVersion);
     J.PutStr('platform', HostPlatformName);
+    { Only the Windows XP build has one; the others' JSON is as it was. }
+    if HostBuildFlavour <> '' then J.PutStr('build', HostBuildFlavour);
     J.PutBool('in_container', InContainer);
     J.PutBool('can_restart', CanRestartSelf);
     J.PutBool('installed', GUpdateInstalled);
@@ -2937,6 +2939,8 @@ begin
     if not FetchLatestRelease(DefaultUpdateOwner, DefaultUpdateRepo, Info, Err) then
     begin
       { Still 200: the page says what went wrong. }
+      if ManualUpdateHint(HostBuildFlavour, DefaultUpdateOwner, DefaultUpdateRepo) <> '' then
+        Err := Err + '. ' + ManualUpdateHint(HostBuildFlavour, DefaultUpdateOwner, DefaultUpdateRepo);
       J.PutStr('error', Err);
       J.PutBool('can_install', False);
       WriteJSON(AResp, 200, J.ToJSON);
@@ -2948,7 +2952,7 @@ begin
     J.PutStr('asset', Info.AssetName);
     J.PutInt('size', Info.AssetSize);
     if (Blocker = '') and (Info.AssetUrl = '') then
-      Blocker := 'this release has no ' + HostPlatformName + ' build';
+      Blocker := NoAssetMessage(HostPlatformName, HostBuildFlavour, Info.TagName);
     J.PutBool('can_install', Blocker = '');
     if Blocker <> '' then J.PutStr('blocker', Blocker);
     WriteJSON(AResp, 200, J.ToJSON);
@@ -3005,7 +3009,9 @@ begin
       J.PutStr('done', Done);
       J.PutBool('checked', Checked);
       {$IFDEF MSWINDOWS}
-      J.PutBool('installer', True);
+      { The Windows XP build replaced its exe itself: no installer is
+        open, and the page says to restart PasClaw by hand. }
+      J.PutBool('installer', HostBuildFlavour = '');
       J.PutBool('restart', False);
       {$ELSE}
       J.PutBool('installer', False);

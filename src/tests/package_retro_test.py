@@ -23,7 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCRIPT = os.path.join(ROOT, "scripts", "package-retro.sh")
 VER = "9.8.7"
 CWSDPMI_SHA256 = "2de899fecaa90632b8b9bdfc0305cb0375e59ae252c37e32d06c1ed3f98a8f44"
-# What `pasclaw update` picks an asset by (HostAssetSuffix, src/pkg/updater).
+# What the Delphi and Linux builds' `pasclaw update` picks an asset by
+# (AssetSuffixFor, src/pkg/updater).
 UPDATER_SUFFIXES = ["-x64-setup.zip", "-x86-setup.zip", "-linux-x86_64.tar.gz",
                     "-linux-aarch64.tar.gz"]
 # The other assets of a release (release-artifacts.yml).
@@ -108,7 +109,21 @@ def tests(dosdir, xpdir):
     if fails:
         return 1
 
-    # Names: nothing `pasclaw update` picks by, and no other asset's name.
+    # The Windows XP build updates from the XP zip, found by how its name
+    # ends: the updater's constant and the script's name must agree.
+    with open(os.path.join(ROOT, "src", "pkg", "updater", "PasClaw.Updater.pas")) as f:
+        m = re.search(r"WinXPAssetSuffix\s*=\s*'([^']+)'", f.read())
+    check(m is not None, "PasClaw.Updater.pas has no WinXPAssetSuffix")
+    if m:
+        check(xp_zip.endswith(m.group(1)) and len(m.group(1)) > 8,
+              "%s does not end in the updater's WinXPAssetSuffix %r" % (xp_zip, m.group(1)))
+        check(not dos_zip.endswith(m.group(1)), "%s ends in the XP build's suffix" % dos_zip)
+        for other in OTHER_ASSETS:
+            check(not (other % VER).lower().endswith(m.group(1).lower()),
+                  "%s ends in the XP build's suffix" % (other % VER))
+
+    # Names: nothing another build's `pasclaw update` picks by, and no
+    # other asset's name.
     for name in (dos_zip, xp_zip):
         for suf in UPDATER_SUFFIXES:
             check(not name.lower().endswith(suf), "%s ends in the updater's %s" % (name, suf))
@@ -178,7 +193,8 @@ def tests(dosdir, xpdir):
     readme = data["README.txt"].decode("utf-8")
     for needle in ("Windows XP", "Free Pascal", "libeay32.dll", "ssleay32.dll", "sqlite3.dll",
                    "OpenSSL 1.0.2", "No DLL comes in this zip", "NOT been tried",
-                   "PasClaw-%s-x64-setup.zip" % VER, "pasclaw update", "docs/windows-xp.md"):
+                   "PasClaw-%s-x64-setup.zip" % VER, "pasclaw update", "pasclaw.exe.old",
+                   "docs/windows-xp.md"):
         check(needle in readme, "XP README.txt does not mention %r" % needle)
     notices = data["THIRD-PARTY-NOTICES.txt"].decode("utf-8")
     for n in XP_FILES:
