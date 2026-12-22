@@ -124,6 +124,10 @@ begin
   if Name = '' then Result := '' else Result := ', profile ' + Name;
 end;
 
+const
+  { How this command's step-limit notice says to raise the limit. }
+  AgentRaiseLimitHint = '--max-iterations N, or `max_iterations` in config';
+
 type
   (* --orient / --no-orient: per-invocation override of
      Cfg.OrientTaskAware (task-aware MEMORY slicing, PasClaw.Agent.Orient).
@@ -719,7 +723,10 @@ begin
      and Model already carries it by the time we get here. *)
   if (A.Mode = pmPlan) and (Cfg.PlanModel <> '') and (A.Model = '') then
     Result.Model := Cfg.PlanModel;
-  Result.MaxIterations := A.MaxIterations;
+  { --max-iterations, else config's max_iterations, else this command's
+    own default (A.MaxIterations still holds it when no flag was given). }
+  Result.MaxIterations := ResolveMaxIterations(A.MaxIterationsSet, A.MaxIterations,
+                                               Cfg.MaxIterations, A.MaxIterations);
   Result.Parallel := True;
   { Held-out verification: --scenarios wins over config.verification. }
   if A.Scenarios <> '' then
@@ -1083,9 +1090,9 @@ begin
           PrintLn(Ansi.Red + Loop.VerifyReport + ' -- the answer above is NOT verified' + Ansi.Reset);
       if Loop.HitMaxIterations then
         if A.Quiet then
-          PrintErr(FormatMaxIterNotice(Loop, A.MaxIterations, '--max-iterations N', A.Session <> '') + sLineBreak)
+          PrintErr(FormatMaxIterNotice(Loop, Loop.Iterations, AgentRaiseLimitHint, A.Session <> '') + sLineBreak)
         else
-          PrintLn(Ansi.Yellow + FormatMaxIterNotice(Loop, A.MaxIterations, '--max-iterations N', A.Session <> '') + Ansi.Reset);
+          PrintLn(Ansi.Yellow + FormatMaxIterNotice(Loop, Loop.Iterations, AgentRaiseLimitHint, A.Session <> '') + Ansi.Reset);
       { Self-improving skills: after the user-facing reply is printed,
         consider distilling this turn into a reusable skill. No-op
         unless the distiller is enabled and the turn was non-trivial. }
@@ -2231,8 +2238,8 @@ begin
           else
             PrintLn(Ansi.Red + Loop.VerifyReport + ' -- the answer above is NOT verified' + Ansi.Reset);
         if Loop.HitMaxIterations then
-          PrintLn(Ansi.Yellow + FormatMaxIterNotice(Loop, A.MaxIterations,
-                  '--max-iterations N', {Resumable=} True) + Ansi.Reset);
+          PrintLn(Ansi.Yellow + FormatMaxIterNotice(Loop, Loop.Iterations,
+                  AgentRaiseLimitHint, {Resumable=} True) + Ansi.Reset);
         if Loop.TotalUsage.InputTokens + Loop.TotalUsage.OutputTokens > 0 then
         begin
           { Surface aggregate usage across every provider call in the
@@ -2716,7 +2723,7 @@ begin
       Result.StopReason := 'cancelled'
     else if Loop.HitMaxIterations then
     begin
-      Turn.Notice(FormatMaxIterNotice(Loop, A.MaxIterations, '--max-iterations N', True));
+      Turn.Notice(FormatMaxIterNotice(Loop, Loop.Iterations, AgentRaiseLimitHint, True));
       Result.StopReason := 'max_turn_requests';
     end
     else if SameText(Loop.LastResp.FinishReason, 'length') or

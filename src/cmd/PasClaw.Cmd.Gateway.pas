@@ -118,6 +118,10 @@ type
     IRCPassword: string;
     Email:       Boolean;
     NoMCP:       Boolean;
+    { --max-iter N: the step limit of one turn, as on `pasclaw serve`.
+      Not given, config's max_iterations decides, else the gateway's 25. }
+    MaxIter:     Integer;
+    MaxIterSet:  Boolean;
     NoTools:     Boolean;
     NoHashline:  Boolean;
     { Inbound MCP server. Same shape as Cmd.Serve -- 0 means /mcp is
@@ -201,6 +205,8 @@ begin
   Result.IRCChannel := GetEnvironmentVariable('PASCLAW_IRC_CHANNEL');
   Result.IRCPassword := GetEnvironmentVariable('PASCLAW_IRC_PASSWORD');
   Result.NoMCP         := False;
+  Result.MaxIter       := 0;
+  Result.MaxIterSet    := False;
   Result.NoTools       := False;
   Result.NoHashline    := False;
   Result.MCPPort       := 0;
@@ -233,6 +239,7 @@ begin
     if Argv[i] = '--irc-password'    then begin if i < High(Argv) then Result.IRCPassword := Argv[i + 1]; Inc(i, 2); Continue; end;
     if Argv[i] = '--email'        then begin Result.Email      := True; Inc(i); Continue; end;
     if Argv[i] = '--no-mcp'       then begin Result.NoMCP      := True; Inc(i); Continue; end;
+    if Argv[i] = '--max-iter'     then begin if i < High(Argv) then begin Result.MaxIter := StrToIntDef(Argv[i + 1], 0); Result.MaxIterSet := Result.MaxIter >= 1; end; Inc(i, 2); Continue; end;
     if Argv[i] = '--no-tools'     then begin Result.NoTools    := True; Inc(i); Continue; end;
     if Argv[i] = '--no-hashline'  then begin Result.NoHashline := True; Inc(i); Continue; end;
     if Argv[i] = '--mcp-port'     then begin if i < High(Argv) then Result.MCPPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
@@ -497,6 +504,12 @@ begin
     Scheduler.NightlyMaintenance := True;
 
     Server := TGatewayServer.Create(Cfg, Provider, Reg);
+    { Create took config's max_iterations; the flag wins over it. }
+    if Args.MaxIterSet then
+    begin
+      Server.MaxIter := Args.MaxIter;
+      Server.MaxIterPinned := True;
+    end;
     Server.SetMCPAllowMutating(Args.MCPAllowWrite);
     Server.SetMCPAskAgent(Args.MCPAskAgent);
     { This process connects the MCP servers, so a server a saved config

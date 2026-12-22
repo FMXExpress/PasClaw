@@ -4,8 +4,8 @@
 
 const
   SS_SECTION_COUNT = 13;
-  SS_GROUP_COUNT = 47;
-  SS_FIELD_COUNT = 195;
+  SS_GROUP_COUNT = 48;
+  SS_FIELD_COUNT = 197;
   SS_OPT_COUNT = 79;
 
   SS_SECTIONS: array[0..SS_SECTION_COUNT - 1] of TSsSectionDef = (
@@ -64,6 +64,8 @@ const
     (Section: 1; Title: 'Context';
      Desc: ''),
     (Section: 1; Title: 'Instructions';
+     Desc: ''),
+    (Section: 1; Title: 'Step limit';
      Desc: ''),
     (Section: 1; Title: 'Verification';
      Desc: ''),
@@ -489,63 +491,78 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 12; Path: 'verification.scenarios'; Kind: sfPath;
+    (Group: 12; Path: 'max_iterations'; Kind: sfNum;
+     Caption: 'Steps per turn';
+     Desc: 'How many model calls one turn may make before it stops. 0 uses the defaults: 25 here on the gateway, 8 for pasclaw agent, 50 for pasclaw acp, 6 in the TUI. A --max-iter or ' +
+      '--max-iterations flag wins. Channels and subagents keep their own limits.';
+     Def: '0'; MinV: '0'; MaxV: '1000'; Units: 'steps'; Live: 2;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 12; Path: 'max_iterations_wrapup'; Kind: sfBool;
+     Caption: 'Wrap-up at the step limit';
+     Desc: 'When a turn runs out of tool steps, the model gets one more call, without tools, to say what it finished, what is left and the next step.';
+     Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 13; Path: 'verification.scenarios'; Kind: sfPath;
      Caption: 'Scenario directory';
      Desc: 'Checks run after the final answer; failures go back to the model. Relative paths are under the PasClaw home. Blank turns it off.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 12; Path: 'verification.max_rounds'; Kind: sfNum;
+    (Group: 13; Path: 'verification.max_rounds'; Kind: sfNum;
      Caption: 'Rounds per turn';
      Desc: 'How many times failed checks are fed back.';
      Def: '2'; MinV: '1'; MaxV: ''; Units: 'rounds'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 13; Path: 'teams.claim_lease_minutes'; Kind: sfNum;
+    (Group: 14; Path: 'teams.claim_lease_minutes'; Kind: sfNum;
      Caption: 'Task claim lease';
      Desc: 'How long an agent''s claim on a task lasts without the agent touching it.';
      Def: '120'; MinV: '1'; MaxV: ''; Units: 'min'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 13; Path: 'decisions.channel'; Kind: sfChannel;
+    (Group: 14; Path: 'decisions.channel'; Kind: sfChannel;
      Caption: 'Decision channel';
      Desc: 'Channel a new decision for you is posted to.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: 'None'; Flags: []),
-    (Group: 13; Path: 'decisions.answer_from'; Kind: sfList;
+    (Group: 14; Path: 'decisions.answer_from'; Kind: sfList;
      Caption: 'Who may answer';
      Desc: 'Sender identities, such as telegram:12345, whose reply answers a decision. Empty: nobody.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: 'telegram:12345'; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 14; Path: 'checkpoints_enabled'; Kind: sfBool;
+    (Group: 15; Path: 'checkpoints_enabled'; Kind: sfBool;
      Caption: 'Edit checkpoints';
      Desc: 'Copy each file before an edit so /undo can rewind.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 14; Path: 'checkpoints_keep_last'; Kind: sfNum;
+    (Group: 15; Path: 'checkpoints_keep_last'; Kind: sfNum;
      Caption: 'Turns kept';
      Desc: 'Checkpointed turns kept per session. 0 means the default (32).';
      Def: '32'; MinV: '0'; MaxV: ''; Units: 'turns'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 15; Path: '$voice'; Kind: sfAction;
+    (Group: 16; Path: '$voice'; Kind: sfAction;
      Caption: 'Voice setup';
      Desc: 'Choose the engines, download a voice or a speech model, check a Wyoming server, and hear a test. /voice in the chat box opens it too.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Voice (this page is the voice setup)';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.engine'; Kind: sfSelect;
+    (Group: 17; Path: 'tts.engine'; Kind: sfSelect;
      Caption: 'Voice engine';
      Desc: 'What the speak button on a reply uses. Automatic is the Darian voice built into PasClaw: it runs on the PasClaw machine, on any operating system, and sends nothing anywhere. Every ' +
       'other engine speaks only when it is chosen here; with a service such as Replicate, Gemini or OpenAI, the text read aloud is sent to it.';
@@ -553,28 +570,28 @@ const
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.replicate_model'; Kind: sfSelect;
+    (Group: 17; Path: 'tts.replicate_model'; Kind: sfSelect;
      Caption: 'Replicate model';
      Desc: 'Which model on Replicate speaks. The voice below is one of that model''s.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.gemini_voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.gemini_voice'; Kind: sfText;
      Caption: 'Gemini voice';
      Desc: 'Such as Kore, Puck or Zephyr; setup''s Voice step lists them. Blank uses Kore.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.gemini_model'; Kind: sfText;
+    (Group: 17; Path: 'tts.gemini_model'; Kind: sfText;
      Caption: 'Gemini speech model';
      Desc: 'Blank uses gemini-3.8-flash-tts.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.live'; Kind: sfSelect;
+    (Group: 17; Path: 'tts.live'; Kind: sfSelect;
      Caption: 'Live conversation';
      Desc: 'The Voice button can talk with a Gemini speech-to-speech model directly: answers come at once and speaking over one stops it. It is talk only, with no tools, files or memory; the ' +
       'browser connects to Google itself with a short-lived token, and the Gemini key stays on the PasClaw machine. Off keeps the normal voice conversation, which runs tools. Needs a ' +
@@ -583,259 +600,259 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.live_model'; Kind: sfText;
+    (Group: 17; Path: 'tts.live_model'; Kind: sfText;
      Caption: 'Live conversation model';
      Desc: 'Blank uses gemini-live-1.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.openai_base_url'; Kind: sfUrl;
+    (Group: 17; Path: 'tts.openai_base_url'; Kind: sfUrl;
      Caption: 'Speech server address';
      Desc: 'A server with OpenAI''s /audio/speech route, such as http://host:8880/v1. Blank is OpenAI itself, with the OpenAI provider''s key.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.openai_api_key'; Kind: sfSecret;
+    (Group: 17; Path: 'tts.openai_api_key'; Kind: sfSecret;
      Caption: 'Speech server key';
      Desc: 'Only when that server wants one, or to use another key than the OpenAI provider''s.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.openai_model'; Kind: sfText;
+    (Group: 17; Path: 'tts.openai_model'; Kind: sfText;
      Caption: 'Speech server model';
      Desc: 'Blank uses gpt-4o-mini-tts.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.openai_voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.openai_voice'; Kind: sfText;
      Caption: 'Speech server voice';
      Desc: 'Blank uses alloy.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.sherpa_voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.sherpa_voice'; Kind: sfText;
      Caption: 'Kokoro or Piper voice';
      Desc: 'Such as kokoro:af_heart or piper:amy; setup''s Voice step lists and downloads them. Blank uses whichever is downloaded.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.wyoming'; Kind: sfText;
+    (Group: 17; Path: 'tts.wyoming'; Kind: sfText;
      Caption: 'Wyoming voice server';
      Desc: 'host:port of a Wyoming text-to-speech server such as wyoming-piper (port 10200 unless said).';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.wyoming_voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.wyoming_voice'; Kind: sfText;
      Caption: 'Wyoming voice';
      Desc: 'A voice name the server offers. Blank uses the server''s own.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 16; Path: 'tts.darian_voice'; Kind: sfSelect;
+    (Group: 17; Path: 'tts.darian_voice'; Kind: sfSelect;
      Caption: 'Darian voice';
      Desc: 'The voice built into PasClaw, English only: Clear sounds best, Pico is the smallest and fastest.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.windows_voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.windows_voice'; Kind: sfText;
      Caption: 'Windows voice';
      Desc: 'An installed voice''s name, as setup''s Voice step lists them. Blank uses the first one Windows has.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.replicate_via'; Kind: sfSelect;
+    (Group: 17; Path: 'tts.replicate_via'; Kind: sfSelect;
      Caption: 'Connect to Replicate with';
      Desc: 'An API key, or the Replicate MCP server PasClaw is signed in to (MCP tab), which needs no key.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.replicate_base_url'; Kind: sfUrl;
+    (Group: 17; Path: 'tts.replicate_base_url'; Kind: sfUrl;
      Caption: 'Replicate address';
      Desc: 'Blank uses api.replicate.com. For a proxy or a compatible server.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.replicate_api_key'; Kind: sfSecret;
+    (Group: 17; Path: 'tts.replicate_api_key'; Kind: sfSecret;
      Caption: 'Replicate API key';
      Desc: 'Used when REPLICATE_API_TOKEN is not set in the environment.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 16; Path: 'tts.voice'; Kind: sfText;
+    (Group: 17; Path: 'tts.voice'; Kind: sfText;
      Caption: 'Voice';
      Desc: 'A MiniMax voice id such as Wise_Woman, Deep_Voice_Man or Calm_Woman. Blank uses Wise_Woman.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Reading aloud';
      Target: ''; Button: ''; Card: 'voice-tts';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 17; Path: '$sounds'; Kind: sfAction;
+    (Group: 18; Path: '$sounds'; Kind: sfAction;
      Caption: 'Hear them';
      Desc: 'Short R2-style tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swLink; Note: '';
      Target: 'web:settings'; Button: 'Hear them in the web UI'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.style'; Kind: sfSelect;
+    (Group: 18; Path: 'sounds.style'; Kind: sfSelect;
      Caption: 'Style';
      Desc: 'What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply''s first words.';
      Def: '"tones"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.volume'; Kind: sfNum;
+    (Group: 18; Path: 'sounds.volume'; Kind: sfNum;
      Caption: 'Volume';
      Desc: 'How loud they play, 0 to 100.';
      Def: '60'; MinV: '0'; MaxV: '100'; Units: '%'; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.on_reply'; Kind: sfBool;
+    (Group: 18; Path: 'sounds.on_reply'; Kind: sfBool;
      Caption: 'When a reply is done';
      Desc: 'Yes, no, done, warning or a question, from what the reply says.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.on_ask'; Kind: sfBool;
+    (Group: 18; Path: 'sounds.on_ask'; Kind: sfBool;
      Caption: 'When PasClaw needs you';
      Desc: 'An approval or a question waits, in any chat.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.on_failed'; Kind: sfBool;
+    (Group: 18; Path: 'sounds.on_failed'; Kind: sfBool;
      Caption: 'When a turn fails';
      Desc: 'The provider refused, or the turn broke off.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 17; Path: 'sounds.on_background'; Kind: sfBool;
+    (Group: 18; Path: 'sounds.on_background'; Kind: sfBool;
      Caption: 'When a background job finishes';
      Desc: 'One you sent to the background.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 18; Path: 'stt.engine'; Kind: sfSelect;
+    (Group: 19; Path: 'stt.engine'; Kind: sfSelect;
      Caption: 'Speech to text';
      Desc: 'What the Dictate button in the message box uses. Whisper runs on the PasClaw machine; Replicate is sent the recording.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Dictation';
      Target: ''; Button: ''; Card: 'voice-stt';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 18; Path: 'stt.gemini_model'; Kind: sfText;
+    (Group: 19; Path: 'stt.gemini_model'; Kind: sfText;
      Caption: 'Gemini transcription model';
      Desc: 'Blank uses PasClaw''s default.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 18; Path: 'stt.sherpa_model'; Kind: sfSelect;
+    (Group: 19; Path: 'stt.sherpa_model'; Kind: sfSelect;
      Caption: 'Parakeet or Moonshine model';
      Desc: 'Downloaded in setup''s Voice step. Blank uses whichever is downloaded.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Dictation';
      Target: ''; Button: ''; Card: 'voice-stt';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 18; Path: 'stt.wyoming'; Kind: sfText;
+    (Group: 19; Path: 'stt.wyoming'; Kind: sfText;
      Caption: 'Wyoming speech server';
      Desc: 'host:port of a Wyoming speech-to-text server such as wyoming-faster-whisper (port 10300 unless said).';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Dictation';
      Target: ''; Button: ''; Card: 'voice-stt';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 18; Path: 'stt.model'; Kind: sfSelect;
+    (Group: 19; Path: 'stt.model'; Kind: sfSelect;
      Caption: 'Whisper model';
      Desc: 'Downloaded in setup''s Voice step. The .en models are English only.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Dictation';
      Target: ''; Button: ''; Card: 'voice-stt';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 18; Path: 'stt.language'; Kind: sfText;
+    (Group: 19; Path: 'stt.language'; Kind: sfText;
      Caption: 'Spoken language';
      Desc: 'For a multilingual model: en, de, es... Blank is English.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swSpecial; Note: 'Voice > Dictation';
      Target: ''; Button: ''; Card: 'voice-stt';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 19; Path: 'sandbox.restrict_to_workspace'; Kind: sfBool;
+    (Group: 20; Path: 'sandbox.restrict_to_workspace'; Kind: sfBool;
      Caption: 'Restrict to the workspace';
      Desc: 'File tools refuse paths outside the workspace, and the shell stays in it.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 19; Path: 'sandbox.workspace'; Kind: sfPath;
+    (Group: 20; Path: 'sandbox.workspace'; Kind: sfPath;
      Caption: 'Workspace';
      Desc: 'The directory the agent works in. Blank: the directory PasClaw started in.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 19; Path: 'sandbox.allow_read_outside_workspace'; Kind: sfBool;
+    (Group: 20; Path: 'sandbox.allow_read_outside_workspace'; Kind: sfBool;
      Caption: 'Read outside the workspace';
      Desc: 'Allow reads anywhere while writes stay restricted.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 19; Path: 'sandbox.allow_read_paths'; Kind: sfList;
+    (Group: 20; Path: 'sandbox.allow_read_paths'; Kind: sfList;
      Caption: 'Also readable';
      Desc: 'Regular expressions for paths that may be read anyway.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: '^/usr/(include|share)/.*'; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 19; Path: 'sandbox.allow_write_paths'; Kind: sfList;
+    (Group: 20; Path: 'sandbox.allow_write_paths'; Kind: sfList;
      Caption: 'Also writable';
      Desc: 'Regular expressions for paths that may be written anyway.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: '^/tmp/agent/.*'; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 19; Path: 'sandbox.shell_deny_enabled'; Kind: sfBool;
+    (Group: 20; Path: 'sandbox.shell_deny_enabled'; Kind: sfBool;
      Caption: 'Shell denylist';
      Desc: 'Refuse dangerous commands: sudo, rm, dd, curl | sh and more. Turn off only for trusted automation.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 19; Path: 'sandbox.custom_shell_deny'; Kind: sfList;
+    (Group: 20; Path: 'sandbox.custom_shell_deny'; Kind: sfList;
      Caption: 'Extra denied commands';
      Desc: 'Substrings that also refuse a command, case-insensitive.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: 'scp '; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 19; Path: 'sandbox.block_private_networks'; Kind: sfBool;
+    (Group: 20; Path: 'sandbox.block_private_networks'; Kind: sfBool;
      Caption: 'Block private networks';
      Desc: 'web_fetch refuses private, loopback and link-local addresses, including cloud metadata.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 20; Path: 'shell_backend'; Kind: sfSelect;
+    (Group: 21; Path: 'shell_backend'; Kind: sfSelect;
      Caption: 'Run commands';
      Desc: 'Where shell commands run.';
      Def: '"local"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 20; Path: 'execute_code.default_lang'; Kind: sfSelect;
+    (Group: 21; Path: 'execute_code.default_lang'; Kind: sfSelect;
      Caption: 'Code language for execute_code';
      Desc: 'The language the agent writes when it does a task with code and gives no language. Automatic is Python when a working Python is found where scripts run (python3 in a Docker ' +
       'container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). The agent can still ask for another one per script, bash and PowerShell included.';
@@ -843,70 +860,70 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 20; Path: 'shell_timeout_sec'; Kind: sfNum;
+    (Group: 21; Path: 'shell_timeout_sec'; Kind: sfNum;
      Caption: 'Command time limit';
      Desc: 'For shell_exec, execute_code and shell skills. The command and everything it started are killed. 0 means no limit.';
      Def: '600'; MinV: '0'; MaxV: ''; Units: 's'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 20; Path: 'shell_backend_docker.image'; Kind: sfText;
+    (Group: 21; Path: 'shell_backend_docker.image'; Kind: sfText;
      Caption: 'Docker image';
      Desc: 'Image the container runs.';
      Def: '"debian:bookworm-slim"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 20; Path: 'shell_backend_docker.network'; Kind: sfSelect;
+    (Group: 21; Path: 'shell_backend_docker.network'; Kind: sfSelect;
      Caption: 'Docker network';
      Desc: 'The container''s network mode.';
      Def: '"bridge"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 20; Path: 'shell_backend_docker.user'; Kind: sfText;
+    (Group: 21; Path: 'shell_backend_docker.user'; Kind: sfText;
      Caption: 'Docker user';
      Desc: 'Blank uses the image''s default user.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 20; Path: 'shell_backend_docker.privileged'; Kind: sfBool;
+    (Group: 21; Path: 'shell_backend_docker.privileged'; Kind: sfBool;
      Caption: 'Privileged container';
      Desc: 'Run the container with --privileged.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 21; Path: 'permissions_ask_before'; Kind: sfSelect;
+    (Group: 22; Path: 'permissions_ask_before'; Kind: sfSelect;
      Caption: 'Ask before';
      Desc: 'When the agent must ask a person before it acts. An ask nobody answers counts as no. Deny rules and sandbox blocks hold at every level.';
      Def: '"important"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 21; Path: 'permissions'; Kind: sfJson;
+    (Group: 22; Path: 'permissions'; Kind: sfJson;
      Caption: 'Permission rules';
      Desc: 'Ordered allow, deny and ask rules checked at every tool call; the last match wins. Edit them as JSON.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 21; Path: 'permissions_ask_timeout_sec'; Kind: sfNum;
+    (Group: 22; Path: 'permissions_ask_timeout_sec'; Kind: sfNum;
      Caption: 'Ask timeout';
      Desc: 'How long an ask waits for a person before it counts as refused.';
      Def: '300'; MinV: '1'; MaxV: ''; Units: 's'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 22; Path: 'computer_use.enabled'; Kind: sfBool;
+    (Group: 23; Path: 'computer_use.enabled'; Kind: sfBool;
      Caption: 'See the screen';
      Desc: 'Let the agent take screenshots of this computer''s real screen and list its windows. Screenshots go to the model provider. Off by default.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 22; Path: 'computer_use.control'; Kind: sfBool;
+    (Group: 23; Path: 'computer_use.control'; Kind: sfBool;
      Caption: 'Use the mouse and keyboard';
      Desc: 'Also let it click, scroll, type and press keys on that screen, asking you first each time (allow once, for the session, or deny). It never closes or quits things by shortcut, ' +
       'types into password prompts, acts on a locked screen or touches PasClaw''s own windows. Needs "See the screen".';
@@ -914,483 +931,483 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 22; Path: 'computer_use.quiet_ms'; Kind: sfNum;
+    (Group: 23; Path: 'computer_use.quiet_ms'; Kind: sfNum;
      Caption: 'Wait after you move the mouse';
      Desc: 'When you take over the pointer, the agent waits this long after it stops before acting again.';
      Def: '3000'; MinV: '0'; MaxV: '60000'; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 22; Path: 'computer_use.max_image_edge'; Kind: sfNum;
+    (Group: 23; Path: 'computer_use.max_image_edge'; Kind: sfNum;
      Caption: 'Screenshot size';
      Desc: 'Longest side a screenshot is scaled down to before it is sent. 0 sends it full size.';
      Def: '1568'; MinV: '0'; MaxV: ''; Units: 'px'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 22; Path: 'computer_use.attach_images'; Kind: sfBool;
+    (Group: 23; Path: 'computer_use.attach_images'; Kind: sfBool;
      Caption: 'Send screenshots as images';
      Desc: 'Off, the agent only gets the screenshot''s file path and size.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 23; Path: 'web_fetch_enabled'; Kind: sfBool;
+    (Group: 24; Path: 'web_fetch_enabled'; Kind: sfBool;
      Caption: 'Web fetch';
      Desc: 'The web_fetch tool.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 23; Path: 'web_search.provider'; Kind: sfSelect;
+    (Group: 24; Path: 'web_search.provider'; Kind: sfSelect;
      Caption: 'Search provider';
      Desc: 'Backend for web_search.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 23; Path: 'web_search.api_key'; Kind: sfSecret;
+    (Group: 24; Path: 'web_search.api_key'; Kind: sfSecret;
      Caption: 'Search API key';
      Desc: 'Used when the provider''s PASCLAW_<NAME>_API_KEY is not set in the environment.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 23; Path: 'web_search.base_url'; Kind: sfUrl;
+    (Group: 24; Path: 'web_search.base_url'; Kind: sfUrl;
      Caption: 'SearXNG URL';
      Desc: 'Your SearXNG instance. Other providers ignore it.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 23; Path: 'web_search.max_results'; Kind: sfNum;
+    (Group: 24; Path: 'web_search.max_results'; Kind: sfNum;
      Caption: 'Results per query';
      Desc: '';
      Def: '5'; MinV: '1'; MaxV: '25'; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'vault_tools_enabled'; Kind: sfBool;
+    (Group: 25; Path: 'vault_tools_enabled'; Kind: sfBool;
      Caption: 'Vault tools';
      Desc: 'vault_search and vault_get over the pasclaw.dev registry.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'cron_tool_enabled'; Kind: sfBool;
+    (Group: 25; Path: 'cron_tool_enabled'; Kind: sfBool;
      Caption: 'Cron tool';
      Desc: 'Let the model add and remove scheduled jobs. A job can only run an installed skill.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'desktop_tools_enabled'; Kind: sfBool;
+    (Group: 25; Path: 'desktop_tools_enabled'; Kind: sfBool;
      Caption: 'Board tools';
      Desc: 'The project and task tools for the desktop''s project board.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'agent_tools_enabled'; Kind: sfBool;
+    (Group: 25; Path: 'agent_tools_enabled'; Kind: sfBool;
      Caption: 'Agent tool';
      Desc: 'Standing agents and the messages between them.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'builtin_progressive_disclosure'; Kind: sfBool;
+    (Group: 25; Path: 'builtin_progressive_disclosure'; Kind: sfBool;
      Caption: 'Defer long-tail tools';
      Desc: 'Keep rarely used built-in tools behind tool_search until they are needed.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'workflows_enabled'; Kind: sfBool;
+    (Group: 25; Path: 'workflows_enabled'; Kind: sfBool;
      Caption: 'Workflows';
      Desc: 'The /v1/workflows routes and the Workflow tab.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'workflows_auto_approve'; Kind: sfBool;
+    (Group: 25; Path: 'workflows_auto_approve'; Kind: sfBool;
      Caption: 'Use agent workflows unreviewed';
      Desc: 'Put workflows the agent saves into use without asking you first.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'worktree.enabled'; Kind: sfBool;
+    (Group: 25; Path: 'worktree.enabled'; Kind: sfBool;
      Caption: 'Git worktrees';
      Desc: 'The worktree_* tools, and worktree on spawn.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 24; Path: 'worktree.directory'; Kind: sfPath;
+    (Group: 25; Path: 'worktree.directory'; Kind: sfPath;
      Caption: 'Worktree directory';
      Desc: 'Where new worktrees go. Blank: beside the repository.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'skills'; Kind: sfCards;
+    (Group: 26; Path: 'skills'; Kind: sfCards;
      Caption: 'Installed skills';
      Desc: 'Skills registered in config.json. The Skills tab installs and removes them.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swLink; Note: 'The Skills tab installs and removes them.';
      Target: 'tab:Skills'; Button: 'Open Skills'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.distiller.enabled'; Kind: sfBool;
+    (Group: 26; Path: 'self_improving_skills.distiller.enabled'; Kind: sfBool;
      Caption: 'Skill drafts';
      Desc: 'After a turn with many tool calls, draft a reusable skill for your approval.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.distiller.min_tool_calls'; Kind: sfNum;
+    (Group: 26; Path: 'self_improving_skills.distiller.min_tool_calls'; Kind: sfNum;
      Caption: 'Draft after';
      Desc: 'Tool calls a turn needs before it is considered.';
      Def: '5'; MinV: '0'; MaxV: ''; Units: 'calls'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.distiller.model'; Kind: sfModel;
+    (Group: 26; Path: 'self_improving_skills.distiller.model'; Kind: sfModel;
      Caption: 'Draft model';
      Desc: 'Blank uses the turn''s own model.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.self_manage'; Kind: sfBool;
+    (Group: 26; Path: 'self_improving_skills.self_manage'; Kind: sfBool;
      Caption: 'Agent-managed skills';
      Desc: 'The skill_manage tool: the agent creates and edits skills.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.progressive_disclosure'; Kind: sfBool;
+    (Group: 26; Path: 'self_improving_skills.progressive_disclosure'; Kind: sfBool;
      Caption: 'Load skills on demand';
      Desc: 'List skills by name and load each when needed, instead of putting all of them in the prompt.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.auto_approve'; Kind: sfBool;
+    (Group: 26; Path: 'self_improving_skills.auto_approve'; Kind: sfBool;
      Caption: 'Use agent skills unreviewed';
      Desc: 'Save skills the agent writes without waiting for your approval.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 25; Path: 'self_improving_skills.guard_deny'; Kind: sfList;
+    (Group: 26; Path: 'self_improving_skills.guard_deny'; Kind: sfList;
      Caption: 'Extra skill denylist';
      Desc: 'Substrings that reject a shell skill the agent wrote.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 26; Path: 'vector_search_enabled'; Kind: sfBool;
+    (Group: 27; Path: 'vector_search_enabled'; Kind: sfBool;
      Caption: 'Vector search';
      Desc: 'Hybrid keyword and vector search for memory_search, embedded on this machine.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 26; Path: 'rerank_search_enabled'; Kind: sfBool;
+    (Group: 27; Path: 'rerank_search_enabled'; Kind: sfBool;
      Caption: 'Rerank results';
      Desc: 'Re-order memory and KB results with a reranker. The local model needs pasclaw memory provision --rerank.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 26; Path: 'rerank_backend'; Kind: sfSelect;
+    (Group: 27; Path: 'rerank_backend'; Kind: sfSelect;
      Caption: 'Reranker';
      Desc: 'Which reranker scores the results.';
      Def: '"auto"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 26; Path: 'rerank_model'; Kind: sfText;
+    (Group: 27; Path: 'rerank_model'; Kind: sfText;
      Caption: 'Local reranker model';
      Desc: 'Blank uses ms-marco-minilm.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 27; Path: 'memory_distill_enabled'; Kind: sfBool;
+    (Group: 28; Path: 'memory_distill_enabled'; Kind: sfBool;
      Caption: 'Distil facts';
      Desc: 'After each turn, store lasting facts from it in the fact store. About one extra model call per turn.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 27; Path: 'memory_facts_budget'; Kind: sfNum;
+    (Group: 28; Path: 'memory_facts_budget'; Kind: sfNum;
      Caption: 'Facts in the prompt';
      Desc: 'How much of the fact store is put in the prompt. 0 puts none.';
      Def: '2000'; MinV: '0'; MaxV: ''; Units: 'bytes'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 27; Path: 'memory_core_budget_bytes'; Kind: sfNum;
+    (Group: 28; Path: 'memory_core_budget_bytes'; Kind: sfNum;
      Caption: 'Memory file cap';
      Desc: 'Per always-loaded file (SOUL.md, USER.md, MEMORY.md, the daily notes). 0 means no cap.';
      Def: '16384'; MinV: '0'; MaxV: ''; Units: 'bytes'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 28; Path: 'mcp_servers'; Kind: sfCards;
+    (Group: 29; Path: 'mcp_servers'; Kind: sfCards;
      Caption: 'Servers';
      Desc: 'Each runs a command, or is reached at a URL. Environment values can carry keys, so they are write-only here.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 3;
      Where: swLink; Note: 'The MCP tab adds, signs in to and removes servers.';
      Target: 'tab:MCP'; Button: 'Open MCP'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 29; Path: 'mcp_codemode_default'; Kind: sfBool;
+    (Group: 30; Path: 'mcp_codemode_default'; Kind: sfBool;
      Caption: 'Code Mode by default';
      Desc: 'MCP tools are called from execute_code scripts instead of being sent as tool schemas.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 29; Path: 'mcp_progressive_disclosure'; Kind: sfBool;
+    (Group: 30; Path: 'mcp_progressive_disclosure'; Kind: sfBool;
      Caption: 'Defer MCP tools';
      Desc: 'Keep MCP tool schemas behind tool_search until they are needed.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 29; Path: 'mcp_compact_results'; Kind: sfBool;
+    (Group: 30; Path: 'mcp_compact_results'; Kind: sfBool;
      Caption: 'Compact table results';
      Desc: 'Re-encode table-shaped MCP results as a table, when that comes out shorter.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 29; Path: 'mcp_oauth_client_metadata_url'; Kind: sfUrl;
+    (Group: 30; Path: 'mcp_oauth_client_metadata_url'; Kind: sfUrl;
      Caption: 'OAuth client metadata URL';
      Desc: 'An https Client ID Metadata Document you host. Blank uses dynamic client registration.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 30; Path: 'gateway.bind_addr'; Kind: sfText;
+    (Group: 31; Path: 'gateway.bind_addr'; Kind: sfText;
      Caption: 'Bind address';
      Desc: '127.0.0.1 keeps the gateway on this machine.';
      Def: '"127.0.0.1"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono, sffRequired]),
-    (Group: 30; Path: 'gateway.port'; Kind: sfNum;
+    (Group: 31; Path: 'gateway.port'; Kind: sfNum;
      Caption: 'Port';
      Desc: '';
      Def: '8088'; MinV: '1'; MaxV: '65535'; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 30; Path: 'gateway.log_level'; Kind: sfSelect;
+    (Group: 31; Path: 'gateway.log_level'; Kind: sfSelect;
      Caption: 'Log level';
      Desc: 'What the gateway writes to its log. --quiet lowers it to errors.';
      Def: '"info"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 31; Path: 'gateway.token'; Kind: sfSecret;
+    (Group: 32; Path: 'gateway.token'; Kind: sfSecret;
      Caption: 'Bearer token';
      Desc: 'Required on /v1/* routes when set. PASCLAW_GATEWAY_TOKEN overrides it. Empty: only this machine, and other sites'' pages are refused.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 31; Path: 'gateway.allowed_hosts'; Kind: sfList;
+    (Group: 32; Path: 'gateway.allowed_hosts'; Kind: sfList;
      Caption: 'Allowed host names';
      Desc: 'With no token, names besides localhost the gateway answers to, such as a reverse proxy''s.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: 'pasclaw.lan'; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 31; Path: 'gateway.mcp_ask_agent'; Kind: sfBool;
+    (Group: 32; Path: 'gateway.mcp_ask_agent'; Kind: sfBool;
      Caption: 'Offer ask_agent over MCP';
      Desc: 'On /mcp, let an MCP host (an editor, another agent) ask this agent a question and get its answer.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 31; Path: 'cli.attach'; Kind: sfSelect;
+    (Group: 32; Path: 'cli.attach'; Kind: sfSelect;
      Caption: 'Terminal attach';
      Desc: 'Whether pasclaw agent and pasclaw tui use a running gateway instead of their own loop.';
      Def: '"off"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 32; Path: 'channels'; Kind: sfCards;
+    (Group: 33; Path: 'channels'; Kind: sfCards;
      Caption: 'Channels';
      Desc: 'Named destinations for send_message. The model sees only the names; targets often carry a token, so they are write-only.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swLink; Note: 'Channels are edited in the web UI''s Settings > Channels.';
      Target: 'web:settings'; Button: 'Open in the web UI'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 33; Path: 'allow_senders'; Kind: sfList;
+    (Group: 34; Path: 'allow_senders'; Kind: sfList;
      Caption: 'Allowed senders';
      Desc: 'Who may message the agent through chat channels, such as slack:U123 or telegram:*. Empty: anyone.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: 'telegram:*'; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 34; Path: 'crons'; Kind: sfCards;
+    (Group: 35; Path: 'crons'; Kind: sfCards;
      Caption: 'Jobs';
      Desc: 'Each runs a skill on a cron schedule. The scheduler picks up changes without a restart.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swLink; Note: 'The Cron tab adds, runs and removes jobs.';
      Target: 'tab:Cron'; Button: 'Open Cron'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 35; Path: 'heartbeat.enabled'; Kind: sfBool;
+    (Group: 36; Path: 'heartbeat.enabled'; Kind: sfBool;
      Caption: 'Heartbeat';
      Desc: 'Wake the agent every interval to work through its heartbeat file.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 35; Path: 'heartbeat.interval_mins'; Kind: sfNum;
+    (Group: 36; Path: 'heartbeat.interval_mins'; Kind: sfNum;
      Caption: 'Every';
      Desc: '';
      Def: '30'; MinV: '1'; MaxV: ''; Units: 'min'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 35; Path: 'heartbeat.content_path'; Kind: sfPath;
+    (Group: 36; Path: 'heartbeat.content_path'; Kind: sfPath;
      Caption: 'Heartbeat file';
      Desc: 'Blank uses workspace/heartbeat.md. Relative paths are under the PasClaw home.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 35; Path: 'heartbeat.channel'; Kind: sfChannel;
+    (Group: 36; Path: 'heartbeat.channel'; Kind: sfChannel;
      Caption: 'Post the reply to';
      Desc: 'Blank only logs it.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: 'Nowhere (log only)'; Flags: []),
-    (Group: 36; Path: 'maintenance.auto'; Kind: sfBool;
+    (Group: 37; Path: 'maintenance.auto'; Kind: sfBool;
      Caption: 'Run nightly';
      Desc: 'Once a day at the time below, or at the first chance after it if the gateway was off then.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 36; Path: 'maintenance.at'; Kind: sfText;
+    (Group: 37; Path: 'maintenance.at'; Kind: sfText;
      Caption: 'At';
      Desc: 'Local time, HH:MM.';
      Def: '"03:00"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 36; Path: 'maintenance.keep_superseded_days'; Kind: sfNum;
+    (Group: 37; Path: 'maintenance.keep_superseded_days'; Kind: sfNum;
      Caption: 'Keep superseded facts';
      Desc: 'Older ones are deleted. 0 keeps them forever.';
      Def: '30'; MinV: '0'; MaxV: ''; Units: 'days'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 36; Path: 'maintenance.unused_skill_days'; Kind: sfNum;
+    (Group: 37; Path: 'maintenance.unused_skill_days'; Kind: sfNum;
      Caption: 'Unused skill window';
      Desc: 'Skills no session used in this window are listed as unused, never removed.';
      Def: '30'; MinV: '0'; MaxV: ''; Units: 'days'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 36; Path: 'maintenance.review'; Kind: sfBool;
+    (Group: 37; Path: 'maintenance.review'; Kind: sfBool;
      Caption: 'Daily review';
      Desc: 'Ask the background model for a short critique of the day. One model call.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 36; Path: 'maintenance.backup'; Kind: sfBool;
+    (Group: 37; Path: 'maintenance.backup'; Kind: sfBool;
      Caption: 'Back up afterwards';
      Desc: 'Run pasclaw backup at the end of each pass.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 37; Path: '$doctor'; Kind: sfAction;
+    (Group: 38; Path: '$doctor'; Kind: sfAction;
      Caption: 'Check this install';
      Desc: 'What pasclaw doctor checks: config.json, the workspace, memory, the profile, the compiler, saved sessions and the TLS library, each passed, warned or failed with the reason.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Check this install';
      Target: ''; Button: ''; Card: 'ws-doctor';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 38; Path: 'stats_collection_enabled'; Kind: sfBool;
+    (Group: 39; Path: 'stats_collection_enabled'; Kind: sfBool;
      Caption: 'Usage counters';
      Desc: 'Save per-session token and tool counts for the Stats tab.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.enabled'; Kind: sfBool;
+    (Group: 40; Path: 'diagnostics.otel.enabled'; Kind: sfBool;
      Caption: 'Tracing';
      Desc: 'Send spans for turns, model requests, tool calls and HTTP requests.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.endpoint'; Kind: sfUrl;
+    (Group: 40; Path: 'diagnostics.otel.endpoint'; Kind: sfUrl;
      Caption: 'Collector endpoint';
      Desc: 'OTLP over HTTP; /v1/traces is added.';
      Def: '"http://localhost:4318"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.protocol'; Kind: sfSelect;
+    (Group: 40; Path: 'diagnostics.otel.protocol'; Kind: sfSelect;
      Caption: 'Protocol';
      Desc: 'Only OTLP over HTTP with JSON is supported.';
      Def: '"http/json"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.serviceName'; Kind: sfText;
+    (Group: 40; Path: 'diagnostics.otel.serviceName'; Kind: sfText;
      Caption: 'Service name';
      Desc: '';
      Def: '"pasclaw"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 39; Path: 'diagnostics.otel.sampleRate'; Kind: sfNum;
+    (Group: 40; Path: 'diagnostics.otel.sampleRate'; Kind: sfNum;
      Caption: 'Sample rate';
      Desc: 'Share of turns traced: 1 traces all, 0.1 about one in ten.';
      Def: '1'; MinV: '0'; MaxV: '1'; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffFloat]),
-    (Group: 39; Path: 'diagnostics.otel.traces'; Kind: sfBool;
+    (Group: 40; Path: 'diagnostics.otel.traces'; Kind: sfBool;
      Caption: 'Traces';
      Desc: '';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.metrics'; Kind: sfBool;
+    (Group: 40; Path: 'diagnostics.otel.metrics'; Kind: sfBool;
      Caption: 'Metrics';
      Desc: 'Not exported yet: PasClaw sends traces only.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.logs'; Kind: sfBool;
+    (Group: 40; Path: 'diagnostics.otel.logs'; Kind: sfBool;
      Caption: 'Logs';
      Desc: 'Not exported yet: PasClaw sends traces only.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: 'diagnostics.otel.headers'; Kind: sfHeaders;
+    (Group: 40; Path: 'diagnostics.otel.headers'; Kind: sfHeaders;
      Caption: 'Headers';
      Desc: 'Sent on every export, usually the collector''s key, so values are write-only.';
      Def: '{}'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 40; Path: '$workspaces'; Kind: sfAction;
+    (Group: 41; Path: '$workspaces'; Kind: sfAction;
      Caption: 'Workspaces';
      Desc: 'Switching starts a new chat and shows that workspace''s chats and files. It waits for a running conversation to finish; teams and scheduled jobs keep working in their own ' +
       'workspace. pasclaw workspace does the same from a terminal.';
@@ -1398,112 +1415,112 @@ const
      Where: swSpecial; Note: 'Workspace > Workspaces';
      Target: ''; Button: ''; Card: 'ws-workspaces';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: '$backups'; Kind: sfAction;
+    (Group: 42; Path: '$backups'; Kind: sfAction;
      Caption: 'Archives';
      Desc: 'What pasclaw backup makes: the workspace, config.json (or a copy with the keys masked) and a RESTORE.md. Older archives are thinned by the keep settings below after each backup.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Backups';
      Target: ''; Button: ''; Card: 'ws-backups';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 42; Path: '$export'; Kind: sfAction;
+    (Group: 43; Path: '$export'; Kind: sfAction;
      Caption: 'Export workspace';
      Desc: 'Download workspace/ (memory, skills, KB, sessions) as a zip that pasclaw build --workspace-in accepts. config.json and its keys are not in it.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Workspace transfer (Save ZIP)';
      Target: ''; Button: ''; Card: 'ws-transfer';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 42; Path: '$import'; Kind: sfAction;
+    (Group: 43; Path: '$import'; Kind: sfAction;
      Caption: 'Import workspace';
      Desc: 'Unpack a workspace.zip over workspace/: files in the zip replace yours, the rest are kept. Restart to pick up new skills.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Workspace transfer (Import ZIP)';
      Target: ''; Button: ''; Card: 'ws-transfer';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: 'backup.dir'; Kind: sfPath;
+    (Group: 44; Path: 'backup.dir'; Kind: sfPath;
      Caption: 'Backup directory';
      Desc: 'Where pasclaw backup writes. Blank: backups/ in the PasClaw home.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: 'backup.keep_daily'; Kind: sfNum;
+    (Group: 44; Path: 'backup.keep_daily'; Kind: sfNum;
      Caption: 'Daily archives kept';
      Desc: 'The newest archive of each of the last N days.';
      Def: '7'; MinV: '0'; MaxV: ''; Units: 'days'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: 'backup.keep_weekly'; Kind: sfNum;
+    (Group: 44; Path: 'backup.keep_weekly'; Kind: sfNum;
      Caption: 'Weekly archives kept';
      Desc: 'The newest archive of each of the last N weeks.';
      Def: '4'; MinV: '0'; MaxV: ''; Units: 'weeks'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: 'backup.keep_monthly'; Kind: sfNum;
+    (Group: 44; Path: 'backup.keep_monthly'; Kind: sfNum;
      Caption: 'Monthly archives kept';
      Desc: 'The newest archive of each of the last N months.';
      Def: '6'; MinV: '0'; MaxV: ''; Units: 'months'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: 'backup.include_secrets'; Kind: sfBool;
+    (Group: 44; Path: 'backup.include_secrets'; Kind: sfBool;
      Caption: 'Include keys';
      Desc: 'Put the real config.json in the archive, so a restore brings your keys back. The archive is then a credential.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 44; Path: 'profile'; Kind: sfText;
+    (Group: 45; Path: 'profile'; Kind: sfText;
      Caption: 'Profile';
      Desc: 'The profile this config selects; see pasclaw profile. Blank selects none.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 45; Path: 'stream_reliability.empty_retry_attempts'; Kind: sfNum;
+    (Group: 46; Path: 'stream_reliability.empty_retry_attempts'; Kind: sfNum;
      Caption: 'Empty-reply retries';
      Desc: 'Retries when a provider answers with nothing at all.';
      Def: '2'; MinV: '0'; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'stream_reliability.empty_retry_backoff_ms'; Kind: sfNum;
+    (Group: 46; Path: 'stream_reliability.empty_retry_backoff_ms'; Kind: sfNum;
      Caption: 'Retry backoff';
      Desc: 'First wait, doubled per attempt.';
      Def: '750'; MinV: '0'; MaxV: ''; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'stream_reliability.stream_idle_timeout_ms'; Kind: sfNum;
+    (Group: 46; Path: 'stream_reliability.stream_idle_timeout_ms'; Kind: sfNum;
      Caption: 'Stream idle timeout';
      Desc: 'A stream silent this long is given up on.';
      Def: '150000'; MinV: '0'; MaxV: ''; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'stream_reliability.tool_call_repair_enabled'; Kind: sfBool;
+    (Group: 46; Path: 'stream_reliability.tool_call_repair_enabled'; Kind: sfBool;
      Caption: 'Repair tool calls';
      Desc: 'Add stub results for tool calls left unanswered, so strict APIs accept the history.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 46; Path: 'auto_router.weights'; Kind: sfJson;
+    (Group: 47; Path: 'auto_router.weights'; Kind: sfJson;
      Caption: 'Router weights';
      Desc: 'The auto-router''s scoring weights and threshold. Absent: the built-in defaults.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 1;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 46; Path: 'decision_models'; Kind: sfJson;
+    (Group: 47; Path: 'decision_models'; Kind: sfJson;
      Caption: 'Decision models';
      Desc: 'Backends and the decision points that use them.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 46; Path: 'database'; Kind: sfJson;
+    (Group: 47; Path: 'database'; Kind: sfJson;
      Caption: 'Databases';
      Desc: 'Connections for the db_* tools.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
@@ -1515,81 +1532,81 @@ const
   SS_OPTS: array[0..SS_OPT_COUNT - 1] of TSsOptDef = (
     (Field: 20; Value: '1h'; Caption: '1 hour'),
     (Field: 20; Value: '5m'; Caption: '5 minutes'),
-    (Field: 58; Value: ''; Caption: 'Automatic: the Darian voice built in (nothing sent anywhere)'),
-    (Field: 58; Value: 'replicate'; Caption: 'Replicate (MiniMax Speech or Qwen3-TTS)'),
-    (Field: 58; Value: 'gemini'; Caption: 'Gemini (the Gemini provider''s key)'),
-    (Field: 58; Value: 'openai'; Caption: 'OpenAI, or a speech server of your own'),
-    (Field: 58; Value: 'sherpa'; Caption: 'Kokoro or Piper (on the PasClaw machine)'),
-    (Field: 58; Value: 'wyoming'; Caption: 'A Wyoming server'),
-    (Field: 58; Value: 'windows'; Caption: 'Windows built-in voices (on the PasClaw machine)'),
-    (Field: 58; Value: 'darian'; Caption: 'Darian: a small English voice built into PasClaw (nothing to download, nothing sent)'),
-    (Field: 58; Value: 'beeps'; Caption: 'Beeps: R2-style sounds that say what a reply means, no words (nothing to download)'),
-    (Field: 58; Value: 'off'; Caption: 'Off'),
-    (Field: 59; Value: ''; Caption: 'MiniMax Speech 2.8 Turbo'),
-    (Field: 59; Value: 'qwen3-tts'; Caption: 'Qwen3-TTS'),
-    (Field: 62; Value: ''; Caption: 'Off: the normal voice conversation'),
-    (Field: 62; Value: 'on'; Caption: 'On'),
-    (Field: 71; Value: ''; Caption: 'Default (Clear)'),
-    (Field: 71; Value: 'clear'; Caption: 'Clear'),
-    (Field: 71; Value: 'nano'; Caption: 'Nano'),
-    (Field: 71; Value: 'pico'; Caption: 'Pico'),
-    (Field: 73; Value: ''; Caption: 'Automatic: a key when there is one, else the MCP server'),
-    (Field: 73; Value: 'key'; Caption: 'An API key'),
-    (Field: 73; Value: 'mcp'; Caption: 'The Replicate MCP server'),
-    (Field: 78; Value: 'tones'; Caption: 'Tones'),
-    (Field: 78; Value: 'r2'; Caption: 'R2: tones and chatter'),
-    (Field: 84; Value: ''; Caption: 'Automatic: a model downloaded here, else Replicate with a key'),
-    (Field: 84; Value: 'whisper'; Caption: 'Whisper on this machine'),
-    (Field: 84; Value: 'sherpa'; Caption: 'Parakeet or Moonshine on this machine'),
-    (Field: 84; Value: 'wyoming'; Caption: 'A Wyoming server'),
-    (Field: 84; Value: 'gemini'; Caption: 'Gemini (the Gemini provider''s key)'),
-    (Field: 84; Value: 'replicate'; Caption: 'Replicate (incredibly-fast-whisper)'),
-    (Field: 84; Value: 'off'; Caption: 'Off'),
-    (Field: 86; Value: ''; Caption: 'Whichever is downloaded'),
-    (Field: 86; Value: 'parakeet-v3'; Caption: 'Parakeet TDT 0.6B v3'),
-    (Field: 86; Value: 'moonshine-tiny'; Caption: 'Moonshine tiny'),
-    (Field: 86; Value: 'moonshine-base'; Caption: 'Moonshine base'),
-    (Field: 88; Value: ''; Caption: 'base.en'),
-    (Field: 88; Value: 'tiny.en'; Caption: 'tiny.en'),
-    (Field: 88; Value: 'base.en'; Caption: 'base.en'),
-    (Field: 88; Value: 'small.en'; Caption: 'small.en'),
-    (Field: 88; Value: 'tiny'; Caption: 'tiny'),
-    (Field: 88; Value: 'base'; Caption: 'base'),
-    (Field: 88; Value: 'small'; Caption: 'small'),
-    (Field: 88; Value: 'turbo'; Caption: 'turbo (large-v3-turbo)'),
-    (Field: 98; Value: 'local'; Caption: 'On this machine'),
-    (Field: 98; Value: 'docker'; Caption: 'In a Docker container'),
-    (Field: 99; Value: 'auto'; Caption: 'Automatic'),
-    (Field: 99; Value: 'python'; Caption: 'Python'),
-    (Field: 99; Value: 'bash'; Caption: 'bash'),
-    (Field: 99; Value: 'powershell'; Caption: 'PowerShell'),
-    (Field: 99; Value: 'node'; Caption: 'JavaScript (node)'),
-    (Field: 99; Value: 'php'; Caption: 'PHP'),
-    (Field: 99; Value: 'pascal'; Caption: 'Pascal (instantfpc)'),
-    (Field: 102; Value: 'bridge'; Caption: 'bridge'),
-    (Field: 102; Value: 'host'; Caption: 'host'),
-    (Field: 102; Value: 'none'; Caption: 'none'),
-    (Field: 105; Value: 'important'; Caption: 'Important: only what the rules below ask about'),
-    (Field: 105; Value: 'always'; Caption: 'Always: every action that changes something'),
-    (Field: 105; Value: 'never'; Caption: 'Never: do not ask (for unattended use)'),
-    (Field: 114; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
-    (Field: 114; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
-    (Field: 114; Value: 'brave'; Caption: 'Brave'),
-    (Field: 114; Value: 'tavily'; Caption: 'Tavily'),
-    (Field: 114; Value: 'searxng'; Caption: 'SearXNG'),
-    (Field: 114; Value: 'perplexity'; Caption: 'Perplexity'),
-    (Field: 114; Value: 'gemini'; Caption: 'Gemini grounding'),
-    (Field: 137; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
-    (Field: 137; Value: 'local'; Caption: 'Local model only'),
-    (Field: 137; Value: 'llm'; Caption: 'The chat model'),
-    (Field: 137; Value: 'off'; Caption: 'Off'),
-    (Field: 149; Value: 'debug'; Caption: 'Debug'),
-    (Field: 149; Value: 'info'; Caption: 'Info'),
-    (Field: 149; Value: 'warn'; Caption: 'Warnings'),
-    (Field: 149; Value: 'error'; Caption: 'Errors'),
-    (Field: 149; Value: 'silent'; Caption: 'Silent'),
-    (Field: 153; Value: 'off'; Caption: 'Off: run their own loop'),
-    (Field: 153; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
-    (Field: 153; Value: 'on'; Caption: 'On: always'),
-    (Field: 171; Value: 'http/json'; Caption: 'http/json')
+    (Field: 60; Value: ''; Caption: 'Automatic: the Darian voice built in (nothing sent anywhere)'),
+    (Field: 60; Value: 'replicate'; Caption: 'Replicate (MiniMax Speech or Qwen3-TTS)'),
+    (Field: 60; Value: 'gemini'; Caption: 'Gemini (the Gemini provider''s key)'),
+    (Field: 60; Value: 'openai'; Caption: 'OpenAI, or a speech server of your own'),
+    (Field: 60; Value: 'sherpa'; Caption: 'Kokoro or Piper (on the PasClaw machine)'),
+    (Field: 60; Value: 'wyoming'; Caption: 'A Wyoming server'),
+    (Field: 60; Value: 'windows'; Caption: 'Windows built-in voices (on the PasClaw machine)'),
+    (Field: 60; Value: 'darian'; Caption: 'Darian: a small English voice built into PasClaw (nothing to download, nothing sent)'),
+    (Field: 60; Value: 'beeps'; Caption: 'Beeps: R2-style sounds that say what a reply means, no words (nothing to download)'),
+    (Field: 60; Value: 'off'; Caption: 'Off'),
+    (Field: 61; Value: ''; Caption: 'MiniMax Speech 2.8 Turbo'),
+    (Field: 61; Value: 'qwen3-tts'; Caption: 'Qwen3-TTS'),
+    (Field: 64; Value: ''; Caption: 'Off: the normal voice conversation'),
+    (Field: 64; Value: 'on'; Caption: 'On'),
+    (Field: 73; Value: ''; Caption: 'Default (Clear)'),
+    (Field: 73; Value: 'clear'; Caption: 'Clear'),
+    (Field: 73; Value: 'nano'; Caption: 'Nano'),
+    (Field: 73; Value: 'pico'; Caption: 'Pico'),
+    (Field: 75; Value: ''; Caption: 'Automatic: a key when there is one, else the MCP server'),
+    (Field: 75; Value: 'key'; Caption: 'An API key'),
+    (Field: 75; Value: 'mcp'; Caption: 'The Replicate MCP server'),
+    (Field: 80; Value: 'tones'; Caption: 'Tones'),
+    (Field: 80; Value: 'r2'; Caption: 'R2: tones and chatter'),
+    (Field: 86; Value: ''; Caption: 'Automatic: a model downloaded here, else Replicate with a key'),
+    (Field: 86; Value: 'whisper'; Caption: 'Whisper on this machine'),
+    (Field: 86; Value: 'sherpa'; Caption: 'Parakeet or Moonshine on this machine'),
+    (Field: 86; Value: 'wyoming'; Caption: 'A Wyoming server'),
+    (Field: 86; Value: 'gemini'; Caption: 'Gemini (the Gemini provider''s key)'),
+    (Field: 86; Value: 'replicate'; Caption: 'Replicate (incredibly-fast-whisper)'),
+    (Field: 86; Value: 'off'; Caption: 'Off'),
+    (Field: 88; Value: ''; Caption: 'Whichever is downloaded'),
+    (Field: 88; Value: 'parakeet-v3'; Caption: 'Parakeet TDT 0.6B v3'),
+    (Field: 88; Value: 'moonshine-tiny'; Caption: 'Moonshine tiny'),
+    (Field: 88; Value: 'moonshine-base'; Caption: 'Moonshine base'),
+    (Field: 90; Value: ''; Caption: 'base.en'),
+    (Field: 90; Value: 'tiny.en'; Caption: 'tiny.en'),
+    (Field: 90; Value: 'base.en'; Caption: 'base.en'),
+    (Field: 90; Value: 'small.en'; Caption: 'small.en'),
+    (Field: 90; Value: 'tiny'; Caption: 'tiny'),
+    (Field: 90; Value: 'base'; Caption: 'base'),
+    (Field: 90; Value: 'small'; Caption: 'small'),
+    (Field: 90; Value: 'turbo'; Caption: 'turbo (large-v3-turbo)'),
+    (Field: 100; Value: 'local'; Caption: 'On this machine'),
+    (Field: 100; Value: 'docker'; Caption: 'In a Docker container'),
+    (Field: 101; Value: 'auto'; Caption: 'Automatic'),
+    (Field: 101; Value: 'python'; Caption: 'Python'),
+    (Field: 101; Value: 'bash'; Caption: 'bash'),
+    (Field: 101; Value: 'powershell'; Caption: 'PowerShell'),
+    (Field: 101; Value: 'node'; Caption: 'JavaScript (node)'),
+    (Field: 101; Value: 'php'; Caption: 'PHP'),
+    (Field: 101; Value: 'pascal'; Caption: 'Pascal (instantfpc)'),
+    (Field: 104; Value: 'bridge'; Caption: 'bridge'),
+    (Field: 104; Value: 'host'; Caption: 'host'),
+    (Field: 104; Value: 'none'; Caption: 'none'),
+    (Field: 107; Value: 'important'; Caption: 'Important: only what the rules below ask about'),
+    (Field: 107; Value: 'always'; Caption: 'Always: every action that changes something'),
+    (Field: 107; Value: 'never'; Caption: 'Never: do not ask (for unattended use)'),
+    (Field: 116; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
+    (Field: 116; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
+    (Field: 116; Value: 'brave'; Caption: 'Brave'),
+    (Field: 116; Value: 'tavily'; Caption: 'Tavily'),
+    (Field: 116; Value: 'searxng'; Caption: 'SearXNG'),
+    (Field: 116; Value: 'perplexity'; Caption: 'Perplexity'),
+    (Field: 116; Value: 'gemini'; Caption: 'Gemini grounding'),
+    (Field: 139; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
+    (Field: 139; Value: 'local'; Caption: 'Local model only'),
+    (Field: 139; Value: 'llm'; Caption: 'The chat model'),
+    (Field: 139; Value: 'off'; Caption: 'Off'),
+    (Field: 151; Value: 'debug'; Caption: 'Debug'),
+    (Field: 151; Value: 'info'; Caption: 'Info'),
+    (Field: 151; Value: 'warn'; Caption: 'Warnings'),
+    (Field: 151; Value: 'error'; Caption: 'Errors'),
+    (Field: 151; Value: 'silent'; Caption: 'Silent'),
+    (Field: 155; Value: 'off'; Caption: 'Off: run their own loop'),
+    (Field: 155; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
+    (Field: 155; Value: 'on'; Caption: 'On: always'),
+    (Field: 173; Value: 'http/json'; Caption: 'http/json')
   );

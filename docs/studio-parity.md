@@ -553,6 +553,8 @@ fields. Now it has all 195.
 | Agent | Instructions | `hashline_enabled` | schema (bool) |
 | Agent | Instructions | `promptware_enabled` | schema (bool) |
 | Agent | Instructions | `render_markdown` | schema (bool) |
+| Agent | Step limit | `max_iterations` | schema (num) |
+| Agent | Step limit | `max_iterations_wrapup` | schema (bool) |
 | Agent | Verification | `verification.scenarios` | schema (path) |
 | Agent | Verification | `verification.max_rounds` | schema (num) |
 | Agent | Teams and decisions | `teams.claim_lease_minutes` | schema (num) |

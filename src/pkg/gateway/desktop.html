@@ -8126,7 +8126,9 @@ function buildChatUI(project) {
        notice ends by telling the reader to type "continue", which is a
        worse thing to ask of someone than a button next to the sentence
        that asked for it. */
-    if (/hit the tool-call limit of/.test(acc)) addContinueBar();
+    /* Two wordings: the one line that follows the model's own summary,
+       and the long notice when there was none. */
+    if (/hit the tool-call limit of|\[stopped at the \d+-step limit/.test(acc)) addContinueBar();
 
     /* A plan turn ends with a decision, so the decision gets a button
        rather than an instruction to type "yes". Approving sends the
@@ -8198,7 +8200,7 @@ function buildChatUI(project) {
     const g = el("div", "ico"); g.innerHTML = icon("app");
     bar.appendChild(g);
     const meta = el("div", "meta");
-    meta.appendChild(el("div", "nm", "Stopped at the tool-call limit"));
+    meta.appendChild(el("div", "nm", "Stopped at the step limit"));
     meta.appendChild(el("div", "kd", "It was still working when it ran out"));
     bar.appendChild(meta);
     const go = el("button", "btn", "Continue");

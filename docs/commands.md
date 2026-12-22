@@ -170,6 +170,7 @@ pasclaw gateway --mcp-port 9090                     # spawn a second MCP-only li
 pasclaw gateway --no-mcp-ask-agent                  # take ask_agent off /mcp (on by default; see mcp.md)
 pasclaw gateway --advisor anthropic:claude-opus-4-7  # every chat may consult a second model
 pasclaw gateway --no-advisor                        # none, whatever config says
+pasclaw gateway --max-iter 40                       # step limit per turn; wins over max_iterations in config
 pasclaw gateway --no-tools --no-mcp --no-hashline
 ```
 
@@ -183,7 +184,7 @@ Starts the full surface: HTTP server, embedded web UI, OpenAI-compatible endpoin
 pasclaw serve
 pasclaw serve --addr 0.0.0.0 --port 8088
 pasclaw serve --debug
-pasclaw serve --max-iter 40
+pasclaw serve --max-iter 40                         # step limit per turn; wins over max_iterations in config
 pasclaw serve --advisor gemini:gemini-3-pro         # or --no-advisor, as on gateway
 pasclaw serve --no-tools --no-mcp --no-hashline
 ```
@@ -253,7 +254,7 @@ pasclaw acp                          # an editor starts this; it speaks ACP on s
 pasclaw acp --model claude-opus-4-7 --mode plan
 ```
 
-Takes the `agent` flags (`--model`, `--provider`, `--mode`, `--max-iterations` (default 50 here), `--system`, `--no-mcp`, `--profile`, `--backend`, `--advisor` / `--no-advisor`). See [Editors: the Agent Client Protocol](./acp.md).
+Takes the `agent` flags (`--model`, `--provider`, `--mode`, `--max-iterations` (default 50 here, or `max_iterations` from config when that is set), `--system`, `--no-mcp`, `--profile`, `--backend`, `--advisor` / `--no-advisor`). See [Editors: the Agent Client Protocol](./acp.md).
 
 ## mcp
 

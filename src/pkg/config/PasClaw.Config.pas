@@ -985,6 +985,22 @@ type
        quota asks for hours, and then there is no retry -- the fallback
        walk or the error comes at once. Default 60000. *)
     ProviderRetryMaxWaitMs: Integer;
+    (* ON by default: a turn that reaches its step limit while the model
+       still wants tools gets one more model call, tools off, to say what
+       it finished, what is left and the next step -- instead of ending on
+       a tool result with nothing said. False restores the bare stop.
+       config.json: max_iterations_wrapup. Applied process-wide through
+       SetLimitWrapUpEnabled, like condense_reversible. *)
+    MaxIterationsWrapUp: Boolean;
+    (* The step limit of one turn: how many model calls it may make.
+       0 (the default) keeps each surface's own number -- the gateway 25,
+       `pasclaw agent` 8, `pasclaw acp` 50, the TUI 6. 1..MaxIterationsCeiling
+       replaces those; a --max-iter / --max-iterations flag still wins
+       (ResolveMaxIterations). Channels keep their own small limit and a
+       subagent keeps its spec's. config.json: max_iterations. A value
+       outside the range loads as the nearest end of it; PUT /v1/config
+       refuses one instead. *)
+    MaxIterations: Integer;
     (* OFF by default: when True, the model gets a `cron` tool that can
        list/add/remove scheduled jobs by editing config.json's crons[].
        Bounded by design -- a cron entry only runs an EXISTING operator-
@@ -1447,6 +1463,27 @@ procedure ApplyConfigGlobals(C: TConfig);
 procedure SetActiveConfig(C: TConfig);
 function  LoadEffectiveConfig: TConfig;
 
+{ The process-wide mirror of max_iterations_wrapup, which the tool loop
+  reads when a turn reaches its step limit. Lives here, not in the loop's
+  unit, because that unit uses this one. True until a loaded config says
+  otherwise. }
+procedure SetLimitWrapUpEnabled(AEnabled: Boolean);
+function  LimitWrapUpEnabled: Boolean;
+
+const
+  { The most max_iterations may ask for. }
+  MaxIterationsCeiling = 1000;
+
+{ The step limit a surface runs with: its command-line flag when one was
+  given (FlagSet), else config's max_iterations when that is set (> 0),
+  else the surface's own BuiltIn default. Never below 1. }
+function ResolveMaxIterations(FlagSet: Boolean; FlagValue, ConfigValue,
+  BuiltIn: Integer): Integer;
+
+{ Is V a max_iterations a save may store? 0 (use the defaults) or
+  1..MaxIterationsCeiling. }
+function ValidMaxIterations(V: Int64): Boolean;
+
 const
   { Placeholder the gateway's read-only /v1/config substitutes for any
     populated secret (providers[].api_key, mcp_servers[].env,
@@ -1756,6 +1793,8 @@ begin
   ProviderRetryAttempts  := 2;    { matches StreamReliability.EmptyRetryAttempts }
   ProviderRetryBackoffMs := 750;  { doubles per attempt: 750, 1500; a longer wait the provider asks for wins }
   ProviderRetryMaxWaitMs := 60000; { a per-minute limit's wait, not a daily quota's }
+  MaxIterationsWrapUp    := True;  { one closing summary call at the step limit }
+  MaxIterations          := 0;     { each surface's own default }
   WebFetchEnabled      := True;  { on by default: the tool clearly documents that it returns readable plain text (HTML tags stripped, entities decoded) capped at max_chars (default 50000, save_to bypasses), so the model knows what it gets -- and a "read this URL" task shouldn't have to fall back to hand-rolled shell curl + HTML scraping. Also enables memory_fetch (RegisterMemoryFetchTool is gated on EnableWebFetch in NewBuiltinRegistry). Onboarding asks; operators wanting no outbound HTTP from the agent set web_fetch_enabled: false. }
   FastModel            := '';    { empty = resolve one; see TConfig.FastModel }
   CronToolEnabled      := False; { off by default -- model-scheduled background jobs are an opt-in autonomy step (runs existing skills only). }
@@ -2419,6 +2458,12 @@ begin
       only the explicit-on so fresh configs stay tidy. }
     if CondenseReversible then
       Root.PutBool('condense_reversible', True);
+    { max_iterations_wrapup: on by default, so only the opt-out is written. }
+    if not MaxIterationsWrapUp then
+      Root.PutBool('max_iterations_wrapup', False);
+    { max_iterations: 0 is "each surface's default" and is left out. }
+    if MaxIterations > 0 then
+      Root.PutInt('max_iterations', MaxIterations);
     { hashline_enabled: default True. Emit only the explicit OFF so
       small-model operators who answer N to PromptHashline (or who
       set the field via config edit) see their choice round-trip;
@@ -3139,6 +3184,10 @@ begin
     ProviderRetryAttempts  := Integer(Root.GetInt('provider_retry_attempts',   ProviderRetryAttempts));
     ProviderRetryBackoffMs := Integer(Root.GetInt('provider_retry_backoff_ms', ProviderRetryBackoffMs));
     ProviderRetryMaxWaitMs := Integer(Root.GetInt('provider_retry_max_wait_ms', ProviderRetryMaxWaitMs));
+    MaxIterationsWrapUp    := Root.GetBool('max_iterations_wrapup', MaxIterationsWrapUp);
+    MaxIterations          := Integer(Root.GetInt('max_iterations', MaxIterations));
+    if MaxIterations < 0 then MaxIterations := 0;
+    if MaxIterations > MaxIterationsCeiling then MaxIterations := MaxIterationsCeiling;
     CronToolEnabled     := Root.GetBool('cron_tool_enabled',     CronToolEnabled);
     FastModel           := Root.GetStr ('fast_model',            FastModel);
     DesktopToolsEnabled := Root.GetBool('desktop_tools_enabled', DesktopToolsEnabled);
@@ -3885,6 +3934,7 @@ begin
   { Symmetric propagation of the reversible-condensation flag -- OutputCache
     holds the same process-global mirror. }
   SetCondenseReversible(C.CondenseReversible);
+  SetLimitWrapUpEnabled(C.MaxIterationsWrapUp);
   (* The TOOL shells' wall-clock bound: shell_exec, execute_code and
      shell skills. Stored here, applied by the *ViaBackend wrappers in
      PasClaw.Shell.Backend that those three run through -- deliberately
@@ -3940,6 +3990,33 @@ threadvar
 procedure SetActiveConfig(C: TConfig);
 begin
   GActiveConfig := C;
+end;
+
+var
+  GLimitWrapUp: Boolean = True;
+
+procedure SetLimitWrapUpEnabled(AEnabled: Boolean);
+begin
+  GLimitWrapUp := AEnabled;
+end;
+
+function LimitWrapUpEnabled: Boolean;
+begin
+  Result := GLimitWrapUp;
+end;
+
+function ResolveMaxIterations(FlagSet: Boolean; FlagValue, ConfigValue,
+  BuiltIn: Integer): Integer;
+begin
+  if FlagSet then Result := FlagValue
+  else if ConfigValue > 0 then Result := ConfigValue
+  else Result := BuiltIn;
+  if Result < 1 then Result := 1;
+end;
+
+function ValidMaxIterations(V: Int64): Boolean;
+begin
+  Result := (V >= 0) and (V <= MaxIterationsCeiling);
 end;
 
 function LoadEffectiveConfig: TConfig;
