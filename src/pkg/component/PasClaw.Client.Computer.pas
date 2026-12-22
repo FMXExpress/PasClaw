@@ -1,6 +1,7 @@
 (*
   PasClaw.Client.Computer - a client offers the computer it runs on to the
-  gateway's screen_* tools ("Let PasClaw use this computer" in Studio).
+  gateway's screen_* tools ("Let PasClaw use this computer" in Studio,
+  "This computer" in the FMX Desktop).
 
   PasClaw may run on one machine and the person sit at another, chatting
   through Studio. With this on, the agent's screen_capture, screen_click,
@@ -18,7 +19,8 @@
              own screen -- against this machine's screen, then POST
              /v1/desktop/computer/<id>.
 
-  Asked HERE, of the person at this computer: the host (Studio) shows the
+  Asked HERE, of the person at this computer: the host (Studio or the
+  Desktop, through PasClaw.Client.ComputerStrip) shows the
   question (ShowAsk) and passes the answer back (Answer): allow once,
   allow for this chat, or deny. Nobody answering in AskTimeoutMs is a no.
 
@@ -117,6 +119,21 @@ type
 { A name for this computer to offer itself under: its host name. }
 function ThisComputerName: string;
 
+type
+  TComputerStrings = array of string;
+
+(* Esc pressed twice: which of a client's own running chats to stop, as
+   their Stop button would. Keys[i] is a chat with a turn running and
+   Sessions[i] the gateway session that turn went to; Conv is the
+   conversation of the turn the computer was serving (CurrentConv).
+   Every running chat on that conversation is stopped, whatever kind of
+   chat it is; a chat on another conversation goes on (it was not the
+   turn using the computer), and with no conversation known, or a chat
+   with no session, nothing is stopped. Session ids compare without
+   regard to case, as the gateway's do. *)
+function ComputerStopTargets(const Keys, Sessions: array of string;
+  const Conv: string): TComputerStrings;
+
 implementation
 
 uses
@@ -136,6 +153,24 @@ end;
 function TComputerHost.PersonKeyAgeMs: Int64;
 begin
   Result := -1;
+end;
+
+function ComputerStopTargets(const Keys, Sessions: array of string;
+  const Conv: string): TComputerStrings;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  if Conv = '' then Exit;        { and so a chat with no session never matches }
+  N := 0;
+  SetLength(Result, Length(Keys));
+  for I := 0 to High(Keys) do
+    if (I <= High(Sessions)) and SameText(Sessions[I], Conv) then
+    begin
+      Result[N] := Keys[I];
+      Inc(N);
+    end;
+  SetLength(Result, N);
 end;
 
 function ThisComputerName: string;
@@ -241,7 +276,7 @@ begin
     end;
     if Id = '' then
       FOwner.FHost.State('Connected, but this gateway does not take a computer ' +
-        'from a client (it is older than this Studio).', False)
+        'from a client (it is older than this program).', False)
     else if FOffer = 'act' then
       FOwner.FHost.State('PasClaw can see and use this computer ("' + FName + '").', True)
     else
@@ -351,9 +386,9 @@ type
   end;
 
 const
-  OfferGoneSaid = 'Stopped: this computer is no longer offered to PasClaw as it was (its ' +
-                  'PasClaw Studio was closed, or the person there switched "use this ' +
-                  'computer" off or to look only). Nothing more was done.';
+  OfferGoneSaid = 'Stopped: this computer is no longer offered to PasClaw as it was (the ' +
+                  'PasClaw Studio or Desktop offering it was closed, or the person there ' +
+                  'switched "use this computer" off or to look only). Nothing more was done.';
   EscEscSaid = 'Stopped: the person at this computer pressed Esc twice to stop the ' +
                'agent. Do not try again in this turn; ask them.';
 
@@ -733,7 +768,7 @@ begin
           CURequestActs(Req) then
     Body := RefusalJSON('Refused: this computer lets PasClaw look only. Moving the ' +
       'pointer, clicking, typing and pressing keys need the person here to turn on ' +
-      '"use the mouse and keyboard" in PasClaw Studio.')
+      '"use the mouse and keyboard" in the PasClaw Studio or Desktop that offers it.')
   else
   begin
     B := FBackend;

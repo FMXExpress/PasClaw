@@ -56,7 +56,8 @@ uses
   PasClaw.Desktop.Events,
   PasClaw.Desktop.Computer,
   PasClaw.ComputerUse.Act,
-  PasClaw.Tools.ComputerUse;
+  PasClaw.Tools.ComputerUse,
+  PasClaw.Client.Computer;
 
 procedure Fail_(const Msg: string);
 begin
@@ -990,6 +991,36 @@ begin
   WriteLn('  ok: the keyboard is the agent''s only while keys go out, not while the person is asked');
 end;
 
+(* Esc Esc: which of the client's running chats stop with the computer.
+   Every kind of chat is matched by the session its turn went to -- a
+   project's and a reopened conversation's as well as the plain chat's. *)
+procedure TestStopTargets;
+var
+  T: TComputerStrings;
+begin
+  T := ComputerStopTargets([':chat', 'shop', ':session:abc', ':agent:max'],
+    ['desktop-chat-1', 'desktop-shop', 'abc', 'agent-max'], 'desktop-shop');
+  Check((Length(T) = 1) and (T[0] = 'shop'), 'a project chat is stopped by its session');
+  T := ComputerStopTargets([':chat', 'shop', ':session:abc'],
+    ['desktop-chat-1', 'desktop-shop', 'abc'], 'abc');
+  Check((Length(T) = 1) and (T[0] = ':session:abc'), 'a reopened conversation by its own id');
+  T := ComputerStopTargets([':chat', 'shop'], ['desktop-chat-1', 'desktop-shop'], 'desktop-chat-1');
+  Check((Length(T) = 1) and (T[0] = ':chat'), 'the plain chat by the session it was given');
+  T := ComputerStopTargets([':chat', 'shop'], ['desktop-chat-1', 'desktop-shop'], 'someone-elses');
+  CheckEqInt(Length(T), 0, 'a turn another client started: none of these chats stop');
+  T := ComputerStopTargets([':chat', 'shop'], ['desktop-chat-1', 'desktop-shop'], '');
+  CheckEqInt(Length(T), 0, 'no conversation known: nothing stops');
+  T := ComputerStopTargets([':research', 'shop'], ['', 'desktop-shop'], '');
+  CheckEqInt(Length(T), 0, 'no conversation does not match a chat with no session');
+  T := ComputerStopTargets(['shop', ':session:desktop-shop'], ['desktop-shop', 'Desktop-Shop'], 'desktop-shop');
+  Check((Length(T) = 2) and (T[0] = 'shop') and (T[1] = ':session:desktop-shop'),
+    'two windows on one conversation: both, whatever the case of the id');
+  T := ComputerStopTargets(['a', 'b', 'c'], ['x'], 'x');
+  Check((Length(T) = 1) and (T[0] = 'a'), 'a chat with no session listed is left alone');
+  T := ComputerStopTargets([], [], 'x');
+  CheckEqInt(Length(T), 0, 'nothing running: nothing to stop');
+end;
+
 procedure TestAnswerOnce;
 begin
   Check(not ComputerAnswer('cu-nobody-1', '{"ok":true}'), 'an answer nobody waits for is refused (404)');
@@ -1023,6 +1054,7 @@ begin
     S.Free; S := TFakeScreen.Create(1000, 500);
     TestOldClient(S, P);
     TestAnswerOnce;
+    TestStopTargets;
   finally
     SetScreenBackendForTests(nil);
     Disp := nil;

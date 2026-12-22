@@ -232,6 +232,50 @@ Environment:
   the gateway (`POST /v1/tts`), so the voice is the one chosen in
   **Set up PasClaw...** › Voice, the same for the web UI and Studio; with
   no voice engine set up, the chat says why.
+  **The voice row**, under the message box of a project's chat, the plain
+  chat and a reopened conversation (not Ask PasClaw, an agent's chat or
+  Research), has what Studio's composer has, from the same code
+  (`PasClaw.Client.Voice`, `PasClaw.Client.Computer`,
+  `PasClaw.Client.ComputerStrip`):
+  - **Voice** starts a voice conversation in that chat: say something,
+    pause, and it is written down, sent, and the reply read back, then it
+    listens again. The button names the phase (**Listening**, **Hearing
+    you**, **Writing it down**, **Thinking**, **Speaking**), the lamp
+    before it takes the phase's colour, and the line after the buttons
+    says what a press does now (while it speaks: stop reading and listen;
+    otherwise: end). One conversation at a time: **Voice** in another
+    chat moves it there. **Mic** ends it, and closing the chat does.
+    `PASCLAW_VOICE_WAV=<file.wav>` plays a WAV as the microphone, again
+    and again, to try a conversation where there is no microphone.
+  - **Reply audio: Off / Tones / Droid / Read aloud** -- what a finished
+    reply sounds like: a short tone for yes, no, done, failed or needs
+    you; the tone and droid-style chatter made from the reply's first
+    words; or the reply's last text read out. One at a time, for every
+    chat, saved in `desktop.ini` (`[voice] reply_audio`). Nothing sounds
+    during a voice conversation, which reads its replies itself, and
+    leaving a mode stops what it was playing or fetching. The tones'
+    volume and which events sound are PasClaw's **sounds** setting. Where
+    the PC has Windows voices, **Menu → Read aloud with** chooses between
+    them and PasClaw's voice (`[voice] local_speak`).
+  - **This computer: Off / Look / Use** -- computer use on the PC the
+    Desktop runs on: **Off**, **See the screen**, or **See and use mouse
+    and keyboard** (asked once before the first time). Saved in
+    `desktop.ini` (`[computer] use`, `control`, `control_confirmed`), and
+    also under **Menu → This computer**. While the agent works the PC a
+    red-bordered strip at the bottom of the screen says so and asks before
+    each action (**Allow once**, **Allow for this chat**, **Deny**);
+    moving the mouse pauses it and Esc twice stops it. It is the same
+    strip, the same rules and the same code as Studio's: see
+    [Computer use → From the FMX Desktop](../docs/computer-use.md#from-the-fmx-desktop).
+    Windows only; elsewhere the button is greyed and says so.
+
+  In a narrow chat window the three buttons shorten their captions
+  (**Audio:**, **Screen:**) and then share the width, so the row never
+  runs past the window's edge. This is not the
+  [agent and your screen](../docs/desktop.md#the-agent-and-your-screen)
+  feature, which lets the agent press the Desktop's **own** buttons:
+  **This computer** is the whole PC's screen, outside the Desktop's
+  window, which the agent can never click.
 - **App window** — the app in a `TWebBrowser`. An app that declares network
   access asks before it opens.
 - **Run window** — for `python` / `fpc` / `delphi` apps, which are programs

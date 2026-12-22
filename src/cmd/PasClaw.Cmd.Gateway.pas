@@ -147,6 +147,10 @@ var
     different one -- see RepointSandbox. }
   GBootProfile: string = '';
 
+var
+  { The process's tool registry while it lives, for RepointSandbox. }
+  GSwitchRegistry: TToolRegistry = nil;
+
 procedure RepointSandbox(const NewRoot: string; var Note: string);
 var
   Cfg: TConfig;
@@ -155,6 +159,9 @@ begin
   ForceDirectories(NewRoot);
   Cfg := LoadConfig;
   ConfigureSandbox(Cfg.Sandbox, NewRoot);
+  { The workspace's config may set restrict_to_workspace differently:
+    execute_code's description follows what is now in force. }
+  RefreshExecuteCodeTool(GSwitchRegistry);
   (* A workspace can name the profile it works under, but a profile is
      resolved once at boot: it decides the tool list and the model, which
      in-flight requests are already holding. Rather than swap those
@@ -403,6 +410,7 @@ begin
       RegisterFSTools(Reg, not Args.NoHashline);
       RegisterShellTool(Reg);
       RegisterExecuteCodeTool(Reg);
+      GSwitchRegistry := Reg;
       RegisterMemoryTools(Reg);
       RegisterKBTools(Reg);
       RegisterDelphiBuildTool(Reg);   { self-gates on a discovered RAD Studio }
@@ -722,6 +730,7 @@ begin
       if AppsServer <> nil then AppsServer.Free;
       if Scheduler <> nil then Scheduler.Free;
       FreeMCPClients(MCPClients);
+      GSwitchRegistry := nil;
       if Reg <> nil then Reg.Free;
     end;
 

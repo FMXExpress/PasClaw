@@ -353,7 +353,16 @@ var
 begin
   Result := '';
   Eff := EffectiveCodeLang(Note);
-  if IsShellCodeLang(Eff) then Exit;
+  if IsShellCodeLang(Eff) then
+  begin
+    { Local backend under restrict_to_workspace: the shell is the default,
+      and the other languages ask. Nothing is said otherwise, as before. }
+    if InterpretersGated then
+      Result := ' execute_code runs ' + Eff + ' here when no `lang` is given; a ' +
+        'python, node, php or pascal script, and a shell command that starts an ' +
+        'interpreter, asks the operator first (restrict_to_workspace is on).';
+    Exit;
+  end;
   if (ExecuteCodeDefaultLang = 'auto') and (Eff = 'python') then
   begin
     { Automatic, with a Python found here: say so, and that the shells are
@@ -375,6 +384,9 @@ begin
   Result := ' execute_code runs ' + Eff + ' here when no `lang` is given (the ' +
     'operator''s choice): write it in that language, and call tools from it as ' +
     CodeLangToolCall(Eff) + '.';
+  if InterpretersGated then
+    Result := Result + ' Each such script asks the operator first ' +
+      '(restrict_to_workspace is on); a shell script (`lang`) does not.';
 end;
 
 function BuildIdentitySection: string;

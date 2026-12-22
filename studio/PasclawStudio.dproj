@@ -339,6 +339,7 @@
         <DCCReference Include="..\src\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Api.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Computer.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.ComputerStrip.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="MasterDetail.pas">

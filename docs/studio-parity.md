@@ -205,6 +205,8 @@ changelog for what that covered.
   default. Other local engines join `LocalVoiceEngines`/`LocalSpeak` in
   `PasClaw.Client.Voice`.
 
+**The FMX Desktop has these too.** Voice conversation, Reply audio (Off / Tones / Droid / Read aloud), reading with this device's Windows voices, and computer use from its own PC are in each Desktop chat's voice row and its Menu, saved in `desktop.ini`. They are not a second implementation: the phases and what a press does (`TVoiceTalk`, `VoicePhaseText`), the modes and what leaving one cancels (`ReplyAudioMode`, `ReplyAudioLeaving`), what a finished turn sounds like (`VoiceTurnSound`, `VoiceSoundsEvent`, `VoiceSoundsPath`), what a conversation says back (`VoiceTalkSays`) and what happens to words just heard (`VoiceHeardNext`) are in `PasClaw.Client.Voice`, checked by `make test-client-voice`; the strip, the question and the Escape hook are `PasClaw.Client.ComputerStrip`. The Desktop does not see question cards, so its tone for "needs you" comes only from the gateway's classification of the reply. See the [Desktop's README](../desktop/README.md#whats-on-screen) and [Computer use → From the FMX Desktop](./computer-use.md#from-the-fmx-desktop).
+
 ### Icons from the style books
 
 Studio's icons are `TButton.StyleLookup`s into the bundled

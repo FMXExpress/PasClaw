@@ -397,7 +397,8 @@ end;
 function AutoLang: string;
 { Resolve 'auto'/'' to a language that actually runs where the script will
   RUN (PasClaw.Tools.CodeLang.AutoCodeLang): Python when a working Python
-  is there, else the shell -- the host default, but bash when a non-local
+  is there (not with the local backend under restrict_to_workspace, where
+  it is the shell), else the shell -- the host default, but bash when a non-local
   shell backend (docker -> Linux container) is active, since PowerShell
   isn't in the debian image and a Windows host's "powershell" default
   failed with 'sh: powershell: not found' (exit 127). (Explicit
@@ -2167,6 +2168,15 @@ begin
       ErrMsg := Reason;
       Exit;
     end;
+    (* Local backend with restrict_to_workspace on: this script is not read
+       by the shell rules, so the operator is asked (or, with nobody to ask,
+       it is refused) -- however the language was chosen: `lang`, the
+       operator's default, or a shebang. *)
+    if not InterpreterScriptGate(ResolvedLang, Reason) then
+    begin
+      ErrMsg := Reason;
+      Exit;
+    end;
     { Pascal scripts reach `tool` through a unit beside them. }
     if (ResolvedLang = 'pascal') and not EnsurePascalToolUnit(ErrMsg) then Exit;
     { Python ones through the runner they are started with. }
@@ -2410,7 +2420,26 @@ begin
             'is the last one -- start with `set -e` for that.';
 end;
 
+(* One sentence, only with the local backend while restrict_to_workspace
+   is on (InterpretersGated); '' otherwise, so the description is what it
+   was. *)
+function GatedLangsNote: string;
+begin
+  if not InterpretersGated then Exit('');
+  Result := ' restrict_to_workspace is on here: a python, node, php or pascal ' +
+            'script, and a shell command that starts an interpreter (python3, ' +
+            'node, perl, ...), asks the operator first and is refused when nobody ' +
+            'can answer; shell scripts and the file tools are not asked about.';
+end;
+
+function ExecuteCodeDescriptionText: string; forward;
+
 function ExecuteCodeDescription: string;
+begin
+  Result := ExecuteCodeDescriptionText + GatedLangsNote;
+end;
+
+function ExecuteCodeDescriptionText: string;
 var
   Example, Eff, Note: string;
 begin
@@ -2500,6 +2529,8 @@ var
 begin
   Eff := EffectiveCodeLang(Note);
   AutoDesc := Eff + ' on this machine';
+  if InterpretersGated then
+    AutoDesc := AutoDesc + '; python, node, php and pascal ask the operator first';
   if (Eff = 'python') and (ExecuteCodeDefaultLang = 'auto') then
     AutoDesc := 'python on this machine, where Python was found; bash or powershell ' +
       'for a shell script';
