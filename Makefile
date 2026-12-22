@@ -906,7 +906,7 @@ test-voice-engines-e2e: $(BIN)
 
 # The chat composer's bar: nothing past the box at any width (side
 # columns shut and open), Dictate and Voice as icons left of Send, and the
-# reply-audio menu (Off / Tones / R2 / Read aloud) by keyboard and click.
+# reply-audio menu (Off / Tones / Droid / Read aloud) by keyboard and click.
 test-webui-composer-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_composer_e2e.js $(BIN); \
 	else echo "  skip: test-webui-composer-e2e needs node"; fi

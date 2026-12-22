@@ -17,7 +17,7 @@
                 PasClaw that runs on Windows: no key, nothing downloaded,
                 nothing sent anywhere. "tts": {"windows_voice": ...} picks
                 one of the installed voices.
-    beeps       no words: R2-style sounds that say what a reply means
+    beeps       no words: beeping sounds that say what a reply means
                 (PasClaw.Sounds) -- an earcon, then a short chatter of its
                 first words. No key, nothing downloaded, nothing sent.
     darian      a small English voice built into PasClaw (PasClaw.TTS.
@@ -60,7 +60,7 @@ const
   TTSEngineWyoming   = 'wyoming';    { a Wyoming server, e.g. wyoming-piper }
   TTSEngineGemini    = 'gemini';     { Gemini's speech models, with the Gemini provider's key }
   TTSEngineOpenAI    = 'openai';     { OpenAI, or any server with its /audio/speech route }
-  TTSEngineBeeps     = 'beeps';      { R2-style sounds instead of words (PasClaw.Sounds) }
+  TTSEngineBeeps     = 'beeps';      { beeping sounds instead of words (PasClaw.Sounds) }
   TTSEngineDarian    = 'darian';     { the small English voice built in (PasClaw.TTS.Darian) }
   TTSReplicateQwen   = 'qwen3-tts';  { tts.replicate_model: Qwen3-TTS instead of MiniMax }
   TTSQwenModel       = 'qwen/qwen3-tts';
@@ -1263,7 +1263,7 @@ begin
   if S.Engine = TTSEngineBeeps then
   begin
     { what the reply means, as an earcon, then a chatter of its first words }
-    RenderSound(ClassifyReply(Text), SoundSayText(SoundFinalAnswer(Text, Cut), SoundMaxText), ssR2, Audio);
+    RenderSound(ClassifyReply(Text), SoundSayText(SoundFinalAnswer(Text, Cut), SoundMaxText), ssDroid, Audio);
     Mime := 'audio/wav';
     Status := 200;
     Result := True;

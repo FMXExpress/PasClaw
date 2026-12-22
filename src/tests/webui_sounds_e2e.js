@@ -13,7 +13,7 @@
        a failed tool (a ✗ result line) plays warning, a failed turn plays
        error, a reply ending "?" plays question -- none with text;
      - a question card while the turn runs plays question at once;
-     - R2 picked: the sound request carries the reply's words;
+     - Droid picked: the sound request carries the reply's words;
      - the choice is kept across a reload; Off from the menu turns it off;
      - Settings › Voice has the Reply sounds group, and its preview buttons
        play each kind.
@@ -182,22 +182,41 @@ function sse(reply) {
     if (got.length !== 1 || got[0].kind !== "background") fail("the job sent away: " + JSON.stringify(got));
     ok("background: only the job this page sent away sounds, not another one in the same chat");
 
-    /* ---- R2 ---- */
-    await pick("r2");
-    if ((await btn.textContent()).trim() !== "R2") fail("R2 is not shown");
+    /* ---- Droid ---- */
+    await pick("droid");
+    if ((await btn.textContent()).trim() !== "Droid") fail("Droid is not shown");
     from = sounds.length;
     await send("q-yes", "it's done");
-    got = await soundAfter(from, "yes in r2");
-    if (got.length !== 1 || got[0].style !== "r2" || got[0].text !== "Yes, it's done.") fail("r2: " + JSON.stringify(got));
-    ok("R2: the sound request carries the reply's words");
+    got = await soundAfter(from, "yes in droid");
+    if (got.length !== 1 || got[0].style !== "droid" || got[0].text !== "Yes, it's done.") fail("droid: " + JSON.stringify(got));
+    ok("Droid: the sound request carries the reply's words");
 
     /* ---- kept ---- */
     await page.reload();
-    await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "r2", "R2 after a reload");
+    await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "droid", "Droid after a reload");
     await pick("off");
     await page.reload();
     await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "off", "off after a reload");
     ok("the choice is kept across a reload, and Off from the menu turns it off");
+
+    /* ---- a choice stored when Droid was called r2 ---- */
+    await page.evaluate(() => { localStorage.setItem("pc.autoread", "0"); localStorage.setItem("pasclaw.sounds.v1", "r2"); });
+    await page.reload();
+    await until(async () => (await page.locator("#reply-audio-btn").getAttribute("data-mode")) === "droid", "a stored r2 coming back as Droid");
+    if ((await page.locator("#reply-audio-btn").textContent()).trim() !== "Droid") fail("a stored r2 is not shown as Droid");
+    if ((await page.locator("#reply-audio-btn").getAttribute("aria-label")) !== "Reply audio: Droid") fail("a stored r2 is not named Droid");
+    if ((await page.evaluate(() => localStorage.getItem("pasclaw.sounds.v1"))) !== "droid") fail("a stored r2 is not kept as droid: " + await page.evaluate(() => localStorage.getItem("pasclaw.sounds.v1")));
+    await page.locator("#reply-audio-btn").click();
+    if ((await page.locator("#reply-audio-menu [aria-checked=true]").getAttribute("data-mode")) !== "droid") fail("Droid should be the checked item");
+    await page.keyboard.press("Escape");
+    from = sounds.length;
+    await send("q-yes", "it's done");
+    got = await soundAfter(from, "yes after a stored r2");
+    if (got.length !== 1 || got[0].style !== "droid" || got[0].text !== "Yes, it's done.") fail("after a stored r2: " + JSON.stringify(got));
+    if (/\bR2\b/.test(await page.evaluate(() => document.body.innerText + " " + [...document.querySelectorAll("[title],[aria-label]")].map(e => (e.title || "") + " " + (e.getAttribute("aria-label") || "")).join(" "))))
+      fail("the page still says R2 somewhere");
+    await pick("off");
+    ok("a choice stored as r2 comes back as Droid, is kept as droid and asks for style=droid");
 
     /* ---- Settings › Voice: the group and its previews ---- */
     await page.goto(base + "/#settings");
