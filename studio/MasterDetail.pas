@@ -31236,7 +31236,7 @@ begin
     var
       Root, L: TJSONObject;
       Arr: TJSONArray;
-      Have, Missing, Interp, Id, Note: string;
+      Have, Missing, Interp, Id, Note, Gated: string;
       I: Integer;
     begin
       if not IsHttpOk(Code) then
@@ -31285,6 +31285,20 @@ begin
                 '. Installed: ' + Have + '.';
         if Missing <> '' then
           Note := Note + ' Not found: ' + Missing + '.';
+        { gated_langs: the languages that ask first there (the local
+          backend with Restrict to the workspace on) }
+        Gated := '';
+        if Root.GetValue('gated_langs') is TJSONArray then
+        begin
+          Arr := TJSONArray(Root.GetValue('gated_langs'));
+          for I := 0 to Arr.Count - 1 do
+          begin
+            if Gated <> '' then Gated := Gated + ', ';
+            Gated := Gated + Arr.Items[I].Value;
+          end;
+        end;
+        if Gated <> '' then
+          Note := Note + ' Ask first there: ' + Gated + '.';
         if VoStr(Root, 'note') <> '' then
           Note := Note + ' ' + VoStr(Root, 'note');
         FTsCodeNote.Text := Note;

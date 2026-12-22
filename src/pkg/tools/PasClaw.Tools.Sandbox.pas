@@ -103,6 +103,41 @@ function PreparePowerShellForExecution(var Code: string; out Reason: string): Bo
    here-document is not scanned by it either (SkipInterpreterHeredocs). *)
 function InterpreterScriptAllowed(const Code: string; out Reason: string): Boolean;
 
+(* The interpreter a shell command or shell script starts as a command:
+   python, python3, python3.11, pythonw, py, pypy, ipython, node, nodejs,
+   deno, bun, perl, ruby, php, lua, luajit, instantfpc, tclsh, osascript,
+   Rscript -- by its own name, by a path to it, with .exe, after env /
+   nohup / exec / time / xargs / timeout / nice / command / start, after
+   find's -exec, and inside sh -c "..." / cmd /c. Read as a whole word in
+   command position, quotes observed: `grep python notes`, `echo "python"`,
+   `cat python-notes.txt`, `cat nodes.json` and `grep -E "error|python" f`
+   start none. What such a program does is not read by the denylist or the
+   workspace rules, which read shell. Name is the word as written, ''
+   when there is none. Pure. *)
+function ShellStartsInterpreter(const Cmd: string; out Name: string): Boolean;
+
+type
+  (* Asks the operator of the call dispatching on this thread, the way a
+     permissions "ask" rule does. True = allowed; False with Refusal, the
+     text for the model. Installed by PasClaw.Tools.ToolLoop; nil (a
+     program without the tool loop) means there is nobody to ask. *)
+  TInterpreterAskFn = function(const Question: string; out Refusal: string): Boolean;
+
+var
+  OnInterpreterAsk: TInterpreterAskFn = nil;
+
+(* With the local backend and restrict_to_workspace on
+   (PasClaw.Tools.CodeLang.InterpretersGated), a script in a language other
+   than the shell, and a shell command that starts an interpreter, is not
+   read by the shell rules or held to the workspace: the operator is asked,
+   and with nobody to ask it is refused. InterpreterScriptGate is for
+   execute_code's python, node, php and pascal; ShellAllowed and
+   PreparePowerShellForExecution apply the other themselves. True when the
+   gate is off or the operator said yes; False with Reason. A guard rail,
+   not a boundary: a program the shell starts under another name is not
+   seen. *)
+function InterpreterScriptGate(const Lang: string; out Reason: string): Boolean;
+
 { Like CanReadPath, but the workspace boundary is ALWAYS enforced regardless of
   RestrictToWorkspace / AllowReadOutsideWorkspace. The gateway's HTTP file
   endpoints (/v1/fs, /v1/fs/read, /v1/fs/download, /v1/fs/peek) use this so a
@@ -158,6 +193,7 @@ implementation
 uses
   PasClaw.Workspaces,
   PasClaw.Logger,
+  PasClaw.Tools.CodeLang,   { InterpretersGated: local backend + the restriction }
   PasClaw.Tools.Regex;
 
 var
@@ -175,6 +211,9 @@ var
 procedure ConfigureSandbox(const Policy: TSandboxPolicy; const Workspace: string);
 begin
   GPolicy := Policy;
+  { execute_code's Automatic, and the question a script in another
+    language asks, follow the restriction (PasClaw.Tools.CodeLang). }
+  SetCodeLangWorkspaceRestricted(Policy.RestrictToWorkspace);
   if Trim(Workspace) <> '' then
     GWorkspace := Workspace
   else if Trim(Policy.Workspace) <> '' then
@@ -2056,6 +2095,356 @@ begin
   end;
 end;
 
+{ -------- interpreters started from the shell (restrict_to_workspace) -------- }
+
+function InterpreterBaseName(const Word: string): string;
+var
+  I: Integer;
+begin
+  Result := LowerCase(Word);
+  for I := Length(Result) downto 1 do
+    if (Result[I] = '/') or (Result[I] = '\') then
+    begin
+      Result := Copy(Result, I + 1, MaxInt);
+      Break;
+    end;
+  if (Length(Result) > 4) and (Copy(Result, Length(Result) - 3, 4) = '.exe') then
+    SetLength(Result, Length(Result) - 4);
+end;
+
+{ python3.11, lua5.4, php8.2 -> python, lua, php: the name without the
+  version it ends in. }
+function WithoutVersion(const Base: string): string;
+begin
+  Result := Base;
+  while (Result <> '') and CharInSet(Result[Length(Result)], ['0'..'9', '.']) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function IsInterpreterWord(const Word: string): Boolean;
+const
+  Names: array[0..17] of string = (
+    'python', 'pythonw', 'py', 'pypy', 'ipython', 'node', 'nodejs', 'deno',
+    'bun', 'perl', 'ruby', 'php', 'lua', 'luajit', 'instantfpc', 'tclsh',
+    'osascript', 'rscript');
+var
+  B: string;
+  I: Integer;
+begin
+  Result := False;
+  B := WithoutVersion(InterpreterBaseName(Word));
+  if B = '' then Exit;
+  for I := 0 to High(Names) do
+    if B = Names[I] then Exit(True);
+end;
+
+{ A word that is followed by the command it runs. }
+function IsCommandWrapper(const Base: string): Boolean;
+const
+  Names: array[0..27] of string = (
+    'env', 'nohup', 'exec', 'time', 'command', 'nice', 'ionice', 'timeout',
+    'xargs', 'stdbuf', 'setsid', 'watch', 'parallel', 'sudo', 'doas', 'wsl',
+    'start', 'start-process', 'saps', 'call', 'then', 'do', 'else', 'elif',
+    'if', 'while', 'until', '!');
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(Names) do
+    if Base = Names[I] then Exit(True);
+end;
+
+{ A shell whose -c (or /c) argument is itself a command. }
+function IsNestedShell(const Base: string): Boolean;
+begin
+  Result := (Base = 'sh') or (Base = 'bash') or (Base = 'zsh') or (Base = 'dash') or
+            (Base = 'ksh') or (Base = 'cmd') or (Base = 'pwsh') or (Base = 'powershell');
+end;
+
+{ NAME=value in front of a command. }
+function IsAssignmentWord(const W: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (W = '') or (not IsNameChar(W[1])) or CharInSet(W[1], ['0'..'9']) then Exit;
+  I := 2;
+  while (I <= Length(W)) and IsNameChar(W[I]) do Inc(I);
+  Result := (I <= Length(W)) and (W[I] = '=');
+end;
+
+(* Cmd without the bodies of its here-documents, unless a shell reads them
+   (bash <<EOF): a body fed to cat, tee or an interpreter is text or that
+   interpreter's program, and a line of it that starts with "python" starts
+   nothing. The line that opens one stays, so `python3 - <<'EOF'` is still
+   python3. One whose terminator never comes is kept whole. *)
+function WithoutHeredocBodies(const Cmd: string): string;
+var
+  Lines, Kept: TStringList;
+  I, J, P, K: Integer;
+  L, Delim, First: string;
+begin
+  if Pos('<<', Cmd) = 0 then Exit(Cmd);
+  Lines := TStringList.Create;
+  Kept := TStringList.Create;
+  try
+    Lines.Text := StringReplace(Cmd, #13#10, #10, [rfReplaceAll]);
+    I := 0;
+    while I < Lines.Count do
+    begin
+      L := Lines[I];
+      Kept.Add(L);
+      Inc(I);
+      P := Pos('<<', L);
+      if (P = 0) or (Copy(L, P, 3) = '<<<') then Continue;
+      K := P + 2;
+      if (K <= Length(L)) and (L[K] = '-') then Inc(K);
+      while (K <= Length(L)) and ((L[K] = ' ') or (L[K] = #9)) do Inc(K);
+      Delim := '';
+      while (K <= Length(L)) and
+            not CharInSet(L[K], [' ', #9, ';', '&', '|', '<', '>', '(', ')']) do
+      begin
+        if not CharInSet(L[K], ['''', '"', '\']) then Delim := Delim + L[K];
+        Inc(K);
+      end;
+      if Delim = '' then Continue;
+      First := Trim(L);
+      K := 1;
+      while (K <= Length(First)) and not CharInSet(First[K], [' ', #9, '<']) do Inc(K);
+      First := InterpreterBaseName(Copy(First, 1, K - 1));
+      if IsNestedShell(First) then Continue;
+      J := I;
+      while (J < Lines.Count) and (Trim(Lines[J]) <> Delim) do Inc(J);
+      if J >= Lines.Count then Continue;
+      Kept.Add(Lines[J]);
+      I := J + 1;
+    end;
+    Kept.LineBreak := #10;
+    Result := Kept.Text;
+  finally
+    Kept.Free;
+    Lines.Free;
+  end;
+end;
+
+type
+  (* The reading of one command line, word by word. *)
+  TInterpScan = record
+    Raw, Unq: string;       { the word being read: as written, without quotes }
+    Quoted: Boolean;        { it had a quoted part }
+    AtCmd: Boolean;         { the next word is a command }
+    InWrapper: Boolean;     { ... after env / timeout / xargs, whose options come first }
+    InShell: Boolean;       { the command is sh / bash / cmd / pwsh }
+    SkipNext: Boolean;      { the next word is a redirection's file }
+  end;
+
+function ScanForInterpreter(const S: string; Depth: Integer; out Name: string): Boolean; forward;
+
+{ One finished word. True when it is the interpreter. }
+function TakeInterpWord(var St: TInterpScan; Depth: Integer; var Name: string): Boolean;
+var
+  Unq, LowerUnq, Base: string;
+  Quoted: Boolean;
+begin
+  Result := False;
+  if St.Raw = '' then Exit;
+  Unq := St.Unq;
+  Quoted := St.Quoted;
+  St.Raw := '';
+  St.Unq := '';
+  St.Quoted := False;
+  LowerUnq := LowerCase(Unq);
+  Base := InterpreterBaseName(Unq);
+  if St.SkipNext then
+  begin
+    St.SkipNext := False;
+    Exit;
+  end;
+  if St.AtCmd then
+  begin
+    if (not Quoted) and IsAssignmentWord(Unq) then Exit;   { NAME=value cmd }
+    { an option of env / timeout / nice / xargs }
+    if St.InWrapper and (not Quoted) and (Unq <> '') and
+       (CharInSet(Unq[1], ['-', '0'..'9']) or (Pos('=', Unq) > 0)) then Exit;
+    if IsCommandWrapper(Base) then
+    begin
+      St.InWrapper := True;
+      Exit;
+    end;
+    St.AtCmd := False;
+    St.InWrapper := False;
+    if IsInterpreterWord(Unq) then
+    begin
+      Name := Unq;
+      Exit(True);
+    end;
+    { sh -c "python3 x.py", or a line handed on whole: the quoted word is
+      a command line }
+    if Quoted and (Depth < 4) and
+       ((Pos(' ', Unq) > 0) or (Pos(';', Unq) > 0) or (Pos('|', Unq) > 0) or
+        (Pos('&', Unq) > 0)) then
+      Result := ScanForInterpreter(Unq, Depth + 1, Name)
+    else
+      St.InShell := IsNestedShell(Base);
+    Exit;
+  end;
+  if (LowerUnq = '-exec') or (LowerUnq = '-execdir') or (LowerUnq = '-ok') or
+     (LowerUnq = '-okdir') then
+  begin
+    St.AtCmd := True;
+    St.InWrapper := True;
+    Exit;
+  end;
+  if (not St.InShell) or Quoted then Exit;
+  { the rest of the line is the command: cmd /c python x.py, sh -c python3 }
+  if (LowerUnq = '/c') or (LowerUnq = '/k') or (LowerUnq = '-command') or
+     ((Length(LowerUnq) >= 2) and (LowerUnq[1] = '-') and (LowerUnq[2] <> '-') and
+      (LowerUnq[Length(LowerUnq)] = 'c')) then
+  begin
+    St.AtCmd := True;
+    St.InShell := False;
+  end;
+end;
+
+function ScanForInterpreter(const S: string; Depth: Integer; out Name: string): Boolean;
+var
+  St: TInterpScan;
+  I, N: Integer;
+  C, Q: Char;
+begin
+  Name := '';
+  N := Length(S);
+  St.Raw := '';
+  St.Unq := '';
+  St.Quoted := False;
+  St.AtCmd := True;
+  St.InWrapper := False;
+  St.InShell := False;
+  St.SkipNext := False;
+  I := 1;
+  while I <= N do
+  begin
+    C := S[I];
+    if (C = '''') or (C = '"') then
+    begin
+      Q := C;
+      St.Raw := St.Raw + C;
+      St.Quoted := True;
+      Inc(I);
+      while (I <= N) and (S[I] <> Q) do
+      begin
+        if (Q = '"') and (S[I] = '\') and (I < N) and (S[I + 1] = '"') then Inc(I);
+        { $( ) and a backtick run a command from inside double quotes }
+        if (Q = '"') and (Depth < 4) then
+        begin
+          if (S[I] = '$') and (I < N) and (S[I + 1] = '(') then
+          begin
+            if ScanForInterpreter(Copy(S, I + 2, MaxInt), Depth + 1, Name) then Exit(True);
+          end
+          else if S[I] = '`' then
+            if ScanForInterpreter(Copy(S, I + 1, MaxInt), Depth + 1, Name) then Exit(True);
+        end;
+        St.Unq := St.Unq + S[I];
+        Inc(I);
+      end;
+      Inc(I);
+      Continue;
+    end;
+    if (C = '#') and (St.Raw = '') then
+    begin
+      { a comment, to the end of the line }
+      while (I <= N) and (S[I] <> #10) do Inc(I);
+      Continue;
+    end;
+    if (C = ' ') or (C = #9) then
+    begin
+      if TakeInterpWord(St, Depth, Name) then Exit(True);
+      Inc(I);
+      Continue;
+    end;
+    if (C = '<') or (C = '>') then
+    begin
+      { a redirection: the word after it is a file, not a command (2>&1
+        has none) }
+      if TakeInterpWord(St, Depth, Name) then Exit(True);
+      while (I <= N) and ((S[I] = '<') or (S[I] = '>')) do Inc(I);
+      if (I <= N) and (S[I] = '&') then
+      begin
+        Inc(I);
+        while (I <= N) and CharInSet(S[I], ['0'..'9', '-']) do Inc(I);
+      end
+      else
+        St.SkipNext := True;
+      Continue;
+    end;
+    if CharInSet(C, [';', '&', '|', '(', ')', '{', '}', '`', #10, #13]) then
+    begin
+      if TakeInterpWord(St, Depth, Name) then Exit(True);
+      St.AtCmd := True;
+      St.InWrapper := False;
+      St.InShell := False;
+      St.SkipNext := False;
+      Inc(I);
+      Continue;
+    end;
+    St.Raw := St.Raw + C;
+    St.Unq := St.Unq + C;
+    Inc(I);
+  end;
+  Result := TakeInterpWord(St, Depth, Name);
+end;
+
+function ShellStartsInterpreter(const Cmd: string; out Name: string): Boolean;
+begin
+  Result := ScanForInterpreter(WithoutHeredocBodies(Cmd), 0, Name);
+  if not Result then Name := '';
+end;
+
+const
+  InterpreterRemedy =
+    'Write it as a shell script and use the file tools instead; or the operator ' +
+    'can set shell_backend to "docker" (the container is then the boundary) or ' +
+    'turn sandbox.restrict_to_workspace off.';
+
+{ The question, and on a no the refusal the model reads. }
+function InterpreterGate(const Why, Question: string; out Reason: string): Boolean;
+var
+  Refusal: string;
+begin
+  Reason := '';
+  Refusal := '';
+  if Assigned(OnInterpreterAsk) then
+    Result := OnInterpreterAsk(Why + ' ' + Question, Refusal)
+  else
+    Result := False;
+  if Result then Exit;
+  if Refusal = '' then
+    Refusal := 'refused: this needs the user''s permission and nobody is here to ask.';
+  Reason := Refusal + ' Why it asks: ' + Why + ' ' + InterpreterRemedy;
+end;
+
+function InterpreterScriptGate(const Lang: string; out Reason: string): Boolean;
+begin
+  Reason := '';
+  if not InterpretersGated then Exit(True);
+  Result := InterpreterGate(
+    'restrict_to_workspace is on, and a ' + Lang + ' script is not read by the ' +
+    'shell safety rules or held to the workspace.', 'Allow this script?', Reason);
+end;
+
+{ The same question for a shell command or script that starts one. }
+function ShellInterpreterGate(const Cmd: string; out Reason: string): Boolean;
+var
+  Name: string;
+begin
+  Reason := '';
+  if (not InterpretersGated) or not ShellStartsInterpreter(Cmd, Name) then Exit(True);
+  Result := InterpreterGate(
+    'restrict_to_workspace is on, and this starts ' + Name + ': what ' + Name +
+    ' runs is not read by the shell safety rules or held to the workspace.',
+    'Allow it?', Reason);
+end;
+
 function CheckShellText(const Cmd, BacktickInput: string; out Reason: string;
                         PowerShell, SkipTextRules: Boolean): Boolean;
 var
@@ -2166,6 +2555,8 @@ begin
   Shell := SkipInterpreterHeredocs(Cmd);
   Result := CheckShell(Shell, Shell, Reason) and
             ((Shell = Cmd) or CheckWorkspaceRules(Cmd, Reason));
+  { Last, so that a command the rules refuse anyway is never asked about. }
+  if Result then Result := ShellInterpreterGate(Cmd, Reason);
 end;
 
 function InterpreterScriptAllowed(const Code: string; out Reason: string): Boolean;
@@ -2186,6 +2577,7 @@ begin
      refusal names the PowerShell way. Code is left as it is: "`n" is
      PowerShell's newline, so -split "`n" no longer needs rewriting. *)
   Result := CheckShell(Code, Code, Reason, True);
+  if Result then Result := ShellInterpreterGate(Code, Reason);
 end;
 
 initialization

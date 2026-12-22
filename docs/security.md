@@ -1,6 +1,6 @@
 # Security and sandbox
 
-PasClaw's filesystem and shell tools are guarded by an opt-in workspace boundary plus an always-on shell denylist. Source: `src/pkg/tools/PasClaw.Tools.Sandbox.pas`.
+PasClaw's filesystem and shell tools are guarded by an opt-in workspace boundary plus a shell denylist that is on by default. With the local backend these are guard rails against mistakes, not a sandbox: they read shell commands, not what a Python script does ([What the shell rules read](#what-the-shell-rules-read)); the Docker backend is the boundary. Source: `src/pkg/tools/PasClaw.Tools.Sandbox.pas`.
 
 This page is about PasClaw's own guard rails. For an agent that sweeps *your app* for security holes and fixes them, see the Security Engineer in [teams](./teams.md#security-a-sweep-that-stays-fixed). It works inside these rails, denylist included: its role searches for `eval(` with `grep_files` because the shell refuses any command with that word in it.
 
@@ -21,7 +21,7 @@ This page is about PasClaw's own guard rails. For an agent that sweeps *your app
 
 | Field | Default | Effect |
 |---|---|---|
-| `restrict_to_workspace` | `false` | When `true`, `fs_read` / `fs_write` / `fs_list` / `fs_edit_hashline` / `fs_grep` refuse paths outside `workspace`. `shell_exec` refuses absolute paths outside it AND tokens containing `..`, pins the shell's cwd to the workspace, and bans `cd` / `chdir` / `pushd` / `popd`. |
+| `restrict_to_workspace` | `false` | When `true`, `fs_read` / `fs_write` / `fs_list` / `fs_edit_hashline` / `fs_grep` refuse paths outside `workspace`. `shell_exec` refuses absolute paths outside it AND tokens containing `..`, pins the shell's cwd to the workspace, and bans `cd` / `chdir` / `pushd` / `popd`. With the local backend, `execute_code` then writes shell by default, and a script in Python, node, PHP or Pascal, or a shell command that starts an interpreter, asks first ([What the shell rules read](#what-the-shell-rules-read)). |
 | `allow_read_outside_workspace` | `false` | When `true`, reads are allowed anywhere even while writes stay restricted. Useful for letting the agent pull from `/usr/include/` while still locking down writes. |
 | `workspace` | `""` (cwd at startup) | Absolute path the agent may operate inside. Empty means "use the current working directory at the time `pasclaw` was invoked". |
 | `allow_read_paths` | `[]` | **PCRE regex** patterns that *also* count as readable. Same syntax picoclaw's `tools.allow_read_paths` accepts — anchors (`^` `$`), character classes, alternation. |
@@ -98,7 +98,7 @@ The permissions gate runs after the plan / SPACE mode gates and before the tool'
 
 ## Built-in shell denylist
 
-Always on unless `shell_deny_enabled: false`.
+On unless `shell_deny_enabled: false`. It reads shell commands and shell scripts, and only those: see [What the shell rules read](#what-the-shell-rules-read).
 
 ### POSIX tokens
 
@@ -130,6 +130,40 @@ A pipe into `sh` / `bash` (also `/bin/sh`, `/bin/bash`, `.exe`) is matched as a 
 
 `/dev/null`, `/dev/zero`, `/dev/{,u}random`, `/dev/std{in,out,err}` — picoclaw's `safePaths`.
 
+## What the shell rules read
+
+The denylist and the workspace shell rules (no `cd`, no `..`, no absolute path outside the workspace) read **shell text**: a `shell_exec` or `shell_background` command, a shell skill, and an `execute_code` script whose language is bash or PowerShell. They read nothing else:
+
+- An `execute_code` script in Python, node, PHP or Pascal is not checked against the denylist at all. Its text is checked against the workspace rules, which a program gets round without trying (`os.chdir`, a path built from parts).
+- A shell command that starts an interpreter (`python3 build.py`, `node x.js`, `perl -e ...`) is read; what the interpreter then does is not. bash can start any of them.
+
+So with the **local** backend these rules are guard rails against mistakes (a model reaching for `rm -rf`, or wandering out of the project), not a sandbox. For work you do not trust, the boundary is `shell_backend: docker` ([below](#docker-shell-backend)): whatever a script does, it does in the container.
+
+What PasClaw does about it depends on the setup:
+
+| Setup | `execute_code` with no `lang` (Automatic) | Python, node, PHP and Pascal scripts; interpreters started from the shell |
+|---|---|---|
+| Docker backend | Python when `python3` is in the image, else bash | Run. The container is the boundary. |
+| Local, `restrict_to_workspace` off (the default) | Python when a working Python is found, else the shell | Run. No boundary was asked for; the denylist still reads the shell. |
+| Local, `restrict_to_workspace` on | The shell: bash, PowerShell on Windows | **Ask first.** |
+
+Turning `restrict_to_workspace` on says the agent should stay in the workspace, and a Python script is not held to that. So in the third setup:
+
+- **Automatic is the shell**, whether or not Python is installed, so the model is not sent round the rules as its normal path.
+- **A script in another language asks first**: an `execute_code` call that would run as python, node, php or pascal, however the language was chosen (`lang`, or `execute_code.default_lang` set to one of them: the setting is kept, and each script asks).
+- **A shell command that starts an interpreter asks first**, in `shell_exec`, `shell_background`, a shell skill, and a bash or PowerShell `execute_code` script: `python` / `python3` / `python3.11` / `pythonw` / `py` / `pypy` / `ipython`, `node` / `nodejs` / `deno` / `bun`, `perl`, `ruby`, `php`, `lua` / `luajit`, `instantfpc`, `tclsh`, `osascript`, `Rscript`. The name is matched as a whole word where a command stands: at the start, after `;` `&&` `|` or a newline, by a path (`/usr/bin/python3`, `C:\Python312\python.exe`), after `env` / `nohup` / `exec` / `time` / `timeout` / `nice` / `xargs` / `command` / `start`, after `find ... -exec`, after `NAME=value`, inside `sh -c "..."` / `cmd /c`, and in `$( )`. A mention is not a start: `grep python notes.txt`, `echo "python"`, `cat python-notes.txt`, `cat nodes.json` are not asked about.
+
+The question is the one a `permissions` `ask` rule asks ([above](#permissions-ordered-rules)), with its own reason: *restrict_to_workspace is on, and a python script is not read by the shell safety rules or held to the workspace. Allow this script?* **Allow once** runs that call; **allow for this session** also covers the same script or command again in that session; **deny** refuses it. How it meets the rest:
+
+- **Nobody to ask means no.** A cron or heartbeat run, a piped `pasclaw agent`, an API call with no web UI chat or desktop, PasClaw's MCP server, a workflow step outside a turn, and a subagent (which has no asker of its own) are refused. The refusal gives the reason and what to do instead: write it as a shell script and use the file tools, set `shell_backend` to `docker`, or turn the restriction off.
+- **An `allow` rule does not answer it.** The rule list is consulted before the tool runs; this question is asked inside the tool, once it knows what would run, like the desktop's click. A `deny` rule refuses before it.
+- **Ask-before `never` lets it through**, as it does every built-in question; that level is for runs you have decided not to watch. With `always`, the one question that level asks about the call covers it.
+- A command the denylist or the workspace rules refuse is refused as before, and is not asked about.
+
+**It is still a guard rail.** The check sees an interpreter started by its own name. It does not see one under another name (a copied binary, a compiled helper, a `#!` script run as `./tool`), or a program that runs code for you (`make`, `npm run`, `pytest`, `awk`'s `system()`). If that matters, use the Docker backend.
+
+`GET /v1/execute-code/langs` says which case is in force: `auto_reason` is `docker_python`, `docker_no_python`, `local_python`, `local_no_python` or `local_restricted`, and `gated_langs` lists the languages that ask (empty unless `local_restricted`). The tool's description, the `lang` enum, the system prompt and Settings say the same. Both settings are read at start, so a change to `shell_backend` or `restrict_to_workspace` takes effect, on every one of these, at the next restart (a workspace switch re-reads the restriction at once).
+
 ## Scripts and skills go through the same gates
 
 Three paths used to reach a shell or a tool around the gates above, and no longer do:
@@ -141,7 +175,7 @@ Three paths used to reach a shell or a tool around the gates above, and no longe
 
 ## Workspace pin
 
-When `restrict_to_workspace=true`, `Tool_Shell` invokes `RunOneShot` with `WorkingDir = workspace` so the child shell starts inside the boundary. Combined with the `cd` token ban and `..` traversal check, a sandboxed model has no relative-path escape — even if a future denylist gap let a command through, the shell still starts in the workspace, not wherever `pasclaw` was launched from.
+When `restrict_to_workspace=true`, `Tool_Shell` invokes `RunOneShot` with `WorkingDir = workspace` so the child shell starts inside the boundary. Combined with the `cd` token ban and `..` traversal check, a shell command has no relative-path escape — even if a future denylist gap let a command through, the shell still starts in the workspace, not wherever `pasclaw` was launched from. A program the shell starts is not held by this: see [What the shell rules read](#what-the-shell-rules-read).
 
 ## Worktrees move the boundary
 
@@ -171,7 +205,7 @@ For a stronger boundary, set `shell_backend: docker`:
 
 PasClaw spawns a per-session container at session start, `docker exec`s into it for every `shell_exec` / `execute_code` call, and stops it at session end. The workspace is bind-mounted at the **same path** inside the container, so `fs_read`/`fs_write` from the host process and `cat`/`tee` from inside the container reference the same files — operators inspect from outside with `ls ~/.pasclaw/workspace/`, no path translation.
 
-Hardening win: even a model that escapes the `ShellAllowed` denylist can only touch the container, not the host filesystem. `~/.pasclaw/config.json` (provider keys) is deliberately **not** mounted in.
+Hardening win: even a model that escapes the `ShellAllowed` denylist, or writes its script in a language the denylist does not read, can only touch the container, not the host filesystem. That is why `execute_code`'s Automatic language is Python here whatever `restrict_to_workspace` says, and nothing asks first. `~/.pasclaw/config.json` (provider keys) is deliberately **not** mounted in.
 
 **The tool callback crosses the boundary on purpose.** An `execute_code` script calls back into the agent's tool registry (`tool <name> '<json>'`, and the only route to a [code-mode](./mcp.md#code-mode) MCP server). The container's loopback is its own, so on a bridge network the callback listener binds the host's docker-bridge gateway instead and the container gets `host.docker.internal` mapped to the host. What that widens, and what it does not:
 

@@ -801,7 +801,8 @@ const
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
     (Group: 21; Path: 'sandbox.restrict_to_workspace'; Kind: sfBool;
      Caption: 'Restrict to the workspace';
-     Desc: 'File tools refuse paths outside the workspace, and the shell stays in it.';
+     Desc: 'File tools refuse paths outside the workspace, and the shell stays in it. With commands run on this machine, a script in Python, node, PHP or Pascal, and a shell command that ' +
+      'starts an interpreter, asks you first: the shell safety rules do not read those.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
@@ -865,7 +866,9 @@ const
     (Group: 22; Path: 'execute_code.default_lang'; Kind: sfSelect;
      Caption: 'Code language for execute_code';
      Desc: 'The language the agent writes when it does a task with code and gives no language. Automatic is Python when a working Python is found where scripts run (python3 in a Docker ' +
-      'container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). The agent can still ask for another one per script, bash and PowerShell included.';
+      'container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). With "Restrict to the workspace" on and commands run on this machine, Automatic is ' +
+      'the shell and the other languages ask you first, because the shell safety rules do not read their scripts. The agent can still ask for another one per script, bash and PowerShell ' +
+      'included.';
      Def: '"auto"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';

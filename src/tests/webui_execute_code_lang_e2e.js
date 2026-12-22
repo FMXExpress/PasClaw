@@ -12,7 +12,10 @@
        (GET /v1/tools) follow at once;
      - back to Automatic drops the key from the file; with a Python here,
        Automatic is Python (the line says why, and the description is
-       Python's, with bash still offered by `lang`), else the shell.
+       Python's, with bash still offered by `lang`), else the shell;
+     - a second gateway started with "Restrict to the workspace" on: the
+       line says Automatic is the shell there and why, and which languages
+       ask first; the two rows' help says the same.
 
    Needs node with Playwright and a Chromium; skips without them.
    usage: node webui_execute_code_lang_e2e.js <pasclaw-binary> */
@@ -132,6 +135,47 @@ function freePort() {
         if (!new RegExp("runs as " + id).test(await execDesc())) fail(id + ": the description should say so");
         ok(id + " saved: on disk, and execute_code's description says it");
       }
+    }
+    /* The row's own help says what the restriction changes. */
+    const help = await row.locator(".set-desc:not(.set-langs)").textContent();
+    if (!/Restrict to the workspace/.test(help) || !/ask you first/.test(help)) fail("the row's help should say what the restriction changes: " + help);
+    if (/Ask first here/.test(await row.locator(".set-langs").textContent())) fail("unrestricted: nothing asks first: " + await row.locator(".set-langs").textContent());
+
+    /* Restrict to the workspace on (read at start): Automatic is the shell. */
+    const gport2 = await freePort();
+    const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "pasclaw-webui-eclang-e2e-r-"));
+    fs.writeFileSync(path.join(home2, "config.json"), JSON.stringify({
+      providers: [{ name: "fake", kind: "openai", api_base: "http://127.0.0.1:9/v1", api_key: "sk-x", model: "m" }],
+      default_provider: "fake", default_model: "m",
+      sandbox: { restrict_to_workspace: true },
+      gateway: { port: gport2, bind_addr: "127.0.0.1" } }));
+    const gw2 = spawn(binary, ["gateway", "--port", String(gport2), "--addr", "127.0.0.1", "--no-mcp"],
+                      { cwd: home2, env: Object.assign({}, process.env, { PASCLAW_HOME: home2 }), stdio: ["ignore", "pipe", "pipe"] });
+    gw2.stdout.on("data", d => gwLog += d); gw2.stderr.on("data", d => gwLog += d);
+    try {
+      const base2 = `http://127.0.0.1:${gport2}`;
+      await until(async () => (await fetch(base2 + "/v1/health")).ok, "the restricted gateway");
+      const page2 = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+      page2.on("pageerror", e => { console.log("FAIL: page error: " + e.message); failures++; });
+      await page2.goto(base2 + "/#settings");
+      await page2.waitForSelector('#config-form .set-row[data-path="default_provider"]');
+      await page2.click('#set-nav button[data-sec="tools"]');
+      const row2 = page2.locator(`#config-form .set-row[data-path="${P}"]`);
+      await until(async () => await row2.isVisible(), "the code language row, restricted");
+      const re2 = /Automatic is (bash|powershell) \(restrict_to_workspace is on: the shell safety rules do not read Python scripts, so Python is not the automatic choice and asks first\)\. Installed: .*Ask first here: python, node, php, pascal\./;
+      await until(async () => re2.test(await row2.locator(".set-langs").textContent()), "the restricted status line, " + re2);
+      if ((await row2.locator("select").inputValue()) !== "auto") fail("restricted: still Automatic");
+      const rhelp = await page2.locator('#config-form .set-row[data-path="sandbox.restrict_to_workspace"] .set-desc:not(.set-langs)').textContent();
+      if (!/asks you first/.test(rhelp) || !/shell safety rules do not read/.test(rhelp)) fail("the restriction's help should say scripts ask: " + rhelp);
+      const langsR = await (await fetch(base2 + "/v1/execute-code/langs")).json();
+      if (langsR.auto_reason !== "local_restricted" || (langsR.gated_langs || []).join(",") !== "python,node,php,pascal") fail("restricted langs: " + JSON.stringify(langsR));
+      const jr = await (await fetch(base2 + "/v1/tools")).json();
+      const tr = (jr.tools || []).find(t => t.name === "execute_code");
+      if (!tr || !/SHELL script/.test(tr.description) || !/restrict_to_workspace is on here/.test(tr.description)) fail("restricted: execute_code's description: " + (tr ? tr.description.slice(-300) : "none"));
+      ok("Restrict to the workspace on: " + await row2.locator(".set-langs").textContent());
+    } finally {
+      gw2.kill();
+      fs.rmSync(home2, { recursive: true, force: true });
     }
     if (failures) throw new Error(failures + " failure(s)");
     console.log("webui_execute_code_lang_e2e: OK");
