@@ -419,12 +419,14 @@ Status -- read this first
 -------------------------
 
 Tried on Windows XP SP2 (a LiveXP disc in an emulator): "pasclaw
-version", "status" and "doctor" ran. That machine had no TCP/IP, so
-these have NOT been tried on XP yet:
+version", "status" and "doctor" ran, and "pasclaw update" got as far as
+asking for the release list. That machine had no TCP/IP, so these have
+NOT been tried on XP yet:
 
   - HTTPS to a model provider (OpenSSL)
   - a running gateway, and the web UI in an XP browser
   - an agent turn
+  - an update that downloads and replaces pasclaw.exe
 
 Before each release an automated check confirms that every function
 pasclaw.exe imports exists in the XP SP2 system DLLs, so it loads; that
@@ -476,8 +478,8 @@ Different on XP
     there is kept as pasclaw.exe.old, and the DLLs are left alone. Then
     restart pasclaw. The update check is HTTPS, so it needs the OpenSSL
     DLLs; without them, download the zip on another machine and replace
-    pasclaw.exe by hand. (Tested with a stand-in release server on
-    Linux, not yet on an XP machine.)
+    pasclaw.exe by hand. (The download and the replace are tested
+    with a stand-in release server on Linux, not yet on an XP machine.)
   - Not code-signed. On newer Windows, SmartScreen may say it "protected
     your PC"; choose More info, then Run anyway.
 

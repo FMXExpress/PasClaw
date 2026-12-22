@@ -2087,6 +2087,15 @@ begin
     end;
     if MatchesAnySubstring(Cmd, BacktickInput, Hit, HitPos, PowerShell, SkipTextRules) then
     begin
+      (* Wording only: bash arithmetic $((...)) is refused by the "$(" rule
+         and was called command substitution, which it is not. *)
+      if (Hit = '$(') and not PowerShell and (HitPos > 0) and
+         (Copy(Cmd, HitPos, 3) = '$((') then
+        Reason := 'refused: command contains forbidden pattern "' + Hit +
+                  '" (arithmetic expansion $((...)), which the rule against command ' +
+                  'substitution also catches because it starts with "$("; built-in ' +
+                  'shell denylist). '
+      else
       Reason := 'refused: command contains forbidden pattern "' + Hit +
                 '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ';
       if PowerShell and (PowerShellAlternative(Hit) <> '') then

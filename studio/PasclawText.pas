@@ -1256,6 +1256,37 @@ function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
    ellipsis; the whole of it goes in the line's hint. *)
 function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
 
+type
+  (* The bar's buttons that give way when the bar is narrower than it
+     wants to be (a small screen); Send and back to Studio never do. *)
+  TMiniBarPart = (mpAudio, mpComputer, mpVoice, mpDictate);
+  TMiniBarParts = set of TMiniBarPart;
+
+(* The bar's width on a work area WorkW wide: Want, or what is left Inset
+   in from each side when that is less; never under Least. *)
+function MiniBarWidth(WorkW, Want, Inset, Least: Single): Single;
+(* Which of the four show in a bar BarW wide: all of them when the
+   message box keeps BoxMin; else they go one at a time until it does --
+   reply audio first, then computer use, then Voice, Dictate last. Fixed
+   is what always stays (the grip, Send, back, the paddings); BtnW one
+   button with its gap. *)
+function MiniBarParts(BarW, Fixed, BtnW, BoxMin: Single): TMiniBarParts;
+(* The message box's width in a bar BarW wide showing Parts: what Fixed
+   and a BtnW for each of them leave; never under 0. *)
+function MiniBoxWidth(BarW, Fixed, BtnW: Single; Parts: TMiniBarParts): Single;
+(* How many lines the message box shows for a draft whose wrapped text is
+   TextH tall in a font whose line is LineH: one for no text, the text's
+   own count (to the nearest line) up to MaxLines; Scroll says the text
+   has more lines than that, so the box needs its scroll bar. *)
+function MiniMemoLines(TextH, LineH: Single; Empty: Boolean; MaxLines: Integer;
+  out Scroll: Boolean): Integer;
+(* Where a menu MenuH tall opens for a button at BtnTop, BtnH tall: Gap
+   under it when Below (the bar is docked at the top), Gap over it when
+   not; on the other side when it does not fit there; and when it fits on
+   neither, kept within WorkTop..WorkBottom. *)
+function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;
+  Below: Boolean): Single;
+
 implementation
 
 uses
@@ -6583,6 +6614,77 @@ begin
     Result := Hi - Size;
   if Result < Lo then
     Result := Lo;
+end;
+
+function MiniBarWidth(WorkW, Want, Inset, Least: Single): Single;
+begin
+  Result := Want;
+  if WorkW - 2 * Inset < Result then
+    Result := WorkW - 2 * Inset;
+  if Result < Least then
+    Result := Least;
+end;
+
+function MiniBarParts(BarW, Fixed, BtnW, BoxMin: Single): TMiniBarParts;
+var
+  P: TMiniBarPart;
+  N: Integer;
+begin
+  Result := [mpAudio, mpComputer, mpVoice, mpDictate];
+  N := 4;
+  for P := Low(TMiniBarPart) to High(TMiniBarPart) do
+  begin
+    if BarW - Fixed - N * BtnW >= BoxMin then
+      Exit;
+    Exclude(Result, P);
+    Dec(N);
+  end;
+end;
+
+function MiniBoxWidth(BarW, Fixed, BtnW: Single; Parts: TMiniBarParts): Single;
+var
+  P: TMiniBarPart;
+begin
+  Result := BarW - Fixed;
+  for P := Low(TMiniBarPart) to High(TMiniBarPart) do
+    if P in Parts then
+      Result := Result - BtnW;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function MiniMemoLines(TextH, LineH: Single; Empty: Boolean; MaxLines: Integer;
+  out Scroll: Boolean): Integer;
+begin
+  Result := 1;
+  if (not Empty) and (LineH > 0) then
+    Result := Round(TextH / LineH);
+  Scroll := Result > MaxLines;
+  if Result > MaxLines then
+    Result := MaxLines;
+  if Result < 1 then
+    Result := 1;
+end;
+
+function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;
+  Below: Boolean): Single;
+var
+  Over, Under: Single;
+begin
+  Over := BtnTop - Gap - MenuH;
+  Under := BtnTop + BtnH + Gap;
+  if Below then
+  begin
+    if (Under + MenuH <= WorkBottom) or (Over < WorkTop) then
+      Result := Under
+    else
+      Result := Over;
+  end
+  else if (Over >= WorkTop) or (Under + MenuH > WorkBottom) then
+    Result := Over
+  else
+    Result := Under;
+  Result := MiniClampAxis(Result, MenuH, WorkTop, WorkBottom);
 end;
 
 function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;

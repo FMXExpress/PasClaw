@@ -478,7 +478,8 @@ begin
   AssertContains(Body, 'tool() {', 'bash prologue defines tool');
   AssertContains(Body, '__tool "$@"', 'bash prologue forwards args');
   AssertTrue(Pos('echo hi', Body) > Pos('tool() {', Body), 'body follows the prologue');
-  AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('bash')) + 1, 'prologue is exactly one line');
+  AssertEqInt(Pos(#10, ScriptPrologue('bash')), 0, 'prologue is exactly one line');
+  AssertTrue(Body = ScriptPrologue('bash') + '; echo hi', 'and shares the script''s first line: ' + Body);
   Body := PrepareScriptBody('powershell', 'Write-Output hi');
   AssertContains(Body, 'function tool', 'powershell prologue defines tool');
   AssertContains(Body, '| & $b __tool $args[0] --args-stdin', 'powershell sends JSON on stdin');
@@ -506,12 +507,15 @@ var
   Out_, Err, Body: string;
 begin
   Body := PrepareScriptBody('python', 'print(1)');
-  AssertTrue(Copy(Body, 1, 9) = 'def tool(', 'python prologue defines tool');
-  AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('python')) + 1, 'python prologue is one line');
-  AssertContains(Body, '--args-stdin', 'python sends JSON on stdin');
+  AssertTrue(Body = 'print(1)', 'a python script is written as sent: tool is in its runner');
+  AssertTrue(Copy(ScriptPrologue('python'), 1, 9) = 'def tool(', 'python prologue defines tool');
+  AssertEqInt(Pos(#10, ScriptPrologue('python')), 0, 'python prologue is one line');
+  AssertContains(PythonRunnerSource, ScriptPrologue('python') + #10, 'which the runner holds');
+  AssertContains(ScriptPrologue('python'), '--args-stdin', 'python sends JSON on stdin');
   Body := PrepareScriptBody('node', 'console.log(1)');
-  AssertTrue(Copy(Body, 1, 14) = 'function tool(', 'node prologue defines tool');
-  AssertEqInt(Pos(#10, Body), Length(ScriptPrologue('node')) + 1, 'node prologue is one line');
+  AssertTrue(Copy(ScriptPrologue('node'), 1, 14) = 'function tool(', 'node prologue defines tool');
+  AssertTrue(Body = 'console.log(1)'#10 + ScriptPrologue('node') + #10,
+    'node prologue is one line, after the script (a declaration is hoisted)');
   if not FileExists('build/pasclaw') then
   begin
     WriteLn('  skip: python/node tool calls need build/pasclaw');
