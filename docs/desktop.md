@@ -6,6 +6,14 @@ a **web UI** the gateway serves at `/desktop`, and a **FireMonkey app** in
 [`desktop/`](../desktop/) built on
 [Cross-Platform-Retro-OS-Styles](https://github.com/FMXExpress/Cross-Platform-Retro-OS-Styles).
 
+![The web desktop: a project's chat, and three apps the agent built](./screenshots/web-desktop.png)
+
+![PasClaw Desktop, the FireMonkey app, on the same workspace](./screenshots/fmx-desktop.png)
+
+The web desktop above, the FireMonkey app below (the Windows build, captured
+under Wine), both on the same demo workspace. More in
+[screenshots](./screenshots/README.md#web-desktop-desktop).
+
 The organizing idea: **PasClaw answers with software, not with text.** Ask it
 to handle your email and the deliverable is a small app that runs in a window
 on your desktop, not an essay about how you might do it.

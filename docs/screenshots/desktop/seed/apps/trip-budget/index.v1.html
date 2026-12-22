@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trip Budget</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 14px/1.4 Inter, "Segoe UI", Tahoma, Arial, sans-serif; background: #f4f1ea; color: #23302e; }
+  .wrap { padding: 16px 18px; }
+  .top { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
+  h1 { font-size: 19px; margin: 0; }
+  .sub { color: #6b7a77; font-size: 12px; }
+  .left { text-align: right; }
+  .left b { display: block; font-size: 24px; color: #0f766e; }
+  .meter { height: 8px; background: #e2ddd0; border-radius: 4px; overflow: hidden; margin-bottom: 14px; }
+  .meter i { display: block; height: 100%; background: #0f766e; }
+  .row { display: flex; }
+  .card { background: #fff; border: 1px solid #e2ddd0; border-radius: 8px; padding: 12px 14px; }
+  .donut { flex: 0 0 196px; margin: 0 12px 12px 0; text-align: center; }
+  .donut svg { display: block; margin: 0 auto; }
+  svg text { font-family: Inter, "Segoe UI", Tahoma, Arial, sans-serif; }
+  .cats { flex: 1 1 auto; margin-bottom: 12px; }
+  @media (max-width: 400px) { .row { display: block; } .donut { margin-right: 0; } }
+  .cat { display: flex; align-items: center; padding: 5px 0; border-bottom: 1px solid #f0ece2; }
+  .cat:last-child { border-bottom: 0; }
+  .dot { flex: 0 0 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
+  .cat span { flex: 1 1 auto; margin-right: 8px; }
+  .cat em { font-style: normal; color: #6b7a77; font-size: 12px; margin-right: 10px; }
+  .cat b { flex: 0 0 62px; text-align: right; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #6b7a77; margin: 0 0 8px; }
+  .days { margin-top: 0; }
+  .bars { display: flex; align-items: flex-end; height: 92px; }
+  .day { flex: 1 1 0; margin: 0 5px; text-align: center; font-size: 11px; color: #6b7a77; }
+  .day i { display: block; font-size: 0; background: #5eaaa3; border-radius: 3px 3px 0 0; }
+  .day.hot i { background: #d9713c; }
+  .day b { display: block; font-weight: 600; color: #23302e; margin-bottom: 2px; }
+  .add { width: 100%; margin-top: 0; border-collapse: collapse; }
+  .add td { padding: 0 6px 0 0; }
+  .add td.last { padding-right: 0; }
+  .add input, .add select, .add button { font: inherit; width: 100%; padding: 6px 8px; border: 1px solid #cfc8b8; border-radius: 6px; background: #fff; }
+  .add button { background: #0f766e; border-color: #0f766e; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div><h1>A week in Lisbon</h1><div class="sub">12 &ndash; 18 May &middot; two travellers</div></div>
+    <div class="left"><span class="sub">left of &euro;<span id="budget"></span></span><b id="left"></b></div>
+  </div>
+  <div class="meter"><i id="meter"></i></div>
+  <div class="row">
+    <div class="card donut" id="pie"></div>
+    <div class="card cats" id="cats"></div>
+  </div>
+  <table class="add"><tr>
+    <td><input id="what" placeholder="What was it?"></td>
+    <td width="118"><select id="cat"><option>Flights</option><option>Stay</option><option>Food</option><option>Transport</option><option>Fun</option></select></td>
+    <td width="84"><input id="amt" placeholder="&euro;"></td>
+    <td width="64" class="last"><button id="add">Add</button></td>
+  </tr></table>
+</div>
+<script src="pasclaw.js"></script>
+<script>
+/* Plain old script on purpose: loops, innerHTML and an SVG ring, so the page
+   draws the same in any browser engine the desktop happens to embed. */
+var BUDGET = 2400;
+var CATS = ["Flights", "Stay", "Food", "Transport", "Fun"];
+var COLORS = { Flights: "#0f766e", Stay: "#d9713c", Food: "#e0b23f", Transport: "#5b7fbd", Fun: "#a25ca8" };
+var DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+var START = [
+  { what: "Return flights", cat: "Flights", amt: 620, day: 0 },
+  { what: "Alfama apartment, 6 nights", cat: "Stay", amt: 780, day: 0 },
+  { what: "Tram and metro cards", cat: "Transport", amt: 42, day: 0 },
+  { what: "Dinner by the river", cat: "Food", amt: 64, day: 0 },
+  { what: "Market lunch", cat: "Food", amt: 28, day: 1 },
+  { what: "Tile museum", cat: "Fun", amt: 24, day: 1 },
+  { what: "Pastries and coffee", cat: "Food", amt: 17, day: 2 },
+  { what: "Day trip to Sintra", cat: "Fun", amt: 96, day: 2 },
+  { what: "Train to Sintra", cat: "Transport", amt: 21, day: 2 },
+  { what: "Seafood dinner", cat: "Food", amt: 88, day: 3 },
+  { what: "Fado evening", cat: "Fun", amt: 58, day: 4 },
+  { what: "Groceries", cat: "Food", amt: 46, day: 4 },
+  { what: "Ferry across the river", cat: "Transport", amt: 12, day: 5 },
+  { what: "Beach lunch", cat: "Food", amt: 52, day: 5 },
+  { what: "Oceanarium", cat: "Fun", amt: 44, day: 5 },
+  { what: "Airport taxi", cat: "Transport", amt: 20, day: 6 },
+  { what: "Last breakfast", cat: "Food", amt: 23, day: 6 }
+];
+var items = START;
+function el(id) { return document.getElementById(id); }
+function thousands(n) {
+  var s = String(Math.round(n)), out = "";
+  while (s.length > 3) { out = "," + s.substr(s.length - 3) + out; s = s.substr(0, s.length - 3); }
+  return s + out;
+}
+function money(n) { return "&euro;" + thousands(n); }
+function draw() {
+  var by = {}, sum = 0, i, c;
+  for (i = 0; i < CATS.length; i++) by[CATS[i]] = 0;
+  for (i = 0; i < items.length; i++) { by[items[i].cat] = (by[items[i].cat] || 0) + items[i].amt; sum += items[i].amt; }
+  el("budget").innerHTML = thousands(BUDGET);
+  el("left").innerHTML = money(BUDGET - sum);
+  el("meter").style.width = Math.min(100, 100 * sum / BUDGET) + "%";
+  /* the ring: one dashed circle per category, each starting where the last ended */
+  var R = 64, LEN = 2 * Math.PI * R, at = 0;
+  var svg = '<svg width="168" height="168" viewBox="0 0 168 168">';
+  for (i = 0; i < CATS.length; i++) {
+    c = CATS[i];
+    var part = LEN * by[c] / (sum || 1);
+    svg += '<circle cx="84" cy="84" r="' + R + '" fill="none" stroke="' + COLORS[c] + '" stroke-width="32" stroke-dasharray="' +
+      part.toFixed(2) + " " + (LEN - part).toFixed(2) + '" stroke-dashoffset="' + (-at).toFixed(2) + '" transform="rotate(-90 84 84)"/>';
+    at += part;
+  }
+  svg += '<text x="84" y="88" text-anchor="middle" font-size="20" font-weight="600" fill="#23302e">' + money(sum) + "</text>" +
+    '<text x="84" y="105" text-anchor="middle" font-size="11" fill="#6b7a77">spent</text></svg>';
+  el("pie").innerHTML = svg;
+  var rows = "";
+  for (i = 0; i < CATS.length; i++) {
+    c = CATS[i];
+    rows += '<div class="cat"><i class="dot" style="background:' + COLORS[c] + '"></i><span>' + c + "</span><em>" +
+      Math.round(100 * by[c] / (sum || 1)) + "%</em><b>" + money(by[c]) + "</b></div>";
+  }
+  el("cats").innerHTML = rows;
+  if (el("bars")) {
+    /* per day, without the two big bookings: they would flatten every other bar */
+    var per = [0, 0, 0, 0, 0, 0, 0], top = 1, bars = "";
+    for (i = 0; i < items.length; i++) if (items[i].amt < 500) per[items[i].day] += items[i].amt;
+    for (i = 0; i < 7; i++) if (per[i] > top) top = per[i];
+    for (i = 0; i < 7; i++) {
+      bars += '<div class="day' + (per[i] > 110 ? " hot" : "") + '"><b>' + money(per[i]) + '</b><i style="height:' +
+        Math.round(56 * per[i] / top) + 'px"></i>' + DAYS[i] + "</div>";
+    }
+    el("bars").innerHTML = bars;
+  }
+}
+var store = window.pasclaw && window.JSON ? window.pasclaw : null;
+el("add").onclick = function () {
+  var amt = parseFloat(el("amt").value), what = el("what").value.replace(/^\s+|\s+$/g, "");
+  if (!what || !(amt > 0)) return;
+  items = items.concat([{ what: what, cat: el("cat").value, amt: amt, day: 6 }]);
+  el("what").value = ""; el("amt").value = "";
+  draw();
+  if (store) store.setJSON("expenses", items);
+};
+draw();
+if (store) store.getJSON("expenses", START).then(function (v) { if (v && v.length) { items = v; draw(); } }, function () {});
+</script>
+</body>
+</html>

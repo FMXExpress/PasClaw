@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Focus Timer</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.4 Inter, "Segoe UI", Tahoma, Arial, sans-serif; background: #fff8f1; color: #3b2a22; text-align: center; padding: 14px; }
+  h1 { font-size: 15px; margin: 0 0 2px; }
+  .sub { font-size: 12px; color: #9a7b6b; margin-bottom: 8px; }
+  #ring svg { display: block; margin: 0 auto; }
+  svg text { font-family: Inter, "Segoe UI", Tahoma, Arial, sans-serif; }
+  .btns { margin: 8px 0 12px; }
+  button { font: inherit; border: 1px solid #e0c9b8; background: #fff; border-radius: 16px; padding: 5px 16px; margin: 0 3px; cursor: pointer; color: #3b2a22; }
+  button.go { background: #c8553d; border-color: #c8553d; color: #fff; }
+  .done i { display: inline-block; width: 14px; height: 14px; border-radius: 50%; margin: 0 4px; background: #f0dccd; }
+  .done i.on { background: #c8553d; }
+  .foot { font-size: 12px; color: #9a7b6b; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Write the trip notes</h1>
+<div class="sub">25 minutes on, 5 off</div>
+<div id="ring"></div>
+<div class="btns"><button class="go" id="go">Pause</button><button id="skip">Skip</button></div>
+<div class="done" id="done"></div>
+<div class="foot" id="foot"></div>
+<script src="pasclaw.js"></script>
+<script>
+var TOTAL = 25 * 60, left = 16 * 60 + 42, running = true, rounds = 2;
+var R = 76, LEN = 2 * Math.PI * R;
+function pad(n) { return (n < 10 ? "0" : "") + n; }
+function draw() {
+  var gone = LEN * (1 - left / TOTAL), dots = "", k;
+  document.getElementById("ring").innerHTML =
+    '<svg width="180" height="180" viewBox="0 0 180 180">' +
+    '<circle cx="90" cy="90" r="' + R + '" fill="none" stroke="#f0dccd" stroke-width="12"/>' +
+    '<circle cx="90" cy="90" r="' + R + '" fill="none" stroke="#c8553d" stroke-width="12" stroke-linecap="round" stroke-dasharray="' +
+    gone.toFixed(2) + " " + (LEN - gone).toFixed(2) + '" transform="rotate(-90 90 90)"/>' +
+    '<text x="90" y="101" text-anchor="middle" font-size="34" font-weight="600" fill="#3b2a22">' + pad(Math.floor(left / 60)) + ":" + pad(left % 60) + "</text>" +
+    '<text x="90" y="123" text-anchor="middle" font-size="12" fill="#9a7b6b">' + (running ? "focus" : "paused") + "</text></svg>";
+  for (k = 0; k < 4; k++) dots += k < rounds ? '<i class="on"></i>' : "<i></i>";
+  document.getElementById("done").innerHTML = dots;
+  document.getElementById("foot").innerHTML = rounds + " of 4 rounds done today";
+  document.getElementById("go").innerHTML = running ? "Pause" : "Start";
+}
+document.getElementById("go").onclick = function () { running = !running; draw(); };
+document.getElementById("skip").onclick = function () {
+  left = TOTAL; rounds = (rounds + 1) % 5; draw();
+  if (window.pasclaw && window.JSON) pasclaw.setJSON("rounds", rounds);
+};
+setInterval(function () { if (running && left > 0) { left--; draw(); } }, 1000);
+draw();
+</script>
+</body>
+</html>
