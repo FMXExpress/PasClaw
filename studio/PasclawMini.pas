@@ -167,6 +167,7 @@ type
       const Lookup, HintText: string);
     function IconColor(Button: TButton): TAlphaColor;
     function IconInk(Button: TButton): TAlphaColor;
+    procedure OrderButtons;
     procedure FitWidth(const Work: TRectF);
     procedure PopupFor(Button: TButton; const Make: TFunc<TPopupMenu>);
     procedure AudioClick(Sender: TObject);
@@ -184,6 +185,8 @@ type
     procedure Save;
     procedure Refresh(Force: Boolean);
     procedure PaintButtons;
+    function BoxWidth: Single;
+    function MeasureMemo: Boolean;
     procedure SizeMemo;
     function StripTop(const Work: TRectF): Single;
     procedure Tick(Sender: TObject);
@@ -502,13 +505,7 @@ begin
   FAudioButton.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
   FAudioButton.OnApplyStyleLookup := IconStyleApplied;
   FAudioButton.OnClick := AudioClick;
-  { Right-aligned controls go by X, the largest rightmost }
-  FAudioButton.Position.X := 600;
-  FComputerButton.Position.X := 800;
-  FMicButton.Position.X := 1000;
-  FVoiceButton.Position.X := 2000;
-  FSendButton.Position.X := 3000;
-  FBackButton.Position.X := 4000;
+  OrderButtons;
 
   FMemo := TMemo.Create(Self);
   FMemo.Parent := FBarRow;
@@ -906,6 +903,19 @@ begin
   {$ENDIF}
 end;
 
+(* The bar's buttons in their order. Right-aligned controls go by X, the
+   largest rightmost; one that was left out and comes back would otherwise
+   go where the alignment finds room for it. *)
+procedure TMiniBar.OrderButtons;
+begin
+  FAudioButton.Position.X := 600;
+  FComputerButton.Position.X := 800;
+  FMicButton.Position.X := 1000;
+  FVoiceButton.Position.X := 2000;
+  FSendButton.Position.X := 3000;
+  FBackButton.Position.X := 4000;
+end;
+
 (* The bar as wide as this work area lets it be, and the buttons that fit
    beside a message box of BOX_MIN (MiniBarParts): on a screen narrower
    than the bar wants, reply audio goes first, then computer use, then
@@ -926,7 +936,11 @@ begin
   FComputerButton.Visible := mpComputer in Parts;
   FVoiceButton.Visible := mpVoice in Parts;
   FMicButton.Visible := mpDictate in Parts;
+  OrderButtons;
   MeasureReply;   { the reply wraps at the bar's width }
+  { and so does a draft: the box is as tall as it needs at its new width.
+    The caller lays the bar out after this, at that height. }
+  MeasureMemo;
 end;
 
 (* Everything at its place for what is in it now: the card's parts, the
@@ -1037,14 +1051,26 @@ begin
     SetBounds(NewL, NewT, W, H);
 end;
 
-(* The box grows with what is typed, a line at a time, up to four: the
-   text is laid out as the memo wraps it (its font, its width less its
-   padding), and the lines counted from the layout's height. *)
-procedure TMiniBar.SizeMemo;
+(* The message box's width for the bar's width and the buttons showing
+   now. Reckoned, not read from the memo: after a change of width the
+   memo is realigned only when the bar is next laid out. *)
+function TMiniBar.BoxWidth: Single;
+begin
+  Result := MiniBoxWidth(FBarW, GRIP_W + BOX_GAP + ROW_PAD + 2 * (BTN + BTN_GAP),
+    BTN + BTN_GAP, FParts);
+end;
+
+(* The box grows with what is in it, a line at a time, up to four: the
+   text is laid out as the memo wraps it (its font, the box's width less
+   its padding), and the lines counted from the layout's height
+   (MiniMemoLines). True when the count changed: the bar is another
+   height now. *)
+function TMiniBar.MeasureMemo: Boolean;
 var
   Layout: TTextLayout;
   N: Integer;
   One, All: Single;
+  Scroll: Boolean;
 begin
   Layout := TTextLayoutManager.DefaultTextLayout.Create;
   try
@@ -1057,7 +1083,7 @@ begin
     One := Max(1, Layout.TextHeight);
     Layout.BeginUpdate;
     Layout.WordWrap := True;
-    Layout.MaxSize := PointF(Max(50, FMemo.Width - 30), 100000);
+    Layout.MaxSize := PointF(Max(50, BoxWidth - 30), 100000);
     Layout.Text := FMemo.Text;
     if (FMemo.Text <> '') and CharInSet(FMemo.Text[Length(FMemo.Text)], [#10, #13]) then
       Layout.Text := FMemo.Text + 'x';   { a new line just begun counts }
@@ -1066,17 +1092,16 @@ begin
   finally
     Layout.Free;
   end;
-  if FMemo.Text = '' then
-    N := 1
-  else
-    N := Round(All / One);
-  FMemo.ShowScrollBars := N > MEMO_MAX_LINES;
-  N := EnsureRange(N, 1, MEMO_MAX_LINES);
-  if N <> FMemoLines then
-  begin
-    FMemoLines := N;
+  N := MiniMemoLines(All, One, FMemo.Text = '', MEMO_MAX_LINES, Scroll);
+  FMemo.ShowScrollBars := Scroll;
+  Result := N <> FMemoLines;
+  FMemoLines := N;
+end;
+
+procedure TMiniBar.SizeMemo;
+begin
+  if MeasureMemo then
     Place;
-  end;
 end;
 
 { ---- remembering where it was ------------------------------------------ }

@@ -1134,6 +1134,15 @@ function MiniBarWidth(WorkW, Want, Inset, Least: Single): Single;
    is what always stays (the grip, Send, back, the paddings); BtnW one
    button with its gap. *)
 function MiniBarParts(BarW, Fixed, BtnW, BoxMin: Single): TMiniBarParts;
+(* The message box's width in a bar BarW wide showing Parts: what Fixed
+   and a BtnW for each of them leave; never under 0. *)
+function MiniBoxWidth(BarW, Fixed, BtnW: Single; Parts: TMiniBarParts): Single;
+(* How many lines the message box shows for a draft whose wrapped text is
+   TextH tall in a font whose line is LineH: one for no text, the text's
+   own count (to the nearest line) up to MaxLines; Scroll says the text
+   has more lines than that, so the box needs its scroll bar. *)
+function MiniMemoLines(TextH, LineH: Single; Empty: Boolean; MaxLines: Integer;
+  out Scroll: Boolean): Integer;
 (* Where a menu MenuH tall opens for a button at BtnTop, BtnH tall: Gap
    under it when Below (the bar is docked at the top), Gap over it when
    not; on the other side when it does not fit there; and when it fits on
@@ -6177,6 +6186,31 @@ begin
     Exclude(Result, P);
     Dec(N);
   end;
+end;
+
+function MiniBoxWidth(BarW, Fixed, BtnW: Single; Parts: TMiniBarParts): Single;
+var
+  P: TMiniBarPart;
+begin
+  Result := BarW - Fixed;
+  for P := Low(TMiniBarPart) to High(TMiniBarPart) do
+    if P in Parts then
+      Result := Result - BtnW;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function MiniMemoLines(TextH, LineH: Single; Empty: Boolean; MaxLines: Integer;
+  out Scroll: Boolean): Integer;
+begin
+  Result := 1;
+  if (not Empty) and (LineH > 0) then
+    Result := Round(TextH / LineH);
+  Scroll := Result > MaxLines;
+  if Result > MaxLines then
+    Result := MaxLines;
+  if Result < 1 then
+    Result := 1;
 end;
 
 function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;

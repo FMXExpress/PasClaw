@@ -1614,6 +1614,7 @@ const
 var
   R: string;
   E: TMiniEdge;
+  Sc: Boolean;
 begin
   R := MiniReplyText('Looking.' + #10 + CALL + ' read_file(path=a-very-long-path/that/goes/on/and/on.txt)' +
     #10 + '  ' + RES + ' 120 lines' + #10#10 + 'Done.', 30);
@@ -1670,6 +1671,19 @@ begin
   Check(MiniBarParts(366, 126, 40, 200) = [mpDictate], 'Dictate stays while the box has its least');
   Check(MiniBarParts(360, 126, 40, 200) = [], 'and goes last');
   Check(MiniBarParts(100, 126, 40, 200) = [], 'no room at all: none, and no worse');
+  { the box's width, and the lines a draft takes in it }
+  Check(MiniBoxWidth(640, 126, 40, [mpAudio, mpComputer, mpVoice, mpDictate]) = 354, '640 with all four: 354 for the box');
+  Check(MiniBoxWidth(460, 126, 40, [mpComputer, mpVoice, mpDictate]) = 214, '460 without reply audio: 214');
+  Check(MiniBoxWidth(300, 126, 40, []) = 174, 'no buttons that give way: all but the fixed part');
+  Check(MiniBoxWidth(100, 126, 40, [mpDictate]) = 0, 'never under nothing');
+  Check((MiniMemoLines(17, 17, False, 4, Sc) = 1) and not Sc, 'one line of text: one line');
+  Check((MiniMemoLines(51, 17, False, 4, Sc) = 3) and not Sc, 'the same draft wrapped to three: three');
+  Check((MiniMemoLines(68, 17, False, 4, Sc) = 4) and not Sc, 'four: the most, and no scroll bar yet');
+  Check((MiniMemoLines(85, 17, False, 4, Sc) = 4) and Sc, 'five: still four shown, with the scroll bar');
+  Check((MiniMemoLines(51.6, 17.3, False, 4, Sc) = 3) and not Sc, 'a height a little off a whole line: the nearest');
+  Check((MiniMemoLines(51, 17, True, 4, Sc) = 1) and not Sc, 'no text: one line whatever was measured');
+  Check((MiniMemoLines(0, 17, False, 4, Sc) = 1) and not Sc, 'nothing measured: one line');
+  Check((MiniMemoLines(51, 0, False, 4, Sc) = 1) and not Sc, 'no line height: one line, no division');
   { a menu 136 tall for a 36 px button, 4 px away }
   Check(MiniMenuTop(840, 36, 136, 4, 0, 900, False) = 700, 'docked at the bottom: over the button');
   Check(MiniMenuTop(20, 36, 136, 4, 0, 900, True) = 60, 'docked at the top: under it');

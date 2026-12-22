@@ -329,7 +329,11 @@ computer use, then Voice, then Dictate; Send and back to Studio always
 stay (`MiniBarWidth`, `MiniBarParts`). At 640 all six fit with a 354 px
 box; reply audio goes under 486 px, computer use under 446, Voice under
 406, Dictate under 366. What is left out is still in the window's
-composer.
+composer. When the width changes under a draft (the bar dragged to a
+narrower screen, or back), the box is measured again at its new width
+(`MiniBoxWidth`, `MiniMemoLines`), so the bar grows or shrinks to keep the
+whole draft in view, and a button that comes back takes its own place
+again.
 
 **The same chat.** The bar is a view of the window's chat, not a second
 client: it sends through the composer's own path (`SendAside`, what the
@@ -379,7 +383,10 @@ the bottom, at the top and free at the right edge, each choice both ways
 between the bar, the composer and Settings, the question before mouse and
 keyboard; next to the computer-use strip, the bar moving up for the strip
 and for the taller question, Esc Esc, and a click aimed at the bar refused;
-on a 480 px wide screen, the bar at 460 px without reply audio. Not tried
+on a 480 px wide screen, the bar at 460 px without reply audio; and, with
+a build that re-reads the screens every tick (Wine does not tell FMX of a
+resize), a draft in the bar while the screen went from 1600 to 480 px and
+back: the bar grew to show it all, then shrank, the buttons in order. Not tried
 on Windows itself, with display scaling or on more than one monitor.
 
 Trouble with the microphone, Voice or dictation (no microphone, it would
