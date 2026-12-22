@@ -258,6 +258,53 @@ begin
   WriteLn('  ok: a short script answers as before, nothing listed, no file left');
 end;
 
+(* The job runner has its own capture loop (the one that can be sent to
+   the background), so the three things the one-shot runner got are pinned
+   here too: stdin reads end-of-file, output over 1 MiB is cut while the
+   script runs on to its own exit code, and output that never ends is
+   stopped with exit 124 -- each said in the result. *)
+procedure TestJobRunLimits(Reg: TToolRegistry);
+{$IFDEF UNIX}
+var
+  R, Err, Marker, Tail: string;
+  T0: TDateTime;
+begin
+  SetShellToolTimeoutMs(8000);
+  try
+    T0 := Now;
+    R := Reg.RunTool('execute_code', CodeArgs('cat' + #10 + 'echo after-cat'), Err);
+    AssertTrue(Err = '', 'stdin: the script ran: ' + Err);
+    AssertTrue(Pos('exit=0' + #10, R) = 1, 'stdin: cat ends: ' + Copy(R, 1, 80));
+    AssertContains(R, 'after-cat', 'stdin: and the script carries on');
+    AssertTrue(MilliSecondsBetween(Now, T0) < 5000, 'stdin: at once, not at the timeout');
+  finally
+    SetShellToolTimeoutMs(0);
+  end;
+  Marker := ExpandFileName(IncludeTrailingPathDelimiter(GetHome) + 'ec-bg-after.txt');
+  DeleteFile(Marker);
+  R := Reg.RunTool('execute_code', CodeArgs('seq 1 300000' + #10 + 'echo done > ' + Marker + #10 + 'exit 7'), Err);
+  AssertTrue(Err = '', 'over the cap: the script ran: ' + Err);
+  AssertTrue(Pos('exit=7' + #10, R) = 1, 'over the cap: the script''s own exit code: ' + Copy(R, 1, 40));
+  AssertTrue(FileExists(Marker), 'over the cap: the line after the big print ran');
+  DeleteFile(Marker);
+  Tail := Copy(R, Length(R) - 400, 401);
+  AssertContains(Tail, 'output truncated: only the first 1048576 of 1988895 bytes are shown',
+                 'over the cap: the result says the output was cut');
+  AssertContains(Tail, 'Write large output to a file', 'over the cap: and what to do');
+  R := Reg.RunTool('execute_code', CodeArgs('yes flood' + #10 + 'echo done > ' + Marker), Err);
+  AssertTrue(Pos('exit=124' + #10, R) = 1, 'endless output: exit 124, never 0: ' + Copy(R, 1, 40));
+  AssertTrue(not FileExists(Marker), 'endless output: the script was stopped');
+  AssertContains(Copy(R, Length(R) - 400, 401), 'stopped: the command printed more than 67108864 bytes',
+                 'endless output: the result says it was stopped');
+  AssertTrue(WaitNoScriptFiles(3000), 'the script files are gone');
+  WriteLn('  ok: a job''s stdin is empty; output over the cap is cut and said, endless output is stopped');
+end;
+{$ELSE}
+begin
+  WriteLn('  skip: job run limits (POSIX only here)');
+end;
+{$ENDIF}
+
 procedure TestSendToBackground(Reg: TToolRegistry; Coord: TBackgroundSpawnCoordinator);
 var
   C: TCodeCaller;
@@ -352,6 +399,7 @@ begin
   Reg := MakeRegistry(Coord);
   try
     TestShortScriptAnswersAsBefore(Reg);
+    TestJobRunLimits(Reg);
     TestSendToBackground(Reg, Coord);
     TestStopKillsTheTree(Reg);
   finally

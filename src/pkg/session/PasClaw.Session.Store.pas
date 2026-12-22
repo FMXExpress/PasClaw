@@ -134,6 +134,14 @@ type
        none. Set through LinkSessionProject, which takes effect on the
        next Load or Save of the session -- see there. *)
     Project:              string;
+    (* When the session was pinned to the top of the chat lists, unix
+       seconds UTC; 0 when it is not pinned. Clients draw the pinned ones
+       first, newest pin first. It is not part of the session file: it
+       lives in "<id>.pin" beside it and is changed through
+       SetSessionPinned only. A Load reads it and a Save leaves it alone
+       (and refreshes this field), so no handle can undo a pin and a pin
+       never rewrites a transcript. See SetSessionPinned. *)
+    PinnedAt:             Int64;
   end;
   TSessionMetaArray = array of TSessionMeta;
   { For callers that hold a reference into a live TSession.Meta --
@@ -441,6 +449,44 @@ type
 function ResetSessionStats(const Id: string;
                            BeforeReplace: TResetStatsProbe = nil): Boolean;
 
+(* Pin a session to the top of the chat lists, or take the pin off.
+
+   The pin is not in the session file. It is "<id>.pin" beside it: one
+   small file holding the unix time the session was pinned ("0" for a pin
+   taken off a session whose file still carries an older `pinned_at`).
+
+   That is on purpose. The session file is rewritten whole by whoever
+   holds the session -- a turn in flight, compaction, a rename, a terminal
+   in another process -- and none of them can be made to wait for a pin
+   without a lock every writer on every platform honours. A pin stored in
+   the transcript had to rewrite the transcript, and a save landing in the
+   middle lost either the turn's messages or the pin. Kept apart, neither
+   can happen: pinning never writes a transcript, and saving a transcript
+   never writes the pin. The file is replaced atomically
+   (WriteFileTextAtomic), so a reader sees the old value or the new one.
+
+   The session's meta still reads `pinned_at` (TSessionMeta.PinnedAt, the
+   list route, an export): Load takes it from the pin file. An export
+   carries it in meta and an import writes it back out to a pin file.
+   Deleting the session deletes the pin. UpdatedAt is never touched, so
+   pinning does not reorder the list.
+
+   A session file from before the pin file -- `pinned_at` in its meta --
+   is read as pinned, and the first Load of it writes the pin file (only
+   when there is none: a pin made meanwhile wins).
+
+   Pinning a session that is already pinned keeps its time (and so its
+   place among the pinned ones). Returns False when there is no such
+   session; PinnedAt is the stored value afterwards, 0 for not pinned.
+   Two callers changing the same pin at once: the later write stands. *)
+function SetSessionPinned(const Id: string; Pinned: Boolean;
+                          out PinnedAt: Int64): Boolean;
+{ The pin a session has now: 0 for none or no such session. Reads the pin
+  file; without one, the `pinned_at` an older session file may hold. }
+function StoredSessionPinnedAt(const Id: string): Int64;
+{ "<sessions>/<id>.pin"; '' for an unsafe id or an archive. }
+function SessionPinPath(const Id: string): string;
+
 (* Sort a TSessionMetaArray in place, newest-first by UpdatedAt with
    CreatedAt and Id as deterministic tiebreakers. Exposed for tests
    that pin the ordering; ListSessions calls this internally so
@@ -526,6 +572,7 @@ uses
   PasClaw.Workspaces,
   PasClaw.Tools.Sandbox,   { CurrentWorkspace -- Meta.Location on first save }
   DateUtils,
+  {$IFDEF FPC}{$IFDEF UNIX}BaseUnix,{$ENDIF}{$ENDIF}   { fpLink: WritePinFile }
   {$IFDEF MSWINDOWS}
   { Lets dcc64 inline SysUtils.RenameFile (used by Save's atomic
     write) -- without this it falls back to a regular call and emits
@@ -1167,6 +1214,100 @@ begin
   end;
 end;
 
+var
+  PinLock: TCriticalSection;   { SetSessionPinned, one at a time in this process }
+
+function LegacyFilePinnedAt(const Id: string): Int64; forward;
+
+function SessionPinPath(const Id: string): string;
+begin
+  if (not IsSafeSessionId(Id)) or IsSessionArchiveId(Id) then Exit('');
+  Result := JoinPath(SessionsDir, Id + '.pin');
+end;
+
+(* What the pin file says: the unix time, 0 for "not pinned". Default when
+   there is no pin file (or it cannot be read after a few tries: on
+   Windows a reader can meet the file in the instant it is replaced). *)
+function StoredPinOr(const Id: string; Default: Int64): Int64;
+var
+  Path: string;
+  Attempt: Integer;
+begin
+  Result := Default;
+  Path := SessionPinPath(Id);
+  if Path = '' then Exit;
+  for Attempt := 1 to 5 do
+  begin
+    if not FileExists(Path) then Exit;
+    try
+      Result := StrToInt64Def(Trim(ReadFileText(Path)), 0);
+      if Result < 0 then Result := 0;
+      Exit;
+    except
+      Sleep(2);
+    end;
+  end;
+end;
+
+(* Write the pin file: At > 0 pins; 0 removes the file, or leaves "0" in
+   it when the session file still says pinned_at (an older file), which
+   would otherwise be read as a pin again.
+
+   OnlyIfAbsent is for moving an older file's pin over: it must not
+   replace a pin file made meanwhile. Windows' rename refuses an existing
+   target; elsewhere a hard link does. *)
+procedure WritePinFile(const Id: string; At: Int64; OnlyIfAbsent: Boolean);
+var
+  Path, Tmp: string;
+begin
+  Path := SessionPinPath(Id);
+  if Path = '' then Exit;
+  try
+    if OnlyIfAbsent then
+    begin
+      if FileExists(Path) then Exit;
+      Tmp := Path + '.' + IntToStr(Random(MaxInt)) + '.new';
+      WriteFileText(Tmp, IntToStr(At));
+      {$IF Defined(FPC) and Defined(UNIX)}
+      fpLink(PChar(Tmp), PChar(Path));
+      SysUtils.DeleteFile(Tmp);
+      {$ELSE}
+      {$IFDEF MSWINDOWS}
+      if not RenameFile(Tmp, Path) then SysUtils.DeleteFile(Tmp);
+      {$ELSE}
+      if FileExists(Path) or not RenameFile(Tmp, Path) then
+        SysUtils.DeleteFile(Tmp);
+      {$ENDIF}
+      {$IFEND}
+      Exit;
+    end;
+    if At > 0 then
+      WriteFileTextAtomic(Path, IntToStr(At))
+    else if LegacyFilePinnedAt(Id) > 0 then
+      WriteFileTextAtomic(Path, '0')
+    else if FileExists(Path) then
+      SysUtils.DeleteFile(Path);
+  except
+    on E: Exception do
+      LogWarn('session %s: pin not written (%s)', [Id, E.Message]);
+  end;
+end;
+
+{ An export's meta carries the pin, which the session file does not. }
+procedure PutExportPin(Root: TJsonObject; At: Int64);
+var
+  MetaObj: TJsonObject;
+begin
+  MetaObj := Root.ChildObject('meta');
+  if MetaObj = nil then Exit;
+  try
+    MetaObj.Remove('pinned_at');
+    if At > 0 then MetaObj.PutInt('pinned_at', At);
+  finally
+    MetaObj.Free;
+  end;
+end;
+
 function ExportSessionJSON(const Id: string; out Body, Err: string): Boolean;
 var
   Root, MsgObj: TJsonObject;
@@ -1191,6 +1332,8 @@ begin
       content (same messages back in). }
     Root := TJsonObject.Parse(ReadFileText(Path));
     try
+      { The pin travels in meta, though it is stored beside the file. }
+      PutExportPin(Root, StoredSessionPinnedAt(Id));
       Msgs := SessionExportMessages(Id);
       Arr := TJsonArray.Create;
       for i := 0 to High(Msgs) do
@@ -1763,6 +1906,7 @@ begin
     if Meta.LoggedCount > 0 then MetaObj.PutInt('logged_count', Meta.LoggedCount);
     if Meta.LogPending then MetaObj.PutBool('log_pending', True);
     if Meta.Project <> '' then MetaObj.PutStr('project', Meta.Project);
+    { No pinned_at: the pin has a file of its own (SetSessionPinned). }
     WriteWorkingStateJSON(MetaObj, Meta.WorkingState);
     WriteSessionStatsJSON(MetaObj, Meta.Stats);
     Root.PutObject('meta', MetaObj);
@@ -1821,6 +1965,7 @@ end;
 procedure TSession.Save;
 var
   Path, TmpPath: string;
+  FirstSave: Boolean;
 begin
   Path := SessionPath(Meta.Id);
   if Path = '' then
@@ -1831,6 +1976,11 @@ begin
   if Meta.Location = '' then Meta.Location := CurrentWorkspace;
   ApplyPendingProject(Meta);
   EnsureSessionsDir;
+  { The pin is not written here: it has a file of its own, so that this
+    save and a pin can never overwrite each other (SetSessionPinned). A
+    session saved for the first time -- an import, whose meta may say
+    pinned_at -- hands its pin over to that file. }
+  FirstSave := not FileExists(Path);
 
   { Atomic write: tmp file + rename. A crash partway through
     SaveToFile would otherwise leave a half-written JSON that Load
@@ -1849,6 +1999,10 @@ begin
   WriteFileText(TmpPath, RecordJSON);
   ReplaceSessionFile(TmpPath, Path);
   FExists := True;
+  if FirstSave then
+    WritePinFile(Meta.Id, Meta.PinnedAt, False)
+  else
+    Meta.PinnedAt := StoredPinOr(Meta.Id, Meta.PinnedAt);
 end;
 
 procedure TSession.Load(const AId: string);
@@ -1868,6 +2022,14 @@ begin
     without an encoding decodes BOM-less UTF-8 as ANSI on Delphi, so a
     correctly written transcript came back as mojibake. }
   if LoadFromText(ReadFileText(Path)) then FExists := True;
+  { LoadFromText left what the file says (an older file's pinned_at, else
+    0). The pin file is the truth; an older file's pin moves into one. }
+  if FExists then
+  begin
+    if (Meta.PinnedAt > 0) and not FileExists(SessionPinPath(AId)) then
+      WritePinFile(AId, Meta.PinnedAt, True);
+    Meta.PinnedAt := StoredPinOr(AId, Meta.PinnedAt);
+  end;
   ApplyPendingProject(Meta);
 end;
 
@@ -1904,6 +2066,8 @@ begin
         Meta.LoggedCount          := MetaObj.GetInt('logged_count',           0);
         Meta.LogPending           := MetaObj.GetBool('log_pending',           False);
         Meta.Project              := MetaObj.GetStr('project',                '');
+        Meta.PinnedAt             := MetaObj.GetInt('pinned_at',              0);
+        if Meta.PinnedAt < 0 then Meta.PinnedAt := 0;
         ReadWorkingStateJSON(MetaObj, Meta.WorkingState);
         ReadSessionStatsJSON (MetaObj, Meta.Stats);
       finally
@@ -2168,6 +2332,9 @@ begin
     LogP := SessionLogPath(Id);
     if (LogP <> '') and FileExists(LogP) then
       SysUtils.DeleteFile(LogP);
+    LogP := SessionPinPath(Id);
+    if (LogP <> '') and FileExists(LogP) then
+      SysUtils.DeleteFile(LogP);
     ForgetSessionProject(Id);
     LogInfo('session %s deleted', [Id]);
   end;
@@ -2224,8 +2391,91 @@ begin
   LogWarn('session %s: stats not reset -- the file kept changing', [Id]);
 end;
 
+{ The `pinned_at` a session file from before the pin file may hold. }
+function LegacyFilePinnedAt(const Id: string): Int64;
+var
+  Path, Text: string;
+  Root, MetaObj: TJsonObject;
+begin
+  Result := 0;
+  Path := SessionPath(Id);
+  if (Path = '') or (not FileExists(Path)) then Exit;
+  try
+    Text := ReadFileText(Path);
+  except
+    Exit;
+  end;
+  { A quote inside a JSON string is always escaped, so this text can only
+    be a key. No key, no pin -- and no parse of a transcript that may run
+    to megabytes. }
+  if Pos('"pinned_at"', Text) = 0 then Exit;
+  try
+    Root := TJsonObject.Parse(Text);
+  except
+    Root := nil;
+  end;
+  if Root = nil then Exit;
+  try
+    MetaObj := Root.ChildObject('meta');
+    if MetaObj = nil then Exit;
+    try
+      Result := MetaObj.GetInt('pinned_at', 0);
+      if Result < 0 then Result := 0;
+    finally
+      MetaObj.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function StoredSessionPinnedAt(const Id: string): Int64;
+var
+  Path: string;
+begin
+  Result := 0;
+  Path := SessionPath(Id);
+  if (Path = '') or (not FileExists(Path)) then Exit;
+  Result := StoredPinOr(Id, -1);
+  if Result < 0 then Result := LegacyFilePinnedAt(Id);
+end;
+
+function SetSessionPinned(const Id: string; Pinned: Boolean;
+                          out PinnedAt: Int64): Boolean;
+var
+  Path: string;
+begin
+  Result := False;
+  PinnedAt := 0;
+  Path := SessionPath(Id);
+  if (Path = '') or not FileExists(Path) then Exit;
+  { One pin at a time in this process, so "already pinned: keep its time"
+    is decided on what the other caller left. The session file is never
+    opened for writing here. }
+  PinLock.Acquire;
+  try
+    PinnedAt := StoredSessionPinnedAt(Id);
+    if Pinned <> (PinnedAt > 0) then
+    begin
+      if Pinned then PinnedAt := NowUnix else PinnedAt := 0;
+      WritePinFile(Id, PinnedAt, False);
+    end;
+  finally
+    PinLock.Release;
+  end;
+  { Deleted meanwhile: its pin goes with it. }
+  if not FileExists(Path) then
+  begin
+    SysUtils.DeleteFile(SessionPinPath(Id));
+    PinnedAt := 0;
+    Exit;
+  end;
+  Result := True;
+end;
+
 initialization
   Randomize;
+  PinLock := TCriticalSection.Create;
   GTurnLocksLock := TCriticalSection.Create;
   GTurnLocks := TStringList.Create;
   GTurnLocks.Sorted := True;          { binary lookup; ids are few but hot }

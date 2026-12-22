@@ -1173,6 +1173,14 @@ threadvar
   { The turn of the dispatch in flight on this thread, beside the config
     above and with the same lifetime: set for the duration of the handler. }
   GDispatchingTurn: TDispatchTurn;
+  (* The call dispatching on this thread, name and arguments, for the
+     question the sandbox asks about it (InterpreterAskOnThisThread), and
+     whether that question was already answered yes for this call: a
+     script is checked more than once on its way to running. Same lifetime
+     as the config above. *)
+  GDispatchingName: string;
+  GDispatchingArgs: string;
+  GInterpreterAllowed: Boolean;
 
 function CurrentDispatchDrainKey: string;
 begin
@@ -1332,6 +1340,28 @@ begin
                            ResourceOf(ToolName, ArgsJSON), Reason, Refusal);
 end;
 
+(* PasClaw.Tools.Sandbox.OnInterpreterAsk: with restrict_to_workspace on
+   and the local backend, a script in a language the shell rules do not
+   read, or a shell command that starts an interpreter, asks the operator.
+   Asked as DispatchAskOperator asks, so it behaves as the other built-in
+   questions do: "allow for this session" covers the same tool and
+   resource again; a permissions "allow" rule does not answer it (the rule
+   list is consulted before the tool runs, this inside it); ask-before
+   "never" lets it through unasked and "always" has just asked about this
+   very call; with nobody to ask it is refused. Outside a dispatch the
+   call is named shell_exec, the commonest caller. *)
+function InterpreterAskOnThisThread(const Question: string; out Refusal: string): Boolean;
+var
+  Tool: string;
+begin
+  Refusal := '';
+  if GInterpreterAllowed then Exit(True);
+  Tool := GDispatchingName;
+  if Tool = '' then Tool := 'shell_exec';
+  Result := DispatchAskOperator(Tool, GDispatchingArgs, Question, Refusal);
+  if Result and (GDispatchingCfg <> nil) then GInterpreterAllowed := True;
+end;
+
 (* "Changes something", for the ask-before level "always": a registered
    tool that is not read-only -- the same line plan mode draws. A name
    the registry does not know is not asked about; it fails as "no such
@@ -1458,7 +1488,8 @@ var
   SavedCfg: PToolLoopConfig;
   SavedTurn: TDispatchTurn;
   SavedWs, SavedSid: string;
-  SavedGate, SavedAsked: Boolean;
+  SavedGate, SavedAsked, SavedInterp: Boolean;
+  SavedName, SavedArgs: string;
   SavedElicitor: TMCPElicitationHandler;
 begin
   { Publish this run's config to the dispatching thread (loop thread for
@@ -1477,6 +1508,12 @@ begin
   SetDispatchGatePassed(False);
   SavedAsked := GAlwaysAskAllowed;
   GAlwaysAskAllowed := False;
+  SavedName := GDispatchingName;
+  SavedArgs := GDispatchingArgs;
+  SavedInterp := GInterpreterAllowed;
+  GDispatchingName := D.Call.Func.Name;
+  GDispatchingArgs := D.Call.Func.Arguments;
+  GInterpreterAllowed := False;
   SavedWs := ThreadSandboxWorkspace;
   if Cfg.Workspace <> '' then SetThreadSandboxWorkspace(Cfg.Workspace);
   SavedSid := ThreadShellSessionId;
@@ -1571,6 +1608,9 @@ begin
   finally
     SetDispatchGatePassed(SavedGate);
     GAlwaysAskAllowed := SavedAsked;
+    GDispatchingName := SavedName;
+    GDispatchingArgs := SavedArgs;
+    GInterpreterAllowed := SavedInterp;
     if Cfg.Workspace <> '' then SetThreadSandboxWorkspace(SavedWs);
     if Cfg.ShellSessionId <> '' then SetThreadShellSessionId(SavedSid);
     GDispatchingTurn := SavedTurn;
@@ -4154,11 +4194,13 @@ initialization
   GCaptureDispatcher := @CaptureLoopDispatcher;
   GHeadlessDispatcher := @HeadlessLoopDispatcher;
   GAskOperator := @AskOperatorOnThisThread;
+  OnInterpreterAsk := @InterpreterAskOnThisThread;
 
 finalization
   GCaptureDispatcher := nil;
   GHeadlessDispatcher := nil;
   GAskOperator := nil;
+  OnInterpreterAsk := nil;
   OnToolLoopsIdle := nil;
   FreeAndNil(GActiveLoopsLock);
 

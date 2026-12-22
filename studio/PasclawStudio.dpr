@@ -21,6 +21,7 @@ uses
   PasClaw.ComputerUse.Act in '..\src\pkg\tools\PasClaw.ComputerUse.Act.pas',
   PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
   PasClaw.Client.Computer in '..\src\pkg\component\PasClaw.Client.Computer.pas',
+  PasClaw.Client.ComputerStrip in '..\src\pkg\component\PasClaw.Client.ComputerStrip.pas',
   PasclawComputer in 'PasclawComputer.pas',
   PasclawMini in 'PasclawMini.pas';
 

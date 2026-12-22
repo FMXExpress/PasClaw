@@ -374,6 +374,73 @@ begin
   end;
 end;
 
+procedure TestSearchByChat;
+(* The chat list's search limits by chat, not by message. One chat with 50
+   matching messages and three with one each: the four best messages are
+   all the first chat's, so a plain Search(4) names one chat; the search
+   by chat names all four, each with its count. *)
+var
+  S: TSession;
+  Idx: ISessionSearchIndex;
+  Hits: TSessionHitArray;
+  Chats: TSessionChatHitArray;
+  i, Distinct: Integer;
+  Seen: string;
+begin
+  WipeStore;
+  S := TSession.Create('sess-loud');
+  S.Meta.Title := 'Loud chat';
+  SetLength(S.Messages, 50);
+  for i := 0 to 49 do
+    S.Messages[i] := MakeMessage(mrUser, 'zeppelin zeppelin zeppelin zeppelin');
+  S.Touch;
+  S.Save;
+  S.Free;
+  for i := 1 to 3 do
+  begin
+    S := MakeSession('sess-quiet' + IntToStr(i), 'Quiet chat ' + IntToStr(i),
+      'a long message about several other things that mentions a zeppelin only once near its end',
+      'noted');
+    S.Free;
+  end;
+  Idx := NewSessionSearchIndex;
+  AssertTrue(Idx.Open(IndexPath), 'index opens');
+  try
+    Idx.Sync;
+    Hits := Idx.Search('zeppelin', 4);
+    Distinct := 0;
+    Seen := '|';
+    for i := 0 to High(Hits) do
+      if Pos('|' + Hits[i].Id + '|', Seen) = 0 then
+      begin
+        Seen := Seen + Hits[i].Id + '|';
+        Inc(Distinct);
+      end;
+    AssertEqInt(Distinct, 1, 'the premise: the four best messages are one chat''s');
+    Chats := SearchSessionChats(Idx, 'zeppelin', 4);
+    AssertEqInt(Length(Chats), 4, 'four chats matched, four are returned');
+    AssertTrue(Chats[0].Best.Id = 'sess-loud', 'the best chat first');
+    AssertEqInt(Chats[0].Matches, 50, 'with its number of matching messages');
+    AssertTrue(Chats[0].Exact, 'counted to the end of the index');
+    for i := 1 to 3 do
+    begin
+      AssertTrue(Copy(Chats[i].Best.Id, 1, 10) = 'sess-quiet', 'then a quiet chat');
+      AssertEqInt(Chats[i].Matches, 1, 'one match each');
+    end;
+    Chats := SearchSessionChats(Idx, 'zeppelin', 2);
+    AssertEqInt(Length(Chats), 2, 'k limits the chats');
+    AssertTrue(Chats[1].Best.Id <> 'sess-loud', 'and the second is another chat');
+    { a row ceiling below the loud chat's matches: what was found, marked
+      as not counted to the end }
+    Chats := SearchSessionChats(Idx, 'zeppelin', 4, 40);
+    AssertEqInt(Length(Chats), 1, 'the ceiling stops the search');
+    AssertTrue(not Chats[0].Exact, 'and says the count is not final');
+    AssertEqInt(Length(SearchSessionChats(Idx, 'nosuchword', 4)), 0, 'no match, no chats');
+  finally
+    Idx := nil;
+  end;
+end;
+
 { Whole-string UTF-8 validity via PasClaw.Utils.BytesAreValidUTF8. }
 function StrBytesValidUTF8(const S: string): Boolean;
 var
@@ -669,6 +736,7 @@ begin
   TestReindexCatchesSameSecondSave;
   TestRankingPrefersStrongerMatch;
   TestGatewayBucketsExcluded;
+  TestSearchByChat;
   TestSessionReadTool;
   TestRecordAfterCompaction;
   TestLogAfterMidTurnCompaction;

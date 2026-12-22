@@ -41,6 +41,12 @@ var
 
 (* The same denylist read as PowerShell (execute_code lang powershell):
    the backtick is its escape character, so r`m is rm. *)
+function SayYes(const Question: string; out Refusal: string): Boolean;
+begin
+  Refusal := '';
+  Result := Question <> '';
+end;
+
 procedure CheckPS(const Code: string; WantAllowed: Boolean; const What: string);
 var
   C, Why: string;
@@ -218,10 +224,17 @@ begin
   Pol.ShellDenyEnabled := True;
   Pol.RestrictToWorkspace := True;
   ConfigureSandbox(Pol, '/tmp/pasclaw-ws-test');
+  { With the restriction on, starting python3 is itself asked about
+    (interpreter_gate_tests); a yes is given here so that what is checked
+    is still the reading of the body, and with nobody to ask it is a no. }
+  Check('python3 - <<''EOF'''#10'del x'#10'EOF',
+        False, 'restricted: starting python3 asks, and nobody is here to answer');
+  OnInterpreterAsk := SayYes;
   Check('python3 - <<''EOF'''#10'del x'#10'EOF',
         True, 'restricted: the body is still not read as shell');
   Check('python3 - <<''EOF'''#10'open("/etc/passwd").read()'#10'EOF',
         False, 'restricted: an outside path in the body is refused');
+  OnInterpreterAsk := nil;
   Pol.RestrictToWorkspace := False;
   ConfigureSandbox(Pol, '');
 

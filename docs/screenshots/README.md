@@ -110,13 +110,24 @@ so this one is not reproducible byte for byte.
 
 ![pasclaw version on Windows XP SP2, after ver](./windows-xp.png)
 
+![pasclaw update on Windows XP SP2 with no network](./windows-xp-update.png)
+
 The `make xp` build ([windows-xp.md](../windows-xp.md)) on Windows XP SP2:
 [VirtualXP](https://lrusso.github.io/VirtualXP/VirtualXP.htm), a LiveXP disc
-in the Halfix emulator, in headless Chromium. The exe and a batch file were
-added to that disc's ISO image, with a `Run` registry entry that runs the
-batch file at logon (`ver`, then `pasclaw version`). The picture is the
-emulator canvas's own pixels at the guest's 800 x 600. That disc has no
-network stack, so there is no agent turn to show.
+in the Halfix emulator, in headless Chromium (taken again on 2026-12-22 with
+the 0.1.7 build). The page's files and its `VirtualXP.iso` were served from
+a local folder. The disc image was unpacked with `xorriso`, and a `PASCLAW`
+folder with the exe and a batch file added; a `Run` value was added to the
+`SOFTWARE` hive (`python3-hivex`) to run `cmd.exe /k X:\PASCLAW\RUN.BAT`
+at logon, and `HKCU\Console` in the `DEFAULT` hive given a 40-line window;
+the image was rebuilt with `xorriso -as mkisofs` and the disc's own
+2048-byte boot sector (`-no-emul-boot -boot-load-size 4`). The batch file
+runs `ver`, `pasclaw version`, `status`, `doctor` and `update`, with the
+exit code and a `pause` after each; Playwright pressed Enter between them
+and moved the pointer off the window. The pictures are the emulator
+canvas's own pixels at the guest's 800 x 600. That disc has no network
+stack, so there is no agent turn to show, and `pasclaw update` stops at
+the release list.
 
 ## Regenerating
 

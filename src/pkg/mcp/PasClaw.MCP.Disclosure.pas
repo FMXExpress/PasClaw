@@ -640,6 +640,10 @@ begin
     begin
       Sb.Append('execute_code runs ' + Eff + ' here by default, where it is ');
       Sb.AppendLine(CodeLangToolCall(Eff) + '.');
+      { local backend under restrict_to_workspace: that language asks }
+      if InterpretersGated then
+        Sb.AppendLine('A ' + Eff + ' script asks the operator first here ' +
+          '(restrict_to_workspace is on); a shell script (`lang`) does not.');
     end;
     Sb.AppendLine;
     for i := 0 to Servers.Count - 1 do

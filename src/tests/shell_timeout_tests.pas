@@ -250,7 +250,7 @@ var
   T0: TDateTime;
   A, B: TConfig;
   {$IFDEF UNIX}
-  MarkerDir, PidFile, Kid: string;
+  MarkerDir, PidFile, Kid, CapFile: string;
   Waited: Integer;
   {$ENDIF}
 begin
@@ -394,6 +394,69 @@ begin
   AssertTrue(not PidAlive(Kid),
     'the grandchild (pid ' + Kid + ') was killed with the flooding shell');
   WriteLn('  ok: the output cap kills the tree, not just the shell');
+
+  (* ---- a flood that never ends: stopped, and SAID so ----
+     The same run: it was killed, so it must not read as a clean exit. *)
+  AssertEqInt(Code, OneShotStoppedExitCode, 'a command killed for flooding reports 124, not 0');
+  AssertContains(Copy(Out_, Length(Out_) - 400, 401),
+    'stopped: the command printed more than ' + IntToStr(OneShotHardStopBytes) + ' bytes',
+    'and its output ends with the note that it was stopped');
+  AssertContains(Copy(Out_, Length(Out_) - 400, 401), 'to a file',
+    'which says where large output belongs');
+  AssertTrue(Length(Out_) < OneShotMaxBytes + 1024,
+    'only the first 1 MiB is kept (got ' + IntToStr(Length(Out_)) + ')');
+  WriteLn('  ok: a runaway flood is stopped at the hard limit with exit 124 and a note');
+
+  (* ---- over the cap, but it ends: the command FINISHES ----
+     It was killed at 1 MiB and reported exit 0: the lines after the big
+     print never ran, the script's own exit code was lost, and nothing
+     said so. Now the rest is read and dropped, the script runs to its
+     end, and the note says the output is cut. *)
+  CapFile := IncludeTrailingPathDelimiter(GetTempDir) +
+             'pasclaw-cap-' + IntToStr(CurrentPid) + '.txt';
+  if FileExists(CapFile) then DeleteFile(CapFile);
+  Code := RunOneShot('seq 1 300000; echo done > "' + CapFile + '"; exit 7', '', Out_);
+  AssertEqInt(Code, 7, 'RunOneShot: the script''s own exit code, after 2 MB of output');
+  AssertTrue(FileExists(CapFile), 'RunOneShot: the step after the big print ran');
+  DeleteFile(CapFile);
+  AssertContains(Copy(Out_, Length(Out_) - 400, 401),
+    'output truncated: only the first ' + IntToStr(OneShotMaxBytes) + ' of 1988895 bytes',
+    'RunOneShot: the note gives both sizes');
+  AssertContains(Copy(Out_, Length(Out_) - 400, 401), 'to a file',
+    'RunOneShot: and says to write large output to a file');
+  AssertTrue(Pos('stopped:', Out_) = 0, 'RunOneShot: not the stopped note');
+  AssertTrue(Copy(Out_, 1, 4) = '1'#10'2'#10, 'RunOneShot: the head of the output is kept');
+  AssertTrue(Length(Out_) < OneShotMaxBytes + 1024,
+    'RunOneShot: 1 MiB plus the note (got ' + IntToStr(Length(Out_)) + ')');
+
+  Code := RunOneShotWithEnv('seq 1 300000; echo done > "' + CapFile + '"; exit 7', '', nil, Out_);
+  AssertEqInt(Code, 7, 'RunOneShotWithEnv: the script''s own exit code');
+  AssertTrue(FileExists(CapFile), 'RunOneShotWithEnv: the step after the big print ran');
+  DeleteFile(CapFile);
+  AssertContains(Copy(Out_, Length(Out_) - 400, 401), 'output truncated: only the first',
+    'RunOneShotWithEnv: the note');
+
+  { Exactly at the cap: nothing is cut, so nothing is said. }
+  Code := RunOneShot('head -c ' + IntToStr(OneShotMaxBytes) + ' /dev/zero | tr ''\0'' x', '', Out_);
+  AssertEqInt(Code, 0, 'a command that prints exactly the cap');
+  AssertEqInt(Length(Out_), OneShotMaxBytes, 'keeps all of it, with no note');
+  WriteLn('  ok: output over the cap is cut and noted; the command finishes with its own exit code');
+
+  (* ---- stdin is closed ----
+     The child's stdin was a pipe nobody wrote to or closed, so `cat`, a
+     shell `read` or sys.stdin.read() waited until the wall clock. *)
+  SetShellTimeoutOverrideMs(5000);
+  T0 := Now;
+  Code := RunOneShot('cat; echo after-cat', '', Out_);
+  AssertEqInt(Code, 0, 'RunOneShot: a command that reads stdin ends');
+  AssertContains(Out_, 'after-cat', 'RunOneShot: and the script carries on');
+  AssertTrue(MilliSecondsBetween(Now, T0) < 3000, 'RunOneShot: at once, not at the timeout');
+  T0 := Now;
+  Code := RunOneShotWithEnv('read x; echo "got[$x]"', '', nil, Out_);
+  AssertContains(Out_, 'got[]', 'RunOneShotWithEnv: read sees end-of-file');
+  AssertTrue(MilliSecondsBetween(Now, T0) < 3000, 'RunOneShotWithEnv: at once');
+  SetShellTimeoutOverrideMs(-1);
+  WriteLn('  ok: a command that reads stdin gets end-of-file at once');
 
   (* ---- the tree walk without /proc ----
 
