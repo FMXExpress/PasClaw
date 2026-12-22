@@ -1,7 +1,7 @@
 (*
   PasClaw.Sounds - short sounds that say what a reply means.
 
-  Like R2-D2's beeps: a "yes" sound, a "no" sound, done, failed, needs you,
+  Beeps with a meaning: a "yes" sound, a "no" sound, done, failed, needs you,
   warning, background job finished -- so a person half-listening knows how
   a turn went without the whole reply being read aloud. Optionally the
   sound is followed by a short chatter of the reply's first words.
@@ -37,9 +37,9 @@ uses
 
 type
   TSoundKind = (skDone, skYes, skNo, skError, skQuestion, skWarning, skBackground);
-  (* ssTones: the earcon alone. ssR2: the earcon, then a chatter of the
-     text (when there is one). *)
-  TSoundStyle = (ssTones, ssR2);
+  (* ssTones: the earcon alone. ssDroid ("Droid"): the earcon, then a
+     chatter of the text (when there is one). *)
+  TSoundStyle = (ssTones, ssDroid);
 
   (* What the client knows about the turn; each one outranks the words. *)
   TSoundSignals = record
@@ -53,13 +53,23 @@ const
   SoundRate        = 24000;
   SoundChatterMs   = 1500;    { the chatter after an earcon: at most this }
   SoundMaxText     = 300;     { characters a route takes for the chatter }
+  SoundStyleTones  = 'tones';
+  SoundStyleDroid  = 'droid';
+  (* What the Droid style was called before; still read wherever a style
+     is (config.json, ?style=), never written. SoundStyleOf is the one
+     place that knows it. *)
+  SoundStyleLegacyAlias = 'r2';
 
 function SoundKindName(K: TSoundKind): string;
 function SoundKindOf(const Name: string; out K: TSoundKind): Boolean;
 function SoundStyleName(S: TSoundStyle): string;
+(* A style by name, any case; the Droid style's older name is taken too. *)
 function SoundStyleOf(const Name: string; out S: TSoundStyle): Boolean;
+(* A stored style as it is written now: 'tones' or 'droid' (the older name
+   for it included), and 'tones' for anything else. *)
+function SoundStyleCanonical(const Name: string): string;
 
-(* The WAV: the earcon for Kind, then (ssR2, Text not empty) the chatter of
+(* The WAV: the earcon for Kind, then (ssDroid, Text not empty) the chatter of
    Text's first words, capped at SoundChatterMs. Same input, same bytes. *)
 procedure RenderSound(Kind: TSoundKind; const Text: string; Style: TSoundStyle;
   Wave: TStream);
@@ -96,7 +106,7 @@ const
 const
   KindNames: array[TSoundKind] of string =
     ('done', 'yes', 'no', 'error', 'question', 'warning', 'background');
-  StyleNames: array[TSoundStyle] of string = ('tones', 'r2');
+  StyleNames: array[TSoundStyle] of string = (SoundStyleTones, SoundStyleDroid);
 
 function SoundKindName(K: TSoundKind): string;
 begin
@@ -134,6 +144,19 @@ begin
       S := I;
       Exit(True);
     end;
+  if SameText(Trim(Name), SoundStyleLegacyAlias) then
+  begin
+    S := ssDroid;
+    Result := True;
+  end;
+end;
+
+function SoundStyleCanonical(const Name: string): string;
+var
+  S: TSoundStyle;
+begin
+  SoundStyleOf(Name, S);
+  Result := StyleNames[S];
 end;
 
 { ---------------- the synth ---------------- }
@@ -478,7 +501,7 @@ begin
   S := TSynth.Create;
   try
     Earcon(S, Kind);
-    if Style = ssR2 then
+    if Style = ssDroid then
     begin
       Say := ChatterCut(Copy(Text, 1, SoundMaxText), SoundChatterMs);
       if Say <> '' then

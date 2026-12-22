@@ -1,6 +1,6 @@
 # Reply sounds
 
-Like R2-D2's beeps for yes and no: a short tone that says what a reply
+Beeps for yes and no: a short tone that says what a reply
 means, so you know how a turn went without reading it or having it read
 aloud. Made on the PasClaw machine by `PasClaw.Sounds` -- no key, nothing
 downloaded, nothing sent anywhere.
@@ -9,14 +9,14 @@ downloaded, nothing sent anywhere.
 
 The message box's **reply audio** button (the speaker, after Attach) opens
 a menu of how a finished reply is heard: **Off** (the default), **Tones**,
-**R2** or **Read aloud** -- one at a time. The button shows the one picked
+**Droid** or **Read aloud** -- one at a time. The button shows the one picked
 (in the accent colour unless Off), and this browser remembers it. The
 menu works from the keyboard too: ArrowDown on the button opens it, the
 arrows move, Enter picks, Escape closes.
 
 - **Tones**: the tone alone.
-- **R2**: the tone, then about a second and a half of R2-style chatter made
-  from the reply's first words.
+- **Droid**: the tone, then about a second and a half of beeping chatter
+  made from the reply's first words.
 
 It plays when:
 
@@ -87,8 +87,8 @@ errors", "didn't fail". The table is `SoundCues` in
 
 - `GET /v1/sounds` -- the setting (`style`, `volume`, `on_reply`, `on_ask`,
   `on_failed`, `on_background`), `kinds` and `styles`.
-- `GET /v1/sounds/<kind>?style=tones|r2&text=...` -- the WAV. The text (up
-  to 300 characters) is only used by `r2`. Cached by the browser for a day
+- `GET /v1/sounds/<kind>?style=tones|droid&text=...` -- the WAV. The text
+  (up to 300 characters) is only used by `droid`. Cached by the browser for a day
   without text, ten minutes with. 404 an unknown kind, 400 an unknown style.
 - `POST /v1/sounds/classify {"text", "failed"?, "asking"?, "tool_failed"?,
   "background"?}` -- `{"kind", "say"}`: the sound, and the plain words of the
@@ -107,9 +107,31 @@ errors", "didn't fail". The table is `SoundCues` in
 }
 ```
 
-Written to `config.json` only where it differs from these defaults. The
-on/off switch is per browser (it is the web UI's button); the rest is
-shared, so other clients can follow it.
+`style` is `tones` or `droid`. Written to `config.json` only where it
+differs from these defaults. The on/off switch is per browser (it is the
+web UI's button); the rest is shared, so other clients can follow it.
+
+## The older name, `r2`
+
+Droid was called R2 until 2026-12-22, and its value was `r2`. That value
+is still read wherever a style is, and never written:
+
+- `"sounds": {"style": "r2"}` in `config.json` loads as `droid`; the next
+  save of the config writes `droid`. `GET /v1/sounds` and
+  `GET /v1/config` report `droid`.
+- `?style=r2` on `GET /v1/sounds/<kind>` returns the same bytes as
+  `?style=droid`.
+- The web UI rewrites a stored `pasclaw.sounds.v1 = r2` as `droid` when
+  the page loads; Studio does the same for `[voice] sounds=r2` in its ini.
+
+A newer client with an older gateway: a gateway from before the rename
+answers `400` to `style=droid`, so that sound does not play. The web UI
+is served by its own gateway and never meets one. Studio asks again with
+`style=r2` when `style=droid` is refused with a 400, and keeps to that
+for the rest of the session; it also reads an older gateway's
+`"style": "r2"` as Droid. A client of your own that must work with
+gateways from before the rename can send `style=r2`, which every version
+accepts.
 
 ## Beeps instead of a voice
 

@@ -610,12 +610,12 @@ _SW = WEB_SW
 
 # The composer's audio and screen icons are the web's shapes with two
 # changes for 16 px: the speaker cone is solid (an outlined cone is mush at
-# this size), and R2's dots and the tones' note are discs.
+# this size), and Droid's dots and the tones' note are discs.
 _SPEAKER = same_wind(filled("M1.5 5.75v4.5h2.75L8 13.25V2.75L4.25 5.75Z"))
 _SPEAKER_OFF = _SPEAKER + cross(12.5, 8.0, 2.1, 2.4, _SW / 2.0)
 _SPEAKER_TONES = _SPEAKER + stroke_outline("M13.5 10.25V4.25l1.25.5", _SW) + \
     disc(12.25, 10.5, 1.6)
-_SPEAKER_R2 = _SPEAKER + disc(11, 5, 1.25) + disc(13.5, 8, 1.25) + disc(11, 11, 1.25)
+_SPEAKER_DROID = _SPEAKER + disc(11, 5, 1.25) + disc(13.5, 8, 1.25) + disc(11, 11, 1.25)
 _SPEAKER_READ = _SPEAKER + stroke_outline(
     "M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8", _SW)
 
@@ -722,7 +722,7 @@ GLYPHS = {
     "SpeakerToolButton":      _SPEAKER_READ,
     "SpeakerOffToolButton":   _SPEAKER_OFF,
     "SpeakerTonesToolButton": _SPEAKER_TONES,
-    "SpeakerR2ToolButton":    _SPEAKER_R2,
+    "SpeakerDroidToolButton": _SPEAKER_DROID,
     "ComputerToolButton":     web("monitor"),
     "PinToolButton":          web("pin"),
 }
