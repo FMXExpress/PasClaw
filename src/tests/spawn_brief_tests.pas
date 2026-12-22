@@ -718,6 +718,123 @@ begin
   WriteLn('  ok: spawn_send continues a subagent with its context; refusals say why');
 end;
 
+{ Until Handle's job has finished, without collecting its result (which
+  spawn_wait would). }
+procedure UntilDone(const R: TRig; const Handle: string);
+var
+  Err: string;
+  i: Integer;
+begin
+  for i := 1 to 500 do
+  begin
+    if Pos('state=running', R.Coord.HandleStatus('{"handle":"' + Handle + '"}', Err)) = 0 then Exit;
+    Sleep(10);
+  end;
+  Check(False, Handle + ' never finished');
+end;
+
+(* Whether a follow-up waits is decided by the latest run of the
+   conversation, whichever of its handles is used. *)
+procedure TestFollowUpWaitsLikeTheLatestRun;
+var
+  R: TRig;
+  Res, Err, H1, H2, H3: string;
+begin
+  R := MakeRig;
+  { waited on, then sent to the background: later sends are background }
+  Res := R.Spawn.Run('{"agent":"worker","prompt":"alpha"}', Err);
+  H1 := HandleIn(Res);
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"two","background":true}', Err);
+  Has(Res, 'sent to subagent', 'background: true returns at once');
+  H2 := HandleIn(Copy(Res, Pos('handle=', Res), MaxInt));
+  Check((H2 <> '') and (H2 <> H1), 'with the new run''s handle: ' + Res);
+  UntilDone(R, H2);
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"three"}', Err);
+  Has(Res, 'sent to subagent', 'through the FIRST handle: as the latest run, in the background');
+  HasNot(Res, 'ECHO[three]', 'so no report in the call');
+  H3 := HandleIn(Copy(Res, Pos('handle=', Res), MaxInt));
+  UntilDone(R, H3);
+  Res := R.Coord.HandleSend('{"handle":"' + H3 + '","message":"four"}', Err);
+  Has(Res, 'sent to subagent', 'through the LATEST handle: the same');
+  UntilDone(R, HandleIn(Copy(Res, Pos('handle=', Res), MaxInt)));
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"five","background":false}', Err);
+  Has(Res, 'ECHO[five] users=5', 'said outright, it waits -- and has the whole conversation');
+
+  { the reverse: started in the background, then waited on }
+  R := MakeRig;
+  Res := R.Coord.HandleSpawnBackground('{"agent":"worker","prompt":"beta"}', Err);
+  H1 := HandleIn(Res);
+  UntilDone(R, H1);
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"two","background":false}', Err);
+  Has(Res, 'ECHO[two]', 'background: false waits for the report');
+  H2 := HandleIn(Res);
+  Check((H2 <> '') and (H2 <> H1), 'a new handle: ' + Res);
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"three"}', Err);
+  Has(Res, 'ECHO[three] users=3', 'through the FIRST handle: as the latest run, waited on');
+  Res := R.Coord.HandleSend('{"handle":"' + H2 + '","message":"four"}', Err);
+  Has(Res, 'ECHO[four] users=4', 'through a LATER handle: the same');
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"five","background":true}', Err);
+  Has(Res, 'sent to subagent', 'said outright, it does not wait');
+  UntilDone(R, HandleIn(Copy(Res, Pos('handle=', Res), MaxInt)));
+  WriteLn('  ok: a follow-up waits as the latest run did, through any handle');
+end;
+
+(* Continuing the oldest job of a history that is over its cap. Starting
+   the follow-up prunes, and the oldest finished job is what a prune
+   frees: the run being continued must survive it, and the new run must
+   start. (Run under heaptrc or valgrind, a read of the freed job fails
+   loudly; here the handle staying known is the check.) *)
+procedure TestFollowUpToTheOldestJobOfAFullHistory;
+var
+  R: TRig;
+  Res, Err, H1, H2, St: string;
+  Bg: array[1..4] of string;
+  Jobs: TBgJobInfoArray;
+  i, Running: Integer;
+begin
+  R := MakeRig;
+  Res := R.Spawn.Run('{"agent":"worker","prompt":"oldest: the word is CURLEW"}', Err);
+  H1 := HandleIn(Res);
+  for i := 2 to BackgroundHistoryMax do
+    R.Spawn.Run('{"agent":"worker","prompt":"filler"}', Err);
+  { finished jobs past the cap: a job finishing prunes nothing, only a
+    start does, so these four leave the history four over }
+  GRelease.ResetEvent;
+  for i := 1 to 4 do
+  begin
+    Res := R.Coord.HandleSpawnBackground('{"agent":"worker","prompt":"BLOCK late"}', Err);
+    Bg[i] := HandleIn(Res);
+    Check(Bg[i] <> '', 'a background job starts: ' + Res + Err);
+  end;
+  GRelease.SetEvent;   { held until all four had started, so none was pruned for }
+  for i := 1 to 4 do UntilDone(R, Bg[i]);
+  St := R.Coord.HandleStatus('{"handle":"' + H1 + '"}', Err);
+  Has(St, 'state=done', 'the oldest job is still in the history: ' + Err);
+
+  Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"and again","background":true}', Err);
+  Eq(Err, '', 'the oldest job of a full history can be continued');
+  H2 := HandleIn(Copy(Res, Pos('handle=', Res), MaxInt));
+  Check(H2 <> '', 'it runs again: ' + Res);
+  St := R.Coord.HandleStatus('{"handle":"' + H1 + '"}', Err);
+  Has(St, 'continued_by=' + H2, 'the run that was continued survived the prune, linked: ' + St + Err);
+  UntilDone(R, H2);
+  St := R.Coord.HandleStatus('{"handle":"' + H2 + '"}', Err);
+  Has(St, 'state=done', 'the new run finished');
+  Has(St, 'run=2', 'as run 2');
+  Has(St, 'continues=' + H1, 'linked back');
+  Res := Wait(R, H2);
+  Has(Res, 'first=[oldest: the word is CURLEW]', 'with the conversation');
+  { and once more: nothing was left half-made }
+  Res := R.Coord.HandleSend('{"handle":"' + H2 + '","message":"third","background":false}', Err);
+  Has(Res, 'ECHO[third] users=3', 'a third run: ' + Err);
+  Jobs := ListBackgroundJobs;
+  Running := 0;
+  for i := 0 to High(Jobs) do
+    if Jobs[i].State = 'running' then Inc(Running);
+  Check(Running = 0, 'nothing is left running: ' + IntToStr(Running));
+  WriteLn('  ok: the oldest job of a full history is continued, and survives the prune');
+end;
+
 procedure TestModes;
 var
   R: TRig;
@@ -908,6 +1025,8 @@ begin
   TestWrapUpKeepsTheShape;
   TestContextHandOff;
   TestFollowUps;
+  TestFollowUpWaitsLikeTheLatestRun;
+  TestFollowUpToTheOldestJobOfAFullHistory;
   TestModes;
   TestSpecConfigRoundTrip;
   WriteLn('spawn_brief_tests: OK');

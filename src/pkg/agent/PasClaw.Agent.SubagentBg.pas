@@ -292,15 +292,25 @@ type
 
   TBgCancelOutcome = (bcoNotFound, bcoKilled, bcoAdvisory, bcoAlreadyFinished);
   TBgContinueOutcome = (bmoStarted, bmoNotFound, bmoEmptyText, bmoNotSubagent,
-                        bmoRunning, bmoNoSuchAgent, bmoAtCap);
+                        bmoRunning, bmoNoSuchAgent, bmoAtCap, bmoFailed);
+  { Whether the caller of a follow-up waits for it: as the run it
+    continues was waited on, or said outright. }
+  TBgContinueWait = (bwBackground, bwForeground, bwAsLatest);
   (* How a follow-up is started. FollowChain: Handle names a subagent, and
      the run to continue is the latest of its conversation (spawn_send);
-     without it, exactly the job named (the Background view). Foreground:
-     the caller waits on it -- no background slot, pinned for the waiter.
-     ForcePlan: the turn sending it is read-only, so this run is plan mode
-     whatever the conversation ran in before. *)
+     without it, exactly the job named (the Background view). Wait: whether
+     the caller waits on it (no background slot, pinned for the waiter);
+     bwAsLatest takes it from the run that is continued -- the latest one,
+     not the one the handle names -- and ContinueJobHow then says which it
+     was in Foreground. ForcePlan: the turn sending it is read-only, so
+     this run is plan mode whatever the conversation ran in before.
+     OnlyChat: when set, the run continued must belong to that chat (its
+     drain key); another chat's reads as not found. *)
   TBgContinueHow = record
-    FollowChain, Foreground, ForcePlan: Boolean;
+    FollowChain, ForcePlan: Boolean;
+    Wait: TBgContinueWait;
+    Foreground: Boolean;   { out: the new run is waited on }
+    OnlyChat: string;
   end;
   TBgDetachOutcome = (bdoDetached, bdoNotFound, bdoNotForeground, bdoNotRunning,
                       bdoAtCap);
@@ -347,7 +357,7 @@ type
        spawn_send that waits -- and return what its call returns. Tool
        names the caller in errors. *)
     function WaitForeground(Job: TBgJob; const Tool: string; out ErrMsg: string): string;
-    function ContinueJobHow(const Handle, Text: string; const How: TBgContinueHow;
+    function ContinueJobHow(const Handle, Text: string; var How: TBgContinueHow;
       out Job: TBgJob; out Msg: string): TBgContinueOutcome;
   public
     constructor Create(const ACtx: TSubagentContext;
@@ -2681,7 +2691,7 @@ begin
 end;
 
 function TBackgroundSpawnCoordinator.ContinueJobHow(const Handle, Text: string;
-  const How: TBgContinueHow; out Job: TBgJob; out Msg: string): TBgContinueOutcome;
+  var How: TBgContinueHow; out Job: TBgJob; out Msg: string): TBgContinueOutcome;
 (* A follow-up to a finished subagent: a new job whose history is the old
    job's transcript, whose prompt is Text, and which runs as the old one
    did -- same agent, model, mode, workspace or worktree, shell session,
@@ -2694,17 +2704,31 @@ function TBackgroundSpawnCoordinator.ContinueJobHow(const Handle, Text: string;
    the view is cut for the follow-up too.
 
    On bmoStarted, Msg is the new job's handle (the job itself may only be
-   used by a foreground caller, who holds a pin on it). *)
+   used by a foreground caller, who holds a pin on it).
+
+   Everything read off "the job" -- agent, mode, worktree, shell session,
+   chat, config, transcript, and whether its caller waited -- is read off
+   the run that is continued, which with FollowChain is the latest of the
+   conversation, never the one the handle happens to name. That run is
+   pinned while the new one is set up: registering the new job prunes the
+   history, and the oldest finished job -- which this one may well be --
+   is what a prune frees. Nothing is read from it after the pin is let go.
+
+   A failure once the new job exists unregisters and frees it: a job left
+   in the list in state running with no thread would hold a slot, and its
+   subagent could never be continued again ("still running"). *)
 var
-  Old, Next: TBgJob;
+  Old, Next, NewJob: TBgJob;
   Spec: TSubagentSpec;
   Box: TLoopCfgBox;
   Hist: TMessageArray;
-  SysPrompt: string;
-  Busy: Boolean;
-  Hops: Integer;
+  SysPrompt, OldHandle, NewHandleStr, AgentName: string;
+  Busy, Registered: Boolean;
+  Hops, Run: Integer;
+  Mode: TPasClawMode;
 begin
   Job := nil;
+  How.Foreground := How.Wait = bwForeground;
   Msg := '';
   if Trim(Text) = '' then
   begin
@@ -2739,6 +2763,17 @@ begin
         Inc(Hops);
       end;
     end;
+    { Another chat's subagent: unknown, as far as this caller may know.
+      Asked of the run that is continued, like everything below. }
+    if (How.OnlyChat <> '') and (Old.FDrainKey <> How.OnlyChat) then
+    begin
+      Msg := 'no job with handle ' + Handle;
+      Exit(bmoNotFound);
+    end;
+    if How.Wait = bwAsLatest then How.Foreground := Old.FForeground;
+    OldHandle := Old.FHandle;
+    Inc(Old.FPins);
+   try
     Old.FStateLock.Enter;
     try
       { Still running, or cancelled but still finishing a model call: its
@@ -2751,7 +2786,7 @@ begin
     end;
     if Busy then
     begin
-      Msg := 'job ' + Old.FHandle + ' is still running; message it once it has finished';
+      Msg := 'job ' + OldHandle + ' is still running; message it once it has finished';
       Exit(bmoRunning);
     end;
     if not FindSpec(Old.FAgentName, Spec) then
@@ -2767,7 +2802,10 @@ begin
       Exit(bmoAtCap);
     end;
 
-    Job := TBgJob.Create(True);   { suspended }
+    NewJob := TBgJob.Create(True);   { suspended }
+    Registered := False;
+   try
+    Job := NewJob;
     Job.FStateLock := TCriticalSection.Create;
     Job.FKind      := bjkSubagent;
     Job.FHandle    := NewHandle('bg-');
@@ -2787,7 +2825,7 @@ begin
     Job.FCallerAgent := Old.FCallerAgent;
     Job.FStoreWorkspace := Old.FStoreWorkspace;
     Job.FSeedHistory := Hist;
-    Job.FContinuedFrom := Old.FHandle;
+    Job.FContinuedFrom := OldHandle;
     Job.FChildReg  := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
     { The old job's loop settings (model, mode, iterations, fallbacks,
       prompt options, workspace, shell session) on a registry of its own:
@@ -2817,22 +2855,50 @@ begin
     end;
     WireJobLoop(Job, Box);
     Job.FCfg := Box;
+    { What is said about it afterwards, copied while it is certainly
+      there: a background job may finish and be pruned the moment it
+      starts. }
+    NewHandleStr := Job.FHandle;
+    AgentName := Job.FAgentName;
+    Run := Job.FRun;
+    Mode := Job.FMode;
     Old.FStateLock.Enter;
     try
-      Old.FContinuedBy := Job.FHandle;
+      Old.FContinuedBy := NewHandleStr;
     finally
       Old.FStateLock.Leave;
     end;
     { The waiter holds it outside the lock, as for a `spawn`. }
     if How.Foreground then Inc(Job.FPins);
     FJobs.Add(Job);
+    Registered := True;
+    { Old is pinned, so this cannot free the run being continued: the
+      handle the caller just used stays good. }
     PruneHistory;
-    LogInfo('subagent follow-up: handle=%s continues=%s name=%s run=%d mode=%s history=%d',
-            [Job.FHandle, Old.FHandle, Job.FAgentName, Job.FRun, ModeName(Job.FMode),
-             Length(Hist)]);
-    Msg := Job.FHandle;
     Job.Start;
+   except
+    on E: Exception do
+    begin
+      if Registered then FJobs.Remove(NewJob);
+      Old.FStateLock.Enter;
+      try
+        if Old.FContinuedBy = NewJob.FHandle then Old.FContinuedBy := '';
+      finally
+        Old.FStateLock.Leave;
+      end;
+      NewJob.Free;   { never started: nothing to wait for }
+      Job := nil;
+      Msg := 'the follow-up could not be started: ' + E.Message;
+      Exit(bmoFailed);
+    end;
+   end;
+    Msg := NewHandleStr;
     Result := bmoStarted;
+   finally
+    Dec(Old.FPins);
+   end;
+    LogInfo('subagent follow-up: handle=%s continues=%s name=%s run=%d mode=%s history=%d',
+            [NewHandleStr, OldHandle, AgentName, Run, ModeName(Mode), Length(Hist)]);
   finally
     FLock.Leave;
   end;
@@ -2841,10 +2907,9 @@ end;
 function TBackgroundSpawnCoordinator.HandleSend(const ArgsJSON: string;
   out ErrMsg: string): string;
 var
-  Handle, Text, BgArg, NewHandle, Msg, Mine, Gone: string;
-  Old, Job: TBgJob;
+  Handle, Text, BgArg, NewHandle, Msg, Gone: string;
+  Job: TBgJob;
   How: TBgContinueHow;
-  WasWaited, Foreign: Boolean;
 begin
   Result := '';
   ErrMsg := '';
@@ -2853,7 +2918,6 @@ begin
   if Handle = '' then begin ErrMsg := 'spawn_send: handle required'; Exit; end;
   if Trim(Text) = '' then begin ErrMsg := 'spawn_send: message required'; Exit; end;
 
-  { Wait as the run it continues was waited on, unless told otherwise. }
   Gone := 'spawn_send: no subagent with handle ' + Handle + '. Subagent ' +
           'conversations are kept in memory -- the last ' +
           IntToStr(BackgroundHistoryMax) + ' finished jobs, until this ' +
@@ -2863,34 +2927,25 @@ begin
      coordinator holds every chat's jobs, and a follow-up runs with the
      job's own workspace, lane and agent identity: a handle seen from
      another chat must not be a way into those. It reads as unknown. *)
-  Mine := CurrentDispatchDrainKey;
-  if Mine = '' then Mine := FKey;
-  WasWaited := False;
-  Foreign := False;
-  FLock.Enter;
-  try
-    Old := FindJob(Handle);
-    if Old <> nil then
-    begin
-      WasWaited := Old.FForeground;
-      Foreign := Old.FDrainKey <> Mine;
-    end;
-  finally
-    FLock.Leave;
-  end;
-  if Foreign then begin ErrMsg := Gone; Exit; end;
   How := Default(TBgContinueHow);
   How.FollowChain := True;
-  How.Foreground := WasWaited;
-  { A boolean, or the word from a model that quotes it. }
+  How.OnlyChat := CurrentDispatchDrainKey;
+  if How.OnlyChat = '' then How.OnlyChat := FKey;
+  (* Wait as the run that is continued was waited on -- the latest run of
+     the conversation, which ContinueJobHow finds, not the one this handle
+     names: after a follow-up sent to the background, the first handle
+     still names the subagent, and its first run was waited on. Said
+     outright (a boolean, or the word from a model that quotes it), it is
+     as said. *)
+  How.Wait := bwAsLatest;
   BgArg := LowerCase(Trim(ParseArgStr(ArgsJSON, 'background')));
   if BgArg = '' then
     case ParseArgTriBool(ArgsJSON, 'background') of
       1: BgArg := 'true';
       0: BgArg := 'false';
     end;
-  if BgArg = 'true' then How.Foreground := False
-  else if BgArg = 'false' then How.Foreground := True;
+  if BgArg = 'true' then How.Wait := bwBackground
+  else if BgArg = 'false' then How.Wait := bwForeground;
   { A child never gets more than the turn that starts it -- or restarts it. }
   How.ForcePlan := CurrentDispatchReadOnly;
 
