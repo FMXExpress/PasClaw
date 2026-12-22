@@ -306,14 +306,17 @@ For feature requests, sketch the use case and the smallest API change that would
 
 Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`.
 
-Tag a release:
+Cutting a release (`.github/workflows/release-artifacts.yml` has the same steps in its header):
 
-```sh
-git tag v0.2.0
-git push --tags
-```
+1. Build Release/Win64 and Release/Win32 with Delphi of `src/pasclaw/PasClaw.dproj`, `studio/PasclawStudio.dproj` and `desktop/PasclawDesktop.dproj`, and check them with the [Delphi warnings gate](#delphi-warnings-gate).
+2. Create the GitHub Release for the tag (e.g. `v0.2.0`) and attach, named exactly:
+   - `PasClaw-x64.exe`, `PasClaw-x86.exe` -- PasClaw itself;
+   - `PasclawStudio-x64.exe`, `PasclawStudio-x86.exe`, `PasclawDesktop-x64.exe`, `PasclawDesktop-x86.exe` -- the native clients;
+   - `sk4d-x64.dll`, `sk4d-x86.dll` -- Skia for Studio, copied from the RAD Studio that built it (`$(BDS)\bin64\sk4d.dll` and `$(BDS)\bin\sk4d.dll`). Studio does not start without it, so a Studio exe without its DLL is left out (with a warning) rather than shipped.
+3. Publishing the release runs the workflow. It attaches the zipped installers and portable exes (`PasClaw-<ver>-<arch>-setup.zip`, `PasClaw-<ver>-<arch>-portable.zip`), the client zips (`PasClaw-Studio-<ver>-<arch>-portable.zip`, `PasClaw-Desktop-<ver>-<arch>-portable.zip`) and the Linux tarballs, which CI compiles with FPC, and removes the raw exes and DLLs it packaged. Re-run it from **Actions -> Release artifacts -> Run workflow** with the tag; a re-run takes the exes back out of the zips it made.
+4. Put the notes in `docs/releases/<tag>.md` through a PR, then run **Release notes** (`release-notes.yml`) with the tag.
 
-CI builds the asset matrix (Linux x86_64 / aarch64, macOS x86_64 / arm64, Windows x64 / aarch64) and attaches the binaries to the tag.
+The client zips are built by `scripts/package-clients.sh VERSION INDIR OUTDIR`, which you can run locally on the same files to see what ships: each holds the exe, what it reads from beside itself (Studio: `sk4d.dll`, `PasclawDark.style`, `PasclawLight.style`; Desktop: `FMXStyles/Retro/`), `WebView2Loader.dll` from Microsoft's `Microsoft.Web.WebView2` NuGet package (pinned by version and sha256 in the script), the licences and a `README.txt`. The clients are not in the installer and `pasclaw update` does not touch them.
 
 ## See also
 
