@@ -21,6 +21,15 @@
 
   The wait is long, because a person may be deciding: ComputerWaitMs. It
   ends early when the Studio that was asked goes away.
+
+  The FMX Desktop offers its computer the same way, with the same code
+  (PasClaw.Client.Computer and PasClaw.Client.ComputerStrip): wherever
+  this says Studio, read "Studio or Desktop". Two clients may offer at
+  once -- two machines, or Studio and the Desktop on one. One is used at
+  a time: the one that offered most recently (DesktopComputerClient).
+  Each request names it in "client" and only that one acts, so two
+  programs on one machine never both click. When it goes away, or turns
+  its switch off, the next request goes to the other.
 *)
 unit PasClaw.Desktop.Computer;
 
@@ -132,15 +141,15 @@ begin
       Inc(Waited, StepMs);
       if not DesktopComputerConnected(Id) then
       begin
-        Err := 'The computer went away before it answered: its PasClaw Studio ' +
-               'disconnected, or stopped offering it. Nothing more is known about ' +
+        Err := 'The computer went away before it answered: the PasClaw Studio or ' +
+               'Desktop offering it disconnected, or stopped offering it. Nothing more is known about ' +
                'whether it was done.';
         Exit;
       end;
       if Waited >= ComputerWaitMs then
       begin
         Err := Format('The computer did not answer within %d s: nobody answered its ' +
-               'question there, or Studio is busy or hung. Ask the person.',
+               'question there, or the program offering it is busy or hung. Ask the person.',
                [ComputerWaitMs div 1000]);
         Exit;
       end;

@@ -373,7 +373,7 @@ begin
       Msg := 'Refused: "' + T.Name + '" lets PasClaw look only. Screenshots and the ' +
              'window list are allowed there; moving the pointer, clicking, typing and ' +
              'pressing keys need the person at that computer to turn on "use the mouse ' +
-             'and keyboard" in its PasClaw Studio.';
+             'and keyboard" in the PasClaw Studio or Desktop that offers it.';
       Refused(ToolName, 'the computer "' + T.Name + '" offers look only');
       Exit;
     end;
@@ -416,7 +416,7 @@ end;
 function WhereNote(const T: TCUTarget): string;
 begin
   if T.Client then
-    Result := ' (On "' + T.Name + '", the computer whose PasClaw Studio offers it.)'
+    Result := ' (On "' + T.Name + '", the computer whose PasClaw Studio or Desktop offers it.)'
   else
     Result := '';
 end;
@@ -1058,7 +1058,7 @@ begin
   Text := 'Screenshot of ' + What + '.';
   if T.Client then
     Text := Text + sLineBreak + 'This is the screen of "' + T.Name + '", the computer ' +
-      'whose PasClaw Studio offers it -- not the one PasClaw runs on. The person there ' +
+      'whose PasClaw Studio or Desktop offers it -- not the one PasClaw runs on. The person there ' +
       'answers each question about it.';
   Text := Text + sLineBreak + Format('Image size: %dx%d pixels.', [O.ImgW, O.ImgH]);
   if (O.ImgW <> Shot.W) or (O.ImgH <> Shot.H) then
