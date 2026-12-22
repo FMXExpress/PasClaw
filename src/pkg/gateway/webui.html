@@ -10766,7 +10766,8 @@ const SET_SECTIONS = [
         SET_F("render_markdown", "bool", "Terminal markdown", "Draw the model's markdown as styled text in `pasclaw agent` and `pasclaw tui`.", { def: true }),
       ] },
       { title: "Step limit", fields: [
-        SET_F("max_iterations_wrapup", "bool", "Wrap-up at the step limit", "When a turn runs out of tool steps, the model gets one more call, without tools, to say what it finished, what is left and the next step.", { def: true }),
+        SET_F("max_iterations", "num", "Steps per turn", "How many model calls one turn may make before it stops. 0 uses the defaults: 25 here on the gateway, 8 for `pasclaw agent`, 50 for `pasclaw acp`, 6 in the TUI. A `--max-iter` or `--max-iterations` flag wins. Channels and subagents keep their own limits.", { live: 2, def: 0, min: 0, max: 1000, unit: "steps" }),
+        SET_F("max_iterations_wrapup", "bool", "Wrap-up at the step limit", "When a turn runs out of tool steps, the model gets one more call, without tools, to say what it finished, what is left and the next step.", { live: 2, def: true }),
       ] },
       { title: "Verification", fields: [
         SET_F("verification.scenarios", "path", "Scenario directory", "Checks run after the final answer; failures go back to the model. Relative paths are under the PasClaw home. Blank turns it off.", { def: "" }),

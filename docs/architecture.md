@@ -131,17 +131,17 @@ return True (exhausted iterations)
 
 ### Step limit
 
-`MaxIterations` caps the provider calls of one turn: 25 on the gateway (`pasclaw serve --max-iter N`), 8 for `pasclaw agent` and 50 for `pasclaw acp` and `pasclaw build` (`--max-iterations N`), 6 on channels, and `max_iterations` per entry in `subagents[]` (default 20).
+`MaxIterations` caps the provider calls of one turn. The built-in defaults are 25 on the gateway, 8 for `pasclaw agent`, 50 for `pasclaw acp` and `pasclaw build`, 6 in the TUI and on channels, and 20 for a subagent. Precedence is: the command-line flag (`--max-iter` on `pasclaw serve` / `pasclaw gateway`, `--max-iterations` on `pasclaw agent` / `pasclaw acp`), then the top-level `max_iterations` config key when it is above 0, then the built-in default (`ResolveMaxIterations`). The key covers every gateway loop (`/v1/chat`, `/v1/chat/completions`, `/v1/responses`, MCP `ask_agent`, agent and desktop turns), `pasclaw agent`, `pasclaw acp` and the TUI. Channels keep 6, `pasclaw build` keeps its `--max-iters`, and a subagent keeps the `max_iterations` of its `subagents[]` entry. The gateway applies a saved `max_iterations` to the next turn without a restart.
 
 A turn that reaches the cap while the model still asks for tools is unfinished. The last round's tools have run and their results are in the history, but the model has not read them. With `max_iterations_wrapup` on (the default) the loop makes one more call so it can:
 
 - **Tools off.** The request keeps the tool list and sets `tool_choice` to `none` (Anthropic `{"type":"none"}`, OpenAI and the relay `"none"`, Gemini `function_calling_config.mode: NONE`). The list stays because the history is full of calls to it, and because it is part of the cached prefix.
 - **The instruction.** A trailing user message, sent on that call only and never saved: it says the step limit is reached, no tools may be called, and asks for what was completed, what is unfinished and the exact next step.
-- **The result.** The text is `Loop.Content`, delivered through `OnTextDelta` / `OnText` like a final turn, and its tokens are in `Loop.TotalUsage`. `Loop.HitMaxIterations` stays `True` and `Loop.WrapUpDone` is set. `Loop.LastResp` is still the tool-calling response, which is how the gateway knows to report `finish_reason: "length"`.
+- **The result.** The text is `Loop.Content`, held until it is accepted and then delivered once through `OnTextDelta` (for a caller that streams) or `OnText`, so a rejected or stopped wrap-up shows the user nothing; its tokens are in `Loop.TotalUsage`. `Loop.HitMaxIterations` stays `True` and `Loop.WrapUpDone` is set. `Loop.LastResp` is still the tool-calling response, which is how the gateway knows to report `finish_reason: "length"`.
 - **One attempt.** No retry, no fallback walk, no reactive compaction. If the call fails, returns no text, or the model calls a tool anyway (the call is not run), the turn ends exactly as it does with the setting off.
 - **Stops.** A turn the operator stopped never reaches the wrap-up.
 
-Callers then add one line after the summary (`FormatMaxIterNotice`): `[stopped at the N-step limit -- reply "continue" to carry on, or raise the limit (...)]`. Without a summary they print the longer notice, which names the tools in flight and lists the work done. A subagent returns its summary to the parent followed by a line saying it stopped at its limit (`LoopResultText`). The web UI shows a **Continue** button under a reply that ends with either notice; it sends `continue`.
+Callers then add one line after the summary (`FormatMaxIterNotice`): `[stopped at the N-step limit -- reply "continue" to carry on, or raise the limit (...)]`. The gateway's hint reads "Steps per turn in Settings (`max_iterations` in config) or `--max-iter`". Without a summary they print the longer notice, which names the tools in flight and lists the work done. A subagent returns its summary to the parent followed by a line saying it stopped at its limit (`LoopResultText`). The web UI shows a **Continue** button under a reply that ends with either notice; it sends `continue`.
 
 ### Compaction
 
