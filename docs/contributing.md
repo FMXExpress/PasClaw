@@ -346,7 +346,7 @@ make xp-toolchain                      # once: the cross compiler, the DOS and w
 make get-indy
 make package-retro VERSION=0.2.0       # build/retro/pasclaw-0.2.0-dos.zip and -winxp-x86.zip
 make package-retro RETRO=dos           # one of the two; the version defaults to git describe, less the v
-make test-package-retro                # builds both, packages them, checks the zips; in `make test`
+make test-package-retro                # test-xp, then packages both and checks the zips; in `make test`
 ```
 
 `make package-retro` builds with `make dos` and `make xp` and calls `scripts/package-retro.sh VERSION INDIR OUTDIR`, which the workflow calls too. The script never touches the network.

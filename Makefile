@@ -1429,18 +1429,22 @@ package-retro:
 	esac; done
 	@DOS_TOOLCHAIN=$(DOS_TOOLCHAIN) INDY_DIR=$(INDY_DIR) bash scripts/package-retro.sh $(RETRO_VERSION) $(RETRO_IN) $(RETRO_OUT)
 
-# Builds PCLAW.EXE and the XP pasclaw.exe, packages them and checks the
-# zips: names, contents, line endings, 8.3 names, licences, no DLLs, the
-# same bytes twice, and the inputs the script must refuse. Skips without
-# the two toolchains or zip.
-test-package-retro:
+# Packages PCLAW.EXE and the XP pasclaw.exe and checks the zips: names,
+# contents, line endings, 8.3 names, licences, no DLLs, the same bytes
+# twice, and the inputs the script must refuse. Skips without the two
+# toolchains or zip. The XP exe is test-xp's (which runs first, so the two
+# never build build/xp at once under `make test`); PCLAW.EXE is built into
+# a directory of this test's own, away from test-dos-dosbox's `make dos`.
+RETRO_TEST_DOSDIR = $(BUILDDIR)/retro-test/dos
+
+test-package-retro: | test-xp
 	@if [ ! -x $(PPC386) ] || [ ! -f $(WIN32_UNITS)/rtl/system.ppu ] || [ ! -f $(DOS_UNITS)/rtl/system.ppu ]; then \
 		echo "  skip: test-package-retro needs the DOS and win32 toolchains (make xp-toolchain)"; \
 	elif [ ! -f $(DOS_TOOLCHAIN)/licenses/CWSDPMI.DOC ]; then \
 		echo "  skip: test-package-retro needs the toolchain's licence texts (run make dos-toolchain again)"; \
 	elif ! command -v zip >/dev/null 2>&1; then echo "  skip: test-package-retro needs zip"; \
-	else $(MAKE) --no-print-directory dos && $(MAKE) --no-print-directory xp && \
-		DOS_TOOLCHAIN=$(DOS_TOOLCHAIN) python3 -I src/tests/package_retro_test.py $(DOSDIR) $(XPDIR) $(INDY_DIR); fi
+	else $(MAKE) --no-print-directory dos DOSDIR=$(RETRO_TEST_DOSDIR) && \
+		DOS_TOOLCHAIN=$(DOS_TOOLCHAIN) python3 -I src/tests/package_retro_test.py $(RETRO_TEST_DOSDIR) $(XPDIR) $(INDY_DIR); fi
 
 # ---- FreePascalOS (docs/freepascalos.md) ----
 # pasclaw for FreePascalOS (x86-64 UEFI, https://github.com/xeons/FreePascalOS),
