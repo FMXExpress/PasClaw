@@ -119,7 +119,7 @@ begin
   AssertTrue(Pos('code      default auto: ', Out_) > 0, 'text mode names the code check: ' + Out_);
   { Automatic is Python when a Python runs here, and says so. }
   if HavePython then
-    AssertTrue(Pos('default auto: python (python', Out_) > 0,
+    AssertTrue((Pos('default auto: python (', Out_) > 0) and (Pos(' was found; without Python', Out_) > 0),
                'with Python here, Automatic is python: ' + Out_)
   else
     AssertTrue(Pos('default auto: bash (no working Python', Out_) > 0,

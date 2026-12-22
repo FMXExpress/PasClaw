@@ -1182,6 +1182,26 @@ begin
   else Result := '';
 end;
 
+(* Did python3 start in the active backend? Asked only after a python run
+   there exited 127 with "not found": that is the shell's "python3: not
+   found", or the script's own -- a subprocess it ran that is missing,
+   sys.exit(127) -- and only a probe tells them apart (Codex P2 on #780).
+   `python3 -c "print(1)"` must print 1. *)
+function BackendPythonStarts: Boolean;
+var
+  Out_: string;
+  Code: Integer;
+begin
+  try
+    Code := RunOneShotWithEnvViaBackend(GetCurrentSessionId, 'python3 -c "print(1)"', '',
+                                        nil, Out_);
+  except
+    Code := -1;
+    Out_ := '';
+  end;
+  Result := (Code = 0) and (Trim(Out_) = '1');
+end;
+
 function ShellScriptLanguage(const Code: string): string;
 (* Precision over recall: a Python script run as a shell does damage a
    refusal would not, so anything that might be Python is left to Python,
@@ -1642,7 +1662,7 @@ begin
           image: when it is not, say what to change instead of a bare 127,
           and Automatic is the shell there from now on. }
         if (ExitCode = 127) and (ResolvedLang = 'python') and not ShellBackendIsLocal and
-           (Pos('not found', Out_) > 0) then
+           (Pos('not found', Out_) > 0) and not BackendPythonStarts then
         begin
           NoteBackendPythonMissing;
           Result := Result + #10'(python3 is not installed in the shell backend''s ' +
@@ -1651,6 +1671,11 @@ begin
             Result := Result + ' Automatic is ' + AutoCodeLang + ' there from now on.';
           Result := Result + ')';
         end;
+        { python3 ran in the backend: whatever an earlier run concluded,
+          Automatic may be Python there again. }
+        if (ResolvedLang = 'python') and not ShellBackendIsLocal and (ExitCode <> 127) and
+           (ExitCode <> -1) then
+          ClearBackendPythonMissing;
         { The Python found earlier did not start (127 from sh, 9009 from
           cmd, -1 a spawn failure): look again before the next script. }
         if ((ExitCode = 127) or (ExitCode = 9009) or (ExitCode = -1)) and

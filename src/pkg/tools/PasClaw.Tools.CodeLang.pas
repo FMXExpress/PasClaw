@@ -86,9 +86,13 @@ function PythonWorksForAuto: Boolean;
   look runs them again. }
 procedure ForgetPythonProbe;
 
-{ A run in the active non-local backend said python3 is not there: auto is
-  the shell in that backend from now on. }
+{ A run in the active non-local backend said python3 is not there (and a
+  probe there agreed): auto is the shell in that backend from now on. A
+  python asked for by name still runs; when it starts, the mark goes (ClearBackendPythonMissing). }
 procedure NoteBackendPythonMissing;
+
+{ A python3 run in the backend started after all: forget that mark. }
+procedure ClearBackendPythonMissing;
 
 { True for the WindowsApps App Execution Alias (the Store's python.exe
   stub), which opens the Store instead of running. Pure. }
@@ -214,6 +218,16 @@ begin
   end;
 end;
 
+procedure ClearBackendPythonMissing;
+begin
+  GLock.Acquire;
+  try
+    GBackendNoPython := '';
+  finally
+    GLock.Release;
+  end;
+end;
+
 function BackendLacksPython: Boolean;
 var
   B: IShellBackend;
@@ -258,7 +272,13 @@ end;
 { Where Exe is on this host's PATH, '' when not. On Windows the .exe name
   too, and never the WindowsApps "python3" stub that opens the Store
   instead of running. }
-function FindOnPath(const Exe: string): string;
+function PythonRuns(const Path, Arg: string): Boolean; forward;
+
+(* With Probe, only a Python that runs (PythonRuns with Arg) counts, so a
+   stub early on PATH -- the Store alias, or a broken python3 -- does not
+   hide a working one later on it. *)
+function FindOnPath(const Exe: string; Probe: Boolean = False;
+                    const Arg: string = ''): string;
 var
   P, Dir: string;
   Dirs: TStringList;
@@ -283,7 +303,10 @@ begin
       if Result = '' then Result := FileSearch(Exe + '.exe', Dir);
       if IsStorePythonAlias(Result) then Result := '';
       {$ENDIF}
-      if Result <> '' then Exit;
+      if Result = '' then Continue;
+      Result := ExpandFileName(Result);
+      if (not Probe) or PythonRuns(Result, Arg) then Exit;
+      Result := '';
     end;
   finally
     Dirs.Free;
@@ -356,25 +379,23 @@ begin
   end;
 end;
 
-{ The first Python on PATH that runs: its command words. False, ['python3'],
-  when none does. }
+(* The first Python on PATH that runs: its command words, the FULL PATH
+   of the executable that passed the probe (and '-3' for the launcher).
+   The bare name would be looked up again when the script is spawned, and
+   on Windows that can find the WindowsApps Store alias FindOnPath skipped
+   (Codex P2 on #780). False, ['python3'], when none runs. *)
 function FindWorkingPython(out A, B: string): Boolean;
-var
-  P: string;
 begin
   Result := True;
   B := '';
-  A := 'python3';
-  P := FindOnPath('python3');
-  if (P <> '') and PythonRuns(P, '') then Exit;
-  A := 'python';
-  P := FindOnPath('python');
-  if (P <> '') and PythonRuns(P, '') then Exit;
+  A := FindOnPath('python3', True);
+  if A <> '' then Exit;
+  A := FindOnPath('python', True);
+  if A <> '' then Exit;
   {$IFDEF MSWINDOWS}
-  A := 'py';
   B := '-3';
-  P := FindOnPath('py');
-  if (P <> '') and PythonRuns(P, '-3') then Exit;
+  A := FindOnPath('py', True, '-3');
+  if A <> '' then Exit;
   B := '';
   {$ENDIF}
   A := 'python3';
@@ -438,8 +459,9 @@ begin
   begin
     if L = 'python' then
     begin
+      { Always: the mark NoteBackendPythonMissing leaves only steers
+        Automatic, never refuses a python asked for by name. }
       Put('python3');
-      Result := not BackendLacksPython;
     end
     else if L = 'bash' then Put('bash')
     else

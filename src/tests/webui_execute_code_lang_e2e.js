@@ -83,12 +83,12 @@ function freePort() {
     if (JSON.stringify(opts) !== JSON.stringify(["auto", "python", "bash", "powershell", "node", "php", "pascal"])) fail("choices: " + opts);
     if ((await sel.inputValue()) !== "auto") fail("should start at auto, got " + await sel.inputValue());
     /* Automatic is Python when one runs here, and the line says why. */
-    const autoRe = havePython ? /Automatic is python \((python3?|py -3) was found; without Python, (bash|powershell)\)\. Installed: /
+    const autoRe = havePython ? /Automatic is python \((\S*python3?(\.exe)?|\S*py(\.exe)? -3) was found; without Python, (bash|powershell)\)\. Installed: /
                               : /Automatic is (bash|powershell) \(no working Python was found\)\. Installed: /;
     await until(async () => autoRe.test(await row.locator(".set-langs").textContent()),
                 "the status line under the select, " + autoRe);
     const line = await row.locator(".set-langs").textContent();
-    if (havePython && !/python \(python3?\)|python(,|\.)/.test(line)) fail("python should be listed as installed: " + line);
+    if (havePython && !/python \([^)]*python3?(\.exe)?\)|python(,|\.)/.test(line)) fail("python should be listed as installed: " + line);
     ok("the row, its seven choices and the line under it: " + line);
 
     if (!havePython) { console.log("  skip: no python here for the save half"); }

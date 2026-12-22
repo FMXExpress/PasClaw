@@ -388,7 +388,7 @@ begin
     AssertEqStr(ShellAutoCodeLang, 'bash', 'docker: the shell auto is bash');
     NoteBackendPythonMissing;
     AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker without python3: auto is bash');
-    AssertTrue(not CodeLangAvailable('python'), 'docker without python3: python is not available');
+    AssertTrue(CodeLangAvailable('python'), 'docker, marked: a python asked for by name still runs');
     ForgetPythonProbe;
     AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: forgotten, python again');
     SetExecuteCodeDefaultLang('python');
@@ -650,8 +650,14 @@ var
 begin
   Argv := nil;
   AssertTrue(BuildExecuteCodeArgv('python', '/tmp/x.py', Argv), 'python argv builds');
-  AssertTrue((Argv[0] = 'python3') or (Argv[0] = 'python') or (Argv[0] = 'py'),
+  { the full path of the Python that passed the probe, or python3 when none
+    did (so the spawn says what is missing) }
+  AssertTrue((Argv[0] = 'python3') or
+             (Pos('python', LowerCase(ExtractFileName(Argv[0]))) = 1) or
+             (LowerCase(ExtractFileName(Argv[0])) = 'py.exe'),
     'python interpreter first: ' + Argv[0]);
+  if CodeLangAvailable('python') then
+    AssertTrue(ExtractFilePath(Argv[0]) <> '', 'a Python found here runs by its full path: ' + Argv[0]);
   AssertEqStr(Argv[High(Argv)], '/tmp/x.py', 'script path last');
   AssertEqStr(Argv[High(Argv) - 1], '-u', 'unbuffered');
   AssertEqStr(Argv[High(Argv) - 2], 'utf8', '-X utf8');
@@ -1316,6 +1322,7 @@ procedure TestAutoPythonDetection;
 {$IFDEF UNIX}
 var
   Good, Stub, Empty, Note: string;
+  Argv: TStringArray;
 {$ENDIF}
 begin
   AssertTrue(IsStorePythonAlias('C:\Users\me\AppData\Local\Microsoft\WindowsApps\python.exe'),
@@ -1346,9 +1353,13 @@ begin
     AssertEqStr(ResolveExecuteCodeLang('auto'), 'python', 'python present: auto runs python');
     AssertEqStr(EffectiveCodeLang(Note), 'python', 'effective is python');
     AssertEqStr(Note, '', 'with no fallback note');
-    AssertContains(AutoCodeLangDetail, 'python (python3 was found', 'the detail says why');
+    AssertContains(AutoCodeLangDetail, 'python (' + JoinPath(Good, 'python3') + ' was found',
+      'the detail names the interpreter that passed');
     AssertContains(CodeLangStatusJSON, '"auto":"python"', 'GET /v1/execute-code/langs: auto is python');
-    AssertContains(CodeLangStatusJSON, '"auto_detail":"python (python3 was found', 'with the detail');
+    AssertContains(CodeLangStatusJSON, '"auto_detail":"python (' + JoinPath(Good, 'python3') +
+      ' was found', 'with the detail');
+    AssertEqStr(CodeLangInterpreter('python'), JoinPath(Good, 'python3'),
+      'the interpreter shown is the one that runs');
     AssertEqStr(ResolveExecuteCodeLang('bash'), 'bash', 'an explicit lang still wins');
     AssertEqStr(ResolveExecuteCodeLang('powershell'), 'powershell', 'explicit powershell too');
     SetExecuteCodeDefaultLang('bash');
@@ -1374,6 +1385,16 @@ begin
     AssertEqStr(AutoCodeLang, 'bash', 'stub only: Automatic is the shell');
     AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'stub only: no lang runs bash');
     AssertContains(AutoCodeLangDetail, 'bash (no working Python was found)', 'the detail says why');
+    (* A stub first on PATH, a real Python after it: the one that passed
+       the probe is what runs, by its full path -- the bare name would
+       find the stub again (Codex P2 on #780). *)
+    CodeLangSearchPath := Stub + PathSep + Good;
+    ForgetPythonProbe;
+    AssertEqStr(AutoCodeLang, 'python', 'stub then Python: Automatic is python');
+    AssertTrue(BuildExecuteCodeArgv('python', '/tmp/s.py', Argv), 'python argv');
+    AssertEqStr(Argv[0], JoinPath(Good, 'python3'), 'the argv runs the Python that passed the probe');
+    AssertEqStr(CodeLangInterpreter('python'), JoinPath(Good, 'python3'), 'and that is the one named');
+    AssertContains(AutoCodeLangDetail, JoinPath(Good, 'python3'), 'doctor and langs say it too');
     { nothing at all }
     CodeLangSearchPath := Empty;
     ForgetPythonProbe;
@@ -1470,6 +1491,105 @@ begin
     SetExecuteCodeDefaultLang('auto');
   end;
   WriteLn('  ok: shell scripts under Automatic''s Python run as their shell');
+end;
+
+type
+  (* A docker-named backend whose answers are scripted: the probe
+     (python3 -c "print(1)") gets ProbeCode/ProbeOut, anything else -- the
+     script run -- RunCode/RunOut. *)
+  TScriptedDockerBackend = class(TInterfacedObject, IShellBackend)
+    ProbeCode, RunCode: Integer;
+    ProbeOut, RunOut: string;
+    Probes: Integer;
+    function Name: string;
+    function Describe: string;
+    procedure StartSession(const SessionId: string);
+    procedure CloseSession(const SessionId: string);
+    function Exec(const SessionId, Cmd, WorkDir: string; ExtraEnv: TStringList;
+      out Output: string): Integer;
+  end;
+
+function TScriptedDockerBackend.Name: string;
+begin
+  Result := 'docker';
+end;
+
+function TScriptedDockerBackend.Describe: string;
+begin
+  Result := 'docker (scripted test)';
+end;
+
+procedure TScriptedDockerBackend.StartSession(const SessionId: string);
+begin
+end;
+
+procedure TScriptedDockerBackend.CloseSession(const SessionId: string);
+begin
+end;
+
+function TScriptedDockerBackend.Exec(const SessionId, Cmd, WorkDir: string;
+  ExtraEnv: TStringList; out Output: string): Integer;
+begin
+  if Pos('-c "print(1)"', Cmd) > 0 then
+  begin
+    Inc(Probes);
+    Output := ProbeOut;
+    Result := ProbeCode;
+  end
+  else
+  begin
+    Output := RunOut;
+    Result := RunCode;
+  end;
+end;
+
+(* In a Docker backend a Python script's own exit 127 with "not found" (a
+   subprocess that is missing) is not python3 missing: a probe there says
+   which (Codex P2 on #780). Only a real launch failure makes Automatic
+   bash; a python asked for by name still runs after it, and a python3
+   that starts clears the mark. *)
+procedure TestBackendPython127;
+var
+  B: TScriptedDockerBackend;
+  Keep: IShellBackend;
+  Out_, Err: string;
+begin
+  SetupSandbox;
+  B := TScriptedDockerBackend.Create;
+  Keep := B;
+  SetActiveShellBackend(Keep);
+  try
+    SetExecuteCodeDefaultLang('auto');
+    ForgetPythonProbe;
+    { the script's own 127: python3 itself runs }
+    B.RunCode := 127; B.RunOut := 'sh: 1: missing_command: not found';
+    B.ProbeCode := 0; B.ProbeOut := '1'#10;
+    Out_ := Tool_ExecuteCode(Args('', 'import subprocess, sys'#10 +
+      'sys.exit(subprocess.call("missing_command", shell=True))'#10), Err);
+    AssertEqStr(Err, '', 'auto in docker: Python runs');
+    AssertContains(Out_, 'exit=127', 'and its 127 comes back');
+    AssertTrue(B.Probes = 1, 'a probe told the two apart');
+    AssertTrue(Pos('python3 is not installed', Out_) = 0, 'no "not installed" claim: ' + Out_);
+    AssertEqStr(AutoCodeLang, 'python', 'a script''s own 127 does not flip Automatic');
+    { a real launch failure: the probe fails too }
+    B.RunOut := 'sh: 1: python3: not found';
+    B.ProbeCode := 127; B.ProbeOut := 'sh: 1: python3: not found';
+    Out_ := Tool_ExecuteCode(Args('', 'print(1)'), Err);
+    AssertContains(Out_, 'python3 is not installed in the shell backend', 'a launch failure says so');
+    AssertEqStr(AutoCodeLang, 'bash', 'and Automatic is bash there');
+    { lang python by name is not refused by that mark, and a start clears it }
+    B.RunCode := 0; B.RunOut := 'ok';
+    Out_ := Tool_ExecuteCode(Args('python', 'print(1)'), Err);
+    AssertEqStr(Err, '', 'an explicit python still runs: ' + Err);
+    AssertContains(Out_, 'exit=0', 'and ran');
+    AssertEqStr(AutoCodeLang, 'python', 'python3 started: Automatic is python again');
+  finally
+    SetActiveShellBackend(nil);
+    Keep := nil;
+    ForgetPythonProbe;
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: a Docker script''s own 127 is not a missing python3');
 end;
 
 procedure TestMissingCodeArg;
@@ -1569,6 +1689,7 @@ begin
   TestPowerShellEpilogue;
   TestAutoPythonDetection;
   TestShellUnderAutoPython;
+  TestBackendPython127;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');
