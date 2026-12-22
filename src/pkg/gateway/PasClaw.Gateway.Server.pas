@@ -766,7 +766,7 @@ type
     procedure HandleTTS(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     procedure HandleTTSConfig(ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     (* Reply sounds (PasClaw.Sounds). GET /v1/sounds: the "sounds" setting
-       and the kinds. GET /v1/sounds/<kind>?style=tones|r2&text=...: the
+       and the kinds. GET /v1/sounds/<kind>?style=tones|droid&text=...: the
        WAV (cacheable when there is no text). POST /v1/sounds/classify
        {text, failed?, asking?, tool_failed?, background?}: {kind, say} --
        which sound a reply gets, and the words its chatter would use. *)
@@ -3924,7 +3924,7 @@ begin
   if (Trim(ARequest.Params.Values['style']) <> '') and
      not SoundStyleOf(ARequest.Params.Values['style'], St) then
   begin
-    WriteJSON(AResp, 400, '{"error":"style is tones or r2"}');
+    WriteJSON(AResp, 400, '{"error":"style is tones or droid"}');
     Exit;
   end;
   Text := Copy(ARequest.Params.Values['text'], 1, SoundMaxText);

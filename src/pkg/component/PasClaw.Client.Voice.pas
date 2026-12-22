@@ -221,6 +221,28 @@ function VoiceBarUsed(const Fit: TVoiceBarFit): Integer;
 function VoiceSoundMayPlay(const Mode: string; VoiceOn: Boolean;
   Seq, CurrentSeq, Epoch, CurrentEpoch: Integer): Boolean;
 
+const
+  VoiceSoundsOff   = 'off';
+  VoiceSoundsTones = 'tones';
+  VoiceSoundsDroid = 'droid';
+  (* What Droid was called before. Read wherever a client reads a style
+     (its ini, the gateway's setting) and sent only to a gateway too old
+     to know 'droid'; these functions are the one place that knows it. *)
+  VoiceSoundsLegacyDroid = 'r2';
+
+(* A stored reply-sounds mode as it is named now: 'tones', 'droid' (its
+   older name too, any case), and 'off' for anything else. *)
+function VoiceSoundsMode(const Stored: string): string;
+(* The gateway's sounds.style: 'droid' (its older name too) or 'tones'. *)
+function VoiceSoundsStyle(const Name: string): string;
+(* The style= of GET /v1/sounds/<kind> for a mode: 'tones' or 'droid'; to
+   a gateway known to be older (OlderGateway), Droid's older name. *)
+function VoiceSoundsStyleParam(const Mode: string; OlderGateway: Boolean): string;
+(* Whether a refused sound is worth asking for again under Droid's older
+   name: a gateway from before the rename answers 400 to style=droid. *)
+function VoiceSoundsRetryOlder(const Mode: string; Status: Integer;
+  OlderGateway: Boolean): Boolean;
+
 { The engines that speak on this computer, the first the default. }
 function LocalVoiceEngines: TLocalVoiceEngines;
 { An engine's voices ('' first: its default). }
@@ -844,6 +866,41 @@ function VoiceSoundMayPlay(const Mode: string; VoiceOn: Boolean;
 begin
   Result := (Mode <> '') and (Mode <> 'off') and not VoiceOn and
     (Seq = CurrentSeq) and (Epoch = CurrentEpoch);
+end;
+
+function VoiceSoundsMode(const Stored: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Stored));
+  if S = VoiceSoundsTones then
+    Result := VoiceSoundsTones
+  else if (S = VoiceSoundsDroid) or (S = VoiceSoundsLegacyDroid) then
+    Result := VoiceSoundsDroid
+  else
+    Result := VoiceSoundsOff;
+end;
+
+function VoiceSoundsStyle(const Name: string): string;
+begin
+  if VoiceSoundsMode(Name) = VoiceSoundsDroid then
+    Result := VoiceSoundsDroid
+  else
+    Result := VoiceSoundsTones;
+end;
+
+function VoiceSoundsStyleParam(const Mode: string; OlderGateway: Boolean): string;
+begin
+  Result := VoiceSoundsStyle(Mode);
+  if OlderGateway and (Result = VoiceSoundsDroid) then
+    Result := VoiceSoundsLegacyDroid;
+end;
+
+function VoiceSoundsRetryOlder(const Mode: string; Status: Integer;
+  OlderGateway: Boolean): Boolean;
+begin
+  Result := (Status = 400) and not OlderGateway and
+    (VoiceSoundsStyle(Mode) = VoiceSoundsDroid);
 end;
 
 function LocalVoiceEngines: TLocalVoiceEngines;

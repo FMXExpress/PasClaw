@@ -3318,7 +3318,7 @@
   <symbol id="i-voice" viewBox="0 0 16 16"><path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 5v6M14 6.8v2.4"/></symbol>
   <symbol id="i-ra-off" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="m10.75 6 3.5 4M14.25 6l-3.5 4"/></symbol>
   <symbol id="i-ra-tones" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M13.5 10.25V4.25l1.25.5"/><circle cx="12.25" cy="10.5" r="1.25"/></symbol>
-  <symbol id="i-ra-r2" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M11 5h.01M13.25 8h.01M11 11h.01" stroke-width="2.4"/></symbol>
+  <symbol id="i-ra-droid" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M11 5h.01M13.25 8h.01M11 11h.01" stroke-width="2.4"/></symbol>
   <symbol id="i-ra-read" viewBox="0 0 16 16"><path d="M2 6v4h2.5L8 13V3L4.5 6z"/><path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.3 3.6a6 6 0 0 1 0 8.8"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 16 16"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11v2.75"/></symbol>
   <symbol id="i-chat-send" viewBox="0 0 16 16"><path d="M8 13V3.25M4 7.25l4-4 4 4"/></symbol>
@@ -3441,12 +3441,12 @@
             title="Cycle mode: build / plan / improve / space.">Build</button>
           <button class="icon-btn composer-add" id="attach-btn" type="button"
             aria-label="Attach files" title="Attach files -- or drop or paste them into the chat. Text goes with the message; anything else is saved in the workspace and the message names it."><svg class="ic" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
-          <!-- Reply audio: how a finished reply is heard -- Off, Tones, R2 or
+          <!-- Reply audio: how a finished reply is heard -- Off, Tones, Droid or
                Read aloud, one at a time. A setting, so it sits with the other
                settings on the left; its menu is #reply-audio-menu below. -->
           <button class="icon-btn" id="reply-audio-btn" type="button" data-mode="off"
             aria-haspopup="menu" aria-expanded="false" aria-controls="reply-audio-menu"
-            aria-label="Reply audio: off" title="Reply audio: off. Choose a short tone, R2-style chatter or reading the reply aloud."><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span class="lbl"></span><svg class="ic ra-caret" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            aria-label="Reply audio: off" title="Reply audio: off. Choose a short tone, a beeping chatter or reading the reply aloud."><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span class="lbl"></span><svg class="ic ra-caret" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           <span class="composer-spacer"></span>
           <!-- Computer use: the gateway's own screen (computer_use in
                config.json, the same switches as Settings > Tools & sandbox).
@@ -3474,7 +3474,7 @@
         <div id="reply-audio-menu" class="ra-menu" role="menu" aria-label="Reply audio" hidden>
           <button type="button" role="menuitemradio" aria-checked="false" data-mode="off" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span><b>Off</b><small>Nothing plays when a reply finishes</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
           <button type="button" role="menuitemradio" aria-checked="false" data-mode="tones" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-tones"/></svg><span><b>Tones</b><small>A short tone: yes, no, done, failed, needs you</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
-          <button type="button" role="menuitemradio" aria-checked="false" data-mode="r2" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-r2"/></svg><span><b>R2</b><small>The tone, then R2-style chatter from the reply</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="droid" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-droid"/></svg><span><b>Droid</b><small>The tone, then a beeping chatter from the reply</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
           <button type="button" role="menuitemradio" aria-checked="false" data-mode="read" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-read"/></svg><span><b>Read aloud</b><small>Reads out what the reply said last, not its tool calls</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
           <p class="ra-foot">Volume and which events sound: Settings &rsaquo; Voice</p>
         </div>
@@ -4666,7 +4666,7 @@
           <option value="wyoming">A Wyoming server (wyoming-piper and the like)</option>
           <option value="windows">Windows built-in voices (on the PasClaw machine)</option>
           <option value="darian">Darian: a small English voice built into PasClaw (no key, nothing to download)</option>
-          <option value="beeps">Beeps: R2-style sounds that say what a reply means, no words</option>
+          <option value="beeps">Beeps: beeping sounds that say what a reply means, no words</option>
           <option value="off">Off</option>
         </select>
         <div class="ob-note" id="ob-tts-engine-note"></div>
@@ -7128,12 +7128,14 @@ function voiceToggle() {
 }
 
 /* ----- reply sounds -----
-   Like R2-D2's beeps: a short tone that says what a reply means -- yes,
+   Beeps with a meaning: a short tone that says what a reply means -- yes,
    no, done, failed, needs you, warning, a background job finished --
-   without reading it aloud (PasClaw.Sounds makes them). Tones and R2 are
+   without reading it aloud (PasClaw.Sounds makes them). Tones and Droid are
    two of the reply-audio button's modes (below); this browser remembers
-   the choice. "R2" is the tone and then a second of chatter made from the
-   reply's first words.
+   the choice. "Droid" is the tone and then a second of chatter made from
+   the reply's first words. It was called "r2": soundsStyle() is the one
+   place that still reads that name (a stored choice, a setting), and
+   nothing writes it.
 
    Which sound: the gateway decides (POST /v1/sounds/classify), so every
    client gets the same answer -- this page passes what it knows (the turn
@@ -7148,8 +7150,14 @@ const SOUND_SAMPLES = { yes: "Yes, it's done.", no: "No, that file does not exis
 const SOUNDS_KEY = "pasclaw.sounds.v1";
 const SOUNDS_DEFAULT = { style: "tones", volume: 60, on_reply: true, on_ask: true, on_failed: true, on_background: true };
 const sounds = { cfg: null, at: 0, audio: null, url: "", seq: 0 };
+/* a style as it is named now: "tones", "droid" (its older name too), else "" */
+function soundsStyle(v) { return v === "tones" ? "tones" : v === "droid" || v === "r2" ? "droid" : ""; }
 function soundsMode() {
-  try { const v = localStorage.getItem(SOUNDS_KEY); return v === "tones" || v === "r2" ? v : "off"; } catch { return "off"; }
+  try {
+    const v = localStorage.getItem(SOUNDS_KEY), m = soundsStyle(v) || "off";
+    if (v === "r2") localStorage.setItem(SOUNDS_KEY, m);   /* the older name, kept under the new one */
+    return m;
+  } catch { return "off"; }
 }
 /* the "sounds" setting, read again at most every half minute */
 async function soundsSettings() {
@@ -7161,12 +7169,13 @@ async function soundsSettings() {
   return sounds.cfg || SOUNDS_DEFAULT;
 }
 function soundsForget() { sounds.cfg = null; }
-/* play one: the earcon, and for r2 the chatter of `text` */
+/* play one: the earcon, and for droid the chatter of `text` */
 async function soundsPlay(kind, style, text, volume) {
   const preview = volume !== undefined;
   const seq = ++sounds.seq;
-  let q = "?style=" + (style === "r2" ? "r2" : "tones");
-  if (style === "r2" && text) q += "&text=" + encodeURIComponent(String(text).slice(0, 300));
+  style = soundsStyle(style) || "tones";
+  let q = "?style=" + style;
+  if (style === "droid" && text) q += "&text=" + encodeURIComponent(String(text).slice(0, 300));
   let blob;
   try {
     const r = await gwFetch("/v1/sounds/" + encodeURIComponent(kind) + q, { noPrompt: true });
@@ -7199,7 +7208,7 @@ async function soundsCue(kind, event, text) {
   const cfg = await soundsSettings();
   if (gen !== sounds.seq || soundsMode() !== mode || voice.on || voice.starting) return;
   if (cfg[event] === false) return;
-  soundsPlay(kind, mode, mode === "r2" ? text : "");
+  soundsPlay(kind, mode, mode === "droid" ? text : "");
 }
 /* a turn of the open chat finished */
 async function soundsTurnDone(run) {
@@ -7218,24 +7227,24 @@ async function soundsTurnDone(run) {
 }
 
 /* ----- reply audio: one switch for how a finished reply is heard -----
-   Off, Tones, R2 (the reply sounds above) or Read aloud (autoRead): one
+   Off, Tones, Droid (the reply sounds above) or Read aloud (autoRead): one
    at a time, picked from the composer's menu. The two settings it stands
    for keep their own keys, so a choice made before they were one button
    carries over: "pc.autoread" ("1" = Read aloud) and SOUNDS_KEY (off /
-   tones / r2). Both are written every time, so they never disagree; if an
+   tones / droid). Both are written every time, so they never disagree; if an
    older page left both on, Read aloud wins. None of it plays during a
    voice conversation, which reads its replies itself. */
 const REPLY_AUDIO = {
-  off:   { icon: "i-ra-off",   lbl: "",           tip: "Reply audio: off. Choose a short tone, R2-style chatter or reading the reply aloud." },
+  off:   { icon: "i-ra-off",   lbl: "",           tip: "Reply audio: off. Choose a short tone, a beeping chatter or reading the reply aloud." },
   tones: { icon: "i-ra-tones", lbl: "Tones",      tip: "Reply audio: tones -- a short tone when a reply is done: yes, no, done, failed, needs you." },
-  r2:    { icon: "i-ra-r2",    lbl: "R2",         tip: "Reply audio: R2 -- the tone, then R2-style chatter made from the reply's first words." },
+  droid: { icon: "i-ra-droid", lbl: "Droid",      tip: "Reply audio: Droid -- the tone, then a short beeping chatter made from the reply's first words." },
   read:  { icon: "i-ra-read",  lbl: "Read aloud", tip: "Reply audio: read aloud -- when a reply finishes, what it said last is read out, not its tool calls." },
 };
 function replyAudioMode() { return autoRead.on ? "read" : soundsMode(); }
 function replyAudioStore(m) {
   try {
     localStorage.setItem("pc.autoread", m === "read" ? "1" : "0");
-    localStorage.setItem(SOUNDS_KEY, m === "tones" || m === "r2" ? m : "off");
+    localStorage.setItem(SOUNDS_KEY, soundsStyle(m) || "off");
   } catch {}
 }
 function replyAudioPaint() {
@@ -7244,8 +7253,8 @@ function replyAudioPaint() {
   b.dataset.mode = m;
   b.querySelector("use").setAttribute("href", "#" + d.icon);
   b.querySelector(".lbl").textContent = d.lbl;
-  b.setAttribute("aria-label", "Reply audio: " + (m === "read" ? "read aloud" : m === "r2" ? "R2" : m));
-  b.title = d.tip + (m === "tones" || m === "r2" ? " Volume and which events sound: Settings \u203a Voice." : "");
+  b.setAttribute("aria-label", "Reply audio: " + (m === "read" ? "read aloud" : m === "droid" ? "Droid" : m));
+  b.title = d.tip + (m === "tones" || m === "droid" ? " Volume and which events sound: Settings \u203a Voice." : "");
   for (const it of document.querySelectorAll("#reply-audio-menu [role=menuitemradio]"))
     it.setAttribute("aria-checked", it.dataset.mode === m ? "true" : "false");
 }
@@ -7258,7 +7267,7 @@ function replyAudioSet(m) {
   if (was === "read" && m !== "read") speakStop();
   /* leaving a sound mode: one on its way (classify and fetch take a
      moment) or playing does not sound in the new mode */
-  if ((was === "tones" || was === "r2") && m !== was) {
+  if ((was === "tones" || was === "droid") && m !== was) {
     sounds.seq++;
     if (sounds.audio) { try { sounds.audio.pause(); } catch {} }
   }
@@ -10948,7 +10957,7 @@ const SET_SECTIONS = [
       ] },
       { title: "Reading aloud", fields: [
         SET_F("tts.engine", "select", "Voice engine", "What the speak button on a reply uses. Automatic is the Darian voice built into PasClaw: it runs on the PasClaw machine, on any operating system, and sends nothing anywhere. Every other engine speaks only when it is chosen here; with a service such as Replicate, Gemini or OpenAI, the text read aloud is sent to it.", { live: 2, def: "", opts: [
-          ["", "Automatic: the Darian voice built in (nothing sent anywhere)"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["darian", "Darian: a small English voice built into PasClaw (nothing to download, nothing sent)"], ["beeps", "Beeps: R2-style sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
+          ["", "Automatic: the Darian voice built in (nothing sent anywhere)"], ["replicate", "Replicate (MiniMax Speech or Qwen3-TTS)"], ["gemini", "Gemini (the Gemini provider's key)"], ["openai", "OpenAI, or a speech server of your own"], ["sherpa", "Kokoro or Piper (on the PasClaw machine)"], ["wyoming", "A Wyoming server"], ["windows", "Windows built-in voices (on the PasClaw machine)"], ["darian", "Darian: a small English voice built into PasClaw (nothing to download, nothing sent)"], ["beeps", "Beeps: beeping sounds that say what a reply means, no words (nothing to download)"], ["off", "Off"]] }),
         SET_F("tts.replicate_model", "select", "Replicate model", "Which model on Replicate speaks. The voice below is one of that model's.", { live: 2, def: "", opts: [["", "MiniMax Speech 2.8 Turbo"], ["qwen3-tts", "Qwen3-TTS"]] }),
         SET_F("tts.gemini_voice", "text", "Gemini voice", "Such as `Kore`, `Puck` or `Zephyr`; setup's Voice step lists them. Blank uses Kore.", { live: 2, def: "", mono: 1 }),
         SET_F("tts.gemini_model", "text", "Gemini speech model", "Blank uses `gemini-3.8-flash-tts`.", { live: 2, def: "", mono: 1 }),
@@ -10969,8 +10978,8 @@ const SET_SECTIONS = [
         SET_F("tts.voice", "text", "Voice", "A MiniMax voice id such as `Wise_Woman`, `Deep_Voice_Man` or `Calm_Woman`. Blank uses Wise_Woman.", { live: 2, def: "", mono: 1 }),
       ] },
       { title: "Reply sounds", fields: [
-        SET_F("$sounds", "action", "Hear them", "Short R2-style tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.", { action: "sounds" }),
-        SET_F("sounds.style", "select", "Style", "What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply's first words.", { live: 2, def: "tones", opts: [["tones", "Tones"], ["r2", "R2: tones and chatter"]] }),
+        SET_F("$sounds", "action", "Hear them", "Short tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.", { action: "sounds" }),
+        SET_F("sounds.style", "select", "Style", "What the Sounds button turns on first: the tone alone, or the tone and then a second of beeping chatter made from the reply's first words (Droid).", { live: 2, def: "tones", opts: [["tones", "Tones"], ["droid", "Droid: tones and chatter"]] }),
         SET_F("sounds.volume", "num", "Volume", "How loud they play, 0 to 100.", { live: 2, def: 60, min: 0, max: 100, unit: "%" }),
         SET_F("sounds.on_reply", "bool", "When a reply is done", "Yes, no, done, warning or a question, from what the reply says.", { live: 2, def: true }),
         SET_F("sounds.on_ask", "bool", "When PasClaw needs you", "An approval or a question waits, in any chat.", { live: 2, def: true }),
@@ -12037,9 +12046,9 @@ function settingsInit() {
         b.textContent = k === "question" ? "needs you" : k;
         b.title = "Hear the " + k + " sound, in the style chosen below";
         b.addEventListener("click", () => {
-          const style = (getP(st.draft, ["sounds", "style"]) || "tones") === "r2" ? "r2" : "tones";
+          const style = soundsStyle(getP(st.draft, ["sounds", "style"])) || "tones";
           const v = getP(st.draft, ["sounds", "volume"]);
-          soundsPlay(k, style, style === "r2" ? SOUND_SAMPLES[k] : "", typeof v === "number" ? v : undefined);
+          soundsPlay(k, style, style === "droid" ? SOUND_SAMPLES[k] : "", typeof v === "number" ? v : undefined);
         });
         row.append(b);
       }
@@ -18772,7 +18781,7 @@ function obTtsWatch() {
   }, 1500);
 }
 function obVoiceSays(j) {
-  return j.engine === "beeps" ? "beeps (R2-style sounds, no words)"
+  return j.engine === "beeps" ? "beeps (beeping sounds, no words)"
     : j.engine === "darian" ? "the Darian voice built in (" + j.voice + ")"
     : j.engine === "windows" ? "Windows voice " + j.voice
     : j.engine === "sherpa" ? obSherpaVoiceName(j.voice) + ", on the PasClaw machine"
