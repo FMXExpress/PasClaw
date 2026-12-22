@@ -36,6 +36,22 @@ provider directly.
 
 ![pasclaw version on Windows XP SP2, after ver](./screenshots/windows-xp.png)
 
+## Download
+
+Each [release](https://github.com/FMXExpress/PasClaw/releases) after v0.1.7
+has `pasclaw-<version>-winxp-x86.zip`: this build's `pasclaw.exe`, a
+`README.txt` and the licences. The release workflow builds it and runs
+[the XP check](#the-xp-check) on it before uploading; it is not run on an
+XP machine there, so the status above applies to it as it stands.
+
+It holds no DLLs: see [What goes on the XP machine](#what-goes-on-the-xp-machine).
+
+It is not the main Windows download. `PasClaw-<version>-x86-setup.zip` and
+`-x86-portable.zip` are the Delphi build, self-contained, for a newer
+Windows. `pasclaw update` and **Check for updates** install that Delphi
+build, so do not use them on XP: replace `pasclaw.exe` with the one from
+the next `-winxp-x86.zip` instead.
+
 ## Build
 
 On Linux:
@@ -58,12 +74,16 @@ Put these in one folder:
 
 | File | What |
 |---|---|
-| `pasclaw.exe` | from `build/xp/` |
+| `pasclaw.exe` | from the release's `-winxp-x86.zip`, or `build/xp/` |
 | `libeay32.dll`, `ssleay32.dll` | OpenSSL **1.0.2**, 32-bit. Needed for HTTPS. Indy loads these two names; OpenSSL 1.1 and 3.x use other names and are not loaded. 1.0.2u does TLS 1.2. |
 | `sqlite3.dll` | 32-bit. Needed by memory search and facts, the knowledgebase, session search and the database tools; pasclaw names it when it is missing. |
 
 Get DLL builds that themselves run on XP. Many recent binary builds are
-made with toolchains that no longer target it.
+made with toolchains that no longer target it. The release zip ships
+neither: PasClaw has no checked source of XP-capable builds of them. The
+OpenSSL project publishes source only, and 1.0.2 has had no public fixes
+since the end of 2019, so its known flaws stay; sqlite.org publishes a
+precompiled 32-bit `sqlite3.dll` (not tried on XP here).
 
 Then, as anywhere: `pasclaw onboard`, then `pasclaw agent` or
 `pasclaw gateway`.

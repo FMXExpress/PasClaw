@@ -304,7 +304,7 @@ For feature requests, sketch the use case and the smallest API change that would
 
 ## Releasing
 
-Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`.
+Releases follow GitHub Releases convention. The updater (`pasclaw update`) reads the latest release from the GitHub API and installs from the asset for the host platform, by name: `-x64-setup.zip` / `-x86-setup.zip` on Windows, `-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` on Linux. Those are the names `release-artifacts.yml` uploads; renaming them breaks `pasclaw update`. The DOS and Windows XP zips end in `-dos.zip` and `-winxp-x86.zip`, which none of those suffixes match (`make test-updater-versions` checks it): `pasclaw update` never installs them.
 
 Cutting a release (`.github/workflows/release-artifacts.yml` has the same steps in its header):
 
@@ -314,8 +314,10 @@ Cutting a release (`.github/workflows/release-artifacts.yml` has the same steps 
    - `PasClaw-x64.exe`, `PasClaw-x86.exe` -- PasClaw itself;
    - `PasclawStudio-x64.exe`, `PasclawStudio-x86.exe`, `PasclawDesktop-x64.exe`, `PasclawDesktop-x86.exe` -- the native clients;
    - `sk4d-x64.dll`, `sk4d-x86.dll` -- Skia for Studio, copied from the RAD Studio that built it (`$(BDS)\bin64\sk4d.dll` and `$(BDS)\bin\sk4d.dll`). Studio does not start without it, so a Studio exe without its DLL is left out (with a warning) rather than shipped.
-4. Publishing the release runs the workflow. It attaches the zipped installers and portable exes (`PasClaw-<ver>-<arch>-setup.zip`, `PasClaw-<ver>-<arch>-portable.zip`), the client zips (`PasClaw-Studio-<ver>-<arch>-portable.zip`, `PasClaw-Desktop-<ver>-<arch>-portable.zip`) and the Linux tarballs, which CI compiles with FPC, and removes the raw exes and DLLs it packaged. Re-run it from **Actions -> Release artifacts -> Run workflow** with the tag; a re-run takes the exes back out of the zips it made.
-5. If the notes list the client zips, check they are on the release before the next step: **Release notes** does not check that the files it names are there.
+4. Publishing the release runs the workflow. It attaches the zipped installers and portable exes (`PasClaw-<ver>-<arch>-setup.zip`, `PasClaw-<ver>-<arch>-portable.zip`), the client zips (`PasClaw-Studio-<ver>-<arch>-portable.zip`, `PasClaw-Desktop-<ver>-<arch>-portable.zip`) the Linux tarballs, which CI compiles with FPC, and the [DOS and Windows XP zips](#the-dos-and-windows-xp-zips) (`pasclaw-<ver>-dos.zip`, `pasclaw-<ver>-winxp-x86.zip`), which CI cross-builds with FPC and tests first, and removes the raw exes and DLLs it packaged. Re-run it from **Actions -> Release artifacts -> Run workflow** with the tag; a re-run takes the exes back out of the zips it made.
+5. If the notes list the client zips or the DOS and XP zips, check they are on the release before the next step: **Release notes** does not check that the files it names are there. For the Downloads table of the notes, one row each:
+   - `| **MS-DOS (486 or later)** | `pasclaw-<ver>-dos.zip`: `PCLAW.EXE`, the agent on a DOS PC, reaching the model over a serial cable through `pasclaw bridge` on a modern machine |`
+   - `| **Windows XP and later (32-bit)** | `pasclaw-<ver>-winxp-x86.zip`: the Free Pascal build of the full `pasclaw.exe`; bring your own OpenSSL 1.0.2 and SQLite DLLs; HTTPS and the agent are not yet tried on XP |`
 6. Put the notes in `docs/releases/<tag>.md` through a PR, then run **Release notes** (`release-notes.yml`) with the tag.
 
 The client zips are built by `scripts/package-clients.sh VERSION INDIR OUTDIR`, which you can run locally on the same files to see what ships: each holds the exe, what it reads from beside itself (Studio: `sk4d.dll`, `PasclawDark.style`, `PasclawLight.style`; Desktop: `FMXStyles/Retro/`), `WebView2Loader.dll` from Microsoft's `Microsoft.Web.WebView2` NuGet package (pinned by version and sha256 in the script), the licences, a `THIRD-PARTY-NOTICES.txt` and a `README.txt`. The clients are not in the installer and `pasclaw update` does not touch them.
@@ -325,6 +327,37 @@ The client zips are built by `scripts/package-clients.sh VERSION INDIR OUTDIR`, 
 - **Reproducible.** The same inputs and checkout give the same bytes: every entry carries one timestamp (`SOURCE_DATE_EPOCH`, by default the checkout's commit date), in sorted order, with no extra fields.
 - **Re-runs.** A manual run starts from the branch you pick, so the workflow checks out the tag a second time and ships the tag's style books, FMXStyles and licence texts (`PACKAGE_ASSETS_ROOT`); a file the tag is too old to have comes from the workflow's ref, and the log names it. What is attached to the release wins and what is missing comes out of the existing zip: attach only a new `PasclawStudio-<arch>.exe` and it is zipped with the existing zip's `sk4d.dll`; attach only a new `sk4d-<arch>.dll` and it is zipped with the existing zip's exe. With no existing zip, half a Studio pair is left on the release with a warning.
 - **Uploads.** A new zip goes up as `<zip>.uploading` and is renamed once complete, so a failed upload leaves the previous zip in place. Runs for the same tag wait for each other.
+
+### The DOS and Windows XP zips
+
+The `retro` job of `release-artifacts.yml` builds both on `ubuntu-24.04`, one matrix leg each, so a failure of one (a toolchain download, a test) leaves the other and every other asset alone:
+
+| Asset | Holds | Tests that must pass first |
+|---|---|---|
+| `pasclaw-<ver>-dos.zip` | a `PCLAW\` folder with 8.3 names: `PCLAW.EXE`, `CWSDPMI.EXE`, `README.TXT`, `LICENSE.TXT`, `NOTICES.TXT`, `CWSDPMI.DOC`, `COPYING.DJ`, `COPYING.FPC`, `COPYING.LIB`, `COPYING.GPL` | `make test-dos`, `make test-dos-dosbox` (PCLAW.EXE itself in DOSBox-X) |
+| `pasclaw-<ver>-winxp-x86.zip` | `pasclaw.exe` (FPC, i386-win32), `README.txt`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, `licenses\` | `make test-xp` (PE header and imports against XP SP2) |
+
+In the job a test that skips counts as a failure, so a zip is never uploaded untested.
+
+To make them by hand (see [DOS](dos.md#build) and [Windows XP](windows-xp.md#build) for what the toolchain needs):
+
+```sh
+make xp-toolchain                      # once: the cross compiler, the DOS and win32 units, the licence texts
+make get-indy
+make package-retro VERSION=0.2.0       # build/retro/pasclaw-0.2.0-dos.zip and -winxp-x86.zip
+make package-retro RETRO=dos           # one of the two; the version defaults to git describe, less the v
+make test-package-retro                # builds both, packages them, checks the zips; in `make test`
+```
+
+`make package-retro` builds with `make dos` and `make xp` and calls `scripts/package-retro.sh VERSION INDIR OUTDIR`, which the workflow calls too. The script never touches the network.
+
+- **Sources.** The job builds the tag's sources (a second checkout, as for the clients) with the toolchain and packaging scripts of the ref the run starts from. A tag from before `make dos` / `make xp` existed gets a notice and no zip.
+- **Toolchain.** `scripts/setup-dos-toolchain.sh` builds `ppc386` from the runner's `fpc-source` and takes the units from the official FPC 3.2.2 DOS release and win32 installer on `downloads.freepascal.org`, each pinned by sha256 and downloaded with retries. The job caches the result under the script's hash. `fpc` and `lazarus-src` are Ubuntu 24.04's packages; Indy is cloned by `make get-indy`, as for the Linux tarballs.
+- **No DLLs.** The XP build needs OpenSSL 1.0.2 (`libeay32.dll`, `ssleay32.dll`) for HTTPS and `sqlite3.dll` for memory and search. PasClaw has no pinned, hash-checked source of builds of them that run on XP, and the OpenSSL project publishes source only, so the zip ships none and its README says what to get. The packaging script stops if a DLL is in the XP folder.
+- **CWSDPMI.** `PCLAW.EXE` does not run without a DPMI host, so `CWSDPMI.EXE` (release 7, from the FPC DOS release) ships beside it. Its terms allow that without source when it is unmodified and users are told of their right to the source and where it is: the script checks the exe's sha256 against release 7's, ships `CWSDPMI.DOC` (its own documentation, which opens with the terms) byte for byte, and `NOTICES.TXT` gives the notice and the source's address.
+- **Other licences.** The DOS zip also carries `COPYING.DJ` (the DJGPP stub every go32v2 program starts with; it asks that users are told where to get DJGPP, which `NOTICES.TXT` does) and `COPYING.FPC` with the LGPL and GPL texts it and the others refer to, all byte for byte from the FPC release. The XP zip carries the licences of what is compiled into `pasclaw.exe`: Indy (Modified BSD), the FPC run-time library, Darian and the CMU dictionary, and the zpaq port. PasClaw's own texts are written with CR LF; the DOS ones are plain ASCII.
+- **Reproducible zips, not binaries.** The same binaries, checkout and `SOURCE_DATE_EPOCH` give the same zip bytes. Whether two builds give the same `PCLAW.EXE` or `pasclaw.exe` has not been checked.
+- **Uploads.** `gh release upload --clobber`: a re-run replaces the zip.
 
 ## See also
 

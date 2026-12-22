@@ -18,7 +18,11 @@ var
 
 const
   ReleaseAssets =
-    '[{"name":"PasClaw-0.1.6-x64-portable.zip","browser_download_url":"https://x/p64","size":1},' +
+    { The DOS and Windows XP zips come first: no platform's suffix may
+      match either (an XP zip ends in -x86.zip, not -x86-setup.zip). }
+    '[{"name":"pasclaw-0.1.6-dos.zip","browser_download_url":"https://x/dos","size":8},' +
+    ' {"name":"pasclaw-0.1.6-winxp-x86.zip","browser_download_url":"https://x/xp","size":9},' +
+    ' {"name":"PasClaw-0.1.6-x64-portable.zip","browser_download_url":"https://x/p64","size":1},' +
     ' {"name":"PasClaw-0.1.6-x64-setup.exe","browser_download_url":"https://x/e64","size":2},' +
     ' {"name":"PasClaw-0.1.6-x64-setup.zip","browser_download_url":"https://x/s64","size":3,' +
     '  "digest":"sha256:abc"},' +

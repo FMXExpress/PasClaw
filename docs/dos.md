@@ -41,6 +41,18 @@ the full `pasclaw.exe` builds for it. See [Windows XP](./windows-xp.md).
 - **The modern machine**: `pasclaw gateway` with a working provider, and
   `pasclaw bridge` beside it (or anywhere that can reach the gateway).
 
+## Download
+
+Each [release](https://github.com/FMXExpress/PasClaw/releases) after v0.1.7
+has `pasclaw-<version>-dos.zip`: a `PCLAW` folder with `PCLAW.EXE`,
+`CWSDPMI.EXE`, a `README.TXT`, and the licences (`CWSDPMI.DOC`,
+`NOTICES.TXT` and the `COPYING` files). It is built and tested by the
+release workflow, in DOSBox-X too. Copy the folder to the DOS PC. The
+modern side needs PasClaw from the same release page.
+
+CWSDPMI is not part of PasClaw: it is Charles W Sandmann's DPMI host,
+shipped unmodified. `NOTICES.TXT` says where its source is.
+
 ## Build
 
 ```sh
