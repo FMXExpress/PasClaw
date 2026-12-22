@@ -854,6 +854,8 @@ begin
   Cfg.Hooks         := BuildHookArray;
   Cfg.Options       := DefaultChatOptions;
   ApplyPromptCacheConfig(Cfg.Options, FConfig.PromptCache);
+  { this agent's own config, which may never have been a file }
+  Cfg.Options.ThinkingLevel := FConfig.Thinking;
   { Derive ToolsEnabled from the registry we are about to hand to
     RunToolLoop, NOT from FUseTools. EnsureRegistry caches FRegistry
     across calls and only checks FUseTools when the registry is

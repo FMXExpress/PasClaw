@@ -84,6 +84,7 @@ type
     FKeysUntil: TDateTime;
     FBaseURL, FToken, FName: string;
     FLevel: TComputerLevel;
+    FStopping: Boolean;       { Stop is under way: whatever runs ends now }
     FComputerId: string;
     FAskTimeoutMs: Integer;
     procedure Enqueue(const Raw: string);
@@ -341,6 +342,7 @@ type
   public
     Owner: TComputerClient;
     Conv, Run: string;
+    Level: TComputerLevel;    { what this computer offered when the request came }
     function Allow(const Req: TCURequest; const What: string;
       out Asked: Boolean; out Refusal: string): Boolean; override;
     procedure Injecting(On: Boolean); override;
@@ -349,20 +351,34 @@ type
   end;
 
 const
+  OfferGoneSaid = 'Stopped: this computer is no longer offered to PasClaw as it was (its ' +
+                  'PasClaw Studio was closed, or the person there switched "use this ' +
+                  'computer" off or to look only). Nothing more was done.';
   EscEscSaid = 'Stopped: the person at this computer pressed Esc twice to stop the ' +
                'agent. Do not try again in this turn; ask them.';
 
-(* Esc Esc, looked at between the steps of a batch and while a wait runs:
-   the turn gets nothing more from this computer, at once. *)
+(* Looked at between the steps of a batch and while a wait runs. Esc Esc:
+   the turn gets nothing more from this computer, at once. And the offer
+   itself: Studio closing, the switch turned off, or the level changed
+   (Stop, which every one of those goes through) ends what is running
+   before its next step -- an approved batch does not go on pressing keys
+   on a computer that is no longer offered, and closing does not wait a
+   minute for a screen_wait. *)
 function TClientAsker.Stopped(out Why: string): Boolean;
+var
+  Esc, Gone: Boolean;
 begin
   Owner.FLock.Acquire;
   try
-    Result := (Run <> '') and (Owner.FStoppedRun = Run);
+    Esc := (Run <> '') and (Owner.FStoppedRun = Run);
+    Gone := Owner.FStopping or (Owner.FLevel <> Level);
   finally
     Owner.FLock.Release;
   end;
-  if Result then Why := EscEscSaid else Why := '';
+  Result := Esc or Gone;
+  if Esc then Why := EscEscSaid
+  else if Gone then Why := OfferGoneSaid
+  else Why := '';
 end;
 
 function TClientAsker.PersonInputSince(AgoMs: Int64): Boolean;
@@ -497,10 +513,16 @@ var
   Offer: string;
 begin
   Stop;
+  FLock.Acquire;
+  try
+    FStopping := False;
+    FLevel := Level;
+  finally
+    FLock.Release;
+  end;
   FBaseURL := BaseURL;
   FToken := Token;
   FName := Name;
-  FLevel := Level;
   if Level = clOff then
   begin
     FHost.State('Off: PasClaw does not see or use this computer.', False);
@@ -514,6 +536,14 @@ end;
 
 procedure TComputerClient.Stop;
 begin
+  { said first, before anything is waited for: a batch or a wait that is
+    running sees it at its next look (TClientAsker.Stopped) and ends }
+  FLock.Acquire;
+  try
+    FStopping := True;
+  finally
+    FLock.Release;
+  end;
   if FFeed <> nil then
   begin
     TComputerFeed(FFeed).Cancel;
@@ -725,6 +755,7 @@ begin
       Asker.Owner := Self;
       Asker.Conv := Conv;
       Asker.Run := Run;
+      Asker.Level := FLevel;
       { the keyboard counts as the agent's only while keys go out
         (TClientAsker.Injecting), not while the person is asked }
       Body := CUPerformJSON(B, Verb, Tool, Args, Asker,

@@ -35,7 +35,10 @@ Checked:
   - a screen_capture in the same reply as an action that did not run is
     skipped and says so; in the next reply it is taken;
   - capture_after returns the picture in the action's own result;
-  - look only: screen_wait asks and waits at the client, sends nothing.
+  - look only: screen_wait asks and waits at the client, sends nothing;
+  - the mouse-and-keyboard switch turned off while an approved batch runs:
+    the step after it is not done; the client closed while a batch waits
+    for the screen: it closes in under 1.5 s and the next step is not done.
 
 usage: computer_client_e2e.py <pasclaw-binary> <client-binary>
 """
@@ -543,8 +546,77 @@ def main():
             fail("capture_after did not return the action and one picture: " + last[:700], c.out())
         ok("capture_after: the key press and its screenshot in one result")
 
-        # 9. gone, then look only
+        # 8e. the offer taken away while an approved batch runs: the mouse-and-
+        #     keyboard switch turned off mid-batch stops it before its next step
+        c.answer = "once"
+        time.sleep(0.5)
+        n_asks = len(c.asks())
+
+        def after_answer(cl, what, delay=1.0):
+            done0 = sum(1 for l in cl.out().splitlines() if l == "ASKDONE")
+
+            def go():
+                if wait_for(lambda: sum(1 for l in cl.out().splitlines() if l == "ASKDONE") > done0, 15):
+                    time.sleep(delay)
+                    what()
+            threading.Thread(target=go, daemon=True).start()
+
+        after_answer(c, lambda: c.send("look"))
+        r = script(gport, [["screen_do", {"actions": [
+            {"do": "type", "text": "before the switch\n", "window": wid},
+            {"do": "wait_ms", "ms": 2000}, {"do": "wait_ms", "ms": 2000},
+            {"do": "type", "text": "AFTER THE SWITCH\n"}]}]])
+        if "no longer offered" not in r and "went away" not in r:
+            fail("switching control off mid-batch did not stop it: " + r[:900], c.out())
+        # the gateway hears at once that the offer went; what counts is what the
+        # client does afterwards, so give the batch's two pauses time to pass
+        time.sleep(5.0)
+        typed = open(out_txt).read() if os.path.exists(out_txt) else ""
+        if "before the switch" not in typed:
+            fail("the batch's first step did not type before the switch: %r" % typed, c.out())
+        if "AFTER THE SWITCH" in typed:
+            fail("the batch went on typing after control was switched off: %r" % typed)
+        look = ["screen_capture", "screen_read", "screen_wait", "screen_windows"]
+        if not wait_for(lambda: screen_tools(gport) == look, 10):
+            fail("after the switch the offer is not look only: %r" % screen_tools(gport), c.out())
+        ok("control switched off mid-batch: the step after it was not done, and the offer is look only")
+
+        # 8f. Studio closing while an approved batch waits for the screen: the
+        #     wait ends at once, not at its limit, and the step after it is not done
+        c3 = Client(cbin, gport, "kims-other-pc", "act", home, cenv)
+        if not wait_for(lambda: "screen_do" in screen_tools(gport), 10):
+            fail("a second client offering act did not bring screen_do back: %r" % screen_tools(gport), c3.out())
+        c3.answer = "once"
+        script(gport, [["screen_capture", {}]])     # a first look, and its quiet period
+        time.sleep(0.8)
+        t_close = [0.0]
+
+        def close_now():
+            t_close[0] = time.time()
+            c3.p.stdin.close()
+        after_answer(c3, close_now)
+        t0 = time.time()
+        r = script(gport, [["screen_do", {"actions": [
+            {"do": "wait_idle", "until": "change", "timeout_ms": 40000},
+            {"do": "type", "text": "AFTER THE CLOSE\n"}]}]])
+        took = time.time() - t0
+        if not wait_for(lambda: "CLOSED" in c3.out(), 5):
+            fail("the client did not finish closing: " + r[:400], c3.out())
+        if took > 15 or t_close[0] == 0:
+            fail("closing during a 40 s wait took %.1f s to end the call: %s" % (took, r[:400]), c3.out())
+        c3.p.wait(10)
+        closed_in = time.time() - t_close[0]
+        if closed_in > 1.5:
+            fail("the client took %.1f s to close during a wait" % closed_in, c3.out())
+        if "no longer offered" not in r and "went away" not in r:
+            fail("the batch's result does not say the computer went: " + r[:600])
+        if "AFTER THE CLOSE" in open(out_txt).read():
+            fail("the batch went on typing after the client closed: %r" % open(out_txt).read())
+        ok("closing the client during a batch's 40 s wait ended it in %.1f s; the step after it was not done"
+           % closed_in)
         c.close()
+
+        # 9. gone, then look only
         if not wait_for(lambda: screen_tools(gport) == [], 10):
             fail("the tools stayed after the client went: %r" % screen_tools(gport))
         ok("the client gone: no screen_* tool")

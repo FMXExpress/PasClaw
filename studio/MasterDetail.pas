@@ -674,6 +674,15 @@ type
       part's Raw, which builds its turn again, must not jump to the end) }
     FChatKeepScrollY: Single;
     FStreamUpdateSeq: Integer;
+    { What the model is thinking in the round under way (the stream's
+      pasclaw-thinking pieces), for the thinking row's line; '' between
+      turns. QueueLiveThinking sets it from the stream's thread. }
+    FLiveThinking: string;
+    FLiveThinkSeq: Integer;
+    { ExtractSseDeltas took a round's thinking back for another (a retry
+      answered): the stream's thread reads and clears it to redraw the
+      turn's cards. Touched on that thread only. }
+    FThinkingReplaced: Boolean;
     { A tool card's parts (args, result, error): each one's text as it came
       by its key (Copy), the ones shown Raw, and the pictures they hold --
       fetched once each and kept small, or the fetch's state (1 loading,
@@ -1397,6 +1406,7 @@ type
     function ProviderSavedName(const Kind: string): string;
     procedure ProviderSecondarySameModels;
     procedure QueueAssistantUpdate(const Text: string);
+    procedure QueueLiveThinking(const Text: string);
     procedure QueueLogAppend(const Text: string; Gen: Integer);
     procedure LogsStart;
     procedure LogsAccept(const Raw: string; Live: Boolean);
@@ -2951,6 +2961,135 @@ begin
   end;
 end;
 
+const
+  { a tool-events entry that is a round's thinking, not a call }
+  THINK_EVENT = 'thinking';
+
+function AddThinkingEvent(Items: TStrings; const Raw: string;
+  out Thought: string; out Replaced: Boolean): Boolean;
+(* One ": pasclaw-thinking {"round":2,"first":true,"text":"..."}" piece off
+   the chat stream, into the turn's tool events as
+   {"t":"thinking","round":2,"text":"..."}: the pieces of one round are one
+   event, kept where they came among the calls, so the round's thinking is
+   drawn before the cards of the calls it led to. A piece marked first
+   starts its round over: thinking the round already has (its stream broke
+   off, and a retry or a fallback answered) is taken out, and this piece
+   takes its place -- nothing, when it is empty. Thought: that round's
+   thinking so far. Replaced: thinking the round had was taken out. False
+   when Raw is not a piece or changes nothing. *)
+var
+  First: Boolean;
+  I: Integer;
+  Last: TJSONObject;
+  Merged: TJSONObject;
+  Piece: string;
+  Round: Integer;
+  V: TJSONValue;
+  W: TJSONValue;
+
+  function IsRoundThinking(const Item: string): Boolean;
+  var
+    E: TJSONValue;
+    K: TJSONValue;
+  begin
+    Result := False;
+    E := TJSONObject.ParseJSONValue(Item);
+    try
+      if E is TJSONObject then
+      begin
+        K := TJSONObject(E).GetValue('t');
+        Result := (K <> nil) and (K.Value = THINK_EVENT) and
+          (TJSONObject(E).GetValue('round') is TJSONNumber) and
+          (TJSONNumber(TJSONObject(E).GetValue('round')).AsInt = Round);
+      end;
+    finally
+      E.Free;
+    end;
+  end;
+
+begin
+  Result := False;
+  Replaced := False;
+  Thought := '';
+  if Items = nil then
+    Exit;
+  Piece := '';
+  Round := 0;
+  First := False;
+  V := TJSONObject.ParseJSONValue(Raw);
+  try
+    if not (V is TJSONObject) then
+      Exit;
+    W := TJSONObject(V).GetValue('text');
+    if W <> nil then
+      Piece := W.Value;
+    W := TJSONObject(V).GetValue('round');
+    if W is TJSONNumber then
+      Round := TJSONNumber(W).AsInt;
+    First := TJSONObject(V).GetValue('first') is TJSONTrue;
+  finally
+    V.Free;
+  end;
+  if First then
+    for I := Items.Count - 1 downto 0 do
+      if IsRoundThinking(Items[I]) then
+      begin
+        Items.Delete(I);
+        Result := True;
+        Replaced := True;
+      end;
+  if Piece = '' then
+    Exit;
+  Result := True;
+  Thought := Piece;
+  if (not First) and (Items.Count > 0) then
+  begin
+    V := TJSONObject.ParseJSONValue(Items[Items.Count - 1]);
+    try
+      if V is TJSONObject then
+      begin
+        Last := TJSONObject(V);
+        W := Last.GetValue('t');
+        if (W <> nil) and (W.Value = THINK_EVENT) and
+          (Last.GetValue('round') is TJSONNumber) and
+          (TJSONNumber(Last.GetValue('round')).AsInt = Round) then
+        begin
+          W := Last.GetValue('text');
+          if W <> nil then
+            Thought := W.Value + Piece;
+          Items.Delete(Items.Count - 1);
+        end;
+      end;
+    finally
+      V.Free;
+    end;
+  end;
+  Merged := TJSONObject.Create;
+  try
+    Merged.AddPair('t', THINK_EVENT);
+    Merged.AddPair('round', TJSONNumber.Create(Round));
+    Merged.AddPair('text', Thought);
+    Items.Add(Merged.ToJSON);
+  finally
+    Merged.Free;
+  end;
+end;
+
+function ThinkingTail(const Text: string): string;
+{ The end of what is being thought, on one line, for the thinking row. }
+const
+  SHOWN = 96;
+var
+  I: Integer;
+begin
+  Result := Trim(Text);
+  I := LastDelimiter(#10#13, Result);
+  if I > 0 then
+    Result := Trim(Copy(Result, I + 1, MaxInt));
+  if Length(Result) > SHOWN then
+    Result := #$2026 + Copy(Result, Length(Result) - SHOWN + 1, SHOWN);
+end;
+
 procedure PairToolCalls(const ToolJson: string; out Names, ArgTexts: TArray<string>;
   out Closed: TArray<Boolean>);
 (* The calls in a turn's tool side-channel (RawToolDetailsToJson's array of
@@ -2987,7 +3126,8 @@ begin
       V := Event.GetValue('t');
       if V <> nil then
         Kind := V.Value;
-      if Kind = '' then
+      { a round's thinking rides among the events: not a call, not a result }
+      if (Kind = '') or (Kind = THINK_EVENT) then
         Continue;
       Name := '';
       V := Event.GetValue('name');
@@ -39281,6 +39421,7 @@ var
   Root: TJSONValue;
   Saved: TList<string>;
   SavedHere: string;
+  Thinking: string;
   Turn: TChatTurn;
   Turns: TList<TChatTurn>;
   Used: TArray<Boolean>;
@@ -39385,6 +39526,21 @@ begin
           end;
           Turn := Turns[Reply];
           Turn.Text := Turn.Text + JsonAsString(Msg, 'content');
+          { what this round thought (the gateway's record): a thinking
+            event ahead of the round's cards, or after them for the answer }
+          Thinking := JsonAsString(Msg, 'thinking');
+          if Thinking <> '' then
+          begin
+            Card := TJSONObject.Create;
+            try
+              Card.AddPair('t', THINK_EVENT);
+              Card.AddPair('round', TJSONNumber.Create(I));
+              Card.AddPair('text', Thinking);
+              Cards[Reply].Add(Card.ToJSON);
+            finally
+              Card.Free;
+            end;
+          end;
           Calls := nil;
           Value := Msg.GetValue('tool_calls');
           if (Value is TJSONArray) and (TJSONArray(Value).Count > 0) then
@@ -41036,7 +41192,13 @@ var
       pairToolDetails uses, so a batch of two calls of one tool keeps each
       result with its own call). An event of any other shape -- a stored
       transcript's detail carries name, args and result together -- is a
-      card of its own. }
+      card of its own.
+
+      What the model thought before its calls is a card too, ahead of
+      theirs: a "thinking" event off the stream, a stored detail's
+      "thinking", or -- for what it thought before the answer -- the last
+      record, marked "final" (the web UI saves it so). It is headed
+      Thinking, and shows what was thought when tool details are open. }
     var
       ArgsList: TArray<string>;
       Dot: TCircle;
@@ -41056,6 +41218,8 @@ var
       Root: TJSONValue;
       SectionsHeight: Single;
       Target: Integer;
+      Thought: string;      { thinking waiting for the calls it led to }
+      ThoughtHere: string;
 
       { session|turn|card|label: what a part's Raw and Copy go by }
       function PartKey(Card: Integer; const Part: string): string;
@@ -41079,6 +41243,7 @@ var
       end;
 
     begin
+      Thought := '';
       Root := TJSONObject.ParseJSONValue(ToolDetailsValue);
       try
         if not (Root is TJSONArray) then
@@ -41088,10 +41253,23 @@ var
           if not (TJSONArray(Root).Items[I] is TJSONObject) then
             Continue;
           DetailObj := TJSONObject(TJSONArray(Root).Items[I]);
+          Kind := DetailFieldText(DetailObj, ['t']);
+          { a round's thinking: held for the next call's card }
+          if SameText(Kind, THINK_EVENT) or
+            (DetailObj.GetValue('final') is TJSONTrue) then
+          begin
+            ThoughtHere := DetailFieldText(DetailObj, ['text', 'thinking']);
+            if ThoughtHere <> '' then
+            begin
+              if Thought <> '' then
+                Thought := Thought + #10#10;
+              Thought := Thought + ThoughtHere;
+            end;
+            Continue;
+          end;
           ToolName := DetailFieldText(DetailObj, ['name', 'tool', 'call']);
           if ToolName = '' then
             ToolName := 'tool';
-          Kind := DetailFieldText(DetailObj, ['t']);
           if SameText(Kind, 'result') then
           begin
             Target := -1;
@@ -41110,6 +41288,19 @@ var
               Continue;
             end;
           end;
+          { the thinking that led to this call goes ahead of its card }
+          ThoughtHere := DetailFieldText(DetailObj, ['thinking']);
+          if ThoughtHere <> '' then
+          begin
+            if Thought <> '' then
+              Thought := Thought + #10#10;
+            Thought := Thought + ThoughtHere;
+          end;
+          if Thought <> '' then
+          begin
+            AddEntry(THINK_EVENT, '', Thought, '', False);
+            Thought := '';
+          end;
           AddEntry(ToolName,
             DetailFieldText(DetailObj, ['args', 'arguments', 'input']),
             DetailFieldText(DetailObj, ['result', 'output', 'content']),
@@ -41119,6 +41310,9 @@ var
       finally
         Root.Free;
       end;
+      { thinking no call followed: what it thought before the answer }
+      if Thought <> '' then
+        AddEntry(THINK_EVENT, '', Thought, '', False);
 
       for I := 0 to High(Names) do
       begin
@@ -41155,7 +41349,9 @@ var
         Dot.Width := 7;
         Dot.HitTest := False;
         Dot.Stroke.Kind := TBrushKind.None;
-        if (ErrList[I] <> '') and FDarkStyleEnabled then
+        if Names[I] = THINK_EVENT then
+          Dot.Fill.Color := UI_MUTED           { thinking: not a call }
+        else if (ErrList[I] <> '') and FDarkStyleEnabled then
           Dot.Fill.Color := $FFFF7B72          { --danger }
         else if ErrList[I] <> '' then
           Dot.Fill.Color := $FFB82B26
@@ -41167,7 +41363,10 @@ var
         HeaderLabel.Parent := Header;
         HeaderLabel.Align := TAlignLayout.Client;
         HeaderLabel.HitTest := False;
-        HeaderLabel.Text := ToolCallSummary(Names[I], ArgsList[I]);
+        if Names[I] = THINK_EVENT then
+          HeaderLabel.Text := 'Thinking  ' + ThinkingTail(ResultList[I])
+        else
+          HeaderLabel.Text := ToolCallSummary(Names[I], ArgsList[I]);
         HeaderLabel.TextSettings.WordWrap := False;
         HeaderLabel.TextSettings.Trimming := TTextTrimming.Character;
         StyleLabel(HeaderLabel, UI_CHROME_TEXT, TXT_BODY, False);
@@ -41184,6 +41383,12 @@ var
           SectionHost.Parent := Panel;
           SectionHost.Align := TAlignLayout.Client;
           SectionsHeight := 0;
+          if Names[I] = THINK_EVENT then
+            SectionsHeight := SectionsHeight +
+              AddToolDetailSection(SectionHost, 'THINKING', ResultList[I],
+                tpResult, PartKey(I, 'THINKING'))
+          else
+          begin
           SectionsHeight := SectionsHeight +
             AddToolDetailSection(SectionHost, 'ARGS', ArgsList[I], tpArgs,
               PartKey(I, 'ARGS'));
@@ -41193,6 +41398,7 @@ var
           SectionsHeight := SectionsHeight +
             AddToolDetailSection(SectionHost, 'ERROR', ErrList[I], tpError,
               PartKey(I, 'ERROR'));
+          end;
           { header + sections + the panel's own 8/8 vertical padding }
           Panel.Height := Max(44, Header.Height + SectionsHeight + 16);
         end;
@@ -41946,6 +42152,24 @@ begin
     end;
 end;
 
+procedure TMasterDetailForm.QueueLiveThinking(const Text: string);
+{ From the stream's thread, once per piece of thinking: the thinking row's
+  line shows the newest. As QueueAssistantUpdate, an older one finding a
+  newer behind it does nothing. }
+var
+  Seq: Integer;
+begin
+  Seq := AtomicIncrement(FLiveThinkSeq);
+  TThread.Queue(nil,
+    procedure
+    begin
+      if Seq <> FLiveThinkSeq then
+        Exit;
+      FLiveThinking := Text;
+      UpdateThinkingRow;
+    end);
+end;
+
 procedure TMasterDetailForm.QueueAssistantUpdate(const Text: string);
 { From the stream's thread, once per chunk. Chunks can come faster than a
   reply can be drawn, and each carries all the text so far, so only the
@@ -42015,6 +42239,7 @@ begin
   FThinkingTasks.HitTest := False;
   SetControlMargins(FThinkingTasks, 0, GAP_S, 0, 0);
   FThinkingChecklist := '';
+  FLiveThinking := '';
 
   Line := TLayout.Create(FThinkingRow);
   Line.Parent := FThinkingRow;
@@ -42085,6 +42310,10 @@ begin
     FThinkingRow.Height := 34;
   FThinkingLabel.Text := TurnStatusText(Tool,
     Int64(TThread.GetTickCount64 - FTurnStartTick));
+  { what it is thinking right now, while no tool runs: the round's
+    thinking as it streams (QueueLiveThinking) }
+  if (Tool = '') and (FLiveThinking <> '') then
+    FThinkingLabel.Text := FThinkingLabel.Text + '  ' + ThinkingTail(FLiveThinking);
 end;
 
 procedure TMasterDetailForm.RenderThinkingTasks(const Items: TChecklistItems);
@@ -42428,6 +42657,8 @@ var
   Line: string;
   Lines: TArray<string>;
   P: Integer;
+  Replaced: Boolean;
+  Thought: string;
 begin
   Result := '';
   Done := False;
@@ -42456,7 +42687,21 @@ begin
       else if (ToolDetails <> nil) and StartsText(':', Line) and
         StartsText('pasclaw-tool ', Trim(Copy(Line, 2, MaxInt))) then
         ToolDetails.Add(Trim(Copy(Trim(Copy(Line, 2, MaxInt)),
-          Length('pasclaw-tool ') + 1, MaxInt)));
+          Length('pasclaw-tool ') + 1, MaxInt)))
+      { what the model is thinking in this round: kept among the tool
+        events, and shown on the thinking row as it comes }
+      else if (ToolDetails <> nil) and StartsText(':', Line) and
+        StartsText('pasclaw-thinking ', Trim(Copy(Line, 2, MaxInt))) then
+      begin
+        { also when it took the round's thinking back: the line goes blank }
+        if AddThinkingEvent(ToolDetails, Trim(Copy(Trim(Copy(Line, 2,
+          MaxInt)), Length('pasclaw-thinking ') + 1, MaxInt)), Thought,
+          Replaced) then
+          QueueLiveThinking(Thought);
+        { the round's card is drawn again, not just grown }
+        if Replaced then
+          FThinkingReplaced := True;
+      end;
     end;
 
     if DataText = '' then
@@ -44891,9 +45136,10 @@ begin
                   SoundsCue('question', 'on_ask', '');
                 end);
             OldToolCount := StreamToolDetails.Count;
+            FThinkingReplaced := False;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
               StreamToolDetails);
-            if StreamToolDetails.Count <> OldToolCount then
+            if (StreamToolDetails.Count <> OldToolCount) or FThinkingReplaced then
             begin
               ToolJson := RawToolDetailsToJson(StreamToolDetails);
               if ToolJson <> '' then

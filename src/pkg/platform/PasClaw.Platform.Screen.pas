@@ -183,6 +183,16 @@ function ScreenKeyKnown(const Key: string): Boolean;
 { The named keys, for an error message. }
 function ScreenKeyNames: string;
 
+(* A rectangle measured on a screen FromW x FromH, as the same place on
+   that screen measured ToW x ToH. On Windows with display scaling a
+   program that is not DPI-aware is given a smaller, "virtual" screen
+   (1920x1080 at 125% is 1536x864 to it): its pointer, its windows'
+   rectangles and its screenshots are all in that space, while the desktop
+   compositor's window bounds are in real pixels. This brings those into
+   the program's own space. Edges are rounded outwards-in the same way
+   (floor), so a rectangle the whole screen maps onto the whole screen. *)
+function ScreenScaleRect(const R: TScreenRect; FromW, FromH, ToW, ToH: Integer): TScreenRect;
+
 { The width and height in a PNG file's header. False when the file is not
   a PNG. }
 function PngSize(const FileName: string; out W, H: Integer): Boolean;
@@ -284,6 +294,30 @@ begin
     if Result <> '' then Result := Result + ', ';
     Result := Result + NamedKeys[i].Name;
   end;
+end;
+
+function FloorDivScale(V, Mul, Divisor: Integer): Integer;
+var
+  P: Int64;
+begin
+  P := Int64(V) * Mul;
+  if P >= 0 then Result := Integer(P div Divisor)
+  else Result := -Integer((-P + Divisor - 1) div Divisor);
+end;
+
+function ScreenScaleRect(const R: TScreenRect; FromW, FromH, ToW, ToH: Integer): TScreenRect;
+var
+  X2, Y2: Integer;
+begin
+  Result := R;
+  if (FromW <= 0) or (FromH <= 0) or (ToW <= 0) or (ToH <= 0) or
+     ((FromW = ToW) and (FromH = ToH)) then Exit;
+  Result.X := FloorDivScale(R.X, ToW, FromW);
+  Result.Y := FloorDivScale(R.Y, ToH, FromH);
+  X2 := FloorDivScale(R.X + R.W, ToW, FromW);
+  Y2 := FloorDivScale(R.Y + R.H, ToH, FromH);
+  Result.W := X2 - Result.X;
+  Result.H := Y2 - Result.Y;
 end;
 
 { ---- PNG ---- }
@@ -1408,6 +1442,8 @@ function CU_OpenProcess(Access: Cardinal; Inherit: LongBool; Pid: Cardinal): THa
   external 'kernel32.dll' name 'OpenProcess';
 function CU_GetTickCount: Cardinal; stdcall;
   external 'kernel32.dll' name 'GetTickCount';
+function CU_EnumDisplaySettingsW(DeviceName: PWideChar; ModeNum: Cardinal; DevMode: Pointer): LongBool; stdcall;
+  external 'user32.dll' name 'EnumDisplaySettingsW';
 function CU_CoInitializeEx(Reserved: Pointer; CoInit: Cardinal): HRESULT; stdcall;
   external 'ole32.dll' name 'CoInitializeEx';
 procedure CU_CoUninitialize; stdcall;
@@ -1988,14 +2024,47 @@ var
   GQueryTried: Boolean = False;
   GQueryImage: TQueryFullProcessImageNameW = nil;
 
-(* A window's rectangle as it is seen: on Windows 10 and later
-   GetWindowRect includes an invisible border for resizing, which the
-   desktop compositor leaves out. dwmapi.dll is looked for at run time,
-   so the same program still starts where there is none (Windows XP). *)
+(* The primary display in real pixels, whatever this program is told its
+   screen is: the current display mode, which is not scaled for programs
+   that are not DPI-aware. DEVMODEW is read as bytes (dmSize at 68,
+   dmPelsWidth at 172, dmPelsHeight at 176), since the two compilers
+   declare the record differently. False when the mode cannot be read. *)
+function PhysicalScreenSize(out W, H: Integer): Boolean;
+var
+  Mode: array[0..255] of Byte;
+begin
+  W := 0;
+  H := 0;
+  FillChar(Mode, SizeOf(Mode), 0);
+  PWord(@Mode[68])^ := 220;
+  Result := CU_EnumDisplaySettingsW(nil, Cardinal(-1) { ENUM_CURRENT_SETTINGS }, @Mode[0]);
+  if not Result then Exit;
+  W := Integer(PCardinal(@Mode[172])^);
+  H := Integer(PCardinal(@Mode[176])^);
+  Result := (W > 0) and (H > 0);
+end;
+
+(* A window's rectangle as it is seen, in THIS program's coordinates --
+   the ones GetCursorPos, SetCursorPos, GetSystemMetrics and a screenshot
+   use. On Windows 10 and later GetWindowRect includes an invisible border
+   for resizing, which the desktop compositor's bounds leave out; but
+   those bounds are in real pixels, and a program that is not DPI-aware
+   on a scaled display lives on a smaller virtual screen. So they are
+   brought into this program's space (ScreenScaleRect, by the real and
+   the reported size of the primary display), and when the result does
+   not sit inside GetWindowRect's own rectangle -- another display with
+   another scale, a mode that could not be read -- GetWindowRect's is
+   kept: a few pixels of border too many, and in the right space.
+   dwmapi.dll is looked for at run time, so the same program still starts
+   where there is none (Windows XP). *)
 function WinVisibleRect(Wnd: HWND; out R: TRect): Boolean;
 var
   Lib: HMODULE;
+  Outer: TRect;
+  Frame, Own: TScreenRect;
+  PW, PH, LW, LH: Integer;
 begin
+  if not GetWindowRect(Wnd, Outer) then Exit(False);
   if not GDwmTried then
   begin
     GDwmTried := True;
@@ -2003,11 +2072,35 @@ begin
     if Lib <> 0 then
       GDwmGetAttr := TDwmGetWindowAttribute(GetProcAddress(Lib, PAnsiChar('DwmGetWindowAttribute')));
   end;
+  Result := True;
   if Assigned(GDwmGetAttr) and (not IsIconic(Wnd)) and
      (GDwmGetAttr(Wnd, CU_DWMWA_EXTENDED_FRAME_BOUNDS, @R, SizeOf(R)) = 0) and
      (R.Right > R.Left) and (R.Bottom > R.Top) then
-    Exit(True);
-  Result := GetWindowRect(Wnd, R);
+  begin
+    Frame.X := R.Left;
+    Frame.Y := R.Top;
+    Frame.W := R.Right - R.Left;
+    Frame.H := R.Bottom - R.Top;
+    LW := GetSystemMetrics(SM_CXSCREEN);
+    LH := GetSystemMetrics(SM_CYSCREEN);
+    if PhysicalScreenSize(PW, PH) then
+      Own := ScreenScaleRect(Frame, PW, PH, LW, LH)
+    else
+      Own := Frame;
+    { the visible frame is never outside the window's own rectangle (a
+      pixel of rounding allowed) }
+    if (Own.W > 0) and (Own.H > 0) and
+       (Own.X >= Outer.Left - 1) and (Own.Y >= Outer.Top - 1) and
+       (Own.X + Own.W <= Outer.Right + 1) and (Own.Y + Own.H <= Outer.Bottom + 1) then
+    begin
+      R.Left := Own.X;
+      R.Top := Own.Y;
+      R.Right := Own.X + Own.W;
+      R.Bottom := Own.Y + Own.H;
+      Exit;
+    end;
+  end;
+  R := Outer;
 end;
 
 procedure FillWindow(Wnd: HWND; out W: TScreenWindow);

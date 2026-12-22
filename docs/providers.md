@@ -111,6 +111,32 @@ The wait before each try is `provider_retry_backoff_ms` (default `750`, doubling
 
 For embedders the same chain is available code-driven via `Agent.SetProvider(...)`.
 
+## Thinking
+
+`"thinking"` in `config.json` (`default` / `off` / `low` / `medium` / `high`; Settings → Models & providers → Thinking; live) says how hard the model of an agent turn is asked to think. `--thinking LEVEL` on `pasclaw agent` and a `"thinking"` field in one `/v1/chat/completions` request (the web UI's Parameters panel) override it for that run or turn.
+
+**`default` sends nothing.** The request is byte for byte what it was before the setting, and the provider's own default applies (`src/tests/thinking_tests.pas` holds every provider's default-level body against what the previous release sent). Every other level is mapped per provider and per model, and **a model the provider unit does not know gets nothing** rather than a parameter it might refuse:
+
+| Provider | `low` / `medium` / `high` | `off` |
+|---|---|---|
+| Anthropic, 3.7 and 4.0–4.5 models | `thinking: {type: "enabled", budget_tokens: 2048 / 8192 / 16384}`; `max_tokens` is raised so the budget fits under it; no `temperature`; on the 4.x models with tools, the `anthropic-beta: interleaved-thinking-2025-05-14` header so the model thinks between tool calls | `thinking: {type: "disabled"}` |
+| Anthropic, 4.6 and later (and the Fable and Mythos models) | `thinking: {type: "adaptive", display: "summarized"}` (no `display` on 4.6) with `output_config: {effort: <level>}`; thinking between tool calls needs no header there | `thinking: {type: "disabled"}` where the model takes it (Opus 4.6–4.8 and 5, Sonnet 4.6 and 5, Haiku 5.5); elsewhere, where thinking cannot be turned off, `output_config: {effort: "low"}` |
+| OpenAI-compatible (Chat Completions) | `reasoning_effort: <level>` for the o-series (not `o1-mini` / `o1-preview`), `gpt-5` and later (not the `-chat` models), `gpt-oss`, `gemini-2.5` / `gemini-3` through an OpenAI-compatible route and `grok-3-mini` (`low` / `high` only); any model on OpenRouter | the least the model takes: `none` (`gpt-5.1` and later, `gemini-2.5-flash`), `minimal` (`gpt-5`), else `low`; nothing on OpenRouter |
+| Gemini | `generationConfig.thinkingConfig`: `thinkingBudget` `2048` / `8192` / `24576` on 2.5, `thinkingLevel` on 3 and later (`medium` is `high` on `gemini-3-pro`), both with `includeThoughts: true` | `thinkingBudget: 0` on 2.5 Flash, `128` on 2.5 Pro; `thinkingLevel: "minimal"` on 3 Flash, `"low"` on 3 Pro |
+| Relay | `options.thinking_level` in the envelope; the worker's own provider maps it | the same |
+
+A forced tool call (`tool_choice` `required` or a tool's name) goes without thinking on Anthropic: the API refuses the pair.
+
+**A refusal does not break the turn.** A `400` that names what the level added is asked again once without it, and the answer is remembered for that endpoint and model until the process ends: Anthropic steps down from the beta header (kept thinking) to no thinking at all; an OpenAI-compatible server that does not know `reasoning_effort`, and a Gemini model that refuses `thinkingConfig`, get the request without the field from then on.
+
+**Thinking blocks go back with the tool results.** With thinking on, Anthropic wants the `thinking` and `redacted_thinking` blocks that came before a `tool_use` returned unmodified, signatures included, in that assistant turn. Each tool round keeps them as an opaque blob beside its message (the same way Gemini's `thoughtSignature` rides on a tool call) and the Anthropic builder puts them back ahead of the turn's text and `tool_use` blocks. Only the turn in progress hands blocks back: earlier turns' are left out, oldest first, which the API allows, because PasClaw does not resend earlier history the way it was first sent. On the adaptive models, whose API checks that a block returns in the conversation that made it, the blocks go with `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` and the `thinking-binding-controls-2026-08-01` beta header, so a block that no longer fits (the system prompt gained its progress notes, the history was compacted) is dropped by the API instead of failing the request. On a budget model a tool round whose blocks are gone (a fallback provider answered it, the level changed mid-turn, compaction rewrote the turn) makes the rest of that turn go without thinking rather than send a turn the API would refuse. The blob is kept in the session file only for the turn in progress, never in the transcript log or an export, and never reaches a reader of `/v1/sessions`.
+
+**What the model thought is shown and kept.** Thinking a response carries (Anthropic `thinking` blocks, a compatible server's `reasoning_content` or `reasoning`, Gemini's thought summaries) is never part of the reply: it is not in the content, not sent back to a model as text, not read aloud and not copied with the reply. It is streamed to the chat per round and stored, capped at 12 KB per round, with the round's message, so the web UI and Studio show a Thinking block before the tool calls it led to and before the answer, also after a reload ([Gateway → thinking](./gateway.md#thinking-between-tool-calls)). A model that returns no thinking shows none; nothing is added to the prompt to make it narrate.
+
+Thinking is billed as output. Anthropic and OpenAI report it inside their output counts; Gemini reports `thoughtsTokenCount` apart from `candidatesTokenCount`, and both are now counted as output tokens.
+
+The OpenAI provider speaks Chat Completions only, not the Responses API, so there are no reasoning items to carry between rounds.
+
 ## Prompt caching
 
 On by default for Anthropic and OpenAI. The Anthropic request builder emits `cache_control: { type: "ephemeral" }` on the system prompt and the trailing `tools[]` entry (uses 2 of the 4-breakpoint budget). OpenAI gets `prompt_cache_key` anchored to the persistent session id so each conversation routes to its own cache bucket.

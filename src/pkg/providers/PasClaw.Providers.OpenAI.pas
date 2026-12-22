@@ -92,6 +92,35 @@ function BuildOAIRequest(const Messages: array of TMessage;
                          const ServerTools: TOpenAIServerTools): string;
 procedure ParseOAIResponse(const Body: string; var Resp: TLLMResponse);
 
+(* BuildOAIRequest for a named provider entry, with the thinking level
+   (TChatOptions.ThinkingLevel) sent as `reasoning_effort` where
+   OpenAIReasoningEffort has a value for that provider and model.
+   AllowEffort False leaves it out whatever the level: the retry after a
+   server refused the field. With an empty level the body is exactly
+   BuildOAIRequest's. *)
+function BuildOAIRequestFor(const Messages: array of TMessage;
+                            const Tools:    array of TToolDefinition;
+                            const Model:    string;
+                            const Options:  TChatOptions;
+                            const ServerTools: TOpenAIServerTools;
+                            const ProviderName: string;
+                            AllowEffort: Boolean): string;
+
+(* The `reasoning_effort` a thinking level becomes for this provider entry
+   and model, or '' to send nothing -- which is the answer for every model
+   not known to take the field, since a server that does not know it
+   refuses the whole request:
+     the o-series (not o1-mini / o1-preview), gpt-5 and later (not the
+       -chat models), gpt-oss, gemini-2.5 and gemini-3 through an
+       OpenAI-compatible route, grok-3-mini; any model on OpenRouter,
+       which drops the field for a model that does not reason.
+   "off" is the least the model takes: "none" (gpt-5.1 and later,
+   gemini-2.5-flash), "minimal" (gpt-5), else "low"; nothing on OpenRouter. *)
+function OpenAIReasoningEffort(const ProviderName, Model, Level: string): string;
+
+{ A 400's body names reasoning_effort as what it will not take. Pure. }
+function RefusesReasoningEffort(Status: Integer; const Body: string): Boolean;
+
 (* A whole Chat Completions SSE stream, as text, read the way ChatStream
    reads it as it arrives: text pieces to OnChunk, the rest put together
    into one response. Failed is the message of an error the server sent
@@ -102,6 +131,7 @@ function ParseOAIStream(const SSE: string; OnChunk: TStreamCallback;
 implementation
 
 uses
+  SyncObjs,                      { TCriticalSection -- who refused reasoning_effort }
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.ToolImage,   { a screenshot a tool returned, as an image_url }
@@ -171,16 +201,117 @@ function TOpenAIProvider.SupportsThinking: Boolean;   begin Result := False; end
 function TOpenAIProvider.SupportsNativeSearch: Boolean; begin Result := False; end;
 function TOpenAIProvider.SupportsStreaming: Boolean;  begin Result := True; end;
 
+function OpenAIReasoningEffort(const ProviderName, Model, Level: string): string;
+var
+  M, L, P: string;
+  i: Integer;
+
+  function Starts(const Prefix: string): Boolean;
+  begin
+    Result := Copy(M, 1, Length(Prefix)) = Prefix;
+  end;
+
+begin
+  Result := '';
+  L := NormalizeThinkingLevel(Level);
+  if L = '' then Exit;
+  P := LowerCase(Trim(ProviderName));
+  M := LowerCase(Trim(Model));
+  { "openai/gpt-5", "models/gemini-2.5-pro": the name after the last slash }
+  for i := Length(M) downto 1 do
+    if M[i] = '/' then
+    begin
+      M := Copy(M, i + 1, MaxInt);
+      Break;
+    end;
+  if (Starts('o1') or Starts('o3') or Starts('o4')) and
+     ((Length(M) = 2) or (M[3] = '-')) then
+  begin
+    if Starts('o1-mini') or Starts('o1-preview') then Exit;
+    if L = 'off' then Result := 'low' else Result := L;
+  end
+  else if Starts('gpt-5') and (Pos('-chat', M) = 0) then
+  begin
+    if L <> 'off' then Result := L
+    else if (Length(M) > 6) and (M[6] = '.') then Result := 'none'
+    else if (Length(M) = 5) or (M[6] = '-') then Result := 'minimal'
+    else Result := 'low';
+  end
+  else if Starts('gpt-oss') then
+  begin
+    if L = 'off' then Result := 'low' else Result := L;
+  end
+  else if Starts('gemini-2.5') or Starts('gemini-3') then
+  begin
+    if L <> 'off' then Result := L
+    else if Starts('gemini-2.5-flash') then Result := 'none'
+    else Result := 'low';
+  end
+  else if Starts('grok-3-mini') then
+  begin
+    if (L = 'off') or (L = 'low') then Result := 'low' else Result := 'high';
+  end
+  else if (P = 'openrouter') and (L <> 'off') then
+    Result := L;
+end;
+
+function RefusesReasoningEffort(Status: Integer; const Body: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Body);
+  Result := ((Status = 400) or (Status = 422)) and
+            ((Pos('reasoning_effort', L) > 0) or (Pos('reasoning effort', L) > 0));
+end;
+
+var
+  (* The servers and models that refused reasoning_effort, for the life of
+     the process: "<base>|<model>". The next request to one goes without. *)
+  GNoEffort: TStringList = nil;
+  GNoEffortLock: TCriticalSection = nil;
+
+function EffortRefused(const Key: string): Boolean;
+begin
+  GNoEffortLock.Enter;
+  try
+    Result := GNoEffort.IndexOf(Key) >= 0;
+  finally
+    GNoEffortLock.Leave;
+  end;
+end;
+
+procedure NoteEffortRefused(const Key: string);
+begin
+  GNoEffortLock.Enter;
+  try
+    if GNoEffort.IndexOf(Key) < 0 then GNoEffort.Add(Key);
+  finally
+    GNoEffortLock.Leave;
+  end;
+end;
+
 function BuildOAIRequest(const Messages: array of TMessage;
                          const Tools:    array of TToolDefinition;
                          const Model:    string;
                          const Options:  TChatOptions;
                          const ServerTools: TOpenAIServerTools): string;
+begin
+  Result := BuildOAIRequestFor(Messages, Tools, Model, Options, ServerTools,
+                               'openai', True);
+end;
+
+function BuildOAIRequestFor(const Messages: array of TMessage;
+                            const Tools:    array of TToolDefinition;
+                            const Model:    string;
+                            const Options:  TChatOptions;
+                            const ServerTools: TOpenAIServerTools;
+                            const ProviderName: string;
+                            AllowEffort: Boolean): string;
 var
   Root, M, ToolObj, FObj, TCObj, TCFnObj, EmptyParams, WSO: TJsonObject;
   MsgArr, ToolArr, TCArr: TJsonArray;
   i, j: Integer;
-  Sys: string;
+  Sys, Effort: string;
   ToolImages: TToolImageArray;
   PendingImages: array of Integer;
 
@@ -245,6 +376,12 @@ begin
       hash bucketing -- slightly less stable but still functional. }
     if Options.CacheEnabled and (Options.CacheKey <> '') then
       Root.PutStr('prompt_cache_key', Options.CacheKey);
+    { The thinking level, for a model known to take it. Nothing with the
+      default level, and nothing for a model that is not known. }
+    Effort := '';
+    if AllowEffort then
+      Effort := OpenAIReasoningEffort(ProviderName, Model, Options.ThinkingLevel);
+    if Effort <> '' then Root.PutStr('reasoning_effort', Effort);
 
     (* Server-side web search. Empty object is the documented
        "enable with defaults" form; the user_location refinement and
@@ -378,6 +515,7 @@ var
   TC: TToolCall;
 begin
   Resp.Content := '';
+  Resp.Thinking := '';
   SetLength(Resp.ToolCalls, 0);
   { Every counter, not only the ones this body happens to carry: a reply
     with no `usage`, or one without prompt_tokens_details, must read as
@@ -401,6 +539,11 @@ begin
           if Msg <> nil then
           try
             Resp.Content := Msg.GetStr('content', '');
+            { What a reasoning model thought, where the server says:
+              reasoning_content (DeepSeek, vLLM) or reasoning (OpenRouter).
+              For a reader, never the reply, and never sent back. }
+            Resp.Thinking := Msg.GetStr('reasoning_content', '');
+            if Resp.Thinking = '' then Resp.Thinking := Msg.GetStr('reasoning', '');
             TCArr := Msg.ChildArray('tool_calls');
             if TCArr <> nil then
             try
@@ -470,9 +613,11 @@ function TOpenAIProvider.Chat(const Messages: array of TMessage;
                               const Model:    string;
                               const Options:  TChatOptions): TLLMResponse;
 var
-  Body, URL, UseModel: string;
+  Body, URL, UseModel, EffortKey: string;
   Resp: THTTPResult;
   Headers: TArray<THeaderPair>;
+  ServerTools: TOpenAIServerTools;
+  SentEffort: Boolean;
 begin
   (* A function's record result is not cleared for it: the plain fields
      (the token counters, the status) hold whatever the caller's memory
@@ -486,9 +631,14 @@ begin
   { A caller can force server tools off for one call (the reranker sets this so
     a rank-these-docs prompt never triggers provider-side web search). }
   if Options.DisableServerTools then
-    Body := BuildOAIRequest(Messages, Tools, UseModel, Options, NoOpenAIServerTools)
+    ServerTools := NoOpenAIServerTools
   else
-    Body := BuildOAIRequest(Messages, Tools, UseModel, Options, FServerTools);
+    ServerTools := FServerTools;
+  EffortKey := FAPIBase + '|' + UseModel;
+  SentEffort := (not EffortRefused(EffortKey)) and
+                (OpenAIReasoningEffort(FDisplayName, UseModel, Options.ThinkingLevel) <> '');
+  Body := BuildOAIRequestFor(Messages, Tools, UseModel, Options, ServerTools,
+                             FDisplayName, SentEffort);
 
   Headers := BuildAuthHeaders;
 
@@ -501,6 +651,18 @@ begin
     scenarios without affecting the happy path -- the read returns
     as soon as the body lands; the timeout is a ceiling, not a wait. }
   Resp := PostJSON(URL, Body, Headers, 600);
+  (* A server that does not know reasoning_effort refuses the request and
+     names the field. Ask once more without it, and leave it out for this
+     server and model from now on. *)
+  if SentEffort and RefusesReasoningEffort(Resp.StatusCode, Resp.Body) then
+  begin
+    LogWarn('%s: %s refused reasoning_effort (%d) -- sending without it from now on',
+            [FDisplayName, UseModel, Resp.StatusCode]);
+    NoteEffortRefused(EffortKey);
+    Body := BuildOAIRequestFor(Messages, Tools, UseModel, Options, ServerTools,
+                               FDisplayName, False);
+    Resp := PostJSON(URL, Body, Headers, 600);
+  end;
 
   Result.StatusCode := Resp.StatusCode;
   if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
@@ -579,6 +741,7 @@ begin
               (OpenRouter): passed on as thinking, not part of the reply. }
             Text := Delta.GetStr('reasoning_content', '');
             if Text = '' then Text := Delta.GetStr('reasoning', '');
+            if Text <> '' then Resp.Thinking := Resp.Thinking + Text;
             if (Text <> '') and Assigned(OnChunk) then
             begin
               C := Default(TStreamChunk);
@@ -708,30 +871,44 @@ function TOpenAIProvider.ChatStream(const Messages: array of TMessage;
                                     const Options:  TChatOptions;
                                     OnChunk: TStreamCallback): TLLMResponse;
 var
-  Body, URL, UseModel, ErrMsg, Raw: string;
-  Root, SO: TJsonObject;
+  Body, URL, UseModel, ErrMsg, Raw, EffortKey: string;
   Acc: TOAIStreamAcc;
   Status, Events, i: Integer;
   C: TStreamChunk;
+  ServerTools: TOpenAIServerTools;
+  SentEffort: Boolean;
+
+  { The same request Chat sends, streamed, with the token counts on the
+    last chunk so a streamed turn reports usage as a plain one does. }
+  function StreamBody(AllowEffort: Boolean): string;
+  var
+    Root, SO: TJsonObject;
+  begin
+    Result := BuildOAIRequestFor(Messages, Tools, UseModel, Options, ServerTools,
+                                 FDisplayName, AllowEffort);
+    Root := TJsonObject.Parse(Result);
+    try
+      Root.PutBool('stream', True);
+      SO := TJsonObject.Create;
+      SO.PutBool('include_usage', True);
+      Root.PutObject('stream_options', SO);
+      Result := Root.ToJSON;
+    finally
+      Root.Free;
+    end;
+  end;
+
 begin
   if Model <> '' then UseModel := Model else UseModel := FDefaultModel;
   URL := FAPIBase + FChatPath;
   if Options.DisableServerTools then
-    Body := BuildOAIRequest(Messages, Tools, UseModel, Options, NoOpenAIServerTools)
+    ServerTools := NoOpenAIServerTools
   else
-    Body := BuildOAIRequest(Messages, Tools, UseModel, Options, FServerTools);
-  { The same request Chat sends, streamed, with the token counts on the
-    last chunk so a streamed turn reports usage as a plain one does. }
-  Root := TJsonObject.Parse(Body);
-  try
-    Root.PutBool('stream', True);
-    SO := TJsonObject.Create;
-    SO.PutBool('include_usage', True);
-    Root.PutObject('stream_options', SO);
-    Body := Root.ToJSON;
-  finally
-    Root.Free;
-  end;
+    ServerTools := FServerTools;
+  EffortKey := FAPIBase + '|' + UseModel;
+  SentEffort := (not EffortRefused(EffortKey)) and
+                (OpenAIReasoningEffort(FDisplayName, UseModel, Options.ThinkingLevel) <> '');
+  Body := StreamBody(SentEffort);
 
   Acc := TOAIStreamAcc.Create;
   try
@@ -742,6 +919,18 @@ begin
     { Same 600 s ceiling as Chat: it bounds each read, and a stream that
       is producing tokens never waits that long between them. }
     PostSSE(URL, Body, BuildAuthHeaders, 600, Acc.OnEvent, Status, ErrMsg, Raw, Events);
+    { As Chat: refused over reasoning_effort, asked again without it. }
+    if SentEffort and RefusesReasoningEffort(Status, ErrMsg + ' ' + Raw) then
+    begin
+      LogWarn('%s: %s refused reasoning_effort (%d) -- sending without it from now on',
+              [FDisplayName, UseModel, Status]);
+      NoteEffortRefused(EffortKey);
+      Body := StreamBody(False);
+      Acc.Resp := Default(TLLMResponse);
+      Acc.Failed := '';
+      Acc.Done := False;
+      PostSSE(URL, Body, BuildAuthHeaders, 600, Acc.OnEvent, Status, ErrMsg, Raw, Events);
+    end;
     Result := Acc.Resp;
     Result.StatusCode := Status;
     if (Status < 200) or (Status >= 300) then
@@ -814,5 +1003,13 @@ begin
     Acc.Free;
   end;
 end;
+
+initialization
+  GNoEffortLock := TCriticalSection.Create;
+  GNoEffort := TStringList.Create;
+
+finalization
+  GNoEffort.Free;
+  GNoEffortLock.Free;
 
 end.

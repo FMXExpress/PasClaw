@@ -531,6 +531,30 @@
     border-radius:8px;padding:.55rem .8rem;font-family:var(--mono);font-size:12.5px;line-height:1.5}
   .toolcall{color:var(--text);font-weight:600}
   .toolresult{color:var(--text-3);padding-left:1.2rem}
+  /* What the model thought before a tool call or before its answer: a
+     quiet collapsed block ahead of the cards it led to (thinkCard() in the
+     script). Never part of the reply. Hidden by the Thinking toolbar
+     button (body.hide-thinking). */
+  .think-card{margin:.5rem 0;border:1px dashed var(--border-strong);border-radius:8px;
+    background:transparent;overflow:hidden;white-space:normal}
+  .think-card>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:.45rem;
+    padding:.3rem .65rem;font:500 12.5px/1.45 var(--sans);color:var(--text-3)}
+  .think-card>summary:hover{background:var(--surface-2);color:var(--text)}
+  .think-card>summary::-webkit-details-marker{display:none}
+  .think-card>summary::before{content:"";flex:none;width:.4rem;height:.4rem;margin:0 .2rem 0 .1rem;
+    border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;
+    transform:rotate(-45deg);opacity:.75;transition:transform .12s}
+  .think-card[open]>summary::before{transform:rotate(45deg)}
+  .think-card>summary:focus-visible{outline-offset:-2px}
+  .think-card .th-title{flex:none;font-weight:600}
+  .think-card .th-peek{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-weight:400;font-style:italic}
+  .think-card[open] .th-peek{display:none}
+  .think-card.live .th-title::after{content:"\2026"}
+  .think-card .th-body{padding:.45rem .75rem .55rem;border-top:1px dashed var(--border-strong);
+    font:400 12.5px/1.55 var(--sans);color:var(--text-2,var(--text-3));white-space:pre-wrap;
+    overflow-wrap:anywhere;max-height:26rem;overflow:auto}
+  body.hide-thinking .think-card{display:none}
   /* Collapsible tool-call card: the call is the summary line, the full
      arguments and result the body. Built by toolCard() in the script. */
   .tool-card{margin:.5rem 0;border:1px solid var(--border);border-radius:8px;
@@ -3255,6 +3279,7 @@
   <symbol id="i-sidebar" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.5 5h4.75M10.75 5h2.75M2.5 11h2.25M8.25 11h5.25"/><circle cx="9" cy="5" r="1.75"/><circle cx="6.5" cy="11" r="1.75"/></symbol>
   <symbol id="i-context" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25V8h5.75"/></symbol>
+  <symbol id="i-think" viewBox="0 0 16 16"><path d="M3 7.25a4.25 4.25 0 0 1 4.25-4.25h1.5a4.25 4.25 0 0 1 1.1 8.36L7.5 13.25v-1.75h-.25A4.25 4.25 0 0 1 3 7.25z"/><path d="M6.25 7.25h.01M8 7.25h.01M9.75 7.25h.01"/></symbol>
   <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.75 4.5h7.75M5.75 8h7.75M5.75 11.5h7.75M2.6 4.5h.01M2.6 8h.01M2.6 11.5h.01"/></symbol>
   <symbol id="i-undo" viewBox="0 0 16 16"><path d="M6 3.5 3 6.5l3 3"/><path d="M3 6.5h6.25a3.25 3.25 0 0 1 0 6.5H7"/></symbol>
   <symbol id="i-redo" viewBox="0 0 16 16"><path d="m10 3.5 3 3-3 3"/><path d="M13 6.5H6.75a3.25 3.25 0 0 0 0 6.5H9"/></symbol>
@@ -3369,6 +3394,7 @@
         <button class="icon-btn" id="ctx-toggle" type="button"
           title="Context: what the next turn puts in front of the model (estimated)"><svg class="ic" aria-hidden="true"><use href="#i-context"/></svg><span class="ctx-btn-n">Context</span></button>
         <button class="icon-btn" id="tools-toggle" title="Expand or collapse tool-call details (full args + results) in the transcript"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Tool details</span></button>
+        <button class="icon-btn" id="think-toggle" aria-label="Show thinking" title="Show thinking: what the model thought before each tool call and before its answer, as collapsed blocks in the transcript"><svg class="ic" aria-hidden="true"><use href="#i-think"/></svg></button>
         <span id="params-summary" class="params-summary"></span>
         <span id="sandbox-chip" class="sandbox-chip" style="margin-left:auto" hidden></span>
         <button class="icon-btn" id="chat-undo" aria-label="Undo file edits" title="Undo the last turn's file edits (checkpoints)"><svg class="ic" aria-hidden="true"><use href="#i-undo"/></svg></button>
@@ -3575,6 +3601,18 @@
                   <input id="p-maxtok" type="number" min="1" step="1" placeholder="default">
                 </label>
                 <button class="icon-btn" id="p-reset" title="Clear all per-chat parameters">Reset</button>
+              </div>
+              <div class="pf-row">
+                <label class="pf" title="How hard the model thinks in this chat, over the Settings value. Higher levels reason before and between tool calls and cost more tokens and time.">Thinking
+                  <select id="p-think">
+                    <option value="">As in Settings</option>
+                    <option value="default">Default: the provider decides</option>
+                    <option value="off">Off</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                  </select>
+                </label>
               </div>
             </div>
           </div>
@@ -6185,19 +6223,33 @@ function turnsFromRecord(msgs, td) {
   const callLines = s => String(s).split(/\r\n?|\n|\u2028|\u2029/)
     .filter(ln => ln.replace(/^\s+/, "").startsWith("⏺")).length;
   let flat = 0, reply = null;
+  /* What the model thought (a message's `thinking`, or a plain turn's
+     saved `final` record) waits here until the calls it led to, and what
+     no call follows is the thinking before the answer: one `final`
+     record after the reply's last card record. */
+  const addThink = (r, t) => { if (t) r.think = (r.think ? r.think + "\n\n" : "") + t; };
+  const closeReply = r => {
+    if (r && r.think) { r.tools.push({ final: true, thinking: r.think }); }
+    if (r) delete r.think;
+  };
   msgs.forEach((m, i) => {
     /* Tool turns are drawn through their calls; system turns not at all. */
     if (!m || (m.role !== "user" && m.role !== "assistant")) return;
     const saved = blob ? blob[byMessage ? i : flat] : null;
     flat++;
-    if (m.role === "user") { reply = null; out.push({ role: "u", text: m.content || "" }); return; }
+    if (m.role === "user") { closeReply(reply); reply = null; out.push({ role: "u", text: m.content || "" }); return; }
     if (!reply) { reply = { role: "a", text: "", tools: [] }; out.push(reply); }
     const said = m.content || "", calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
     /* Cards already written into the text (a plain turn) take the blob's
        bodies, one per card, so the cards after them stay aligned. */
     const own = !calls.length && Array.isArray(saved) ? saved : [];
-    for (let k = 0, n = callLines(said); k < n; k++) reply.tools.push(own[k] || null);
+    const plainCards = callLines(said);
+    for (let k = 0; k < plainCards; k++) reply.tools.push(own[k] && !own[k].final ? own[k] : null);
     reply.text += said;
+    /* The gateway's record says what this round thought; a plain turn
+       this page saved keeps its answer's thinking in its `final` record. */
+    if (m.thinking) addThink(reply, String(m.thinking));
+    else if (!calls.length) { const fin = own.find(d => d && d.final); if (fin) addThink(reply, fin.thinking); }
     if (!calls.length) return;
     /* A batch's results are the tool turns right after it. Matched there
        and nowhere else, each used once: an id need not be unique in the
@@ -6219,6 +6271,7 @@ function turnsFromRecord(msgs, td) {
     for (const c of calls) {
       const r = resultFor(c);
       const detail = { name: c.name || "", args: c.args || "" };
+      if (reply.think) { detail.thinking = reply.think; delete reply.think; }
       if (r) {
         const body = r.content || "";
         if (body.startsWith("ERROR: ")) detail.err = body.slice(7); else detail.result = body;
@@ -6227,6 +6280,7 @@ function turnsFromRecord(msgs, td) {
       reply.text += (r && r.line ? r.line : "  ⎿ " + (r ? "(result)" : "(no result)")) + "\n";
     }
   });
+  closeReply(reply);
   for (const t of out) if (t.tools && !t.tools.some(Boolean)) delete t.tools;
   /* A reply with nothing in it (a turn stopped before any word or call). */
   return out.filter(t => t.role !== "a" || t.text.trim() || t.tools);
@@ -7766,14 +7820,22 @@ function paintRun(run) {
      there's nothing to draw until some content has arrived -- but a tool
      may already be running, and the status line says so. */
   if (!bub) return;
-  if (!run.text) { paintRunTasks(run); paintRunStatus(run); return; }
+  /* ...or some thinking has: it is drawn while it arrives, before any text. */
+  if (!run.text && !runHasThinking(run)) {
+    /* thinking that was drawn and has been taken back (a retry answered
+       the round without any) leaves with it */
+    bub.querySelectorAll(":scope > details.think-card").forEach(d => d.remove());
+    paintRunTasks(run); paintRunStatus(run); return;
+  }
   const stick = logNearBottom();
-  const openIdx = new Set();
+  const openIdx = new Set(), thinkOpen = new Set();
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (d.open) openIdx.add(i); });
+  bub.querySelectorAll("details.think-card").forEach((d, i) => { if (d.open) thinkOpen.add(i); });
   const tvState = tvSaveState(bub);   /* Raw and folds inside the cards */
   bub.classList.add("md");
-  bub.innerHTML = renderAssistantHTML(run.text, pairToolDetails(run.tools));
+  bub.innerHTML = renderAssistantHTML(run.text, toolDetailsWithThinking(run.tools), true);
   bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (openIdx.has(i)) d.open = true; });
+  bub.querySelectorAll("details.think-card").forEach((d, i) => { if (thinkOpen.has(i)) d.open = true; });
   tvRestoreState(bub, tvState);
   wireCopyButtons(bub);
   paintBgSend(run);
@@ -7926,7 +7988,7 @@ function scheduleRunPaint(run) {
 function attachLiveBubble(run) {
   run.bub = addLine("a", "");
   run.askRow = null;
-  if (run.text) paintRun(run);
+  if (run.text || runHasThinking(run)) paintRun(run);
   else { paintRunTasks(run); paintRunStatus(run); }
   renderRunAsks(run);
 }
@@ -8188,6 +8250,26 @@ async function streamAssistant() {
           const c = line.slice(1).trim();
           if (c.startsWith("pasclaw-tool ")) {
             try { run.tools.push(JSON.parse(c.slice("pasclaw-tool ".length))); scheduleRunPaint(run); } catch {}
+          } else if (c.startsWith("pasclaw-thinking ")) {
+            /* What the model is thinking in this round, piece by piece:
+               kept in order among the tool events, so it is drawn before
+               the cards of the calls it led to. Never part of the text. */
+            try {
+              const th = JSON.parse(c.slice("pasclaw-thinking ".length));
+              /* A round's first piece starts its thinking over: when the
+                 round already has some (its stream broke off and a retry
+                 or a fallback answered), that goes, and this takes its
+                 place -- nothing, when the piece is empty. */
+              if (th && th.first) {
+                const had = run.tools.length;
+                run.tools = run.tools.filter(e => !(e && e.t === "thinking" && e.round === (th.round || 0)));
+                if (run.tools.length !== had) scheduleRunPaint(run);
+              }
+              if (th && th.text) {
+                run.tools.push({ t: "thinking", round: th.round || 0, text: String(th.text) });
+                scheduleRunPaint(run);
+              }
+            } catch {}
           } else if (c.startsWith("pasclaw-ask-resolved ")) {
             try {
               const r = JSON.parse(c.slice("pasclaw-ask-resolved ".length));
@@ -8241,7 +8323,7 @@ async function streamAssistant() {
            it's live-only -- a reloaded turn falls back to the streamed
            summary lines embedded in the content. When the turn failed part
            way, this is the tool activity that really happened before it. */
-        recordTurn("a", run.text, pairToolDetails(run.tools), turns);
+        recordTurn("a", run.text, toolDetailsWithThinking(run.tools), turns);
       }
       /* A failure is its own "e" turn: shown, with a retry, but never sent
          to the model (chatRequestBody keeps user/assistant turns only) and
@@ -10156,10 +10238,15 @@ f.addEventListener("submit", async e => {
    clickable summary, the result is the expandable body (Claude-Code style).
    Non-tool text is rendered as markdown as before. */
 const TV_CALL = "⏺", TV_RESULT = "⎿", TV_ERR = "✗";
-function renderAssistantHTML(src, tools) {
+function renderAssistantHTML(src, tools, live) {
   const lines = String(src).replace(/\r\n?|\u2028|\u2029/g, "\n").split("\n");
   const out = [];
   let buf = [], cardIdx = 0;
+  /* Thinking rides in the tool records (toolDetailsWithThinking): on the
+     first card of the calls it led to, and, for what came before the
+     answer, on a last record marked `final`. */
+  const tailRec = (tools || []).find(t => t && t.final);
+  let tailAt = 0;   /* where the answer's thinking goes: after the last card */
   const strip = ln => ln.replace(/^\s+/, "");
   const isCall = ln => strip(ln).startsWith(TV_CALL);
   const isResult = ln => strip(ln).startsWith(TV_RESULT);
@@ -10193,12 +10280,16 @@ function renderAssistantHTML(src, tools) {
         i++;
       }
       for (let k = 0; k < calls.length; k++) {
-        out.push(toolCard(calls[k], results[k] !== undefined ? [results[k]] : [], tools && tools[cardIdx]));
+        const det = tools && tools[cardIdx] && !tools[cardIdx].final ? tools[cardIdx] : null;
+        if (det && det.thinking) out.push(thinkCard(det.thinking, false));
+        out.push(toolCard(calls[k], results[k] !== undefined ? [results[k]] : [], det));
         cardIdx++;
       }
+      tailAt = out.length;
     } else { buf.push(lines[i]); i++; }
   }
   flush();
+  if (tailRec && tailRec.thinking) out.splice(tailAt, 0, thinkCard(tailRec.thinking, !!live));
   return out.join("\n") + mdSourcesHTML(ctx);
 }
 
@@ -10206,9 +10297,24 @@ function renderAssistantHTML(src, tools) {
    records, aligned to call order so the Nth record maps to the Nth ⏺ card. */
 function pairToolDetails(events) {
   const pairs = [];
+  let think = "", thinkRound = null;
   for (const e of events || []) {
     if (!e || !e.t) continue;
-    if (e.t === "call") { pairs.push({ name: e.name || "", args: e.args || "" }); continue; }
+    /* Thinking belongs to the calls that follow it: it goes on the next
+       call's record. Rounds are set apart by a blank line. What no call
+       follows is the thinking before the answer (pairs.tail). */
+    if (e.t === "thinking") {
+      if (think && thinkRound !== null && e.round !== thinkRound) think += "\n\n";
+      think += e.text || "";
+      thinkRound = e.round;
+      continue;
+    }
+    if (e.t === "call") {
+      const p = { name: e.name || "", args: e.args || "" };
+      if (think) { p.thinking = think; think = ""; thinkRound = null; }
+      pairs.push(p);
+      continue;
+    }
     /* result: attach to the EARLIEST still-open call (FIFO), preferring a
        name match. Results stream in call order within a batch, so FIFO keeps
        same-name parallel calls (two fs_read) paired correctly -- a LIFO
@@ -10221,7 +10327,33 @@ function pairToolDetails(events) {
       if (open(pairs[i])) { tgt = pairs[i]; break; }
     if (tgt) { if (e.err) tgt.err = e.err; else tgt.result = e.result || ""; }
   }
+  if (think) pairs.tail = think;
   return pairs;
+}
+/* The card records as a turn keeps and draws them: pairToolDetails, and
+   after them one `{ final: true, thinking }` record for what the model
+   thought before its answer. It is index-safe: cards take records by
+   position, and this one comes after every card's. */
+function toolDetailsWithThinking(events) {
+  const pairs = pairToolDetails(events);
+  const out = pairs.slice();
+  if (pairs.tail) out.push({ final: true, thinking: pairs.tail });
+  return out;
+}
+function runHasThinking(run) {
+  return (run.tools || []).some(e => e && e.t === "thinking" && e.text);
+}
+/* One round's thinking: collapsed, its first line as a peek. Text only --
+   escaped, never rendered as markdown or HTML. */
+function thinkCard(text, live) {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  const first = t.split("\n").find(l => l.trim()) || "";
+  const peek = first.length > 120 ? first.slice(0, 117) + "…" : first;
+  return '<details class="think-card' + (live ? " live" : "") + '">'
+       + '<summary><span class="th-title">Thinking</span>'
+       + '<span class="th-peek">' + escapeHtml(peek) + "</span></summary>"
+       + '<div class="th-body">' + escapeHtml(t) + "</div></details>";
 }
 
 function prettyJSON(s) {
@@ -10647,6 +10779,28 @@ function applyToolsUI() {
   /* Flip already-rendered cards to match; new cards pick it up via toolCard(). */
   document.querySelectorAll(".tool-card").forEach(d => { d.open = toolsExpanded; });
 }
+/* ===== Show thinking (default ON) =====
+   The collapsed Thinking blocks in the transcript -- what the model thought
+   before each tool call and before its answer -- can be hidden for a
+   quieter chat. A display choice of this browser only: the thinking is
+   still kept with the conversation, and still not part of any reply. */
+const THINK_KEY = "pasclaw.thinking.v1";
+let thinkingShown = true;
+function applyThinkingUI() {
+  const b = $("#think-toggle");
+  if (b) { b.classList.toggle("on", thinkingShown); b.setAttribute("aria-pressed", String(thinkingShown)); }
+  document.body.classList.toggle("hide-thinking", !thinkingShown);
+}
+function initThinkingToggle() {
+  try { thinkingShown = localStorage.getItem(THINK_KEY) !== "0"; } catch {}
+  applyThinkingUI();
+  const b = $("#think-toggle");
+  if (b) b.addEventListener("click", () => {
+    thinkingShown = !thinkingShown;
+    try { localStorage.setItem(THINK_KEY, thinkingShown ? "1" : "0"); } catch {}
+    applyThinkingUI();
+  });
+}
 function initToolDetails() {
   try { toolsExpanded = localStorage.getItem(TOOLS_KEY) !== "0"; } catch {}
   applyToolsUI();
@@ -10714,6 +10868,9 @@ const SET_SECTIONS = [
         SET_F("advisor.provider", "provider", "Advisor provider", "Provider the advisor runs on.", { def: "", none: "Default provider" }),
         SET_F("advisor.max_calls_per_turn", "num", "Calls per turn", "Consultations allowed in one user turn. 0 or less means the default (3).", { def: 3, unit: "calls" }),
         SET_F("advisor.max_context_chars", "num", "Transcript sent", "Characters of transcript sent per call; the most recent part is kept.", { def: 60000, min: 0, unit: "chars" }),
+      ] },
+      { title: "Thinking", fields: [
+        SET_F("thinking", "select", "Thinking level", "How hard the model is asked to think. Higher levels make it reason before and between tool calls, and cost more tokens and time; what it thinks is shown in the chat, collapsed, before each tool call. Default sends nothing, so the provider decides as before. A model that returns no thinking shows none.", { live: 2, def: "default", opts: [["default", "Default: the provider decides"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]] }),
       ] },
       { title: "Retries", fields: [
         SET_F("provider_retry_attempts", "num", "Retries", "How many times a request that failed for a passing reason (429, 5xx, an empty answer) is sent again before the fallback chain is tried.", { def: 2, min: 0, max: 10 }),
@@ -15170,7 +15327,8 @@ bgPoke();   /* the running count, from the first paint */
    config (that's the Settings tab). */
 const PARAMS_KEY  = "pasclaw.params.v1";
 const PRESETS_KEY = "pasclaw.presets.v1";
-const DEFAULT_PARAMS = { system: "", temp: "", maxtok: "" };
+const DEFAULT_PARAMS = { system: "", temp: "", maxtok: "", think: "" };
+const THINK_LEVELS = ["default", "off", "low", "medium", "high"];
 let chatParams = Object.assign({}, DEFAULT_PARAMS);
 
 /* Params are scoped PER CONVERSATION: one localStorage map keyed by
@@ -15187,13 +15345,14 @@ function saveParamsStore(store) {
   try { localStorage.setItem(PARAMS_KEY, JSON.stringify(store)); } catch {}
 }
 function isDefaultParams(p) {
-  return !p.system && p.temp === "" && p.maxtok === "";
+  return !p.system && p.temp === "" && p.maxtok === "" && !p.think;
 }
 /* Persist the active conversation's params, and update the "most recent"
    template that new chats seed from. */
 function persistChatParams() {
   const store = loadParamsStore();
-  const p = { system: chatParams.system, temp: chatParams.temp, maxtok: chatParams.maxtok };
+  const p = { system: chatParams.system, temp: chatParams.temp, maxtok: chatParams.maxtok,
+              think: chatParams.think || "" };
   if (activeSessionId) {
     if (isDefaultParams(p)) delete store[activeSessionId];
     else store[activeSessionId] = p;
@@ -15208,6 +15367,8 @@ function syncParamsPanel() {
   if (sys)    sys.value    = chatParams.system || "";
   if (temp)   temp.value   = chatParams.temp   || "";
   if (maxtok) maxtok.value = chatParams.maxtok || "";
+  const think = $("#p-think");
+  if (think) think.value = THINK_LEVELS.includes(chatParams.think) ? chatParams.think : "";
   updateParamsSummary();
 }
 /* Load params for the active context into memory + the panel: an existing
@@ -15228,6 +15389,7 @@ function updateParamsSummary() {
   if (chatParams.system)    bits.push("system");
   if (chatParams.temp   !== "") bits.push("temp " + chatParams.temp);
   if (chatParams.maxtok !== "") bits.push("max " + chatParams.maxtok);
+  if (chatParams.think) bits.push("thinking " + chatParams.think);
   const el = $("#params-summary");
   if (el) el.textContent = bits.length ? bits.join(" · ") : "defaults";
   const pane = $("#rc-params-sum");
@@ -15258,6 +15420,9 @@ function applyChatParams(body, history) {
   }
   const mx = parseInt(chatParams.maxtok, 10);
   if (!isNaN(mx) && mx > 0) body.max_tokens = mx;
+  /* This chat's own thinking level, over config.json's "thinking". Left
+     out when the chat follows Settings. */
+  if (THINK_LEVELS.includes(chatParams.think)) body.thinking = chatParams.think;
   return history;
 }
 function initParams() {
@@ -15270,6 +15435,8 @@ function initParams() {
   if (sys)   sys.addEventListener("input",    () => { chatParams.system = sys.value; persistChatParams(); });
   if (temp)   temp.addEventListener("input",   () => { chatParams.temp   = temp.value.trim(); persistChatParams(); });
   if (maxtok) maxtok.addEventListener("input", () => { chatParams.maxtok = maxtok.value.trim(); persistChatParams(); });
+  const think = $("#p-think");
+  if (think) think.addEventListener("change", () => { chatParams.think = think.value; persistChatParams(); });
 
   if (presetSel) presetSel.addEventListener("change", () => {
     if (!presetSel.value) return;
@@ -20214,6 +20381,7 @@ function rcInit() {
 initTheme();
 initMode();
 initToolDetails();
+initThinkingToggle();
 loadModels();
 initParams();
 initContext();

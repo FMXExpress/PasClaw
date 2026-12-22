@@ -60,6 +60,58 @@ type
   tests / embedders that don't care about the server-tool surface. }
 function NoAnthropicServerTools: TAnthropicServerTools;
 
+type
+  (* How a model takes a thinking level (TChatOptions.ThinkingLevel):
+       atsNone     -- a model this unit does not know, or one older than
+                      extended thinking: nothing is sent
+       atsBudget   -- thinking {type: enabled, budget_tokens}: the 3.7 and
+                      4.0 to 4.5 models
+       atsAdaptive -- thinking {type: adaptive} with output_config.effort:
+                      4.6 and later, where a budget is deprecated or refused *)
+  TAnthropicThinkStyle = (atsNone, atsBudget, atsAdaptive);
+  (* How much of the thinking surface a request uses. A 400 that names it
+     steps down: atmFull -> atmNoBetas (no anthropic-beta header and
+     nothing that needs one) -> atmOff (nothing about thinking at all). *)
+  TAnthropicThinkMode = (atmFull, atmNoBetas, atmOff);
+
+const
+  { anthropic-beta values this unit sends, and only with a thinking level. }
+  AnthropicInterleavedBeta = 'interleaved-thinking-2025-05-14';
+  AnthropicBindingBeta     = 'thinking-binding-controls-2026-08-01';
+  { TMessage.ReasoningCarry's tag for a blob this provider wrote. }
+  AnthropicCarryTag = 'anthropic';
+
+(* Family ("opus", "sonnet", "haiku", "fable", "mythos") and version of a
+   Claude model id, in either spelling: claude-opus-4-7, claude-sonnet-4-5-
+   20250929, claude-3-7-sonnet-20250219, with or without a platform's prefix
+   or suffix. Family '' and 0.0 for a name that is not one. *)
+procedure AnthropicModelInfo(const Model: string; out Family: string;
+                             out Major, Minor: Integer);
+function AnthropicThinkStyle(const Model: string): TAnthropicThinkStyle;
+
+(* BuildRequest, plus what the request needs outside its body. Betas is the
+   anthropic-beta header's value ('' for none); SentThinking says the body
+   or the header carries something a thinking level put there, so a 400
+   that names it can be tried again without (ThinkingRefusal). With an
+   empty ThinkingLevel the body is exactly BuildRequest's of before the
+   setting, Betas is '' and SentThinking False. *)
+function BuildRequestEx(const Messages: array of TMessage;
+                        const Tools:    array of TToolDefinition;
+                        const Model:    string;
+                        const Options:  TChatOptions;
+                        const ServerTools: TAnthropicServerTools;
+                        Mode: TAnthropicThinkMode;
+                        out Betas: string;
+                        out SentThinking: Boolean): string;
+
+(* Whether a 400's body blames what a thinking level added, and how to ask
+   again: Next is the mode to retry in. Remember is False for a refusal
+   that is about this conversation's blocks (a signature), not the model,
+   so the next conversation starts in full again. Pure. *)
+function ThinkingRefusal(const Body: string; Mode: TAnthropicThinkMode;
+                         HadBetas: Boolean; out Next: TAnthropicThinkMode;
+                         out Remember: Boolean): Boolean;
+
 { Exposed so tests + embedders can render the wire body without
   hitting the network. Pure function; doesn't depend on the provider
   instance. Same code path Chat / ChatStream execute.
@@ -101,6 +153,7 @@ function ParseAnthropicStream(const SSE: string; OnChunk: TStreamCallback;
 implementation
 
 uses
+  SyncObjs,                      { TCriticalSection -- what a model's API takes }
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
   PasClaw.Providers.Stream,
@@ -200,19 +253,198 @@ begin
   if ServerTools.WebFetch  then Inc(Result);
 end;
 
+procedure AnthropicModelInfo(const Model: string; out Family: string;
+                             out Major, Minor: Integer);
+const
+  Families: array[0..4] of string = ('opus', 'sonnet', 'haiku', 'fable', 'mythos');
+var
+  M: string;
+  f, p, q, C: Integer;
+
+  function IsDigit(Idx: Integer): Boolean;
+  begin
+    Result := (Idx >= 1) and (Idx <= Length(M)) and CharInSet(M[Idx], ['0'..'9']);
+  end;
+
+  { A one- or two-digit number at Idx (a longer run is a date); 0 and Idx
+    left alone when there is none. }
+  function ShortNum(var Idx: Integer): Integer;
+  var
+    k: Integer;
+  begin
+    Result := 0;
+    k := Idx;
+    while IsDigit(k) do Inc(k);
+    if (k = Idx) or (k - Idx > 2) then Exit;
+    Result := StrToIntDef(Copy(M, Idx, k - Idx), 0);
+    Idx := k;
+  end;
+
+begin
+  Family := '';
+  Major := 0;
+  Minor := 0;
+  M := LowerCase(Model);
+  C := Pos('claude', M);
+  if C = 0 then Exit;
+  for f := 0 to High(Families) do
+  begin
+    p := Pos(Families[f], M);
+    if p < C then Continue;
+    Family := Families[f];
+    { claude-opus-4-7: the version follows the family }
+    q := p + Length(Family);
+    if (q <= Length(M)) and CharInSet(M[q], ['-', '.']) and IsDigit(q + 1) then
+    begin
+      Inc(q);
+      Major := ShortNum(q);
+      if (Major > 0) and (q <= Length(M)) and CharInSet(M[q], ['-', '.']) and
+         IsDigit(q + 1) then
+      begin
+        Inc(q);
+        Minor := ShortNum(q);
+      end;
+    end;
+    { claude-3-7-sonnet: it comes before }
+    if Major = 0 then
+    begin
+      q := C + Length('claude');
+      if (q < p) and CharInSet(M[q], ['-', '.']) and IsDigit(q + 1) then
+      begin
+        Inc(q);
+        Major := ShortNum(q);
+        if (Major > 0) and (q < p) and CharInSet(M[q], ['-', '.']) and IsDigit(q + 1) then
+        begin
+          Inc(q);
+          Minor := ShortNum(q);
+        end;
+      end;
+    end;
+    Exit;
+  end;
+end;
+
+function AnthropicThinkStyle(const Model: string): TAnthropicThinkStyle;
+var
+  Family: string;
+  Major, Minor: Integer;
+begin
+  AnthropicModelInfo(Model, Family, Major, Minor);
+  if Family = '' then Exit(atsNone);
+  { the Fable and Mythos models think adaptively whatever their number }
+  if (Family = 'fable') or (Family = 'mythos') then Exit(atsAdaptive);
+  if (Major > 4) or ((Major = 4) and (Minor >= 6)) then Exit(atsAdaptive);
+  if (Major = 4) or ((Major = 3) and (Minor >= 7)) then Exit(atsBudget);
+  Result := atsNone;
+end;
+
+(* An adaptive-thinking model that takes thinking {type: disabled}. The rest
+   refuse it; "off" lowers their effort instead. *)
+function AdaptiveCanDisable(const Model: string): Boolean;
+var
+  Family: string;
+  Major, Minor: Integer;
+begin
+  AnthropicModelInfo(Model, Family, Major, Minor);
+  Result :=
+    ((Family = 'opus')   and (Major = 4) and (Minor >= 6)) or
+    ((Family = 'sonnet') and (Major = 4) and (Minor >= 6)) or
+    ((Family = 'opus')   and (Major = 5) and (Minor = 0)) or
+    ((Family = 'sonnet') and (Major = 5) and (Minor = 0)) or
+    ((Family = 'haiku')  and (Major = 5) and (Minor = 5));
+end;
+
+{ Tokens a level sets aside for thinking: the budget where the model takes
+  one, and the room added to max_tokens either way. }
+function ThinkingRoom(const Level: string): Integer;
+begin
+  if      Level = 'low'  then Result := 2048
+  else if Level = 'high' then Result := 16384
+  else                        Result := 8192;
+end;
+
 function BuildRequest(const Messages: array of TMessage;
                       const Tools:    array of TToolDefinition;
                       const Model:    string;
                       const Options:  TChatOptions;
                       const ServerTools: TAnthropicServerTools): string;
 var
-  Root, Block, ToolObj, Thinking, Msg, EmptyInput, SysBlock, CC: TJsonObject;
-  ImgPart, ImgSrc: TJsonObject;
-  MsgArr, ToolArr, ContentArr, SysArr, ImgParts: TJsonArray;
-  i, j, Emitted, LastIdx, ImgIdx: Integer;
-  Sys: string;
-  ToolImages: TToolImageArray;
+  Betas: string;
+  Sent: Boolean;
 begin
+  Result := BuildRequestEx(Messages, Tools, Model, Options, ServerTools,
+                           atmFull, Betas, Sent);
+end;
+
+function BuildRequestEx(const Messages: array of TMessage;
+                        const Tools:    array of TToolDefinition;
+                        const Model:    string;
+                        const Options:  TChatOptions;
+                        const ServerTools: TAnthropicServerTools;
+                        Mode: TAnthropicThinkMode;
+                        out Betas: string;
+                        out SentThinking: Boolean): string;
+var
+  Root, Block, ToolObj, Thinking, Msg, EmptyInput, SysBlock, CC: TJsonObject;
+  ImgPart, ImgSrc, Binding, OutCfg: TJsonObject;
+  MsgArr, ToolArr, ContentArr, SysArr, ImgParts, CarryArr: TJsonArray;
+  i, j, k, Emitted, LastIdx, ImgIdx, MaxTok, Room, TurnStart, Major, Minor: Integer;
+  Sys, Level, Family, Carry: string;
+  ToolImages: TToolImageArray;
+  Style: TAnthropicThinkStyle;
+  ThinkOn, SendCarry, AnyCarry, ForcedTool: Boolean;
+begin
+  Betas := '';
+  SentThinking := False;
+  (* What the thinking level asks of THIS model. '' (config's "default")
+     leaves the request exactly as it was before the setting. *)
+  Level := NormalizeThinkingLevel(Options.ThinkingLevel);
+  Style := atsNone;
+  if (Level <> '') and (Mode <> atmOff) then Style := AnthropicThinkStyle(Model);
+  AnthropicModelInfo(Model, Family, Major, Minor);
+  { A forced tool call and thinking cannot go together: the API refuses
+    the pair, so the forced call wins and this request does not think. }
+  ForcedTool := (Options.ToolChoice <> '') and (Options.ToolChoice <> 'auto') and
+                (Options.ToolChoice <> 'none');
+  if ForcedTool then Style := atsNone;
+  ThinkOn := (Style <> atsNone) and (Level <> 'off');
+  (* The turn in progress starts after the last user message. Only its
+     assistant turns hand their thinking blocks back: the API asks for
+     them with the tool results of the turn still running, and blocks of
+     earlier turns may be left out (oldest first), which they are -- the
+     history before this turn is not sent the way it was first sent (the
+     per-turn clock moves, a client resends its own copy). *)
+  TurnStart := -1;
+  for i := 0 to High(Messages) do
+    if Messages[i].Role = mrUser then TurnStart := i;
+  SendCarry := ThinkOn;
+  { With a budget the API wants the blocks on every tool-calling assistant
+    turn of the running turn. One without them (a fallback answered it, the
+    level changed mid-turn, the history was rewritten) means this request
+    goes without thinking rather than with a turn the API would refuse. }
+  if ThinkOn and (Style = atsBudget) then
+    for i := TurnStart + 1 to High(Messages) do
+      if (Messages[i].Role = mrAssistant) and (Length(Messages[i].ToolCalls) > 0) and
+         (ReasoningCarryFor(AnthropicCarryTag, Messages[i].ReasoningCarry) = '') then
+      begin
+        ThinkOn := False;
+        SendCarry := False;
+        Style := atsNone;
+        Break;
+      end;
+  { Adaptive models check that a block comes back in the conversation that
+    made it, and this history is not append-only between rounds (the
+    system prompt gains its progress notes). With the binding beta the API
+    drops a block that fails instead of refusing the request; without the
+    beta the blocks stay home. }
+  if (Style = atsAdaptive) and (Mode <> atmFull) then SendCarry := False;
+  AnyCarry := False;
+  if SendCarry then
+    for i := TurnStart + 1 to High(Messages) do
+      if (Messages[i].Role = mrAssistant) and (Length(Messages[i].ToolCalls) > 0) and
+         (ReasoningCarryFor(AnthropicCarryTag, Messages[i].ReasoningCarry) <> '') then
+        AnyCarry := True;
+
   Root := TJsonObject.Create;
   try
     Root.PutStr('model',      Model);
@@ -221,10 +453,17 @@ begin
       which is the historical 8192 default and safe for every Claude model
       pasclaw talks to. }
     if Options.MaxTokens > 0 then
-      Root.PutInt('max_tokens', Options.MaxTokens)
+      MaxTok := Options.MaxTokens
     else
-      Root.PutInt('max_tokens', DefaultOutputTokenFloor);
-    if Options.Temperature > 0 then Root.PutFloat('temperature', Options.Temperature);
+      MaxTok := DefaultOutputTokenFloor;
+    { Thinking is paid out of max_tokens, and a budget must stay under it:
+      make room, so the answer keeps what it had. }
+    Room := ThinkingRoom(Level);
+    if ThinkOn and (MaxTok < Room + 4096) then MaxTok := MaxTok + Room;
+    Root.PutInt('max_tokens', MaxTok);
+    { No temperature beside thinking: the API takes only its default there. }
+    if (Options.Temperature > 0) and not ThinkOn then
+      Root.PutFloat('temperature', Options.Temperature);
 
     { System prompt: prefer Options.SystemPrompt, else first system message. }
     Sys := Options.SystemPrompt;
@@ -254,14 +493,58 @@ begin
         Root.PutStr('system', Sys);
     end;
 
-    if Options.ThinkingLevel <> '' then
+    if Style = atsBudget then
     begin
+      SentThinking := True;
       Thinking := TJsonObject.Create;
-      Thinking.PutStr('type', 'enabled');
-      if      Options.ThinkingLevel = 'low'  then Thinking.PutInt('budget_tokens', 1024)
-      else if Options.ThinkingLevel = 'high' then Thinking.PutInt('budget_tokens', 8192)
-      else                                        Thinking.PutInt('budget_tokens', 2048);
+      if ThinkOn then
+      begin
+        Thinking.PutStr('type', 'enabled');
+        Thinking.PutInt('budget_tokens', Room);
+        { Thinking between tool calls is a beta on the 4.0 to 4.5 models. }
+        if (Mode = atmFull) and (Major = 4) and (Length(Tools) > 0) then
+          Betas := AnthropicInterleavedBeta;
+      end
+      else
+        Thinking.PutStr('type', 'disabled');
       Root.PutObject('thinking', Thinking);
+    end
+    else if Style = atsAdaptive then
+    begin
+      SentThinking := True;
+      if ThinkOn then
+      begin
+        Thinking := TJsonObject.Create;
+        Thinking.PutStr('type', 'adaptive');
+        { What it thought comes back as a summary to show; 4.6 does that
+          unasked and predates the field. }
+        if not ((Major = 4) and (Minor = 6)) then
+          Thinking.PutStr('display', 'summarized');
+        if AnyCarry then
+        begin
+          Binding := TJsonObject.Create;
+          Binding.PutStr('prefix_mismatch_behavior', 'drop_block');
+          Thinking.PutObject('block_binding', Binding);
+          Betas := AnthropicBindingBeta;
+        end;
+        Root.PutObject('thinking', Thinking);
+        OutCfg := TJsonObject.Create;
+        OutCfg.PutStr('effort', Level);
+        Root.PutObject('output_config', OutCfg);
+      end
+      else if AdaptiveCanDisable(Model) then
+      begin
+        Thinking := TJsonObject.Create;
+        Thinking.PutStr('type', 'disabled');
+        Root.PutObject('thinking', Thinking);
+      end
+      else
+      begin
+        { A model whose thinking cannot be turned off: the least of it. }
+        OutCfg := TJsonObject.Create;
+        OutCfg.PutStr('effort', 'low');
+        Root.PutObject('output_config', OutCfg);
+      end;
     end;
 
     ToolImages := ToolImagesToSend(Messages);
@@ -304,6 +587,36 @@ begin
       end
       else if Length(Messages[i].ToolCalls) > 0 then
       begin
+        (* The thinking that came before these calls, block for block as
+           the API sent it (signatures, redacted blocks), ahead of the
+           turn's text and tool_use blocks, where it was. *)
+        Carry := '';
+        if SendCarry and (i > TurnStart) then
+          Carry := ReasoningCarryFor(AnthropicCarryTag, Messages[i].ReasoningCarry);
+        if Carry <> '' then
+        begin
+          try
+            CarryArr := TJsonArray.Parse(Carry);
+          except
+            CarryArr := nil;
+          end;
+          if CarryArr <> nil then
+          try
+            for k := 0 to CarryArr.Count - 1 do
+            begin
+              { ItemObject is a view of CarryArr's own block: add a copy }
+              Block := CarryArr.ItemObject(k);
+              if Block <> nil then
+              try
+                ContentArr.AddRaw(Block.ToJSON);
+              finally
+                Block.Free;
+              end;
+            end;
+          finally
+            CarryArr.Free;
+          end;
+        end;
         if Messages[i].Content <> '' then
         begin
           Block := TJsonObject.Create;
@@ -463,7 +776,7 @@ var
   Arr: TJsonArray;
   InputArr: TJsonArray;
   i: Integer;
-  Kind, Text: string;
+  Kind, Text, Carry: string;
   TC: TToolCall;
 begin
   Resp.Content := '';
@@ -471,6 +784,9 @@ begin
   Resp.Model := '';
   Resp.Usage.InputTokens := 0;
   Resp.Usage.OutputTokens := 0;
+  Resp.Thinking := '';
+  Resp.ReasoningCarry := '';
+  Carry := '';
   SetLength(Resp.ToolCalls, 0);
   if Trim(Body) = '' then Exit;
   Obj := TJsonObject.Parse(Body);
@@ -519,6 +835,21 @@ begin
             end;
             SetLength(Resp.ToolCalls, Length(Resp.ToolCalls) + 1);
             Resp.ToolCalls[High(Resp.ToolCalls)] := TC;
+          end
+          else if (Kind = 'thinking') or (Kind = 'redacted_thinking') then
+          begin
+            { Its text for a reader (never the reply), and the block as it
+              came -- signature, redacted data -- to hand back with the
+              tool results (TMessage.ReasoningCarry). }
+            if Kind = 'thinking' then
+            begin
+              Text := Block.GetStr('thinking', '');
+              if (Text <> '') and (Resp.Thinking <> '') then
+                Resp.Thinking := Resp.Thinking + sLineBreak + sLineBreak;
+              Resp.Thinking := Resp.Thinking + Text;
+            end;
+            if Carry <> '' then Carry := Carry + ',';
+            Carry := Carry + Block.ToJSON;
           end;
         finally
           Block.Free;
@@ -527,6 +858,8 @@ begin
     finally
       Arr.Free;
     end;
+    if Carry <> '' then
+      Resp.ReasoningCarry := AnthropicCarryTag + ':[' + Carry + ']';
     Usage := Obj.ChildObject('usage');
     if Usage <> nil then
     try
@@ -626,16 +959,110 @@ begin
   Result := AppendAssistantContent(ReqBody, ContentRaw);
 end;
 
+function ThinkingRefusal(const Body: string; Mode: TAnthropicThinkMode;
+                         HadBetas: Boolean; out Next: TAnthropicThinkMode;
+                         out Remember: Boolean): Boolean;
+var
+  L: string;
+begin
+  Result := False;
+  Next := Mode;
+  Remember := True;
+  if Mode = atmOff then Exit;
+  L := LowerCase(Body);
+  { The header, or the field that needs it: ask again without either. }
+  if HadBetas and (Mode = atmFull) and
+     ((Pos('anthropic-beta', L) > 0) or (Pos('beta', L) > 0) or
+      (Pos('block_binding', L) > 0) or (Pos('interleaved', L) > 0)) then
+  begin
+    Next := atmNoBetas;
+    Exit(True);
+  end;
+  if (Pos('thinking', L) > 0) or (Pos('budget_tokens', L) > 0) or
+     (Pos('output_config', L) > 0) or (Pos('effort', L) > 0) or
+     (Pos('signature', L) > 0) then
+  begin
+    Next := atmOff;
+    { A block of this conversation that the API will not take back says
+      nothing about the model. }
+    Remember := (Pos('signature', L) = 0) and (Pos('conversation', L) = 0);
+    Exit(True);
+  end;
+end;
+
+var
+  (* What a model's API turned out to take, for the life of the process:
+     "<base>|<model>=<ord mode>". A refusal that a retry without the
+     refused part got past is not met again on every request. *)
+  GThinkModes: TStringList = nil;
+  GThinkLock: TCriticalSection = nil;
+
+function KnownThinkMode(const Key: string): TAnthropicThinkMode;
+var
+  V: Integer;
+begin
+  Result := atmFull;
+  GThinkLock.Enter;
+  try
+    V := StrToIntDef(GThinkModes.Values[Key], 0);
+  finally
+    GThinkLock.Leave;
+  end;
+  if (V >= Ord(Low(TAnthropicThinkMode))) and (V <= Ord(High(TAnthropicThinkMode))) then
+    Result := TAnthropicThinkMode(V);
+end;
+
+procedure NoteThinkMode(const Key: string; Mode: TAnthropicThinkMode);
+begin
+  GThinkLock.Enter;
+  try
+    GThinkModes.Values[Key] := IntToStr(Ord(Mode));
+  finally
+    GThinkLock.Leave;
+  end;
+  LogWarn('anthropic: %s refused part of the thinking request; ' +
+          'sending it without from now on (mode %d)', [Key, Ord(Mode)]);
+end;
+
+{ The request's headers: the key, the API version, and the betas a thinking
+  level asked for. }
+function AnthropicHeaders(const APIKey, Betas: string): TArray<THeaderPair>;
+var
+  N: Integer;
+begin
+  N := 2;
+  {$IFDEF PASCLAW_C2W}
+  Inc(N);
+  {$ENDIF}
+  if Betas <> '' then Inc(N);
+  SetLength(Result, N);
+  Result[0] := MakeHeader('x-api-key',         APIKey);
+  Result[1] := MakeHeader('anthropic-version', '2023-06-01');
+  N := 2;
+  {$IFDEF PASCLAW_C2W}
+  { Browser (container2wasm) deployment only: Anthropic returns the CORS
+    headers the in-browser Fetch proxy needs only when the caller opts in via
+    this header. Excluded from normal builds so the server-side wire is
+    byte-identical to before. }
+  Result[N] := MakeHeader('anthropic-dangerous-direct-browser-access', 'true');
+  Inc(N);
+  {$ENDIF}
+  if Betas <> '' then Result[N] := MakeHeader('anthropic-beta', Betas);
+end;
+
 function TAnthropicProvider.Chat(const Messages: array of TMessage;
                                  const Tools:    array of TToolDefinition;
                                  const Model:    string;
                                  const Options:  TChatOptions): TLLMResponse;
 var
-  Body, NextBody, URL, UseModel: string;
+  Body, NextBody, URL, UseModel, Betas, ModeKey: string;
   Resp: THTTPResult;
-  Headers: array of THeaderPair;
+  Headers: TArray<THeaderPair>;
   RoundResp: TLLMResponse;
   Continuations, i: Integer;
+  Mode, NextMode: TAnthropicThinkMode;
+  SentThinking, Stepped, Remember, RememberAll: Boolean;
+  ServerTools: TAnthropicServerTools;
 begin
   (* A function's record result is not cleared for it, and the loop below
      ADDS each round's usage to Result.Usage: left as it came, the sum
@@ -647,24 +1074,16 @@ begin
   { A caller can force server tools off for one call (the reranker sets this so
     a rank-these-docs prompt never triggers provider-side web search / fetch). }
   if Options.DisableServerTools then
-    Body := BuildRequest(Messages, Tools, UseModel, Options, NoAnthropicServerTools)
+    ServerTools := NoAnthropicServerTools
   else
-    Body := BuildRequest(Messages, Tools, UseModel, Options, FServerTools);
-
-  {$IFDEF PASCLAW_C2W}
-  SetLength(Headers, 3);
-  {$ELSE}
-  SetLength(Headers, 2);
-  {$ENDIF}
-  Headers[0] := MakeHeader('x-api-key',          FAPIKey);
-  Headers[1] := MakeHeader('anthropic-version', '2023-06-01');
-  {$IFDEF PASCLAW_C2W}
-  { Browser (container2wasm) deployment only: Anthropic returns the CORS
-    headers the in-browser Fetch proxy needs only when the caller opts in via
-    this header. Excluded from normal builds so the server-side wire is
-    byte-identical to before. }
-  Headers[2] := MakeHeader('anthropic-dangerous-direct-browser-access', 'true');
-  {$ENDIF}
+    ServerTools := FServerTools;
+  ModeKey := FAPIBase + '|' + UseModel;
+  Mode := KnownThinkMode(ModeKey);
+  Body := BuildRequestEx(Messages, Tools, UseModel, Options, ServerTools,
+                         Mode, Betas, SentThinking);
+  Headers := AnthropicHeaders(FAPIKey, Betas);
+  Stepped := False;
+  RememberAll := True;
 
   Continuations := 0;
   while True do
@@ -673,6 +1092,23 @@ begin
              [URL, UseModel, Length(Body), Continuations]);
     Resp := PostJSON(URL, Body, Headers, 120);
     Result.StatusCode := Resp.StatusCode;
+
+    (* A 400 that names what the thinking level added -- a model or an
+       endpoint that does not take the header, the field, or a block
+       handed back: ask again without that part, so the turn goes on. *)
+    if (Resp.StatusCode = 400) and SentThinking and (Continuations = 0) and
+       ThinkingRefusal(Resp.Body, Mode, Betas <> '', NextMode, Remember) then
+    begin
+      LogWarn('anthropic: 400 on the thinking request (%s) -- trying without',
+              [Copy(Resp.Body, 1, 200)]);
+      Mode := NextMode;
+      Stepped := True;
+      RememberAll := RememberAll and Remember;
+      Body := BuildRequestEx(Messages, Tools, UseModel, Options, ServerTools,
+                             Mode, Betas, SentThinking);
+      Headers := AnthropicHeaders(FAPIKey, Betas);
+      Continue;
+    end;
 
     if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
     begin
@@ -684,6 +1120,10 @@ begin
       Result.RetryAfterMs := RetryAfterHeaderMs(Resp.RespHeaders);
       Exit;
     end;
+
+    if Stepped and RememberAll and (Continuations = 0) then
+      NoteThinkMode(ModeKey, Mode);
+    Stepped := False;
 
     Finalize(RoundResp);
     FillChar(RoundResp, SizeOf(RoundResp), 0);
@@ -700,6 +1140,16 @@ begin
     end;
     Result.FinishReason := RoundResp.FinishReason;
     Result.Model        := RoundResp.Model;
+    { Thinking for a reader, across the rounds as the text is; the blocks
+      to hand back are the last round's, and only a request made with a
+      thinking level keeps them -- without one nothing is sent back. }
+    if RoundResp.Thinking <> '' then
+    begin
+      if Result.Thinking <> '' then Result.Thinking := Result.Thinking + sLineBreak + sLineBreak;
+      Result.Thinking := Result.Thinking + RoundResp.Thinking;
+    end;
+    if NormalizeThinkingLevel(Options.ThinkingLevel) <> '' then
+      Result.ReasoningCarry := RoundResp.ReasoningCarry;
     Result.Usage.InputTokens        := Result.Usage.InputTokens        + RoundResp.Usage.InputTokens;
     Result.Usage.OutputTokens       := Result.Usage.OutputTokens       + RoundResp.Usage.OutputTokens;
     Result.Usage.CacheReadTokens    := Result.Usage.CacheReadTokens    + RoundResp.Usage.CacheReadTokens;
@@ -752,6 +1202,7 @@ type
   public
     OnChunk: TStreamCallback;
     Content: string;
+    Thought: string;         { thinking across the rounds, as it streamed }
     Round: TLLMResponse;     { this round: model, stop reason, usage, tool calls }
     Failed, FailedType: string;
     constructor Create;
@@ -759,6 +1210,9 @@ type
     procedure NewRound;
     procedure OnEvent(const Event, Data: string);
     function ContentJSON: string;
+    { This round's thinking and redacted_thinking blocks as the API sent
+      them, tagged for TMessage.ReasoningCarry; '' when it had none. }
+    function Carry: string;
   end;
 
 constructor TAnthropicStreamAcc.Create;
@@ -812,7 +1266,9 @@ procedure TAnthropicStreamAcc.EmitThought(const Text: string);
 var
   C: TStreamChunk;
 begin
-  if (Text = '') or not Assigned(OnChunk) then Exit;
+  if Text = '' then Exit;
+  Thought := Thought + Text;
+  if not Assigned(OnChunk) then Exit;
   C := Default(TStreamChunk);
   C.Kind := 'thinking';
   C.Text := Text;
@@ -924,6 +1380,15 @@ begin
           T := Sub.GetStr('text', '');
           B.Text := T;
           Emit(T);
+        end
+        else if B.Kind = 'thinking' then
+        begin
+          { A later thinking block is a new paragraph of it. }
+          if Thought <> '' then EmitThought(sLineBreak + sLineBreak);
+          T := Sub.GetStr('thinking', '');
+          B.Text := T;
+          B.Signature := Sub.GetStr('signature', '');
+          EmitThought(T);
         end;
       finally
         Sub.Free;
@@ -1076,6 +1541,39 @@ begin
   Result := '[' + Result + ']';
 end;
 
+function TAnthropicStreamAcc.Carry: string;
+var
+  i: Integer;
+  B: TAnthBlock;
+  O: TJsonObject;
+begin
+  Result := '';
+  for i := 0 to FBlocks.Count - 1 do
+  begin
+    B := TAnthBlock(FBlocks[i]);
+    if (B.Start = '') or ((B.Kind <> 'thinking') and (B.Kind <> 'redacted_thinking')) then
+      Continue;
+    try
+      O := TJsonObject.Parse(B.Start);
+    except
+      Continue;
+    end;
+    if O = nil then Continue;
+    try
+      if B.Kind = 'thinking' then
+      begin
+        O.PutStr('thinking', B.Text);
+        O.PutStr('signature', B.Signature);
+      end;
+      if Result <> '' then Result := Result + ',';
+      Result := Result + O.ToJSON;
+    finally
+      O.Free;
+    end;
+  end;
+  if Result <> '' then Result := AnthropicCarryTag + ':[' + Result + ']';
+end;
+
 function ParseAnthropicStream(const SSE: string; OnChunk: TStreamCallback;
                               out Failed, ContentJSON: string): TLLMResponse;
 var
@@ -1098,6 +1596,8 @@ begin
     P.Finish;
     Result := Acc.Round;
     Result.Content := Acc.Content;
+    Result.Thinking := Acc.Thought;
+    Result.ReasoningCarry := Acc.Carry;
     Failed := Acc.Failed;
     ContentJSON := Acc.ContentJSON;
   finally
@@ -1112,50 +1612,55 @@ function TAnthropicProvider.ChatStream(const Messages: array of TMessage;
                                        const Options:  TChatOptions;
                                        OnChunk: TStreamCallback): TLLMResponse;
 var
-  Body, NextBody, URL, UseModel, ErrMsg, Raw: string;
-  Headers: array of THeaderPair;
+  Body, NextBody, URL, UseModel, ErrMsg, Raw, Betas, ModeKey: string;
+  Headers: TArray<THeaderPair>;
   Opts: TChatOptions;
   Status, Events, Continuations, i: Integer;
-  Root: TJsonObject;
   Acc: TAnthropicStreamAcc;
   Plain: TLLMResponse;
   C: TStreamChunk;
+  Mode, NextMode: TAnthropicThinkMode;
+  SentThinking, Stepped, Remember, RememberAll: Boolean;
+  ServerTools: TAnthropicServerTools;
+
+  { The same request Chat sends, streamed; '' when it cannot be made. }
+  function StreamBody: string;
+  var
+    Root: TJsonObject;
+  begin
+    Result := BuildRequestEx(Messages, Tools, UseModel, Opts, ServerTools,
+                             Mode, Betas, SentThinking);
+    Root := TJsonObject.Parse(Result);
+    if Root = nil then Exit('');
+    try
+      Root.PutBool('stream', True);
+      Result := Root.ToJSON;
+    finally
+      Root.Free;
+    end;
+  end;
+
 begin
   if Model <> '' then UseModel := Model else UseModel := FDefaultModel;
   URL := FAPIBase + '/v1/messages';
 
-  { The same request Chat sends, streamed. }
   Opts := Options;
   Opts.Stream := True;
   if Opts.DisableServerTools then
-    Body := BuildRequest(Messages, Tools, UseModel, Opts, NoAnthropicServerTools)
+    ServerTools := NoAnthropicServerTools
   else
-    Body := BuildRequest(Messages, Tools, UseModel, Opts, FServerTools);
-  Root := TJsonObject.Parse(Body);
-  if Root = nil then
+    ServerTools := FServerTools;
+  ModeKey := FAPIBase + '|' + UseModel;
+  Mode := KnownThinkMode(ModeKey);
+  Body := StreamBody;
+  if Body = '' then
   begin
     Result := Chat(Messages, Tools, UseModel, Options);
     Exit;
   end;
-  try
-    Root.PutBool('stream', True);
-    Body := Root.ToJSON;
-  finally
-    Root.Free;
-  end;
-
-  {$IFDEF PASCLAW_C2W}
-  SetLength(Headers, 3);
-  {$ELSE}
-  SetLength(Headers, 2);
-  {$ENDIF}
-  Headers[0] := MakeHeader('x-api-key',         FAPIKey);
-  Headers[1] := MakeHeader('anthropic-version', '2023-06-01');
-  {$IFDEF PASCLAW_C2W}
-  { See the non-streaming path: opt into Anthropic's browser/CORS mode for the
-    c2w Fetch-proxy deployment only. }
-  Headers[2] := MakeHeader('anthropic-dangerous-direct-browser-access', 'true');
-  {$ENDIF}
+  Headers := AnthropicHeaders(FAPIKey, Betas);
+  Stepped := False;
+  RememberAll := True;
 
   Result := Default(TLLMResponse);
   Acc := TAnthropicStreamAcc.Create;
@@ -1170,6 +1675,25 @@ begin
       PostSSE(URL, Body, Headers, 120, Acc.OnEvent, Status, ErrMsg, Raw, Events);
       Result.StatusCode := Status;
 
+      { As Chat: a 400 that names what the thinking level added is asked
+        again without that part. }
+      if (Status = 400) and SentThinking and (Continuations = 0) and
+         ThinkingRefusal(ErrMsg + Raw, Mode, Betas <> '', NextMode, Remember) then
+      begin
+        LogWarn('anthropic: 400 on the thinking request (%s) -- trying without',
+                [Copy(ErrMsg + Raw, 1, 200)]);
+        Mode := NextMode;
+        RememberAll := RememberAll and Remember;
+        NextBody := StreamBody;
+        if NextBody <> '' then
+        begin
+          Stepped := True;
+          Body := NextBody;
+          Headers := AnthropicHeaders(FAPIKey, Betas);
+          Continue;
+        end;
+      end;
+
       if (Status < 200) or (Status >= 300) then
       begin
         if ErrMsg <> '' then
@@ -1182,6 +1706,10 @@ begin
         SetLength(Result.ToolCalls, 0);
         Break;
       end;
+
+      if Stepped and RememberAll and (Continuations = 0) then
+        NoteThinkMode(ModeKey, Mode);
+      Stepped := False;
 
       if Acc.Failed <> '' then
       begin
@@ -1203,6 +1731,11 @@ begin
         Plain := Default(TLLMResponse);
         ParseResponse(Raw, Plain);
         Acc.Round := Plain;
+        if Plain.Thinking <> '' then
+        begin
+          if Acc.Thought <> '' then Acc.Thought := Acc.Thought + sLineBreak + sLineBreak;
+          Acc.Thought := Acc.Thought + Plain.Thinking;
+        end;
         if Plain.Content <> '' then
         begin
           if Acc.Content <> '' then
@@ -1227,6 +1760,16 @@ begin
       { As Chat: text across every round, usage summed, the stop reason,
         model and tool calls of the last round. }
       Result.Content := Acc.Content;
+      Result.Thinking := Acc.Thought;
+      { the blocks to hand back: only for a request made with a level }
+      Result.ReasoningCarry := '';
+      if NormalizeThinkingLevel(Options.ThinkingLevel) <> '' then
+      begin
+        if (Events = 0) and (Trim(Raw) <> '') then
+          Result.ReasoningCarry := Plain.ReasoningCarry
+        else
+          Result.ReasoningCarry := Acc.Carry;
+      end;
       Result.FinishReason := Acc.Round.FinishReason;
       Result.Model := Acc.Round.Model;
       Inc(Result.Usage.InputTokens,        Acc.Round.Usage.InputTokens);
@@ -1268,5 +1811,13 @@ begin
     OnChunk(C);
   end;
 end;
+
+initialization
+  GThinkLock := TCriticalSection.Create;
+  GThinkModes := TStringList.Create;
+
+finalization
+  GThinkModes.Free;
+  GThinkLock.Free;
 
 end.

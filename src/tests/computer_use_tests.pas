@@ -1367,6 +1367,30 @@ begin
   Check(CUClipRect(Rc(900, 400, 300, 200), 1000, 500, C) and (C.W = 100) and (C.H = 100),
     'a window half off the edge keeps what shows');
   Check(not CUClipRect(Rc(2000, 0, 300, 200), 1000, 500, C), 'a window off the screen has nothing to show');
+  (* Windows display scaling: a rectangle in real pixels (the compositor's
+     window bounds) as a program that is not DPI-aware sees it, on a
+     1920x1080 display at 100, 125, 150 and 200 per cent. *)
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1920, 1080);
+  Check((C.X = 100) and (C.Y = 200) and (C.W = 800) and (C.H = 600), '100%: as it is');
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1536, 864);
+  Check((C.X = 80) and (C.Y = 160) and (C.W = 640) and (C.H = 480),
+    Format('125%%: scaled by 0.8 (%d, %d %dx%d)', [C.X, C.Y, C.W, C.H]));
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1280, 720);
+  Check((C.X = 66) and (C.Y = 133) and (C.W = 534) and (C.H = 400),
+    Format('150%%: scaled by 2/3 (%d, %d %dx%d)', [C.X, C.Y, C.W, C.H]));
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 960, 540);
+  Check((C.X = 50) and (C.Y = 100) and (C.W = 400) and (C.H = 300), '200%: halved');
+  C := ScreenScaleRect(Rc(0, 0, 1920, 1080), 1920, 1080, 1536, 864);
+  Check((C.X = 0) and (C.Y = 0) and (C.W = 1536) and (C.H = 864), 'the whole real screen is the whole virtual one');
+  C := ScreenScaleRect(Rc(1120, 480, 800, 600), 1920, 1080, 1536, 864);
+  Check((C.X + C.W = 1536) and (C.Y + C.H = 864), 'a window against the far corner stays against it');
+  C := ScreenScaleRect(Rc(-8, -8, 1936, 1056), 1920, 1080, 1536, 864);
+  Check((C.X = -7) and (C.Y = -7) and (C.X + C.W = 1542), 'a maximised window''s overhang stays an overhang');
+  C := ScreenScaleRect(Rc(10, 20, 30, 40), 0, 0, 1536, 864);
+  Check((C.X = 10) and (C.W = 30), 'a size that is not known changes nothing');
+  { and a point clicked in that space is the point the window list gave }
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1536, 864);
+  Check(CUClipRect(C, 1536, 864, C) and (C.W = 640), 'which clips against the virtual screen, not the real one');
   Check(CUShotMapping(Rc(0, 0, 1000, 500), 1000, 500) = '', 'whole screen, own size: nothing to say');
   CheckHas(CUShotMapping(Rc(5, 6, 300, 200), 300, 200), '(5 + ix, 6 + iy)', 'a crop says its offset');
   CheckHas(CUShotMapping(Rc(5, 6, 300, 200), 150, 100), '(5 + ix*300/150, 6 + iy*200/100)',
@@ -2001,6 +2025,7 @@ var
   Imgs: TToolImageArray;
   Body, R1, Dir, Outside: string;
   A, B: TConfig;
+  i: Integer;
 begin
   Setup(True, False, False);
   Allow(['screen_*']);
@@ -2035,6 +2060,25 @@ begin
   Body := Squash(BuildOAIRequest(Msgs, NoTools, 'some-model', Opts, NoOpenAIServerTools));
   CheckEqInt(CountOf(Body, '"type":"image_url"'), 2, 'OpenAI: two pictures');
   CheckEqInt(CountOf(Body, 'no longer attached'), 2, 'OpenAI: the two older ones replaced by text');
+
+  (* With thinking on: the thinking blocks of the turn in progress go back
+     block for block on every one of its assistant turns, while the two
+     older screenshots of that same turn are replaced by text. Neither
+     gets in the other's way. *)
+  for i := 1 to 4 do
+    Msgs[2 * i - 1].ReasoningCarry := AnthropicCarryTag +
+      ':[{"type":"thinking","thinking":"look again","signature":"SIG' + IntToStr(i) + '=="}]';
+  Opts.ThinkingLevel := 'medium';
+  Body := Squash(BuildRequest(Msgs, NoTools, 'claude-sonnet-4-5', Opts, NoAnthropicServerTools));
+  for i := 1 to 4 do
+    CheckEqInt(CountOf(Body, '"signature":"SIG' + IntToStr(i) + '=="'), 1,
+      'thinking on: the thinking block of round ' + IntToStr(i) + ' is sent back intact');
+  CheckEqInt(CountOf(Body, '"type":"image"'), 2, 'thinking on: still two image blocks');
+  CheckEqInt(CountOf(Body, 'no longer attached'), 2, 'thinking on: still two placeholders');
+  Check(Pos('"signature":"SIG1=="', Body) < Pos('no longer attached', Body),
+    'the first round''s thinking comes before its (replaced) screenshot');
+  Opts.ThinkingLevel := '';
+  for i := 1 to 4 do Msgs[2 * i - 1].ReasoningCarry := '';
 
   { text that only looks like a marker, naming a file elsewhere, is not touched }
   Outside := JoinPath(GetHome, 'shot-elsewhere.png');

@@ -261,6 +261,7 @@ begin
         LoopCfg.Parallel := True;
         LoopCfg.Options       := DefaultChatOptions;
         ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+        ApplyThinkingConfig(LoopCfg.Options);
         LoopCfg.OnText        := nil;
         LoopCfg.OnToolCall    := nil;
         LoopCfg.OnToolResult  := nil;
