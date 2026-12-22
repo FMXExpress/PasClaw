@@ -847,8 +847,8 @@ const
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 21; Path: 'execute_code.default_lang'; Kind: sfSelect;
      Caption: 'Code language for execute_code';
-     Desc: 'The language the agent writes when it does a task with code and gives no language. Automatic is PowerShell on Windows and bash elsewhere (and bash in a Docker container). The ' +
-      'agent can still ask for another one per script.';
+     Desc: 'The language the agent writes when it does a task with code and gives no language. Automatic is Python when a working Python is found where scripts run (python3 in a Docker ' +
+      'container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). The agent can still ask for another one per script, bash and PowerShell included.';
      Def: '"auto"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';

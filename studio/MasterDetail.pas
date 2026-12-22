@@ -31269,7 +31269,12 @@ begin
             end;
         end;
         if Have = '' then Have := 'none';
-        Note := 'On that machine Automatic is ' + VoStr(Root, 'auto') +
+        { auto_detail: python and why (Python was found), or the shell
+          without one; a gateway from before it has only auto. }
+        Interp := VoStr(Root, 'auto_detail');
+        if Interp = '' then
+          Interp := VoStr(Root, 'auto');
+        Note := 'On that machine Automatic is ' + Interp +
                 '. Installed: ' + Have + '.';
         if Missing <> '' then
           Note := Note + ' Not found: ' + Missing + '.';
