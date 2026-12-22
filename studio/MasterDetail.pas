@@ -1916,6 +1916,8 @@ type
     procedure MiniToggle;
     procedure MiniApplyTheme;
     function MiniState: TMiniState;
+    function MiniMenu(Source: TPopupMenu): TPopupMenu;
+    function IconTintInk(Button: TButton): TAlphaColor;
     procedure MiniButtonClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
@@ -44581,6 +44583,9 @@ begin
   Mode := TMenuItem(Sender).TagString;
   if Mode = 'settings' then
   begin
+    { from the mini bar: the window comes back first }
+    if MiniActive then
+      SummonShowWindow;
     SelectTabByText('Settings');
     if FSettingsTabs <> nil then
       for I := 0 to High(SETTINGS_SECTIONS) do
@@ -46356,6 +46361,19 @@ begin
         VoiceToggleClick(nil);
       end;
     FMini.OnBack := SummonShowWindow;
+    { the composer's reply audio and computer use: its menus, its handlers }
+    FMini.OnAudioMenu :=
+      function: TPopupMenu
+      begin
+        ReplyAudioPaint;
+        Result := MiniMenu(FReplyAudioMenu);
+      end;
+    FMini.OnComputerMenu :=
+      function: TPopupMenu
+      begin
+        CuPaint;
+        Result := MiniMenu(FCuMenu);
+      end;
   end;
   MiniApplyTheme;
   FMini.Enter;
@@ -46424,6 +46442,48 @@ begin
   FMini.ApplyTheme(Pal, StyleBook);
 end;
 
+(* A composer button's state colour as ApplyIconTint paints it (SetIconTint
+   keeps the kind in the button's Tag); 0 for none. *)
+function TMasterDetailForm.IconTintInk(Button: TButton): TAlphaColor;
+begin
+  Result := 0;
+  if (Button <> nil) and (Button.Tag > ICON_TINT_NONE) and
+    (Button.Tag <= ICON_TINT_DANGER) then
+    Result := LabelInkFor(ICON_TINT_INKS[Button.Tag], FDarkStyleEnabled);
+end;
+
+(* One of the composer's menus for the bar to open at its own button: the
+   same items in the same order, with their marks and this form's
+   handlers, so what is picked there goes through ReplyAudioPick or CuPick
+   like a pick here. A copy, not the menu itself: a menu opens on the form
+   it belongs to, and this form is hidden while the bar is up. The bar
+   owns it and frees it. *)
+function TMasterDetailForm.MiniMenu(Source: TPopupMenu): TPopupMenu;
+var
+  I: Integer;
+  From, Item: TMenuItem;
+begin
+  Result := nil;
+  if (Source = nil) or (FMini = nil) then
+    Exit;
+  Result := TPopupMenu.Create(FMini);
+  Result.Parent := FMini;
+  for I := 0 to Source.ItemsCount - 1 do
+  begin
+    From := Source.Items[I];
+    Item := TMenuItem.Create(Result);
+    Item.Text := From.Text;
+    Result.AddObject(Item);
+    Item.TagString := From.TagString;
+    Item.AutoCheck := From.AutoCheck;
+    Item.RadioItem := From.RadioItem;
+    Item.GroupIndex := From.GroupIndex;
+    Item.IsChecked := From.IsChecked;
+    Item.Enabled := From.Enabled;
+    Item.OnClick := From.OnClick;
+  end;
+end;
+
 (* What the bar shows: the state, and the chat's latest reply -- every
    assistant turn since the last message of the person's -- with its tool
    calls. A chat loaded from the gateway has them in its text, as the
@@ -46447,6 +46507,28 @@ begin
   Result.RunningTool := '';
   Result.Notice := FMiniNotice;
   Result.NoticeAt := FMiniNoticeAt;
+  { reply audio and computer use: the composer's buttons as ReplyAudioPaint
+    and CuPaint left them, so the bar never names a mode or an icon itself }
+  Result.AudioLookup := '';
+  Result.AudioHint := '';
+  Result.AudioInk := 0;
+  if FReplyAudioButton <> nil then
+  begin
+    Result.AudioLookup := FReplyAudioButton.StyleLookup;
+    Result.AudioHint := FReplyAudioButton.Hint;
+    Result.AudioInk := IconTintInk(FReplyAudioButton);
+  end;
+  Result.ComputerLookup := '';
+  Result.ComputerHint := '';
+  Result.ComputerInk := 0;
+  Result.ComputerEnabled := False;
+  if FCuButton <> nil then
+  begin
+    Result.ComputerLookup := FCuButton.StyleLookup;
+    Result.ComputerHint := FCuButton.Hint;
+    Result.ComputerInk := IconTintInk(FCuButton);
+    Result.ComputerEnabled := FCuButton.Enabled;
+  end;
   Result.ReplyId := '';
   if FTurns = nil then
     Exit;

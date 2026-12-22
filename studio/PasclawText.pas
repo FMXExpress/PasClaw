@@ -1119,6 +1119,28 @@ function MiniNoticeShows(const Notice: string; NoticeAt, LastAction,
    ellipsis; the whole of it goes in the line's hint. *)
 function MiniNoticeLine(const Notice: string; MaxChars: Integer): string;
 
+type
+  (* The bar's buttons that give way when the bar is narrower than it
+     wants to be (a small screen); Send and back to Studio never do. *)
+  TMiniBarPart = (mpAudio, mpComputer, mpVoice, mpDictate);
+  TMiniBarParts = set of TMiniBarPart;
+
+(* The bar's width on a work area WorkW wide: Want, or what is left Inset
+   in from each side when that is less; never under Least. *)
+function MiniBarWidth(WorkW, Want, Inset, Least: Single): Single;
+(* Which of the four show in a bar BarW wide: all of them when the
+   message box keeps BoxMin; else they go one at a time until it does --
+   reply audio first, then computer use, then Voice, Dictate last. Fixed
+   is what always stays (the grip, Send, back, the paddings); BtnW one
+   button with its gap. *)
+function MiniBarParts(BarW, Fixed, BtnW, BoxMin: Single): TMiniBarParts;
+(* Where a menu MenuH tall opens for a button at BtnTop, BtnH tall: Gap
+   under it when Below (the bar is docked at the top), Gap over it when
+   not; on the other side when it does not fit there; and when it fits on
+   neither, kept within WorkTop..WorkBottom. *)
+function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;
+  Below: Boolean): Single;
+
 implementation
 
 uses
@@ -6130,6 +6152,52 @@ begin
     Result := Hi - Size;
   if Result < Lo then
     Result := Lo;
+end;
+
+function MiniBarWidth(WorkW, Want, Inset, Least: Single): Single;
+begin
+  Result := Want;
+  if WorkW - 2 * Inset < Result then
+    Result := WorkW - 2 * Inset;
+  if Result < Least then
+    Result := Least;
+end;
+
+function MiniBarParts(BarW, Fixed, BtnW, BoxMin: Single): TMiniBarParts;
+var
+  P: TMiniBarPart;
+  N: Integer;
+begin
+  Result := [mpAudio, mpComputer, mpVoice, mpDictate];
+  N := 4;
+  for P := Low(TMiniBarPart) to High(TMiniBarPart) do
+  begin
+    if BarW - Fixed - N * BtnW >= BoxMin then
+      Exit;
+    Exclude(Result, P);
+    Dec(N);
+  end;
+end;
+
+function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;
+  Below: Boolean): Single;
+var
+  Over, Under: Single;
+begin
+  Over := BtnTop - Gap - MenuH;
+  Under := BtnTop + BtnH + Gap;
+  if Below then
+  begin
+    if (Under + MenuH <= WorkBottom) or (Over < WorkTop) then
+      Result := Under
+    else
+      Result := Over;
+  end
+  else if (Over >= WorkTop) or (Under + MenuH > WorkBottom) then
+    Result := Over
+  else
+    Result := Under;
+  Result := MiniClampAxis(Result, MenuH, WorkTop, WorkBottom);
 end;
 
 function MiniReplyStaysHidden(Hidden: Boolean; const ShownId, NowId: string): Boolean;

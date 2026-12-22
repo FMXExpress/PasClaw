@@ -1655,6 +1655,32 @@ begin
   Check(not MiniReplyStaysHidden(True, '|3:4', 'xyz|3:6'), 'and its next reply: back in view');
   Check(not MiniReplyStaysHidden(True, 'abc|3:4', '|3:4'), 'from a chat to a new one: back in view');
   Check(not MiniReplyStaysHidden(False, 'abc|3:4', 'abc|3:4'), 'not put away: shown');
+  { the bar's width and what gives way: 30 grip + 10 + 6 paddings + Send
+    and back at 40 = 126 fixed, 40 a button, the box at least 200 }
+  Check(MiniBarWidth(1600, 640, 10, 300) = 640, 'a wide screen: the bar as wide as it wants');
+  Check(MiniBarWidth(500, 640, 10, 300) = 480, 'a narrow one: what is left inside the insets');
+  Check(MiniBarWidth(200, 640, 10, 300) = 300, 'never under the least');
+  Check(MiniBarWidth(650, 640, 10, 300) = 630, 'just wider than the bar: the insets still count');
+  Check(MiniBarWidth(660, 640, 10, 300) = 640, 'exactly the bar and its insets: all of it');
+  Check(MiniBarParts(640, 126, 40, 200) = [mpAudio, mpComputer, mpVoice, mpDictate], '640: all four');
+  Check(MiniBarParts(486, 126, 40, 200) = [mpAudio, mpComputer, mpVoice, mpDictate], 'the box exactly at its least: all four');
+  Check(MiniBarParts(485, 126, 40, 200) = [mpComputer, mpVoice, mpDictate], 'a pixel less: reply audio goes first');
+  Check(MiniBarParts(440, 126, 40, 200) = [mpVoice, mpDictate], 'then computer use');
+  Check(MiniBarParts(400, 126, 40, 200) = [mpDictate], 'then Voice');
+  Check(MiniBarParts(366, 126, 40, 200) = [mpDictate], 'Dictate stays while the box has its least');
+  Check(MiniBarParts(360, 126, 40, 200) = [], 'and goes last');
+  Check(MiniBarParts(100, 126, 40, 200) = [], 'no room at all: none, and no worse');
+  { a menu 136 tall for a 36 px button, 4 px away }
+  Check(MiniMenuTop(840, 36, 136, 4, 0, 900, False) = 700, 'docked at the bottom: over the button');
+  Check(MiniMenuTop(20, 36, 136, 4, 0, 900, True) = 60, 'docked at the top: under it');
+  Check(MiniMenuTop(20, 36, 136, 4, 0, 900, False) = 60, 'no room over it: under it');
+  Check(MiniMenuTop(840, 36, 136, 4, 0, 900, True) = 700, 'no room under it: over it');
+  Check(MiniMenuTop(140, 36, 136, 4, 0, 900, False) = 0, 'it just fits over: flush with the top');
+  Check(MiniMenuTop(724, 36, 136, 4, 0, 900, True) = 764, 'it just fits under: flush with the bottom');
+  Check(MiniMenuTop(60, 36, 136, 4, 0, 150, False) = 0, 'room on neither side: kept on the screen');
+  Check(MiniMenuTop(60, 36, 136, 4, 0, 150, True) = 14, 'and under, as far down as the screen goes');
+  Check(MiniMenuTop(400, 36, 136, 4, 0, 900, True) = 440, 'free, the upper half: under');
+  Check(MiniMenuTop(400, 36, 136, 4, 0, 900, False) = 260, 'free, the lower half: over');
   Check(not MiniReplyStaysHidden(True, '|3:4', '3:4'), 'an id with no chat part is not the same reply');
   { notices: for 8 s, until the next action }
   Check(MiniNoticeShows('no microphone', 1000, 900, 1000), 'just came: shows');
