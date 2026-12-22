@@ -27,6 +27,8 @@ pasclaw serve --max-iter 40
 pasclaw serve --no-tools --no-mcp --no-hashline
 ```
 
+`--max-iter` is the step limit of one turn (default 25). A turn that reaches it ends with the model's own summary of where it got to, then a one-line notice; see [Architecture → Step limit](./architecture.md#step-limit) and `max_iterations_wrapup` in [Configuration](./configuration.md).
+
 Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port` in `config.json` or `--addr` / `--port` per run.
 
 ## Route table

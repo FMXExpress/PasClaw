@@ -119,8 +119,29 @@ loop while Iter < MaxIterations:
     InContext = StashAndMaybeTruncate(ResultText, OutputCache)
     Hist.append(tool_result message)
 
+# 9. Step limit reached with tools still wanted: one wrap-up call
+if Resp.ToolCalls and max_iterations_wrapup:
+  Wrap = Chat(Provider, Hist + [instruction], Tools, tool_choice = "none")
+  if Wrap is 2xx, has text and no tool calls:
+    Loop.Content = Wrap.Content;  Loop.WrapUpDone = True
+
+Loop.HitMaxIterations = True
 return True (exhausted iterations)
 ```
+
+### Step limit
+
+`MaxIterations` caps the provider calls of one turn: 25 on the gateway (`pasclaw serve --max-iter N`), 8 for `pasclaw agent` and 50 for `pasclaw acp` and `pasclaw build` (`--max-iterations N`), 6 on channels, and `max_iterations` per entry in `subagents[]` (default 20).
+
+A turn that reaches the cap while the model still asks for tools is unfinished. The last round's tools have run and their results are in the history, but the model has not read them. With `max_iterations_wrapup` on (the default) the loop makes one more call so it can:
+
+- **Tools off.** The request keeps the tool list and sets `tool_choice` to `none` (Anthropic `{"type":"none"}`, OpenAI and the relay `"none"`, Gemini `function_calling_config.mode: NONE`). The list stays because the history is full of calls to it, and because it is part of the cached prefix.
+- **The instruction.** A trailing user message, sent on that call only and never saved: it says the step limit is reached, no tools may be called, and asks for what was completed, what is unfinished and the exact next step.
+- **The result.** The text is `Loop.Content`, delivered through `OnTextDelta` / `OnText` like a final turn, and its tokens are in `Loop.TotalUsage`. `Loop.HitMaxIterations` stays `True` and `Loop.WrapUpDone` is set. `Loop.LastResp` is still the tool-calling response, which is how the gateway knows to report `finish_reason: "length"`.
+- **One attempt.** No retry, no fallback walk, no reactive compaction. If the call fails, returns no text, or the model calls a tool anyway (the call is not run), the turn ends exactly as it does with the setting off.
+- **Stops.** A turn the operator stopped never reaches the wrap-up.
+
+Callers then add one line after the summary (`FormatMaxIterNotice`): `[stopped at the N-step limit -- reply "continue" to carry on, or raise the limit (...)]`. Without a summary they print the longer notice, which names the tools in flight and lists the work done. A subagent returns its summary to the parent followed by a line saying it stopped at its limit (`LoopResultText`). The web UI shows a **Continue** button under a reply that ends with either notice; it sends `continue`.
 
 ### Compaction
 

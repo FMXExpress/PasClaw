@@ -203,6 +203,7 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 | `fallbacks` | `[]` | Names of provider entries to walk on `429`/`5xx`/network error from the primary. Edit the array in `config.json` directly. |
 | `provider_retry_attempts` | `2` | Same-provider retries on `408`/`429`/`5xx` before the fallback walk. `0` turns them off. See [Providers → Retries](./providers.md#retries). |
 | `provider_retry_backoff_ms` | `750` | Wait before the first retry, doubling each time; a longer wait the provider asks for (`Retry-After`, Gemini's `RetryInfo`) wins. |
+| `max_iterations_wrapup` | `true` | When a turn reaches its step limit while the model still wants tools, the model gets one more call, with tools switched off, to write what it finished, what is left and the exact next step. That summary is the reply, followed by one line saying the turn stopped at the limit. `false` ends the turn on the last tool result with the long notice instead. Applies to every surface: gateway, `pasclaw agent`, TUI, channels and subagents. See [Architecture → Step limit](./architecture.md#step-limit). |
 | `provider_retry_max_wait_ms` | `60000` | The longest wait a provider may ask for that is still waited out. A longer one (a daily quota's hours) gets no retry. |
 | `gateway.log_level` | `"info"` | Logger level. `--quiet`/`-q` clamps to `error` for the whole process. |
 | `gateway.bind_addr` | `"127.0.0.1"` | HTTP gateway bind. |

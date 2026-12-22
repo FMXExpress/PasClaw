@@ -353,6 +353,9 @@ begin
     GToolRuns := 0;
     Cfg := BaseConfig(Reg, IProv);
     { ShouldCancel deliberately unassigned. }
+    { This control counts the budget itself, so the one extra call a capped
+      turn gets to wrap up is switched off; limit_wrapup_tests covers it. }
+    Cfg.DisableLimitWrapUp := True;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'start something long');
 
@@ -384,6 +387,7 @@ begin
   try
     Cfg := BaseConfig(Reg, IProv);
     Cfg.ShouldCancel := Brake.Cancel;
+    Cfg.DisableLimitWrapUp := True;   { counts the budget; see the control above }
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'start something long');
 

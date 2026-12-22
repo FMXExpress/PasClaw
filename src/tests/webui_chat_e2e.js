@@ -31,7 +31,10 @@
      - the turn's checklist (todo_write) is pinned between the reply and
        that line while it has open items: done/total, the done ones ticked,
        the first open one current; a finished list is not pinned, and the
-       list goes with the turn.
+       list goes with the turn;
+     - a turn that runs out of tool steps ends with the model's summary and
+       a one-line notice, with a Continue button under it; Continue sends
+       "continue", and the button is gone once that reply has an answer.
 
    Needs node with Playwright and a Chromium; skips when Playwright is not
    installed. usage: node webui_chat_e2e.js <pasclaw-binary> */
@@ -70,6 +73,7 @@ const TABLE_REPLY = [
   "",
   "```pascal", CODE, "```",
 ].join("\n");
+const LIMIT_SUMMARY = "Finished: looked for the file. Unfinished: the fix. Next: create the file.";
 let slowGo = false;           // the slow reply streams only once released
 let slowToolGo = false;       // the answer after "slow tool"'s call waits for this
 const imgHits = new Set();    // the images the browser fetched from the fake
@@ -130,6 +134,14 @@ const provider = http.createServer((req, res) => {
         "And one no tool gave: ![other](http://" + host + "/other.png)\n\n" +
         "Play it at http://" + host + "/play/1 -- it is fast [3](https://a.example/x) and " +
         "cheap [1](https://b.example/y), and fast [3](https://a.example/x)." }, "stop");
+    }
+    /* Never done: a tool call on every step, and the summary only when the
+       gateway switches tools off at the step limit. */
+    if (body.tool_choice === "none")   /* its last user message is the gateway's instruction */
+      return reply(res, body.stream, { role: "assistant", content: LIMIT_SUMMARY }, "stop");
+    if (q === "never done") {
+      return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "n" + msgs.length, type: "function",
+        function: { name: "read_file", arguments: JSON.stringify({ path: "no-such-file.txt" }) } }] }, "tool_calls");
     }
     if (q === "show the art")
       return reply(res, body.stream, { role: "assistant", content: null, tool_calls: [{ id: "a1", type: "function",
@@ -425,6 +437,40 @@ function freePort() {
     else ok("a checklist with every item done is not pinned");
     slowToolGo = true;
     await until(async () => (await button()) === "Send", "Send after the finished checklist");
+
+    /* ---- the step limit: a summary, a one-line notice, Continue ---- */
+    await page.click("#session-new");
+    await send("never done", false);
+    await sleep(300);
+    await until(async () => (await button()) === "Send", "the turn that runs out of steps", 60000);
+    const lim = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#log .row")];
+      const last = rows[rows.length - 1];
+      const btn = last && last.querySelector(".limit-continue");
+      return { text: last ? last.querySelector(".bub").textContent : "", btn: !!btn,
+               shown: !!btn && btn.getBoundingClientRect().height > 0, label: btn ? btn.textContent : "",
+               all: document.querySelectorAll("#log .limit-continue").length };
+    });
+    if (!lim.text.includes(LIMIT_SUMMARY)) fail("the capped turn's reply is not the model's summary: " + lim.text.slice(-300));
+    else if (!/\[stopped at the \d+-step limit/.test(lim.text)) fail("no one-line limit notice after the summary: " + lim.text.slice(-300));
+    else if (lim.text.indexOf("[stopped at the") < lim.text.indexOf(LIMIT_SUMMARY)) fail("the notice is drawn before the summary");
+    else ok("a turn that runs out of steps ends with the summary, then the one-line notice");
+    if (!lim.btn || !lim.shown || lim.label !== "Continue" || lim.all !== 1)
+      fail("no Continue button under the reply that stopped at the limit: " + JSON.stringify(lim));
+    else {
+      await page.click("#log .limit-continue");
+      await sleep(150);
+      await until(async () => (await button()) === "Send", "the reply to Continue", 60000);
+      const after = await page.evaluate(() => {
+        const users = [...document.querySelectorAll("#log .row.u .bub")].map(b => b.textContent.trim());
+        return { lastUser: users[users.length - 1] || "", all: document.querySelectorAll("#log .limit-continue").length,
+                 log: document.querySelector("#log").textContent };
+      });
+      if (!after.lastUser.startsWith("continue")) fail("Continue did not send \"continue\": " + after.lastUser);
+      else if (!after.log.includes("answer to continue")) fail("the continue turn got no reply");
+      else if (after.all !== 0) fail("the Continue button is still there after the reply was answered");
+      else ok("Continue sends \"continue\", and the button goes once that reply is answered");
+    }
   } catch (e) {
     fail(String(e && e.stack || e));
   } finally {
