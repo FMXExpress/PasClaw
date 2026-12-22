@@ -116,6 +116,8 @@ Always on unless `shell_deny_enabled: false`.
 
 `dd if=`, `:(){:|`, `<<EOF`, `$( )`, `${ }`, backticks, `| sh`, `| bash`, `apt install/remove/purge`, `yum install/remove`, `dnf install/remove`, `npm install -g`, `pip install --user`, `docker run/exec`, `git push`, `git force`, `format c:`.
 
+A pipe into `sh` / `bash` (also `/bin/sh`, `/bin/bash`, `.exe`) is matched as a whole word, so `a|shuf` or the `|shoot` of a regex alternation is not one; `dd if=`, `sed -i`, `truncate -s`, `apt …`, `git push/force`, `del /f|/q|/s`, `rd /s` and `format c:` are matched from the start of a word (`add if=`, `used -i` pass; `gdd`, `gsed`, `$1dd` do not). Quoted text is always read. Details in [tools.md](tools.md#shell_exec).
+
 ### PowerShell (matched lowercased)
 
 `powershell -e/-en/-enc/-ec`, `-encodedcommand`, `iex (`, `invoke-expression`, `[convert]::frombase64`, `[text.encoding]`, `.getstring([byte[]`, `set-executionpolicy`.
