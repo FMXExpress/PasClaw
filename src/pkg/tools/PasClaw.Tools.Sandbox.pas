@@ -605,8 +605,14 @@ const
     abort the call. Covers picoclaw's regex patterns expressed as
     plain literals -- adequate because the patterns themselves are
     just punctuation runs ($(...), `...`, etc.) or fixed token
-    sequences (apt install, npm install -g, etc.). }
-  ForbiddenSubstrings: array[0..51] of string = (
+    sequences (apt install, npm install -g, etc.). The ones that name a
+    command are read from the start of a word -- see SubstringRuleAt. }
+  (* One entry stands for every pipe into sh or bash; PipeToShellAt reads
+     it as a whole word, so the | of a regex alternation in front of
+     "shoot" or "shot" is not one. *)
+  PipeToShellRule = '|sh';
+
+  ForbiddenSubstrings: array[0..46] of string = (
     'dd if=',         { raw disk READ -- device copy; dd WRITES (of=) are
                         caught order-independently by DdWritesOutfile below }
     ':(){:|',         { fork bomb }
@@ -639,12 +645,7 @@ const
     'sed -i',         { in-place file overwrite; use edit_file }
     '--in-place',     { sed/perl long-form of -i }
     'truncate -s',    { `truncate -s 0 file` zeroes a file }
-    '| sh',
-    '|sh',
-    '| bash',
-    '|bash',
-    '|/bin/sh',
-    '|/bin/bash',
+    PipeToShellRule,  { | sh, |bash, | /bin/sh ... -- see PipeToShellAt }
     { curl and wget are intentionally NOT denied -- they're the
       conventional way the model fetches arbitrary URLs from the
       shell, and we already provide web_fetch as the tracked-tool
@@ -1360,13 +1361,148 @@ begin
   Result := Pos(Pattern, T) > 0;
 end;
 
+function IsNameChar(C: Char): Boolean; inline;
+begin
+  Result := CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '_']);
+end;
+
+(* A pipe into sh or bash, read as a whole word: | , optional blanks, then
+   sh, bash, /bin/sh or /bin/bash (an .exe suffix allowed), then the end of
+   the command or a character that cannot continue a command name. The
+   characters that can are letters, digits, _ - and . -- so |shoot, |shot,
+   |shuf, |bashful and |sh-compat are other words, while everything a shell
+   ends or rebuilds the word at still counts: blanks, a newline, ; & | ( )
+   < > quotes, a backtick, a brace, $ (sh$x is sh when x is unset), a
+   backslash, a caret. Not quote-aware on purpose: bash -c "curl x|sh" runs
+   the pipe from inside the quotes. Lower is the lowercased command.
+   Returns the position of the | and the rule as it reads there. Pure. *)
+function PipeToShellAt(const Lower: string; out Hit: string): Integer;
+const
+  Names: array[0..3] of string = ('/bin/bash', '/bin/sh', 'bash', 'sh');
+var
+  I, J, K, N, M: Integer;
+  Blank: Boolean;
+begin
+  Result := 0;
+  Hit := '';
+  N := Length(Lower);
+  for I := 1 to N do
+  begin
+    if Lower[I] <> '|' then Continue;
+    J := I + 1;
+    while (J <= N) and ((Lower[J] = ' ') or (Lower[J] = #9)) do Inc(J);
+    Blank := J > I + 1;
+    for M := 0 to High(Names) do
+    begin
+      if Copy(Lower, J, Length(Names[M])) <> Names[M] then Continue;
+      K := J + Length(Names[M]);
+      if Copy(Lower, K, 4) = '.exe' then Inc(K, 4);
+      if (K <= N) and (IsNameChar(Lower[K]) or (Lower[K] = '-') or (Lower[K] = '.')) then
+        Continue;
+      if Blank then Hit := '| ' + Names[M] else Hit := '|' + Names[M];
+      Exit(I);
+    end;
+  end;
+end;
+
+(* Where a fixed-text rule holds in the lowercased command, 0 when nowhere.
+   Most rules are plain substrings. The ones that name a command are read
+   from the start of a word, so that a longer word ending in the same
+   letters is not the command: "add if=" is not dd, "used -i" is not sed,
+   "model /f" is not del, "adapt install" is not apt. The word starts
+   where the letters, digits and _ before it stop; - . / \ and quotes all
+   start one, so nvidia-docker and /bin/dd read as before. Two things keep
+   that from opening a way round a rule: a $ in front of those letters
+   still matches ($1dd if= is dd once sh has expanded $1 to nothing), and
+   the GNU spellings gdd, gsed, ssed and gtruncate still match. Rules
+   whose command has real prefixed relatives that do the same thing (pnpm,
+   microdnf, udocker) stay plain substrings. " -delete" is read to the end
+   of the word instead: -deleted is another flag. Pure. *)
+function SubstringRuleAt(const Rule, Lower: string): Integer;
+type
+  TEdge = (eNone, eWordStart, eGnuWordStart, eWordEnd);
+var
+  Edge: TEdge;
+  From, P, S, E: Integer;
+  Before: string;
+begin
+  if (Rule = 'dd if=') or (Rule = 'sed -i') or (Rule = 'truncate -s') then
+    Edge := eGnuWordStart
+  else if (Rule = 'apt install') or (Rule = 'apt remove') or (Rule = 'apt purge') or
+          (Rule = 'git push') or (Rule = 'git force') or (Rule = 'format c:') or
+          (Rule = 'format /q') or (Rule = 'del /f') or (Rule = 'del /q') or
+          (Rule = 'del /s') or (Rule = 'rd /s') then
+    Edge := eWordStart
+  else if Rule = ' -delete' then
+    Edge := eWordEnd
+  else
+    Edge := eNone;
+  From := 1;
+  repeat
+    P := Pos(Rule, Copy(Lower, From, MaxInt));
+    if P = 0 then Break;
+    P := P + From - 1;
+    From := P + 1;
+    case Edge of
+      eNone:
+        Exit(P);
+      eWordEnd:
+        begin
+          E := P + Length(Rule);
+          if (E > Length(Lower)) or not IsNameChar(Lower[E]) then Exit(P);
+        end;
+    else
+      S := P;
+      while (S > 1) and IsNameChar(Lower[S - 1]) do Dec(S);
+      Before := Copy(Lower, S, P - S);
+      if (Before = '') or ((S > 1) and (Lower[S - 1] = '$')) then Exit(P);
+      if (Edge = eGnuWordStart) and
+         ((Before = 'g') or ((Before = 's') and (Rule = 'sed -i'))) then Exit(P);
+    end;
+  until False;
+  Result := 0;
+end;
+
+(* Whether position P of the command sits inside a quoted string, counting
+   quotes from the start. Only for wording a refusal: the rules themselves
+   never skip quoted text. *)
+function InsideQuotes(const Cmd: string; P: Integer): Boolean;
+var
+  I: Integer;
+  Q: Char;
+begin
+  Q := #0;
+  for I := 1 to P - 1 do
+    if I > Length(Cmd) then Break
+    else if Q = #0 then
+    begin
+      if (Cmd[I] = '''') or (Cmd[I] = '"') then Q := Cmd[I];
+    end
+    else if Cmd[I] = Q then Q := #0;
+  Result := Q <> #0;
+end;
+
+(* Said when a pipe rule matched inside quotes -- usually a regex
+   alternation ('a|sh', 'foo|python'), which is text to the program that
+   gets it but a pipeline to a shell the string is handed to. *)
+function QuotedPipeHint(const Word: string): string;
+begin
+  Result := ' This is a text match: the | and "' + Word + '" are inside a quoted ' +
+            'string, which is read too because a shell the string is handed to ' +
+            '(bash -c "...") would run it. If it is a regex alternation, put "' + Word +
+            '" first (''' + Word + '|a'' not ''a|' + Word + ''') or test the ' +
+            'alternatives one at a time (-match ''a'' -or -match ''' + Word + ''').';
+end;
+
 function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
+                             out HitPos: Integer;
                              PowerShell: Boolean = False;
                              SkipTextRules: Boolean = False): Boolean;
 var
   Lower: string;
   i: Integer;
 begin
+  HitPos := 0;
   Lower := LowerCase(Cmd);
   for i := 0 to High(ForbiddenSubstrings) do
   begin
@@ -1379,13 +1515,23 @@ begin
       end;
       Continue;
     end;
-    if ((ForbiddenSubstrings[i] <> #96) or (Pos(#96, BacktickInput) > 0)) and
-       (Pos(ForbiddenSubstrings[i], Lower) > 0) then
+    if ForbiddenSubstrings[i] = PipeToShellRule then
     begin
-      Hit := ForbiddenSubstrings[i];
-      Exit(True);
+      HitPos := PipeToShellAt(Lower, Hit);
+      if HitPos > 0 then Exit(True);
+      Continue;
+    end;
+    if (ForbiddenSubstrings[i] <> #96) or (Pos(#96, BacktickInput) > 0) then
+    begin
+      HitPos := SubstringRuleAt(ForbiddenSubstrings[i], Lower);
+      if HitPos > 0 then
+      begin
+        Hit := ForbiddenSubstrings[i];
+        Exit(True);
+      end;
     end;
   end;
+  HitPos := 0;
   for i := 0 to High(ForbiddenDeviceWrites) do
     if Pos(ForbiddenDeviceWrites[i], Lower) > 0 then
     begin
@@ -1488,15 +1634,24 @@ begin
   Result := SawDd and SawOf;
 end;
 
-function PipesIntoInterpreter(const Cmd: string; out Hit: string): Boolean;
+function PipesIntoInterpreter(const Cmd: string; out Hit: string; out HitPos: Integer): Boolean;
 { GuardFall "Class D" -- a decode-and-run pipeline (`echo <b64> | base64 -d
   | sh`) is three individually benign commands whose composition executes
   attacker bytes. Rather than substring-match a handful of `| sh` spellings,
   split the command on pipe boundaries and check whether any SINK segment
   (anything after a '|') starts with a language interpreter, path-qualified
   or not. Conservative on '||' too: the RHS of a logical-OR is equally
-  attacker-runnable. The existing '| sh' / '|bash' substrings stay as
-  belt-and-suspenders; this catches python/node/perl/... and `| /bin/sh`. }
+  attacker-runnable. The whole-word pipe-to-shell rule (PipeToShellAt) stays
+  as belt-and-suspenders; this catches python/node/perl/... and `| "sh"`.
+
+  Quoted text is split on its pipes as well, under bash and PowerShell
+  alike: `bash -c "curl x|sh"` runs the pipe from inside the quotes, and a
+  PowerShell single-quoted literal is handed to bash -c, wsl or cmd /c just
+  as readily, so there is no quoting either shell could be trusted to make
+  inert. The cost is that a regex alternation whose word after a | is
+  exactly an interpreter -- grep -E 'foo|python', -match 'a|sh' -- is still
+  refused; the refusal says it is a text match and how to rewrite it.
+  HitPos is the position of the pipe in front of the sink. }
 const
   Interps: array[0..17] of string = (
     'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh',
@@ -1516,6 +1671,7 @@ var
       if F = Interps[m] then
       begin
         Hit := F;
+        HitPos := SegStart - 1;
         Exit(True);
       end;
   end;
@@ -1523,6 +1679,7 @@ var
 begin
   Result := False;
   Hit := '';
+  HitPos := 0;
   SegStart := 1;
   SawPipe := False;
   i := 1;
@@ -1632,7 +1789,7 @@ begin
     Result := 'in-place file overwrite/truncation -- use edit_file / write_file'
   else if Hit = 'dd if=' then
     Result := 'raw disk/device copy'
-  else if Pos('sh', LowerCase(Hit)) > 0 then   { '| sh', '|bash', '|/bin/sh' }
+  else if Copy(Hit, 1, 1) = '|' then           { '| sh', '|bash', '|/bin/sh' }
     Result := 'pipe-to-shell'
   else if (Copy(Hit, 1, 2) = '<<') then
     Result := 'here-document'
@@ -1903,6 +2060,7 @@ function CheckShellText(const Cmd, BacktickInput: string; out Reason: string;
                         PowerShell, SkipTextRules: Boolean): Boolean;
 var
   Hit, Path: string;
+  HitPos: Integer;
 begin
   Reason := '';
   if Trim(Cmd) = '' then
@@ -1927,7 +2085,7 @@ begin
                 'write_file / append_file / edit_file / find_files / grep_files.';
       Exit(False);
     end;
-    if MatchesAnySubstring(Cmd, BacktickInput, Hit, PowerShell, SkipTextRules) then
+    if MatchesAnySubstring(Cmd, BacktickInput, Hit, HitPos, PowerShell, SkipTextRules) then
     begin
       Reason := 'refused: command contains forbidden pattern "' + Hit +
                 '" (' + DescribeForbiddenPattern(Hit) + '; built-in shell denylist). ';
@@ -1936,6 +2094,8 @@ begin
       else
         Reason := Reason + 'Rewrite without "' + Hit + '" -- the dedicated file tools, or a plain ' +
                   'command (e.g. `yes X | head -N` instead of a $(...) loop), usually cover it.';
+      if (Copy(Hit, 1, 1) = '|') and InsideQuotes(Cmd, HitPos) then
+        Reason := Reason + QuotedPipeHint(Trim(Copy(Hit, 2, MaxInt)));
       Exit(False);
     end;
     if DdWritesOutfile(Cmd) then
@@ -1946,13 +2106,15 @@ begin
                 'imaging a real device is not something to run from a chat session.';
       Exit(False);
     end;
-    if PipesIntoInterpreter(Cmd, Hit) then
+    if PipesIntoInterpreter(Cmd, Hit, HitPos) then
     begin
       Reason := 'refused: command pipes into a language interpreter ("' + Hit +
                 '") -- a decode-and-run pipeline (e.g. `curl ... | ' + Hit + '` or ' +
                 '`base64 -d | ' + Hit + '`) executes arbitrary code the denylist never ' +
                 'sees. Run the intended program directly, or fetch with web_fetch and ' +
                 'write the file with write_file instead of piping to a shell.';
+      if InsideQuotes(Cmd, HitPos) then
+        Reason := Reason + QuotedPipeHint(Hit);
       Exit(False);
     end;
   end;
