@@ -1472,6 +1472,8 @@ begin
       begin
         SetLength(S.Messages, Length(S.Messages) + 1);
         S.Messages[High(S.Messages)] := MakeMessage(mrAssistant, Loop.Content);
+        { and what it thought before answering, for a reader }
+        S.Messages[High(S.Messages)].Thinking := Loop.FinalThinking;
         { The reply enters the record and the count together, so the
           next turn's diff still starts in the right place. }
         if AppendSessionLog(S.Meta.Id, [S.Messages[High(S.Messages)]]) > 0 then
@@ -6591,6 +6593,7 @@ begin
         FCfg.Sounds := Live.Sounds;   { GET /v1/sounds: how reply sounds play }
         FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
         FCfg.ExecuteCodeDefaultLang := Live.ExecuteCodeDefaultLang;
+        FCfg.Thinking := Live.Thinking;
         FCfg.MaxIterations := Live.MaxIterations;
         FCfg.MaxIterationsWrapUp := Live.MaxIterationsWrapUp;
       finally
@@ -6610,6 +6613,11 @@ begin
       else if Live.MaxIterations > 0 then
         LogInfo('gateway: max_iterations saved; this run keeps --max-iter %d', [FMaxIter]);
       SetLimitWrapUpEnabled(Live.MaxIterationsWrapUp);
+      { The thinking level is read where each turn's options are made
+        (ApplyThinkingConfig), so the next turn and its subagents use it. }
+      if ConfiguredThinkingLevel <> Live.Thinking then
+        LogInfo('gateway: thinking level is now "%s"', [ThinkingLevelName(Live.Thinking)]);
+      SetConfiguredThinkingLevel(Live.Thinking);
       { execute_code's language: the next script with no `lang` runs as it,
         and the next turn's tool description says so. }
       if ExecuteCodeDefaultLang <> Live.ExecuteCodeDefaultLang then
@@ -7847,6 +7855,11 @@ begin
     end;
     Result.PutArray('tool_calls', Calls);
   end;
+  { What the model thought in this round -- before these calls, or before
+    this answer -- for a reader to show there. The provider's own
+    reasoning blob (reasoning_carry) stays private, as provider_signature
+    does. }
+  if M.Thinking <> '' then Result.PutStr('thinking', M.Thinking);
   if M.Role = mrTool then
   begin
     if Copy(M.Content, 1, Length(ErrPrefix)) = ErrPrefix then
@@ -10027,6 +10040,8 @@ begin
     Resp.Content      := Req.GetStr('content',       '');
     Resp.FinishReason := Req.GetStr('finish_reason', '');
     Resp.ErrMsg       := Req.GetStr('error',         '');
+    Resp.Thinking       := Req.GetStr('thinking',        '');
+    Resp.ReasoningCarry := Req.GetStr('reasoning_carry', '');
     Usage := Req.ChildObject('usage');
     if Usage <> nil then
     begin
@@ -10225,6 +10240,7 @@ begin
   LoopCfg.FallbackModels := FBModels;
   LoopCfg.Options       := DefaultChatOptions;
   ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+  ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
   LoopCfg.Options.SystemPrompt := BuildSystemPrompt(FCfg, '',
                                   LoopCfg.Registry <> nil, '', LoopCfg.Mode);
   { Identity stamping. When Cfg.Gateway.Token is set, the request
@@ -10530,6 +10546,7 @@ begin
   LoopCfg.FallbackModels := FBModels;
   LoopCfg.Options        := DefaultChatOptions;
   ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+  ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
   LoopCfg.Options.SystemPrompt := Sys;
   LoopCfg.Identity       := MakeIdentity('gateway', 'agent');
   { The mailbox. Keyed by the agent's session so a message sent to the
@@ -10689,6 +10706,7 @@ begin
   LoopCfg.FallbackModels := FBModels;
   LoopCfg.Options        := DefaultChatOptions;
   ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+  ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
   { The caller's system prompt REPLACES the default one -- a page generator
     that also carried the general assistant preamble would produce chat prose
     wrapped in HTML rather than a document. }
@@ -11756,6 +11774,7 @@ begin
     LoopCfg.FallbackModels := FBModels;
     LoopCfg.Options        := DefaultChatOptions;
     ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+    ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
     LoopCfg.Identity       := MakeIdentity('mcp', 'ask_agent');
     if ComposeChatSystem(FCfg, MCPCallerNote, WorkState, LoopCfg.Registry <> nil,
                          LoopCfg.Mode, Msgs, Sections, Composed) then
@@ -12077,6 +12096,9 @@ type
     FId, FModel: string;
     FDebugIO: Boolean;
     FClosed: Boolean;
+    { The tool loop's round under way, 1-based (NoteRound): what a
+      pasclaw-thinking frame is tagged with. }
+    FRound: Integer;
     { One frame on the wire at a time: a permission ask can write from a
       parallel tool thread while another writes too. }
     FWriteLock: TCriticalSection;
@@ -12096,6 +12118,17 @@ type
     procedure WriteError(const Msg: string);
     procedure NoteToolCall(const Name, ArgsJSON: string);
     procedure NoteToolResult(const Name, ResultText, Err: string);
+    { A round of the tool loop begins (its BeforeTurn). }
+    procedure NoteRound;
+    (* The model's thinking (TToolLoopConfig.OnThoughtDelta), as an SSE
+       comment the web UI reads and OpenAI clients skip:
+         : pasclaw-thinking {"round":2,"first":true,"text":"..."}
+       round is the loop's round it belongs to, first marks that round's
+       first piece, text is the piece. A second first for a round a client
+       already has thinking for replaces it (a stream failed part way and
+       a retry or a fallback answered), with nothing when text is empty.
+       Never a content delta: thinking is not the reply. *)
+    procedure NoteThought(const Delta: string; First: Boolean);
     procedure Finalize(const Content, FinishReason: string);
     { Writes the zero-length terminator chunk that ends a chunked
       transfer-encoding response. Called by Finalize. }
@@ -12355,6 +12388,7 @@ end;
 procedure TDisconnectAbortHook.BeforeTurn(var ContinueTurn: Boolean;
                                           var Messages: TMessageArray);
 begin
+  if FStreamer <> nil then FStreamer.NoteRound;   { what its thinking is tagged with }
   { Streamer.Closed is set the moment a write hits a dead socket (frequent --
     every tool call/result writes), so it usually flips before Connection does.
     Also probe the connection directly for the between-writes case. }
@@ -12459,6 +12493,30 @@ begin
   WriteComment('tool_result name=' + Name + ' ' + Status);
   { Structured side-channel: full result (or error) for the web UI card. }
   WriteComment('pasclaw-tool ' + FormatToolDetailJSON('result', Name, '', ResultText, Err));
+end;
+
+procedure TSSEStreamer.NoteRound;
+begin
+  Inc(FRound);
+end;
+
+procedure TSSEStreamer.NoteThought(const Delta: string; First: Boolean);
+var
+  O: TJsonObject;
+begin
+  { an empty piece says something only as a round's first: "this round's
+    thinking starts over, with nothing" (a retry answered without any) }
+  if (Delta = '') and not First then Exit;
+  O := TJsonObject.Create;
+  try
+    if FRound > 0 then O.PutInt('round', FRound) else O.PutInt('round', 1);
+    O.PutBool('first', First);
+    O.PutStr('text', Delta);
+    { one line: ToJSON escapes the text's own line breaks }
+    WriteComment('pasclaw-thinking ' + O.ToJSON);
+  finally
+    O.Free;
+  end;
 end;
 
 procedure TSSEStreamer.Finalize(const Content, FinishReason: string);
@@ -12809,6 +12867,7 @@ begin
     LoopCfg.FallbackModels := FBModels;
     LoopCfg.Options       := DefaultChatOptions;
     ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+    ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
     if GetEffectiveGatewayToken(FCfg) <> '' then
       LoopCfg.Identity := MakeIdentity('gateway', 'authed')
     else
@@ -12859,6 +12918,11 @@ begin
     end;
     if Req.Has('max_tokens') then
       LoopCfg.Options.MaxTokens := Req.GetInt('max_tokens', LoopCfg.Options.MaxTokens);
+    { "thinking": this turn's own level, over config.json's -- "default",
+      "off", "low", "medium" or "high" (the web UI's Params panel). Anything
+      else is ignored and the configured level stands. }
+    if Req.Has('thinking') and IsThinkingLevelName(Req.GetStr('thinking', '')) then
+      LoopCfg.Options.ThinkingLevel := NormalizeThinkingLevel(Req.GetStr('thinking', ''));
     LoopCfg.OnText        := nil;
     LoopCfg.OnToolCall    := nil;
     LoopCfg.OnToolResult  := nil;
@@ -12948,6 +13012,14 @@ begin
       Streamer := TSSEStreamer.Create(AContext, CompId, ReqModel, FDebugIO);
       LoopCfg.OnToolCall   := Streamer.NoteToolCall;
       LoopCfg.OnToolResult := Streamer.NoteToolResult;
+      (* The model's thinking, round by round, as pasclaw-thinking frames.
+         With a thinking level the rounds stream, so it shows as it is
+         written. With the default level (or off) the provider is called
+         exactly as before -- not streamed -- and whatever thinking a
+         response still carries is passed on once the round has answered. *)
+      LoopCfg.OnThoughtDelta := Streamer.NoteThought;
+      LoopCfg.ThoughtsAfterRound := (LoopCfg.Options.ThinkingLevel = '') or
+                                    (LoopCfg.Options.ThinkingLevel = 'off');
       { A -- cancel-on-disconnect: abort the loop + release the session turn
         lock when the SSE client goes away, instead of running to completion
         invisibly. BeforeTurn fires at each iteration top, so this aborts before
@@ -14712,6 +14784,7 @@ begin
       LoopCfg.FallbackModels := FBModels;
       LoopCfg.Options       := DefaultChatOptions;
       ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+      ApplyThinkingConfig(LoopCfg.Options);   { config.json "thinking", live }
       if GetEffectiveGatewayToken(FCfg) <> '' then
         LoopCfg.Identity := MakeIdentity('gateway', 'authed')
       else

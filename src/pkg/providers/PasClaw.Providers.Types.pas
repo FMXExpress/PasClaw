@@ -44,6 +44,20 @@ type
     Name:       string;
     ToolCallId: string;
     ToolCalls:  array of TToolCall;
+    (* What the model thought in the round that produced this assistant
+       message, for a reader: shown in the chat before the round's tool
+       cards, kept with the transcript, capped (CapThinking). It is never
+       sent to a model, spoken or copied as the reply. '' when the model
+       returned none. *)
+    Thinking:   string;
+    (* The round's reasoning as the provider wants it back, opaque to
+       everyone else: "<provider>:" and then that provider's own blob.
+       Anthropic's is the JSON array of the thinking and redacted_thinking
+       blocks, signatures included, that came before the tool calls; its
+       API wants them back unchanged with the tool results. A provider
+       sends back only a blob it wrote (ReasoningCarryFor). Gemini's
+       thoughtSignature stays on the tool call (ProviderSignature). *)
+    ReasoningCarry: string;
   end;
 
   { A tool exposed to the model (OpenAI-compatible function shape; Anthropic
@@ -84,6 +98,11 @@ type
       this long, and doesn't retry at all when it is longer than
       provider_retry_max_wait_ms -- a daily quota asks for hours. }
     RetryAfterMs: Integer;
+    { The thinking this response carried, as text for a reader (a stream
+      passes it on as "thinking" chunks too). Not part of Content. }
+    Thinking:     string;
+    { See TMessage.ReasoningCarry: what the next request must hand back. }
+    ReasoningCarry: string;
   end;
 
   TStreamChunk = record
@@ -102,7 +121,16 @@ type
     MaxTokens:     Integer;
     Stream:        Boolean;
     SystemPrompt:  string;
-    ThinkingLevel: string;   { "", "low", "medium", "high" }
+    ThinkingLevel: string;   { How hard the model should think:
+                                 ""       -- send nothing: the provider's own
+                                             default, as before the setting
+                                 "off"    -- turned off where the provider
+                                             and model allow it
+                                 "low" / "medium" / "high"
+                               Each provider maps it to its own parameters
+                               and sends nothing for a model it does not
+                               know. Config's "default" is "" here
+                               (NormalizeThinkingLevel). }
     ToolChoice:    string;   { Tool-selection control. Recognised values:
                                  ""         -- do not emit; provider default
                                                (typically "auto" with tools)
@@ -152,12 +180,106 @@ const
     is already generous (Gemini) omit the field entirely instead. }
   DefaultOutputTokenFloor = 8192;
 
+  { The most thinking text kept per round (TMessage.Thinking). }
+  MaxStoredThinkingChars = 12 * 1024;
+  ThinkingTruncatedMark  = ' [thinking truncated]';
+
+(* A thinking level as TChatOptions carries it: "off", "low", "medium" or
+   "high", lower case; "" for "default", an empty value, or anything else. *)
+function NormalizeThinkingLevel(const S: string): string;
+{ The same as config.json spells it: "default" for "". }
+function ThinkingLevelName(const Level: string): string;
+{ S is one of the five values config.json's "thinking" takes. }
+function IsThinkingLevelName(const S: string): Boolean;
+(* The thinking level the running process is configured with (config.json's
+   "thinking"): what a main agent loop and its subagents start from. Set
+   when the config loads and when the gateway saves a new one, read where a
+   loop's options are made. Background work (compaction, pruning, the
+   advisor, distilling, routing) does not read it. *)
+procedure SetConfiguredThinkingLevel(const Level: string);
+function ConfiguredThinkingLevel: string;
+{ S cut to MaxStoredThinkingChars, with ThinkingTruncatedMark when cut. }
+function CapThinking(const S: string): string;
+(* Blob without its "<provider>:" tag when Provider wrote it, else ''. *)
+function ReasoningCarryFor(const Provider, Blob: string): string;
+
 function MsgRoleToString(R: TMsgRole): string;
 function MsgRoleFromString(const S: string): TMsgRole;
 function DefaultChatOptions: TChatOptions;
 function MakeMessage(Role: TMsgRole; const Content: string): TMessage;
 
 implementation
+
+var
+  { 0 default, 1 off, 2 low, 3 medium, 4 high: an integer, so a read on one
+    thread and a write on another never meet half way. }
+  GThinkingLevel: Integer = 0;
+
+const
+  ThinkingLevels: array[0..4] of string = ('', 'off', 'low', 'medium', 'high');
+
+function NormalizeThinkingLevel(const S: string): string;
+var
+  L: string;
+  i: Integer;
+begin
+  L := LowerCase(Trim(S));
+  for i := 1 to High(ThinkingLevels) do
+    if L = ThinkingLevels[i] then Exit(L);
+  Result := '';
+end;
+
+function ThinkingLevelName(const Level: string): string;
+begin
+  Result := NormalizeThinkingLevel(Level);
+  if Result = '' then Result := 'default';
+end;
+
+function IsThinkingLevelName(const S: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Trim(S));
+  Result := (L = 'default') or (NormalizeThinkingLevel(L) <> '');
+end;
+
+procedure SetConfiguredThinkingLevel(const Level: string);
+var
+  L: string;
+  i, N: Integer;
+begin
+  L := NormalizeThinkingLevel(Level);
+  N := 0;
+  for i := 1 to High(ThinkingLevels) do
+    if L = ThinkingLevels[i] then N := i;
+  GThinkingLevel := N;
+end;
+
+function ConfiguredThinkingLevel: string;
+var
+  N: Integer;
+begin
+  N := GThinkingLevel;
+  if (N < 0) or (N > High(ThinkingLevels)) then N := 0;
+  Result := ThinkingLevels[N];
+end;
+
+function CapThinking(const S: string): string;
+begin
+  if Length(S) <= MaxStoredThinkingChars then Exit(S);
+  Result := Copy(S, 1, MaxStoredThinkingChars) + ThinkingTruncatedMark;
+end;
+
+function ReasoningCarryFor(const Provider, Blob: string): string;
+var
+  Tag: string;
+begin
+  Result := '';
+  Tag := Provider + ':';
+  if (Provider <> '') and (Length(Blob) > Length(Tag)) and
+     (Copy(Blob, 1, Length(Tag)) = Tag) then
+    Result := Copy(Blob, Length(Tag) + 1, MaxInt);
+end;
 
 function MsgRoleToString(R: TMsgRole): string;
 begin
@@ -230,6 +352,8 @@ begin
   Result.Name       := '';
   Result.ToolCallId := '';
   SetLength(Result.ToolCalls, 0);
+  Result.Thinking   := '';
+  Result.ReasoningCarry := '';
 end;
 
 end.

@@ -196,6 +196,7 @@ begin
     Result[i].Content    := Obj.GetStr('content', '');
     Result[i].Name       := Obj.GetStr('name', '');
     Result[i].ToolCallId := Obj.GetStr('tool_call_id', '');
+    Result[i].ReasoningCarry := Obj.GetStr('reasoning_carry', '');
     TCArr := Obj.ChildArray('tool_calls');
     if TCArr = nil then Continue;
     SetLength(Result[i].ToolCalls, TCArr.Count);
@@ -263,6 +264,9 @@ begin
       Absent => False, i.e. no constraint, which is what an older gateway
       that never sent the field meant. }
     Result.DisableServerTools := OObj.GetBool('disable_server_tools', False);
+    { The gateway's thinking level, for the local provider to map. Absent
+      (an older gateway, or the default level) sends nothing, as before. }
+    Result.ThinkingLevel := NormalizeThinkingLevel(OObj.GetStr('thinking_level', ''));
   end;
   { Thread the envelope's session_id back into Options.CacheKey so the
     locally-configured provider's own prompt caching aligns with the
@@ -353,6 +357,10 @@ begin
         TCArr := EncodeToolCalls(R.ToolCalls);
         Root.PutArray('tool_calls', TCArr);
       end;
+      { What the model thought, to show, and the reasoning the provider
+        wants back with the tool results. Only when there is any. }
+      if R.Thinking <> '' then Root.PutStr('thinking', R.Thinking);
+      if R.ReasoningCarry <> '' then Root.PutStr('reasoning_carry', R.ReasoningCarry);
     end;
     Result := Root.ToJSON;
   finally

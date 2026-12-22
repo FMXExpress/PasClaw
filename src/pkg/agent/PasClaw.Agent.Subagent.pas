@@ -634,6 +634,9 @@ begin
     ChildCfg.FallbackModels := FCtx.FallbackModels;
     ChildCfg.Options       := DefaultChatOptions;
     ApplyPromptCacheConfig(ChildCfg.Options, FCtx.PromptCache);
+    { A subagent thinks as hard as the loop that started it is configured
+      to: the same config.json "thinking". }
+    ApplyThinkingConfig(ChildCfg.Options);
     ChildCfg.Options.SystemPrompt := SysPrompt;
     ChildCfg.OnText        := nil;
     ChildCfg.OnToolCall    := nil;

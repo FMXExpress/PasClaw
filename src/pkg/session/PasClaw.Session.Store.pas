@@ -794,7 +794,11 @@ begin
   end;
 end;
 
-function MessageToJSON(const M: TMessage): TJsonObject;
+(* WithCarry: also the provider's reasoning blob (TMessage.ReasoningCarry).
+   It is for the provider alone and only while the turn it belongs to is
+   still running, so the session file keeps it for the turn in progress
+   (RecordJSON) and the transcript log and exports leave it out. *)
+function MessageToJSON(const M: TMessage; WithCarry: Boolean = False): TJsonObject;
 var
   Arr: TJsonArray;
   TCO: TJsonObject;
@@ -805,6 +809,11 @@ begin
   Result.PutStr('content', M.Content);
   if M.Name <> ''       then Result.PutStr('name',         M.Name);
   if M.ToolCallId <> '' then Result.PutStr('tool_call_id', M.ToolCallId);
+  { What the model thought in this round, for a reader of the transcript.
+    Never sent to a model. Omitted when empty, as in every older file. }
+  if M.Thinking <> '' then Result.PutStr('thinking', M.Thinking);
+  if WithCarry and (M.ReasoningCarry <> '') then
+    Result.PutStr('reasoning_carry', M.ReasoningCarry);
   if Length(M.ToolCalls) > 0 then
   begin
     Arr := TJsonArray.Create;
@@ -827,6 +836,8 @@ begin
   M.Content    := Obj.GetStr('content',      '');
   M.Name       := Obj.GetStr('name',         '');
   M.ToolCallId := Obj.GetStr('tool_call_id', '');
+  M.Thinking   := Obj.GetStr('thinking',     '');
+  M.ReasoningCarry := Obj.GetStr('reasoning_carry', '');
   SetLength(M.ToolCalls, 0);
   Arr := Obj.ChildArray('tool_calls');
   if Arr <> nil then
@@ -1733,7 +1744,7 @@ function TSession.RecordJSON: string;
 var
   Root, MetaObj, MsgObj: TJsonObject;
   Arr: TJsonArray;
-  i: Integer;
+  i, TurnStart: Integer;
 begin
   Root := TJsonObject.Create;
   try
@@ -1756,10 +1767,16 @@ begin
     WriteSessionStatsJSON(MetaObj, Meta.Stats);
     Root.PutObject('meta', MetaObj);
 
+    { The provider's reasoning blobs are kept for the turn still in
+      progress only -- the messages after the last user turn, which is
+      all a provider ever sends them for. }
+    TurnStart := -1;
+    for i := 0 to High(Messages) do
+      if Messages[i].Role = mrUser then TurnStart := i;
     Arr := TJsonArray.Create;
     for i := 0 to High(Messages) do
     begin
-      MsgObj := MessageToJSON(Messages[i]);
+      MsgObj := MessageToJSON(Messages[i], i > TurnStart);
       Arr.AddObject(MsgObj);   { takes ownership; sets MsgObj := nil }
     end;
     Root.PutArray('messages', Arr);

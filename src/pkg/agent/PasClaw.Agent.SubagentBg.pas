@@ -1535,6 +1535,7 @@ begin
     Box.Cfg.FallbackModels := Ctx.FallbackModels;
     Box.Cfg.Options       := DefaultChatOptions;
     ApplyPromptCacheConfig(Box.Cfg.Options, Ctx.PromptCache);
+    ApplyThinkingConfig(Box.Cfg.Options);   { as its parent's loop: config.json "thinking" }
     Box.Cfg.Options.SystemPrompt := SysPrompt;
     WireJobLoop(Job, Box);
     { The job's thread has no thread-scoped context of its own, so what
