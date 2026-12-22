@@ -775,7 +775,7 @@ type
     { Fetch both lists off-thread, then hand them to PaintLibrary. }
     procedure FillLibrary;
     { The painting half, from rows already fetched. }
-    procedure PaintLibrary(const Pages: TPageRows; const Sess: TSessionRows);
+    procedure PaintLibrary(const Pages: TPageRows; const SessIn: TSessionRows);
     procedure LibraryRefreshClick(Sender: TObject);
     procedure LibraryDblClick(Sender: TObject);
     procedure OpenSessionChat(const SessionId: string);
@@ -9286,11 +9286,14 @@ begin
 end;
 
 procedure TFormMain.PaintLibrary(const Pages: TPageRows;
-  const Sess: TSessionRows);
+  const SessIn: TSessionRows);
 var
   I: Integer;
   Title: string;
+  Sess: TSessionRows;
 begin
+  { Pinned chats first, as the web UI and Studio list them. }
+  Sess := PinnedFirst(SessIn);
   if FLibraryList = nil then Exit;
   if FLibraryKinds = nil then FLibraryKinds := TStringList.Create;
   FLibraryKinds.Clear;
@@ -9326,7 +9329,8 @@ begin
       Title := Sess[I].Title;
       if Trim(Title) = '' then Title := Sess[I].Id;
       FLibraryList.Items.Add('  ' + Title +
-        IfThenStr(Sess[I].Model <> '', '  [' + Sess[I].Model + ']', ''));
+        IfThenStr(Sess[I].Model <> '', '  [' + Sess[I].Model + ']', '') +
+        IfThenStr(Sess[I].Pinned > 0, '  (pinned)', ''));
       FLibraryKinds.Add('session:' + Sess[I].Id);
     end;
 end;

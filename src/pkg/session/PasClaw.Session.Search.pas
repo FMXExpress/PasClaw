@@ -78,6 +78,25 @@ type
 
 function NewSessionSearchIndex: ISessionSearchIndex;
 
+type
+  { One chat of a search by chat: its best-ranked message, and how many
+    of its messages matched. }
+  TSessionChatHit = record
+    Best:    TSessionHit;
+    Matches: Integer;
+    Exact:   Boolean;   { False: at least Matches; the count stopped early }
+  end;
+  TSessionChatHitArray = array of TSessionChatHit;
+
+(* Search by chat: the K best chats, best first, each with its best hit.
+
+   ISessionSearchIndex.Search ranks messages, so its first K rows can all
+   be one chat's and hide every other chat that matched. This asks for
+   more rows -- four times as many each round -- until it has K different
+   chats or the index has no more, up to MaxRows rows. *)
+function SearchSessionChats(const Idx: ISessionSearchIndex; const Query: string;
+                            K: Integer; MaxRows: Integer = 20000): TSessionChatHitArray;
+
 (* A session's whole record, oldest first: its transcript log when it has
    one -- every message as it happened, the turns compaction summarised
    out of the live file included -- else the live file's messages. What
@@ -128,6 +147,44 @@ type
 function NewSessionSearchIndex: ISessionSearchIndex;
 begin
   Result := TSessionSearchImpl.Create;
+end;
+
+function SearchSessionChats(const Idx: ISessionSearchIndex; const Query: string;
+                            K: Integer; MaxRows: Integer = 20000): TSessionChatHitArray;
+var
+  Rows: TSessionHitArray;
+  Want, i, j, At: Integer;
+  Exhausted: Boolean;
+begin
+  SetLength(Result, 0);
+  if (Idx = nil) or (K <= 0) then Exit;
+  Want := K * 4;
+  if Want < 40 then Want := 40;
+  repeat
+    if Want > MaxRows then Want := MaxRows;
+    Rows := Idx.Search(Query, Want);
+    Exhausted := Length(Rows) < Want;
+    { Rows come best first, so a chat's first row is its best. }
+    SetLength(Result, 0);
+    for i := 0 to High(Rows) do
+    begin
+      At := -1;
+      for j := 0 to High(Result) do
+        if Result[j].Best.Id = Rows[i].Id then begin At := j; Break; end;
+      if At < 0 then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        At := High(Result);
+        Result[At].Best := Rows[i];
+        Result[At].Matches := 0;
+      end;
+      Inc(Result[At].Matches);
+    end;
+    if Exhausted or (Length(Result) >= K) or (Want >= MaxRows) then Break;
+    Want := Want * 4;
+  until False;
+  if Length(Result) > K then SetLength(Result, K);
+  for i := 0 to High(Result) do Result[i].Exact := Exhausted;
 end;
 
 destructor TSessionSearchImpl.Destroy;

@@ -68,6 +68,9 @@ type
     UpdatedAt: string;
     { The project GET /v1/sessions links the chat to ('' for none). }
     Project: string;
+    { When it was pinned to the top of the list (meta.pinned_at, unix
+      seconds); 0 when it is not. }
+    PinnedAt: Int64;
   end;
 
   TChatAttachment = record
@@ -715,8 +718,15 @@ type
     FSessionCache: TList<TPasClawSession>;
     FSessionList: TListBox;
     FSessionSearch: TEdit;
-    FSessionSearchButton: TButton;
-    FSessionSearchVisible: Boolean;
+    { "2 of 9 chats" under the search box while it filters }
+    FSessionCountLabel: TLabel;
+    { the shortcuts above the list: Plugins, Scheduled jobs, Projects }
+    FSideNav: TLayout;
+    FSideNavOpen: Boolean;      { as the user left it ([sidebar] shortcuts) }
+    FSideNavFits: Boolean;      { the column is tall enough to show them }
+    FSideCronCount: Integer;    { jobs switched on; -1 = not asked yet }
+    FSideCountsAt: TDateTime;
+    FPinSessionButton: TButton;
     { The gateway identity (URL + token) that last ANSWERED, not a bare
       boolean: a flag survives an edit to either field and would keep
       reporting Connected for credentials that have never responded. }
@@ -1472,8 +1482,17 @@ type
     procedure FitIconLabel(Button: TButton);
     function GatewayIdentity: string;
     procedure GatewaySettingsChange(Sender: TObject);
-    procedure RenderSessionSearchBox;
-    procedure SessionSearchToggleClick(Sender: TObject);
+    procedure SessionSearchFocus;
+    procedure RenderSideNav;
+    procedure SideNavToggleClick(Sender: TObject);
+    procedure SideNavItemClick(Sender: TObject);
+    procedure SideNavRefreshCounts;
+    procedure SidebarResized(Sender: TObject);
+    procedure RenderPinButton;
+    procedure PinSessionClick(Sender: TObject);
+    procedure SessionPinGlyphClick(Sender: TObject);
+    procedure SetSessionPinned(const SessionId: string; Pinned: Boolean);
+    function SessionPinnedAt(const SessionId: string): Int64;
     procedure SessionSearchKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
     procedure RenderQueue;
@@ -1660,6 +1679,7 @@ type
     procedure SpeechStop;
     procedure SpeechTick(Sender: TObject);
     procedure SteerActiveTurn(const SteerText: string);
+    procedure StyleQuietLabel(LabelControl: TLabel; Size: Single; Bold: Boolean);
     procedure SessionExportClick(Sender: TObject);
     procedure SessionImportClick(Sender: TObject);
     procedure SessionImportDirClick(Sender: TObject);
@@ -1918,6 +1938,8 @@ type
     procedure MiniToggle;
     procedure MiniApplyTheme;
     function MiniState: TMiniState;
+    function MiniMenu(Source: TPopupMenu): TPopupMenu;
+    function IconTintInk(Button: TButton): TAlphaColor;
     procedure MiniButtonClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
@@ -2130,14 +2152,14 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..28] of string = (
+  PASCLAW_ONLY_LOOKUPS: array[0..29] of string = (
     'attachtoolbutton', 'checktoolbutton', 'closetoolbutton',
     'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
     'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
     'fittoolbutton', 'importtoolbutton', 'keytoolbutton',
     'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
     'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
-    'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
+    'pintoolbutton', 'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
     'speakerdroidtoolbutton', 'speakerofftoolbutton', 'speakertonestoolbutton',
     'speakertoolbutton', 'suntoolbutton', 'undotoolbutton',
     'unlinkedtoolbutton', 'voicetoolbutton');
@@ -3452,6 +3474,9 @@ begin
     display for every control on it }
   ShowHint := True;
   FSidebarVisible := True;
+  FSideNavOpen := True;
+  FSideNavFits := True;
+  FSideCronCount := -1;
   FSessionDrawerWidth := 280;
   FChatParamsVisible := False;
   FChatToolsExpanded := False;
@@ -3505,6 +3530,7 @@ begin
   ApplyTheme;
   LoadLocalSettings;
   RestyleCoreControls;
+  RenderSideNav;             { its inks are the theme's, known only now }
   RenderModeButton;
   { layout BEFORE the first render: LoadLocalSettings may have restored a
     hidden sidebar, and bubbles bake their width in at render time -- drawing
@@ -3823,6 +3849,7 @@ begin
       RenderChat;
       RenderAttachments;
       RenderSessionList;
+      RenderSideNav;
     end);
   if FDarkStyleEnabled then
     SetStatus('dark style enabled')
@@ -5226,8 +5253,25 @@ begin
     MiniToggle;
     Exit;
   end;
+  { Ctrl+K: the chat search, from anywhere in the window }
+  if (ssCtrl in Shift) and not (ssShift in Shift) and not (ssAlt in Shift) and
+    ((Key = vkK) or (UpCase(KeyChar) = 'K')) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    SessionSearchFocus;
+    Exit;
+  end;
   if (Focused is TEdit) or (Focused is TMemo) or (Focused is TComboBox) then
     Exit;
+  { / outside a text field goes there too, as in the web UI }
+  if (KeyChar = '/') and (Shift * [ssCtrl, ssAlt] = []) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    SessionSearchFocus;
+    Exit;
+  end;
   if (FTabControl = nil) or (FTabControl.TabIndex < 0) or
     (FTabControl.TabIndex >= FTabControl.TabCount) then
     Exit;
@@ -6475,14 +6519,6 @@ begin
   Btn.OnClick := NewSessionClick;
   SetControlMargins(Btn, GAP_S, 2, 0, 2);
 
-  FSessionSearchButton := TButton.Create(Self);
-  FSessionSearchButton.Parent := DrawerHeader;
-  FSessionSearchButton.Align := TAlignLayout.Right;
-  FSessionSearchButton.Width := 84;      { caption width; see above }
-  FSessionSearchButton.Text := 'Search';
-  FSessionSearchButton.OnClick := SessionSearchToggleClick;
-  SetControlMargins(FSessionSearchButton, GAP_S, 2, 0, 2);
-
   SearchLabel := TLabel.Create(Self);
   SearchLabel.Parent := DrawerHeader;
   SearchLabel.Align := TAlignLayout.Client;
@@ -6490,15 +6526,41 @@ begin
   SearchLabel.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(SearchLabel, UI_CHROME_TEXT, TXT_BODY, True);
 
-  { the filter box is summoned by the search icon; a permanently open field
-    is a control the list wears whether or not anyone is filtering }
+  { The search box is always there, as the web's is: an icon that opened it
+    hid the one thing people look for in a long list. Ctrl+K, or / outside
+    a text field, comes here; Esc clears. Top-aligned siblings stack by
+    their Y, so each is placed under the one before it. }
   FSessionSearch := TEdit.Create(Self);
   FSessionSearch.Parent := FSidebar;
+  FSessionSearch.Position.Y := 1000;
   FSessionSearch.Align := TAlignLayout.Top;
-  FSessionSearch.TextPrompt := 'filter sessions';
+  FSessionSearch.Height := H_INPUT + 4;
+  FSessionSearch.TextPrompt := 'Search chats';
+  FSessionSearch.Hint := 'Search chats by title (Ctrl+K; Esc clears)';
+  FSessionSearch.ShowHint := True;
   FSessionSearch.OnChange := SessionSearchChange;
+  FSessionSearch.OnChangeTracking := SessionSearchChange;
   FSessionSearch.OnKeyDown := SessionSearchKeyDown;
-  RenderSessionSearchBox;
+  SetControlMargins(FSessionSearch, 0, 0, 0, GAP_XS);
+
+  FSessionCountLabel := TLabel.Create(Self);
+  FSessionCountLabel.Parent := FSidebar;
+  FSessionCountLabel.Position.Y := 2000;
+  FSessionCountLabel.Align := TAlignLayout.Top;
+  FSessionCountLabel.Height := ROW_TEXT - 4;
+  FSessionCountLabel.Visible := False;
+  FSessionCountLabel.HitTest := False;
+  StyleQuietLabel(FSessionCountLabel, TXT_CAPTION, False);
+  SetControlMargins(FSessionCountLabel, GAP_XS, 0, 0, GAP_XS);
+
+  FSideNav := TLayout.Create(Self);
+  FSideNav.Parent := FSidebar;
+  FSideNav.Position.Y := 3000;
+  FSideNav.Align := TAlignLayout.Top;
+  FSideNav.ClipChildren := True;
+  SetControlMargins(FSideNav, 0, 0, 0, GAP_XS);
+  FSidebar.OnResize := SidebarResized;
+  RenderSideNav;
 
   FSessionList := TListBox.Create(Self);
   FSessionList.Parent := FSidebar;
@@ -6518,6 +6580,17 @@ begin
   FDeleteSessionButton.Align := TAlignLayout.Client;
   FDeleteSessionButton.Text := 'Delete Session';
   FDeleteSessionButton.OnClick := DeleteSessionClick;
+
+  { Pin the open chat to the top of the list, or take the pin off: the
+    same thing the pin on its row does, where the keyboard reaches it. }
+  FPinSessionButton := TButton.Create(Self);
+  FPinSessionButton.Parent := SessionButtons;
+  FPinSessionButton.Align := TAlignLayout.Right;
+  FPinSessionButton.Width := BTN_W_S;
+  FPinSessionButton.OnClick := PinSessionClick;
+  FPinSessionButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FPinSessionButton, GAP_S, 0, 0, 0);
+  RenderPinButton;
 
   { Web-UI parity: per-session export (portable JSON) + import (ChatGPT /
     Claude Code / Pi / OpenClaw / PasClaw exports, auto-detected server-side). }
@@ -22201,28 +22274,30 @@ begin
       'Connect to the gateway', 'Connect');
 end;
 
-procedure TMasterDetailForm.RenderSessionSearchBox;
+procedure TMasterDetailForm.StyleQuietLabel(LabelControl: TLabel; Size: Single;
+  Bold: Boolean);
+{ A label in the quiet ink (the web's --text-3) whatever the style gives
+  labels: StyleLabel hands UI_MUTED to the style's own font colour, which
+  is the full-strength one. For secondary words beside a primary label. }
+begin
+  StyleLabel(LabelControl, UI_MUTED, Size, Bold);
+  LabelControl.StyledSettings := LabelControl.StyledSettings -
+    [TStyledSetting.FontColor];
+  LabelControl.TextSettings.FontColor := LabelInkFor(UI_MUTED, FDarkStyleEnabled);
+end;
+
+procedure TMasterDetailForm.SessionSearchFocus;
+{ Ctrl+K, or / outside a text field: the keyboard goes to the search box,
+  the sessions column opened first if it is put away. }
 begin
   if FSessionSearch = nil then
     Exit;
-  FSessionSearch.Visible := FSessionSearchVisible;
-  FSessionSearch.Height := IfThen(FSessionSearchVisible, 36, 0);
-  SetControlMargins(FSessionSearch, 0, 0, 0,
-    IfThen(FSessionSearchVisible, 8, 0));
-end;
-
-procedure TMasterDetailForm.SessionSearchToggleClick(Sender: TObject);
-begin
-  FSessionSearchVisible := not FSessionSearchVisible;
-  RenderSessionSearchBox;
-  if FSessionSearchVisible then
-    FSessionSearch.SetFocus
-  else if Trim(FSessionSearch.Text) <> '' then
+  if not FSidebarVisible then
+    SetSidebarVisible(True, False);
+  if FSessionSearch.CanFocus then
   begin
-    { closing the box must clear the filter too, or the list stays filtered
-      by a term with nothing on screen to explain it }
-    FSessionSearch.Text := '';
-    RenderSessionList;
+    FSessionSearch.SetFocus;
+    FSessionSearch.SelectAll;
   end;
 end;
 
@@ -22233,8 +22308,423 @@ begin
   begin
     Key := 0;
     KeyChar := #0;
-    SessionSearchToggleClick(nil);
+    { Esc clears the search; with nothing to clear it hands the keyboard
+      back to the composer }
+    if FSessionSearch.Text <> '' then
+    begin
+      FSessionSearch.Text := '';
+      RenderSessionList;
+    end
+    else if (FPromptMemo <> nil) and FPromptMemo.CanFocus then
+      FPromptMemo.SetFocus;
+  end
+  else if (Key = vkDown) and (FSessionList <> nil) and FSessionList.CanFocus then
+  begin
+    Key := 0;
+    FSessionList.SetFocus;
   end;
+end;
+
+const
+  { RenderSideNav's rows: Tag on the row says where it goes }
+  SIDE_NAV_PLUGINS = 1;
+  SIDE_NAV_CRON = 2;
+  SIDE_NAV_PROJECTS = 3;
+  SIDE_NAV_HEAD_H = 24;
+  SIDE_NAV_ROW_H = 30;
+  { below this the shortcuts fold on their own, so the list keeps its rows }
+  SIDE_NAV_MIN_COLUMN_H = 420;
+
+procedure TMasterDetailForm.RenderSideNav;
+(* The shortcuts between the search box and the list, as the web UI's:
+   Plugins (the MCP tab), Scheduled jobs (the Cron tab) and Projects (the
+   Teams tab, where project boards are). Plain words first, the tab's own
+   name after them in a quieter ink. The block folds on its header and
+   [sidebar] shortcuts remembers it; in a column too short for both it
+   folds on its own and the list keeps the room.
+
+   Built by hand like the session rows under it -- same ground, same inks --
+   with the web's own glyphs (PasclawGlyphs.inc). Rebuilt on a theme
+   switch: the inks are the theme's. *)
+var
+  Open: Boolean;
+  Y: Single;
+
+  function Glyph(AParent: TFmxObject; const Data: string; Size: Single): TPath;
+  begin
+    Result := TPath.Create(AParent);
+    Result.Parent := AParent;
+    Result.Align := TAlignLayout.Left;
+    Result.Width := Size;
+    Result.HitTest := False;
+    Result.Stroke.Kind := TBrushKind.None;
+    Result.Fill.Kind := TBrushKind.Solid;
+    Result.Fill.Color := ThemePaintColor(UI_MUTED);
+    Result.WrapMode := TPathWrapMode.Fit;
+    Result.Data.Data := Data;
+  end;
+
+  procedure Row(Kind: Integer; const Data, Caption, Secondary, CountText,
+    HintText: string);
+  var
+    Card: TRectangle;
+    G: TPath;
+    L: TLabel;
+  begin
+    Card := TRectangle.Create(FSideNav);
+    Card.Parent := FSideNav;
+    Card.SetBounds(0, Y, FSideNav.Width, SIDE_NAV_ROW_H - 2);
+    Card.Anchors := [TAnchorKind.akLeft, TAnchorKind.akTop, TAnchorKind.akRight];
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+    Card.Stroke.Kind := TBrushKind.None;
+    Card.Tag := Kind;
+    Card.Cursor := crHandPoint;
+    Card.Hint := HintText;
+    Card.ShowHint := True;
+    Card.OnClick := SideNavItemClick;
+    SetControlPadding(Card, GAP_S, GAP_XS + 2, GAP_S, GAP_XS + 2);
+
+    G := Glyph(Card, Data, 15);
+    SetControlMargins(G, 0, 0, GAP_S, 0);
+
+    if CountText <> '' then
+    begin
+      L := TLabel.Create(Card);
+      L.Parent := Card;
+      L.Align := TAlignLayout.Right;
+      L.Width := Max(22, MeasuredWidth(CountText, TXT_CAPTION) + 12);
+      L.HitTest := False;
+      L.Text := CountText;
+      L.TextSettings.HorzAlign := TTextAlign.Trailing;
+      StyleQuietLabel(L, TXT_CAPTION, True);
+    end;
+
+    L := TLabel.Create(Card);
+    L.Parent := Card;
+    L.Position.X := 100;
+    L.Align := TAlignLayout.Left;
+    L.Width := MeasuredWidth(Caption, TXT_TITLE) + GAP_S + 2;
+    L.HitTest := False;
+    L.Text := Caption;
+    StyleLabel(L, UI_CHROME_TEXT, TXT_TITLE, False);
+
+    if Secondary <> '' then
+    begin
+      L := TLabel.Create(Card);
+      L.Parent := Card;
+      L.Align := TAlignLayout.Client;
+      L.HitTest := False;
+      L.Text := Secondary;
+      StyleQuietLabel(L, TXT_CAPTION, False);
+      ClipLabel(L);
+    end;
+    Y := Y + SIDE_NAV_ROW_H;
+  end;
+
+var
+  Head: TRectangle;
+  Chevron: TPath;
+  L: TLabel;
+  Rule: TRectangle;
+  CountText: string;
+  I: Integer;
+begin
+  if FSideNav = nil then
+    Exit;
+  for I := FSideNav.ChildrenCount - 1 downto 0 do
+    FSideNav.Children[I].Free;
+  Open := FSideNavOpen and FSideNavFits;
+  Y := 0;
+
+  Head := TRectangle.Create(FSideNav);
+  Head.Parent := FSideNav;
+  Head.SetBounds(0, 0, FSideNav.Width, SIDE_NAV_HEAD_H - 2);
+  Head.Anchors := [TAnchorKind.akLeft, TAnchorKind.akTop, TAnchorKind.akRight];
+  StyleChromeRect(Head, UI_PANEL_ALT, UI_BORDER, 6, True);
+  Head.Stroke.Kind := TBrushKind.None;
+  Head.Cursor := crHandPoint;
+  Head.Hint := 'Show or hide the shortcuts';
+  Head.ShowHint := True;
+  Head.OnClick := SideNavToggleClick;
+  SetControlPadding(Head, GAP_XS, GAP_XS, GAP_S, GAP_XS);
+  Chevron := Glyph(Head, GLYPH_CHEVRON, 12);
+  if not Open then
+    Chevron.RotationAngle := -90;
+  SetControlMargins(Chevron, 0, 0, GAP_XS, 0);
+  L := TLabel.Create(Head);
+  L.Parent := Head;
+  L.Align := TAlignLayout.Client;
+  L.HitTest := False;
+  L.Text := 'Shortcuts';
+  StyleQuietLabel(L, TXT_CAPTION, True);
+  Y := SIDE_NAV_HEAD_H;
+
+  if Open then
+  begin
+    Row(SIDE_NAV_PLUGINS, GLYPH_PLUG, 'Plugins', 'MCP servers', '',
+      'Plugins: MCP servers that give the agent more tools. Opens the MCP tab.');
+    CountText := '';
+    if FSideCronCount > 0 then
+      CountText := IntToStr(FSideCronCount);
+    Row(SIDE_NAV_CRON, GLYPH_CLOCK, 'Scheduled jobs', 'Cron', CountText,
+      'Scheduled jobs: skills that run on their own, on a schedule. Opens the Cron tab.');
+    Row(SIDE_NAV_PROJECTS, GLYPH_FOLDER, 'Projects', 'Teams', '',
+      'Projects: the boards the agent teams work on. Opens the Teams tab.');
+  end;
+
+  { a hairline under the block, as the web's }
+  Rule := TRectangle.Create(FSideNav);
+  Rule.Parent := FSideNav;
+  Rule.SetBounds(0, Y + 2, FSideNav.Width, 1);
+  Rule.Anchors := [TAnchorKind.akLeft, TAnchorKind.akTop, TAnchorKind.akRight];
+  Rule.HitTest := False;
+  Rule.Stroke.Kind := TBrushKind.None;
+  Rule.Fill.Kind := TBrushKind.Solid;
+  Rule.Fill.Color := ThemePaintColor(UI_BORDER);
+  FSideNav.Height := Y + 4;
+end;
+
+procedure TMasterDetailForm.SideNavToggleClick(Sender: TObject);
+var
+  Ini: TIniFile;
+begin
+  { folded for want of room: a click opens it anyway, for this sitting }
+  if FSideNavOpen and not FSideNavFits then
+    FSideNavFits := True
+  else
+    FSideNavOpen := not FSideNavOpen;
+  try
+    Ini := TIniFile.Create(FConfigFile);
+    try
+      Ini.WriteBool('sidebar', 'shortcuts', FSideNavOpen);
+    finally
+      Ini.Free;
+    end;
+  except
+    { remembered next time, then }
+  end;
+  { not from inside the row's own click: it is one of the controls rebuilt }
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      RenderSideNav;
+    end);
+end;
+
+procedure TMasterDetailForm.SideNavItemClick(Sender: TObject);
+var
+  Kind: Integer;
+begin
+  if not (Sender is TControl) then
+    Exit;
+  Kind := TControl(Sender).Tag;
+  case Kind of
+    SIDE_NAV_PLUGINS:
+      if SelectTabByText('MCP') then
+        McpRefreshClick(nil);
+    SIDE_NAV_CRON:
+      if SelectTabByText('Cron') then
+        CronRefreshClick(nil);
+    SIDE_NAV_PROJECTS:
+      SelectTabByText('Teams');
+  end;
+  if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Drawer) then
+    SetSidebarVisible(False, False);
+end;
+
+procedure TMasterDetailForm.SidebarResized(Sender: TObject);
+var
+  Fits: Boolean;
+begin
+  if (FSidebar = nil) or (FSideNav = nil) then
+    Exit;
+  Fits := (FSidebar.Height <= 0) or (FSidebar.Height >= SIDE_NAV_MIN_COLUMN_H);
+  if Fits = FSideNavFits then
+    Exit;
+  FSideNavFits := Fits;
+  RenderSideNav;
+end;
+
+procedure TMasterDetailForm.SideNavRefreshCounts;
+{ How many scheduled jobs are switched on, for the badge. One small GET, at
+  most once a minute: LoadSessions runs after every turn. }
+var
+  Base, Token: string;
+begin
+  if (FSideCronCount >= 0) and (SecondsBetween(Now, FSideCountsAt) < 60) then
+    Exit;
+  FSideCountsAt := Now;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Arr: TJSONArray;
+      Count, I, Status: Integer;
+      Root, Value: TJSONValue;
+      Text: string;
+    begin
+      Count := -1;
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/cron', '', '',
+          'application/json', Status);
+        if IsHttpOk(Status) then
+        begin
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Count := 0;
+              Value := TJSONObject(Root).GetValue('entries');
+              if Value is TJSONArray then
+              begin
+                Arr := TJSONArray(Value);
+                for I := 0 to Arr.Count - 1 do
+                  if (Arr.Items[I] is TJSONObject) and
+                    JsonAsBool(TJSONObject(Arr.Items[I]), 'enabled') then
+                    Inc(Count);
+              end;
+            end;
+          finally
+            Root.Free;
+          end;
+        end;
+      except
+        Count := -1;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if (Count < 0) or (Count = FSideCronCount) then
+            Exit;
+          FSideCronCount := Count;
+          RenderSideNav;
+        end);
+    end);
+end;
+
+function TMasterDetailForm.SessionPinnedAt(const SessionId: string): Int64;
+var
+  I: Integer;
+begin
+  Result := 0;
+  if (SessionId = '') or (FSessionCache = nil) then
+    Exit;
+  for I := 0 to FSessionCache.Count - 1 do
+    if FSessionCache[I].Id = SessionId then
+      Exit(FSessionCache[I].PinnedAt);
+end;
+
+procedure TMasterDetailForm.RenderPinButton;
+{ The pin button under the list follows the open chat: Pin, or Unpin in the
+  accent when it is pinned. }
+var
+  Pinned: Boolean;
+begin
+  if FPinSessionButton = nil then
+    Exit;
+  Pinned := SessionPinnedAt(FActiveSessionId) > 0;
+  if Pinned then
+    SetIconButton(FPinSessionButton, 'pintoolbutton',
+      'Unpin this chat from the top of the list', 'Unpin')
+  else
+    SetIconButton(FPinSessionButton, 'pintoolbutton',
+      'Pin this chat to the top of the list', 'Pin');
+  if Pinned then
+    SetIconTint(FPinSessionButton, ICON_TINT_ACCENT)
+  else
+    SetIconTint(FPinSessionButton, ICON_TINT_NONE);
+  FPinSessionButton.Enabled := FActiveSessionId <> '';
+end;
+
+procedure TMasterDetailForm.PinSessionClick(Sender: TObject);
+begin
+  if FActiveSessionId = '' then
+  begin
+    SetStatus('no session selected');
+    Exit;
+  end;
+  SetSessionPinned(FActiveSessionId, SessionPinnedAt(FActiveSessionId) = 0);
+end;
+
+procedure TMasterDetailForm.SessionPinGlyphClick(Sender: TObject);
+{ the pin on a row: its TagString is the session }
+var
+  Id: string;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Id := TFmxObject(Sender).TagString;
+  if Id = '' then
+    Exit;
+  { the click is on a control the list is about to rebuild }
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      SetSessionPinned(Id, SessionPinnedAt(Id) = 0);
+    end);
+end;
+
+procedure TMasterDetailForm.SetSessionPinned(const SessionId: string;
+  Pinned: Boolean);
+(* PUT /v1/sessions/<id>/pin. The pin is the gateway's (meta.pinned_at), so
+   the web UI and every other Studio on this workspace list the chat the
+   same way. Drawn at once from the cache; the list is read again when the
+   gateway has answered, which also puts a refused pin right. *)
+var
+  Base, Token, Body: string;
+  I: Integer;
+  Session: TPasClawSession;
+begin
+  if SessionId = '' then
+    Exit;
+  for I := 0 to FSessionCache.Count - 1 do
+    if FSessionCache[I].Id = SessionId then
+    begin
+      Session := FSessionCache[I];
+      if Pinned then
+        Session.PinnedAt := DateTimeToUnix(Now, False)
+      else
+        Session.PinnedAt := 0;
+      FSessionCache[I] := Session;
+      Break;
+    end;
+  RenderSessionList;
+
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  if Pinned then
+    Body := '{"pinned":true}'
+  else
+    Body := '{"pinned":false}';
+  TTask.Run(
+    procedure
+    var
+      ErrorText, ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, SessionId, 'PUT',
+          '/v1/sessions/' + UrlEncode(SessionId) + '/pin', Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          raise Exception.CreateFmt('pin HTTP %d: %s', [Status, ResponseText]);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+            SetStatus('pin failed: ' + ErrorText)
+          else if Pinned then
+            SetStatus('pinned')
+          else
+            SetStatus('unpinned');
+          LoadSessions;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.UpdateFooterVisibility;
@@ -26068,6 +26558,7 @@ begin
     FSystemMemo.Lines.Text := Ini.ReadString('chat', 'system', '');
     FChatParamsVisible := False;
     FSidebarVisible := Ini.ReadBool('sidebar', 'visible', FSidebarVisible);
+    FSideNavOpen := Ini.ReadBool('sidebar', 'shortcuts', True);
     FSessionDrawerWidth := Ini.ReadInteger('sidebar', 'width',
       Round(FSessionDrawerWidth));
     SavedW := Ini.ReadInteger('window', 'width', 0);
@@ -38257,6 +38748,7 @@ begin
                     Session.Title := JsonAsString(ItemObj, 'title');
                     Session.UpdatedAt := JsonAsString(ItemObj, 'updated_at');
                     Session.Project := JsonAsString(ItemObj, 'project');
+                    Session.PinnedAt := JsonAsInt64(ItemObj, 'pinned_at');
                     if Session.Title = '' then
                       Session.Title := '(untitled)';
                     if Session.Id <> '' then
@@ -38301,6 +38793,7 @@ begin
           for I := 0 to Length(Sessions) - 1 do
             FSessionCache.Add(Sessions[I]);
           RenderSessionList;
+          SideNavRefreshCounts;
           { A turn may have linked this chat to a project: its app shows at
             once, as in the web UI -- where there is room for it. }
           if ChatProject <> Before then
@@ -38320,85 +38813,204 @@ begin
 end;
 
 procedure TMasterDetailForm.RenderSessionList;
+(* The sessions column's list: the pinned chats first under "Pinned", newest
+   pin first, then the rest under "Recent" in the gateway's order (newest
+   first). With nothing pinned there are no group names, as before. A
+   search keeps the two groups and filters both by title. *)
 var
-  Card: TRectangle;
   Filter: string;
-  I: Integer;
-  Item: TListBoxItem;
-  MetaText: string;
   SelectedIndex: Integer;
+  Shown, Total: Integer;
+
+  procedure GroupRow(const Caption: string);
+  var
+    Item: TListBoxItem;
+    L: TLabel;
+  begin
+    Item := TListBoxItem.Create(FSessionList);
+    Item.Parent := FSessionList;
+    Item.Text := '';
+    Item.TagString := '';
+    Item.Height := ROW_TEXT + 2;
+    Item.HitTest := False;
+    Item.Selectable := False;
+    L := TLabel.Create(Item);
+    L.Parent := Item;
+    L.Align := TAlignLayout.Client;
+    L.HitTest := False;
+    L.Text := Caption;
+    L.TextSettings.VertAlign := TTextAlign.Trailing;
+    SetControlMargins(L, GAP_S, 0, GAP_S, 2);
+    StyleQuietLabel(L, TXT_CAPTION, True);
+  end;
+
+  procedure SessionRow(const Session: TPasClawSession);
+  var
+    Card: TRectangle;
+    Item: TListBoxItem;
+    MetaText: string;
+    Pin: TPath;
+    PinHit: TRectangle;
+    Title: string;
+    TitleLabel: TLabel;
+    Active, Pinned: Boolean;
+  begin
+    Title := Session.Title;
+    Active := Session.Id = FActiveSessionId;
+    Pinned := Session.PinnedAt > 0;
+    Item := TListBoxItem.Create(FSessionList);
+    Item.Parent := FSessionList;
+    Item.Text := '';
+    Item.TagString := Session.Id;
+    { the web's rows: one line of title, a little air, no more }
+    Item.Height := ROW_LIST - 6;
+    Item.HitTest := True;
+    Item.OnClick := CardListItemClick;
+
+    Card := TRectangle.Create(Item);
+    Card.Parent := Item;
+    Card.Align := TAlignLayout.Client;
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+    { A rule around every row turns a list into a grid -- ten sessions drew
+      ten boxes competing with the ten titles inside them. Only the active
+      session is outlined, because there only one line means something. }
+    Card.Stroke.Kind := TBrushKind.None;
+    Card.OnClick := CardListItemClick;
+    SetControlMargins(Card, 0, 1, 0, 1);
+    SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_XS);
+
+    { The pin, at the row's right: in the accent on a pinned chat (a click
+      takes the pin off), in the quiet ink on the open one (a click pins
+      it). The other rows carry none -- a column of faint pins would be the
+      wall of marks the titles were cleared of. }
+    if Pinned or Active then
+    begin
+      PinHit := TRectangle.Create(Card);
+      PinHit.Parent := Card;
+      PinHit.Align := TAlignLayout.Right;
+      PinHit.Width := 22;
+      PinHit.Fill.Kind := TBrushKind.None;
+      PinHit.Stroke.Kind := TBrushKind.None;
+      PinHit.HitTest := True;
+      PinHit.Cursor := crHandPoint;
+      PinHit.TagString := Session.Id;
+      PinHit.OnClick := SessionPinGlyphClick;
+      if Pinned then
+        PinHit.Hint := 'Unpin'
+      else
+        PinHit.Hint := 'Pin to the top';
+      PinHit.ShowHint := True;
+      Pin := TPath.Create(PinHit);
+      Pin.Parent := PinHit;
+      Pin.Align := TAlignLayout.Center;
+      Pin.Width := 14;
+      Pin.Height := 14;
+      Pin.HitTest := False;
+      Pin.Stroke.Kind := TBrushKind.None;
+      Pin.Fill.Kind := TBrushKind.Solid;
+      if Pinned then
+        Pin.Fill.Color := ThemePaintColor(UI_ACCENT)
+      else
+        Pin.Fill.Color := ThemePaintColor(UI_MUTED);
+      Pin.WrapMode := TPathWrapMode.Fit;
+      Pin.Data.Data := GLYPH_PIN;
+    end;
+
+    { No leading glyph: the web's session list is titles alone, and the
+      active one is told by its ground (below), not by a mark. }
+
+    TitleLabel := TLabel.Create(Card);
+    TitleLabel.Parent := Card;
+    TitleLabel.Align := TAlignLayout.Client;
+    TitleLabel.HitTest := False;
+    TitleLabel.Text := Title;
+    { tier 4 -- the sidebar is navigation chrome; only the transcript gets
+      full-strength ink. Regular weight: a column of bold titles reads as a
+      wall of emphasis, which is no emphasis at all. }
+    StyleLabel(TitleLabel, UI_CHROME_TEXT, TXT_TITLE, False);
+    ClipLabel(TitleLabel);
+
+    { The age and the raw id were a second line of text per row, louder
+      than the titles and answering a question nobody asked mid-scan. They
+      move to the hover hint, where they cost nothing until wanted. }
+    MetaText := Session.Id;
+    if Session.UpdatedAt <> '' then
+      MetaText := FriendlyAge(Session.UpdatedAt) + '  |  ' + Session.Id;
+    if Pinned then
+      MetaText := MetaText + '  |  pinned';
+    Card.Hint := Title + sLineBreak + MetaText;
+    Card.ShowHint := True;
+
+    if Active then
+    begin
+      { the web's active row: --surface-3, no outline, full ink. Mapped
+        through ThemePaintColor because it overwrites what StyleChromeRect
+        just theme-mapped. }
+      Card.Fill.Kind := TBrushKind.Solid;
+      Card.Fill.Color := ThemePaintColor(UI_SURFACE3);
+      TitleLabel.TextSettings.FontColor := UI_CHAT_TEXT;
+      SelectedIndex := FSessionList.Count - 1;
+    end;
+  end;
+
+  function Matches(const Session: TPasClawSession): Boolean;
+  begin
+    Result := (Filter = '') or (Pos(Filter, LowerCase(Session.Title)) > 0);
+  end;
+
+var
+  I, J: Integer;
+  Item: TListBoxItem;
+  Pinned: TList<TPasClawSession>;
   Session: TPasClawSession;
-  Title: string;
   TitleLabel: TLabel;
+  Rest: Integer;
+  ViewTop: Single;
 begin
   FLoadingSessions := True;
+  { the list is drawn again when a chat is opened: stay where it was }
+  ViewTop := FSessionList.ViewportPosition.Y;
   FSessionList.BeginUpdate;
+  Pinned := TList<TPasClawSession>.Create;
   try
     FSessionList.Clear;
     Filter := Trim(LowerCase(FSessionSearch.Text));
     SelectedIndex := -1;
+    Rest := 0;
+    Total := FSessionCache.Count;
+    { the pinned ones, newest pin first; a tie keeps the gateway's order }
     for I := 0 to FSessionCache.Count - 1 do
     begin
       Session := FSessionCache[I];
-      Title := Session.Title;
-      if (Filter <> '') and (Pos(Filter, LowerCase(Title)) = 0) then
+      if not Matches(Session) then
         Continue;
-      Item := TListBoxItem.Create(FSessionList);
-      Item.Parent := FSessionList;
-      Item.Text := '';
-      Item.TagString := Session.Id;
-      { the web's rows: one line of title, a little air, no more }
-      Item.Height := ROW_LIST - 6;
-      Item.HitTest := True;
-      Item.OnClick := CardListItemClick;
-
-      Card := TRectangle.Create(Item);
-      Card.Parent := Item;
-      Card.Align := TAlignLayout.Client;
-      StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
-      { A rule around every row turns a list into a grid -- ten sessions drew
-        ten boxes competing with the ten titles inside them. Only the active
-        session is outlined, because there only one line means something. }
-      Card.Stroke.Kind := TBrushKind.None;
-      Card.OnClick := CardListItemClick;
-      SetControlMargins(Card, 0, 1, 0, 1);
-      SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_XS);
-
-      { No leading glyph: the web's session list is titles alone, and the
-        active one is told by its ground (below), not by a mark. }
-
-      TitleLabel := TLabel.Create(Card);
-      TitleLabel.Parent := Card;
-      TitleLabel.Align := TAlignLayout.Client;
-      TitleLabel.HitTest := False;
-      TitleLabel.Text := Title;
-      { tier 4 -- the sidebar is navigation chrome; only the transcript gets
-        full-strength ink. Regular weight: a column of bold titles reads as a
-        wall of emphasis, which is no emphasis at all. }
-      StyleLabel(TitleLabel, UI_CHROME_TEXT, TXT_TITLE, False);
-      ClipLabel(TitleLabel);
-
-      { The age and the raw id were a second line of text per row, louder
-        than the titles and answering a question nobody asked mid-scan. They
-        move to the hover hint, where they cost nothing until wanted. }
-      MetaText := Session.Id;
-      if Session.UpdatedAt <> '' then
-        MetaText := FriendlyAge(Session.UpdatedAt) + '  |  ' + Session.Id;
-      Card.Hint := Title + sLineBreak + MetaText;
-      Card.ShowHint := True;
-
-      if Session.Id = FActiveSessionId then
+      if Session.PinnedAt <= 0 then
       begin
-        { the web's active row: --surface-3, no outline, full ink. Mapped
-          through ThemePaintColor because it overwrites what StyleChromeRect
-          just theme-mapped. }
-        Card.Fill.Kind := TBrushKind.Solid;
-        Card.Fill.Color := ThemePaintColor(UI_SURFACE3);
-        TitleLabel.TextSettings.FontColor := UI_CHAT_TEXT;
-        SelectedIndex := FSessionList.Count - 1;
+        Inc(Rest);
+        Continue;
       end;
+      J := Pinned.Count;
+      while (J > 0) and (Pinned[J - 1].PinnedAt < Session.PinnedAt) do
+        Dec(J);
+      Pinned.Insert(J, Session);
     end;
-    if FSessionList.Count = 0 then
+    if Pinned.Count > 0 then
+    begin
+      GroupRow('Pinned');
+      for I := 0 to Pinned.Count - 1 do
+        SessionRow(Pinned[I]);
+      if Rest > 0 then
+        GroupRow('Recent');
+    end;
+    for I := 0 to FSessionCache.Count - 1 do
+    begin
+      Session := FSessionCache[I];
+      if (Session.PinnedAt > 0) or not Matches(Session) then
+        Continue;
+      SessionRow(Session);
+    end;
+    Shown := Pinned.Count + Rest;
+    if Shown = 0 then
     begin
       { empty state: say what belongs here and how to get one, instead of
         presenting a silent blank column }
@@ -38407,24 +39019,44 @@ begin
       Item.Text := '';
       Item.Height := ROW_CARD;
       Item.HitTest := False;
+      Item.Selectable := False;
       TitleLabel := TLabel.Create(Item);
       TitleLabel.Parent := Item;
       TitleLabel.Align := TAlignLayout.Client;
       TitleLabel.HitTest := False;
       TitleLabel.WordWrap := True;
       if Filter <> '' then
-        TitleLabel.Text := 'No sessions match the filter.'
+        TitleLabel.Text := 'No chats match "' + Trim(FSessionSearch.Text) +
+          '". Esc clears the search.'
       else
         TitleLabel.Text :=
           'No sessions yet. Connect to a gateway, then press + to start one.';
       SetControlMargins(TitleLabel, 10, GAP_S, 10, GAP_S);
-      StyleLabel(TitleLabel, UI_MUTED, TXT_BODY, False);
+      StyleQuietLabel(TitleLabel, TXT_BODY, False);
     end;
     FSessionList.ItemIndex := SelectedIndex;
+    { a search is about the chats: its results sit right under the box }
+    if FSideNav <> nil then
+      FSideNav.Visible := Filter = '';
+    if FSessionCountLabel <> nil then
+    begin
+      FSessionCountLabel.Visible := Filter <> '';
+      StyleQuietLabel(FSessionCountLabel, TXT_CAPTION, False);
+      if Shown = 0 then
+        FSessionCountLabel.Text := 'No matches'
+      else if Total = 1 then
+        FSessionCountLabel.Text := Format('%d of 1 chat', [Shown])
+      else
+        FSessionCountLabel.Text := Format('%d of %d chats', [Shown, Total]);
+    end;
   finally
+    Pinned.Free;
     FSessionList.EndUpdate;
     FLoadingSessions := False;
   end;
+  if ViewTop > 0 then
+    FSessionList.ViewportPosition := TPointF.Create(0, ViewTop);
+  RenderPinButton;
 end;
 
 procedure TMasterDetailForm.SessionSearchChange(Sender: TObject);
@@ -38435,6 +39067,10 @@ end;
 procedure TMasterDetailForm.SessionListChange(Sender: TObject);
 begin
   if FLoadingSessions then
+    Exit;
+  { a group name, or the empty state: not a chat }
+  if (FSessionList.Selected <> nil) and
+    (FSessionList.Selected.TagString = '') then
     Exit;
   if FSessionList.Selected <> nil then
   begin
@@ -39329,7 +39965,18 @@ begin
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
-  FActiveSessionId := SessionId;
+  if FActiveSessionId <> SessionId then
+  begin
+    FActiveSessionId := SessionId;
+    { The open row carries the pin to press, and the button under the list
+      follows the open chat: draw both again. Not from here -- this runs
+      inside the list's own click. }
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        RenderSessionList;
+      end);
+  end;
   SetStatus('loading session...');
   TTask.Run(
     procedure
@@ -44588,6 +45235,9 @@ begin
   Mode := TMenuItem(Sender).TagString;
   if Mode = 'settings' then
   begin
+    { from the mini bar: the window comes back first }
+    if MiniActive then
+      SummonShowWindow;
     SelectTabByText('Settings');
     if FSettingsTabs <> nil then
       for I := 0 to High(SETTINGS_SECTIONS) do
@@ -46380,6 +47030,19 @@ begin
         VoiceToggleClick(nil);
       end;
     FMini.OnBack := SummonShowWindow;
+    { the composer's reply audio and computer use: its menus, its handlers }
+    FMini.OnAudioMenu :=
+      function: TPopupMenu
+      begin
+        ReplyAudioPaint;
+        Result := MiniMenu(FReplyAudioMenu);
+      end;
+    FMini.OnComputerMenu :=
+      function: TPopupMenu
+      begin
+        CuPaint;
+        Result := MiniMenu(FCuMenu);
+      end;
   end;
   MiniApplyTheme;
   FMini.Enter;
@@ -46448,6 +47111,48 @@ begin
   FMini.ApplyTheme(Pal, StyleBook);
 end;
 
+(* A composer button's state colour as ApplyIconTint paints it (SetIconTint
+   keeps the kind in the button's Tag); 0 for none. *)
+function TMasterDetailForm.IconTintInk(Button: TButton): TAlphaColor;
+begin
+  Result := 0;
+  if (Button <> nil) and (Button.Tag > ICON_TINT_NONE) and
+    (Button.Tag <= ICON_TINT_DANGER) then
+    Result := LabelInkFor(ICON_TINT_INKS[Button.Tag], FDarkStyleEnabled);
+end;
+
+(* One of the composer's menus for the bar to open at its own button: the
+   same items in the same order, with their marks and this form's
+   handlers, so what is picked there goes through ReplyAudioPick or CuPick
+   like a pick here. A copy, not the menu itself: a menu opens on the form
+   it belongs to, and this form is hidden while the bar is up. The bar
+   owns it and frees it. *)
+function TMasterDetailForm.MiniMenu(Source: TPopupMenu): TPopupMenu;
+var
+  I: Integer;
+  From, Item: TMenuItem;
+begin
+  Result := nil;
+  if (Source = nil) or (FMini = nil) then
+    Exit;
+  Result := TPopupMenu.Create(FMini);
+  Result.Parent := FMini;
+  for I := 0 to Source.ItemsCount - 1 do
+  begin
+    From := Source.Items[I];
+    Item := TMenuItem.Create(Result);
+    Item.Text := From.Text;
+    Result.AddObject(Item);
+    Item.TagString := From.TagString;
+    Item.AutoCheck := From.AutoCheck;
+    Item.RadioItem := From.RadioItem;
+    Item.GroupIndex := From.GroupIndex;
+    Item.IsChecked := From.IsChecked;
+    Item.Enabled := From.Enabled;
+    Item.OnClick := From.OnClick;
+  end;
+end;
+
 (* What the bar shows: the state, and the chat's latest reply -- every
    assistant turn since the last message of the person's -- with its tool
    calls. A chat loaded from the gateway has them in its text, as the
@@ -46471,6 +47176,28 @@ begin
   Result.RunningTool := '';
   Result.Notice := FMiniNotice;
   Result.NoticeAt := FMiniNoticeAt;
+  { reply audio and computer use: the composer's buttons as ReplyAudioPaint
+    and CuPaint left them, so the bar never names a mode or an icon itself }
+  Result.AudioLookup := '';
+  Result.AudioHint := '';
+  Result.AudioInk := 0;
+  if FReplyAudioButton <> nil then
+  begin
+    Result.AudioLookup := FReplyAudioButton.StyleLookup;
+    Result.AudioHint := FReplyAudioButton.Hint;
+    Result.AudioInk := IconTintInk(FReplyAudioButton);
+  end;
+  Result.ComputerLookup := '';
+  Result.ComputerHint := '';
+  Result.ComputerInk := 0;
+  Result.ComputerEnabled := False;
+  if FCuButton <> nil then
+  begin
+    Result.ComputerLookup := FCuButton.StyleLookup;
+    Result.ComputerHint := FCuButton.Hint;
+    Result.ComputerInk := IconTintInk(FCuButton);
+    Result.ComputerEnabled := FCuButton.Enabled;
+  end;
   Result.ReplyId := '';
   if FTurns = nil then
     Exit;
