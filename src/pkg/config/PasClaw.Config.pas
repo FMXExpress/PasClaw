@@ -4996,7 +4996,12 @@ const
   FpcOS    = {$I %FPCTARGETOS%};
   FpcCPU   = {$I %FPCTARGETCPU%};
 begin
-  Result := Format('pasclaw %s (fpc %s %s/%s)', [FormatVersion, FpcVer, FpcOS, FpcCPU]);
+  { The Windows XP build says so: "(fpc 3.2.2 Win32/i386, winxp-x86 build)". }
+  if BuildFlavour <> '' then
+    Result := Format('pasclaw %s (fpc %s %s/%s, %s build)',
+                     [FormatVersion, FpcVer, FpcOS, FpcCPU, BuildFlavour])
+  else
+    Result := Format('pasclaw %s (fpc %s %s/%s)', [FormatVersion, FpcVer, FpcOS, FpcCPU]);
 end;
 {$ELSE}
 begin
