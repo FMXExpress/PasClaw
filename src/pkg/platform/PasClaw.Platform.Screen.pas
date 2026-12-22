@@ -1468,6 +1468,8 @@ type
     function get_ControlViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
     function get_ContentViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
     function get_RawViewWalker(out Walker: ICUWalker): HRESULT; stdcall;
+    function get_RawViewCondition(out Condition: IUnknown): HRESULT; stdcall;
+    function get_ControlViewCondition(out Condition: IUnknown): HRESULT; stdcall;
   end;
 
 const
@@ -2101,7 +2103,13 @@ begin
   if Wnd = 0 then Exit(False);
   if IsIconic(Wnd) then ShowWindow(Wnd, SW_RESTORE);
   Result := True;
-  if SetForegroundWindow(Wnd) and (GetForegroundWindow = Wnd) then Exit;
+  if SetForegroundWindow(Wnd) and (GetForegroundWindow = Wnd) then
+  begin
+    { in front of the others as well as holding the keyboard: under Wine
+      with a window manager the two do not always go together }
+    CU_BringWindowToTop(Wnd);
+    Exit;
+  end;
   Fg := GetForegroundWindow;
   FgPid := 0;
   FgThread := 0;
@@ -2113,13 +2121,18 @@ begin
     SetForegroundWindow(Wnd);
     CU_AttachThreadInput(Me, FgThread, False);
   end;
-  if GetForegroundWindow = Wnd then Exit;
+  if GetForegroundWindow = Wnd then
+  begin
+    CU_BringWindowToTop(Wnd);
+    Exit;
+  end;
   if (Fg <> 0) and (FgPid <> CU_GetCurrentProcessId) then
   begin
     SendVK($12, False);   { Alt down, up }
     SendVK($12, True);
     SetForegroundWindow(Wnd);
   end;
+  if GetForegroundWindow = Wnd then CU_BringWindowToTop(Wnd);
 end;
 
 function TWinScreen.Foreground(out W: TScreenWindow): Boolean;
@@ -2437,6 +2450,7 @@ var
   Menus: TMenuEnum;
   i: Integer;
   Hr: HRESULT;
+  Cond: IUnknown;
 begin
   Nodes := nil;
   Truncated := False;
@@ -2459,6 +2473,16 @@ begin
       begin
         Walk.Walker := nil;
         if (Walk.Auto.get_RawViewWalker(Walk.Walker) <> 0) or (Walk.Walker = nil) then
+        begin
+          { neither ready-made walker: one made from a condition }
+          Walk.Walker := nil;
+          Cond := nil;
+          if ((Walk.Auto.get_ControlViewCondition(Cond) = 0) and (Cond <> nil)) or
+             ((Walk.Auto.get_RawViewCondition(Cond) = 0) and (Cond <> nil)) then
+            if Walk.Auto.CreateTreeWalker(Cond, Walk.Walker) <> 0 then Walk.Walker := nil;
+          Cond := nil;
+        end;
+        if Walk.Walker = nil then
         begin
           Err := 'Windows UI Automation gave no way to walk a window''s controls. Use screen_capture.';
           Exit;
