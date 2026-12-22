@@ -70,6 +70,7 @@ uses
   PasClaw.Agent.Prompt,    { TPromptSectionArray -- ComposeChatSystem }
   PasClaw.Session.Store,
   PasClaw.Session.Port,
+  PasClaw.Session.Search,  { ISessionSearchIndex -- GET /v1/sessions/search }
   PasClaw.Gateway.RelayQueue, { TRelayQueue -- FRelayQueue field type }
   PasClaw.MCP.Server;
 
@@ -576,6 +577,16 @@ type
     procedure HandleSessionItem(const Doc: string;
                                 ARequest: TIdHTTPRequestInfo;
                                 AResp: TIdHTTPResponseInfo);
+    (* PUT /v1/sessions/<id>/pin -- body carries "pinned": true or false.
+       Pins the chat to the top of every client's list, or takes the pin
+       off; answers with the session's meta. See SetSessionPinned. *)
+    procedure HandleSessionPin(const Id: string;
+                               ARequest: TIdHTTPRequestInfo;
+                               AResp: TIdHTTPResponseInfo);
+    { GET /v1/sessions/search?q=&k= -- the chats whose messages match, from
+      the same index the session_search tool reads. }
+    procedure HandleSessionsSearch(ARequest: TIdHTTPRequestInfo;
+                                   AResp: TIdHTTPResponseInfo);
     { POST /v1/sessions/import -- body is a foreign chat export (ChatGPT
       conversations.json / Claude Code .jsonl / PasClaw session JSON,
       auto-detected); imports into the store and returns the new ids. }
@@ -2726,6 +2737,7 @@ begin
     else if (ARequest.Command = 'POST') and (Doc = '/v1/sessions') then HandleSessionCreate(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/sessions/import') then HandleSessionsImport(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/sessions/import-dir') then HandleSessionsImportDir(ARequest, AResponse)
+    else if (ARequest.Command = 'GET')  and (Doc = '/v1/sessions/search') then HandleSessionsSearch(ARequest, AResponse)
     else if (Copy(Doc, 1, 13) = '/v1/sessions/') then HandleSessionItem(Doc, ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/workflows') then HandleWorkflowsList(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/workflows/pending') then HandleWorkflowsPending(AResponse)
@@ -7622,6 +7634,10 @@ begin
     a client shows an app beside exactly the chats that have one. }
   Proj := ConversationProject(Meta.Id, Meta.Project);
   if Proj <> '' then Result.PutStr('project', Proj);
+  { When it was pinned to the top of the chat lists; absent when it is
+    not. The list itself stays newest-first: clients draw the pinned ones
+    above the rest, newest pin first. }
+  if Meta.PinnedAt > 0 then Result.PutInt('pinned_at', Meta.PinnedAt);
 end;
 
 { One entry of the web UI's tool_details array as raw JSON. Entries are
@@ -7935,6 +7951,13 @@ begin
     Exit;
   end;
 
+  if (ARequest.Command = 'PUT') and (Length(Id) > 4)
+     and (Copy(Id, Length(Id) - 3, 4) = '/pin') then
+  begin
+    HandleSessionPin(Copy(Id, 1, Length(Id) - 4), ARequest, AResp);
+    Exit;
+  end;
+
   if not IsSafeSessionId(Id) then
   begin
     WriteJSON(AResp, 400, '{"error":"bad session id"}');
@@ -8128,6 +8151,139 @@ begin
     end;
   finally
     S.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleSessionPin(const Id: string;
+                                          ARequest: TIdHTTPRequestInfo;
+                                          AResp: TIdHTTPResponseInfo);
+var
+  Body: TJsonObject;
+  Pinned: Boolean;
+  PinnedAt: Int64;
+  S: TSession;
+  Root: TJsonObject;
+begin
+  if not IsSafeSessionId(Id) then
+  begin
+    WriteJSON(AResp, 400, '{"error":"bad session id"}');
+    Exit;
+  end;
+  Body := nil;
+  try
+    Body := TJsonObject.Parse(ReadRequestBody(ARequest));
+  except
+    Body := nil;
+  end;
+  if (Body = nil) or (not Body.Has('pinned')) then
+  begin
+    Body.Free;
+    WriteJSON(AResp, 400, '{"error":"body must carry \"pinned\": true or false"}');
+    Exit;
+  end;
+  try
+    Pinned := Body.GetBool('pinned', False);
+  finally
+    Body.Free;
+  end;
+  if SessionPath(Id) = '' then
+  begin
+    WriteJSON(AResp, 400, '{"error":"bad session id"}');
+    Exit;
+  end;
+  if not FileExists(SessionPath(Id)) then
+  begin
+    WriteJSON(AResp, 404, '{"error":"not found"}');
+    Exit;
+  end;
+  if not SetSessionPinned(Id, Pinned, PinnedAt) then
+  begin
+    { There a moment ago: deleted meanwhile. }
+    WriteJSON(AResp, 404, '{"error":"not found"}');
+    Exit;
+  end;
+  S := TSession.Create(Id);
+  try
+    Root := SessionMetaJSON(S.Meta);
+    try
+      WriteJSON(AResp, 200, Root.ToJSON);
+    finally
+      Root.Free;
+    end;
+  finally
+    S.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleSessionsSearch(ARequest: TIdHTTPRequestInfo;
+                                              AResp: TIdHTTPResponseInfo);
+const
+  DefaultK = 20;
+  MaxK     = 50;
+var
+  Query: string;
+  K, i: Integer;
+  Idx: ISessionSearchIndex;
+  Hits: TSessionChatHitArray;
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+begin
+  Query := Trim(ARequest.Params.Values['q']);
+  if Query = '' then
+  begin
+    WriteJSON(AResp, 400, '{"error":"missing query parameter: q"}');
+    Exit;
+  end;
+  K := StrToIntDef(ARequest.Params.Values['k'], DefaultK);
+  if K < 1    then K := DefaultK;
+  if K > MaxK then K := MaxK;
+  if not DirectoryExists(SessionsDir) then
+  begin
+    WriteJSON(AResp, 200, '{"hits":[]}');
+    Exit;
+  end;
+  SetLength(Hits, 0);
+  Idx := NewSessionSearchIndex;
+  { The index the session_search tool keeps, same file. Without SQLite
+    there is none: the caller still has its own search by title. }
+  if not Idx.Open(JoinPath(SessionsDir, '.search.db')) then
+  begin
+    WriteJSON(AResp, 200, '{"hits":[],"unavailable":"' +
+      JsonEscape(SqliteOpenFailureReason(Idx.LastError)) + '"}');
+    Idx := nil;
+    Exit;
+  end;
+  try
+    Idx.Sync;
+    { K chats, not K messages: the index ranks messages, and one chat
+      with many matches would otherwise use up the whole limit. }
+    Hits := SearchSessionChats(Idx, Query, K);
+  finally
+    Idx := nil;
+  end;
+  Root := TJsonObject.Create;
+  try
+    Arr := TJsonArray.Create;
+    for i := 0 to High(Hits) do
+    begin
+      { The stats buckets are not conversations; the list hides them too. }
+      if IsGatewayBucketSessionId(Hits[i].Best.Id) then Continue;
+      Item := TJsonObject.Create;
+      Item.PutStr('id',      Hits[i].Best.Id);
+      Item.PutStr('title',   Hits[i].Best.Title);
+      Item.PutInt('msg',     Hits[i].Best.Msg);
+      Item.PutStr('role',    Hits[i].Best.Role);
+      Item.PutStr('snippet', Hits[i].Best.Snippet);
+      { how many messages of the chat matched; "matches_more" when the
+        search stopped counting before the index ran out }
+      Item.PutInt('matches', Hits[i].Matches);
+      if not Hits[i].Exact then Item.PutBool('matches_more', True);
+      Arr.AddObject(Item);
+    end;
+    Root.PutArray('hits', Arr);
+    WriteJSON(AResp, 200, Root.ToJSON);
+  finally
+    Root.Free;
   end;
 end;
 
