@@ -11,13 +11,21 @@
          Windows x86           PasClaw-<ver>-x86-setup.zip
          Linux x86_64          pasclaw-<ver>-linux-x86_64.tar.gz
          Linux aarch64         pasclaw-<ver>-linux-aarch64.tar.gz
-       No other platform has a published build.
+         Windows XP build      pasclaw-<ver>-winxp-x86.zip
+       No other platform has a published build. The Windows XP build is
+       the Free Pascal build for 32-bit Windows (BuildFlavour in
+       PasClaw.Platform says which build this is, at compile time): it
+       never takes the Delphi installer, which is made for a newer
+       Windows and would install over it.
     4. Download the bytes to a work dir; when the release lists a
        sha256 digest for the asset, check it.
     5. Windows: unzip, then open the setup exe with /DIR set to this
        binary's folder, so the copy that ran `pasclaw update` is the one
        replaced (a running .exe can't be overwritten; the installer can,
-       once pasclaw exits). Linux: untar, copy the new `pasclaw` next to
+       once pasclaw exits). Windows XP build: unzip, move the running
+       pasclaw.exe aside as pasclaw.exe.old (Windows lets a running .exe
+       be renamed) and put the new one in its place; put the old one back
+       when that fails. Linux: untar, copy the new `pasclaw` next to
        this one, then rename it over -- replacing a running executable
        is legal there.
 *)
@@ -37,6 +45,14 @@ const
   DefaultUpdateOwner = 'FMXExpress';
   DefaultUpdateRepo  = 'PasClaw';
 
+  (* How the name of the Windows XP build's release asset ends. The zip is
+     made by scripts/package-retro.sh as pasclaw-<ver>-winxp-x86.zip;
+     src/tests/package_retro_test.py reads this constant and checks the
+     zip's name against it, so the two cannot drift. *)
+  WinXPAssetSuffix = '-winxp-x86.zip';
+  { The program inside that zip. }
+  WinXPExeName     = 'pasclaw.exe';
+
 type
   TReleaseInfo = record
     TagName:     string;
@@ -52,9 +68,27 @@ type
 { This build's OS and CPU, as the release names spell them: windows-x64,
   linux-x86_64, ... }
 function HostPlatformName: string;
+{ Which build this is, where the platform alone does not say:
+  WinXPBuildFlavour for the Free Pascal build for 32-bit Windows, '' for
+  every other (PasClaw.Platform.BuildFlavour). }
+function HostBuildFlavour: string;
 { How the name of the asset this build updates from ends; '' when no
   release asset is built for this platform. }
 function HostAssetSuffix: string;
+(* The same for any platform and flavour, for tests: the Windows XP
+   flavour takes WinXPAssetSuffix whatever the platform says, and never a
+   -setup.zip. *)
+function AssetSuffixFor(const APlatform, AFlavour: string): string;
+{ What to call a build, for a person: "windows-x86", "Windows XP". }
+function BuildDisplayName(const APlatform, AFlavour: string): string;
+(* What to say when a release has no asset for this build. For the
+   Windows XP flavour it names the zip and says the main Windows
+   downloads are another build. Tag is the release's ("v0.2.0"). *)
+function NoAssetMessage(const APlatform, AFlavour, Tag: string): string;
+(* For the Windows XP flavour, what to add when the release list or the
+   download could not be fetched: HTTPS there needs the OpenSSL DLLs, and
+   the zip can be downloaded by hand. '' for every other build. *)
+function ManualUpdateHint(const AFlavour, Owner, Repo: string): string;
 function CompareVersions(const A, B: string): Integer;     { -1, 0, +1 }
 function NormalizeVersion(const V: string): string;
 { The first asset whose name ends with Suffix (case-insensitive). }
@@ -63,6 +97,10 @@ function PickAsset(Assets: TJsonArray; const Suffix: string;
 function FetchLatestRelease(const Owner, Repo: string;
                             out Info: TReleaseInfo;
                             out ErrMsg: string): Boolean;
+{ The same, picking the asset whose name ends with Suffix. }
+function FetchLatestReleaseFor(const Owner, Repo, Suffix: string;
+                               out Info: TReleaseInfo;
+                               out ErrMsg: string): Boolean;
 { Raw bytes of URL into DestPath. With Digest ("sha256:<hex>") the file
   must match it; Checked says whether it was checked. }
 function DownloadAsset(const URL, DestPath, Digest: string;
@@ -72,6 +110,15 @@ function DownloadAsset(const URL, DestPath, Digest: string;
   elsewhere) over TargetBinary. Done says what happened, for the user. }
 function InstallUpdate(const Archive, TargetBinary: string;
                        out Done, ErrMsg: string): Boolean;
+(* The Windows XP build's install, on any platform (so it is tested on
+   Linux): unzip Archive, take WinXPExeName out of it, rename
+   TargetBinary to TargetBinary + '.old' and put the new program in its
+   place. When that last step fails the old one is renamed back. The
+   previous .old is deleted first; one that cannot be deleted (an older
+   pasclaw still running from it) stops the install before anything is
+   moved. *)
+function InstallExeFromZip(const Archive, TargetBinary: string;
+                           out Done, ErrMsg: string): Boolean;
 { A new folder for one update's files, under the temp folder: a random
   name, made in one step that fails when the name exists, readable only
   by this user (0700 on POSIX; Windows' %TEMP% is the user's own). }
@@ -86,6 +133,15 @@ function RemoveTree(const Dir: string): Boolean;
   digest was checked; Done what happened, for the person. }
 function ApplyUpdate(const Info: TReleaseInfo; const TargetBinary: string;
                      out Checked: Boolean; out Done, ErrMsg: string): Boolean;
+{ The same as the build of flavour AFlavour would run it. }
+function ApplyUpdateAs(const AFlavour: string; const Info: TReleaseInfo;
+                       const TargetBinary: string;
+                       out Checked: Boolean; out Done, ErrMsg: string): Boolean;
+
+var
+  (* The rename InstallExeFromZip moves files with: SysUtils.RenameFile.
+     A variable so a test can make one of the moves fail. *)
+  UpdaterRename: function(const OldName, NewName: string): Boolean;
 
 (* True when /proc/self/mountinfo's text says the root filesystem is a
    container's: an overlay whose layers live under docker, containerd or
@@ -171,16 +227,55 @@ begin
   {$ENDIF}
 end;
 
-function HostAssetSuffix: string;
-var
-  P: string;
+function HostBuildFlavour: string;
 begin
-  P := HostPlatformName;
-  if (P = 'windows-x64') or (P = 'windows-arm64') then Result := '-x64-setup.zip'
-  else if P = 'windows-x86' then Result := '-x86-setup.zip'
-  else if (P = 'linux-x86_64') or (P = 'linux-aarch64') then
-    Result := '-' + P + '.tar.gz'
+  Result := BuildFlavour;
+end;
+
+function AssetSuffixFor(const APlatform, AFlavour: string): string;
+begin
+  { The flavour first: a Windows XP build is windows-x86 too, and must
+    not get that platform's installer. }
+  if AFlavour = WinXPBuildFlavour then Result := WinXPAssetSuffix
+  else if (APlatform = 'windows-x64') or (APlatform = 'windows-arm64') then
+    Result := '-x64-setup.zip'
+  else if APlatform = 'windows-x86' then Result := '-x86-setup.zip'
+  else if (APlatform = 'linux-x86_64') or (APlatform = 'linux-aarch64') then
+    Result := '-' + APlatform + '.tar.gz'
   else Result := '';
+end;
+
+function HostAssetSuffix: string;
+begin
+  Result := AssetSuffixFor(HostPlatformName, HostBuildFlavour);
+end;
+
+function BuildDisplayName(const APlatform, AFlavour: string): string;
+begin
+  if AFlavour = WinXPBuildFlavour then Result := 'Windows XP'
+  else Result := APlatform;
+end;
+
+function NoAssetMessage(const APlatform, AFlavour, Tag: string): string;
+begin
+  if AFlavour = WinXPBuildFlavour then
+    Result := 'this release has no Windows XP build (pasclaw-' +
+              NormalizeVersion(Tag) + WinXPAssetSuffix + '); its other ' +
+              'Windows downloads are a different build, for a newer Windows, ' +
+              'and are not installed over this one'
+  else
+    Result := 'this release has no ' + APlatform + ' build';
+end;
+
+function ManualUpdateHint(const AFlavour, Owner, Repo: string): string;
+begin
+  if AFlavour = WinXPBuildFlavour then
+    Result := 'HTTPS needs libeay32.dll and ssleay32.dll (OpenSSL 1.0.2) beside ' +
+              'pasclaw.exe. Or download pasclaw-<version>' + WinXPAssetSuffix +
+              ' from https://github.com/' + Owner + '/' + Repo + '/releases on ' +
+              'another machine and replace pasclaw.exe with the one inside'
+  else
+    Result := '';
 end;
 
 function NormalizeVersion(const V: string): string;
@@ -339,6 +434,13 @@ end;
 function FetchLatestRelease(const Owner, Repo: string;
                             out Info: TReleaseInfo;
                             out ErrMsg: string): Boolean;
+begin
+  Result := FetchLatestReleaseFor(Owner, Repo, HostAssetSuffix, Info, ErrMsg);
+end;
+
+function FetchLatestReleaseFor(const Owner, Repo, Suffix: string;
+                               out Info: TReleaseInfo;
+                               out ErrMsg: string): Boolean;
 var
   Url: string;
   Headers: array of THeaderPair;
@@ -372,7 +474,7 @@ begin
     Assets := Root.ChildArray('assets');
     if Assets <> nil then
     try
-      PickAsset(Assets, HostAssetSuffix, Info.AssetUrl, Info.AssetName,
+      PickAsset(Assets, Suffix, Info.AssetUrl, Info.AssetName,
                 Info.AssetDigest, Info.AssetSize);
     finally
       Assets.Free;
@@ -580,6 +682,125 @@ begin
   end;
 end;
 
+function CopyFileBytes(const Src, Dst: string): Boolean;
+var
+  I, O: TFileStream;
+begin
+  I := TFileStream.Create(Src, fmOpenRead or fmShareDenyWrite);
+  try
+    O := TFileStream.Create(Dst, fmCreate);
+    try
+      if I.Size > 0 then O.CopyFrom(I, I.Size);
+    finally
+      O.Free;
+    end;
+  finally
+    I.Free;
+  end;
+  Result := True;
+end;
+
+function DefaultRename(const OldName, NewName: string): Boolean;
+begin
+  Result := RenameFile(OldName, NewName);
+end;
+
+{ True when the file starts with "MZ", as every DOS and Windows program. }
+function LooksLikeExe(const Path: string): Boolean;
+var
+  F: TFileStream;
+  B: array[0..1] of Byte;
+begin
+  Result := False;
+  try
+    F := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+    try
+      if F.Size < 1024 then Exit;
+      F.ReadBuffer(B[0], 2);
+      Result := (B[0] = Ord('M')) and (B[1] = Ord('Z'));
+    finally
+      F.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+function InstallExeFromZip(const Archive, TargetBinary: string;
+                           out Done, ErrMsg: string): Boolean;
+var
+  Dir, NewExe, Staged, Backup: string;
+begin
+  Done := '';
+  ErrMsg := '';
+  Result := False;
+  Dir := Archive + '-files';
+  if not ExtractZipToDir(Archive, Dir, ErrMsg) then
+  begin
+    ErrMsg := 'unzip: ' + ErrMsg;
+    Exit;
+  end;
+  NewExe := FindInArchiveDir(Dir, WinXPExeName, False);
+  if NewExe = '' then
+  begin
+    ErrMsg := 'no ' + WinXPExeName + ' in ' + ExtractFileName(Archive);
+    Exit;
+  end;
+  if not LooksLikeExe(NewExe) then
+  begin
+    ErrMsg := 'the ' + WinXPExeName + ' in ' + ExtractFileName(Archive) +
+              ' is not a Windows program';
+    Exit;
+  end;
+  { Staged next to the target: the moves stay on one volume. }
+  Staged := TargetBinary + '.new';
+  Backup := TargetBinary + '.old';
+  try
+    CopyFileBytes(NewExe, Staged);
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'cannot write ' + Staged + ': ' + E.Message +
+                ' (can this user write ' + ExtractFileDir(TargetBinary) + '?)';
+      DeleteFile(Staged);
+      Exit;
+    end;
+  end;
+  { The backup of the update before this one. A pasclaw still running
+    from it cannot be deleted: stop before anything is moved. }
+  if FileExists(Backup) and not DeleteFile(Backup) then
+  begin
+    ErrMsg := 'cannot remove the previous backup ' + Backup +
+              ' (is an older pasclaw still running? close it and try again)';
+    DeleteFile(Staged);
+    Exit;
+  end;
+  { A running .exe cannot be overwritten on Windows, but it can be
+    renamed; it carries on from the new name until it exits. }
+  if not UpdaterRename(TargetBinary, Backup) then
+  begin
+    ErrMsg := 'cannot move ' + TargetBinary + ' aside to ' + Backup;
+    DeleteFile(Staged);
+    Exit;
+  end;
+  if not UpdaterRename(Staged, TargetBinary) then
+  begin
+    if UpdaterRename(Backup, TargetBinary) then
+      ErrMsg := 'cannot put the new ' + WinXPExeName + ' in place; the one ' +
+                'that was there is back, nothing changed'
+    else
+      ErrMsg := 'cannot put the new ' + WinXPExeName + ' in place, and the ' +
+                'old one could not be moved back: it is ' + Backup +
+                ', rename it to ' + ExtractFileName(TargetBinary);
+    DeleteFile(Staged);
+    Exit;
+  end;
+  Done := 'replaced ' + TargetBinary + '; the one that was there is kept as ' +
+          ExtractFileName(Backup) + '. The DLLs beside it and your settings ' +
+          'are untouched. Restart pasclaw to run the new one';
+  Result := True;
+end;
+
 {$IFDEF MSWINDOWS}
 const
   SW_SHOWNORMAL_ = 1;
@@ -588,8 +809,8 @@ function ShellExecuteW(hwnd: NativeUInt;
                        nShowCmd: Integer): NativeUInt; stdcall;
   external 'shell32.dll' name 'ShellExecuteW';
 
-function InstallUpdate(const Archive, TargetBinary: string;
-                       out Done, ErrMsg: string): Boolean;
+function InstallPlatformUpdate(const Archive, TargetBinary: string;
+                               out Done, ErrMsg: string): Boolean;
 var
   Dir, Setup, InstallDir: string;
   SetupW, ParamsW, DirW: UnicodeString;
@@ -631,26 +852,8 @@ begin
 end;
 {$ELSE}
 
-function CopyFileBytes(const Src, Dst: string): Boolean;
-var
-  I, O: TFileStream;
-begin
-  I := TFileStream.Create(Src, fmOpenRead or fmShareDenyWrite);
-  try
-    O := TFileStream.Create(Dst, fmCreate);
-    try
-      if I.Size > 0 then O.CopyFrom(I, I.Size);
-    finally
-      O.Free;
-    end;
-  finally
-    I.Free;
-  end;
-  Result := True;
-end;
-
-function InstallUpdate(const Archive, TargetBinary: string;
-                       out Done, ErrMsg: string): Boolean;
+function InstallPlatformUpdate(const Archive, TargetBinary: string;
+                               out Done, ErrMsg: string): Boolean;
 var
   Dir, NewBin, Staged, Output: string;
   Args: TStringList;
@@ -718,10 +921,27 @@ begin
 end;
 {$ENDIF}
 
+function InstallUpdate(const Archive, TargetBinary: string;
+                       out Done, ErrMsg: string): Boolean;
+begin
+  if HostBuildFlavour = WinXPBuildFlavour then
+    Result := InstallExeFromZip(Archive, TargetBinary, Done, ErrMsg)
+  else
+    Result := InstallPlatformUpdate(Archive, TargetBinary, Done, ErrMsg);
+end;
+
 function ApplyUpdate(const Info: TReleaseInfo; const TargetBinary: string;
                      out Checked: Boolean; out Done, ErrMsg: string): Boolean;
+begin
+  Result := ApplyUpdateAs(HostBuildFlavour, Info, TargetBinary, Checked, Done, ErrMsg);
+end;
+
+function ApplyUpdateAs(const AFlavour: string; const Info: TReleaseInfo;
+                       const TargetBinary: string;
+                       out Checked: Boolean; out Done, ErrMsg: string): Boolean;
 var
-  WorkDir, Archive: string;
+  WorkDir, Archive, Hint: string;
+  KeepWorkDir: Boolean;
 begin
   Result := False;
   Checked := False;
@@ -729,7 +949,15 @@ begin
   ErrMsg := '';
   if Info.AssetUrl = '' then
   begin
-    ErrMsg := 'this release has no ' + HostPlatformName + ' build';
+    ErrMsg := NoAssetMessage(HostPlatformName, AFlavour, Info.TagName);
+    Exit;
+  end;
+  (* The asset must be this build's own: a name that does not end the
+     way this flavour's does is never installed, whoever filled Info. *)
+  if not EndsWithText(Info.AssetName, AssetSuffixFor(HostPlatformName, AFlavour)) then
+  begin
+    ErrMsg := Info.AssetName + ' is not the ' +
+              BuildDisplayName(HostPlatformName, AFlavour) + ' build';
     Exit;
   end;
   { A fixed archive name in a new private folder: the asset name comes
@@ -742,17 +970,24 @@ begin
   if not DownloadAsset(Info.AssetUrl, Archive, Info.AssetDigest, Checked, ErrMsg) then
   begin
     ErrMsg := 'download failed: ' + ErrMsg;
+    Hint := ManualUpdateHint(AFlavour, DefaultUpdateOwner, DefaultUpdateRepo);
+    if Hint <> '' then ErrMsg := ErrMsg + '. ' + Hint;
     RemoveTree(WorkDir);
     Exit;
   end;
-  Result := InstallUpdate(Archive, TargetBinary, Done, ErrMsg);
+  if AFlavour = WinXPBuildFlavour then
+    Result := InstallExeFromZip(Archive, TargetBinary, Done, ErrMsg)
+  else
+    Result := InstallPlatformUpdate(Archive, TargetBinary, Done, ErrMsg);
   if not Result then ErrMsg := 'install failed: ' + ErrMsg;
+  { The Windows installer runs from WorkDir (Windows clears %TEMP% in
+    time); every other install is finished here. }
   {$IFDEF MSWINDOWS}
-  { The installer runs from WorkDir; Windows clears %TEMP% in time. }
-  if not Result then RemoveTree(WorkDir);
+  KeepWorkDir := Result and (AFlavour <> WinXPBuildFlavour);
   {$ELSE}
-  RemoveTree(WorkDir);
+  KeepWorkDir := False;
   {$ENDIF}
+  if not KeepWorkDir then RemoveTree(WorkDir);
 end;
 
 function MountinfoSaysContainer(const Mountinfo: string): Boolean;
@@ -816,6 +1051,22 @@ begin
   Result := '';
   if HostAssetSuffix = '' then
     Exit('releases have no ' + HostPlatformName + ' build; build it from source');
+  {$IFDEF MSWINDOWS}
+  { The installer asks for the rights it needs; the Windows XP build
+    writes into its own folder itself. }
+  if (HostBuildFlavour = WinXPBuildFlavour) and not InContainer then
+  begin
+    try
+      WriteFileText(IncludeTrailingPathDelimiter(ExtractFileDir(TargetBinary)) +
+                    '.pasclaw-update-probe', 'x');
+      DeleteFile(IncludeTrailingPathDelimiter(ExtractFileDir(TargetBinary)) +
+                 '.pasclaw-update-probe');
+    except
+      Exit('this user cannot write ' + ExtractFileDir(TargetBinary) +
+           ', where PasClaw is: run pasclaw update as a user who can');
+    end;
+  end;
+  {$ENDIF}
   if InContainer then
     Exit('this PasClaw runs in a container, whose binary comes from its image: ' +
          'update the image (docker pull fmxexpress/pasclaw, then recreate the ' +
@@ -879,4 +1130,6 @@ begin
 end;
 {$IFEND}
 
+initialization
+  UpdaterRename := DefaultRename;
 end.

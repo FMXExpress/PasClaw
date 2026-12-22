@@ -558,11 +558,12 @@ type
   end;
 
   (* TSoundsConfig - reply sounds ("sounds" in config.json; PasClaw.Sounds
-     makes them): short R2-style tones that say what a reply means. Each
+     makes them): short tones that say what a reply means. Each
      client has its own on/off switch (the web UI's Sounds button, kept per
      browser); these say how it sounds and when, for every client.
-       Style:  'tones' (the earcon alone) or 'r2' (the earcon, then a short
+       Style:  'tones' (the earcon alone) or 'droid' (the earcon, then a short
                chatter of the reply) -- what the switch turns on first.
+               'r2', its older name, is read as 'droid' and saved so.
        Volume: 0..100, applied by the client that plays it.
        OnReply, OnAsk, OnFailed, OnBackground: which events sound -- a
                reply done, an approval or question waiting, a failed turn,
@@ -1681,6 +1682,7 @@ uses
   PasClaw.Logger,             { LogWarn / LogInfo on the profile-apply path }
   PasClaw.Platform,           { SetShellToolTimeoutMs -- the tool shells' default }
   PasClaw.Tools.CodeLang,     { execute_code.default_lang -- NormalizeCodeLang, the global }
+  PasClaw.Sounds,             { SoundStyleCanonical -- sounds.style, its older name too }
   PasClaw.Promptware,         { LoadConfig propagates promptware_enabled --
                                 see the comment inside LoadConfig }
   PasClaw.Tools.OutputCache,  { LoadConfig propagates condense_reversible
@@ -3168,8 +3170,8 @@ begin
     Obj := Root.ChildObject('sounds');
     if Obj <> nil then
     try
-      Sounds.Style        := LowerCase(Trim(Obj.GetStr('style', Sounds.Style)));
-      if (Sounds.Style <> 'tones') and (Sounds.Style <> 'r2') then Sounds.Style := 'tones';
+      { the older name for 'droid' loads as it (PasClaw.Sounds) }
+      Sounds.Style        := SoundStyleCanonical(Obj.GetStr('style', Sounds.Style));
       Sounds.Volume       := Integer(Obj.GetInt('volume', Sounds.Volume));
       if Sounds.Volume < 0 then Sounds.Volume := 0;
       if Sounds.Volume > 100 then Sounds.Volume := 100;
@@ -4994,7 +4996,12 @@ const
   FpcOS    = {$I %FPCTARGETOS%};
   FpcCPU   = {$I %FPCTARGETCPU%};
 begin
-  Result := Format('pasclaw %s (fpc %s %s/%s)', [FormatVersion, FpcVer, FpcOS, FpcCPU]);
+  { The Windows XP build says so: "(fpc 3.2.2 Win32/i386, winxp-x86 build)". }
+  if BuildFlavour <> '' then
+    Result := Format('pasclaw %s (fpc %s %s/%s, %s build)',
+                     [FormatVersion, FpcVer, FpcOS, FpcCPU, BuildFlavour])
+  else
+    Result := Format('pasclaw %s (fpc %s %s/%s)', [FormatVersion, FpcVer, FpcOS, FpcCPU]);
 end;
 {$ELSE}
 begin

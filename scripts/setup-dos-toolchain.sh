@@ -8,6 +8,11 @@
 #   units/go32v2   the RTL and the few packages PCLAW uses, built for DOS:
 #                  from the official FPC DOS release, dos322full.zip
 #   CWSDPMI.EXE    the DPMI host PCLAW.EXE runs under; from the same zip
+#   licenses/      the texts a release zip has to carry (scripts/
+#                  package-retro.sh), from the same zip: CWSDPMI.DOC with
+#                  CWSDPMI's terms, COPYING.DJ for the DJGPP stub every
+#                  go32v2 program starts with, COPYING.FPC for the FPC
+#                  run-time library, and the LGPL and GPL they refer to
 #
 # With --win32 (`make xp-toolchain`), also the units `make xp` needs to
 # build the full pasclaw.exe for 32-bit Windows, XP included:
@@ -35,6 +40,9 @@ ZIP_URL=https://downloads.freepascal.org/fpc/dist/3.2.2/i386-go32v2/dos322full.z
 ZIP_SHA256=c34887a4367286b9d46a66b505004b9a218eb58672612892909ee28838d2ee61
 # rtl, rtl-objpas, fcl-base, fcl-json
 UNIT_ZIPS="basedos.zip urtlodos.zip ufclbdos.zip ufcljdos.zip"
+# The licence texts in basedos.zip's doc/fpc, and their names in licenses/.
+LICENSE_FILES="cwsdpmi.txt:CWSDPMI.DOC copying.dj:COPYING.DJ copying.fpc:COPYING.FPC
+  COPYING:COPYING.LIB COPYING.v2:COPYING.GPL"
 WIN32_URL=https://downloads.freepascal.org/fpc/dist/3.2.2/i386-win32/fpc-3.2.2.i386-win32.exe
 WIN32_SHA256=7ec78b1790ecac7685f440b17f9e03865bc09846b7c068a9270c4d37704b5ac8
 # What `make xp` loads (found with -vu); fcl-db pulls in its drivers' units.
@@ -44,6 +52,13 @@ WIN32_PKGS="rtl rtl-objpas rtl-generics rtl-extra fcl-base fcl-json fcl-net fcl-
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'setup-dos-toolchain: %s\n' "$*" >&2; exit 1; }
+# fetch URL FILE: a download that is cut off is tried again, and a partial
+# file never takes the final name.
+fetch() {
+  curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 900 -o "$2.part" "$1" \
+    || { rm -f "$2.part"; die "could not download $1"; }
+  mv "$2.part" "$2"
+}
 
 command -v fpc >/dev/null 2>&1 || die "fpc is not installed (apt install fpc fpc-source)"
 VER=$(fpc -iV)
@@ -81,25 +96,33 @@ fi
 
 # 2. go32v2 units + CWSDPMI.EXE
 if [ -f "$DEST/units/go32v2/rtl/system.ppu" ] && [ -f "$DEST/units/go32v2/fcl-json/fpjson.ppu" ] \
-   && [ -f "$DEST/CWSDPMI.EXE" ]; then
+   && [ -f "$DEST/CWSDPMI.EXE" ] && [ -f "$DEST/licenses/COPYING.GPL" ]; then
   say "go32v2 units: already there"
 else
   ZIP=${DOS_ZIP:-$DEST/dos322full.zip}
   if [ ! -f "$ZIP" ]; then
     say "go32v2 units: downloading $ZIP_URL (76 MB)"
-    curl -fsSL -o "$ZIP.part" "$ZIP_URL" || die "download failed"
-    mv "$ZIP.part" "$ZIP"
+    fetch "$ZIP_URL" "$ZIP"
   fi
   GOT=$(sha256sum "$ZIP" | cut -d' ' -f1)
   [ "$GOT" = "$ZIP_SHA256" ] || die "$ZIP has sha256 $GOT, want $ZIP_SHA256 (delete it to download again)"
   mkdir -p "$WORK/zips" "$WORK/root"
   # Each inner zip is extracted by name, into a directory of our own.
+  # shellcheck disable=SC2086  # a list of names, split on purpose
   (cd "$WORK/zips" && unzip -o -q "$ZIP" $UNIT_ZIPS cwsdpmi.exe)
   for z in $UNIT_ZIPS; do unzip -o -q "$WORK/zips/$z" -d "$WORK/root"; done
   rm -rf "$DEST/units/go32v2"
   mkdir -p "$DEST/units"
   mv "$WORK/root/units/go32v2" "$DEST/units/go32v2"
   cp "$WORK/zips/cwsdpmi.exe" "$DEST/CWSDPMI.EXE"
+  # Byte for byte as FPC ships them: CWSDPMI's terms and copying.dj allow
+  # verbatim copies only.
+  rm -rf "$DEST/licenses"
+  mkdir -p "$DEST/licenses"
+  for l in $LICENSE_FILES; do
+    [ -f "$WORK/root/doc/fpc/${l%%:*}" ] || die "the zip did not hold doc/fpc/${l%%:*}"
+    cp "$WORK/root/doc/fpc/${l%%:*}" "$DEST/licenses/${l##*:}"
+  done
   [ -f "$DEST/units/go32v2/rtl/system.ppu" ] || die "the zip did not hold the go32v2 RTL"
 fi
 
@@ -112,14 +135,14 @@ if [ "$WIN32" = 1 ]; then
     INST=${WIN32_INSTALLER:-$DEST/fpc-3.2.2.i386-win32.exe}
     if [ ! -f "$INST" ]; then
       say "i386-win32 units: downloading $WIN32_URL (51 MB)"
-      curl -fsSL -o "$INST.part" "$WIN32_URL" || die "download failed"
-      mv "$INST.part" "$INST"
+      fetch "$WIN32_URL" "$INST"
     fi
     GOT=$(sha256sum "$INST" | cut -d' ' -f1)
     [ "$GOT" = "$WIN32_SHA256" ] || die "$INST has sha256 $GOT, want $WIN32_SHA256 (delete it to download again)"
     INC=""
     for p in $WIN32_PKGS; do INC="$INC -I app/units/i386-win32/$p"; done
     mkdir -p "$WORK/win32"
+    # shellcheck disable=SC2086  # a list of -I options, split on purpose
     innoextract -q -d "$WORK/win32" $INC "$INST" >/dev/null
     [ -f "$WORK/win32/app/units/i386-win32/rtl/system.ppu" ] || die "the installer did not hold the win32 RTL"
     rm -rf "$DEST/units/i386-win32"
