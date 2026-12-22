@@ -833,10 +833,11 @@ var
   Args: TStringList;
   Buf: array[0..4095] of Byte;
   Acc: TMemoryStream;
-  N, Total, Code, LiveLen: Integer;
+  N, Code, LiveLen: Integer;
+  Total: Int64;
   Out_: string;
   StartT: TDateTime;
-  TimedOut, Cancelled, Ok, Spawned: Boolean;
+  TimedOut, Flooded, Cancelled, Ok, Spawned: Boolean;
   Bytes: TBytes;
   SpawnCmd: string;
   SpawnEnv: TStrings;
@@ -868,6 +869,7 @@ var
 begin
   Ok := False;
   TimedOut := False;
+  Flooded := False;
   Code := -1;
   Out_ := '';
   if not FLocalShell then
@@ -920,6 +922,8 @@ begin
       begin
         FStateLock.Enter;
         try FProc := P; finally FStateLock.Leave; end;
+        { Nothing writes to a job: its stdin reads end-of-file. }
+        P.CloseStdin;
         StartT := Now;
         Total := 0;
         while True do
@@ -927,8 +931,9 @@ begin
           N := P.ReadAvailable(Buf, SizeOf(Buf));
           if N > 0 then
           begin
-            Acc.WriteBuffer(Buf, N);
-            Inc(Total, N);
+            { Over the cap the job runs on and the rest is dropped; at the
+              hard stop it is killed (PasClaw.Platform.AppendCapped). }
+            if not AppendCapped(Acc, Buf, N, Total) then Flooded := True;
             { The tail a viewer sees while the command runs. }
             FStateLock.Enter;
             try
@@ -940,7 +945,7 @@ begin
             finally
               FStateLock.Leave;
             end;
-            if Total > OneShotMaxBytes then begin KillTree; Break; end;
+            if Flooded then begin KillTree; Break; end;
           end
           else if not P.Running then Break;
           if (FTimeoutMs > 0) and (Trunc((Now - StartT) * 86400000.0) >= FTimeoutMs) then
@@ -959,10 +964,9 @@ begin
           command's output was lost now and then. }
         repeat
           N := P.ReadAvailable(Buf, SizeOf(Buf));
-          if N > 0 then begin Acc.WriteBuffer(Buf, N); Inc(Total, N); end;
-        until (N <= 0) or (Total > OneShotMaxBytes);
+        until (N <= 0) or not AppendCapped(Acc, Buf, N, Total);
         Code := P.ExitCode;
-        if TimedOut then Code := 124;
+        if TimedOut or Flooded then Code := OneShotStoppedExitCode;
         if Acc.Size > 0 then
         begin
           SetLength(Bytes, Acc.Size);
@@ -970,6 +974,7 @@ begin
           Acc.ReadBuffer(Bytes[0], Acc.Size);
           Out_ := DecodeShellOutputBytes(Bytes, Length(Bytes));
         end;
+        Out_ := Out_ + ShellOutputCapNote(Total, Flooded);
         if TimedOut then
           Out_ := Out_ + Format(' (timed out after %d s)', [(FTimeoutMs + 999) div 1000]);
         Ok := True;
