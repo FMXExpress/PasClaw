@@ -287,7 +287,8 @@ mini bar instead of bringing the window up.
 
 **What it has**, left to right: the grip (drag the bar by it), the message
 box (one line, growing to four as you type; **Enter** sends,
-**Shift+Enter** is a new line), **Dictate** (the microphone: the words go
+**Shift+Enter** is a new line), **Reply audio** and **Computer use** (the
+composer's two, below), **Dictate** (the microphone: the words go
 into the bar's box), **Voice** (the hands-free conversation), **Send** --
 **Stop** while a turn runs (Enter with text in the box steers the running
 turn, as the composer's Send does) -- and **back to Studio**. Above it a
@@ -299,6 +300,41 @@ lines, with a scroll), or expanded to 320 px with the arrow in its corner;
 the x puts it away until the next reply; it is gone while there is no
 reply. Esc shrinks it, then puts it away.
 
+**Reply audio and computer use.** The composer's two buttons, icon-only,
+left of Dictate: the speaker in its four shapes (off, tones, the droid
+one, read aloud; in the accent when not off) and the screen (in the accent
+while the agent may look, amber with mouse and keyboard, each with the
+same wash behind the icon). A click opens the composer's own menu at the
+bar's button -- Off / Tones / the droid style / Read aloud, and Off / See
+the screen / See and use mouse and keyboard / Computer use settings… --
+with the current choice marked. Nothing about them lives in the bar: the
+icon, hint and colour are read from the composer's buttons as
+`ReplyAudioPaint` and `CuPaint` left them (`MiniState`), and the menu is a
+copy of the composer's, item for item, whose items call the window's own
+`ReplyAudioPick` and `CuPick` (`MiniMenu`). So a choice in the bar is saved
+where the composer saves it (`[voice] read_aloud` / `sounds`,
+`[computer] use` / `control`), asks the same once-only question before
+mouse and keyboard is first turned on, and shows on the composer's buttons
+and in Settings › Tools & safety › This computer; a choice made there
+shows in the bar within a tick. **Computer use settings…** brings the
+window back on that page. On macOS and Linux the screen button is disabled
+with the composer's "not supported" hint. The menu opens over its button,
+or under it when the bar is docked at the top or there is no room over it
+(`MiniMenuTop`); FMX keeps its width on the screen.
+
+**When the bar is narrow.** The bar is as wide as the screen's work area
+lets it be, up to 640 px (never under 300). The message box keeps 200 px,
+and the buttons give way to it one at a time: reply audio first, then
+computer use, then Voice, then Dictate; Send and back to Studio always
+stay (`MiniBarWidth`, `MiniBarParts`). At 640 all six fit with a 354 px
+box; reply audio goes under 486 px, computer use under 446, Voice under
+406, Dictate under 366. What is left out is still in the window's
+composer. When the width changes under a draft (the bar dragged to a
+narrower screen, or back), the box is measured again at its new width
+(`MiniBoxWidth`, `MiniMemoLines`), so the bar grows or shrinks to keep the
+whole draft in view, and a button that comes back takes its own place
+again.
+
 **The same chat.** The bar is a view of the window's chat, not a second
 client: it sends through the composer's own path (`SendAside`, what the
 Ask bar uses: a slash command works, the composer's draft and attachments
@@ -308,7 +344,8 @@ a second (`MiniState`: the turns since your last message). So a message
 sent from the bar is in the transcript, one sent in the window shows in
 the bar, and switching back and forth keeps the conversation.
 
-**Where it sits.** 640 px wide, bottom-centre of the screen's work area
+**Where it sits.** 640 px wide (less on a screen narrower than that),
+bottom-centre of the screen's work area
 the first time. Dragged within 28 px of the top or bottom edge it docks
 there (10 px in); docked at the top, the reply opens below the bar instead
 of above it. Borderless, always on top, rounded, with a shadow in the
@@ -336,12 +373,21 @@ computer" strip shows, the bar moves up out of its way (Windows), and goes
 back when the strip has gone.
 
 The text rules -- the reply's tool lines cut to one line, the running tool,
-the status line, docking and keeping the bar on a screen -- are in
+the status line, docking and keeping the bar on a screen, the bar's width
+and which buttons give way, the side a menu opens on -- are in
 `PasclawText` (`make test-studio-text`). Run under Wine (Win64 build, 1600x900,
 dark and light, a stand-in model): sending, streaming, tool lines,
 expand/collapse, docking at the top and back at the bottom, back to Studio,
-the tray item, a restart. Not tried on Windows itself, with display scaling,
-on more than one monitor, or next to the computer-use strip.
+the tray item, a restart; the reply-audio and computer-use menus docked at
+the bottom, at the top and free at the right edge, each choice both ways
+between the bar, the composer and Settings, the question before mouse and
+keyboard; next to the computer-use strip, the bar moving up for the strip
+and for the taller question, Esc Esc, and a click aimed at the bar refused;
+on a 480 px wide screen, the bar at 460 px without reply audio; and, with
+a build that re-reads the screens every tick (Wine does not tell FMX of a
+resize), a draft in the bar while the screen went from 1600 to 480 px and
+back: the bar grew to show it all, then shrank, the buttons in order. Not tried
+on Windows itself, with display scaling or on more than one monitor.
 
 Trouble with the microphone, Voice or dictation (no microphone, it would
 not start, nothing was heard, the gateway could not write it down) is said
