@@ -20,6 +20,16 @@ provider directly.
 > - **Console:** the banner rendered and colour turned itself off.
 >   `version` and `status` exited 0. `doctor` exited 1, as it should
 >   before `onboard`.
+> - **Run again on 2026-12-22**, the same way, with the 0.1.7 build that
+>   knows it is the XP build (see [Updating](#updating)). `pasclaw
+>   version` printed `pasclaw 0.1.7 (fpc 3.2.2 Win32/i386, winxp-x86
+>   build)` and exited 0; `status` printed its `build : winxp-x86` line
+>   and exited 0; `doctor` exited 1 as before (no workspace yet).
+>   `pasclaw update` and `update --check` printed `build: winxp-x86
+>   (updates from pasclaw-<version>-winxp-x86.zip)`, could not reach the
+>   release list (`github API status=-1`: no TCP/IP on that disc), said
+>   how to update by hand, and exited 0. Nothing was downloaded or
+>   replaced, so the replace itself has still not run on XP.
 > - **Gateway:** that disc has no TCP/IP stack at all (no `TCPIP.SYS`,
 >   `AFD.SYS` or `MSWSOCK.DLL`) and no browser, so the gateway cannot
 >   listen there and the web UI cannot be opened. `pasclaw gateway` got as
@@ -34,7 +44,7 @@ provider directly.
 >
 > Reports welcome.
 
-![pasclaw version on Windows XP SP2, after ver](./screenshots/windows-xp.png)
+![pasclaw version on Windows XP SP2, after ver: "winxp-x86 build", exit code 0](./screenshots/windows-xp.png)
 
 ## Download
 
@@ -83,7 +93,14 @@ its own asset, `pasclaw-<version>-winxp-x86.zip`, and from nothing else:
   another machine and replace `pasclaw.exe`.
 
 The Delphi builds for Windows and the Linux builds update as before.
-None of this has run on an XP machine with a network yet: the asset
+
+What has run where: on XP SP2 without a network (the disc above),
+`pasclaw update` identified the build and failed at the release list, as
+it must there:
+
+![pasclaw update on Windows XP SP2 with no network: the build line, the failed release check, how to update by hand](./screenshots/windows-xp-update.png)
+
+The download and the replace have not run on an XP machine. The asset
 choice and the replace, with its failure paths, are tested on Linux
 against a stand-in release server (`make test-update-winxp-e2e`), with the
 same code the XP build compiles.
