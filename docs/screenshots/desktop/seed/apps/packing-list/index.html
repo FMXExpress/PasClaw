@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Packing List</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px 16px; font: 14px/1.4 Inter, "Segoe UI", Tahoma, Arial, sans-serif; background: #eef3f8; color: #1f2d3d; }
+  h1 { font-size: 17px; margin: 0 0 10px; }
+  .cols { display: flex; }
+  .col { flex: 1 1 0; background: #fff; border: 1px solid #d5dfea; border-radius: 8px; padding: 10px 12px; margin-right: 10px; }
+  .col.last { margin-right: 0; }
+  h2 { font-size: 13px; margin: 0 0 6px; color: #33608f; }
+  label { display: block; padding: 3px 0; }
+  label.done { color: #8a99a8; text-decoration: line-through; }
+  .count { font-size: 12px; color: #8a99a8; margin-top: 6px; }
+</style>
+</head>
+<body>
+<h1>Packing for Lisbon</h1>
+<div class="cols" id="cols"></div>
+<script src="pasclaw.js"></script>
+<script>
+var NAMES = ["Traveller one", "Traveller two", "Shared"];
+var LISTS = {
+  "Traveller one": ["Walking shoes", "Rain jacket", "Swimwear", "Sun hat", "Book for the flight"],
+  "Traveller two": ["Trainers", "Light jumper", "Swimwear", "Sunglasses", "Sketchbook"],
+  "Shared": ["Passports", "Boarding passes", "Phone chargers", "Plug adapter", "First-aid pouch"]
+};
+var ticked = { "Traveller one/Walking shoes": 1, "Traveller one/Rain jacket": 1, "Traveller two/Trainers": 1, "Shared/Passports": 1, "Shared/Phone chargers": 1 };
+var store = window.pasclaw && window.JSON ? window.pasclaw : null;
+function draw() {
+  var html = "", i, k;
+  for (i = 0; i < NAMES.length; i++) {
+    var name = NAMES[i], list = LISTS[name], n = 0, rows = "";
+    for (k = 0; k < list.length; k++) {
+      var key = name + "/" + list[k], on = !!ticked[key];
+      if (on) n++;
+      rows += '<label' + (on ? ' class="done"' : "") + '><input type="checkbox" data-key="' + key + '"' + (on ? " checked" : "") + "> " + list[k] + "</label>";
+    }
+    html += '<div class="col' + (i === NAMES.length - 1 ? " last" : "") + '"><h2>' + name + "</h2>" + rows +
+      '<div class="count">' + n + " of " + list.length + " packed</div></div>";
+  }
+  document.getElementById("cols").innerHTML = html;
+}
+document.getElementById("cols").onclick = function (e) {
+  var box = (e || window.event).target || window.event.srcElement;
+  if (!box || box.type !== "checkbox") return;
+  var key = box.getAttribute("data-key");
+  if (box.checked) ticked[key] = 1; else delete ticked[key];
+  draw();
+  if (store) store.setJSON("ticked", ticked);
+};
+draw();
+if (store) store.getJSON("ticked", ticked).then(function (v) { if (v) { ticked = v; draw(); } }, function () {});
+</script>
+</body>
+</html>

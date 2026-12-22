@@ -903,7 +903,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 
 #stage { position: absolute; left: 232px; right: 0; top: 0; bottom: 0; overflow: hidden; }
-#stage.wide { left: 0; }
+/* !important: dragging the dock wider sets the stage's left inline, and a
+   hidden dock must still give its width back. */
+#stage.wide { left: 0 !important; }
 
 /* ---- narrow screens ----
 

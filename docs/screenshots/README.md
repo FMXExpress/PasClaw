@@ -85,11 +85,46 @@ transcript and starts closed, and the toolbar keeps its icons.
 
 ## Web desktop (`/desktop`)
 
-![The web desktop](./web-desktop.png)
+![The web desktop: a project's chat in the Projects panel, with the Trip Budget, Focus Timer and Star Catcher apps open](./web-desktop.png)
 
-The project-oriented surface: a Projects panel, desktop icons per project,
-and a taskbar with Ask and Log. This is the browser desktop — distinct from
-the native FMX desktop application, which is not shown here.
+The browser desktop in use. The Projects panel on the left holds the Trip
+Budget project's chat: the request, the tool calls the agent made, its reply
+and a card for the app it wrote. That app is open beside it, next to two more
+the agent built in other projects; the taskbar has a task for each, the pager
+and the clock.
+
+| Light theme | A team at work |
+|---|---|
+| ![The same desktop in the light theme](./web-desktop-light.png) | ![A two-agent team's Factory window with its timeline and task board, the project's tasks in the tree, and the Packing List app the team built](./web-desktop-team.png) |
+
+The second picture is a `duo` team (Foreman and 10x Developer) part-way
+through a packing list: one task done, one waiting for a verdict, one being
+worked on, one to do, in the Factory window's board and in the project tree.
+
+More of the web desktop (a turn in progress, attaching a file, the Menu, the
+Win98 style, files, the setup wizard, phone width) is in
+[screenshots/desktop](../../screenshots/README.md#desktop).
+
+## FMX Desktop (`desktop/`)
+
+![PasClaw Desktop, the FireMonkey app: the Trip Budget chat, the app, the File Manager, a task and the Agents window](./fmx-desktop.png)
+
+The native desktop client against the same gateway and the same demo
+workspace: the project's chat with its attachment card, the app the agent
+built in an app window, the File Manager on the trip's folder, a team task
+waiting for a verdict and the Agents window.
+
+| Windows 98 style | A team at work |
+|---|---|
+| ![The same desktop in the Windows 98 style](./fmx-desktop-retro.png) | ![The Factory window for the Duo team, a task's detail, the Projects window, the File Manager and the Packing List app](./fmx-desktop-team.png) |
+
+**These are captures of the Windows build running under Wine on Linux**, not
+on Windows: the fonts are Wine's substitutes (Open Sans for Segoe UI), and app
+windows are drawn by Wine's built-in browser engine instead of Edge WebView2.
+Layout, styles and content are the program's own. Under Wine only the active
+app window shows its page (the others come up blank), so each picture has one
+app in front. The menu, the light theme, a running game and the Connect dialog
+are in [screenshots/desktop](../../screenshots/README.md#desktop).
 
 ## MS-DOS — `PCLAW.EXE`
 
@@ -159,14 +194,49 @@ Set `PASCLAW_SHOT_CHROME=/path/to/chrome` to use a browser Playwright did not
 install — needed on hosts that ship a preinstalled revision Playwright will
 not look for.
 
+### The desktop pictures
+
+The `web-desktop*.png` files have their own script, seed data and scripted
+model in [`desktop/`](./desktop/):
+
+```sh
+node docs/screenshots/desktop/capture.js
+```
+
+One command: it writes a fixture `PASCLAW_HOME`, starts the scripted model
+(`model.js`, a small local chat-completions server that plays back
+`playbook.json`) and a gateway on port 32180, makes the demo workspace by
+using the desktop — every request is typed into a chat, and the agent creates
+each app through PasClaw's own `project` and `task` tools from the files in
+`seed/apps/` — and writes the three pictures above here and the rest to
+`screenshots/desktop/`. No real model is called and nothing leaves the
+machine. It needs `build/pasclaw` (`make all`) and Playwright for Node
+(`PASCLAW_SHOT_CHROME` picks the browser, as above); with `pngquant` installed
+each picture is reduced to about a third of its size. It exits non-zero if the
+page logs a JavaScript error.
+
+The File Manager shows the fixture home's path, so pass `--home` to choose a
+neutral one (the committed pictures used `--home /home/demo/pasclaw`). The
+taskbar clock is frozen at 10:24; times inside the Factory timeline are the
+run's own, so those bytes differ between runs.
+
+`node docs/screenshots/desktop/capture.js serve` builds the same workspace and
+leaves the gateway and the model running, which is how the FMX Desktop
+pictures were made: `PasclawDesktop.exe` (Win64) started with
+`PASCLAW_GATEWAY=http://127.0.0.1:32180` and `PASCLAW_THEME=dark` or `light`,
+windows laid out with `PUT /v1/desktop/state`, the window captured at
+1600x1000. The Windows 98 pictures have `style=Win98` under `[ui]` in
+`desktop.ini`. That part is done by hand; on Windows the same steps give
+pictures with the real fonts and Edge in the app windows. The demo apps are
+written without canvas or newer JavaScript so that they also draw in an old
+embedded browser.
+
 ### What "reproducible" means here
 
 Run twice from a fresh fixture home at the same path, `web-ui-chat`,
 `web-ui-context`, `web-ui-memory`, `web-ui-workflow`, `web-ui-settings` and
-`web-ui-phone` come out **byte-identical**. Four do not:
+`web-ui-phone` come out **byte-identical**. Three do not:
 
-- `web-desktop.png`: the taskbar shows a wall clock, so those bytes differ on
-  every run. Everything else about it is deterministic.
 - `web-ui-relay.png`: the queue counts come from when the fixture's own
   requests (the memory distiller's, which no capture worker serves) reach the
   queue, so a run can show one queued or none. It is taken after the shots
