@@ -1733,6 +1733,172 @@ begin
   WriteLn('  ok: error line numbers are the script''s own');
 end;
 
+(* Two readings of a script that were plain substring searches (Codex P2 x2
+   on #793), now done as the language reads it:
+
+   - "does the script declare its own `tool`?" matched a comment or a
+     string holding `function tool(`, and the helper was left out:
+     ReferenceError: tool is not defined.
+   - "did this PHP end in HTML mode?" matched a `?>` inside a string, and a
+     second `<?php` went in front of the helper while PHP was still open:
+     unexpected token "<".
+
+   Each case: what PrepareScriptBody makes of it, then the real run. *)
+procedure TestToolDeclarationAndPhpMode;
+var
+  Out_, Err, JsH, PhpH: string;
+
+  { the script gets our helper (Want) or keeps its own; run: prints Expect }
+  procedure Js(const Code: string; Want: Boolean; const Expect, Msg: string);
+  var
+    Body: string;
+  begin
+    Body := PrepareScriptBody('node', Code);
+    AssertTrue((Pos(JsH, Body) > 0) = Want, 'node, ' + Msg + ': helper present=' + BoolToStr(Want, True));
+    AssertEqStr(Copy(Body, 1, Length(Code)), Code, 'node, ' + Msg + ': the script itself is untouched');
+    if not CodeLangAvailable('node') then Exit;
+    Out_ := Tool_ExecuteCode(Args('node', Code), Err);
+    AssertEqStr(Err, '', 'node, ' + Msg + ': ran');
+    AssertContains(Out_, 'exit=0', 'node, ' + Msg + ': exit 0: ' + Out_);
+    AssertContains(Out_, Expect, 'node, ' + Msg + ': prints ' + Expect + ': ' + Out_);
+  end;
+
+  (* Want: our helper is appended; Reopen: behind a new opening tag. *)
+  procedure Php(const Code: string; Want, Reopen: Boolean; const Expect, Msg: string);
+  var
+    Body: string;
+  begin
+    Body := PrepareScriptBody('php', Code);
+    AssertTrue((Pos(PhpH, Body) > 0) = Want, 'php, ' + Msg + ': helper present=' + BoolToStr(Want, True));
+    if Want then
+      AssertTrue((Pos('<?php ' + PhpH, Body) > 0) = Reopen,
+        'php, ' + Msg + ': a new opening tag before the helper=' + BoolToStr(Reopen, True) + ': ' +
+        Copy(Body, 1, Pos(PhpH, Body) - 1));
+    if not CodeLangAvailable('php') then Exit;
+    Out_ := Tool_ExecuteCode(Args('php', Code), Err);
+    AssertEqStr(Err, '', 'php, ' + Msg + ': ran');
+    AssertContains(Out_, 'exit=0', 'php, ' + Msg + ': exit 0: ' + Out_);
+    AssertContains(Out_, Expect, 'php, ' + Msg + ': prints ' + Expect + ': ' + Out_);
+    AssertTrue(Pos('function tool($name', Out_) = 0, 'php, ' + Msg + ': the helper is not printed as text: ' + Out_);
+  end;
+
+begin
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  JsH := ScriptPrologue('node');
+  PhpH := ScriptPrologue('php');
+
+  { ---- JavaScript: not a declaration ---- }
+  Js('// function tool(name) calls the gateway'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'the words in a // comment');
+  Js('/* our own:'#10'   function tool(name) {}'#10'*/'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'in a /* */ comment');
+  Js('const s = "function tool(x) {}"; const q = ''const tool = 1'';'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'in strings');
+  Js('const s = `function tool(x) { ${1 + 1} } class tool`;'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'in a template literal');
+  Js('const re = /function tool(x)/; const d = 6 / 2 / 1;'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'in a regex');
+  Js('const obj = {}; obj.tool = 1; obj.const = 2;'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'a property obj.tool');
+  Js('class Box { tool(a) { return a } }'#10'const o = { tool(a) { return a }, function: 1 };'#10 +
+     'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'a method called tool');
+  Js('function toolbox(a) { return a }'#10'const tools = 1, toolkit = 2;'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'toolbox and tools');
+  Js('const f = function tool(a) { return a };'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'a function EXPRESSION named tool');
+  Js('function outer() { function tool() { return 1 } return tool() }'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'a tool() inside another function');
+  Js('const s = `a ${ [1].map(function (x) { return `b ${x}` }) } function tool(`;'#10 +
+     'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'nested template literals');
+
+  Js('let n = 1; // was: const tool = require("./tool")'#10'/* let tool = 2'#10'var tool = 3 */'#10 +
+     'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'const tool = in comments');
+  Js('const re = /let tool = [a-z/]+/g; const half = n => n / 2 / 1;'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'let tool = in a regex with a / in a class');
+  Js('function outer() {'#10'  function tool() { return 1 }'#10'  return tool()'#10'}'#10 +
+     'if (outer()) {'#10'  let tool = 2;'#10'}'#10'console.log("T=" + typeof tool)'#10,
+     True, 'T=function', 'declarations inside a function and a block, on lines of their own');
+
+  { ---- JavaScript: a declaration, and ours stays out ---- }
+  Js('function tool(a) { return "mine" }'#10'console.log("T=" + tool(1))'#10,
+     False, 'T=mine', 'function tool(');
+  Js('// a comment first'#10'console.log("T=" + tool(1))'#10'function tool (a) { return "mine" }'#10,
+     False, 'T=mine', 'function tool ( after its use');
+  Js('async function tool(a) { return "mine" }'#10'tool(1).then(v => console.log("T=" + v))'#10,
+     False, 'T=mine', 'async function tool(');
+  Js('const tool = (a) => "mine";'#10'console.log("T=" + tool(1))'#10,
+     False, 'T=mine', 'const tool =');
+  Js('let tool = 5'#10'console.log("T=" + tool)'#10,
+     False, 'T=5', 'let tool =');
+  Js('var tool = 6;'#10'console.log("T=" + tool)'#10,
+     False, 'T=6', 'var tool =');
+  Js('class tool { static hi() { return "mine" } }'#10'console.log("T=" + tool.hi())'#10,
+     False, 'T=mine', 'class tool');
+  Js('const s = "x"'#10'function tool(a) { return "mine" }'#10'console.log("T=" + tool(1))'#10,
+     False, 'T=mine', 'function tool( on a new line after a statement with no ;');
+
+  { ---- PHP: still in PHP at the end ---- }
+  Php('<?php'#10'echo "?>";'#10'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> in a "..." string');
+  Php('<?php'#10'echo ''?>'';'#10'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> in a ''...'' string');
+  Php('<?php'#10'/* done ?> */'#10'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> in a /* */ comment');
+  Php('<?php'#10'$t = <<<TXT'#10'a ?> b'#10'function tool($x) {}'#10'TXT;'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> in a heredoc');
+  Php('<?php'#10'$t = <<<''TXT'''#10'  a ?> b'#10'  TXT;'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> in a nowdoc with an indented end');
+  Php('<?php'#10'$a = ["k" => "v"]; $s = "x {$a["k"]} \" ?> y";'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> after an interpolated {$a["k"]} and an escaped quote');
+  Php('<?php echo "a"; ?>'#10'mid'#10'<?php echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'closed and opened again');
+  Php('echo "?>"; echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'no opening tag of its own');
+
+  Php('<?php'#10'$m = ["?>" => "v"]; $s = "a {$m["?>"]} b";'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', '?> as a quoted key inside {$m[...]}');
+  Php('<?php $n = 1; ?>'#10'<p>n</p>'#10'<?= "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'a <?= that is still open at the end');
+
+  { ---- PHP: in HTML at the end ---- }
+  Php('<?php echo "T=" . (function_exists("tool") ? "yes" : "no"); ?>'#10'<p>the end</p>'#10,
+      True, True, 'T=yes', 'ends in HTML');
+  Php('<?php'#10'echo "T=" . (function_exists("tool") ? "yes" : "no"); // done ?>'#10'tail text'#10,
+      True, True, 'T=yes', 'a ?> that ends a // comment really closes PHP');
+  Php('<?php'#10'echo "T=" . (function_exists("tool") ? "yes" : "no"); # done ?>'#10'tail text'#10,
+      True, True, 'T=yes', 'a ?> that ends a # comment really closes PHP');
+  Php('<?php $v = "T=" . (function_exists("tool") ? "yes" : "no"); ?>'#10'<b><?= $v ?></b> "<?php" is how it opens'#10,
+      True, True, 'T=yes', 'a <?= block, then HTML that mentions <?php in quotes');
+
+  Php('<?php echo "T=" . (function_exists("tool") ? "yes" : "no"); ?>'#10 +
+      '<pre>function tool($x) { } class tool { }</pre>'#10,
+      True, True, 'T=yes', 'function tool( in the HTML after the code');
+
+  { ---- PHP: its own tool ---- }
+  Php('<?php'#10'// function tool($x) would clash'#10'$s = "function tool(";'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'function tool( in a comment and a string');
+  Php('<?php'#10'class Box { public function tool($a) { return $a; } }'#10 +
+      'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'a method called tool');
+  Php('<?php'#10'function toolbox($a) { return $a; }'#10'echo "T=" . (function_exists("tool") ? "yes" : "no");'#10,
+      True, False, 'T=yes', 'toolbox');
+  Php('<?php'#10'echo "T=" . tool(1);'#10'function tool($a) { return "mine"; }'#10,
+      False, False, 'T=mine', 'function tool(');
+  Php('<?php'#10'FUNCTION Tool ($a) { return "mine"; }'#10'echo "T=" . tool(1);'#10,
+      False, False, 'T=mine', 'FUNCTION Tool (');
+  Php('<?php'#10'if (true) { function tool($a) { return "mine"; } }'#10'echo "T=" . tool(1);'#10,
+      False, False, 'T=mine', 'function tool( inside an if');
+end;
+
 (* A script that reads stdin gets end-of-file at once. Its stdin was a
    pipe nobody wrote to or closed: `cat` or sys.stdin.read() sat there
    until the shell timeout (600 s). *)
@@ -2006,6 +2172,7 @@ begin
   TestShellUnderAutoPython;
   TestBackendPython127;
   TestLineNumbersAreTheScripts;
+  TestToolDeclarationAndPhpMode;
   TestStdinIsEmpty;
   TestOutputOverTheCap;
   TestWrongLanguageNote;

@@ -710,31 +710,490 @@ begin
   Result := Copy(Code, 1, P) + Prefix + Copy(Code, P + 1, MaxInt);
 end;
 
-(* Does Code declare a function called `tool` itself? `function tool(`,
-   with any spacing; PHP's keywords in any case. Then ours is left out: the
-   script's own would replace it anyway (JavaScript), or the two would be
-   a redeclaration error (PHP). *)
-function DeclaresToolFunction(const Code: string; IgnoreCase: Boolean): Boolean;
+function ScanIdentChar(C: Char): Boolean;
+begin
+  Result := CharInSet(C, ['a'..'z', 'A'..'Z', '0'..'9', '_', '$']) or (Ord(C) >= 128);
+end;
+
+{ S with position I blanked; a line break stays, so lines keep their numbers. }
+procedure ScanBlank(var S: string; I: Integer);
+begin
+  if (I >= 1) and (I <= Length(S)) and not CharInSet(S[I], [#10, #13]) then S[I] := ' ';
+end;
+
+(* JavaScript with everything that is not code blanked out: comments, the
+   inside of '...' and "..." strings (the quotes stay), the text of a
+   template literal (the backticks stay, and so does the code inside its
+   ${ } with the braces), and a regex literal, which is left as "...". What
+   is left can be searched for a declaration, and its ( [ { counted. *)
+function MaskJavaScript(const Code: string): string;
+const
+  BeforeRegex = ['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';',
+                 '+', '-', '*', '%', '<', '>', '~', '^'];
+  RegexWords: array[0..12] of string =
+    ('return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
+     'throw', 'case', 'do', 'else', 'yield');
 var
-  Hay: string;
-  P, Q: Integer;
+  R, W: string;
+  I, N, J, K, Depth, NT: Integer;
+  Tpl: array of Integer;   (* the brace depth each open ${ goes back to its template at *)
+  PrevSig, Q: Char;
+  PrevWord: string;
+  InTpl, IsRegex, InClass: Boolean;
+
+  function Ch(P: Integer): Char;
+  begin
+    if (P >= 1) and (P <= N) then Result := R[P] else Result := #0;
+  end;
+
+begin
+  R := Code;
+  N := Length(R);
+  I := 1;
+  Depth := 0;
+  NT := 0;
+  SetLength(Tpl, 0);
+  PrevSig := #0;
+  PrevWord := '';
+  InTpl := False;
+  while I <= N do
+  begin
+    if InTpl then
+    begin
+      (* template text, up to its backtick or a ${ } *)
+      if R[I] = '\' then begin ScanBlank(R, I); ScanBlank(R, I + 1); Inc(I, 2); end
+      else if R[I] = '`' then
+      begin
+        InTpl := False; PrevSig := '`'; PrevWord := ''; Inc(I);
+      end
+      else if (R[I] = '$') and (Ch(I + 1) = '{') then
+      begin
+        ScanBlank(R, I);
+        if NT >= Length(Tpl) then SetLength(Tpl, NT + 8);
+        Tpl[NT] := Depth; Inc(NT);
+        Inc(Depth);
+        InTpl := False; PrevSig := '{'; PrevWord := '';
+        Inc(I, 2);
+      end
+      else begin ScanBlank(R, I); Inc(I); end;
+      Continue;
+    end;
+    Q := R[I];
+    if CharInSet(Q, [' ', #9, #10, #13]) then begin Inc(I); Continue; end;
+    if (Q = '/') and (Ch(I + 1) = '/') then
+    begin
+      while (I <= N) and not CharInSet(R[I], [#10, #13]) do begin ScanBlank(R, I); Inc(I); end;
+      Continue;
+    end;
+    if (Q = '/') and (Ch(I + 1) = '*') then
+    begin
+      J := I + 2;
+      while (J <= N) and not ((R[J] = '*') and (Ch(J + 1) = '/')) do Inc(J);
+      if J > N then J := N else Inc(J);
+      for K := I to J do ScanBlank(R, K);
+      I := J + 1;
+      Continue;
+    end;
+    if CharInSet(Q, ['''', '"']) then
+    begin
+      J := I + 1;
+      while (J <= N) and (R[J] <> Q) and not CharInSet(R[J], [#10, #13]) do
+      begin
+        if R[J] = '\' then begin ScanBlank(R, J); Inc(J); end;
+        ScanBlank(R, J);
+        Inc(J);
+      end;
+      I := J + 1;
+      PrevSig := '"'; PrevWord := '';
+      Continue;
+    end;
+    if Q = '`' then
+    begin
+      InTpl := True;
+      Inc(I);
+      Continue;
+    end;
+    if Q = '/' then
+    begin
+      { a regex literal, or a division? By what stands in front of it. }
+      IsRegex := (PrevSig = #0) or CharInSet(PrevSig, BeforeRegex);
+      if (not IsRegex) and (PrevWord <> '') then
+        for K := Low(RegexWords) to High(RegexWords) do
+          if PrevWord = RegexWords[K] then IsRegex := True;
+      if IsRegex then
+      begin
+        J := I + 1;
+        InClass := False;
+        while (J <= N) and not CharInSet(R[J], [#10, #13]) do
+        begin
+          if R[J] = '\' then begin ScanBlank(R, J); Inc(J); end
+          else if R[J] = '[' then InClass := True
+          else if R[J] = ']' then InClass := False
+          else if (R[J] = '/') and not InClass then Break;
+          ScanBlank(R, J);
+          Inc(J);
+        end;
+        R[I] := '"';
+        if (J <= N) and (R[J] = '/') then R[J] := '"';
+        I := J + 1;
+        { its flags }
+        while (I <= N) and CharInSet(R[I], ['a'..'z']) do begin ScanBlank(R, I); Inc(I); end;
+        PrevSig := '"'; PrevWord := '';
+        Continue;
+      end;
+    end;
+    if ScanIdentChar(Q) then
+    begin
+      J := I;
+      while (J <= N) and ScanIdentChar(R[J]) do Inc(J);
+      W := Copy(R, I, J - I);
+      PrevWord := W;
+      PrevSig := R[J - 1];
+      I := J;
+      Continue;
+    end;
+    if Q = '{' then Inc(Depth)
+    else if Q = '}' then
+    begin
+      Dec(Depth);
+      if (NT > 0) and (Depth = Tpl[NT - 1]) then
+      begin
+        (* the end of a ${ }: back in its template's text *)
+        Dec(NT);
+        InTpl := True;
+      end;
+    end;
+    PrevSig := Q;
+    PrevWord := '';
+    Inc(I);
+  end;
+  Result := R;
+end;
+
+(* Does this JavaScript declare `tool` itself, at the top level? A function
+   declaration (`function tool(`, async, a generator, exported), `class
+   tool`, or `const` / `let` / `var tool`. Not the same words in a comment,
+   a string, a template literal or a regex; not a function EXPRESSION
+   (`x = function tool() ...`), a method or property called tool, a
+   declaration inside a block or another function, or `function toolbox(`.
+   Then ours is left out: beside a const, let or class it would be a
+   redeclaration error, and after a function it would replace the script's. *)
+function JavaScriptDeclaresTool(const Code: string): Boolean;
+const
+  Continues = ['=', '(', ',', ':', '?', '+', '-', '*', '/', '%', '!', '&', '|',
+               '^', '~', '<', '>', '[', '.'];
+var
+  M, W: string;
+  I, N, J, Depth: Integer;
+  PrevSig: Char;
+  NewLine, AtStatement: Boolean;
+
+  function Ch(P: Integer): Char;
+  begin
+    if (P >= 1) and (P <= N) then Result := M[P] else Result := #0;
+  end;
+
+  procedure SkipSpace(var P: Integer);
+  begin
+    while (P <= N) and CharInSet(M[P], [' ', #9, #10, #13]) do Inc(P);
+  end;
+
+  { the identifier at P is exactly `tool`; P moves past it }
+  function ToolAt(var P: Integer): Boolean;
+  var
+    E: Integer;
+  begin
+    E := P;
+    while (E <= N) and ScanIdentChar(M[E]) do Inc(E);
+    Result := Copy(M, P, E - P) = 'tool';
+    P := E;
+  end;
+
 begin
   Result := False;
-  if IgnoreCase then Hay := LowerCase(Code) else Hay := Code;
-  P := 1;
-  while True do
+  M := MaskJavaScript(Code);
+  N := Length(M);
+  I := 1;
+  Depth := 0;
+  PrevSig := #0;
+  NewLine := False;
+  while I <= N do
   begin
-    Q := Pos('function', Copy(Hay, P, MaxInt));
-    if Q = 0 then Exit;
-    P := P + Q - 1 + 8;
-    Q := P;
-    while (Q <= Length(Hay)) and CharInSet(Hay[Q], [' ', #9, '&', '*']) do Inc(Q);
-    if (Q > P) and (Copy(Hay, Q, 4) = 'tool') then
+    if CharInSet(M[I], [#10, #13]) then begin NewLine := True; Inc(I); Continue; end;
+    if CharInSet(M[I], [' ', #9]) then begin Inc(I); Continue; end;
+    if ScanIdentChar(M[I]) then
     begin
-      Inc(Q, 4);
-      while (Q <= Length(Hay)) and CharInSet(Hay[Q], [' ', #9]) do Inc(Q);
-      if (Q <= Length(Hay)) and (Hay[Q] = '(') then Exit(True);
+      J := I;
+      while (J <= N) and ScanIdentChar(M[J]) do Inc(J);
+      W := Copy(M, I, J - I);
+      I := J;
+      if Depth = 0 then
+      begin
+        { these stand in front of a declaration without changing what it is }
+        if (W = 'export') or (W = 'default') or (W = 'async') then Continue;
+        (* A statement starts here: nothing before it, a ; or a } before it,
+           or it is on a new line after something that does not go on. *)
+        AtStatement := (PrevSig = #0) or CharInSet(PrevSig, [';', '}']) or
+                       (NewLine and not CharInSet(PrevSig, Continues));
+        if (PrevSig <> '.') and
+           ((W = 'const') or (W = 'let') or (W = 'var')) then
+        begin
+          SkipSpace(J);
+          if ToolAt(J) then Exit(True);
+        end
+        else if AtStatement and (W = 'class') then
+        begin
+          SkipSpace(J);
+          if ToolAt(J) then Exit(True);
+        end
+        else if AtStatement and (W = 'function') then
+        begin
+          SkipSpace(J);
+          if Ch(J) = '*' then begin Inc(J); SkipSpace(J); end;
+          if ToolAt(J) then
+          begin
+            SkipSpace(J);
+            if Ch(J) = '(' then Exit(True);
+          end;
+        end;
+      end;
+      PrevSig := M[I - 1];
+      NewLine := False;
+      Continue;
     end;
+    if CharInSet(M[I], ['{', '(', '[']) then Inc(Depth)
+    else if CharInSet(M[I], ['}', ')', ']']) then Dec(Depth);
+    PrevSig := M[I];
+    NewLine := False;
+    Inc(I);
+  end;
+end;
+
+(* A PHP file with everything that is not PHP code blanked out: the HTML
+   outside <?php ... ?>, comments, the inside of '...', "..." and `...`
+   strings (the quotes stay) and heredocs and nowdocs whole. EndsInHtml:
+   the file ends outside PHP -- what PHP itself would say, so a ?> inside a
+   string or a block comment does not count, and one that ends a // or #
+   comment does (PHP ends such a comment, and PHP mode, at a ?>). The
+   opening tags are <?php and <?= ; the short <? is not taken for one. *)
+function MaskPhp(const Code: string; out EndsInHtml: Boolean): string;
+var
+  R, Id: string;
+  I, N, J, K, Nest: Integer;
+  Q: Char;
+  Html: Boolean;
+
+  function Ch(P: Integer): Char;
+  begin
+    if (P >= 1) and (P <= N) then Result := R[P] else Result := #0;
+  end;
+
+  procedure BlankRange(A, B: Integer);
+  var
+    X: Integer;
+  begin
+    for X := A to B do ScanBlank(R, X);
+  end;
+
+begin
+  R := Code;
+  N := Length(R);
+  I := 1;
+  Html := True;
+  while I <= N do
+  begin
+    if Html then
+    begin
+      if (R[I] = '<') and (Ch(I + 1) = '?') then
+      begin
+        if Ch(I + 2) = '=' then
+        begin
+          BlankRange(I, I + 2); Inc(I, 3); Html := False; Continue;
+        end;
+        if SameText(Copy(R, I + 2, 3), 'php') and
+           ((I + 5 > N) or CharInSet(R[I + 5], [' ', #9, #10, #13])) then
+        begin
+          BlankRange(I, I + 4); Inc(I, 5); Html := False; Continue;
+        end;
+      end;
+      ScanBlank(R, I);
+      Inc(I);
+      Continue;
+    end;
+    Q := R[I];
+    if (Q = '?') and (Ch(I + 1) = '>') then
+    begin
+      BlankRange(I, I + 1); Inc(I, 2); Html := True; Continue;
+    end;
+    if ((Q = '/') and (Ch(I + 1) = '/')) or ((Q = '#') and (Ch(I + 1) <> '[')) then
+    begin
+      { to the end of the line -- or to a ?>, which is left for the test above }
+      while (I <= N) and not CharInSet(R[I], [#10, #13]) and
+            not ((R[I] = '?') and (Ch(I + 1) = '>')) do
+      begin
+        ScanBlank(R, I);
+        Inc(I);
+      end;
+      Continue;
+    end;
+    if (Q = '/') and (Ch(I + 1) = '*') then
+    begin
+      J := I + 2;
+      while (J <= N) and not ((R[J] = '*') and (Ch(J + 1) = '/')) do Inc(J);
+      if J > N then J := N else Inc(J);
+      BlankRange(I, J);
+      I := J + 1;
+      Continue;
+    end;
+    if CharInSet(Q, ['''', '"', '`']) then
+    begin
+      J := I + 1;
+      while (J <= N) and (R[J] <> Q) do
+      begin
+        if R[J] = '\' then begin ScanBlank(R, J); Inc(J); end
+        else if (Q <> '''') and (R[J] = '{') and (Ch(J + 1) = '$') then
+        begin
+          (* {$a["k"]}: an expression, which may hold quotes of its own *)
+          Nest := 0;
+          while J <= N do
+          begin
+            if R[J] = '{' then Inc(Nest)
+            else if R[J] = '}' then
+            begin
+              Dec(Nest);
+              if Nest = 0 then Break;
+            end
+            else if CharInSet(R[J], ['''', '"']) then
+            begin
+              K := J + 1;
+              while (K <= N) and (R[K] <> R[J]) do
+              begin
+                if R[K] = '\' then Inc(K);
+                Inc(K);
+              end;
+              BlankRange(J, K - 1);
+              J := K;
+            end;
+            ScanBlank(R, J);
+            Inc(J);
+          end;
+        end;
+        ScanBlank(R, J);
+        Inc(J);
+      end;
+      I := J + 1;
+      Continue;
+    end;
+    if (Q = '<') and (Ch(I + 1) = '<') and (Ch(I + 2) = '<') then
+    begin
+      { a heredoc or a nowdoc: <<<ID, <<<"ID", <<<'ID' }
+      J := I + 3;
+      while CharInSet(Ch(J), [' ', #9]) do Inc(J);
+      if CharInSet(Ch(J), ['''', '"']) then Inc(J);
+      K := J;
+      while (K <= N) and ScanIdentChar(R[K]) and (R[K] <> '$') do Inc(K);
+      Id := Copy(R, J, K - J);
+      if Id <> '' then
+      begin
+        { its end: a line that starts, after any indent, with the name }
+        J := K;
+        while J <= N do
+        begin
+          while (J <= N) and (R[J] <> #10) do Inc(J);
+          if J > N then Break;
+          Inc(J);
+          K := J;
+          while CharInSet(Ch(K), [' ', #9]) do Inc(K);
+          if (Copy(R, K, Length(Id)) = Id) and not ScanIdentChar(Ch(K + Length(Id))) then
+          begin
+            J := K + Length(Id);
+            Break;
+          end;
+        end;
+        if J > N then J := N + 1;
+        BlankRange(I, J - 1);
+        I := J;
+        Continue;
+      end;
+    end;
+    Inc(I);
+  end;
+  EndsInHtml := Html;
+  Result := R;
+end;
+
+(* Does this PHP declare a function `tool` itself? `function tool(` in PHP
+   code -- any letter case, any nesting (a function declared inside another
+   or in an if is global once that runs) -- but not a class's method, and
+   not the same words in a comment, a string, a heredoc or the HTML outside
+   the tags. Then ours is left out: two would be a redeclaration error. *)
+function PhpDeclaresTool(const Masked: string): Boolean;
+const
+  MaxDepth = 255;
+var
+  M, W: string;
+  I, N, J, Depth: Integer;
+  InClassBody: array[0..MaxDepth] of Boolean;
+  PendingClass: Boolean;
+
+  procedure SkipSpace(var P: Integer);
+  begin
+    while (P <= N) and CharInSet(M[P], [' ', #9, #10, #13]) do Inc(P);
+  end;
+
+begin
+  Result := False;
+  M := LowerCase(Masked);
+  N := Length(M);
+  I := 1;
+  Depth := 0;
+  InClassBody[0] := False;
+  PendingClass := False;
+  while I <= N do
+  begin
+    if M[I] = '{' then
+    begin
+      Inc(Depth);
+      if Depth <= MaxDepth then
+        InClassBody[Depth] := PendingClass or InClassBody[Depth - 1];
+      PendingClass := False;
+      Inc(I);
+    end
+    else if M[I] = '}' then
+    begin
+      if Depth > 0 then Dec(Depth);
+      Inc(I);
+    end
+    else if M[I] = ';' then
+    begin
+      PendingClass := False;   { Foo::class; and the like }
+      Inc(I);
+    end
+    else if ScanIdentChar(M[I]) then
+    begin
+      J := I;
+      while (J <= N) and ScanIdentChar(M[J]) do Inc(J);
+      W := Copy(M, I, J - I);
+      if ((W = 'class') or (W = 'interface') or (W = 'trait') or (W = 'enum')) and
+         not ((I > 1) and (M[I - 1] = ':')) then
+        PendingClass := True
+      else if (W = 'function') and
+              not ((Depth <= MaxDepth) and InClassBody[Depth]) and (Depth <= MaxDepth) then
+      begin
+        SkipSpace(J);
+        if (J <= N) and (M[J] = '&') then begin Inc(J); SkipSpace(J); end;
+        I := J;
+        while (J <= N) and ScanIdentChar(M[J]) do Inc(J);
+        if Copy(M, I, J - I) = 'tool' then
+        begin
+          SkipSpace(J);
+          if (J <= N) and (M[J] = '(') then Exit(True);
+        end;
+      end;
+      I := J;
+    end
+    else
+      Inc(I);
   end;
 end;
 
@@ -792,8 +1251,9 @@ end;
    when the script ended in HTML mode. Nothing of the script moves. *)
 function PreparePhp(const Code: string): string;
 var
-  First, P, LastOpen, LastClose, Q: Integer;
-  Body, Rest, Helper: string;
+  First, P: Integer;
+  Body, Rest, Masked, Helper: string;
+  EndsInHtml: Boolean;
 begin
   Body := Code;
   { where the script proper starts: after a shebang line }
@@ -807,21 +1267,11 @@ begin
   Rest := TrimLeft(Copy(Body, First, MaxInt));
   if not StartsText_(Rest, '<?php') then
     Insert('<?php ', Body, First);
-  if DeclaresToolFunction(Body, True) then Exit(Body);
-  { in PHP or in HTML at the end? }
-  LastOpen := 0; LastClose := 0;
-  P := 1;
-  repeat
-    Q := Pos('<?', Copy(Body, P, MaxInt));
-    if Q > 0 then begin LastOpen := P + Q - 1; P := LastOpen + 2; end;
-  until Q = 0;
-  P := 1;
-  repeat
-    Q := Pos('?>', Copy(Body, P, MaxInt));
-    if Q > 0 then begin LastClose := P + Q - 1; P := LastClose + 2; end;
-  until Q = 0;
+  { read as PHP reads it: a ?> in a string is not the end of PHP mode }
+  Masked := MaskPhp(Body, EndsInHtml);
+  if PhpDeclaresTool(Masked) then Exit(Body);
   Helper := ScriptPrologue('php');
-  if LastClose > LastOpen then Helper := '<?php ' + Helper;
+  if EndsInHtml then Helper := '<?php ' + Helper;
   Result := AppendHelperLine(Body, Helper);
 end;
 
@@ -892,7 +1342,7 @@ begin
   Helper := ScriptPrologue(Lang);
   if Lang = 'node' then
   begin
-    if DeclaresToolFunction(Code, False) then Exit(Code);
+    if JavaScriptDeclaresTool(Code) then Exit(Code);
     Exit(AppendHelperLine(Code, Helper));
   end;
   { bash and PowerShell define a function when its line runs: it has to
