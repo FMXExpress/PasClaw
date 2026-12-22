@@ -202,6 +202,15 @@ type
        on everywhere (managed-record zero); embedders and tests that
        want the pre-ledger prompt shape set True. *)
     DisableProgressLedger: Boolean;
+    (* Step-limit wrap-up opt-out. When the loop reaches MaxIterations and
+       the model's last response still asked for tools, the loop makes one
+       more provider call -- tool_choice "none", plus LimitWrapUpInstruction
+       as a trailing user message -- so the model can say what it finished,
+       what is left and the next step. That text becomes Loop.Content and
+       Loop.WrapUpDone is set; HitMaxIterations stays True. Default False =
+       on wherever config allows it (max_iterations_wrapup, default true);
+       True switches it off for this loop whatever config says. *)
+    DisableLimitWrapUp: Boolean;
     (* Tool output truncation cap in bytes. When > 0, RunToolLoop
        runs each tool's ResultText through StashAndMaybeTruncate
        (PasClaw.Tools.OutputCache) before appending it to history:
@@ -351,6 +360,13 @@ type
        when HitMaxIterations -- the "what it was doing when it stopped"
        detail for the notice. Empty otherwise. *)
     PendingToolNames: TArray<string>;
+    (* True when HitMaxIterations and the step-limit wrap-up call produced
+       the summary now in Content. False when the wrap-up was off, failed,
+       or the turn did not hit the limit -- Content is then whatever the
+       last tool-calling response said, as before. LastResp is that
+       tool-calling response either way; the wrap-up call's tokens are
+       in TotalUsage. *)
+    WrapUpDone: Boolean;
     (* Progress-ledger tally formatted for the max-iter notice: files
        written, commands run (with exit codes), files read, checklist
        state. FormatMaxIterNotice appends it with a "do NOT redo this on
@@ -497,6 +513,16 @@ function ResolveLoopCompactOptions(const Opts: TCompactOptions;
   the last non-empty assistant text in history, then to a clear note explaining
   there was no final answer (so callers never surface emptiness as success). }
 function LoopResultText(const Loop: TToolLoopResult): string;
+
+const
+  (* What the model is told on the step-limit wrap-up call. It rides as a
+     trailing user message on that one request and is never kept in the
+     history. Exported so tests assert on it rather than on a copy. *)
+  LimitWrapUpInstruction =
+    '[step limit reached] You have used every tool step allowed for this ' +
+    'turn, so no more tools can run now. Do not call any tools. Reply with ' +
+    'a short summary: what you completed, what is still unfinished, and ' +
+    'the exact next step to take when the work continues.';
 
 { Build the operator-facing "stopped at the tool-iteration limit" notice
   from a finished loop result, or '' when the loop did NOT hit the cap (so
@@ -1696,6 +1722,15 @@ var
   i: Integer;
 begin
   Result := Loop.Content;
+  { A wrap-up summary is the model's own account of an UNFINISHED run. Say
+    so after it, or whoever reads this -- a parent agent, for a subagent --
+    takes a tidy summary for a completed task. }
+  if Loop.HitMaxIterations and Loop.WrapUpDone and (Trim(Result) <> '') then
+    Exit(Result + sLineBreak + sLineBreak +
+         Format('[stopped at the %d-step limit before finishing: the text ' +
+                'above is its own summary of where it got to -- raise ' +
+                'max_iterations or give it the remaining work as a new task]',
+                [Loop.Iterations]));
   if Trim(Result) <> '' then Exit;
   { Empty Content. Recover the last assistant text from history ONLY when the
     loop ended on a tool call (HitMaxIterations) -- there the final turn was a
@@ -1727,6 +1762,30 @@ var
 begin
   Result := '';
   if not Loop.HitMaxIterations then Exit;
+  { The model wrote its own summary (the wrap-up call): what it did, what
+    is left and the next step are already in the answer this follows, so
+    one line is enough -- that the turn stopped short, and what to do. }
+  if Loop.WrapUpDone then
+  begin
+    if Resumable then
+    begin
+      Result := Format('[stopped at the %d-step limit -- reply "continue" ' +
+                       'to carry on', [MaxIter]);
+      if HowToRaise <> '' then
+        Result := Result + ', or raise the limit (' + HowToRaise + ')';
+    end
+    else
+    begin
+      Result := Format('[stopped at the %d-step limit -- this turn does ' +
+                       'not carry over; ', [MaxIter]);
+      if HowToRaise <> '' then
+        Result := Result + 'raise the limit (' + HowToRaise + ') and re-run to finish'
+      else
+        Result := Result + 'raise the iteration limit and re-run to finish';
+    end;
+    Result := Result + ']';
+    Exit;
+  end;
   Names := '';
   for i := 0 to High(Loop.PendingToolNames) do
   begin
@@ -2568,6 +2627,107 @@ begin
   end;
 end;
 
+{ Does this loop wrap up at its step limit? The loop's own opt-out first,
+  then the config it runs under: an embedder's in-memory one when it
+  published one, else the process-wide mirror of max_iterations_wrapup. }
+function WrapUpWanted(const Cfg: TToolLoopConfig): Boolean;
+begin
+  if Cfg.DisableLimitWrapUp then Exit(False);
+  if Cfg.ActiveConfig <> nil then
+    Result := Cfg.ActiveConfig.MaxIterationsWrapUp
+  else
+    Result := LimitWrapUpEnabled;
+end;
+
+(* The step-limit wrap-up call: CallHist plus LimitWrapUpInstruction, tools
+   switched off. True when the model answered with text and nothing else;
+   Resp is filled either way, so the caller can count the tokens.
+
+   Tools off means tool_choice "none" with the tool list still sent, not an
+   empty list. Three reasons: the history is full of tool calls, and some
+   servers refuse those when the request declares no tools; the list is
+   part of the cached prefix, so dropping it would pay for the whole turn
+   again on the one call meant to be cheap; and every provider here has a
+   way to say it. A server that ignores the setting and calls a tool
+   anyway is a failed wrap-up -- the call is not run.
+
+   The instruction goes after the turn clock, as a message of its own, so
+   the messages before it are byte-identical to the last round's and the
+   prefix cache still hits. It is a user message because providers drop a
+   system message from the history when a system prompt is set.
+
+   Nothing is shown until the answer is accepted. The call is not
+   streamed to the caller: text handed on as it arrived could not be
+   taken back when the model went on to call a tool, the call failed
+   part way, or the operator stopped it -- the user would have read a
+   summary that is in neither Loop.Content nor the saved conversation.
+   So the reply is held whole, checked, and then delivered once: through
+   OnTextDelta for a caller that streams (as one piece -- it is a short
+   summary), else through OnText. The call's thinking is not passed on. *)
+function RunLimitWrapUp(const Cfg: TToolLoopConfig;
+                        const Provider: ILLMProvider; const Model: string;
+                        const CallHist: TMessageArray;
+                        const Tools: TToolDefinitionArray;
+                        const Options: TChatOptions;
+                        out Resp: TLLMResponse): Boolean;
+var
+  Msgs: TMessageArray;
+  Opts: TChatOptions;
+  i: Integer;
+begin
+  Result := False;
+  Resp := Default(TLLMResponse);
+  SetLength(Msgs, Length(CallHist) + 1);
+  for i := 0 to High(CallHist) do Msgs[i] := CallHist[i];
+  Msgs[High(Msgs)] := MakeMessage(mrUser, LimitWrapUpInstruction);
+  Opts := Options;
+  Opts.ToolChoice := 'none';
+  LogInfo('toolloop: step limit reached (%d) -- asking for a wrap-up, tools off',
+          [Cfg.MaxIterations]);
+  try
+    Resp := Provider.Chat(Msgs, Tools, Model, Opts);
+  except
+    on E: Exception do
+    begin
+      LogWarn('toolloop: wrap-up call raised: %s: %s', [E.ClassName, E.Message]);
+      Resp := Default(TLLMResponse);
+      Resp.StatusCode := -1;
+      Exit;
+    end;
+  end;
+  if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
+  begin
+    LogWarn('toolloop: wrap-up call failed (status=%d) -- leaving the turn ' +
+            'as the step limit left it', [Resp.StatusCode]);
+    Exit;
+  end;
+  if Length(Resp.ToolCalls) > 0 then
+  begin
+    LogWarn('toolloop: the model called %d tool(s) on the wrap-up call ' +
+            'despite tool_choice none -- not run', [Length(Resp.ToolCalls)]);
+    Exit;
+  end;
+  if Trim(Resp.Content) = '' then
+  begin
+    LogWarn('toolloop: wrap-up call returned no text', []);
+    Exit;
+  end;
+  { An operator who pressed Stop while it was being written did not ask
+    for a summary; the turn stays the plain limit stop. }
+  if Assigned(Cfg.ShouldCancel) and Cfg.ShouldCancel() then
+  begin
+    LogInfo('toolloop: stopped during the wrap-up call -- summary dropped', []);
+    Exit;
+  end;
+  { Accepted: now, and only now, the caller sees it. The same choice of
+    callback the loop's own rounds make. }
+  if Assigned(Cfg.OnTextDelta) and Provider.SupportsStreaming then
+    Cfg.OnTextDelta(Resp.Content, True)
+  else if Assigned(Cfg.OnText) then
+    Cfg.OnText(Resp.Content);
+  Result := True;
+end;
+
 function RunToolLoopCounted(const Cfg: TToolLoopConfig;
                             var Messages: array of TMessage;
                             out Loop: TToolLoopResult): Boolean;
@@ -2630,6 +2790,8 @@ var
   LoopCompactOpts: TCompactOptions;   { CompactOptsOf, this iteration }
   CallModel: string;                  { the model whose answer Resp is }
   CallProvider: string;               { and the provider entry that served it }
+  AnswerProvider: ILLMProvider;       { the provider that answered this iteration }
+  WrapResp: TLLMResponse;             { the step-limit wrap-up call's answer }
   LearnedWindow: Integer;             { what an overflow refusal stated }
   PreCompactLen: Integer;
   InContext: string;       { tool output cap (#PR new): in-context
@@ -2760,6 +2922,8 @@ begin
     fields of a local record and leaves the rest alone, so this was
     only accidentally safe; say it instead of relying on it. }
   Resp := Default(TLLMResponse);
+  AnswerProvider := Cfg.Provider;
+  CallModel := Cfg.Model;
   while Iter < Cfg.MaxIterations do
   begin
     Inc(Iter);
@@ -3078,6 +3242,7 @@ begin
        (a daily quota says hours) gets no retry at all. *)
     CallModel := Cfg.Model;   { whose answer Resp is -- a fallback's, after the walk }
     CallProvider := ProviderEntryName(Cfg.Provider);
+    AnswerProvider := Cfg.Provider;
     RetryAttempt := 0;
     RetryCancelled := False;
     MaxWaitMs := Cfg.ProviderRetryMaxWaitMs;
@@ -3138,6 +3303,7 @@ begin
                  [fbi, Cfg.Fallbacks[fbi].GetName, FallbackModel]);
         CallModel := FallbackModel;
         CallProvider := ProviderEntryName(Cfg.Fallbacks[fbi]);
+        AnswerProvider := Cfg.Fallbacks[fbi];
         try
           { CallHist, not Hist: a fallback answers the turn just as the
             primary would, and dropping the clock here would lose it during
@@ -3766,6 +3932,56 @@ begin
     Loop.LedgerSummary := FormatLedgerSummary(Ledger);
   if Loop.HitMaxIterations then
     Loop.PendingToolNames := CollectToolNames(Resp.ToolCalls);
+
+  (* Step-limit wrap-up. The last round's tools ran and their results are
+     in Hist, but the model never got to read them or say anything: the
+     turn used to end here, on a tool result. Give it one more call, with
+     tools switched off, to write what it finished, what is left and the
+     next step.
+
+     Everything above is already the old outcome, so a wrap-up that does
+     not work out changes nothing: the fields stay as they are and the
+     caller prints the same notice as before. Only usage is added either
+     way -- the tokens were spent.
+
+     One call, outside the loop: no retry, no fallback walk, no reactive
+     compaction, so nothing here can go round again. It asks the provider
+     that answered the last round, since that one is known to be up. A
+     stopped turn never gets here -- both cancel boundaries Exit above. *)
+  if Loop.HitMaxIterations and WrapUpWanted(Cfg) and (AnswerProvider <> nil) then
+  begin
+    { The same proactive pass the next iteration would have run, so a
+      history the last tool results pushed over the window is compacted
+      rather than refused. }
+    if Cfg.CompactEnabled then
+    begin
+      LoopCompactOpts := CompactOptsOf(Cfg);
+      if NeedsCompact(Hist, LiveOptions.SystemPrompt, Tools,
+                      LoopCompactOpts.ThresholdTokens) then
+      begin
+        Hist := CompactMessages(Cfg.Provider, CompactModelOf(Cfg), Hist,
+                                 LiveOptions, LoopCompactOpts);
+        if HasCompactionSummary(LiveOptions.SystemPrompt) then
+          RevealRecordTools(Cfg);
+        Loop.FinalMessages     := Hist;
+        Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
+      end;
+    end;
+    if RunLimitWrapUp(Cfg, AnswerProvider, CallModel,
+                      HistWithTurnClock(Hist, TurnClock), Tools,
+                      LiveOptions, WrapResp) then
+    begin
+      { LastResp stays the tool-calling response: callers tell a limit
+        stop from a finished turn by its pending calls (the gateway sets
+        finish_reason=length on them). }
+      Loop.Content    := WrapResp.Content;
+      Loop.WrapUpDone := True;
+    end;
+    Inc(Loop.TotalUsage.InputTokens,        WrapResp.Usage.InputTokens);
+    Inc(Loop.TotalUsage.OutputTokens,       WrapResp.Usage.OutputTokens);
+    Inc(Loop.TotalUsage.CacheReadTokens,    WrapResp.Usage.CacheReadTokens);
+    Inc(Loop.TotalUsage.CacheCreatedTokens, WrapResp.Usage.CacheCreatedTokens);
+  end;
   Result := True;
   finally
     { Roll the final per-turn telemetry into the span before
