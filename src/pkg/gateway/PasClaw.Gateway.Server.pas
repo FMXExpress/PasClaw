@@ -150,6 +150,7 @@ type
        scoped credentials. *)
     FRelayToken: string;
     FMaxIter:  Integer;
+    FMaxIterPinned: Boolean;
     FWebhookPaths:    TStringList;
     FWebhookHandlers: array of TWebhookHandler;
     { Lazily-built inbound MCP server core. Created on the first
@@ -806,8 +807,13 @@ type
     { Cap on tool-loop iterations for /v1/chat/completions, /v1/responses
       AND the legacy /v1/chat (which historically had its own 8-iteration
       cap -- below what one read-plan-edit-verify cycle needs). Defaults to
-      25; --max-iter / max_iterations raise all three together. }
+      25; --max-iter / max_iterations raise all three together. Create
+      takes config's max_iterations; a save through PUT /v1/config changes
+      it for the next turn. }
     property MaxIter: Integer read FMaxIter write FMaxIter;
+    { --max-iter was given: MaxIter is the flag's and a saved
+      max_iterations does not replace it while this process runs. }
+    property MaxIterPinned: Boolean read FMaxIterPinned write FMaxIterPinned;
     { Random per-process token that gates /v1/relay/* in addition to
       the main Cfg.Gateway.Token. Printed at startup so external
       `pasclaw relay` workers can use scoped credentials; surfaced
@@ -921,6 +927,14 @@ function IsRestrictedFsPath(const Path: string): Boolean;
    capped at ChatUploadMaxBytes. Exposed for tests. *)
 const
   ChatUploadMaxBytes = Int64(64) * 1024 * 1024;
+  { The gateway's step limit when neither --max-iter nor config's
+    max_iterations names one. }
+  GatewayDefaultMaxIter = 25;
+  { How the gateway's step-limit notice says to raise the limit. Both
+    ways exist: the Settings field writes max_iterations, and `pasclaw
+    serve` / `pasclaw gateway` take the flag. }
+  GatewayRaiseLimitHint =
+    'Steps per turn in Settings (`max_iterations` in config) or `--max-iter`';
 
 type
   TChatUploadResult = record
@@ -967,6 +981,11 @@ function ComposeChatSystem(Cfg: TConfig; const UserSys, WorkState: string;
                            var Msgs: TMessageArray;
                            out Sections: TPromptSectionArray;
                            out SystemPrompt: string): Boolean;
+
+{ Is S (a JSON value as written) a whole number: digits, with an optional
+  minus? What PUT /v1/config asks of max_iterations before reading it --
+  "40" and 2.5 are not. Exposed for tests. }
+function IsWholeNumberText(const S: string): Boolean;
 
 (* Resolve a /v1/responses request's tool_choice into the
    TChatOptions.ToolChoice convention: '' when absent/unrecognised (the
@@ -1698,7 +1717,9 @@ begin
   InstallReplicateMCPSpeech;
   FProvider := Provider;
   FRegistry := Registry;
-  FMaxIter  := 25;
+  FMaxIter  := GatewayDefaultMaxIter;
+  if Cfg <> nil then
+    FMaxIter := ResolveMaxIterations(False, 0, Cfg.MaxIterations, GatewayDefaultMaxIter);
   { Give workflow `llm` nodes access to the configured providers (+ their API
     keys). The registry is wired separately via RegisterWorkflowTools. }
   SetWorkflowConfig(FCfg);
@@ -6497,6 +6518,18 @@ begin
         'important, always or never (got \"' + JsonEscape(AskText) + '\")"}');
       Exit;
     end;
+    { And max_iterations: FromJSON pulls a number outside 0..1000 to the
+      nearest end; a save refuses it. A value that is not a whole number
+      (text, a fraction) reads as -1 here and is refused too. }
+    if AskReq.Has('max_iterations') and
+       ((not IsWholeNumberText(AskReq.GetRaw('max_iterations', ''))) or
+        (not ValidMaxIterations(AskReq.GetInt('max_iterations', -1)))) then
+    begin
+      WriteJSON(AResp, 400, '{"error":"invalid config: max_iterations must be a whole number ' +
+        'from 0 to ' + IntToStr(MaxIterationsCeiling) + ' (0 uses the defaults; got ' +
+        JsonEscape(AskReq.GetRaw('max_iterations', '')) + ')"}');
+      Exit;
+    end;
     { Same for execute_code.default_lang: FromJSON loads a word it does not
       know as auto; a save says so. }
     AskObj := AskReq.ChildObject('execute_code');
@@ -6561,9 +6594,25 @@ begin
         FCfg.PermissionsAskBefore := Live.PermissionsAskBefore;
         FCfg.ExecuteCodeDefaultLang := Live.ExecuteCodeDefaultLang;
         FCfg.Thinking := Live.Thinking;
+        FCfg.MaxIterations := Live.MaxIterations;
+        FCfg.MaxIterationsWrapUp := Live.MaxIterationsWrapUp;
       finally
         FApplyLock.Release;
       end;
+      { The step limit is read when a turn starts, so the next turn runs
+        with it. A --max-iter flag was the operator's word for this run
+        and stays. The wrap-up switch is read when a turn reaches the
+        limit. }
+      if not FMaxIterPinned then
+      begin
+        if FMaxIter <> ResolveMaxIterations(False, 0, Live.MaxIterations, GatewayDefaultMaxIter) then
+          LogInfo('gateway: step limit is now %d per turn',
+                  [ResolveMaxIterations(False, 0, Live.MaxIterations, GatewayDefaultMaxIter)]);
+        FMaxIter := ResolveMaxIterations(False, 0, Live.MaxIterations, GatewayDefaultMaxIter);
+      end
+      else if Live.MaxIterations > 0 then
+        LogInfo('gateway: max_iterations saved; this run keeps --max-iter %d', [FMaxIter]);
+      SetLimitWrapUpEnabled(Live.MaxIterationsWrapUp);
       { The thinking level is read where each turn's options are made
         (ApplyThinkingConfig), so the next turn and its subagents use it. }
       if ConfiguredThinkingLevel <> Live.Thinking then
@@ -6676,6 +6725,19 @@ end;
 function JsonStr(const S: string): string;
 begin
   Result := '"' + JsonEscape(S) + '"';
+end;
+
+function IsWholeNumberText(const S: string): Boolean;
+var
+  T: string;
+  i, First: Integer;
+begin
+  T := Trim(S);
+  First := 1;
+  if (T <> '') and (T[1] = '-') then First := 2;
+  Result := Length(T) >= First;
+  for i := First to Length(T) do
+    if not CharInSet(T[i], ['0'..'9']) then Exit(False);
 end;
 
 { ---- permissions "ask" over the desktop event feed ---- }
@@ -11792,7 +11854,7 @@ begin
       Loop.Content := Trim(Loop.Content);
       if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
       Loop.Content := Loop.Content + FormatMaxIterNotice(Loop, FMaxIter,
-        '`--max-iter` on `pasclaw serve` or `max_iterations` in config', True);
+        GatewayRaiseLimitHint, True);
     end
     else if Trim(Loop.Content) = '' then
       Loop.Content := '(no content returned by the model)';
@@ -13008,7 +13070,7 @@ begin
         Loop.Content := Trim(Loop.Content);
         if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
         Loop.Content := Loop.Content + FormatMaxIterNotice(Loop, FMaxIter,
-          '`--max-iter` on `pasclaw serve` or `max_iterations` in config', True);
+          GatewayRaiseLimitHint, True);
         FinishReason := 'length';
         LogWarn('chat/completions: tool loop hit MaxIterations=%d (%d pending tool call(s), %d content chars)',
                 [FMaxIter, Length(Loop.LastResp.ToolCalls), Length(Loop.Content)]);
@@ -13123,7 +13185,7 @@ begin
       Loop.Content := Trim(Loop.Content);
       if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
       Loop.Content := Loop.Content + FormatMaxIterNotice(Loop, FMaxIter,
-        '`--max-iter` on `pasclaw serve` or `max_iterations` in config', True);
+        GatewayRaiseLimitHint, True);
       FinishReason := 'length';
       LogWarn('chat/completions: tool loop hit MaxIterations=%d (%d pending tool call(s), %d content chars)',
               [FMaxIter, Length(Loop.LastResp.ToolCalls), Length(Loop.Content)]);
@@ -14790,7 +14852,7 @@ begin
         Loop.Content := Trim(Loop.Content);
         if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
         Loop.Content := Loop.Content + FormatMaxIterNotice(Loop, FMaxIter,
-          '`--max-iter` on `pasclaw serve` or `max_iterations` in config', True);
+          GatewayRaiseLimitHint, True);
         FinishReason := 'length';
         LogWarn('responses: tool loop hit MaxIterations=%d (%d pending tool call(s), %d content chars)',
                 [FMaxIter, Length(Loop.LastResp.ToolCalls), Length(Loop.Content)]);

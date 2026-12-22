@@ -6,7 +6,8 @@
   and fallback chain (when the new provider builds), reading aloud,
   dictation and reply sounds (read per request), the ask-before level and
   execute_code's default language (read per tool call), the thinking level
-  (read per turn), the computer-use
+  (read per turn), the step limit and its wrap-up (the next turn), the
+  computer-use
   switches (the screen tools come and go), MCP servers (per server, the
   answer's "mcp" says which), and the crons and nightly maintenance (the
   scheduler watches config.json). Everything else is read once at start.
@@ -61,11 +62,13 @@ const
     'auto_router', 'anthropic_server_tools', 'openai_server_tools', 'gemini_server_tools',
     'relay_wait_timeout_ms');
   { read per request or per tool call, or applied by HandleConfigWrite itself }
-  LiveKeys: array[0..10] of string = (
+  LiveKeys: array[0..12] of string = (
     'tts', 'stt', 'sounds', 'permissions_ask_before', 'execute_code.default_lang',
     'computer_use.enabled', 'computer_use.control',
     { the thinking level: read where each turn's options are made }
     'thinking',
+    { the step limit and its wrap-up: the next turn runs with them }
+    'max_iterations', 'max_iterations_wrapup',
     { the cron scheduler reloads config.json when it changes }
     'crons', 'maintenance.auto', 'maintenance.at');
 
