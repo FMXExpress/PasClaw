@@ -4,6 +4,12 @@ The native desktop client. Windows, icons, a taskbar and virtual desktops
 instead of a chat log — see [`../docs/desktop-plan.md`](../docs/desktop-plan.md)
 for what it is and why.
 
+![PasClaw Desktop: a project's chat, the app the agent built, the File Manager, a task and the Agents window](../docs/screenshots/fmx-desktop.png)
+
+The Windows build, captured under Wine (so the fonts are substitutes); the
+Windows 98 style and a team at work are in
+[docs/screenshots](../docs/screenshots/README.md#fmx-desktop-desktop).
+
 It is the twin of the browser client the gateway serves at `/desktop`. Both
 drive the same HTTP surface through
 [`PasClaw.Client.Api`](../src/pkg/component/PasClaw.Client.Api.pas), so a

@@ -7,7 +7,8 @@
   the operator say otherwise:
 
     auto        Python when a working Python is here (the default); else
-                the platform pick above
+                the platform pick above. With the local backend and
+                sandbox.restrict_to_workspace on: always the platform pick
     python      python3, then python, then the Windows launcher `py -3`
     bash        bash
     powershell  pwsh, else Windows PowerShell 5.1
@@ -32,6 +33,19 @@
   backend, python3 in its image (since #722), until a run there answers
   "not found" (NoteBackendPythonMissing). Otherwise it is what it always
   was: the shell (ShellAutoCodeLang).
+
+  The three cases (2026-12-22). The shell denylist and the workspace shell
+  rules read shell text; a Python, node, PHP or Pascal script is not read
+  by them. So:
+    a non-local backend (Docker)       Python when found there, else the
+                                       shell; the container is the boundary
+    local, restrict_to_workspace off   Python when found, else the shell
+    local, restrict_to_workspace on    the shell, and the other languages
+                                       ask the operator first
+                                       (InterpretersGated; the question is
+                                       PasClaw.Tools.Sandbox.InterpreterGate)
+  The restriction is told to this unit by ConfigureSandbox
+  (SetCodeLangWorkspaceRestricted), so this stays a leaf.
 
   Leaf unit on purpose (SysUtils, SyncObjs, Utils, Shell.Backend): PasClaw.Config
   and PasClaw.Doctor use it, and neither may pull in the tool registry.
@@ -69,8 +83,31 @@ procedure SetExecuteCodeDefaultLang(const Lang: string);
 function  ExecuteCodeDefaultLang: string;
 
 (* What auto means where scripts run: python when a working Python is
-   there (PythonWorksForAuto), else ShellAutoCodeLang. *)
+   there (PythonWorksForAuto), else ShellAutoCodeLang -- and always
+   ShellAutoCodeLang while InterpretersGated. *)
 function AutoCodeLang: string;
+
+(* sandbox.restrict_to_workspace as it is in force, told by
+   PasClaw.Tools.Sandbox.ConfigureSandbox every time the policy is set. *)
+procedure SetCodeLangWorkspaceRestricted(Restricted: Boolean);
+
+(* True with the local backend while restrict_to_workspace is on: a script
+   in a language other than the shell (IsGatedCodeLang) is not read by the
+   shell rules or held to the workspace, so it asks the operator first, and
+   Automatic is the shell. False under a non-local backend, whose container
+   is the boundary. *)
+function InterpretersGated: Boolean;
+
+{ python, node, php and pascal: the languages InterpretersGated is about. }
+function IsGatedCodeLang(const Lang: string): Boolean;
+
+{ Those languages, comma-separated, while InterpretersGated; '' otherwise. }
+function GatedCodeLangs: string;
+
+(* Why Automatic is what it is, for programs: docker_python,
+   docker_no_python (any non-local backend), local_python, local_no_python,
+   local_restricted. *)
+function AutoCodeLangReason: string;
 
 { The shell auto falls back to: bash under a non-local shell backend (its
   image has no PowerShell), else PowerShell on Windows, bash elsewhere. }
@@ -102,6 +139,11 @@ function IsStorePythonAlias(const Path: string): Boolean;
    was found; without it, bash)" or "bash (no working Python found)". *)
 function AutoCodeLangDetail: string;
 
+{ That, for the local backend under restrict_to_workspace -- what
+  AutoCodeLangDetail answers while InterpretersGated. For `pasclaw doctor`,
+  which reads a config that is not in force in its own process. }
+function RestrictedAutoCodeLangDetail: string;
+
 (* Is Lang's interpreter there for scripts? Looked up on this host's PATH
    with the local backend. With another backend nothing is known about its
    image: bash and python (python3) are taken as there, node and PowerShell
@@ -126,6 +168,8 @@ function TakeFallbackNote: Boolean;
 
 { The languages execute_code can run here, comma-separated, default first. }
 function AvailableCodeLangs: string;
+{ The same list with Eff first. }
+function AvailableCodeLangsAfter(const Eff: string): string;
 
 (* How a script calls back into the tools, in Lang: `tool x '<json>'` in a
    shell, `tool("x", {...})` in Python and JavaScript. *)
@@ -148,6 +192,7 @@ var
   GFallbackNoted: Boolean = False;
   GProbes: TStringList = nil;         { interpreter path=1|0; under GLock }
   GBackendNoPython: string = '';      { backend Name a run found without python3 }
+  GRestricted: Boolean = False;       { sandbox.restrict_to_workspace, as in force }
 
 function NormalizeCodeLang(const S: string): string;
 var
@@ -410,10 +455,64 @@ begin
   Result := FindWorkingPython(A, B);
 end;
 
+procedure SetCodeLangWorkspaceRestricted(Restricted: Boolean);
+begin
+  GLock.Acquire;
+  try
+    GRestricted := Restricted;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function InterpretersGated: Boolean;
+begin
+  if not ShellBackendIsLocal then Exit(False);
+  GLock.Acquire;
+  try
+    Result := GRestricted;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function IsGatedCodeLang(const Lang: string): Boolean;
+begin
+  Result := (Lang = 'python') or (Lang = 'node') or (Lang = 'php') or (Lang = 'pascal');
+end;
+
+function GatedCodeLangs: string;
+begin
+  if InterpretersGated then Result := 'python, node, php, pascal'
+  else Result := '';
+end;
+
 function AutoCodeLang: string;
 begin
+  { Row 3: the shell rules do not read a Python script, so Automatic does
+    not send the model there. Before the probe: no Python is started. }
+  if InterpretersGated then Exit(ShellAutoCodeLang);
   if PythonWorksForAuto then Result := 'python'
   else Result := ShellAutoCodeLang;
+end;
+
+function AutoCodeLangReason: string;
+begin
+  if not ShellBackendIsLocal then
+  begin
+    if BackendLacksPython then Result := 'docker_no_python'
+    else Result := 'docker_python';
+  end
+  else if InterpretersGated then Result := 'local_restricted'
+  else if PythonWorksForAuto then Result := 'local_python'
+  else Result := 'local_no_python';
+end;
+
+function RestrictedAutoCodeLangDetail: string;
+begin
+  Result := ShellAutoCodeLang + ' (restrict_to_workspace is on: the shell safety ' +
+    'rules do not read Python scripts, so Python is not the automatic choice ' +
+    'and asks first)';
 end;
 
 function AutoCodeLangDetail: string;
@@ -430,6 +529,7 @@ begin
         ' shell backend; without it, ' + ShellAutoCodeLang + ')';
     Exit;
   end;
+  if InterpretersGated then Exit(RestrictedAutoCodeLangDetail);
   if FindWorkingPython(A, B) then
   begin
     if B <> '' then A := A + ' ' + B;
@@ -584,10 +684,15 @@ end;
 
 function AvailableCodeLangs: string;
 var
-  Note, Eff: string;
+  Note: string;
+begin
+  Result := AvailableCodeLangsAfter(EffectiveCodeLang(Note));
+end;
+
+function AvailableCodeLangsAfter(const Eff: string): string;
+var
   i: Integer;
 begin
-  Eff := EffectiveCodeLang(Note);
   Result := Eff;
   for i := 1 to High(CodeLangChoices) do
     if (CodeLangChoices[i] <> Eff) and CodeLangAvailable(CodeLangChoices[i]) then
@@ -629,11 +734,23 @@ var
   Note, Eff: string;
   i: Integer;
   Avail: Boolean;
+  Gated: string;
 begin
   Eff := EffectiveCodeLang(Note);
+  Gated := '';
+  if InterpretersGated then
+    for i := 1 to High(CodeLangChoices) do
+      if IsGatedCodeLang(CodeLangChoices[i]) then
+      begin
+        if Gated <> '' then Gated := Gated + ',';
+        Gated := Gated + JStr(CodeLangChoices[i]);
+      end;
   Result := '{"default":' + JStr(ExecuteCodeDefaultLang) +
             ',"auto":' + JStr(AutoCodeLang) +
             ',"auto_detail":' + JStr(AutoCodeLangDetail) +
+            ',"auto_reason":' + JStr(AutoCodeLangReason) +
+            ',"restricted":' + LowerCase(BoolToStr(InterpretersGated, True)) +
+            ',"gated_langs":[' + Gated + ']' +
             ',"effective":' + JStr(Eff) +
             ',"note":' + JStr(Note) +
             ',"local":' + LowerCase(BoolToStr(ShellBackendIsLocal, True)) +

@@ -70,6 +70,7 @@ uses
   PasClaw.JSON,
   PasClaw.Workspaces,
   PasClaw.Tools.CodeLang,   { execute_code.default_lang -- what runs here }
+  PasClaw.Shell.Backend,    { sbLocal, ShellBackendIsLocal }
   {$IF DEFINED(FPC) AND DEFINED(LINUX)}PasClaw.Net.TLS,{$IFEND}
   PasClaw.Session.Store;
 
@@ -258,17 +259,40 @@ end;
 procedure CheckExecuteCode(var Arr: TDoctorChecks; const Cfg: TConfig);
 var
   D: string;
+
+  { Local backend under restrict_to_workspace, by the config being checked
+    (this process may not have it in force): Automatic is the shell, and
+    another default asks each time. }
+  function Gated: Boolean;
+  begin
+    Result := InterpretersGated or
+      ((Cfg <> nil) and Cfg.Sandbox.RestrictToWorkspace and (Cfg.ShellBackend = sbLocal) and
+       ShellBackendIsLocal);
+  end;
+
+  function GatedNote(const Lang: string): string;
+  begin
+    if Gated and IsGatedCodeLang(Lang) then
+      Result := '; asks the operator before each script: restrict_to_workspace is on'
+    else
+      Result := '';
+  end;
+
 begin
   D := 'auto';
   if Cfg <> nil then D := NormalizeCodeLang(Cfg.ExecuteCodeDefaultLang);
   if D = '' then D := 'auto';
-  if D = 'auto' then
+  if (D = 'auto') and Gated then
+    AddResult(Arr, 'code', dlPass,
+              'default auto: ' + RestrictedAutoCodeLangDetail + '; languages here: ' +
+              AvailableCodeLangsAfter(ShellAutoCodeLang))
+  else if D = 'auto' then
     AddResult(Arr, 'code', dlPass,
               'default auto: ' + AutoCodeLangDetail + '; languages here: ' + AvailableCodeLangs)
   else if CodeLangAvailable(D) then
     AddResult(Arr, 'code', dlPass,
-              'default ' + D + ' (' + CodeLangInterpreter(D) + '); languages here: ' +
-              AvailableCodeLangs)
+              'default ' + D + ' (' + CodeLangInterpreter(D) + GatedNote(D) +
+              '); languages here: ' + AvailableCodeLangs)
   else
     AddResult(Arr, 'code', dlWarn,
               'execute_code.default_lang is ' + D + ' but no ' + D + ' interpreter ' +
