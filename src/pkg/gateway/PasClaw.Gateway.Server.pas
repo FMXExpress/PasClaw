@@ -12303,15 +12303,27 @@ type
     when the streamer has already hit a dead socket (Closed) or the connection
     reads disconnected, it clears ContinueTurn so RunToolLoop exits gracefully
     -- which releases the session turn lock instead of running the whole turn
-    to completion invisibly. }
+    to completion invisibly.
+
+    And before each tool call. A client that stops when it hears a tool's
+    result closes a moment AFTER the next round's check has passed -- the
+    loop goes round faster than the close arrives -- so the model is asked
+    once more, and what it asks for would run with nobody there: a turn
+    stopped at the computer with Esc Esc went on to its next tool. By the
+    time the model has answered the close has arrived, so the call is
+    refused here and the round after it ends the turn. }
   TDisconnectAbortHook = class(TPasClawHook)
   private
     FContext: TIdContext;
     FStreamer: TSSEStreamer;
+    function ClientGone: Boolean;
   public
     constructor Create(AContext: TIdContext; AStreamer: TSSEStreamer);
     procedure BeforeTurn(var ContinueTurn: Boolean;
                          var Messages: TMessageArray); override;
+    procedure BeforeToolCall(const ToolCall: TToolCall;
+                             var Cancel: Boolean;
+                             var SyntheticResult: string); override;
   end;
 
   (* The asker of a streamed turn whose client draws asks in the chat (the
@@ -12554,13 +12566,27 @@ begin
   { Streamer.Closed is set the moment a write hits a dead socket (frequent --
     every tool call/result writes), so it usually flips before Connection does.
     Also probe the connection directly for the between-writes case. }
-  if ((FStreamer <> nil) and FStreamer.Closed)
-     or (FContext = nil) or (FContext.Connection = nil)
-     or (not FContext.Connection.Connected) then
+  if ClientGone then
   begin
     ContinueTurn := False;
     LogDebug('chat/completions: SSE client gone -- aborting tool loop at iteration top');
   end;
+end;
+
+function TDisconnectAbortHook.ClientGone: Boolean;
+begin
+  Result := ((FStreamer <> nil) and FStreamer.Closed)
+     or (FContext = nil) or (FContext.Connection = nil)
+     or (not FContext.Connection.Connected);
+end;
+
+procedure TDisconnectAbortHook.BeforeToolCall(const ToolCall: TToolCall;
+  var Cancel: Boolean; var SyntheticResult: string);
+begin
+  if Cancel or not ClientGone then Exit;
+  Cancel := True;
+  SyntheticResult := 'Not run: the client that asked for this turn stopped it.';
+  LogInfo('chat/completions: client gone -- %s not run', [ToolCall.Func.Name]);
 end;
 
 procedure TSSEStreamer.WriteChunk(const DeltaContent, FinishReason: string);
