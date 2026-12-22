@@ -273,7 +273,13 @@ type
     several independent sources, synthesise -- and the one that narrates. }
   TPageKindSel = (pkeSearch, pkeData, pkeReport, pkeResearch);
 
-  { Called for each streamed chunk of an assistant reply. Set Abort to stop. }
+  (* Called for each streamed chunk of an assistant reply. Set Abort to stop.
+
+     It is also called with an EMPTY chunk at each comment line of the
+     stream -- a tool's call or result, a keepalive -- so a caller can stop
+     a turn that is running tools and writing nothing. Without that a stop
+     waits for the next words of the reply, and a turn of tool calls only
+     goes on to its end. A caller that shows the chunk skips the empty one. *)
   TChatChunkProc = procedure(const Chunk: string; var Abort: Boolean) of object;
 
   { Called as an upload's bytes go out: Sent of Total so far. Set Cancel to
@@ -1041,6 +1047,11 @@ function AskSummary(const Tool, Resource, ArgsJSON: string): string;
   and the title, system and mode when set. }
 function SessionTurnBody(const Turn: TSessionTurn): string;
 
+(* A piece of a chat stream through the reader PostChat uses, for a test:
+   the text it gathered, and whether a callback asked to stop. *)
+function ChatStreamFeed(const Data: string; OnChunk: TChatChunkProc;
+  OnTool: TToolTraceProc; out Stopped: Boolean): string;
+
 (* How many of the first Len bytes are whole UTF-8 characters: Len, less a
    character cut off at the end, which a stream reader holds back until the
    rest of it arrives. *)
@@ -1254,6 +1265,8 @@ type
     function Seek(Offset: Longint; Origin: Word): Longint; override;
     property Text: string read FText;
     property Aborted: Boolean read FAbort;
+    { Ask the caller whether to stop, with nothing having arrived. }
+    function AskStop: Boolean;
   end;
 
 constructor TSSEStream.Create(AOnChunk: TChatChunkProc;
@@ -1303,6 +1316,34 @@ begin
   end;
 end;
 
+function ChatStreamFeed(const Data: string; OnChunk: TChatChunkProc;
+  OnTool: TToolTraceProc; out Stopped: Boolean): string;
+var
+  S: TSSEStream;
+  B: TBytes;
+begin
+  S := TSSEStream.Create(OnChunk, OnTool);
+  try
+    B := TEncoding.UTF8.GetBytes(Data);
+    try
+      if Length(B) > 0 then S.Write(B[0], Length(B));
+    except
+      on E: EAbort do ;
+    end;
+    Stopped := S.Aborted;
+    Result := S.Text;
+  finally
+    S.Free;
+  end;
+end;
+
+function TSSEStream.AskStop: Boolean;
+begin
+  if (not FAbort) and Assigned(FOnChunk) then
+    FOnChunk('', FAbort);
+  Result := FAbort;
+end;
+
 function TSSEStream.Read(var Buffer; Count: Longint): Longint;
 begin
   Result := 0;
@@ -1337,6 +1378,8 @@ begin
     begin
       if HasPrefix(Line, ': pasclaw-tool ') then
         HandleToolComment(Trim(Copy(Line, 16, MaxInt)));
+      { nothing to show, but a moment to ask the caller whether to stop }
+      if AskStop then Break;
       Continue;
     end;
     if not HasPrefix(Line, 'data:') then Continue;
@@ -1367,6 +1410,8 @@ begin
     FText := FText + Delta;
     if Assigned(FOnChunk) then
       FOnChunk(Delta, FAbort);
+    { stopped: what is left of this read belongs to a turn nobody wants }
+    if FAbort then Break;
   until False;
 end;
 
@@ -2020,6 +2065,8 @@ type
   public
     { A streamed sink's own stop flag, checked as data arrives. }
     Stopped: TFunc<Boolean>;
+    { Ask Stopped this often while nothing arrives; 0 only when something does. }
+    StopPollMs: Integer;
     { Upload progress: called on the caller's thread; Cancel stops it. }
     OnProgress: TUploadProgressProc;
     UploadCancelled: Boolean;
@@ -2328,7 +2375,10 @@ begin
     TThread.CreateAnonymousThread(Job.Execute).Start;
     LastSent := 0;
     repeat
-      Job.Wake.WaitFor(INFINITE);
+      if Assigned(Stopped) and (StopPollMs > 0) then
+        Job.Wake.WaitFor(StopPollMs)   { timed out: nothing came, ask anyway }
+      else
+        Job.Wake.WaitFor(INFINITE);
       Job.Lock.Acquire;
       try
         Finished := Job.Done;
@@ -6559,7 +6609,13 @@ begin
     Http.Header('Content-Type', 'application/json');
     if Session <> '' then
       Http.Header('X-PasClaw-Session', Session);
-    Http.Stopped := function: Boolean begin Result := Sink.Aborted end;
+    (* Asked whenever something arrives and, with StopPollMs, a few times
+       a second while nothing does: a turn deep in one tool call, or
+       waiting on the model, sends nothing for as long as that takes, and
+       a Stop that waited for the next line let the turn go on to its
+       next tool. *)
+    Http.Stopped := function: Boolean begin Result := Sink.AskStop end;
+    Http.StopPollMs := 200;
     Req := TextStream(Body);
     try
       Http.Run('POST', FBaseURL + '/v1/chat/completions', Req, Sink, True);

@@ -7457,6 +7457,10 @@ var
 begin
   Abort := Stop;
   if Abort then Exit;
+  { an empty chunk is the stream asking whether to stop, at a tool's call
+    or result: that is what lets Stop -- and Esc Esc -- end a turn that is
+    only running tools }
+  if Chunk = '' then Exit;
   Item := Default(TRunItem);
   Item.Text := Chunk;
   Push(Item);
@@ -9653,22 +9657,33 @@ end;
 
 (* Esc pressed twice while the strip shows. The computer already refuses
    the rest of that turn; the chat it belongs to, if it is one of this
-   desktop's, is stopped too, the way its own Stop would. *)
+   desktop's, is stopped too, the way its own Stop would.
+
+   Every RUNNING chat is asked which session its turn goes to -- a
+   project's chat and a reopened conversation as well as the plain chat
+   and Ask PasClaw -- and the rule for which of them stop is
+   ComputerStopTargets (PasClaw.Client.Computer): the ones on the stopped
+   turn's conversation. A turn another client started, using this
+   computer while a chat here does something else, stops none of them. *)
 procedure TFormMain.ComputerStopped(const Conv: string);
 var
-  Key, Session: string;
+  Keys, Sessions: TArray<string>;
+  Key, Title: string;
   Run: TObject;
+  I: Integer;
 begin
   if FClosing then Exit;
-  if Conv <> '' then
-    for Key in FChatSessions.Keys.ToArray do
-      if FChatSessions.TryGetValue(Key, Session) and (Session = Conv) and
-         FChatRuns.TryGetValue(Key, Run) then
-      begin
-        TChatRun(Run).Stop := True;
-        UpdateChatButton(Key);
-        PaintChatStatus(Key);
-      end;
+  Keys := FChatRuns.Keys.ToArray;
+  SetLength(Sessions, Length(Keys));
+  for I := 0 to High(Keys) do
+    Sessions[I] := ChatSessionFor(Keys[I], Title);
+  for Key in ComputerStopTargets(Keys, Sessions, Conv) do
+    if FChatRuns.TryGetValue(Key, Run) then
+    begin
+      TChatRun(Run).Stop := True;
+      UpdateChatButton(Key);
+      PaintChatStatus(Key);
+    end;
   Say('Stopped: PasClaw will not use this computer for the rest of that turn.');
 end;
 

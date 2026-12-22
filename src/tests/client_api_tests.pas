@@ -255,6 +255,93 @@ begin
   end;
 end;
 
+type
+  { Hears a chat stream, and asks to stop once StopAfterTools tool events
+    have come (0 never). }
+  TStreamProbe = class
+    Chunks, Empties, Tools, StopAfterTools: Integer;
+    Seen: string;
+    procedure Chunk(const Chunk: string; var Abort: Boolean);
+    procedure Tool(const Kind, Name, Detail: string; IsErr: Boolean);
+  end;
+
+procedure TStreamProbe.Chunk(const Chunk: string; var Abort: Boolean);
+begin
+  if Chunk = '' then Inc(Empties) else Inc(Chunks);
+  Abort := (StopAfterTools > 0) and (Tools >= StopAfterTools);
+end;
+
+procedure TStreamProbe.Tool(const Kind, Name, Detail: string; IsErr: Boolean);
+begin
+  Inc(Tools);
+  Seen := Seen + Kind + ':' + Name + ' ';
+end;
+
+(* Stopping a turn that only runs tools. The stream asks the chunk callback
+   at each tool line, not only when words of the reply come, so Stop does
+   not have to wait for a reply that a turn of tool calls never writes. *)
+procedure TestStreamStop;
+const
+  CallA = ': pasclaw-tool {"t":"call","name":"screen_do","args":"{}"}'#10#10;
+  ResA  = ': pasclaw-tool {"t":"result","name":"screen_do","result":"Stopped"}'#10#10;
+  CallB = ': pasclaw-tool {"t":"call","name":"list_dir","args":"{}"}'#10#10;
+  ResB  = ': pasclaw-tool {"t":"result","name":"list_dir","result":"d a"}'#10#10;
+  Words = 'data: {"choices":[{"delta":{"content":"done"}}]}'#10#10;
+var
+  P: TStreamProbe;
+  Stopped: Boolean;
+  Text: string;
+begin
+  P := TStreamProbe.Create;
+  try
+    Text := ChatStreamFeed(CallA + ResA + CallB + ResB + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(not Stopped, 'a stream nobody stops runs to its end');
+    ExpectStr(Text, 'done', 'with its words');
+    ExpectInt(P.Tools, 4, 'and every tool event');
+    ExpectInt(P.Empties, 4, 'the callback is asked once at each tool line');
+    ExpectInt(P.Chunks, 1, 'and once for the words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 2;
+    Text := ChatStreamFeed(CallA + ResA + CallB + ResB + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'a stop asked for at a tool result lands there');
+    ExpectStr(P.Seen, 'call:screen_do result:screen_do ',
+      'nothing after it is heard, though it came in the same read');
+    ExpectStr(Text, '', 'nor its words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 1;
+    ChatStreamFeed(': keepalive'#10#10, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(not Stopped, 'a keepalive asks too, and goes on when the answer is no');
+    ExpectInt(P.Empties, 1, 'once');
+    P.Tools := 1;
+    ChatStreamFeed(': keepalive'#10#10 + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'and a stop lands at a keepalive, during a long tool call');
+    ExpectInt(P.Chunks, 0, 'before any words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 1;
+    P.Tools := 1;                 { a stop already asked for when words come }
+    P.Seen := '';
+    ChatStreamFeed(Words + CallB + ResB, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'a stop at the words of a reply');
+    ExpectStr(P.Seen, '', 'hears no tool event that came in the same read');
+  finally
+    P.Free;
+  end;
+  Text := ChatStreamFeed(CallA + Words, nil, nil, Stopped);
+  ExpectTrue((not Stopped) and (Text = 'done'), 'a caller with no callbacks still gets the text');
+end;
+
 (* Real turns against a gateway with a fake model (client_api_fake_model.py)
    and an "ask" rule on list_dir: what a session turn sends, what the
    gateway supplies, a call held for an answer through Needs you, and a
@@ -1366,6 +1453,8 @@ begin
   finally
     C.Free;
   end;
+
+  TestStreamStop;
 
   if GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY') <> '' then
     TestChatGateway(GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY'),

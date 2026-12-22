@@ -119,6 +119,21 @@ type
 { A name for this computer to offer itself under: its host name. }
 function ThisComputerName: string;
 
+type
+  TComputerStrings = array of string;
+
+(* Esc pressed twice: which of a client's own running chats to stop, as
+   their Stop button would. Keys[i] is a chat with a turn running and
+   Sessions[i] the gateway session that turn went to; Conv is the
+   conversation of the turn the computer was serving (CurrentConv).
+   Every running chat on that conversation is stopped, whatever kind of
+   chat it is; a chat on another conversation goes on (it was not the
+   turn using the computer), and with no conversation known, or a chat
+   with no session, nothing is stopped. Session ids compare without
+   regard to case, as the gateway's do. *)
+function ComputerStopTargets(const Keys, Sessions: array of string;
+  const Conv: string): TComputerStrings;
+
 implementation
 
 uses
@@ -138,6 +153,24 @@ end;
 function TComputerHost.PersonKeyAgeMs: Int64;
 begin
   Result := -1;
+end;
+
+function ComputerStopTargets(const Keys, Sessions: array of string;
+  const Conv: string): TComputerStrings;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  if Conv = '' then Exit;        { and so a chat with no session never matches }
+  N := 0;
+  SetLength(Result, Length(Keys));
+  for I := 0 to High(Keys) do
+    if (I <= High(Sessions)) and SameText(Sessions[I], Conv) then
+    begin
+      Result[N] := Keys[I];
+      Inc(N);
+    end;
+  SetLength(Result, N);
 end;
 
 function ThisComputerName: string;
