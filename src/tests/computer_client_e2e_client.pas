@@ -15,7 +15,10 @@ program computer_client_e2e_client;
                          session or deny (the file is then deleted); none
                          leaves the question unanswered
   Reads its standard input: a line "stop" is Studio's Esc pressed twice
-  (StopCurrentRun). Runs until its standard input closes.
+  (StopCurrentRun); a line "look" is the person switching the mouse and
+  keyboard off (the offer made again at look). Runs until its standard
+  input closes, which is Studio closing: it prints CLOSED once the client
+  has been stopped and freed.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -142,9 +145,17 @@ begin
     begin
       Client.StopCurrentRun;
       Say('STOPPED');
+    end
+    else if Trim(Line) = 'look' then
+    begin
+      { the person turns "use the mouse and keyboard" off, as Studio's
+        switch does: the offer is made again, at look }
+      Client.Start(ParamStr(1), GetEnvironmentVariable('PASCLAW_TOKEN'), ParamStr(2), clLook);
+      Say('LOOKONLY');
     end;
   end;
   Client.Free;
+  Say('CLOSED');
   if Answering <> nil then
   begin
     Answering.Terminate;

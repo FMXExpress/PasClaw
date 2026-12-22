@@ -42,7 +42,8 @@ uses
 const
   ToolImageMarkerOpen  = '[[pasclaw-image:';
   ToolImageMarkerClose = ']]';
-  ToolImageKeep        = 2;                  { pictures sent per request }
+  ToolImageKeep        = 2;                  { pictures sent per request, unless set }
+  ToolImageKeepMax     = 8;
   ToolImageMaxBytes    = 4 * 1024 * 1024;    { a larger file is not sent }
 
 type
@@ -56,6 +57,11 @@ type
 { The one directory a marker may name a file in. '' forgets it. }
 procedure SetToolImageDir(const Dir: string);
 function  ToolImageDir: string;
+
+(* How many of a conversation's most recent pictures go out with each
+   request ("computer_use": {"keep_images"}); 1 to ToolImageKeepMax. *)
+procedure SetToolImageKeep(N: Integer);
+function  ToolImageKeepCount: Integer;
 
 { The marker line for a file, to end a tool's result with. }
 function ToolImageMarker(const FileName: string): string;
@@ -72,6 +78,20 @@ function ToolImagesToSend(const Messages: array of TMessage): TToolImageArray;
   when it has none. }
 function ToolImageFor(const Images: TToolImageArray; Index: Integer): Integer;
 
+(* The text of tool result Index as it goes to a provider that takes
+   pictures. A result whose picture goes out with it is left as it is. One
+   whose picture does NOT -- newer screenshots have taken its place -- has
+   its marker line replaced by a line saying so, so the model does not
+   take the words above it for a picture it can still see. Only a marker
+   naming a file in the registered directory is touched: text that merely
+   looks like one is somebody else's. *)
+function ToolImageText(const Messages: array of TMessage; const Images: TToolImageArray;
+  Index: Integer): string;
+
+const
+  ToolImageGone = '[This screenshot is no longer attached: newer ones took its place. ' +
+                  'Take a new one if you need to see the screen.]';
+
 implementation
 
 uses
@@ -81,6 +101,29 @@ uses
 var
   GLock: TCriticalSection = nil;
   GDir: string = '';
+  GKeep: Integer = ToolImageKeep;
+
+procedure SetToolImageKeep(N: Integer);
+begin
+  if N < 1 then N := 1;
+  if N > ToolImageKeepMax then N := ToolImageKeepMax;
+  GLock.Enter;
+  try
+    GKeep := N;
+  finally
+    GLock.Leave;
+  end;
+end;
+
+function ToolImageKeepCount: Integer;
+begin
+  GLock.Enter;
+  try
+    Result := GKeep;
+  finally
+    GLock.Leave;
+  end;
+end;
 
 procedure SetToolImageDir(const Dir: string);
 begin
@@ -176,17 +219,18 @@ end;
 
 function ToolImagesToSend(const Messages: array of TMessage): TToolImageArray;
 var
-  i, N, k: Integer;
+  i, N, k, Keep: Integer;
   Path, Data: string;
   Rev: TToolImageArray;
 begin
   Result := nil;
   if ToolImageDir = '' then Exit;
+  Keep := ToolImageKeepCount;
   Rev := nil;
   N := 0;
   for i := High(Messages) downto 0 do
   begin
-    if N >= ToolImageKeep then Break;
+    if N >= Keep then Break;
     if Messages[i].Role <> mrTool then Continue;
     Path := ToolImageMarkerPath(Messages[i].Content);
     if Path = '' then Continue;
@@ -208,6 +252,26 @@ begin
   for i := 0 to High(Images) do
     if Images[i].Index = Index then Exit(i);
   Result := -1;
+end;
+
+function ToolImageText(const Messages: array of TMessage; const Images: TToolImageArray;
+  Index: Integer): string;
+var
+  Path, Dir, Full, Line: string;
+  P: Integer;
+begin
+  Result := Messages[Index].Content;
+  if (Messages[Index].Role <> mrTool) or (ToolImageFor(Images, Index) >= 0) then Exit;
+  Path := ToolImageMarkerPath(Result);
+  if Path = '' then Exit;
+  Dir := ToolImageDir;
+  if Dir = '' then Exit;
+  Full := ExpandFileName(Path);
+  if ExtractFilePath(Full) <> Dir then Exit;
+  Line := ToolImageMarker(Path);
+  P := Pos(Line, Result);
+  if P = 0 then Exit;
+  Result := Copy(Result, 1, P - 1) + ToolImageGone + Copy(Result, P + Length(Line), MaxInt);
 end;
 
 initialization

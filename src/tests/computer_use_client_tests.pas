@@ -115,9 +115,11 @@ type
     Pointer: TScreenPoint;
     Focus, Under: string;
     Password: TScreenTri;
-    Captures, Clicks, Types, Keys: Integer;
+    Captures, Clicks, Types, Keys, Raises: Integer;
     LastClick: TScreenPoint;
     LastTyped: string;
+    LastRegion: TScreenRect;
+    Front: string;
     constructor Create(AW, AH: Integer);
     function Name: string; override;
     function Available(out Why: string): Boolean; override;
@@ -136,6 +138,9 @@ type
     function PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean; override;
     function ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean; override;
     function RaiseWindow(const Id: string; out Err: string): Boolean; override;
+    function Foreground(out Win: TScreenWindow): Boolean; override;
+    function ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth, MaxNodes: Integer;
+      out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean; override;
   end;
 
 constructor TFakeScreen.Create(AW, AH: Integer);
@@ -168,6 +173,7 @@ var
 begin
   Err := '';
   Inc(Captures);
+  LastRegion := Region;
   if Region.W > 0 then begin PW := Region.W; PH := Region.H; end
   else begin PW := W; PH := H; end;
   if OutW > 0 then begin PW := OutW; PH := OutH; end;
@@ -211,7 +217,35 @@ begin
 end;
 
 function TFakeScreen.RaiseWindow(const Id: string; out Err: string): Boolean;
-begin Err := ''; Result := True; end;
+begin Err := ''; Inc(Raises); Front := Id; Result := True; end;
+
+function TFakeScreen.Foreground(out Win: TScreenWindow): Boolean;
+var
+  Err: string;
+begin
+  Win := Default(TScreenWindow);
+  Result := (Front <> '') and WindowInfo(Front, Win, Err);
+end;
+
+{ A sign-in window, as a backend that hands over everything would give it. }
+function TFakeScreen.ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth,
+  MaxNodes: Integer; out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean;
+begin
+  Err := '';
+  Truncated := False;
+  SetLength(Nodes, 2);
+  Nodes[0] := Default(TScreenNode);
+  Nodes[0].Role := 'edit';
+  Nodes[0].Name := 'User name';
+  Nodes[0].Value := 'kim';
+  Nodes[1] := Default(TScreenNode);
+  Nodes[1].Depth := 0;
+  Nodes[1].Role := 'edit';
+  Nodes[1].Name := 'Password';
+  Nodes[1].Value := 'hunter2';
+  Nodes[1].Password := True;
+  Result := True;
+end;
 
 { ---- the person at the client ---- }
 
@@ -221,10 +255,21 @@ type
     Yes: Boolean;
     Asked: Integer;
     LastWhat: string;
+    { Esc Esc, pressed once this many keys have gone out (0 = never) }
+    Screen: TFakeScreen;
+    StopAfterKeys: Integer;
     function Allow(const Req: TCURequest; const What: string;
       out WasAsked: Boolean; out Refusal: string): Boolean; override;
     procedure Injecting(On: Boolean); override;
+    function Stopped(out Why: string): Boolean; override;
   end;
+
+function TClientPerson.Stopped(out Why: string): Boolean;
+begin
+  Result := (StopAfterKeys > 0) and (Screen <> nil) and (Screen.Keys >= StopAfterKeys);
+  if Result then Why := 'Stopped: the person at this computer pressed Esc twice to stop the agent.'
+  else Why := '';
+end;
 
 procedure TClientPerson.Injecting(On: Boolean);
 begin
@@ -248,7 +293,8 @@ end;
 { ---- the stand-in Studio ---- }
 
 type
-  TClientMode = (cmAnswer, cmSilent, cmVanish);
+  TClientMode = (cmAnswer, cmSilent, cmVanish,
+    cmOld);   { a Studio from before batches: no "batch", "wait" or "read", no "window", no "shot" }
 
   TFakeStudio = class(TThread)
   private
@@ -383,6 +429,34 @@ begin
                 JoinPath(GetHome, 'client-shot-' + ReqId + '.png'));
               ComputerAnswer(ReqId, Answer);
             end;
+          cmOld:
+            begin
+              if (Verb = 'batch') or (Verb = 'wait') or (Verb = 'read') or (Verb = 'pause') then
+                Answer := '{"ok":false,"error":"this computer does not know how to \"' + Verb + '\""}'
+              else
+              begin
+                { what it never knew it ignores, and it says nothing new }
+                O := TJsonObject.Parse(Args);
+                try
+                  O.Remove('window');
+                  Args := O.ToJSON;
+                finally
+                  O.Free;
+                end;
+                Answer := CUPerformJSON(Screen, Verb, Tool, Args, Person,
+                  JoinPath(GetHome, 'client-shot-' + ReqId + '.png'));
+                O := TJsonObject.Parse(Answer);
+                try
+                  O.Remove('shot');
+                  O.Remove('foreground');
+                  O.Remove('note');
+                  Answer := O.ToJSON;
+                finally
+                  O.Free;
+                end;
+              end;
+              ComputerAnswer(ReqId, Answer);
+            end;
         end;
       end;
     finally
@@ -456,7 +530,8 @@ begin
   CheckEqInt(ToolCount, 0, 'no client, computer use off: no screen tool at all');
   C := TFakeStudio.Create(1, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 2, 'a client that offers look: the two that look');
+    CheckEqInt(ToolCount, 4, 'a client that offers look: the four that look');
+    Check(Described('screen_do') = '', 'look only: no screen_do');
     CheckHas(Described('screen_capture'), '"Kim''s laptop"', 'the description names the client''s computer');
     CheckHas(Described('screen_capture'), 'not the computer PasClaw itself runs on', 'and says it is not the gateway''s');
     Check(Described('screen_click') = '', 'look only: no screen_click');
@@ -466,7 +541,7 @@ begin
   CheckEqInt(ToolCount, 0, 'the client gone: no screen tool again');
   C := TFakeStudio.Create(2, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 7, 'a client that offers act: all seven');
+    CheckEqInt(ToolCount, 10, 'a client that offers act: all ten');
   finally
     C.Free;
   end;
@@ -628,13 +703,13 @@ begin
   A := TFakeStudio.Create(2, 'first', S, P);
   L := TFakeStudio.Create(1, 'second', S, P);
   try
-    CheckEqInt(ToolCount, 2, 'the most recent offer wins: look only');
+    CheckEqInt(ToolCount, 4, 'the most recent offer wins: look only');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"second"', 'the capture went to the newest');
     CheckEqInt(A.RequestCount, 0, 'not to the older one');
     L.Free;
     L := nil;
-    CheckEqInt(ToolCount, 7, 'the newest gone: the older one, with act');
+    CheckEqInt(ToolCount, 10, 'the newest gone: the older one, with act');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"first"', 'now the capture goes to it');
   finally
@@ -657,13 +732,13 @@ begin
       earlier listing still refuses }
     Setup(True);   { the gateway's own computer use on, with control }
     Check(Reg.Find('screen_capture', T), 'listed');
-    CheckEqInt(ToolCount, 2, 'a client is preferred over the gateway''s own screen, at its level');
+    CheckEqInt(ToolCount, 4, 'a client is preferred over the gateway''s own screen, at its level');
     R := Reg.RunTool('screen_capture', '{}', Err);
     CheckHas(R, '"viewer"', 'and the capture goes to the client, not the gateway''s screen');
   finally
     L.Free;
   end;
-  CheckEqInt(ToolCount, 7, 'the client gone: the gateway''s own seven');
+  CheckEqInt(ToolCount, 10, 'the client gone: the gateway''s own ten');
   WriteLn('  ok: a client is preferred over the gateway''s own screen');
 end;
 
@@ -691,6 +766,199 @@ begin
     ComputerWaitMs := 150000;
   end;
   WriteLn('  ok: no answer: a timeout; the client gone mid-call: said at once');
+end;
+
+{ how often Needle is in Hay }
+function CountOf(const Hay, Needle: string): Integer;
+var
+  At, From: Integer;
+begin
+  Result := 0;
+  From := 1;
+  repeat
+    At := Pos(Needle, Copy(Hay, From, MaxInt));
+    if At = 0 then Break;
+    Inc(Result);
+    From := From + At + Length(Needle) - 1;
+  until False;
+end;
+
+(* A batch on a client's computer: one request on the wire, the person
+   there asked once with the whole list, one picture back; a window's
+   picture maps clicks to the client's screen; Esc Esc stops it between
+   two steps; the gateway's deadzone is the one applied there. *)
+procedure TestBatchOnClient(S: TFakeScreen; P: TClientPerson);
+var
+  C: TFakeStudio;
+  R, Req: string;
+  Before: Integer;
+begin
+  Setup(False);
+  P.Yes := True; P.Asked := 0; P.Screen := S; P.StopAfterKeys := 0;
+  C := TFakeStudio.Create(2, 'desk-pc', S, P);
+  try
+    Settle;
+    P.Asked := 0; S.Captures := 0; S.Keys := 0; S.Raises := 0;
+    Before := C.RequestCount;
+    R := Call('screen_do', '{"actions":[{"do":"raise","window":"77"},{"do":"key","keys":"ctrl+f9"},' +
+      '{"do":"capture","window":"77"}]}');
+    CheckEqInt(C.RequestCount - Before, 1, 'a batch is ONE request to the client');
+    Req := C.LastRequest;
+    CheckHas(Req, '"do":"batch"', 'as a batch');
+    CheckHas(Req, '"steps":[', 'with its steps');
+    CheckHas(Req, '"do":"raise"', 'the raise');
+    CheckHas(Req, '"keys":"ctrl+f9"', 'the key');
+    CheckHas(Req, '"takeover_px":16', 'and the gateway''s deadzone');
+    CheckEqInt(P.Asked, 1, 'the person at the client was asked ONCE for the batch: ' + R);
+    CheckHas(P.LastWhat, '1) bring window 77 "Notes on the client" to the front', 'the question lists step 1');
+    CheckHas(P.LastWhat, '2) press ctrl+f9', 'step 2');
+    CheckHas(P.LastWhat, '3) take a screenshot of window 77', 'and the screenshot');
+    CheckHas(R, 'All 3 steps done', 'the result says it ran: ' + R);
+    CheckHas(R, '1. Brought window 77', 'a line per step');
+    CheckHas(R, '2. Pressed ctrl+f9', 'the key');
+    CheckHas(R, 'The foreground window is 77 "Notes on the client"', 'the foreground window, from the client');
+    CheckEqInt(S.Raises, 1, 'raised at the client');
+    CheckEqInt(S.Keys, 1, 'pressed at the client');
+    CheckEqInt(S.Captures, 1, 'ONE capture at the client');
+    CheckEqInt(CountOf(R, ToolImageMarkerOpen), 1, 'one image back');
+    CheckHas(R, 'the region 30x40 at (1, 2)', 'the picture is the window''s rectangle');
+    CheckEqInt(S.LastRegion.W, 30, 'the client cropped to the window');
+    { a click through the window''s picture lands on the client''s screen pixel }
+    R := Call('screen_click', '{"x":3,"y":4}');
+    CheckHas(R, 'screen pixel (4, 6)', 'cropped picture -> the client''s screen: ' + R);
+    CheckEqInt(S.LastClick.X, 4, 'x');
+    CheckEqInt(S.LastClick.Y, 6, 'y');
+
+    { "window" on one action: raised at the client first, asked once }
+    P.Asked := 0; S.Front := ''; S.Raises := 0;
+    R := Call('screen_key', '{"keys":"enter","window":"77","capture_after":true}');
+    CheckEqInt(P.Asked, 1, 'raise, key and picture: one question');
+    CheckHas(R, 'Pressed enter', 'pressed');
+    CheckEqInt(S.Raises, 1, 'after the window was brought to the front');
+    CheckEqInt(CountOf(R, ToolImageMarkerOpen), 1, 'and the picture came back with it');
+
+    { Esc Esc between two steps }
+    S.Keys := 0;
+    P.StopAfterKeys := 1;
+    R := Call('screen_do', '{"actions":[{"do":"key","keys":"a"},{"do":"key","keys":"b"},{"do":"capture"}]}');
+    CheckHas(R, 'Did 1 of 3 steps', 'Esc Esc stops a batch between two steps: ' + R);
+    CheckHas(R, 'pressed Esc twice', 'and the result says why');
+    CheckEqInt(S.Keys, 1, 'nothing after the stop');
+    CheckHas(R, 'No screenshot was taken', 'and no picture');
+    P.StopAfterKeys := 0;
+
+    { the deadzone is the gateway''s setting, applied where the hand is }
+    AppCfg.ComputerUse.TakeoverPx := 5;
+    R := Call('screen_click', '{"x":3,"y":4}');
+    CheckHas(C.LastRequest, '"takeover_px":5', 'takeover_px travels with the request');
+    CheckHas(R, 'Clicked', 'clicked');
+    Inc(S.Pointer.X, 4);
+    R := Call('screen_key', '{"keys":"enter"}');
+    CheckHas(R, 'Pressed enter', '4 px at the client: inside a 5 px deadzone');
+    Inc(S.Pointer.X, 6);
+    R := Call('screen_key', '{"keys":"enter"}');
+    CheckHas(R, 'the person took over', '6 px at the client: a takeover');
+    AppCfg.ComputerUse.TakeoverPx := 16;
+  finally
+    C.Free;
+  end;
+  WriteLn('  ok: a batch on a client: one request, one question, one picture; Esc Esc stops it; the deadzone travels');
+end;
+
+(* What the computer that acts checks for itself, whatever it is sent: a
+   batch with a closing chord in it is refused before the person is asked
+   and before anything is pressed; a read never answers with a password
+   field's value. And the gateway sends neither on. *)
+procedure TestClientsOwnChecks(S: TFakeScreen; P: TClientPerson);
+var
+  C: TFakeStudio;
+  Body, R: string;
+  Before: Integer;
+begin
+  P.Yes := True; P.Asked := 0; P.StopAfterKeys := 0;
+  S.Keys := 0;
+  Body := CUPerformJSON(S, 'batch', 'screen_do',
+    '{"quiet_ms":0,"steps":[{"do":"key","keys":"ctrl+s"},{"do":"key","keys":"alt+f4"}]}', P,
+    JoinPath(GetHome, 'own-batch.png'));
+  CheckHas(Body, 'alt+f4 closes the window', 'the client refuses a closing chord inside a batch: ' + Body);
+  CheckHas(Body, '"ok" : false', 'as a refusal');
+  CheckEqInt(P.Asked, 0, 'without asking the person');
+  CheckEqInt(S.Keys, 0, 'and without pressing the step before it');
+  Body := CUPerformJSON(S, 'batch', 'screen_do',
+    '{"quiet_ms":0,"steps":[{"do":"type","text":"hunter2","into":"the password field"}]}', P,
+    JoinPath(GetHome, 'own-batch2.png'));
+  CheckHas(Body, 'password or sign-in field', 'nor types what the call says is a password: ' + Body);
+  CheckEqInt(S.Types, 0, 'nothing typed');
+  Body := CUPerformJSON(S, 'read', 'screen_read', '{"quiet_ms":0}', P, JoinPath(GetHome, 'own-read.png'));
+  CheckHas(Body, 'User name', 'a read answers with the controls: ' + Body);
+  CheckHas(Body, 'kim', 'and an ordinary field''s value');
+  CheckHasNot(Body, 'hunter2', 'but a password field''s value never leaves the computer: ' + Body);
+  CheckEqInt(P.Asked, 1, 'and the person was asked about the read');
+
+  { the gateway does not even send a batch with a closing chord in it }
+  Setup(False);
+  C := TFakeStudio.Create(2, 'desk-pc', S, P);
+  try
+    Settle;
+    Before := C.RequestCount;
+    S.Keys := 0;
+    R := Call('screen_do', '{"actions":[{"do":"key","keys":"ctrl+s"},{"do":"key","keys":"alt+f4"}]}');
+    CheckHas(R, 'Refused: alt+f4', 'a batch with a closing chord is refused at the gateway: ' + R);
+    CheckEqInt(C.RequestCount - Before, 0, 'and never sent to the client');
+    CheckEqInt(S.Keys, 0, 'nothing pressed');
+    R := Call('screen_read', '{}');
+    CheckHas(R, 'edit "Password" = (a password field: its value is never read)', 'the read''s result says so: ' + R);
+    CheckHasNot(R, 'hunter2', 'and carries no password');
+  finally
+    C.Free;
+  end;
+  WriteLn('  ok: the client''s own checks: a floor inside a batch, a password''s value in a read; the gateway sends neither');
+end;
+
+(* A Studio from before this: what it cannot do is said plainly, and the
+   plain tools go on working. *)
+procedure TestOldClient(S: TFakeScreen; P: TClientPerson);
+var
+  C: TFakeStudio;
+  R: string;
+begin
+  Setup(False);
+  P.Yes := True;
+  C := TFakeStudio.Create(2, 'old-pc', S, P);
+  try
+    C.Mode := cmOld;
+    Settle;
+    S.Keys := 0;
+    R := Call('screen_do', '{"actions":[{"do":"key","keys":"a"}]}');
+    CheckHas(R, 'older version', 'a batch to an old Studio: said plainly: ' + R);
+    CheckHas(R, 'update Studio', 'with what to do');
+    CheckEqInt(S.Keys, 0, 'and nothing pressed');
+    R := Call('screen_key', '{"keys":"a","window":"77"}');
+    CheckHas(R, 'older version', '"window" to an old Studio: not sent as a plain key it would press anywhere');
+    CheckEqInt(S.Keys, 0, 'nothing pressed');
+    R := Call('screen_wait', '{}');
+    CheckHas(R, 'older version', 'screen_wait to an old Studio');
+    R := Call('screen_read', '{}');
+    CheckHas(R, 'older version', 'screen_read to an old Studio');
+    R := Call('screen_capture', '{"window":"77"}');
+    CheckHas(R, 'cannot take a picture of one window', 'a window''s picture from an old Studio is refused, not mis-mapped: ' + R);
+    Check(ToolImageMarkerPath(R) = '', 'and no image is handed on');
+    { the plain tools, as they always were }
+    R := Call('screen_capture', '{}');
+    CheckHas(R, 'Screenshot of the whole screen (1000x500)', 'a plain capture works: ' + R);
+    Sleep(AppCfg.ComputerUse.QuietMs + 80);
+    R := Call('screen_key', '{"keys":"a"}');
+    CheckHas(R, 'Pressed a', 'a plain key works');
+    R := Call('screen_windows', '{"raise":"77"}');
+    CheckHas(R, 'did not say whether it did', 'an old Studio''s raise: said that it did not say');
+    R := Call('screen_capture', '{"x":10,"y":20,"width":100,"height":50}');
+    CheckHas(R, 'the region 100x50 at (10, 20)', 'a region from an old Studio maps as it always did');
+    R := Call('screen_click', '{"x":1,"y":2}');
+    CheckHas(R, 'screen pixel (11, 22)', 'and clicks through it land');
+  finally
+    C.Free;
+  end;
+  WriteLn('  ok: an older Studio: batches, "window", wait and read are refused plainly; the plain tools still work');
 end;
 
 (* Keys count as the agent's (Studio ignores Escape then) only while they
@@ -748,6 +1016,12 @@ begin
     CheckEqInt(Local.Captures, 0, 'the gateway''s own screen was never captured while a client offered');
     TestSilentAndGone(S, P);
     TestInjectingOnlyAroundKeys(S, P);
+    S.Free; S := TFakeScreen.Create(1000, 500);
+    TestBatchOnClient(S, P);
+    S.Free; S := TFakeScreen.Create(1000, 500);
+    TestClientsOwnChecks(S, P);
+    S.Free; S := TFakeScreen.Create(1000, 500);
+    TestOldClient(S, P);
     TestAnswerOnce;
   finally
     SetScreenBackendForTests(nil);

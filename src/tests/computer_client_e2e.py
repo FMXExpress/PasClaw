@@ -9,9 +9,9 @@ The gateway's own computer use is OFF: everything the tools do here, they
 do on the client's screen.
 
 Checked:
-  - no screen_* tool before the client connects; seven while it offers
+  - no screen_* tool before the client connects; ten while it offers
     look and act, described as the client's computer; none once it is gone;
-    two while it offers look only, and a click is then refused;
+    the four that look while it offers look only;
   - screen_capture: the client asks the person, captures ITS screen, scaled
     to the gateway's max_image_edge, and the picture reaches the model as an
     image of that size;
@@ -25,13 +25,27 @@ Checked:
     client's own floor; a closing chord is refused by the gateway and never
     reaches the client;
   - Esc twice (the client's StopCurrentRun): the rest of that turn is
-    refused without asking.
+    refused without asking;
+  - screen_do: raise + type + enter + capture is ONE question at the client
+    (the whole list in it), types into the window it raised, and sends the
+    model one picture, of that window; a click through the cropped picture
+    lands on the right screen pixel;
+  - a 1-pixel nudge of the real pointer does not pause the agent, a
+    40-pixel move does;
+  - a screen_capture in the same reply as an action that did not run is
+    skipped and says so; in the next reply it is taken;
+  - capture_after returns the picture in the action's own result;
+  - look only: screen_wait asks and waits at the client, sends nothing;
+  - the mouse-and-keyboard switch turned off while an approved batch runs:
+    the step after it is not done; the client closed while a batch waits
+    for the screen: it closes in under 1.5 s and the next step is not done.
 
 usage: computer_client_e2e.py <pasclaw-binary> <client-binary>
 """
 import base64
 import http.server
 import json
+import re
 import os
 import shutil
 import socket
@@ -104,7 +118,8 @@ def reply(handler, msg, finish):
 
 class Main(http.server.BaseHTTPRequestHandler):
     """A user message "SCRIPT <json list of [tool, args]>" makes those calls,
-    one a request; then it answers with every result, joined by " || "."""
+    one a request (["MULTI", [[tool, args], ...]] makes several in one); then
+    it answers with every result, joined by " || "."""
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
@@ -120,11 +135,17 @@ class Main(http.server.BaseHTTPRequestHandler):
         # the gateway may add to the message after the script: read the list only
         script = json.JSONDecoder().raw_decode(word[len("SCRIPT"):].strip())[0] \
             if word.startswith("SCRIPT") else []
-        if len(results) < len(script):
-            name, args = script[len(results)]
-            call = {"id": "t%d" % len(results), "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(args)}}
-            return reply(self, {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls")
+        # ["MULTI", [[tool, args], ...]] is several calls in ONE reply
+        done = len(results)
+        for name, args in script:
+            calls = args if name == "MULTI" else [[name, args]]
+            if done >= len(calls):
+                done -= len(calls)
+                continue
+            tcs = [{"id": "t%d-%d" % (len(results), k), "type": "function",
+                    "function": {"name": n, "arguments": json.dumps(a)}}
+                   for k, (n, a) in enumerate(calls)]
+            return reply(self, {"role": "assistant", "content": None, "tool_calls": tcs}, "tool_calls")
         return reply(self, {"role": "assistant", "content": "final: " + " || ".join(results)}, "stop")
 
     def log_message(self, *a):
@@ -235,6 +256,13 @@ def last_image_sent():
     return None
 
 
+def images_sent():
+    """How many pictures the newest request to the model carried."""
+    with LOCK:
+        body = MAIN_REQS[-1] if MAIN_REQS else {}
+    return json.dumps(body).count("data:image/png;base64,")
+
+
 def xdo(env, *args):
     return subprocess.run(["xdotool"] + list(args), env=env, capture_output=True, text=True).stdout
 
@@ -327,12 +355,12 @@ def main():
 
         # 2. the client offers look and act
         c = Client(cbin, gport, "kims-pc", "act", home, cenv)
-        if not wait_for(lambda: len(screen_tools(gport)) == 7, 10):
-            fail("a client offering act did not bring seven tools: %r" % screen_tools(gport), c.out())
+        if not wait_for(lambda: len(screen_tools(gport)) == 10, 10):
+            fail("a client offering act did not bring ten tools: %r" % screen_tools(gport), c.out())
         tools = json.loads(get(gport, "/v1/tools"))
         if 'kims-pc' not in json.dumps(tools):
             fail("the tools' descriptions do not name the client's computer")
-        ok("seven tools while the client offers look and act, described as \"kims-pc\"")
+        ok("ten tools while the client offers look and act, described as \"kims-pc\"")
 
         # 3. a screenshot of the client's screen, asked there, scaled, to the model
         r = script(gport, [["screen_capture", {}]])
@@ -426,19 +454,197 @@ def main():
                  % (c.asks()[n_asks:], r[:300]))
         ok("allow for this chat: two captures, one question")
 
-        # 9. gone, then look only
+        # 8a. a batch: ONE question for the whole list, one picture, of one window
+        c.answer = "once"
+        r = script(gport, [["screen_windows", {}]])
+        m = re.search(r'id (\d+) [^\n]*?\\?"cu-target\\?"', r)
+        if not m:
+            fail("the window list does not name cu-target with an id: " + r[:600])
+        wid = m.group(1)
+        time.sleep(0.4)
+        n_asks = len(c.asks())
+        n_imgs = images_sent()
+        r = script(gport, [["screen_do", {"actions": [
+            {"do": "raise", "window": wid},
+            {"do": "type", "text": "typed by one batch"},
+            {"do": "key", "keys": "enter"},
+            {"do": "capture", "window": wid}]}]])
+        new = c.asks()[n_asks:]
+        if len(new) != 1:
+            fail("a batch asked %d times, not once: %r / %s" % (len(new), new, r[:600]), c.out())
+        q = new[0]
+        for part in ("do these 4 steps", "1) bring window " + wid, "2) type \"typed by one batch\"",
+                     "3) press enter", "4) take a screenshot of window " + wid):
+            if part not in q:
+                fail("the batch's question does not show %r: %s" % (part, q))
+        if "All 4 steps done" not in r:
+            fail("the batch did not run to its end: " + r[:900], c.out())
+        if "The foreground window is " + wid not in r:
+            fail("the batch's result does not name the foreground window: " + r[:900])
+        if not wait_for(lambda: "typed by one batch" in open(out_txt).read(), 5):
+            fail("the batch's typing did not reach the xterm it raised: %r" % open(out_txt).read(), c.out())
+        if r.count("Saved: ") != 1:
+            fail("a batch returned %d pictures, not one: %s" % (r.count("Saved: "), r[:900]))
+        img = last_image_sent()
+        if img is None or png_size(img) != (tg["WIDTH"], tg["HEIGHT"]):
+            fail("the batch's picture is not the window's %dx%d: %r"
+                 % (tg["WIDTH"], tg["HEIGHT"], png_size(img) if img else None))
+        want = "the region %dx%d at (%d, %d)" % (tg["WIDTH"], tg["HEIGHT"], tg["X"], tg["Y"])
+        if want not in r or "screen pixel (%d + ix, %d + iy)" % (tg["X"], tg["Y"]) not in r:
+            fail("the cropped picture's result does not state its mapping (%s): %s" % (want, r[:900]))
+        ok("screen_do: raise + type + enter + capture asked ONCE at the client, typed into the "
+           "window it raised, and sent one %dx%d picture of that window" % (tg["WIDTH"], tg["HEIGHT"]))
+
+        # 8b. a click through the window's picture lands on the right screen pixel;
+        #     a 1-pixel nudge of the pointer does not pause the agent, 40 pixels do
+        time.sleep(0.4)
+        r = script(gport, [["screen_click", {"x": 30, "y": 20}]])
+        loc = xdo(xenv, "getmouselocation", "--shell")
+        px = int([l for l in loc.splitlines() if l.startswith("X=")][0][2:])
+        py = int([l for l in loc.splitlines() if l.startswith("Y=")][0][2:])
+        if (px, py) != (tg["X"] + 30, tg["Y"] + 20):
+            fail("a click at (30, 20) of the window's picture landed at (%d, %d), not (%d, %d): %s"
+                 % (px, py, tg["X"] + 30, tg["Y"] + 20, r[:500]), c.out())
+        xdo(xenv, "mousemove_relative", "--", "1", "0")
+        r = script(gport, [["screen_move", {"x": 40, "y": 20}]])
+        if "Pointer moved" not in r:
+            fail("a 1-pixel nudge paused the agent: " + r[:500], c.out())
+        xdo(xenv, "mousemove_relative", "--", "40", "0")
+        r = script(gport, [["screen_move", {"x": 50, "y": 20}]])
+        if "the person took over" not in r:
+            fail("a 40-pixel move did not pause the agent: " + r[:500], c.out())
+        time.sleep(0.5)
+        ok("a click through the cropped picture landed at (%d, %d); a 1-pixel nudge did not pause "
+           "the agent, a 40-pixel move did" % (px, py))
+
+        # 8c. a screenshot asked for in the same reply as an action that did not
+        #     run is not taken; one asked for in the next reply is
+        n_imgs = images_sent()
+        r = script(gport, [["MULTI", [["screen_key", {"keys": "ctrl+w"}], ["screen_capture", {}]]],
+                           ["screen_capture", {}]])
+        parts = r.split(" || ")
+        if len(parts) != 3 or "Refused: ctrl+w" not in parts[0]:
+            fail("expected three results, the first a refusal: " + r[:900])
+        if "Skipped: no screenshot was taken" not in parts[1] or "screen_key" not in parts[1]:
+            fail("the capture after a refused action was not skipped: " + parts[1][:600])
+        if "Saved: " in parts[1]:
+            fail("the skipped capture carries a picture: " + parts[1][:600])
+        if "Screenshot of the whole screen" not in parts[2]:
+            fail("the capture of the next reply was not taken: " + parts[2][:600])
+        r = script(gport, [["MULTI", [["screen_move", {"x": 60, "y": 60}], ["screen_capture", {}]]]])
+        parts = r.split(" || ")
+        if len(parts) != 2 or "Pointer moved" not in parts[0] or "Screenshot of the whole screen" not in parts[1]:
+            fail("a capture after an action that DID run was not taken: " + r[:900], c.out())
+        ok("a screen_capture in the same reply as a refused action is skipped (and says so); "
+           "after one that ran, or in the next reply, it is taken")
+
+        # 8d. capture_after: the picture in the action's own result -- or none
+        r = script(gport, [["screen_move", {"x": 70, "y": 70}],
+                           ["screen_key", {"keys": "shift+f24", "capture_after": True}]])
+        last = r.split(" || ")[-1]
+        if "Pressed shift+f24" not in last or last.count("Saved: ") != 1:
+            fail("capture_after did not return the action and one picture: " + last[:700], c.out())
+        ok("capture_after: the key press and its screenshot in one result")
+
+        # 8e. the offer taken away while an approved batch runs: the mouse-and-
+        #     keyboard switch turned off mid-batch stops it before its next step
+        c.answer = "once"
+        time.sleep(0.5)
+        n_asks = len(c.asks())
+
+        def after_answer(cl, what, delay=1.0):
+            done0 = sum(1 for l in cl.out().splitlines() if l == "ASKDONE")
+
+            def go():
+                if wait_for(lambda: sum(1 for l in cl.out().splitlines() if l == "ASKDONE") > done0, 15):
+                    time.sleep(delay)
+                    what()
+            threading.Thread(target=go, daemon=True).start()
+
+        after_answer(c, lambda: c.send("look"))
+        r = script(gport, [["screen_do", {"actions": [
+            {"do": "type", "text": "before the switch\n", "window": wid},
+            {"do": "wait_ms", "ms": 2000}, {"do": "wait_ms", "ms": 2000},
+            {"do": "type", "text": "AFTER THE SWITCH\n"}]}]])
+        if "no longer offered" not in r and "went away" not in r:
+            fail("switching control off mid-batch did not stop it: " + r[:900], c.out())
+        # the gateway hears at once that the offer went; what counts is what the
+        # client does afterwards, so give the batch's two pauses time to pass
+        time.sleep(5.0)
+        typed = open(out_txt).read() if os.path.exists(out_txt) else ""
+        if "before the switch" not in typed:
+            fail("the batch's first step did not type before the switch: %r" % typed, c.out())
+        if "AFTER THE SWITCH" in typed:
+            fail("the batch went on typing after control was switched off: %r" % typed)
+        look = ["screen_capture", "screen_read", "screen_wait", "screen_windows"]
+        if not wait_for(lambda: screen_tools(gport) == look, 10):
+            fail("after the switch the offer is not look only: %r" % screen_tools(gport), c.out())
+        ok("control switched off mid-batch: the step after it was not done, and the offer is look only")
+
+        # 8f. Studio closing while an approved batch waits for the screen: the
+        #     wait ends at once, not at its limit, and the step after it is not done
+        c3 = Client(cbin, gport, "kims-other-pc", "act", home, cenv)
+        if not wait_for(lambda: "screen_do" in screen_tools(gport), 10):
+            fail("a second client offering act did not bring screen_do back: %r" % screen_tools(gport), c3.out())
+        c3.answer = "once"
+        script(gport, [["screen_capture", {}]])     # a first look, and its quiet period
+        time.sleep(0.8)
+        t_close = [0.0]
+
+        def close_now():
+            t_close[0] = time.time()
+            c3.p.stdin.close()
+        after_answer(c3, close_now)
+        t0 = time.time()
+        r = script(gport, [["screen_do", {"actions": [
+            {"do": "wait_idle", "until": "change", "timeout_ms": 40000},
+            {"do": "type", "text": "AFTER THE CLOSE\n"}]}]])
+        took = time.time() - t0
+        if not wait_for(lambda: "CLOSED" in c3.out(), 5):
+            fail("the client did not finish closing: " + r[:400], c3.out())
+        if took > 15 or t_close[0] == 0:
+            fail("closing during a 40 s wait took %.1f s to end the call: %s" % (took, r[:400]), c3.out())
+        c3.p.wait(10)
+        closed_in = time.time() - t_close[0]
+        if closed_in > 1.5:
+            fail("the client took %.1f s to close during a wait" % closed_in, c3.out())
+        if "no longer offered" not in r and "went away" not in r:
+            fail("the batch's result does not say the computer went: " + r[:600])
+        if "AFTER THE CLOSE" in open(out_txt).read():
+            fail("the batch went on typing after the client closed: %r" % open(out_txt).read())
+        ok("closing the client during a batch's 40 s wait ended it in %.1f s; the step after it was not done"
+           % closed_in)
         c.close()
+
+        # 9. gone, then look only
         if not wait_for(lambda: screen_tools(gport) == [], 10):
             fail("the tools stayed after the client went: %r" % screen_tools(gport))
         ok("the client gone: no screen_* tool")
         c2 = Client(cbin, gport, "viewer", "look", home, cenv)
-        if not wait_for(lambda: screen_tools(gport) == ["screen_capture", "screen_windows"], 10):
-            fail("look only did not offer exactly the two that look: %r" % screen_tools(gport), c2.out())
+        look = ["screen_capture", "screen_read", "screen_wait", "screen_windows"]
+        if not wait_for(lambda: screen_tools(gport) == look, 10):
+            fail("look only did not offer exactly the four that look: %r" % screen_tools(gport), c2.out())
         r = script(gport, [["screen_windows", {}]])
         if "cu-target" not in r:
             fail("look only: the window list is not the client's: " + r[:400])
+        # waiting is looking: asked there, done there, no picture sent
+        n_asks = len(c2.asks())
+        r = script(gport, [["screen_wait", {"stable_ms": 300, "timeout_ms": 6000}]])
+        if "did not change at all" not in r and "stopped changing" not in r:
+            fail("look only: screen_wait did not wait for a still screen: " + r[:500], c2.out())
+        new = c2.asks()[n_asks:]
+        if len(new) != 1 or "until it stops changing" not in new[0] or "Nothing of it is sent" not in new[0]:
+            fail("look only: the wait's question: %r" % new)
+        # a wait with a picture is a batch of two steps that only look: allowed at "look"
+        r = script(gport, [["screen_wait", {"stable_ms": 300, "timeout_ms": 6000, "capture_after": True}]])
+        if "Screenshot of the whole screen" not in r:
+            fail("look only: a wait with capture_after was not done: " + r[:600], c2.out())
+        r = script(gport, [["screen_read", {}]])
+        if "not supported here" not in r:
+            fail("look only: screen_read on Linux should say it is not supported: " + r[:400])
         c2.close()
-        ok("look only: screen_capture and screen_windows, and the list is the client's")
+        ok("look only: the four tools that look; screen_wait asks and waits at the client; "
+           "screen_read says it is not supported on this platform")
     finally:
         cleanup()
         srv.shutdown()

@@ -5,7 +5,7 @@
 const
   SS_SECTION_COUNT = 13;
   SS_GROUP_COUNT = 49;
-  SS_FIELD_COUNT = 198;
+  SS_FIELD_COUNT = 200;
   SS_OPT_COUNT = 84;
 
   SS_SECTIONS: array[0..SS_SECTION_COUNT - 1] of TSsSectionDef = (
@@ -948,10 +948,24 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 24; Path: 'computer_use.takeover_px'; Kind: sfNum;
+     Caption: 'Mouse movement that pauses the agent';
+     Desc: 'How far the pointer has to move from where the agent left it before that counts as you taking over. A mouse on a desk trembles by a pixel or two; 0 makes any movement count.';
+     Def: '16'; MinV: '0'; MaxV: '200'; Units: 'px'; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 24; Path: 'computer_use.max_image_edge'; Kind: sfNum;
      Caption: 'Screenshot size';
      Desc: 'Longest side a screenshot is scaled down to before it is sent. 0 sends it full size.';
      Def: '1568'; MinV: '0'; MaxV: ''; Units: 'px'; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 24; Path: 'computer_use.keep_images'; Kind: sfNum;
+     Caption: 'Screenshots kept in the conversation';
+     Desc: 'How many of the most recent screenshots are sent with each request. Older ones are replaced by a line of text.';
+     Def: '2'; MinV: '1'; MaxV: '8'; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
@@ -1604,24 +1618,24 @@ const
     (Field: 108; Value: 'important'; Caption: 'Important: only what the rules below ask about'),
     (Field: 108; Value: 'always'; Caption: 'Always: every action that changes something'),
     (Field: 108; Value: 'never'; Caption: 'Never: do not ask (for unattended use)'),
-    (Field: 117; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
-    (Field: 117; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
-    (Field: 117; Value: 'brave'; Caption: 'Brave'),
-    (Field: 117; Value: 'tavily'; Caption: 'Tavily'),
-    (Field: 117; Value: 'searxng'; Caption: 'SearXNG'),
-    (Field: 117; Value: 'perplexity'; Caption: 'Perplexity'),
-    (Field: 117; Value: 'gemini'; Caption: 'Gemini grounding'),
-    (Field: 140; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
-    (Field: 140; Value: 'local'; Caption: 'Local model only'),
-    (Field: 140; Value: 'llm'; Caption: 'The chat model'),
-    (Field: 140; Value: 'off'; Caption: 'Off'),
-    (Field: 152; Value: 'debug'; Caption: 'Debug'),
-    (Field: 152; Value: 'info'; Caption: 'Info'),
-    (Field: 152; Value: 'warn'; Caption: 'Warnings'),
-    (Field: 152; Value: 'error'; Caption: 'Errors'),
-    (Field: 152; Value: 'silent'; Caption: 'Silent'),
-    (Field: 156; Value: 'off'; Caption: 'Off: run their own loop'),
-    (Field: 156; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
-    (Field: 156; Value: 'on'; Caption: 'On: always'),
-    (Field: 174; Value: 'http/json'; Caption: 'http/json')
+    (Field: 119; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
+    (Field: 119; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
+    (Field: 119; Value: 'brave'; Caption: 'Brave'),
+    (Field: 119; Value: 'tavily'; Caption: 'Tavily'),
+    (Field: 119; Value: 'searxng'; Caption: 'SearXNG'),
+    (Field: 119; Value: 'perplexity'; Caption: 'Perplexity'),
+    (Field: 119; Value: 'gemini'; Caption: 'Gemini grounding'),
+    (Field: 142; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
+    (Field: 142; Value: 'local'; Caption: 'Local model only'),
+    (Field: 142; Value: 'llm'; Caption: 'The chat model'),
+    (Field: 142; Value: 'off'; Caption: 'Off'),
+    (Field: 154; Value: 'debug'; Caption: 'Debug'),
+    (Field: 154; Value: 'info'; Caption: 'Info'),
+    (Field: 154; Value: 'warn'; Caption: 'Warnings'),
+    (Field: 154; Value: 'error'; Caption: 'Errors'),
+    (Field: 154; Value: 'silent'; Caption: 'Silent'),
+    (Field: 158; Value: 'off'; Caption: 'Off: run their own loop'),
+    (Field: 158; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
+    (Field: 158; Value: 'on'; Caption: 'On: always'),
+    (Field: 176; Value: 'http/json'; Caption: 'http/json')
   );

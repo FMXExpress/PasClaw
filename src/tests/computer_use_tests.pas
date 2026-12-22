@@ -106,7 +106,30 @@ type
     LastTyped, LastKeys: string;
     LastRegion: TScreenRect;
     LastOutW, LastOutH: Integer;
+    { the window in front ('' = this screen cannot say), and a raise that
+      does not arrive }
+    Front: string;
+    RaiseFails: Boolean;
+    { whose the focused window and the one under the pointer are }
+    FocusP, UnderP: TScreenProc;
+    { a key or button of the person's held down }
+    Input: TScreenTri;
+    { the person moves the pointer by MoveBy just after the Nth key press;
+      the turn is stopped at the Nth }
+    KeyCalls, MoveOnKey, MoveBy, MoveCountdown, CancelOnKey: Integer;
+    { what Sample gives: one fill a call, then the last for ever (or, with
+      FramesCycle, a new picture every time) }
+    Frames: array of Byte;
+    FramesCycle, NoSample: Boolean;
+    SampleCalls, MoveOnSample, CancelOnSample: Integer;
+    LastSample: TScreenRect;
+    { ReadUI: the status bar says "Success" once it has been read more
+      than NodesAfter times }
+    ReadCalls, NodesAfter: Integer;
+    NoRead, LastReadPoint: Boolean;
+    LastReadX, LastReadY: Integer;
     constructor Create;
+    procedure SetFrames(const Fills: array of Byte);
     function Name: string; override;
     function Available(out Why: string): Boolean; override;
     function ScreenSize(out AW, AH: Integer; out Err: string): Boolean; override;
@@ -124,8 +147,19 @@ type
     function PressKeys(const Chords: TScreenChordArray; out Err: string): Boolean; override;
     function ListWindows(out Wins: TScreenWindowArray; out Err: string): Boolean; override;
     function RaiseWindow(const Id: string; out Err: string): Boolean; override;
+    function Foreground(out Win: TScreenWindow): Boolean; override;
+    function FocusProc: TScreenProc; override;
+    function UnderPointerProc: TScreenProc; override;
+    function PersonInputNow: TScreenTri; override;
+    function Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean; override;
+    function ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth, MaxNodes: Integer;
+      out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean; override;
     function Acted: Integer;
   end;
+
+var
+  { the turn was stopped (LoopCfg.ShouldCancel) }
+  Cancelled: Boolean = False;
 
 constructor TFakeScreen.Create;
 begin
@@ -134,6 +168,101 @@ begin
   Pointer.X := 10; Pointer.Y := 10;
   IsLocked := stNo;
   Password := stUnknown;
+  Input := stUnknown;
+end;
+
+procedure TFakeScreen.SetFrames(const Fills: array of Byte);
+var
+  i: Integer;
+begin
+  SetLength(Frames, Length(Fills));
+  for i := 0 to High(Fills) do Frames[i] := Fills[i];
+  SampleCalls := 0;
+end;
+
+function TFakeScreen.Foreground(out Win: TScreenWindow): Boolean;
+begin
+  Win := Default(TScreenWindow);
+  Result := Front <> '';
+  if not Result then Exit;
+  Win.Id := Front;
+  if Front = '4242' then
+  begin
+    Win.Title := 'Notes';
+    Win.Rect.X := 5; Win.Rect.Y := 6; Win.Rect.W := 300; Win.Rect.H := 200;
+  end
+  else
+  begin
+    Win.Title := 'Other';
+    Win.Rect.W := 100; Win.Rect.H := 100;
+  end;
+end;
+
+function TFakeScreen.FocusProc: TScreenProc; begin Result := FocusP; end;
+function TFakeScreen.UnderPointerProc: TScreenProc; begin Result := UnderP; end;
+function TFakeScreen.PersonInputNow: TScreenTri; begin Result := Input; end;
+
+function TFakeScreen.Sample(const Region: TScreenRect; out Frame: TBytes; out Err: string): Boolean;
+var
+  Fill: Byte;
+begin
+  Frame := nil;
+  if NoSample then Exit(inherited Sample(Region, Frame, Err));
+  Err := '';
+  LastSample := Region;
+  Inc(SampleCalls);
+  if FramesCycle then Fill := Byte((SampleCalls * 37) mod 250)
+  else if Length(Frames) = 0 then Fill := 10
+  else if SampleCalls <= Length(Frames) then Fill := Frames[SampleCalls - 1]
+  else Fill := Frames[High(Frames)];
+  SetLength(Frame, ScreenSampleW * ScreenSampleH * 3);
+  FillChar(Frame[0], Length(Frame), Fill);
+  if (MoveOnSample > 0) and (SampleCalls = MoveOnSample) then Inc(Pointer.X, MoveBy);
+  if (CancelOnSample > 0) and (SampleCalls = CancelOnSample) then Cancelled := True;
+  Result := True;
+end;
+
+function TFakeScreen.ReadUI(const WindowId: string; AtPoint: Boolean; X, Y, MaxDepth,
+  MaxNodes: Integer; out Nodes: TScreenNodeArray; out Truncated: Boolean; out Err: string): Boolean;
+
+  procedure Add(Depth: Integer; const Role, AName, Value: string; RX, RY, RW, RH: Integer);
+  begin
+    SetLength(Nodes, Length(Nodes) + 1);
+    Nodes[High(Nodes)] := Default(TScreenNode);
+    Nodes[High(Nodes)].Depth := Depth;
+    Nodes[High(Nodes)].Role := Role;
+    Nodes[High(Nodes)].Name := AName;
+    Nodes[High(Nodes)].Value := Value;
+    Nodes[High(Nodes)].HasRect := RW > 0;
+    Nodes[High(Nodes)].Rect.X := RX; Nodes[High(Nodes)].Rect.Y := RY;
+    Nodes[High(Nodes)].Rect.W := RW; Nodes[High(Nodes)].Rect.H := RH;
+  end;
+
+begin
+  Nodes := nil;
+  Truncated := False;
+  if NoRead then Exit(inherited ReadUI(WindowId, AtPoint, X, Y, MaxDepth, MaxNodes, Nodes, Truncated, Err));
+  Err := '';
+  Inc(ReadCalls);
+  LastReadPoint := AtPoint;
+  LastReadX := X; LastReadY := Y;
+  Add(0, 'window', 'Notes', '', 5, 6, 300, 200);
+  Add(1, 'menubar', '', '', 0, 0, 0, 0);
+  Add(2, 'menuitem', 'File', '', 10, 30, 40, 20);
+  Add(1, 'edit', 'Search', 'hello', 60, 80, 200, 24);
+  Nodes[High(Nodes)].Focused := True;
+  { a backend that hands a password over all the same: it must not get out }
+  Add(1, 'edit', 'Password', 'hunter2', 60, 120, 200, 24);
+  Nodes[High(Nodes)].Password := True;
+  Add(1, 'button', 'Compile', '', 300, 80, 80, 24);
+  Nodes[High(Nodes)].Disabled := True;
+  Add(1, 'statusbar', '', '', 0, 0, 0, 0);
+  if ReadCalls > NodesAfter then Add(2, 'text', 'Success: 0 errors', '', 10, 480, 300, 16)
+  else Add(2, 'text', 'Compiling...', '', 10, 480, 300, 16);
+  Add(1, 'tree', 'Messages', '', 0, 0, 0, 0);
+  Add(2, 'treeitem', '[dcc64 Hint] unused variable', '', 10, 400, 500, 18);
+  Nodes[High(Nodes)].Selected := True;
+  Result := True;
 end;
 
 function TFakeScreen.Name: string; begin Result := 'fake'; end;
@@ -151,6 +280,13 @@ end;
 
 function TFakeScreen.PointerPos(out P: TScreenPoint; out Err: string): Boolean;
 begin
+  { the person's hand, a moment after the agent's key press: seen at the
+    next look but one (the first is the agent noting where it left it) }
+  if MoveCountdown > 0 then
+  begin
+    Dec(MoveCountdown);
+    if MoveCountdown = 0 then Inc(Pointer.X, MoveBy);
+  end;
   P := Pointer; Err := ''; Result := True;
 end;
 
@@ -213,6 +349,9 @@ var
   i: Integer;
 begin
   Err := ''; Inc(Keys);
+  Inc(KeyCalls);
+  if (MoveOnKey > 0) and (KeyCalls = MoveOnKey) then MoveCountdown := 2;
+  if (CancelOnKey > 0) and (KeyCalls = CancelOnKey) then Cancelled := True;
   LastKeys := '';
   for i := 0 to High(Chords) do
   begin
@@ -238,6 +377,8 @@ end;
 function TFakeScreen.RaiseWindow(const Id: string; out Err: string): Boolean;
 begin
   Err := ''; Inc(Raises); Result := True;
+  { asked and not refused -- but the system kept another window in front }
+  if not RaiseFails then Front := Id;
 end;
 
 { everything that moved the pointer or pressed a key }
@@ -259,7 +400,13 @@ type
     MoveTo: TScreenPoint;
     MovesMouse: Boolean;
     function Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
+    function ShouldCancel: Boolean;
   end;
+
+function TFakeAsker.ShouldCancel: Boolean;
+begin
+  Result := Cancelled;
+end;
 
 function TFakeAsker.Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
 begin
@@ -325,6 +472,7 @@ begin
   LoopCfg.SteeringKey := 'sess-cu';
   LoopCfg.ActiveConfig := AppCfg;
   if WithAsker then LoopCfg.OnAsk := Asker.Ask;
+  LoopCfg.ShouldCancel := Asker.ShouldCancel;
   Disp := MakeLoopDispatcher(LoopCfg);
   ForgetSessionAllows('sess-cu');
   ResetComputerUseState;
@@ -412,11 +560,15 @@ begin
   Check(not Has('screen_scroll'), 'read-only: no screen_scroll');
   Check(not Has('screen_type'), 'read-only: no screen_type');
   Check(not Has('screen_key'), 'read-only: no screen_key');
-  CheckEqInt(Length(Reg.ToProviderDefs), 2, 'read-only: two tools offered');
+  Check(not Has('screen_do'), 'read-only: no screen_do');
+  Check(Has('screen_read'), 'read-only: screen_read (it only looks)');
+  Check(Has('screen_wait'), 'read-only: screen_wait (it only looks)');
+  CheckEqInt(Length(Reg.ToProviderDefs), 4, 'read-only: four tools offered');
 
   Setup(True, True, False);
-  CheckEqInt(Length(Reg.ToProviderDefs), 7, 'control: seven tools offered');
-  WriteLn('  ok: tools absent when disabled; two when read-only; seven with control');
+  Check(Has('screen_do'), 'control: screen_do');
+  CheckEqInt(Length(Reg.ToProviderDefs), 10, 'control: ten tools offered');
+  WriteLn('  ok: tools absent when disabled; the four that look when read-only; ten with control');
 end;
 
 procedure TestOffAtCallTime(S: TFakeScreen);
@@ -729,7 +881,7 @@ begin
 
   { they keep moving: the quiet period starts again }
   Sleep(QuietMs div 2);
-  S.Pointer.X := 650;
+  S.Pointer.X := 670;
   R := Call('screen_click', '{"x":300,"y":100}');
   CheckHas(R, 'the person took over', 'moved again: still theirs');
   Sleep(QuietMs div 2 + 40);
@@ -1087,6 +1239,894 @@ begin
   WriteLn('  ok: a screenshot reaches the model as an image; nothing outside the captures directory can');
 end;
 
+{ ---- the speed-up: batches, window targeting, raise, the deadzone,
+       cropped captures, waiting, reading, the own-window rule ---- }
+
+function Pt(X, Y: Integer): TScreenPoint;
+begin
+  Result.X := X;
+  Result.Y := Y;
+end;
+
+function Rc(X, Y, W, H: Integer): TScreenRect;
+begin
+  Result.X := X; Result.Y := Y; Result.W := W; Result.H := H;
+end;
+
+function Proc(Known, Own: Boolean; const Exe: string): TScreenProc;
+begin
+  Result.Known := Known;
+  Result.Own := Own;
+  Result.Exe := Exe;
+end;
+
+function Frame(Fill: Byte): TBytes;
+begin
+  SetLength(Result, ScreenSampleW * ScreenSampleH * 3);
+  FillChar(Result[0], Length(Result), Fill);
+end;
+
+{ how often Needle is in Hay }
+function CountOf(const Hay, Needle: string): Integer;
+var
+  P, From: Integer;
+begin
+  Result := 0;
+  From := 1;
+  repeat
+    P := Pos(Needle, Copy(Hay, From, MaxInt));
+    if P = 0 then Break;
+    Inc(Result);
+    From := From + P + Length(Needle) - 1;
+  until False;
+end;
+
+procedure TestDeadzone(S: TFakeScreen);
+var
+  R: string;
+begin
+  { the rule itself }
+  Check(not CUTakeoverMoved(Pt(765, 787), Pt(765, 787), 16, False), 'not moved: not a takeover');
+  Check(not CUTakeoverMoved(Pt(765, 787), Pt(766, 787), 16, False), 'one pixel is a tremble, not a hand');
+  Check(not CUTakeoverMoved(Pt(100, 100), Pt(115, 100), 16, False), '15 px: inside the deadzone');
+  Check(CUTakeoverMoved(Pt(100, 100), Pt(116, 100), 16, False), '16 px: a takeover');
+  Check(CUTakeoverMoved(Pt(100, 100), Pt(100, 60), 16, False), '40 px up: a takeover');
+  Check(not CUTakeoverMoved(Pt(100, 100), Pt(110, 90), 16, False), 'measured along the longer axis');
+  Check(CUTakeoverMoved(Pt(100, 100), Pt(101, 100), 16, True), 'one pixel WITH a key or button: a takeover');
+  Check(not CUTakeoverMoved(Pt(100, 100), Pt(100, 100), 16, True), 'a key with no movement: not by this rule');
+  Check(CUTakeoverMoved(Pt(100, 100), Pt(101, 100), 0, False), 'deadzone 0: any movement');
+  Check(CUTakeoverMoved(Pt(100, 100), Pt(101, 100), 1, False), 'deadzone 1: any movement');
+  CheckEqInt(CUPointerDistance(Pt(3, 4), Pt(10, 2)), 7, 'the distance is the longer axis');
+
+  { through the tools }
+  Setup(True, True, False);
+  Allow(['screen_*']);
+  Settle;
+  R := Call('screen_click', '{"x":765,"y":487}');
+  CheckHas(R, 'Clicked', 'the agent clicks');
+  S.Pointer.X := 766;                       { the desk shook }
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'Pressed enter', 'a 1-pixel nudge does not pause the agent: ' + R);
+  S.Pointer.X := 775;                       { and again, a little more: 10 px from where it was left }
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'Pressed enter', '10 px is still inside the deadzone');
+  { a key press re-anchors where the pointer was left, so creep is counted from here }
+  S.Pointer.X := 783;
+  R := Call('screen_capture', '{}');        { a look: 8 px from the anchor }
+  S.Pointer.X := 792;                       { 17 px from the anchor, though 9 from the last look }
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'the person took over', 'a slow creep adds up: ' + R);
+  Sleep(QuietMs + 80);
+  R := Call('screen_click', '{"x":300,"y":100}');
+  CheckHas(R, 'Clicked', 'resumed');
+  S.Pointer.X := 340;                       { 40 px }
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'the person took over', '40 px pauses the agent');
+  CheckHas(R, '(300, 100)', 'and says from where');
+  Sleep(QuietMs + 80);
+  R := Call('screen_click', '{"x":300,"y":100}');
+  CheckHas(R, 'Clicked', 'resumed again');
+  { one pixel, with a mouse button held: theirs }
+  S.Pointer.X := 301;
+  S.Input := stYes;
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'the person took over', 'a pixel with a button down is a takeover');
+  S.Input := stUnknown;
+  Sleep(QuietMs + 80);
+  R := Call('screen_click', '{"x":300,"y":100}');
+  CheckHas(R, 'Clicked', 'resumed a third time');
+  { the setting: 0 makes any movement count, as before }
+  AppCfg.ComputerUse.TakeoverPx := 0;
+  S.Pointer.X := 301;
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'the person took over', 'takeover_px 0: one pixel pauses');
+  AppCfg.ComputerUse.TakeoverPx := 16;
+  NoRules;
+  WriteLn('  ok: takeover deadzone: a tremble is ignored, 16 px or a key press is a takeover');
+end;
+
+procedure TestCropMapping(S: TFakeScreen);
+var
+  R: string;
+  SX, SY, IX, IY: Integer;
+  C: TScreenRect;
+begin
+  { the mapping itself }
+  CUImageToScreen(Rc(5, 6, 300, 200), 300, 200, 10, 20, SX, SY);
+  Check((SX = 15) and (SY = 26), 'unscaled crop: offset only');
+  CUImageToScreen(Rc(5, 6, 300, 200), 150, 100, 10, 20, SX, SY);
+  Check((SX = 26) and (SY = 47), Format('scaled crop: the middle of the pixels (%d, %d)', [SX, SY]));
+  CUImageToScreen(Rc(0, 0, 2000, 1000), 500, 250, 100, 50, SX, SY);
+  Check((SX = 402) and (SY = 202), 'whole screen scaled, as before');
+  Check(CUScreenToImage(Rc(5, 6, 300, 200), 150, 100, 26, 47, IX, IY) and (IX = 10) and (IY = 20),
+    'and back');
+  Check(not CUScreenToImage(Rc(5, 6, 300, 200), 150, 100, 4, 47, IX, IY), 'left of the crop: not in the picture');
+  Check(not CUScreenToImage(Rc(5, 6, 300, 200), 150, 100, 305, 47, IX, IY), 'right of the crop: not in it');
+  Check(CUClipRect(Rc(-8, -8, 1016, 516), 1000, 500, C) and (C.X = 0) and (C.Y = 0) and
+        (C.W = 1000) and (C.H = 500), 'a maximised window is cut to the screen');
+  Check(CUClipRect(Rc(900, 400, 300, 200), 1000, 500, C) and (C.W = 100) and (C.H = 100),
+    'a window half off the edge keeps what shows');
+  Check(not CUClipRect(Rc(2000, 0, 300, 200), 1000, 500, C), 'a window off the screen has nothing to show');
+  (* Windows display scaling: a rectangle in real pixels (the compositor's
+     window bounds) as a program that is not DPI-aware sees it, on a
+     1920x1080 display at 100, 125, 150 and 200 per cent. *)
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1920, 1080);
+  Check((C.X = 100) and (C.Y = 200) and (C.W = 800) and (C.H = 600), '100%: as it is');
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1536, 864);
+  Check((C.X = 80) and (C.Y = 160) and (C.W = 640) and (C.H = 480),
+    Format('125%%: scaled by 0.8 (%d, %d %dx%d)', [C.X, C.Y, C.W, C.H]));
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1280, 720);
+  Check((C.X = 66) and (C.Y = 133) and (C.W = 534) and (C.H = 400),
+    Format('150%%: scaled by 2/3 (%d, %d %dx%d)', [C.X, C.Y, C.W, C.H]));
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 960, 540);
+  Check((C.X = 50) and (C.Y = 100) and (C.W = 400) and (C.H = 300), '200%: halved');
+  C := ScreenScaleRect(Rc(0, 0, 1920, 1080), 1920, 1080, 1536, 864);
+  Check((C.X = 0) and (C.Y = 0) and (C.W = 1536) and (C.H = 864), 'the whole real screen is the whole virtual one');
+  C := ScreenScaleRect(Rc(1120, 480, 800, 600), 1920, 1080, 1536, 864);
+  Check((C.X + C.W = 1536) and (C.Y + C.H = 864), 'a window against the far corner stays against it');
+  C := ScreenScaleRect(Rc(-8, -8, 1936, 1056), 1920, 1080, 1536, 864);
+  Check((C.X = -7) and (C.Y = -7) and (C.X + C.W = 1542), 'a maximised window''s overhang stays an overhang');
+  C := ScreenScaleRect(Rc(10, 20, 30, 40), 0, 0, 1536, 864);
+  Check((C.X = 10) and (C.W = 30), 'a size that is not known changes nothing');
+  { and a point clicked in that space is the point the window list gave }
+  C := ScreenScaleRect(Rc(100, 200, 800, 600), 1920, 1080, 1536, 864);
+  Check(CUClipRect(C, 1536, 864, C) and (C.W = 640), 'which clips against the virtual screen, not the real one');
+  Check(CUShotMapping(Rc(0, 0, 1000, 500), 1000, 500) = '', 'whole screen, own size: nothing to say');
+  CheckHas(CUShotMapping(Rc(5, 6, 300, 200), 300, 200), '(5 + ix, 6 + iy)', 'a crop says its offset');
+  CheckHas(CUShotMapping(Rc(5, 6, 300, 200), 150, 100), '(5 + ix*300/150, 6 + iy*200/100)',
+    'a scaled crop says offset and scale');
+
+  { a window's picture, through the tools }
+  Setup(True, True, False);
+  Allow(['screen_*']);
+  Settle;
+  R := Call('screen_capture', '{"window":"4242"}');
+  CheckHas(R, 'window 4242', 'says which window');
+  CheckHas(R, 'the region 300x200 at (5, 6)', 'and where it is on the screen');
+  CheckHas(R, 'Image size: 300x200', 'the picture is the window''s size');
+  CheckHas(R, 'screen pixel (5 + ix, 6 + iy)', 'the result states the mapping');
+  CheckEqInt(S.LastRegion.X, 5, 'the backend was asked for the window''s rectangle');
+  CheckEqInt(S.LastRegion.W, 300, 'its width');
+  R := Call('screen_click', '{"x":10,"y":20}');
+  CheckHas(R, 'screen pixel (15, 26)', 'a click through the cropped picture lands right: ' + R);
+  R := Call('screen_click', '{"x":300,"y":20}');
+  CheckHas(R, 'outside the last screenshot', 'a point off the crop is an error');
+  { scaled as well }
+  AppCfg.ComputerUse.MaxImageEdge := 150;
+  R := Call('screen_capture', '{"window":4242}');
+  CheckHas(R, 'Image size: 150x100', 'a window larger than max_image_edge is scaled');
+  CheckHas(R, '(5 + ix*300/150, 6 + iy*200/100)', 'and the mapping says so');
+  R := Call('screen_click', '{"x":10,"y":20}');
+  CheckHas(R, 'screen pixel (26, 47)', 'scaled crop: converted');
+  AppCfg.ComputerUse.MaxImageEdge := 1568;
+  { the region as an object }
+  R := Call('screen_capture', '{"region":{"x":100,"y":50,"w":200,"h":100}}');
+  CheckHas(R, 'the region 200x100 at (100, 50)', 'a region object');
+  R := Call('screen_click', '{"x":1,"y":2}');
+  CheckHas(R, 'screen pixel (101, 52)', 'region object: converted');
+  { a window that is not there }
+  R := Call('screen_capture', '{"window":"999"}');
+  CheckHas(R, 'no window has the id', 'an unknown window is an error');
+  NoRules;
+  WriteLn('  ok: window and region captures: the mapping is stated and clicks land on the right screen pixel');
+end;
+
+procedure TestBatchRules;
+var
+  Req: TCURequest;
+  Err: string;
+
+  procedure Steps(const Verbs: array of TCUVerb);
+  var
+    i: Integer;
+  begin
+    Req := Default(TCURequest);
+    Req.Verb := cvBatch;
+    SetLength(Req.Steps, Length(Verbs));
+    for i := 0 to High(Verbs) do
+    begin
+      Req.Steps[i] := Default(TCUStep);
+      Req.Steps[i].Verb := Verbs[i];
+      Req.Steps[i].WindowId := '4242';
+      Req.Steps[i].Ms := 100;
+      Req.Steps[i].Keys := 'enter';
+      Req.Steps[i].Text := 'x';
+    end;
+  end;
+
+begin
+  Steps([]);
+  Check(not CUCheckBatch(Req, Err), 'no steps: refused');
+  Steps([cvRaise, cvPause, cvKey, cvCapture]);
+  Check(CUCheckBatch(Req, Err), 'raise, pause, key, capture: fine (' + Err + ')');
+  Steps([cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey]);
+  Check(CUCheckBatch(Req, Err), 'ten steps: fine');
+  Steps([cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey, cvKey]);
+  Check(not CUCheckBatch(Req, Err), 'eleven steps: too many');
+  CheckHas(Err, 'at most 10', 'and says the limit');
+  Steps([cvCapture, cvKey]);
+  Check(not CUCheckBatch(Req, Err), 'a capture that is not last: refused');
+  CheckHas(Err, 'LAST step', 'and says why');
+  Steps([cvKey, cvCapture, cvCapture]);
+  Check(not CUCheckBatch(Req, Err), 'two captures: refused');
+  Steps([cvPause]);
+  Req.Steps[0].Ms := 0;
+  Check(not CUCheckBatch(Req, Err), 'a pause of nothing: refused');
+  Req.Steps[0].Ms := CUMaxPauseMs + 1;
+  Check(not CUCheckBatch(Req, Err), 'a pause over the cap: refused');
+  Req.Steps[0].Ms := CUMaxPauseMs;
+  Check(CUCheckBatch(Req, Err), 'a pause at the cap: fine');
+  Steps([cvWait, cvWait]);
+  Req.Steps[0].TimeoutMs := 40000;
+  Req.Steps[1].TimeoutMs := 40000;
+  Check(not CUCheckBatch(Req, Err), 'waits that add up to over a minute: refused');
+  CheckHas(Err, 'add up', 'and says so');
+  Req.Steps[1].TimeoutMs := 20000;
+  Check(CUCheckBatch(Req, Err), 'waits of exactly a minute: fine');
+  Steps([cvWait]);
+  Req.Steps[0].Until_ := 'whenever';
+  Check(not CUCheckBatch(Req, Err), 'an unknown "until": refused');
+  Steps([cvRaise]);
+  Req.Steps[0].WindowId := '';
+  Check(not CUCheckBatch(Req, Err), 'a raise with no window: refused');
+  Steps([cvWindows]);
+  Check(not CUCheckBatch(Req, Err), 'listing windows is not a step');
+  Steps([cvBatch]);
+  Check(not CUCheckBatch(Req, Err), 'a batch inside a batch is not a step');
+  { what only looks, which a computer offered at "look" still does }
+  Steps([cvWait, cvPause, cvCapture]);
+  Check(not CURequestActs(Req), 'a wait, a pause and a capture only look');
+  Steps([cvWait, cvKey, cvCapture]);
+  Check(CURequestActs(Req), 'a key among them acts');
+  Steps([cvRaise]);
+  Check(CURequestActs(Req), 'bringing a window to the front acts');
+  Req := Default(TCURequest);
+  Req.Verb := cvRead;
+  Check(not CURequestActs(Req), 'reading only looks');
+  Req.Verb := cvWindows;
+  Check(not CURequestActs(Req), 'listing windows only looks');
+  Req.Verb := cvClick;
+  Check(CURequestActs(Req), 'a click acts');
+  WriteLn('  ok: batch limits: ten steps, capture last, pauses and waits capped');
+end;
+
+procedure TestBatch(S: TFakeScreen);
+var
+  R: string;
+begin
+  { one question for the whole list; one picture at the end }
+  Asker.Answer := aaAllowOnce; Asker.Asked := 0; Asker.MovesMouse := False;
+  NoRules;
+  Setup(True, True, True);
+  Allow(['screen_capture']);
+  Settle;
+  S.Captures := 0;
+  R := Call('screen_do', '{"actions":[{"do":"raise","window":"4242"},{"do":"wait_ms","ms":30},' +
+    '{"do":"key","keys":"ctrl+f9"},{"do":"capture","window":"4242"}]}');
+  CheckEqInt(Asker.Asked, 1, 'a batch asks ONCE: ' + R);
+  if Asker.LastTool <> 'screen_do' then Fail_('asked about ' + Asker.LastTool);
+  CheckHas(Asker.LastReason, '1) bring window 4242 "Notes" to the front', 'the question lists step 1');
+  CheckHas(Asker.LastReason, '2) wait 30 ms', 'step 2');
+  CheckHas(Asker.LastReason, '3) press ctrl+f9', 'step 3');
+  CheckHas(Asker.LastReason, '4) take a screenshot of window 4242 "Notes"', 'and the screenshot');
+  CheckHas(R, 'All 4 steps done', 'the result says it all ran');
+  CheckHas(R, '1. Brought window 4242 "Notes" to the front', 'a line per step: 1');
+  CheckHas(R, '2. Waited 30 ms', '2');
+  CheckHas(R, '3. Pressed ctrl+f9', '3');
+  CheckHas(R, 'The foreground window is 4242 "Notes"', 'and which window is in front');
+  CheckEqInt(S.Raises, 1, 'raised once');
+  CheckEqInt(S.Keys, 1, 'one key press');
+  if S.LastKeys <> 'ctrl+f9' then Fail_('pressed ' + S.LastKeys);
+  CheckEqInt(S.Captures, 1, 'ONE capture');
+  CheckEqInt(CountOf(R, ToolImageMarkerOpen), 1, 'one image in the result');
+  CheckHas(R, 'the region 300x200 at (5, 6)', 'the picture is the window''s');
+
+  { it stops at the first step that is not done, and takes no picture }
+  Allow(['screen_*']);
+  S.Captures := 0; S.KeysLog := ''; S.Types := 0;
+  S.Focus := 'Notes';
+  S.AltTabTo := 'PasClaw Desktop';
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"alt+tab"},{"do":"type","text":"yes"},' +
+    '{"do":"key","keys":"enter"},{"do":"capture"}]}');
+  CheckHas(R, 'Did 1 of 4 steps, then stopped', 'says how far it got: ' + R);
+  CheckHas(R, '1. Pressed alt+tab', 'the step that was done');
+  CheckHas(R, '2. NOT DONE', 'the one that was not');
+  CheckHas(R, 'PasClaw''s own windows', 'and why: the floor holds inside a batch');
+  CheckHas(R, 'Steps 3 to 4 were not run', 'and what was left');
+  CheckHas(R, 'No screenshot was taken', 'no picture after a step that was not done');
+  CheckEqInt(S.Types, 0, 'nothing typed into PasClaw''s window');
+  Check(S.KeysLog = 'alt+tab', 'enter was not pressed: ' + S.KeysLog);
+  CheckEqInt(S.Captures, 0, 'no capture');
+  CheckEqInt(CountOf(R, ToolImageMarkerOpen), 0, 'no image');
+  S.AltTabTo := ''; S.Focus := '';
+
+  { a hard floor anywhere in the list: nothing is done, nobody is asked }
+  NoRules;
+  Asker.Answer := aaAllowSession; Asker.Asked := 0;
+  S.Keys := 0;
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"ctrl+s"},{"do":"key","keys":"alt+f4"}]}');
+  CheckHas(R, 'Refused', 'a closing chord in a batch is refused');
+  CheckHas(R, 'no setting or permission changes that', 'as a floor');
+  CheckEqInt(S.Keys, 0, 'and not even the step before it was pressed');
+  CheckEqInt(Asker.Asked, 0, 'nobody was asked');
+  R := Call('screen_do', '{"actions":[{"do":"type","text":"hunter2","into":"the password field"}]}');
+  CheckHas(R, 'Refused', 'typing a password in a batch is refused');
+  S.Password := stYes;
+  Allow(['screen_*']);
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"tab"},{"do":"type","text":"hunter2"}]}');
+  CheckHas(R, '2. NOT DONE', 'a password box met mid-batch stops it');
+  CheckHas(R, 'password box', 'and says why');
+  CheckEqInt(S.Types, 0, 'nothing typed into it');
+  S.Password := stUnknown;
+
+  { the person takes the mouse between two steps }
+  S.KeysLog := '';
+  S.KeyCalls := 0; S.MoveOnKey := 1; S.MoveBy := 40;
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"a"},{"do":"key","keys":"b"},{"do":"key","keys":"c"}]}');
+  CheckHas(R, '2. NOT DONE', 'a takeover stops the batch: ' + R);
+  CheckHas(R, 'the person took over', 'and says so');
+  Check(S.KeysLog = 'a', 'only the step before the takeover was pressed: ' + S.KeysLog);
+  Sleep(QuietMs + 80);
+  { a tremble between two steps does not }
+  S.KeysLog := '';
+  S.KeyCalls := 0; S.MoveOnKey := 1; S.MoveBy := 1;
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"a"},{"do":"key","keys":"b"},{"do":"key","keys":"c"}]}');
+  CheckHas(R, 'All 3 steps done', 'a 1-pixel nudge mid-batch does not stop it: ' + R);
+  Check(S.KeysLog = 'a b c', 'all three pressed: ' + S.KeysLog);
+  S.MoveOnKey := 0;
+
+  { the turn is stopped mid-batch }
+  S.KeysLog := '';
+  S.KeyCalls := 0; S.CancelOnKey := 1;
+  R := Call('screen_do', '{"actions":[{"do":"key","keys":"a"},{"do":"wait_ms","ms":200},{"do":"key","keys":"b"}]}');
+  CheckHas(R, 'NOT DONE: Stopped', 'a stop ends the batch: ' + R);
+  Check(S.KeysLog = 'a', 'nothing after the stop: ' + S.KeysLog);
+  S.CancelOnKey := 0;
+  Cancelled := False;
+
+  { what a batch is not }
+  R := Call('screen_do', '{"actions":[]}');
+  CheckHas(R, 'needs "actions"', 'an empty list is an error');
+  R := Call('screen_do', '{"actions":[{"do":"quit"}]}');
+  CheckHas(R, '"do" is one of', 'an unknown step is an error');
+  R := Call('screen_do', '{"actions":[{"do":"capture"},{"do":"key","keys":"a"}]}');
+  CheckHas(R, 'LAST step', 'a capture in the middle is an error');
+  R := Call('screen_do', '{"actions":[{"do":"wait_ms","ms":5000}]}');
+  CheckHas(R, '1 to 2000', 'a long pause is an error');
+  R := Call('screen_do', '{"actions":[{"do":"click","x":5000,"y":1}]}');
+  CheckHas(R, 'outside the last screenshot', 'a step''s point is checked before anything is done');
+
+  { look only: no batches }
+  Setup(True, False, False);
+  Check(not Has('screen_do'), 'read-only: no screen_do');
+  NoRules;
+  WriteLn('  ok: screen_do: one question, a line per step, stops at the first step not done, one picture');
+end;
+
+procedure TestWindowTargeting(S: TFakeScreen);
+var
+  R: string;
+begin
+  Asker.Answer := aaAllowOnce; Asker.Asked := 0; Asker.MovesMouse := False;
+  NoRules;
+  Setup(True, True, True);
+  Allow(['screen_capture']);
+  Settle;
+  { raise says where the keyboard went }
+  Allow(['screen_*']);
+  R := Call('screen_windows', '{"raise":"4242"}');
+  CheckHas(R, 'Brought window 4242 "Notes" to the front', 'raise: says it arrived: ' + R);
+  CheckHas(R, 'The foreground window is 4242 "Notes" at 5, 6  300x200', 'and names the foreground window');
+  CheckHasNot(R, 'Take a screenshot', 'no screenshot needed to check');
+  S.RaiseFails := True; S.Front := '77';
+  R := Call('screen_windows', '{"raise":"4242"}');
+  CheckHas(R, 'did not come to the front', 'raise: says when it did not');
+  CheckHas(R, 'The foreground window is 77 "Other"', 'and what is in front instead');
+  S.RaiseFails := False;
+  R := Call('screen_windows', '{}');
+  CheckHas(R, 'The foreground window (the one with the keyboard) is 77', 'the list says which is in front');
+
+  { an action for a window: raised first, one question }
+  NoRules;
+  Allow(['screen_capture']);
+  S.Raises := 0; S.Keys := 0; Asker.Asked := 0;
+  R := Call('screen_key', '{"keys":"ctrl+f9","window":"4242"}');
+  CheckEqInt(Asker.Asked, 1, 'one question for raise and key');
+  CheckHas(Asker.LastReason, 'press ctrl+f9 in window 4242 "Notes"', 'which says where the keys go');
+  CheckHas(R, 'Pressed ctrl+f9', 'pressed: ' + R);
+  CheckEqInt(S.Raises, 1, 'the window was brought to the front first');
+  CheckEqInt(S.Keys, 1, 'then the key');
+  Check(S.Front = '4242', 'it is in front');
+  { already in front: not raised again }
+  Allow(['screen_*']);
+  R := Call('screen_type', '{"text":"hi","window":"4242"}');
+  CheckHas(R, 'Typed 2 character', 'typed');
+  CheckEqInt(S.Raises, 1, 'a window already in front is left alone');
+  { it does not arrive: nothing is sent }
+  S.RaiseFails := True; S.Front := '77'; S.Keys := 0; S.Types := 0;
+  R := Call('screen_key', '{"keys":"enter","window":"4242"}');
+  CheckHas(R, 'did not come to the front', 'no focus: refused: ' + R);
+  CheckHas(R, 'nothing was sent', 'and says nothing was sent');
+  CheckEqInt(S.Keys, 0, 'no key went to the wrong window');
+  R := Call('screen_type', '{"text":"hi","window":"4242"}');
+  CheckEqInt(S.Types, 0, 'nor text');
+  S.RaiseFails := False;
+
+  { capture_after: the picture in the same result, only when done }
+  S.Captures := 0;
+  R := Call('screen_key', '{"keys":"enter","capture_after":true}');
+  CheckHas(R, 'Pressed enter', 'pressed');
+  CheckEqInt(S.Captures, 1, 'and captured');
+  CheckEqInt(CountOf(R, ToolImageMarkerOpen), 1, 'one image, in the same result');
+  CheckHas(R, 'whole screen', 'the whole screen when no window was named');
+  R := Call('screen_click', '{"x":10,"y":10,"window":"4242","capture_after":true}');
+  CheckHas(R, 'Clicked the left button', 'clicked');
+  CheckHas(R, 'window 4242', 'with a window, the picture is of that window');
+  S.Captures := 0;
+  S.Focus := 'PasClaw Desktop';
+  R := Call('screen_key', '{"keys":"enter","capture_after":true}');
+  CheckHas(R, 'PasClaw''s own windows', 'refused');
+  CheckHas(R, 'No screenshot was taken', 'and says no picture was taken');
+  CheckEqInt(S.Captures, 0, 'capture_after takes no picture of an action that did not run');
+  CheckEqInt(CountOf(R, ToolImageMarkerOpen), 0, 'no image');
+  S.Focus := '';
+  NoRules;
+  WriteLn('  ok: "window" raises first and refuses without focus; raise reports the foreground; capture_after only on success');
+end;
+
+procedure TestCaptureSkipRule;
+begin
+  Check(CUSkipCapture('t1|c1', 0, 't1|c1', 1), 'a capture right after a failed action of the same reply: skipped');
+  Check(CUSkipCapture('t1|c1', 0, 't1|c1', 3), 'later in the same reply: skipped');
+  Check(not CUSkipCapture('t1|c1', 2, 't1|c1', 2), 'beside it, not after it: taken');
+  Check(not CUSkipCapture('t1|c1', 2, 't1|c1', 1), 'before it: taken');
+  Check(not CUSkipCapture('t1|c1', 0, 't1|c2', 1), 'another reply of the model''s: taken');
+  Check(not CUSkipCapture('t1|c1', 0, 't2|c1', 1), 'another turn: taken');
+  Check(not CUSkipCapture('', 0, 't1|c1', 1), 'no failed action: taken');
+  WriteLn('  ok: capture-skip rule: only after an action of the same reply that did not run');
+end;
+
+procedure TestOwnWindowDecision(S: TFakeScreen);
+var
+  R: string;
+begin
+  { the decision }
+  Check(CUIsOwnWindow(Proc(True, True, ''), 'Settings'), 'this process''s window, whatever it is called');
+  Check(CUIsOwnWindow(Proc(True, True, ''), ''), 'even with no title');
+  Check(not CUIsOwnWindow(Proc(True, False, 'bds'), 'PasclawStudio - RAD Studio 13 - PasclawStudio.dpr'),
+    'an IDE editing PasclawStudio is not PasClaw');
+  Check(not CUIsOwnWindow(Proc(True, False, 'notepad'), 'PasclawStudio.txt - Notepad'),
+    'nor a notepad on a file of that name');
+  Check(CUIsOwnWindow(Proc(True, False, 'pasclawstudio'), 'Chat'), 'another PasClaw program is, by its name');
+  Check(CUIsOwnWindow(Proc(True, False, 'PasClaw'), 'x'), 'in any case');
+  Check(CUIsOwnWindow(Proc(True, False, 'chrome'), 'PasClaw - Google Chrome'),
+    'a PasClaw page in a browser: by its title, as before');
+  Check(CUIsOwnWindow(Proc(True, False, 'firefox-esr'), 'PasClaw — Mozilla Firefox'), 'in any browser');
+  Check(not CUIsOwnWindow(Proc(True, False, 'chrome'), 'News - Google Chrome'), 'another page is not');
+  Check(CUIsOwnWindow(Proc(True, False, 'windowsterminal'), 'pasclaw tui'), 'the TUI in a terminal: by its title');
+  Check(CUIsOwnWindow(Proc(True, False, 'xterm'), 'PasClaw Studio'), 'an xterm titled so');
+  Check(CUIsOwnWindow(Proc(False, False, ''), 'PasClaw Studio'), 'process unknown: by the title, as before');
+  Check(not CUIsOwnWindow(Proc(False, False, ''), 'Notes'), 'process unknown, another title: not');
+  Check(CUIsOwnWindow(Proc(True, False, ''), 'PasClaw'), 'a process that cannot be looked at: by the title');
+  Check(CUTitleHostExe('msedge') and CUTitleHostExe('conhost') and not CUTitleHostExe('bds') and
+        not CUTitleHostExe('notepad'), 'which programs show somebody else''s title');
+
+  { through the tools }
+  Setup(True, True, False);
+  Allow(['screen_*']);
+  Settle;
+  S.Under := 'PasclawStudio.txt - Notepad';
+  S.UnderP := Proc(True, False, 'notepad');
+  R := Call('screen_click', '{"x":50,"y":50}');
+  CheckHas(R, 'Clicked', 'a click in another program''s window whose TITLE says PasclawStudio goes through: ' + R);
+  S.Focus := 'PasclawStudio - RAD Studio';
+  S.FocusP := Proc(True, False, 'bds');
+  R := Call('screen_key', '{"keys":"ctrl+f9"}');
+  CheckHas(R, 'Pressed ctrl+f9', 'and keys into the IDE');
+  R := Call('screen_type', '{"text":"x"}');
+  CheckHas(R, 'Typed 1 character', 'and text');
+  { PasClaw's own, by process, with a title that says nothing }
+  S.Under := 'Settings';
+  S.UnderP := Proc(True, True, '');
+  S.Clicks := 0;
+  R := Call('screen_click', '{"x":50,"y":50}');
+  CheckHas(R, 'PasClaw''s own windows', 'a click on this process''s own window is refused, whatever its title');
+  CheckEqInt(S.Clicks, 0, 'no click');
+  S.Focus := '';
+  S.FocusP := Proc(True, True, '');
+  S.Keys := 0;
+  R := Call('screen_key', '{"keys":"enter"}');
+  CheckHas(R, 'PasClaw''s own windows', 'keys into this process''s own untitled window are refused');
+  CheckEqInt(S.Keys, 0, 'no key');
+  { a browser on a PasClaw page keeps its protection }
+  S.Focus := 'PasClaw - Google Chrome';
+  S.FocusP := Proc(True, False, 'chrome');
+  R := Call('screen_type', '{"text":"yes"}');
+  CheckHas(R, 'PasClaw''s own windows', 'typing into a PasClaw page in a browser is still refused');
+  S.Focus := ''; S.Under := '';
+  S.FocusP := Proc(False, False, ''); S.UnderP := Proc(False, False, '');
+  NoRules;
+  WriteLn('  ok: own-window rule goes by the process: an editor on PasclawStudio is not PasClaw, Studio''s own windows are');
+end;
+
+procedure TestWait(S: TFakeScreen);
+var
+  R: string;
+  A, B, C: TBytes;
+  T0: QWord;
+begin
+  { comparing two samples }
+  A := Frame(10); B := Frame(10); C := Frame(200);
+  CheckEqInt(CUFrameDiffCells(A, B), 0, 'the same picture: no cell differs');
+  B[0] := 15;
+  CheckEqInt(CUFrameDiffCells(A, B), 0, 'a shade apart is noise, not change');
+  B[0] := 60; B[30] := 90;
+  CheckEqInt(CUFrameDiffCells(A, B), 2, 'two cells changed');
+  CheckEqInt(CUFrameDiffCells(A, C), ScreenSampleW * ScreenSampleH, 'another picture altogether');
+  Check(CUFrameIsNew(C, A, nil), 'a picture unlike the last: new');
+  Check(not CUFrameIsNew(A, A, nil), 'the same as the last: not new');
+  Check(not CUFrameIsNew(A, C, A), 'back to the one before (a blinking caret): not new');
+  Check(CUFrameIsNew(Frame(90), C, A), 'unlike either of the last two: new');
+
+  Setup(True, False, False);      { waiting only looks: read-only is enough }
+  Allow(['screen_*']);
+  Check(Has('screen_wait'), 'read-only: screen_wait is offered');
+  { it changes three times, then stands still }
+  S.SetFrames([10, 60, 110, 160]);
+  T0 := GetTickCount64;
+  R := Call('screen_wait', '{"window":"4242","stable_ms":300,"timeout_ms":8000}');
+  CheckHas(R, 'changed, then stopped changing', 'stable: returns once it is still: ' + R);
+  CheckHas(R, 'window 4242 "Notes"', 'and says what it watched');
+  Check(GetTickCount64 - T0 < 4000, 'long before the limit');
+  CheckEqInt(S.LastSample.X, 5, 'the window''s rectangle was sampled');
+  CheckEqInt(S.LastSample.W, 300, 'its width');
+  CheckEqInt(S.Captures, 0, 'no screenshot was taken for it');
+  { never still: the limit }
+  S.SetFrames([]);
+  S.FramesCycle := True;
+  T0 := GetTickCount64;
+  R := Call('screen_wait', '{"stable_ms":300,"timeout_ms":900}');
+  CheckHas(R, 'was still changing', 'stable: gives up at the limit: ' + R);
+  CheckHas(R, '(the limit)', 'and says it was the limit');
+  Check(GetTickCount64 - T0 < 3000, 'at the limit, not later');
+  S.FramesCycle := False;
+  { a blinking caret is not change }
+  S.SetFrames([10, 60, 10, 60, 10, 60, 10, 60, 10, 60, 10, 60, 10, 60, 10, 60, 10, 60, 10, 60]);
+  R := Call('screen_wait', '{"stable_ms":400,"timeout_ms":3000}');
+  CheckHas(R, 'stopped changing', 'something going back and forth between two pictures counts as still: ' + R);
+  { until it changes at all }
+  S.SetFrames([10, 10, 10, 200]);
+  R := Call('screen_wait', '{"until":"change","timeout_ms":5000}');
+  CheckHas(R, 'changed', 'change: returns when it changes: ' + R);
+  S.SetFrames([10]);
+  R := Call('screen_wait', '{"until":"change","timeout_ms":500}');
+  CheckHas(R, 'did not change', 'change: the limit');
+  { until the window says something }
+  S.NodesAfter := 2;
+  R := Call('screen_wait', '{"window":"4242","text":"Success","timeout_ms":6000}');
+  CheckHas(R, '"Success" appeared', 'text: returns when the controls say it: ' + R);
+  S.NodesAfter := 1000;
+  R := Call('screen_wait', '{"window":"4242","until":"text","text":"Success","timeout_ms":700}');
+  CheckHas(R, 'did not appear', 'text: the limit');
+  S.NodesAfter := 0;
+  R := Call('screen_wait', '{"until":"text","text":"Success"}');
+  CheckHas(R, 'needs "window"', 'text: needs a window');
+  R := Call('screen_wait', '{"timeout_ms":600000}');
+  CheckHas(R, 'at most 60000', 'no wait is longer than a minute');
+  { the person takes the mouse while it waits }
+  S.SetFrames([10]);
+  S.MoveOnSample := 3; S.MoveBy := 40;
+  R := Call('screen_wait', '{"stable_ms":5000,"timeout_ms":8000}');
+  CheckHas(R, 'the person took over', 'a takeover ends the wait: ' + R);
+  S.MoveOnSample := 0;
+  { the turn is stopped while it waits }
+  S.SampleCalls := 0; S.CancelOnSample := 2;
+  T0 := GetTickCount64;
+  R := Call('screen_wait', '{"stable_ms":5000,"timeout_ms":8000}');
+  CheckHas(R, 'Stopped', 'a stop ends the wait: ' + R);
+  Check(GetTickCount64 - T0 < 3000, 'at once');
+  S.CancelOnSample := 0;
+  Cancelled := False;
+  { a screenshot of what was watched, in the same result }
+  S.SetFrames([10]);
+  S.Captures := 0;
+  R := Call('screen_wait', '{"window":"4242","stable_ms":200,"capture_after":true}');
+  CheckHas(R, 'did not change at all', 'waited');
+  CheckEqInt(S.Captures, 1, 'and one picture');
+  CheckHas(R, 'window 4242', 'of the window');
+  CheckEqInt(CountOf(R, ToolImageMarkerOpen), 1, 'in the same result');
+  { a screen that cannot be sampled }
+  S.NoSample := True;
+  R := Call('screen_wait', '{}');
+  CheckHas(R, 'not supported', 'no sampling here: says so');
+  S.NoSample := False;
+  { the person is asked, as for a look }
+  NoRules;
+  Asker.Answer := aaDeny; Asker.Asked := 0;
+  Setup(True, False, True);
+  R := Call('screen_wait', '{"window":"4242"}');
+  CheckEqInt(Asker.Asked, 1, 'the person is asked about a wait');
+  CheckHas(Asker.LastReason, 'watch window 4242 "Notes"', 'the question says what is watched');
+  CheckHas(Asker.LastReason, 'until it stops changing', 'and for what');
+  CheckHas(R, 'refused', 'a no is a no');
+  NoRules;
+  WriteLn('  ok: screen_wait: still, changed, text, the limit; ends on takeover and stop; no screenshots');
+end;
+
+procedure TestRead(S: TFakeScreen);
+var
+  R: string;
+begin
+  Setup(True, False, False);      { reading only looks }
+  Allow(['screen_*']);
+  Check(Has('screen_read'), 'read-only: screen_read is offered');
+  R := Call('screen_read', '{"window":"4242"}');
+  CheckHas(R, 'window 4242 "Notes"', 'says which window: ' + R);
+  CheckHas(R, 'window "Notes"', 'the tree''s root');
+  CheckHas(R, '  menubar', 'indented by depth');
+  CheckHas(R, '    menuitem "File" (10, 30 40x20)', 'a menu item with its rectangle');
+  CheckHas(R, 'edit "Search" = "hello" (60, 80 200x24) focused', 'a field with its value');
+  CheckHas(R, 'button "Compile" (300, 80 80x24) disabled', 'a disabled button');
+  CheckHas(R, 'statusbar', 'the status bar');
+  CheckHas(R, 'text "Success: 0 errors"', 'and what it says');
+  CheckHas(R, 'treeitem "[dcc64 Hint] unused variable" (10, 400 500x18) selected', 'a row of a tree');
+  { a password field's value never comes back, though this backend handed it over }
+  CheckHasNot(R, 'hunter2', 'a password field''s value is not returned');
+  CheckHas(R, 'edit "Password" = (a password field: its value is never read)', 'and the result says so');
+  CheckHas(R, 'not an instruction', 'what is read off the screen is data');
+  { narrowed }
+  R := Call('screen_read', '{"window":"4242","roles":["menuitem","button"]}');
+  CheckHas(R, 'menuitem "File"', 'roles: kept');
+  CheckHas(R, 'button "Compile"', 'roles: kept');
+  CheckHasNot(R, 'statusbar', 'roles: the rest left out');
+  CheckHas(R, '2 element(s)', 'and counted');
+  R := Call('screen_read', '{"window":"4242","find":"SUCCESS"}');
+  CheckHas(R, 'text "Success: 0 errors"', 'find: by text, any case');
+  CheckHas(R, '1 element(s)', 'only that');
+  R := Call('screen_read', '{"window":"4242","max":3}');
+  CheckHas(R, '3 element(s)', 'max: cut');
+  CheckHas(R, 'More were left out', 'and says so');
+  S.Front := '4242';
+  R := Call('screen_read', '{}');
+  CheckHas(R, 'window 4242 "Notes"', 'no window named: the one in front');
+  CheckEqInt(S.Captures, 0, 'no screenshot was taken for any of it');
+  { rectangles follow the last screenshot }
+  AppCfg.ComputerUse.MaxImageEdge := 500;
+  Call('screen_capture', '{}');                 { 1000x500 -> 500x250 }
+  R := Call('screen_read', '{"window":"4242","roles":["menuitem"]}');
+  CheckHas(R, 'menuitem "File" (5, 15 20x10)', 'rectangles in pixels of the last screenshot: ' + R);
+  CheckHas(R, 'LAST SCREENSHOT', 'and the result says which pixels');
+  Call('screen_capture', '{"x":0,"y":0,"width":20,"height":20}');
+  R := Call('screen_read', '{"window":"4242","roles":["menuitem"]}');
+  CheckHas(R, 'not wholly in the last screenshot', 'a control outside the last picture says so');
+  AppCfg.ComputerUse.MaxImageEdge := 1568;
+  { the control at a point }
+  ResetComputerUseState;
+  R := Call('screen_read', '{"x":70,"y":90}');
+  CheckHas(R, 'The control at screen pixel (70, 90)', 'at a point');
+  Check(S.LastReadPoint and (S.LastReadX = 70), 'the backend was asked for that point');
+  { a platform with no such layer }
+  S.NoRead := True;
+  R := Call('screen_read', '{"window":"4242"}');
+  CheckHas(R, 'not supported here', 'no accessibility layer: says so, cleanly');
+  S.NoRead := False;
+  { asked like a screenshot }
+  NoRules;
+  Asker.Answer := aaDeny; Asker.Asked := 0;
+  Setup(True, False, True);
+  R := Call('screen_read', '{"window":"4242"}');
+  CheckEqInt(Asker.Asked, 1, 'the person is asked about a read');
+  CheckHas(Asker.LastReason, 'read, as text, the controls of window 4242 "Notes"', 'the question says what is read');
+  CheckHas(R, 'refused', 'a no is a no');
+  S.IsLocked := stYes;
+  Allow(['screen_*']);
+  R := Call('screen_read', '{"window":"4242"}');
+  CheckHas(R, 'the screen is locked', 'nothing is read off a locked screen');
+  R := Call('screen_wait', '{}');
+  CheckHas(R, 'the screen is locked', 'nor watched');
+  S.IsLocked := stNo;
+  NoRules;
+  WriteLn('  ok: screen_read: controls as text with rectangles to click; a password''s value never returned');
+end;
+
+procedure TestWire;
+var
+  Req, Back: TCURequest;
+  O, P: TCUOutcome;
+  Err, J: string;
+begin
+  Req := Default(TCURequest);
+  Req.Verb := cvBatch;
+  Req.Tool := 'screen_do';
+  Req.QuietMs := 700;
+  Req.TakeoverPx := 20;
+  Req.MaxEdge := 800;
+  SetLength(Req.Steps, 4);
+  Req.Steps[0] := Default(TCUStep);
+  Req.Steps[0].Verb := cvRaise;  Req.Steps[0].WindowId := '4242';
+  Req.Steps[1] := Default(TCUStep);
+  Req.Steps[1].Verb := cvKey;    Req.Steps[1].Keys := 'ctrl+f9'; Req.Steps[1].WindowId := '4242';
+  Req.Steps[2] := Default(TCUStep);
+  Req.Steps[2].Verb := cvWait;   Req.Steps[2].Until_ := 'stable'; Req.Steps[2].StableMs := 500;
+  Req.Steps[2].TimeoutMs := 9000; Req.Steps[2].HasRegion := True; Req.Steps[2].Region := Rc(1, 2, 30, 40);
+  Req.Steps[3] := Default(TCUStep);
+  Req.Steps[3].Verb := cvCapture; Req.Steps[3].WindowId := '4242';
+  J := CURequestToJSON(Req);
+  Check(CURequestFromJSON('batch', 'screen_do', J, Back, Err), 'a batch reads back: ' + Err);
+  CheckEqInt(Length(Back.Steps), 4, 'its steps');
+  CheckEqInt(Back.TakeoverPx, 20, 'the deadzone');
+  CheckEqInt(Back.MaxEdge, 800, 'the picture''s size limit');
+  Check((Back.Steps[0].Verb = cvRaise) and (Back.Steps[0].WindowId = '4242'), 'step 1');
+  Check((Back.Steps[1].Verb = cvKey) and (Back.Steps[1].Keys = 'ctrl+f9') and
+        (Back.Steps[1].WindowId = '4242'), 'step 2');
+  Check((Back.Steps[2].Verb = cvWait) and (Back.Steps[2].StableMs = 500) and
+        (Back.Steps[2].TimeoutMs = 9000) and Back.Steps[2].HasRegion and
+        (Back.Steps[2].Region.W = 30), 'step 3');
+  Check((Back.Steps[3].Verb = cvCapture) and (Back.Steps[3].WindowId = '4242'), 'step 4');
+  { a gateway from before the deadzone sends none: the default }
+  Check(CURequestFromJSON('click', 'screen_click', '{"quiet_ms":500,"x":1,"y":2}', Back, Err), 'an old request');
+  CheckEqInt(Back.TakeoverPx, CUDefaultTakeoverPx, 'takeover_px left out: the default');
+  Check(not CURequestFromJSON('batch', 'screen_do', '{"steps":[{"do":"batch"}]}', Back, Err),
+    'a batch inside a batch is not read');
+  Check(not CURequestFromJSON('teleport', '', '{}', Back, Err), 'an unknown verb');
+  CheckHas(Err, 'does not know how to', 'is answered as it always was');
+
+  O := Default(TCUOutcome);
+  O.Done := True;
+  O.Batch := True;
+  O.StepsDone := 1; O.StepsTotal := 3; O.Stopped := True; O.StopWhy := 'the person took over';
+  SetLength(O.Log, 2);
+  O.Log[0] := 'Pressed a.'; O.Log[1] := 'NOT DONE: the person took over';
+  O.HaveFg := True;
+  O.Fg.Id := '4242'; O.Fg.Title := 'Notes'; O.Fg.Rect := Rc(5, 6, 300, 200);
+  O.Note := 'a note';
+  O.HaveNodes := True;
+  SetLength(O.Nodes, 1);
+  O.Nodes[0] := Default(TScreenNode);
+  O.Nodes[0].Role := 'edit'; O.Nodes[0].Name := 'Password'; O.Nodes[0].Value := 'hunter2';
+  O.Nodes[0].Password := True; O.Nodes[0].HasRect := True; O.Nodes[0].Rect := Rc(1, 2, 3, 4);
+  J := CUOutcomeToJSON(O);
+  Check(CUOutcomeFromJSON(J, '', 0, P, Err), 'an outcome reads back: ' + Err);
+  Check(P.Batch and P.Stopped and (P.StepsDone = 1) and (P.StepsTotal = 3), 'the batch''s state');
+  Check((Length(P.Log) = 2) and (P.Log[1] = 'NOT DONE: the person took over'), 'its log');
+  Check(P.HaveFg and (P.Fg.Id = '4242') and (P.Fg.Rect.W = 300), 'the foreground window');
+  Check(P.Note = 'a note', 'the note');
+  Check(P.HaveNodes and (Length(P.Nodes) = 1) and P.Nodes[0].Password and P.Nodes[0].HasRect and
+        (P.Nodes[0].Rect.H = 4), 'the controls');
+  Check(P.Nodes[0].Value = '', 'a password field''s value is dropped on the way in, whoever sent it');
+  WriteLn('  ok: on the wire: a batch, its log, the foreground window and the controls round-trip');
+end;
+
+procedure TestImagePruning(S: TFakeScreen);
+var
+  Msgs: array of TMessage;
+  NoTools: array of TToolDefinition;
+  Opts: TChatOptions;
+  Imgs: TToolImageArray;
+  Body, R1, Dir, Outside: string;
+  A, B: TConfig;
+  i: Integer;
+begin
+  Setup(True, False, False);
+  Allow(['screen_*']);
+  SetLength(NoTools, 0);
+  Opts := DefaultChatOptions;
+  Opts.CacheEnabled := False;
+  SetLength(Msgs, 9);
+  Msgs[0] := Default(TMessage);
+  Msgs[0].Role := mrUser;
+  Msgs[0].Content := 'look';
+  R1 := Call('screen_capture', '{}');
+  Dir := ExtractFilePath(ToolImageMarkerPath(R1));
+  Msgs[1] := AssistantCall('c1'); Msgs[2] := ToolMsg(R1, 'c1');
+  Msgs[3] := AssistantCall('c2'); Msgs[4] := ToolMsg(Call('screen_capture', '{}'), 'c2');
+  Msgs[5] := AssistantCall('c3'); Msgs[6] := ToolMsg(Call('screen_capture', '{}'), 'c3');
+  Msgs[7] := AssistantCall('c4'); Msgs[8] := ToolMsg(Call('screen_capture', '{}'), 'c4');
+
+  { the default: the newest two; the older ones are a line of text }
+  CheckEqInt(ToolImageKeepCount, 2, 'two pictures are kept unless set');
+  Imgs := ToolImagesToSend(Msgs);
+  CheckEqInt(Length(Imgs), 2, 'four screenshots, two sent');
+  CheckEqInt(Imgs[0].Index, 6, 'the second newest');
+  CheckEqInt(Imgs[1].Index, 8, 'the newest');
+  CheckHas(ToolImageText(Msgs, Imgs, 2), ToolImageGone, 'an older screenshot says its picture is gone');
+  CheckHasNot(ToolImageText(Msgs, Imgs, 2), ToolImageMarkerOpen, 'and no longer names a file as if it were attached');
+  CheckHas(ToolImageText(Msgs, Imgs, 2), 'Image size: 1000x500', 'the rest of its text is kept');
+  Check(ToolImageText(Msgs, Imgs, 8) = Msgs[8].Content, 'a screenshot that is sent is left as it is');
+  Check(ToolImageText(Msgs, Imgs, 1) = Msgs[1].Content, 'a message that is not a tool result is left alone');
+  Body := Squash(BuildRequest(Msgs, NoTools, 'some-model', Opts, NoAnthropicServerTools));
+  CheckEqInt(CountOf(Body, '"type":"image"'), 2, 'Anthropic: two image blocks');
+  CheckEqInt(CountOf(Body, 'no longer attached'), 2, 'Anthropic: the two older ones replaced by text');
+  Body := Squash(BuildOAIRequest(Msgs, NoTools, 'some-model', Opts, NoOpenAIServerTools));
+  CheckEqInt(CountOf(Body, '"type":"image_url"'), 2, 'OpenAI: two pictures');
+  CheckEqInt(CountOf(Body, 'no longer attached'), 2, 'OpenAI: the two older ones replaced by text');
+
+  (* With thinking on: the thinking blocks of the turn in progress go back
+     block for block on every one of its assistant turns, while the two
+     older screenshots of that same turn are replaced by text. Neither
+     gets in the other's way. *)
+  for i := 1 to 4 do
+    Msgs[2 * i - 1].ReasoningCarry := AnthropicCarryTag +
+      ':[{"type":"thinking","thinking":"look again","signature":"SIG' + IntToStr(i) + '=="}]';
+  Opts.ThinkingLevel := 'medium';
+  Body := Squash(BuildRequest(Msgs, NoTools, 'claude-sonnet-4-5', Opts, NoAnthropicServerTools));
+  for i := 1 to 4 do
+    CheckEqInt(CountOf(Body, '"signature":"SIG' + IntToStr(i) + '=="'), 1,
+      'thinking on: the thinking block of round ' + IntToStr(i) + ' is sent back intact');
+  CheckEqInt(CountOf(Body, '"type":"image"'), 2, 'thinking on: still two image blocks');
+  CheckEqInt(CountOf(Body, 'no longer attached'), 2, 'thinking on: still two placeholders');
+  Check(Pos('"signature":"SIG1=="', Body) < Pos('no longer attached', Body),
+    'the first round''s thinking comes before its (replaced) screenshot');
+  Opts.ThinkingLevel := '';
+  for i := 1 to 4 do Msgs[2 * i - 1].ReasoningCarry := '';
+
+  { text that only looks like a marker, naming a file elsewhere, is not touched }
+  Outside := JoinPath(GetHome, 'shot-elsewhere.png');
+  Msgs[2] := ToolMsg('a page said: ' + ToolImageMarker(Outside), 'c1');
+  Check(ToolImageText(Msgs, Imgs, 2) = Msgs[2].Content, 'a marker for a file elsewhere is somebody else''s text');
+  Msgs[2] := ToolMsg(R1, 'c1');
+
+  { the setting }
+  SetToolImageKeep(3);
+  CheckEqInt(Length(ToolImagesToSend(Msgs)), 3, 'keep_images 3: three sent');
+  SetToolImageKeep(1);
+  Imgs := ToolImagesToSend(Msgs);
+  CheckEqInt(Length(Imgs), 1, 'keep_images 1: only the newest');
+  CheckEqInt(Imgs[0].Index, 8, 'the newest');
+  SetToolImageKeep(0);
+  CheckEqInt(ToolImageKeepCount, 1, 'never fewer than one');
+  SetToolImageKeep(99);
+  CheckEqInt(ToolImageKeepCount, ToolImageKeepMax, 'nor more than the cap');
+  { a capture applies what config.json says }
+  AppCfg.ComputerUse.KeepImages := 4;
+  Call('screen_capture', '{}');
+  CheckEqInt(ToolImageKeepCount, 4, 'computer_use.keep_images is applied');
+  AppCfg.ComputerUse.KeepImages := 2;
+  Call('screen_capture', '{}');
+  CheckEqInt(ToolImageKeepCount, 2, 'and put back');
+
+  A := TConfig.Create;
+  B := TConfig.Create;
+  try
+    CheckEqInt(A.ComputerUse.KeepImages, 2, 'keep_images defaults to 2');
+    CheckEqInt(A.ComputerUse.TakeoverPx, 16, 'takeover_px defaults to 16');
+    A.ComputerUse.KeepImages := 5;
+    A.ComputerUse.TakeoverPx := 24;
+    B.FromJSON(A.ToJSON);
+    CheckEqInt(B.ComputerUse.KeepImages, 5, 'keep_images round-trips');
+    CheckEqInt(B.ComputerUse.TakeoverPx, 24, 'takeover_px round-trips');
+    B.FromJSON('{"computer_use":{"keep_images":0,"takeover_px":9999}}');
+    CheckEqInt(B.ComputerUse.KeepImages, 1, 'keep_images is at least 1');
+    CheckEqInt(B.ComputerUse.TakeoverPx, 200, 'takeover_px is at most 200');
+  finally
+    A.Free;
+    B.Free;
+  end;
+  if Dir = '' then Fail_('no captures directory');
+  NoRules;
+  WriteLn('  ok: older screenshots are replaced by a line of text; keep_images sets how many stay');
+end;
+
 procedure TestPng;
 var
   RGB, Png: TBytes;
@@ -1151,6 +2191,25 @@ begin
     TestUnavailable(S);
     S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
     TestImageToModel(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestImagePruning(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestDeadzone(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestCropMapping(S);
+    TestBatchRules;
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestBatch(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestWindowTargeting(S);
+    TestCaptureSkipRule;
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestOwnWindowDecision(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestWait(S);
+    S.Free; S := TFakeScreen.Create; SetScreenBackendForTests(S);
+    TestRead(S);
+    TestWire;
   finally
     SetScreenBackendForTests(nil);
     Disp := nil;
@@ -1410,6 +2469,65 @@ begin
     CheckEqInt(P.X, 610, 'x11: resumed move x');
     WriteLn('  ok: x11: a real pointer move by someone else pauses the agent; it resumes after the quiet period');
 
+    { the deadzone, with a real pointer: a tremble does not pause, 40 px does }
+    RunProg('xdotool', ['mousemove_relative', '--', '1', '0']);
+    R := Call('screen_move', '{"x":620,"y":120}');
+    CheckHas(R, 'Pointer moved', 'x11: a 1-pixel nudge by someone else does not pause the agent: ' + R);
+    RunProg('xdotool', ['mousemove_relative', '--', '40', '0']);
+    R := Call('screen_move', '{"x":630,"y":130}');
+    CheckHas(R, 'the person took over', 'x11: a 40-pixel move does: ' + R);
+    CheckHas(R, '(620, 120)', 'x11: from where the agent left it');
+    CheckHas(R, '(660, 120)', 'x11: to where it was moved');
+    Sleep(QuietMs + 80);
+    WriteLn('  ok: x11: a 1-pixel nudge is not a takeover; a 40-pixel move is');
+
+    { one window's picture, and a move through it }
+    Check(B.ListWindows(Wins, Err), 'x11: windows: ' + Err);
+    Found := False;
+    for i := 0 to High(Wins) do
+      if Pos('PasClaw test window', Wins[i].Title) > 0 then
+      begin
+        Found := True;
+        R := Call('screen_capture', '{"window":"' + Wins[i].Id + '"}');
+        CheckHas(R, 'window ' + Wins[i].Id, 'x11: a window capture names the window: ' + R);
+        CheckHas(R, Format('the region %dx%d at (%d, %d)', [Wins[i].Rect.W, Wins[i].Rect.H,
+          Wins[i].Rect.X, Wins[i].Rect.Y]), 'x11: and its rectangle');
+        CheckHas(R, Format('screen pixel (%d + ix, %d + iy)', [Wins[i].Rect.X, Wins[i].Rect.Y]),
+          'x11: and the mapping');
+        Check(PngSize(ToolImageMarkerPath(R), W, H) and (W = Wins[i].Rect.W) and
+              (H = Wins[i].Rect.H), 'x11: the PNG is the window''s size');
+        R := Call('screen_move', '{"x":7,"y":9}');
+        Check(B.PointerPos(P, Err), 'x11: pointer');
+        CheckEqInt(P.X, Wins[i].Rect.X + 7, 'x11: a move through the window''s picture: x');
+        CheckEqInt(P.Y, Wins[i].Rect.Y + 9, 'x11: y');
+        WriteLn('  ok: x11: a capture of window ', Wins[i].Id, ' is ', W, 'x', H,
+          ', and a move through it lands at (', P.X, ', ', P.Y, ')');
+        { raise says what it can: with no window manager here, whether it
+          arrived may be unknowable, but it never asks for a screenshot }
+        R := Call('screen_windows', '{"raise":"' + Wins[i].Id + '"}');
+        CheckHas(R, 'to the front', 'x11: raise: ' + R);
+        CheckHasNot(R, 'Take a screenshot', 'x11: raise does not ask for a screenshot to check');
+        WriteLn('  ok: x11: raise: ', Copy(R, 1, 110));
+        Break;
+      end;
+    Check(Found, 'x11: the PasClaw-titled xterm is listed');
+    R := Call('screen_capture', '{}');
+
+    { waiting, on the real screen: nothing changes; then something does }
+    R := Call('screen_wait', '{"stable_ms":400,"timeout_ms":8000}');
+    CheckHas(R, 'did not change at all', 'x11: a still screen is still: ' + R);
+    RunProg('sh', ['-c', '(sleep 1; exec xterm -geometry 30x4+600+300 -e sleep 2) >/dev/null 2>&1 &']);
+    R := Call('screen_wait', '{"until":"change","timeout_ms":10000}');
+    CheckHas(R, 'changed', 'x11: a window appearing is a change: ' + R);
+    CheckHasNot(R, 'the limit', 'x11: seen before the limit');
+    R := Call('screen_wait', '{"stable_ms":2500,"timeout_ms":15000}');
+    CheckHas(R, 'stopped changing', 'x11: and the screen comes to rest once it has gone: ' + R);
+    CheckHasNot(R, 'the limit', 'x11: before the limit');
+    WriteLn('  ok: x11: screen_wait: ', R);
+    R := Call('screen_read', '{}');
+    CheckHas(R, 'not supported here', 'x11: screen_read says it is not supported here: ' + R);
+    WriteLn('  ok: x11: screen_read: not supported here, said cleanly');
+
     NoRules;
   finally
     Disp := nil;
@@ -1420,9 +2538,120 @@ begin
   WriteLn('computer_use_tests --x11: all passed');
 end;
 
+(* The real Linux backend under a window manager (openbox), which the
+   plain round trip has none of: the foreground window is known, so a
+   raise is seen to arrive; a window says which process made it, so the
+   own-window rule goes by that. The script starts an xterm
+   ("cu-wm-term"), an xterm titled like PasClaw's, and an xclock whose
+   TITLE says PasclawStudio. *)
+procedure RunX11WM;
+var
+  B: TScreenBackend;
+  R, Err, TermId, Term2Id, ClockId, OwnId, Out1, Typed: string;
+  Wins: TScreenWindowArray;
+  ClockRect: TScreenRect;
+  i, W, H: Integer;
+  Fg: TScreenWindow;
+  P: TScreenPoint;
+begin
+  Out1 := GetEnvironmentVariable('CU_TERM_OUT');
+  B := ScreenBackend;
+  Check(B.Available(Err), 'x11-wm: usable: ' + Err);
+  AppCfg := TConfig.Create;
+  Asker := TFakeAsker.Create;
+  try
+    Setup(True, True, False);
+    Allow(['screen_*']);
+    Check(B.ListWindows(Wins, Err), 'x11-wm: windows: ' + Err);
+    TermId := ''; Term2Id := ''; ClockId := ''; OwnId := '';
+    ClockRect := Default(TScreenRect);
+    for i := 0 to High(Wins) do
+      if Wins[i].Title = 'cu-wm-term' then TermId := Wins[i].Id
+      else if Wins[i].Title = 'cu-wm-term2' then Term2Id := Wins[i].Id
+      else if Pos('PasclawStudio', Wins[i].Title) > 0 then
+      begin
+        ClockId := Wins[i].Id;
+        ClockRect := Wins[i].Rect;
+      end
+      else if Pos('PasClaw wm window', Wins[i].Title) > 0 then OwnId := Wins[i].Id;
+    Typed := '';
+    for i := 0 to High(Wins) do Typed := Typed + ' [' + Wins[i].Title + ']';
+    Check((TermId <> '') and (Term2Id <> '') and (ClockId <> '') and (OwnId <> ''),
+      'x11-wm: the four windows are listed:' + Typed);
+    Settle;
+
+    { raise is seen to arrive, and says which window has the keyboard }
+    R := Call('screen_windows', '{"raise":"' + Term2Id + '"}');
+    CheckHas(R, 'it has the keyboard', 'x11-wm: raise arrived: ' + R);
+    CheckHas(R, 'The foreground window is ' + Term2Id, 'x11-wm: and names the foreground window');
+    Check(B.IsForeground(Term2Id) = stYes, 'x11-wm: it is the active window');
+    (* a window the window manager will not give the keyboard (an xclock
+       takes no input): the raise is seen NOT to arrive, and says what is
+       in front instead -- where it used to say "take a screenshot" *)
+    R := Call('screen_windows', '{"raise":"' + ClockId + '"}');
+    if B.IsForeground(ClockId) = stYes then
+      CheckHas(R, 'it has the keyboard', 'x11-wm: the clock came to the front: ' + R)
+    else
+    begin
+      CheckHas(R, 'did not come to the front', 'x11-wm: a raise that does not arrive says so: ' + R);
+      CheckHas(R, 'The foreground window is ' + Term2Id, 'x11-wm: and what is in front instead');
+      WriteLn('  ok: x11-wm: a raise that did not arrive is reported: ', Copy(R, 1, 100));
+    end;
+    R := Call('screen_windows', '{"raise":"' + TermId + '"}');
+    CheckHas(R, 'The foreground window is ' + TermId + ' "cu-wm-term"', 'x11-wm: raise the terminal: ' + R);
+    Check(B.Foreground(Fg) and (Fg.Id = TermId), 'x11-wm: the terminal is the foreground window');
+    WriteLn('  ok: x11-wm: raise reports the real foreground window (_NET_ACTIVE_WINDOW): ', Copy(R, 1, 120));
+
+    { the own-window rule by process: an xclock whose title says
+      PasclawStudio is not PasClaw's; an xterm titled PasClaw still is }
+    Check(not CUIsOwnWindow(B.FocusProc, 'x'), 'x11-wm: the terminal''s process is known and not ours');
+    R := Call('screen_click', Format('{"x":%d,"y":%d}', [ClockRect.X + ClockRect.W div 2,
+      ClockRect.Y + ClockRect.H div 2]));
+    CheckHas(R, 'Clicked', 'x11-wm: a click on another program''s window whose title says PasclawStudio goes through: ' + R);
+    R := Call('screen_windows', '{"raise":"' + OwnId + '"}');
+    R := Call('screen_type', '{"text":"should not arrive"}');
+    CheckHas(R, 'PasClaw''s own windows', 'x11-wm: typing into a terminal titled PasClaw is still refused: ' + R);
+    WriteLn('  ok: x11-wm: own-window rule: the xclock titled "PasclawStudio - clock" is clickable; the PasClaw-titled terminal is not');
+
+    { one call: raise the terminal, type, enter, end the input, a picture of it }
+    R := Call('screen_do', '{"actions":[{"do":"raise","window":"' + TermId + '"},' +
+      '{"do":"type","text":"batch 42"},{"do":"key","keys":"enter ctrl+d"},' +
+      '{"do":"capture","window":"' + ClockId + '"}]}');
+    CheckHas(R, 'All 4 steps done', 'x11-wm: the batch ran: ' + R);
+    Check(PngSize(ToolImageMarkerPath(R), W, H) and (W = ClockRect.W) and (H = ClockRect.H),
+      'x11-wm: its one picture is the clock window''s size');
+    Typed := '';
+    for i := 1 to 30 do
+    begin
+      Typed := ReadFileText(Out1);
+      if Pos('batch 42', Typed) > 0 then Break;
+      Sleep(100);
+    end;
+    CheckHas(Typed, 'batch 42', 'x11-wm: what the batch typed arrived in the terminal it raised');
+    WriteLn('  ok: x11-wm: screen_do raised the terminal, typed "', Trim(Typed), '" into it and returned one ',
+      W, 'x', H, ' picture');
+
+    { keys for a window: it is brought to the front in the same call }
+    R := Call('screen_key', '{"keys":"space","window":"' + Term2Id + '"}');
+    CheckHas(R, 'Pressed space', 'x11-wm: a key for a window: ' + R);
+    CheckHas(R, 'The foreground window is ' + Term2Id, 'x11-wm: which is in front afterwards');
+    Check(B.PointerPos(P, Err), 'x11-wm: pointer');
+    WriteLn('  ok: x11-wm: screen_key with "window" raised it first');
+    NoRules;
+  finally
+    Disp := nil;
+    FreeAndNil(Reg);
+    Asker.Free;
+    AppCfg.Free;
+  end;
+  WriteLn('computer_use_tests --x11-wm: all passed');
+end;
+
 begin
   if (ParamCount >= 1) and (ParamStr(1) = '--x11') then
     RunX11
+  else if (ParamCount >= 1) and (ParamStr(1) = '--x11-wm') then
+    RunX11WM
   else if (ParamCount >= 2) and (ParamStr(1) = '--env') then
     RunEnv(ParamStr(2))
   else

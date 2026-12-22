@@ -581,7 +581,8 @@ begin
           Block.PutArray('content', ImgParts);
         end
         else
-          Block.PutStr('content',   Messages[i].Content);
+          { a screenshot that newer ones replaced: said so, in its text }
+          Block.PutStr('content',   ToolImageText(Messages, ToolImages, i));
         ContentArr.AddObject(Block);
       end
       else if Length(Messages[i].ToolCalls) > 0 then

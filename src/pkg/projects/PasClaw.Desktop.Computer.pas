@@ -10,7 +10,8 @@
 
     1. the tool publishes {"type":"computer_request","id":...,
        "client":"c1","run":...,"conv":...,"tool":"screen_click",
-       "do":"click","args":{...screen pixels...}} on the feed;
+       "do":"click","args":{...screen pixels...}} on the feed ("do" is
+       one verb, or "batch" with the steps in args: PasClaw.ComputerUse.Act);
     2. the Studio named by "client" checks the hard floors itself, waits
        out a takeover, asks the person sitting at it, acts
        (PasClaw.ComputerUse.Act, the same code the gateway runs for its
@@ -33,9 +34,10 @@ uses
 
 var
   (* How long a call waits for the computer's answer. Studio gives the
-     person 120 s to answer its question, then says no; this is that and
-     some time to act and send a picture. Tests shorten it. *)
-  ComputerWaitMs: Integer = 150000;
+     person 120 s to answer its question, then says no; this is that, the
+     minute a batch or a screen_wait may run for once it is allowed, and
+     some time to send a picture. Tests shorten it. *)
+  ComputerWaitMs: Integer = 200000;
 
 (* The computer a client offers, if any: its id ("c1"), the name it gave,
    and 1 (look) or 2 (look and act). False when no client offers one. *)
