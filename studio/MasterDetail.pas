@@ -5526,8 +5526,9 @@ begin
     if (R.Pane = FConfigListPane) and not SettingsNavIsCombo(ClientWidth) then
       AvailW := AvailW - 190 - GAP_M;
     Plan := SplitPlan(AvailW, AvailH, R.WantW, R.WantH, R.MinDetailW);
-    if (Ord(Plan.Stacked) = R.Stacked) and
-      ((not Plan.Stacked) or (Plan.ListSize = R.Size)) then
+    { the same plan as last time: side by side the list is the splitter's
+      to move, until the plan gives it another width }
+    if (Ord(Plan.Stacked) = R.Stacked) and (Plan.ListSize = R.Size) then
       Continue;
     if Plan.Stacked then
     begin
@@ -6764,7 +6765,7 @@ begin
   if FStatsRightPane <> nil then
     FStatsRightPane.Align := TAlignLayout.Client;
   if FStatsAutoRefreshCheck <> nil then
-    FStatsAutoRefreshCheck.Width := IfThen(Narrow, 92, 118);
+    FStatsAutoRefreshCheck.Width := IfThen(Narrow, 108, 118);
   if FStatsProviderList <> nil then
     FStatsProviderList.Height := IfThen(Narrow, 96, IfThen(Compact, 112, 132));
   if FCheckpointList <> nil then
@@ -6788,7 +6789,7 @@ begin
   if FRelaySnippetsMemo <> nil then
     FlexHostResize(FRelaySnippetsMemo.ParentControl);
   if FRelayWorkerDetailMemo <> nil then
-    FRelayWorkerDetailMemo.Height := IfThen(Narrow, 78, 104);
+    FlexHostResize(FRelayWorkerDetailMemo.ParentControl);
 
   if FCronEditorPane <> nil then
     FCronEditorPane.Align := TAlignLayout.Client;
