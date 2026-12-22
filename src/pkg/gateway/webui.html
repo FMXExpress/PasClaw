@@ -179,29 +179,111 @@
     display:flex;flex-direction:column;background:var(--surface);overflow:hidden}
   aside.sessions.collapsed,.chat-splitter.collapsed{display:none}
   aside.sessions header{display:flex;align-items:center;gap:.35rem;padding:.6rem .6rem .45rem .8rem}
-  aside.sessions header .title{margin-right:auto;font-size:12px;font-weight:600;color:var(--text-2)}
-  .session-search{margin:0 .6rem .45rem;font-size:12.5px;padding:.3rem .55rem}
-  .session-list{flex:1;overflow:auto;padding:0 .4rem .6rem;margin:0;list-style:none}
+  aside.sessions header .title{margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:600;color:var(--text-2)}
+  aside.sessions header .icon-btn{flex:none}
+  /* The search box: always there, an icon inside it, and a clear button
+     once something is typed. The line under it counts the matches. */
+  .session-search{position:relative;flex:none;margin:0 .6rem .4rem}
+  .session-search>svg.ic{position:absolute;left:.5rem;top:50%;transform:translateY(-50%);
+    width:14px;height:14px;color:var(--text-3);pointer-events:none;vertical-align:0}
+  .session-search input{width:100%;font-size:12.5px;padding:.32rem 1.7rem .32rem 1.75rem}
+  .session-search input::-webkit-search-cancel-button{display:none}
+  .session-search kbd{position:absolute;right:.4rem;top:50%;transform:translateY(-50%);
+    font:11px var(--mono);color:var(--text-3);border:1px solid var(--border-strong);border-radius:4px;
+    padding:0 .3rem;line-height:1.35;pointer-events:none}
+  .session-search input:focus~kbd,.session-search.has-q kbd{display:none}
+  .session-search .ss-clear{position:absolute;right:.25rem;top:50%;transform:translateY(-50%);display:none;
+    align-items:center;justify-content:center;width:1.3rem;height:1.3rem;padding:0;border:0;border-radius:4px;
+    background:none;color:var(--text-3)}
+  .session-search.has-q .ss-clear{display:inline-flex}
+  .session-search .ss-clear:hover{color:var(--text);background:var(--surface-3)}
+  .session-search .ss-clear svg.ic{width:12px;height:12px}
+  .session-count{flex:none;margin:-.1rem .8rem .35rem;font-size:11.5px;color:var(--text-3);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .session-count[hidden]{display:none}
+  /* Shortcuts to the places people look for from the chat list. It gives
+     way before the list does: short of room it scrolls inside itself, and
+     the list keeps its few rows. */
+  .side-nav{flex:0 1 auto;min-height:1.75rem;overflow:auto;overscroll-behavior:contain;
+    margin:0 .4rem .3rem;padding-bottom:.25rem;border-bottom:1px solid var(--border)}
+  /* A search is about the chats: its results sit right under the box. */
+  .side-nav[hidden],aside.sessions.searching .side-nav{display:none}
+  .side-nav-h{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:.3rem;width:100%;
+    background:var(--surface);border:0;border-radius:var(--radius);padding:.22rem .4rem;
+    font-size:11.5px;font-weight:600;color:var(--text-3);text-align:left}
+  .side-nav-h:hover{color:var(--text)}
+  .side-nav-h svg.ic,.sn-more svg.ic{width:12px;height:12px;transition:transform .12s}
+  .side-nav-h[aria-expanded="false"] svg.ic,.sn-more[aria-expanded="false"] svg.ic{transform:rotate(-90deg)}
+  .side-nav-items[hidden],.sn-projects[hidden]{display:none}
+  .sn-row{display:flex;align-items:center;gap:.1rem}
+  .sn-row[hidden]{display:none}
+  .sn-item{flex:1;min-width:0;display:flex;align-items:center;gap:.5rem;background:none;border:0;
+    border-radius:var(--radius);padding:.34rem .55rem;font-size:13px;color:var(--text-2);text-align:left;
+    white-space:nowrap}
+  .sn-item:hover,.sn-more:hover,.sn-proj:hover,.sn-all:hover{background:var(--surface-2);color:var(--text)}
+  .sn-item>svg.ic{flex:none;width:15px;height:15px;color:var(--text-3)}
+  .sn-item:hover>svg.ic{color:var(--text-2)}
+  .sn-item .sn-l{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .sn-item .sn-s{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--text-3)}
+  .sn-item .sn-n{flex:none;min-width:1.15rem;padding:0 .3rem;border-radius:999px;background:var(--surface-3);
+    color:var(--text-2);font-size:11px;font-weight:600;line-height:1.45;text-align:center}
+  .sn-item .sn-n[hidden]{display:none}
+  .sn-more{flex:none;display:inline-flex;align-items:center;justify-content:center;width:1.5rem;height:1.5rem;
+    padding:0;border:0;border-radius:4px;background:none;color:var(--text-3)}
+  .sn-more[hidden]{display:none}
+  .sn-projects{margin:0 0 .15rem 1.35rem;padding:0 0 0 .35rem;border-left:1px solid var(--border)}
+  .sn-proj,.sn-all{display:block;width:100%;background:none;border:0;border-radius:var(--radius);
+    padding:.24rem .5rem;font-size:12.5px;color:var(--text-2);text-align:left;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .sn-proj.on{color:var(--text);background:var(--surface-3)}
+  .sn-all{color:var(--accent);font-size:12px}
+  @media (prefers-reduced-motion:reduce){.side-nav-h svg.ic,.sn-more svg.ic{transition:none}}
+  .session-list{flex:1 1 0;min-height:6.5rem;overflow:auto;padding:0 .4rem .6rem;margin:0;list-style:none}
   .session-list li{display:flex;align-items:center;gap:.15rem;padding:.38rem .55rem;
     border-radius:var(--radius);margin-bottom:1px;cursor:pointer;
     color:var(--text-2);font-size:13px;white-space:nowrap}
-  .session-list li>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .session-list li>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    border-radius:3px;outline-offset:3px}
   .session-list li.muted{color:var(--text-3);font-style:italic;cursor:default}
   .session-list li:hover{background:var(--surface-2);color:var(--text)}
   .session-list li.muted:hover{background:none;color:var(--text-3)}
   .session-list li.active{background:var(--surface-3);color:var(--text)}
+  /* Group names: Pinned, and Recent under it. */
+  .session-list li.s-group{padding:.5rem .55rem .2rem;margin:0;font-size:11.5px;font-weight:600;font-style:normal;
+    color:var(--text-3);cursor:default;gap:.35rem}
+  .session-list li.s-group:first-child{padding-top:.15rem}
+  .session-list li.s-group svg.ic{width:12px;height:12px}
+  .session-list li.s-empty{flex-direction:column;align-items:flex-start;gap:.45rem;white-space:normal;
+    padding:.6rem .55rem;font-style:normal}
+  /* A chat found by what was said in it: its title, then the words. */
+  .session-list li.s-hit{flex-wrap:wrap;row-gap:.1rem}
+  .session-list li.s-hit .s-snip{flex:0 0 100%;order:5;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    font-size:11.5px;color:var(--text-3)}
+  .session-list li.s-hit .s-snip mark{background:none;color:var(--text);font-weight:600}
   /* A chat with a turn running in it, open or not: a pulsing accent dot
      before its title. The li's title says it in words. */
   .session-list li.running>span:first-child::before{content:"";display:inline-block;
     width:6px;height:6px;margin-right:.45rem;border-radius:50%;vertical-align:.1em;
     background:var(--accent);animation:typingPulse 1.4s ease-in-out infinite}
-  .session-list li .del,.session-list li .dl{flex:none;display:none;align-items:center;justify-content:center;
-    width:1.25rem;height:1.25rem;border-radius:4px;color:var(--text-3);order:2}
-  .session-list li .dl{order:1}
-  .session-list li .dl svg.ic{width:13px;height:13px}
-  .session-list li:hover .del,.session-list li:hover .dl{display:inline-flex}
+  /* Row actions: pin, export, delete. There on hover and for the keyboard;
+     the pin of a pinned chat stays. */
+  .session-list li .del,.session-list li .dl,.session-list li .pin{flex:none;display:none;align-items:center;
+    justify-content:center;width:1.25rem;height:1.25rem;padding:0;border:0;background:none;border-radius:4px;
+    color:var(--text-3);font:inherit;line-height:1;order:3}
+  .session-list li .pin{order:1}
+  .session-list li .dl{order:2}
+  .session-list li .dl svg.ic,.session-list li .pin svg.ic{width:13px;height:13px}
+  .session-list li:hover .del,.session-list li:hover .dl,.session-list li:hover .pin,
+  .session-list li:focus-within .del,.session-list li:focus-within .dl,.session-list li:focus-within .pin,
+  .session-list li .pin.on{display:inline-flex}
+  .session-list li .pin.on{color:var(--accent)}
+  .session-list li .pin.on svg.ic{fill:currentColor}
   .session-list li .del:hover{color:var(--danger);background:var(--surface-3)}
-  .session-list li .dl:hover{color:var(--text);background:var(--surface-3)}
+  .session-list li .dl:hover,.session-list li .pin:hover{color:var(--text);background:var(--surface-3)}
+  @media (hover:none){
+    /* No hover on a touch screen: the actions are just there. */
+    .session-list li .del,.session-list li .dl,.session-list li .pin{display:inline-flex}
+  }
   /* Draggable divider between the session list and the chat pane. */
   .chat-splitter{flex:0 0 5px;margin-left:-3px;align-self:stretch;cursor:col-resize;
     position:relative;z-index:1;transition:background .12s}
@@ -3298,6 +3380,7 @@
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
   <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></symbol>
   <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 16 16"><path d="M5.5 2.25h5M6.25 2.25v3.6L4.25 9.25h7.5l-2-3.4v-3.6M8 9.25v4.5"/></symbol>
   <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></symbol>
   <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9M6.75 6.75v4M9.25 6.75v4"/></symbol>
   <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.25h.01"/></symbol>
@@ -3382,9 +3465,36 @@
         <button class="icon-btn" id="session-new"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New</button>
       </header>
       <input id="session-import-file" type="file" accept=".json,.jsonl,application/json" hidden>
-      <input id="session-search" class="session-search" type="search"
-             placeholder="Search chats" autocomplete="off">
-      <ul class="session-list" id="session-list"></ul>
+      <div class="session-search" id="session-search-box" role="search">
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="session-search" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false"
+               aria-label="Search chats" aria-controls="session-list" aria-describedby="session-count"
+               title="Search chats by title and by what was said in them. Press / or Ctrl+K (Cmd+K on a Mac) to come here; Esc clears.">
+        <kbd aria-hidden="true">/</kbd>
+        <button type="button" class="ss-clear" id="session-search-clear" aria-label="Clear the search" title="Clear the search (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="session-count" id="session-count" role="status" aria-live="polite" hidden></div>
+      <!-- Shortcuts: the places people look for from the chat list. Each
+           entry is hidden when the tab it opens is not in this build. -->
+      <div class="side-nav" id="side-nav" role="navigation" aria-label="Shortcuts">
+        <button type="button" class="side-nav-h" id="side-nav-toggle" aria-expanded="true" aria-controls="side-nav-items"
+                title="Show or hide the shortcuts"><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg>Shortcuts</button>
+        <div class="side-nav-items" id="side-nav-items">
+          <div class="sn-row" data-sn="mcp">
+            <button type="button" class="sn-item" id="sn-plugins" title="Plugins: MCP servers that give the agent more tools. Opens the MCP tab."><svg class="ic" aria-hidden="true"><use href="#i-mcp-plug"/></svg><span class="sn-l">Plugins</span><span class="sn-s">MCP servers</span><span class="sn-n" id="sn-plugins-n" hidden></span></button>
+          </div>
+          <div class="sn-row" data-sn="cron">
+            <button type="button" class="sn-item" id="sn-cron" title="Scheduled jobs: skills that run on their own, on a schedule. Opens the Cron tab."><svg class="ic" aria-hidden="true"><use href="#i-cron-clock"/></svg><span class="sn-l">Scheduled jobs</span><span class="sn-s">Cron</span><span class="sn-n" id="sn-cron-n" hidden></span></button>
+          </div>
+          <div class="sn-row" data-sn="projects">
+            <button type="button" class="sn-item" id="sn-projects" title="Projects: open a project's conversation and its app"><svg class="ic" aria-hidden="true"><use href="#i-files-folder"/></svg><span class="sn-l">Projects</span><span class="sn-s"></span><span class="sn-n" id="sn-projects-n" hidden></span></button>
+            <button type="button" class="sn-more" id="sn-projects-more" aria-expanded="true" aria-controls="sn-projects-list"
+                    aria-label="Show or hide the recent projects" title="Show or hide the recent projects" hidden><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          </div>
+          <div class="sn-projects" id="sn-projects-list" hidden></div>
+        </div>
+      </div>
+      <ul class="session-list" id="session-list" aria-label="Chats"></ul>
     </aside>
     <div class="chat-splitter" id="chat-splitter" title="Drag to resize"></div>
     <div class="chat-pane">
@@ -6081,7 +6191,10 @@ refreshMeta();   /* initial paint; failure (throw OR bad response) arms the prob
 let sessions = [];           // metadata list from the server
 let activeSessionId = null;  // server id, or null for an unsaved new chat
 let activeTurns = [];        // [{role:'u'|'a'|'e', text, tools?}] for the open chat ('e' = a failed turn: shown, never sent or saved)
-let sessionFilter = "";      // sidebar search (matches title)
+let sessionFilter = "";      // sidebar search, lower case (matches title; see sessionHits)
+/* Chats found by what was said in them, for the search as it stands:
+   {q, hits:[{id,title,snippet}]} from GET /v1/sessions/search. */
+let sessionHits = { q: "", hits: [] };
 
 async function refreshSessions() {
   try {
@@ -6138,43 +6251,210 @@ async function exportSession(id) {
   }
 }
 
+/* Pin a chat to the top of the list, or take the pin off. The pin is the
+   gateway's (PUT /v1/sessions/<id>/pin sets meta.pinned_at), so it is the
+   same in every client of this workspace. Drawn at once, put right from
+   the answer. */
+async function setSessionPinned(id, pinned) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) return;
+  const was = s.pinned_at;
+  if (pinned) s.pinned_at = s.pinned_at || Math.floor(Date.now() / 1000); else delete s.pinned_at;
+  renderSessions();
+  sessionFocusRow(id, ".pin");
+  try {
+    const r = await gwFetch("/v1/sessions/" + encodeURIComponent(id) + "/pin", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ pinned }) });
+    if (!r.ok) throw new Error("http " + r.status);
+    const j = await r.json();
+    if (j.pinned_at) s.pinned_at = j.pinned_at; else delete s.pinned_at;
+  } catch {
+    if (was) s.pinned_at = was; else delete s.pinned_at;
+    await refreshSessions();
+    return;
+  }
+  renderSessions();
+  sessionFocusRow(id, ".pin");
+}
+/* Keep the keyboard where it was when the list is drawn again. */
+function sessionFocusRow(id, sel) {
+  const li = [...document.querySelectorAll("#session-list li[data-id]")].find(x => x.dataset.id === id);
+  if (!li) return;
+  /* The row's buttons are only laid out while the row has the focus or
+     the pointer: go through the title. */
+  li.querySelector(".s-title").focus();
+  const el = li.querySelector(sel || ".s-title");
+  if (el) el.focus();
+}
+/* The titles in list order, for Up and Down. */
+function sessionRowTitles() { return [...document.querySelectorAll("#session-list li[data-id] .s-title")]; }
+
+/* An FTS snippet marks its match with [ ]: draw those as emphasis, the
+   rest as text. */
+function sessionSnippetHTML(snip) {
+  return escapeHtml(String(snip || "")).replace(/\[([^\[\]]*)\]/g, "<mark>$1</mark>");
+}
+
+function sessionRow(s, hit) {
+  const title = s.title || "(untitled)";
+  const li = document.createElement("li");
+  li.dataset.id = s.id;
+  if (s.id === activeSessionId) li.className = "active";
+  if (s.updated_at) li.title = new Date(s.updated_at * 1000).toLocaleString();
+  const live = runForSession(s.id);
+  if (live && !live.done) {
+    li.classList.add("running");
+    li.title = "A turn is running" + (li.title ? " · " + li.title : "");
+  }
+  const span = document.createElement("span");
+  span.className = "s-title";
+  span.textContent = title;
+  span.tabIndex = 0;
+  span.setAttribute("role", "button");
+  if (s.id === activeSessionId) span.setAttribute("aria-current", "true");
+  const open = () => { activateSession(s.id); closeSidebarIfOverlay(); };
+  span.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const all = sessionRowTitles(), at = all.indexOf(span) + (e.key === "ArrowDown" ? 1 : -1);
+      if (at < 0) $("#session-search").focus();
+      else if (at < all.length) all[at].focus();
+    }
+  });
+  const btn = (cls, label, html) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = cls; b.title = label; b.setAttribute("aria-label", label + ": " + title);
+    b.innerHTML = html;
+    return b;
+  };
+  const pinned = !!s.pinned_at;
+  const pin = btn("pin" + (pinned ? " on" : ""), pinned ? "Unpin" : "Pin to the top", icon("pin"));
+  pin.setAttribute("aria-pressed", String(pinned));
+  pin.addEventListener("click", e => { e.stopPropagation(); setSessionPinned(s.id, !pinned); });
+  const dl = btn("dl", "Export session JSON", icon("download"));
+  dl.addEventListener("click", e => { e.stopPropagation(); exportSession(s.id); });
+  const del = btn("del", "Delete", "×");
+  del.addEventListener("click", e => { e.stopPropagation(); deleteSession(s.id); });
+  li.appendChild(span); li.appendChild(pin); li.appendChild(dl); li.appendChild(del);
+  if (hit) {
+    li.classList.add("s-hit");
+    const sn = document.createElement("div");
+    sn.className = "s-snip";
+    sn.innerHTML = sessionSnippetHTML(hit.snippet);
+    sn.title = sn.textContent;
+    li.appendChild(sn);
+  }
+  li.addEventListener("click", open);
+  return li;
+}
+function sessionGroup(label, ic) {
+  const li = document.createElement("li");
+  li.className = "muted s-group";
+  li.setAttribute("role", "presentation");
+  li.innerHTML = (ic ? icon(ic) : "") + escapeHtml(label);
+  return li;
+}
+
+/* The list: pinned chats first under "Pinned", newest pin first, then the
+   rest as the gateway sends them (newest first). A search keeps the same
+   two groups, by title, and adds the chats found by what was said in them. */
 function renderSessions() {
   const ul = $("#session-list");
+  /* Drawing the list again must not drop the keyboard out of it. */
+  const act = document.activeElement, actLi = act && act.closest && act.closest("#session-list li[data-id]");
+  const keep = actLi ? { id: actLi.dataset.id, sel: act.classList.contains("s-title") ? ".s-title" : "." + act.className.split(" ")[0] } : null;
   ul.innerHTML = "";
   const q = sessionFilter;
-  let shown = 0;
-  for (const s of sessions) {
-    const title = s.title || "(untitled)";
-    if (q && title.toLowerCase().indexOf(q) < 0) continue;
-    shown++;
-    const li = document.createElement("li");
-    if (s.id === activeSessionId) li.className = "active";
-    if (s.updated_at) li.title = new Date(s.updated_at * 1000).toLocaleString();
-    const live = runForSession(s.id);
-    if (live && !live.done) {
-      li.classList.add("running");
-      li.title = "A turn is running" + (li.title ? " · " + li.title : "");
-    }
-    const span = document.createElement("span");
-    span.textContent = title;
-    const del = document.createElement("span");
-    del.className = "del"; del.textContent = "×";
-    del.addEventListener("click", e => { e.stopPropagation(); deleteSession(s.id); });
-    const dl = document.createElement("span");
-    dl.className = "dl"; dl.innerHTML = icon("download"); dl.title = "Export session JSON";
-    dl.addEventListener("click", e => { e.stopPropagation(); exportSession(s.id); });
-    li.appendChild(span); li.appendChild(del); li.appendChild(dl);
-    li.addEventListener("click", () => { activateSession(s.id); closeSidebarIfOverlay(); });
-    ul.appendChild(li);
+  const match = s => !q || (s.title || "(untitled)").toLowerCase().indexOf(q) >= 0;
+  const shownList = sessions.filter(match);
+  const pinned = shownList.filter(s => s.pinned_at).sort((a, b) => (b.pinned_at - a.pinned_at) || (a.id < b.id ? 1 : -1));
+  const rest = shownList.filter(s => !s.pinned_at);
+  if (pinned.length) {
+    ul.appendChild(sessionGroup("Pinned", "pin"));
+    pinned.forEach(s => ul.appendChild(sessionRow(s)));
+    if (rest.length) ul.appendChild(sessionGroup("Recent"));
   }
+  rest.forEach(s => ul.appendChild(sessionRow(s)));
+  /* Found by content, and not already there by title. */
+  let inMsgs = [];
+  if (q && sessionHits.q === q) {
+    const have = new Set(shownList.map(s => s.id));
+    for (const h of sessionHits.hits) {
+      const s = sessions.find(x => x.id === h.id);
+      if (!s || have.has(h.id)) continue;
+      have.add(h.id);
+      inMsgs.push({ s, h });
+    }
+    if (inMsgs.length) {
+      ul.appendChild(sessionGroup("In messages"));
+      inMsgs.forEach(x => ul.appendChild(sessionRow(x.s, x.h)));
+    }
+  }
+  const shown = shownList.length + inMsgs.length;
   if (shown === 0) {
     const li = document.createElement("li");
-    li.className = "muted";
-    li.textContent = q ? "no matches" : "no saved chats yet";
+    li.className = "muted s-empty";
+    if (q) {
+      const t = document.createElement("div");
+      t.textContent = "No chats match “" + $("#session-search").value.trim() + "”.";
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "icon-btn"; b.textContent = "Clear search";
+      b.addEventListener("click", () => sessionSearchSet("", true));
+      li.append(t, b);
+    } else li.textContent = "no saved chats yet";
     ul.appendChild(li);
   }
+  const cnt = $("#session-count");
+  cnt.hidden = !q;
+  if (q) {
+    cnt.textContent = shown === 0 ? "No matches"
+      : shownList.length + " of " + sessions.length + (sessions.length === 1 ? " chat" : " chats")
+        + (inMsgs.length ? " · " + inMsgs.length + " more in messages" : "");
+  }
+  if (keep) sessionFocusRow(keep.id, keep.sel);
+  if (typeof sideNavMark === "function") sideNavMark();
   /* The list marks the open chat; the right column follows it. */
   rcSyncChat();
+}
+
+/* The search box. Titles filter as you type; what was said in the chats is
+   asked of the gateway a moment after the typing stops (whole words, the
+   index the agent's session_search reads). */
+let sessionSearchTimer = 0, sessionSearchSeq = 0;
+function sessionSearchSet(text, focus) {
+  const inp = $("#session-search");
+  if (inp.value !== text) inp.value = text;
+  sessionFilter = text.trim().toLowerCase();
+  $("#session-search-box").classList.toggle("has-q", text !== "");
+  document.querySelector("aside.sessions").classList.toggle("searching", sessionFilter !== "");
+  clearTimeout(sessionSearchTimer);
+  const q = sessionFilter, seq = ++sessionSearchSeq;
+  if (sessionHits.q !== q) sessionHits = { q: "", hits: [] };
+  if (q.length >= 2) sessionSearchTimer = setTimeout(async () => {
+    try {
+      const r = await gwFetch("/v1/sessions/search?k=30&q=" + encodeURIComponent(q), { noPrompt: true });
+      if (!r.ok || seq !== sessionSearchSeq) return;
+      const j = await r.json();
+      if (seq !== sessionSearchSeq) return;
+      sessionHits = { q, hits: Array.isArray(j.hits) ? j.hits : [] };
+      renderSessions();
+    } catch { /* titles still filter */ }
+  }, 220);
+  renderSessions();
+  if (focus) inp.focus();
+}
+/* Bring the keyboard to the search box, opening the chat list if it is
+   put away. */
+function sessionSearchFocus() {
+  if (typeof showTab === "function" && !document.getElementById("tab-chat").classList.contains("active")) showTab("chat");
+  const aside = document.querySelector("aside.sessions"), sp = document.getElementById("chat-splitter");
+  if (aside && aside.classList.contains("collapsed")) {
+    aside.classList.remove("collapsed");
+    if (sp) sp.classList.remove("collapsed");
+  }
+  const inp = $("#session-search");
+  inp.focus(); inp.select();
 }
 
 /* Render the in-memory active conversation (after a local mutation --
@@ -6428,10 +6708,148 @@ $("#session-import-file").addEventListener("change", async e => {
     alert("import failed: " + err);
   }
 });
-$("#session-search").addEventListener("input", e => {
-  sessionFilter = e.target.value.trim().toLowerCase();
-  renderSessions();
+$("#session-search").addEventListener("input", e => sessionSearchSet(e.target.value, false));
+$("#session-search").addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    /* Esc clears; with nothing to clear it hands the keyboard back. */
+    e.preventDefault(); e.stopPropagation();
+    if (e.target.value !== "") sessionSearchSet("", true);
+    else { e.target.blur(); const box = document.getElementById("m"); if (box) box.focus(); }
+  } else if (e.key === "ArrowDown") {
+    const first = sessionRowTitles()[0];
+    if (first) { e.preventDefault(); first.focus(); }
+  } else if (e.key === "Enter") {
+    /* Enter opens the only match, or the first. */
+    const first = sessionRowTitles()[0];
+    if (first && sessionFilter) { e.preventDefault(); first.closest("li").click(); }
+  }
 });
+$("#session-search-clear").addEventListener("click", () => sessionSearchSet("", true));
+/* "/" (outside a text field) and Ctrl+K / Cmd+K go to the search box. */
+document.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.altKey) return;
+  const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""));
+  const chat = document.getElementById("tab-chat").classList.contains("active");
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
+    if (!chat) return;
+    e.preventDefault(); sessionSearchFocus();
+  } else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !typing && chat) {
+    e.preventDefault(); sessionSearchFocus();
+  }
+});
+
+/* ===== Shortcuts above the chat list =====
+   Plugins (the MCP tab), Scheduled jobs (the Cron tab) and Projects (the
+   picker in the right column, with the few most recent ones listed under
+   it). An entry whose tab is not in this page is hidden; the block folds
+   away and remembers it. */
+const SIDE_NAV_KEY = "pasclaw.sideNav", SIDE_PROJ_KEY = "pasclaw.sideNavProjects", SIDE_PROJ_MAX = 4;
+let sideProjects = [];
+function sideNavStored(key, def) {
+  try { const v = localStorage.getItem(key); return v === null ? def : v === "1"; } catch { return def; }
+}
+function sideNavStore(key, on) { try { localStorage.setItem(key, on ? "1" : "0"); } catch {} }
+function sideNavFold(open) {
+  $("#side-nav-toggle").setAttribute("aria-expanded", String(open));
+  $("#side-nav-items").hidden = !open;
+}
+function sideNavProjectsFold(open) {
+  $("#sn-projects-more").setAttribute("aria-expanded", String(open));
+  $("#sn-projects-list").hidden = !open || sideProjects.length === 0;
+}
+/* Mark the project whose conversation is open. */
+function sideNavMark() {
+  let cur = "";
+  try { cur = rcProjectOf(rcActiveId()) || ""; } catch {}
+  document.querySelectorAll("#sn-projects-list .sn-proj").forEach(b => {
+    const on = b.dataset.p === cur;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+  });
+}
+function sideNavDrawProjects() {
+  const box = $("#sn-projects-list"), more = $("#sn-projects-more"), n = $("#sn-projects-n");
+  box.replaceChildren();
+  for (const p of sideProjects.slice(0, SIDE_PROJ_MAX)) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "sn-proj"; b.dataset.p = p.name;
+    b.textContent = p.title || p.name;
+    b.title = "Open " + (p.title || p.name) + "'s conversation";
+    b.addEventListener("click", () => { closeSidebarIfOverlay(); rcOpenProject(p.name); });
+    box.appendChild(b);
+  }
+  if (sideProjects.length) {
+    const all = document.createElement("button");
+    all.type = "button"; all.className = "sn-all"; all.id = "sn-projects-all";
+    all.textContent = sideProjects.length > SIDE_PROJ_MAX ? "All " + sideProjects.length + " projects" : "All projects";
+    all.addEventListener("click", sideNavOpenProjects);
+    box.appendChild(all);
+  }
+  more.hidden = sideProjects.length === 0;
+  n.hidden = sideProjects.length === 0;
+  n.textContent = String(sideProjects.length);
+  n.title = sideProjects.length + (sideProjects.length === 1 ? " project" : " projects");
+  sideNavProjectsFold(sideNavStored(SIDE_PROJ_KEY, true));
+  sideNavMark();
+}
+function sideNavOpenProjects() {
+  closeSidebarIfOverlay();
+  const pj = document.getElementById("projects-sheet");
+  /* rcSheet toggles: only open it, never put an open one away. */
+  if (pj && pj.hidden) rcSheet("projects", "column");
+  else if (pj) pj.scrollIntoView({ block: "nearest" });
+}
+/* The counts: plugins configured, jobs switched on, projects. Each is one
+   small GET, asked when the Chat tab is shown, never on a timer. */
+async function sideNavRefresh() {
+  const get = async path => {
+    try { const r = await gwFetch(path, { noPrompt: true }); return r.ok ? await r.json() : null; } catch { return null; }
+  };
+  const badge = (id, n, what) => {
+    const el = $(id);
+    el.hidden = !(n > 0);
+    el.textContent = String(n);
+    el.title = n + " " + what;
+  };
+  if (!$('#side-nav [data-sn="cron"]').hidden) get("/v1/cron").then(j => {
+    const n = j ? (j.entries || []).filter(c => c.enabled).length : 0;
+    badge("#sn-cron-n", n, n === 1 ? "job is on" : "jobs are on");
+  });
+  if (!$('#side-nav [data-sn="mcp"]').hidden) get("/v1/mcp").then(j => {
+    const list = j && Array.isArray(j.servers) ? j.servers.filter(x => x.enabled !== false) : [];
+    badge("#sn-plugins-n", list.length, list.length === 1 ? "server is on" : "servers are on");
+  });
+  if (!$('#side-nav [data-sn="projects"]').hidden) get("/v1/projects").then(j => {
+    const list = j && Array.isArray(j.projects) ? j.projects.filter(p => !p.archived) : [];
+    /* Most recently worked on first. */
+    list.sort((a, b) => String(b.updated || b.created || "").localeCompare(String(a.updated || a.created || "")));
+    sideProjects = list;
+    sideNavDrawProjects();
+  });
+}
+(function sideNavInit() {
+  /* An entry is only there when the place it opens is. */
+  const has = { mcp: isTab("mcp"), cron: isTab("cron"), projects: !!document.getElementById("projects-sheet") };
+  let any = false;
+  document.querySelectorAll("#side-nav [data-sn]").forEach(row => {
+    row.hidden = !has[row.dataset.sn];
+    any = any || has[row.dataset.sn];
+  });
+  $("#side-nav").hidden = !any;
+  if (!any) return;
+  sideNavFold(sideNavStored(SIDE_NAV_KEY, true));
+  $("#side-nav-toggle").addEventListener("click", () => {
+    const open = $("#side-nav-toggle").getAttribute("aria-expanded") !== "true";
+    sideNavFold(open); sideNavStore(SIDE_NAV_KEY, open);
+  });
+  $("#sn-plugins").addEventListener("click", () => { closeSidebarIfOverlay(); showTab("mcp"); });
+  $("#sn-cron").addEventListener("click", () => { closeSidebarIfOverlay(); showTab("cron"); });
+  $("#sn-projects").addEventListener("click", sideNavOpenProjects);
+  $("#sn-projects-more").addEventListener("click", () => {
+    const open = $("#sn-projects-more").getAttribute("aria-expanded") !== "true";
+    sideNavStore(SIDE_PROJ_KEY, open); sideNavProjectsFold(open);
+  });
+})();
 
 /* ===== Chat surface ===== */
 const log = $("#log");
@@ -12938,6 +13356,7 @@ function wsAfterSwitch() {
   const wfEd = document.getElementById("wf-editor");
   if (wfEd && !wfEd.hidden) { try { wfResetEditor(); wfShowView(false); } catch {} }
   refreshSessions();
+  sideNavRefresh();
   const refreshers = { memory: "#mem-refresh", kb: "#kb-refresh", skills: "#sk-refresh", cron: "#cron-refresh",
                        checkpoints: "#cp-refresh", background: "#bg-refresh", stats: "#stats-refresh", workflow: "#wf-refresh" };
   for (const [tab, sel] of Object.entries(refreshers)) {
@@ -20166,6 +20585,7 @@ async function rcNewAppSubmit(e) {
   finally { go.disabled = false; }
   $("#newapp-name").value = ""; $("#newapp-idea").value = "";
   await rcOpenProject(slug);
+  sideNavRefresh();
   /* The idea is the conversation's first message: the agent builds from it. */
   submitUser(idea);
   rcLoadApp(true);
@@ -20311,7 +20731,7 @@ function rcInit() {
       $("#newapp-form").requestSubmit();
   });
   document.addEventListener("visibilitychange", rcProcEnsure);
-  tabHooks.chat = Object.assign(tabHooks.chat || {}, { show: () => rcProcEnsure() });
+  tabHooks.chat = Object.assign(tabHooks.chat || {}, { show: () => { rcProcEnsure(); sideNavRefresh(); } });
   for (const name of RC_PANES)
     $("#rc-pane-" + name + " .rc-pane-btn").addEventListener("click", () => rcFold(name, !rc.folded[name]));
 
@@ -20391,6 +20811,7 @@ if (OB_HOSTED) document.documentElement.classList.add("ob-hosted");
 (async () => {
   if (OB_HOSTED) return;   // the wizard alone: no chats behind it
   try {
+    sideNavRefresh();
     await refreshSessions();
     /* The newest chat is only the default: a chat opened while the list was
        loading (a click, a project's conversation) stays open, and so does a

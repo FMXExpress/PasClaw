@@ -660,6 +660,13 @@ def code_glyphs():
         "VOICE": GLYPHS["VoiceToolButton"],
         "GRIP": _GRIP,
         "MINIBAR": GLYPHS["MinibarToolButton"],
+        # the sessions column: the pin on a row, and the shortcuts above
+        # the list (Plugins, Scheduled jobs, Projects) with their fold
+        "PIN": GLYPHS["PinToolButton"],
+        "PLUG": web("mcp-plug"),
+        "CLOCK": web("cron-clock"),
+        "FOLDER": GLYPHS["OrganizeToolButton"],
+        "CHEVRON": web("chevron"),
     }
 
 
@@ -717,6 +724,7 @@ GLYPHS = {
     "SpeakerTonesToolButton": _SPEAKER_TONES,
     "SpeakerR2ToolButton":    _SPEAKER_R2,
     "ComputerToolButton":     web("monitor"),
+    "PinToolButton":          web("pin"),
 }
 
 # Every glyph is drawn in the web's 16 px box -- the whole box, not the

@@ -134,6 +134,13 @@ type
        none. Set through LinkSessionProject, which takes effect on the
        next Load or Save of the session -- see there. *)
     Project:              string;
+    (* When the session was pinned to the top of the chat lists, unix
+       seconds UTC; 0 when it is not pinned. Clients draw the pinned ones
+       first, newest pin first. Changed through SetSessionPinned only: a
+       Save keeps whatever the file on disk says, so a handle loaded
+       before the pin (a turn in flight, a TUI in another process) does
+       not undo it. See SetSessionPinned. *)
+    PinnedAt:             Int64;
   end;
   TSessionMetaArray = array of TSessionMeta;
   { For callers that hold a reference into a live TSession.Meta --
@@ -440,6 +447,34 @@ type
    changing. *)
 function ResetSessionStats(const Id: string;
                            BeforeReplace: TResetStatsProbe = nil): Boolean;
+
+(* Pin a session to the top of the chat lists, or take the pin off.
+
+   The pin is `pinned_at` in the session's meta: the unix time it was
+   pinned, absent when it is not. It lives in the session file so it goes
+   wherever the session goes -- every client of this workspace, an export,
+   an import -- and so nothing else has to be kept in step with the store.
+
+   Rewrites the file in place, the way ResetSessionStats does: read,
+   change the one field, write beside it, and swap only when the file is
+   still the one that was read; a turn that saved meanwhile is tried
+   again. UpdatedAt is left alone, so pinning does not reorder the list.
+
+   Pinning a session that is already pinned keeps its time (and so its
+   place among the pinned ones). Returns False when there is no such
+   session or the file kept changing; PinnedAt is the stored value
+   afterwards, 0 for not pinned.
+
+   Every other writer goes through TSession.Save, which takes the pin from
+   the file it is about to replace, not from its own handle. So a pin
+   survives a turn that was already running, a compaction, a rename, a
+   stats reset and a TUI in another process saving its older copy. *)
+function SetSessionPinned(const Id: string; Pinned: Boolean;
+                          out PinnedAt: Int64;
+                          BeforeReplace: TResetStatsProbe = nil): Boolean;
+{ The pin a session file holds now: 0 for none, no file, or one that does
+  not parse. Cheap for the usual case (no pin: no JSON parse). }
+function StoredSessionPinnedAt(const Id: string): Int64;
 
 (* Sort a TSessionMetaArray in place, newest-first by UpdatedAt with
    CreatedAt and Id as deterministic tiebreakers. Exposed for tests
@@ -1763,6 +1798,7 @@ begin
     if Meta.LoggedCount > 0 then MetaObj.PutInt('logged_count', Meta.LoggedCount);
     if Meta.LogPending then MetaObj.PutBool('log_pending', True);
     if Meta.Project <> '' then MetaObj.PutStr('project', Meta.Project);
+    if Meta.PinnedAt > 0 then MetaObj.PutInt('pinned_at', Meta.PinnedAt);
     WriteWorkingStateJSON(MetaObj, Meta.WorkingState);
     WriteSessionStatsJSON(MetaObj, Meta.Stats);
     Root.PutObject('meta', MetaObj);
@@ -1831,6 +1867,10 @@ begin
   if Meta.Location = '' then Meta.Location := CurrentWorkspace;
   ApplyPendingProject(Meta);
   EnsureSessionsDir;
+  { The pin is the file's, not this handle's: see SetSessionPinned. A
+    session saved for the first time (a new chat, an import) keeps the
+    handle's own. }
+  if FileExists(Path) then Meta.PinnedAt := StoredSessionPinnedAt(Meta.Id);
 
   { Atomic write: tmp file + rename. A crash partway through
     SaveToFile would otherwise leave a half-written JSON that Load
@@ -1904,6 +1944,8 @@ begin
         Meta.LoggedCount          := MetaObj.GetInt('logged_count',           0);
         Meta.LogPending           := MetaObj.GetBool('log_pending',           False);
         Meta.Project              := MetaObj.GetStr('project',                '');
+        Meta.PinnedAt             := MetaObj.GetInt('pinned_at',              0);
+        if Meta.PinnedAt < 0 then Meta.PinnedAt := 0;
         ReadWorkingStateJSON(MetaObj, Meta.WorkingState);
         ReadSessionStatsJSON (MetaObj, Meta.Stats);
       finally
@@ -2222,6 +2264,91 @@ begin
     if not FileExists(Path) then Exit;   { deleted meanwhile: nothing to clear }
   end;
   LogWarn('session %s: stats not reset -- the file kept changing', [Id]);
+end;
+
+function StoredSessionPinnedAt(const Id: string): Int64;
+var
+  Path, Text: string;
+  Root, MetaObj: TJsonObject;
+begin
+  Result := 0;
+  Path := SessionPath(Id);
+  if (Path = '') or (not FileExists(Path)) then Exit;
+  try
+    Text := ReadFileText(Path);
+  except
+    Exit;
+  end;
+  { A quote inside a JSON string is always escaped, so this text can only
+    be a key. No key, no pin -- and no parse of a transcript that may run
+    to megabytes, on every save of every unpinned session. }
+  if Pos('"pinned_at"', Text) = 0 then Exit;
+  try
+    Root := TJsonObject.Parse(Text);
+  except
+    Root := nil;
+  end;
+  if Root = nil then Exit;
+  try
+    MetaObj := Root.ChildObject('meta');
+    if MetaObj = nil then Exit;
+    try
+      Result := MetaObj.GetInt('pinned_at', 0);
+      if Result < 0 then Result := 0;
+    finally
+      MetaObj.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function SetSessionPinned(const Id: string; Pinned: Boolean;
+                          out PinnedAt: Int64;
+                          BeforeReplace: TResetStatsProbe = nil): Boolean;
+const
+  MaxTries = 5;
+var
+  Path, TmpPath, Before: string;
+  S: TSession;
+  Attempt: Integer;
+begin
+  Result := False;
+  PinnedAt := 0;
+  Path := SessionPath(Id);
+  if (Path = '') or not FileExists(Path) then Exit;
+  { Not Save's "<file>.tmp", nor the stats reset's. }
+  TmpPath := Path + '.pin.tmp';
+  for Attempt := 1 to MaxTries do
+  begin
+    Before := ReadFileText(Path);
+    S := TSession.Create;
+    try
+      S.Meta := Default(TSessionMeta);
+      S.Meta.Id := Id;
+      if not S.LoadFromText(Before) then Exit;
+      PinnedAt := S.Meta.PinnedAt;
+      { Already as asked: nothing to write, and a pinned session keeps
+        its place. }
+      if Pinned = (S.Meta.PinnedAt > 0) then Exit(True);
+      if Pinned then S.Meta.PinnedAt := NowUnix
+      else           S.Meta.PinnedAt := 0;
+      PinnedAt := S.Meta.PinnedAt;
+      WriteFileText(TmpPath, S.RecordJSON);
+    finally
+      S.Free;
+    end;
+    if Assigned(BeforeReplace) then BeforeReplace();
+    if FileExists(Path) and (ReadFileText(Path) = Before) then
+    begin
+      ReplaceSessionFile(TmpPath, Path);
+      Exit(True);
+    end;
+    SysUtils.DeleteFile(TmpPath);
+    if not FileExists(Path) then begin PinnedAt := 0; Exit; end;
+  end;
+  PinnedAt := StoredSessionPinnedAt(Id);
+  LogWarn('session %s: pin not changed -- the file kept changing', [Id]);
 end;
 
 initialization
