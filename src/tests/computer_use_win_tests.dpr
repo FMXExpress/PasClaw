@@ -976,6 +976,9 @@ begin
     CheckHas(R, 'stopped changing', 'win: and it comes to rest: ' + R);
     CheckHasNot(R, 'the limit', 'win: before the limit');
     WriteLn('  ok: win: screen_wait: ', R);
+    { the flicker has its ticks to finish (a busy machine paints late): the
+      window must be red again before the next screenshot looks at it }
+    Settle(FlickerTicks * FlickerMs + 800);
 
     { a window's controls as text (UI Automation), where there is such a thing }
     SendMessageW(GPassEdit, WM_SETTEXT, 0, LPARAM(PWideChar(UnicodeString('hunter2'))));
