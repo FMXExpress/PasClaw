@@ -159,4 +159,44 @@ sleep 0.3
 
 "$BIN" --x11 2>/dev/null
 STATUS=$?
+[ "$STATUS" -eq 0 ] || exit $STATUS
+
+# ---- 3. the same backend under a window manager ----
+# The server above has none, so which window is in front and which
+# process a window belongs to were never known there. With openbox (and
+# an xclock, which says its process as most programs do; xterm does too)
+# a raise is seen to arrive and the own-window rule goes by the process.
+if ! command -v openbox >/dev/null 2>&1 || ! command -v xclock >/dev/null 2>&1; then
+  echo "  skip: computer-use X11 under a window manager: openbox or xclock is not installed"
+  exit 0
+fi
+for p in $TERM_PIDS; do kill "$p" 2>/dev/null; done
+TERM_PIDS=
+openbox >/dev/null 2>&1 &
+TERM_PIDS="$TERM_PIDS $!"
+sleep 0.5
+rm -f "$CU_TERM_OUT" "$CU_OWN_OUT"
+xterm -geometry 60x12+40+50 -T cu-wm-term -e sh -c "cat > '$CU_TERM_OUT'" &
+TERM_PIDS="$TERM_PIDS $!"
+xterm -geometry 60x12+40+420 -T "PasClaw wm window" -e sh -c "cat > '$CU_OWN_OUT'" &
+TERM_PIDS="$TERM_PIDS $!"
+xterm -geometry 40x8+560+420 -T cu-wm-term2 -e sh -c "cat > /dev/null" &
+TERM_PIDS="$TERM_PIDS $!"
+xclock -geometry 220x220+600+100 -title "PasclawStudio - clock" >/dev/null 2>&1 &
+TERM_PIDS="$TERM_PIDS $!"
+i=0
+while [ "$i" -lt 50 ]; do
+  if xdotool search --name cu-wm-term >/dev/null 2>&1 &&
+     xdotool search --name "PasClaw wm window" >/dev/null 2>&1 &&
+     xdotool search --name cu-wm-term2 >/dev/null 2>&1 &&
+     xdotool search --name "PasclawStudio - clock" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+sleep 0.5
+
+"$BIN" --x11-wm 2>/dev/null
+STATUS=$?
 exit $STATUS

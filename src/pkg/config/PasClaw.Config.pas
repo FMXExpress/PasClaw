@@ -486,6 +486,12 @@ type
        MaxImageEdge: a screenshot whose longer side is over this many
                      pixels is scaled down to it (the tools convert
                      coordinates). 0 = never scale.
+       TakeoverPx:   how far the pointer has to be from where the agent
+                     left it before that is the person taking over (0 to
+                     200 pixels; 0 or 1 = any movement at all).
+       KeepImages:   how many of a conversation's most recent screenshots
+                     are sent with each request (1 to 8); an older one is
+                     replaced by a line of text.
        AttachImages: send the screenshot to the model as an image. Off,
                      the result only says where the file is -- for a model
                      that cannot take images.
@@ -497,6 +503,8 @@ type
     QuietMs:      Integer;
     MaxImageEdge: Integer;
     AttachImages: Boolean;
+    TakeoverPx:   Integer;
+    KeepImages:   Integer;
   end;
 
   (* TTTSConfig - reading replies aloud ("tts" in config.json). One setting
@@ -1779,6 +1787,8 @@ begin
   ComputerUse.QuietMs      := 3000;
   ComputerUse.MaxImageEdge := 1568;
   ComputerUse.AttachImages := True;
+  ComputerUse.TakeoverPx   := 16;
+  ComputerUse.KeepImages   := 2;
   Sounds.Style        := 'tones';
   Sounds.Volume       := 60;
   Sounds.OnReply      := True;
@@ -2204,7 +2214,8 @@ begin
     { computer_use: written only once something differs from the
       defaults, so an untouched config stays free of it. }
     if ComputerUse.Enabled or ComputerUse.Control or (ComputerUse.QuietMs <> 3000)
-       or (ComputerUse.MaxImageEdge <> 1568) or (not ComputerUse.AttachImages) then
+       or (ComputerUse.MaxImageEdge <> 1568) or (not ComputerUse.AttachImages)
+       or (ComputerUse.TakeoverPx <> 16) or (ComputerUse.KeepImages <> 2) then
     begin
       Tmp := TJsonObject.Create;
       Tmp.PutBool('enabled',        ComputerUse.Enabled);
@@ -2212,6 +2223,8 @@ begin
       Tmp.PutInt ('quiet_ms',       ComputerUse.QuietMs);
       Tmp.PutInt ('max_image_edge', ComputerUse.MaxImageEdge);
       Tmp.PutBool('attach_images',  ComputerUse.AttachImages);
+      if ComputerUse.TakeoverPx <> 16 then Tmp.PutInt('takeover_px', ComputerUse.TakeoverPx);
+      if ComputerUse.KeepImages <> 2 then Tmp.PutInt('keep_images', ComputerUse.KeepImages);
       Root.PutObject('computer_use', Tmp);
     end;
 
@@ -3129,6 +3142,12 @@ begin
       if ComputerUse.QuietMs < 0 then ComputerUse.QuietMs := 0;
       if ComputerUse.QuietMs > 60000 then ComputerUse.QuietMs := 60000;
       if ComputerUse.MaxImageEdge < 0 then ComputerUse.MaxImageEdge := 0;
+      ComputerUse.TakeoverPx := Integer(Obj.GetInt('takeover_px', ComputerUse.TakeoverPx));
+      if ComputerUse.TakeoverPx < 0 then ComputerUse.TakeoverPx := 0;
+      if ComputerUse.TakeoverPx > 200 then ComputerUse.TakeoverPx := 200;
+      ComputerUse.KeepImages := Integer(Obj.GetInt('keep_images', ComputerUse.KeepImages));
+      if ComputerUse.KeepImages < 1 then ComputerUse.KeepImages := 1;
+      if ComputerUse.KeepImages > 8 then ComputerUse.KeepImages := 8;
     finally
       Obj.Free;
     end;

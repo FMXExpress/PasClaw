@@ -1897,7 +1897,22 @@ begin
         end;
       end
       else if not P.Running then
-        Break
+      begin
+        (* The pipe was empty a moment ago and the child is gone now --
+           but a child that writes everything and exits at once (xdotool
+           listing a hundred windows) may have done both in between. Read
+           what it left before stopping, or that output is lost and the
+           caller sees a clean exit with nothing said. *)
+        repeat
+          N := P.ReadAvailable(Buf, SizeOf(Buf));
+          if N > 0 then
+          begin
+            M.WriteBuffer(Buf, N);
+            Inc(Total, N);
+          end;
+        until (N <= 0) or (Total > OneShotMaxBytes);
+        Break;
+      end
       else
         Sleep(20);
       { Wall-clock cap. 86400000 = ms/day; Now's resolution (~10-16ms) is

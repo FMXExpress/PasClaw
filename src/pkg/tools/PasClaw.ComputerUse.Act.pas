@@ -48,10 +48,57 @@ const
   CUMaxTypeChars   = 2000;
   CUMaxChords      = 8;
   CUDefaultQuietMs = 3000;
+  (* The pointer has to be this many pixels from where the agent left it
+     before that counts as the person taking over ("computer_use":
+     {"takeover_px"}): a mouse on a desk trembles by a pixel or two. *)
+  CUDefaultTakeoverPx = 16;
+  CUMaxTakeoverPx     = 200;
+  { a batch (screen_do, or an action with "window" / "capture_after") }
+  CUMaxBatchSteps  = 10;
+  CUMaxPauseMs     = 2000;     { one "wait_ms" step }
+  CUBatchMaxMs     = 60000;    { all its waits together, and its whole run }
+  { bringing a window to the front: how long it is given to arrive, and
+    to settle once it has }
+  CUWindowWaitMs   = 1500;
+  CUWindowSettleMs = 150;
+  { screen_wait }
+  CUWaitDefaultMs   = 15000;
+  CUWaitMaxMs       = 60000;
+  CUStableDefaultMs = 800;
+  CUStableMinMs     = 200;
+  CUStableMaxMs     = 10000;
+  { two samples of the screen: a cell differs when a colour of it does by
+    more than this; "it changed" needs this many cells }
+  CUSampleTolerance   = 10;
+  CUSampleChangeCells = 3;
+  { screen_read }
+  CUReadDefaultDepth = 8;
+  CUReadMaxDepth     = 16;
+  CUReadDefaultNodes = 150;
+  CUReadMaxNodes     = 400;
+  CUReadHardNodes    = 1500;   { read before a filter picks from them }
 
 type
   TCUVerb = (cvCapture, cvWindows, cvRaise, cvMove, cvClick, cvScroll,
-             cvType, cvKey);
+             cvType, cvKey,
+             cvPause,     { a batch's "wait_ms": do nothing for a moment }
+             cvWait,      { wait, here, for the screen (screen_wait) }
+             cvRead,      { a window's controls as text (screen_read) }
+             cvBatch);    { several steps, one question (screen_do) }
+
+  (* One step of a batch: what one verb needs, and nothing about who asks
+     or how the pause is set (the batch's own request carries that). *)
+  TCUStep = record
+    Verb: TCUVerb;
+    X, Y, Button, Count, DX, DY: Integer;
+    HasRegion: Boolean;
+    Region: TScreenRect;
+    Text, Into, Keys, WindowId: string;
+    Ms: Integer;
+    Until_: string;
+    StableMs, TimeoutMs: Integer;
+  end;
+  TCUStepArray = array of TCUStep;
 
   (* One thing to do, with every point already in SCREEN pixels of the
      machine that does it (the tools convert from the model's image pixels
@@ -70,7 +117,19 @@ type
     QuietMs: Integer;        { the quiet period after the person moves the pointer }
     Text, Into: string;      { type }
     Keys: string;            { key: the chords as text, "ctrl+a ctrl+c" }
-    WindowId: string;        { raise }
+    (* raise: the window to bring to the front. click, scroll, type, key
+       (in a batch): the window the action is FOR -- brought to the front
+       first, and the action not done unless it got there. capture, wait,
+       read: the window they are about. *)
+    WindowId: string;
+    TakeoverPx: Integer;     { the takeover deadzone, in pixels }
+    Ms: Integer;             { pause }
+    Until_: string;          { wait: "stable" (default), "change", "text" }
+    StableMs, TimeoutMs: Integer;  { wait }
+    HasPoint: Boolean;       { read: the control at X, Y rather than a window }
+    Depth, MaxNodes: Integer;      { read }
+    Roles, Find: string;     { read: only these roles ("button,menuitem"), only this text }
+    Steps: TCUStepArray;     { batch }
   end;
 
   TCUOutcome = record
@@ -84,6 +143,20 @@ type
     Pointer: TScreenPoint;
     Wins: TScreenWindowArray;{ windows }
     Title: string;           { type: the window that had the keyboard }
+    HasShot: Boolean;        { capture: the screen rectangle the picture shows }
+    Shot: TScreenRect;
+    HaveFg: Boolean;         { after an action: the window with the keyboard }
+    Fg: TScreenWindow;
+    Note: string;            { what was done, in words (an action, a wait) }
+    TimedOut: Boolean;       { wait: it ended at its limit }
+    Batch: Boolean;          { a batch ran: Log has a line for each step }
+    Log: array of string;
+    StepsDone, StepsTotal: Integer;
+    Stopped: Boolean;        { a batch that ended before its last step }
+    StopWhy: string;
+    HaveNodes: Boolean;      { read }
+    Nodes: TScreenNodeArray;
+    NodesTruncated: Boolean;
   end;
 
   (* The person's say-so, asked where the screen is: the gateway's own
@@ -105,6 +178,15 @@ type
        while the agent types (Studio's Esc-Esc stop) listens again for as
        long as the person is being asked. *)
     procedure Injecting(On: Boolean); virtual;
+    (* Has the person told the agent to stop (Studio's Esc Esc, the turn
+       cancelled)? Looked at between the steps of a batch and during a
+       wait. Why is the refusal to give. *)
+    function Stopped(out Why: string): Boolean; virtual;
+    (* Did the person press a key in the last AgoMs milliseconds, as far
+       as the host can tell (Studio's keyboard hook, which knows its own
+       keys from the agent's)? With it, a pointer that moved at all is a
+       takeover, deadzone or not. *)
+    function PersonInputSince(AgoMs: Int64): Boolean; virtual;
   end;
 
   { Told about every action done and every one refused. }
@@ -137,6 +219,27 @@ function LooksLikeCredentialPrompt(const S: string): Boolean;
    computer" strip -- where the agent's own questions are answered? *)
 function IsOwnWindowTitle(const Title: string): Boolean;
 
+(* HARD FLOOR 4's decision. Is this window one of PasClaw's own?
+
+     - a window of THIS process (Studio's main window, its mini bar, its
+       strip; whatever the gateway process shows), or one such a window
+       owns: yes, whatever its title;
+     - a window of another PasClaw program (pasclaw, PasclawStudio,
+       PasclawDesktop...: the program's file name starts with "pasclaw"):
+       yes -- Studio beside a gateway that works its own screen is where
+       that gateway's questions are answered;
+     - a window of a browser or a terminal: by its title, as before. A
+       PasClaw page is the browser's window and `pasclaw tui` the
+       terminal's, and the title is all that says so;
+     - a window of any other program: no, whatever its title. An editor
+       with PasclawStudio.dpr open is not PasClaw;
+     - a window whose process cannot be told: by its title, as before. *)
+function CUIsOwnWindow(const P: TScreenProc; const Title: string): Boolean;
+
+{ Is this program (TScreenProc.Exe) one whose window titles are somebody
+  else's text: a browser (the page's title) or a terminal (the command)? }
+function CUTitleHostExe(const Exe: string): Boolean;
+
 const
   { The title of Studio's mini bar (studio/PasclawMini.pas), which floats
     over the screen the agent may be working: IsOwnWindowTitle answers
@@ -161,6 +264,52 @@ function CUPerform(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
 
 { Forget where the pointer was left. For tests, and for a new connection. }
 procedure CUResetTakeover;
+
+{ ---- the rules as plain functions, so they can be tested as such ---- }
+
+(* THE TAKEOVER RULE. The pointer was left at Last and is now at Cur: did
+   the person take over? Not when it has not moved. Yes when it moved and
+   a key or a mouse button of theirs was seen (PersonInput). Otherwise
+   only when it moved DeadzonePx or more, measured along the axis it moved
+   furthest on -- so the tremble of a mouse on a desk is not a takeover.
+   A deadzone of 0 or 1 makes any movement one. *)
+function CUTakeoverMoved(const Last, Cur: TScreenPoint; DeadzonePx: Integer;
+  PersonInput: Boolean): Boolean;
+function CUPointerDistance(const A, B: TScreenPoint): Integer;
+
+(* A picture ImgW x ImgH of the screen rectangle Shot: the screen pixel
+   image pixel (IX, IY) stands for (the middle of them, when the picture
+   was scaled down), and back. CUScreenToImage is False for a screen pixel
+   the picture does not show. *)
+procedure CUImageToScreen(const Shot: TScreenRect; ImgW, ImgH, IX, IY: Integer;
+  out SX, SY: Integer);
+function CUScreenToImage(const Shot: TScreenRect; ImgW, ImgH, SX, SY: Integer;
+  out IX, IY: Integer): Boolean;
+
+{ R cut down to a screen ScrW x ScrH; False when nothing of it is on it. }
+function CUClipRect(const R: TScreenRect; ScrW, ScrH: Integer; out C: TScreenRect): Boolean;
+
+(* May this batch run? Its size, the order of its steps and its waits;
+   not the floors, which each step meets as it is done. False with Err. *)
+function CUCheckBatch(const Req: TCURequest; out Err: string): Boolean;
+
+{ A request for one verb, as a step. }
+function CUStepOf(const Req: TCURequest): TCUStep;
+
+(* Does this request move the pointer or press a key -- or, a batch, does
+   any step of it? What only looks (a capture, the window list, a wait, a
+   read, a pause) does not, and is what a computer offered at "look" does. *)
+function CURequestActs(const Req: TCURequest): Boolean;
+
+(* Two samples of the screen (TScreenBackend.Sample): how many cells
+   differ. And is Frame a picture not seen in the last two: something
+   that goes back and forth between two pictures (a blinking caret) is
+   not new each time. *)
+function CUFrameDiffCells(const A, B: TBytes): Integer;
+function CUFrameIsNew(const Frame, Prev, BeforePrev: TBytes): Boolean;
+
+{ "4242 "Notes" at 5, 6  300x200": a window, for a result. }
+function CUWindowText(const W: TScreenWindow): string;
 
 { ---- on the wire: the request and its answer as JSON ---- }
 
@@ -202,6 +351,27 @@ end;
 
 procedure TCUAsker.Injecting(On: Boolean);
 begin
+end;
+
+function TCUAsker.Stopped(out Why: string): Boolean;
+begin
+  Why := '';
+  Result := False;
+end;
+
+function TCUAsker.PersonInputSince(AgoMs: Int64): Boolean;
+begin
+  Result := False;
+end;
+
+const
+  VerbNames: array[TCUVerb] of string = (
+    'capture', 'windows', 'raise', 'move', 'click', 'scroll', 'type', 'key',
+    'pause', 'wait', 'read', 'batch');
+
+function SamePoint(const A, B: TScreenPoint): Boolean;
+begin
+  Result := (A.X = B.X) and (A.Y = B.Y);
 end;
 
 procedure Log(Warn: Boolean; const Line: string);
@@ -343,6 +513,43 @@ begin
   Result := Pos('pasclaw', LowerCase(Title)) > 0;
 end;
 
+function CUTitleHostExe(const Exe: string): Boolean;
+const
+  { matched from the start of the name, so "chrome" is also
+    "chrome_crashpad", "firefox" also "firefox-esr" }
+  Hosts: array[0..37] of string = (
+    { browsers }
+    'chrome', 'chromium', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi', 'iexplore',
+    'safari', 'arc', 'waterfox', 'librewolf', 'zen', 'thorium', 'epiphany', 'falkon',
+    'konqueror', 'webkit', 'electron',
+    { terminals and what runs in them }
+    'conhost', 'openconsole', 'windowsterminal', 'wt', 'cmd', 'powershell', 'pwsh',
+    'mintty', 'alacritty', 'wezterm', 'kitty', 'xterm', 'konsole', 'gnome-terminal',
+    'xfce4-terminal', 'tilix', 'terminator', 'urxvt', 'lxterminal');
+var
+  i: Integer;
+  L: string;
+begin
+  L := LowerCase(Exe);
+  for i := Low(Hosts) to High(Hosts) do
+    if Copy(L, 1, Length(Hosts[i])) = Hosts[i] then Exit(True);
+  Result := False;
+end;
+
+function CUIsOwnWindow(const P: TScreenProc; const Title: string): Boolean;
+begin
+  if P.Known then
+  begin
+    if P.Own then Exit(True);
+    if P.Exe <> '' then
+    begin
+      if Copy(LowerCase(P.Exe), 1, 7) = 'pasclaw' then Exit(True);
+      if not CUTitleHostExe(P.Exe) then Exit(False);
+    end;
+  end;
+  Result := IsOwnWindowTitle(Title);
+end;
+
 function CUCheckChords(const Tool: string; const Chords: TScreenChordArray;
   out Msg: string): Boolean;
 var
@@ -417,32 +624,46 @@ end;
 (* HARD FLOOR 4: PasClaw's own windows. The permission question is
    answered in PasClaw's web UI, desktop or Studio, quite possibly on this
    very screen; an agent that could click there could answer its own
-   questions, or switch its own limits off in Settings. A window is taken
-   for PasClaw's by its title, which every PasClaw page and window
-   carries. True = refused. *)
-function OwnWindowFloor(const ToolName, Title: string; out Msg: string): Boolean;
+   questions, or switch its own limits off in Settings. Whose a window is
+   goes by the process that made it where that can be told, and by its
+   title where it cannot or where the title is all there is
+   (CUIsOwnWindow). True = refused. *)
+function OwnWindowFloor(const ToolName: string; const P: TScreenProc; const Title: string;
+  out Msg: string): Boolean;
+var
+  Shown_: string;
 begin
   Msg := '';
-  Result := IsOwnWindowTitle(Title);
+  Result := CUIsOwnWindow(P, Title);
   if Result then
   begin
-    Msg := 'Refused: that is one of PasClaw''s own windows ("' + Title + '"). The agent ' +
+    Shown_ := Title;
+    if Shown_ = '' then Shown_ := '(no title)';
+    Msg := 'Refused: that is one of PasClaw''s own windows ("' + Shown_ + '"). The agent ' +
            'never clicks, types or presses keys there -- it is where the person answers ' +
            'the agent''s questions -- and no setting or permission changes that. If the ' +
            'keyboard is in PasClaw''s window because the person has just answered a ' +
            'question there, click the window you mean first; "allow for this session" ' +
            'stops the questions from taking the keyboard away.';
-    Refused(ToolName, 'the target is a PasClaw window ("' + Title + '")');
+    Refused(ToolName, 'the target is a PasClaw window ("' + Shown_ + '")');
   end;
 end;
 
-{ The window the keyboard goes to: the focused one, or, where nothing
-  says which that is (X with no window manager), the one under the
-  pointer. }
-function KeyboardWindowTitle(B: TScreenBackend): string;
+(* The floor for the window the keyboard goes to: the focused one, or,
+   where nothing says which that is (X with no window manager), the one
+   under the pointer. Title is that window's. True = refused. *)
+function KeyboardFloor(const ToolName: string; B: TScreenBackend; out Title, Msg: string): Boolean;
+var
+  P: TScreenProc;
 begin
-  Result := B.FocusTitle;
-  if Result = '' then Result := B.TitleUnderPointer;
+  Title := B.FocusTitle;
+  P := B.FocusProc;
+  if (Title = '') and not P.Known then
+  begin
+    Title := B.TitleUnderPointer;
+    P := B.UnderPointerProc;
+  end;
+  Result := OwnWindowFloor(ToolName, P, Title, Msg);
 end;
 
 { ---- keys ---- }
@@ -611,6 +832,7 @@ var
   GHavePointer: Boolean = False;
   GPointer: TScreenPoint;
   GQuietUntil: Int64 = 0;         { NowMs before which nothing is done }
+  GSeenMs: Int64 = 0;             { when the agent last acted or looked }
 
 function NowMs: Int64;
 begin
@@ -623,23 +845,56 @@ begin
   try
     GHavePointer := False;
     GQuietUntil := 0;
+    GSeenMs := 0;
   finally
     GLock.Leave;
   end;
 end;
 
-function SamePoint(const A, B: TScreenPoint): Boolean;
+function CUPointerDistance(const A, B: TScreenPoint): Integer;
 begin
-  Result := (A.X = B.X) and (A.Y = B.Y);
+  Result := Abs(A.X - B.X);
+  if Abs(A.Y - B.Y) > Result then Result := Abs(A.Y - B.Y);
+end;
+
+function CUTakeoverMoved(const Last, Cur: TScreenPoint; DeadzonePx: Integer;
+  PersonInput: Boolean): Boolean;
+var
+  D: Integer;
+begin
+  D := CUPointerDistance(Last, Cur);
+  if D = 0 then Exit(False);
+  if PersonInput then Exit(True);
+  Result := D >= DeadzonePx;
+end;
+
+function TakeoverPxOf(const Req: TCURequest): Integer;
+begin
+  Result := Req.TakeoverPx;
+  if Result < 0 then Result := 0;
+  if Result > CUMaxTakeoverPx then Result := CUMaxTakeoverPx;
+end;
+
+(* Did the person press a key or a button, as far as anything here can
+   tell: one is held down now, or the host saw a key of theirs since the
+   agent last acted or looked. *)
+function PersonInput(B: TScreenBackend; Asker: TCUAsker): Boolean;
+begin
+  Result := B.PersonInputNow = stYes;
+  if (not Result) and (Asker <> nil) and (GSeenMs > 0) then
+    Result := Asker.PersonInputSince(NowMs - GSeenMs);
 end;
 
 (* Look where the pointer is. If it is not where it was last seen -- the
-   agent's own last action, or the last look -- the person moved it:
-   remember the new place and start the quiet period. The first look ever
-   starts one too, since nothing is known about what came before.
-   Moved says whether this look found it moved. Under GLock. *)
-function ObservePointer(B: TScreenBackend; QuietMs: Integer; out Moved: Boolean;
-  out From, Cur: TScreenPoint; out Err: string): Boolean;
+   agent's own last action, or the last look -- by more than the deadzone
+   (CUTakeoverMoved), the person moved it: remember the new place and
+   start the quiet period. A drift inside the deadzone leaves the place
+   it is measured from where it was, so a slow creep still adds up. The
+   first look ever starts a quiet period too, since nothing is known
+   about what came before. Moved says whether this look found it moved.
+   Under GLock. *)
+function ObservePointer(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  out Moved: Boolean; out From, Cur: TScreenPoint; out Err: string): Boolean;
 begin
   Moved := False;
   From := GPointer;
@@ -649,21 +904,33 @@ begin
     GHavePointer := True;
     GPointer := Cur;
     From := Cur;
-    GQuietUntil := NowMs + QuietMs;
+    GQuietUntil := NowMs + Req.QuietMs;
   end
-  else if not SamePoint(Cur, GPointer) then
+  else if (not SamePoint(Cur, GPointer)) and
+          CUTakeoverMoved(GPointer, Cur, TakeoverPxOf(Req), PersonInput(B, Asker)) then
   begin
     Moved := True;
     GPointer := Cur;
-    GQuietUntil := NowMs + QuietMs;
+    GQuietUntil := NowMs + Req.QuietMs;
   end;
+  GSeenMs := NowMs;
   Result := True;
+end;
+
+function TookOverText(const From, Cur: TScreenPoint; QuietMs: Integer): string;
+begin
+  Result := Format('Not done: the person took over. The pointer moved from (%d, %d) ' +
+    'to (%d, %d) since the agent last acted or looked, so someone is using the ' +
+    'computer. Nothing is done until the pointer has been still for %d ms. Take a ' +
+    'new screenshot before trying again: the screen may have changed.',
+    [From.X, From.Y, Cur.X, Cur.Y, QuietMs]);
 end;
 
 (* True = go ahead. False with Refusal when the person has the pointer: it
    moved since the agent's last action, or it moved a moment ago and has
    not yet been still for the quiet period. Under GLock. *)
-function TakeoverAllows(B: TScreenBackend; QuietMs: Integer; out Refusal: string): Boolean;
+function TakeoverAllows(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  out Refusal: string): Boolean;
 var
   Moved: Boolean;
   From, Cur: TScreenPoint;
@@ -671,7 +938,7 @@ var
   Left: Int64;
 begin
   Refusal := '';
-  if not ObservePointer(B, QuietMs, Moved, From, Cur, Err) then
+  if not ObservePointer(B, Req, Asker, Moved, From, Cur, Err) then
   begin
     Refusal := 'Not done: could not read the pointer''s position (' + Err + '), so ' +
                'there is no telling whether the person is using the computer.';
@@ -679,11 +946,7 @@ begin
   end;
   if Moved then
   begin
-    Refusal := Format('Not done: the person took over. The pointer moved from (%d, %d) ' +
-      'to (%d, %d) since the agent last acted or looked, so someone is using the ' +
-      'computer. Nothing is done until the pointer has been still for %d ms. Take a ' +
-      'new screenshot before trying again: the screen may have changed.',
-      [From.X, From.Y, Cur.X, Cur.Y, QuietMs]);
+    Refusal := TookOverText(From, Cur, Req.QuietMs);
     Exit(False);
   end;
   Left := GQuietUntil - NowMs;
@@ -700,12 +963,14 @@ end;
 (* After the person has just answered the permission question -- which
    they did with this mouse and keyboard, so the pointer has of course
    moved -- their yes is the hand-back. All that is waited for is the
-   pointer coming to rest, so the action does not land under a hand still
-   on the mouse. False when it never rests within the quiet period. Under
+   pointer coming to rest (within a couple of pixels: a mouse on a desk
+   trembles), so the action does not land under a hand still on the
+   mouse. False when it never rests within the quiet period. Under
    GLock. *)
 function SettledAfterAnswer(B: TScreenBackend; QuietMs: Integer; out Refusal: string): Boolean;
 const
   StepMs = 150;
+  RestPx = 2;
 var
   A, C: TScreenPoint;
   Err: string;
@@ -717,11 +982,12 @@ begin
     if not B.PointerPos(A, Err) then Break;
     Sleep(StepMs);
     if not B.PointerPos(C, Err) then Break;
-    if SamePoint(A, C) then
+    if CUPointerDistance(A, C) <= RestPx then
     begin
       GHavePointer := True;
       GPointer := C;
       GQuietUntil := 0;
+      GSeenMs := NowMs;
       Exit(True);
     end;
   until NowMs > Deadline;
@@ -733,7 +999,8 @@ begin
   Result := False;
 end;
 
-{ After an action of the agent's own: where it left the pointer. }
+{ After an action of the agent's own: where it left the pointer. Movement
+  the agent caused is never taken for the person's. }
 procedure RememberPointer(B: TScreenBackend);
 var
   P: TScreenPoint;
@@ -744,6 +1011,7 @@ begin
     GHavePointer := True;
     GPointer := P;
   end;
+  GSeenMs := NowMs;
 end;
 
 (* Everything an ACTION (anything that moves the pointer or presses a key)
@@ -762,7 +1030,7 @@ begin
      the call got here, the pointer has moved because of the answer, and
      only its coming to rest is waited for. *)
   if not Asker.AskedBefore(Req) then
-    if not TakeoverAllows(B, Req.QuietMs, Msg) then
+    if not TakeoverAllows(B, Req, Asker, Msg) then
     begin
       Refused(Req.Tool, 'the person has the pointer');
       Exit;
@@ -799,7 +1067,89 @@ begin
   end;
 end;
 
-{ ---- each verb ---- }
+{ ---- windows ---- }
+
+function CUWindowText(const W: TScreenWindow): string;
+begin
+  Result := W.Id;
+  if W.Title <> '' then Result := Result + ' "' + Shown(W.Title, 80) + '"';
+  if (W.Rect.W > 0) and (W.Rect.H > 0) then
+    Result := Result + Format(' at %d, %d  %dx%d', [W.Rect.X, W.Rect.Y, W.Rect.W, W.Rect.H]);
+end;
+
+{ "window 123 "Notes"": for a question or a result. }
+function WinLabel(B: TScreenBackend; const Id: string): string;
+var
+  W: TScreenWindow;
+  Err: string;
+begin
+  Result := 'window ' + Id;
+  if B.WindowInfo(Id, W, Err) and (W.Title <> '') then
+    Result := Result + ' "' + Shown(W.Title, 60) + '"';
+end;
+
+procedure NoteForeground(B: TScreenBackend; var O: TCUOutcome);
+begin
+  O.HaveFg := B.Foreground(O.Fg);
+end;
+
+function ForegroundSaid(B: TScreenBackend): string;
+var
+  W: TScreenWindow;
+begin
+  if B.Foreground(W) then Result := 'The foreground window is ' + CUWindowText(W) + '.'
+  else Result := '';
+end;
+
+(* Bring window Id to the front and see that it got there. Arrived:
+   stYes it has the keyboard; stNo it did not come (Why says what is in
+   front instead); stUnknown this computer cannot say. False with Err
+   when the window could not even be asked. *)
+function BringToFront(B: TScreenBackend; const Id: string; out Arrived: TScreenTri;
+  out Err: string): Boolean;
+var
+  Deadline: Int64;
+begin
+  Err := '';
+  Arrived := B.IsForeground(Id);
+  if Arrived = stYes then Exit(True);
+  if not B.RaiseWindow(Id, Err) then Exit(False);
+  Deadline := NowMs + CUWindowWaitMs;
+  repeat
+    Sleep(50);
+    Arrived := B.IsForeground(Id);
+  until (Arrived = stYes) or (NowMs > Deadline);
+  { a moment for the window to take the keyboard and paint }
+  Sleep(CUWindowSettleMs);
+  if Arrived <> stYes then Arrived := B.IsForeground(Id);
+  RememberPointer(B);
+  Result := True;
+end;
+
+(* An action that names a window: that window is brought to the front
+   first, and the action is not done unless it got there. True = go on. *)
+function EnsureWindow(B: TScreenBackend; const Req: TCURequest; var O: TCUOutcome): Boolean;
+var
+  Arrived: TScreenTri;
+begin
+  if Req.WindowId = '' then Exit(True);
+  if not BringToFront(B, Req.WindowId, Arrived, O.Err) then Exit(False);
+  Result := Arrived <> stNo;
+  if not Result then
+  begin
+    O.Refusal := 'Not done: ' + WinLabel(B, Req.WindowId) + ' did not come to the front, ' +
+      'so nothing was sent to it. ' + ForegroundSaid(B);
+    Refused(Req.Tool, 'window ' + Req.WindowId + ' did not come to the front');
+  end;
+end;
+
+function InWindow(B: TScreenBackend; const Req: TCURequest): string;
+begin
+  if Req.WindowId = '' then Result := ''
+  else Result := ' in ' + WinLabel(B, Req.WindowId);
+end;
+
+{ ---- each verb: what it would do (for the question), then doing it ---- }
 
 (* A point to act on must be on the screen. The tools have already checked
    it against the last screenshot when there was one; this is the check
@@ -814,20 +1164,75 @@ begin
     Err := Format('(%d, %d) is outside the screen, which is %dx%d pixels.', [X, Y, W, H]);
 end;
 
-procedure DoCapture(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  const OutFile: string; var O: TCUOutcome);
+function CUClipRect(const R: TScreenRect; ScrW, ScrH: Integer; out C: TScreenRect): Boolean;
 var
-  Region: TScreenRect;
-  SrcW, SrcH, OutW, OutH, Longest: Integer;
-  What, Err: string;
-  Asked, Moved: Boolean;
-  From, Cur: TScreenPoint;
+  X2, Y2: Integer;
 begin
-  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
-  if not B.ScreenSize(O.ScrW, O.ScrH, O.Err) then Exit;
-  Region := Req.Region;
-  if Req.HasRegion then
+  C.X := R.X;
+  C.Y := R.Y;
+  X2 := R.X + R.W;
+  Y2 := R.Y + R.H;
+  if C.X < 0 then C.X := 0;
+  if C.Y < 0 then C.Y := 0;
+  if X2 > ScrW then X2 := ScrW;
+  if Y2 > ScrH then Y2 := ScrH;
+  C.W := X2 - C.X;
+  C.H := Y2 - C.Y;
+  Result := (C.W > 0) and (C.H > 0);
+  if not Result then
   begin
+    C.W := 0;
+    C.H := 0;
+  end;
+end;
+
+procedure CUImageToScreen(const Shot: TScreenRect; ImgW, ImgH, IX, IY: Integer;
+  out SX, SY: Integer);
+begin
+  { the middle of the screen pixels this image pixel stands for }
+  SX := Shot.X + (IX * Shot.W + Shot.W div 2) div ImgW;
+  SY := Shot.Y + (IY * Shot.H + Shot.H div 2) div ImgH;
+end;
+
+function CUScreenToImage(const Shot: TScreenRect; ImgW, ImgH, SX, SY: Integer;
+  out IX, IY: Integer): Boolean;
+begin
+  IX := 0;
+  IY := 0;
+  Result := (Shot.W > 0) and (Shot.H > 0) and (SX >= Shot.X) and (SY >= Shot.Y) and
+            (SX < Shot.X + Shot.W) and (SY < Shot.Y + Shot.H);
+  if not Result then Exit;
+  IX := ((SX - Shot.X) * ImgW) div Shot.W;
+  IY := ((SY - Shot.Y) * ImgH) div Shot.H;
+end;
+
+(* The part of the screen a capture, a wait or a read is about: a window's
+   rectangle (clipped to the screen), a region, or the whole screen
+   (Region.W = 0). What names it for the question. False with O.Err. *)
+function AreaOf(B: TScreenBackend; const Req: TCURequest; var O: TCUOutcome;
+  out Region: TScreenRect; out What: string): Boolean;
+var
+  W: TScreenWindow;
+begin
+  Result := False;
+  Region := Default(TScreenRect);
+  What := 'your whole screen';
+  if not B.ScreenSize(O.ScrW, O.ScrH, O.Err) then Exit;
+  if Req.WindowId <> '' then
+  begin
+    if not B.WindowInfo(Req.WindowId, W, O.Err) then Exit;
+    if not CUClipRect(W.Rect, O.ScrW, O.ScrH, Region) then
+    begin
+      O.Err := 'window ' + Req.WindowId + ' is not on the screen (minimised, or off its ' +
+               'edge). Bring it to the front first.';
+      Exit;
+    end;
+    What := Format('window %s "%s" (%dx%d at (%d, %d) of your screen)',
+      [W.Id, Shown(W.Title, 60), Region.W, Region.H, Region.X, Region.Y]);
+  end
+  else if Req.HasRegion then
+  begin
+    Region := Req.Region;
     if (Region.X < 0) or (Region.Y < 0) or (Region.W < 1) or (Region.H < 1) or
        (Region.X + Region.W > O.ScrW) or (Region.Y + Region.H > O.ScrH) then
     begin
@@ -836,26 +1241,33 @@ begin
         [Region.X, Region.Y, Region.W, Region.H, O.ScrW, O.ScrH]);
       Exit;
     end;
+    What := Format('the region %dx%d at (%d, %d) of your screen',
+      [Region.W, Region.H, Region.X, Region.Y]);
+  end;
+  Result := True;
+end;
+
+{ The picture itself, once everything has said yes. }
+procedure CaptureNow(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  const Region: TScreenRect; const OutFile: string; var O: TCUOutcome);
+var
+  SrcW, SrcH, OutW, OutH, Longest: Integer;
+  Err: string;
+  Moved: Boolean;
+  From, Cur: TScreenPoint;
+begin
+  if Region.W > 0 then
+  begin
     SrcW := Region.W;
     SrcH := Region.H;
-    What := Format('the region %dx%d at (%d, %d) of your screen', [SrcW, SrcH, Region.X, Region.Y]);
+    O.Shot := Region;
   end
   else
   begin
-    Region.X := 0; Region.Y := 0; Region.W := 0; Region.H := 0;
     SrcW := O.ScrW;
     SrcH := O.ScrH;
-    What := 'your whole screen';
+    O.Shot.X := 0; O.Shot.Y := 0; O.Shot.W := SrcW; O.Shot.H := SrcH;
   end;
-  if not Asker.Allow(Req, What, Asked, O.Refusal) then
-  begin
-    Refused(Req.Tool, 'the operator did not allow it');
-    Exit;
-  end;
-  O.Refusal := '';
-  { the lock screen may have come up while the question waited }
-  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
-
   { scale a large picture down to the longest side asked for }
   OutW := 0;
   OutH := 0;
@@ -874,145 +1286,875 @@ begin
     Exit;
   end;
   O.ImageFile := OutFile;
+  O.HasShot := True;
   { a look at the pointer too: if the person moved it, the quiet period
     starts now rather than at the agent's next action }
-  O.HavePointer := ObservePointer(B, Req.QuietMs, Moved, From, Cur, Err);
+  O.HavePointer := ObservePointer(B, Req, Asker, Moved, From, Cur, Err);
   if O.HavePointer then O.Pointer := Cur;
   O.Done := True;
+end;
+
+procedure DoCapture(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  const OutFile: string; var O: TCUOutcome);
+var
+  Region: TScreenRect;
+  What: string;
+  Asked: Boolean;
+begin
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  if not AreaOf(B, Req, O, Region, What) then Exit;
+  if not Asker.Allow(Req, What, Asked, O.Refusal) then
+  begin
+    Refused(Req.Tool, 'the operator did not allow it');
+    Exit;
+  end;
+  O.Refusal := '';
+  { the lock screen may have come up while the question waited }
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  CaptureNow(B, Req, Asker, Region, OutFile, O);
 end;
 
 procedure DoWindows(B: TScreenBackend; const Req: TCURequest; var O: TCUOutcome);
 begin
   if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
   if not B.ListWindows(O.Wins, O.Err) then Exit;
+  NoteForeground(B, O);
   O.Done := True;
 end;
 
-procedure DoRaise(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
-begin
-  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
-  if not ActionAllows(B, Req, 'bring window ' + Req.WindowId + ' to the front',
-       Asker, O.Refusal) then Exit;
-  O.Refusal := '';
-  if not B.RaiseWindow(Req.WindowId, O.Err) then Exit;
-  RememberPointer(B);
-  O.Done := True;
-end;
-
-procedure DoMove(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
-begin
-  if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
-  if not ActionAllows(B, Req, Format('move the pointer to (%d, %d)', [Req.X, Req.Y]),
-       Asker, O.Refusal) then Exit;
-  O.Refusal := '';
-  if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
-  RememberPointer(B);
-  O.Done := True;
-end;
-
-procedure DoClick(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
+(* What an acting step would do, in words for the question, and every
+   check that needs nothing but the request and the screen's size: a
+   point off the screen, a chord that is a hard floor, text that may not
+   be typed, a call that says it types into a password field. False with
+   O.Err or O.Refusal. *)
+function StepWhat(B: TScreenBackend; const Req: TCURequest; var O: TCUOutcome;
+  out What: string): Boolean;
 var
-  What: string;
-begin
-  if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
-  if Req.Count = 2 then What := 'double-click' else What := 'click';
-  What := Format('%s the %s button at (%d, %d)', [What, ButtonName(Req.Button), Req.X, Req.Y]);
-  if not ActionAllows(B, Req, What, Asker, O.Refusal) then Exit;
-  O.Refusal := '';
-  { go there first, and look at what is under the pointer before pressing }
-  if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
-  RememberPointer(B);
-  if OwnWindowFloor(Req.Tool, B.TitleUnderPointer, O.Refusal) then Exit;
-  if not B.Click(Req.X, Req.Y, Req.Button, Req.Count, O.Err) then Exit;
-  RememberPointer(B);
-  O.Done := True;
-end;
-
-procedure DoScroll(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
-var
+  Chords: TScreenChordArray;
   Dir: string;
   Amount: Integer;
 begin
-  if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
-  if Req.DY > 0 then begin Dir := 'down'; Amount := Req.DY; end
-  else if Req.DY < 0 then begin Dir := 'up'; Amount := -Req.DY; end
-  else if Req.DX > 0 then begin Dir := 'right'; Amount := Req.DX; end
-  else begin Dir := 'left'; Amount := -Req.DX; end;
-  if not ActionAllows(B, Req, Format('scroll %s %d notch(es) at (%d, %d)',
-       [Dir, Amount, Req.X, Req.Y]), Asker, O.Refusal) then Exit;
-  O.Refusal := '';
-  if not B.Scroll(Req.X, Req.Y, Req.DX, Req.DY, O.Err) then Exit;
-  RememberPointer(B);
-  O.Done := True;
-end;
-
-procedure DoType(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
-begin
-  O.Err := CUCheckText(Req.Text);
-  if O.Err <> '' then Exit;
-  if CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
-  if not ActionAllows(B, Req, 'type "' + Shown(Req.Text, 200) +
-       '" into whatever has the keyboard', Asker, O.Refusal) then Exit;
-  O.Refusal := '';
-  { the window with the keyboard may have changed while the question
-    waited -- to PasClaw's own, if the answer was given on this screen }
-  if CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
-  O.Title := KeyboardWindowTitle(B);
-  if OwnWindowFloor(Req.Tool, O.Title, O.Refusal) then Exit;
-  Asker.Injecting(True);
-  try
-    if not B.TypeText(Req.Text, O.Err) then Exit;
-  finally
-    Asker.Injecting(False);
+  Result := False;
+  What := '';
+  case Req.Verb of
+    cvRaise:
+      What := 'bring ' + WinLabel(B, Req.WindowId) + ' to the front';
+    cvMove:
+      begin
+        if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
+        What := Format('move the pointer to (%d, %d)', [Req.X, Req.Y]);
+      end;
+    cvClick:
+      begin
+        if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
+        if Req.Count = 2 then What := 'double-click' else What := 'click';
+        What := Format('%s the %s button at (%d, %d)',
+          [What, ButtonName(Req.Button), Req.X, Req.Y]) + InWindow(B, Req);
+      end;
+    cvScroll:
+      begin
+        if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
+        if Req.DY > 0 then begin Dir := 'down'; Amount := Req.DY; end
+        else if Req.DY < 0 then begin Dir := 'up'; Amount := -Req.DY; end
+        else if Req.DX > 0 then begin Dir := 'right'; Amount := Req.DX; end
+        else begin Dir := 'left'; Amount := -Req.DX; end;
+        What := Format('scroll %s %d notch(es) at (%d, %d)', [Dir, Amount, Req.X, Req.Y]) +
+                InWindow(B, Req);
+      end;
+    cvType:
+      begin
+        O.Err := CUCheckText(Req.Text);
+        if O.Err <> '' then Exit;
+        if LooksLikeCredentialPrompt(Req.Into) then
+        begin
+          Refused(Req.Tool, 'the call says it is typing into "' + Req.Into +
+            '", a password or sign-in field');
+          O.Refusal := 'Refused: the call says it is typing into "' + Req.Into + '", a ' +
+            'password or sign-in field. The agent never types passwords or other secrets, ' +
+            'and no setting or permission changes that. Ask the person to type it.';
+          Exit;
+        end;
+        if Req.WindowId <> '' then
+          What := 'type "' + Shown(Req.Text, 200) + '" into ' + WinLabel(B, Req.WindowId)
+        else
+          What := 'type "' + Shown(Req.Text, 200) + '" into whatever has the keyboard';
+      end;
+    cvKey:
+      begin
+        if not ParseKeyChords(Req.Keys, Chords, O.Err) then Exit;
+        if CUCheckChords(Req.Tool, Chords, O.Refusal) then Exit;
+        What := 'press ' + ChordsText(Chords) + InWindow(B, Req);
+      end;
+    cvPause:
+      What := Format('wait %d ms', [Req.Ms]);
+  else
+    O.Err := 'not something to do: ' + VerbNames[Req.Verb];
+    Exit;
   end;
-  RememberPointer(B);
-  O.Done := True;
+  Result := True;
 end;
 
-procedure DoKey(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
-  var O: TCUOutcome);
+(* An acting step, once the takeover pause and the person have said yes:
+   the floors that need the screen as it is NOW, then the action. Sets
+   O.Done and O.Note (what was done, in words). *)
+procedure StepAct(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker; var O: TCUOutcome);
 var
   Chords, One: TScreenChordArray;
-  Done, Floor: string;
-  I: Integer;
+  Done, Floor, Dir: string;
+  I, Amount: Integer;
+  Arrived: TScreenTri;
 begin
-  if not ParseKeyChords(Req.Keys, Chords, O.Err) then Exit;
-  if CUCheckChords(Req.Tool, Chords, O.Refusal) then Exit;
-  if not ActionAllows(B, Req, 'press ' + ChordsText(Chords), Asker, O.Refusal) then Exit;
+  case Req.Verb of
+    cvRaise:
+      begin
+        if not BringToFront(B, Req.WindowId, Arrived, O.Err) then Exit;
+        NoteForeground(B, O);
+        case Arrived of
+          stYes:
+            O.Note := 'Brought ' + WinLabel(B, Req.WindowId) + ' to the front: it has the keyboard.';
+          stNo:
+            begin
+              O.Refusal := 'Not done: ' + WinLabel(B, Req.WindowId) + ' did not come to the ' +
+                'front (the system kept another window there). ' + ForegroundSaid(B) +
+                ' Click inside the window you want instead.';
+              Refused(Req.Tool, 'window ' + Req.WindowId + ' did not come to the front');
+              Exit;
+            end;
+        else
+          O.Note := 'Asked ' + WinLabel(B, Req.WindowId) + ' to come to the front; this ' +
+                    'computer cannot say which window is in front.';
+        end;
+      end;
+    cvMove:
+      begin
+        if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
+        RememberPointer(B);
+        O.Note := Format('Pointer moved to screen pixel (%d, %d).', [Req.X, Req.Y]);
+      end;
+    cvClick:
+      begin
+        if not EnsureWindow(B, Req, O) then Exit;
+        { go there first, and look at what is under the pointer before pressing }
+        if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
+        RememberPointer(B);
+        if OwnWindowFloor(Req.Tool, B.UnderPointerProc, B.TitleUnderPointer, O.Refusal) then Exit;
+        if not B.Click(Req.X, Req.Y, Req.Button, Req.Count, O.Err) then Exit;
+        RememberPointer(B);
+        if Req.Count = 2 then Done := 'Double-clicked' else Done := 'Clicked';
+        O.Note := Format('%s the %s button at screen pixel (%d, %d).',
+          [Done, ButtonName(Req.Button), Req.X, Req.Y]);
+      end;
+    cvScroll:
+      begin
+        if not EnsureWindow(B, Req, O) then Exit;
+        if not B.Scroll(Req.X, Req.Y, Req.DX, Req.DY, O.Err) then Exit;
+        RememberPointer(B);
+        if Req.DY > 0 then begin Dir := 'down'; Amount := Req.DY; end
+        else if Req.DY < 0 then begin Dir := 'up'; Amount := -Req.DY; end
+        else if Req.DX > 0 then begin Dir := 'right'; Amount := Req.DX; end
+        else begin Dir := 'left'; Amount := -Req.DX; end;
+        O.Note := Format('Scrolled %s %d notch(es) at screen pixel (%d, %d).',
+          [Dir, Amount, Req.X, Req.Y]);
+      end;
+    cvType:
+      begin
+        if not EnsureWindow(B, Req, O) then Exit;
+        { the window with the keyboard may have changed while the question
+          waited -- to PasClaw's own, if the answer was given on this screen }
+        if CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
+        if KeyboardFloor(Req.Tool, B, O.Title, O.Refusal) then Exit;
+        Asker.Injecting(True);
+        try
+          if not B.TypeText(Req.Text, O.Err) then Exit;
+        finally
+          Asker.Injecting(False);
+        end;
+        RememberPointer(B);
+        O.Note := Format('Typed %d character(s).', [Length(Req.Text)]);
+        if O.Title <> '' then
+          O.Note := O.Note + ' The window with the keyboard was "' + Shown(O.Title, 80) + '".';
+      end;
+    cvKey:
+      begin
+        if not ParseKeyChords(Req.Keys, Chords, O.Err) then Exit;
+        if CUCheckChords(Req.Tool, Chords, O.Refusal) then Exit;
+        if not EnsureWindow(B, Req, O) then Exit;
+        (* One chord at a time, and the window with the keyboard looked at
+           before each: a chord can move the keyboard (alt+tab), and the next
+           one must not then land in PasClaw's own window. *)
+        Done := '';
+        SetLength(One, 1);
+        for I := 0 to High(Chords) do
+        begin
+          if I > 0 then Sleep(KeyChordSettleMs);     { let a focus change land }
+          if KeyboardFloor(Req.Tool, B, O.Title, Floor) then
+          begin
+            RememberPointer(B);
+            if Done = '' then O.Refusal := Floor
+            else O.Refusal := 'Pressed ' + Done + ', then stopped: ' + Floor;
+            if Done <> '' then
+              Log(False, 'computer_use: screen_key ' + Done + ', then stopped at PasClaw''s own window');
+            Exit;
+          end;
+          One[0] := Chords[I];
+          Asker.Injecting(True);
+          try
+            if not B.PressKeys(One, O.Err) then Exit;
+          finally
+            Asker.Injecting(False);
+          end;
+          if Done <> '' then Done := Done + ' ';
+          Done := Done + ChordsText(One);
+        end;
+        RememberPointer(B);
+        O.Note := 'Pressed ' + Done + '.';
+      end;
+  else
+    O.Err := 'not something to do: ' + VerbNames[Req.Verb];
+    Exit;
+  end;
+  if Req.Verb <> cvRaise then NoteForeground(B, O);
+  O.Done := True;
+end;
+
+{ One acting verb on its own: its checks, the pause, the question, the act. }
+procedure DoAction(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker; var O: TCUOutcome);
+var
+  What: string;
+begin
+  if (Req.Verb = cvRaise) and LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  if not StepWhat(B, Req, O, What) then Exit;
+  { before the person is asked: typing into what is a password prompt
+    right now is refused without a question }
+  if (Req.Verb = cvType) and (Req.WindowId = '') and
+     CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
+  if not ActionAllows(B, Req, What, Asker, O.Refusal) then Exit;
   O.Refusal := '';
-  (* One chord at a time, and the window with the keyboard looked at
-     before each: a chord can move the keyboard (alt+tab), and the next
-     one must not then land in PasClaw's own window. *)
-  Done := '';
-  SetLength(One, 1);
-  for I := 0 to High(Chords) do
-  begin
-    if I > 0 then Sleep(KeyChordSettleMs);     { let a focus change land }
-    if OwnWindowFloor(Req.Tool, KeyboardWindowTitle(B), Floor) then
+  StepAct(B, Req, Asker, O);
+end;
+
+{ ---- waiting, here, instead of the model looking again and again ---- }
+
+function CUFrameDiffCells(const A, B: TBytes): Integer;
+var
+  i, N: Integer;
+begin
+  if Length(A) <> Length(B) then Exit(MaxInt);
+  Result := 0;
+  N := Length(A) div 3;
+  for i := 0 to N - 1 do
+    if (Abs(Integer(A[i * 3]) - Integer(B[i * 3])) > CUSampleTolerance) or
+       (Abs(Integer(A[i * 3 + 1]) - Integer(B[i * 3 + 1])) > CUSampleTolerance) or
+       (Abs(Integer(A[i * 3 + 2]) - Integer(B[i * 3 + 2])) > CUSampleTolerance) then
+      Inc(Result);
+end;
+
+function CUFrameIsNew(const Frame, Prev, BeforePrev: TBytes): Boolean;
+begin
+  Result := (CUFrameDiffCells(Frame, Prev) > 0) and
+            ((Length(BeforePrev) = 0) or (CUFrameDiffCells(Frame, BeforePrev) > 0));
+end;
+
+function NodesHaveText(const Nodes: TScreenNodeArray; const Text: string): Boolean;
+var
+  i: Integer;
+  L: string;
+begin
+  L := LowerCase(Text);
+  for i := 0 to High(Nodes) do
+    if (Pos(L, LowerCase(Nodes[i].Name)) > 0) or (Pos(L, LowerCase(Nodes[i].Value)) > 0) then
+      Exit(True);
+  Result := False;
+end;
+
+(* Sleep Ms in short slices, looking at the stop and at the pointer. False
+   with O.Refusal when the person stopped the agent or took the pointer. *)
+function WatchfulSleep(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker; Ms: Integer;
+  var O: TCUOutcome): Boolean;
+var
+  Until_: Int64;
+  Why, Err: string;
+  Moved: Boolean;
+  From, Cur: TScreenPoint;
+  Left: Int64;
+begin
+  Result := False;
+  Until_ := NowMs + Ms;
+  repeat
+    if Asker.Stopped(Why) then
     begin
-      RememberPointer(B);
-      if Done = '' then O.Refusal := Floor
-      else O.Refusal := 'Pressed ' + Done + ', then stopped: ' + Floor;
-      if Done <> '' then
-        Log(False, 'computer_use: screen_key ' + Done + ', then stopped at PasClaw''s own window');
+      O.Refusal := Why;
       Exit;
     end;
-    One[0] := Chords[I];
-    Asker.Injecting(True);
-    try
-      if not B.PressKeys(One, O.Err) then Exit;
-    finally
-      Asker.Injecting(False);
+    if ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved then
+    begin
+      O.Refusal := TookOverText(From, Cur, Req.QuietMs);
+      Exit;
     end;
-    if Done <> '' then Done := Done + ' ';
-    Done := Done + ChordsText(One);
+    Left := Until_ - NowMs;
+    if Left > 50 then Left := 50;
+    if Left > 0 then Sleep(Left);
+  until NowMs >= Until_;
+  Result := True;
+end;
+
+(* Watch Region until it has been still for StableMs ("stable"), until it
+   changes at all ("change"), or until window WindowId's controls say Text
+   ("text"); never longer than TimeoutMs. The picture is a small sample
+   (TScreenBackend.Sample), compared here: nothing is sent anywhere. A
+   blinking caret goes back and forth between two pictures, and is not
+   taken for change (CUFrameIsNew). Sets O.Note; O.Done unless the person
+   stopped the agent or took over. *)
+procedure WaitNow(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  const Region: TScreenRect; const What: string; var O: TCUOutcome);
+const
+  StepMs = 200;
+  TextEveryMs = 600;
+var
+  Prev, BeforePrev, Base, Frame: TBytes;
+  Start, LastChange, LastText, T: Int64;
+  Changes, Timeout, Stable: Integer;
+  Mode, Err: string;
+  Nodes: TScreenNodeArray;
+  Trunc: Boolean;
+begin
+  Mode := Req.Until_;
+  if Mode = '' then Mode := 'stable';
+  Timeout := Req.TimeoutMs;
+  if Timeout <= 0 then Timeout := CUWaitDefaultMs;
+  if Timeout > CUWaitMaxMs then Timeout := CUWaitMaxMs;
+  Stable := Req.StableMs;
+  if Stable <= 0 then Stable := CUStableDefaultMs;
+  if Stable < CUStableMinMs then Stable := CUStableMinMs;
+  if Stable > CUStableMaxMs then Stable := CUStableMaxMs;
+  Prev := nil;
+  BeforePrev := nil;
+  Changes := 0;
+  Start := NowMs;
+  LastChange := Start;
+  LastText := 0;
+  if Mode <> 'text' then
+  begin
+    if not B.Sample(Region, Prev, O.Err) then Exit;
+    Base := Prev;
   end;
-  RememberPointer(B);
+  repeat
+    T := NowMs;
+    if Mode = 'text' then
+    begin
+      if T - LastText >= TextEveryMs then
+      begin
+        LastText := T;
+        if not B.ReadUI(Req.WindowId, False, 0, 0, CUReadMaxDepth, CUReadHardNodes, Nodes,
+             Trunc, O.Err) then Exit;
+        O.Err := '';
+        if NodesHaveText(Nodes, Req.Text) then
+        begin
+          O.Note := Format('Waited %d ms: "%s" appeared in %s.',
+            [T - Start, Shown(Req.Text, 80), What]);
+          O.Done := True;
+          Exit;
+        end;
+      end;
+    end
+    else
+    begin
+      if not B.Sample(Region, Frame, Err) then
+      begin
+        O.Err := Err;
+        Exit;
+      end;
+      if Mode = 'change' then
+      begin
+        if CUFrameDiffCells(Frame, Base) >= CUSampleChangeCells then
+        begin
+          O.Note := Format('Waited %d ms: %s changed.', [T - Start, What]);
+          O.Done := True;
+          Exit;
+        end;
+      end
+      else
+      begin
+        if CUFrameIsNew(Frame, Prev, BeforePrev) then
+        begin
+          Inc(Changes);
+          LastChange := T;
+        end;
+        if CUFrameDiffCells(Frame, Prev) > 0 then
+        begin
+          BeforePrev := Prev;
+          Prev := Frame;
+        end;
+        if T - LastChange >= Stable then
+        begin
+          if Changes = 0 then
+            O.Note := Format('Waited %d ms: %s did not change at all in that time (still ' +
+              'for %d ms).', [T - Start, What, Stable])
+          else
+            O.Note := Format('Waited %d ms: %s changed, then stopped changing (still for ' +
+              '%d ms).', [T - Start, What, Stable]);
+          O.Done := True;
+          Exit;
+        end;
+      end;
+    end;
+    if T - Start >= Timeout then
+    begin
+      if Mode = 'text' then
+        O.Note := Format('Waited %d ms (the limit): "%s" did not appear in %s.',
+          [T - Start, Shown(Req.Text, 80), What])
+      else if Mode = 'change' then
+        O.Note := Format('Waited %d ms (the limit): %s did not change.', [T - Start, What])
+      else
+        O.Note := Format('Waited %d ms (the limit): %s was still changing.', [T - Start, What]);
+      O.TimedOut := True;
+      O.Done := True;
+      Exit;
+    end;
+    if not WatchfulSleep(B, Req, Asker, StepMs, O) then Exit;
+  until False;
+end;
+
+function WaitWhat(const Req: TCURequest; const Area: string): string;
+var
+  Limit: Integer;
+begin
+  Limit := Req.TimeoutMs;
+  if (Limit <= 0) then Limit := CUWaitDefaultMs;
+  if Limit > CUWaitMaxMs then Limit := CUWaitMaxMs;
+  if Req.Until_ = 'text' then
+    Result := Format('watch %s until it says "%s" (up to %d s)',
+      [Area, Shown(Req.Text, 80), (Limit + 999) div 1000])
+  else if Req.Until_ = 'change' then
+    Result := Format('watch %s until it changes (up to %d s)', [Area, (Limit + 999) div 1000])
+  else
+    Result := Format('watch %s until it stops changing (up to %d s)',
+      [Area, (Limit + 999) div 1000]);
+end;
+
+function WaitCheck(const Req: TCURequest; out Err: string): Boolean;
+begin
+  Err := '';
+  if (Req.Until_ <> '') and (Req.Until_ <> 'stable') and (Req.Until_ <> 'change') and
+     (Req.Until_ <> 'text') then
+    Err := 'a wait is "until": "stable" (it stops changing), "change" (it changes at ' +
+           'all) or "text" (a window''s controls say some text).'
+  else if (Req.Until_ = 'text') and (Trim(Req.Text) = '') then
+    Err := 'a wait until "text" needs "text": what to wait for.'
+  else if (Req.Until_ = 'text') and (Req.WindowId = '') then
+    Err := 'a wait until "text" needs "window": the window whose controls are read.';
+  Result := Err = '';
+end;
+
+procedure DoWait(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker; var O: TCUOutcome);
+var
+  Region: TScreenRect;
+  What, Err: string;
+  Asked, Moved: Boolean;
+  From, Cur: TScreenPoint;
+begin
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  if not WaitCheck(Req, O.Err) then Exit;
+  if not AreaOf(B, Req, O, Region, What) then Exit;
+  if not Asker.Allow(Req, WaitWhat(Req, What), Asked, O.Refusal) then
+  begin
+    Refused(Req.Tool, 'the operator did not allow it');
+    Exit;
+  end;
+  O.Refusal := '';
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  { they answered with this mouse: it is let come to rest. Then a look at
+    the pointer, as a screenshot is one: what counts from here on is its
+    moving WHILE the screen is watched }
+  if Asked and not SettledAfterAnswer(B, Req.QuietMs, O.Refusal) then Exit;
+  ObservePointer(B, Req, Asker, Moved, From, Cur, Err);
+  WaitNow(B, Req, Asker, Region, What, O);
+  if O.Done then NoteForeground(B, O);
+end;
+
+{ ---- reading a window's controls as text ---- }
+
+function RoleWanted(const Roles, Role: string): Boolean;
+begin
+  Result := (Roles = '') or (Pos(',' + Role + ',', ',' + Roles + ',') > 0);
+end;
+
+procedure DoRead(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker; var O: TCUOutcome);
+var
+  What, Roles, Find, Id: string;
+  Asked, Trunc: Boolean;
+  All: TScreenNodeArray;
+  Depth, Max, i, N: Integer;
+  W: TScreenWindow;
+begin
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  Id := Req.WindowId;
+  if Req.HasPoint then
+  begin
+    if not OnScreen(B, Req.X, Req.Y, O.Err) then Exit;
+    What := Format('read, as text, the control at (%d, %d) and what is inside it', [Req.X, Req.Y]);
+  end
+  else
+  begin
+    { no window named: the one with the keyboard, pinned now so that the
+      question and the reading are about the same window }
+    if (Id = '') and B.Foreground(W) then Id := W.Id;
+    if Id <> '' then What := 'read, as text, the controls of ' + WinLabel(B, Id)
+    else What := 'read, as text, the controls of the window with the keyboard';
+  end;
+  if not Asker.Allow(Req, What, Asked, O.Refusal) then
+  begin
+    Refused(Req.Tool, 'the operator did not allow it');
+    Exit;
+  end;
+  O.Refusal := '';
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  Depth := Req.Depth;
+  if Depth <= 0 then Depth := CUReadDefaultDepth;
+  if Depth > CUReadMaxDepth then Depth := CUReadMaxDepth;
+  Max := Req.MaxNodes;
+  if Max <= 0 then Max := CUReadDefaultNodes;
+  if Max > CUReadMaxNodes then Max := CUReadMaxNodes;
+  if not B.ReadUI(Id, Req.HasPoint, Req.X, Req.Y, Depth, CUReadHardNodes, All, Trunc, O.Err) then Exit;
+  Roles := LowerCase(StringReplace(Req.Roles, ' ', '', [rfReplaceAll]));
+  Find := LowerCase(Req.Find);
+  N := 0;
+  SetLength(O.Nodes, 0);
+  for i := 0 to High(All) do
+  begin
+    { HARD FLOOR 2, for reading: a password field's value is never
+      returned, whatever the backend handed over }
+    if All[i].Password then All[i].Value := '';
+    if not RoleWanted(Roles, All[i].Role) then Continue;
+    if (Find <> '') and (Pos(Find, LowerCase(All[i].Name)) = 0) and
+       (Pos(Find, LowerCase(All[i].Value)) = 0) then Continue;
+    if N >= Max then
+    begin
+      Trunc := True;
+      Break;
+    end;
+    SetLength(O.Nodes, N + 1);
+    O.Nodes[N] := All[i];
+    Inc(N);
+  end;
+  O.NodesTruncated := Trunc;
+  O.HaveNodes := True;
+  if Id <> '' then B.WindowInfo(Id, O.Fg, What);
+  O.HaveFg := O.Fg.Id <> '';
+  O.Done := True;
+end;
+
+{ ---- several steps in one request ---- }
+
+function StepToReq(const Batch: TCURequest; const S: TCUStep): TCURequest;
+begin
+  Result := Default(TCURequest);
+  Result.Tool := Batch.Tool;
+  Result.ArgsJSON := Batch.ArgsJSON;
+  Result.QuietMs := Batch.QuietMs;
+  Result.TakeoverPx := Batch.TakeoverPx;
+  Result.MaxEdge := Batch.MaxEdge;
+  Result.Verb := S.Verb;
+  Result.X := S.X;
+  Result.Y := S.Y;
+  Result.Button := S.Button;
+  Result.Count := S.Count;
+  Result.DX := S.DX;
+  Result.DY := S.DY;
+  Result.HasRegion := S.HasRegion;
+  Result.Region := S.Region;
+  Result.Text := S.Text;
+  Result.Into := S.Into;
+  Result.Keys := S.Keys;
+  Result.WindowId := S.WindowId;
+  Result.Ms := S.Ms;
+  Result.Until_ := S.Until_;
+  Result.StableMs := S.StableMs;
+  Result.TimeoutMs := S.TimeoutMs;
+end;
+
+function CUStepOf(const Req: TCURequest): TCUStep;
+begin
+  Result := Default(TCUStep);
+  Result.Verb := Req.Verb;
+  Result.X := Req.X;
+  Result.Y := Req.Y;
+  Result.Button := Req.Button;
+  Result.Count := Req.Count;
+  Result.DX := Req.DX;
+  Result.DY := Req.DY;
+  Result.HasRegion := Req.HasRegion;
+  Result.Region := Req.Region;
+  Result.Text := Req.Text;
+  Result.Into := Req.Into;
+  Result.Keys := Req.Keys;
+  Result.WindowId := Req.WindowId;
+  Result.Ms := Req.Ms;
+  Result.Until_ := Req.Until_;
+  Result.StableMs := Req.StableMs;
+  Result.TimeoutMs := Req.TimeoutMs;
+end;
+
+function CURequestActs(const Req: TCURequest): Boolean;
+var
+  i: Integer;
+begin
+  if Req.Verb <> cvBatch then
+    Exit(not (Req.Verb in [cvCapture, cvWindows, cvWait, cvRead, cvPause]));
+  Result := False;
+  for i := 0 to High(Req.Steps) do
+    if not (Req.Steps[i].Verb in [cvCapture, cvWait, cvPause]) then Exit(True);
+end;
+
+function CUCheckBatch(const Req: TCURequest; out Err: string): Boolean;
+var
+  i, Limit: Integer;
+  Total: Int64;
+begin
+  Result := False;
+  Err := '';
+  if Length(Req.Steps) = 0 then
+  begin
+    Err := 'nothing to do: "actions" is a list of steps, e.g. [{"do":"raise","window":"123"},' +
+           '{"do":"key","keys":"ctrl+s"},{"do":"capture"}].';
+    Exit;
+  end;
+  if Length(Req.Steps) > CUMaxBatchSteps then
+  begin
+    Err := Format('too many steps in one call: %d (at most %d). Do the first few, look, ' +
+                  'then the rest.', [Length(Req.Steps), CUMaxBatchSteps]);
+    Exit;
+  end;
+  Total := 0;
+  for i := 0 to High(Req.Steps) do
+    case Req.Steps[i].Verb of
+      cvRaise:
+        if Trim(Req.Steps[i].WindowId) = '' then
+        begin
+          Err := Format('step %d: "raise" needs "window": an id screen_windows listed.', [i + 1]);
+          Exit;
+        end;
+      cvMove, cvClick, cvScroll, cvType, cvKey: ;
+      cvPause:
+        begin
+          if (Req.Steps[i].Ms < 1) or (Req.Steps[i].Ms > CUMaxPauseMs) then
+          begin
+            Err := Format('step %d: "wait_ms" is 1 to %d ms. To wait for the screen, use ' +
+                          '{"do":"wait_idle"}.', [i + 1, CUMaxPauseMs]);
+            Exit;
+          end;
+          Inc(Total, Req.Steps[i].Ms);
+        end;
+      cvWait:
+        begin
+          if not WaitCheck(StepToReq(Req, Req.Steps[i]), Err) then
+          begin
+            Err := Format('step %d: ', [i + 1]) + Err;
+            Exit;
+          end;
+          Limit := Req.Steps[i].TimeoutMs;
+          if Limit <= 0 then Limit := CUWaitDefaultMs;
+          if Limit > CUWaitMaxMs then Limit := CUWaitMaxMs;
+          Inc(Total, Limit);
+        end;
+      cvCapture:
+        if i < High(Req.Steps) then
+        begin
+          Err := Format('step %d: "capture" is only the LAST step of a batch (one picture, ' +
+                        'of how things ended up).', [i + 1]);
+          Exit;
+        end;
+    else
+      Err := Format('step %d: "%s" is not a step of a batch.',
+        [i + 1, VerbNames[Req.Steps[i].Verb]]);
+      Exit;
+    end;
+  if Total > CUBatchMaxMs then
+  begin
+    Err := Format('the waits in this batch add up to %d ms (at most %d). Split it.',
+      [Total, CUBatchMaxMs]);
+    Exit;
+  end;
+  Result := True;
+end;
+
+(* A batch: every step checked and put into words first, the person asked
+   ONCE with the whole list, then one step after another -- each still
+   under the floors, each after a look at the stop and at the pointer --
+   until one is not done. What was done is O.Log: a line for each step
+   that ran, and one ("NOT DONE: ...") for the step that did not. A final
+   "capture" step is taken only when every step before it was done. *)
+procedure DoBatch(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
+  const OutFile: string; var O: TCUOutcome);
+var
+  N, i, Shown_: Integer;
+  Steps: array of TCURequest;
+  Whats: array of string;
+  Regions: array of TScreenRect;
+  Probe, SO: TCUOutcome;
+  What, Why, Err, Area: string;
+  Start: Int64;
+  Moved, Acts: Boolean;
+  From, Cur: TScreenPoint;
+
+  procedure AddLog(const Line: string);
+  begin
+    SetLength(O.Log, Length(O.Log) + 1);
+    O.Log[High(O.Log)] := Line;
+  end;
+
+  { the step that was not done; the ones after it are not run }
+  procedure StopAt(const Reason: string);
+  begin
+    AddLog('NOT DONE: ' + Reason);
+    O.Stopped := True;
+    O.StopWhy := Reason;
+  end;
+
+begin
+  if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+  if not CUCheckBatch(Req, O.Err) then Exit;
+  N := Length(Req.Steps);
+  SetLength(Steps, N);
+  SetLength(Whats, N);
+  SetLength(Regions, N);
+  Acts := CURequestActs(Req);
+  for i := 0 to N - 1 do
+  begin
+    Steps[i] := StepToReq(Req, Req.Steps[i]);
+    Probe := Default(TCUOutcome);
+    case Steps[i].Verb of
+      cvCapture:
+        begin
+          if (Steps[i].WindowId = '') and not Steps[i].HasRegion then
+            Whats[i] := 'take a screenshot of your whole screen and send it to the model'
+          else if Steps[i].WindowId <> '' then
+            Whats[i] := 'take a screenshot of ' + WinLabel(B, Steps[i].WindowId) +
+                        ' and send it to the model'
+          else
+            Whats[i] := Format('take a screenshot of the region %dx%d at (%d, %d) and send ' +
+              'it to the model', [Steps[i].Region.W, Steps[i].Region.H, Steps[i].Region.X,
+              Steps[i].Region.Y]);
+        end;
+      cvWait:
+        begin
+          if Steps[i].WindowId <> '' then Area := WinLabel(B, Steps[i].WindowId)
+          else if Steps[i].HasRegion then Area := 'a region of the screen'
+          else Area := 'the screen';
+          Whats[i] := WaitWhat(Steps[i], Area);
+        end;
+    else
+      if not StepWhat(B, Steps[i], Probe, Whats[i]) then
+      begin
+        if Probe.Err <> '' then O.Err := Format('step %d: ', [i + 1]) + Probe.Err
+        else O.Refusal := Probe.Refusal;
+        Exit;
+      end;
+    end;
+  end;
+  if N = 1 then What := Whats[0]
+  else
+  begin
+    What := Format('do these %d steps, one after another: ', [N]);
+    for i := 0 to N - 1 do
+    begin
+      if i > 0 then What := What + '; ';
+      What := What + Format('%d) %s', [i + 1, Whats[i]]);
+    end;
+  end;
+  if Acts then
+  begin
+    if not ActionAllows(B, Req, What, Asker, O.Refusal) then Exit;
+  end
+  else
+  begin
+    { nothing in it moves the pointer or presses a key: asked like a look }
+    if not Asker.Allow(Req, What, Moved, O.Refusal) then
+    begin
+      Refused(Req.Tool, 'the operator did not allow it');
+      Exit;
+    end;
+    if LockedFloor(Req.Tool, B, O.Refusal) then Exit;
+    if Moved and not SettledAfterAnswer(B, Req.QuietMs, O.Refusal) then Exit;
+    ObservePointer(B, Req, Asker, Moved, From, Cur, Err);
+  end;
+  O.Refusal := '';
+  O.Batch := True;
+  O.StepsTotal := N;
+  Start := NowMs;
+  for i := 0 to N - 1 do
+  begin
+    { the person, between any two steps: Esc Esc, the lock screen, a hand
+      on the mouse }
+    if Asker.Stopped(Why) then
+    begin
+      StopAt(Why);
+      Break;
+    end;
+    if LockedFloor(Req.Tool, B, Why) then
+    begin
+      StopAt(Why);
+      Break;
+    end;
+    if NowMs - Start > CUBatchMaxMs then
+    begin
+      StopAt(Format('the batch has run for over %d s, its limit.', [CUBatchMaxMs div 1000]));
+      Break;
+    end;
+    if (i > 0) and ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved then
+    begin
+      Refused(Req.Tool, 'the person took the pointer during the batch');
+      StopAt(Copy(TookOverText(From, Cur, Req.QuietMs), Length('Not done: ') + 1, MaxInt));
+      Break;
+    end;
+    SO := Default(TCUOutcome);
+    case Steps[i].Verb of
+      cvPause:
+        begin
+          if WatchfulSleep(B, Steps[i], Asker, Steps[i].Ms, SO) then
+          begin
+            SO.Done := True;
+            SO.Note := Format('Waited %d ms.', [Steps[i].Ms]);
+          end;
+        end;
+      cvWait:
+        begin
+          SO.ScrW := 0;
+          if AreaOf(B, Steps[i], SO, Regions[i], Area) then
+            WaitNow(B, Steps[i], Asker, Regions[i], Area, SO);
+        end;
+      cvCapture:
+        begin
+          if AreaOf(B, Steps[i], SO, Regions[i], Area) then
+            CaptureNow(B, Steps[i], Asker, Regions[i], OutFile, SO);
+          if SO.Done then
+          begin
+            O.ScrW := SO.ScrW; O.ScrH := SO.ScrH;
+            O.ImgW := SO.ImgW; O.ImgH := SO.ImgH;
+            O.ImageFile := SO.ImageFile;
+            O.HasShot := SO.HasShot; O.Shot := SO.Shot;
+            O.HavePointer := SO.HavePointer; O.Pointer := SO.Pointer;
+            SO.Note := 'Took the screenshot.';
+          end;
+        end;
+    else
+      StepAct(B, Steps[i], Asker, SO);
+    end;
+    if not SO.Done then
+    begin
+      if SO.Err <> '' then Why := SO.Err else Why := SO.Refusal;
+      if Copy(Why, 1, 10) = 'Not done: ' then Why := Copy(Why, 11, MaxInt);
+      StopAt(Why);
+      Break;
+    end;
+    AddLog(SO.Note);
+    Inc(O.StepsDone);
+    if SO.Title <> '' then O.Title := SO.Title;
+  end;
+  Shown_ := O.StepsDone;
+  Log(O.Stopped, Format('computer_use: %s batch: %d of %d step(s) done',
+    [Req.Tool, Shown_, N]));
+  NoteForeground(B, O);
   O.Done := True;
 end;
 
@@ -1025,12 +2167,13 @@ begin
     case Req.Verb of
       cvCapture: DoCapture(B, Req, Asker, OutFile, Result);
       cvWindows: DoWindows(B, Req, Result);
-      cvRaise:   DoRaise(B, Req, Asker, Result);
-      cvMove:    DoMove(B, Req, Asker, Result);
-      cvClick:   DoClick(B, Req, Asker, Result);
-      cvScroll:  DoScroll(B, Req, Asker, Result);
-      cvType:    DoType(B, Req, Asker, Result);
-      cvKey:     DoKey(B, Req, Asker, Result);
+      cvRaise, cvMove, cvClick, cvScroll, cvType, cvKey:
+                 DoAction(B, Req, Asker, Result);
+      cvWait:    DoWait(B, Req, Asker, Result);
+      cvRead:    DoRead(B, Req, Asker, Result);
+      cvBatch:   DoBatch(B, Req, Asker, OutFile, Result);
+    else
+      Result.Err := 'not something to do on its own: ' + VerbNames[Req.Verb];
     end;
   finally
     GLock.Leave;
@@ -1045,10 +2188,6 @@ begin
 end;
 
 { ---- on the wire ---- }
-
-const
-  VerbNames: array[TCUVerb] of string = (
-    'capture', 'windows', 'raise', 'move', 'click', 'scroll', 'type', 'key');
 
 function CUVerbName(V: TCUVerb): string;
 begin
@@ -1069,54 +2208,169 @@ begin
   Result := False;
 end;
 
+procedure PutRegion(O: TJsonObject; const Key: string; const R: TScreenRect);
+var
+  J: TJsonObject;
+begin
+  J := TJsonObject.Create;
+  J.PutInt('x', R.X);
+  J.PutInt('y', R.Y);
+  J.PutInt('width', R.W);
+  J.PutInt('height', R.H);
+  O.PutObject(Key, J);
+end;
+
+function GetRegion(O: TJsonObject; const Key: string; out R: TScreenRect): Boolean;
+var
+  J: TJsonObject;
+begin
+  R := Default(TScreenRect);
+  J := O.ChildObject(Key);
+  Result := J <> nil;
+  if Result then
+    try
+      R.X := Integer(J.GetInt('x', 0));
+      R.Y := Integer(J.GetInt('y', 0));
+      R.W := Integer(J.GetInt('width', 0));
+      R.H := Integer(J.GetInt('height', 0));
+    finally
+      J.Free;
+    end;
+end;
+
+{ What one verb needs, into O: a request's own, or one step of a batch. }
+procedure PutVerbFields(O: TJsonObject; const Req: TCURequest);
+begin
+  case Req.Verb of
+    cvCapture:
+      begin
+        if Req.HasRegion then PutRegion(O, 'region', Req.Region);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+      end;
+    cvRaise:  O.PutStr('window', Req.WindowId);
+    cvMove:
+      begin
+        O.PutInt('x', Req.X);
+        O.PutInt('y', Req.Y);
+      end;
+    cvClick:
+      begin
+        O.PutInt('x', Req.X);
+        O.PutInt('y', Req.Y);
+        O.PutInt('button', Req.Button);
+        O.PutInt('count', Req.Count);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+      end;
+    cvScroll:
+      begin
+        O.PutInt('x', Req.X);
+        O.PutInt('y', Req.Y);
+        O.PutInt('dx', Req.DX);
+        O.PutInt('dy', Req.DY);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+      end;
+    cvType:
+      begin
+        O.PutStr('text', Req.Text);
+        O.PutStr('into', Req.Into);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+      end;
+    cvKey:
+      begin
+        O.PutStr('keys', Req.Keys);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+      end;
+    cvPause: O.PutInt('ms', Req.Ms);
+    cvWait:
+      begin
+        if Req.HasRegion then PutRegion(O, 'region', Req.Region);
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+        if Req.Until_ <> '' then O.PutStr('until', Req.Until_);
+        if Req.Text <> '' then O.PutStr('text', Req.Text);
+        if Req.StableMs > 0 then O.PutInt('stable_ms', Req.StableMs);
+        if Req.TimeoutMs > 0 then O.PutInt('timeout_ms', Req.TimeoutMs);
+      end;
+    cvRead:
+      begin
+        if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
+        if Req.HasPoint then
+        begin
+          O.PutInt('x', Req.X);
+          O.PutInt('y', Req.Y);
+        end;
+        if Req.Depth > 0 then O.PutInt('depth', Req.Depth);
+        if Req.MaxNodes > 0 then O.PutInt('max', Req.MaxNodes);
+        if Req.Roles <> '' then O.PutStr('roles', Req.Roles);
+        if Req.Find <> '' then O.PutStr('find', Req.Find);
+      end;
+  end;
+end;
+
+function GetVerbFields(O: TJsonObject; var Req: TCURequest; out Err: string): Boolean;
+begin
+  Result := False;
+  Err := '';
+  Req.X := Integer(O.GetInt('x', 0));
+  Req.Y := Integer(O.GetInt('y', 0));
+  Req.HasPoint := (Req.Verb = cvRead) and O.Has('x') and O.Has('y');
+  Req.Button := Integer(O.GetInt('button', 1));
+  if (Req.Button < 1) or (Req.Button > 3) then Req.Button := 1;
+  Req.Count := Integer(O.GetInt('count', 1));
+  if Req.Count <> 2 then Req.Count := 1;
+  Req.DX := Integer(O.GetInt('dx', 0));
+  Req.DY := Integer(O.GetInt('dy', 0));
+  if Req.Verb = cvScroll then
+  begin
+    if (Req.DX = 0) and (Req.DY = 0) then Req.DY := 3;
+    if (Abs(Req.DX) > 30) or (Abs(Req.DY) > 30) then
+    begin
+      Err := 'a scroll is 1 to 30 wheel notches';
+      Exit;
+    end;
+  end;
+  Req.Text := O.GetStr('text', '');
+  Req.Into := O.GetStr('into', '');
+  Req.Keys := O.GetStr('keys', '');
+  Req.WindowId := O.GetStr('window', '');
+  Req.Ms := Integer(O.GetInt('ms', 0));
+  Req.Until_ := O.GetStr('until', '');
+  Req.StableMs := Integer(O.GetInt('stable_ms', 0));
+  Req.TimeoutMs := Integer(O.GetInt('timeout_ms', 0));
+  Req.Depth := Integer(O.GetInt('depth', 0));
+  Req.MaxNodes := Integer(O.GetInt('max', 0));
+  Req.Roles := O.GetStr('roles', '');
+  Req.Find := O.GetStr('find', '');
+  Req.HasRegion := GetRegion(O, 'region', Req.Region);
+  Result := True;
+end;
+
 function CURequestToJSON(const Req: TCURequest): string;
 var
-  O, R: TJsonObject;
+  O, S: TJsonObject;
+  A: TJsonArray;
+  i: Integer;
+  One: TCURequest;
 begin
   O := TJsonObject.Create;
   try
     O.PutInt('quiet_ms', Req.QuietMs);
-    case Req.Verb of
-      cvCapture:
-        begin
-          O.PutInt('max_edge', Req.MaxEdge);
-          if Req.HasRegion then
-          begin
-            R := TJsonObject.Create;
-            R.PutInt('x', Req.Region.X);
-            R.PutInt('y', Req.Region.Y);
-            R.PutInt('width', Req.Region.W);
-            R.PutInt('height', Req.Region.H);
-            O.PutObject('region', R);
-          end;
-        end;
-      cvRaise:  O.PutStr('window', Req.WindowId);
-      cvMove:
-        begin
-          O.PutInt('x', Req.X);
-          O.PutInt('y', Req.Y);
-        end;
-      cvClick:
-        begin
-          O.PutInt('x', Req.X);
-          O.PutInt('y', Req.Y);
-          O.PutInt('button', Req.Button);
-          O.PutInt('count', Req.Count);
-        end;
-      cvScroll:
-        begin
-          O.PutInt('x', Req.X);
-          O.PutInt('y', Req.Y);
-          O.PutInt('dx', Req.DX);
-          O.PutInt('dy', Req.DY);
-        end;
-      cvType:
-        begin
-          O.PutStr('text', Req.Text);
-          O.PutStr('into', Req.Into);
-        end;
-      cvKey: O.PutStr('keys', Req.Keys);
-    end;
+    O.PutInt('takeover_px', Req.TakeoverPx);
+    if Req.Verb in [cvCapture, cvBatch] then O.PutInt('max_edge', Req.MaxEdge);
+    if Req.Verb = cvBatch then
+    begin
+      A := TJsonArray.Create;
+      for i := 0 to High(Req.Steps) do
+      begin
+        One := StepToReq(Req, Req.Steps[i]);
+        S := TJsonObject.Create;
+        S.PutStr('do', VerbNames[One.Verb]);
+        PutVerbFields(S, One);
+        A.AddObject(S);
+      end;
+      O.PutArray('steps', A);
+    end
+    else
+      PutVerbFields(O, Req);
     Result := O.ToJSON;
   finally
     O.Free;
@@ -1126,7 +2380,10 @@ end;
 function CURequestFromJSON(const Verb, Tool, ArgsJSON: string;
   out Req: TCURequest; out Err: string): Boolean;
 var
-  O, R: TJsonObject;
+  O, S: TJsonObject;
+  A: TJsonArray;
+  One: TCURequest;
+  i: Integer;
 begin
   Result := False;
   Err := '';
@@ -1152,39 +2409,50 @@ begin
   try
     Req.QuietMs := Integer(O.GetInt('quiet_ms', CUDefaultQuietMs));
     if (Req.QuietMs < 0) or (Req.QuietMs > 60000) then Req.QuietMs := CUDefaultQuietMs;
+    { a gateway from before the deadzone does not send one: the default }
+    Req.TakeoverPx := Integer(O.GetInt('takeover_px', CUDefaultTakeoverPx));
+    if (Req.TakeoverPx < 0) or (Req.TakeoverPx > CUMaxTakeoverPx) then
+      Req.TakeoverPx := CUDefaultTakeoverPx;
     Req.MaxEdge := Integer(O.GetInt('max_edge', 0));
-    Req.X := Integer(O.GetInt('x', 0));
-    Req.Y := Integer(O.GetInt('y', 0));
-    Req.Button := Integer(O.GetInt('button', 1));
-    if (Req.Button < 1) or (Req.Button > 3) then Req.Button := 1;
-    Req.Count := Integer(O.GetInt('count', 1));
-    if Req.Count <> 2 then Req.Count := 1;
-    Req.DX := Integer(O.GetInt('dx', 0));
-    Req.DY := Integer(O.GetInt('dy', 0));
-    if Req.Verb = cvScroll then
+    if Req.Verb = cvBatch then
     begin
-      if (Req.DX = 0) and (Req.DY = 0) then Req.DY := 3;
-      if (Abs(Req.DX) > 30) or (Abs(Req.DY) > 30) then
+      A := O.ChildArray('steps');
+      if A = nil then
       begin
-        Err := 'a scroll is 1 to 30 wheel notches';
+        Err := 'the batch has no steps';
         Exit;
       end;
-    end;
-    Req.Text := O.GetStr('text', '');
-    Req.Into := O.GetStr('into', '');
-    Req.Keys := O.GetStr('keys', '');
-    Req.WindowId := O.GetStr('window', '');
-    R := O.ChildObject('region');
-    if R <> nil then
       try
-        Req.HasRegion := True;
-        Req.Region.X := Integer(R.GetInt('x', 0));
-        Req.Region.Y := Integer(R.GetInt('y', 0));
-        Req.Region.W := Integer(R.GetInt('width', 0));
-        Req.Region.H := Integer(R.GetInt('height', 0));
+        { more than the limit is read no further: CUCheckBatch refuses it }
+        for i := 0 to A.Count - 1 do
+        begin
+          if i > CUMaxBatchSteps then Break;
+          S := A.ItemObject(i);
+          if S = nil then
+          begin
+            Err := Format('step %d of the batch was not readable', [i + 1]);
+            Exit;
+          end;
+          try
+            One := Default(TCURequest);
+            if (not CUVerbOf(S.GetStr('do', ''), One.Verb)) or (One.Verb = cvBatch) then
+            begin
+              Err := Format('this computer does not know how to "%s" (step %d of the batch)',
+                [S.GetStr('do', ''), i + 1]);
+              Exit;
+            end;
+            if not GetVerbFields(S, One, Err) then Exit;
+            SetLength(Req.Steps, Length(Req.Steps) + 1);
+            Req.Steps[High(Req.Steps)] := CUStepOf(One);
+          finally
+            S.Free;
+          end;
+        end;
       finally
-        R.Free;
+        A.Free;
       end;
+    end
+    else if not GetVerbFields(O, Req, Err) then Exit;
   finally
     O.Free;
   end;
@@ -1205,11 +2473,34 @@ begin
   end;
 end;
 
+function WindowJSON(const Win: TScreenWindow): TJsonObject;
+begin
+  Result := TJsonObject.Create;
+  Result.PutStr('id', Win.Id);
+  Result.PutStr('title', Win.Title);
+  Result.PutInt('x', Win.Rect.X);
+  Result.PutInt('y', Win.Rect.Y);
+  Result.PutInt('width', Win.Rect.W);
+  Result.PutInt('height', Win.Rect.H);
+end;
+
+procedure WindowFromJSON(W: TJsonObject; out Win: TScreenWindow);
+begin
+  Win := Default(TScreenWindow);
+  Win.Id := W.GetStr('id', '');
+  Win.Title := W.GetStr('title', '');
+  Win.Rect.X := Integer(W.GetInt('x', 0));
+  Win.Rect.Y := Integer(W.GetInt('y', 0));
+  Win.Rect.W := Integer(W.GetInt('width', 0));
+  Win.Rect.H := Integer(W.GetInt('height', 0));
+end;
+
 function CUOutcomeToJSON(const O: TCUOutcome): string;
 var
   J, P, W: TJsonObject;
   A: TJsonArray;
   i: Integer;
+  Flags: string;
 begin
   J := TJsonObject.Create;
   try
@@ -1228,6 +2519,7 @@ begin
         J.PutInt('image_w', O.ImgW);
         J.PutInt('image_h', O.ImgH);
         J.PutStr('image', BytesToBase64(FileBytes(O.ImageFile)));
+        if O.HasShot then PutRegion(J, 'shot', O.Shot);
         if O.HavePointer then
         begin
           P := TJsonObject.Create;
@@ -1241,18 +2533,59 @@ begin
         A := TJsonArray.Create;
         for i := 0 to High(O.Wins) do
         begin
-          W := TJsonObject.Create;
-          W.PutStr('id', O.Wins[i].Id);
-          W.PutStr('title', O.Wins[i].Title);
-          W.PutInt('x', O.Wins[i].Rect.X);
-          W.PutInt('y', O.Wins[i].Rect.Y);
-          W.PutInt('width', O.Wins[i].Rect.W);
-          W.PutInt('height', O.Wins[i].Rect.H);
+          W := WindowJSON(O.Wins[i]);
           A.AddObject(W);
         end;
         J.PutArray('windows', A);
       end;
       if O.Title <> '' then J.PutStr('title', O.Title);
+      if O.HaveFg then
+      begin
+        W := WindowJSON(O.Fg);
+        J.PutObject('foreground', W);
+      end;
+      if O.Note <> '' then J.PutStr('note', O.Note);
+      if O.TimedOut then J.PutBool('timed_out', True);
+      if O.Batch then
+      begin
+        J.PutBool('batch', True);
+        J.PutInt('steps_done', O.StepsDone);
+        J.PutInt('steps_total', O.StepsTotal);
+        J.PutBool('stopped', O.Stopped);
+        if O.StopWhy <> '' then J.PutStr('stop_why', O.StopWhy);
+        A := TJsonArray.Create;
+        for i := 0 to High(O.Log) do A.AddStr(O.Log[i]);
+        J.PutArray('log', A);
+      end;
+      if O.HaveNodes then
+      begin
+        A := TJsonArray.Create;
+        for i := 0 to High(O.Nodes) do
+        begin
+          W := TJsonObject.Create;
+          W.PutInt('d', O.Nodes[i].Depth);
+          W.PutStr('r', O.Nodes[i].Role);
+          if O.Nodes[i].Name <> '' then W.PutStr('n', O.Nodes[i].Name);
+          if O.Nodes[i].Value <> '' then W.PutStr('v', O.Nodes[i].Value);
+          if O.Nodes[i].HasRect then
+          begin
+            W.PutInt('x', O.Nodes[i].Rect.X);
+            W.PutInt('y', O.Nodes[i].Rect.Y);
+            W.PutInt('w', O.Nodes[i].Rect.W);
+            W.PutInt('h', O.Nodes[i].Rect.H);
+          end;
+          Flags := '';
+          if O.Nodes[i].Disabled then Flags := Flags + 'd';
+          if O.Nodes[i].Focused then Flags := Flags + 'f';
+          if O.Nodes[i].Password then Flags := Flags + 'p';
+          if O.Nodes[i].Checked then Flags := Flags + 'c';
+          if O.Nodes[i].Selected then Flags := Flags + 's';
+          if Flags <> '' then W.PutStr('f', Flags);
+          A.AddObject(W);
+        end;
+        J.PutArray('nodes', A);
+        J.PutBool('nodes_truncated', O.NodesTruncated);
+      end;
     end;
     Result := J.ToJSON;
   finally
@@ -1266,7 +2599,7 @@ var
   J, P, W: TJsonObject;
   A: TJsonArray;
   i: Integer;
-  Img: string;
+  Img, Flags: string;
   Bytes: TBytes;
   F: TFileStream;
 begin
@@ -1296,12 +2629,23 @@ begin
     O.ScrW := Integer(J.GetInt('screen_w', 0));
     O.ScrH := Integer(J.GetInt('screen_h', 0));
     O.Title := J.GetStr('title', '');
+    O.Note := J.GetStr('note', '');
+    O.TimedOut := J.GetBool('timed_out', False);
+    O.HasShot := GetRegion(J, 'shot', O.Shot);
     P := J.ChildObject('pointer');
     if P <> nil then
       try
         O.HavePointer := True;
         O.Pointer.X := Integer(P.GetInt('x', 0));
         O.Pointer.Y := Integer(P.GetInt('y', 0));
+      finally
+        P.Free;
+      end;
+    P := J.ChildObject('foreground');
+    if P <> nil then
+      try
+        O.HaveFg := True;
+        WindowFromJSON(P, O.Fg);
       finally
         P.Free;
       end;
@@ -1314,12 +2658,59 @@ begin
           W := A.ItemObject(i);
           if W = nil then Continue;
           try
-            O.Wins[i].Id := W.GetStr('id', '');
-            O.Wins[i].Title := W.GetStr('title', '');
-            O.Wins[i].Rect.X := Integer(W.GetInt('x', 0));
-            O.Wins[i].Rect.Y := Integer(W.GetInt('y', 0));
-            O.Wins[i].Rect.W := Integer(W.GetInt('width', 0));
-            O.Wins[i].Rect.H := Integer(W.GetInt('height', 0));
+            WindowFromJSON(W, O.Wins[i]);
+          finally
+            W.Free;
+          end;
+        end;
+      finally
+        A.Free;
+      end;
+    O.Batch := J.GetBool('batch', False);
+    if O.Batch then
+    begin
+      O.StepsDone := Integer(J.GetInt('steps_done', 0));
+      O.StepsTotal := Integer(J.GetInt('steps_total', 0));
+      O.Stopped := J.GetBool('stopped', False);
+      O.StopWhy := J.GetStr('stop_why', '');
+      A := J.ChildArray('log');
+      if A <> nil then
+        try
+          SetLength(O.Log, A.Count);
+          for i := 0 to A.Count - 1 do O.Log[i] := A.ItemStr(i);
+        finally
+          A.Free;
+        end;
+    end;
+    A := J.ChildArray('nodes');
+    if A <> nil then
+      try
+        O.HaveNodes := True;
+        O.NodesTruncated := J.GetBool('nodes_truncated', False);
+        SetLength(O.Nodes, A.Count);
+        for i := 0 to A.Count - 1 do
+        begin
+          O.Nodes[i] := Default(TScreenNode);
+          W := A.ItemObject(i);
+          if W = nil then Continue;
+          try
+            O.Nodes[i].Depth := Integer(W.GetInt('d', 0));
+            O.Nodes[i].Role := W.GetStr('r', '');
+            O.Nodes[i].Name := W.GetStr('n', '');
+            O.Nodes[i].Value := W.GetStr('v', '');
+            O.Nodes[i].HasRect := W.Has('w');
+            O.Nodes[i].Rect.X := Integer(W.GetInt('x', 0));
+            O.Nodes[i].Rect.Y := Integer(W.GetInt('y', 0));
+            O.Nodes[i].Rect.W := Integer(W.GetInt('w', 0));
+            O.Nodes[i].Rect.H := Integer(W.GetInt('h', 0));
+            Flags := W.GetStr('f', '');
+            O.Nodes[i].Disabled := Pos('d', Flags) > 0;
+            O.Nodes[i].Focused := Pos('f', Flags) > 0;
+            O.Nodes[i].Password := Pos('p', Flags) > 0;
+            O.Nodes[i].Checked := Pos('c', Flags) > 0;
+            O.Nodes[i].Selected := Pos('s', Flags) > 0;
+            { said again on this side: a password field's value goes nowhere }
+            if O.Nodes[i].Password then O.Nodes[i].Value := '';
           finally
             W.Free;
           end;

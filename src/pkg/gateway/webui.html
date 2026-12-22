@@ -11025,7 +11025,9 @@ const SET_SECTIONS = [
         SET_F("computer_use.control", "bool", "Use the mouse and keyboard",
           "Also let it click, scroll, type and press keys on that screen, asking you first each time (allow once, for the session, or deny). It never closes or quits things by shortcut, types into password prompts, acts on a locked screen or touches PasClaw's own windows. Needs \u201cSee the screen\u201d.", { live: 2, def: false }),
         SET_F("computer_use.quiet_ms", "num", "Wait after you move the mouse", "When you take over the pointer, the agent waits this long after it stops before acting again.", { def: 3000, min: 0, max: 60000, unit: "ms" }),
+        SET_F("computer_use.takeover_px", "num", "Mouse movement that pauses the agent", "How far the pointer has to move from where the agent left it before that counts as you taking over. A mouse on a desk trembles by a pixel or two; 0 makes any movement count.", { def: 16, min: 0, max: 200, unit: "px" }),
         SET_F("computer_use.max_image_edge", "num", "Screenshot size", "Longest side a screenshot is scaled down to before it is sent. 0 sends it full size.", { def: 1568, min: 0, unit: "px" }),
+        SET_F("computer_use.keep_images", "num", "Screenshots kept in the conversation", "How many of the most recent screenshots are sent with each request. Older ones are replaced by a line of text.", { def: 2, min: 1, max: 8 }),
         SET_F("computer_use.attach_images", "bool", "Send screenshots as images", "Off, the agent only gets the screenshot's file path and size.", { def: true }),
       ] },
       { title: "Web", fields: [

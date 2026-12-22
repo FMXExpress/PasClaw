@@ -327,10 +327,10 @@ Off by default. `OTEL_EXPORTER_OTLP_ENDPOINT` env var flips `enabled` to `true` 
 ## Computer use (the real screen)
 
 ```json
-"computer_use": { "enabled": false, "control": false, "quiet_ms": 3000, "max_image_edge": 1568, "attach_images": true }
+"computer_use": { "enabled": false, "control": false, "quiet_ms": 3000, "takeover_px": 16, "max_image_edge": 1568, "keep_images": 2, "attach_images": true }
 ```
 
-Off by default. `enabled` alone is read-only (`screen_capture`, `screen_windows`); `control` adds the tools that move the pointer, click, type and press keys. Each action still asks you first, and a short list of things is refused whatever is set here. Read [Computer use](./computer-use.md), the risks especially, before turning it on.
+Off by default. `enabled` alone is read-only (`screen_capture`, `screen_windows`, `screen_read`, `screen_wait`); `control` adds the tools that move the pointer, click, type and press keys, one at a time or several in one `screen_do`. `takeover_px` is how far you must move the pointer for the agent to pause; `keep_images` how many screenshots stay in the conversation. Each action still asks you first, and a short list of things is refused whatever is set here. Read [Computer use](./computer-use.md), the risks especially, before turning it on.
 
 ## Subagents
 

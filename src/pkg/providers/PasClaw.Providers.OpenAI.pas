@@ -418,7 +418,11 @@ begin
 
       M := TJsonObject.Create;
       M.PutStr('role', MsgRoleToString(Messages[i].Role));
-      M.PutStr('content', Messages[i].Content);
+      { a screenshot that newer ones replaced says so in its text }
+      if Messages[i].Role = mrTool then
+        M.PutStr('content', ToolImageText(Messages, ToolImages, i))
+      else
+        M.PutStr('content', Messages[i].Content);
 
       if Messages[i].Role = mrTool then
       begin
