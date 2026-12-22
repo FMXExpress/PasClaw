@@ -30,6 +30,8 @@
      - Ask before offers important, always and never, a change is sent as
        permissions_ask_before and counted as applied on save, and the card a
        held call gets shows the exact action as text, never as HTML;
+     - Step limit: Steps per turn refuses a number over 1000 inline, and a
+       valid one is sent as max_iterations and counted as applied on save;
      - Voice: picking Darian over the beeps and turning dictation off is
        "2 changes applied now" with no restart, and the next POST /v1/tts
        speaks Darian, POST /v1/stt is off;
@@ -488,6 +490,31 @@ const SECRET_VALUES = ["keep-0ab"];
     await cuSave(p0 + 3, "off");
     if ((await screenTools()).length) fail("off: the screen_* tools should be gone without a restart, got " + await screenTools());
     ok("Computer use: See the screen and Use the mouse and keyboard switches, saved and applied without a restart (the screen tools come and go)");
+
+    /* ---- Step limit: Steps per turn, range-checked, applied on save ---- */
+    await go("agent");
+    const steps = row("max_iterations").locator("input");
+    if ((await row("max_iterations").locator(".set-label").textContent()) !== "Steps per turn") fail("the Steps per turn row's label");
+    if ((await row("max_iterations_wrapup").locator(".set-label").textContent()) !== "Wrap-up at the step limit") fail("the wrap-up row's label");
+    if (!/25/.test(await row("max_iterations").textContent())) fail("the Steps per turn row should say what the default is");
+    await steps.fill("1500");
+    await until(async () => /from 0 to 1000/.test(await row("max_iterations").locator(".set-err").textContent()), "the step range error");
+    const p1 = puts.length;
+    if (!(await row("max_iterations").evaluate(r => r.classList.contains("invalid")))) fail("the Steps per turn row is not marked invalid at 1500");
+    if (!(await page.locator("#config-save").isDisabled())) fail("Save should be off while Steps per turn is out of range");
+    await steps.fill("40");
+    await page.click("#config-save");
+    await until(() => puts.length === p1 + 1, "the Steps per turn PUT");
+    await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+    if (!/applied now/.test(await status()) || /restart/i.test(await status())) fail("Steps per turn should apply on save with no restart: " + await status());
+    if (puts[p1].max_iterations !== 40) fail("the PUT should carry max_iterations 40: " + JSON.stringify(puts[p1].max_iterations));
+    if (JSON.parse(fs.readFileSync(cfgPath, "utf8")).max_iterations !== 40) fail("disk: max_iterations is not 40");
+    await steps.fill("0");
+    await page.click("#config-save");
+    await until(() => puts.length === p1 + 2, "the PUT that puts Steps per turn back");
+    await until(async () => /^Saved\./.test(await status()), "the saved status, got: " + await status());
+    if ("max_iterations" in JSON.parse(fs.readFileSync(cfgPath, "utf8"))) fail("disk: 0 steps should leave max_iterations out");
+    ok("Step limit: Steps per turn refuses 1500, saves 40 as max_iterations applied now with no restart, and 0 puts the default back");
 
     await go(secBefore);
     ok("Ask before: important / always / never, saved through PUT and applied without a restart; a held call's card shows the exact action as text");

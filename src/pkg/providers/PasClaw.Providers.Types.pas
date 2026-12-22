@@ -114,8 +114,9 @@ type
                                keywords is treated as a tool/function NAME to
                                force; each provider emits its native object
                                shape (OpenAI type=function with function.name,
-                               Anthropic type=tool with name). Gemini ignores
-                               tool_choice entirely. }
+                               Anthropic type=tool with name). Gemini sends
+                               "none" (function_calling_config mode NONE)
+                               and ignores the rest. }
     (* Prompt caching. When CacheEnabled, the Anthropic builder tags
        the system prompt and the trailing tools-array entry with an
        ephemeral cache_control breakpoint; the OpenAI builder emits

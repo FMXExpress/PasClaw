@@ -110,6 +110,7 @@ type
     NoTools:        Boolean;
     Debug:          Boolean;
     MaxIter:        Integer;
+    MaxIterSet:     Boolean;   { --max-iter was given: it wins over config's max_iterations }
     NoHashline:     Boolean;
     { Inbound MCP server: when MCPPort = 0 (default) the /mcp surface
       is mounted on the main listener at POST /mcp + POST /v1/mcp/rpc.
@@ -132,7 +133,9 @@ begin
   Result.NoMCP         := False;
   Result.NoTools       := False;
   Result.Debug         := False;
-  Result.MaxIter       := 25;  { matches TGatewayServer.Create default }
+  { --max-iter, else config's max_iterations, else the gateway's 25 }
+  Result.MaxIter       := ResolveMaxIterations(False, 0, Cfg.MaxIterations, GatewayDefaultMaxIter);
+  Result.MaxIterSet    := False;
   Result.NoHashline    := False;
   Result.MCPPort       := 0;
   Result.MCPAllowWrite := False;
@@ -146,7 +149,7 @@ begin
     if Argv[i] = '--no-tools'     then begin Result.NoTools    := True; Inc(i); Continue; end;
     if (Argv[i] = '--debug') or (Argv[i] = '-d') then
                                       begin Result.Debug       := True; Inc(i); Continue; end;
-    if Argv[i] = '--max-iter'     then begin if i < High(Argv) then Result.MaxIter := StrToIntDef(Argv[i + 1], Result.MaxIter); Inc(i, 2); Continue; end;
+    if Argv[i] = '--max-iter'     then begin if i < High(Argv) then begin Result.MaxIter := StrToIntDef(Argv[i + 1], Result.MaxIter); Result.MaxIterSet := True; end; Inc(i, 2); Continue; end;
     if Argv[i] = '--no-hashline'  then begin Result.NoHashline := True; Inc(i); Continue; end;
     if Argv[i] = '--mcp-port'     then begin if i < High(Argv) then Result.MCPPort := StrToIntDef(Argv[i + 1], 0); Inc(i, 2); Continue; end;
     if Argv[i] = '--mcp-allow-write' then begin Result.MCPAllowWrite := True; Inc(i); Continue; end;
@@ -370,6 +373,7 @@ begin
     Server := TGatewayServer.Create(Cfg, Provider, Reg);
     Server.DebugIO := Args.Debug;
     Server.MaxIter := Args.MaxIter;
+    Server.MaxIterPinned := Args.MaxIterSet;
     Server.SetMCPAllowMutating(Args.MCPAllowWrite);
     Server.SetMCPAskAgent(Args.MCPAskAgent);
 

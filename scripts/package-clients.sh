@@ -222,13 +222,9 @@ readme_common() {
 Not code-signed: Windows SmartScreen may say it "protected your PC";
 choose More info, then Run anyway.
 
-HTTPS: this was tested against a gateway on http://. Whether an https://
-address works depends on the build. A client built to use Windows' own
-TLS needs nothing extra. A client that reaches the gateway through Indy
-needs the OpenSSL 1.0.2 DLLs (libeay32.dll, ssleay32.dll) beside the exe;
-they are not included. If an https:// address does not connect, use
-http:// on a network you trust, or an SSH tunnel to the gateway's loopback
-port.
+HTTPS: an https:// gateway address works with Windows' own TLS, and its
+certificate is checked against the Windows certificate store. No OpenSSL
+DLLs are needed beside the exe.
 
 WebView2Loader.dll lets the app and browser windows use Microsoft Edge
 WebView2. It needs the WebView2 Runtime, which Windows 10 and 11 normally

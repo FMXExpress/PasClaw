@@ -344,15 +344,34 @@ begin
   {$ENDIF}
 end;
 
-(* execute_code.default_lang, when it is not a shell: the model should
-   write that language in execute_code, and call tools as a function. *)
+(* execute_code.default_lang, when it is not a shell -- set, or Automatic
+   with a Python found here: the model should write that language in
+   execute_code, and call tools as a function. *)
 function ExecuteCodeLangNote: string;
 var
-  Eff, Note: string;
+  Eff, Note, Shells: string;
 begin
   Result := '';
   Eff := EffectiveCodeLang(Note);
   if IsShellCodeLang(Eff) then Exit;
+  if (ExecuteCodeDefaultLang = 'auto') and (Eff = 'python') then
+  begin
+    { Automatic, with a Python found here: say so, and that the shells are
+      still there with `lang`. }
+    Result := ' execute_code runs Python here when no `lang` is given (Automatic: ' +
+      'Python was found on this machine): write Python, and call tools from it as ' +
+      CodeLangToolCall(Eff) + '.';
+    Shells := '';
+    if CodeLangAvailable('bash') then Shells := '"bash"';
+    if CodeLangAvailable('powershell') then
+    begin
+      if Shells <> '' then Shells := Shells + ' or ';
+      Shells := Shells + '"powershell"';
+    end;
+    if Shells <> '' then
+      Result := Result + ' For a shell script, set `lang` to ' + Shells + '.';
+    Exit;
+  end;
   Result := ' execute_code runs ' + Eff + ' here when no `lang` is given (the ' +
     'operator''s choice): write it in that language, and call tools from it as ' +
     CodeLangToolCall(Eff) + '.';

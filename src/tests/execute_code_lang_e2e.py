@@ -14,6 +14,11 @@ what the model is told. Checked:
   - PUT /v1/config to bash, no restart: the next turn's description says
     bash, and the same Python is refused with the way to run it
     ("lang":"python"); a word that is not a language is a 400;
+  - PUT to auto (Automatic), with python3 here: Automatic is Python --
+    langs says auto python with why, the description and the system
+    prompt's *This machine* line say Automatic is Python and that bash is
+    still there with `lang`, Python with no lang runs, and a plain bash
+    loop with no lang still runs as bash (with a note); doctor says it;
   - PUT to php, then pascal: a PHP script and a Pascal program with no lang
     run as the new default and call read_file back through `tool`;
   - GET /v1/doctor carries the code check.
@@ -37,7 +42,7 @@ import urllib.error
 import urllib.request
 
 LOG = None
-SEEN = {"desc": [], "results": []}
+SEEN = {"desc": [], "results": [], "system": []}
 LOCK = threading.Lock()
 
 SCRIPTS = {
@@ -45,6 +50,7 @@ SCRIPTS = {
     "callback": ("import json\nimport sys\n"
                  "text = tool('read_file', {'path': 'note.txt'})\n"
                  "print('CALLBACK', 'hello from the workspace' in text)\n"),
+    "shell": "for i in 1 2; do echo SH-$i; done\n",
     "php": ("<?php\ndeclare(strict_types=1);\n"
             "$t = tool('read_file', ['path' => 'note.txt']);\n"
             "echo 'PHP ', str_contains($t, 'hello from the workspace') ? 'yes' : 'no', \"\\n\";\n"),
@@ -82,6 +88,13 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 with LOCK:
                     SEEN["desc"].append(fn.get("description", ""))
         msgs = body.get("messages") or [{}]
+        for m in msgs:
+            if m.get("role") == "system":
+                c = m.get("content")
+                if isinstance(c, list):
+                    c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+                with LOCK:
+                    SEEN["system"].append(str(c))
         last = msgs[-1]
         if last.get("role") == "tool":
             with LOCK:
@@ -218,6 +231,40 @@ def main():
         if "this script is Python" not in res or '"lang":"python"' not in res:
             fail("default bash: Python with no lang should be refused with the way to run it, got %r" % res[:400])
         print("  ok: PUT /v1/config to bash applies live: description says bash, Python is pointed at lang python")
+
+        # Automatic, with python3 here: Python.
+        st, j = set_lang("auto")
+        if st != 200:
+            fail("PUT auto answered %d %r" % (st, j))
+        st, j = api("GET", "/v1/execute-code/langs")
+        if j.get("default") != "auto" or j.get("auto") != "python" or j.get("effective") != "python":
+            fail("auto with python3 here: langs should say auto is python, got %r" % j)
+        if "was found" not in j.get("auto_detail", ""):
+            fail("langs: auto_detail should say why, got %r" % j)
+        print("  ok: GET /v1/execute-code/langs: Automatic is %s" % j["auto_detail"])
+        desc, res = turn("sum")
+        if "Python 3 script" not in desc or "Automatic: Python was found" not in desc:
+            fail("auto: the description should say Automatic is Python here, got %r" % desc[:400])
+        if 'a shell script still runs with `lang`:"bash"' not in desc:
+            fail("auto: the description should say bash is still there, got %r" % desc[:500])
+        if "exit=4" not in res or '{"sum": 5}' not in res:
+            fail("auto: Python with no lang should run, got %r" % res[:400])
+        with LOCK:
+            system = SEEN["system"][-1] if SEEN["system"] else ""
+        if "execute_code runs Python here when no `lang` is given (Automatic" not in system:
+            fail("auto: the system prompt's This machine line should say Automatic is Python")
+        if 'set `lang` to "bash"' not in system:
+            fail("auto: the This machine line should say bash is there with lang")
+        print("  ok: auto: description and This machine say Automatic is Python; Python with no lang runs")
+        desc, res = turn("shell")
+        if "exit=0" not in res or "SH-2" not in res or "ran as bash" not in res:
+            fail("auto: a bash loop with no lang should still run as bash, got %r" % res[:400])
+        print("  ok: auto: a plain bash script with no lang still runs as bash, and says so")
+        st, j = api("GET", "/v1/doctor")
+        checks = {c.get("name"): c for c in j.get("checks", [])}
+        if "default auto: python (" not in checks.get("code", {}).get("reason", ""):
+            fail("doctor: want the code check saying auto is python, got %r" % checks.get("code"))
+        print("  ok: GET /v1/doctor: %s" % checks["code"]["reason"])
 
         for lang, key, want in (("php", "php", "PHP yes"), ("pascal", "pascal", "PAS TRUE")):
             st, j = api("GET", "/v1/execute-code/langs")
