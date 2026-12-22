@@ -26,6 +26,7 @@ uses
   SysUtils, Classes, Process,
   PasClaw.Utils,
   PasClaw.JSON,
+  PasClaw.Platform,   { RunOneShot -- is there a Python here }
   PasClaw.Doctor;
 
 var
@@ -89,6 +90,18 @@ begin
   end;
 end;
 
+{ A python3 or python on PATH that runs (doctor's Automatic is Python then). }
+function HavePython: Boolean;
+var
+  Out_: string;
+  P: string;
+begin
+  P := FileSearch('python3', GetEnvironmentVariable('PATH'));
+  if P = '' then P := FileSearch('python', GetEnvironmentVariable('PATH'));
+  Result := (P <> '') and (RunOneShot('"' + P + '" -c "print(1)"', Out_) = 0) and
+            (Trim(Out_) = '1');
+end;
+
 procedure TestTextModeReportsEveryCheck;
 var
   Home, Out_: string;
@@ -103,7 +116,14 @@ begin
   AssertTrue(Pos('profile', Out_) > 0,   'text mode names the profile check');
   AssertTrue(Pos('toolchain', Out_) > 0, 'text mode names the toolchain check');
   AssertTrue(Pos('sessions', Out_) > 0,  'text mode names the sessions check');
-  AssertTrue(Pos('code      default auto (', Out_) > 0, 'text mode names the code check: ' + Out_);
+  AssertTrue(Pos('code      default auto: ', Out_) > 0, 'text mode names the code check: ' + Out_);
+  { Automatic is Python when a Python runs here, and says so. }
+  if HavePython then
+    AssertTrue(Pos('default auto: python (python', Out_) > 0,
+               'with Python here, Automatic is python: ' + Out_)
+  else
+    AssertTrue(Pos('default auto: bash (no working Python', Out_) > 0,
+               'without Python, Automatic is the shell: ' + Out_);
   AssertTrue(Code = 0, 'a writable workspace with no config does not FAIL');
 end;
 
@@ -133,7 +153,10 @@ begin
   Code := RunDoctor(Home, '', Out_);
   AssertTrue(Pos('WARN  code      execute_code.default_lang is powershell', Out_) > 0,
              'a default that is not installed WARNs: ' + Out_);
-  AssertTrue(Pos('run as bash (auto)', Out_) > 0, 'and says what runs instead');
+  if HavePython then
+    AssertTrue(Pos('run as python (auto)', Out_) > 0, 'and says what runs instead (Python here)')
+  else
+    AssertTrue(Pos('run as bash (auto)', Out_) > 0, 'and says what runs instead');
   AssertTrue(Code <> -1, 'doctor ran');
 end;
 

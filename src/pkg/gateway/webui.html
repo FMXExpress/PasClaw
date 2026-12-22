@@ -10808,7 +10808,7 @@ const SET_SECTIONS = [
       { title: "Shell", fields: [
         SET_F("shell_backend", "select", "Run commands", "Where shell commands run.", { def: "local", opts: [["local", "On this machine"], ["docker", "In a Docker container"]] }),
         SET_F("execute_code.default_lang", "select", "Code language for execute_code",
-          "The language the agent writes when it does a task with code and gives no language. Automatic is PowerShell on Windows and bash elsewhere (and bash in a Docker container). The agent can still ask for another one per script.",
+          "The language the agent writes when it does a task with code and gives no language. Automatic is Python when a working Python is found where scripts run (python3 in a Docker container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). The agent can still ask for another one per script, bash and PowerShell included.",
           { live: 2, def: "auto", status: "codelangs", opts: [["auto", "Automatic"], ["python", "Python"], ["bash", "bash"], ["powershell", "PowerShell"], ["node", "JavaScript (node)"], ["php", "PHP"], ["pascal", "Pascal (instantfpc)"]] }),
         SET_F("shell_timeout_sec", "num", "Command time limit", "For `shell_exec`, `execute_code` and shell skills. The command and everything it started are killed. 0 means no limit.", { def: 600, min: 0, unit: "s" }),
         SET_F("shell_backend_docker.image", "text", "Docker image", "Image the container runs.", { def: "debian:bookworm-slim", mono: 1 }),
@@ -11811,7 +11811,7 @@ function settingsInit() {
     try { const r = await gwFetch("/v1/execute-code/langs", { noPrompt: true }); if (r.ok) j = await r.json(); } catch {}
     if (!j || !Array.isArray(j.langs)) { n.textContent = ""; return; }
     const have = j.langs.filter(l => l.available).map(l => l.id + (l.interpreter && l.interpreter !== l.id ? " (" + l.interpreter + ")" : ""));
-    let t = "On this machine Automatic is " + j.auto + ". Installed: " + (have.length ? have.join(", ") : "none") + ".";
+    let t = "On this machine Automatic is " + (j.auto_detail || j.auto) + ". Installed: " + (have.length ? have.join(", ") : "none") + ".";
     const missing = j.langs.filter(l => !l.available).map(l => l.id);
     if (missing.length) t += " Not found: " + missing.join(", ") + ".";
     if (j.note) t += " " + j.note;

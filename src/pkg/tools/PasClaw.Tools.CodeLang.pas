@@ -6,7 +6,8 @@
   image has no PowerShell). config.json's execute_code.default_lang lets
   the operator say otherwise:
 
-    auto        the platform pick above (the default)
+    auto        Python when a working Python is here (the default); else
+                the platform pick above
     python      python3, then python, then the Windows launcher `py -3`
     bash        bash
     powershell  pwsh, else Windows PowerShell 5.1
@@ -22,6 +23,15 @@
   A default whose interpreter is not here falls back to auto rather than
   failing every call: FallbackNote says so, execute_code puts it on its
   first result, and `pasclaw doctor` warns.
+
+  Automatic is Python when Python works where scripts run: on this host,
+  python3 / python / `py -3` found on PATH (never the WindowsApps Store
+  alias) and answering `-c "print(1)"` -- run once per interpreter path,
+  cached for the process, and forgotten when the setting changes or a
+  run says the interpreter is gone (ForgetPythonProbe); in a non-local
+  backend, python3 in its image (since #722), until a run there answers
+  "not found" (NoteBackendPythonMissing). Otherwise it is what it always
+  was: the shell (ShellAutoCodeLang).
 
   Leaf unit on purpose (SysUtils, SyncObjs, Utils, Shell.Backend): PasClaw.Config
   and PasClaw.Doctor use it, and neither may pull in the tool registry.
@@ -58,9 +68,35 @@ function NormalizeCodeLang(const S: string): string;
 procedure SetExecuteCodeDefaultLang(const Lang: string);
 function  ExecuteCodeDefaultLang: string;
 
-{ What auto means where scripts run: bash under a non-local shell backend
-  (its image has no PowerShell), else PowerShell on Windows, bash elsewhere. }
+(* What auto means where scripts run: python when a working Python is
+   there (PythonWorksForAuto), else ShellAutoCodeLang. *)
 function AutoCodeLang: string;
+
+{ The shell auto falls back to: bash under a non-local shell backend (its
+  image has no PowerShell), else PowerShell on Windows, bash elsewhere. }
+function ShellAutoCodeLang: string;
+
+(* Is there a Python that runs, where scripts run? Local: the first of
+   python3, python, `py -3` on PATH that prints 1 for -c "print(1)",
+   probed once per path and cached. Another backend: python3, assumed in
+   its image until NoteBackendPythonMissing. *)
+function PythonWorksForAuto: Boolean;
+
+{ Forget the cached probes (and a backend's missing python3): the next
+  look runs them again. }
+procedure ForgetPythonProbe;
+
+{ A run in the active non-local backend said python3 is not there: auto is
+  the shell in that backend from now on. }
+procedure NoteBackendPythonMissing;
+
+{ True for the WindowsApps App Execution Alias (the Store's python.exe
+  stub), which opens the Store instead of running. Pure. }
+function IsStorePythonAlias(const Path: string): Boolean;
+
+(* What Automatic is here, for people, in a few words: "python (python3
+   was found; without it, bash)" or "bash (no working Python found)". *)
+function AutoCodeLangDetail: string;
 
 (* Is Lang's interpreter there for scripts? Looked up on this host's PATH
    with the local backend. With another backend nothing is known about its
@@ -98,13 +134,16 @@ function CodeLangStatusJSON: string;
 implementation
 
 uses
-  SysUtils, SyncObjs,
+  SysUtils, Classes, SyncObjs,
+  PasClaw.Platform,       { RunOneShot -- the Python probe }
   PasClaw.Shell.Backend;
 
 var
   GLock: TCriticalSection = nil;
   GDefault: string = 'auto';
   GFallbackNoted: Boolean = False;
+  GProbes: TStringList = nil;         { interpreter path=1|0; under GLock }
+  GBackendNoPython: string = '';      { backend Name a run found without python3 }
 
 function NormalizeCodeLang(const S: string): string;
 var
@@ -135,11 +174,64 @@ begin
   if L = '' then L := 'auto';
   GLock.Acquire;
   try
-    if L <> GDefault then GFallbackNoted := False;
+    if L <> GDefault then
+    begin
+      GFallbackNoted := False;
+      { The setting changed (PUT /v1/config): look at Python afresh. Not on
+        every load -- LoadConfig applies the same value again and again. }
+      GProbes.Clear;
+      GBackendNoPython := '';
+    end;
     GDefault := L;
   finally
     GLock.Release;
   end;
+end;
+
+procedure ForgetPythonProbe;
+begin
+  GLock.Acquire;
+  try
+    GProbes.Clear;
+    GBackendNoPython := '';
+  finally
+    GLock.Release;
+  end;
+end;
+
+procedure NoteBackendPythonMissing;
+var
+  B: IShellBackend;
+begin
+  B := GetActiveShellBackend;
+  if (B = nil) or ShellBackendIsLocal then Exit;
+  GLock.Acquire;
+  try
+    GBackendNoPython := B.Name;
+    UniqueString(GBackendNoPython);
+  finally
+    GLock.Release;
+  end;
+end;
+
+function BackendLacksPython: Boolean;
+var
+  B: IShellBackend;
+begin
+  Result := False;
+  B := GetActiveShellBackend;
+  if B = nil then Exit;
+  GLock.Acquire;
+  try
+    Result := (GBackendNoPython <> '') and (GBackendNoPython = B.Name);
+  finally
+    GLock.Release;
+  end;
+end;
+
+function IsStorePythonAlias(const Path: string): Boolean;
+begin
+  Result := Pos('\WINDOWSAPPS\', UpperCase(Path)) > 0;
 end;
 
 function ExecuteCodeDefaultLang: string;
@@ -153,7 +245,7 @@ begin
   end;
 end;
 
-function AutoCodeLang: string;
+function ShellAutoCodeLang: string;
 begin
   if not ShellBackendIsLocal then Exit('bash');
   {$IFDEF MSWINDOWS}
@@ -163,25 +255,172 @@ begin
   {$ENDIF}
 end;
 
-{ On this host's PATH. On Windows the .exe name too, and never the
-  WindowsApps "python3" stub that opens the Store instead of running. }
-function OnPath(const Exe: string): Boolean;
+{ Where Exe is on this host's PATH, '' when not. On Windows the .exe name
+  too, and never the WindowsApps "python3" stub that opens the Store
+  instead of running. }
+function FindOnPath(const Exe: string): string;
 var
-  Found, P: string;
+  P, Dir: string;
+  Dirs: TStringList;
+  I: Integer;
 begin
+  Result := '';
   P := CodeLangSearchPath;
   if P = '' then P := GetEnvironmentVariable('PATH');
-  Found := FileSearch(Exe, P);
-  {$IFDEF MSWINDOWS}
-  if Found = '' then Found := FileSearch(Exe + '.exe', P);
-  if Pos('\WindowsApps\', Found) > 0 then Found := '';
+  { Directory by directory, so a Store alias early on PATH does not hide
+    a real python.exe later on it. }
+  Dirs := TStringList.Create;
+  try
+    Dirs.Delimiter := PathSep;
+    Dirs.StrictDelimiter := True;
+    Dirs.DelimitedText := P;
+    for I := 0 to Dirs.Count - 1 do
+    begin
+      Dir := Trim(Dirs[I]);
+      if Dir = '' then Continue;
+      Result := FileSearch(Exe, Dir);
+      {$IFDEF MSWINDOWS}
+      if Result = '' then Result := FileSearch(Exe + '.exe', Dir);
+      if IsStorePythonAlias(Result) then Result := '';
+      {$ENDIF}
+      if Result <> '' then Exit;
+    end;
+  finally
+    Dirs.Free;
+  end;
+end;
+
+function OnPath(const Exe: string): Boolean;
+begin
+  Result := FindOnPath(Exe) <> '';
+end;
+
+(* Does the Python at Path (with Arg, '-3' for the launcher) run? Asked
+   once per path: `"<path>" [-3] -c "print(1)"` must exit 0 with 1 as its
+   last line. A Store stub that slipped past the path test, a broken
+   install or a launcher with no Python 3 behind it all fail it. Ten
+   seconds at most -- a first start after install can be slow. *)
+function PythonRuns(const Path, Arg: string): Boolean;
+var
+  Key, Out_, Cmd, Last: string;
+  Idx, Prev, Code, I: Integer;
+  Sl: TStringList;
+begin
+  Key := Path + '|' + Arg;
+  GLock.Acquire;
+  try
+    Idx := GProbes.IndexOfName(Key);
+    if Idx >= 0 then Exit(GProbes.ValueFromIndex[Idx] = '1');
+  finally
+    GLock.Release;
+  end;
+  {$IFDEF FREEPASCALOS}
+  Result := True;
+  {$ELSE}
+  Cmd := '"' + Path + '"';
+  if Arg <> '' then Cmd := Cmd + ' ' + Arg;
+  Cmd := Cmd + ' -c "print(1)"';
+  Prev := ShellTimeoutOverrideMs;
+  SetShellTimeoutOverrideMs(10000);
+  try
+    try
+      Code := RunOneShot(Cmd, Out_);
+    except
+      Code := -1;
+      Out_ := '';
+    end;
+  finally
+    if Prev > 0 then SetShellTimeoutOverrideMs(Prev) else SetShellTimeoutOverrideMs(-1);
+  end;
+  Last := '';
+  Sl := TStringList.Create;
+  try
+    Sl.Text := Out_;
+    for I := Sl.Count - 1 downto 0 do
+      if Trim(Sl[I]) <> '' then
+      begin
+        Last := Trim(Sl[I]);
+        Break;
+      end;
+  finally
+    Sl.Free;
+  end;
+  Result := (Code = 0) and (Last = '1');
   {$ENDIF}
-  Result := Found <> '';
+  GLock.Acquire;
+  try
+    if GProbes.IndexOfName(Key) < 0 then
+      GProbes.Add(Key + '=' + IntToStr(Ord(Result)));
+  finally
+    GLock.Release;
+  end;
+end;
+
+{ The first Python on PATH that runs: its command words. False, ['python3'],
+  when none does. }
+function FindWorkingPython(out A, B: string): Boolean;
+var
+  P: string;
+begin
+  Result := True;
+  B := '';
+  A := 'python3';
+  P := FindOnPath('python3');
+  if (P <> '') and PythonRuns(P, '') then Exit;
+  A := 'python';
+  P := FindOnPath('python');
+  if (P <> '') and PythonRuns(P, '') then Exit;
+  {$IFDEF MSWINDOWS}
+  A := 'py';
+  B := '-3';
+  P := FindOnPath('py');
+  if (P <> '') and PythonRuns(P, '-3') then Exit;
+  B := '';
+  {$ENDIF}
+  A := 'python3';
+  Result := False;
+end;
+
+function PythonWorksForAuto: Boolean;
+var
+  A, B: string;
+begin
+  if not ShellBackendIsLocal then Exit(not BackendLacksPython);
+  Result := FindWorkingPython(A, B);
+end;
+
+function AutoCodeLang: string;
+begin
+  if PythonWorksForAuto then Result := 'python'
+  else Result := ShellAutoCodeLang;
+end;
+
+function AutoCodeLangDetail: string;
+var
+  A, B: string;
+begin
+  if not ShellBackendIsLocal then
+  begin
+    if BackendLacksPython then
+      Result := ShellAutoCodeLang + ' (python3 was not found in the ' +
+        GetActiveShellBackend.Name + ' shell backend)'
+    else
+      Result := 'python (python3 in the ' + GetActiveShellBackend.Name +
+        ' shell backend; without it, ' + ShellAutoCodeLang + ')';
+    Exit;
+  end;
+  if FindWorkingPython(A, B) then
+  begin
+    if B <> '' then A := A + ' ' + B;
+    Result := 'python (' + A + ' was found; without Python, ' + ShellAutoCodeLang + ')';
+  end
+  else
+    Result := ShellAutoCodeLang + ' (no working Python was found)';
 end;
 
 function CodeLangCommand(const Lang: string; out Words: TStringArray): Boolean;
 var
-  L: string;
+  L, PyA, PyB: string;
 
   procedure Put(const A: string; const B: string = '');
   begin
@@ -197,7 +436,11 @@ begin
   if L = 'auto' then L := AutoCodeLang;
   if not ShellBackendIsLocal then
   begin
-    if L = 'python' then Put('python3')
+    if L = 'python' then
+    begin
+      Put('python3');
+      Result := not BackendLacksPython;
+    end
     else if L = 'bash' then Put('bash')
     else
     begin
@@ -235,16 +478,9 @@ begin
   end
   else if L = 'python' then
   begin
-    if OnPath('python3') then Put('python3')
-    else if OnPath('python') then Put('python')
-    {$IFDEF MSWINDOWS}
-    else if OnPath('py') then Put('py', '-3')
-    {$ENDIF}
-    else
-    begin
-      Put('python3');
-      Result := False;
-    end;
+    { One that runs, not merely one on PATH (PythonRuns). }
+    Result := FindWorkingPython(PyA, PyB);
+    Put(PyA, PyB);
   end
   else if L = 'node' then
   begin
@@ -375,6 +611,7 @@ begin
   Eff := EffectiveCodeLang(Note);
   Result := '{"default":' + JStr(ExecuteCodeDefaultLang) +
             ',"auto":' + JStr(AutoCodeLang) +
+            ',"auto_detail":' + JStr(AutoCodeLangDetail) +
             ',"effective":' + JStr(Eff) +
             ',"note":' + JStr(Note) +
             ',"local":' + LowerCase(BoolToStr(ShellBackendIsLocal, True)) +
@@ -392,8 +629,10 @@ end;
 
 initialization
   GLock := TCriticalSection.Create;
+  GProbes := TStringList.Create;
 
 finalization
+  FreeAndNil(GProbes);
   FreeAndNil(GLock);
 
 end.

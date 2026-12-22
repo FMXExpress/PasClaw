@@ -10,7 +10,9 @@
        applied now (no restart banner), lands in config.json, and the
        gateway's GET /v1/execute-code/langs and execute_code's description
        (GET /v1/tools) follow at once;
-     - back to Automatic drops the key from the file.
+     - back to Automatic drops the key from the file; with a Python here,
+       Automatic is Python (the line says why, and the description is
+       Python's, with bash still offered by `lang`), else the shell.
 
    Needs node with Playwright and a Chromium; skips without them.
    usage: node webui_execute_code_lang_e2e.js <pasclaw-binary> */
@@ -80,8 +82,11 @@ function freePort() {
     const opts = await sel.locator("option").evaluateAll(os => os.map(o => o.value));
     if (JSON.stringify(opts) !== JSON.stringify(["auto", "python", "bash", "powershell", "node", "php", "pascal"])) fail("choices: " + opts);
     if ((await sel.inputValue()) !== "auto") fail("should start at auto, got " + await sel.inputValue());
-    await until(async () => /Automatic is (bash|powershell)\. Installed: /.test(await row.locator(".set-langs").textContent()),
-                "the status line under the select");
+    /* Automatic is Python when one runs here, and the line says why. */
+    const autoRe = havePython ? /Automatic is python \((python3?|py -3) was found; without Python, (bash|powershell)\)\. Installed: /
+                              : /Automatic is (bash|powershell) \(no working Python was found\)\. Installed: /;
+    await until(async () => autoRe.test(await row.locator(".set-langs").textContent()),
+                "the status line under the select, " + autoRe);
     const line = await row.locator(".set-langs").textContent();
     if (havePython && !/python \(python3?\)|python(,|\.)/.test(line)) fail("python should be listed as installed: " + line);
     ok("the row, its seven choices and the line under it: " + line);
@@ -109,8 +114,10 @@ function freePort() {
       await until(async () => /^Saved\./.test(await status()), "saved again");
       const disk2 = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
       if (disk2.execute_code) fail("auto should leave no execute_code key: " + JSON.stringify(disk2.execute_code));
-      if (!/SHELL script/.test(await execDesc())) fail("back to a shell description");
-      ok("back to Automatic: the key leaves config.json, the description is the shell one again");
+      const d2 = await execDesc();
+      if (!/Python 3 script/.test(d2) || !/Automatic: Python was found/.test(d2)) fail("back to Automatic, Python here: the description should say Automatic is Python: " + d2.slice(0, 300));
+      if (!/a shell script still runs with `lang`:"bash"/.test(d2)) fail("and that bash is still there: " + d2.slice(0, 400));
+      ok("back to Automatic: the key leaves config.json, the description says Automatic is Python here");
       const langs2 = await (await fetch(base + "/v1/execute-code/langs")).json();
       for (const id of ["php", "pascal"]) {
         const l = (langs2.langs || []).find(x => x.id === id);

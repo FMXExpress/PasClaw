@@ -1212,8 +1212,9 @@ type
        it per call. 0 = no bound. *)
     ShellTimeoutSec:       Integer;
     (* execute_code.default_lang: the language a script with no `lang`
-       runs as -- auto (PowerShell on Windows, bash elsewhere and under a
-       non-local shell backend), python, bash, powershell or node.
+       runs as -- auto (Python when a working Python is found, else
+       PowerShell on Windows, bash elsewhere and under a non-local shell
+       backend), python, bash, powershell, node, php or pascal.
        Canonical (PasClaw.Tools.CodeLang.NormalizeCodeLang); a word it does
        not know loads as auto. Applied by ApplyConfigGlobals, and live by
        PUT /v1/config. *)

@@ -28,6 +28,7 @@ program execute_code_tests;
 {$IFDEF FPC}{$CODEPAGE UTF8}{$ENDIF}
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils, Classes,
   PasClaw.Config,
   PasClaw.Tools.Sandbox,
@@ -283,10 +284,16 @@ begin
     AssertTrue(Pos('installed here', N) = 0, 'docker: claims nothing installed');
     AssertTrue(not ScriptInterpreterKnown('perl'), 'docker: no interpreter known');
     SetupSandbox;
+    SetExecuteCodeDefaultLang('bash');
     Tool_ExecuteCode('{"code":"import os\nimport sys\nprint(1)"}', Err);
-    AssertContains(Err, 'python3 script.py', 'docker: Python is pointed at python3, not refused as missing');
+    AssertContains(Err, 'python3 script.py', 'docker, bash default: Python is pointed at python3, not refused as missing');
+    { Automatic in the backend is python3 there: the same script runs. }
+    SetExecuteCodeDefaultLang('auto');
+    Tool_ExecuteCode('{"code":"import os\nimport sys\nprint(1)"}', Err);
+    AssertEqStr(Err, '', 'docker, auto: Python runs as python3 there');
   finally
     SetActiveShellBackend(nil);
+    SetExecuteCodeDefaultLang('auto');
   end;
 end;
 
@@ -310,8 +317,13 @@ begin
   SetupSandbox;
   SetExecuteCodeDefaultLang('auto');
   AssertEqStr(ResolveExecuteCodeLang(''), AutoCodeLang, 'auto: the platform pick');
+  { Automatic is Python when one runs here, else the shell. }
+  if CodeLangAvailable('python') then
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'auto with Python here is python')
+  else
+    AssertEqStr(ResolveExecuteCodeLang(''), ShellAutoCodeLang, 'auto without Python is the shell');
   {$IFNDEF MSWINDOWS}
-  AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'auto on unix is bash');
+  AssertEqStr(ShellAutoCodeLang, 'bash', 'the shell auto on unix is bash');
   {$ENDIF}
   AssertEqStr(EffectiveCodeLang(Note), AutoCodeLang, 'auto: effective is auto');
   AssertEqStr(Note, '', 'auto: no fallback note');
@@ -366,17 +378,25 @@ begin
     CodeLangSearchPath := '';
   end;
 
-  { A non-local backend: auto is bash, python is python3 in its image. }
+  { A non-local backend: python3 is in its image, so auto is python there,
+    until a run says python3 is not found; the shell auto is bash. }
   Fake := TFakeDockerBackend.Create;
   SetActiveShellBackend(Fake);
   try
     SetExecuteCodeDefaultLang('auto');
-    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: auto is bash');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: auto is python3 in the image');
+    AssertEqStr(ShellAutoCodeLang, 'bash', 'docker: the shell auto is bash');
+    NoteBackendPythonMissing;
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker without python3: auto is bash');
+    AssertTrue(not CodeLangAvailable('python'), 'docker without python3: python is not available');
+    ForgetPythonProbe;
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: forgotten, python again');
     SetExecuteCodeDefaultLang('python');
     AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'docker: default python runs python3 there');
     AssertEqStr(CodeLangInterpreter('python'), 'python3', 'docker: as python3');
     SetExecuteCodeDefaultLang('powershell');
-    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'docker: no PowerShell in the image');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python',
+      'docker: no PowerShell in the image, so Automatic: python3 there');
   finally
     SetActiveShellBackend(nil);
     SetExecuteCodeDefaultLang('auto');
@@ -667,9 +687,15 @@ begin
   AssertContains(Out_, 'future 5 True', 'with tool defined after it');
 
   { No lang, Python: refused under a shell default, with the way to run it. }
+  SetExecuteCodeDefaultLang('bash');
   Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 1}))"}', Err);
-  AssertContains(Err, 'this script is Python', 'auto: still named');
+  AssertContains(Err, 'this script is Python', 'bash default: still named');
   AssertContains(Err, '"lang":"python"', 'and told to pass lang python');
+  { ... and run under auto, which is Python when it is here. }
+  SetExecuteCodeDefaultLang('auto');
+  Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nprint(json.dumps({\"n\": 2}))"}', Err);
+  AssertEqStr(Err, '', 'auto with Python here: Python without lang runs');
+  AssertContains(Out_, '{"n": 2}', 'auto: and prints');
   { ... and run under a python default. }
   SetExecuteCodeDefaultLang('python');
   try
@@ -708,9 +734,21 @@ begin
   try
     RegisterExecuteCodeTool(Reg);
     AssertTrue(Reg.Find('execute_code', T), 'registered');
-    AssertContains(T.Description, 'SHELL script', 'auto: a shell script');
-    AssertContains(T.Description, 'With no `lang` it runs as ' + AutoCodeLang, 'auto: says which');
-    AssertContains(T.Description, 'set `lang` to "python"', 'auto: offers python when it is here');
+    { Automatic, with Python here: a Python script, and the shells by lang. }
+    AssertContains(T.Description, 'Python 3 script', 'auto with Python: a Python script');
+    AssertContains(T.Description, 'With no `lang` it runs as python (Automatic: Python was found',
+      'auto: says Automatic is Python here');
+    AssertContains(T.Description, 'a shell script still runs with `lang`:"bash"',
+      'auto: and that bash is still there');
+    AssertContains(T.Schema, 'python on this machine, where Python was found', 'the schema says so');
+    AssertContains(T.Schema, '"bash"', 'bash stays in the enum');
+    AssertContains(T.Schema, '"powershell"', 'powershell stays in the enum');
+    SetExecuteCodeDefaultLang('bash');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    AssertContains(T.Description, 'SHELL script', 'bash: a shell script');
+    AssertContains(T.Description, 'With no `lang` it runs as bash', 'bash: says which');
+    AssertContains(T.Description, 'set `lang` to "python"', 'bash: offers python when it is here');
     AssertContains(T.Schema, '"python"', 'python is in the enum when it is here');
     SetExecuteCodeDefaultLang('python');
     RefreshExecuteCodeTool(Reg);
@@ -721,10 +759,18 @@ begin
     AssertContains(T.Description, 'tool("<name>", {...})', 'python: the tool call form');
     AssertContains(T.Schema, 'default: auto -- python on this machine', 'schema says so too');
     AssertTrue(Assigned(T.HandlerObj), 'the handler survives the refresh');
+    SetExecuteCodeDefaultLang('powershell');
+    RefreshExecuteCodeTool(Reg);
+    AssertTrue(Reg.Find('execute_code', T), 'registered');
+    {$IFNDEF MSWINDOWS}
+    if not CodeLangAvailable('powershell') then
+      AssertContains(T.Description, 'python (the default here; powershell is set but not installed)',
+        'powershell missing: falls back to Automatic, Python here');
+    {$ENDIF}
     SetExecuteCodeDefaultLang('auto');
     RefreshExecuteCodeTool(Reg);
     AssertTrue(Reg.Find('execute_code', T), 'registered');
-    AssertContains(T.Description, 'SHELL script', 'back to auto');
+    AssertContains(T.Description, 'Python 3 script', 'back to auto');
   finally
     Reg.Free;
     SetExecuteCodeDefaultLang('auto');
@@ -1201,13 +1247,229 @@ begin
   AssertEqStr(ForeignScriptLanguage('require("./setup");'#10'console.log("x");'#10), 'JavaScript',
     'a line that starts with require( is still JavaScript');
 
-  Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nhtml = \"<b>del</b> ${x}\"\n"}', Err);
-  AssertContains(Err, 'this script is Python', 'execute_code says the script is Python');
-  AssertContains(Err, 'write_file', 'and names the tool to use');
-  AssertTrue(Pos('forbidden', Err) = 0, 'rather than a denylist refusal: ' + Err);
+  SetExecuteCodeDefaultLang('bash');
+  try
+    Out_ := Tool_ExecuteCode('{"code":"import json\nimport os\nhtml = \"<b>del</b> ${x}\"\n"}', Err);
+    AssertContains(Err, 'this script is Python', 'execute_code says the script is Python');
+    AssertContains(Err, 'write_file', 'and names the tool to use');
+    AssertTrue(Pos('forbidden', Err) = 0, 'rather than a denylist refusal: ' + Err);
+    Out_ := Tool_ExecuteCode('{"code":"rm -rf /tmp/x"}', Err);
+    AssertContains(Err, 'forbidden token "rm"', 'a shell script still meets the denylist');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  { Under Automatic's Python too: rm is a shell script, run as one, and the
+    denylist reads it. }
   Out_ := Tool_ExecuteCode('{"code":"rm -rf /tmp/x"}', Err);
-  AssertContains(Err, 'forbidden token "rm"', 'a shell script still meets the denylist');
+  AssertContains(Err, 'forbidden token "rm"', 'auto: a shell script still meets the denylist');
   WriteLn('  ok: Python or JavaScript sent as a shell script is named as such');
+end;
+
+(* Automatic is Python when a Python RUNS here. Fake interpreters on the
+   search path: one that answers the probe is python; a Store-alias-like
+   stub that prints its message and exits 9009 is not, nor is an empty
+   path -- then Automatic is the shell, as before. The probe runs once per
+   interpreter and is cached until forgotten. An explicit default and an
+   explicit lang still win. *)
+{$IFDEF UNIX}
+function FakeDir(const Name, Script: string): string;
+var
+  Sl: TStringList;
+begin
+  Result := ExcludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(GetTempDir) +
+    'pasclaw-ec-' + Name + '-' + IntToStr(GetProcessID));
+  ForceDirectories(Result);
+  Sl := TStringList.Create;
+  try
+    Sl.Text := Script;
+    Sl.SaveToFile(JoinPath(Result, 'python3'));
+  finally
+    Sl.Free;
+  end;
+  fpChmod(JoinPath(Result, 'python3'), &755);
+end;
+
+procedure DropFakeDir(const D: string);
+begin
+  DeleteFile(JoinPath(D, 'python3'));
+  DeleteFile(JoinPath(D, 'probes.txt'));
+  RemoveDir(D);
+end;
+
+function LineCount(const Path: string): Integer;
+var
+  Sl: TStringList;
+begin
+  Result := 0;
+  if not FileExists(Path) then Exit;
+  Sl := TStringList.Create;
+  try
+    Sl.LoadFromFile(Path);
+    Result := Sl.Count;
+  finally
+    Sl.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TestAutoPythonDetection;
+{$IFDEF UNIX}
+var
+  Good, Stub, Empty, Note: string;
+{$ENDIF}
+begin
+  AssertTrue(IsStorePythonAlias('C:\Users\me\AppData\Local\Microsoft\WindowsApps\python.exe'),
+    'the WindowsApps alias is the Store stub');
+  AssertTrue(IsStorePythonAlias('c:\users\me\appdata\local\microsoft\windowsapps\python3.exe'),
+    'in any case');
+  AssertTrue(not IsStorePythonAlias('C:\Python312\python.exe'), 'a real install is not');
+  {$IFDEF MSWINDOWS}
+  AssertEqStr(ShellAutoCodeLang, 'powershell', 'Windows without Python: PowerShell, as before');
+  {$ELSE}
+  AssertEqStr(ShellAutoCodeLang, 'bash', 'unix without Python: bash, as before');
+  {$ENDIF}
+  {$IFDEF UNIX}
+  SetupSandbox;
+  Good := FakeDir('goodpy', '#!/bin/sh'#10'echo probe >> "$(dirname "$0")/probes.txt"'#10'echo 1'#10);
+  Stub := FakeDir('stubpy', '#!/bin/sh'#10 +
+    'echo "Python was not found; run without arguments to install from the Microsoft Store"'#10 +
+    'exit 9009'#10);
+  Empty := EmptyDir;
+  try
+    SetExecuteCodeDefaultLang('auto');
+    { a Python that runs }
+    CodeLangSearchPath := Good;
+    ForgetPythonProbe;
+    AssertTrue(PythonWorksForAuto, 'a python3 that answers the probe works');
+    AssertEqStr(AutoCodeLang, 'python', 'python present: Automatic is python');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'python', 'python present: no lang runs python');
+    AssertEqStr(ResolveExecuteCodeLang('auto'), 'python', 'python present: auto runs python');
+    AssertEqStr(EffectiveCodeLang(Note), 'python', 'effective is python');
+    AssertEqStr(Note, '', 'with no fallback note');
+    AssertContains(AutoCodeLangDetail, 'python (python3 was found', 'the detail says why');
+    AssertContains(CodeLangStatusJSON, '"auto":"python"', 'GET /v1/execute-code/langs: auto is python');
+    AssertContains(CodeLangStatusJSON, '"auto_detail":"python (python3 was found', 'with the detail');
+    AssertEqStr(ResolveExecuteCodeLang('bash'), 'bash', 'an explicit lang still wins');
+    AssertEqStr(ResolveExecuteCodeLang('powershell'), 'powershell', 'explicit powershell too');
+    SetExecuteCodeDefaultLang('bash');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'an explicit default still wins');
+    SetExecuteCodeDefaultLang('auto');
+    { cached: one probe however often it is asked }
+    ForgetPythonProbe;
+    DeleteFile(JoinPath(Good, 'probes.txt'));
+    AutoCodeLang; AutoCodeLang; CodeLangAvailable('python'); AvailableCodeLangs;
+    AssertEqStr(IntToStr(LineCount(JoinPath(Good, 'probes.txt'))), '1', 'the probe runs once');
+    ForgetPythonProbe;
+    AutoCodeLang;
+    AssertEqStr(IntToStr(LineCount(JoinPath(Good, 'probes.txt'))), '2', 'and again once forgotten');
+    SetExecuteCodeDefaultLang('auto');
+    AutoCodeLang;
+    AssertEqStr(IntToStr(LineCount(JoinPath(Good, 'probes.txt'))), '2',
+      'the same setting applied again keeps the cache');
+    { the Store stub: on PATH, but it does not run }
+    CodeLangSearchPath := Stub;
+    ForgetPythonProbe;
+    AssertTrue(not PythonWorksForAuto, 'a stub that exits 9009 is not a Python');
+    AssertTrue(not CodeLangAvailable('python'), 'nor available for lang python');
+    AssertEqStr(AutoCodeLang, 'bash', 'stub only: Automatic is the shell');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'stub only: no lang runs bash');
+    AssertContains(AutoCodeLangDetail, 'bash (no working Python was found)', 'the detail says why');
+    { nothing at all }
+    CodeLangSearchPath := Empty;
+    ForgetPythonProbe;
+    AssertEqStr(AutoCodeLang, 'bash', 'python absent: today''s choice');
+    AssertEqStr(ResolveExecuteCodeLang(''), 'bash', 'python absent: no lang runs bash');
+  finally
+    CodeLangSearchPath := '';
+    ForgetPythonProbe;
+    SetExecuteCodeDefaultLang('auto');
+    DropFakeDir(Good);
+    DropFakeDir(Stub);
+    RemoveDir(Empty);
+  end;
+  {$ENDIF}
+  WriteLn('  ok: Automatic is Python when a Python runs here, else the shell');
+end;
+
+(* Under Automatic's Python, a script that is plainly a shell script runs as
+   that shell (what it did before), JavaScript and the like are refused
+   with the lang to pass, and anything that might be Python is Python. *)
+procedure TestShellUnderAutoPython;
+var
+  Out_, Err, Sh: string;
+begin
+  Sh := ShellAutoCodeLang;
+  AssertEqStr(ShellScriptLanguage('ls -la'), Sh, 'ls -la is a shell command');
+  AssertEqStr(ShellScriptLanguage('echo hi'#10'pwd'#10), Sh, 'echo and pwd');
+  AssertEqStr(ShellScriptLanguage('tool --catalog'), Sh, 'the tool function, shell form');
+  AssertEqStr(ShellScriptLanguage('cd src && ls'), Sh, 'cd');
+  AssertEqStr(ShellScriptLanguage('#!/bin/bash'#10'import json'#10), 'bash', 'a bash shebang');
+  AssertEqStr(ShellScriptLanguage('#!/usr/bin/env sh'#10'x'#10), 'bash', 'an sh shebang');
+  AssertEqStr(ShellScriptLanguage('#!/usr/bin/env pwsh'#10'x'#10), 'powershell', 'a pwsh shebang');
+  AssertEqStr(ShellScriptLanguage('for f in *.txt; do'#10'  wc -l "$f"'#10'done'#10), 'bash', 'a bash loop');
+  AssertEqStr(ShellScriptLanguage('if [ -f a ]; then'#10'  echo y'#10'fi'#10), 'bash', 'a bash if');
+  AssertEqStr(ShellScriptLanguage('grep -rn foo .'), 'bash', 'grep');
+  AssertEqStr(ShellScriptLanguage('export X=1'#10'echo $X'#10), 'bash', 'export');
+  AssertEqStr(ShellScriptLanguage('Get-ChildItem | Select-Object Name'), 'powershell', 'a cmdlet');
+  AssertEqStr(ShellScriptLanguage('$x = 1'#10'echo $x'#10), 'powershell', 'a PowerShell variable');
+  AssertEqStr(ShellScriptLanguage('$env:PATH'), 'powershell', '$env:');
+  AssertEqStr(ShellScriptLanguage('ls'#10'Write-Output "x"'#10), 'powershell', 'a cmdlet anywhere');
+  { Python, or might be: left alone }
+  AssertEqStr(ShellScriptLanguage('print("hi")'), '', 'print(');
+  AssertEqStr(ShellScriptLanguage('import os'#10'os.system("ls -la")'#10), '', 'an import');
+  AssertEqStr(ShellScriptLanguage('ls -la'#10'import os'#10), '', 'any Python line wins');
+  AssertEqStr(ShellScriptLanguage('ls = [1, 2]'#10'print(ls)'#10), '', 'ls as a Python name');
+  AssertEqStr(ShellScriptLanguage('cat(x)'), '', 'a call');
+  AssertEqStr(ShellScriptLanguage('ls - la'), '', 'an operator');
+  AssertEqStr(ShellScriptLanguage('echo = 2'), '', 'an assignment');
+  AssertEqStr(ShellScriptLanguage('for f in files:'#10'    echo(f)'#10), '', 'a Python loop');
+  AssertEqStr(ShellScriptLanguage('#!/usr/bin/env python3'#10'ls -la'#10), '', 'a python shebang');
+  AssertEqStr(ShellScriptLanguage('x = 1'#10'grep -n x'#10), '', 'an assignment first');
+  AssertEqStr(ShellScriptLanguage('os.listdir(".")'), '', 'a method call');
+  AssertEqStr(ShellScriptLanguage('apt-get install x'#10'Update-Help'#10), 'powershell',
+    'Update-Help is a cmdlet');
+  AssertEqStr(ShellScriptLanguage('update-alternatives --list'), '', 'a lower-case hyphen command is no cmdlet');
+
+  if not CodeLangAvailable('python') then
+  begin
+    WriteLn('  skip: no python here for the auto-python runs');
+    Exit;
+  end;
+  SetupSandbox;
+  SetExecuteCodeDefaultLang('auto');
+  {$IFNDEF MSWINDOWS}
+  Out_ := Tool_ExecuteCode(Args('', 'for i in 1 2; do echo sh-$i; done'), Err);
+  AssertEqStr(Err, '', 'auto-python: a bash loop runs: ' + Err);
+  AssertContains(Out_, 'sh-2', 'as bash');
+  AssertTrue(Copy(Out_, 1, 5) = 'exit=', 'exit= stays first: ' + Out_);
+  AssertContains(Out_, 'ran as bash', 'and says it ran as bash');
+  Out_ := Tool_ExecuteCode(Args('', 'echo plain'), Err);
+  AssertContains(Out_, 'plain', 'echo runs as the shell');
+  if not CodeLangAvailable('powershell') then
+  begin
+    Out_ := Tool_ExecuteCode(Args('', 'Get-ChildItem | Select-Object Name'), Err);
+    AssertContains(Err, 'this script is powershell, which is not installed here', 'no pwsh: says so');
+    AssertContains(Err, 'pass "lang"', 'and to pass lang');
+  end;
+  {$ENDIF}
+  Out_ := Tool_ExecuteCode(Args('', 'print(6 * 7)'), Err);
+  AssertEqStr(Err, '', 'auto-python: Python runs');
+  AssertContains(Out_, '42', 'as Python');
+  AssertTrue(Pos('ran as', Out_) = 0, 'with no shell note');
+  Out_ := Tool_ExecuteCode(Args('', 'import fs from ''node:fs'';'#10'import p from ''node:path'';'#10), Err);
+  AssertContains(Err, 'this script is JavaScript', 'auto-python: JavaScript is named');
+  { a python default set by the operator: the script is Python's, as #763 }
+  SetExecuteCodeDefaultLang('python');
+  try
+    Out_ := Tool_ExecuteCode(Args('', 'echo hi'), Err);
+    AssertTrue(Pos('ran as bash', Out_) = 0, 'default python: no shell detection: ' + Out_);
+    Out_ := Tool_ExecuteCode(Args('bash', 'echo explicit'), Err);
+    AssertContains(Out_, 'explicit', 'an explicit lang still wins');
+    AssertTrue(Pos('ran as', Out_) = 0, 'without a note');
+  finally
+    SetExecuteCodeDefaultLang('auto');
+  end;
+  WriteLn('  ok: shell scripts under Automatic''s Python run as their shell');
 end;
 
 procedure TestMissingCodeArg;
@@ -1305,6 +1567,8 @@ begin
   TestPowerShellBacktick;
   TestPowerShellEscapedWords;
   TestPowerShellEpilogue;
+  TestAutoPythonDetection;
+  TestShellUnderAutoPython;
   TestMissingCodeArg;
   TestArgvNeedsQuoting;
   WriteLn('execute_code_tests: OK');
