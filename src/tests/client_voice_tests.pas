@@ -395,12 +395,37 @@ end;
 procedure TestSoundMayPlay;
 begin
   Check(VoiceSoundMayPlay('tones', False, 3, 3, 1, 1), 'a sound still wanted plays');
-  Check(VoiceSoundMayPlay('r2', False, 3, 3, 1, 1), 'an R2 sound still wanted plays');
+  Check(VoiceSoundMayPlay('droid', False, 3, 3, 1, 1), 'a Droid sound still wanted plays');
   Check(not VoiceSoundMayPlay('off', False, 3, 3, 1, 1), 'Sounds turned off while it came: silent');
   Check(not VoiceSoundMayPlay('', False, 3, 3, 1, 1), 'no setting: silent');
   Check(not VoiceSoundMayPlay('tones', True, 3, 3, 1, 1), 'a conversation began: silent');
   Check(not VoiceSoundMayPlay('tones', False, 3, 4, 1, 1), 'a newer sound is on its way: silent');
   Check(not VoiceSoundMayPlay('tones', False, 3, 3, 1, 2), 'cancelled (off and on again, chat changed): silent');
+end;
+
+(* Droid was called r2: an ini and an older gateway still say so. *)
+procedure TestSoundsNames;
+begin
+  Check(VoiceSoundsMode('droid') = 'droid', 'droid is droid');
+  Check(VoiceSoundsMode('r2') = 'droid', 'an ini that says r2 reads as droid');
+  Check(VoiceSoundsMode(' R2 ') = 'droid', 'r2 in any case, with spaces');
+  Check(VoiceSoundsMode('tones') = 'tones', 'tones is tones');
+  Check(VoiceSoundsMode('off') = 'off', 'off is off');
+  Check(VoiceSoundsMode('') = 'off', 'nothing stored is off');
+  Check(VoiceSoundsMode('loud') = 'off', 'an unknown mode is off');
+  Check(VoiceSoundsStyle('r2') = 'droid', 'an older gateway''s r2 setting is droid');
+  Check(VoiceSoundsStyle('droid') = 'droid', 'the droid setting');
+  Check(VoiceSoundsStyle('') = 'tones', 'no setting is tones');
+  Check(VoiceSoundsStyle('off') = 'tones', 'a setting is never off');
+  Check(VoiceSoundsStyleParam('droid', False) = 'droid', 'the wire says droid');
+  Check(VoiceSoundsStyleParam('droid', True) = 'r2', 'to an older gateway, its name for it');
+  Check(VoiceSoundsStyleParam('tones', True) = 'tones', 'tones is tones to any gateway');
+  Check(VoiceSoundsStyleParam('r2', False) = 'droid', 'a mode still named r2 goes out as droid');
+  Check(VoiceSoundsRetryOlder('droid', 400, False), 'droid refused with 400: ask by the older name');
+  Check(not VoiceSoundsRetryOlder('droid', 400, True), 'already the older name: no second retry');
+  Check(not VoiceSoundsRetryOlder('tones', 400, False), 'tones refused: not a naming matter');
+  Check(not VoiceSoundsRetryOlder('droid', 404, False), 'another refusal: no retry');
+  Check(not VoiceSoundsRetryOlder('droid', 200, False), 'played: no retry');
 end;
 
 begin
@@ -413,6 +438,7 @@ begin
   TestAsks;
   TestLocal;
   TestSoundMayPlay;
+  TestSoundsNames;
   TestBarFit;
   if Failures > 0 then
   begin

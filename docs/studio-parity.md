@@ -96,7 +96,7 @@ checked against the system's trust store. Only FPC builds of
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
 | `pc.autoread` (Reply audio: Read aloud) | `[voice] read_aloud` | ✅ |
-| `pasclaw.sounds.v1` (Reply audio: Tones, R2) | `[voice] sounds` (off/tones/r2) | ✅ (written with `read_aloud`, never both on) |
+| `pasclaw.sounds.v1` (Reply audio: Tones, Droid) | `[voice] sounds` (off/tones/droid; an older `r2` is read as `droid`) | ✅ (written with `read_aloud`, never both on) |
 | `pasclaw.cu.control.ok` (asked once about mouse and keyboard) | `[computer] control_confirmed` | ✅ |
 | (speak on this device — web: the browser's own voice) | `[voice] local_speak/local_engine/local_voice` | studio-only, see below |
 
@@ -151,12 +151,12 @@ Send. Built with Delphi and run under Wine (not Windows); see the
 changelog for what that covered.
 
 - **Reply audio** -- one button for how a finished reply is heard, from its
-  menu: **Off**, **Tones**, **R2** or **Read aloud**, one at a time, the
+  menu: **Off**, **Tones**, **Droid** or **Read aloud**, one at a time, the
   current one checked, with "Volume and which events sound: Settings ›
   Voice" at the foot. Its glyph names the mode (a speaker with a cross, a
   note, beeps, waves); not Off it is in the accent and, with room, labelled
-  "Tones", "R2" or "Read aloud" with a caret. Leaving Read aloud stops a
-  reading; leaving Tones or R2 cancels a sound still on its way
+  "Tones", "Droid" or "Read aloud" with a caret. Leaving Read aloud stops a
+  reading; leaving Tones or Droid cancels a sound still on its way
   (`SoundsCancel`). Kept in `[voice] read_aloud` and `[voice] sounds`,
   always written agreeing; an older ini with both on reads as Read aloud.
 - **Computer use** -- beside the model box: **Off**, **See the screen**, **See
@@ -192,7 +192,7 @@ changelog for what that covered.
   reply's own Speak (so it shows Stop); only if that chat is still open and
   no queued message goes next; quiet during a voice conversation; a new
   message stops it.
-- **Tones** and **R2** (Reply audio modes) -- on a turn's end
+- **Tones** and **Droid** (Reply audio modes) -- on a turn's end
   `POST /v1/sounds/classify` (`failed`, `asking`) and then
   `GET /v1/sounds/<kind>?style=...` at the setting's volume; also when the
   stream announces a question card (`: pasclaw-ask`). Never during a voice
