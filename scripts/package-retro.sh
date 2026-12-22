@@ -236,6 +236,7 @@ heading() { printf '%s\n%s\n' "$1" "$(printf '%s' "$1" | tr -c '' '=')"; }
 # stdin, txt SRC DEST copies a file. ascii DEST does the same and stops on a byte DOS would show as
 # something else (the DOS texts are plain ASCII, the same in every code
 # page).
+# shellcheck disable=SC1003  # $a\ is sed for "end the last line"
 crlf() { sed -e 's/\r$//; s/$/\r/' -e '$a\' > "$1"; }
 txt() { crlf "$2" < "$1"; }
 ascii() {
