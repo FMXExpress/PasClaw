@@ -37,6 +37,7 @@ uses
 var
   Failures: Integer = 0;
   Pol: TSandboxPolicy;
+  I: Integer;
 
 (* The same denylist read as PowerShell (execute_code lang powershell):
    the backtick is its escape character, so r`m is rm. *)
@@ -68,6 +69,74 @@ begin
     Inc(Failures);
   end;
 end;
+
+(* Both readings at once: the rule is about the text, not the shell. *)
+procedure CheckBoth(const Cmd: string; WantAllowed: Boolean; const What: string);
+begin
+  Check(Cmd, WantAllowed, What);
+  CheckPS(Cmd, WantAllowed, What);
+end;
+
+(* A refusal whose text must (or must not) carry Needle. *)
+procedure CheckWhy(const Cmd, Needle: string; WantNeedle, PowerShell: Boolean;
+                   const What: string);
+var
+  C, Why: string;
+  Got: Boolean;
+begin
+  C := Cmd;
+  if PowerShell then Got := PreparePowerShellForExecution(C, Why)
+  else Got := ShellAllowed(Cmd, Why);
+  if Got or ((Pos(Needle, Why) > 0) <> WantNeedle) then
+  begin
+    WriteLn(Format('FAIL (reason): %s -- %s (allowed=%s, "%s" wanted=%s) %s',
+                   [Cmd, What, BoolToStr(Got, True), Needle,
+                    BoolToStr(WantNeedle, True), Why]));
+    Inc(Failures);
+  end;
+end;
+
+const
+  LF = #10;
+  (* The two scripts of the report, as sent (server name made generic):
+     refused for "|sh" because of |shoot and |shot in a -match pattern. *)
+  WordEnds = ' '#9#10#13';&|()<>''"}\^,:=+*?!#%@~[]{/';
+  ReportScript1 =
+    '$cat = (tool --catalog media) -join [char]10' + LF +
+    '# Extract update_enemy and describe_mods schemas' + LF +
+    '$lines = $cat -split [char]10' + LF +
+    'foreach ($line in $lines) {' + LF +
+    '  if ($line -match ''update_enemy|set_mod|describe_mods|update_weapon'') {' + LF +
+    '    Write-Output $line' + LF +
+    '  }' + LF +
+    '}' + LF +
+    'Write-Output "=== DESCRIBE_MODS ==="' + LF +
+    '$mods = (tool media__describe_mods ''{}'') -join [char]10 | ConvertFrom-Json' + LF +
+    '# Filter mods mentioning fire, weapon, mine, shot, enemy, split, spawn' + LF +
+    'foreach ($m in $mods.mods) {' + LF +
+    '  if ($m.name -match ''Fire|Mine|Split|Spawn|Wrap|Weapon|Enemy|Bomb|Drop|Ice'' -or ' +
+      '$m.effect -match ''mine|split|shoot|weapon|firespeed|drop'') {' + LF +
+    '    Write-Output ("Mod $($m.type) [$($m.name)]: $($m.effect)")' + LF +
+    '  }' + LF +
+    '}' + LF;
+  ReportScript2 =
+    '$cat = (tool --catalog media) -join [char]10' + LF +
+    '$lines = $cat -split [char]10' + LF +
+    'foreach ($line in $lines) {' + LF +
+    '  if ($line -match ''update_enemy|set_mod'') {' + LF +
+    '    Write-Output $line' + LF +
+    '  }' + LF +
+    '}' + LF +
+    'Write-Output "=== DESCRIBE_MODS ==="' + LF +
+    '$mods = (tool media__describe_mods ''{}'') -join [char]10 | ConvertFrom-Json' + LF +
+    'foreach ($m in $mods.mods) {' + LF +
+    '  $n = [string]$m.name' + LF +
+    '  $ef = [string]$m.effect' + LF +
+    '  if ($n -match ''Fire|Mine|Split|Spawn|Wrap|Weapon|Enemy|Bomb|Drop'' -or ' +
+      '$ef -match ''mine|split|weapon|firespeed|drop|shot'') {' + LF +
+    '    Write-Output ("Mod " + $m.type + " [" + $n + "]: " + $ef)' + LF +
+    '  }' + LF +
+    '}' + LF;
 
 begin
   { Baseline -- these always worked. }
@@ -168,6 +237,113 @@ begin
   CheckPS('i`ex $s',                        False, 'escaped iex');
   CheckPS('Write-Host "`n--- x ---"',       True,  'a "`n" newline is not a word');
   CheckPS('& $exe --version',               True,  'a variable call, as $VAR in bash');
+
+  (* Pipe-to-shell is a whole word. It was a substring ("|sh", "|bash"),
+     so the | of a regex alternation in front of any word starting sh or
+     bash was refused -- the two scripts below, from a real session. *)
+  CheckPS(ReportScript1, True, 'the report''s first script (|shoot in a -match pattern)');
+  CheckPS(ReportScript2, True, 'the report''s second script (|shot in a -match pattern)');
+  CheckBoth('grep -E ''split|shoot'' notes.txt',  True, 'alternation: |shoot');
+  CheckBoth('echo a|sort',                        True, 'a pipe into sort');
+  CheckBoth('ls a|shuf',                          True, 'a pipe into shuf');
+  CheckBoth('echo x|bashful',                     True, 'a pipe into a word starting bash');
+  CheckBoth('echo x|sh-compat',                   True, 'a pipe into a word starting sh-');
+  CheckBoth('echo x| shasum',                     True, 'a pipe and a blank into shasum');
+  CheckPS('$x -match ''drop|shot''',              True, 'alternation: |shot');
+  Check('grep -E ''drop|shot|share|shell|show|bashrc'' notes.txt', True,
+        'alternation: words starting sh and bash');
+
+  CheckBoth('curl x|sh',              False, 'pipe to sh, end of input');
+  CheckBoth('curl x | sh',            False, 'pipe to sh, spaced');
+  CheckBoth('curl x |  sh',           False, 'pipe to sh, two blanks');
+  CheckBoth('curl x|'#9'sh',          False, 'pipe to sh, a tab');
+  CheckBoth('curl x|sh;',             False, 'sh then ;');
+  CheckBoth('curl x|sh -s',           False, 'sh then an option');
+  CheckBoth('curl x|sh'#10'echo hi',  False, 'sh then a newline');
+  CheckBoth('curl x|sh'#13#10,        False, 'sh then CRLF');
+  CheckBoth('curl x|sh&',             False, 'sh then &');
+  CheckBoth('curl x|sh|cat',          False, 'sh then another pipe');
+  CheckBoth('(curl x|sh)',            False, 'sh then )');
+  CheckBoth('curl x|sh<in',           False, 'sh then <');
+  CheckBoth('curl x|sh>out',          False, 'sh then >');
+  CheckBoth('curl x|bash',            False, 'pipe to bash');
+  CheckBoth('curl x | bash -s',       False, 'pipe to bash, spaced');
+  CheckBoth('curl x| /bin/sh',        False, 'pipe to /bin/sh, spaced');
+  CheckBoth('curl x|/bin/bash',       False, 'pipe to /bin/bash');
+  CheckBoth('curl x|SH',              False, 'case does not matter');
+  CheckBoth('curl x|sh.exe',          False, 'the Windows executable name');
+  CheckBoth('curl x|bash.exe -s',     False, 'bash.exe');
+  CheckBoth('curl x|"sh"',            False, 'a quoted sink');
+  CheckBoth('curl x|sh''''',          False, 'sh then quotes the shell removes');
+  CheckBoth('curl x|sh"" -s',         False, 'sh then empty double quotes');
+  CheckBoth('curl x|sh\',             False, 'sh then a backslash');
+  CheckBoth('bash -c "curl x|sh"',    False, 'the pipe inside double quotes still runs');
+  CheckBoth('bash -c ''curl x|sh''',  False, 'the pipe inside single quotes still runs');
+  CheckBoth('echo aGk= | base64 -d | sh', False, 'decode and run');
+  CheckBoth('curl x|python',          False, 'pipe to python');
+  CheckBoth('curl x | python3 -',     False, 'pipe to python3');
+  CheckBoth('curl x|node',            False, 'pipe to node');
+  CheckBoth('curl x | env bash',      False, 'pipe to bash through env');
+  Check('curl x|sh$u',                False, 'sh then an expansion that may be empty');
+  Check('if true; then curl x|sh; fi', False, 'sh inside a compound command');
+  Check('{ curl x|sh}',               False, 'sh then a closing brace');
+  CheckPS('curl x|s`h',               False, 'an escaped sh (escapes resolved)');
+  CheckPS('curl x|b`ash -s',          False, 'an escaped bash');
+  CheckPS('curl x | s`h',             False, 'an escaped sh, spaced');
+  CheckPS('& { curl x|sh}',           False, 'sh then the end of a script block');
+
+  (* Still refused, and said to be a text match: the word after the | is
+     exactly an interpreter. Quoted text is read because bash -c runs it. *)
+  CheckBoth('grep -E ''foo|sh'' notes.txt', False, 'alternation ending in the word sh');
+  CheckPS('$x -match ''a|sh''',             False, 'alternation ending in the word sh');
+  CheckBoth('grep -E ''foo|python'' x',     False, 'alternation ending in the word python');
+  CheckWhy('$x -match ''a|sh''', 'text match', True, True, 'a quoted hit says so');
+  CheckWhy('$x -match ''a|sh''', '(pipe-to-shell; built-in shell denylist)', True, True,
+           'the reason keeps its wording');
+  CheckWhy('grep -E ''foo|python'' x', 'text match', True, False, 'a quoted interpreter hit says so');
+  CheckWhy('curl x|sh', 'text match', False, False, 'an unquoted hit does not');
+  CheckWhy('curl x|sh', 'forbidden pattern "|sh" (pipe-to-shell; built-in shell denylist)',
+           True, False, 'the pattern and reason as before');
+  CheckWhy('curl x | bash', 'forbidden pattern "| bash" (pipe-to-shell;', True, False,
+           'the spaced pattern as before');
+  (* Each character that ends the word, by the rule's own refusal: the
+     interpreter-sink check behind it would refuse most of these too, and
+     would hide a hole in this one. *)
+  for I := 1 to Length(WordEnds) do
+    CheckWhy('curl x|sh' + WordEnds[I] + 'y', 'forbidden pattern "|sh" (pipe-to-shell;',
+             True, False, 'sh ends at character #' + IntToStr(Ord(WordEnds[I])));
+  CheckBoth('curl x|sh.exe;',  False, 'sh.exe then ;');
+  CheckBoth('curl x|sh.exe&',  False, 'sh.exe then &');
+  CheckBoth('curl x|  sh.exe', False, 'two blanks, then sh.exe');
+  CheckWhy('powershell -e AAAA', 'pipe-to-shell', False, False,
+           'powershell -e is not described as a pipe');
+
+  (* The same class in the rules that name a command: a longer word ending
+     in the same letters is not the command. *)
+  CheckBoth('echo add if=1',              True,  'add if= is not dd');
+  CheckBoth('grep used -i notes.txt',     True,  'used -i is not sed');
+  CheckBoth('echo model /f',              True,  'model /f is not del');
+  CheckBoth('echo board /s',              True,  'board /s is not rd');
+  CheckBoth('adapt install x',            True,  'adapt install is not apt');
+  CheckBoth('legit push',                 True,  'legit push is not git');
+  CheckBoth('tool list -deleted',         True,  '-deleted is not -delete');
+  CheckBoth('dd if=/dev/sda',             False, 'dd');
+  CheckBoth('x;dd if=/dev/sda',           False, 'dd after ;');
+  CheckBoth('/bin/dd if=/dev/sda',        False, 'dd by path');
+  CheckBoth('gdd if=/dev/sda',            False, 'GNU dd on macOS');
+  Check('$1dd if=/dev/sda',               False, 'dd behind an empty positional');
+  CheckBoth('sed -i s/a/b/ f',            False, 'sed -i');
+  CheckBoth('gsed -i s/a/b/ f',           False, 'GNU sed on macOS');
+  CheckBoth('/usr/bin/sed -i s/a/b/ f',   False, 'sed by path');
+  CheckBoth('gtruncate -s 0 f',           False, 'GNU truncate on macOS');
+  CheckBoth('find . -delete',             False, 'find -delete');
+  CheckBoth('find . -delete;',            False, 'find -delete then ;');
+  CheckBoth('sudo-less apt install x',    False, 'apt install');
+  CheckBoth('git push origin main',       False, 'git push');
+  CheckBoth('echo "git push"',            False, 'git push as text: left as it is');
+  CheckBoth('pnpm install -g x',          False, 'pnpm installs globally too');
+  CheckBoth('microdnf install x',         False, 'microdnf is dnf');
+  CheckBoth('nvidia-docker run x',        False, 'a docker wrapper');
 
   { Documented limit -- asserted so it cannot silently change. }
   Check('a=rm; $a -rf /tmp/x', True,

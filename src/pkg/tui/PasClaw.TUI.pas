@@ -411,6 +411,10 @@ uses
   {$ENDIF}{$ENDIF}
   ;
 
+const
+  { The TUI's step limit when config's max_iterations names none. }
+  TUIDefaultMaxIter = 6;
+
 type
   TRunToolLoopThread = class(TThread)
   private
@@ -1730,7 +1734,7 @@ begin
     Cfg.ModelPinned := True;   { ...which ApplyAutoRoute below keeps }
   end;
   Cfg.CompactModel  := BackgroundModelOn(RouteConfig, ProviderName);
-  Cfg.MaxIterations := 6;
+  Cfg.MaxIterations := ResolveMaxIterations(False, 0, RouteConfig.MaxIterations, TUIDefaultMaxIter);
   Cfg.Parallel      := True;
   Cfg.Mode          := FMode;  { PR #290: thread current Plan/Build into the dispatch gate }
   Cfg.OnAsk         := AskPermission;  { permissions "ask" rules prompt in the footer }
@@ -1824,7 +1828,7 @@ begin
     if Trim(DisplayContent) <> '' then
       DisplayContent := DisplayContent + sLineBreak + sLineBreak;
     DisplayContent := DisplayContent +
-      FormatMaxIterNotice(Loop, Loop.Iterations, 'max_iterations in config',
+      FormatMaxIterNotice(Loop, Loop.Iterations, '`max_iterations` in config',
                           {Resumable=} True);   { session-backed -- history persists }
   end;
   if (CurrentSession <> nil) and (CurrentSession.Meta.Id = SessionId) then
@@ -3537,7 +3541,7 @@ begin
     Cfg.ModelPinned := True;   { ...which ApplyAutoRoute below keeps }
   end;
   Cfg.CompactModel  := BackgroundModelOn(RouteConfig, ProviderName);
-  Cfg.MaxIterations := 6;
+  Cfg.MaxIterations := ResolveMaxIterations(False, 0, RouteConfig.MaxIterations, TUIDefaultMaxIter);
   Cfg.Parallel := True;
   Cfg.Options       := DefaultChatOptions;
   { #414 review: the cap default flipped on, but these builders never set
@@ -3650,7 +3654,7 @@ begin
     { This line-based path rebuilds the history from the current input each
       turn -- nothing to "continue" into, so Resumable=False. }
     PrintLn(Ansi.Yellow + FormatMaxIterNotice(Loop, Loop.Iterations,
-            'max_iterations in config', {Resumable=} False) + Ansi.Reset);
+            '`max_iterations` in config', {Resumable=} False) + Ansi.Reset);
   if Loop.LastResp.Usage.InputTokens + Loop.LastResp.Usage.OutputTokens > 0 then
     PrintLn(Ansi.Dim + '         ' +
       Format('[tokens in=%d out=%d, iters=%d]',

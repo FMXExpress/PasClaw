@@ -264,7 +264,7 @@ begin
   if D = '' then D := 'auto';
   if D = 'auto' then
     AddResult(Arr, 'code', dlPass,
-              'default auto (' + AutoCodeLang + '); languages here: ' + AvailableCodeLangs)
+              'default auto: ' + AutoCodeLangDetail + '; languages here: ' + AvailableCodeLangs)
   else if CodeLangAvailable(D) then
     AddResult(Arr, 'code', dlPass,
               'default ' + D + ' (' + CodeLangInterpreter(D) + '); languages here: ' +

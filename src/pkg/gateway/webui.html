@@ -665,6 +665,12 @@
     padding:.05rem .4rem;font-family:var(--sans);font-size:12px;line-height:1.4;text-transform:capitalize}
   .msg-actions button:hover{color:var(--text);background:var(--surface-2)}
   .msg-actions button.ok{color:var(--ok)}
+  /* Continue, under a reply that stopped at the step limit. */
+  .limit-continue{display:block;margin-top:.6rem;background:var(--surface-2);color:var(--text);
+    border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;font-family:var(--sans);
+    font-size:13px;line-height:1.4;cursor:pointer}
+  .limit-continue:hover{border-color:var(--text-3)}
+  .limit-continue:disabled{opacity:.5;cursor:default}
 
   /* ===== Chat transcript polish =====
      The chat's own measure and type, scoped to #log so the Background
@@ -6536,6 +6542,36 @@ function renderTurn(role, text, index) {
   const turn = activeTurns[index];
   fillBubble(r.querySelector(".bub"), text, role === "a", turn && turn.tools);
   attachActions(r, role, index);
+  if (role === "a" && index === activeTurns.length - 1 && LIMIT_STOP_RE.test(text || ""))
+    attachLimitContinue(r);
+}
+
+/* A reply that ends with the gateway's step-limit notice stopped part way:
+   the turn ran out of tool steps. Both wordings are matched -- the short
+   one that follows the model's own summary, and the long one from a
+   gateway with max_iterations_wrapup off. */
+const LIMIT_STOP_RE = /\[stopped at the \d+-step limit|\[stopped: hit the tool-call limit/;
+
+/* Continue, under the last reply when it stopped at the step limit. It
+   sends "continue" as the next message, which is what the notice asks
+   for; the conversation carries the summary, so the model picks up at
+   the next step it named. Only the last reply gets it: an older one has
+   been answered already. */
+function attachLimitContinue(row) {
+  const bub = row.querySelector(".bub");
+  if (!bub) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "limit-continue";
+  btn.textContent = "Continue";
+  btn.title = "Send \"continue\" so the agent carries on from where it stopped";
+  btn.addEventListener("click", () => {
+    if (streaming) return;
+    btn.disabled = true;
+    submitUser("continue");
+  });
+  /* Before the hover actions, which are positioned below the bubble. */
+  bub.insertBefore(btn, bub.querySelector(".msg-actions"));
 }
 
 function fillBubble(bub, text, asMarkdown, tools) {
@@ -10729,6 +10765,10 @@ const SET_SECTIONS = [
         SET_F("promptware_enabled", "bool", "Prompt-injection scan", "Scan tool results and fetched pages for injected instructions.", { def: true }),
         SET_F("render_markdown", "bool", "Terminal markdown", "Draw the model's markdown as styled text in `pasclaw agent` and `pasclaw tui`.", { def: true }),
       ] },
+      { title: "Step limit", fields: [
+        SET_F("max_iterations", "num", "Steps per turn", "How many model calls one turn may make before it stops. 0 uses the defaults: 25 here on the gateway, 8 for `pasclaw agent`, 50 for `pasclaw acp`, 6 in the TUI. A `--max-iter` or `--max-iterations` flag wins. Channels and subagents keep their own limits.", { live: 2, def: 0, min: 0, max: 1000, unit: "steps" }),
+        SET_F("max_iterations_wrapup", "bool", "Wrap-up at the step limit", "When a turn runs out of tool steps, the model gets one more call, without tools, to say what it finished, what is left and the next step.", { live: 2, def: true }),
+      ] },
       { title: "Verification", fields: [
         SET_F("verification.scenarios", "path", "Scenario directory", "Checks run after the final answer; failures go back to the model. Relative paths are under the PasClaw home. Blank turns it off.", { def: "" }),
         SET_F("verification.max_rounds", "num", "Rounds per turn", "How many times failed checks are fed back.", { def: 2, min: 1, unit: "rounds" }),
@@ -10808,7 +10848,7 @@ const SET_SECTIONS = [
       { title: "Shell", fields: [
         SET_F("shell_backend", "select", "Run commands", "Where shell commands run.", { def: "local", opts: [["local", "On this machine"], ["docker", "In a Docker container"]] }),
         SET_F("execute_code.default_lang", "select", "Code language for execute_code",
-          "The language the agent writes when it does a task with code and gives no language. Automatic is PowerShell on Windows and bash elsewhere (and bash in a Docker container). The agent can still ask for another one per script.",
+          "The language the agent writes when it does a task with code and gives no language. Automatic is Python when a working Python is found where scripts run (python3 in a Docker container); without one, PowerShell on Windows and bash elsewhere (bash in a Docker container). The agent can still ask for another one per script, bash and PowerShell included.",
           { live: 2, def: "auto", status: "codelangs", opts: [["auto", "Automatic"], ["python", "Python"], ["bash", "bash"], ["powershell", "PowerShell"], ["node", "JavaScript (node)"], ["php", "PHP"], ["pascal", "Pascal (instantfpc)"]] }),
         SET_F("shell_timeout_sec", "num", "Command time limit", "For `shell_exec`, `execute_code` and shell skills. The command and everything it started are killed. 0 means no limit.", { def: 600, min: 0, unit: "s" }),
         SET_F("shell_backend_docker.image", "text", "Docker image", "Image the container runs.", { def: "debian:bookworm-slim", mono: 1 }),
@@ -11813,7 +11853,7 @@ function settingsInit() {
     try { const r = await gwFetch("/v1/execute-code/langs", { noPrompt: true }); if (r.ok) j = await r.json(); } catch {}
     if (!j || !Array.isArray(j.langs)) { n.textContent = ""; return; }
     const have = j.langs.filter(l => l.available).map(l => l.id + (l.interpreter && l.interpreter !== l.id ? " (" + l.interpreter + ")" : ""));
-    let t = "On this machine Automatic is " + j.auto + ". Installed: " + (have.length ? have.join(", ") : "none") + ".";
+    let t = "On this machine Automatic is " + (j.auto_detail || j.auto) + ". Installed: " + (have.length ? have.join(", ") : "none") + ".";
     const missing = j.langs.filter(l => !l.available).map(l => l.id);
     if (missing.length) t += " Not found: " + missing.join(", ") + ".";
     if (j.note) t += " " + j.note;

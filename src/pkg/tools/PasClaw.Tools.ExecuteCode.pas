@@ -202,6 +202,18 @@ function ForeignScriptLanguage(const Code: string): string;
 { The execute_code language for one of those names; '' for another. }
 function ForeignCodeLang(const Foreign: string): string;
 
+(* 'bash' or 'powershell' when Code is plainly a shell script, '' when it
+   is not or might be Python. Asked when Automatic picked Python: a model
+   used to the shell default sends `ls -la` or `Get-ChildItem` with no
+   "lang", and Python cannot run it. A shell shebang; a cmdlet (Verb-Noun,
+   capitalised), a line starting with $name, param( or [CmdletBinding] for
+   PowerShell; bash's own syntax (if [, then, fi, do, done, export, grep,
+   sed, awk, ...) for bash; a command both shells have (echo, ls, cd, cat,
+   tool, ...) for ShellAutoCodeLang. Any line that reads as Python (an
+   import, def, class, print(, x = ..., a line ending in ':') and it is
+   ''. Pure; exposed for tests. *)
+function ShellScriptLanguage(const Code: string): string;
+
 (* The tool handler itself. Exposed (rather than only registered)
    so a regression test can drive it without standing up a full
    agent + provider. Same calling convention as every other
@@ -350,14 +362,14 @@ begin
 end;
 
 function AutoLang: string;
-{ Resolve 'auto'/'' to a shell that actually exists where the script will
-  RUN (PasClaw.Tools.CodeLang.AutoCodeLang). Normally that's the host
-  default, but when a non-local shell backend (docker -> Linux container)
-  is active the script runs in the container, not on the host. PowerShell
-  isn't in the debian image, so a Windows host's "powershell" default
-  fails with 'sh: powershell: not found' (exit 127). Default to bash in
-  that case. (Explicit lang=powershell is still honoured -- and still
-  fails clearly if the env lacks it.) }
+{ Resolve 'auto'/'' to a language that actually runs where the script will
+  RUN (PasClaw.Tools.CodeLang.AutoCodeLang): Python when a working Python
+  is there, else the shell -- the host default, but bash when a non-local
+  shell backend (docker -> Linux container) is active, since PowerShell
+  isn't in the debian image and a Windows host's "powershell" default
+  failed with 'sh: powershell: not found' (exit 127). (Explicit
+  lang=powershell is still honoured -- and still fails clearly if the env
+  lacks it.) }
 begin
   Result := AutoCodeLang;
 end;
@@ -1170,6 +1182,208 @@ begin
   else Result := '';
 end;
 
+(* Did python3 start in the active backend? Asked only after a python run
+   there exited 127 with "not found": that is the shell's "python3: not
+   found", or the script's own -- a subprocess it ran that is missing,
+   sys.exit(127) -- and only a probe tells them apart (Codex P2 on #780).
+   `python3 -c "print(1)"` must print 1. *)
+function BackendPythonStarts: Boolean;
+var
+  Out_: string;
+  Code: Integer;
+begin
+  try
+    Code := RunOneShotWithEnvViaBackend(GetCurrentSessionId, 'python3 -c "print(1)"', '',
+                                        nil, Out_);
+  except
+    Code := -1;
+    Out_ := '';
+  end;
+  Result := (Code = 0) and (Trim(Out_) = '1');
+end;
+
+function ShellScriptLanguage(const Code: string): string;
+(* Precision over recall: a Python script run as a shell does damage a
+   refusal would not, so anything that might be Python is left to Python,
+   and a line counts only by how it STARTS. *)
+const
+  { Commands bash and PowerShell (by its aliases, or the `tool` function
+    both prologues define) both run. }
+  Common: array[0..17] of string =
+    ('echo', 'ls', 'cd', 'cat', 'pwd', 'rm', 'cp', 'mv', 'mkdir', 'sleep',
+     'curl', 'wget', 'tool', 'git', 'npm', 'npx', 'pip', 'dir');
+  { Commands and words only bash (or a Unix tool from it) runs. }
+  BashOnly: array[0..47] of string =
+    ('export', 'grep', 'egrep', 'sed', 'awk', 'find', 'touch', 'chmod',
+     'chown', 'tar', 'unzip', 'zip', 'head', 'tail', 'wc', 'uniq', 'cut',
+     'tr', 'xargs', 'apt', 'apt-get', 'sudo', 'source', 'set', 'unset',
+     'which', 'du', 'df', 'ln', 'basename', 'dirname', 'shopt', 'trap',
+     'jq', 'sh', 'bash', 'then', 'fi', 'do', 'done', 'esac', 'pip3',
+     'make', 'docker', 'uname', 'whoami', 'printf', 'chdir');
+  { Alone on a line, still a command, never a Python statement. }
+  Bare: array[0..9] of string =
+    ('ls', 'pwd', 'whoami', 'uname', 'df', 'then', 'fi', 'do', 'done', 'esac');
+  { Cmdlet verbs (Verb-Noun). }
+  Verbs: array[0..38] of string =
+    ('Get', 'Set', 'New', 'Remove', 'Write', 'Read', 'Test', 'Invoke', 'Start',
+     'Stop', 'Out', 'Select', 'Where', 'ForEach', 'Sort', 'Measure', 'Import',
+     'Export', 'ConvertTo', 'ConvertFrom', 'Copy', 'Move', 'Rename', 'Add',
+     'Clear', 'Format', 'Join', 'Split', 'Resolve', 'Push', 'Pop', 'Expand',
+     'Compress', 'Wait', 'Update', 'Enable', 'Disable', 'Restart', 'Group');
+var
+  Lines: TStringList;
+  I, Seen, J: Integer;
+  L, Tok, Rest: string;
+  Ps, Sh, Both: Boolean;
+
+  function StartsWith(const S, P: string): Boolean;
+  begin
+    Result := Copy(S, 1, Length(P)) = P;
+  end;
+
+  function InList(const W: string; const A: array of string): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    for K := 0 to High(A) do
+      if A[K] = W then Exit(True);
+  end;
+
+  function IsIdent(const S: string): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := (S <> '') and CharInSet(S[1], ['a'..'z', 'A'..'Z', '_']);
+    if Result then
+      for K := 2 to Length(S) do
+        if not CharInSet(S[K], ['a'..'z', 'A'..'Z', '0'..'9', '_', '.']) then Exit(False);
+  end;
+
+  (* Python, by how the line starts: a statement keyword, a call of print,
+     a block opener (ends in ':'), a decorator, a docstring, or an
+     assignment `name = ...` / `name += ...` / `a.b[0] = ...` (a shell
+     cannot put spaces round its `=`). *)
+  function PyLine(const S: string): Boolean;
+  var
+    K: Integer;
+    Head: string;
+  begin
+    Result := StartsWith(S, 'import ') or StartsWith(S, 'from ') or
+      StartsWith(S, 'def ') or StartsWith(S, 'class ') or StartsWith(S, 'async ') or
+      StartsWith(S, 'print(') or StartsWith(S, 'if __name__') or
+      StartsWith(S, 'with ') or StartsWith(S, 'try:') or StartsWith(S, 'elif ') or
+      StartsWith(S, 'except') or StartsWith(S, 'return') or StartsWith(S, 'raise ') or
+      StartsWith(S, 'assert ') or StartsWith(S, 'lambda') or StartsWith(S, 'yield') or
+      StartsWith(S, '@') or StartsWith(S, '"""') or StartsWith(S, '''''''') or
+      (S[Length(S)] = ':');
+    if Result then Exit;
+    K := Pos(' = ', S);
+    if K = 0 then K := Pos(' += ', S);
+    if K = 0 then K := Pos(' -= ', S);
+    if K > 1 then
+    begin
+      Head := Copy(S, 1, K - 1);
+      { a[0] = ..., d["k"] = ..., a, b = ... }
+      if Pos('[', Head) > 0 then Head := Copy(Head, 1, Pos('[', Head) - 1);
+      if Pos(',', Head) > 0 then Head := Trim(Copy(Head, 1, Pos(',', Head) - 1));
+      Result := IsIdent(Head);
+    end;
+  end;
+
+  (* The command word followed by an argument, not by Python's operators
+     or a call: `cd src`, `ls -la`, `echo "hi"` -- not `cat(x)`,
+     `ls - la`, `ls.sort()`. *)
+  function CommandArgs(const R: string): Boolean;
+  var
+    A: string;
+  begin
+    Result := False;
+    if (R = '') or (R[1] <> ' ') then Exit;
+    A := TrimLeft(R);
+    if A = '' then Exit;
+    if StartsWith(A, './') or StartsWith(A, '../') or StartsWith(A, '~') then Exit(True);
+    if (A[1] = '/') and (Length(A) > 1) and CharInSet(A[2], ['a'..'z', 'A'..'Z', '_']) then
+      Exit(True);
+    if CharInSet(A[1], ['=', '(', '.', '[', ',', ':', '+', '*', '/', '%', '<',
+                        '>', '!', '&', '|', '^', '@']) then Exit;
+    if (A[1] = '-') and ((Length(A) = 1) or CharInSet(A[2], [' ', '='])) then Exit;
+    if StartsWith(A, 'in ') or StartsWith(A, 'and ') or StartsWith(A, 'or ') or
+       StartsWith(A, 'is ') or StartsWith(A, 'not ') or StartsWith(A, 'if ') or
+       StartsWith(A, 'for ') or StartsWith(A, 'else ') then Exit;
+    Result := True;
+  end;
+
+  function Cmdlet(const T: string): Boolean;
+  var
+    D: Integer;
+  begin
+    D := Pos('-', T);
+    Result := (D > 1) and (D < Length(T)) and InList(Copy(T, 1, D - 1), Verbs) and
+              CharInSet(T[D + 1], ['A'..'Z']);
+  end;
+
+begin
+  Result := '';
+  Ps := False; Sh := False; Both := False;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Code;
+    Seen := 0;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      L := Trim(Lines[I]);
+      if L = '' then Continue;
+      if (Seen = 0) and StartsWith(L, '#!') then
+      begin
+        if (Pos('pwsh', L) > 0) or (Pos('powershell', LowerCase(L)) > 0) then Exit('powershell');
+        if (Pos('python', L) > 0) or (Pos('node', L) > 0) or (Pos('php', L) > 0) or
+           (Pos('fpc', L) > 0) then Exit;
+        if Pos('sh', L) > 0 then Exit('bash');
+        Exit;
+      end;
+      Inc(Seen);
+      if Seen > 40 then Break;
+      if StartsWith(L, '#') or StartsWith(L, '<#') then Continue;
+      if PyLine(L) then Exit('');
+      { the first word, up to a space or ; }
+      J := 1;
+      while (J <= Length(L)) and not CharInSet(L[J], [' ', #9, ';']) do Inc(J);
+      Tok := Copy(L, 1, J - 1);
+      Rest := StringReplace(Copy(L, J, MaxInt), #9, ' ', [rfReplaceAll]);
+      if (L[1] = '$') and (Length(L) > 1) and CharInSet(L[2], ['a'..'z', 'A'..'Z', '_', '{']) then
+      begin
+        { $x = 1, $env:PATH, $files | ..., $x.Count -- not bash's $HOME/bin/x }
+        if (Pos(' = ', L) > 0) or StartsWith(LowerCase(L), '$env:') or
+           (Pos(' | ', L) > 0) or (Pos('.', Tok) > 0) then Ps := True;
+      end
+      else if Cmdlet(Tok) or StartsWith(LowerCase(L), 'param(') or
+              StartsWith(L, '[CmdletBinding') or StartsWith(LowerCase(L), 'foreach (') then
+        Ps := True
+      else if StartsWith(L, 'if [') or StartsWith(L, 'while [') or
+              (StartsWith(L, 'for ') and (Pos('; do', L) > 0)) or
+              (StartsWith(L, 'case ') and (Copy(L, Length(L) - 2, 3) = ' in')) or
+              ((Pos('() {', L) > 1) and IsIdent(Copy(L, 1, Pos('() {', L) - 1))) then
+        Sh := True
+      else if (Rest = '') and InList(Tok, Bare) then
+      begin
+        if InList(Tok, BashOnly) then Sh := True else Both := True;
+      end
+      else if InList(Tok, BashOnly) and CommandArgs(Rest) then
+        Sh := True
+      else if InList(Tok, Common) and CommandArgs(Rest) then
+        Both := True
+      else if StartsWith(L, './') then
+        Both := True;
+    end;
+  finally
+    Lines.Free;
+  end;
+  if Ps then Result := 'powershell'
+  else if Sh then Result := 'bash'
+  else if Both then Result := ShellAutoCodeLang;
+end;
+
 function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
                               const ArgsJSON: string;
                               out ErrMsg: string): string;
@@ -1188,7 +1402,8 @@ function Tool_ExecuteCodeImpl(Registry: TToolRegistry;
   each other's bindings. }
 var
   Lang, Code, ResolvedLang, ScriptPath, RunScriptPath, Reason, WorkDir, Cmd, Out_: string;
-  Foreign: string;
+  Foreign, ShellLang, ShellNote: string;
+  AutoPython: Boolean;
   Interp: string;
   Explicit, FallbackNote, FLang, Ext: string;
   Argv: TStringArray;
@@ -1247,9 +1462,40 @@ begin
      default the script is that language's, whatever it looks like to a
      classifier written for shell (Codex P2 on #763: node's ES imports read
      as Python). *)
+  (* Under Automatic's Python (not a python the operator set): a shell
+     script sent with no lang, as a model used to the shell default sends
+     it, runs as that shell -- what it did before Python became Automatic
+     -- when it is plainly one (ShellScriptLanguage), and when that shell is
+     not here the reply says to pass lang. JavaScript, PHP or Pascal are
+     refused as under a shell default; Python, and anything that might be
+     Python, runs as Python. *)
+  AutoPython := (Explicit = '') and (ResolvedLang = 'python') and
+                ((ExecuteCodeDefaultLang = 'auto') or
+                 not CodeLangAvailable(ExecuteCodeDefaultLang));
+  ShellNote := '';
   Foreign := '';
-  if (Explicit = '') and IsShellCodeLang(ResolvedLang) then
+  if (Explicit = '') and (IsShellCodeLang(ResolvedLang) or AutoPython) then
     Foreign := ForeignScriptLanguage(Code);
+  if AutoPython and (Foreign = 'Python') then Foreign := '';
+  if AutoPython and (Foreign = '') then
+  begin
+    ShellLang := ShellScriptLanguage(Code);
+    if ShellLang <> '' then
+    begin
+      if not CodeLangAvailable(ShellLang) then
+      begin
+        ErrMsg := 'execute_code runs Python here when no "lang" is given (Automatic: ' +
+          'Python was found), and this script is ' + ShellLang + ', which is not ' +
+          'installed here. Write it in Python, or pass "lang" with a language that ' +
+          'runs here: ' + AvailableCodeLangs + '.';
+        Exit;
+      end;
+      ResolvedLang := ShellLang;
+      ShellNote := 'ran as ' + ShellLang + ': the script is ' + ShellLang +
+        '. With no "lang" execute_code runs Python here (Automatic); pass "lang":"' +
+        ShellLang + '" for a shell script.';
+    end;
+  end;
   if Foreign <> '' then
   begin
     FLang := ForeignCodeLang(Foreign);
@@ -1413,10 +1659,29 @@ begin
       begin
         Result := Format('exit=%d'#10'%s', [ExitCode, Out_]);
         { Under another shell backend nothing told us python3 is in its
-          image: when it is not, say what to change instead of a bare 127. }
-        if (ExitCode = 127) and (ResolvedLang = 'python') and not ShellBackendIsLocal then
+          image: when it is not, say what to change instead of a bare 127,
+          and Automatic is the shell there from now on. }
+        if (ExitCode = 127) and (ResolvedLang = 'python') and not ShellBackendIsLocal and
+           (Pos('not found', Out_) > 0) and not BackendPythonStarts then
+        begin
+          NoteBackendPythonMissing;
           Result := Result + #10'(python3 is not installed in the shell backend''s ' +
-            'image: pass "lang":"bash", or set execute_code.default_lang to auto.)';
+            'image: pass "lang":"bash", or set execute_code.default_lang to bash.';
+          if AutoPython then
+            Result := Result + ' Automatic is ' + AutoCodeLang + ' there from now on.';
+          Result := Result + ')';
+        end;
+        { python3 ran in the backend: whatever an earlier run concluded,
+          Automatic may be Python there again. }
+        if (ResolvedLang = 'python') and not ShellBackendIsLocal and (ExitCode <> 127) and
+           (ExitCode <> -1) then
+          ClearBackendPythonMissing;
+        { The Python found earlier did not start (127 from sh, 9009 from
+          cmd, -1 a spawn failure): look again before the next script. }
+        if ((ExitCode = 127) or (ExitCode = 9009) or (ExitCode = -1)) and
+           (ResolvedLang = 'python') and ShellBackendIsLocal then
+          ForgetPythonProbe;
+        if ShellNote <> '' then Result := Result + #10'(note: ' + ShellNote + ')';
         { After the output, not before: callers read the first line as exit=N. }
         if FallbackNote <> '' then Result := Result + #10'(note: ' + FallbackNote + ')';
       end;
@@ -1444,14 +1709,34 @@ begin
   Result := Tool_ExecuteCodeImpl(nil, ArgsJSON, ErrMsg);
 end;
 
+{ The shells that run here, for "`lang`:..." : '"bash" or "powershell"'. }
+function ShellLangsHere: string;
+begin
+  Result := '';
+  if CodeLangAvailable('bash') then Result := '"bash"';
+  if CodeLangAvailable('powershell') then
+  begin
+    if Result <> '' then Result := Result + ' or ';
+    Result := Result + '"powershell"';
+  end;
+end;
+
 function LangsLine: string;
 var
-  Eff, Note, D: string;
+  Eff, Note, D, Shells: string;
 begin
   Eff := EffectiveCodeLang(Note);
   D := ExecuteCodeDefaultLang;
   Result := 'With no `lang` it runs as ' + Eff;
-  if D = 'auto' then
+  if (D = 'auto') and (Eff = 'python') then
+  begin
+    Result := Result + ' (Automatic: Python was found on this machine; without it, ' +
+      ShellAutoCodeLang + ')';
+    Shells := ShellLangsHere;
+    if Shells <> '' then
+      Result := Result + '; a shell script still runs with `lang`:' + Shells;
+  end
+  else if D = 'auto' then
     Result := Result + ' (this machine''s default)'
   else if D = Eff then
     Result := Result + ' (set as the default here)'
@@ -1543,10 +1828,14 @@ end;
 
 function ExecuteCodeSchema: string;
 var
-  Eff, Note, Enum: string;
+  Eff, Note, Enum, AutoDesc: string;
   i: Integer;
 begin
   Eff := EffectiveCodeLang(Note);
+  AutoDesc := Eff + ' on this machine';
+  if (Eff = 'python') and (ExecuteCodeDefaultLang = 'auto') then
+    AutoDesc := 'python on this machine, where Python was found; bash or powershell ' +
+      'for a shell script';
   { Every language that runs here, plus the shells' aliases as before. }
   Enum := '"bash","sh","powershell","pwsh"';
   for i := 1 to High(CodeLangChoices) do
@@ -1561,7 +1850,7 @@ begin
               'is materialised to a temp file before execution."},' +
        '"lang":{"type":"string",' +
               '"description":"' + StringReplace(AvailableCodeLangs, ', ', ' | ', [rfReplaceAll]) +
-              ' | auto (default: auto -- ' + Eff + ' on this machine).",' +
+              ' | auto (default: auto -- ' + AutoDesc + ').",' +
               '"enum":[' + Enum + ',"auto"]}},' +
      '"required":["code"]}';
 end;

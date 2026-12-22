@@ -590,13 +590,13 @@ function BuildRequest(const Messages: array of TMessage;
 var
   Root, Content, Part, ToolObj, FuncDecl, FuncCall, FuncResp,
     FuncRespBody, EmptyObj, GenCfg, SysContent, SysPart,
-    GoogleSearchObj, GoogleSearchEntry, ToolCfg: TJsonObject;
+    GoogleSearchObj, GoogleSearchEntry, ToolCfg, FnCallCfg: TJsonObject;
   Contents, Parts, ToolsArr, FuncDecls, SysParts: TJsonArray;
   i, j: Integer;
   Sys, ToolName, ArgsJSON: string;
   ToolIds, ToolNames: TStringList;   { id -> name map, parallel arrays }
   Idx, StartIdx: Integer;
-  EmitGoogleSearch: Boolean;
+  EmitGoogleSearch, NoCalls: Boolean;
 begin
   ToolIds   := TStringList.Create;
   ToolNames := TStringList.Create;
@@ -864,10 +864,22 @@ begin
          Emit the field only when BOTH categories are on the wire --
          it's a no-op (and a wire-noise warning on some endpoints)
          when only one tool type is present. *)
-      if EmitGoogleSearch and (Length(Tools) > 0) then
+      (* ToolChoice "none" maps to function_calling_config.mode NONE: the
+         declarations stay on the wire (the history may hold calls to
+         them) and the model may not call any. The other ToolChoice values
+         are still not sent. Both settings share the one tool_config. *)
+      NoCalls := (Options.ToolChoice = 'none') and (Length(Tools) > 0);
+      if (EmitGoogleSearch and (Length(Tools) > 0)) or NoCalls then
       begin
         ToolCfg := TJsonObject.Create;
-        ToolCfg.PutBool('include_server_side_tool_invocations', True);
+        if EmitGoogleSearch and (Length(Tools) > 0) then
+          ToolCfg.PutBool('include_server_side_tool_invocations', True);
+        if NoCalls then
+        begin
+          FnCallCfg := TJsonObject.Create;
+          FnCallCfg.PutStr('mode', 'NONE');
+          ToolCfg.PutObject('function_calling_config', FnCallCfg);
+        end;
         Root.PutObject('tool_config', ToolCfg);
       end;
     end;

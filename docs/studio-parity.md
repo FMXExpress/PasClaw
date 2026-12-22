@@ -39,6 +39,16 @@ Studio already calls every `/v1/*` route the web UI does **except**, before this
 pass: `/v1/steer`, `/v1/sessions/import`, `/v1/sessions/<id>/export`.
 All three are added by the first parity PR (see below).
 
+## HTTPS to the gateway
+
+Studio talks to the gateway with `System.Net.HttpClient` (its own calls in
+`MasterDetail.pas`) and, for the computer-use link, `PasClaw.Client.Api`,
+which on a Delphi build also uses `System.Net.HttpClient`. So an `https://`
+gateway works with Windows' own TLS (WinHTTP / SChannel): no OpenSSL DLLs
+beside the exe, and no Indy linked into Studio or Desktop. The certificate is
+checked against the system's trust store. Only FPC builds of
+`PasClaw.Client.Api` use Indy (and TaurusTLS / OpenSSL for https).
+
 ## Persistence mapping (web localStorage → studio INI)
 
 | Web (localStorage)        | Studio (INI)                  | Status |
@@ -546,6 +556,8 @@ fields. Now it has all 195.
 | Agent | Instructions | `hashline_enabled` | schema (bool) |
 | Agent | Instructions | `promptware_enabled` | schema (bool) |
 | Agent | Instructions | `render_markdown` | schema (bool) |
+| Agent | Step limit | `max_iterations` | schema (num) |
+| Agent | Step limit | `max_iterations_wrapup` | schema (bool) |
 | Agent | Verification | `verification.scenarios` | schema (path) |
 | Agent | Verification | `verification.max_rounds` | schema (num) |
 | Agent | Teams and decisions | `teams.claim_lease_minutes` | schema (num) |
