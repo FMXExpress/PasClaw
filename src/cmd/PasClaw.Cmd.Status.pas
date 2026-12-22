@@ -12,6 +12,7 @@ implementation
 uses
   SysUtils,
   PasClaw.Config, PasClaw.Utils, PasClaw.CliUI,
+  PasClaw.Platform,          { BuildFlavour }
   PasClaw.Gateway.RunFile,   { is a gateway running right now? }
   PasClaw.Shell.Backend;     { TShellBackendKind for the new
                                shell-backend status line }
@@ -46,6 +47,9 @@ begin
   Cfg    := LoadConfig;
   try
     PrintLn(Ansi.Bold + 'PasClaw status' + Ansi.Reset);
+    if BuildFlavour = WinXPBuildFlavour then
+      PrintLn('  build          : ' + BuildFlavour +
+              ' (the Free Pascal build for Windows XP and later)');
     PrintLn('  home directory : ' + GetHome + '   present: ' + YesNo(HomeOk));
     PrintLn('  config file    : ' + GetConfigPath + '   present: ' + YesNo(CfgOk));
     PrintLn('  default provider: ' + Cfg.DefaultProvider);

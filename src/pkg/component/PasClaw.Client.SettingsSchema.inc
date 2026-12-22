@@ -710,14 +710,14 @@ const
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
     (Group: 19; Path: '$sounds'; Kind: sfAction;
      Caption: 'Hear them';
-     Desc: 'Short R2-style tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.';
+     Desc: 'Short tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swLink; Note: '';
      Target: 'web:settings'; Button: 'Hear them in the web UI'; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 19; Path: 'sounds.style'; Kind: sfSelect;
      Caption: 'Style';
-     Desc: 'What the Sounds button turns on first: the tone alone, or the tone and then a second of R2-style chatter made from the reply''s first words.';
+     Desc: 'What the Sounds button turns on first: the tone alone, or the tone and then a second of beeping chatter made from the reply''s first words (Droid).';
      Def: '"tones"'; MinV: ''; MaxV: ''; Units: ''; Live: 2;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
@@ -1569,7 +1569,7 @@ const
     (Field: 61; Value: 'wyoming'; Caption: 'A Wyoming server'),
     (Field: 61; Value: 'windows'; Caption: 'Windows built-in voices (on the PasClaw machine)'),
     (Field: 61; Value: 'darian'; Caption: 'Darian: a small English voice built into PasClaw (nothing to download, nothing sent)'),
-    (Field: 61; Value: 'beeps'; Caption: 'Beeps: R2-style sounds that say what a reply means, no words (nothing to download)'),
+    (Field: 61; Value: 'beeps'; Caption: 'Beeps: beeping sounds that say what a reply means, no words (nothing to download)'),
     (Field: 61; Value: 'off'; Caption: 'Off'),
     (Field: 62; Value: ''; Caption: 'MiniMax Speech 2.8 Turbo'),
     (Field: 62; Value: 'qwen3-tts'; Caption: 'Qwen3-TTS'),
@@ -1583,7 +1583,7 @@ const
     (Field: 76; Value: 'key'; Caption: 'An API key'),
     (Field: 76; Value: 'mcp'; Caption: 'The Replicate MCP server'),
     (Field: 81; Value: 'tones'; Caption: 'Tones'),
-    (Field: 81; Value: 'r2'; Caption: 'R2: tones and chatter'),
+    (Field: 81; Value: 'droid'; Caption: 'Droid: tones and chatter'),
     (Field: 87; Value: ''; Caption: 'Automatic: a model downloaded here, else Replicate with a key'),
     (Field: 87; Value: 'whisper'; Caption: 'Whisper on this machine'),
     (Field: 87; Value: 'sherpa'; Caption: 'Parakeet or Moonshine on this machine'),

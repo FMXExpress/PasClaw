@@ -36,6 +36,58 @@ provider directly.
 
 ![pasclaw version on Windows XP SP2, after ver](./screenshots/windows-xp.png)
 
+## Download
+
+Each [release](https://github.com/FMXExpress/PasClaw/releases) after v0.1.7
+has `pasclaw-<version>-winxp-x86.zip`: this build's `pasclaw.exe`, a
+`README.txt` and the licences. The release workflow builds it and runs
+[the XP check](#the-xp-check) on it before uploading; it is not run on an
+XP machine there, so the status above applies to it as it stands.
+
+It holds no DLLs: see [What goes on the XP machine](#what-goes-on-the-xp-machine).
+
+It is not the main Windows download. `PasClaw-<version>-x86-setup.zip` and
+`-x86-portable.zip` are the Delphi build, self-contained, for a newer
+Windows. This build never installs them: see [Updating](#updating).
+
+## Updating
+
+This build knows which one it is. That is decided when it is compiled
+(Free Pascal, 32-bit x86 Windows), not by the Windows it runs on:
+
+```
+C:\pasclaw> pasclaw version
+pasclaw 0.2.0 (fpc 3.2.2 Win32/i386, winxp-x86 build)
+```
+
+`pasclaw status` has a `build` line and `GET /v1/update` a `build` field
+saying the same.
+
+`pasclaw update`, and **Check for updates** in the web UI, update it from
+its own asset, `pasclaw-<version>-winxp-x86.zip`, and from nothing else:
+
+- **A newer release with that zip:** it is downloaded and checked against
+  the sha256 the release lists, the `pasclaw.exe` inside is put in place of
+  the running one, and the one that was there is kept beside it as
+  `pasclaw.exe.old` (Windows lets a running exe be renamed). The DLLs and
+  your settings are not touched. Restart pasclaw to run the new one. If
+  the new exe cannot be put in place, the old one is moved back.
+- **A newer release without it** (v0.1.7, or a release whose XP job
+  failed): "this release has no Windows XP build
+  (pasclaw-<version>-winxp-x86.zip); its other Windows downloads are a
+  different build, for a newer Windows, and are not installed over this
+  one". Nothing is downloaded. In the web UI that is a line under the
+  banner, not an error.
+- **No way to ask:** the check is HTTPS, so it needs the OpenSSL DLLs. When
+  it fails, the message adds how to update by hand: download the zip on
+  another machine and replace `pasclaw.exe`.
+
+The Delphi builds for Windows and the Linux builds update as before.
+None of this has run on an XP machine with a network yet: the asset
+choice and the replace, with its failure paths, are tested on Linux
+against a stand-in release server (`make test-update-winxp-e2e`), with the
+same code the XP build compiles.
+
 ## Build
 
 On Linux:
@@ -58,12 +110,16 @@ Put these in one folder:
 
 | File | What |
 |---|---|
-| `pasclaw.exe` | from `build/xp/` |
+| `pasclaw.exe` | from the release's `-winxp-x86.zip`, or `build/xp/` |
 | `libeay32.dll`, `ssleay32.dll` | OpenSSL **1.0.2**, 32-bit. Needed for HTTPS. Indy loads these two names; OpenSSL 1.1 and 3.x use other names and are not loaded. 1.0.2u does TLS 1.2. |
 | `sqlite3.dll` | 32-bit. Needed by memory search and facts, the knowledgebase, session search and the database tools; pasclaw names it when it is missing. |
 
 Get DLL builds that themselves run on XP. Many recent binary builds are
-made with toolchains that no longer target it.
+made with toolchains that no longer target it. The release zip ships
+neither: PasClaw has no checked source of XP-capable builds of them. The
+OpenSSL project publishes source only, and 1.0.2 has had no public fixes
+since the end of 2019, so its known flaws stay; sqlite.org publishes a
+precompiled 32-bit `sqlite3.dll` (not tried on XP here).
 
 Then, as anywhere: `pasclaw onboard`, then `pasclaw agent` or
 `pasclaw gateway`.
