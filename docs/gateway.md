@@ -389,6 +389,24 @@ Tools PasClaw ships surface their most meaningful argument rather than their arg
 
 MCP and other unknown tools fall back to a compact one-line dump of the raw arguments, which is the right answer for a tool this formatter has never seen. The full argument and result text also go to SSE comment lines (`: tool_call ...` / `: tool_result ...`) for consumers that log structured activity, and to the server debug log when `--debug` is set. Formatter: `src/pkg/gateway/PasClaw.Gateway.ToolView.pas` (unit-tested via `make test-toolview`).
 
+### Thinking between tool calls
+
+What the model thinks in each round of the tool loop is sent as SSE comment lines of its own, which OpenAI clients skip like the others:
+
+```
+: pasclaw-thinking {"round":1,"first":true,"text":"I should read the file "}
+: pasclaw-thinking {"round":1,"first":false,"text":"before I change it."}
+⏺ read_file(notes.txt)
+  ⎿ 12 lines, 240 bytes
+: pasclaw-thinking {"round":2,"first":true,"text":"Now the edit."}
+```
+
+`round` is the loop's round the thinking belongs to (1-based), `first` marks that round's first piece, `text` is the piece. A round's thinking comes before its tool calls, and the last round's before the answer. It is never a content delta: thinking is not the reply.
+
+With a thinking level set (`"thinking"` in `config.json`, or a `"thinking": "off" | "low" | "medium" | "high" | "default"` field in the request, which wins for that turn) the provider is asked for thinking and each round's request is streamed, so the pieces arrive as they are written. With the default level the provider is called exactly as before, and whatever thinking its response still carries arrives as one piece once the round has answered. The mapping to each provider's parameters is in [Providers → Thinking](./providers.md#thinking).
+
+Each round's thinking is also stored with the session (below), so a client can draw it again after a reload.
+
 ## `/v1/chat/completions` with `session_context` — server-held conversations
 
 By default `/v1/chat/completions` is stateless in the OpenAI sense: the caller ships the whole `messages[]` array every turn and the gateway answers it. That is the right contract for third-party tooling, and it is unchanged.
@@ -468,6 +486,8 @@ So every message is also appended, once, to `<id>.log.jsonl` beside the session:
 Windowed because the record grows without bound: the desktop measured 10.4 s and 2.1 MB to paint a 1500-turn conversation in one go, against 94 ms and 369 DOM nodes for a 120-message window. Page backwards by walking `offset` down from `total`; `limit` is capped at 2000.
 
 `?full=1` falls back to the live transcript for a session recorded before the log existed, so old sessions still answer. Deleting a session deletes its record with it.
+
+A message of either answer may carry `thinking`: what the model thought in the round that produced it, before that assistant turn's `tool_calls` or, on the last one, before the answer. It is text for a reader, capped at 12 KB per round (a longer one ends in ` [thinking truncated]`), absent when the model returned none, and never part of `content`. The provider's own reasoning blob (Anthropic's signed thinking blocks) is not included, as `provider_signature` is not.
 
 Either way a message is `role`, `content`, and its tool work: an assistant turn's `tool_calls` (`id`, `name`, `args`, `line`) and a tool turn's `tool_call_id` and `line`. `line` is the one-liner the chat stream showed for that call or result (`⏺ project(app notes)`, `⎿ 2 lines, 25 bytes -- d src`; a result stored as `ERROR: …` reads as a failure), so a reopened chat draws its tool cards from the transcript itself: the web UI rebuilds each reply from its calls and results, with their titles as they streamed and the full arguments and result as the card's body. The `tool_details` array a web UI `PUT` carries is still kept, for turns the page saved as plain text.
 

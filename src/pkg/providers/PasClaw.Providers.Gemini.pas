@@ -97,6 +97,35 @@ function BuildRequest(const Messages: array of TMessage;
                       const Model:    string;
                       const Options:  TChatOptions;
                       const ServerTools: TGeminiServerTools): string; overload;
+{ The same, with NoThinking True leaving generationConfig.thinkingConfig
+  out whatever the level: the retry after the API refused it. }
+function BuildRequest(const Messages: array of TMessage;
+                      const Tools:    array of TToolDefinition;
+                      const Model:    string;
+                      const Options:  TChatOptions;
+                      const ServerTools: TGeminiServerTools;
+                      NoThinking: Boolean): string; overload;
+
+(* generationConfig.thinkingConfig for a thinking level
+   (TChatOptions.ThinkingLevel) on this model, as raw JSON, or '' to send
+   none -- the default level, and every model not known to think:
+     gemini-2.5-*  thinkingBudget: 2048 / 8192 / 24576; "off" is 0 on the
+                   Flash models and 128, the least it takes, on Pro
+     gemini-3 on   thinkingLevel: "low" / "medium" / "high" ("medium" is
+                   "high" on gemini-3-pro, which has no medium); "off" is
+                   "minimal" on the Flash models and "low" on Pro
+   includeThoughts is set whenever the model is left thinking, so its
+   thought summaries come back to show. *)
+function GeminiThinkingConfig(const Model, Level: string): string;
+
+{ A 400's body blames the thinking config. Pure. }
+function GeminiRefusedThinking(StatusCode: Integer; const Body: string): Boolean;
+
+(* A generateContent response body read the way Chat reads it: the answer's
+   text, the function calls with their thoughtSignature, thought summaries
+   (parts marked thought) as Thinking and not as text, and usage with the
+   thinking tokens counted as output. Pure, for tests. *)
+procedure ParseGeminiResponse(const Body: string; var Resp: TLLMResponse);
 
 (* Strip JSON-Schema fields Gemini's function-calling API doesn't
    accept (additionalProperties, $schema, $id, $ref, definitions,
@@ -577,7 +606,85 @@ function BuildRequest(const Messages: array of TMessage;
                       const Model:    string;
                       const Options:  TChatOptions): string;
 begin
-  Result := BuildRequest(Messages, Tools, Model, Options, NoGeminiServerTools);
+  Result := BuildRequest(Messages, Tools, Model, Options, NoGeminiServerTools, False);
+end;
+
+function BuildRequest(const Messages: array of TMessage;
+                      const Tools:    array of TToolDefinition;
+                      const Model:    string;
+                      const Options:  TChatOptions;
+                      const ServerTools: TGeminiServerTools): string;
+begin
+  Result := BuildRequest(Messages, Tools, Model, Options, ServerTools, False);
+end;
+
+function GeminiThinkingConfig(const Model, Level: string): string;
+var
+  M, L, Rest: string;
+  i: Integer;
+  Flash, Pro3: Boolean;
+begin
+  Result := '';
+  L := NormalizeThinkingLevel(Level);
+  if L = '' then Exit;
+  M := LowerCase(Model);
+  i := Pos('gemini-', M);
+  if i = 0 then Exit;
+  Rest := Copy(M, i + Length('gemini-'), MaxInt);
+  Flash := Pos('flash', Rest) > 0;
+  if Copy(Rest, 1, 3) = '2.5' then
+  begin
+    if L = 'off' then
+    begin
+      if Flash then Result := '{"thinkingBudget":0}'
+      else Result := '{"thinkingBudget":128,"includeThoughts":true}';
+    end
+    else if L = 'low'  then Result := '{"thinkingBudget":2048,"includeThoughts":true}'
+    else if L = 'high' then Result := '{"thinkingBudget":24576,"includeThoughts":true}'
+    else                    Result := '{"thinkingBudget":8192,"includeThoughts":true}';
+  end
+  else if IsGemini3OrLater(Model) then
+  begin
+    { gemini-3-pro (3.0) knows only low and high }
+    Pro3 := (Copy(Rest, 1, 5) = '3-pro') or (Copy(Rest, 1, 7) = '3.0-pro');
+    if L = 'off' then
+    begin
+      if Flash then L := 'minimal' else L := 'low';
+    end
+    else if (L = 'medium') and Pro3 then
+      L := 'high';
+    Result := '{"thinkingLevel":"' + L + '","includeThoughts":true}';
+  end;
+end;
+
+function GeminiRefusedThinking(StatusCode: Integer; const Body: string): Boolean;
+begin
+  Result := (StatusCode = 400) and (Pos('thinking', LowerCase(Body)) > 0);
+end;
+
+var
+  { Models whose API refused the thinking config, for the life of the
+    process: "<base>|<model>". Guarded by GGroundingLock. }
+  GNoThinkingModels: TStringList = nil;
+
+function ModelRefusedThinking(const Key: string): Boolean;
+begin
+  GGroundingLock.Enter;
+  try
+    Result := GNoThinkingModels.IndexOf(Key) >= 0;
+  finally
+    GGroundingLock.Leave;
+  end;
+end;
+
+procedure MarkModelRefusedThinking(const Key: string);
+begin
+  GGroundingLock.Enter;
+  try
+    if GNoThinkingModels.IndexOf(Key) < 0 then GNoThinkingModels.Add(Key);
+  finally
+    GGroundingLock.Leave;
+  end;
 end;
 
 { Builds the request body. Mirrors picoclaw's pkg/providers/httpapi
@@ -586,14 +693,15 @@ function BuildRequest(const Messages: array of TMessage;
                       const Tools:    array of TToolDefinition;
                       const Model:    string;
                       const Options:  TChatOptions;
-                      const ServerTools: TGeminiServerTools): string;
+                      const ServerTools: TGeminiServerTools;
+                      NoThinking: Boolean): string;
 var
   Root, Content, Part, ToolObj, FuncDecl, FuncCall, FuncResp,
     FuncRespBody, EmptyObj, GenCfg, SysContent, SysPart,
     GoogleSearchObj, GoogleSearchEntry, ToolCfg: TJsonObject;
   Contents, Parts, ToolsArr, FuncDecls, SysParts: TJsonArray;
   i, j: Integer;
-  Sys, ToolName, ArgsJSON: string;
+  Sys, ToolName, ArgsJSON, ThinkCfg: string;
   ToolIds, ToolNames: TStringList;   { id -> name map, parallel arrays }
   Idx, StartIdx: Integer;
   EmitGoogleSearch: Boolean;
@@ -872,11 +980,18 @@ begin
       end;
     end;
 
-    if (Options.MaxTokens > 0) or (Options.Temperature > 0) then
+    (* The thinking level as this model generation takes it (see
+       GeminiThinkingConfig), with includeThoughts so what it thought
+       comes back as summaries to show. Nothing with the default level,
+       for a model not known to think, or after a refusal (NoThinking). *)
+    ThinkCfg := '';
+    if not NoThinking then ThinkCfg := GeminiThinkingConfig(Model, Options.ThinkingLevel);
+    if (Options.MaxTokens > 0) or (Options.Temperature > 0) or (ThinkCfg <> '') then
     begin
       GenCfg := TJsonObject.Create;
       if Options.MaxTokens > 0 then GenCfg.PutInt('maxOutputTokens', Options.MaxTokens);
       if Options.Temperature > 0 then GenCfg.PutFloat('temperature', Options.Temperature);
+      if ThinkCfg <> '' then GenCfg.PutRaw('thinkingConfig', ThinkCfg);
       Root.PutObject('generationConfig', GenCfg);
     end;
 
@@ -901,6 +1016,7 @@ begin
   Resp.Model := '';
   Resp.Usage.InputTokens  := 0;
   Resp.Usage.OutputTokens := 0;
+  Resp.Thinking := '';
   SetLength(Resp.ToolCalls, 0);
   if Trim(Body) = '' then Exit;
   Obj := TJsonObject.Parse(Body);
@@ -931,7 +1047,15 @@ begin
                 if Part = nil then Continue;
                 try
                   Text := Part.GetStr('text', '');
-                  if Text <> '' then
+                  if (Text <> '') and Part.GetBool('thought', False) then
+                  begin
+                    { A thought summary (includeThoughts): for a reader,
+                      never part of the reply. }
+                    if Resp.Thinking <> '' then
+                      Resp.Thinking := Resp.Thinking + sLineBreak + sLineBreak;
+                    Resp.Thinking := Resp.Thinking + Text;
+                  end
+                  else if Text <> '' then
                   begin
                     if Resp.Content <> '' then Resp.Content := Resp.Content + sLineBreak;
                     Resp.Content := Resp.Content + Text;
@@ -1012,7 +1136,11 @@ begin
     if Usage <> nil then
     try
       Resp.Usage.InputTokens  := Usage.GetInt('promptTokenCount',     0);
-      Resp.Usage.OutputTokens := Usage.GetInt('candidatesTokenCount', 0);
+      { Thinking is billed as output and reported apart from the answer's
+        tokens (candidatesTokenCount leaves it out): both are what the
+        model wrote. }
+      Resp.Usage.OutputTokens := Usage.GetInt('candidatesTokenCount', 0) +
+                                 Usage.GetInt('thoughtsTokenCount', 0);
     finally
       Usage.Free;
     end;
@@ -1021,16 +1149,21 @@ begin
   end;
 end;
 
+procedure ParseGeminiResponse(const Body: string; var Resp: TLLMResponse);
+begin
+  ParseResponse(Body, Resp);
+end;
+
 function TGeminiProvider.Chat(const Messages: array of TMessage;
                               const Tools:    array of TToolDefinition;
                               const Model:    string;
                               const Options:  TChatOptions): TLLMResponse;
 var
-  Body, URL, UseModel: string;
+  Body, URL, UseModel, ThinkKey: string;
   Resp: THTTPResult;
   Headers: array of THeaderPair;
   ServerTools: TGeminiServerTools;
-  Searched: Boolean;
+  Searched, NoThinking, SentThinking: Boolean;
 begin
   (* A function's record result is not cleared for it: without this a
      refused call returned the caller's leftover memory as its token
@@ -1047,13 +1180,31 @@ begin
   else
     ServerTools := FServerTools;
   Searched := EmitsGoogleSearch(ServerTools, Length(Tools), UseModel);
-  Body := BuildRequest(Messages, Tools, UseModel, Options, ServerTools);
+  ThinkKey := FAPIBase + '|' + UseModel;
+  NoThinking := ModelRefusedThinking(ThinkKey);
+  SentThinking := (not NoThinking) and
+                  (GeminiThinkingConfig(UseModel, Options.ThinkingLevel) <> '');
+  Body := BuildRequest(Messages, Tools, UseModel, Options, ServerTools, NoThinking);
 
   SetLength(Headers, 1);
   Headers[0] := MakeHeader('x-goog-api-key', FAPIKey);
 
   LogDebug('gemini POST %s (model=%s, body=%d bytes)', [URL, UseModel, Length(Body)]);
   Resp := PostJSON(URL, Body, Headers, 120);
+
+  (* A model that does not take the thinking config refuses the request
+     and says so. Ask once more without it; when that goes through, the
+     model is the reason, and later requests leave it out from the start. *)
+  if SentThinking and GeminiRefusedThinking(Resp.StatusCode, Resp.Body) then
+  begin
+    LogWarn('gemini: %s refused the thinking config (%s) -- trying without',
+            [UseModel, Copy(Resp.Body, 1, 200)]);
+    NoThinking := True;
+    Body := BuildRequest(Messages, Tools, UseModel, Options, ServerTools, True);
+    Resp := PostJSON(URL, Body, Headers, 120);
+    if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
+      MarkModelRefusedThinking(ThinkKey);
+  end;
 
   (* Google Search is on by default, and a free-tier key has none: every
      grounded request from it is refused. Send the same request once
@@ -1065,7 +1216,7 @@ begin
   begin
     LogDebug('gemini: status %d on a request with google_search -- ' +
              'trying it once without', [Resp.StatusCode]);
-    Body := BuildRequest(Messages, Tools, UseModel, Options, NoGeminiServerTools);
+    Body := BuildRequest(Messages, Tools, UseModel, Options, NoGeminiServerTools, NoThinking);
     Resp := PostJSON(URL, Body, Headers, 120);
     if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
       MarkKeyLacksGrounding(FAPIKey);
@@ -1100,6 +1251,11 @@ begin
   Result := Chat(Messages, Tools, Model, Options);
   if Assigned(OnChunk) then
   begin
+    if Result.Thinking <> '' then
+    begin
+      C := Default(TStreamChunk);
+      C.Kind := 'thinking'; C.Text := Result.Thinking; OnChunk(C);
+    end;
     C.Kind := 'text'; C.Text := Result.Content; OnChunk(C);
     C.Kind := 'done'; C.Text := '';             OnChunk(C);
   end;
@@ -1108,8 +1264,10 @@ end;
 initialization
   GGroundingLock := TCriticalSection.Create;
   GNoGroundingKeys := TStringList.Create;
+  GNoThinkingModels := TStringList.Create;
 
 finalization
+  GNoThinkingModels.Free;
   GNoGroundingKeys.Free;
   GGroundingLock.Free;
 

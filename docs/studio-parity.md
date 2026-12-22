@@ -18,6 +18,34 @@ Studio's `StreamChat` parser handles this correctly, including comment-only
 events (`data:`-less blocks) and CRLF normalization — the structure is right;
 what remains is the live soak test.
 
+**Thinking side-channel (SSE).** What the model thinks in each round of the
+tool loop comes as comment lines of its own, before that round's tool events:
+
+```
+: pasclaw-thinking {"round":2,"first":true,"text":"..."}
+```
+
+(`TSSEStreamer.NoteThought`; `round` is the loop's round, `first` marks its
+first piece.) Studio's `ExtractSseDeltas` folds the pieces of a round into one
+`{"t":"thinking","round":N,"text":"..."}` entry among the turn's tool events
+(`AddThinkingEvent`), shows the round's thinking on the thinking row's line as
+it comes (`QueueLiveThinking`), and draws it as a **Thinking** card ahead of
+the cards of the calls it led to, or after the last card for what was thought
+before the answer (`RenderToolDetailBlocks`). On a reload the card comes from
+the `thinking` field of the session's messages, or from what a client saved
+in `tool_details`: a card record's own `thinking`, and a last record
+`{"final":true,"thinking":"..."}` for the answer's (the web UI's shape; Studio
+reads both and never draws that record as a tool card).
+
+Gaps against the web UI's Thinking blocks:
+
+| Web UI | Studio |
+|---|---|
+| Each block collapses on its own, collapsed by default | A Thinking card opens and closes with **Tool details**, like every card; collapsed it shows the end of the thinking on its header line |
+| The live block streams the whole text inside the reply | The thinking row's line shows the newest of it; the card appears with the round's first piece and is filled in when the round's tool call or the answer arrives |
+| Toolbar **Thinking** button hides the blocks (`pasclaw.thinking.v1`) | none: the cards are always drawn |
+| Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | none: Studio's chats follow Settings → Thinking level |
+
 **tool_details persistence.** `PUT /v1/sessions/<id>` accepts a top-level
 `tool_details` (bare JSON array, index-aligned to the flattened user/assistant
 turn sequence); `GET` returns it. Studio writes it (`AddPair('tool_details', …)`)
@@ -49,6 +77,7 @@ All three are added by the first parity PR (see below).
 | `pasclaw.params.v1`       | `[chat] temperature/max_tokens/system` + per-session `SaveChatParams` | ✅ |
 | `pasclaw.theme.v1`        | `[ui] dark_style`             | ✅ |
 | `pasclaw.tooldetails.v1` (cards on/off) | —               | ❌ add `[chat] tool_details_visible` |
+| `pasclaw.thinking.v1` (Thinking blocks shown) | —          | ❌ no toggle; the cards are always drawn |
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
@@ -509,6 +538,7 @@ fields. Now it has all 195.
 | Models & providers | Advisor | `advisor.provider` | schema (provider) |
 | Models & providers | Advisor | `advisor.max_calls_per_turn` | schema (num) |
 | Models & providers | Advisor | `advisor.max_context_chars` | schema (num) |
+| Models & providers | Thinking | `thinking` | schema (select) |
 | Models & providers | Retries | `provider_retry_attempts` | schema (num) |
 | Models & providers | Retries | `provider_retry_backoff_ms` | schema (num) |
 | Models & providers | Retries | `provider_retry_max_wait_ms` | schema (num) |

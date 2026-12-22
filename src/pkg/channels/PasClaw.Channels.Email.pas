@@ -463,6 +463,7 @@ begin
             LoopCfg.Fallbacks     := ResolveFallbacks(FCfg, LoopCfg.FallbackModels);
             LoopCfg.Options       := DefaultChatOptions;
             ApplyPromptCacheConfig(LoopCfg.Options, FCfg.PromptCache);
+            ApplyThinkingConfig(LoopCfg.Options);
             LoopCfg.OnText        := nil;
             LoopCfg.OnToolCall    := nil;
             LoopCfg.OnToolResult  := nil;

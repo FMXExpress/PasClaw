@@ -64,8 +64,22 @@ type
        server's reasoning_content), piece by piece, a round's first marked.
        It is not part of the reply and never reaches OnText or the history.
        Either this or OnTextDelta makes a round stream; with this alone the
-       round's text still goes to OnText whole. nil = thinking not shown. *)
+       round's text still goes to OnText whole. nil = thinking not shown.
+
+       A round that was not streamed (ThoughtsAfterRound, a provider that
+       does not stream, a retry or a fallback) passes the thinking its
+       response carried here in one piece, marked First, once the round
+       has answered. Either way each round's thinking is also kept, capped,
+       on the assistant message the round adds to the history
+       (TMessage.Thinking) and, for the round that answered, in
+       TToolLoopResult.FinalThinking. *)
     OnThoughtDelta: TToolLoopTextDeltaFn;
+    (* OnThoughtDelta alone does not make a round stream: the request goes
+       out as it does with no callback at all, and what thinking the
+       response carries is passed on after the round. For a caller that
+       wants thinking shown without changing how the provider is called
+       (the gateway while "thinking" is "default"). *)
+    ThoughtsAfterRound: Boolean;
     OnToolCall:    procedure(const Name, ArgsJSON: string) of object;
     OnToolResult:  procedure(const Name, ResultText, Err: string) of object;
     (* Cooperative cancellation. Asked at every SAFE BOUNDARY -- before
@@ -323,6 +337,12 @@ type
        into Options.SystemPrompt are NOT in this list. *)
     FinalMessages:    TMessageArray;
     FinalSystemPrompt: string;
+    (* What the model thought in the round that gave Content, capped as
+       TMessage.Thinking is; '' when it returned none. The rounds before
+       it carry theirs on their assistant messages in FinalMessages. A
+       caller that saves Content as the reply's message sets this as that
+       message's Thinking. *)
+    FinalThinking:    string;
     (* Set True when the loop stopped because it reached Cfg.MaxIterations
        while the model still wanted to call tools -- i.e. the task is most
        likely UNFINISHED, not a clean stop. Callers surface a "stopped at
@@ -628,6 +648,7 @@ type
     Fn, ThoughtFn: TToolLoopTextDeltaFn;
     Text: string;            { the text passed to Fn this round }
     Thought: Boolean;        { thinking passed to ThoughtFn this round }
+    ThoughtText: string;     { that thinking }
     procedure OnChunk(const C: TStreamChunk);
   end;
 
@@ -643,6 +664,7 @@ begin
   begin
     ThoughtFn(C.Text, not Thought);
     Thought := True;
+    ThoughtText := ThoughtText + C.Text;
   end;
 end;
 
@@ -898,6 +920,8 @@ begin
   Result.ToolCallId := '';
   SetLength(Result.ToolCalls, Length(Calls));
   for i := 0 to High(Calls) do Result.ToolCalls[i] := Calls[i];
+  Result.Thinking := '';
+  Result.ReasoningCarry := '';
 end;
 
 function MakeToolResult(const ToolCallId, Content: string): TMessage;
@@ -2612,6 +2636,8 @@ var
   Workers: array of TToolCallWorker;
   Steering, BatchSteering, HistSystem, LastProviderErrText, BgBlock, PersistentSP: string;
   StreamedText: string;      { this round's text already passed to OnTextDelta }
+  StreamedThought: string;   { this round's thinking already passed to OnThoughtDelta }
+  RoundThinking: string;     { what the round's answer thought, capped, to keep }
   Streamer: TLoopTextStreamer;
   Nm: string;   { supersession: the current dispatch's tool name }
   Ledger: TProgressLedger;
@@ -2998,8 +3024,10 @@ begin
       SetAttrStr(ChatSpan, 'gen_ai.provider.name',  Cfg.Provider.GetName);
       SetAttrInt(ChatSpan, 'openclaw.turn.iteration', Iter);
       StreamedText := '';
+      StreamedThought := '';
       try
-        if (Assigned(Cfg.OnTextDelta) or Assigned(Cfg.OnThoughtDelta)) and
+        if (Assigned(Cfg.OnTextDelta) or
+            (Assigned(Cfg.OnThoughtDelta) and not Cfg.ThoughtsAfterRound)) and
            Cfg.Provider.SupportsStreaming then
         begin
           { Streamed: the caller sees the text (and thinking) as it is
@@ -3012,6 +3040,7 @@ begin
                                             LiveOptions, Streamer.OnChunk);
           finally
             StreamedText := Streamer.Text;
+            StreamedThought := Streamer.ThoughtText;
             Streamer.Free;
           end;
           { An empty turn showed nothing, so it can be asked again, as
@@ -3326,6 +3355,19 @@ begin
       Exit(True);
     end;
 
+    (* The round's thinking, for a reader. A streamed round has shown it
+       already, piece by piece; any other round (not streamed, or answered
+       by a retry or a fallback after the stream) hands over what its
+       response carried, in one piece. Kept, capped, with the round's
+       message below -- never in Content, so it is not the reply, is not
+       sent back to a model as text, and is not what gets read aloud. *)
+    RoundThinking := Resp.Thinking;
+    if RoundThinking = '' then RoundThinking := StreamedThought;
+    if (StreamedThought = '') and (RoundThinking <> '') and
+       Assigned(Cfg.OnThoughtDelta) then
+      Cfg.OnThoughtDelta(RoundThinking, True);
+    RoundThinking := CapThinking(RoundThinking);
+
     { Stream the text part to the caller now so they can show progress --
       unless it was already shown as it was written. }
     if Resp.Content <> '' then
@@ -3391,12 +3433,14 @@ begin
         begin
           SetLength(Hist, Length(Hist) + 2);
           Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+          Hist[High(Hist) - 1].Thinking := RoundThinking;
           Hist[High(Hist)]     := MakeMessage(mrUser,
                                     FormatVerificationFeedback(VerifyResults, VerifyRound, VerifyMax));
           Continue;
         end;
       end;
       Loop.Content    := Resp.Content;
+      Loop.FinalThinking := RoundThinking;
       Loop.Iterations := Iter;
       Loop.FinalMessages    := Hist;
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
@@ -3406,6 +3450,11 @@ begin
     { Append the assistant turn (text + tool calls) and dispatch each call. }
     SetLength(Hist, Length(Hist) + 1);
     Hist[High(Hist)] := MakeAssistantWithToolCalls(Resp.Content, Resp.ToolCalls);
+    { What it thought before these calls, for a reader; and the reasoning
+      the provider wants back with their results (TMessage.ReasoningCarry),
+      which only the provider that wrote it sends. }
+    Hist[High(Hist)].Thinking := RoundThinking;
+    Hist[High(Hist)].ReasoningCarry := Resp.ReasoningCarry;
 
     { Allocate one dispatch slot per tool call upfront so workers can hold
       a pointer to a slot without worrying about array reallocation. }

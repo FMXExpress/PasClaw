@@ -189,6 +189,13 @@ begin
         MsgObj.PutStr('name', Messages[i].Name);
       if Messages[i].ToolCallId <> '' then
         MsgObj.PutStr('tool_call_id', Messages[i].ToolCallId);
+      { The reasoning the worker's provider wants back with the tool
+        results (TMessage.ReasoningCarry), as it came from that worker.
+        Only with a thinking level, as a provider itself sends it back
+        only then, so the default level's wire stays as it was. }
+      if (Messages[i].ReasoningCarry <> '') and
+         (NormalizeThinkingLevel(Options.ThinkingLevel) <> '') then
+        MsgObj.PutStr('reasoning_carry', Messages[i].ReasoningCarry);
       if Length(Messages[i].ToolCalls) > 0 then
       begin
         TCArr := TJsonArray.Create;
@@ -275,6 +282,10 @@ begin
        and an absent field means "no constraint", the historical behaviour. *)
     if Options.DisableServerTools then
       OptsObj.PutBool('disable_server_tools', True);
+    { thinking_level -- "off" / "low" / "medium" / "high", for the worker's
+      own provider to map. Absent with the default level, as before. }
+    if NormalizeThinkingLevel(Options.ThinkingLevel) <> '' then
+      OptsObj.PutStr('thinking_level', NormalizeThinkingLevel(Options.ThinkingLevel));
     Root.PutObject('options', OptsObj);
 
     Result := Root.ToJSON;
@@ -316,6 +327,8 @@ begin
   Result.Usage.InputTokens  := R.UsageInput;
   Result.Usage.OutputTokens := R.UsageOutput;
   Result.Model        := RequestedModel;
+  Result.Thinking       := R.Thinking;
+  Result.ReasoningCarry := R.ReasoningCarry;
   { Codex P2 on PR #318: copy structured tool calls into TLLMResponse
     so RunToolLoop dispatches them. V1 doc claimed "tool calls are
     text-parsed from the model reply" but no parser existed; relay-

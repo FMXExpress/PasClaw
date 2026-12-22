@@ -985,6 +985,15 @@ type
        quota asks for hours, and then there is no retry -- the fallback
        walk or the error comes at once. Default 60000. *)
     ProviderRetryMaxWaitMs: Integer;
+    (* "thinking": how hard the model of a main agent loop (a chat turn,
+       `pasclaw agent`, the TUI, ACP, a subagent) is asked to think:
+       "default" sends nothing, so the provider decides as it did before
+       the key; "off" turns thinking off where the provider and model
+       allow it; "low", "medium" and "high" ask for it, and each provider
+       maps the level to its own parameters. Held as TChatOptions carries
+       it: '' for "default". Background work -- compaction, pruning, the
+       advisor, distilling, the auto-router -- never gets it. *)
+    Thinking: string;
     (* OFF by default: when True, the model gets a `cron` tool that can
        list/add/remove scheduled jobs by editing config.json's crons[].
        Bounded by design -- a cron entry only runs an EXISTING operator-
@@ -1606,6 +1615,16 @@ function DefaultAutoRouterWeights: TRouterWeights;
    what makes operator-disable stick. *)
 procedure ApplyPromptCacheConfig(var Opts: TChatOptions; const PC: TPromptCacheConfig);
 
+(* Give a MAIN agent loop's options the configured thinking level
+   (config.json's "thinking", as last loaded or saved: ConfiguredThinkingLevel).
+   Called where a chat turn's, an agent's or a subagent's options are made,
+   next to ApplyPromptCacheConfig. Not called for background work
+   (compaction, pruning, the advisor, distilling, routing, the heartbeat),
+   which keeps DefaultChatOptions' empty level whatever the setting. A
+   level the caller already chose for this turn (a request's own, --thinking)
+   is set after this and wins. *)
+procedure ApplyThinkingConfig(var Opts: TChatOptions);
+
 implementation
 
 uses
@@ -1654,6 +1673,11 @@ procedure ApplyPromptCacheConfig(var Opts: TChatOptions; const PC: TPromptCacheC
 begin
   Opts.CacheEnabled := PC.Enabled;
   Opts.CacheTTL     := PC.TTL;
+end;
+
+procedure ApplyThinkingConfig(var Opts: TChatOptions);
+begin
+  Opts.ThinkingLevel := ConfiguredThinkingLevel;
 end;
 
 function DefaultAutoRouterWeights: TRouterWeights;
@@ -1755,6 +1779,7 @@ begin
   ProviderRetryAttempts  := 2;    { matches StreamReliability.EmptyRetryAttempts }
   ProviderRetryBackoffMs := 750;  { doubles per attempt: 750, 1500; a longer wait the provider asks for wins }
   ProviderRetryMaxWaitMs := 60000; { a per-minute limit's wait, not a daily quota's }
+  Thinking             := '';    { "default": the provider decides, as before the key }
   WebFetchEnabled      := True;  { on by default: the tool clearly documents that it returns readable plain text (HTML tags stripped, entities decoded) capped at max_chars (default 50000, save_to bypasses), so the model knows what it gets -- and a "read this URL" task shouldn't have to fall back to hand-rolled shell curl + HTML scraping. Also enables memory_fetch (RegisterMemoryFetchTool is gated on EnableWebFetch in NewBuiltinRegistry). Onboarding asks; operators wanting no outbound HTTP from the agent set web_fetch_enabled: false. }
   FastModel            := '';    { empty = resolve one; see TConfig.FastModel }
   CronToolEnabled      := False; { off by default -- model-scheduled background jobs are an opt-in autonomy step (runs existing skills only). }
@@ -2658,6 +2683,9 @@ begin
       keeps the file to what was actually chosen -- while still
       round-tripping every override through SaveConfig. }
     if PlanModel <> '' then Root.PutStr('plan_model', PlanModel);
+    { only once it is not the default, so a config that never set it is
+      written as it was }
+    if Thinking <> '' then Root.PutStr('thinking', ThinkingLevelName(Thinking));
 
     { prune: emitted only when touched, same reason as compaction -- a
       block of defaults reads as decisions nobody made. }
@@ -3155,6 +3183,14 @@ begin
     MCPOAuthClientMetadataURL := Root.GetStr('mcp_oauth_client_metadata_url',
                                              MCPOAuthClientMetadataURL);
     PlanModel := Root.GetStr('plan_model', PlanModel);
+    if Root.Has('thinking') then
+    begin
+      if IsThinkingLevelName(Root.GetStr('thinking', '')) then
+        Thinking := NormalizeThinkingLevel(Root.GetStr('thinking', ''))
+      else
+        LogWarn('config: thinking "%s" is not default, off, low, medium or high -- keeping "%s"',
+                [Root.GetStr('thinking', ''), ThinkingLevelName(Thinking)]);
+    end;
     Obj := Root.ChildObject('prune');
     if Obj <> nil then
     try
@@ -3893,6 +3929,8 @@ begin
   SetShellToolTimeoutMs(C.ShellTimeoutSec * 1000);
   { What execute_code writes in when the model gives no `lang`. }
   SetExecuteCodeDefaultLang(C.ExecuteCodeDefaultLang);
+  { The thinking level a main agent loop starts from (ApplyThinkingConfig). }
+  SetConfiguredThinkingLevel(C.Thinking);
   { The permission rule list is read at every tool dispatch, on whichever
     thread dispatches, so it is a locked process-global in
     PasClaw.Permissions rather than a field threaded through every loop

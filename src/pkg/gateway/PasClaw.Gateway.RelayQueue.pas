@@ -141,6 +141,10 @@ type
     UsageOutput:  Integer;
     ToolCalls:    array of TToolCall;
     ErrMsg:       string;       { non-empty when the worker reported a failure }
+    { What the worker's model thought, for a reader, and the reasoning its
+      provider wants back (TLLMResponse.Thinking / ReasoningCarry). }
+    Thinking:       string;
+    ReasoningCarry: string;
   end;
 
   { One pending request. Owned by TRelayProvider's Chat() call --

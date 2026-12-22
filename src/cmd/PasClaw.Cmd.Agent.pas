@@ -756,7 +756,11 @@ begin
                                                     Reg <> nil, TaskHint,
                                                     A.Mode, A.NoPlan);
   Result.Mode := A.Mode;
-  Result.Options.ThinkingLevel := A.Thinking;
+  { --thinking for this run, else config.json's "thinking" }
+  if Trim(A.Thinking) <> '' then
+    Result.Options.ThinkingLevel := NormalizeThinkingLevel(A.Thinking)
+  else
+    ApplyThinkingConfig(Result.Options);
   if A.MaxTokens > 0 then Result.Options.MaxTokens := A.MaxTokens;
   { Prompt caching threads through TChatOptions so each provider
     builder can decide what to emit (Anthropic: cache_control on

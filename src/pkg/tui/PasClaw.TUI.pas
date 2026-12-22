@@ -1735,6 +1735,7 @@ begin
   Cfg.Mode          := FMode;  { PR #290: thread current Plan/Build into the dispatch gate }
   Cfg.OnAsk         := AskPermission;  { permissions "ask" rules prompt in the footer }
   Cfg.Options       := DefaultChatOptions;
+  ApplyThinkingConfig(Cfg.Options);    { config.json "thinking" }
   { #414 review: the cap default flipped on, but these builders never set
     ToolOutputCap, so TUI turns sent oversized tool output verbatim while
     Cmd.TUI dutifully registered tool_output_get. RouteConfig is the
@@ -3540,6 +3541,7 @@ begin
   Cfg.MaxIterations := 6;
   Cfg.Parallel := True;
   Cfg.Options       := DefaultChatOptions;
+  ApplyThinkingConfig(Cfg.Options);    { config.json "thinking" }
   { #414 review: the cap default flipped on, but these builders never set
     ToolOutputCap, so TUI turns sent oversized tool output verbatim while
     Cmd.TUI dutifully registered tool_output_get. RouteConfig is the
