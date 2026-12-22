@@ -724,6 +724,24 @@ type
       SuggestTitle: string; out SuggestMB: Integer): Boolean;
     { Start downloading a speech model (POST /v1/stt/model). }
     function SpeechModelDownload(const Name: string; out Err: string): Boolean;
+    (* The reply sounds as the gateway has them set (GET /v1/sounds): the
+       style by the gateway's name for it, the volume (0..100) and which
+       events sound. False when the gateway could not be asked -- one too
+       old has no sounds -- and the outs are then the defaults. *)
+    function SoundsSettings(out Style: string; out Volume: Integer;
+      out OnReply, OnAsk, OnFailed: Boolean): Boolean;
+    (* POST /v1/sounds/classify: which sound a finished reply is ('done',
+       'yes', 'no', 'error', 'question', ...), and the words the Droid
+       style chatters. False when the gateway did not say. *)
+    function SoundsClassify(const Text: string; Failed, Asking: Boolean;
+      out Kind, Say: string): Boolean;
+    (* GET one sound as a WAV into Audio. PathAndQuery is
+       /v1/sounds/<kind>?style=... (PasClaw.Client.Voice's VoiceSoundsPath).
+       Status is the gateway's answer, 0 when it could not be reached: a
+       400 to the Droid style is a gateway from before it was named that
+       (VoiceSoundsRetryOlder). *)
+    function Sound(const PathAndQuery: string; Audio: TStream;
+      out Status: Integer): Boolean;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -5613,6 +5631,123 @@ begin
   if (Note = '') and not Ready then Note := JsonReadStr(Body, 'reason', '');
   Result := True;
 end;
+
+function TPasClawClient.SoundsSettings(out Style: string; out Volume: Integer;
+  out OnReply, OnAsk, OnFailed: Boolean): Boolean;
+var
+  Body: string;
+begin
+  Style := 'tones';
+  Volume := 60;
+  OnReply := True;
+  OnAsk := True;
+  OnFailed := True;
+  try
+    Body := GetJSON('/v1/sounds');
+  except
+    Exit(False);
+  end;
+  if Trim(Body) = '' then Exit(False);
+  Style := LowerCase(JsonReadStr(Body, 'style', 'tones'));
+  Volume := Integer(JsonReadInt(Body, 'volume', 60));
+  if Volume < 0 then Volume := 0;
+  if Volume > 100 then Volume := 100;
+  OnReply := JsonReadBool(Body, 'on_reply', True);
+  OnAsk := JsonReadBool(Body, 'on_ask', True);
+  OnFailed := JsonReadBool(Body, 'on_failed', True);
+  Result := True;
+end;
+
+function TPasClawClient.SoundsClassify(const Text: string; Failed, Asking: Boolean;
+  out Kind, Say: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp, Err: string;
+begin
+  Kind := '';
+  Say := '';
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('text', Text);
+    Req.PutBool('failed', Failed);
+    Req.PutBool('asking', Asking);
+    Result := Call(Self, 'POST', '/v1/sounds/classify', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  Kind := JsonReadStr(Resp, 'kind', '');
+  Say := JsonReadStr(Resp, 'say', '');
+  Result := Kind <> '';
+end;
+
+{$IFDEF FPC}
+function TPasClawClient.Sound(const PathAndQuery: string; Audio: TStream;
+  out Status: Integer): Boolean;
+var
+  Http: TIdHTTP;
+  Started: TDateTime;
+begin
+  Result := False;
+  Status := 0;
+  Started := Now;
+  Http := NewHttp(FBaseURL, FToken, 20000);
+  TrackHttp(Http);
+  try
+    Http.Request.Accept := 'audio/wav';
+    try
+      Http.Get(FBaseURL + PathAndQuery, Audio);
+      Status := Http.ResponseCode;
+      Result := True;
+      Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EIdHTTPProtocolException do
+      begin
+        Status := E.ErrorCode;
+        Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), E.Message);
+      end;
+      on E: Exception do
+        Trace('GET', PathAndQuery, 0, MilliSecondsBetween(Now, Started), E.Message);
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ELSE}
+function TPasClawClient.Sound(const PathAndQuery: string; Audio: TStream;
+  out Status: Integer): Boolean;
+var
+  Http: TNetCall;
+  Started: TDateTime;
+begin
+  Result := False;
+  Status := 0;
+  Started := Now;
+  Http := TNetCall.Create(FToken, 20000);
+  TrackHttp(Http);
+  try
+    Http.Header('Accept', 'audio/wav');
+    try
+      Http.Run('GET', FBaseURL + PathAndQuery, nil, Audio);
+      Status := Http.ResponseCode;
+      Result := True;
+      Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EGatewayStatus do
+      begin
+        Status := E.Code;
+        Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), E.Message);
+      end;
+      on E: Exception do
+        Trace('GET', PathAndQuery, 0, MilliSecondsBetween(Now, Started), E.Message);
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ENDIF}
 
 function TPasClawClient.SpeechModelDownload(const Name: string; out Err: string): Boolean;
 begin

@@ -49,6 +49,9 @@ uses
   PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
   PasClaw.Client.LocalCommands,   { what Ask PasClaw runs with no model call }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
+  PasClaw.Client.Voice,    { the voice conversation, reply audio: what Studio runs }
+  PasClaw.Client.Computer, { this computer, offered to the agent's screen_* tools }
+  PasClaw.Client.ComputerStrip,   { ...and its strip, its question, Esc Esc }
   PasClaw.TTS.Windows;     { this computer's own voices, when PasClaw has none }
 
 type
@@ -89,6 +92,18 @@ type
     Cancel: Boolean;
     Orphaned: Boolean;
     procedure UploadProgress(Sent, Total: Int64; var Stop: Boolean);
+  end;
+
+  (* A chat's voice row, under its composer: a lamp and Voice (the
+     hands-free conversation and its phase), Reply audio, This computer,
+     and the phase in words where there is room. Owned by the chat's
+     window; what each shows is PasClaw.Client.Voice's to decide. *)
+  TChatVoiceRow = class(TComponent)
+  public
+    Row: TLayout;
+    Lamp: TCircle;
+    VoiceBtn, AudioBtn, CuBtn: TButton;
+    Note: TLabel;
   end;
 
   { A transcript card's View button holds the text it shows: owned by the
@@ -957,6 +972,79 @@ type
     procedure DictStart(const Key: string);
     procedure DictStop(Transcribe: Boolean);
     procedure DictBtnText(const Key, Text_: string);
+  private
+    (* ---- Voice, Reply audio and This computer: Studio's, in this shell ----
+
+       The logic is shared with Studio and tested without a UI
+       (PasClaw.Client.Voice, PasClaw.Client.Computer); this form draws it
+       in the Desktop's own controls. One voice conversation at a time
+       across the desktop, in the chat it was started in (FVoiceKey), as
+       one dictation and one reading are. Reply audio is one setting for
+       every chat: Off, Tones, Droid or Read aloud (desktop.ini [voice]
+       reply_audio). FSoundsEpoch moves whenever a sound on its way is no
+       longer wanted; FSoundsSeq names the newest one asked for. *)
+    FChatVoiceRows: TDictionary<string, TChatVoiceRow>;
+    FVoice: TVoiceTalk;
+    FVoiceKey: string;
+    FVoiceTimer: TTimer;
+    FSpeechVoice: Boolean;       { the reading is the conversation's own }
+    FReplyAudio: string;
+    FLocalSpeak: Boolean;        { read aloud with this computer's own voice }
+    FSoundsEpoch, FSoundsSeq: Integer;
+    FSoundsPlayer: TMediaPlayer;
+    FSoundsFile: string;
+    FSndLoaded: Boolean;         { the gateway's "sounds" setting, as last read }
+    FSndAt: TDateTime;
+    FSndVolume: Integer;
+    FSndOnReply, FSndOnAsk, FSndOnFailed: Boolean;
+    FSndOlder: Boolean;          { this gateway knows Droid by its older name }
+    FAudioWin: TRetroWindow;     { the Reply audio chooser }
+    FAudioRows: array[0..3] of TButton;
+    FAudioNote: TLabel;
+    (* This computer, offered to the agent's screen_* tools as Studio offers
+       its own (desktop.ini [computer] use / control / control_confirmed).
+       FComputer is nil where it cannot be (not Windows). *)
+    FComputer: TClientComputer;
+    FCuUse, FCuControl, FCuConfirmed: Boolean;
+    FCuState: string;
+    FCuWin: TRetroWindow;        { the This computer panel }
+    FCuRows: array[0..2] of TButton;
+    FCuNote: TLabel;
+    function ChatHasVoiceRow(const Key: string): Boolean;
+    procedure BuildVoiceRow(W: TRetroWindow; Bar: TLayout; const Key: string);
+    procedure VoiceRowResized(Sender: TObject);
+    procedure PaintVoiceRow(const Key: string);
+    procedure PaintVoiceRows;
+    procedure VoiceBtnClick(Sender: TObject);
+    procedure VoiceStart(const Key: string);
+    procedure VoiceEnd;
+    procedure VoiceTick(Sender: TObject);
+    procedure VoiceHeard(const Wav: TBytes);
+    procedure VoiceSay(const Key, Said: string);
+    { Read Say aloud in chat Key: Speak, Read aloud, or a conversation. }
+    procedure SpeechSay(const Key, Say: string; ForVoice: Boolean);
+    { A turn ended: the conversation reads it, or the reply sound and
+      Read aloud do. }
+    procedure ChatTurnAudio(const Key, Reply, Err: string; Aborted: Boolean);
+    procedure SoundsTurnDone(const Text: string; Failed, Aborted: Boolean);
+    procedure SoundsCancel;
+    procedure ReplyAudioSet(const Mode: string);
+    procedure ReplyAudioBtnClick(Sender: TObject);
+    procedure OpenReplyAudio;
+    procedure ReplyAudioPickClick(Sender: TObject);
+    procedure PaintReplyAudio;
+    procedure ToggleLocalSpeak;
+    function CuWord: string;
+    function CuHint: string;
+    procedure CuBtnClick(Sender: TObject);
+    procedure OpenThisComputer;
+    procedure CuPickClick(Sender: TObject);
+    procedure CuSet(Use, Control: Boolean);
+    procedure CuApplySet(Use, Control: Boolean);
+    procedure CuConfirmYes(Sender: TObject);
+    procedure CuPaint;
+    procedure ApplyComputer;
+    procedure ComputerStopped(const Conv: string);
     { A chat with subagents it sent away: when they are done and it is open
       and idle, it carries on with their results. }
     procedure BgAwayCheck(const Key: string);
@@ -1804,6 +1892,9 @@ begin
   FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
   FChatTrays := TDictionary<string, THorzScrollBox>.Create;
   FChatBars := TDictionary<string, TLayout>.Create;
+  FChatVoiceRows := TDictionary<string, TChatVoiceRow>.Create;
+  FVoice := TVoiceTalk.Create;
+  FReplyAudio := ReplyAudioOff;
   { One clock for every turn in flight, as on the web: off until one starts,
     and off again once none is left (PaintChatStatuses). A tenth of a second
     rather than the web's whole one, because it also steps the dots -- see
@@ -1854,6 +1945,24 @@ begin
   FNotifyOn := FNotify.Supported;
   FSummonChord := DefaultSummonChord;
   LoadPrefs;
+  (* This computer: offered once the session is up (ApplyComputer), at the
+     level the switches were left at. Only where the strip and the screen
+     backend are (Windows). *)
+  if TClientComputer.Supported then
+  begin
+    FComputer := TClientComputer.Create('PasClaw Desktop');
+    FComputer.OnState :=
+      procedure(Text: string)
+      begin
+        FCuState := Text;
+        CuPaint;
+      end;
+    FComputer.OnStop :=
+      procedure(Conv: string)
+      begin
+        ComputerStopped(Conv);
+      end;
+  end;
 
   { One poll for every Run window. A child's output arrives when it arrives,
     and N timers would be N of the same question. Off until something runs. }
@@ -1954,6 +2063,11 @@ begin
   if FSummonNoteTimer <> nil then FSummonNoteTimer.Enabled := False;
 
   if FEventTimer <> nil then FEventTimer.Enabled := False;
+  if FVoiceTimer <> nil then FVoiceTimer.Enabled := False;
+  (* This computer is no longer offered: a batch the agent is part-way
+     through, or a wait, ends before its next step, and its strip and
+     keyboard hook go. Before the rest comes apart. *)
+  FreeAndNil(FComputer);
   if FRunTimer <> nil then FRunTimer.Enabled := False;
   if FChatClock <> nil then FChatClock.Enabled := False;
   if FScreenMarkTimer <> nil then FScreenMarkTimer.Enabled := False;
@@ -2009,6 +2123,11 @@ begin
   FreeAndNil(FChatBgBtns);
   SpeechStop;                { and its temporary file }
   DictStop(False);           { a recording is dropped, not sent }
+  FreeAndNil(FVoice);        { and the conversation's microphone }
+  SoundsCancel;
+  if FSoundsFile <> '' then
+    try TFile.Delete(FSoundsFile); except end;
+  FreeAndNil(FChatVoiceRows);
   FreeAndNil(FChatMicBtns);
   FreeAndNil(FChatSpeakBtns);
   FreeAndNil(FChatSpawns);
@@ -2165,6 +2284,23 @@ begin
   if AComponent = FMenuWin then
   begin
     FMenuWin := nil;
+    Exit;
+  end;
+
+  if AComponent = FAudioWin then
+  begin
+    FAudioWin := nil;
+    FAudioNote := nil;     { owned by the window, as its rows are }
+    FAudioRows[0] := nil; FAudioRows[1] := nil;
+    FAudioRows[2] := nil; FAudioRows[3] := nil;
+    Exit;
+  end;
+
+  if AComponent = FCuWin then
+  begin
+    FCuWin := nil;
+    FCuNote := nil;
+    FCuRows[0] := nil; FCuRows[1] := nil; FCuRows[2] := nil;
     Exit;
   end;
 
@@ -2325,6 +2461,11 @@ begin
       if FSpeechKey = Key then SpeechStop;
       { and a recording: dropped, its box is going away }
       if FDictKey = Key then DictStop(False);
+      { a voice conversation ends with the chat it was in, and a reply
+        sound on its way for a chat that is gone does not play }
+      if FChatVoiceRows <> nil then FChatVoiceRows.Remove(Key);
+      if (FVoice <> nil) and (FVoiceKey = Key) then VoiceEnd;
+      SoundsCancel;
       FChatMicBtns.Remove(Key);
       FChatSpeakBtns.Remove(Key);
       FChatSpawns.Remove(Key);
@@ -3330,6 +3471,17 @@ begin
   { What an agent may do on this screen without asking: click and type. }
   Item('Agent clicks and typing: ' + IfThenStr(FScreenAuto, 'allowed', 'ask first'),
        'screenauto', False);
+  { What a finished reply sounds like, in every chat: a chooser. }
+  Item('Reply audio: ' + ReplyAudioTitle(FReplyAudio), 'replyaudio', False);
+  { Reading aloud with a voice of this computer's own, where it has one. }
+  if Length(LocalVoiceEngines) > 0 then
+    Item('Read aloud with: ' + IfThenStr(FLocalSpeak, 'this computer''s voice',
+         'PasClaw''s voice'), 'localspeak', False);
+  { Whether the agent may see this computer's screen, or use it too. }
+  if FComputer <> nil then
+    Item('This computer: ' + CuWord, 'thiscomputer', False)
+  else
+    Item('This computer: Windows only', '', False);
   { the global hotkey and the tray (PasClaw.Client.Summon) }
   if SummonSupported then
   begin
@@ -3401,6 +3553,9 @@ begin
   else if Action = 'display' then OpenDisplayProperties
   else if Action = 'notify' then ToggleNotifications
   else if Action = 'screenauto' then ToggleScreenAuto
+  else if Action = 'replyaudio' then OpenReplyAudio
+  else if Action = 'localspeak' then ToggleLocalSpeak
+  else if Action = 'thiscomputer' then OpenThisComputer
   else if Action = 'hotkey' then SummonHotkeyClick
   else if Action = 'keeptray' then ToggleKeepInTray
   else if (Action = 'project') and (Arg <> '') then OpenChat(Arg)
@@ -4645,6 +4800,12 @@ begin
       FSavedGatewayToken := Ini.ReadString('gateway', 'token', '');
       FSummonChord := Ini.ReadString('summon', 'hotkey', FSummonChord);
       FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
+      { 'r2', Droid's older name, reads as Droid }
+      FReplyAudio := ReplyAudioMode(Ini.ReadString('voice', 'reply_audio', ReplyAudioOff));
+      FLocalSpeak := Ini.ReadBool('voice', 'local_speak', False);
+      FCuUse := Ini.ReadBool('computer', 'use', False);
+      FCuControl := FCuUse and Ini.ReadBool('computer', 'control', False);
+      FCuConfirmed := Ini.ReadBool('computer', 'control_confirmed', False);
     finally
       Ini.Free;
     end;
@@ -4667,6 +4828,11 @@ begin
       Ini.WriteString('ui', 'skin', FSavedSkin);
       Ini.WriteString('summon', 'hotkey', FSummonChord);
       Ini.WriteBool('summon', 'keep_in_tray', FKeepInTray);
+      Ini.WriteString('voice', 'reply_audio', FReplyAudio);
+      Ini.WriteBool('voice', 'local_speak', FLocalSpeak);
+      Ini.WriteBool('computer', 'use', FCuUse);
+      Ini.WriteBool('computer', 'control', FCuControl);
+      Ini.WriteBool('computer', 'control_confirmed', FCuConfirmed);
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -6251,6 +6417,9 @@ begin
 
   if Project = ShellChatKey then
     BuildShellPicker(W, Bar);
+  { Voice, Reply audio and This computer, under the box }
+  if ChatHasVoiceRow(Project) then
+    BuildVoiceRow(W, Bar, Project);
 
   Send := TButton.Create(W);
   Send.Parent := Bar;
@@ -8314,6 +8483,8 @@ begin
           already ended. Answer, error or Stop, they all end here. }
         PaintChatStatuses;
         FinishChatTurn(Project, Reply, Err);
+        { the reply sound, Read aloud, or the voice conversation's reading }
+        ChatTurnAudio(Project, Reply, Err, Run.Stop);
       finally
         Run.Free;
       end;
@@ -8347,6 +8518,7 @@ begin
   end;
   if FSpeechKey <> '' then SpeechBtnText(FSpeechKey, 'Speak');
   FSpeechKey := '';
+  FSpeechVoice := False;
 end;
 
 procedure TFormMain.SpeechPlay(const Key: string; Audio: TMemoryStream; const Mime: string);
@@ -8573,6 +8745,8 @@ var
 begin
   Key := (Sender as TButton).TagString;
   if FDictBusy then Exit;                    { the last one is still being read }
+  { one microphone, one job: dictating ends a voice conversation }
+  if FVoice.Active and (FDictKey = '') then VoiceEnd;
   if FDictKey = Key then begin DictStop(True); Exit; end;
   if FDictKey <> '' then DictStop(True);     { another chat was recording: finish it there }
   if FDictBusy then Exit;
@@ -8581,16 +8755,25 @@ end;
 
 procedure TFormMain.ChatSpeakClick(Sender: TObject);
 var
-  Key, Say, Mime, Err, Plain, LocalErr: string;
-  Setup, Local: Boolean;
+  Key, Say: string;
   L: TStringList;
-  I, Seq: Integer;
-  Mem: TMemoryStream;
-  Ok: Boolean;
+  I: Integer;
 begin
   Key := (Sender as TButton).TagString;
   { the chat being read (or fetched): the button is Stop }
-  if FSpeechKey = Key then begin SpeechStop; Exit; end;
+  if FSpeechKey = Key then
+  begin
+    { the conversation's own reading: stop it and listen again }
+    if FSpeechVoice and FVoice.Active then
+    begin
+      FVoice.StopReading;
+      SpeechStop;
+      PaintVoiceRows;
+      Exit;
+    end;
+    SpeechStop;
+    Exit;
+  end;
   SpeechStop;
   if FClosing then Exit;
   Say := '';
@@ -8602,8 +8785,30 @@ begin
         Break;
       end;
   if Trim(Say) = '' then Exit;
+  SpeechSay(Key, Say, False);
+end;
+
+(* Read Say aloud in chat Key. Three callers, one reading at a time: the
+   Speak button (the whole last reply), Read aloud (what a finished reply
+   said last) and a voice conversation (ForVoice: the same, after which it
+   listens again). Through the gateway's POST /v1/tts, or -- "Read aloud
+   with: this computer's voice" in the Menu -- with a voice of this
+   computer's own (PasClaw.Client.Voice's LocalSpeak), which sends nothing
+   anywhere. *)
+procedure TFormMain.SpeechSay(const Key, Say: string; ForVoice: Boolean);
+var
+  Mime, Err, Plain, LocalErr: string;
+  Setup, Local, Here, Ok: Boolean;
+  Seq, VSeq: Integer;
+  Mem: TMemoryStream;
+begin
+  SpeechStop;
+  if FClosing or (Trim(Say) = '') then Exit;
   FSpeechKey := Key;
+  FSpeechVoice := ForVoice;
   Seq := FSpeechSeq;
+  VSeq := FVoice.Seq;
+  Here := FLocalSpeak and (Length(LocalVoiceEngines) > 0);
   SpeechBtnText(Key, '...');
   Mem := TMemoryStream.Create;
   Ok := False;
@@ -8612,6 +8817,19 @@ begin
   Async('speak',
     procedure
     begin
+      if Here then
+      begin
+        { made here, on this thread; the gateway is not asked }
+        Ok := LocalSpeak(LocalEngineWindows, VoiceSpeakable(Say, 4000), '', Mem, LocalErr);
+        if Ok then
+        begin
+          Mime := 'audio/wav';
+          Mem.Position := 0;
+        end
+        else
+          Err := 'this computer could not read it aloud: ' + LocalErr;
+        Exit;
+      end;
       Ok := FClient.Speak(Say, '', Mem, Mime, Err, Plain, Setup);
       (* PasClaw has no voice engine: on Windows this computer has voices
          of its own, so the reply is read with those (the gateway sent it
@@ -8632,6 +8850,13 @@ begin
     begin
       try
         if Seq <> FSpeechSeq then Exit;       { stopped, or another chat asked }
+        { the conversation ended, or its reading was stopped, meanwhile }
+        if ForVoice and ((VSeq <> FVoice.Seq) or not FVoice.Active or
+           (FVoice.Phase <> VoicePhaseSpeak)) then
+        begin
+          SpeechStop;
+          Exit;
+        end;
         if Ok and Local and not FSpeechLocalNoted then
         begin
           FSpeechLocalNoted := True;
@@ -8643,20 +8868,808 @@ begin
         try
           SpeechPlay(Key, Mem, Mime);
         except
-          on E: Exception do begin Ok := False; Err := E.Message; end;
+          on E: Exception do
+          begin
+            Ok := False;
+            Err := 'this computer could not play the audio: ' + E.Message;
+          end;
         end;
         if not Ok then
         begin
           SpeechStop;
-          AppendTurn(Key, 'toolerr', 'Could not read that aloud: ' + Err);
+          { never silent without saying why }
+          if ForVoice then
+          begin
+            AppendTurn(Key, 'toolerr', 'The reply was not read aloud: ' + Err);
+            FVoice.SetPhase(VoicePhaseListen);
+            PaintVoiceRows;
+          end
+          else
+            AppendTurn(Key, 'toolerr', 'Could not read that aloud: ' + Err);
           RenderTranscript(Key);
           { nothing to read with: straight to where a voice is set up }
-          if Setup then OpenVoiceSetup;
+          if Setup and not ForVoice then OpenVoiceSetup;
         end;
       finally
         Mem.Free;
       end;
     end);
+end;
+
+{ ------------------------------------- voice, reply audio, this computer -- }
+
+const
+  { the voice row: a lamp, three buttons, and the phase in words }
+  VoiceRowHeight = 26;
+  VoiceRowGap = 4;
+  VoiceLampSlot = 18;
+  VoiceNoteMin = 90;
+  VoiceBtnWide = 118;   VoiceBtnSlim = 82;
+  AudioBtnWide = 168;   AudioBtnSlim = 126;
+  CuBtnWide = 152;      CuBtnSlim = 100;
+  { the lamp's colours: none, listening or speaking, hearing, busy }
+  LampOff = $FF8A8A8A;
+  LampAccent = $FF2F6FDE;
+  LampOk = $FF2E9E4F;
+  LampWarn = $FFE0A020;
+
+(* Which chats get the row: the ones whose Send is a turn with a reply to
+   hear. Research answers with a page, an agent answers on its own turn,
+   and Ask PasClaw runs what is typed with no model call as often as not
+   (its composer has a row of its own already). Reply audio still sounds
+   for those that run a turn; its switch is in the Menu too. *)
+function TFormMain.ChatHasVoiceRow(const Key: string): Boolean;
+begin
+  Result := (Key <> ResearchChatKey) and (Key <> ShellChatKey) and
+    (Copy(Key, 1, Length(AgentChatPrefix)) <> AgentChatPrefix);
+end;
+
+procedure TFormMain.BuildVoiceRow(W: TRetroWindow; Bar: TLayout; const Key: string);
+var
+  R: TChatVoiceRow;
+
+  function RowButton(X: Single; AOnClick: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(W);
+    Result.Parent := R.Row;
+    Result.Position.X := X;
+    Result.Align := TAlignLayout.Left;
+    Result.Margins.Right := VoiceRowGap;
+    Result.ShowHint := True;
+    Result.TagString := Key;
+    Result.OnClick := AOnClick;
+  end;
+
+begin
+  Bar.Height := Bar.Height + VoiceRowHeight + 4;
+  R := TChatVoiceRow.Create(W);
+  R.Row := TLayout.Create(W);
+  R.Row.Parent := Bar;
+  R.Row.Align := TAlignLayout.Bottom;
+  R.Row.Height := VoiceRowHeight;
+  R.Row.Margins.Top := 4;
+  R.Row.TagString := Key;
+
+  (* The phase as a lamp, the way a tape deck shows it is recording: grey
+     off, blue while it listens or speaks, green while it hears you, amber
+     while it writes that down or waits for the reply. A colour of its own
+     rather than a tinted button: the 27 styles each paint their buttons
+     their own way, and a tint that reads on one is invisible on another. *)
+  R.Lamp := TCircle.Create(W);
+  R.Lamp.Parent := R.Row;
+  R.Lamp.Position.X := 0;
+  R.Lamp.Align := TAlignLayout.Left;
+  R.Lamp.Width := VoiceLampSlot - 8;
+  R.Lamp.Margins.Rect := TRectF.Create(3, 8, 5, 8);
+  R.Lamp.Stroke.Color := $FF303030;
+  R.Lamp.Fill.Color := LampOff;
+  R.Lamp.HitTest := False;
+
+  R.VoiceBtn := RowButton(20, VoiceBtnClick);
+  R.AudioBtn := RowButton(200, ReplyAudioBtnClick);
+  R.CuBtn := RowButton(400, CuBtnClick);
+
+  R.Note := TLabel.Create(W);
+  R.Note.Parent := R.Row;
+  R.Note.Align := TAlignLayout.Client;
+  R.Note.Margins.Left := 4;
+  R.Note.WordWrap := False;
+  R.Note.TextSettings.Trimming := TTextTrimming.Character;
+
+  FChatVoiceRows.AddOrSetValue(Key, R);
+  R.Row.OnResize := VoiceRowResized;
+  PaintVoiceRow(Key);
+end;
+
+procedure TFormMain.VoiceRowResized(Sender: TObject);
+begin
+  if FClosing or not (Sender is TFmxObject) then Exit;
+  PaintVoiceRow(TFmxObject(Sender).TagString);
+end;
+
+function FirstWord(const S: string): string;
+var
+  I: Integer;
+begin
+  I := Pos(' ', S);
+  if I > 0 then Result := Copy(S, 1, I - 1) else Result := S;
+end;
+
+(* One chat's row. Everything it says comes from PasClaw.Client.Voice --
+   the phase's name and hint, the mode's name and hint, which captions
+   give way when the window is narrow -- so Studio's composer and this
+   row cannot come to say different things. *)
+procedure TFormMain.PaintVoiceRow(const Key: string);
+var
+  R: TChatVoiceRow;
+  Cap, Tip: string;
+  Mine: Boolean;
+  Fit: TVoiceRowFit;
+begin
+  if (FChatVoiceRows = nil) or (FVoice = nil) then Exit;
+  if not FChatVoiceRows.TryGetValue(Key, R) then Exit;
+  Mine := FVoice.Active and (FVoiceKey = Key);
+  VoicePhaseText(Mine, FVoice.Phase, Cap, Tip);
+  if FVoice.Active and not Mine then
+    Tip := 'Voice conversation: one is running in another chat. Press to ' +
+      'move it here.';
+  { each button carries its gap on the right, the last one too }
+  Fit := VoiceRowFit(Round(R.Row.Width) - VoiceLampSlot - VoiceRowGap - 2,
+    VoiceRowGap, VoiceNoteMin,
+    [VoiceBtnWide, AudioBtnWide, CuBtnWide], [VoiceBtnSlim, AudioBtnSlim, CuBtnSlim]);
+
+  if Fit.Slim[0] then R.VoiceBtn.Text := FirstWord(Cap)
+  else R.VoiceBtn.Text := Cap;
+  R.VoiceBtn.Width := Fit.Width[0];
+  R.AudioBtn.Width := Fit.Width[1];
+  R.CuBtn.Width := Fit.Width[2];
+  R.VoiceBtn.Hint := Tip;
+  case VoicePhaseTint(Mine, FVoice.Phase) of
+    vtAccent: R.Lamp.Fill.Color := LampAccent;
+    vtOk:     R.Lamp.Fill.Color := LampOk;
+    vtWarn:   R.Lamp.Fill.Color := LampWarn;
+  else
+    R.Lamp.Fill.Color := LampOff;
+  end;
+
+  if Fit.Slim[1] then R.AudioBtn.Text := 'Audio: ' + ReplyAudioTitle(FReplyAudio)
+  else R.AudioBtn.Text := 'Reply audio: ' + ReplyAudioTitle(FReplyAudio);
+  R.AudioBtn.Hint := ReplyAudioHint(FReplyAudio) + ' Press to choose.';
+
+  if Fit.Slim[2] then R.CuBtn.Text := 'Screen: ' + CuWord
+  else R.CuBtn.Text := 'This computer: ' + CuWord;
+  R.CuBtn.Hint := CuHint;
+  R.CuBtn.Enabled := FComputer <> nil;
+
+  { the phase in words, where there is room for them }
+  R.Note.Visible := Fit.HintRoom > 0;
+  if Mine then R.Note.Text := Tip else R.Note.Text := '';
+end;
+
+procedure TFormMain.PaintVoiceRows;
+var
+  Key: string;
+begin
+  if FChatVoiceRows = nil then Exit;
+  for Key in FChatVoiceRows.Keys.ToArray do PaintVoiceRow(Key);
+end;
+
+{ ---- the voice conversation ---- }
+
+procedure TFormMain.VoiceBtnClick(Sender: TObject);
+var
+  Key: string;
+begin
+  Key := (Sender as TButton).TagString;
+  { one runs in another chat: it moves here }
+  if FVoice.Active and (FVoiceKey <> Key) then
+  begin
+    VoiceEnd;
+    VoiceStart(Key);
+    Exit;
+  end;
+  case FVoice.Press of
+    vpStart:
+      VoiceStart(Key);
+    vpStopReading:
+      begin
+        { while it reads: stop reading and listen }
+        FVoice.StopReading;
+        SpeechStop;
+        PaintVoiceRows;
+      end;
+  else
+    VoiceEnd;
+  end;
+end;
+
+procedure TFormMain.VoiceStart(const Key: string);
+var
+  Err: string;
+begin
+  if FClosing or FVoice.Active then Exit;
+  { a dictation still recording is written down into its box first }
+  if FDictKey <> '' then DictStop(True);
+  (* VoiceTestWav: a WAV played as the microphone, again and again -- how
+     a conversation is tried where there is no microphone (under Wine). *)
+  if not FVoice.Start(VoiceTestWav, Err) then
+  begin
+    AppendTurn(Key, 'toolerr', 'The microphone could not be used: ' + Err);
+    RenderTranscript(Key);
+    Exit;
+  end;
+  FVoiceKey := Key;
+  { nothing else sounds during a conversation: it reads the replies itself,
+    and a tone while it listens would be heard by the microphone }
+  SoundsCancel;
+  if FSpeechKey <> '' then SpeechStop;
+  if FVoiceTimer = nil then
+  begin
+    FVoiceTimer := TTimer.Create(Self);
+    FVoiceTimer.Interval := VoiceBlockMs;
+    FVoiceTimer.OnTimer := VoiceTick;
+  end;
+  FVoiceTimer.Enabled := True;
+  PaintVoiceRows;
+end;
+
+procedure TFormMain.VoiceEnd;
+begin
+  if FVoice = nil then Exit;
+  if FVoiceTimer <> nil then FVoiceTimer.Enabled := False;
+  FVoice.Stop;
+  { a reply being read for the conversation stops with it }
+  if FSpeechVoice and (FSpeechKey <> '') then SpeechStop;
+  FVoiceKey := '';
+  if not FClosing then PaintVoiceRows;
+end;
+
+procedure TFormMain.VoiceTick(Sender: TObject);
+var
+  Wav: TBytes;
+begin
+  if FClosing or (FVoice = nil) or not FVoice.Active then Exit;
+  case FVoice.Tick(FSpeechVoice and (FSpeechKey <> ''), Wav) of
+    vtkPhase: PaintVoiceRows;
+    vtkHeard:
+      begin
+        PaintVoiceRows;
+        VoiceHeard(Wav);
+      end;
+  end;
+end;
+
+procedure TFormMain.VoiceHeard(const Wav: TBytes);
+{ one message, said: written down, then sent in the chat it was said in }
+var
+  Key, Words, Err: string;
+  Seq: Integer;
+  Mem: TMemoryStream;
+  Ok, Setup: Boolean;
+  SttReady, SttBusy: Boolean;
+  SttNote, SugName, SugTitle: string;
+  SugMB: Integer;
+begin
+  Key := FVoiceKey;
+  Seq := FVoice.Seq;
+  SugName := ''; SugTitle := ''; SugMB := 0;
+  Ok := False;
+  Setup := False;
+  Mem := TMemoryStream.Create;
+  if Length(Wav) > 0 then Mem.WriteBuffer(Wav[0], Length(Wav));
+  Async('voice',
+    procedure
+    begin
+      Ok := FClient.Transcribe(Mem, 'audio/wav', '', Words, Err, Setup);
+      { nothing listens: what the gateway would download to change that }
+      if (not Ok) and Setup then
+        FClient.SpeechListenState(SttReady, SttBusy, SttNote, SugName, SugTitle, SugMB);
+    end,
+    procedure
+    var
+      Input: TMemo;
+      Send: TButton;
+    begin
+      try
+        if Seq <> FVoice.Seq then Exit;       { ended or restarted meanwhile }
+        case VoiceHeardNext(not Ok, FVoice.Active, Words,
+               not FChatWins.ContainsKey(Key), FChatRuns.ContainsKey(Key)) of
+          vhEnd:
+            begin
+              VoiceEnd;
+              AppendTurn(Key, 'toolerr', 'Voice conversation ended: ' + Err);
+              RenderTranscript(Key);
+              if Setup then
+              begin
+                if SugName <> '' then OfferSpeechModel(Key, SugName, SugTitle, SugMB)
+                else OpenVoiceSetup;
+              end;
+            end;
+          vhListen, vhNotSent:
+            begin
+              FVoice.SetPhase(VoicePhaseListen);
+              PaintVoiceRows;
+            end;
+          vhWait:
+            begin
+              { said while a reply is still coming: wait for it rather
+                than talk over it }
+              FVoice.SetPhase(VoicePhaseThink);
+              PaintVoiceRows;
+            end;
+          vhSend:
+            if FChatInputs.TryGetValue(Key, Input) and
+               FChatSendBtns.TryGetValue(Key, Send) then
+            begin
+              Input.Text := Words;
+              FVoice.SetPhase(VoicePhaseThink);
+              SendChat(Send);
+              { Send did not start a turn (a file still uploading): there
+                is no reply to wait for }
+              if not FChatRuns.ContainsKey(Key) then
+                FVoice.SetPhase(VoicePhaseListen);
+              PaintVoiceRows;
+            end;
+        end;
+      finally
+        Mem.Free;
+      end;
+    end);
+end;
+
+procedure TFormMain.VoiceSay(const Key, Said: string);
+{ the finished reply, read aloud; then it listens again (VoiceTick) }
+begin
+  FVoice.SetPhase(VoicePhaseSpeak);
+  PaintVoiceRows;
+  SpeechSay(Key, Said, True);
+end;
+
+{ ---- a finished turn: the conversation, the reply sound, Read aloud ---- }
+
+procedure TFormMain.ChatTurnAudio(const Key, Reply, Err: string; Aborted: Boolean);
+var
+  Failed: Boolean;
+  Text_, Said: string;
+  Blocks: TUIBlocks;
+begin
+  if FClosing or (FVoice = nil) then Exit;
+  Failed := (Reply = '') and (Err <> '');
+  { what the transcript shows: a ui block became a window, not words }
+  ParseUIBlocks(Reply, Text_, Blocks);
+  if Trim(Text_) = '' then Text_ := Reply;
+  { a voice conversation reads its own replies, and nothing else sounds }
+  if FVoice.Active then
+  begin
+    if (Key = FVoiceKey) and (FVoice.Phase = VoicePhaseThink) then
+    begin
+      Said := VoiceTalkSays(FVoice.Phase, Text_, Failed, Aborted,
+        not FChatWins.ContainsKey(Key));
+      if Said <> '' then
+        VoiceSay(Key, Said)
+      else
+      begin
+        FVoice.SetPhase(VoicePhaseListen);
+        PaintVoiceRows;
+      end;
+    end;
+    Exit;
+  end;
+  { only a turn of a chat still open }
+  if not FChatWins.ContainsKey(Key) then Exit;
+  SoundsTurnDone(Text_, Failed, Aborted);
+  if not VoiceTurnReads(FReplyAudio, Failed, Aborted, FChatRuns.ContainsKey(Key), False) then
+    Exit;
+  Said := VoiceLastSaid(Text_);
+  if Said <> '' then SpeechSay(Key, Said, False);
+end;
+
+procedure TFormMain.SoundsCancel;
+begin
+  Inc(FSoundsEpoch);
+  Inc(FSoundsSeq);
+  if FSoundsPlayer <> nil then
+  try
+    FSoundsPlayer.Stop;
+  except
+    { a player that will not stop is no reason to fail the click }
+  end;
+end;
+
+(* The reply sound: which one is the gateway's to say (POST
+   /v1/sounds/classify), whether its event is switched on is the gateway's
+   setting (GET /v1/sounds, read at most every half minute), and the sound
+   itself is GET /v1/sounds/<kind>. All three on one worker; back on this
+   thread it plays only if it is still wanted (VoiceSoundMayPlay): the
+   mode has not changed, no conversation began, no newer sound was asked
+   for, no chat closed. *)
+procedure TFormMain.SoundsTurnDone(const Text: string; Failed, Aborted: Boolean);
+var
+  Kind, Mode, Say, Style, Path: string;
+  Epoch, Seq, Volume, Status: Integer;
+  OnReply, OnAsk, OnFailed, Loaded, Older, Ok, Fresh: Boolean;
+  Mem: TMemoryStream;
+begin
+  if not VoiceTurnSound(FReplyAudio, Failed, Aborted, False, FVoice.Active, Kind) then
+    Exit;
+  Mode := FReplyAudio;
+  Epoch := FSoundsEpoch;
+  Inc(FSoundsSeq);
+  Seq := FSoundsSeq;
+  Loaded := FSndLoaded and (SecondsBetween(Now, FSndAt) < 30);
+  Volume := FSndVolume;
+  OnReply := FSndOnReply;
+  OnAsk := FSndOnAsk;
+  OnFailed := FSndOnFailed;
+  Older := FSndOlder;
+  Fresh := False;
+  Ok := False;
+  Say := '';
+  Mem := TMemoryStream.Create;
+  Async('sound',
+    procedure
+    var
+      K: string;
+    begin
+      if not Loaded then
+        Fresh := FClient.SoundsSettings(Style, Volume, OnReply, OnAsk, OnFailed);
+      if FClient.SoundsClassify(Text, Failed, False, K, Say) then Kind := K;
+      if not VoiceSoundsEventOn(VoiceSoundsEvent(Kind, Failed, False),
+               OnReply, OnAsk, OnFailed) then Exit;
+      Path := VoiceSoundsPath(Kind, Mode, Say, Older);
+      Ok := FClient.Sound(Path, Mem, Status);
+      { a gateway from before Droid was called that: ask by its older name }
+      if (not Ok) and VoiceSoundsRetryOlder(Mode, Status, Older) then
+      begin
+        Older := True;
+        Mem.Clear;
+        Ok := FClient.Sound(VoiceSoundsPath(Kind, Mode, Say, True), Mem, Status);
+      end;
+    end,
+    procedure
+    begin
+      try
+        if Fresh then
+        begin
+          FSndLoaded := True;
+          FSndAt := Now;
+          FSndVolume := Volume;
+          FSndOnReply := OnReply;
+          FSndOnAsk := OnAsk;
+          FSndOnFailed := OnFailed;
+        end;
+        if Older then FSndOlder := True;
+        if not Ok or (Mem.Size <= 44) then Exit;
+        if not VoiceSoundMayPlay(IfThenStr(ReplyAudioIsSound(FReplyAudio), FReplyAudio, ''),
+             FVoice.Active, Seq, FSoundsSeq, Epoch, FSoundsEpoch) then Exit;
+        try
+          if FSoundsPlayer = nil then
+            FSoundsPlayer := TMediaPlayer.Create(Self)
+          else
+          begin
+            FSoundsPlayer.Stop;
+            FSoundsPlayer.Clear;
+          end;
+          if FSoundsFile <> '' then
+            try TFile.Delete(FSoundsFile); except end;
+          FSoundsFile := TIOPath.Combine(TIOPath.GetTempPath,
+            Format('pasclaw-desktop-sound-%d-%d.wav', [Int64(TThread.GetTickCount), Seq]));
+          Mem.SaveToFile(FSoundsFile);
+          FSoundsPlayer.FileName := FSoundsFile;
+          if Loaded or Fresh then FSoundsPlayer.Volume := Volume / 100;
+          FSoundsPlayer.Play;
+        except
+          { a sound that will not play is not worth a message }
+        end;
+      finally
+        Mem.Free;
+      end;
+    end);
+end;
+
+{ ---- Reply audio: Off, Tones, Droid or Read aloud ---- }
+
+procedure TFormMain.ReplyAudioSet(const Mode: string);
+var
+  Leave: TReplyAudioLeave;
+  Was: string;
+begin
+  Was := FReplyAudio;
+  FReplyAudio := ReplyAudioMode(Mode);
+  if FReplyAudio = Was then Exit;
+  SavePrefs;
+  Leave := ReplyAudioLeaving(Was, FReplyAudio);
+  { leaving Read aloud: a reply being read stops (not a conversation's) }
+  if Leave.StopReading and (FSpeechKey <> '') and not FSpeechVoice then SpeechStop;
+  { leaving a sound mode: one on its way or playing does not sound }
+  if Leave.CancelSounds then SoundsCancel;
+  PaintReplyAudio;
+  PaintVoiceRows;
+  Say('Reply audio: ' + ReplyAudioTitle(FReplyAudio) + '.');
+end;
+
+procedure TFormMain.ReplyAudioBtnClick(Sender: TObject);
+begin
+  OpenReplyAudio;
+end;
+
+(* The chooser: four rows, the one in force marked, and under them what it
+   does. A small window of this desktop rather than a native popup menu,
+   for the reason the Menu is one: it is skinned by the style in use. It
+   stays open, as a settings panel does, and says the mode's meaning. *)
+procedure TFormMain.OpenReplyAudio;
+const
+  Modes: array[0..3] of string = (ReplyAudioOff, ReplyAudioTones,
+    ReplyAudioDroid, ReplyAudioRead);
+var
+  W: TRetroWindow;
+  I: Integer;
+  B: TButton;
+begin
+  if FAudioWin <> nil then
+  begin
+    FAudioWin.Restore;
+    PaintReplyAudio;
+    Exit;
+  end;
+  W := TrackWindow(FDesktop.CreateWindow('Reply audio', 330, 252));
+  W.ShowMax := False;
+  W.ShowMin := False;
+  W.Sizeable := False;
+  FAudioWin := W;
+  for I := High(Modes) downto 0 do
+  begin
+    B := TButton.Create(W);
+    B.Parent := W.Client;
+    B.Align := TAlignLayout.MostTop;
+    B.Height := 28;
+    B.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+    B.StyledSettings := B.StyledSettings - [TStyledSetting.Other];
+    B.TextSettings.HorzAlign := TTextAlign.Leading;
+    B.TagString := Modes[I];
+    B.Hint := ReplyAudioHint(Modes[I]);
+    B.ShowHint := True;
+    B.OnClick := ReplyAudioPickClick;
+    FAudioRows[I] := B;
+  end;
+  { MostTop stacks by position: put them in order, Off first }
+  for I := 0 to High(Modes) do FAudioRows[I].Position.Y := I * 32;
+  FAudioNote := TLabel.Create(W);
+  FAudioNote.Parent := W.Client;
+  FAudioNote.Align := TAlignLayout.Client;
+  FAudioNote.Margins.Rect := TRectF.Create(10, 8, 10, 6);
+  FAudioNote.WordWrap := True;
+  FAudioNote.TextSettings.VertAlign := TTextAlign.Leading;
+  PaintReplyAudio;
+end;
+
+procedure TFormMain.PaintReplyAudio;
+var
+  I: Integer;
+  Note: string;
+begin
+  if FAudioWin = nil then Exit;
+  for I := 0 to High(FAudioRows) do
+    if FAudioRows[I] <> nil then
+      FAudioRows[I].Text := IfThenStr(FAudioRows[I].TagString = FReplyAudio, '(*) ', '( ) ') +
+        ReplyAudioTitle(FAudioRows[I].TagString);
+  if FAudioNote = nil then Exit;
+  Note := ReplyAudioHint(FReplyAudio);
+  if ReplyAudioIsSound(FReplyAudio) then
+    Note := Note + ' Volume and which events sound are PasClaw''s "sounds" setting.';
+  Note := Note + ' Nothing sounds during a voice conversation: it reads the ' +
+    'replies itself.';
+  FAudioNote.Text := Note;
+end;
+
+procedure TFormMain.ReplyAudioPickClick(Sender: TObject);
+begin
+  ReplyAudioSet((Sender as TButton).TagString);
+end;
+
+procedure TFormMain.ToggleLocalSpeak;
+begin
+  FLocalSpeak := not FLocalSpeak;
+  SavePrefs;
+  if FLocalSpeak then
+    Say('Replies are read aloud with this computer''s own voice; nothing is sent to be spoken.')
+  else
+    Say('Replies are read aloud with the voice set up in PasClaw.');
+end;
+
+{ ---- This computer ---- }
+
+function TFormMain.CuWord: string;
+begin
+  if FCuUse and FCuControl then Result := 'Use'
+  else if FCuUse then Result := 'Look'
+  else Result := 'Off';
+end;
+
+function TFormMain.CuHint: string;
+begin
+  if FComputer = nil then
+    Result := 'Computer use: not supported on this operating system yet (Windows only).'
+  else if FCuUse and FCuControl then
+    Result := 'Computer use: using mouse and keyboard. The agent can see this ' +
+      'computer''s screen and click and type on it, asking before each action.'
+  else if FCuUse then
+    Result := 'Computer use: looking. The agent can take screenshots of this ' +
+      'computer''s screen; they go to the model provider.'
+  else
+    Result := 'Computer use: off. Let the agent see this computer''s screen, ' +
+      'or also use its mouse and keyboard.';
+end;
+
+procedure TFormMain.CuBtnClick(Sender: TObject);
+begin
+  OpenThisComputer;
+end;
+
+(* The panel: Off, See the screen, See and use mouse and keyboard -- the
+   three Studio has -- and under them the connection's state and what
+   keeps it safe. Opened from a chat's row and from the Menu. *)
+procedure TFormMain.OpenThisComputer;
+const
+  Tags: array[0..2] of string = ('off', 'look', 'control');
+  Hints: array[0..2] of string = (
+    'The agent cannot see or use this computer.',
+    'The agent can take screenshots of this computer''s screen and read its windows.',
+    'The agent can also move the pointer, click, type and press keys here, asking first.');
+var
+  W: TRetroWindow;
+  I: Integer;
+  B: TButton;
+begin
+  if FComputer = nil then
+  begin
+    Say(CuHint);
+    Exit;
+  end;
+  if FCuWin <> nil then
+  begin
+    FCuWin.Restore;
+    CuPaint;
+    Exit;
+  end;
+  W := TrackWindow(FDesktop.CreateWindow('This computer', 400, 256));
+  W.ShowMax := False;
+  W.ShowMin := False;
+  W.Sizeable := False;
+  FCuWin := W;
+  for I := 0 to High(Tags) do
+  begin
+    B := TButton.Create(W);
+    B.Parent := W.Client;
+    B.Align := TAlignLayout.MostTop;
+    B.Height := 28;
+    B.Margins.Rect := TRectF.Create(8, 4, 8, 0);
+    B.StyledSettings := B.StyledSettings - [TStyledSetting.Other];
+    B.TextSettings.HorzAlign := TTextAlign.Leading;
+    B.TagString := Tags[I];
+    B.Hint := Hints[I];
+    B.ShowHint := True;
+    B.OnClick := CuPickClick;
+    FCuRows[I] := B;
+  end;
+  for I := 0 to High(Tags) do FCuRows[I].Position.Y := I * 32;
+  FCuNote := TLabel.Create(W);
+  FCuNote.Parent := W.Client;
+  FCuNote.Align := TAlignLayout.Client;
+  FCuNote.Margins.Rect := TRectF.Create(10, 8, 10, 6);
+  FCuNote.WordWrap := True;
+  FCuNote.TextSettings.VertAlign := TTextAlign.Leading;
+  CuPaint;
+end;
+
+procedure TFormMain.CuPaint;
+const
+  Names: array[0..2] of string = ('Off', 'See the screen',
+    'See and use mouse and keyboard');
+var
+  I, Cur: Integer;
+  Note: string;
+begin
+  if FClosing then Exit;
+  PaintVoiceRows;
+  if FCuWin = nil then Exit;
+  if FCuUse and FCuControl then Cur := 2
+  else if FCuUse then Cur := 1
+  else Cur := 0;
+  for I := 0 to High(FCuRows) do
+    if FCuRows[I] <> nil then
+      FCuRows[I].Text := IfThenStr(I = Cur, '(*) ', '( ) ') + Names[I];
+  if FCuNote = nil then Exit;
+  if not FCuUse then
+    Note := 'Off: the agent''s screen tools do not reach this computer.'
+  else if not FSessionStarted then
+    Note := 'It is offered once PasClaw Desktop is connected.'
+  else if FCuState <> '' then
+    Note := FCuState
+  else
+    Note := 'Connecting...';
+  Note := Note + sLineBreak + sLineBreak +
+    'While the agent works, a red strip at the bottom of the screen says so, ' +
+    'and asks before each action: Allow once, Allow for this chat, or Deny. ';
+  Note := Note + 'Move the mouse to pause it; press Esc twice to stop it. ' +
+    'Screenshots go to the model provider.';
+  FCuNote.Text := Note;
+end;
+
+procedure TFormMain.CuPickClick(Sender: TObject);
+var
+  Mode: string;
+begin
+  Mode := (Sender as TButton).TagString;
+  CuSet(Mode <> 'off', Mode = 'control');
+end;
+
+(* The switch, from the panel. The first time mouse and keyboard is turned
+   on here, it asks, naming the risk -- Studio's question -- and nothing
+   changes until the answer is Yes. *)
+procedure TFormMain.CuSet(Use, Control: Boolean);
+begin
+  Control := Use and Control;
+  if (Use = FCuUse) and (Control = FCuControl) then Exit;
+  if Control and not FCuConfirmed then
+  begin
+    Confirm('This computer',
+      'Let the agent click and type on this computer? It can change or ' +
+      'send anything you could; it asks before each action.', CuConfirmYes);
+    Exit;
+  end;
+  CuApplySet(Use, Control);
+end;
+
+procedure TFormMain.CuConfirmYes(Sender: TObject);
+begin
+  FCuConfirmed := True;
+  CuApplySet(True, True);
+end;
+
+procedure TFormMain.CuApplySet(Use, Control: Boolean);
+begin
+  FCuUse := Use;
+  FCuControl := Use and Control;
+  SavePrefs;
+  { applied at once: the gateway's screen_* tools come and go, and a batch
+    or a wait the agent is in the middle of ends before its next step }
+  if not FCuUse then FCuState := '';
+  ApplyComputer;
+  CuPaint;
+  if FCuUse and FCuControl then
+    Say('This computer: the agent can see it and use its mouse and keyboard, asking first.')
+  else if FCuUse then
+    Say('This computer: the agent can see its screen.')
+  else
+    Say('This computer: off.');
+end;
+
+procedure TFormMain.ApplyComputer;
+begin
+  if (FComputer = nil) or FClosing or not FSessionStarted then Exit;
+  FComputer.Apply(FClient.BaseURL, FClient.Token, FCuUse, FCuControl);
+end;
+
+(* Esc pressed twice while the strip shows. The computer already refuses
+   the rest of that turn; the chat it belongs to, if it is one of this
+   desktop's, is stopped too, the way its own Stop would. *)
+procedure TFormMain.ComputerStopped(const Conv: string);
+var
+  Key, Session: string;
+  Run: TObject;
+begin
+  if FClosing then Exit;
+  if Conv <> '' then
+    for Key in FChatSessions.Keys.ToArray do
+      if FChatSessions.TryGetValue(Key, Session) and (Session = Conv) and
+         FChatRuns.TryGetValue(Key, Run) then
+      begin
+        TChatRun(Run).Stop := True;
+        UpdateChatButton(Key);
+        PaintChatStatus(Key);
+      end;
+  Say('Stopped: PasClaw will not use this computer for the rest of that turn.');
 end;
 
 procedure TFormMain.ChatBgClick(Sender: TObject);
@@ -10919,6 +11932,8 @@ begin
       ApplyProjects;
       PaintPager;
       StartEventWatch;
+      { this computer, if its switch was left on }
+      ApplyComputer;
       { Events say when the queue changes; the timer is the backstop for
         one missed while the feed reconnected. }
       LoadNeedsYou;

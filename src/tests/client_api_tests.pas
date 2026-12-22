@@ -478,6 +478,9 @@ var
   VoiceMem: TMemoryStream;
   VoiceMime, VoiceErr, VoiceText, VoicePlain: string;
   VoiceSetup: Boolean;
+  SndStyle, SndKind, SndSay: string;
+  SndVolume, SndStatus: Integer;
+  SndReply, SndAsk, SndFailed: Boolean;
   VoiceWav: AnsiString;
   SetupDone, SetupUsable: Boolean;
   Origin, TokenBase: string;
@@ -1075,6 +1078,42 @@ begin
       finally
         VoiceMem.Free;
       end;
+    end;
+    (* reply sounds: the setting, which sound a reply is, and the sound
+       itself, by whichever name this gateway has for the Droid style *)
+    VoiceMem := TMemoryStream.Create;
+    try
+      ExpectTrue(C.SoundsSettings(SndStyle, SndVolume, SndReply, SndAsk, SndFailed),
+                 'the sounds setting reads');
+      ExpectTrue(((SndStyle = 'tones') or (SndStyle = 'r2') or (SndStyle = 'droid')) and
+                 SndReply and SndAsk and SndFailed,
+                 'a fresh gateway: a style, every event on: ' + SndStyle);
+      ExpectTrue(SndVolume = 60, 'and the gateway''s own volume, got ' + IntToStr(SndVolume));
+      ExpectTrue(C.SoundsClassify('The build failed with an error.', True, False, SndKind, SndSay) and
+                 (SndKind = 'error'), 'a failed turn classifies as error: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('All done.', True, False, SndKind, SndSay) and (SndKind = 'error'),
+                 'it is the failure that makes it one, not the words: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('All done.', False, False, SndKind, SndSay) and (SndKind <> '') and
+                 (SndKind <> 'error'), 'the same words from a turn that did not fail: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('Yes, it is.', False, False, SndKind, SndSay) and (SndKind = 'yes'),
+                 'the words are sent: a yes is a yes: ' + SndKind);
+      ExpectTrue(C.Sound('/v1/sounds/done?style=tones', VoiceMem, SndStatus) and (SndStatus = 200) and
+                 (VoiceMem.Size > 44), 'a tone comes back as a WAV');
+      VoiceMem.Clear;
+      { droid on a gateway that knows the name, else 400 and its older name }
+      if not C.Sound('/v1/sounds/yes?style=droid&text=Yes%20it%20is', VoiceMem, SndStatus) then
+      begin
+        ExpectTrue(SndStatus = 400, 'a style this gateway does not know is a 400, got ' + IntToStr(SndStatus));
+        VoiceMem.Clear;
+        ExpectTrue(C.Sound('/v1/sounds/yes?style=r2&text=Yes%20it%20is', VoiceMem, SndStatus),
+                   'and its older name plays');
+      end;
+      ExpectTrue(VoiceMem.Size > 44, 'the chatter comes back as a WAV');
+      VoiceMem.Clear;
+      ExpectTrue(not C.Sound('/v1/sounds/nosuchkind?style=tones', VoiceMem, SndStatus) and
+                 (SndStatus >= 400), 'an unknown kind is refused with its status: ' + IntToStr(SndStatus));
+    finally
+      VoiceMem.Free;
     end;
     ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
     ExpectTrue(not Iso and (Origin = ''),

@@ -54,7 +54,7 @@ The same switch is in the message box: the **monitor button** beside the model p
 What happens:
 
 - While this Studio is connected and the switch is on, the model is offered the `screen_*` tools **described as this computer's** (by its name), at the level you chose -- even when the gateway's own `computer_use.enabled` is off. When it disconnects or you turn the switch off, they go away again (unless the gateway's own computer use is on, in which case they are the gateway's again).
-- **A client's computer is preferred** over the gateway's own screen: if you turned it on in Studio, you meant that computer. When several Studios offer theirs, the one that offered most recently wins. Every tool result on a client's computer says which one (`On "KIMS-PC", the computer whose PasClaw Studio offers it.`).
+- **A client's computer is preferred** over the gateway's own screen: if you turned it on in Studio, you meant that computer. When several clients offer theirs (Studios, or Studio and [the FMX Desktop](#from-the-fmx-desktop) on one machine), the one that offered most recently wins. Every tool result on a client's computer says which one (`On "KIMS-PC", the computer whose PasClaw Studio or Desktop offers it.`).
 - Each request travels over the gateway's desktop event feed to Studio, which does it and sends the result back ([on the wire](./gateway.md#a-clients-computer-computer_request)). A screenshot is taken and scaled (to the gateway's `computer_use.max_image_edge`) in Studio, sent back as a PNG, saved in the gateway's `screen-captures/` and handed to the model exactly like one of the gateway's own; coordinates work the same way.
 
 What protects you, and where it runs:
@@ -85,6 +85,18 @@ Not yet:
 - **An older Studio with a newer gateway.** A Studio from before `screen_do`, `window`, `capture_after`, `screen_wait` and `screen_read` goes on working with the plain tools; the new ones answer "the PasClaw Studio there is an older version" rather than act without the window they were meant for.
 - **Private mode**: there is no way yet to keep a window out of the screenshots; whatever is on this screen is sent to the model provider.
 - More than one display, display scaling, and the lock screen are as untested as for the gateway on Windows (see below).
+
+## From the FMX Desktop
+
+The FMX Desktop (`desktop/`, Windows) offers the computer it runs on in the same way, with the same code: `PasClaw.Client.Computer` does the work and `PasClaw.Client.ComputerStrip` is the strip, the question and the Escape hook (it was Studio's `PasclawComputer`, which is now a thin name for it). Everything under [From Studio on your own computer](#from-studio-on-your-own-computer) holds, with these differences in where things are:
+
+- **The switch** is in each chat's voice row -- **This computer: Off / Look / Use** -- and under **Menu → This computer**. Both open the same small window: **Off**, **See the screen**, **See and use mouse and keyboard**, and a line saying whether the gateway took the offer. Mouse and keyboard is asked about once, naming the risk.
+- **Saved** in the Desktop's own `desktop.ini`, section `[computer]` (`use`, `control`, `control_confirmed`), not in Studio's file and not in the gateway's `config.json`. The Desktop offers the computer again when it next starts and connects.
+- **The Desktop's own window is never clicked or typed into**, as Studio's is not: the rule is by process, so it holds whatever the window is called. A turn sent from a Desktop chat that types "into whatever has the keyboard" is refused while the keyboard is still in the Desktop; name the `window` or click the target first.
+- **Esc twice** stops the turn; when that turn is one of the Desktop's own chats it is stopped as its **Stop** button would.
+- On macOS and Linux the button is greyed out and says computer use from the Desktop is Windows only.
+
+**Studio and the Desktop on one machine, both offering.** The gateway uses **one** client's computer at a time: the one that offered **most recently** (the last to connect or to turn its switch on). Every request names that client, and only it acts and asks, so the two never both click, and you see one strip. When that program is closed or its switch is turned off, the next request goes to the other one, which is still offering. To choose, turn the switch off and on in the program you want to answer. The same holds for two machines: the most recent offer wins, and each result says whose computer it was (`On "KIMS-PC", ...`). The gateway learns that an offer is gone when its event feed closes, which it may only notice at its next write to that feed, so for some seconds after you switch off the tools can still be listed; a call made then is refused by the client ("this computer is no longer offered").
 
 ## The tools
 
