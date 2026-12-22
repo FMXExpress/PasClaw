@@ -39,6 +39,30 @@ name: Release artifacts
 #   4. Nothing here writes the Release's description. Put the notes in
 #      docs/releases/<tag>.md through a PR, then run the "Release notes"
 #      workflow (release-notes.yml) with the tag.
+#
+# Re-running the client zips ("Run workflow" with a tag):
+#   * Which sources. A manual run starts from the branch you pick, usually
+#     main, not from the tag. The windows-clients job uses that ref only for
+#     the packaging script. The files the zips SHIP -- the style books,
+#     FMXStyles and the licence texts -- come from a second checkout of the
+#     tag itself, so a re-run for an old release ships that release's files.
+#     A file the tag does not have (the tag is older than the file) comes
+#     from the workflow's ref, and the log says which. The same when the tag
+#     cannot be checked out at all. On a published release both checkouts
+#     are the same commit.
+#   * Which binaries. What is attached to the release wins; what is missing
+#     comes out of the zip an earlier run made. So you can attach only a new
+#     PasclawStudio-<arch>.exe and it is zipped with the sk4d.dll of the
+#     existing Studio zip, or only a new sk4d-<arch>.dll and it is zipped
+#     with the exe of the existing zip. With no existing zip, a Studio exe
+#     without its sk4d.dll (or the other way round) is left on the release
+#     with a warning.
+#   * The zips are reproducible: every entry carries the tag commit's date,
+#     so a re-run with the same inputs uploads the same bytes.
+#   * A new zip is uploaded under a temporary name (<zip>.uploading) and
+#     renamed once it is complete, so a failed upload leaves the previous
+#     zip on the release.
+#   * Runs for the same tag wait for each other (concurrency below).
 
 on:
   release:
@@ -49,8 +73,17 @@ on:
         description: "Release tag to package (Windows installers also need PasClaw-x64.exe / PasClaw-x86.exe attached; the clients PasclawStudio-*.exe + sk4d-*.dll / PasclawDesktop-*.exe)"
         required: true
 
+# Read-only by default; the three jobs that attach files to the release ask
+# for contents: write themselves.
 permissions:
-  contents: write
+  contents: read
+
+# One run per tag at a time: a manual run for a tag waits for the publish
+# run of the same tag (and the other way round) instead of both deleting
+# and uploading the same assets.
+concurrency:
+  group: release-artifacts-${{ github.event.release.tag_name || github.event.inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   # Resolve the release tag + a bare version (strip a leading "v") once, so
@@ -63,11 +96,22 @@ jobs:
     steps:
       - id: v
         shell: bash
+        # The tag reaches the script as environment variables, never as
+        # text pasted into it: a tag name is whatever its author typed.
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          tag="${{ github.event.release.tag_name }}"
-          [ -z "$tag" ] && tag="${{ github.event.inputs.tag }}"
-          [ -z "$tag" ] && { echo "no tag resolved"; exit 1; }
+          tag="$RELEASE_TAG"
+          [ -z "$tag" ] && tag="$INPUT_TAG"
+          [ -z "$tag" ] && { echo "::error::no tag resolved"; exit 1; }
+          # It becomes part of file names and of every later command.
+          if ! [[ $tag =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]]; then
+            echo "::error::tag '$tag' has characters other than letters, digits, '.', '+', '_' and '-'"
+            exit 1
+          fi
           ver="${tag#v}"
+          [ -n "$ver" ] || { echo "::error::tag '$tag' has no version after the v"; exit 1; }
           echo "tag=$tag"     >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "tag=$tag version=$ver"
@@ -76,16 +120,22 @@ jobs:
   windows-installers:
     needs: meta
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Download the Delphi-built binaries from the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          $tag = '${{ needs.meta.outputs.tag }}'
-          $ver = '${{ needs.meta.outputs.version }}'
+          $tag = $env:TAG
+          $ver = $env:VER
           New-Item -ItemType Directory -Force bin | Out-Null
           # List the release's assets ONCE and act only on names that exist, so
           # an expected "asset not attached" never surfaces as a failed
@@ -132,9 +182,11 @@ jobs:
 
       - name: Build installers
         shell: pwsh
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          $ver  = '${{ needs.meta.outputs.version }}'
+          $ver  = $env:VER
           if (Test-Path bin\PasClaw-x64.exe) {
             & $iscc /DArch=x64 /DMyAppVersion=$ver "/DSourceExe=$PWD\bin\PasClaw-x64.exe" installer\pasclaw.iss
             if ($LASTEXITCODE -ne 0) { throw "iscc x64 failed" }
@@ -149,6 +201,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           # Zipped, like the portable exe below. The installers are not
           # code-signed, and browsers warn hard on downloading an unsigned
@@ -157,7 +210,7 @@ jobs:
           # prompt when the extracted setup is run -- only signing changes
           # that. Each zip holds the one setup exe under its own name:
           #   PasClaw-<ver>-<arch>-setup.exe -> PasClaw-<ver>-<arch>-setup.zip
-          $tag = '${{ needs.meta.outputs.tag }}'
+          $tag = $env:TAG
           $exes = @(Get-ChildItem installer\Output\*.exe)
           if ($exes.Count -eq 0) { throw "no installers were produced" }
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -186,14 +239,16 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
         run: |
           # The Delphi build is self-contained, so the raw exe is a working
           # no-installer PasClaw. Ship it zipped (browsers/AV are happier with a
           # .zip than a bare .exe) as PasClaw-<ver>-<arch>-portable.zip, and
           # remove the raw upload name so the release lists intentional downloads
           # (setup zip + portable zip) rather than the CI input.
-          $tag = '${{ needs.meta.outputs.tag }}'
-          $ver = '${{ needs.meta.outputs.version }}'
+          $tag = $env:TAG
+          $ver = $env:VER
           # Snapshot the assets BEFORE we delete, so the delete is conditional on
           # the raw name actually being present -- a re-run (where it's already
           # gone) must not error out this checked pwsh step.
@@ -225,15 +280,55 @@ jobs:
 
   # --- Windows clients: Studio + Desktop as portable zips -------------------
   # Pure packaging, so a Linux runner does it: the exes are attached to the
-  # release, the style files come from this checkout and WebView2Loader.dll
-  # from Microsoft's NuGet package (pinned in scripts/package-clients.sh).
-  # Nothing attached is not an error; a release without the clients just
-  # gets no client zips.
+  # release, the style files and licence texts come from the tag's sources
+  # and WebView2Loader.dll from Microsoft's NuGet package (pinned in
+  # scripts/package-clients.sh). Nothing attached is not an error; a release
+  # without the clients just gets no client zips, and nothing is downloaded.
+  # The header of this file says what a re-run does.
   windows-clients:
     needs: meta
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      # The packaging script, from the ref this workflow runs at.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The files the zips ship, from the release's tag. Allowed to fail (a
+      # draft release whose tag does not exist yet): the next step then
+      # falls back to the checkout above and says so.
+      - name: Check out the tag's sources
+        id: tagsrc
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.meta.outputs.tag }}
+          path: tagsrc
+          persist-credentials: false
+
+      - name: Pick the sources the zips ship
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -e tagsrc/.git ] && git -C tagsrc rev-parse -q --verify HEAD >/dev/null; then
+            root=$PWD/tagsrc
+            echo "The zips ship the style books, FMXStyles and licences of $TAG ($(git -C tagsrc rev-parse --short HEAD))."
+            echo "A file that tag does not have comes from this workflow's ref ($GITHUB_SHA); the packaging step notes each one."
+          else
+            root=$PWD
+            echo "::warning::could not check out the sources of $TAG -- the zips ship the files of this workflow's ref ($GITHUB_SHA)"
+          fi
+          # Every zip entry gets the commit's date, so a re-run gives the
+          # same bytes.
+          epoch=$(git -C "$root" log -1 --format=%ct)
+          {
+            echo "PACKAGE_ASSETS_ROOT=$root"
+            echo "SOURCE_DATE_EPOCH=$epoch"
+          } >> "$GITHUB_ENV"
 
       - name: Download the client exes (and Studio's sk4d.dll) from the release
         shell: bash
@@ -243,35 +338,58 @@ jobs:
           VER: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          mapfile -t assets < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          # The asset names, read once. A listing that fails stops the step:
+          # going on with an empty list would look like "nothing attached".
+          if ! out=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); then
+            echo "::error::could not read the assets of release $TAG"
+            exit 1
+          fi
+          assets=()
+          if [ -n "$out" ]; then mapfile -t assets <<<"$out"; fi
           has() { local a; for a in "${assets[@]}"; do [ "$a" = "$1" ] && return 0; done; return 1; }
           get() { gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$1" -D "$2" --clobber; }
           mkdir -p in recover
           for arch in x64 x86; do
-            if has "sk4d-$arch.dll"; then get "sk4d-$arch.dll" in; fi
             for app in Studio Desktop; do
               raw="Pasclaw$app-$arch.exe"
-              pzip="PasClaw-$app-$VER-$arch-portable.zip"
-              if has "$raw"; then
-                get "$raw" in
-              elif has "$pzip"; then
-                # A re-run after this job already packaged it and removed
-                # the inputs: take them back out of the zip.
-                get "$pzip" recover
-                unzip -q -o "recover/$pzip" -d "recover/$app-$arch"
-                d="recover/$app-$arch/PasClaw-$app-$VER-$arch"
-                cp "$d/Pasclaw$app.exe" "in/$raw"
-                if [ "$app" = Studio ] && [ ! -f "in/sk4d-$arch.dll" ]; then
-                  cp "$d/sk4d.dll" "in/sk4d-$arch.dll"
-                fi
+              dll="sk4d-$arch.dll"
+              name="PasClaw-$app-$VER-$arch"
+              # What is attached wins.
+              if has "$raw"; then get "$raw" in; fi
+              if [ "$app" = Studio ] && has "$dll"; then get "$dll" in; fi
+              # What is still missing comes out of the zip an earlier run
+              # made (or, if that run stopped before renaming it, the copy
+              # it uploaded as <zip>.uploading).
+              need_exe=0; need_dll=0
+              [ -f "in/$raw" ] || need_exe=1
+              if [ "$app" = Studio ] && [ ! -f "in/$dll" ]; then need_dll=1; fi
+              if [ "$need_exe" = 0 ] && [ "$need_dll" = 0 ]; then continue; fi
+              pzip=
+              if has "$name-portable.zip"; then pzip="$name-portable.zip"
+              elif has "$name-portable.zip.uploading"; then pzip="$name-portable.zip.uploading"
+              fi
+              [ -n "$pzip" ] || continue
+              get "$pzip" recover
+              if [ "$need_exe" = 1 ]; then
+                unzip -q -o "recover/$pzip" "$name/Pasclaw$app.exe" -d "recover/$app-$arch"
+                cp "recover/$app-$arch/$name/Pasclaw$app.exe" "in/$raw"
+                echo "$raw: taken from $pzip"
+              fi
+              if [ "$need_dll" = 1 ]; then
+                unzip -q -o "recover/$pzip" "$name/sk4d.dll" -d "recover/$app-$arch"
+                cp "recover/$app-$arch/$name/sk4d.dll" "in/$dll"
+                echo "$dll: taken from $pzip"
               fi
             done
           done
           ls -l in
 
+      # PACKAGE_ASSETS_ROOT and SOURCE_DATE_EPOCH were set two steps up.
       - name: Package the portable zips
         shell: bash
-        run: scripts/package-clients.sh '${{ needs.meta.outputs.version }}' in dist
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+        run: scripts/package-clients.sh "$VER" in dist
 
       - name: Upload the zips and remove the inputs they replace
         shell: bash
@@ -286,13 +404,52 @@ jobs:
             echo "no Studio or Desktop exe on $TAG -- no client zips"
             exit 0
           fi
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${zips[@]}" --clobber
-          # Snapshot after the upload; delete only names that exist, so a
+          # "name<TAB>API URL" of every asset. A listing that fails stops
+          # the step.
+          snapshot() {
+            local out
+            if ! out=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name)\t\(.apiUrl)"'); then
+              echo "::error::could not read the assets of release $TAG"
+              exit 1
+            fi
+            assets=()
+            if [ -n "$out" ]; then mapfile -t assets <<<"$out"; fi
+          }
+          url_of() {
+            local a
+            for a in "${assets[@]}"; do
+              if [ "${a%%$'\t'*}" = "$1" ]; then printf '%s\n' "${a#*$'\t'}"; return 0; fi
+            done
+            return 1
+          }
+          # Upload under a temporary name, and only once that is complete
+          # take the previous zip away and give the new one its name. An
+          # upload that fails leaves the previous zip where it was.
+          mkdir -p up
+          for z in "${zips[@]}"; do
+            name=$(basename "$z")
+            tmp="$name.uploading"
+            cp "$z" "up/$tmp"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "up/$tmp" --clobber
+            snapshot
+            if ! new=$(url_of "$tmp"); then
+              echo "::error::$tmp was uploaded but is not on release $TAG"
+              exit 1
+            fi
+            if old=$(url_of "$name"); then
+              gh api -X DELETE "$old"
+            fi
+            if ! gh api -X PATCH "$new" -f name="$name" --silent; then
+              echo "::error::could not rename $tmp to $name on release $TAG -- rename it by hand, or run this workflow again"
+              exit 1
+            fi
+            echo "uploaded $name"
+          done
+          # Snapshot after the uploads; delete only names that exist, so a
           # re-run (inputs already gone) is a no-op, not an error. An input
           # whose zip was NOT made (a Studio exe without its sk4d.dll) stays
           # on the release for the next run.
-          mapfile -t assets < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          has() { local a; for a in "${assets[@]}"; do [ "$a" = "$1" ] && return 0; done; return 1; }
+          snapshot
           for z in "${zips[@]}"; do
             n=$(basename "$z" -portable.zip)      # PasClaw-Studio-0.2.0-x64
             app=${n#PasClaw-}; app=${app%%-*}     # Studio | Desktop
@@ -300,7 +457,7 @@ jobs:
             stale=("Pasclaw$app-$arch.exe")
             if [ "$app" = Studio ]; then stale+=("sk4d-$arch.dll"); fi
             for s in "${stale[@]}"; do
-              if has "$s"; then
+              if url_of "$s" >/dev/null; then
                 gh release delete-asset "$TAG" "$s" --repo "$GITHUB_REPOSITORY" --yes
               fi
             done
@@ -328,6 +485,8 @@ jobs:
             tarch: aarch64
     runs-on: ${{ matrix.runner }}
     container: debian:bookworm
+    permissions:
+      contents: write
     env:
       # bookworm's lazarus-src installs to /usr/lib/lazarus/2.2.6/, not the
       # Makefile's 3.0 default (see docker/Dockerfile).
@@ -350,21 +509,29 @@ jobs:
           rm -rf /var/lib/apt/lists/*
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Build pasclaw (FPC)
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
           git config --global --add safe.directory '*'
           make get-indy get-taurustls
-          make VERSION='${{ needs.meta.outputs.version }}' LAZUTILS_DIR="$LAZUTILS_DIR"
+          make VERSION="$VER" LAZUTILS_DIR="$LAZUTILS_DIR"
           test -x build/pasclaw
           ./build/pasclaw version
 
       - name: Assemble the self-contained tarball
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+          TARCH: ${{ matrix.tarch }}
+          DEBARCH: ${{ matrix.debarch }}
         run: |
           set -e
-          out="pasclaw-${{ needs.meta.outputs.version }}-linux-${{ matrix.tarch }}"
+          out="pasclaw-$VER-linux-$TARCH"
           # Fetch OpenSSL 1.0.2 (arch-matched) so TLS works out of the box (Indy dlopen).
-          url="https://snapshot.debian.org/archive/debian-archive/${OPENSSL_SNAPSHOT}/debian-security/pool/updates/main/o/openssl1.0/libssl1.0.2_${OPENSSL_DEB_VERSION}_${{ matrix.debarch }}.deb"
+          url="https://snapshot.debian.org/archive/debian-archive/${OPENSSL_SNAPSHOT}/debian-security/pool/updates/main/o/openssl1.0/libssl1.0.2_${OPENSSL_DEB_VERSION}_${DEBARCH}.deb"
           curl -fsSL --retry 3 --max-time 120 "$url" -o /tmp/libssl.deb
           mkdir -p /tmp/ossl
           dpkg-deb -x /tmp/libssl.deb /tmp/ossl
@@ -374,6 +541,7 @@ jobs:
           cp /tmp/ossl/usr/lib/*-linux-*/libcrypto.so.1.0.2 "dist/$out/"
           ln -sf libssl.so.1.0.2    "dist/$out/libssl.so"
           ln -sf libcrypto.so.1.0.2 "dist/$out/libcrypto.so"
+          # shellcheck disable=SC2016  # $ORIGIN is for the loader, not the shell
           patchelf --set-rpath '$ORIGIN' "dist/$out/pasclaw"
           cp LICENSE README.md "dist/$out/"
           cp -r docs "dist/$out/docs"

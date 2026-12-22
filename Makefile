@@ -738,7 +738,9 @@ lint-utf8-file-io:
 # Delphi build ships VersionFallback verbatim (no PASCLAW_VERSION env-var
 # equivalent), so a stale value goes out on every Windows binary. Fails when
 # the source is BEHIND the newest tag, or when the four disagree; skips the
-# tag half cleanly when no tags are reachable.
+# tag half cleanly when no tags are reachable. The Windows version info of
+# the two native clients (studio/PasclawStudio.dproj and
+# desktop/PasclawDesktop.dproj) has to agree with it too.
 lint-version:
 	@python3 scripts/check-version-sync.py
 
