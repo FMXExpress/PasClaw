@@ -255,6 +255,93 @@ begin
   end;
 end;
 
+type
+  { Hears a chat stream, and asks to stop once StopAfterTools tool events
+    have come (0 never). }
+  TStreamProbe = class
+    Chunks, Empties, Tools, StopAfterTools: Integer;
+    Seen: string;
+    procedure Chunk(const Chunk: string; var Abort: Boolean);
+    procedure Tool(const Kind, Name, Detail: string; IsErr: Boolean);
+  end;
+
+procedure TStreamProbe.Chunk(const Chunk: string; var Abort: Boolean);
+begin
+  if Chunk = '' then Inc(Empties) else Inc(Chunks);
+  Abort := (StopAfterTools > 0) and (Tools >= StopAfterTools);
+end;
+
+procedure TStreamProbe.Tool(const Kind, Name, Detail: string; IsErr: Boolean);
+begin
+  Inc(Tools);
+  Seen := Seen + Kind + ':' + Name + ' ';
+end;
+
+(* Stopping a turn that only runs tools. The stream asks the chunk callback
+   at each tool line, not only when words of the reply come, so Stop does
+   not have to wait for a reply that a turn of tool calls never writes. *)
+procedure TestStreamStop;
+const
+  CallA = ': pasclaw-tool {"t":"call","name":"screen_do","args":"{}"}'#10#10;
+  ResA  = ': pasclaw-tool {"t":"result","name":"screen_do","result":"Stopped"}'#10#10;
+  CallB = ': pasclaw-tool {"t":"call","name":"list_dir","args":"{}"}'#10#10;
+  ResB  = ': pasclaw-tool {"t":"result","name":"list_dir","result":"d a"}'#10#10;
+  Words = 'data: {"choices":[{"delta":{"content":"done"}}]}'#10#10;
+var
+  P: TStreamProbe;
+  Stopped: Boolean;
+  Text: string;
+begin
+  P := TStreamProbe.Create;
+  try
+    Text := ChatStreamFeed(CallA + ResA + CallB + ResB + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(not Stopped, 'a stream nobody stops runs to its end');
+    ExpectStr(Text, 'done', 'with its words');
+    ExpectInt(P.Tools, 4, 'and every tool event');
+    ExpectInt(P.Empties, 4, 'the callback is asked once at each tool line');
+    ExpectInt(P.Chunks, 1, 'and once for the words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 2;
+    Text := ChatStreamFeed(CallA + ResA + CallB + ResB + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'a stop asked for at a tool result lands there');
+    ExpectStr(P.Seen, 'call:screen_do result:screen_do ',
+      'nothing after it is heard, though it came in the same read');
+    ExpectStr(Text, '', 'nor its words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 1;
+    ChatStreamFeed(': keepalive'#10#10, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(not Stopped, 'a keepalive asks too, and goes on when the answer is no');
+    ExpectInt(P.Empties, 1, 'once');
+    P.Tools := 1;
+    ChatStreamFeed(': keepalive'#10#10 + Words, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'and a stop lands at a keepalive, during a long tool call');
+    ExpectInt(P.Chunks, 0, 'before any words');
+  finally
+    P.Free;
+  end;
+  P := TStreamProbe.Create;
+  try
+    P.StopAfterTools := 1;
+    P.Tools := 1;                 { a stop already asked for when words come }
+    P.Seen := '';
+    ChatStreamFeed(Words + CallB + ResB, P.Chunk, P.Tool, Stopped);
+    ExpectTrue(Stopped, 'a stop at the words of a reply');
+    ExpectStr(P.Seen, '', 'hears no tool event that came in the same read');
+  finally
+    P.Free;
+  end;
+  Text := ChatStreamFeed(CallA + Words, nil, nil, Stopped);
+  ExpectTrue((not Stopped) and (Text = 'done'), 'a caller with no callbacks still gets the text');
+end;
+
 (* Real turns against a gateway with a fake model (client_api_fake_model.py)
    and an "ask" rule on list_dir: what a session turn sends, what the
    gateway supplies, a call held for an answer through Needs you, and a
@@ -478,6 +565,9 @@ var
   VoiceMem: TMemoryStream;
   VoiceMime, VoiceErr, VoiceText, VoicePlain: string;
   VoiceSetup: Boolean;
+  SndStyle, SndKind, SndSay: string;
+  SndVolume, SndStatus: Integer;
+  SndReply, SndAsk, SndFailed: Boolean;
   VoiceWav: AnsiString;
   SetupDone, SetupUsable: Boolean;
   Origin, TokenBase: string;
@@ -498,6 +588,7 @@ var
   PG: TPageRows;
   Cur, Cnt: Integer;
   Sess: TSessionRows;
+  PinA, PinB, PinC: string;
   Raw: TBytes;
   Total: Int64;
   Tracer: TTracer;
@@ -1076,6 +1167,42 @@ begin
         VoiceMem.Free;
       end;
     end;
+    (* reply sounds: the setting, which sound a reply is, and the sound
+       itself, by whichever name this gateway has for the Droid style *)
+    VoiceMem := TMemoryStream.Create;
+    try
+      ExpectTrue(C.SoundsSettings(SndStyle, SndVolume, SndReply, SndAsk, SndFailed),
+                 'the sounds setting reads');
+      ExpectTrue(((SndStyle = 'tones') or (SndStyle = 'r2') or (SndStyle = 'droid')) and
+                 SndReply and SndAsk and SndFailed,
+                 'a fresh gateway: a style, every event on: ' + SndStyle);
+      ExpectTrue(SndVolume = 60, 'and the gateway''s own volume, got ' + IntToStr(SndVolume));
+      ExpectTrue(C.SoundsClassify('The build failed with an error.', True, False, SndKind, SndSay) and
+                 (SndKind = 'error'), 'a failed turn classifies as error: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('All done.', True, False, SndKind, SndSay) and (SndKind = 'error'),
+                 'it is the failure that makes it one, not the words: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('All done.', False, False, SndKind, SndSay) and (SndKind <> '') and
+                 (SndKind <> 'error'), 'the same words from a turn that did not fail: ' + SndKind);
+      ExpectTrue(C.SoundsClassify('Yes, it is.', False, False, SndKind, SndSay) and (SndKind = 'yes'),
+                 'the words are sent: a yes is a yes: ' + SndKind);
+      ExpectTrue(C.Sound('/v1/sounds/done?style=tones', VoiceMem, SndStatus) and (SndStatus = 200) and
+                 (VoiceMem.Size > 44), 'a tone comes back as a WAV');
+      VoiceMem.Clear;
+      { droid on a gateway that knows the name, else 400 and its older name }
+      if not C.Sound('/v1/sounds/yes?style=droid&text=Yes%20it%20is', VoiceMem, SndStatus) then
+      begin
+        ExpectTrue(SndStatus = 400, 'a style this gateway does not know is a 400, got ' + IntToStr(SndStatus));
+        VoiceMem.Clear;
+        ExpectTrue(C.Sound('/v1/sounds/yes?style=r2&text=Yes%20it%20is', VoiceMem, SndStatus),
+                   'and its older name plays');
+      end;
+      ExpectTrue(VoiceMem.Size > 44, 'the chatter comes back as a WAV');
+      VoiceMem.Clear;
+      ExpectTrue(not C.Sound('/v1/sounds/nosuchkind?style=tones', VoiceMem, SndStatus) and
+                 (SndStatus >= 400), 'an unknown kind is refused with its status: ' + IntToStr(SndStatus));
+    finally
+      VoiceMem.Free;
+    end;
     ExpectTrue(C.DesktopConfig(Iso, Origin), 'the desktop config reads');
     ExpectTrue(not Iso and (Origin = ''),
                'a gateway without --apps-port has no apps origin');
@@ -1231,6 +1358,36 @@ begin
     Sess := C.Sessions;
     ExpectTrue(Length(Sess) >= 0, 'sessions list');
 
+    (* A pin: PUT /v1/sessions/<id>/pin through PinSession, read back as
+       Pinned on the row; PinnedFirst lists it above a newer chat, and the
+       later of two pins first. *)
+    PinA := C.CreateSession('pin me first');
+    PinB := C.CreateSession('pin me second');
+    PinC := C.CreateSession('never pinned, newest');
+    ExpectTrue((PinA <> '') and (PinB <> '') and (PinC <> ''), 'three sessions made');
+    ExpectTrue(C.PinSession(PinA, True), 'pin A');
+    Sleep(1100);                       { pinned_at is in seconds }
+    ExpectTrue(C.PinSession(PinB, True), 'pin B');
+    ExpectTrue(not C.PinSession('20260101T000000-nosuch00', True), 'no such session: False');
+    Sess := C.Sessions;
+    for I := 0 to High(Sess) do
+    begin
+      if Sess[I].Id = PinA then ExpectTrue(Sess[I].Pinned > 0, 'A reads back pinned');
+      if Sess[I].Id = PinC then ExpectTrue(Sess[I].Pinned = 0, 'C reads back unpinned');
+      if (Sess[I].Id = PinA) or (Sess[I].Id = PinC) then
+        ExpectTrue(Sess[I].Updated > 0, 'updated_at is read');
+    end;
+    Sess := PinnedFirst(Sess);
+    ExpectTrue(Length(Sess) >= 3, 'the three are listed');
+    ExpectStr(Sess[0].Id, PinB, 'the later pin is first');
+    ExpectStr(Sess[1].Id, PinA, 'the earlier pin second');
+    ExpectTrue(Sess[2].Pinned = 0, 'then the unpinned ones');
+    ExpectTrue(C.PinSession(PinB, False), 'unpin B');
+    Sess := PinnedFirst(C.Sessions);
+    ExpectStr(Sess[0].Id, PinA, 'after the unpin A leads');
+    ExpectTrue(Sess[1].Pinned = 0, 'and is the only pinned one');
+    C.DeleteSession(PinA); C.DeleteSession(PinB); C.DeleteSession(PinC);
+
     { ----------------------------------------------------- raw bytes --- }
     (* The hex viewer's feed. A text file is bytes too, so this is testable
       without inventing a binary one. *)
@@ -1327,6 +1484,8 @@ begin
   finally
     C.Free;
   end;
+
+  TestStreamStop;
 
   if GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY') <> '' then
     TestChatGateway(GetEnvironmentVariable('PASCLAW_TEST_CHAT_GATEWAY'),

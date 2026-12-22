@@ -261,6 +261,273 @@ begin
   Check(Open = 0, 'never below none');
 end;
 
+const
+  CALL_ = #$E2#$8F#$BA;
+
+(* Reply audio: one of four modes, by any of its stored names; what
+   leaving one stops. *)
+procedure TestReplyAudio;
+var
+  L: TReplyAudioLeave;
+begin
+  Same(ReplyAudioMode('read'), 'read', 'read is read');
+  Same(ReplyAudioMode(' READ '), 'read', 'read in any case');
+  Same(ReplyAudioMode('r2'), 'droid', 'an ini that says r2 is Droid');
+  Same(ReplyAudioMode('droid'), 'droid', 'droid');
+  Same(ReplyAudioMode('tones'), 'tones', 'tones');
+  Same(ReplyAudioMode(''), 'off', 'nothing stored is off');
+  Same(ReplyAudioMode('loud'), 'off', 'an unknown mode is off');
+  Same(ReplyAudioOf(True, 'tones'), 'read', 'both on in an older ini: Read aloud wins');
+  Same(ReplyAudioOf(False, 'r2'), 'droid', 'the sounds mode alone');
+  Same(ReplyAudioOf(False, ''), 'off', 'neither');
+  Same(ReplyAudioTitle('r2'), 'Droid', 'shown as Droid whatever it was stored as');
+  Same(ReplyAudioTitle('tones'), 'Tones', 'Tones');
+  Same(ReplyAudioTitle('read'), 'Read aloud', 'Read aloud');
+  Same(ReplyAudioTitle('x'), 'Off', 'Off');
+  Check(Pos('Droid', ReplyAudioHint('r2')) > 0, 'the hint names Droid');
+  Check(Pos('R2', ReplyAudioHint('r2') + ReplyAudioHint('off')) = 0, 'no hint says R2');
+  Check(Pos('off', ReplyAudioHint('')) > 0, 'the off hint says off');
+  Check(Pos('read aloud', ReplyAudioHint('read')) > 0, 'the read hint');
+  Check(Pos('tones', ReplyAudioHint('tones')) > 0, 'the tones hint');
+  Check(ReplyAudioIsSound('tones') and ReplyAudioIsSound('r2') and ReplyAudioIsSound('droid'),
+    'tones and droid are sounds');
+  Check(not ReplyAudioIsSound('read') and not ReplyAudioIsSound('off'), 'read and off are not');
+  Same(ReplyAudioNext('off'), 'tones', 'off -> tones');
+  Same(ReplyAudioNext('tones'), 'droid', 'tones -> droid');
+  Same(ReplyAudioNext('r2'), 'read', 'droid -> read');
+  Same(ReplyAudioNext('read'), 'off', 'read -> off');
+  L := ReplyAudioLeaving('read', 'off');
+  Check(L.StopReading and not L.CancelSounds, 'leaving Read aloud stops the reading');
+  L := ReplyAudioLeaving('read', 'read');
+  Check(not L.StopReading and not L.CancelSounds, 'staying in Read aloud stops nothing');
+  L := ReplyAudioLeaving('tones', 'droid');
+  Check(L.CancelSounds and not L.StopReading, 'tones to droid cancels the tone on its way');
+  L := ReplyAudioLeaving('r2', 'droid');
+  Check(not L.CancelSounds, 'r2 to droid is the same mode: nothing cancelled');
+  L := ReplyAudioLeaving('tones', 'read');
+  Check(L.CancelSounds and not L.StopReading, 'tones to read cancels the tone');
+  L := ReplyAudioLeaving('off', 'tones');
+  Check(not L.CancelSounds and not L.StopReading, 'turning one on stops nothing');
+end;
+
+(* The voice button's words and colour for each phase. *)
+procedure TestPhases;
+var
+  C, H: string;
+begin
+  VoicePhaseText(False, 'listen', C, H);
+  Same(C, 'Voice', 'off: named Voice whatever the phase says');
+  Check(Pos('pause sends', H) > 0, 'off: the hint says what it does');
+  VoicePhaseText(True, 'listen', C, H);
+  Same(C, 'Listening', 'listen');
+  Check(Pos('listening', H) > 0, 'listen hint');
+  VoicePhaseText(True, 'hear', C, H);
+  Same(C, 'Hearing you', 'hear');
+  VoicePhaseText(True, 'write', C, H);
+  Same(C, 'Writing it down', 'write');
+  VoicePhaseText(True, 'think', C, H);
+  Same(C, 'Thinking', 'think');
+  VoicePhaseText(True, 'speak', C, H);
+  Same(C, 'Speaking', 'speak');
+  Check(Pos('stop reading', H) > 0, 'speak: pressing stops the reading');
+  VoicePhaseText(True, '', C, H);
+  Same(C, 'Voice', 'on with no phase yet');
+  Check(VoicePhaseTint(False, 'hear') = vtNone, 'off: no colour');
+  Check(VoicePhaseTint(True, 'listen') = vtAccent, 'listening: accent');
+  Check(VoicePhaseTint(True, 'hear') = vtOk, 'hearing: green');
+  Check(VoicePhaseTint(True, 'write') = vtWarn, 'writing: amber');
+  Check(VoicePhaseTint(True, 'think') = vtWarn, 'thinking: amber');
+  Check(VoicePhaseTint(True, 'speak') = vtAccent, 'speaking: accent');
+end;
+
+(* What happens to what was written down, and what a conversation reads. *)
+procedure TestHeardAndSays;
+begin
+  Check(VoiceHeardNext(True, True, 'hello', False, False) = vhEnd, 'it could not be written down: end');
+  Check(VoiceHeardNext(False, False, 'hello', False, False) = vhNothing, 'ended meanwhile: dropped');
+  Check(VoiceHeardNext(False, True, '  ', False, False) = vhListen, 'no words: listen again');
+  Check(VoiceHeardNext(False, True, 'hello', True, False) = vhNotSent, 'the chat changed: not sent');
+  Check(VoiceHeardNext(False, True, 'hello', False, True) = vhWait, 'a reply still coming: wait');
+  Check(VoiceHeardNext(False, True, 'hello', False, False) = vhSend, 'otherwise: send');
+  Check(VoiceHeardNext(False, True, 'hello', True, True) = vhNotSent, 'changed chat outranks waiting');
+  Same(VoiceTalkSays('think', 'let me look' + #10 + CALL_ + ' read_file' + #10 + 'It is 4.',
+    False, False, False), 'It is 4.', 'a conversation reads what the reply said last');
+  Same(VoiceTalkSays('listen', 'It is 4.', False, False, False), '', 'not its turn: nothing');
+  Same(VoiceTalkSays('think', 'It is 4.', True, False, False), '', 'a failed turn: nothing');
+  Same(VoiceTalkSays('think', 'It is 4.', False, True, False), '', 'a stopped turn: nothing');
+  Same(VoiceTalkSays('think', 'It is 4.', False, False, True), '', 'another chat''s turn: nothing');
+end;
+
+(* Which sound a finished turn makes, whether its switch is on, and the
+   address it is fetched from. *)
+procedure TestTurnSound;
+var
+  K: string;
+begin
+  Check(VoiceTurnSound('tones', False, False, False, False, K) and (K = 'done'), 'a reply: done');
+  Check(VoiceTurnSound('r2', True, False, False, False, K) and (K = 'error'), 'a failure: error');
+  Check(VoiceTurnSound('droid', True, True, False, False, K) and (K = 'error'),
+    'failed and stopped: still the error');
+  Check(VoiceTurnSound('tones', False, False, True, False, K) and (K = 'question'), 'asking: question');
+  Check(not VoiceTurnSound('tones', False, True, False, False, K), 'stopped by the person: silent');
+  Check(not VoiceTurnSound('tones', False, False, False, True, K), 'a conversation runs: silent');
+  Check(not VoiceTurnSound('read', False, False, False, False, K), 'Read aloud is not a sound');
+  Check(not VoiceTurnSound('off', False, False, False, False, K) and (K = ''), 'off: silent');
+  Same(VoiceSoundsEvent('error', True, False), 'on_failed', 'a failed turn''s error');
+  Same(VoiceSoundsEvent('error', False, False), 'on_reply', 'a reply that reads as an error');
+  Same(VoiceSoundsEvent('question', False, True), 'on_ask', 'a question asked');
+  Same(VoiceSoundsEvent('question', False, False), 'on_reply', 'a reply that reads as a question');
+  Same(VoiceSoundsEvent('done', False, False), 'on_reply', 'done');
+  Check(VoiceSoundsEventOn('on_reply', True, False, False), 'on_reply on');
+  Check(not VoiceSoundsEventOn('on_reply', False, True, True), 'on_reply off');
+  Check(VoiceSoundsEventOn('on_ask', False, True, False), 'on_ask on');
+  Check(not VoiceSoundsEventOn('on_ask', True, False, True), 'on_ask off');
+  Check(VoiceSoundsEventOn('on_failed', False, False, True), 'on_failed on');
+  Check(not VoiceSoundsEventOn('on_failed', True, True, False), 'on_failed off');
+  Same(VoiceSoundsPath('done', 'tones', 'Hello there', False), '/v1/sounds/done?style=tones',
+    'tones: no words go');
+  Same(VoiceSoundsPath('yes', 'droid', 'It is 4 & more', False),
+    '/v1/sounds/yes?style=droid&text=It%20is%204%20%26%20more', 'droid: the words, encoded');
+  Same(VoiceSoundsPath('yes', 'r2', 'Hi', True), '/v1/sounds/yes?style=r2&text=Hi',
+    'to an older gateway, by its name');
+  Same(VoiceSoundsPath('done', 'droid', '', False), '/v1/sounds/done?style=droid', 'droid with nothing said');
+  Same(VoiceSoundsPath('done', 'droid', 'a-b_c.d~e/f', False),
+    '/v1/sounds/done?style=droid&text=a-b_c.d~e%2Ff', 'the unreserved characters stay as they are');
+  Same(VoiceTestWavOf(' a.wav ', 'b.wav'), 'a.wav', 'the test WAV: this program''s own variable first');
+  Same(VoiceTestWavOf('  ', ' b.wav'), 'b.wav', 'else Studio''s');
+  Same(VoiceTestWavOf('', ''), '', 'else none');
+  Same(VoiceSoundsPath('a b', 'tones', '', False), '/v1/sounds/a%20b?style=tones', 'the kind is encoded');
+  Same(VoiceSoundsPath('done', 'droid', #$C3#$A9 + 'a', False),
+    '/v1/sounds/done?style=droid&text=%C3%A9a', 'UTF-8, byte by byte');
+  Check(Length(VoiceSoundsPath('done', 'droid', StringOfChar('a', 400), False)) =
+    Length('/v1/sounds/done?style=droid&text=') + 300, 'at most 300 characters of the reply');
+  { 299 letters and a two-byte one: the cut never halves a character }
+  Check(Copy(VoiceSoundsPath('done', 'droid', StringOfChar('a', 299) + #$C3#$A9 + 'zz', False),
+    Length('/v1/sounds/done?style=droid&text=') + 300, MaxInt) = '%C3%A9', 'the 300th character whole');
+  Check(VoiceTurnReads('read', False, False, False, False), 'Read aloud reads a finished reply');
+  Check(not VoiceTurnReads('read', True, False, False, False), 'not a failed one');
+  Check(not VoiceTurnReads('read', False, True, False, False), 'not a stopped one');
+  Check(not VoiceTurnReads('read', False, False, True, False), 'not while a newer turn runs');
+  Check(not VoiceTurnReads('read', False, False, False, True), 'not during a conversation');
+  Check(not VoiceTurnReads('tones', False, False, False, False), 'only in Read aloud');
+end;
+
+(* The Desktop's voice row: wide captions while they fit, slim from the
+   last one back, and the hint only with room for it. *)
+procedure TestRowFit;
+var
+  F: TVoiceRowFit;
+begin
+  F := VoiceRowFit(500, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(not F.Slim[0] and not F.Slim[1] and not F.Slim[2], 'room for all: wide');
+  Check(F.Used = 428, 'used: the three and two gaps, got ' + IntToStr(F.Used));
+  Check(F.HintRoom = 68, 'the hint gets the rest less a gap, got ' + IntToStr(F.HintRoom));
+  F := VoiceRowFit(480, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(F.HintRoom = 0, 'under the hint''s least: no hint, got ' + IntToStr(F.HintRoom));
+  Check(not F.Slim[2], 'and still wide: they fit');
+  F := VoiceRowFit(400, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(F.Slim[2] and not F.Slim[1] and not F.Slim[0], 'short: the last goes slim first');
+  Check(F.Used = 368, 'used after one slim, got ' + IntToStr(F.Used));
+  F := VoiceRowFit(320, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(F.Slim[2] and F.Slim[1] and not F.Slim[0], 'shorter: the last two');
+  F := VoiceRowFit(200, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(F.Slim[2] and F.Slim[1] and F.Slim[0], 'shortest: all slim');
+  Check((F.Width[0] = 49) and (F.Width[1] = 64) and (F.Width[2] = 78),
+    'too many even slim: each its share of the room, got ' + IntToStr(F.Width[0]) +
+    ' ' + IntToStr(F.Width[1]) + ' ' + IntToStr(F.Width[2]));
+  Check(F.Used = 199, 'and they end at the edge, never past it, got ' + IntToStr(F.Used));
+  Check(F.HintRoom = 0, 'and no hint');
+  F := VoiceRowFit(278, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check((F.Width[0] = 70) and (F.Width[1] = 90) and (F.Width[2] = 110) and (F.Used = 278),
+    'the slim widths just fit: kept');
+  F := VoiceRowFit(4, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check((F.Width[0] = 0) and (F.Width[2] = 0) and (F.Used = 8), 'no room at all: nothing, never negative');
+  F := VoiceRowFit(400, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check((F.Width[0] = 100) and (F.Width[1] = 150) and (F.Width[2] = 110), 'one slim: its width, the others wide');
+  F := VoiceRowFit(428, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(not F.Slim[2], 'exactly enough: wide');
+  F := VoiceRowFit(427, 4, 60, [100, 150, 170], [70, 90, 110]);
+  Check(F.Slim[2], 'one short: slim');
+  F := VoiceRowFit(100, 4, 0, [100, 150], [100, 150]);
+  Check(not F.Slim[0] and not F.Slim[1], 'no slimmer caption: stays as it is');
+end;
+
+(* A whole round of a conversation against a WAV played as the
+   microphone: listen, hear, the WAV of what was said, and the phases a
+   client then sets; Seq moves when what is in flight is not wanted. *)
+procedure TestTalk;
+var
+  T: TVoiceTalk;
+  S, Back: TVoiceSamples;
+  B, Wav: TBytes;
+  F: TFileStream;
+  Path, Err, Seen: string;
+  Ms, Rate, Seq0: Integer;
+  R: TVoiceTickResult;
+begin
+  S := Join(Join(Tone(300, 0, 16000), Tone(800, 0.3, 16000)), Tone(300, 0, 16000));
+  B := VoiceWav(S, Length(S), 16000);
+  Path := GetTempDir + 'client_voice_talk.wav';
+  F := TFileStream.Create(Path, fmCreate);
+  try
+    F.WriteBuffer(B[0], Length(B));
+  finally
+    F.Free;
+  end;
+  T := TVoiceTalk.Create;
+  try
+    Check(T.Press = vpStart, 'not on: pressing starts it');
+    Check(T.TickAt(100, False, Wav) = vtkNone, 'not on: a tick does nothing');
+    Check(not T.Start(Path + '.missing', Err) and (Err <> '') and not T.Active,
+      'a microphone that cannot be opened: not on, and why');
+    Seq0 := T.Seq;
+    Check(T.Start(Path, Err), 'starts on the test WAV: ' + Err);
+    Check(T.Active and (T.Phase = 'listen'), 'on, listening');
+    Check(T.Seq <> Seq0, 'starting moves Seq');
+    Check(T.Press = vpEnd, 'listening: pressing ends it');
+    Seen := '';
+    Ms := 0;
+    SetLength(Wav, 0);
+    while (Ms < 3000) and (Length(Wav) = 0) do
+    begin
+      Inc(Ms, 100);
+      R := T.TickAt(Ms, False, Wav);
+      if R = vtkPhase then Seen := Seen + T.Phase + ' ';
+      if R = vtkHeard then Seen := Seen + 'HEARD ';
+    end;
+    Same(Seen, 'hear HEARD ', 'it hears, then hands over what was said');
+    Same(T.Phase, 'write', 'and is writing it down');
+    Check(VoiceReadWav(Wav, Back, Rate, Err) and (Rate = 16000) and
+      (Length(Back) > 16000 * 8 div 10), 'what was said is a WAV of about its length');
+    { while it writes and thinks the microphone is read and dropped }
+    Check(T.TickAt(Ms + 2900, False, Wav) = vtkNone, 'writing: the next play is not listened to');
+    Same(T.Phase, 'write', 'still writing');
+    T.SetPhase('think');
+    Check(T.TickAt(Ms + 3000, False, Wav) = vtkNone, 'thinking: not listening either');
+    T.SetPhase('speak');
+    Check(T.Press = vpStopReading, 'speaking: pressing stops the reading');
+    Check(T.TickAt(Ms + 3100, True, Wav) = vtkNone, 'while it reads: nothing');
+    Same(T.Phase, 'speak', 'still speaking');
+    Check(T.TickAt(Ms + 3200, False, Wav) = vtkPhase, 'the reading ended: a phase change');
+    Same(T.Phase, 'listen', 'listening again');
+    T.SetPhase('speak');
+    Seq0 := T.Seq;
+    T.StopReading;
+    Check((T.Phase = 'listen') and (T.Seq <> Seq0), 'stop reading: listen, and Seq moved');
+    Seq0 := T.Seq;
+    T.Stop;
+    Check(not T.Active and (T.Phase = '') and (T.Seq <> Seq0), 'ended: off, no phase, Seq moved');
+    T.SetPhase('think');
+    Same(T.Phase, '', 'no phase can be set on a conversation that ended');
+    Seq0 := T.Seq;
+    T.StopReading;
+    Check(T.Seq = Seq0, 'nor a reading stopped');
+  finally
+    T.Free;
+    DeleteFile(Path);
+  end;
+end;
+
 procedure TestLocal;
 var
   E: TLocalVoiceEngines;
@@ -440,6 +707,12 @@ begin
   TestSoundMayPlay;
   TestSoundsNames;
   TestBarFit;
+  TestReplyAudio;
+  TestPhases;
+  TestHeardAndSays;
+  TestTurnSound;
+  TestRowFit;
+  TestTalk;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

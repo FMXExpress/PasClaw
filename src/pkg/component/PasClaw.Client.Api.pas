@@ -234,6 +234,10 @@ type
   TSessionRow = record
     Id, Title, Model, Provider: string;
     Updated: Int64;
+    { When it was pinned to the top of the chat lists (unix seconds); 0
+      when it is not. Lists show the pinned ones first, newest pin first:
+      see PinnedFirst. }
+    Pinned: Int64;
   end;
   TSessionRows = array of TSessionRow;
 
@@ -273,7 +277,13 @@ type
     several independent sources, synthesise -- and the one that narrates. }
   TPageKindSel = (pkeSearch, pkeData, pkeReport, pkeResearch);
 
-  { Called for each streamed chunk of an assistant reply. Set Abort to stop. }
+  (* Called for each streamed chunk of an assistant reply. Set Abort to stop.
+
+     It is also called with an EMPTY chunk at each comment line of the
+     stream -- a tool's call or result, a keepalive -- so a caller can stop
+     a turn that is running tools and writing nothing. Without that a stop
+     waits for the next words of the reply, and a turn of tool calls only
+     goes on to its end. A caller that shows the chunk skips the empty one. *)
   TChatChunkProc = procedure(const Chunk: string; var Abort: Boolean) of object;
 
   { Called as an upload's bytes go out: Sent of Total so far. Set Cancel to
@@ -724,6 +734,24 @@ type
       SuggestTitle: string; out SuggestMB: Integer): Boolean;
     { Start downloading a speech model (POST /v1/stt/model). }
     function SpeechModelDownload(const Name: string; out Err: string): Boolean;
+    (* The reply sounds as the gateway has them set (GET /v1/sounds): the
+       style by the gateway's name for it, the volume (0..100) and which
+       events sound. False when the gateway could not be asked -- one too
+       old has no sounds -- and the outs are then the defaults. *)
+    function SoundsSettings(out Style: string; out Volume: Integer;
+      out OnReply, OnAsk, OnFailed: Boolean): Boolean;
+    (* POST /v1/sounds/classify: which sound a finished reply is ('done',
+       'yes', 'no', 'error', 'question', ...), and the words the Droid
+       style chatters. False when the gateway did not say. *)
+    function SoundsClassify(const Text: string; Failed, Asking: Boolean;
+      out Kind, Say: string): Boolean;
+    (* GET one sound as a WAV into Audio. PathAndQuery is
+       /v1/sounds/<kind>?style=... (PasClaw.Client.Voice's VoiceSoundsPath).
+       Status is the gateway's answer, 0 when it could not be reached: a
+       400 to the Droid style is a gateway from before it was named that
+       (VoiceSoundsRetryOlder). *)
+    function Sound(const PathAndQuery: string; Audio: TStream;
+      out Status: Integer): Boolean;
     { Asks for an app's page with NO token, as a browser window would: True
       when the gateway answers 401. A token-gated gateway without an apps
       origin can't serve a page to a window that has no token, and the token
@@ -822,6 +850,10 @@ type
     { POST /v1/sessions. Returns the new id, '' on failure. }
     function CreateSession(const Title: string = ''): string;
     function DeleteSession(const Id: string): Boolean;
+    (* PUT /v1/sessions/<id>/pin. Pins the chat to the top of every
+       client's list, or takes the pin off. False when the gateway said
+       no (no such session). *)
+    function PinSession(const Id: string; Pinned: Boolean): Boolean;
 
     { ---- chat ---- }
     (* Stream one turn through /v1/chat/completions. History is a JSON array
@@ -1021,7 +1053,16 @@ function AskSummary(const Tool, Resource, ArgsJSON: string): string;
 
 { The body of a session turn: the one new message, stream, session_context,
   and the title, system and mode when set. }
+{ A session list with the pinned ones first, newest pin first, and the
+  rest in the order given (the gateway's: newest first). What every chat
+  list shows. }
+function PinnedFirst(const Rows: TSessionRows): TSessionRows;
 function SessionTurnBody(const Turn: TSessionTurn): string;
+
+(* A piece of a chat stream through the reader PostChat uses, for a test:
+   the text it gathered, and whether a callback asked to stop. *)
+function ChatStreamFeed(const Data: string; OnChunk: TChatChunkProc;
+  OnTool: TToolTraceProc; out Stopped: Boolean): string;
 
 (* How many of the first Len bytes are whole UTF-8 characters: Len, less a
    character cut off at the end, which a stream reader holds back until the
@@ -1236,6 +1277,8 @@ type
     function Seek(Offset: Longint; Origin: Word): Longint; override;
     property Text: string read FText;
     property Aborted: Boolean read FAbort;
+    { Ask the caller whether to stop, with nothing having arrived. }
+    function AskStop: Boolean;
   end;
 
 constructor TSSEStream.Create(AOnChunk: TChatChunkProc;
@@ -1285,6 +1328,34 @@ begin
   end;
 end;
 
+function ChatStreamFeed(const Data: string; OnChunk: TChatChunkProc;
+  OnTool: TToolTraceProc; out Stopped: Boolean): string;
+var
+  S: TSSEStream;
+  B: TBytes;
+begin
+  S := TSSEStream.Create(OnChunk, OnTool);
+  try
+    B := TEncoding.UTF8.GetBytes(Data);
+    try
+      if Length(B) > 0 then S.Write(B[0], Length(B));
+    except
+      on E: EAbort do ;
+    end;
+    Stopped := S.Aborted;
+    Result := S.Text;
+  finally
+    S.Free;
+  end;
+end;
+
+function TSSEStream.AskStop: Boolean;
+begin
+  if (not FAbort) and Assigned(FOnChunk) then
+    FOnChunk('', FAbort);
+  Result := FAbort;
+end;
+
 function TSSEStream.Read(var Buffer; Count: Longint): Longint;
 begin
   Result := 0;
@@ -1319,6 +1390,8 @@ begin
     begin
       if HasPrefix(Line, ': pasclaw-tool ') then
         HandleToolComment(Trim(Copy(Line, 16, MaxInt)));
+      { nothing to show, but a moment to ask the caller whether to stop }
+      if AskStop then Break;
       Continue;
     end;
     if not HasPrefix(Line, 'data:') then Continue;
@@ -1349,6 +1422,8 @@ begin
     FText := FText + Delta;
     if Assigned(FOnChunk) then
       FOnChunk(Delta, FAbort);
+    { stopped: what is left of this read belongs to a turn nobody wants }
+    if FAbort then Break;
   until False;
 end;
 
@@ -2002,6 +2077,8 @@ type
   public
     { A streamed sink's own stop flag, checked as data arrives. }
     Stopped: TFunc<Boolean>;
+    { Ask Stopped this often while nothing arrives; 0 only when something does. }
+    StopPollMs: Integer;
     { Upload progress: called on the caller's thread; Cancel stops it. }
     OnProgress: TUploadProgressProc;
     UploadCancelled: Boolean;
@@ -2310,7 +2387,10 @@ begin
     TThread.CreateAnonymousThread(Job.Execute).Start;
     LastSent := 0;
     repeat
-      Job.Wake.WaitFor(INFINITE);
+      if Assigned(Stopped) and (StopPollMs > 0) then
+        Job.Wake.WaitFor(StopPollMs)   { timed out: nothing came, ask anyway }
+      else
+        Job.Wake.WaitFor(INFINITE);
       Job.Lock.Acquire;
       try
         Finished := Job.Done;
@@ -2810,7 +2890,8 @@ begin
       Result[N].Title    := Item.GetStr('title', '');
       Result[N].Model    := Item.GetStr('model', '');
       Result[N].Provider := Item.GetStr('provider', '');
-      Result[N].Updated  := Item.GetInt('updated', 0);
+      Result[N].Updated  := Item.GetInt('updated_at', Item.GetInt('updated', 0));
+      Result[N].Pinned   := Item.GetInt('pinned_at', 0);
       if Result[N].Id <> '' then Inc(N);
     end;
     SetLength(Result, N);
@@ -5614,6 +5695,123 @@ begin
   Result := True;
 end;
 
+function TPasClawClient.SoundsSettings(out Style: string; out Volume: Integer;
+  out OnReply, OnAsk, OnFailed: Boolean): Boolean;
+var
+  Body: string;
+begin
+  Style := 'tones';
+  Volume := 60;
+  OnReply := True;
+  OnAsk := True;
+  OnFailed := True;
+  try
+    Body := GetJSON('/v1/sounds');
+  except
+    Exit(False);
+  end;
+  if Trim(Body) = '' then Exit(False);
+  Style := LowerCase(JsonReadStr(Body, 'style', 'tones'));
+  Volume := Integer(JsonReadInt(Body, 'volume', 60));
+  if Volume < 0 then Volume := 0;
+  if Volume > 100 then Volume := 100;
+  OnReply := JsonReadBool(Body, 'on_reply', True);
+  OnAsk := JsonReadBool(Body, 'on_ask', True);
+  OnFailed := JsonReadBool(Body, 'on_failed', True);
+  Result := True;
+end;
+
+function TPasClawClient.SoundsClassify(const Text: string; Failed, Asking: Boolean;
+  out Kind, Say: string): Boolean;
+var
+  Req: TJsonObject;
+  Resp, Err: string;
+begin
+  Kind := '';
+  Say := '';
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('text', Text);
+    Req.PutBool('failed', Failed);
+    Req.PutBool('asking', Asking);
+    Result := Call(Self, 'POST', '/v1/sounds/classify', Req.ToJSON, Resp, Err);
+  finally
+    Req.Free;
+  end;
+  if not Result then Exit;
+  Kind := JsonReadStr(Resp, 'kind', '');
+  Say := JsonReadStr(Resp, 'say', '');
+  Result := Kind <> '';
+end;
+
+{$IFDEF FPC}
+function TPasClawClient.Sound(const PathAndQuery: string; Audio: TStream;
+  out Status: Integer): Boolean;
+var
+  Http: TIdHTTP;
+  Started: TDateTime;
+begin
+  Result := False;
+  Status := 0;
+  Started := Now;
+  Http := NewHttp(FBaseURL, FToken, 20000);
+  TrackHttp(Http);
+  try
+    Http.Request.Accept := 'audio/wav';
+    try
+      Http.Get(FBaseURL + PathAndQuery, Audio);
+      Status := Http.ResponseCode;
+      Result := True;
+      Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EIdHTTPProtocolException do
+      begin
+        Status := E.ErrorCode;
+        Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), E.Message);
+      end;
+      on E: Exception do
+        Trace('GET', PathAndQuery, 0, MilliSecondsBetween(Now, Started), E.Message);
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ELSE}
+function TPasClawClient.Sound(const PathAndQuery: string; Audio: TStream;
+  out Status: Integer): Boolean;
+var
+  Http: TNetCall;
+  Started: TDateTime;
+begin
+  Result := False;
+  Status := 0;
+  Started := Now;
+  Http := TNetCall.Create(FToken, 20000);
+  TrackHttp(Http);
+  try
+    Http.Header('Accept', 'audio/wav');
+    try
+      Http.Run('GET', FBaseURL + PathAndQuery, nil, Audio);
+      Status := Http.ResponseCode;
+      Result := True;
+      Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), '');
+    except
+      on E: EGatewayStatus do
+      begin
+        Status := E.Code;
+        Trace('GET', PathAndQuery, Status, MilliSecondsBetween(Now, Started), E.Message);
+      end;
+      on E: Exception do
+        Trace('GET', PathAndQuery, 0, MilliSecondsBetween(Now, Started), E.Message);
+    end;
+  finally
+    UntrackHttp(Http);
+    Http.Free;
+  end;
+end;
+{$ENDIF}
+
 function TPasClawClient.SpeechModelDownload(const Name: string; out Err: string): Boolean;
 begin
   Err := '';
@@ -6320,6 +6518,47 @@ begin
   end;
 end;
 
+function TPasClawClient.PinSession(const Id: string; Pinned: Boolean): Boolean;
+begin
+  Result := True;
+  try
+    if Pinned then
+      Request('PUT', '/v1/sessions/' + Id + '/pin', '{"pinned":true}')
+    else
+      Request('PUT', '/v1/sessions/' + Id + '/pin', '{"pinned":false}');
+  except
+    Result := False;
+  end;
+end;
+
+function PinnedFirst(const Rows: TSessionRows): TSessionRows;
+var
+  I, J, N: Integer;
+  Tmp: TSessionRow;
+begin
+  SetLength(Result, Length(Rows));
+  N := 0;
+  for I := 0 to High(Rows) do
+    if Rows[I].Pinned > 0 then
+    begin
+      Result[N] := Rows[I];
+      { newest pin first; a tie keeps the gateway's order }
+      J := N;
+      while (J > 0) and (Result[J - 1].Pinned < Result[J].Pinned) do
+      begin
+        Tmp := Result[J - 1]; Result[J - 1] := Result[J]; Result[J] := Tmp;
+        Dec(J);
+      end;
+      Inc(N);
+    end;
+  for I := 0 to High(Rows) do
+    if Rows[I].Pinned <= 0 then
+    begin
+      Result[N] := Rows[I];
+      Inc(N);
+    end;
+end;
+
 { ---- chat ---- }
 
 function TPasClawClient.Chat(const HistoryJSON, System_: string;
@@ -6424,7 +6663,13 @@ begin
     Http.Header('Content-Type', 'application/json');
     if Session <> '' then
       Http.Header('X-PasClaw-Session', Session);
-    Http.Stopped := function: Boolean begin Result := Sink.Aborted end;
+    (* Asked whenever something arrives and, with StopPollMs, a few times
+       a second while nothing does: a turn deep in one tool call, or
+       waiting on the model, sends nothing for as long as that takes, and
+       a Stop that waited for the next line let the turn go on to its
+       next tool. *)
+    Http.Stopped := function: Boolean begin Result := Sink.AskStop end;
+    Http.StopPollMs := 200;
     Req := TextStream(Body);
     try
       Http.Run('POST', FBaseURL + '/v1/chat/completions', Req, Sink, True);

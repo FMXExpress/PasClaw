@@ -8,8 +8,11 @@ unit PasclawMini;
                  Left to right: the grip (drag it; near the top or the
                  bottom of the screen it snaps to that edge), the message
                  box (Enter sends, Shift+Enter is a new line; it grows to
-                 four lines), Dictate, Voice, Stop while a turn runs and
-                 Send otherwise, and back to Studio.
+                 four lines), reply audio and computer use (the
+                 composer's two, each with its menu), Dictate, Voice,
+                 Stop while a turn runs and Send otherwise, and back to
+                 Studio. On a screen too narrow for all of it the buttons
+                 give way before the box does (MiniBarParts).
     the status   one small line: connected or not, thinking, running a
                  tool, replying, listening.
     the reply    the latest reply, as it streams, each tool line cut to
@@ -21,7 +24,10 @@ unit PasclawMini;
   It is a view of the main window's chat, not a second chat client: what
   it sends goes through the form's own send, steer and stop (OnSend,
   OnStop), Dictate and Voice are the composer's own (OnDictate, OnVoice),
-  and what it shows is read from the form (OnState) a few times a second.
+  the reply-audio and computer-use menus are the form's, item for item,
+  with the form's handlers (OnAudioMenu, OnComputerMenu), and what it
+  shows -- those two buttons' icons, hints and colours included -- is read
+  from the form (OnState) a few times a second.
   So a message sent here is in the main transcript, one sent there shows
   here, and going back and forth keeps the conversation.
 
@@ -41,7 +47,7 @@ uses
   System.Math, System.IniFiles,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Objects,
   FMX.Layouts, FMX.StdCtrls, FMX.Memo, FMX.Controls.Presentation,
-  FMX.ScrollBox, FMX.TextLayout,
+  FMX.ScrollBox, FMX.TextLayout, FMX.Menus,
   PasclawText,
   PasClaw.ComputerUse.Act;   { STUDIO_MINI_BAR_TITLE }
 
@@ -65,6 +71,16 @@ type
       it came (TThread.GetTickCount64) }
     Notice: string;
     NoticeAt: UInt64;
+    { the composer's reply-audio and computer-use buttons as they are now:
+      the style's icon ('' when the button shows a caption), the hint, and
+      the state's colour (0 for none) }
+    AudioLookup: string;
+    AudioHint: string;
+    AudioInk: TAlphaColor;
+    ComputerLookup: string;
+    ComputerHint: string;
+    ComputerInk: TAlphaColor;
+    ComputerEnabled: Boolean;   { not on this operating system: disabled }
   end;
 
   { The main window's palette for the theme in force. }
@@ -102,6 +118,11 @@ type
     FGrip: TLayout;
     FGripPath: TPath;
     FMemo: TMemo;
+    FAudioButton: TButton;
+    FComputerButton: TButton;
+    FMenu: TPopupMenu;       { the one last opened; the form made it }
+    FBarW: Single;           { BAR_W, or less on a narrow screen }
+    FParts: TMiniBarParts;   { which of the four buttons that give way show }
     FMicButton: TButton;
     FMicPath: TPath;
     FVoiceButton: TButton;
@@ -135,6 +156,8 @@ type
     FOnVoice: TProc;
     FOnBack: TProc;
     FOnState: TFunc<TMiniState>;
+    FOnAudioMenu: TFunc<TPopupMenu>;
+    FOnComputerMenu: TFunc<TPopupMenu>;
     FLookupExists: TFunc<string, Boolean>;
     procedure Build;
     function NewGlyphButton(const Glyph, HintText: string;
@@ -143,6 +166,12 @@ type
     procedure SetGlyphIcon(Button: TButton; Own: TPath;
       const Lookup, HintText: string);
     function IconColor(Button: TButton): TAlphaColor;
+    function IconInk(Button: TButton): TAlphaColor;
+    procedure OrderButtons;
+    procedure FitWidth(const Work: TRectF);
+    procedure PopupFor(Button: TButton; const Make: TFunc<TPopupMenu>);
+    procedure AudioClick(Sender: TObject);
+    procedure ComputerClick(Sender: TObject);
     procedure PaintIcon(Button: TButton);
     procedure IconStyleApplied(Sender: TObject);
     function HasLookup(const Lookup: string): Boolean;
@@ -156,6 +185,8 @@ type
     procedure Save;
     procedure Refresh(Force: Boolean);
     procedure PaintButtons;
+    function BoxWidth: Single;
+    function MeasureMemo: Boolean;
     procedure SizeMemo;
     function StripTop(const Work: TRectF): Single;
     procedure Tick(Sender: TObject);
@@ -194,6 +225,12 @@ type
     property OnVoice: TProc read FOnVoice write FOnVoice;
     property OnBack: TProc read FOnBack write FOnBack;
     property OnState: TFunc<TMiniState> read FOnState write FOnState;
+    (* The composer's reply-audio and computer-use menus, made by the form
+       for the bar to open at its own button: owned by the bar, the form's
+       items and handlers. The bar frees the last one. *)
+    property OnAudioMenu: TFunc<TPopupMenu> read FOnAudioMenu write FOnAudioMenu;
+    property OnComputerMenu: TFunc<TPopupMenu> read FOnComputerMenu
+      write FOnComputerMenu;
     property LookupExists: TFunc<string, Boolean> read FLookupExists
       write FLookupExists;
   end;
@@ -208,7 +245,15 @@ uses
 const
 {$I PasclawGlyphs.inc}
 
-  BAR_W = 640;
+  BAR_W = 640;          { as wide as it wants to be }
+  BAR_MIN_W = 300;      { and never narrower, however small the screen }
+  BOX_MIN = 200;        { the message box keeps this; buttons give way }
+  GRIP_W = 30;
+  BTN_GAP = 4;
+  ROW_PAD = 10;         { right of the last button }
+  BOX_GAP = 6;          { between the box and the first button }
+  MENU_GAP = 4;         { between a button and its menu }
+  TINT_WASH = 0.16;     { the composer's wash behind a tinted icon }
   BAR_H = 56;           { the bar row at one line }
   STATUS_H = 20;
   REPLY_HEAD_H = 26;
@@ -232,6 +277,8 @@ constructor TMiniBar.CreateBar(AOwner: TComponent; const ConfigFile: string);
 begin
   inherited CreateNew(AOwner);
   FConfigFile := ConfigFile;
+  FBarW := BAR_W;
+  FParts := [mpAudio, mpComputer, mpVoice, mpDictate];
   Caption := STUDIO_MINI_BAR_TITLE;
   BorderStyle := TFmxFormBorderStyle.None;
   FormStyle := TFormStyle.StayOnTop;
@@ -268,7 +315,7 @@ begin
   Result.Text := '';
   Result.Hint := HintText;
   Result.ShowHint := True;
-  Result.Margins.Rect := RectF(4, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
+  Result.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
   Result.OnApplyStyleLookup := IconStyleApplied;
   Path := TPath.Create(Self);
   Path.Parent := Result;
@@ -391,12 +438,12 @@ begin
 
   FBarRow := TLayout.Create(Self);
   FBarRow.Parent := FCard;
-  FBarRow.Padding.Rect := RectF(0, 0, 10, 0);
+  FBarRow.Padding.Rect := RectF(0, 0, ROW_PAD, 0);
 
   FGrip := TLayout.Create(Self);
   FGrip.Parent := FBarRow;
   FGrip.Align := TAlignLayout.Left;
-  FGrip.Width := 30;
+  FGrip.Width := GRIP_W;
   FGrip.HitTest := True;
   FGrip.Cursor := crSizeAll;
   { the mouse stays the grip's while the button is down, however fast it
@@ -419,12 +466,13 @@ begin
   FGripPath.WrapMode := TPathWrapMode.Fit;
   FGripPath.Data.Data := GLYPH_GRIP;
 
-  { right-aligned, made from the right: back, Send, Voice, Dictate }
+  { right-aligned, made from the right: back, Send, Voice, Dictate,
+    computer use, reply audio }
   FBackButton := TButton.Create(Self);
   FBackButton.Parent := FBarRow;
   FBackButton.Align := TAlignLayout.Right;
   FBackButton.Width := BTN;
-  FBackButton.Margins.Rect := RectF(4, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
+  FBackButton.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
   FBackButton.OnApplyStyleLookup := IconStyleApplied;
   FBackButton.OnClick := BackClick;
 
@@ -432,7 +480,7 @@ begin
   FSendButton.Parent := FBarRow;
   FSendButton.Align := TAlignLayout.Right;
   FSendButton.Width := BTN;
-  FSendButton.Margins.Rect := RectF(4, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
+  FSendButton.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
   FSendButton.OnApplyStyleLookup := IconStyleApplied;
   FSendButton.OnClick := SendClick;
 
@@ -442,16 +490,27 @@ begin
   FMicButton := NewGlyphButton(GLYPH_MIC, 'Dictate: speak, and the words go ' +
     'in the box; press again to stop', FMicPath);
   FMicButton.OnClick := MicClick;
-  { Right-aligned controls go by X, the largest rightmost }
-  FMicButton.Position.X := 1000;
-  FVoiceButton.Position.X := 2000;
-  FSendButton.Position.X := 3000;
-  FBackButton.Position.X := 4000;
+  { the composer's two: what they show comes with the state (PaintButtons) }
+  FComputerButton := TButton.Create(Self);
+  FComputerButton.Parent := FBarRow;
+  FComputerButton.Align := TAlignLayout.Right;
+  FComputerButton.Width := BTN;
+  FComputerButton.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
+  FComputerButton.OnApplyStyleLookup := IconStyleApplied;
+  FComputerButton.OnClick := ComputerClick;
+  FAudioButton := TButton.Create(Self);
+  FAudioButton.Parent := FBarRow;
+  FAudioButton.Align := TAlignLayout.Right;
+  FAudioButton.Width := BTN;
+  FAudioButton.Margins.Rect := RectF(BTN_GAP, (BAR_H - BTN) / 2, 0, (BAR_H - BTN) / 2);
+  FAudioButton.OnApplyStyleLookup := IconStyleApplied;
+  FAudioButton.OnClick := AudioClick;
+  OrderButtons;
 
   FMemo := TMemo.Create(Self);
   FMemo.Parent := FBarRow;
   FMemo.Align := TAlignLayout.Client;
-  FMemo.Margins.Rect := RectF(0, 10, 6, 10);
+  FMemo.Margins.Rect := RectF(0, 10, BOX_GAP, 10);
   FMemo.WordWrap := True;
   FMemo.TextPrompt := 'Ask PasClaw' + TEXT_ELLIPSIS;
   FMemo.StyledSettings := FMemo.StyledSettings -
@@ -475,7 +534,7 @@ procedure TMiniBar.SetIcon(Button: TButton; const Lookup, Caption,
 begin
   Button.Hint := HintText;
   Button.ShowHint := True;
-  if HasLookup(Lookup) then
+  if (Lookup <> '') and HasLookup(Lookup) then
   begin
     if Button.StyleLookup <> Lookup then
       Button.StyleLookup := Lookup;
@@ -510,10 +569,24 @@ begin
   end;
 end;
 
+(* The colour of the composer's state on its two buttons here: the form's
+   own ink for it (accent while reply audio is on or the agent may look,
+   amber for mouse and keyboard); 0 for none. *)
+function TMiniBar.IconInk(Button: TButton): TAlphaColor;
+begin
+  Result := 0;
+  if Button = FAudioButton then
+    Result := FState.AudioInk
+  else if Button = FComputerButton then
+    Result := FState.ComputerInk;
+end;
+
 function TMiniBar.IconColor(Button: TButton): TAlphaColor;
 begin
   Result := FPal.Icon;
-  if Button = FMicButton then
+  if IconInk(Button) <> 0 then
+    Result := IconInk(Button)
+  else if Button = FMicButton then
   begin
     if FState.Dictating then
       Result := FPal.Danger
@@ -541,7 +614,34 @@ var
   Obj: TFmxObject;
   P: TPath;
   Size: Single;
+  Ink: TAlphaColor;
 begin
+  Ink := IconInk(Button);
+  { showing a caption (no icons, or a style without the glyph): the state
+    is the caption's colour, as in the composer }
+  if Button.StyleLookup = '' then
+  begin
+    if Ink <> 0 then
+    begin
+      Button.StyledSettings := Button.StyledSettings - [TStyledSetting.FontColor];
+      Button.TextSettings.FontColor := Ink;
+    end
+    else
+      Button.StyledSettings := Button.StyledSettings + [TStyledSetting.FontColor];
+    Exit;
+  end;
+  { the wash the bundled books give every icon button, behind a tinted one }
+  Obj := Button.FindStyleResource('tintwash');
+  if Obj is TRectangle then
+  begin
+    if Ink <> 0 then
+    begin
+      TRectangle(Obj).Fill.Color := Ink;
+      TRectangle(Obj).Opacity := TINT_WASH;
+    end
+    else
+      TRectangle(Obj).Opacity := 0;
+  end;
   Obj := Button.FindStyleResource('icon');
   if not (Obj is TPath) then
     Exit;
@@ -608,6 +708,12 @@ begin
     'hands free; press again to end');
   FMicPath.Fill.Color := IconColor(FMicButton);
   FVoicePath.Fill.Color := IconColor(FVoiceButton);
+  { the composer's reply audio and computer use, as they are there now }
+  SetIcon(FAudioButton, FState.AudioLookup, 'Audio', FState.AudioHint);
+  SetIcon(FComputerButton, FState.ComputerLookup, 'Screen', FState.ComputerHint);
+  FComputerButton.Enabled := FState.ComputerEnabled;
+  PaintIcon(FAudioButton);
+  PaintIcon(FComputerButton);
   { the arrow points the way the reply grows or shrinks }
   if FExpanded <> FReplyBelow then
     SetIcon(FReplySizeButton, 'arrowdowntoolbutton', '-', '')
@@ -672,8 +778,17 @@ begin
       FStatusDot.Fill.Color := FPal.Danger;
   end;
   if Force or (Old.Sending <> S.Sending) or (Old.Dictating <> S.Dictating) or
-    (Old.DictBusy <> S.DictBusy) or (Old.VoiceOn <> S.VoiceOn) then
+    (Old.DictBusy <> S.DictBusy) or (Old.VoiceOn <> S.VoiceOn) or
+    (Old.AudioLookup <> S.AudioLookup) or (Old.AudioHint <> S.AudioHint) or
+    (Old.AudioInk <> S.AudioInk) or (Old.ComputerLookup <> S.ComputerLookup) or
+    (Old.ComputerHint <> S.ComputerHint) or (Old.ComputerInk <> S.ComputerInk) or
+    (Old.ComputerEnabled <> S.ComputerEnabled) then
+  begin
+    { a hint already up for one of the two would go on saying the old mode }
+    if (Old.AudioHint <> S.AudioHint) or (Old.ComputerHint <> S.ComputerHint) then
+      Application.CancelHint;
     PaintButtons;
+  end;
   if Changed then
   begin
     FReplyLabel.Text := FReply;
@@ -718,7 +833,7 @@ begin
     Exit;
   { measured by a layout in the label's font at its width, now: a label's
     own AutoSize settles later, and read at once gave the last height }
-  W := BAR_W - 28 - 16;
+  W := FBarW - 28 - 16;
   Layout := TTextLayoutManager.DefaultTextLayout.Create;
   try
     Layout.BeginUpdate;
@@ -788,6 +903,46 @@ begin
   {$ENDIF}
 end;
 
+(* The bar's buttons in their order. Right-aligned controls go by X, the
+   largest rightmost; one that was left out and comes back would otherwise
+   go where the alignment finds room for it. *)
+procedure TMiniBar.OrderButtons;
+begin
+  FAudioButton.Position.X := 600;
+  FComputerButton.Position.X := 800;
+  FMicButton.Position.X := 1000;
+  FVoiceButton.Position.X := 2000;
+  FSendButton.Position.X := 3000;
+  FBackButton.Position.X := 4000;
+end;
+
+(* The bar as wide as this work area lets it be, and the buttons that fit
+   beside a message box of BOX_MIN (MiniBarParts): on a screen narrower
+   than the bar wants, reply audio goes first, then computer use, then
+   Voice, then Dictate. *)
+procedure TMiniBar.FitWidth(const Work: TRectF);
+var
+  W: Single;
+  Parts: TMiniBarParts;
+begin
+  W := MiniBarWidth(Work.Width, BAR_W, EDGE_INSET, BAR_MIN_W);
+  Parts := MiniBarParts(W, GRIP_W + BOX_GAP + ROW_PAD + 2 * (BTN + BTN_GAP),
+    BTN + BTN_GAP, BOX_MIN);
+  if (W = FBarW) and (Parts = FParts) then
+    Exit;
+  FBarW := W;
+  FParts := Parts;
+  FAudioButton.Visible := mpAudio in Parts;
+  FComputerButton.Visible := mpComputer in Parts;
+  FVoiceButton.Visible := mpVoice in Parts;
+  FMicButton.Visible := mpDictate in Parts;
+  OrderButtons;
+  MeasureReply;   { the reply wraps at the bar's width }
+  { and so does a draft: the box is as tall as it needs at its new width.
+    The caller lays the bar out after this, at that height. }
+  MeasureMemo;
+end;
+
 (* Everything at its place for what is in it now: the card's parts, the
    window around the card, the window on the screen. The bar block stays
    where it was put; the reply grows away from it, up, or down when the
@@ -807,34 +962,34 @@ begin
   Y := 0;
   if FReplyBelow then
   begin
-    FStatusRow.SetBounds(0, Y, BAR_W, STATUS_H);
+    FStatusRow.SetBounds(0, Y, FBarW, STATUS_H);
     Y := Y + STATUS_H;
-    FBarRow.SetBounds(0, Y, BAR_W, RowH);
+    FBarRow.SetBounds(0, Y, FBarW, RowH);
     Y := Y + RowH;
     if ReplyH > 0 then
     begin
-      FRule.SetBounds(14, Y, BAR_W - 28, 1);
-      FReplyBox.SetBounds(14, Y + 1, BAR_W - 28, ReplyH);
+      FRule.SetBounds(14, Y, FBarW - 28, 1);
+      FReplyBox.SetBounds(14, Y + 1, FBarW - 28, ReplyH);
     end;
   end
   else
   begin
     if ReplyH > 0 then
     begin
-      FReplyBox.SetBounds(14, 4, BAR_W - 28, ReplyH - 4);
+      FReplyBox.SetBounds(14, 4, FBarW - 28, ReplyH - 4);
       Y := ReplyH;
-      FRule.SetBounds(14, Y, BAR_W - 28, 1);
+      FRule.SetBounds(14, Y, FBarW - 28, 1);
       Y := Y + 1;
     end;
-    FStatusRow.SetBounds(0, Y, BAR_W, STATUS_H);
+    FStatusRow.SetBounds(0, Y, FBarW, STATUS_H);
     Y := Y + STATUS_H;
-    FBarRow.SetBounds(0, Y, BAR_W, RowH);
+    FBarRow.SetBounds(0, Y, FBarW, RowH);
   end;
-  FCard.SetBounds(SHADOW, SHADOW, BAR_W, CardH);
+  FCard.SetBounds(SHADOW, SHADOW, FBarW, CardH);
   for I := 0 to High(FShadows) do
   begin
     FShadows[I].SetBounds(SHADOW - 2 - I * 2.5, SHADOW - 1 - I * 2.5 + 2,
-      BAR_W + 4 + I * 5, CardH + 2 + I * 5);
+      FBarW + 4 + I * 5, CardH + 2 + I * 5);
     FShadows[I].XRadius := RADIUS + 2 + I * 2.5;
     FShadows[I].YRadius := RADIUS + 2 + I * 2.5;
   end;
@@ -854,13 +1009,14 @@ begin
   if FDragging then
     Exit;
   WasBelow := FReplyBelow;
-  Work := WorkAreaAt(PointF(FBarX + BAR_W / 2, FBarY + BlockH / 2));
+  Work := WorkAreaAt(PointF(FBarX + FBarW / 2, FBarY + BlockH / 2));
+  FitWidth(Work);
   { docked: kept to the edge whatever the bar's height now }
   case FEdge of
     meTop: FBarY := Work.Top + EDGE_INSET;
     meBottom: FBarY := Work.Bottom - EDGE_INSET - BlockH;
   end;
-  FBarX := MiniClampAxis(FBarX, BAR_W, Work.Left, Work.Right);
+  FBarX := MiniClampAxis(FBarX, FBarW, Work.Left, Work.Right);
   FBarY := MiniClampAxis(FBarY, BlockH, Work.Top, Work.Bottom);
   { out of the strip's way while it shows: the bar goes up above it, and
     then its reply goes above the bar }
@@ -889,20 +1045,32 @@ begin
     FormTop := BarTop - ReplyH - SHADOW;
   NewL := Round(FBarX - SHADOW);
   NewT := Round(FormTop);
-  W := Round(BAR_W + 2 * SHADOW);
+  W := Round(FBarW + 2 * SHADOW);
   H := Round(FCard.Height + 2 * SHADOW);
   if (NewL <> Left) or (NewT <> Top) or (W <> Width) or (H <> Height) then
     SetBounds(NewL, NewT, W, H);
 end;
 
-(* The box grows with what is typed, a line at a time, up to four: the
-   text is laid out as the memo wraps it (its font, its width less its
-   padding), and the lines counted from the layout's height. *)
-procedure TMiniBar.SizeMemo;
+(* The message box's width for the bar's width and the buttons showing
+   now. Reckoned, not read from the memo: after a change of width the
+   memo is realigned only when the bar is next laid out. *)
+function TMiniBar.BoxWidth: Single;
+begin
+  Result := MiniBoxWidth(FBarW, GRIP_W + BOX_GAP + ROW_PAD + 2 * (BTN + BTN_GAP),
+    BTN + BTN_GAP, FParts);
+end;
+
+(* The box grows with what is in it, a line at a time, up to four: the
+   text is laid out as the memo wraps it (its font, the box's width less
+   its padding), and the lines counted from the layout's height
+   (MiniMemoLines). True when the count changed: the bar is another
+   height now. *)
+function TMiniBar.MeasureMemo: Boolean;
 var
   Layout: TTextLayout;
   N: Integer;
   One, All: Single;
+  Scroll: Boolean;
 begin
   Layout := TTextLayoutManager.DefaultTextLayout.Create;
   try
@@ -915,7 +1083,7 @@ begin
     One := Max(1, Layout.TextHeight);
     Layout.BeginUpdate;
     Layout.WordWrap := True;
-    Layout.MaxSize := PointF(Max(50, FMemo.Width - 30), 100000);
+    Layout.MaxSize := PointF(Max(50, BoxWidth - 30), 100000);
     Layout.Text := FMemo.Text;
     if (FMemo.Text <> '') and CharInSet(FMemo.Text[Length(FMemo.Text)], [#10, #13]) then
       Layout.Text := FMemo.Text + 'x';   { a new line just begun counts }
@@ -924,17 +1092,16 @@ begin
   finally
     Layout.Free;
   end;
-  if FMemo.Text = '' then
-    N := 1
-  else
-    N := Round(All / One);
-  FMemo.ShowScrollBars := N > MEMO_MAX_LINES;
-  N := EnsureRange(N, 1, MEMO_MAX_LINES);
-  if N <> FMemoLines then
-  begin
-    FMemoLines := N;
+  N := MiniMemoLines(All, One, FMemo.Text = '', MEMO_MAX_LINES, Scroll);
+  FMemo.ShowScrollBars := Scroll;
+  Result := N <> FMemoLines;
+  FMemoLines := N;
+end;
+
+procedure TMiniBar.SizeMemo;
+begin
+  if MeasureMemo then
     Place;
-  end;
 end;
 
 { ---- remembering where it was ------------------------------------------ }
@@ -946,7 +1113,8 @@ var
   E: string;
 begin
   Work := WorkAreaAt(PointF(Screen.Size.Width / 2, Screen.Size.Height / 2));
-  FBarX := Work.Left + (Work.Width - BAR_W) / 2;
+  FitWidth(Work);
+  FBarX := Work.Left + (Work.Width - FBarW) / 2;
   FBarY := Work.Bottom - EDGE_INSET - BlockH;
   FEdge := meBottom;
   if FConfigFile = '' then
@@ -1152,7 +1320,7 @@ begin
   if not FDragging then
     Exit;
   FDragging := False;
-  Work := WorkAreaAt(PointF(FBarX + BAR_W / 2, FBarY + BlockH / 2));
+  Work := WorkAreaAt(PointF(FBarX + FBarW / 2, FBarY + BlockH / 2));
   FBarY := MiniSnapTop(FBarY, BlockH, Work.Top, Work.Bottom, SNAP_REACH,
     EDGE_INSET, FEdge);
   Place;
@@ -1192,6 +1360,49 @@ begin
   if Assigned(FOnVoice) then
     FOnVoice();
   Refresh(True);
+end;
+
+(* One of the composer's menus, at this button: the form makes it (its
+   own items and handlers, so a choice here is a choice there), and it
+   opens over the button, or under it when the bar is docked at the top or
+   there is no room over it (MiniMenuTop). The height is the items', as
+   the composer reckons it; the screen keeps the width in view. *)
+procedure TMiniBar.PopupFor(Button: TButton; const Make: TFunc<TPopupMenu>);
+var
+  P: TPointF;
+  H: Single;
+  I: Integer;
+  Work: TRectF;
+begin
+  FLastAction := TThread.GetTickCount64;
+  if not Assigned(Make) then
+    Exit;
+  FreeAndNil(FMenu);
+  FMenu := Make();
+  if FMenu = nil then
+    Exit;
+  H := 8;
+  for I := 0 to FMenu.ItemsCount - 1 do
+    if FMenu.Items[I].Text = '-' then
+      H := H + 8
+    else
+      H := H + 24;
+  P := Button.LocalToScreen(PointF(0, 0));
+  Work := WorkAreaAt(P);
+  Application.CancelHint;   { the button's hint would lie over the menu }
+  FMenu.Popup(P.X, MiniMenuTop(P.Y, Button.Height, H, MENU_GAP, Work.Top,
+    Work.Bottom, FReplyBelow));
+  Refresh(True);
+end;
+
+procedure TMiniBar.AudioClick(Sender: TObject);
+begin
+  PopupFor(FAudioButton, FOnAudioMenu);
+end;
+
+procedure TMiniBar.ComputerClick(Sender: TObject);
+begin
+  PopupFor(FComputerButton, FOnComputerMenu);
 end;
 
 procedure TMiniBar.BackClick(Sender: TObject);

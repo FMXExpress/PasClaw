@@ -252,6 +252,169 @@ function LocalVoiceNames(const Engine: string): TLocalVoiceNames;
 function LocalSpeak(const Engine, Text, Voice: string; Audio: TStream;
   out Err: string): Boolean;
 
+(* ---- what a client's voice controls do, without the drawing ----
+
+   Studio's composer and the Desktop's chat windows have the same three
+   controls (Voice, Reply audio, Read aloud among its modes). What each
+   shows and when something may sound is decided here, once, and tested
+   under Free Pascal; a client only draws the answer. *)
+
+const
+  { Reply audio: one of four, never two at once }
+  ReplyAudioOff   = 'off';
+  ReplyAudioTones = 'tones';
+  ReplyAudioDroid = 'droid';
+  ReplyAudioRead  = 'read';
+
+  { a voice conversation's phases ('' when none runs) }
+  VoicePhaseListen = 'listen';   { waiting for the first word }
+  VoicePhaseHear   = 'hear';     { someone is speaking }
+  VoicePhaseWrite  = 'write';    { what was said is being written down }
+  VoicePhaseThink  = 'think';    { the reply is on its way }
+  VoicePhaseSpeak  = 'speak';    { the reply is being read }
+
+type
+  { the colour a control shows its state in; the client picks the shade }
+  TVoiceTint = (vtNone, vtAccent, vtOk, vtWarn);
+
+  { what leaving a Reply audio mode stops }
+  TReplyAudioLeave = record
+    StopReading: Boolean;     { a reply being read for Read aloud }
+    CancelSounds: Boolean;    { a tone on its way or playing }
+  end;
+
+  { what pressing Voice means now }
+  TVoicePress = (vpStart, vpStopReading, vpEnd);
+
+  { what a Tick found }
+  TVoiceTickResult = (vtkNone, vtkPhase, vtkHeard);
+
+  { what to do with what was just written down }
+  TVoiceHeardNext = (
+    vhEnd,       { it could not be written down: the conversation ends }
+    vhNothing,   { the conversation ended meanwhile: drop it }
+    vhListen,    { no words: listen again }
+    vhNotSent,   { the chat changed while it was written: say so, listen }
+    vhWait,      { a reply is still coming: wait for it }
+    vhSend       { send it }
+  );
+
+  (* A row of buttons with a hint after them (the Desktop's voice row):
+     which show their short caption, how wide each is, and the room left
+     for the hint. Width is the wide or the slim width; when even the slim
+     ones are too many for the room they share it in proportion, so the
+     last never hangs over the edge. *)
+  TVoiceRowFit = record
+    Slim: array of Boolean;
+    Width: array of Integer;
+    Used: Integer;
+    HintRoom: Integer;
+  end;
+
+  (* A voice conversation's microphone, ear and phase: Start opens the
+     microphone (TestWav names a WAV to play as it instead), Tick --
+     every VoiceBlockMs, from the UI's timer -- listens, and answers
+     vtkHeard with the WAV of what was said once a pause ended it; the
+     phase is then 'write' and the client has it written down and sent
+     (VoiceHeardNext), and sets 'think', 'speak' and 'listen' as the
+     reply comes and is read. Seq changes whenever what is in flight is
+     no longer wanted (started, ended, reading stopped): a client keeps
+     the Seq it began something under and drops the answer if it moved. *)
+  TVoiceTalk = class
+  private
+    FMic: TVoiceMic;
+    FEar: TVoiceListener;
+    FOn: Boolean;
+    FPhase: string;
+    FSeq: Integer;
+    function Step(const Got: TVoiceSamples; N: Integer; ReadingNow: Boolean;
+      out Wav: TBytes): TVoiceTickResult;
+  public
+    destructor Destroy; override;
+    function Start(const TestWav: string; out Err: string): Boolean;
+    procedure Stop;
+    { ReadingNow: is the reply still being read aloud? When it no longer
+      is, 'speak' goes back to 'listen'. }
+    function Tick(ReadingNow: Boolean; out Wav: TBytes): TVoiceTickResult;
+    { the same against a test WAV's clock: what its first ElapsedMs hold }
+    function TickAt(ElapsedMs: Int64; ReadingNow: Boolean;
+      out Wav: TBytes): TVoiceTickResult;
+    function Press: TVoicePress;
+    { vpStopReading: listen again, and what is being read is not wanted }
+    procedure StopReading;
+    procedure SetPhase(const Phase: string);
+    property Active: Boolean read FOn;
+    property Phase: string read FPhase;
+    property Seq: Integer read FSeq;
+  end;
+
+(* The WAV a conversation is tested with where there is no microphone
+   (under Wine): PASCLAW_VOICE_WAV, or Studio's PASCLAW_STUDIO_VOICE_WAV.
+   '' normally. Played again and again, VoiceTestGapMs between. *)
+function VoiceTestWav: string;
+{ of the two variables' values: the first that names something }
+function VoiceTestWavOf(const Mine, Studios: string): string;
+
+const
+  VoiceTestGapMs = 4000;
+
+(* A stored Reply audio mode as it is named now: 'tones', 'droid' (its
+   older name too), 'read', and 'off' for anything else. *)
+function ReplyAudioMode(const Stored: string): string;
+(* The one mode two older settings come to (a "read aloud" switch and a
+   sounds mode): Read aloud wins. *)
+function ReplyAudioOf(ReadAloud: Boolean; const SoundsMode: string): string;
+{ 'Off', 'Tones', 'Droid', 'Read aloud' }
+function ReplyAudioTitle(const Mode: string): string;
+{ a sentence for the control's hint }
+function ReplyAudioHint(const Mode: string): string;
+{ Tones or Droid: a short sound when a reply is done }
+function ReplyAudioIsSound(const Mode: string): Boolean;
+{ the mode after Mode, for a control that steps through them }
+function ReplyAudioNext(const Mode: string): string;
+function ReplyAudioLeaving(const Was, Now_: string): TReplyAudioLeave;
+
+(* The voice button: its short name for the phase and its hint. *)
+procedure VoicePhaseText(Active: Boolean; const Phase: string;
+  out Caption, Hint: string);
+function VoicePhaseTint(Active: Boolean; const Phase: string): TVoiceTint;
+
+function VoiceHeardNext(Failed, StillOn: Boolean; const Words: string;
+  ChatChanged, Sending: Boolean): TVoiceHeardNext;
+
+(* What a voice conversation reads when its turn ends: what the reply
+   said last, or '' (listen again) when the turn failed, was stopped,
+   belonged to another chat or said nothing. Only in 'think'. *)
+function VoiceTalkSays(const Phase, Reply: string; Failed, Aborted,
+  ChatChanged: Boolean): string;
+
+(* A finished turn's sound, before the gateway is asked which it is
+   (POST /v1/sounds/classify): False for none -- the mode is not a sound,
+   a voice conversation runs (it reads the reply itself), or the turn was
+   stopped by the person (they know). Kind is the fallback: 'error',
+   'question' or 'done'. *)
+function VoiceTurnSound(const Mode: string; Failed, Aborted, Asking,
+  VoiceOn: Boolean; out Kind: string): Boolean;
+(* Which of the gateway's switches (sounds.on_reply, on_ask, on_failed)
+   a kind answers to. *)
+function VoiceSoundsEvent(const Kind: string; Failed, Asking: Boolean): string;
+function VoiceSoundsEventOn(const Event: string; OnReply, OnAsk,
+  OnFailed: Boolean): Boolean;
+(* GET this for the sound: /v1/sounds/<kind>?style=...; Droid adds the
+   reply's first words (at most 300 characters) for its chatter. *)
+function VoiceSoundsPath(const Kind, Mode, Say: string; OlderGateway: Boolean): string;
+(* Read aloud: is this finished turn read? Not one that failed or was
+   stopped, not while a newer turn runs, not during a conversation. *)
+function VoiceTurnReads(const Mode: string; Failed, Aborted, NewerTurn,
+  VoiceOn: Boolean): Boolean;
+
+(* Buttons in a row Room wide, Gap between, then a hint. They show their
+   wide caption while all fit; short of room they go slim from the last
+   one back. HintRoom is what is left after them (0 when under HintMin:
+   the hint is then left out). *)
+function VoiceRowFit(Room, Gap, HintMin: Integer;
+  const Wide, Slim: array of Integer): TVoiceRowFit;
+
 implementation
 
 const
@@ -955,6 +1118,447 @@ begin
 end;
 
 { ---- the microphone ---- }
+
+{ ---- what a client's voice controls do ---- }
+
+function VoiceTestWavOf(const Mine, Studios: string): string;
+begin
+  Result := Trim(Mine);
+  if Result = '' then Result := Trim(Studios);
+end;
+
+function VoiceTestWav: string;
+begin
+  Result := VoiceTestWavOf(GetEnvironmentVariable('PASCLAW_VOICE_WAV'),
+    GetEnvironmentVariable('PASCLAW_STUDIO_VOICE_WAV'));
+end;
+
+function ReplyAudioMode(const Stored: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Stored));
+  if S = ReplyAudioRead then
+    Result := ReplyAudioRead
+  else
+    Result := VoiceSoundsMode(S);      { tones, droid (r2), else off }
+end;
+
+function ReplyAudioOf(ReadAloud: Boolean; const SoundsMode: string): string;
+begin
+  if ReadAloud then
+    Result := ReplyAudioRead
+  else
+    Result := VoiceSoundsMode(SoundsMode);
+end;
+
+function ReplyAudioTitle(const Mode: string): string;
+var
+  M: string;
+begin
+  M := ReplyAudioMode(Mode);
+  if M = ReplyAudioRead then Result := 'Read aloud'
+  else if M = ReplyAudioDroid then Result := 'Droid'
+  else if M = ReplyAudioTones then Result := 'Tones'
+  else Result := 'Off';
+end;
+
+function ReplyAudioHint(const Mode: string): string;
+var
+  M: string;
+begin
+  M := ReplyAudioMode(Mode);
+  if M = ReplyAudioRead then
+    Result := 'Reply audio: read aloud -- when a reply finishes, what it said ' +
+      'last is read out, not its tool calls.'
+  else if M = ReplyAudioDroid then
+    Result := 'Reply audio: Droid -- the tone, then droid-style chatter made ' +
+      'from the reply''s first words.'
+  else if M = ReplyAudioTones then
+    Result := 'Reply audio: tones -- a short tone when a reply is done: yes, ' +
+      'no, done, failed, needs you.'
+  else
+    Result := 'Reply audio: off. Choose a short tone, droid-style chatter or ' +
+      'reading the reply aloud.';
+end;
+
+function ReplyAudioIsSound(const Mode: string): Boolean;
+var
+  M: string;
+begin
+  M := ReplyAudioMode(Mode);
+  Result := (M = ReplyAudioTones) or (M = ReplyAudioDroid);
+end;
+
+function ReplyAudioNext(const Mode: string): string;
+var
+  M: string;
+begin
+  M := ReplyAudioMode(Mode);
+  if M = ReplyAudioOff then Result := ReplyAudioTones
+  else if M = ReplyAudioTones then Result := ReplyAudioDroid
+  else if M = ReplyAudioDroid then Result := ReplyAudioRead
+  else Result := ReplyAudioOff;
+end;
+
+function ReplyAudioLeaving(const Was, Now_: string): TReplyAudioLeave;
+var
+  W, N: string;
+begin
+  W := ReplyAudioMode(Was);
+  N := ReplyAudioMode(Now_);
+  Result.StopReading := (W = ReplyAudioRead) and (N <> ReplyAudioRead);
+  Result.CancelSounds := ReplyAudioIsSound(W) and (N <> W);
+end;
+
+procedure VoicePhaseText(Active: Boolean; const Phase: string;
+  out Caption, Hint: string);
+const
+  What = 'Voice conversation: ';
+begin
+  if not Active then
+  begin
+    Caption := 'Voice';
+    Hint := What + 'talk, and a pause sends what you said; the reply is read ' +
+      'aloud, then it listens again. Press again to end it.';
+  end
+  else if Phase = VoicePhaseListen then
+  begin
+    Caption := 'Listening';
+    Hint := What + 'listening. Say something, and pause when you are done. ' +
+      'Press to end it.';
+  end
+  else if Phase = VoicePhaseHear then
+  begin
+    Caption := 'Hearing you';
+    Hint := What + 'hearing you. A pause sends it. Press to end it.';
+  end
+  else if Phase = VoicePhaseWrite then
+  begin
+    Caption := 'Writing it down';
+    Hint := What + 'writing it down. Press to end it.';
+  end
+  else if Phase = VoicePhaseThink then
+  begin
+    Caption := 'Thinking';
+    Hint := What + 'thinking. PasClaw is answering. Press to end it.';
+  end
+  else if Phase = VoicePhaseSpeak then
+  begin
+    Caption := 'Speaking';
+    Hint := What + 'speaking. Press to stop reading and listen again.';
+  end
+  else
+  begin
+    Caption := 'Voice';
+    Hint := What + 'on. Press to end it.';
+  end;
+end;
+
+function VoicePhaseTint(Active: Boolean; const Phase: string): TVoiceTint;
+begin
+  if not Active then
+    Result := vtNone
+  else if Phase = VoicePhaseHear then
+    Result := vtOk
+  else if (Phase = VoicePhaseWrite) or (Phase = VoicePhaseThink) then
+    Result := vtWarn
+  else
+    Result := vtAccent;
+end;
+
+function VoiceHeardNext(Failed, StillOn: Boolean; const Words: string;
+  ChatChanged, Sending: Boolean): TVoiceHeardNext;
+begin
+  if Failed then Result := vhEnd
+  else if not StillOn then Result := vhNothing
+  else if Trim(Words) = '' then Result := vhListen
+  else if ChatChanged then Result := vhNotSent
+  else if Sending then Result := vhWait
+  else Result := vhSend;
+end;
+
+function VoiceTalkSays(const Phase, Reply: string; Failed, Aborted,
+  ChatChanged: Boolean): string;
+begin
+  Result := '';
+  if (Phase <> VoicePhaseThink) or Failed or Aborted or ChatChanged then Exit;
+  Result := VoiceLastSaid(Reply);
+end;
+
+function VoiceTurnSound(const Mode: string; Failed, Aborted, Asking,
+  VoiceOn: Boolean; out Kind: string): Boolean;
+begin
+  Kind := '';
+  Result := False;
+  if not ReplyAudioIsSound(Mode) then Exit;
+  if Aborted and not Failed then Exit;      { stopped: they know }
+  if VoiceOn then Exit;                     { the conversation reads it }
+  if Failed then Kind := 'error'
+  else if Asking then Kind := 'question'
+  else Kind := 'done';
+  Result := True;
+end;
+
+function VoiceSoundsEvent(const Kind: string; Failed, Asking: Boolean): string;
+begin
+  if (Kind = 'error') and Failed then
+    Result := 'on_failed'
+  else if (Kind = 'question') and Asking then
+    Result := 'on_ask'
+  else
+    Result := 'on_reply';
+end;
+
+function VoiceSoundsEventOn(const Event: string; OnReply, OnAsk,
+  OnFailed: Boolean): Boolean;
+begin
+  if Event = 'on_failed' then Result := OnFailed
+  else if Event = 'on_ask' then Result := OnAsk
+  else Result := OnReply;
+end;
+
+{ percent-encoded UTF-8: letters, digits and - _ . ~ stay }
+function VoiceUrlEncode(const S: string): string;
+const
+  Hex: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'A', 'B', 'C', 'D', 'E', 'F');
+var
+  U: UTF8String;
+  I: Integer;
+  B: Byte;
+begin
+  Result := '';
+  U := UTF8String(S);
+  for I := 1 to Length(U) do
+  begin
+    B := Ord(U[I]);
+    if ((B >= Ord('A')) and (B <= Ord('Z'))) or ((B >= Ord('a')) and (B <= Ord('z'))) or
+       ((B >= Ord('0')) and (B <= Ord('9'))) or (B = Ord('-')) or (B = Ord('_')) or
+       (B = Ord('.')) or (B = Ord('~')) then
+      Result := Result + Char(B)
+    else
+      Result := Result + '%' + Hex[B shr 4] + Hex[B and 15];
+  end;
+end;
+
+{ the first Max characters, never half of one }
+function VoiceFirstChars(const S: string; Max: Integer): string;
+{$IFDEF FPC}
+var
+  I, N: Integer;
+{$ENDIF}
+begin
+  {$IFDEF FPC}
+  { bytes of UTF-8: count the ones that start a character }
+  N := 0;
+  I := 1;
+  while I <= Length(S) do
+  begin
+    if (Ord(S[I]) and $C0) <> $80 then
+    begin
+      if N = Max then Break;
+      Inc(N);
+    end;
+    Inc(I);
+  end;
+  Result := Copy(S, 1, I - 1);
+  {$ELSE}
+  Result := Copy(S, 1, Max);
+  { not the first half of a pair }
+  if (Result <> '') and (Result[Length(Result)] >= #$D800) and
+     (Result[Length(Result)] <= #$DBFF) then
+    SetLength(Result, Length(Result) - 1);
+  {$ENDIF}
+end;
+
+function VoiceSoundsPath(const Kind, Mode, Say: string; OlderGateway: Boolean): string;
+begin
+  Result := '/v1/sounds/' + VoiceUrlEncode(Kind) + '?style=' +
+    VoiceSoundsStyleParam(Mode, OlderGateway);
+  if (VoiceSoundsStyle(Mode) = VoiceSoundsDroid) and (Say <> '') then
+    Result := Result + '&text=' + VoiceUrlEncode(VoiceFirstChars(Say, 300));
+end;
+
+function VoiceTurnReads(const Mode: string; Failed, Aborted, NewerTurn,
+  VoiceOn: Boolean): Boolean;
+begin
+  Result := (ReplyAudioMode(Mode) = ReplyAudioRead) and not Failed and
+    not Aborted and not NewerTurn and not VoiceOn;
+end;
+
+function VoiceRowFit(Room, Gap, HintMin: Integer;
+  const Wide, Slim: array of Integer): TVoiceRowFit;
+var
+  I, N, Have, Want: Integer;
+begin
+  N := Length(Wide);
+  SetLength(Result.Slim, N);
+  Result.Used := 0;
+  for I := 0 to N - 1 do
+  begin
+    Result.Slim[I] := False;
+    Inc(Result.Used, Wide[I]);
+    if I > 0 then Inc(Result.Used, Gap);
+  end;
+  I := N - 1;
+  while (Result.Used > Room) and (I >= 0) do
+  begin
+    if (I <= High(Slim)) and (Slim[I] < Wide[I]) then
+    begin
+      Result.Slim[I] := True;
+      Dec(Result.Used, Wide[I] - Slim[I]);
+    end;
+    Dec(I);
+  end;
+  SetLength(Result.Width, N);
+  for I := 0 to N - 1 do
+    if Result.Slim[I] then Result.Width[I] := Slim[I] else Result.Width[I] := Wide[I];
+  if (Result.Used > Room) and (N > 0) then
+  begin
+    { still too many: each keeps its share of what there is }
+    Have := Room - (N - 1) * Gap;
+    if Have < 0 then Have := 0;
+    Want := Result.Used - (N - 1) * Gap;
+    Result.Used := (N - 1) * Gap;
+    for I := 0 to N - 1 do
+    begin
+      if Want > 0 then Result.Width[I] := (Result.Width[I] * Have) div Want
+      else Result.Width[I] := 0;
+      Inc(Result.Used, Result.Width[I]);
+    end;
+  end;
+  Result.HintRoom := Room - Result.Used - Gap;
+  if Result.HintRoom < HintMin then Result.HintRoom := 0;
+end;
+
+{ ---- TVoiceTalk ---- }
+
+destructor TVoiceTalk.Destroy;
+begin
+  Stop;
+  inherited Destroy;
+end;
+
+function TVoiceTalk.Start(const TestWav: string; out Err: string): Boolean;
+var
+  Ok: Boolean;
+begin
+  Err := '';
+  if FOn then Exit(True);
+  FMic := TVoiceMic.Create;
+  if TestWav <> '' then
+    Ok := FMic.StartFile(TestWav, VoiceTestGapMs, Err)
+  else
+    Ok := FMic.Start(VoiceRate, Err);
+  if not Ok then
+  begin
+    FreeAndNil(FMic);
+    Exit(False);
+  end;
+  FEar := TVoiceListener.Create(FMic.Rate);
+  FOn := True;
+  Inc(FSeq);
+  FPhase := VoicePhaseListen;
+  Result := True;
+end;
+
+procedure TVoiceTalk.Stop;
+begin
+  if not FOn and (FMic = nil) then Exit;
+  FOn := False;
+  Inc(FSeq);
+  if FMic <> nil then
+  try
+    FMic.Stop;
+  except
+    { a microphone that will not close is no reason to fail the click }
+  end;
+  FreeAndNil(FMic);
+  FreeAndNil(FEar);
+  FPhase := '';
+end;
+
+function TVoiceTalk.Press: TVoicePress;
+begin
+  if not FOn then Result := vpStart
+  else if FPhase = VoicePhaseSpeak then Result := vpStopReading
+  else Result := vpEnd;
+end;
+
+procedure TVoiceTalk.StopReading;
+begin
+  if not FOn then Exit;
+  Inc(FSeq);
+  FPhase := VoicePhaseListen;
+end;
+
+procedure TVoiceTalk.SetPhase(const Phase: string);
+begin
+  if FOn then FPhase := Phase;
+end;
+
+function TVoiceTalk.Step(const Got: TVoiceSamples; N: Integer;
+  ReadingNow: Boolean; out Wav: TBytes): TVoiceTickResult;
+var
+  Heard: TVoiceSamples;
+begin
+  Result := vtkNone;
+  { the reading ended (or was stopped from elsewhere): listen again }
+  if (FPhase = VoicePhaseSpeak) and not ReadingNow then
+  begin
+    FPhase := VoicePhaseListen;
+    Result := vtkPhase;
+  end;
+  { what came while it was busy was read off the microphone and dropped }
+  if (N = 0) or not ((FPhase = VoicePhaseListen) or (FPhase = VoicePhaseHear)) then
+    Exit;
+  case FEar.Feed(Got, N) of
+    veStarted:
+      begin
+        FPhase := VoicePhaseHear;
+        Result := vtkPhase;
+      end;
+    veTooShort:
+      begin
+        FPhase := VoicePhaseListen;
+        Result := vtkPhase;
+      end;
+    veEnded:
+      begin
+        Heard := FEar.TakeHeard;
+        Wav := VoiceWav(Heard, Length(Heard), FEar.Rate);
+        FPhase := VoicePhaseWrite;
+        Result := vtkHeard;
+      end;
+  end;
+end;
+
+function TVoiceTalk.Tick(ReadingNow: Boolean; out Wav: TBytes): TVoiceTickResult;
+var
+  Got: TVoiceSamples;
+  N: Integer;
+begin
+  SetLength(Wav, 0);
+  Result := vtkNone;
+  if not FOn or (FMic = nil) or (FEar = nil) then Exit;
+  { always read, so what came while it was busy is not heard later }
+  N := FMic.Read(Got);
+  Result := Step(Got, N, ReadingNow, Wav);
+end;
+
+function TVoiceTalk.TickAt(ElapsedMs: Int64; ReadingNow: Boolean;
+  out Wav: TBytes): TVoiceTickResult;
+var
+  Got: TVoiceSamples;
+  N: Integer;
+begin
+  SetLength(Wav, 0);
+  Result := vtkNone;
+  if not FOn or (FMic = nil) or (FEar = nil) then Exit;
+  N := FMic.ReadAt(ElapsedMs, Got);
+  Result := Step(Got, N, ReadingNow, Wav);
+end;
 
 destructor TVoiceMic.Destroy;
 begin
