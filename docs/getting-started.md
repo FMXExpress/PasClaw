@@ -121,7 +121,7 @@ Both refuse to clobber an existing `AGENTS.md`; pass `--force` to overwrite. Fro
 
 - Add a [skill](./skills.md): `pasclaw skills install owner/repo` or `pasclaw skills install clawhub:<slug>`.
 - Hook up an [MCP server](./mcp.md): `pasclaw mcp install replicate` (or any catalog entry).
-- Lock the agent into a [sandbox](./security.md): set `restrict_to_workspace: true` in `config.json`.
+- Keep the agent in its workspace: set `restrict_to_workspace: true` in `config.json`; for work you do not trust, run its commands in a container with `shell_backend: docker` ([security](./security.md#what-the-shell-rules-read)).
 - Wire a [chat channel](./channels.md) so the agent answers Telegram / Slack / Matrix / Discord.
 - Index your [reference docs](./knowledgebase.md): `pasclaw kb add ~/docs/`.
 

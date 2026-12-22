@@ -241,6 +241,9 @@ def main():
             fail("auto with python3 here: langs should say auto is python, got %r" % j)
         if "was found" not in j.get("auto_detail", ""):
             fail("langs: auto_detail should say why, got %r" % j)
+        # this gateway runs commands here with no workspace restriction
+        if j.get("auto_reason") != "local_python" or j.get("gated_langs") != [] or j.get("restricted") is not False:
+            fail("langs: want auto_reason local_python and nothing gated, got %r" % j)
         print("  ok: GET /v1/execute-code/langs: Automatic is %s" % j["auto_detail"])
         desc, res = turn("sum")
         if "Python 3 script" not in desc or "Automatic: Python was found" not in desc:
