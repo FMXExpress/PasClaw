@@ -1,0 +1,70 @@
+[
+  {"match": "budget tracker for our week in Lisbon", "steps": [
+    {"calls": [{"name": "todo_write", "args": {"checklist": "- [ ] Lay out the budget, the five categories and what is left\n- [ ] Draw the chart of where the money goes\n- [ ] Keep added expenses between visits"}}]},
+    {"calls": [{"name": "project", "args": {"action": "app", "name": "trip-budget"}}]},
+    {"calls": [{"name": "project", "args": {"action": "app", "name": "trip-budget", "kind": "html", "title": "Trip Budget", "icon": "chart",
+       "window": {"width": 600, "height": 470},
+       "files": [{"path": "index.html", "content": {"$file": "seed/apps/trip-budget/index.v1.html"}}]}}]},
+    {"calls": [{"name": "todo_write", "args": {"checklist": "- [x] Lay out the budget, the five categories and what is left\n- [x] Draw the chart of where the money goes\n- [x] Keep added expenses between visits"}}]},
+    {"say": "**Trip Budget** is open in its window.\n\n- The ring shows where the money goes; the list beside it has each category's share.\n- **€365 is left** of the €2,400, with the flights and the apartment already counted.\n- Add an expense in the row at the bottom. It is kept, so the numbers are still there next time.\n\nI filled it with the bookings you mentioned and a plausible week, so change anything that is off."}
+  ]},
+  {"match": "bar for each day", "steps": [
+    {"calls": [{"name": "read_file", "args": {"path": "projects/trip-budget/app/index.html", "start_line": 40, "end_line": 60}}]},
+    {"calls": [{"name": "project", "args": {"action": "app", "name": "trip-budget", "kind": "html", "title": "Trip Budget", "icon": "chart",
+       "window": {"width": 600, "height": 610},
+       "files": [{"path": "index.html", "content": {"$file": "seed/apps/trip-budget/index.html"}}]}}]},
+    {"say": "Done: **Spend per day** is under the chart, one bar a day.\n\nA day over €110 turns orange: so far that is only Wednesday, the Sintra trip. I left the flights and the apartment out of the bars: at €620 and €780 they would flatten every other day."}
+  ]},
+  {"match": "receipts from the last two days", "steps": [
+    {"calls": [{"name": "read_file", "args": {"path": "projects/trip-budget/app/index.html", "start_line": 52, "end_line": 72}}]},
+    {"say": "Five of the six are already in:\n\n- Ferry across the river, €12.00\n- Beach lunch, €52.00\n- Oceanarium, €44.00\n- Airport taxi, €20.00\n- Last breakfast, €23.00\n\nOne is new: **Postcards and stamps, €9.50** (Fun). Add it in the app's bottom row and you have **€355.50** left."}
+  ]},
+  {"match": "catch falling stars", "steps": [
+    {"calls": [{"name": "todo_write", "args": {"checklist": "- [x] Night sky, basket and falling stars\n- [ ] Arrow keys, score and three lives\n- [ ] Gold stars worth five\n- [ ] Keep the best score"}}]},
+    {"hold": "star-build", "calls": [{"name": "project", "args": {"action": "app", "name": "star-catcher", "kind": "html", "title": "Star Catcher", "icon": "game",
+       "window": {"width": 520, "height": 440},
+       "files": [{"path": "index.html", "content": {"$file": "seed/apps/star-catcher/index.html"}}]}}]},
+    {"calls": [{"name": "todo_write", "args": {"checklist": "- [x] Night sky, basket and falling stars\n- [x] Arrow keys, score and three lives\n- [x] Gold stars worth five\n- [x] Keep the best score"}}]},
+    {"say": "**Star Catcher** is running in its window.\n\n- Left and right arrows move the basket. Until someone presses one it plays by itself, so it never sits on a blank screen.\n- A silver star is 1 point, a gold one is 5. Three misses and the round is over.\n- The best score is kept."}
+  ]},
+  {"match": "focus timer", "steps": [
+    {"calls": [{"name": "project", "args": {"action": "app", "name": "focus-timer", "kind": "html", "title": "Focus Timer", "icon": "clock",
+       "window": {"width": 300, "height": 400},
+       "files": [{"path": "index.html", "content": {"$file": "seed/apps/focus-timer/index.html"}}]}}]},
+    {"say": "**Focus Timer** is open: 25 minutes on, 5 off. The ring empties as the round runs and a dot fills for each round you finish."}
+  ]},
+  {"match": "what is on this desktop", "steps": [
+    {"calls": [{"name": "project", "args": {"action": "list"}}]},
+    {"say": "Three apps you asked for, and one a team is building:\n\n- **Trip Budget**: the Lisbon week, €365 left of €2,400.\n- **Star Catcher**: the arrow-key game for the kids.\n- **Focus Timer**: 25 minutes on, 5 off.\n- **Packing List**: the Duo team has one task done, one waiting for your verdict and one in progress.\n\nThe rest are the app suite: Notes, To Do, Calendar, Mail, Brain, Library and Cookbook."}
+  ]},
+
+  {"agent": "You are \"Foreman\"", "once": true, "steps": [
+    {"calls": [{"name": "task", "args": {"action": "create", "project": "packing-list", "title": "A checklist for each traveller", "assignee": "dev", "criteria": "Two lists side by side, one per traveller\nTicking an item strikes it through"}}]},
+    {"calls": [{"name": "task", "args": {"action": "create", "project": "packing-list", "title": "Shared section: documents and chargers", "assignee": "dev", "criteria": "A third list that belongs to nobody\nEach list counts what is packed"}}]},
+    {"calls": [{"name": "task", "args": {"action": "create", "project": "packing-list", "title": "Remember the ticks between visits", "assignee": "dev", "criteria": "Closing and reopening the app keeps every tick"}}]},
+    {"calls": [{"name": "task", "args": {"action": "create", "project": "packing-list", "title": "A print view that fits one page", "assignee": "dev", "criteria": "Printing shows all three lists on one sheet"}}]},
+    {"say": "Plan: four tasks, all with dev. The two lists and the shared section come first, then keeping the ticks, then the print view. I review each one before it counts as done."}
+  ]},
+  {"agent": "You are \"10x Developer\"", "once": true, "steps": [
+    {"calls": [{"name": "task", "args": {"action": "next", "project": "packing-list"}}]},
+    {"calls": [{"name": "project", "args": {"action": "app", "name": "packing-list", "kind": "html", "title": "Packing List", "icon": "todo",
+       "window": {"width": 560, "height": 330},
+       "files": [{"path": "index.html", "content": {"$file": "seed/apps/packing-list/index.html"}}]}}]},
+    {"calls": [{"name": "task", "args": {"action": "submit", "project": "packing-list", "id": "T0001", "evidence": "Opened the app: two lists side by side. Ticked Walking shoes, the row struck through and the count read 1 of 5 packed."}}]},
+    {"say": "T0001 is in for review: both travellers have a list and a tick strikes the item through."}
+  ]},
+  {"agent": "You are \"Foreman\"", "once": true, "steps": [
+    {"calls": [{"name": "task", "args": {"action": "verdict", "project": "packing-list", "id": "T0001", "verdict": "accept"}}]},
+    {"say": "Accepted T0001: both lists are there and ticking works as the checks say. Dev is on the shared section next."}
+  ]},
+  {"agent": "You are \"10x Developer\"", "once": true, "steps": [
+    {"calls": [{"name": "task", "args": {"action": "next", "project": "packing-list"}}]},
+    {"calls": [{"name": "task", "args": {"action": "submit", "project": "packing-list", "id": "T0002", "evidence": "The Shared list shows Passports, Boarding passes, Phone chargers, Plug adapter and First-aid pouch. Each list ends in a count, for example 2 of 5 packed."}}]},
+    {"say": "T0002 is in for review: the shared list and the counts are in."}
+  ]},
+  {"agent": "You are \"10x Developer\"", "once": true, "steps": [
+    {"calls": [{"name": "task", "args": {"action": "next", "project": "packing-list"}}]},
+    {"hold": "team-working", "say": "T0003 is under way: the ticks are saved with the app's own store."}
+  ]},
+  {"agent": "You are \"", "steps": [{"say": "Nothing new in my inbox, and the board is as I left it."}]}
+]

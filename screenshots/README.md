@@ -133,3 +133,23 @@ Workflows: staged workflows to approve, a row per saved workflow, the editor (ty
 | ![Workflow, workflow-editor-desktop-dark.png](workflow/workflow-editor-desktop-dark.png) | ![Workflow, workflow-run-failed-desktop-dark.png](workflow/workflow-run-failed-desktop-dark.png) |
 
 All 15: [workflow-args-form-desktop-dark](workflow/workflow-args-form-desktop-dark.png), [workflow-args-invalid-json-desktop-dark](workflow/workflow-args-invalid-json-desktop-dark.png), [workflow-canvas-thumbnails-desktop-dark](workflow/workflow-canvas-thumbnails-desktop-dark.png), [workflow-editor-desktop-dark](workflow/workflow-editor-desktop-dark.png), [workflow-editor-phone-light](workflow/workflow-editor-phone-light.png), [workflow-empty-desktop-light](workflow/workflow-empty-desktop-light.png), [workflow-empty-phone-light](workflow/workflow-empty-phone-light.png), [workflow-lightbox-desktop-dark](workflow/workflow-lightbox-desktop-dark.png), [workflow-list-desktop-dark](workflow/workflow-list-desktop-dark.png), [workflow-list-phone-light](workflow/workflow-list-phone-light.png), [workflow-new-desktop-light](workflow/workflow-new-desktop-light.png), [workflow-outputs-panel-desktop-dark](workflow/workflow-outputs-panel-desktop-dark.png), [workflow-run-desktop-dark](workflow/workflow-run-desktop-dark.png), [workflow-run-failed-desktop-dark](workflow/workflow-run-failed-desktop-dark.png), [workflow-run-phone-light](workflow/workflow-run-phone-light.png).
+
+## Desktop
+
+The two desktop clients in use, against one demo workspace: the web desktop the gateway serves at `/desktop` (`web-*`, headless Chromium, 1440×900 at 2×; `web-desktop-phone` is 390×844) and PasClaw Desktop, the FireMonkey app (`fmx-*`, 1600×1000). The requests, apps, files and team are fixture data played by a scripted model; the agent made each app through PasClaw's own tools. The `fmx-*` pictures are the Windows build **running under Wine on Linux**: fonts are Wine's substitutes and app windows use Wine's built-in browser engine, not Edge. The showcase pictures and the script (`node docs/screenshots/desktop/capture.js`) are in [docs/screenshots](../docs/screenshots/README.md#web-desktop-desktop).
+
+| | |
+|---|---|
+| ![Web desktop: a turn in progress, the agent's task list ticking in the project chat](desktop/web-desktop-building.png) | ![PasClaw Desktop: Star Catcher running in its window beside its chat, a task and the Projects window](desktop/fmx-desktop-game.png) |
+
+- [web-desktop-building](desktop/web-desktop-building.png): a turn in progress. The Star Catcher chat shows the agent's task list with the first step done and **Thinking…**; the composer's button is **Stop**.
+- [web-desktop-attach](desktop/web-desktop-attach.png): an app window with its chat pane open: an earlier message with an attached file, the reply, and a second file waiting in the composer's tray.
+- [web-desktop-menu](desktop/web-desktop-menu.png): the PasClaw menu open over the desktop.
+- [web-desktop-retro](desktop/web-desktop-retro.png): the same desktop in the Win98 style.
+- [web-desktop-files](desktop/web-desktop-files.png): the second desktop on the pager, with the File Manager, a file open in a viewer and the Agents window.
+- [web-desktop-setup](desktop/web-desktop-setup.png): the setup wizard in a window, on its Profile step.
+- [web-desktop-phone](desktop/web-desktop-phone.png): an app at phone width, where a window fills the screen.
+- [fmx-desktop-game](desktop/fmx-desktop-game.png): Star Catcher playing in an app window, its chat, a task's detail, the File Manager and the Projects window with every project's tasks.
+- [fmx-desktop-menu](desktop/fmx-desktop-menu.png): the Menu window (built-in windows, then each project with its tasks and app) over the Factory, a task, Projects and the File Manager, in the Windows 98 style.
+- [fmx-desktop-light](desktop/fmx-desktop-light.png): the showcase desktop in the light theme.
+- [fmx-desktop-connect](desktop/fmx-desktop-connect.png): the Connect dialog shown when no gateway answers (cropped to the dialog).

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Star Catcher</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #0d1230; overflow: hidden; }
+  body { font: 14px Inter, "Segoe UI", Tahoma, Arial, sans-serif; color: #e8ecff; }
+  #sky { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+  #sky svg { display: block; width: 100%; height: 100%; }
+  #hud { position: absolute; left: 0; right: 0; top: 0; padding: 10px 14px; font-weight: 600; text-align: center; }
+  #hud .l { float: left; }
+  #hud .r { float: right; color: #ff8fa3; letter-spacing: 2px; }
+  #hint { position: absolute; left: 0; right: 0; top: 36px; text-align: center; font-size: 12px; color: #9aa6e0; }
+</style>
+</head>
+<body>
+<div id="sky"></div>
+<div id="hud"><span class="l">Score <span id="score">0</span></span><span class="r" id="lives"></span><span>Best <span id="best">0</span></span></div>
+<div id="hint">Arrow keys move the basket. Until you press one, it plays by itself.</div>
+<script src="pasclaw.js"></script>
+<script>
+/* The whole scene is one SVG string redrawn each frame: no canvas, nothing
+   newer than loops and innerHTML, so it runs in any embedded browser. */
+var W = 520, H = 400, seed = 7;
+function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+var store = window.pasclaw && window.JSON ? window.pasclaw : null;
+var sky = [], stars = [], sparks = [], basket = { x: 0.5, w: 84 };
+var score = 14, best = 0, lives = 3, left = false, right = false, demo = true, t = 0, i;
+for (i = 0; i < 60; i++) sky.push({ x: rnd(), y: rnd(), r: 0.6 + rnd() * 0.9 });
+function drop() { stars.push({ x: 0.06 + rnd() * 0.88, y: -0.05, v: 0.0032 + rnd() * 0.003, gold: rnd() < 0.2, spin: rnd() * 6 }); }
+/* a started game: a few stars already on their way, a score on the board */
+stars.push({ x: 0.22, y: 0.2, v: 0.004, gold: false, spin: 0 });
+stars.push({ x: 0.68, y: 0.42, v: 0.004, gold: true, spin: 1 });
+stars.push({ x: 0.42, y: 0.63, v: 0.004, gold: false, spin: 2 });
+stars.push({ x: 0.84, y: 0.12, v: 0.004, gold: false, spin: 3 });
+function star(x, y, r, rot, fill) {
+  var pts = "", k;
+  for (k = 0; k < 10; k++) {
+    var a = rot + k * Math.PI / 5, q = k % 2 ? r * 0.45 : r;
+    pts += (x + Math.cos(a) * q).toFixed(1) + "," + (y + Math.sin(a) * q).toFixed(1) + " ";
+  }
+  return '<polygon points="' + pts + '" fill="' + fill + '"/>';
+}
+function hud() {
+  var s = "", k;
+  for (k = 0; k < 3; k++) s += k < lives ? "&#9829;" : "&#9825;";
+  document.getElementById("score").innerHTML = score;
+  document.getElementById("best").innerHTML = Math.max(best, score);
+  document.getElementById("lives").innerHTML = s;
+}
+function step() {
+  var k, s, keep = [];
+  t++;
+  if (t % 46 === 0) drop();
+  if (demo) {
+    /* play by itself: follow the lowest star */
+    var low = null;
+    for (k = 0; k < stars.length; k++) if (!low || stars[k].y > low.y) low = stars[k];
+    if (low) basket.x += Math.max(-0.012, Math.min(0.012, low.x - basket.x));
+  } else {
+    if (left) basket.x -= 0.014;
+    if (right) basket.x += 0.014;
+  }
+  basket.x = Math.max(0.1, Math.min(0.9, basket.x));
+  for (k = 0; k < stars.length; k++) {
+    s = stars[k]; s.y += s.v; s.spin += 0.03;
+    if (s.y > 0.9 && s.y < 0.96 && Math.abs(s.x - basket.x) * W < basket.w / 2 + 6) {
+      score += s.gold ? 5 : 1;
+      for (var n = 0; n < 8; n++) sparks.push({ x: s.x * W, y: 0.9 * H, dx: (rnd() - 0.5) * 5, dy: -rnd() * 4, life: 24 });
+      hud();
+    } else if (s.y > 1.04) {
+      lives--;
+      if (lives <= 0) { best = Math.max(best, score); if (store) store.setJSON("best", best); score = 0; lives = 3; }
+      hud();
+    } else keep.push(s);
+  }
+  stars = keep;
+  var out = '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">' +
+    '<defs><linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d1230"/><stop offset="1" stop-color="#2a1f5c"/></linearGradient></defs>' +
+    '<rect width="' + W + '" height="' + H + '" fill="url(#night)"/>';
+  for (k = 0; k < sky.length; k++) {
+    out += '<circle cx="' + (sky[k].x * W).toFixed(1) + '" cy="' + (sky[k].y * H * 0.85).toFixed(1) + '" r="' + sky[k].r.toFixed(1) +
+      '" fill="#fff" fill-opacity="' + (0.4 + 0.3 * Math.sin(t / 30 + sky[k].x * 40)).toFixed(2) + '"/>';
+  }
+  var hill = "M0 " + H;
+  for (k = 0; k <= W; k += 40) hill += " L" + k + " " + (H - 26 - 14 * Math.sin(k / 90)).toFixed(1);
+  out += '<path d="' + hill + " L" + W + " " + H + ' Z" fill="#171a44"/>';
+  for (k = 0; k < stars.length; k++) {
+    s = stars[k];
+    out += star(s.x * W, s.y * H, s.gold ? 15 : 11, s.spin, s.gold ? "#ffd34d" : "#cfe1ff");
+  }
+  keep = [];
+  for (k = 0; k < sparks.length; k++) {
+    s = sparks[k]; s.x += s.dx; s.y += s.dy; s.dy += 0.25; s.life--;
+    out += '<rect x="' + s.x.toFixed(1) + '" y="' + s.y.toFixed(1) + '" width="3" height="3" fill="#ffd34d" fill-opacity="' + (s.life / 24).toFixed(2) + '"/>';
+    if (s.life > 0) keep.push(s);
+  }
+  sparks = keep;
+  var bx = basket.x * W, by = 0.93 * H, hw = basket.w / 2;
+  out += '<polygon points="' + (bx - hw) + "," + (by - 12) + " " + (bx + hw) + "," + (by - 12) + " " + (bx + hw - 12) + "," + (by + 12) + " " +
+    (bx - hw + 12) + "," + (by + 12) + '" fill="#e58a4e"/>' +
+    '<rect x="' + (bx - hw - 3) + '" y="' + (by - 16) + '" width="' + (basket.w + 6) + '" height="6" fill="#f4b183"/></svg>';
+  document.getElementById("sky").innerHTML = out;
+  setTimeout(step, 33);
+}
+document.onkeydown = function (e) {
+  var code = (e || window.event).keyCode;
+  if (code === 37 || code === 39) { demo = false; if (code === 37) left = true; else right = true; return false; }
+};
+document.onkeyup = function (e) {
+  var code = (e || window.event).keyCode;
+  if (code === 37) left = false;
+  if (code === 39) right = false;
+};
+hud();
+if (store) store.getJSON("best", 0).then(function (v) { best = v || 0; hud(); }, function () {});
+step();
+</script>
+</body>
+</html>

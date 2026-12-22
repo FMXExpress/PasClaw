@@ -134,7 +134,6 @@ SHOTS = [
     dict(name="web-ui-workflow", tab="Workflow", clicks=["release_digest"]),
     dict(name="web-ui-settings", tab="Settings"),
     dict(name="web-ui-phone", viewport=(390, 844), scale=2),
-    dict(name="web-desktop", path="/desktop"),
 ]
 
 
