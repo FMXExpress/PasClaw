@@ -896,9 +896,12 @@ function StudioWindowSide(Avail, Floor, Ceiling: Integer): Integer;
 (* ---- Window sizes: what the layout does at each size (logical units, so
    the same at every display scale). The widths are the client area's.
    Wide: sessions, chat and Details side by side. Medium: Details floats
-   over the chat once the chat cannot keep its measure beside it. Compact:
-   the sessions column is a drawer over the chat, and list-and-detail pages
-   stack. Narrow: one pane at a time, signs for words. *)
+   over the chat once the chat cannot keep its measure beside it, down to
+   the composer and no further (DetailsFloatH). Compact: the sessions
+   column is a drawer over the chat, and list-and-detail pages stack.
+   Narrow: one pane at a time, signs for words. At every size a button
+   that shows words is as wide as they are (ButtonFitW): what gives way
+   is its neighbours, never its caption. *)
 const
   { below these the window does not go, and nothing more is promised }
   WIN_MIN_W = 480;
@@ -997,6 +1000,31 @@ function ParamsButtonText(Icons, HasIcon: Boolean): string;
    no sign the words and TextPad. *)
 function ChatBarShortW(TextW: Integer; HasIcon: Boolean;
   MinW, IconRoom, TextPad: Integer): Integer;
+(* A button that shows words is never narrower than they are. WantW is the
+   width its place in the layout gives it at this window size; TextW the
+   words' measure, Pad the room the face takes beside them (its padding,
+   and its sign's where it has one). The wider of the two, so a size
+   class that gives a button less than its caption needs ("Connected" in
+   44 px) grows it and its neighbours give way; a button with no words
+   (its sign alone, TextW 0) keeps WantW. *)
+function ButtonFitW(WantW, TextW, Pad: Integer): Integer;
+(* The floating Details column stops above the composer: of the HostH its
+   host (the Chat tab) has, it leaves BelowH -- the composer, and anything
+   under it -- so Send and Stop are never under it. Docked, the column is
+   beside the composer and is as tall as the tab. Never negative; all of
+   HostH when nothing is below (not laid out yet). *)
+function DetailsFloatH(HostH, BelowH: Integer): Integer;
+
+type
+  TNavCaret = record
+    Left, Top: Single;
+  end;
+
+(* The More tab's caret: CaretW by CaretH, Inset from the tab's right edge
+   to the caret's, centred on the tab's height. From the tab's own size and
+   nothing else, so it is in the same place idle, under the pointer and
+   pressed, whenever it was last placed. *)
+function NavCaretPlace(TabW, TabH, CaretW, CaretH, Inset: Single): TNavCaret;
 
 type
   (* The sessions column, as two things: Pref is the person's choice for a
@@ -1253,6 +1281,90 @@ function ModelSmallScore(const Id: string): Integer;
    names, not Main; else the first that is not Main; else ''. The web
    wizard's obGuessSmall. *)
 function GuessSmallModel(const Ids: TTextArray; const Main: string): string;
+
+(* ---- The thinking level, beside the chat's model box. One value per
+   chat: '' follows Settings, else 'default', 'off', 'low', 'medium' or
+   'high', sent as the request's "thinking". The button beside the model
+   box and the Parameters panel's box both show it. *)
+const
+  THINK_LEVEL_COUNT = 6;
+  { the menu's and the box's order: As in Settings first }
+  THINK_LEVELS: array[0..THINK_LEVEL_COUNT - 1] of string =
+    ('', 'default', 'off', 'low', 'medium', 'high');
+
+(* A level as it is kept and sent: lower case, trimmed; '' for "settings",
+   "inherit", "auto", nothing, and anything that is not a level. *)
+function ThinkLevelNorm(const S: string): string;
+(* Whether S names something /think takes: a level, or a word for "as in
+   Settings". *)
+function ThinkLevelKnown(const S: string): Boolean;
+(* 'As in Settings', 'Default', 'Off', 'Low', 'Medium', 'High'. *)
+function ThinkLevelTitle(const Level: string): string;
+(* Its place in THINK_LEVELS (0 for one that is not a level). *)
+function ThinkLevelIndex(const Level: string): Integer;
+(* What a menu line says after the name. SettingsLevel is what Settings
+   holds, named on the As in Settings line. *)
+function ThinkLevelDesc(const Level, SettingsLevel: string): string;
+(* The level in force: the chat's own, else what Settings holds. *)
+function ThinkLevelInForce(const ChatLevel, SettingsLevel: string): string;
+(* The button's caption beside its sign: the level in force, or
+   'No thinking' for a model the gateway has no thinking setting for. *)
+function ThinkQuickLabel(const ChatLevel, SettingsLevel: string;
+  Supported: Boolean): string;
+(* The button's hint: the level, whose it is, what it does -- or, for a
+   model that takes none, why the button offers nothing. *)
+function ThinkQuickHint(const ChatLevel, SettingsLevel, Model: string;
+  Supported: Boolean): string;
+(* Why a level changes nothing for Model (the status line's words when the
+   dimmed button is pressed). *)
+function ThinkUnsupportedText(const Model: string): string;
+(* /think with no level steps here: as in Settings, off, low, medium,
+   high, and round again ('default' is reached by name). *)
+function ThinkLevelNext(const ChatLevel: string): string;
+(* The Parameters summary's part: 'thinking high', or '' when the chat
+   follows Settings. *)
+function ThinkParamsBit(const ChatLevel: string): string;
+(* What the status line says once a level is set. *)
+function ThinkSetText(const ChatLevel, SettingsLevel: string): string;
+(* The level Settings holds, the default model and which models take a
+   level are read from the gateway (GET /v1/models) and kept; they go stale
+   when the configuration changes under Studio. True for a request that may
+   have changed them: one that went through, was not a read, and was sent to
+   the configuration (/v1/config...) or to the profiles (/v1/profile...). A
+   query string is not looked at. *)
+function ThinkStaleAfter(const Method, Endpoint: string; Ok: Boolean): Boolean;
+(* An answer that set out before a later one was asked for is dropped: Seq
+   is the number its request was given, Latest the newest number given. *)
+function ThinkAnswerApplies(Seq, Latest: Integer): Boolean;
+
+type
+  (* The button in the composer's bar: its sign and the level's name, its
+     sign alone, or left out (the level is then in the Details column's
+     Parameters, and /think). *)
+  TThinkQuickShape = (tqHidden, tqIcon, tqLabel);
+  TThinkQuickFit = record
+    Shape: TThinkQuickShape;
+    ModelW: Integer;   { the model box's width beside it; 0: left out }
+  end;
+
+const
+  { with the level named beside it, the model box keeps at least this }
+  THINK_MODEL_KEEP = 150;
+  { narrower than this the model box goes (PasClaw.Client.Voice's
+    VoiceBarModelMin) }
+  THINK_MODEL_MIN = 64;
+
+(* The button takes its room from the model box, so the bar's other
+   controls stay where they were. ModelW: the width the model box was
+   given with no button beside it (0: already left out). Spare: what the
+   bar has left over. IconW, LabelW: the sign's width and what the name
+   adds. Gap: between two controls.
+   The name shows while the model box keeps THINK_MODEL_KEEP; the sign
+   while it keeps THINK_MODEL_MIN; then the model box goes and the sign
+   stays in its place, as in the web UI; with no model box, the sign shows
+   if the bar has the room, else the button is left out. What it returns
+   never takes more than ModelW (or Spare) had: nothing is clipped. *)
+function ThinkQuickFit(ModelW, Spare, IconW, LabelW, Gap: Integer): TThinkQuickFit;
 
 type
   { Where the mini bar sits: free, or snapped to the work area's top or
@@ -4437,6 +4549,34 @@ begin
     Result := MinW;
 end;
 
+function ButtonFitW(WantW, TextW, Pad: Integer): Integer;
+begin
+  Result := WantW;
+  if (TextW > 0) and (TextW + Pad > Result) then
+    Result := TextW + Pad;
+end;
+
+function DetailsFloatH(HostH, BelowH: Integer): Integer;
+begin
+  if HostH < 0 then
+    HostH := 0;
+  if BelowH < 0 then
+    BelowH := 0;
+  Result := HostH - BelowH;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function NavCaretPlace(TabW, TabH, CaretW, CaretH, Inset: Single): TNavCaret;
+begin
+  Result.Left := TabW - Inset - CaretW;
+  if Result.Left < 0 then
+    Result.Left := 0;
+  Result.Top := (TabH - CaretH) / 2;
+  if Result.Top < 0 then
+    Result.Top := 0;
+end;
+
 function SessionsStart(Pref: Boolean): TSessionsState;
 begin
   Result.Pref := Pref;
@@ -6576,6 +6716,201 @@ begin
   end;
   if Result = '' then
     Result := First;
+end;
+
+{ ---- The thinking level ---------------------------------------------- }
+
+function ThinkLevelNorm(const S: string): string;
+var
+  I: Integer;
+  L: string;
+begin
+  Result := '';
+  L := LowerCase(Trim(S));
+  for I := 1 to High(THINK_LEVELS) do
+    if L = THINK_LEVELS[I] then
+      Exit(L);
+end;
+
+function ThinkLevelKnown(const S: string): Boolean;
+var
+  L: string;
+begin
+  L := LowerCase(Trim(S));
+  Result := (ThinkLevelNorm(L) <> '') or (L = 'settings') or (L = 'inherit') or
+    (L = 'auto');
+end;
+
+function ThinkLevelIndex(const Level: string): Integer;
+var
+  I: Integer;
+  L: string;
+begin
+  Result := 0;
+  L := ThinkLevelNorm(Level);
+  for I := 1 to High(THINK_LEVELS) do
+    if L = THINK_LEVELS[I] then
+      Exit(I);
+end;
+
+function ThinkLevelTitle(const Level: string): string;
+begin
+  case ThinkLevelIndex(Level) of
+    1: Result := 'Default';
+    2: Result := 'Off';
+    3: Result := 'Low';
+    4: Result := 'Medium';
+    5: Result := 'High';
+  else
+    Result := 'As in Settings';
+  end;
+end;
+
+function ThinkLevelInForce(const ChatLevel, SettingsLevel: string): string;
+begin
+  Result := ThinkLevelNorm(ChatLevel);
+  if Result = '' then
+    Result := ThinkLevelNorm(SettingsLevel);
+  if Result = '' then
+    Result := 'default';
+end;
+
+function ThinkLevelDesc(const Level, SettingsLevel: string): string;
+begin
+  case ThinkLevelIndex(Level) of
+    1: Result := 'The provider decides; nothing is asked of it';
+    2: Result := 'No thinking, or the least the model takes';
+    3: Result := 'A little thinking: quick, cheap';
+    4: Result := 'Thinks before and between tool calls';
+    5: Result := 'Thinks hardest: more tokens, more time';
+  else
+    Result := 'Settings says ' +
+      LowerCase(ThinkLevelTitle(ThinkLevelInForce('', SettingsLevel))) +
+      '; this chat follows it';
+  end;
+end;
+
+function ThinkQuickLabel(const ChatLevel, SettingsLevel: string;
+  Supported: Boolean): string;
+begin
+  if not Supported then
+    Exit('No thinking');
+  Result := ThinkLevelTitle(ThinkLevelInForce(ChatLevel, SettingsLevel));
+end;
+
+function ThinkUnsupportedText(const Model: string): string;
+var
+  M: string;
+begin
+  M := Trim(Model);
+  if M = '' then
+    M := 'this model';
+  Result := 'A thinking level changes nothing with ' + M +
+    ': the gateway has no thinking setting for this model, so it thinks as ' +
+    'it does by default.';
+end;
+
+function ThinkQuickHint(const ChatLevel, SettingsLevel, Model: string;
+  Supported: Boolean): string;
+var
+  Own, Cfg: string;
+begin
+  if not Supported then
+    Exit(ThinkUnsupportedText(Model) + ' Pick another model to choose a level.');
+  Own := ThinkLevelNorm(ChatLevel);
+  Cfg := LowerCase(ThinkLevelTitle(ThinkLevelInForce('', SettingsLevel)));
+  if Own <> '' then
+    Result := 'Thinking: ' + LowerCase(ThinkLevelTitle(Own)) +
+      ', for this chat. Settings says ' + Cfg + '.'
+  else
+    Result := 'Thinking: ' + Cfg + ', as in Settings.';
+  Result := Result + ' How hard the model thinks before and between tool ' +
+    'calls; higher levels cost more tokens and time. /think changes it too.';
+end;
+
+function ThinkLevelNext(const ChatLevel: string): string;
+begin
+  case ThinkLevelIndex(ChatLevel) of
+    0: Result := 'off';
+    2: Result := 'low';
+    3: Result := 'medium';
+    4: Result := 'high';
+  else
+    Result := '';   { from high, and from default: back to Settings }
+  end;
+end;
+
+function ThinkParamsBit(const ChatLevel: string): string;
+begin
+  Result := ThinkLevelNorm(ChatLevel);
+  if Result <> '' then
+    Result := 'thinking ' + Result;
+end;
+
+function ThinkSetText(const ChatLevel, SettingsLevel: string): string;
+begin
+  if ThinkLevelNorm(ChatLevel) = '' then
+    Result := 'thinking: as in Settings (' +
+      LowerCase(ThinkLevelTitle(ThinkLevelInForce('', SettingsLevel))) + ')'
+  else
+    Result := 'thinking: ' + ThinkLevelNorm(ChatLevel) + ' for this chat';
+end;
+
+function ThinkStaleAfter(const Method, Endpoint: string; Ok: Boolean): Boolean;
+var
+  M, E: string;
+  Q: Integer;
+begin
+  Result := False;
+  if not Ok then
+    Exit;
+  M := UpperCase(Trim(Method));
+  if (M = '') or (M = 'GET') or (M = 'HEAD') or (M = 'OPTIONS') then
+    Exit;
+  E := LowerCase(Trim(Endpoint));
+  Q := Pos('?', E);
+  if Q > 0 then
+    E := Copy(E, 1, Q - 1);
+  Result := (E = '/v1/config') or (Copy(E, 1, 11) = '/v1/config/') or
+    (Copy(E, 1, 11) = '/v1/profile');
+end;
+
+function ThinkAnswerApplies(Seq, Latest: Integer): Boolean;
+begin
+  Result := Seq = Latest;
+end;
+
+function ThinkQuickFit(ModelW, Spare, IconW, LabelW, Gap: Integer): TThinkQuickFit;
+begin
+  Result.Shape := tqHidden;
+  Result.ModelW := ModelW;
+  if Result.ModelW < 0 then
+    Result.ModelW := 0;
+  if IconW <= 0 then
+    Exit;
+  if Gap < 0 then
+    Gap := 0;
+  if ModelW > 0 then
+  begin
+    if (LabelW > 0) and (ModelW - (Gap + IconW + LabelW) >= THINK_MODEL_KEEP) then
+    begin
+      Result.Shape := tqLabel;
+      Result.ModelW := ModelW - (Gap + IconW + LabelW);
+    end
+    else if ModelW - (Gap + IconW) >= THINK_MODEL_MIN then
+    begin
+      Result.Shape := tqIcon;
+      Result.ModelW := ModelW - (Gap + IconW);
+    end
+    else if ModelW >= IconW then
+    begin
+      { no room for both: the sign, in the model box's place }
+      Result.Shape := tqIcon;
+      Result.ModelW := 0;
+    end;
+  end
+  else if Spare >= Gap + IconW then
+    Result.Shape := tqIcon;
 end;
 
 { ---- The mini bar ---------------------------------------------------- }

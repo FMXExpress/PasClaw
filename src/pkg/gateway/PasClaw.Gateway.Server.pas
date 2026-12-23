@@ -12345,9 +12345,10 @@ type
   private
     FContext: TIdContext;
     FStreamer: TSSEStreamer;
-    function ClientGone: Boolean;
   public
     constructor Create(AContext: TIdContext; AStreamer: TSSEStreamer);
+    { Has the client that asked for this turn gone? }
+    function ClientGone: Boolean;
     procedure BeforeTurn(var ContinueTurn: Boolean;
                          var Messages: TMessageArray); override;
     procedure BeforeToolCall(const ToolCall: TToolCall;
@@ -13282,7 +13283,27 @@ begin
       else
         FinishReason := 'stop';
 
-      if Length(Loop.LastResp.ToolCalls) > 0 then
+      (* A hook ended the turn: the client that asked for it has gone
+         (TDisconnectAbortHook), or another hook said stop. The last
+         response still carries the tool calls of the round before, which
+         is also how a turn that ran out of steps looks -- so this is
+         asked first. It was not: a turn its client left after two steps
+         was logged as "tool loop hit MaxIterations=25" and finished with
+         finish_reason=length, the mark of a limit stop. Nobody is told to
+         raise a limit that was not reached. *)
+      if Loop.StoppedByHook then
+      begin
+        FinishReason := 'stop';
+        if AbortHook.ClientGone then
+          LogInfo('chat/completions: turn ended -- client disconnected ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)])
+        else
+          LogInfo('chat/completions: turn ended -- stopped by a hook ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)]);
+      end
+      else if Length(Loop.LastResp.ToolCalls) > 0 then
       begin
         Loop.Content := Trim(Loop.Content);
         if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
@@ -15649,9 +15670,12 @@ var
   Seen: TStringList;
   i, j: Integer;
   RelayWorkers: TRelayWorkerArray;
-  IsRelay: Boolean;
+  IsRelay, Routed: Boolean;
+  Standin: string;
 
   procedure AddModel(const Id, OwnedBy: string; Created: Int64);
+  var
+    AskModel: string;
   begin
     if (Id = '') or (Seen.IndexOf(Id) >= 0) then Exit;
     Seen.Add(Id);
@@ -15661,6 +15685,18 @@ var
     if Created > 0 then Item.PutInt('created', Created)
     else                Item.PutInt('created', DateTimeToUnix(Now, False));
     Item.PutStr('owned_by', OwnedBy);
+    (* "thinking": whether a thinking level changes what this model is
+       sent (the provider unit's own table). Left out where that cannot
+       be told: a relay worker, or the auto-router, which may hand the
+       turn to another provider and model. *)
+    AskModel := Id;
+    { the stand-in name for "no default_model": the entry's own model }
+    if Id = Standin then AskModel := '';
+    if not Routed then
+      case ModelThinkingSupport(FCfg, ProvName, AskModel) of
+        mtsYes: Item.PutBool('thinking', True);
+        mtsNo:  Item.PutBool('thinking', False);
+      end;
     DataArr.AddObject(Item);
   end;
 
@@ -15668,6 +15704,8 @@ begin
   DefModel := FCfg.DefaultModel;
   ProvName := FCfg.DefaultProvider;
   IsRelay  := False;
+  Routed   := FCfg.AutoRouter.Enabled;
+  Standin  := '';
   for i := 0 to High(FCfg.Providers) do
     if SameText(FCfg.Providers[i].Name, ProvName) and
        SameText(FCfg.Providers[i].Kind, 'relay') then
@@ -15713,10 +15751,19 @@ begin
       "pasclaw" fallback when relay is the default AND no worker is
       connected AND the operator didn't pin a model -- still better than
       an empty list. }
-    if DefModel = '' then DefModel := 'pasclaw';
+    if DefModel = '' then
+    begin
+      DefModel := 'pasclaw';
+      if Seen.IndexOf(DefModel) < 0 then Standin := DefModel;
+    end;
     AddModel(DefModel, 'pasclaw', 0);
 
     Root.PutArray('data', DataArr);
+    (* For a client's thinking control: the model a request without
+       "model" runs on, and the level one without "thinking" gets
+       (config.json's, as it is now). *)
+    Root.PutStr('default_model', DefModel);
+    Root.PutStr('thinking_level', ThinkingLevelName(ConfiguredThinkingLevel));
     WriteJSON(AResp, 200, Root.ToJSON);
   finally
     Root.Free;

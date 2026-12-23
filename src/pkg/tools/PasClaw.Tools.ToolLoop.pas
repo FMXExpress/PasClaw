@@ -393,6 +393,13 @@ type
     (* Where it stopped, for the notice: 'before the model call' or
        'after N tool call(s)'. *)
     CancelledAt: string;
+    (* Set True when a BeforeTurn hook ended the turn (ContinueTurn :=
+       False) -- the gateway's hook does when the client that asked has
+       gone. LastResp then still carries the tool calls of the round before,
+       as it does at the step limit, so a caller that tells a limit stop by
+       those pending calls must look here first: this turn did not run out
+       of steps, and HitMaxIterations stays False. *)
+    StoppedByHook: Boolean;
     (* Distinct tool names from the final (never-fed-back) model response
        when HitMaxIterations -- the "what it was doing when it stopped"
        detail for the notice. Empty otherwise. *)
@@ -3286,6 +3293,7 @@ begin
     if (Length(Cfg.Hooks) > 0) and (not HooksBeforeTurn(Cfg.Hooks, Hist)) then
     begin
       Loop.Content    := Resp.Content;   { last response, possibly empty }
+      Loop.StoppedByHook := True;        { a hook's stop, not the step limit }
       Loop.Iterations := Iter;
       Loop.FinalMessages    := Hist;
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;

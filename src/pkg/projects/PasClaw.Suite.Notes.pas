@@ -20,6 +20,14 @@
   front matter, no sidecar index: the file IS the record, so a note you drop
   in with an editor shows up in the app, and a note the app writes is a file
   you can read with `cat`.
+
+  The app names a note it makes with a slug ([a-z0-9-]), and that is the
+  only kind of name that can make a file. A file somebody else put here --
+  "Gift list.md" from an editor, a note the agent wrote with a file tool --
+  keeps its own name: it is listed, read, saved and deleted under it, and
+  a name that is not a slug only ever means a file already in this
+  directory (ExistingNoteFile compares it with the directory's entries; no
+  path is built from it).
 *)
 unit PasClaw.Suite.Notes;
 
@@ -33,8 +41,8 @@ uses
 
 type
   TNoteInfo = record
-    Name:     string;   { the slug -- also the filename without .md }
-    Title:    string;   { first H1, or the slug if the file has none }
+    Name:     string;   { the filename without .md: a slug for a note the app made }
+    Title:    string;   { the H1 it opens with, or the name if it has none }
     Body:     string;
     Modified: string;   { ISO-ish, for ordering in the UI }
   end;
@@ -75,6 +83,7 @@ uses
 
 const
   MaxSlug  = 60;
+  MaxFileName = 200;   { a note file somebody else named -- see IsPlainNoteName }
   MaxNotes = 500;   { a listing, not an archive -- see ListNotes }
 
 function NotesDir: string;
@@ -120,22 +129,89 @@ end;
 (* Resolve a slug to a path, or '' if it is not a plain slug.
 
    This is deliberately a WHITELIST rather than a traversal blacklist: the
-   only thing that can name a file here is [a-z0-9-], so '..', absolute
+   only thing that can name a NEW file here is [a-z0-9-], so '..', absolute
    paths, backslashes, NUL and every encoding of them fail by not being in
-   the alphabet. There is nothing to escape. *)
-function PathForNote(const Name: string): string;
+   the alphabet. There is nothing to escape.
+
+   Any other name resolves only to a file that is already in the notes
+   directory under exactly that name. Before this a note whose file was not
+   named with a slug -- "Gift list.md", "Lisbon ideas.md", anything written
+   by hand or by the agent -- was skipped by the listing, and the Notes app
+   opened on an empty list beside a directory full of notes. *)
+function IsNoteSlug(const Name: string): Boolean;
 var
   I: Integer;
 begin
-  Result := '';
+  Result := False;
   if (Name = '') or (Length(Name) > MaxSlug) then Exit;
   for I := 1 to Length(Name) do
     if not CharInSet(Name[I], ['a'..'z', '0'..'9', '-']) then Exit;
-  Result := JoinPath(NotesDir, Name + '.md');
+  Result := True;
 end;
 
-{ The title is the first H1; markdown already says so, and it means a note
-  written by hand in an editor gets the same title the app would give it. }
+(* Could Name be the name of one file in a directory? Nothing that separates
+   path parts or names a drive, no control characters, not a dot file, and
+   no trailing space or dot (Windows drops those, so two names would mean
+   one file). This is not what keeps a name inside the notes directory --
+   ExistingNoteFile is -- it only says which of the directory's files are
+   offered as notes. *)
+function IsPlainNoteName(const Name: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (Name = '') or (Length(Name) > MaxFileName) then Exit;
+  if (Name[1] = '.') or (Name[1] = ' ') then Exit;
+  if (Name[Length(Name)] = '.') or (Name[Length(Name)] = ' ') then Exit;
+  for I := 1 to Length(Name) do
+    if (Ord(Name[I]) < 32) or (Ord(Name[I]) = 127) or
+       CharInSet(Name[I], ['/', '\', ':', '*', '?', '"', '<', '>', '|']) then Exit;
+  Result := True;
+end;
+
+(* The .md file in the notes directory whose name, less .md, is exactly
+   Name -- or '' when there is none. The path returned is made from the
+   directory's own entry, never from Name, so whatever Name holds it can
+   only pick a file that is already here. *)
+function ExistingNoteFile(const Name: string): string;
+var
+  Rec: TSearchRec;
+  Dir: string;
+begin
+  Result := '';
+  if not IsPlainNoteName(Name) then Exit;
+  Dir := NotesDir;
+  if not DirectoryExists(Dir) then Exit;
+  if FindFirst(JoinPath(Dir, '*.md'), faAnyFile, Rec) = 0 then
+  try
+    repeat
+      if (Rec.Attr and faDirectory) <> 0 then Continue;
+      if not SameText(ExtractFileExt(Rec.Name), '.md') then Continue;
+      if ChangeFileExt(Rec.Name, '') = Name then
+      begin
+        Result := JoinPath(Dir, Rec.Name);
+        Break;
+      end;
+    until FindNext(Rec) <> 0;
+  finally
+    FindClose(Rec);
+  end;
+end;
+
+function PathForNote(const Name: string): string;
+begin
+  if IsNoteSlug(Name) then
+    Result := JoinPath(NotesDir, Name + '.md')
+  else
+    { not a slug: a file that is already here under that name, or nothing }
+    Result := ExistingNoteFile(Name);
+end;
+
+(* The title is the H1 the note opens with; markdown already says so, and it
+   means a note written by hand in an editor gets the same title the app
+   would give it. A note that opens with anything else is called by its
+   name: its first line is part of what it says, and taken as the title it
+   came back as a "# ..." heading above itself on the next save. *)
 function TitleOf(const Body, Fallback: string): string;
 var
   L: TStringList;
@@ -150,8 +226,7 @@ begin
     begin
       S := Trim(L[I]);
       if S = '' then Continue;
-      if Copy(S, 1, 2) = '# ' then Result := Trim(Copy(S, 3, MaxInt))
-      else Result := S;
+      if Copy(S, 1, 2) = '# ' then Result := Trim(Copy(S, 3, MaxInt));
       Break;
     end;
   finally
@@ -178,8 +253,10 @@ begin
   try
     repeat
       if (Rec.Attr and faDirectory) <> 0 then Continue;
+      if not SameText(ExtractFileExt(Rec.Name), '.md') then Continue;
       Slug := ChangeFileExt(Rec.Name, '');
-      if PathForNote(Slug) = '' then Continue;   { not ours; leave it alone }
+      { A slug or not: a markdown file here is a note, whoever named it. }
+      if not IsPlainNoteName(Slug) then Continue;
       Tmp.Name     := Slug;
       Tmp.Body     := ReadFileText(JoinPath(Dir, Rec.Name));
       Tmp.Title    := TitleOf(Tmp.Body, Slug);
@@ -253,7 +330,9 @@ begin
   { Store the title as the H1 so the file is self-describing -- and so the
     memory index, which reads these as plain markdown, sees a heading. }
   Text_ := Body;
-  if T <> '' then
+  { A title that is only the note's name is the stand-in TitleOf gives a
+    note with no heading: nobody wrote it, so it is not written in. }
+  if (T <> '') and (T <> Slug) then
   begin
     if Copy(TrimLeft(Text_), 1, 2) = '# ' then
       { the body already carries its own heading; don't stack a second one }
@@ -282,6 +361,8 @@ begin
   Path := PathForNote(Name);
   if Path = '' then
   begin
+    { a name a file here could have had, and no such file: already gone }
+    if IsPlainNoteName(Name) then Exit(True);
     Err := 'bad note name';
     Exit(False);
   end;

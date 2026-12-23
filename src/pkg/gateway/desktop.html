@@ -1186,6 +1186,19 @@ h1,h2,h3 { margin: 0 0 6px; font-size: 12px; }
 }
 .msg .body.md hr { border: none; border-top: 1px solid var(--shadow); margin: 6px 0; }
 .msg .body.md img.md-img { max-width: 100%; }
+/* GFM tables: a ruled box that scrolls sideways when it is wider than the
+   chat -- the dock's pane and an app window's side pane are narrow. Ruled
+   from the theme's own line colour, like the rest of a rendered body. */
+.md .md-table { margin: 4px 0 6px; max-width: 100%; overflow-x: auto; border: 1px solid var(--shadow); }
+.md .md-table table { border-collapse: collapse; min-width: 100%; font-variant-numeric: tabular-nums; }
+.md .md-table th, .md .md-table td {
+  padding: 2px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--shadow);
+  /* a bubble breaks inside words to fit; a cell does not ("Mo/n") -- the box scrolls */
+  word-break: normal; overflow-wrap: normal;
+}
+.md .md-table th + th, .md .md-table td + td { border-left: 1px solid var(--shadow); }
+.md .md-table th { font-weight: bold; white-space: nowrap; }
+.md .md-table tbody tr:last-child td { border-bottom: 0; }
   .md-imglink{display:inline-block;max-width:100%}
   /* An image the model wrote that no tool returned: shown on a click. */
   .md-img-hold{display:inline-flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.35rem 0;
@@ -1655,6 +1668,11 @@ iframe.app { width: 100%; height: 100%; border: 0; background: var(--window); di
 [data-style="PasClaw"].lite .msg .body.md code.ic { background: var(--surface-3); }
 [data-style="PasClaw"] .msg .body.md blockquote { border-left: 2px solid var(--border-strong); color: var(--text-2); }
 [data-style="PasClaw"] .msg .body.md hr { border-top-color: var(--border); }
+[data-style="PasClaw"] .md .md-table { border-color: var(--border); border-radius: 8px; background: var(--surface); }
+[data-style="PasClaw"] .md .md-table th, [data-style="PasClaw"] .md .md-table td {
+  padding: 4px 9px; border-color: var(--border);
+}
+[data-style="PasClaw"] .md .md-table th { font-weight: 600; color: var(--text); background: var(--surface-2); }
 [data-style="PasClaw"] .code-wrap {
   box-shadow: none; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
 }
@@ -3717,8 +3735,12 @@ onDesktopEvent("job",      refreshBoardSoon);
    a moment first: one call writes several files, and a burst of events
    is one reload, not five. */
 const APP_UPDATE_TIMERS = new Map();
+/* When each project's app last changed, as the feed told it: how a project
+   chat knows its turn wrote the app (turnTouchedApp), whichever tool did. */
+const APP_UPDATED_AT = new Map();
 onDesktopEvent("app-updated", ev => {
   if (!ev.project) return;
+  APP_UPDATED_AT.set(ev.project, Date.now());
   clearTimeout(APP_UPDATE_TIMERS.get(ev.project));
   APP_UPDATE_TIMERS.set(ev.project, setTimeout(() => {
     APP_UPDATE_TIMERS.delete(ev.project);
@@ -6423,7 +6445,14 @@ function paintProjectPane(name) {
     pane.appendChild(note);
     return;
   }
-  showChatIn(name, pane).focus();
+  /* The pane is repainted whenever the board changes -- an agent's task,
+     a file an app build wrote -- not only when someone picks the project.
+     The composer took the keyboard each time, from whatever had it: a
+     sentence being typed in the shell or in an app carried on in here.
+     Asked before the chat moves, which drops its own focus. */
+  const busy = busyElsewhere(document.getElementById("dock"));
+  const c = showChatIn(name, pane);
+  if (!busy) c.focus();
 }
 
 function paintTree() {
@@ -7422,10 +7451,34 @@ function renderMarkdown(src, ctx) {
      paragraph -- the paragraph loop took no line, i never moved, and the
      tab froze pushing empty paragraphs. Same for a "```lang\r" fence. */
   const lines = String(src).replace(/\r\n?|\u2028|\u2029/g, "\n").split("\n");
+  /* A GFM table starts at a row with pipes followed by a delimiter row
+     (|---|:--:|). Cells go through inline() like any other text, so a cell
+     is escaped as a paragraph is. The web UI's own code (webui.html): a
+     reply with a table read as rows of raw pipes here and as a table
+     there. */
+  const cells = row => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+  const tableAt = k => k + 1 < lines.length && lines[k].indexOf("|") >= 0 && lines[k + 1].indexOf("|") >= 0 &&
+                       cells(lines[k + 1]).every(c => /^:?-+:?$/.test(c));
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const ln = lines[i];
+    if (tableAt(i)) {
+      const head = cells(ln);
+      const align = cells(lines[i + 1]).map(c => /^:-+:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : "");
+      const cell = (tag, text, k) => "<" + tag + (align[k] ? ' style="text-align:' + align[k] + '"' : "") + ">"
+                                   + inline(text || "") + "</" + tag + ">";
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].indexOf("|") >= 0) {
+        const r = cells(lines[i]);
+        rows.push("<tr>" + head.map((_, k) => cell("td", r[k], k)).join("") + "</tr>");
+        i++;
+      }
+      out.push('<div class="md-table"><table><thead><tr>' + head.map((h, k) => cell("th", h, k)).join("")
+             + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>");
+      continue;
+    }
     const fence = ln.match(/^```(.*)$/);
     if (fence) {
       const lang = fence[1].trim();
@@ -7476,7 +7529,7 @@ function renderMarkdown(src, ctx) {
     const para = [lines[i++]];
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^```/.test(lines[i]) &&
            !/^#{1,6}\s/.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) &&
-           !/^\s*\d+\.\s+/.test(lines[i]) && !/^>\s?/.test(lines[i])) {
+           !/^\s*\d+\.\s+/.test(lines[i]) && !/^>\s?/.test(lines[i]) && !tableAt(i)) {
       para.push(lines[i]); i++;
     }
     out.push("<p>" + inline(para.join("\n")).replace(/\n/g, "<br>") + "</p>");
@@ -7648,6 +7701,70 @@ function openChat(project) {
   $("#stage").classList.remove("wide");
   paintTree();
   return null;
+}
+
+/* Did this tool call write the project's app? Read from the turn's own
+   side channel, so the window can open the moment the turn ends.
+
+   The `project` tool with action "app" is how an app is made, and its
+   arguments name the project and the files -- "index.html", not a path
+   under projects/<name>/app/. Only that path was looked for, so the turn
+   that built a project's first app never counted as having touched it and
+   the window did not open: the reply said "it is open in its window" above
+   a desktop with no such window. A file tool writing into app/ counts as
+   it did. */
+function toolTouchesApp(tj, project) {
+  if (!tj || tj.t !== "call") return false;
+  let args = tj.args !== undefined ? tj.args : tj.arguments;
+  if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = { raw: args }; } }
+  if (!args || typeof args !== "object") args = {};
+  if (tj.name === "project" && args.action === "app" &&
+      (!args.name || args.name === project) &&
+      /* with nothing to write it only reads the app back */
+      (args.files || args.kind || args.entry || args.title || args.run || args.build))
+    return true;
+  return /projects\/[^"]*\/app\//.test(JSON.stringify(args));
+}
+
+/* Is the person at work somewhere other than `root`? The element that has
+   the keyboard, when it is a field (a text box, a list, something
+   editable) or a frame -- or null.
+
+   A frame counts whatever is inside it. An app's frame is sandboxed and of
+   another origin, so this page cannot see that a note is being typed in
+   it: all it is told is that the frame has the keyboard, and someone with
+   the keyboard in an app is using the app. */
+function busyElsewhere(root) {
+  const at = document.activeElement;
+  if (!at || at === document.body || (root && root.contains(at))) return null;
+  return /^(TEXTAREA|INPUT|SELECT|IFRAME)$/.test(at.tagName) || at.isContentEditable ? at : null;
+}
+
+/* The turn built an app that has no window yet: open it, with the
+   conversation in its left pane -- the moment the chat moves into its
+   permanent home, and its composer keeps the keyboard.
+
+   Unless the person is at work somewhere else by now -- another project's
+   chat, a form, the shell, another app. The window still opens, but the
+   keyboard and the front stay where they are: a build that ends minutes
+   later must not send the rest of a sentence into a different
+   conversation. The keyboard is never taken (keepFocus), not taken and
+   given back: a frame given the keyboard back need not hand it to the
+   field that had it. */
+async function openAppAfterTurn(project, chatRoot) {
+  const busy = busyElsewhere(chatRoot);
+  const sel = busy && typeof busy.selectionStart === "number"
+    ? [busy.selectionStart, busy.selectionEnd] : null;
+  const front = busy && [...WINS.values()].find(x => x.node.contains(busy));
+  const w = await openApp(project, { chat: true, keepFocus: !!busy });
+  if (w && busy && document.contains(busy)) {
+    if (front) focusWindow(front);
+    if (document.activeElement !== busy) {
+      busy.focus();
+      if (sel) { try { busy.setSelectionRange(sel[0], sel[1]); } catch {} }
+    }
+  }
+  return w;
 }
 
 /* The chat itself. Built once per project (see projectChat) and moved
@@ -7945,6 +8062,7 @@ function buildChatUI(project) {
        you cannot interrupt is the thing being fixed here. */
     const signal = turn.begin(body);
     let acc = "", touchedApp = false, stopped = false;
+    const turnStarted = Date.now();
     /* The side-channel events of THIS turn, and the throttle that turns
        them plus the accumulated text into markdown + cards while the
        stream is still running. One paint per frame at most: a fast
@@ -8052,8 +8170,7 @@ function buildChatUI(project) {
                 toolEvents.push(tj);
                 turn.tool(tj);
                 schedulePaint();
-                const argstr = JSON.stringify(tj.args || tj.arguments || {});
-                if (/projects\/[^"]*\/app\//.test(argstr)) touchedApp = true;
+                if (toolTouchesApp(tj, project)) touchedApp = true;
                 /* The model's own checklist IS this project's task list.
                    Mirror it as the calls stream by, not at turn end, so
                    the board fills in while the agent is still working. */
@@ -8158,6 +8275,9 @@ function buildChatUI(project) {
            first build, chatting from the dock -- it opens one WITH the
            chat, which is the moment the conversation moves into its
            permanent home. A turn that touched nothing moves nothing. */
+        /* and what the feed said while the turn ran: the app's files
+           changed, by whatever tool (a shell command, a relative path) */
+        if ((APP_UPDATED_AT.get(project) || 0) >= turnStarted) touchedApp = true;
         if (touchedApp && app.servable) {
           const aw = WINS.get("app:" + project);
           if (aw && aw.__reloadApp) {
@@ -8171,7 +8291,7 @@ function buildChatUI(project) {
                 "window, so it has not reloaded -- press Reload when you are " +
                 "ready.");
           }
-          else openApp(project, { chat: true });
+          else await openAppAfterTurn(project, wrap);
         }
       } else if (touchedApp) {
         addMsg("desktop", "The app was written but has no runnable entry yet.");
@@ -8857,11 +8977,13 @@ async function openApp(project, opts) {
      and giving back the full dock width would shrink the app a little
      more on every show/hide cycle until it was unusable. */
   let dockGrowth = 0;
-  const showChat = () => {
+  const showChat = keepFocus => {
     const was = side.style.display !== "none";
     side.style.display = "flex";
     grip.style.display = "";
-    showChatIn(project, side).focus();
+    const c = showChatIn(project, side);
+    /* opened for someone at work elsewhere (openAppAfterTurn): theirs */
+    if (keepFocus !== true) c.focus();
     if (!was) {
       const before = w.node.offsetWidth;
       w.node.style.width =
@@ -8885,7 +9007,7 @@ async function openApp(project, opts) {
   /* The dock asks this before deciding whether to host the chat itself;
      openApp calls showChat when raising an already-open window. */
   w.__chatShown = () => side.style.display !== "none";
-  w.__showChat = showChat;
+  w.__showChat = () => showChat();
   bar.appendChild(chat);
   bar.appendChild(el("span", "muted", app.kind + (app.network ? " -- net: " + app.network : "")));
   w.node.appendChild(bar);
@@ -8909,7 +9031,7 @@ async function openApp(project, opts) {
     setTimeout(() => { if (S.dockProject === project) paintTree(); }, 0);
   };
 
-  if (opts && opts.chat) showChat();
+  if (opts && opts.chat) showChat(opts.keepFocus === true);
   return w;
 }
 
