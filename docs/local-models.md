@@ -115,7 +115,9 @@ name in lower case, without `.gguf`. Studio asks the gateway for its
 relay-only token and connects with that, not with your own. The status
 line shows the connection, how many requests were answered and failed,
 and `Generating: N tokens` while one is in hand. If the connection drops,
-Studio tries again after 1, 2, 4 ... 30 seconds. Unloading the model or
+Studio tries again after 1, 2, 4 ... 30 seconds, under a new worker id each
+time (`studio-<computer>-<nnnn>-<n>`), so a connection the gateway has not
+yet noticed ending cannot take the new one down with it. Unloading the model or
 closing Studio stops it cleanly; a request in hand is answered with an
 error so the gateway can fall back at once.
 
@@ -154,6 +156,11 @@ switch back, or change the provider in Settings.
 - A conversation longer than the context is cut from the oldest end before
   it reaches the model (the status line says how many messages were left
   out), and a system prompt longer than half the context is shortened.
+
+- **Wine is not a supported place to run it.** It works there for testing,
+  with one quirk: Wine's WinHTTP holds back the end of each request the
+  gateway sends until the next one starts, so a single request waits for a
+  second one behind it. Windows itself delivers each as it arrives.
 
 Planned next, not in this version: streaming over the relay, and tool
 calling by prompt for the families that support it.

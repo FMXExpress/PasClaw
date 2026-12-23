@@ -186,6 +186,7 @@ var
   S: TLocalWorkerStatus;
   Cfg, Prev, Reply, Err, Body, Back, Scoped: string;
   C2: TPasClawClient;
+  W2: TLocalRelayWorker;
   T0: TDateTime;
   St: TStopper;
   Connects: Integer;
@@ -320,6 +321,27 @@ begin
       'and the gateway was told at once, not left to its timeout: ' +
       IntToStr(SecondsBetween(Now, T0)) + ' s');
     E.DelayMs := 0;
+
+    (* Two connections under one name: a Studio that was closed and opened
+       again before the gateway noticed the first had gone. The gateway
+       forgets a worker by its id when a connection ends, so the second one
+       must not share the first one's or it is forgotten with it. *)
+    W2 := TLocalRelayWorker.Create(H);
+    try
+      W2.BackoffScale := 0.05;
+      Check(W.Start(Base, TOKEN, 'studio-test'), 'first worker back');
+      Check(WaitState(W, lwOnline, 15000), 'first worker online');
+      Check(W2.Start(Base, TOKEN, 'studio-test'), 'second worker, same name');
+      Check(WaitState(W2, lwOnline, 15000), 'second worker online');
+      W.Stop;
+      Sleep(1500);   { the gateway's poll loop looks once a second }
+      Reply := Ask('still here', Err);
+      Check(Pos('You said: still here', Reply) > 0,
+        'the worker that stayed still gets the work: ' + Reply + ' ' + Err);
+      W2.Stop;
+    finally
+      W2.Free;
+    end;
 
     { switch back }
     Check(C.SavedConfig(Cfg, Err), 'config read again');

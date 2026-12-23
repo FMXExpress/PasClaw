@@ -55,6 +55,8 @@ type
   TLocalRelayWorker = class
   private
     FHost: TLocalModelHost;
+    FNonce: Integer;              { this worker object's part of the id }
+    FSerial: Integer;             { the connection's part }
     FMain: TPasClawClient;        { the user's token: asks for the relay's }
     FClient: TPasClawClient;      { the relay's token: polls and answers }
     FLock: TCriticalSection;
@@ -139,6 +141,9 @@ begin
   FLock := TCriticalSection.Create;
   FStatus.State := lwStopped;
   BackoffScale := 1;
+  { told apart from a Studio that was closed a moment ago and its
+    connections, which the gateway may not have noticed ending yet }
+  FNonce := Integer((Trunc(Frac(Now) * 86400000.0) xor (NativeInt(Self) shr 4)) and $FFFF);
 end;
 
 destructor TLocalRelayWorker.Destroy;
@@ -290,7 +295,14 @@ begin
       end;
       Started := Now;
       FBuffer := '';
-      FClient.RelayPoll(Status.WorkerId, Status.ModelId, Data);
+      (* A new id for every connection. The gateway knows a worker by its
+         id alone and forgets it when the connection that registered it
+         ends -- which it notices up to a second late. A worker that came
+         back under the same id inside that second would be forgotten by
+         the old connection's goodbye and then wait for work for ever. *)
+      Inc(FSerial);
+      FClient.RelayPoll(Status.WorkerId + '-' + LowerCase(IntToHex(FNonce, 4)) +
+        '-' + IntToStr(FSerial), Status.ModelId, Data);
       if FStopping then Break;
       Err := FClient.LastError;
       if Err = '' then Err := 'the connection ended';
