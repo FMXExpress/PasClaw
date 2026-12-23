@@ -6834,10 +6834,14 @@ end;
 
 function TGatewayServer.AskVia(const ToolName, ArgsJSON, Resource, Reason: string;
   Notify: TAskNotify; Alive: TAskAlive): TAskAnswer;
+const
+  AskSliceMs = 250;
+  AskSettleMs = 300;
+  AskSettleStepMs = 50;
 var
   P: TPendingAsk;
   i, Waited, LimitMs: Integer;
-  Answered: Boolean;
+  Answered, Gone: Boolean;
 begin
   { Nobody to show it to: no desktop on the event feed, and no chat stream
     that draws asks. Nobody answered -- a gate refuses, and workflow_save
@@ -6847,6 +6851,40 @@ begin
   begin
     LogWarn('permissions: "%s" needs an answer and no web UI is connected -- not asked', [ToolName]);
     Exit;
+  end;
+  (* The turn's own client has gone: it stopped the turn (Stop, or Esc
+     pressed twice), or its window closed. The call was announced to it a
+     moment ago, and the check before the call (TDisconnectAbortHook) can
+     pass before the close arrives -- so the question would go up on every
+     desktop for a turn nobody is running, and the tool would run if
+     someone allowed it. Not asked. *)
+  if Assigned(Alive) and not Alive() then
+  begin
+    LogInfo('permissions: the turn''s client stopped it -- "%s" not asked about', [ToolName]);
+    Exit;
+  end;
+  (* And a moment for a stop that is already on its way. A client told to
+     stop while it waits on the stream can only act when the stream next
+     gives it something (the FMX clients' HTTP layer lets go of a request
+     at its next byte) -- and the next thing it is given is this call's
+     announcement, written just before this. It closes the stream then;
+     that takes a round trip, and the look above was taken before it. So
+     the stream is watched for a third of a second before the question
+     goes up anywhere: a stop requested before the question existed means
+     the question is never shown, rather than shown and taken back. *)
+  if Assigned(Alive) then
+  begin
+    Waited := 0;
+    while Waited < AskSettleMs do
+    begin
+      Sleep(AskSettleStepMs);
+      Inc(Waited, AskSettleStepMs);
+      if not Alive() then
+      begin
+        LogInfo('permissions: the turn''s client stopped it -- "%s" not asked about', [ToolName]);
+        Exit;
+      end;
+    end;
   end;
   P := TPendingAsk.Create;
   FAskLock.Enter;
@@ -6874,17 +6912,22 @@ begin
   if Assigned(Notify) then Notify('pasclaw-ask ' + P.ToJSON(64000));
   LimitMs := FCfg.PermissionsAskTimeoutSec * 1000;
   try
-    { In one-second slices, so a chat closed mid-question stops the wait
-      instead of holding the turn for the whole timeout. }
+    (* In short slices, so a turn stopped mid-question -- its stream
+       closed -- takes the question back at once instead of holding it up
+       for the whole timeout. Whoever else could still answer it (a desktop
+       on the feed) would be allowing a tool for a turn that has ended. *)
     Answered := False;
+    Gone := False;
     Waited := 0;
     while Waited < LimitMs do
     begin
-      if P.Event.WaitFor(1000) = wrSignaled then begin Answered := True; Break; end;
-      Inc(Waited, 1000);
-      if Assigned(Alive) and not Alive() and (DesktopSubscriberCount = 0) then Break;
+      if P.Event.WaitFor(AskSliceMs) = wrSignaled then begin Answered := True; Break; end;
+      Inc(Waited, AskSliceMs);
+      if Assigned(Alive) and not Alive() then begin Gone := True; Break; end;
     end;
     if Answered then Result := P.Answer
+    else if Gone then
+      LogInfo('permissions: the turn''s client stopped it -- the question about "%s" is withdrawn', [ToolName])
     else LogWarn('permissions: no answer for "%s" -- not allowed', [ToolName]);
   finally
     FAskLock.Enter;
@@ -12356,10 +12399,14 @@ type
                              var SyntheticResult: string); override;
   end;
 
-  (* The asker of a streamed turn whose client draws asks in the chat (the
-     web UI, which says so with `X-PasClaw-Asks: inline`). An ask goes to
-     the desktop feed as before and also into this turn's own stream as a
-     `: pasclaw-ask {...}` comment; the answer comes back through POST
+  (* The asker of a streamed turn. An ask goes to the desktop feed, and
+     is tied to the turn's stream: once the client has gone (it stopped
+     the turn, or closed) nothing is asked, and a question that is up is
+     withdrawn (AskVia).
+
+     A client that draws asks in the chat (the web UI, which says so with
+     `X-PasClaw-Asks: inline`) also gets the ask in this turn's own stream
+     as a `: pasclaw-ask {...}` comment; the answer comes back through POST
      /v1/permissions/<id> like any other. Other streaming clients never
      send the header: an OpenAI SDK skips the comment and would leave the
      question hanging until the timeout. *)
@@ -12367,8 +12414,10 @@ type
   private
     FServer: TGatewayServer;
     FStreamer: TSSEStreamer;
+    FInline: Boolean;
   public
-    constructor Create(AServer: TGatewayServer; AStreamer: TSSEStreamer);
+    constructor Create(AServer: TGatewayServer; AStreamer: TSSEStreamer;
+                       AInline: Boolean);
     function Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
   end;
 
@@ -12569,17 +12618,23 @@ begin
   end;
 end;
 
-constructor TStreamAsker.Create(AServer: TGatewayServer; AStreamer: TSSEStreamer);
+constructor TStreamAsker.Create(AServer: TGatewayServer; AStreamer: TSSEStreamer;
+  AInline: Boolean);
 begin
   inherited Create;
   FServer := AServer;
   FStreamer := AStreamer;
+  FInline := AInline;
 end;
 
 function TStreamAsker.Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
 begin
-  Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
-                           FStreamer.WriteComment, FStreamer.IsOpen);
+  if FInline then
+    Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
+                             FStreamer.WriteComment, FStreamer.IsOpen)
+  else
+    Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
+                             nil, FStreamer.IsOpen);
 end;
 
 constructor TDisconnectAbortHook.Create(AContext: TIdContext; AStreamer: TSSEStreamer);
@@ -13246,11 +13301,11 @@ begin
         Streamer). Append (don't replace) so any hooks set upstream survive. }
       AbortHook := TDisconnectAbortHook.Create(AContext, Streamer);
       LoopCfg.Hooks := LoopCfg.Hooks + [AbortHook];
-      if SameText(Trim(ARequest.RawHeaders.Values['X-PasClaw-Asks']), 'inline') then
-      begin
-        StreamAsker := TStreamAsker.Create(Self, Streamer);
-        LoopCfg.OnAsk := StreamAsker.Ask;
-      end;
+      { every streamed turn's asks end with its stream; a client that
+        draws them in the chat also gets them there }
+      StreamAsker := TStreamAsker.Create(Self, Streamer,
+        SameText(Trim(ARequest.RawHeaders.Values['X-PasClaw-Asks']), 'inline'));
+      LoopCfg.OnAsk := StreamAsker.Ask;
       Streamer.WriteComment('connected');
       if not RunCheckpointedLoop(ReqSession, LoopCfg, Msgs, Loop) then
       begin

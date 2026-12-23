@@ -27,7 +27,15 @@
   "Look" refuses every request that acts, whatever the gateway sends.
   StopCurrentRun -- Studio's Esc pressed twice -- refuses everything more
   from the turn that was using the computer, and answers a question that
-  is up with no.
+  is up with no. A stop that lands as a question is about to go up still
+  cancels it: the question is opened under the same lock the stop is
+  recorded under, and a host draws it only while it is open (AskOpen).
+  StopConversation is the stop for a turn whose first request has not
+  arrived yet -- the host's own chat was stopped before the computer was
+  asked for anything. It holds for as long as that turn can still send
+  something: until the host says the turn's stream has ended (TurnOver)
+  and a few seconds more, or until the host sends the conversation's next
+  turn (TurnBegun).
 
   UI-free: no FMX, no forms, so it builds with Free Pascal too and its
   e2e test drives a real gateway with it (src/tests/computer_client_e2e).
@@ -69,6 +77,13 @@ type
     function PersonKeyAgeMs: Int64; virtual;
   end;
 
+  { one conversation the host stopped (StopConversation) }
+  TComputerStop = record
+    Conv: string;
+    Open: Boolean;      { the host's stream for the turn has not ended }
+    At: TDateTime;      { when it was stopped; once ended, when it ended }
+  end;
+
   TComputerClient = class
   private
     FHost: TComputerHost;
@@ -83,6 +98,12 @@ type
     FStoppedRun: string;
     FCurrentRun: string;
     FCurrentConv: string;     { its conversation (the session id) }
+    FAskOpen: Boolean;        { a question is up, or on its way to the host }
+    (* StopConversation: the conversations whose turn is stopped, one
+       entry each -- several chats can be stopped before any of their
+       requests arrive. Under FLock, like the rest. See StopIndex. *)
+    FStops: array of TComputerStop;
+    FStopGraceMs: Integer;
     FKeysUntil: TDateTime;
     FBaseURL, FToken, FName: string;
     FLevel: TComputerLevel;
@@ -93,6 +114,10 @@ type
     function Dequeue(out Raw: string): Boolean;
     procedure Handle(const Raw: string);
     function Post(const Id, Body: string; out Err: string): Boolean;
+    { all three with FLock held }
+    function StopIndex(const Conv: string): Integer;
+    procedure StopForget(Index: Integer);
+    procedure StopMark(const Conv: string);
   public
     constructor Create(AHost: TComputerHost; ABackend: TScreenBackend = nil);
     destructor Destroy; override;
@@ -103,6 +128,37 @@ type
     procedure Answer(Kind: TComputerAnswerKind);
     { Esc Esc: the turn using this computer gets no more from it. }
     procedure StopCurrentRun;
+    (* The host stopped its own chat on Conv (a session id) and the turn's
+       requests may not have reached this computer yet: the turn already
+       being served on Conv is stopped as StopCurrentRun stops it, and a
+       request of a turn on Conv that arrives while the stop holds stops
+       that turn too -- refused, with no question. True when a turn being
+       served was stopped.
+
+       How long it holds is not a matter of seconds from the key press: a
+       stopped chat's stream ends at the gateway's next byte, and that
+       byte is the model's reply -- which can be the very tool call that
+       asks for this computer, half a minute after the stop. So it holds
+       until the host reports the stream ended (TurnOver) and for
+       StopGraceMs after that, the time a request the gateway had
+       already sent can take to arrive. TurnBegun -- the host sending the
+       conversation's next turn -- ends it at once.
+
+       Each conversation has its own stop: stopping a second chat leaves
+       the first one's standing, and TurnOver and TurnBegun touch only
+       the conversation they name. At most MaxStops are kept; ended ones
+       past their time are dropped first, then the oldest. All three may
+       be called from any thread. *)
+    function StopConversation(const Conv: string): Boolean;
+    procedure TurnOver(const Conv: string);
+    procedure TurnBegun(const Conv: string);
+    { StopConvGraceMs unless a test shortens it }
+    property StopGraceMs: Integer read FStopGraceMs write FStopGraceMs;
+    (* Is a question up, or queued for the host to draw? A host that
+       queues ShowAsk to its UI thread looks here when it gets there: a
+       stop that was handled first has closed the question, and drawing
+       it then would show a question nobody is waiting on. *)
+    function AskOpen: Boolean;
     { The turn using (or that last used) this computer; '' none. }
     function CurrentRun: string;
     { the conversation of the turn last served (the gateway's session id) }
@@ -115,6 +171,17 @@ type
     function Level: TComputerLevel;
     property AskTimeoutMs: Integer read FAskTimeoutMs write FAskTimeoutMs;
   end;
+
+const
+  (* How long after a stopped conversation's stream ended (TurnOver) a
+     request on it still counts as the stopped turn's. The gateway sent
+     that request as the stream ended, and it arrives on the event feed:
+     at once on a plain connection, but anything that buffers the feed
+     holds it until the feed's next keep-alive, 15 seconds apart. Twice
+     that. *)
+  StopConvGraceMs = 30000;
+  { stopped conversations kept at once: far more than a desktop has chats }
+  MaxStops = 64;
 
 { A name for this computer to offer itself under: its host name. }
 function ThisComputerName: string;
@@ -451,10 +518,21 @@ begin
   Asked := False;
   Refusal := '';
   Key := Conv + #1 + Req.Tool;
+  (* One look, under the lock a stop is recorded under: stopped, already
+     allowed, or the question opens. The event the answer arrives on is
+     cleared here and not after -- cleared later, a stop that landed in
+     between had its wake-up wiped, and the question went up and stayed
+     for the whole timeout on a turn that had been stopped. *)
   Owner.FLock.Acquire;
   try
     Result := (Conv <> '') and (Owner.FAllowed.IndexOf(Key) >= 0);
     Stopped := (Run <> '') and (Owner.FStoppedRun = Run);
+    if (not Stopped) and (not Result) then
+    begin
+      Owner.FAnswered.ResetEvent;
+      Owner.FAnswer := caDeny;
+      Owner.FAskOpen := True;
+    end;
   finally
     Owner.FLock.Release;
   end;
@@ -472,17 +550,17 @@ begin
     Question := 'PasClaw wants to ' + What + ' on this computer. Nothing of it is sent anywhere.'
   else
     Question := 'PasClaw wants to ' + What + ' on this computer.';
-  Owner.FAnswered.ResetEvent;
   Owner.FHost.ShowAsk(Question);
   Got := Owner.FAnswered.WaitFor(Cardinal(Owner.FAskTimeoutMs));
-  Owner.FHost.HideAsk;
   Owner.FLock.Acquire;
   try
+    Owner.FAskOpen := False;
     Kind := Owner.FAnswer;
     Stopped := (Run <> '') and (Owner.FStoppedRun = Run);
   finally
     Owner.FLock.Release;
   end;
+  Owner.FHost.HideAsk;
   { they answered with this mouse: the pointer is let come to rest }
   Asked := True;
   if Stopped then
@@ -530,6 +608,7 @@ begin
   FAnswered := TEvent.Create(nil, True, False, '');
   FAllowed := TStringList.Create;
   FAskTimeoutMs := 120000;
+  FStopGraceMs := StopConvGraceMs;
 end;
 
 destructor TComputerClient.Destroy;
@@ -615,6 +694,7 @@ begin
   FLock.Acquire;
   try
     FAnswer := Kind;
+    FAskOpen := False;
   finally
     FLock.Release;
   end;
@@ -628,10 +708,127 @@ begin
     FStoppedRun := FCurrentRun;
     if FStoppedRun = '' then FStoppedRun := #0'no run';
     FAnswer := caDeny;
+    FAskOpen := False;
   finally
     FLock.Release;
   end;
   FAnswered.SetEvent;
+end;
+
+function TComputerClient.StopIndex(const Conv: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FStops) do
+    if SameText(FStops[I].Conv, Conv) then Exit(I);
+  Result := -1;
+end;
+
+procedure TComputerClient.StopForget(Index: Integer);
+var
+  I: Integer;
+begin
+  for I := Index to High(FStops) - 1 do
+    FStops[I] := FStops[I + 1];
+  SetLength(FStops, Length(FStops) - 1);
+end;
+
+procedure TComputerClient.StopMark(const Conv: string);
+var
+  I, Oldest: Integer;
+  T: TDateTime;
+begin
+  T := Now;
+  { ended, and past the time a late request is given: nothing to refuse }
+  for I := High(FStops) downto 0 do
+    if (not FStops[I].Open) and
+       (MilliSecondsBetween(T, FStops[I].At) > FStopGraceMs) then
+      StopForget(I);
+  I := StopIndex(Conv);
+  if I < 0 then
+  begin
+    { full: the oldest goes, an ended one before one still open }
+    while Length(FStops) >= MaxStops do
+    begin
+      Oldest := -1;
+      for I := 0 to High(FStops) do
+        if not FStops[I].Open then
+          if (Oldest < 0) or (FStops[I].At < FStops[Oldest].At) then Oldest := I;
+      if Oldest < 0 then
+        for I := 0 to High(FStops) do
+          if (Oldest < 0) or (FStops[I].At < FStops[Oldest].At) then Oldest := I;
+      StopForget(Oldest);
+    end;
+    I := Length(FStops);
+    SetLength(FStops, I + 1);
+    FStops[I].Conv := Conv;
+  end;
+  FStops[I].Open := True;
+  FStops[I].At := T;
+end;
+
+function TComputerClient.StopConversation(const Conv: string): Boolean;
+var
+  Serving: Boolean;
+begin
+  Result := False;
+  if Conv = '' then Exit;
+  FLock.Acquire;
+  try
+    StopMark(Conv);
+    { the turn being served is on it: stopped now, and its question closed }
+    Serving := (FCurrentRun <> '') and SameText(FCurrentConv, Conv);
+    if Serving then
+    begin
+      FStoppedRun := FCurrentRun;
+      FAnswer := caDeny;
+      FAskOpen := False;
+    end;
+  finally
+    FLock.Release;
+  end;
+  if Serving then FAnswered.SetEvent;
+  Result := Serving;
+end;
+
+procedure TComputerClient.TurnOver(const Conv: string);
+var
+  I: Integer;
+begin
+  FLock.Acquire;
+  try
+    I := StopIndex(Conv);
+    if (I >= 0) and FStops[I].Open then
+    begin
+      FStops[I].Open := False;
+      FStops[I].At := Now;
+    end;
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TComputerClient.TurnBegun(const Conv: string);
+var
+  I: Integer;
+begin
+  FLock.Acquire;
+  try
+    I := StopIndex(Conv);
+    if I >= 0 then StopForget(I);
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TComputerClient.AskOpen: Boolean;
+begin
+  FLock.Acquire;
+  try
+    Result := FAskOpen;
+  finally
+    FLock.Release;
+  end;
 end;
 
 function TComputerClient.CurrentRun: string;
@@ -731,6 +928,7 @@ var
   V: TCUVerb;
   Asker: TClientAsker;
   Stopped: Boolean;
+  StopAt: Integer;
   B: TScreenBackend;
   Req: TCURequest;
 begin
@@ -750,6 +948,20 @@ begin
   if (Id = '') or (Client = '') or (Client <> ComputerId) then Exit;
   FLock.Acquire;
   try
+    (* StopConversation, for a turn whose request had not arrived: this
+       is that turn. It is stopped whole, like a turn stopped while it was
+       served. The stop holds while the host's stream for the turn is
+       open, and a little after it ended; past that it is forgotten. *)
+    StopAt := -1;
+    if (Run <> '') and (Conv <> '') then StopAt := StopIndex(Conv);
+    if StopAt >= 0 then
+    begin
+      if FStops[StopAt].Open or
+         (MilliSecondsBetween(Now, FStops[StopAt].At) <= FStopGraceMs) then
+        FStoppedRun := Run
+      else
+        StopForget(StopAt);
+    end;
     Stopped := (Run <> '') and (FStoppedRun = Run);
     FCurrentRun := Run;
     FCurrentConv := Conv;
