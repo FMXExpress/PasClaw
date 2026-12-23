@@ -2566,6 +2566,30 @@ begin
     Exit;
   end;
 
+  (* A subagent's saved conversation (the sessions/_subagent_<handle> files) is not
+     a chat, and no HTTP route treats it as one. It belongs to the chat
+     that started it and is reached through that chat's model tools
+     (spawn_send, session_read, spawn_list); HTTP has no notion of which
+     chat a caller is, so the id is refused outright rather than scoped:
+       - as the caller's session (X-PasClaw-Session), on every route: a
+         turn would append to the subagent's file, and compaction, steering
+         and checkpoints would run against it;
+       - in /v1/sessions/<id>...: read, export, replace, delete and pin.
+     404 for the path, as for a session that does not exist; 400 for the
+     header, as for any id that is not a session id. *)
+  if IsSubagentSessionId(ReqSessionId(ARequest)) then
+  begin
+    WriteJSON(AResponse, 400,
+      '{"error":"bad session id","message":"a subagent conversation is not a chat session"}');
+    Exit;
+  end;
+  if (Copy(Doc, 1, 13) = '/v1/sessions/') and
+     IsSubagentSessionId(Copy(Doc, 14, MaxInt)) then
+  begin
+    WriteJSON(AResponse, 404, '{"error":"no such session"}');
+    Exit;
+  end;
+
   { An app frame's own module, import or fetch (IsAppFrameRequest, above):
     a CORS request from an opaque origin, which the browser hands to the
     frame only when the answer names that origin. The route says the
@@ -5036,6 +5060,11 @@ begin
     finally
       Req.Free;
     end;
+  end;
+  if IsSubagentSessionId(Sess) then
+  begin
+    WriteJSON(AResp, 400, '{"error":"bad session id"}');
+    Exit;
   end;
   if Sess = '' then
   begin

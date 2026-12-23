@@ -2271,8 +2271,10 @@ end;
 
 function IsSubagentSessionId(const Id: string): Boolean;
 begin
+  { Whatever its case: on a file system that ignores case, "_SUBAGENT_x"
+    opens the same file. }
   Result := (Length(Id) > Length(SubagentSessionPrefix)) and
-            (Copy(Id, 1, Length(SubagentSessionPrefix)) = SubagentSessionPrefix);
+            SameText(Copy(Id, 1, Length(SubagentSessionPrefix)), SubagentSessionPrefix);
 end;
 
 function ListSessionsOfKind(IncludeBuckets, Subagents: Boolean): TSessionMetaArray;
