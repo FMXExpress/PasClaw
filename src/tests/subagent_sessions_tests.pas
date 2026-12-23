@@ -20,6 +20,8 @@ program subagent_sessions_tests;
       told): a running subagent stops at its next step, what is held is out
       of a same-id chat's reach from the first lookup, nothing is saved or
       delivered; the marker's lifetime;
+    - a run reads as finished (to the turn waiting on it, to spawn_wait)
+      only once its end is saved, shown with the save held open by a hook;
     - `persona`: the member's role leads the child's prompt, the report
       instruction is still last, a pinned mode still holds, a "fast" member
       takes config fast_model, an unknown member lists what there is.
@@ -1185,6 +1187,141 @@ begin
           'are out of reach at once, and stay unsaved');
 end;
 
+var
+  GEndMark: string = '';   { in the brief of the job to look at }
+  GEndSeenState: string = '';
+  GEndSeenFinished: Boolean = False;
+  GEndProbeHits: Integer = 0;
+  GEndRaise: Boolean = False;
+  GEndCoord: TBackgroundSpawnCoordinator = nil;
+  GEndSendArgs: string = '';   { a spawn_send to try from inside the save }
+  GEndSendRes: string = '';
+
+procedure EndProbe(const Stage: string);
+(* Inside the save of a run's end, with the record found and nothing
+   written yet: what does the job look like to an observer, and -- by
+   staying here a while -- does anyone who waits on it get away before the
+   save is done? *)
+var
+  Info: TBgJobInfo;
+  All: TBgJobInfoArray;
+  i: Integer;
+  Err: string;
+begin
+  if Stage <> 'end-checked' then Exit;
+  Inc(GEndProbeHits);
+  All := ListBackgroundJobs;
+  for i := 0 to High(All) do
+    if Pos(GEndMark, All[i].Prompt) > 0 then
+    begin
+      Info := All[i];
+      GEndSeenState := Info.State;
+      GEndSeenFinished := Info.FinishedAt <> 0;
+    end;
+  if (GEndSendArgs <> '') and (GEndCoord <> nil) then
+  begin
+    GEndSendRes := GEndCoord.HandleSend(GEndSendArgs, Err);
+    GEndSendRes := GEndSendRes + '|' + Err;
+  end;
+  Sleep(400);
+  if GEndRaise then raise Exception.Create('the disk is full, says the test');
+end;
+
+procedure TestEndIsSavedBeforeItShows;
+(* A run is not finished for anyone until its end is on disk: the turn
+   that waits on it, spawn_wait, and the delivery to its chat all come
+   after the save. The save is held open by a hook, so this does not
+   depend on who is quicker. *)
+var
+  R: TRig;
+  Res, H, H2: string;
+  C: TSubagentConv;
+  Msgs: TMessageArray;
+  Sys_: string;
+  Info: TBgJobInfo;
+begin
+  R := MakeRig;
+  MakeChat('chat-s1');
+  GSubagentStoreProbe := EndProbe;
+  try
+    { a turn that waits on its subagent }
+    GEndMark := 'SKERRY';
+    GEndSeenState := '';
+    GEndProbeHits := 0;
+    Res := Turn(R, 'chat-s1', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"chart the SKERRY"}');
+    H := HandleIn(Res);
+    Has(Res, 'ECHO[chart the SKERRY', 'the turn got the report');
+    Check(GEndProbeHits = 1, 'the save was held open once: ' + IntToStr(GEndProbeHits));
+    Eq(GEndSeenState, 'running', 'during the save the job still reads as running');
+    Check(not GEndSeenFinished, 'and as not ended');
+    Check(FindSubagentConv(H, C), 'the record is there when the turn returns');
+    Eq(SubagentLastRun(C).State, 'done', 'and already says how the run ended');
+    Check(SubagentLastRun(C).FinishedAt > 0, 'and when');
+    Check(LoadSubagentTranscript(H, Msgs, Sys_) and (Length(Msgs) = 2),
+          'and so is its transcript: ' + IntToStr(Length(Msgs)));
+
+    { a background run, and the chat that waits for it with spawn_wait }
+    GEntered.ResetEvent;
+    GRelease.ResetEvent;
+    GEndProbeHits := 0;
+    GEndMark := 'HOLM';
+    GEndSeenState := '';
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND chart the HOLM"}');
+    H2 := HandleIn(Res);
+    Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+    GRelease.SetEvent;
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_wait:{"handle":' + J(H2) + ',"timeout_sec":10}');
+    Has(Res, 'END-DONE', 'spawn_wait returns its report');
+    Check(GEndProbeHits = 1, 'after the save, which was held open');
+    Eq(GEndSeenState, 'running', 'and during which it read as running');
+    Check(FindSubagentConv(H2, C) and (SubagentLastRun(C).State = 'done'),
+          'so the record says done by then: ' + SubagentLastRun(C).State);
+    Check(LoadSubagentTranscript(H2, Msgs, Sys_), 'and the transcript is there');
+
+    (* a message sent while the end is being saved: the job still reads as
+       running, but no step is left to read a queued message, so it is
+       refused, not queued and lost *)
+    GEntered.ResetEvent;
+    GRelease.ResetEvent;
+    GEndMark := 'SOUND';
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND chart the SOUND"}');
+    H2 := HandleIn(Res);
+    Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+    R.Coord.SetKey('chat-s1');   { the hook's thread has no turn: speak as the chat }
+    GEndCoord := R.Coord;
+    GEndSendRes := '';
+    GEndSendArgs := '{"handle":' + J(H2) + ',"message":"one more thing"}';
+    GRelease.SetEvent;
+    Info := WaitEnded(R, H2);
+    GEndSendArgs := '';
+    GEndCoord := nil;
+    R.Coord.SetKey('');
+    Has(GEndSendRes, 'Nothing was sent', 'a message during the save is refused: ' + GEndSendRes);
+    HasNot(GEndSendRes, 'queued for subagent', 'not queued for a step that will never come');
+    Eq(Info.State, 'done', 'and the run ends as it did');
+
+    { a save that fails still lets the waiter go, with the report }
+    GEndRaise := True;
+    GEndMark := 'STACK';
+    Res := Turn(R, 'chat-s1', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"chart the STACK"}');
+    GEndRaise := False;
+    H := HandleIn(Res);
+    Has(Res, 'ECHO[chart the STACK', 'a save that fails does not keep the turn waiting');
+    Info := WaitEnded(R, H);
+    Eq(Info.State, 'done', 'and the job ends as it did');
+    Check(FindSubagentConv(H, C) and (SubagentLastRun(C).State = 'running'),
+          'though its record was never brought up to date');
+    DeleteSubagentConv(H);   { not left behind for the retention test }
+  finally
+    GEndRaise := False;
+    GSubagentStoreProbe := nil;
+  end;
+  WriteLn('  ok: a run reads as finished only once its end is saved (or the save has failed)');
+end;
+
 procedure TestRestoreKeepsGate;
 var
   R: TRig;
@@ -1511,6 +1648,7 @@ begin
   TestOwnerOnEveryLookup;
   TestDeletedChat;
   TestDeletedByAnotherProcess;
+  TestEndIsSavedBeforeItShows;
   TestRestoreKeepsGate;
   TestQueuedMessages;
   TestPersona;

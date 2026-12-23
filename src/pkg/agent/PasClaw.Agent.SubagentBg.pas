@@ -282,6 +282,10 @@ type
        is nothing more to look for. *)
     FRecordPath: string;
     FRecordGone: Boolean;
+    (* Its loop is over and its end is being saved: it still reads as
+       running, but no step is left to take a queued message. Under
+       FStateLock. *)
+    FEnding:     Boolean;
     (* Brought back from disk (RestoreJob): a job that never had a thread
        here. Its state is final; FAliases are the earlier handles of its
        conversation, which name it too; FRestoreNote says what did not
@@ -313,7 +317,7 @@ type
     { Record the run on disk: as it starts, and with its conversation as
       it ends. No-ops unless FPersist. }
     procedure PersistStart;
-    procedure PersistEnd;
+    procedure PersistEnd(EndState: TBgJobState; EndAt: TDateTime);
     (* The chat that owned it is gone: stop it if it runs, never save it,
        deliver its result to nobody, and answer no tool for it again. *)
     procedure LetGo(const Why: string);
@@ -1134,7 +1138,9 @@ begin
   end;
 end;
 
-procedure TBgJob.PersistEnd;
+procedure TBgJob.PersistEnd(EndState: TBgJobState; EndAt: TDateTime);
+(* Called while the job still reads as running (see Execute): EndState and
+   EndAt are what it is about to become, and what the record says. *)
 var
   Head: TSubagentConv;
   Run: TSubagentRun;
@@ -1146,6 +1152,8 @@ begin
   try
     Head := ConvHeadOf(Self);
     Run  := RunRecordOf(Self);
+    Run.State := StateLabel(EndState);
+    Run.FinishedAt := DateTimeToUnix(EndAt, False);
     Msgs := Copy(FMessages, 0, Length(FMessages));
     NewMsgs := Copy(FRunLog, 0, Length(FRunLog));
     FRunLog := nil;
@@ -1430,6 +1438,8 @@ var
   Loop: TToolLoopResult;
   Ok, T: Boolean;
   i: Integer;
+  EndState: TBgJobState;
+  EndAt: TDateTime;
 begin
   if FKind = bjkShell then
   begin
@@ -1505,9 +1515,21 @@ begin
     end;
   end;
 
+  (* The end, in three steps, so that nobody sees a finished run whose end
+     is not on disk yet -- a turn waiting on it, spawn_wait, the delivery
+     to its chat, a follow-up, or a process about to exit:
+
+       1. under the job's lock, everything the run leaves behind is put in
+          place, but the job still reads as running (FState, FFinishedAt);
+       2. with no lock held, its end is saved -- or not: its chat deleted,
+          no record, a write that failed. PersistEnd returns either way;
+       3. under the lock again, it becomes done / failed and ended.
+
+     A job told to stop already reads cancelled (FState), and "ended" for
+     it is FFinishedAt, which is step 3's too. *)
+  EndAt := Now;
   FStateLock.Enter;
   try
-    FFinishedAt := Now;
     { The loop's own final history -- real call ids, compaction applied --
       over the live copy, whenever it has one: also for a cancelled or
       failed job, whose transcript shows how far it got. }
@@ -1547,6 +1569,7 @@ begin
     (* Messages its parent queued that no step took: the run ended first.
        Said with the result -- ahead of it, where a truncated preview still
        shows it -- so the sender knows to send again. *)
+    FEnding := True;   { from here a message is refused, not queued }
     FUndelivered := '';
     for i := 0 to High(FNotes) do
       FUndelivered := FUndelivered + sLineBreak + '- ' + FNotes[i];
@@ -1557,10 +1580,10 @@ begin
         'it:' + FUndelivered + sLineBreak + 'spawn_send it again to have the ' +
         'subagent act on it.';
     if FState = bjCancelled then
-      { Keep the cancelled marker; result discarded by policy. }
+      EndState := bjCancelled   { result discarded by policy }
     else if Ok then
     begin
-      FState      := bjDone;
+      EndState    := bjDone;
       FReport     := LoopResultText(Loop);   { never a bare '' for a done job }
       FResultText := FReport;
       if FUndelivered <> '' then
@@ -1568,18 +1591,30 @@ begin
     end
     else
     begin
-      FState := bjFailed;
+      EndState := bjFailed;
       if FErrMsg = '' then FErrMsg := 'subagent loop failed';
       if FUndelivered <> '' then
         FErrMsg := FErrMsg + sLineBreak + FUndelivered;
     end;
+  finally
+    FStateLock.Leave;
+  end;
+  try
+    PersistEnd(EndState, EndAt);
+  except
+    { it catches its own; whatever happens the job must still end }
+  end;
+  FStateLock.Enter;
+  try
+    { Told to stop while its end was being saved: it stays cancelled. }
+    if FState <> bjCancelled then FState := EndState;
+    FFinishedAt := EndAt;
     { Abandoned by a torn-down coordinator: nobody will ever Free
       us, so self-free on the way out. }
     if FAbandoned then FreeOnTerminate := True;
   finally
     FStateLock.Leave;
   end;
-  PersistEnd;
   NotifyDone;
 end;
 
@@ -3463,7 +3498,8 @@ begin
          from such a turn is forced into plan mode, and a running job's
          mode cannot be lowered, so the message is not sent. And not to a
          job already told to stop. *)
-      if Busy and How.QueueIfRunning and (Old.FState = bjRunning) then
+      if Busy and How.QueueIfRunning and (Old.FState = bjRunning) and
+         not Old.FEnding then
       begin
         if How.ForcePlan and (Old.FMode <> pmPlan) then
         begin
@@ -3733,8 +3769,9 @@ begin
       end;
     bmoRunning:
       begin
-        ErrMsg := 'spawn_send: that subagent was told to stop and is still ' +
-                  'finishing its last step (' + Msg + '). Nothing was sent. ' +
+        ErrMsg := 'spawn_send: that subagent is ending -- it was told to stop ' +
+                  'and is finishing its last step, or its run is over and ' +
+                  'is being saved (' + Msg + '). Nothing was sent. ' +
                   'spawn_wait for it, then send again.';
         Exit;
       end;
