@@ -1276,6 +1276,7 @@ var
   S: TSplitPlan;
   D: TDetailsPlan;
   N: TSessionsPlan;
+  SS: TSessionsState;
   B: TChatBarFit;
   R, Saved: TWinRect;
   One: array[0..0] of TWinRect;
@@ -1445,12 +1446,76 @@ begin
   CheckEq(Shows(B), '1100000 icons', 'then Files');
   B := ChatBarFit(10, 8, FULL, ICON);
   CheckEq(Shows(B), '1100000 icons', 'Parameters and Context stay whatever the width');
-  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', False), 'Context 90k ' + #$C2#$B7 + ' 113%',
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', False, True), 'Context 90k ' + #$C2#$B7 + ' 113%',
     'Context in full');
-  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', True), '113%', 'its share alone');
-  CheckEq(ContextButtonText('', False), 'Context', 'nothing counted yet');
-  CheckEq(ContextButtonText('', True), '', 'and the sign alone');
-  CheckEq(ContextButtonText('12k', True), '12k', 'one word: that word');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', True, True), '113%', 'its share alone');
+  CheckEq(ContextButtonText('', False, True), 'Context', 'nothing counted yet');
+  CheckEq(ContextButtonText('', True, True), '', 'and the sign alone');
+  CheckEq(ContextButtonText('12k', True, True), '12k', 'one word: that word');
+
+  { a button with no sign to show never gives up its words: icons off in
+    the ini, or a style without the face }
+  Check(IconFaceShown(True, True), 'icons on and the style has the face: a sign');
+  Check(not IconFaceShown(False, True), '[ui] icon_buttons=false: no sign');
+  Check(not IconFaceShown(True, False), 'the style lacks the face: no sign');
+  Check(not IconFaceShown(False, False), 'neither: no sign');
+  CheckEq(ParamsButtonText(False, True), 'Params', 'Parameters in words');
+  CheckEq(ParamsButtonText(True, True), '', 'its sign alone');
+  CheckEq(ParamsButtonText(True, False), 'Params', 'no sign to show: the word stays');
+  CheckEq(ParamsButtonText(False, False), 'Params', 'in words, sign or none');
+  CheckEq(ContextButtonText('', True, False), 'Ctx', 'no sign, nothing counted: a short word, not a blank');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', True, False), 'Ctx 113%',
+    'no sign: a short word before the share');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', False, False),
+    'Context 90k ' + #$C2#$B7 + ' 113%', 'in full it is the same with no sign');
+  Check(ChatBarShortW(0, True, 40, 42, 24) = 40, 'a sign alone: the least width');
+  Check(ChatBarShortW(30, True, 40, 42, 24) = 72, 'a sign and words: the words and the sign''s room');
+  Check(ChatBarShortW(44, False, 40, 42, 24) = 68, 'words alone: the words and their padding');
+  Check(ChatBarShortW(4, False, 40, 42, 24) = 40, 'never under the least width');
+  Check(ChatBarShortW(15, False, 40, 42, 24) = 40, 'one px under it: the least width');
+  Check(ChatBarShortW(-5, True, 40, 42, 24) = 40, 'nothing measured: the least width');
+  Check(ChatBarShortW(1, True, 40, 42, 24) = 43, 'one px of words already takes the sign''s room');
+
+  { the sessions column: what is saved and what is on screen }
+  SS := SessionsStart(True);
+  Check(SS.Pref and SS.Shown, 'starts as it was chosen');
+  Check(not SessionsStart(False).Shown and not SessionsStart(False).Pref, 'or hidden, as chosen');
+  { compact: Parameters opens, the drawer closes for it; the choice stays }
+  SS := SessionsSet(SessionsStart(True), False, False, True);
+  Check(SS.Pref and not SS.Shown, 'closed for another pane: not the person''s choice');
+  SS := SessionsResized(SS, True, False);
+  Check(SS.Pref and SS.Shown, 'widened: the column is back');
+  { started compact, drawer closed by a pick, then widened }
+  SS := SessionsResized(SessionsSet(SessionsStart(True), False, False, True), True, False);
+  Check(SS.Shown, 'restart in a compact window, then widen: back too');
+  { an explicit toggle in a compact window is for now }
+  SS := SessionsSet(SessionsStart(True), False, True, True);
+  Check(SS.Pref and not SS.Shown, 'toggled shut in compact: the wide choice stays');
+  SS := SessionsSet(SessionsStart(False), True, True, True);
+  Check(SS.Shown and not SS.Pref, 'toggled open in compact: shown, the wide choice stays');
+  SS := SessionsResized(SS, True, False);
+  Check(not SS.Shown, 'and widening goes back to the choice: hidden');
+  { an explicit toggle in a wide window is the choice }
+  SS := SessionsSet(SessionsStart(True), False, True, False);
+  Check(not SS.Pref and not SS.Shown, 'hidden in a wide window: the choice, saved');
+  Check(not SessionsStart(SS.Pref).Shown, 'and it survives a restart');
+  SS := SessionsSet(SS, True, True, False);
+  Check(SS.Pref and SS.Shown, 'shown again in a wide window: the choice');
+  { shown for the moment in a wide window (the search shortcut) }
+  SS := SessionsSet(SessionsStart(False), True, False, False);
+  Check(SS.Shown and not SS.Pref, 'opened for the search: shown, not the choice');
+  { narrowing, and resizes that do not leave compact, change nothing }
+  SS := SessionsResized(SessionsStart(True), False, True);
+  Check(SS.Shown, 'narrowing keeps the column, as a drawer');
+  SS := SessionsResized(SessionsSet(SessionsStart(True), False, False, True), True, True);
+  Check(not SS.Shown, 'still compact: the drawer stays shut');
+  SS := SessionsResized(SessionsSet(SessionsStart(False), True, False, False), False, False);
+  Check(SS.Shown, 'still wide: what is shown stays');
+  { the column's saved width }
+  Check(SessionsSaveW(400, 306, 306) = 400, 'cut down by a narrow window: the chosen width is saved');
+  Check(SessionsSaveW(400, 306, 280) = 280, 'the splitter moved: that width');
+  Check(SessionsSaveW(400, 306, 0) = 400, 'the column not on screen: the chosen width');
+  Check(SessionsSaveW(280, 280, 280) = 280, 'nothing changed');
 
   { where the window opens }
   One[0] := Rect(0, 0, 1920, 1040);

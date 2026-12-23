@@ -980,9 +980,49 @@ type
 (* Full: each part's width with its words; Icon: with its sign alone (the
    summary has none: 0). A part that is not there at all has both 0. *)
 function ChatBarFit(Avail, Gap: Integer; const Full, Icon: TChatBarWidths): TChatBarFit;
+(* Whether a button can show its sign at all: icons are on ([ui]
+   icon_buttons) and the style in use has the face. Where it cannot, a
+   button that gives up its words for its sign would be blank, so the two
+   captions below keep a short word instead. *)
+function IconFaceShown(IconsOn, LookupExists: Boolean): Boolean;
 (* Context's caption: "Context 90k (45%)" in full, the glance's last word
-   ("45%") with the sign alone. *)
-function ContextButtonText(const Glance: string; Icons: Boolean): string;
+   ("45%") with the sign alone; with no sign to show (HasIcon false),
+   "Ctx 45%", or "Ctx" before anything is counted. *)
+function ContextButtonText(const Glance: string; Icons, HasIcon: Boolean): string;
+(* Parameters' caption: the word, or nothing beside its sign; with no sign
+   to show, the word stays. *)
+function ParamsButtonText(Icons, HasIcon: Boolean): string;
+(* The width of one of the two in its short form: the sign alone (MinW), the
+   sign and TextW of words (IconRoom for the sign and the padding), or with
+   no sign the words and TextPad. *)
+function ChatBarShortW(TextW: Integer; HasIcon: Boolean;
+  MinW, IconRoom, TextPad: Integer): Integer;
+
+type
+  (* The sessions column, as two things: Pref is the person's choice for a
+     window with room for a column, and the only one saved ([sidebar]
+     visible); Shown is what is on screen now. In a compact window the
+     column is a drawer over the chat, which opens and closes for the
+     moment: neither a toggle there nor a closing for another pane (Details
+     opening, a chat picked) changes Pref. *)
+  TSessionsState = record
+    Pref: Boolean;
+    Shown: Boolean;
+  end;
+
+function SessionsStart(Pref: Boolean): TSessionsState;
+(* Shown becomes Value. Explicit: the person asked (the toggle, Ctrl+B);
+   outside a compact window that is also their choice from now on. *)
+function SessionsSet(const S: TSessionsState; Value, Explicit,
+  Compact: Boolean): TSessionsState;
+(* The window changed class: out of compact the column is as chosen again,
+   whatever the drawer was doing. *)
+function SessionsResized(const S: TSessionsState; WasCompact,
+  Compact: Boolean): TSessionsState;
+(* The column's width to save: the person's (Want) unless they have moved
+   the splitter since the layout set it (Actual is not Applied), never the
+   width a narrow window cut it down to. *)
+function SessionsSaveW(Want, Applied, Actual: Integer): Integer;
 
 type
   TWinRect = record
@@ -4345,7 +4385,12 @@ begin
   end;
 end;
 
-function ContextButtonText(const Glance: string; Icons: Boolean): string;
+function IconFaceShown(IconsOn, LookupExists: Boolean): Boolean;
+begin
+  Result := IconsOn and LookupExists;
+end;
+
+function ContextButtonText(const Glance: string; Icons, HasIcon: Boolean): string;
 var
   G: string;
   I: Integer;
@@ -4362,6 +4407,65 @@ begin
   while (I > 0) and (G[I] <> ' ') do
     Dec(I);
   Result := Copy(G, I + 1, MaxInt);
+  if not HasIcon then
+  begin
+    if Result = '' then
+      Result := 'Ctx'
+    else
+      Result := 'Ctx ' + Result;
+  end;
+end;
+
+function ParamsButtonText(Icons, HasIcon: Boolean): string;
+begin
+  if Icons and HasIcon then
+    Result := ''
+  else
+    Result := 'Params';
+end;
+
+function ChatBarShortW(TextW: Integer; HasIcon: Boolean;
+  MinW, IconRoom, TextPad: Integer): Integer;
+begin
+  if not HasIcon then
+    Result := TextW + TextPad
+  else if TextW <= 0 then
+    Result := MinW
+  else
+    Result := TextW + IconRoom;
+  if Result < MinW then
+    Result := MinW;
+end;
+
+function SessionsStart(Pref: Boolean): TSessionsState;
+begin
+  Result.Pref := Pref;
+  Result.Shown := Pref;
+end;
+
+function SessionsSet(const S: TSessionsState; Value, Explicit,
+  Compact: Boolean): TSessionsState;
+begin
+  Result := S;
+  Result.Shown := Value;
+  if Explicit and not Compact then
+    Result.Pref := Value;
+end;
+
+function SessionsResized(const S: TSessionsState; WasCompact,
+  Compact: Boolean): TSessionsState;
+begin
+  Result := S;
+  if WasCompact and not Compact then
+    Result.Shown := S.Pref;
+end;
+
+function SessionsSaveW(Want, Applied, Actual: Integer): Integer;
+begin
+  if (Actual > 0) and (Actual <> Applied) then
+    Result := Actual
+  else
+    Result := Want;
 end;
 
 function PlaceWindow(const Saved: TWinRect; const Areas: array of TWinRect;

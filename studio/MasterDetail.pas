@@ -813,7 +813,10 @@ type
     FSessionDrawerWidth: Single;
     FSessionSplitter: TSplitter;
     FSidebar: TLayout;
-    FSidebarVisible: Boolean;
+    FSidebarVisible: Boolean;   { on screen now (TSessionsState.Shown) }
+    FSidebarPref: Boolean;      { the choice, saved as [sidebar] visible }
+    FSidebarCompact: Boolean;   { the last layout had it as a drawer }
+    FSessionDrawerWant: Single; { the chosen width, saved; ...Width is it cut to the window }
     FStatusLabel: TLabel;
     FStatsAutoRefreshCheck: TCheckBox;
     FStatsLeftPane: TLayout;
@@ -1848,6 +1851,7 @@ type
     procedure TokenClearClick(Sender: TObject);
     procedure TokenToggleClick(Sender: TObject);
     procedure SetSidebarVisible(Value: Boolean; Persist: Boolean);
+    function SessionWidthToKeep: Single;
     function SessionsShown: Boolean;
     procedure ShowSessionToggle;
     procedure ToggleSessionsClick(Sender: TObject);
@@ -3557,10 +3561,12 @@ begin
     display for every control on it }
   ShowHint := True;
   FSidebarVisible := True;
+  FSidebarPref := True;
   FSideNavOpen := True;
   FSideNavFits := True;
   FSideCronCount := -1;
   FSessionDrawerWidth := 280;
+  FSessionDrawerWant := 280;
   FChatParamsVisible := False;
   FChatToolsExpanded := False;
   FIconButtons := True;
@@ -5777,6 +5783,8 @@ var
   Avail: Single;
   Fit: TChatBarFit;
   Full: TChatBarWidths;
+  HasC: Boolean;
+  HasP: Boolean;
   Icon: TChatBarWidths;
   P: TChatBarPart;
   Reorder: Boolean;
@@ -5813,12 +5821,20 @@ begin
     Full[P] := 0;
     Icon[P] := 0;
   end;
+  (* the two that stay, in their short form: the sign alone where there is
+     one to show; with icons off or a style without the face, a short word
+     (never a blank button), and its width is what the rule counts *)
+  HasP := IconFaceShown(FIconButtons, StyleLookupExists('slidersiconbutton'));
+  HasC := IconFaceShown(FIconButtons, StyleLookupExists('contexticonbutton'));
   Full[cbParams] := 82;
-  Icon[cbParams] := ICON_BTN_W + 6;
+  Icon[cbParams] := ChatBarShortW(Ceil(MeasuredWidth(
+    ParamsButtonText(True, HasP), 12.5)), HasP, ICON_BTN_W + 6,
+    ICON_LABEL_ROOM, 24);
   Full[cbContext] := Max(92, Ceil(MeasuredWidth(
-    ContextButtonText(FContextGlance, False), 12.5)) + ICON_LABEL_ROOM);
-  Icon[cbContext] := Max(ICON_BTN_W + 6, Ceil(MeasuredWidth(
-    ContextButtonText(FContextGlance, True), 12.5)) + ICON_LABEL_ROOM);
+    ContextButtonText(FContextGlance, False, HasC), 12.5)) + ICON_LABEL_ROOM);
+  Icon[cbContext] := ChatBarShortW(Ceil(MeasuredWidth(
+    ContextButtonText(FContextGlance, True, HasC), 12.5)), HasC,
+    ICON_BTN_W + 6, ICON_LABEL_ROOM, 24);
   Full[cbFiles] := WOf(FChatFilesButton);
   Icon[cbFiles] := Full[cbFiles];
   Full[cbUndoRedo] := WOf(FUndoButton) + GAP_S + WOf(FRedoButton);
@@ -6514,6 +6530,7 @@ var
   ChatW: Single;
   Compact: Boolean;
   Narrow: Boolean;
+  SS: TSessionsState;
   ToolbarCompact: Boolean;
   W: Single;
 begin
@@ -6585,8 +6602,15 @@ begin
 
   if FSessionDrawer <> nil then
   begin
+    (* out of a compact window the column is as the person chose it again,
+       whatever the drawer was doing meanwhile (SessionsResized) *)
+    SS.Pref := FSidebarPref;
+    SS.Shown := FSidebarVisible;
+    SS := SessionsResized(SS, FSidebarCompact, Compact);
+    FSidebarVisible := SS.Shown;
+    FSidebarCompact := Compact;
     FSessionDrawerWidth := SessionsPlan(ClientWidth,
-      Round(FSessionDrawerWidth)).Width;
+      Round(FSessionDrawerWant)).Width;
     FSessionDrawer.Width := FSessionDrawerWidth;
     FSessionDrawer.Height := FBodyLayout.Height;
     FSessionDrawer.TargetControl := FContentLayout;
@@ -6916,10 +6940,27 @@ begin
   if FSessionDrawer = nil then
     Exit;
 
+  { the person's width: kept as chosen, shown cut to what the window allows }
+  FSessionDrawerWant := FSessionDrawer.Width;
   FSessionDrawerWidth := SessionsPlan(ClientWidth,
     Round(FSessionDrawer.Width)).Width;
   if Abs(FSessionDrawer.Width - FSessionDrawerWidth) > 0.5 then
     FSessionDrawer.Width := FSessionDrawerWidth;
+end;
+
+function TMasterDetailForm.SessionWidthToKeep: Single;
+(* The sessions column's chosen width (SessionsSaveW): the splitter's, when
+   it has moved the docked column since the layout sized it; never the
+   width a narrow window cut the column down to. *)
+var
+  Actual: Integer;
+begin
+  Actual := 0;
+  if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Panel) and
+    FSessionDrawer.Visible and (FSessionDrawer.Align = TAlignLayout.Left) then
+    Actual := Round(FSessionDrawer.Width);
+  Result := SessionsSaveW(Round(FSessionDrawerWant), Round(FSessionDrawerWidth),
+    Actual);
 end;
 
 procedure TMasterDetailForm.SetSidebarVisible(Value: Boolean; Persist: Boolean);
@@ -6935,11 +6976,21 @@ procedure TMasterDetailForm.SetSidebarVisible(Value: Boolean; Persist: Boolean);
 
   The refresh is deferred because at call time FChatScroll.Width is still the
   PRE-transition value; FMX applies the new alignment later in the frame. }
+var
+  SS: TSessionsState;
 begin
   { the keyboard does not go away with the column: to the composer }
   if (not Value) and FocusInside(FSessionDrawer) then
     FocusComposer;
-  FSidebarVisible := Value;
+  (* Persist says the person asked (the toggle, Ctrl+B). In a window with
+     room for a column that is their choice from now on; over a compact
+     chat the drawer opens or closes for the moment and the choice stays,
+     as it does when the drawer closes for another pane (SessionsSet). *)
+  SS.Pref := FSidebarPref;
+  SS.Shown := FSidebarVisible;
+  SS := SessionsSet(SS, Value, Persist, SessionsPlan(ClientWidth, 0).Drawer);
+  FSidebarPref := SS.Pref;
+  FSidebarVisible := SS.Shown;
   if FSessionDrawer <> nil then
   begin
     if SessionsShown then
@@ -8864,6 +8915,7 @@ begin
   if (FChatContextVisible or FChatParamsVisible) and SessionsShown and
     SessionsPlan(ClientWidth, 0).Drawer then
   begin
+    { on screen only: FSidebarPref, which is what is saved, stays }
     FSidebarVisible := False;
     if FSessionDrawer <> nil then
       FSessionDrawer.HideMaster;
@@ -23589,7 +23641,8 @@ begin
     'This chat''s system prompt and sampling, in Details');
   FParamsToggleButton.ShowHint := True;
   SetIconLabel(FParamsToggleButton, 'slidersiconbutton',
-    IfThen(FChatBarIcons, '', 'Params'));
+    ParamsButtonText(FChatBarIcons, IconFaceShown(FIconButtons,
+    StyleLookupExists('slidersiconbutton'))));
 end;
 
 procedure TMasterDetailForm.ParamsToggleClick(Sender: TObject);
@@ -23612,7 +23665,8 @@ begin
     Exit;
   { the glance, as the web's button; open or shut shows in Details itself,
     so no disclosure arrow }
-  Caption := ContextButtonText(FContextGlance, FChatBarIcons);
+  Caption := ContextButtonText(FContextGlance, FChatBarIcons,
+    IconFaceShown(FIconButtons, StyleLookupExists('contexticonbutton')));
   { the web's context glyph before the count }
   FContextToggleButton.TagString := 'noicon';
   FContextToggleButton.ShowHint := True;
@@ -27392,10 +27446,12 @@ begin
     FMaxTokensEdit.Text := Ini.ReadString('chat', 'max_tokens', '');
     FSystemMemo.Lines.Text := Ini.ReadString('chat', 'system', '');
     FChatParamsVisible := False;
-    FSidebarVisible := Ini.ReadBool('sidebar', 'visible', FSidebarVisible);
+    FSidebarPref := Ini.ReadBool('sidebar', 'visible', FSidebarPref);
+    FSidebarVisible := SessionsStart(FSidebarPref).Shown;
     FSideNavOpen := Ini.ReadBool('sidebar', 'shortcuts', True);
-    FSessionDrawerWidth := Ini.ReadInteger('sidebar', 'width',
-      Round(FSessionDrawerWidth));
+    FSessionDrawerWant := Ini.ReadInteger('sidebar', 'width',
+      Round(FSessionDrawerWant));
+    FSessionDrawerWidth := FSessionDrawerWant;
     PlaceWindowFromIni(Ini);
     if Ini.ReadBool('window', 'maximized', False) then
       WindowState := TWindowState.wsMaximized;
@@ -27470,11 +27526,12 @@ begin
     Ini.WriteString('chat', 'max_tokens', Trim(FMaxTokensEdit.Text));
     Ini.WriteString('chat', 'system', FSystemMemo.Lines.Text);
     Ini.WriteBool('chat', 'params_visible', False);
-    Ini.WriteBool('sidebar', 'visible', FSidebarVisible);
-    if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Panel) and
-      FSessionDrawer.Visible and (FSessionDrawer.Width > 0) then
-      FSessionDrawerWidth := FSessionDrawer.Width;
-    Ini.WriteInteger('sidebar', 'width', Round(FSessionDrawerWidth));
+    (* the person's choices, not what a narrow window made of them: a
+       drawer closed for another pane is not "hidden", and a column cut
+       down to fit is not the width they set *)
+    Ini.WriteBool('sidebar', 'visible', FSidebarPref);
+    FSessionDrawerWant := SessionWidthToKeep;
+    Ini.WriteInteger('sidebar', 'width', Round(FSessionDrawerWant));
     { the size it was left at; a maximized window keeps the size it had
       before, for when it is restored }
     Ini.WriteBool('window', 'maximized', WindowState = TWindowState.wsMaximized);

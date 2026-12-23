@@ -434,6 +434,10 @@ Other rules, each from the room the part itself has rather than the class:
   As the chat column narrows the parameters' summary goes, then every
   button shows its sign alone, then Tools, Jobs, Undo and Redo, and Files
   go, in that order. The composer's own bar keeps Send (`VoiceBarFit`).
+  A button gives up its words only for a sign it can show: with `[ui]
+  icon_buttons=false`, or a style without the face (`IconFaceShown`), the
+  two keep short words instead, "Params" and "Ctx 45%", and the rule counts
+  those widths (`ChatBarShortW`).
 - **List beside detail** (`SplitPlan`; Files, MCP, Memory, KB, Vault,
   config.json, Stats, Checkpoints, Skills, Relay, Cron, Background, Teams):
   side by side while the detail keeps its minimum (240 to 440 px by page),
@@ -462,8 +466,19 @@ height, left, top`) and restored on the screen they were left on, moved
 and cut down to that screen's work area (`PlaceWindow`): a monitor that is
 gone, or a smaller one, never leaves the window out of reach. An ini from
 before the position was kept has a size alone and opens centred. The
-sessions column's width, and whether it, Details and the parameters are
-open, were already kept.
+sessions column's width and whether it is open were already kept.
+
+What is saved is the person's choice, not what a narrow window made of it
+(`TSessionsState`, `SessionsSet`, `SessionsResized`). `[sidebar] visible`
+changes only when the sessions toggle or Ctrl+B is used in a window with
+room for a column. In a compact window the column is a drawer over the
+chat: the toggle opens or closes it for the moment, and so do Details
+opening over it and a chat being picked from it; none of those is saved,
+and widening the window brings the column back as it was chosen.
+`[sidebar] width` is the width the splitter was left at, never the width a
+narrower window cut the column down to (`SessionsSaveW`). Details and the
+parameters always start closed, and Settings' choice box follows the
+window, so neither has anything to save.
 
 Keyboard: **Ctrl+B** shows or hides the sessions column (or drawer),
 **Ctrl+Shift+D** the chat's Details. A pane that closes with the keyboard
