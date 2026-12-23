@@ -1277,6 +1277,7 @@ const
   ICON: TChatBarWidths = (34, 70, 34, 76, 34, 34, 0);
 var
   S: TSplitPlan;
+  C: TNavCaret;
   D: TDetailsPlan;
   N: TSessionsPlan;
   SS: TSessionsState;
@@ -1478,6 +1479,35 @@ begin
   Check(ChatBarShortW(15, False, 40, 42, 24) = 40, 'one px under it: the least width');
   Check(ChatBarShortW(-5, True, 40, 42, 24) = 40, 'nothing measured: the least width');
   Check(ChatBarShortW(1, True, 40, 42, 24) = 43, 'one px of words already takes the sign''s room');
+
+  { a captioned button is never narrower than its words }
+  Check(ButtonFitW(44, 79, 12) = 91, '"Connected" in a narrow window: its words, not the 44 that cut it to "Con"');
+  Check(ButtonFitW(78, 79, 12) = 91, 'a compact window''s 78 is short of it too');
+  Check(ButtonFitW(92, 79, 12) = 92, 'a place wide enough is kept');
+  Check(ButtonFitW(92, 80, 12) = 92, 'to the last px');
+  Check(ButtonFitW(92, 81, 12) = 93, 'and one px over grows it');
+  Check(ButtonFitW(34, 0, 12) = 34, 'a sign alone has no words to fit: the padding is not added');
+  Check(ButtonFitW(34, -3, 12) = 34, 'nothing measured: the place''s width');
+  Check(ButtonFitW(8, 0, 12) = 8, 'even a place narrower than the padding: no words, nothing to fit');
+  Check(ButtonFitW(58, 30, 42) = 72, 'a sign and words: the sign''s room is the padding');
+
+  { the floating Details column stops above the composer }
+  Check(DetailsFloatH(572, 140) = 432, 'floating: the tab less the composer, so Send is never under it');
+  Check(DetailsFloatH(572, 0) = 572, 'nothing below: the whole tab');
+  Check(DetailsFloatH(352, 112) = 240, 'a short window: what the composer leaves');
+  Check(DetailsFloatH(100, 140) = 0, 'a composer taller than the tab: nothing, never negative');
+  Check(DetailsFloatH(572, -8) = 572, 'no composer measured: the whole tab');
+  Check(DetailsFloatH(-1, 140) = 0, 'no tab measured: nothing');
+
+  { More's caret: from the tab's size alone }
+  C := NavCaretPlace(84, 47, 8, 4, 8);
+  Check((Abs(C.Left - 68) < 0.01) and (Abs(C.Top - 21.5) < 0.01), 'the caret: 8 in from the right, centred on the height');
+  C := NavCaretPlace(84, 22, 8, 4, 8);
+  Check(Abs(C.Top - 9) < 0.01, 'a tab not yet at the header''s height: centred on the height it has');
+  C := NavCaretPlace(120, 47, 8, 4, 8);
+  Check((Abs(C.Left - 104) < 0.01) and (Abs(C.Top - 21.5) < 0.01), 'a wider tab (a page''s name): the same inset, the same height');
+  C := NavCaretPlace(10, 2, 8, 4, 8);
+  Check((C.Left = 0) and (C.Top = 0), 'a tab smaller than the caret: at its corner, never outside');
 
   { the sessions column: what is saved and what is on screen }
   SS := SessionsStart(True);

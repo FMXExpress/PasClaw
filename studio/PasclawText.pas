@@ -896,9 +896,12 @@ function StudioWindowSide(Avail, Floor, Ceiling: Integer): Integer;
 (* ---- Window sizes: what the layout does at each size (logical units, so
    the same at every display scale). The widths are the client area's.
    Wide: sessions, chat and Details side by side. Medium: Details floats
-   over the chat once the chat cannot keep its measure beside it. Compact:
-   the sessions column is a drawer over the chat, and list-and-detail pages
-   stack. Narrow: one pane at a time, signs for words. *)
+   over the chat once the chat cannot keep its measure beside it, down to
+   the composer and no further (DetailsFloatH). Compact: the sessions
+   column is a drawer over the chat, and list-and-detail pages stack.
+   Narrow: one pane at a time, signs for words. At every size a button
+   that shows words is as wide as they are (ButtonFitW): what gives way
+   is its neighbours, never its caption. *)
 const
   { below these the window does not go, and nothing more is promised }
   WIN_MIN_W = 480;
@@ -997,6 +1000,31 @@ function ParamsButtonText(Icons, HasIcon: Boolean): string;
    no sign the words and TextPad. *)
 function ChatBarShortW(TextW: Integer; HasIcon: Boolean;
   MinW, IconRoom, TextPad: Integer): Integer;
+(* A button that shows words is never narrower than they are. WantW is the
+   width its place in the layout gives it at this window size; TextW the
+   words' measure, Pad the room the face takes beside them (its padding,
+   and its sign's where it has one). The wider of the two, so a size
+   class that gives a button less than its caption needs ("Connected" in
+   44 px) grows it and its neighbours give way; a button with no words
+   (its sign alone, TextW 0) keeps WantW. *)
+function ButtonFitW(WantW, TextW, Pad: Integer): Integer;
+(* The floating Details column stops above the composer: of the HostH its
+   host (the Chat tab) has, it leaves BelowH -- the composer, and anything
+   under it -- so Send and Stop are never under it. Docked, the column is
+   beside the composer and is as tall as the tab. Never negative; all of
+   HostH when nothing is below (not laid out yet). *)
+function DetailsFloatH(HostH, BelowH: Integer): Integer;
+
+type
+  TNavCaret = record
+    Left, Top: Single;
+  end;
+
+(* The More tab's caret: CaretW by CaretH, Inset from the tab's right edge
+   to the caret's, centred on the tab's height. From the tab's own size and
+   nothing else, so it is in the same place idle, under the pointer and
+   pressed, whenever it was last placed. *)
+function NavCaretPlace(TabW, TabH, CaretW, CaretH, Inset: Single): TNavCaret;
 
 type
   (* The sessions column, as two things: Pref is the person's choice for a
@@ -4519,6 +4547,34 @@ begin
     Result := TextW + IconRoom;
   if Result < MinW then
     Result := MinW;
+end;
+
+function ButtonFitW(WantW, TextW, Pad: Integer): Integer;
+begin
+  Result := WantW;
+  if (TextW > 0) and (TextW + Pad > Result) then
+    Result := TextW + Pad;
+end;
+
+function DetailsFloatH(HostH, BelowH: Integer): Integer;
+begin
+  if HostH < 0 then
+    HostH := 0;
+  if BelowH < 0 then
+    BelowH := 0;
+  Result := HostH - BelowH;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function NavCaretPlace(TabW, TabH, CaretW, CaretH, Inset: Single): TNavCaret;
+begin
+  Result.Left := TabW - Inset - CaretW;
+  if Result.Left < 0 then
+    Result.Left := 0;
+  Result.Top := (TabH - CaretH) / 2;
+  if Result.Top < 0 then
+    Result.Top := 0;
 end;
 
 function SessionsStart(Pref: Boolean): TSessionsState;
