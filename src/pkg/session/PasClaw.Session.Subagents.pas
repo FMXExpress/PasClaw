@@ -31,9 +31,18 @@
   SubagentKeepDays old: a process that died mid-run leaves that mark behind.
   Deleting the chat that owns them deletes them (GSessionDeletedHook).
 
-  Writes are whole-file and atomic, serialised in this process by one lock.
-  Two processes on one workspace (a gateway and a TUI) each write only the
-  conversations of their own jobs.
+  Writes are whole-file and atomic. A save and a delete are serialised by
+  one lock in this process and, across processes on one workspace (a
+  gateway, a TUI, `pasclaw session delete`, `pasclaw maintain`), by an
+  exclusive open of "<sessions>/.subagents.lock" held for the length of
+  one save or one delete: the operating system lets go of it when its
+  holder dies, so there is nothing stale to reclaim.
+
+  A conversation deleted WITH ITS CHAT leaves a marker for the processes
+  that still hold it in memory: "_subagent_<root>.gone", written before
+  the record is removed and kept SubagentKeepDays. A process that finds
+  the record gone reads the marker to tell "its chat was deleted" (stop
+  it, let go of it) from "its retention ended" (SubagentRecordFate).
 *)
 unit PasClaw.Session.Subagents;
 
@@ -151,13 +160,47 @@ function SaveSubagentTranscript(const Root, Title, Model, SystemPrompt: string;
 function LoadSubagentTranscript(const Root: string; out Msgs: TMessageArray;
   out SystemPrompt: string): Boolean;
 
-function DeleteSubagentConv(const Root: string): Boolean;
-{ Delete what chat Owner owned. Returns how many. }
+(* Delete one conversation: its transcript, its log and its record.
+   WithChat = it goes because the chat that owned it was deleted, and the
+   marker that says so is left first (see SubagentRecordFate). *)
+function DeleteSubagentConv(const Root: string; WithChat: Boolean = False): Boolean;
+{ Delete what chat Owner owned, as deleted with their chat. Returns how many. }
 function DeleteSubagentConvsOf(const Owner: string): Integer;
 
 (* Apply the retention rule at NowUnix_ (0 = the clock). Returns how many
    conversations went. DryRun counts without deleting. *)
 function SweepSubagentConvs(NowUnix_: Int64 = 0; DryRun: Boolean = False): Integer;
+
+(* What became of a record a process saved earlier, by its path
+   (SubagentMetaPath, taken when it was saved). For whoever holds the
+   conversation in memory and has to learn what another process did to it:
+
+     sfThere            the record exists: one stat, nothing else
+     sfDeletedWithChat  it is gone and its marker says the chat that owned
+                        it was deleted
+     sfRemoved          it is gone with no marker: its retention ended, or
+                        it was removed by hand
+
+   The marker is written before the record is removed, so a record seen
+   gone was either deleted with its chat and says so, or was not. *)
+type
+  TSubagentRecordFate = (sfThere, sfRemoved, sfDeletedWithChat);
+
+function SubagentRecordFate(const MetaPath: string): TSubagentRecordFate;
+{ "<sessions>/_subagent_<root>.gone"; '' for a handle that is not one. }
+function SubagentGonePath(const Root: string): string;
+
+type
+  TSubagentStoreProbe = procedure(const Stage: string);
+var
+  (* For tests, which use it to act at exactly that moment. Called with
+     the store's lock held: 'end-checked' after a run's end found its
+     record and before it writes; 'delete-begun' after a delete removed the
+     transcript and before it removes the record. *)
+  GSubagentStoreProbe: TSubagentStoreProbe = nil;
+  (* For tests: False leaves the lock across processes out, which is how a
+     test shows what it is for. *)
+  GSubagentStoreCrossLock: Boolean = True;
 
 { Owner is non-empty and C is Owner's. An empty Owner owns nothing. }
 function SubagentOwnedBy(const C: TSubagentConv; const Owner: string): Boolean;
@@ -188,18 +231,116 @@ function SubagentShownState(const C: TSubagentConv; Live: Boolean): string;
 implementation
 
 uses
+  { First, so that nothing of it hides a later unit's name. Lets dcc
+    inline SysUtils.FileClose (StoreEnter / StoreLeave); without it, H2443. }
+  {$IFDEF MSWINDOWS}{$IFNDEF FPC}Winapi.Windows,{$ENDIF}{$ENDIF}
   DateUtils, SyncObjs,
+  {$IFDEF FPC}{$IFDEF UNIX}BaseUnix,{$ENDIF}{$ENDIF}   { FpFcntl: StoreEnter }
   PasClaw.JSON,
   PasClaw.Utils,
   PasClaw.Logger,
   PasClaw.Session.Store;
 
+const
+  StoreLockName   = '.subagents.lock';
+  StoreLockSpinMs = 5;
+  { A save or a delete holds it for milliseconds. Past this the lock is
+    not coming (a read-only directory, a filesystem without locks), and
+    the caller goes on with this process's own lock alone. }
+  StoreLockWaitMs = 15000;
+  GoneExt = '.gone';
+  {$IFDEF FPC}{$IFDEF UNIX}
+  FD_CLOEXEC_ = 1;   { <fcntl.h>; BaseUnix has F_SETFD but not this }
+  {$ENDIF}{$ENDIF}
+
 var
   GLock: TCriticalSection = nil;
+  { Under GLock: how deep this thread is in StoreEnter, and the open lock
+    file that excludes other processes. }
+  GStoreDepth: Integer = 0;
+  GStoreHandle: THandle = THandle(-1);
+  GStoreHeld: Boolean = False;
 
 function NowUnix: Int64;
 begin
   Result := DateTimeToUnix(Now, False);
+end;
+
+(* The store's lock: this process's critical section, and with it an
+   exclusive open of the lock file in Dir, which no other process can have
+   open at the same time -- fmShareExclusive is the share mode itself on
+   Windows, and a non-blocking flock (FPC) or fcntl lock (Delphi) on POSIX.
+   Either is dropped by the system when the process holding it ends,
+   however it ends. The file stays; only the open excludes.
+
+   Dir is the sessions directory the caller works in. One that does not
+   exist has nothing in it to protect: MakeDir makes it (a save), and
+   without MakeDir (a delete, a check) the process lock is all there is.
+   Re-entrant in one thread, like the critical section. *)
+procedure StoreEnter(const Dir: string; MakeDir: Boolean);
+var
+  P: string;
+  H: THandle;
+  Waited: Integer;
+begin
+  GLock.Enter;
+  Inc(GStoreDepth);
+  if GStoreDepth > 1 then Exit;
+  GStoreHeld := False;
+  if not GSubagentStoreCrossLock then Exit;
+  try
+    if not DirectoryExists(Dir) then
+    begin
+      if not MakeDir then Exit;
+      ForceDirectories(Dir);
+    end;
+    P := JoinPath(Dir, StoreLockName);
+    Waited := 0;
+    repeat
+      if not FileExists(P) then
+      begin
+        H := FileCreate(P);
+        if H <> THandle(-1) then FileClose(H);
+      end;
+      H := FileOpen(P, fmOpenReadWrite or fmShareExclusive);
+      if H <> THandle(-1) then
+      begin
+        (* Not for a child process: one started while this is held (a
+           shell command of another thread) would inherit the descriptor
+           and, with it, the lock, for as long as it runs. Windows does not
+           pass a file handle on unless asked to. *)
+        {$IFDEF FPC}{$IFDEF UNIX}
+        FpFcntl(H, F_SETFD, FD_CLOEXEC_);
+        {$ENDIF}{$ENDIF}
+        GStoreHandle := H;
+        GStoreHeld := True;
+        Exit;
+      end;
+      Sleep(StoreLockSpinMs);
+      Inc(Waited, StoreLockSpinMs);
+    until Waited >= StoreLockWaitMs;
+    LogWarn('subagent store: no lock on %s after %d s; going on without it',
+            [P, StoreLockWaitMs div 1000]);
+  except
+    { the process lock is held all the same }
+  end;
+end;
+
+procedure StoreLeave;
+begin
+  Dec(GStoreDepth);
+  if (GStoreDepth = 0) and GStoreHeld then
+  begin
+    GStoreHeld := False;
+    FileClose(GStoreHandle);
+    GStoreHandle := THandle(-1);
+  end;
+  GLock.Leave;
+end;
+
+procedure Probe(const Stage: string);
+begin
+  if Assigned(GSubagentStoreProbe) then GSubagentStoreProbe(Stage);
 end;
 
 function SubagentSessionId(const Root: string): string;
@@ -230,6 +371,19 @@ function SubagentMetaPath(const Root: string): string;
 begin
   if not LooksLikeSubagentHandle(Root) then Exit('');
   Result := JoinPath(SessionsDir, SubagentSessionId(Root) + '.sub');
+end;
+
+function SubagentGonePath(const Root: string): string;
+begin
+  if not LooksLikeSubagentHandle(Root) then Exit('');
+  Result := JoinPath(SessionsDir, SubagentSessionId(Root) + GoneExt);
+end;
+
+function SubagentRecordFate(const MetaPath: string): TSubagentRecordFate;
+begin
+  if (MetaPath = '') or FileExists(MetaPath) then Exit(sfThere);
+  if FileExists(ChangeFileExt(MetaPath, GoneExt)) then Result := sfDeletedWithChat
+  else Result := sfRemoved;
 end;
 
 function RunToJSON(const R: TSubagentRun): TJsonObject;
@@ -456,7 +610,7 @@ begin
   R.Report := Capped(R.Report, SubagentReportChars);
   R.Error  := Capped(R.Error, SubagentBriefChars);
   Created := False;
-  GLock.Enter;
+  StoreEnter(SessionsDir, MayCreate);
   try
     try
       if not LoadSubagentConv(Head.Root, C) then
@@ -470,6 +624,9 @@ begin
         C.CreatedAt := NowUnix;
         if C.Topic = '' then C.Topic := SubagentTopicOf(Run.Brief);
         Created := True;
+        { A new conversation is not the deleted one its handle once named. }
+        if FileExists(SubagentGonePath(Head.Root)) then
+          SysUtils.DeleteFile(SubagentGonePath(Head.Root));
       end
       else
       begin
@@ -496,7 +653,7 @@ begin
         LogWarn('subagent %s: its record could not be saved (%s)', [Head.Root, E.Message]);
     end;
   finally
-    GLock.Leave;
+    StoreLeave;
   end;
   if Created and Result then
     try
@@ -514,7 +671,7 @@ begin
   Result := False;
   if not LooksLikeSubagentHandle(Root) then Exit;
   Id := SubagentSessionId(Root);
-  GLock.Enter;
+  StoreEnter(SessionsDir, True);
   try
     try
       S := TSession.Create(Id);
@@ -539,7 +696,7 @@ begin
         LogWarn('subagent %s: its transcript could not be saved (%s)', [Root, E.Message]);
     end;
   finally
-    GLock.Leave;
+    StoreLeave;
   end;
 end;
 
@@ -551,15 +708,19 @@ begin
   Result := False;
   P := SubagentMetaPath(Head.Root);
   if P = '' then Exit;
-  GLock.Enter;
+  { The check and both writes under one hold of the lock every deleter
+    takes, in this process or another: a delete comes wholly before (and
+    nothing is written) or wholly after (and takes all of it). }
+  StoreEnter(SessionsDir, False);
   try
     if not FileExists(P) then Exit;
+    Probe('end-checked');
     { The transcript first: a record that says "done" must have one. }
     if Length(Msgs) > 0 then
       SaveSubagentTranscript(Head.Root, Head.Topic, Head.Model, SystemPrompt, Msgs, NewMsgs);
     Result := SaveSubagentRun(Head, Run, False);
   finally
-    GLock.Leave;
+    StoreLeave;
   end;
 end;
 
@@ -587,21 +748,33 @@ begin
   end;
 end;
 
-function DeleteSubagentConv(const Root: string): Boolean;
+function DeleteSubagentConv(const Root: string; WithChat: Boolean = False): Boolean;
 var
   P: string;
 begin
   Result := False;
   P := SubagentMetaPath(Root);
   if P = '' then Exit;
-  GLock.Enter;
+  StoreEnter(SessionsDir, False);
   try
+    (* The marker before anything is removed: whoever finds the record
+       gone must find the reason already there. A marker that cannot be
+       written does not stop the delete -- the files are what was asked
+       to go. *)
+    if WithChat and FileExists(P) then
+      try
+        WriteFileTextAtomic(SubagentGonePath(Root), IntToStr(NowUnix));
+      except
+        on E: Exception do
+          LogWarn('subagent %s: no deletion marker (%s)', [Root, E.Message]);
+      end;
     { The session file may not exist (a first run that never finished);
       the record is what makes it a conversation. }
     DeleteSession(SubagentSessionId(Root));
+    Probe('delete-begun');
     if FileExists(P) then Result := SysUtils.DeleteFile(P);
   finally
-    GLock.Leave;
+    StoreLeave;
   end;
 end;
 
@@ -615,13 +788,40 @@ begin
   All := ListSubagentConvs;
   for i := 0 to High(All) do
     if All[i].Owner = Owner then
-      if DeleteSubagentConv(All[i].Root) then Inc(Result);
+      if DeleteSubagentConv(All[i].Root, True) then Inc(Result);
 end;
 
 function SubagentLastRun(const C: TSubagentConv): TSubagentRun;
 begin
   if Length(C.Runs) = 0 then Result := Default(TSubagentRun)
   else Result := C.Runs[High(C.Runs)];
+end;
+
+procedure SweepGoneMarkers(Cutoff: Int64);
+(* A deletion marker is for the processes that held the conversation when
+   its chat was deleted. It is kept as long as a conversation is, and a
+   process that has not looked in that long lets go without it (see
+   TBgJob.NoticeRecord). One that does not read as a time goes too. *)
+var
+  SR: TSearchRec;
+  P: string;
+  At: Int64;
+begin
+  if FindFirst(JoinPath(SessionsDir, SubagentSessionPrefix + '*' + GoneExt), faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Attr and faDirectory) <> 0 then Continue;
+      P := JoinPath(SessionsDir, SR.Name);
+      try
+        At := StrToInt64Def(Trim(ReadFileText(P)), 0);
+      except
+        At := 0;
+      end;
+      if At < Cutoff then SysUtils.DeleteFile(P);
+    until FindNext(SR) <> 0;
+  finally
+    SysUtils.FindClose(SR);
+  end;
 end;
 
 function SweepSubagentConvs(NowUnix_: Int64 = 0; DryRun: Boolean = False): Integer;
@@ -652,6 +852,7 @@ begin
   if (Result > 0) and not DryRun then
     LogInfo('subagent conversations: %d removed (keep %d, %d days)',
             [Result, SubagentKeepCount, SubagentKeepDays]);
+  if not DryRun then SweepGoneMarkers(Cutoff);
 end;
 
 function SubagentOwnedBy(const C: TSubagentConv; const Owner: string): Boolean;

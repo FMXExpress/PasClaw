@@ -275,6 +275,17 @@ type
       its retention): held in memory only from then on, and a follow-up
       says so. }
     FSaveLost:   Boolean;
+    (* Where its record was saved (SubagentMetaPath, in its spawner's
+       workspace); '' for a job that never had one. What another process
+       does to a chat is learnt from it: NoticeRecord. FRecordGone: the
+       record went with no deletion marker (its retention ended), so there
+       is nothing more to look for. *)
+    FRecordPath: string;
+    FRecordGone: Boolean;
+    (* Its loop is over and its end is being saved: it still reads as
+       running, but no step is left to take a queued message. Under
+       FStateLock. *)
+    FEnding:     Boolean;
     (* Brought back from disk (RestoreJob): a job that never had a thread
        here. Its state is final; FAliases are the earlier handles of its
        conversation, which name it too; FRestoreNote says what did not
@@ -306,7 +317,16 @@ type
     { Record the run on disk: as it starts, and with its conversation as
       it ends. No-ops unless FPersist. }
     procedure PersistStart;
-    procedure PersistEnd;
+    procedure PersistEnd(EndState: TBgJobState; EndAt: TDateTime);
+    (* The chat that owned it is gone: stop it if it runs, never save it,
+       deliver its result to nobody, and answer no tool for it again. *)
+    procedure LetGo(const Why: string);
+    (* Look at its record, and let go of the job when the record was
+       deleted with its chat -- by this process or any other on the
+       workspace. One stat while the record is there. Called at each step
+       of its loop and wherever a chat's handle, list or delivery finds
+       the job. *)
+    procedure NoticeRecord;
   protected
     procedure Execute; override;
   public
@@ -614,6 +634,9 @@ function BackgroundJobsFreedWhileRunning: Integer;
   thread waits on it (up to 10 s) before it checks for a cancel and
   spawns, so a test can cancel in that gap. nil (the default) clears it. }
 procedure SetShellSpawnGateForTests(Gate: TEvent);
+{ Test-only: move the clock NoticeRecord reads forward by Days (0 = the
+  real one), to show what a job that ended long ago does. }
+procedure SetSubagentClockSkewForTests(Days: Double);
 
 (* An execute_code job's "command" for viewers: "execute_code (<lang>): "
    and the script, cut at ExecuteCodeLabelChars. And what its call answers
@@ -935,8 +958,69 @@ begin
   LiveAppend(M);
 end;
 
+var
+  GClockSkewDays: Double = 0;   { SetSubagentClockSkewForTests }
+
+procedure SetSubagentClockSkewForTests(Days: Double);
+begin
+  GClockSkewDays := Days;
+end;
+
+procedure TBgJob.LetGo(const Why: string);
+begin
+  FStateLock.Enter;
+  try
+    if FOrphan then Exit;
+    FOrphan := True;
+    FPersist := False;
+    FCollected := True;
+    FNotes := nil;
+    if FState = bjRunning then
+    begin
+      FState := bjCancelled;
+      LogInfo('subagent %s: %s; told to stop', [FHandle, Why]);
+    end
+    else
+      LogInfo('subagent %s: %s; let go of', [FHandle, Why]);
+  finally
+    FStateLock.Leave;
+  end;
+end;
+
+procedure TBgJob.NoticeRecord;
+var
+  Fate: TSubagentRecordFate;
+  Stale: Boolean;
+begin
+  if (FRecordPath = '') or FOrphan or FRecordGone then Exit;
+  Fate := SubagentRecordFate(FRecordPath);
+  if Fate = sfThere then Exit;
+  if Fate = sfRemoved then
+  begin
+    (* No marker: its retention ended, and the job goes on in memory as it
+       always did -- unless it ended longer ago than a marker is kept, when
+       "no marker" no longer says the chat was not deleted. Such a job is
+       past its retention either way, and is let go of. *)
+    FStateLock.Enter;
+    try
+      Stale := (FFinishedAt <> 0) and
+               (Now + GClockSkewDays - FFinishedAt > SubagentKeepDays);
+    finally
+      FStateLock.Leave;
+    end;
+    if not Stale then
+    begin
+      FRecordGone := True;
+      Exit;
+    end;
+  end;
+  LetGo('chat ' + FDrainKey + ' was deleted by another process');
+end;
+
 function TBgJob.CancelAsked: Boolean;
 begin
+  { each step of its loop: has its chat been deleted meanwhile? }
+  NoticeRecord;
   FStateLock.Enter;
   try
     Result := FState = bjCancelled;
@@ -1035,12 +1119,15 @@ begin
          has gone since (its chat deleted, or past its retention) the
          conversation is no longer a saved one: this run and those after
          it are held in memory only. *)
-      if not SaveSubagentRun(ConvHeadOf(Self), RunRecordOf(Self),
-                             (FRun <= 1) and not FRestored) then
+      if SaveSubagentRun(ConvHeadOf(Self), RunRecordOf(Self),
+                         (FRun <= 1) and not FRestored) then
+        FRecordPath := SubagentMetaPath(FRoot)
+      else
       begin
         FPersist := False;
         FSaveLost := True;
         LogInfo('subagent %s: its saved record is gone; this run is not saved', [FHandle]);
+        NoticeRecord;   { gone with its chat? then this run is not wanted }
       end;
     except
       on E: Exception do
@@ -1051,7 +1138,9 @@ begin
   end;
 end;
 
-procedure TBgJob.PersistEnd;
+procedure TBgJob.PersistEnd(EndState: TBgJobState; EndAt: TDateTime);
+(* Called while the job still reads as running (see Execute): EndState and
+   EndAt are what it is about to become, and what the record says. *)
 var
   Head: TSubagentConv;
   Run: TSubagentRun;
@@ -1063,6 +1152,8 @@ begin
   try
     Head := ConvHeadOf(Self);
     Run  := RunRecordOf(Self);
+    Run.State := StateLabel(EndState);
+    Run.FinishedAt := DateTimeToUnix(EndAt, False);
     Msgs := Copy(FMessages, 0, Length(FMessages));
     NewMsgs := Copy(FRunLog, 0, Length(FRunLog));
     FRunLog := nil;
@@ -1080,6 +1171,9 @@ begin
         FPersist := False;
         FSaveLost := True;
         LogInfo('subagent %s: its saved record is gone; nothing was saved', [FHandle]);
+        { Its chat may have been deleted since its last step: then it is
+          let go of, and its end is told to nobody. }
+        NoticeRecord;
       end;
     except
       on E: Exception do
@@ -1116,6 +1210,8 @@ begin
     FStateLock.Leave;
   end;
   if St = bjCancelled then Exit;
+  { Its chat was deleted: there is nobody to tell. }
+  if FOrphan then Exit;
   { Finished while its turn waited: the result is that call's, not news. }
   if Fg then Exit;
   { Web UI: a desktop event; no listeners, no cost. }
@@ -1342,6 +1438,8 @@ var
   Loop: TToolLoopResult;
   Ok, T: Boolean;
   i: Integer;
+  EndState: TBgJobState;
+  EndAt: TDateTime;
 begin
   if FKind = bjkShell then
   begin
@@ -1417,9 +1515,21 @@ begin
     end;
   end;
 
+  (* The end, in three steps, so that nobody sees a finished run whose end
+     is not on disk yet -- a turn waiting on it, spawn_wait, the delivery
+     to its chat, a follow-up, or a process about to exit:
+
+       1. under the job's lock, everything the run leaves behind is put in
+          place, but the job still reads as running (FState, FFinishedAt);
+       2. with no lock held, its end is saved -- or not: its chat deleted,
+          no record, a write that failed. PersistEnd returns either way;
+       3. under the lock again, it becomes done / failed and ended.
+
+     A job told to stop already reads cancelled (FState), and "ended" for
+     it is FFinishedAt, which is step 3's too. *)
+  EndAt := Now;
   FStateLock.Enter;
   try
-    FFinishedAt := Now;
     { The loop's own final history -- real call ids, compaction applied --
       over the live copy, whenever it has one: also for a cancelled or
       failed job, whose transcript shows how far it got. }
@@ -1459,6 +1569,7 @@ begin
     (* Messages its parent queued that no step took: the run ended first.
        Said with the result -- ahead of it, where a truncated preview still
        shows it -- so the sender knows to send again. *)
+    FEnding := True;   { from here a message is refused, not queued }
     FUndelivered := '';
     for i := 0 to High(FNotes) do
       FUndelivered := FUndelivered + sLineBreak + '- ' + FNotes[i];
@@ -1469,10 +1580,10 @@ begin
         'it:' + FUndelivered + sLineBreak + 'spawn_send it again to have the ' +
         'subagent act on it.';
     if FState = bjCancelled then
-      { Keep the cancelled marker; result discarded by policy. }
+      EndState := bjCancelled   { result discarded by policy }
     else if Ok then
     begin
-      FState      := bjDone;
+      EndState    := bjDone;
       FReport     := LoopResultText(Loop);   { never a bare '' for a done job }
       FResultText := FReport;
       if FUndelivered <> '' then
@@ -1480,18 +1591,30 @@ begin
     end
     else
     begin
-      FState := bjFailed;
+      EndState := bjFailed;
       if FErrMsg = '' then FErrMsg := 'subagent loop failed';
       if FUndelivered <> '' then
         FErrMsg := FErrMsg + sLineBreak + FUndelivered;
     end;
+  finally
+    FStateLock.Leave;
+  end;
+  try
+    PersistEnd(EndState, EndAt);
+  except
+    { it catches its own; whatever happens the job must still end }
+  end;
+  FStateLock.Enter;
+  try
+    { Told to stop while its end was being saved: it stays cancelled. }
+    if FState <> bjCancelled then FState := EndState;
+    FFinishedAt := EndAt;
     { Abandoned by a torn-down coordinator: nobody will ever Free
       us, so self-free on the way out. }
     if FAbandoned then FreeOnTerminate := True;
   finally
     FStateLock.Leave;
   end;
-  PersistEnd;
   NotifyDone;
 end;
 
@@ -1698,7 +1821,8 @@ begin
     Result := Prefix + RandHex(3);
     { nor a subagent's that is saved: its handle outlives this process }
   until (FindJob(Result) = nil) and
-        ((Prefix <> 'bg-') or not FindSubagentConv(Result, C));
+        ((Prefix <> 'bg-') or not (FindSubagentConv(Result, C) or
+                                   FileExists(SubagentGonePath(Result))));
 end;
 
 procedure WireJobLoop(Job: TBgJob; Box: TLoopCfgBox);
@@ -1883,6 +2007,8 @@ function TBackgroundSpawnCoordinator.FindOwned(const Handle, Owner: string): TBg
    Background view is the operator's and uses FindJob. *)
 begin
   Result := FindJob(Handle);
+  if (Result <> nil) and (Result.FDrainKey = Owner) then
+    Result.NoticeRecord;   { deleted by another process since? }
   if (Result <> nil) and (Result.FOrphan or (Result.FDrainKey <> Owner)) then
     Result := nil;
 end;
@@ -1913,20 +2039,7 @@ begin
     begin
       J := TBgJob(FJobs[i]);
       if (J.FKind <> bjkSubagent) or (J.FDrainKey <> Owner) or J.FOrphan then Continue;
-      J.FStateLock.Enter;
-      try
-        J.FOrphan := True;
-        J.FPersist := False;
-        J.FCollected := True;
-        J.FNotes := nil;
-        if J.FState = bjRunning then
-        begin
-          J.FState := bjCancelled;
-          LogInfo('subagent %s: its chat %s was deleted; told to stop', [J.FHandle, Owner]);
-        end;
-      finally
-        J.FStateLock.Leave;
-      end;
+      J.LetGo('its chat ' + Owner + ' was deleted');
     end;
   finally
     FLock.Leave;
@@ -2021,6 +2134,7 @@ begin
   J.FBaseMode  := Mode;
   J.FDrainKey  := C.Owner;
   J.FPersist   := True;
+  J.FRecordPath := SubagentMetaPath(C.Root);
   J.FShellSessionId := C.ShellSession;
   J.FCallerAgent    := C.CallerAgent;
   J.FStoreWorkspace := C.Workspace;
@@ -3079,6 +3193,10 @@ begin
           Continue;   { a foreground job's result is its call's }
         if (Key <> '') and (Job.FDrainKey <> Key) then
           Continue;   { another session's job; its own turn will collect it }
+        { Its chat deleted by another process, and this a later chat of
+          the same id: the result is not that chat's. }
+        Job.NoticeRecord;
+        if Job.FOrphan then Continue;
         if Job.FKind = bjkShell then
           Who := 'shell "' + Copy(Job.FCommand, 1, 80) + '"'
         else
@@ -3353,7 +3471,8 @@ begin
     end;
     { Another chat's subagent: unknown, as far as this caller may know.
       Asked of the run that is continued, like everything below. }
-    if (How.OnlyChat <> '') and (Old.FDrainKey <> How.OnlyChat) then
+    Old.NoticeRecord;
+    if (How.OnlyChat <> '') and (Old.FOrphan or (Old.FDrainKey <> How.OnlyChat)) then
     begin
       Msg := 'no job with handle ' + Handle;
       Exit(bmoNotFound);
@@ -3379,7 +3498,8 @@ begin
          from such a turn is forced into plan mode, and a running job's
          mode cannot be lowered, so the message is not sent. And not to a
          job already told to stop. *)
-      if Busy and How.QueueIfRunning and (Old.FState = bjRunning) then
+      if Busy and How.QueueIfRunning and (Old.FState = bjRunning) and
+         not Old.FEnding then
       begin
         if How.ForcePlan and (Old.FMode <> pmPlan) then
         begin
@@ -3473,6 +3593,16 @@ begin
     Job.FLoopDir   := Old.FLoopDir;
     Job.FRoot      := Old.FRoot;
     Job.FPersist   := Old.FPersist and not Old.FOrphan;
+    Job.FRecordPath := Old.FRecordPath;
+    Job.FRecordGone := Old.FRecordGone;
+    (* A follow-up the operator sends to a subagent whose chat was deleted
+       (the Background view still shows it) is as cut off as what it
+       continues: no chat reaches it and its result is delivered to none. *)
+    if Old.FOrphan then
+    begin
+      Job.FOrphan := True;
+      Job.FCollected := True;
+    end;
     { A run back from disk wrote under a checkpoint session that is gone:
       this one writes under its sender's. }
     if Old.FRestored then Job.FCheckpointHandle := CurrentCheckpointHandle;
@@ -3639,8 +3769,9 @@ begin
       end;
     bmoRunning:
       begin
-        ErrMsg := 'spawn_send: that subagent was told to stop and is still ' +
-                  'finishing its last step (' + Msg + '). Nothing was sent. ' +
+        ErrMsg := 'spawn_send: that subagent is ending -- it was told to stop ' +
+                  'and is finishing its last step, or its run is over and ' +
+                  'is being saved (' + Msg + '). Nothing was sent. ' +
                   'spawn_wait for it, then send again.';
         Exit;
       end;
@@ -3711,6 +3842,7 @@ begin
       begin
         J := TBgJob(FJobs[i]);
         if J.FKind <> bjkSubagent then Continue;
+        if J.FDrainKey = Caller then J.NoticeRecord;
         if J.FOrphan or (J.FDrainKey <> Caller) then Continue;
         N := Length(Convs);
         SetLength(Convs, N + 1);
