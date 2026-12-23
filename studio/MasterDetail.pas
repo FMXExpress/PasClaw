@@ -49241,7 +49241,7 @@ begin
   FLmGpuEdit.Text := '0';
   FLmGpuEdit.FilterChar := '-0123456789';
   FLmGpuEdit.Hint := 'Layers to run on the graphics card: 0 for none, -1 for all. ' +
-    'Needs a GPU build of the DLLs (CUDA).';
+    'Needs the CUDA or Vulkan DLLs of the release, which were not tested with Studio.';
   FLmGpuEdit.ShowHint := True;
   FLmGpuEdit.OnChange := LmSaveSettings;
   AddFormRow(FLmSettingsPane, 'GPU layers', FLmGpuEdit, 120);
@@ -49249,7 +49249,8 @@ begin
   FLmThreadsEdit := TEdit.Create(Self);
   FLmThreadsEdit.Text := '0';
   FLmThreadsEdit.FilterChar := '0123456789';
-  FLmThreadsEdit.Hint := 'CPU threads: 0 lets llama.cpp choose (half the cores)';
+  FLmThreadsEdit.Hint := 'CPU threads: 0 lets Studio choose (half the processors ' +
+    'Windows counts, or all but one of up to four)';
   FLmThreadsEdit.ShowHint := True;
   FLmThreadsEdit.OnChange := LmSaveSettings;
   AddFormRow(FLmSettingsPane, 'Threads', FLmThreadsEdit, 120);
@@ -49260,8 +49261,9 @@ begin
     FLmFormatCombo.Items.Add(LocalChatFormatName(I));
   FLmFormatCombo.ItemIndex := 0;
   FLmFormatCombo.Hint := 'How the conversation is written out for the model. ' +
-    'Automatic takes the catalog''s, else guesses from the file name, else ' +
-    'chatml. Change it when replies come out garbled.';
+    'Automatic uses the template inside the model file, which is right for ' +
+    'nearly every model. Choose a named format only when replies come out ' +
+    'garbled: it then replaces the model''s own. Takes effect at the next Load.';
   FLmFormatCombo.ShowHint := True;
   FLmFormatCombo.OnChange := LmSaveSettings;
   AddFormRow(FLmSettingsPane, 'Chat format', FLmFormatCombo, 200);
@@ -49527,8 +49529,8 @@ begin
   C := LmDllCheck;
   if C.Ok then
   begin
-    FLmDllNote.Text := 'Found in ' + C.Dir + ' (expected: llama.cpp ' +
-      LOCAL_DLL_LLAMA_BUILD + ').';
+    FLmDllNote.Text := 'Found in ' + C.Dir + '. Studio needs llama.cpp ' +
+      LOCAL_DLL_LLAMA_BUILD + ' exactly; the build is checked when a model is loaded.';
     Set_ := Trim(FLmDllDirEdit.Text);
     { a folder was named and the DLLs are not in it: say which one is used }
     if (Set_ <> '') and not SameText(ExcludeTrailingPathDelimiter(Set_),
@@ -49837,7 +49839,7 @@ begin
     FLmDetailMeta.Text := LocalBytesText(Row.Bytes);
     if Row.Kind = lmkHubFile then
       Text := 'From ' + Row.RepoId + ' on huggingface.co. Not in the catalog: ' +
-        'whether it loads and which chat format suits it is for you to try.' +
+        'whether llama.cpp ' + LOCAL_DLL_LLAMA_BUILD + ' loads it is for you to try.' +
         sLineBreak + sLineBreak + 'Chat only: tools are not passed to local models.' +
         sLineBreak
     else
@@ -49858,8 +49860,12 @@ begin
   Over := '';
   if FLmFormatCombo.ItemIndex > 0 then
     Over := FLmFormatCombo.Items[FLmFormatCombo.ItemIndex];
-  Fmt := ResolveChatFormat(Over, Row.FileName, Src);
-  Text := Text + 'Chat format: ' + Fmt + ' (from the ' + Src + ').' + sLineBreak;
+  Fmt := ResolveChatFormat(Over, Src);
+  if Fmt = LOCAL_FORMAT_AUTO then
+    Text := Text + 'Chat format: the model''s own template.' + sLineBreak
+  else
+    Text := Text + 'Chat format: ' + Fmt + ' (chosen in the settings, in place of the model''s own).' +
+      sLineBreak;
 
   if Row.RepoId <> '' then
     Text := Text + 'Source: ' + LOCAL_HUB_BASE + '/' + Row.RepoId + sLineBreak +
@@ -49918,7 +49924,7 @@ begin
   Meta := '';
   if HS.State in [lhReady, lhBusy] then
   begin
-    Meta := 'Context ' + IntToStr(HS.NCtx) + ' tokens, chat format ' + HS.ChatFormat +
+    Meta := 'Context ' + IntToStr(HS.NCtx) + ' tokens, chat format: ' + HS.ChatFormat +
       ', ' + LocalBytesText(HS.FileBytes) + ' file, loaded in ' +
       FormatFloat('0.0', HS.LoadMs / 1000) + ' s.';
     if HS.HasLast and not SameText(HS.LastWhat, 'Benchmark') then
@@ -49942,6 +49948,10 @@ begin
   end
   else if HS.State = lhLoading then
     Meta := 'Reading ' + LocalBytesText(HS.FileBytes) + ' into memory. The window stays usable.'
+  else if HS.Error <> '' then
+    { the title has room for the start of it only; here it wraps, so the
+      part that says what to download can be read }
+    Meta := HS.Error
   else
     Meta := 'Choose a model below and press Load. Models are GGUF files run by ' +
       'llama.cpp on this computer''s processor.';
@@ -50144,7 +50154,7 @@ begin
   Over := '';
   if FLmFormatCombo.ItemIndex > 0 then
     Over := FLmFormatCombo.Items[FLmFormatCombo.ItemIndex];
-  Opts.ChatFormat := ResolveChatFormat(Over, Row.FileName, Src);
+  Opts.ChatFormat := ResolveChatFormat(Over, Src);
   Opts.DllDir := Dll.Dir;
   Opts.EngineLog := False;
 

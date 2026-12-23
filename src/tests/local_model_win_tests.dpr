@@ -5,11 +5,21 @@ program local_model_win_tests;
   Needs what PasClaw does not ship: a folder with the llama.cpp DLLs and a
   GGUF file.
 
-    local_model_win_tests <dll folder> <model.gguf>
+    local_model_win_tests <dll folder> <model.gguf> [question] [expected]
         the folder check; a load through the host (off the main thread);
-        the tokenizer; one answer, streamed, with tokens and speeds measured;
-        a generation cancelled part-way; the benchmark; unload; a model file
-        that is not one; a DLL folder that is empty.
+        which chat format the engine took; the tokenizer; one answer,
+        streamed, with tokens and speeds measured; a second turn that reads
+        only what is new; a stop word; a generation cancelled part-way; the
+        benchmark; unload; a model file that is not one; a DLL folder that
+        is empty. LM_CHAT_FORMAT names a chat format in place of the
+        model's own; LM_ENGINE_LOG=1 lets llama.cpp's log through.
+
+    local_model_win_tests check <dll folder>
+        what the folder check says of a folder, and nothing else.
+
+    local_model_win_tests rawload <dll folder>
+        loads the library from the folder without the folder check first:
+        what the load itself says of a folder the check would have refused.
 
     local_model_win_tests <dll folder> <model.gguf> serve <gateway> <token> <n>
         loads the model and serves it to the gateway as a relay worker,
@@ -26,6 +36,7 @@ uses
   System.Classes,
   PasClaw.Client.LocalModel,
   PasClaw.Client.LocalModel.Host,
+  PasClaw.Client.LocalModel.LlamaApi,
   PasClaw.Client.LocalModel.Llama,
   PasClaw.Client.LocalModel.Worker;
 
@@ -91,16 +102,26 @@ begin
   Result.NCtx := 2048;
   Result.NGpuLayers := 0;
   Result.NThreads := 0;
-  Result.ChatFormat := ResolveChatFormat('', ExtractFileName(Model), Src);
+  Result.ChatFormat := ResolveChatFormat(GetEnvironmentVariable('LM_CHAT_FORMAT'), Src);
   Result.DllDir := DllDir;
   { LM_ENGINE_LOG=1 lets llama.cpp's own log through: it is where the reason
     for a model that will not load is written }
   Result.EngineLog := GetEnvironmentVariable('LM_ENGINE_LOG') = '1';
-  WriteLn('  chat format: ', Result.ChatFormat, ' (', Src, ')');
+  if Model = '' then Exit;
+  WriteLn('  chat format asked for: ', Result.ChatFormat, ' (', Src, ')');
 end;
 
-procedure RunTests(const DllDir, Model: string);
+(* LM_SHOW_PROMPT=1: the conversation as the model is given it. *)
+procedure ShowPrompt(Engine: TLocalEngine; const Msgs: TLocalMsgs);
+begin
+  if GetEnvironmentVariable('LM_SHOW_PROMPT') = '1' then
+    WriteLn('  prompt text: ', StringReplace(Engine.PromptText(Msgs), #10, '\n',
+      [rfReplaceAll]));
+end;
+
+procedure RunTests(const DllDir, Model, Question, Expected: string);
 var
+  First: Integer;
   H: TLocalModelHost;
   S: TLocalHostStatus;
   Dll: TLocalDllCheck;
@@ -131,7 +152,7 @@ begin
     O := Options(ExtractFilePath(ParamStr(0)) + 'no-such-folder', Model);
     H.LoadAsync(Model, O);
     S := WaitLoad(H);
-    Check((S.State = lhEmpty) and (Pos('llama.dll', S.Error) > 0),
+    Check((S.State = lhEmpty) and (Pos('llama.dll is not in', S.Error) > 0),
       'an empty DLL folder is refused: ' + S.Error);
 
     Check(H.LoadAsync(Model, Options(DllDir, Model)), 'load starts');
@@ -140,22 +161,31 @@ begin
     if S.State <> lhReady then Exit;
     WriteLn('  loaded ', S.ModelId, ' (', LocalBytesText(S.FileBytes), ') in ', S.LoadMs,
       ' ms, n_ctx ', S.NCtx, ', engine ', H.Engine.EngineName);
+    WriteLn('  library: ', LlamaBuildSeen);
+    WriteLn('  chat format used: ', S.ChatFormat);
+    Check(S.ChatFormat <> '', 'the engine says how it writes the conversation out');
 
     Check(H.Engine.CountTokens('Hello, world!') in [2..8], 'the tokenizer counts: ' +
       IntToStr(H.Engine.CountTokens('Hello, world!')));
 
     SetLength(Msgs, 2);
     Msgs[0] := LocalMsg('system', 'You are a helpful assistant. Answer briefly.');
-    Msgs[1] := LocalMsg('user', 'What is the capital of France?');
-    Check(H.Run(Msgs, 48, 0, 'Test', Text, St, Err), 'a reply is generated: ' + Err);
+    Msgs[1] := LocalMsg('user', Question);
+    ShowPrompt(H.Engine, Msgs);
+    Check(H.Run(Msgs, 64, 0, 'Test', Text, St, Err), 'a reply is generated: ' + Err);
+    WriteLn('  question: ', Question);
     WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]));
-    LocalSpeeds(St.PromptTokens, St.ReplyTokens, St.FirstTokenMs, St.TotalMs, PP, TG);
-    WriteLn(Format('  prompt %d tokens, reply %d tokens, first token after %d ms, total %d ms',
-      [St.PromptTokens, St.ReplyTokens, St.FirstTokenMs, St.TotalMs]));
+    LocalSpeeds(LocalPromptRead(St), St.ReplyTokens, St.FirstTokenMs, St.TotalMs, PP, TG);
+    WriteLn(Format('  prompt %d tokens (%d read), reply %d tokens, first token after %d ms, total %d ms',
+      [St.PromptTokens, LocalPromptRead(St), St.ReplyTokens, St.FirstTokenMs, St.TotalMs]));
     WriteLn('  prompt ', LocalSpeedText(PP), ', generation ', LocalSpeedText(TG),
       ', finish: ', St.FinishReason);
-    Check(Pos('paris', LowerCase(Text)) > 0, 'and it is the right one');
-    Check((St.PromptTokens > 10) and (St.ReplyTokens > 0) and (St.ReplyTokens <= 48),
+    Check(Pos(LowerCase(Expected), LowerCase(Text)) > 0, 'and it is the right one (' + Expected + ')');
+    Check((Pos('<think>', Text) = 0) and (Pos('</think>', Text) = 0) and (Pos('<|', Text) = 0),
+      'with no thinking and no markers in it');
+    Check(Text = Trim(Text), 'and no white space around it');
+    First := St.PromptTokens;
+    Check((St.PromptTokens > 10) and (St.ReplyTokens > 0) and (St.ReplyTokens <= 64),
       'tokens are counted');
     Check((St.FirstTokenMs > 0) and (St.TotalMs >= St.FirstTokenMs) and (TG > 0),
       'speeds are measured');
@@ -163,23 +193,35 @@ begin
     { a second turn, with history: the context is reused without trouble }
     SetLength(Msgs, 4);
     Msgs[2] := LocalMsg('assistant', Text);
-    Msgs[3] := LocalMsg('user', 'And of Italy?');
-    Check(H.Run(Msgs, 48, 0, 'Test', Text, St, Err), 'a second turn: ' + Err);
+    Msgs[3] := LocalMsg('user', 'And what is the capital of Italy?');
+    ShowPrompt(H.Engine, Msgs);
+    Check(H.Run(Msgs, 64, 0, 'Test', Text, St, Err), 'a second turn: ' + Err);
     WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]));
     Check(Pos('rome', LowerCase(Text)) > 0, 'with the conversation in mind');
+    WriteLn(Format('  second turn: prompt %d tokens, %d of them read', [St.PromptTokens,
+      LocalPromptRead(St)]));
+    Check(St.PromptTokens > First, 'its prompt is the longer one');
+    (* LM_NO_REUSE=1 for a model that cannot forget part of what it read
+       (one with recurrent layers): llama.cpp says so and all is read again *)
+    if GetEnvironmentVariable('LM_NO_REUSE') = '1' then
+      Check(LocalPromptRead(St) = St.PromptTokens, 'all of it read again, as asked for this model')
+    else
+      Check(LocalPromptRead(St) < St.PromptTokens,
+        'and the start of it, which the model had read, was not read again');
 
-    (* With a stop word set, a piece that could be its start is held back
-       until the next one shows it is not: here every ' <'. The vendored
-       streaming loop then sent the held piece twice and dropped the one
-       after it, so 'a < b' arrived as 'a < <'. *)
+    (* A stop word ends the answer where it would begin, and is not part of
+       it. With one set, a piece that could be its start is held back until
+       the next piece settles it; what the listener hears is still exactly
+       the answer. *)
     SetLength(Msgs, 1);
-    Msgs[0] := LocalMsg('user', 'Repeat this line exactly, with nothing before or after it:' +
-      #10 + 'if a < b then c < d');
+    Msgs[0] := LocalMsg('user', 'Write the numbers from 1 to 9 separated by commas, like this: 1, 2, 3 and so on. Nothing else.');
     P := TPieces.Create;
-    SetLength(Stops, 1);
+    SetLength(Stops, 2);
     Stops[0] := '<|im_end|>';
+    Stops[1] := ', 6';
     H.Engine.StopWords := Stops;
     try
+      H.Engine.ResetCancel;
       Text := H.Engine.Generate(Msgs, 48, 0, P.Add, St);
       WriteLn('  pieces: ', StringReplace(P.Text, #10, ' ', [rfReplaceAll]));
       Check(StringReplace(P.Text, '|', '', [rfReplaceAll]) = Text, 'the pieces are the answer');
@@ -187,9 +229,9 @@ begin
       H.Engine.StopWords := nil;
       P.Free;
     end;
-    WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]));
-    Check(Pos('a < b', Text) > 0, 'the token after a held-back one arrives');
-    Check(Pos('< <', Text) = 0, 'and the held-back one arrives once');
+    WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]), '  (finish: ', St.FinishReason, ')');
+    Check(Pos('4, 5', Text) > 0, 'the answer runs up to the stop word');
+    Check((Pos('6', Text) = 0) and (St.FinishReason = 'stop'), 'and ends there, without it');
 
     { cancel }
     SetLength(Msgs, 1);
@@ -227,6 +269,34 @@ begin
     Check(S.State = lhReady, 'the model loads again');
   finally
     H.Free;
+  end;
+end;
+
+procedure CheckFolder(const DllDir: string);
+var
+  Dll: TLocalDllCheck;
+  I: Integer;
+begin
+  Dll := CheckLlamaDir(DllDir);
+  WriteLn('  ok: ', Dll.Ok, ', llama.dll present: ', Dll.Present, ', wrong build: ', Dll.WrongBuild,
+    ', needs the C++ runtime: ', Dll.NeedsRuntime);
+  Write('  CPU backends:');
+  for I := 0 to High(Dll.CpuBackends) do Write(' ', Dll.CpuBackends[I]);
+  WriteLn;
+  WriteLn('  message: ', Dll.Message);
+end;
+
+procedure RawLoad(const DllDir: string);
+begin
+  try
+    LlamaLoad(DllDir, nil);
+    WriteLn('  loaded: ', LlamaBuildSeen);
+  except
+    on E: Exception do
+    begin
+      WriteLn('  refused: ', E.Message);
+      WriteLn('  seen: ', LlamaBuildSeen);
+    end;
   end;
 end;
 
@@ -283,13 +353,22 @@ begin
   try
     if ParamCount < 2 then
     begin
-      WriteLn('usage: local_model_win_tests <dll folder> <model.gguf> [serve <gateway> <token> <n>]');
+      WriteLn('usage: local_model_win_tests <dll folder> <model.gguf> [question] [expected]');
+      WriteLn('       local_model_win_tests <dll folder> <model.gguf> serve <gateway> <token> <n>');
+      WriteLn('       local_model_win_tests check <dll folder>');
+      WriteLn('       local_model_win_tests rawload <dll folder>');
       Halt(2);
     end;
-    if (ParamCount >= 6) and SameText(ParamStr(3), 'serve') then
+    if SameText(ParamStr(1), 'check') then
+      CheckFolder(ParamStr(2))
+    else if SameText(ParamStr(1), 'rawload') then
+      RawLoad(ParamStr(2))
+    else if (ParamCount >= 6) and SameText(ParamStr(3), 'serve') then
       Serve(ParamStr(1), ParamStr(2), ParamStr(4), ParamStr(5), StrToIntDef(ParamStr(6), 1))
+    else if ParamCount >= 4 then
+      RunTests(ParamStr(1), ParamStr(2), ParamStr(3), ParamStr(4))
     else
-      RunTests(ParamStr(1), ParamStr(2));
+      RunTests(ParamStr(1), ParamStr(2), 'What is the capital of France?', 'Paris');
   except
     on E: Exception do
     begin

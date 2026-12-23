@@ -3,8 +3,8 @@
   The local-model engine test (local_model_win_tests.dpr), for Delphi:
   msbuild local_model_win_tests.dproj /p:Config=Release /p:Platform=Win64
   Win64 only: the engine is llama.cpp, in 64-bit DLLs. The unit search path
-  is the client units plus the vendored llama-cpp-delphi bindings, whose
-  units use short RTL names (hence the namespaces). No build events.
+  is the client units, which use short RTL names (hence the namespaces). No
+  build events.
 -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
     <PropertyGroup>
@@ -36,7 +36,7 @@
         <DCC_DcuOutput>..\..\build\delphi\$(Platform)\$(Config)\dcu-lm-win</DCC_DcuOutput>
         <SanitizedProjectName>local_model_win_tests</SanitizedProjectName>
         <Manifest_File>None</Manifest_File>
-        <DCC_UnitSearchPath>..\pkg\component;..\pkg\json;..\pkg\utils;..\pkg\platform;..\pkg\markdown;..\pkg\vendor\llama-cpp-delphi;..\pkg\vendor\llama-cpp-delphi\Api;..\pkg\vendor\llama-cpp-delphi\CType\Llama;..\pkg\vendor\llama-cpp-delphi\CType\Llava;..\pkg\vendor\llama-cpp-delphi\CType\Ggml;..\pkg\vendor\llama-cpp-delphi\Wrapper;..\pkg\vendor\llama-cpp-delphi\Common;..\pkg\vendor\llama-cpp-delphi\Common\Grammar;..\pkg\vendor\llama-cpp-delphi\Common\Processor;..\pkg\vendor\llama-cpp-delphi\Common\Sampling;..\pkg\vendor\llama-cpp-delphi\Common\Cache;..\pkg\vendor\llama-cpp-delphi\Common\Chat;..\pkg\vendor\llama-cpp-delphi\Common\Chat\Formatter;..\pkg\vendor\llama-cpp-delphi\Common\Chat\Completion;..\pkg\vendor\llama-cpp-delphi\Common\Tokenizer;..\pkg\vendor\llama-cpp-delphi\Common\Speculative;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>..\pkg\component;..\pkg\json;..\pkg\utils;..\pkg\platform;..\pkg\markdown;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_Namespace>System;System.Net;System.Win;Xml;Data;Datasnap;Web;Soap;Winapi;$(DCC_Namespace)</DCC_Namespace>
         <DCC_Define>PASCLAW_NETHTTP;$(DCC_Define)</DCC_Define>
     </PropertyGroup>

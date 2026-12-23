@@ -4,15 +4,18 @@ program local_models_tests;
   not llama.cpp itself, which is all Free Pascal can build of it.
 
     - the catalog: keys and files unique, every repository and path valid,
-      every chat format one the bindings have, tiers and sizes sane, no
-      model said to use tools;
-    - chat formats: the file-name table from localpal, the order setting >
-      catalog > file name > chatml, an unknown setting ignored;
+      tiers and sizes sane, no model said to use tools, the ones not
+      load-tested saying so;
+    - chat formats: the model's own template unless a named one is set,
+      the file-name guess the engine falls back on, an unknown setting
+      ignored;
     - Hugging Face: repository and path rules (no "..", no other host),
       URLs, shards split and listed, model ids, the search and file-list
       answers, hashes, a sharded model offered once;
-    - the DLL folder: a PE header's machine and imports, what is missing
-      and who needs it, 32-bit DLLs refused, the search order;
+    - the DLL folder: a PE header's machine, imports and exports, what is
+      missing and who needs it, a folder without a CPU backend plugin, an
+      older llama.dll told by its exports, 32-bit DLLs refused, the search
+      order;
     - memory: need grows with the file and the window, the three verdicts;
     - the conversation cut to the window, the reply budget, speeds;
     - the relay envelope in and out, SSE frames across chunk boundaries,
@@ -37,6 +40,7 @@ uses
   SysUtils, Classes,
   PasClaw.JSON,
   PasClaw.Client.LocalModel,
+  PasClaw.Client.LocalModel.LlamaApi,
   PasClaw.Client.LocalModel.Host,
   PasClaw.Client.LocalModel.Files;
 
@@ -88,10 +92,11 @@ end;
 procedure TestRecommend;
 (* The model suggested for a machine, from its memory alone. *)
 const
-  GBS: array[0..11] of Integer = (0, 1, 2, 3, 4, 5, 6, 8, 16, 32, 64, 512);
-  KEYS: array[0..11] of string = ('smollm135', 'smollm135', 'smollm135',
-    'qwen0.5b', 'llama1b', 'qwen1.5b', 'qwen3b', 'qwen3b', 'qwen3b', 'qwen3b',
-    'qwen3b', 'qwen3b');
+  GBS: array[0..15] of Integer = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 32, 64, 512);
+  KEYS: array[0..15] of string = ('smollm135', 'smollm135', 'smollm135',
+    'qwen3.5-0.8b', 'llama1b', 'qwen3.5-2b', 'gemma4e2b', 'qwen3.5-4b', 'qwen3.5-4b',
+    'qwen3.5-4b', 'qwen3.5-9b', 'qwen3.5-9b', 'qwen3.5-9b', 'qwen3.5-9b', 'qwen3.5-9b',
+    'qwen3.5-9b');
 var
   I, J: Integer;
   It, Sm: TLocalCatalogItem;
@@ -105,8 +110,8 @@ begin
   { a machine sold as 16 GB reports a little less }
   Check(LocalRamGB(Round(15.9 * GB)) = 16, '15.9 GB is 16');
   Check(LocalRamGB(Round(5.4 * GB)) = 5, '5.4 GB is 5');
-  CheckEq(LocalCatalogRecommend(Round(5.4 * GB)), 'qwen1.5b', '5.4 GB');
-  CheckEq(LocalCatalogRecommend(Round(5.6 * GB)), 'qwen3b', '5.6 GB');
+  CheckEq(LocalCatalogRecommend(Round(5.4 * GB)), 'qwen3.5-2b', '5.4 GB');
+  CheckEq(LocalCatalogRecommend(Round(5.6 * GB)), 'gemma4e2b', '5.6 GB');
   { whatever it picks is in the catalog, general, loadable by the released
     DLLs, and fits with room to spare -- or is the smallest there is }
   Sm := LocalCatalogItem(0);
@@ -118,11 +123,17 @@ begin
     if It.Key <> Sm.Key then
     begin
       Check(LocalCatalogGeneral(It), It.Key + ' is general chat');
-      Check(not It.NewerThanRuntime and not It.FormatApprox, It.Key + ' loads with the released DLLs');
+      Check(It.Tested, It.Key + ' was load-tested');
       Check(It.MinRamGB + 2 <= I, It.Key + ' leaves room at ' + IntToStr(I) + ' GB');
       Check(LocalCatalogFits(It, I * GB), It.Key + ' fits');
     end;
   end;
+  { between two that need the same memory: the one trained for tools, then
+    the one earlier in the catalog, where the current families come first }
+  Check(LocalCatalogFind('qwen3.5-4b', It) and LocalCatalogFind('gemma4e4b', Sm) and
+    (It.MinRamGB = Sm.MinRamGB), 'Qwen 3.5 4B and Gemma 4 E4B need the same');
+  Check(LocalCatalogFind('gemma26b', It) and not LocalCatalogGeneral(It),
+    'a model that was not load-tested is never the suggestion');
   Check(LocalCatalogFind('qwencoder', It) and not LocalCatalogGeneral(It), 'the coder is not general');
   Check(LocalCatalogFind('gemmasutra', It) and not LocalCatalogGeneral(It), 'nor the fine-tune');
   Check(LocalCatalogFind('glm47', It) and not LocalCatalogFits(It, 16 * GB), 'a server model does not fit 16 GB');
@@ -138,7 +149,14 @@ var
   Parts: TLocalStrings;
   Low, High_, Server: Integer;
 begin
-  Check(LocalCatalogCount >= 19, 'the catalog has localpal''s models');
+  Check(LocalCatalogCount >= 27, 'the catalog has localpal''s models and the current small ones');
+  { the families the engine was moved to llama.cpp b11985 for: each has an
+    entry that was loaded and answered (docs/local-models.md has the table) }
+  Check(LocalCatalogFind('qwen3.5-0.8b', Found) and Found.Tested and (Found.Tier = ltLowEnd), 'Qwen 3.5 0.8B, tested');
+  Check(LocalCatalogFind('gemma4e2b', Found) and Found.Tested, 'Gemma 4 E2B, tested');
+  Check(LocalCatalogFind('lfm2.6b', Found) and Found.Tested, 'LFM2.5 2.6B, tested');
+  Check(LocalCatalogFind('k2horizon', Found) and Found.Tested, 'K2-Horizon, tested');
+  Check(LocalCatalogFind('Qwen3.5-9B-Q4_K_M.gguf', Found) and (Found.Key = 'qwen3.5-9b'), 'Qwen 3.5 9B by file name');
   Low := 0;
   High_ := 0;
   Server := 0;
@@ -147,7 +165,8 @@ begin
     A := LocalCatalogItem(I);
     Check(ValidRepoId(A.RepoId), A.Key + ': repository id');
     Check(ValidRepoPath(A.FileName), A.Key + ': file path');
-    Check(LocalChatFormatKnown(A.ChatFormat), A.Key + ': chat format is a named one');
+    Check((Pos('Not load-tested', LocalCatalogBadges(A)) > 0) = not A.Tested,
+      A.Key + ': the badge says whether it was load-tested');
     Check((A.SizeMB > 50) and (A.MinRamGB >= 1), A.Key + ': size and memory');
     Check(Int64(A.MinRamGB) * 1024 >= A.SizeMB, A.Key + ': needs at least its own size');
     Check(Pos('Chat only', LocalCatalogBadges(A)) = 1, A.Key + ': said to be chat only');
@@ -160,7 +179,7 @@ begin
     else
       Inc(Server);
     end;
-    if A.Tier = ltLowEnd then Check(A.MinRamGB <= 8, A.Key + ': small tier fits 8 GB');
+    if A.Tier = ltLowEnd then Check(A.MinRamGB <= 9, A.Key + ': small tier is under 10 GB');
     if A.Tier = ltHighEnd then Check(A.MinRamGB >= 24, A.Key + ': large tier is 24 GB+');
     if A.Tier = ltServer then Check(A.MinRamGB >= 64, A.Key + ': server tier is 64 GB+');
     for J := I + 1 to LocalCatalogCount - 1 do
@@ -180,15 +199,14 @@ begin
   Check(not LocalCatalogFind('', Found), 'empty selector finds nothing');
   Check(not LocalCatalogFind('nope', Found), 'unknown selector finds nothing');
   Check(LocalCatalogFind('SMOLLM360', Found), 'keys ignore case');
-  CheckEq(Found.ChatFormat, 'chatml', 'SmolLM2 is chatml');
   Check(LocalCatalogFind('qwen122b', Found) and (Length(ShardPaths(Found.FileName)) = 3),
     'the 122B model has three parts');
-  CheckEq(LocalCatalogSizeLine(LocalCatalogItem(0)),
-    '101 MB download, needs about 1 GB of memory', 'size line');
-  Check(LocalCatalogFind('gptoss', Found) and Found.FormatApprox and Found.NewerThanRuntime,
-    'gpt-oss: format approximated, newer than the DLLs');
-  Check(Pos('may not load', LocalCatalogBadges(Found)) > 0, 'the badge says it may not load');
-  Check(Pos('nearest', LocalCatalogBadges(Found)) > 0, 'the badge says the format is the nearest');
+  Check(LocalCatalogFind('smollm135', Found), 'the smallest model is there');
+  CheckEq(LocalCatalogSizeLine(Found), '101 MB download, needs about 1 GB of memory', 'size line');
+  Check(LocalCatalogFind('gptoss', Found) and not Found.Tested, 'gpt-oss was not load-tested');
+  Check(Pos('Not load-tested with llama.cpp ' + LOCAL_DLL_LLAMA_BUILD, LocalCatalogBadges(Found)) > 0,
+    'and its badge names the build');
+  Check(Pos('may not load', LocalCatalogBadges(Found)) = 0, 'nothing is said to be too new any more');
   Check(LocalTierTitle(ltLowEnd) <> LocalTierTitle(ltHighEnd), 'tier titles');
 end;
 
@@ -199,40 +217,48 @@ var
   Src: string;
   I: Integer;
 begin
-  CheckEq(GuessChatFormat('Qwen2.5-3B-Instruct-Q4_K_M.gguf'), 'qwen', 'qwen');
-  CheckEq(GuessChatFormat('Llama-3.2-1B-Instruct-Q4_K_M.gguf'), 'llama-3', 'llama-3');
-  CheckEq(GuessChatFormat('llama-2-7b-chat.Q4_K_M.gguf'), 'llama-2', 'llama-2');
+  { what the engine falls back on for a file with no usable template: the
+    names are llama.cpp's own }
+  CheckEq(GuessChatFormat('Qwen2.5-3B-Instruct-Q4_K_M.gguf'), 'chatml', 'qwen is chatml');
+  CheckEq(GuessChatFormat('Llama-3.2-1B-Instruct-Q4_K_M.gguf'), 'llama3', 'llama3');
+  CheckEq(GuessChatFormat('llama-2-7b-chat.Q4_K_M.gguf'), 'llama2', 'llama2');
   CheckEq(GuessChatFormat('gemma-2-2b-it-Q4_K_M.gguf'), 'gemma', 'gemma');
+  CheckEq(GuessChatFormat('gemma-4-E2B-it-Q4_K_M.gguf'), 'gemma4', 'gemma 4 before gemma');
   CheckEq(GuessChatFormat('Gemmasutra-Mini-2B-v1-Q4_K_M.gguf'), 'gemma', 'gemmasutra is gemma');
   CheckEq(GuessChatFormat('SmolLM2-360M-Instruct-Q4_K_M.gguf'), 'chatml', 'smol is chatml');
-  CheckEq(GuessChatFormat('Phi-3.5-mini-instruct-Q4_K_M.gguf'), 'zephyr', 'phi is zephyr');
+  CheckEq(GuessChatFormat('Phi-3.5-mini-instruct-Q4_K_M.gguf'), 'phi3', 'phi is phi3');
+  CheckEq(GuessChatFormat('phi-4-mini-Q4.gguf'), 'phi4', 'phi 4 before phi');
   CheckEq(GuessChatFormat('tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf'), 'zephyr', 'tinyllama is zephyr');
-  CheckEq(GuessChatFormat('MistralLite.Q4.gguf'), 'mistrallite', 'mistrallite before mistral');
-  CheckEq(GuessChatFormat('mistral-7b-instruct-v0.2.Q4_K_M.gguf'), 'mistral-instruct', 'mistral');
-  CheckEq(GuessChatFormat('mixtral-8x7b.gguf'), 'mistral-instruct', 'mixtral');
+  CheckEq(GuessChatFormat('mistral-7b-instruct-v0.2.Q4_K_M.gguf'), 'mistral-v1', 'mistral');
+  CheckEq(GuessChatFormat('mixtral-8x7b.gguf'), 'mistral-v1', 'mixtral');
   CheckEq(GuessChatFormat('vicuna-13b.gguf'), 'vicuna', 'vicuna');
-  CheckEq(GuessChatFormat('sub/dir/GLM-4.7-UD-Q4_K_XL-00001-of-00005.gguf'), 'chatglm3', 'glm, with a folder');
+  CheckEq(GuessChatFormat('gpt-oss-120b-F16.gguf'), 'gpt-oss', 'gpt-oss');
+  CheckEq(GuessChatFormat('sub/dir/GLM-4.7-UD-Q4_K_XL-00001-of-00005.gguf'), 'chatglm4', 'glm, with a folder');
   CheckEq(GuessChatFormat('mystery.gguf'), '', 'unknown name: no guess');
   { the folder must not decide: a qwen folder holding another model }
   CheckEq(GuessChatFormat('qwen/mystery.gguf'), '', 'the folder is not the name');
+  { every guess is a format that can be named }
+  Check(LocalChatFormatKnown(GuessChatFormat('x-llama-3.gguf')) and
+    LocalChatFormatKnown(GuessChatFormat('x-gemma-4.gguf')) and
+    LocalChatFormatKnown(GuessChatFormat('x-glm.gguf')) and
+    LocalChatFormatKnown(GuessChatFormat('x-deepseek.gguf')) and
+    LocalChatFormatKnown(GuessChatFormat('x-mistral.gguf')), 'the guesses are named formats');
 
-  CheckEq(ResolveChatFormat('', 'mystery.gguf', Src), 'chatml', 'default is chatml');
-  CheckEq(Src, 'default', 'default source');
-  CheckEq(ResolveChatFormat('', 'some-qwen-finetune.gguf', Src), 'qwen', 'guess');
-  CheckEq(Src, 'file name', 'guess source');
-  CheckEq(ResolveChatFormat('', 'Phi-3.5-mini-instruct-Q4_K_M.gguf', Src), 'zephyr', 'catalog');
-  CheckEq(Src, 'catalog', 'catalog source');
-  CheckEq(ResolveChatFormat('Llama-3', 'Qwen2.5-3B-Instruct-Q4_K_M.gguf', Src), 'llama-3',
-    'the setting wins, any case');
+  CheckEq(ResolveChatFormat('', Src), LOCAL_FORMAT_AUTO, 'no setting: the model''s own template');
+  CheckEq(Src, 'model', 'its source');
+  CheckEq(ResolveChatFormat('Llama3', Src), 'llama3', 'the setting wins, any case');
   CheckEq(Src, 'setting', 'setting source');
-  CheckEq(ResolveChatFormat('jinja', 'Qwen2.5-3B-Instruct-Q4_K_M.gguf', Src), 'qwen',
-    'an unknown setting is ignored');
-  CheckEq(Src, 'catalog', 'falls to the catalog');
-  Check(LocalChatFormatCount >= 20, 'the named formats');
+  CheckEq(ResolveChatFormat('jinja', Src), LOCAL_FORMAT_AUTO, 'an unknown setting is ignored');
+  CheckEq(Src, 'model', 'and the model''s own is used');
+  CheckEq(ResolveChatFormat(LOCAL_FORMAT_AUTO, Src), LOCAL_FORMAT_AUTO, 'auto is not a named format');
+  Check(LocalChatFormatCount >= 50, 'the named formats');
   for I := 0 to LocalChatFormatCount - 1 do
     Check(LocalChatFormatKnown(LocalChatFormatName(I)), 'known: ' + LocalChatFormatName(I));
+  CheckEq(LocalChatFormatName(0), 'chatml', 'chatml is offered first');
+  Check(LocalChatFormatKnown('gemma4') and LocalChatFormatKnown('gpt-oss'), 'gemma4 and gpt-oss can be named');
   Check(not LocalChatFormatKnown(''), 'empty is not a format');
   Check(not LocalChatFormatKnown('chat-ml'), 'near miss is not a format');
+  Check(not LocalChatFormatKnown('llama-3'), 'the old bindings'' names are gone');
 end;
 
 { ---- Hugging Face ---- }
@@ -374,17 +400,26 @@ begin
   B[Ofs + 3] := (V shr 24) and $FF;
 end;
 
-(* A DLL as small as one can be and still name what it imports: headers,
-   one section, the import table in it. Plus64 picks PE32+ or PE32. *)
-function MakeDll(Machine: Word; Plus64: Boolean; const Imports: array of string): TBytes;
+(* A DLL as small as one can be and still name what it imports and
+   exports: headers, one section, the two tables in it. Plus64 picks PE32+
+   or PE32. *)
+function MakeDllEx(Machine: Word; Plus64: Boolean; const Imports, Exports_: array of string): TBytes;
 const
   PE = 64;
   RAW = $200;
   RVA = $1000;
 var
-  OptSize, Opt, Sec, Dirs, I, NameOfs, J: Integer;
+  OptSize, Opt, Sec, Dirs, I, NameOfs, J, Size, Exp_, Ptrs: Integer;
 begin
-  SetLength(Result, RAW + $400);
+  { the imports in the first $400 bytes of the one section, the export
+    table after them }
+  Size := $400;
+  if Length(Exports_) > 0 then
+  begin
+    Inc(Size, 40 + 4 * Length(Exports_));
+    for I := 0 to High(Exports_) do Inc(Size, Length(Exports_[I]) + 1);
+  end;
+  SetLength(Result, RAW + Size);
   FillChar(Result[0], Length(Result), 0);
   Result[0] := Ord('M');
   Result[1] := Ord('Z');
@@ -410,10 +445,27 @@ begin
   PutU32(Result, Dirs + 8, RVA);
   PutU32(Result, Dirs + 12, (Length(Imports) + 1) * 20);
   Sec := Opt + OptSize;
-  PutU32(Result, Sec + 8, $400);
+  PutU32(Result, Sec + 8, Size);
   PutU32(Result, Sec + 12, RVA);
-  PutU32(Result, Sec + 16, $400);
+  PutU32(Result, Sec + 16, Size);
   PutU32(Result, Sec + 20, RAW);
+  if Length(Exports_) > 0 then
+  begin
+    Exp_ := $400;
+    PutU32(Result, Dirs, RVA + Exp_);
+    PutU32(Result, Dirs + 4, Size - $400);
+    PutU32(Result, RAW + Exp_ + 24, Length(Exports_));      { NumberOfNames }
+    Ptrs := Exp_ + 40;
+    PutU32(Result, RAW + Exp_ + 32, RVA + Ptrs);            { AddressOfNames }
+    NameOfs := Ptrs + 4 * Length(Exports_);
+    for I := 0 to High(Exports_) do
+    begin
+      PutU32(Result, RAW + Ptrs + 4 * I, RVA + NameOfs);
+      for J := 1 to Length(Exports_[I]) do
+        Result[RAW + NameOfs + J - 1] := Ord(Exports_[I][J]);
+      Inc(NameOfs, Length(Exports_[I]) + 1);
+    end;
+  end;
   NameOfs := (Length(Imports) + 1) * 20;
   for I := 0 to High(Imports) do
   begin
@@ -424,6 +476,34 @@ begin
       Result[RAW + NameOfs + J - 1] := Ord(Imports[I][J]);
     Inc(NameOfs, Length(Imports[I]) + 1);
   end;
+end;
+
+function MakeDll(Machine: Word; Plus64: Boolean; const Imports: array of string): TBytes;
+begin
+  Result := MakeDllEx(Machine, Plus64, Imports, []);
+end;
+
+(* llama.dll as the pinned release has it: every function Studio calls,
+   less the ones named in Without. *)
+function MakeLlamaDll(const Imports, Without: array of string): TBytes;
+var
+  Names: array of string;
+  I, J: Integer;
+  Skip: Boolean;
+begin
+  SetLength(Names, 0);
+  for I := 0 to LlamaRequiredCount - 1 do
+  begin
+    Skip := False;
+    for J := 0 to High(Without) do
+      if Without[J] = LlamaRequiredName(I) then Skip := True;
+    if Skip then Continue;
+    SetLength(Names, Length(Names) + 1);
+    Names[High(Names)] := LlamaRequiredName(I);
+  end;
+  SetLength(Names, Length(Names) + 1);
+  Names[High(Names)] := 'llama_something_else';
+  Result := MakeDllEx($8664, True, Imports, Names);
 end;
 
 procedure WriteBytes(const Path: string; const B: TBytes);
@@ -465,9 +545,10 @@ procedure TestDlls;
 var
   M: TBytesStream;
   Info: TPeInfo;
-  Dir, Dir2, Empty: string;
+  Dir, Dir2, Old, Empty: string;
   C: TLocalDllCheck;
-  Dirs: TLocalStrings;
+  Dirs, Names: TLocalStrings;
+  I: Integer;
 begin
   M := TBytesStream.Create(MakeDll($8664, True,
     ['ggml.dll', 'ggml-base.dll', 'KERNEL32.dll', 'MSVCP140.dll']));
@@ -516,29 +597,144 @@ begin
   CheckEq(Length(Dirs), 3, 'dirs with a setting');
   CheckEq(Dirs[0], '/my/dlls', 'the configured folder first');
 
-  { a whole bundle, as the release has it }
+  { the export table }
+  M := TBytesStream.Create(MakeDllEx($8664, True, ['ggml.dll'], ['llama_decode', 'llama_free', 'llama_tokenize']));
+  try
+    Names := ReadPeExports(M);
+    Info := ReadPeInfo(M);
+  finally
+    M.Free;
+  end;
+  CheckEq(Length(Names), 3, 'PE: three exports');
+  if Length(Names) = 3 then
+  begin
+    CheckEq(Names[0], 'llama_decode', 'PE: first export');
+    CheckEq(Names[2], 'llama_tokenize', 'PE: last export');
+  end;
+  Check((Length(Info.Imports) = 1) and (Info.Imports[0] = 'ggml.dll'), 'PE: imports beside exports');
+  M := TBytesStream.Create(MakeDll($8664, True, ['a.dll']));
+  try
+    Check(Length(ReadPeExports(M)) = 0, 'PE: no export table, no names');
+  finally
+    M.Free;
+  end;
+  M := TBytesStream.Create(Copy(MakeDllEx($8664, True, [], ['a', 'b']), 0, $200 + $400 + 44));
+  try
+    Check(Length(ReadPeExports(M)) = 0, 'PE: a cut export table does not crash');
+  finally
+    M.Free;
+  end;
+  M := TBytesStream.Create(TEncoding.UTF8.GetBytes('this is not a DLL at all, whatever its name may say about it......'));
+  try
+    Check(Length(ReadPeExports(M)) = 0, 'PE: text has no exports');
+  finally
+    M.Free;
+  end;
+  Check(LlamaRequiredCount >= 30, 'the functions Studio calls');
+  CheckEq(LOCAL_DLL_LLAMA_BUILD, LLAMA_TAG, 'the build named to the user is the one the records are pinned to');
+  Check(Pos(LLAMA_TAG, LOCAL_DLL_ZIP) > 0, 'and so is the zip');
+  Check(Pos(LLAMA_TAG, LOCAL_DLL_RELEASES_URL) > 0, 'and the link');
+
+  { the DLLs of the release zip }
   Dir := TempDir('dll-ok');
-  WriteBytes(Dir + PathDelim + 'llama.dll', MakeDll($8664, True,
-    ['ggml.dll', 'ggml-base.dll', 'KERNEL32.dll', 'MSVCP140.dll', 'api-ms-win-crt-heap-l1-1-0.dll']));
-  WriteBytes(Dir + PathDelim + 'ggml.dll', MakeDll($8664, True,
-    ['ggml-cpu.dll', 'ggml-rpc.dll', 'ggml-base.dll', 'KERNEL32.dll']));
-  WriteBytes(Dir + PathDelim + 'ggml-base.dll', MakeDll($8664, True, ['KERNEL32.dll', 'VCRUNTIME140.dll']));
-  WriteBytes(Dir + PathDelim + 'ggml-cpu.dll', MakeDll($8664, True, ['ggml-base.dll', 'VCOMP140.DLL']));
-  WriteBytes(Dir + PathDelim + 'ggml-rpc.dll', MakeDll($8664, True, ['ggml-base.dll', 'WS2_32.dll']));
+  WriteBytes(Dir + PathDelim + 'llama.dll', MakeLlamaDll(
+    ['ggml.dll', 'ggml-base.dll', 'KERNEL32.dll', 'MSVCP140.dll', 'api-ms-win-crt-heap-l1-1-0.dll'], []));
+  WriteBytes(Dir + PathDelim + 'ggml.dll', MakeDll($8664, True, ['ggml-base.dll', 'KERNEL32.dll']));
+  WriteBytes(Dir + PathDelim + 'ggml-base.dll', MakeDll($8664, True,
+    ['libomp.dll', 'KERNEL32.dll', 'VCRUNTIME140.dll']));
+  WriteBytes(Dir + PathDelim + 'libomp.dll', MakeDll($8664, True, ['KERNEL32.dll', 'PSAPI.DLL']));
+  WriteBytes(Dir + PathDelim + 'ggml-cpu-haswell.dll', MakeDll($8664, True,
+    ['ggml-base.dll', 'libomp.dll', 'ADVAPI32.dll']));
+  WriteBytes(Dir + PathDelim + 'ggml-cpu-x64.dll', MakeDll($8664, True, ['ggml-base.dll', 'libomp.dll']));
+  { not a backend, and not looked at }
+  WriteBytes(Dir + PathDelim + 'llama-server.exe', TEncoding.UTF8.GetBytes('MZ'));
   C := CheckLlamaDir(Dir);
-  Check(C.Ok, 'a whole bundle is accepted: ' + C.Message);
+  Check(C.Ok, 'the release zip is accepted: ' + C.Message);
   Check(C.NeedsRuntime, 'it needs the C++ runtime');
   CheckEq(Length(C.Missing), 0, 'nothing missing');
+  CheckEq(Length(C.CpuBackends), 2, 'both CPU backends are seen');
+  Check(not C.WrongBuild, 'and the build is not doubted');
 
-  { the localpal README's list leaves ggml-rpc.dll out: say so by name }
-  DeleteFile(Dir + PathDelim + 'ggml-rpc.dll');
+  { a backend plugin needs what it imports }
+  DeleteFile(Dir + PathDelim + 'ggml-cpu-x64.dll');
+  WriteBytes(Dir + PathDelim + 'ggml-cpu-zen4.dll', MakeDll($8664, True, ['ggml-base.dll', 'other.dll']));
   C := CheckLlamaDir(Dir);
-  Check(not C.Ok and C.Present, 'a bundle short of one DLL is refused');
-  Check((Length(C.Missing) = 1) and (C.Missing[0] = 'ggml-rpc.dll'), 'the missing one is named');
-  Check(Pos('ggml-rpc.dll (needed by ggml.dll)', C.Message) > 0, 'and who needs it: ' + C.Message);
+  Check(not C.Ok and (Length(C.Missing) = 1) and (C.Missing[0] = 'other.dll'), 'a plugin''s import is missed');
+  Check(Pos('other.dll (needed by ggml-cpu-zen4.dll)', C.Message) > 0, 'and who needs it: ' + C.Message);
+  Check(Pos('CPU backend', C.Message) = 0, 'a CPU backend is there, and is not asked for');
+  DeleteFile(Dir + PathDelim + 'ggml-cpu-zen4.dll');
+
+  { a file missing and no CPU backend either: both are said at once }
+  RenameFile(Dir + PathDelim + 'ggml-cpu-haswell.dll', Dir + PathDelim + 'haswell.keep');
+  RenameFile(Dir + PathDelim + 'libomp.dll', Dir + PathDelim + 'libomp.keep');
+  C := CheckLlamaDir(Dir);
+  Check(not C.Ok and (Pos('libomp.dll (needed by ggml-base.dll)', C.Message) > 0),
+    'a missing file is named: ' + C.Message);
+  Check(Pos('and a CPU backend (ggml-cpu-*.dll)', C.Message) > 0, 'and the missing backend with it');
+  RenameFile(Dir + PathDelim + 'haswell.keep', Dir + PathDelim + 'ggml-cpu-haswell.dll');
+  RenameFile(Dir + PathDelim + 'libomp.keep', Dir + PathDelim + 'libomp.dll');
+
+  { no CPU backend at all: llama.dll would load and then run nothing }
+  DeleteFile(Dir + PathDelim + 'ggml-cpu-haswell.dll');
+  C := CheckLlamaDir(Dir);
+  Check(not C.Ok and C.Present, 'a folder without a CPU backend is refused');
+  CheckEq(Length(C.CpuBackends), 0, 'none is seen');
+  Check((Length(C.Missing) = 1) and (C.Missing[0] = 'ggml-cpu-*.dll'), 'the missing thing is named');
+  Check(Pos('no CPU backend', C.Message) > 0, 'and the message says so: ' + C.Message);
+  Check(Pos(LOCAL_DLL_ZIP, C.Message) > 0, 'and names the zip');
+  { a build that links its one CPU backend in is as good }
+  WriteBytes(Dir + PathDelim + 'ggml-cpu.dll', MakeDll($8664, True, ['ggml-base.dll']));
+  C := CheckLlamaDir(Dir);
+  Check(C.Ok and (Length(C.CpuBackends) = 1), 'ggml-cpu.dll counts as a CPU backend: ' + C.Message);
+  DeleteFile(Dir + PathDelim + 'ggml-cpu.dll');
+  { a file that only looks like one does not }
+  WriteBytes(Dir + PathDelim + 'ggml-cpu-readme.txt', TEncoding.UTF8.GetBytes('x'));
+  WriteBytes(Dir + PathDelim + 'ggml-cuda.dll', MakeDll($8664, True, ['ggml-base.dll']));
+  C := CheckLlamaDir(Dir);
+  Check(not C.Ok and (Length(C.CpuBackends) = 0), 'a text file and a GPU backend are not CPU backends');
+  DeleteFile(Dir + PathDelim + 'ggml-cpu-readme.txt');
+  DeleteFile(Dir + PathDelim + 'ggml-cuda.dll');
+  WriteBytes(Dir + PathDelim + 'ggml-cpu-haswell.dll', MakeDll($8664, True, ['ggml-base.dll', 'libomp.dll']));
+
+  { something a DLL imports is gone: say so by name, and who wanted it }
+  DeleteFile(Dir + PathDelim + 'libomp.dll');
+  C := CheckLlamaDir(Dir);
+  Check(not C.Ok and C.Present, 'a folder short of one DLL is refused');
+  Check((Length(C.Missing) = 1) and (C.Missing[0] = 'libomp.dll'), 'the missing one is named');
+  Check(Pos('libomp.dll (needed by ', C.Message) > 0, 'and who needs it: ' + C.Message);
+  Check(Pos('CPU backend', C.Message) = 0, 'the backend is there and is not asked for');
+  WriteBytes(Dir + PathDelim + 'libomp.dll', MakeDll($8664, True, ['KERNEL32.dll']));
   DeleteFile(Dir + PathDelim + 'ggml.dll');
   C := CheckLlamaDir(Dir);
   Check(not C.Ok and (Length(C.Missing) >= 1) and (C.Missing[0] = 'ggml.dll'), 'ggml.dll missing');
+  WriteBytes(Dir + PathDelim + 'ggml.dll', MakeDll($8664, True, ['ggml-base.dll', 'KERNEL32.dll']));
+
+  (* an older llama.cpp -- the Embarcadero bundle Studio used before: every
+     DLL there, a CPU backend linked in, and llama.dll without the newer
+     functions *)
+  Old := TempDir('dll-old');
+  WriteBytes(Old + PathDelim + 'llama.dll', MakeLlamaDll(['ggml.dll', 'ggml-base.dll'],
+    ['llama_model_load_from_file', 'llama_init_from_model', 'llama_get_memory',
+     'llama_memory_clear', 'llama_memory_seq_rm', 'llama_version']));
+  WriteBytes(Old + PathDelim + 'ggml.dll', MakeDll($8664, True, ['ggml-cpu.dll', 'ggml-base.dll']));
+  WriteBytes(Old + PathDelim + 'ggml-base.dll', MakeDll($8664, True, ['KERNEL32.dll']));
+  WriteBytes(Old + PathDelim + 'ggml-cpu.dll', MakeDll($8664, True, ['ggml-base.dll']));
+  C := CheckLlamaDir(Old);
+  Check(not C.Ok and C.Present and C.WrongBuild, 'an older llama.dll is refused before it is loaded');
+  CheckEq(Length(C.Missing), 0, 'though no file is missing');
+  Check(Pos('is not llama.cpp ' + LLAMA_TAG, C.Message) > 0, 'the message names the build wanted: ' + C.Message);
+  Check(Pos('llama_model_load_from_file', C.Message) > 0, 'and a function it lacks');
+  Check(Pos('and 3 more', C.Message) > 0, 'and how many more');
+  Check(Pos(LOCAL_DLL_ZIP, C.Message) > 0, 'and the zip to download');
+  { one missing function is enough }
+  WriteBytes(Old + PathDelim + 'llama.dll', MakeLlamaDll(['ggml.dll', 'ggml-base.dll'], ['llama_version']));
+  C := CheckLlamaDir(Old);
+  Check(not C.Ok and C.WrongBuild and (Pos('it lacks llama_version.', C.Message) > 0),
+    'one function short: ' + C.Message);
+  { a llama.dll whose exports cannot be read is left to the load-time check }
+  WriteBytes(Old + PathDelim + 'llama.dll', MakeDll($8664, True, ['ggml.dll', 'ggml-base.dll']));
+  C := CheckLlamaDir(Old);
+  Check(C.Ok and not C.WrongBuild, 'no export table proves nothing: ' + C.Message);
 
   { 32-bit DLLs }
   Dir2 := TempDir('dll-x86');
@@ -554,21 +750,29 @@ begin
   Empty := TempDir('dll-none');
   C := CheckLlamaDir(Empty);
   Check(not C.Ok and not C.Present, 'an empty folder has no llama.dll');
+  Check(Pos('llama.dll is not in', C.Message) > 0, 'and the message says so');
   C := FindLlamaDir([Empty, Dir2]);
   Check(not C.Ok and C.Present and (C.Dir = Dir2), 'the diagnosis is of the folder that has llama.dll');
   C := FindLlamaDir([Empty]);
   Check(not C.Ok and (Pos(Empty, C.Message) > 0), 'not found: the folders tried are named');
-  { now put the bundle right again and let the search find it past the others }
-  WriteBytes(Dir + PathDelim + 'ggml.dll', MakeDll($8664, True, ['ggml-base.dll']));
   C := FindLlamaDir([Empty, Dir2, Dir]);
   Check(C.Ok and (C.Dir = Dir), 'the first complete folder wins');
 
-  Check(LocalDllBundleCount = 4, 'four bundles');
-  CheckEq(LocalDllBundleName(0), 'AVX2', 'AVX2 first');
+  Check(LocalDllBundleCount = 3, 'three files of the release');
+  CheckEq(LocalDllBundleName(0), LOCAL_DLL_ZIP, 'the CPU zip first');
+  Check(Pos('tested with', LocalDllBundleWhen(0)) > 0, 'and it is the tested one');
+  for I := 1 to LocalDllBundleCount - 1 do
+  begin
+    Check(Pos(LLAMA_TAG, LocalDllBundleName(I)) > 0, 'of the pinned release: ' + LocalDllBundleName(I));
+    Check(Pos('Not tested', LocalDllBundleWhen(I)) > 0, 'a GPU file is said to be untested');
+  end;
   Check(Pos(LOCAL_DLL_RELEASES_URL, LocalDllHelpText) > 0, 'the help names the release page');
-  Check(Pos('ggml-rpc.dll', LocalDllHelpText) > 0, 'the help names every DLL');
+  Check(Pos(LOCAL_DLL_ZIP, LocalDllHelpText) > 0, 'and the zip');
+  Check(Pos('ggml-cpu-*.dll', LocalDllHelpText) > 0, 'and the backend plugins');
+  Check(Pos('Embarcadero', LocalDllHelpText) > 0, 'and that the old bundle no longer works');
   RemoveDirAll(Dir);
   RemoveDirAll(Dir2);
+  RemoveDirAll(Old);
   RemoveDirAll(Empty);
 end;
 
@@ -920,7 +1124,7 @@ begin
     CheckEq(S.NCtx, 512, 'window clamped');
     CheckEq(E.LoadedOptions.NCtx, 512, 'and that is what the engine got');
     CheckEq(E.LoadedOptions.NGpuLayers, -1, 'gpu layers clamped');
-    CheckEq(E.LoadedOptions.ChatFormat, 'chatml', 'an unknown format becomes chatml');
+    CheckEq(E.LoadedOptions.ChatFormat, LOCAL_FORMAT_AUTO, 'an unknown format becomes the model''s own');
     CheckEq(LocalHostStateText(S), 'Ready: smollm2-360m-instruct-q4_k_m', 'ready text');
 
     Check(H.Run(M, 50, 0.5, 'Request', Text, St, Err), 'a run answers: ' + Err);

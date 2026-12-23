@@ -24,18 +24,21 @@ directory: <https://github.com/google/skia/tree/main/third_party>.
 When RAD Studio moves to a Skia4Delphi release whose licence text changed,
 fetch the two files again and update the commits above.
 
-## Compiled into the 64-bit exe: llama-cpp-delphi
+## Not shipped: llama.cpp
 
 The **Local models** tab ([docs/local-models.md](../../docs/local-models.md))
-is built with Embarcadero's Delphi bindings for llama.cpp, vendored in
-`src/pkg/vendor/llama-cpp-delphi/` at upstream commit
-`9a25fe52d89ec0e4e2a68a32681ac3b6d4b760cf`, with the changes that
-directory's `NOTICE` lists (one fix in `LlamaCpp.Completion.pas`), and
-compiled into `PasclawStudio.exe` for 64-bit Windows only. The upstream README states the
-MIT licence but the repository has no licence file, so the zips carry
-PasClaw's own record of it: `llama-cpp-delphi-LICENSE.txt` and
-`llama-cpp-delphi-NOTICE.txt`, copied from that directory's `LICENSE` and
-`NOTICE`.
+runs models with llama.cpp. Nothing of llama.cpp is in a Studio zip:
+whoever wants local models downloads the official release zip for the build
+Studio is written against (the tab names it). llama.cpp is under the MIT
+licence, Copyright (c) 2023-2026 The ggml authors:
+<https://github.com/ggml-org/llama.cpp/blob/master/LICENSE>. The release zip
+also holds `libomp.dll`, LLVM's OpenMP runtime, with its licence beside it
+(`LICENSE-LLVM-OpenMP`).
 
-llama.cpp itself (the DLLs) is not shipped: whoever wants local models
-downloads them from Embarcadero's release page.
+The code in Studio that calls those DLLs is PasClaw's own, in
+`src/pkg/component/PasClaw.Client.LocalModel.Llama*.pas`. Parts of it are
+adapted from [Short-Long-Memory-LLM](https://github.com/FMXExpress/Short-Long-Memory-LLM)
+(MIT), as the header of each of those units says. Until 2026-12-23 Studio
+was built with Embarcadero's llama-cpp-delphi bindings instead; they are no
+longer in the source tree or in the exe, and the zips no longer carry
+`llama-cpp-delphi-LICENSE.txt` and `llama-cpp-delphi-NOTICE.txt`.

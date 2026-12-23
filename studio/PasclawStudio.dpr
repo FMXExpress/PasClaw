@@ -26,6 +26,8 @@ uses
   PasClaw.Client.LocalModel.Host in '..\src\pkg\component\PasClaw.Client.LocalModel.Host.pas',
   PasClaw.Client.LocalModel.Files in '..\src\pkg\component\PasClaw.Client.LocalModel.Files.pas',
   PasClaw.Client.LocalModel.Worker in '..\src\pkg\component\PasClaw.Client.LocalModel.Worker.pas',
+  PasClaw.Client.LocalModel.LlamaApi in '..\src\pkg\component\PasClaw.Client.LocalModel.LlamaApi.pas',
+  PasClaw.Client.LocalModel.LlamaChat in '..\src\pkg\component\PasClaw.Client.LocalModel.LlamaChat.pas',
   PasClaw.Client.LocalModel.Llama in '..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas',
   PasclawComputer in 'PasclawComputer.pas',
   PasclawMini in 'PasclawMini.pas';
