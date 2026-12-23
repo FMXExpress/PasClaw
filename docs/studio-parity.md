@@ -417,7 +417,7 @@ display scaling.
 | Client width | Class | What changes |
 |---|---|---|
 | 1100 and up | Wide | Everything side by side: sessions, chat, Details docked at the right. |
-| 820 to 1099 | Medium | Details floats over the chat once the chat would keep less than its minimum beside it (`DetailsPlan`; it goes by the room, so with the sessions column closed it can still dock). |
+| 820 to 1099 | Medium | Details floats over the chat once the chat would keep less than its minimum beside it (`DetailsPlan`; it goes by the room, so with the sessions column closed it can still dock). Floating, here and in the narrower classes, it stops above the composer (`DetailsFloatH`). |
 | 560 to 819 | Compact | The sessions column is a drawer over the chat (`SessionsPlan`). Opening Details closes the drawer and the other way round, so one pane is over the chat at a time. List-and-detail pages stack. |
 | under 560 | Narrow | The chat's toolbar shows signs without words; Settings rows put the label above the control. |
 
@@ -431,6 +431,24 @@ Other rules, each from the room the part itself has rather than the class:
   page is one of the hidden, More carries its name and the underline, so
   the header always says where you are. More is a tab like the others: it
   takes the focus, and Enter or Space opens the menu.
+  Its caret is placed from the tab's own size (`NavCaretPlace`), so it is
+  in the same place idle, under the pointer, pressed and after a page is
+  picked from the menu.
+- **Buttons with words** (`ButtonFitW`): a button whose width is set for
+  the window class (the header's Connect, Light/Dark, Show and Clear; the
+  chat's Undo, Redo, Tools and Copy; Relay's worker buttons) is never
+  narrower than its caption. With `[ui] icon_buttons=false`, or a style
+  without the faces, the header's "Connected" keeps its whole word at 480
+  px and the tabs beside it give way to More; with the signs on nothing
+  changes, a sign needs no fitting.
+- **Floating Details** (`DetailsFloatH`): where the column floats over the
+  chat it covers the transcript's right side and the chat's toolbar, never
+  the composer: it ends where the composer starts, so the message box,
+  Send and Stop stay in reach, and follows the composer when that grows
+  (an attachment, a queued message). The web UI's column is docked at
+  these widths and its composer ends beside it; Studio's transcript does
+  not narrow under its minimum, so the column gives up height instead of
+  the composer giving up width. Docked, it is the tab's full height.
 - **Chat toolbar** (`ChatBarFit`): Parameters and Context always show.
   As the chat column narrows the parameters' summary goes, then every
   button shows its sign alone, then Tools, Jobs, Undo and Redo, and Files

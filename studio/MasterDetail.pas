@@ -433,6 +433,8 @@ type
       column open while either is. }
     FDetailsPane: TLayout;
     FDetailsFill: TRectangle;
+    { its rule: on the left docked, and under it too while it floats }
+    FDetailsRule: TRectangle;
     FDetailsScroll: TVertScrollBox;
     FFittingDetails: Boolean;
     { a header tab was pressed with the pointer: its click drops the focus,
@@ -1228,6 +1230,8 @@ type
     function DetailsLabel(Host: TFmxObject; const Text: string;
       Ink: TAlphaColor; Size: Single; Bold: Boolean): TLabel;
     procedure UpdateDetailsPane;
+    function ComposerZoneH: Integer;
+    procedure ComposerLayoutResize(Sender: TObject);
     procedure FitDetailsSections;
     procedure DetailsPaneResize(Sender: TObject);
     procedure DetailsCloseClick(Sender: TObject);
@@ -1315,6 +1319,8 @@ type
     procedure LoadToolImage(const Src: string; const Bytes: TBytes);
     procedure FillToolImageFrame(Frame: TRectangle);
     procedure ShowToolImage(const Src: string);
+    procedure NavMoreResize(Sender: TObject);
+    procedure PlaceNavCaret;
     procedure NavTabMouseEnter(Sender: TObject);
     procedure NavTabMouseLeave(Sender: TObject);
     procedure NavTabMouseDown(Sender: TObject; Button: TMouseButton;
@@ -2382,6 +2388,12 @@ const
      16 px and gap (LABEL_GAP in the generator) and the face's own padding
      either side. *)
   ICON_LABEL_ROOM = 18 + 2 * 12;
+  { the room a captioned button's face takes besides its words }
+  BTN_TEXT_PAD = 12;
+  { More's caret, and its right edge from the tab's }
+  NAV_CARET_W = 8;
+  NAV_CARET_H = 4;
+  NAV_CARET_INSET = 8;
   (* An icon button's state colour (SetIconTint): none, then the web's
      --accent, --ok, --warn and --danger, as their dark-theme inks
      (LabelInkFor gives the light twin). *)
@@ -5752,7 +5764,10 @@ begin
   Caret.Stroke.Thickness := 1.4;
   Caret.WrapMode := TPathWrapMode.Fit;
   Caret.Opacity := 0.8;
-  Caret.SetBounds(0, 0, 8, 4);
+  Caret.SetBounds(0, 0, NAV_CARET_W, NAV_CARET_H);
+  { the caret follows the tab's size, whenever the header gives it one }
+  FNavMore.OnResize := NavMoreResize;
+  PlaceNavCaret;
   ClearStyleFrame(FNavMore);
   FNavMoreMenu := TPopupMenu.Create(Self);
   FNavMoreMenu.Parent := Self;
@@ -5859,10 +5874,7 @@ begin
       FNavMore.Width := MoreW;
     if FNavMore.Visible <> (N < Count) then
       FNavMore.Visible := N < Count;
-    for I := 0 to FNavMore.ChildrenCount - 1 do
-      if FNavMore.Children[I] is TPath then
-        TPath(FNavMore.Children[I]).SetBounds(MoreW - 16,
-          (FNavMore.Height - 4) / 2, 8, 4);
+    PlaceNavCaret;
     { the page it stands for, as a tab's tag says its own (NavTabCaption) }
     if (N < Count) and (ActiveAt >= N) then
       FNavMore.TagString := NAV_TAB_TAG + Active
@@ -5873,6 +5885,31 @@ begin
   finally
     FNavFitting := False;
   end;
+end;
+
+procedure TMasterDetailForm.PlaceNavCaret;
+(* More's caret, from the tab's size as it is now (NavCaretPlace). It was
+   placed in ApplyNavFit alone, and only when the tabs shown changed: the
+   first fit runs before the header has given the tab its height, so the
+   caret sat near the top edge until a page picked from the menu fitted
+   the tabs again and dropped it to the middle. *)
+var
+  I: Integer;
+  Place: TNavCaret;
+begin
+  if FNavMore = nil then
+    Exit;
+  Place := NavCaretPlace(FNavMore.Width, FNavMore.Height, NAV_CARET_W,
+    NAV_CARET_H, NAV_CARET_INSET);
+  for I := 0 to FNavMore.ChildrenCount - 1 do
+    if FNavMore.Children[I] is TPath then
+      TPath(FNavMore.Children[I]).SetBounds(Place.Left, Place.Top,
+        NAV_CARET_W, NAV_CARET_H);
+end;
+
+procedure TMasterDetailForm.NavMoreResize(Sender: TObject);
+begin
+  PlaceNavCaret;
 end;
 
 procedure TMasterDetailForm.NavMoreClick(Sender: TObject);
@@ -6692,11 +6729,9 @@ begin
   { The drawer-header buttons are not resized here: the drawer's width does
     not track the window, and both are created at caption width so the
     icon-less fallback already fits. }
-  if FRefreshButton <> nil then
-  begin
-    SetButtonWidth(FRefreshButton, IfThen(Narrow, 44, IfThen(Compact, 78, 92)));
-    RenderConnectButton;   { caption follows connection state, not layout }
-  end;
+  { caption follows connection state, not layout; its width follows both
+    (RenderConnectButton) }
+  RenderConnectButton;
   if FThemeButton <> nil then
   begin
     FThemeButton.Visible := not Narrow;
@@ -8324,6 +8359,7 @@ begin
   Composer.Parent := ChatMain;
   Composer.Align := TAlignLayout.Bottom;
   Composer.Height := 176;
+  Composer.OnResize := ComposerLayoutResize;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
 
   { The web's composer: one rounded box holding the message, its bar and
@@ -8716,6 +8752,7 @@ begin
   FDetailsFill.Fill.Kind := TBrushKind.Solid;
   FDetailsFill.Fill.Color := ThemePaintColor(UI_PANEL);
   Chrome := TRectangle.Create(Self);
+  FDetailsRule := Chrome;
   Chrome.Parent := FDetailsPane;
   Chrome.Align := TAlignLayout.Contents;
   StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 0, False);
@@ -8938,19 +8975,48 @@ begin
     FDetailsPane.Width := 0
   else if not Plan.Docked then
   begin
+    (* down to the composer and no further (DetailsFloatH): at the tab's
+       full height it lay over Send and Stop, and over the message box *)
     FDetailsPane.Align := TAlignLayout.None;
     FDetailsPane.SetBounds(Avail - Plan.Width, 0, Plan.Width,
-      FDetailsPane.ParentControl.Height);
+      DetailsFloatH(Round(FDetailsPane.ParentControl.Height),
+      ComposerZoneH));
     FDetailsPane.BringToFront;
+    { its lower edge is in the open now, over the transcript }
+    if FDetailsRule <> nil then
+      FDetailsRule.Sides := [TSide.Left, TSide.Bottom];
   end
   else
   begin
     FDetailsPane.Align := TAlignLayout.Right;
     FDetailsPane.Width := Plan.Width;
+    if FDetailsRule <> nil then
+      FDetailsRule.Sides := [TSide.Left];
   end;
   FDetailsPane.Visible := Open;
   if Open then
     FitDetailsSections;
+end;
+
+function TMasterDetailForm.ComposerZoneH: Integer;
+{ What the composer takes of the Chat tab's height, with its margins: it is
+  at the tab's bottom edge, so the rest of the tab is above it. }
+begin
+  Result := 0;
+  if (FComposerLayout <> nil) and FComposerLayout.Visible then
+    Result := Ceil(FComposerLayout.Height + FComposerLayout.Margins.Top +
+      FComposerLayout.Margins.Bottom);
+end;
+
+procedure TMasterDetailForm.ComposerLayoutResize(Sender: TObject);
+{ The composer grew or shrank (an attachment, a queued message, a short
+  window): a floating Details ends where it now starts. }
+begin
+  if (FDetailsPane <> nil) and FDetailsPane.Visible and
+     (FDetailsPane.Align = TAlignLayout.None) and
+     (FDetailsPane.ParentControl <> nil) then
+    FDetailsPane.Height := DetailsFloatH(
+      Round(FDetailsPane.ParentControl.Height), ComposerZoneH);
 end;
 
 procedure TMasterDetailForm.FitDetailsSections;
@@ -23271,6 +23337,7 @@ procedure TMasterDetailForm.RenderConnectButton;
   connected, so it never answered the only question it is well placed to
   answer. It now reports the STATE and stays clickable as a reconnect. }
 var
+  Cls: TWindowClass;
   Online: Boolean;
 begin
   if FRefreshButton = nil then
@@ -23284,6 +23351,11 @@ begin
   else
     SetIconButton(FRefreshButton, 'unlinkedtoolbutton',
       'Connect to the gateway', 'Connect');
+  { the width its window class gives it, or what the word it now shows
+    needs: after the caption, which SetButtonWidth measures }
+  Cls := WindowClassOf(ClientWidth);
+  SetButtonWidth(FRefreshButton, IfThen(Cls = wcNarrow, 44,
+    IfThen(Cls = wcCompact, 78, 92)));
 end;
 
 procedure TMasterDetailForm.StyleQuietLabel(LabelControl: TLabel; Size: Single;
@@ -28827,10 +28899,24 @@ procedure TMasterDetailForm.SetButtonWidth(Button: TButton; W: Single);
   with the icons and the two that already existed were missed, leaving
   Params and Tools as wide, mostly empty pills. The rule lives here now, so
   a new call site cannot forget it. }
+var
+  Pad: Integer;
+  TextW: Integer;
 begin
   if (Button = nil) or IsIconified(Button) then
     Exit;
-  Button.Width := W;
+  (* and never narrower than its words (ButtonFitW): the widths the callers
+     pass are for a window class, and were chosen with the signs on -- with
+     [ui] icon_buttons=false the header's "Connected" had 44 px in a narrow
+     window and read "Con" *)
+  TextW := 0;
+  if Button.Text <> '' then
+    TextW := Ceil(MeasuredWidth(Button.Text, 12.5));
+  if EndsText(ICON_LABEL_SUFFIX, Button.StyleLookup) then
+    Pad := ICON_LABEL_ROOM
+  else
+    Pad := BTN_TEXT_PAD;
+  Button.Width := ButtonFitW(Round(W), TextW, Pad);
 end;
 
 class function TMasterDetailForm.IsIconified(Button: TButton): Boolean;
