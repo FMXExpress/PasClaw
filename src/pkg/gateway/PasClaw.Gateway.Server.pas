@@ -12345,9 +12345,10 @@ type
   private
     FContext: TIdContext;
     FStreamer: TSSEStreamer;
-    function ClientGone: Boolean;
   public
     constructor Create(AContext: TIdContext; AStreamer: TSSEStreamer);
+    { Has the client that asked for this turn gone? }
+    function ClientGone: Boolean;
     procedure BeforeTurn(var ContinueTurn: Boolean;
                          var Messages: TMessageArray); override;
     procedure BeforeToolCall(const ToolCall: TToolCall;
@@ -13282,7 +13283,27 @@ begin
       else
         FinishReason := 'stop';
 
-      if Length(Loop.LastResp.ToolCalls) > 0 then
+      (* A hook ended the turn: the client that asked for it has gone
+         (TDisconnectAbortHook), or another hook said stop. The last
+         response still carries the tool calls of the round before, which
+         is also how a turn that ran out of steps looks -- so this is
+         asked first. It was not: a turn its client left after two steps
+         was logged as "tool loop hit MaxIterations=25" and finished with
+         finish_reason=length, the mark of a limit stop. Nobody is told to
+         raise a limit that was not reached. *)
+      if Loop.StoppedByHook then
+      begin
+        FinishReason := 'stop';
+        if AbortHook.ClientGone then
+          LogInfo('chat/completions: turn ended -- client disconnected ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)])
+        else
+          LogInfo('chat/completions: turn ended -- stopped by a hook ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)]);
+      end
+      else if Length(Loop.LastResp.ToolCalls) > 0 then
       begin
         Loop.Content := Trim(Loop.Content);
         if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
