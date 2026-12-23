@@ -6834,10 +6834,14 @@ end;
 
 function TGatewayServer.AskVia(const ToolName, ArgsJSON, Resource, Reason: string;
   Notify: TAskNotify; Alive: TAskAlive): TAskAnswer;
+const
+  AskSliceMs = 250;
+  AskSettleMs = 300;
+  AskSettleStepMs = 50;
 var
   P: TPendingAsk;
   i, Waited, LimitMs: Integer;
-  Answered: Boolean;
+  Answered, Gone: Boolean;
 begin
   { Nobody to show it to: no desktop on the event feed, and no chat stream
     that draws asks. Nobody answered -- a gate refuses, and workflow_save
@@ -6847,6 +6851,40 @@ begin
   begin
     LogWarn('permissions: "%s" needs an answer and no web UI is connected -- not asked', [ToolName]);
     Exit;
+  end;
+  (* The turn's own client has gone: it stopped the turn (Stop, or Esc
+     pressed twice), or its window closed. The call was announced to it a
+     moment ago, and the check before the call (TDisconnectAbortHook) can
+     pass before the close arrives -- so the question would go up on every
+     desktop for a turn nobody is running, and the tool would run if
+     someone allowed it. Not asked. *)
+  if Assigned(Alive) and not Alive() then
+  begin
+    LogInfo('permissions: the turn''s client stopped it -- "%s" not asked about', [ToolName]);
+    Exit;
+  end;
+  (* And a moment for a stop that is already on its way. A client told to
+     stop while it waits on the stream can only act when the stream next
+     gives it something (the FMX clients' HTTP layer lets go of a request
+     at its next byte) -- and the next thing it is given is this call's
+     announcement, written just before this. It closes the stream then;
+     that takes a round trip, and the look above was taken before it. So
+     the stream is watched for a third of a second before the question
+     goes up anywhere: a stop requested before the question existed means
+     the question is never shown, rather than shown and taken back. *)
+  if Assigned(Alive) then
+  begin
+    Waited := 0;
+    while Waited < AskSettleMs do
+    begin
+      Sleep(AskSettleStepMs);
+      Inc(Waited, AskSettleStepMs);
+      if not Alive() then
+      begin
+        LogInfo('permissions: the turn''s client stopped it -- "%s" not asked about', [ToolName]);
+        Exit;
+      end;
+    end;
   end;
   P := TPendingAsk.Create;
   FAskLock.Enter;
@@ -6874,17 +6912,22 @@ begin
   if Assigned(Notify) then Notify('pasclaw-ask ' + P.ToJSON(64000));
   LimitMs := FCfg.PermissionsAskTimeoutSec * 1000;
   try
-    { In one-second slices, so a chat closed mid-question stops the wait
-      instead of holding the turn for the whole timeout. }
+    (* In short slices, so a turn stopped mid-question -- its stream
+       closed -- takes the question back at once instead of holding it up
+       for the whole timeout. Whoever else could still answer it (a desktop
+       on the feed) would be allowing a tool for a turn that has ended. *)
     Answered := False;
+    Gone := False;
     Waited := 0;
     while Waited < LimitMs do
     begin
-      if P.Event.WaitFor(1000) = wrSignaled then begin Answered := True; Break; end;
-      Inc(Waited, 1000);
-      if Assigned(Alive) and not Alive() and (DesktopSubscriberCount = 0) then Break;
+      if P.Event.WaitFor(AskSliceMs) = wrSignaled then begin Answered := True; Break; end;
+      Inc(Waited, AskSliceMs);
+      if Assigned(Alive) and not Alive() then begin Gone := True; Break; end;
     end;
     if Answered then Result := P.Answer
+    else if Gone then
+      LogInfo('permissions: the turn''s client stopped it -- the question about "%s" is withdrawn', [ToolName])
     else LogWarn('permissions: no answer for "%s" -- not allowed', [ToolName]);
   finally
     FAskLock.Enter;
@@ -12345,9 +12388,10 @@ type
   private
     FContext: TIdContext;
     FStreamer: TSSEStreamer;
-    function ClientGone: Boolean;
   public
     constructor Create(AContext: TIdContext; AStreamer: TSSEStreamer);
+    { Has the client that asked for this turn gone? }
+    function ClientGone: Boolean;
     procedure BeforeTurn(var ContinueTurn: Boolean;
                          var Messages: TMessageArray); override;
     procedure BeforeToolCall(const ToolCall: TToolCall;
@@ -12355,10 +12399,14 @@ type
                              var SyntheticResult: string); override;
   end;
 
-  (* The asker of a streamed turn whose client draws asks in the chat (the
-     web UI, which says so with `X-PasClaw-Asks: inline`). An ask goes to
-     the desktop feed as before and also into this turn's own stream as a
-     `: pasclaw-ask {...}` comment; the answer comes back through POST
+  (* The asker of a streamed turn. An ask goes to the desktop feed, and
+     is tied to the turn's stream: once the client has gone (it stopped
+     the turn, or closed) nothing is asked, and a question that is up is
+     withdrawn (AskVia).
+
+     A client that draws asks in the chat (the web UI, which says so with
+     `X-PasClaw-Asks: inline`) also gets the ask in this turn's own stream
+     as a `: pasclaw-ask {...}` comment; the answer comes back through POST
      /v1/permissions/<id> like any other. Other streaming clients never
      send the header: an OpenAI SDK skips the comment and would leave the
      question hanging until the timeout. *)
@@ -12366,8 +12414,10 @@ type
   private
     FServer: TGatewayServer;
     FStreamer: TSSEStreamer;
+    FInline: Boolean;
   public
-    constructor Create(AServer: TGatewayServer; AStreamer: TSSEStreamer);
+    constructor Create(AServer: TGatewayServer; AStreamer: TSSEStreamer;
+                       AInline: Boolean);
     function Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
   end;
 
@@ -12568,17 +12618,23 @@ begin
   end;
 end;
 
-constructor TStreamAsker.Create(AServer: TGatewayServer; AStreamer: TSSEStreamer);
+constructor TStreamAsker.Create(AServer: TGatewayServer; AStreamer: TSSEStreamer;
+  AInline: Boolean);
 begin
   inherited Create;
   FServer := AServer;
   FStreamer := AStreamer;
+  FInline := AInline;
 end;
 
 function TStreamAsker.Ask(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
 begin
-  Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
-                           FStreamer.WriteComment, FStreamer.IsOpen);
+  if FInline then
+    Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
+                             FStreamer.WriteComment, FStreamer.IsOpen)
+  else
+    Result := FServer.AskVia(ToolName, ArgsJSON, Resource, Reason,
+                             nil, FStreamer.IsOpen);
 end;
 
 constructor TDisconnectAbortHook.Create(AContext: TIdContext; AStreamer: TSSEStreamer);
@@ -13245,11 +13301,11 @@ begin
         Streamer). Append (don't replace) so any hooks set upstream survive. }
       AbortHook := TDisconnectAbortHook.Create(AContext, Streamer);
       LoopCfg.Hooks := LoopCfg.Hooks + [AbortHook];
-      if SameText(Trim(ARequest.RawHeaders.Values['X-PasClaw-Asks']), 'inline') then
-      begin
-        StreamAsker := TStreamAsker.Create(Self, Streamer);
-        LoopCfg.OnAsk := StreamAsker.Ask;
-      end;
+      { every streamed turn's asks end with its stream; a client that
+        draws them in the chat also gets them there }
+      StreamAsker := TStreamAsker.Create(Self, Streamer,
+        SameText(Trim(ARequest.RawHeaders.Values['X-PasClaw-Asks']), 'inline'));
+      LoopCfg.OnAsk := StreamAsker.Ask;
       Streamer.WriteComment('connected');
       if not RunCheckpointedLoop(ReqSession, LoopCfg, Msgs, Loop) then
       begin
@@ -13282,7 +13338,27 @@ begin
       else
         FinishReason := 'stop';
 
-      if Length(Loop.LastResp.ToolCalls) > 0 then
+      (* A hook ended the turn: the client that asked for it has gone
+         (TDisconnectAbortHook), or another hook said stop. The last
+         response still carries the tool calls of the round before, which
+         is also how a turn that ran out of steps looks -- so this is
+         asked first. It was not: a turn its client left after two steps
+         was logged as "tool loop hit MaxIterations=25" and finished with
+         finish_reason=length, the mark of a limit stop. Nobody is told to
+         raise a limit that was not reached. *)
+      if Loop.StoppedByHook then
+      begin
+        FinishReason := 'stop';
+        if AbortHook.ClientGone then
+          LogInfo('chat/completions: turn ended -- client disconnected ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)])
+        else
+          LogInfo('chat/completions: turn ended -- stopped by a hook ' +
+                  'after %d step(s) and %d tool call(s)',
+                  [Loop.Iterations, Integer(Loop.ToolCallsDispatched)]);
+      end
+      else if Length(Loop.LastResp.ToolCalls) > 0 then
       begin
         Loop.Content := Trim(Loop.Content);
         if Loop.Content <> '' then Loop.Content := Loop.Content + #10#10;
@@ -15649,9 +15725,12 @@ var
   Seen: TStringList;
   i, j: Integer;
   RelayWorkers: TRelayWorkerArray;
-  IsRelay: Boolean;
+  IsRelay, Routed: Boolean;
+  Standin: string;
 
   procedure AddModel(const Id, OwnedBy: string; Created: Int64);
+  var
+    AskModel: string;
   begin
     if (Id = '') or (Seen.IndexOf(Id) >= 0) then Exit;
     Seen.Add(Id);
@@ -15661,6 +15740,18 @@ var
     if Created > 0 then Item.PutInt('created', Created)
     else                Item.PutInt('created', DateTimeToUnix(Now, False));
     Item.PutStr('owned_by', OwnedBy);
+    (* "thinking": whether a thinking level changes what this model is
+       sent (the provider unit's own table). Left out where that cannot
+       be told: a relay worker, or the auto-router, which may hand the
+       turn to another provider and model. *)
+    AskModel := Id;
+    { the stand-in name for "no default_model": the entry's own model }
+    if Id = Standin then AskModel := '';
+    if not Routed then
+      case ModelThinkingSupport(FCfg, ProvName, AskModel) of
+        mtsYes: Item.PutBool('thinking', True);
+        mtsNo:  Item.PutBool('thinking', False);
+      end;
     DataArr.AddObject(Item);
   end;
 
@@ -15668,6 +15759,8 @@ begin
   DefModel := FCfg.DefaultModel;
   ProvName := FCfg.DefaultProvider;
   IsRelay  := False;
+  Routed   := FCfg.AutoRouter.Enabled;
+  Standin  := '';
   for i := 0 to High(FCfg.Providers) do
     if SameText(FCfg.Providers[i].Name, ProvName) and
        SameText(FCfg.Providers[i].Kind, 'relay') then
@@ -15713,10 +15806,19 @@ begin
       "pasclaw" fallback when relay is the default AND no worker is
       connected AND the operator didn't pin a model -- still better than
       an empty list. }
-    if DefModel = '' then DefModel := 'pasclaw';
+    if DefModel = '' then
+    begin
+      DefModel := 'pasclaw';
+      if Seen.IndexOf(DefModel) < 0 then Standin := DefModel;
+    end;
     AddModel(DefModel, 'pasclaw', 0);
 
     Root.PutArray('data', DataArr);
+    (* For a client's thinking control: the model a request without
+       "model" runs on, and the level one without "thinking" gets
+       (config.json's, as it is now). *)
+    Root.PutStr('default_model', DefModel);
+    Root.PutStr('thinking_level', ThinkingLevelName(ConfiguredThinkingLevel));
     WriteJSON(AResp, 200, Root.ToJSON);
   finally
     Root.Free;

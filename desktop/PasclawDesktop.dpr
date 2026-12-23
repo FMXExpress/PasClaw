@@ -32,6 +32,7 @@ uses
   PasClaw.ComputerUse.Act in '..\src\pkg\tools\PasClaw.ComputerUse.Act.pas',
   PasClaw.Client.Computer in '..\src\pkg\component\PasClaw.Client.Computer.pas',
   PasClaw.Client.ComputerStrip in '..\src\pkg\component\PasClaw.Client.ComputerStrip.pas',
+  PasClaw.Client.Desk in '..\src\pkg\component\PasClaw.Client.Desk.pas',
   FMX.RetroWindows in 'retro\FMX.RetroWindows.pas',
   FMX.RetroSkins in 'retro\FMX.RetroSkins.pas';
 

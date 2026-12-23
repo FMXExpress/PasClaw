@@ -23,11 +23,17 @@ unit PasClaw.Client.ComputerStrip;
     Esc Esc    Escape pressed twice within a second while the strip shows
                (and the agent is not typing itself): the turn using the
                computer gets nothing more from it, a question that is up
-               is answered no, and OnStop lets the form stop its own chat.
+               is answered no -- one on its way to the strip is not drawn
+               -- and OnStop lets the form stop its own chat.
                Seen by a low-level keyboard hook, installed only while the
                strip shows, so a quick double tap is not missed between
-               two polls; polled with GetAsyncKeyState if the hook cannot
-               be installed.
+               two polls; the hook knows the person's keys from the
+               agent's, so a press right after the agent typed counts.
+               Polled with GetAsyncKeyState if the hook cannot be
+               installed, and then a press while the agent types is not
+               counted. Before the strip shows there is nothing here to
+               hear a key: the form stops its own chat and says so with
+               StopConversation, and the turn's requests are refused.
 
   Windows only for now: the strip is Win32, and so is the screen backend
   the clients have been tried with. Elsewhere Supported is False and the
@@ -73,6 +79,15 @@ type
     property OnState: TProc<string> read FOnState write FOnState;
     { Esc Esc: the run that was stopped. Main thread. }
     property OnStop: TProc<string> read FOnStop write FOnStop;
+    (* The form stopped its own chat on Conv (a session id), perhaps
+       before the turn asked this computer for anything: the turn gets
+       nothing from this computer, now or when its first request arrives,
+       and no question (TComputerClient.StopConversation). TurnOver:
+       that turn's stream has ended. TurnBegun: the form sends the
+       conversation's next turn. Main thread. *)
+    procedure StopConversation(const Conv: string);
+    procedure TurnOver(const Conv: string);
+    procedure TurnBegun(const Conv: string);
     procedure ShowAsk(const Question: string); override;
     procedure HideAsk; override;
     procedure Busy(Active: Boolean; const Doing: string); override;
@@ -127,7 +142,7 @@ type
     procedure Paint;
     procedure Place;
     procedure Tick;
-    procedure EscPressed;
+    procedure EscPressed(Persons: Boolean);
     procedure Hook(On: Boolean);
     function WndProc(Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT;
   public
@@ -186,7 +201,10 @@ begin
       GPersonKeyTick := GetTickCount;
       GPersonKeySeen := True;
     end;
-    if K.vkCode = VK_ESCAPE then
+    (* The person's Escape only. The agent's own (screen_key "esc", twice)
+       must not stop the agent, and the hook can tell them apart -- which
+       is why a press it reports is counted even while the agent types. *)
+    if (K.vkCode = VK_ESCAPE) and ((K.flags and LLKHF_INJECTED_ANY) = 0) then
       case WParam of
         WM_KEYDOWN, WM_SYSKEYDOWN:
           begin
@@ -371,14 +389,18 @@ begin
   Place;
 end;
 
-procedure TComputerStrip.EscPressed;
+procedure TComputerStrip.EscPressed(Persons: Boolean);
 var
   T: Cardinal;
 begin
-  { Esc Esc: two presses within a second, the person's not the agent's }
+  (* Esc Esc: two presses within a second, the person's not the agent's.
+     Persons: the hook saw it was not injected. A polled key state cannot
+     say whose it was, so while the agent types it is not counted -- which
+     used to be applied to the hook's presses too, and swallowed the
+     person's first Esc whenever the agent had typed in the last moment. *)
   if FMode = smHidden then Exit;
   T := GetTickCount;
-  if Assigned(KeyboardBusy) and KeyboardBusy() then
+  if (not Persons) and Assigned(KeyboardBusy) and KeyboardBusy() then
     FLastEsc := 0
   else if (FLastEsc <> 0) and (T - FLastEsc < 1000) then
   begin
@@ -400,7 +422,7 @@ begin
   if GHook = 0 then
   begin
     Down := (GetAsyncKeyState(VK_ESCAPE) and $8000) <> 0;
-    if Down and not FEscDown then EscPressed;
+    if Down and not FEscDown then EscPressed(False);
     FEscDown := Down;
   end;
   if (FMode <> smAsking) and (FBusy = 0) and (FHideAt <> 0) and
@@ -501,7 +523,7 @@ begin
     WM_TIMER:
       if WParam = TIMER_ID then Tick;
     WM_STRIP_ESC:
-      EscPressed;
+      EscPressed(True);
     WM_LBUTTONUP:
       if FMode = smAsking then
       begin
@@ -637,13 +659,39 @@ begin
   if Assigned(FOnStop) then FOnStop(Conv);
 end;
 
+procedure TClientComputer.StopConversation(const Conv: string);
+begin
+  if FClient = nil then Exit;
+  if FClient.StopConversation(Conv) then
+  begin
+    {$IFDEF MSWINDOWS}
+    if FStrip <> nil then TComputerStrip(FStrip).Stopped;
+    {$ENDIF}
+  end;
+end;
+
+procedure TClientComputer.TurnOver(const Conv: string);
+begin
+  if FClient <> nil then FClient.TurnOver(Conv);
+end;
+
+procedure TClientComputer.TurnBegun(const Conv: string);
+begin
+  if FClient <> nil then FClient.TurnBegun(Conv);
+end;
+
 procedure TClientComputer.ShowAsk(const Question: string);
 begin
   {$IFDEF MSWINDOWS}
   TThread.Queue(nil,
     procedure
     begin
-      if (GAlive = Self) and (FStrip <> nil) then TComputerStrip(FStrip).Ask(Question);
+      (* Still open? This runs when the main thread gets to it, and an
+         Esc Esc it handled first has already answered the question no.
+         Drawn then, it was a question nobody was waiting on -- up on a
+         turn that had been stopped. *)
+      if (GAlive = Self) and (FStrip <> nil) and (FClient <> nil) and FClient.AskOpen then
+        TComputerStrip(FStrip).Ask(Question);
     end);
   {$ELSE}
   { nowhere to ask: no }

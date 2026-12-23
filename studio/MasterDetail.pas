@@ -222,6 +222,19 @@ type
        control_confirmed). *)
     FCuButton: TButton;
     FCuMenu: TPopupMenu;
+    (* The thinking level, beside the model box: this chat's own level (''
+       follows Settings), what Settings holds, the model a request without
+       one runs on, and the models the gateway says take no level (GET
+       /v1/models). FThinkCombo is the same value in Details > Parameters. *)
+    FThinkButton: TButton;
+    FThinkLabel: TLabel;
+    FThinkMenu: TPopupMenu;
+    FThinkCombo: TComboBox;
+    FChatThink: string;
+    FThinkSettings: string;
+    FThinkDefaultModel: string;
+    FThinkNoModels: TStringList;
+    FThinkSeq: Integer;
     FCuConfirmed: Boolean;
     FSndStyle: string;
     FSndOlderGateway: Boolean;   { it knows Droid only by its older name }
@@ -433,6 +446,8 @@ type
       column open while either is. }
     FDetailsPane: TLayout;
     FDetailsFill: TRectangle;
+    { its rule: on the left docked, and under it too while it floats }
+    FDetailsRule: TRectangle;
     FDetailsScroll: TVertScrollBox;
     FFittingDetails: Boolean;
     { a header tab was pressed with the pointer: its click drops the focus,
@@ -1217,7 +1232,7 @@ type
     function AppendTurnArray(const Turns: TArray<TChatTurn>; const Role,
       Text: string): TArray<TChatTurn>;
     function BuildChatPayload(const Turns: TArray<TChatTurn>;
-      const SystemPrompt, Model, Mode, Temperature, MaxTokens: string;
+      const SystemPrompt, Model, Mode, Temperature, MaxTokens, Thinking: string;
       Stream: Boolean): string;
     function BuildEndpointTab(const Key, Caption, Endpoint,
       Description: string): TLayout;
@@ -1228,6 +1243,8 @@ type
     function DetailsLabel(Host: TFmxObject; const Text: string;
       Ink: TAlphaColor; Size: Single; Bold: Boolean): TLabel;
     procedure UpdateDetailsPane;
+    function ComposerZoneH: Integer;
+    procedure ComposerLayoutResize(Sender: TObject);
     procedure FitDetailsSections;
     procedure DetailsPaneResize(Sender: TObject);
     procedure DetailsCloseClick(Sender: TObject);
@@ -1315,6 +1332,8 @@ type
     procedure LoadToolImage(const Src: string; const Bytes: TBytes);
     procedure FillToolImageFrame(Frame: TRectangle);
     procedure ShowToolImage(const Src: string);
+    procedure NavMoreResize(Sender: TObject);
+    procedure PlaceNavCaret;
     procedure NavTabMouseEnter(Sender: TObject);
     procedure NavTabMouseLeave(Sender: TObject);
     procedure NavTabMouseDown(Sender: TObject; Button: TMouseButton;
@@ -1747,6 +1766,16 @@ type
     procedure CuPick(Sender: TObject);
     procedure CuSet(Use, Control: Boolean);
     procedure CuPaint;
+    procedure ThinkButtonClick(Sender: TObject);
+    procedure ThinkPick(Sender: TObject);
+    procedure ThinkComboChange(Sender: TObject);
+    procedure ThinkSet(const Level: string);
+    procedure ThinkPaint;
+    procedure ThinkRefresh;
+    procedure ThinkTake(Seq: Integer; const Cfg, DefModel: string;
+      const NoThink: TArray<string>);
+    function ThinkSupported: Boolean;
+    function ThinkModel: string;
     procedure MicPaint;
     (* An icon button's state colour (an ICON_TINT_ constant): the glyph in that ink on
        a wash of it, or with no icon, the caption in it. Kept in the
@@ -2133,6 +2162,7 @@ type
     procedure SummonLoginClick(Sender: TObject);
     procedure SendAside(const Text: string);
     procedure StopTurn;
+    procedure ComputerStopChat;
   private
     { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
     FMini: TMiniBar;
@@ -2363,9 +2393,10 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..29] of string = (
+  PASCLAW_ONLY_LOOKUPS: array[0..30] of string = (
     'attachtoolbutton', 'checktoolbutton', 'closetoolbutton',
     'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
+    'efforttoolbutton',
     'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
     'fittoolbutton', 'importtoolbutton', 'keytoolbutton',
     'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
@@ -2382,6 +2413,12 @@ const
      16 px and gap (LABEL_GAP in the generator) and the face's own padding
      either side. *)
   ICON_LABEL_ROOM = 18 + 2 * 12;
+  { the room a captioned button's face takes besides its words }
+  BTN_TEXT_PAD = 12;
+  { More's caret, and its right edge from the tab's }
+  NAV_CARET_W = 8;
+  NAV_CARET_H = 4;
+  NAV_CARET_INSET = 8;
   (* An icon button's state colour (SetIconTint): none, then the web's
      --accent, --ok, --warn and --danger, as their dark-theme inks
      (LabelInkFor gives the light twin). *)
@@ -3840,6 +3877,7 @@ begin
   SaveLocalSettings;
   FQueuedPrompts.Free;
   FAttachments.Free;
+  FThinkNoModels.Free;
   FTurns.Free;
   FSessionCache.Free;
   FWorkflowNodePositions.Free;
@@ -5159,7 +5197,8 @@ begin
   if Button = FSendButton then
     PaintSendButton;
   if (Button = FVoiceButton) or (Button = FMicButton) or
-     (Button = FReplyAudioButton) or (Button = FCuButton) then
+     (Button = FReplyAudioButton) or (Button = FCuButton) or
+     (Button = FThinkButton) then
     ApplyIconTint(Button);
 end;
 
@@ -5280,6 +5319,33 @@ begin
       FRaCaret.Stroke.Color := Ink
     else
       FRaCaret.Stroke.Color := Plain;
+  end;
+  { the thinking level's name, when its button has the room for it }
+  if (Button = FThinkButton) and (FThinkLabel <> nil) then
+  begin
+    if Button.StyleLookup = '' then
+      FThinkLabel.Visible := False;
+    if Icon is TPath then
+    begin
+      if FThinkLabel.Visible then
+      begin
+        TPath(Icon).Align := TAlignLayout.Left;
+        TPath(Icon).Margins.Left := 9;
+      end
+      else
+      begin
+        TPath(Icon).Align := TAlignLayout.Center;
+        TPath(Icon).Margins.Left := 0;
+      end;
+    end;
+    FThinkLabel.SetBounds(28, 0, Max(0, Button.Width - 28 - 6), Button.Height);
+    FThinkLabel.StyledSettings := FThinkLabel.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Size];
+    FThinkLabel.TextSettings.Font.Size := 12;
+    if Kind <> ICON_TINT_NONE then
+      FThinkLabel.TextSettings.FontColor := Ink
+    else
+      FThinkLabel.TextSettings.FontColor := Plain;
   end;
 end;
 
@@ -5752,7 +5818,10 @@ begin
   Caret.Stroke.Thickness := 1.4;
   Caret.WrapMode := TPathWrapMode.Fit;
   Caret.Opacity := 0.8;
-  Caret.SetBounds(0, 0, 8, 4);
+  Caret.SetBounds(0, 0, NAV_CARET_W, NAV_CARET_H);
+  { the caret follows the tab's size, whenever the header gives it one }
+  FNavMore.OnResize := NavMoreResize;
+  PlaceNavCaret;
   ClearStyleFrame(FNavMore);
   FNavMoreMenu := TPopupMenu.Create(Self);
   FNavMoreMenu.Parent := Self;
@@ -5859,10 +5928,7 @@ begin
       FNavMore.Width := MoreW;
     if FNavMore.Visible <> (N < Count) then
       FNavMore.Visible := N < Count;
-    for I := 0 to FNavMore.ChildrenCount - 1 do
-      if FNavMore.Children[I] is TPath then
-        TPath(FNavMore.Children[I]).SetBounds(MoreW - 16,
-          (FNavMore.Height - 4) / 2, 8, 4);
+    PlaceNavCaret;
     { the page it stands for, as a tab's tag says its own (NavTabCaption) }
     if (N < Count) and (ActiveAt >= N) then
       FNavMore.TagString := NAV_TAB_TAG + Active
@@ -5873,6 +5939,31 @@ begin
   finally
     FNavFitting := False;
   end;
+end;
+
+procedure TMasterDetailForm.PlaceNavCaret;
+(* More's caret, from the tab's size as it is now (NavCaretPlace). It was
+   placed in ApplyNavFit alone, and only when the tabs shown changed: the
+   first fit runs before the header has given the tab its height, so the
+   caret sat near the top edge until a page picked from the menu fitted
+   the tabs again and dropped it to the middle. *)
+var
+  I: Integer;
+  Place: TNavCaret;
+begin
+  if FNavMore = nil then
+    Exit;
+  Place := NavCaretPlace(FNavMore.Width, FNavMore.Height, NAV_CARET_W,
+    NAV_CARET_H, NAV_CARET_INSET);
+  for I := 0 to FNavMore.ChildrenCount - 1 do
+    if FNavMore.Children[I] is TPath then
+      TPath(FNavMore.Children[I]).SetBounds(Place.Left, Place.Top,
+        NAV_CARET_W, NAV_CARET_H);
+end;
+
+procedure TMasterDetailForm.NavMoreResize(Sender: TObject);
+begin
+  PlaceNavCaret;
 end;
 
 procedure TMasterDetailForm.NavMoreClick(Sender: TObject);
@@ -6528,7 +6619,7 @@ procedure TMasterDetailForm.ComposerPlaceInOrder;
 begin
   PlaceLeftInOrder([FModeButton, FAttachButton, FReplyAudioButton]);
   PlaceRightInOrder([FChatBgButton, FClearAttachmentsButton, FCuButton,
-    FModelCombo, FMicButton, FVoiceButton, FSendButton]);
+    FModelCombo, FThinkButton, FMicButton, FVoiceButton, FSendButton]);
 end;
 
 procedure TMasterDetailForm.ApplyComposerBarWidths(ChatW: Single; Narrow: Boolean);
@@ -6548,6 +6639,9 @@ var
   WasSlim: Boolean;
   Extra: Integer;
   RaName: string;
+  ThinkName: string;
+  ThinkLabelW, ThinkModelW: Integer;
+  ThinkFit: TThinkQuickFit;
 
   function W(C: TControl): Integer;
   begin
@@ -6589,6 +6683,35 @@ begin
   end;
   Extra := W(FChatBgButton) + W(FClearAttachmentsButton);
   Fit := VoiceBarFit(Floor(Bar) - 1, Extra, FModelWant, Sizes, Narrow);
+  (* The thinking level beside the model box takes its room from the model
+     box (PasclawText's ThinkQuickFit): its sign and the level's name while
+     the model box stays readable, its sign alone, then the sign in the
+     model box's place; left out only when even that does not fit -- the
+     level is then in Details > Parameters and /think. *)
+  if FThinkButton <> nil then
+  begin
+    ThinkName := '';
+    if (FThinkLabel <> nil) and (FThinkButton.StyleLookup <> '') then
+      ThinkName := FThinkLabel.Text;
+    ThinkLabelW := 0;
+    if ThinkName <> '' then
+      ThinkLabelW := Ceil(TextWidthAt(ThinkName, 12)) + 2;
+    ThinkModelW := 0;
+    if Fit.Shown[vbModel] then
+      ThinkModelW := Fit.Width[vbModel];
+    ThinkFit := ThinkQuickFit(ThinkModelW, Floor(Bar) - 1 - VoiceBarUsed(Fit),
+      Sizes.IconW, ThinkLabelW, Fit.Gap);
+    Fit.Shown[vbModel] := ThinkFit.ModelW > 0;
+    Fit.Width[vbModel] := ThinkFit.ModelW;
+    FThinkButton.Visible := ThinkFit.Shape <> tqHidden;
+    if ThinkFit.Shape = tqLabel then
+      FThinkButton.Width := Sizes.IconW + ThinkLabelW
+    else
+      FThinkButton.Width := Sizes.IconW;
+    FThinkButton.Margins.Right := Fit.Gap;
+    if FThinkLabel <> nil then
+      FThinkLabel.Visible := ThinkFit.Shape = tqLabel;
+  end;
   Items[vbBuild] := FModeButton;
   Items[vbAttach] := FAttachButton;
   Items[vbReplyAudio] := FReplyAudioButton;
@@ -6612,6 +6735,7 @@ begin
   if FRaCaret <> nil then
     FRaCaret.Visible := Fit.RaCaret and (Sizes.RaCaretW > 0);
   ApplyIconTint(FReplyAudioButton);
+  ApplyIconTint(FThinkButton);
   WasSlim := FComposerSlim;
   FComposerSlim := Fit.Slim;
   if WasSlim <> FComposerSlim then
@@ -6692,11 +6816,9 @@ begin
   { The drawer-header buttons are not resized here: the drawer's width does
     not track the window, and both are created at caption width so the
     icon-less fallback already fits. }
-  if FRefreshButton <> nil then
-  begin
-    SetButtonWidth(FRefreshButton, IfThen(Narrow, 44, IfThen(Compact, 78, 92)));
-    RenderConnectButton;   { caption follows connection state, not layout }
-  end;
+  { caption follows connection state, not layout; its width follows both
+    (RenderConnectButton) }
+  RenderConnectButton;
   if FThemeButton <> nil then
   begin
     FThemeButton.Visible := not Narrow;
@@ -8066,6 +8188,7 @@ var
   Composer: TLayout;
   SendPanel: TLayout;
   Tab: TTabItem;
+  ThinkI: Integer;
   TopLine: TLayout;
   TranscriptBody: TLayout;
 begin
@@ -8324,6 +8447,7 @@ begin
   Composer.Parent := ChatMain;
   Composer.Align := TAlignLayout.Bottom;
   Composer.Height := 176;
+  Composer.OnResize := ComposerLayoutResize;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
 
   { The web's composer: one rounded box holding the message, its bar and
@@ -8474,6 +8598,37 @@ begin
   FModelCombo.ItemIndex := 0;
   FModelCombo.OnChange := ModelComboChange;
   SetControlMargins(FModelCombo, 0, 0, GAP_S, 0);
+
+  (* The thinking level, one click from the model: this chat's own level
+     or "as in Settings", from its menu, as the web UI's button. The same
+     value as Details > Parameters' Thinking box (FChatThink). Its sign is
+     three bars; with room the level in force is named beside it, and it
+     is in the accent when the level is the chat's own (ThinkPaint). *)
+  FThinkButton := TButton.Create(Self);
+  FThinkButton.Parent := SendPanel;
+  FThinkButton.Align := TAlignLayout.Right;
+  FThinkButton.Width := ICON_BTN_W;
+  FThinkButton.OnClick := ThinkButtonClick;
+  FThinkButton.OnApplyStyleLookup := IconTintApplyStyle;
+  SetControlMargins(FThinkButton, 0, 0, GAP_S, 0);
+  FThinkLabel := TLabel.Create(Self);
+  FThinkLabel.Parent := FThinkButton;
+  FThinkLabel.HitTest := False;
+  FThinkLabel.Align := TAlignLayout.None;
+  FThinkLabel.WordWrap := False;
+  FThinkLabel.AutoSize := False;
+  FThinkLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FThinkLabel.Visible := False;
+  FThinkMenu := TPopupMenu.Create(Self);
+  FThinkMenu.Parent := Self;
+  for ThinkI := 0 to High(THINK_LEVELS) do
+    AddMenuItem(FThinkMenu, ThinkLevelTitle(THINK_LEVELS[ThinkI]),
+      ThinkLevelDesc(THINK_LEVELS[ThinkI], ''), 'think:' + THINK_LEVELS[ThinkI],
+      ThinkPick);
+  AddMenuItem(FThinkMenu, '-', '', '', nil);
+  AddMenuItem(FThinkMenu, 'For this chat, from the next message', '', '', nil);
+  FThinkSettings := 'default';
+  ThinkPaint;
 
   (* Dictate and Voice act on the next message, so they sit beside Send,
      as in the web UI: icons, named by their hints; what they are doing
@@ -8657,6 +8812,7 @@ var
   Chrome: TRectangle;
   Head: TLayout;
   L: TLabel;
+  ThinkI: Integer;
   Row: TLayout;
 
   function Section: TLayout;
@@ -8716,6 +8872,7 @@ begin
   FDetailsFill.Fill.Kind := TBrushKind.Solid;
   FDetailsFill.Fill.Color := ThemePaintColor(UI_PANEL);
   Chrome := TRectangle.Create(Self);
+  FDetailsRule := Chrome;
   Chrome.Parent := FDetailsPane;
   Chrome.Align := TAlignLayout.Contents;
   StyleChromeRect(Chrome, UI_PANEL, UI_BORDER, 0, False);
@@ -8902,6 +9059,21 @@ begin
   FMaxTokensEdit.TextPrompt := 'default';
   FMaxTokensEdit.OnChange := ChatParamsChanged;
 
+  { this chat's thinking level: the composer's button, as a box }
+  Row := TopRow(FChatParamsLayout, FIELD_H, GAP_S);
+  L := DetailsLabel(Row, 'Thinking', UI_CHROME_TEXT, TXT_BODY, False);
+  L.Align := TAlignLayout.Left;
+  L.Width := 88;
+  FThinkCombo := TComboBox.Create(Self);
+  FThinkCombo.Parent := Row;
+  FThinkCombo.Align := TAlignLayout.Client;
+  for ThinkI := 0 to High(THINK_LEVELS) do
+    FThinkCombo.Items.Add(ThinkLevelTitle(THINK_LEVELS[ThinkI]));
+  FThinkCombo.ItemIndex := ThinkLevelIndex(FChatThink);
+  FThinkCombo.Hint := 'How hard the model thinks in this chat, over the ' +
+    'Settings value. The button beside the model box sets it too.';
+  FThinkCombo.OnChange := ThinkComboChange;
+
   LoadPromptPresets;
 end;
 
@@ -8938,19 +9110,48 @@ begin
     FDetailsPane.Width := 0
   else if not Plan.Docked then
   begin
+    (* down to the composer and no further (DetailsFloatH): at the tab's
+       full height it lay over Send and Stop, and over the message box *)
     FDetailsPane.Align := TAlignLayout.None;
     FDetailsPane.SetBounds(Avail - Plan.Width, 0, Plan.Width,
-      FDetailsPane.ParentControl.Height);
+      DetailsFloatH(Round(FDetailsPane.ParentControl.Height),
+      ComposerZoneH));
     FDetailsPane.BringToFront;
+    { its lower edge is in the open now, over the transcript }
+    if FDetailsRule <> nil then
+      FDetailsRule.Sides := [TSide.Left, TSide.Bottom];
   end
   else
   begin
     FDetailsPane.Align := TAlignLayout.Right;
     FDetailsPane.Width := Plan.Width;
+    if FDetailsRule <> nil then
+      FDetailsRule.Sides := [TSide.Left];
   end;
   FDetailsPane.Visible := Open;
   if Open then
     FitDetailsSections;
+end;
+
+function TMasterDetailForm.ComposerZoneH: Integer;
+{ What the composer takes of the Chat tab's height, with its margins: it is
+  at the tab's bottom edge, so the rest of the tab is above it. }
+begin
+  Result := 0;
+  if (FComposerLayout <> nil) and FComposerLayout.Visible then
+    Result := Ceil(FComposerLayout.Height + FComposerLayout.Margins.Top +
+      FComposerLayout.Margins.Bottom);
+end;
+
+procedure TMasterDetailForm.ComposerLayoutResize(Sender: TObject);
+{ The composer grew or shrank (an attachment, a queued message, a short
+  window): a floating Details ends where it now starts. }
+begin
+  if (FDetailsPane <> nil) and FDetailsPane.Visible and
+     (FDetailsPane.Align = TAlignLayout.None) and
+     (FDetailsPane.ParentControl <> nil) then
+    FDetailsPane.Height := DetailsFloatH(
+      Round(FDetailsPane.ParentControl.Height), ComposerZoneH);
 end;
 
 procedure TMasterDetailForm.FitDetailsSections;
@@ -9612,6 +9813,9 @@ begin
   begin
     if FSessionCache.Count = 0 then
       LoadSessions;
+    { whatever another tab changed: the level in Settings, the default
+      model, which models take a level }
+    ThinkRefresh;
     Exit;
   end;
   if SameText(ActiveCaption, 'Memory') then
@@ -23059,6 +23263,7 @@ begin
     Exit;
   FSavedModel := CurrentModel;
   SaveLocalSettings;
+  ThinkPaint;   { whether this model takes a thinking level }
   if FSavedModel = '' then
     SetStatus('model: server default')
   else
@@ -23271,6 +23476,7 @@ procedure TMasterDetailForm.RenderConnectButton;
   connected, so it never answered the only question it is well placed to
   answer. It now reports the STATE and stays clickable as a reconnect. }
 var
+  Cls: TWindowClass;
   Online: Boolean;
 begin
   if FRefreshButton = nil then
@@ -23284,6 +23490,11 @@ begin
   else
     SetIconButton(FRefreshButton, 'unlinkedtoolbutton',
       'Connect to the gateway', 'Connect');
+  { the width its window class gives it, or what the word it now shows
+    needs: after the caption, which SetButtonWidth measures }
+  Cls := WindowClassOf(ClientWidth);
+  SetButtonWidth(FRefreshButton, IfThen(Cls = wcNarrow, 44,
+    IfThen(Cls = wcCompact, 78, 92)));
 end;
 
 procedure TMasterDetailForm.StyleQuietLabel(LabelControl: TLabel; Size: Single;
@@ -23843,7 +24054,7 @@ begin
   Inc(FContextSeq);
   Seq := FContextSeq;
   Body := BuildChatPayload(SnapshotTurns, FSystemMemo.Lines.Text, CurrentModel, FMode,
-    '', '', False);
+    '', '', '', False);
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
@@ -27258,6 +27469,12 @@ begin
       Bits := Bits + ' / ';
     Bits := Bits + 'max ' + MaxTokens;
   end;
+  if ThinkParamsBit(FChatThink) <> '' then
+  begin
+    if Bits <> '' then
+      Bits := Bits + ' / ';
+    Bits := Bits + ThinkParamsBit(FChatThink);
+  end;
   if Bits = '' then
     Bits := 'defaults';
   FParamsSummaryLabel.Text := Bits;
@@ -27274,13 +27491,15 @@ var
   Temperature: string;
   procedure SaveSection(const Name: string);
   begin
-    if (SystemPrompt = '') and (Temperature = '') and (MaxTokens = '') then
+    if (SystemPrompt = '') and (Temperature = '') and (MaxTokens = '') and
+      (ThinkLevelNorm(FChatThink) = '') then
       Ini.EraseSection(Name)
     else
     begin
       Ini.WriteString(Name, 'system', EncodeIniText(SystemPrompt));
       Ini.WriteString(Name, 'temperature', Temperature);
       Ini.WriteString(Name, 'max_tokens', MaxTokens);
+      Ini.WriteString(Name, 'thinking', ThinkLevelNorm(FChatThink));
     end;
   end;
 begin
@@ -27324,16 +27543,19 @@ begin
         Trim(FTemperatureEdit.Text));
       MaxTokens := Ini.ReadString(Section, 'max_tokens',
         Trim(FMaxTokensEdit.Text));
+      FChatThink := ThinkLevelNorm(Ini.ReadString(Section, 'thinking', FChatThink));
     end
     else
     begin
       SystemPrompt := Ini.ReadString(Section, 'system', '');
       Temperature := Ini.ReadString(Section, 'temperature', '');
       MaxTokens := Ini.ReadString(Section, 'max_tokens', '');
+      FChatThink := ThinkLevelNorm(Ini.ReadString(Section, 'thinking', ''));
     end;
   finally
     Ini.Free;
   end;
+  ThinkPaint;
 
   FLoadingChatParams := True;
   try
@@ -27427,6 +27649,8 @@ begin
   finally
     FLoadingChatParams := False;
   end;
+  FChatThink := '';
+  ThinkPaint;
   SyncTemperatureTrackFromEdit;
   SaveChatParams(FActiveSessionId);
   UpdateParamsSummary;
@@ -28827,10 +29051,24 @@ procedure TMasterDetailForm.SetButtonWidth(Button: TButton; W: Single);
   with the icons and the two that already existed were missed, leaving
   Params and Tools as wide, mostly empty pills. The rule lives here now, so
   a new call site cannot forget it. }
+var
+  Pad: Integer;
+  TextW: Integer;
 begin
   if (Button = nil) or IsIconified(Button) then
     Exit;
-  Button.Width := W;
+  (* and never narrower than its words (ButtonFitW): the widths the callers
+     pass are for a window class, and were chosen with the signs on -- with
+     [ui] icon_buttons=false the header's "Connected" had 44 px in a narrow
+     window and read "Con" *)
+  TextW := 0;
+  if Button.Text <> '' then
+    TextW := Ceil(MeasuredWidth(Button.Text, 12.5));
+  if EndsText(ICON_LABEL_SUFFIX, Button.StyleLookup) then
+    Pad := ICON_LABEL_ROOM
+  else
+    Pad := BTN_TEXT_PAD;
+  Button.Width := ButtonFitW(Round(W), TextW, Pad);
 end;
 
 class function TMasterDetailForm.IsIconified(Button: TButton): Boolean;
@@ -33772,6 +34010,9 @@ begin
             (ConfigTakeSaved: not over edits of its own) }
           SsLoad(True);
           ToolsCodeLangsLoad;
+          { the level every chat follows may be what was saved, and the
+            default model with it }
+          ThinkRefresh;
           SsPaintBars;
         end);
     end);
@@ -35038,6 +35279,7 @@ begin
   if FOnboardingContinueButton <> nil then
     FOnboardingContinueButton.Visible := False;
   SaveLocalSettings;
+  ThinkRefresh;   { setup may have changed the provider or the profile }
   SetStatus('setup closed');
 end;
 
@@ -39723,10 +39965,13 @@ var
   Base: string;
   Token: string;
   SessionId: string;
+  Seq: Integer;
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  Inc(FThinkSeq);
+  Seq := FThinkSeq;
   TTask.Run(
     procedure
     var
@@ -39741,7 +39986,17 @@ begin
       Value: TJSONValue;
       Models: TArray<string>;
       ModelList: TList<string>;
+      { what the gateway says about thinking levels: the models that take
+        none, the level Settings holds, the model a bare request runs on }
+      NoThink: TArray<string>;
+      NoThinkList: TList<string>;
+      ThinkCfg, ThinkDef: string;
+      GotThink: Boolean;
     begin
+      ThinkCfg := '';
+      ThinkDef := '';
+      GotThink := False;
+      NoThinkList := TList<string>.Create;
       ModelList := TList<string>.Create;
       try
         try
@@ -39754,6 +40009,9 @@ begin
               if Root is TJSONObject then
               begin
                 Obj := TJSONObject(Root);
+                GotThink := True;
+                ThinkCfg := JsonAsString(Obj, 'thinking_level');
+                ThinkDef := JsonAsString(Obj, 'default_model');
                 Arr := nil;
                 Value := Obj.GetValue('data');
                 if Value is TJSONArray then
@@ -39774,6 +40032,12 @@ begin
                       Id := Item.Value;
                     if (Id <> '') and not ModelList.Contains(Id) then
                       ModelList.Add(Id);
+                    if (Id <> '') and (Item is TJSONObject) then
+                    begin
+                      Value := TJSONObject(Item).GetValue('thinking');
+                      if (Value is TJSONBool) and not TJSONBool(Value).AsBoolean then
+                        NoThinkList.Add(Id);
+                    end;
                   end;
               end;
             finally
@@ -39784,8 +40048,10 @@ begin
           { Keep the default-model entry only. }
         end;
         Models := ModelList.ToArray;
+        NoThink := NoThinkList.ToArray;
       finally
         ModelList.Free;
+        NoThinkList.Free;
       end;
       TThread.Queue(nil,
         procedure
@@ -39808,6 +40074,10 @@ begin
             FModelCombo.Items.EndUpdate;
             FModelCombo.OnChange := ModelComboChange;
           end;
+          if GotThink then
+            ThinkTake(Seq, ThinkCfg, ThinkDef, NoThink)
+          else
+            ThinkPaint;
         end);
     end);
 end;
@@ -44288,7 +44558,7 @@ begin
 end;
 
 function TMasterDetailForm.BuildChatPayload(const Turns: TArray<TChatTurn>;
-  const SystemPrompt, Model, Mode, Temperature, MaxTokens: string;
+  const SystemPrompt, Model, Mode, Temperature, MaxTokens, Thinking: string;
   Stream: Boolean): string;
 var
   Arr: TJSONArray;
@@ -44314,6 +44584,9 @@ begin
       Obj.AddPair('temperature', TJSONNumber.Create(D));
     if TryStrToInt(Trim(MaxTokens), MaxValue) and (MaxValue > 0) then
       Obj.AddPair('max_tokens', TJSONNumber.Create(MaxValue));
+    { this chat's own thinking level; left out when it follows Settings }
+    if ThinkLevelNorm(Thinking) <> '' then
+      Obj.AddPair('thinking', ThinkLevelNorm(Thinking));
 
     Arr := TJSONArray.Create;
     if Trim(SystemPrompt) <> '' then
@@ -44777,7 +45050,7 @@ begin
   if (Cmd = 'help') or (Cmd = '?') then
   begin
     AddTurn('assistant', 'Slash commands:' + sLineBreak +
-      '/new, /clear, /plan, /build, /chat, /sessions, /refresh, /model [name], /provider [name], /models, /preset' +
+      '/new, /clear, /plan, /build, /chat, /sessions, /refresh, /model [name], /provider [name], /models, /think [level], /preset' +
       sLineBreak +
       '/preset [name], /preset save <name>, /preset delete <name>' +
       sLineBreak +
@@ -44935,6 +45208,18 @@ begin
       end;
       SetStatus('model: ' + Arg);
     end;
+    Exit;
+  end;
+
+  if (Cmd = 'think') or (Cmd = 'thinking') then
+  begin
+    { no level: the next one; a level's name, or "settings": that }
+    if Arg = '' then
+      ThinkSet(ThinkLevelNext(FChatThink))
+    else if ThinkLevelKnown(Arg) then
+      ThinkSet(Arg)
+    else
+      SetStatus('usage: /think [settings | default | off | low | medium | high]');
     Exit;
   end;
 
@@ -46360,6 +46645,218 @@ begin
   CuSet(Mode <> 'off', Mode = 'control');
 end;
 
+function TMasterDetailForm.ThinkModel: string;
+{ the model the next message runs on: the picked one, else the gateway's }
+begin
+  Result := CurrentModel;
+  if Result = '' then
+    Result := FThinkDefaultModel;
+end;
+
+function TMasterDetailForm.ThinkSupported: Boolean;
+{ False only when the gateway says a level changes nothing for the model }
+begin
+  Result := (FThinkNoModels = nil) or (ThinkModel = '') or
+    (FThinkNoModels.IndexOf(ThinkModel) < 0);
+end;
+
+procedure TMasterDetailForm.ThinkTake(Seq: Integer; const Cfg, DefModel: string;
+  const NoThink: TArray<string>);
+{ What the gateway said about thinking levels, unless a later question is
+  already on its way (its answer is the one to show). }
+var
+  I: Integer;
+begin
+  if not ThinkAnswerApplies(Seq, FThinkSeq) then
+    Exit;
+  if FThinkNoModels = nil then
+    FThinkNoModels := TStringList.Create;
+  FThinkNoModels.Clear;
+  for I := 0 to Length(NoThink) - 1 do
+    FThinkNoModels.Add(NoThink[I]);
+  FThinkSettings := ThinkLevelInForce('', Cfg);
+  FThinkDefaultModel := DefModel;
+  ThinkPaint;
+end;
+
+procedure TMasterDetailForm.ThinkRefresh;
+(* Asks the gateway again for the level Settings holds, the default model
+   and which models take a level, and repaints the button, its hint, its
+   menu and the Parameters row. Called when the configuration may have
+   changed under the chat: Settings saved, config.json saved, the Chat tab
+   shown again (a change made on another tab, the Local models tab's
+   "Use for chats" among them), setup closed, and when the menu is opened
+   (a change made by another client). The model box is not touched. *)
+var
+  Base, Token, SessionId: string;
+  Seq: Integer;
+begin
+  if (FThinkButton = nil) or (FTokenEdit = nil) then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Inc(FThinkSeq);
+  Seq := FThinkSeq;
+  TTask.Run(
+    procedure
+    var
+      Arr: TJSONArray;
+      I, Status: Integer;
+      Item, Root, Value: TJSONValue;
+      Obj: TJSONObject;
+      Text, Id, Cfg, Def: string;
+      NoThink: TArray<string>;
+      List: TList<string>;
+      Got: Boolean;
+    begin
+      Got := False;
+      List := TList<string>.Create;
+      try
+        try
+          Text := HttpText(Base, Token, SessionId, 'GET', '/v1/models', '',
+            '', 'application/json', Status);
+          if IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if Root is TJSONObject then
+              begin
+                Obj := TJSONObject(Root);
+                Got := True;
+                Cfg := JsonAsString(Obj, 'thinking_level');
+                Def := JsonAsString(Obj, 'default_model');
+                Arr := nil;
+                Value := Obj.GetValue('data');
+                if Value is TJSONArray then
+                  Arr := TJSONArray(Value);
+                if Arr <> nil then
+                  for I := 0 to Arr.Count - 1 do
+                  begin
+                    Item := Arr.Items[I];
+                    if not (Item is TJSONObject) then
+                      Continue;
+                    Id := JsonAsString(TJSONObject(Item), 'id');
+                    Value := TJSONObject(Item).GetValue('thinking');
+                    if (Id <> '') and (Value is TJSONBool) and
+                      not TJSONBool(Value).AsBoolean then
+                      List.Add(Id);
+                  end;
+              end;
+            finally
+              Root.Free;
+            end;
+          end;
+        except
+          Got := False;   { offline: what was shown stays }
+        end;
+        NoThink := List.ToArray;
+      finally
+        List.Free;
+      end;
+      if Got then
+        TThread.Queue(nil,
+          procedure
+          begin
+            ThinkTake(Seq, Cfg, Def, NoThink);
+          end);
+    end);
+end;
+
+procedure TMasterDetailForm.ThinkPaint;
+(* Both views of the chat's level: the button beside the model box (its
+   name, hint and colour: the accent when the level is the chat's own,
+   dimmed for a model that takes none) and the Parameters box. *)
+var
+  I: Integer;
+  Item: TMenuItem;
+  Ok: Boolean;
+  Level: string;
+begin
+  Ok := ThinkSupported;
+  if FThinkButton <> nil then
+  begin
+    SetIconButton(FThinkButton, 'efforttoolbutton',
+      ThinkQuickHint(FChatThink, FThinkSettings, ThinkModel, Ok), 'Think');
+    if FThinkLabel <> nil then
+      FThinkLabel.Text := ThinkQuickLabel(FChatThink, FThinkSettings, Ok);
+    FThinkButton.Opacity := IfThen(Ok, 1.0, 0.5);
+    if Ok and (ThinkLevelNorm(FChatThink) <> '') then
+      SetIconTint(FThinkButton, ICON_TINT_ACCENT)
+    else
+      SetIconTint(FThinkButton, ICON_TINT_NONE);
+  end;
+  if FThinkMenu <> nil then
+    for I := 0 to FThinkMenu.ItemsCount - 1 do
+    begin
+      Item := FThinkMenu.Items[I];
+      if not Item.RadioItem then
+        Continue;
+      Level := Copy(Item.TagString, 7, MaxInt);   { after 'think:' }
+      Item.IsChecked := Level = ThinkLevelNorm(FChatThink);
+      if Level = '' then
+        Item.Text := ThinkLevelTitle('') + '   ' + #$2014 + '   ' +
+          ThinkLevelDesc('', FThinkSettings);
+    end;
+  if (FThinkCombo <> nil) and
+     (FThinkCombo.ItemIndex <> ThinkLevelIndex(FChatThink)) then
+  begin
+    FThinkCombo.OnChange := nil;
+    try
+      FThinkCombo.ItemIndex := ThinkLevelIndex(FChatThink);
+    finally
+      FThinkCombo.OnChange := ThinkComboChange;
+    end;
+  end;
+  { the name's width may have changed: fit the bar again }
+  if (FThinkButton <> nil) and (FThinkButton.Parent is TControl) and
+     (TControl(FThinkButton.Parent).Width > 1) then
+    ApplyComposerBarWidths(0, FComposerBarNarrow);
+end;
+
+procedure TMasterDetailForm.ThinkSet(const Level: string);
+{ the one way the chat's level is set, whichever view asked }
+begin
+  FChatThink := ThinkLevelNorm(Level);
+  ThinkPaint;
+  SaveChatParams(FActiveSessionId);
+  UpdateParamsSummary;
+  if ThinkSupported then
+    SetStatus(ThinkSetText(FChatThink, FThinkSettings))
+  else
+    SetStatus(ThinkUnsupportedText(ThinkModel));
+end;
+
+procedure TMasterDetailForm.ThinkButtonClick(Sender: TObject);
+begin
+  ThinkPaint;
+  if not ThinkSupported then
+  begin
+    { nothing to choose: say why instead of a menu that does nothing }
+    SetStatus(ThinkUnsupportedText(ThinkModel));
+    ThinkRefresh;   { another model may take one by now }
+    Exit;
+  end;
+  PopupAbove(FThinkMenu, FThinkButton);
+  { Settings may have been changed from another client: the answer
+    repaints the button and the menu's first line }
+  ThinkRefresh;
+end;
+
+procedure TMasterDetailForm.ThinkPick(Sender: TObject);
+begin
+  if Sender is TMenuItem then
+    ThinkSet(Copy(TMenuItem(Sender).TagString, 7, MaxInt));
+end;
+
+procedure TMasterDetailForm.ThinkComboChange(Sender: TObject);
+begin
+  if FLoadingChatParams or (FThinkCombo = nil) then
+    Exit;
+  if (FThinkCombo.ItemIndex >= 0) and (FThinkCombo.ItemIndex <= High(THINK_LEVELS)) then
+    ThinkSet(THINK_LEVELS[FThinkCombo.ItemIndex]);
+end;
+
 procedure TMasterDetailForm.CuSet(Use, Control: Boolean);
 (* This computer, from the composer: what the Settings switches do (saved
    in Studio's ini, applied at once: the screen_* tools come and go), and
@@ -46760,6 +47257,7 @@ var
   Prompt: string;
   SystemPrompt: string;
   Temperature: string;
+  Thinking: string;
   Token: string;
   Turns: TArray<TChatTurn>;
   TurnGen: Integer;
@@ -46778,6 +47276,7 @@ begin
       Exit;
     end;
     FChatAbort := True;
+    ComputerStopChat;
     UpdateComposerState;
     SetStatus('stopping chat...');
     Exit;
@@ -46820,12 +47319,16 @@ begin
   Mode := FMode;
   Temperature := Trim(FTemperatureEdit.Text);
   MaxTokens := Trim(FMaxTokensEdit.Text);
+  Thinking := FChatThink;
 
   FSending := True;
   FChatAbort := False;
   { The turn's chat, which Send to background names (a new chat's id
     comes once the gateway has made it), and no subagent waited on yet. }
   FChatTurnSessionId := CurrentSession;
+  { this chat's next turn: a stop of its last one no longer holds }
+  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
+    FComputer.TurnBegun(FChatTurnSessionId);
   FChatSpawnOpen := False;
   FChatSpawnAgent := '';
   FChatBgNote := '';
@@ -46888,12 +47391,16 @@ begin
             procedure
             begin
               if FSending then
+              begin
                 FChatTurnSessionId := SessionId;
+                { stopped before the chat had its id: stopped now }
+                if FChatAbort then ComputerStopChat;
+              end;
             end);
         end;
 
         ChatBody := BuildChatPayload(Turns, SystemPrompt, Model, Mode,
-          Temperature, MaxTokens, True);
+          Temperature, MaxTokens, Thinking, True);
         SseBuffer := '';
         SawSse := False;
         ResponseText := HttpTextStreaming(Base, Token, SessionId, 'POST',
@@ -47007,6 +47514,9 @@ begin
           NextPrompt: string;
           NewerTurn: Boolean;
         begin
+          { a stopped turn's stream has ended: its stop holds a little longer }
+          if FChatAbort and (FComputer <> nil) and (FChatTurnSessionId <> '') then
+            FComputer.TurnOver(FChatTurnSessionId);
           FSending := False;
           FChatAbort := False;
           FChatSpawnOpen := False;
@@ -47418,6 +47928,9 @@ begin
             if SameText(Key, 'mcp') and SameText(Method, 'POST') and
               SameText(Endpoint, '/v1/mcp/rpc') then
               McpRenderInvokeResult(ResponseText, Status);
+            { config.json saved from its page or the request bar }
+            if ThinkStaleAfter(Method, Endpoint, IsHttpOk(Status)) then
+              ThinkRefresh;
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
               SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
               UpdateSandboxLabelFromConfig(ResponseText);
@@ -48087,12 +48600,24 @@ begin
     SetStatus('Studio will not start when you log in');
 end;
 
+(* The chat's turn was stopped here (Stop, either way to it): this
+   computer is told, so that a request of that turn which arrives after
+   the stop is refused without its question (PasClaw.Client.Computer,
+   StopConversation). A new chat has no id until the gateway names it;
+   the stream's first line calls this again once it has. *)
+procedure TMasterDetailForm.ComputerStopChat;
+begin
+  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
+    FComputer.StopConversation(FChatTurnSessionId);
+end;
+
 { what the composer's Stop does }
 procedure TMasterDetailForm.StopTurn;
 begin
   if FSending then
   begin
     FChatAbort := True;
+    ComputerStopChat;
     UpdateComposerState;
     SetStatus('stopping chat...');
   end

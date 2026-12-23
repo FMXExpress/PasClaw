@@ -41,6 +41,33 @@ in `tool_details`: a card record's own `thinking`, and a last record
 `{"final":true,"thinking":"..."}` for the answer's (the web UI's shape; Studio
 reads both and never draws that record as a tool card).
 
+**Thinking level beside the model box.** The composer has the web UI's thinking
+level button right after the model box: three bars (`efforttoolbutton`, from
+`scripts/gen-studio-icons.py`) and the level in words. A click opens **As in
+Settings**, **Default**, **Off**, **Low**, **Medium**, **High**; a pick is this
+chat's level from the next message, sent as `"thinking"` in the request, and
+**As in Settings** sends nothing. The icon is in the accent colour when the
+chat has its own level and muted when it follows Settings (whose level it then
+shows, read from `thinking_level` of `GET /v1/models`). It is one value
+(`FChatThink`) with two views: the button and **Details › Parameters →
+Thinking** change each other, and it is saved with the chat's other parameters
+(`thinking` in `[chat_params.<session>]` of `pasclaw-studio.ini`). `/think`
+cycles and `/think high` sets a level. With a model `GET /v1/models` marks
+`"thinking": false`, the button is dimmed and a click says in the status line
+that a level changes nothing with that model instead of opening the menu.
+What the gateway says (the Settings level, the default model, which models
+take a level) is asked again (`ThinkRefresh`) when Settings or config.json is
+saved (`ThinkStaleAfter`), when the Chat tab is shown again, when setup is
+closed and when the button is pressed, besides every connect; an answer that
+a later question has overtaken is dropped (`ThinkAnswerApplies`).
+
+The button takes its room from the model box, never from the rest of the bar
+(`ThinkQuickFit` in `PasclawText.pas`, tested by `make test-studio-text`): icon
+and word while the model box keeps 150 px, the icon alone while it keeps 64 px,
+and the icon in the model box's place once the bar has dropped the box. Where
+the bar has no room for the icon either, the level is still in Details ›
+Parameters and `/think`.
+
 Gaps against the web UI's Thinking blocks:
 
 | Web UI | Studio |
@@ -48,7 +75,7 @@ Gaps against the web UI's Thinking blocks:
 | Each block collapses on its own, collapsed by default | A Thinking card opens and closes with **Tool details**, like every card; collapsed it shows the end of the thinking on its header line |
 | The live block streams the whole text inside the reply | The thinking row's line shows the newest of it; the card appears with the round's first piece and is filled in when the round's tool call or the answer arrives |
 | Toolbar **Thinking** button hides the blocks (`pasclaw.thinking.v1`) | none: the cards are always drawn |
-| Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | none: Studio's chats follow Settings → Thinking level |
+| Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | ✅ Details › Parameters → **Thinking**, and the thinking level button beside the model box (below) |
 
 **tool_details persistence.** `PUT /v1/sessions/<id>` accepts a top-level
 `tool_details` (bare JSON array, index-aligned to the flattened user/assistant
@@ -417,7 +444,7 @@ display scaling.
 | Client width | Class | What changes |
 |---|---|---|
 | 1100 and up | Wide | Everything side by side: sessions, chat, Details docked at the right. |
-| 820 to 1099 | Medium | Details floats over the chat once the chat would keep less than its minimum beside it (`DetailsPlan`; it goes by the room, so with the sessions column closed it can still dock). |
+| 820 to 1099 | Medium | Details floats over the chat once the chat would keep less than its minimum beside it (`DetailsPlan`; it goes by the room, so with the sessions column closed it can still dock). Floating, here and in the narrower classes, it stops above the composer (`DetailsFloatH`). |
 | 560 to 819 | Compact | The sessions column is a drawer over the chat (`SessionsPlan`). Opening Details closes the drawer and the other way round, so one pane is over the chat at a time. List-and-detail pages stack. |
 | under 560 | Narrow | The chat's toolbar shows signs without words; Settings rows put the label above the control. |
 
@@ -431,6 +458,24 @@ Other rules, each from the room the part itself has rather than the class:
   page is one of the hidden, More carries its name and the underline, so
   the header always says where you are. More is a tab like the others: it
   takes the focus, and Enter or Space opens the menu.
+  Its caret is placed from the tab's own size (`NavCaretPlace`), so it is
+  in the same place idle, under the pointer, pressed and after a page is
+  picked from the menu.
+- **Buttons with words** (`ButtonFitW`): a button whose width is set for
+  the window class (the header's Connect, Light/Dark, Show and Clear; the
+  chat's Undo, Redo, Tools and Copy; Relay's worker buttons) is never
+  narrower than its caption. With `[ui] icon_buttons=false`, or a style
+  without the faces, the header's "Connected" keeps its whole word at 480
+  px and the tabs beside it give way to More; with the signs on nothing
+  changes, a sign needs no fitting.
+- **Floating Details** (`DetailsFloatH`): where the column floats over the
+  chat it covers the transcript's right side and the chat's toolbar, never
+  the composer: it ends where the composer starts, so the message box,
+  Send and Stop stay in reach, and follows the composer when that grows
+  (an attachment, a queued message). The web UI's column is docked at
+  these widths and its composer ends beside it; Studio's transcript does
+  not narrow under its minimum, so the column gives up height instead of
+  the composer giving up width. Docked, it is the tab's full height.
 - **Chat toolbar** (`ChatBarFit`): Parameters and Context always show.
   As the chat column narrows the parameters' summary goes, then every
   button shows its sign alone, then Tools, Jobs, Undo and Redo, and Files

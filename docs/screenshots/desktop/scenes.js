@@ -9,7 +9,7 @@
 const path = require("path");
 const fs = require("fs");
 const C = require("./capture.js");
-const { sleep, until, http, place, closeAll, say, turnDone, openDesktop } = C;
+const { sleep, until, http, place, closeAll, say, openDesktop } = C;
 
 const PORT_MODEL = parseInt(new URL(C.BASE).port, 10) + 1;
 const release = name => fetch("http://127.0.0.1:" + PORT_MODEL + "/release?name=" + encodeURIComponent(name));
@@ -48,11 +48,11 @@ async function widenDock(page, width) {
   await page.mouse.up();
   await sleep(200);
 }
-/* "Open App" in the project's pane. */
-async function openFromDock(page, slug) {
+/* The window of the app a turn has just built. It opens by itself when the
+   turn ends, with the conversation in its left pane. */
+async function appOpened(page, slug) {
+  await page.waitForSelector(appWin(slug) + " .appside .composer", { timeout: 60000 });
   await reloadBoard(page);
-  await page.locator("#dock button", { hasText: "Open" }).first().click();
-  await page.waitForSelector(appWin(slug));
   await sleep(800);
 }
 
@@ -93,14 +93,14 @@ async function story({ browser, take }) {
   /* ---- Trip Budget: asked for in the project's chat, then amended ---- */
   await widenDock(page, 400);
   await pick(page, "Trip Budget");
-  await say(page, "#dock", ASK.budget);
-  await openFromDock(page, budget);
-  await say(page, "#dock", ASK.days);
+  await say(page, "#dock", ASK.budget, { noWait: true });
+  await appOpened(page, budget);
+  await say(page, appWin(budget) + " .appside", ASK.days);
 
   /* ---- Focus Timer ---- */
   await pick(page, "Focus Timer");
-  await say(page, "#dock", ASK.timer);
-  await openFromDock(page, timer);
+  await say(page, "#dock", ASK.timer, { noWait: true });
+  await appOpened(page, timer);
 
   /* ---- Star Catcher: the picture of the agent at work ---- */
   await closeAll(page);
@@ -113,8 +113,7 @@ async function story({ browser, take }) {
   await sleep(1200);
   await shot(page, "web-desktop-building", C.FULL);
   await release("star-build");
-  await turnDone(page, "#dock");
-  await openFromDock(page, stars);
+  await appOpened(page, stars);
   await sleep(1000);
 
   /* ---- a team builds the packing list on its own board ---- */
