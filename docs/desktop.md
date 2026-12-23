@@ -329,9 +329,11 @@ turn runs -- the web desktop opens the app's window as the turn ends, with
 the conversation in its left pane and the keyboard in its message box, and
 reloads an app window that is already open (an app with unsaved work keeps
 it and offers **Reload**). The FMX desktop opens the app after a turn that
-leaves one ready. On the web desktop, if you are typing somewhere else when the build ends,
-the window still opens, but the keyboard and the front window stay where
-you are. A turn that did not touch the app opens nothing.
+leaves one ready. On the web desktop, if you are typing somewhere else when
+the build ends -- another chat, the Ask window, a form, or inside another
+app (its frame has the keyboard; the desktop cannot see further in, and
+does not need to) -- the window still opens, but the keyboard and the front
+window stay where you are. A turn that did not touch the app opens nothing.
 
 ### Making an app from any chat
 

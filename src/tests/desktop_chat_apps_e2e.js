@@ -34,6 +34,9 @@
         - someone typing elsewhere when the build ends (the shell window)
           keeps the keyboard and the front: the app's window still opens,
           and the rest of the sentence lands where it was being typed;
+        - the same for someone typing inside another app's frame (Notes):
+          the page sees only that the frame has the keyboard, and leaves
+          it there;
         - a turn that did not touch the app opens nothing.
 
    3. Notes lists the notes. The Notes app (the suite's) shows the markdown
@@ -184,6 +187,7 @@ function freePort() {
     await post("/v1/projects", { title: "Plain Talk", name: "plain-talk" });
     await post("/v1/projects", { title: "Tip Jar", name: "tip-jar" });
     await post("/v1/projects", { title: "Second Jar", name: "second-jar" });
+    await post("/v1/projects", { title: "Third Jar", name: "third-jar" });
     await api("/v1/desktop/state", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ v: 1, windows: [] }) });
 
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -319,6 +323,20 @@ function freePort() {
       const sb = await lastBody(page, shell);
       await shot(page, "table-ask-pasclaw");
       isTable(sb, "Ask PasClaw");
+
+      /* The dock repaints its project pane whenever the board changes; the
+         chat in it must not take the keyboard from the shell each time. */
+      await page.locator(shell + " .shellcomposer textarea").click();
+      const kept = await page.evaluate(() => {
+        paintTree();
+        const inShell = WINS.get("shell").node.contains(document.activeElement);
+        document.querySelector("#dock .composer textarea").focus();
+        paintTree();
+        const a = document.activeElement;
+        return { inShell, inDock: !!a && a.tagName === "TEXTAREA" && document.querySelector("#dock").contains(a) };
+      });
+      check(kept.inShell && kept.inDock, "a repaint of the dock leaves the keyboard where it is: in the shell, or in the dock's own chat",
+        "after the dock repainted: " + JSON.stringify(kept));
       await page.evaluate(() => closeWindow(WINS.get("shell")));
     });
 
@@ -387,6 +405,36 @@ function freePort() {
         "and they keep the keyboard and the front: the sentence ends where it began",
         "typing elsewhere was interrupted: " + JSON.stringify(after));
       await page.evaluate(() => { for (const k of ["shell", "app:second-jar"]) if (WINS.get(k)) closeWindow(WINS.get(k)); });
+
+      /* typing INSIDE another app when a build ends. The page cannot see
+         into an app's frame (sandboxed, another origin): all it knows is
+         that the frame has the keyboard, and that has to be enough. */
+      holds.set("third-jar", false);
+      await pick(page, "Third Jar");
+      await sendIn(page, "#dock", "BUILD third-jar");
+      await until(async () => (await api("/v1/apps/third-jar")).ready, "the third app to be written");
+      await page.evaluate(() => openApp("notes"));
+      const notes = await until(() => page.frames().find(f => f.url().includes("/apps/notes/")), "the Notes app's frame");
+      await notes.waitForSelector("#t");
+      await notes.click("#t");
+      await page.keyboard.type("half a ti");
+      holds.set("third-jar", true);
+      const third = await until(() => page.evaluate(() => WINS.has("app:third-jar")), "the third app's window", 8000).catch(() => false);
+      await sleep(500);
+      await page.keyboard.type("tle");
+      const inApp = await page.evaluate(() => {
+        const a = document.activeElement, n = WINS.get("app:notes");
+        return { focus: a ? a.tagName : "", focusInNotes: !!a && !!n && n.node.contains(a), notesActive: !!n && n.node.classList.contains("active"),
+                 appChat: WINS.has("app:third-jar") ? WINS.get("app:third-jar").node.querySelector(".appside .composer textarea").value : null };
+      });
+      inApp.title = await notes.evaluate(() => document.querySelector("#t").value);
+      await shot(page, "app-opens-while-typing-in-an-app");
+      check(third, "a build that ends while someone types inside another app still opens its window", "the third app's window did not open");
+      check(inApp.title === "half a title" && inApp.focus === "IFRAME" && inApp.focusInNotes && inApp.notesActive && !inApp.appChat,
+        "and the app they are typing in keeps the keyboard and the front",
+        "typing inside an app was interrupted: " + JSON.stringify(inApp));
+      await notes.evaluate(() => { document.querySelector("#t").value = ""; });
+      await page.evaluate(() => { for (const k of ["app:notes", "app:third-jar"]) if (WINS.get(k)) closeWindow(WINS.get(k)); });
     });
 
     /* ================================================================ 3 */
