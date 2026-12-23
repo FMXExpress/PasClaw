@@ -395,7 +395,7 @@ begin
     Ok := False;
     if Err = '' then Err := 'the answer could not be sent: ' + PostErr;
   end;
-  LocalSpeeds(Stats.PromptTokens, Stats.ReplyTokens, Stats.FirstTokenMs,
+  LocalSpeeds(LocalPromptRead(Stats), Stats.ReplyTokens, Stats.FirstTokenMs,
     Stats.TotalMs, PP, TG);
   FLock.Acquire;
   try

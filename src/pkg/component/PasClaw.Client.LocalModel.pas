@@ -4,22 +4,23 @@
 
   Studio can load a model in-process through the llama.cpp DLLs and serve it
   to the gateway as a relay worker (docs/local-models.md). This unit is the
-  part of that which is plain logic, so FPC can compile and test it
-  (make test-local-models) even though the engine itself is Delphi and
-  Win64 only:
+  part of that which is plain logic (make test-local-models); the engine
+  is PasClaw.Client.LocalModel.Llama:
 
-    - the built-in catalog, by tier, with each model's size, RAM need and
-      named chat format;
-    - which named chat format a model file gets (the bindings cannot read a
-      GGUF's own template, so one is always chosen by name);
+    - the built-in catalog, by tier, with each model's size and RAM need,
+      and whether it was load-tested with the pinned llama.cpp build;
+    - the chat formats that can be chosen by name in place of a model's
+      own template;
     - Hugging Face URLs, the search and file-list answers, sharded files;
-    - which llama.cpp DLLs a folder is missing, and whether they are 64-bit;
+    - which llama.cpp DLLs a folder is missing, whether they are 64-bit,
+      whether a CPU backend plugin is there, and whether llama.dll is the
+      build Studio is pinned to as far as its export table shows;
     - whether a model fits in memory;
     - what a relay request asks for, how a conversation is cut to the
       context window, and the answer posted back;
     - SHA-256 over a stream, for checking a download.
 
-  The catalog, the chat-format table and the shard rule come from localpal
+  The older half of the catalog and the shard rule come from localpal
   (github.com/FMXExpress/localpal, MIT), the command-line program this
   feature grew out of.
 *)
@@ -35,10 +36,14 @@ uses
 
 const
   (* Where the llama.cpp DLLs come from. Studio never downloads them. *)
-  LOCAL_DLL_RELEASES_URL = 'https://github.com/Embarcadero/llama-cpp-delphi/releases';
-  (* The release the bindings in src/pkg/vendor/llama-cpp-delphi match. *)
-  LOCAL_DLL_RELEASE_TAG = 'main-b3-d4ec316';
-  LOCAL_DLL_LLAMA_BUILD = 'b4274';
+  LOCAL_DLL_RELEASES_URL = 'https://github.com/ggml-org/llama.cpp/releases/tag/b11985';
+  (* The one llama.cpp release the engine's records match
+     (LLAMA_TAG in PasClaw.Client.LocalModel.LlamaApi). *)
+  LOCAL_DLL_LLAMA_BUILD = 'b11985';
+  (* The file of that release Studio was tested with. *)
+  LOCAL_DLL_ZIP = 'llama-b11985-bin-win-cpu-x64.zip';
+  (* The chat format that is no format: the model's own template. *)
+  LOCAL_FORMAT_AUTO = 'auto';
   (* The one place a model file is fetched from. *)
   LOCAL_HUB_BASE = 'https://huggingface.co';
 
@@ -69,16 +74,15 @@ type
     Tier: TLocalTier;
     MinRamGB: Integer;     { rough memory the Q4 file needs to run }
     SizeMB: Integer;       { the download, all parts }
-    ChatFormat: string;    { the named format the bindings use for it }
     (* The family is trained to call tools. Studio serves text only for
        now (docs/local-models.md), so every model is "chat only" today;
        this says which ones tool calling will reach first. *)
     ToolTrained: Boolean;
-    (* Released after the llama.cpp build of the official DLLs: the file
-       may be refused with "unknown model architecture". *)
-    NewerThanRuntime: Boolean;
-    (* True when ChatFormat is the nearest named format, not the model's own. *)
-    FormatApprox: Boolean;
+    (* This very file loaded and answered a question with the pinned
+       llama.cpp build when the catalog was last gone through
+       (docs/local-models.md has the list). False says only that it was not
+       tried, usually for its size. *)
+    Tested: Boolean;
   end;
 
 function LocalCatalogCount: Integer;
@@ -92,9 +96,8 @@ function LocalTierTitle(Tier: TLocalTier): string;
    that fits with room to spare, else the smallest model there is.
      - general chat: not a coding model, not a fine-tune for one kind of
        writing;
-     - one the released DLLs are known to load with a format they have by
-       name (not NewerThanRuntime, not FormatApprox), so the suggestion
-       works on first try;
+     - one that was load-tested with the pinned llama.cpp build (Tested),
+       so the suggestion works on first try;
      - room to spare: its MinRamGB plus half as much again, and at least
        2 GB, for the system, Studio and the context;
      - most capable: the larger MinRamGB, then a family trained for tools,
@@ -113,18 +116,19 @@ function LocalCatalogSizeLine(const Item: TLocalCatalogItem): string;
 
 (* ---- chat formats ----
 
-   The bindings' formatter for a GGUF's own template is not implemented, and
-   their detection of a known template is an exact text match that real
-   files rarely pass. So a named format is always set before the model
-   loads: the user's choice, else the catalog's, else a guess from the file
-   name, else chatml. *)
+   A GGUF file carries its own chat template, and that is what is used
+   (LOCAL_FORMAT_AUTO): llama.cpp renders the ones it knows, the engine
+   renders Gemma 4's and K2-Horizon's. The named formats are llama.cpp's
+   built-in ones plus those two, for the file whose template is missing or wrong: choosing one
+   replaces the model's own. GuessChatFormat is what the engine falls back
+   on, by itself, when a file has no template llama.cpp can render. *)
 function LocalChatFormatCount: Integer;
 function LocalChatFormatName(Index: Integer): string;
 function LocalChatFormatKnown(const Name: string): Boolean;
 function GuessChatFormat(const FileName: string): string;
-(* Source comes back as 'setting', 'catalog', 'file name' or 'default'. An
-   Override that is not a known format is ignored. *)
-function ResolveChatFormat(const Override_, FileName: string; out Source: string): string;
+(* Override_ when it is a named format (Source 'setting'), else
+   LOCAL_FORMAT_AUTO (Source 'model'). *)
+function ResolveChatFormat(const Override_: string; out Source: string): string;
 
 (* ---- Hugging Face ---- *)
 
@@ -202,6 +206,12 @@ type
     Missing: TLocalStrings;    { needed and not in the folder }
     WrongArch: TLocalStrings;  { there, but not 64-bit x64 }
     NeedsRuntime: Boolean;     { imports the Visual C++ runtime }
+    (* The CPU backends found: ggml-cpu-haswell.dll and the like, which
+       llama.cpp loads as plugins, or ggml-cpu.dll in a build without them. *)
+    CpuBackends: TLocalStrings;
+    (* llama.dll is there and whole, and is not the pinned build: its
+       export table lacks functions Studio calls. *)
+    WrongBuild: Boolean;
     Message: string;           { one or two sentences for the user }
   end;
 
@@ -209,12 +219,21 @@ const
   PE_MACHINE_X64 = $8664;
 
 function ReadPeInfo(S: TStream): TPeInfo;
+(* The names a DLL exports, as its export table lists them. Empty for a
+   file that is not a DLL or has no table that can be read. *)
+function ReadPeExports(S: TStream): TLocalStrings;
 function PeMachineName(Machine: Word): string;
 (* Where the DLLs are looked for, in order: the configured folder, a
    "llamacpp" folder beside the exe, beside the exe. *)
 function LlamaDllDirs(const Configured, ExeDir: string): TLocalStrings;
 (* Reads the DLLs' own import tables, so the answer names the file that is
-   really missing ("ggml.dll needs ggml-rpc.dll") whatever a bundle holds. *)
+   really missing ("ggml-base.dll needs libomp.dll") whatever a zip holds.
+   The CPU backends are plugins nothing imports, so they are looked for by
+   name: at least one must be there, with what it imports. And llama.dll's
+   export table is read for the functions Studio calls: an older llama.cpp
+   (the Embarcadero bundle Studio used before) is told apart here, before
+   anything is loaded. A newer one that kept every name is caught when it
+   is loaded (LlamaVerifyBuild). *)
 function CheckLlamaDir(const Dir: string): TLocalDllCheck;
 (* The first folder that is complete; else the diagnosis of the first that
    has llama.dll; else "not found", naming every folder tried. *)
@@ -285,7 +304,8 @@ function FitMessages(const Msgs: TLocalMsgs; Budget, PerMessage: Integer;
 function ReplyBudget(NCtx, PromptTokens, Requested: Integer): Integer;
 
 (* Prompt speed from the time to the first token, generation speed from
-   the rest: the bindings' own usage numbers are not to be trusted. *)
+   the rest. PromptTokens is how many the model read for this answer, which
+   is fewer than the prompt has when it still held the start in memory. *)
 procedure LocalSpeeds(PromptTokens, ReplyTokens: Integer;
   FirstTokenMs, TotalMs: Int64; out PromptPerSec, ReplyPerSec: Double);
 
@@ -353,155 +373,215 @@ function Sha256OfText(const UTF8Text: AnsiString): string;
 implementation
 
 uses
-  PasClaw.JSON
+  PasClaw.JSON, PasClaw.Client.LocalModel.LlamaApi
   {$IFNDEF FPC}{$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF}{$ENDIF};
 
 const
-  { the tiers of localpal's catalog; sizes read from the Hugging Face file
-    lists on 2026-12-23 }
-  CATALOG: array[0..20] of TLocalCatalogItem = (
+  (* The current small models first, then localpal's catalog by tier; sizes
+     read from the Hugging Face file lists on 2026-12-23. MinRamGB of an
+     entry that was load-tested (Tested) is the most memory the process
+     held while it answered with a 2048-token window, plus a tenth, rounded
+     up to whole GB; of the others, localpal's figure. *)
+  CATALOG: array[0..28] of TLocalCatalogItem = (
+    (Key: 'qwen3.5-0.8b'; Name: 'Qwen 3.5 0.8B';
+     RepoId: 'unsloth/Qwen3.5-0.8B-GGUF';
+     FileName: 'Qwen3.5-0.8B-Q4_K_M.gguf';
+     Description: 'The smallest of the current Qwen family: quick on any machine, short answers.';
+     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 508;
+     ToolTrained: True; Tested: True),
+    (Key: 'qwen3.5-2b'; Name: 'Qwen 3.5 2B';
+     RepoId: 'unsloth/Qwen3.5-2B-GGUF';
+     FileName: 'Qwen3.5-2B-Q4_K_M.gguf';
+     Description: 'A current 2B model for machines with little memory.';
+     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1222;
+     ToolTrained: True; Tested: True),
+    (Key: 'gemma4e2b'; Name: 'Gemma 4 E2B';
+     RepoId: 'unsloth/gemma-4-E2B-it-GGUF';
+     FileName: 'gemma-4-E2B-it-Q4_K_M.gguf';
+     Description: 'The small Gemma 4: a good general chat model for a laptop. Text only here.';
+     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 2963;
+     ToolTrained: True; Tested: True),
+    (Key: 'qwen3.5-4b'; Name: 'Qwen 3.5 4B';
+     RepoId: 'unsloth/Qwen3.5-4B-GGUF';
+     FileName: 'Qwen3.5-4B-Q4_K_M.gguf';
+     Description: 'A current 4B model: the one to start with on 8 GB of memory.';
+     Tier: ltLowEnd; MinRamGB: 5; SizeMB: 2614;
+     ToolTrained: True; Tested: True),
+    (Key: 'gemma4e4b'; Name: 'Gemma 4 E4B';
+     RepoId: 'unsloth/gemma-4-E4B-it-GGUF';
+     FileName: 'gemma-4-E4B-it-Q4_K_M.gguf';
+     Description: 'The larger of the two small Gemma 4 models. Text only here.';
+     Tier: ltLowEnd; MinRamGB: 5; SizeMB: 4747;
+     ToolTrained: True; Tested: True),
+    (Key: 'qwen3.5-9b'; Name: 'Qwen 3.5 9B';
+     RepoId: 'unsloth/Qwen3.5-9B-GGUF';
+     FileName: 'Qwen3.5-9B-Q4_K_M.gguf';
+     Description: 'A current 9B model: the most capable of the small ones, and slow without a graphics card.';
+     Tier: ltLowEnd; MinRamGB: 7; SizeMB: 5417;
+     ToolTrained: True; Tested: True),
+    (Key: 'lfm2.6b'; Name: 'LFM2.5 2.6B';
+     RepoId: 'LiquidAI/LFM2.5-2.6B-GGUF';
+     FileName: 'LFM2.5-2.6B-Q4_K_M.gguf';
+     Description: 'A 2.6B model made to run on a processor alone.';
+     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1597;
+     ToolTrained: True; Tested: True),
+    (Key: 'k2horizon'; Name: 'K2-Horizon 3.7B';
+     RepoId: 'IFM/K2-Horizon-3.7B-GGUF';
+     FileName: 'K2-Horizon-4B-Q4_K_M.gguf';
+     Description: 'A 3.7B reasoning model, used here with its thinking switched off.';
+     Tier: ltLowEnd; MinRamGB: 5; SizeMB: 3010;
+     ToolTrained: True; Tested: True),
     (Key: 'smollm135'; Name: 'SmolLM2 135M Instruct';
      RepoId: 'bartowski/SmolLM2-135M-Instruct-GGUF';
      FileName: 'SmolLM2-135M-Instruct-Q4_K_M.gguf';
      Description: 'The smallest model here. Answers at once on any machine; good for trying the setup, not for real work.';
-     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 101; ChatFormat: 'chatml';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 101;
+     ToolTrained: False; Tested: True),
     (Key: 'smollm360'; Name: 'SmolLM2 360M Instruct';
      RepoId: 'bartowski/SmolLM2-360M-Instruct-GGUF';
      FileName: 'SmolLM2-360M-Instruct-Q4_K_M.gguf';
      Description: 'Tiny and quick. Short answers and simple rewording.';
-     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 258; ChatFormat: 'chatml';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 258;
+     ToolTrained: False; Tested: True),
     (Key: 'llama1b'; Name: 'Llama 3.2 1B Instruct';
      RepoId: 'unsloth/Llama-3.2-1B-Instruct-GGUF';
      FileName: 'Llama-3.2-1B-Instruct-Q4_K_M.gguf';
      Description: 'A 1B model made for machines with little memory.';
-     Tier: ltLowEnd; MinRamGB: 2; SizeMB: 770; ChatFormat: 'llama-3';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 2; SizeMB: 770;
+     ToolTrained: True; Tested: True),
     (Key: 'qwen1.5b'; Name: 'Qwen 2.5 1.5B Instruct';
      RepoId: 'bartowski/Qwen2.5-1.5B-Instruct-GGUF';
      FileName: 'Qwen2.5-1.5B-Instruct-Q4_K_M.gguf';
      Description: 'Capable for 1.5B, with good support for many languages.';
-     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 940; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 2; SizeMB: 940;
+     ToolTrained: True; Tested: True),
     (Key: 'smollm'; Name: 'SmolLM2 1.7B Instruct';
      RepoId: 'bartowski/SmolLM2-1.7B-Instruct-GGUF';
      FileName: 'SmolLM2-1.7B-Instruct-Q4_K_M.gguf';
      Description: 'Compact and fast 1.7B model.';
-     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1007; ChatFormat: 'chatml';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1007;
+     ToolTrained: False; Tested: True),
     (Key: 'lfm'; Name: 'LFM2.5 1.2B Instruct';
      RepoId: 'LiquidAI/LFM2.5-1.2B-Instruct-GGUF';
      FileName: 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf';
      Description: 'Very fast 1.2B model for machines without a GPU.';
-     Tier: ltLowEnd; MinRamGB: 2; SizeMB: 697; ChatFormat: 'chatml';
-     ToolTrained: False; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 2; SizeMB: 697;
+     ToolTrained: False; Tested: True),
     (Key: 'gemmasutra'; Name: 'Gemmasutra Mini 2B v1';
      RepoId: 'bartowski/Gemmasutra-Mini-2B-v1-GGUF';
      FileName: 'Gemmasutra-Mini-2B-v1-Q4_K_M.gguf';
      Description: 'A 2B model tuned for creative writing.';
-     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1629; ChatFormat: 'gemma';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1629;
+     ToolTrained: False; Tested: True),
     (Key: 'gemma2'; Name: 'Gemma 2 2B IT';
      RepoId: 'bartowski/gemma-2-2b-it-GGUF';
      FileName: 'gemma-2-2b-it-Q4_K_M.gguf';
      Description: 'A light 2B instruction model.';
-     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1630; ChatFormat: 'gemma';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 3; SizeMB: 1630;
+     ToolTrained: False; Tested: True),
     (Key: 'qwen3b'; Name: 'Qwen 2.5 3B Instruct';
      RepoId: 'bartowski/Qwen2.5-3B-Instruct-GGUF';
      FileName: 'Qwen2.5-3B-Instruct-Q4_K_M.gguf';
      Description: 'A good balance of speed and reasoning at 3B.';
-     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1840; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1840;
+     ToolTrained: True; Tested: True),
     (Key: 'llama3b'; Name: 'Llama 3.2 3B Instruct';
      RepoId: 'unsloth/Llama-3.2-3B-Instruct-GGUF';
      FileName: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf';
      Description: 'A versatile 3B conversational model.';
-     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1926; ChatFormat: 'llama-3';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False),
+     Tier: ltLowEnd; MinRamGB: 4; SizeMB: 1926;
+     ToolTrained: True; Tested: True),
     (Key: 'phi3.5'; Name: 'Phi 3.5 Mini Instruct';
      RepoId: 'bartowski/Phi-3.5-mini-instruct-GGUF';
      FileName: 'Phi-3.5-mini-instruct-Q4_K_M.gguf';
      Description: 'A 3.8B model strong at reasoning, maths and code.';
-     Tier: ltLowEnd; MinRamGB: 6; SizeMB: 2282; ChatFormat: 'zephyr';
-     ToolTrained: False; NewerThanRuntime: False; FormatApprox: True),
+     Tier: ltLowEnd; MinRamGB: 5; SizeMB: 2282;
+     ToolTrained: False; Tested: True),
     (Key: 'qwencoder'; Name: 'Qwen 2.5 Coder 7B';
      RepoId: 'bartowski/Qwen2.5-Coder-7B-Instruct-GGUF';
      FileName: 'Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf';
      Description: 'A 7B model for writing and completing code.';
-     Tier: ltLowEnd; MinRamGB: 6; SizeMB: 4466; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False),
-    { high-end: a big GPU or 24 GB and more of memory }
+     Tier: ltLowEnd; MinRamGB: 9; SizeMB: 4466;
+     ToolTrained: True; Tested: True),
     (Key: 'gemma26b'; Name: 'Gemma 4 26B-A4B';
      RepoId: 'unsloth/gemma-4-26B-A4B-it-qat-GGUF';
      FileName: 'gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf';
      Description: 'Mixture of experts with 4B active: fast and capable, the lightest of the large ones.';
-     Tier: ltHighEnd; MinRamGB: 24; SizeMB: 13589; ChatFormat: 'gemma';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltHighEnd; MinRamGB: 24; SizeMB: 13589;
+     ToolTrained: True; Tested: False),
     (Key: 'qwen27b'; Name: 'Qwen 3.6 27B';
      RepoId: 'unsloth/Qwen3.6-27B-GGUF';
      FileName: 'Qwen3.6-27B-Q4_K_M.gguf';
      Description: 'A dense 27B model, slower and of high quality; often named for coding.';
-     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 16038; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 16038;
+     ToolTrained: True; Tested: False),
     (Key: 'gemma31b'; Name: 'Gemma 4 31B';
      RepoId: 'unsloth/gemma-4-31B-it-qat-GGUF';
      FileName: 'gemma-4-31B-it-qat-UD-Q4_K_XL.gguf';
      Description: 'A dense 31B model for general chat, translation and writing.';
-     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 16487; ChatFormat: 'gemma';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 16487;
+     ToolTrained: True; Tested: False),
     (Key: 'qwen3coder'; Name: 'Qwen 3 Coder 30B-A3B';
      RepoId: 'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF';
      FileName: 'Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf';
      Description: 'Mixture of experts with 3B active, for coding with an agent.';
-     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 17697; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 17697;
+     ToolTrained: True; Tested: False),
     (Key: 'qwen35b'; Name: 'Qwen 3.6 35B-A3B';
      RepoId: 'unsloth/Qwen3.6-35B-A3B-MTP-GGUF';
      FileName: 'Qwen3.6-35B-A3B-UD-Q4_K_M.gguf';
      Description: 'Mixture of experts with 3B active: very fast for its size.';
-     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 21613; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
-    { server: 64 GB and more, downloads of 60 GB and up }
+     Tier: ltHighEnd; MinRamGB: 32; SizeMB: 21613;
+     ToolTrained: True; Tested: False),
     (Key: 'gptoss'; Name: 'GPT-OSS 120B';
      RepoId: 'unsloth/gpt-oss-120b-GGUF';
      FileName: 'gpt-oss-120b-F16.gguf';
-     Description: 'A 120B mixture of experts in one 61 GB file. Its own prompt format is not among the named ones.';
-     Tier: ltServer; MinRamGB: 80; SizeMB: 62341; ChatFormat: 'chatml';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: True),
+     Description: 'A 120B mixture of experts in one 61 GB file.';
+     Tier: ltServer; MinRamGB: 80; SizeMB: 62341;
+     ToolTrained: True; Tested: False),
     (Key: 'qwen122b'; Name: 'Qwen 3.5 122B-A10B';
      RepoId: 'unsloth/Qwen3.5-122B-A10B-MTP-GGUF';
      FileName: 'UD-Q4_K_XL/Qwen3.5-122B-A10B-UD-Q4_K_XL-00001-of-00003.gguf';
      Description: 'Mixture of experts with 10B active, in three parts.';
-     Tier: ltServer; MinRamGB: 96; SizeMB: 75003; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltServer; MinRamGB: 96; SizeMB: 75003;
+     ToolTrained: True; Tested: False),
     (Key: 'glm47'; Name: 'GLM-4.7';
      RepoId: 'unsloth/GLM-4.7-GGUF';
      FileName: 'UD-Q4_K_XL/GLM-4.7-UD-Q4_K_XL-00001-of-00005.gguf';
      Description: 'A large flagship model in five parts.';
-     Tier: ltServer; MinRamGB: 224; SizeMB: 195088; ChatFormat: 'chatglm3';
-     ToolTrained: True; NewerThanRuntime: True; FormatApprox: False),
+     Tier: ltServer; MinRamGB: 224; SizeMB: 195088;
+     ToolTrained: True; Tested: False),
     (Key: 'qwen0.5b'; Name: 'Qwen 2.5 0.5B Instruct';
      RepoId: 'bartowski/Qwen2.5-0.5B-Instruct-GGUF';
      FileName: 'Qwen2.5-0.5B-Instruct-Q4_K_M.gguf';
      Description: 'Half a billion parameters: fast, and better at following an instruction than its size suggests.';
-     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 379; ChatFormat: 'qwen';
-     ToolTrained: True; NewerThanRuntime: False; FormatApprox: False)
+     Tier: ltLowEnd; MinRamGB: 1; SizeMB: 379;
+     ToolTrained: True; Tested: True)
   );
 
-  { the formats the vendored bindings register, in the order offered }
-  CHAT_FORMATS: array[0..21] of string = (
-    'chatml', 'qwen', 'llama-3', 'llama-2', 'gemma', 'zephyr',
-    'mistral-instruct', 'mistrallite', 'vicuna', 'alpaca', 'openchat',
-    'chatglm3', 'saiga', 'open-orca', 'openbuddy', 'phind', 'intel',
-    'pygmalion', 'snoozy', 'redpajama-incite', 'baichuan', 'baichuan-2');
+  (* gemma4 and k2-horizon, which the engine renders, then the templates llama.cpp b11985
+     has built in (src/llama-chat.cpp), the common ones first *)
+  CHAT_FORMATS: array[0..55] of string = (
+    'chatml', 'llama3', 'gemma4', 'k2-horizon', 'gemma', 'phi3', 'phi4', 'zephyr',
+    'mistral-v1', 'mistral-v3', 'mistral-v3-tekken', 'mistral-v7',
+    'mistral-v7-tekken', 'llama2', 'llama2-sys', 'llama2-sys-bos',
+    'llama2-sys-strip', 'llama4', 'deepseek', 'deepseek2', 'deepseek3',
+    'gpt-oss', 'chatglm3', 'chatglm4', 'glmedge', 'granite', 'granite-4.0',
+    'granite-4.1', 'falcon3', 'command-r', 'vicuna', 'vicuna-orca',
+    'openchat', 'monarch', 'orion', 'minicpm', 'exaone3', 'exaone4',
+    'exaone-moe', 'rwkv-world', 'gigachat', 'megrez', 'yandex', 'bailing',
+    'bailing-think', 'bailing2', 'smolvlm', 'hunyuan-moe', 'hunyuan-dense',
+    'hunyuan-vl', 'kimi-k2', 'seed_oss', 'grok-2', 'pangu-embedded',
+    'solar-open', 'deepseek-ocr');
 
-  BUNDLES: array[0..3, 0..1] of string = (
-    ('AVX2', 'Most processors since 2013 (Intel Haswell, AMD Zen and later). The one to try first.'),
-    ('AVX', 'Older processors without AVX2.'),
-    ('AVX512', 'Recent processors with AVX-512.'),
-    ('CUDA 11.7 / 12.4', 'NVIDIA graphics cards. Take the matching "cudart" file too, and set GPU layers above 0.'));
+  (* The files of the pinned release, as its page names them. *)
+  BUNDLES: array[0..2, 0..1] of string = (
+    ('llama-b11985-bin-win-cpu-x64.zip',
+     'Any 64-bit Intel or AMD processor. It holds a CPU backend for each processor generation and llama.cpp picks the best one. The one Studio was tested with.'),
+    ('llama-b11985-bin-win-cuda-12.4-x64.zip',
+     'NVIDIA graphics cards. Not tested with Studio. Take cudart-llama-bin-win-cuda-12.4-x64.zip as well, and set GPU layers above 0.'),
+    ('llama-b11985-bin-win-vulkan-x64.zip',
+     'AMD, Intel and NVIDIA graphics cards through Vulkan. Not tested with Studio. Set GPU layers above 0.'));
 
 function LowerAscii(const S: string): string;
 begin
@@ -590,7 +670,7 @@ end;
 
 function LocalCatalogGeneral(const Item: TLocalCatalogItem): Boolean;
 begin
-  Result := (not Item.NewerThanRuntime) and (not Item.FormatApprox) and
+  Result := Item.Tested and
     (not SameText(Item.Key, 'qwencoder')) and (not SameText(Item.Key, 'qwen3coder')) and
     (not SameText(Item.Key, 'gemmasutra'));
 end;
@@ -635,10 +715,8 @@ begin
   Result := 'Chat only';
   if Item.ToolTrained then
     Result := Result + ' (trained for tools; not used yet)';
-  if Item.NewerThanRuntime then
-    Result := Result + '. Newer than the released DLLs: may not load';
-  if Item.FormatApprox then
-    Result := Result + '. Prompt format is the nearest named one';
+  if not Item.Tested then
+    Result := Result + '. Not load-tested with llama.cpp ' + LOCAL_DLL_LLAMA_BUILD;
 end;
 
 function LocalCatalogSizeLine(const Item: TLocalCatalogItem): string;
@@ -680,47 +758,36 @@ var
 begin
   N := LowerAscii(LocalFileNameOf(FileName));
   { the more specific names first }
-  if Has('mistrallite') then Exit('mistrallite');
-  if Has('mistral') or Has('mixtral') then Exit('mistral-instruct');
+  if Has('mistral') or Has('mixtral') then Exit('mistral-v1');
   if Has('tinyllama') then Exit('zephyr');   { TinyLlama-Chat uses Zephyr's }
-  if Has('llama-3') or Has('llama3') then Exit('llama-3');
-  if Has('llama-2') or Has('llama2') then Exit('llama-2');
-  if Has('qwen') then Exit('qwen');
+  if Has('llama-3') or Has('llama3') then Exit('llama3');
+  if Has('llama-2') or Has('llama2') then Exit('llama2');
+  if Has('qwen') then Exit('chatml');
+  if Has('gemma-4') or Has('gemma4') then Exit('gemma4');
+  if Has('k2-horizon') then Exit('k2-horizon');
   if Has('gemma') then Exit('gemma');        { Gemmasutra too }
   if Has('smol') then Exit('chatml');
   if Has('lfm') then Exit('chatml');
-  if Has('glm') then Exit('chatglm3');
+  if Has('gpt-oss') then Exit('gpt-oss');
+  if Has('glm') then Exit('chatglm4');
   if Has('zephyr') then Exit('zephyr');
-  if Has('phi') then Exit('zephyr');         { the nearest named format }
+  if Has('phi-4') or Has('phi4') then Exit('phi4');
+  if Has('phi') then Exit('phi3');
+  if Has('deepseek') then Exit('deepseek3');
   if Has('vicuna') then Exit('vicuna');
-  if Has('alpaca') then Exit('alpaca');
   if Has('openchat') then Exit('openchat');
-  if Has('saiga') then Exit('saiga');
   Result := '';
 end;
 
-function ResolveChatFormat(const Override_, FileName: string; out Source: string): string;
-var
-  Item: TLocalCatalogItem;
+function ResolveChatFormat(const Override_: string; out Source: string): string;
 begin
   if LocalChatFormatKnown(Override_) then
   begin
     Source := 'setting';
     Exit(LowerAscii(Trim(Override_)));
   end;
-  if LocalCatalogFind(LocalFileNameOf(FileName), Item) then
-  begin
-    Source := 'catalog';
-    Exit(Item.ChatFormat);
-  end;
-  Result := GuessChatFormat(FileName);
-  if Result <> '' then
-  begin
-    Source := 'file name';
-    Exit;
-  end;
-  Source := 'default';
-  Result := 'chatml';
+  Source := 'model';
+  Result := LOCAL_FORMAT_AUTO;
 end;
 
 { ---- Hugging Face ---- }
@@ -1271,6 +1338,95 @@ begin
   end;
 end;
 
+function ReadPeExports(S: TStream): TLocalStrings;
+type
+  TSection = record
+    VAddr, VSize, RawPtr, RawSize: Cardinal;
+  end;
+var
+  Sections: array of TSection;
+  Data: TBytes;
+
+  function U16(Ofs: Int64): Cardinal;
+  begin
+    if (Ofs < 0) or (Ofs + 2 > Length(Data)) then Exit(0);
+    Result := Data[Ofs] or (Cardinal(Data[Ofs + 1]) shl 8);
+  end;
+
+  function U32(Ofs: Int64): Cardinal;
+  begin
+    if (Ofs < 0) or (Ofs + 4 > Length(Data)) then Exit(0);
+    Result := Cardinal(Data[Ofs]) or (Cardinal(Data[Ofs + 1]) shl 8) or
+      (Cardinal(Data[Ofs + 2]) shl 16) or (Cardinal(Data[Ofs + 3]) shl 24);
+  end;
+
+  function RvaToOfs(Rva: Cardinal): Int64;
+  var
+    K: Integer;
+    Span: Cardinal;
+  begin
+    for K := 0 to High(Sections) do
+    begin
+      Span := Sections[K].VSize;
+      if Sections[K].RawSize > Span then Span := Sections[K].RawSize;
+      if (Rva >= Sections[K].VAddr) and (Rva < Sections[K].VAddr + Span) then
+        Exit(Int64(Sections[K].RawPtr) + (Rva - Sections[K].VAddr));
+    end;
+    Result := -1;
+  end;
+
+var
+  PeOfs, OptOfs, DirOfs, SecOfs, ExpOfs, NamesOfs, NameOfs: Int64;
+  Magic, NumSections, NumNames, ExportRva: Cardinal;
+  I, N: Integer;
+  Name: string;
+begin
+  SetLength(Result, 0);
+  if (S = nil) or (S.Size < 64) or (S.Size > Int64(256) * 1024 * 1024) then Exit;
+  SetLength(Data, S.Size);
+  S.Position := 0;
+  if S.Read(Data[0], Length(Data)) <> Length(Data) then Exit;
+  if U16(0) <> $5A4D then Exit;
+  PeOfs := U32($3C);
+  if U32(PeOfs) <> $00004550 then Exit;
+  NumSections := U16(PeOfs + 6);
+  OptOfs := PeOfs + 24;
+  Magic := U16(OptOfs);
+  if Magic = $20B then DirOfs := OptOfs + 112
+  else if Magic = $10B then DirOfs := OptOfs + 96
+  else Exit;
+  if U32(DirOfs - 4) < 1 then Exit;
+  ExportRva := U32(DirOfs);
+  if (ExportRva = 0) or (NumSections > 96) then Exit;
+  SecOfs := OptOfs + U16(PeOfs + 20);
+  SetLength(Sections, NumSections);
+  for I := 0 to Integer(NumSections) - 1 do
+  begin
+    Sections[I].VSize := U32(SecOfs + I * 40 + 8);
+    Sections[I].VAddr := U32(SecOfs + I * 40 + 12);
+    Sections[I].RawSize := U32(SecOfs + I * 40 + 16);
+    Sections[I].RawPtr := U32(SecOfs + I * 40 + 20);
+  end;
+  ExpOfs := RvaToOfs(ExportRva);
+  if ExpOfs < 0 then Exit;
+  NumNames := U32(ExpOfs + 24);
+  NamesOfs := RvaToOfs(U32(ExpOfs + 32));
+  if (NamesOfs < 0) or (NumNames > 100000) then Exit;
+  for I := 0 to Integer(NumNames) - 1 do
+  begin
+    NameOfs := RvaToOfs(U32(NamesOfs + Int64(I) * 4));
+    if NameOfs < 0 then Continue;
+    Name := '';
+    N := 0;
+    while (N < 200) and (NameOfs + N < Length(Data)) and (Data[NameOfs + N] <> 0) do
+    begin
+      Name := Name + Char(Data[NameOfs + N]);
+      Inc(N);
+    end;
+    if Name <> '' then AddStr(Result, Name);
+  end;
+end;
+
 function LlamaDllDirs(const Configured, ExeDir: string): TLocalStrings;
 var
   D: string;
@@ -1312,20 +1468,54 @@ begin
     (N = 'ucrtbase.dll') or (Copy(N, 1, 9) = 'libomp140');
 end;
 
+function IsCpuBackendName(const Name: string): Boolean;
+var
+  N: string;
+begin
+  N := LowerAscii(Name);
+  Result := (N = 'ggml-cpu.dll') or
+    ((Copy(N, 1, 9) = 'ggml-cpu-') and EndsWithText(N, '.dll'));
+end;
+
+(* The required functions Names lacks, comma-separated; at most Max named. *)
+function LackingExports(const Names: TLocalStrings; Max: Integer; out Count: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  Count := 0;
+  for I := 0 to LlamaRequiredCount - 1 do
+    if not HasText(Names, LlamaRequiredName(I)) then
+    begin
+      Inc(Count);
+      if Count <= Max then
+      begin
+        if Result <> '' then Result := Result + ', ';
+        Result := Result + LlamaRequiredName(I);
+      end;
+    end;
+  if Count > Max then
+    Result := Result + ' and ' + IntToStr(Count - Max) + ' more';
+end;
+
 function CheckLlamaDir(const Dir: string): TLocalDllCheck;
 var
   Queue, Seen: TLocalStrings;
   Needed: TLocalStrings;   { "x.dll (needed by y.dll)" for the message }
-  Head, I: Integer;
-  Name, Path, Base: string;
+  Plugins, Names: TLocalStrings;
+  Head, I, Lacking: Integer;
+  Name, Path, Base, Lack: string;
   FS: TFileStream;
   Info: TPeInfo;
+  SR: TSearchRec;
 begin
   Result.Dir := Dir;
   Result.Ok := False;
   Result.NeedsRuntime := False;
+  Result.WrongBuild := False;
   SetLength(Result.Missing, 0);
   SetLength(Result.WrongArch, 0);
+  SetLength(Result.CpuBackends, 0);
   SetLength(Needed, 0);
   Base := IncludeTrailingPathDelimiter(Dir);
   Result.Present := (Dir <> '') and FileExists(Base + 'llama.dll');
@@ -1335,13 +1525,30 @@ begin
     Result.Message := 'llama.dll is not in ' + Dir + '.';
     Exit;
   end;
-  { the two the bindings load by name, then whatever those load }
+  { the CPU backends: plugins llama.cpp finds by name, which no DLL imports }
+  SetLength(Plugins, 0);
+  if FindFirst(Base + '*', faAnyFile, SR) = 0 then
+    try
+      repeat
+        if ((SR.Attr and faDirectory) = 0) and IsCpuBackendName(SR.Name) then
+          AddStr(Plugins, SR.Name);
+      until FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  { the two the engine loads by name, the backends, then whatever those load }
   SetLength(Queue, 0);
   SetLength(Seen, 0);
   AddStr(Queue, 'llama.dll');
   AddStr(Queue, 'ggml.dll');
   AddStr(Seen, 'llama.dll');
   AddStr(Seen, 'ggml.dll');
+  for I := 0 to High(Plugins) do
+    if not HasText(Seen, Plugins[I]) then
+    begin
+      AddStr(Queue, Plugins[I]);
+      AddStr(Seen, Plugins[I]);
+    end;
   Head := 0;
   while Head < Length(Queue) do
   begin
@@ -1372,6 +1579,7 @@ begin
         AddStr(Result.WrongArch, Name + ' is not a Windows DLL');
       Continue;
     end;
+    if IsCpuBackendName(Name) then AddStr(Result.CpuBackends, Name);
     for I := 0 to High(Info.Imports) do
     begin
       if IsRuntimeDll(Info.Imports[I]) then
@@ -1381,7 +1589,7 @@ begin
       end;
       if IsSystemDll(Info.Imports[I]) or HasText(Seen, Info.Imports[I]) then Continue;
       AddStr(Seen, Info.Imports[I]);
-      { a DLL of the bundle is one that lies beside the others; anything
+      { a DLL of the zip is one that lies beside the others; anything
         else (a CUDA runtime, say) is asked for only when it is absent }
       if FileExists(Base + Info.Imports[I]) then
         AddStr(Queue, Info.Imports[I])
@@ -1392,13 +1600,37 @@ begin
       end;
     end;
   end;
-  Result.Ok := (Length(Result.Missing) = 0) and (Length(Result.WrongArch) = 0);
+  { is llama.dll the pinned build, as far as its export table says? }
+  Lack := '';
+  if (Length(Result.WrongArch) = 0) and not HasText(Result.Missing, 'llama.dll') then
+  begin
+    SetLength(Names, 0);
+    try
+      FS := TFileStream.Create(Base + 'llama.dll', fmOpenRead or fmShareDenyNone);
+      try
+        Names := ReadPeExports(FS);
+      finally
+        FS.Free;
+      end;
+    except
+    end;
+    { a table that cannot be read proves nothing: the load-time check decides }
+    if Length(Names) > 0 then
+    begin
+      Lack := LackingExports(Names, 3, Lacking);
+      Result.WrongBuild := Lacking > 0;
+    end;
+  end;
+  Result.Ok := (Length(Result.Missing) = 0) and (Length(Result.WrongArch) = 0) and
+    (Length(Result.CpuBackends) > 0) and not Result.WrongBuild;
   if Result.Ok then
     Result.Message := 'llama.cpp found in ' + Dir + '.'
   else if Length(Result.WrongArch) > 0 then
     Result.Message := 'The DLLs in ' + Dir + ' are not the 64-bit Windows build: ' +
-      JoinStrs(Result.WrongArch, '; ') + '. Download a "win ... x64" bundle.'
-  else
+      JoinStrs(Result.WrongArch, '; ') + '. Download ' + LOCAL_DLL_ZIP + '.'
+  else if Result.WrongBuild then
+    Result.Message := LlamaWrongBuildMessage(Dir, 'it lacks ' + Lack)
+  else if Length(Result.Missing) > 0 then
   begin
     { name who asked for each, where that is known }
     Result.Message := 'Missing in ' + Dir + ': ';
@@ -1411,7 +1643,17 @@ begin
           Name := Needed[Head];
       Result.Message := Result.Message + Name;
     end;
-    Result.Message := Result.Message + '. Copy every DLL of the bundle into the folder.';
+    if Length(Result.CpuBackends) = 0 then
+      Result.Message := Result.Message + ', and a CPU backend (ggml-cpu-*.dll)';
+    Result.Message := Result.Message + '. Copy every DLL of ' + LOCAL_DLL_ZIP + ' into the folder.';
+  end
+  else
+  begin
+    AddStr(Result.Missing, 'ggml-cpu-*.dll');
+    Result.Message := 'There is no CPU backend in ' + Dir + ': llama.cpp ' + LOCAL_DLL_LLAMA_BUILD +
+      ' keeps the code that runs a model in plugins named ggml-cpu-*.dll ' +
+      '(ggml-cpu-haswell.dll, ggml-cpu-x64.dll and others) and none is there. ' +
+      'Copy every DLL of ' + LOCAL_DLL_ZIP + ' into the folder.';
   end;
 end;
 
@@ -1442,8 +1684,10 @@ begin
   Result.Ok := False;
   Result.Present := False;
   Result.NeedsRuntime := False;
+  Result.WrongBuild := False;
   SetLength(Result.Missing, 0);
   SetLength(Result.WrongArch, 0);
+  SetLength(Result.CpuBackends, 0);
   AddStr(Result.Missing, 'llama.dll');
   Result.Message := 'The llama.cpp DLLs were not found. Looked in: ' + Tried + '.';
 end;
@@ -1468,12 +1712,18 @@ var
   I: Integer;
 begin
   Result :=
-    'Studio does not ship the llama.cpp libraries. Download one Windows x64 ' +
-    'bundle of release ' + LOCAL_DLL_RELEASE_TAG + ' from ' + LOCAL_DLL_RELEASES_URL +
-    ' and copy every DLL in it (llama.dll, ggml.dll, ggml-base.dll, ggml-cpu.dll, ' +
-    'ggml-rpc.dll; llava_shared.dll is optional) into a folder named "llamacpp" ' +
-    'beside PasclawStudio.exe, or into the one set as the DLL folder.' + sLineBreak + sLineBreak +
-    'Which bundle:' + sLineBreak;
+    'Studio does not ship the llama.cpp libraries. Download ' + LOCAL_DLL_ZIP +
+    ' from ' + LOCAL_DLL_RELEASES_URL + ' and copy every DLL in it (llama.dll, ' +
+    'ggml.dll, ggml-base.dll, libomp.dll and the ggml-cpu-*.dll backends; the ' +
+    '.exe files are not needed) into a folder named "llamacpp" beside ' +
+    'PasclawStudio.exe, or into the one set as the DLL folder.' + sLineBreak + sLineBreak;
+  Result := Result +
+    'It has to be release ' + LOCAL_DLL_LLAMA_BUILD + ' exactly: llama.cpp changes ' +
+    'its parameter records from build to build, so Studio is made for one build ' +
+    'and refuses any other when it loads. The Embarcadero llama-cpp-delphi ' +
+    'bundle that earlier versions of Studio used no longer works; replace its ' +
+    'DLLs with these.' + sLineBreak + sLineBreak +
+    'Which file:' + sLineBreak;
   for I := 0 to High(BUNDLES) do
     Result := Result + '  ' + BUNDLES[I, 0] + ': ' + BUNDLES[I, 1] + sLineBreak;
   Result := Result + sLineBreak +

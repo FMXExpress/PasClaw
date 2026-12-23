@@ -2,9 +2,9 @@
   PasClaw.Client.LocalModel.Host - one loaded model, and who may use it.
 
   TLocalEngine is what runs a model: the real one (llama.cpp in-process,
-  PasClaw.Client.LocalModel.Llama, Delphi Win64 only) and a fake one that
-  echoes, which is what lets everything around the engine -- this unit, the
-  relay worker, their tests -- build and run under Free Pascal on Linux.
+  PasClaw.Client.LocalModel.Llama, switched on in the 64-bit Windows build)
+  and a fake one that echoes, which is what lets everything around the
+  engine -- this unit, the relay worker, their tests -- run with no model.
 
   TLocalModelHost owns one engine and does the things that must not happen
   twice at once or on the UI thread: loading and unloading (on a thread of
@@ -31,13 +31,18 @@ type
     NCtx: Integer;
     NGpuLayers: Integer;
     NThreads: Integer;       { 0 = llama.cpp decides }
-    ChatFormat: string;      { a named format; '' = chatml }
+    (* '' or LOCAL_FORMAT_AUTO: the model's own template. Else one of the
+       named formats, which then replaces it. *)
+    ChatFormat: string;
     DllDir: string;          { where the llama.cpp DLLs are }
     EngineLog: Boolean;      { let llama.cpp print its own load log }
   end;
 
   TLocalGenStats = record
     PromptTokens: Integer;
+    (* How many of them the model had to read for this answer: the rest it
+       still had in memory from the answer before. 0 = not said, all of them. *)
+    PromptRead: Integer;
     ReplyTokens: Integer;
     FirstTokenMs: Int64;
     TotalMs: Int64;
@@ -58,6 +63,14 @@ type
        until the next piece settles it. *)
     StopWords: TLocalStrings;
     function EngineName: string; virtual; abstract;
+    (* How the loaded model's conversations are written out, for showing:
+       "the model's own template", "chatml (chosen in the settings)". ''
+       when the engine has nothing to say about it. *)
+    function ChatFormatUsed: string; virtual;
+    (* The conversation as the loaded model would be given it, markers and
+       all, for a test or a bug report; '' from an engine that has no such
+       text. *)
+    function PromptText(const Msgs: TLocalMsgs): string; virtual;
     (* Raises ELocalModel (or what the library raises) when it cannot. *)
     procedure Load(const ModelPath: string; const Opts: TLocalLoadOptions); virtual; abstract;
     procedure Unload; virtual; abstract;
@@ -178,6 +191,9 @@ const
   LOCAL_BENCH_TOKENS = 128;
 
 function LocalHostStateText(const S: TLocalHostStatus): string;
+(* The prompt tokens a run really read, which is what its prompt speed is
+   worked out from. *)
+function LocalPromptRead(const Stats: TLocalGenStats): Integer;
 
 implementation
 
@@ -239,6 +255,14 @@ begin
   if Result = 0 then Result := FileSizeOf(Path);
 end;
 
+function LocalPromptRead(const Stats: TLocalGenStats): Integer;
+begin
+  if (Stats.PromptRead > 0) and (Stats.PromptRead <= Stats.PromptTokens) then
+    Result := Stats.PromptRead
+  else
+    Result := Stats.PromptTokens;
+end;
+
 function LocalHostStateText(const S: TLocalHostStatus): string;
 begin
   case S.State of
@@ -255,6 +279,16 @@ begin
 end;
 
 { TLocalEngine }
+
+function TLocalEngine.PromptText(const Msgs: TLocalMsgs): string;
+begin
+  Result := '';
+end;
+
+function TLocalEngine.ChatFormatUsed: string;
+begin
+  Result := '';
+end;
 
 procedure TLocalEngine.Cancel;
 begin
@@ -331,6 +365,7 @@ begin
   LastPromptCount := Length(Msgs);
   T0 := Now;
   Stats.PromptTokens := 0;
+  Stats.PromptRead := 0;
   Stats.ReplyTokens := 0;
   Stats.FirstTokenMs := 0;
   Stats.FinishReason := 'stop';
@@ -373,16 +408,18 @@ end;
 procedure TLoadThread.Execute;
 var
   T0: TDateTime;
-  Err: string;
+  Err, Used: string;
 begin
   T0 := Now;
   Err := '';
+  Used := '';
   FHost.FRunLock.Acquire;
   try
     try
       if FHost.FEngine.Loaded then FHost.FEngine.Unload;
       FHost.FEngine.ResetCancel;
       FHost.FEngine.Load(FPath, FOpts);
+      Used := FHost.FEngine.ChatFormatUsed;
     except
       on E: Exception do
       begin
@@ -400,6 +437,7 @@ begin
   FHost.FLock.Acquire;
   try
     FHost.FStatus.LoadMs := MilliSecondsBetween(Now, T0);
+    if (Err = '') and (Used <> '') then FHost.FStatus.ChatFormat := Used;
     FHost.FStatus.Error := Err;
     FHost.FStatus.Activity := '';
     if Err = '' then
@@ -452,7 +490,7 @@ begin
   Msgs[0] := LocalMsg('system', LOCAL_BENCH_SYSTEM);
   Msgs[1] := LocalMsg('user', LOCAL_BENCH_USER);
   Ok := FHost.Run(Msgs, LOCAL_BENCH_TOKENS, 0.1, 'Benchmark', Text, Stats, Err);
-  LocalSpeeds(Stats.PromptTokens, Stats.ReplyTokens, Stats.FirstTokenMs,
+  LocalSpeeds(LocalPromptRead(Stats), Stats.ReplyTokens, Stats.FirstTokenMs,
     Stats.TotalMs, PP, TG);
   FHost.FLock.Acquire;
   try
@@ -551,7 +589,7 @@ begin
   O.NCtx := ClampCtx(O.NCtx);
   O.NGpuLayers := ClampGpuLayers(O.NGpuLayers);
   if O.NThreads < 0 then O.NThreads := 0;
-  if not LocalChatFormatKnown(O.ChatFormat) then O.ChatFormat := 'chatml';
+  if not LocalChatFormatKnown(O.ChatFormat) then O.ChatFormat := LOCAL_FORMAT_AUTO;
   FEngine.Cancel;   { a generation for the model being replaced ends now }
   FLock.Acquire;
   try
@@ -639,6 +677,7 @@ begin
   Err := '';
   Dropped := 0;
   Stats.PromptTokens := 0;
+  Stats.PromptRead := 0;
   Stats.ReplyTokens := 0;
   Stats.FirstTokenMs := 0;
   Stats.TotalMs := 0;
@@ -701,7 +740,7 @@ begin
         end;
       end;
     finally
-      LocalSpeeds(Stats.PromptTokens, Stats.ReplyTokens, Stats.FirstTokenMs,
+      LocalSpeeds(LocalPromptRead(Stats), Stats.ReplyTokens, Stats.FirstTokenMs,
         Stats.TotalMs, PP, TG);
       FLock.Acquire;
       try
