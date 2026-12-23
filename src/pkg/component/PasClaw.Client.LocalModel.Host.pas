@@ -113,6 +113,7 @@ type
     LiveTokens: Integer;
     Runs: Integer;            { generations finished since the load }
     HasLast: Boolean;
+    LastWhat: string;         { what the last run was for: "Request", "Benchmark" }
     Last: TLocalGenStats;
     LastPromptPerSec: Double;
     LastReplyPerSec: Double;
@@ -705,6 +706,7 @@ begin
         begin
           Inc(FStatus.Runs);
           FStatus.HasLast := True;
+          FStatus.LastWhat := What;
           FStatus.Last := Stats;
           FStatus.LastPromptPerSec := PP;
           FStatus.LastReplyPerSec := TG;

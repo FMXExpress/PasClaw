@@ -740,12 +740,12 @@ type
     FLmCtxCombo: TComboBox;
     FLmFormatCombo: TComboBox;
     FLmDllNote: TLabel;
-    FLmDllMemo: TMemo;
+    FLmDllHelp: TLabel;
     FLmRows: TList<TLmRow>;
     FLmFilling: Boolean;         { the list or the settings are being filled }
     FLmWantServe: Boolean;       { "Serve to PasClaw" is on }
     FLmConfigBusy: Boolean;      { a config read or write is in flight }
-    FLmUsing: Integer;           { the gateway's chats use this model: -1 unknown, 0, 1 }
+    FLmUsing: Integer;           { the gateway's chats use this model: -1 unknown, 0 no, 1 yes, 2 another local one }
     FLmPrevConfig: string;       { what "Switch back" restores }
     FLmLastHost: TLocalHostState;
     FLmLastDown: TLocalDownloadState;
@@ -1267,7 +1267,6 @@ type
     procedure LmRefreshList;
     function LmSelected(out Row: TLmRow): Boolean;
     function LmRowPath(const Row: TLmRow): string;
-    function LmRowOnDisk(const Row: TLmRow): Boolean;
     procedure LmRenderDetail;
     procedure LmRenderStatus;
     procedure LmNotice(const Text: string; IsError: Boolean);
@@ -27190,6 +27189,12 @@ end;
 function TMasterDetailForm.EncodeIniText(const Value: string): string;
 begin
   Result := TNetEncoding.Base64.EncodeBytesToString(TEncoding.UTF8.GetBytes(Value));
+  (* The encoder breaks its output into lines of 76 characters, and an INI
+     value is one line: everything after the first break was written as
+     lines of their own, lost on reading and left in the file on each save.
+     Anything over 57 bytes was cut this way. The decoder needs no breaks. *)
+  Result := StringReplace(Result, #13, '', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '', [rfReplaceAll]);
 end;
 
 function TMasterDetailForm.DecodeIniText(const Value: string): string;
@@ -48485,9 +48490,9 @@ begin
   FLmServeNote.Align := TAlignLayout.Top;
   FLmServeNote.Height := ROW_TEXT;
   FLmServeNote.ShowHint := True;
-  FLmServeNote.TextSettings.VertAlign := TTextAlign.Center;
+  FLmServeNote.WordWrap := True;
+  FLmServeNote.TextSettings.VertAlign := TTextAlign.Leading;
   StyleLabel(FLmServeNote, UI_CHROME_TEXT, TXT_BODY, False);
-  ClipLabel(FLmServeNote);
 
   FLmGatewayNote := TLabel.Create(Self);
   FLmGatewayNote.Parent := FLmStatusPane;
@@ -48495,9 +48500,9 @@ begin
   FLmGatewayNote.Align := TAlignLayout.Top;
   FLmGatewayNote.Height := ROW_TEXT;
   FLmGatewayNote.ShowHint := True;
-  FLmGatewayNote.TextSettings.VertAlign := TTextAlign.Center;
+  FLmGatewayNote.WordWrap := True;
+  FLmGatewayNote.TextSettings.VertAlign := TTextAlign.Leading;
   StyleLabel(FLmGatewayNote, UI_MUTED, TXT_BODY, False);
-  ClipLabel(FLmGatewayNote);
 
   FLmActions := TLayout.Create(Self);
   FLmActions.Parent := FLmStatusPane;
@@ -48749,15 +48754,18 @@ begin
   FLmDllNote.TextSettings.VertAlign := TTextAlign.Leading;
   StyleLabel(FLmDllNote, UI_CHROME_TEXT, TXT_BODY, False);
 
-  FLmDllMemo := TMemo.Create(Self);
-  FLmDllMemo.Parent := FLmSettingsPane;
-  StackTop(FLmDllMemo);
-  FLmDllMemo.Align := TAlignLayout.Top;
-  FLmDllMemo.Height := 190;
-  FLmDllMemo.ReadOnly := True;
-  FLmDllMemo.WordWrap := True;
-  FLmDllMemo.Lines.Text := LocalDllHelpText;
-  SetControlMargins(FLmDllMemo, 0, GAP_XS, 0, 0);
+  { a label as tall as its text, not a memo: a box that scrolls inside a
+    page that scrolls takes the wheel away from the page }
+  FLmDllHelp := TLabel.Create(Self);
+  FLmDllHelp.Parent := FLmSettingsPane;
+  StackTop(FLmDllHelp);
+  FLmDllHelp.Align := TAlignLayout.Top;
+  FLmDllHelp.Height := 190;
+  FLmDllHelp.WordWrap := True;
+  FLmDllHelp.TextSettings.VertAlign := TTextAlign.Leading;
+  FLmDllHelp.Text := LocalDllHelpText;
+  StyleLabel(FLmDllHelp, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FLmDllHelp, 0, GAP_XS, 0, 0);
 
   FLmDllActions := TLayout.Create(Self);
   FLmDllActions.Parent := FLmSettingsPane;
@@ -48842,12 +48850,18 @@ begin
 
   InnerW := W - GAP_S - 2 * GAP_M;
   FLmActions.Height := LmFlow(FLmActions, InnerW);
+  { as tall as the text is at this width: it is one line in a wide window
+    and four in a narrow one }
+  FLmMeta.Height := Max(ROW_TEXT, SsTextHeight(FLmMeta, FLmMeta.Text, InnerW));
+  FLmServeNote.Height := Max(ROW_TEXT, SsTextHeight(FLmServeNote, FLmServeNote.Text, InnerW));
+  FLmGatewayNote.Height := Max(ROW_TEXT, SsTextHeight(FLmGatewayNote,
+    FLmGatewayNote.Text, InnerW));
   FLmStatusPane.Height := 2 * GAP_S + FLmTitle.Height + FLmMeta.Height +
     FLmServeNote.Height + FLmGatewayNote.Height + FLmActions.Height;
 
   if Compact then
   begin
-    ListH := IfThen(Small, 190, 240);
+    ListH := IfThen(Small, 210, 260);
     FLmListPane.Align := TAlignLayout.Top;
     FLmListPane.Height := ListH;
     SetControlMargins(FLmListPane, 0, 0, 0, GAP_S);
@@ -48869,11 +48883,13 @@ begin
 
   InnerW := W - GAP_S - 2 * GAP_M;
   FLmDllActions.Height := LmFlow(FLmDllActions, InnerW);
+  FLmDllNote.Height := Max(ROW_TEXT, SsTextHeight(FLmDllNote, FLmDllNote.Text, InnerW));
+  FLmDllHelp.Height := SsTextHeight(FLmDllHelp, FLmDllHelp.Text, InnerW);
   { the header, six form rows, the DLL header, its note, the help and the
     buttons under it }
   H := 2 * GAP_S + (ROW_TEXT + GAP_XS) + 6 * (ROW_FORM + GAP_XS) +
     (ROW_TEXT + GAP_S + GAP_XS) + FLmDllNote.Height +
-    (FLmDllMemo.Height + GAP_XS) + (FLmDllActions.Height + GAP_XS);
+    (FLmDllHelp.Height + GAP_XS) + (FLmDllActions.Height + GAP_XS);
   FLmSettingsPane.Height := H;
 
   FLmContent.Height := FLmStatusPane.Height + GAP_S + FLmBody.Height + GAP_S +
@@ -48912,6 +48928,10 @@ begin
       I := 0;
     FLmFormatCombo.ItemIndex := I;
     FLmPrevConfig := DecodeIniText(Ini.ReadString(LM_INI, 'previous_config', ''));
+    { serving is a standing wish: it starts again when a model is loaded,
+      so a gateway left on this model is answered after Studio restarts }
+    FLmWantServe := Ini.ReadBool(LM_INI, 'serve', False);
+    FLmServeCheck.IsChecked := FLmWantServe;
   finally
     Ini.Free;
     FLmFilling := False;
@@ -48939,6 +48959,7 @@ begin
       TThread.ProcessorCount));
     Ini.WriteString(LM_INI, 'chat_format', Fmt);
     Ini.WriteString(LM_INI, 'previous_config', EncodeIniText(FLmPrevConfig));
+    Ini.WriteBool(LM_INI, 'serve', FLmWantServe);
   finally
     Ini.Free;
   end;
@@ -48973,15 +48994,27 @@ end;
 procedure TMasterDetailForm.LmRenderDll;
 var
   C: TLocalDllCheck;
+  Set_, Was: string;
 begin
   if FLmDllNote = nil then
     Exit;
+  Was := FLmDllNote.Text;
   C := LmDllCheck;
   if C.Ok then
   begin
     FLmDllNote.Text := 'Found in ' + C.Dir + ' (expected: llama.cpp ' +
       LOCAL_DLL_LLAMA_BUILD + ').';
-    StyleLabel(FLmDllNote, UI_CHROME_TEXT, TXT_BODY, False);
+    Set_ := Trim(FLmDllDirEdit.Text);
+    { a folder was named and the DLLs are not in it: say which one is used }
+    if (Set_ <> '') and not SameText(ExcludeTrailingPathDelimiter(Set_),
+      ExcludeTrailingPathDelimiter(C.Dir)) then
+    begin
+      FLmDllNote.Text := 'The DLL folder set above has no usable llama.dll. Using ' +
+        C.Dir + ' instead.';
+      StyleLabel(FLmDllNote, UI_WARN, TXT_BODY, False);
+    end
+    else
+      StyleLabel(FLmDllNote, UI_CHROME_TEXT, TXT_BODY, False);
   end
   else
   begin
@@ -48989,6 +49022,8 @@ begin
     StyleLabel(FLmDllNote, UI_WARN, TXT_BODY, False);
   end;
   FLmDllNote.Hint := FLmDllNote.Text;
+  if FLmDllNote.Text <> Was then
+    LmLayout(nil);   { it may take more lines, or fewer }
 end;
 
 function TMasterDetailForm.LmRowPath(const Row: TLmRow): string;
@@ -48996,11 +49031,6 @@ begin
   Result := '';
   if Row.FileName <> '' then
     Result := IncludeTrailingPathDelimiter(LmModelsDir) + Row.FileName;
-end;
-
-function TMasterDetailForm.LmRowOnDisk(const Row: TLmRow): Boolean;
-begin
-  Result := Row.Complete;
 end;
 
 function TMasterDetailForm.LmSelected(out Row: TLmRow): Boolean;
@@ -49066,10 +49096,20 @@ var
 
 var
   F: TLocalFile;
-  Text: string;
+  Text, Pick: string;
+  TotalRam, FreeRam: Int64;
+  PickRow: Integer;
 begin
   if (FLmList = nil) or (FLmRows = nil) then
     Exit;
+  PickRow := -1;
+  Pick := '';
+  TotalRam := 0;
+  FreeRam := 0;
+  if LocalSystemMemory(TotalRam, FreeRam) then
+    Pick := LocalCatalogRecommend(TotalRam)
+  else
+    TotalRam := 0;
   Keep := '';
   if LmSelected(Row) then
     Keep := Row.Id;
@@ -49136,8 +49176,19 @@ begin
         Row.FileName := LocalFileNameOf(Item.FileName);
         Row.Id := 'catalog:' + Item.Key;
         Row.Bytes := Int64(Item.SizeMB) * 1024 * 1024;
-        AddRow(Row, Item.Name + '  -  ' + LocalBytesText(Row.Bytes) + ', ' +
-          IntToStr(Item.MinRamGB) + ' GB memory');
+        Text := Item.Name + '  -  ' + LocalBytesText(Row.Bytes) + ', ' +
+          IntToStr(Item.MinRamGB) + ' GB memory';
+        { the one to start with on this machine, and the ones it cannot
+          run: marked, not hidden }
+        if SameText(Item.Key, Pick) then
+        begin
+          Text := Text + '  -  recommended for this PC (' +
+            IntToStr(LocalRamGB(TotalRam)) + ' GB)';
+          PickRow := FLmRows.Count;
+        end
+        else if not LocalCatalogFits(Item, TotalRam) then
+          Text := Text + '  -  needs more memory than this PC has';
+        AddRow(Row, Text);
       end;
     end;
 
@@ -49184,6 +49235,9 @@ begin
     begin
       AddHeader(FLmHubNote);
     end;
+    { nothing downloaded and nothing chosen: start on the suggestion }
+    if (Sel < 0) and (Keep = '') and (Length(Files) = 0) and (PickRow >= 0) then
+      Sel := PickRow;
     if Sel >= 0 then
       FLmList.ItemIndex := Sel;
   finally
@@ -49246,6 +49300,11 @@ begin
     FLmDetailMeta.Text := LocalCatalogSizeLine(Item);
     Text := Item.Description + sLineBreak + sLineBreak +
       LocalCatalogBadges(Item) + sLineBreak;
+    if LocalSystemMemory(Total, Free_) and
+      SameText(LocalCatalogRecommend(Total), Item.Key) then
+      Text := Text + 'Recommended for this PC: the most capable general chat ' +
+        'model in the list that fits ' + IntToStr(LocalRamGB(Total)) +
+        ' GB of memory with room to spare.' + sLineBreak;
   end
   else
   begin
@@ -49304,6 +49363,7 @@ var
   WS: TLocalWorkerStatus;
   DS: TLocalDownloadStatus;
   Meta, Serve, Gate, Note: string;
+  Relay_: Boolean;
 
   procedure SetText(L: TLabel; const S: string);
   begin
@@ -49328,7 +49388,7 @@ begin
     Meta := 'Context ' + IntToStr(HS.NCtx) + ' tokens, chat format ' + HS.ChatFormat +
       ', ' + LocalBytesText(HS.FileBytes) + ' file, loaded in ' +
       FormatFloat('0.0', HS.LoadMs / 1000) + ' s.';
-    if HS.HasLast then
+    if HS.HasLast and not SameText(HS.LastWhat, 'Benchmark') then
     begin
       Meta := Meta + ' Last answer: ' + IntToStr(HS.Last.ReplyTokens) + ' tokens at ' +
         LocalSpeedText(HS.LastReplyPerSec) + ' (prompt ' + IntToStr(HS.Last.PromptTokens) +
@@ -49352,7 +49412,11 @@ begin
   else
     Meta := 'Choose a model below and press Load. Models are GGUF files run by ' +
       'llama.cpp on this computer''s processor.';
-  SetText(FLmMeta, Meta);
+  if FLmMeta.Text <> Meta then
+  begin
+    SetText(FLmMeta, Meta);
+    LmLayout(nil);   { the pane is as tall as this text }
+  end;
 
   Serve := LocalWorkerStateText(WS);
   if WS.State <> lwStopped then
@@ -49367,25 +49431,38 @@ begin
   end
   else if FLmWantServe and not FLmHost.Ready then
     Serve := 'Serving starts when a model is loaded';
+  Relay_ := FLmServeNote.Text <> Serve;
   SetText(FLmServeNote, Serve);
 
   if FLmConfigBusy then
     Gate := 'Talking to the gateway...'
+  else if (FLmUsing = 1) and not (HS.State in [lhReady, lhBusy]) then
+    Gate := 'Chats on ' + GatewayBaseUrl + ' are still sent to a local model, and ' +
+      'none is loaded: load one, or "Switch back".'
+  else if (FLmUsing = 1) and (WS.State = lwStopped) then
+    Gate := 'Chats on ' + GatewayBaseUrl + ' are sent to this model, but it is not ' +
+      'being served: tick "Serve to PasClaw", or "Switch back".'
   else if FLmUsing = 1 then
     Gate := 'Chats on ' + GatewayBaseUrl + ' use this model (provider "local").'
+  else if FLmUsing = 2 then
+    Gate := 'Chats on ' + GatewayBaseUrl + ' are sent to a local model that is not ' +
+      'the one loaded: "Use for chats" points them at this one.'
   else if FLmUsing = 0 then
     Gate := 'Chats on ' + GatewayBaseUrl + ' use the gateway''s own model. ' +
       '"Use for chats" switches them to this one.'
   else
     Gate := 'The gateway at ' + GatewayBaseUrl + ' asks this model only when its ' +
       'provider is set to it: "Use for chats" does that.';
+  Relay_ := Relay_ or (FLmGatewayNote.Text <> Gate);
   SetText(FLmGatewayNote, Gate);
+  if Relay_ then
+    LmLayout(nil);   { either may wrap to another line in a narrow window }
 
   FLmUnloadBtn.Enabled := HS.State in [lhReady, lhBusy];
   FLmBenchBtn.Enabled := (HS.State = lhReady) and not HS.BenchRunning;
   FLmUseBtn.Enabled := (HS.State in [lhReady, lhBusy]) and not FLmConfigBusy and
     (FLmUsing <> 1);
-  FLmBackBtn.Enabled := not FLmConfigBusy and ((FLmUsing = 1) or (FLmPrevConfig <> ''));
+  FLmBackBtn.Enabled := not FLmConfigBusy and ((FLmUsing in [1, 2]) or (FLmPrevConfig <> ''));
 
   Note := LocalDownloadText(DS);
   SetText(FLmProgressNote, Note);
@@ -49605,6 +49682,7 @@ begin
   if (FLmWorker = nil) or FLmFilling then
     Exit;
   FLmWantServe := FLmServeCheck.IsChecked;
+  LmSaveSettings(nil);
   if FLmWantServe then
     LmStartServing
   else if FLmWorker.Running then
@@ -49667,8 +49745,8 @@ begin
           else if ToLocal then
           begin
             { what was there before the first switch is what "back" means:
-              a second "Use for chats" must not remember "local" itself }
-            if (FLmPrevConfig = '') or (FLmUsing <> 1) then
+              Before is empty when the gateway was on "local" already }
+            if Before <> '' then
               FLmPrevConfig := Before;
             FLmUsing := 1;
             LmSaveSettings(nil);
@@ -49710,7 +49788,14 @@ begin
         C.Token := Token;
         C.TimeoutMs := 8000;
         if C.SavedConfig(Cfg, Err) then
-          Uses_ := Ord(ConfigUsesLocalModel(Cfg, ModelId));
+        begin
+          if ConfigUsesLocalModel(Cfg, ModelId) then
+            Uses_ := 1
+          else if ConfigOnLocalProvider(Cfg) then
+            Uses_ := 2   { a local model, but not the one loaded now }
+          else
+            Uses_ := 0;
+        end;
       finally
         C.Free;
       end;

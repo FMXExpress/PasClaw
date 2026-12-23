@@ -80,7 +80,9 @@ begin
   Result.NThreads := 0;
   Result.ChatFormat := ResolveChatFormat('', ExtractFileName(Model), Src);
   Result.DllDir := DllDir;
-  Result.EngineLog := False;
+  { LM_ENGINE_LOG=1 lets llama.cpp's own log through: it is where the reason
+    for a model that will not load is written }
+  Result.EngineLog := GetEnvironmentVariable('LM_ENGINE_LOG') = '1';
   WriteLn('  chat format: ', Result.ChatFormat, ' (', Src, ')');
 end;
 

@@ -78,6 +78,21 @@ by how much memory a model needs, then anything you searched for.
   plus three very small models to try things with (SmolLM2 135M and 360M,
   Qwen2.5 0.5B). Each entry shows its download size and the memory it
   needs.
+- **Recommended for this PC.** One entry is marked *recommended for this
+  PC (N GB)* and is the one selected when nothing has been downloaded yet.
+  It is chosen from the machine's physical memory alone: the most capable
+  general chat model that fits with room to spare (its memory figure plus
+  half as much again, and at least 2 GB, left for Windows, Studio and the
+  context). Coding models, the creative-writing fine-tune, and models the
+  released DLLs may not load are never the suggestion; below 3 GB it is
+  the smallest model in the list. With the current catalog that is
+  SmolLM2 135M up to 2 GB, Qwen 2.5 0.5B at 3 GB, Llama 3.2 1B at 4 GB,
+  Qwen 2.5 1.5B at 5 GB and Qwen 2.5 3B from 6 GB up; the larger entries
+  that would suit 16 GB and more are all newer than the DLLs, so the
+  suggestion stops at 3B until the engine is updated. Graphics memory is
+  not looked at.
+- Entries that need more memory than the machine has stay in the list,
+  marked *needs more memory than this PC has*.
 - **Search** asks huggingface.co for GGUF repositories; choosing one lists
   its files, smallest first, a split ("sharded") model as one entry.
 - The details say whether the model fits: its file size plus the context
@@ -118,7 +133,8 @@ and `Generating: N tokens` while one is in hand. If the connection drops,
 Studio tries again after 1, 2, 4 ... 30 seconds, under a new worker id each
 time (`studio-<computer>-<nnnn>-<n>`), so a connection the gateway has not
 yet noticed ending cannot take the new one down with it. Unloading the model or
-closing Studio stops it cleanly; a request in hand is answered with an
+closing Studio stops it cleanly, and the tick is remembered: serving starts
+again when a model is next loaded; a request in hand is answered with an
 error so the gateway can fall back at once.
 
 **Use for chats** makes the gateway ask this model: it adds a provider
@@ -152,6 +168,27 @@ switch back, or change the provider in Settings.
   2024. Model families released after that (the catalog marks them *may
   not load*) need newer DLLs than Embarcadero has published; the load
   fails with llama.cpp's own message and nothing else is affected.
+
+  Tested with the b4274 DLLs on 2026-12-23 (under 64-bit Wine, CPU), and
+  **not in the catalog because they do not load**:
+
+  | Model | File tested | llama.cpp says |
+  |---|---|---|
+  | Gemma 4 E2B | `unsloth/gemma-4-E2B-it-GGUF`, `gemma-4-E2B-it-Q4_K_M.gguf` (3.1 GB) | `unknown model architecture: 'gemma4'` |
+  | Qwen 3.5 0.8B | `unsloth/Qwen3.5-0.8B-GGUF`, `Qwen3.5-0.8B-Q4_K_M.gguf` (533 MB) | `unknown model architecture: 'qwen35'` |
+
+  Both are refused when the file is opened, before any memory is used, so
+  the size of the model does not matter: the rest of those two families
+  needs a newer engine as well. That covers Gemma 4 E4B and Qwen 3.5 2B,
+  4B and 9B (not downloaded; GGUF files exist), and it means the catalog's
+  **Gemma 4 26B-A4B and 31B and Qwen 3.5 122B-A10B entries are expected
+  to fail** with the same message. They were not loaded here (13 GB and
+  more), and stay in the list marked *may not load* for when the DLLs
+  catch up. LFM2.5 2.6B and K2-Horizon 3.7B have GGUF files too and were
+  not tested; both are newer than the DLLs.
+
+  Run `local_model_win_tests.exe` with `LM_ENGINE_LOG=1` in the environment
+  to see llama.cpp's own log, which names the reason a file is refused.
 - **One request at a time**, one model at a time.
 - A conversation longer than the context is cut from the oldest end before
   it reaches the model (the status line says how many messages were left

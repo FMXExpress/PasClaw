@@ -87,6 +87,26 @@ function LocalCatalogItem(Index: Integer): TLocalCatalogItem;
 function LocalCatalogFind(const Selector: string; out Item: TLocalCatalogItem): Boolean;
 function LocalTierTitle(Tier: TLocalTier): string;
 (* "Chat only", and what else is worth knowing before a download. *)
+(* The catalog entry to suggest on a machine with this much physical memory,
+   and nothing else known about it: the most capable general chat model
+   that fits with room to spare, else the smallest model there is.
+     - general chat: not a coding model, not a fine-tune for one kind of
+       writing;
+     - one the released DLLs are known to load with a format they have by
+       name (not NewerThanRuntime, not FormatApprox), so the suggestion
+       works on first try;
+     - room to spare: its MinRamGB plus half as much again, and at least
+       2 GB, for the system, Studio and the context;
+     - most capable: the larger MinRamGB, then a family trained for tools,
+       then the earlier in the catalog.
+   Returns the entry's Key. *)
+function LocalCatalogRecommend(TotalRamBytes: Int64): string;
+(* Memory in whole GB as a machine is described: 15.9 GB is "16". *)
+function LocalRamGB(TotalRamBytes: Int64): Integer;
+(* Is Item one LocalCatalogRecommend may choose? *)
+function LocalCatalogGeneral(const Item: TLocalCatalogItem): Boolean;
+(* Does the machine have at least the memory Item needs to run at all? *)
+function LocalCatalogFits(const Item: TLocalCatalogItem; TotalRamBytes: Int64): Boolean;
 function LocalCatalogBadges(const Item: TLocalCatalogItem): string;
 (* "1.6 GB download, needs about 4 GB of memory" *)
 function LocalCatalogSizeLine(const Item: TLocalCatalogItem): string;
@@ -298,7 +318,9 @@ function RelayTakeFrames(var Buffer: string; const Incoming: string): TLocalStri
 (* The gateway's config (GET /v1/config, secrets masked) with a relay
    provider named "local" serving ModelId as the default, its window NCtx.
    What was there is returned in Previous (default_provider, default_model,
-   context_window as a small JSON object) so it can be put back. *)
+   context_window as a small JSON object) so it can be put back; '' when
+   the default was "local" already, so that a second switch does not
+   remember the first. *)
 function ConfigWithLocalModel(const ConfigJSON, ModelId: string; NCtx: Integer;
   out Previous: string): string;
 (* ConfigJSON with what Previous holds put back. The "local" provider
@@ -306,6 +328,8 @@ function ConfigWithLocalModel(const ConfigJSON, ModelId: string; NCtx: Integer;
 function ConfigWithoutLocalModel(const ConfigJSON, Previous: string): string;
 (* Is the gateway's default the relay provider "local" serving ModelId? *)
 function ConfigUsesLocalModel(const ConfigJSON, ModelId: string): Boolean;
+(* Is the default the provider "local" at all, whatever model it names? *)
+function ConfigOnLocalProvider(const ConfigJSON: string): Boolean;
 
 (* ---- SHA-256 ---- *)
 
@@ -556,6 +580,54 @@ begin
   else
     Result := 'Server: 64 GB of memory and more';
   end;
+end;
+
+function LocalRamGB(TotalRamBytes: Int64): Integer;
+begin
+  if TotalRamBytes <= 0 then Exit(0);
+  Result := Integer((TotalRamBytes + (Int64(1) shl 29)) shr 30);
+end;
+
+function LocalCatalogGeneral(const Item: TLocalCatalogItem): Boolean;
+begin
+  Result := (not Item.NewerThanRuntime) and (not Item.FormatApprox) and
+    (not SameText(Item.Key, 'qwencoder')) and (not SameText(Item.Key, 'qwen3coder')) and
+    (not SameText(Item.Key, 'gemmasutra'));
+end;
+
+function LocalCatalogFits(const Item: TLocalCatalogItem; TotalRamBytes: Int64): Boolean;
+begin
+  Result := (TotalRamBytes <= 0) or (LocalRamGB(TotalRamBytes) >= Item.MinRamGB);
+end;
+
+function LocalCatalogRecommend(TotalRamBytes: Int64): string;
+var
+  I, GB, Need, Best, Smallest: Integer;
+  It, B: TLocalCatalogItem;
+begin
+  GB := LocalRamGB(TotalRamBytes);
+  Best := -1;
+  Smallest := 0;
+  for I := 0 to High(CATALOG) do
+  begin
+    It := CATALOG[I];
+    if It.SizeMB < CATALOG[Smallest].SizeMB then Smallest := I;
+    if not LocalCatalogGeneral(It) then Continue;
+    Need := It.MinRamGB + It.MinRamGB div 2;
+    if Need < It.MinRamGB + 2 then Need := It.MinRamGB + 2;
+    if Need > GB then Continue;
+    if Best < 0 then
+    begin
+      Best := I;
+      Continue;
+    end;
+    B := CATALOG[Best];
+    if (It.MinRamGB > B.MinRamGB) or
+       ((It.MinRamGB = B.MinRamGB) and It.ToolTrained and not B.ToolTrained) then
+      Best := I;
+  end;
+  if Best < 0 then Best := Smallest;
+  Result := CATALOG[Best].Key;
 end;
 
 function LocalCatalogBadges(const Item: TLocalCatalogItem): string;
@@ -1400,7 +1472,7 @@ begin
     'bundle of release ' + LOCAL_DLL_RELEASE_TAG + ' from ' + LOCAL_DLL_RELEASES_URL +
     ' and copy every DLL in it (llama.dll, ggml.dll, ggml-base.dll, ggml-cpu.dll, ' +
     'ggml-rpc.dll; llava_shared.dll is optional) into a folder named "llamacpp" ' +
-    'beside PasclawStudio.exe, or into the folder set below.' + sLineBreak + sLineBreak +
+    'beside PasclawStudio.exe, or into the one set as the DLL folder.' + sLineBreak + sLineBreak +
     'Which bundle:' + sLineBreak;
   for I := 0 to High(BUNDLES) do
     Result := Result + '  ' + BUNDLES[I, 0] + ': ' + BUNDLES[I, 1] + sLineBreak;
@@ -1985,6 +2057,11 @@ begin
   until False;
 end;
 
+function ConfigOnLocalProvider(const ConfigJSON: string): Boolean;
+begin
+  Result := SameText(JsonReadStr(ConfigJSON, 'default_provider', ''), 'local');
+end;
+
 function ConfigUsesLocalModel(const ConfigJSON, ModelId: string): Boolean;
 var
   Root: TJsonObject;
@@ -2013,14 +2090,20 @@ begin
   Root := JsonTryParse(ConfigJSON);
   if Root = nil then Exit;
   try
-    Prev := TJsonObject.Create;
-    try
-      Prev.PutStr('default_provider', Root.GetStr('default_provider', ''));
-      Prev.PutStr('default_model', Root.GetStr('default_model', ''));
-      Prev.PutInt('context_window', Root.GetInt('context_window', 0));
-      Previous := Prev.ToJSON;
-    finally
-      Prev.Free;
+    (* A gateway already on "local" (a second model loaded and switched to)
+       has nothing to remember: what "back" means is what was there before
+       the first switch, and the caller still holds that. *)
+    if not SameText(Root.GetStr('default_provider', ''), 'local') then
+    begin
+      Prev := TJsonObject.Create;
+      try
+        Prev.PutStr('default_provider', Root.GetStr('default_provider', ''));
+        Prev.PutStr('default_model', Root.GetStr('default_model', ''));
+        Prev.PutInt('context_window', Root.GetInt('context_window', 0));
+        Previous := Prev.ToJSON;
+      finally
+        Prev.Free;
+      end;
     end;
     { the list is copied item by item, with "local" replaced or added: the
       others go back exactly as they came (their keys are masked, and the

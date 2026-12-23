@@ -85,6 +85,52 @@ end;
 
 { ---- catalog ---- }
 
+procedure TestRecommend;
+(* The model suggested for a machine, from its memory alone. *)
+const
+  GBS: array[0..11] of Integer = (0, 1, 2, 3, 4, 5, 6, 8, 16, 32, 64, 512);
+  KEYS: array[0..11] of string = ('smollm135', 'smollm135', 'smollm135',
+    'qwen0.5b', 'llama1b', 'qwen1.5b', 'qwen3b', 'qwen3b', 'qwen3b', 'qwen3b',
+    'qwen3b', 'qwen3b');
+var
+  I, J: Integer;
+  It, Sm: TLocalCatalogItem;
+  GB: Int64;
+begin
+  GB := Int64(1) shl 30;
+  for I := 0 to High(GBS) do
+    CheckEq(LocalCatalogRecommend(GBS[I] * GB), KEYS[I],
+      IntToStr(GBS[I]) + ' GB of memory');
+  CheckEq(LocalCatalogRecommend(-5), 'smollm135', 'nonsense memory: the smallest');
+  { a machine sold as 16 GB reports a little less }
+  Check(LocalRamGB(Round(15.9 * GB)) = 16, '15.9 GB is 16');
+  Check(LocalRamGB(Round(5.4 * GB)) = 5, '5.4 GB is 5');
+  CheckEq(LocalCatalogRecommend(Round(5.4 * GB)), 'qwen1.5b', '5.4 GB');
+  CheckEq(LocalCatalogRecommend(Round(5.6 * GB)), 'qwen3b', '5.6 GB');
+  { whatever it picks is in the catalog, general, loadable by the released
+    DLLs, and fits with room to spare -- or is the smallest there is }
+  Sm := LocalCatalogItem(0);
+  for J := 1 to LocalCatalogCount - 1 do
+    if LocalCatalogItem(J).SizeMB < Sm.SizeMB then Sm := LocalCatalogItem(J);
+  for I := 0 to 300 do
+  begin
+    Check(LocalCatalogFind(LocalCatalogRecommend(I * GB), It), 'a catalog entry at ' + IntToStr(I));
+    if It.Key <> Sm.Key then
+    begin
+      Check(LocalCatalogGeneral(It), It.Key + ' is general chat');
+      Check(not It.NewerThanRuntime and not It.FormatApprox, It.Key + ' loads with the released DLLs');
+      Check(It.MinRamGB + 2 <= I, It.Key + ' leaves room at ' + IntToStr(I) + ' GB');
+      Check(LocalCatalogFits(It, I * GB), It.Key + ' fits');
+    end;
+  end;
+  Check(LocalCatalogFind('qwencoder', It) and not LocalCatalogGeneral(It), 'the coder is not general');
+  Check(LocalCatalogFind('gemmasutra', It) and not LocalCatalogGeneral(It), 'nor the fine-tune');
+  Check(LocalCatalogFind('glm47', It) and not LocalCatalogFits(It, 16 * GB), 'a server model does not fit 16 GB');
+  Check(LocalCatalogFits(It, 0), 'unknown memory rules nothing out');
+  Check(LocalCatalogFind('qwen3b', It) and LocalCatalogFits(It, 4 * GB) and
+    not LocalCatalogFits(It, 3 * GB), 'fits is MinRamGB against the machine');
+end;
+
 procedure TestCatalog;
 var
   I, J: Integer;
@@ -768,6 +814,7 @@ begin
   end;
   Check(ConfigUsesLocalModel(Cfg, 'SMOL'), 'now on the local model');
   Check(not ConfigUsesLocalModel(Cfg, 'other'), 'but not on another');
+  Check(ConfigOnLocalProvider(Cfg), 'on the local provider');
   CheckEq(JsonReadStr(Prev, 'default_provider', ''), 'hosted', 'previous provider remembered');
   CheckEq(JsonReadInt(Prev, 'context_window', 0), 128000, 'previous window remembered');
   { a second model: the provider is updated, not added again }
@@ -775,6 +822,7 @@ begin
   Root := JsonTryParse(Back);
   Arr := Root.ChildArray('providers');
   Check(Arr.Count = 2, 'local is not added twice');
+  CheckEq(Buf, '', 'and "local" is not remembered as what was there before');
   P := Arr.ItemObject(1);
   CheckEq(P.GetStr('model', ''), 'qwen', 'its model is the new one');
   P.Free;
@@ -782,6 +830,7 @@ begin
   Root.Free;
   Back := ConfigWithoutLocalModel(Cfg, Prev);
   CheckEq(JsonReadStr(Back, 'default_provider', ''), 'hosted', 'switched back: provider');
+  Check(not ConfigOnLocalProvider(Back), 'and off the local provider');
   CheckEq(JsonReadStr(Back, 'default_model', ''), 'big-model', 'switched back: model');
   CheckEq(JsonReadInt(Back, 'context_window', 0), 128000, 'switched back: window');
   Back := ConfigWithoutLocalModel(Cfg, '');
@@ -1175,6 +1224,7 @@ var
   Hub: string;
 begin
   TestCatalog;
+  TestRecommend;
   TestChatFormats;
   TestHub;
   TestDlls;

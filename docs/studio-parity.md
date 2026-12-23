@@ -100,7 +100,7 @@ checked against the system's trust store. Only FPC builds of
 | `pasclaw.sounds.v1` (Reply audio: Tones, Droid) | `[voice] sounds` (off/tones/droid; an older `r2` is read as `droid`) | ✅ (written with `read_aloud`, never both on) |
 | `pasclaw.cu.control.ok` (asked once about mouse and keyboard) | `[computer] control_confirmed` | ✅ |
 | (speak on this device — web: the browser's own voice) | `[voice] local_speak/local_engine/local_voice` | studio-only, see below |
-| (local models — web: none) | `[local_models] models_dir/dll_dir/n_ctx/gpu_layers/threads/chat_format/previous_config` | studio-only (Win64), see [local-models.md](local-models.md) |
+| (local models — web: none) | `[local_models] models_dir/dll_dir/n_ctx/gpu_layers/threads/chat_format/serve/previous_config` | studio-only (Win64), see [local-models.md](local-models.md) |
 
 ## Global hotkey and tray icon (Studio-only, Windows)
 

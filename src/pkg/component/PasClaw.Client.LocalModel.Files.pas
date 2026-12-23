@@ -75,8 +75,6 @@ type
     FThread: TThread;
     FStop: Boolean;
     FBase: Int64;           { bytes of the parts already finished }
-    FOut: TStream;          { the part being written }
-    FOutStart: Int64;
     FTick: TDateTime;
     FTickBytes: Int64;
     function Stopped: Boolean;
