@@ -240,6 +240,23 @@ function freePort() {
       .catch(async e => fail(e.message + " -- got " + JSON.stringify(await btn())));
     await page.keyboard.press("Escape");
 
+    /* ---- ... saved by another client, with nothing pressed here ---- */
+    cfg.thinking = "low";
+    const put2 = await fetch(base + "/v1/config", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(cfg) });
+    if (!put2.ok) fail("could not save the Settings level again: HTTP " + put2.status);
+    await sleep(2100);   /* past the page's own two seconds between reads */
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));   /* the page is looked at again */
+    await until(async () => (await btn()).label === "Low", "the level another client saved, once the page has the focus again")
+      .then(() => ok("a level saved elsewhere shows when the page is looked at again"))
+      .catch(async e => fail(e.message + " -- got " + JSON.stringify(await btn())));
+    cfg.thinking = "medium";
+    await fetch(base + "/v1/config", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(cfg) });
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.focus("#think-btn");   /* the keyboard's way to the button */
+    await until(async () => (await btn()).label === "Medium", "the level another client saved, once the button has the focus")
+      .then(() => ok("and when the button takes the focus"))
+      .catch(async e => fail(e.message + " -- got " + JSON.stringify(await btn())));
+
     /* ---- a model that takes no level ---- */
     await page.selectOption("#model-sel", "gpt-4o");
     b = await btn();

@@ -234,6 +234,7 @@ type
     FThinkSettings: string;
     FThinkDefaultModel: string;
     FThinkNoModels: TStringList;
+    FThinkSeq: Integer;
     FCuConfirmed: Boolean;
     FSndStyle: string;
     FSndOlderGateway: Boolean;   { it knows Droid only by its older name }
@@ -1764,6 +1765,9 @@ type
     procedure ThinkComboChange(Sender: TObject);
     procedure ThinkSet(const Level: string);
     procedure ThinkPaint;
+    procedure ThinkRefresh;
+    procedure ThinkTake(Seq: Integer; const Cfg, DefModel: string;
+      const NoThink: TArray<string>);
     function ThinkSupported: Boolean;
     function ThinkModel: string;
     procedure MicPaint;
@@ -9742,6 +9746,9 @@ begin
   begin
     if FSessionCache.Count = 0 then
       LoadSessions;
+    { whatever another tab changed: the level in Settings, the default
+      model, which models take a level }
+    ThinkRefresh;
     Exit;
   end;
   if SameText(ActiveCaption, 'Memory') then
@@ -33916,6 +33923,9 @@ begin
             (ConfigTakeSaved: not over edits of its own) }
           SsLoad(True);
           ToolsCodeLangsLoad;
+          { the level every chat follows may be what was saved, and the
+            default model with it }
+          ThinkRefresh;
           SsPaintBars;
         end);
     end);
@@ -35182,6 +35192,7 @@ begin
   if FOnboardingContinueButton <> nil then
     FOnboardingContinueButton.Visible := False;
   SaveLocalSettings;
+  ThinkRefresh;   { setup may have changed the provider or the profile }
   SetStatus('setup closed');
 end;
 
@@ -39867,10 +39878,13 @@ var
   Base: string;
   Token: string;
   SessionId: string;
+  Seq: Integer;
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   SessionId := FActiveSessionId;
+  Inc(FThinkSeq);
+  Seq := FThinkSeq;
   TTask.Run(
     procedure
     var
@@ -39974,16 +39988,9 @@ begin
             FModelCombo.OnChange := ModelComboChange;
           end;
           if GotThink then
-          begin
-            if FThinkNoModels = nil then
-              FThinkNoModels := TStringList.Create;
-            FThinkNoModels.Clear;
-            for I := 0 to Length(NoThink) - 1 do
-              FThinkNoModels.Add(NoThink[I]);
-            FThinkSettings := ThinkLevelInForce('', ThinkCfg);
-            FThinkDefaultModel := ThinkDef;
-          end;
-          ThinkPaint;
+            ThinkTake(Seq, ThinkCfg, ThinkDef, NoThink)
+          else
+            ThinkPaint;
         end);
     end);
 end;
@@ -46566,6 +46573,109 @@ begin
     (FThinkNoModels.IndexOf(ThinkModel) < 0);
 end;
 
+procedure TMasterDetailForm.ThinkTake(Seq: Integer; const Cfg, DefModel: string;
+  const NoThink: TArray<string>);
+{ What the gateway said about thinking levels, unless a later question is
+  already on its way (its answer is the one to show). }
+var
+  I: Integer;
+begin
+  if not ThinkAnswerApplies(Seq, FThinkSeq) then
+    Exit;
+  if FThinkNoModels = nil then
+    FThinkNoModels := TStringList.Create;
+  FThinkNoModels.Clear;
+  for I := 0 to Length(NoThink) - 1 do
+    FThinkNoModels.Add(NoThink[I]);
+  FThinkSettings := ThinkLevelInForce('', Cfg);
+  FThinkDefaultModel := DefModel;
+  ThinkPaint;
+end;
+
+procedure TMasterDetailForm.ThinkRefresh;
+(* Asks the gateway again for the level Settings holds, the default model
+   and which models take a level, and repaints the button, its hint, its
+   menu and the Parameters row. Called when the configuration may have
+   changed under the chat: Settings saved, config.json saved, the Chat tab
+   shown again (a change made on another tab, the Local models tab's
+   "Use for chats" among them), setup closed, and when the menu is opened
+   (a change made by another client). The model box is not touched. *)
+var
+  Base, Token, SessionId: string;
+  Seq: Integer;
+begin
+  if (FThinkButton = nil) or (FTokenEdit = nil) then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Inc(FThinkSeq);
+  Seq := FThinkSeq;
+  TTask.Run(
+    procedure
+    var
+      Arr: TJSONArray;
+      I, Status: Integer;
+      Item, Root, Value: TJSONValue;
+      Obj: TJSONObject;
+      Text, Id, Cfg, Def: string;
+      NoThink: TArray<string>;
+      List: TList<string>;
+      Got: Boolean;
+    begin
+      Got := False;
+      List := TList<string>.Create;
+      try
+        try
+          Text := HttpText(Base, Token, SessionId, 'GET', '/v1/models', '',
+            '', 'application/json', Status);
+          if IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if Root is TJSONObject then
+              begin
+                Obj := TJSONObject(Root);
+                Got := True;
+                Cfg := JsonAsString(Obj, 'thinking_level');
+                Def := JsonAsString(Obj, 'default_model');
+                Arr := nil;
+                Value := Obj.GetValue('data');
+                if Value is TJSONArray then
+                  Arr := TJSONArray(Value);
+                if Arr <> nil then
+                  for I := 0 to Arr.Count - 1 do
+                  begin
+                    Item := Arr.Items[I];
+                    if not (Item is TJSONObject) then
+                      Continue;
+                    Id := JsonAsString(TJSONObject(Item), 'id');
+                    Value := TJSONObject(Item).GetValue('thinking');
+                    if (Id <> '') and (Value is TJSONBool) and
+                      not TJSONBool(Value).AsBoolean then
+                      List.Add(Id);
+                  end;
+              end;
+            finally
+              Root.Free;
+            end;
+          end;
+        except
+          Got := False;   { offline: what was shown stays }
+        end;
+        NoThink := List.ToArray;
+      finally
+        List.Free;
+      end;
+      if Got then
+        TThread.Queue(nil,
+          procedure
+          begin
+            ThinkTake(Seq, Cfg, Def, NoThink);
+          end);
+    end);
+end;
+
 procedure TMasterDetailForm.ThinkPaint;
 (* Both views of the chat's level: the button beside the model box (its
    name, hint and colour: the accent when the level is the chat's own,
@@ -46637,9 +46747,13 @@ begin
   begin
     { nothing to choose: say why instead of a menu that does nothing }
     SetStatus(ThinkUnsupportedText(ThinkModel));
+    ThinkRefresh;   { another model may take one by now }
     Exit;
   end;
   PopupAbove(FThinkMenu, FThinkButton);
+  { Settings may have been changed from another client: the answer
+    repaints the button and the menu's first line }
+  ThinkRefresh;
 end;
 
 procedure TMasterDetailForm.ThinkPick(Sender: TObject);
@@ -47716,6 +47830,9 @@ begin
             if SameText(Key, 'mcp') and SameText(Method, 'POST') and
               SameText(Endpoint, '/v1/mcp/rpc') then
               McpRenderInvokeResult(ResponseText, Status);
+            { config.json saved from its page or the request bar }
+            if ThinkStaleAfter(Method, Endpoint, IsHttpOk(Status)) then
+              ThinkRefresh;
             if SameText(Key, 'settings') and SameText(Method, 'GET') and
               SameText(Endpoint, '/v1/config') and IsHttpOk(Status) then
               UpdateSandboxLabelFromConfig(ResponseText);

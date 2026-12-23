@@ -55,6 +55,11 @@ Thinking** change each other, and it is saved with the chat's other parameters
 cycles and `/think high` sets a level. With a model `GET /v1/models` marks
 `"thinking": false`, the button is dimmed and a click says in the status line
 that a level changes nothing with that model instead of opening the menu.
+What the gateway says (the Settings level, the default model, which models
+take a level) is asked again (`ThinkRefresh`) when Settings or config.json is
+saved (`ThinkStaleAfter`), when the Chat tab is shown again, when setup is
+closed and when the button is pressed, besides every connect; an answer that
+a later question has overtaken is dropped (`ThinkAnswerApplies`).
 
 The button takes its room from the model box, never from the rest of the bar
 (`ThinkQuickFit` in `PasclawText.pas`, tested by `make test-studio-text`): icon

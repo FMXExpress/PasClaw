@@ -15992,6 +15992,18 @@ function thinkInit() {
   composerMenu(b, menu, () => thinkOwn() || "inherit", m => setChatThink(m === "inherit" ? "" : m));
   /* what Settings holds now, before the menu names it */
   b.addEventListener("pointerdown", () => { if (menu.hidden) thinkRefresh(); });
+  /* ... and for the keyboard, when the button takes the focus */
+  b.addEventListener("focus", () => { if (menu.hidden) thinkRefresh(); });
+  /* Settings saved in another tab or by another client: read it again when
+     this page is looked at again (at most once in two seconds) */
+  let seenAt = 0;
+  const back = () => {
+    if (document.hidden || Date.now() - seenAt < 2000) return;
+    seenAt = Date.now();
+    thinkRefresh();
+  };
+  window.addEventListener("focus", back);
+  document.addEventListener("visibilitychange", back);
   const sel = $("#model-sel");
   if (sel) sel.addEventListener("change", thinkPaint);
   thinkPaint();

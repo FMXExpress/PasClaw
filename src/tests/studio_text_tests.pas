@@ -2011,6 +2011,23 @@ begin
   CheckEq(MiniNoticeLine('first line'#10'second', 80), 'first line' + TEXT_ELLIPSIS, 'one line of it');
 end;
 
+procedure TestThinkStale;
+begin
+  Check(ThinkStaleAfter('PUT', '/v1/config', True), 'a saved config makes the level stale');
+  Check(ThinkStaleAfter('put', '/V1/Config?live=1', True), 'in any case, with a query');
+  Check(ThinkStaleAfter('POST', '/v1/config/reload', True), 'a part of the config too');
+  Check(ThinkStaleAfter('POST', '/v1/profiles/use', True), 'a profile switch too');
+  Check(not ThinkStaleAfter('PUT', '/v1/config', False), 'a failed save changed nothing');
+  Check(not ThinkStaleAfter('GET', '/v1/config', True), 'a read changed nothing');
+  Check(not ThinkStaleAfter('HEAD', '/v1/config', True), 'nor a HEAD');
+  Check(not ThinkStaleAfter('', '/v1/config', True), 'no method, no change');
+  Check(not ThinkStaleAfter('POST', '/v1/chat/completions', True), 'another endpoint is not the config');
+  Check(not ThinkStaleAfter('PUT', '/v1/configuration', True), 'a name that only starts like it is not');
+  Check(ThinkAnswerApplies(3, 3), 'the newest answer applies');
+  Check(not ThinkAnswerApplies(2, 3), 'an older one does not');
+  Check(not ThinkAnswerApplies(0, 1), 'nor one from before any');
+end;
+
 procedure TestThinkQuick;
 var
   F: TThinkQuickFit;
@@ -2147,6 +2164,7 @@ begin
   TestSetup;
   TestModelGuess;
   TestThinkQuick;
+  TestThinkStale;
   TestMiniBar;
   if Failures > 0 then
   begin

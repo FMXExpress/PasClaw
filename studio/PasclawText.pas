@@ -1298,6 +1298,16 @@ function ThinkLevelNext(const ChatLevel: string): string;
 function ThinkParamsBit(const ChatLevel: string): string;
 (* What the status line says once a level is set. *)
 function ThinkSetText(const ChatLevel, SettingsLevel: string): string;
+(* The level Settings holds, the default model and which models take a
+   level are read from the gateway (GET /v1/models) and kept; they go stale
+   when the configuration changes under Studio. True for a request that may
+   have changed them: one that went through, was not a read, and was sent to
+   the configuration (/v1/config...) or to the profiles (/v1/profile...). A
+   query string is not looked at. *)
+function ThinkStaleAfter(const Method, Endpoint: string; Ok: Boolean): Boolean;
+(* An answer that set out before a later one was asked for is dropped: Seq
+   is the number its request was given, Latest the newest number given. *)
+function ThinkAnswerApplies(Seq, Latest: Integer): Boolean;
 
 type
   (* The button in the composer's bar: its sign and the level's name, its
@@ -6788,6 +6798,30 @@ begin
       LowerCase(ThinkLevelTitle(ThinkLevelInForce('', SettingsLevel))) + ')'
   else
     Result := 'thinking: ' + ThinkLevelNorm(ChatLevel) + ' for this chat';
+end;
+
+function ThinkStaleAfter(const Method, Endpoint: string; Ok: Boolean): Boolean;
+var
+  M, E: string;
+  Q: Integer;
+begin
+  Result := False;
+  if not Ok then
+    Exit;
+  M := UpperCase(Trim(Method));
+  if (M = '') or (M = 'GET') or (M = 'HEAD') or (M = 'OPTIONS') then
+    Exit;
+  E := LowerCase(Trim(Endpoint));
+  Q := Pos('?', E);
+  if Q > 0 then
+    E := Copy(E, 1, Q - 1);
+  Result := (E = '/v1/config') or (Copy(E, 1, 11) = '/v1/config/') or
+    (Copy(E, 1, 11) = '/v1/profile');
+end;
+
+function ThinkAnswerApplies(Seq, Latest: Integer): Boolean;
+begin
+  Result := Seq = Latest;
 end;
 
 function ThinkQuickFit(ModelW, Spare, IconW, LabelW, Gap: Integer): TThinkQuickFit;
