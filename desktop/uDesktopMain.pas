@@ -52,6 +52,7 @@ uses
   PasClaw.Client.Voice,    { the voice conversation, reply audio: what Studio runs }
   PasClaw.Client.Computer, { this computer, offered to the agent's screen_* tools }
   PasClaw.Client.ComputerStrip,   { ...and its strip, its question, Esc Esc }
+  PasClaw.Client.Desk,     { tool lines in a chat, where a window goes, Esc twice }
   PasClaw.TTS.Windows;     { this computer's own voices, when PasClaw has none }
 
 type
@@ -223,6 +224,16 @@ type
       FreeNotification -- see Notification. }
     FChatWins: TDictionary<string, TRetroWindow>;
     FAppWins: TDictionary<string, TRetroWindow>;
+    (* Where each app's window was last left, "x,y,w,h" by project: kept
+       while the window is open (WatchWindowPlaces), used when it opens
+       again (PlaceAppWindow), and written to desktop.ini's [app_windows]
+       so it is there after a restart. An app window is built when its
+       manifest arrives, long after the call that opened it, so this is
+       also how a restored layout's place reaches it. *)
+    FAppGeo: TDictionary<string, string>;
+    { The layout document at the last look, and as last saved or restored:
+      how a window moved or resized is noticed (DeskLayoutMoved). }
+    FPlacesSeen, FPlacesSaved: string;
     { An open app window's browser and the page it shows (without the
       cache-busting stamp), so a live update can load it again. }
     FAppBrowsers: TDictionary<string, TWebBrowser>;
@@ -948,6 +959,14 @@ type
       every open and close would put a blocking PUT in the middle of opening
       a window. }
     procedure MarkLayoutDirty;
+    { Windows moved or resized since the last look: the layout and the
+      app windows' own places. On the event timer. }
+    procedure WatchWindowPlaces;
+    procedure RememberAppPlace(const Project: string; W: TRetroWindow);
+    procedure RememberAppPlaces;
+    procedure AppWindowClosing(Sender: TObject);
+    procedure PlaceAppWindow(const Project: string; W: TRetroWindow);
+    function DesktopArea: TDeskBox;
 
     procedure FilesClick(Sender: TObject);
     procedure BrowserClick(Sender: TObject);
@@ -1005,6 +1024,10 @@ type
        its own (desktop.ini [computer] use / control / control_confirmed).
        FComputer is nil where it cannot be (not Windows). *)
     FComputer: TClientComputer;
+    { Esc twice in the desktop (DeskEscTwice): the last press, and whether
+      the key is still down -- a held key repeats, and is one press. }
+    FEscTick: Cardinal;
+    FEscHeld: Boolean;
     FCuUse, FCuControl, FCuConfirmed: Boolean;
     FCuState: string;
     FCuWin: TRetroWindow;        { the This computer panel }
@@ -1257,6 +1280,10 @@ type
        directly -- which is how the two are told apart. *)
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState;
       X, Y: Single); override;
+    procedure EscEscStop;
+    procedure StopChatRun(const Key: string);
+    procedure KeyUp(var Key: Word; var KeyChar: System.WideChar;
+      Shift: TShiftState); override;
     procedure KeyDown(var Key: Word; var KeyChar: System.WideChar;
       Shift: TShiftState); override;
   end;
@@ -1394,6 +1421,11 @@ type
   end;
 
 const
+  { desktop.ini: where each app's window was left, project=x,y,w,h }
+  AppPlacesSection = 'app_windows';
+  { the least a restored window is given: enough to see and to grab }
+  WinMinW = 120;
+  WinMinH = 60;
   { The web UI's RUN_TASKS_SHOWN: a longer list shows the stretch around
     the item being worked on, and says how many more there are. }
   ChatTasksShown = 8;
@@ -1869,6 +1901,7 @@ begin
   FTreeKids   := TDictionary<string, string>.Create;
   FChatWins   := TDictionary<string, TRetroWindow>.Create;
   FAppWins    := TDictionary<string, TRetroWindow>.Create;
+  FAppGeo     := TDictionary<string, string>.Create;
   FAppBrowsers := TDictionary<string, TWebBrowser>.Create;
   FAppPageUrls := TDictionary<string, string>.Create;
   FAppUpdates := TDictionary<string, Int64>.Create;
@@ -1988,7 +2021,12 @@ begin
 
   FStyleDir := FindStyleDir;
   BuildDesktop;
-  BuildStylePicker;
+  (* Display Properties is NOT built here. It used to be, every start, and
+     a window the desktop creates is a window on the desktop: it opened
+     behind whatever the saved layout restored, each time, and there was
+     never a flag that said "shown once" for it to consult. The Menu's
+     Display Properties builds it when it is asked for
+     (OpenDisplayProperties); nothing at startup needs its lists. *)
 
   if FStyleDir <> '' then
   begin
@@ -2105,6 +2143,8 @@ begin
      After CancelAll, deliberately: that cut only what was already on the
      wire, so this opens a fresh connection and is not cancelled with them. *)
   if FClient <> nil then FClient.TimeoutMs := 3000;
+  { app windows still open: where they are is where they were left }
+  RememberAppPlaces;
   try
     SaveDesktopStateNow;
   except
@@ -2158,6 +2198,7 @@ begin
   FreeAndNil(FChatTurns);
   FreeAndNil(FChatLogs);
   FreeAndNil(FAppWins);
+  FreeAndNil(FAppGeo);
   FreeAndNil(FAppBrowsers);
   FreeAndNil(FAppPageUrls);
   FreeAndNil(FAppUpdates);
@@ -3849,6 +3890,8 @@ begin
   { The layout is now empty by construction; do not let that be written
     over the desk we are about to arrive at before it is restored. }
   FLayoutDirty := False;
+  FPlacesSeen := '';
+  FPlacesSaved := '';
 end;
 
 procedure TFormMain.IconOpen(Sender: TObject);
@@ -4784,6 +4827,9 @@ end;
 procedure TFormMain.LoadPrefs;
 var
   Ini: TIniFile;
+  Places: TStringList;
+  I: Integer;
+  Box: TDeskBox;
 begin
   { The default is what FormCreate already worked out from the platform, so
     an absent file -- a first run -- keeps it. A machine with no notification
@@ -4806,6 +4852,16 @@ begin
       FCuUse := Ini.ReadBool('computer', 'use', False);
       FCuControl := FCuUse and Ini.ReadBool('computer', 'control', False);
       FCuConfirmed := Ini.ReadBool('computer', 'control_confirmed', False);
+      { where each app's window was left }
+      Places := TStringList.Create;
+      try
+        Ini.ReadSectionValues(AppPlacesSection, Places);
+        for I := 0 to Places.Count - 1 do
+          if (Places.Names[I] <> '') and DeskBoxFromText(Places.ValueFromIndex[I], Box) then
+            FAppGeo.AddOrSetValue(Places.Names[I], DeskBoxToText(Box));
+      finally
+        Places.Free;
+      end;
     finally
       Ini.Free;
     end;
@@ -5458,6 +5514,25 @@ procedure TFormMain.KeyDown(var Key: Word; var KeyChar: System.WideChar;
   Shift: TShiftState);
 begin
   if not FScreenActing then TakeoverInput(FTakeover, Int64(TThread.GetTickCount));
+  (* Esc twice, here in the desktop: stop the turn. The computer strip
+     hears Esc Esc only while it shows, and it shows only once a turn has
+     asked this computer for something -- so pressed a moment earlier, to
+     head off the question that was about to come, it was heard by nobody:
+     the turn ran on and the question went up. A key held down repeats its
+     key-down; that is one press. *)
+  if (Key = vkEscape) and not FScreenActing then
+  begin
+    if (not FEscHeld) and DeskEscTwice(FEscTick, TThread.GetTickCount) then
+      EscEscStop;
+    FEscHeld := True;
+  end;
+  inherited;
+end;
+
+procedure TFormMain.KeyUp(var Key: Word; var KeyChar: System.WideChar;
+  Shift: TShiftState);
+begin
+  if Key = vkEscape then FEscHeld := False;
   inherited;
 end;
 
@@ -5847,6 +5922,104 @@ begin
   if not FRestoring then FLayoutDirty := True;
 end;
 
+function TFormMain.DesktopArea: TDeskBox;
+var
+  R: TRectF;
+begin
+  Result := DeskBox(0, 0, 0, 0);
+  if FDesktop = nil then Exit;
+  R := FDesktop.WindowArea;
+  Result := DeskBox(Round(R.Left), Round(R.Top), Round(R.Width), Round(R.Height));
+end;
+
+(* An app window was left at this place: remembered for the next time it
+   opens, here and in desktop.ini. A window that is minimized or fills the
+   desktop is not "left" anywhere -- its place is the one it goes back to. *)
+procedure TFormMain.RememberAppPlace(const Project: string; W: TRetroWindow);
+var
+  Place, Had: string;
+  Ini: TIniFile;
+begin
+  if (W = nil) or (Project = '') or (FAppGeo = nil) then Exit;
+  if (W.WindowState <> rwsNormal) or W.Collapsed or not W.Visible then Exit;
+  Place := DeskBoxToText(DeskBox(Round(W.Position.X), Round(W.Position.Y),
+                                 Round(W.Width), Round(W.Height)));
+  if FAppGeo.TryGetValue(Project, Had) and (Had = Place) then Exit;
+  FAppGeo.AddOrSetValue(Project, Place);
+  { an ini key cannot hold these; such a name is remembered until exit }
+  if (Pos('=', Project) > 0) or (Pos('[', Project) = 1) or (Pos(';', Project) = 1) then Exit;
+  try
+    TDirectory.CreateDirectory(ExtractFilePath(PrefsPath));
+    Ini := TIniFile.Create(PrefsPath);
+    try
+      Ini.WriteString(AppPlacesSection, Project, Place);
+      Ini.UpdateFile;
+    finally
+      Ini.Free;
+    end;
+  except
+    { a place that could not be written is one that is not remembered }
+  end;
+end;
+
+procedure TFormMain.RememberAppPlaces;
+var
+  Key: string;
+  W: TRetroWindow;
+begin
+  if FAppWins = nil then Exit;
+  for Key in FAppWins.Keys.ToArray do
+    if FAppWins.TryGetValue(Key, W) then RememberAppPlace(Key, W);
+end;
+
+{ An app window's close button: where it is now is where it was left. }
+procedure TFormMain.AppWindowClosing(Sender: TObject);
+var
+  Key: string;
+  W: TRetroWindow;
+begin
+  if (FAppWins = nil) or FRestoring then Exit;
+  for Key in FAppWins.Keys.ToArray do
+    if FAppWins.TryGetValue(Key, W) and (W = Sender) then RememberAppPlace(Key, W);
+end;
+
+(* A new app window goes where that app's window was last left, at the
+   size it was left at, moved onto the desktop there is now when it was
+   left on a larger one. An app never opened before stays where the
+   desktop put it. *)
+procedure TFormMain.PlaceAppWindow(const Project: string; W: TRetroWindow);
+var
+  Place: string;
+  Box: TDeskBox;
+begin
+  if (W = nil) or (FAppGeo = nil) then Exit;
+  if not FAppGeo.TryGetValue(Project, Place) then Exit;
+  if not DeskBoxFromText(Place, Box) then Exit;
+  Box := DeskClampBox(Box, DesktopArea, WinMinW, WinMinH);
+  W.Width := Box.W;
+  W.Height := Box.H;
+  W.Position.Point := PointF(Box.X, Box.Y);
+end;
+
+(* Dragging a window or its edge raises no event the desktop hears, and
+   nothing used to notice: a window moved and left there was saved only if
+   something else changed the layout afterwards, or at a clean exit. So
+   the places are looked at on the event timer. A change that has held
+   still for one look is saved -- a drag is not written at every step. *)
+procedure TFormMain.WatchWindowPlaces;
+var
+  Layout: string;
+begin
+  if FRestoring or (FClient = nil) or (FAppWins = nil) then Exit;
+  Layout := CaptureDesktopState;
+  if Layout = FPlacesSeen then
+  begin
+    RememberAppPlaces;
+    if DeskLayoutMoved(Layout, FPlacesSeen, FPlacesSaved) then MarkLayoutDirty;
+  end;
+  FPlacesSeen := Layout;
+end;
+
 procedure TFormMain.ApplyPendingEvents;
 var
   ResLog: TMemo;
@@ -6097,6 +6270,7 @@ begin
   if FFollowingPasClaw and (FThemeTick mod 15 = 0) and
      (SystemIsDark <> FPasClawDark) then
     UsePasClaw;
+  WatchWindowPlaces;
   ApplyPendingEvents;
   EnsureLiveBrowsers;
   { Log lines arrive on their own thread and are painted here, on the main
@@ -7484,18 +7658,27 @@ var
   Log: TMemo;
 begin
   if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
-  MemoAppend(Log, Chunk);
+  (* The gateway writes one short line into the reply for each tool call
+     and one for what came back; here they are drawn as this view draws
+     tool lines (DeskLiveText). They are the whole of what a tool shows
+     while a turn streams -- see StreamTool. *)
+  MemoAppend(Log, DeskLiveText(Chunk));
   Log.GoToTextEnd;
 end;
 
+(* A tool call, or its result, as the stream's own event: what the status
+   row and the Background button are worked out from. NOT printed. It used
+   to be -- the call's name and then Detail, which is the call's arguments
+   as JSON, and the result's raw text -- beside the short line the gateway
+   had already written into the reply for the same call, and both were
+   then kept for the settled transcript. The reply's line is the one that
+   is shown (StreamChunk while it streams, FinishChatTurn after). *)
 procedure TFormMain.StreamTool(const Key, Kind, Name, Detail: string;
   IsErr: Boolean);
 var
-  Line: string;
-  Log: TMemo;
   Open: Integer;
 begin
-  if not FChatLogs.TryGetValue(Key, Log) or (Log = nil) then Exit;
+  if not FChatLogs.ContainsKey(Key) then Exit;
   { a subagent, a shell command or an execute_code script the turn now
     waits on, or one that came back: each can be sent to the background
     while it runs }
@@ -7507,26 +7690,6 @@ begin
     FChatSpawns.AddOrSetValue(Key, Open);
     UpdateChatButton(Key);
   end;
-  if Kind = 'call' then
-  begin
-    Line := '  * ' + Name;
-    if Trim(Detail) <> '' then Line := Line + ' ' + Detail;
-  end
-  else if IsErr then
-    Line := '    ! ' + Trim(Detail)
-  else
-  begin
-    Line := Trim(Detail);
-    if Line = '' then Exit;      { a silent success needs no second line }
-    Line := '    ' + Line;
-  end;
-  Log.Lines.Add(Line);
-  Log.GoToTextEnd;
-  { Also kept, so the settled transcript still shows what the turn did. }
-  if IsErr then
-    AppendTurn(Key, 'toolerr', Trim(Line))
-  else
-    AppendTurn(Key, 'tool', Trim(Line));
 end;
 
 (* ---- a turn's status row ----
@@ -7708,6 +7871,7 @@ begin
       Msgs: TChatMessages;
       L: TStringList;
       I, Shown: Integer;
+      Parts: TDeskParts;
     begin
       if not FChatWins.ContainsKey(Key) then Exit;
       if FChatRuns.ContainsKey(Key) then Exit;
@@ -7724,11 +7888,13 @@ begin
       FChatHistory.AddOrSetValue(Key, Hist);
       L.Clear;
       if Force then ShowStreaming(Key, False);
-      { Tool and system turns are machinery, not conversation. }
-      for I := 0 to High(Msgs) do
-        if ((Msgs[I].Role = 'user') or (Msgs[I].Role = 'assistant')) and
-           (Trim(Msgs[I].Content) <> '') then
-          AppendTurn(Key, Msgs[I].Role, Msgs[I].Content);
+      (* What was said, and between it the tool calls as the short lines
+         the gateway keeps with each message -- the lines the turn showed
+         while it ran, so a conversation reads the same reopened as it did
+         live. System turns are machinery and are left out. *)
+      Parts := DeskHistoryParts(Hist);
+      for I := 0 to High(Parts) do
+        AppendTurn(Key, Parts[I].Role, Parts[I].Text);
       RenderTranscript(Key);
     end);
 end;
@@ -8357,10 +8523,7 @@ begin
       what is in the composer stays there }
     if ((Text = '') and not HasFiles) or FilesWait then
     begin
-      { lands at the next piece of the stream }
-      TChatRun(Cur).Stop := True;
-      UpdateChatButton(Project);
-      PaintChatStatus(Project);    { "Stopping..." until it does }
+      StopChatRun(Project);
       Exit;
     end;
     Input.Text := '';
@@ -8456,6 +8619,9 @@ begin
   else
     Turn.System := BuilderPrompt(Project);
 
+  { a new turn on this conversation: a stop of its last one is over }
+  if FComputer <> nil then FComputer.TurnBegun(Turn.Session);
+
   Run := TChatRun.Create;
   Run.Form := Self;
   Run.Key := Project;
@@ -8474,6 +8640,9 @@ begin
     procedure
     begin
       try
+        { the stream has ended: a stop of this turn holds a moment more,
+          for a request the gateway had already sent this computer }
+        if Run.Stop and (FComputer <> nil) then FComputer.TurnOver(Turn.Session);
         { Only this turn's entry: the window may have closed and opened again,
           with a turn of its own. }
         if FChatRuns.TryGetValue(Project, Cur) and (Cur = Run) then
@@ -9687,6 +9856,62 @@ begin
   Say('Stopped: PasClaw will not use this computer for the rest of that turn.');
 end;
 
+(* Esc pressed twice in the desktop. The chat in front is stopped if it has
+   a turn running, else the only chat that has one -- the way its own Stop
+   would, which closes the turn's stream; the gateway then runs no more of
+   it and asks about none of it (a question it had up is withdrawn). And
+   this computer is told (StopConversation): a request of that turn already
+   on its way here is refused when it arrives, and its question is not
+   drawn. With several chats running and none of them in front there is no
+   telling which was meant, and none is stopped. *)
+procedure TFormMain.EscEscStop;
+var
+  Keys: TArray<string>;
+  Key, Target: string;
+  W: TRetroWindow;
+begin
+  if FClosing or (FChatRuns = nil) or (FChatRuns.Count = 0) then Exit;
+  Keys := FChatRuns.Keys.ToArray;
+  Target := '';
+  for Key in Keys do
+    if FChatWins.TryGetValue(Key, W) and (W <> nil) and
+       (FDesktop.ActiveWindow = W) then
+      Target := Key;
+  if (Target = '') and (Length(Keys) = 1) then Target := Keys[0];
+  if Target = '' then
+  begin
+    Say('Esc twice stops the chat in front. Click the chat to stop, then press Esc twice.');
+    Exit;
+  end;
+  StopChatRun(Target);
+  Say('Stopping.');
+end;
+
+(* Stop the turn running in chat Key: its Stop button, the tray's Stop, Esc
+   pressed twice. One place, because a stop is two things and the second
+   was missing from all of them.
+
+   The stream is told to end, which it does at its next piece (within a
+   fifth of a second if nothing comes) -- except that the connection
+   itself is only let go when the gateway next sends something, and what
+   it sends next is the model's reply: the tool call the person was trying
+   to head off. The gateway takes that call's question back, or never
+   shows it (AskVia); a call for THIS computer is asked about here, by the
+   strip, and so this computer is told too: the conversation's turn is
+   stopped, whenever its request arrives (StopConversation). *)
+procedure TFormMain.StopChatRun(const Key: string);
+var
+  Run: TObject;
+  Title: string;
+begin
+  if not FChatRuns.TryGetValue(Key, Run) then Exit;
+  TChatRun(Run).Stop := True;
+  UpdateChatButton(Key);
+  PaintChatStatus(Key);          { "Stopping..." until it does }
+  if FComputer <> nil then
+    FComputer.StopConversation(ChatSessionFor(Key, Title));
+end;
+
 procedure TFormMain.ChatBgClick(Sender: TObject);
 var
   B: TButton;
@@ -9825,6 +10050,8 @@ var
   App: TAppRow;
   Got: Boolean;
   Blocks: TUIBlocks;
+  Parts: TDeskParts;
+  I: Integer;
 begin
   Project := Key;
   { Closed while the turn ran: its controls went with it. The gateway has
@@ -9841,10 +10068,18 @@ begin
   { The reply joins the transcript WITHOUT its ui blocks -- those became
     windows, and showing their JSON as well would be showing the machinery
     twice. }
+  (* In the order it happened: what PasClaw said, each tool call and what
+     came back as the one short line the gateway wrote for it, and what
+     PasClaw said next. The tool lines are turns of their own, so they are
+     drawn as tool lines and not read out as part of the answer. *)
   if Trim(Visible) <> '' then
-    AppendTurn(Project, 'assistant', Visible)
+    Parts := DeskReplyParts(Visible)
   else if (Reply <> '') and (Length(Blocks) = 0) then
-    AppendTurn(Project, 'assistant', Reply);
+    Parts := DeskReplyParts(Reply)
+  else
+    Parts := nil;
+  for I := 0 to High(Parts) do
+    AppendTurn(Project, Parts[I].Role, Parts[I].Text);
   if Length(Blocks) > 0 then
   begin
     AppendTurn(Project, 'tool',
@@ -10093,6 +10328,10 @@ var
 begin
   W := TrackWindow(FDesktop.CreateWindow(App.Name, App.Width, App.Height + 24));
   FAppWins.AddOrSetValue(Project, W);
+  { where this app's window was last left -- by the saved layout that is
+    being restored, or by the person, earlier }
+  PlaceAppWindow(Project, W);
+  W.OnClose := AppWindowClosing;
   W.OnActiveChanged := BrowserActiveChanged;
 
   { "This app was rebuilt" -- shown only while an update is held over
@@ -11968,9 +12207,9 @@ begin
          empty desktop from then on.
 
          Asked as "did the restore open anything", not "are there no
-         windows": BuildStylePicker has already created the (hidden) Display
-         Properties window by this point, so a window count is never zero and
-         the test would never fire. *)
+         windows": an app window the layout names is still being fetched
+         at this point and is not a window yet, and a link's window may
+         already be one. *)
       if not FRestoredAnything then
         OpenTree;
       { a link or --open names a project: open it now that the workspace,
@@ -14762,6 +15001,8 @@ var
 begin
   Body := CaptureDesktopState;
   if (Body = '') or (FClient = nil) then Exit;
+  { what a later move is measured against }
+  FPlacesSaved := Body;
 
   if Sync then
   begin
@@ -14862,15 +15103,27 @@ var
     if B > A then Result := StrToIntDef(Copy(Geo, A, B - A), Def);
   end;
 
+  (* Onto the desktop there is now: a layout saved with a larger window,
+     or on a larger screen, is not a reason to open a window where its
+     title bar cannot be reached. *)
   procedure PlaceIt(W: TRetroWindow);
   var
     X, Y, Wd, Ht: Integer;
+    Box: TDeskBox;
   begin
     if W = nil then Exit;
     X  := GeoInt('x', -1);
     Y  := GeoInt('y', -1);
     Wd := GeoInt('w', -1);
     Ht := GeoInt('h', -1);
+    if (Wd > 40) and (Ht > 40) and (X >= 0) and (Y >= 0) then
+    begin
+      Box := DeskClampBox(DeskBox(X, Y, Wd, Ht), DesktopArea, WinMinW, WinMinH);
+      W.Width  := Box.W;
+      W.Height := Box.H;
+      W.Position.Point := PointF(Box.X, Box.Y);
+      Exit;
+    end;
     if (Wd > 40) and (Ht > 40) then
     begin
       W.Width  := Wd;
@@ -14878,6 +15131,23 @@ var
     end;
     if (X >= 0) and (Y >= 0) then
       W.Position.Point := PointF(X, Y);
+  end;
+
+  (* An app's window does not exist yet when OpenApp returns -- its
+     manifest is fetched first -- so there was nothing to place, the
+     record's numbers were dropped, and the window then opened wherever
+     the cascade had got to and saved THAT over the layout. The place is
+     handed to the window's builder instead (PlaceAppWindow). *)
+  procedure KeepAppPlace(const Project: string);
+  var
+    X, Y, Wd, Ht: Integer;
+  begin
+    X  := GeoInt('x', -1);
+    Y  := GeoInt('y', -1);
+    Wd := GeoInt('w', -1);
+    Ht := GeoInt('h', -1);
+    if (Wd > 40) and (Ht > 40) and (X >= 0) and (Y >= 0) then
+      FAppGeo.AddOrSetValue(Project, DeskBoxToText(DeskBox(X, Y, Wd, Ht)));
   end;
 
 begin
@@ -14955,6 +15225,7 @@ begin
       end
       else if (Fn = 'app') and (Arg <> '') then
       begin
+        KeepAppPlace(Arg);
         OpenApp(Arg);
         if not FAppWins.TryGetValue(Arg, Opened) then Opened := nil;
       end
@@ -14975,6 +15246,9 @@ begin
   finally
     FRestoring := False;
   end;
+  { what a later move is measured against: the layout as it was restored }
+  FPlacesSaved := CaptureDesktopState;
+  FPlacesSeen := FPlacesSaved;
 end;
 
 { ---------------------------------------------------------- browser -- }
@@ -16288,14 +16562,9 @@ begin
   LB.OnChange := StyleChange;
   FStyleList := LB;
 
-  FFillingLists := True;
-  try
-    if FStyleFile <> '' then
-      LB.ItemIndex := LB.Items.IndexOf(
-        TIOPath.GetFileNameWithoutExtension(FStyleFile) + ' Vibes');
-  finally
-    FFillingLists := False;
-  end;
+  { built when it is asked for, so it shows what is worn now -- PasClaw's
+    own entry when the desktop is following the system }
+  SelectStyleInList;
   FillSkinList;
 end;
 
@@ -16410,7 +16679,6 @@ procedure TFormMain.SummonStop;
 var
   Keys: TArray<string>;
   Key: string;
-  Run: TObject;
 begin
   if not SummonRunning then
   begin
@@ -16418,13 +16686,7 @@ begin
     Exit;
   end;
   Keys := FChatRuns.Keys.ToArray;
-  for Key in Keys do
-    if FChatRuns.TryGetValue(Key, Run) then
-    begin
-      TChatRun(Run).Stop := True;
-      UpdateChatButton(Key);
-      PaintChatStatus(Key);
-    end;
+  for Key in Keys do StopChatRun(Key);
   Say('Stopping.');
 end;
 

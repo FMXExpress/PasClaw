@@ -24,6 +24,12 @@ Checked:
   - a click on the window titled "PasClaw Studio" is refused by the
     client's own floor; a closing chord is refused by the gateway and never
     reaches the client;
+  - a conversation the host stopped before its turn reached the client
+    (StopConversation): that turn's requests are refused unasked, however
+    long after the stop they arrive; the host's next turn works (TurnOver,
+    TurnBegun); another conversation's stop refuses nothing; a stop is
+    forgotten a moment after its turn ended. A question queued for the
+    host behind an Esc twice is closed (AskOpen) and never drawn;
   - Esc twice (the client's StopCurrentRun): the rest of that turn is
     refused without asking;
   - screen_do: raise + type + enter + capture is ONE question at the client
@@ -185,6 +191,19 @@ class Client:
     def send(self, line):
         self.p.stdin.write(line + "\n")
         self.p.stdin.flush()
+
+    def count(self, word):
+        with LOCK:
+            return self.lines.count(word)
+
+    def say(self, line, answer):
+        n = self.count(answer)
+        self.send(line)
+        if not wait_for(lambda: self.count(answer) > n, 5):
+            fail("the client did not take %r" % line, self.out())
+
+    def stopconv(self, session):
+        self.say("stopconv " + session, "STOPPEDCONV")
 
     def close(self):
         try:
@@ -444,6 +463,80 @@ def main():
         if "cu-target" not in r:
             fail("the next turn is not stopped: " + r[:600])
         ok("Esc twice at the client refuses the rest of that turn without asking; the next turn works")
+
+        # 7a. the host stopped its own chat before this computer was asked for
+        #     anything (Esc twice in the Desktop, the strip not up yet): the
+        #     turn's first request is refused, and nobody is asked
+        c.answer = "once"
+        n_asks = len(c.asks())
+        c.stopconv("cu-client-e2e")
+        # the model takes its time: the stop is 6 s old when the turn's
+        # first request reaches this computer, and it still holds -- the
+        # host's stream for the turn has not ended
+        time.sleep(6.0)
+        r = script(gport, [["screen_capture", {}], ["screen_capture", {}]])
+        if r.count("pressed Esc twice") < 2:
+            fail("a turn stopped before its first request was not refused, twice: " + r[:800], c.out())
+        if len(c.asks()) != n_asks:
+            fail("a turn stopped before its first request still asked: %r" % c.asks()[n_asks:])
+        # the host's stream ended, and it sends the next turn: that one works
+        c.say("turnover cu-client-e2e", "TURNOVER")
+        c.say("turnbegun cu-client-e2e", "TURNBEGUN")
+        r = script(gport, [["screen_windows", {}]])
+        if "cu-target" not in r:
+            fail("the host's next turn after a stopped one is stopped too: " + r[:600])
+        # another chat's stop refuses nothing here
+        c.stopconv("some-other-chat")
+        r = script(gport, [["screen_windows", {}]])
+        if "cu-target" not in r:
+            fail("a stop for another conversation refused this one: " + r[:600])
+        # a request just behind the stream's end is still the stopped turn's;
+        # one long after it is somebody's new turn
+        c.stopconv("cu-client-e2e")
+        c.say("turnover cu-client-e2e", "TURNOVER")
+        r = script(gport, [["screen_windows", {}]])
+        if "pressed Esc twice" not in r:
+            fail("a request right behind a stopped turn's end was served: " + r[:600])
+        c.stopconv("cu-client-e2e")
+        c.say("turnover cu-client-e2e", "TURNOVER")
+        time.sleep(2.6)     # past the stand-in's 2 s (the programs keep it 30 s)
+        r = script(gport, [["screen_windows", {}]])
+        if "cu-target" not in r:
+            fail("a stop whose turn ended longer ago than it is kept still refused a new turn: " + r[:600])
+        ok("a conversation stopped before its turn reached the client: refused unasked however "
+           "late the request; the host's next turn works; another conversation's does; "
+           "a stop is forgotten a moment after its turn ended")
+
+        # 7b. Esc twice handled before the host got to draw a queued question:
+        #     the question is closed, and is not drawn
+        c.answer = "none"
+        n_asks = len(c.asks())
+        c.send("queue")
+        box = {}
+        t = threading.Thread(target=lambda: box.setdefault(
+            "r", script(gport, [["screen_capture", {}]])), daemon=True)
+        t.start()
+        if not wait_for(lambda: "QUEUED" in c.out(), 10):
+            fail("the question never reached the host's queue", c.out())
+        n_stop = c.count("STOPPED")
+        c.send("stop")
+        if not wait_for(lambda: c.count("STOPPED") > n_stop, 5):
+            fail("the client did not take the stop", c.out())
+        c.send("draw")
+        if not wait_for(lambda: "ASKDROPPED" in c.out() or len(c.asks()) > n_asks, 5):
+            fail("the host never reached the queued question", c.out())
+        t.join(15)
+        c.send("unqueue")
+        if len(c.asks()) != n_asks or "ASKDROPPED" not in c.out():
+            fail("a question queued behind Esc twice was drawn anyway: %r" % c.asks()[n_asks:], c.out())
+        if "pressed Esc twice" not in box.get("r", ""):
+            fail("the stopped request was not refused: " + box.get("r", "")[:600], c.out())
+        wait_for(lambda: "DRAWING" in c.out(), 5)
+        c.answer = "once"
+        r = script(gport, [["screen_windows", {}]])
+        if "cu-target" not in r:
+            fail("the turn after it is stopped: " + r[:600])
+        ok("Esc twice handled before a queued question is drawn: the question is closed, never drawn")
 
         # 8. allow for this chat: asked once, then not
         c.answer = "session"

@@ -16,7 +16,13 @@ program computer_client_e2e_client;
                          leaves the question unanswered
   Reads its standard input: a line "stop" is Studio's Esc pressed twice
   (StopCurrentRun); a line "look" is the person switching the mouse and
-  keyboard off (the offer made again at look). Runs until its standard
+  keyboard off (the offer made again at look); "stopconv <session>" is the
+  host stopping its own chat before the computer was asked for anything
+  (StopConversation), "turnover <session>" that chat's stream ending and
+  "turnbegun <session>" the host sending its next turn. "queue" makes the host hold a question as a UI
+  thread's queue would (it prints QUEUED) until "draw", which draws it
+  only if it is still open -- ASK, or ASKDROPPED when a stop got there
+  first; "unqueue" goes back to drawing at once. Runs until its standard
   input closes, which is Studio closing: it prints CLOSED once the client
   has been stopped and freed.
 *)
@@ -61,6 +67,8 @@ type
 
 var
   Answering: TAnswerer = nil;
+  Queueing: Boolean = False;
+  Queued: string = '';
 
 procedure TAnswerer.Execute;
 var
@@ -94,6 +102,17 @@ end;
 
 procedure TPrintHost.ShowAsk(const Question: string);
 begin
+  if Queueing then
+  begin
+    OutLock.Acquire;
+    try
+      Queued := Question;
+    finally
+      OutLock.Release;
+    end;
+    Say('QUEUED');
+    Exit;
+  end;
   if Answering <> nil then
   begin
     Answering.Terminate;
@@ -137,6 +156,9 @@ begin
   Host := TPrintHost.Create;
   Client := TComputerClient.Create(Host);
   Client.AskTimeoutMs := 4000;
+  { a stopped conversation's stop is forgotten 2 s after its stream ended
+    (30 s in the programs): the test waits it out }
+  Client.StopGraceMs := 2000;
   Client.Start(ParamStr(1), GetEnvironmentVariable('PASCLAW_TOKEN'), ParamStr(2), Level);
   while not EOF(Input) do
   begin
@@ -152,6 +174,36 @@ begin
         switch does: the offer is made again, at look }
       Client.Start(ParamStr(1), GetEnvironmentVariable('PASCLAW_TOKEN'), ParamStr(2), clLook);
       Say('LOOKONLY');
+    end
+    else if Copy(Trim(Line), 1, 9) = 'stopconv ' then
+    begin
+      Client.StopConversation(Trim(Copy(Trim(Line), 10, MaxInt)));
+      Say('STOPPEDCONV');
+    end
+    else if Copy(Trim(Line), 1, 9) = 'turnover ' then
+    begin
+      Client.TurnOver(Trim(Copy(Trim(Line), 10, MaxInt)));
+      Say('TURNOVER');
+    end
+    else if Copy(Trim(Line), 1, 10) = 'turnbegun ' then
+    begin
+      Client.TurnBegun(Trim(Copy(Trim(Line), 11, MaxInt)));
+      Say('TURNBEGUN');
+    end
+    else if Trim(Line) = 'queue' then
+    begin
+      Queueing := True;
+      Say('QUEUEING');
+    end
+    else if Trim(Line) = 'unqueue' then
+    begin
+      Queueing := False;
+      Say('DRAWING');
+    end
+    else if Trim(Line) = 'draw' then
+    begin
+      { what a host's UI thread does when it reaches the queued question }
+      if Client.AskOpen then Say('ASK ' + Queued) else Say('ASKDROPPED');
     end;
   end;
   Client.Free;

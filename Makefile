@@ -823,6 +823,16 @@ test-client-summon: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/client_summon_tests.pas -o$(BUILDDIR)/client_summon_tests
 	@$(BUILDDIR)/client_summon_tests
 
+# The FMX desktop's logic that is not FMX (PasClaw.Client.Desk): tool lines
+# in a chat (live, settled and reopened: the gateway's short line, never a
+# call's JSON), where a remembered window goes on the desktop there is
+# now, and Esc pressed twice.
+.PHONY: test-client-desk
+test-client-desk: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/client_desk_tests.pas -o$(BUILDDIR)/client_desk_tests
+	@$(BUILDDIR)/client_desk_tests
+
 # The FMX clients' voice controls (PasClaw.Client.Voice): the voice
 # conversation's ear (speech, the pause that ends it, a click), the WAV a
 # recording is sent as, the file source that stands in for a microphone,
@@ -1363,6 +1373,15 @@ test-workflows-e2e: $(BIN)
 # hangs up on is a refusal -- the tool does not run.
 test-ask-before-e2e: $(BIN)
 	@python3 -I src/tests/ask_before_e2e.py $(BIN)
+
+# A turn its client stopped (Stop, Esc twice: the chat stream closes) asks
+# nobody anything, against the real gateway with a desktop on the feed: a
+# stop that lands between a tool call's announcement and its question
+# withdraws the question, as does one while the question is up, and the
+# tool never runs.
+.PHONY: test-stop-before-ask-e2e
+test-stop-before-ask-e2e: $(BIN)
+	@python3 -I src/tests/stop_before_ask_e2e.py $(BIN)
 
 # Local backend with restrict_to_workspace on, against the real gateway:
 # Automatic is the shell, a Python script and a shell command that starts
@@ -3046,6 +3065,7 @@ test: $(BIN)
 		SWEPT_LIB=$(BUILDDIR)/lib -j$(TEST_JOBS) $(TEST_SYNC) test-all
 
 TEST_TARGETS += test-file-times
+TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
 
 test-all: $(TEST_TARGETS)
 

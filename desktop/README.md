@@ -207,7 +207,20 @@ Environment:
   turn runs, a row above the input says so: pulsing dots, *Thinking…* or
   *Running &lt;tool&gt;…*, and the time so far; above it, the turn's task
   list while the agent keeps one (`todo_write`) and it is not done — both as
-  the web UI shows them. It is
+  the web UI shows them. A **tool call** is one short line -- the tool's
+  name and what it was pointed at, `* write_file(notes/todo.md)` -- with
+  what came back indented under it (`! ...` when it failed): the line the
+  gateway writes for the call, the same while the turn streams, once it
+  has settled, and when the conversation is opened again from the
+  Library. The call's arguments are never shown as JSON
+  (`PasClaw.Client.Desk`, `make test-client-desk`).
+  **Esc twice** (within a second, with the Desktop in front) stops the
+  turn of the chat in front, or of the only chat that has one running, as
+  its **Stop** button does. A stop takes back what the turn was about to
+  ask: a question the gateway had up for it is withdrawn, one it was about
+  to put up is not shown, and a request to use this computer that arrives
+  after the stop is refused without its question.
+  It is
   built from ordinary FMX controls, **not** a `TWebBrowser` — see the design
   note below. It sends the builder-mode system prompt, so the
   agent's deliverable is an app rather than an essay. **Chat** on the Menu
@@ -264,7 +277,9 @@ Environment:
     also under **Menu → This computer**. While the agent works the PC a
     red-bordered strip at the bottom of the screen says so and asks before
     each action (**Allow once**, **Allow for this chat**, **Deny**);
-    moving the mouse pauses it and Esc twice stops it. It is the same
+    moving the mouse pauses it and Esc twice stops it -- pressed in the
+    Desktop before the strip has appeared, too: see **Esc twice** below.
+    It is the same
     strip, the same rules and the same code as Studio's: see
     [Computer use → From the FMX Desktop](../docs/computer-use.md#from-the-fmx-desktop).
     Windows only; elsewhere the button is greyed and says so.
@@ -309,11 +324,21 @@ Environment:
   No client-side switch can recover a line that was never emitted.
 - **Display Properties** — every `.style` in the styles directory, plus that
   style's color schemes (skins). Switching reskins the whole shell, chrome
-  included, at runtime.
+  included, at runtime. It opens from the Menu and only from there: it is
+  not part of a start, first or later.
 
 The **window layout is saved per workspace** on the gateway, not locally, so
 it survives a restart and follows you between the two clients: arrange a
-desktop in the browser and this app opens with it.
+desktop in the browser and this app opens with it. A window you move or
+resize is saved a moment after you let go of it, like one you open or
+close. A restored window is moved onto the desktop there is now if it was
+left on a larger one.
+
+An **app's window** also remembers its own place: where you last left it,
+and at what size, is where it opens next time -- reopened from its icon, or
+after a restart. That is kept on this PC, in `desktop.ini` under
+`[app_windows]` (`<project>=x,y,w,h`), and a saved layout that names the
+app takes precedence over it.
 
 **F11** toggles fullscreen — the shell mode.
 
